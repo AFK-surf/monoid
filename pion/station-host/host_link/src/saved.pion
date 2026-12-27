@@ -44,6 +44,8 @@ pub struct Saved {
   pub agent_id : String
   pub sign_seed : Bytes
   pub box_secret : Bytes
+  /// The suite `box_secret` was drawn for, 1 or 2: the room's log names the key it makes under that one alone.
+  pub box_suite : Int
   /// The invite it goes in with, "" until one is given.
   pub mut token : String
   /// The server took the invite: from here on the room is kept up by itself.
@@ -83,10 +85,10 @@ pub struct Saved {
 
 pub fn Saved::new(
   session~ : String, request~ : String, person~ : String, workspace~ : String, lang~ : String, task~ : String, inviter_name~ : String, title~ : String, inviter~ : Bool, again~ : Bool,
-  label~ : String, now_ms~ : Int64, agent_id~ : String, sign_seed~ : Bytes, box_secret~ : Bytes,
+  label~ : String, now_ms~ : Int64, agent_id~ : String, sign_seed~ : Bytes, box_secret~ : Bytes, box_suite~ : Int,
 ) -> Saved {
   Saved::{
-    session, request, person, workspace, lang, task, inviter_name, title, inviter, again, label, made_at: now_ms, agent_id, sign_seed, box_secret,
+    session, request, person, workspace, lang, task, inviter_name, title, inviter, again, label, made_at: now_ms, agent_id, sign_seed, box_secret, box_suite,
     token: "", entered: false, inside: false, known: None, keys: [], read: None, events_read: -1L, sender_seq: 0L,
     draft: None, waits_for_peer: false, opened: false, said: 0, heeded: false, turned_away: false, status: None, out: "", out_at: 0L, left: "", shut: None, bare: false,
   }
@@ -137,6 +139,10 @@ fn bytes_of(j : base_codec::Json, key : String) -> Option[Bytes] {
 /// Whose its secrets are: put in another session's file, or another person's, they do not open.
 fn owner_of(session : String, workspace : String, person : String) -> String { session + "\u{0}" + workspace + "\u{0}" + person }
 
+/// The name a secret of suite 2 is kept under. One of suite 1 is `boxSecret`, as before there was another: a station from
+/// then finds no key of its own in a file of suite 2 and leaves it as it is, where it would take the secret for suite 1's.
+let BOX_SECRET_2 : String = "boxSecret2"
+
 /// What must not be read in the file: the agent's keys, its invite and the room's keys.
 fn Saved::secrets(self : Saved) -> String {
   let keys : Array[base_codec::Json] = []
@@ -145,7 +151,7 @@ fn Saved::secrets(self : Saved) -> String {
   }
   base_codec::json_stringify(base_codec::json_obj([
     ("signSeed", b64(self.sign_seed)),
-    ("boxSecret", b64(self.box_secret)),
+    (if self.box_suite == link_core::suite_id_v2 { BOX_SECRET_2 } else { "boxSecret" }, b64(self.box_secret)),
     ("token", base_codec::json_str(self.token)),
     ("keys", base_codec::json_arr(keys)),
   ]))
@@ -226,9 +232,17 @@ fn opened(j : base_codec::Json, sealed : String, seed : Option[Bytes]) -> Result
   }
 }
 
+/// The secret the room's keys are sealed for, and its suite.
+fn box_secret_of(s : base_codec::Json) -> Option[(Bytes, Int)] {
+  match bytes_of(s, BOX_SECRET_2) {
+    Some(b) => Some((b, link_core::suite_id_v2))
+    None => match bytes_of(s, "boxSecret") { Some(b) => Some((b, link_core::suite_id_v1)); None => None }
+  }
+}
+
 /// Whether an agent's own two keys are whole in `s`.
 fn has_keys(s : base_codec::Json) -> Bool {
-  match (bytes_of(s, "signSeed"), bytes_of(s, "boxSecret")) { (Some(a), Some(b)) => a.length() == 32 && b.length() == 32; _ => false }
+  match (bytes_of(s, "signSeed"), box_secret_of(s)) { (Some(a), Some((b, _))) => a.length() == 32 && b.length() == 32; _ => false }
 }
 
 /// None for what is no room of ours: another shape, or one in the room with no keys of its own. `seed` is the station's
@@ -250,7 +264,7 @@ fn Saved::from_text(text : String, seed : Option[Bytes]) -> Option[Saved] {
     }
   }
   let sign_seed = bytes_of(secrets, "signSeed").unwrap_or(Bytes::new(0))
-  let box_secret = bytes_of(secrets, "boxSecret").unwrap_or(Bytes::new(0))
+  let (box_secret, box_suite) = box_secret_of(secrets).unwrap_or((Bytes::new(0), link_core::suite_id_v1))
   let label = text_of(j, "label")
   let known = match base_codec::json_get(j, "known") {
     Some(k) => match bytes_of(k, "head") { Some(h) => Some((whole_of(k, "seq", 0L), h)); None => return None }
@@ -289,7 +303,7 @@ fn Saved::from_text(text : String, seed : Option[Bytes]) -> Option[Saved] {
   Some(Saved::{
     session, request: text_of(j, "request"), person: text_of(j, "person"), workspace: text_of(j, "workspace"),
     lang: text_of(j, "lang"), task: text_of(j, "task"), inviter_name: text_of(j, "inviterName"), title: text_of(j, "title"), inviter: flag_of(j, "inviter"), again: flag_of(j, "again"), label, made_at: whole_of(j, "madeAt", 0L),
-    agent_id: text_of(j, "agentId"), sign_seed, box_secret, token: text_of(secrets, "token"),
+    agent_id: text_of(j, "agentId"), sign_seed, box_secret, box_suite, token: text_of(secrets, "token"),
     entered: flag_of(j, "entered"), inside: flag_of(j, "inside"), known, keys, read,
     events_read: whole_of(j, "eventsRead", -1L), sender_seq: whole_of(j, "senderSeq", 0L), draft,
     opened: flag_of(j, "opened"), said: whole_of(j, "said", 0L).to_int(), heeded: flag_of(j, "heeded"), turned_away: flag_of(j, "turnedAway"), waits_for_peer: flag_of(j, "waitsForPeer"), status, out, out_at: whole_of(j, "outAt", 0L), left: text_of(j, "channel"), shut, bare,

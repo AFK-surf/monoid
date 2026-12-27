@@ -509,7 +509,7 @@ PY
 # Gate 10: what a chat no one named is called is the core's word alone (pion/client-core's titles_view.pion, said by
 # its rows' `untitled` and their titles): no production source of the app's packages names "core-views.new_chat" in
 # code or a string (a `//` comment's words aside; a `//` inside a string comments nothing), so no page works out a
-# chat's title, or compares one with it, again. Tests and the generated word tables (00_init_order.pion) aside.
+# chat's title, or compares one with it, again. Tests and the generated word tables (words_tables.pion) aside.
 gate_new_chat_key() {
 python3 - "$ROOT" <<'PY'
 import os, sys, tempfile
@@ -596,7 +596,7 @@ def offenders(root):
         for dirpath, dirnames, filenames in os.walk(src):
             dirnames.sort()
             for name in sorted(filenames):
-                if not name.endswith(".pion") or name.endswith("_test.pion") or name == "00_init_order.pion":
+                if not name.endswith(".pion") or name.endswith("_test.pion") or name in ("00_init_order.pion", "words_tables.pion"):
                     continue
                 path = os.path.join(dirpath, name)
                 with open(path, encoding="utf-8") as f:
@@ -615,7 +615,7 @@ def offenders(root):
 with tempfile.TemporaryDirectory() as tmp:
     fake = os.path.join(tmp, "pion", "app", "packages")
     os.makedirs(os.path.join(fake, "p", "src", "settings"))
-    for rel, text in [("p/src/settings/x.pion", 'let t = sf::t("core-views.new_chat")\n'), ("p/src/y_test.pion", 'sf::t("core-views.new_chat")\n'), ("p/src/00_init_order.pion", '"core-views.new_chat"\n'), ("p/src/z.pion", '// "core-views.new_chat"\n')]:
+    for rel, text in [("p/src/settings/x.pion", 'let t = sf::t("core-views.new_chat")\n'), ("p/src/y_test.pion", 'sf::t("core-views.new_chat")\n'), ("p/src/words_tables.pion", '"core-views.new_chat"\n'), ("p/src/z.pion", '// "core-views.new_chat"\n')]:
         with open(os.path.join(fake, rel), "w", encoding="utf-8") as f:
             f.write(text)
     assert [o[0] for o in offenders(fake)] == ["pion/app/packages/p/src/settings/x.pion"], offenders(fake)

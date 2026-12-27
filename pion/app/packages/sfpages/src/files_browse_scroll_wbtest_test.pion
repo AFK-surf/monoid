@@ -9,28 +9,17 @@ import "signals"
 import "ui"
 import "view"
 
-fn scroll_dv_json(name : String, size : Double) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([
-    ("name", codec::Json::String(name)),
-    ("dir", codec::Json::False),
-    ("size", codec::Json::Number(size, Option::None)),
-    ("mtime", codec::Json::Number(1.0, Option::None)),
-    ("type", codec::Json::String("text/plain")),
-    ("kind", codec::Json::String("text")),
-  ]))
-}
-
 fn scroll_row_name(i : Int) -> String {
   if i < 10 { "f-0\{i}.txt" } else { "f-\{i}.txt" }
 }
 
 fn scroll_source(count : Int, chosen : signals::Signal[Array[String]], press_returns_show : Bool) -> sfbase::Source {
   let base = sffixture::fixture("chat")
-  let entries : Array[codec::Json] = []
+  let entries : Array[core_bus::TypedDriveEntry] = []
   let names : Array[codec::Json] = []
   for i in 0..<count {
     let n = scroll_row_name(i)
-    entries.push(scroll_dv_json(n, (i + 1).to_double()))
+    entries.push(batch_dv(n, (i + 1).to_double()))
     names.push(codec::Json::String(n))
   }
   sfbase::Source::{
@@ -40,9 +29,7 @@ fn scroll_source(count : Int, chosen : signals::Signal[Array[String]], press_ret
         let path = settings::text(Some(codec::Json::Object(params)), "path")
         if path == "" {
           sfbase::Topic::{
-            value: Some(codec::Json::Object(collections::ordered_map_from_array([
-              ("entries", codec::Json::Array(entries)),
-            ]))),
+            value: Some(sffixture::fix_drive_json(entries)),
             error: Option::None,
             version: 1,
           }

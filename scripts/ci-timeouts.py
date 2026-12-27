@@ -33,7 +33,6 @@ PION_WORKFLOWS = frozenset({
 # Explicit upper bound for every dynamic matrix (`fromJSON(...)`) inside PION_WORKFLOWS.
 # Any dynamic matrix job in a Pion workflow not listed here fails CI so slot caps cannot be bypassed.
 DYNAMIC_SLOTS = {
-    ("pion-station.yml", "gate-natives"): 1,          # other
     ("pion-station-main.yml", "station-host-portable"): 2,  # linux-x64, linux-arm64
 }
 # Hard ceiling on total runner slots (static jobs + static matrix entries + DYNAMIC_SLOTS bounds) per Pion workflow.
@@ -46,9 +45,9 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-updater.yml": 3,
     "pion-launcher.yml": 4,
     "pion-runner.yml": 4,
-    "pion-station.yml": 9,        # 8 static (incl. pion-station-gate for merge_group/Ruleset) + 1 dynamic (gate-natives)
-    "pion-station-main.yml": 21,  # 19 static (incl. station-host-linux-bin single host builder + pion-station-main-gate + temporary cutover gate station-host-rows-parity; drop back to 20 when Node is removed) + 2 dynamic (station-host-portable)
-    "pion-ui.yml": 20,            # 15 Linux work (ui-motion 4->3->2, +pion-rules-sched) + 1 conditional pion-ui-cold-cas prewarm (skipped on warm runs) + 1 plan + 2 Windows + 1 gate
+    "pion-station.yml": 5,        # 5 static (incl. pion-station-gate for merge_group/Ruleset)
+    "pion-station-main.yml": 21,  # 19 static (incl. station-host-linux-bin single host builder + pion-station-main-gate + temporary cutover gate station-host-rows-parity; drop back to 20 when that gate goes) + 2 dynamic (station-host-portable)
+    "pion-ui.yml": 23,            # 15 Linux work (ui-motion 4->3->2, +pion-rules-sched) + 1 conditional pion-ui-cold-cas prewarm + 1 conditional merge_group pion-client-core-cold-cas prewarm + 2 conditional merge_group Windows cold-cas prewarms (skipped on warm runs) + 1 plan + 2 Windows + 1 gate
 }
 # (workflow, job): minutes. prebuild's Windows shell (cold builds around
 # 540 s, repeatedly cancelled at 10 minutes across three branches on 2026-11-20; 15 minutes approved by the user), and
@@ -56,7 +55,7 @@ MAX_PION_WORKFLOW_SLOTS = {
 # when the day before's main has none (2026-11-11: 3m44s, monoid's pack after it) and
 # its Android app's with monoid's after it (2026-11-11: cut at 5); the stable station's three platforms, built and signed
 # on a shared Mac (2026-11-13: cut at 5 twice on mini1-2, 3m48s on mini1-3); the stable Mac app's, its build and notary with no warm build
-# (2026-11-12: 4m59s; 2026-11-13: cut at 5); the side run's station part, its simulators one at a time; the iOS app's of
+# (2026-11-12: 4m59s; 2026-11-13: cut at 5); the side run's parts, one at a time; the iOS app's of
 # a run by hand or the day's, the Linux packages' too, and the Mac and Windows apps' builds of a run by hand, compiling
 # what main's store has none of whole (2026-11-13: cut at 5 after the MoonBit app moved), and Windows on ARM64's app as the x64
 # one's (its builds of a run by hand, its beta's and stable's: a store of its own, with none of its units at first); and
@@ -72,6 +71,7 @@ LONGER = {
     ("preview.yml", "linux"): 10,
     ("prebuild.yml", "build"): 15,
     # Background cache warmer (daily schedule, manual dispatch, and main lockfile/toolchain pushes; blocks no PR/merge).
+    ("native-cargo-cache.yml", "warm-shell-apple"): 15,
     # SOC 2 CodeQL scan of the shipped TypeScript (daily schedule and manual dispatch only; blocks no PR or push):
     # 9m57s measured, 5 minutes' margin.
     ("security-checks.yml", "codeql"): 15,
@@ -87,7 +87,6 @@ LONGER = {
     ("side.yml", "side"): 10,
     # The scale gate at ten times (daily schedule and manual dispatch only; blocks no PR or push).
     ("scale-daily.yml", "daily"): 10,
-    ("side.yml", "side-mac"): 10,
     ("stable.yml", "desktop-win"): 10,
     ("stable.yml", "desktop-win-arm64"): 10,
     ("stable.yml", "android"): 10,
@@ -111,15 +110,22 @@ LONGER = {
     ("deploy-enterprise.yml", "deploy"): 20,
     # Manual workflow_dispatch deploy waits up to ~5m for link.monoid.build Custom Domain DNS/SSL readiness after deploy.
     ("deploy-link.yml", "deploy"): 10,
+    # Manual workflow_dispatch deploy waits up to ~5m for the certificate of monoid.link the first time.
+    ("deploy-link-web.yml", "deploy"): 10,
     # Manual workflow_dispatch PITR drill deploys a disposable Worker, runs real bookmark restore, and deletes it.
     ("pitr-drill-link.yml", "drill"): 10,
     # Manual workflow_dispatch signing the monoid-link command line waits for the verdict of Apple's notary.
     ("release-link-cli.yml", "sign"): 10,
+    # Manual workflow_dispatch streams bounded 30-600s fault-only tail lines for monoid-link-server.
+    ("tail-link-faults.yml", "tail"): 15,
     # Only the 4-hourly schedule gets 5 minutes. After a dependency change, building both motion variants
     # can leave less than the 25 seconds needed to save the new objects on a 3-minute push.
     ("pion-ui.yml", "pion-ui-check"): 5,
     ("pion-ui.yml", "pion-app-replay-flows"): 5,
     ("pion-ui.yml", "pion-app-sfpages"): 5,
+    # The same schedule's rounds of the client core's tests, which run them all: one on x86_64 compiles what changed in the
+    # 8 hours since the last (43-53 s from nothing, 2026-12-26), then takes 135-163 s for the tests.
+    ("pion-ui.yml", "pion-client-core-test"): 5,
 }
 
 
@@ -585,15 +591,15 @@ def self_test() -> int:
         assert any("dynamic matrix must declare its upper bound in DYNAMIC_SLOTS" in e for e in errs), errs
 
         # 4. Declared dynamic matrix counts its DYNAMIC_SLOTS bound against MAX_PION_WORKFLOW_SLOTS.
-        dyn_ok = os.path.join(wf_dir, "pion-station.yml")
+        dyn_ok = os.path.join(wf_dir, "pion-station-main.yml")
         with open(dyn_ok, "w", encoding="utf-8") as fh:
             fh.write(
                 "jobs:\n"
-                "  gate-natives:\n"
+                "  station-host-portable:\n"
                 "    runs-on: ubuntu-24.04\n"
                 "    timeout-minutes: 3\n"
                 "    strategy:\n"
-                "      matrix: ${{ fromJSON(needs.pion-unit.outputs.gate_natives_matrix) }}\n"
+                "      matrix: ${{ fromJSON(needs.plan.outputs.portable_matrix) }}\n"
             )
         assert check_workflow_file(dyn_ok, tmp) == []
 

@@ -12,7 +12,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   host_portable_x64   station-host-portable (linux-x64, incl. real-binary E2E gate)
   host_portable_arm64 station-host-portable (linux-arm64)
   host_e2e            station-host-e2e shards (faults, moves, blackbox-0, blackbox-1, blackbox-2)
-  host_token          station-host-token (claude-token-e2e + 12 workspace member suites + rows_parity's comparer + the
+  host_token          station-host-token (claude-token-e2e + 12 workspace member suites + the member routes' matrix + rows_parity's comparer + the
                       real client core against the host, tests/e2e/core-station.test.ts)
   host_engines        station-host-engines (cross-engine handover/move/stall suites)
   host_rows_parity    station-host-rows-parity (Node vs Pion rows_parity side-by-side and handover suites)
@@ -187,6 +187,7 @@ HOST_UNIT_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts",
     "pion/station-host/tests/e2e/live-accounts-handover.test.ts",
     "pion/station-host/tests/e2e/live-p5-3.test.ts",
+    "station/test/handoff-chat-tables.test.ts",
     "station/test/mb-admin-cli.test.ts",
     "station/test/mb-station-e2e.test.ts",
     "station/test/sessions-host-ops.json",
@@ -194,13 +195,13 @@ HOST_UNIT_TESTS_EXACT = frozenset({
 
 HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
+    "pion/station-host/tests/e2e/hermes-conversation-gone.test.ts",
     "pion/station-host/tests/e2e/cmft-handover-mcp.test.ts",
     "pion/station-host/tests/e2e/cross-engine-handover.test.ts",
     "pion/station-host/tests/e2e/cross-engine-move.test.ts",
     "pion/station-host/tests/e2e/cross-engine-move-items.test.ts",
     "pion/station-host/tests/e2e/cross-engine-front.test.ts",
     "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts",
-    "pion/station-host/tests/e2e/cross-engine-writes-once.test.ts",
     "pion/station-host/tests/e2e/inbound-taken-engines.test.ts",
     "pion/station-host/tests/e2e/launcher-no-node.test.ts",
     "pion/station-host/tests/e2e/whole-move-workspaces.test.ts",
@@ -209,13 +210,15 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
 })
 
 HOST_ROWS_PARITY_TESTS_EXACT = frozenset({
-    "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
     "pion/station-host/tests/e2e/rows-parity.test.ts",
     "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
 })
 
 HOST_TOKEN_TESTS_EXACT = frozenset({
     "station/side/claude-token-e2e.ts",
+    "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
+    "pion/station-host/tests/e2e/member-routes-by-node.json",
+    "pion/station-host/tests/e2e/member-routes-pion-only.json",
     "pion/station-host/tests/e2e/overview-workspaces.test.ts",
     "pion/station-host/tests/e2e/drive-members.test.ts",
     "pion/station-host/tests/e2e/members-copies-move-drive.test.ts",
@@ -241,7 +244,6 @@ CORE_E2E_EXACT = frozenset({
     "pion/station-host/tests/e2e/core-station.test.ts",
     "pion/station-host/tests/e2e/core-local.test.ts",
     "pion/station-host/tests/e2e/core-station-harness.ts",
-    "pion/client-core/test/fb241-core-node-e2e.test.mjs",
     "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
     "pion/client-core/pion.toml",
     "pion/client-core/pion.lock",
@@ -273,6 +275,9 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/chat-handover-opener.test.ts",
     "pion/station-host/tests/e2e/chat-handover-told.test.ts",
     "pion/station-host/tests/e2e/chat-handover-usage.test.ts",
+    "pion/station-host/tests/e2e/opener-notice-owed.test.ts",
+    "pion/station-host/tests/e2e/message-name-lost.test.ts",
+    "pion/station-host/tests/e2e/opener-notice-update.test.ts",
     "pion/station-host/tests/e2e/cmft-auto-tiers.test.ts",
     "pion/station-host/tests/e2e/cmft-dispatch.test.ts",
     "pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts",
@@ -285,6 +290,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/connect-peer-rpcs.test.ts",
     "pion/station-host/tests/e2e/connects-relay.test.ts",
     "pion/station-host/tests/e2e/connects-routes.test.ts",
+    "pion/station-host/tests/e2e/copies-deleted-chats.test.ts",
     "pion/station-host/tests/e2e/copies-handoff.test.ts",
     "pion/station-host/tests/e2e/copies-named-data.test.ts",
     "pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts",
@@ -400,11 +406,14 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ALL_WORK_KEYS),
     (("pion/plugin_sdk/examples/connect_echo_demo/manifest.json",
       "pion/plugin_sdk/examples/hook_audit/manifest.json",
+      "pion/plugin_sdk/examples/chat_relay_demo/manifest.json",
+      "pion/plugin_sdk/examples/chat_store_demo/manifest.json",
       "pion/plugin_sdk/examples/kv_counter/manifest.json",
       "pion/plugin_sdk/examples/provider_cred_demo/manifest.json",
       "pion/plugin_sdk/examples/provider_stt_batch_demo/manifest.json",
       "pion/plugin_sdk/examples/provider_stt_stream_demo/manifest.json",
-      "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"),
+      "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
+      "pion/plugin_sdk/examples/tool_crypto_demo/manifest.json"),
      ("host_unit", "host_upkeep", "host_e2e")),
     (GUARD_ONLY_EXACT,
      ()),
@@ -431,7 +440,7 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      NODE_HOST_KEYS),
     (("pion/rules/js/", "client/i18n/notice-code.ts", "client/i18n/notice-edit-vectors.json",
       "station/test/setup-env.mjs", "station/test/fixtures/reader-serve/golden.json",
-      "station/test/reference.ts", "station/test/reference/"),
+      "station/test/reference/"),
      NODE_HOST_KEYS),
     (("station/test/notice-bodies.json",),
      ("main_unit",)),
@@ -495,11 +504,9 @@ def _is_host_portable_pr_direct(path: str) -> bool:
 def _is_host_rows_parity_pr_direct(path: str) -> bool:
     return (
         path in HOST_ROWS_PARITY_TESTS_EXACT
-        or path.startswith("station/src/api/routes/")
-        or path in ("station/src/api/admin.ts", "station/src/api/seen.ts", "station/src/terminals/module.ts",
-                    "pion/station-host/host_sessions/src/member_reads.pion",
-                    "pion/station-host/host_sessions/src/member_marks.pion",
-                    "pion/station-host/host_sessions/src/members.pion")
+        or path == LAST_NODE_RELEASE
+        # (rows-parity-stations.ts reads the notes on how agents work from it)
+        or path == "pion/station-main/packages/station_drivers/src/migrations.pion"
         or path.startswith("pion/station-main/packages/station_store/")
         or (path.startswith("pion/station-host/tests/e2e/") and "rows-parity" in path.rsplit("/", 1)[-1])
     )
@@ -511,13 +518,15 @@ def _is_host_token_pr_direct(path: str) -> bool:
         or path in CORE_E2E_EXACT
         or path in SIDE_CORE_EXACT
         or _is_launcher_runtime(path)
-        or path.startswith("station/src/vault/")
+        # (what each role is answered on each member route: member-route-matrix-parity.test.ts)
+        or path in ("pion/station-host/host_sessions/src/member_reads.pion",
+                    "pion/station-host/host_sessions/src/member_marks.pion",
+                    "pion/station-host/host_sessions/src/members.pion")
+        or path.startswith("station/test/support/vault/")
         or path in (
             "cloud/test/dev.ts",
             "cloud/test/harness.ts",
             "cloud/test/bundles.ts",
-            "station/src/api/routes/vault.ts",
-            "station/src/cloud/vault-lock.ts",
             "pion/station-host/host_vault/src/vault_reset.pion",
             "pion/station-main/packages/station_cloud/src/vault_lock.pion",
             "pion/station-main/packages/station_vault/src/store.pion",
@@ -528,6 +537,9 @@ def _is_host_token_pr_direct(path: str) -> bool:
         )
     )
 
+
+# The last release on Node, which the engines and rows_parity suites hand over from.
+LAST_NODE_RELEASE = "scripts/last-node-release.sh"
 
 HOST_ENGINES_DIRECT_PREFIXES = (
     "pion/station-host/host_sessions/src/move",
@@ -557,7 +569,7 @@ HOST_ENGINES_DIRECT_PREFIXES = (
 def _is_host_engines_pr_direct(path: str) -> bool:
     return (
         path in HOST_ENGINES_TESTS_EXACT
-        or path == "station/test/child-processes.ts"
+        or path in ("station/test/child-processes.ts", LAST_NODE_RELEASE)
         or _is_launcher_runtime(path)
         or path.startswith(HOST_ENGINES_DIRECT_PREFIXES)
     )
@@ -601,7 +613,7 @@ UPKEEP_CONTRACTS = (
     "pion/station-host/tests/hub_rig/",
 )
 
-LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|pion/launcher/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/pion-station-main\.yml|\.node-version)$")
+LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|pion/launcher/[\s\S]+|pion/station-host/host_main/src/main\.pion|station/test/support/mesh/.+|pion/station-main/packages/mesh_(wire|door|accept)/.+|\.github/workflows/pion-station-main\.yml|\.node-version)$")
 
 
 def plan_paths(
@@ -744,6 +756,11 @@ def plan_paths(
             out["host_engines"] = True
             continue
 
+        if p == LAST_NODE_RELEASE:
+            out["host_engines"] = True
+            out["host_rows_parity"] = True
+            continue
+
         if p == "scripts/acquire-pipeline-natives.sh":
             out["host_unit"] = True
             out["host_upkeep"] = True
@@ -824,9 +841,9 @@ def plan_paths(
         if matched_exact:
             continue
 
-        # Note: `station/src/` and `cloud/src/` are not in `on.push.paths`;
-        # these rules apply when such files change alongside a workflow-triggering path on the same branch.
-        if p == "station/test/mb-harness.ts" or p.startswith("station/src/"):
+        # Note: `cloud/src/` is not in `on.push.paths`;
+        # its rule applies when such files change alongside a workflow-triggering path on the same branch.
+        if p == "station/test/mb-harness.ts" or p.startswith("station/test/support/"):
             out["host_unit"] = True
             out["host_portable_x64"] = True
             out["host_e2e"] = True
@@ -1312,7 +1329,6 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     "station/docker/",
     "station/l4es/",
     "station/tools/",
-    "station/integration/",
     # (only host_sessions unit tests read golden-corpus, which run in pipeline.yml's station-host-sessions)
     "station/test/golden-corpus/",
     "apps/",
@@ -1360,7 +1376,6 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/gate-rerun-check.pion-cas.json",
     "scripts/gate-rerun-check.test.mjs",
     "scripts/gen-pion-i18n.d.mts",
-    "scripts/gen-usage-cache-pion.ts",
     "scripts/git-history.test.mjs",
     "scripts/git-sparse-expand.test.mjs",
     "scripts/host-sessions-guards.sh",
@@ -1399,6 +1414,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/plan.sh",
     "scripts/pq-release-guard.ts",
     "scripts/pq-tls-guard.ts",
+    "scripts/privacy-page.ts",
     "scripts/promote-web.py",
     "scripts/reader-skips.ts",
     "scripts/release-deltas.ts",
@@ -1421,9 +1437,8 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/station-host-macos-cleanup.sh",
     "scripts/station-shared-table-guard.ts",
     "scripts/station-slice.sh",
+    "scripts/station-support-apart.ts",
     "scripts/station-windows-posix-guard.ts",
-    "scripts/station-words.allow",
-    "scripts/station-words.ts",
     "scripts/test-mq-cancel-stale.py",
     "scripts/test-sleeps.allow.json",
     "scripts/test-sleeps.ts",
@@ -1541,7 +1556,6 @@ MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
     "pion/station/scripts/test_ci_plan_pion_station.py",
     "shared/fixtures/fresh-cases.json",
     "station/.gitignore",
-    "station/e2e-display.ts",
     "station/pnpm-workspace.yaml",
     "station/tsconfig.json",
     # (only host_sessions unit tests read these fixtures, which run in pipeline.yml's station-host-sessions)

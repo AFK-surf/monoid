@@ -218,23 +218,3 @@ test "a frame read off the bus is billed apart from JSON parsed: bus_decode_ms_t
   bus_decode_total_ms.v = saved.2
   bus_decode_fg_ms.v = saved.3
 }
-
-///|
-test "kept Markdown decodes to the same message and byte count" {
-  let raw = "[[\"p\",[[\"text\",\"中文\\n\\u4e2d\"]],{\"span\":[1,4]}]]"
-  let tree = match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(v) => v
-    _ => panic("invalid fixture")
-  }
-  let msg = base_codec::json_obj([("text", base_codec::json_str("text")), ("authorKind", base_codec::json_str("agent")), ("md", tree)])
-  let j = base_codec::json_obj([("messages", base_codec::json_arr([msg]))])
-  let find = fn(_text : String, _tree : base_codec::Json) -> Option[String] { Some(raw) }
-  let a = core_bus::typed_chat_from_base(j, core_bus::ChatMemo::new()).messages[0].raw
-  let b = core_bus::typed_chat_from_base(j, core_bus::ChatMemo::new(), md_raw=Some(find)).messages[0].raw
-  guard b is core_bus::BusJson::Obj(fields) else { panic("message") }
-  guard fields[2].1 is core_bus::BusJson::RawJson(_, _) else { panic("missing raw Markdown") }
-  let na = signals::ref_new(0)
-  let nb = signals::ref_new(0)
-  if !bw_same(bus_json_sized(a, na), bus_json_sized(b, nb)) || na.v != nb.v { panic("size or value") }
-  if !bw_same(bus_json_to_codec(a), bus_json_to_codec(b)) { panic("decoded message") }
-}

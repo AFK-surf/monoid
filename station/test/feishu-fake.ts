@@ -5,7 +5,7 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
-import { CONTROL, DATA, type Frame, decode, encode, header } from "../src/feishu/frame.ts";
+import { CONTROL, DATA, type Frame, decode, encode, header } from "./support/feishu/frame.ts";
 
 type Json = any;
 

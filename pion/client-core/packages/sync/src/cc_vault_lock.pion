@@ -418,7 +418,7 @@ fn vault_all_boxes(h : VaultHeldEdit) -> Array[base_codec::Json] {
     let slot = vj_text(c, "device") + "\n" + vj_sig_key(c)
     for i in 0..<slots.length() {
       if slots[i] == slot {
-        if vj_num(c, "at") > vj_num(best[i], "at") {
+        if vault_signed_after(c, best[i]) {
           best[i] = c
         }
         return
@@ -462,7 +462,7 @@ fn vault_box_for(h : VaultHeldEdit, lock : vault::LockView, device : String, sub
       continue
     }
     match best {
-      Some(b) => if vj_num(c, "at") >= vj_num(b, "at") { best = Some(c) }
+      Some(b) => if vault_signed_after(c, b) { best = Some(c) }
       None => best = Some(c)
     }
   }

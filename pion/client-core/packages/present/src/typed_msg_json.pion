@@ -1,0 +1,245 @@
+// Direct `core_bus::TypedChatMessage -> base_codec::Json` builder eliminating the
+// `json::to_string -> strip_null_fields -> json_parse` round-trip on hot preview paths.
+//
+// Equivalence notes vs `typed_to_json` (`strip_null_fields(..., keep_md_in_content=true)`):
+// Byte-for-byte parity holds for valid JSON inputs with nesting depth <= 128 levels (it is not
+// claimed for >128-level nesting or malformed JSON snippets spliced into `TypedMd`):
+// - Safe `Int64` values use `base_codec::json_int64` (`repr == ""` in range, exact decimal `repr`
+//   beyond `2^53 - 1`, never scientific notation).
+// - `md` fields (`msg.md`, `notice.md`) are copied verbatim by `json_compact.pion` (`jc_skip`),
+//   so nested `null` object entries inside them are preserved as-is.
+// - `words` and `notice.said_md` are NOT named `"md"`, so `strip_null_fields` removes nested
+//   `null` object entries inside them (while keeping `"md": null` inside `content` of
+//   `thought`/`text`/`post`). When such a field contains both `{` and `"null"`, we run
+//   `core_bus::strip_null_fields(..., keep_md_in_content=true)` before parsing; beyond 128 nested
+//   levels, nulls are still stripped normally rather than reproducing `jc_skip` depth caps.
+// - Any `TypedMd` that is empty (`""`) or parses to `Json::Null` is omitted (matching `strip_null_fields`).
+// - Any malformed `TypedMd` safely returns `base_codec::Json::Null` for the entire message
+//   rather than matching byte-level output of a malformed spliced snippet.
+// - Sharing parsed `md` ASTs via `md_cache` is read-only safe: `present_preview_list_row` runs
+//   `pt_times_obj` with `PT_SKIP_DRAWN_AST` (skipping `md`/`words` `Arr` nodes and copy-on-writing
+//   outer field arrays), `PreviewShownStepper` / `present_preview_msg_row` only copy outer row
+//   arrays to attach `"time"`, and `cc_calls_publish.pion` stores `going.drawn_md` strictly read-only.
+
+import "base_codec"
+import "core_bus"
+
+fn tmj_i64(v : Int64) -> base_codec::Json {
+  base_codec::json_int64(v)
+}
+
+fn tmj_rows_json[T : json::WriteJson](xs : core_bus::Rows[T]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = Array::with_capacity(xs.items.length())
+  for x in xs.items {
+    out.push(typed_to_json(x))
+  }
+  base_codec::json_arr(out)
+}
+
+fn tmj_str_rows(xs : core_bus::Rows[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = Array::with_capacity(xs.items.length())
+  for s in xs.items {
+    out.push(base_codec::json_str(s))
+  }
+  base_codec::json_arr(out)
+}
+
+fn tmj_parse_md(
+  raw : String,
+  is_md : Bool,
+  md_cache : Option[Map[String, base_codec::Json]],
+) -> Result[Option[base_codec::Json], Unit] {
+  if raw.length() == 0 {
+    return Ok(None)
+  }
+  if is_md {
+    if md_cache is Some(cache) && cache.get(raw) is Some(cached) {
+      return Ok(Some(cached))
+    }
+  }
+  let src = if !is_md && raw.contains("{") && raw.contains("null") {
+    core_bus::strip_null_fields(raw, keep_md_in_content=true)
+  } else {
+    raw
+  }
+  match base_codec::json_parse(src) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Null) => Ok(None)
+    base_codec::JsonParseResult::Ok(j) => {
+      if is_md && md_cache is Some(cache) {
+        cache.set(raw, j)
+      }
+      Ok(Some(j))
+    }
+    base_codec::JsonParseResult::Err(_) => Err(())
+  }
+}
+
+fn tmj_by(by : core_bus::TypedMessageBy) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = Array::with_capacity(6)
+  fs.push(("name", base_codec::json_str(by.name)))
+  if by.agent is Some(v) { fs.push(("agent", base_codec::json_str(v))) }
+  if by.maker is Some(m) { fs.push(("maker", base_codec::json_obj([("id", base_codec::json_str(m.id))]))) }
+  if by.runtime is Some(v) { fs.push(("runtime", base_codec::json_str(v))) }
+  if by.picture is Some(v) { fs.push(("picture", base_codec::json_str(v))) }
+  if by.from is Some(v) { fs.push(("from", base_codec::json_str(v))) }
+  base_codec::json_obj(fs)
+}
+
+fn tmj_attachment(a : core_bus::TypedChatAttachment) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = Array::with_capacity(16)
+  fs.push(("name", base_codec::json_str(a.name)))
+  fs.push(("path", base_codec::json_str(a.path)))
+  fs.push(("size", tmj_i64(a.size)))
+  if a.width is Some(v) { fs.push(("width", tmj_i64(v))) }
+  if a.height is Some(v) { fs.push(("height", tmj_i64(v))) }
+  if a.thumbhash is Some(v) { fs.push(("thumbhash", base_codec::json_str(v))) }
+  if a.duration is Some(v) { fs.push(("duration", tmj_i64(v))) }
+  if a.frames is Some(v) { fs.push(("frames", tmj_i64(v))) }
+  if a.owner is Some(v) { fs.push(("owner", base_codec::json_str(v))) }
+  if a.upload is Some(v) { fs.push(("upload", base_codec::json_str(v))) }
+  if a.sub is Some(v) { fs.push(("sub", base_codec::json_str(v))) }
+  if a.unsigned is Some(v) { fs.push(("unsigned", base_codec::json_bool(v))) }
+  if a.join is Some(v) { fs.push(("join", base_codec::json_bool(v))) }
+  if a.old_station is Some(v) { fs.push(("oldStation", base_codec::json_bool(v))) }
+  if a.held is Some(v) { fs.push(("held", base_codec::json_bool(v))) }
+  if a.pv is Some(v) { fs.push(("pv", base_codec::json_str(v))) }
+  base_codec::json_obj(fs)
+}
+
+fn tmj_quote(q : core_bus::TypedQuote) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = Array::with_capacity(6)
+  fs.push(("author", base_codec::json_str(q.author)))
+  fs.push(("text", base_codec::json_str(q.text)))
+  fs.push(("comment", base_codec::json_str(q.comment)))
+  if q.ts is Some(v) { fs.push(("ts", base_codec::json_str(v))) }
+  if q.role is Some(v) { fs.push(("role", base_codec::json_str(v))) }
+  if q.file is Some(v) { fs.push(("file", base_codec::json_str(v))) }
+  base_codec::json_obj(fs)
+}
+
+fn tmj_time(time : core_bus::Fields[core_bus::TypedSaidAtEntry]) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = Array::with_capacity(time.items.length())
+  for entry in time.items {
+    fs.push((
+      entry.key,
+      base_codec::json_obj([
+        ("ago", base_codec::json_str(entry.at.ago)),
+        ("full", base_codec::json_str(entry.at.full)),
+      ]),
+    ))
+  }
+  base_codec::json_obj(fs)
+}
+
+fn tmj_notice(
+  n : core_bus::TypedNoticeShown,
+  md_cache : Option[Map[String, base_codec::Json]],
+) -> Result[base_codec::Json, Unit] {
+  let fs : Array[(String, base_codec::Json)] = Array::with_capacity(22)
+  fs.push(("failed", base_codec::json_bool(n.failed)))
+  fs.push(("words", base_codec::json_str(n.words)))
+  if n.note is Some(v) { fs.push(("note", base_codec::json_str(v))) }
+  if n.then is Some(v) { fs.push(("then", base_codec::json_str(v))) }
+  if n.said is Some(v) { fs.push(("said", base_codec::json_str(v))) }
+  if n.said_md is Some(sm) {
+    match tmj_parse_md(sm.raw, false, None) {
+      Ok(Some(j)) => fs.push(("saidMd", j))
+      Ok(None) => ()
+      Err(_) => return Err(())
+    }
+  }
+  if n.standing is Some(v) { fs.push(("standing", typed_to_json(v))) }
+  if n.retry_session is Some(v) { fs.push(("retrySession", base_codec::json_str(v))) }
+  if n.reassign_session is Some(v) { fs.push(("reassignSession", base_codec::json_str(v))) }
+  if n.again_session is Some(v) { fs.push(("againSession", base_codec::json_str(v))) }
+  if n.continue_session is Some(v) { fs.push(("continueSession", base_codec::json_str(v))) }
+  if n.compact_session is Some(v) { fs.push(("compactSession", base_codec::json_str(v))) }
+  if n.link_at is Some(v) { fs.push(("linkAt", tmj_i64(v))) }
+  if n.profile_action is Some(v) { fs.push(("profileAction", base_codec::json_str(v))) }
+  if n.software is Some(v) { fs.push(("software", typed_to_json(v))) }
+  if n.detail is Some(v) { fs.push(("detail", base_codec::json_str(v))) }
+  if n.lines is Some(v) { fs.push(("lines", tmj_str_rows(v))) }
+  if n.md is Some(m) {
+    match tmj_parse_md(m.raw, true, md_cache) {
+      Ok(Some(j)) => fs.push(("md", j))
+      Ok(None) => ()
+      Err(_) => return Err(())
+    }
+  }
+  if n.sides is Some(v) { fs.push(("sides", typed_to_json(v))) }
+  if n.count is Some(v) { fs.push(("count", tmj_i64(v))) }
+  if n.last_seq is Some(v) { fs.push(("lastSeq", tmj_i64(v))) }
+  if n.opened_chat is Some(v) { fs.push(("openedChat", base_codec::json_bool(v))) }
+  Ok(base_codec::json_obj(fs))
+}
+
+/// Directly construct a `base_codec::Json` matching `typed_to_json(msg)` for all 36 fields of
+/// `core_bus::TypedChatMessage` without serializing or scanning the full struct or `md.raw`.
+pub fn typed_chat_message_to_json(
+  msg : core_bus::TypedChatMessage,
+  md_cache~ : Option[Map[String, base_codec::Json]] = None,
+) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = Array::with_capacity(20)
+  if msg.outgoing is Some(v) { fs.push(("outgoing", base_codec::json_str(v))) }
+  fs.push(("seq", tmj_i64(msg.seq)))
+  fs.push(("thread", tmj_i64(msg.thread)))
+  fs.push(("ts", base_codec::json_str(msg.ts)))
+  fs.push(("authorKind", base_codec::json_str(msg.author_kind)))
+  fs.push(("author", base_codec::json_str(msg.author)))
+  fs.push(("text", base_codec::json_str(msg.text)))
+  if msg.md is Some(m) {
+    match tmj_parse_md(m.raw, true, md_cache) {
+      Ok(Some(j)) => fs.push(("md", j))
+      Ok(None) => ()
+      Err(_) => return base_codec::Json::Null
+    }
+  }
+  if msg.words is Some(w) {
+    match tmj_parse_md(w.raw, false, None) {
+      Ok(Some(j)) => fs.push(("words", j))
+      Ok(None) => ()
+      Err(_) => return base_codec::Json::Null
+    }
+  }
+  let atts : Array[base_codec::Json] = Array::with_capacity(msg.attachments.items.length())
+  for a in msg.attachments.items {
+    atts.push(tmj_attachment(a))
+  }
+  fs.push(("attachments", base_codec::json_arr(atts)))
+  let quotes : Array[base_codec::Json] = Array::with_capacity(msg.quotes.items.length())
+  for q in msg.quotes.items {
+    quotes.push(tmj_quote(q))
+  }
+  fs.push(("quotes", base_codec::json_arr(quotes)))
+  if msg.ending is Some(v) { fs.push(("ending", base_codec::json_str(v))) }
+  fs.push(("createdAt", tmj_i64(msg.created_at)))
+  fs.push(("mine", base_codec::json_bool(msg.mine)))
+  fs.push(("system", base_codec::json_bool(msg.system)))
+  if msg.profile is Some(v) { fs.push(("profile", base_codec::json_str(v))) }
+  if msg.runtime is Some(v) { fs.push(("runtime", base_codec::json_str(v))) }
+  if msg.install is Some(v) { fs.push(("install", typed_to_json(v))) }
+  if msg.chats is Some(v) { fs.push(("chats", tmj_rows_json(v))) }
+  if msg.notice is Some(n) {
+    match tmj_notice(n, md_cache) {
+      Ok(j) => fs.push(("notice", j))
+      Err(_) => return base_codec::Json::Null
+    }
+  }
+  if msg.reportable is Some(v) { fs.push(("reportable", base_codec::json_bool(v))) }
+  if msg.blocked is Some(v) { fs.push(("blocked", typed_to_json(v))) }
+  fs.push(("by", tmj_by(msg.by)))
+  fs.push(("waiting", base_codec::json_bool(msg.waiting)))
+  if msg.followed is Some(v) { fs.push(("followed", base_codec::json_bool(v))) }
+  if msg.joined is Some(v) { fs.push(("joined", base_codec::json_bool(v))) }
+  if msg.said is Some(v) { fs.push(("said", base_codec::json_bool(v))) }
+  if msg.time is Some(v) { fs.push(("time", tmj_time(v))) }
+  if msg.options is Some(v) { fs.push(("options", tmj_rows_json(v))) }
+  if msg.card is Some(v) { fs.push(("card", typed_to_json(v))) }
+  if msg.decision is Some(v) { fs.push(("decision", typed_to_json(v))) }
+  if msg.asked is Some(v) { fs.push(("asked", base_codec::json_bool(v))) }
+  if msg.elsewhere is Some(v) { fs.push(("elsewhere", tmj_rows_json(v))) }
+  if msg.placed is Some(v) { fs.push(("placed", tmj_str_rows(v))) }
+  if msg.way is Some(v) { fs.push(("way", base_codec::json_str(v))) }
+  if msg.proposal is Some(v) { fs.push(("proposal", typed_to_json(v))) }
+  base_codec::json_obj(fs)
+}

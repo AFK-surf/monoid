@@ -3,6 +3,7 @@
 // blockmaps of the zip it has and the new one, and asks for what changed as up to a thousand ranges in a request,
 // answered as multipart/byteranges. The bucket reads one range at a time, so ranges near each other are read as one.
 
+import { normalizeEtag } from "./etag.ts";
 import { isImmutableRelease } from "./release-names.ts";
 
 /** The part of R2Bucket this needs. */
@@ -45,8 +46,8 @@ export async function cachedRelease(
   const fresh = /\bno-cache\b/i.test(request.headers.get("cache-control") ?? "") || /\bno-cache\b/i.test(request.headers.get("pragma") ?? "");
   let hit = fresh ? undefined : await cache.match(cacheKey).catch(() => undefined);
   // (a copy with no ETag, from before copies were kept only with one, is never the object: dropped unasked)
-  const hitEtag = hit?.headers.get("etag") ?? null;
-  const now = hit && hitEtag !== null ? await current().then((etag) => ({ etag }), (error: unknown) => ({ error })) : undefined;
+  const hitEtag = normalizeEtag(hit?.headers.get("etag") ?? null);
+  const now = hit && hitEtag !== null ? await current().then((etag) => ({ etag: normalizeEtag(etag) }), (error: unknown) => ({ error })) : undefined;
   if (now && "error" in now) console.error(`release ${file}: its ETag not read, the edge's copy served:`, now.error);
   else if (hit && (hitEtag === null || now?.etag !== hitEtag)) {
     // (not waited for: a tee's branch is cancelled only with its other one)
@@ -62,7 +63,7 @@ export async function cachedRelease(
   }
   const response = await load();
   // (kept only with an ETag: a copy without one cannot be held to the origin's, and would cost a look each time for nothing)
-  if (response.status === 200 && request.method === "GET" && ctx && response.headers.has("etag")) {
+  if (response.status === 200 && request.method === "GET" && ctx && normalizeEtag(response.headers.get("etag")) !== null) {
     ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => undefined));
   }
   return response;
@@ -78,7 +79,7 @@ export async function releaseEtag(bucket: ReleaseBucket | undefined, upstream: s
   if (!upstream) return null;
   const answer = await fetch(`${upstream.replace(/\/+$/, "")}/${file}`, { method: "HEAD", cache: "no-store" });
   await answer.body?.cancel().catch(() => {});
-  if (answer.status >= 500) throw new Error(`upstream answered ${answer.status}`);
+  if (answer.status >= 500 || answer.status === 408 || answer.status === 429) throw new Error(`upstream answered ${answer.status}`);
   return answer.status === 200 ? answer.headers.get("etag") : null;
 }
 

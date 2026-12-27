@@ -7,7 +7,7 @@ import { clientMetrics } from "../web/src/admin/views/admin-client-metrics.ts";
 import { ApiError } from "../web/src/admin/error.ts";
 import { catalog } from "../web/admin-build.ts";
 import { ERRORS } from "../cloud/src/client-metrics.ts";
-import { relays } from "../web/src/admin/views/admin-relays.ts";
+import { relays, ticks } from "../web/src/admin/views/admin-relays.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -211,6 +211,24 @@ test("the_relays_page_says_each_relays_load_now_and_over_the_range", () => {
   assert.equal(w.range, "week");
   assert.equal(w.relays[0]!.charts[0]!.series[0]!.values.length, 168);
   assert.ok(w.relays[0]!.ticks.every((tick: J) => /^\d+\/\d+$/.test(tick.label)));
+});
+
+test("weekly charts mark local midnight between hourly samples across the new year", () => {
+  const start = Date.UTC(2026, 11, 31) / 1000;
+  const week = ticks(start, 3600, 168, "week", 330);
+  assert.deepEqual(week.map((tick) => tick.label), ["1/1", "1/2", "1/3", "1/4", "1/5", "1/6", "1/7"]);
+  assert.equal(week[0]!.index, 18.5);
+  assert.equal(week.at(-1)!.index, 162.5);
+  // UTC−03:30: the next midnight is half an hour beyond the last sample.
+  assert.deepEqual(ticks(start, 3600, 28, "week", -210), [{ index: 3.5, label: "12/31" }]);
+});
+
+test("daily charts mark local six-hour boundaries between ten-minute samples", () => {
+  const start = Date.UTC(2026, 11, 31) / 1000;
+  assert.deepEqual(ticks(start, 600, 144, "day", 345), [
+    { index: 1.5, label: "06:00" }, { index: 37.5, label: "12:00" },
+    { index: 73.5, label: "18:00" }, { index: 109.5, label: "00:00" },
+  ]);
 });
 
 test("the_relays_page_has_a_card_of_the_directorys_own_load_its_calls_an_hour_and_the_sockets_still_on_it", () => {
@@ -474,6 +492,53 @@ test("the_relays_page_charts_what_was_dropped_says_what_the_probes_found_and_kee
   // Nothing sampled of what was dropped (the tests' and the clouds' from before): no chart, no probes said.
   const quiet: J = relays({ relays: [{ ...answer.relays[0], probes: undefined, day: { ...day, dropped: [] } }] }, null, now, 480).relays[0];
   assert.deepEqual([quiet.charts.map((c: J) => c.id), quiet.probes], [["rate", "open"], undefined]);
+
+  // Scheduled HTTP TLS + `/ping` probes (2 probes per carrier): 1/2 failing shows `1/2 不通` in amber, not `50.0% 丢包` in red.
+  const httpAnswer = {
+    relays: [{
+      ...answer.relays[0],
+      probes: {
+        at: now - 600,
+        lines: [
+          { probe_country: "CN", probe_region: "", probe_city: "Shanghai", probe_asn: 9808, probe_network: "China Mobile", status: "finished", status_code: 200, tcp_ms: 42, rtt_avg: 42, total_ms: 190, loss: 0 },
+          { probe_country: "CN", probe_region: "", probe_city: "Beijing", probe_asn: 9808, probe_network: "China Mobile", status: "failed", failure_source: "target", error_kind: "tls_reset", tcp_ms: 18, loss: 100 },
+          { probe_country: "CN", probe_region: "", probe_city: "Guangzhou", probe_asn: 4134, probe_network: "Chinanet", status: "failed", failure_source: "target", error_kind: "tls_reset", tcp_ms: 16, loss: 100 },
+          { probe_country: "CN", probe_region: "", probe_city: "Shenzhen", probe_asn: 4134, probe_network: "Chinanet", status: "failed", failure_source: "target", error_kind: "tls_reset", tcp_ms: 20, loss: 100 },
+          { probe_country: "HK", probe_region: "", probe_city: "Hong Kong", probe_asn: 9269, probe_network: "HKBN", status: "finished", status_code: 200, tcp_ms: 12, rtt_avg: 12, total_ms: 85, loss: 0 },
+        ],
+      },
+    }],
+    registry: answer.registry,
+  };
+  const hv: J = relays(httpAnswer, null, now, 480).relays[0];
+  assert.deepEqual(hv.probes.items, [
+    { label: "移动", value: "42 ms · 1/2 不通", tone: "amber" },
+    { label: "电信", value: "不通", tone: "red" },
+    { label: "香港", value: "12 ms" },
+  ]);
+
+  // Inconclusive probes (probe-side `internal`/`resolver` faults, or `status: "offline"` only) show neutral `无数据`, never red `不通`.
+  const inconclusiveAnswer = {
+    relays: [{
+      ...answer.relays[0],
+      probes: {
+        at: now - 600,
+        lines: [
+          { probe_country: "CN", probe_region: "", probe_city: "Shanghai", probe_asn: 9808, probe_network: "China Mobile", status: "failed", failure_source: "internal" },
+          { probe_country: "CN", probe_region: "", probe_city: "Beijing", probe_asn: 9808, probe_network: "China Mobile", status: "failed", failure_source: "resolver" },
+          { probe_country: "CN", probe_region: "", probe_city: "Guangzhou", probe_asn: 4134, probe_network: "Chinanet", status: "offline" },
+          { probe_country: "HK", probe_region: "", probe_city: "Hong Kong", probe_asn: 9269, probe_network: "HKBN", status: "in-progress" },
+        ],
+      },
+    }],
+    registry: answer.registry,
+  };
+  const iv: J = relays(inconclusiveAnswer, null, now, 480).relays[0];
+  assert.deepEqual(iv.probes.items, [
+    { label: "移动", value: "无数据" },
+    { label: "电信", value: "无数据" },
+    { label: "香港", value: "无数据" },
+  ]);
 });
 
 test("a_codes_row_carries_each_products_sign_up_link", () => {

@@ -71,6 +71,32 @@ test "an org's workspace: its guardrails and the features hidden from the person
 }
 
 ///|
+test "a workspace's plugins: as its managers said for everyone in it, else each person's own old switch; each workspace its own" {
+  reset()
+  let ws = fn(id : String, on : Option[Bool]) {
+    let v = wp_ws(id, "member", Option::None, [])
+    match (v, on) {
+      (codec::Json::Object(m), Some(b)) => m.set("features", codec::Json::Object(collections::ordered_map_from_array([("plugins", if b { codec::Json::True } else { codec::Json::False })])))
+      _ => ()
+    }
+    v
+  }
+  wp_read([ws("on", Some(true)), ws("off", Some(false)), ws("unsaid", Option::None)])
+  for own in [true, false] {
+    plugins_feature.set(own)
+    wp_must(plugins_on("on") && !plugins_on("off") && plugins_on("unsaid") == own, "own switch \{own}")
+    wp_must(workspace_feature_said("unsaid", "plugins") is Option::None && workspace_feature_said("off", "plugins") == Some(false), "what is said")
+  }
+  wp_must(workspaces_off_plugins() == ["off"], "off: " + workspaces_off_plugins().join(","))
+  // (turned the other way, and let go of with the workspace)
+  wp_read([ws("on", Some(false)), ws("off", Some(true))])
+  wp_must(!plugins_on("on") && plugins_on("off") && !plugins_on("unsaid"), "turned")
+  wp_read([])
+  wp_must(workspace_feature_said("off", "plugins") is Option::None, "gone with the workspace")
+  reset()
+}
+
+///|
 test "what an org hides is read again only as it changes, kept through a partial list, let go of with the workspace" {
   reset()
   let mut told = 0

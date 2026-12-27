@@ -1795,7 +1795,7 @@ fn image_head(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, 
       row.show(marked, fn(r) { marks_actions_node_of(r, vw, ink, tips) }, loc="src/sfbase/viewer_tree.pion@stillfail")
     }, fn() {
       // (marking, which of its actions: marks_actions_node's)
-      let m = if marked() { "\{marking.busy} \{marking.error} \{marks_any()} \{vw.draft_key() != ""}" } else { "" }
+      let m = if marked() { "\{marking.error} \{marks_any()} \{vw.draft_key() != ""}" } else { "" }
       "\{whole()} \{downloading(dl())} \{vw.coming()} \{vw.upgrading()} \{vw.got.get() is Some(_)} \{m}"
     }, fn() {
       vw.shut_tree()
@@ -2812,7 +2812,7 @@ fn viewer_facts_node(f : view::View, src : Source, vw : Viewer) -> Unit {
     if apk {
       sf::button_node(r, fn() { label(1, pv("android-chat.file.install")) }, fn() { vw.ask_install() }, tone=.Primary, busy=fn() {
         reading_for(1)
-      }, disabled=fn() { reading() && !reading_for(1) }, across=true, loc="src/sfbase/viewer_tree.pion@stillfail")
+      }, busy_words=true, disabled=fn() { reading() && !reading_for(1) }, across=true, loc="src/sfbase/viewer_tree.pion@stillfail")
       |> ignore
     }
     r.show(has_saved, fn(s) {

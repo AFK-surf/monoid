@@ -9,7 +9,7 @@ import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRef
 import { CLASSIC_SWITCH_IDS, type ClassicPrefs, type ClassicState, type ExperimentalPrefs, type ExperimentalState, type LockHead } from "./types";
 import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, clock, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type EmailProof, type Identity, type Tokens } from "./auth";
 
-const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
+const LIMITS = { sessions: 16, requestsPerMinute: 120, locksPerMinute: 360, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
 const MOVED_KEYS = ["account", "personal-lock", "personal-lock-external-retired", "beta", "user-classic", "user-experimental"];
 const CLASSIC_KEY_SET: ReadonlySet<string> = new Set(CLASSIC_SWITCH_IDS);
@@ -142,17 +142,18 @@ export class Account extends DurableObject<Env> {
     return data && !data.blocked && data.sub === claims.sub ? data.sessions.find((s) => s.id === claims.sid && s.expires > now && s.idle > now) : undefined;
   }
   /**
-   * One request more this minute, unless the minute's are used up. `quota-lock` is the minute of the locks kept here
-   * for the stations and devices from before (api.ts `LOCK_ROUTE`), apart from the account system's own: a device is
-   * sent what it signs there without waiting on it, as many as a person's devices sign, and that used up the minute
-   * their next change to a workspace (a member added) was refused in (the locks' end to end, 2026-11-10: 44 of an
-   * account's 123). `quota-credential` is the minute of member credentials (api.ts `CREDENTIAL_ROUTE`): each device asks
-   * one for every endpoint of every workspace's stations, which used up the account system's minute (2026-11-23: 379
-   * refused in 4 minutes, starving `GET /v1/workspaces/:id`).
+   * One request more this minute, unless the minute's are used up. `quota-lock` is the minute of the locks (api.ts
+   * `LOCK_ROUTE`), apart from the account system's own: they used up the minute a person's next change to a workspace
+   * (a member added) was refused in (the locks' end to end, 2026-11-10: 44 of an account's 123). Each device reads a
+   * lock again after every change to it, so what a few changes ask grows with a person's devices and workspaces: at 120
+   * a minute too, a device's removal was refused (the same run, 2026-12-26: 155 asks within a minute, 125 of them those
+   * reads, a few devices open in two workspaces). `quota-credential` is the minute of member credentials (api.ts
+   * `CREDENTIAL_ROUTE`): each device asks one for every endpoint of every workspace's stations, which used up the
+   * account system's minute (2026-11-23: 379 refused in 4 minutes, starving `GET /v1/workspaces/:id`).
    */
   private charge(of: Quota = "quota", requestId?: string): boolean {
     const minute = Math.floor(nowSeconds() / 60);
-    const limit = of === "quota-credential" ? LIMITS.credentialsPerMinute : LIMITS.requestsPerMinute;
+    const limit = of === "quota-credential" ? LIMITS.credentialsPerMinute : of === "quota-lock" ? LIMITS.locksPerMinute : LIMITS.requestsPerMinute;
     const old = this.#quotas.get(of);
     const quota =
       old?.minute === minute
@@ -193,8 +194,10 @@ export class Account extends DurableObject<Env> {
   }
 
   /** What another cloud's moveExport said, in this one's place (what it does not say taken out). */
-  moveImport(kept: Record<string, unknown>): void {
+  async moveImport(kept: Record<string, unknown>): Promise<void> {
     this.#lastSeenAt = null;
+    this.#active.clear();
+    this.#betaTold++;
     for (const [key] of this.ctx.storage.kv.list({ prefix: REPLACED_ROOT_PREFIX })) {
       this.ctx.storage.kv.delete(key);
     }
@@ -213,6 +216,7 @@ export class Account extends DurableObject<Env> {
         if (Array.isArray(chain) && chain.length > 0) this.ctx.storage.kv.put(`${REPLACED_ROOT_PREFIX}${root}`, chain);
       }
     }
+    await this.schedule();
   }
 
   /** The person's own lock (personal-lock.ts): kept whole, read and written by themselves. */
@@ -620,7 +624,8 @@ export class Account extends DurableObject<Env> {
           await this.revoke(data, old.id, "removed");
       // (not charged to the account's requests a minute: what its other devices ask must not keep the person from
       // signing in a new one; sign-in has its own limits, login.ts's by address and the sessions an account may have)
-      if (data.sessions.length >= LIMITS.sessions) return limited();
+      // (a code of its own, not `limited`: waiting makes no room, only signing out a device does)
+      if (data.sessions.length >= LIMITS.sessions) return reply({ error: "too_many_sessions" }, 429);
       data.email = identity.email;
       data.name = identity.name || data.name;
       data.picture = identity.picture || data.picture;
@@ -640,7 +645,7 @@ export class Account extends DurableObject<Env> {
       data.sessions.push(session);
       this.save(data);
       this.#broadcastEvent({ type: "login_sessions" });
-      await this.schedule(data);
+      await this.schedule();
       return reply(tokens);
     });
   }
@@ -663,7 +668,7 @@ export class Account extends DurableObject<Env> {
         data.ended = [...(data.ended ?? []), { id, at: nowSeconds(), why: "removed" as const }].slice(-ENDED_KEPT);
         this.save(data);
         this.#broadcastEvent({ type: "login_sessions" });
-        await this.schedule(data);
+        await this.schedule();
       }
       return denied();
     }
@@ -686,7 +691,7 @@ export class Account extends DurableObject<Env> {
         data.ended = [...(data.ended ?? []), { id, at: nowSeconds(), why: "removed" as const }].slice(-ENDED_KEPT);
         this.save(data);
       }
-      await this.schedule(data);
+      await this.schedule();
     });
   }
 
@@ -727,7 +732,12 @@ export class Account extends DurableObject<Env> {
       // slept with the answer on its way sends the same request again minutes later (2026-10-03, 142 s), and it never
       // got the credential it is now offered, so nobody else can have used it. Its access credential is made again.
       if (session.retry?.hash === hash) {
-        const answer = await unseal(this.env, session.retry.response);
+        let answer: Tokens;
+        try {
+          answer = await unseal(this.env, session.retry.response);
+        } catch {
+          return outcome(reply({ error: "retry_unreadable" }, 503), "retry_unreadable", rotated);
+        }
         if (session.retry.until > now) return outcome(reply(answer), "retried", rotated);
         return outcome(reply({ ...answer, ...(await this.access(data, session)) }), "retried_late", rotated);
       }
@@ -735,6 +745,7 @@ export class Account extends DurableObject<Env> {
         // A validly signed older refresh credential outside the exact retry is
         // evidence of reuse. Revoke the family, including its access credentials.
         await this.revoke(data, session.id, "reused");
+        await this.schedule();
         return outcome(reply({ error: "refresh_reused" }, 401), "reused", { "stillfail.auth.generation": session.generation, ...rotated });
       }
       session.generation++;
@@ -752,7 +763,7 @@ export class Account extends DurableObject<Env> {
       };
       session.refreshHash = await digest(tokens.refresh_token);
       this.save(data);
-      await this.schedule(data);
+      await this.schedule();
       return outcome(reply(tokens), "rotated", { "stillfail.auth.generation": session.generation, ...rotated });
     });
   }
@@ -791,32 +802,44 @@ export class Account extends DurableObject<Env> {
     // Even a previously rotated credential may revoke its own session; it may
     // revoke other sessions only while it is the current refresh credential.
     const hash = await digest(token);
-    const data = this.data();
-    if (!data || data.sub !== claims.sub) return denied();
-    const session = this.session(data, claims);
-    if (all && (!session || session.refreshHash !== hash)) return denied();
-    await this.revoke(data, all ? undefined : claims.sid, all ? "logout_all" : "logout");
-    await this.schedule(data);
-    return reply({ revoked: true, scope: all ? "account" : "session" });
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const data = this.data();
+      if (!data || data.sub !== claims.sub) return denied();
+      const session = this.session(data, claims);
+      if (all && (!session || session.refreshHash !== hash)) return denied();
+      await this.revoke(data, all ? undefined : claims.sid, all ? "logout_all" : "logout");
+      await this.schedule();
+      return reply({ revoked: true, scope: all ? "account" : "session" });
+    });
   }
 
   /** The account deleted itself (DELETE /v1/me, once the Directory let it go): every session ends and nothing of it is kept. */
   async erase(): Promise<void> {
-    const data = this.data();
-    if (data) await this.revoke(data, undefined, "removed");
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
-    this.#liveSockets();
+    return this.ctx.blockConcurrencyWhile(async () => {
+      this.#betaTold++;
+      const data = this.data();
+      if (data) await this.revoke(data, undefined, "removed");
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      this.#lastSeenAt = null;
+      this.#active.clear();
+      this.#toldMeanwhile = [];
+      this.#quotas.clear();
+      this.#presenceMinute = { minute: -1, count: 0 };
+      this.#liveSockets();
+    });
   }
 
   async administer(blocked: boolean): Promise<Response> {
-    const data = this.data();
-    if (!data) return reply({ error: "account_not_found" }, 404);
-    data.blocked = blocked;
-    if (blocked) await this.revoke(data, undefined, "blocked");
-    else this.save(data);
-    await this.schedule(data);
-    return reply({ blocked: data.blocked });
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const data = this.data();
+      if (!data) return reply({ error: "account_not_found" }, 404);
+      data.blocked = blocked;
+      if (blocked) await this.revoke(data, undefined, "blocked");
+      else this.save(data);
+      await this.schedule();
+      return reply({ blocked: data.blocked });
+    });
   }
 
   private async prune(data: AccountData) {
@@ -824,14 +847,16 @@ export class Account extends DurableObject<Env> {
     const ended = data.sessions.filter((s) => s.expires <= now || s.idle <= now).map((s) => s.id);
     if (ended.length === 0) return;
     data.sessions = data.sessions.filter((s) => s.expires > now && s.idle > now);
+    for (const id of ended) this.#active.delete(id);
     this.#liveSockets();
     // Keep the ended ids until the Directory has taken them: a failed call must leave the next alarm able to retry.
     await this.env.DIRECTORY.getByName("primary").revokeSessions(data.sub, ended);
     this.save(data);
     this.#broadcastEvent({ type: "login_sessions" });
   }
-  private async schedule(data: AccountData) {
-    const deadlines = data.sessions.flatMap((s) => [s.expires, s.idle]);
+  private async schedule() {
+    const data = this.data();
+    const deadlines = data && Array.isArray(data.sessions) ? data.sessions.flatMap((s) => [s.expires, s.idle]) : [];
     if (deadlines.length) await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(...deadlines) * 1000));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -840,7 +865,7 @@ export class Account extends DurableObject<Env> {
       const data = this.data();
       if (data) {
         await this.prune(data);
-        await this.schedule(data);
+        await this.schedule();
       }
     });
   }
@@ -853,7 +878,11 @@ export class Account extends DurableObject<Env> {
    */
   async live(claims: Claims, testChannel = false, quota: boolean | "credential" = false, requestId?: string): Promise<Live> {
     if (!this.session(this.data(), claims)) return false;
-    if (testChannel && !(await this.beta(claims.sub))) return "not_beta";
+    if (testChannel) {
+      const allowed = await this.beta(claims.sub);
+      if (!this.session(this.data(), claims)) return false;
+      if (!allowed) return "not_beta";
+    }
     const bucket = quota === "credential" ? "quota-credential" : quota ? "quota-lock" : "quota";
     return this.charge(bucket, requestId) ? true : "limited";
   }
@@ -899,10 +928,14 @@ export class Account extends DurableObject<Env> {
     const data = this.data();
     return this.ctx.getWebSockets().filter((ws) => {
       if (ws.readyState !== WebSocket.OPEN) return false;
-      const claims = ws.deserializeAttachment() as Pick<Claims, "sub" | "sid">;
-      if (this.session(data, claims)) return true;
+      const claims = ws.deserializeAttachment() as Pick<Claims, "sub" | "sid"> | null;
+      if (claims && this.session(data, claims)) return true;
       // Connections from before the session was kept reconnect and are checked there too.
-      ws.close(1008, "session ended");
+      try {
+        ws.close(1008, "session ended");
+      } catch {
+        // Closed already.
+      }
       return false;
     });
   }
@@ -925,7 +958,11 @@ export class Account extends DurableObject<Env> {
   private async events(request: Request): Promise<Response> {
     const claims = { sub: header(request, "sub") ?? "", sid: header(request, "sid") ?? "" };
     if (!this.session(this.data(), claims)) return denied();
-    if (header(request, "channel") === "beta" && !(await this.beta(claims.sub))) return reply({ error: "not_beta" }, 403);
+    if (header(request, "channel") === "beta") {
+      const allowed = await this.beta(claims.sub);
+      if (!this.session(this.data(), claims)) return denied();
+      if (!allowed) return reply({ error: "not_beta" }, 403);
+    }
     if (!this.charge("quota", header(request, "request-id") ?? undefined)) return limited(minuteLeft());
     const now = nowSeconds();
     // Another socket while one is open and was noted within the window: the Directory tells this object already, and
@@ -942,7 +979,6 @@ export class Account extends DurableObject<Env> {
       throw error;
     }
     this.#opening--;
-    this.#lastSeenAt = nowSeconds();
     // The latest opening's, whichever answer came last (sockets opening together, given one, write it once).
     const kept = this.ctx.storage.kv.get<number>("events-gen");
     const latest = Math.max(gen, kept ?? 0);
@@ -951,10 +987,14 @@ export class Account extends DurableObject<Env> {
     if (!this.session(this.data(), claims)) {
       if (this.#opening === 0) {
         this.#toldMeanwhile = [];
-        if (this.#liveSockets().length === 0) await this.env.DIRECTORY.getByName("primary").closed(claims.sub, latest);
+        if (this.#liveSockets().length === 0) {
+          this.#lastSeenAt = null;
+          await this.env.DIRECTORY.getByName("primary").closed(claims.sub, latest);
+        }
       }
       return denied();
     }
+    this.#lastSeenAt = nowSeconds();
     return this.#accept(request, claims);
   }
 
@@ -999,13 +1039,13 @@ export class Account extends DurableObject<Env> {
   /** Its last socket gone: the Directory need not tell it what is for them (the latest opening's, so not one after). */
   async #closed(gone: WebSocket): Promise<void> {
     // (an app whose events socket went is not in front any more, unless the same sign-in keeps another open)
-    const goneSid = (gone.deserializeAttachment() as { sid?: string } | null)?.sid;
+    const att = gone.deserializeAttachment() as { sub?: string; sid?: string } | null;
+    const goneSid = att?.sid;
     if (goneSid && !this.ctx.getWebSockets().some((ws) => ws !== gone && ws.readyState === WebSocket.OPEN && (ws.deserializeAttachment() as { sid?: string } | null)?.sid === goneSid)) this.#active.delete(goneSid);
     if (this.ctx.getWebSockets().some((ws) => ws !== gone && ws.readyState === WebSocket.OPEN)) return;
     this.#lastSeenAt = null;
-    const { sub } = gone.deserializeAttachment() as { sub: string };
     const gen = this.ctx.storage.kv.get<number>("events-gen");
-    if (gen !== undefined) await this.env.DIRECTORY.getByName("primary").closed(sub, gen);
+    if (att?.sub && gen !== undefined) await this.env.DIRECTORY.getByName("primary").closed(att.sub, gen);
   }
 
   /**
@@ -1036,12 +1076,19 @@ export class Account extends DurableObject<Env> {
     return 204;
   }
 
-  /** Its apps in front now (`presence`), those not said again within PRESENCE_KEEP_MS let go: what a push asks (push.ts). */
+  /** Its apps in front now (`presence`), those not said again within PRESENCE_KEEP_MS or whose session ended let go: what a push asks (push.ts). */
   activePresence(): ActivePresence[] {
+    if (this.#active.size === 0) return [];
     const now = clock.now();
+    const nowSec = nowSeconds();
+    const data = this.data();
+    const live =
+      data && !data.blocked
+        ? new Set(data.sessions.filter((s) => s.expires > nowSec && s.idle > nowSec).map((s) => s.id))
+        : null;
     const out: ActivePresence[] = [];
     for (const [sid, a] of this.#active) {
-      if (a.expiresAt <= now) this.#active.delete(sid);
+      if (a.expiresAt <= now || !live?.has(sid)) this.#active.delete(sid);
       else out.push({ sid: a.sid, app: a.app, workspace: a.workspace, chat: a.chat });
     }
     return out;
@@ -1067,10 +1114,22 @@ export class Account extends DurableObject<Env> {
     if (new URL(request.url).pathname === "/events") return this.events(request);
     const token = bearerToken(request);
     const claims = token ? await verifyToken(this.env, token, "access") : null;
-    const data = this.data();
-    if (!claims || !this.session(data, claims)) return denied();
-    if (!this.charge()) return limited(minuteLeft());
+    if (!claims) return denied();
     const path = new URL(request.url).pathname;
+    const target = /^\/v1\/auth\/sessions\/([0-7][0-9A-HJKMNP-TV-Z]{25})$/.exec(path)?.[1];
+    if (target && request.method === "DELETE") {
+      return this.ctx.blockConcurrencyWhile(async () => {
+        const data = this.data();
+        if (!this.session(data, claims)) return denied();
+        if (!this.charge()) return limited(minuteLeft());
+        await this.revoke(data!, target, "removed");
+        await this.schedule();
+        return reply({ revoked: true });
+      });
+    }
+    const data = this.data();
+    if (!this.session(data, claims)) return denied();
+    if (!this.charge()) return limited(minuteLeft());
     if (path === "/v1/auth/session" && request.method === "GET")
       return reply({
         subject: claims.sub,
@@ -1093,12 +1152,6 @@ export class Account extends DurableObject<Env> {
             current: s.id === claims.sid,
           })),
       });
-    const target = /^\/v1\/auth\/sessions\/([0-7][0-9A-HJKMNP-TV-Z]{25})$/.exec(path)?.[1];
-    if (target && request.method === "DELETE") {
-      await this.revoke(data!, target, "removed");
-      await this.schedule(data!);
-      return reply({ revoked: true });
-    }
     return reply({ error: "not_found" }, 404);
   }
 }

@@ -1,3 +1,26 @@
+import "base_codec"
+import "host_runtime"
+import "station_devices"
+import "station_sys"
+
+fn test_atv_cred_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-atv-" + tag + "-" + clock_monotonic_us().to_string() + "-" + station_sys::random_hex(4).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = (i + 1).to_byte() }
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/secret.key", seed, mode=384), "write secret.key")
+  dir
+}
+
+fn cleanup_atv_cred_dir(dir : String, ids : Array[String]) -> Unit {
+  for id in ids { let _ = station_sys::unlink(dir + "/devices/credentials/" + id + ".enc") }
+  let _ = station_sys::rmdir(dir + "/devices/credentials")
+  let _ = station_sys::rmdir(dir + "/devices")
+  let _ = station_sys::unlink(dir + "/mesh/secret.key")
+  let _ = station_sys::rmdir(dir + "/mesh")
+  let _ = station_sys::rmdir(dir)
+}
+
 test "Android TV uses adb.exe and a loopback server with the win32 platform name" {
   let windows = adb_windows("win32")
   debug_assert(windows && !adb_windows("linux"),"use the station's Windows platform name")
@@ -7,4 +30,165 @@ test "Android TV uses adb.exe and a loopback server with the win32 platform name
   let adb = AndroidAdb::{binary:executable,socket:"",port:49152,keys:"D:/keys"}
   debug_assert(adb.command(["server","nodaemon"]) == [executable,"-P","49152","server","nodaemon"],"the server binds the selected port")
   debug_assert(adb.options().env_set.get("ADB_SERVER_SOCKET") == Some("tcp:127.0.0.1:49152"),"clients use the same private server")
+}
+
+test "android_adb_target ignores null adb credentials and defaults missing or non-positive port to 5555" (w : World) {
+  station_sys::set_world(w)
+  let dir = test_atv_cred_dir("target")
+  let ids : Array[String] = []
+  let ws = "ws-atv"
+
+  // 1. {"adb": null, "atv_remote": {...}} falls back to device.protocols/device.target.
+  let id_null = "1111111111111111"
+  ids.push(id_null)
+  let null_creds = base_codec::json_obj([
+    ("adb", base_codec::json_null()),
+    ("atv_remote", base_codec::json_obj([("host", base_codec::json_str("192.168.1.5"))])),
+  ])
+  debug_assert(keep_device_credentials(dir, ws, id_null, null_creds).is_ok(), "keep null adb creds")
+  let dev_with_adb = AndroidTvDevice::{ id: id_null, workspace: ws, target: "192.168.1.5:5555", protocols: ["atv_remote", "adb"] }
+  match android_adb_target(dir, dev_with_adb, false) {
+    Ok(t) => debug_assert(t.host == "192.168.1.5" && t.port == 5555, "null adb falls back to device target")
+    Err(e) => panic("expected fallback target for null adb, got " + e.code + ": " + e.message)
+  }
+  let dev_remote_only = AndroidTvDevice::{ id: id_null, workspace: ws, target: "192.168.1.5", protocols: ["atv_remote"] }
+  match android_adb_target(dir, dev_remote_only, true) {
+    Err(e) => debug_assert(e.code == "not_supported", "shot=true without adb returns not_supported, got " + e.code)
+    Ok(_) => panic("expected not_supported for remote-only screenshot")
+  }
+  match android_adb_target(dir, dev_remote_only, false) {
+    Err(e) => debug_assert(e.code == "auth_failed", "shot=false without adb returns auth_failed, got " + e.code)
+    Ok(_) => panic("expected auth_failed for remote-only adb target")
+  }
+
+  // 2. {"adb": {"host": "192.168.1.5"}} without port defaults to 5555.
+  let id_no_port = "2222222222222222"
+  ids.push(id_no_port)
+  let no_port_creds = base_codec::json_obj([
+    ("adb", base_codec::json_obj([("host", base_codec::json_str("192.168.1.5"))])),
+  ])
+  debug_assert(keep_device_credentials(dir, ws, id_no_port, no_port_creds).is_ok(), "keep missing port creds")
+  let dev_no_port = AndroidTvDevice::{ id: id_no_port, workspace: ws, target: "192.168.1.5", protocols: ["adb"] }
+  match android_adb_target(dir, dev_no_port, false) {
+    Ok(t) => debug_assert(t.host == "192.168.1.5" && t.port == 5555, "missing adb.port defaults to 5555")
+    Err(e) => panic("expected 5555 default for missing port, got " + e.code + ": " + e.message)
+  }
+
+  // 3. Non-positive adb.port (0 and -5) defaults to 5555, while out-of-range (>65535) still rejects.
+  let id_zero_port = "3333333333333333"
+  ids.push(id_zero_port)
+  let zero_port_creds = base_codec::json_obj([
+    ("adb", base_codec::json_obj([("host", base_codec::json_str("192.168.1.5")), ("port", base_codec::json_int(0))])),
+  ])
+  debug_assert(keep_device_credentials(dir, ws, id_zero_port, zero_port_creds).is_ok(), "keep zero port creds")
+  let dev_zero = AndroidTvDevice::{ id: id_zero_port, workspace: ws, target: "192.168.1.5", protocols: ["adb"] }
+  match android_adb_target(dir, dev_zero, false) {
+    Ok(t) => debug_assert(t.host == "192.168.1.5" && t.port == 5555, "zero adb.port defaults to 5555")
+    Err(e) => panic("expected 5555 default for zero port, got " + e.code + ": " + e.message)
+  }
+
+  let id_neg_port = "4444444444444444"
+  ids.push(id_neg_port)
+  let neg_port_creds = base_codec::json_obj([
+    ("adb", base_codec::json_obj([("host", base_codec::json_str("fe80::1")), ("port", base_codec::json_int(-5))])),
+  ])
+  debug_assert(keep_device_credentials(dir, ws, id_neg_port, neg_port_creds).is_ok(), "keep negative port creds")
+  let dev_neg = AndroidTvDevice::{ id: id_neg_port, workspace: ws, target: "[fe80::1]", protocols: ["adb"] }
+  match android_adb_target(dir, dev_neg, false) {
+    Ok(t) => debug_assert(t.host == "fe80::1" && t.port == 5555 && t.serial() == "[fe80::1]:5555", "negative port with IPv6 defaults to 5555")
+    Err(e) => panic("expected 5555 default for negative IPv6 port, got " + e.code + ": " + e.message)
+  }
+
+  let id_bad_port = "5555555555555555"
+  ids.push(id_bad_port)
+  let bad_port_creds = base_codec::json_obj([
+    ("adb", base_codec::json_obj([("host", base_codec::json_str("192.168.1.5")), ("port", base_codec::json_int(99999))])),
+  ])
+  debug_assert(keep_device_credentials(dir, ws, id_bad_port, bad_port_creds).is_ok(), "keep out-of-range port creds")
+  let dev_bad = AndroidTvDevice::{ id: id_bad_port, workspace: ws, target: "192.168.1.5", protocols: ["adb"] }
+  match android_adb_target(dir, dev_bad, false) {
+    Err(e) => debug_assert(e.code == "invalid_params", "out-of-range adb.port rejected with invalid_params")
+    Ok(_) => panic("expected invalid_params for port 99999")
+  }
+
+  cleanup_atv_cred_dir(dir, ids)
+}
+
+test "android_tv_control ignores null credentials and routes launch url to atv_remote" (w : World) {
+  station_sys::set_world(w)
+  let dir = test_atv_cred_dir("control")
+  let ids : Array[String] = []
+  let ws = "ws-atv"
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+
+  // 1. {"adb": null} with no protocols does not count as paired ADB.
+  let id_null_adb = "6666666666666666"
+  ids.push(id_null_adb)
+  debug_assert(keep_device_credentials(dir, ws, id_null_adb, base_codec::json_obj([("adb", base_codec::json_null())])).is_ok(), "keep null adb")
+  let dev_null_adb = AndroidTvDevice::{ id: id_null_adb, workspace: ws, target: "192.168.1.5", protocols: [] }
+  match android_tv_control(w, stop, dir, dev_null_adb, "apps", base_codec::json_obj([])) {
+    Err(e) => debug_assert(e.code == "not_supported", "null adb rejects adb-only apps with not_supported, got " + e.code)
+    Ok(_) => panic("expected not_supported for null adb apps")
+  }
+  match android_tv_control(w, stop, dir, dev_null_adb, "status", base_codec::json_obj([])) {
+    Err(e) => debug_assert(e.code == "auth_failed", "null adb rejects status with auth_failed, got " + e.code)
+    Ok(_) => panic("expected auth_failed for null adb status")
+  }
+
+  // 2. {"atv_remote": null, "adb": {...}} skips Remote v2 and falls through to ADB.
+  let id_null_remote = "7777777777777777"
+  ids.push(id_null_remote)
+  let null_remote_creds = base_codec::json_obj([
+    ("atv_remote", base_codec::json_null()),
+    ("adb", base_codec::json_obj([("host", base_codec::json_str("bad;host")), ("port", base_codec::json_int(5555))])),
+  ])
+  debug_assert(keep_device_credentials(dir, ws, id_null_remote, null_remote_creds).is_ok(), "keep null atv_remote")
+  let dev_null_remote = AndroidTvDevice::{ id: id_null_remote, workspace: ws, target: "127.0.0.1", protocols: ["adb"] }
+  match android_tv_control(w, stop, dir, dev_null_remote, "status", base_codec::json_obj([])) {
+    Err(e) => debug_assert(e.code == "invalid_params", "null atv_remote falls through to ADB target, got " + e.code + ": " + e.message)
+    Ok(_) => panic("expected invalid_params from ADB fallback")
+  }
+
+  // 3. Dual-paired TV routes launch { url } (and empty app + url) to atv_remote, and package names to ADB.
+  let id_dual = "8888888888888888"
+  ids.push(id_dual)
+  let dual_creds = base_codec::json_obj([
+    ("atv_remote", base_codec::json_obj([("host", base_codec::json_str("127.0.0.1")), ("remotePort", base_codec::json_int(6466))])),
+    ("adb", base_codec::json_obj([("host", base_codec::json_str("bad;host")), ("port", base_codec::json_int(5555))])),
+  ])
+  debug_assert(keep_device_credentials(dir, ws, id_dual, dual_creds).is_ok(), "keep dual creds")
+  let dev_dual = AndroidTvDevice::{ id: id_dual, workspace: ws, target: "127.0.0.1", protocols: ["atv_remote", "adb"] }
+  match android_tv_control(w, stop, dir, dev_dual, "launch", base_codec::json_obj([("url", base_codec::json_str("https://example.com/watch"))])) {
+    Err(e) => debug_assert(e.code == "connection_error", "launch { url } routes to atv_remote first, got " + e.code + ": " + e.message)
+    Ok(_) => panic("expected cancelled atv_remote connection_error for launch url")
+  }
+  match android_tv_control(w, stop, dir, dev_dual, "launch", base_codec::json_obj([("app", base_codec::json_str("  ")), ("url", base_codec::json_str("https://example.com/watch"))])) {
+    Err(e) => debug_assert(e.code == "connection_error", "launch { app: empty, url } routes to atv_remote first, got " + e.code + ": " + e.message)
+    Ok(_) => panic("expected cancelled atv_remote connection_error for empty app + url")
+  }
+  match android_tv_control(w, stop, dir, dev_dual, "launch", base_codec::json_obj([("app", base_codec::json_str("com.netflix.ninja"))])) {
+    Err(e) => debug_assert(e.code == "invalid_params", "launch { app: package } routes to ADB, got " + e.code + ": " + e.message)
+    Ok(_) => panic("expected ADB invalid_params for package launch")
+  }
+
+  cleanup_atv_cred_dir(dir, ids)
+}
+
+test "AndroidControls launch falls back from blank app to url" {
+  let commands : Array[Array[String]] = []
+  let shell = AndroidControls::{
+    exec: fn(cmd : Array[String]) -> Result[String, station_devices::AndroidTvError] {
+      commands.push(cmd)
+      Ok("")
+    },
+  }
+  match shell.run("launch", base_codec::json_obj([("app", base_codec::json_str("  ")), ("url", base_codec::json_str("https://example.com/v"))]), "192.168.1.5:5555") {
+    Ok(out) => {
+      debug_assert(tv_string(out, "launched") == "https://example.com/v", "blank app falls back to url")
+      debug_assert(tv_string(out, "via") == "view_intent", "url launches via view_intent")
+      debug_assert(commands.length() == 1 && commands[0][0] == "am", "runs am start for url")
+    }
+    Err(e) => panic("expected launch url fallback to succeed, got " + e.code + ": " + e.message)
+  }
 }

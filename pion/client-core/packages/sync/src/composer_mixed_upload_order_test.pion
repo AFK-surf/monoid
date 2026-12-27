@@ -1,0 +1,167 @@
+import "base_codec"
+import "effect"
+import "present"
+import "views"
+
+test "composer mixed upload order: middle clip B stays between A and C with the same file name" {
+  check_mixed_clip_order(["A", "B", "C"], 1)
+}
+
+test "composer mixed upload order: first clip A has an explicit zero before ready B" {
+  check_mixed_clip_order(["A", "B"], 0)
+}
+
+test "composer mixed upload order: agyFileInput keeps A before B when the words go as a file" {
+  check_mixed_clip_order(["A", "B"], 0, words_as_file=true)
+}
+
+fn check_mixed_clip_order(ids : Array[String], pending_slot : Int, words_as_file~ : Bool = false) -> Unit {
+  let rt = effect::Runtime::new()
+  let st = AgStation::new()
+  let runtime = if words_as_file { "agy" } else { "codex" }
+  let core = ag_core(rt, SimAccountDb::new(rt), st, runtime, words_as_file)
+  let station = ch_st("st1")
+  let key = station + ":c-1"
+  core.note_station_link(station, ConnectionState::Connected)
+  let initial = b6e1a_cm_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + key + "\"}}")
+  let words = if words_as_file { "先看 A\n再看 \"B\"" } else { "" }
+  if words_as_file {
+    cs_must(core.agy_file_input(CH_WS), "agyFileInput must be on")
+    let quoted = base_codec::json_stringify(base_codec::json_str(words))
+    let _ = ch_ok(core, 100, "composer.text", "{\"key\":\"" + key + "\",\"text\":" + quoted + "}")
+  }
+
+  // Same names and sizes. Tie each reply to its upload key and actual bytes.
+  let data = ["abc", "def", "ghi"]
+  let paths = ["/srv/w/uploads/v17.mp4", "/srv/w/uploads/v03.mp4", "/srv/w/uploads/v11.mp4"]
+  let part = fn(i : Int) -> String { "/uploads/parts?id=" + views::upload_key_of(station, ids[i]) + "&" }
+  for i in 0..<ids.length() {
+    let add = "{\"id\":" + (101 + i).to_string() + ",\"call\":\"composer.add\",\"params\":{\"key\":\"" + key +
+    "\",\"station\":\"" + station + "\",\"files\":[{\"id\":\"" + ids[i] +
+    "\",\"name\":\"clip.mp4\",\"size\":3,\"blob\":{\"hostBytes\":[0,3],\"type\":\"video/mp4\"}}]}}"
+    let _ = b6e1a_cm_ok(core, add, bytes=Some(data[i].to_bytes()))
+    let _ = rt.run_ready()
+  }
+  let finish = fn(i : Int) -> Unit {
+    let (path, bytes) = st.waiting("POST", part(i))
+    cs_must(bytes.to_bytes() == data[i].to_bytes(), "wrong bytes for " + ids[i])
+    st.answer("POST", path, 200, "{\"have\":3,\"file\":{\"name\":\"clip.mp4\",\"size\":3,\"path\":\"" + paths[i] + "\"}}")
+    let _ = rt.run_ready()
+  }
+  for i in 0..<ids.length() {
+    cs_must(st.count("POST", part(i)) == 1, "one upload for " + ids[i])
+    if i != pending_slot { finish(i) }
+  }
+
+  let draft = present::cj_arr(b6e1a_cm_sub_val(core, 1, initial), "files")
+  cs_must(draft.length() == ids.length(), "missing draft clip")
+  for i in 0..<ids.length() {
+    cs_must(j_opt_str(draft[i], "id") == Some(ids[i]), "draft order changed at " + ids[i])
+  }
+  let taken = cs_take(core, 200, key, station)
+  let ready = present::cj_arr(taken, "attachments")
+  let pending = present::cj_arr(taken, "uploads")
+  let text = b6e1a_cm_str(taken, "text")
+  cs_must(text == words, "take changed the words")
+  cs_must(pending.length() == 1 && j_opt_str(pending[0], "id") == Some(ids[pending_slot]), "wrong pending clip")
+  cs_must(ready.length() == ids.length() - 1, "wrong ready count")
+  for i in 0..<ready.length() {
+    let slot = if i < pending_slot { i } else { i + 1 }
+    cs_must(j_opt_str(ready[i], "path") == Some(paths[slot]), "wrong ready clip at " + i.to_string())
+  }
+
+  ag_send(core, 201, text, more=",\"serialized\":true,\"attachments\":" + cs_field(taken, "attachments") +
+    ",\"quotes\":" + cs_field(taken, "quotes") + ",\"uploads\":" + cs_field(taken, "uploads"))
+  let _ = rt.run_ready()
+  let send = "/threads/4/messages"
+  let rows = b6e1a_cm_outbox_rows(core, station, 4)
+  cs_must(rows.length() == 1 && st.count("POST", send) == 0, "one message must wait")
+  let client_key = b6e1a_cm_str(rows[0], "clientKey")
+  let (word_path, name) = if words_as_file {
+    let generated = finish_mixed_clip_text(rt, core, st, rows[0], words)
+    cs_must(st.count("POST", send) == 0, "must still wait for A")
+    generated
+  } else { ("", "") }
+  finish(pending_slot)
+
+  let extra = if words_as_file { 1 } else { 0 }
+  cs_must(st.count("POST", "/uploads") == ids.length() + extra, "unexpected upload count")
+  let posted : Array[base_codec::Json] = []
+  for i in 0..<st.asked.length() {
+    let (m, p, body, _) = st.asked[i]
+    if m == "POST" && p.starts_with("/threads/") && p.ends_with("/messages") {
+      cs_must(p == send, "wrong destination")
+      posted.push(b6e1a_cm_parse(body))
+    }
+  }
+  cs_must(posted.length() == 1, "expected one message")
+  let msg = posted[0]
+  cs_must(client_key.length() > 0 && j_opt_str(msg, "clientKey") == Some(client_key), "wrong queued message")
+  cs_must(base_codec::json_get(msg, "uploads").is_none() && base_codec::json_get(msg, "inlineUpload").is_none(), "queue fields leaked")
+  if words_as_file { cs_must(j_opt_str(msg, "text") == Some(""), "expected an explicit empty text field") }
+  let files = present::cj_arr(msg, "attachments")
+  cs_must(files.length() == ids.length() + extra, "wrong attachment count")
+  // Compare the user's clips in order, allowing the one generated text file in any slot.
+  let clips : Array[String] = []
+  for f in files {
+    let path = b6e1a_cm_str(f, "path")
+    if words_as_file && path == word_path {
+      cs_must(j_opt_str(f, "name") == Some(name) && b6e1a_cm_int(f, "size", -1) == words.to_bytes().length(), "wrong text attachment")
+    } else {
+      cs_must(j_opt_str(f, "name") == Some("clip.mp4") && b6e1a_cm_int(f, "size", -1) == 3, "wrong clip metadata")
+      clips.push(path)
+    }
+  }
+  core.stop()
+  cs_must(clips.length() == ids.length(), "only the generated text file may be extra")
+  for i in 0..<ids.length() {
+    cs_must(clips[i] == paths[i], "expected " + ids[i] + " at slot " + i.to_string() + ", got " + clips[i])
+  }
+  // A missing position means an old queue entry. Require a numeric zero in the first-slot case.
+  if pending_slot == 0 && !words_as_file {
+    match base_codec::json_get(pending[0], "attachmentsBefore") {
+      Some(base_codec::Json::Num(n, _)) => cs_must(n == 0.0, "A must have zero ready clips before it")
+      _ => panic("expected an explicit numeric attachmentsBefore for A")
+    }
+  }
+}
+
+fn finish_mixed_clip_text(
+  rt : effect::Runtime,
+  core : ClientCore,
+  st : AgStation,
+  row : base_codec::Json,
+  words : String,
+) -> (String, String) {
+  cs_must(j_opt_str(row, "text") == Some(words), "wrong queued words")
+  let size = words.to_bytes().length()
+  let inline_id = b6e1a_cm_str(row, "inlineUpload")
+  let uploads = present::cj_arr(row, "uploads")
+  cs_must(inline_id.starts_with("agi-") && uploads.length() == 2, "A and a generated upload")
+  let names : Array[String] = []
+  for u in uploads {
+    if j_opt_str(u, "id") == Some(inline_id) {
+      cs_must(b6e1a_cm_int(u, "size", -1) == size, "wrong size for queued text")
+      names.push(b6e1a_cm_str(u, "name"))
+    } else {
+      cs_must(j_opt_str(u, "id") == Some("A"), "lost A in queue")
+    }
+  }
+  cs_must(names.length() == 1 && views::is_agy_file_input_name(names[0]), "one generated text file")
+  let name = names[0]
+  let requests : Array[String] = []
+  for i in 0..<st.asked.length() {
+    let (m, p, body, _) = st.asked[i]
+    if m == "POST" && p.starts_with("/uploads/parts?id=") && p.ends_with("&name=" + name + "&size=" + size.to_string() + "&offset=0") {
+      cs_must(body.to_bytes() == words.to_bytes(), "uploaded text differs from the draft")
+      requests.push(p)
+    }
+  }
+  cs_must(requests.length() == 1, "wait for the text upload")
+  let word_path = "/srv/w/.stillfail/uploads/" + name
+  let file = "{\"path\":\"" + word_path + "\",\"name\":\"" + name + "\",\"size\":" + size.to_string() + "}"
+  st.answer("POST", requests[0], 200, "{\"have\":" + size.to_string() + ",\"file\":" + file + "}")
+  let _ = rt.run_ready()
+  cs_must(core.agy_text_of(ch_st("st1"), word_path) == Some(words), "words missing at the returned path")
+  (word_path, name)
+}

@@ -5,7 +5,7 @@
 // - All 11 `#live` `tell` ops: `arm`, `begun`, `count`, `disarm`, `held`, `length`, `log`,
 //   `pending`, `told`, `unfollow`, `watching`.
 // - `LiveFsWatchHub` + `FsWatchPort` wiring `station_sys::fs_watch_open` `event_id`s to real
-//   `dispatch_fs_event(event_id, kind)` callbacks (supporting `Rename` re-arming & `.zst` fallback).
+//   `dispatch_fs_event(event_id, kind)` callbacks (supporting `Rename`/`Error`/`Overflow` re-arming & `.zst` fallback).
 
 import "base_codec"
 import "station_common"
@@ -64,7 +64,7 @@ pub fn LiveFsWatchHub::active_count(self : LiveFsWatchHub) -> Int {
 }
 
 /// Route an incoming `station_sys::SysEvent::FsChange(kind, _name)` for `event_id` into the
-/// registered `LiveHost` watch callback (triggering `rename` re-arming + `soon(key)`).
+/// registered `LiveHost` watch callback (triggering re-arming on `Rename`/`Error`/`Overflow` + `soon(key)`).
 /// Returns `true` if `event_id` matched an active watch.
 pub fn LiveFsWatchHub::dispatch_fs_event(
   self : LiveFsWatchHub,
@@ -75,11 +75,13 @@ pub fn LiveFsWatchHub::dispatch_fs_event(
     Some(s) => s
     None => return false
   }
-  let is_rename = match kind {
+  let should_rearm = match kind {
     station_sys::FsChangeKind::Rename => true
-    _ => false
+    station_sys::FsChangeKind::Error => true
+    station_sys::FsChangeKind::Overflow => true
+    station_sys::FsChangeKind::Change => false
   }
-  (slot.on_change)(is_rename)
+  (slot.on_change)(should_rearm)
   true
 }
 

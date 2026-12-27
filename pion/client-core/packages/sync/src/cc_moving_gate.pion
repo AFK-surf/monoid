@@ -12,6 +12,7 @@
 // `write-classes.json` classes a write: `call_doing_written`) is refused `chat_moving` before it is under way or sent.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "present"
@@ -139,14 +140,14 @@ fn ClientCore::add_chat_move_key(self : ClientCore, moves : Array[(String, base_
 /// `#movingNow`: the chat of `keys` of `station` going to another station now, as its overview's move part `part` says
 /// (`views::moving_of`), else as a move of it asked here says, till its station says what came of it. `check`: offline or awaiting
 /// the new connection's overview; `brief`: a list's row, without how far.
-fn ClientCore::moving_now(self : ClientCore, station : String, part : base_codec::Json, keys : Array[String], check : String, brief : Bool, lang : String) -> Option[base_codec::Json] {
+fn ClientCore::moving_now(self : ClientCore, station : String, part : base_codec::Json, keys : Array[String], check : String, brief : Bool, lang : String) -> Option[core_bus::TypedChatMoving] {
   let ws = moving_ws_of(station)
   let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id) }
   match views::moving_of(present::cj_get(part, "chats").unwrap_or(base_codec::Json::Null), keys, named, lang, offline=check == "offline", checking=check == "checking", brief=brief) {
     Some(m) => {
       if brief || check != "" { return Some(m) }
       let role = self.choose_role(ws)
-      return Some(present::cj_with(m, "canMove", base_codec::json_bool(role == "owner" || role == "admin")))
+      return Some(core_bus::TypedChatMoving::{ ..m, can_move: Some(role == "owner" || role == "admin") })
     }
     None => ()
   }
@@ -157,14 +158,11 @@ fn ClientCore::moving_now(self : ClientCore, station : String, part : base_codec
 }
 
 /// A move asked here as its chat shows it (`movingAsked`): none where its station said it failed after the ask.
-fn ClientCore::moving_asked_shown(self : ClientCore, station : String, part : base_codec::Json, keys : Array[String], asked : MoveAsked, check : String, lang : String) -> Option[base_codec::Json] {
+fn ClientCore::moving_asked_shown(self : ClientCore, station : String, part : base_codec::Json, keys : Array[String], asked : MoveAsked, check : String, lang : String) -> Option[core_bus::TypedChatMoving] {
   let ws = moving_ws_of(station)
   let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id) }
   match views::move_failed_of(present::cj_get(part, "failed").unwrap_or(base_codec::Json::Null), keys, named, fn(_k : String) -> Double { 0.0 }) {
-    Some(f) => match present::cj_num(f, "at") {
-      Some(at) => if at > asked.failed_before { return None }
-      None => ()
-    }
+    Some(f) => if f.at.to_double() > asked.failed_before { return None }
     None => ()
   }
   let listed = named(asked.to)
@@ -361,7 +359,7 @@ fn ClientCore::moving_refusal(self : ClientCore, station : String, keys : Array[
   match self.moving_now(station, self.moving_part(station), keys, "", true, self.lang) {
     Some(m) => Some(protocol::CoreError::{
       code: "chat_moving",
-      message: i18n::tr(self.lang, "core-logic.looks.moving.refused", [("station", cj_string(m, "to").unwrap_or(""))]),
+      message: i18n::tr(self.lang, "core-logic.looks.moving.refused", [("station", m.to)]),
     })
     None => None
   }

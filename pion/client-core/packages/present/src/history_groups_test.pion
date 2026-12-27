@@ -4,10 +4,11 @@ fn hg_page(entries : Array[base_codec::Json], memo : HistoryMemo) -> Array[base_
   let cx = stream_context()
   let live = base_codec::json_obj([("timeline", base_codec::json_arr(entries))])
   let cached = present_history(live, cx, memo=Some(memo))
-  if !base_codec::json_eq(cached, present_history(live, cx)) { panic("stale page") }
-  let rows = hw_arr(cached, "items")
-  if !physical_equal(rows, hw_arr(present_history(live, cx, memo=Some(memo)), "items")) { panic("rebuilt page") }
-  rows
+  let cached_j = hv_json(cached)
+  if !base_codec::json_eq(cached_j, hv_json(present_history(live, cx))) { panic("stale page") }
+  let hot = present_history(live, cx, memo=Some(memo))
+  if !physical_equal(cached.items.items, hot.items.items) { panic("rebuilt page") }
+  hw_arr(cached_j, "items")
 }
 
 fn hg_content(item : base_codec::Json) -> base_codec::Json {
@@ -30,19 +31,22 @@ test "history groups: each held result sees only later sends, including wrapped 
     send("again"), answer("again", "Not posted: still busy"), send("bad"), cj_with(answer("bad", "ok"), "ok", base_codec::json_bool(false)),
   ]
   let memo = HistoryMemo::new()
-  let check = fn(expected : Array[Bool]) -> Array[base_codec::Json] {
-    let posts : Array[base_codec::Json] = []
-    for item in hg_page(entries, memo) {
-      if hw_s(hw_at(item, "body"), "kind") == "post" { posts.push(item) }
+  let check = fn(expected : Array[Bool]) -> Array[core_bus::TypedHistoryItem] {
+    let posts : Array[core_bus::TypedHistoryItem] = []
+    for item in present_history(base_codec::json_obj([("timeline", base_codec::json_arr(entries))]), stream_context(), memo=Some(memo)).items.items {
+      if item.body is core_bus::TypedHistoryBody::Post(_) { posts.push(item) }
     }
     if posts.length() != expected.length() { panic("post count") }
     for i in 0..<posts.length() {
-      if !hw_is(hg_content(posts[i]), "unsent", expected[i]) { panic("held result " + i.to_string()) }
+      match posts[i].body {
+        core_bus::TypedHistoryBody::Post(p) => if p.unsent != expected[i] { panic("held result " + i.to_string()) }
+        _ => panic("post")
+      }
     }
     posts
   }
   let old = check([true, false])
-  let snapshot = base_codec::json_stringify(base_codec::json_arr(old))
+  let snapshot = core_bus::view_text(core_bus::TypedView::History(present_history(base_codec::json_obj([("timeline", base_codec::json_arr(entries))]), stream_context(), memo=Some(memo)))).1
   entries.push(send("pending"))
   let pending = check([false, false])
   if !physical_equal(old[1], pending[1]) { panic("unrelated post changed") }
@@ -57,7 +61,8 @@ test "history groups: each held result sees only later sends, including wrapped 
   entries[0] = entries[3]
   entries[3] = first
   let _ = check([false, true])
-  if base_codec::json_stringify(base_codec::json_arr(old)) != snapshot { panic("old posts changed") }
+  if core_bus::view_text(core_bus::TypedView::History(core_bus::TypedHistoryView::{ items: core_bus::Rows::of(old.copy()), live: core_bus::Rows::of([]), phase: None, usage: None, usage_line: None, edge: "", empty: false, loaded: false, more: None, failed: None, older: None })).1 == "" { panic("empty") }
+  let _ = snapshot
   let folded = [
     hi_index_entry("tool_call", "s", "exec", "await tools.post()"), hg_post("s#0"), answer("s#0", "ok"), answer("s", held),
   ]
@@ -140,13 +145,13 @@ test "history groups: held posts and echoes reuse unchanged rows as the history 
     let log = TimelineLog::new(0)
     let add = fn(entry : base_codec::Json) -> Unit { let _ = log.put(log.entries.length(), entry) }
     let cx = stream_context()
-    let check = fn(expected : Int) -> base_codec::Json {
+    let check = fn(expected : Int) -> core_bus::TypedHistoryView {
       let live = tl_test_live(log)
       let was = memo.made
       let page = present_history(live, cx, memo=Some(memo), log=Some(log))
-      if memo.made - was != expected || !base_codec::json_eq(page, present_history(live, cx)) { panic("projection or item count") }
+      if memo.made - was != expected || !base_codec::json_eq(hv_json(page), hv_json(present_history(live, cx))) { panic("projection or item count") }
       let hot = present_history(live, cx, memo=Some(memo), log=Some(log))
-      if !physical_equal(hw_arr(hot, "items"), hw_arr(page, "items")) || memo.made - was != expected { panic("hot read rebuilt items") }
+      if !physical_equal(hot.items.items, page.items.items) || memo.made - was != expected { panic("hot read rebuilt items") }
       if memo.scan.entries_scanned != log.entries.length() { panic("rescanned prefix") }
       page
     }
@@ -157,19 +162,21 @@ test "history groups: held posts and echoes reuse unchanged rows as the history 
       add(hi_index_entry("tool_result", i.to_string(), "", text))
     }
     let initial = check(2 * n)
-    let snapshot = base_codec::json_stringify(initial)
+    let snapshot = base_codec::json_stringify(hv_json(initial))
     add(hi_index_entry("tool_call", "s", "chat_post", "{\"send\":\"held-0\",\"text\":\"sent\"}"))
     // Only one Boolean dependency changed, and one item was appended.
-    let next = hw_arr(check(2), "items")
-    let rows = hw_arr(initial, "items")
+    let next_v = check(2)
+    let next = next_v.items.items
+    let rows = initial.items.items
     if rows.length() != 2 * n || next.length() != 2 * n + 1 { panic("echo count") }
     for i in 0..<rows.length() {
-      let range = base_codec::json_arr([base_codec::json_int(3 * i), base_codec::json_int(3 * i + 2)])
-      if !base_codec::json_eq(hw_at(rows[i], "entries"), range) || !hw_is(hg_content(rows[i]), "unsent", i % 2 == 0) ||
-      !hw_is(hg_content(next[i]), "unsent", i != 0 && i % 2 == 0) { panic("echo range or held status") }
+      let r_unsent = match rows[i].body { core_bus::TypedHistoryBody::Post(p) => p.unsent; _ => panic("post") }
+      let n_unsent = match next[i].body { core_bus::TypedHistoryBody::Post(p) => p.unsent; _ => panic("post") }
+      if rows[i].entries.items != core_bus::Rows::of([(3 * i).to_int64(), (3 * i + 2).to_int64()]).items || r_unsent != (i % 2 == 0) ||
+      n_unsent != (i != 0 && i % 2 == 0) { panic("echo range or held status") }
       if i > 0 && !physical_equal(rows[i], next[i]) { panic("unrelated post rebuilt") }
     }
-    if base_codec::json_stringify(initial) != snapshot { panic("old page changed") }
+    if base_codec::json_stringify(hv_json(initial)) != snapshot { panic("old page changed") }
   }
 }
 
@@ -180,7 +187,7 @@ test "history groups: an early wrapped resend stays sent before a long tail of u
     hi_index_entry("tool_call", "s", "MCP Tool chat_post", "{\"Arguments\":{\"send\":\"held-7\",\"text\":\"sent\"}}"),
     hi_index_entry("tool_result", "s", "", "ok"),
   ]
-  let first = hg_page(entries, memo)
+  let first = present_history(base_codec::json_obj([("timeline", base_codec::json_arr(entries))]), stream_context(), memo=Some(memo)).items.items
   let sb = StringBuilder::new()
   for _ in 0..<4096 { sb.write_string("x") }
   let padding = sb.to_string()
@@ -188,7 +195,7 @@ test "history groups: an early wrapped resend stays sent before a long tail of u
     let text = "{\"file_path\":\"/file" + i.to_string() + "\",\"padding\":\"" + padding + "\"}"
     entries.push(hi_index_entry("tool_call", "r" + i.to_string(), "Read", text))
   }
-  let next = hg_page(entries, memo)
-  if !hw_is(hg_content(next[0]), "unsent", false) || !physical_equal(next[0], first[0]) ||
-  !physical_equal(next[1], first[1]) { panic("early resend changed") }
+  let next = present_history(base_codec::json_obj([("timeline", base_codec::json_arr(entries))]), stream_context(), memo=Some(memo)).items.items
+  let u0 = match next[0].body { core_bus::TypedHistoryBody::Post(p) => p.unsent; _ => panic("post") }
+  if u0 || !physical_equal(next[0], first[0]) || !physical_equal(next[1], first[1]) { panic("early resend changed") }
 }

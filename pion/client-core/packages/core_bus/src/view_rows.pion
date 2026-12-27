@@ -7,12 +7,20 @@ pub struct Rows[T] {
 
 pub impl[T : Eq] Eq for Rows[T] {
   fn equal(a : Rows[T], b : Rows[T]) -> Bool {
-    a.items == b.items
+    rows_same(a.items, b.items)
   }
 }
 
 pub fn Rows::of[T](items : Array[T]) -> Rows[T] {
   Rows::{ items: items.take_imm() }
+}
+
+pub fn Rows::length[T](self : Rows[T]) -> Int {
+  self.items.length()
+}
+
+pub fn Rows::to_array[T](self : Rows[T]) -> Array[T] {
+  self.items.to_array()
 }
 
 // (inherent, found by `#derive(Json)` of a view: a trait cannot be implemented for a generic type yet)
@@ -31,4 +39,64 @@ pub fn Rows::read_json[T : json::FromJson](r : json::Reader) -> Result[Rows[T], 
     Ok(xs) => Ok(Rows::of(xs))
     Err(e) => Err(e)
   }
+}
+
+fn opt_rows[T](items : Option[ImmArray[T]]) -> Option[Rows[T]] {
+  match items { Some(xs) => Some(Rows::{ items: xs }); None => None }
+}
+
+/// A field of a JSON object that a list holds as an entry: its name, and its value written and read.
+pub trait Field {
+  fn name(self : Self) -> String
+  fn write_value(self : Self, sb : StringBuilder) -> Unit
+  fn read_value(name : String, r : json::Reader) -> Result[Self, json::DecodeError]
+}
+
+/// A view's list of an object's fields in their order (`Rows` of entries), written and read as that object.
+pub struct Fields[T] {
+  pub items : ImmArray[T]
+}
+
+pub impl[T : Eq] Eq for Fields[T] {
+  fn equal(a : Fields[T], b : Fields[T]) -> Bool {
+    a.items == b.items
+  }
+}
+
+pub fn Fields::of[T](items : Array[T]) -> Fields[T] {
+  Fields::{ items: items.take_imm() }
+}
+
+pub fn Fields::length[T](self : Fields[T]) -> Int {
+  self.items.length()
+}
+
+pub fn Fields::to_array[T](self : Fields[T]) -> Array[T] {
+  self.items.to_array()
+}
+
+fn opt_fields[T](items : Option[ImmArray[T]]) -> Option[Fields[T]] {
+  match items { Some(xs) => Some(Fields::{ items: xs }); None => None }
+}
+
+pub fn Fields::write_json[T : Field](self : Fields[T], sb : StringBuilder) -> Unit {
+  sb.write_char('{')
+  for i in 0..<self.items.length() {
+    if i > 0 { sb.write_char(',') }
+    json::write_json_string(sb, self.items[i].name())
+    sb.write_char(':')
+    self.items[i].write_value(sb)
+  }
+  sb.write_char('}')
+}
+
+pub fn Fields::read_json[T : Field](r : json::Reader) -> Result[Fields[T], json::DecodeError] {
+  r.begin_object()?
+  let items : Array[T] = []
+  while r.next_key()? {
+    let name = r.key()
+    let got : Result[T, json::DecodeError] = T::read_value(name, r)
+    items.push(json::at_key(got, name)?)
+  }
+  Ok(Fields::of(items))
 }

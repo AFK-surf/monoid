@@ -1,0 +1,341 @@
+// Pure string scanner for Markdown AST JSON (`TypedMd.raw`): counts drawn pieces (`md_count_pieces_raw`) and detects
+// whether a link's `to` may name a station (`md_station_link_raw`) without allocating a JSON tree.
+
+/// sf's `md_table_piece_rows`.
+let MD_TABLE_PIECE_ROWS : Int = 4
+
+/// sf's `md_list_piece_items`.
+let MD_LIST_PIECE_ITEMS : Int = 3
+
+/// sf's `md_quote_piece_blocks`.
+let MD_QUOTE_PIECE_BLOCKS : Int = 3
+
+/// sf's `md_pieces_put`: one piece where its `all` rows are `most` or fewer, else `most` of them a piece.
+fn pieces_of(all : Int, most : Int) -> Int {
+  if all > most { (all + most - 1) / most } else { 1 }
+}
+
+struct MdRawScan {
+  s : String
+  n : Int
+  mut pos : Int
+  mut ok : Bool
+  mut names : Bool
+  track : Bool
+  mut found : Bool
+}
+
+/// `md_count_pieces(nodes, false)` of `s`, the JSON of `nodes`; none where it cannot say without reading it whole.
+pub fn md_count_pieces_raw(s : String) -> Option[Int] {
+  match md_raw_facts(s, false) {
+    Some((n, _)) => Some(n)
+    None => None
+  }
+}
+
+/// `md_count_pieces_raw` of `s` and, where `links`, `md_station_link_raw` of it in the same pass.
+pub fn md_raw_facts(s : String, links : Bool) -> Option[(Int, Bool)] {
+  let r = MdRawScan::{ s, n: s.length(), pos: 0, ok: true, names: false, track: links, found: false }
+  r.ws()
+  if r.at() != 91 { return None }
+  let total = r.nodes(false)
+  if r.ok { Some((total, r.found)) } else { None }
+}
+
+fn MdRawScan::pass(self : MdRawScan) -> Unit {
+  if self.track {
+    if self.links() { self.found = true }
+  } else {
+    self.skip()
+  }
+}
+
+/// `md_has_station_link` of `s`, a tree's JSON, read as it stands; none where a key is written with an escape or an
+/// object says a key twice (whose first value a tree read of it lets go of).
+pub fn md_station_link_raw(s : String) -> Option[Bool] {
+  let r = MdRawScan::{ s, n: s.length(), pos: 0, ok: true, names: false, track: true, found: false }
+  let found = r.links()
+  if r.ok { Some(found) } else { None }
+}
+
+fn MdRawScan::links(self : MdRawScan) -> Bool {
+  self.ws()
+  let c = self.at()
+  if c == 123 { return self.object_links() }
+  if c != 91 {
+    self.skip()
+    return false
+  }
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return false
+  }
+  let mut any = false
+  while self.ok {
+    if self.links() { any = true }
+    if !self.more() { break }
+  }
+  any
+}
+
+fn MdRawScan::object_links(self : MdRawScan) -> Bool {
+  let start = self.pos
+  self.pos += 1
+  self.ws()
+  let mut any = false
+  let mut names = false
+  if self.at() == 125 {
+    self.pos += 1
+    self.names = false
+    return false
+  }
+  let mut fields = 0
+  while self.ok {
+    fields += 1
+    if fields > 16 {
+      self.ok = false
+      return false
+    }
+    self.ws()
+    let (from, len) = self.key()
+    if !self.ok || self.key_said_before(start, from, len) {
+      self.ok = false
+      return false
+    }
+    self.ws()
+    let c = self.at()
+    if self.word(from, len, "station") {
+      names = if c == 34 { self.pos + 1 < self.n && self.s.code_unit_at(self.pos + 1) != 34 } else { c != 110 }
+    }
+    let to = c == 123 && self.word(from, len, "to")
+    if self.links() { any = true }
+    if to && self.names { any = true }
+    self.ws()
+    let sep = self.at()
+    self.pos += 1
+    if sep == 125 { break }
+    if sep != 44 { self.ok = false }
+  }
+  self.names = names
+  any
+}
+
+fn MdRawScan::key(self : MdRawScan) -> (Int, Int) {
+  if self.at() != 34 {
+    self.ok = false
+    return (0, 0)
+  }
+  let from = self.pos + 1
+  let mut i = from
+  while i < self.n {
+    let c = self.s.code_unit_at(i)
+    if c == 92 {
+      self.ok = false
+      return (0, 0)
+    }
+    if c == 34 { break }
+    i += 1
+  }
+  self.pos = i + 1
+  self.ws()
+  if self.at() != 58 {
+    self.ok = false
+    return (0, 0)
+  }
+  self.pos += 1
+  (from, i - from)
+}
+
+fn MdRawScan::key_said_before(self : MdRawScan, start : Int, from : Int, len : Int) -> Bool {
+  let back = self.pos
+  self.pos = start + 1
+  let mut said = false
+  while self.ok {
+    self.ws()
+    let (f, l) = self.key()
+    if f >= from { break }
+    if l == len {
+      let mut same = true
+      for i in 0..<len {
+        if self.s.code_unit_at(f + i) != self.s.code_unit_at(from + i) { same = false; break }
+      }
+      if same { said = true; break }
+    }
+    self.skip()
+    self.ws()
+    self.pos += 1
+  }
+  self.pos = back
+  said
+}
+
+fn MdRawScan::at(self : MdRawScan) -> Int {
+  if self.pos < self.n { self.s.code_unit_at(self.pos) } else { -1 }
+}
+
+fn MdRawScan::ws(self : MdRawScan) -> Unit {
+  while self.pos < self.n {
+    let c = self.s.code_unit_at(self.pos)
+    if c == 32 || c == 9 || c == 10 || c == 13 { self.pos += 1 } else { break }
+  }
+}
+
+fn MdRawScan::skip(self : MdRawScan) -> Unit {
+  self.ws()
+  let c = self.at()
+  if c == 34 {
+    self.skip_string()
+    return
+  }
+  if c == 91 || c == 123 {
+    let mut depth = 0
+    while self.pos < self.n {
+      let d = self.s.code_unit_at(self.pos)
+      if d == 34 {
+        self.skip_string()
+        continue
+      }
+      self.pos += 1
+      if d == 91 || d == 123 {
+        depth += 1
+      } else if d == 93 || d == 125 {
+        depth -= 1
+        if depth == 0 { return }
+      }
+    }
+    self.ok = false
+    return
+  }
+  while self.pos < self.n {
+    let d = self.s.code_unit_at(self.pos)
+    if d == 44 || d == 93 || d == 125 || d == 32 || d == 9 || d == 10 || d == 13 { return }
+    self.pos += 1
+  }
+}
+
+fn MdRawScan::skip_string(self : MdRawScan) -> Unit {
+  self.pos += 1
+  while self.pos < self.n {
+    let c = self.s.code_unit_at(self.pos)
+    self.pos += 1
+    if c == 34 { return }
+    if c == 92 { self.pos += 1 }
+  }
+  self.ok = false
+}
+
+fn MdRawScan::more(self : MdRawScan) -> Bool {
+  self.ws()
+  let c = self.at()
+  self.pos += 1
+  if c == 44 { return true }
+  if c != 93 { self.ok = false }
+  false
+}
+
+fn MdRawScan::count(self : MdRawScan) -> Int {
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return 0
+  }
+  let mut k = 0
+  while self.ok {
+    self.pass()
+    k += 1
+    if !self.more() { break }
+  }
+  k
+}
+
+fn MdRawScan::nodes(self : MdRawScan, blocks : Bool) -> Int {
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return 0
+  }
+  let mut total = 0
+  while self.ok {
+    self.ws()
+    if self.at() == 91 { total += self.node(blocks) } else { self.pass() }
+    if !self.more() { break }
+  }
+  total
+}
+
+fn MdRawScan::tag(self : MdRawScan) -> Int {
+  self.ws()
+  if self.at() != 34 {
+    self.pass()
+    return 0
+  }
+  let from = self.pos + 1
+  let mut i = from
+  while i < self.n {
+    let c = self.s.code_unit_at(i)
+    if c == 92 { return -1 }
+    if c == 34 { break }
+    i += 1
+  }
+  self.pos = i + 1
+  let len = i - from
+  if len == 1 {
+    let c = self.s.code_unit_at(from)
+    return if c == 112 || c == 104 { 1 } else { 0 }
+  }
+  if self.word(from, len, "pre") || self.word(from, len, "hr") { return 1 }
+  if self.word(from, len, "list") { return 2 }
+  if self.word(from, len, "table") { return 3 }
+  if self.word(from, len, "quote") { return 4 }
+  0
+}
+
+fn MdRawScan::word(self : MdRawScan, from : Int, len : Int, w : String) -> Bool {
+  if len != w.length() { return false }
+  for i in 0..<len {
+    if self.s.code_unit_at(from + i) != w.code_unit_at(i) { return false }
+  }
+  true
+}
+
+fn MdRawScan::node(self : MdRawScan, blocks : Bool) -> Int {
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return 0
+  }
+  let tag = self.tag()
+  if tag < 0 {
+    self.ok = false
+    return 0
+  }
+  let container = tag >= 2
+  if !self.more() {
+    return if tag == 1 || container { 1 } else { 0 }
+  }
+  let mut add = 0
+  if tag == 1 || (container && blocks) {
+    add = 1
+    self.pass()
+  } else {
+    self.ws()
+    if self.at() == 91 {
+      add = match tag {
+        2 => pieces_of(self.count(), MD_LIST_PIECE_ITEMS)
+        3 => pieces_of(self.count(), MD_TABLE_PIECE_ROWS)
+        4 => pieces_of(self.nodes(true), MD_QUOTE_PIECE_BLOCKS)
+        _ => self.nodes(blocks)
+      }
+    } else {
+      self.pass()
+      if container { add = 1 }
+    }
+  }
+  while self.ok && self.more() { self.pass() }
+  add
+}

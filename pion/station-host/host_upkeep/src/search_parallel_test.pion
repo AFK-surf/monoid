@@ -538,7 +538,7 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
                 } else {
                   let _ = host_runtime::wait_for_done(w, gate_open, ask.stop)
                 }
-                let _ = ask.reply.send((ImmArray::from_array([res_path]), false))
+                let _ = ask.reply.send((ImmArray::from_array([res_path]), false, false))
               })
             }
             None => ()
@@ -602,7 +602,7 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
           } else {
             let _ = host_runtime::wait_for_done(w, ro_open, ask.stop)
           }
-          let _ = ask.reply.send((ImmArray::from_array([f_open]), false))
+          let _ = ask.reply.send((ImmArray::from_array([f_open]), false, false))
         }
         None => ()
       }
@@ -698,7 +698,7 @@ test "p2b parallel: P1 regressions (walk_files stop cancel, rank deadline hit, f
     norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array(["plan"]), limit: 10,
     raw_paths: ImmArray::from_array([r1, r2]), left: false, cut: false,
     visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
-    spot_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false,
+    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false,
   }
   let (fin_g, fin_hit, _) = file_search_finish_preflight(pre_hit, [], false, host_runtime::CancelToken::new(), 1000L, fn() -> Int64 { 1000L })
   debug_assert(fin_hit && fin_g.is_none(), "finish_preflight must propagate rank_deadline_hit when already past deadline")
@@ -803,7 +803,7 @@ fn sp_helper_mock_spot(
     } else {
       f_said
     }
-    let _ = ask.reply.send((ImmArray::from_array([res_path]), false))
+    let _ = ask.reply.send((ImmArray::from_array([res_path]), false, false))
   }
   if reverse_reply {
     // Reply apps -> said -> name so deterministic merge order is proven independent of arrival order.
@@ -971,10 +971,10 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
   host_runtime::cancel(cancelled_tok)
 
   // run_mdfind distinguishes timeout (ms <= 0) from cancellation.
-  let (to_paths, to_flag) = run_mdfind(w, "plan", [home], 10, stop, ms=0L)
-  debug_assert(to_paths.length() == 0 && to_flag, "run_mdfind ms<=0 must report timeout=true")
-  let (cx_paths, cx_flag) = run_mdfind(w, "plan", [home], 10, cancelled_tok, ms=1000L)
-  debug_assert(cx_paths.length() == 0 && !cx_flag, "run_mdfind cancelled must report timeout=false")
+  let r_to = run_mdfind(w, "plan", [home], 10, stop, ms=0L)
+  debug_assert(r_to.paths.length() == 0 && r_to.incomplete && r_to.timed_out, "run_mdfind ms<=0 must report incomplete=true and timed_out=true")
+  let r_cx = run_mdfind(w, "plan", [home], 10, cancelled_tok, ms=1000L)
+  debug_assert(r_cx.paths.length() == 0 && !r_cx.incomplete && !r_cx.timed_out, "run_mdfind cancelled must report incomplete=false and timed_out=false")
 
   let viewer = UpkeepViewer::{
     workspace: "W",
@@ -993,7 +993,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
       norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array(["plan"]), limit: 10,
       raw_paths: ImmArray::from_array([r1, r2]), left, cut,
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
-      spot_ms: 0L, spot_end_us: 0L, spot_deadline_hit,
+      spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit, spot_timed_out: false, used_spot: false,
     }
   }
   let has_complete_key = fn(key : String) -> Bool {
@@ -1043,7 +1043,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
     spawn(s, fn() -> Unit {
       for _ in 0..<3 {
         match ask_ch.recv() {
-          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), ask.limit == 100)) }
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), ask.limit == 100, ask.limit == 100)) }
           None => ()
         }
       }
@@ -1071,7 +1071,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
     spawn(s, fn() -> Unit {
       for _ in 0..<3 {
         match ser_ch.recv() {
-          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), ask.limit == 50)) }
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), ask.limit == 50, ask.limit == 50)) }
           None => ()
         }
       }
@@ -1093,7 +1093,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
     spawn(s, fn() -> Unit {
       for _ in 0..<3 {
         match ok_ch.recv() {
-          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), false)) }
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), false, false)) }
           None => ()
         }
       }
@@ -1378,7 +1378,7 @@ test "p2b r4: walk_files stopped_early caches and again=true hits without re-wal
     norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array([cut_word]), limit: 10,
     raw_paths: ImmArray::from_array([f_cut]), left: true, cut: true,
     visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
-    spot_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false,
+    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false,
   }
   let (cg, chit, _) = file_search_finish_preflight(pre_cut, [], false, stop, 5000L, fn() -> Int64 { 1000L })
   let pre_cut_inc = GLOBAL_FILE_SEARCH.found.with_lock(fn(m) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // What the app carries of still.fail's other sources, held to them (the MoonBit app's scripts/strings and
 // scripts/webassets.py, retired with it):
-//   - the words: each package's five tables (packages/sfbase and packages/settings, src/00_init_order.pion), one
+//   - the words: each package's five tables (packages/sfbase and packages/settings, src/words_tables.pion), one
 //     string each beside the keys they share (`words_keys`, in their UTF-8 bytes' order: a key is found by halving
 //     them): `zh_packed`, `en_packed`, `zh_tw_packed`, `ja_packed`, `ko_packed` say each key's words in its order, and a
 //     count's of one after `\u{1f}` where its language has one (each key written once for all five, unpacked only as
@@ -13,7 +13,8 @@
 //     the app's or pion/ui's sources name as a string and the tables it is looked up in lack fails it (the app would
 //     show the key itself): `sf::t` looks in both packages' tables, what settings' own `tr`, `fill`, `fill_named`,
 //     `said`, `said_in`, `localized` and `localized_in` are given in settings' alone (a key they get by a name is held
-//     to both). A key put together as it runs is not seen here.
+//     to both). A key put together as it runs is not seen here. The web's app carries none of the tables: web-words.mjs
+//     makes the files it fetches of them.
 //   - the web's own files a page of the app's carries (packages/sfbase/src/00_init_order.pion, each as `#|` lines,
 //     without what only its reader needs, since every app and the web's wasm holds them: `slim`):
 //     viz_css web/src/viz/viz.css, viz_bridge web/src/viz/bridge.js, viz_components web/src/viz/components.js,
@@ -31,6 +32,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pushWords } from "../../../web/push-words.ts";
+import { PACKAGES, readEntries, tableAt, tablesOf, unquote } from "./word-tables.mjs";
 
 const LANGS = [
   ["zh", "zh"],
@@ -39,7 +41,6 @@ const LANGS = [
   ["ja", "ja"],
   ["ko", "ko"],
 ];
-const PACKAGES = ["packages/sfbase", "packages/settings"];
 const WEB = [
   ["viz_css", "web/src/viz/viz.css"],
   ["viz_bridge", "web/src/viz/bridge.js"],
@@ -71,61 +72,9 @@ function wordsOf(cat, key) {
 const [NEWLINE, QUOTE, HASH, APOSTROPHE, OPEN_PAREN, CLOSE_PAREN, SLASH, OPEN_BRACKET, BACKSLASH, CLOSE_BRACKET, OPEN_BRACE, BAR, CLOSE_BRACE] =
   [..."\n\"#'()/[\\]{|}"].map((c) => c.charCodeAt(0));
 
-// a Pion string literal's body (from just after its opening quote): [text, index after its closing quote]
-function unquote(s, i) {
-  let out = "";
-  for (;;) {
-    const from = i;
-    let c = s.charCodeAt(i);
-    while (c !== QUOTE && c !== BACKSLASH && i < s.length) c = s.charCodeAt(++i);
-    if (i >= s.length) throw new Error("a string literal not closed");
-    if (i > from) out += s.slice(from, i);
-    if (c === QUOTE) return [out, i + 1];
-    const e = s[i + 1];
-    if (e === "u" && s[i + 2] === "{") {
-      const end = s.indexOf("}", i);
-      out += String.fromCodePoint(parseInt(s.slice(i + 3, end), 16));
-      i = end + 1;
-    } else {
-      out += { n: "\n", t: "\t", r: "\r", "\\": "\\", '"': '"' }[e] ?? (() => { throw new Error(`escape \\${e}`); })();
-      i += 2;
-    }
-  }
-}
-
 const body = (s) =>
   s.replace(/[\\"\n\t\r\u{1e}\u{1f}]/gu, (c) => ({ "\\": "\\\\", '"': '\\"', "\n": "\\n", "\t": "\\t", "\r": "\\r", "\u{1e}": "\\u{1e}", "\u{1f}": "\\u{1f}" })[c]);
 
-// A table (`let <ident> : String =`, then each entry's line `"<entry>\u{1e}" +`, then a line `""`): `at` its
-// declaration's line (-1: none), `end` its `""` line (-1: none after it but entry lines), `entries` each line's entry,
-// undefined where a line between is not one entry so (`bad`: the first such line).
-const ENTRY_END = '\\u{1e}" +';
-const tableAt = (ls, ident, decode = true) => {
-  const at = ls.indexOf(`let ${ident} : String =`);
-  if (at < 0) return { at, end: -1 };
-  let end = at + 1;
-  while (end < ls.length && ls[end] !== '""' && ls[end].startsWith('"')) end++;
-  if (ls[end] !== '""') return { at, end: -1 };
-  if (!decode) return { at, end };
-  return readEntries(ls, at, end);
-};
-// A packed table needs decoding only for the diagnostic when its text differs.
-function readEntries(ls, at, end) {
-  const entries = [];
-  for (let i = at + 1; i < end; i++) {
-    const l = ls[i];
-    let entry;
-    if (l.endsWith(ENTRY_END)) {
-      try {
-        const [text, after] = unquote(l, 1);
-        if (after === l.length - 2 && text.endsWith("\u{1e}") && !text.slice(0, -1).includes("\u{1e}")) entry = text.slice(0, -1);
-      } catch {}
-    }
-    if (entry === undefined) return { at, end, bad: i };
-    entries.push(entry);
-  }
-  return { at, end, entries };
-}
 // whether the declaration ending at `at` goes on past its line: the next line that is not blank or a comment starts no
 // declaration of its own (Pion reads a `+ "…"` there as more of the string)
 const DECL = /^(let |pub |fn |struct |enum |type |impl |trait |import |const |#)/;
@@ -399,7 +348,7 @@ export function generateCarried(ROOT, check, output = console, shared = {}) {
   // (each package's keys, once its words_keys is read: none of the sources' checked while one is not)
   const tableKeys = new Map();
   for (const pkg of PACKAGES) {
-    const rel = `${pkg}/src/00_init_order.pion`;
+    const rel = tablesOf(pkg);
     const ls = lines(rel);
     const shape = (ident) => `${ident} is not one entry a line (\`"<entry>\\u{1e}" +\`) closed by a line \`""\``;
     const kt = made(table(rel), "keys", () => tableAt(table(rel).lines, "words_keys"));
@@ -460,7 +409,7 @@ export function generateCarried(ROOT, check, output = console, shared = {}) {
             }
             const own = src === "pion/app/packages/settings/src" && OWN.has(call);
             if (settings.has(k) || (!own && sfbase.has(k))) continue;
-            const table = `packages/${own ? "settings" : "sfbase"}/src/00_init_order.pion`;
+            const table = tablesOf(`packages/${own ? "settings" : "sfbase"}`);
             if (named.has(`${table} ${k}`)) continue;
             named.add(`${table} ${k}`);
             fatal.push(`${src}/${f}:${line} says ${k}, which ${own ? "settings' words_keys lacks" : "no words_keys has"}: add it to ${table}'s`);

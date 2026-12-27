@@ -25,7 +25,7 @@ c_sources = ["native/shell.c", "../../station-main/packages/station_sys/native/s
 libs = ["stillfail_shell", "ws2_32", "bcrypt", "advapi32", "kernel32", "ntdll", "userenv", "iphlpapi", "shell32", "dbghelp"]
 
 [link.test.linux]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/http_deadline_test.c"]
 
 [link.test.macos]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/http_deadline_test.c"]

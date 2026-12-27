@@ -14,15 +14,17 @@ fn make_helper_test_dir(prefix : String) -> String {
   path_realpath_opt(raw).unwrap_or(raw)
 }
 
+// The children that hold a lock are the system's own perl: macOS's /usr/bin/python3 only looks up Xcode's Python and starts
+// that, whose first start on a fresh machine could outlast the 5 s waited for it.
 fn spawn_flock_child(w : World, lock_path : String) -> proc::Child {
-  let code = "import fcntl, os, sys\n" +
-  "fd = os.open('" + lock_path + "', os.O_CREAT | os.O_RDWR, 0o600)\n" +
-  "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n" +
-  "os.ftruncate(fd, 0); os.lseek(fd, 0, 0)\n" +
-  "os.write(fd, (str(os.getpid()) + '\\n').encode())\n" +
-  "sys.stdout.write('R\\n'); sys.stdout.flush()\n" +
-  "sys.stdin.read()\n"
-  let child = match proc::child_spawn(w, ["/usr/bin/python3", "-u", "-c", code], proc::spawn_options()) {
+  let code = "use Fcntl qw(:DEFAULT :flock);\n" +
+  "sysopen(my $fd, $ARGV[0], O_CREAT | O_RDWR, 0600) or die \"open: $!\";\n" +
+  "flock($fd, LOCK_EX | LOCK_NB) or die \"flock: $!\";\n" +
+  "truncate($fd, 0) or die \"truncate: $!\";\n" +
+  "syswrite($fd, \"$$\\n\") or die \"write: $!\";\n" +
+  "syswrite(STDOUT, \"R\\n\") or die \"ready: $!\";\n" +
+  "1 while sysread(STDIN, my $rest, 4096);\n"
+  let child = match proc::child_spawn(w, ["/usr/bin/perl", "-e", code, lock_path], proc::spawn_options()) {
     Ok(c) => c
     Err(e) => panic("spawn flock child: " + e.to_string())
   }
@@ -173,7 +175,7 @@ test "helper_evict: ensure mid-hello cancel, slow hello busy, and grace window" 
     mode.store(2)
     debug_assert(helper.ensure_with_launcher(w, stop_ok, launcher=launcher) is Ok(()), "call after slow hello succeeds immediately")
 
-    // 3) Grace window (attempt[1]): call 1 cancels inside launcher; call 2 enters launch_installed
+    // 3) Grace window (`asked_at`): call 1 cancels inside launcher; call 2 enters launch_installed
     //    with test_port == 0 and switches to the live server ONLY once inside the grace window.
     let g_launches = AtomicInt::new(0)
     let g_grace_entered = AtomicInt::new(0)
@@ -224,11 +226,11 @@ test "helper_evict: F_GETLK tri-state, O_NOFOLLOW symlink refusal, and non-evict
   // Missing lock file -> LockFree.
   debug_assert(helper_lock_state(lock) is LockFree, "missing lock is LockFree")
 
-  // Real Python child holding flock(LOCK_EX) -> LockBusy; symlink pointing to it -> LockUnknown (O_NOFOLLOW).
+  // Real child holding flock(LOCK_EX) -> LockBusy; symlink pointing to it -> LockUnknown (O_NOFOLLOW).
   let child = spawn_flock_child(w, lock)
   debug_assert(helper_lock_state(lock) is LockBusy, "active flock reports LockBusy")
   let link = base + "/lock.link"
-  debug_assert(hc_helper_symlink(lock.as_cstr(), link.as_cstr()) == 0, "create lock symlink")
+  debug_assert(unsafe { hc_helper_symlink(lock.as_cstr(), link.as_cstr()) } == 0, "create lock symlink")
   let _ = lock.length()
   let _ = link.length()
   debug_assert(helper_lock_state(link) is LockUnknown, "symlink to active lock must report LockUnknown")
@@ -247,9 +249,9 @@ test "helper_evict: F_GETLK tri-state, O_NOFOLLOW symlink refusal, and non-evict
   // Replace helper.lock with symlink to a real locked file -> LockUnknown blocks unlink & launch.
   let real_other = base + "/other.lock"
   let child2 = spawn_flock_child(w, real_other)
-  let _ = hc_path_unlink(lock.as_cstr())
+  let _ = unsafe { hc_path_unlink(lock.as_cstr()) }
   let _ = lock.length()
-  debug_assert(hc_helper_symlink(real_other.as_cstr(), lock.as_cstr()) == 0, "replace helper.lock with symlink")
+  debug_assert(unsafe { hc_helper_symlink(real_other.as_cstr(), lock.as_cstr()) } == 0, "replace helper.lock with symlink")
   let _ = real_other.length()
   let _ = lock.length()
   let r_sym = helper.ensure_with_launcher(w, host_runtime::CancelToken::new(), force=true, launcher=launcher)
@@ -257,7 +259,7 @@ test "helper_evict: F_GETLK tri-state, O_NOFOLLOW symlink refusal, and non-evict
   debug_assert(launches.load() == 0 && stat_nofollow(sock).is_ok(), "symlink lock keeps socket and skips launch")
 
   // Stop both children -> original lock is LockFree.
-  let _ = hc_path_unlink(lock.as_cstr())
+  let _ = unsafe { hc_path_unlink(lock.as_cstr()) }
   let _ = lock.length()
   stop_flock_child(w, child)
   stop_flock_child(w, child2)
@@ -284,7 +286,7 @@ test "helper_evict: pending_restart survives HelloDown, cancel, and backoff unti
     fn() -> HelperHello { cancelled = true; HelloDown },
     fn() -> Result[HelperInstallResult, String] { Ok(HelperInstallResult::{ path: app, replaced: true, had_existing: true }) },
     fn(pid : Int64) -> Bool { quits.push(pid); true },
-    fn(_b : String, _a : Array[Int64]) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
+    fn(_b : String) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
   )
   debug_assert(r1 is Err("station stopping") && launches == 0, "cancel after HelloDown keeps pending_restart")
 
@@ -296,7 +298,7 @@ test "helper_evict: pending_restart survives HelloDown, cancel, and backoff unti
     fn() -> HelperHello { HelloDown },
     fn() -> Result[HelperInstallResult, String] { panic("must not reinstall") },
     fn(pid : Int64) -> Bool { quits.push(pid); true },
-    fn(_b : String, _a : Array[Int64]) -> Result[Unit, String] { launches = launches + 1; Err("down") },
+    fn(_b : String) -> Result[Unit, String] { launches = launches + 1; Err("down") },
   )
   debug_assert(r2 is Err("down") && launches == 1, "first launch failed")
   let r3 = helper.ensure_with_attempt(
@@ -305,7 +307,7 @@ test "helper_evict: pending_restart survives HelloDown, cancel, and backoff unti
     fn() -> HelperHello { HelloDown },
     fn() -> Result[HelperInstallResult, String] { panic("must not reinstall") },
     fn(pid : Int64) -> Bool { quits.push(pid); true },
-    fn(_b : String, _a : Array[Int64]) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
+    fn(_b : String) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
   )
   debug_assert(r3 is Err("still.fail Helper did not answer") && launches == 1, "backoff skipped launch")
 
@@ -316,7 +318,7 @@ test "helper_evict: pending_restart survives HelloDown, cancel, and backoff unti
     fn() -> HelperHello { HelloUp(4242L) },
     fn() -> Result[HelperInstallResult, String] { panic("must not reinstall") },
     fn(pid : Int64) -> Bool { quits.push(pid); true },
-    fn(_b : String, _a : Array[Int64]) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
+    fn(_b : String) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
   )
   debug_assert(r4 is Ok(()) && quits.length() == 1 && quits[0] == 4242L && launches == 2, "pending_restart triggered quit+launch")
 
@@ -327,7 +329,7 @@ test "helper_evict: pending_restart survives HelloDown, cancel, and backoff unti
     fn() -> HelperHello { HelloUp(4243L) },
     fn() -> Result[HelperInstallResult, String] { panic("must not reinstall") },
     fn(pid : Int64) -> Bool { quits.push(pid); true },
-    fn(_b : String, _a : Array[Int64]) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
+    fn(_b : String) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
   )
   debug_assert(r5 is Ok(()) && quits.length() == 1 && launches == 2, "inst[1] cleared after successful launch")
 
@@ -441,16 +443,16 @@ test "helper_evict: strict comm/command match, 2500ms SIGTERM wait, and re-verif
 }
 
 fn spawn_orphan_helper_sleep(w : World, lock_path : String, bin_path : String) -> proc::Child {
-  let code = "import fcntl, os, sys\n" +
-  "lock, bin_path = sys.argv[1], sys.argv[2]\n" +
-  "fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)\n" +
-  "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n" +
-  "os.set_inheritable(fd, True)\n" +
-  "os.ftruncate(fd, 0); os.lseek(fd, 0, 0)\n" +
-  "os.write(fd, (str(os.getpid()) + '\\n').encode())\n" +
-  "os.set_inheritable(1, False)\n" +
-  "os.execv(bin_path, [bin_path, '30'])\n"
-  let child = match proc::child_spawn(w, ["/usr/bin/python3", "-u", "-c", code, lock_path, bin_path], proc::spawn_options()) {
+  let code = "use Fcntl qw(:DEFAULT :flock);\n" +
+  "my ($lock, $bin) = @ARGV;\n" +
+  "sysopen(my $fd, $lock, O_CREAT | O_RDWR, 0600) or die \"open: $!\";\n" +
+  "flock($fd, LOCK_EX | LOCK_NB) or die \"flock: $!\";\n" +
+  "fcntl($fd, F_SETFD, 0) or die \"keep the lock through exec: $!\";\n" +
+  "truncate($fd, 0) or die \"truncate: $!\";\n" +
+  "syswrite($fd, \"$$\\n\") or die \"write: $!\";\n" +
+  "fcntl(STDOUT, F_SETFD, FD_CLOEXEC) or die \"close stdout at exec: $!\";\n" +
+  "exec { $bin } $bin, '30' or die \"exec: $!\";\n"
+  let child = match proc::child_spawn(w, ["/usr/bin/perl", "-e", code, lock_path, bin_path], proc::spawn_options()) {
     Ok(c) => c
     Err(e) => panic("spawn orphan helper: " + e.to_string())
   }
@@ -481,10 +483,10 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
 
   // 1) Real orphan eviction via ensure_with_launcher (symlink to /bin/sleep inheriting flock).
   let fake_bin = helper_dir + "/" + HELPER_APP + "/Contents/MacOS/stillfail-helper"
-  let _ = hc_path_unlink(fake_bin.as_cstr())
+  let _ = unsafe { hc_path_unlink(fake_bin.as_cstr()) }
   let _ = fake_bin.length()
   let sleep_src = "/bin/sleep"
-  debug_assert(hc_helper_symlink(sleep_src.as_cstr(), fake_bin.as_cstr()) == 0, "symlink stillfail-helper -> /bin/sleep")
+  debug_assert(unsafe { hc_helper_symlink(sleep_src.as_cstr(), fake_bin.as_cstr()) } == 0, "symlink stillfail-helper -> /bin/sleep")
   let _ = sleep_src.length()
   let _ = fake_bin.length()
 
@@ -651,7 +653,7 @@ test "the Helper is the station's product's: monoid's installs monoid Helper in 
         Ok(installed)
       },
       fn(_pid : Int64) -> Bool { quits = quits + 1; true },
-      fn(path : String, _a : Array[Int64]) -> Result[Unit, String] {
+      fn(path : String) -> Result[Unit, String] {
         launched.push(path)
         if fail { return Err("no one is signed in") }
         up = drive_base_name(path)

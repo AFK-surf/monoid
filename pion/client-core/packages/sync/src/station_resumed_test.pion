@@ -241,7 +241,8 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   rs_must(rs_count(st, "GET /chats?shared=1") == chats_before, "resumed reconnect skipped GET /chats")
   rs_must(rs_count(st, "GET /threads?archived=0&page=") == threads_before, "resumed reconnect skipped GET /threads")
   rs_must(rs_count(st, "GET /sessions") == sessions_before, "resumed reconnect skipped GET /sessions")
-  rs_must(store::heard_read(db, OPS_WS, station) == Some("abcdef.2"), "heard cursor preserved and advanced to abcdef.2")
+  rs_must(core.events.cursor.since() == Some("abcdef.2"), "heard cursor preserved and advanced to abcdef.2")
+  rs_must(store::heard_read(db, OPS_WS, station) == Some("abcdef.1"), "heard disk write throttled within 60s")
 
   (s1.on_chunk)("event: chat-moved\ndata: {\"session\":\"moved-chat\",\"station\":\"target\",\"thread\":7,\"there\":42}\n\n".to_bytes())
   let _ = rt.run_ready()
@@ -259,8 +260,10 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   rs_must(rs_count(st, "GET /sessions") == sessions_before + 1, "missed re-fetched GET /sessions")
   (s1.on_chunk)("id: abcdef.3\nevent: overview\ndata: {}\n\n".to_bytes())
   let _ = rt.run_ready()
-  rs_must(store::heard_read(db, OPS_WS, station) == Some("abcdef.3"), "heard persisted as abcdef.3")
+  rs_must(store::heard_read(db, OPS_WS, station) == Some("abcdef.2"), "missed snapshot persisted abcdef.2; abcdef.3 throttled")
+  rs_must(core.events.cursor.since() == Some("abcdef.3"), "live cursor advanced to abcdef.3")
   core.stop()
+  rs_must(store::heard_read(db, OPS_WS, station) == Some("abcdef.3"), "heard persisted as abcdef.3 on stop")
 
   // 4. Cold restart on same SQLite DB restores abcdef.3; resumed stream skips full list fetches and reads marks.
   let st2 = ResumedStation::new()

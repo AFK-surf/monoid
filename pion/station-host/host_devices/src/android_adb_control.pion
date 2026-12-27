@@ -8,18 +8,23 @@ struct AndroidControls {
   exec : (Array[String]) -> Result[String,station_devices::AndroidTvError]
 }
 
+fn android_tv_launch_target(args : base_codec::Json) -> String {
+  let app = tv_string(args,"app").trim()
+  if app != "" { app } else { tv_string(args,"url").trim() }
+}
+
 pub fn android_tv_control(w : World, stop : host_runtime::CancelToken, data : String, device : AndroidTvDevice, action : String, args : base_codec::Json) -> Result[base_codec::Json,station_devices::AndroidTvError] {
   let action = station_devices::validate_android_tv_action(action)?
   let kept = match load_device_credentials(data,device.workspace,device.id) {
     Ok(value) => value.unwrap_or(base_codec::json_null())
     Err(e) => return Err(android_error("internal_error",e))
   }
-  let has_adb = base_codec::json_get(kept,"adb").is_some() || device.protocols.contains("adb")
+  let has_adb = android_tv_cred_obj(kept,"adb").is_some() || device.protocols.contains("adb")
   let adb_only = action == "apps" || action == "playing"
   if adb_only && !has_adb { return Err(android_error("not_supported","action '"+action+"' requires ADB protocol on Android TV")) }
-  let app = tv_string(args,"app").trim()
+  let app = android_tv_launch_target(args)
   let use_package = action == "launch" && !adb_has_url_scheme(app) && has_adb
-  if !adb_only && !use_package && (base_codec::json_get(kept,"atv_remote") is Some(remote)) {
+  if !adb_only && !use_package && (android_tv_cred_obj(kept,"atv_remote") is Some(remote)) {
     match android_remote_control(w,stop,host_upkeep::config_lang(w,data).product.name,remote,device.target,action,args) {
       Err(e) if e.code == "not_supported" && has_adb => ()
       result => return result
@@ -184,7 +189,7 @@ fn AndroidControls::run(self : AndroidControls, action : String, args : base_cod
       out
     }
     "launch" => {
-      let app = field("app",field("url","")).trim()
+      let app = android_tv_launch_target(args)
       if app == "" { return Err(android_error("invalid_params","launch requires args.app (package name or URL)")) }
       let via = if adb_has_url_scheme(app) {
         let _ = (self.exec)(["am","start","-a","android.intent.action.VIEW","-d",adb_quote(app)?])?

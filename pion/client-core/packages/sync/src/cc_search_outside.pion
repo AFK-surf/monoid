@@ -3,6 +3,7 @@
 // puts them among the workspace's own. Each workspace's chats are read of what this device keeps of them (its owner's
 // core, each account's here), no station asked: a workspace whose stations are not dialed gives what was kept of it.
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "sql"
@@ -14,8 +15,8 @@ let OUTSIDE_SHOWN : Int = 3
 
 /// The chats of the viewer's workspaces other than `scope` that `query` finds, each saying whose (`outside`, its mark,
 /// `outsideWorkspace`): of every account's workspaces here (`xshare_places`), each read of its owner's core.
-fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64], project : Option[String] = None, filters : Option[SearchFilters] = None) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64], project : Option[String] = None, filters : Option[SearchFilters] = None) -> Array[core_bus::TypedChatItem] {
+  let out : Array[core_bus::TypedChatItem] = []
   if words.length() == 0 {
     return out
   }
@@ -31,7 +32,7 @@ fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : Strin
         continue
       }
       seen.set(place.id, true)
-      for item in self.chat_find_asked_of(c, fn() -> Array[base_codec::Json] { c.outside_found_in(place, ws_scope, query, words, active, project=project, filters=filters) }) {
+      for item in self.chat_find_asked_of(c, fn() -> Array[core_bus::TypedChatItem] { c.outside_found_in(place, ws_scope, query, words, active, project=project, filters=filters) }) {
         out.push(item)
       }
     }
@@ -40,8 +41,8 @@ fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : Strin
 }
 
 /// One workspace's chats `query` finds, as its own chat search lists them, marked as of `place`.
-fn ClientCore::outside_found_in(self : ClientCore, place : XsharePlace, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64], project : Option[String] = None, filters : Option[SearchFilters] = None) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn ClientCore::outside_found_in(self : ClientCore, place : XsharePlace, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64], project : Option[String] = None, filters : Option[SearchFilters] = None) -> Array[core_bus::TypedChatItem] {
+  let out : Array[core_bus::TypedChatItem] = []
   let briefs = self.confirmed_station_briefs(place.id)
   if briefs.length() == 0 {
     return out
@@ -73,16 +74,25 @@ fn ClientCore::outside_found_in(self : ClientCore, place : XsharePlace, ws_scope
     prepare_chats=Some(self.search_chat_prepare(ctx)),
   )
   match found {
-    sql::SqlResult::Ok(j) => {
+    sql::SqlResult::Ok(v) => {
       let marks = xshare_mark_of(Some(place), prefix="outside")
-      for item in present::cj_arr(j, "items") {
-        let fields : Array[(String, base_codec::Json)] = [
-          ("outside", base_codec::json_str(place.name)), ("outsideWorkspace", base_codec::json_str(place.id)),
-        ]
-        for m in marks {
-          fields.push(m)
+      let mut emoji : Option[String] = None
+      let mut icon : Option[String] = None
+      for m in marks {
+        match m {
+          ("outsideEmoji", base_codec::Json::Str(s)) => emoji = Some(s)
+          ("outsideIcon", base_codec::Json::Str(s)) => icon = Some(s)
+          _ => ()
         }
-        out.push(search_fields(item, fields))
+      }
+      for item in v.items.items {
+        out.push(core_bus::TypedChatItem::{
+          ..item,
+          outside: Some(place.name),
+          outside_workspace: Some(place.id),
+          outside_emoji: emoji,
+          outside_icon: icon,
+        })
       }
     }
     // (a workspace whose chats cannot be read here offers none: the scope's own are listed all the same)
@@ -164,35 +174,35 @@ fn ClientCore::outside_hits(
 /// `refs.ts` `withOutside`: none of `outside` until words are typed; then those whose title has them, after the scope's
 /// own whose title has them and before the rest of its own, those shared with `scope` already first, at most
 /// OUTSIDE_SHOWN; at most `limit` in all (none: no limit).
-fn with_outside(local : Array[base_codec::Json], outside : Array[base_codec::Json], words : Array[String], ws_scope : String, limit : Option[Int]) -> Array[base_codec::Json] {
+fn with_outside(local : Array[core_bus::TypedChatItem], outside : Array[core_bus::TypedChatItem], words : Array[String], ws_scope : String, limit : Option[Int]) -> Array[core_bus::TypedChatItem] {
   if words.length() == 0 {
     return local
   }
-  let shared = fn(i : base_codec::Json) -> Bool {
-    for w in present::cj_arr(present::cj_at(i, "xshare"), "to") {
-      match w {
-        base_codec::Json::Str(s) if s == ws_scope => return true
-        _ => ()
+  let shared = fn(i : core_bus::TypedChatItem) -> Bool {
+    match i.xshare {
+      Some(xs) => {
+        for w in xs.to.items { if w == ws_scope { return true } }
+        false
       }
+      None => false
     }
-    false
   }
-  let firsts : Array[base_codec::Json] = []
-  let rest : Array[base_codec::Json] = []
+  let firsts : Array[core_bus::TypedChatItem] = []
+  let rest : Array[core_bus::TypedChatItem] = []
   for i in outside {
     if search_title_rank(i, words) == 0 {
       continue
     }
     if shared(i) { firsts.push(i) } else { rest.push(i) }
   }
-  let offered : Array[base_codec::Json] = []
+  let offered : Array[core_bus::TypedChatItem] = []
   for i in firsts {
     if offered.length() < OUTSIDE_SHOWN { offered.push(i) }
   }
   for i in rest {
     if offered.length() < OUTSIDE_SHOWN { offered.push(i) }
   }
-  let all : Array[base_codec::Json] = []
+  let all : Array[core_bus::TypedChatItem] = []
   for i in local {
     if search_title_rank(i, words) > 0 { all.push(i) }
   }

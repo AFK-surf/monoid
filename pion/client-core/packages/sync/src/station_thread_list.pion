@@ -129,7 +129,7 @@ fn StationEvents::put_thread_slice(
         change.partial = true
         change.recheck.set(id, true)
         if !listed.contains(id) {
-          match store::thread_run(b, st, id, "row", "UPDATE thread SET listed = 1 WHERE station = ? AND id = ?", params=[station, base_codec::json_int(id)]) {
+          match store::thread_run(b, st, id, "row", "UPDATE thread SET listed = 1 WHERE station = ? AND id = ?", params=[station, base_codec::json_int(id)], surface_preserved=true) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => if n > 0 { change.changed = true }
           }
@@ -330,7 +330,7 @@ fn unlist_threads(b : sql::Burst, st : String, ids : Array[Int], batched : Bool)
   let station = base_codec::json_str(st)
   if !batched {
     for id in ids {
-      match store::thread_run(b, st, id, "row", "UPDATE thread SET listed = 0 WHERE station = ? AND id = ?", params=[station, base_codec::json_int(id)]) {
+      match store::thread_run(b, st, id, "row", "UPDATE thread SET listed = 0 WHERE station = ? AND id = ?", params=[station, base_codec::json_int(id)], surface_preserved=true) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -347,7 +347,7 @@ fn unlist_threads(b : sql::Burst, st : String, ids : Array[Int], batched : Bool)
       params.push(base_codec::json_int(ids[i]))
     }
     let statement = "UPDATE thread SET listed = 0 WHERE station = ? AND id IN (" + sql::placeholders(part.length()) + ")"
-    match store::thread_run_batch(b, st, part, "row", statement, params=params) {
+    match store::thread_run_batch(b, st, part, "row", statement, params=params, surface_preserved=true) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -383,13 +383,21 @@ fn ThreadRowBatch::flush(self : ThreadRowBatch, b : sql::Burst, station : String
   let params = self.params.copy()
   self.ids.clear()
   self.params.clear()
+  let surfaces : Array[(Int, Option[String])] = []
+  for i in 0..<n {
+    let s = match params[i * 11 + 8] {
+      base_codec::Json::Str(v) => Some(v)
+      _ => None
+    }
+    surfaces.push((ids[i], s))
+  }
   let result = if n == 1 {
-    store::thread_run(b, station, ids[0], "row", sql_thread_upsert(), params=params)
+    store::thread_run(b, station, ids[0], "row", sql_thread_upsert(), params=params, surfaces=Some(surfaces))
   } else {
     let groups : Array[String] = []
     for _ in 0..<n { groups.push("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)") }
     let statement = "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES " + groups.join(", ")
-    store::thread_run_batch(b, station, ids, "row", statement, params=params)
+    store::thread_run_batch(b, station, ids, "row", statement, params=params, surfaces=Some(surfaces))
   }
   match result {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

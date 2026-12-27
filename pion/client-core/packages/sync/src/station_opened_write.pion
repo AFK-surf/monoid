@@ -93,14 +93,22 @@ fn chat_find_fields_same(prev : base_codec::Json, clean : base_codec::Json) -> B
   true
 }
 
-fn sync_chat_find_after_write(b : sql::Burst, station : String, cid : String, r : ChatExistingRow, clean : base_codec::Json, thread : Option[Int64], last_active : Int64) -> sql::SqlResult[Unit] {
+fn sync_chat_find_after_write(b : sql::Burst, station : String, cid : String, r : ChatExistingRow, clean : base_codec::Json, thread : Option[Int64], last_active : Int64) -> sql::SqlResult[Bool] {
   let prev = if r.parse_tried { r.parsed } else { match views::parse_chat_find_doc(r.json) { base_codec::Json::Null => None; j => Some(j) } }
   let same_searchable = match (r.target, prev) { (Some(t), Some(old)) if t.thread == Some(thread) => chat_find_fields_same(old, clean); _ => false }
-  if !same_searchable { return store::chat_find_mark_one(b, station, cid, last_active) }
-  if (match r.target { Some(t) => t.last_active != Some(Some(last_active)); None => true }) {
-    if b.run_typed("UPDATE chat_find SET last_active = ?2 WHERE station = ?1 AND id = ?3 AND last_active IS NOT ?2", params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(last_active), sql::SqlParam::Text(cid)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if !same_searchable {
+    return match store::chat_find_mark_one(b, station, cid, last_active) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(false)
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
   }
-  sql::SqlResult::Ok(())
+  if (match r.target { Some(t) => t.last_active != Some(Some(last_active)); None => true }) {
+    return match b.run_typed("UPDATE chat_find SET last_active = ?2 WHERE station = ?1 AND id = ?3 AND last_active IS NOT ?2", params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(last_active), sql::SqlParam::Text(cid)]) {
+      sql::SqlResult::Ok(n) => sql::SqlResult::Ok(n > 0)
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(false)
 }
 
 // Only consecutive writes known to this commit may advance the named generation.

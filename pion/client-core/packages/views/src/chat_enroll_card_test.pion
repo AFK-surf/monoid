@@ -13,10 +13,9 @@ test "enroll_ask_of projects pending and decided enroll cards without any secret
   let raw = enr_parse(
     "{\"enroll\":{\"request\":\"e_abc123\",\"ws\":\"ws1\",\"name\":\"gpu-box\",\"mode\":\"full\",\"reason\":\"Install GPU worker\",\"person\":\"alice@example.com\"}}",
   )
-  let out : Array[(String, base_codec::Json)] = []
-  push_card_asks(out, raw, "en")
-  let shown = base_codec::json_obj(out)
-  assert_eq(is_shown_system_card(shown), true)
+  let (shown_t, _) = project_card(raw, lang="en")
+  let shown = ct_json(shown_t)
+  assert_eq(is_shown_system_card(shown_t), true)
   assert_eq(is_system_card(raw), true)
   assert_eq(is_system_decision_card(raw), true)
   assert_eq(quick_options(raw).is_none(), true)
@@ -33,9 +32,8 @@ test "enroll_ask_of projects pending and decided enroll cards without any secret
   let decided = enr_parse(
     "{\"enroll\":{\"request\":\"e_abc123\",\"ws\":\"ws1\",\"name\":\"gpu-box\",\"mode\":\"tasks\",\"reason\":\"GPU\",\"outcome\":{\"status\":\"approved\",\"by\":\"alice@example.com\",\"name\":\"prod-gpu\"}}}",
   )
-  let out2 : Array[(String, base_codec::Json)] = []
-  push_card_asks(out2, decided, "en")
-  let shown2 = base_codec::json_obj(out2)
+  let (shown2_t, _) = project_card(decided, lang="en")
+  let shown2 = ct_json(shown2_t)
   let ask2 = base_codec::json_get(shown2, "enrollAsk").unwrap_or(base_codec::Json::Null)
   assert_eq(j_str(ask2, "mode"), "tasks")
   assert_eq(j_str(ask2, "name"), "prod-gpu")
@@ -44,7 +42,7 @@ test "enroll_ask_of projects pending and decided enroll cards without any secret
 
   let cjk_name = "北京高性能GPU训练集群工作站节点零一二三四五六七八九十甲乙丙丁"
   let cjk = enr_parse("{\"request\":\"e_cjk\",\"ws\":\"ws1\",\"name\":\"" + cjk_name + "\",\"mode\":\"full\",\"reason\":\"CJK\"}")
-  let ask_cjk = enroll_ask_of(cjk).unwrap_or(base_codec::Json::Null)
+  let ask_cjk = ct_json(match enroll_ask_of(cjk) { Some(a) => a; None => panic("expected enroll ask") })
   assert_eq(j_str(ask_cjk, "name"), cjk_name)
 }
 
@@ -53,6 +51,6 @@ test "enroll_ask_of rejects missing request or name and normalizes unknown mode 
   assert_eq(enroll_ask_of(base_codec::json_get(bad, "enroll").unwrap_or(base_codec::Json::Null)).is_none(), true)
 
   let unknown_mode = enr_parse("{\"request\":\"e_1\",\"name\":\"box\",\"mode\":\"weird\",\"reason\":\"why\"}")
-  let ask = enroll_ask_of(unknown_mode).unwrap_or(base_codec::Json::Null)
+  let ask = ct_json(match enroll_ask_of(unknown_mode) { Some(a) => a; None => panic("expected enroll ask") })
   assert_eq(j_str(ask, "mode"), "full")
 }

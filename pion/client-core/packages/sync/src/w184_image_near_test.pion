@@ -224,7 +224,7 @@ test "w184 3: non-empty outbox uploading image falls back to page_read=true and 
   let from_ctrl = s.ran.length()
   let t_ctrl = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7))] }
   let ctrl = match core.answer_chat_topic(31L, t_ctrl, core.own_topic_host(), for_sub=false, page_read=false) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(ev) => st_ev_json(ev)
     _ => panic("w184: outbox control chat missing")
   }
   w184in_must(co_ran(s, from_ctrl, "chat_opened_named") > 0, "control: outbox page_read=false must query chat_opened_named")
@@ -260,7 +260,7 @@ test "w184 4: imageNear by session without thread skips opened SQL" {
   let from_ctrl = s.ran.length()
   let t_ctrl = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("session", base_codec::json_str("parent-0"))] }
   let ctrl = match core.answer_chat_topic(41L, t_ctrl, core.own_topic_host(), for_sub=false, page_read=false) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(ev) => st_ev_json(ev)
     _ => panic("w184: session control chat missing")
   }
   w184in_must(co_ran(s, from_ctrl, "chat_opened_named") > 0, "control: session page_read=false must query chat_opened_named")

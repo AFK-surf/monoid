@@ -23,6 +23,17 @@ pub let SESSION_DIR_PREFIXES_D1_SQL : String = "WITH RECURSIVE scan(r) AS ( SELE
 
 pub let SESSION_DIR_ARGUMENTS_SQL : String = "WITH matches AS (SELECT s.key, s.workspace, s.last_active_at, s.rowid AS ordering FROM json_each(?1) roots CROSS JOIN session_dir_rows d INDEXED BY session_dir_root ON d.root = roots.value CROSS JOIN sessions s ON s.key = d.session WHERE s.archived_at IS NULL AND s.workspace = d.root AND s.workspace <> '' AND s.workspace <> '/' AND s.workspace <> ?2 UNION SELECT s.key, s.workspace, s.last_active_at, s.rowid AS ordering FROM json_each(?3) dirty CROSS JOIN sessions s ON s.key = dirty.value WHERE s.archived_at IS NULL AND s.workspace IN (SELECT value FROM json_each(?1)) AND s.workspace <> '' AND s.workspace <> '/' AND s.workspace <> ?2) SELECT key, workspace FROM matches ORDER BY last_active_at DESC, ordering DESC"
 
+// Live-workspace fast path backed by the partial index `sessions_live_workspace (workspace, key)
+// WHERE archived_at IS NULL AND workspace <> ''`. Archived sessions and `cwd` are never indexed here,
+// so prefix sampling cannot overflow from historical directories and hot shared roots never scan archived rows.
+pub let SESSION_DIR_LIVE_FIRSTS_SQL : String = "WITH RECURSIVE firsts(ch) AS (SELECT (SELECT substr(workspace, 1, 1) FROM sessions INDEXED BY sessions_live_workspace WHERE archived_at IS NULL AND workspace <> '' AND workspace <> '/' ORDER BY workspace LIMIT 1) UNION ALL SELECT (SELECT substr(workspace, 1, 1) FROM sessions INDEXED BY sessions_live_workspace WHERE archived_at IS NULL AND workspace <> '' AND workspace <> '/' AND workspace >= CASE WHEN unicode(firsts.ch) = 55295 THEN char(57344) ELSE char(unicode(firsts.ch) + 1) END ORDER BY workspace LIMIT 1) FROM firsts WHERE firsts.ch IS NOT NULL AND unicode(firsts.ch) < 1114111 LIMIT ?1) SELECT ch FROM firsts WHERE ch IS NOT NULL"
+
+pub let SESSION_DIR_LIVE_PREFIXES_SQL : String = "WITH RECURSIVE scan(r) AS ( SELECT (SELECT workspace FROM sessions INDEXED BY sessions_live_workspace WHERE archived_at IS NULL AND workspace <> '' AND workspace <> '/' ORDER BY workspace LIMIT 1) UNION ALL SELECT CASE WHEN instr(substr(r, 2), '/') > 0 AND instr(substr(r, instr(substr(r, 2), '/') + 2), '/') > 0 AND instr(substr(r, instr(substr(r, 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + 2), '/') + 2), '/') > 0 THEN (SELECT workspace FROM sessions INDEXED BY sessions_live_workspace WHERE archived_at IS NULL AND workspace <> '' AND workspace >= substr(r, 1, instr(substr(r, 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + 2), '/') + 2), '/')) || '0' AND workspace <> '/' ORDER BY workspace LIMIT 1) WHEN substr(r, -1) = '/' THEN (SELECT workspace FROM sessions INDEXED BY sessions_live_workspace WHERE archived_at IS NULL AND workspace <> '' AND workspace >= substr(r, 1, length(r) - 1) || '0' AND workspace <> '/' ORDER BY workspace LIMIT 1) ELSE (SELECT workspace FROM sessions INDEXED BY sessions_live_workspace WHERE archived_at IS NULL AND workspace <> '' AND workspace > r AND workspace <> '/' ORDER BY workspace LIMIT 1) END FROM scan WHERE r IS NOT NULL LIMIT ?1 ) SELECT r FROM scan WHERE r IS NOT NULL"
+
+pub let SESSION_DIR_LIVE_PREFIXES_D1_SQL : String = "WITH RECURSIVE scan(r) AS ( SELECT (SELECT workspace FROM sessions INDEXED BY sessions_live_workspace WHERE archived_at IS NULL AND workspace <> '' AND workspace <> '/' ORDER BY workspace LIMIT 1) UNION ALL SELECT CASE WHEN instr(substr(r, 2), '/') > 0 THEN (SELECT workspace FROM sessions INDEXED BY sessions_live_workspace WHERE archived_at IS NULL AND workspace <> '' AND workspace >= substr(r, 1, instr(substr(r, 2), '/')) || '0' AND workspace <> '/' ORDER BY workspace LIMIT 1) ELSE (SELECT workspace FROM sessions INDEXED BY sessions_live_workspace WHERE archived_at IS NULL AND workspace <> '' AND workspace > r AND workspace <> '/' ORDER BY workspace LIMIT 1) END FROM scan WHERE r IS NOT NULL LIMIT ?1 ) SELECT r FROM scan WHERE r IS NOT NULL"
+
+pub let SESSION_DIR_LIVE_ARGUMENTS_SQL : String = "SELECT s.key, s.workspace FROM json_each(?1) roots CROSS JOIN sessions s INDEXED BY sessions_live_workspace ON s.workspace = roots.value AND s.archived_at IS NULL AND s.workspace <> '' WHERE s.workspace <> '/' AND s.workspace <> ?2 ORDER BY s.last_active_at DESC, s.rowid DESC"
+
 let ARGUMENT_CHARS_LIMIT : Int = 262144
 let ARGUMENT_PREFIXES_LIMIT : Int = 16
 let ARGUMENT_INITIALS_LIMIT : Int = 512
@@ -239,19 +250,23 @@ pub fn session_directory_arguments_with_need(
       }
       return Ok((Some(argument_owners(pairs, lines, home)), false))
     }
-    if !(t.has_schema("table", "session_dir_meta")?) {
-      return Ok((None, true))
-    }
-    let prepared = t.first(
-      "SELECT 1 FROM session_dir_meta WHERE id = 1 AND version = ?1 AND phase = 1",
-      [base_codec::json_int(SESSION_DIR_VERSION)],
-    )?
-    if prepared.is_none() {
-      return Ok((None, true))
-    }
-    let dirty_rows = t.all(SESSION_DIR_DIRTY_SQL, [base_codec::json_int(SESSION_DIR_DIRTY_LIMIT + 1)])?
-    if dirty_rows.length() > SESSION_DIR_DIRTY_LIMIT {
-      return Ok((None, true))
+    let use_live = t.has_schema("index", "sessions_live_workspace")?
+    let mut dirty_rows : Array[Map[String, base_codec::Json]] = []
+    if !use_live {
+      if !(t.has_schema("table", "session_dir_meta")?) {
+        return Ok((None, true))
+      }
+      let prepared = t.first(
+        "SELECT 1 FROM session_dir_meta WHERE id = 1 AND version = ?1 AND phase = 1",
+        [base_codec::json_int(SESSION_DIR_VERSION)],
+      )?
+      if prepared.is_none() {
+        return Ok((None, true))
+      }
+      dirty_rows = t.all(SESSION_DIR_DIRTY_SQL, [base_codec::json_int(SESSION_DIR_DIRTY_LIMIT + 1)])?
+      if dirty_rows.length() > SESSION_DIR_DIRTY_LIMIT {
+        return Ok((None, true))
+      }
     }
     // (the lines' characters only bound the input now: which a root begins with is the index's to say)
     let initials : Map[String, Bool] = Map::new()
@@ -275,13 +290,16 @@ pub fn session_directory_arguments_with_need(
     }
     // Bound the cost even when every workspace has a different third component.
     let limit = [base_codec::json_int(ARGUMENT_PREFIXES_LIMIT + 2)]
-    let deep = t.all(SESSION_DIR_PREFIXES_SQL, limit)?
+    let prefixes_sql = if use_live { SESSION_DIR_LIVE_PREFIXES_SQL } else { SESSION_DIR_PREFIXES_SQL }
+    let prefixes_d1_sql = if use_live { SESSION_DIR_LIVE_PREFIXES_D1_SQL } else { SESSION_DIR_PREFIXES_D1_SQL }
+    let firsts_sql = if use_live { SESSION_DIR_LIVE_FIRSTS_SQL } else { SESSION_DIR_FIRSTS_SQL }
+    let deep = t.all(prefixes_sql, limit)?
     let depth = if deep.length() > ARGUMENT_PREFIXES_LIMIT { 1 } else { 3 }
-    let sampled = if depth == 1 { t.all(SESSION_DIR_PREFIXES_D1_SQL, limit)? } else { deep }
+    let sampled = if depth == 1 { t.all(prefixes_d1_sql, limit)? } else { deep }
     let fallback = sampled.length() > ARGUMENT_PREFIXES_LIMIT
     let raw : Array[String] = []
     if fallback {
-      let firsts = t.all(SESSION_DIR_FIRSTS_SQL, [base_codec::json_int(ARGUMENT_INITIALS_LIMIT + 2)])?
+      let firsts = t.all(firsts_sql, [base_codec::json_int(ARGUMENT_INITIALS_LIMIT + 2)])?
       if firsts.length() > ARGUMENT_INITIALS_LIMIT { return Ok((None, false)) }
       for row in firsts {
         let ch = row_str(row, "ch", "")
@@ -294,8 +312,10 @@ pub fn session_directory_arguments_with_need(
       }
     }
     let dirty_keys : Array[base_codec::Json] = []
-    for i in 0..<dirty_rows.length() {
-      dirty_keys.push(base_codec::json_str(row_str(dirty_rows[i], "session", "")))
+    if !use_live {
+      for i in 0..<dirty_rows.length() {
+        dirty_keys.push(base_codec::json_str(row_str(dirty_rows[i], "session", "")))
+      }
     }
     let dirty_json = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(dirty_keys)))
     if dirty_keys.length() > 0 {
@@ -360,14 +380,12 @@ pub fn session_directory_arguments_with_need(
     if roots_json.length() == 0 {
       return Ok((Some(Map::new()), false))
     }
-    let matched = t.all(
-      SESSION_DIR_ARGUMENTS_SQL,
-      [
-        base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(roots_json))),
-        base_codec::json_str(home),
-        dirty_json,
-      ],
-    )?
+    let roots_arg = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(roots_json)))
+    let matched = if use_live {
+      t.all(SESSION_DIR_LIVE_ARGUMENTS_SQL, [roots_arg, base_codec::json_str(home)])?
+    } else {
+      t.all(SESSION_DIR_ARGUMENTS_SQL, [roots_arg, base_codec::json_str(home), dirty_json])?
+    }
     let pairs : Array[(String, String)] = []
     for i in 0..<matched.length() {
       pairs.push((row_str(matched[i], "key", ""), row_str(matched[i], "workspace", "")))

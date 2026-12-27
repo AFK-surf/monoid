@@ -127,7 +127,11 @@ export async function fetchWithProgress(
   const fetchFn = opts.fetch ?? globalThis.fetch;
   const urlStr = typeof url === "string" ? url : url.href;
   const controller = new AbortController();
+  const callerSignal = opts.init?.signal ?? undefined;
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let streamCtrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let streamDone = false;
 
   const disarm = () => {
     if (stallTimer !== undefined) {
@@ -135,47 +139,80 @@ export async function fetchWithProgress(
       stallTimer = undefined;
     }
   };
+  const cleanup = () => {
+    disarm();
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  };
+  const abortWith = (reason: unknown) => {
+    cleanup();
+    if (!controller.signal.aborted) controller.abort(reason);
+    if (!streamDone && streamCtrl !== null) {
+      streamDone = true;
+      streamCtrl.error(reason);
+      void reader?.cancel(reason).catch(() => undefined);
+    }
+  };
+  const onCallerAbort = () => {
+    abortWith(callerSignal?.reason ?? new Error(`${urlStr}: aborted`));
+  };
   const arm = () => {
     disarm();
-    if (stallMs > 0) {
+    if (stallMs > 0 && !streamDone && !controller.signal.aborted) {
       // (timer: abort stalled boot download so retryBoot can recover)
       stallTimer = setTimeout(() => {
-        controller.abort(new Error(`${urlStr}: stalled after ${stallMs}ms`));
+        abortWith(new Error(`${urlStr}: stalled after ${stallMs}ms`));
       }, stallMs);
     }
   };
 
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason ?? new Error(`${urlStr}: aborted`));
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+
   arm();
   let progressBc: BroadcastChannel | null = null;
-  try {
-    const targetUrl = new URL(urlStr, globalThis.location?.href ?? "https://local.invalid");
-    if (!targetUrl.searchParams.has("r") && typeof BroadcastChannel === "function") {
-      let lastSwLoaded = 0;
-      progressBc = new BroadcastChannel("stillfail-boot-progress");
-      progressBc.onmessage = (event: MessageEvent) => {
-        const data = event.data as { url?: unknown; loaded?: unknown } | null;
-        if (data && data.url === targetUrl.href && typeof data.loaded === "number" && data.loaded > lastSwLoaded) {
-          lastSwLoaded = data.loaded;
-          arm();
-        }
-      };
+  if (!controller.signal.aborted) {
+    try {
+      const targetUrl = new URL(urlStr, globalThis.location?.href ?? "https://local.invalid");
+      if (!targetUrl.searchParams.has("r") && typeof BroadcastChannel === "function") {
+        let lastSwLoaded = 0;
+        progressBc = new BroadcastChannel("stillfail-boot-progress");
+        progressBc.onmessage = (event: MessageEvent) => {
+          const data = event.data as { url?: unknown; loaded?: unknown } | null;
+          if (data && data.url === targetUrl.href && typeof data.loaded === "number" && data.loaded > lastSwLoaded) {
+            lastSwLoaded = data.loaded;
+            arm();
+          }
+        };
+      }
+    } catch {
+      progressBc = null;
     }
-  } catch {
-    progressBc = null;
   }
   let response: Response;
   try {
     response = await fetchFn(url, { ...opts.init, signal: controller.signal });
   } catch (error) {
-    disarm();
+    cleanup();
     throw error;
   } finally {
     try { progressBc?.close(); } catch {}
   }
 
+  if (controller.signal.aborted) {
+    const reason = controller.signal.reason ?? new Error(`${urlStr}: aborted`);
+    cleanup();
+    void response.body?.cancel(reason).catch(() => undefined);
+    throw reason;
+  }
+
   if (!response.ok) {
-    disarm();
-    void response.body?.cancel();
+    cleanup();
+    void response.body?.cancel().catch(() => undefined);
     throw new BootHttpError(urlStr, response.status);
   }
 
@@ -183,34 +220,47 @@ export async function fetchWithProgress(
   const total = rawLength !== null && /^\d+$/.test(rawLength) ? Number(rawLength) : undefined;
 
   if (!response.body) {
-    disarm();
+    cleanup();
     return response;
   }
 
-  const reader = response.body.getReader();
+  reader = response.body.getReader();
+  const bodyReader = reader;
   let loaded = 0;
   const stream = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      streamCtrl = ctrl;
+      arm();
+    },
     async pull(ctrl) {
+      if (streamDone || controller.signal.aborted) return;
       arm();
       try {
-        const { done, value } = await reader.read();
+        const { done, value } = await bodyReader.read();
+        if (streamDone) return;
         if (done) {
-          disarm();
+          streamDone = true;
+          cleanup();
           ctrl.close();
           return;
         }
         loaded += value.byteLength;
         arm();
         opts.onProgress?.(loaded, total);
+        if (streamDone) return;
         ctrl.enqueue(value);
       } catch (error) {
-        disarm();
+        if (streamDone) return;
+        streamDone = true;
+        cleanup();
+        void bodyReader.cancel(error).catch(() => undefined);
         ctrl.error(error);
       }
     },
     cancel(reason) {
-      disarm();
-      return reader.cancel(reason);
+      streamDone = true;
+      cleanup();
+      return bodyReader.cancel(reason);
     },
   });
 

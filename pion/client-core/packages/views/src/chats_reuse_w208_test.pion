@@ -57,13 +57,13 @@ fn w208_listed_key_oracle(prefix : String, wr : store::ChatWindowRow, thread : O
   prefix + "," + suffix.slice(1, suffix.length())
 }
 
-fn w208_project_flat(db : sql::Sql, memo : RowsMemo, stations : Array[StationBrief], limit : Int, marks : ViewerMarks, openers : Option[(Array[base_codec::Json]) -> Array[base_codec::Json]] = None) -> base_codec::Json {
-  w208_ok(project_chats(db, "w", stations, 2000L, memo, marks, window_limit=limit, lang="en", row_openers=openers))
+fn w208_project_flat(db : sql::Sql, memo : RowsMemo, stations : Array[StationBrief], limit : Int, marks : ViewerMarks, openers : Option[(Array[core_bus::TypedChatItem]) -> Array[core_bus::TypedChatItem]] = None) -> base_codec::Json {
+  tv_chats_json(w208_ok(project_chats(db, "w", stations, 2000L, memo, marks, window_limit=limit, lang="en", row_openers=openers)))
 }
 
 fn w208_project_grouped(db : sql::Sql, memo : RowsMemo, stations : Array[StationBrief], limit : Int, marks : ViewerMarks, pg : GroupPaging) -> base_codec::Json {
-  w208_ok(project_chats(db, "w", stations, 2000L, memo, marks, window_limit=limit, lang="en",
-    filter=ChatFilter::{ ..chat_filter_none(), group_by_project: true }, paging=Some(pg)))
+  tv_chats_json(w208_ok(project_chats(db, "w", stations, 2000L, memo, marks, window_limit=limit, lang="en",
+    filter=ChatFilter::{ ..chat_filter_none(), group_by_project: true }, paging=Some(pg))))
 }
 
 fn w208_list_for_last(memo : RowsMemo) -> ListReads {
@@ -138,15 +138,13 @@ test "w208 R16-2: cross-workspace commit touching opener_keys advances window_ge
   let marks = ViewerMarks::new("lin@example.com")
   let memo = RowsMemo::new()
   let mut opener_title = "OpOld"
-  let resolve = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
-    let out : Array[base_codec::Json] = []
+  let resolve = fn(rows : Array[core_bus::TypedChatItem]) -> Array[core_bus::TypedChatItem] {
+    let out : Array[core_bus::TypedChatItem] = []
     for i in 0..<rows.length() {
       if i == 0 {
-        out.push(cl_with(rows[i], "opener", base_codec::json_obj([
-          ("station", base_codec::json_str("other/op")),
-          ("session", base_codec::json_str("op1")),
-          ("title", base_codec::json_str(opener_title)),
-        ])))
+        out.push(core_bus::TypedChatItem::{ ..rows[i], opener: Some(core_bus::TypedOpener::{
+          station: "other/op", session: "op1", title: opener_title, archived: None, note: None, text: "", led: None,
+        }) })
       } else {
         out.push(rows[i])
       }
@@ -201,15 +199,13 @@ test "w208 R16-3: cross-workspace incomplete count_commit skips made.gens[0] whe
   // Case B: opener_keys non-empty -> incomplete cross-workspace commit MUST NOT advance made.gens[0].
   let memo_op = RowsMemo::new()
   let mut op_title = "OpV1"
-  let resolve = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
-    let out : Array[base_codec::Json] = []
+  let resolve = fn(rows : Array[core_bus::TypedChatItem]) -> Array[core_bus::TypedChatItem] {
+    let out : Array[core_bus::TypedChatItem] = []
     for i in 0..<rows.length() {
       if i == 0 {
-        out.push(cl_with(rows[i], "opener", base_codec::json_obj([
-          ("station", base_codec::json_str("other/s9")),
-          ("session", base_codec::json_str("x1")),
-          ("title", base_codec::json_str(op_title)),
-        ])))
+        out.push(core_bus::TypedChatItem::{ ..rows[i], opener: Some(core_bus::TypedOpener::{
+          station: "other/s9", session: "x1", title: op_title, archived: None, note: None, text: "", led: None,
+        }) })
       } else { out.push(rows[i]) }
     }
     out
@@ -616,18 +612,13 @@ test "w208 R16-9: archived touch_row preserves active list caches, opener touch 
 
   // (b) Archived opener key in opener_keys: touch_row clears body ONLY while keeping window and counts.
   let memo_op = RowsMemo::new()
-  let resolve = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
-    let out : Array[base_codec::Json] = []
+  let resolve = fn(rows : Array[core_bus::TypedChatItem]) -> Array[core_bus::TypedChatItem] {
+    let out : Array[core_bus::TypedChatItem] = []
     for i in 0..<rows.length() {
       if i == 0 {
-        out.push(base_codec::json_obj([
-          ("id", base_codec::json_str("c0")),
-          ("opener", base_codec::json_obj([
-            ("station", base_codec::json_str("w/s0")),
-            ("session", base_codec::json_str("arch-op")),
-            ("title", base_codec::json_str("OpOld")),
-          ])),
-        ]))
+        out.push(core_bus::TypedChatItem::{ ..tv_dummy_item("c0"), opener: Some(core_bus::TypedOpener::{
+          station: "w/s0", session: "arch-op", title: "OpOld", archived: None, note: None, text: "", led: None,
+        }) })
       } else { out.push(rows[i]) }
     }
     out

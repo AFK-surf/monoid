@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
@@ -245,6 +246,36 @@ test "automatic assignment: synchronous composer.take failure clears starting an
 }
 
 ///|
+test "automatic assignment: what a failed send says goes up with the composer that comes up under it, the room between them never closing and opening again" {
+  let (t, _) = placing_core([], fn(name, _, done) {
+    if name != "composer.take" { return false }
+    done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("io")), ("message", codec::Json::String("disk error"))]))))
+    true
+  })
+  let (_, y) = bar_places_at()
+  t.tap(bar_action_x, y)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("做任何事")
+  t.type_text("把发布说明写一下")
+  t.draw()
+  tap_send(t)
+  // (the room from the toast's words to the capsule's, as drawn, at its least so far)
+  let mut least = dmath::inf()
+  let mut frames = 0
+  let until = t.time() + ui::move_most_ms
+  while t.time() < until {
+    t.frame()
+    let foot_of = fn(words : String) { collections::arr_iter(t.words()).find_first(fn(w) { w.0.contains(words) }) }
+    guard (foot_of("发送失败"), foot_of("自动")) is (Some(said), Some(place)) else { continue }
+    let room = place.2 - said.2 - said.4
+    frames += 1
+    if room < least { least = room }
+    if room > least + 1.0 { panic("the room between them went to \{least}, then back to \{room}, at \{t.time()}") }
+  }
+  if frames < 2 { panic("the toast and the capsule not seen together") }
+}
+
+///|
 test "page_switch_to NewChat clears stale w.starting and btn_starting reflects w.starting" {
   let seen : Array[String] = []
   let (t, src) = placing_core(seen, fn(_, _, _) { false }, wide=true)
@@ -254,12 +285,10 @@ test "page_switch_to NewChat clears stale w.starting and btn_starting reflects w
   // Simulate w.starting true while fresh.starting is false: button must show spinner (never gray shaking arrow).
   sfbase::fresh.starting.set(false)
   sfbase::writing_starting(src, w, true)
-  t.draw()
+  t.run_for(ui::move_most_ms)
   let btn = match t.query(.Button, label="发送") { Some(b) => b; None => panic("no send button") }
-  let (bx, by, bw, bh) = btn.rect
-  let made = t.sources_at(bx + bw / 2.0, by + bh / 2.0)
-  if !made.contains("waiting.pion") {
-    panic("expected spinner when w.starting is true even if fresh.starting is false, got: " + made)
+  if !(key_shows(t, btn.rect) is (Option::None, Some(_))) {
+    panic("expected a spinner alone when w.starting is true even if fresh.starting is false")
   }
   // Navigating away and back to NewChat must clear stale w.starting.
   sfbase::app.nav.become(sfbase::Page::Home)
@@ -484,7 +513,7 @@ test "cross-station threadMoved chat: composer send uses {station, session} with
     }
     other => other
   }
-  let extra = sfpages::chat_extra_items(raw_src, r, chat_with_share)
+  let extra = sfpages::chat_extra_items(raw_src, r, collections::opt_map(chat_with_share, fn(j) { sfbase::chat_head_raw_of(j, Option::None) }))
   let mut shared_img = false
   for it in extra {
     if it is Some(item) && item.label == sf::t("web-pages.chat.shareImage") {
@@ -706,7 +735,7 @@ test "cross-station threadMoved: image thumb_id matches viewer, file card reads 
     }
   }
   t.run_for(ui::move_most_ms)
-  sfpages::open_context_actions(src, r, "agent-b-2", Some(second_session), .At(100.0, 100.0, 40.0, 24.0))
+  sfpages::open_context_actions(src, r, "agent-b-2", sfbase::chat_agent_raw_from_topic(Some(codec::Json::Object(collections::ordered_map_from_array([("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", second_session)]))]))]))), "agent-b-2"), .At(100.0, 100.0, 40.0, 24.0))
   t.run_for(ui::move_most_ms)
   t.tap_text(sf::t("web-pages.chat.compact"))
   t.run_for(ui::move_most_ms)
@@ -776,6 +805,7 @@ test "cross-station threadMoved: live progress and desktop/phone history subscri
           ("kind", codec::Json::String("text")),
           ("content", codec::Json::Object(collections::ordered_map_from_array([
             ("text", codec::Json::String("目标机器历史步骤-B")),
+            ("md", codec::Json::Null),
             ("line", codec::Json::String("目标机器历史步骤-B")),
             ("subagent", codec::Json::False),
           ]))),
@@ -1205,14 +1235,14 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
   sfbase::open_chat(r)
   let td = ui::Tester::new(fn(c) { view(c, d_src) }, tree=app_tree(d_src), w=1280.0, h=960.0, platform=0, loc="src/sfapp/newchat_place_wbtest_test.pion@r6-desk")
   td.run_for(ui::move_most_ms)
-  // Desktop actionable notice card (`notice_card_node`): software update button must target ws1/st2.
+  // The desktop's row of an agent stopped for its runtime's software: 更新 must target ws1/st2.
   match td.try_click(.Button, label="更新运行时") {
     Ok(_) => ()
-    Err(e) => panic("notice_card_node software update button not found/clickable: " + e)
+    Err(e) => panic("the row's 更新 not found/clickable: " + e)
   }
   td.run_for(ui::move_most_ms)
   if !collections::arr_iter(d_calls).any(fn(x) { x.0 == "software.update" && x.1 == "ws1/st2" }) {
-    panic("desktop notice_card_node software.update must target ws1/st2; d_calls=" + collections::arr_map(d_calls, fn(x) { x.0 + "@" + x.1 }).join(","))
+    panic("the row's software.update must target ws1/st2; d_calls=" + collections::arr_map(d_calls, fn(x) { x.0 + "@" + x.1 }).join(","))
   }
   // Desktop signin card: fill code + submit -> signin.fill on ws1/st2, then scroll up slightly and cancel -> signin.deny on ws1/st2.
   let code_ph = sf::t("android-misc.signin.codeField")
@@ -1272,7 +1302,7 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
     }
   }
   if let Some(cv) = signals::untracked(fn() { sfbase::chat_view_now(d_src, r) }) {
-    sfbase::chat_remote_first(sfbase::chat_remote_ref(r, cv), cv.screens, cv.can_terminal(), src=Some(d_src))
+    sfbase::chat_remote_first(d_src, r, cv)
     td.run_for(ui::move_most_ms)
     sfbase::chat_remote_open(d_src, r, cv, from=.At(100.0, 100.0, 40.0, 24.0))
     td.run_for(ui::move_most_ms)

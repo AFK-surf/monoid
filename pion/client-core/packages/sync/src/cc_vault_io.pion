@@ -556,7 +556,7 @@ fn ClientCore::vault_took_station(
       None => ()
     }
     vault_requests_in(h, station, requests, settled)
-  })
+  }, from=VaultWriteFrom::Read)
   if !recorded || !ok() {
     return
   }
@@ -865,30 +865,8 @@ fn ClientCore::vault_read_items_r_k(self : ClientCore, address : String, id : St
       return
     }
     let noted = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
-      match h.get_in("on", id) {
-        Some(on) =>
-        match base_codec::json_get(on, station) {
-          Some(at) => {
-            let fs : Array[(String, base_codec::Json)] = []
-            for f in vj_fields(Some(at)) {
-              if f.0 != "items" && f.0 != "sigs" {
-                fs.push(f)
-              }
-            }
-            fs.push(("items", base_codec::json_obj([])))
-            let mut next = base_codec::json_obj(fs)
-            for i in all {
-              next = vault_holding_with(next, i)
-            }
-            let o = vj_fields(Some(on)).copy()
-            base_codec::json_obj_set(o, station, next)
-            h.set_in("on", id, Some(base_codec::json_obj(o)))
-          }
-          None => ()
-        }
-        None => ()
-      }
-    })
+      vault_holds_items(h, id, station, all, anew=true)
+    }, from=VaultWriteFrom::Read)
     self.vault_spread_all(ws)
     end_with(if noted { Ok(()) } else { Err(self.vault_unwritten()) })
   }, on_drop=fn() -> Unit { end_with(Err(self.vault_stale())) }, may=fn() -> Bool { self.vault_cap_ok(cap, epoch) })
@@ -1080,23 +1058,12 @@ fn ClientCore::vault_spread_run(self : ClientCore, address : String, only : Opti
     }
     wanted.push((id, v, items, self.auth.capture_vault(ws, id, sub=Some(sub))))
   }
-  let holds_item = fn(id : String, kept : base_codec::Json) -> Unit {
-    let _ = self.vault_change(ws, fn(hh : VaultHeldEdit) -> Unit {
-      match hh.get_in("on", id) {
-        Some(on) =>
-        match base_codec::json_get(on, station) {
-          Some(at) => {
-            let o = vj_fields(Some(on)).copy()
-            base_codec::json_obj_set(o, station, vault_holding_with(at, kept))
-            hh.set_in("on", id, Some(base_codec::json_obj(o)))
-          }
-          None => ()
-        }
-        None => ()
-      }
-    })
+  // (however the run ends, answered, refused or let go of, what its receipts said is written first)
+  let ended = fn() -> Unit {
+    self.vault_copied_flush(ws)
+    done()
   }
-  self.vault_spread_vault(VaultSpread::{ address, ws, station, wanted, done, may, holds_item }, 0)
+  self.vault_spread_vault(VaultSpread::{ address, ws, station, wanted, done: ended, may }, 0)
 }
 
 /// What one spread run carries vault to vault (`vault_spread_run`).
@@ -1107,7 +1074,6 @@ struct VaultSpread {
   wanted : Array[(String, Option[base_codec::Json], Array[base_codec::Json], VaultCapability)]
   done : () -> Unit
   may : () -> Bool
-  holds_item : (String, base_codec::Json) -> Unit
 }
 
 /// The `n`-th vault the station lacks brought, then its items; past the last, `done`.
@@ -1133,7 +1099,7 @@ fn ClientCore::vault_spread_vault(self : ClientCore, s : VaultSpread, n : Int) -
         match self.vault_receipt(s.ws, id, said, None) {
           Some(raw) => {
             let fit = self.vault_fits(s.ws)
-            let _ = self.vault_change(s.ws, fn(hh : VaultHeldEdit) -> Unit { vault_holds(hh, raw, s.station, None, fit) })
+            let _ = self.vault_change(s.ws, fn(hh : VaultHeldEdit) -> Unit { vault_holds(hh, raw, s.station, None, fit) }, from=VaultWriteFrom::Copy)
             self.vault_flush_for(s.ws, raw)
             self.vault_spread_item(s, n, id, items, ok, 0)
           }
@@ -1173,7 +1139,7 @@ fn ClientCore::vault_spread_item(
         // what is held and what each station holds never part)
         Some(r) => if self.vault_item_receipt_ok(s.ws, id, i, r) {
           let _ = self.vault_take_items(s.ws, id, [r])
-          (s.holds_item)(id, r)
+          self.vault_copied_said(s.ws, s.station, id, r)
         }
         None => ()
       }

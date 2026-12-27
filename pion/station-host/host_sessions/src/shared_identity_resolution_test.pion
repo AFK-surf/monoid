@@ -1,0 +1,478 @@
+// Integration tests for PR A:
+// 1. Station `sharedChats` resolves uniquely bound platform identities into member emails in `mineOf`
+//    and `said.author` (covering unbound, mismatched bound, single-owner email rename, legacy bare
+//    Feishu open_id, bot message, multi-owner ambiguity, and #16360 reused/handed-off email).
+// 2. Identity bind/unbind/backfill events mark the shared list dirty whole (`pending_whole`, `dirty_gen`).
+// 3. `auto_bind_platform_identity_detail_with` returns structured non-PII reason codes.
+// 4. `UNION_ONLY_BINDS` increments when backfill binds a Feishu user solely via `feishu-unions.json`.
+
+import "base_codec"
+import "host_connects"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn sir_make_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-sir-" + tag + "-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  dir
+}
+
+fn sir_open_db(dir : String) -> sql_db::Db {
+  let store = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic(e.message)
+  }
+  store.db
+}
+
+fn sir_write_cloud_and_seen(dir : String, ws : String, seen_json : String) -> Unit {
+  let cloud = "{\"station\":\"st-sir\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"SirWS\",\"peers\":[],\"revocations\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud.to_bytes(), mode=384), "cloud.json")
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/seen-devices.json", seen_json.to_bytes(), mode=384), "seen-devices.json")
+}
+
+fn sir_has_email(mine_of : base_codec::Json, want : String) -> Bool {
+  match mine_of {
+    Arr(xs) => {
+      for x in xs {
+        if field(x, "id") == want || field(x, "email") == want {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn sir_has_any_email(mine_of : base_codec::Json) -> Bool {
+  match mine_of {
+    Arr(xs) => {
+      for x in xs {
+        let id = field(x, "id")
+        let em = field(x, "email")
+        if (!id.starts_with("slack:") && id.contains("@")) || (em != "" && em.contains("@")) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn sir_row_by_id(rows : Array[base_codec::Json], id : String) -> base_codec::Json {
+  for r in rows {
+    if field(r, "id") == id {
+      return r
+    }
+  }
+  panic("sharedChats row missing: " + id)
+}
+
+test "shared_identity: sharedChats resolves unique identities across all 7 scenarios" (w : World) {
+  station_sys::set_world(w)
+  let dir = sir_make_dir("shared")
+  let db = sir_open_db(dir)
+  let ws = "ws-sir"
+  sir_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-sir\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\",\"last_seen\":500}," +
+    "{\"workspace\":\"ws-sir\",\"sub\":\"sub-bob\",\"email\":\"bob@example.com\",\"role\":\"member\",\"last_seen\":500}," +
+    "{\"workspace\":\"ws-sir\",\"sub\":\"sub-carol\",\"email\":\"carol-new@example.com\",\"role\":\"member\",\"last_seen\":500}]",
+  )
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"fs1\",\"kind\":\"feishu\",\"feishu\":{\"domain\":\"feishu\"}}]}".to_bytes(), mode=384), "config.json")
+
+  match db.exec(
+    "INSERT INTO account_emails(ws, sub, email, first_at, last_at, cred_iat, settled, shown) VALUES " +
+    "('ws-sir', 'sub-carol', 'carol-old@example.com', 100, 200, 100, 1, 'carol-old@example.com')," +
+    "('ws-sir', 'sub-old', 'reuse@example.com', 100, 200, 100, 1, 'reuse@example.com')," +
+    "('ws-sir', 'sub-new', 'reuse@example.com', 300, 400, 300, 1, 'reuse@example.com');" +
+    "INSERT INTO identities(viewer, slack_user, at) VALUES " +
+    "('alice@example.com', 'ou_alice', 350)," +
+    "('carol-old@example.com', 'ou_carol', 200)," +
+    "('alice@example.com', 'ou_shared', 350)," +
+    "('bob@example.com', 'ou_shared', 360)," +
+    "('reuse@example.com', 'ou_reuse', 150);" +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES " +
+    "('s1', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-sir', 't1', 'slack:fs1:ou_unbound', 500, 500)," +
+    "('s2', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-sir', 't2', 'slack:fs1:ou_alice', 500, 500)," +
+    "('s3', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-sir', 't3', 'slack:fs1:ou_carol', 500, 500)," +
+    "('s4', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-sir', 't4', 'ou_alice', 500, 500)," +
+    "('s5', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-sir', 't5', 'system:auto', 500, 500)," +
+    "('s6', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-sir', 't6', 'slack:fs1:ou_shared', 500, 500)," +
+    "('s7', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-sir', 't7', 'slack:fs1:ou_reuse', 150, 500);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at) VALUES " +
+    "(1, 'feishu:fs1', 'oc_1', 'om_1', 'slack:fs1:ou_unbound', 500)," +
+    "(2, 'feishu:fs1', 'oc_2', 'om_2', 'slack:fs1:ou_alice', 500)," +
+    "(3, 'feishu:fs1', 'oc_3', 'om_3', 'slack:fs1:ou_carol', 500)," +
+    "(4, 'feishu:fs1', 'oc_4', 'om_4', 'ou_alice', 500)," +
+    "(5, 'feishu:fs1', 'oc_5', 'om_5', 'system:auto', 500)," +
+    "(6, 'feishu:fs1', 'oc_6', 'om_6', 'slack:fs1:ou_shared', 500)," +
+    "(7, 'feishu:fs1', 'oc_7', 'om_7', 'slack:fs1:ou_reuse', 150);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES " +
+    "(1, 's1', 'fs1', 500), (2, 's2', 'fs1', 500), (3, 's3', 'fs1', 500)," +
+    "(4, 's4', 'fs1', 500), (5, 's5', 'fs1', 500), (6, 's6', 'fs1', 500), (7, 's7', 'fs1', 150);" +
+    "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES " +
+    "(1, 5, 'message', 'person', 'ou_unbound', 'hi', 500)," +
+    "(2, 5, 'message', 'person', 'ou_alice', 'hi', 500)," +
+    "(3, 5, 'message', 'person', 'ou_carol', 'hi', 500)," +
+    "(4, 5, 'message', 'person', 'ou_alice', 'hi', 500)," +
+    "(5, 5, 'message', 'agent', 's5', 'bot', 500)," +
+    "(6, 5, 'message', 'person', 'ou_shared', 'hi', 500)," +
+    "(7, 5, 'message', 'person', 'ou_reuse', 'hi', 150);",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("seed db: " + e.message)
+  }
+  // Exercise the real `leave=true` email rename copy so both `carol-old` and `carol-new` rows exist.
+  match settle_account(db, ws, "sub-carol", "carol-new@example.com", "carol-new@example.com", 400L, 300L, ws, Some(Map::new())) {
+    Ok(_) => ()
+    Err(e) => panic("settle carol rename: " + e.message)
+  }
+  match db.all("SELECT viewer FROM identities WHERE slack_user = 'ou_carol'", []) {
+    Ok(rs) => debug_assert(rs.length() == 2, "expected both carol-old and carol-new rows after settle_account, got " + rs.length().to_string())
+    Err(e) => panic("check carol rows: " + e.message)
+  }
+  // Sentinel rows (`unclaimed:` / `account:`) must not cause false ambiguity against `alice@example.com`.
+  match db.exec(
+    "INSERT INTO identities(viewer, slack_user, at) VALUES " +
+    "('unclaimed:x@example.com', 'ou_sent', 300)," +
+    "('account:sub-x', 'ou_sent', 310)," +
+    "('alice@example.com', 'ou_sent', 320);" +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES " +
+    "('s9', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-sir', 't9', 'slack:fs1:ou_sent', 500, 500);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at) VALUES " +
+    "(9, 'feishu:fs1', 'oc_9', 'om_9', 'slack:fs1:ou_sent', 500);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (9, 's9', 'fs1', 500);" +
+    "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES (9, 5, 'message', 'person', 'ou_sent', 'hi', 500);",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("seed s9: " + e.message)
+  }
+
+  let viewer = base_codec::json_obj([
+    ("email", base_codec::json_str("alice@example.com")),
+    ("workspace", base_codec::json_str(ws)),
+    ("workspaces", base_codec::json_arr([base_codec::json_str(ws)])),
+    ("home", base_codec::json_bool(true)),
+  ])
+  // 1. External/session rows (`home IS NULL`, `sessions: ["s1".."s7"]`, no `said`) exercise `enrich_mine_of`.
+  let rep_ext = answer_read_at_with_cancel_for_test(
+    db,
+    dir,
+    Map::new(),
+    "en",
+    "sharedChats",
+    [
+      ("viewer", viewer),
+      ("sessions", base_codec::json_arr([
+        base_codec::json_str("s1"),
+        base_codec::json_str("s2"),
+        base_codec::json_str("s3"),
+        base_codec::json_str("s4"),
+        base_codec::json_str("s5"),
+        base_codec::json_str("s6"),
+        base_codec::json_str("s7"),
+        base_codec::json_str("s9"),
+      ])),
+      ("threads", base_codec::json_arr([])),
+    ],
+    2000L,
+    host_runtime::CancelToken::new(),
+  )
+  debug_assert(rep_ext.status == 200, "sharedChats ext status=" + rep_ext.status.to_string() + " body=" + rep_ext.body)
+  let parsed_ext = match base_codec::json_parse(rep_ext.body) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let rows_ext = match prop(parsed_ext, "rows") {
+    Arr(rs) => rs
+    _ => panic("expected ext rows array: " + rep_ext.body)
+  }
+  debug_assert(!sir_has_any_email(prop(sir_row_by_id(rows_ext, "s1"), "mineOf")), "ext s1 unbound")
+  debug_assert(sir_has_email(prop(sir_row_by_id(rows_ext, "s2"), "mineOf"), "alice@example.com"), "ext s2 bound alice")
+  debug_assert(sir_has_email(prop(sir_row_by_id(rows_ext, "s3"), "mineOf"), "carol-new@example.com"), "ext s3 renamed carol-new")
+  debug_assert(!sir_has_email(prop(sir_row_by_id(rows_ext, "s3"), "mineOf"), "carol-old@example.com"), "ext s3 omits carol-old")
+  debug_assert(sir_has_email(prop(sir_row_by_id(rows_ext, "s4"), "mineOf"), "alice@example.com"), "ext s4 legacy bare")
+  debug_assert(!sir_has_any_email(prop(sir_row_by_id(rows_ext, "s5"), "mineOf")), "ext s5 bot")
+  debug_assert(!sir_has_any_email(prop(sir_row_by_id(rows_ext, "s6"), "mineOf")), "ext s6 ambiguous")
+  debug_assert(!sir_has_any_email(prop(sir_row_by_id(rows_ext, "s7"), "mineOf")), "ext s7 reused")
+  debug_assert(sir_has_email(prop(sir_row_by_id(rows_ext, "s9"), "mineOf"), "alice@example.com"), "ext s9 sentinels ignored")
+
+  // 2. Native/home chat rows (`surface = 'chat'`, `home IS NOT NULL`, `threads: [1..7,9]`) exercise both `enrich_mine_of` and `Known::said_named`.
+  match db.exec("UPDATE threads SET surface = 'chat', home = 's' || id WHERE id IN (1, 2, 3, 4, 5, 6, 7, 9)") {
+    Ok(_) => ()
+    Err(e) => panic("set threads chat/home: " + e.message)
+  }
+  let rep = answer_read_at_with_cancel_for_test(
+    db,
+    dir,
+    Map::new(),
+    "en",
+    "sharedChats",
+    [
+      ("viewer", viewer),
+      ("sessions", base_codec::json_arr([])),
+      ("threads", base_codec::json_arr([
+        base_codec::json_num(1.0),
+        base_codec::json_num(2.0),
+        base_codec::json_num(3.0),
+        base_codec::json_num(4.0),
+        base_codec::json_num(5.0),
+        base_codec::json_num(6.0),
+        base_codec::json_num(7.0),
+        base_codec::json_num(9.0),
+      ])),
+    ],
+    2000L,
+    host_runtime::CancelToken::new(),
+  )
+  debug_assert(rep.status == 200, "sharedChats status=" + rep.status.to_string() + " body=" + rep.body)
+  let parsed = match base_codec::json_parse(rep.body) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let rows = match prop(parsed, "rows") {
+    Arr(rs) => rs
+    _ => panic("expected rows array: " + rep.body)
+  }
+
+  let r1 = sir_row_by_id(rows, "s1")
+  let j1 = base_codec::json_stringify(r1)
+  debug_assert(!sir_has_any_email(prop(r1, "mineOf")), "s1 unbound has no email in mineOf: " + j1)
+  debug_assert(field(prop(r1, "said"), "author") == "ou_unbound", "s1 unbound said.author unchanged: " + j1)
+
+  let r2 = sir_row_by_id(rows, "s2")
+  let j2 = base_codec::json_stringify(r2)
+  debug_assert(sir_has_email(prop(r2, "mineOf"), "alice@example.com"), "s2 bound includes alice email: " + j2)
+  debug_assert(field(prop(r2, "said"), "author") == "alice@example.com", "s2 bound said.author rewritten: " + j2)
+
+  let r3 = sir_row_by_id(rows, "s3")
+  let j3 = base_codec::json_stringify(r3)
+  debug_assert(sir_has_email(prop(r3, "mineOf"), "carol-new@example.com"), "s3 renamed resolves to carol-new: " + j3)
+  debug_assert(!sir_has_email(prop(r3, "mineOf"), "carol-old@example.com"), "s3 renamed omits carol-old: " + j3)
+  debug_assert(field(prop(r3, "said"), "author") == "carol-new@example.com", "s3 renamed said.author is carol-new: " + j3)
+
+  let r4 = sir_row_by_id(rows, "s4")
+  let j4 = base_codec::json_stringify(r4)
+  debug_assert(sir_has_email(prop(r4, "mineOf"), "alice@example.com"), "s4 legacy bare resolves to alice: " + j4)
+  debug_assert(field(prop(r4, "said"), "author") == "alice@example.com", "s4 legacy bare said.author rewritten: " + j4)
+
+  let r5 = sir_row_by_id(rows, "s5")
+  let j5 = base_codec::json_stringify(r5)
+  debug_assert(!sir_has_any_email(prop(r5, "mineOf")), "s5 bot has no member email: " + j5)
+  debug_assert(field(prop(r5, "said"), "author") == "s5", "s5 bot said.author unchanged: " + j5)
+
+  let r6 = sir_row_by_id(rows, "s6")
+  let j6 = base_codec::json_stringify(r6)
+  debug_assert(!sir_has_any_email(prop(r6, "mineOf")), "s6 ambiguous multi-owner fails closed: " + j6)
+  debug_assert(field(prop(r6, "said"), "author") == "ou_shared", "s6 ambiguous said.author unchanged: " + j6)
+
+  let r7 = sir_row_by_id(rows, "s7")
+  let j7 = base_codec::json_stringify(r7)
+  debug_assert(!sir_has_any_email(prop(r7, "mineOf")), "s7 reused email fails closed in mineOf: " + j7)
+  debug_assert(field(prop(r7, "said"), "author") == "ou_reuse", "s7 reused email fails closed in said.author: " + j7)
+
+  let r9 = sir_row_by_id(rows, "s9")
+  let j9 = base_codec::json_stringify(r9)
+  debug_assert(sir_has_email(prop(r9, "mineOf"), "alice@example.com"), "s9 sentinels ignored in mineOf: " + j9)
+  debug_assert(field(prop(r9, "said"), "author") == "alice@example.com", "s9 sentinels ignored in said.author: " + j9)
+
+  // s8: opting out after email rename must remove both `carol-new` and `carol-old` rows so `sharedChats` omits `carol-new`.
+  match unclaim_platform_user(db, "carol-new@example.com", "ou_carol") {
+    Ok(n) => debug_assert(n == 2, "expected unclaim to delete 2 carol rows, got " + n.to_string())
+    Err(e) => panic("unclaim carol: " + e.message)
+  }
+  let rep_after_unclaim = answer_read_at_with_cancel_for_test(
+    db,
+    dir,
+    Map::new(),
+    "en",
+    "sharedChats",
+    [
+      ("viewer", viewer),
+      ("sessions", base_codec::json_arr([])),
+      ("threads", base_codec::json_arr([base_codec::json_num(3.0)])),
+    ],
+    2100L,
+    host_runtime::CancelToken::new(),
+  )
+  debug_assert(rep_after_unclaim.status == 200, "sharedChats after unclaim status")
+  let rows_after = match prop(match base_codec::json_parse(rep_after_unclaim.body) { Ok(v) => v; Err(e) => panic(e) }, "rows") {
+    Arr(rs) => rs
+    _ => panic("expected rows after unclaim")
+  }
+  let r3_after = sir_row_by_id(rows_after, "s3")
+  debug_assert(!sir_has_any_email(prop(r3_after, "mineOf")), "s8 unclaim removes carol-new from mineOf: " + base_codec::json_stringify(r3_after))
+  debug_assert(field(prop(r3_after, "said"), "author") == "ou_carol", "s8 unclaim keeps raw author: " + base_codec::json_stringify(r3_after))
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "shared_identity: bound viewers overflow SQL filters sentinels, log dedupe bounds repeats, and live union_only increments counter" (w : World) {
+  station_sys::set_world(w)
+  let dir = sir_make_dir("overflow")
+  let db = sir_open_db(dir)
+  let ws = "ws-sir-ov"
+  sir_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-sir-ov\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\",\"last_seen\":500}]",
+  )
+  // Overflow >4096 rows so `slack_users_bound_viewers_at` exercises `id_reverse_direct_sql`.
+  let sb = StringBuilder::new()
+  sb.write_string("BEGIN;")
+  for i in 0..<4100 {
+    sb.write_string("INSERT INTO identities(viewer, slack_user, at) VALUES ('u")
+    sb.write_string(i.to_string())
+    sb.write_string("@example.com', 's")
+    sb.write_string(i.to_string())
+    sb.write_string("', 1);")
+  }
+  sb.write_string(
+    "INSERT INTO identities(viewer, slack_user, at) VALUES " +
+    "('carol-old@example.com', 'ou_ov', 10)," +
+    "('carol-new@example.com', 'ou_ov', 20)," +
+    "('unclaimed:x@example.com', 'ou_ov', 30)," +
+    "('account:sub-x', 'ou_ov', 40)," +
+    "('not-an-email', 'ou_ov', 50);" +
+    "COMMIT;",
+  )
+  debug_assert(db.exec(sb.to_string()).is_ok(), "seed overflow rows")
+  let got = match readops_core::slack_users_bound_viewers_at(db, ["ou_ov"], 2000L) {
+    Ok(m) => m.get("ou_ov").unwrap_or([])
+    Err(e) => panic("bound viewers overflow: " + e.message)
+  }
+  debug_assert(got.length() == 2 && got.contains("carol-old@example.com") && got.contains("carol-new@example.com"), "overflow SQL returns only member emails, got len=" + got.length().to_string())
+
+  // Reused email must not be deleted by `unclaim_platform_user` across accounts.
+  debug_assert(db.exec(
+    "INSERT INTO account_emails(ws, sub, email, first_at, last_at, cred_iat, settled, shown) VALUES " +
+    "('ws-sir-ov', 'sub-1', 'shared@example.com', 100, 200, 100, 1, 'shared@example.com')," +
+    "('ws-sir-ov', 'sub-2', 'shared@example.com', 300, 400, 300, 1, 'shared@example.com')," +
+    "('ws-sir-ov', 'sub-2', 'second@example.com', 350, 450, 350, 1, 'second@example.com');" +
+    "INSERT INTO identities(viewer, slack_user, at) VALUES " +
+    "('shared@example.com', 'ou_sh_unclaim', 150)," +
+    "('second@example.com', 'ou_sh_unclaim', 350);",
+  ).is_ok(), "seed shared unclaim")
+  match unclaim_platform_user(db, "second@example.com", "ou_sh_unclaim") {
+    Ok(n) => debug_assert(n == 1, "expected only second@example.com deleted, got " + n.to_string())
+    Err(e) => panic("unclaim shared: " + e.message)
+  }
+  debug_assert(db.first("SELECT 1 FROM identities WHERE viewer = 'shared@example.com' AND slack_user = 'ou_sh_unclaim'", []) is Ok(Some(_)), "shared email row kept")
+
+  // Stale JWT whose old email has been reassigned to another account must delete only the caller's own account alias.
+  debug_assert(db.exec(
+    "INSERT INTO account_emails(ws, sub, email, first_at, last_at, cred_iat, settled, shown) VALUES " +
+    "('ws-sir-ov', 'sub-lin', 'lin-old@example.com', 100, 150, 100, 1, 'lin-old@example.com')," +
+    "('ws-sir-ov', 'sub-lin', 'lin-new@example.com', 200, 250, 200, 1, 'lin-new@example.com')," +
+    "('ws-sir-ov', 'sub-mei', 'lin-old@example.com', 300, 350, 300, 1, 'lin-old@example.com')," +
+    "('ws-sir-ov', 'sub-mei', 'mei-other@example.com', 310, 360, 310, 1, 'mei-other@example.com');" +
+    "INSERT INTO identities(viewer, slack_user, at) VALUES " +
+    "('lin-new@example.com', 'ou_stale', 210)," +
+    "('lin-old@example.com', 'ou_stale', 320)," +
+    "('mei-other@example.com', 'ou_stale', 330);",
+  ).is_ok(), "seed stale jwt unclaim")
+  match unclaim_platform_user(db, "lin-old@example.com", "ou_stale", viewer_sub="sub-lin") {
+    Ok(n) => debug_assert(n == 1, "stale jwt unclaim deletes only lin-new, got " + n.to_string())
+    Err(e) => panic("stale jwt unclaim: " + e.message)
+  }
+  debug_assert(db.first("SELECT 1 FROM identities WHERE viewer = 'lin-new@example.com' AND slack_user = 'ou_stale'", []) is Ok(None), "lin-new deleted")
+  debug_assert(db.first("SELECT 1 FROM identities WHERE viewer = 'lin-old@example.com' AND slack_user = 'ou_stale'", []) is Ok(Some(_)), "reassigned email kept for mei")
+  debug_assert(db.first("SELECT 1 FROM identities WHERE viewer = 'mei-other@example.com' AND slack_user = 'ou_stale'", []) is Ok(Some(_)), "mei-other kept")
+
+  // In-memory log dedupe suppresses duplicates inside 30 min and allows after window.
+  debug_assert(should_log_identity_event("ws-dedupe-t", "ou_d1", "not_member", 1000L), "first log allowed")
+  debug_assert(!should_log_identity_event("ws-dedupe-t", "ou_d1", "not_member", 1001L), "duplicate suppressed")
+  debug_assert(should_log_identity_event("ws-dedupe-t", "ou_d1", "not_member", 1000L + 1800000L), "allowed after window")
+
+  // Live `union_only=true` bind increments `UNION_ONLY_BINDS`.
+  let events = open_member_events(dir, db, None)
+  let before_u = UNION_ONLY_BINDS.load()
+  debug_assert(auto_bind_platform_identity(w, db, dir, events, ws, "ou_live_union", "alice@example.com", 2000L, fn() -> Unit { () }, connect_id="fs_live", union_only=true), "live union_only bind")
+  debug_assert(UNION_ONLY_BINDS.load() == before_u + 1, "live union_only increments UNION_ONLY_BINDS")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "shared_identity: structured bind skip reasons, shared dirty marking, and union_only_bind counter" (w : World) {
+  station_sys::set_world(w)
+  let dir = sir_make_dir("events")
+  let db = sir_open_db(dir)
+  let ws = "ws-sir-ev"
+  sir_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-sir-ev\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\",\"last_seen\":500}," +
+    "{\"workspace\":\"ws-sir-ev\",\"sub\":\"sub-new\",\"email\":\"shared@example.com\",\"role\":\"member\",\"last_seen\":500}]",
+  )
+  debug_assert(station_sys::write_file_atomic(
+    dir + "/config.json",
+    "{\"connects\":[{\"id\":\"fs_u\",\"kind\":\"feishu\",\"feishu\":{\"domain\":\"feishu\"}}]}".to_bytes(),
+    mode=384,
+  ), "config.json")
+  debug_assert(db.exec(
+    "INSERT INTO account_emails(ws, sub, email, first_at, last_at, cred_iat, settled, shown) VALUES " +
+    "('ws-sir-ev', 'sub-old', 'shared@example.com', 100, 200, 100, 1, 'shared@example.com')," +
+    "('ws-sir-ev', 'sub-new', 'shared@example.com', 300, 400, 300, 1, 'shared@example.com');" +
+    "INSERT INTO identities(viewer, slack_user, at) VALUES ('other@example.com', 'ou_shared_taken', 150);",
+  ).is_ok(), "seed shared email")
+
+  let files = host_native::cloud_files(w)
+  debug_assert(auto_bind_platform_identity_detail_with(db, dir, "", "ou_1", "alice@example.com", files, 600L, []) == Err("no_workspace"), "no_workspace")
+  debug_assert(auto_bind_platform_identity_detail_with(db, dir, ws, "ou_1", "", files, 600L, []) == Err("no_email"), "no_email")
+  debug_assert(auto_bind_platform_identity_detail_with(db, dir, ws, "plugin:p1:u1", "alice@example.com", files, 600L, []) == Err("invalid_user"), "invalid_user")
+  debug_assert(auto_bind_platform_identity_detail_with(db, dir, ws, "ou_1", "stranger@example.com", files, 600L, []) == Err("not_member"), "not_member")
+  debug_assert(auto_bind_platform_identity_detail_with(db, dir, ws, "ou_shared_taken", "shared@example.com", files, 600L, []) == Err("shared_email_refused"), "shared_email_refused")
+  debug_assert(identity_optout_add(dir, "alice@example.com", "ou_opted").is_ok(), "add optout")
+  debug_assert(auto_bind_platform_identity_detail_with(db, dir, ws, "ou_opted", "alice@example.com", files, 600L, []) == Err("opted_out"), "opted_out")
+
+  // `identities` change row marks shared list dirty whole.
+  let events = open_member_events(dir, db, None)
+  let g0 = events.shared.dirty_gen
+  events.changed([base_codec::json_obj([("type", base_codec::json_str("identities")), ("viewer", base_codec::json_str("alice@example.com"))])])
+  debug_assert(events.shared.dirty_gen == g0, "when no shared list told/reading, changed() defers")
+  events.shared.reading = true
+  events.changed([base_codec::json_obj([("type", base_codec::json_str("identities")), ("viewer", base_codec::json_str("alice@example.com"))])])
+  debug_assert(events.shared.pending_whole && events.shared.dirty_gen > g0, "identities event marks shared dirty whole")
+
+  // `auto_bind_platform_identity` marks shared dirty whole and returns already_bound_same on repeat.
+  events.shared.pending_whole = false
+  let g1 = events.shared.dirty_gen
+  debug_assert(auto_bind_platform_identity(w, db, dir, events, ws, "ou_src", "alice@example.com", 700L, fn() -> Unit { () }), "bind src")
+  debug_assert(events.shared.pending_whole && events.shared.dirty_gen > g1, "auto bind marks shared dirty whole")
+  debug_assert(auto_bind_platform_identity_detail_with(db, dir, ws, "ou_src", "alice@example.com", files, 701L, []) == Err("already_bound_same"), "already_bound_same")
+
+  // `backfill_historical_platform_users` union-only bind increments `UNION_ONLY_BINDS` and marks shared dirty whole.
+  events.shared.pending_whole = false
+  let g2 = events.shared.dirty_gen
+  let before_u = UNION_ONLY_BINDS.load()
+  host_connects::feishu_tenant_heard("fs_u", "tn_sir")
+  debug_assert(host_connects::feishu_unions_note(dir, "feishu", "tn_sir", "ou_src", "on_sir", now_ms=700L), "note src union")
+  debug_assert(host_connects::feishu_unions_note(dir, "feishu", "tn_sir", "ou_peer", "on_sir", now_ms=705L), "note peer union")
+  let owner = wt_test_owner(dir)
+  let bound = bind_platform_users(
+    w,
+    db,
+    dir,
+    owner,
+    events,
+    710L,
+    fn() -> Unit { () },
+    [HistoricalPlatformUser::{ ws, connect: "fs_u", kind: "feishu", user: "ou_peer" }].to_imm(),
+  )
+  debug_assert(bound == 1, "expected union-only backfill bind count=1, got " + bound.to_string())
+  debug_assert(UNION_ONLY_BINDS.load() == before_u + 1, "UNION_ONLY_BINDS incremented")
+  debug_assert(events.shared.pending_whole && events.shared.dirty_gen > g2, "backfill union-only bind marks shared dirty whole")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

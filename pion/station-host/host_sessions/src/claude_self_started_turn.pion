@@ -32,7 +32,7 @@ fn BoundedLineScanner::claude_read(self : BoundedLineScanner, read : () -> Resul
 }
 
 fn BoundedLineScanner::flush_ack(self : BoundedLineScanner, consumed : (Int64) -> Unit) -> Unit {
-  if self.unacked > 0L {
+  if self.unacked > 0L && !self.held {
     let n = self.unacked
     self.unacked = 0L
     consumed(n)
@@ -47,6 +47,13 @@ fn BoundedLineScanner::ack_line(self : BoundedLineScanner, consumed : (Int64) ->
     self.cursor = 0
     self.flush_ack(consumed)
   }
+}
+
+// The last line of a turn: acknowledged with all before it.
+fn BoundedLineScanner::ack_turn(self : BoundedLineScanner, consumed : (Int64) -> Unit) -> Unit {
+  self.held = false
+  self.ack_line(consumed)
+  self.flush_ack(consumed)
 }
 
 // The background commands and subagents its process has not ended (claude.ts `background`): they end with it, so it is
@@ -241,6 +248,6 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   owner.borrow.sync_local_active(owner)
   told_session(owner,key)
-  let input = RunnerInput::{compact:false,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+  let input = RunnerInput::{mark: "", compact:false,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   Some(WarmTurn::{mar:None,input:input,prompt:"",warm_only:false})
 }

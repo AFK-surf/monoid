@@ -8,6 +8,7 @@
 import "base_codec"
 import "core_bus"
 import "effect"
+import "json"
 import "shell"
 import "sql"
 import "store"
@@ -172,23 +173,17 @@ test "w28a: auth.complete query parsing, UTF-8 decoding, CSRF check & zero verif
 }
 
 test "w28a: compact_chat_json strips agents[].jobs and sets hasJobs" {
-  let full = base_codec::json_obj([
-    ("title", base_codec::json_str("Demo")),
-    (
-      "agents",
-      base_codec::json_arr([
-        base_codec::json_obj([
-          ("status", base_codec::json_str("running")),
-          ("jobs", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("j1"))])])),
-        ]),
-        base_codec::json_obj([
-          ("status", base_codec::json_str("idle")),
-          ("jobs", base_codec::json_arr([])),
-        ]),
-      ]),
-    ),
-  ])
-  let comp = compact_chat_json(full)
+  let a0 = ct_agent_of(
+    #|{"session":{"key":"s1","runtime":"claude","process":"running"},"status":"running","jobs":[{"id":"j1","name":"j1","state":"running"}]}
+  )
+  let a1 = ct_agent_of(
+    #|{"session":{"key":"s2","runtime":"claude","process":"cold"},"status":"idle","jobs":[]}
+  )
+  let tv = core_bus::TypedChatView::{
+    ..empty_chat_view("", "Demo", false, false),
+    agents: core_bus::Rows::of([a0, a1]),
+  }
+  let comp = ct_json(compact_chat_view(tv))
   let agents = j_arr(comp, "agents")
   w28a_must(agents.length() == 2, "2 agents preserved")
   w28a_must(j_arr(agents[0], "jobs").length() == 0 && j_bool(agents[0], "hasJobs"), "agent 0 jobs cleared & hasJobs=true")

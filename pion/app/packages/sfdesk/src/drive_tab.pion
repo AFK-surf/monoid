@@ -166,7 +166,8 @@ fn ftab_drive_trail(abs : String, home : String) -> Array[(String, String)] {
   ftab_drive_path(home) &&
   (ftab_drive_key(at) == ftab_drive_key(h) || ftab_drive_key(at).starts_with(ftab_drive_key(h) + "/"))
   let out : Array[(String, String)] = if under {
-    [(sf::t("web-pages.drive.home"), utf16::trim_end(home, chars="/\\"))]
+    let base = h.replace("/", "\\")
+    [(sf::t("web-pages.drive.home"), if utf16::len(base) == 2 { base + "\\" } else { base })]
   } else {
     [(utf16::exact_view(at, end=2), utf16::exact_view(at, end=2) + "\\")]
   }

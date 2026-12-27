@@ -12,7 +12,7 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import {
   fresh, given, launch, plane, readJson, rows, setupRetireHarness, skip, stationDir, TOOLS, type Launched,

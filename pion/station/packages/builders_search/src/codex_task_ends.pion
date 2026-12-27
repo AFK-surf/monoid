@@ -1,0 +1,21 @@
+// How an agent's own tasks ended, as a running Codex is given it: in a tag that Codex takes for context, so that no
+// compaction keeps it as a person's words (host_sessions `codex_task_ends.pion`, which says which notices go so).
+// Codex's record holds the tag; read back here, they are the words the station gave, shown as any other notice.
+
+let TASK_ENDS_OPEN : String = "<external_task_result>\n"
+
+let TASK_ENDS_CLOSE : String = "\n</external_task_result>"
+
+pub fn task_ends_tagged(text : String) -> String {
+  TASK_ENDS_OPEN + text + TASK_ENDS_CLOSE
+}
+
+/// `text` without that tag, or as it is.
+fn task_ends_untagged(text : String) -> String {
+  let from = TASK_ENDS_OPEN.length()
+  let to = text.length() - TASK_ENDS_CLOSE.length()
+  if to < from || !text.starts_with(TASK_ENDS_OPEN) || !text.ends_with(TASK_ENDS_CLOSE) {
+    return text
+  }
+  text.slice(from, to)
+}

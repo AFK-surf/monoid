@@ -43,10 +43,18 @@ test "things_kind_read: another kind there at once, read again in the change as 
   if !(read(rows("files", ["z"]), "files") == true) { panic("assert_eq failed at things_kind_read_wbtest.mbt:33") }
 }
 
+/// A picture of the chat's things, as its message has it.
+fn things_picture(name : String, width? : Double, height? : Double, thumbhash? : String) -> core_bus::TypedThingFile {
+  core_bus::TypedThingFile::{
+    name, path: "/w/uploads/" + name, size: 0.0, width: width.unwrap_or(0.0), height: height.unwrap_or(0.0), thumbhash: thumbhash.unwrap_or(""), owner: "ag", upload: "",
+    duration: 0.0, frames: 0, held: false,
+  }
+}
+
 ///|
 /// A picture's or a video's tile of the chat's things (media_tile_node), `w` × `h`, of the picture `file` says, the
 /// station's thumbnail of it `thumb` ("" none yet), pictures of `images` known to the host.
-fn things_tile_tester(file : codec::Json, w : Double, h : Double, thumb : String, images : Array[(String, Int, Int)]) -> ui::Tester {
+fn things_tile_tester(file : core_bus::TypedThingFile, w : Double, h : Double, thumb : String, images : Array[(String, Int, Int)]) -> ui::Tester {
   let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(_, _, _) { thumb } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "st", session: "ag", title: "", station_name: "" }
   let t = ui::Tester::new(fn(c) {
@@ -58,7 +66,7 @@ fn things_tile_tester(file : codec::Json, w : Double, h : Double, thumb : String
   }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let line = root.box(fn(v) { v.row(.Is(true), loc="src/sfpages/things_kind_read_wbtest.mbt:52:35-52:50@stillfail") |> ignore }, loc="src/sfpages/things_kind_read_wbtest.mbt:52:18-52:63@stillfail")
-    media_tile_node(line, src, r, 1.0, core_bus::TypedChatThing::{ ..sfbase::chat_thing_empty(), seq: 1.0, file: sfbase::chat_thing_file_of(Some(file)) }, w, h, fn(_) { })
+    media_tile_node(line, src, r, 1.0, core_bus::TypedChatThing::{ ..sfbase::chat_thing_empty(), seq: 1.0, file: Some(file) }, w, h, fn(_) { })
     sf::presented_nodes(root, loc="src/sfpages/things_kind_read_wbtest.mbt:54:7-54:32@stillfail")
   }, w=300.0, h=300.0, images=images, loc="src/sfpages/things_kind_read_wbtest.mbt:42:11-59:4@stillfail")
   t.run_for(ui::move_most_ms)
@@ -67,7 +75,7 @@ fn things_tile_tester(file : codec::Json, w : Double, h : Double, thumb : String
 
 ///|
 test "the chat's things: a phone's long screenshot's tile shows its top in its own proportions, never stretched down" {
-  let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("long.png")), ("path", codec::Json::String("/w/uploads/long.png")), ("owner", codec::Json::String("ag")), ("width", codec::Json::Number(Double::from_bits(0x4091D00000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x40A4700000000000UL.reinterpret_as_int64()), Option::None))]))
+  let file = things_picture("long.png", width=1140.0, height=2616.0)
   let t = things_tile_tester(file, 100.0, 100.0, "long-thumb.png", [("long-thumb.png", 360, 826)])
   let pic = t.drawn_images()
   if !(pic.length() == 1) { panic("assert_eq failed at things_kind_read_wbtest.mbt:69: \{repr_array(collections::arr_map(pic, fn(x) { repr_array(collections::arr_map(x, fn(e) { dmath::format_double_shortest(e) })) }))}") }
@@ -82,8 +90,8 @@ test "the chat's things: a phone's long screenshot's tile shows its top in its o
 test "the chat's things: a picture sent before sizes were kept is as wide for as tall as its ThumbHash says, and long by it" {
   // (5 wide for 7 high, as its header says: pixels_test's)
   let hash = "1QcSHQRnh493V4dIh4eXh1h4kJUI"
-  let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("old.png")), ("path", codec::Json::String("/w/uploads/old.png")), ("owner", codec::Json::String("ag")), ("thumbhash", codec::Json::String(hash))]))
-  if !(media_aspect(core_bus::TypedChatThing::{ ..sfbase::chat_thing_empty(), file: sfbase::chat_thing_file_of(Some(file)) }) == (5.0 / 7.0)) { panic("assert_eq failed at things_kind_read_wbtest.mbt:82") }
+  let file = things_picture("old.png", thumbhash=hash)
+  if !(media_aspect(core_bus::TypedChatThing::{ ..sfbase::chat_thing_empty(), file: Some(file) }) == (5.0 / 7.0)) { panic("assert_eq failed at things_kind_read_wbtest.mbt:82") }
   // (a tile wider than that for its height: covering it from its top, its likeness and its picture alike)
   let t = things_tile_tester(file, 100.0, 100.0, "old-thumb.png", [("old-thumb.png", 250, 350)])
   let p = t.drawn_images()[0]
@@ -94,11 +102,7 @@ test "the chat's things: a picture sent before sizes were kept is as wide for as
 ///|
 test "the chat's things: a video tile skips a truncated ThumbHash while waiting for its poster" {
   let previews = fn(name : String, hash : String) {
-    let file = codec::Json::Object(collections::ordered_map_from_array([
-      ("name", codec::Json::String(name)),
-      ("path", codec::Json::String("/w/uploads/" + name)),
-      ("thumbhash", codec::Json::String(hash)),
-    ]))
+    let file = things_picture(name, thumbhash=hash)
     let t = things_tile_tester(file, 100.0, 100.0, "", [])
     t.drawn_images().length()
   }
@@ -113,7 +117,7 @@ test "the chat's things: a video tile skips a truncated ThumbHash while waiting 
 
 ///|
 test "the chat's things: a picture sent from here shows the picture it was picked as, the station not asked for it" {
-  let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("mine.png")), ("path", codec::Json::String("/w/uploads/mine.png")), ("owner", codec::Json::String("ag")), ("width", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4072C00000000000UL.reinterpret_as_int64()), Option::None))]))
+  let file = things_picture("mine.png", width=400.0, height=300.0)
   sfbase::sent_picture_kept(sfbase::sent_key("st", "/w/uploads/mine.png"), "picked/mine.png")
   // (the station's thumbnail of it not there yet: none asked for, the picture picked shown)
   let t = things_tile_tester(file, 100.0, 100.0, "", [("picked/mine.png", 400, 300)])

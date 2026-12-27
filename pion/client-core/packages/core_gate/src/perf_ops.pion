@@ -4,6 +4,7 @@
 // writes that wait for one commit, a workspace's station alerts, physical writes, and a chat list kept by its snapshot.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "outbox"
 import "shell"
@@ -139,7 +140,10 @@ fn op_chats_filter(
       lang=lang,
       filter=filter,
     ) {
-      sql::SqlResult::Ok(v) => out.push(v)
+      sql::SqlResult::Ok(v) => out.push(match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Chats(v)).1) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+      })
       sql::SqlResult::Err(e) => return Err("project_chats: " + sql_err(e))
     }
   }

@@ -157,7 +157,7 @@ fn co_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, f
 fn co_chat(core : ClientCore, thread : Int, station : String = CO_ST) -> base_codec::Json {
   let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station)), ("thread", base_codec::json_int(thread))] }
   match core.answer_chat_topic(1L, topic, core.own_topic_host()) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(ev) => st_ev_json(ev)
     _ => panic("chat open cost: no value of chat " + thread.to_string())
   }
 }
@@ -250,19 +250,26 @@ test "a chat opened again takes its Markdown trees read this run by their text: 
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = co_open(rt, s, "acct-md", 0)
-  let first = co_messages(co_chat(core, 7))
+  let co_chat_typed = fn(core_ : ClientCore, thread_ : Int) -> core_bus::TypedChatView {
+    let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(thread_))] }
+    match core_.answer_chat_topic(1L, topic, core_.own_topic_host()) {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
+      _ => panic("chat open cost: no typed value of chat " + thread_.to_string())
+    }
+  }
+  let first = co_chat_typed(core, 7).messages.items
   core.flush_all_md_stores()
   // (the page let go of, as its last subscription goes, and opened again)
   core.chat_pages.clear()
   let from = s.ran.length()
-  let again = co_messages(co_chat(core, 7))
+  let again = co_chat_typed(core, 7).messages.items
   co_must(co_ran(s, from, "md_kept") == 0, "no tree read of md_kept: " + co_ran(s, from, "md_kept").to_string())
   co_must(first.length() == again.length() && first.length() == 30, "the same page")
   let mut trees = 0
   for i in 0..<first.length() {
-    match (base_codec::json_get(first[i], "md"), base_codec::json_get(again[i], "md")) {
-      (Some(a), Some(b)) if !(a is base_codec::Json::Null) => {
-        co_must(physical_equal(a, b), "message " + i.to_string() + "'s tree is the one read before")
+    match (first[i].md, again[i].md) {
+      (Some(a), Some(b)) => {
+        co_must(physical_equal(a.raw, b.raw), "message " + i.to_string() + "'s tree is the one read before")
         trees += 1
       }
       _ => ()
@@ -275,7 +282,7 @@ test "a chat opened again takes its Markdown trees read this run by their text: 
   let read = co_messages(co_chat(cold, 7))
   let md_reads = co_ran(s, at, "FROM md_kept") + co_ran(s, at, "JOIN md_kept")
   co_must(md_reads == 1 && co_ran(s, at, store::sql_md_many()) == 1, "a run's first opening reads its trees in one statement: " + md_reads.to_string())
-  co_must(base_codec::json_eq(read[1], again[1]), "the same tree read of what was kept")
+  co_must(base_codec::json_eq(read[1], st_json(again[1])), "the same tree read of what was kept")
 }
 
 test "a workspace's record is read and parsed once, for every chat's page, till its table is written" {
@@ -492,7 +499,8 @@ test "inline preview in a chat read from SQLite: the first placed file alone, ne
   co_must(base_codec::json_stringify(present::cj_at(again, "inlinePreviews")) == base_codec::json_stringify(present::cj_at(v, "inlinePreviews")), "source on a memo hit")
   let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(8))] }
   match core.answer_chat_topic(2L, topic, core.own_topic_host(), for_sub=false, page_read=true) {
-    Some(protocol::CoreEvent::Value(_, read, _)) => {
+    Some(ev) => {
+      let read = st_ev_json(ev)
       co_must(base_codec::json_get(co_messages(read)[0], "placed").is_some(), "secondary reader still places the file")
       co_must(!base_codec::json_stringify(read).contains("inlinePreview"), "secondary reader has no source")
     }

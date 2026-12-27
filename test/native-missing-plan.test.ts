@@ -383,7 +383,7 @@ test("plan splits one missing by what its lists name, as each list asked alone d
     "BRANCH_WIN_READER",
   ]);
   assert.ok(!BRANCH.BRANCH_NATIVES!.some((a) => /:(android-arm64|win32-x64)$/.test(a)), "BRANCH_NATIVES excludes android-arm64 and win32-x64");
-  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64", "cli:darwin-arm64", "updater:darwin-arm64"]);
+  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["cli:darwin-arm64", "updater:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
   for (const list of Object.values(BRANCH)) for (const a of list) assert.equal(pair(a.split(":")).join(":"), a);
   // One flag alone, parts alone, or neither: what missing took before.
@@ -2656,7 +2656,8 @@ exec "${process.execPath}" "$@"
   assert.match(queue.linux_matrix!, /win32-x64/);
   assert.match(queue.linux_matrix!, /station-pion:linux-arm64/);
   assert.match(queue.missing_mac_list!, /darwin-arm64/);
-  assert.match(queue.missing_mac_reader_list!, /pion-reader:darwin-arm64/);
+  assert.match(queue.missing_mac_reader_list!, /cli:darwin-arm64/);
+  assert.doesNotMatch(queue.missing_mac_reader_list!, /pion-reader:darwin-arm64/);
   assert.match(queue.linux_matrix!, /pion-reader:win32-x64/);
 
   // 2. Non-station PR branch: zero cross-builds (no win32-*, linux-arm64, android-arm64), no Apple jobs.
@@ -2670,7 +2671,7 @@ exec "${process.execPath}" "$@"
   assert.equal(macHostBranch.missing_mac_main_list, "");
   assert.equal(macHostBranch.linux_matrix, '{"include":[]}');
 
-  assert.equal(stationAndHost.missing_mac_reader_list, "pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64");
+  assert.equal(stationAndHost.missing_mac_reader_list, "cli:darwin-arm64 updater:darwin-arm64");
 
   // 4. Branch with station_windows_test=true (and station=false): plans win32-x64 + win32-arm64 + win readers, never android-arm64.
   assert.ok(winTestBranch.linux_matrix!.includes("win32-x64") && winTestBranch.linux_matrix!.includes("win32-arm64"), winTestBranch.linux_matrix);
@@ -2740,7 +2741,7 @@ test("check-base and check-linux take what changed from plan's range, so a queue
     const all = await run("all", "", 1);
     assert.deepEqual([all.status, all.out, all.calls], [0, "range=all", []], `${job}: all`);
     // 2. Only product files: the two-dot range alone is diffed and kept.
-    const plain = await run("aaa..bbb", "pion/client-core/x.pion\nstation/src/y.ts\n");
+    const plain = await run("aaa..bbb", "pion/client-core/x.pion\ncloud/src/y.ts\n");
     assert.deepEqual([plain.status, plain.out, plain.calls], [0, "range=aaa..bbb", ["diff --name-only aaa..bbb"]], `${job}: product files`);
     // 3. Only a workflow the escalation leaves out: kept.
     const exempt = await run("aaa..bbb", ".github/workflows/pion-station-main.yml\n");
@@ -2843,7 +2844,7 @@ test("station-host's zig download gives up on a stalled connection instead of ha
   for (const flag of ["--connect-timeout 15", "--speed-limit 1024", "--speed-time 20"]) assert.ok(line!.includes(` ${flag} `), flag);
 });
 
-test("pion-station-main token, engines, and rows-parity jobs reuse multi-call stillfail-pion symlink instead of ensuring standalone pion-reader", () => {
+test("pion-station-main token, engines, and rows-parity jobs never build standalone pion-reader; token links the multi-call stillfail-pion", () => {
   const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
   for (const job of ["station-host-token", "station-host-engines", "station-host-rows-parity"]) {
     const start = mainPion.indexOf(`\n  ${job}:\n`);
@@ -2852,7 +2853,9 @@ test("pion-station-main token, engines, and rows-parity jobs reuse multi-call st
     const nextMatch = /\n  [a-z0-9_-]+:\n/.exec(rest);
     const body = nextMatch ? rest.slice(0, nextMatch.index) : rest;
     assert.doesNotMatch(body, /native\.ts ensure[^\n]*pion-reader:linux-x64/, `${job} must not build/ensure standalone pion-reader:linux-x64`);
-    assert.match(body, /ln -sf "\$host_bin" "\$reader_bin"/, `${job} must link multi-call stillfail-pion -> $host_bin`);
+    // The last release on Node brings its own reader.
+    if (job === "station-host-token") assert.match(body, /ln -sf "\$host_bin" "\$reader_bin"/, `${job} must link multi-call stillfail-pion -> $host_bin`);
+    else assert.match(body, /bash scripts\/last-node-release\.sh /, `${job} must take the last release on Node`);
   }
   const portStart = mainPion.indexOf("\n  station-host-portable:\n");
   assert.ok(portStart >= 0, "missing station-host-portable job");
@@ -2883,12 +2886,7 @@ test("pion-station-main token, engines, and rows-parity jobs reuse multi-call st
 
 test("pion-station gate jobs skip when build-linux was skipped due to wait-shell failure", () => {
   const wf = readFileSync(join(root, ".github/workflows/pion-station.yml"), "utf8");
-  const expectedJobs = [
-    "gate-data-2-workers-sqlite",
-    "gate-data-1-replica",
-    "gate-w8-sessions-1",
-    "gate-w7-w8-sessions",
-  ];
+  const expectedJobs = ["gate-reader-parity"];
   const needsBuildLinux = (body: string): boolean => {
     const m = /^([ \t]+)needs:[ \t]*(.*)$/m.exec(body);
     if (!m) return false;
@@ -3039,7 +3037,7 @@ test("pion-station checks out the pipeline merge tree while pion-station-main st
   const expectedRef = "ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}";
   for (const [name, minCount] of [
     ["pion-station-main.yml", 12],
-    ["pion-station.yml", 8],
+    ["pion-station.yml", 4],
   ] as const) {
     const wf = readFileSync(join(root, ".github/workflows", name), "utf8");
     if (name === "pion-station.yml") {
@@ -3290,6 +3288,15 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     );
   });
 
+  // side_core=true: the core's end to end runs (scripts/e2e-local.sh) run the shipped station, alone or beside G3.
+  for (const ev of ["pull_request", "merge_group"]) for (const g3 of ["false", "true"]) cases.push(async () => {
+    const r = await runNatives(ev, { side_core: "true", check_base: g3, check_base_g3: g3 });
+    assert.equal(r.missingCalls.length, 1);
+    const parts = r.missingCalls[0]!.trim().split(/\s+/);
+    assert.equal(parts.length, new Set(parts).size, `${ev} side_core has no duplicates: ${parts}`);
+    assert.deepEqual(parts.sort(), [...BRANCH.BRANCH_NATIVES!, "station-pion:linux-x64"].sort(), `${ev} side_core natives`);
+  });
+
   // merge_group macOS station-host shard split: neither unit/build nor sessions plans natives-mac-reader (sessions builds missing cli in place).
   cases.push(async () => {
     const unitOnly = await runNatives("merge_group", { station_host_macos: "true", station_host_macos_unit: "true", station_host_macos_sessions: "false" });
@@ -3300,10 +3307,17 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     assert.deepEqual(sessOnly.missingCalls, []);
     assert.equal(sessOnly.out.natives_mac_reader, "ready");
 
-    // station=true still plans BRANCH_MAC_READER (including cli:darwin-arm64) in natives-mac-reader.
+    // station=true still plans BRANCH_MAC_READER (cli + updater, without retired pion-reader) in natives-mac-reader.
     const withStation = await runNatives("merge_group", { station: "true", station_host_macos: "true", station_host_macos_sessions: "true" });
     assert.equal(withStation.out.natives_mac_reader, "needed");
-    assert.equal(withStation.out.missing_mac_reader_list, "pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64");
+    assert.equal(withStation.out.missing_mac_reader_list, "cli:darwin-arm64 updater:darwin-arm64");
+
+    // check_mac=true alone plans natives-mac (helper) without planning natives-mac-reader.
+    const checkMacOnly = await runNatives("merge_group", { check_mac: "true" });
+    assert.equal(checkMacOnly.out.natives_mac, "needed");
+    assert.equal(checkMacOnly.out.natives_mac_reader, "ready");
+    assert.equal(checkMacOnly.out.missing_mac_reader_list, "");
+    assert.ok(!checkMacOnly.out.branch_manifests!.split(" ").includes("natives-mac-reader"));
   });
 
   await runCases(cases);
@@ -3326,6 +3340,7 @@ function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; 
   const lines = text.split("\n");
   const out: Array<{ name: string; runsOn: string; strategy: string; steps: string[] }> = [];
   const stepLists = new Map<string, string[]>();
+  const runAnchors = new Map<string, { block: boolean; text: string }>();
   let inJobs = false;
   let cur: { name: string; lines: string[] } | null = null;
   for (const line of lines) {
@@ -3356,12 +3371,19 @@ function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; 
     let inStrat = false;
     let inSteps = false;
     let curStep: string[] | null = null;
+    let runAnchor: { name: string; indent: number; lines: string[] } | null = null;
+    const flushRunAnchor = () => {
+      if (!runAnchor) return;
+      runAnchors.set(runAnchor.name, { block: true, text: runAnchor.lines.join("\n") });
+      runAnchor = null;
+    };
     for (const ln of raw.lines) {
       const rm = /^    runs-on:\s*(.+?)\s*$/.exec(ln);
       if (rm) runsOn = rm[1]!;
-      if (/^    strategy:\s*(?:#.*)?$/.test(ln)) { inStrat = true; inSteps = false; continue; }
+      if (/^    strategy:\s*(?:#.*)?$/.test(ln)) { flushRunAnchor(); inStrat = true; inSteps = false; continue; }
       const list = /^    steps:\s*(?:([&*])([\w-]+)\s*)?(?:#.*)?$/.exec(ln);
       if (list) {
+        flushRunAnchor();
         inStrat = false;
         inSteps = list[1] !== "*";
         if (list[1] === "&") stepLists.set(list[2]!, steps);
@@ -3373,6 +3395,7 @@ function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; 
         continue;
       }
       if (/^    [A-Za-z0-9_-]+:/.test(ln)) {
+        flushRunAnchor();
         inStrat = false;
         if (inSteps) {
           if (curStep) { steps.push(curStep.join("\n")); curStep = null; }
@@ -3381,14 +3404,42 @@ function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; 
       }
       if (inStrat) stratLines.push(ln);
       if (inSteps) {
+        if (runAnchor) {
+          const indent = ln.match(/^ */)![0].length;
+          if (ln.trim() === "" || indent > runAnchor.indent) {
+            runAnchor.lines.push(ln);
+          } else {
+            flushRunAnchor();
+          }
+        }
         if (/^      - /.test(ln)) {
+          flushRunAnchor();
           if (curStep) steps.push(curStep.join("\n"));
           curStep = [ln];
         } else if (curStep) {
-          curStep.push(ln);
+          const rref = /^( +run:)\s*\*([\w-]+)\s*(?:#.*)?$/.exec(ln);
+          if (rref) {
+            const shared = runAnchors.get(rref[2]!);
+            assert.ok(shared, `${raw.name} references unknown run *${rref[2]}`);
+            curStep.push(shared.block ? `${rref[1]} |\n${shared.text}` : `${rref[1]} ${shared.text}`);
+          } else {
+            curStep.push(ln);
+          }
+        }
+        if (!runAnchor && curStep) {
+          const rdef = /^( +)run:\s*&([\w-]+)\s*([|>][-+]?\s*(?:#.*)?|\S.*)$/.exec(ln);
+          if (rdef) {
+            const rest = rdef[3]!;
+            if (/^[|>][-+]?\s*(?:#.*)?$/.test(rest)) {
+              runAnchor = { name: rdef[2]!, indent: rdef[1]!.length, lines: [] };
+            } else {
+              runAnchors.set(rdef[2]!, { block: false, text: rest });
+            }
+          }
         }
       }
     }
+    flushRunAnchor();
     if (curStep) steps.push(curStep.join("\n"));
     return { name: raw.name, runsOn, strategy: stratLines.join("\n"), steps };
   }
@@ -3439,7 +3490,6 @@ test("every Windows build/test job guards Defender changes on github-hosted and 
     "pion-launcher.yml::windows-arm64",
     "pion-runner.yml::windows-arm64",
     "pipeline.yml::station-win-arm64",
-    "pipeline.yml::station-win-arm64-tests",
     "pipeline.yml::station-win-arm64-installer",
   ]);
   // Jobs where Windows x64 Defender exclusions + real-time disable were added with bounded non-blocking 12000ms pwsh.

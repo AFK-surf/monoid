@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -40,9 +41,11 @@ pub fn fixture_station_drive(up : Bool) -> codec::Json {
 
 ///|
 /// A made-up entry: its name, a folder or not, its size, how long ago it changed (its time in words).
-pub fn fix_entry(name : String, dir : Bool, size : Int, time : String) -> codec::Json {
-  let kind = if dir { "folder" } else { fix_kind(name) }
-  codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("dir", (if dir { codec::Json::True } else { codec::Json::False })), ("size", codec::Json::Number(size.to_double(), Option::None)), ("mtime", codec::Json::Number(1792300000000.0 - size.to_double(), Option::None)), ("type", codec::Json::String("")), ("kind", codec::Json::String(kind)), ("sizeText", codec::Json::String(if dir { "" } else { sf::file_size(size.to_double()) })), ("timeText", codec::Json::String(time))]))
+pub fn fix_entry(name : String, dir : Bool, size : Int, time : String) -> core_bus::TypedDriveEntry {
+  core_bus::TypedDriveEntry::{
+    name, dir, size: size.to_double(), mtime: 1792300000000.0 - size.to_double(), mime: "", kind: if dir { "folder" } else { fix_kind(name) },
+    size_text: if dir { "" } else { sf::file_size(size.to_double()) }, time_text: time,
+  }
 }
 
 ///|
@@ -74,12 +77,12 @@ pub fn fix_kind(name : String) -> String {
 // moved to 00_init_order.pion: fix_folders
 
 ///|
-pub fn fix_folder(root : String, path : String) -> Array[codec::Json] {
+pub fn fix_folder(root : String, path : String) -> Array[core_bus::TypedDriveEntry] {
   let key = root + "\n" + path
   match collections::ordered_map_get_mapkey(fix_folders, key) {
     Some(a) => a
     Option::None => {
-      let a : Array[codec::Json] = if root == fix_docs && path == "" {
+      let a : Array[core_bus::TypedDriveEntry] = if root == fix_docs && path == "" {
         [fix_entry("设计稿", true, 0, "10/12"), fix_entry("会议记录", true, 0, "昨天"), fix_entry("长篇小说.txt", false, utf16::len(novel_text()) * 3, "14:05"), fix_entry("发布清单.md", false, 4210, "09:30"), fix_entry("首页截图.png", false, 812345, "10/16"), fix_entry("演示录屏.mp4", false, 48211000, "10/02"), fix_entry("季度数据.csv", false, 23110, "9/27"), fix_entry("合同草稿.pdf", false, 1260000, "2025/12/30"), fix_entry(".草稿缓存", false, 120, "10/18")]
       } else if root == fix_docs && path == "设计稿" {
         [fix_entry("旧版", true, 0, "8/03"), fix_entry("图标.png", false, 30211, "10/12"), fix_entry("配色说明.md", false, 1880, "10/12")]
@@ -98,17 +101,19 @@ pub fn fix_folder(root : String, path : String) -> Array[codec::Json] {
 
 ///|
 pub fn fix_folder_json(root : String, path : String) -> codec::Json {
-  let entries = fix_folder(root, path)
-  let folders = collections::arr_filter(entries, fn(e) { settings::flag(Some(e), "dir") }).length()
-  let files = entries.length() - folders
-  let parts = []
-  if folders > 0 {
-    parts.push("\{folders} 个文件夹")
-  }
-  if files > 0 {
-    parts.push("\{files} 个文件")
-  }
-  codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String(path)), ("entries", codec::Json::Array(entries)), ("folders", codec::Json::Number(folders.to_double(), Option::None)), ("files", codec::Json::Number(files.to_double(), Option::None)), ("countText", codec::Json::String(if parts.length() == 0 { "空文件夹" } else { sfbase::dv_words(parts, " · ") }))]))
+  fix_drive_json(fix_folder(root, path))
+}
+
+///|
+/// A made-up folder of `entries` (the `drive` topic).
+pub fn fix_drive_json(entries : Array[core_bus::TypedDriveEntry]) -> codec::Json {
+  fix_view_json(core_bus::TypedView::Drive(core_bus::TypedDriveView::{ entries: core_bus::Rows::of(entries.copy()), truncated: false }))
+}
+
+///|
+/// Made-up view `view` as the core tells it where no bus carries it.
+pub fn fix_view_json(view : core_bus::TypedView) -> codec::Json {
+  codec::parse_json(core_bus::view_text(view).1).unwrap_or(codec::Json::Null)
 }
 
 ///|
@@ -200,23 +205,14 @@ pub fn fixture_drive_call(f : Fixture, name : String, params : codec::Json) -> O
       let to = settings::text(p, "to")
       let list = fix_folder(root, sfbase::dv_parent(from))
       for i, e in list {
-        if settings::text(Some(e), "name") == sfbase::dv_name(from) {
-          match e {
-            codec::Json::Object(m) => {
-              let o = m.copy()
-              o.set("name", codec::Json::String(sfbase::dv_name(to)))
-              list[i] = codec::Json::Object(o)
-            }
-            _ => ()
-          }
-        }
+        if e.name == sfbase::dv_name(from) { list[i] = core_bus::TypedDriveEntry::{ ..e, name: sfbase::dv_name(to) } }
       }
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
     "drive.remove" => {
       let path = settings::text(p, "path")
-      collections::arr_retain(fix_folder(root, sfbase::dv_parent(path)), fn(e) { settings::text(Some(e), "name") != sfbase::dv_name(path) })
+      collections::arr_retain(fix_folder(root, sfbase::dv_parent(path)), fn(e) { e.name != sfbase::dv_name(path) })
 
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
@@ -233,7 +229,7 @@ pub fn fixture_drive_call(f : Fixture, name : String, params : codec::Json) -> O
       let target_name = sfbase::dv_name(path)
       let mut exists = false
       for e in list {
-        if settings::text(Some(e), "name") == target_name {
+        if e.name == target_name {
           exists = true
           break
         }
@@ -242,7 +238,7 @@ pub fn fixture_drive_call(f : Fixture, name : String, params : codec::Json) -> O
         return Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("exists")), ("message", codec::Json::String("已存在同名项")), ("status", codec::Json::Number(Double::from_bits(0x4079900000000000UL.reinterpret_as_int64()), Option::None))]))))
       }
       let total = settings::number(p, "total").to_int()
-      collections::arr_retain(list, fn(e) { settings::text(Some(e), "name") != sfbase::dv_name(path) })
+      collections::arr_retain(list, fn(e) { e.name != sfbase::dv_name(path) })
 
       list.push(fix_entry(sfbase::dv_name(path), false, total, "刚刚"))
       f.changed()
@@ -288,7 +284,7 @@ pub fn fixture_drive_call(f : Fixture, name : String, params : codec::Json) -> O
 /// there (`drive.mkdir`, first).
 fn fix_picker_folders(path : String) -> codec::Json {
   let made = match fix_folders.get(path + "\n") {
-    Some(a) => collections::arr_map(collections::arr_filter(a, fn(e) { settings::flag(Some(e), "dir") }), fn(e) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("name", codec::Json::String(settings::text(Some(e), "name"))), ("path", codec::Json::String(path + "/" + settings::text(Some(e), "name")))]; collections::ordered_map_from_array(pairs) })) })
+    Some(a) => collections::arr_map(collections::arr_filter(a, fn(e) { e.dir }), fn(e) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("name", codec::Json::String(e.name)), ("path", codec::Json::String(path + "/" + e.name))]; collections::ordered_map_from_array(pairs) })) })
     Option::None => []
   }
   let own : Array[codec::Json] = if path == fix_home {

@@ -118,7 +118,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   }, same=sfbase::opt_station_same, loc="src/sfpages/profiles_list.pion@stillfail")
   let station_states_now = signals::computed(fn(_) -> Option[ImmArray[core_bus::TypedProfileStateEntry]] {
     match station_view_now.get() {
-      Some(sv) => sv.profile_states
+      Some(sv) => collections::opt_map(sv.profile_states, fn(xs) { xs.items })
       Option::None => Option::None
     }
   }, same=fn(a, b) {
@@ -1012,19 +1012,9 @@ fn machine_offers_list_node(b : view::View, core : settings::Core, station : Str
             // (a refused one has nothing to do with it here)
             r.control(fn(e) {
               e.show(fn() { !blocked() }, fn(y) {
-                // (the card's first row's in its top end corner, concentric with it; another's at its row's end)
-                let first = fn() { collections::opt_map(collections::arr_get(offers(), 0), fn(o) { o.runtime }) == Some(rt) }
-                y.pick(fn() { (lv().usable, first()) }, fn(z, k) {
-                  let (usable, first) = k
-                  let end = fn(label : () -> String, press : () -> Unit, busy : () -> Bool) {
-                    if first {
-                      sf::row_corner_button_node(z, label, press, busy=busy, loc="src/sfpages/profiles_list.pion@stillfail")
-                    } else {
-                      sf::row_end_button_node(z, label, press, busy=busy, loc="src/sfpages/profiles_list.pion@stillfail")
-                    }
-                  }
+                y.pick(fn() { lv().usable }, fn(z, usable) {
                   let button = if usable {
-                    end(fn() { sf::t("android-settings.machine.use") }, fn() {
+                    sf::row_end_button_node(z, fn() { sf::t("android-settings.machine.use") }, fn() {
                       (core.call)("profile.useMachineLogin", settings::obj([("station", settings::str(station)), ("runtime", settings::str(rt))]), fn(r) {
                         match r {
                           Ok(v) => {
@@ -1034,9 +1024,9 @@ fn machine_offers_list_node(b : view::View, core : settings::Core, station : Str
                           Err(e) => (core.say)(settings::error_text(e))
                         }
                       })
-                    }, fn() { settings::is_doing(core, ["profile.useMachineLogin"], [("station", station), ("runtime", rt)]) })
+                    }, busy=fn() { settings::is_doing(core, ["profile.useMachineLogin"], [("station", station), ("runtime", rt)]) }, loc="src/sfpages/profiles_list.pion@stillfail")
                   } else {
-                    end(fn() { sf::t("android-settings.login.signIn") }, fn() { sign_in(rt) }, fn() { false })
+                    sf::row_end_button_node(z, fn() { sf::t("android-settings.login.signIn") }, fn() { sign_in(rt) }, loc="src/sfpages/profiles_list.pion@stillfail")
                   }
                   match tips {
                     Some(t) =>
@@ -1137,6 +1127,10 @@ pub fn profile_account_node(v : view::View, core : settings::Core, here : () -> 
     if !(d is Some(codec::Json::Object(_))) || state == "notReady" || state == "absent" {
       return Option::None
     }
+    let profile = match settings::field(d, "profile") {
+      Some(codec::Json::Object(m)) => codec::Json::Object(m)
+      _ => return Option::None
+    }
     let a = settings::field(d, "account")
     let members = settings::items(a, "items").copy()
     let mut after = settings::text(a, "cursor")
@@ -1152,7 +1146,7 @@ pub fn profile_account_node(v : view::View, core : settings::Core, here : () -> 
     }
     Some(settings::obj([
       ("station", settings::str(settings::text(settings::field(d, "station"), "station"))),
-      ("profile", collections::opt_unwrap(settings::field(d, "profile"))),
+      ("profile", profile),
       ("members", codec::Json::Array(members)),
       ("more", if after != "" { codec::Json::True } else { codec::Json::False }),
     ]))

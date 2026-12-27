@@ -1,6 +1,6 @@
-// The stations of rows-parity.test.ts and rows-parity-handover.test.ts: a judge (Node) and a subject (either engine)
-// beside it on cross-engine-harness.ts's Twins, each event given to both, the judge first; what each did compared
-// (rows-parity-compare.ts) and held to one form of rows-parity-baseline.json.
+// The stations of rows-parity.test.ts and rows-parity-handover.test.ts: a judge (the last release on Node, the
+// harness's "old") and a subject (either engine) beside it on cross-engine-harness.ts's Twins, each event given to
+// both, the judge first; what each did compared (rows-parity-compare.ts) and held to one form of rows-parity-baseline.json.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { FakeSlack, bot } from "../../../../station/test/slack-fake.ts";
-import { Station, Twins, alive, mcp, script, settled, until, type Made } from "./cross-engine-harness.ts";
-import { Ids, Namer, checkDerived, checkKept, compare, compareCalls, comparePrompts, compareReads, counted, dump, normalize, promptsIn, tableOf, type Derived, type Diff, type Kept, type Run } from "./rows-parity-compare.ts";
+import { Station, Twins, alive, mcp, oldRelease, script, settled, until, type Engine, type Made } from "./cross-engine-harness.ts";
+import { Ids, Namer, asJudgeTold, checkDerived, checkKept, compare, compareCalls, comparePrompts, compareReads, counted, dump, normalize, laterNotes, promptsIn, tableOf, withoutLaterNotes, type Derived, type Diff, type Kept, type Run } from "./rows-parity-compare.ts";
 
 const KEPT = new URL("./rows-parity-baseline.json", import.meta.url);
 export const KEPT_NAME = "pion/station-host/tests/e2e/rows-parity-baseline.json";
@@ -172,17 +172,17 @@ export function cardOf(s: Station, made: Made): number {
   }
 }
 
-/// Whether code of either station makes table `name` (a `CREATE TABLE` of it in their sources).
-function made(name: string): boolean {
-  const root = fileURLToPath(new URL("../../../../", import.meta.url));
-  const q = name.replace(/[^A-Za-z0-9_]/g, "");
-  try {
-    execFileSync("git", ["grep", "-q", "-E", `CREATE TABLE (IF NOT EXISTS )?"?${q}\\b`, "--", "station/src", "pion/station", "pion/station-main", "pion/station-host"], { cwd: root });
-    return true;
-  } catch {
-    return false;
-  }
-}
+/// The tables code of either station makes (a `CREATE TABLE` of each: the judge's in its release, this host's in its
+/// sources), read once.
+let tables: Set<string> | undefined;
+const made = (name: string): boolean => (tables ??= new Set([
+  readFileSync(join(oldRelease, "station", "main.js"), "utf8"),
+  execFileSync("git", ["grep", "-hE", "CREATE TABLE", "--", "pion/station", "pion/station-main", "pion/station-host"],
+    { cwd: fileURLToPath(new URL("../../../../", import.meta.url)), encoding: "utf8", maxBuffer: 1 << 26 }),
+].flatMap((code) => [...code.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?"?([A-Za-z0-9_]+)/g)].map((m) => m[1]!)))).has(name);
+
+/// The last note on how agents work the release on Node (0.1.17960) has, and those this host has since.
+const NOTES = laterNotes(readFileSync(new URL("../../../station-main/packages/station_drivers/src/migrations.pion", import.meta.url), "utf8"), 226);
 
 const cell = (s: string) => (s.length > 160 ? s.slice(0, 157) + "…" : s).replaceAll("|", "\\|").replaceAll("\n", " ");
 
@@ -195,14 +195,19 @@ export class Pair {
   readonly slacks = new Map<Station, FakeSlack>();
   /// Each station's time as each event began on it: what its times are said by.
   readonly marks = new Map<Station, [string, number][]>();
+  /// Each station's ordered credential `iat` claims issued by the harness (`<cred_iat#1>`, ...).
+  private readonly credBase = new Map<Station, number>();
+  private readonly credIats = new Map<Station, number[]>();
   /// The test's chats on each station: a name for each, its session's key there.
   readonly roles = new Map<Station, Map<string, string>>();
+  /// The subject's sessions begun on the release on Node: how many prompts each had when first handed over.
+  private readonly begunOld = new Map<string, number | null>();
   /// Each difference, by the event after which it came first (for the report: what is held is what differs at the end).
   private readonly seen: { event: string; diff: Diff }[] = [];
   private readonly keys = new Set<string>();
   final: Diff[] = [];
   /// Each station's engine now (a hand-over changes it).
-  readonly engine = new Map<Station, "node" | "pion">();
+  readonly engine = new Map<Station, Engine>();
   /// Each station's database as the events left it, copied before a read-back hands it to Node (`end`).
   private readonly snapshots = new Map<Station, string>();
   /// What the same reader (Node's: the stillfail-pion reader behind its member door) gives the app of each station's
@@ -222,16 +227,16 @@ export class Pair {
   }
 
   /// Both stations launched (the judge on Node, the subject on `subject`), each with Slack where `slack` says.
-  async start(subject: "node" | "pion", slack: boolean) {
+  async start(subject: Engine, slack: boolean) {
     this.told(`start (subject ${subject}): begins`);
     await this.twins.start([]);
     // (what the fake agent does with a prompt naming no script of its own: as the harness's, but a compaction's (the
     // runtime's own /compact, as a thread's -compact or the app's compact sends it) posts nothing and says no state, as
     // a real agent's compaction does not)
     writeFileSync(join(this.twins.scripts, "nudge.sh"), `if /usr/bin/grep -q '"/compact' "$FAKE_OUT/$SID-$N-prompt.json"; then exit 0; fi\n` + script([["nudge", mcp(1, "chat_post", { to: "$TO", text: "named it", title: "Twin chat", kind: "all_done", done: "named the chat" })]]));
-    const prepared: { kind: "node" | "pion"; s: Station; extraEnv: Record<string, string> }[] = [];
-    for (const kind of ["node", subject] as const) {
-      const s = await this.twins.station(kind, { later: true });
+    const prepared: { kind: Engine; s: Station; extraEnv: Record<string, string> }[] = [];
+    for (const kind of ["old", subject] as const) {
+      const s = await this.twins.station(kind, { later: true, name: kind === "old" ? "node" : kind });
       configured(s, slack);
       this.mark(s, "start");
       const extraEnv: Record<string, string> = {};
@@ -246,7 +251,7 @@ export class Pair {
       prepared.push({ kind, s, extraEnv });
     }
     await Promise.all(prepared.map(async ({ kind, s, extraEnv }) => {
-      await this.twins.launch(s, extraEnv);
+      await this.twins.launch(s, extraEnv, this.nextCredIat(s));
       if (slack) {
         const fake = this.slacks.get(s)!;
         await fake.until(`${kind}: Socket Mode open`, () => fake.sockets.length > 0);
@@ -262,8 +267,21 @@ export class Pair {
     this.marks.set(s, [...(this.marks.get(s) ?? []), [event, Date.now()]]);
   }
 
+  private nextCredIat(s: Station): number {
+    // Keep per-station issued `iat` values strictly increasing and in the past so two connects in the same wall-clock
+    // second still receive distinct ordinals and remain valid for `exp = now + 3600`.
+    const base = this.credBase.get(s) ?? Math.floor(Date.now() / 1000) - 60;
+    this.credBase.set(s, base);
+    const list = this.credIats.get(s) ?? [];
+    const iat = base + list.length;
+    list.push(iat);
+    this.credIats.set(s, list);
+    return iat;
+  }
+
   role(s: Station, name: string, key: string) {
     this.roles.set(s, (this.roles.get(s) ?? new Map()).set(name, key));
+    if (s === this.subject && this.engine.get(s) === "old") this.begunOld.set(key, null);
   }
 
   /// A line said at once (stderr, past the test runner's buffering): where a run cut off by its job's limit stopped.
@@ -322,7 +340,7 @@ export class Pair {
 
   /// Station `s` handed over by its launcher to `to` (SIGUSR2), as an update does: the next process taken over, the one
   /// before gone, the mesh and its Slack open again.
-  async handOver(s: Station, to: "node" | "pion") {
+  async handOver(s: Station, to: Engine) {
     const before = s.takenOver().at(-1)!;
     const seen = s.takenOver().length;
     const seenMesh = s.meshPorts().length;
@@ -330,13 +348,14 @@ export class Pair {
     const slack = this.slacks.get(s);
     const sockets = slack?.sockets.length ?? 0;
     this.told(`hand-over of ${s === this.judge ? "the judge" : "the subject"} to ${to}: begins`);
+    if (s === this.subject) for (const [key, given] of this.begunOld) this.begunOld.set(key, given ?? promptsOf(s, key).length);
     Twins.layOut(s.app, to);
     s.child.kill("SIGUSR2");
     await until(`${s.kind} → ${to}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
     await until(`${s.kind} → ${to}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
     await until(`${s.kind} → ${to}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
     if (to === "pion") await until(`${s.kind} → ${to}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
-    await this.twins.connect(s);
+    await this.twins.connect(s, "owner", "w1", undefined, this.nextCredIat(s));
     if (slack) {
       await slack.until(`${s.kind} → ${to}: Socket Mode open again`, () => slack.sockets.length > sockets);
       slack.send({ type: "hello" });
@@ -357,10 +376,13 @@ export class Pair {
       ...(this.slacks.has(s) ? [[new URL(this.slacks.get(s)!.base).host, "<slack>"] as [string, string]] : []),
       ...s.meshPorts().map((p): [string, string] => [`127.0.0.1:${p}`, "<mesh>"]),
     ];
-    const run = (s: Station): Run => ({ dirs: [[s.data, "<data>"], [s.app, "<app>"], [s.out, "<out>"], [s.bin, "<bin>"]], addrs: addrs(s), marks: this.marks.get(s)! });
+    const run = (s: Station): Run => ({ dirs: [[s.data, "<data>"], [s.app, "<app>"], [s.out, "<out>"], [s.bin, "<bin>"]], addrs: addrs(s), marks: this.marks.get(s)!, credIats: this.credIats.get(s) });
     const namers = { node: new Namer(run(node)), pion: new Namer(run(pion)) };
     const db = (s: Station) => this.snapshots.get(s) ?? join(s.data, "stillfail.db");
-    const dumps = { node: normalize(dump(db(node)), run(node), namers.node), pion: normalize(dump(db(pion)), run(pion), namers.pion) };
+    const subjectRows = dump(db(pion));
+    // (those given nothing since the hand-over: the later notes are told with the next thing said)
+    const waiting = new Set([...this.begunOld].filter(([key, given]) => given === null || promptsOf(pion, key).length === given).map(([key]) => key));
+    const dumps = { node: normalize(dump(db(node)), run(node), namers.node), pion: normalize(asJudgeTold(subjectRows, NOTES, waiting), run(pion), namers.pion) };
     // (each station's chats of the test by their session keys as normalized: a row of one is said with its name)
     const chats = (s: Station, namer: Namer) => new Map([...(this.roles.get(s) ?? new Map<string, string>())].map(([role, key]) => [namer.text(key, "sessions.key"), role]));
     // (one map of ids for the database, the calls, the prompts and the reads: an id is one id wherever it comes)
@@ -369,7 +391,10 @@ export class Pair {
     const calls = (s: Station) => this.slacks.get(s)!.seen.slice(0, this.slackCut.get(s));
     if (this.slacks.size > 0) out.push(...compareCalls("slack", calls(node), calls(pion), namers, ids));
     for (const role of this.roles.get(node)?.keys() ?? []) {
-      out.push(...comparePrompts(role, promptsOf(node, this.roles.get(node)!.get(role)!), promptsOf(pion, this.roles.get(pion)?.get(role) ?? ""), namers, ids));
+      const key = this.roles.get(pion)?.get(role) ?? "";
+      const workspace = subjectRows.sessions?.rows.find((r) => r.key === key)?.workspace;
+      const later = withoutLaterNotes(role, promptsOf(pion, key), NOTES, `${String(workspace)}/.stillfail-instructions.md`, this.begunOld.has(key) && !waiting.has(key));
+      out.push(...later.diffs, ...comparePrompts(role, promptsOf(node, this.roles.get(node)!.get(role)!), later.prompts, namers, ids));
     }
     if (this.reads.size === 2) out.push(...compareReads(this.reads.get(node)!, this.reads.get(pion)!, namers, ids));
     return out;
@@ -392,8 +417,8 @@ export class Pair {
       const slack = this.slacks.get(s);
       if (slack) this.slackCut.set(s, slack.seen.length);
     }
-    const handed = this.twins.stations.filter((s) => this.engine.get(s) !== "node");
-    await Promise.all(handed.map((s) => this.handOver(s, "node")));
+    const handed = this.twins.stations.filter((s) => this.engine.get(s) !== "old");
+    await Promise.all(handed.map((s) => this.handOver(s, "old")));
     // (a Node taking over knows none of the Slack people the station before learned, as Pion keeps no names-book:
     // its first read gives a person as the Slack id alone and looks them up in the background (surface.ts
     // `knownPerson`), so the chats are read again until each person is named; the first read is the baseline's

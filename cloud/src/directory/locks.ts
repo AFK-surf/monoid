@@ -5,7 +5,7 @@ import { advanceLock, asEntry, entryHash, extendLock, fold, LockAppendRefused, L
 import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { PushRegistration } from "../directory";
-import { PUSH_COLUMNS, pushRegistration } from "./stations";
+import { PUSH_COLUMNS, attachTokenPeers, pushRegistration } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail, sockets } from "./types";
 
@@ -152,7 +152,10 @@ export class DirectoryLocks {
    */
   #lockRequestRows(workspace: string, sub: string, role: Role): Record<string, unknown>[] {
     const rows = this.#db.rows(
-      `SELECT r.base, r.sub, COALESCE(u.email, '') AS email, r.request, r.created_at FROM lock_requests r LEFT JOIN users u ON u.sub = r.sub
+      `SELECT r.base, r.sub, COALESCE(u.email, '') AS email, r.request, r.created_at
+        FROM lock_requests r
+        JOIN members m ON m.workspace = r.workspace AND m.sub = r.sub
+        LEFT JOIN users u ON u.sub = r.sub
         WHERE r.workspace = ? AND (? OR r.sub = ?) AND r.created_at > ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?`,
       workspace, MANAGERS.includes(role) ? 1 : 0, sub, nowSeconds() - LOCK_REQUEST_TTL_SEC, LOCK_REQUESTS_MOST,
     );
@@ -644,6 +647,13 @@ export class DirectoryLocks {
     for (const map of [this.#devicesSeen, this.#pendingDevices]) for (const key of map.keys()) if (gone(key)) map.delete(key);
   }
 
+  /** Clears in-memory lock verification, fold, and request-push caches after lock tables are replaced by `moveImport`. */
+  resetLocks(): void {
+    this.#lockSeen.clear();
+    this.#lockFolded.clear();
+    this.#pushed.clear();
+  }
+
   /** The devices that asked for credentials in the workspace in the last 31 days: its owners and admins see everyone's
    * (what turning the lock on lists, when each was last used), a member their own. */
   devices(sub: string, workspace: string): { devices: DeviceView[] } {
@@ -735,7 +745,12 @@ export class DirectoryLocks {
   readyLockRequest(sub: string, workspace: string, base: string): { notify?: LockRequestNotify; cooled?: true; off?: true } {
     const role = this.#db.role(sub, workspace);
     if (!MANAGERS.includes(role)) fail(403, "forbidden");
-    const row = this.#db.one("SELECT sub FROM lock_requests WHERE workspace = ? AND base = ? AND created_at > ?", workspace, base, nowSeconds() - LOCK_REQUEST_TTL_SEC);
+    const row = this.#db.one(
+      `SELECT r.sub FROM lock_requests r
+        JOIN members m ON m.workspace = r.workspace AND m.sub = r.sub
+        WHERE r.workspace = ? AND r.base = ? AND r.created_at > ?`,
+      workspace, base, nowSeconds() - LOCK_REQUEST_TTL_SEC,
+    );
     if (!row) fail(404, "request_not_found");
     if (!this.#asksTold(workspace)) return { off: true };
     const who = this.#db.one("SELECT email, name FROM users WHERE sub = ?", sub);
@@ -778,12 +793,14 @@ export class DirectoryLocks {
     return true;
   }
 
-  /** The push registrations of the workspace's members that `where` (over `m`, its members) names. */
+  /** The push registrations of the workspace's members that `where` (over `m`, its members) names, newest first. */
   #pushesOf(workspace: string, where: string, ...args: SqlStorageValue[]): PushRegistration[] {
-    return this.#db.rows(
-      `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ? WHERE ${where} ORDER BY p.id LIMIT ?`,
+    const rows = this.#db.rows(
+      `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ? WHERE ${where} ORDER BY p.id DESC LIMIT ?`,
       workspace, ...args, LOCK_PUSHES_MOST,
     ).map(pushRegistration);
+    attachTokenPeers(this.#db, [rows]);
+    return rows;
   }
 
   #workspaceName(workspace: string): string {

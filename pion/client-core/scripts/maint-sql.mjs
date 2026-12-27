@@ -92,10 +92,9 @@ export const madeStart = `CREATE TRIGGER chat_made_set AFTER UPDATE OF json ON c
 const project = "(CASE WHEN b.project_null THEN NULL ELSE b.project END)";
 const visible = (r) => `(?2 = 0 OR ${r}.mine = 1) AND (?3 = 2 OR coalesce(${r}.hidden, 0) = ?3)
     AND (?4 = 0 OR ${r}.watched = 1) AND (?7 = 0 OR ${r}.unread = 1)`;
-const matching = (raw, ws = false) => {
+const matching = (raw) => {
   const r = raw ? "c" : "b";
-  const scope = ws ? "b.ws = ?1" : `${r}.station IN (SELECT value FROM json_each(?1))`;
-  return `${scope} AND ${visible(r)}
+  return `${r}.station IN (SELECT value FROM json_each(?1)) AND ${visible(r)}
     AND (?5 = 0 OR (?5 = 1 AND coalesce(${r}.project, '') = '') OR (?5 = 2 AND ${raw ? "" : "b.project_null = 0 AND "}${r}.project = ?6))`;
 };
 // Each side starts at the overlay key. The same row can appear on both sides.
@@ -116,53 +115,6 @@ const latest = (filter) => `(SELECT l.last_active FROM chat AS l INDEXED BY chat
     WHERE l.station = b.station AND ${listed("l")} AND l.project IS ${project}
       AND ${filter}
     ORDER BY l.last_active DESC LIMIT 1)`;
-
-// A workspace bucket adds the same metrics as the station groups. The only writers of
-// chat_counts update metrics in place and move keys by removing and adding rows.
-const wsKey = keys.slice(1);
-const wsMetrics = metrics.filter(m => m !== "run" && m !== "waiting");
-const workspace = station => `substr(${station},1,instr(${station},'/')-1)`;
-const wsAdd = `ON CONFLICT DO UPDATE SET ${wsMetrics.map(m => `${m}=${m}+excluded.${m}`).join(",")}`;
-const wsColumns = cols => cols.map(k => `${k} ${k === "project" ? "TEXT" : "INTEGER"} NOT NULL`).join(",");
-const wsTable = `CREATE TABLE IF NOT EXISTS chat_ws_counts(ws TEXT NOT NULL,${wsColumns([...wsKey,...wsMetrics])},PRIMARY KEY(ws,${wsKey})) WITHOUT ROWID`;
-const wsCursor = `CREATE TABLE IF NOT EXISTS chat_ws_counts_fill(k INTEGER PRIMARY KEY CHECK(k=1),station TEXT NOT NULL,${wsColumns(wsKey)}) WITHOUT ROWID`;
-// Seek the newest row in each matching bucket. Unary + removes INTEGER affinity from
-// the bucket key so SQLite can use all four expression keys without a sort.
-const wsFlags = flags("l.").map((expr, i) => `${expr} = +b.${keys[i + 3]}`).join(" AND ");
-const wsIndex = `CREATE INDEX IF NOT EXISTS chat_ws_group ON chat (${workspace("station")},project,${flags("")},last_active DESC) WHERE archived = 0 AND coalesce(led, 0) = 0`;
-const wsRefill = lower => `INSERT INTO chat_ws_counts SELECT ${workspace("station")},${wsKey},${wsMetrics} FROM (SELECT ${keys},${wsMetrics}
-  FROM chat_counts WHERE ${lower} ORDER BY ${keys} LIMIT ?) WHERE instr(station,'/')>1 ${wsAdd}`;
-function wsTriggers(fill) {
-  const name = fill ? "chat_ws_counts_fill" : "chat_ws_counts";
-  const counted = r => `instr(${r}.station,'/')>1` + (fill ?
-    ` AND (${keys.map(k => r + "." + k)}) <= (SELECT ${keys} FROM chat_ws_counts_fill WHERE k=1)` : "");
-  const key = `ws=${workspace("old.station")} AND ${wsKey.map(k => k+"=old."+k).join(" AND ")}`;
-  const trim = `DELETE FROM chat_ws_counts WHERE ${key} AND n<=0;`;
-  const adjust = update => wsMetrics.map(m => `${m}=${m}-old.${m}${update ? "+new."+m : ""}`).join(",");
-  const trigger = (suffix, event, when, body) => {
-    const id = name + "_" + suffix;
-    return [id.toUpperCase(), `CREATE TRIGGER ${id} AFTER ${event} ON chat_counts WHEN ${when} BEGIN ${body} END`];
-  };
-  return [
-    trigger("put", "INSERT", counted("new"), `INSERT INTO chat_ws_counts VALUES(${workspace("new.station")},${[...wsKey,...wsMetrics].map(k => "new."+k)}) ${wsAdd};`),
-    trigger("set", "UPDATE", counted("old"), `UPDATE chat_ws_counts SET ${adjust(true)} WHERE ${key}; DELETE FROM chat_ws_counts WHERE new.n<=0 AND ${key} AND n<=0;`),
-    trigger("drop", "DELETE", "old.n>0 AND "+counted("old"), `UPDATE chat_ws_counts SET ${adjust(false)} WHERE ${key}; ${trim}`),
-  ];
-}
-
-export const workspaceCounts = {
-  CHAT_WS_TABLE: wsTable, CHAT_WS_CURSOR: wsCursor, CHAT_WS_INDEX: wsIndex,
-  CHAT_WS_KEYS: keys.join(","),
-  CHAT_WS_FIRST: wsRefill("station >= ''"),
-  CHAT_WS_NEXT: wsRefill(`(${keys}) > (${keys.map(() => "?")})`),
-  ...Object.fromEntries([...wsTriggers(false), ...wsTriggers(true)]),
-  CHAT_WS_GROUPS: `SELECT b.project,sum(b.n),sum(b.group_run),sum(b.asks),sum(b.done),
-    MAX((SELECT l.last_active FROM chat AS l INDEXED BY chat_ws_group
-      WHERE ${workspace("l.station")} = ?1 AND ${listed("l")} AND l.project IS ${project}
-        AND ${wsFlags} ORDER BY l.last_active DESC LIMIT 1)),
-    sum(b.alert),sum(CASE WHEN b.mine = 1 AND b.unread = 1 THEN b.n ELSE b.active END)
-    FROM chat_ws_counts AS b WHERE ${matching(false, true)} GROUP BY b.project,b.project_null`,
-};
 
 export function projectCounts(pion) {
   return `SELECT ${pion ? "" : "b.station, "}${project}, b.n, b.run, ${latest("coalesce(l.hidden, 0) = 0")},

@@ -42,7 +42,7 @@ fn Plane::pool_accept_stream(self : Plane, q : Exchange, sid : Int64, now : Int6
       if ic.outsider && self.peer_known(ic.peer, secs) {
         ic.outsider = false
         q.outsider = false
-        self.peer_relays_arrived(ic.peer, secs)
+        self.peer_relays_arrived(ic.peer, secs, now=now)
       }
       // Never pause `acceptBi`: keep accepting and immediately return a structured `busy` refusal
       // on excess streams so callers fail fast with `mayHaveRun = false` instead of stalling 30 s.

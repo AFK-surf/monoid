@@ -46,6 +46,37 @@ fn whole_marks(payload : base_codec::Json) -> Map[String, SharedMarkChange] {
   marks
 }
 
+/// The rows a scoped answer moves: those of its scope, and of every mark it says besides (each is written).
+fn scoped_mark_targets(payload : base_codec::Json, scoped_sessions : Array[String], scoped_threads : Array[Int]) -> MarkTargets {
+  let sessions : Array[String] = []
+  let threads : Array[Int] = []
+  let session_seen : Map[String, Bool] = Map::new()
+  let thread_seen : Map[Int, Bool] = Map::new()
+  let add_thread = fn(th : Int) -> Unit {
+    if !thread_seen.contains(th) {
+      thread_seen.set(th, true)
+      threads.push(th)
+    }
+  }
+  for session in scoped_sessions { push_unique_str(sessions, session_seen, session) }
+  for th in scoped_threads { add_thread(th) }
+  let marks = whole_marks(payload)
+  for key in marks.keys() {
+    match marks.get(key) {
+      Some(mark) if mark.kind == "pin" || mark.kind == "pinFolder" => push_unique_str(sessions, session_seen, mark.key)
+      Some(mark) => match mark_thread(mark) { Some(th) => add_thread(th); None => () }
+      None => ()
+    }
+  }
+  MarkTargets::{ sessions, threads }
+}
+
+/// The thread a mark kept by thread is of (`dismissed` is kept by `<thread>:<id>`).
+fn mark_thread(mark : SharedMarkChange) -> Option[Int] {
+  let key = if mark.kind == "dismissed" { mark.key.split(":")[0] } else { mark.key }
+  match base_codec::parse_int64_str(key) { Some(n) => Some(n.to_int()); None => None }
+}
+
 fn StationEvents::apply_whole_marks_in_burst(
   self : StationEvents,
   burst : sql::Burst,
@@ -104,7 +135,7 @@ fn StationEvents::apply_whole_marks_in_burst(
       continue
     }
     let thread_key = if change.kind == "dismissed" { change.key.split(":")[0] } else { change.key }
-    let th = match base_codec::parse_int64_str(thread_key) { Some(n) => n.to_int(); None => continue }
+    let th = match mark_thread(change) { Some(n) => n; None => continue }
     if !thread_seen.contains(th) {
       thread_seen.set(th, true)
       threads.push(th)

@@ -187,6 +187,100 @@ test("cloud_inputs selects only cloud-consumed i18n files", () => {
   assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "client/i18n/catalog/en/web-pages.json"), false);
 });
 
+// check.sh whole, run by a real commit's hook in a worktree of a throwaway repository. What it starts is stood in for:
+// `node` notes what git tells it there, and a test does what tests do, a repository of its own; one check is the real one.
+test("a commit's check reads what is committed, and its tests' git stays out of the repository", () => {
+  const dir = mkdtempSync(join(tmpdir(), "check-hook-"));
+  try {
+    // (a quote in the path: the index's is handed on whole)
+    const main = join(dir, "it's"), wt = join(dir, "it's too"), bin = join(dir, "bin"), log = join(dir, "log");
+    const env = { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}`, STILLFAIL_CHECK_PART: "", STILLFAIL_NO_PREP: "" };
+    const git = (cwd: string, ...a: string[]) =>
+      execFileSync("git", ["-c", "user.name=lin", "-c", "user.email=lin@example.com", ...a], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const put = (at: string, file: string, text: string) => { mkdirSync(dirname(join(at, file)), { recursive: true }); writeFileSync(join(at, file), text); };
+    const structure = "pion/client-core/scripts/check-structure.mjs", bounds = "pion/client-core/scripts/engine-bounds.mjs";
+    const engine = readFileSync(join(root, structure), "utf8");
+    const named = readFileSync(join(root, bounds), "utf8");
+    const bound = "pion/client-core/test/core-alloc-budget.txt";
+    assert.ok(named.includes(bound));
+    mkdirSync(bin);
+    mkdirSync(log);
+    writeFileSync(join(bin, "node"), `#!/bin/sh
+own=$(mktemp -d '${dir}/own.XXXXXX')
+case " $* " in
+  *" --test "*) (cd "$own" && git init -q && echo x > x && git add x && git -c user.name=t -c user.email=t@example.com commit -qm own); kind=test ;;
+  *) kind=run ;;
+esac
+{ echo "$*"; echo "dir=\${GIT_DIR-none} index=\${GIT_INDEX_FILE:+given}"; git show :cloud/src/a.ts; git ls-files cloud/src; } > '${log}'/$kind.$$
+case "$*" in *engine-bounds.mjs*--staged*) '${process.execPath}' "$@" ;; esac
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "pnpm"), `#!/bin/sh\n{ echo "pnpm $*"; echo "dir=\${GIT_DIR-none} index=\${GIT_INDEX_FILE:+given}"; } > '${log}'/test.$$\n`, { mode: 0o755 });
+    for (const tool of ["python3", "cargo"]) writeFileSync(join(bin, tool), "#!/bin/sh\n", { mode: 0o755 });
+    git(dir, "init", "-q", "-b", "main", main);
+    put(main, "scripts/check.sh", check);
+    put(main, bounds, named);
+    put(main, structure, engine);
+    put(main, bound, "1\n");
+    put(main, "cloud/src/a.ts", "1\n");
+    put(main, "cloud/src/gone.ts", "1\n");
+    put(main, "scripts/pion-station-gaps.allow", "1\n");
+    put(main, "station/test/a.test.ts", "1\n");
+    git(main, "add", "-A");
+    git(main, "commit", "-qm", "1");
+    git(main, "worktree", "add", "-q", "-b", "topic", wt);
+    writeFileSync(join(main, ".git/hooks/pre-commit"), `#!/bin/sh\nsh scripts/check.sh commit > '${dir}/out' 2>&1 || echo "$?" > '${dir}/failed'\n`, { mode: 0o755 });
+    // `commit -a` names an index of its own: git's still lists the file taken away, and holds what was.
+    put(wt, "cloud/src/a.ts", "2\n");
+    rmSync(join(wt, "cloud/src/gone.ts"));
+    put(wt, "scripts/pion-station-gaps.allow", "2\n");
+    put(wt, "station/test/a.test.ts", "2\n");
+    put(wt, bound, "2\n");
+    put(wt, structure, engine.replace(/(const R25_ENGINE = \{[\s\S]*?sqlite: ")[^"]+"/, '$19.9.9"'));
+    git(wt, "commit", "-qam", "2");
+
+    const out = readFileSync(join(dir, "out"), "utf8");
+    assert.equal(git(main, "config", "core.bare"), "false");
+    assert.equal(git(wt, "log", "--format=%s"), "2\n1");
+    assert.equal(git(wt, "show", "--name-status", "--format=", "HEAD"), `M\tcloud/src/a.ts\nD\tcloud/src/gone.ts\nM\t${structure}\nM\t${bound}\nM\tscripts/pion-station-gaps.allow\nM\tstation/test/a.test.ts`);
+    const runs = readdirSync(log).map((f) => ({ test: f.startsWith("test."), said: readFileSync(join(log, f), "utf8") }));
+    const of = (script: string) => runs.filter((r) => !r.test && r.said.split("\n")[0]!.includes(script));
+    for (const what of ["--test ", "pnpm install"]) assert.ok(runs.some((r) => r.test && r.said.includes(what)), out);
+    for (const r of runs) assert.match(r.said, r.test ? /\ndir=none index=\n/ : /\ndir=none index=/);
+    for (const script of ["agents-paths.ts", "orphan-tests.ts", "check-listeners.ts", "timers.ts", "test-sleeps.ts", "pion-station-gaps.ts", "features-check.ts"]) {
+      const [run, ...more] = of(script);
+      assert.ok(run && !more.length, `${script} once: ${out}`);
+      assert.match(run.said, /\ndir=none index=given\n2\ncloud\/src\/a\.ts\n$/, script);
+    }
+    assert.match(out, /no bound moved beside another SQLite … FAILED/);
+    assert.match(of("engine-bounds.mjs --self-test")[0]!.said, /index=\n/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("each step that reads the index says so, and no test is given it", () => {
+  // What reads it with no need of the commit's: said here with why.
+  const without: Record<string, string> = {
+    "engine-bounds.mjs --self-test": "it reads a repository of its own",
+    "secret-scan-plan.py": "its self-test's repositories are its own",
+    "scripts/native.ts": "it runs tests and builds, which are not given the index",
+  };
+  const reads = /ls-files|--cached|--staged|git show :|"show",\s*(?:staged \? )?[`"]:/;
+  const isTest = /--test\b|test_\w+\.py|[-_]test\.\w+|test\.sh|unittest|pnpm test/;
+  const steps = check.replaceAll("\\\n", " ").split("\n").filter((l) => !/^\s*#/.test(l)).flatMap((l) => l.split(/(?=\b(?:step|parsed|remembered) (?:--inline )?")/).slice(1));
+  assert.ok(steps.length > 150, `${steps.length} steps read`);
+  let given = 0;
+  for (const s of steps) {
+    const says = /^\w+ (?:--inline )?"(?:[^"\\]|\\.)*"(?: after \w+)* index /.test(s);
+    if (says) given++;
+    if (isTest.test(s.replace(/^\w+ (?:--inline )?"(?:[^"\\]|\\.)*"/, ""))) { assert.ok(!says, `a test is given the commit's index: ${s}`); continue; }
+    if (Object.keys(without).some((w) => s.includes(w))) { assert.ok(!says, s); continue; }
+    const files = [...s.matchAll(/[\w./-]+\.(?:ts|mjs|js|py|sh)\b/g)].map((m) => join(root, m[0])).filter(existsSync);
+    if (reads.test(s) || files.some((f) => reads.test(readFileSync(f, "utf8")))) assert.ok(says, `say \`index\` before the command (or why not, here): ${s}`);
+  }
+  assert.ok(given >= 15, `${given} say index`);
+});
+
 // Exercise the actual selection, with dependencies and commands recorded instead of launched.
 test("a console input runs the admin tests once in full ts checks, including when the root suite runs", () => {
   const parts = checking.filter((j) => part(j.body.match(partRe)![1]!, "ts"));
@@ -244,7 +338,7 @@ test("standalone root test/*.test.ts edits run only changed files without trigge
   const tailStart = check.indexOf("  # `stillfail admin`, through stillfail-cli");
   const tailEnd = check.indexOf("  # The station: it and its tests run", tailStart);
   const recStart = check.indexOf("record_root_tests() {");
-  const recEnd = check.indexOf("plan_covers_ran=0", recStart);
+  const recEnd = check.indexOf("# (cloud's lock is shared's", recStart);
   const pipeStart = check.indexOf("  if [ $tests_ran = 0 ] && touches '^\\.github/(workflows/|actions/)|^scripts/.*\\.(ts|mjs|sh)$|^test/pipeline-gates\\.test\\.ts$'; then");
   const pipeEnd = check.indexOf("\n  fi", pipeStart) + "\n  fi".length;
   const natStart = check.indexOf("  native_full_re=");
@@ -263,6 +357,7 @@ test("standalone root test/*.test.ts edits run only changed files without trigge
       if [ "$1" = --inline ]; then shift; fi
       _name=$1; shift
       while [ "$1" = after ]; do shift 2; done
+      if [ "$1" = index ]; then shift; fi
       if [ "$1" = heavy ]; then shift; fi
       record_root_tests "$@"
       echo "STEP:$_name:$*"
@@ -353,10 +448,9 @@ test("standalone root test/*.test.ts edits run only changed files without trigge
 });
 
 // check-base (part station) and check-linux (part ts) run side by side in one pipeline run. What check-linux reads
-// there (the TypeScript parser's gates; plan-covers for ts_plan_covers_paths) check-base leaves to it, and reads
-// itself only where check-linux does not run or does not read it (a change to station/src alone): never twice, never
-// nowhere.
-test("check-base passes the parser's gates and plan-covers to check-linux when it runs, and only then", () => {
+// there (the TypeScript parser's gates) check-base leaves to it, and reads itself only where check-linux does not run:
+// never twice, never nowhere. What is deployed for each file (ts_plan_covers_paths) is check-linux's alone.
+test("check-base passes the parser's gates to check-linux when it runs, and only then", () => {
   const base = jobs.find((j) => j.name === "check-base")!.body;
   const linux = jobs.find((j) => j.name === "check-linux")!.body;
   assert.match(base, /^      STILLFAIL_CHECK_LINUX_RUNS: \$\{\{ needs\.plan\.outputs\.check_linux == 'true' && '1' \|\| '0' \}\}$/m);
@@ -371,11 +465,11 @@ test("check-base passes the parser's gates and plan-covers to check-linux when i
 
   const paths = check.match(/^ts_plan_covers_paths='([^']+)'$/m);
   assert.ok(paths, "ts_plan_covers_paths said once");
-  assert.equal(check.match(/plan-covers\.ts/g)!.length, 2);
+  assert.equal(check.match(/plan-covers\.ts/g)!.length, 1);
   const tsStart = check.indexOf("  # (what reads code by TypeScript's parser");
   const tsCovers = check.indexOf("  # Every file cloud's api");
   const tsCoversEnd = check.indexOf("  # The L4ES images' scripts", tsCovers);
-  const stStart = check.indexOf("  # (not where check-linux, in the same run");
+  const stStart = check.indexOf("  # (check-linux, run beside it whenever plan sets");
   const stEnd = check.indexOf("  # A station test wanting the reader", stStart);
   assert.ok(check.indexOf("\n  parser_gates\n", tsStart) < tsCovers);
   assert.ok(tsStart > 0 && tsCovers > tsStart && tsCoversEnd > tsCovers && stStart > tsCoversEnd && stEnd > stStart);
@@ -387,7 +481,7 @@ test("check-base passes the parser's gates and plan-covers to check-linux when i
     prep() { :; }
     step() { echo "plan-covers"; }
     parser_gates() { echo "parser_gates"; }
-    changed=$1 plan_covers_ran=0
+    changed=$1
     if [ -n "$2" ]; then STILLFAIL_CHECK_PART=$2; else unset STILLFAIL_CHECK_PART; fi
     if [ -n "$3" ]; then STILLFAIL_CHECK_LINUX_RUNS=$3; else unset STILLFAIL_CHECK_LINUX_RUNS; fi
     if part ts; then
@@ -398,21 +492,20 @@ test("check-base passes the parser's gates and plan-covers to check-linux when i
   const run = (changed: string[], parts: string, linuxRuns: string) =>
     execFileSync("sh", ["-ec", script, "sh", changed.join("\n"), parts, linuxRuns], { encoding: "utf8" }).trim().split("\n").filter(Boolean).sort();
   const baseParts = "station core cloud-tests";
-  const station = ["station/src/a.ts"];
-  const both = ["station/src/a.ts", "cloud/src/b.ts"];
-  // check-linux not in the run (or a local part station): check-base reads both.
-  assert.deepEqual(run(station, baseParts, "0"), ["parser_gates", "plan-covers"]);
-  assert.deepEqual(run(station, baseParts, ""), ["parser_gates", "plan-covers"]);
-  // check-linux in the run, the change station/src alone: its plan-covers reads nothing, so check-base reads it.
-  assert.deepEqual(run(station, baseParts, "1"), ["plan-covers"]);
-  // check-linux in the run reading both (a change to cloud/src too, as an `all` run's): check-base reads neither.
+  const station = ["station/test/a.test.ts"];
+  const both = ["station/test/a.test.ts", "cloud/src/b.ts"];
+  // check-linux not in the run (or a local part station): check-base reads the gates.
+  assert.deepEqual(run(station, baseParts, "0"), ["parser_gates"]);
+  assert.deepEqual(run(both, baseParts, ""), ["parser_gates"]);
+  // check-linux in the run: check-base reads nothing of its.
+  assert.deepEqual(run(station, baseParts, "1"), []);
   assert.deepEqual(run(both, baseParts, "1"), []);
-  // check-linux itself reads both, wherever its plan-covers' paths are touched.
+  // check-linux reads the gates, and plan-covers wherever its paths are touched.
   assert.deepEqual(run(both, "ts", "0"), ["parser_gates", "plan-covers"]);
   assert.deepEqual(run(station, "ts", "0"), ["parser_gates"]);
   // A local run (no part named): each once, whatever the change.
   for (const linuxRuns of ["", "0", "1"]) {
-    assert.deepEqual(run(station, "", linuxRuns), ["parser_gates", "plan-covers"]);
+    assert.deepEqual(run(station, "", linuxRuns), ["parser_gates"]);
     assert.deepEqual(run(both, "", linuxRuns), ["parser_gates", "plan-covers"]);
   }
 });
@@ -430,9 +523,11 @@ test("a pull request alone runs the station's static guards beside check-base, w
     encoding: "utf8", env: { ...process.env, GITHUB_EVENT_NAME: event, STILLFAIL_CHECK_PART: part },
   }).trim();
   const host = "pion/station-host/host_sessions/src/a.pion";
-  for (const path of ["station/src/mesh/a.ts", "pion/station/packages/front/src/a.pion", "pion/station-main/packages/station_store/src/a.pion", host, "station/test/platform-apart.test.ts"]) {
+  for (const path of ["pion/station/packages/front/src/a.pion", "pion/station-main/packages/station_store/src/a.pion", host, "station/test/pion-static-guards.test.ts",
+    "pion/station/packages/sessions_remote/src/a.pion", "station/test/sessions-host-ops.json", "station/test/mb-reader-asked-coverage.test.ts"]) {
     assert.equal(run(path), "station: static guards", path);
   }
+  assert.deepEqual(script.match(/station\/test\/[\w-]+\.test\.ts/g), ["station/test/pion-static-guards.test.ts", "station/test/mb-reader-asked-coverage.test.ts"]);
   for (const path of ["station/test/a.test.ts", "pion/station-host/host_sessions/src/a_test.pion", "pion/station-host/tests/e2e/a.pion", "pion/app/packages/a/src/a.pion"]) {
     assert.equal(run(path), "", path);
   }
@@ -487,7 +582,7 @@ test("plan and base together run each shared guard once", () => {
   const dir = mkdtempSync(join(tmpdir(), "check-owners-"));
   try {
     const run = (parts: string, base: string) => execFileSync("sh", ["-ec", script, "sh", dir,
-      "station/src/cli.ts\nstation/test/foo.test.ts\npion/station-host/host_main/src/a.pion"], {
+      "cloud/src/index.ts\nstation/test/foo.test.ts\npion/station-host/host_main/src/a.pion"], {
       encoding: "utf8", env: { ...process.env, STILLFAIL_CHECK_PART: parts, STILLFAIL_CHECK_LINUX_RUNS: "0",
         STILLFAIL_NO_PREP: parts === "ts" ? "1" : "", STILLFAIL_CHECK_BASE_RUNS: base },
     });
@@ -499,7 +594,7 @@ test("plan and base together run each shared guard once", () => {
       "station shared table guard test",
       "station: Windows paths and environment reads",
       "station Windows POSIX guard test",
-      "station: what the Node station does and the Pion station does not",
+      "station: what the Pion station only looks like it does",
       "Pion station gaps test",
       "station: refusal codes and Pion refusal calls",
     ].sort();
@@ -533,7 +628,7 @@ test("plan and base together run each shared guard once", () => {
     assert.deepEqual(runMixed("ts", "true", "1"), ["the tests' real waits only fall (pion unit tests)"]);
     assert.deepEqual(runMixed("station core cloud-tests", "", "", "1"), ["the tests' real waits only fall (scripts/test-sleeps.allow.json)"]);
     // Editing allow.json/test-sleeps.ts with check-base delegation must still run --only-pion-unit inline in plan.
-    const allowChange = "station/src/cli.ts\nscripts/test-sleeps.allow.json";
+    const allowChange = "cloud/src/index.ts\nscripts/test-sleeps.allow.json";
     assert.deepEqual(runMixed("ts", "true", "1", "", allowChange), ["the tests' real waits only fall (pion unit tests)"]);
     assert.ok(runMixed("station core cloud-tests", "", "", "1", allowChange).includes("the tests' real waits only fall (scripts/test-sleeps.allow.json)"));
     // Direct check-linux (no delegation, full checkout) runs only the full guard once.
@@ -563,7 +658,7 @@ test("refusal code guards run for non-test Pion station sources and catalogs wit
       env: { ...process.env, GITHUB_EVENT_NAME: event, STILLFAIL_CHECK_PART: parts, STILLFAIL_CHECK_LINUX_RUNS: linuxRuns },
     }).split("\n").filter(Boolean);
   const memberSuggest = "pion/station-host/host_sessions/src/member_suggest.pion";
-  // Planning a host-only .pion edit keeps 8-shard check-station off while check-base runs the refusal guard.
+  // Planning a host-only .pion edit keeps check-station off while check-base runs the refusal guard.
   for (const event of ["pull_request", "merge_group"]) {
     const planOut = execFileSync("bash", ["scripts/plan.sh"], {
       input: `${memberSuggest}\n`,
@@ -580,10 +675,10 @@ test("refusal code guards run for non-test Pion station sources and catalogs wit
     memberSuggest,
     "pion/station-main/packages/station_ops/src/a.pion",
     "pion/station/packages/front/src/a.pion",
-    "station/src/api/routes/a.ts",
     "client/i18n/catalog/en/station.refused.json",
     "client/i18n/catalog/zh-TW/station.refused.json",
-    "station/test/refusal-codes.test.ts",
+    "station/test/refusal-catalog.test.ts",
+    "station/test/support/ops/notice-code.ts",
     "station/test/pion-refusal-calls.test.ts",
     "scripts/check.sh",
   ]) {
@@ -617,10 +712,10 @@ test("base preparation follows the selected checks and keeps unknown steps on th
   assert.equal(select(["pion/station-main/packages/station_sys/src/main.pion"]), "host-only");
   assert.equal(select([host, tests]), "");
   assert.equal(select([host, tests], "1"), "host-only");
-  assert.equal(select(["station/src/main.ts"]), "packages");
+  assert.equal(select(["station/side/a.test.ts"]), "packages");
   assert.equal(select(["cloud/src/index.ts"]), "cloud");
-  assert.equal(select(["station/src/main.ts", "cloud/src/index.ts"]), "cloud");
-  for (const path of ["cloud/src/index.ts", "station/test/example.test.ts", "station/src/main.ts", "pion/cli/src/main.pion"]) {
+  assert.equal(select(["station/side/a.test.ts", "cloud/src/index.ts"]), "cloud");
+  for (const path of ["cloud/src/index.ts", "station/test/example.test.ts", "station/side/a.test.ts", "pion/cli/src/main.pion"]) {
     assert.equal(select([host, path]), "", path);
   }
   assert.equal(select([host, "unknown/file"]), "");

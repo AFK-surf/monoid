@@ -91,7 +91,7 @@ test "listed and kept profiles match the zero clock projection byte for byte" {
   for q in quotas { profiles.push(cj_with(profile, "quota", wpm_json(q))) }
   for lang in ["en", "zh"] {
     for p in profiles {
-      let shown = present_profile_core(p, lang, false)
+      let shown = present_profile_overlay(p, lang, false).0
       for v in [p, shown] {
         if !(base_codec::json_stringify(profile_listed_row(v, lang)) == base_codec::json_stringify(ref_listed(v, lang))) {
           panic("listed profile changed: " + base_codec::json_stringify(v))

@@ -3,31 +3,39 @@
 // the messages as shown (their cards already as `cardShown` says them) and of the chat's row (`ofRow`, `undecided`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// The ask living beyond its post a shown card is (`liveAsk`), if any: the same one twice is one ask.
-fn live_ask(s : base_codec::Json) -> Option[String] {
-  match j_opt_str(s, "login") {
-    Some(login) => return Some("login " + j_str(s, "station") + " " + login)
-    None => ()
-  }
-  match j_opt_str(s, "vault") {
-    Some(v) => return Some("vault " + v)
-    None => ()
-  }
-  for pair in [("passwordAsk", "request", "password "), ("signinAsk", "id", "signin "), ("phoneAsk", "request", "phone "), ("rigAsk", "request", "rig "), ("pluginAsk", "request", "plugin "), ("enrollAsk", "request", "enroll "), ("folderOrganizeAsk", "request", "folderOrganize ")] {
-    match base_codec::json_get(s, pair.0) {
-      Some(base_codec::Json::Obj(_)) => {
-        let ask = base_codec::json_get(s, pair.0).unwrap_or(base_codec::Json::Null)
-        return Some(pair.2 + j_str(ask, pair.1))
-      }
-      _ => ()
-    }
-  }
+fn live_ask(s : core_bus::TypedMessageCard) -> Option[String] {
+  if let Some(login) = s.login { return Some("login " + s.station.unwrap_or("") + " " + login) }
+  if let Some(v) = s.vault { return Some("vault " + v) }
+  if let Some(a) = s.password_ask { return Some("password " + a.request) }
+  if let Some(a) = s.signin_ask { return Some("signin " + a.id) }
+  if let Some(a) = s.phone_ask { return Some("phone " + a.request) }
+  if let Some(a) = s.rig_ask { return Some("rig " + a.request) }
+  if let Some(a) = s.plugin_ask { return Some("plugin " + a.request) }
+  if let Some(a) = s.enroll_ask { return Some("enroll " + a.request) }
+  if let Some(a) = s.folder_organize_ask { return Some("folderOrganize " + a.request) }
   None
 }
 
-let LIVE_ASK_FIELDS : Array[String] = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk", "enrollAsk", "folderOrganizeAsk"]
+fn clear_live_ask(s : core_bus::TypedMessageCard) -> core_bus::TypedMessageCard {
+  core_bus::TypedMessageCard::{
+    ..s,
+    login: None,
+    station: None,
+    vault: None,
+    vault_ask: None,
+    password_ask: None,
+    signin_ask: None,
+    phone_ask: None,
+    rig_ask: None,
+    plugin_ask: None,
+    enroll_ask: None,
+    folder_organize_ask: None,
+  }
+}
 
 let SYSTEM_ASKS : Array[(String, String, String, String)] = [
   ("vault", "vaultAsk", "request", "vault:"),
@@ -63,10 +71,26 @@ fn ask_over(field : String, ask : base_codec::Json) -> Bool {
   }
 }
 
-pub fn shown_card_settled(s : base_codec::Json) -> Bool {
-  for spec in SYSTEM_ASKS {
-    if let Some(ask) = base_codec::json_get(s, spec.1) { return ask_over(spec.0, ask) }
+fn status_over(status : Option[String]) -> Bool {
+  let s = status.unwrap_or("")
+  s != "" && s != "pending"
+}
+
+pub fn shown_card_settled(s : core_bus::TypedMessageCard) -> Bool {
+  if let Some(a) = s.vault_ask { return status_over(a.status) }
+  if let Some(a) = s.phone_ask { return status_over(a.status) }
+  if let Some(a) = s.rig_ask { return status_over(a.status) }
+  if let Some(a) = s.password_ask { return status_over(a.status) }
+  if let Some(a) = s.signin_ask {
+    return match a.status.unwrap_or("") {
+      "denied" | "withdrawn" | "expired" | "ended" => true
+      "done" => a.save.unwrap_or("") == "" || a.kept.unwrap_or("") != ""
+      _ => false
+    }
   }
+  if let Some(a) = s.plugin_ask { return status_over(a.status) }
+  if let Some(a) = s.enroll_ask { return status_over(a.status) }
+  if let Some(a) = s.folder_organize_ask { return status_over(a.status) }
   false
 }
 
@@ -88,48 +112,36 @@ pub fn settled_edit_outcome(card : base_codec::Json) -> Option[(String, Bool)] {
 
 /// Whether a shown card (`project_card`, `decisions.ts` `cardShown`) is a system card: never settled by a person's
 /// message (`decisions.ts` `system`, `is_system_card`).
-pub fn is_shown_system_card(s : base_codec::Json) -> Bool {
-  j_str(s, "type") == "login" ||
-  j_opt_str(s, "vault").is_some() ||
-  j_is_obj(base_codec::json_get(s, "vaultAsk")) ||
-  j_is_obj(base_codec::json_get(s, "passwordAsk")) ||
-  j_is_obj(base_codec::json_get(s, "signinAsk")) ||
-  j_is_obj(base_codec::json_get(s, "phoneAsk")) ||
-  j_is_obj(base_codec::json_get(s, "rigAsk")) ||
-  j_is_obj(base_codec::json_get(s, "pluginAsk")) ||
-  j_is_obj(base_codec::json_get(s, "enrollAsk")) ||
-  j_is_obj(base_codec::json_get(s, "folderOrganizeAsk"))
+pub fn is_shown_system_card(s : core_bus::TypedMessageCard) -> Bool {
+  s.card_type == "login" ||
+  s.vault.is_some() ||
+  s.vault_ask.is_some() ||
+  s.password_ask.is_some() ||
+  s.signin_ask.is_some() ||
+  s.phone_ask.is_some() ||
+  s.rig_ask.is_some() ||
+  s.plugin_ask.is_some() ||
+  s.enroll_ask.is_some() ||
+  s.folder_organize_ask.is_some()
+}
+
+fn has_approval_ask(s : core_bus::TypedMessageCard) -> Bool {
+  s.vault_ask.is_some() ||
+  s.phone_ask.is_some() ||
+  s.rig_ask.is_some() ||
+  s.password_ask.is_some() ||
+  s.signin_ask.is_some() ||
+  s.plugin_ask.is_some() ||
+  s.enroll_ask.is_some() ||
+  s.folder_organize_ask.is_some()
 }
 
 /// Whether `m` is a standalone system approval card posted by an agent (rendered in place of prose, not attached under
 /// a prose reply like `options`/`text`/`login`).
-pub fn is_standalone_approval_card(m : base_codec::Json) -> Bool {
-  let mut got_author_kind : Option[base_codec::Json] = None
-  let mut got_system : Option[base_codec::Json] = None
-  let mut got_card : Option[base_codec::Json] = None
-  if m is base_codec::Json::Obj(fields) {
-    for pair in fields {
-      match pair.0 {
-        "authorKind" => if got_author_kind.is_none() { got_author_kind = Some(pair.1) }
-        "system" => if got_system.is_none() { got_system = Some(pair.1) }
-        "card" => if got_card.is_none() { got_card = Some(pair.1) }
-        _ => ()
-      }
-    }
-  }
-  let agent = got_author_kind is Some(base_codec::Json::Str("agent"))
-  if !agent || got_system is Some(base_codec::Json::Bool(true)) {
-    return false
-  }
-  match got_card {
-    Some(card) => {
-      for spec in SYSTEM_ASKS {
-        if j_is_obj(base_codec::json_get(card, spec.1)) {
-          return true
-        }
-      }
-      false
-    }
+pub fn is_standalone_approval_card(m : core_bus::TypedChatMessage) -> Bool {
+  if m.author_kind != "agent" || m.system { return false }
+  match m.card {
+    Some(card) => has_approval_ask(card)
     None => false
   }
 }
@@ -156,7 +168,7 @@ fn edit_settles_system_ask(raw : base_codec::Json) -> Bool {
 /// Places standalone system approval cards after the same-agent prose reply posted in the same turn (before the card
 /// was settled), matching `options`/`text`/`login` cards and external IM order. Cards already settled before the
 /// following reply stay ahead of it; a pending card pairs only with the single immediately following prose reply.
-fn place_approval_cards_after_reply(messages : Array[base_codec::Json], settled_at : Map[Int, Int]) -> Array[base_codec::Json] {
+fn place_approval_cards_after_reply(messages : Array[core_bus::TypedChatMessage], settled_at : Map[Int, Int]) -> Array[core_bus::TypedChatMessage] {
   let n = messages.length()
   let mut has_standalone = false
   for m in messages {
@@ -168,7 +180,7 @@ fn place_approval_cards_after_reply(messages : Array[base_codec::Json], settled_
   if !has_standalone {
     return messages
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedChatMessage] = []
   let mut i = 0
   while i < n {
     if !is_standalone_approval_card(messages[i]) {
@@ -176,22 +188,22 @@ fn place_approval_cards_after_reply(messages : Array[base_codec::Json], settled_
       i += 1
       continue
     }
-    let author = j_str(messages[i], "author")
+    let author = messages[i].author
     if author == "" {
       out.push(messages[i])
       i += 1
       continue
     }
     let mut j = i + 1
-    while j < n && is_standalone_approval_card(messages[j]) && j_str(messages[j], "author") == author {
+    while j < n && is_standalone_approval_card(messages[j]) && messages[j].author == author {
       j += 1
     }
     let followed_by_prose = j < n &&
-    j_str(messages[j], "authorKind") == "agent" &&
-    !j_bool(messages[j], "system") &&
-    j_str(messages[j], "author") == author &&
+    messages[j].author_kind == "agent" &&
+    !messages[j].system &&
+    messages[j].author == author &&
     !is_standalone_approval_card(messages[j]) &&
-    base_codec::json_get(messages[j], "notice").is_none()
+    messages[j].notice.is_none()
     if !followed_by_prose {
       for k in i..<j {
         out.push(messages[k])
@@ -200,15 +212,15 @@ fn place_approval_cards_after_reply(messages : Array[base_codec::Json], settled_
       continue
     }
     let prose = messages[j]
-    let prose_seq = j_opt_int(prose, "seq").unwrap_or(0)
-    let before : Array[base_codec::Json] = []
-    let after : Array[base_codec::Json] = []
+    let prose_seq = prose.seq.to_int()
+    let before : Array[core_bus::TypedChatMessage] = []
+    let after : Array[core_bus::TypedChatMessage] = []
     for k in i..<j {
       let c = messages[k]
-      let c_seq = j_opt_int(c, "seq").unwrap_or(0)
+      let c_seq = c.seq.to_int()
       let pending_at_prose = match settled_at.get(c_seq) {
         Some(edit_seq) => prose_seq < edit_seq
-        None => !shown_card_settled(base_codec::json_get(c, "card").unwrap_or(base_codec::Json::Null))
+        None => match c.card { Some(card) => !shown_card_settled(card); None => true }
       }
       if pending_at_prose {
         after.push(c)
@@ -230,16 +242,13 @@ fn place_approval_cards_after_reply(messages : Array[base_codec::Json], settled_
 
 /// Parses a quoted reply to a multi-select options card against `options` (in card order), 1:1 with `decisions.ts`
 /// `matchMultiAnswer`.
-fn match_multi_answer(options : Array[base_codec::Json], said : String) -> Option[Array[String]] {
+fn match_multi_answer(options : ImmArray[core_bus::TypedDecisionOption], said : String) -> Option[Array[String]] {
   if said.length() == 0 {
     return None
   }
   let labels : Array[String] = []
   for o in options {
-    match j_opt_str(o, "label") {
-      Some(l) => labels.push(l)
-      None => ()
-    }
+    labels.push(o.label)
   }
   if labels.length() == 0 {
     return None
@@ -288,85 +297,110 @@ fn match_multi_answer(options : Array[base_codec::Json], said : String) -> Optio
   Some(out)
 }
 
-/// Builds the resolved `decision` object for a card answered by `answer` (`cards_in_messages` `!waiting` branch).
-pub fn resolve_card_decision_from_answer(
-  card : base_codec::Json,
+/// Builds the resolved `TypedMessageDecision` for a card answered by text/quotes (`cards_in_messages` `!waiting`).
+pub fn resolve_card_decision_fields(
+  card : core_bus::TypedMessageCard,
   card_ts : String,
-  answer : base_codec::Json,
+  answer_mine : Bool,
+  answer_name : String,
+  answer_text : String,
+  answer_quotes : ImmArray[core_bus::TypedQuote],
   lang : String,
-) -> base_codec::Json {
-  let options = j_arr(card, "options")
-  let decision : Array[(String, base_codec::Json)] = [("resolved", base_codec::json_bool(true))]
-  let name = if j_bool(answer, "mine") {
-    i18n::tr(lang, "core-logic.decisions.you")
-  } else {
-    j_str(base_codec::json_get(answer, "by").unwrap_or(base_codec::Json::Null), "name")
-  }
+) -> core_bus::TypedMessageDecision {
+  let empty_opts : Array[core_bus::TypedDecisionOption] = []
+  let options = match card.options { Some(rs) => rs.items; None => core_bus::Rows::of(empty_opts).items }
+  let name = if answer_mine { i18n::tr(lang, "core-logic.decisions.you") } else { answer_name }
   let mut quoted = false
-  for q in j_arr(answer, "quotes") {
-    match j_opt_str(q, "ts") {
-      Some(qt) => if card_ts.length() > 0 && qt == card_ts { quoted = true }
-      None => ()
+  for q in answer_quotes {
+    match q.ts {
+      Some(qt) if card_ts.length() > 0 && qt == card_ts => { quoted = true }
+      _ => ()
     }
   }
-  let said = j_str(answer, "text").trim()
-  if j_bool(card, "multiple") {
+  let said = answer_text.trim()
+  if card.multiple == Some(true) {
     let matched = if quoted { match_multi_answer(options, said) } else { None }
     match matched {
       Some(list) if list.length() == 1 => {
         let c = list[0]
-        decision.push(("chosen", base_codec::json_str(c)))
-        decision.push(("chosenOptions", base_codec::json_arr([base_codec::json_str(c)])))
-        decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)]))))
+        core_bus::TypedMessageDecision::{
+          resolved: true,
+          dismissed: None,
+          chosen: Some(c),
+          chosen_options: Some(core_bus::Rows::of([c])),
+          text: Some(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)])),
+        }
       }
       Some(list) if list.length() >= 2 => {
-        let arr_json : Array[base_codec::Json] = []
-        for item in list {
-          arr_json.push(base_codec::json_str(item))
-        }
-        decision.push(("chosenOptions", base_codec::json_arr(arr_json)))
-        decision.push(
-          (
-            "text",
-            base_codec::json_str(
-              i18n::tr(
-                lang,
-                "core-logic.decisions.choseMany",
-                [
-                  ("name", name),
-                  ("first", list[0]),
-                  ("count", list.length().to_string()),
-                  ("rest", (list.length() - 1).to_string()),
-                ],
-              ),
+        let first = list[0]
+        let count = list.length()
+        core_bus::TypedMessageDecision::{
+          resolved: true,
+          dismissed: None,
+          chosen: None,
+          chosen_options: Some(core_bus::Rows::of(list)),
+          text: Some(
+            i18n::tr(
+              lang,
+              "core-logic.decisions.choseMany",
+              [
+                ("name", name),
+                ("first", first),
+                ("count", count.to_string()),
+                ("rest", (count - 1).to_string()),
+              ],
             ),
           ),
-        )
+        }
       }
-      _ => decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)]))))
+      _ =>
+      core_bus::TypedMessageDecision::{
+        resolved: true,
+        dismissed: None,
+        chosen: None,
+        chosen_options: None,
+        text: Some(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)])),
+      }
     }
   } else {
     let mut chosen : Option[String] = None
     if quoted {
       for o in options {
-        match j_opt_str(o, "label") {
-          Some(l) => if l == said {
-            chosen = Some(l)
-            break
-          }
-          None => ()
+        if o.label == said {
+          chosen = Some(o.label)
+          break
         }
       }
     }
     match chosen {
-      Some(c) => {
-        decision.push(("chosen", base_codec::json_str(c)))
-        decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)]))))
+      Some(c) =>
+      core_bus::TypedMessageDecision::{
+        resolved: true,
+        dismissed: None,
+        chosen: Some(c),
+        chosen_options: None,
+        text: Some(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)])),
       }
-      None => decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)]))))
+      None =>
+      core_bus::TypedMessageDecision::{
+        resolved: true,
+        dismissed: None,
+        chosen: None,
+        chosen_options: None,
+        text: Some(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)])),
+      }
     }
   }
-  base_codec::json_obj(decision)
+}
+
+/// Builds the resolved `TypedMessageDecision` for a card answered by `answer` (`cards_in_messages` `!waiting` branch).
+pub fn resolve_card_decision_from_answer(
+  card : core_bus::TypedMessageCard,
+  card_ts : String,
+  answer : core_bus::TypedChatMessage,
+  lang : String,
+) -> core_bus::TypedMessageDecision {
+  resolve_card_decision_fields(card, card_ts, answer.mine, answer.by.name, answer.text, answer.quotes.items, lang)
 }
 
 /// `inMessages`: each message's card (`card`, as shown) and how it stands (`decision`). `pending`: the card the chat's
@@ -375,96 +409,114 @@ pub fn resolve_card_decision_from_answer(
 /// at once, never a system card; `sending_raw`, each as its outbox keeps it where known, only a card it was sent after
 /// (`outbox_answers`), never one its station put after it.
 fn cards_in_messages(
-  messages : Array[base_codec::Json],
+  messages : Array[core_bus::TypedChatMessage],
   pending : Option[Option[(Int, Bool)]],
-  sending : Array[base_codec::Json],
+  sending : Array[core_bus::TypedOutgoing],
   lang : String,
   pending_system : Bool = false,
   sending_raw : Array[base_codec::Json] = [],
 ) -> Unit {
   let cards : Array[Int] = []
   for i in 0..<messages.length() {
-    match base_codec::json_get(messages[i], "card") {
-      Some(base_codec::Json::Obj(_)) => cards.push(i)
-      _ => ()
-    }
+    if messages[i].card.is_some() { cards.push(i) }
   }
   for at in 0..<cards.length() {
     let i = cards[at]
     let m = messages[i]
-    let seq = j_opt_int(m, "seq").unwrap_or(0)
-    let ts = j_str(m, "ts")
-    let mut s = base_codec::json_get(m, "card").unwrap_or(base_codec::Json::Null)
-    let options = j_arr(s, "options")
+    let seq = m.seq.to_int()
+    let ts = m.ts
+    let mut s = match m.card { Some(c) => c; None => continue }
+    let opts_rows = s.options
     let replaced = at + 1 < cards.length()
     match live_ask(s) {
       Some(ask) => {
         let mut again = false
         for later in (at + 1)..<cards.length() {
-          if live_ask(base_codec::json_get(messages[cards[later]], "card").unwrap_or(base_codec::Json::Null)) == Some(ask) {
-            again = true
-            break
+          if let Some(lc) = messages[cards[later]].card {
+            if live_ask(lc) == Some(ask) {
+              again = true
+              break
+            }
           }
         }
-        if again { s = cl_without(s, LIVE_ASK_FIELDS) }
+        if again { s = clear_live_ask(s) }
       }
       None => ()
     }
-    let mut answer : Option[base_codec::Json] = None
+    let mut ans_mine = false
+    let mut ans_name = ""
+    let mut ans_text = ""
+    let mut ans_quotes : core_bus::Rows[core_bus::TypedQuote] = core_bus::Rows::of([])
+    let mut has_answer = false
     for j in (i + 1)..<messages.length() {
-      if j_str(messages[j], "authorKind") == "person" {
-        answer = Some(messages[j])
+      if messages[j].author_kind == "person" {
+        let a = messages[j]
+        ans_mine = a.mine
+        ans_name = a.by.name
+        ans_text = a.text
+        ans_quotes = a.quotes
+        has_answer = true
         break
       }
     }
     // (what was sent here that answers it, of what is on its way)
-    let mut sent : Option[base_codec::Json] = None
+    let mut sent : Option[core_bus::TypedOutgoing] = None
     for k in 0..<sending.length() {
       if k >= sending_raw.length() || outbox_answers(sending_raw[k], seq, ts) {
         sent = Some(sending[k])
         break
       }
     }
-    if answer.is_none() && !replaced {
+    if !has_answer && !replaced {
       match sent {
-        Some(o) => answer = Some(cl_with(cl_with(o, "authorKind", base_codec::json_str("person")), "mine", base_codec::json_bool(true)))
+        Some(o) => {
+          ans_mine = true
+          ans_name = ""
+          ans_text = o.text
+          ans_quotes = o.quotes
+          has_answer = true
+        }
         None => ()
       }
     }
     let (waiting, dismissed) = match pending {
       _ if shown_card_settled(s) => (false, false)
-      None => (answer.is_none() && !replaced, false)
+      None => (!has_answer && !replaced, false)
       Some(None) => (false, false)
       Some(Some((p, let_go))) => {
         // (an answer from here on its way settles a conversational card at once, as when the row is not known; a
         // system card is never settled by words sent here)
-        let sent_here = !replaced && sent.is_some() && answer.is_some() && !(pending_system && p == seq) && !is_shown_system_card(s)
+        let sent_here = !replaced && sent.is_some() && has_answer && !(pending_system && p == seq) && !is_shown_system_card(s)
         (p == seq && !sent_here, p == seq && let_go && !sent_here)
       }
     }
-    let decision_obj = if !waiting {
-      match answer {
-        Some(a) => resolve_card_decision_from_answer(s, ts, a, lang)
-        None => {
-          let decision : Array[(String, base_codec::Json)] = [("resolved", base_codec::json_bool(true))]
-          if replaced {
-            decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replaced"))))
-          }
-          base_codec::json_obj(decision)
+    let decision = if !waiting {
+      if has_answer {
+        resolve_card_decision_fields(s, ts, ans_mine, ans_name, ans_text, ans_quotes.items, lang)
+      } else {
+        core_bus::TypedMessageDecision::{
+          resolved: true,
+          dismissed: None,
+          chosen: None,
+          chosen_options: None,
+          text: if replaced { Some(i18n::tr(lang, "core-logic.decisions.replaced")) } else { None },
         }
       }
     } else {
-      let decision : Array[(String, base_codec::Json)] = [("resolved", base_codec::json_bool(false))]
-      if dismissed {
-        decision.push(("dismissed", base_codec::json_bool(true)))
-        decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.dismissed"))))
+      core_bus::TypedMessageDecision::{
+        resolved: false,
+        dismissed: if dismissed { Some(true) } else { None },
+        chosen: None,
+        chosen_options: None,
+        text: if dismissed { Some(i18n::tr(lang, "core-logic.decisions.dismissed")) } else { None },
       }
-      base_codec::json_obj(decision)
     }
-    let mut out = cl_without(m, ["options"])
-    if j_str(s, "type") == "options" { out = cl_with(out, "options", base_codec::json_arr(options)) }
-    out = cl_with(out, "card", s)
-    messages[i] = cl_with(out, "decision", decision_obj)
+    messages[i] = core_bus::TypedChatMessage::{
+      ..m,
+      options: if s.card_type == "options" { opts_rows } else { None },
+      card: Some(s),
+      decision: Some(decision),
+    }
   }
 }
 
@@ -477,8 +529,8 @@ fn ask_question(text : String, lang : String) -> String {
 /// What a chat asks that no one has decided and the viewer has not let go (`views.ts` `#chat`'s `asks`: of its row,
 /// `undecided` and `askOf`), the post each is about with whether it is a card, whether the viewer decides it, and what
 /// is wanted in a line; `answered`: whether a card is answered from here (`local.ts` `answered`).
-fn row_asks(row : base_codec::Json, me : base_codec::Json, answered : (Int) -> Bool, lang : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn row_asks(row : base_codec::Json, me : base_codec::Json, answered : (Int) -> Bool, lang : String) -> Array[core_bus::TypedChatAsk] {
+  let out : Array[core_bus::TypedChatAsk] = []
   for d in undecided_of_row(row) {
     let seq = match j_u64(j_get_opt(Some(d), "seq")) {
       Some(_) => j_opt_int(d, "seq").unwrap_or(0)
@@ -504,31 +556,33 @@ fn row_asks(row : base_codec::Json, me : base_codec::Json, answered : (Int) -> B
       Some(who) => !is_led_subchat(row) && is_viewer_match(me, who)
       None => false
     }
-    out.push(base_codec::json_obj([
-      ("seq", base_codec::json_int(seq)),
-      ("card", base_codec::json_bool(card_of_row(row).is_some())),
-      ("mine", base_codec::json_bool(mine)),
-      ("text", base_codec::json_str(text)),
-    ]))
+    out.push(core_bus::TypedChatAsk::{
+      seq: seq.to_int64(),
+      card: card_of_row(row).is_some(),
+      mine,
+      text,
+    })
   }
   out
 }
 
 /// `decisions.ts` `shown`: the card a chat's row waits on as the clients show it (`RowDecision`).
-fn row_decision_shown(card : base_codec::Json, lang : String) -> base_codec::Json {
+fn row_decision_shown(card : base_codec::Json, lang : String) -> core_bus::TypedChatRowDecision {
   let (s, opts) = project_card(base_codec::json_get(card, "card").unwrap_or(base_codec::Json::Null), lang=lang)
-  let fields : Array[(String, base_codec::Json)] = [
-    ("seq", base_codec::json_get(card, "seq").unwrap_or(base_codec::Json::Null)),
-    ("options", base_codec::json_arr(opts.unwrap_or([]))),
-    ("card", s),
-  ]
-  if is_dismissed_card(card) {
-    fields.push(("dismissed", base_codec::json_bool(true)))
-  } else {
-    let message = base_codec::json_get(card, "message").unwrap_or(base_codec::Json::Null)
-    fields.push(("text", base_codec::json_str(decision_line(j_str(message, "text"), lang))))
+  let seq = tv_i64(card, "seq").unwrap_or(0L)
+  let dismissed = is_dismissed_card(card)
+  core_bus::TypedChatRowDecision::{
+    seq,
+    options: opts.unwrap_or(core_bus::Rows::of([])),
+    card: Some(s),
+    dismissed: if dismissed { Some(true) } else { None },
+    text: if dismissed {
+      None
+    } else {
+      let message = base_codec::json_get(card, "message").unwrap_or(base_codec::Json::Null)
+      Some(decision_line(j_str(message, "text"), lang))
+    },
   }
-  base_codec::json_obj(fields)
 }
 
 /// `row` as this device has it while what it asks is being let go from here (`dismissed`: those seqs, `local.ts`

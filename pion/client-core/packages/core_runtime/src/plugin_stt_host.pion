@@ -114,6 +114,8 @@ pub struct SttHost {
   mut state : String
   // (0 not begun, 1 live, 2 committed and flushing, 3 ended)
   mut phase : Int
+  mut committing : Bool
+  mut commit_running : Bool
   mut busy : Bool
   mut fuel_left : Int64
   mut steps : Int64
@@ -230,7 +232,7 @@ pub fn SttHost::open(session : String, m : proto::Manifest, bytes : Bytes, net :
     None => "stream"
   }
   Ok(SttHost::{
-    session, m, mode, inst, net, opts, secret, ev, clock, config, given: [], conn_urls: Map::new(), conns: [], timers: [], queue: [], seq: 0L, state: "", phase: 0, busy: false,
+    session, m, mode, inst, net, opts, secret, ev, clock, config, given: [], conn_urls: Map::new(), conns: [], timers: [], queue: [], seq: 0L, state: "", phase: 0, committing: false, commit_running: false, busy: false,
     fuel_left: 0L, steps: 0L, flush_until: -1L, next_seq: 0L, batch: StringBuilder::new(), batch_bytes: 0, refused: [], waiting_state: "", results: [],
     out: 0, performing: false, began: -1L, encoding: "",
   })
@@ -389,7 +391,7 @@ pub fn SttHost::begin(self : SttHost, encoding : String, sample_rate : Int64, ch
 /// A piece of live audio (its bytes, each a code unit, `duration_ms` long): handed to a `stream` provider, kept for a
 /// `batch` one (cancelled past `MAX_STT_BATCH_AUDIO`).
 pub fn SttHost::audio(self : SttHost, bytes : String, duration_ms : Int64) -> Unit {
-  if self.phase != 1 {
+  if self.phase != 1 || self.committing {
     return
   }
   if self.mode == "batch" {
@@ -420,9 +422,9 @@ pub fn SttHost::ws_dropped(self : SttHost, conn : Int64) -> Unit {
     return
   }
   self.forget(conn)
-  if self.phase == 2 && self.conns.length() == 0 && !self.busy {
+  if self.phase == 2 && self.conns.length() == 0 && !self.busy && self.queue.length() == 0 {
     self.finish("", "", "commit")
-  } else if self.phase == 1 && self.mode == "stream" && self.conns.length() == 0 {
+  } else if self.phase == 1 && !self.commit_running && self.mode == "stream" && self.conns.length() == 0 {
     self.cancel_now("stt_unavailable", "the speech-to-text service ended the connection")
   }
 }
@@ -437,13 +439,15 @@ pub fn SttHost::end(self : SttHost, reason : String, mime : String) -> Unit {
     }
     return
   }
-  if self.phase != 1 {
+  if self.phase != 1 || self.committing {
     return
   }
   if self.mode == "batch" && self.batch_bytes == 0 {
     self.cancel_now("empty_recording", "nothing was recorded")
     return
   }
+  self.committing = true
+  self.timers.clear()
   self.push(SttHostOp::End("commit", mime))
 }
 
@@ -474,7 +478,11 @@ pub fn SttHost::next_due(self : SttHost) -> Int64 {
   if self.phase == 0 || self.phase == 3 {
     return -1L
   }
-  let mut due = if self.phase == 1 { self.began + self.max_ms() } else { self.flush_until }
+  let mut due = if self.phase == 1 {
+    if self.committing { -1L } else { self.began + self.max_ms() }
+  } else {
+    self.flush_until
+  }
   for t in self.timers {
     if due < 0L || t.due < due {
       due = t.due
@@ -501,9 +509,9 @@ pub fn SttHost::fire_due(self : SttHost) -> Unit {
   for t in due {
     self.push(SttHostOp::Timer(t.id))
   }
-  if self.phase == 1 && began >= 0L && now >= began + self.max_ms() {
+  if self.phase == 1 && !self.committing && began >= 0L && now >= began + self.max_ms() {
     self.end("commit", "")
-  } else if self.phase == 2 && self.flush_until >= 0L && now >= self.flush_until && !self.busy {
+  } else if self.phase == 2 && self.flush_until >= 0L && now >= self.flush_until {
     self.finish("", "", "commit")
   }
 }
@@ -555,6 +563,9 @@ fn SttHost::run(self : SttHost, op : SttHostOp) -> Unit {
     }
     SttHostOp::Frame(conn, frame, binary) => (proto::OP_STT_WS_FRAME, [("conn", proto::ji(conn)), ("frame", proto::js(frame)), ("binary", proto::Json::Bool(binary))])
     SttHostOp::End(reason, mime) => {
+      if reason == "commit" {
+        self.commit_running = true
+      }
       // (what the plugin set to come while it heard is let go of: what its commit sets, a flush's own deadline, stands)
       self.timers.clear()
       let fs = [("reason", proto::js(reason))]
@@ -643,17 +654,17 @@ fn SttHost::answered(self : SttHost, op : Int, r : proto::InvokeResult) -> Unit 
 fn SttHost::op_done(self : SttHost, op : Int) -> Unit {
   self.busy = false
   if op == proto::OP_STT_END && self.phase == 1 {
-    if self.mode == "batch" || self.conns.length() == 0 {
+    if self.mode == "batch" {
       self.finish("", "", "commit")
       return
     }
     self.phase = 2
     self.flush_until = self.now() + 10000L
-  } else if self.phase == 2 && self.conns.length() == 0 {
-    self.finish("", "", "commit")
-    return
   }
   self.pump()
+  if self.phase == 2 && !self.busy && self.conns.length() == 0 && self.queue.length() == 0 {
+    self.finish("", "", "commit")
+  }
 }
 
 ///|
@@ -759,38 +770,10 @@ fn SttHost::inject(self : SttHost, secret_ref : String, u : proto::ParsedUrl) ->
 }
 
 ///|
-// A name's addresses, each checked (one private answer among public ones is a rebinding attempt), then `go` with the
-// first of them, the one to connect to.
+// A name's addresses, all checked (one private answer among public ones is a rebinding attempt), then `go` with the one
+// to connect to.
 fn SttHost::resolved(self : SttHost, kind : proto::NetKind, u : proto::ParsedUrl, go : (Result[String, proto::PolicyError]) -> Unit) -> Unit {
-  match u.ip {
-    Some(_) =>
-    match proto::check_resolved_for(self.m, kind, u, u.host, self.opts) {
-      Ok(_) => go(Ok(u.host))
-      Err(pe) => go(Err(pe))
-    }
-    None =>
-    (self.net.resolve)(u.host, fn(r) {
-      match r {
-        Ok(ips) => {
-          if ips.length() == 0 {
-            go(Err(proto::policy_err("dns", "no address for " + u.host)))
-            return
-          }
-          for ip in ips {
-            match proto::check_resolved_for(self.m, kind, u, ip, self.opts) {
-              Err(pe) => {
-                go(Err(pe))
-                return
-              }
-              Ok(_) => ()
-            }
-          }
-          go(Ok(ips[0]))
-        }
-        Err(e) => go(Err(proto::policy_err("dns", e)))
-      }
-    })
-  }
+  stt_net_resolved(self.net, u, fn(ips) { proto::check_resolved_for(self.m, kind, u, ips, self.opts) }, go)
 }
 
 ///|

@@ -466,7 +466,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     writeUnreachedLog();
     process.exit(3);
   }
-  if (m.method === 'initialize') reply(m.id, { protocolVersion: 1, authMethods: [{ id: 'oauth-personal' }, { id: 'oauth-business' }, { id: 'gemini-api-key' }, { id: 'agent-platform' }], agentCapabilities: { loadSession: true, _meta: { antigravity: { tier: true, systemPrompt: { append: true } } } }, agentInfo: { name: 'Antigravity ACP Server', version: '1.4.12' } });
+  if (m.method === 'initialize') reply(m.id, { protocolVersion: 1, authMethods: [{ id: 'oauth-personal' }, { id: 'oauth-business' }, { id: 'gemini-api-key' }, { id: 'agent-platform' }], agentCapabilities: { loadSession: true, _meta: { antigravity: { tier: true, systemPrompt: { append: true } } } }, agentInfo: { name: 'Antigravity ACP Server', version: process.env.FAKE_AGY_VERSION ?? '1.4.12' } });
   else if (m.method === 'authenticate') reply(m.id, {});
   else if ((m.method === 'session/new' || m.method === 'session/load') && process.env.FAKE_AGY_UNREACHED) {
     writeUnreachedLog();
@@ -504,6 +504,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       const sid = held;
       held = null;
       reply(sid, { stopReason: 'end_turn', usage: { totalTokens: 1700, inputTokens: 1200, outputTokens: 300, thoughtTokens: 100, cachedReadTokens: 200 } });
+    }
+  } else if (m.method === 'test/fail-held') {
+    if (held) {
+      const sid = held;
+      held = null;
+      say({ id: sid, error: { code: -32603, message: 'Internal error: prompt failed mid-turn' } });
     }
   } else if (m.method === 'session/cancel') {
     // Stuck in a request upstream that never answers (FB-80): it reads the cancel and does nothing.

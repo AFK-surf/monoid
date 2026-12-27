@@ -47,6 +47,8 @@ test "dirsync_pure_helpers_vectors" {
   assert(submodule_url("./sub.git", "https://github.com/org/repo/") == "https://github.com/org/repo/sub.git")
   assert(submodule_url("../sub.git", "git@github.com:org/repo.git") == "git@github.com:org/sub.git")
   assert(submodule_url("../sub.git", "") == "")
+  assert(submodule_url("../../p/x", "git@h:o/super") == "git@h:p/x")
+  assert(submodule_url("../x", "git@h:super") == "git@h:x")
 
   // sh_word
   assert(sh_word("plain") == "'plain'")

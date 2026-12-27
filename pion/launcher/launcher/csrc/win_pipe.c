@@ -102,8 +102,12 @@ static int listen_pipe(Channel *ch) {
     DWORD error = GetLastError();
     if (error == ERROR_IO_PENDING)
         ch->phase = Connecting;
-    else if (error != ERROR_PIPE_CONNECTED)
+    else if (error != ERROR_PIPE_CONNECTED && error != ERROR_NO_DATA)
         return -1;
+    /* Without FlushFileBuffers on the client side, a client that writes its
+       command and closes immediately can leave ConnectNamedPipe returning
+       ERROR_NO_DATA (232) while buffered bytes remain readable. Keep
+       ch->phase == Idle so arm() reads them and closes on ERROR_BROKEN_PIPE. */
     return 0;
 }
 static int attach(Channel *ch, HANDLE h, int connected) {

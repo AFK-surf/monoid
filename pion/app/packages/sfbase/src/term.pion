@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "core_bus"
-import "settings"
 import "sf"
 import "signals"
 import "text"
@@ -54,33 +53,10 @@ pub fn term_color(c : String, dark : Bool) -> Int64 {
 }
 
 ///|
-/// A line of a job's output in its styles: each run in its colours, bold, italic and underlined as said; a dim one its
-/// colour (or the words') faded; an empty line a run to stand in for its words.
-pub fn term_line(runs : Array[codec::Json], ink : Int64, dark : Bool) -> Array[text::Run] {
+/// A line's runs as the core read them typed (`core_bus::TypedJobLogRun`), in a terminal's colours.
+pub fn term_line_typed(runs : core_bus::Rows[core_bus::TypedJobLogRun], ink : Int64, dark : Bool) -> Array[text::Run] {
   let out : Array[text::Run] = []
-  for r in runs {
-    let rv = Some(r)
-    let words = settings::text(rv, "text")
-    if words == "" {
-      continue
-    }
-    let fg = term_color(settings::text(rv, "fg"), dark)
-    let color = if settings::flag(rv, "dim") { sf::alpha(if fg != 0L { fg } else { ink }, 0.6) } else { fg }
-    let bg = term_color(settings::text(rv, "bg"), dark)
-    out.push(text::span(words, mono=true, color=color, bg=bg, weight=if settings::flag(rv, "bold") { 600 } else { 0 }, italic=settings::flag(rv, "italic"), underline=settings::flag(rv, "underline")))
-  }
-  if out.length() == 0 {
-    [text::span(" ", mono=true)]
-  } else {
-    out
-  }
-}
-
-///|
-/// A line's runs as the core read them typed (`core_bus::TypedJobLogRun`), made as term_line makes them of the JSON.
-pub fn term_line_typed(runs : ImmArray[core_bus::TypedJobLogRun], ink : Int64, dark : Bool) -> Array[text::Run] {
-  let out : Array[text::Run] = []
-  for r in runs {
+  for r in runs.items {
     if r.text == "" {
       continue
     }
@@ -152,64 +128,46 @@ pub fn TermLines::at(self : TermLines, n : Int) -> Option[TermLine] {
 /// in a terminal's colours (job_output_of), held for the station's jobs (hold). None while it has not been read.
 pub fn job_output_lines(src : Source, station : String, job : String, lines : Double, ink : Int64, dark : Bool) -> Option[TermLines] {
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("job", codec::Json::String(job)), ("lines", codec::Json::Number(lines, Option::None))])
-  guard hold(src, jobs_scope(station), "jobLog", params).get().value is Some(codec::Json::Object(_)) else { return Option::None }
+  guard job_log_of(hold(src, jobs_scope(station), "jobLog", params).get().value) is Some(_) else { return Option::None }
   Some(job_output_of(src, params, ink, dark))
 }
 
 ///|
-/// The typed view a `jobLog` value `v` came with (the host's, `chats_typed_lookup`; or one said before, kept with its
-/// value: last_said), None for a value said as JSON. Such a value holds no `lines`: they are read here alone.
-pub fn job_log_typed_of(v : codec::Json) -> Option[core_bus::TypedJobLogView] {
-  match (chats_typed_lookup.v)(v) {
-    Some(core_bus::TypedView::JobLog(snap)) => return Some(snap)
-    _ => ()
-  }
-  let mut i = last_said.v.length() - 1
-  while i >= 0 {
-    let l = last_said.v[i]
-    if physical_equal(l.value, v) {
-      match l.typed {
-        Some(core_bus::TypedView::JobLog(snap)) => return Some(snap)
-        _ => ()
-      }
-    }
-    i -= 1
-  }
-  Option::None
+/// The `said` line of a `jobLog` value, if present.
+pub fn job_log_said(v : Option[codec::Json]) -> Option[String] {
+  match job_log_of(v) { Some(snap) => Some(snap.said.unwrap_or("")); Option::None => Option::None }
 }
 
 ///|
-/// The core's `jobLog` asked with `params` a line at a time, each by its number, in a terminal's colours (term_line, on
-/// `ink`, `dark` or not). Each line's runs are worked out as it comes and kept while it is the same line (the same JSON:
-/// the core's keyed ops keep a line they do not touch), so a line more works out that line alone (a computed for each
-/// output and ink: derived.mbt). Read where the topic is held.
+/// The `last` line of a `jobLog` value (`""` when absent).
+pub fn job_log_last(v : Option[codec::Json]) -> String {
+  match job_log_of(v) { Some(snap) => snap.last.unwrap_or(""); Option::None => "" }
+}
+
+///|
+/// The core's `jobLog` asked with `params` a line at a time, each by its number, in a terminal's colours (term_line_typed).
+/// Each line's runs are kept while it is the same `TypedJobLogLine`, so a line more works out that line alone.
 pub fn job_output_of(src : Source, params : collections::OrderedMap[String, codec::Json], ink : Int64, dark : Bool) -> TermLines {
   let key = codec::Json::Object(params).stringify() + "\u{1}" + ink.to_string() + "\u{1}" + dark.to_string()
   job_outputs.read(src, key, fn(was) {
-    let v = src.topic("jobLog", params).get().value
-    // (handed typed: its lines found by the value, read as the core read them)
-    match collections::opt_bind(v, job_log_typed_of) {
-      Some(snap) => return job_output_typed(snap, was, ink, dark)
-      Option::None => ()
+    match job_log_of(src.topic("jobLog", params).get().value) {
+      Some(snap) => job_output_typed(snap, was, ink, dark)
+      Option::None => TermLines::{ lines: [] }
     }
-    let made = collections::arr_map(settings::items(v, "lines"), fn(l) {
-      let n = settings::number(Some(l), "n").to_int()
-      match collections::opt_bind(was, fn(w) { w.at(n) }) {
-        Some(t) if t.typed is Option::None && physical_equal(t.line, l) => t
-        _ => TermLine::{ n: n, line: l, typed: Option::None, runs: term_line(settings::items(Some(l), "runs"), ink, dark) }
-      }
-    })
-    TermLines::{ lines: made }
   })
 }
 
 ///|
-/// A job's output handed typed as its lines (job_output_of): a line kept while it is the very line the core read.
+/// A job's output handed typed as its lines (job_output_of): a line kept while it is the same line (`physical_equal` or `==`).
 fn job_output_typed(snap : core_bus::TypedJobLogView, was : Option[TermLines], ink : Int64, dark : Bool) -> TermLines {
-  let made : Array[TermLine] = Array::with_capacity(snap.lines.length())
-  for tl in snap.lines {
+  let ls = match snap.lines {
+    Some(a) => a.items
+    Option::None => return TermLines::{ lines: [] }
+  }
+  let made : Array[TermLine] = Array::with_capacity(ls.length())
+  for tl in ls {
     made.push(match collections::opt_bind(was, fn(w) { w.at(tl.n) }) {
-      Some(t) if t.typed is Some(prev) && physical_equal(prev, tl) => t
+      Some(t) if t.typed is Some(prev) && (physical_equal(prev, tl) || prev == tl) => t
       _ => TermLine::{ n: tl.n, line: codec::Json::Null, typed: Some(tl), runs: term_line_typed(tl.runs, ink, dark) }
     })
   }

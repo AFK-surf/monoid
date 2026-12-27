@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { WebSocket } from "ws";
-import { verifyRescueBinding } from "../../../../station/src/rescue/trust.ts";
+import { verifyRescueBinding } from "../../../../station/test/support/rescue/binding.ts";
 import { makeGrantKeysAndSigner } from "./member-door.ts";
 import { children, closers, createMeshPortScanner, given, launch, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 

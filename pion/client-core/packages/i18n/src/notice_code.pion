@@ -9,14 +9,18 @@ import "base_codec"
 /// failure is not still.fail's to report (`"true"`, or the rule its `why` is judged by: `startReason`,
 /// `compactReason`, `codexUpdateReason`; `""` none), `profile_action` what a notice about a profile says to do (`auth`,
 /// `refused`), `software` the runtime a failure is about (`""` none) and whether repairing it comes before updating it,
-/// `pill` and `short` the pill's own words' keys, `mark` what its words begin with.
+/// `words` the key of what a client says happened (`""` the station's own words), `then` of how its agent goes on by
+/// itself from there, `note` of what else there is to know or do (`why`: its own reason), `quotes` whether what it quotes
+/// after its words is an agent's, shown apart, `mark` what its words begin with.
 pub struct NoticeCodeClass {
   pub external : String
   pub profile_action : String
   pub software : String
   pub prefer_repair : Bool
-  pub pill : String
-  pub short : String
+  pub words : String
+  pub then : String
+  pub note : String
+  pub quotes : Bool
   pub mark : String
   pub opened_chat : Bool
 }
@@ -208,15 +212,15 @@ fn code_key(j : base_codec::Json) -> String {
   }
 }
 
-/// The pill's own words' key of a code's key (`notice_code_class`'s `pill`), where it has one.
-fn code_pill(key : String) -> Option[String] {
+/// The key a client says a code's key with (`notice_code_class`'s `words`), where it has words of its own for it.
+fn code_words(key : String) -> Option[String] {
   match notice_code_class(key) {
-    Some(c) => if c.pill != "" { Some(c.pill) } else { None }
+    Some(c) => if c.words != "" { Some(c.words) } else { None }
     None => None
   }
 }
 
-fn code_arg_said(v : base_codec::Json, lang : String, origin : String, pills : Bool) -> String {
+fn code_arg_said(v : base_codec::Json, lang : String, origin : String, own : Bool) -> String {
   match v {
     base_codec::Json::Str(s) => s
     base_codec::Json::Num(d, _) => code_number(d)
@@ -232,25 +236,20 @@ fn code_arg_said(v : base_codec::Json, lang : String, origin : String, pills : B
         }
         parts.join(tr_branded(lang, "station.list.separator", origin))
       }
-      _ => code_said(v, lang, origin, pills=pills)
+      _ => code_said(v, lang, origin, own=own)
     }
     _ => ""
   }
 }
 
-/// One value of a valid code in `lang`'s words (a number as JavaScript says it, a list joined as `lang` joins one).
-pub fn code_value_said(v : base_codec::Json, lang : String, origin : String) -> String {
-  code_arg_said(v, lang, origin, false)
-}
-
-/// A valid code's values in `lang`'s words (`notice-code.ts` `argsOf`): a code in its own words (its pill's where
-/// `pills` and it has one), a list joined as `lang` joins one, a number as JavaScript says it.
-pub fn code_args_said(code : base_codec::Json, lang : String, origin : String, pills : Bool = false) -> Array[(String, String)] {
+/// A valid code's values in `lang`'s words (`notice-code.ts` `argsOf`): a code in the station's words (a client's own where
+/// `own` and it has any), a list joined as `lang` joins one, a number as JavaScript says it.
+pub fn code_args_said(code : base_codec::Json, lang : String, origin : String, own : Bool = false) -> Array[(String, String)] {
   let args : Array[(String, String)] = []
   match base_codec::json_get(code, "args") {
     Some(base_codec::Json::Obj(given)) => {
       for g in given {
-        args.push((g.0, code_arg_said(g.1, lang, origin, pills)))
+        args.push((g.0, code_arg_said(g.1, lang, origin, own)))
       }
     }
     _ => ()
@@ -259,16 +258,9 @@ pub fn code_args_said(code : base_codec::Json, lang : String, origin : String, p
 }
 
 /// A valid code's words in `lang` (`notice-code.ts` `said`), said as the product whose cloud is at `origin` says them;
-/// with `pills`, a code whose key has a pill's own words said in them.
-pub fn code_said(code : base_codec::Json, lang : String, origin : String, pills : Bool = false) -> String {
+/// with `own`, one a client has words of its own for in those.
+pub fn code_said(code : base_codec::Json, lang : String, origin : String, own : Bool = false) -> String {
   let key = code_key(code)
-  let shown = if pills {
-    match code_pill(key) {
-      Some(p) => p
-      None => key
-    }
-  } else {
-    key
-  }
-  tr_branded(lang, shown, origin, code_args_said(code, lang, origin, pills=pills))
+  let shown = if own { code_words(key).unwrap_or(key) } else { key }
+  tr_branded(lang, shown, origin, code_args_said(code, lang, origin, own=own))
 }

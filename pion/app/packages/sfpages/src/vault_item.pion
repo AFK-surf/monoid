@@ -548,21 +548,11 @@ fn secret_field_node(row : view::View, inst_id : Int, fk : String, fv : () -> Op
 
 ///|
 /// A field of an item not opened yet (`fv`, as it is now) in `row`: its name over its value as the core masks it, its
-/// eye (opening the item, `open`, this field then shown), a spinner in its place while it opens.
+/// eye (opening the item, `open`, this field then shown), a spinner in it while it does; quiet while another opens it.
 fn shut_field_node(row : view::View, inst_id : Int, fk : String, fv : () -> Option[core_bus::TypedVaultField], open : (String, (codec::Json) -> Unit) -> Unit) -> Unit {
   sf::secret_value_row_node(row, fn() { collections::opt_map(fv(), fn(f) { f.label }).unwrap_or("") }, fn() { collections::opt_map(fv(), fn(f) { f.value }).unwrap_or("") }, mono=fn() { true }, one_line=true, selectable=false, fn(l) {
-    l.pick(fn() { settings::item_opening(inst_id) }, fn(p, opening) {
-      // (the spinner in the eye's room while it opens: the line no lower for it)
-      p.width(.Is(Some(sf::secret_key_side)), loc="src/sfpages/vault_item.pion@stillfail").height(.Is(Some(sf::secret_key_side)), loc="src/sfpages/vault_item.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/vault_item.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/vault_item.pion@stillfail") |> ignore
-      if opening {
-        sf::spinner_node(p, size=pf_spin, loc="src/sfpages/vault_item.pion@stillfail") |> ignore
-      } else {
-        sf::secret_key_node(p, "eye", fn() { sf::t("web-pages.vault.show") }, fn() {
-          open(fk, fn(_) { })
-        }, loc="src/sfpages/vault_item.pion@stillfail")
-        |> ignore
-      }
-    }, loc="src/sfpages/vault_item.pion@stillfail")
+    let opening = fn() { settings::item_opening(inst_id) }
+    sf::secret_key_node(l, "eye", fn() { sf::t("web-pages.vault.show") }, fn() { open(fk, fn(_) { }) }, disabled=opening, busy=fn() { opening() && settings::item_reveal(inst_id) == Some(fk) }, loc="src/sfpages/vault_item.pion@stillfail") |> ignore
   }, loc="src/sfpages/vault_item.pion@stillfail")
 }
 

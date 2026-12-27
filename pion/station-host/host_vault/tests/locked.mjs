@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { TAG, grantContext, seal, signedBytes } from "../../../../station/src/vault/crypto.ts";
+import { TAG, grantContext, seal, signedBytes } from "../../../../station/test/support/vault/crypto.ts";
 
 const [program, db] = process.argv.slice(2);
 const key = generateKeyPairSync("ed25519").privateKey;

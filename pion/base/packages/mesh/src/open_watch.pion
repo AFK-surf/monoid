@@ -39,6 +39,9 @@ struct Openings {
 struct OpenWait {
   uid : Int
   since : Int64
+  /// Why its link was last judged and kept as it waited: `full` (streams of our own filled it), `slept` or `recent`
+  /// (another link of the place was taken for gone within `open_drop_gap_ms`); empty where it was not.
+  mut kept : String
 }
 
 fn Openings::new() -> Openings {
@@ -48,7 +51,7 @@ fn Openings::new() -> Openings {
 /// Opens a stream for a request, watched until it opens. `head` is the request's, read for its trace alone and only
 /// where opening was slow.
 fn Link::open_watched_k(self : Link, head : (Bool) -> String, k : (effect::Exit[Stream]) -> Unit) -> Unit {
-  let one = OpenWait::{ uid: next_uid(), since: self.sh.rt.now() }
+  let one = OpenWait::{ uid: next_uid(), since: self.sh.rt.now(), kept: "" }
   self.openings.waiting.push(one)
   self.watch_openings(open_stuck_ms)
   open_on_k(self.sh, self.conn, self.fibers, self.gone, fn(ex : effect::Exit[Stream]) -> Unit {
@@ -60,7 +63,7 @@ fn Link::open_watched_k(self : Link, head : (Bool) -> String, k : (effect::Exit[
         effect::Exit::Succeeded(_) => "opened"
         effect::Exit::Interrupted => "left"
         effect::Exit::Failed(_) => if self.openings.dropped { "replaced" } else { "lost" }
-      })
+      }, one.kept)
     }
     k(ex)
   })
@@ -116,12 +119,18 @@ fn Link::judge_openings(self : Link, due : Int64) -> Unit {
   let now = self.sh.rt.now()
   if now - due > open_late_ms.to_int64() || self.own_open() >= open_own_full {
     self.openings.excused_at = now
+    let why = if self.own_open() >= open_own_full { "full" } else { "slept" }
+    for w in waiting { w.kept = why }
     self.watch_openings(open_stuck_ms)
     return
   }
   let since = if waiting[0].since > self.openings.excused_at { waiting[0].since } else { self.openings.excused_at }
   let waited = (now - since).to_int()
   if waited < open_stuck_ms {
+    // (what `openings_own_ends` excused: only those that waited then)
+    for w in waiting {
+      if w.since < self.openings.excused_at && w.kept == "" { w.kept = "full" }
+    }
     self.watch_openings(open_stuck_ms - waited)
     return
   }
@@ -133,6 +142,7 @@ fn Link::judge_openings(self : Link, due : Int64) -> Unit {
   let place = Place::{ link_scope: self.link_scope, peer: self.peer }.map_key()
   match mesh.open_dropped_at.get(place) {
     Some(at) if now - at < open_drop_gap_ms.to_int64() => {
+      for w in waiting { w.kept = "recent" }
       self.watch_openings((at + open_drop_gap_ms.to_int64() - now).to_int())
       return
     }
@@ -146,15 +156,16 @@ fn Link::judge_openings(self : Link, due : Int64) -> Unit {
   mesh.drop_way(self.peer, link=Some(self), link_scope=self.link_scope)
 }
 
-/// The slow open said as a span of the request that waited: how long, how it ended, and how many streams of our own
-/// were open meanwhile. A slow request with none waited for its answer.
-fn Link::say_open(self : Link, head : (Bool) -> String, took : Int, own : Int, outcome : String) -> Unit {
+/// The slow open said as a span of the request that waited: how long, how it ended, how many streams of our own were
+/// open meanwhile and, past `open_stuck_ms`, why its link was kept. A slow request with none waited for its answer.
+fn Link::say_open(self : Link, head : (Bool) -> String, took : Int, own : Int, outcome : String, kept : String) -> Unit {
   guard self.owner[0] is Some(mesh) else { return }
   let s = mesh.span("mesh.open", self.peer, parent=head_traceparent(head(false)))
   let set = s.own_fn
   set("ms", SpanValue::Int(took.to_int64()))
   set("streams", SpanValue::Int(own.to_int64()))
   set("outcome", SpanValue::Str(outcome))
+  if kept != "" && took >= open_stuck_ms && outcome != "replaced" { set("kept", SpanValue::Str(kept)) }
   if outcome == "replaced" || outcome == "lost" {
     let mark = s.fail_fn
     mark()

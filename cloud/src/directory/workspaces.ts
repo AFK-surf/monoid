@@ -2,7 +2,7 @@ import { ulid } from "ulid";
 import { isAdmin, normalizeCode } from "../admin";
 import { clock, nowSeconds, type EmailProof, type Identity } from "../auth";
 import { publicOrigins } from "../compat";
-import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, waysOf } from "../relays";
+import { allRelayUrls, MAX_RELAYS, parseRelays, relays, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceOrgRef, WorkspaceSummary, WorkspaceUiConfig, WorkspaceUiPolicy, WorkspaceView } from "../types";
 import { managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
 import { readWorkspaceGarden } from "./garden";
@@ -355,11 +355,12 @@ export class DirectoryWorkspaces {
     if (!old || old.email !== identity.email || old.name !== nextName || old.picture !== nextPicture) this.#host.adminChanged("users");
     if (!old || (old.email === identity.email && old.name === nextName && old.picture === nextPicture)) return;
     // Members lists show them; invitations they sent show their name; a new email has other invitations.
+    const identityChanged = old.email !== identity.email || old.name !== nextName;
     for (const row of this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", identity.sub)) {
       const ws = row.workspace as string;
       if (old.email !== identity.email) this.#host.forgetMailRetry(ws, old.email as string);
-      const ownerChanged = row.role === "owner" && (old.email !== identity.email || old.name !== nextName);
-      this.changed(ws, false, [], null, "all", ownerChanged && this.#db.peerWorkspaces(ws).length > 0);
+      const ownerChanged = row.role === "owner" && identityChanged;
+      this.changed(ws, false, [], null, identityChanged ? "all" : "none", ownerChanged && this.#db.peerWorkspaces(ws).length > 0);
       if (ownerChanged) this.notifyStationPeers(ws);
     }
     const invited = this.#db.rows("SELECT i.email FROM invitations i WHERE i.created_by = ? AND i.expires_at > ?", identity.sub, nowSeconds()).flatMap((r) => this.#db.byEmail(r.email as string));
@@ -375,14 +376,24 @@ export class DirectoryWorkspaces {
   setOwnPicture(sub: string, picture: unknown): { picture: string } {
     const own = picture === null ? null : cleanPicture(picture, publicOrigins(this.#db.env)) ?? fail(400, "invalid_icon");
     this.#db.run("UPDATE users SET own_picture = ? WHERE sub = ?", own, sub);
-    for (const row of this.#db.rows("SELECT workspace FROM members WHERE sub = ?", sub)) this.changed(row.workspace as string, false);
+    for (const row of this.#db.rows("SELECT workspace FROM members WHERE sub = ?", sub)) this.changed(row.workspace as string, false, [], null, "none");
     this.#host.tell([sub], LIST);
     return { picture: own ?? (this.#db.one("SELECT picture FROM users WHERE sub = ?", sub)?.picture as string | undefined) ?? "" };
   }
 
-  #canJoin(workspace: string, emails: string[], subs: string[]): boolean {
+  #canJoin(workspace: string, emails: string[], subs: string[], role?: Role): boolean {
     try {
-      this.#db.enterprise.checkAdmits(workspace, emails, subs);
+      this.#db.enterprise.checkAdmits(workspace, emails, subs, role);
+      return true;
+    } catch (error) {
+      if (error instanceof DirectoryError) return false;
+      throw error;
+    }
+  }
+
+  #canChangeRole(workspace: string, sub: string, role: Role): boolean {
+    try {
+      this.#db.enterprise.checkMemberRoleChange(workspace, sub, role);
       return true;
     } catch (error) {
       if (error instanceof DirectoryError) return false;
@@ -392,21 +403,28 @@ export class DirectoryWorkspaces {
 
   /** An account whose email was added to workspaces: a member of each from now on. */
   #joinAdded(sub: string, email: string): void {
-    const rows = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", email.toLowerCase()).filter(({ workspace }) => this.#canJoin(workspace as string, [], [sub]));
+    const address = email.toLowerCase();
+    const rows = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", address).flatMap((row) => {
+      const ws = row.workspace as string;
+      const signed = this.#host.lockMembers(ws);
+      // Under a linear lock, align first join with the signed lock role so stale `added.role` cannot diverge.
+      const memberRole: Role = signed === null
+        ? (row.role as Role)
+        : (signed.get(sub) ?? signed.get(`pending:${address}`) ?? "member");
+      return this.#canJoin(ws, [], [sub], memberRole) ? [{ workspace: ws, memberRole }] : [];
+    });
     if (rows.length === 0) return;
     const newlyJoined: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
-      for (const row of rows) {
-        const ws = row.workspace as string;
+      for (const { workspace: ws, memberRole } of rows) {
         if (!this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", ws, sub)) newlyJoined.push(ws);
-        this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", ws, sub, row.role, nowSeconds());
+        this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", ws, sub, memberRole, nowSeconds());
       }
-      for (const { workspace } of rows) this.#db.run("DELETE FROM added WHERE workspace = ? AND email = ?", workspace, email.toLowerCase());
+      for (const { workspace } of rows) this.#db.run("DELETE FROM added WHERE workspace = ? AND email = ?", workspace, address);
       this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
     });
-    for (const row of rows) {
-      const ws = row.workspace as string;
-      const ownerJoined = row.role === "owner";
+    for (const { workspace: ws, memberRole } of rows) {
+      const ownerJoined = memberRole === "owner";
       this.changed(ws, true, [], null, "all", ownerJoined && this.#db.peerWorkspaces(ws).length > 0);
       if (ownerJoined) this.notifyStationPeers(ws);
     }
@@ -439,14 +457,18 @@ export class DirectoryWorkspaces {
       if (open.length > 0) this.#db.lowerEmails();
       for (const row of open) {
         const workspace = row.id as string;
-        if (!this.#canJoin(workspace, [address], this.#db.byEmail(address))) continue;
+        const accounts = this.#db.byEmail(address);
+        const signed = this.#host.lockMembers(workspace);
         const members = this.#db.rows("SELECT m.sub, m.role FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ?", workspace, address);
         if (members.length > 0) {
           if (role === null) continue;
           for (const m of members) {
             if (m.role === role) continue;
+            // A linear lock on signs each member's role (directory/members.ts `setRole`): OIDC re-login never overrides it.
+            if (signed !== null && signed.get(m.sub as string) !== role) continue;
             const owners = this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", workspace)!.n as number;
             if (m.role === "owner" && owners <= 1) continue;
+            if (!this.#canChangeRole(workspace, m.sub as string, role)) continue;
             this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, m.sub);
             // (the credentials it holds name its old role, as setRole's)
             this.#host.revoke(workspace, "sub", m.sub as string);
@@ -454,16 +476,29 @@ export class DirectoryWorkspaces {
           }
           continue;
         }
+        const pendingRole = signed === null
+          ? null
+          : (accounts.length === 1 && signed.has(accounts[0]!) ? signed.get(accounts[0]!) : signed.get(`pending:${address}`));
         const added = this.#db.one("SELECT role FROM added WHERE workspace = ? AND email = ?", workspace, address);
-        if (added && (role === null || added.role === role)) continue;
+        if (added) {
+          // Updating an existing `added` row adds zero seats, so keep the seat check separate from role updates;
+          // under a linear lock, only update to the role signed in the lock.
+          if (role === null || added.role === role) continue;
+          if (signed !== null && pendingRole !== role) continue;
+          if (!this.#canJoin(workspace, [address], accounts, role)) continue;
+          this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
+          this.#db.run("UPDATE added SET role = ? WHERE workspace = ? AND email = ?", role, workspace, address);
+          changed.set(workspace, changed.get(workspace) ?? []);
+          continue;
+        }
         const invited = this.#db.one("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND email = ? AND expires_at > ?", workspace, address, nowSeconds())!.n as number;
         // (without a role of the provider's, an invitation of their own is theirs to accept, with its role)
         if (role === null && invited > 0) continue;
-        const replaces = added ? 1 : invited;
-        if (this.seats(workspace, true) - replaces >= this.memberCap(workspace)) continue;
+        if (this.seats(workspace, true) - invited >= this.memberCap(workspace)) continue;
+        const nextRole: Role = signed === null ? (role ?? "member") : (role !== null && pendingRole === role ? role : "member");
+        if (!this.#canJoin(workspace, [address], accounts, nextRole)) continue;
         this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
-        this.#db.run(`INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT (workspace, email) DO UPDATE SET role = excluded.role`, workspace, address, role ?? "member", row.created_by, nowSeconds());
+        this.#db.run("INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)", workspace, address, nextRole, row.created_by, nowSeconds());
         changed.set(workspace, changed.get(workspace) ?? []);
       }
     });
@@ -500,7 +535,7 @@ export class DirectoryWorkspaces {
         (SELECT COUNT(*) FROM station_members s WHERE s.workspace = w.id AND s.rig IS NULL) AS stations,
         (SELECT COUNT(*) FROM station_members s WHERE s.workspace = w.id AND s.rig = 1${this.#db.enterprise.hasOrgSchema ? " AND s.access IS NOT 'oneway'" : ""}) AS rigs,
         (SELECT COUNT(*) FROM members x WHERE x.workspace = w.id) AS members, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, w.transport_mode, w.ui_config,
-        g.origin AS garden_origin, g.tenant_slug AS garden_tenant_slug, g.handle AS garden_handle, g.updated_at AS garden_updated_at,
+        g.origin AS garden_origin, g.tenant_slug AS garden_tenant_slug, g.handle AS garden_handle, g.updated_at AS garden_updated_at, g.files AS garden_files,
         t.rev AS rev
       FROM members m JOIN workspaces w ON w.id = m.workspace LEFT JOIN workspace_garden g ON g.workspace = w.id LEFT JOIN told t ON t.workspace = w.id WHERE m.sub = ? ORDER BY w.created_at`, sub);
     // (the departments the account is in read only where a policy names some: once, for every org that does)
@@ -516,10 +551,10 @@ export class DirectoryWorkspaces {
       const org = refs.get(r.id as string);
       return org && namesTeams(policies[i]) ? [org.id] : [];
     }));
-    const workspaces = rows.map(({ rigs: ownRigs, rev, relays: wsRelays, ways_off, emoji, icon, hub_enabled, transport_mode, ui_config: _, garden_origin, garden_tenant_slug, garden_handle, garden_updated_at, ...w }, i) => {
+    const workspaces = rows.map(({ rigs: ownRigs, rev, relays: wsRelays, ways_off, emoji, icon, hub_enabled, transport_mode, ui_config: _, garden_origin, garden_tenant_slug, garden_handle, garden_updated_at, garden_files, ...w }, i) => {
         const hubUrl = this.#host.hubUrlFor(hub_enabled);
         const garden = typeof garden_origin === "string" && garden_origin
-          ? { origin: garden_origin, tenant_slug: garden_tenant_slug as string, handle: garden_handle as string, updated_at: garden_updated_at as number }
+          ? { origin: garden_origin, tenant_slug: garden_tenant_slug as string, handle: garden_handle as string, updated_at: garden_updated_at as number, ...(typeof garden_files === "number" ? { files: garden_files === 1 } : {}) }
           : null;
         const org = refs.get(w.id as string);
         const transportMode = org && hubUrl && transport_mode === "hub_only" ? ("hub_only" as const) : undefined;
@@ -566,8 +601,10 @@ export class DirectoryWorkspaces {
       if (redeem) {
         this.#db.run("UPDATE invite_codes SET used_by = ?, used_at = ?, workspace = ? WHERE code = ?", sub, now, id, redeem);
         // A code made with the test channel lets its account in too.
-        this.#db.run("UPDATE users SET beta = 1 WHERE sub = ? AND (SELECT beta FROM invite_codes WHERE code = ?) = 1", sub, redeem);
-        this.#host.betaTold(sub);
+        if (this.#db.one("SELECT beta FROM invite_codes WHERE code = ?", redeem)?.beta === 1) {
+          this.#db.run("UPDATE users SET beta = 1 WHERE sub = ?", sub);
+          this.#host.betaTold(sub);
+        }
         this.#db.run("UPDATE users SET admitted = 'code' WHERE sub = ? AND (admitted IS NULL OR admitted IN ('invitation', 'free'))", sub);
       } else if (!standard) {
         // In a workspace, but not from before codes (#standard).
@@ -697,23 +734,24 @@ export class DirectoryWorkspaces {
     this.#db.enterprise.checkWorkspaceWritable(id);
     if (!Array.isArray(input) || input.length > MAX_RELAYS) fail(400, "invalid_relays");
     const currentRelays = this.#db.relays(this.#host.meshRelays());
-    const ours = relayUrls(currentRelays).map(sameUrl);
+    // Include temporarily quarantined official relays so custom-relay updates never adopt them or drop their `ways_off` state.
+    const allOurs = allRelayUrls(currentRelays).map(sameUrl);
     const insecure = this.#db.env.PUBLIC_ORIGIN.startsWith("http:");
     const list: string[] = [];
     for (const raw of input as unknown[]) {
       const url = typeof raw === "string" && URL.canParse(raw.trim()) ? new URL(raw.trim()) : null;
       if (!url || !(url.protocol === "https:" || (insecure && url.protocol === "http:")) || url.username || url.password || url.search || url.hash) fail(400, "invalid_relay");
       const clean = url!.href.replace(/\/+$/, "");
-      if (!ours.includes(sameUrl(clean)) && !list.some((u) => sameUrl(u) === sameUrl(clean))) list.push(clean);
+      if (!allOurs.includes(sameUrl(clean)) && !list.some((u) => sameUrl(u) === sameUrl(clean))) list.push(clean);
     }
     // A relay of its own taken away is no longer among those turned off either; if none of its relays would stay on,
     // still.fail's come back on.
     const off = parseRelays(this.#db.one("SELECT ways_off FROM workspaces WHERE id = ?", id)?.ways_off);
     const ways = waysOf(currentRelays, list, []).map((w) => sameUrl(w.id));
-    const filtered = off.filter((o) => o === "ours" || ways.includes(sameUrl(o)));
+    const filtered = off.filter((o) => o === "ours" || allOurs.includes(sameUrl(o)) || ways.includes(sameUrl(o)));
     const kept = waysOf(currentRelays, list, filtered).some((w) => w.kind === "relay" && w.on)
       ? filtered
-      : filtered.filter((o) => o !== "ours" && !ours.includes(sameUrl(o)));
+      : filtered.filter((o) => o !== "ours" && !allOurs.includes(sameUrl(o)));
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("UPDATE workspaces SET relays = ? WHERE id = ?", list.length ? JSON.stringify(list) : null, id);
       this.#db.run("UPDATE workspaces SET ways_off = ?, ways_at = ?, ways_station = '' WHERE id = ?", kept.length ? JSON.stringify(kept) : null, clock.now(), id);
@@ -736,28 +774,50 @@ export class DirectoryWorkspaces {
     const own = parseRelays(row.relays);
     const nowOff = parseRelays(row.ways_off);
     const currentRelays = this.#db.relays(this.#host.meshRelays());
-    const ours = relayUrls(currentRelays).map(sameUrl);
+    const allOurs = allRelayUrls(currentRelays);
+    const isOurRelay = (u: string) => allOurs.some((o) => sameUrl(o) === sameUrl(u));
+    const valid = (o: string) => o === "ours" || isOurRelay(o) || own.some((u) => sameUrl(u) === sameUrl(o)) || (WAY_KINDS as readonly string[]).includes(o);
     let off: string[];
     if (way === "ours") {
-      off = nowOff.filter((o) => o !== "ours" && !ours.includes(sameUrl(o)));
+      off = nowOff.filter((o) => valid(o) && o !== "ours" && !isOurRelay(o));
       if (!on) off.push("ours");
     } else {
       const ways = waysOf(currentRelays, own, nowOff);
       const target = ways.find((w) => sameUrl(w.id) === sameUrl(way as string)) ?? fail(400, "invalid_way");
-      off = ways.filter((w) => (w === target ? !on : !w.on)).map((w) => w.id);
+      const targetIsOurs = target.kind === "relay" && !target.own && isOurRelay(target.id);
+      if (targetIsOurs && nowOff.includes("ours")) {
+        if (on) {
+          // Turning one official relay back on while `ours` is off expands `ours` onto the remaining official relays.
+          const rest = nowOff.filter((o) => valid(o) && o !== "ours" && !isOurRelay(o));
+          off = [...allOurs.filter((u) => sameUrl(u) !== sameUrl(target.id)), ...rest];
+        } else {
+          // Already covered by `ours`: preserve the sentinel so future official relays stay off too.
+          off = nowOff.filter((o) => valid(o) && !isOurRelay(o));
+        }
+      } else {
+        off = nowOff.filter((o) => valid(o) && sameUrl(o) !== sameUrl(target.id));
+        if (!on) off.push(target.id);
+      }
     }
     if (!waysOf(currentRelays, own, off).some((w) => w.kind === "relay" && w.on)) fail(409, "last_relay");
     this.#db.run("UPDATE workspaces SET ways_off = ?, ways_at = ?, ways_station = '' WHERE id = ?", off.length ? JSON.stringify(off) : null, clock.now(), id);
     return this.view(sub, id, this.changed(id, true));
   }
 
-  /** Fails unless the caller manages the workspace, or owns the named rig (before a picture it sends is kept: api.ts). */
+  /** Fails unless the caller manages the workspace, or owns the named rig, and any named station belongs to it (before a picture it sends is kept: api.ts). */
   manages(sub: string, id: string, station?: string): void {
     if (
       !MANAGERS.includes(this.#db.role(sub, id))
       && (!station || !this.#db.one("SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig = 1 AND enrolled_by = ?", station, id, sub))
     ) {
       fail(403, "forbidden");
+    }
+    this.#db.enterprise.checkWorkspaceWritable(id);
+    if (station) {
+      if (!this.#db.one("SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ?", station, id)) {
+        fail(404, "station_not_found");
+      }
+      this.#db.enterprise.checkStationUpdate(id, station);
     }
   }
 
@@ -804,7 +864,7 @@ export class DirectoryWorkspaces {
           this.#host.enqueueHubKickTx(id, sub, at);
         }
       }
-      for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "stations_taken_out", "enrollments", "lock_entries", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "workspace_garden", "garden_grants", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
+      for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "stations_taken_out", "enrollments", "revocations", "lock_entries", "lock_turned_off", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "workspace_garden", "garden_grants", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
       if (org) this.#db.enterprise.onWorkspaceDeletedTx(org, id, old!.name as string, actor);
     });

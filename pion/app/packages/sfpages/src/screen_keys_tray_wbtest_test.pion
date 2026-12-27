@@ -444,9 +444,9 @@ test "with keyboard and mouse 按键 is no tray: 组合键 beside the viewer's b
 }
 
 ///|
-test "the shortcut tray grows cleanly at 1.6x and 2.0x text scales and reports its full height" {
+test "the shortcut tray grows cleanly at 1.6x, 2.0x and 3.1x text scales and reports its full height" {
   for pose in [(360.0, 740.0), (740.0, 360.0)] {
-    for scale in [1.6, 2.0] {
+    for scale in [1.6, 2.0, 3.1] {
       let (w, h) = pose
       let r = screen_rig(w=w, h=h, os="Windows 11 Pro")
       r.t.set_font_scale(scale)
@@ -468,5 +468,21 @@ test "the shortcut tray grows cleanly at 1.6x and 2.0x text scales and reports i
       }
       screen_done(r.t)
     }
+  }
+}
+
+///|
+test "an upright screen's bar grows with its words, none of them past the window's top: 56 high where they have room in it" {
+  for set in [(1.0, false), (1.3, false), (3.1, true)] {
+    let (scale, grown) = set
+    let r = screen_rig(w=360.0, h=740.0, os="Windows 11 Pro")
+    r.t.set_font_scale(scale)
+    desktop_live(r)
+    r.t.run_for(ui::move_most_ms)
+    { let f = collections::arr_filter(r.t.fixed_outgrown(), fn(x) { x.contains("screen_bars_node.pion") }); if f != [] { panic("at \{scale}: " + f.join("; ")) } }
+    let (_, top, _, h) = collections::opt_unwrap(r.t.rect_of("still.fail — Chrome"))
+    let (_, stage, _, _) = collections::opt_unwrap(r.ui().stage_node).rect()
+    { if !(top >= 0.0 && top + h <= stage && (if grown { stage > 56.0 } else { stage == 56.0 })) { panic("at \{scale}: the name \{top} to \{top + h}, the picture from \{stage}") } }
+    screen_done(r.t)
   }
 }

@@ -74,12 +74,14 @@ test "an account pool's copy is its own row, usable by its station's word on the
   wpp_must(cj_string(cj_at(mixed, "state"), "text") == Some("AFK Pool 离线"), "the online copy cannot reach the pool") // non-ui: test data
 
   let info = StationInfo::{ address: "w/b", id: "b", name: "mini", emoji: None, icon: None, os_icon: false, online: true, last_seen: None, version: base_codec::Json::Null, joined: false }
-  let shown = wpp_json("{\"profiles\":[" + wpp_copy(",\"reachable\":true") + "]}")
-  let (_, states) = station_profile_summary(shown, info, [info], "zh")
-  wpp_must(wpp_null(cj_at(states, "claude-sub-1")), "usable with no station of its host here")
-  let unreached = wpp_json("{\"profiles\":[" + wpp_copy(",\"reachable\":false,\"poolName\":\"Team pool\"") + "]}")
-  let (_, states2) = station_profile_summary(unreached, info, [info], "zh")
-  wpp_must(cj_string(cj_at(states2, "claude-sub-1"), "text") == Some("Team pool 离线"), "the pool named where it is not reached") // non-ui: test data
+  let c = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let ok_check = base_codec::json_obj([("state", base_codec::json_str("ok"))])
+  let shown = base_codec::json_obj([("profiles", base_codec::json_arr([cj_with(wpp_json(wpp_copy(",\"reachable\":true")), "check", ok_check)]))])
+  let (_, states) = station_profile_summary(present_profiles_typed(shown, c), info, [info], "zh")
+  wpp_must(states.items.length() == 0, "usable with no station of its host here")
+  let unreached = base_codec::json_obj([("profiles", base_codec::json_arr([cj_with(wpp_json(wpp_copy(",\"reachable\":false,\"poolName\":\"Team pool\"")), "check", ok_check)]))])
+  let (_, states2) = station_profile_summary(present_profiles_typed(unreached, c), info, [info], "zh")
+  wpp_must(states2.items.length() == 1 && states2.items[0].id == "claude-sub-1" && states2.items[0].state.text == "Team pool 离线", "the pool named where it is not reached") // non-ui: test data
 }
 
 test "workspace_profiles shareStationCount and stations list both exclude console_only stations" {

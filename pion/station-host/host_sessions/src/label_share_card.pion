@@ -114,10 +114,22 @@ fn label_share_said(w : World, db : sql_db::Db, owner : TurnOwner, run : (LabelS
   }
 }
 
+// Ensure the label share proposals table and its session+status index exist without redundant DDL.
+fn ensure_label_share_schema(db : sql_db::Db) -> Result[Unit,String] {
+  let has_label_share = match db.has_schemas([("table", "label_share_proposals"), ("index", "label_share_proposals_by_session")]) {
+    Ok(xs) => xs[0] && xs[1]
+    Err(_) => false
+  }
+  if !has_label_share {
+    match db.exec(LABEL_SHARE_DDL) { Ok(_) => (); Err(e) => return Err("cannot make the label share proposals' table: " + e.message) }
+  }
+  Ok(())
+}
+
 // The proposal kept with its card posted, both or neither, the session's earlier ones withdrawn with their cards: its id.
 fn label_share_post(db : sql_db::Db, words : host_upkeep::Words, box : host_runtime::Mailbox[Request], session : String, ws : String, ops : String, text : String, now_ms : Int64) -> Result[String,String] {
   let thread = fp_resolve_card_thread(db,words,box,session,text,fp_session_starter(db,session),now_ms)?
-  match db.exec(LABEL_SHARE_DDL) { Ok(_) => (); Err(e) => return Err("cannot make the label share proposals' table: " + e.message) }
+  ensure_label_share_schema(db)?
   let _ = label_share_withdraw_session(db,box,session,now_ms)
   let id = "lp_" + station_sys::random_hex(12)?
   let card = label_share_card(words,id)

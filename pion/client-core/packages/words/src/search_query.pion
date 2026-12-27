@@ -83,17 +83,33 @@ fn query_year_days(y : Int) -> Int {
   k * 365 + k / 4 - k / 100 + k / 400
 }
 
-fn query_date(s : String, now : Int64, utc_offset_min : Int = 0) -> Option[Int64] {
+/// Convert a civil midnight (expressed as if UTC) using the offset on that date.
+fn query_midnight(utc0 : Int64, utc_offset_min : Int, offset_at : Option[(Int64) -> Int]) -> Int64 {
+  match offset_at {
+    None => utc0 - utc_offset_min.to_int64() * 60000L
+    Some(offset) => {
+      // Start on the previous day so a repeated midnight picks its first occurrence.
+      let first = utc0 - offset(utc0 - 86400000L).to_int64() * 60000L
+      let next = utc0 - offset(first).to_int64() * 60000L
+      // A jump at midnight can put the correction back on the previous day.
+      if next < first && next + offset(next).to_int64() * 60000L < utc0 { first } else { next }
+    }
+  }
+}
+
+fn query_date(s : String, now : Int64, utc_offset_min : Int = 0, offset_at : Option[(Int64) -> Int] = None) -> Option[Int64] {
   let day = 86400000L
-  let offset = utc_offset_min.to_int64() * 60000L
-  let local = now + offset
-  // Integer division truncates toward zero. Midnight rounds down before 1970 too.
-  let ordinal = local / day - (if local % day < 0L { 1L } else { 0L })
-  let today = ordinal * day - offset
   // non-ui: aliases typed in a search query
-  if s == "today" || s == "今天" { return Some(today) }
+  let yesterday = s == "yesterday" || s == "昨天"
   // non-ui: aliases typed in a search query
-  if s == "yesterday" || s == "昨天" { return Some(today - day) }
+  if yesterday || s == "today" || s == "今天" {
+    let offset = match offset_at { Some(f) => f(now); None => utc_offset_min }
+    let local = now + offset.to_int64() * 60000L
+    // Integer division truncates toward zero. Midnight rounds down before 1970 too.
+    let ordinal = local / day - (if local % day < 0L { 1L } else { 0L })
+    let date = if yesterday { ordinal - 1L } else { ordinal }
+    return Some(query_midnight(date * day, utc_offset_min, offset_at))
+  }
   let n = s.length()
   if n >= 2 && n <= 10 && (s.ends_with("d") || s.ends_with("w")) {
     let count = query_number(s,0,n-1)
@@ -113,10 +129,12 @@ fn query_date(s : String, now : Int64, utc_offset_min : Int = 0) -> Option[Int64
   if d < 1 || d > days[m-1] { return None }
   let mut total = query_year_days(y) - query_year_days(1970) + d - 1
   for i in 1..<m { total += days[i-1] }
-  Some(total.to_int64() * day - offset)
+  Some(query_midnight(total.to_int64() * day, utc_offset_min, offset_at))
 }
 
-pub fn parse_search_query(raw : String, now_ms : Int64 = 0L, utc_offset_min : Int = 0) -> ParsedQuery {
+pub fn parse_search_query(
+  raw : String, now_ms : Int64 = 0L, utc_offset_min : Int = 0, offset_at : Option[(Int64) -> Int] = None,
+) -> ParsedQuery {
   let terms : Array[String] = []
   let phrases : Array[String] = []
   let excludes : Array[String] = []
@@ -136,7 +154,7 @@ pub fn parse_search_query(raw : String, now_ms : Int64 = 0L, utc_offset_min : In
       continue
     }
     if t.op == "after" || t.op == "before" {
-      match query_date(value, now_ms, utc_offset_min=utc_offset_min) {
+      match query_date(value, now_ms, utc_offset_min=utc_offset_min, offset_at=offset_at) {
         Some(at) => {
           if t.op == "after" {
             if after_ms.unwrap_or(at) <= at { after_ms = Some(at) }

@@ -1,0 +1,151 @@
+// A sign-out in a plugin's view, as it reaches that plugin's other views (plugin_view_reach.pion's
+// plugin_views_signed_out): another workspace's of a plugin the app carries, another window's of any.
+
+import "codec"
+import "collections"
+import "settings"
+import "sfplugin_fixture" as fx
+import "signals"
+
+/// The demo in workspace `ws` and window `shell`, over `calls`, its person signed in and read as `who`: on a page
+/// (`shown`), or left.
+fn pvo_view(calls : Array[PvnCall], shell : Int, ws : String, station : String, who : String, shown : Bool) -> PluginView {
+  let (b, sha, granted) = pvn_module()
+  let made : Array[PluginView] = []
+  in_shell(shell, fn() { made.push(plugin_view_of(ws, station, "monoid.example.view-signin", "who")) })
+  let v = made[0]
+  v.src = Some(pvn_source(calls))
+  v.mounts = 1
+  match plugin_view_load(v, sha, fx::view_signin_manifest, granted, b) {
+    Ok(_) => ()
+    Err(e) => panic("loaded: " + e)
+  }
+  pvn_say(calls, "plugin.view.signin.status", pvn_signed(true, "device"))
+  pvn_http(calls, 200, "{\"login\":\"" + who + "\"}")
+  pvn_must(pvn_who(v) == who, "read: " + pvn_who(v))
+  if !shown {
+    plugin_view_left(v)
+  }
+  v
+}
+
+/// Whether `v` holds `who` anywhere: its state, its tree or a page of it.
+fn pvo_holds(v : PluginView, who : String) -> Bool {
+  viz_state_snapshot(v.store).stringify().contains(who) || plugin_view_tree(v).stringify().contains(who) || v.pages.base.root.stringify().contains(who) || v.pages.over.root.stringify().contains(who)
+}
+
+fn pvo_held(v : PluginView) -> Bool {
+  collections::arr_any(plugin_views, fn(x) { physical_equal(x, v) })
+}
+
+fn pvo_begin() -> Unit {
+  plugin_views_clear()
+  window_shells_reset()
+  window_shell_begin(1)
+  shell_use(0)
+}
+
+fn pvo_end() -> Unit {
+  plugin_views_clear()
+  window_shells_reset()
+}
+
+/// The person signs out in `v`, and the core says so.
+fn pvo_out(calls : Array[PvnCall], v : PluginView) -> Unit {
+  plugin_view_press(v, "signout")
+  pvn_say(calls, "plugin.view.signin.out", pvn_signed(false, ""))
+}
+
+test "plugin view signed out: what a workspace left read with a built-in plugin's sign-in is gone as another signs out" {
+  pvo_begin()
+  let calls : Array[PvnCall] = []
+  let a = pvo_view(calls, 0, "ws-a", speech_builtin_station, "lin", false)
+  let b = pvo_view(calls, 0, "ws-b", speech_builtin_station, "lin", true)
+  pvo_out(calls, b)
+  pvn_must(pvn_who(b) == "没有登录" && pvo_held(b), "where they signed out: " + pvn_who(b))
+  pvn_must(!pvo_holds(a, "lin") && !pvo_held(a) && a.bytes is None, "the one left keeps nothing")
+  // (come back to: another, loaded anew)
+  let again = plugin_view_of("ws-a", speech_builtin_station, "monoid.example.view-signin", "who")
+  pvn_must(!physical_equal(again, a) && !pvo_holds(again, "lin") && again.state.untracked() == PluginViewState::Loading, "come back to")
+  pvo_end()
+}
+
+test "plugin view signed out: another window's page opens anew with nobody signed in, and may sign in again" {
+  pvo_begin()
+  let calls : Array[PvnCall] = []
+  let a = pvo_view(calls, 0, "ws-a", "st1", "lin", true)
+  let b_calls : Array[PvnCall] = []
+  let b = pvo_view(b_calls, 1, "ws-a", "st1", "lin", true)
+  // (a control on the page follows its key's signal)
+  let kept = collections::ordered_map_get_mapkey(b.store.signals, "who").unwrap_or(signals::signal(codec::Json::Null))
+  pvo_out(calls, a)
+  pvn_must(pvo_held(b) && !pvo_holds(b, "lin") && b.state.untracked() == PluginViewState::Live, "open anew, nothing read kept")
+  pvn_say(b_calls, "plugin.view.signin.status", pvn_signed(false, ""))
+  pvn_must(pvn_who(b) == "没有登录" && kept.untracked() == pvn_s("没有登录"), "signed out there too: " + pvn_who(b))
+  plugin_view_press(b, "signin")
+  pvn_say(b_calls, "plugin.view.signin.begin", pvn_prompt)
+  pvn_say(b_calls, "plugin.view.signin.wait", pvn_signed(true, "device"))
+  pvn_http(b_calls, 200, "{\"login\":\"mei\"}")
+  pvn_live(b, "signed in again")
+  pvn_must(pvn_who(b) == "mei" && pvn_who(a) == "没有登录", "signed in again: " + pvn_who(b))
+  pvo_end()
+}
+
+test "plugin view signed out: an answer on its way to another window as the person signs out writes nothing there" {
+  pvo_begin()
+  let calls : Array[PvnCall] = []
+  let a = pvo_view(calls, 0, "ws-a", speech_builtin_station, "lin", true)
+  let b_calls : Array[PvnCall] = []
+  let b = pvo_view(b_calls, 1, "ws-b", speech_builtin_station, "lin", true)
+  plugin_view_press(b, "load")
+  pvo_out(calls, a)
+  pvn_http(b_calls, 200, "{\"login\":\"late\"}")
+  pvn_must(!pvo_holds(b, "late") && !pvo_holds(b, "lin"), "nothing of it: " + pvn_who(b))
+  pvn_say(b_calls, "plugin.view.signin.status", pvn_signed(false, ""))
+  pvn_must(pvn_who(b) == "没有登录", "signed out: " + pvn_who(b))
+  pvo_end()
+}
+
+test "plugin view signed out: the window that signed out closed before the core answered, the others hear it still" {
+  pvo_begin()
+  let calls : Array[PvnCall] = []
+  let a = pvo_view(calls, 0, "ws-a", "st1", "lin", true)
+  let b_calls : Array[PvnCall] = []
+  let b = pvo_view(b_calls, 1, "ws-a", "st1", "lin", true)
+  b.src = Some(shell_answers(pvn_source(b_calls)))
+  in_shell(1, fn() { plugin_view_press(b, "signout") })
+  window_shell_gone(1)
+  pvn_say(b_calls, "plugin.view.signin.out", pvn_signed(false, ""))
+  pvn_must(!pvo_holds(a, "lin"), "nothing read kept: " + pvn_who(a))
+  pvn_say(calls, "plugin.view.signin.status", pvn_signed(false, ""))
+  pvn_must(pvn_who(a) == "没有登录" && !settings::answer_process.v, "signed out: " + pvn_who(a))
+  pvo_end()
+}
+
+test "plugin view signed out: a sign-out that failed, or another sign-in's, leaves the others as they were" {
+  pvo_begin()
+  let calls : Array[PvnCall] = []
+  let a = pvo_view(calls, 0, "ws-a", "st1", "lin", true)
+  let window = pvo_view(calls, 1, "ws-a", "st1", "lin", true)
+  let left = pvo_view(calls, 1, "ws-b", "st1", "lin", false)
+  let builtin = pvo_view(calls, 0, "ws-a", speech_builtin_station, "lin", true)
+  // (another plugin's, and another account's, each as if it read the same)
+  let others : Array[PluginView] = []
+  for k in ["plugin", "owner"] {
+    let v = PluginView::{ ..pvo_view(calls, 0, "ws-" + k, "st1", "lin", true), ws: "ws-a", key: "other/" + k }
+    let v = if k == "plugin" { PluginView::{ ..v, plugin: "monoid.example.other" } } else { PluginView::{ ..v, owner: "acct-other" } }
+    plugin_views.push(v)
+    others.push(v)
+  }
+  plugin_view_press(a, "signout")
+  pvn_fail(calls, "plugin.view.signin.out", "signin_unavailable")
+  pvn_must(pvn_who(window) == "lin" && pvo_held(window) && pvn_waits(calls, "plugin.view.signin.status") == 0, "failed: " + pvn_who(window))
+  pvo_out(calls, a)
+  pvn_must(!pvo_holds(window, "lin"), "its own other window")
+  pvn_must(pvn_who(left) == "lin" && pvo_held(left), "an installed plugin's other workspace")
+  pvn_must(pvn_who(builtin) == "lin" && pvo_held(builtin), "a built-in one's sign-in is another")
+  for v in others {
+    pvn_must(pvn_who(v) == "lin" && pvo_held(v), v.key)
+  }
+  pvo_end()
+}

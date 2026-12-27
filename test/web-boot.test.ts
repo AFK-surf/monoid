@@ -558,6 +558,7 @@ test("only the app path hints all critical boot files and never waits for a link
     { tag: "link", rel: "modulepreload", href: appFile("pion_mbcore_bridge.mjs") },
     { tag: "link", rel: "modulepreload", href: appFile("pion_gpu_webgl2.mjs") },
     { tag: "link", rel: "modulepreload", href: appFile("pdf_provider.mjs") },
+    { tag: "link", rel: "modulepreload", href: appFile("words.mjs") },
   ]);
   doc.head.appendChild = () => { throw new Error("no resource hints"); };
   assert.doesNotThrow(() => preloadApp(doc as unknown as Document));
@@ -1265,6 +1266,7 @@ test("fetchOptionalAsset aborts and returns null on explicit 15s timeout, leaves
 class BootElement extends EventTarget {
   id = "";
   className = "";
+  hidden = false;
   style: Record<string, string> = {};
   textContent = "";
   children: BootElement[] = [];
@@ -1308,6 +1310,9 @@ async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
   const api = await import("../web/src/app/boot.ts");
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   const body = new BootElement(), root = new BootElement(), mark = new BootElement();
+  const appHtml = readFileSync(new URL("../web/app.html", import.meta.url), "utf8");
+  const ime = { hidden: /<textarea[^>]*id="ime"[^>]*\bhidden\b/.test(appHtml) };
+  const frames: (() => void)[] = [];
   mark.className = "mark";
   body.append(root);
   root.append(mark);
@@ -1320,12 +1325,13 @@ async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
   }
   const globals = {
     document: {
-      getElementById: () => body.children.includes(root) ? root : null,
+      getElementById: (id: string) => id === "ime" ? ime : id === "boot" && body.children.includes(root) ? root : null,
       createElement: () => new BootElement(),
       documentElement: { hasAttribute: () => false },
       visibilityState: "visible",
     },
     window: { setTimeout: setTimer },
+    requestAnimationFrame: (cb: () => void) => frames.push(cb),
     navigator: { language: "en" },
     location: { hostname: "app.still.fail" },
     getComputedStyle: () => ({ opacity: "1" }),
@@ -1351,8 +1357,50 @@ async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
     assert.ok(active?.onmessage);
     active.onmessage({ data });
   };
-  return { ...api, root, mark, progress, track, label, value, tick, broadcast, setTimer };
+  const hasBroadcast = () => active !== undefined;
+  return { ...api, body, root, mark, ime, frames, progress, track, label, value, tick, broadcast, hasBroadcast, setTimer };
 }
+
+test("web boot keeps the invisible IME field out of focus on the handoff, reload and guide pages", async (t) => {
+  const page = await bootOverlay(t);
+  assert.equal(page.ime.hidden, true, "the field starts hidden before any script runs");
+  page.bootHide();
+  assert.equal(page.ime.hidden, true, "Tab should reach the handoff button");
+  page.bootShow();
+  assert.equal(page.ime.hidden, true, "continuing in the browser still has to load the app");
+  page.bootWaits();
+  page.bootGoesWithFirstFrame(undefined);
+  assert.equal(page.ime.hidden, false, "hosts without a presentation callback can use the field");
+  page.bootFailed();
+  assert.equal(page.ime.hidden, true, "Tab should reach Reload");
+  page.bootGone();
+  assert.equal(page.ime.hidden, true, "Tab should reach the guide's controls");
+});
+
+test("web boot keeps the IME hidden across slow reloads until the first frame replaces the splash", async (t) => {
+  const page = await bootOverlay(t);
+  page.bootShow();
+  page.bootWaits();
+  page.tick(15_000);
+  assert.ok(page.root.querySelector(".again"));
+  assert.equal(page.ime.hidden, true, "Tab should reach Reload on a slow download");
+
+  page.bootProgress(1, 100, "app");
+  assert.equal(page.root.querySelector(".again"), null);
+  assert.equal(page.ime.hidden, true, "progress alone does not make the app interactive");
+  page.tick(15_000);
+  assert.ok(page.root.querySelector(".again"));
+  assert.equal(page.ime.hidden, true, "a second stall must still leave Reload first");
+
+  const host = { present() {} };
+  page.bootGoesWithFirstFrame(host);
+  host.present();
+  page.frames.shift()!();
+  assert.equal(page.ime.hidden, true, "the splash is still fading");
+  page.tick(160);
+  assert.equal(document.getElementById("boot"), null);
+  assert.equal(page.ime.hidden, false, "the app can accept text after the splash is gone");
+});
 
 const wasmSizes = { "stillfail_web.wasm": 600, "core.wasm": 400 };
 
@@ -1427,6 +1475,35 @@ test("a stream retry resets its byte progress and gets a fresh 15s watchdog", as
   assert.equal(page.value(), "8");
 });
 
+test("a stream retry at the same byte count clears the slow notice and restarts the watchdog", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+  page.bootWaits();
+  page.bootProgress(40, undefined, "core");
+  page.tick(15_000);
+  assert.ok(page.root.querySelector(".again"));
+
+  // A stalled download times out at 20s and retries after another second.
+  page.tick(6000);
+  page.bootProgress(40, undefined, "core");
+  assert.equal(page.root.querySelector(".again"), null);
+  assert.equal(page.value(), "4");
+  page.tick(14_999);
+  assert.equal(page.root.querySelector(".again"), null);
+  page.tick(1);
+  assert.ok(page.root.querySelector(".again"));
+});
+
+test("a duplicate delta broadcast does not postpone the slow notice", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+  page.bootWaits();
+  const delta = { channel: "app", build: "current", loaded: 20, total: 42, delta: true };
+  page.broadcast(delta);
+  page.tick(14_999);
+  page.broadcast(delta);
+  page.tick(1);
+  assert.ok(page.root.querySelector(".again"));
+});
+
 test("a follower's core readiness revokes a slow notice and counts toward progress without a core download", async (t) => {
   const page = await bootOverlay(t, wasmSizes);
   page.bootWaits();
@@ -1454,6 +1531,27 @@ test("one ready channel never shows 100% even without Wasm size metadata", async
   assert.equal(page.value(), "99");
   page.bootChannelDone("core");
   assert.equal(page.value(), "100");
+});
+
+test("prepareMain resumes waiting during the first-frame fade after the worker stops", async (t) => {
+  const page = await bootOverlay(t);
+  page.bootWaits();
+  const markOut = page.bootMarkOut();
+  const host = { present() {} };
+  let ready = true;
+  page.bootGoesWithFirstFrame(host, undefined, { isReady: () => ready, onReady: () => () => {} });
+  host.present();
+  page.frames.shift()!();
+  assert.equal(page.root.classList.contains("gone"), true);
+
+  ready = false;
+  page.mark.dispatchEvent(new Event("transitionend"));
+  await markOut;
+  page.bootWaits({ showProgress: false });
+  page.tick(15_000);
+  assert.equal(document.getElementById("boot"), page.root);
+  assert.ok(page.root.querySelector(".again"));
+  assert.equal(page.root.classList.contains("gone"), false);
 });
 
 test("bootMarkOut fades progress and the first-frame watchdog does not show it again", async (t) => {
@@ -1489,6 +1587,96 @@ test("late boot messages do not arm the watchdog after the overlay is removed", 
   page.bootChannelDone("core");
   page.bootProgress(100, 600, "app");
   assert.equal(page.setTimer.mock.callCount(), timers);
+});
+
+test("bootGuidePending clears progress and stops trailing boot progress from delaying or clearing 15s stall recovery", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+
+  // Case 1: cold-boot failure before 1s progress bar renders -> progressShowTimer must not inject .progress
+  page.bootWaits();
+  assert.equal(page.hasBroadcast(), true);
+  page.bootGuidePending();
+  assert.equal(page.hasBroadcast(), false, "bootGuidePending must close boot progress BroadcastChannel");
+  page.tick(1000);
+  assert.equal(page.progress(), null, "progressShowTimer must not render a download bar while a guide is pending");
+  page.tick(14_000);
+  assert.ok(page.root.querySelector(".again"), "15s stall recovery must fire on schedule during bootGuidePending");
+
+  // Case 2: cold-boot failure after progress bar is visible -> removes .progress, ignores trailing progress/done
+  page.bootWaits();
+  page.tick(1000);
+  page.bootProgress(150, 600, "app");
+  assert.ok(page.progress());
+  page.bootGuidePending();
+  assert.equal(page.progress(), null, "bootGuidePending must remove existing download progress");
+  assert.equal(page.hasBroadcast(), false);
+
+  const timersAfterPending = page.setTimer.mock.callCount();
+  page.tick(5000);
+  page.bootProgress(300, 600, "core");
+  page.bootChannelDone("core");
+  assert.equal(page.setTimer.mock.callCount(), timersAfterPending, "trailing progress must not re-arm watchdog during bootGuidePending");
+  assert.equal(page.progress(), null);
+
+  page.tick(10_000);
+  assert.ok(page.root.querySelector(".again"), "15s stall reload must not be postponed by trailing Wasm progress");
+
+  // Trailing progress/done after stall reload appears must not clear .again
+  page.bootProgress(450, 600, "core");
+  page.bootChannelDone("app");
+  assert.ok(page.root.querySelector(".again"), "trailing progress must not clear reload notice during bootGuidePending");
+  assert.equal(page.progress(), null);
+});
+
+test("late boot progress does not arm watchdog while #boot is hidden or fading out, and bootGuidePending cancels active fade", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+
+  // Case 1: #boot hidden on handoff page (still in DOM with hidden=true)
+  page.bootWaits();
+  page.bootHide();
+  assert.equal(page.root.hidden, true);
+  const timersHidden = page.setTimer.mock.callCount();
+  page.bootProgress(100, 600, "app");
+  page.bootChannelDone("core");
+  assert.equal(page.setTimer.mock.callCount(), timersHidden, "hidden #boot must ignore progress and never arm stall watchdog");
+  assert.equal(page.progress(), null);
+  page.tick(15_000);
+  assert.equal(page.root.querySelector(".again"), null);
+
+  // Case 2: #boot in 160ms fade-out (groundOff)
+  page.bootShow();
+  page.bootWaits();
+  const host = { present() {} };
+  page.bootGoesWithFirstFrame(host);
+  host.present();
+  page.frames.shift()!();
+  assert.equal(page.root.classList.contains("gone"), true);
+  const timersFading = page.setTimer.mock.callCount();
+  page.tick(50);
+  page.bootProgress(300, 600, "app");
+  page.bootChannelDone("core");
+  assert.equal(page.setTimer.mock.callCount(), timersFading, "fading #boot must not re-arm 15s stall watchdog");
+  assert.equal(page.progress(), null);
+  page.tick(110);
+  assert.equal(document.getElementById("boot"), null);
+
+  // Case 3: bootGuidePending during 160ms fade cancels the fade removal and keeps #boot with 15s stall recovery
+  page.body.append(page.root);
+  page.root.classList.remove("gone");
+  page.bootShow();
+  page.bootWaits();
+  const host2 = { present() {} };
+  page.bootGoesWithFirstFrame(host2);
+  host2.present();
+  page.frames.shift()!();
+  assert.equal(page.root.classList.contains("gone"), true);
+  page.tick(50);
+  page.bootGuidePending();
+  assert.equal(page.root.classList.contains("gone"), false);
+  page.tick(200);
+  assert.equal(document.getElementById("boot"), page.root, "cancelled fade must not remove #boot");
+  page.tick(14_800);
+  assert.ok(page.root.querySelector(".again"), "15s stall recovery must fire after cancelling fade");
 });
 
 test("CoreWorker resolves on current-worker readiness, rejoin or stop and preserves pending readiness across suspend", async () => {
@@ -1700,6 +1888,7 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
   writeFileSync(join(dir, "pion_wasm_rt_web.mjs"), `export function createPionRuntime() { return { imports: {}, bindExports() {} }; }\n`);
   writeFileSync(join(dir, "pion_host_bridge.mjs"), `export function attachHostBridge() { return { enter(fn) { fn(); }, dead() { return null; } }; }\n`);
   writeFileSync(join(dir, "pion_mbcore_bridge.mjs"), `export function attachMbcoreBridge() {} export function carryAssets() {}\n`);
+  writeFileSync(join(dir, "words.mjs"), readFileSync(new URL("../pion/app/web/words.mjs", import.meta.url), "utf8"));
   writeFileSync(join(dir, "pdf_provider.mjs"), `export function createPdfProvider() { return {}; }\n`);
   writeFileSync(join(dir, "pion_gpu_webgl2.mjs"), `export function attachGpuBridge() { return { dispose() {} }; }\n`);
   const mod = await import(pathToFileURL(join(dir, "stillfail_web.mjs")).href) as {
@@ -1745,6 +1934,7 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
 
   const result = await mod.bootStillfail({
     wasmUrl: "https://app.example/mbui/stillfail_web.wasm?b=v1",
+    wordsText: "",
     fetchImpl: fakeFetch,
     retryDelays: [0, 0, 0, 0],
     stallMs: 5000,
@@ -1766,6 +1956,7 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
   };
   await mod.bootStillfail({
     wasmUrl: "https://app.example/mbui/stillfail_web.wasm?b=v2",
+    wordsText: "",
     fetchImpl: async () => new Response(minimalWasm, {
       status: 200,
       headers: { "content-type": "application/wasm", "content-encoding": "br", "content-length": "10" },
@@ -1787,6 +1978,7 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
   await assert.rejects(
     mod.bootStillfail({
       wasmUrl: "https://app.example/mbui/stillfail_web.wasm?b=v3",
+      wordsText: "",
       fetchImpl: async () => {
         linkFetches++;
         return new Response(minimalWasm, { status: 200, headers: { "content-type": "application/wasm" } });

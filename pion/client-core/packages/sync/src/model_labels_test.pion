@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "sqlite_shell"
@@ -20,17 +21,23 @@ test "Qoder chat, list and profile use the session account without changing the 
   let k = clo_row("{\"key\":\"sub-0\",\"runtime\":\"claude\",\"profile\":\"k\",\"model\":\"k3\"}")
   store::sessions_put(core.db, CO_ST, [s,other,k])
   let rows : Array[base_codec::Json] = []
+  let typed_rows : Array[core_bus::TypedChatItem] = []
   for session in [s,other,k] {
     let raw = present::cj_without(session,"profile")
     let thread = match cj_string(raw,"key") { Some("parent-0") => 7; Some("parent-1") => 8; _ => 100 }
+    let id = cj_string(raw,"key").unwrap_or("")
     let row = base_codec::json_obj([("thread",base_codec::json_int(thread)),("id",present::cj_at(raw,"key")),("session",present::cj_at(raw,"key")),("agents",base_codec::json_arr([raw]))])
     r5_first_chat_row(core, CO_ST, base_codec::json_stringify(row))
-    rows.push(present::cj_with(present::cj_with(row,"station",base_codec::json_str(CO_ST)),"agents",base_codec::json_arr([views::present_listed_agent(raw,lang="en")])))
+    let agent = views::present_listed_agent(raw,lang="en")
+    let trow = core_bus::TypedChatItem::{ ..core_bus::TypedChatItem::empty(id, id, CO_ST, "", "", false), thread: Some(thread.to_int64()), agents: core_bus::Rows::of([agent]) }
+    let agent_j = present::cj_arr(stv_item_json(trow), "agents")[0]
+    typed_rows.push(trow)
+    rows.push(present::cj_with(present::cj_with(row,"station",base_codec::json_str(CO_ST)),"agents",base_codec::json_arr([agent_j])))
   }
   let chat_thread = clo_row("{\"id\":7,\"surface\":\"ember\",\"channel\":\"EMBER\",\"threadTs\":\"7.0\",\"title\":\"Chat\",\"home\":\"parent-0\",\"sessions\":[{\"session\":\"parent-0\"}],\"createdAt\":1789000000000,\"last\":30}")
   let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { put_thread_in_burst(b, CO_ST, chat_thread, None) })
   let _ = core.db.flush_soon()
-  let listed = core.chat_list_models(rows.copy(), "en")
+  let listed = stv_items_json(core.chat_list_models(typed_rows.copy(), "en"))
   let text = fn(row : base_codec::Json) -> String { present::hw_s(present::cj_arr(row, "agents")[0], "agentText") }
   co_must(text(listed[0]) == "Qwen4-Max · Extra high", "CN list label " + text(listed[0]))
   co_must(text(listed[1]) == "Qwen Next · Extra high", "global list label " + text(listed[1]))
@@ -83,7 +90,7 @@ test "Qoder chat, list and profile use the session account without changing the 
   let page = profile_models_page(cn, base_codec::json_null(), false, false, 0, "en")
   co_must(base_codec::json_stringify(page).contains("Qwen4-Max"), "profile model page")
   cg_sync_put_overview(core.db, CO_ST, base_codec::json_stringify(base_codec::json_obj([("profiles",base_codec::json_arr([global]))])))
-  co_must(text(core.chat_list_models(rows.copy(),"en")[0]) == text(rows[0]), "no name from another profile")
+  co_must(text(stv_item_json(core.chat_list_models(typed_rows.copy(), "en")[0])) == text(rows[0]), "no name from another profile")
   let missing = ch_topic(core, 17, "{\"topic\":\"chatRow\",\"station\":\"ws/a\",\"session\":\"parent-0\"}")
   co_must(text(missing) == text(rows[0]), "no other account on the whole row")
   let _ = core.db.close()

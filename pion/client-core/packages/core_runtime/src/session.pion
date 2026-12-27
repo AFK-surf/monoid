@@ -25,7 +25,7 @@ struct RuntimeSub {
   // the refusal last said of it (its code and words), so one that did not change is not said again
   mut last_err : Option[String]
   mut unseen_change : Bool
-  mut unseen_focus_val : Option[base_codec::Json]
+  mut unseen_focus_val : Option[core_bus::TypedChatView]
   mut kept_token : Option[String]
   // the `authGen` / `vaultGen` its `last_val` went under (`store.ts` `Entry.authGen` / `vaultGen`), so a `from` of
   // it held under others is not taken (`#firstFrom`)
@@ -34,15 +34,14 @@ struct RuntimeSub {
   // what it was asked with (`have`, `from`) while its first value has not gone yet (it went `Waiting`), taken as
   // that value goes (`store.ts` `#have` / `#from` till `#first`); let go of by a refusal, a boundary or a switch
   mut asked : Option[(Option[String], Option[Int64])]
-  // where its values go typed (`bus_out.pion` `typed_sub`): each row as last read, by its key, with the JSON it was
-  // read of (`core_bus::typed_chats_from_base`), and the view that went last (none where the app holds no value of it)
-  mut chats_memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)]
-  mut last_typed : Option[core_bus::TypedChatsView]
-  // the same of a `chat`'s messages (`core_bus::typed_chat_from_base`), each by its seq and what it was sent as
-  mut chat_memo : core_bus::ChatMemo
-  mut last_typed_chat : Option[core_bus::TypedChatView]
-  // the `handover` that went last
-  mut last_typed_handover : Option[core_bus::TypedHandoverView]
+  // what went last of a topic made as a struct (`core_bus::is_view_topic`)
+  mut last_view : Option[core_bus::TypedView]
+  // last typed view materialized into `last_val` for off-bus `wire_delta_view` topics
+  mut wire_from : Option[core_bus::TypedView]
+  // cached wire JSON per unchanged message for off-bus `chat` subscriptions (`chat_wire_json`)
+  mut chat_wire_msgs : Array[(core_bus::TypedChatMessage, base_codec::Json)]
+  // cached message-free wire head fields for off-bus `chat` subscriptions (`chat_wire_json`, keyed by `typed_chat_head_same`)
+  mut chat_wire_head : Option[(core_bus::TypedChatView, Array[(String, base_codec::Json)])]
 }
 
 struct DesiredMeshStation {
@@ -88,11 +87,6 @@ struct RuntimeSession {
   station_online : Map[String, Bool]
   deferred_subs : Array[(Int64, protocol::CoreRequest)]
   runtime_subs : protocol::Subscriptions[RuntimeSub]
-  /// What this session's chats were read typed as lately, whichever chat (`core_bus::ChatEmitCache`, `emit_typed`): a
-  /// chat opened again reads none of it again. Let go of as the account mounted changes and as the session stops.
-  chat_emit_cache : core_bus::ChatEmitCache
-  /// What went typed of its router's subscriptions (`bus_out.pion` `install_bus_sinks`).
-  router_typed : RouterTyped
   md_stores : Map[String, store::MdStore]
   mesh_transports : Map[String, sync::MeshStationTransport]
   sign_out_routes : Map[Int64, SignOutRoutes]
@@ -160,8 +154,6 @@ struct RuntimeSession {
   mut desired_live_sync : Bool
   mut accounts_dir_sync_needed : Bool
   mut startup_sync_pending : Bool
-  /// A read again of `device/choice` that could not be read at start is on its way (`try_hydrate_device_choice`).
-  mut choice_hydrating : Bool
   mut startup_sync_fiber : Option[effect::Fiber[Unit]]
   mut device_app : String
   mut device_locale : String
@@ -216,13 +208,13 @@ fn new_worker_root() -> WorkerRoot {
 }
 
 fn worker_root_opt() -> Option[WorkerRoot] {
-  if pion_core_worker_root_has() != 0 {
+  if (unsafe { pion_core_worker_root_has() }) != 0 {
     // Seed the 1-slot local transfer array with a worker-owned placeholder rather than a top-level
     // main-thread `let`: a non-immortal main-thread global would be
     // cross-thread `pion_rc_inc`/`pion_rc_dec`'d by `pion_core_worker_root_read_into`, triggering
     // premature destruction and double-free on the worker thread's slab freelist.
     let slot : Array[WorkerRoot] = [new_worker_root()]
-    let ok = pion_core_worker_root_read_into(array_data_ptr(slot))
+    let ok = unsafe { pion_core_worker_root_read_into(array_data_ptr(slot)) }
     if ok != 0 { Some(slot[0]) } else { None }
   } else {
     None
@@ -235,7 +227,7 @@ fn ensure_worker_root() -> WorkerRoot {
     None => {
       let r = new_worker_root()
       let slot : Array[WorkerRoot] = [r]
-      pion_core_worker_root_set_from(array_data_ptr(slot))
+      unsafe { pion_core_worker_root_set_from(array_data_ptr(slot)) }
       let _ = slot.length()
       r
     }
@@ -244,14 +236,14 @@ fn ensure_worker_root() -> WorkerRoot {
 
 fn session_owner_tid(sess : RuntimeSession) -> Int64 {
   let slot : Array[RuntimeSession] = [sess]
-  let tid = pion_core_slot_owner_tid(array_data_ptr(slot))
+  let tid = unsafe { pion_core_slot_owner_tid(array_data_ptr(slot)) }
   let _ = slot.length()
   tid
 }
 
 fn session_is_frozen(sess : RuntimeSession) -> Bool {
   let slot : Array[RuntimeSession] = [sess]
-  let frozen = pion_core_slot_is_frozen(array_data_ptr(slot))
+  let frozen = unsafe { pion_core_slot_is_frozen(array_data_ptr(slot)) }
   let _ = slot.length()
   frozen != 0
 }
@@ -289,7 +281,7 @@ fn clear_worker_root() -> Unit {
     }
     None => ()
   }
-  pion_core_worker_root_clear()
+  unsafe { pion_core_worker_root_clear() }
 }
 
 let g_last_device_auth_epoch : Array[Int64] = [0L]
@@ -339,7 +331,7 @@ fn effect_err_msg(e : effect::EffectError) -> String {
 extern "C" fn pion_core_e2e_use_mesh() -> Int
 
 fn is_loopback_http_url(url : String) -> Bool {
-  if pion_core_e2e_use_mesh() != 0 {
+  if (unsafe { pion_core_e2e_use_mesh() }) != 0 {
     return false
   }
   url.starts_with("http://127.0.0.1:") ||
@@ -484,6 +476,8 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   clear_chat_stamps(sess)
   for sub in sess.runtime_subs.all() {
     sub.last_val = None
+    sub.last_view = None
+    sub.wire_from = None
     if sub.kept_token.is_some() { sess.runtime_subs.note_token(sub.id, false) }
     sub.kept_token = None
     sub.last_err = None
@@ -570,9 +564,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.stopped = true
   sess.core.auth.set_auth_epoch_bumper(None)
   sess.device_writes.on_conn_seq_floor_done = None
-  sess.chat_emit_cache.clear()
   clear_chat_stamps(sess)
-  sess.router_typed.forget(None)
   wal_hidden_let_go(sess)
   sess.core.clear_call_wire_gens()
   sess.startup_trace = None
@@ -617,7 +609,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   secure_close()
   shell_native::stop()
   log_runtime_close()
-  pion_core_dir_owner_lock_release(sess.owner_lock_handle)
+  unsafe { pion_core_dir_owner_lock_release(sess.owner_lock_handle) }
   sess.slots.primary = None
   clear_worker_root()
 }
@@ -678,8 +670,6 @@ fn new_runtime_session(
     station_online: Map::new(),
     deferred_subs: [],
     runtime_subs: protocol::Subscriptions::new(),
-    chat_emit_cache: core_bus::ChatEmitCache::new(),
-    router_typed: RouterTyped::new(),
     md_stores: Map::new(),
     mesh_transports: Map::new(),
     asleep_calls: Map::new(),
@@ -726,7 +716,6 @@ fn new_runtime_session(
     desired_live_sync: false,
     accounts_dir_sync_needed: false,
     startup_sync_pending: startup_sync_pending,
-    choice_hydrating: false,
     startup_sync_fiber: None,
     device_app: "desktop",
     device_locale: "",
@@ -766,7 +755,6 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
 /// leaves the signed-out database in its place says them again as a mount does.
 fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
   // (nothing another account's chats were read as kept past it)
-  sess.chat_emit_cache.clear()
   clear_chat_stamps(sess)
   emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
   emit_topic_refresh(sess, "prefs")

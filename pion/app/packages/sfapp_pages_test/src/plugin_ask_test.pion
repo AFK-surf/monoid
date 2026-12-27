@@ -297,19 +297,19 @@ test "plugin ask: installed with its ask left open, read again and seen whole ag
 }
 
 ///|
-test "plugin ask: with 实验性功能 › 插件 off, as by default, shows hint to enable it and reads nothing until turned on" {
+test "plugin ask: with the workspace's plugins off, as by default, shows hint to turn them on and reads nothing until they are" {
   settings::reset()
   let t = sfapptest::chat_tester("chat-plugin-off")
   pa_ck(!pa_shows(t, "安装插件「Issue 同步」？"), "no card")
   pa_ck(pa_shows(t, "申请安装插件「Issue 同步」"), "the post's words as before")
   pa_ck(pa_shows(t, "开启「工作区插件」以查看审批"), "off-switch guidance title")
-  pa_ck(pa_shows(t, "在「设置 › 实验性功能」里开启「工作区插件」后，即可在这台设备上查看并审批插件请求"), "off-switch guidance note")
+  pa_ck(pa_shows(t, "由管理员在 Workspace 页的「全员功能」里开启「工作区插件」后，就能在这里查看并审批插件请求"), "off-switch guidance note")
   pa_ck(t.query(.Button, label="允许") is Option::None, "nothing to press")
   pa_ck(sffixture::fix_plugin_reads.v == 0, "nothing read")
   pa_ck(t.audit() == [], "off-switch hint audits clean")
   t.click(.Button, label="开启「工作区插件」以查看审批")
   t.run_for(ui::move_most_ms)
-  pa_ck(sfbase::app.nav.top() is .Setting(settings::Route::Experimental), "opens 设置 › 实验性功能")
+  pa_ck(sfbase::app.nav.top() is .Setting(settings::Route::Workspace), "opens the workspace's page")
   t.click(.Switch, label="工作区插件")
   t.run_for(ui::move_most_ms)
   sfbase::app.nav.pop() |> ignore

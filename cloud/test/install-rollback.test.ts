@@ -50,7 +50,7 @@ exec "${realMv}" "$@"
     const calls = readFileSync(mvLog, "utf8")
       .trim()
       .split("\n")
-      .filter((line) => !line.includes("/install.lock/"));
+      .filter((line) => !line.includes("/install.lock/") && !line.includes("/service-template-rev"));
     assert.equal(calls.length, 3, calls.join("\n"));
     assert.match(calls[0]!, new RegExp(`/stillfail\\|${app}\\.new\\|pion=1$`));
     assert.equal(calls[1], `${app}|${app}.old|pion=1`);
@@ -132,7 +132,7 @@ exec "${realMv}" "$@"
     const okCalls = readFileSync(mvLog, "utf8")
       .trim()
       .split("\n")
-      .filter((line) => line && !line.includes("/install.lock/"));
+      .filter((line) => line && !line.includes("/install.lock/") && !line.includes("/service-template-rev"));
     assert.equal(okCalls.length, 2, okCalls.join("\n"));
     assert.match(okCalls[0]!, new RegExp(`/stillfail\\|${app}\\.new\\|pion=1$`));
     assert.equal(okCalls[1], `${app}.new|${app}.old|pion=1`);

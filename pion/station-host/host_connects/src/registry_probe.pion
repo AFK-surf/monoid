@@ -41,53 +41,68 @@ pub fn agy_manifest_url(base_override : Option[String], build : String) -> Strin
 
 pub fn parse_registry_version(status : Int, body : String) -> Option[String] {
   if status != 200 { return None }
-  match base_codec::json_parse(body) {
-    Ok(j) => match base_codec::json_get(j, "version") { Some(Str(v)) if v != "" => Some(v); _ => None }
+  match parse_registry_version_body(body) {
+    Ok(v) => v
     Err(_) => None
   }
 }
 
+fn parse_registry_version_body(body : String) -> Result[Option[String], Unit] {
+  match base_codec::json_parse(body) {
+    Ok(j) => Ok(match base_codec::json_get(j, "version") { Some(Str(v)) if v != "" => Some(v); _ => None })
+    Err(_) => Err(())
+  }
+}
+
 /// The latest Antigravity CLI version for `build` from its per-platform manifest (`updates.ts` `readRuntime` for `agy`).
+/// `Err`: not read (the manifest not reached, refused, or malformed JSON), which the caller tells from a manifest naming none.
 pub fn latest_agy(
   w : World,
   stop : host_runtime::CancelToken,
   build : Option[String],
   base_override : Option[String],
-) -> Option[String] {
-  let b = match build { Some(v) if v != "" => v; _ => return None }
+) -> Result[Option[String], String] {
+  let b = match build { Some(v) if v != "" => v; _ => return Ok(None) }
   let effective_base = match base_override {
     Some(r) => Some(r)
     None => connects_env_get(w, "STILLFAIL_AGY_MANIFESTS_URL")
   }
   let url = agy_manifest_url(effective_base, b)
   match http_request_cancel(w, stop, "GET", url, [("user-agent", "stillfail-station")], "", 15000) {
-    Ok((200, body, _)) => parse_registry_version(200, body)
-    _ => { io_eprintln(w, "updates: the runtime's latest version not read: agy"); None }
+    Ok((200, body, _)) => match parse_registry_version_body(body) {
+      Ok(v) => Ok(v)
+      Err(_) => { io_eprintln(w, "updates: the runtime's latest version not read: agy"); Err("agy") }
+    }
+    _ => { io_eprintln(w, "updates: the runtime's latest version not read: agy"); Err("agy") }
   }
 }
 
-/// fx's latest version, as its installer reads it (runtimes.ts `FX_LATEST`: `v0.0.20`).
-pub fn latest_fx(w : World, stop : host_runtime::CancelToken) -> Option[String] {
+/// fx's latest version, as its installer reads it (runtimes.ts `FX_LATEST`: `v0.0.20`). `Err`: not reached; another
+/// status is a read naming none, as Node takes it.
+pub fn latest_fx(w : World, stop : host_runtime::CancelToken) -> Result[Option[String], String] {
   match http_request_cancel(w, stop, "GET", "https://releases.fx.sh/latest.txt", [("user-agent", "stillfail-station")], "", 15000) {
-    Ok((200, body, _)) => host_upkeep::version_in(body)
-    _ => { io_eprintln(w, "updates: the runtime's latest version not read: fx"); None }
+    Ok((200, body, _)) => Ok(host_upkeep::version_in(body))
+    Ok(_) => Ok(None)
+    Err(_) => { io_eprintln(w, "updates: the runtime's latest version not read: fx"); Err("fx") }
   }
 }
 
-/// Mistral Vibe's latest version on PyPI (`runtimes.ts` `VIBE_LATEST`).
-pub fn latest_vibe(w : World, stop : host_runtime::CancelToken) -> Option[String] {
+/// Mistral Vibe's latest version on PyPI (`runtimes.ts` `VIBE_LATEST`). `Err`: not reached or malformed JSON; another
+/// status is a read naming none, as Node takes it.
+pub fn latest_vibe(w : World, stop : host_runtime::CancelToken) -> Result[Option[String], String] {
   match http_request_cancel(w, stop, "GET", "https://pypi.org/pypi/mistral-vibe/json", [("user-agent", "stillfail-station")], "", 15000) {
     Ok((200, body, _)) => match base_codec::json_parse(body) {
-      Ok(j) => match base_codec::json_get(j, "info") {
+      Ok(j) => Ok(match base_codec::json_get(j, "info") {
         Some(info) => match base_codec::json_get(info, "version") {
           Some(Str(v)) => host_upkeep::version_in(v)
           _ => None
         }
         None => None
-      }
-      Err(_) => None
+      })
+      Err(_) => { io_eprintln(w, "updates: the runtime's latest version not read: vibe"); Err("vibe") }
     }
-    _ => { io_eprintln(w, "updates: the runtime's latest version not read: vibe"); None }
+    Ok(_) => Ok(None)
+    Err(_) => { io_eprintln(w, "updates: the runtime's latest version not read: vibe"); Err("vibe") }
   }
 }
 
@@ -183,12 +198,14 @@ fn resolve_npm_registry(w : World, kind : String, registry_override : Option[Str
   }
 }
 
+/// The latest version a registry (npm's, Devin's manifest) says; `Err` where it was not read (not reached, refused, or malformed JSON).
+/// When `registry_override` is `None`, reads the configured npm registry from the environment or `.npmrc`.
 pub fn latest_of(
   w : World,
   stop : host_runtime::CancelToken,
   kind : String,
   registry_override : Option[String],
-) -> Option[String] {
+) -> Result[Option[String], String] {
   let url = if kind == "devin" && registry_override is None {
     match connects_env_get(w, "STILLFAIL_DEVIN_MANIFEST_URL") {
       Some(u) if u != "" => u
@@ -198,7 +215,10 @@ pub fn latest_of(
     registry_latest_url(resolve_npm_registry(w, kind, registry_override), kind)
   }
   match http_request_cancel(w, stop, "GET", url, [("user-agent", "stillfail-station")], "", 15000) {
-    Ok((200, body, _)) => parse_registry_version(200, body)
-    _ => { io_eprintln(w, "updates: the runtime's latest version not read: " + kind); None }
+    Ok((200, body, _)) => match parse_registry_version_body(body) {
+      Ok(v) => Ok(v)
+      Err(_) => { io_eprintln(w, "updates: the runtime's latest version not read: " + kind); Err(kind) }
+    }
+    _ => { io_eprintln(w, "updates: the runtime's latest version not read: " + kind); Err(kind) }
   }
 }

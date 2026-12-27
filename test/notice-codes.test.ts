@@ -1,9 +1,14 @@
 // How a client shows a station's coded notice (client/i18n/notice-codes.json, keyed by the notice's station key; the
-// code itself: client/i18n/notice-code.ts): each key a station key every language says with the same `{names}`, each
-// pill's words a client key every language says, with no `{name}` its notice does not give, and nothing else in it.
+// code itself: client/i18n/notice-code.ts): each key a station key every language says with the same `{names}`, each of
+// the words it is said with a client key every language says, with no `{name}` its notice does not give, and nothing else
+// in it.
 //   external: true, or the rule over its nested `why` that says so (the client core's, by name)
 //   profileAction: what the notice's profile page is opened for (`auth`: sign in again; `refused`: set a proxy)
-//   software: the runtime it updates or repairs; pill / short: its words on the pill (core-views.notice.*);
+//   software: the runtime it updates or repairs
+//   words: what happened, true for as long as the chat is read (core-views.notice.*); none, and nothing below: the
+//   station's own words of the key
+//   then: how its agent goes on by itself; note: what else there is to know or do, or `why`, its own nested reason
+//   quotes: the words the station quotes after its own (`restAt`) are an agent's, shown apart
 //   mark: what comes before its words (a relay's ↗)
 // A key it does not name is said as it is (a failure one reportable).
 import assert from "node:assert/strict";
@@ -18,7 +23,7 @@ const TABLE: Record<string, Record<string, unknown>> = JSON.parse(readFileSync(n
 
 const KEY = /^station\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
 const RULES = new Set(["startReason", "compactReason", "codexUpdateReason"]);
-const MEMBERS = new Set(["external", "profileAction", "software", "pill", "short", "mark", "openedChat"]);
+const MEMBERS = new Set(["external", "profileAction", "software", "words", "then", "note", "quotes", "mark", "openedChat"]);
 
 /// The `{names}` a value takes, each once, sorted; undefined when it is not there.
 function names(value: Words[string] | undefined): string[] | undefined {
@@ -56,8 +61,9 @@ test("what the table says of a key is only what a client knows", () => {
   const wrong: string[] = [];
   for (const [key, entry] of Object.entries(TABLE)) {
     for (const m of Object.keys(entry)) if (!MEMBERS.has(m)) wrong.push(`${key}: ${m}?`);
-    const { external, profileAction, software, pill, short, mark, openedChat } = entry;
+    const { external, profileAction, software, words, then, note, quotes, mark, openedChat } = entry;
     if (openedChat !== undefined && openedChat !== true) wrong.push(`${key}: openedChat ${JSON.stringify(openedChat)}`);
+    if (quotes !== undefined && quotes !== true) wrong.push(`${key}: quotes ${JSON.stringify(quotes)}`);
     if (external !== undefined && external !== true && !(typeof external === "string" && RULES.has(external))) wrong.push(`${key}: external ${JSON.stringify(external)}`);
     if (profileAction !== undefined && profileAction !== "auth" && profileAction !== "refused") wrong.push(`${key}: profileAction ${JSON.stringify(profileAction)}`);
     if (profileAction !== undefined && external !== true) wrong.push(`${key}: a profile's failure is not still.fail's`);
@@ -66,15 +72,16 @@ test("what the table says of a key is only what a client knows", () => {
       if (s.runtime !== "codex" || typeof s.preferRepair !== "boolean" || Object.keys(s).length !== 2) wrong.push(`${key}: software ${JSON.stringify(software)}`);
     }
     if (mark !== undefined && mark !== "↗ ") wrong.push(`${key}: mark ${JSON.stringify(mark)}`);
-    if (short !== undefined && pill === undefined) wrong.push(`${key}: short without pill`);
+    if (words === undefined && [then, note, quotes].some((m) => m !== undefined)) wrong.push(`${key}: more to say, and no words of its own`);
     const given = names(part("en", "station.json")[key]) ?? [];
-    for (const words of [pill, short]) {
-      if (words === undefined) continue;
-      if (typeof words !== "string" || !words.startsWith("core-views.notice.")) {
-        wrong.push(`${key}: pill ${JSON.stringify(words)}`);
+    if (note === "why" && !given.includes("why")) wrong.push(`${key}: its reason, which the notice does not give`);
+    for (const said of [words, then, note === "why" ? undefined : note]) {
+      if (said === undefined) continue;
+      if (typeof said !== "string" || !said.startsWith("core-views.notice.")) {
+        wrong.push(`${key}: words ${JSON.stringify(said)}`);
         continue;
       }
-      for (const n of sameEverywhere("core-views.json", words, wrong)) if (!given.includes(n)) wrong.push(`${key}: ${words} takes {${n}}, which the notice does not give`);
+      for (const n of sameEverywhere("core-views.json", said, wrong)) if (!given.includes(n)) wrong.push(`${key}: ${said} takes {${n}}, which the notice does not give`);
     }
   }
   assert.deepEqual(wrong, []);

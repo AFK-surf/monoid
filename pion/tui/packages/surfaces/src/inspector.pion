@@ -22,6 +22,8 @@ pub struct History {
   mut details : codec::Json
   mut detail_offset : Int
   mut errors : Bool
+  mut search_entry : Option[Int64]
+  mut asked_before : Option[Int64]
   mut jump : Option[String]
   mut requested_detail : Bool
 }
@@ -30,7 +32,7 @@ pub fn History::new(station : String, session : String, entry? : Int64) -> Histo
   History::{
     station, session, value: codec::Json::Null, rows: [], at: 0,
     expanded: "", details: codec::Json::Null, detail_offset: 0, errors: false,
-    jump: match entry { Some(n) => Some(n.to_string()); None => None }, requested_detail: false,
+    search_entry: entry, asked_before: None, jump: None, requested_detail: false,
   }
 }
 
@@ -87,10 +89,26 @@ pub fn History::receive(self : History, value : codec::Json) -> Array[SurfaceEff
   for i in 0..<filtered.length() {
     let item = filtered[i]
     if item.id == previous { self.at = i }
-    if self.jump is Some(n) && words(item.entry) == n { self.at = i; self.jump = None }
+    if self.search_entry is Some(n) && exact_int64(item.entry) == Some(n) {
+      self.at = i
+      self.search_entry = None
+      return []
+    }
     if self.requested_detail && item.id == self.expanded && !flag(item.data, "brief") {
       self.requested_detail = false
       return tool_request(item)
+    }
+  }
+  // A search can land before the latest page. Ask once per leading entry, even
+  // when Core sends live updates before it reports the read in progress.
+  if self.search_entry is Some(n) && flag(value, "loaded") {
+    let first = if filtered.is_empty() { -1L } else { int64(filtered[0].entry, -1L) }
+    let older = field(value, "older")
+    if !flag(value, "more") || (first >= 0L && n >= first) || older == "failed" {
+      self.search_entry = None
+    } else if older == "" && self.asked_before != Some(first) {
+      self.asked_before = Some(first)
+      return [SurfaceEffect::Call("history.older", obj(self.params()))]
     }
   }
   []
@@ -152,6 +170,8 @@ pub fn History::handle(self : History, event : input::Event, height : Int) -> Ar
     return []
   }
   if mod != 0 { return [] }
+  // Once the reader takes over, a late page must not move their selection.
+  if code != 0 { self.search_entry = None }
   match code {
     27 => if self.expanded != "" { self.expanded = "" } else { return [SurfaceEffect::Back] }
     13 if self.at < visible.length() => return self.toggle(visible[self.at])

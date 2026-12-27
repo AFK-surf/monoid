@@ -353,7 +353,7 @@ test "an archived chat's restore failing says why under it, in red; tapped again
     t.click(.Button, label="还原对话")
     let asked = named(calls, "chat.archive")
     if !(asked.length() == 1) { panic("assert_eq failed at composer_parts_wbtest.mbt:341") }
-    if !(t.find("正在还原") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:342: expected true") }
+    if !t.get(.Button, label="还原对话").disabled { panic("还原对话 at work: takes a press") }
     (asked[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("station 没有回应"))]))))
     t.draw()
     if !(t.find("station 没有回应") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:345: expected true") }
@@ -391,6 +391,7 @@ test "its agent's cache over: the current choice opens the choices and changing 
     t.draw()
     if !(named(calls, "session.settings").length() == 0) { panic("assert_eq failed at composer_parts_wbtest.mbt:378: the one taken: nothing to ask") }
     t.run_for(motion::pop_out_ms)
+    let at = t.get(.Button, label="接着聊").rect
     t.click(.Button, label="接着聊")
     t.click(.MenuItemRadio, label="换新上下文")
     t.draw()
@@ -401,6 +402,12 @@ test "its agent's cache over: the current choice opens the choices and changing 
     t.draw()
     if !(t.get(.Button, label="接着聊").disabled) { panic("assertion failed at composer_parts_wbtest.mbt:388: the choice is held while the change is on its way") }
     if !(named(calls, "session.settings").length() == 1) { panic("assert_eq failed at composer_parts_wbtest.mbt:389: on its way: not asked again") }
+    // (on its way: a spinner where its chevron was, its words read still, the choice as wide and where it was)
+    t.run_for(ui::move_most_ms)
+    if t.get(.Button, label="接着聊").rect != at { panic("on its way, the choice moved") }
+    let words = collections::opt_unwrap(t.rect_of("接着聊"))
+    let turning = collections::arr_filter(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && a.0 > at.0 && a.0 < at.0 + at.2 && a.1 > at.1 && a.1 < at.1 + at.3 })
+    if turning.is_empty() || !collections::arr_all(turning, fn(a) { a.0 > words.0 + words.2 && (a.1 - at.1 - at.3 / 2.0).abs() <= 0.5 }) { panic("on its way, no spinner after its words") }
   })
 }
 
@@ -1373,7 +1380,7 @@ test "chat-move-failed card renders wrapped error with a light move, a full move
   let calls : Array[Made] = []
   let mut t = decide_core(calls, "chat-move-failed", wide=true)
   t.run_for(ui::move_most_ms)
-  if !(t.find("未能迁移到「Cedar」") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1398: move failed title visible") }
+  if !(t.find("没迁到「Cedar」") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1398: move failed title visible") }
   if !(t.find("Cedar 磁盘可用空间不足") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1399: move failed reason visible") }
   if !(t.first_line_faults().join("; ") == "") { panic("assert_eq failed at composer_parts_wbtest.mbt:1400: desktop wide first-line alignment clean") }
   if !(t.line_start_faults().join("; ") == "") { panic("assert_eq failed at composer_parts_wbtest.mbt:1401: desktop wide line-start alignment clean") }
@@ -1393,7 +1400,8 @@ test "chat-move-failed card renders wrapped error with a light move, a full move
       t.tap(rx, ry)
       t.run_for(ui::move_most_ms)
       if !(collections::arr_iter(calls).any(fn(c) { c.name == "move.start" && settings::text(Some(c.params), "files") == "without" && settings::text(Some(c.params), "to") == "st-cedar" && settings::text(Some(c.params), "module") == "chats" })) { panic("assertion failed at composer_parts_wbtest.mbt:1408: retry sends move.start with target station") }
-      match collections::arr_iter(t.all(.Button)).find_first(fn(s) { s.label == "关闭迁移失败提示" }) {
+      // (the row's own, over the composer: a decision of the chat's may be put aside too)
+      match collections::arr_iter(t.all(.Button)).find_first(fn(s) { s.label == "忽略" && s.rect.1 >= ry - 20.0 }) {
         Some(dismiss_btn) => {
 
           t.tap(dismiss_btn.rect.0 + dismiss_btn.rect.2 / 2.0, dismiss_btn.rect.1 + dismiss_btn.rect.3 / 2.0)
@@ -1404,7 +1412,7 @@ test "chat-move-failed card renders wrapped error with a light move, a full move
           let calls_narrow : Array[Made] = []
           let tn = decide_core(calls_narrow, "chat-move-failed", wide=false)
           tn.run_for(ui::move_most_ms)
-          if !(tn.find("未能迁移到「Cedar」") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1426: narrow title visible") }
+          if !(tn.find("没迁到「Cedar」") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1426: narrow title visible") }
           let a2 = tn.audit().join("; ")
           if !(a2 == "") { panic("assert_eq failed at composer_parts_wbtest.mbt:1428: narrow chat-move-failed audit: \{a2}") }
           if !(tn.first_line_faults().join("; ") == "") { panic("assert_eq failed at composer_parts_wbtest.mbt:1429: narrow first-line alignment clean") }
@@ -1605,11 +1613,11 @@ struct SpeechRig {
 }
 
 ///|
-fn speech_rig(platform : Int) -> SpeechRig {
+fn speech_rig(platform : Int, over? : (String, sfbase::Topic) -> sfbase::Topic) -> SpeechRig {
   let calls : Array[Made] = []
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let told : Array[String] = []
-  let t = fake_core(calls, made=made, over=speech_prefs("system"), platform=platform, begun=fn() {
+  let t = fake_core(calls, made=made, over=wide_bar_both(speech_prefs("system"), over.unwrap_or(fn(_, tp) { tp })), platform=platform, begun=fn() {
     let h = hostapi::host()
     let said = h.app_said
     h.app_said = fn(name) { if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { said(name) } }
@@ -1854,4 +1862,48 @@ test "Comma look: collapsed and expanded composer corners are concentric with se
   if fails.length() > 0 {
     panic("Comma composer concentric check failed: " + fails.join("; "))
   }
+}
+
+///|
+test "an archived chat's restore asked, then refused, each language's words for it: its button and what is said beside it one box each on every frame, a ring where its words were" {
+  both_pages(fn() {
+    for lang in ["zh", "en", "ja"] {
+      let calls : Array[Made] = []
+      let t = fake_core(calls, over=fn(name, tp) {
+        guard name == "chat" && tp.value is Some(codec::Json::Object(o)) else { return tp }
+        let kept = o.copy()
+        kept.set("archived", codec::Json::True)
+        sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(kept)) }
+      })
+      sf::set_language(Some(lang))
+      t.run_for(ui::move_most_ms)
+      let (restore, note) = (sf::t("web-main.archived.restore"), sf::t("web-main.archived.sendRestores"))
+      let said = fn() { collections::arr_any(t.words(), fn(w) { w.0 == restore && w.5 > 0.0 }) }
+      // (where each is along the line, as wide and as high as it is, the one from the other's top)
+      let places = fn() {
+        let b = t.get(.Button, label=restore).rect
+        let (x, y, w, h) = collections::opt_unwrap(t.rect_of(note))
+        [b.0, b.2, b.3, x, w, h, b.1 - y]
+      }
+      let at = places()
+      let still = fn(what : String) {
+        let end = t.time() + ui::move_most_ms
+        while t.time() < end {
+          t.frame()
+          let now = places()
+          for i in 0..<at.length() { if (now[i] - at[i]).abs() > 0.01 { panic("\{lang}, \{what}: the \{i}th \{now[i]}, was \{at[i]}") } }
+        }
+      }
+      t.click(.Button, label=restore)
+      still("asked")
+      let b = t.get(.Button, label=restore)
+      let (x, y, w, h) = b.rect
+      let turns = collections::arr_any(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && (a.0 - x - w / 2.0).abs() <= 1.0 && a.1 > y && a.1 < y + h })
+      if !b.disabled || !turns || said() { panic("\{lang}, asked: not said to be at work, no ring in its middle, or its words shown still") }
+      (named(calls, "chat.archive")[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("station 没有回应"))]))))
+      still("refused")
+      if t.get(.Button, label=restore).disabled || !said() || t.find("station 没有回应") is None { panic("\{lang}, refused: not as it was, or not said why") }
+    }
+    sf::set_language(Option::None)
+  })
 }

@@ -328,6 +328,23 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   assert.equal(woken.status, 202);
   assert.deepEqual(await woken.json(), { status: "retry", code: "starting", retry_after_ms: 1000 });
   assert.deepEqual(l4es.calls.at(-1), { method: "POST", path: "/v1/wake", auth: `Bearer ${ACCESS}`, body: '{"sandbox_id":34,"wait_ms":5000}' });
+  // The machine enrolled but the create reply never arrived. Only the matching sandbox can supply its id.
+  await (await h.object("DIRECTORY", "primary")).sqlRun("UPDATE managed_stations SET external_id = NULL WHERE id = ?", managed.id);
+  const sandbox = { name: `monoid-${managed.id}`, metadata: { monoid_workspace: ws }, id: 35 };
+  for (const bad of [{ id: 0 }, { name: "other" }, { metadata: { monoid_workspace: "other" } }]) {
+    l4es.state.sandbox = { status: 200, body: JSON.stringify({ ...sandbox, ...bad }) };
+    await failure(await wake(station.id), 502, "upstream_error");
+    assert.equal(l4es.calls.at(-1)!.method, "GET");
+  }
+  l4es.state.sandbox = { status: 200, body: JSON.stringify(sandbox) };
+  const beforeRecovery = l4es.calls.length;
+  await failure(await wake(station.id), 202, "starting");
+  await failure(await wake(station.id), 202, "starting");
+  assert.deepEqual(l4es.calls.slice(beforeRecovery).map((c) => [c.path, c.body]), [
+    [`/api/workspaces/21/sandboxes/${sandbox.name}`, ""],
+    ["/v1/wake", '{"sandbox_id":35,"wait_ms":5000}'],
+    ["/v1/wake", '{"sandbox_id":35,"wait_ms":5000}'],
+  ]);
   const plain = await enrollStation(h, (await (await owner("POST", root + "/enrollments", { name: "Desk" })).json() as { token: string }).token);
   await failure(await wake(plain.id), 404, "station_not_managed");
   await failure(await wake("a".repeat(64)), 403, "station_not_member");
@@ -754,4 +771,79 @@ SH
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("L4ES calls reject JSON redirects, accept empty JSON 204/401 replies, and reject corrupt image manifests cleanly", async (t) => {
+  const l4es = fakeL4es();
+  const hubKey = makeHubIdentityKey();
+  let deleteHeaders: Record<string, string> | undefined;
+  let deleteStatus: number | undefined;
+  let wakeRedirect = false;
+  const h = await harness({
+    l4es: {
+      respond: (request) => {
+        const url = new URL(request.url);
+        if (wakeRedirect && url.pathname === "/v1/wake") {
+          return {
+            status: 302,
+            headers: { "content-type": "application/json", location: "https://other.example/v1/wake" },
+            body: JSON.stringify({ status: "retry", code: "starting" }),
+          };
+        }
+        if (request.method === "DELETE" && deleteStatus !== undefined && url.pathname.startsWith("/api/workspaces/21/")) {
+          return { status: deleteStatus, headers: deleteHeaders };
+        }
+        return l4es.respond(request);
+      },
+    },
+    hubIdentity: () => ({ status: 200, body: hubIdentityPayload([hubKey]) }),
+  });
+  t.after(() => h.close());
+  const { owner, admin, ws, root } = await setUp(h);
+  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "allowlist", url: "wss://hub.example.test/" })).status, 200);
+  l4es.state.code = "the-code";
+  await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
+
+  // Corrupt, null, non-object, or oversized image manifests answer 503 instead of crashing with HTTP 500.
+  const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+  for (const badManifest of ["{broken", "null", "[]", JSON.stringify({ pad: "x".repeat(20_000) })]) {
+    await bucket.put("l4es/monoid-station.json", badManifest);
+    const res = await owner("POST", root + "/serverless-stations", {});
+    assert.equal(res.status, 503, badManifest.slice(0, 32));
+    assert.deepEqual(await res.json(), { error: "station_image_unavailable" });
+  }
+
+  // Create and enroll a macOS serverless station to exercise wake redirects and JSON 204/401 deletes.
+  const madeRes = await owner("POST", root + "/serverless-stations", { system: "macos" });
+  assert.equal(madeRes.status, 200);
+  const { managed } = (await madeRes.json()) as { managed: { id: string } };
+  const enrollToken = (JSON.parse(l4es.calls.at(-1)!.body) as { secrets: { STILLFAIL_ENROLL_TOKEN: string } }).secrets.STILLFAIL_ENROLL_TOKEN;
+  const station = await enrollStation(h, enrollToken);
+  assert.equal(station.status, 200);
+
+  // A 3xx redirect carrying application/json must never be forwarded by /v1/hub/wake.
+  wakeRedirect = true;
+  const wakeBody = JSON.stringify({ workspace: ws, station: station.id, target: "1:1", attempt: 1, maxAttempts: 3 });
+  const wakeJwt = signHubServiceJwt(hubKey, { aud: h.origin, htm: "POST", htu: "/v1/hub/wake", body: wakeBody, now: h.now() });
+  const wakeRes = await h.fetch("/v1/hub/wake", {
+    method: "POST",
+    headers: { authorization: `Bearer ${wakeJwt}`, "content-type": "application/json" },
+    body: wakeBody,
+  });
+  assert.equal(wakeRes.status, 502);
+  assert.deepEqual(await wakeRes.json(), { status: "retry", code: "upstream_error", retry_after_ms: 10_000 });
+  wakeRedirect = false;
+
+  // An empty 401 with content-type: application/json must map to 409 l4es_unreachable, not 502 l4es_unavailable.
+  deleteStatus = 401;
+  deleteHeaders = { "content-type": "application/json" };
+  const unauthRes = await owner("DELETE", `${root}/serverless-stations/${managed.id}`);
+  assert.equal(unauthRes.status, 409);
+  assert.deepEqual(await unauthRes.json(), { error: "l4es_unreachable" });
+
+  // A 204 No Content carrying content-type: application/json must succeed instead of failing JSON.parse("").
+  deleteStatus = 204;
+  deleteHeaders = { "content-type": "application/json" };
+  const okRes = await owner("DELETE", `${root}/serverless-stations/${managed.id}`);
+  assert.equal(okRes.status, 200);
 });

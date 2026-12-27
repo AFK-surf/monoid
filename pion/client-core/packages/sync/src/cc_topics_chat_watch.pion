@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "session_state"
 import "i18n"
 import "present"
@@ -198,23 +199,29 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
     fails_gone=Some(fn(s : String) -> Array[String] { self.current_fails_gone_for_station(s) }),
     answered=self.answered_fn(),
   ) {
-    sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) if dest == eff_st && requested.starts_with("new:") =>
+    sql::SqlResult::Ok((None, base_codec::Json::Null)) if dest == eff_st && requested.starts_with("new:") =>
     match self.local_outbox.pending_of(requested) {
       Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == eff_st => {
         if op.ask.is_some() && op.made.is_none() && op.queue.length() == 0 {
           return empty(true, false, preview)
         }
         let title = views::chat_title_or_new(if op.ask.is_none() { Some(op.title) } else { None }, self.lang)
-        (base_codec::json_obj([("title", base_codec::json_str(title))]), base_codec::Json::Null)
+        (core_bus::TypedChatItem::empty("", "", eff_st, "", title, false), base_codec::Json::Null)
       }
       _ => return empty(true, false, preview)
     }
-    sql::SqlResult::Ok((base_codec::Json::Null, _)) => return empty(true, false, preview)
-    sql::SqlResult::Ok(pair) => pair
+    sql::SqlResult::Ok((None, _)) => return empty(true, false, preview)
+    sql::SqlResult::Ok((Some(r), src)) => (r, src)
     sql::SqlResult::Err(_) => return waiting()
   }
   let keys : Array[String] = []
-  if route_known { self.note_row_target(topic, dest, row) }
+  if route_known {
+    self.note_row_target(topic, dest, base_codec::json_obj([
+      ("id", base_codec::json_str(row.id)),
+      ("session", base_codec::json_str(row.session)),
+      ("thread", match row.thread { Some(th) => base_codec::json_int64(th); None => base_codec::Json::Null }),
+    ]))
+  }
   let mut since = 0.0
   // An alert can name any of a chat's agents. Keep one display row even when they finish
   // independently. The app hashes these keys locally and never puts them on the Lock Screen.
@@ -246,8 +253,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
     }
   }
 
-  let last = present::cj_at(row, "last")
-  let last_seq = present::pt_u64(base_codec::json_get(last, "seq")).unwrap_or(0.0)
+  let last_seq = match row.last { Some(l) => l.seq.to_double(); None => 0.0 }
   let mut station_name = dest
   let mut online = true
   for brief in briefs {
@@ -263,14 +269,15 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let raw_reconnecting = words.reconnecting.unwrap_or("")
   let offline = if preview { raw_offline } else if raw_offline.length() > 0 { "offline" } else { "" }
   let reconnecting = if preview { raw_reconnecting } else if raw_reconnecting.length() > 0 { "reconnecting" } else { "" }
-  let state_text = if words.updating && present::cj_string(row, "stateLead") != Some("need") {
+  let state_text = if words.updating && row.state_lead != Some("need") {
     raw_offline
-  } else { present::cj_string(row, "stateText").unwrap_or("") }
-  let private_text = fn(source : base_codec::Json, field : String) -> base_codec::Json {
-    base_codec::json_str(if preview { present::cj_string(source, field).unwrap_or("") } else { "" })
-  }
+  } else { row.state_text.unwrap_or("") }
   let ask = views::asked_of_row(raw)
-  let request = views::watch_request(row, ask)
+  let row_tone = base_codec::json_obj([
+    ("tone", match row.tone { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
+    ("stateLead", match row.state_lead { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null }),
+  ])
+  let request = views::watch_request(row_tone, ask)
   let asked_at = match ask {
     Some(ask) if request != "" => present::pt_u64(base_codec::json_get(present::cj_at(ask, "message"), "createdAt")).unwrap_or(0.0)
     _ => 0.0
@@ -284,13 +291,13 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
     ("authorized", base_codec::json_bool(true)),
     ("exists", base_codec::json_bool(true)),
     ("preview", base_codec::json_bool(preview)),
-    ("title", private_text(row, "title")),
-    ("state", base_codec::json_str(present::cj_string(row, "state").unwrap_or(""))),
-    ("tone", base_codec::json_str(present::cj_string(row, "tone").unwrap_or(""))),
+    ("title", base_codec::json_str(if preview { row.title } else { "" })),
+    ("state", base_codec::json_str(row.state.unwrap_or(""))),
+    ("tone", base_codec::json_str(row.tone.unwrap_or(""))),
     ("stateText", base_codec::json_str(if preview { state_text } else { "" })),
     ("activity", base_codec::json_str(activity)),
-    ("lastText", private_text(last, "preview")),
-    ("lastMine", base_codec::json_bool(present::cj_true(present::cj_at(last, "by"), "mine"))),
+    ("lastText", base_codec::json_str(if preview { match row.last { Some(l) => l.preview; None => "" } } else { "" })),
+    ("lastMine", base_codec::json_bool(match row.last { Some(l) => match l.by { Some(b) => b.mine; None => false }; None => false })),
     ("lastSeq", base_codec::json_num(last_seq)),
     ("since", base_codec::json_num(since)),
     ("offline", base_codec::json_str(offline)),

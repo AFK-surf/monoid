@@ -104,22 +104,23 @@ fn http_request_raw_bytes_body_head(
     }
     sb.write_string(h.0 + ": " + h.1 + "\n")
   }
-  let st_ptr = ptr_alloc(4L)
-  let len_ptr = ptr_alloc(4L)
-  let head_ptr = ptr_alloc(16384L)
-  ptr_write_i32(st_ptr, 0L, 0)
-  ptr_write_i32(len_ptr, 0L, 0)
-  ptr_write_u8(head_ptr, 0L, 0)
+  let st_ptr = unsafe { ptr_alloc(4L) }
+  let len_ptr = unsafe { ptr_alloc(4L) }
+  let head_cap = 16384
+  let head_ptr = unsafe { ptr_alloc(head_cap.to_int64()) }
+  unsafe { ptr_write_i32(st_ptr, 0L, 0) }
+  unsafe { ptr_write_i32(len_ptr, 0L, 0) }
+  unsafe { ptr_write_u8(head_ptr, 0L, 0) }
   let hdrs_str = sb.to_string()
   let blen = body.length()
   let body_ptr = if blen > 0 {
-    let p = ptr_alloc(blen.to_int64())
-    for i in 0..<blen { ptr_write_u8(p, i.to_int64(), body[i].to_int()) }
+    let p = unsafe { ptr_alloc(blen.to_int64()) }
+    for i in 0..<blen { unsafe { ptr_write_u8(p, i.to_int64(), body[i].to_int()) } }
     p
   } else {
     ptr_null()
   }
-  let raw = hc_http_request_head(
+  let raw = unsafe { hc_http_request_head(
     method.as_cstr(),
     url.as_cstr(),
     hdrs_str.as_cstr(),
@@ -130,18 +131,18 @@ fn http_request_raw_bytes_body_head(
     st_ptr,
     len_ptr,
     head_ptr,
-    16384,
-  )
-  if !ptr_is_null(body_ptr) { ptr_free(body_ptr) }
-  let status = ptr_read_i32(st_ptr, 0L)
-  let rlen = ptr_read_i32(len_ptr, 0L)
-  let head = cstr_to_string(head_ptr)
-  ptr_free(st_ptr)
-  ptr_free(len_ptr)
-  ptr_free(head_ptr)
+    head_cap,
+  ) }
+  if !ptr_is_null(body_ptr) { unsafe { ptr_free(body_ptr) } }
+  let status = unsafe { ptr_read_i32(st_ptr, 0L) }
+  let rlen = unsafe { ptr_read_i32(len_ptr, 0L) }
+  let head = unsafe { cstr_to_string_cap(head_ptr, head_cap) }
+  unsafe { ptr_free(st_ptr) }
+  unsafe { ptr_free(len_ptr) }
+  unsafe { ptr_free(head_ptr) }
   if ptr_is_null(raw) { return Err("HTTP request failed") }
-  let out = if rlen > 0 { bytes_from_ptr(raw, rlen) } else { Bytes::new(0) }
-  ptr_free(raw)
+  let out = if rlen > 0 { unsafe { bytes_from_ptr(raw, rlen) } } else { Bytes::new(0) }
+  unsafe { ptr_free(raw) }
   Ok((status, out, head))
 }
 
@@ -459,6 +460,24 @@ fn feishu_api_raw_http_attempt(
   FeishuRawOutcome::Failed("feishu " + what + ": retry loop exhausted")
 }
 
+fn feishu_api_request_spec(
+  base : String,
+  http_method : String,
+  raw_path : String,
+  params : base_codec::Json,
+) -> (String, String) {
+  if http_method == "GET" {
+    return (feishu_append_query(base + raw_path, Some(params)), "")
+  }
+  let (query_opt, body_obj) = feishu_extract_non_get_query_and_body(params)
+  let url = feishu_append_query(base + raw_path, query_opt)
+  let body_str = match body_obj {
+    Obj(pairs) if pairs.length() == 0 && http_method == "DELETE" => ""
+    _ => base_codec::json_stringify(body_obj)
+  }
+  (url, body_str)
+}
+
 fn feishu_api_raw_attempt(
   base : String,
   http_method : String,
@@ -467,16 +486,7 @@ fn feishu_api_raw_attempt(
   token : String,
   sleep_fn : (Int64) -> Unit,
 ) -> FeishuRawOutcome {
-  if http_method == "GET" {
-    let url = feishu_append_query(base + raw_path, Some(params))
-    return feishu_api_raw_http_attempt(http_method, raw_path, url, Bytes::new(0), "", token, 30000, sleep_fn)
-  }
-  let (query_opt, body_obj) = feishu_extract_non_get_query_and_body(params)
-  let url = feishu_append_query(base + raw_path, query_opt)
-  let body_str = match body_obj {
-    Obj(pairs) if pairs.length() == 0 && http_method == "DELETE" => ""
-    _ => if http_method == "DELETE" { "" } else { base_codec::json_stringify(body_obj) }
-  }
+  let (url, body_str) = feishu_api_request_spec(base, http_method, raw_path, params)
   let ct = if body_str != "" { "application/json; charset=utf-8" } else { "" }
   feishu_api_raw_http_attempt(http_method, raw_path, url, body_str.to_bytes(), ct, token, 30000, sleep_fn)
 }

@@ -99,6 +99,104 @@ test "快捷键 made once, at each width and with either hand: an action's keys 
 }
 
 ///|
+test "快捷键: restoring all releases the vanished row even when another row now matches the same key" {
+  // Prove Q reaches a live recorder, including one whose row survives the reset.
+  for case in [
+    ("no restore", "chat.switch", true, false),
+    ("visible", "chat.new", true, true),
+    ("control", "chat.switch", false, true),
+    ("recording", "chat.switch", true, true),
+  ] {
+    let (phase, action, edit, restore) = case
+    let calls : Array[codec::Json] = []
+    let t = setting_tester(.Shortcuts, 1080.0, over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "keys.set" { calls.push(params) }
+        (s.call)(name, params, done)
+      } }
+    })
+    let mod = if ui::keys_system() == 0 { ui::mod_cmd } else { ui::mod_ctrl }
+    let switch_ = sf::t("web-main.keymap.chat.switch")
+    let new_chat = sf::t("web-main.keymap.chat.new")
+    let label = if action == "chat.switch" { switch_ } else { new_chat }
+    let binding = fn(key : String) {
+      settings::obj([("action", settings::str(action)), ("keys", codec::Json::Array([settings::str(key)]))])
+    }
+    let filtered_to = fn(owner : String) {
+      t.get(.TextField).value == settings::binding_label("Mod+N") &&
+      t.all(.Button, label=sf::t("web-main.keymap.chat.next")).is_empty() &&
+      t.all(.Button, label=switch_).length() == (if owner == "chat.switch" { 1 } else { 0 }) &&
+      t.all(.Button, label=new_chat).length() == (if owner == "chat.new" { 1 } else { 0 })
+    }
+    let idle = fn() { settings::keys_recording.get() == "" && settings::keys_recording_window.get() == 0 }
+    let prompt = fn() { t.find("按下新的快捷键…").is_some() }
+
+    // New Chat has two defaults. Giving it just Mod+N leaves it matched on restore.
+    t.click(.Button, label=label)
+    t.draw()
+    t.key(ui::key_of_char('n'), mods=mod)
+    t.run_for(ui::move_most_ms)
+    if !idle() || calls.length() != 1 || calls[0] != binding("Mod+N") { panic(phase + " failed to set Mod+N") }
+    t.click(.Button, label="按键搜索")
+    t.draw()
+    t.key(ui::key_of_char('n'), mods=mod)
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="停止按键搜索")
+    t.draw()
+    if !idle() || !filtered_to(action) || t.all(.Button, label="全部恢复默认").length() != 1 {
+      panic(phase + " expected a changed row matching Mod+N")
+    }
+    if edit { t.click(.Button, label=label) }
+    t.draw()
+    if calls.length() != 1 || prompt() != edit ||
+    (edit && settings::keys_recording.get() != action) || (!edit && !idle()) {
+      panic(phase + " unexpected recording state before restore")
+    }
+    let win = settings::keys_recording_window.get()
+    if restore { t.click(.Button, label="全部恢复默认") }
+    t.run_for(ui::move_most_ms)
+    let expected = if restore { 2 } else { 1 }
+    if calls.length() != expected || (restore && calls[1] != settings::obj([])) {
+      panic(phase + " unexpected reset count or payload")
+    }
+    let owner = if restore { "chat.new" } else { action }
+    if !filtered_to(owner) || t.all(.Button, label="全部恢复默认").is_empty() != restore {
+      panic(phase + " unexpected filtered rows or reset button before Q")
+    }
+    if t.ime().0 || ui::field_has_focus() { panic(phase + " unexpected text input before Q") }
+
+    // Q itself stops a recorder. Keep its prior state separate from what it sent.
+    let armed = settings::keys_recording.get() == action && settings::keys_recording_window.get() == win
+    let released = idle()
+    let prompted = prompt()
+    let before = calls.length()
+    if before != expected { panic(phase + " unexpected keys.set before Q") }
+    t.key(ui::key_of_char('q'))
+    t.draw()
+    if edit && owner == action {
+      if calls.length() == before {
+        if !armed { panic(phase + " lost the visible recorder before Q") }
+        panic(phase + " no keys.set for Q on " + action)
+      }
+      if calls.length() != before + 1 || calls[before] != binding("Q") {
+        panic(phase + " expected exactly one Q for " + action)
+      }
+      if !armed || !prompted { panic(phase + " Q sent without the expected recorder or prompt") }
+    } else {
+      for i, params in calls {
+        if i >= before && params == binding("Q") {
+          panic(phase + " sent Q to the hidden chat.switch")
+        }
+      }
+      if calls.length() != before { panic(phase + " unexpected keys.set after Q") }
+      if !released { panic(phase + " stale recording before Q without a write") }
+      if prompted { panic(phase + " stale prompt before Q without a write") }
+    }
+    if !idle() { panic(phase + " still recording after Q") }
+  }
+}
+
+///|
 test "快捷键, at each width and with either hand: how a message is sent, Enter 发送 or ⌘ Enter 发送 (prefs sendKey), the keys that send and make a new line said under it as chosen" {
   for case in page_cases {
     let (w, platform) = case

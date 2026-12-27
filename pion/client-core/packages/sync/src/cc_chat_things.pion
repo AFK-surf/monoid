@@ -425,6 +425,12 @@ struct ThingsDrawn {
 fn ClientCore::things_drawn(self : ClientCore, c : ThingsKept, st : String, th : Int, summary : base_codec::Json, agents : Array[base_codec::Json], images : Bool) -> ThingsDrawn {
   let people = self.page_people(st, agents, summary)
   let parts = [people.members.key(), self.cloud_origin, self.viewer_marks.me, base_codec::json_stringify(present::cj_at(summary, "creator"))]
+  // The chat also recognises the account ID and this station's Slack identities.
+  let sub = self.membership.effective_sub()
+  parts.push(sub)
+  let slack : Array[base_codec::Json] = []
+  for user in people.slack_users { slack.push(base_codec::json_str(user)) }
+  parts.push(base_codec::json_stringify(base_codec::json_arr(slack)))
   for a in agents {
     let session = present::cj_at(a, "session")
     for field in ["key", "workspace", "agentText", "runtime", "maker"] {
@@ -447,7 +453,10 @@ fn ClientCore::things_drawn(self : ClientCore, c : ThingsKept, st : String, th :
     if !images || present::cj_arr(m, "attachments").length() > 0 { more.push(m) }
   }
   if images {
-    drawn.order.append_messages(more, agents, people.members)
+    let viewer = present::cj_with(people.viewer, "id", base_codec::json_str(sub))
+    drawn.order.append_messages(more, agents, people.members, is_viewer=fn(author : String) -> Bool {
+      author != "" && (views::is_viewer_match(viewer, author) || people.slack_users.contains(author))
+    })
     drawn.indexed = c.some.length()
     self.chat_page_reads.count_work("imageVisits", more.length())
     return drawn

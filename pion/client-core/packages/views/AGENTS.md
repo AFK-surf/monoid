@@ -50,7 +50,7 @@ each Pion source's head comment names it by.
 
 ## A person's presets and starred models
 
-- Devices keep each workspace's records (`presetRecords`, stars in `choice` `ws:<ws>:liked`) and carry them to stations (`cc_preset_one.pion`, `presets_view.pion`) through the one shared merge (`shared/preset-records.ts`, as the stations merge, never duplicated). Progress settings (`cc_progress.pion`, one for all the person's workspaces) and the board's drafts (`cc_board_drafts.pion`) are carried the same way.
+- Devices keep each workspace's records (`presetRecords`, stars in `choice` `ws:<ws>:liked`) and carry them to stations (`cc_preset_one.pion`, `presets_view.pion`) through the one shared merge (`shared/preset-records.ts`, as the stations merge, never duplicated). Progress settings (`cc_progress.pion`) and the person's Git identity (`cc_git_personal.pion`), one for all their workspaces, and the board's drafts (`cc_board_drafts.pion`) are carried the same way.
 - Apply local changes at once; carry on link open, on `presets`/`stars` events and on edit, never on a timer, sending only strictly newer records (what is owed on a resumed stream). Trim kept deletions with `goneKept` so a station never drops one sent; claim an ownerless legacy deletion only for a preset this device owns.
 - Carry presets and stars only after a successful read. A failed read stays owed, including `no route`. Open chats with the picked `presetCopy`.
 - Own presets show by default, others' on press (`OTHERS_WAIT_MS` caps a slow station): usable and copyable (`preset.copy`), never editable.

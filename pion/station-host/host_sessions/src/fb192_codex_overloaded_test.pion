@@ -12,9 +12,12 @@
 //    - 1st -> 30s `schedule_overloaded_wait` (releases slot, not spent, no account switch), doubling each time up to
 //      10 minutes, without end;
 //    - `note_turn_succeeded` / `cancel_waiting` / `after_session_configured_with` resets counter.
+// 4. Two agents of one chat at capacity: each turn's end is bound to its own agent's notice, said mid-turn or at the end,
+//    in whatever order.
 
 import "base_codec"
 import "host_runtime"
+import "sql_db"
 import "station_store"
 import "station_sys"
 
@@ -317,4 +320,37 @@ test "fb192: failover Overloaded backs off 30s doubling to 10 minutes without sp
   debug_assert(!owner.failover.overloaded_retries.contains("chat"), "stop_waiting_session resets counter")
   engine.close()
   cap_close(store, owner)
+}
+
+// Which of the chat's entries the turn of `key` is bound to.
+fn fb192_bound(db : sql_db::Db, key : String) -> Int64 {
+  int_column(ma_row(db, "SELECT about_n FROM turns WHERE id='t-" + key + "' AND about_thread=1"), "about_n")
+}
+
+test "fb192: two agents of one chat at capacity, each turn waits by its own notice" (w : World) {
+  // (`mid`: whose runtimes say it before their turns end, in order; `ends`: in what order the turns end)
+  for mid in [[], ["s1"], ["s2"], ["s1", "s2"], ["s2", "s1"]] { for ends in [["s1", "s2"], ["s2", "s1"]] {
+    let at = "said by " + mid.join("+") + ", ended " + ends.join("+")
+    bpr_run(w, "full-" + mid.join("-") + "-" + ends.join("-"), ["s1", "s2"], fn(s, engine, db, base, _told) {
+      let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+      jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s2','ember',1)", [])
+      jno_must_run(db, "UPDATE turns SET thread=1,ended_at=NULL,outcome=NULL,detail=NULL,about_thread=NULL,about_n=NULL", [])
+      for key in ["s1", "s2"] { owner.active.set(key, r2_make_run(BPR_PROFILE, "t-" + key, [BPR_PROFILE])) }
+      // (entry 1 is what a person said)
+      let own : Map[String, Int64] = Map::new()
+      for key in mid {
+        overloaded_mid_turn(w, db, owner, key, "t-" + key)
+        own.set(key, own.length().to_int64() + 2L)
+      }
+      debug_assert(bpr_said(db, 1L).length() == mid.length(), at + ": said mid-turn: " + bpr_said(db, 1L).join("|"))
+      for key in ends {
+        if !own.contains(key) { own.set(key, own.length().to_int64() + 2L) }
+        debug_assert(actor_handle_ended_with(Some(w), Some(s), engine, db, owner, key, "t-" + key, Some("Server overloaded"), owner.data, owner.wall_ms(w), owner.mono_ms(), fail_kind=TurnFailKind::Overloaded), at + ": " + key + " tried again by itself")
+      }
+      debug_assert(bpr_said(db, 1L).length() == 2, at + ": each told once: " + bpr_said(db, 1L).join("|"))
+      for key in ["s1", "s2"] {
+        debug_assert(fb192_bound(db, key) == own[key], at + ": " + key + " waits by entry " + fb192_bound(db, key).to_string() + ", its own is " + own[key].to_string())
+      }
+    })
+  } }
 }

@@ -58,7 +58,7 @@ pub struct SttAsk {
   pub channels : Int64
   pub encoding : String
   pub locale : String
-  pub hints : Array[String]
+  pub hints : ImmArray[String]
 }
 
 /// What a session tells the member who began it: `transcript` (a segment's text, partial or final), then `ended`
@@ -293,7 +293,7 @@ fn SttDriver::op(self : SttDriver, op : Int, fields : Array[(String, proto::Json
   }
   // (the op beginning the session is told no sockets: it holds none yet, and its wire names none)
   let fx = ConnectFx::{ perform: fn(e) { self.perform(e) }, conns: fn() { self.conns.copy() } }
-  let run = Run::{ tools: self.tools, ws: self.ws, id: self.id, m: self.m, cls: proto::OpClass::Stt, op, env: CallEnv::{ ..self.env, now_ms: self.now() }, given: self.given, deadline: self.now() + budget, signalled: 0, fx: Some(fx) }
+  let run = Run::{ tools: self.tools, ws: self.ws, id: self.id, m: self.m, cls: proto::OpClass::Stt, op, env: CallEnv::{ ..self.env, now_ms: self.now() }, given: self.given, deadline: self.now() + budget, signalled: 0, fx: Some(fx), chat: None }
   let r = run.go(self.wasm, proto::obj(req))
   match self.tools.kept(self.ws, self.id, self.sha, r) {
     Ran::Trapped(why) => {
@@ -577,12 +577,14 @@ pub fn SttDriver::dropped(self : SttDriver, conn : Int64, why : String) -> Unit 
 
 /// Ends the session as the member asks: `commit` (a batch provider handed the recording as `mime`) or `cancel`.
 pub fn SttDriver::end(self : SttDriver, reason : String, mime : String) -> Unit {
-  if self.phase != 1 {
+  if reason != "commit" {
+    if self.phase == 1 || self.phase == 2 {
+      let _ = self.op(proto::OP_STT_END, [("reason", proto::js("cancel"))], STOP_BUDGET_MS)
+      self.finish("cancel", "", "")
+    }
     return
   }
-  if reason != "commit" {
-    let _ = self.op(proto::OP_STT_END, [("reason", proto::js("cancel"))], STOP_BUDGET_MS)
-    self.finish("cancel", "", "")
+  if self.phase != 1 {
     return
   }
   let fields = [("reason", proto::js("commit"))]

@@ -3,6 +3,9 @@
 One monoid.link room for one of this station's sessions: the agent's keys, the network and the reading, on the room's own
 thread. The sessions actor's side is host_sessions' `link_*.pion`.
 
+- No new room is taken (`LinkRooms.takes_new`): an agent goes into a chat by the public command line, for monoid.link must
+  not wait for this station's releases. The rooms there are go on as they are until the day their people were told of, once
+  and in their chats (`station.link.told.leaving`). Add nothing here: it goes on that day.
 - A room is like a Slack channel, not a connect plugin's thread: a member opened the chat for the room, and it keeps its
   own permissions, memory and tools. The rules for a plugin's external users stay as they are and do not apply here.
 - A room is entered only by a chat opened for it, never by one that was there before: there is no parameter for it, and
@@ -50,6 +53,9 @@ thread. The sessions actor's side is host_sessions' `link_*.pion`.
   log, an error, a crash report, an answer or what the agent is told. Out of the room, none is kept. The file goes
   nowhere: no copy, no move, no backup. Never write one of them as it is, not for a moment and not where sealing fails:
   the write fails. Sealed is no fence: never tell people an agent cannot read them.
+- The agent's box key is of the suite its app asked for (`box_suite`, none is 1) and stays of it for the room's life: the
+  file has suite 2's under a name of its own (`boxSecret2`), never as `boxSecret` with the suite beside it. A station from
+  before suite 2 would keep such a secret without its suite, and the agent could never open a key again.
 - A file whose secrets are not at hand is neither changed nor deleted while its chat is here: the station's key may be
   readable at the next start, or come back. Its person is told in the chat, once (`station.link.told.*`), and so are they
   as a chat in a room moves to another station, before its rows are read, for its agent does not go on there.

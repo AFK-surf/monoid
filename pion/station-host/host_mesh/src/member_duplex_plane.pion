@@ -248,6 +248,27 @@ fn Plane::reverse_fail_conn(self : Plane, conn : Int64, why : String) -> Unit {
   }
 }
 
+fn Plane::reverse_stop_all(self : Plane, why : String) -> Unit {
+  self.members.reverse_reqs.close()
+  while true {
+    match self.members.reverse_reqs.try_recv() {
+      Ok(Some(req)) => {
+        let _ = req.reply.send(Err(why))
+      }
+      _ => break
+    }
+  }
+  for id in self.members.reverse_pending.keys() {
+    match self.members.reverse_pending.get(id) {
+      Some(req) => {
+        let _ = req.reply.send(Err(why))
+      }
+      None => ()
+    }
+  }
+  self.members.reverse_pending.clear()
+}
+
 fn Plane::reverse_open_done(self : Plane, w : World, req_id : Int64, sid : Int64, err : String) -> Unit {
   let req = match self.members.reverse_pending.get(req_id) {
     Some(r) => {

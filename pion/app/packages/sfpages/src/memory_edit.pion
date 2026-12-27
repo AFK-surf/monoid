@@ -232,7 +232,7 @@ fn MemoryEdit::leave_saving(self : MemoryEdit) -> Unit {
 ///|
 /// Whether what is in the field is not what was read.
 fn MemoryEdit::dirty(self : MemoryEdit) -> Bool {
-  self.editing.untracked() && self.field.text() != self.base.v
+  self.editing.untracked() && self.field.composed_said() != self.base.v
 }
 
 ///|
@@ -303,10 +303,10 @@ fn MemoryEdit::watch(self : MemoryEdit, v : view::View, target : () -> Option[(S
 /// (`force`, 覆盖保存). Saved, back to reading and said so; refused for a change made meanwhile, that conflict shown;
 /// else why, under the field. Left meanwhile and refused, it is being edited again as it was, and why is said too.
 fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, force : Bool) -> Unit {
-  guard self.editing.untracked() && !self.saving.untracked() && self.bytes.untracked() <= memory_file_most else {
-    return
-  }
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", settings::str(address)), ("path", settings::str(self.path.untracked())), ("text", settings::str(self.field.text()))])
+  guard self.editing.untracked() && !self.saving.untracked() else { return }
+  let text = self.field.commit_composing()
+  guard utf8_bytes(text) <= memory_file_most else { return }
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", settings::str(address)), ("path", settings::str(self.path.untracked())), ("text", settings::str(text))])
   if !force {
     params.set("baseHash", settings::str(crypto::sha256_hex(utf16::encode_utf8(self.base.v))))
   }
@@ -380,7 +380,9 @@ fn memory_edit_node(v : view::View, core : settings::Core, address : String, edi
       }, loc="src/sfpages/memory_edit.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/memory_edit.pion@stillfail")
-    sf::textarea_node(col, edit.field, rows=12, most=28, label=name, placeholder=sf::t("web-main.memory.edit.placeholder"), disabled=fn() { edit.saving.get() || edit.reloading.get() }, edited=fn(s) { edit.edited(s) })
+    // Android can leave the last word underlined until 保存. Count it even before the IME commits it.
+    col.reacts(fn() { edit.field.composed_said() }, fn(s) { edit.edited(s) })
+    sf::textarea_node(col, edit.field, rows=12, most=28, label=name, placeholder=sf::t("web-main.memory.edit.placeholder"), disabled=fn() { edit.saving.get() || edit.reloading.get() })
     |> ignore
     col.show(fn() { edit.failed.get() != "" }, fn(w) {
       sf::words_node(w, fn() { edit.failed.get() }, fn() { me_danger }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore

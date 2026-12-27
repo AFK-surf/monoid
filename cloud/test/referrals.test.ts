@@ -344,3 +344,36 @@ test("the admin turning an account's standard plan off stops its referrals raisi
     await h.close();
   }
 });
+
+test("an account with an active tasks-only rig may still claim a referral code and activate it on its first whole station", async () => {
+  const h = await harness();
+  try {
+    const bob = h.as(await h.login("bob"));
+    const carol = h.as(await h.login("carol"));
+    const daveTokens = await h.login("dave");
+    const dave = h.as(daveTokens);
+    const code = (await referral(bob)).code as string;
+
+    // Carol enrolls a tasks-only rig and keeps it enrolled: a rig is not a whole station.
+    const carolWs = await made(carol, "Carol");
+    const rig = await key();
+    assert.equal(await enroll(h, rig, await token(carol, carolWs, true), { rig: true }), 200);
+    assert.equal(await claim(carol, code), 200);
+    assert.deepEqual([(await referral(bob)).pending, (await referral(carol)).claimed_by_me, (await referral(carol)).claimed_activated], [1, true, false]);
+
+    // Enrolling Carol's first fresh whole station activates the claim and raises both accounts one step.
+    assert.equal(await enroll(h, await key(), await token(carol, carolWs)), 200);
+    assert.deepEqual([(await referral(bob)).activated, (await referral(carol)).claimed_activated], [1, true]);
+    assert.deepEqual(await limits(bob), ["free", 3, 3, 6, 6]);
+    assert.deepEqual(await limits(carol), ["free", 3, 3, 6, 6]);
+
+    // An active whole station still makes the account ineligible even if first_station_at is cleared.
+    const daveWs = await made(dave, "Dave");
+    assert.equal(await enroll(h, await key(), await token(dave, daveWs)), 200);
+    const directory = await h.object("DIRECTORY", "primary");
+    await directory.sqlRun("UPDATE users SET first_station_at = NULL WHERE sub = ?", daveTokens.subject);
+    assert.deepEqual(await claim(dave, code), [403, "referral_ineligible"]);
+  } finally {
+    await h.close();
+  }
+});

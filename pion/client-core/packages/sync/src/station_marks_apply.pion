@@ -268,7 +268,7 @@ pub fn StationEvents::apply_marks_to_db(
         }
         _ => ()
       }
-      MarkTargets::{ sessions: scoped_sessions, threads: scoped_threads }
+      scoped_mark_targets(payload, scoped_sessions, scoped_threads)
     }
     let viewer = SharedViewer::{
       me: self.answered_as(), selves,
@@ -279,8 +279,28 @@ pub fn StationEvents::apply_marks_to_db(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(value) => value
     }
+    // The marks are written: where the rows are not all made again here, those they moved are, as the identity the rows
+    // are kept under makes them (`shared_meta`). What is still owed is held in memory alone, and a link lost lets go of it:
+    // the next answer finds these marks kept and moves none, so a row left behind here would stay so.
+    let rows_viewer = match shared_rows_viewer(b.db, self.station) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(value) => value
+    }
+    let reproject_owed = fn() -> sql::SqlResult[Unit] {
+      let kept = rows_viewer.unwrap_or(viewer)
+      self.reproject_shared_marks_in_burst(b, false, targets.sessions, targets.threads, kept.selves, kept.hidden_known, kept.muted_known, affected, seen, me=Some(kept.me))
+    }
+    // (their tag stands for `shared_meta` too, which a `304` is replayed with: none where that is still another's)
+    let owed_marks_tag = match rows_viewer {
+      Some(kept) if !same_shared_viewer(kept, viewer) => None
+      _ => if is_whole { marks_tag } else { None }
+    }
     match ready {
       Some(snapshot) if sliced_whole => {
+        match reproject_owed() {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
         relist[0] = self.shared_refetch || changed || was_hidden_known != viewer.hidden_known || was_muted_known != viewer.muted_known
         if let Some(out) = defer_slice {
           out.push(StagedSharedSlice::{ source_fence: snapshot.fence, rows: snapshot.rows, raw_rows: None, gone: [], listing: Some(SharedListing::new(targets~)), viewer, tag: self.woke.staged_shared_tag, wm: shared_wm, archive: staged_archive_epoch, reading: snapshot.reading, dirty: self.woke.shared_dirty_gen })
@@ -316,7 +336,14 @@ pub fn StationEvents::apply_marks_to_db(
         }
         if changed || staged.is_some() || (staged_delta.is_some() && ready_delta.is_none()) ||
         (is_whole && ready_delta.is_none() && needs_list_unmet) {
-          return sql::SqlResult::Ok((viewer, true))
+          match reproject_owed() {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+          return match write_sync_tag_in_burst(b, self.station, "marks", owed_marks_tag) {
+            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => sql::SqlResult::Ok((viewer, true))
+          }
         }
         match ready_delta {
           Some(delta_rows) if sliced_delta => if defer_slice is Some(out) {
@@ -355,7 +382,7 @@ pub fn StationEvents::apply_marks_to_db(
         }
       }
     }
-    match write_sync_tag_in_burst(b, self.station, "marks", if is_whole { marks_tag } else { None }) {
+    match write_sync_tag_in_burst(b, self.station, "marks", if sliced_whole { owed_marks_tag } else if is_whole { marks_tag } else { None }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }

@@ -29,3 +29,115 @@ fn managed_upload_owner(keys : () -> Array[String]) -> (String) -> Option[String
     by_tag.get(tag)
   }
 }
+
+/// Whose room (`<data>/sessions/<connect>/<name>/workspace`) an upload is in, by the room's names alone: a chat moved to
+/// another station keeps its earlier files' paths as its old station had them, under none of its agents' workspaces now.
+/// `author`'s own room stays its own; a room two of the agents could have is no one's.
+fn session_room_owner(keys : () -> Array[String]) -> (String, Option[String]) -> Option[String] {
+  let owners : Map[String, Option[String]] = Map::new()
+  let mut kept : Option[Array[String]] = None
+  fn(path : String, author : Option[String]) -> Option[String] {
+    let room = upload_room(path)?
+    if author is Some(key) && room.is_of(key) { return Some(key) }
+    let named = (if room.folds { "\\" } else { "/" }) + room.connect + "/" + room.name
+    if owners.get(named) is Some(owner) { return owner }
+    let all = match kept {
+      Some(all) => all
+      None => {
+        let all = keys()
+        kept = Some(all)
+        all
+      }
+    }
+    let mut owner : Option[String] = None
+    let mut several = false
+    for key in all {
+      if owner != Some(key) && room.is_of(key) {
+        if owner.is_some() { several = true }
+        owner = Some(key)
+      }
+    }
+    if several { owner = None }
+    owners.set(named, owner)
+    owner
+  }
+}
+
+/// A session's room as an upload's path names it. `folds`: a Windows station's, whose names' case does not count.
+struct UploadRoom {
+  connect : String
+  name : String
+  folds : Bool
+}
+
+/// The room of `<data>/sessions/<connect>/<name>/workspace/uploads/<file>`. None for any other path, a project's in a
+/// room's workspace among them.
+fn upload_room(path : String) -> Option[UploadRoom] {
+  // (what each part is, from the last: the file, `uploads`, `workspace`, the name, the connect, `sessions`)
+  let parts : Array[String] = []
+  let mut end = path.length()
+  let mut at = end - 1
+  while at >= 0 && parts.length() < 6 {
+    let c = path.code_unit_at(at)
+    if c == 47 || c == 92 {
+      parts.push(path.slice(at + 1, end))
+      end = at
+      if parts.length() == 2 && !same_name(parts[1], "uploads", true) { return None }
+    }
+    at = at - 1
+  }
+  if parts.length() < 6 { return None }
+  let folds = path.code_unit_at(0) != 47
+  if !same_name(parts[1], "uploads", folds) || !same_name(parts[2], "workspace", folds) || !same_name(parts[5], "sessions", folds) { return None }
+  for part in parts {
+    if part == "" || part == "." || part == ".." { return None }
+  }
+  Some({ connect: parts[4], name: parts[3], folds: folds })
+}
+
+fn same_name(a : String, b : String, folds : Bool) -> Bool {
+  a == b || (folds && a.length() == b.length() && mn_lower(a) == mn_lower(b))
+}
+
+/// Whether a station makes this room for session `key`: the names `builders_replica` `own_session_room` takes.
+fn UploadRoom::is_of(self : UploadRoom, key : String) -> Bool {
+  let at = key.index_of(":")
+  if at <= 0 || at + 1 >= key.length() { return false }
+  let connect = key.slice(0, at)
+  let rest = key.slice(at + 1, key.length())
+  if connect == "." || connect == ".." { return false }
+  let in_connect = fn(name : String) -> Bool { same_name(self.connect, name, self.folds) }
+  let named = fn(name : String) -> Bool { same_name(self.name, name, self.folds) }
+  // (by its channel and its thread, or by the id alone)
+  if in_connect(connect) && named(derived_name(rest)) { return true }
+  // (a Cue dispatch's, by a digest)
+  if in_connect("channel") && named("c-" + crypto::sha256_hex(key.to_bytes()).slice(0, 24)) { return true }
+  if connect == "handoff" {
+    let id_end = rest.index_of(":")
+    return id_end > 0 && id_end + 1 < rest.length() && named(room_name(key))
+  }
+  if in_connect("chat") && named(room_name(key)) { return true }
+  let own = in_connect(connect) || in_connect(room_name(connect)) || ((connect == "chat" || connect == "stillfail") && (in_connect("chat") || in_connect("stillfail")))
+  own && (named(key) || named(room_name(key)))
+}
+
+/// `<channel>:<ts>` as `session_room_dir_of` names it: `<channel>-<ts>`, the first dot of its time a `-`.
+fn derived_name(rest : String) -> String {
+  let colon = rest.index_of(":")
+  if colon <= 0 { return rest }
+  let ts = rest.slice(colon + 1, rest.length())
+  let dot = ts.index_of(".")
+  let cleaned = if dot < 0 { ts } else { ts.slice(0, dot) + "-" + ts.slice(dot + 1, ts.length()) }
+  rest.slice(0, colon) + "-" + cleaned
+}
+
+/// A session's key as its room's name (`builders_replica` `room_segment`): every byte but `[A-Za-z0-9._-]` is `_`.
+fn room_name(key : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<key.length() {
+    let c = key.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
+    sb.write_byte((if ok { c } else { 95 }) as Byte)
+  }
+  sb.to_string()
+}

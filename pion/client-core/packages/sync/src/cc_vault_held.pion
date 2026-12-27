@@ -172,6 +172,9 @@ struct VaultMem {
   mut peek_pub_key : Option[(String, Bool) -> Result[Option[String], String]]
   /// The fields the writes of `vault` records changed since last told (`vault_write_stats.pion`).
   field_writes : Map[String, (Int, Int64)]
+  /// What each station's receipts said it holds of the copies brought (`vault_copied_said`), by workspace, to be written
+  /// with the next change of its record, or by itself once enough came.
+  copied : Map[String, Array[VaultCopied]]
 }
 
 /// A station's vault read running and what was asked of it meanwhile (`readStation` queued behind the running one).
@@ -187,7 +190,7 @@ struct VaultUsesRead {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), held_kept: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L, peek_pub_key: None, field_writes: Map::new() }
+  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), held_kept: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L, peek_pub_key: None, field_writes: Map::new(), copied: Map::new() }
 }
 
 pub fn ClientCore::set_vault_peek_pub_key(
@@ -348,8 +351,10 @@ fn ClientCore::vault_held(self : ClientCore, ws : String) -> Result[vault_core::
 }
 
 /// The workspace's record with `f`'s changes written (`change`), then the pages showing it told; nothing written where
-/// it cannot be read (what is there is never written over) or the workspace is not the account's to read.
-fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) -> Unit) -> Bool {
+/// it cannot be read (what is there is never written over) or the workspace is not the account's to read. What the
+/// receipts of copies said meanwhile goes in the same write, before `f`: said before it, it never undoes what `f` says.
+/// `from`: what the change came of, for the counts alone.
+fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) -> Unit, from : VaultWriteFrom = VaultWriteFrom::Unsaid) -> Bool {
   if ws.length() == 0 || !self.can_read_workspace(ws) {
     return false
   }
@@ -358,13 +363,18 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
     Err(_) => return false
   }
   let e = VaultHeldEdit::of(h)
+  vault_put_copied(e, self.vault.copied.get(ws).unwrap_or([]))
+  let copied = e.held
   f(e)
+  self.note_vault_box_ties(e.box_ties)
   if !e.dirty {
+    self.vault.copied.remove(ws)
     return true
   }
   let text = e.held.text()
   // VaultHeld.with and without copy the fields. Serialize the original only for an edit.
   if row && text == h.text() {
+    self.vault.copied.remove(ws)
     return true
   }
   // (what is written is read back as it will be: a record that would not read is never written)
@@ -374,6 +384,7 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
   }
   match store::put_workspace_pref(self.db, ws, "vault", text) {
     sql::SqlResult::Ok(_) => {
+      self.vault.copied.remove(ws)
       // (what was written, read back above, held for the generation the write moved the table to)
       if store::row_cache_trusted(self.db) && !self.db.is_closed() {
         self.vault_keep_held(ws, self.db.table_generation("workspace_pref"), true, written)
@@ -382,10 +393,55 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
       self.vault.clear_lock_views()
       self.vault_keep_took(ws)
       self.vault_touched(ws)
-      self.note_vault_write(h, e.held)
+      self.note_vault_write(h, copied, e.held, from)
       true
     }
     sql::SqlResult::Err(_) => false
+  }
+}
+
+/// The receipts of copies written at once: a run of hundreds writes the workspace's whole record a few times, and one
+/// stopped part way brings again at most this many less one, which the station answers with what it holds.
+let VAULT_COPIED_AT_ONCE : Int = 16
+
+/// One receipt: `station` holds `item` of vault `id`.
+struct VaultCopied {
+  id : String
+  station : String
+  item : base_codec::Json
+}
+
+/// A station's receipt of a copy kept till it is written (`vault_change`), at once where enough are.
+fn ClientCore::vault_copied_said(self : ClientCore, ws : String, station : String, id : String, item : base_codec::Json) -> Unit {
+  let one = VaultCopied::{ id, station, item }
+  let kept = match self.vault.copied.get(ws) {
+    Some(xs) => { xs.push(one); xs.length() }
+    None => { self.vault.copied.set(ws, [one]); 1 }
+  }
+  if kept >= VAULT_COPIED_AT_ONCE { self.vault_copied_flush(ws) }
+}
+
+/// The receipts waiting written now. One that cannot be written is let go of: the station is brought that copy again.
+fn ClientCore::vault_copied_flush(self : ClientCore, ws : String) -> Unit {
+  if self.vault.copied.get(ws).is_none() { return }
+  let _ = self.vault_change(ws, fn(_h : VaultHeldEdit) -> Unit { () }, from=VaultWriteFrom::Copy)
+  self.vault.copied.remove(ws)
+}
+
+/// What the receipts said put in the record, each station's of each vault together.
+fn vault_put_copied(h : VaultHeldEdit, said : Array[VaultCopied]) -> Unit {
+  let put : Array[Bool] = []
+  for _ in said { put.push(false) }
+  for n in 0..<said.length() {
+    if put[n] { continue }
+    let xs : Array[base_codec::Json] = []
+    for m in n..<said.length() {
+      if said[m].id == said[n].id && said[m].station == said[n].station {
+        put[m] = true
+        xs.push(said[m].item)
+      }
+    }
+    vault_holds_items(h, said[n].id, said[n].station, xs)
   }
 }
 
@@ -465,10 +521,12 @@ fn ClientCore::vault_forget_items(self : ClientCore, ws : String, vault_id : Str
 struct VaultHeldEdit {
   mut held : vault_core::VaultHeld
   mut dirty : Bool
+  /// The certificates met of the same time as the one held, and not taken over it.
+  mut box_ties : Int
 }
 
 fn VaultHeldEdit::of(h : vault_core::VaultHeld) -> VaultHeldEdit {
-  VaultHeldEdit::{ held: h, dirty: false }
+  VaultHeldEdit::{ held: h, dirty: false, box_ties: 0 }
 }
 
 /// A map field (`vaults`, `on`, `boxes`, …) as its fields, empty where it has none.
@@ -888,6 +946,7 @@ fn ClientCore::vault_bump_all_vaults(self : ClientCore) -> Unit {
 fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault_wipe_keys(None)
   self.vault.refused.clear()
+  self.vault.copied.clear()
   self.vault.settled.clear()
   self.vault.browse_read.clear()
   self.vault.save_read.clear()
@@ -943,6 +1002,7 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
 
 /// What was held of workspace `ws`'s vaults let go of with it (`purge_workspace_memory`).
 fn ClientCore::vault_let_go_workspace(self : ClientCore, ws : String) -> Unit {
+  self.vault.copied.remove(ws)
   self.vault_wipe_keys(Some(ws))
   let rs = self.vault.refused.keys()
   for i in 0..<rs.length() {

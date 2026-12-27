@@ -32,12 +32,28 @@ fn Stream::read(self : Stream, b : Bytes, n : Int) -> Bool {
   true
 }
 
+// The marks of the writes taken for the agent, as they are said (each a JSON string), at most this many and this long in
+// all, separators too. All of them go in the one frame that answers `attach`.
+let MARKS_MOST : Int = 64
+let MARKS_BYTES : Int = 65536
+
+struct Mark {
+  // As it is said, a JSON string.
+  name : String
+  mut read : Bool
+}
+
 struct State {
   streams : Array[Stream]
+  // What a station named its writes by, in the order they were taken (`mark`), each with whether the agent read it.
+  marks : Array[Mark]
   mut keep : Option[UInt64]
   mut conn_epoch : UInt64
   mut epoch : UInt64
   mut attached : Bool
+  // Whether a station is connected, and when one last was (Windows: `forsaken`).
+  mut station : Bool
+  mut left : UInt64
   mut done : Bool
   mut exiting : Bool
   mut settled : Bool
@@ -47,15 +63,75 @@ struct State {
   mut first : Int
   mut cols : Int
   mut rows : Int
+  // Which run of the runner this is, as it leaves it where the system ends it (`rr_mark_stop`): "" where it leaves nothing.
+  mut run : String
 }
 
 fn state(c : Int, r : Int) -> State {
   State::{
-    streams: [stream("out", false), stream("err", c > 0)],
-    keep: None, conn_epoch: 0UL, epoch: 0UL, attached: false,
+    streams: [stream("out", false), stream("err", c > 0)], marks: [],
+    keep: None, conn_epoch: 0UL, epoch: 0UL, attached: false, station: false, left: 0UL,
     done: false, exiting: false, settled: false, exit: "", sent: false,
-    deadline: 0UL, first: 0, cols: c, rows: r
+    deadline: 0UL, first: 0, cols: c, rows: r, run: ""
   }
+}
+
+// A write was taken for the agent, `mark` what its station named it by: a station that ends before it noted the write
+// leaves the next one to be told of it (`marked`). Whether the agent read it the station says with the ack that takes that
+// in (`read`). The oldest give way, and one too long is not kept: a station not told of a write gives it again.
+fn State::mark(self : State, mark : String) -> Unit {
+  self.marks.push(Mark::{ name: quote(mark), read: false })
+  let mut size = 0
+  let mut from = self.marks.length()
+  while from > 0 && self.marks.length() - from < MARKS_MOST {
+    size = size + self.marks[from - 1].name.length() + 1
+    if size > MARKS_BYTES { break }
+    from = from - 1
+  }
+  for _ in 0..<from { let _ = self.marks.remove(0) }
+}
+
+// The writes `m`, an ack taken, names as read by the agent: with where its output is now acknowledged, or a station that
+// ended between the two would leave neither the words that said so nor this. One that names none here says nothing.
+fn State::read(self : State, m : Message) -> Unit {
+  let named = match m.field("read") { Some(JArr(names)) => names; _ => return }
+  for n in named {
+    match n { JStr(s) => { let q = quote(s); for mark in self.marks { if mark.name == q { mark.read = true } } }; _ => () }
+  }
+}
+
+// `,"marks":[…]` in the order they were taken, "" with none; `,"read":[…]` after it, which of those (by place) were read.
+fn State::marked(self : State) -> String {
+  if self.marks.length() == 0 { return "" }
+  let names : Array[String] = []
+  let read : Array[String] = []
+  for i in 0..<self.marks.length() {
+    names.push(self.marks[i].name)
+    if self.marks[i].read { read.push(i.to_string()) }
+  }
+  ",\"marks\":[" + names.join(",") + "]" + (if read.length() == 0 { "" } else { ",\"read\":[" + read.join(",") + "]" })
+}
+
+test "marks in order, the oldest let go of" {
+  let s = state(0, 0)
+  debug_assert(s.marked() == "", "none")
+  s.mark("a")
+  s.mark("b\"\n")
+  debug_assert(s.marked() == ",\"marks\":[\"a\",\"b\\\"\\n\"]", s.marked())
+  for step in [("{\"out\":0,\"read\":7}", ""), ("{\"out\":9,\"read\":[\"a\"]}", ""), ("{\"out\":0,\"read\":[\"b\\\"\\n\",\"other\",3]}", ",\"read\":[1]")] {
+    let (ack, read) = step
+    match parse(ack) { Ok(m) => { if s.ack(m) == "" { s.read(m) } }; Err(e) => debug_assert(false, e) }
+    debug_assert(s.marked() == ",\"marks\":[\"a\",\"b\\\"\\n\"]" + read, ack + ": " + s.marked())
+  }
+  for i in 0..<MARKS_MOST { s.mark(i.to_string()) }
+  debug_assert(s.marks.length() == MARKS_MOST && s.marks[0].name == "\"0\"", "count")
+  let long = StringBuilder()
+  for _ in 0..<(MARKS_BYTES / 2) { long.write_string("x") }
+  s.mark(long.to_string())
+  s.mark(long.to_string())
+  debug_assert(s.marks.length() == 1, "size")
+  s.mark(long.to_string() + long.to_string())
+  debug_assert(s.marked() == "", "too long")
 }
 
 fn State::ack(self : State, m : Message) -> String {
@@ -129,6 +205,16 @@ fn State::advance(self : State, now : UInt64, linger : UInt64) -> Bool {
   self.settled && (self.done || now >= self.deadline)
 }
 
+// How long until an agent that nobody is left for is ended: no station connected for all of `most`, whatever it says
+// meanwhile (a server's log goes on for ever), told by a clock that stands still while the machine sleeps. None: not while
+// a station is there, nor once it ended. A station that is only late (an update, a restart, a night off) is back long
+// before.
+fn State::forsaken(self : State, awake : UInt64, most : UInt64) -> Option[UInt64] {
+  if self.station || self.exiting { return None }
+  let end = after(self.left, most)
+  Some(if awake >= end { 0UL } else { end - awake })
+}
+
 fn after(now : UInt64, delta : UInt64) -> UInt64 {
   if delta > 18446744073709551615UL - now { 18446744073709551615UL } else { now + delta }
 }
@@ -151,4 +237,15 @@ test "replace, reattach, settle and linger" {
   debug_assert(!st.advance(2UL, 5UL) && !st.settled, "drain")
   debug_assert(!st.advance(3UL, 5UL) && st.settled && st.advance(8UL, 5UL), "linger")
   debug_assert(after(1UL, 18446744073709551615UL) == 18446744073709551615UL, "saturate")
+}
+
+test "forsaken only with no station" {
+  let st = state(0, 0)
+  st.left = 10UL
+  debug_assert(st.forsaken(14UL, 5UL) == Some(1UL) && st.forsaken(15UL, 5UL) == Some(0UL), "none came back")
+  st.station = true
+  debug_assert(st.forsaken(100UL, 5UL).is_none(), "a station is there")
+  st.station = false
+  st.exiting = true
+  debug_assert(st.forsaken(100UL, 5UL).is_none(), "it ended")
 }

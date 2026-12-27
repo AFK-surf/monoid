@@ -15,6 +15,8 @@ import { serveRelease, upstreamRelease } from "./releases.ts";
 import type { Directory } from "./directory";
 import type { L4esAccess, ManagedSize, ManagedSystem, Unstarted } from "./directory/l4es";
 import { MANAGED_SIZES, MANAGED_SYSTEMS } from "./directory/l4es";
+import { DirectoryError } from "./directory/types";
+import { cloudEnterprise } from "./enterprise";
 import type { Env } from "./env";
 import { validKeyHex } from "./grants";
 import { hubBearerToken, readRequestBytes, sha256B64Url } from "./hub-identity";
@@ -200,22 +202,65 @@ export async function finishL4esConnect(dir: DurableObjectStub<Directory>, sub: 
   };
   if (!SCOPES.every((s) => granted.includes(s))) return unkept(reply({ error: "l4es_scope" }, 409));
   if (!positiveId(workspace_id) || typeof workspace_name !== "string" || !workspace_name.trim() || workspace_name.length > 256) return unkept(unavailable());
+  let saved: Awaited<ReturnType<DurableObjectStub<Directory>["l4esConnect"]>>;
   try {
-    const said = await dir.l4esConnect(sub, workspace, { url: issuer.origin, org_id: workspace_id, org_name: workspace_name, token: token.access_token });
-    // (connecting again replaced a token: given back now)
-    await revokeRetired(env);
-    return said;
+    saved = await dir.l4esConnect(
+      sub,
+      workspace,
+      { url: issuer.origin, org_id: workspace_id, org_name: workspace_name, token: token.access_token },
+      { structured: true },
+    );
   } catch (error) {
-    await revoke(issuer.origin, token.access_token, env);
+    // Mixed-version New Worker x Old Directory: older DO throws coded pre-commit refusals instead of returning `{ saved: false }`.
+    // Revoke only on confirmed coded Directory refusals, never on transport or post-commit errors.
+    if (isPreCommitDirectoryRefusal(error)) {
+      await revoke(issuer.origin, token.access_token, env);
+    }
     throw error;
   }
+  if ("saved" in saved && saved.saved === false) {
+    await revoke(issuer.origin, token.access_token, env);
+    return reply({ error: saved.internal ? "internal_error" : saved.error }, saved.internal ? 500 : saved.status);
+  }
+  // (connecting again replaced a token: given back now; best effort because the minute cron retries l4es_retired)
+  await revokeRetiredBestEffort(env, "l4esConnect");
+  return { l4es: saved.l4es };
+}
+
+/** Pre-commit Directory refusal codes that an older Directory DO throws from `l4esConnect` (never transport or post-commit errors). */
+const L4ES_PRECOMMIT_CODES = new Set([
+  "forbidden",
+  "workspace_not_found",
+  "workspace_deleted",
+  "workspace_suspended",
+  "org_suspended",
+  "byod_forbidden",
+  "l4es_in_use",
+]);
+
+function isPreCommitDirectoryRefusal(error: unknown): boolean {
+  if (error instanceof DirectoryError) return true;
+  if (!(error instanceof Error)) return false;
+  const code = error.message;
+  if (L4ES_PRECOMMIT_CODES.has(code)) return true;
+  const extra = cloudEnterprise().extraErrorStatus;
+  return Boolean(extra && Object.hasOwn(extra, code));
 }
 
 /** `DELETE /v1/workspaces/:id/l4es`: the binding dropped, its token given back to L4ES (`revokeRetired`). */
 export async function disconnectL4es(dir: DurableObjectStub<Directory>, sub: string, workspace: string, env: Env): Promise<{ l4es: null }> {
   const said = await dir.l4esDisconnect(sub, workspace);
-  await revokeRetired(env);
+  await revokeRetiredBestEffort(env, "l4esDisconnect");
   return said;
+}
+
+/** Best-effort revocation of retired L4ES tokens after a binding change commits (the minute cron retries failures). */
+async function revokeRetiredBestEffort(env: Env, after: string): Promise<void> {
+  try {
+    await revokeRetired(env);
+  } catch (error) {
+    console.error(`revokeRetired: failed after ${after}`, error);
+  }
 }
 
 /** One token given back to the L4ES at `url` (RFC 7009): true once L4ES answered for it. */
@@ -254,12 +299,17 @@ async function l4esCall(access: Pick<L4esAccess, "url" | "token">, method: strin
   const headers = new Headers({ authorization: `Bearer ${access.token}` });
   if (body) headers.set("content-type", "application/json");
   const response = await fetch(access.url + path, { method, headers, body: body ? JSON.stringify(body) : undefined, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
-  if (!response.headers.get("content-type")?.split(";")[0]?.trim().match(/^application\/json$/i)) {
+  if (response.status >= 300 && response.status < 400) {
     void response.body?.cancel();
-    if (response.status >= 300 && response.status < 400) throw new Error("l4es_response");
+    throw new Error("l4es_response");
+  }
+  if (response.status === 204 || response.status === 205 || !response.headers.get("content-type")?.split(";")[0]?.trim().match(/^application\/json$/i)) {
+    void response.body?.cancel();
     return { status: response.status, data: {} };
   }
-  const data: unknown = JSON.parse(await readText(response, maximum));
+  const raw = (await readText(response, maximum)).trim();
+  if (raw === "") return { status: response.status, data: {} };
+  const data: unknown = JSON.parse(raw);
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("l4es_response");
   return { status: response.status, data: data as Record<string, unknown> };
 }
@@ -280,10 +330,19 @@ async function stationImage(env: Env): Promise<StationImage | null> {
     await answer.body?.cancel().catch(() => {});
     return null;
   }
-  const said = JSON.parse(await readText(answer, MAX_RESPONSE_BYTES)) as { file?: unknown; sha256?: unknown; verity?: { root_hash?: unknown; salt?: unknown; data_blocks?: unknown } };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readText(answer, MAX_RESPONSE_BYTES));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const said = parsed as { file?: unknown; sha256?: unknown; verity?: unknown };
   const hex = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
-  const { verity } = said;
-  if (typeof said.file !== "string" || !/^l4es\/monoid-station-[0-9a-f]{64}\.erofs\.zst$/.test(said.file) || !hex(said.sha256) || !hex(verity?.root_hash) || !hex(verity?.salt) || !positiveId(verity?.data_blocks)) return null;
+  const verity = said.verity && typeof said.verity === "object" && !Array.isArray(said.verity)
+    ? (said.verity as { root_hash?: unknown; salt?: unknown; data_blocks?: unknown })
+    : null;
+  if (typeof said.file !== "string" || !/^l4es\/monoid-station-[0-9a-f]{64}\.erofs\.zst$/.test(said.file) || !hex(said.sha256) || !verity || !hex(verity.root_hash) || !hex(verity.salt) || !positiveId(verity.data_blocks)) return null;
   return { url: `${env.PUBLIC_ORIGIN}/releases/${said.file}`, sha256: said.sha256, verity: { root_hash: verity.root_hash, salt: verity.salt, data_blocks: verity.data_blocks } };
 }
 
@@ -296,8 +355,9 @@ async function ensureStationImage(access: L4esAccess, image: StationImage): Prom
   const listed = await l4esCall(access, "GET", at);
   if (listed.status === 401 || listed.status === 403) return unreachable();
   if (listed.status !== 200 || !Array.isArray(listed.data.images)) return reply({ error: "l4es_refused" }, 502);
-  const images = listed.data.images as { name?: unknown; sha256?: unknown }[];
-  const held = images.find((i) => i.name === STATION_IMAGE);
+  const images = listed.data.images as unknown[];
+  const isImage = (i: unknown): i is { name?: unknown; sha256?: unknown } => Boolean(i) && typeof i === "object" && !Array.isArray(i);
+  const held = images.find((i): i is { name?: unknown; sha256?: unknown } => isImage(i) && i.name === STATION_IMAGE);
   if (held?.sha256 === image.sha256) return null;
   if (held) {
     const { status } = await l4esCall(access, "DELETE", `${at}/${STATION_IMAGE}`);
@@ -311,7 +371,7 @@ async function ensureStationImage(access: L4esAccess, image: StationImage): Prom
   // (another create added it meanwhile: as good, when it is this one)
   if (added.status === 409) {
     const again = await l4esCall(access, "GET", at);
-    if (again.status === 200 && Array.isArray(again.data.images) && (again.data.images as { name?: unknown; sha256?: unknown }[]).some((i) => i.name === STATION_IMAGE && i.sha256 === image.sha256)) return null;
+    if (again.status === 200 && Array.isArray(again.data.images) && again.data.images.some((i) => isImage(i) && i.name === STATION_IMAGE && i.sha256 === image.sha256)) return null;
   }
   if (added.status !== 200 && added.status !== 201) return reply({ error: "l4es_refused", ...(typeof added.data.error === "string" ? { message: added.data.error.slice(0, 512) } : {}) }, 502);
   return null;
@@ -379,8 +439,8 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
   } catch {
     answer = unavailable();
   }
-  // Not known what came of it (a timeout, a 5xx, a 2xx without a sandbox): the record stays `failed`, deleted by name
-  // at L4ES only as its managers delete it, so nothing here races a create still going on there.
+  // After a timeout, 5xx or incomplete reply, keep the record for managers to delete by name.
+  // If the station already joined, it stays active and a wake can recover its sandbox id.
   await dir.managedFailed(workspace, made.managed.id, true);
   return answer;
 }
@@ -572,7 +632,8 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
   const station = validKeyHex(rawStation) ? rawStation : "";
   const last = positiveId(input?.attempt) && positiveId(input?.maxAttempts) && input.attempt >= input.maxAttempts;
   const target = typeof input?.target === "string" ? input.target : "";
-  const found = await env.DIRECTORY.getByName("primary").hubWakeTarget(token, bsh, workspace, station);
+  const dir = env.DIRECTORY.getByName("primary");
+  const found = await dir.hubWakeTarget(token, bsh, workspace, station);
   if ("error" in found) {
     if (found.error === "identity_unavailable") return reply({ status: "retry", code: "hub_identity_unavailable", retry_after_ms: 5_000 }, 503);
     if (found.error === "unauthorized") return unauthorized();
@@ -585,12 +646,24 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
     return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
   }
   try {
-    const { status, data } = await l4esCall(found, "POST", "/v1/wake", { sandbox_id: found.sandbox_id, wait_ms: 5000 });
+    // The station can enroll before the create reply arrives, or that reply can be lost.
+    let sandbox_id = found.sandbox_id;
+    const recovering = sandbox_id === null;
+    if (sandbox_id === null) {
+      const got = await readSandbox(found, found.managed);
+      if (got?.status !== 200 || got.data.name !== sandboxName(found.managed) || !positiveId(got.data.id)) return upstreamError();
+      const metadata = got.data.metadata;
+      if (!metadata || typeof metadata !== "object" || !("monoid_workspace" in metadata) || metadata.monoid_workspace !== workspace) return upstreamError();
+      const saved = await dir.recoverSandbox(workspace, found.managed, station, got.data.id);
+      if (saved === null) return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
+      sandbox_id = saved;
+    }
+    const { status, data } = await l4esCall(found, "POST", "/v1/wake", { sandbox_id, wait_ms: 5000 });
     const state = data.status;
     const safeWord = (value: unknown): value is string =>
       typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) && !value.includes(found.token);
     if (status < 200 || status === 204 || status === 205 || status > 599 || !safeWord(state)) return upstreamError();
-    if (last && (state === "running" || state === "waking" || state === "pending")) {
+    if (last && !recovering && (state === "running" || state === "waking" || state === "pending")) {
       const why = sandboxWhy(await readSandbox(found, found.managed), found.token, target);
       if (why) return refuse(409, state === "running" ? "station_not_connecting" : "wake_timeout", why);
     }

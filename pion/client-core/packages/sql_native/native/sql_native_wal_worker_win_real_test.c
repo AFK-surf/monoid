@@ -215,7 +215,7 @@ static void run_case(const char *path, const char *label, int exercise_pause_tru
     int64_t size_before = sqn_file_size(path);
     put_one_tx(db, 0, SQN_THRESHOLD_FRAMES + 100);
     CHECK(sqn_wal_settle(h, 0) == 1, "%s: settle whole after real PASSIVE checkpoint", label);
-    int64_t st[12];
+    int64_t st[13];
     memset(st, 0, sizeof st);
     CHECK(sqn_wal_stats(h, st) == 0, "%s: stats failed", label);
     CHECK(st[4] >= 1 && st[5] >= 1 && st[6] == 0 && st[7] == 0 && st[3] > 0,

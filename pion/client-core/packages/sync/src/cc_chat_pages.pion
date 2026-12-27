@@ -7,6 +7,7 @@
 // puts what it tells into the letters' log (`station/sync.ts` `#event`'s `letters`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "present"
@@ -575,11 +576,21 @@ fn ClientCore::page_people(self : ClientCore, st : String, agents : Array[base_c
       _ => ()
     }
   }
-  let shown : Array[views::ShownChatAgent] = []
+  let connect_ids : Map[String, Bool] = Map::new()
   for a in agents {
-    shown.push(views::shown_chat_agent(a))
+    match present::cj_string(present::cj_at(a, "session"), "connect") {
+      Some(id) => connect_ids.set(id, true)
+      None => ()
+    }
   }
-  let bots = chat_connect_bots(shown, overview)
+  let bots : Array[(String, String)] = []
+  for connect in present::cj_arr(overview, "connects") {
+    match present::cj_string(connect, "id") {
+      Some(id) if connect_ids.contains(id) =>
+      match present::bot_of(connect) { Some(bot) => bots.push(bot); None => () }
+      _ => ()
+    }
+  }
   for b in self.slack_names_of(st) {
     bots.push(b)
   }
@@ -593,10 +604,10 @@ fn ClientCore::page_people(self : ClientCore, st : String, agents : Array[base_c
 }
 
 /// The chat's own page as its `chat` topic has it (its title, agents and outbox), none until it is said.
-fn ClientCore::page_chat_view(self : ClientCore, id : Int64, st : String, th : Int) -> Option[base_codec::Json] {
+fn ClientCore::page_chat_view(self : ClientCore, id : Int64, st : String, th : Int) -> Option[core_bus::TypedChatView] {
   let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))] }
   match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false, page_read=true) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => Some(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => Some(v)
     _ => None
   }
 }
@@ -725,7 +736,7 @@ fn ClientCore::evaluate_chat_outline_topic(self : ClientCore, id : Int64, topic 
   let v = present::chat_outline_value_meta(people, viewer, slack_users, held, of, whole, now_ms, self.utc_offset_min, self.lang, elsewhere=ext_tuples)
   self.chat_page_reads.deps.read("midnight")
   self.arm_chat_outline_midnight_wake(now_ms)
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatOutlineView", v), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatOutline(v)))
 }
 
 fn ClientCore::arm_chat_outline_midnight_wake(self : ClientCore, now_ms : Int64) -> Unit {
@@ -781,8 +792,9 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
   let agents = present::cj_arr(view, "agents")
+  let title = present::cj_string(view, "title").unwrap_or("")
   let v = present::chat_letters_value(
-    match base_codec::json_get(view, "title") { Some(t) => t; None => base_codec::json_str("") },
+    title,
     summary,
     agents,
     entries,
@@ -794,7 +806,10 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
     self.cloud_origin,
     preload_md=Some(fn(texts : Array[String]) -> Unit { views::md_preload_texts(self.md_store_for(st), texts) }),
   )
-  Some(protocol::CoreEvent::Value(id, self.page_shaped(topic, "ChatLettersView", v), None))
+  self.chat_page_reads.deps.read("minute")
+  let now = self.made_now_view("page", protocol::topic_key(topic), core_bus::TypedView::ChatLetters(v), self.choose_now())
+  let c = present::PresentClock::{ now, offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatLetters(present::stamp_chat_letters(v, c))))
 }
 
 /// A page's value as it goes out: its times in words (`present.ts` `times`), then its shape; said of the moment it went
@@ -834,26 +849,22 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
     Ok(c) => c
     Err(ev) => return Some(ev)
   }
-  let (title, drawn, whole, _) = match self.page_things(id, st, th, false) {
+  let (_, drawn, whole, _) = match self.page_things(id, st, th, false) {
     Some(t) => t
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
   let things = match drawn.things { Some(t) => t; None => return Some(protocol::CoreEvent::Waiting(id)) }
   let gen = self.station_gen(st)
   let need_cards : Array[String] = []
-  for pr in things.values().3 {
-    if base_codec::json_get(pr, "url") is Some(base_codec::Json::Str(u)) && u.length() > 0 {
-      let kept_key = link_preview_key(u)
-      if self.card_held_in_mem(st, kept_key).is_none() && !self.card_held_stale(st, kept_key) && link_preview_tkey(st, kept_key) is Some(tkey) && !self.chat_page_reads.saw_things_card(id, tkey, gen) { need_cards.push(kept_key) }
-    }
+  let said = things.pulls()
+  for pr in said {
+    let kept_key = link_preview_key(pr.url())
+    if self.card_held_in_mem(st, kept_key).is_none() && !self.card_held_stale(st, kept_key) && link_preview_tkey(st, kept_key) is Some(tkey) && !self.chat_page_reads.saw_things_card(id, tkey, gen) { need_cards.push(kept_key) }
   }
   let batch_disk = if need_cards.length() > 0 { self.read_kept_station_memories(st, need_cards) } else { Some(Map::new()) }
   let q = topic_text(topic, "q")
-  let pull_fn = fn(p : base_codec::Json) -> base_codec::Json {
-    let url = match base_codec::json_get(p, "url") {
-      Some(base_codec::Json::Str(u)) if u.length() > 0 => u
-      _ => return p
-    }
+  let pull_fn = fn(p : present::SaidThing) -> present::SaidThing {
+    let url = p.url()
     let kept_key = link_preview_key(url)
     let lp_topic = protocol::Topic::{
       name: "linkPreview",
@@ -884,41 +895,21 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
         }
       }
     }
-    let card = match card_opt {
-      Some(c) => c
-      None => return p
-    }
-    if cj_string(card, "kind") != Some("github_pull_request") {
-      return p
-    }
-    let mut out = present::cj_with(p, "title", base_codec::json_str(cj_string(card, "title").unwrap_or("")))
-    match cj_string(card, "state") {
-      Some(s) => out = present::cj_with(out, "state", base_codec::json_str(s))
-      None => ()
-    }
-    match base_codec::json_get(card, "checks") {
-      Some(base_codec::Json::Obj(fs)) => out = present::cj_with(out, "checks", base_codec::Json::Obj(fs))
-      _ => ()
-    }
-    match base_codec::json_get(card, "updatedAt") {
-      Some(base_codec::Json::Num(n, _)) if n > 0.0 => {
-        // (its moment in words beside it, `time.updatedAt`: `present.stamp`, as `times` says none of `updatedAt`)
-        let clock = present::PresentClock::{ now: self.choose_now(), offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
-        out = present::cj_with(out, "updatedAt", base_codec::json_int64(n.to_int64()))
-        out = present::cj_with(out, "time", base_codec::json_obj([("updatedAt", present::present_stamp(n.floor(), clock))]))
-      }
-      _ => ()
-    }
-    out
+    match card_opt { Some(card) => p.with_card(card); None => p }
   }
-  let v = present::chat_things_value(title, whole, things, q, pull_fn, self.choose_now(), self.utc_offset_min, self.lang)
-  Some(protocol::CoreEvent::Value(id, self.page_shaped(topic, "ChatThingsView", v), None))
+  let pulls : Array[present::SaidThing] = []
+  for pr in said { pulls.push(pull_fn(pr)) }
+  self.chat_page_reads.deps.read("minute")
+  Some(protocol::CoreEvent::View(id, self.made_value(topic, self.station_clock(), fn(c : present::PresentClock) -> core_bus::TypedView {
+    core_bus::TypedView::ChatThings(present::chat_things_view(whole, things, pulls, q, c))
+  })))
 }
 
 /// The `imageNear` topic (`views.ts` `imageNear`): the images beside one in the order its page shows them, of all of the
 /// chat held where it has a thread (its messages marked with what of the outbox they were), else of its page.
 fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let path = topic_text(topic, "path")
+  let own_media_first = topic.param("ownMediaFirst") is Some(base_codec::Json::Bool(true))
   let at : Option[String] = match topic.param("at") {
     Some(base_codec::Json::Str(s)) => Some(s)
     _ => None
@@ -941,7 +932,7 @@ fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : 
           _ => ()
         }
       }
-      let result = drawn.order.near(path, at, outgoing, present::cj_arr(view, "outbox"), fn(p) { self.upload_of(st, p) })
+      let result = drawn.order.near(path, at, outgoing, present::cj_arr(view, "outbox"), fn(p) { self.upload_of(st, p) }, own_media_first~)
       Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", result), None))
     }
     _ => {
@@ -950,11 +941,12 @@ fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : 
       if !self.page_station_open(raw, None) { return Some(protocol::CoreEvent::Waiting(id)) }
       let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(self.page_station(raw))), ("session", base_codec::json_str(topic_text(topic, "session")))] }
       match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false, page_read=true) {
-        Some(protocol::CoreEvent::Value(_, v, _)) => {
+        Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(tv))) => {
+          let v = present::typed_to_json(tv)
           let agents = present::cj_arr(v, "agents")
           let drawn = present::page_drawn(present::cj_arr(v, "messages"), agents, fn(_ : String) -> base_codec::Json { base_codec::json_null() })
           let chat = base_codec::json_obj([("messages", base_codec::json_arr(drawn)), ("outbox", match base_codec::json_get(v, "outbox") { Some(o) => o; None => base_codec::json_null() })])
-          Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", present::image_near(chat, path, at)), None))
+          Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", present::image_near(chat, path, at, own_media_first~)), None))
         }
         other => other
       }

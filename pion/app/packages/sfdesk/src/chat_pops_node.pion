@@ -1,4 +1,5 @@
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -117,9 +118,9 @@ fn chat_gpus_pop_node(host : view::View, src : sfbase::Source, r : sfbase::ChatR
     |> ignore
     v.box(fn(list) {
       sf::style_node(list, fn() { jobs_list() }, loc="src/sfdesk/chat_pops_node.pion@stillfail")
-      let key_of = fn(g : sfbase::ChatGpu) { g.station + "\u{1}" + g.profile + "\u{1}" + g.id }
-      let by_key = list.keyed_by(fn() { gpus.get().items }, key_of)
-      list.each(fn() { collections::arr_map(gpus.get().items, key_of) }, fn(k) { k }, fn(row, said) {
+      let key_of = fn(g : core_bus::TypedChatGpu) { g.station + "\u{1}" + g.profile + "\u{1}" + g.id }
+      let by_key = list.keyed_by(fn() { gpus.get().items.to_array() }, key_of)
+      list.each(fn() { collections::arr_map(gpus.get().items.to_array(), key_of) }, fn(k) { k }, fn(row, said) {
         let key = said.untracked()
         let item = fn() { by_key.get(key) }
         let title = fn() {

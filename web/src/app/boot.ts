@@ -32,6 +32,13 @@ const channels: Partial<Record<BootChannel, ChannelProgress>> = {};
 
 const boot = (): HTMLElement | null => document.getElementById("boot");
 
+// The canvas's input field is transparent but still takes Tab and appears as a text box to screen readers.
+// It starts hidden in app.html and only becomes available when the app replaces the splash.
+function hideIme(hidden: boolean): void {
+  const ime = document.getElementById("ime");
+  if (ime) ime.hidden = hidden;
+}
+
 function removeProgress(): void {
   const b = boot();
   if (typeof b?.querySelector === "function") b.querySelector(".progress")?.remove();
@@ -253,6 +260,8 @@ export function bootWaits(opts?: { showProgress?: boolean }): void {
   clearTimeout(waiting);
   waiting = 0;
   clearProgressShowTimer();
+  clearFadeRemove();
+  boot()?.classList?.remove?.("gone");
   terminalFailed = false;
   guideShown = false;
   guidePending = false;
@@ -289,9 +298,9 @@ export function bootWaits(opts?: { showProgress?: boolean }): void {
     // (timer: delay showing boot progress bar for PROGRESS_SHOW_MS so fast/cached loads never flash it)
     progressShowTimer = window.setTimeout(() => {
       progressShowTimer = 0;
-      if (terminalFailed || !showProgressEnabled) return;
+      if (bootIsTerminal() || !showProgressEnabled || fadeRemoveTimer !== null) return;
       const b = boot();
-      if (!b) return;
+      if (!b || b.hidden) return;
       if (typeof b.querySelector === "function" && b.querySelector(".again")) return;
       renderProgress(b);
     }, PROGRESS_SHOW_MS);
@@ -306,9 +315,9 @@ export function bootProgress(
   source: BootProgressSource = "stream",
   deltaReady = false,
 ): void {
-  if (terminalFailed || !Number.isFinite(loaded) || loaded <= 0) return;
+  if (bootIsTerminal() || fadeRemoveTimer !== null || !Number.isFinite(loaded) || loaded <= 0) return;
   const b = boot();
-  if (!b) return;
+  if (!b || b.hidden) return;
   const prev = channels[channel];
   if (prev?.done) return;
   if (prev?.completedDelta && prev.source === "stream" && source === "stream") {
@@ -327,7 +336,8 @@ export function bootProgress(
     // The verified Wasm is already local. Keep its full weight as the compiler reads it.
     channels[channel] = { ...prev, source };
   } else if (deltaReady || !prev?.completedDelta) {
-    if (!deltaReady && prev?.source === source && loaded === prev.loaded && effectiveTotal === prev.total) return;
+    // A stream reports each new chunk. A retry's first chunk can match the previous attempt's byte count.
+    if (source === "delta" && !deltaReady && prev?.source === source && loaded === prev.loaded && effectiveTotal === prev.total) return;
     channels[channel] = {
       loaded,
       ...(effectiveTotal !== undefined ? { total: effectiveTotal } : {}),
@@ -348,9 +358,9 @@ export function bootProgress(
 
 /** Mark one boot channel fully ready. The bar reaches 100% when both are done. */
 export function bootChannelDone(channel: BootChannel): void {
-  if (terminalFailed) return;
+  if (bootIsTerminal() || fadeRemoveTimer !== null) return;
   const b = boot();
-  if (!b) return;
+  if (!b || b.hidden) return;
   const prev = channels[channel];
   const known = appWasmSize(channel === "core" ? "core.wasm" : "stillfail_web.wasm");
   const total = prev?.total ?? known ?? prev?.loaded;
@@ -377,6 +387,7 @@ export function bootIsTerminal(): boolean {
 }
 
 function ensureBootElement(): HTMLElement | null {
+  hideIme(true);
   let b = boot();
   if (!b && typeof document !== "undefined" && document.body && typeof document.createElement === "function") {
     b = document.createElement("div");
@@ -395,10 +406,15 @@ function ensureBootElement(): HTMLElement | null {
  *  while preserving (or restoring, if #boot was already removed) #boot and its 15s stall recovery timer. */
 export function bootGuidePending(): void {
   const hadBoot = boot() !== null;
+  clearFadeRemove();
   ensureBootElement();
   if (!hadBoot || waiting === 0) {
     bootWaits({ showProgress: false });
   }
+  showProgressEnabled = false;
+  clearProgressShowTimer();
+  closeProgressChannel();
+  removeProgress();
   guidePending = true;
 }
 
@@ -424,6 +440,7 @@ export function bootFailed(opts?: { force?: boolean }): void {
  *  in the page to come back (bootShow) should the person go on to the app. */
 export function bootHide(): void {
   clearWait();
+  hideIme(true);
   const b = boot();
   if (b) b.hidden = true;
 }
@@ -436,6 +453,11 @@ export function bootShow(): void {
 
 /** Taken away from the page at once (the guide put up in the app's place). */
 export function bootGone(): void {
+  hideIme(true);
+  removeBoot();
+}
+
+function removeBoot(): void {
   clearWait();
   boot()?.remove();
 }
@@ -469,7 +491,6 @@ function groundOff(readyGate?: ReadyGate, onRemoved?: () => void): void {
       return;
     }
     if (readyGate && !readyGate.isReady()) {
-      b.classList.remove("gone");
       bootWaits({ showProgress: false });
       return;
     }
@@ -527,6 +548,7 @@ export function preloadApp(doc = document): void {
     hint("pion_mbcore_bridge.mjs");
     hint("pion_gpu_webgl2.mjs");
     hint("pdf_provider.mjs");
+    hint("words.mjs");
   } catch {
     // The browser can refuse resource hints.
   }
@@ -615,6 +637,7 @@ export function bootGoesWithFirstFrame(host: Presents | undefined, onPresented?:
   let unsub: (() => void) | null = null;
   let rafScheduled = false;
   const finish = () => {
+    hideIme(false);
     unsub?.();
     unsub = null;
   };
@@ -645,7 +668,9 @@ export function bootGoesWithFirstFrame(host: Presents | undefined, onPresented?:
     return;
   }
   if (!host || typeof host.present !== "function") {
-    bootGone();
+    if (bootIsTerminal()) return;
+    removeBoot();
+    finish();
     return;
   }
   const present = host.present;

@@ -1,16 +1,9 @@
 // What a notification says ( table), apart from push.ts so the tests can load it outside
 // Workers.
-import { plainText } from "../../shared/plain.ts";
+import { noticeLine as line, plainText } from "../../shared/plain.ts";
 import { tr, type Lang } from "./i18n.ts";
 
-/** How long a text of a notification may be, in characters, the ellipsis included. */
-const MAX_TEXT = 140;
-
-/** One line, whitespace collapsed, at most MAX_TEXT characters (an ellipsis ending one cut short). */
-export function line(text: string): string {
-  const chars = Array.from(text.replace(/\s+/g, " ").trim());
-  return chars.length <= MAX_TEXT ? chars.join("") : chars.slice(0, MAX_TEXT - 1).join("").trimEnd() + "…";
-}
+export { line };
 
 /** A notification's text, by its kind ( table), in the language of the device it goes to: what was said as plain
  * words, Markdown's marks out, as a chat's row shows it (client/core-ts/src/plain.ts). */

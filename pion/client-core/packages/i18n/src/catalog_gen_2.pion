@@ -185,6 +185,9 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.pill.cloud_down无法连接 {brand} cloud無法連線至 {brand} cloudCan't reach {brand} cloud{brand} cloud に接続できません{brand} 클라우드에 연결할 수 없음
   #|core-misc.plugin.askGone这个插件请求已不在等待（已处理、已撤回或已过期）：请回到对话重新查看這個外掛請求已不在等待（已處理、已撤回或已過期）：請回到對話重新查看This plugin request is no longer waiting (answered, withdrawn or expired): look at the chat againこのプラグインのリクエストはもう待機していません（対応済み・取り下げ・期限切れ）：チャットをもう一度確認してください이 플러그인 요청은 더 이상 대기 중이 아닙니다(처리됨, 철회됨 또는 만료됨): 채팅을 다시 확인하세요
   #|core-misc.plugin.askHashstation 上为这个插件请求保存的内容已经变了：请拒绝它，让智能体重新提交station 上為這個外掛請求保存的內容已經變了：請拒絕它，讓智慧體重新提交What this station keeps for the plugin request changed since it was asked: reject it and have the agent ask againこのプラグインのリクエストについて station が保存している内容が変わりました：却下して、エージェントに再提出させてください이 플러그인 요청에 대해 station이 보관한 내용이 바뀌었습니다: 거절하고 에이전트에게 다시 요청하게 하세요
+  #|core-misc.plugin.chat.busy插件正忙，稍后再试外掛正忙，請稍後再試The plugin is busy; try again in a momentプラグインが処理中です。少し待ってからもう一度お試しください플러그인이 사용 중입니다. 잠시 후 다시 시도하세요
+  #|core-misc.plugin.chat.none这个对话已经和插件断开這個對話已經和外掛中斷連線This chat is no longer connected to the pluginこのチャットはもうこのプラグインにつながっていません이 채팅은 더 이상 이 플러그인에 연결되어 있지 않습니다
+  #|core-misc.plugin.chat.stopped这个插件现在没有在这个对话里运行：先点「重新开始」這個外掛目前沒有在這個對話裡執行：先點「重新開始」The plugin is not running in this chat now: choose Start again firstこのプラグインは今このチャットで動いていません。先に「もう一度開始」を選んでください이 플러그인은 지금 이 채팅에서 실행되고 있지 않습니다. 먼저 ‘다시 시작’을 누르세요
   #|core-misc.plugin.grants要批准的权限与这个插件不符：请重新查看请求要批准的權限與這個外掛不符：請重新查看請求The permissions to approve don't fit this plugin: look at the request again承認する権限がこのプラグインと合いません：リクエストをもう一度確認してください승인할 권한이 이 플러그인과 맞지 않습니다: 요청을 다시 확인하세요
   #|core-misc.plugin.headUntrusted这份插件列表没有工作区所有者的有效签名，不能直接更改：请所有者先重新签名插件列表這份外掛列表沒有工作區擁有者的有效簽名，不能直接更改：請擁有者先重新簽名外掛列表This plugin list has no valid signature from a workspace owner, so it can't be changed: have an owner sign the plugin list again firstこのプラグイン一覧には workspace のオーナーによる有効な署名がないため、変更できません。先にオーナーがプラグイン一覧に再署名してください이 플러그인 목록에는 workspace 소유자의 유효한 서명이 없어 변경할 수 없습니다. 먼저 소유자가 플러그인 목록에 다시 서명하세요
   #|core-misc.plugin.moduleTamperedstation 发来的插件模块与插件列表所记的不一致，什么都没有保存：请再试一次，或请所有者检查这台 stationstation 傳來的外掛模組與外掛清單所記的不一致，什麼都沒有儲存：請再試一次，或請擁有者檢查這台 stationWhat the station sent for this plugin's module is not what the plugin list names, so nothing of it was kept: try again, or have an owner look at this stationstation から届いたプラグインのモジュールがプラグイン一覧の記載と一致しないため、何も保存しませんでした。もう一度試すか、オーナーにこの station を確認してもらってくださいstation이 보낸 플러그인 모듈이 플러그인 목록에 적힌 것과 달라 아무것도 저장하지 않았습니다. 다시 시도하거나 소유자에게 이 station을 확인해 달라고 하세요
@@ -197,11 +200,13 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.plugin.reason.install安装 workspace 的插件「{name}」{version}安裝 workspace 的外掛「{name}」{version}Install the workspace plugin “{name}” {version}workspace のプラグイン「{name}」{version} をインストールworkspace 플러그인 “{name}” {version} 설치
   #|core-misc.plugin.reason.reapprove重新批准 workspace 的插件「{name}」{version}重新批准 workspace 的外掛「{name}」{version}Approve the workspace plugin “{name}” {version} againworkspace のプラグイン「{name}」{version} を再承認workspace 플러그인 “{name}” {version} 다시 승인
   #|core-misc.plugin.reason.resign重新签名 workspace 的整份插件列表（共 {count} 个插件）重新簽名 workspace 的整份外掛列表（共 {count} 個外掛）Sign the workspace's whole plugin list again ({count} plugins)workspace のプラグイン一覧全体（{count} 件）に再署名workspace의 전체 플러그인 목록({count}개)에 다시 서명
+  #|core-misc.plugin.signinOver这次登录已经结束：请重新点一次登录這次登入已經結束：請重新點一次登入This sign-in is over: press sign in againこのサインインは終了しました。もう一度サインインを押してください이번 로그인은 끝났습니다. 로그인을 다시 눌러 주세요
   #|core-misc.plugin.stale这台 station 的插件已有变动：请重新查看后再操作這台 station 的外掛已有變動：請重新查看後再操作This station's plugins changed meanwhile: look at them again, then try againこの station のプラグインが変更されました。もう一度確認してからやり直してください이 station의 플러그인이 변경되었습니다. 다시 확인한 후 다시 시도하세요
   #|core-misc.plugin.sttDeviceUnsupported这台设备不能直接运行语音转文字插件：请改用系统听写，或在 Station 上运行插件這台裝置無法直接執行語音轉文字外掛：請改用系統聽寫，或在 Station 上執行外掛Speech-to-text plugins can't run on this device: use the system's dictation, or run the plugin on a stationこの端末では音声入力プラグインを直接実行できません。システムの音声入力を使うか、Station でプラグインを実行してください이 기기에서는 음성 텍스트 변환 플러그인을 직접 실행할 수 없습니다. 시스템 받아쓰기를 사용하거나 Station에서 플러그인을 실행하세요
   #|core-misc.plugin.sttSessionGone这次语音输入已经结束：请再次按住麦克风说话這次語音輸入已經結束：請再次按住麥克風說話This voice input has already ended: hold the microphone again to speakこの音声入力はすでに終了しています。もう一度マイクを長押しして話してください이 음성 입력은 이미 끝났습니다. 다시 마이크를 길게 눌러 말하세요
   #|core-misc.plugin.tamperedstation 发来的插件内容与请求所说的不一致，什么都没有批准：请拒绝它，让智能体重新提交station 傳來的外掛內容與請求所說的不一致，什麼都沒有批准：請拒絕它，讓智慧體重新提交What the station sent for this plugin is not what the request names, so nothing was approved: reject it and have the agent ask againstation から届いたプラグインの内容がリクエストと一致しないため、何も承認していません：却下して、エージェントに再提出させてくださいstation이 보낸 플러그인 내용이 요청과 일치하지 않아 아무것도 승인하지 않았습니다: 거절하고 에이전트에게 다시 요청하게 하세요
   #|core-misc.plugin.unreadable读不出这台 station 的插件列表：请稍后再试，或更新这台 station讀不出這台 station 的外掛列表：請稍後再試，或更新這台 stationThis station's plugin list can't be read: try again shortly, or update the stationこの station のプラグイン一覧を読み取れません。しばらくしてからやり直すか、station を更新してください이 station의 플러그인 목록을 읽을 수 없습니다. 잠시 후 다시 시도하거나 station을 업데이트하세요
+  #|core-misc.plugin.viewNetUnsupported这里不能直接联网和登录：请在电脑或手机 app 里打开這裡無法直接連線和登入：請在電腦或手機 app 裡開啟Plugins can't go online or sign in here: open this in the desktop or phone appここではプラグインの通信とサインインができません。パソコンかスマートフォンのアプリで開いてください여기서는 플러그인이 네트워크에 접속하거나 로그인할 수 없습니다. 컴퓨터나 휴대폰 앱에서 열어 주세요
   #|core-misc.presets.none这个预设已经不在了，或者还没读到：重新打开预设列表再试這個預設已經不在了，或者還沒讀到：重新開啟預設清單再試This preset is gone, or not read yet: open the list of presets again and retryこのプリセットは削除されたか、まだ読み込まれていません。プリセット一覧を開き直してからやり直してください이 프리셋이 삭제되었거나 아직 불러오지 못했습니다. 프리셋 목록을 다시 열고 시도하세요
   #|core-misc.presets.notYours这是别人的预设，只能查看、用它开对话或复制一份成自己的再改這是別人的預設，只能查看、用它開對話或複製一份成自己的再改This preset is someone else's: look at it, open a chat with it, or copy it to make your own to changeこれは他のメンバーのプリセットです。閲覧やチャットの開始はできますが、編集するには自分用にコピーしてください다른 사람의 프리셋입니다. 내용을 보거나 이 프리셋으로 대화를 시작할 수 있으며, 수정하려면 내 프리셋으로 복사하세요
   #|core-misc.presets.readOnly只读成员不能修改预设项目唯讀成員不能修改預設專案Read-only members cannot change preset projects閲覧専用メンバーはプリセットのプロジェクトを変更できません읽기 전용 멤버는 프리셋 프로젝트를 변경할 수 없습니다
@@ -413,9 +418,10 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.connect.from_thread来自 thread來自 threadFrom a threadスレッドから스레드에서 시작됨
   #|core-views.connect.single单会话單一工作階段Single session単一セッション단일 세션
   #|core-views.connect.turns{n} 轮{n} 輪1 turn{n} turns{n} ターン{n}턴
-  #|core-views.copies.alone再加一台 station 就会自动备份再加一台 station 就會自動備份Add another station and backups start by themselvesもう1台 station を追加すると自動でバックアップされますstation을 한 대 더 추가하면 자동으로 백업됩니다
+  #|core-views.copies.alone还没有其他 Station 能存备份還沒有其他 Station 能存備份No other station can store backups yetバックアップを保存できる他の Station がまだありません백업을 저장할 수 있는 다른 Station이 아직 없습니다
   #|core-views.copies.and、、, 、, 
   #|core-views.copies.andLast 和  和  and  と  및 
+  #|core-views.copies.declined其他 Station 现在都不接收备份其他 Station 現在都不接收備份No other station is accepting backups現在、バックアップを受け入れる他の Station がありません지금 백업을 받는 다른 Station이 없습니다
   #|core-views.copies.direct跨网直连轻量聊天备份跨網直連輕量聊天備份Lightweight chat backup over a direct connection別のネットワークに直接接続してチャットを軽量バックアップ다른 네트워크에 직접 연결해 채팅 간편 백업
   #|core-views.copies.done已备份到 {places} · {ago}已備份到 {places} · {ago}Backed up to {places} · {ago}{places} にバックアップ済み · {ago}{places}에 백업됨 · {ago}
   #|core-views.copies.full局域网完整备份區域網路完整備份Full LAN backupLAN での完全バックアップLAN 전체 백업
@@ -431,7 +437,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.copies.lanOriginals局域网备份（含原图，不含执行历史）區域網路備份（含原圖，不含執行記錄）LAN backup (originals, no agent activity)LAN バックアップ（元画像あり、実行履歴なし）LAN 백업(원본 이미지 포함, 실행 기록 제외)
   #|core-views.copies.light轻量聊天备份輕量聊天備份Lightweight chat backupチャットの軽量バックアップ채팅 간편 백업
   #|core-views.copies.lightDone聊天已轻量备份到 {places}（{ago}）聊天已輕量備份到 {places}（{ago}）Lightweight chat backup saved to {places} ({ago}){places} にチャットを軽量バックアップしました（{ago}）{places}에 채팅 간편 백업 완료 ({ago})
-  #|core-views.copies.none未配置备份目标未設定備份目標No backup target configuredバックアップ先が設定されていません설정된 백업 대상 없음
+  #|core-views.copies.none没有备份到其他 Station沒有備份到其他 StationNot backed up to other stations他の Station にはバックアップしていません다른 Station에 백업하지 않음
   #|core-views.copies.notYet还没备份好還沒備份好Not backed up yetまだバックアップされていません아직 백업되지 않음
   #|core-views.copies.offer{name} 的 {n} 个聊天{name} 的 {n} 個聊天{name}'s chat{name}'s {n} chats{name} の {n} 件のチャット{name}의 대화 {n}개
   #|core-views.copies.offerFrom{name} 的 {n} 个聊天 · 来自 {from}{name} 的 {n} 個聊天 · 來自 {from}{name}'s chat · from {from}{name}'s {n} chats · from {from}{name} の {n} 件のチャット · {from} より{name}의 대화 {n}개 · {from}에서
@@ -471,6 +477,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.copies.summary.acceptOff不接收他人备份不接收他人備份Declines copies他のバックアップを受け入れない백업본 수신 안 함
   #|core-views.copies.summary.acceptOn接收互备接收互備Accepts copiesバックアップを受け入れ백업본 수신 허용
   #|core-views.copies.summary.auto自动互备（2 台）自動互備（2 台）Auto (2 stations)自動相互バックアップ（2台）자동 백업(station 2대)
+  #|core-views.copies.summary.autoNone自动互备（没有 Station 接收）自動互備（沒有 Station 接收）Auto (no station accepts)自動相互バックアップ（受け入れる Station なし）자동 백업(받는 station 없음)
   #|core-views.copies.summary.manual手动互备：{places}手動互備：{places}Manual: {places}手動相互バックアップ：{places}수동: {places}
   #|core-views.copies.summary.off未开启互备未開啟互備Station backup off相互バックアップはオフStation 백업 꺼짐
   #|core-views.copies.taking.coming正在接收聊天正在接收聊天Receiving the chatsチャットを受信中대화 수신 중
@@ -517,6 +524,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.flow.group.hosted云上托管雲端託管Hostedクラウドホスト클라우드 호스팅
   #|core-views.flow.group.labs模型厂商模型廠商Model makersモデルプロバイダー모델 제공사
   #|core-views.flow.group.local本地本機Localローカル로컬
+  #|core-views.flow.group.pluginsRuntime 插件Runtime 外掛Runtime pluginsRuntime プラグインRuntime 플러그인
   #|core-views.flow.incomplete尚未填写完整尚未填寫完整Incomplete未入力の項目があります입력 미완료
   #|core-views.flow.keyAPI keyAPI keyAPI keyAPI キーAPI 키
   #|core-views.flow.key_cardAPI keyAPI keyAPI keyAPI キーAPI 키
@@ -548,6 +556,12 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.flow.qoder_login使用本站已有的 {name} 登录。首次登录请使用 {command}。使用本站已有的 {name} 登入。首次登入請使用 {command}。Uses the {name} login on this station. To sign in, use {command}.このステーションの {name} のログインを使用します。ログインするには {command} を使用してください。이 스테이션의 {name} 로그인을 사용합니다. 로그인하려면 {command}를 사용하세요.
   #|core-views.flow.region.china中国中國China中国중국
   #|core-views.flow.region.global国际國際Internationalグローバル글로벌
+  #|core-views.flow.runtime_plugin_args_without_command填写启动参数前请先填命令。填寫啟動參數前請先填命令。Enter a command before adding arguments.引数を入力する前にコマンドを入力してください。인자를 입력하기 전에 먼저 명령을 입력하세요.
+  #|core-views.flow.runtime_plugin_config_hint可选，按插件文档填写，每行写 key=value，支持字符串、整数、布尔值或 null（例如 secretRef=my_api_key）。選填，按外掛文件填寫，每行寫 key=value，支援字串、整數、布林值或 null（例如 secretRef=my_api_key）。Optional key=value lines per plugin docs (string, integer, boolean, or null; for example secretRef=my_api_key).任意。プラグインの案内に沿って 1 行に key=value を入力します（文字列、整数、真偽値、null。例: secretRef=my_api_key）。선택 사항입니다. 플러그인 문서에 따라 줄마다 key=value로 입력하며 문자열, 정수, 불리언, null을 지원합니다(예: secretRef=my_api_key).
+  #|core-views.flow.runtime_plugin_hint插件 {id}，使用 {transport}（{framing}）。外掛 {id}，使用 {transport}（{framing}）。Plugin {id} over {transport} with {framing}.プラグイン {id}（{transport}、{framing}）。플러그인 {id} ({transport}, {framing}).
+  #|core-views.flow.runtime_plugin_hint_plain插件 {id}，使用 {transport}。外掛 {id}，使用 {transport}。Plugin {id} over {transport}.プラグイン {id}（{transport}）。플러그인 {id} ({transport}).
+  #|core-views.flow.runtime_plugin_invalid_config运行配置格式不对：每行写 key=value，不要重复键名，只支持字符串、整数、布尔值或 null（总长不超过 1024 字节）。執行設定格式不對：每行寫 key=value，不要重複鍵名，只支援字串、整數、布林值或 null（總長不超過 1024 位元組）。Invalid runtime config. Use unique key=value lines with string, integer, boolean, or null values (max 1024 bytes).実行設定の形式が正しくありません。重複のない key=value で、文字列・整数・真偽値・null のみを指定してください（最大 1024 バイト）。실행 설정 형식이 올바르지 않습니다. 중복 없는 key=value 줄로 문자열, 정수, 불리언, null만 입력하세요(최대 1024바이트).
+  #|core-views.flow.runtime_transport_stdio标准输入输出標準輸入輸出standard I/O標準入出力표준 입출력
   #|core-views.flow.ultraGoogle AI Ultra · 合作工具Google AI Ultra · 合作工具Google AI Ultra · partner toolsGoogle AI Ultra · 提携ツールGoogle AI Ultra · 파트너 도구
   #|core-views.flow.ultra_terms使用 Google AI Ultra 额度时，请求按 Google 的 Unpaid Services 条款处理，Google 可能记录和审阅提示词与回复。使用 Google AI Ultra 額度時，請求按 Google 的 Unpaid Services 條款處理，Google 可能記錄和審閱提示詞與回覆。Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses.Google AI Ultra プランでのリクエストには Google の Unpaid Services 規約が適用され、Google がプロンプトと応答を記録・確認する場合があります。Google AI Ultra 요금제로 보내는 요청에는 Google의 Unpaid Services 약관이 적용되며, Google이 프롬프트와 응답을 기록하고 검토할 수 있습니다.
   #|core-views.flow.unknown_provider未知服务商未知服務商Unknown provider不明なプロバイダー알 수 없는 제공자
@@ -563,11 +577,11 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.flow.wait请等待当前操作完成請等待目前操作完成Wait for the current step to finish現在の処理が完了するまでお待ちください현재 작업이 완료될 때까지 기다려 주세요
   #|core-views.groupGroupGroupGroupGroupGroup
   #|core-views.install.action安装安裝Installインストール설치
-  #|core-views.install.failed无法安装 {name}無法安裝 {name}Couldn't install {name}{name} をインストールできませんでした{name} 설치에 실패했습니다
+  #|core-views.install.failed{name} 没装上{name} 沒裝上Couldn't install {name}{name} をインストールできませんでした{name}을(를) 설치하지 못했습니다
   #|core-views.install.installed已安装 {name}已安裝 {name}{name} installed{name} をインストール済み{name} 설치됨
   #|core-views.install.installing正在安装 {name}正在安裝 {name}Installing {name}{name} をインストール中{name} 설치 중
-  #|core-views.install.managers_only需由 workspace 的 owner 或管理员安装需由 workspace 的 owner 或管理員安裝A workspace owner or admin needs to install itワークスペースのオーナーまたは管理者によるインストールが必要です워크스페이스 소유자 또는 관리자가 설치해야 합니다
-  #|core-views.install.missing此 station 尚未安装 {name}此 station 尚未安裝 {name}{name} isn't installed on this stationこの station には {name} がインストールされていません이 station에 {name}이(가) 설치되어 있지 않습니다
+  #|core-views.install.managers_only让 workspace 的 owner 或管理员来装請 workspace 的 owner 或管理員來裝A workspace owner or admin needs to install itワークスペースのオーナーまたは管理者によるインストールが必要です워크스페이스 소유자 또는 관리자가 설치해야 합니다
+  #|core-views.install.missing这台 station 还没装 {name}這台 station 還沒裝 {name}{name} isn't installed on this stationこの station には {name} がインストールされていません이 station에 {name}이(가) 설치되어 있지 않습니다
   #|core-views.install.retry重试重試Retry再試行다시 시도
   #|core-views.joinable.needsLock「{workspace}」已开安全模式「{workspace}」已開安全模式Security mode on in “{workspace}”「{workspace}」でセキュリティモード有効“{workspace}” 보안 모드 켜짐
   #|core-views.joinable.offline离线離線offlineオフライン오프라인
@@ -623,6 +637,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.move.stopped.orBack把「{what}」迁回这里：在账号那一行把「{what}」遷回這裡：在帳號那一行Bring “{what}” back here: on its row under accountsアカウント一覧の該当行から「{what}」をここに戻せます계정 목록의 해당 줄에서 ‘{what}’ 항목을 여기로 다시 이전하세요
   #|core-views.move.summary.failed{n} 项失败{n} 項失敗1 failed{n} failed{n} 件失敗{n}개 실패
   #|core-views.move.summary.moving迁移中 · {module}「{label}」遷移中 · {module}「{label}」Moving · {module} “{label}”移行中 · {module}「{label}」이전 중 · {module} ‘{label}’
+  #|core-views.move.summary.notWhole{n} 个对话没带全{n} 個對話沒帶全{n} chat did not move whole{n} chats did not move whole{n} 件のチャットは一部未移行대화 {n}개는 일부만 옮겨짐
   #|core-views.move.summary.stopped{n} 项已停{n} 項已停1 stopped{n} stopped{n} 件停止中{n}개 중지됨
   #|core-views.move.summary.title迁移遷移Moving移行이전
   #|core-views.move.summary.to迁移到 {name}遷移到 {name}Moving to {name}{name} へ移行中{name}(으)로 이전 중
@@ -636,32 +651,97 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.move.why.stable正式版：在它的「软件与更新」里打开「测试版」后可选正式版：在它的「軟體與更新」裡開啟「測試版」後可選Stable release: turn on Beta under its Software安定版：「ソフトウェアとアップデート」でベータ版を有効にすると選択できます정식 버전: 해당 기기의 ‘소프트웨어’에서 베타를 켜면 선택할 수 있습니다
   #|core-views.named_error{name}：{error}{name}：{error}{name}: {error}{name}: {error}{name}: {error}
   #|core-views.new_chat新对话新對話New chat新規チャット새 대화
-  #|core-views.notice.accountCap⏳ 排队中 · 「{profile}」并发已满（{active}/{cap}）⏳ 排隊中 · 「{profile}」並行已滿（{active}/{cap}）⏳ Queued · “{profile}” at cap ({active}/{cap})⏳ 待機中 · 「{profile}」上限到達（{active}/{cap}）⏳ 대기 중 · “{profile}” 한도 도달 ({active}/{cap})
-  #|core-views.notice.accountCapProtection⏳ 排队中 · 「{profile}」新号保护（{active}/{cap}）⏳ 排隊中 · 「{profile}」新帳號保護（{active}/{cap}）⏳ Queued · “{profile}” in protection ({active}/{cap})⏳ 待機中 · 「{profile}」新規保護中（{active}/{cap}）⏳ 대기 중 · “{profile}” 신규 보호 ({active}/{cap})
-  #|core-views.notice.accountCapProtectionShort⏳ 排队中 · 新号保护（{active}/{cap}）⏳ 排隊中 · 新帳號保護（{active}/{cap}）⏳ Queued · protection ({active}/{cap})⏳ 待機中 · 新規保護中（{active}/{cap}）⏳ 대기 중 · 신규 보호 ({active}/{cap})
-  #|core-views.notice.accountCapShort⏳ 排队中 · 并发已满（{active}/{cap}）⏳ 排隊中 · 並行已滿（{active}/{cap}）⏳ Queued · at cap ({active}/{cap})⏳ 待機中 · 上限到達（{active}/{cap}）⏳ 대기 중 · 한도 도달 ({active}/{cap})
-  #|core-views.notice.authFailed账号认证失败帳號驗證失敗Sign-in failed認証に失敗しました계정 인증 실패
-  #|core-views.notice.authNamed「{name}」认证失败「{name}」驗證失敗{name} sign-in failed「{name}」の認証に失敗しました"{name}" 인증 실패
-  #|core-views.notice.codexMissingTools无法启动 agent：Codex 缺少执行组件，无法使用工具無法啟動 agent：Codex 缺少執行元件，無法使用工具Couldn't start the agent: Codex is missing a component its tools needagent を起動できませんでした：Codex のツールに必要な実行コンポーネントが不足していますagent를 시작할 수 없습니다: Codex에 도구 실행에 필요한 구성 요소가 없습니다
-  #|core-views.notice.codexNoNewVersion没有可用的更新版本沒有可用的新版 CodexNo newer Codex version is available利用可能な新しい Codex バージョンがありません사용 가능한 새 Codex 버전이 없습니다
-  #|core-views.notice.codexStillOldCodex 更新后仍不支持此模型Codex 更新後仍不支援此模型Codex still doesn't support this model after the update更新後も Codex がこのモデルに対応していません업데이트 후에도 Codex가 이 모델을 지원하지 않습니다
-  #|core-views.notice.codexUpdateFailedCodex 更新失败：{why}Codex 更新失敗：{why}Couldn't update Codex: {why}Codex の更新に失敗しました：{why}Codex 업데이트 실패: {why}
-  #|core-views.notice.codexUpdateFailedBareCodex 更新失败Codex 更新失敗Couldn't update CodexCodex の更新に失敗しましたCodex 업데이트 실패
-  #|core-views.notice.codexVersionUnknown无法确认更新后的 Codex 版本無法確認更新後的 Codex 版本Couldn't verify the updated Codex version更新後の Codex バージョンを確認できませんでした업데이트된 Codex 버전을 확인할 수 없습니다
-  #|core-views.notice.overage「{profile}」已开始使用积分 · 剩余 {credits}「{profile}」已開始使用點數 · 剩餘 {credits}“{profile}” · using credits ({credits} left)「{profile}」クレジット使用開始 · 残り {credits}"{profile}" 크레딧 사용 시작 · 잔액 {credits}
-  #|core-views.notice.overageShort已开始使用积分 · 剩余 {credits}已開始使用點數 · 剩餘 {credits}Using credits ({credits} left)クレジット使用開始 · 残り {credits}크레딧 사용 시작 · 잔액 {credits}
-  #|core-views.notice.overageUnlimited「{profile}」已开始使用积分（不限额）「{profile}」已開始使用點數（不限額）“{profile}” · using credits (unlimited)「{profile}」クレジット使用開始（無制限）"{profile}" 크레딧 사용 시작 (무제한)
-  #|core-views.notice.overageUnlimitedShort已开始使用积分（不限额）已開始使用點數（不限額）Using credits (unlimited)クレジット使用開始（無制限）크레딧 사용 시작 (무제한)
-  #|core-views.notice.regionRefused模型服务不支持此 station 所在地区模型服務不支援此 station 所在地區The provider doesn't serve this station's regionモデルサービスがこの station の地域に対応していません모델 서비스가 이 station의 지역을 지원하지 않습니다
+  #|core-views.notice.accountCap账号「{profile}」同时跑的任务满了，先排队帳號「{profile}」同時跑的任務滿了，先排隊“{profile}” hit its task limit, so this was queuedアカウント「{profile}」の同時実行が上限に達したため、順番待ちになりました“{profile}”의 동시 실행 한도가 차서 대기열에 넣었습니다
+  #|core-views.notice.accountCapChoiceNote最多同时跑 {cap} 个。换账号会重开会话，聊天记录还在最多同時跑 {cap} 個。換帳號會重開會話，聊天記錄還在It runs up to {cap} at once. Switching accounts starts a new model session; the chat history stays同時に実行できるのは {cap} 件までです。アカウントを変えるとモデルのセッションは新しくなりますが、チャット履歴は残ります동시에 최대 {cap}개까지 실행합니다. 계정을 바꾸면 모델 세션이 새로 시작되지만 대화 기록은 남습니다
+  #|core-views.notice.accountCapNoOther没有别的账号能接手，留在原来的账号排队沒有別的帳號能接手，留在原來的帳號排隊No other account could take over, so this stayed queued on the original one引き継げる別のアカウントがないため、元のアカウントで順番待ちのままにしました이어받을 다른 계정이 없어 원래 계정의 대기열에 그대로 두었습니다
+  #|core-views.notice.accountCapNote最多同时跑 {cap} 个，可以在账号设置里改最多同時跑 {cap} 個，可以在帳號設定裡改It runs up to {cap} at once; you can change that in the account's settings同時に実行できるのは {cap} 件までです。アカウント設定で変更できます동시에 최대 {cap}개까지 실행합니다. 계정 설정에서 바꿀 수 있습니다
+  #|core-views.notice.accountCapProtectionChoiceNote新号保护期内最多同时跑 {cap} 个。换账号会重开会话，聊天记录还在新帳號保護期內最多同時跑 {cap} 個。換帳號會重開會話，聊天記錄還在New-account protection keeps it to {cap} at once. Switching accounts starts a new model session; the chat history stays新規アカウントの保護期間中は同時に {cap} 件までです。アカウントを変えるとモデルのセッションは新しくなりますが、チャット履歴は残ります새 계정 보호 기간에는 동시에 최대 {cap}개까지 실행합니다. 계정을 바꾸면 모델 세션이 새로 시작되지만 대화 기록은 남습니다
+  #|core-views.notice.accountCapProtectionNote新号保护期内最多同时跑 {cap} 个，可以在账号设置里关掉保护新帳號保護期內最多同時跑 {cap} 個，可以在帳號設定裡關掉保護New-account protection keeps it to {cap} at once; you can turn that off in the account's settings新規アカウントの保護期間中は同時に {cap} 件までです。アカウント設定で保護をオフにできます새 계정 보호 기간에는 동시에 최대 {cap}개까지 실행합니다. 계정 설정에서 보호를 끌 수 있습니다
+  #|core-views.notice.afresh已换新上下文已換新上下文Context started afresh新しいコンテキストに切り替えました새 컨텍스트로 전환했습니다
+  #|core-views.notice.afreshCold缓存过期了，已自动换新上下文快取過期了，已自動換新上下文The cache had expired, so the context started afreshキャッシュの有効期限が切れたため、新しいコンテキストに自動で切り替えました캐시가 만료되어 새 컨텍스트로 자동 전환했습니다
+  #|core-views.notice.afreshCompactions上下文压缩了多次，已自动换新上下文壓縮了多次，已自動換新The context had been compacted repeatedly, so it started afreshコンテキストが繰り返し圧縮されたため、新しいコンテキストに自動で切り替えました컨텍스트가 여러 번 압축되어 새 컨텍스트로 자동 전환했습니다
+  #|core-views.notice.afreshContinuing已换新上下文，任务接着做已換新上下文，任務接著做Context started afresh, and the task went on in it新しいコンテキストに切り替え、タスクを続行しました새 컨텍스트로 전환하고 작업을 이어서 진행했습니다
+  #|core-views.notice.afreshRefusedCodex 拒绝了原来的上下文，已自动换新Codex 拒絕了原來的上下文，已自動換新Codex refused the old context, so a new one was startedCodex が元のコンテキストを拒否したため、新しいコンテキストに自動で切り替えましたCodex가 기존 컨텍스트를 거부하여 새 컨텍스트로 자동 전환했습니다
+  #|core-views.notice.afreshWaiting已换新上下文，等待和后台任务都保留了已換新上下文，等待和背景任務都保留了Context started afresh; the wait and background tasks were kept新しいコンテキストに切り替えました。待機とバックグラウンドのタスクは保持しています새 컨텍스트로 전환했습니다. 대기와 백그라운드 작업은 유지했습니다
+  #|core-views.notice.authBackNote这个账号又能用了，点重试就会接着做這個帳號又能用了，點重試就會接著做The account works again. Press Retry to continueこのアカウントはまた使えます。「再試行」を押すと続行します이 계정을 다시 쓸 수 있습니다. ‘다시 시도’를 누르면 이어서 진행합니다
+  #|core-views.notice.authFailed账号的登录失效了帳號的登入失效了The account was signed outアカウントのサインインが切れました계정 로그인이 만료되었습니다
+  #|core-views.notice.authNamed账号「{name}」的登录失效了帳號「{name}」的登入失效了“{name}” was signed outアカウント「{name}」のサインインが切れました“{name}” 로그인이 만료되었습니다
+  #|core-views.notice.authNote重新登录后，再发一条消息就会接着做重新登入後，再發一則訊息就會接著做After signing in, send a message to continueサインインし直してからメッセージを送ると続行します다시 로그인한 뒤 메시지를 보내면 이어서 진행합니다
+  #|core-views.notice.blocked模型服务拦截了这台 station 的网络模型服務攔截了這台 station 的網路The model service blocked this station's networkモデルサービスがこの station のネットワークをブロックしました모델 서비스가 이 station의 네트워크를 차단했습니다
+  #|core-views.notice.blockedNote换一个网络出口再继续換一個網路出口再繼續Switch to another network, then continue別のネットワークに切り替えてから続行してください다른 네트워크로 바꾼 뒤 계속하세요
+  #|core-views.notice.borrowNotLent{host} 暂时没有借出账号{host} 暫時沒有借出帳號{host} didn't lend its account{host} がアカウントを貸し出しませんでした{host}에서 계정을 빌려주지 않았습니다
+  #|core-views.notice.borrowOffline借用账号所在的 {host} 离线了借用帳號所在的 {host} 離線了{host}, which lends the account, went offlineアカウントを貸し出している {host} がオフラインになりました계정을 빌려준 {host}이(가) 오프라인이 되었습니다
+  #|core-views.notice.borrowUnanswered借用账号所在的 station 没有回应，可能离线了借用帳號所在的 station 沒有回應，可能離線了The station lending the account didn't answer; it may be offlineアカウントを貸し出している station から応答がありませんでした。オフラインの可能性があります계정을 빌려준 station이 응답하지 않았습니다. 오프라인일 수 있습니다
+  #|core-views.notice.callsCapped账号「{profile}」这一小时的调用次数满了帳號「{profile}」這一小時的呼叫次數滿了“{profile}” hit its hourly call limitアカウント「{profile}」がこの 1 時間の呼び出し上限に達しました“{profile}”이(가) 시간당 호출 한도에 도달했습니다
+  #|core-views.notice.callsCappedNote已用 {active} 次，上限 {cap} 次已用 {active} 次，上限 {cap} 次{active} of {cap} calls used{cap} 回のうち {active} 回を使用{cap}회 중 {active}회 사용
+  #|core-views.notice.callsCappedStopped账号「{profile}」这一小时的调用次数满了，这轮停下了帳號「{profile}」這一小時的呼叫次數滿了，這輪停下了“{profile}” hit its hourly call limit, so this turn stoppedアカウント「{profile}」がこの 1 時間の呼び出し上限に達したため、このターンは停止しました“{profile}”이(가) 시간당 호출 한도에 도달해 이번 턴이 멈췄습니다
+  #|core-views.notice.callsUnknown查不到账号「{profile}」这一小时调用了多少次查不到帳號「{profile}」這一小時呼叫了多少次Couldn't check how many calls “{profile}” made this hourアカウント「{profile}」のこの 1 時間の呼び出し回数を確認できませんでした“{profile}”의 이번 시간 호출 횟수를 확인하지 못했습니다
+  #|core-views.notice.cannotStart没能启动 agent沒能啟動 agentCouldn't start the agentagent を起動できませんでしたagent를 시작하지 못했습니다
+  #|core-views.notice.cleared已清空上下文已清空上下文Context clearedコンテキストを消去しました컨텍스트를 비웠습니다
+  #|core-views.notice.codexDifferentPath这个账号用的是另一份 Codex，不能在这里更新這個帳號用的是另一份 Codex，不能在這裡更新This account uses another copy of Codex, which can't be updated hereこのアカウントは別の Codex を使っているため、ここでは更新できません이 계정은 다른 Codex를 사용하므로 여기서 업데이트할 수 없습니다
+  #|core-views.notice.codexMissingToolsCodex 缺少执行组件，agent 没能启动Codex 缺少執行元件，agent 沒能啟動Codex was missing a component, so the agent couldn't startCodex の実行コンポーネントが不足しているため、agent を起動できませんでしたCodex 구성 요소가 없어 agent를 시작하지 못했습니다
+  #|core-views.notice.codexNoNewVersionCodex 已经是最新版，还是用不了这个模型Codex 已經是最新版，還是用不了這個模型Codex was already the newest version and still couldn't use this modelCodex は最新版でしたが、このモデルに対応していませんでしたCodex가 이미 최신 버전이었지만 이 모델을 지원하지 않았습니다
+  #|core-views.notice.codexStillOldCodex 更新后还是用不了这个模型Codex 更新後還是用不了這個模型Codex still couldn't use this model after the update更新後も Codex はこのモデルに対応していませんでした업데이트 후에도 Codex가 이 모델을 지원하지 않았습니다
+  #|core-views.notice.codexUpdateFailedCodex 没更新成功Codex 沒更新成功Couldn't update CodexCodex をアップデートできませんでしたCodex를 업데이트하지 못했습니다
+  #|core-views.notice.codexUpdatingCodex 版本太旧，已开始更新Codex 版本太舊，已開始更新Codex was out of date, so an update startedCodex のバージョンが古いため、アップデートを開始しましたCodex 버전이 오래되어 업데이트를 시작했습니다
+  #|core-views.notice.codexVersionUnknown没能确认 Codex 更新后的版本沒能確認 Codex 更新後的版本Couldn't confirm the updated Codex version更新後の Codex のバージョンを確認できませんでした업데이트된 Codex 버전을 확인하지 못했습니다
+  #|core-views.notice.compactFailed没能压缩上下文沒能壓縮上下文Couldn't compact the contextコンテキストを圧縮できませんでした컨텍스트를 압축하지 못했습니다
+  #|core-views.notice.context这段对话太长，超出了模型的上限這段對話太長，超出了模型的上限This chat got too long for the modelチャットが長くなりすぎて、モデルの上限を超えました대화가 너무 길어 모델의 한도를 넘었습니다
+  #|core-views.notice.contextNote先压缩上下文，再继续先壓縮上下文，再繼續Compact the context, then continueコンテキストを圧縮してから続行してください컨텍스트를 압축한 뒤 계속하세요
+  #|core-views.notice.cutOffRestartstation 重启了，这轮没做完station 重新啟動了，這輪沒做完The station restarted before this turn finishedstation の再起動により、このターンは途中で終わりましたstation이 다시 시작되어 이번 턴을 끝내지 못했습니다
+  #|core-views.notice.denied模型服务拒绝了请求（403）模型服務拒絕了請求（403）The model service refused the request (403)モデルサービスがリクエストを拒否しました（403）모델 서비스가 요청을 거부했습니다(403)
+  #|core-views.notice.deniedNote没有说明原因，可以再试一次沒有說明原因，可以再試一次It gave no reason; you can try again理由は示されませんでした。もう一度お試しください이유는 알려 주지 않았습니다. 다시 시도해 보세요
+  #|core-views.notice.exitedagent 意外退出了agent 意外結束了The agent exited unexpectedlyagent が予期せず終了しましたagent가 예기치 않게 종료되었습니다
+  #|core-views.notice.failed这轮出错了這輪出錯了This turn failedこのターンでエラーが発生しました이번 턴에서 오류가 발생했습니다
+  #|core-views.notice.goOnNote再发一条消息就会接着做再發一則訊息就會接著做Send a message to continueメッセージを送ると続行します메시지를 보내면 이어서 진행합니다
+  #|core-views.notice.limitAccount这个账号的额度用完了這個帳號的額度用完了This account ran out of quotaこのアカウントの利用枠を使い切りました이 계정의 한도를 모두 사용했습니다
+  #|core-views.notice.limitModel这个账号的 {model} 额度用完了這個帳號的 {model} 額度用完了This account ran out of {model} quotaこのアカウントの {model} の利用枠を使い切りました이 계정의 {model} 한도를 모두 사용했습니다
+  #|core-views.notice.model模型服务出错了模型服務出錯了The model service failedモデルサービスでエラーが発生しました모델 서비스에서 오류가 발생했습니다
+  #|core-views.notice.modelLimit{model} 的专属额度用完了{model} 的專屬額度用完了{model}'s own quota ran out{model} 専用の利用枠を使い切りました{model} 전용 한도를 모두 사용했습니다
+  #|core-views.notice.modelLimitNote换个模型现在就能聊換個模型現在就能聊Switch models to continue nowモデルを変えれば今すぐ続けられます모델을 바꾸면 지금 바로 이어갈 수 있습니다
+  #|core-views.notice.network和模型服务的连接断了，这轮停下了和模型服務的連線斷了，這輪停下了Lost the connection to the model service, so this turn stoppedモデルサービスとの接続が切れ、このターンは停止しました모델 서비스와의 연결이 끊겨 이번 턴이 멈췄습니다
+  #|core-views.notice.networkRetrying和模型服务的连接断了和模型服務的連線斷了Lost the connection to the model serviceモデルサービスとの接続が切れました모델 서비스와의 연결이 끊겼습니다
+  #|core-views.notice.noResult这轮没有发消息就停了這輪沒有發訊息就停了This turn stopped without a messageこのターンはメッセージを送らずに停止しました이번 턴은 메시지 없이 멈췄습니다
+  #|core-views.notice.noResultSaid这轮没有发消息，停下时写到这里這輪沒有發訊息，停下時寫到這裡This turn stopped without a message; this is where it got toこのターンはメッセージを送らずに停止しました。ここまで書いていました이번 턴은 메시지 없이 멈췄습니다. 여기까지 작성했습니다
+  #|core-views.notice.openTimedOutagent 启动超时，这轮停下了agent 啟動逾時，這輪停下了The agent took too long to start, so this turn stoppedagent の起動に時間がかかりすぎ、このターンは停止しましたagent 시작 시간이 초과되어 이번 턴이 멈췄습니다
+  #|core-views.notice.openTimedOutRetryingagent 启动超时了agent 啟動逾時了The agent took too long to startagent の起動に時間がかかりすぎましたagent 시작 시간이 초과되었습니다
+  #|core-views.notice.overage「{profile}」开始用积分了，还剩 {credits}「{profile}」開始用點數了，還剩 {credits}“{profile}” started using credits, {credits} left「{profile}」がクレジットの使用を開始しました（残り {credits}）“{profile}”에서 크레딧 사용을 시작했습니다(잔액 {credits})
+  #|core-views.notice.overageBudget「{profile}」的月度额度用完了，开始用额外预算「{profile}」的月度額度用完了，開始用額外預算“{profile}” used up its monthly allowance and started on its extra budget「{profile}」が月間枠を使い切り、追加予算の使用を開始しました“{profile}”의 월 한도를 모두 사용해 추가 예산을 쓰기 시작했습니다
+  #|core-views.notice.overageUnlimited「{profile}」开始用积分了（不限额）「{profile}」開始用點數了（不限額）“{profile}” started using credits (unlimited)「{profile}」がクレジットの使用を開始しました（無制限）“{profile}”에서 크레딧 사용을 시작했습니다(무제한)
+  #|core-views.notice.overloaded模型满载了模型滿載了The model was at capacityモデルが混雑していました모델이 혼잡했습니다
+  #|core-views.notice.rateLimit额度用完了額度用完了Ran out of quota利用枠を使い切りました한도를 모두 사용했습니다
+  #|core-views.notice.reassignNone没有别的账号能接手沒有別的帳號能接手No other account could take over引き継げる別のアカウントがありませんでした이어받을 다른 계정이 없었습니다
+  #|core-views.notice.reassignNoneNote可以换个模型，或者加个账号可以換個模型，或者加個帳號Pick another model, or add an accountモデルを変えるか、アカウントを追加してください모델을 바꾸거나 계정을 추가하세요
+  #|core-views.notice.reassignPinned这个对话固定用这个账号，没有换這個對話固定用這個帳號，沒有換This chat keeps to its account, so it wasn't switchedこのチャットはアカウントが固定されているため、切り替えませんでした이 대화는 계정이 고정되어 있어 바꾸지 않았습니다
+  #|core-views.notice.reassignPinnedNote想换的话，把账号改成「自动分配」想換的話，把帳號改成「自動分配」To let it switch, set its account to Auto切り替えるには、アカウントを「自動割り当て」にしてください바꾸려면 계정을 ‘자동 배정’으로 설정하세요
+  #|core-views.notice.regionRefused这台 station 所在的地区用不了这个模型服务這台 station 所在的地區用不了這個模型服務The model service isn't available in this station's regionこの station の地域ではこのモデルサービスを利用できません이 station이 있는 지역에서는 이 모델 서비스를 사용할 수 없습니다
+  #|core-views.notice.regionRefusedNote设好代理后，再发一条消息就会接着做設好代理伺服器後，再發一則訊息就會接著做After setting a proxy, send a message to continueプロキシを設定してからメッセージを送ると続行します프록시를 설정한 뒤 메시지를 보내면 이어서 진행합니다
+  #|core-views.notice.repairFailed{name} 没修好{name} 沒修好Couldn't repair {name}{name} を修復できませんでした{name}을(를) 복구하지 못했습니다
   #|core-views.notice.repairNpm用 npm 修复用 npm 修復Repair with npmnpm で修復npm으로 복구
-  #|core-views.notice.repairing正在修复…正在修復…Repairing…修復中…복구 중…
-  #|core-views.notice.repairingPercent正在修复 {percent}%正在修復 {percent}%Repairing {percent}%修復中 {percent}%복구 중 {percent}%
+  #|core-views.notice.repairing正在修复 {name}正在修復 {name}Repairing {name}{name} を修復中{name} 복구 중
+  #|core-views.notice.retryStopped已停止自动重试已停止自動重試Automatic retry stopped自動再試行を停止しました자동 재시도를 중지했습니다
+  #|core-views.notice.runtimeMissing这台 station 没装 {name}這台 station 沒裝 {name}{name} wasn't installed on this stationこの station には {name} がインストールされていませんでした이 station에 {name}이(가) 설치되어 있지 않았습니다
   #|core-views.notice.setProxy设置代理設定代理伺服器Set proxyプロキシを設定프록시 설정
   #|core-views.notice.signInAgain重新登录重新登入Sign in again再度サインイン다시 로그인
+  #|core-views.notice.silentRetryingagent 很久没有回应agent 很久沒有回應No answer from the agent for a long timeagent から長時間応答がありませんでしたagent가 오랫동안 응답하지 않았습니다
   #|core-views.notice.softwareSettings软件设置軟體設定Software settingsソフトウェア設定소프트웨어 설정
+  #|core-views.notice.startUnansweredCodex 没有回应，已经停下Codex 沒有回應，已經停下Codex didn't answer, so it was stoppedCodex から応答がなく、停止しましたCodex가 응답하지 않아 중지했습니다
+  #|core-views.notice.startUnansweredNote可能已经做了一部分，重试前先看看做到哪了可能已經做了一部分，重試前先看看做到哪了It may have done part of the work; check before you retry一部の作業が済んでいる可能性があります。再試行の前に確認してください일부 작업이 이미 진행되었을 수 있으니 다시 시도하기 전에 확인하세요
+  #|core-views.notice.stoppedChat对话暂停了，在等「{item}」對話暫停了，在等「{item}」This chat was paused to wait for “{item}”「{item}」を待つため、このチャットは一時停止しました“{item}”을(를) 기다리느라 이 대화가 일시 중지되었습니다
+  #|core-views.notice.stoppedChatHereNote它已经迁走了。把它迁回「{here}」，或者把这个对话迁到它所在的 station，就能继续。你说的话都留着它已經遷走了。把它遷回「{here}」，或者把這個對話遷到它所在的 station，就能繼續。你說的話都留著It was moved away. To continue, move it back to “{here}”, or move this chat to its station. Your messages are kept別の station に移されました。「{here}」に戻すか、このチャットを同じ station に移すと続行できます。送ったメッセージは残っています다른 station으로 옮겨졌습니다. “{here}”(으)로 되돌리거나 이 대화를 그 station으로 옮기면 계속할 수 있습니다. 보낸 메시지는 그대로 남아 있습니다
+  #|core-views.notice.stoppedChatNote它在「{there}」上。把它迁回「{here}」，或者把这个对话迁过去，就能继续。你说的话都留着它在「{there}」上。把它遷回「{here}」，或者把這個對話遷過去，就能繼續。你說的話都留著It's on “{there}” now. To continue, move it back to “{here}”, or move this chat there. Your messages are keptいまは「{there}」にあります。「{here}」に戻すか、このチャットを移すと続行できます。送ったメッセージは残っています지금은 “{there}”에 있습니다. “{here}”(으)로 되돌리거나 이 대화를 그쪽으로 옮기면 계속할 수 있습니다. 보낸 메시지는 그대로 남아 있습니다
+  #|core-views.notice.thenCalls降下来就接着做降下來就接著做Continues once that drops上限を下回ると続行します한도 아래로 내려가면 이어서 진행합니다
+  #|core-views.notice.thenCount查到就接着做查到就接著做Continues once that's known確認でき次第続行します확인되면 이어서 진행합니다
+  #|core-views.notice.thenHost连上就接着做連上就接著做Continues once it's backつながり次第続行します연결되면 이어서 진행합니다
+  #|core-views.notice.thenRefill恢复后接着做恢復後接著做Continues once it refills回復すると続行します회복되면 이어서 진행합니다
+  #|core-views.notice.thenRetry稍后自动重试稍後自動重試Retries by itself soonまもなく自動で再試行します잠시 후 자동으로 다시 시도합니다
+  #|core-views.notice.thenSlot有空位就开始有空位就開始Starts once a slot opens空き次第開始します자리가 나면 시작합니다
+  #|core-views.notice.toolsOutOfReach{runtime} 连不上 station 的工具{runtime} 連不上 station 的工具{runtime} couldn't reach the station's tools{runtime} が station のツールに接続できませんでした{runtime}이(가) station의 도구에 연결하지 못했습니다
+  #|core-views.notice.toolsOutOfReachNote换个运行时或账号，再发一条消息就会接着做換個執行環境或帳號，再發一則訊息就會接著做Switch the runtime or account, then send a message to continueランタイムかアカウントを変えてからメッセージを送ると続行します런타임이나 계정을 바꾼 뒤 메시지를 보내면 이어서 진행합니다
   #|core-views.notice.update更新更新Updateアップデート업데이트
-  #|core-views.notice.updating正在更新…正在更新…Updating…アップデート中…업데이트 중…
-  #|core-views.notice.updatingPercent正在更新 {percent}%正在更新 {percent}%Updating {percent}%アップデート中 {percent}%업데이트 중 {percent}%
+  #|core-views.notice.updateFailed{name} 没更新成功{name} 沒更新成功Couldn't update {name}{name} をアップデートできませんでした{name}을(를) 업데이트하지 못했습니다
+  #|core-views.notice.updating正在更新 {name}正在更新 {name}Updating {name}{name} をアップデート中{name} 업데이트 중
+  #|core-views.notice.vaultReused用了密钥「{name}」，你之前允许过用了金鑰「{name}」，你之前允許過Used the secret “{name}”, as you allowed before以前の許可に基づき、シークレット「{name}」を使用しました이전에 허용한 대로 시크릿 “{name}”을(를) 사용했습니다
   #|core-views.opened创建了 {n} 个对话建立了 {n} 個對話Created 1 chatCreated {n} chats{n} 件のチャットを作成대화 {n}개 생성함
   #|core-views.opener由「{title}」创建由「{title}」建立Created by “{title}”「{title}」が作成“{title}”에서 생성됨
   #|core-views.outbox.uploading正在上传 {percent}%正在上傳 {percent}%Uploading {percent}%アップロード中 {percent}%업로드 중 {percent}%
@@ -835,6 +915,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.present.profile.models_enabled{enabled} / {total} 个模型{enabled} / {total} 個模型{enabled} of {total} models{enabled} / {total} モデル모델 {enabled} / {total}개
   #|core-views.present.profile.never_checked尚未检查尚未檢查Not checked yet未確認아직 확인 안 됨
   #|core-views.present.profile.no_models尚未列出模型尚未列出模型No models listed yetモデルはまだ表示されていません아직 표시된 모델 없음
+  #|core-views.present.profile.runtimePluginRuntime 插件Runtime 外掛Runtime pluginRuntime プラグインRuntime 플러그인
   #|core-views.present.profile.serving.failed启动失败啟動失敗Failed to start起動に失敗시작 실패
   #|core-views.present.profile.serving.failed_why启动失败：{error}啟動失敗：{error}Failed to start: {error}起動に失敗：{error}시작 실패: {error}
   #|core-views.present.profile.serving.starting启动中啟動中Starting起動中시작 중

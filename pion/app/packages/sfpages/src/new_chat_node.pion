@@ -151,13 +151,9 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
     sfbase::draft_given(draft)
     true
   })
-  // (⌘U as on a chat's page: the system's file picker for its draft, as its ＋ does, not while it is being sent)
-  .on_action("composer.file", fn(_) {
-    guard !signals::untracked(going) && !signals::untracked(fn() { wr.starting.get() }) else { return false }
-    pick_files(wr)
-    true
-  })
   |> ignore
+  // (⌘U as on a chat's page: the system's file picker for its draft, as its ＋ does, not while it is being sent)
+  sfbase::menu_action(v, "composer.file", fn() { pick_files(wr) }, can=fn() { !going() && !wr.starting.get() })
   let topic = fn() { src.topic("newChat", new_chat_asked(w.id)).get() }
   // (as it was sent while it leaves: what the core says of it since is the chat's)
   let view = fn() {
@@ -461,9 +457,9 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
   let composes = fn() { !(on.going)() && (own || !((on.held)() && on.address() == "")) }
   ui::paths_into(v, w_draft.field, fn(paths) {
     if signals::untracked(composes) {
-      sfbase::files_into_many(draft, sfbase::finder_dragged(on.src, paths))
+      sfbase::files_into_many(draft, sfbase::finder_dragged(on.src, on.w.id, paths))
     }
-  }, takes=fn() { signals::untracked(composes) && sfbase::finder_by_station_in(on.w.id) })
+  }, takes=fn() { signals::untracked(composes) && sfbase::finder_by_station_in(on.src, on.w.id) })
   |> ui::files_into(w_draft.field, fn(files) {
     if signals::untracked(composes) {
       sfbase::picked_files_into(draft, files)
@@ -1099,7 +1095,8 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
   // (gone as the page leaves (sent: it becomes its chat): its draft's composer let go of in that frame, what it read
   // with it; its room kept as tall as it was laid out, so that nothing under it moves as it goes, its choices fading
   // out in it along choices_out, as they were over it)
-  c.pick(fn() { !(on.going)() }, at_once=true, fn(p, stays) {
+  c.pick(fn() { (!(on.going)(), sfbase::writings_gen.get()) }, at_once=true, fn(p, k) {
+    let stays = k.0
     guard stays else {
       // (its choices as wide as the composer's were as it was laid out: a room of its own would be what it holds
       // (lined up in the middle, not stretched), a composer's inset narrower each layout, its choices dropping words
@@ -1277,7 +1274,7 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
           let sub = sf::t("android-chat.new.sub", args=[("station", new_station_words((on.station)()))])
           // (read as these words are made, not followed: a workspace's members change seldom, and a line that ran
           // again with every change of the list would cost each of them a binding)
-          if signals::untracked(fn() { settings::number(on.src.topic("chats", sfbase::chats_asked(on.w.id, "all")).get().value, "members") }) > 1.0 {
+          if signals::untracked(fn() { sfbase::chats_members_of(on.src.topic("chats", sfbase::chats_asked(on.w.id, "all")).get().value) }) > 1.0 {
             sub + "\n" + sf::t("web-main.newChat.visibleToAll")
           } else {
             sub

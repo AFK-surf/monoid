@@ -1,25 +1,33 @@
-import "codec"
+import "core_bus"
+import "sfbase"
 
 // Which loaded item holds an entry opened at (history_steps_node.pion steps_holding): what a walk from the first finds,
 // found by halving. The core's items hold runs of entries one after another (client/core-ts/src/history.ts: each
 // item's `entries` its first and last), so no two hold one entry.
 
 ///|
-fn holding_items(ranges : Array[(Int, Int)]) -> Array[sfbase::HistoryItem] {
+fn holding_items(ranges : Array[(Int, Int)]) -> Array[core_bus::TypedHistoryItem] {
   collections::arr_map(ranges, fn(r) {
-    if r.0 < 0 {
+    let entries = if r.0 < 0 {
       // an item without entries (a phase, a folded row's head)
-      sfbase::HistoryItem::Json(sfpages_parse_json("{\"key\":\"x\"}"))
+      core_bus::Rows::of([])
     } else {
-      sfbase::HistoryItem::Json(sfpages_parse_json("{\"key\":\"k\",\"entries\":[\{r.0},\{r.1}]}"))
+      core_bus::Rows::of([r.0.to_int64(), r.1.to_int64()])
+    }
+    core_bus::TypedHistoryItem::{
+      key: if r.0 < 0 { "x" } else { "k" },
+      entries,
+      body: core_bus::TypedHistoryBody::Mark(core_bus::TypedHistoryMark::{ text: "", wait: Option::None, ends: Option::None }),
+      turn: Option::None,
+      work: Option::None,
     }
   })
 }
 
 ///|
-fn holding_walk(loaded : Array[sfbase::HistoryItem], e : Int) -> Option[Int] {
+fn holding_walk(loaded : Array[core_bus::TypedHistoryItem], e : Int) -> Option[Int] {
   for j in 0..<loaded.length() {
-    if collections::opt_map(loaded[j].entries(), fn(x) { x.0 <= e && e <= x.1 }).unwrap_or(false) { return Some(j) }
+    if collections::opt_map(sfbase::history_item_entries(loaded[j]), fn(x) { x.0 <= e && e <= x.1 }).unwrap_or(false) { return Some(j) }
   }
   None
 }

@@ -1280,6 +1280,41 @@ fn foot_row_stop(t : ui::Tester, name : String, label : String) -> Unit {
 }
 
 ///|
+test "wide: a job of the 运行中 list whose stop asked elsewhere is on its way turns where 停止 stands under the hand, and says there that it failed, the hand gone or not; its row as it was, pressed by nothing then, how long it has been up back after" {
+  for stays in [true, false] {
+    let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let asked : Array[String] = []
+    let t = foot_jobs_tester(foot_long(true), true, false, doing_now=doing, asked=asked)
+    let (_, pop) = foot_jobs_opened(t)
+    let name = settings::text(Some(sffixture::long_job()), "name")
+    let (x, y, _, h) = match foot_pop_rect(t, pop, name) {
+      Some(r) => r
+      _ => panic("no " + name + " in the list")
+    }
+    let age = foot_pop_rect(t, pop, "3 小时")
+    if age is Option::None { panic("how long it has been up not said at rest") }
+    t.move_to(x + 4.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    let gone = fn() { t.move_to(pop.x + pop.w + 60.0, y) }
+    stop_goes(t, doing, open_jobs_stop_label(), name, away?=if stays { Option::None } else { Some(gone) })
+    t.run_for(ui::move_most_ms)
+    if collections::arr_any(asked, fn(a) { a.starts_with("job.stop") }) || !sfdesk::wide.jobs_open.get() { panic("stays=\{stays}: pressed while on its way: asked again, or the list gone") }
+    if foot_pop_rect(t, pop, if stays { "停止" } else { "3 小时" }) is Option::None { panic("stays=\{stays}: once it is no more, not what stands there at rest") }
+    if !stays && foot_pop_rect(t, pop, "3 小时") != age { panic("how long it has been up not where it was") }
+  }
+}
+
+///|
+test "wide: a job of the 运行中 list under a finger, its stop on its way, then failed: how long it has been up beside it all along, both where they were" {
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let t = foot_jobs_tester(foot_long(true), true, false, doing_now=doing)
+  t.host_says_finger(Some(true))
+  foot_jobs_opened(t) |> ignore
+  if collections::arr_filter(t.words(), fn(w) { w.0 == "3 小时" && w.5 > 0.0 }).length() != 1 { panic("how long it has been up not said once at rest") }
+  stop_goes(t, doing, open_jobs_stop_label(), "3 小时")
+}
+
+///|
 test "wide: the last simulator up long stopped from the list, the list gone with it, its stop done and then not listed: booted again under its id, on the foot again, in the list" {
   for late in [false, true] {
     let at = "listed before its stop was done=\{late}"

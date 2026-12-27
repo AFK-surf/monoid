@@ -136,15 +136,24 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
   // kept till it is answered: cc_moving_gate.pion)
   match self.moving_gate(id, call_name, params) {
-    Some(ev) => return Some(ev)
+    Some(ev) => {
+      if call_name == "composer.add" { self.release_unclaimed_picked(params) }
+      return Some(ev)
+    }
     None => ()
   }
   match self.light_move_gate(id, call_name, params) {
-    Some(ev) => return Some(ev)
+    Some(ev) => {
+      if call_name == "composer.add" { self.release_unclaimed_picked(params) }
+      return Some(ev)
+    }
     None => ()
   }
   match self.skip_modules_gate(id, call_name, params) {
-    Some(ev) => return Some(ev)
+    Some(ev) => {
+      if call_name == "composer.add" { self.release_unclaimed_picked(params) }
+      return Some(ev)
+    }
     None => ()
   }
   self.move_start_noted(id, call_name, params)
@@ -158,7 +167,10 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   }
   if call_name.starts_with("composer.") {
     match self.composer_call_gate(id, call_name, params) {
-      Some(ev) => return Some(ev)
+      Some(ev) => {
+        if call_name == "composer.add" { self.release_unclaimed_picked(params) }
+        return Some(ev)
+      }
       None => ()
     }
   }
@@ -207,8 +219,10 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "rig.update" => return self.call_rig(id, call_name, params)
     "rig.checkUpdates" => return self.call_rig(id, call_name, params)
     "plugin.setEnabled" | "plugin.uninstall" | "plugin.resignHead" | "plugin.clearQuarantine" | "plugin.inspectAsk" | "plugin.approveInstall" | "plugin.rejectInstall" | "plugin.module" => return self.call_plugin(id, call_name, params)
+    "plugin.chat.bind" | "plugin.chat.unbind" | "plugin.chat.again" | "plugin.chat.ask" => return self.call_plugin_chat(id, call_name, params)
     "plugin.stt.start" | "plugin.stt.audio" | "plugin.stt.end" => return self.call_plugin_stt(id, call_name, params)
     "plugin.stt.device.start" | "plugin.stt.device.audio" | "plugin.stt.device.end" | "plugin.stt.device.secretStatus" | "plugin.stt.device.setSecret" | "plugin.stt.device.clearSecret" => return self.call_plugin_stt_device(id, call_name, params)
+    "plugin.view.http" | "plugin.view.signin.status" | "plugin.view.signin.begin" | "plugin.view.signin.wait" | "plugin.view.signin.cancel" | "plugin.view.signin.out" => return self.call_plugin_view_net(id, call_name, params)
     "password.state" => return self.call_passwords(id, call_name, params)
     "password.setEnabled" => return self.call_passwords(id, call_name, params)
     "password.connect" => return self.call_passwords(id, call_name, params)
@@ -307,7 +321,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "board.drafts" => return self.call_board_drafts(id, params)
     "wsRecords.batch" => return self.call_ws_records_batch(id, params)
     "remote.organizePlan" => return self.call_remote_organize(id, params)
-    "gitIdentity.setMine" | "gitIdentity.clearMine" | "gitIdentity.retry" => return self.call_git_identity(id, call_name, params)
+    "gitIdentity.setMine" | "gitIdentity.clearMine" | "gitIdentity.setPersonal" | "gitIdentity.retry" => return self.call_git_identity(id, call_name, params)
     "notice.claim" => return self.call_notice_claim(id, params)
     "notice.pushed" => return self.call_notice_pushed(id, params)
     "notice.bring" => return self.call_notice_bring(id, params)
@@ -548,7 +562,7 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
             if call_name == "chat.pin" && (j_has(with_lang,"folder") || j_has(with_lang,"place") || self.folder_scopes.contains(choose_scope_of(st_target))) {
               return Some(self.call_folder_pin(id,st_target,chat_id,with_lang,req))
             }
-            let arc_was = if call_name == "chat.pin" { self.arc_pinned(st_target, with_lang) } else { None }
+            let arc_was = if call_name == "chat.pin" { self.arc_pinned(st_target, with_lang, notify=false) } else { None }
             return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id, arc_was~))
           }
           let signin_id = if call_name == "signin.deny" { proto_str(params, "id") } else { None }

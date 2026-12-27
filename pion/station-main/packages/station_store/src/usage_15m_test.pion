@@ -1,0 +1,51 @@
+// Pure-Pion unit tests for `usage_15m.pion` DDL builders and `since` floor calculation.
+// Live SQLite execution tests run in `pion/station-host/host_main/src/schema_v13_usage_15m_test.pion`
+// and `pion/station-host/host_sessions/src/usage_15m_host_upgrade_test.pion`.
+
+test "usage_15m_kept_ddl and usage_15m_upgrade_ddl include staging table and all 6 gen_ms triggers" {
+  let kept = usage_15m_kept_ddl()
+  expect(
+    kept.contains("CREATE TABLE IF NOT EXISTS usage_15m_replace (") &&
+    kept.contains("output, gen_ms, gen_output, counted INTEGER NOT NULL, scope TEXT NOT NULL) WITHOUT ROWID;"),
+    "usage_15m_replace includes gen_ms and gen_output",
+  )
+  for trig in [
+    "CREATE TRIGGER IF NOT EXISTS usage_15m_before_add BEFORE INSERT ON usage",
+    "CREATE TRIGGER IF NOT EXISTS usage_15m_add AFTER INSERT ON usage",
+    "CREATE TRIGGER IF NOT EXISTS usage_15m_change AFTER UPDATE ON usage",
+    "CREATE TRIGGER IF NOT EXISTS usage_15m_grow AFTER UPDATE ON usage",
+    "CREATE TRIGGER IF NOT EXISTS usage_15m_updated AFTER UPDATE ON usage",
+    "CREATE TRIGGER IF NOT EXISTS usage_15m_drop AFTER DELETE ON usage",
+  ] {
+    expect(kept.contains(trig), "kept DDL includes " + trig)
+  }
+  expect(kept.contains("OLD.gen_ms IS NOT NEW.gen_ms OR OLD.gen_output IS NOT NEW.gen_output"), "grow watches gen_ms/gen_output")
+  expect(kept.contains("gen_ms = gen_ms + NEW.gen_ms - OLD.gen_ms, gen_output = gen_output + NEW.gen_output - OLD.gen_output"), "grow adjusts gen_ms/gen_output")
+  expect(kept.contains("gen_ms = usage_15m.gen_ms - x.gen_ms, gen_output = usage_15m.gen_output - x.gen_output"), "remove_staged subtracts gen_ms/gen_output")
+  expect(!kept.contains("BEGIN IMMEDIATE") && !kept.contains("COMMIT"), "no raw tx SQL in kept DDL")
+
+  let upg = usage_15m_upgrade_ddl()
+  for drop in [
+    "DROP TRIGGER IF EXISTS usage_15m_before_add;",
+    "DROP TRIGGER IF EXISTS usage_15m_add;",
+    "DROP TRIGGER IF EXISTS usage_15m_change;",
+    "DROP TRIGGER IF EXISTS usage_15m_grow;",
+    "DROP TRIGGER IF EXISTS usage_15m_updated;",
+    "DROP TRIGGER IF EXISTS usage_15m_drop;",
+    "DROP TABLE IF EXISTS usage_15m_replace;",
+  ] {
+    expect(upg.contains(drop), "upgrade DDL includes " + drop)
+  }
+  expect(upg.ends_with(kept), "upgrade DDL recreates usage_15m_replace and all 6 triggers via usage_15m_kept_ddl")
+}
+
+test "usage_15m_since_floor computes max(now_ms, latest + 1) without Int64 overflow" {
+  let now = 1700000000000L
+  expect(usage_15m_since_floor(now, None) == now, "None -> now_ms")
+  expect(usage_15m_since_floor(now, Some(now - 10000L)) == now, "past -> now_ms")
+  expect(usage_15m_since_floor(now, Some(now - 1L)) == now, "now - 1 -> now_ms")
+  expect(usage_15m_since_floor(now, Some(now)) == now + 1L, "exact boundary -> now + 1")
+  expect(usage_15m_since_floor(now, Some(now + 3600000L)) == now + 3600001L, "future clock skew -> latest + 1")
+  let max_i64 = 9223372036854775807L
+  expect(usage_15m_since_floor(now, Some(max_i64)) == max_i64, "INT64_MAX clamps without overflow")
+}

@@ -136,7 +136,9 @@ fn AndroidScreens::take(self : AndroidScreens, screen : AndroidScreen, id : Int)
     android_looked(AndroidState::{..s,entries:next.to_imm(),looks})
   })
   if added {
-    if self.sticky.load() == 0 && self.seen_file != "" { let _ = write_private_bytes(self.seen_file,Bytes::new(0)) }
+    if self.sticky.load() == 0 && self.seen_file != "" && !write_private_bytes(self.seen_file,Bytes::new(0)) {
+      host_runtime::log_out("android: cannot write " + self.seen_file + "\n")
+    }
     self.sticky.store(1)
   }
   taken

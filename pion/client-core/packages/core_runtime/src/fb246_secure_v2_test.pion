@@ -893,3 +893,117 @@ test "fb246 secure/v2 R4: auto-recovery reloads full identity, retains retryable
   sv.fault = saved_fault
   sv.on_fault_change = saved_cb
 }
+
+test "fb246 secure/v2: forget_fresh_personal_k removes SFV2 envelope prompt-free so quiet retry and restart mint a fresh key" {
+  let m = Fb246Mem::new("keychain")
+  let dir = "/forget-v2/core"
+  let sp = SecureV2State::new()
+  fb246_must(bootstrap_secure_v2(sp, dir, fb246_host(m)).fault.is_none(), "bootstrap ok")
+  let plain_store : Map[String, Bytes] = Map::new()
+  let make_dev = fn(st : SecureV2State) -> DeviceIdentity {
+    let dev = DeviceIdentity::new(IdentityKeep::{
+      get_sealed: fn(k, cb) { v2_get_k(st, k, false, "", cb) },
+      set_sealed: fn(k, v, cb) { v2_set_k(st, k, false, v, cb) },
+      get_plain: fn(k, cb) { cb(Ok(plain_store.get(k))) },
+      delete_plain: fn(k, cb) { plain_store.remove(k); cb(Ok(())) },
+      draw: fn(n : Int) -> Bytes { fb246_rand(m, n) },
+      verified_id: fn() -> String { "" },
+    })
+    dev.set_v2_peek_pub_key(Some(fn(k : String, u : Bool) -> Result[Option[String], String] { v2_peek_pub_key(st, k, u) }))
+    dev.set_personal_keep(PersonalKeep::{
+      get_sealed: fn(k, _r, cb) { v2_get_k(st, k, true, "", cb) },
+      set_sealed: fn(k, v, cb) { v2_set_k(st, k, true, v, cb) },
+      get_plain: fn(k, cb) { cb(Ok(plain_store.get(k))) },
+      set_plain: fn(k, v, cb) { plain_store.set(k, v); cb(Ok(())) },
+      delete_plain: fn(k, cb) { plain_store.remove(k); cb(Ok(())) },
+      ask: fn(_r, cb) { m.prompts += 1; cb(Ok(())) },
+      get_sealed_many: fn(ks, _r, cb) { v2_get_many_k(st, ks, true, "", cb) },
+      delete_sealed: fn(k, cb) { v2_delete_k(st, k, cb) },
+      get_sealed_strict: fn(ks, _r, cb) { v2_get_many_k(st, ks, true, "", cb, strict=true) },
+    })
+    dev
+  }
+
+  let dev = make_dev(sp)
+  let key1_box : Array[String] = []
+  dev.make_personal_k(None, fn(r) {
+    match r {
+      Ok((kid, Some(h))) => {
+        key1_box.push(kid)
+        dev.release_personal(h)
+      }
+      Ok((kid, None)) => panic("expected handle for key1, got None for " + kid)
+      Err(e) => panic("make key1: " + e)
+    }
+  }, quietly=true)
+  let key1 = key1_box[0]
+  let user_slot = v2_slot_path(dir, PERSONAL_KEY, true, ".v2")
+  fb246_must(m.fs.contains(user_slot), "SFV2 personal-signer envelope exists before forget")
+  fb246_must(v2_peek_pub_key(sp, PERSONAL_KEY, true) == Ok(Some(key1)), "peek sees key1 before forget")
+
+  // Forget the fresh quiet personal key: plain id and SFV2 envelope must both be gone with 0 prompts.
+  let gone1 : Array[Bool] = []
+  dev.forget_fresh_personal_k(key1, fn(g) { gone1.push(g) })
+  fb246_must(gone1 == [true], "forget_fresh_personal_k returns true")
+  fb246_must(m.prompts == 0, "forgetting triggers 0 prompts")
+  fb246_must(!plain_store.contains(PERSONAL_KEY_ID), "plain personal-signer-id removed")
+  fb246_must(!m.fs.contains(user_slot), "SFV2 personal-signer envelope removed")
+  fb246_must(m.fs.contains(v2_slot_path(dir, PERSONAL_KEY, true, ".deleted")), "user tombstone written")
+  fb246_must(v2_peek_pub_key(sp, PERSONAL_KEY, true) == Ok(None), "peek sees None after forget")
+  fb246_must(dev.personal_id() == Ok(None), "memory personal_id cleared")
+
+  // Next quiet retry in the same session must mint a fresh key2 with a signing handle (never resurrect key1 with None).
+  let key2_box : Array[String] = []
+  dev.make_personal_k(None, fn(r) {
+    match r {
+      Ok((kid, Some(h))) => {
+        key2_box.push(kid)
+        dev.release_personal(h)
+      }
+      Ok((kid, None)) => panic("quiet retry resurrected key with None handle: " + kid)
+      Err(e) => panic("retry make key2: " + e)
+    }
+  }, quietly=true)
+  let key2 = key2_box[0]
+  fb246_must(key2 != key1, "quiet retry minted a new key")
+  fb246_must(m.prompts == 0, "quiet retry triggers 0 prompts")
+  fb246_must(m.fs.contains(user_slot) && !m.fs.contains(v2_slot_path(dir, PERSONAL_KEY, true, ".deleted")), "new SFV2 envelope written and tombstone cleared")
+
+  // Forget key2, then simulate a full restart: load_personal_k must NOT resurrect key2, and quiet begin mints key3.
+  let gone2 : Array[Bool] = []
+  dev.forget_fresh_personal_k(key2, fn(g) { gone2.push(g) })
+  fb246_must(gone2 == [true], "forget key2 succeeds")
+  let sp_restart = SecureV2State::new()
+  fb246_must(bootstrap_secure_v2(sp_restart, dir, fb246_host(m)).fault.is_none(), "restart bootstrap ok")
+  let dev_restart = make_dev(sp_restart)
+  let loaded : Array[Result[Option[String], String]] = []
+  dev_restart.load_personal_k(fn(r) { loaded.push(r) })
+  fb246_must(loaded == [Ok(None)], "restart load_personal_k does not resurrect forgotten key2")
+  fb246_must(!plain_store.contains(PERSONAL_KEY_ID), "restart does not rewrite personal-signer-id")
+  let key3_box : Array[String] = []
+  dev_restart.make_personal_k(None, fn(r) {
+    match r {
+      Ok((kid, Some(h))) => {
+        key3_box.push(kid)
+        dev_restart.release_personal(h)
+      }
+      Ok((kid, None)) => panic("post-restart quiet retry returned None handle: " + kid)
+      Err(e) => panic("post-restart make key3: " + e)
+    }
+  }, quietly=true)
+  let key3 = key3_box[0]
+  fb246_must(key3 != key2 && m.prompts == 0, "post-restart quiet begin mints fresh key3 with 0 prompts")
+
+  // If v2_delete_k fails, forget_fresh_personal_k must return false and keep authoritative personal_id intact; retry succeeds once I/O recovers.
+  m.write_fail_path = Some(v2_slot_path(dir, PERSONAL_KEY, true, ".deleted"))
+  let gone3_fail : Array[Bool] = []
+  dev_restart.forget_fresh_personal_k(key3, fn(g) { gone3_fail.push(g) })
+  fb246_must(gone3_fail == [false], "v2_delete_k failure returns false")
+  fb246_must(m.fs.contains(user_slot), "SFV2 envelope still exists after failed delete")
+  fb246_must(dev_restart.personal_id() == Ok(Some(key3)), "authoritative personal_id retained on v2 delete failure")
+  fb246_must(dev_restart.personal_fresh == Some(key3) && dev_restart.personal_fresh_seed.is_none(), "fresh mark kept for retry while seed is wiped")
+  m.write_fail_path = None
+  let gone3_ok : Array[Bool] = []
+  dev_restart.forget_fresh_personal_k(key3, fn(g) { gone3_ok.push(g) })
+  fb246_must(gone3_ok == [true] && !m.fs.contains(user_slot) && dev_restart.personal_id() == Ok(None), "retry after I/O recovery removes SFV2 envelope")
+}

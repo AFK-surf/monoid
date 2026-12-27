@@ -15,7 +15,7 @@ import "utf16"
 // moved to 00_init_order.pion: fix_films
 
 ///|
-pub fn fix_film_entries() -> Array[codec::Json] {
+pub fn fix_film_entries() -> Array[core_bus::TypedDriveEntry] {
   [fix_entry("第01集.mp4", false, 210331000, "10/02"), fix_entry("第02集.mp4", false, 198220000, "10/02"), fix_entry("第02集.srt", false, 2210, "10/02"), fix_entry("第10集.mp4", false, 201004000, "10/09"), fix_entry("片尾曲.m4a", false, 3401000, "9/30")]
 }
 

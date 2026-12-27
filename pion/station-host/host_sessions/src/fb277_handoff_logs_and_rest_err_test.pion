@@ -1,0 +1,92 @@
+// Regression tests for FB-277 handoff observability logs and `rest_err` failure aggregation.
+
+import "base_codec"
+import "station_sys"
+
+fn fb277l_check(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+test "handoff_log_token strips control bytes, scrubs emails, and caps UTF-8 cleanly" {
+  let cleaned = handoff_log_token("bad\r\nline\tfor lin@example.com")
+  fb277l_check(!cleaned.contains("\r") && !cleaned.contains("\n") && !cleaned.contains("\t"), "control chars must be stripped: " + cleaned)
+  fb277l_check(!cleaned.contains("lin@example.com"), "email must be scrubbed: " + cleaned)
+  let sb = StringBuilder()
+  for _ in 0..<80 { sb.write_string("你好世界") }
+  let capped = handoff_log_token(sb.to_string(), max_bytes=20)
+  fb277l_check(capped.ends_with("…"), "oversized text must truncate with ellipsis: " + capped)
+  fb277l_check(capped.length() <= 24, "truncated byte length must stay bounded: " + capped.length().to_string())
+}
+
+test "execute_native_chat_handoff_with records target station on failure paths" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("fb277-to")
+  csh_write_config(dir, true)
+  let db = csh_chat_db(dir)
+  let key = "chat:fb277-to"
+  let tid = csh_chat_seed_native(db, dir, key, "ws-1", 2)
+  let describe_ok = fn() -> Result[base_codec::Json, String] {
+    Ok(base_codec::json_obj([
+      ("sessionHandoff", base_codec::json_bool(true)),
+      ("sessionChatHandoff", base_codec::json_bool(true)),
+      ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true)), ("maxSessions", base_codec::json_int(4)), ("activeSessions", base_codec::json_int(0))]),
+      ]))])),
+    ]))
+  }
+  // 1) All candidates refuse `prepare` deterministically: outcome.to keeps the last attempted target.
+  let job1 = csh_chat_make_job(dir, db, key, tid, [("station-b", "Station B"), ("station-c", "Station C")], 60000L)
+  let tried : Array[String] = []
+  let out1 = execute_native_chat_handoff_with(job1, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let m = field(req, "method")
+    if m == CONNECT_DESCRIBE_METHOD { return describe_ok() }
+    if m == HANDOFF_CHAT_PREPARE {
+      tried.push(dest)
+      return Err("no usable account: runtime_unavailable")
+    }
+    Err("unexpected " + m)
+  })
+  fb277l_check(!out1.ok, "expected failure when all candidates refuse")
+  fb277l_check(tried.length() == 2, "expected both candidates tried, got " + tried.length().to_string())
+  let expected_last = tried[tried.length() - 1]
+  fb277l_check(out1.to == expected_last, "expected last attempted target " + expected_last + ", got " + out1.to)
+  let expected_name = if expected_last == "station-c" { "Station C" } else { "Station B" }
+  fb277l_check(out1.to_name == expected_name, "expected last attempted target name " + expected_name + ", got " + out1.to_name)
+  // 2) Uncertain prepare error on first target stops failover and preserves that target.
+  let job1b = csh_chat_make_job(dir, db, key, tid, [("station-b", "Station B"), ("station-c", "Station C")], 60500L)
+  let out1b = execute_native_chat_handoff_with(job1b, fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let m = field(req, "method")
+    if m == CONNECT_DESCRIBE_METHOD { return describe_ok() }
+    if m == HANDOFF_CHAT_PREPARE { return Err("NO_ACCOUNT_THERE: runtime_unavailable") }
+    if m == HANDOFF_ABORT { return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
+    Err("unexpected " + m)
+  })
+  fb277l_check(!out1b.ok, "expected failure on uncertain prepare error")
+  fb277l_check(out1b.to == "station-b", "expected uncertain target station-b, got " + out1b.to)
+  // 3) Invalid thread id from prepare: outcome.to keeps the responding target.
+  let job2 = csh_chat_make_job(dir, db, key, tid, [("station-b", "Station B")], 61000L)
+  let out2 = execute_native_chat_handoff_with(job2, fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let m = field(req, "method")
+    if m == CONNECT_DESCRIBE_METHOD { return describe_ok() }
+    if m == HANDOFF_CHAT_PREPARE { return Ok(base_codec::json_obj([("thread", base_codec::json_int(0))])) }
+    if m == HANDOFF_ABORT { return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
+    Err("unexpected " + m)
+  })
+  fb277l_check(!out2.ok, "expected failure on invalid thread id")
+  fb277l_check(out2.to == "station-b", "expected target station-b, got " + out2.to)
+  db.close()
+}
+
+test "move_tool_outcome_words surfaces both chat failure and rest_err failure" {
+  let last = base_codec::json_obj([
+    ("done", base_codec::json_arr([])),
+    ("failures", base_codec::json_arr([
+      base_codec::json_obj([("item", base_codec::json_obj([("module", base_codec::json_str("chats")), ("id", base_codec::json_str("chat:a"))])), ("error", base_codec::json_str("chat failed"))]),
+      base_codec::json_obj([("item", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str("tg@st-a"))])), ("error", base_codec::json_str("rest failed"))]),
+    ])),
+    ("failed", base_codec::json_obj([("item", base_codec::json_obj([("module", base_codec::json_str("chats")), ("id", base_codec::json_str("chat:a"))])), ("error", base_codec::json_str("chat failed"))])),
+  ])
+  let words = move_tool_outcome_words(last, "moved to", "Target")
+  fb277l_check(words.contains("chat failed"), "expected chat failure in outcome words: " + words)
+  fb277l_check(words.contains("rest failed"), "expected rest failure in outcome words: " + words)
+}

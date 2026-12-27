@@ -426,7 +426,7 @@ fn Remoting::ask_file(
 }
 
 // Local/sandbox upload: ONE `bulk_queue` slot owns the entire lifecycle from off-actor `WaitPool` copy
-// (zero actor disk I/O, single completion wake) through atomic publish via `handle_peer_request(spooled_path=...)`.
+// (zero actor disk I/O, single completion wake) through atomic publish via `handle_local_upload`.
 fn Remoting::upload_local_staged(
   self : Remoting,
   ws : Option[String],
@@ -474,15 +474,10 @@ fn Remoting::upload_local_staged(
             let target_ws = ws.unwrap_or(field(self.cloud_state(), "workspace"))
             let sp_path = real_self + "/" + part_rel
             let done_json = base_codec::json_obj([("uploaded", base_codec::json_str(display_path)), ("bytes", base_codec::json_int64(total))])
-            cur_h.remote.handle_peer_request(target_ws, from_peer, base_codec::json_obj(req_fields), None, fn(r : Result[station_sessions_host::HandleResult, station_sessions_host::RpcError]) -> Unit {
-              match r {
-                Ok(_) => done(Ok(done_json))
-                Err(e) => {
-                  let _ = station_sys::unlink_under_nofollow(real_self, part_rel)
-                  done(Err(e))
-                }
-              }
-            }, spooled_path=Some(sp_path))
+            cur_h.remote.handle_local_upload(target_ws, from_peer, base_codec::json_obj(req_fields), sp_path,
+              fn() -> Unit { let _ = station_sys::unlink_under_nofollow(real_self, part_rel) },
+              fn(r) -> Unit { done(match r { Ok(_) => Ok(done_json); Err(e) => Err(e) }) },
+            )
           }
         }
       })

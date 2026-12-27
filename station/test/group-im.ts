@@ -1,6 +1,6 @@
 // An anchor of AFK-surf/group's protocol (`im/2`) for the group connect's tests: on an endpoint the test gives it (a
-// mesh in memory, or the addon's on 127.0.0.1), its connections taken by the mesh's own loop and door
-// (src/mesh/accept.ts, door.ts, wire.ts), as the IM's anchor is made of the same framing. What it answers is the
+// mesh in memory, or the addon's on 127.0.0.1), its connections taken by the test's door (support/mesh/door.ts), as the
+// IM's anchor is made of the same framing. What it answers is the
 // anchor's routes as core/src/im/anchor.mbt says them (the members, `POST /sync`, `POST /events`, the stream, a space's
 // events and files, a file put a piece at a time as wave 4 has it), with what wave 3 adds (`live`, `stop`, a space's
 // devices, `secrets`); what it takes is checked as
@@ -10,13 +10,13 @@
 // The test speaks for the people through their own devices (`Person`: a key of their own, each event signed by it, as
 // their app would say it), and presses what their apps would (`resolve`, `stop`, a secret handed directly).
 import { randomBytes } from "node:crypto";
-import { Effect, Exit, Fiber, Scope } from "effect";
-import { accept } from "../src/mesh/accept.ts";
-import { door, type Admit } from "../src/mesh/door.ts";
-import type { Connection, Endpoint, Endpoints } from "../src/mesh/endpoint.ts";
-import { Reader, type Answer, type Asked, send, writeLine } from "../src/mesh/wire.ts";
-import { type GroupEvent, LOBBY, type Stamped, deviceOfKey, directId, eventId, eventOf, isSpaceId, isTopicId, sha256Hex, signEvent, signingKey, verified } from "../src/group/event.ts";
-import { SECRET_ALPN } from "../src/group/link.ts";
+import { door, type Admit, type Asked } from "./support/mesh/door.ts";
+import type { Connection, Endpoint, Endpoints } from "./support/mesh/endpoint.ts";
+import { Reader, type Answer, send, writeLine } from "./support/mesh/wire.ts";
+import { type GroupEvent, LOBBY, type Stamped, deviceOfKey, directId, eventId, eventOf, isSpaceId, isTopicId, sha256Hex, signEvent, signingKey, verified } from "./support/group/event.ts";
+
+/// What a device dials another member's device by to hand it a secret, end to end.
+const SECRET_ALPN = "im-secret/1";
 
 type Json = any;
 
@@ -111,17 +111,29 @@ export class ImServer {
   noPieces = false;
   #feeds = new Set<Feed>();
   #conns = new Set<Connection>();
-  #scope = Effect.runSync(Scope.make());
-  #serving: Fiber.Fiber<void> | null = null;
+  readonly #serving: Promise<void>;
+  /// Each connection still being served: ended before `close` is.
+  readonly #doors = new Set<Promise<void>>();
   #clock = 1_000;
   #waiters: (() => void)[] = [];
 
   constructor(endpoint: Endpoint) {
     this.endpoint = endpoint;
-    const admit: Admit = (hello, conn) => this.#admit(hello, conn);
-    this.#serving = Effect.runFork(
-      accept(endpoint, { arrived: (conn) => void this.#conns.add(conn), serve: (conn) => door(conn, admit).finally(() => this.#conns.delete(conn)), failed: () => {}, closing: "server stopping" }).pipe(Scope.provide(this.#scope)),
-    );
+    this.#serving = this.#serve();
+  }
+
+  /// Every connection dialled to it, until its endpoint is closed.
+  async #serve() {
+    for (let conn = await this.endpoint.accept(); conn; conn = await this.endpoint.accept()) {
+      const came = conn;
+      this.#conns.add(came);
+      const served: Promise<void> = door(came, (hello, conn) => this.#admit(hello, conn)).catch(() => {}).then(() => {
+        this.#conns.delete(came);
+        came.close(0, "served");
+        this.#doors.delete(served);
+      });
+      this.#doors.add(served);
+    }
   }
 
   /// Once `f` holds: woken by what the anchor takes and says.
@@ -161,7 +173,7 @@ export class ImServer {
       const code = said === "" ? undefined : this.codes.get(said);
       if (code === undefined) {
         const why = this.devices.has(device) ? "device_removed" : said === "" ? "not_joined" : "code_unknown";
-        return { refused: { line: { error: why, code: "credential_refused", why }, code: 1, reason: "credential_refused", error: new Error(why) } };
+        return { refused: { line: { error: why, code: "credential_refused", why }, code: 1, reason: "credential_refused" } };
       }
       this.codes.delete(said);
       if (code.member !== null) member = code.member;
@@ -177,7 +189,7 @@ export class ImServer {
     return {
       line: { ok: true, member: who.id, name: who.name, owner: who.owner, joined, community: "c".repeat(64) },
       renew: () => ({ ok: true, member: who.id }),
-      stream: () => (asked) => this.#answer(who.id, device, asked),
+      answer: (asked) => this.#answer(who.id, device, asked),
     };
   }
 
@@ -538,8 +550,9 @@ export class ImServer {
 
   async close() {
     for (const feed of [...this.#feeds]) feed.end();
-    if (this.#serving !== null) await Effect.runPromise(Fiber.interrupt(this.#serving));
-    await Effect.runPromise(Scope.close(this.#scope, Exit.void));
+    for (const conn of [...this.#conns]) conn.close(0, "server stopping");
     await this.endpoint.close();
+    await this.#serving;
+    await Promise.all(this.#doors);
   }
 }

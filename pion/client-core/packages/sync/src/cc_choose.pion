@@ -45,6 +45,7 @@ struct ChooseState {
   mut borrow_seq : Int
   adding : Map[String, base_codec::Json]
   saving : Map[String, Int]
+  saving_accounts : Map[String, Bool]
   saved_next : Map[String, base_codec::Json]
   drop_after_save : Map[String, Bool]
   // (what was drafted as the newest save was asked of its station: what a panel picked over it goes back to, `asked`)
@@ -176,6 +177,7 @@ fn ChooseState::new() -> ChooseState {
     borrow_seq: 0,
     adding: Map::new(),
     saving: Map::new(),
+    saving_accounts: Map::new(),
     saved_next: Map::new(),
     drop_after_save: Map::new(),
     asked: Map::new(),
@@ -240,6 +242,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.borrowing.clear()
   self.adding.clear()
   self.saving.clear()
+  self.saving_accounts.clear()
   self.saved_next.clear()
   self.drop_after_save.clear()
   self.asked.clear()
@@ -302,6 +305,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.elsewhere, pick_of), fn(k : String) -> Unit { self.elsewhere.remove(k) })
   maps_drop(choose_keys_where(self.show_unrunnable, pick_of), fn(k : String) -> Unit { self.show_unrunnable.remove(k) })
   maps_drop(choose_keys_where(self.saving, pick_of), fn(k : String) -> Unit { self.saving.remove(k) })
+  maps_drop(choose_keys_where(self.saving_accounts, pick_of), fn(k : String) -> Unit { self.saving_accounts.remove(k) })
   maps_drop(choose_keys_where(self.saved_next, pick_of), fn(k : String) -> Unit { self.saved_next.remove(k) })
   maps_drop(choose_keys_where(self.drop_after_save, pick_of), fn(k : String) -> Unit { self.drop_after_save.remove(k) })
   maps_drop(choose_keys_where(self.asked, pick_of), fn(k : String) -> Unit { self.asked.remove(k) })

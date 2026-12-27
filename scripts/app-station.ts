@@ -21,6 +21,8 @@ import { verifyFeed } from "../shared/release-signed.ts";
 const PLATFORMS = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64", "win32-arm64"];
 const DOOR = "stillfail/APP_DOOR";
 const NONE = "no published release has a door for the app: none carried, so the app begins at its sign-in page";
+/// What only a Node station needs, never carried in an app. A release holds none of it any more but NODE_VERSION (for
+/// its agents' scripts); one published before still may, so none is required.
 export const STRIPPED_NODE_FILES = [
   "stillfail/station/mesh.node",
   "stillfail/station/main.js",

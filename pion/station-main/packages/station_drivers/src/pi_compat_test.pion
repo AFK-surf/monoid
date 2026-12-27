@@ -162,3 +162,21 @@ test "a Kimi K3 has its reasoning given back, an effort chosen or not" {
     debug_assert(!is_kimi_k3(id), id)
   }
 }
+
+test "Pi omits Chat Completions compat on a custom Responses endpoint" {
+  let prof = Profile::{
+    ..Profile::default("custom", None, "/tmp/custom"),
+    access_kind: AccessKind::ApiProvider,
+    access_provider: Some("custom"),
+    access_endpoint: Some("https://gateway.example/v1"),
+    access_protocol: Some("responses"),
+  }
+  let setup = pi_compat_setup(prof, "gpt-5", Some("high"))
+  let provider = match base_codec::json_get(setup, "provider") {
+    Some(v) => v
+    None => panic("missing provider")
+  }
+  b2b_true(pi_compat_str(provider, "api") == Some("openai-responses"), "Responses API")
+  b2b_true(base_codec::json_get(provider, "compat") is None, "provider compat")
+  b2b_true(base_codec::json_get(pi_compat_model0(setup), "compat") is None, "model compat")
+}

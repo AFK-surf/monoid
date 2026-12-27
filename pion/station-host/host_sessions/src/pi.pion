@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_runtime"
 import "js_json"
+import "nodepath"
 import "parse_pi"
 import "proc"
 import "station_drivers"
@@ -11,7 +12,8 @@ import "station_sys"
 
 fn pi_session_exists(w : World, profile_home : String, sid : String) -> Bool {
   if !is_valid_bridge_session_id(sid) { return false }
-  fs_exists(w, station_drivers::pi_session_file(profile_home, sid, "/"))
+  let file = station_drivers::pi_session_file(profile_home, sid, "/")
+  fs_exists(w, file) && !transcript_directory_gone(nodepath::dirname("/", file), nodepath::basename("/", file))
 }
 
 fn pi_prepare_launch(profile_home : String, skey : String, instr : String) -> Result[Unit, String] {

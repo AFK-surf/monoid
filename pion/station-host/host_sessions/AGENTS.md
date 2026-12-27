@@ -44,19 +44,18 @@
   one on. Its coming through, or the person's next message, ends the chats' lists of what refused them. Every step
   asks for such a mark first: no other account's limit, recovery or pick goes through it.
 - Capacity never refuses a connect's new chat and never starts a handoff. With no policy in force a placement leaves
-  out only a station with no account for the chat's runtime and model (`station_account_fit.pion`, read of its
-  `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the
+  out only a station with no account for the chat's runtime and model, and for MAR's Fast where asked
+  (`station_account_fit.pion`, read of its `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the
   others, and the station handed the chat refuses it only with no usable account for it (`connect_peer_admit.pion`).
   There the chat waits in its account's queue, where a person may let it start (`cap_queue.pion`). The summary counts
   an account's sessions with those about to start and those queued for it, and says the queue as `queuedSessions`.
   Why: a station turned away as full left chats refused while a person could have let them in.
-- A connect plugin's external user (`plugin:<id>:<uid>`) is no member, whatever the uid looks like: a chat one began
-  or that is in such a connect's thread gets no person, Git identity, workspace memory or skills, and is shown and
-  allowed only its own threads' tools (`PLUGIN_EXTERNAL_TOOLS`, an allow list: never a deny list), refused both where
-  tools are listed and called and where each is served (`plugin_external.pion`). Its agent is launched with no shell or
-  file tool and no permission skipped (station_drivers `no_local_tools`, the MCP tools allowed named), on Claude Code
-  alone: every other runtime is refused, never started with a shell. Connect plugins run
-  from `plugin_connects.pion` once the connect directory was fenced, never config.json's `connects`, held by the
+- A plugin sender (`plugin:<id>:<uid>`) names no member. External chats get no personal or workspace context, skills
+  or Git identity. Enforce `PLUGIN_EXTERNAL_TOOLS` both at MCP and at each tool, and `no_local_tools` (Claude Code
+  or MAR). Only a locked workspace with current owner approval can trust a channel (`connect.workspace`). Its
+  `@workspace` thread never shares history with external or claimed threads. Check the grant locally on every
+  station and stop revoked chats as for claims. Keep model binds in `pluginBinds[workspace][connect_id]`.
+  Connect plugins run from `plugin_connects.pion` once the connect directory was fenced, never config.json's `connects`, held by the
   station whose claim the directory keeps; one let go is drained before another starts, and all before a hand-over's
   turns are settled. One no station claimed yet is claimed only by the leader of the full stations that answered they
   could run it (`plugin_connect_leader`), and started only once a fence begun after the claim was written went through
@@ -144,9 +143,9 @@
 - Failover of an adopted or self-started turn whose `run.prompt` is empty (`failover_prompt` in
   `borrowed_failover.pion`) falls back to a valid `UserInput` continuation line so `noted_prompt`
   preserves read-back notes and ACP runtimes never receive an empty `session/prompt`.
-- A person's move of one chat is light by default (`files: "without"`, a `Go` with `light`): the hand-over's own zero-file
-  turn. A `POST /move` with no `files` is full for older apps. What light cannot carry is refused with the full move
-  offered, never turned into one. Auto-move caps never refuse it (it queues there), nor another move (`move_queue.pion`);
-  a stop naming a chat stops no other.
+- A person's move of one chat is light by default (`files: "without"`, `Go` `light`): the hand-over's own zero-file
+  turn; no `files` is full, for older apps. What it cannot carry is refused with the full move
+  offered, never made one. One asked back goes as it came (`came_light`), whole if unsure. Auto-move
+  caps and other moves never refuse it (`move_queue.pion`); a stop naming one stops no other.
 - Name every thread started in the sessions actor's scope (`host_upkeep::sessions_thread`), by what it is, never whom
   it serves. Why: a stop that hung on one said only `scope_join`.

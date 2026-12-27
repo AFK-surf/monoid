@@ -74,6 +74,10 @@ const FRAME = `<!doctype html>
     if (data.head) asked.head = data.head;
     else if (data.chunk) asked.chunks.push(data.chunk);
     else if (data.end) {
+      if (!asked.head) {
+        asked.reply.postMessage({ id: data.id, error: ${browserWords("cloud.preview.gone")} });
+        return;
+      }
       const body = new Uint8Array(asked.chunks.reduce((n, c) => n + c.length, 0));
       let at = 0;
       for (const c of asked.chunks) { body.set(c, at); at += c.length; }
@@ -224,6 +228,7 @@ async function relay(event, url) {
   const channel = new MessageChannel();
   // The answer as it comes (web/src/previewBridge.ts): its head, then its body into a stream; or whole (an older client).
   let body$ = null;
+  let gotHead = false;
   let settled = false;
   let rejectHead;
   const close = () => {
@@ -246,15 +251,21 @@ async function relay(event, url) {
     rejectHead = reject;
     channel.port1.onmessage = (m) => {
       const reply = m.data;
-      if (reply.head) return resolve(reply.head);
+      if (reply.head) { gotHead = true; return resolve(reply.head); }
       if (reply.chunk) { try { body$.enqueue(reply.chunk); } catch {} return; }
-      if (reply.end) { close(); body$.close(); return; }
+      if (reply.end) {
+        close();
+        body$.close();
+        if (!gotHead) resolve({ error: ${browserWords("cloud.preview.gone")} });
+        return;
+      }
       if (reply.error) {
         close();
         body$.error(new Error(reply.error));
         return resolve({ error: reply.error });
       }
       // Whole.
+      gotHead = true;
       close();
       resolve({ status: reply.status, headers: reply.headers, whole: reply.body });
     };
@@ -275,9 +286,14 @@ async function relay(event, url) {
     return new Response(null, { status: reply.status, headers: reply.headers });
   }
   let out = reply.whole ? new Blob([reply.whole]).stream() : stream;
-  const type = new Headers(reply.headers).get("content-type") || "";
-  if (request.mode === "navigate" && type.startsWith("text/html")) out = withSocketTag(out);
-  return new Response(out, { status: reply.status, headers: reply.headers });
+  const headers = new Headers(reply.headers);
+  const type = (headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  const encoding = (headers.get("content-encoding") || "").trim().toLowerCase();
+  if (request.mode === "navigate" && type === "text/html" && (!encoding || encoding === "identity")) {
+    out = withSocketTag(out);
+    headers.delete("content-length");
+  }
+  return new Response(out, { status: reply.status, headers });
 }
 `;
 

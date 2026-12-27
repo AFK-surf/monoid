@@ -1,0 +1,101 @@
+// A late request's standby, how long it waits and the look for another way (`late.pion`); what every other request is
+// told (`standby`, `hedge_after`) stays as it was.
+
+fn lt_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("late: " + what) }
+}
+
+fn lt_is(link : Option[Link], want : Option[Link]) -> Bool {
+  match (link, want) {
+    (Some(a), Some(b)) => a.uid == b.uid
+    (None, None) => true
+    _ => false
+  }
+}
+
+fn lt_two(net : SimNet) -> (Mesh, Mesh, Link, Link) {
+  let _ = net.relay(sim_r1, 80)
+  let _ = net.relay(sim_r2, 15)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+  let (one, other) = dw_two_ways(net, client, server.device_id())
+  one.missed = 0
+  other.missed = 0
+  (client, server, one, other)
+}
+
+test "late: a way that missed one ping is a late request's standby only with none better, one that missed two or ended never" {
+  let net = SimNet::new()
+  let (client, server, one, other) = lt_two(net)
+  lt_must(lt_is(client.standby(one), Some(other)) && lt_is(client.late_standby(one), Some(other)), "one that missed none, for both")
+  other.missed = 1
+  lt_must(client.standby(one).is_none(), "none for any other request")
+  lt_must(lt_is(client.late_standby(one), Some(other)), "for a late one, with none better")
+  other.missed = 2
+  lt_must(client.late_standby(one).is_none(), "two missed: never")
+  other.missed = 1
+  other.close()
+  net.rt.advance(10)
+  lt_must(client.late_standby(one).is_none(), "ended: never")
+  dw_close(net, client, server)
+}
+
+test "late: the wait is the lesser of both ways' times within 1 to 3 s, hedge_after as it was" {
+  let net = SimNet::new()
+  let (client, server, one, other) = lt_two(net)
+  for _ in 0..<12 { client.outran(one, 9000) }
+  let own = client.hedge_after(one)
+  lt_must(own > late_most_ms, "its own way slow: " + own.to_string())
+  other.samples = 0
+  lt_must(client.late_after(one) == hedge_floor_ms, "a standby not timed yet: the floor")
+  for _ in 0..<40 { client.outran(other, 1800) }
+  let theirs = client.hedge_after(other)
+  lt_must(theirs > hedge_floor_ms && theirs < late_most_ms && client.late_after(one) == theirs, "the standby's: " + theirs.to_string())
+  for _ in 0..<12 { client.outran(other, 9000) }
+  lt_must(client.late_after(one) == late_most_ms, "both slow: 3 s")
+  lt_must(client.hedge_after(one) == own, "any other request waits as long as before")
+  dw_close(net, client, server)
+}
+
+test "late: another way is looked for once in 30 s, never beside another look, on an ended link or a closed mesh" {
+  let net = SimNet::new()
+  let (client, server, one, other) = lt_two(net)
+  let ws = client.ways_at(Place::{ link_scope: one.link_scope, peer: one.peer })
+  ws.exploring = true
+  lt_must(!client.late_explore(one), "beside another look")
+  ws.exploring = false
+  lt_must(!client.late_explore({ other.close(); other }), "for an ended link")
+  lt_must(ws.late_explored_at.is_none(), "none of them counted")
+  lt_must(client.late_explore(one), "looked for")
+  lt_must(!client.late_explore(one), "once")
+  net.rt.advance(2000)
+  lt_must(!ws.exploring && client.live_ways(Place::{ link_scope: one.link_scope, peer: one.peer }).length() == 2, "found, and over")
+  net.rt.advance(27900)
+  match client.standby(one) {
+    Some(found) => found.close()
+    None => panic("late: the way found stands")
+  }
+  net.rt.advance(10)
+  lt_must(!client.late_explore(one), "not within 30 s")
+  net.rt.advance(100)
+  lt_must(client.late_explore(one), "again after them")
+  dw_close(net, client, server)
+  lt_must(!client.late_explore(one), "never once closed")
+}
+
+test "late: with no other way to dial none is looked for and the 30 s do not start, and a change of network ends them" {
+  let net = SimNet::new()
+  let (client, server, one, other) = lt_two(net)
+  let ws = client.ways_at(Place::{ link_scope: one.link_scope, peer: one.peer })
+  let explored = ws.explored_at
+  // (every way open, the other missing its pings: none to dial until it ends)
+  other.missed = 2
+  lt_must(client.late_standby(one).is_none() && !client.late_explore(one), "nothing to dial")
+  lt_must(ws.late_explored_at.is_none() && ws.explored_at == explored, "and nothing counted")
+  other.close()
+  net.rt.advance(10)
+  lt_must(client.late_explore(one), "looked for at once as it ended")
+  net.rt.advance(100)
+  client.wake(network=true)
+  lt_must(ws.late_explored_at.is_none(), "another network: may be looked for again")
+  dw_close(net, client, server)
+}

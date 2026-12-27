@@ -29,6 +29,37 @@ pub struct HandOut {
   pub no_history : Bool
 }
 
+// Strict variant of `handover_together`: propagates SQL errors from `threads`, `conversation_of`, and `members_of`
+// so callers that release stopped chats never act on a partial group.
+pub fn handover_together_strict(db : sql_db::Db, key : String) -> Result[Array[String], String] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  let add = fn(k : String) -> Unit {
+    if k != "" && !seen.contains(k) {
+      seen.set(k, true)
+      out.push(k)
+    }
+  }
+  add(key)
+  match db.all("SELECT ts.session FROM threads t JOIN thread_sessions ts ON ts.thread=t.id WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember')", [base_codec::json_str(key)]) {
+    Ok(rows) => {
+      for r in rows {
+        match sql_db::row_val(r, "session") { Str(s) => add(s); _ => () }
+      }
+    }
+    Err(e) => return Err(e.message)
+  }
+  match station_store::conversation_of(db, key) {
+    Ok(anchor) => match station_store::members_of(db, anchor) {
+      Ok(ms) => { for m in ms { add(m) } }
+      Err(e) => return Err(e.message)
+    }
+    Err(e) => return Err(e.message)
+  }
+  out.sort()
+  Ok(out)
+}
+
 // Sessions handed over with `key`: those sharing its still.fail home chat and its conversation (handover.ts `together`).
 pub fn handover_together(db : sql_db::Db, key : String) -> Array[String] {
   let seen : Map[String, Bool] = Map::new()
@@ -77,6 +108,8 @@ pub struct HandoverHooks {
 pub struct HandoverTold {
   pub stage : (String,Int64,Int64) -> Unit
   pub held : () -> Unit
+  // (once it went: what to tell people of its transcripts that did not come with it, `transcripts_left`)
+  pub left : (String) -> Unit
 }
 
 // What settling the hand-overs from here finds (`settle_outs`): one that went and is not shown there yet, its chat
@@ -326,10 +359,10 @@ fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool
 }
 
 pub fn random_hex(bytes : Int) -> String {
-  let buf = ptr_alloc((bytes*2+1).to_int64())
-  let ok = upkeep_random_hex(bytes,buf) == 1
-  let hex = if ok { bytes_from_ptr(buf,bytes*2).to_string() } else { "" }
-  ptr_free(buf)
+  let buf = unsafe { ptr_alloc((bytes*2+1).to_int64()) }
+  let ok = unsafe { upkeep_random_hex(bytes,buf) } == 1
+  let hex = if ok { unsafe { bytes_from_ptr(buf,bytes*2) }.to_string() } else { "" }
+  unsafe { ptr_free(buf) }
   hex
 }
 
@@ -397,7 +430,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         Err(e) => return undo(o.lang.tr("station.move.cloudArchived",[("reason",e)]),false)
       }
     }
-    let out_accounts = match accounts_of_full(o.data,o.here,db,o.keys) { Ok(v) => v; Err(e) => return undo(e,false) }
+    let out_accounts = match accounts_of_full(o.data,o.here,db,o.keys,ws=o.ws,to=o.to) { Ok(v) => v; Err(e) => return undo(e,false) }
     match note_out(w,o,"files",[]) { Err(e) => return undo(e,false); Ok(_) => () }
     tell("begin")
     let begun = match ask(base_codec::json_obj([
@@ -443,10 +476,15 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     match note_out(w,o,"files",[("held",base_codec::json_bool(true))]) { Err(e) => return undo(e,true); Ok(_) => () }
     let carry = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,true,ask,ask_file,history=!o.no_history,told=told) { Ok(c) => c; Err(e) => return undo(e,true) }
     tell("place")
+    let mut left : Option[String] = None
     match ask(base_codec::json_obj([("method",base_codec::json_str("handover.place")),("carry",base_codec::json_str(carry)),("held",base_codec::json_bool(true))]),None) {
-      Ok(placed) => match base_codec::json_get(placed,"missing") {
-        Some(Num(n,_)) if n > 0.0 => return undo(why_in(o.lang,"filesMissing",[("n",n.to_int().to_string())]),true)
-        _ => ()
+      Ok(placed) => {
+        match base_codec::json_get(placed,"missing") {
+          Some(Num(n,_)) if n > 0.0 => return undo(why_in(o.lang,"filesMissing",[("n",n.to_int().to_string())]),true)
+          _ => ()
+        }
+        let from = name_in(w,o.data,o.ws)
+        left = transcripts_left(o.data,o.id,o.lang,if from == "" { (if o.here.length() > 12 { o.here.slice(0,12) } else { o.here }) } else { from },o.to_name,placed)
       }
       Err(e) => return undo(e,true)
     }
@@ -510,6 +548,13 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       Ok(())
     })
     match gone { Err(e) => return undo(e.message,true); Ok(_) => () }
+    match left {
+      Some(why) => {
+        io_eprintln(w,"handover: " + o.id + ": " + why)
+        match told { Some(t) => (t.left)(why); None => () }
+      }
+      None => ()
+    }
     let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body))
     if !usage { usage_again_for(w, o.data, o.to) }
     tell("show")
@@ -528,7 +573,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
 fn mark_sessions_handed(db : sql_db::Db, keys : Array[String], ws : String) -> Result[Unit, String] {
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for k in keys {
-      let _ = t.run("UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')", [base_codec::json_str("handed:" + ws), base_codec::json_str(k)])?
+      let _ = t.run_opened_view_session("UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')", [base_codec::json_str("handed:" + ws), base_codec::json_str(k)], k, false)?
     }
     Ok(())
   }) {

@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { endpointProof, sigValid, taggedSigValid, validKeyId } from "../../shared/lock.ts";
 import type { RULES_FUNCTIONS } from "../../shared/rules-runtime.ts";
-import type { World } from "./lock-moved-world.ts";
+import type { World } from "./support/lock/moved-world.ts";
 
 const crypto = { sha256Hex: (s: string) => createHash("sha256").update(s).digest("hex"), sigValid, validKeyId, endpointProof, taggedSigValid };
 const NOW = 2_000_000;

@@ -387,7 +387,7 @@ fn tags_bulk_route(db : sql_db::Db, events : MemberEvents, ws : String, home_ws 
           }
         }
         let next_json = if next_tags.length() == 0 { base_codec::json_null() } else { base_codec::json_str(base_codec::json_stringify(strs(next_tags))) }
-        let _ = t.run("UPDATE threads SET tags = ?1 WHERE id = ?2",[next_json,sql_db::int64_to_json(id)])?
+        let _ = t.run_projects_live_thread("UPDATE threads SET tags = ?1 WHERE id = ?2",[next_json,sql_db::int64_to_json(id)],id)?
         thread_ids.push(id)
       }
       if rows.length() < 500 { break }

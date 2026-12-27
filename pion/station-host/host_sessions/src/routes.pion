@@ -174,6 +174,8 @@ pub enum Request {
   CallsBack
   // What the thread of a session's monoid.link room says (link_rooms.pion).
   LinkSaid(String, host_link::RoomWord)
+  // What the driver of a plugin bound to a chat says (plugin_chats_run.pion).
+  PluginChatSaid(PluginChatWord)
   MoveResult(String,String,String) // workspace, home workspace, request
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
   TellFixed
@@ -201,6 +203,9 @@ pub enum Request {
   WorkspaceBack(String)
   // Station left joined workspace `ws` (hub.ts `leftWorkspace`): suspend its live actors and timers without scanning history.
   WorkspaceLeft(String)
+  // Workspace `ws` is connected to another Monoid Garden workspace now, or to none, or its Garden says otherwise of
+  // suggestions (member_suggest.pion).
+  GardenMoved(String)
   // The station is in a workspace again, or in none now (unbound.pion).
   WorkspaceBinding(Bool)
   // Background `workspace_activity` backfill finished: retry any workspaces waiting on it.
@@ -216,7 +221,7 @@ pub enum Request {
   // A new session's tier asked of a decision model (model_tiers.pion): put on it, and let go.
   TierDecided(TierDecided)
   // A runner that holds a session's messages unread asked to end (written_held.pion): (session, runner, whether it is over).
-  HeldEnded(String, String, Bool)
+  HeldEnded(String, String, Bool, ImmArray[(String, Bool)])
   // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.
   TaskPlaced(TaskPlaced)
   // Where the scheduler placed a chat_create with no station named or "auto" (scheduling_chat_create.pion).
@@ -247,6 +252,10 @@ pub enum Request {
   LostEnded(String,String,String,Option[String],TurnFailKind)
   AccountClosed(String,Int)
   SteerReceipt(String, String, Int, BatchReceipt)
+  // What the runner of a turn taken up says it was written: its key, turn, the marks
+  // (a JSON array), told what is in flight in it
+  // again, and let go of once noted (written_marks.pion).
+  WrittenMarks(String, String, String, Channel[String])
   Written(String,String)
   // Its words written and its agent gone before it answered them: given, perhaps to nobody (unread_words.pion).
   WordsOut(String,String)
@@ -260,6 +269,9 @@ pub enum Request {
   // A mid-turn steer RPC (e.g. Vibe `_monoid/steer`) was rejected or unavailable: clear pending/unread
   // without marking deliveries delivered, and stop mid-turn steering for the remainder of this turn.
   SteerRejected(String,String)
+  // Just before the end of a turn that failed: the run its runner said it is, "" for one that marks no stop
+  // (stop_ended.pion).
+  FailedOn(String,String,String)
   // Unified turn-end settlement: (key, turn, error, fail_kind).
   Ended(String,String,Option[String],TurnFailKind)
   // A Codex login of this station's renewed by the Codex running on it ("": done; else why not).
@@ -272,10 +284,13 @@ pub enum Request {
   HoldStopped(String,Channel[Bool])
   // Release only the arrived-stopped hold (never clears an active Hold/maintenance lease).
   ReleaseStopped(String)
-  // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
-  Moved(String)
+  // Chats handed away, shown here or back (\n-joined keys): their turns and devices told; those of them that were said
+  // to be somewhere else until now: their devices told where they are (`chat_is_at`).
+  Moved(String, String)
   // The chats handing over from here changed (stage, progress, held, end): the overview told (move_shown.pion).
   MoveShown
+  // Hand-overs coming in here ended, one given up maybe: what leaders are owed looked through (opener_owed.pion).
+  HandInsEnded
   // The workspaces' stations may have changed: login cards waiting on one gone closed (logins_cards.pion).
   RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.

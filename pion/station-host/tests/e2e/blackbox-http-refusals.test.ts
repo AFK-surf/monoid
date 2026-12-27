@@ -8,12 +8,16 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { validCode } from "../../../../station/src/ops/notice-code.ts";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import enRefused from "../../../../client/i18n/catalog/en/station.refused.json" with { type: "json" };
+import enStation from "../../../../client/i18n/catalog/en/station.json" with { type: "json" };
+import { codesOf } from "../../../../station/test/support/ops/notice-code.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
+
+const { validCode } = codesOf({ ...enStation, ...enRefused });
 
 async function bootStation(profilesOverride?: unknown[]) {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();

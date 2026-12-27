@@ -13,9 +13,9 @@ import {
   TakeoverError,
 // @ts-expect-error -- untyped ESM asset script
 } from "../assets/agents/browser-run.mjs";
-import { BrowserAgentHold } from "../src/browser/agent-hold.ts";
-import { Gate } from "../src/browser/gate.ts";
-import { ScreenHub } from "../src/screens/hub.ts";
+import { BrowserAgentHold } from "../test/support/browser/agent-hold.ts";
+import { Gate } from "../test/support/browser/gate.ts";
+import { ViewHub } from "../test/support/browser/view-hub.ts";
 
 const dirs: string[] = [];
 const scratch = (prefix = "side-browser-run-") => {
@@ -304,7 +304,7 @@ test(
     });
     assert.deepEqual(multiRes.result, ["/alpha", "/beta"]);
 
-    // 8. Real Gate + real BrowserAgentHold + real ScreenHub human takeover refusal on real Chromium OOPIF iframe
+    // 8. A person's takeover refused to the agent by the gate and its hold, on real Chromium OOPIF iframe
     const ctxId = await new Promise<string>((resolve, reject) => {
       const ws = new WsClient(wsUrl);
       ws.on("open", () => ws.send(JSON.stringify({ id: 1, method: "Target.createBrowserContext", params: {} })));
@@ -317,7 +317,7 @@ test(
       });
       ws.on("error", reject);
     });
-    const hub = new ScreenHub();
+    const hub = new ViewHub();
     const hold = new BrowserAgentHold({ hub, name: () => "agent: side-test", later: () => () => {} });
     let openedPageId = "";
     let humanTaken = false;

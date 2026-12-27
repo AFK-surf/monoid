@@ -433,3 +433,36 @@ test "a mini-program let go of begins again as it is next called, from the state
   viz_notify_wasm_event(store, hears, codec::Json::Null)
   viz_vm_must(store.wasm is None && viz_vm_num(store, "n") == 41.0, "cleared for good")
 }
+
+// (module
+//   (import "mbui" "state_set_f64" (func $set_f64 (param i32 i32 f64)))
+//   (import "mbui" "state_get_str" (func $get_str (param i32 i32 i32 i32) (result i32)))
+//   (memory (export "memory") 1)
+//   (data (i32.const 0) "ts\00")
+//   (func (export "set_num") (param f64) (call $set_f64 (i32.const 0) (i32.const 2) (local.get 0)))
+//   (func (export "get_str") (param i32 i32) (result i32) (call $get_str (i32.const 0) (i32.const 2) (local.get 0) (local.get 1))))
+let viz_vm_f64_str_hex : String = "0061736d0100000001190460037f7f7c0060047f7f7f7f017f60017c0060027f7f017f022b02046d6275690d73746174655f7365745f6636340000046d6275690d73746174655f6765745f737472000103030202030503010001071e03066d656d6f72790200077365745f6e756d0002076765745f73747200030a19020a0041004102200010000b0c00410041022000200110010b0b09010041000b03747300"
+
+test "viz wasm state_set_f64 and state_get_str preserve 64-bit integers and suppress non-finite values" {
+  let inst = viz_vm_open(viz_vm_f64_str_hex)
+  viz_vm_must(viz_wasm_call(inst, "set_num", [(3_000_000_000.0).reinterpret_as_int64()]) == Ok([]), "set 3B")
+  let len_3b = viz_vm_i32(inst, "get_str", [100L, 64L])
+  viz_vm_must(len_3b == 10 && viz_wasm_read_utf8(inst, 100, len_3b) == Ok("3000000000"), "3B round-trip")
+
+  viz_vm_must(viz_wasm_call(inst, "set_num", [(-3_000_000_000.0).reinterpret_as_int64()]) == Ok([]), "set -3B")
+  let len_neg = viz_vm_i32(inst, "get_str", [100L, 64L])
+  viz_vm_must(len_neg == 11 && viz_wasm_read_utf8(inst, 100, len_neg) == Ok("-3000000000"), "-3B round-trip")
+
+  viz_vm_must(viz_wasm_call(inst, "set_num", [(1_700_000_000_000.0).reinterpret_as_int64()]) == Ok([]), "set unix ms")
+  let len_ms = viz_vm_i32(inst, "get_str", [100L, 64L])
+  viz_vm_must(len_ms == 13 && viz_wasm_read_utf8(inst, 100, len_ms) == Ok("1700000000000"), "unix ms round-trip")
+
+  viz_vm_must(viz_wasm_call(inst, "set_num", [(0.0 / 0.0).reinterpret_as_int64()]) == Ok([]), "set NaN")
+  viz_vm_must(viz_vm_i32(inst, "get_str", [100L, 64L]) == 0, "NaN formats empty")
+
+  viz_vm_must(viz_wasm_call(inst, "set_num", [(1.0 / 0.0).reinterpret_as_int64()]) == Ok([]), "set +Inf")
+  viz_vm_must(viz_vm_i32(inst, "get_str", [100L, 64L]) == 0, "+Inf formats empty")
+
+  viz_vm_must(viz_wasm_call(inst, "set_num", [(-1.0 / 0.0).reinterpret_as_int64()]) == Ok([]), "set -Inf")
+  viz_vm_must(viz_vm_i32(inst, "get_str", [100L, 64L]) == 0, "-Inf formats empty")
+}

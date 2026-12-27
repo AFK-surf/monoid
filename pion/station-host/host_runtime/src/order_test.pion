@@ -1,0 +1,49 @@
+test "wait_until order: what a send or a close did is there before anyone is woken for it" (w : World) {
+  for action in ["send", "try_send", "close"] {
+    let ch : WaitChan[Int] = WaitChan::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      let start : Channel[Unit] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = start.recv()
+        match action {
+          "send" => debug_assert(ch.send(7))
+          "try_send" => debug_assert(ch.try_send(7))
+          _ => ch.close()
+        }
+      })
+      ch.waiters.with_lock(fn(_waiters) {
+        start.close()
+        // The sender cannot wake a waiter until the queue has been read here.
+        let first = ch.queue.recv()
+        debug_assert(if action == "close" { first == None } else { first == Some(7) })
+      })
+    })
+  }
+}
+
+test "wait_until order: a cancel says stopped before anyone is woken for it" (w : World) {
+  let stop = CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let start : Channel[Unit] = Channel::new(1)
+    spawn(s, fn() -> Unit { let _ = start.recv(); cancel(stop) })
+    stop.gates.with_lock(fn(_gates) {
+      start.close()
+      // The descriptor can wake us while closing the gates is still blocked.
+      debug_assert(!wait_for_done(w, CancelToken::new(), stop))
+      debug_assert(cancelled(stop))
+    })
+  })
+}
+
+test "wait_until order: a stop after an empty read cannot hide a message that preceded the stop" {
+  let ch : WaitChan[Int] = WaitChan::new(1)
+  let stop = CancelToken::new()
+  let first = poll_wait(stop, false, fn() {
+    let empty = ch.try_recv()
+    debug_assert(ch.send(9))
+    cancel(stop)
+    empty
+  })
+  debug_assert(first is None, "check again instead of returning Stopped")
+  debug_assert(ch.recv_unless(stop) is Got(9))
+}

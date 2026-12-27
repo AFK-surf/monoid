@@ -4,6 +4,7 @@
 // into `account_doc("me")` must drop stale marks instead of keeping an older glyph icon.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -38,12 +39,12 @@ fn wmc_ws(id : String, raw : String) -> CloudWorkspace {
   }
 }
 
-fn wmc_listed_ws(core : ClientCore, ws : String) -> base_codec::Json {
+fn wmc_listed_ws(core : ClientCore, ws : String) -> core_bus::TypedWorkspaceSummary {
   match core.own_workspaces_value() {
     Some(v) => {
-      for entry in present::cj_arr_of(v) {
-        for item in present::cj_arr(entry, "workspaces") {
-          if present::cj_text(item, "id") == Some(ws) {
+      for entry in v.accounts.items {
+        for item in entry.workspaces.items {
+          if item.id == ws {
             return item
           }
         }
@@ -79,7 +80,7 @@ test "workspace detail commit clears stale glyph icon from account_doc(me) and w
   )
   wmc_must(core.commit_cloud_me(me_glyph, req_seq=1L) == Ok(true), "seed glyph workspace from /v1/me")
   let before = wmc_listed_ws(core, ULID_WS1)
-  wmc_must(present::cj_text(before, "icon") == Some("glyph:desktop"), "initial switcher shows glyph:desktop")
+  wmc_must(before.icon == Some("glyph:desktop"), "initial switcher shows glyph:desktop")
 
   // Switching from glyph:desktop to 🌍 omits `icon` in Cloud's WorkspaceView response.
   let ws_emoji = wmc_ws(
@@ -89,8 +90,8 @@ test "workspace detail commit clears stale glyph icon from account_doc(me) and w
   wmc_must(core.commit_cloud_workspace(ws_emoji, req_seq=2L) == Ok(true), "commit emoji-only workspace detail")
 
   let listed = wmc_listed_ws(core, ULID_WS1)
-  wmc_must(present::cj_text(listed, "emoji") == Some("🌍"), "workspaces topic shows new emoji: " + base_codec::json_stringify(listed))
-  wmc_must(base_codec::json_get(listed, "icon").is_none(), "workspaces topic dropped stale icon: " + base_codec::json_stringify(listed))
+  wmc_must(listed.emoji == Some("🌍"), "workspaces topic shows new emoji")
+  wmc_must(listed.icon is None, "workspaces topic dropped stale icon")
   let detail = wmc_detail_ws(core, ULID_WS1)
   wmc_must(present::cj_text(detail, "emoji") == Some("🌍") && base_codec::json_get(detail, "icon").is_none(), "workspace topic shows emoji with no icon")
 
@@ -101,7 +102,7 @@ test "workspace detail commit clears stale glyph icon from account_doc(me) and w
   )
   wmc_must(core.commit_cloud_workspace(ws_none, req_seq=3L) == Ok(true), "commit cleared workspace mark")
   let cleared = wmc_listed_ws(core, ULID_WS1)
-  wmc_must(base_codec::json_get(cleared, "emoji").is_none() && base_codec::json_get(cleared, "icon").is_none(), "clearing mark drops both emoji and icon: " + base_codec::json_stringify(cleared))
+  wmc_must(cleared.emoji is None && cleared.icon is None, "clearing mark drops both emoji and icon")
 }
 
 test "out-of-order /v1/me after newer detail commit does not resurrect cleared glyph icon" {
@@ -124,7 +125,7 @@ test "out-of-order /v1/me after newer detail commit does not resurrect cleared g
   // Older /v1/me (seq=2) still carrying glyph:desktop arrives late: merged me must preserve the cleared icon.
   wmc_must(core.commit_cloud_me(me_old, req_seq=2L) == Ok(true), "commit older /v1/me seq=2")
   let listed = wmc_listed_ws(core, ULID_WS1)
-  wmc_must(present::cj_text(listed, "emoji") == Some("🌍") && base_codec::json_get(listed, "icon").is_none(), "older /v1/me must not resurrect cleared icon: " + base_codec::json_stringify(listed))
+  wmc_must(listed.emoji == Some("🌍") && listed.icon is None, "older /v1/me must not resurrect cleared icon")
 }
 
 test "newer /v1/me omitting cleared icon removes stale icon from SQLite workspace row" {
@@ -153,7 +154,7 @@ test "newer /v1/me omitting cleared icon removes stale icon from SQLite workspac
   let detail = wmc_detail_ws(core, ULID_WS1)
   wmc_must(present::cj_text(detail, "emoji") == Some("🌍") && base_codec::json_get(detail, "icon").is_none(), "workspace detail row dropped stale icon: " + base_codec::json_stringify(detail))
   let listed = wmc_listed_ws(core, ULID_WS1)
-  wmc_must(present::cj_text(listed, "emoji") == Some("🌍") && base_codec::json_get(listed, "icon").is_none(), "workspaces topic shows emoji without fallback to stale detail icon: " + base_codec::json_stringify(listed))
+  wmc_must(listed.emoji == Some("🌍") && listed.icon is None, "workspaces topic shows emoji without fallback to stale detail icon")
 }
 
 test "cloud_list_patch full summary drops cleared icon while partial entry preserves untouched fields" {
@@ -176,7 +177,7 @@ test "cloud_list_patch full summary drops cleared icon while partial entry prese
     None => panic("partial cloud_list_patch unexpectedly returned None")
   }
   let after_partial = wmc_listed_ws(core, ULID_WS1)
-  wmc_must(present::cj_text(after_partial, "name") == Some("Studio Two") && present::cj_text(after_partial, "icon") == Some("glyph:desktop"), "partial patch preserved icon")
+  wmc_must(after_partial.name == "Studio Two" && after_partial.icon == Some("glyph:desktop"), "partial patch preserved icon")
 
   // Full WorkspaceSummary entry from Cloud omits cleared `icon`.
   let full_ev = wmc_parse(
@@ -190,7 +191,7 @@ test "cloud_list_patch full summary drops cleared icon while partial entry prese
     None => panic("full cloud_list_patch unexpectedly returned None")
   }
   let after_full = wmc_listed_ws(core, ULID_WS1)
-  wmc_must(present::cj_text(after_full, "emoji") == Some("🌍") && base_codec::json_get(after_full, "icon").is_none(), "full cloud_list_patch dropped stale icon: " + base_codec::json_stringify(after_full))
+  wmc_must(after_full.emoji == Some("🌍") && after_full.icon is None, "full cloud_list_patch dropped stale icon")
   let detail_after_full = wmc_detail_ws(core, ULID_WS1)
   wmc_must(present::cj_text(detail_after_full, "emoji") == Some("🌍") && base_codec::json_get(detail_after_full, "icon").is_none(), "SQLite workspace row also dropped stale icon: " + base_codec::json_stringify(detail_after_full))
 }

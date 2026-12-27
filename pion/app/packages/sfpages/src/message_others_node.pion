@@ -236,19 +236,19 @@ fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeH
   }
   let agent = fn() {
     let e = s()
-    if e.received { "" } else { agent_of(e.by.agent) }
+    if e.received { "" } else { agent_of(e.by.agent.unwrap_or("")) }
   }
   message_others_node(v, here, fn() { s().time }, fn(av) {
     av.pick(fn() { s().received }, fn(a, received) {
       if received {
         a.box(fn(p) {
           sf::style_node(p, fn() { person_avatar_room() }, loc="src/sfpages/message_others_node.pion@stillfail")
-          person_avatar_node(p, src, here, fn() { s().by.name }, fn() { s().by.name }, fn() { s().by.picture })
+          person_avatar_node(p, src, here, fn() { s().by.name }, fn() { s().by.name }, fn() { s().by.picture.unwrap_or("") })
           place_corner_node(p, surface)
         }, loc="src/sfpages/message_others_node.pion@stillfail")
         |> ignore
       } else {
-        let pic = agent_avatar_node(a, fn() { s().by.maker }, fn() { s().by.runtime }, corner=Some(surface))
+        let pic = agent_avatar_node(a, fn() { maker_id_of(s().by.maker) }, fn() { s().by.runtime.unwrap_or("") }, corner=Some(surface))
         // (one of the chat's agents': its card over its picture, as the old row's agent_avatar has it)
         message_agent_card_node(pic, src, here, agent, pointed=true)
       }

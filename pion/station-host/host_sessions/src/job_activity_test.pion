@@ -15,6 +15,45 @@ fn activity_test_jobs(dir : String) -> station_jobs::JobManager {
   station_jobs::JobManager::new(dir, station_jobs::sys_fs(), backend, "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
 }
 
+test "job_list orders restored jobs before paging with and without schedules" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("job-list-order")
+  let jobs = activity_test_jobs(dir)
+  let db = notices_store()
+  let schedule = JobSchedule::new()
+  // State files can load in any order. Equal starts keep the catalog's order.
+  let add = fn(id : String, session : String, started_at : Int64, code : Int) -> Unit {
+    let job = station_jobs::JobRecord::{
+      ..d8p_job_record(id, None, false), session, state: station_jobs::JobState::Exited,
+      started_at, ended_at: Some(started_at + 1L), exit_code: Some(code),
+    }
+    js_must(jobs.load_from_store(job), "loaded " + id)
+  }
+  add("new-failure", "live", 120L, 3)
+  add("tie-first", "live", 100L, 0)
+  add("tie-second", "live", 100L, 0)
+  add("old-success", "live", 80L, 0)
+  add("elsewhere", "another", 130L, 0)
+  let pages = fn(ids : Array[String]) -> Unit {
+    for i in 0..<(ids.length() + 1) {
+      let result = js_tool(db, jobs, schedule, dir, "job_list", [("limit", base_codec::json_int(1)), ("offset", base_codec::json_int(i))], 140L)
+      let want = if i == ids.length() { "No jobs." } else { ids[i] }
+      js_must(result.contains(want) && !result.contains("elsewhere"), "wanted " + want + " in " + result)
+      for id in ids { js_must(id == want || !result.contains(id), "extra job on page: " + result) }
+      if want == "new-failure" { js_must(result.contains("\\\"exitCode\\\":3"), result) }
+    }
+  }
+  pages(["new-failure", "tie-second", "tie-first", "old-success"])
+  occ_run(db,
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind) VALUES " +
+    "('between','live','between','','.','s1','running',110,0,'',1,'schedule')," +
+    "('tie-plan','live','tie-plan','','.','s2','running',100,0,'',1,'schedule')",
+  )
+  pages(["new-failure", "between", "tie-second", "tie-first", "tie-plan", "old-success"])
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "job activity: rig checks one owner per pass, newest first, across synchronous stops and replacement" (w : World) {
   station_sys::set_world(w)
   let dir = scratch("job-rig-index")

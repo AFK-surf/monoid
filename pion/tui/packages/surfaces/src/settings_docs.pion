@@ -88,7 +88,7 @@ fn Settings::rebuild_doc(self : Settings) -> Unit {
       lines.push(tui_words::tr("tui.ui.settings.docs.adbShare"))
       lines.push(tui_words::tr("tui.ui.settings.docs.adbManage"))
     }
-    Route::WorkspacePluginView(_, _) => {
+    Route::WorkspacePluginView(_, _) | Route::WorkspacePluginLayer(_, _) => {
       lines.push(tui_words::tr("tui.ui.settings.docs.pluginView"))
     }
     Route::VaultGrants => {

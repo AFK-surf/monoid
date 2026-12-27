@@ -422,18 +422,63 @@ pub fn fixture_runs_none(model : String) -> Unit {
 // moved to 00_init_order.pion: fx_agy_file_input
 
 ///|
+/// What made-up workspace `ws`'s managers said is on for everyone in it, as its row of `workspaces` says it (`features`);
+/// none where they said nothing.
+pub fn fixture_ws_features(ws : String) -> Option[codec::Json] {
+  collections::opt_map(fx_ws_features.get(ws), fn(m) { codec::Json::Object(m) })
+}
+
+///|
 fn ensure_fx_git_identities() -> Unit {
   if !fixture_open.git_identities_ready {
     fixture_open.git_identities_ready = true
     fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
-    fx_git_identities.set("ws2", ("Lin", "lin@personal.example.com"))
+    fx_git_identities.set("ws2", ("", ""))
   }
+}
+
+/// The Git identity the made-up person uses in every workspace (`settings.gitPersonal`), the workspace's own set last to
+/// begin from where none is.
+fn fx_git_personal_json() -> codec::Json {
+  let (name, email) = fx_git_personal.v
+  let pairs = [("gitName", str(name)), ("gitEmail", str(email)), ("outdated", codec::Json::Array(collections::arr_map(fx_git_outdated.v, str)))]
+  if name == "" && email == "" {
+    pairs.push(("suggestName", str("Lin")))
+    pairs.push(("suggestEmail", str("lin@personal.example.com")))
+  }
+  obj(pairs)
 }
 
 fn fx_git_identity_json(ws : String) -> codec::Json {
   ensure_fx_git_identities()
   let pair = collections::ordered_map_get_mapkey(fx_git_identities, ws).unwrap_or(("", ""))
-  obj([("gitName", str(pair.0)), ("gitEmail", str(pair.1)), ("outdated", codec::Json::Array(collections::arr_map(fx_git_outdated.v, str))), ("error", str(fx_git_error.v)), ("seq", codec::Json::Number(1.0, Option::None))])
+  let pairs = [("gitName", str(pair.0)), ("gitEmail", str(pair.1)), ("outdated", codec::Json::Array(collections::arr_map(fx_git_outdated.v, str))), ("error", str(fx_git_error.v)), ("seq", codec::Json::Number(1.0, Option::None))]
+  if fx_git_personal.v.0 != "" || fx_git_personal.v.1 != "" {
+    pairs.push(("personalName", str(fx_git_personal.v.0)))
+    pairs.push(("personalEmail", str(fx_git_personal.v.1)))
+  }
+  obj(pairs)
+}
+
+///|
+/// Whether the person was not asked yet whether they want reply suggestions: in the modes of what a workspace connected
+/// to Garden asks over its lists ("home-garden-ask", its files of a manager first; "-member"; "-suggest";
+/// "-off", its Garden offering none).
+fn fx_reply_suggest_asks(mode : String) -> Bool {
+  mode.starts_with("home-garden-ask") && !fx_reply_suggest_said.v
+}
+
+///|
+/// The Garden workspace the made-up one is connected to, as its view and its row of `workspaces` say it.
+pub fn fixture_garden(mode : String) -> codec::Json {
+  obj([
+    ("origin", str("https://monoid.garden")),
+    ("tenant_slug", str("spark-lab")),
+    ("handle", str("monoid-agent")),
+    ("updated_at", codec::Json::Number(1796544000.0, Option::None)),
+    // (whether its chats' files go there: none, its managers not asked yet)
+    ("files", match fx_garden_files.v { Some(true) => codec::Json::True; Some(false) => codec::Json::False; Option::None => if mode == "home-garden-ask-suggest" || mode == "home-garden-ask-off" { codec::Json::False } else { codec::Json::Null } }),
+  ])
 }
 
 ///|
@@ -444,13 +489,17 @@ fn fixture_reset() -> Unit {
   fx_referral.v = ""
   fx_progress.v = (10.0, "require", false)
   fx_reply_suggest.v = true
+  fx_reply_suggest_said.v = false
+  fx_garden_files.v = Option::None
+  fx_git_personal.v = ("Lin", "lin@personal.example.com")
   fx_git_identities.clear()
   fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
-  fx_git_identities.set("ws2", ("Lin", "lin@personal.example.com"))
+  fx_git_identities.set("ws2", ("", ""))
   fixture_open.git_identities_ready = true
   fx_git_outdated.v = []
   fx_git_error.v = ""
   fx_agy_file_input.clear()
+  fx_ws_features.clear()
   fx.names.clear()
   fx.archive_offers = true
   fx_connect_stations.clear()
@@ -643,6 +692,7 @@ fn fixture_reset() -> Unit {
   fx_claude_max.v = false
   fx_colab_profiles.v = false
   fx_acp_profile.v = false
+  fx_runtime_sse_profile.v = false
   fx_mistral_profiles.v = false
   fx_mistral_login.v = false
   fx_colab_login.v = false
@@ -850,6 +900,12 @@ fn fx_with_pairing(fields : Array[(String, codec::Json)]) -> codec::Json {
     if stage == "failed" { out.push(("error", str("「studio」没能加入。原因显示在那台机器的终端里；处理后换一个新的配对码再试"))) }
     if fx.station_pair_case == "wrong" { out.push(("wrong", codec::Json::True)) }
     if fx.station_pair_case == "unsigned" { out.push(("unsigned", codec::Json::True)) }
+    // (`install:<step>` and why: what its installer last said)
+    let said = fx.station_pair_case.split(":")
+    if said[0] == "install" {
+      out.push(("installStep", str(said[1])))
+      if said.length() > 2 { out.push(("installWhy", str(said[2]))) }
+    }
     fields.push(("pairing", obj(out)))
   }
   obj(fields)
@@ -857,7 +913,8 @@ fn fx_with_pairing(fields : Array[(String, codec::Json)]) -> codec::Json {
 
 ///|
 /// The code a station is being added by gone on to `stage` (waiting, arrived, asking, joining, joined, over, failed; ""
-/// none), as `case` has it (wrong: the last machine had another; unsigned: this device signs for none; windows). Joined,
+/// none), as `case` has it (wrong: the last machine had another; unsigned: this device signs for none; windows;
+/// `install:<step>[:<why>]`: how its installer gets on). Joined,
 /// the machine is the workspace's third station.
 pub fn fixture_station_pair(stage : String, case? : String) -> Unit {
   fx.station_pair = stage
@@ -1090,9 +1147,10 @@ pub fn fixture_screen_service(v : Option[codec::Json]) -> Unit {
 
 ///|
 /// 远程's place-remote modes: Maple online beside Willow, each under its heading with its ＋ (Willow's screens and
-/// terminals, Maple's display and a terminal).
-pub fn fixture_place_remote() -> Unit {
-  fx.mba_online = true
+/// terminals, Maple's display and a terminal); in place-remote-ws-away Maple offline, in place-remote-ws-none both.
+pub fn fixture_place_remote(mode : String) -> Unit {
+  fx.mba_online = mode != "place-remote-ws-away" && mode != "place-remote-ws-none"
+  fx.willow_away = mode == "place-remote-ws-none"
 }
 
 ///|
@@ -1197,7 +1255,7 @@ fn fx_mcp_stations(mode : String) -> Array[codec::Json] {
   }
   let station = fn(n : Int, name : String, icon : String, up : Bool, servers : Option[Array[codec::Json]]) {
     let id = "mc" + n.to_string()
-    let pairs : Array[(String, codec::Json)] = [("station", str("ws1/" + id)), ("id", str(id)), ("name", str(name)), ("icon", str(icon)), ("online", if up && !away { codec::Json::True } else { codec::Json::False }), ("problems", codec::Json::Array([]))]
+    let pairs : Array[(String, codec::Json)] = [("station", str("ws1/" + id)), ("id", str(id)), ("name", str(name)), ("summary", str("")), ("stateText", str("")), ("icon", str(icon)), ("online", if up && !away { codec::Json::True } else { codec::Json::False }), ("problems", codec::Json::Array([]))]
     match servers {
       Some(list) if !away => pairs.push(("overview", obj([("mcpServers", codec::Json::Array(if empty { [] } else { list }))])))
       _ => ()
@@ -1291,7 +1349,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-tasks-theirs" => fx.willow_theirs = true
     "settings-stations-tasks-doing" => fx_rigs.mode_doing = true
     // (the workspace's plugins with Willow, their station, away: sffixture's plugins_fixture.pion)
-    "settings-plugins-offline" | "settings-plugin-offline" => fx.willow_away = true
+    "settings-ws-plugins-offline" | "settings-plugin-offline" => fx.willow_away = true
     "settings-station-away" => {
       fx.willow_away = true
       station_parts.put("ws1/st1", "settings")
@@ -1341,6 +1399,14 @@ pub fn fixture_page(mode : String) -> String {
       } else if m == "settings-backup-s3-form" {
         fixture_open.desk = "copies-s3-form"
       }
+    }
+    // (station backup off, as a station begins, -s3 with Cloudflare R2 beside it; -declined: on, Maple taking none)
+    "settings-backup-off" | "settings-backup-off-s3" | "settings-backup-declined" | "settings-backup-declined-two" | "settings-backup-station-off" | "settings-backup-station-off-s3" | "settings-backup-station-declined" | "settings-backup-station-declined-two" => {
+      // (-two: Cedar takes none either, and is away)
+      let two = m.ends_with("-two")
+      if two { fx.os_icons = 1 }
+      fx.copies = Some(fixture_copies_unkept("st2", "Maple", auto=m.contains("-declined"), s3=m.ends_with("-s3"), away=if two { [("st3", "Cedar")] } else { [] }))
+      fx.mba_online = true
     }
     "settings-backup-station-light" => {
       let copies = fixture_copies_maple()
@@ -1462,7 +1528,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-add" => up("add", "", 0)
     "settings-stations-add-ways" => up("add-ways", "", 0)
     // (添加 station as the code goes on: a machine installing, asking, joined; the code over, or another typed)
-    "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" => {
+    "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-add-install-early-failed" | "settings-stations-add-install-coming" | "settings-stations-add-install-waiting" | "settings-stations-add-install-failed" | "settings-stations-add-install-done" | "settings-stations-add-install-quiet" => {
       fx.station_pair_first = m.slice(22, m.length())
       up("add", "", 0)
     }
@@ -1651,6 +1717,10 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-codex-pro" => fx_api_credits.v = true
     "settings-profiles-colab" | "settings-profile-colab" | "chat-colab-gpu" | "chat-colab-gpu-sheet" | "chat-colab-gpu-pop" | "chat-colab-gpu-info" | "chat-colab-gpu-info-pop" | "chat-colab-gpu-multi" | "chat-colab-gpu-multi-sheet" | "chat-colab-gpu-multi-pop" | "chat-colab-gpu-multi-info" | "chat-colab-gpu-multi-info-pop" | "chat-colab-gpu-crowded" => fx_colab_profiles.v = true
     "settings-profile-acp" | "settings-new-profile-acp" => fx_acp_profile.v = true
+    "settings-profile-runtime-sse" | "settings-new-profile-runtime-pick" | "settings-new-profile-runtime-sse" | "settings-plugin-runtime" => {
+      fx_acp_profile.v = true
+      fx_runtime_sse_profile.v = true
+    }
     "settings-profiles-mistral" | "settings-profile-mistral-unshareable" => fx_mistral_profiles.v = true
     "settings-new-profile-mistral-login" => fx_mistral_login.v = true
     "settings-profile-colab-chat" => {
@@ -1943,7 +2013,7 @@ pub fn fixture_page(mode : String) -> String {
     // L4ES 算力's panel, before and after connecting, and 新建 serverless station's (sfpages workspace_l4es.pion)
     "settings-l4es" | "settings-l4es-bound" => fixture_open.desk = "l4es"
     // Monoid Garden's panel: unbound, pending verification code, connected, and reconnect pending (sfpages workspace_garden.pion)
-    "settings-garden" | "settings-garden-bound" => fixture_open.desk = "garden"
+    "settings-garden" | "settings-garden-bound" | "settings-garden-off" => fixture_open.desk = "garden"
     "settings-garden-pending" | "settings-garden-reconnect-pending" => fixture_open.desk = "garden-pending"
     // (and a workspace the console made letting platform operators make its keys)
     "settings-provision-keys" | "settings-provision-keys-operator" => fixture_open.desk = "provision-keys"
@@ -2045,7 +2115,14 @@ pub fn fixture_page(mode : String) -> String {
     "settings-workspace-git-unset" => {
       ensure_fx_git_identities()
       fx_git_identities.set("ws1", ("", ""))
+      fx_git_personal.v = ("", "")
     }
+    // (the workspace with none of its own: what the person uses everywhere)
+    "settings-workspace-git-follows" => {
+      ensure_fx_git_identities()
+      fx_git_identities.set("ws1", ("", ""))
+    }
+    "settings-me-git-unset" => fx_git_personal.v = ("", "")
     _ => fx_connect_step.v = "team"
   }
   // a new connect's dialog over 连接 (src/sfpages new_connect.mbt), at the step said above
@@ -2057,16 +2134,19 @@ pub fn fixture_page(mode : String) -> String {
     "settings" => "home"
     _ if moves && (m == "settings-station-move-section" || m == "settings-station-move-offered") => "station:ws1/st1"
     _ if moves => "move:ws1/st1"
-    "settings-backup" | "settings-backup-joined" | "settings-backup-moved" | "settings-backup-held" => "backup"
+    "settings-backup" | "settings-backup-off" | "settings-backup-off-s3" | "settings-backup-declined" | "settings-backup-declined-two" | "settings-backup-joined" | "settings-backup-moved" | "settings-backup-held" => "backup"
     // (the workspace's plugins as a member sees them, with their registry no owner signed, with Willow away and
     // more than a page of them: sffixture's plugins_fixture.pion; one of them quarantined on Willow, as an owner, as a
     // member and with Willow away)
-    "settings-plugins-member" | "settings-plugins-resign" | "settings-plugins-offline" | "settings-plugins-many" | "settings-plugins-off" => "plugins"
+    "settings-ws-plugins-member" | "settings-ws-plugins-resign" | "settings-ws-plugins-offline" | "settings-ws-plugins-many" => "ws-plugins"
+    "settings-plugins-off" => "plugins"
+    "settings-plugin-chats" => "plugin:st1#monoid.example.chat-relay"
+    "settings-plugin-runtime" => "plugin:st1#dev.example.http-runtime"
     "settings-plugin-quarantined" | "settings-plugin-member" | "settings-plugin-offline" => "plugin:st1#dev.example.audit-hook"
-    "settings-backup-station" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
+    "settings-backup-station" | "settings-backup-station-off" | "settings-backup-station-off-s3" | "settings-backup-station-declined" | "settings-backup-station-declined-two" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
-    "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-l4es-bound" | "settings-first-station-l4es-starting" | "settings-first-station-l4es-failed" | "settings-first-station-hub" =>
+    "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-add-install-early-failed" | "settings-stations-add-install-coming" | "settings-stations-add-install-waiting" | "settings-stations-add-install-failed" | "settings-stations-add-install-done" | "settings-stations-add-install-quiet" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-l4es-bound" | "settings-first-station-l4es-starting" | "settings-first-station-l4es-failed" | "settings-first-station-hub" =>
     "stations"
     "settings-adb" | "settings-adb-off" | "settings-adb-unpaired" | "settings-adb-pairing" | "settings-adb-connected" | "settings-adb-failed" =>
     "adb:ws1/st1"
@@ -2077,7 +2157,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-adb-second" => "adb:ws1/st2"
     "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-failed" | "settings-profile-login-station" | "settings-claude-token" | "settings-claude-token-seen" | "settings-claude-token-unread" | "settings-claude-token-login" =>
     "profile:ws1/st1#cc"
-    "settings-new-profile" | "settings-new-profile-acp" | "settings-new-profile-acp-pick" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-mistral" | "settings-new-profile-mistral-ways" | "settings-new-profile-mistral-login" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
+    "settings-new-profile" | "settings-new-profile-acp" | "settings-new-profile-acp-pick" | "settings-new-profile-runtime-pick" | "settings-new-profile-runtime-sse" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-mistral" | "settings-new-profile-mistral-ways" | "settings-new-profile-mistral-login" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
     "settings-connect-menu" | "settings-connect-mode" => "connect:ws1/st1#k1"
     // (a down station's connect, as the stations up know it: its page, and taking it over)
     "settings-connect-offline" => "connect:ws1/st2#k-off"
@@ -2098,7 +2178,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-garden-bound" | "settings-garden" | "settings-garden-pending" | "settings-garden-bound" | "settings-garden-reconnect-pending" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-provision-keys-operator" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
+    "settings-workspace-git-follows" | "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-garden-bound" | "settings-garden" | "settings-garden-pending" | "settings-garden-bound" | "settings-garden-off" | "settings-garden-reconnect-pending" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-provision-keys-operator" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
     "settings-stations-serverless" | "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" | "settings-stations-updating" =>
     "stations"
     "settings-connects-motion" => "connects"
@@ -2135,6 +2215,7 @@ pub fn fixture_page(mode : String) -> String {
     "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-acp" => "profile:ws1/st1#acp1"
+    "settings-profile-runtime-sse" => "profile:ws1/st1#rt-sse"
     "settings-profile-claude-max" => "profile:ws1/st1#cc"
     "settings-profile-codex-pro" => "profile:ws1/st1#cx"
     "settings-profile-colab" | "settings-profile-colab-chat" => "profile:ws1/st1#colab"
@@ -2150,7 +2231,7 @@ pub fn fixture_page(mode : String) -> String {
     // (an account on several stations by its key, and one station's profiles from its page)
     "settings-profile-account" => "profile-account:ws1/st1/cc"
     "settings-profiles-station" | "settings-profiles-station-console-only" => "profiles:ws1/st1"
-    "settings-me-reading" => "me"
+    "settings-me-reading" | "settings-me-git-unset" => "me"
     // (the account's referrals: one of three counted, at the standard plan already, on the test channel's plan, and a
     // cloud from before that refuses them, as 账号 is everywhere else)
     "settings-me-referral" | "settings-me-referral-capped" | "settings-me-referral-beta" | "settings-me-referral-old" => {
@@ -2483,15 +2564,18 @@ fn fx_profiles() -> Array[codec::Json] {
     // Google accounts signed in to (settings-profiles-google): a company's on Gemini Enterprise, a person's on Ultra 5x,
     // their plans as the station's check says them
     for g in [("gw", "lin@company.example", "Enterprise Ultra"), ("gp", "lin@gmail.example", if fx_google_ultra.v { "Ultra 20x" } else { "Ultra 5x" })] {
-      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", collections::arr_concat([("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))], if g.0 == "gp" { fx_team_limit() } else { [] })))
+      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", collections::arr_concat([("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))], if g.0 == "gp" { fx_team_limit() } else { [] })))
     }
   }
   if fx_colab_profiles.v {
-    profiles.push(fx_profile("gp-colab", "lin@gmail.example", "subscription", "green", "可用", "agy", "Google", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str("lin@gmail.example")), ("planText", str("Ultra 5x")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini")]))]))]))
-    profiles.push(fx_profile("colab", "lin@colab.example", "service", "green", "可用", "colab", "Google Colab", [("runtime", codec::Json::Null), ("service", str("colab")), ("runtimes", codec::Json::Array([])), ("email", str("lin@colab.example")), ("access", obj([("kind", str("service")), ("key", str("")), ("service", str("colab")), ("login", codec::Json::True)])), ("providerName", str("Google Colab")), ("providerMark", str("colab")), ("signInProvider", str("Google Colab")), ("signInKind", str("colab")), ("kindText", str("Google Colab")), ("usesText", str("Google Colab GPU 算力")), ("planText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::False), ("decisionOnly", codec::Json::False), ("decisionModels", codec::Json::Array([])), ("usedBy", codec::Json::Array([])), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("shareRefusal", str("Google Colab 算力账号仅保存在所属 station 上，不支持跨 station 分享")), ("check", obj([("state", str("ok")), ("detail", str("已登录，lin@colab.example")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([])), ("credits", obj([("hasCredits", codec::Json::True), ("unlimited", codec::Json::False), ("balance", str("2500.00 CU"))])), ("creditsText", str("2,500 CU")), ("detail", str("2 台运行中 · 24.70 CU/h")), ("machines", codec::Json::Array([fx_colab_first_machine(), obj([("id", str("gpu-g4-s-c3d4")), ("title", str("NVIDIA RTX PRO 6000 Blackwell")), ("note", str("G4 · 显存 96 GB · 不是这台 station 启动的")), ("usage", str("12.35 CU/h"))])])), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))]))]))
+    profiles.push(fx_profile("gp-colab", "lin@gmail.example", "subscription", "green", "可用", "agy", "Google", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str("lin@gmail.example")), ("planText", str("Ultra 5x")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("quota", obj([("state", str("ok")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini")]))]))]))
+    profiles.push(fx_profile("colab", "lin@colab.example", "service", "green", "可用", "colab", "Google Colab", [("runtime", codec::Json::Null), ("service", str("colab")), ("runtimes", codec::Json::Array([])), ("email", str("lin@colab.example")), ("access", obj([("kind", str("service")), ("key", str("")), ("service", str("colab")), ("login", codec::Json::True)])), ("providerName", str("Google Colab")), ("providerMark", str("colab")), ("signInProvider", str("Google Colab")), ("signInKind", str("colab")), ("kindText", str("Google Colab")), ("usesText", str("Google Colab GPU 算力")), ("planText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::False), ("decisionOnly", codec::Json::False), ("decisionModels", codec::Json::Array([])), ("usedBy", codec::Json::Array([])), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("shareRefusal", str("Google Colab 算力账号仅保存在所属 station 上，不支持跨 station 分享")), ("check", obj([("state", str("ok")), ("detail", str("已登录，lin@colab.example")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("ok")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("windows", codec::Json::Array([])), ("credits", obj([("hasCredits", codec::Json::True), ("unlimited", codec::Json::False), ("balance", str("2500.00 CU"))])), ("creditsText", str("2,500 CU")), ("detail", str("2 台运行中 · 24.70 CU/h")), ("machines", codec::Json::Array([fx_colab_first_machine(), obj([("id", str("gpu-g4-s-c3d4")), ("title", str("NVIDIA RTX PRO 6000 Blackwell")), ("note", str("G4 · 显存 96 GB · 不是这台 station 启动的")), ("usage", str("12.35 CU/h"))])])), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))]))]))
   }
   if fx_acp_profile.v {
     profiles.push(fx_profile("acp1", "Internal ACP", "env", "green", "可用", "acp", "自定义 ACP Harness", [("runtime", str("acp")), ("runtimes", codec::Json::Array([str("acp")])), ("access", obj([("kind", str("env")), ("key", str("")), ("login", codec::Json::False)])), ("acp", obj([("command", str("/usr/local/bin/custom-acp")), ("args", codec::Json::Array([str("--acp"), str("--stdio")]))])), ("env", codec::Json::Array([obj([("key", str("ACP_API_KEY")), ("secret", codec::Json::True), ("value", str("••••"))]), obj([("key", str("ACP_ENDPOINT")), ("secret", codec::Json::False), ("value", str("••••"))])])), ("kindText", str("自定义 ACP Harness")), ("usesText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::True), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("usedBy", codec::Json::Array([])), ("check", obj([("state", str("ok")), ("detail", str("已就绪 · Internal ACP v1.2")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]))
+  }
+  if fx_runtime_sse_profile.v {
+    profiles.push(fx_profile("rt-sse", "Example Cloud", "env", "green", "可用", "acp", "示例 SSE 运行时", [("runtime", str("acp")), ("runtimes", codec::Json::Array([str("acp")])), ("access", obj([("kind", str("env")), ("key", str("")), ("login", codec::Json::False)])), ("acp", obj([("plugin", str("dev.example.http-runtime")), ("command", str("")), ("args", codec::Json::Array([])), ("config", obj([("endpoint", str("https://runtime.example.com/v1/stream")), ("retries", codec::Json::Number(2.0, Some("2"))), ("secretRef", str("my_api_key"))]))])), ("env", codec::Json::Array([])), ("kindText", str("Runtime 插件")), ("usesText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::True), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("usedBy", codec::Json::Array([])), ("check", obj([("state", str("ok")), ("detail", str("已就绪，Example Cloud")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]))
   }
   if fx_mistral_profiles.v {
     // (its Vibe Code budget as the station reads it: vibe-quota.ts)
@@ -2503,7 +2587,7 @@ fn fx_profiles() -> Array[codec::Json] {
   }
   if fx_profile_states.v {
     let blocked = obj([("title", str("服务商拒绝了这个账号")), ("detail", str("账号已被服务商暂停")), ("next", str("在服务商处解除暂停后重新查询额度")), ("action", str("quota")), ("label", str("重新查询额度"))])
-    profiles.push(fx_profile("st-bob", "bob@example.com", "subscription", "red", "被服务商停用", "claude", "Claude 订阅", [("stateKind", str("provider")), ("email", str("bob@example.com")), ("planText", str("Max 5x")), ("trouble", blocked), ("quota", obj([("state", str("blocked")), ("detail", str("账号已被服务商暂停")), ("windows", codec::Json::Array([]))])), ("usedBy", codec::Json::Array([]))]))
+    profiles.push(fx_profile("st-bob", "bob@example.com", "subscription", "red", "被服务商停用", "claude", "Claude 订阅", [("stateKind", str("provider")), ("email", str("bob@example.com")), ("planText", str("Max 5x")), ("trouble", blocked), ("quota", obj([("state", str("blocked")), ("detail", str("账号已被服务商暂停")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]))
     profiles.push(fx_profile("st-cat", "cat@example.com", "subscription", "amber", "已被 AFK Pool 停用", "claude", "Claude 订阅", [("stateKind", str("host")), ("email", str("cat@example.com")), ("planText", str("Max 20x")), ("enabled", codec::Json::False), ("usable", codec::Json::False), ("share", obj([("id", str("sh-pool1")), ("role", str("user")), ("host", str("pool1")), ("origin", str("pool")), ("poolName", str("AFK Pool")), ("allow", codec::Json::Null), ("reachable", codec::Json::True), ("hostOff", codec::Json::True)])), ("usedBy", codec::Json::Array([]))]))
     profiles.push(fx_profile("st-dan", "dan@example.com", "subscription", "neutral", "手动停用", "claude", "Claude 订阅", [("stateKind", str("manual")), ("email", str("dan@example.com")), ("planText", str("Pro")), ("enabled", codec::Json::False), ("usable", codec::Json::False), ("usedBy", codec::Json::Array([]))]))
     profiles.push(fx_profile("st-eve", "eve@example.com", "subscription", "neutral", "手动停用", "chatgpt", "ChatGPT 订阅", [("stateKind", str("manual")), ("email", str("eve@example.com")), ("planText", str("Plus")), ("enabled", codec::Json::False), ("usable", codec::Json::False), ("usedBy", codec::Json::Array([]))]))
@@ -3192,7 +3276,7 @@ fn fx_station(address : String) -> codec::Json {
       ("models", codec::Json::Array([obj([("model", str("claude-opus-5-5")), ("name", str("Opus 5.5")), ("family", str("Opus")), ("maker", obj([("id", str("anthropic"))])), ("runtimes", codec::Json::Array([codec::Json::String("claude")]))]), obj([("model", str("claude-sonnet-5")), ("name", str("Sonnet 5")), ("family", str("Sonnet")), ("maker", obj([("id", str("anthropic"))])), ("runtimes", codec::Json::Array([codec::Json::String("claude")]))])]))); out.push(("host", if fx.willow_incompatible {
       codec::Json::Null
     } else {
-      obj([("identity", str(if fx.gpus { "AMD EPYC · 32 GB · Linux" } else { "Apple M1 Pro · 32 GB · macOS 26" })), ("gpus", if fx.gpus {
+      obj([("hostname", str("willow")), ("os", str(if fx.gpus { "linux" } else { "darwin" })), ("arch", str(if fx.gpus { "x64" } else { "arm64" })), ("cpus", codec::Json::Number(if fx.gpus { 64.0 } else { 10.0 }, Option::None)), ("cpuModel", str(if fx.gpus { "AMD EPYC 7543" } else { "Apple M1 Pro" })), ("load", codec::Json::Number(1.4, Option::None)), ("uptimeSec", codec::Json::Number(532800.0, Option::None)), ("stationRssBytes", codec::Json::Number(39845888.0, Option::None)), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("summary", str("")), ("line", str("")), ("facts", codec::Json::Array([])), ("usage", str("")), ("stationText", str("")), ("identity", str(if fx.gpus { "AMD EPYC · 32 GB · Linux" } else { "Apple M1 Pro · 32 GB · macOS 26" })), ("gpus", if fx.gpus {
         let cards : Array[codec::Json] = [obj([("big", str("63")), ("unit", str("%")), ("left", codec::Json::Number(63.0, Option::None)), ("level", str("ok")), ("title", str("GPU 1 空闲率")), ("total", str("显存剩 20/24G")), ("model", str("NVIDIA GeForce RTX 4090"))]), obj([("big", str("100")), ("unit", str("%")), ("left", codec::Json::Number(100.0, Option::None)), ("level", str("ok")), ("title", str("GPU 2 空闲率")), ("total", str("显存剩 23/24G")), ("model", str("NVIDIA GeForce RTX 4090"))])]
         if fx.more_gpus {
           cards.push(obj([("big", str("50")), ("unit", str("%")), ("left", codec::Json::Number(50.0, Option::None)), ("level", str("ok")), ("title", str("GPU 3 空闲率")), ("total", str("显存剩 12/24G")), ("model", str("NVIDIA GeForce RTX 4090"))]))
@@ -3217,7 +3301,7 @@ fn fx_station(address : String) -> codec::Json {
       obj([("path", str("东京中继")), ("via", str("relay")), ("rtt", obj([("text", str("42 ms")), ("level", str("ok"))])), ("down", str("0 B/s")), ("up", str("0 B/s")), ("total", str(""))])
     } else {
       obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("38 ms")), ("level", str("ok"))])), ("down", str("1.4 MB/s")), ("up", str("96 KB/s")), ("total", str(""))])
-    })); out.push(("overview", obj(({ let joined : Array[(String, codec::Json)] = []; joined.push(("counts", obj([("running", codec::Json::Number(2.0, Option::None))]))); joined.push(("connects", codec::Json::Array([fx_connect("k1", "星火助手", "online", "在线", "multi-session")]))); joined.push(("profiles", codec::Json::Array(profiles))); if fx_acp_profile.v { joined.push(("canManageAcp", codec::Json::True)) }; joined.push(// a new profile's sign-in under way (settings-new-profile-login…)
+    })); out.push(("overview", obj(({ let joined : Array[(String, codec::Json)] = []; joined.push(("counts", obj([("sessions", codec::Json::Number(0.0, Option::None)), ("running", codec::Json::Number(2.0, Option::None)), ("warm", codec::Json::Number(0.0, Option::None))]))); joined.push(("connects", codec::Json::Array([fx_connect("k1", "星火助手", "online", "在线", "multi-session")]))); joined.push(("profiles", codec::Json::Array(profiles))); if fx_acp_profile.v { joined.push(("canManageAcp", codec::Json::True)) }; if fx_runtime_sse_profile.v { joined.push(("runtimePlugins", codec::Json::Array([obj([("id", str("dev.example.http-runtime")), ("name", str("示例 SSE 运行时")), ("label", str("Example SSE")), ("transports", codec::Json::Array([str("http_sse")])), ("framing", str("sse")), ("capabilities", codec::Json::Array([str("cancel"), str("usage"), str("tools")]))])]))) }; joined.push(// a new profile's sign-in under way (settings-new-profile-login…)
       ("logins", if fx_colab_login.v {
         codec::Json::Array([obj([("id", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("job", obj([("profile", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("state", str("needs_code")), ("url", str("https://accounts.google.com/o/oauth2/v2/auth?client_id=1014160490159&scope=colaboratory")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None)), ("browser", codec::Json::True)]))])])
       } else if fx_mistral_login.v {
@@ -3256,17 +3340,17 @@ fn fx_station(address : String) -> codec::Json {
 
   } else {
     // (Maple online for Profile's ＋; it, and Cedar besides, to take Willow's chats as it is retired)
-    let up = fx.mba_online || fx.retire_others >= 2 || (fx.retire_others == 1 && id == "st2")
+    let up = !fixture_copies_away(id) && (fx.mba_online || fx.retire_others >= 2 || (fx.retire_others == 1 && id == "st2"))
     obj(({ let out : Array[(String, codec::Json)] = []; out.push(("station", str(address))); out.push(("id", str(id))); out.push(("name", str(renamed.unwrap_or(if id == "st3" && (fx.retire_others >= 2 || fx.os_icons > 0) { "Cedar" } else { "Maple" })))); out.push(("icon", str(fx_mark(id, "glyph:laptop:teal", if id == "st3" { "windows" } else { "macos" })))); out.push(("osIcon", (if fx_os_icon(id) { codec::Json::True } else { codec::Json::False }))); out.push(("summary", str(if up { "Apple M3 · 空闲" } else if fx_maple_updating.v { "正在更新" } else { "离线 · 2 天前" }))); out.push(("face", str(if up { "idle" } else { "offline" }))); out.push(("online", (if up { codec::Json::True } else { codec::Json::False }))); out.push(("acceptAutoChats", codec::Json::True)); out.push(("link", obj([("state", str(if up { "online" } else { "offline" }))]))); out.push(// (away, as Willow away says it)
       ("stateText", str(if up { "空闲" } else if fx_maple_updating.v { "正在更新" } else { "2 天前在线" }))); out.push(("problems", if up { codec::Json::Array([]) } else if fx_maple_updating.v { codec::Json::Array([obj([("key", str("updating")), ("level", str("amber")), ("text", str("正在更新，马上回来"))])]) } else { codec::Json::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("离线：在该机器上打开 still.fail 即可重新连接"))])]) })); let src : Array[(String, codec::Json)] = if up {
-      [("host", obj([("identity", str(if id == "st3" { "Intel i7 · 32 GB · Windows 11" } else { "Apple M3 · 24 GB · macOS 26" })), ("meters", codec::Json::Array([meter("CPU", 88, "ok", "空闲 88%", "88", "%", "CPU 空闲率", "负载 0.4", title_short="CPU 空闲"), meter("内存", 67, "ok", "剩 16 G", "16", "GB", "可用内存", "总内存 24 GB", total_short="总 24 GB"), meter("磁盘", 64, "ok", "剩 640 G", "640", "GB", "可用磁盘", "总磁盘 1 TB", total_short="总 1 TB")]))])), ("net", obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("18 ms")), ("level", str("ok"))]))]))]
+      [("host", obj([("hostname", str(if id == "st3" { "cedar" } else { "maple" })), ("os", str(if id == "st3" { "win32" } else { "darwin" })), ("arch", str(if id == "st3" { "x64" } else { "arm64" })), ("cpus", codec::Json::Number(8.0, Option::None)), ("cpuModel", str(if id == "st3" { "Intel i7" } else { "Apple M3" })), ("load", codec::Json::Number(0.4, Option::None)), ("uptimeSec", codec::Json::Number(0.0, Option::None)), ("stationRssBytes", codec::Json::Number(0.0, Option::None)), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("summary", str("")), ("line", str("")), ("facts", codec::Json::Array([])), ("uptimeText", str("")), ("madeOf", str("")), ("usage", str("")), ("stationText", str("")), ("identity", str(if id == "st3" { "Intel i7 · 32 GB · Windows 11" } else { "Apple M3 · 24 GB · macOS 26" })), ("meters", codec::Json::Array([meter("CPU", 88, "ok", "空闲 88%", "88", "%", "CPU 空闲率", "负载 0.4", title_short="CPU 空闲"), meter("内存", 67, "ok", "剩 16 G", "16", "GB", "可用内存", "总内存 24 GB", total_short="总 24 GB"), meter("磁盘", 64, "ok", "剩 640 G", "640", "GB", "可用磁盘", "总磁盘 1 TB", total_short="总 1 TB")]))])), ("net", obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("18 ms")), ("level", str("ok"))]))]))]
     } else {
       []
     }; for x in src { out.push(x) }; out.push(("runtimes", codec::Json::Array([]))); out.push(("models", codec::Json::Array([]))); out.push(("overview", if up && id == "st2" && profile_move_fixture_maple().length() > 0 {
       // (an account moved here from Willow: fixture_profile_move.pion)
       obj(({ let o : Array[(String, codec::Json)] = [("connects", codec::Json::Array([])), ("profiles", codec::Json::Array(profile_move_fixture_maple())), ("logins", codec::Json::Array([])), ("sharing", codec::Json::True), ("shareAllowAuto", codec::Json::True), ("shareSelector", codec::Json::True), ("machineLogins", codec::Json::Array([]))]; if fx.copies is Some(_) { o.push(("copies", fixture_copies_maple())) }; o }))
     } else if up && fx.copies is Some(_) {
-      let maple = fixture_copies_maple()
+      let maple = if fixture_copies_unkept_on() { fixture_copies_unkept("st1", "Willow", auto=false, s3=false, away=[]) } else { fixture_copies_maple() }
       let kept = field(field(fx.copies, "backup"), "canEditS3") == Some(codec::Json::False)
       obj([("copies", if kept { fixture_copies_targets_kept(maple) } else { maple })])
     } else if fx_station_console_tiers.v && (id == "st2" || id == "st3") {
@@ -4187,16 +4271,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-workspace-garden-bound" || mode == "settings-garden-bound" || mode == "settings-garden-reconnect-pending" {
+        } else if mode == "settings-workspace-garden-bound" || mode == "settings-garden-bound" || mode == "settings-garden-off" || mode == "settings-garden-reconnect-pending" || mode.starts_with("home-garden-ask") {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
-              let _ = next.set("garden", obj([
-                ("origin", str("https://monoid.garden")),
-                ("tenant_slug", str("spark-lab")),
-                ("handle", str("monoid-agent")),
-                ("updated_at", codec::Json::Number(1796544000.0, None)),
-              ]))
+              let _ = next.set("garden", fixture_garden(mode))
+              if mode == "home-garden-ask-member" { let _ = next.set("role", str("member")) }
               Some(codec::Json::Object(next))
             }
             _ => Some(view)
@@ -4290,7 +4370,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       Some(codec::Json::Array(fx_mcp_stations(mode)))
     } else {
       // (settings-stations-motion: 3 comes, then Maple goes)
-      let all = if rigs_fixture_made() { [fx_station("ws1/st2")] } else { [fx_station("ws1/st1"), fx_station("ws1/st2")] }
+      // (place-remote-ws-one: Willow the only machine)
+      let all = if rigs_fixture_made() { [fx_station("ws1/st2")] } else if mode == "place-remote-ws-one" { [fx_station("ws1/st1")] } else { [fx_station("ws1/st1"), fx_station("ws1/st2")] }
       // (settings-stations-os: Cedar, a Windows machine, beside them)
       if fx.motion >= 1 || fx.retire_others >= 2 || fx.os_icons > 0 {
         all.push(fx_station("ws1/st3"))
@@ -4369,6 +4450,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // open nor running of the person's own, its machines listed as its page)
     "screens" if mode == "place-remote-ws-blank" && text(Some(codec::Json::Object(params)), "station") == "ws1/st1" =>
     Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))]), obj([("id", str("sim:iphone")), ("kind", str("simulator")), ("title", str("iPhone 17 Pro")), ("width", codec::Json::Number(1206.0, Option::None)), ("height", codec::Json::Number(2622.0, Option::None)), ("line", str("iOS 26 · 1206 × 2622")), ("link", str(""))])])), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+    // (place-remote-ws-one: Willow's display alone, its browser to make a tab of; nothing of it open yet)
+    "screens" if mode == "place-remote-ws-one" =>
+    Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))])]) |> fx_remote_listed("ws1/st1")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+    // (place-remote-ws-refused: the person let in none of Willow's, Maple too old to say)
+    "screens" if mode == "place-remote-ws-refused" =>
+    Some(obj([("screens", codec::Json::Array([])), (if text(Some(codec::Json::Object(params)), "station") == "ws1/st1" { "denied" } else { "outdated" }, codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
     "screens" if text(Some(codec::Json::Object(params)), "station") == "ws1/st2" && mode.starts_with("place-remote") =>
     Some(obj(collections::arr_concat([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Maple 的屏幕")), ("width", codec::Json::Number(2560.0, Option::None)), ("height", codec::Json::Number(1440.0, Option::None)), ("line", str("2560 × 1440 · 无人在看")), ("link", str(""))])]) |> fx_remote_listed("ws1/st2")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)], fx_remote_phones(mode))))
     // (Willow's: Maple is away, none of its own known)
@@ -4441,7 +4528,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     })]),)
     // what the settings say of the workspace (the core's views/settings.ts)
     "settings" =>
-    Some(obj([("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False }), ("replySuggest", if fx_reply_suggest.v { codec::Json::True } else { codec::Json::False })]),)
+    Some(obj([("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False }), ("replySuggest", if fx_reply_suggest.v && !fx_reply_suggest_asks(mode) { codec::Json::True } else { codec::Json::False }), ("replySuggestAsk", if fx_reply_suggest_asks(mode) { codec::Json::True } else { codec::Json::False }), ("gitPersonal", fx_git_personal_json()), ("gardenSuggests", obj([("origin", str("https://monoid.garden")), ("tenant", str("spark-lab")), ("on", if mode.ends_with("-off") { codec::Json::False } else { codec::Json::True })]))]),)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
     // days, its first `limit` of them; two changes, none more)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
@@ -4961,8 +5048,14 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     fx_changed()
     return Some(Ok(obj([])))
   }
+  if name == "workspace.setGardenFiles" {
+    fx_garden_files.v = Some(flag(p, "files"))
+    fx_changed()
+    return Some(Ok(obj([])))
+  }
   if name == "replySuggest.set" {
     fx_reply_suggest.v = flag(p, "enabled")
+    fx_reply_suggest_said.v = true
     fx_changed()
     return Some(Ok(obj([("ok", codec::Json::True)])))
   }
@@ -4980,6 +5073,10 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
   }
   if name == "copies.history" {
     let history = fixture_copies_history()
+    if fixture_copies_unkept_on() {
+      let r2 = if items(field(fx.copies, "backup"), "s3").is_empty() { [] } else { collections::arr_filter(items(Some(history), "records"), fn(x) { text(Some(x), "targetName") == "Cloudflare R2" }) }
+      return Some(Ok(obj([("records", codec::Json::Array(r2))])))
+    }
     if flag(fx.copies, "lightOnly") {
       let record = items(Some(history), "records")[0]
       let elm = set_field(set_field(record, "target", str("st5")), "targetName", str("Elm"))
@@ -5361,6 +5458,12 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
           fixture_station_pair("asking", case="linux")
         }
         "" => fixture_station_pair("waiting")
+        "install-early-failed" => fixture_station_pair("arrived", case="install:failed:network")
+        "install-coming" => fixture_station_pair("joined", case="install:installing")
+        "install-waiting" => fixture_station_pair("joined", case="install:waiting")
+        "install-failed" => fixture_station_pair("joined", case="install:failed:unwritable")
+        "install-done" => fixture_station_pair("joined", case="install:done")
+        "install-quiet" => fixture_station_pair("joined", case="install:over")
         stage => fixture_station_pair(stage)
       }
       Some(Ok(obj([("code", str("K7M-4X2"))])))
@@ -5484,6 +5587,11 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([("ok", codec::Json::True), ("seq", codec::Json::Number(2.0, Option::None))])))
     }
+    "gitIdentity.setPersonal" => {
+      fx_git_personal.v = (utf16::trim(text(p, "gitName"), chars=" \t\r\n"), utf16::trim(text(p, "gitEmail"), chars=" \t\r\n"))
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True), ("seq", codec::Json::Number(2.0, Option::None))])))
+    }
     "gitIdentity.clearMine" => {
       let ws_id = match field(p, "workspace") {
         Some(codec::Json::String(w)) if w != "" => w
@@ -5505,7 +5613,15 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         Some(codec::Json::String(w)) if w != "" => w
         _ => "ws1"
       }
-      fx_agy_file_input.set(ws_id, flag(p, "agyFileInput"))
+      if field(p, "agyFileInput") is Some(_) { fx_agy_file_input.set(ws_id, flag(p, "agyFileInput")) }
+      match field(p, "features") {
+        Some(codec::Json::Object(fs)) => {
+          let kept = fx_ws_features.get(ws_id).unwrap_or(collections::ordered_map_new())
+          collections::ordered_map_each(fs, fn(k, v) { kept.set(k, v) })
+          fx_ws_features.set(ws_id, kept)
+        }
+        _ => ()
+      }
       fx_changed()
       Some(Ok(obj([("ok", codec::Json::True), ("seq", codec::Json::Number(2.0, Option::None))])))
     }
@@ -6405,28 +6521,91 @@ fn fx_adb_share() -> codec::Json {
 }
 
 ///|
-/// STILLFAIL_FIXTURE=newchat-machine: the sessions Willow's machine kept (as the core gives them: the parts of each line
-/// apart too), their list open over the new chat: two runtimes, a few folders, still.fail's own among them, one of them
-/// already going on in a chat.
-pub fn fixture_machine_sessions(core : Core) -> Unit {
-  let s = fn(id : String, runtime : String, title : String, where_ : String, day : String, when : String, session : String) {
-    let label = if runtime == "claude" { "Claude Code" } else { "Codex" }
-    let parts = (where_.split("/"))
-    obj([("id", str(id)), ("runtime", str(runtime)), ("title", str(title)), ("first", str(title)), ("where", str(where_)), ("folder", str(parts[parts.length() - 1])), ("day", str(day)), ("when", str(when)), ("own", (if where_.starts_with("~/.stillfail/") { codec::Json::True } else { codec::Json::False })), ("meta", str(label + " · " + where_)), ("session", if session == "" { codec::Json::Null } else { str(session) })])
-  }
+/// STILLFAIL_FIXTURE=newchat-machine: the sessions Willow's machine kept, their list open over the new chat: of each of
+/// the three runtimes a station reads, in a few folders and in none, still.fail's own among them, two of them already
+/// going on in a chat. `many` (newchat-machine-many): a hundred instead, seventy-six of them Antigravity CLI's, each
+/// named by the words it began with, most of them several lines on a phone.
+pub fn fixture_machine_sessions(core : Core, many~ : Bool = false) -> Unit {
+  let s = fixture_machine_session
   let own = "~/.stillfail/sessions/chat/c-41f2/workspace"
+  let app = "~/Documents/GitHub/still.fail"
+  let ledger = "~/Documents/Codex/ledger"
   machine_sessions_asked.set("ws1/st1", true)
-  machine_sessions.put("ws1/st1", [s("m1", "codex", "检查线程并操作应用内浏览器", "~/Documents/GitHub/still.fail", "今天", "3 分钟前", ""), s("m2", "codex", "Use your image generation tool to make the app icon", own, "今天", "20 分钟前", ""), s("m3", "codex", "[财务] 建立全自动记账系统", "~/Documents/Codex/ledger", "今天", "1 小时前", "s-c2"), s("m4", "claude", "整理构建脚本，把 Windows 的打包也接进 CI", "~/Documents/GitHub/still.fail", "今天", "3 小时前", ""), s("m5", "codex", "Create PR for airbuild integration with the release workflow", "~/Documents/GitHub/still.fail", "昨天", "22:41", ""), s("m6", "claude", "确认沉星之序大地图解密知识锁", "~/Documents/Codex/game", "昨天", "15:02", ""), s("m7", "codex", "Use your image generation tool to draw the empty state", own, "昨天", "11:20", ""), s("m8", "claude", "Review the onboarding copy", "~/Documents/GitHub/still.fail", "星期二", "18:09", ""), s("m9", "codex", "把发票 PDF 按月份归档", "~/Documents/Codex/ledger", "10月20日", "09:31", "")])
+  machine_sessions.put("ws1/st1", if many { fixture_machine_many() } else {
+    [
+      s("m1", "codex", "检查线程并操作应用内浏览器", "看一下这个线程里还有哪些没做完，再用应用内浏览器把登录页走一遍", app, ("今天", 0, "3 分钟前"), ""),
+      s("m2", "codex", "", "Use your image generation tool to make the app icon", own, ("今天", 0, "20 分钟前"), ""),
+      s("m3", "codex", "[财务] 建立全自动记账系统", "把每个月的收据和对账单自动记到一张表里，先说说你打算怎么做", ledger, ("今天", 0, "1 小时前"), "s-c2"),
+      s("m4", "claude", "整理构建脚本，把 Windows 的打包也接进 CI", "构建脚本分散在三个地方，先理一遍，再把 Windows 的打包接进 CI", app, ("今天", 0, "3 小时前"), ""),
+      s("m5", "codex", "", "Create PR for airbuild integration with the release workflow", app, ("昨天", 1, "22:41"), ""),
+      s("m6", "claude", "确认沉星之序大地图解密知识锁", "沉星之序的大地图里，知识锁要按什么顺序解？先查资料，再写成步骤", "~/Documents/Codex/game", ("昨天", 1, "15:02"), ""),
+      s("m7", "agy", "", "把下周出差的航班、酒店和要带的东西整理成一页，按天排好，每天留出两小时的空档；改签和退订的截止时间也标出来", "", ("昨天", 1, "13:26"), ""),
+      s("m8", "claude", "", "Check the links in the guide", own, ("昨天", 1, "11:20"), ""),
+      s("m9", "claude", "Review the onboarding copy", "Read the onboarding pages in both languages and list what reads oddly", app, ("星期二", 4, "18:09"), ""),
+      s("m10", "agy", "", "比较三款降噪耳机的续航和佩戴感", "", ("星期二", 4, "10:26"), "s-c3"),
+      s("m11", "codex", "把发票 PDF 按月份归档", "把下载目录里的发票 PDF 按月份归到各自的文件夹", ledger, ("10月20日", 67, "09:31"), ""),
+    ]
+  })
   open_machine_sessions(core, "ws1/st1", "Willow")
+}
+
+///|
+/// A session as the core gives it: what its station read of its runtime's own files (`read_session`, the station's
+/// machine.pion) and the parts of its line said of that (`machine_meta`, the core's cc_calls_ops_shape.pion). `named` is
+/// the title its runtime gave it, "" none; `first` what its person said first, cut past 200; `where_` its folder. An
+/// Antigravity CLI session has neither title nor folder, and no model. `at`: its day, how many days ago that is, and
+/// when as its line says it (how long ago one of today's, the clock any other). `chat`: what it goes on in here, "" none.
+pub fn fixture_machine_session(id : String, runtime : String, named : String, first : String, where_ : String, at : (String, Int, String), chat : String) -> codec::Json {
+  let (day, days, when) = at
+  let or_none = fn(s : String) { if s == "" { codec::Json::Null } else { str(s) } }
+  let folder = if where_ == "" { "" } else { let parts = where_.split("/"); parts[parts.length() - 1] }
+  obj([
+    ("runtime", str(runtime)),
+    ("id", str(id)),
+    ("cwd", str(where_.replace("~", "/Users/lin"))),
+    ("title", or_none(named)),
+    ("first", str(if utf16::len(first) > 200 { utf16::clamped_view(first, end=200) + "…" } else { first })),
+    ("model", match runtime { "claude" => str("claude-opus-5-5"); "codex" => str("gpt-6-sol"); _ => codec::Json::Null }),
+    ("session", or_none(chat)),
+    ("meta", str(sf::join_meta([runtime_label(runtime), where_, if days == 0 { when } else { "\{days} 天前" }]))),
+    ("where", str(where_)),
+    ("folder", str(folder)),
+    ("day", str(day)),
+    ("when", str(when)),
+    ("own", if where_.starts_with("~/.stillfail/") { codec::Json::True } else { codec::Json::False }),
+  ])
+}
+
+///|
+/// The hundred of newchat-machine-many, newest first: of every twenty-five, nineteen Antigravity CLI's and six Codex's,
+/// none of them given a title; one in nine already a chat; the words they began with from one line to six on a phone.
+fn fixture_machine_many() -> Array[codec::Json] {
+  let began = [
+    "通读滚动列表的实现，列出每一处先按估计高度排、量到实际高度后再改的地方，写清楚各自什么时候改、改完以后停在哪里；再对照文档说的行为，把不一致的逐条记下来，先不要动代码，只给结论和对应的位置",
+    "Go through the release checklist, note each step that still needs a person and why, then say which of them a script could check. Read the last three release notes first. Change nothing yet, only write the list down.",
+    "把上周的构建时间按机器和任务分开画成表，找出变慢最多的三项，说明各自是缓存没用上还是机器本来就忙，给出下一步要量的东西，不要重跑整套测试",
+    "Review the onboarding copy in both languages",
+    "对着设计稿检查设置页在手机上的间距、圆角和分割线，深色和浅色都看一遍，把差了一个像素以上的地方列出来，附上前后对比图，确认以后再改；改的时候只动用到的那几个组件，别的页面不要受影响",
+    "整理发票并按月份归档",
+    "Find out why the preview build is larger than last month: compare the two packages file by file, group what grew by the part it belongs to, and tell which change brought each. Keep the numbers with the report so they can be checked again.",
+  ]
+  let days = [("今天", 0), ("昨天", 1), ("星期四", 2), ("星期三", 3), ("星期日", 6), ("12月18日", 8), ("12月9日", 17), ("11月30日", 26), ("11月21日", 35), ("11月3日", 53)]
+  let folders = ["~/Documents/GitHub/still.fail", "~/Documents/Codex/ledger", "~/Documents/GitHub/onboarding-pages"]
+  collections::arr_makei(100, fn(i) {
+    let codex = i % 25 % 4 == 3
+    let (day, ago) = days[i / 10]
+    let when = if ago == 0 { "\{i + 1} 小时前" } else { "\{22 - i % 10}:\{10 + i % 47}" }
+    fixture_machine_session("many\{i}", if codex { "codex" } else { "agy" }, "", "\{i + 1}. \{began[i % began.length()]}", if codex { folders[i % folders.length()] } else { "" }, (day, ago, when), if i % 9 == 1 { "s-c2" } else { "" })
+  })
 }
 
 ///|
 /// Willow's 备份 row as the core shows it (StationCopies): Cedar and Aspen up to date; `alone`: the only station of its
 /// workspace.
 fn fixture_copies_row(alone~ : Bool) -> codec::Json {
-  let fields : Array[(String, codec::Json)] = [("line", str(if alone { "再加一台 station 就会自动备份" } else { "已备份到 Cedar 和 Aspen · 2 分钟前" })), ("level", str(if alone { "amber" } else { "ok" })), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([]))]
+  let fields : Array[(String, codec::Json)] = [("line", str(if alone { "还没有其他 Station 能存备份" } else { "已备份到 Cedar 和 Aspen · 2 分钟前" })), ("level", str(if alone { "amber" } else { "ok" })), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([]))]
   if !alone {
-    fields.push(("backup", obj([("mode", str("auto")), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("peers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st3")), ("name", str("Aspen")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)])])), ("s3", codec::Json::Array([]))])))
+    fields.push(("backup", obj([("mode", str("auto")), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("peers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st3")), ("name", str("Aspen")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)])])), ("s3", codec::Json::Array([])), ("settingsSummary", str(""))])))
   }
   obj(fields)
 }
@@ -6436,7 +6615,7 @@ fn fixture_copies_row(alone~ : Bool) -> codec::Json {
 /// plus a configured Cloudflare R2 target.
 fn fixture_copies_config() -> codec::Json {
   obj([("line", str("已备份到 Cedar、Elm 和 Cloudflare R2（1 分钟前）")), ("level", str("ok")), // (Cedar on LAN, Elm over relay)
-    ("keepers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("tier", str("full")), ("path", str("lan")), ("line", str("局域网备份（含原图，不含执行历史），2 分钟前已备份到最新")), ("level", str("ok"))]), obj([("station", str("st5")), ("name", str("Elm")), ("tier", str("chat")), ("path", str("relay")), ("line", str("中继保底轻量聊天备份，1 分钟前已备份到最新")), ("level", str("ok"))])])), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::False), ("mode", str("manual")), ("stations", codec::Json::Array([str("st2"), str("st5")])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("settingsSummary", str("手动互备：Cedar 和 Elm · Cloudflare R2 · 接收互备")), ("peers", codec::Json::Array([obj([("station", str("st5")), ("name", str("Elm")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st2")), ("name", str("Cedar")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st3")), ("name", str("Aspen")), ("acceptOthers", codec::Json::False), ("online", codec::Json::True)]), obj([("station", str("st4")), ("name", str("Birch")), ("acceptOthers", codec::Json::True), ("online", codec::Json::False)])])), ("s3", codec::Json::Array([obj([("id", str("r2-1")), ("name", str("Cloudflare R2")), ("endpoint", str("https://acct.r2.cloudflarestorage.com")), ("region", str("auto")), ("bucket", str("stillfail-backups")), ("prefix", str("stillfail-backup")), ("forcePathStyle", codec::Json::True), ("accessKeyMask", str("AKIA****1234")), ("keyFingerprint", str("ab12cd34")), ("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::True), ("to", codec::Json::Number(7.0, Option::None)), ("at", codec::Json::Number(480000.0, Option::None)), ("error", codec::Json::Null), ("reason", codec::Json::Null), ("statusLine", str("已同步 · 2 分钟前")), ("level", str("ok"))])]))]))])
+    ("keepers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("tier", str("full")), ("path", str("lan")), ("line", str("局域网备份（含原图，不含执行历史），2 分钟前已备份到最新")), ("level", str("ok"))]), obj([("station", str("st5")), ("name", str("Elm")), ("tier", str("chat")), ("path", str("relay")), ("line", str("中继保底轻量聊天备份，1 分钟前已备份到最新")), ("level", str("ok"))])])), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::False), ("mode", str("manual")), ("stations", codec::Json::Array([str("st2"), str("st5")])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("settingsSummary", str("手动互备：Cedar 和 Elm · Cloudflare R2 · 接收互备")), ("peers", codec::Json::Array([obj([("station", str("st5")), ("name", str("Elm")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st2")), ("name", str("Cedar")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st3")), ("name", str("Aspen")), ("acceptOthers", codec::Json::False), ("online", codec::Json::True)]), obj([("station", str("st4")), ("name", str("Birch")), ("acceptOthers", codec::Json::True), ("online", codec::Json::False)])])), ("s3", codec::Json::Array([obj([("id", str("r2-1")), ("name", str("Cloudflare R2")), ("endpoint", str("https://acct.r2.cloudflarestorage.com")), ("region", str("auto")), ("bucket", str("stillfail-backups")), ("prefix", str("stillfail-backup")), ("forcePathStyle", codec::Json::True), ("accessKeyMask", str("AKIA****1234")), ("keyFingerprint", str("ab12cd34")), ("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::True), ("to", codec::Json::Number(7.0, Some("7"))), ("at", codec::Json::Number(480000.0, Some("480000"))), ("error", codec::Json::Null), ("reason", codec::Json::Null), ("statusLine", str("已同步 · 2 分钟前")), ("level", str("ok"))])]))]))])
 }
 
 ///|
@@ -6449,8 +6628,8 @@ fn fixture_copies_targets_kept(copies : codec::Json) -> codec::Json {
 /// A station's copies in a workspace whose chats went to another workspace's R2 / S3 targets before: none of its own
 /// yet, twelve archived chats to come back.
 fn fixture_copies_moved(copies : codec::Json, short~ : Bool) -> codec::Json {
-  let left = codec::Json::Number(12.0, Option::None)
-  let returning = if short { obj([("left", left), ("short", codec::Json::Number(3221225472.0, Option::None))]) } else { obj([("left", left)]) }
+  let left = codec::Json::Number(12.0, Some("12"))
+  let returning = if short { obj([("left", left), ("short", codec::Json::Number(3221225472.0, Some("3221225472")))]) } else { obj([("left", left)]) }
   let backup = set_field(field(Some(copies), "backup").unwrap_or(obj([])), "s3", codec::Json::Array([]))
   let backup = set_field(set_field(backup, "s3Stopped", str("12月24日 18:05")), "s3Returning", returning)
   let backup = set_field(set_field(backup, "canEditS3", codec::Json::True), "settingsSummary", str("手动互备：Cedar 和 Elm · 接收互备"))
@@ -6461,7 +6640,7 @@ fn fixture_copies_moved(copies : codec::Json, short~ : Bool) -> codec::Json {
 /// A station's copies in the workspace its R2 / S3 targets are of, twelve archived chats of others only there yet.
 fn fixture_copies_held(copies : codec::Json) -> codec::Json {
   let backup = field(Some(copies), "backup").unwrap_or(obj([]))
-  let targets = collections::arr_map(items(Some(backup), "s3"), fn(t) { set_field(t, "othersHeld", codec::Json::Number(12.0, Option::None)) })
+  let targets = collections::arr_map(items(Some(backup), "s3"), fn(t) { set_field(t, "othersHeld", codec::Json::Number(12.0, Some("12"))) })
   set_field(copies, "backup", set_field(set_field(backup, "s3", codec::Json::Array(targets)), "canEditS3", codec::Json::True))
 }
 
@@ -6469,6 +6648,30 @@ fn fixture_copies_held(copies : codec::Json) -> codec::Json {
 /// Maple's backup configuration in `settings-backup`: automatic 2-station backup, accepting others, no S3.
 fn fixture_copies_maple() -> codec::Json {
   obj([("line", str("聊天已轻量备份到 Willow（5 分钟前）")), ("level", str("ok")), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::False), ("mode", str("auto")), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("settingsSummary", str("自动互备（2 台） · 接收互备")), ("peers", codec::Json::Array([obj([("station", str("st1")), ("name", str("Willow")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)])])), ("s3", codec::Json::Array([]))]))])
+}
+
+///|
+/// Whether Willow's copies are `fixture_copies_unkept`'s: the only ones that take none of the others'.
+fn fixture_copies_unkept_on() -> Bool {
+  field(field(fx.copies, "backup"), "acceptOthers") == Some(codec::Json::False)
+}
+
+///|
+/// Whether Willow's copies say station `id` takes none and is away.
+fn fixture_copies_away(id : String) -> Bool {
+  fixture_copies_unkept_on() && collections::arr_iter(items(field(fx.copies, "backup"), "peers")).any(fn(p) { text(Some(p), "station") == id && !flag(Some(p), "online") })
+}
+
+///|
+/// The copies of a station no other keeps backups of: station backup off, as one begins, or on (`auto`) while `name`, the
+/// only other but for those `away`, takes none; `s3`: Cloudflare R2 up to date beside it. The lines are what the core says of each.
+fn fixture_copies_unkept(peer : String, name : String, auto~ : Bool, s3~ : Bool, away~ : Array[(String, String)]) -> codec::Json {
+  let taker = fn(id : String, called : String, up : Bool) { obj([("station", str(id)), ("name", str(called)), ("acceptOthers", codec::Json::False), ("online", if up { codec::Json::True } else { codec::Json::False })]) }
+  let peers = collections::arr_concat([taker(peer, name, true)], collections::arr_map(away, fn(p) { taker(p.0, p.1, false) }))
+  let targets = if s3 { items(field(Some(fixture_copies_config()), "backup"), "s3") } else { [] }
+  let line = if s3 { "已备份到 Cloudflare R2 · 1 分钟前" } else if auto { "其他 Station 现在都不接收备份" } else { "没有备份到其他 Station" }
+  let summary = (if auto { "自动互备（没有 Station 接收）" } else { "未开启互备" }) + (if s3 { " · Cloudflare R2" } else { "" }) + " · 不接收他人备份"
+  obj([("line", str(line)), ("level", str(if s3 { "ok" } else { "amber" })), ("keepers", codec::Json::Array([])), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::False), ("mode", str(if auto { "auto" } else { "manual" })), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::False), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("settingsSummary", str(summary)), ("peers", codec::Json::Array(peers)), ("s3", codec::Json::Array(targets))]))])
 }
 
 ///|
@@ -6482,7 +6685,7 @@ fn fixture_copies_history() -> codec::Json {
 ///|
 /// A new empty station discovering a restorable backup stored in Cloudflare R2.
 fn fixture_copies_restore_s3() -> codec::Json {
-  obj([("line", str("未配置备份目标")), ("level", str("amber")), ("offers", codec::Json::Array([obj([("station", str("st9")), ("gen", str("1-abcdef01")), ("name", str("Old Mac")), ("line", str("Old Mac 的 128 个聊天 · 来自 Cloudflare R2")), ("fromStation", codec::Json::Null), ("fromS3", str("r2-1")), ("fromName", str("Cloudflare R2")), ("busy", codec::Json::False)])])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([]))])
+  obj([("line", str("没有备份到其他 Station")), ("level", str("amber")), ("offers", codec::Json::Array([obj([("station", str("st9")), ("gen", str("1-abcdef01")), ("name", str("Old Mac")), ("line", str("Old Mac 的 128 个聊天 · 来自 Cloudflare R2")), ("fromStation", codec::Json::Null), ("fromS3", str("r2-1")), ("fromName", str("Cloudflare R2")), ("busy", codec::Json::False)])])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([]))])
 }
 
 ///|

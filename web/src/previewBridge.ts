@@ -124,7 +124,7 @@ export function bridge(port: MessagePort, { call, station, service, serve, strea
         head = v.head;
         collect = cached.collect(head);
         revalidated = cached.revalidated(head);
-        if (!revalidated) { cached.discard(); post({ id: asked.id, head }); }
+        if (!revalidated) { cached.discard(head.status); post({ id: asked.id, head }); }
       } else if (v.chunk === true && !revalidated) {
         const chunk = owned(bytes);
         length += chunk.length;

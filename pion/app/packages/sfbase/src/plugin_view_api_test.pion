@@ -51,7 +51,7 @@ test "plugin view api: the fixture names the API this app speaks, and runs" {
 }
 
 test "plugin view api: a view built for a newer app stops before anything is compiled, its memory 0" {
-  for api in ["v1alpha2", "v1beta1", "v1.0", "v2alpha1"] {
+  for api in ["v1alpha3", "v1beta1", "v1.0", "v2alpha1"] {
     plugin_views_clear()
     let (v, r) = pva_load("ws-api-new", pva_manifest(api))
     pvt_must(pva_manifest(api) != fx::view_counter_manifest, api + " said")
@@ -62,7 +62,7 @@ test "plugin view api: a view built for a newer app stops before anything is com
   plugin_views_clear()
 }
 
-test "plugin view api: an experimental view runs only while 实验性功能's plugins is on" {
+test "plugin view api: an experimental view runs only while its workspace's plugins are on" {
   plugin_views_clear()
   let bytes = pvt_wasm()
   let sha = pvt_sha()
@@ -70,7 +70,7 @@ test "plugin view api: an experimental view runs only while 实验性功能's pl
   let v = plugin_view_of("ws-api-alpha", "st1", "monoid.example.view-counter", "counter")
   let r = plugin_view_load(v, sha, fx::view_counter_manifest, fx::view_counter_granted, bytes)
   pvt_must(r == Err("api_alpha_disabled") && v.inst is None && plugin_view_memory(v) == 0L, "refused: " + pvt_stopped(v))
-  pvt_must(pva_words(v) == "This view is experimental. Turn on Workspace plugins in Experimental features to show it.", "said: " + pva_words(v))
+  pvt_must(pva_words(v) == "This view is experimental. It shows once a manager turns on Workspace plugins under Features for everyone on the Workspace page.", "said: " + pva_words(v))
   plugins_feature.set(true)
   pvt_must(plugin_view_load(v, sha, fx::view_counter_manifest, fx::view_counter_granted, bytes) is Ok(_), "on: it runs")
   plugin_views_clear()
@@ -81,8 +81,11 @@ test "plugin view api: OP_UI_INIT tells the view the API both speak and what thi
   let (v, _) = pva_load("ws-api-init", fx::view_counter_manifest)
   let said = proto::json_text(proto::obj(pv_init_fields(v)))
   pvt_must(said.contains("\"hostApi\":\"v1alpha1\"") && said.contains("\"capabilities\":[\"ui.tree\",\"ui.patch_state\"]") && said.contains("\"state\":"), said)
+  sf::set_language(Some("ja"))
+  pvt_must(proto::json_text(proto::obj(pv_init_fields(v))).contains("\"locale\":\"ja\""), "the app's language")
+  sf::set_language(Option::None)
   match proto::parse_manifest(fx::view_counter_manifest) {
-    Ok(m) => pvt_must(plugin_view_api(m) == Ok("v1alpha1"), "v1alpha1 both speak")
+    Ok(m) => pvt_must(plugin_view_api(m, "ws1") == Ok("v1alpha1"), "v1alpha1 both speak")
     Err(_) => panic("manifest")
   }
   plugin_views_clear()
@@ -99,10 +102,10 @@ test "widget contract: views.sidebar_applet v1alpha1's node types and their keys
     "table: align columns columns[].align columns[].label columns[].title headers rows rows[][].badge rows[][].kind rows[][].label rows[][].spark rows[][].text rows[][].tone rows[][].type rows[][].value sm",
     "flow|steps|pipeline: nodes nodes[].badge nodes[].body nodes[].label nodes[].note nodes[].sub nodes[].subtitle nodes[].title nodes[].tone",
     "progress: label max title tone value value_text",
-    "tabs: active bind height id items items[].id items[].label items[].title key min_height options state_key",
+    "tabs: active beside bind height id items items[].id items[].label items[].title key min_height options state_key",
     "details|collapse|accordion: bind id key label note open state_key subtitle title",
     "switch|toggle|check|checkbox: bind checked disabled key label note state_key subtitle title value",
-    "button|action|btn: action args bind by call event followUp follow_up icon id inc into key label max min openUrl open_url prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
+    "button|action|btn: action args bind busy by call event followUp follow_up icon id inc into key label max min openUrl open_url prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
     "chart: center center_value chart color grid height items items[].color items[].label items[].name items[].note items[].text items[].tone items[].value label labels legend max min reference reference_label series series[].color series[].label series[].name series[].points series[].tone series[].values stacked subtitle title tone unit values",
     "spark|sparkline: color height tone values width", "svg: height shapes svg texts viewBox width xml", "divider|sep|hr: ",
     "slider: bind disabled key label max min state_key step unit value",
@@ -111,6 +114,8 @@ test "widget contract: views.sidebar_applet v1alpha1's node types and their keys
     "diff: after before items items[].kind items[].text items[].type label legend segments segments[].kind segments[].text segments[].type title",
     "range_bar|timeline: highlight_overlap items label lanes lanes[].color lanes[].detail lanes[].end lanes[].label lanes[].start lanes[].tone lanes[].value_text max min overlap rows ticks title unit",
     "link: detail href label subtitle title url",
+    "rows: items items[].children items[].detail items[].icon items[].id items[].meta items[].meta[].icon items[].meta[].text items[].meta[].tone items[].note items[].open items[].openUrl items[].stats items[].stats[].text items[].stats[].tone items[].title items[].tone",
+    "patch: patch", "pages: items items[].children items[].title items[].width",
   ]
   let said = viz_widget_vocabulary()
   pvt_must(said.length() == golden.length(), "the types' count")
@@ -120,7 +125,7 @@ test "widget contract: views.sidebar_applet v1alpha1's node types and their keys
   }
   pvt_must(viz_widget_common_keys().join(" ") == "type kind when if children body items options minApi requires fallback", "common keys")
   pvt_must(plugin_view_capabilities().join(" ") == "ui.tree ui.patch_state", "capabilities")
-  pvt_must(proto::api_version_text(viz_widget_api()) == "v1alpha1", "the renderer's API")
+  pvt_must(proto::api_version_text(viz_widget_api()) == "v1alpha2", "the renderer's API")
   for t in said {
     let names = t.0.split("|")
     for name in names {
@@ -183,6 +188,9 @@ test "widget contract: every type of the vocabulary, by each of its names, is dr
   samples.set("segmented", "\"key\":\"m\",\"options\":[\"A\",\"B\"],")
   samples.set("diff", "\"before\":\"old text\",\"after\":\"new text\",")
   samples.set("range_bar", "\"title\":\"Plan\",\"min\":0,\"max\":10,\"lanes\":[{\"label\":\"L1\",\"start\":2,\"end\":6}],")
+  samples.set("rows", "\"items\":[{\"id\":\"a\",\"title\":\"T\"}],")
+  samples.set("patch", "\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",")
+  samples.set("pages", "\"items\":[{\"title\":\"P\",\"children\":[\"a\"]}],")
   samples.set("link", "\"url\":\"https://example.com\",\"label\":\"Docs\",")
   for t in viz_widget_vocabulary() {
     let names = t.0.split("|")

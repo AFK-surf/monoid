@@ -49,6 +49,7 @@
   const booted = importWithRetry().then((m) =>
     m.bootStillfail({
       wasmUrl: new URL("stillfail_web.wasm" + wasmSearch, here),
+      wordsUrl: (lang) => new URL(`words-${lang}.txt${at.search}`, here).href,
       pdfWorkerUrl: new URL("pdf_worker.mjs" + at.search, here),
       pdfWasmUrl: new URL("pdf-worker.wasm" + at.search, here),
       beforeRun,

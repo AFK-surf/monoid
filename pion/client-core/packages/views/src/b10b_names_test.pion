@@ -19,8 +19,8 @@ test "B10b projects and tags: q matched past ASCII and trimmed of full-width spa
   let db = pj_open(d)
   let found = pj_ok(project_projects(db, ["ws/a"], "ws", ProjectPages::new(), q="\u{3000}ÉQU\u{3000}"))
   pj_must(pj_names(found) == ["Équipe"], "found: " + base_codec::json_stringify(found))
-  let tag = pj_ok(project_tags(db, ["ws/a"], ProjectPages::new(), q="öl"))
-  pj_must(pj_names(tag) == ["Ölbild"], "tag found: " + base_codec::json_stringify(tag))
+  let tag = pj_tags_ok(project_tags(db, ["ws/a"], ProjectPages::new(), q="öl"))
+  pj_must(pj_tag_names(tag) == ["Ölbild"], "tag found: " + pj_tags_wire(tag))
   // with no collate, by code points: "alpha" < "Équipe" < "Été" (É U+00C9)
   let plain = pj_ok(project_projects(db, ["ws/a"], "ws", ProjectPages::new()))
   pj_must(pj_names(plain) == ["alpha", "Équipe", "Été"], "code points: " + base_codec::json_stringify(plain))
@@ -34,11 +34,11 @@ test "B10b projects and tags: q matched past ASCII and trimmed of full-width spa
   }
   let ranked = pj_ok(project_projects(db, ["ws/a"], "ws", ProjectPages::new(), collate=Some(host)))
   pj_must(pj_names(ranked) == ["Été", "Équipe", "alpha"], "collated: " + base_codec::json_stringify(ranked))
-  let tags = pj_ok(project_tags(db, ["ws/a"], ProjectPages::new(), collate=Some(host)))
-  pj_must(pj_names(tags) == ["zebra", "Ölbild"], "tags collated: " + base_codec::json_stringify(tags))
+  let tags = pj_tags_ok(project_tags(db, ["ws/a"], ProjectPages::new(), collate=Some(host)))
+  pj_must(pj_tag_names(tags) == ["zebra", "Ölbild"], "tags collated: " + pj_tags_wire(tags))
   // a host whose collate gives no places: by code points
-  let none = pj_ok(project_tags(db, ["ws/a"], ProjectPages::new(), collate=Some(fn(_n : Array[String]) -> Option[Array[Int]] { None })))
-  pj_must(pj_names(none) == ["zebra", "Ölbild"], "code points: " + base_codec::json_stringify(none))
+  let none = pj_tags_ok(project_tags(db, ["ws/a"], ProjectPages::new(), collate=Some(fn(_n : Array[String]) -> Option[Array[Int]] { None })))
+  pj_must(pj_tag_names(none) == ["zebra", "Ölbild"], "code points: " + pj_tags_wire(none))
 }
 
 test "reader_search matches accented Latin case-insensitively and maps offsets across İ expansion" {

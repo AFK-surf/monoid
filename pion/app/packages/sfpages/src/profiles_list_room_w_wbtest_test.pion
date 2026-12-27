@@ -19,8 +19,70 @@ import "utf16"
 // - Adjacent hairline separators fade smoothly on mouse hover and touch press-and-hold
 
 ///|
+/// Fill required `Profile` shape fields omitted by compact inline `stationPart("profiles")` test mocks.
+fn pl_test_station_profile(v : codec::Json) -> codec::Json {
+  let fill = fn(m : collections::OrderedMap[String, codec::Json], k : String, d : codec::Json) {
+    if !m.contains(k) { m.set(k, d) }
+  }
+  match v {
+    codec::Json::Object(raw) => {
+      let m = raw.copy()
+      fill(m, "runtimes", codec::Json::Array([]))
+      fill(m, "home", codec::Json::String(""))
+      fill(m, "homeExists", codec::Json::False)
+      fill(m, "models", codec::Json::Array([]))
+      fill(m, "env", codec::Json::Array([]))
+      fill(m, "usedBy", codec::Json::Array([]))
+      fill(m, "loginCommand", codec::Json::String(""))
+      fill(m, "checkText", codec::Json::String(""))
+      fill(m, "checkTone", codec::Json::String("neutral"))
+      fill(m, "makers", codec::Json::Object(collections::ordered_map_new()))
+      fill(m, "names", codec::Json::Object(collections::ordered_map_new()))
+      fill(m, "series", codec::Json::Array([]))
+      fill(m, "modelsText", codec::Json::String(""))
+      if m.get("access") is Some(codec::Json::Object(a)) {
+        let a2 = a.copy()
+        fill(a2, "key", codec::Json::String(""))
+        m.set("access", codec::Json::Object(a2))
+      }
+      if m.get("trouble") is Some(codec::Json::Object(tr)) {
+        let tr2 = tr.copy()
+        fill(tr2, "next", codec::Json::String(""))
+        fill(tr2, "label", codec::Json::String(""))
+        m.set("trouble", codec::Json::Object(tr2))
+      }
+      if m.get("share") is Some(codec::Json::Object(sh)) {
+        let sh2 = sh.copy()
+        fill(sh2, "id", codec::Json::String(""))
+        m.set("share", codec::Json::Object(sh2))
+      }
+      if m.get("quota") is Some(codec::Json::Object(q)) {
+        let q2 = q.copy()
+        fill(q2, "checkedAt", codec::Json::Number(0.0, Option::None))
+        match q2.get("windows") {
+          Some(codec::Json::Array(ws)) => q2.set("windows", codec::Json::Array(collections::arr_map(ws, fn(w) {
+            match w {
+              codec::Json::Object(wm) => {
+                let w2 = wm.copy()
+                fill(w2, "usedPercent", codec::Json::Number(0.0, Option::None))
+                codec::Json::Object(w2)
+              }
+              _ => w
+            }
+          })))
+          _ => q2.set("windows", codec::Json::Array([]))
+        }
+        m.set("quota", codec::Json::Object(q2))
+      }
+      codec::Json::Object(m)
+    }
+    _ => v
+  }
+}
+
+///|
 fn pl_test_quota_account(key : String, group : String, group_title : String, name : String, plan : String, w5h : Double, ww : Double) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("station", codec::Json::String("st1")), ("group", codec::Json::String(group)), ("groupTitle", codec::Json::String(group_title)), ("title", codec::Json::String(name)), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(key)), ("name", codec::Json::String(name)), ("runtime", codec::Json::String(group)), ("planText", codec::Json::String(plan)), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(w5h, Option::None)), ("level", codec::Json::String("ok")), ("refills", codec::Json::String("2 小时后重置"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(ww, Option::None)), ("level", if ww <= 15.0 { codec::Json::String("amber") } else { codec::Json::String("ok") }), ("refills", codec::Json::String("周一重置"))]))]))])))])))]))
+  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("station", codec::Json::String("st1")), ("group", codec::Json::String(group)), ("groupTitle", codec::Json::String(group_title)), ("title", codec::Json::String(name)), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(key)), ("name", codec::Json::String(name)), ("runtime", codec::Json::String(group)), ("planText", codec::Json::String(plan)), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription")), ("key", codec::Json::String(""))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(w5h, Option::None)), ("level", codec::Json::String("ok")), ("refills", codec::Json::String("2 小时后重置"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(ww, Option::None)), ("level", if ww <= 15.0 { codec::Json::String("amber") } else { codec::Json::String("ok") }), ("refills", codec::Json::String("周一重置"))]))]))])))])))]))
 }
 
 ///|
@@ -631,6 +693,8 @@ test "station profiles list: single compact status line, core profileStates, bor
     ("station", codec::Json::String("ws-st-row/st1")),
     ("id", codec::Json::String("st1")),
     ("name", codec::Json::String("Willow")),
+    ("summary", codec::Json::String("")),
+    ("stateText", codec::Json::String("")),
     ("online", codec::Json::True),
     ("joined", codec::Json::True),
     ("profileStates", codec::Json::Object(collections::ordered_map_from_array([
@@ -642,7 +706,7 @@ test "station profiles list: single compact status line, core profileStates, bor
       ("k-ds", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("不可用")), ("tone", codec::Json::String("red"))]))),
     ]))),
   ]))
-  let list : Array[codec::Json] = [p_login, p_quota_warn, p_disabled, p_borrowed_off, p_scoped_out, p_key_fail, p_key_ok, p_colab]
+  let list : Array[codec::Json] = collections::arr_map([p_login, p_quota_warn, p_disabled, p_borrowed_off, p_scoped_out, p_key_fail, p_key_ok, p_colab], pl_test_station_profile)
   for cfg in [(390.0, 1.0), (320.0, 1.3)] {
     let (w, scale) = cfg
     sfbase::reset()

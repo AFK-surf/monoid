@@ -31,7 +31,7 @@ fn fling_history(older : Int, sent_first? : Bool) -> codec::Json {
   }
   let sent = sffixture::fixture_markdown()
   let post = fn(key : String) -> codec::Json {
-    item(key, "post", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(sent)), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("整理发布清单")), ("surface", codec::Json::String("ember")), ("session", codec::Json::String("s-c1"))]))), ("block", codec::Json::False), ("failed", codec::Json::False)])), false)
+    item(key, "post", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(sent)), ("md", codec::Json::Null), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("整理发布清单")), ("surface", codec::Json::String("ember")), ("session", codec::Json::String("s-c1"))]))), ("block", codec::Json::False), ("failed", codec::Json::False), ("unsent", codec::Json::False)])), false)
   }
   for k in 0..<older {
     items.push(item("o\{k}-in", "received", codec::Json::Object(collections::ordered_map_from_array([("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("m\{k}")), ("from", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("林")), ("bound", codec::Json::False)]))), ("text", codec::Json::String("看看 CI 为什么慢"))]))]))])), true))
@@ -45,12 +45,12 @@ fn fling_history(older : Int, sent_first? : Bool) -> codec::Json {
     }
   }
   items.push(item("w1", "mark", codec::Json::Object(collections::ordered_map_from_array([("wait", codec::Json::Object(collections::ordered_map_from_array([("since", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("seconds", codec::Json::Number(Double::from_bits(0x40AC200000000000UL.reinterpret_as_int64()), Option::None)), ("until", codec::Json::Number(Double::from_bits(0x40DD4C0000000000UL.reinterpret_as_int64()), Option::None))]))), ("text", codec::Json::String("后台助手做完了"))])), false))
-  items.push(item("t1", "text", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("主线上又超时了")), ("line", codec::Json::String("主线上又超时了")), ("subagent", codec::Json::False)])), false))
-  items.push(item("r2", "received", codec::Json::Object(collections::ordered_map_from_array([("tasks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("后台助手做完了：跳过安装")), ("agent", codec::Json::True)]))])), ("messages", codec::Json::Array([]))])), true))
+  items.push(item("t1", "text", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("主线上又超时了")), ("md", codec::Json::Null), ("line", codec::Json::String("主线上又超时了")), ("subagent", codec::Json::False)])), false))
+  items.push(item("r2", "received", codec::Json::Object(collections::ordered_map_from_array([("tasks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("后台助手做完了：跳过安装")), ("agent", codec::Json::True), ("failed", codec::Json::False)]))])), ("messages", codec::Json::Array([]))])), true))
   items.push(item("g2", "group", codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::String("等 CI 跑完再合并")), ("title", codec::Json::String("等待")), ("failures", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([]))])), false))
   items.push(post("p2"))
   items.push(item("w2", "mark", codec::Json::Object(collections::ordered_map_from_array([("wait", codec::Json::Object(collections::ordered_map_from_array([("since", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("seconds", codec::Json::Number(Double::from_bits(0x40AC200000000000UL.reinterpret_as_int64()), Option::None)), ("what", codec::Json::String("最终提交上的检查"))]))), ("text", codec::Json::String(""))])), false))
-  items.push(item("t2", "text", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("改动已经提交")), ("line", codec::Json::String("改动已经提交")), ("subagent", codec::Json::False)])), false))
+  items.push(item("t2", "text", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("改动已经提交")), ("md", codec::Json::Null), ("line", codec::Json::String("改动已经提交")), ("subagent", codec::Json::False)])), false))
   codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("usage", codec::Json::Array([])), ("edge", codec::Json::String("从 10/19 08:12 开始")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
 }
 

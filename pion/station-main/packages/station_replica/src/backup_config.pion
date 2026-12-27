@@ -65,7 +65,11 @@ pub struct NormalizedBackupConfig {
   pub include_transcripts : Bool
   pub mode : String // "auto" | "manual"
   pub stations : Array[String]
+  /// Whether `stations`, and `acceptOthers`, are in the config at all: a save of something else leaves them out still, and
+  /// a station nobody set `acceptOthers` on takes no copies, yet keeps those it holds.
+  pub stations_set : Bool
   pub accept_others : Bool
+  pub accept_others_set : Bool
   pub s3 : Array[NormalizedS3Target]
   /// The entries of `backup.s3` this build does not read (another kind of target, a malformed one): never used and
   /// never shown, but written back as they are, as they hold the only copy of their keys (`KeptTarget`).
@@ -480,7 +484,7 @@ pub fn read_backup_config(raw_config : base_codec::Json, home : String = "") -> 
     }
     _ => ()
   }
-  let accept_others = station_common::json_bool_field(b, "acceptOthers").unwrap_or(false)
+  let accept_set = station_common::json_bool_field(b, "acceptOthers")
   let s3 : Array[NormalizedS3Target] = []
   let seen : Map[String, Bool] = Map::new()
   // (one neither read nor lost: a save writes it back)
@@ -523,7 +527,9 @@ pub fn read_backup_config(raw_config : base_codec::Json, home : String = "") -> 
     include_transcripts: station_common::json_bool_field(b,"includeTranscripts").unwrap_or(false),
     mode: if is_manual { "manual" } else { "auto" },
     stations: stations,
-    accept_others: accept_others,
+    stations_set: match base_codec::json_get(b, "stations") { Some(base_codec::Json::Str("auto")) | Some(base_codec::Json::Arr(_)) => true; _ => false },
+    accept_others: accept_set.unwrap_or(false),
+    accept_others_set: accept_set is Some(_),
     s3: s3,
     unread: unread,
     unread_own: unread_own,
@@ -629,9 +635,10 @@ pub fn apply_backup_update(
   let attachments = content("includeAttachments",cur.include_attachments)?
   let transcripts = content("includeTranscripts",cur.include_transcripts)?
   let mut accept_others = cur.accept_others
+  let mut accept_others_set = cur.accept_others_set
   match base_codec::json_get(input, "acceptOthers") {
     None => ()
-    Some(base_codec::Json::Bool(b)) => accept_others = b
+    Some(base_codec::Json::Bool(b)) => { accept_others = b; accept_others_set = true }
     _ => return Err("acceptOthers must be a boolean")
   }
   let mut upload_mbps = cur.upload_mbps
@@ -825,7 +832,9 @@ pub fn apply_backup_update(
     include_transcripts: transcripts,
     mode: mode,
     stations: if mode == "manual" { stations } else { [] },
+    stations_set: cur.stations_set || base_codec::json_get(input, "mode") is Some(_) || base_codec::json_get(input, "stations") is Some(_),
     accept_others: accept_others,
+    accept_others_set: accept_others_set,
     s3: legacy,
     unread: cur.unread,
     unread_own: cur.unread_own,

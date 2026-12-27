@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "motion"
 import "sf"
@@ -634,7 +635,7 @@ test "missing metadata image falls back to decoded natural dimensions and start 
     }, images: images }
     let att = files_one("quoted-tall.png")
     let id = sfbase::file_image_id("st", "ag", "quoted-tall.png")
-    let q = sfbase::Quote::{ author: "Ana", text: "看这张长截图", comment: "", ts: "ts2", role: "person", file: "quoted-tall.png" }
+    let q = core_bus::TypedQuote::{ author: "Ana", text: "看这张长截图", comment: "", ts: Some("ts2"), role: Some("person"), file: Some("quoted-tall.png") }
     let t = ui::Tester::new(fn(c) {
       sf::begin(c) |> ignore
       c.with_theme(sf::ui_theme(), fn() {
@@ -806,8 +807,8 @@ fn check_comma_media_rim(file : sfbase::Attachment, waiting : Bool, scale : Doub
     }, waiting && quote, scale)
     // (the rim, a surface's half-point line, taken into the picture's own pass (invar 6ee3a0a): its width, its alpha and
     // its corner the picture's own, so no rim of its own drawn over the picture's edge and nothing of the picture shows
-    // past its arc)
-    let ring_in = (p[6] - sf::comma_surface_edge_w).abs() < 0.01 && p[21] > 0.0 && p[4] > 0.0 && (p[4] - p[36]).abs() < 0.01
+    // past its arc; as many whole pixels as it has, one at least, as every line is drawn)
+    let ring_in = (p[6] - view::line_len(sf::comma_surface_edge_w, scale)).abs() < 0.01 && p[21] > 0.0 && p[4] > 0.0 && (p[4] - p[36]).abs() < 0.01
     // (and the picture cut by no box of its own corner: its soft edge never faded twice)
     let cut_once = (p[16] > 1.0e8 || p[18] > 1.0e8) && p[24] == 0.0 && p[25] == 0.0 && p[26] == 0.0 && p[27] == 0.0
     if !(ring_in && cut_once && rim is Option::None) {
@@ -836,7 +837,10 @@ test "comma media rim: a letterboxed video keeps its matte inside a single round
   let (p, _) = comma_rim_drawn(fn(col, tips, src) {
     message_files_node(col, src, tips, files_place(), fn() { [video] }, fn() { true }, fn() { Option::None }, fn() { "" })
   }, false, 1.5)
-  if p[22] != 1.0 || p[4] <= 0.0 || p[24] != 0.0 { panic("expected a matte and one rounded edge") }
+  // (cut, where at all, under the middle of its own rim, a whole pixel wide: Invar's opaque_edge_inset)
+  let under = view::line_len(sf::comma_surface_edge_w, 1.5) / 2.0
+  let cut_in = p[24] == 0.0 || ((p[60] - p[0] - under).abs() < 0.01 && (p[61] - p[1] - under).abs() < 0.01 && (p[4] - p[24] - under).abs() < 0.01)
+  if p[22] != 1.0 || p[4] <= 0.0 || !cut_in { panic("expected a matte and one rounded edge") }
 }
 
 ///|

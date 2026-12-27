@@ -19,13 +19,13 @@ Run integration tests with a local control plane and a disposable station, not a
 
 ## Design constraints
 
-- Older stations and newer clients coexist, for a while: a path kept for older versions is removed 7 days after its replacement ships, and the same change raises the floor for the other side (`OLDEST_CORE` in `station/src/api/oldest.ts`, `OLDEST_STATION` in `pion/client-core/packages/sync/src/station_build.pion`) to the build that first did without it, so older versions are told to update instead of being served the old way. Preserve existing commands and shared links. Databases are migrated forward; a station is not expected to open a database a newer one migrated.
+- Older stations and newer clients coexist, for a while: a path kept for older versions is removed 7 days after its replacement ships, and the same change raises the floor for the other side (`OLDEST_CORE` in `pion/station-host/host_mesh/src/member_builds.pion`, `OLDEST_STATION` in `pion/client-core/packages/sync/src/station_build.pion`) to the build that first did without it, so older versions are told to update instead of being served the old way. Preserve existing commands and shared links. Databases are migrated forward; a station is not expected to open a database a newer one migrated.
 - Keep client state and operations in the core (`pion/client-core`). Views name operations and render state; they do not call station HTTP endpoints directly.
 - Keep workspace data isolated. Show progress and errors for user operations.
 - Keep upstream notices in `vendor/`; document local patches in its README.
 
 ## CI and review
 
-External pull requests run the `contributions` workflow on GitHub-hosted runners with a read-only token and no deployment secrets. Its cloud checks are only part of validation; maintainers run the relevant full checks before merging. The separate `pipeline` workflow is for trusted pushes to this repository and uses maintainer infrastructure. Do not add fork pull-request triggers to it or run unreviewed contributions on those machines.
+External pull requests run the `contributions` workflow, and `contributions-cloud` when they change what the cloud's tests read, on GitHub-hosted runners with a read-only token and no deployment secrets. These checks are only part of validation; maintainers run the relevant full checks before merging. The separate `pipeline` workflow is for trusted pushes to this repository and uses maintainer infrastructure. Do not add fork pull-request triggers to it or run unreviewed contributions on those machines.
 
 Contributions must be yours to submit and are provided under this repository's MIT license, except material explicitly retaining a compatible third-party license. Preserve third-party attribution when copying code or assets.

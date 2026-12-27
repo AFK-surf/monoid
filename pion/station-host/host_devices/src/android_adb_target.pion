@@ -59,15 +59,23 @@ fn AndroidAdb::ensure_connected(self : AndroidAdb, w : World, stop : host_runtim
   Ok(serial)
 }
 
+fn android_tv_cred_obj(credentials : base_codec::Json, key : String) -> Option[base_codec::Json] {
+  match base_codec::json_get(credentials,key) {
+    Some(Obj(entries)) => Some(base_codec::json_obj(entries))
+    _ => None
+  }
+}
+
 fn android_adb_target(data : String, device : AndroidTvDevice, shot : Bool) -> Result[AndroidAdbTarget,station_devices::AndroidTvError] {
   let credentials = match load_device_credentials(data,device.workspace,device.id) {
     Ok(c) => c
     Err(e) => return Err(android_error("internal_error",e))
   }
-  if let Some(adb) = base_codec::json_get(credentials.unwrap_or(base_codec::json_null()),"adb") {
-    let host = station_common::json_str_field(adb,"host").unwrap_or("")
-    let port = station_common::json_int_field(adb,"port").unwrap_or(0)
-    let spec = if host.contains(":") { "["+host+"]" } else { host }
+  if let Some(adb) = android_tv_cred_obj(credentials.unwrap_or(base_codec::json_null()),"adb") {
+    let host = station_common::json_str_field(adb,"host").unwrap_or("").trim()
+    let raw_port = station_common::json_int_field(adb,"port").unwrap_or(0)
+    let port = if raw_port > 0 { raw_port } else { 5555 }
+    let spec = if host.contains(":") && !(host.starts_with("[") && host.ends_with("]")) { "["+host+"]" } else { host }
     return adb_target(spec+":"+port.to_string(),5555)
   }
   for protocol in device.protocols { if protocol == "adb" { return adb_target(device.target,5555) } }

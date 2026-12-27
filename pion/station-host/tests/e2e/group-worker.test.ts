@@ -8,12 +8,34 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadMesh } from "../../../../station/src/mesh/native.ts";
-import { door } from "../../../../station/src/mesh/door.ts";
-import { send } from "../../../../station/src/mesh/wire.ts";
+import { loadMesh } from "../../../../station/test/support/mesh/native.ts";
+import type { Connection, Stream } from "../../../../station/test/support/mesh/endpoint.ts";
+import { Reader, send, writeLine } from "../../../../station/test/support/mesh/wire.ts";
 import { ImServer } from "../../../../station/test/group-im.ts";
 
 type Json = any;
+
+/// A server's side of a connection whose hello is let in whoever says it: the hello's line answered `hello`, each later
+/// line of the control stream `renewal`, and each other stream (a request) by `answer`; one that fails is reset.
+async function letIn(conn: Connection, hello: Json, renewal: Json, answer: (asked: { head: Json; reader: Reader; stream: Stream }) => Promise<void>): Promise<void> {
+  const control = await conn.acceptBi();
+  if (!control) return;
+  const lines = new Reader(control);
+  assert.notEqual(await lines.line(), null, "a hello");
+  await writeLine(control, hello);
+  (async () => {
+    while ((await lines.line()) !== null) await writeLine(control, renewal);
+    await control.finish();
+  })().catch(() => {});
+  for (let stream = await conn.acceptBi(); stream; stream = await conn.acceptBi()) {
+    const asked = stream, reader = new Reader(asked);
+    (async () => {
+      const head = await reader.line();
+      if (head === null) await asked.finish();
+      else await answer({ head, reader, stream: asked });
+    })().catch(() => asked.reset(0).catch(() => {}));
+  }
+}
 
 async function waitFor<T>(label: string, fn: () => T | Promise<T>, timeoutMs = 20_000): Promise<T> {
   const end = Date.now() + timeoutMs;
@@ -872,10 +894,8 @@ setTimeout(main, 120);
           break;
         }
         r5ActiveConn = c;
-        door(c, () => ({
-          line: { ok: true, member: "u_r5_bot", name: "Claude", owner: false, joined: true },
-          renew: () => ({ ok: true, member: "u_r5_bot" }),
-          stream: () => async (asked: Json) => {
+        letIn(c, { ok: true, member: "u_r5_bot", name: "Claude", owner: false, joined: true }, { ok: true, member: "u_r5_bot" },
+          async (asked) => {
             const m = asked.head.method;
             const p = asked.head.path;
             const body = await asked.reader.rest();
@@ -932,7 +952,7 @@ setTimeout(main, 120);
               await asked.stream.finish().catch(() => {});
             }
           },
-        })).catch(() => {});
+        ).catch(() => {});
       }
     })().catch(() => {});
 

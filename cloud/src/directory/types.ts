@@ -111,16 +111,21 @@ export const fail = (status: number, code: string): never => {
 
 export type Row = Record<string, SqlStorageValue>;
 
+/** This registration followed the numbered request to stop notifications in this run of the app. */
+export type PushOrder = { run: string; off: number };
+
 /** A device to push to, as registered (POST /v1/push). */
 export type PushDevice =
   | { kind: "web"; endpoint: string; p256dh: string; auth: string }
   | { kind: "fcm"; token: string; app?: string }
   | { kind: "apns"; token: string; sandbox: boolean; app?: string };
+/** Existing registration sharing the same mobile `(token, kind, sandbox)` at target selection time (`pushApps`). */
+export type PushAppTarget = { id: string; app?: string };
 /**
  * A device registered, with the language its notifications are said in (Chinese for one registered before languages) and
  * the product whose origin it registered on (`Product.id`; none for one registered before that was kept).
  */
-export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string };
+export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string; sameToken?: PushAppTarget[] };
 
 /** What the console shows of the directory's own load (adminLoad). */
 export type DirectoryLoad = {
@@ -144,12 +149,12 @@ export const FAMILIES: Record<string, string> = {
   fetch: "sockets", webSocketMessage: "sockets", webSocketClose: "sockets", webSocketError: "sockets",
   enroll: "stations", isStation: "stations", verifyProvisionKey: "stations", createProvisionedEnrollment: "stations", pushTargets: "stations", addFeedback: "stations", fixedForStation: "stations", fixedUntold: "stations", reporterReply: "stations", toldFixed: "stations", markFixed: "stations",
   registerActivity: "push", advanceActivities: "push", dropActivity: "push",
-  registerPush: "push", unregisterPush: "push", dropPush: "push", pushApps: "push",
+  registerPush: "push", pushLanguage: "push", unregisterPush: "push", dropPush: "push", pushApps: "push",
   tellAll: "broadcast", tellStations: "broadcast", modelsMade: "broadcast", tellAdmins: "broadcast", alarm: "broadcast",
 };
 for (const name of ["workspace", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
   "feedbackOf", "memberFeedbackReply", "setRole", "removeMember", "addMembers", "mailFailed", "removeAdded", "setRelays", "setWay", "manages", "createEnrollment", "createRigEnrollment", "updateStation", "setStationMode", "removeStation", "memberRole", "recordDevice", "credentialDevice", "devices",
-  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "workspaceL4es", "l4esBeginGrant", "l4esGrantWorkspace", "l4esTakeGrant", "l4esConnect", "l4esRetired", "l4esRevoked", "l4esDisconnect", "createManaged", "managedMade", "managedFailed", "managedStarting", "managedUnstarted", "managedDeleting", "managedDeleted", "gardenWorkspaceName", "gardenBeginGrant", "gardenReadGrant", "gardenDeleteGrant", "gardenConnect", "gardenDisconnect"]) FAMILIES[name] = "workspaces";
+  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "workspaceL4es", "l4esBeginGrant", "l4esGrantWorkspace", "l4esTakeGrant", "l4esConnect", "l4esRetired", "l4esRevoked", "l4esDisconnect", "createManaged", "managedMade", "managedFailed", "managedStarting", "managedUnstarted", "managedDeleting", "managedDeleted", "gardenWorkspaceName", "gardenBeginGrant", "gardenReadGrant", "gardenDeleteGrant", "gardenConnect", "gardenDisconnect", "gardenFiles"]) FAMILIES[name] = "workspaces";
 for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", "removePending", "setBlocked", "setBeta", "adminDeleteWorkspace", "adminCreateWorkspace", "adminSetLimits",
   "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
   "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
@@ -171,7 +176,7 @@ FAMILIES.hubTokenContextForStation = "stations";
  * objects (made again as things change), its counts, the views as last told (`#told`: begun again by the next change,
  * at a version above any before), who opened its console (noteOperator: noted again as they open the other's), and
  * what its operators changed there (recordAudit: the console's own record, begun again in the other). */
-export const MOVE_SKIPPED = new Set(["org_support_codes", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "l4es_retired", "workspace_garden", "garden_grants"]);
+export const MOVE_SKIPPED = new Set(["org_support_codes", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "l4es_retired", "workspace_garden", "garden_grants", "push_id_seq"]);
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
 // The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";
@@ -569,3 +574,15 @@ export const sessionOf = (text: string | null): string | null => {
   const session = contextOf(text).session;
   return typeof session === "string" && session ? session : null;
 };
+
+/** Workspace id named by a report's `context` (`context.workspace` or `/o/<ws>/` in `context.link`), if any. */
+export function chatWorkspaceNamed(context: string | null): string | null {
+  const said = contextOf(context);
+  const ws = typeof said.workspace === "string" ? said.workspace.trim() : "";
+  const named = ws || (typeof said.link === "string" ? (/\/o\/([0-9A-HJKMNP-TV-Z]{26})\//.exec(said.link)?.[1] ?? null) : null);
+  return named || null;
+}
+
+/** Indexed `feedback.chat_workspace` value for a report row: only station reports index a chat workspace. */
+export const feedbackChatWorkspace = (station: string | null, context: string | null): string | null =>
+  station ? chatWorkspaceNamed(context) : null;

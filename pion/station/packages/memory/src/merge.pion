@@ -715,6 +715,15 @@ fn marked(line : String, station : String) -> String {
   line.slice(0, lead) + "[" + station + "] " + line.slice(lead, line.length())
 }
 
+fn union_keys(lines : Array[String], in_fence : Array[Bool]) -> Array[String] {
+  let keys : Array[String] = []
+  for i in 0..<lines.length() {
+    // A split line cannot contain LF. Keep fenced text literal and distinct from prose.
+    keys.push(if in_fence[i] { "\n" + lines[i] } else { unmarked(lines[i]) })
+  }
+  keys
+}
+
 pub fn union_lines(
   newer : String,
   older : String,
@@ -723,16 +732,10 @@ pub fn union_lines(
 ) -> String {
   let w = lines_of(newer)
   let l = lines_of(older)
-  let wu : Array[String] = []
-  for i in 0..<w.length() {
-    wu.push(unmarked(w[i]))
-  }
-  let lu : Array[String] = []
-  for i in 0..<l.length() {
-    lu.push(unmarked(l[i]))
-  }
   let in_fence_w = fence_flags(w)
   let in_fence_l = fence_flags(l)
+  let wu = union_keys(w, in_fence_w)
+  let lu = union_keys(l, in_fence_l)
   let l_keys : Map[String, Bool] = Map::new()
   for j in 0..<l.length() {
     if !in_fence_l[j] && says(lu[j]) {

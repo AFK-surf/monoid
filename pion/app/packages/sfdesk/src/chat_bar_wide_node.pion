@@ -554,9 +554,22 @@ fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, v
   // (a rename of this chat: by the session the page names it by, or by its thread, as its "…" names it by its row's:
   // a chat a new chat's page became is named by the key it was sent under all along, its row by its station's session)
   let ours = fn(d : core_bus::TypedDoing) {
-    d.call == "chat.rename" &&
-    d.params.get("station") == r.station &&
-    (d.params.get("session") == r.session || view() is Some(v) && v.thread is Some(th) && d.params.get("thread") == th.to_int64().to_string())
+    guard d.call == "chat.rename" else { return false }
+    let st = d.params.get("station")
+    let sess = d.params.get("session")
+    match view() {
+      Some(v) => {
+        let th_st = sfbase::chat_thread_station(r, v)
+        let th_match = match v.thread {
+          Some(th) => d.params.get("thread") == th.to_int64().to_string()
+          Option::None => false
+        }
+        let on_origin = st == r.station && (sess == r.session || (!v.thread_moved && (th_match || (v.key != "" && sess == v.key))))
+        let on_live = th_st != r.station && st == th_st && (sess == r.session || (v.key != "" && sess == v.key) || th_match)
+        on_origin || on_live
+      }
+      Option::None => st == r.station && sess == r.session
+    }
   }
   let renaming = fn() {
     match settings::doing_among(sfbase::doing_now(src), ours) { Some(d) => d.params.get("title"); Option::None => "" }
@@ -787,7 +800,7 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
       if a.fast_text == "" { who } else { who + " · " + a.fast_text }
     }
     let badge = badge_of(i, a.key)
-    let badge_said = fn() { settings::text(settings::field(sfbase::agent_json(sfbase::chat_head_json(src, r), a.key), "session"), "badgeText") }
+    let badge_said = fn() { match sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), a.key) { Some(x) => x.session.badge_text.unwrap_or(""); _ => "" } }
     let hand : signals::Ref[Option[sf::HoverHand]] = signals::ref_new(Option::None)
     let hold_card = fn() { if hand.v is Some(h) { (h.hold)() } }
     let close_card = fn() { if hand.v is Some(h) { (h.close)() } }
@@ -861,8 +874,9 @@ fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::Cha
   x.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   sf::segment_rule_node(x, segs, fn() { (agent_at, at) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   let skey = sfpages::agent_stop_key(r, key)
-  let label = fn() { sfpages::agent_stop_label(sfbase::agent_json(sfbase::chat_head_json(src, r), key)) }
-  sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, fn(b) {
+  let label = fn() { sfpages::agent_stop_label(sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), key)) }
+  let asked = fn() { sfbase::doing(skey) }
+  sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, busy=asked, fn(b) {
     b
     .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -873,16 +887,15 @@ fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::Cha
     .padding(.Is((8.0, 0.0, if last { 10.0 } else { 8.0 }, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
     segs.made(at, b)
-    sf::hover_ground_node(b)
+    sf::hover_ground_node(b, on=fn() { !asked() })
     sf::tip_node(tips, b, label, side=view::Side::Top) |> ignore
-    b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
+    b.box(fn(i) {
       i.width(.Is(Some(16.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").height(.Is(Some(16.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-      if busy {
-        sf::spinner_node(i, size=wide_agent_stop_icon, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-      } else {
-        sf::icon_node(i, "stop", wide_agent_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-      }
+      let red = fn() { sf::theme().p.red }
+      let mark = sf::icon_node(i, "stop", wide_agent_stop_icon, .By(red), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      sf::icon_at_work_node(i, mark, wide_agent_stop_icon, red, asked, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   |> ignore
 }
@@ -914,7 +927,7 @@ fn wide_agent_inline(parent : view::View, a : sfbase::Agent, badge : () -> Strin
     Some(fn() { if is_marked() { sf::theme().p.accent_text } else { ui::style_ink(wide_subchats_words) } })
     Option::None => Option::None
   }
-  sfpages::model_agent_segments_static(parent, a.model_name, a.model_short, a.effort, a.who, fn() { wide_subchats_words }, fast_text=a.fast_text, ink=ink, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
+  sfpages::model_agent_segments_static(parent, a.model_name, a.model_short, a.effort, a.who, fn() { wide_subchats_words }, nth=a.nth, fast_text=a.fast_text, ink=ink, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
 }
 
 ///|
@@ -928,7 +941,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
   e.show(own, at_once=true, fn(slot) {
     slot.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").gap(.Is(6.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     let scope_ = fn() { sfbase::chat_workspace(src, r) }
-    let chat = fn() { sfbase::chat_head_json(src, r) }
+    let chat = fn() { sfbase::chat_head_raw(src, r) }
     // nothing left in it (the core's `archivable`): standalone 36×36 liquid glass circle so dynamic show/hide
     // outside a transition never steps the width of the persistent action pill (main window only; standalone uses "…")
     slot.show(fn() {
@@ -1162,10 +1175,13 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
 /// - Left: frequent controls (segmented Station | Agent capsule via `wide_station_agents_capsule`, or `wide_station_tag` when no agent)
 /// - Right: live/active controls (Active Jobs, Driven Screen, Led Sub-chats) under a single `show` so ordinary chats
 ///   with none pay at most one idle slot node. Popovers for Jobs and Sub-chats anchor upward (`side=Top`).
-fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool) -> Unit {
+/// `front`: the tab in front beside the chat, its agent's name marked of several: the first window's panel's, but in a
+/// chat's window of its own that window's.
+fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool, front? : () -> String) -> Unit {
   let side_pane = side_pane.unwrap_or(false)
   let own_ = own_here()
   let view = fn() { sfbase::chat_view_now(src, r) }
+  let front = front.unwrap_or(fn() { collections::opt_map(view(), fn(v) { side_of(v, r).1 }).unwrap_or("") })
   let station_held = sfbase::chat_station_held(src, r)
   let station = fn() { station_held.get() }
   let station_key = fn() {
@@ -1234,8 +1250,13 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       Option::None => ""
     }
   }
-  let gpus_held = sfbase::topic_value_held(src, "chatGpus", sfbase::chat_gpus_params(r))
-  let gpus = signals::computed(fn(_) { sfbase::parse_chat_gpus(gpus_held.get()) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+  let gpus_held = sfbase::topic_typed_held(src, "chatGpus", sfbase::chat_gpus_params(r), sfbase::chat_gpus_view_of)
+  let gpus = signals::computed(fn(_) {
+    match gpus_held.get() {
+      Some(v) => v
+      Option::None => sfbase::empty_chat_gpus()
+    }
+  }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   let has_gpus = fn() { gpus.get().items.length() > 0 }
   let own = fn() { !sf::native_on() }
   // (in a side chat: its station and agents alone, none of the window's own popovers, nothing of its jobs or GPUs read)
@@ -1288,15 +1309,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
             }
           }
         }
-        let marked_of = fn(key : String) {
-          fn() {
-            let front = match view() {
-              Some(v) => side_of(v, r).1
-              Option::None => ""
-            }
-            agents().length() > 1 && front == key
-          }
-        }
+        let marked_of = fn(key : String) { fn() { agents().length() > 1 && front() == key } }
         wide_station_agents_capsule(k, src, r, group, station, via_now, is_offline, is_updating, offline_note, badge_of, marked_of, tips, stint, side_pane=side_pane)
       }
     }

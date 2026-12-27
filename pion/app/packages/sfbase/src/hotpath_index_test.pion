@@ -12,35 +12,62 @@ fn parse_json_ok(s : String) -> codec::Json {
 }
 
 ///|
-test "F84 answered_at: multi-quote, duplicate ts first card wins, working dedup, failed ignored, large N" {
+/// What is on its way from here before the core has it, each of chat `v`'s outbox's rows as if so.
+fn hotpath_still(v : ChatView) -> Array[LocalSent] {
+  collections::arr_map(v.outbox, fn(o) { LocalSent::{ row: o, before: collections::ordered_map_new(), newest: 1000.0 } })
+}
+
+///|
+test "F84 answered_at: whose cards what is on its way from here answers, of many messages, each once, none at work already or held back" {
   let msgs : Array[Message] = []
-  for i in 0..<120 {
-    msgs.push(message_read(parse_json_ok("{\"seq\":\{i + 1},\"ts\":\"ts-\{i}\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a0\",\"name\":\"A0\"},\"text\":\"m\{i}\"}")))
+  let said = fn(j : String) { msgs.push(message_read(parse_json_ok(j))) }
+  let card = fn(seq : Int, ts : String, by : String, more : String) {
+    said("{\"seq\":\{seq},\"ts\":\"\{ts}\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"\{by}\",\"name\":\"A\"},\"text\":\"ask\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"ok\"}]}\{more}}")
   }
-  // Duplicate ts "dup": first has no card, second has card by a1, third has card by a2 -> a1 must win.
-  msgs.push(message_read(parse_json_ok("{\"seq\":200,\"ts\":\"dup\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a0\",\"name\":\"A0\"},\"text\":\"plain\"}")))
-  msgs.push(message_read(parse_json_ok("{\"seq\":201,\"ts\":\"dup\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a1\",\"name\":\"A1\"},\"text\":\"ask1\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"ok\"}]}}")))
-  msgs.push(message_read(parse_json_ok("{\"seq\":202,\"ts\":\"dup\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a2\",\"name\":\"A2\"},\"text\":\"ask2\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"ok\"}]}}")))
-  // Last non-system message is a resolved non-dismissed card by a3.
-  msgs.push(message_read(parse_json_ok("{\"seq\":203,\"ts\":\"last\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a3\",\"name\":\"A3\"},\"text\":\"ask3\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]},\"decision\":{\"resolved\":true,\"dismissed\":false}}")))
-
-  let chat_j = codec::Json::Object(collections::ordered_map_from_array([
-    ("title", codec::Json::String("t")),
-    ("agents", parse_json_ok("[{\"session\":{\"key\":\"a0\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a1\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a2\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a3\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a4\"},\"status\":\"running\"}]")),
-    ("outbox", parse_json_ok("[{\"id\":\"o2\",\"text\":\"bad\",\"state\":\"failed\",\"quotes\":[{\"role\":\"agent\",\"ts\":\"dup\"}]},{\"id\":\"o1\",\"text\":\"hi\",\"state\":\"sending\",\"quotes\":[{\"role\":\"agent\",\"ts\":\"missing\"},{\"role\":\"agent\",\"ts\":\"dup\"},{\"role\":\"agent\",\"ts\":\"dup\"}]}]")),
-  ]))
-  let v = chat_view_of(chat_j, msgs, Option::None)
-  let all : Array[Entry] = [Entry::Out(v.outbox[0]), Entry::Out(v.outbox[1])]
-
-  let got = answered_at(v, all)
-  if !(got.length() == 2) { panic("expected 2 agents (a1, a3), got \{got.length()}") }
-  if !(got[0].key == "a1" && got[0].status == "queued") { panic("expected a1 first") }
-  if !(got[1].key == "a3" && got[1].status == "queued") { panic("expected a3 second") }
-
-  // If a1 is already in `all` as Working, it must be skipped.
-  let all_with_working : Array[Entry] = [Entry::Working(v.agents[1]), Entry::Out(v.outbox[1])]
-  let got2 = answered_at(v, all_with_working)
-  if !(got2.length() == 1 && got2[0].key == "a3") { panic("expected only a3 when a1 already Working") }
+  for i in 0..<120 {
+    said("{\"seq\":\{i + 1},\"ts\":\"ts-\{i}\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a0\",\"name\":\"A0\"},\"text\":\"m\{i}\"}")
+  }
+  // (one ts of three: the last card of it, as the core reads it)
+  said("{\"seq\":200,\"ts\":\"dup\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a0\",\"name\":\"A0\"},\"text\":\"plain\"}")
+  card(201, "dup", "a1", "")
+  card(202, "dup", "a2", "")
+  // (one that asked again since, one at work, one held back)
+  card(203, "asked", "a5", "")
+  card(204, "again", "a5", "")
+  card(205, "busy", "a4", "")
+  card(206, "held", "a6", "")
+  // (the chat's last word a card answered)
+  card(207, "last", "a3", ",\"decision\":{\"resolved\":true,\"dismissed\":false}")
+  let quoting = fn(state : String, quoted : Array[String]) -> String {
+    let quotes = collections::arr_map(quoted, fn(ts) { "{\"role\":\"agent\",\"ts\":\"" + ts + "\"}" }).join(",")
+    "{\"id\":\"o\",\"text\":\"hi\",\"state\":\"" + state + "\",\"quotes\":[" + quotes + "]}"
+  }
+  let of = fn(outbox : Array[String], messages : Array[Message]) -> ChatView {
+    chat_view_from_head(chat_head_raw_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("title", codec::Json::String("t")),
+      ("agents", parse_json_ok("[{\"session\":{\"key\":\"a0\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a1\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a2\"},\"status\":\"failed\"},{\"session\":{\"key\":\"a3\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a4\"},\"status\":\"running\"},{\"session\":{\"key\":\"a5\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a6\"},\"status\":\"failed\",\"held\":true}]")),
+      ("outbox", parse_json_ok("[" + outbox.join(",") + "]")),
+    ])), Option::None), messages, Option::None)
+  }
+  let set_going = fn(outbox : Array[String], messages : Array[Message]) -> String {
+    let v = of(outbox, messages)
+    // (of what the core has, its outbox's, it says itself whom it sets at work)
+    if !(answered_at(v, []) == []) { panic("the core's own outbox read here") }
+    collections::arr_map(answered_at(v, hotpath_still(v)), fn(a) { a.key + " " + a.status }).join(", ")
+  }
+  for case in [
+    ([quoting("failed", ["again"]), quoting("sending", ["missing", "dup", "dup"])], "a2 queued, a3 queued"),
+    ([quoting("sending", ["asked", "busy", "held", "ts-3"])], "a3 queued"),
+    ([quoting("sending", ["again"]), quoting("sending", ["dup", "again"])], "a5 queued, a3 queued, a2 queued"),
+    ([quoting("failed", ["dup"])], ""),
+  ] {
+    let got = set_going(case.0, msgs)
+    if !(got == case.1) { panic("set going " + got + " for " + case.1) }
+  }
+  // (one held back whose card is the chat's last word is set going by nothing either)
+  card(208, "held-last", "a6", ",\"decision\":{\"resolved\":true,\"dismissed\":false}")
+  let held = set_going([quoting("sending", []), quoting("sending", ["held-last"])], msgs)
+  if !(held == "") { panic("held back, yet set going: " + held) }
 }
 
 ///|

@@ -13,10 +13,9 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
-import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { stationDir, plane, launch, given, readJson, binOf, emptyStore, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
@@ -235,8 +234,7 @@ done
   // Host `share.status` now aligns with Node `lentHealth` by probing live quota when uncached (rather than
   // returning cached nulls); seed a fresh ok status on b2 (which has no real credentials on disk) so b2
   // reports healthy during startup sync before the test stops b2 to exercise unreachable failover.
-  const b2Store = Store.open(join(b2.data, "stillfail.db"), join(b2.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
-  b2Store.close();
+  await emptyStore(b2.data);
   const b2Db = new DatabaseSync(join(b2.data, "stillfail.db"));
   const nowB2 = Date.now();
   b2Db.prepare("INSERT OR REPLACE INTO profile_status(profile, check_json, quota_json) VALUES(?, ?, ?)").run(
@@ -495,7 +493,7 @@ async function pokeStation(profiles: object[], o: { health?: [string, string[], 
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
   if (o.health) {
-    Store.open(join(a.data, "stillfail.db"), join(a.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never).close();
+    await emptyStore(a.data);
     const w = new DatabaseSync(join(a.data, "stillfail.db"));
     try {
       for (const [profile, models, windows] of o.health) {

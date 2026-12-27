@@ -937,7 +937,7 @@ pub fn message_excerpt_blocks(m : sfbase::Message) -> Array[ExcerptBlock] {
   match m.md {
     Some(codec::Json::Array(nodes)) => {
       let out : Array[ExcerptBlock] = []
-      excerpt_md_walk(nodes, m.text, m.by.agent != "", 0, 0, collections::Cell::{ v: 0 }, out)
+      excerpt_md_walk(nodes, m.text, m.by.agent.is_some(), 0, 0, collections::Cell::{ v: 0 }, out)
       if !out.is_empty() {
         return out
       }

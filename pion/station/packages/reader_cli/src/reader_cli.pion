@@ -113,6 +113,7 @@ fn advertised_modes() -> Array[String] {
     "replica-restore",
     "replica-carry",
     "replica-chat",
+    "replica-prune",
     "usage-counter",
     "usage-cache",
     "search",
@@ -1450,7 +1451,7 @@ fn run_smoke_mux_churn(world : World, cycles : Int, shell_dir : String) -> Unit 
 
 fn usage_exit() -> Unit {
   let _ = host_shim::write_stderr_line(
-    "usage: stillfail-pion [--version | --smoke-stdio | --smoke-sqlite <db> | --smoke-shell [dir] | --smoke-rc-soak [iters] | --builder footprint [--sep <sep>] [--keep-open] | --builder memory [--shell-dir <dir>] [--sep <sep>] | --builder packed [--shell-dir <dir>] | --builder replica-export --db <file> [--replica <dir>] [--data-dir <dir>] [--origin <id>] [--sep <sep>] | --builder replica-restore --db <file> --data <dir> [--now <ms>] [--sep <sep>] | --builder replica-carry [--shell-dir <dir>] [--sep <sep>] [--keep-open] | --builder replica-chat --dir <gen> --work <file> --thread <id> [--entries <n>] [--text <n>] [--bytes <n>] [--sep <sep>] [--shell-dir <dir>] | --builder archive-marks|session-bindings|session-counts|signin-save|post-blocks|usage-retire|widget-sources|card-posts|closed-cards|people-since|session-up-jobs|workspace-up-jobs|outflow-chats|search-scope|session-list|archive-last|page-letters|legacy-edits|legacy-said|session-backfill|recent-chat|vault-uses|turn-counts|said|cc-index|usage-check|live-locator --db <file>]",
+    "usage: stillfail-pion [--version | --smoke-stdio | --smoke-sqlite <db> | --smoke-shell [dir] | --smoke-rc-soak [iters] | --builder footprint [--sep <sep>] [--keep-open] | --builder memory [--shell-dir <dir>] [--sep <sep>] | --builder packed [--shell-dir <dir>] | --builder replica-export --db <file> [--replica <dir>] [--data-dir <dir>] [--origin <id>] [--sep <sep>] | --builder replica-restore --db <file> --data <dir> [--now <ms>] [--sep <sep>] | --builder replica-carry [--shell-dir <dir>] [--sep <sep>] [--keep-open] | --builder replica-chat --dir <gen> --work <file> --thread <id> [--entries <n>] [--text <n>] [--bytes <n>] [--sep <sep>] [--shell-dir <dir>] | --builder replica-prune --dir <gen> --out <dir> --deleted <file> [--sep <sep>] [--shell-dir <dir>] | --builder archive-marks|session-bindings|session-counts|signin-save|post-blocks|usage-retire|widget-sources|card-posts|closed-cards|people-since|session-up-jobs|workspace-up-jobs|outflow-chats|search-scope|session-list|archive-last|page-letters|legacy-edits|legacy-said|session-backfill|recent-chat|vault-uses|turn-counts|said|cc-index|usage-check|live-locator --db <file>]",
   )
   host_shim::exit_process(2)
 }
@@ -1713,6 +1714,9 @@ pub fn run_reader_cli(world : World, argv : Array[String]) -> Unit {
       }
       Some("replica-chat") => {
         host_shim::exit_process(builders_replica::run_replica_chat(argv))
+      }
+      Some("replica-prune") => {
+        host_shim::exit_process(builders_replica::run_replica_prune(argv))
       }
       Some("usage-cache") => {
         match flag_value(argv, "--db") {

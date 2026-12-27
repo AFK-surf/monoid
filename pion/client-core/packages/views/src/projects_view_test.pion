@@ -2,6 +2,7 @@
 // the workspace's kept `PROJECTS.jsonl` info.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "shell"
 import "sql"
@@ -100,6 +101,25 @@ fn pj_ok(r : sql::SqlResult[base_codec::Json]) -> base_codec::Json {
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
+}
+
+fn pj_tags_ok(r : sql::SqlResult[core_bus::TypedTagsView]) -> core_bus::TypedTagsView {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+}
+
+fn pj_tag_names(v : core_bus::TypedTagsView) -> Array[String] {
+  let out : Array[String] = []
+  for item in v.items.items {
+    out.push(item.name)
+  }
+  out
+}
+
+fn pj_tags_wire(v : core_bus::TypedTagsView) -> String {
+  core_bus::view_text(core_bus::TypedView::Tags(v)).1
 }
 
 fn pj_field(j : base_codec::Json, k : String) -> String {
@@ -244,11 +264,11 @@ test "tags: summed across stations, most chats first then by name, paged like pr
   d.tags.set("ws/a", [base_codec::json_arr([base_codec::json_str("b"), base_codec::json_int(2)]), base_codec::json_arr([base_codec::json_str("a"), base_codec::json_int(2)]), base_codec::json_arr([base_codec::json_str("z"), base_codec::json_int(0)])])
   d.tags.set("ws/b", [base_codec::json_arr([base_codec::json_str("c"), base_codec::json_int(1)]), base_codec::json_arr([base_codec::json_str("b"), base_codec::json_int(3)])])
   let db = pj_open(d)
-  let v = pj_ok(project_tags(db, ["ws/b", "ws/a"], ProjectPages::new()))
-  pj_must(base_codec::json_stringify(v) == "{\"items\":[{\"name\":\"b\",\"chatCount\":5},{\"name\":\"a\",\"chatCount\":2},{\"name\":\"c\",\"chatCount\":1}],\"total\":3}", "tags: " + base_codec::json_stringify(v))
-  let q = pj_ok(project_tags(db, ["ws/a"], ProjectPages::new(), q="B"))
-  pj_must(pj_names(q) == ["b"], "found by any case")
-  pj_must(pj_field(pj_ok(project_tags(db, ["ws/a"], ProjectPages::new(), cursor="s:nope:3")), "staleCursor") == "true", "stale")
+  let v = pj_tags_ok(project_tags(db, ["ws/b", "ws/a"], ProjectPages::new()))
+  pj_must(pj_tags_wire(v) == "{\"items\":[{\"name\":\"b\",\"chatCount\":5},{\"name\":\"a\",\"chatCount\":2},{\"name\":\"c\",\"chatCount\":1}],\"total\":3}", "tags: " + pj_tags_wire(v))
+  let q = pj_tags_ok(project_tags(db, ["ws/a"], ProjectPages::new(), q="B"))
+  pj_must(pj_tag_names(q) == ["b"], "found by any case")
+  pj_must(pj_tags_ok(project_tags(db, ["ws/a"], ProjectPages::new(), cursor="s:nope:3")).stale_cursor == Some(true), "stale")
 }
 
 test "project: a long note comes a page at a time, then the refs" {
@@ -345,4 +365,112 @@ test "tag counts keep both a populated and an empty station until authorization 
   d.tags.set("empty", [row])
   pj_must(read(1) == 1, "both stations cached")
   pj_must(read(2) == 3, "authorization changed")
+}
+
+test "project detail overflowing cursors do not panic and respect Int32 bounds" {
+  let d = PjDb::new()
+  d.projects.set("ws/a", [pj_row("Alpha", 1, 0, 50, 0, 0, 0)])
+  d.info.set("ws", "{\"Alpha\":{\"note\":\"hello\",\"refs\":[\"https://example.com/1\"]}}")
+  let db = pj_open(d)
+  // r:<overflow> falls back to refs start (offset 0) instead of negative-index panic.
+  let r_over = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:3000000000"))
+  pj_must(pj_field(r_over, "refs") == "[\"https://example.com/1\"]" && pj_field(r_over, "note") == "absent", "r:3000000000 falls back to refs start")
+  let r_edge = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:2147483648"))
+  pj_must(pj_field(r_edge, "refs") == "[\"https://example.com/1\"]", "r:2147483648 falls back to refs start")
+  // r:2147483647 is valid and past the end of refs -> empty refs, no panic.
+  let r_max = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:2147483647"))
+  pj_must(pj_field(r_max, "refs") == "[]" && pj_field(r_max, "nextCursor") == "absent", "r:2147483647 clamps to refs end")
+  // Bare overflowing cursor falls back to note start instead of negative-index panic.
+  let bare_over = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="3000000000"))
+  pj_must(pj_field(bare_over, "note") == "\"hello\"" && pj_field(bare_over, "refs") == "[\"https://example.com/1\"]", "3000000000 falls back to note start")
+  let bare_max = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="2147483647"))
+  pj_must(pj_field(bare_max, "refs") == "[]" && pj_field(bare_max, "note") == "absent", "2147483647 clamps to refs end")
+  // n:<overflow> falls back to note start cleanly.
+  let n_over = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="n:3000000000"))
+  pj_must(pj_field(n_over, "note") == "\"hello\"", "n:3000000000 falls back to note start")
+  let n_max = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="n:2147483647"))
+  pj_must(pj_field(n_max, "note") == "absent" && pj_field(n_max, "refs") == "[\"https://example.com/1\"]", "n:2147483647 skips note cleanly")
+  pj_must(digits_of("2147483647") == Some(2147483647), "max Int32 parses")
+  pj_must(digits_of("2147483648") == None, "Int32 max + 1 rejected")
+  pj_must(digits_of("3000000000") == None, "overflowing 10-digit cursor rejected")
+  pj_must(digits_of("999999999999999") == None, "15-digit cursor rejected")
+}
+
+test "projects snapshot cursor rejects overflowing offsets without panicking" {
+  let d = PjDb::new()
+  d.projects.set("ws/a", [pj_row("Alpha", 2, 0, 50, 0, 0, 0), pj_row("Beta", 1, 0, 40, 0, 0, 0)])
+  let db = pj_open(d)
+  let p_pages = ProjectPages::new()
+  let p_id = p_pages.save("projects:ws:", ["Alpha", "Beta"])
+  let p_over = pj_ok(project_projects(db, ["ws/a"], "ws", p_pages, cursor="s:" + p_id + ":3000000000"))
+  pj_must(pj_field(p_over, "staleCursor") == "true" && pj_names(p_over).length() == 0, "projects s:<id>:3000000000 treated as stale cursor")
+  let p_edge = pj_ok(project_projects(db, ["ws/a"], "ws", p_pages, cursor="s:" + p_id + ":2147483648"))
+  pj_must(pj_field(p_edge, "staleCursor") == "true" && pj_names(p_edge).length() == 0, "projects s:<id>:2147483648 treated as stale cursor")
+  let p_max = pj_ok(project_projects(db, ["ws/a"], "ws", p_pages, cursor="s:" + p_id + ":2147483647"))
+  pj_must(pj_field(p_max, "staleCursor") == "absent" && pj_names(p_max).length() == 0, "projects s:<id>:2147483647 clamps to end without staleCursor")
+}
+
+test "tags snapshot cursor rejects overflowing offsets without panicking" {
+  let d = PjDb::new()
+  d.tags.set("ws/a", [base_codec::json_arr([base_codec::json_str("urgent"), base_codec::json_int(2)])])
+  let db = pj_open(d)
+  let t_pages = ProjectPages::new()
+  let t_id = t_pages.save("tags:ws/a:", ["urgent"])
+  let t_over = pj_tags_ok(project_tags(db, ["ws/a"], t_pages, cursor="s:" + t_id + ":3000000000"))
+  pj_must(t_over.stale_cursor == Some(true) && t_over.items.items.length() == 0, "tags s:<id>:3000000000 treated as stale cursor")
+  let t_edge = pj_tags_ok(project_tags(db, ["ws/a"], t_pages, cursor="s:" + t_id + ":2147483648"))
+  pj_must(t_edge.stale_cursor == Some(true) && t_edge.items.items.length() == 0, "tags s:<id>:2147483648 treated as stale cursor")
+  let t_max = pj_tags_ok(project_tags(db, ["ws/a"], t_pages, cursor="s:" + t_id + ":2147483647"))
+  pj_must(t_max.stale_cursor is None && t_max.items.items.length() == 0, "tags s:<id>:2147483647 clamps to end without staleCursor")
+}
+
+test "tags_page byte budget matches wire UTF-8 bytes including escapes, Unicode, truncation, and staleCursor" {
+  let special = "q\"\\x\n中文😀:null"
+  let worst = "s:0123456789abcdef:600"
+  let empty_wire = pj_tags_wire(core_bus::TypedTagsView::{ items: core_bus::Rows::of([]), total: 600L, next_cursor: Some(worst), stale_cursor: None })
+  pj_must(empty_wire.to_bytes().length() == 37 + "600".length() + worst.length(), "header bytes: " + empty_wire)
+  let one = core_bus::TypedTagSummary::{ name: special, chat_count: 12L }
+  let one_wire = pj_tags_wire(core_bus::TypedTagsView::{ items: core_bus::Rows::of([one]), total: 1L, next_cursor: None, stale_cursor: None })
+  let expected_item = json_bytes(base_codec::json_str(special)) + 23 + "12".length()
+  let actual_item = one_wire.to_bytes().length() - "{\"items\":[],\"total\":1}".to_bytes().length() + 1
+  pj_must(actual_item == expected_item, "item bytes mismatch: " + actual_item.to_string() + " != " + expected_item.to_string())
+  let d = PjDb::new()
+  let rows : Array[base_codec::Json] = [base_codec::json_arr([base_codec::json_str(special), base_codec::json_int(999)])]
+  let pad = StringBuilder::new()
+  for _ in 0..<48 { pad.write_string("x") }
+  let pad_s = pad.to_string()
+  for i in 0..<600 {
+    rows.push(base_codec::json_arr([base_codec::json_str("tag-" + i.to_string() + "-中-" + pad_s), base_codec::json_int(600 - i)]))
+  }
+  d.tags.set("ws/a", rows)
+  let db = pj_open(d)
+  let pages = ProjectPages::new()
+  let mut cur = ""
+  let mut seen : Array[String] = []
+  let mut turns = 0
+  while turns < 20 {
+    let page = pj_tags_ok(project_tags(db, ["ws/a"], pages, cursor=cur))
+    let wire = pj_tags_wire(page)
+    pj_must(wire.to_bytes().length() <= PAGE_BYTE_BUDGET, "page exceeds budget: " + wire.to_bytes().length().to_string())
+    pj_must(page.stale_cursor is None, "unexpected stale")
+    for item in page.items.items {
+      seen.push(item.name)
+    }
+    match page.next_cursor {
+      Some(nc) => cur = nc
+      None => break
+    }
+    turns += 1
+  }
+  pj_must(turns > 0 && seen.length() == 601 && seen[0] == special, "multi-page tags: " + seen.length().to_string())
+  let stale = pj_tags_ok(project_tags(db, ["ws/a"], ProjectPages::new(), cursor=cur))
+  let stale_wire = pj_tags_wire(stale)
+  pj_must(stale.stale_cursor == Some(true) && stale.next_cursor is None && !stale_wire.contains("nextCursor"), "stale wire: " + stale_wire)
+  let d2 = PjDb::new()
+  let emoji = StringBuilder::new()
+  for _ in 0..<10000 { emoji.write_string("😀") }
+  d2.tags.set("ws/a", [base_codec::json_arr([base_codec::json_str(emoji.to_string()), base_codec::json_int(7)])])
+  let huge = pj_tags_ok(project_tags(pj_open(d2), ["ws/a"], ProjectPages::new()))
+  let huge_wire = pj_tags_wire(huge)
+  pj_must(huge.items.items.length() == 1 && huge_wire.to_bytes().length() <= PAGE_BYTE_BUDGET && huge.items.items[0].name.ends_with("…"), "huge truncated: " + huge_wire.to_bytes().length().to_string())
 }

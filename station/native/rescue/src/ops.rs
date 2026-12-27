@@ -30,6 +30,7 @@ const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 60;
 const MAX_EXEC_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_EXEC_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_EXEC_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+const POST_EXIT_PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
 const MAX_DIAG_LOG_TAIL_BYTES: usize = 64 * 1024;
 
 pub struct OpsContext {
@@ -287,28 +288,82 @@ fn handle_diag(ctx: &OpsContext, args: &Value) -> OpOutcome {
     )
 }
 
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut r: R, cap: usize) -> (Vec<u8>, bool) {
+async fn read_capped_until_stop<R: tokio::io::AsyncRead + Unpin>(
+    mut r: R,
+    cap: usize,
+    mut stop: watch::Receiver<bool>,
+) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
     let mut truncated = false;
     let mut buf = [0u8; 8192];
     loop {
-        match r.read(&mut buf).await {
-            Ok(0) => break,
-            Ok(n) => {
-                if out.len() < cap {
-                    let take = n.min(cap - out.len());
-                    out.extend_from_slice(&buf[..take]);
-                    if take < n {
+        if *stop.borrow() {
+            truncated = true;
+            break;
+        }
+        tokio::select! {
+            biased;
+            res = r.read(&mut buf) => match res {
+                Ok(0) => break,
+                Ok(n) => {
+                    if out.len() < cap {
+                        let take = n.min(cap - out.len());
+                        out.extend_from_slice(&buf[..take]);
+                        if take < n {
+                            truncated = true;
+                        }
+                    } else {
                         truncated = true;
                     }
-                } else {
+                }
+                Err(_) => break,
+            },
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() {
                     truncated = true;
+                    break;
                 }
             }
-            Err(_) => break,
         }
     }
     (out, truncated)
+}
+
+async fn join_pipe_tasks(
+    mut out_task: tokio::task::JoinHandle<(Vec<u8>, bool)>,
+    mut err_task: tokio::task::JoinHandle<(Vec<u8>, bool)>,
+    stop_tx: watch::Sender<bool>,
+    grace: Duration,
+) -> ((Vec<u8>, bool), (Vec<u8>, bool)) {
+    let mut out_done: Option<(Vec<u8>, bool)> = None;
+    let mut err_done: Option<(Vec<u8>, bool)> = None;
+    let deadline = tokio::time::sleep(grace);
+    tokio::pin!(deadline);
+
+    while out_done.is_none() || err_done.is_none() {
+        tokio::select! {
+            res = &mut out_task, if out_done.is_none() => {
+                out_done = Some(res.unwrap_or((Vec::new(), false)));
+            }
+            res = &mut err_task, if err_done.is_none() => {
+                err_done = Some(res.unwrap_or((Vec::new(), false)));
+            }
+            _ = &mut deadline => {
+                let _ = stop_tx.send(true);
+                break;
+            }
+        }
+    }
+
+    let out = match out_done {
+        Some(v) => v,
+        None => out_task.await.unwrap_or((Vec::new(), true)),
+    };
+    let err = match err_done {
+        Some(v) => v,
+        None => err_task.await.unwrap_or((Vec::new(), true)),
+    };
+    (out, err)
 }
 
 async fn kill_process_group(child: &mut tokio::process::Child) {
@@ -421,17 +476,19 @@ async fn handle_exec(ctx: &OpsContext, args: &Value) -> OpOutcome {
         Err(e) => return OpOutcome::err(format!("spawn failed: {e}"), summary),
     };
 
+    let (stop_tx, stop_rx) = watch::channel(false);
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
+    let out_stop = stop_rx.clone();
     let out_task = tokio::spawn(async move {
         match stdout_pipe {
-            Some(p) => read_capped(p, max_output).await,
+            Some(p) => read_capped_until_stop(p, max_output, out_stop).await,
             None => (Vec::new(), false),
         }
     });
     let err_task = tokio::spawn(async move {
         match stderr_pipe {
-            Some(p) => read_capped(p, max_output).await,
+            Some(p) => read_capped_until_stop(p, max_output, stop_rx).await,
             None => (Vec::new(), false),
         }
     });
@@ -439,7 +496,13 @@ async fn handle_exec(ctx: &OpsContext, args: &Value) -> OpOutcome {
     let mut timed_out = false;
     let status = match tokio::time::timeout(Duration::from_secs(timeout_sec), child.wait()).await {
         Ok(Ok(s)) => Some(s),
-        Ok(Err(e)) => return OpOutcome::err(format!("wait failed: {e}"), summary),
+        Ok(Err(e)) => {
+            let _ = stop_tx.send(true);
+            kill_process_group(&mut child).await;
+            let _ = out_task.await;
+            let _ = err_task.await;
+            return OpOutcome::err(format!("wait failed: {e}"), summary);
+        }
         Err(_) => {
             timed_out = true;
             kill_process_group(&mut child).await;
@@ -447,8 +510,8 @@ async fn handle_exec(ctx: &OpsContext, args: &Value) -> OpOutcome {
         }
     };
 
-    let (stdout_bytes, stdout_trunc) = out_task.await.unwrap_or((Vec::new(), false));
-    let (stderr_bytes, stderr_trunc) = err_task.await.unwrap_or((Vec::new(), false));
+    let ((stdout_bytes, stdout_trunc), (stderr_bytes, stderr_trunc)) =
+        join_pipe_tasks(out_task, err_task, stop_tx, POST_EXIT_PIPE_DRAIN_GRACE).await;
     let exit_code = status.and_then(|s| s.code());
 
     OpOutcome::ok(
@@ -925,12 +988,16 @@ fn resolve_linux_station_unit(data_dir: &Path) -> String {
     "stillfail-station.service".to_string()
 }
 
+/// The line of a launchd plist that names `data_dir`, as the installer writes it: XML text.
+#[cfg(any(target_os = "macos", test))]
+fn plist_data_line(data_dir: &Path) -> String {
+    let text = data_dir.display().to_string().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<key>STILLFAIL_DATA</key><string>{text}</string>")
+}
+
 #[cfg(target_os = "macos")]
 fn resolve_macos_station_label(data_dir: &Path) -> String {
-    let want = format!(
-        "<key>STILLFAIL_DATA</key><string>{}</string>",
-        data_dir.display()
-    );
+    let want = plist_data_line(data_dir);
     if let Some(home) = std::env::var_os("HOME") {
         let dir = PathBuf::from(home).join("Library/LaunchAgents");
         if let Ok(entries) = fs::read_dir(&dir) {
@@ -2020,6 +2087,143 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exec_does_not_hang_when_background_child_inherits_pipes() {
+        struct CleanupGuard {
+            dir: PathBuf,
+            pid_file: PathBuf,
+        }
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                if let Some(pid) = read_trimmed(&self.pid_file).and_then(|s| s.parse::<i32>().ok()) {
+                    if pid > 0 {
+                        unsafe {
+                            libc::kill(pid, libc::SIGKILL);
+                        }
+                    }
+                }
+                let _ = fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        let (dir, ctx) = temp_ctx("bgpipe");
+        let fifo = dir.join("hold.fifo");
+        let pid_file = dir.join("bg.pid");
+        let _cleanup = CleanupGuard {
+            dir: dir.clone(),
+            pid_file: pid_file.clone(),
+        };
+        let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            dispatch(
+                &ctx,
+                RequestHead {
+                    op: "exec".into(),
+                    args: json!({
+                        "cmd": "printf 'before-bg\\n'; (cat < \"$HOLD_FIFO\") 2>/dev/null & echo $! > \"$BG_PID\"",
+                        "timeoutSec": 30,
+                        "env": {
+                            "HOLD_FIFO": fifo.to_string_lossy(),
+                            "BG_PID": pid_file.to_string_lossy(),
+                        }
+                    }),
+                    body_len: 0,
+                },
+                vec![],
+            ),
+        )
+        .await
+        .expect("exec must not hang when a background child keeps stdout open");
+
+        assert!(res.head.ok, "unexpected error: {:?}", res.head.error);
+        let body = res.head.result.unwrap();
+        assert_eq!(body["exitCode"], 0);
+        assert_eq!(body["timedOut"], false);
+        assert_eq!(body["stdout"], "before-bg\n");
+        assert_eq!(body["stdoutTruncated"], true);
+        assert_eq!(body["stderr"], "");
+        assert_eq!(body["stderrTruncated"], false);
+        assert_eq!(
+            ctx.exec_slots.available_permits(),
+            MAX_CONCURRENT_EXEC,
+            "exec permit must be released after bounded pipe drain"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pipe_drain_preserves_partial_output_and_marks_only_open_stream_truncated() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut out_w, out_r) = tokio::io::duplex(1024);
+        let (mut err_w, err_r) = tokio::io::duplex(1024);
+        out_w.write_all(b"partial-out\n").await.unwrap();
+        err_w.write_all(b"done-err\n").await.unwrap();
+        // Close stderr cleanly while keeping stdout writer alive (simulating an inherited fd).
+        drop(err_w);
+
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let out_task = tokio::spawn(read_capped_until_stop(out_r, 1024, stop_rx.clone()));
+        let err_task = tokio::spawn(read_capped_until_stop(err_r, 1024, stop_rx));
+
+        let ((stdout, out_trunc), (stderr, err_trunc)) =
+            join_pipe_tasks(out_task, err_task, stop_tx, POST_EXIT_PIPE_DRAIN_GRACE).await;
+        assert_eq!(stdout, b"partial-out\n");
+        assert!(out_trunc, "open stdout must be marked truncated after grace");
+        assert_eq!(stderr, b"done-err\n");
+        assert!(!err_trunc, "closed stderr must not be marked truncated");
+        // Verify reader dropped its half of stdout so a subsequent write fails instead of hanging.
+        assert!(out_w.write_all(b"late").await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pipe_drain_stops_continuous_writer_after_grace() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut out_w, out_r) = tokio::io::duplex(256);
+        let (err_w, err_r) = tokio::io::duplex(256);
+        drop(err_w);
+
+        let (filled_tx, filled_rx) = tokio::sync::oneshot::channel();
+        let writer = tokio::spawn(async move {
+            let chunk = [b'y'; 64];
+            let mut filled_tx = Some(filled_tx);
+            let mut written = 0usize;
+            while out_w.write_all(&chunk).await.is_ok() {
+                written += chunk.len();
+                if written >= 128 {
+                    if let Some(tx) = filled_tx.take() {
+                        let _ = tx.send(());
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let out_task = tokio::spawn(read_capped_until_stop(out_r, 64, stop_rx.clone()));
+        let err_task = tokio::spawn(read_capped_until_stop(err_r, 64, stop_rx));
+        let drain = tokio::spawn(join_pipe_tasks(
+            out_task,
+            err_task,
+            stop_tx,
+            POST_EXIT_PIPE_DRAIN_GRACE,
+        ));
+
+        filled_rx.await.unwrap();
+        tokio::time::advance(POST_EXIT_PIPE_DRAIN_GRACE).await;
+
+        let ((stdout, out_trunc), (stderr, err_trunc)) = drain.await.unwrap();
+        assert_eq!(stdout, vec![b'y'; 64]);
+        assert!(out_trunc);
+        assert!(stderr.is_empty());
+        assert!(!err_trunc);
+        writer.await.unwrap();
+    }
+
     #[test]
     fn verify_pid_identity_helpers() {
         let (dir, _ctx) = temp_ctx("pidid");
@@ -2074,6 +2278,15 @@ mod tests {
         let _ = child.kill().await;
         let _ = child.wait().await;
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plists_data_line_is_xml_text() {
+        assert_eq!(
+            plist_data_line(Path::new("/srv/R&D <lab>")),
+            "<key>STILLFAIL_DATA</key><string>/srv/R&amp;D &lt;lab&gt;</string>"
+        );
+        assert_eq!(plist_data_line(Path::new("/srv/lab")), "<key>STILLFAIL_DATA</key><string>/srv/lab</string>");
     }
 
     #[tokio::test]

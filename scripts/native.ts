@@ -1,4 +1,4 @@
-// The native parts the TypeScript station and clients use, prebuilt: each one
+// The native parts the station and clients use, prebuilt: each one
 // is named by a key, the hash of all that goes into it (its sources, as git has them, not its tests, and every vendored
 // crate it uses; its Cargo.lock; the Rust toolchain; the target; how it is built), and found, in this order, in
 //   1. the cache on this machine, which every worktree shares: ~/Library/Caches/stillfail-native (macOS),
@@ -153,6 +153,11 @@ const PION_READER_INPUTS = [
   ":(exclude,glob)pion/rules/packages/usage_summary/**/AGENTS.md",
   ":(exclude,glob)pion/rules/packages/usage_summary/**/CLAUDE.md",
   ":(exclude,glob)pion/rules/packages/usage_summary/**/README.md",
+  "pion/rules/packages/person_match",
+  ":(exclude,glob)pion/rules/packages/person_match/**/*_test.pion",
+  ":(exclude,glob)pion/rules/packages/person_match/**/AGENTS.md",
+  ":(exclude,glob)pion/rules/packages/person_match/**/CLAUDE.md",
+  ":(exclude,glob)pion/rules/packages/person_match/**/README.md",
   "pion/base/packages/base_codec",
   "pion/base/pion.toml",
   ":(exclude,glob)pion/station/**/*_test.pion",
@@ -658,6 +663,16 @@ function withGhosttyVt(part: Part): Part {
 }
 
 const SHELL_SOURCES = ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", "vendor/iroh-mainline-address-lookup", ...VENDORED];
+const SHELL_APPLE_DEP_INPUTS = [
+  "client/Cargo.toml",
+  "client/Cargo.lock",
+  "client/shell/Cargo.toml",
+  "libs/mesh-transport/Cargo.toml",
+  "libs/mesh-transport/src",
+  "vendor/libadb",
+  "vendor/iroh-mainline-address-lookup",
+  ...VENDORED,
+];
 const SHELL_INPUTS = [
   ...SHELL_SOURCES,
   ":(exclude,glob)client/shell/src/**/*tests.rs",
@@ -673,7 +688,7 @@ const PARTS: Record<string, Part> = {
     targets: STATION_BINS,
     env: "STILLFAIL_MESH_NATIVE",
   },
-  // The TypeScript station's launcher (§2) and an agent's runner (§1).
+  // The station's launcher (§2) and an agent's runner (§1).
   // On Windows with stillfail-station-w.exe beside it: the launcher as the logon task runs it, with no window.
   launcher: {
     files: (t) => (WIN(t) ? ["stillfail-station.exe", "stillfail-station-w.exe"] : ["stillfail-station"]),
@@ -722,6 +737,8 @@ const PARTS: Record<string, Part> = {
       "pion/station/TOOLCHAIN",
       "pion/station/scripts/ensure-pionc.sh",
       "pion/station/packages/host_shim/native/job_memory_fence.h",
+      "pion/station/packages/host_shim/native/replace_file_win.h",
+      "pion/station/packages/host_shim/native/runner_program_win.h",
       "pion/cli/scripts/pe-imports.py",
       ":(exclude,glob)pion/runner/packages/**/*_test.pion",
       ":(exclude,glob)pion/runner/packages/**/*_test.c",
@@ -925,11 +942,11 @@ const PARTS: Record<string, Part> = {
     apart: true,
     targets: ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"],
     inputs: SHELL_INPUTS,
-    recipe: (t) => ({ cargo: shellStation(t) }),
+    recipe: (t) => ({ cargo: shellStation(t), c: STATION_SQLITE }),
     build(t, out) {
       const target = targetDir(join(ROOT, "client/target"), "shell-station");
       rustTarget(TRIPLE(t));
-      run("cargo-zigbuild", shellStation(t), { cwd: join(ROOT, "client"), env: rustEnv({ CARGO_TARGET_DIR: target }) });
+      run("cargo-zigbuild", shellStation(t), { cwd: join(ROOT, "client"), env: rustEnv({ CARGO_TARGET_DIR: target, ...STATION_SQLITE }) });
       copyFileSync(join(target, TRIPLE(t), CLIENT_PROFILE, "libstillfail_shell.a"), join(out, "libstillfail_shell.a"));
     },
   },
@@ -974,12 +991,12 @@ const PARTS: Record<string, Part> = {
     targets: ["darwin-arm64"],
     publish: ["darwin-arm64"],
     inputs: SHELL_INPUTS,
-    recipe: (t) => ({ cargo: shellAppleStation(t), min: APPLE_MIN[t], c: appleCOldest(t) }),
+    recipe: (t) => ({ cargo: shellAppleStation(t), min: APPLE_MIN[t], c: { ...appleCOldest(t), ...STATION_SQLITE } }),
     build(t, out) {
       const triple = APPLE_TRIPLES[t]!;
       const target = targetDir(join(ROOT, "client/target"), "shell-apple-station");
       rustTarget(triple);
-      const env = rustEnv({ CARGO_TARGET_DIR: target, ...appleCOldest(t) });
+      const env = rustEnv({ CARGO_TARGET_DIR: target, ...appleCOldest(t), ...STATION_SQLITE });
       run("cargo", ["clean", "--profile", CLIENT_PROFILE, "-p", "stillfail-shell", "--target", triple], { cwd: join(ROOT, "client"), env });
       const done = spawnSync("cargo", shellAppleStation(t), { cwd: join(ROOT, "client"), env, encoding: "utf8", stdio: ["ignore", "inherit", "pipe"] });
       process.stderr.write(done.stderr ?? "");
@@ -1109,9 +1126,9 @@ const PARTS: Record<string, Part> = {
       rmSync(tgz);
     },
   },
-  // still.fail's own relay (libs/mesh-transport's mesh-relay), for the side runs' tests of it
-  // (station/side/mesh-relay-daemon.test.ts, cloud/side/mesh-relay.test.ts): built where it runs, published nowhere
-  // (`publish: []`, so no CI job builds or fetches it for a release).
+  // still.fail's own relay (libs/mesh-transport's mesh-relay), for the side run's test of it
+  // (cloud/side/mesh-relay.test.ts): built where it runs, published nowhere (`publish: []`, so no CI job builds or
+  // fetches it for a release).
   "mesh-relay": {
     files: () => ["mesh-relay"],
     targets: ["darwin-arm64", "linux-x64", "linux-arm64"],
@@ -1150,14 +1167,14 @@ const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
-const MAR_VERSION = "0.1.16";
+const MAR_VERSION = "0.1.17";
 const MAR_URL = (archive: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${archive}`;
 const MAR: Record<string, { url: string; sha256: string }> = {
-  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "072006c4de1ac0da6d17b67a150887cb897b4d80e0f27fa7103ffb8ee305e18b" },
-  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "16046b1a4ec64b28f0f7ba1e1ce42434bf870e35e03b766fffd67e54dc9687c7" },
-  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "00365e1564b67b6a472e26e1cb69c2736689b1b18e34da993568196a07015ca0" },
-  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "8a8543767cf6383006dd7bd2b4b0165f0e1de62a82d8a42611c35c0adaf995e0" },
-  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "ad04ee8a27febf4ca164de7921aa4701d52c3f628beaae53fb872a471bf30409" },
+  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "90e8e68eb74970bbc13e01ed3ea65693b5249413df0efc68c333402d5d7ff531" },
+  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "ebe4a995ae2bd47dfb3e4443e27256a8ac62584bd2f418bcf96659125d35b3a5" },
+  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "7b0869b868df4a12303b00ee7c5e25364446ff2af72a09e68d5fa1c646759544" },
+  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "36455eed9db2cb82e9cfc08306d5c7e1d6f83ff92b23118a855bcdb019ce9cdd" },
+  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "21b34b1b4040bc61563751927d013171fcdea2594fa08955870c807c81491697" },
 };
 const SWIFT_BUILD = ["build", "-c", "release", "--arch", "arm64"];
 /// Where `swift build` put a release product: SwiftPM's own build system's place, or (Swift 6.4's swift-build) its
@@ -1181,6 +1198,82 @@ const appleCOldest = (t: Target): Record<string, string> =>
   t === "darwin-arm64"
     ? { CFLAGS_aarch64_apple_darwin: `-mmacosx-version-min=${APPLE_MIN[t]}` }
     : { IPHONEOS_DEPLOYMENT_TARGET: APPLE_MIN[t]! };
+const APPLE_SDKS: Partial<Record<Target, string>> = { "darwin-arm64": "macosx", "ios-arm64": "iphoneos", "ios-sim-arm64": "iphonesimulator" };
+export type AppleCacheSpec = { part: "shell-apple" | "shell-apple-station"; target: Target; slot: string; triple: string; sdk: string };
+export function appleCacheSpec(specArg: string): AppleCacheSpec {
+  const [part, target] = specArg.split(":");
+  if ((part !== "shell-apple" && part !== "shell-apple-station") || !target) {
+    throw new Error(`apple-cache: expected shell-apple:<target> or shell-apple-station:darwin-arm64, got ${specArg}`);
+  }
+  const t = target as Target;
+  if (!P(part).targets.includes(t)) throw new Error(`apple-cache: ${part} has no target ${target}`);
+  const triple = APPLE_TRIPLES[t] ?? fail(`apple-cache: no Apple triple for ${t}`);
+  const sdk = APPLE_SDKS[t] ?? fail(`apple-cache: no Apple SDK for ${t}`);
+  const slot = part === "shell-apple-station" ? "shell-apple-station" : `shell-apple-${t}`;
+  return { part, target: t, slot, triple, sdk };
+}
+export function appleCargoRegKey(): string {
+  const regHash = createHash("sha256").update(readClientLock()).digest("hex").slice(0, 32);
+  return `prebuild-cargo-reg-v1-${regHash}`;
+}
+function appleCacheKey(specArg: string): { slot: string; reg_key: string; prefix: string; key: string } {
+  const spec = appleCacheSpec(specArg);
+  rustTarget(spec.triple);
+  const env = rustEnv();
+  const rustcV = execFileSync("rustc", ["-vV"], { env, encoding: "utf8" }).trim();
+  const sdkVer = execFileSync("xcrun", ["--sdk", spec.sdk, "--show-sdk-version"], { encoding: "utf8" }).trim();
+  const sdkBuild = execFileSync("xcrun", ["--sdk", spec.sdk, "--show-sdk-build-version"], { encoding: "utf8" }).trim();
+  const clangVer = execFileSync("xcrun", ["--sdk", spec.sdk, "clang", "--version"], { encoding: "utf8" }).trim();
+  const recipe = P(spec.part).recipe(spec.target);
+  const tcHash = createHash("sha256")
+    .update(JSON.stringify({ rustcV, sdk: spec.sdk, sdkVer, sdkBuild, clangVer, recipe, mtimes: 1 }))
+    .digest("hex")
+    .slice(0, 16);
+  const depsHash = createHash("sha256")
+    .update(JSON.stringify(inputsByGit(SHELL_APPLE_DEP_INPUTS)))
+    .digest("hex")
+    .slice(0, 32);
+  const prefix = `prebuild-shell-apple-v1-${spec.slot}-${tcHash}`;
+  return { slot: spec.slot, reg_key: appleCargoRegKey(), prefix, key: `${prefix}-${depsHash}` };
+}
+function pruneAppleTargetJunk(dir: string) {
+  if (!existsSync(dir)) return;
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.name === "incremental" || e.name.endsWith(".dSYM")) {
+      rmSync(p, { recursive: true, force: true });
+    } else if (e.isDirectory()) {
+      pruneAppleTargetJunk(p);
+    }
+  }
+}
+/// Warm only the dependency .rlib/.rmeta cache for a shell-apple* slot using the exact build args/env of prebuild,
+/// then strip stillfail-shell itself plus incremental/dSYM so no release artifact is cached or published.
+function warmApple(specArg: string, reportFile: string) {
+  const spec = appleCacheSpec(specArg);
+  const target = targetDir(join(ROOT, "client/target"), spec.slot);
+  rustTarget(spec.triple);
+  const station = spec.part === "shell-apple-station";
+  const env = rustEnv({ CARGO_TARGET_DIR: target, ...appleCOldest(spec.target), ...(station ? STATION_SQLITE : {}) });
+  const baseArgs = station ? shellAppleStation(spec.target) : shellApple(spec.target);
+  const dashDash = baseArgs.indexOf("--");
+  const cargoArgs = dashDash >= 0
+    ? [...baseArgs.slice(0, dashDash), "--message-format=json-render-diagnostics", ...baseArgs.slice(dashDash)]
+    : [...baseArgs, "--message-format=json-render-diagnostics"];
+  run("cargo", ["clean", "--profile", CLIENT_PROFILE, "-p", "stillfail-shell", "--target", spec.triple], { cwd: join(ROOT, "client"), env });
+  const done = spawnSync("cargo", cargoArgs, {
+    cwd: join(ROOT, "client"),
+    env,
+    encoding: "utf8",
+    maxBuffer: 256 << 20,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  if (done.error) throw done.error;
+  if (done.status !== 0) throw new Error(`cargo ${cargoArgs.join(" ")}: exit ${done.status ?? done.signal}`);
+  writeFileSync(reportFile, done.stdout ?? "");
+  run("cargo", ["clean", "--profile", CLIENT_PROFILE, "-p", "stillfail-shell", "--target", spec.triple], { cwd: join(ROOT, "client"), env });
+  pruneAppleTargetJunk(target);
+}
 /// The shell's static library for Apple, as scripts/core.sh shell makes it (the crate untouched: a staticlib by rustc),
 /// rebuilt so that rustc says what it links (--print native-static-libs, said only when it builds)
 const shellApple = (t: Target) => [
@@ -1197,6 +1290,12 @@ const shellStation = (t: Target) => [
   "rustc", "--locked", "--profile", CLIENT_PROFILE, "-p", "stillfail-shell", "--features", "station", "--lib", "--crate-type", "staticlib",
   "--target", WIN(t) ? TRIPLE(t) : `${TRIPLE(t)}.2.28`,
 ];
+/// The stations' SQLite with a page cache for each connection. libsqlite3-sys turns on SQLITE_ENABLE_MEMORY_MANAGEMENT, which
+/// makes them one cache under one mutex of the process: a station has about 40 connections open, each page any of them looked
+/// at waited for whoever held it, and one that let its own pages go (sql_db `Db::rest`, `Db::release_memory`) let all go. What
+/// the option is for (`sqlite3_release_memory`, a heap limit) nothing here uses. What each is set to keep is the same either
+/// way (its `cache_size`), and a station short of memory asks every one for it (`Db::release_all_memory`).
+const STATION_SQLITE = { LIBSQLITE3_FLAGS: "-USQLITE_ENABLE_MEMORY_MANAGEMENT" };
 const SHELL_RUSTFLAGS = "-C link-arg=-Wl,-z,max-page-size=16384";
 const shellCommand = () => [
   "rustc", "--locked", "-p", "stillfail-shell", "--lib", "--crate-type", "cdylib", "--target", "aarch64-linux-android", "--profile", CLIENT_PROFILE,
@@ -1608,7 +1707,7 @@ function trimCache(limit: number) {
     let total = entries.reduce((n, e) => n + e.bytes, 0);
     // Keep the most recently used copy of each (part, target) slot until all evictable superseded versions are gone:
     // otherwise a burst of station-pion/reader versions evicts a slot's sole cached copy (e.g. local-only `mesh-relay`,
-    // used every 4 h by `side-mac`, which takes 4-6 min to rebuild from scratch).
+    // used by the side run alone, which takes 4-6 min to rebuild from scratch).
     const newestBySlot = new Map<string, { dir: string; used: number }>();
     for (const e of entries) {
       const prev = newestBySlot.get(e.slot);
@@ -2831,6 +2930,24 @@ async function main(argv: string[]) {
         }
         if (any) run("sh", [join(ROOT, "scripts/release-put.sh"), "--files", work], { stdio: "inherit" });
       } finally { rmSync(work, { recursive: true, force: true }); }
+      return;
+    }
+    case "apple-cache-key": {
+      if (args[0] === "--reg-only") {
+        console.log(`reg_key=${appleCargoRegKey()}`);
+        return;
+      }
+      if (!args[0]) throw new Error("apple-cache-key: missing <part>:<target> or --reg-only");
+      const out = appleCacheKey(args[0]);
+      console.log(`slot=${out.slot}`);
+      console.log(`reg_key=${out.reg_key}`);
+      console.log(`prefix=${out.prefix}`);
+      console.log(`key=${out.key}`);
+      return;
+    }
+    case "warm-apple": {
+      if (!args[0] || !args[1]) throw new Error("warm-apple: usage: warm-apple <part>:<target> <report-jsonl>");
+      warmApple(args[0], args[1]);
       return;
     }
     case "prune": {

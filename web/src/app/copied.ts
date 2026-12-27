@@ -16,13 +16,18 @@ export async function copied(address: string): Promise<boolean> {
   t.setAttribute("readonly", "");
   t.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
   document.body.append(t);
-  t.select();
-  let done = false;
+  // The person may have tabbed elsewhere while waiting for clipboard permission.
+  const previous = document.activeElement;
   try {
-    done = document.execCommand("copy");
+    t.select();
+    return document.execCommand("copy");
   } catch {
-    done = false;
+    return false;
+  } finally {
+    const restore = document.activeElement === t;
+    t.remove();
+    if (restore && previous instanceof HTMLElement && previous.isConnected) {
+      previous.focus({ preventScroll: true });
+    }
   }
-  t.remove();
-  return done;
 }

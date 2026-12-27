@@ -1,0 +1,385 @@
+// The accounts of a MAR chat at Fast: those it is put on, the ones it waits for and what others are told of them. No
+// more than a Codex subscription runs it, so a chat that goes on by itself stays on MAR and on one of those.
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// `mfc_config`'s accounts of `ids`, each serving the one model.
+fn mfa_config(ids : Array[String]) -> base_codec::Json {
+  let kept : Array[base_codec::Json] = []
+  for p in values(prop(mfc_config(false), "profiles")) {
+    if ids.contains(field(p, "id")) { kept.push(with_key(p, "models", sched_j("[\"" + MFC_MODEL + "\"]"))) }
+  }
+  base_codec::json_obj([("profiles", base_codec::json_arr(kept))])
+}
+
+let MFA_HOUR : Int64 = 3600000L
+
+// Account `id` with `percent` of its next hour used, or `blocked`: its week used up, and refused by its provider.
+fn mfa_used(db : sql_db::Db, id : String, percent : Int, blocked~ : Bool = false) -> Unit {
+  fo_set_status(db, id, ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", id), if blocked { ccpp_quota_blocked(MFC_NOW) } else { ccpp_quota_ok(MFC_NOW, percent, 0) })
+}
+
+fn mfa_id(picked : Result[station_drivers::Profile, String]) -> String { match picked { Ok(p) => p.id; Err(_) => "none" } }
+
+fn mfa_on(picked : Result[(String, station_drivers::Profile), String]) -> String {
+  match picked { Ok((rt, p)) => rt + " " + p.id; Err(_) => "none" }
+}
+
+test "mar fast: an account is picked for Fast among the subscriptions alone, with and without a policy's route" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = mfc_station("pick")
+  let pick = fn(listed : Array[String], tried : Array[String], speed : String) -> String {
+    mfa_id(select_profile_at(Some(w), db, owner, "mar", Some(MFC_MODEL), Some("w1"), listed, tried, true, MFC_NOW, speed~))
+  }
+  let none : Array[String] = []
+  for item in [
+    (none, none, "fast", "c1"), (["api"], none, "fast", "none"), (["api", "c2"], none, "fast", "c2"), (none, ["c1"], "fast", "c2"), (none, ["c1", "c2"], "fast", "none"),
+    (["api"], none, "", "api"), (["api"], none, "standard", "api"), (none, ["c1", "c2"], "", "api"), (none, ["c1", "c2"], "standard", "api"),
+  ] {
+    let (listed, tried, speed, expected) = item
+    sched_must(pick(listed, tried, speed) == expected, listed.join(",") + " without " + tried.join(",") + " at " + speed + ": " + pick(listed, tried, speed))
+  }
+  // The policy's route for Fast is of the chat at Fast alone, and never puts it on what cannot run it.
+  cb_policy(db, 1L, speed_route("fast", "c2"))
+  sched_must(pick([], [], "fast") == "c2" && pick([], [], "") == "c1", "the route for Fast: " + pick([], [], "fast") + ", " + pick([], [], ""))
+  cb_policy(db, 2L, speed_route("fast", "api"))
+  sched_must(pick([], [], "fast") != "api", "a route to the provider: " + pick([], [], "fast"))
+  db.close()
+}
+
+test "mar fast: a chat at Fast goes to no other runtime by itself, and one at no speed does" (w : World) {
+  station_sys::set_world(w)
+  // The one account MAR runs is spent, and Claude Code serves the model on another.
+  let cfg = mfa_config(["c1", "cc"])
+  let (db, owner) = summary_station("mar-fast-across", cfg)
+  mfa_used(db, "c1", 100)
+  mfa_used(db, "cc", 0)
+  for item in [("", "claude cc"), ("standard", "claude cc"), ("fast", "none")] {
+    let (speed, expected) = item
+    let on = mfa_on(select_profile_across_with_config(None, db, owner, cfg, Some("w1"), MFC_NOW, "mar", Some(MFC_MODEL), Some("w1"), [], ["c1"], true, speed~))
+    sched_must(on == expected, "after a turn at " + speed + ": " + on)
+    let across = match select_cross_runtime_profile(Some(w), db, owner, "mar", MFC_MODEL, Some("w1"), ["c1"], false, MFC_NOW, speed~) { Some((rt, p)) => rt + " " + p.id; None => "none" }
+    sched_must(across == expected, "as asked for another runtime at " + speed + ": " + across)
+    // What it waits for: with no speed it can go on now, at Fast only once its own subscription has room again.
+    let back = session_refills_at_with_config(db, cfg, Map::new(), "c1", "mar", Some(MFC_MODEL), MFC_NOW, MFC_NOW, fn(_, _) -> Bool { false }, owner=Some(owner), ws=Some("w1"), home=Some("w1"), speed~) - MFC_NOW
+    sched_must(back == (if speed == "fast" { MFA_HOUR } else { 0L }), "goes on at " + speed + " in " + back.to_string())
+    // And before a turn: moved, or left where it is as it was.
+    mfc_chat(db, "mar", "c1", false, speed, if speed == "fast" { "1" } else { "NULL" })
+    let before = mfc_row(db)
+    let (rt, id) = maybe_failover_before_turn_with_config(None, db, owner, cfg, Some("w1"), MFC_NOW, cap_row(db), "chat", "mar", "c1", false)
+    if speed == "fast" {
+      sched_must(rt + " " + id == "mar c1" && mfc_row(db) == before, "before a turn at Fast: " + mfc_said(db))
+    } else {
+      sched_must(rt + " " + id == expected && mfc_said(db).starts_with(expected + " "), "before a turn at " + speed + ": " + mfc_said(db))
+    }
+  }
+  db.close()
+}
+
+test "mar fast: a chat that comes to MAR at Fast is put on a subscription where there is one, else its Fast is let go of" (w : World) {
+  station_sys::set_world(w)
+  // A Claude Code chat whose own account is spent, where MAR alone runs beside it: on a Codex subscription, and on a
+  // provider Claude Code does not speak to.
+  let accounts = values(prop(mfa_config(["c1", "api", "cc"]), "profiles"))
+  accounts[1] = with_key(accounts[1], "access", sched_j("{\"kind\":\"api-provider\",\"provider\":\"groq\",\"key\":\"sk-made-up\"}"))
+  let cfg = with_key(base_codec::json_obj([("profiles", base_codec::json_arr(accounts))]), "disabledRuntimes", sched_j("[\"codex\",\"dsh\",\"pi\"]"))
+  let (db, owner) = summary_station("mar-fast-to", cfg)
+  mfa_used(db, "cc", 100)
+  mfa_used(db, "api", 0)
+  for item in [(0, "mar c1", "speed \"fast\" fast 1"), (100, "mar api", "speed null fast null")] {
+    let (used, expected, kept) = item
+    mfa_used(db, "c1", used)
+    let on = mfa_on(select_profile_across_with_config(None, db, owner, cfg, Some("w1"), MFC_NOW, "claude", Some(MFC_MODEL), Some("w1"), [], ["cc"], true, speed="fast"))
+    sched_must(on == expected, "after a turn: " + on)
+    mfc_chat(db, "claude", "cc", false, "", "1")
+    jno_must_run(db, "UPDATE sessions SET model=?1 WHERE key='chat'", [base_codec::json_str(MFC_MODEL)])
+    let (rt, id) = maybe_failover_before_turn_with_config(None, db, owner, cfg, Some("w1"), MFC_NOW, cap_row(db), "chat", "claude", "cc", false)
+    sched_must(rt + " " + id == expected && mfc_said(db) == expected + " pinned 0 " + kept, "before a turn: " + mfc_said(db))
+  }
+  db.close()
+}
+
+test "mar fast: before a turn and after one a chat at Fast is moved to another subscription, or waits for one" (w : World) {
+  station_sys::set_world(w)
+  let cfg = mfa_config(["c1", "c2", "api"])
+  let (db, owner) = summary_station("mar-fast-turn", cfg)
+  // (how a subscription is out, used up or blocked by its provider, and when it is back)
+  for out in [(false, MFA_HOUR), (true, 24L * MFA_HOUR)] {
+    let (blocked, back) = out
+    for item in [
+      (60, "fast", "1", "mar c2 pinned 0 speed \"fast\" fast 1"), (100, "fast", "1", "mar c1 pinned 0 speed \"fast\" fast 1"),
+      (100, "", "NULL", "mar api pinned 0 speed null fast null"), (100, "standard", "0", "mar api pinned 0 speed \"standard\" fast 0"),
+    ] {
+      let (used, speed, fast, expected) = item
+      mfa_used(db, "c1", 100, blocked~)
+      mfa_used(db, "c2", used, blocked=blocked && used == 100)
+      mfa_used(db, "api", 0)
+      mfc_chat(db, "mar", "c1", false, speed, fast)
+      let at = (if blocked { "blocked, " } else { "" }) + used.to_string() + "% of the other used, at " + speed + ": "
+      let goes = session_refills_at_with_config(db, cfg, Map::new(), "c1", "mar", Some(MFC_MODEL), MFC_NOW, MFC_NOW, fn(_, _) -> Bool { false }, owner=Some(owner), ws=Some("w1"), home=Some("w1"), speed~) - MFC_NOW
+      sched_must(goes == (if expected.starts_with("mar c1 ") { back } else { 0L }), at + "goes on in " + goes.to_string())
+      let (rt, id) = maybe_failover_before_turn_with_config(None, db, owner, cfg, Some("w1"), MFC_NOW, cap_row(db), "chat", "mar", "c1", false)
+      sched_must(mfc_said(db) == expected && expected.starts_with(rt + " " + id + " "), at + mfc_said(db))
+    }
+  }
+  db.close()
+}
+
+test "mar fast: a chat that comes to MAR from another runtime keeps its Fast as a speed only where its account runs it" (w : World) {
+  station_sys::set_world(w)
+  let (db, _) = mfc_station("switch")
+  for from in [("claude", "cc"), ("codex", "c1")] {
+    for item in [
+      ("1", "c2", "speed \"fast\" fast 1"), ("1", "api", "speed null fast null"), ("0", "c2", "speed null fast 0"), ("0", "api", "speed null fast 0"), ("NULL", "c2", "speed null fast null"),
+    ] {
+      let (fast, to, kept) = item
+      mfc_chat(db, from.0, from.1, false, "", fast)
+      let done = switch_session_runtime(db, mfc_config(false), "chat", cap_row(db), "mar", to, MFC_NOW)
+      sched_must(done is Ok(1) && mfc_said(db) == "mar " + to + " pinned 0 " + kept, from.0 + " at fast " + fast + " to " + to + ": " + mfc_said(db))
+    }
+  }
+  db.close()
+}
+
+test "mar fast: a station says which accounts run Fast on MAR, and none where its MAR is from before" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = mfc_station("said")
+  // A plan paid ahead is no Codex subscription (OpenCode Go).
+  let accounts = values(prop(mfc_config(false), "profiles"))
+  accounts.push(sched_j("{\"id\":\"go\",\"name\":\"go\",\"home\":\"homes/go\",\"access\":{\"kind\":\"opencode-go\",\"key\":\"sk-made-up\"},\"models\":[\"" + MFC_MODEL + "\"]}"))
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr(accounts))])
+  sched_must(station_sys::write_file_mode(owner.data + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  mfa_used(db, "go", 0)
+  for v in [("0.1.17", true), ("0.1.18", true), ("0.1.16", false), ("", false)] {
+    let (shown, runs) = v
+    mfc_versions(owner.data, shown, shown, fn() -> Unit {
+      let mut fast = 0
+      let mut mar = 0
+      for b in values(summary_in(db, owner, cfg, "w1", "w1", Map::new())) {
+        if field(b, "runtime") == "mar" {
+          mar = mar + 1
+          match prop(b, "marFast") {
+            Bool(true) => {
+              fast = fast + 1
+              // (the two subscriptions' own bucket: not the provider's, nor the plan's, billed as they are)
+              sched_must(field(b, "billing") == "prepaid" && base_codec::json_stringify(prop(b, "usableCount")) == "2", shown + ": " + base_codec::json_stringify(b))
+            }
+            Bool(false) => ()
+            _ => panic(shown + " MAR summary bucket must emit explicit bool marFast: " + base_codec::json_stringify(b))
+          }
+        } else {
+          sched_must(base_codec::json_get(b, "marFast").is_none(), shown + " non-MAR summary bucket must omit marFast: " + base_codec::json_stringify(b))
+        }
+      }
+      sched_must(fast == (if runs { 1 } else { 0 }) && mar == (if runs { 3 } else { 2 }), shown + ": " + fast.to_string() + " of " + mar.to_string())
+      let said : Array[String] = []
+      let said_false : Array[String] = []
+      let said_non_mar : Array[String] = []
+      for p in profiles_view(w, db, owner.data, None, None, mar_fast=mar_here_runs_fast(owner.data)) {
+        if !has_name(string_items(prop(p, "runtimes")), "mar") {
+          sched_must(base_codec::json_get(p, "marFast").is_none(), shown + " non-MAR profile must omit marFast: " + base_codec::json_stringify(p))
+          said_non_mar.push(field(p, "id"))
+          continue
+        }
+        match prop(p, "marFast") {
+          Bool(true) => said.push(field(p, "id"))
+          Bool(false) => said_false.push(field(p, "id"))
+          _ => panic("MAR profile must emit explicit boolean marFast (" + shown + "): " + base_codec::json_stringify(p))
+        }
+      }
+      sched_must(said_non_mar.join(",") == "cc", shown + " non-MAR in overview: " + said_non_mar.join(","))
+      sched_must(said.join(",") == (if runs { "c1,c2" } else { "" }), shown + " in the overview: " + said.join(","))
+      sched_must(said_false.join(",") == (if runs { "api,go" } else { "c1,c2,api,go" }), shown + " false in overview: " + said_false.join(","))
+    })
+  }
+  db.close()
+}
+
+test "mar fast: a policy is asked for the chat at Fast as it goes elsewhere by itself, and as a new one is admitted" (w : World) {
+  station_sys::set_world(w)
+  let asked = fn(reason : String, runtime : String, speed : String) -> String {
+    field(handoff_request("chat", "station-a", reason, runtime, MFC_MODEL, "c1", "", "ember", "", "", speed~), "speed")
+  }
+  sched_must(asked("rate_limit", "mar", "fast") == "fast" && asked("rate_limit", "mar", "standard") == "standard", "by itself")
+  // A person's move is refused by no policy for its Fast: where it goes, one that cannot run is let go of.
+  sched_must(asked("manual", "mar", "fast") == "" && asked("manual", "codex", "fast") == "fast" && asked("manual", "claude", "fast") == "fast", "a person's move")
+  let (db, owner) = mfc_station("admit")
+  let policy = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"quick\",\"match\":{\"speed\":[\"fast\"]},\"tiers\":[{\"name\":\"quick\"}]}]}"
+  sched_must(sched_policy_merge(db, "w1", sched_kept(policy)) is Ok(_), "the policy kept")
+  for item in [
+    ("mar", "{\"fast\":true}", "fast"), ("mar", "{\"speed\":\"fast\",\"fast\":false}", "fast"), ("mar", "{\"speed\":\"standard\",\"fast\":true}", "none"),
+    ("mar", "{\"fast\":false}", "none"), ("mar", "{}", "none"), ("codex", "{\"fast\":true}", "none"), ("codex", "{\"speed\":\"fast\"}", "fast"),
+  ] {
+    let (runtime, ask, expected) = item
+    let speed = match session_admit(w, db, owner, None, Some("w1"), "lin@example.com", runtime, Some(MFC_MODEL), sched_j(ask)) {
+      Ok(Some(admit)) => field(admit.request, "speed")
+      Ok(None) => "none"
+      Err(e) => panic(e)
+    }
+    sched_must(speed == expected, runtime + " " + ask + ": " + speed)
+  }
+  db.close()
+}
+
+fn mfa_clock_config(ids : Array[String], runtimes : String) -> base_codec::Json {
+  let kept : Array[base_codec::Json] = []
+  for p in values(prop(mfc_config(false), "profiles")) {
+    if !ids.contains(field(p, "id")) { continue }
+    kept.push(if field(p, "id") == "api" || runtimes == "" { p } else { with_key(p, "runtimes", sched_j(runtimes)) })
+  }
+  base_codec::json_obj([("profiles", base_codec::json_arr(kept))])
+}
+
+test "mar fast: quota read and allowance reset wake only eligible accounts with shared runtime and Fast judgement" (w : World) {
+  station_sys::set_world(w)
+  let root = csh_test_dir("mar-fast-reset")
+  let now = MFC_NOW
+  let mono = 5000L
+  for rts in ["", "[\"codex\"]", "[\"codex\",\"mar\"]"] {
+    for mode in ["list", "any", "pin", "other"] {
+      for opt in [("fast", "1"), ("standard", "0"), ("", "1"), ("", "0")] {
+        for profile in ["c2", "api"] {
+          let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+          let db = st.db
+          ds_write(root + "/config.json", base_codec::json_stringify(mfa_clock_config(["c1", "c2", "api"], rts)))
+          let owner = wt_test_owner(root)
+          mfc_chat(db, "mar", "c1", mode == "pin", opt.0, opt.1)
+          if mode == "list" { jno_must_run(db, "UPDATE sessions SET profiles='[\"c1\",\"c2\",\"api\"]' WHERE key='chat'", []) }
+          if mode == "other" { jno_must_run(db, "UPDATE sessions SET profiles='[\"c1\",\"c2\"]' WHERE key='chat'", []) }
+          b5_insert_turn(db, "t-wait", "chat", "failed", "rate_limit: 5h", None, None, ended_at=now - 80_000L)
+          for id in ["c1", "c2", "api"] {
+            fo_set_status(db, id, ccpp_check_ok(now, "[\"gpt-6.3-astra\"]", "mock-" + id), if id == profile { ccpp_quota_ok(now, 10, 0) } else { ccpp_quota_blocked(now) })
+          }
+          let timer = WaitingTimer::{ due_mono_ms: mono + 7_200_000L, seconds: 7200L }
+          owner.waiting.set("chat", timer)
+          let read = quota_read_wake_waiting(Some(w), db, owner, profile, now, mono, flush=fn() { () })
+          owner.waiting.set("chat", timer)
+          owner.failover.refill_failures.set("chat", 3)
+          let reset = allowance_reset_wake_waiting(Some(w), db, owner, profile, on_wake=fn() { () })
+          let has_tier = opt.0 == "fast" || (opt.0 == "" && opt.1 == "1")
+          let ready = mode != "pin" && (profile == "c2" || (!has_tier && mode != "other"))
+          let want_n = if ready { 1 } else { 0 }
+          let confirmed = owner.failover.allowance_reset_turns.get("chat") == Some("t-wait")
+          let failed = owner.failover.refill_failures.get("chat").unwrap_or(0)
+          let want_failed = if ready { 0 } else { 3 }
+          let tag = "rts=" + rts + " mode=" + mode + " opt=" + opt.0 + "/" + opt.1 + " prof=" + profile
+          sched_must(read == want_n && reset == want_n && confirmed == ready && failed == want_failed, tag + " got read=" + read.to_string() + " reset=" + reset.to_string())
+          st.close()
+        }
+      }
+    }
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "mar fast: cap queue separates Fast and Standard groups on restart and in use" (w : World) {
+  station_sys::set_world(w)
+  for legacy in [false, true] {
+    let tag = if legacy { "mar-cap-flag" } else { "mar-cap-speed" }
+    let (dir, engine, db) = rpf_station(tag, rpf_cfg_with_fallback(scratch(tag)))
+    for i in 0..<4 {
+      let key = "chat-" + i.to_string()
+      rpf_insert_session(db, dir, key, (i + 1).to_int64(), "cc-ok", 0)
+      let k = base_codec::json_str(key)
+      let thread = sql_db::int64_to_json((i + 1).to_int64())
+      let fast = i % 2 == 0
+      let speed = if legacy { "" } else if fast { "fast" } else { "standard" }
+      jno_must_run(db, "UPDATE sessions SET profile='c1',model='gpt-6.3-astra',runtime='mar',profile_pinned=0,profiles='[\"c1\",\"c2\",\"api\"]',speed=?1,fast=?2 WHERE key=?3", [nullable_text(speed), base_codec::json_int(if fast { 1 } else { 0 }), k])
+      jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,profile) VALUES(?1,?1,?2,'message',10,20,'failed','rate_limit: spent','c1')", [k, thread])
+      jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,profile) VALUES('cap:' || ?1,?1,?2,'message',30,30,'failed','other: session_cap','c1')", [k, thread])
+    }
+    for cold in [true, false] {
+      let owner = wt_test_owner(dir)
+      restore_cap_waits(db, owner, Map::new(), 100L)
+      sched_must(owner.failover.cap_queue.len() == 4, "four queued")
+      let tried : Array[String] = []
+      let blocked : Map[String, Bool] = Map::new()
+      scope(w, fn(s : Scope) -> Unit {
+        for work in cap_order_batches(db, owner, []) {
+          match work {
+            AutoWork(k, intent) => {
+              let row = ma_row(db, "SELECT * FROM sessions WHERE key='" + k + "'")
+              if !cold { remember_cap_group(owner, row, k) }
+              drain_auto(s, db, owner, k, intent, blocked, fn(_s : Scope, key, _wake) {
+                tried.push(key)
+                remember_cap_group(owner, row, key)
+              })
+            }
+            InputWork(_) => panic("unexpected input work")
+          }
+        }
+      })
+      sched_must(tried.join(",") == "chat-0,chat-1", "legacy=" + legacy.to_string() + " cold=" + cold.to_string() + " tried=" + tried.join(","))
+    }
+    engine.close()
+  }
+}
+
+test "mar fast: launch plan refuses MAR chat kept at Fast when its account no longer runs Fast" (w : World) {
+  station_sys::set_world(w)
+  let root = csh_test_dir("mar-fast-reassign")
+  let now = clock_now_ms(w)
+  let cfg = "{\"profiles\":[{\"id\":\"c1\",\"runtime\":\"codex\",\"home\":\"homes/c1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6.3-astra\"]}]}"
+  let db = ccpp_setup(root, cfg)
+  jno_must_run(db, "UPDATE sessions SET token='unused-test-parent' WHERE key='parent'", [])
+  fo_set_status(db, "c1", ccpp_check_ok(now, "[\"gpt-6.3-astra\"]", "mock-old"), ccpp_quota_ok(now, 0, 0))
+  let changed = "{\"profiles\":[{\"id\":\"c1\",\"home\":\"homes/c1\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"mock-only\"},\"models\":[\"gpt-6.3-astra\"]}]}"
+  for pin in [true, false] {
+    for pair in [("fast", "1"), ("", "1"), ("standard", "0"), ("", "0"), ("", "NULL"), ("standard", "1")] {
+      let (speed, fast) = pair
+      ds_write(root + "/config.json", cfg)
+      mfc_chat(db, "mar", "c1", pin, speed, fast)
+      jno_must_run(db, "UPDATE sessions SET workspace=?1,cwd=?1,ws='ws1' WHERE key='chat'", [base_codec::json_str(root)])
+      ds_write(root + "/config.json", changed)
+      let row = cap_row(db)
+      let has_tier = speed == "fast" || (speed == "" && fast == "1")
+      let tag = "pin=" + pin.to_string() + " speed=" + speed + " fast=" + fast
+      match plan(w, db, root, root + "/assets", 8080, "", row, None, true) {
+        Ok((spec, _, _)) => {
+          let exec = prop(mar_json(spec.setup_json.unwrap_or("{}")), "execution")
+          sched_must(!has_tier && field(exec, "protocol").starts_with("openai_") && field(exec, "service_tier") == "", tag + " accepted: " + base_codec::json_stringify(exec))
+        }
+        Err(e) => sched_must(has_tier && e.contains("Fast"), tag + " refused: " + e)
+      }
+    }
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "mar fast: waiting timer, refill wake, local exhaustion and tools_unreachable read legacy fast=1" (w : World) {
+  station_sys::set_world(w)
+  for more in ["api", "cc"] {
+    for opt in [("fast", "1"), ("", "1"), ("", "0"), ("standard", "1"), ("", "NULL")] {
+      let cfg = mfa_config(["c1", "c2", more])
+      let (db, owner) = summary_station("timer-fast-" + more + opt.0 + opt.1, cfg)
+      let mono = 5000L
+      let now = MFC_NOW
+      mfa_used(db, "c1", 100)
+      mfa_used(db, "c2", 100)
+      mfa_used(db, more, 0)
+      mfc_chat(db, "mar", "c1", false, opt.0, opt.1)
+      b5_insert_turn(db, "t-wait", "chat", "failed", "rate_limit: 5h", None, None, ended_at=now - 80_000L)
+      let srow = cap_row(db)
+      let last = ma_row(db, "SELECT * FROM turns WHERE id='t-wait'")
+      arm_waiting_after_turn(db, owner, "chat", "t-wait", mono, w_opt=Some(w), now_wall_ms=now)
+      let wait = match owner.waiting.get("chat") { Some(x) => x.seconds; None => 0L }
+      let wake = resolve_due_refill(db, cfg, owner, "chat", srow, last, now, mono, home=Some("w1"), w_opt=Some(w))
+      let exhausted = handoff_is_locally_exhausted(Some(w), db, owner, cfg, Some("w1"), now, srow, "chat", "mar", "c1", false)
+      let change = tools_unreachable_switch(Some(w), db, owner, "chat", "c1", "mar", now)
+      let is_fast = opt.0 == "fast" || (opt.0 == "" && opt.1 == "1")
+      let tag = more + " speed=" + opt.0 + " fast=" + opt.1 + " wait=" + wait.to_string() + " wake=" + wake.is_some().to_string() + " ex=" + exhausted.to_string() + " chg=" + change.is_some().to_string() + " row=" + mfc_said(db)
+      if is_fast {
+        sched_must(wait == 3600L && wake.is_none() && exhausted && change.is_none() && mfc_said(db).starts_with("mar c1 "), tag)
+      } else {
+        sched_must(wait == 60L && wake.is_some() && !exhausted && change.is_some() == (more == "cc"), tag)
+      }
+      db.close()
+    }
+  }
+}

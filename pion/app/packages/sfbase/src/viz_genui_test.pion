@@ -386,3 +386,129 @@ test "viz genui regression: echo queue, 16 KiB/128-key limits, first-read merge,
   genui_must(saw_r8, "range_bar reactively updated to 0–8")
   viz_widget_states_clear()
 }
+
+test "widgets: a tabs said `beside` shows all it holds at once where there is room, and one at a time elsewhere" {
+  let w = match viz_widget_parse(
+    "beside.mbui",
+    "{\"state\":{\"tab\":\"b\"},\"root\":{\"type\":\"tabs\",\"bind\":\"tab\",\"beside\":true,\"items\":[" +
+    "{\"id\":\"a\",\"label\":\"Files\",\"children\":[{\"type\":\"text\",\"text\":\"in files\"}]}," +
+    "{\"id\":\"b\",\"label\":\"Checks\",\"children\":[{\"type\":\"text\",\"text\":\"in checks\"}]}]}}",
+  ) {
+    Some(w) => w
+    Option::None => panic("parse")
+  }
+  let hears : VizHears = VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }
+  for wide in [true, false] {
+    let st = viz_store_of("test:genui:beside:" + wide.to_string(), w, codec::Json::Null)
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=if wide { 1000.0 } else { 390.0 }, h=600.0, platform=0, loc="src/sfbase/viz_genui_test.pion:6@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      viz_render_node(root, st, hears, w.root, "beside", 0)
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let said = collections::arr_map(t.drawn(), fn(d) { d.words })
+    genui_must(said.contains("Files") && said.contains("Checks") && said.contains("in checks"), "its heads and the one picked: " + said.join("|"))
+    genui_must(said.contains("in files") == wide, "the other only where there is room: " + said.join("|"))
+    genui_must(t.audit() == [], "audit")
+  }
+}
+
+test "widgets: a button at work by its `busy` keeps its words and its width, and is not pressed again" {
+  let w = match viz_widget_parse(
+    "busy.mbui",
+    "{\"state\":{\"reading\":false,\"n\":0},\"root\":{\"type\":\"row\",\"children\":[" +
+    "{\"type\":\"button\",\"label\":\"Refresh\",\"icon\":\"refresh\",\"busy\":\"reading\",\"inc\":\"n\"}," +
+    "{\"type\":\"button\",\"label\":\"Open\",\"id\":\"open\"}]}}",
+  ) {
+    Some(w) => w
+    Option::None => panic("parse")
+  }
+  let hears : VizHears = VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }
+  let st = viz_store_of("test:genui:busy", w, codec::Json::Null)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=600.0, platform=2, loc="src/sfbase/viz_genui_test.pion:7@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    viz_render_node(root, st, hears, w.root, "busy", 0)
+  })
+  let at = fn() { (t.find("Refresh").unwrap_or((-1.0, -1.0)), t.find("Open").unwrap_or((-1.0, -1.0))) }
+  let say = fn(on : Bool) {
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("reading", if on { codec::Json::True } else { codec::Json::False })])
+    viz_state_apply(st, m, fn(_ : String) { false }) |> ignore
+  }
+  let n = fn() { viz_json_val_str(viz_state_get(st, "n")) }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let rest = at()
+  genui_must(rest.1.0 > rest.0.0 && rest.0.0 > 0.0, "both drawn")
+  t.tap_text("Refresh")
+  t.run_for(ui::move_most_ms)
+  genui_must(n() == "1", "pressed at rest: " + n())
+  say(true)
+  for _ in 0..<12 {
+    t.run_for(40.0)
+    genui_must(at() == rest, "nothing moves as it begins")
+  }
+  t.tap_text("Refresh")
+  t.run_for(ui::move_most_ms)
+  genui_must(n() == "1", "not pressed at work: " + n())
+  say(false)
+  for _ in 0..<12 {
+    t.run_for(40.0)
+    genui_must(at() == rest, "nor as it ends")
+  }
+  genui_must(t.audit() == [], "audit")
+  viz_widget_states_clear()
+}
+
+test "widgets: a tabs of more than two said `beside` shows one at a time, however wide" {
+  let tab = fn(k : String) { "{\"id\":\"" + k + "\",\"label\":\"Tab " + k + "\",\"children\":[{\"type\":\"text\",\"text\":\"in " + k + "\"}]}" }
+  let w = match viz_widget_parse("three.mbui", "{\"state\":{\"tab\":\"b\"},\"root\":{\"type\":\"tabs\",\"bind\":\"tab\",\"beside\":true,\"items\":[" + tab("a") + "," + tab("b") + "," + tab("c") + "]}}") {
+    Some(w) => w
+    Option::None => panic("parse")
+  }
+  let hears : VizHears = VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }
+  let st = viz_store_of("test:genui:three", w, codec::Json::Null)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=1400.0, h=600.0, platform=0, loc="src/sfbase/viz_genui_test.pion:8@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    viz_render_node(root, st, hears, w.root, "three", 0)
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let said = collections::arr_map(t.drawn(), fn(d) { d.words })
+  genui_must(said.contains("in b") && !said.contains("in a") && !said.contains("in c"), "the one picked alone: " + said.join("|"))
+}
+
+test "viz_fmt_num handles 64-bit whole numbers, large doubles, and non-finite inputs" {
+  // Whole numbers beyond signed 32-bit Int bounds must not clamp to 2147483647 / -2147483648.
+  genui_must(viz_fmt_num(3_000_000_000.0, "") == "3000000000", "3B got " + viz_fmt_num(3_000_000_000.0, ""))
+  genui_must(viz_fmt_num(-3_000_000_000.0, "") == "-3000000000", "-3B got " + viz_fmt_num(-3_000_000_000.0, ""))
+  genui_must(viz_fmt_num(2_147_483_648.0, "") == "2147483648", "2^31 got " + viz_fmt_num(2_147_483_648.0, ""))
+  genui_must(viz_fmt_num(-2_147_483_649.0, "") == "-2147483649", "-2^31-1 got " + viz_fmt_num(-2_147_483_649.0, ""))
+  genui_must(viz_fmt_num(1_700_000_000_000.0, "ms") == "1700000000000ms", "unix ms got " + viz_fmt_num(1_700_000_000_000.0, "ms"))
+
+  // Very large finite doubles (>= 1e15) fall back to shortest double formatting without overflowing Int64 or v * 10.
+  let huge = viz_fmt_num(1.0e20, "")
+  genui_must(huge != "" && huge != "2147483647" && !huge.contains("Inf") && !huge.contains("NaN"), "1e20 got " + huge)
+  let near_max = viz_fmt_num(1.0e307, "")
+  genui_must(near_max != "" && !near_max.contains("Inf") && !near_max.contains("NaN"), "1e307 got " + near_max)
+
+  // Non-finite inputs return empty string even when a unit is provided.
+  let nan = 0.0 / 0.0
+  let pos_inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+  genui_must(viz_fmt_num(nan, "") == "", "NaN got " + viz_fmt_num(nan, ""))
+  genui_must(viz_fmt_num(nan, "ms") == "", "NaN ms got " + viz_fmt_num(nan, "ms"))
+  genui_must(viz_fmt_num(pos_inf, "") == "", "+Inf got " + viz_fmt_num(pos_inf, ""))
+  genui_must(viz_fmt_num(pos_inf, "ms") == "", "+Inf ms got " + viz_fmt_num(pos_inf, "ms"))
+  genui_must(viz_fmt_num(neg_inf, "") == "", "-Inf got " + viz_fmt_num(neg_inf, ""))
+  genui_must(viz_fmt_num(neg_inf, "ms") == "", "-Inf ms got " + viz_fmt_num(neg_inf, "ms"))
+
+  // Existing small/fractional and unit formatting remains unchanged.
+  genui_must(viz_fmt_num(0.0, "") == "0", "0")
+  genui_must(viz_fmt_num(-0.001, "") == "0", "-0.001 rounds to 0")
+  genui_must(viz_fmt_num(42.0, "%") == "42%", "42%")
+  genui_must(viz_fmt_num(123.45, "") == "123.5", "123.45")
+  genui_must(viz_fmt_num(12.345, "kg") == "12.35 kg", "12.35 kg")
+}

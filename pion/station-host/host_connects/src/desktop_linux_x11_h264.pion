@@ -224,7 +224,7 @@ fn linux_x11_capture_loop(
           at += take
           if built == raw_size {
             let done_frame = building.to_string()
-            let ts = clock_monotonic_us()
+            let ts = screen_clock_us()
             slot.with_lock(fn(st) {
               st.latest = Some((done_frame, ts))
             })

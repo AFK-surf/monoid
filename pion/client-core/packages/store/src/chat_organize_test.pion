@@ -1,3 +1,6 @@
+import "base_codec"
+import "effect"
+import "shell"
 import "sql"
 
 fn chat_org_must(cond : Bool, msg : String) -> Unit {
@@ -68,5 +71,112 @@ test "chat organize empty stations or non-positive limit leave the database alon
     }
   }
   chat_org_must(fake.ran.length() == before, "no SQL executed for empty/zero inputs")
+  db.close()
+}
+
+test "chat organize personal query reads JSON pinFolder until folder columns and index are ready" {
+  let ran : Array[String] = []
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.close" {
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+      let stmt = match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      ran.push(stmt)
+      if op == "sql.all" && stmt.contains("ORDER BY") {
+        // Two tied unpinned rows so limit=1 exercises both primary and boundary tie queries.
+        let r1 = base_codec::json_arr([
+          base_codec::json_str("ws/st1"),
+          base_codec::json_int(0),
+          base_codec::json_str("c1"),
+          base_codec::json_null(),
+          base_codec::json_int64(100L),
+          base_codec::json_num(1.0),
+          base_codec::json_str("{}"),
+        ])
+        let r2 = base_codec::json_arr([
+          base_codec::json_str("ws/st1"),
+          base_codec::json_int(0),
+          base_codec::json_str("c2"),
+          base_codec::json_null(),
+          base_codec::json_int64(100L),
+          base_codec::json_num(2.0),
+          base_codec::json_str("{}"),
+        ])
+        return shell::AskResult::Ok(base_codec::json_arr([r1, r2]))
+      }
+      shell::AskResult::Ok(base_codec::json_arr([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "acct-chat-organize-pin-folder") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let json_pred = chat_column_of("pin_folder", "c.json") + " IS NULL"
+
+  // 1. Before chat.folders finishes (!folder_columns_ready): both primary and tie queries read JSON pinFolder.
+  chat_org_must(!folder_columns_ready(db), "initially not ready")
+  match query_chat_organize_rows(db, ["ws/st1"], false, 1, personal=true) {
+    sql::SqlResult::Ok(rows) => chat_org_must(rows.length() == 1, "unready rows")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  chat_org_must(ran.length() == 2, "unready primary + tie statements: " + ran.length().to_string())
+  chat_org_must(
+    ran[0].contains("INDEXED BY chat_recent") &&
+    ran[0].contains("ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2") &&
+    ran[0].contains(json_pred) &&
+    !ran[0].contains("c.pin_folder IS NULL"),
+    "unready primary SQL: " + ran[0],
+  )
+  chat_org_must(
+    ran[1].contains("INDEXED BY chat_recent") &&
+    ran[1].contains(json_pred) &&
+    !ran[1].contains("c.pin_folder IS NULL"),
+    "unready tie SQL: " + ran[1],
+  )
+
+  // 2. While chat_pin_folder index is still deferred: both queries continue reading JSON pinFolder.
+  db.verified_tables.set(CHAT_FOLDERS_TASK, true)
+  db.indexes_later.set("chat_pin_folder", true)
+  let from_later = ran.length()
+  match query_chat_organize_rows(db, ["ws/st1"], false, 1, personal=true) {
+    sql::SqlResult::Ok(rows) => chat_org_must(rows.length() == 1, "deferred index rows")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  chat_org_must(ran.length() - from_later == 2, "deferred primary + tie statements")
+  chat_org_must(
+    ran[from_later].contains(json_pred) && !ran[from_later].contains("c.pin_folder IS NULL"),
+    "deferred primary SQL: " + ran[from_later],
+  )
+  chat_org_must(
+    ran[from_later + 1].contains(json_pred) && !ran[from_later + 1].contains("c.pin_folder IS NULL"),
+    "deferred tie SQL: " + ran[from_later + 1],
+  )
+
+  // 3. Once folder columns and chat_pin_folder index are both ready: switch back to c.pin_folder.
+  db.indexes_later.remove("chat_pin_folder")
+  let from_ready = ran.length()
+  match query_chat_organize_rows(db, ["ws/st1"], false, 1, personal=true) {
+    sql::SqlResult::Ok(rows) => chat_org_must(rows.length() == 1, "ready rows")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  chat_org_must(ran.length() - from_ready == 2, "ready primary + tie statements")
+  chat_org_must(
+    ran[from_ready].contains("c.pin_folder IS NULL") && !ran[from_ready].contains(json_pred),
+    "ready primary SQL: " + ran[from_ready],
+  )
+  chat_org_must(
+    ran[from_ready + 1].contains("c.pin_folder IS NULL") && !ran[from_ready + 1].contains(json_pred),
+    "ready tie SQL: " + ran[from_ready + 1],
+  )
   db.close()
 }

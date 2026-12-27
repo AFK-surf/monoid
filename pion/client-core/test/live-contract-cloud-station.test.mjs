@@ -6,7 +6,7 @@
 // `/v1/auth/logout`, `/v1/auth/password`), `cloud/src/account.ts` (`refresh`: the retry of the last rotation alone),
 // `cloud/src/password.ts` (`passwordAccounts`, `passwordIdentity`, `passwordSignIn`), `cloud/src/api.ts`
 // (`socketToken`), `cloud/src/directory/types.ts` (`EVENTS_PROTOCOLS`),
-// `station/src/api/oldest.ts` (`OLDEST_CORE`, `buildOf`, `COUNTED_FROM`) and the core's own
+// `pion/station-host/host_mesh/src/member_builds.pion` (`OLDEST_CORE`, `parse_build_number`, `BUILD_COUNTED_FROM`) and the core's own
 // `packages/sync/src/station_build.pion` (`OLDEST_STATION`, the headers it says). A field, name or encoding of the
 // core's that drifts from them fails here.
 //
@@ -30,10 +30,8 @@ import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
 import { registerMultiAccountTests } from "./live-contract-multi-account.mjs";
 import { registerHubTests } from "./live-contract-hub.mjs";
+import { registerPairingTest } from "./live-contract-pairing.mjs";
 import { digest as rowDigest } from "../../../shared/digest.ts";
-import { changed } from "../../../station/src/api/routes/changed.ts";
-import { json as stationJson } from "../../../station/src/api/request.ts";
-import { runtimeCompatible } from "../../../station/src/api/runtime-compat.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -68,6 +66,14 @@ function listOf(source, file, name) {
   assert.ok(m, `${file}: no ${name}`);
   return JSON.parse(m[1]);
 }
+/// The list a Pion function answers for none given: `None => ["…", …]` in `fn name`.
+function noneListOf(source, file, name) {
+  const at = source.indexOf(`\nfn ${name}(`);
+  assert.ok(at >= 0, `${file}: no fn ${name}`);
+  const m = /None => (\[[^\]]*\])/.exec(source.slice(at, source.indexOf("\n}\n", at)));
+  assert.ok(m, `${file}: fn ${name} answers no list for none given`);
+  return JSON.parse(m[1]);
+}
 /// A `const NAME = "…"` string constant of a source.
 function stringOf(source, file, name) {
   const m = new RegExp(`(?:const|let) ${name}(?:\\s*:\\s*[^=]+)?\\s*=\\s*("[^"]*")`).exec(source);
@@ -90,52 +96,73 @@ const CLOUD = {
   socketToken: regexAfter(apiTs, "cloud/src/api.ts", "/^stillfail-token"),
   eventsProtocols: listOf(read("cloud/src/directory/types.ts"), "cloud/src/directory/types.ts", "EVENTS_PROTOCOLS"),
 };
-const runtimeCompatTs = read("station/src/api/runtime-compat.ts");
-const agentRuntimeTs = read("station/src/agents/runtime.ts");
-const eventRoutesTs = read("station/src/api/routes/events.ts");
-const chatRoutes = read("station/src/api/routes/chats.ts");
+const memberBuilds = read("pion/station-host/host_mesh/src/member_builds.pion");
+const runtimeCompat = read("pion/station-host/host_sessions/src/runtime_compat.pion");
+const memberReads = read("pion/station-host/host_sessions/src/member_reads.pion");
+const memberRoutes = read("pion/station-host/host_sessions/src/members.pion");
+const readsServe = read("pion/station/packages/reader_serve/src/proto.pion");
 const stationBuild = read("pion/client-core/packages/sync/src/station_build.pion");
 const stationReads = read("pion/client-core/packages/sync/src/cc_station_reads.pion");
 const stationReconnect = read("pion/client-core/packages/sync/src/station_events_reconnect.pion");
 const STATION = {
-  entries: regexAfter(chatRoutes, "station/src/api/routes/chats.ts", String.raw`\/entries$/`),
-  letters: regexAfter(chatRoutes, "station/src/api/routes/chats.ts", String.raw`\/letters$/`),
-  oldestCore: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "OLDEST_CORE"),
-  countedFrom: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "COUNTED_FROM"),
-  buildOf: regexAfter(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "const m = /^"),
-  runtimesHeader: stringOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "RUNTIMES_HEADER"),
-  profileServicesHeader: stringOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "PROFILE_SERVICES_HEADER"),
-  legacyRuntimes: listOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "LEGACY"),
-  runtimeKinds: listOf(agentRuntimeTs, "station/src/agents/runtime.ts", "RUNTIME_KINDS"),
+  // (the station takes a path apart by its parts: what SAID below holds beside each)
+  entries: /^\/threads\/(\d+)\/entries$/,
+  letters: /^\/threads\/(\d+)\/letters$/,
+  oldestCore: numberOf(memberBuilds, "member_builds.pion", "OLDEST_CORE"),
+  countedFrom: numberOf(memberBuilds, "member_builds.pion", "BUILD_COUNTED_FROM"),
+  buildOf: /^(?:0\.\d+\.)?(\d+)$/,
+  runtimesHeader: stringOf(stationBuild, "station_build.pion", "RUNTIMES_HEADER"),
+  profileServicesHeader: stringOf(stationBuild, "station_build.pion", "PROFILE_SERVICES_HEADER"),
+  // (what a core that says no `stillfail-runtimes` is taken to know)
+  legacyRuntimes: noneListOf(memberReads, "member_reads.pion", "client_runtimes"),
+  runtimeKinds: listOf(runtimeCompat.replace(/,\s*\]/g, "]"), "runtime_compat.pion", "KNOWN_RUNTIME_KINDS"),
   langHeader: stringOf(stationBuild, "station_build.pion", "LANG_HEADER"),
   // (said as it is by every read the core posts: held in SAID below)
   readsHeader: "stillfail-reads",
 };
-const hubRoutes = read("station/src/api/routes/hub.ts");
-const sessionRoutes = read("station/src/api/routes/sessions.ts");
-const openSession = regexAfter(sessionRoutes, "station/src/api/routes/sessions.ts", "([^/]+))?(?:");
-const transferRoutes = ["pause", "resume"].map((action) => regexAfter(read("station/src/move/routes.ts"), "station/src/move/routes.ts", "pattern: /^\\/move\\/" + action));
-const movedRoute = regexAfter(hubRoutes, "station/src/api/routes/hub.ts", "pattern: /^\\/moved");
-const markRoutes = read("station/src/mesh/serve.ts");
-const paceRoutes = read("station/src/api/routes/accounts.ts");
-const presetRoutes = read("station/src/api/routes/presets.ts");
+const openSession = /^\/sessions\/([^/]+)\/(peek|open)$/;
+const moveRoutes = read("pion/station-host/host_sessions/src/member_move.pion");
+const presetRoutes = read("pion/station-host/host_sessions/src/presets_routes.pion");
 const OLDEST_STATION = numberOf(stationBuild, "station_build.pion", "OLDEST_STATION");
-// How many chats one `POST /threads/batch-classify` takes (station/src/api/routes/projects.ts), and what a tidy's plan
-// may be asked with (station/src/projects/organize.ts; its body as the core holds it, cc_calls_organize.pion).
-const BATCH_CLASSIFY_MOST = numberOf(read("station/src/api/routes/projects.ts"), "station/src/api/routes/projects.ts", "BATCH_CLASSIFY_MOST");
-const organizeTs = read("station/src/projects/organize.ts");
+// How many chats one `POST /threads/batch-classify` takes (host_sessions' projects_batch.pion), and what a tidy's plan
+// may be asked with (projects_organize.pion; its body as the core holds it, cc_calls_organize.pion).
+const BATCH_CLASSIFY_MOST = numberOf(read("pion/station-host/host_sessions/src/projects_batch.pion"), "projects_batch.pion", "BATCH_CLASSIFY_MOST");
+const organize = read("pion/station-host/host_sessions/src/projects_organize.pion");
 const TIDY = {
-  chatsMost: numberOf(organizeTs, "station/src/projects/organize.ts", "ORGANIZE_CHATS_MOST"),
-  foldersMost: numberOf(organizeTs, "station/src/projects/organize.ts", "ORGANIZE_FOLDERS_MOST"),
+  chatsMost: numberOf(organize, "projects_organize.pion", "ORGANIZE_CHATS_MOST"),
+  foldersMost: numberOf(organize, "projects_organize.pion", "ORGANIZE_FOLDERS_MOST"),
   bodyMost: numberOf(read("pion/client-core/packages/sync/src/cc_calls_organize.pion"), "cc_calls_organize.pion", "ORGANIZE_BODY_MOST"),
 };
 
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
 const SAID = [
-  ["station/src/api/routes/chats.ts", chatRoutes, [
-    'read(r, "entries", { viewer: r.viewer, thread: Number(id), params: r.query })',
-    'read(r, "letters", { viewer: r.viewer, thread: Number(id), params: r.query })',
+  ["pion/station/packages/reader_serve/src/proto.pion", readsServe, [
+    'if parts.length() == 4 && parts[0] == "" && parts[1] == "threads" && (parts[3] == "entries" || parts[3] == "letters") {',
+    // (`?archived=0`: the live chats' threads alone, what the core lists first)
+    'if param_is(pairs, "archived", "0") {\n      fields.push(("archived", base_codec::json_bool(false)))',
+    // (a list read again as what changed of it: `changedRows` below)
+    'let list = if route == "/admin/api/changed/chats" {',
+    '} else if route == "/admin/api/changed/sessions" {\n    "sessions"',
+    '} else if route == "/admin/api/changed/threads" {\n    "threads"',
+    'if body.length() > 1000000 {\n    return Route::Refuse(413, "request too large")',
+    'match builders_core::json_get_last(obj, "held") {\n        Some(base_codec::Json::Obj(h)) => Some(base_codec::Json::Obj(h))\n        _ => None',
+    'None => return Route::Refuse(400, "held: each held row\'s digest by its id")',
+    'let id_key = if list == "sessions" { "key" } else { "id" }',
+  ]],
+  ["pion/station/packages/readops_core/src/changed.pion", read("pion/station/packages/readops_core/src/changed.pion"), [
+    '("order", base_codec::json_arr(order))',
+    '("rows", base_codec::json_arr(out))',
+  ]],
+  ["pion/station-host/host_sessions/src/members.pion", memberRoutes, [
+    '_ if ask.method == "GET" || (ask.method == "POST" && path.starts_with("/changed/")) => {',
+  ]],
+  ["pion/station-host/host_mesh/src/member_builds.pion", memberBuilds, [
+    // (a build: `<n>` or `0.<m>.<n>`)
+    'let num_str = if parts.length() == 1 {\n    if !is_ascii_digits(parts[0]) { return None }\n    parts[0]',
+    '} else if parts.length() == 3 && parts[0] == "0" && is_ascii_digits(parts[1]) && is_ascii_digits(parts[2]) {\n    parts[2]',
+    'Some(build) => build >= BUILD_COUNTED_FROM && build < oldest',
+    'station_common::ascii_lower(kv.0) == "stillfail-build"',
   ]],
   ["pion/station-host/host_sessions/src/scheduling_door.pion", read("pion/station-host/host_sessions/src/scheduling_door.pion"), [
     '("GET","/scheduling/policy") => self.sched_policy_route(w,owner,ask,a)',
@@ -152,40 +179,65 @@ const SAID = [
   ["pion/station-host/host_sessions/src/member_reads.pion", read("pion/station-host/host_sessions/src/member_reads.pion"), [
     'if path == "/switchable-chats" && changed.is_none()',
   ]],
+  ["pion/station-host/host_sessions/src/git_identities.pion", read("pion/station-host/host_sessions/src/git_identities.pion"), [
+    'if path != "/git-identities"',
+    'match base_codec::json_get(parsed,"personal") {',
+    '[("personal",station_drivers::git_personal_json(now))]',
+  ]],
   ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
-  ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', "if (!Array.isArray(value.resourceSpans))"]],
+  ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), [
+    'request.headers.get("content-type")?.split(";")[0] !== "application/json"',
+    'if (!Array.isArray(list)) throw new Error("shape");',
+    'spans = countOtlpItems(parsed.resourceSpans, "scopeSpans", "spans");',
+  ]],
 
-  ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })', "complete: moved.length < limit"]],
-  ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
-  ["station/src/api/routes/sessions.ts", sessionRoutes, [
-    String.raw`method: "POST", pattern: /^\/changed\/threads$/, handle: (r) => changed(read, r, "threads", threadsOf(r), "id")`,
-    String.raw`method: "POST", pattern: /^\/changed\/sessions$/, handle: (r) => changed(read, r, "sessions", sessionsOf(r), "key")`,
-    // (`?archived=0`: the live chats' threads alone, what the core lists first)
-    '...(param(r, "archived") === "0" ? { archived: false } : {}),',
+  ["pion/station-host/host_sessions/src/member_move.pion", moveRoutes, [
+    '("GET","/moved") => self.moves.moved_later(',
+    '("POST","/move/pause") => self.moves.pause_later(',
+    '("POST","/move/resume") => self.moves.resume_later(',
   ]],
-  ["station/src/api/routes/accounts.ts", paceRoutes, ['v: param(r, "v"),', 'sinceRev: param(r, "sinceRev"),', 'compact: param(r, "compact"),']],
-  ["station/src/api/routes/presets.ts", presetRoutes, [
-    String.raw`pattern: /^\/presets\/others$/`,
-    "records: await presets.others(wsOf(r), askerOf(r))",
-    String.raw`pattern: /^\/presets\/kept$/`,
-    "records: await presets.kept(wsOf(r), askerOf(r))",
-    "export const CARRIED_MOST = 100;",
-    "const BODY_MOST = 1_000_000;",
-    "records: carried.records, refused: carried.refused",
+  ["pion/station-host/host_sessions/src/move_tool_plan.pion", read("pion/station-host/host_sessions/src/move_tool_plan.pion"), [
+    'query_of(q, "after")',
+    'match sql_db::parse_int64_strict(query_of(q, "limit")) { Some(n) if n >= 1L && n <= 500L => n.to_int(); Some(n) if n > 500L => 500; _ => 200 }',
+    '("moved", base_codec::json_arr(out)), ("complete", base_codec::json_bool(out.length() < limit))',
+    'out.push(base_codec::json_obj([("session", sql_db::row_val(r, "session")), ("station", sql_db::row_val(r, "station")), ("thread", sql_db::row_val(r, "thread")), ("there", sql_db::row_val(r, "there")), ("at",',
   ]],
-  ["station/src/api/runtime-compat.ts", runtimeCompatTs, [
-    'export const RUNTIMES_HEADER = "stillfail-runtimes";',
-    'export const PROFILE_SERVICES_HEADER = "stillfail-profile-services";',
-    'return new Set(value === undefined ? LEGACY : value.split(",").map(s => s.trim()).filter(s => /^[a-z][a-z0-9-]{0,39}$/.test(s)));',
-    'return value?.trim() === "1";',
-    'if (view === OMIT && event === "session") {',
-    'if (omitSession && evIdx >= 0) out[evIdx] = "event: session-removed";',
-    'if (RUNTIME_KINDS.every(k => supported.has(k)) && supportsServices) return answer;',
+  ["pion/station-host/host_sessions/src/member_session_preview.pion", read("pion/station-host/host_sessions/src/member_session_preview.pion"), [
+    'if parts.length() != 4 || parts[1] != "sessions" || parts[2] == "" { return None }',
+    'if action != "peek" && action != "open" && action != "poster" { return None }',
+    'if action == "peek" {',
+    '("stillfail-path", uri_encode_component(path))',
   ]],
-  ["station/src/api/routes/events.ts", eventRoutesTs, [
-    'const running = param(r, "running") === "1";',
-    'const profilePatch = param(r, "profilePatch") === "1";',
-    'langOf(param(r, "lang") ?? r.lang)',
+  ["pion/station-host/host_sessions/src/profiles_pace_job.pion", read("pion/station-host/host_sessions/src/profiles_pace_job.pion"), [
+    'params.get("v").unwrap_or("") == "2"',
+    'params.get("sinceRev")',
+    'params.get("compact").unwrap_or("") == "1"',
+  ]],
+  ["pion/station-host/host_sessions/src/presets_routes.pion", presetRoutes, [
+    'if method == "GET" && path == "/presets/others" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",',
+    'if method == "GET" && path == "/presets/kept" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",',
+    'if method == "PUT" && path == "/presets/kept" {',
+    "if body.to_bytes().length() > 1000000 {",
+    "if given.length() > 100 {",
+    '[("records",base_codec::json_arr(records)),("refused",base_codec::json_arr(refused))]',
+  ]],
+  ["pion/station-host/host_sessions/src/member_reads.pion", memberReads, [
+    'if http::ascii_lower(f.0) == "stillfail-runtimes" {',
+    'for part in text.split(",") {',
+  ]],
+  // (what a core that does not say every runtime and service profiles is answered: projected, so never the whole truth)
+  ["pion/station-host/host_sessions/src/runtime_compat.pion", runtimeCompat, [
+    'if http::ascii_lower(f.0) == "stillfail-profile-services" {',
+    'Str(t) => return t.trim() == "1"',
+    "full: all_known && supports_services,",
+    "if compat.full { return r }",
+    'out.push("event: session-removed")',
+  ]],
+  ["pion/station-host/host_sessions/src/member_events.pion", read("pion/station-host/host_sessions/src/member_events.pion"), [
+    'let running = query_param(ask.path,"running") == Some("1")',
+    'let profile_patch = query_param(ask.path, "profilePatch") == Some("1")',
+    'let lang = query_param(ask.path,"lang").unwrap_or(station_ops::core_lang(headers_in))',
+    "let piece = if c.compat.full { frame } else { project_sse_piece(c.compat, frame) }",
   ]],
   ["pion/client-core/packages/sync/src/station_build.pion", stationBuild, [
     'pub let LANG_HEADER : String = "stillfail-lang"',
@@ -197,9 +249,16 @@ const SAID = [
     'let query : Array[String] = ["running=1", "overviewPatch=1", "profilePatch=1"]',
   ]],
   // (a workspace's records, read as a station's link opens: cc_ws_records.pion, views/ws-records.ts)
-  ["station/src/mesh/ws-records-routes.ts", read("station/src/mesh/ws-records-routes.ts"), ['if (route === "/ws-records") {', 'const since = queryOf(query, "sinceRev");', 'return [200, records.read(ws, owner, recordKinds(queryOf(query, "kinds")), sinceRev)];']],
   ["pion/station-host/host_mesh/src/ws_records_plane.pion", read("pion/station-host/host_mesh/src/ws_records_plane.pion"), ['if route == "/ws-records" {', 'records_query(api, "sinceRev")']],
-  ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
+  ["pion/station-host/host_mesh/src/member.pion", read("pion/station-host/host_mesh/src/member.pion"), ['if api == "/station-marks" || api == "/station-mark" {']],
+  ["pion/station-host/host_mesh/src/hub_marks.pion", read("pion/station-host/host_mesh/src/hub_marks.pion"), [
+    'if path == "/station-marks" {\n    if method != "GET" {',
+    'base_codec::json_obj([("marks", base_codec::json_obj(marks))])',
+    'if method != "PUT" { return (405, ways_err_json("PUT")) }',
+    'base_codec::json_get(given, "name")',
+    'base_codec::json_get(given, "emoji")',
+    'base_codec::json_get(given, "icon")',
+  ]],
 
   // (a workspace's plugins, an agent's asks and an installed plugin's module, as the Pion station's member door and
   // syncing thread answer them: pion/client-core cc_plugins.pion, cc_plugin_asks.pion and cc_plugin_module.pion)
@@ -216,6 +275,14 @@ const SAID = [
     '(None, Some(sha)) if plugin_proto::is_sha256_hex(sha) => PaAsk(host_plugins::Local::Module(false, sha, offset, bare))',
     '(Str(id), Null) if host_plugins::is_ask_id(id) => PaAsk(host_plugins::Local::InstallAsk(text, id, expected, bare))',
   ]],
+  // (the chats of a member's own that plugins are connected to: cc_plugin_chats.pion)
+  ["pion/station-host/host_sessions/src/plugin_chats.pion", read("pion/station-host/host_sessions/src/plugin_chats.pion"), [
+    '("GET", "/plugins/chats") => "list"',
+    '("POST", "/plugins/chats") => "bind"',
+    '("POST", "/plugins/chats/unbind") => "unbind"',
+    '("POST", "/plugins/chats/again") => "again"',
+    '("POST", "/plugins/chats/ask") => "ask"',
+  ]],
   ["pion/station-host/host_plugins/src/install.pion", read("pion/station-host/host_plugins/src/install.pion"), [
     '("stillfail-total", total.to_string())',
     '("askClosed", base_codec::json_bool(done.closed))',
@@ -227,13 +294,7 @@ const SAID = [
     '("wasmSha256", base_codec::json_str(a.wasm_sha256)),',
     '("expectedEpoch", base_codec::json_int64(epoch)),',
   ]],
-  // (FB-241: append-only `vault_resets` Rule 0 routes on both Node and Pion stations)
-  ["station/src/api/routes/vault.ts", read("station/src/api/routes/vault.ts"), [
-    String.raw`pattern: /^\/vault\/resets$/,`,
-    'resets: rows, serves: ["vault-reset"]',
-    String.raw`pattern: /^\/vault\/reset$/,`,
-    'serves: ["vault-reset"],',
-  ]],
+  // (FB-241: append-only `vault_resets` Rule 0 routes)
   ["pion/station-host/host_vault/src/member_routes.pion", read("pion/station-host/host_vault/src/member_routes.pion"), [
     '("GET", "/resets") => return self.actor.handle_get_resets(db, m, query)',
     '("PUT", "/reset") => {',
@@ -284,6 +345,16 @@ const SAID = [
 ];
 for (const [file, source, lines] of SAID) {
   for (const l of lines) assert.ok(source.includes(l), `${file} no longer says ${l}: update this contract`);
+}
+
+/// What `POST /changed/<list>` holds, read as the station's `changed_read` does (held in SAID): each held row's digest by
+/// its id, or what it is refused with.
+function changedHeld(raw) {
+  if (Buffer.byteLength(raw) > 1_000_000) return { refused: 413, why: "over 1,000,000 bytes" };
+  let held;
+  try { held = JSON.parse(raw)?.held; } catch { held = undefined; }
+  if (held === null || typeof held !== "object" || Array.isArray(held)) return { refused: 400, why: `no held digests in ${raw.slice(0, 200)}` };
+  return { held };
 }
 
 const validSecret = (v) => typeof v === "string" && CLOUD.validSecret.test(v);
@@ -524,6 +595,8 @@ class Loopback {
     this.projectsOld = false;
     this.chatResponses = new Map();
     this.sse = new Set(); // { res, send }
+    this.events = new Set(); // the `/v1/events` sockets open
+    this.pairings = null; // a test's own answers of a workspace's pairings: (method, path, body) => [status, body]
     this.posted = [];
     this.sockets = new Set();
     this.server = http.createServer((req, res) => this.#take(req, res));
@@ -583,7 +656,7 @@ class Loopback {
     this.seen.push(entry);
     this.waiters = this.waiters.filter((w) => (w.pred(entry) ? (w.resolve(entry), false) : true));
   }
-  /// The folders' routes as station/src/api/routes/projects.ts takes them (null: not one of them): PROJECTS.jsonl
+  /// The folders' routes as the station takes them (null: not one of them): PROJECTS.jsonl
   /// read and written (PUT edits; POST makes one only where there is none, 409 where it is there; a station from
   /// before, `projectsOld`, has no POST: 404), a folder let go of (`onlyIfEmpty`: 409 while a chat is in it), its chats
   /// in batches (`expectProject`, `appliedItems`' `prevProject` / `prevLocked`) and a tidy's plan, its body held as the
@@ -631,7 +704,7 @@ class Loopback {
     return null;
   }
 
-  /// `POST /threads/batch-classify` as station/src/api/routes/projects.ts takes it: at most BATCH_CLASSIFY_MOST items,
+  /// `POST /threads/batch-classify` as host_sessions' projects_batch.pion takes it: at most BATCH_CLASSIFY_MOST items,
   /// each a thread, a project (or none) and whether it is locked, what each was put in said back (`appliedItems`).
   #batchClassify(res, p, raw, headers) {
     let body;
@@ -671,17 +744,11 @@ class Loopback {
     res.writeHead(status, { "content-type": "application/json", ...headers });
     res.end(JSON.stringify(body));
   }
-  /// Station JSON answer projected through the real `station/src/api/runtime-compat.ts` (`runtimeCompatible`).
-  #stationJson(req, res, p, raw, status, body, headers = {}) {
-    const reqHeaders = Object.fromEntries(
-      Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]),
-    );
-    const adapted = runtimeCompatible(
-      { method: req.method, path: p, headers: reqHeaders, query: [], body: Buffer.from(raw, "utf8"), lang: "en" },
-      { status, headers: { "content-type": "application/json", ...headers }, body: Buffer.from(JSON.stringify(body)) },
-    );
-    res.writeHead(adapted.status, adapted.headers);
-    res.end(adapted.body);
+  /// Whether a station ask says every runtime a station runs and service profiles: the station answers one that does
+  /// not with those chats, accounts and events left out (host_sessions' runtime_compat.pion), so the core must say all.
+  #saysAllRuntimes(req) {
+    const said = String(req.headers[STATION.runtimesHeader] ?? "").split(",").map((s) => s.trim());
+    return STATION.runtimeKinds.every((k) => said.includes(k)) && req.headers[STATION.profileServicesHeader]?.trim() === "1";
   }
   /// `validRedirect` of `cloud/src/auth.ts`: the web app's callback on this cloud's origin, an app's, or a loopback
   /// listener of a command-line client.
@@ -874,6 +941,14 @@ class Loopback {
     if (this.expired.has(token)) return this.#json(res, 401, { error: "token_expired" });
     // (the cloud down: chats go on over the stations all the same, the root AGENTS.md)
     if (this.cloudDown) return this.#json(res, 503, { error: "unavailable" });
+    if (method === "POST" && p === "/v1/push") {
+      const body = this.#readJson(req, raw);
+      if (body.kind === "language" && !body.id) return this.#json(res, 200, { id: "one", ticket: "first", lang: "en" });
+      if (body.ticket === "first") return this.#json(res, 200, { id: "one", ticket: "again", lang: "en" });
+      if (body.kind !== "fcm" && body.ticket !== "again") return this.#refuse(res, "unexpected push change", 409, "push_changed");
+      res.writeHead(204);
+      return res.end();
+    }
     if (method === "POST" && p === "/v1/telemetry/traces") {
       if (Buffer.byteLength(raw, "utf8") > 524_288) {
         return this.#refuse(res, "/v1/telemetry/traces exceeds 512 KiB", 413, "too_large");
@@ -931,6 +1006,14 @@ class Loopback {
         stations: [{ id: STATION_ID, name: "Contract Station", online: true }],
       });
     }
+    // `cloud/src/directory/garden.ts` `setFiles`: a boolean alone, answered with the binding's summary
+    if (method === "PUT" && p === `/v1/workspaces/${WS}/garden/files`) {
+      const files = raw ? this.#readJson(req, raw)?.files : undefined;
+      if (typeof files !== "boolean") return this.#json(res, 400, { error: "invalid_request" });
+      return this.#json(res, 200, { garden: { origin: "https://garden.example.com", tenant_slug: "acme", handle: "agent", updated_at: 1700000000, files } });
+    }
+    const paired = p.includes("/pairings") && this.pairings?.(method, p, raw ? this.#readJson(req, raw) : null);
+    if (paired) return this.#json(res, ...paired);
     return this.#json(res, 404, { error: "not_found" });
   }
   // `api.ts` `socketToken`: `stillfail-events` beside `stillfail-token.<access>`
@@ -955,10 +1038,24 @@ class Loopback {
     const accept = createHash("sha1").update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: ${protocol}\r\n\r\n`);
     socket.on("error", () => {});
+    if (new URL(req.url, this.origin).pathname !== "/v1/events") return;
+    this.events.add(socket);
+    socket.on("close", () => this.events.delete(socket));
   }
-  // A station's own routes (`station/src/mesh/serve.ts`), each answer saying the station's build
+  /// `message` on every `/v1/events` open.
+  tellEvents(message) {
+    const body = Buffer.from(JSON.stringify(message));
+    assert.ok(body.length < 65_536 && this.events.size > 0, "a socket to say it on");
+    const head = body.length < 126 ? Buffer.from([0x81, body.length]) : Buffer.from([0x81, 126, body.length >> 8, body.length & 255]);
+    for (const socket of this.events) socket.write(Buffer.concat([head, body]));
+  }
+  /// Every `/v1/events` cut: the core opens it again.
+  dropEvents() {
+    for (const socket of this.events) socket.destroy();
+  }
+  // A station's own routes (host_mesh's member door), each answer saying the station's build
   #station(req, res, { method, path: p, url, raw }) {
-    // `station/src/api/oldest.ts` `coreTooOld`: a counted build under OLDEST_CORE is told to update
+    // `member_builds.pion` `core_too_old`: a counted build under OLDEST_CORE is told to update
     const said = req.headers["stillfail-build"];
     const m = STATION.buildOf.exec(String(said ?? "").trim());
     const build = m ? Number(m[1]) : null;
@@ -966,32 +1063,19 @@ class Loopback {
     if (build !== null && build >= STATION.countedFrom && build < STATION.oldestCore) {
       return this.#refuse(res, `${method} ${p}: core build ${said} is under OLDEST_CORE ${STATION.oldestCore}`, 426, "core_too_old");
     }
+    if (!this.#saysAllRuntimes(req)) {
+      return this.#refuse(res, `${method} ${p}: said not every runtime and service profiles (${req.headers[STATION.runtimesHeader]}; ${req.headers[STATION.profileServicesHeader]})`, 400, "runtimes_not_said");
+    }
     const headers = { "stillfail-build": this.stationBuild };
     if (method === "GET" && p === "/events") {
-      // Pipe `/events` frames through the real `station/src/api/runtime-compat.ts` (`runtimeCompatible`).
-      let emitRaw = (text) => res.write(text);
-      const inner = {
-        [Symbol.asyncIterator]() { return inner; },
-        next: async () => ({ done: true, value: undefined }),
-        return: async () => ({ done: true, value: undefined }),
-        relay(send) { emitRaw = send; },
-      };
-      const reqHeaders = Object.fromEntries(
-        Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]),
-      );
-      const adapted = runtimeCompatible(
-        { method: "GET", path: "/events", headers: reqHeaders, query: [], body: Buffer.alloc(0), lang: "en" },
-        { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache", ...headers }, body: inner },
-      );
-      adapted.body.relay((text) => res.write(text), () => {});
-      res.writeHead(200, adapted.headers);
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", ...headers });
       res.write(": connected\n\n");
-      const entry = { res, send: (text) => emitRaw(text) };
+      const entry = { res, send: (text) => res.write(text) };
       this.sse.add(entry);
       res.on("close", () => this.sse.delete(entry));
       return;
     }
-    if (method === "POST" && transferRoutes.some((route) => route.test(p))) {
+    if (method === "POST" && (p === "/move/pause" || p === "/move/resume")) {
       return this.#json(res, 200, { ok: true, paused: p === "/move/pause" }, headers);
     }
     // (what moving one chat takes: host_sessions' move_size.pion, whose move_size_test.pion holds the same answer)
@@ -999,7 +1083,7 @@ class Loopback {
       if (!url.searchParams.get("item")) return this.#refuse(res, `GET ${p}: no item ${url.search}`, 400, "bad_request");
       return this.#json(res, 200, { measuring: false, atLeast: false, light: 2048, full: 3 * 1024 ** 3 }, headers);
     }
-    if (method === "GET" && movedRoute.test(p)) {
+    if (method === "GET" && p === "/moved") {
       const after = url.searchParams.get("after");
       const limit = Number(url.searchParams.get("limit"));
       if (after === null || !Number.isInteger(limit) || limit < 1 || limit > 500) {
@@ -1123,17 +1207,12 @@ class Loopback {
     if (this.history && method === "GET" && p === "/threads") return this.#json(res, 200, this.history.threads, headers);
     if (this.history && method === "POST" && (p === "/changed/threads" || p === "/changed/sessions")) {
       const list = p === "/changed/threads" ? "threads" : "sessions";
-      const read = async (_request, _op, { held, id }) => {
-        const order = this.history[list].map(row => row[id]);
-        const rows = this.history[list].filter(row => held[row[id]] !== rowDigest(row));
-        return stationJson(200, JSON.stringify({ order, rows }));
-      };
-      const request = { method, path: p, headers: req.headers, body: Buffer.from(raw), query: [], lang: "en" };
-      changed(read, request, list, {}, list === "threads" ? "id" : "key").then(answer => {
-        res.writeHead(answer.status, { ...headers, ...answer.headers });
-        res.end(answer.body);
-      }, err => res.destroy(err));
-      return;
+      const id = list === "threads" ? "id" : "key";
+      const held = changedHeld(raw);
+      if (held.refused) return this.#refuse(res, `POST ${p}: ${held.why}`, held.refused, "bad_request");
+      const order = this.history[list].map((row) => row[id]);
+      const rows = this.history[list].filter((row) => held.held[row[id]] !== rowDigest(row));
+      return this.#json(res, 200, { order, rows }, headers);
     }
     if (this.history && method === "GET" && p === "/sessions") return this.#json(res, 200, this.history.sessions, headers);
     if (this.history && method === "POST" && p === "/batch") {
@@ -1151,7 +1230,7 @@ class Loopback {
       if (this.projectFolders !== null) {
         Object.assign(overview, { viewer: { via: "mesh" }, connects: [], profiles: overview.profiles ?? [], processes: [], counts: { sessions: 0, running: 0, warm: 0 }, slackUsers: [], slackTeams: [], logins: [], processesText: "", features: ["projects"] });
       }
-      return this.#stationJson(req, res, p, raw, 200, overview, headers);
+      return this.#json(res, 200, overview, headers);
     }
     if (method === "GET" && p === "/chats") {
       // (the chats a page's links name, many at once: `chats_read`'s scoped rows, archived ones too)
@@ -1160,11 +1239,11 @@ class Loopback {
         const sessions = new Set(url.searchParams.getAll("session"));
         const threads = new Set(url.searchParams.getAll("thread").map(Number));
         const rows = this.linkedChats.filter(r => sessions.has(r.id) || sessions.has(r.session) || threads.has(r.thread));
-        return this.#stationJson(req, res, p, raw, 200, { rows, scope: rows.map(r => r.id) }, headers);
+        return this.#json(res, 200, { rows, scope: rows.map(r => r.id) }, headers);
       }
       if (url.searchParams.get("archived") === "1" && this.archive) {
         this.archive(url.searchParams.get("page") ?? "").then(
-          page => this.#stationJson(req, res, p, raw, 200, page, headers),
+          page => this.#json(res, 200, page, headers),
           err => res.destroy(err),
         );
         return;
@@ -1174,7 +1253,7 @@ class Loopback {
       if (kind) {
         const answer = () => new Promise((resolve) => {
           res.once("finish", resolve);
-          this.#stationJson(req, res, p, raw, 200, kind === "shared" ? this.stationChats : this.stationMarks, headers);
+          this.#json(res, 200, kind === "shared" ? this.stationChats : this.stationMarks, headers);
         });
         if (this.chatResponses.has(kind)) this.chatResponses.set(kind, answer);
         else answer();
@@ -1187,6 +1266,14 @@ class Loopback {
     }
     if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
       return this.#json(res, 200, this.threadPage, headers);
+    }
+    // the person's own Git identity for every workspace (pion/station-host git_identities.pion)
+    if (method === "GET" && p === "/git-identities") return this.#json(res, 200, { workspace: WS, me: { email: "lin@example.com", active: false }, personal: this.gitPersonal ?? null, members: [] }, headers);
+    if (method === "PUT" && p === "/git-identities") {
+      const { personal } = JSON.parse(raw);
+      if (typeof personal?.gitName !== "string" || typeof personal.gitEmail !== "string" || !Number.isInteger(personal.rev) || personal.rev < 1 || !Number.isInteger(personal.at)) return this.#refuse(res, `PUT /git-identities: ${raw}`, 400, "bad_request");
+      this.gitPersonal = personal;
+      return this.#json(res, 200, { personal }, headers);
     }
     // what may be said next (pion/station-host member_suggest.pion)
     if (method === "POST" && p === "/threads/1/suggest") return this.#json(res, 200, { items: ["Go ahead"] }, headers);
@@ -1279,16 +1366,10 @@ test("live contract: the contract read from the cloud's and station's sources", 
   assert.deepEqual(CLOUD.eventsProtocols, ["stillfail-events"]);
   // The core's floor for stations (`station_build.pion` `OLDEST_STATION`), the one the refusal below is held to: a build.
   assert.ok(Number.isInteger(OLDEST_STATION) && OLDEST_STATION > 0, `OLDEST_STATION ${OLDEST_STATION}`);
-  // The core advertises every runtime the real station runs (`station/src/agents/runtime.ts` `RUNTIME_KINDS`),
-  // matching both Node and Pion stations (`runtime_compat.pion` `KNOWN_RUNTIME_KINDS`), never falling back to `LEGACY`.
+  // The core advertises every runtime the real station runs (`runtime_compat.pion`
+  // `KNOWN_RUNTIME_KINDS`), never falling back to what the station takes a core that says none to know.
   const pionRuntimes = listOf(read("pion/client-core/packages/present/src/choose_words.pion"), "choose_words.pion", "CHOOSE_RUNTIMES");
-  assert.deepEqual(pionRuntimes, STATION.runtimeKinds, "pion/client-core CHOOSE_RUNTIMES matches station/src/agents/runtime.ts RUNTIME_KINDS");
-  const stationPionRuntimes = listOf(
-    read("pion/station-host/host_sessions/src/runtime_compat.pion").replace(/,\s*\]/g, "]"),
-    "runtime_compat.pion",
-    "KNOWN_RUNTIME_KINDS",
-  );
-  assert.deepEqual(stationPionRuntimes, STATION.runtimeKinds, "pion/station-host KNOWN_RUNTIME_KINDS matches station/src/agents/runtime.ts RUNTIME_KINDS");
+  assert.deepEqual(pionRuntimes, STATION.runtimeKinds, "pion/client-core CHOOSE_RUNTIMES matches the station's KNOWN_RUNTIME_KINDS");
   for (const modern of ["hermes", "agy", "pi", "copilot", "kiro", "fx"]) {
     assert.ok(STATION.runtimeKinds.includes(modern) && !STATION.legacyRuntimes.includes(modern), `${modern} requires stillfail-runtimes`);
   }
@@ -1401,6 +1482,12 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(telemetry.headers.traceparent, undefined);
     assert.equal(cloud.sessions.get(bearerOf(telemetry))?.kind, "access");
     await core.call(63, "client.reports", { on: false });
+    state.step = "attachments kept in Garden";
+    // `workspace.setGardenFiles`: a manager's answer, said as the boolean it is and nothing else
+    const gardenFiles = await core.call(64, "workspace.setGardenFiles", { account: "u-live", workspace: WS, files: false });
+    assert.ok(gardenFiles.ok !== undefined, JSON.stringify(gardenFiles));
+    const gardenAsk = await cloud.heard((e) => e.path === `/v1/workspaces/${WS}/garden/files`);
+    assert.deepEqual([gardenAsk.method, JSON.parse(gardenAsk.raw)], ["PUT", { files: false }]);
     state.step = "push key";
     // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
     const key = await core.call(17, "push.key", {});
@@ -1531,6 +1618,39 @@ test("live contract: a two-account startup reports only the mounted account's co
     await core.stop();
     await cloud.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: changing the push language confirms the same device after a Directory restart", { timeout: 60_000 }, async (t) => {
+  const cloud = await new Loopback().listen();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-push-"));
+  signedIn(dir, cloud);
+  const core = new Core(dir, cloud.origin);
+  const state = { step: "register in English" };
+  onAbort(t, core, cloud, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok((await core.call(1, "prefs.set", { language: "en" })).ok !== undefined);
+    assert.ok((await core.call(2, "notify.set", { on: true })).ok !== undefined);
+    const token = "phone-test";
+    assert.equal((await core.call(3, "push.register", { kind: "fcm", token })).ok, null);
+    state.step = "change to Japanese";
+    assert.ok((await core.call(4, "prefs.set", { language: "ja" })).ok !== undefined);
+    await cloud.heard((e) => e.path === "/v1/push" && JSON.parse(e.raw).ticket === "again");
+    const requests = cloud.seen.filter((e) => e.path === "/v1/push");
+    assert.ok(requests.every((e) => e.method === "POST" && bearerOf(e) === bearerOf(requests[0])));
+    const [first, ...changes] = requests.map((e) => JSON.parse(e.raw));
+    assert.equal(first.lang, "en");
+    assert.equal(first.token, token);
+    const lookup = { kind: "language", channel: "fcm", token };
+    const change = { ...lookup, id: "one", from: "en", lang: "ja" };
+    assert.deepEqual(changes, [lookup, { ...change, ticket: "first" }, { ...change, ticket: "again" }]);
+    assert.deepEqual(cloud.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await cloud.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -2172,6 +2292,49 @@ test("live contract: where a monoid.link chat stands is read as it shows, and ag
   }
 });
 
+test("live contract: the Git identity used in every workspace is brought to a station that lacks it, and read again as the station tells of a newer one", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-git-personal-"));
+  signedIn(dataDir, station);
+  let core = new Core(dataDir, "");
+  const state = { step: "keep the roster" };
+  try {
+    // (the workspace and its station kept from before, so the station attached is the workspace's by its name)
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dataDir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, role: "owner", stations: [{ id: STATION_ID, name: "Contract Station", online: true }] }));
+    } finally {
+      db.close();
+    }
+    core = new Core(dataDir, station.origin);
+    onAbort(t, core, station, state);
+    state.step = "the Git identity";
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "zh" })).error);
+    core.send({ id: 9, subscribe: { topic: "workspace", workspace: WS } });
+    await core.waitFor((m) => m.id === 9 && viewOf(core, 9)?.name === "Contract Workspace", "the workspace");
+    assert.equal((await core.call(2, "station.connect", { station: `${WS}/${STATION_ID}` })).ok?.connecting, true);
+    await station.heard((e) => e.method === "GET" && e.path === "/events");
+    await station.heard((e) => e.method === "GET" && e.path === "/station-marks");
+    core.send({ id: 10, subscribe: { topic: "settings", scope: WS } });
+    assert.equal((await core.call(3, "gitIdentity.setPersonal", { workspace: WS, gitName: "Lin", gitEmail: "lin@example.com" })).ok?.ok, true);
+    await station.heard((e) => e.method === "PUT" && e.path === "/git-identities");
+    assert.deepEqual({ gitName: station.gitPersonal.gitName, gitEmail: station.gitPersonal.gitEmail }, { gitName: "Lin", gitEmail: "lin@example.com" });
+    station.gitPersonal = { gitName: "Ash", gitEmail: "ash@example.com", rev: station.gitPersonal.rev + 1, at: 1 };
+    station.pushSse("gitIdentity", { workspace: WS }, "git.0");
+    await core.waitFor((m) => m.id === 10 && JSON.stringify(m).includes("ash@example.com"), "the newer one read");
+    assert.deepEqual(station.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("live contract: an AI for a monoid.link chat is asked of the station a new chat goes to, and what it says comes back as it is", { timeout: 60_000 }, async (t) => {
   const station = await new Loopback().listen();
   station.projectFolders = {}; // (its overview and its account said whole: one that is not is of a station too old)
@@ -2314,7 +2477,7 @@ for (const kept of [true, false]) {
       server.pushSse("session", { key: "s-agy", runtime: "agy", process: "running", thread: 2 }, "two.1");
       server.pushSse("chat-shared", { id: "chat-after", session: "s-after", thread: 4, title: "After", lastActiveAt: 1700000000040 }, "two.2");
       const after = await core.waitFor((m) => m.id === 13 && titlesOf(m.value).includes("After"), "the stream went on");
-      assert.ok(titlesOf(after.value).includes("AGY 公司"), "its agy chat kept through runtimeCompatible()");
+      assert.ok(titlesOf(after.value).includes("AGY 公司"), "its agy chat kept");
       const stationAsks = server.seen.filter((e) => !e.path.startsWith("/v1/") && !e.upgrade);
       assert.ok(stationAsks.length >= 2);
       for (const e of stationAsks) {
@@ -2471,6 +2634,7 @@ test("live contract: POST /changed/threads and /changed/sessions send the held d
     state.step = "read changed threads and sessions after a gap";
     station.history.sessions = [{ key: "d", title: "New", runtime: "claude" }, { ...agents[1], title: "Updated" }, agents[0]];
     station.history.threads = [{ id: 4, title: "New", last: 1 }, { ...first[1], title: "Updated" }, first[0]];
+    await station.heard((e) => e.method === "GET" && e.path === "/events");
     station.pushSse("missed", {});
     const ask = await station.heard(e => list(e) && e !== initial);
     assert.equal(`${ask.method} ${ask.path}`, "POST /changed/threads");
@@ -2551,6 +2715,9 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
       await release(first);
       if (scenario === "retell") {
         // The legacy row passes through while the shared list waits. Its frame acknowledges both ordered SSE events.
+        state.step = "waiting for /events SSE before retell";
+        await station.heard((e) => e.method === "GET" && e.path === "/events");
+        state.step = "SSE processed while marks reply is held";
         station.pushSse("hidden", { thread: 2, hidden: true }, "abc.1");
         station.pushSse("chat-shared", { id: "legacy", session: "legacy", thread: 3, title: "Marks event received", lastActiveAt: 1700000000011 }, "abc.2");
         await core.waitFor((m) => m.id === 10 && m.value?.days?.some((day) => day.items.some((item) => item.title === "Marks event received")), "SSE processed while marks reply is held");
@@ -2568,6 +2735,7 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
 
       const named = scenario === "stream" ? { thread: { title: "新的排期" } } : station.stationChats[0].named;
       if (scenario === "stream") {
+        await station.heard((e) => e.method === "GET" && e.path === "/events");
         station.pushSse("chat-shared", { ...station.stationChats[0], ws: WS, named }, "abc.1");
         await core.waitFor((m) => listHas(m, 11, named.thread.title), "updated shared title");
         const language = await core.call(14, "prefs.set", { language: "en" });
@@ -3048,4 +3216,6 @@ registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID
 registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD, viewOf });
 registerMultiAccountTests({ Loopback, Core, signedIn, signedInToo, keepStorage, viewOf, onAbort, readAccountDb, settle, WS, WS_COMPANY, STATION_ID, BUILD });
 registerHubTests({ Core, viewOf, WS, BUILD });
+const pairingSource = read("cloud/src/pairing.ts");
+registerPairingTest({ Loopback, Core, signedIn, viewOf, onAbort, WS, BUILD, INSTALL: { steps: listOf(pairingSource, "cloud/src/pairing.ts", "INSTALL_STEPS"), reasons: listOf(pairingSource, "cloud/src/pairing.ts", "INSTALL_REASONS") } });
 });

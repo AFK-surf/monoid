@@ -133,6 +133,16 @@ pub fn ensure_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   job_runs::install_job_runs(db)
 }
 
+/// `opened_chats.owed` and its partial index (job_runs `opener_owed.pion`) where `reconcile_core_schema` found the
+/// store locked and left them for later: written only where missing, and the index alone is best-effort so callers are
+/// not blocked when only creating the acceleration index fails.
+pub fn ensure_opener_owed(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "opened_chats")? { return Ok(()) }
+  let _ = add_column_if_missing(db, "opened_chats", "owed", "TEXT")?
+  if !db.has_schema("index", "opened_chats_owed")? { let _ = db.exec(OPENED_CHATS_OWED_DDL) }
+  Ok(())
+}
+
 /// O(1) column migration for `threads.project_rev` (schema.ts `addProjectColumns`) on existing v13 databases opened
 /// via the v13 fast path.
 pub fn ensure_thread_project_rev_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -156,33 +166,6 @@ pub fn ensure_thread_auto_project_column(db : sql_db::Db) -> Result[Unit, sql_db
   if !db.has_schema("table", "threads")? { return Ok(()) }
   let _ = add_column_if_missing(db, "threads", "auto_project", "INTEGER NOT NULL DEFAULT 1")?
   Ok(())
-}
-
-/// Existing v13 stores opened on the fast path gain the `usage_files` counter columns matching `core_ddl.pion`.
-pub fn ensure_usage_files_counter_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  if !db.has_schema("table", "usage_files")? { return Ok(()) }
-  let cols = db.has_columns([("usage_files", "counter_cutoff"), ("usage_files", "counter_anchor"), ("usage_files", "speed")])?
-  let specs : Array[(String, String)] = [("counter_cutoff", "INTEGER"), ("counter_anchor", "TEXT"), ("speed", "TEXT")]
-  for i in 0..<specs.length() {
-    if !cols[i] {
-      match add_column_if_missing(db, "usage_files", specs[i].0, specs[i].1) {
-        Ok(_) => ()
-        Err(e) if e.message.contains("duplicate column name") => ()
-        Err(e) => return Err(e)
-      }
-    }
-  }
-  Ok(())
-}
-
-/// Existing v13 stores opened on the fast path gain `handed_over.vault_owners` matching `core_ddl.pion`.
-pub fn ensure_handed_over_vault_owners_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  if !db.has_schema("table", "handed_over")? { return Ok(()) }
-  match add_column_if_missing(db, "handed_over", "vault_owners", "TEXT") {
-    Ok(_) => Ok(())
-    Err(e) if e.message.contains("duplicate column name") => Ok(())
-    Err(e) => Err(e)
-  }
 }
 
 /// Existing v13 stores opened on the fast path gain `entries.from_bot` and a matching `merged`
@@ -424,14 +407,20 @@ let USER_FOLDERS_DDL : String = "CREATE TABLE IF NOT EXISTS folder_migrations (w
 
 /// A v13 database opened without replaying the fresh schema keeps existing pins at the top.
 pub fn ensure_pin_folders(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  let _ = db.exec(USER_FOLDERS_DDL)?
-  if db.has_schema("table","session_creators")? && db.first("SELECT 1 AS x FROM pragma_table_info('session_creators') WHERE name='initial_folder'",[] )?.is_none() {
+  let has = db.has_schemas([
+    ("table", "folder_migrations"),
+    ("table", "user_folders"),
+    ("table", "session_creators"),
+    ("table", "pins"),
+  ])?
+  if !has[0] || !has[1] {
+    let _ = db.exec(USER_FOLDERS_DDL)?
+  }
+  if has[2] && !db.has_column("session_creators", "initial_folder")? {
     let _ = db.exec("ALTER TABLE session_creators ADD COLUMN initial_folder TEXT")?
   }
-  if !db.has_schema("table", "pins")? { return Ok(()) }
-  match db.first("SELECT 1 AS x FROM pragma_table_info('pins') WHERE name = 'folder' LIMIT 1", [])? {
-    None => { let _ = db.exec("ALTER TABLE pins ADD COLUMN folder TEXT")? }
-    Some(_) => ()
+  if has[3] && !db.has_column("pins", "folder")? {
+    let _ = db.exec("ALTER TABLE pins ADD COLUMN folder TEXT")?
   }
   Ok(())
 }

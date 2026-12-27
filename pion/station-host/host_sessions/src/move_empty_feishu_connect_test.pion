@@ -168,7 +168,7 @@ test "empty feishu connect: pack_chat_connects_described, end-to-end HandOut->Ha
     here: "st-b",
     home: "ws-1",
     lang: hhp_words(),
-    shown: fn(_ : Array[String]) -> Unit { () },
+    shown: fn(_ : Array[String], _ : Array[String]) -> Unit { () },
     hold: fn(_ : String) -> Bool { true },
     release: fn(_ : String) -> Unit { () },
     machines: fn() -> Map[String, Bool] { Map::new() },
@@ -483,7 +483,7 @@ test "empty feishu connect: zero-membership letter thread workspace visibility a
   let plane = host_mesh::PlaneInbox::new()
   let ins = host_upkeep::HandIns::{
     data: dir_b, here: "st-b", home: "ws-1", lang: hhp_words(),
-    shown: fn(_) { () }, hold: fn(_) { true }, release: fn(_) { () },
+    shown: fn(_, _) { () }, hold: fn(_) { true }, release: fn(_) { () },
     machines: fn() { Map::new() }, update_holds: Mutex::new(Map::new()),
     in_index: Mutex::new(host_upkeep::HandInIndex::new()), stop: host_runtime::CancelToken::new(),
   }
@@ -638,7 +638,7 @@ test "empty feishu connect: orphan-author letters fail closed and positive reuse
   let plane = host_mesh::PlaneInbox::new()
   let ins = host_upkeep::HandIns::{
     data: dir_b, here: "st-b", home: "ws-1", lang: hhp_words(),
-    shown: fn(_) { () }, hold: fn(_) { true }, release: fn(_) { () },
+    shown: fn(_, _) { () }, hold: fn(_) { true }, release: fn(_) { () },
     machines: fn() { Map::new() }, update_holds: Mutex::new(Map::new()),
     in_index: Mutex::new(host_upkeep::HandInIndex::new()), stop: host_runtime::CancelToken::new(),
   }

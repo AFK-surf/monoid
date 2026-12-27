@@ -2,6 +2,7 @@
 // whatever a list is made over again, its parts and counts, and no clock read where this device reports nothing.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "sql"
@@ -28,7 +29,7 @@ test "a chat list projected twice counts its rows' time once" {
   let core = clw_twice(effect::Runtime::new())
   let clock = [0L]
   let work = ChatListWork::new(fn() -> Int64 { clock[0] += 60L; clock[0] })
-  gp_must(core.answer_chats_topic(1L, clw_topic(), core.own_topic_host(), work=Some(work)) is Some(protocol::CoreEvent::Value(_, _, _)), "a list")
+  gp_must(core.answer_chats_topic(1L, clw_topic(), core.own_topic_host(), work=Some(work)) is Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(_))), "a list")
   gp_must(work.makes == 2, "the list is projected twice: " + work.makes.to_string())
   // (the clock steps 60 a read: its rows from their beginning to the first body, then to the second)
   gp_must(work.rows == 120L && work.compute == 240L, "rows " + work.rows.to_string() + " of " + work.compute.to_string())
@@ -46,7 +47,7 @@ fn clw_parts(core : ClientCore, topic : protocol::Topic) -> (ChatListWork, Strin
   // (the statements by a clock that stands: they read this one no more)
   sql::statements(core.db.shell).clock = fn() -> Int64 { 0L }
   let work = core.start_chat_list_work(why="event")
-  gp_must(core.answer_chats_topic(1L, topic, core.own_topic_host(), work~) is Some(protocol::CoreEvent::Value(_, _, _)), "a list")
+  gp_must(core.answer_chats_topic(1L, topic, core.own_topic_host(), work~) is Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(_))), "a list")
   let w = match work { Some(w) => w; None => panic("reported") }
   let laps = match w.from { Some(from) => from.laps; None => panic("timed") }
   gp_must(laps.pick + laps.read + laps.build + laps.group == at[0] - at[2], "the parts are the whole time: " + (at[0] - at[2]).to_string())

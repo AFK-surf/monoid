@@ -23,7 +23,7 @@ pub let TRANSCRIPT_RETRY_MS : Int = 2000
 
 let TRANSCRIPT_RETRY_MAX_MS : Int = 60000
 
-let TRANSCRIPT_FLUSH_MS : Int = 2000
+let TRANSCRIPT_FLUSH_MS : Int = 4000
 
 fn transcript_commit_timer(rt : effect::Runtime) -> ((() -> Unit) -> (() -> Unit)) {
   fn(mark_due : () -> Unit) -> (() -> Unit) {

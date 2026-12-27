@@ -1,0 +1,71 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+/// A copy of `manifest.json` with a zero hash: tests drive the handlers natively.
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.example.chat-store",
+#|  "version": "0.1.0",
+#|  "name": "A chat's own notes",
+#|  "summary": "Keeps notes for the chat that calls it, sealed on disk and out of every other chat's reach.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "tools": "v1.1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": {
+#|    "tools": [
+#|      {
+#|        "name": "note_put",
+#|        "description": "Keep a note for this chat.",
+#|        "inputSchema": {
+#|          "type": "object",
+#|          "required": ["key", "value"],
+#|          "properties": { "key": { "type": "string" }, "value": { "type": "string" } }
+#|        }
+#|      },
+#|      {
+#|        "name": "note_get",
+#|        "description": "Read a note of this chat.",
+#|        "inputSchema": { "type": "object", "required": ["key"], "properties": { "key": { "type": "string" } } }
+#|      },
+#|      {
+#|        "name": "note_del",
+#|        "description": "Remove a note of this chat.",
+#|        "inputSchema": { "type": "object", "required": ["key"], "properties": { "key": { "type": "string" } } }
+#|      }
+#|    ]
+#|  },
+#|  "capabilities": { "kv": { "scope": "workspace", "maxBytes": 256 } },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 2000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+#|}
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn tool(h : harness::Harness, name : String, key : String, value : String) -> harness::Outcome {
+  h.call(proto::OP_TOOL_CALL, proto::obj([("tool", proto::js(name)), ("args", proto::obj([("key", proto::js(key)), ("value", proto::js(value))]))]))
+}
+
+test "chat_store: each chat keeps its own notes, held to the plugin's bytes a chat" {
+  let h = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  let read = fn() -> String { proto::json_text(tool(h, "note_get", "n", "").data()) }
+  h.in_chat("a")
+  ck(read() == "{\"value\":null}" && tool(h, "note_put", "n", "first").is_done() && read() == "{\"value\":\"first\"}", "kept: " + read())
+  h.in_chat("b")
+  ck(read() == "{\"value\":null}", "another chat's is its own: " + read())
+  let mut long = ""
+  for _ in 0..<200 {
+    long = long + "x"
+  }
+  ck(tool(h, "note_put", "n", long).is_done(), "a full store there")
+  h.in_chat("a")
+  ck(tool(h, "note_put", "m", long).is_done(), "leaves this one its room")
+  ck(tool(h, "note_put", "o", long).error_code() == "kv_quota", "and each is held to it")
+  ck(tool(h, "note_del", "n", "").is_done() && read() == "{\"value\":null}", "removed")
+  ck(h.kv.length() == 0, "nothing of it in the workspace's store")
+  h.in_chat("")
+  ck(tool(h, "note_get", "n", "").error_code() == "no_chat", "no chat, no store")
+}

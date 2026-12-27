@@ -11,6 +11,16 @@ import "station_sys"
 
 fn mt_check(ok : Bool, why : String) -> Unit { if !ok { panic(why) } }
 
+fn cmft_target_of(j : base_codec::Json) -> Option[CmftTarget] {
+  if !(j is Obj(_)) { return None }
+  let profiles = match prop(j, "profiles") { Arr(_) => Some(string_items(prop(j, "profiles"))); _ => None }
+  Some(CmftTarget::{ runtime: field(j, "runtime"), model: optional(field(j, "model")), effort: field(j, "effort"), profiles, from_bind: prop(j, "fromBind") is Bool(true) })
+}
+
+fn cmft_tier_landed(db : sql_db::Db, key : String, target : CmftTarget) -> Bool {
+  match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => cmft_row_landed(db, r, target); _ => false }
+}
+
 fn mt_pinned(row : Map[String, base_codec::Json]) -> Bool { sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 1.0 }
 
 fn mt_tier(cfg : base_codec::Json, tier : String) -> base_codec::Json {

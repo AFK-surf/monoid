@@ -114,6 +114,71 @@ test "net: resolved addresses are re-checked (DNS rebinding)" {
   ck(check_resolved(net_manifest(true), NetKind::Http, "127.0.0.1").is_err(), "loopback never ok")
 }
 
+fn picked(m : Manifest, url : String, ips : Array[String], opts : NetOpts) -> String {
+  let u = match parse_url(url) {
+    Ok(u) => u
+    Err(e) => panic(e)
+  }
+  match check_resolved_for(m, NetKind::Http, u, ips, opts) {
+    Ok(ip) => ip
+    Err(e) => e.code
+  }
+}
+
+test "net: on a person's own device a name over TLS may resolve to the address their proxy made up" {
+  let m = net_manifest(false)
+  let app = NetOpts::local([])
+  let at = "https://api.linear.app/issues"
+  ck(picked(m, at, ["93.184.216.34", "93.184.216.35"], app) == "93.184.216.34", "the first of public ones")
+  ck(picked(m, at, [], app) == "dns", "none")
+  for ip in ["198.18.0.1", "198.18.0.0", "198.19.255.255"] {
+    ck(picked(m, at, [ip], app) == ip, "made up: " + ip)
+    ck(picked(m, "wss://api.linear.app/issues", [ip], app) == ip, "a WebSocket over TLS: " + ip)
+    // (a station, a literal address, and plain text)
+    ck(picked(m, at, [ip], NetOpts::station()) == "ssrf_blocked", "a station refuses " + ip)
+    ck(picked(m, "https://" + ip + "/issues", [ip], app) == "ssrf_blocked", "a literal " + ip)
+    ck(picked(m, "http://api.linear.app/issues", [ip], app) == "ssrf_blocked", "plain http to " + ip)
+    ck(picked(m, "ws://api.linear.app/issues", [ip], app) == "ssrf_blocked", "plain ws to " + ip)
+    ck(out_code(m, "https://" + ip + "/issues") == "ssrf_blocked", "never opened: " + ip)
+    ck(check_resolved(m, NetKind::Http, ip) is Err(_), "a station's own check: " + ip)
+  }
+  // (the made-up IPv6 beside it is passed over in either order; alone it is a private network's)
+  for six in ["fc00::1", "fc00:3fff:ffff::1"] {
+    ck(picked(m, at, [six, "198.18.0.7"], app) == "198.18.0.7", "passed over: " + six)
+    ck(picked(m, at, ["198.18.0.7", six], app) == "198.18.0.7", "passed over after: " + six)
+    ck(picked(m, at, [six], app) == "ssrf_blocked", "alone: " + six)
+    ck(picked(m, at, [six, "93.184.216.34"], app) == "ssrf_blocked", "beside a public one: " + six)
+  }
+  for ip in [
+    "10.0.0.8", "172.16.0.1", "192.168.1.1", "100.64.0.1", "127.0.0.1", "169.254.169.254", "0.0.0.0", "::1", "fe80::1", "fc00:4000::1",
+    "fd00::1", "::ffff:198.18.0.1", "64:ff9b::c612:1", "2002:c612:1::", "garbage",
+  ] {
+    ck(picked(m, at, [ip], app) == "ssrf_blocked", "refused: " + ip)
+    ck(picked(m, at, ["198.18.0.1", ip], app) == "ssrf_blocked", "refused beside a made-up one: " + ip)
+    ck(picked(m, at, [ip, "198.18.0.1"], app) == "ssrf_blocked", "refused before a made-up one: " + ip)
+  }
+  let u = match parse_url("https://linear.app/login") {
+    Ok(u) => u
+    Err(e) => panic(e)
+  }
+  ck(check_public_resolved(u, ["198.18.0.1"], app) is Ok("198.18.0.1"), "a sign-in's address the same")
+  ck(check_public_resolved(u, ["198.18.0.1"], NetOpts::station()) is Err(_) && check_public_resolved(u, ["198.18.0.1", "10.0.0.1"], app) is Err(_), "and as strictly")
+}
+
+test "net: a plugin reaches no further where every address it names was named before" {
+  let was = ["https://api.example.com/*", "https://*.files.example.com/a/*", "https://one.example.com/x"]
+  for now in [[], was, ["https://api.example.com/v1/*"], ["https://api.example.com/user"], ["https://a.files.example.com/a/b"], ["https://*.b.files.example.com/a/*"], ["https://one.example.com/x"]] {
+    ck(outbound_within(now, was), "no further: " + now.join(" "))
+  }
+  for now in [
+    "https://new.example.com/*", "https://api.example.com:8443/*", "wss://api.example.com/*", "https://*.api.example.com/*", "https://files.example.com/a/*",
+    "https://*.files.example.com/*", "https://evilfiles.example.com/a/b", "https://one.example.com/*", "https://one.example.com/xy", "https://*.example.com/*", "not a template",
+  ] {
+    ck(!outbound_within([now], was) && !outbound_within(["https://api.example.com/*", now], was), "further: " + now)
+  }
+  ck(!outbound_within(["https://api.example.com/*"], []), "from nothing")
+}
+
 test "net: secrets go only to their exact hosts over TLS" {
   let m = net_manifest(false)
   let u = match parse_url("https://api.linear.app/issues") {

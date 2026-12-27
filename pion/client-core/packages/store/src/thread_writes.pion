@@ -100,9 +100,24 @@ fn thread_watch_write(db : sql::Sql, st : String, before : Int64, result : sql::
   db.watch_written("thread", st, before, thread_list_trusted(db) && result is sql::SqlResult::Ok(_))
 }
 
-fn thread_written(db : sql::Sql, st : String, id : Int, kind : String, before : Int64, result : sql::SqlResult[Int]) -> Unit {
-  if result is sql::SqlResult::Ok(_) {
-    if kind == "water" { thread_surface_gen_preserved(db, before) } else { thread_surface_gen_written(db, before, st, [id]) }
+fn thread_written(
+  db : sql::Sql,
+  st : String,
+  id : Int,
+  kind : String,
+  before : Int64,
+  result : sql::SqlResult[Int],
+  surface_preserved : Bool = false,
+  surfaces : Option[Array[(Int, Option[String])]] = None,
+) -> Unit {
+  if result is sql::SqlResult::Ok(n) {
+    if kind == "water" || surface_preserved {
+      thread_surface_gen_preserved(db, before)
+    } else if surfaces is Some(ss) && n == 1 {
+      thread_surface_gen_updated(db, before, st, ss)
+    } else {
+      thread_surface_gen_written(db, before, st, [id])
+    }
   }
   guard thread_watch_write(db, st, before, result) is Some(records) else { return }
   if kind != "removed" && !(result is sql::SqlResult::Ok(1)) { return }
@@ -199,10 +214,19 @@ fn run_thread_sql(b : sql::Burst, statement : String, params : Array[base_codec:
   (before, result)
 }
 
-pub fn thread_run(b : sql::Burst, st : String, id : Int, kind : String, statement : String, params : Array[base_codec::Json] = []) -> sql::SqlResult[Int] {
+pub fn thread_run(
+  b : sql::Burst,
+  st : String,
+  id : Int,
+  kind : String,
+  statement : String,
+  params : Array[base_codec::Json] = [],
+  surface_preserved : Bool = false,
+  surfaces : Option[Array[(Int, Option[String])]] = None,
+) -> sql::SqlResult[Int] {
   let (before, result) = run_thread_sql(b, statement, params)
   if b.db.has_soon_open() && replaces_json(kind, statement) && result is sql::SqlResult::Ok(_) { thread_json_edit(b.db, st, id, None) }
-  thread_written(b.db, st, id, kind, before, result)
+  thread_written(b.db, st, id, kind, before, result, surface_preserved=surface_preserved, surfaces=surfaces)
   result
 }
 
@@ -210,16 +234,40 @@ pub fn thread_run(b : sql::Burst, st : String, id : Int, kind : String, statemen
 /// table's generation once, so the watch takes it as one accounted-for step and records each of its rows as
 /// `thread_run` records one. Where it changed fewer rows than it names, which ones is not known: every one is
 /// recorded, which a reader takes only as a reason to read again.
-pub fn thread_run_batch(b : sql::Burst, st : String, ids : Array[Int], kind : String, statement : String, params : Array[base_codec::Json] = []) -> sql::SqlResult[Int] {
+pub fn thread_run_batch(
+  b : sql::Burst,
+  st : String,
+  ids : Array[Int],
+  kind : String,
+  statement : String,
+  params : Array[base_codec::Json] = [],
+  surface_preserved : Bool = false,
+  surfaces : Option[Array[(Int, Option[String])]] = None,
+) -> sql::SqlResult[Int] {
   let (before, result) = run_thread_sql(b, statement, params)
   if b.db.has_soon_open() && replaces_json(kind, statement) && result is sql::SqlResult::Ok(_) { for id in ids { thread_json_edit(b.db, st, id, None) } }
-  threads_written(b.db, st, ids, kind, before, result)
+  threads_written(b.db, st, ids, kind, before, result, surface_preserved=surface_preserved, surfaces=surfaces)
   result
 }
 
-fn threads_written(db : sql::Sql, st : String, ids : Array[Int], kind : String, before : Int64, result : sql::SqlResult[Int]) -> Unit {
-  if result is sql::SqlResult::Ok(_) {
-    if kind == "water" { thread_surface_gen_preserved(db, before) } else { thread_surface_gen_written(db, before, st, ids) }
+fn threads_written(
+  db : sql::Sql,
+  st : String,
+  ids : Array[Int],
+  kind : String,
+  before : Int64,
+  result : sql::SqlResult[Int],
+  surface_preserved : Bool = false,
+  surfaces : Option[Array[(Int, Option[String])]] = None,
+) -> Unit {
+  if result is sql::SqlResult::Ok(n) {
+    if kind == "water" || surface_preserved {
+      thread_surface_gen_preserved(db, before)
+    } else if surfaces is Some(ss) && n == ids.length() {
+      thread_surface_gen_updated(db, before, st, ss)
+    } else {
+      thread_surface_gen_written(db, before, st, ids)
+    }
   }
   guard thread_watch_write(db, st, before, result) is Some(records) else { return }
   if kind != "removed" && (result is sql::SqlResult::Ok(0)) { return }

@@ -28,7 +28,8 @@ export class MeshRelayEvents {
     let stopped = false;
     let controller: ReadableStreamDefaultController<Uint8Array>;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
-    const stop = () => { stopped = true; this.#listeners.delete(listener); clearInterval(heartbeat); };
+    const detach = () => { this.#listeners.delete(listener); clearInterval(heartbeat); heartbeat = undefined; };
+    const stop = () => { stopped = true; pending = undefined; detach(); };
     const flush = () => {
       if (stopped || !pending || (controller.desiredSize ?? 0) <= 0) return;
       const frame = pending; pending = undefined;
@@ -38,15 +39,16 @@ export class MeshRelayEvents {
       catch { stop(); }
     };
     const listener: Listener = { node, generation, update: relays => {
-      if (stopped) return;
+      if (stopped || ending) return;
       pending = encoder.encode(JSON.stringify({ relays }) + "\n");
       ending = !relays.some(r => r.node === node && r.generation === generation);
+      if (ending) detach();
       flush();
     } };
     return new ReadableStream<Uint8Array>({
       start: value => {
         controller = value; this.#listeners.add(listener); listener.update(initial);
-        if (!stopped) heartbeat = setInterval(() => { if (!pending && !stopped) { pending = HEARTBEAT; flush(); } }, 20_000); // timer: keep the stream alive without reading the registry again.
+        if (!stopped && !ending) heartbeat = setInterval(() => { if (!pending && !stopped && !ending) { pending = HEARTBEAT; flush(); } }, 20_000); // timer: keep the stream alive without reading the registry again.
       },
       pull: flush,
       cancel: stop,

@@ -9,8 +9,8 @@ import "utf16"
 import "view"
 
 // 远程's machines (`Place("remote")`'s canvas while no tab is shown, beside its list: remote_arc_node): 在线机器, a line
-// each pressed whole to connect (remote_launcher_node's remote_connect_machines_node), as few or as many as they are;
-// words to find them by only past a few machines. What is open and what runs on them is the list's, never listed here again. What is opened
+// each pressed whole to connect (remote_launcher_node's remote_connect_machines_node), as few or as many as they are,
+// those offline counted under them; words to find them by only past a few machines. What is open and what runs on them is the list's, never listed here again. What is opened
 // from here goes to 远程's tabs.
 
 ///|
@@ -41,8 +41,9 @@ fn remote_hub_open_pages() -> Array[sfbase::Page] {
 ///|
 /// 远程's machines as a page in `v` (a desktop's canvas while no tab is shown: remote_arc_canvas_node), over `src`, its
 /// frame `frame` (`width`: the pane's), `on_back` where it is gone back from, `said` what it says of itself told (a
-/// frame's bar), `shown` whether it shows (none: what holds it says, else as shown): 在线机器 alone, a line each, past a
-/// few the filter's line; what is open and what runs is the list's beside it (remote_arc_node), never here again.
+/// frame's bar), `shown` whether it shows (none: what holds it says, else as shown): 在线机器, a line each, and those
+/// offline under them, past a few the filter's line; what is open and what runs is the list's beside it
+/// (remote_arc_node), never here again.
 pub fn remote_hub_node(v : view::View, src : sfbase::Source, ws : () -> String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, shown? : () -> Bool) -> Unit {
   match shown {
     Some(f) => v.lends(sfbase::page_shows_lent, f) |> ignore
@@ -90,12 +91,7 @@ pub fn remote_hub_node(v : view::View, src : sfbase::Source, ws : () -> String, 
     if m.filters() && !head_holds() {
       out.push("find")
     }
-    if m.stations.get().is_empty() || m.listed().is_empty() {
-      out.push("empty")
-    }
-    if !m.listed().is_empty() {
-      out.push("machines")
-    }
+    out.push(if m.listed().is_empty() && m.away_listed().is_empty() { "empty" } else { "machines" })
     out
   }
   sf::page_node(v, fn() { sf::t("web-pages.remote.connect") }, blocks, fn(b, key) {
@@ -106,7 +102,7 @@ pub fn remote_hub_node(v : view::View, src : sfbase::Source, ws : () -> String, 
       }, loc="src/sfpages/remote_hub_node.pion@stillfail")
       |> ignore
     } else if key == "empty" {
-      remote_hub_empty_node(b, ws, fn() { m.stations.get().is_empty() })
+      remote_hub_empty_node(b, ws, fn() { m.stations.get().is_empty() && m.away.get().is_empty() })
     } else {
       // (its lines' grounds reaching past the page's words' line, their words on it)
       b.box(fn(c) {
@@ -125,7 +121,8 @@ pub fn remote_hub_node(v : view::View, src : sfbase::Source, ws : () -> String, 
 }
 
 ///|
-/// `s` made as wide and high as a row's × around a ring in its place (`row_icon`), while its end is on its way.
+/// `s` made as wide and high as a row's key around a ring in the place one would have (`row_icon`), while what it stands
+/// for is on its way to its end.
 fn remote_ring_box(s : view::View) -> view::View {
   let pad = (row_key_side - row_icon) / 2.0
   s.padding(.Is((pad, pad, pad, pad)), loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
@@ -179,11 +176,9 @@ fn remote_hub_row_node(row : view::View, src : sfbase::Source, ws : () -> String
     }, chevron=false, control=fn(c) {
       // (on one line: as high as its × whether it shows or not, so the line keeps its height under the pointer)
       c.min_height(.By(fn() { if one_line() { Some(row_key_side) } else { Option::None } }), loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
-      // (its end on its way: a ring in the ×'s place, seen whether or not it is pointed at)
-      let doing = fn() { remote_row_doing(src, item()) }
-      c.show(doing, fn(s) { sf::spinner_node(remote_ring_box(s), size=row_icon, loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore }, loc="src/sfpages/remote_hub_node.pion@stillfail")
-      c.show(fn() { key_shows() && !doing() }, fn(k) {
-        remote_close_key_node(k, fn() { remote_close_label(item()) + " " + item().title }, fn() { remote_row_close(src, signals::untracked(ws), signals::untracked(item)) }, tips, disabled=doing)
+      // (a tab or a window of its own, gone as it is pressed: its end never on its way)
+      c.show(key_shows, fn(k) {
+        remote_close_key_node(k, fn() { remote_close_label(item()) + " " + item().title }, fn() { remote_row_close(src, signals::untracked(ws), signals::untracked(item)) }, tips)
       }, loc="src/sfpages/remote_hub_node.pion@stillfail")
     }, loc="src/sfpages/remote_hub_node.pion@stillfail")
   }, loc="src/sfpages/remote_hub_node.pion@stillfail")
@@ -296,13 +291,6 @@ pub fn remote_live_open_one(src : sfbase::Source, rows : () -> Array[RemoteRow])
   if rs.length() == 1 {
     remote_row_open(src, rs[0])
   }
-}
-
-///|
-/// Whether the one the line says is being closed (its end on its way: its × a ring meanwhile), where only one is.
-pub fn remote_live_ending(src : sfbase::Source, rows : () -> Array[RemoteRow]) -> Bool {
-  let rs = rows()
-  rs.length() == 1 && remote_row_doing(src, rs[0])
 }
 
 ///|

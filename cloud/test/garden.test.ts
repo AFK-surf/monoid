@@ -177,7 +177,7 @@ test("Garden connect, finish, pending/denied/expired/initiator checks, disconnec
   assert.equal(((await denied.json()) as { error: string }).error, "garden_denied");
   assert.equal((await owner("POST", `${root}/garden/finish`)).status, 409);
 
-  // expired_token clears the grant and returns 409 garden_expired.
+  // expired_token returns 409 garden_expired without deleting an in-flight grant.
   assert.equal((await owner("POST", `${root}/garden/connect`)).status, 200);
   garden.state.tokenStatus = 400;
   garden.state.tokenBody = { error: "expired_token" };
@@ -522,4 +522,175 @@ test("Garden device access: upgrade check, missing required grant revokes withou
   // Admin's fast grant is still the active one (admin can poll 202, owner gets 403).
   assert.equal((await admin("POST", `${root}/garden/finish`)).status, 202);
   assert.equal((await owner("POST", `${root}/garden/finish`)).status, 403);
+});
+
+test("Concurrent finish expiry race keeps in-flight grant consumable without revoking approved token, while disconnect still blocks", async (t) => {
+  const garden = fakeGarden();
+  const h = await harness({ garden: { respond: garden.respond } });
+  t.after(() => h.close());
+
+  const owner = h.as(await h.login("alice"));
+  const ws = ((await (await owner("POST", "/v1/workspaces", { name: "RaceTest" })).json()) as { id: string }).id;
+  const root = `/v1/workspaces/${ws}`;
+
+  // 1. Two concurrent finish calls A and B read the same grant. B gets upstream expired_token first;
+  //    A receives a newly minted token moments later and must still bind cleanly with zero revocations.
+  garden.state.startBody.device_code = "dev_code_race";
+  assert.equal((await owner("POST", `${root}/garden/connect`)).status, 200);
+
+  let releaseA!: () => void;
+  const gateA = new Promise<void>((resolve) => {
+    releaseA = resolve;
+  });
+  let seenA!: () => void;
+  const waitSeenA = new Promise<void>((resolve) => {
+    seenA = resolve;
+  });
+  let tokenCalls = 0;
+  garden.state.onToken = async () => {
+    tokenCalls += 1;
+    if (tokenCalls === 1) {
+      seenA();
+      await gateA;
+      garden.state.tokenStatus = 200;
+      garden.state.tokenBody = {
+        access_token: TOKEN_1,
+        tenant_id: "ten_race",
+        tenant_slug: "race-org",
+        principal_id: "prn_race",
+        handle: "race-bot",
+        token_id: "tok_race_1",
+        granted_access: [{ scope: { kind: "workspace" }, permissions: [{ action: "chat.create" }] }],
+      };
+      return;
+    }
+    garden.state.tokenStatus = 400;
+    garden.state.tokenBody = { error: "expired_token" };
+  };
+
+  const finishAPromise = owner("POST", `${root}/garden/finish`);
+  await waitSeenA;
+
+  const finishB = await owner("POST", `${root}/garden/finish`);
+  assert.equal(finishB.status, 409);
+  assert.equal(((await finishB.json()) as { error: string }).error, "garden_expired");
+
+  releaseA();
+  const finishA = await finishAPromise;
+  garden.state.onToken = null;
+  assert.equal(finishA.status, 200);
+  assert.equal(((await finishA.json()) as { garden: { handle: string } }).garden.handle, "race-bot");
+
+  const view = (await (await owner("GET", root)).json()) as { garden?: { handle: string } };
+  assert.equal(view.garden?.handle, "race-bot");
+  const revocations = garden.calls.filter((c) => c.method === "DELETE" && c.path.startsWith("/api/v1/tokens/"));
+  assert.equal(revocations.length, 0);
+
+  // 2. Explicit disconnect during an in-flight finish still cancels the grant and revokes the late token.
+  garden.state.startBody.device_code = "dev_code_disc";
+  assert.equal((await owner("POST", `${root}/garden/connect`)).status, 200);
+
+  let releaseLate!: () => void;
+  const gateLate = new Promise<void>((resolve) => {
+    releaseLate = resolve;
+  });
+  let seenLate!: () => void;
+  const waitSeenLate = new Promise<void>((resolve) => {
+    seenLate = resolve;
+  });
+  garden.state.onToken = async () => {
+    seenLate();
+    await gateLate;
+    garden.state.tokenStatus = 200;
+    garden.state.tokenBody = {
+      access_token: TOKEN_2,
+      tenant_id: "ten_race",
+      tenant_slug: "race-org",
+      principal_id: "prn_late",
+      handle: "late-bot",
+      token_id: "tok_late_2",
+      granted_access: [{ scope: { kind: "workspace" }, permissions: [{ action: "chat.create" }] }],
+    };
+  };
+
+  const lateFinishPromise = owner("POST", `${root}/garden/finish`);
+  await waitSeenLate;
+
+  const disc = await owner("DELETE", `${root}/garden`);
+  assert.equal(disc.status, 200);
+
+  releaseLate();
+  const lateFinish = await lateFinishPromise;
+  garden.state.onToken = null;
+  assert.equal(lateFinish.status, 409);
+  assert.equal(((await lateFinish.json()) as { error: string }).error, "garden_not_started");
+
+  const lateRevoke = garden.calls.at(-1)!;
+  assert.equal(lateRevoke.method, "DELETE");
+  assert.equal(lateRevoke.path, "/api/v1/tokens/tok_late_2");
+  assert.equal(lateRevoke.auth, `Bearer ${TOKEN_2}`);
+
+  const afterDisc = (await (await owner("GET", root)).json()) as { garden?: unknown };
+  assert.equal(afterDisc.garden, undefined);
+});
+
+test("Attachments go to Garden only once a manager said so: unanswered none, asked again for another Garden workspace", async (t) => {
+  const garden = fakeGarden();
+  const h = await harness({ garden: { respond: garden.respond } });
+  t.after(() => h.close());
+  const owner = h.as(await h.login("alice"));
+  const member = h.as(await h.login("bob"));
+  const ws = ((await (await owner("POST", "/v1/workspaces", { name: "Example" })).json()) as { id: string }).id;
+  assert.equal((await owner("POST", `/v1/workspaces/${ws}/members`, { emails: ["bob@example.test"], role: "member" })).status, 200);
+  const root = `/v1/workspaces/${ws}`;
+  const said = async (as: typeof owner) => ((await (await as("GET", root)).json()) as { garden?: { files?: boolean } }).garden;
+  // (the list of an account's workspaces says the same as the workspace itself)
+  const listed = async (as: typeof owner) => ((await (await as("GET", "/v1/me")).json()) as { workspaces: { id: string; garden?: { files?: boolean } }[] }).workspaces.find((w) => w.id === ws)!.garden;
+  const put = (as: typeof owner, files: unknown) => as("PUT", `${root}/garden/files`, { files });
+  const join = async () => {
+    assert.equal((await owner("POST", `${root}/garden/connect`)).status, 200);
+    assert.equal((await owner("POST", `${root}/garden/finish`)).status, 200);
+  };
+
+  // Nothing connected: nothing to answer.
+  const none = await put(owner, true);
+  assert.equal(none.status, 409);
+  assert.equal(((await none.json()) as { error: string }).error, "garden_not_connected");
+
+  const full = await enrollAndConnectStation(h, owner, ws);
+  await full.readState();
+  await join();
+  const files = async () => ((await full.readState()).garden as { files?: boolean } | undefined)?.files;
+
+  // Connected and unanswered: said as unanswered, and the station is not told to upload.
+  assert.ok(!("files" in (await said(owner))!));
+  assert.ok(!("files" in (await listed(owner))!));
+  assert.equal(await files(), undefined);
+
+  // Only a manager answers, with yes or no.
+  assert.equal((await put(member, true)).status, 403);
+  assert.equal((await put(owner, "yes")).status, 400);
+  assert.ok(!("files" in (await said(owner))!));
+
+  assert.equal((await put(owner, true)).status, 200);
+  assert.equal(await files(), true);
+  assert.equal((await said(member))!.files, true);
+  assert.equal((await listed(member))!.files, true);
+
+  // The same Garden workspace connected again keeps the answer.
+  await join();
+  assert.equal(await files(), true);
+
+  assert.equal((await put(owner, false)).status, 200);
+  assert.equal(await files(), undefined);
+  assert.equal((await said(owner))!.files, false);
+  assert.equal((await listed(owner))!.files, false);
+
+  // Another one, read by other people, is asked about again.
+  assert.equal((await put(owner, true)).status, 200);
+  assert.equal(await files(), true);
+  garden.state.tokenBody = { ...garden.state.tokenBody, tenant_id: "ten_2", tenant_slug: "other", token_id: "tok_id_2", access_token: TOKEN_2 };
+  await join();
+  assert.equal(await files(), undefined);
+  assert.ok(!("files" in (await said(owner))!));
 });

@@ -1,4 +1,6 @@
 import "host_http"
+import "host_shim"
+import "station_sys"
 
 test "a closed HTTP reply channel fails the request" {
   let ch : Channel[host_http::Reply] = Channel::new(1)
@@ -18,4 +20,26 @@ test "a stale question requires the specific MCP error on HTTP 200" {
     status: 200,
     body: "{\"result\":{\"isError\":true,\"content\":[{\"text\":\"unexpected error\"}]}}"
   }), "unrelated error")
+}
+
+test "HubTestRig::start registers member_q before returning across rapid restarts" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<5 {
+      let rig1 = HubTestRig::start(w, s, auto_serving=false)
+      let registered = rig1.member_q.with_lock(fn(q) { q.is_some() })
+      debug_assert(registered, "member_q must be registered before HubTestRig::start returns")
+      rig1.serving()
+      let (st1, body1) = rig1.member_req("GET", "/chats", "")
+      debug_assert(st1 == 200, "member_req after start failed: " + st1.to_string() + " " + body1)
+      let data = rig1.data
+      rig1.stop_keep_dir()
+
+      let rig2 = HubTestRig::start_in_dir(w, s, data)
+      let (st2, body2) = rig2.member_req("GET", "/chats", "")
+      debug_assert(st2 == 200, "member_req after restart failed: " + st2.to_string() + " " + body2)
+      rig2.close()
+    }
+  })
 }

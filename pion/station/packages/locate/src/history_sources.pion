@@ -43,7 +43,7 @@ pub fn HistoryRuntimeSources::open(
   db : sql_db::Db,
   key : base_codec::Json,
 ) -> Result[HistoryRuntimeSources, sql_db::SqlError] {
-  let found = db.all("SELECT * FROM sessions WHERE key = ?", [key])?
+  let found = db.all("SELECT runtime_session_id, runtime, profile FROM sessions WHERE key = ?", [key])?
   if found.length() == 0 {
     return Ok(
       HistoryRuntimeSources::{

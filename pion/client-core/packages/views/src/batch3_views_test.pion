@@ -472,7 +472,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("search failed")
   }
-  let sr_txt = base_codec::json_stringify(sr)
+  let sr_txt = core_bus::search_view_to_json(sr)
   assert(sr_txt.contains("Pion Search Target") && sr_txt.contains("Pion stage2e message match"))
   assert(sr_txt.contains("OfflineBox"))
 

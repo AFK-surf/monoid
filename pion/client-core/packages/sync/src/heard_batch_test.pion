@@ -91,6 +91,10 @@ fn hb_group(writes : Bool) -> Unit {
   let usual_gen = store::choice_usual_pref_gen(core.db)
   let start = sh.ran.length()
   for wave in 0..<HB_WAVES {
+    // Bypass the 50s burst throttle on waves after the first so this test exercises multi-wave SQL batching.
+    if writes && wave > 0 {
+      for ev in events { ev.mirror.heard_saved = None }
+    }
     hb_wave(events, wave, writes)
     // (each station's position read back as it moved, from memory: no statement)
     let reads = sh.ran.length()
@@ -143,6 +147,7 @@ test "heard batch: a position deleted, or its workspace dropped, is never writte
   hb_must(hb_reopen(sh, "heard-batch-forget", events[0].heard_address()) == Some(hb_id(0, 0)), "the others kept")
   hb_must(hb_reopen(sh, "heard-batch-forget", events[2].heard_address()) == Some(hb_id(0, 2)), "the others kept (2)")
   // (a workspace dropped deletes its preferences whole: what was held of it goes too)
+  for ev in events { ev.mirror.heard_saved = None }
   hb_wave(events, 1, true)
   hb_must(store::heard_pending_count(core.db) == 3, "three held again")
   hb_ok(exec_drop_workspace_sql(core.db, "ws", []), "drop")

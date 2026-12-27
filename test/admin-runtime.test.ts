@@ -2048,3 +2048,289 @@ test("an invite code's links not a list are left out, its URL kept", async () =>
   assert.equal(made.url, "https://x.test/?invite=C");
   assert.equal("links" in made, false);
 });
+
+/** Deterministic timer registry for event-socket lifecycle tests (no real waits). */
+function fakeTimers() {
+  const real = {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    setInterval: globalThis.setInterval,
+    clearInterval: globalThis.clearInterval,
+  };
+  let nextId = 1;
+  const timeouts = new Map<number, { fn: () => void; ms: number }>();
+  const intervals = new Map<number, { fn: () => void; ms: number }>();
+  globalThis.setTimeout = ((fn: () => void, ms = 0) => {
+    const id = nextId++;
+    timeouts.set(id, { fn, ms });
+    return id as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout> | undefined) => {
+    timeouts.delete(id as unknown as number);
+  }) as typeof clearTimeout;
+  globalThis.setInterval = ((fn: () => void, ms = 0) => {
+    const id = nextId++;
+    intervals.set(id, { fn, ms });
+    return id as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((id: ReturnType<typeof setInterval> | undefined) => {
+    intervals.delete(id as unknown as number);
+  }) as typeof clearInterval;
+  return {
+    timeouts,
+    intervals,
+    restore() {
+      Object.assign(globalThis, real);
+    },
+  };
+}
+
+/** Fake WebSocket registry that exposes open/message/drop hooks and close counts. */
+function fakeSockets() {
+  const created: {
+    url: string;
+    protocols: string[];
+    closed: boolean;
+    closeCount: number;
+    open(): void;
+    message(data: string): void;
+    drop(): void;
+  }[] = [];
+  const made: (() => void)[] = [];
+  class FakeSocket {
+    readyState = 0;
+    onopen: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    onmessage: ((e: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    private rec: (typeof created)[number];
+    constructor(url: string, protocols: string[] = []) {
+      const rec = {
+        url,
+        protocols,
+        closed: false,
+        closeCount: 0,
+        open: () => { this.readyState = 1; this.onopen?.(); },
+        message: (data: string) => { this.onmessage?.({ data }); },
+        drop: () => { this.readyState = 3; this.onclose?.(); },
+      };
+      this.rec = rec;
+      created.push(rec);
+      for (const f of made.splice(0)) f();
+    }
+    send() {}
+    close() {
+      this.rec.closed = true;
+      this.rec.closeCount++;
+      this.readyState = 3;
+      this.onclose?.();
+    }
+    static OPEN = 1;
+  }
+  const orig = globalThis.WebSocket;
+  Object.assign(globalThis, { WebSocket: FakeSocket });
+  return {
+    created,
+    nextSocket: () => new Promise<void>((r) => made.push(r)),
+    restore: () => { Object.assign(globalThis, { WebSocket: orig }); },
+  };
+}
+
+test("signing out or signing in again stops the previous sign-in's event socket and timers, and never leaks into the next", async () => {
+  const timers = fakeTimers();
+  const sockets = fakeSockets();
+  try {
+    const { idb } = browser();
+    answer = () => json({ users: [] });
+
+    // Sign-out in another tab immediately closes the active socket and clears its heartbeat and idle timers.
+    let { store } = await signedIn(idb, [account({ session: "01OLD", access: "a1" })]);
+    store.knownOperator("op", "yes");
+    let opened = sockets.nextSocket();
+    let unfollowOld = store.follow("op");
+    await opened;
+    const ws1 = sockets.created[0]!;
+    assert.ok(ws1.protocols.includes("stillfail-token.a1"));
+    ws1.open();
+    assert.equal(timers.intervals.size, 1, "heartbeat active while open");
+    assert.equal(timers.timeouts.size, 1, "idle timer active while open");
+
+    await otherTab(idb, []);
+    assert.equal(ws1.closed, true, "socket closed immediately on sign-out");
+    assert.equal(timers.intervals.size, 0, "heartbeat cleared on sign-out");
+    assert.equal(timers.timeouts.size, 0, "idle and retry timers cleared on sign-out");
+    ws1.drop();
+    assert.equal(timers.timeouts.size, 0, "late close schedules no reconnect after sign-out");
+    unfollowOld();
+
+    // Re-sign-in stops the old socket, drops late messages from it, and keeps a stale unfollow from closing the new socket.
+    ({ store } = await signedIn(idb, [account({ session: "01OLD", access: "a1" })]));
+    store.knownOperator("op", "yes");
+    opened = sockets.nextSocket();
+    unfollowOld = store.follow("op");
+    await opened;
+    const wsOld = sockets.created[1]!;
+    wsOld.open();
+    assert.equal(timers.intervals.size, 1);
+    assert.equal(timers.timeouts.size, 1);
+
+    await otherTab(idb, [account({ session: "02NEW", access: "a2", refresh: "r2" })]);
+    assert.equal(wsOld.closed, true, "old session socket closed on re-sign-in");
+    assert.equal(timers.intervals.size, 0);
+    assert.equal(timers.timeouts.size, 0);
+    assert.equal(sockets.created.length, 2, "old follower does not reconnect under new session");
+
+    store.knownOperator("op", "yes");
+    const stopUsers = store.show("op", "users");
+    await store.settledForTests();
+    calls = [];
+    wsOld.message(JSON.stringify({ type: "admin", lists: ["users"] }));
+    await store.settledForTests();
+    assert.deepEqual(calls, [], "late message on old socket does not refresh new session");
+    assert.equal(timers.timeouts.size, 0, "late message on old socket does not re-arm idle timer");
+
+    opened = sockets.nextSocket();
+    const unfollowNew = store.follow("op");
+    await opened;
+    const wsNew = sockets.created[2]!;
+    assert.ok(wsNew.protocols.includes("stillfail-token.a2"));
+    wsNew.open();
+    unfollowOld();
+    assert.equal(wsNew.closed, false, "stale unfollow does not close the new sign-in's socket");
+    unfollowNew();
+    assert.equal(wsNew.closed, true);
+    assert.equal(timers.intervals.size, 0);
+    assert.equal(timers.timeouts.size, 0);
+    stopUsers();
+
+    // Re-sign-in while open() awaits a token refresh never opens a socket for the old session.
+    ({ store } = await signedIn(idb, [account({ session: "01OLD", access: "a1", access_expires: NOW_S() + 10 })]));
+    const held = holding();
+    answer = held.answer;
+    unfollowOld = store.follow("op");
+    const refresh = await held.take(to("/v1/auth/refresh"));
+    await otherTab(idb, [account({ session: "02NEW", access: "a2", refresh: "r2" })]);
+    refresh(refreshed("a1-next", "r1-next"));
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(sockets.created.length, 3, "no socket opened for superseded refresh");
+    assert.equal(timers.timeouts.size, 0, "no retry scheduled for superseded refresh");
+    unfollowOld();
+  } finally {
+    sockets.restore();
+    timers.restore();
+  }
+});
+
+test("late onopen/onmessage after stop leaks no timers, and signed_out or revoked operator leaves no dead followed entry", async () => {
+  const timers = fakeTimers();
+  const sockets = fakeSockets();
+  try {
+    const { idb } = browser();
+    answer = () => json({ users: [] });
+
+    // Late onopen and onmessage on a socket stopped while connecting leak neither ping nor idle timers.
+    let { store } = await signedIn(idb, [account({ session: "01S", access: "a1" })]);
+    store.knownOperator("op", "yes");
+    let opened = sockets.nextSocket();
+    const stopConnecting = store.follow("op");
+    await opened;
+    const wsConnecting = sockets.created[0]!;
+    stopConnecting();
+    assert.equal(wsConnecting.closed, true);
+    assert.equal(timers.intervals.size, 0);
+    assert.equal(timers.timeouts.size, 0);
+    const closesBefore = wsConnecting.closeCount;
+    wsConnecting.open();
+    wsConnecting.message(JSON.stringify({ type: "admin", lists: ["users"] }));
+    assert.equal(timers.intervals.size, 0, "late onopen after stop does not leak ping interval");
+    assert.equal(timers.timeouts.size, 0, "late onopen/onmessage after stop does not leak idle timeout");
+    assert.ok(wsConnecting.closeCount > closesBefore, "late onopen closes the stale socket");
+
+    // Self-stop on 401 refresh (signed_out) deletes the dead entry from followed so a later follow() opens a fresh socket.
+    ({ store } = await signedIn(idb, [account({ session: "01S", access: "a1", access_expires: NOW_S() + 10 })]));
+    answer = (c) => (to("/v1/auth/refresh")(c) ? json({ error: "refresh_reused" }, 401) : json({ users: [] }));
+    const forgotten = changedAccounts();
+    const staleStop = store.follow("op");
+    await forgotten;
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(sockets.created.length, 1, "failed refresh opened no socket");
+    assert.equal(timers.timeouts.size, 0);
+
+    // Restoring the same session id while staleStop is still uncalled must open a fresh socket, and staleStop must not close it.
+    await otherTab(idb, [account({ session: "01S", access: "a2", refresh: "r2" })]);
+    opened = sockets.nextSocket();
+    const liveStop = store.follow("op");
+    await opened;
+    const wsFresh = sockets.created[1]!;
+    assert.ok(wsFresh.protocols.includes("stillfail-token.a2"));
+    wsFresh.open();
+    staleStop();
+    assert.equal(wsFresh.closed, false, "stale unfollow from signed_out attempt does not close the fresh socket");
+    liveStop();
+    assert.equal(wsFresh.closed, true);
+    assert.equal(timers.intervals.size, 0);
+    assert.equal(timers.timeouts.size, 0);
+
+    // Revoking operator access drops the sign-in's event socket and timers immediately, and re-following opens a fresh one.
+    ({ store } = await signedIn(idb, [account({ session: "01S", access: "a1" })]));
+    store.knownOperator("op", "yes");
+    opened = sockets.nextSocket();
+    const stopBeforeRevoke = store.follow("op");
+    await opened;
+    const wsRevoked = sockets.created[2]!;
+    wsRevoked.open();
+    assert.equal(timers.intervals.size, 1);
+    assert.equal(timers.timeouts.size, 1);
+    answer = (c) => (to("/v1/admin/me")(c) ? json({ error: "not_found" }, 404) : json({ user: {}, operator: false }));
+    await store.reprobe("op", true);
+    assert.equal(store.operator("op"), "no");
+    assert.equal(wsRevoked.closed, true, "revoked operator closes active socket");
+    assert.equal(timers.intervals.size, 0);
+    assert.equal(timers.timeouts.size, 0);
+    answer = (c) => (to("/v1/admin/me")(c) ? json({ email: "op@example.test" }) : json({ users: [] }));
+    await store.reprobe("op", true);
+    assert.equal(store.operator("op"), "yes");
+    opened = sockets.nextSocket();
+    const stopAfterGrant = store.follow("op");
+    await opened;
+    const wsGranted = sockets.created[3]!;
+    wsGranted.open();
+    stopBeforeRevoke();
+    assert.equal(wsGranted.closed, false, "stale unfollow from revoked session does not close new socket");
+    stopAfterGrant();
+    assert.equal(wsGranted.closed, true);
+    assert.equal(timers.intervals.size, 0);
+    assert.equal(timers.timeouts.size, 0);
+
+    // Self-stop on signed_out without an accounts change removes the dead followed entry and its visibilitychange listener.
+    const listeners = new Set<() => void>();
+    let added = 0;
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    Object.assign(globalThis, {
+      document: {
+        visibilityState: "visible",
+        addEventListener: (_: string, fn: () => void) => { added++; listeners.add(fn); },
+        removeEventListener: (_: string, fn: () => void) => { listeners.delete(fn); },
+      },
+    });
+    try {
+      ({ store } = await signedIn(idb, []));
+      const stopGhost1 = store.follow("op");
+      assert.equal(added, 1);
+      await new Promise<void>((r) => setImmediate(r));
+      assert.equal(listeners.size, 0, "visibilitychange listener removed on signed_out");
+      const stopGhost2 = store.follow("op");
+      assert.equal(added, 2, "dead followed entry was removed so second follow() connects anew");
+      await new Promise<void>((r) => setImmediate(r));
+      assert.equal(listeners.size, 0);
+      stopGhost1();
+      stopGhost2();
+    } finally {
+      if (prevDoc === undefined) Reflect.deleteProperty(globalThis, "document");
+      else Object.assign(globalThis, { document: prevDoc });
+    }
+  } finally {
+    sockets.restore();
+    timers.restore();
+  }
+});

@@ -18,7 +18,7 @@ fn older_history(from : Int) -> codec::Json {
   for p in from..<5 {
     for j in 0..<30 {
       let words = "第 \{p} 页第 \{j} 条"
-      items.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("p\{p}-\{j}")), ("entries", codec::Json::Array([codec::Json::Number((p * 30 + j).to_double(), Option::None), codec::Json::Number((p * 30 + j).to_double(), Option::None)])), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("content", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(words)), ("line", codec::Json::String(words)), ("subagent", codec::Json::False)])))])))])))
+      items.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("p\{p}-\{j}")), ("entries", codec::Json::Array([codec::Json::Number((p * 30 + j).to_double(), Option::None), codec::Json::Number((p * 30 + j).to_double(), Option::None)])), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("content", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(words)), ("md", codec::Json::Null), ("line", codec::Json::String(words)), ("subagent", codec::Json::False)])))])))])))
     }
   }
   codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("usage", codec::Json::Array([])), ("edge", codec::Json::String("从 10/19 08:12 开始")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", (if (from > 0) { codec::Json::True } else { codec::Json::False }))]))

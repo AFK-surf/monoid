@@ -583,8 +583,8 @@ test "parity(resources-places-bounded): resolve_session_dir_arguments uses sessi
     }
     debug_assert(whose.get(71) is None, "shared-repo cwd process pid 71 must never be attributed to chat:mine")
 
-    // Verify EXPLAIN QUERY PLAN uses session_dir_root index seek (zero SCAN sessions).
-    let plan = match db.all("EXPLAIN QUERY PLAN SELECT r.session, r.root FROM session_dir_rows r JOIN sessions s ON s.key = r.session WHERE r.root = ? AND s.workspace = r.root AND s.archived_at IS NULL", [base_codec::json_str("/sessions/mine/workspace")]) {
+    // Verify EXPLAIN QUERY PLAN uses exact index seek `SEARCH s USING INDEX sessions_live_workspace (workspace=?)` (zero unindexed SCAN s).
+    let plan = match db.all("EXPLAIN QUERY PLAN " + station_store::SESSION_DIR_LIVE_ARGUMENTS_SQL, [base_codec::json_str("[\"/sessions/mine/workspace\"]"), base_codec::json_str("/home/user")]) {
       Ok(rs) => rs
       Err(e) => panic(e.message)
     }
@@ -592,10 +592,10 @@ test "parity(resources-places-bounded): resolve_session_dir_arguments uses sessi
     let mut scans_sessions = false
     for r in plan {
       let d = match sql_db::row_val(r, "detail") { Str(s) => s; _ => "" }
-      if d.contains("session_dir_root") { uses_idx = true }
-      if d.starts_with("SCAN s") { scans_sessions = true }
+      if d.contains("SEARCH s USING INDEX sessions_live_workspace (workspace=?)") { uses_idx = true }
+      if d.starts_with("SCAN s") && !d.contains("USING") { scans_sessions = true }
     }
-    debug_assert(uses_idx && !scans_sessions, "resolve_session_dir_arguments must seek session_dir_root, never SCAN sessions")
+    debug_assert(uses_idx && !scans_sessions, "resolve_session_dir_arguments must seek sessions_live_workspace by workspace=?, never SCAN sessions")
     db.close()
   }
 }

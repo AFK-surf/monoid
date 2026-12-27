@@ -45,7 +45,7 @@ fn tf_batches(mode : String) -> Unit {
   }
   let begins = heard_count(sh, start, "BEGIN IMMEDIATE")
   let before = heard_count(sh, start, "COMMIT")
-  heard_elapsed(core, 1999)
+  heard_elapsed(core, 3999)
   let early = heard_count(sh, start, "COMMIT")
   heard_elapsed(core, 1)
   let commits = heard_count(sh, start, "COMMIT")
@@ -54,7 +54,7 @@ fn tf_batches(mode : String) -> Unit {
     let stmt = sh.ran[i]
     if stmt.starts_with("INSERT") || stmt.starts_with("DELETE") || stmt.starts_with("UPDATE") { writes += 1 }
   }
-  cw_say(mode + " begins=" + begins.to_string() + " writes=" + writes.to_string() + " commits at 0/1999/2000 ms=" + before.to_string() + "/" + early.to_string() + "/" + commits.to_string())
+  cw_say(mode + " begins=" + begins.to_string() + " writes=" + writes.to_string() + " commits at 0/3999/4000 ms=" + before.to_string() + "/" + early.to_string() + "/" + commits.to_string())
   let expected = if mode == "append" || mode == "suffix" { 1 } else { 0 }
   tr_must(begins == expected && before == 0 && early == 0 && commits == expected, "boundaries " + mode)
   if expected == 0 { tr_must(writes == 0, "no writes on miss") }
@@ -112,7 +112,7 @@ test "transcript soon: a cursor and a transcript share the earlier deadline in e
     } else {
       tf_append(core, 0)
     }
-    heard_elapsed(core, if wait > 0 { 999 } else { 1999 })
+    heard_elapsed(core, if wait > 0 { 999 } else { 3999 })
     tr_must(heard_count(sh, start, "BEGIN IMMEDIATE") == 1 && heard_count(sh, start, "COMMIT") == 0, "one open transaction " + mode)
     heard_elapsed(core, 1)
     tr_must(heard_count(sh, start, "COMMIT") == 1, "minimum deadline " + mode)
@@ -143,7 +143,7 @@ test "transcript soon: stop and ordinary writes commit early, opening shares the
       tr_must(heard_count(sh, start, "COMMIT") == 0 && core.db.has_soon_open(), "open keeps the batch")
       tr_must(store::transcript_numbers(core.db, OR_ST, "k").length() == 4, "all visible before commit")
       tr_must(rk_int(core.db, use_sql, params=[base_codec::json_str(OR_ST)]) == opened, "use visible before commit")
-      heard_elapsed(core, 1950)
+      heard_elapsed(core, 3950)
     } else if mode == "stop" {
       core.stop()
     } else {
@@ -156,7 +156,7 @@ test "transcript soon: stop and ordinary writes commit early, opening shares the
       tr_must(rk_int(other, use_sql, params=[base_codec::json_str(OR_ST)]) == opened, "use committed at original deadline")
     }
     other.close()
-    heard_elapsed(core, 2000)
+    heard_elapsed(core, 4000)
     tr_must(heard_count(sh, start, "COMMIT") == 1, "cancelled " + mode)
     sh.dispose()
   }
@@ -174,7 +174,7 @@ test "transcript soon: a failed commit invalidates the span, timeline, contiguou
   tr_must(core.log_numbers_between(OR_ST, base_codec::json_str("k"), false, 0, 8, true).length() == 1, "numbers warm")
   tr_must(core.transcript_grown(OR_ST, "k") == 1, "growth warm")
   sh.fail_commits = 1
-  heard_elapsed(core, 2000)
+  heard_elapsed(core, 4000)
   tr_must(core.db.soon_rollback_count() == loss + 1L, "commit failed")
   let other = prb_open(sh, "transcript-abort")
   tr_must(store::transcript_numbers(other, OR_ST, "k").length() == 0, "disk empty")
@@ -185,7 +185,7 @@ test "transcript soon: a failed commit invalidates the span, timeline, contiguou
   tr_must(core.log_numbers_between(OR_ST, base_codec::json_str("k"), false, 0, 8, true).length() == 0, "numbers empty")
   tr_must(core.transcript_grown(OR_ST, "k") == 0, "growth reset")
   tf_append(core, 7)
-  heard_elapsed(core, 2000)
+  heard_elapsed(core, 4000)
   tr_must(core.transcript_grown(OR_ST, "k") == 1, "retry counted once")
   sh.dispose()
 }
@@ -204,11 +204,11 @@ test "transcript soon: skipping from zero cuts Slack rows and recomputes senders
   tr_must(core.slack_said_of(OR_ST, "k").length() == 0 && prb_count(db, "SELECT count(*) FROM slack_who") == 0, "pending cut")
   tr_must(heard_count(sh, start, "COMMIT") == 0, "deferred")
   sh.fail_commits = 1
-  heard_elapsed(core, 2000)
+  heard_elapsed(core, 4000)
   tr_must(core.slack_said_of(OR_ST, "k").length() == 1 && prb_count(db, "SELECT count(*) FROM slack_who") == 1, "Slack cache restored")
   tr_must(store::transcript_numbers(db, OR_ST, "k").length() == 1, "item restored")
   tf_live(core, 0)
-  heard_elapsed(core, 2000)
+  heard_elapsed(core, 4000)
   let other = prb_open(sh, "transcript-slack")
   tr_must(prb_count(other, "SELECT count(*) FROM slack_who") == 0 && prb_count(other, "SELECT count(*) FROM slack_said") == 0, "Slack deleted")
   tr_must(store::transcript_numbers(other, OR_ST, "k").length() == 0, "item deleted")

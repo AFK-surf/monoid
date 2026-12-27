@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findViolations, scanRepository } from "../scripts/station-windows-posix-guard.ts";
+import { findLongNatives, findViolations, productionNativeFile, scanRepository } from "../scripts/station-windows-posix-guard.ts";
 
 const path = "pion/station-host/host_example/src/example.pion";
 const scan = (source: string) => findViolations([[path, source]], []);
@@ -60,4 +60,27 @@ test("multiline URL branches need their own absolute-path exceptions", () => {
     assert.match(scan(source)[0]!, /:absolute /);
     assert.deepEqual(findViolations([[path, source]], [[path, "absolute"]]), []);
   }
+});
+
+test("a C function Pion calls takes and returns no long", () => {
+  const native = (source: string) => findLongNatives([["native/example.c", source]]);
+  assert.deepEqual(native("int a(void) { return 0; }\nlong read_some(int fd) {\n  return -1;\n}"), [
+    "native/example.c:2: read_some — use int64_t, long has 32 bits on Windows",
+  ]);
+  assert.equal(native("int write_some(int fd,\n  unsigned long length) {").length, 1);
+  assert.equal(native("extern long elsewhere(int fd);").length, 1);
+  assert.deepEqual(native([
+    "int64_t read_some(int fd, int64_t cap) { long n = 0; return n; }", "static long own(long n) {", "long long wide(unsigned long long n) {",
+    "/* long gone(int fd) { */", "// long gone(int fd) {", "unsigned longer(int longest) {",
+  ].join("\n")), []);
+});
+
+test("only the C files a station is built from are read", () => {
+  const host = "pion/station-host/host_example/";
+  const kept = [host + "native/example.c", host + "native/example.h", host + "native/test_window.c"];
+  const left = [
+    host + "native/example_win_test.c", host + "native/example_test.h", host + "tests/native/example.c", host + "integration/example.h",
+    host + "src/example.pion", "pion/station-main/native/example.c",
+  ];
+  assert.deepEqual([...kept, ...left].filter(productionNativeFile), kept);
 });

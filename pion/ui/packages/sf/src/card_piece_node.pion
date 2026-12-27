@@ -216,7 +216,7 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
       room.box(fn(card) {
         // (as wide_group_node's card: its rows `pad` in from its sides, its ends' rooms over its first and under its
         // last, the list's gap under each but the last, so that laid out one under another they are that card)
-        let ends = if in_pane_node(card) && !wide_group_ends_pad { card_pad_now() - wide_row_over } else { pad }
+        let ends = if in_pane_node(card) && !wide_group_ends_pad { wide_pane_ends_now(pad) } else { pad }
         // (in Comma's look its settings card: its rows across all of it, square and one against the next, lit to its
         // edges and its corners cutting them, a hairline between each and the next and a hairline round the card, no
         // shadow (SettingsPanel's rows on their rounded-2xl card); drawn by the card, so the rows on it say none

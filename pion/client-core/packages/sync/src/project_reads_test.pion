@@ -1,5 +1,6 @@
 // Exercise committed notifications and compare each page with fresh SQL.
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "sqlite_shell"
@@ -21,7 +22,13 @@ test "project summaries share only confirmed unchanged stations across pages" {
     base_codec::json_arr([
       page(views::project_projects(core.db, stations, "ws", pages, owner~)),
       page(views::project_detail(core.db, stations, "ws", "p", owner~)),
-      page(views::project_tags(core.db, stations, pages, owner~)),
+      match views::project_tags(core.db, stations, pages, owner~) {
+        sql::SqlResult::Ok(v) => match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Tags(v)).1) {
+          base_codec::JsonParseResult::Ok(j) => j
+          base_codec::JsonParseResult::Err(e) => panic(e)
+        }
+        sql::SqlResult::Err(e) => panic(e.message)
+      },
     ])
   }
   let check = fn(why : String, projects : Int, tags : Int) -> Unit {
@@ -47,7 +54,10 @@ test "project summaries share only confirmed unchanged stations across pages" {
   ts_must(!memo.has_list_counts(TS_ST), "project pages do not read thread or session")
   write("two","p","x",true)
   check("project only",0,0)
-  let _ = page(views::project_chats(core.db, "ws", [cf_brief(TS_ST,"Maple")], rt.now(), memo, core.viewer_marks, window_limit=1))
+  let _ = page(match views::project_chats(core.db, "ws", [cf_brief(TS_ST,"Maple")], rt.now(), memo, core.viewer_marks, window_limit=1) {
+    sql::SqlResult::Ok(v) => sql::SqlResult::Ok(stv_chats_json(v))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  })
   ts_must(memo.has_list_counts(TS_ST), "ordinary chat list active")
   write("three","p","x",true)
   check("rename",0,0)

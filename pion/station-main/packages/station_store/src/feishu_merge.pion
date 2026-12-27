@@ -298,32 +298,86 @@ fn fm_batch_remap_viewer_thread(
   Ok(())
 }
 
-fn fm_batch_remap_reads(
-  t : sql_db::Db,
-  donor_ids : Array[Int64],
-  donor_to_keep : Map[Int64, Int64],
+fn fm_push_thread_entry(
+  thread_entries : Map[Int64, Array[(Int64, Int64)]],
+  old_th : Int64,
+  old_n : Int64,
+  new_n : Int64,
+) -> Unit {
+  match thread_entries.get(old_th) {
+    Some(xs) => xs.push((old_n, new_n))
+    None => thread_entries.set(old_th, [(old_n, new_n)])
+  }
+}
+
+fn fm_map_watermark_n(
+  old_th : Int64,
+  old_n : Int64,
+  keep_id : Int64,
   n_map : Map[String, Int64],
+  thread_entries : Map[Int64, Array[(Int64, Int64)]],
+  keep_max_n : Map[Int64, Int64],
+) -> Int64 {
+  if old_n <= 0L {
+    return 0L
+  }
+  let max_n = keep_max_n.get(keep_id).unwrap_or(0L)
+  let raw = match n_map.get(old_th.to_string() + ":" + old_n.to_string()) {
+    Some(mapped) => mapped
+    None => match thread_entries.get(old_th) {
+      Some(pairs) => {
+        let mut best = 0L
+        for pair in pairs {
+          let (e_old_n, e_new_n) = pair
+          if e_old_n <= old_n && e_new_n > best {
+            best = e_new_n
+          }
+        }
+        best
+      }
+      None => 0L
+    }
+  }
+  if raw > max_n { max_n } else if raw < 0L { 0L } else { raw }
+}
+
+fn fm_batch_remap_viewer_n_table(
+  t : sql_db::Db,
+  table : String,
+  all_ids : Array[Int64],
+  donor_ids : Array[Int64],
+  id_to_keep : Map[Int64, Int64],
+  n_map : Map[String, Int64],
+  thread_entries : Map[Int64, Array[(Int64, Int64)]],
+  keep_max_n : Map[Int64, Int64],
 ) -> Result[Unit, sql_db::SqlError] {
-  if donor_ids.length() == 0 || !t.has_schema("table", "reads")? {
+  if all_ids.length() == 0 || !t.has_schema("table", table)? {
     return Ok(())
   }
   let merged : Map[String, (String, Int64, Int64, Int64)] = Map::new()
+  let keep_orig : Map[String, (Int64, Int64)] = Map::new()
   let mut saw_rows = false
+  let mut saw_donor = false
   let mut i = 0
-  while i < donor_ids.length() {
-    let end = if i + FEISHU_MERGE_SQL_CHUNK < donor_ids.length() { i + FEISHU_MERGE_SQL_CHUNK } else { donor_ids.length() }
-    let (where_sql, params) = fm_id_where_params("thread", donor_ids, i, end)
-    let rrows = t.all("SELECT viewer, thread, n, at FROM reads WHERE " + where_sql, params)?
+  while i < all_ids.length() {
+    let end = if i + FEISHU_MERGE_SQL_CHUNK < all_ids.length() { i + FEISHU_MERGE_SQL_CHUNK } else { all_ids.length() }
+    let (where_sql, params) = fm_id_where_params("thread", all_ids, i, end)
+    let rrows = t.all("SELECT viewer, thread, n, at FROM " + table + " WHERE " + where_sql, params)?
     for rr in rrows {
       saw_rows = true
       let viewer = fm_str(rr, "viewer")
       let old_th = fm_i64(rr, "thread")
       let old_n = fm_i64(rr, "n")
       let at_v = fm_i64(rr, "at")
-      match donor_to_keep.get(old_th) {
+      match id_to_keep.get(old_th) {
         Some(keep_id) => {
-          let mapped_n = n_map.get(old_th.to_string() + ":" + old_n.to_string()).unwrap_or(old_n)
           let key = keep_id.to_string() + ":" + viewer.length().to_string() + ":" + viewer
+          if old_th == keep_id {
+            keep_orig.set(key, (old_n, at_v))
+          } else {
+            saw_donor = true
+          }
+          let mapped_n = fm_map_watermark_n(old_th, old_n, keep_id, n_map, thread_entries, keep_max_n)
           match merged.get(key) {
             None => merged.set(key, (viewer, keep_id, mapped_n, at_v))
             Some((_, _, prev_n, prev_at)) => {
@@ -343,12 +397,62 @@ fn fm_batch_remap_reads(
   }
   for key in merged.keys() {
     let (viewer, keep_id, mapped_n, at_v) = merged[key]
+    let unchanged = match keep_orig.get(key) {
+      Some((orig_n, orig_at)) => orig_n == mapped_n && orig_at == at_v
+      None => false
+    }
+    if unchanged {
+      continue
+    }
     let _ = t.run(
-      "INSERT INTO reads(viewer, thread, n, at) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer, thread) DO UPDATE SET n=MAX(n, excluded.n), at=MAX(at, excluded.at)",
+      "INSERT INTO " + table + "(viewer, thread, n, at) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer, thread) DO UPDATE SET n=excluded.n, at=excluded.at",
       [base_codec::json_str(viewer), sql_db::int64_to_json(keep_id), sql_db::int64_to_json(mapped_n), sql_db::int64_to_json(at_v)],
     )?
   }
-  fm_batch_delete_by_thread(t, "reads", donor_ids)
+  if saw_donor {
+    fm_batch_delete_by_thread(t, table, donor_ids)?
+  }
+  Ok(())
+}
+
+fn fm_rebuild_open_proposals(
+  t : sql_db::Db,
+  keep_id : Int64,
+) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_schema("table", "open_proposals")? {
+    return Ok(())
+  }
+  let has_ep = t.has_schema("table", "entry_proposals")?
+  let has_po = t.has_schema("table", "proposal_outcomes")?
+  let prop_expr = if has_ep {
+    "COALESCE(NULLIF(e.proposal, ''), ep.proposal)"
+  } else {
+    "NULLIF(e.proposal, '')"
+  }
+  let from_clause = if has_ep {
+    "FROM entries e LEFT JOIN entry_proposals ep ON ep.thread = e.thread AND ep.n = e.n"
+  } else {
+    "FROM entries e"
+  }
+  let outcome_guard = if has_po {
+    " AND NOT EXISTS (SELECT 1 FROM proposal_outcomes WHERE thread = e.thread AND n = e.n)"
+  } else {
+    ""
+  }
+  let sql =
+  "INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n) " +
+  "SELECT e.thread, " +
+  "COALESCE(NULLIF(json_extract(" + prop_expr + ", '$.proposer'), ''), e.author), " +
+  "COALESCE(json_extract(" + prop_expr + ", '$.name'), ''), " +
+  "e.n " +
+  from_clause +
+  " WHERE e.thread = ?1" +
+  " AND " + prop_expr + " IS NOT NULL" +
+  " AND json_valid(" + prop_expr + ")" +
+  " AND json_extract(" + prop_expr + ", '$.status') = 'pending'" +
+  outcome_guard
+  let _ = t.run(sql, [sql_db::int64_to_json(keep_id)])?
+  Ok(())
 }
 
 fn fm_batch_remap_turns(
@@ -516,6 +620,8 @@ fn fm_remap_cluster_indexed_tables(
   t : sql_db::Db,
   plan : FeishuMergePlan,
   batch_n_map : Map[String, Int64],
+  batch_thread_entries : Map[Int64, Array[(Int64, Int64)]],
+  batch_keep_max_n : Map[Int64, Int64],
 ) -> Result[Unit, sql_db::SqlError] {
   let keep_id = plan.keep_id
   let keep_j = sql_db::int64_to_json(keep_id)
@@ -543,6 +649,7 @@ fn fm_remap_cluster_indexed_tables(
       match ts_to_new_n.get(ts) {
         Some(existing_new_n) => {
           n_map.set(key, existing_new_n)
+          fm_push_thread_entry(batch_thread_entries, old_th, old_n, existing_new_n)
           dup_entries.push((old_th, old_n))
           continue
         }
@@ -552,11 +659,13 @@ fn fm_remap_cluster_indexed_tables(
     let assigned = next_n
     next_n = next_n + 1L
     n_map.set(key, assigned)
+    fm_push_thread_entry(batch_thread_entries, old_th, old_n, assigned)
     if kind == "message" && ts != "" {
       ts_to_new_n.set(ts, assigned)
     }
     kept_entries.push((old_th, old_n, target_opt, assigned))
   }
+  batch_keep_max_n.set(keep_id, next_n - 1L)
 
   // Delete duplicate entries first so moving remaining rows onto keep_id cannot violate entries_ts.
   for dup in dup_entries {
@@ -900,6 +1009,7 @@ fn fm_finalize_cluster_in_tx(t : sql_db::Db, plan : FeishuMergePlan) -> Result[I
       }
     }
   }
+  fm_rebuild_open_proposals(t, keep_id)?
   Ok(donor_ids.length())
 }
 
@@ -1082,32 +1192,33 @@ pub fn merge_split_feishu_threads(
         return Ok(0)
       }
       let batch_n_map : Map[String, Int64] = Map::new()
+      let batch_thread_entries : Map[Int64, Array[(Int64, Int64)]] = Map::new()
+      let batch_keep_max_n : Map[Int64, Int64] = Map::new()
       let batch_pairs : Array[(Int64, Int64)] = []
       let batch_donor_ids : Array[Int64] = []
       let batch_all_ids : Array[Int64] = []
-      let donor_to_keep : Map[Int64, Int64] = Map::new()
       let id_to_keep : Map[Int64, Int64] = Map::new()
       for plan in plans {
-        fm_remap_cluster_indexed_tables(t, plan, batch_n_map)?
+        fm_remap_cluster_indexed_tables(t, plan, batch_n_map, batch_thread_entries, batch_keep_max_n)?
         batch_all_ids.push(plan.keep_id)
         id_to_keep.set(plan.keep_id, plan.keep_id)
         for d in plan.donor_ids {
           batch_pairs.push((d, plan.keep_id))
           batch_donor_ids.push(d)
           batch_all_ids.push(d)
-          donor_to_keep.set(d, plan.keep_id)
           id_to_keep.set(d, plan.keep_id)
         }
       }
       // Single-pass batch rewrites for unindexed/thread-keyed tables before deleting donor threads.
       fm_batch_remap_turns(t, batch_pairs, batch_all_ids, id_to_keep, batch_n_map)?
-      fm_batch_remap_reads(t, batch_donor_ids, donor_to_keep, batch_n_map)?
+      fm_batch_remap_viewer_n_table(t, "reads", batch_all_ids, batch_donor_ids, id_to_keep, batch_n_map, batch_thread_entries, batch_keep_max_n)?
+      fm_batch_remap_viewer_n_table(t, "thread_mentions", batch_all_ids, batch_donor_ids, id_to_keep, batch_n_map, batch_thread_entries, batch_keep_max_n)?
       for tbl in ["hidden_chats", "shown_chats", "muted_chats", "kept_chats"] {
         fm_batch_remap_viewer_thread(t, tbl, batch_pairs, batch_donor_ids)?
       }
       fm_batch_remap_column(t, "usage", "thread", batch_pairs)?
       fm_batch_remap_column(t, "chat_shares", "thread", batch_pairs)?
-      fm_batch_delete_by_thread(t, "open_proposals", batch_donor_ids)?
+      fm_batch_delete_by_thread(t, "open_proposals", batch_all_ids)?
       fm_batch_remap_column(t, "comma_router_once", "thread", batch_pairs)?
 
       let mut batch_count = 0

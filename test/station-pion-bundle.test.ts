@@ -29,7 +29,6 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "natives/stillfail-station",
     "natives/stillfail-station.exe",
     "natives/stillfail-station-w.exe",
-    "natives/mesh.node",
     "natives/stillfail-runner",
     "natives/stillfail-rescue",
     "natives/stillfail-rescue.exe",
@@ -43,8 +42,9 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "natives/stillfail-cli.exe",
     "natives/still.fail Helper.app/Contents/MacOS/helper",
     "natives/monoid Helper.app/Contents/MacOS/helper",
-    "station/dist/pion-rules/rules.wasm",
-    "station/dist/main.js",
+    "station/dist/colab-sandbox.mjs",
+    "station/dist/browser-run.mjs",
+    "station/dist/skills/example.md",
   ]) {
     file(rel);
   }
@@ -66,7 +66,6 @@ case "$1" in
     [ "$2" != check-win ] || exit 0
     case "$3" in
       launcher) name=stillfail-station; case "$4" in win32-*) name=stillfail-station.exe ;; esac ;;
-      mesh) name=mesh.node ;;
       runner) name=stillfail-runner ;;
       rescue) name=stillfail-rescue; case "$4" in win32-*) name=stillfail-rescue.exe ;; esac ;;
       helper) name='still.fail Helper.app' ;;
@@ -304,7 +303,8 @@ const KEYED: [string, string][] = [
   ["launcher", "win32-arm64"],
   ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => STATION.map((t): [string, string] => [p, t])),
   ["screen", "win32-x64"], ["agent-desktop", "win32-x64"], ["agent-desktop", "darwin-arm64"],
-  ["shell-station", "linux-x64"], ["shell-station", "linux-arm64"], ["shell-station", "win32-x64"],
+  ["shell-station", "linux-x64"], ["shell-station", "linux-arm64"], ["shell-station", "win32-x64"], ["shell-station", "win32-arm64"],
+  ["shell-apple-station", "darwin-arm64"],
   ["shell", "win32-x64"], ["shell", "win32-arm64"],
   ["ghostty-vt", "win32-x64"], ["ghostty-vt", "win32-arm64"],
   ["shell-apple", "darwin-arm64"], ["shell-apple", "ios-arm64"], ["shell-apple", "ios-sim-arm64"],
@@ -350,6 +350,17 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
   if (!source.includes('"vendor/iroh-mainline-address-lookup"')) {
     source = source.replace('"client/Cargo.lock", "vendor/libadb", ...VENDORED]', '"client/Cargo.lock", "vendor/libadb", "vendor/iroh-mainline-address-lookup", ...VENDORED]');
   }
+  // Give only the stations' SQLite its own flags (a page cache for each connection) on an older base. Readers embed the shell key.
+  if (!source.includes("const STATION_SQLITE = ")) {
+    const flags = '{ LIBSQLITE3_FLAGS: "-USQLITE_ENABLE_MEMORY_MANAGEMENT" }';
+    for (const [was, now] of [
+      ["recipe: (t) => ({ cargo: shellStation(t) }),", `recipe: (t) => ({ cargo: shellStation(t), c: ${flags} }),`],
+      ["cargo: shellAppleStation(t), min: APPLE_MIN[t], c: appleCOldest(t) }),", `cargo: shellAppleStation(t), min: APPLE_MIN[t], c: { ...appleCOldest(t), ...${flags} } }),`],
+    ] as const) {
+      assert.equal(source.split(was).length, 2, `the merge base's recipe: ${was}`);
+      source = source.replace(was, now);
+    }
+  }
   const baseScript = keying(tmp, "native-base.ts", source);
   // (the reader serves the usage summary pion/rules' usage_summary computes: where the merge base does not key it by that
   // package, its key is the base's inputs with that package added, every other input and its recipe the base's)
@@ -360,12 +371,26 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
     ":(exclude,glob)pion/rules/packages/usage_summary/**/CLAUDE.md",
     ":(exclude,glob)pion/rules/packages/usage_summary/**/README.md",
   ].map((line) => `  ${JSON.stringify(line)},\n`).join("");
-  let readerScript = baseScript;
+  const PERSON_MATCH = [
+    "pion/rules/packages/person_match",
+    ":(exclude,glob)pion/rules/packages/person_match/**/*_test.pion",
+    ":(exclude,glob)pion/rules/packages/person_match/**/AGENTS.md",
+    ":(exclude,glob)pion/rules/packages/person_match/**/CLAUDE.md",
+    ":(exclude,glob)pion/rules/packages/person_match/**/README.md",
+  ].map((line) => `  ${JSON.stringify(line)},\n`).join("");
+  let readerSource = source;
   if (!show.stdout.includes('"pion/rules/packages/usage_summary"')) {
-    const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(show.stdout)?.[0];
+    const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(readerSource)?.[0];
     assert.ok(list?.includes('  "pion/station/packages",\n'), "the merge base's PION_READER_INPUTS lists pion/station/packages");
-    readerScript = keying(tmp, "native-base-reader.ts", source.replace(list!, list!.replace('  "pion/station/packages",\n', '  "pion/station/packages",\n' + SUMMARY)));
+    readerSource = readerSource.replace(list!, list!.replace('  "pion/station/packages",\n', '  "pion/station/packages",\n' + SUMMARY));
   }
+  if (!show.stdout.includes('"pion/rules/packages/person_match"')) {
+    const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(readerSource)?.[0];
+    const anchor = '  ":(exclude,glob)pion/rules/packages/usage_summary/**/README.md",\n';
+    assert.ok(list?.includes(anchor), "the merge base's PION_READER_INPUTS lists pion/rules/packages/usage_summary");
+    readerSource = readerSource.replace(list!, list!.replace(anchor, anchor + PERSON_MATCH));
+  }
+  const readerScript = readerSource === source ? baseScript : keying(tmp, "native-base-reader.ts", readerSource);
   // Only the Rust-to-Pion cutover changes the runner recipe. Keep the base's Ghostty wrapper and other keys.
   let runnerScript = baseScript;
   const rustRunner = /runner: withGhosttyVt\(\{ \.\.\.stationCrate\("station\/native\/runner".*$/m;
@@ -380,6 +405,11 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
       files: (t) => [exe("stillfail-runner")(t)], targets: STATION_BINS, publish: STATION_BINS,
       env: "STILLFAIL_RUNNER", rust: false, inputs: ${JSON.stringify(inputs)}, recipe: () => ({ pion: "native release" }),
     }),`));
+  } else if (!source.includes('"pion/station/packages/host_shim/native/replace_file_win.h"')) {
+    // Add only the header the runner shares with the station (how a file is replaced) to an older base's runner.
+    const program = '      "pion/station/packages/host_shim/native/runner_program_win.h",\n';
+    assert.equal(source.split(program).length, 2, "the merge base's runner lists runner_program_win.h");
+    runnerScript = keying(tmp, "native-base-runner.ts", source.replace(program, program + '      "pion/station/packages/host_shim/native/replace_file_win.h",\n'));
   }
   // Only the Rust-to-Pion cutover changes the launcher recipe. Keep all other keys.
   let launcherScript = baseScript;

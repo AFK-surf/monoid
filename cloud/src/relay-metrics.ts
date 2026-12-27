@@ -2,13 +2,23 @@
 /** What the relay process has counted since it started (its Prometheus metrics). */
 export type Counters = { bytes: number; frames: number; accepts: number; disconnects: number };
 
+/** All six iroh-relay frame counters summed into `frames` (shared by `relayCounters` and `hasValidRelayCounters`). */
+export const FRAME_COUNTER_NAMES = [
+  "send_packets_sent",
+  "send_packets_recv",
+  "other_packets_sent",
+  "other_packets_recv",
+  "got_ping",
+  "sent_pong",
+] as const;
+
 /** Reads iroh-relay's metrics (text exposition) into the counters the budget uses. */
 export function relayCounters(text: string): Counters {
   const value = (name: string) => Number(new RegExp(`^relayserver_${name}_total (\\S+)$`, "m").exec(text)?.[1] ?? 0) || 0;
   return {
     // Only what it sent: Cloudflare charges Containers for egress alone.
     bytes: value("bytes_sent"),
-    frames: ["send_packets_sent", "send_packets_recv", "other_packets_sent", "other_packets_recv", "got_ping", "sent_pong"].reduce((sum, name) => sum + value(name), 0),
+    frames: FRAME_COUNTER_NAMES.reduce((sum, name) => sum + value(name), 0),
     accepts: value("accepts"),
     disconnects: value("disconnects"),
   };
@@ -58,6 +68,8 @@ export type Load = {
    * (zzj3720/iroh `recv_frames_*`, `recv_bytes_*`).
    */
   sizes?: SizeCounts;
+  /** Bitmask of core `relayserver_*_total` counters present in the scrape; absent when all eleven are present. */
+  present?: number;
 };
 
 export type TokenCounts = { valid: number; missing: number; invalid: number; denied: number };
@@ -74,13 +86,35 @@ export type ClosedCounts = Record<`${(typeof LIVES)[number]}_${"fwd" | "idle"}`,
 export const SIZES = ["le128", "le512", "le1200", "gt1200"] as const;
 export type SizeCounts = Record<`${"frames" | "bytes"}_${(typeof SIZES)[number]}`, number>;
 
-const RELAY_COUNTER_NAMES = new Set([
-  "bytes_sent", "bytes_recv",
-  "send_packets_sent", "send_packets_recv", "send_packets_dropped",
-  "other_packets_sent", "other_packets_recv",
-  "got_ping", "sent_pong",
-  "accepts", "disconnects",
-]);
+export const COUNTER_BITS = {
+  bytes_sent: 1 << 0,
+  bytes_recv: 1 << 1,
+  send_packets_sent: 1 << 2,
+  send_packets_recv: 1 << 3,
+  other_packets_sent: 1 << 4,
+  other_packets_recv: 1 << 5,
+  got_ping: 1 << 6,
+  sent_pong: 1 << 7,
+  send_packets_dropped: 1 << 8,
+  accepts: 1 << 9,
+  disconnects: 1 << 10,
+} as const;
+export const FRAMES_BITS =
+  COUNTER_BITS.send_packets_sent
+  | COUNTER_BITS.send_packets_recv
+  | COUNTER_BITS.other_packets_sent
+  | COUNTER_BITS.other_packets_recv
+  | COUNTER_BITS.got_ping
+  | COUNTER_BITS.sent_pong;
+export const ALL_COUNTER_BITS =
+  COUNTER_BITS.bytes_sent
+  | COUNTER_BITS.bytes_recv
+  | FRAMES_BITS
+  | COUNTER_BITS.send_packets_dropped
+  | COUNTER_BITS.accepts
+  | COUNTER_BITS.disconnects;
+
+const RELAY_COUNTER_NAMES = new Set(Object.keys(COUNTER_BITS));
 
 export function hasMetricSample(text: string): boolean {
   for (const raw of text.split("\n")) {
@@ -101,6 +135,28 @@ export function hasRelayCounterSample(text: string): boolean {
     if (Number.isFinite(v) && v >= 0) return true;
   }
   return false;
+}
+
+const REQUIRED_SCRAPE_COUNTERS = ["bytes_sent", "bytes_recv", "accepts", "disconnects", ...FRAME_COUNTER_NAMES] as const;
+
+/**
+ * Whether `text` is a valid own-relay scrape containing all required core and frame counters
+ * (`bytes_sent`, `bytes_recv`, `accepts`, `disconnects`, and all six `FRAME_COUNTER_NAMES`) exactly once as finite non-negative numbers.
+ */
+export function hasValidRelayCounters(text: string): boolean {
+  const seen = new Set<string>();
+  for (const raw of text.split("\n")) {
+    const m = /^relayserver_([a-z_]+)_total(?: (.*))?$/.exec(raw);
+    if (!m || !RELAY_COUNTER_NAMES.has(m[1]!)) continue;
+    const name = m[1]!;
+    if (seen.has(name)) return false;
+    const val = m[2];
+    if (!val || !/^\S+$/.test(val)) return false;
+    const v = Number(val);
+    if (!Number.isFinite(v) || v < 0) return false;
+    seen.add(name);
+  }
+  return REQUIRED_SCRAPE_COUNTERS.every((name) => seen.has(name));
 }
 
 /** The relay writes each counter once as a decimal integer. A missing or ambiguous count cannot stand for zero. */
@@ -129,15 +185,31 @@ function readSendCounters(text: string, load: Load): void {
 export function relayLoad(text: string): Load {
   const value = (name: string) => Number(new RegExp(`^${name} (\\S+)$`, "m").exec(text)?.[1] ?? NaN);
   const counter = (name: string) => value(`relayserver_${name}_total`) || 0;
-  const counters = relayCounters(text);
+  let present = 0;
+  const core = (name: keyof typeof COUNTER_BITS): number => {
+    const v = value(`relayserver_${name}_total`);
+    if (Number.isFinite(v) && v >= 0) {
+      present |= COUNTER_BITS[name];
+      return v;
+    }
+    return 0;
+  };
+  const packets = core("send_packets_sent");
+  const frames = packets
+    + core("send_packets_recv")
+    + core("other_packets_sent")
+    + core("other_packets_recv")
+    + core("got_ping")
+    + core("sent_pong");
   const load: Load = {
-    sent: counter("bytes_sent"),
-    recv: counter("bytes_recv"),
-    frames: counters.frames,
-    packets: counter("send_packets_sent"),
-    dropped: counter("send_packets_dropped"),
-    accepts: counters.accepts,
-    disconnects: counters.disconnects,
+    sent: core("bytes_sent"),
+    recv: core("bytes_recv"),
+    frames,
+    packets,
+    dropped: core("send_packets_dropped"),
+    accepts: core("accepts"),
+    disconnects: core("disconnects"),
+    present,
   };
   readSendCounters(text, load);
   // (an iroh-relay from before them says none of these lines: no `tokens` then)

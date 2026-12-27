@@ -87,6 +87,15 @@ fn elsewhere_thread_hit(map : Map[String, (Option[Int64], String)], st : String,
   }
 }
 
+fn elsewhere_station_has_any(map : Map[String, (Option[Int64], String)], st : String) -> Bool {
+  if map.length() == 0 { return false }
+  let prefix = open_reads_key(st, "")
+  for k in map.keys() {
+    if k.starts_with(prefix) { return true }
+  }
+  false
+}
+
 fn elsewhere_thread_put_batch(db : sql::Sql, tg : Int64, st : String, entries : Map[Int, Option[String]]) -> Unit {
   if entries.length() == 0 || entries.length() > ELSEWHERE_THREAD_CACHE_MAX { return }
   if db.is_closed() || !row_cache_trusted(db) || tg < 0L || db.table_generation("thread") != tg { return }
@@ -227,7 +236,7 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
   // can neither drop precision nor poison another thread's cached surface.
   if cold_members.length() > 0 {
     let one = cold_members.length() == 1
-    let warm_threads = trusted && warm_map is Some(map) && map.length() > 0
+    let warm_threads = trusted && warm_map is Some(map) && elsewhere_station_has_any(map, st)
     let members_sql = if !warm_threads {
       if one {
         "SELECT tm.thread, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END), (typeof(tm.thread) = 'integer' AND tm.thread BETWEEN -2147483648 AND 2147483647) FROM thread_member AS tm LEFT JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2"

@@ -84,7 +84,7 @@ fn remove_skill_tree(dir : String) -> Bool {
 fn write_shared(full : String, bytes : Bytes) -> Result[Unit, String] {
   let tmp = dirname_of(full) + "/.sf-mem-" + station_sys::random_hex(6).unwrap_or("0") + ".tmp"
   match write_file_as(tmp, bytes, 420) { Ok(_) => (); Err(e) => { let _ = station_sys::unlink(tmp); return Err(e) } }
-  if !station_sys::rename(tmp, full) { let _ = station_sys::unlink(tmp); return Err("cannot write " + full) }
+  if !station_sys::replace_file(tmp, full) { let _ = station_sys::unlink(tmp); return Err("cannot write " + full) }
   Ok(())
 }
 

@@ -251,6 +251,7 @@ fn codex_open(write : (String) -> Result[Unit,String], state : CodexState, turn 
   let home_dir = if host_home != "" { host_home } else { station_sys::homedir() }
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   codex_inject_host_skills_off(params, home_dir, sep=sep)
+  codex_compact_in_background(params, state.waits.version)
   let method = if turn.thread_id != "" {
     base_codec::json_obj_set(params,"threadId",base_codec::json_str(turn.thread_id))
     base_codec::json_obj_set(params,"excludeTurns",base_codec::json_bool(true))
@@ -281,8 +282,9 @@ fn codex_prompt(write : (String) -> Result[Unit,String], state : CodexState, tur
   let original = UserInput::from_json(turn.request.prompt)?
   let preface = if turn.fresh { codex_fresh_preface(state,turn) } else { "" }
   let text = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(preface+prompt_text(original.message)))])
-  let fields : Array[(String,base_codec::Json)] = [("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([text]))]
+  let fields : Array[(String,base_codec::Json)] = [("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([text])),("clientUserMessageId",base_codec::json_str(codex_client_id(state.next_id)))]
   match base_codec::json_parse(turn.request.service_tier) { Ok(t) => fields.push(("serviceTier",t)); Err(_) => () }
+  codex_mark(state,input.mark,preface+prompt_text(original.message))
   codex_send(write,state,"turn/start",base_codec::json_obj(fields),Answer::Started(turn))
 }
 
@@ -312,6 +314,7 @@ fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fai
     Some(e) if sessions_actors::bare_bad_request(e) => state.refused.set(input.key,if turn.restarting && !turn.fresh { 2 } else { 1 })
     _ => { let _ = state.refused.remove(input.key) }
   }
+  turn.unlisten()
   let _ = state.turns.remove(input.key)
   input.inbox.stop()
   let _ = input.report(Request::Ended(input.key,input.turn,why,fail_kind))
@@ -386,24 +389,32 @@ fn codex_user_message(state : CodexState, params : base_codec::Json) -> Unit {
     _ => ""
   }
   if text == "" { return }
-  // Echoes have no request id. For equal text consume the earliest
-  // unmatched steer, even when its RPC answer is still in flight.
+  // By the request it says it is of. One from a Codex that names none is by its text, for equal text the earliest
+  // unmatched steer's, even when its RPC answer is still in flight.
+  let named = codex_echo_of(field(prop(params, "item"), "clientId"))
   let mut first = -1
   for id in state.pending.keys() {
+    if named.is_some() && named != Some(id) { continue }
     if first >= 0 && id >= first { continue }
     let (t, expected) = match state.pending[id] {
       Steer(t, expected, false, _) => (t, expected)
       Accepted(t, expected, _) => (t, expected)
       _ => continue
     }
-    if t.thread_id == tid && t.turn_id == remote && expected == text { first = id }
+    if t.thread_id == tid && t.turn_id == remote && (named.is_some() || codex_same_text(expected, text)) { first = id }
   }
   if first < 0 { return }
   match state.pending[first] {
-    Steer(t, expected, false, seq) => state.pending.set(first, Steer(t, expected, true, seq))
+    // Its answer is yet to come, and this station may be gone by then: the next one hears neither. (By its text alone it
+    // may be another's echo, so that waits for the answer.)
+    Steer(t, expected, false, seq) => {
+      state.pending.set(first, Steer(t, expected, true, seq))
+      if named.is_some() { (state.waits.names.read)(t.request.input.turn, first.to_string()) }
+    }
     Accepted(t, _, seq) => {
       let _ = state.pending.remove(first)
       let input = t.request.input
+      (state.waits.names.read)(input.turn, first.to_string())
       let _ = input.receipt(seq, BatchReceipt::Echo)
     }
     _ => ()
@@ -575,8 +586,8 @@ fn codex_oversized(write : (String) -> Result[Unit,String], state : CodexState, 
   match answer {
     Accepted(_, _, _) => state.pending.set(id, answer)
     Let(_) => ()
-    // As for an RPC error, leave the message for the next turn.
-    Steer(_, _, _, _) => ()
+    // As for an RPC error, reject the pending batch so it waits for the next turn.
+    Steer(turn, _, _, seq) => if seq > 0 { let _ = turn.request.input.receipt(seq, BatchReceipt::Rejected) }
     Renew => if state.sessions.send(Request::Renewed(state.profile,"oversized Codex reply")) { wake() }
     RateLimits(reply, _) => { let _ = reply.send(Err("oversized Codex reply")) }
     // A successful resume can include the whole history. We already know which thread we resumed.
@@ -617,15 +628,20 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
   if answer is Started(turn) && matches_null(prop(frame,"error")) { codex_given(state,turn) }
   let _ = state.pending.remove(id)
   match answer {
-    Accepted(_, _, _) => { state.pending.set(id, answer); Ok(()) }
+    // (its answer again: one taken up from the station before, codex_marks.pion)
+    Accepted(turn, _, seq) => {
+      if matches_null(prop(frame,"error")) { state.pending.set(id, answer) } else { codex_steer_refused(state, turn, prop(frame,"error"), seq) }
+      Ok(())
+    }
     Steer(turn, text, seen, seq) => {
       // Confirm delivery to `pending_turns` ONLY when the app-server accepts `turn/steer`.
       // On RPC error (or if the turn already completed and dropped this pending entry),
       // leave the message unacknowledged so the next turn delivers it.
       if matches_null(prop(frame,"error")) {
         let input = turn.request.input
-        if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
+        if !input.receipt(seq, BatchReceipt::Took(id.to_string())) { return Err("station stopped") }
         if seen {
+          (state.waits.names.read)(input.turn, id.to_string())
           if !input.receipt(seq, BatchReceipt::Echo) { return Err("station stopped") }
         } else {
           state.pending.set(id, Accepted(turn, text, seq))
@@ -712,9 +728,10 @@ fn codex_now_us() -> Int64 {
 
 // Its app-server's lines read and answered while it is the profile's: a new one asked `initialize` first, one the process
 // before left (`run.taken`) ready already, the turns it left under way followed (codex_runner.pion).
-fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, now_ms~ : () -> Int64 = codex_diag_now_ms, now_us~ : () -> Int64 = codex_now_us, renewals~ : RenewalStop = STATION_RENEWALS) -> Result[Unit,String] {
+fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, now_ms~ : () -> Int64 = codex_diag_now_ms, now_us~ : () -> Int64 = codex_now_us, renewals~ : RenewalStop = STATION_RENEWALS, poll~ : Option[CodexPoll] = None) -> Result[Unit,String] {
   if run.taken {
     state.ready = true
+    state.waits.version = account.said_version()
     for pair in run.followed { codex_follow(state, run, pair.0, pair.1, now_ms~) }
   } else {
     let init = base_codec::json_obj([("clientInfo",base_codec::json_obj([("name",base_codec::json_str("stillfail")),("version",base_codec::json_str("1"))])),("capabilities",base_codec::json_obj([("experimentalApi",base_codec::json_bool(true))]))])
@@ -827,24 +844,16 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
       let _ = codex_check_overload(turn, now_turn)
       let stopping = host_runtime::cancelled(turn.request.stop)
       let gave_up = codex_gave_up(turn)
-      if !stopping && gave_up.is_none() {
-        if turn.thread_id != "" && turn.turn_id != "" {
-          match turn.request.input.inbox.receive() {
-            Some(raw) => {
-              let (seq, line) = unpack_steer(raw)
-              let steer_text = match UserInput::from_json(line) {
-                Ok(u) => prompt_text(u.message)
-                Err(_) => line
-              }
-              let item = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(steer_text))])
-              let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([item])),("expectedTurnId",base_codec::json_str(turn.turn_id))])
-              codex_send(io.write,state,"turn/steer",params,Answer::Steer(turn, steer_text, false, seq))?
-            }
-            None => ()
-          }
-        }
-        continue
+      if let Some(raw) = turn.next_steer(poll, stopping, gave_up.is_some()) {
+        if codex_marks_taken(state, turn, raw) { continue }
+        let (seq, line) = unpack_steer(raw)
+        let steer_text = codex_steer_text(match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line }, state.waits.version)
+        let item = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(steer_text))])
+        let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([item])),("expectedTurnId",base_codec::json_str(turn.turn_id)),("clientUserMessageId",base_codec::json_str(codex_client_id(state.next_id)))])
+        codex_mark(state,steer_mark(raw),steer_text)
+        codex_send(io.write,state,"turn/steer",params,Answer::Steer(turn, steer_text, false, seq))?
       }
+      if !stopping && gave_up.is_none() { continue }
       codex_interrupt(io.write, state, turn, on_log~, now_ms~)?
       if codex_unconfirmed(clock, turn, stopping, now_turn) {
         on_log(codex_diag_format_ended(state.profile, turn, if stopping { "aborted" } else { "failed" }, now_turn))
@@ -853,14 +862,18 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         codex_probe(io.write,state)?
       }
     }
-    match (io.read)() {
+    let got = match poll {
+      Some(p) => match p.read() { Some(out) => out; None => continue }
+      None => (io.read)()
+    }
+    match got {
       Ok(Out(bytes)) => {
         state.waits.probe_at = -1L
         let at = (run.at)()
         let (lines, taken) = scanner.push(bytes)
         for line in lines {
           match line {
-            Whole(raw) => match base_codec::json_parse(raw.to_string()) { Ok(f) => { if !state.ready { codex_note_version(account,f) }; codex_frame(io.write,state,f,on_log~,now_ms~)? }; _ => () }
+            Whole(raw) => match base_codec::json_parse(raw.to_string()) { Ok(f) => { if !state.ready { codex_note_version(account,f); state.waits.version = account.said_version() }; codex_frame(io.write,state,f,on_log~,now_ms~)? }; _ => () }
             Skipped(_,head,true) => codex_oversized(io.write,state,head,now_ms~)?
             Skipped(_,_,false) => ()
           }
@@ -1061,7 +1074,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   codex_renew_register(data,profile,slot,account.renew,account.renew_asked,account.draining)
   let sessions = request.input.sessions
   let station_stop = owner.runners_stop
-  spawn(s,fn() -> Unit { host_upkeep::sessions_thread("codex_app_server", fn() -> Unit {
+  spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "codex_app_server", fn(s : Scope) -> Unit {
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false,waits:CodexWaits::new()}
     let result = if codex_incomplete(w,data,account.stop,spec) {
       codex_actor_cleanup(account,state)

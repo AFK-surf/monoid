@@ -217,7 +217,7 @@ fn BrowserFfmpeg::encode(self : BrowserFfmpeg, w : World, stop : host_runtime::C
   let packet = jpeg.payload.to_bytes()
   let raw = packet.slice(9, packet.length())
   let dims = match base_codec::media_facts_bytes(raw) { Some(value) if value.width >= 2 && value.height >= 2 => value; _ => return Err("the browser picture cannot be encoded") }
-  let at = clock_monotonic_us()
+  let at = screen_clock_us()
   let out_ts = if at > self.last_out_ts { at } else { self.last_out_ts + 1L }
   let size_same = self.width == dims.width && self.height == dims.height
   let child_alive = match self.child {

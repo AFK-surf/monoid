@@ -148,7 +148,7 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/git
-        key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+        key: pion-ui-git-win-v3-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
         restore-keys: |
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.locks }}
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-
@@ -158,7 +158,7 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/git
-        key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+        key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
         restore-keys: |
           pion-ui-git-v8-
     # Prefer the same-toolchain seed (pion-ui.yml's warm CAS for this exact pion_sha) before falling back to an older
@@ -356,7 +356,7 @@ runs:
       with:
         path: ~/.cache/pion/cas
         key: ${{ steps.prune-cas.outputs.save_key }}
-    # (pion.lock's checkouts kept beside the CAS, once a lockfile: platform-independent trees, no .git; on Windows,
+    # (pion.lock's checkouts kept beside the CAS, once a compiler and lockfile: platform-independent trees, no .git; on Windows,
     # pion-ui.yml maintains the split git caches so release jobs do not spend time uploading an unsparsed v1 cache.
     # Never prune or upload on self-hosted runners, where ~/.cache/pion/git is shared across repos/jobs and managed by upkeep.)
     - id: prune-git
@@ -382,4 +382,4 @@ runs:
       continue-on-error: true
       with:
         path: ~/.cache/pion/git
-        key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+        key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}

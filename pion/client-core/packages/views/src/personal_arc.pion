@@ -2,6 +2,7 @@
 // pins form pin groups. A missing or deleted folder leaves its chats on the timeline.
 // A list made again of what it was made of (`PersonalArcMemo`) walks none of its rows and tells its groups by reference.
 import "base_codec" as b
+import "core_bus"
 import "i18n"
 import "store"
 
@@ -40,10 +41,14 @@ pub fn personal_loose_has_rest(sum : Option[PersonalLooseSummary]) -> Bool {
   match sum { Some(s) => s.rest.chat_count > 0; None => false }
 }
 
-pub fn personal_arc_has_top(body : b::Json) -> Bool {
-  for g in j_arr(body, "groups") {
-    let k = j_str(g, "kind")
-    if k == "pin" || k == "folder" { return true }
+pub fn personal_arc_has_top(body : core_bus::TypedChatsView) -> Bool {
+  match body.groups {
+    Some(gs) => {
+      for g in gs.items {
+        if g.kind == "pin" || g.kind == "folder" { return true }
+      }
+    }
+    None => ()
   }
   false
 }
@@ -90,29 +95,29 @@ fn ListReads::row_told_personal_collapsed(list : ListReads, station : String, id
   }
 }
 
-pub fn live_pin_row(row : b::Json,folders : b::Json) -> b::Json {
-  guard j_opt_str(row,"pinFolder") is Some(fid) else { return row }
-  if b::json_get(folders,fid) is Some(f) && j_opt_str(f,"name").is_some() && !j_bool(f,"gone") { return row }
-  srn_without(srn_without(row,"pinFolder"),"pinFolderAt")
+pub fn live_pin_row(row : core_bus::TypedChatItem, folders : b::Json) -> core_bus::TypedChatItem {
+  guard row.pin_folder is Some(fid) && fid.length() > 0 else { return row }
+  if b::json_get(folders, fid) is Some(f) && j_opt_str(f, "name").is_some() && !j_bool(f, "gone") { return row }
+  core_bus::TypedChatItem::{ ..row, pin_folder: None, pin_folder_at: None }
 }
 
-fn personal_bucket(items : Array[DayRow],manual : Array[b::Json],sort~ : String = "",active~ : Map[String,Int64] = Map::new()) -> GroupBucket {
-  let bucket = GroupBucket::{items:[],breaks:[]}
+fn personal_bucket(items : Array[DayRow], manual : Array[b::Json], sort~ : String = "", active~ : Map[String, Int64] = Map::new()) -> GroupBucket {
+  let bucket = GroupBucket::{ items: [], breaks: [] }
   let keys : Array[String] = []
   for entry in manual { if entry is Str(k) { keys.push(k) } }
-  for item in folder_sorted(folder_ordered(items,keys,arc=true),sort,active) { bucket.items.push(item) }
+  for item in folder_sorted(folder_ordered(items, keys, arc=true), sort, active) { bucket.items.push(item) }
   bucket
 }
 
-pub fn personal_arc(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String,empty : Bool,window : Int,created : Map[String,Int64],loose_summary~ : Option[PersonalLooseSummary] = None,active~ : Map[String,Int64] = Map::new()) -> b::Json {
-  personal_arc_body(body,personal_arc_made(body,doc,pg,lang,empty,window,created,loose_summary~,active~))
+pub fn personal_arc(body : core_bus::TypedChatsView, doc : b::Json, pg : GroupPaging, lang : String, empty : Bool, window : Int, created : Map[String, Int64], loose_summary~ : Option[PersonalLooseSummary] = None, active~ : Map[String, Int64] = Map::new()) -> core_bus::TypedChatsView {
+  personal_arc_body(body, personal_arc_made(body, doc, pg, lang, empty, window, created, loose_summary~, active~))
 }
 
 /// What a personal Arc list made of its window: its groups as they go out (one value, kept by reference while what it
 /// was made of holds: `PersonalArcMemo`), the rows past them, the rows it was made showing and whether the chat open was
 /// put in its folder.
 pub struct PersonalArcMade {
-  groups : b::Json
+  groups : core_bus::Rows[core_bus::TypedChatProjectGroup]
   past : Int
   first_made : Int
   injected : Bool
@@ -121,13 +126,17 @@ pub struct PersonalArcMade {
 }
 
 /// `body` as the Arc list sends it, of what was made of it: no days, its groups, its more past them (none where none).
-fn personal_arc_body(body : b::Json,made : PersonalArcMade) -> b::Json {
-  let result = cl_with(cl_with(body,"days",b::json_arr([])),"groups",made.groups)
-  if made.past > 0 { cl_with(result,"more",b::json_int(made.past)) } else { srn_without(result,"more") }
+fn personal_arc_body(body : core_bus::TypedChatsView, made : PersonalArcMade) -> core_bus::TypedChatsView {
+  core_bus::TypedChatsView::{
+    ..body,
+    days: core_bus::Rows::of([]),
+    groups: Some(made.groups),
+    more: if made.past > 0 { Some(made.past.to_int64()) } else { None },
+  }
 }
 
 /// What making it says of `pg` and its reads (`personal_arc_made`'s), said again of what was made.
-fn PersonalArcMade::told(self : PersonalArcMade,pg : GroupPaging) -> Unit {
+fn PersonalArcMade::told(self : PersonalArcMade, pg : GroupPaging) -> Unit {
   pg.first_made = self.first_made
   if pg.reads is Some(list) {
     list.open_take(Some(pg))
@@ -137,71 +146,73 @@ fn PersonalArcMade::told(self : PersonalArcMade,pg : GroupPaging) -> Unit {
 
 /// What a making that stopped (`stops`) answers: nothing of it is shown or kept.
 fn personal_arc_none() -> PersonalArcMade {
-  PersonalArcMade::{groups:b::json_arr([]),past:0,first_made:0,injected:false,stub:false}
+  PersonalArcMade::{ groups: core_bus::Rows::of([]), past: 0, first_made: 0, injected: false, stub: false }
 }
 
-fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String,empty : Bool,window : Int,created : Map[String,Int64],loose_summary~ : Option[PersonalLooseSummary] = None,active~ : Map[String,Int64] = Map::new(),stops~ : () -> Bool = fn() { false }) -> PersonalArcMade {
-  let folders = b::json_get(doc,"folders").unwrap_or(b::json_obj([]))
-  let order = b::json_get(doc,"order").unwrap_or(b::json_obj([]))
-  let manual = b::json_get(order,"byFolder").unwrap_or(b::json_obj([]))
+fn personal_arc_made(body : core_bus::TypedChatsView, doc : b::Json, pg : GroupPaging, lang : String, empty : Bool, window : Int, created : Map[String, Int64], loose_summary~ : Option[PersonalLooseSummary] = None, active~ : Map[String, Int64] = Map::new(), stops~ : () -> Bool = fn() { false }) -> PersonalArcMade {
+  let folders = b::json_get(doc, "folders").unwrap_or(b::json_obj([]))
+  let order = b::json_get(doc, "order").unwrap_or(b::json_obj([]))
+  let manual = b::json_get(order, "byFolder").unwrap_or(b::json_obj([]))
   let top : Array[String] = []
-  for key in j_arr(order,"top") {
+  for key in j_arr(order, "top") {
     if key is Str(k) { top.push(if k.starts_with("folder:") { k } else { "pin:" + k }) }
   }
-  let pins : Array[b::Json] = []
-  let by : Map[String,Array[DayRow]] = Map::new()
-  let loose = GroupBucket::{items:[],breaks:[]}
-  for day in j_arr(body,"days") {
-    for raw in j_arr(day,"items") {
+  let pins : Array[core_bus::TypedChatItem] = []
+  let by : Map[String, Array[DayRow]] = Map::new()
+  let loose = GroupBucket::{ items: [], breaks: [] }
+  for day in body.days.items {
+    for raw in day.items.items {
       if stops() { return personal_arc_none() }
-      let row = live_pin_row(raw,folders)
-      let created_at = match created.get(j_str(row,"station") + "/" + j_str(row,"id")) { Some(at) => at; None => j_opt_int64(row,"createdAt").unwrap_or(0L) }
-      let item = DayRow::{label:j_str(day,"label"),row,created_at,last_active:j_opt_int64(row,"lastActiveAt").unwrap_or(0L)}
-      if j_bool(row,"pinned") { pins.push(row) }
-      else if j_opt_str(row,"pinFolder") is Some(fid) {
-        if !by.contains(fid) { by.set(fid,[]) }
+      let row = live_pin_row(raw, folders)
+      let rk = row.station + "/" + row.id
+      let created_at = created.get(rk).unwrap_or(0L)
+      let last_active = active.get(rk).unwrap_or(0L)
+      let item = DayRow::{ label: day.label, row, created_at, last_active }
+      if row.pinned == Some(true) { pins.push(row) }
+      else if row.pin_folder is Some(fid) && fid.length() > 0 {
+        if !by.contains(fid) { by.set(fid, []) }
         by.get(fid).unwrap_or([]).push(item)
-      } else { bucket_push(loose,item) }
+      } else { bucket_push(loose, item) }
     }
   }
-  let groups : Array[b::Json] = []
-  let mut focused : Option[(String,b::Json,String)] = None
+  let groups : Array[core_bus::TypedChatProjectGroup] = []
+  let mut focused : Option[(String, core_bus::TypedChatItem, String)] = None
   if folders is Obj(rows) {
     for pair in rows {
       if stops() { return personal_arc_none() }
-      let (fid,f) = pair
-      if j_bool(f,"gone") || (!empty && !by.contains(fid)) { continue }
+      let (fid, f) = pair
+      if j_bool(f, "gone") || (!empty && !by.contains(fid)) { continue }
       let key = "folder:" + fid
       let collapsed = pg.collapsed(key)
       let raw_items = by.get(fid).unwrap_or([])
-      let bucket = if collapsed { GroupBucket::{ items: raw_items, breaks: [] } } else { personal_bucket(raw_items,j_arr(manual,fid),sort=pg.folder_sort,active~) }
+      let bucket = if collapsed { GroupBucket::{ items: raw_items, breaks: [] } } else { personal_bucket(raw_items, j_arr(manual, fid), sort=pg.folder_sort, active~) }
       if pg.has_open() {
         let mut found = false
         for item in bucket.items {
           if !pg.is_open(item.row) { continue }
           if found {
             // Several rows can match the same session. Use the first in display order.
-            for ordered in personal_bucket(raw_items,j_arr(manual,fid),sort=pg.folder_sort,active~).items {
-              if pg.is_open(ordered.row) { focused = Some((key,ordered.row,"")); break }
+            for ordered in personal_bucket(raw_items, j_arr(manual, fid), sort=pg.folder_sort, active~).items {
+              if pg.is_open(ordered.row) { focused = Some((key, ordered.row, "")); break }
             }
             break
           }
-          focused = Some((key,item.row,""))
+          focused = Some((key, item.row, ""))
           if !collapsed { break }
           found = true
         }
       }
-      let shown = if collapsed { GroupBucket::{items:[],breaks:[]} } else { bucket }
-      let mut group = make_group(key,"folder",j_str(f,"name"),None,bucket,Map::new(),lang,shown=shown,collapsed~)
-      if let Some(icon) = b::json_get(f,"icon") { group = cl_with(group,"icon",icon) }
-      if j_str(f,"prompt") != "" || j_arr(f,"refs").length() > 0 { group = cl_with(group,"hasInfo",b::json_bool(true)) }
-      groups.push(group)
+      let shown = if collapsed { GroupBucket::{ items: [], breaks: [] } } else { bucket }
+      let g0 = make_group(key, "folder", j_str(f, "name"), None, bucket, Map::new(), lang, shown=shown, collapsed~)
+      let has_info = if j_str(f, "prompt") != "" || j_arr(f, "refs").length() > 0 { Some(true) } else { g0.has_info }
+      let icon = match j_opt_str_any(f, "icon") { Some(ic) => Some(ic); None => g0.icon }
+      groups.push(core_bus::TypedChatProjectGroup::{ ..g0, icon, has_info })
     }
   }
   if stops() { return personal_arc_none() }
   let has_top = pins.length() > 0 || groups.length() > 0
   let loose_collapsed = has_top && pg.collapsed("unclassified")
-  let body_more = j_opt_int(body,"more").unwrap_or(0)
+  let body_more = match body.more { Some(m) => m.to_int(); None => 0 }
   let (loose_totals, has_loose) = match (loose_collapsed, loose_summary) {
     (true, Some(sum)) => {
       let agg = GroupCounts::{
@@ -214,7 +225,7 @@ fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String
         latest_active_at: sum.rest.latest_active_at,
       }
       for item in loose.items {
-        let rk = j_str(item.row, "station") + "/" + j_str(item.row, "id")
+        let rk = item.row.station + "/" + item.row.id
         match sum.extra.get(rk) {
           Some((asking, toned)) => {
             let (running, alert, asks, unread) = row_group_flags(item.row, asking, toned)
@@ -227,7 +238,7 @@ fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String
           }
           None => {
             if item.last_active > agg.latest_active_at { agg.latest_active_at = item.last_active }
-            if j_bool(item.row, "unsent") && agg.alert_count == 0 { agg.alert_count = 1 }
+            if item.row.unsent == Some(true) && agg.alert_count == 0 { agg.alert_count = 1 }
           }
         }
       }
@@ -240,45 +251,44 @@ fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String
   if has_loose {
     if pg.has_open() && focused.is_none() {
       for item in loose.items {
-        if pg.is_open(item.row) { focused = Some(("unclassified",item.row,item.label)); break }
+        if pg.is_open(item.row) { focused = Some(("unclassified", item.row, item.label)); break }
       }
     }
-    let shown = if loose_collapsed { GroupBucket::{items:[],breaks:[]} } else { loose }
-    let mut loose_group = make_group("unclassified","unclassified","",None,loose,loose_totals,lang,shown=shown,collapsed=loose_collapsed)
+    let shown = if loose_collapsed { GroupBucket::{ items: [], breaks: [] } } else { loose }
+    let lg0 = make_group("unclassified", "unclassified", "", None, loose, loose_totals, lang, shown=shown, collapsed=loose_collapsed)
     // (all it holds, those past the window too, folded or not. What the window left out is unclassified alone: filed
     // chats are read whole beside it, and pinned ones come before any unclassified one it holds)
-    if loose_summary.is_none() && body_more > 0 {
-      loose_group = cl_with(loose_group,"chatCount",b::json_int(loose.items.length() + body_more))
-    }
+    let loose_group = if loose_summary.is_none() && body_more > 0 {
+      core_bus::TypedChatProjectGroup::{ ..lg0, chat_count: (loose.items.length() + body_more).to_int64() }
+    } else { lg0 }
     groups.push(loose_group)
   }
   if stops() { return personal_arc_none() }
-  let ordered = arc_groups(pins,groups,top)
+  let ordered = arc_groups(pins, groups, top)
   let mut remaining = window
   let mut extra = 0
   for group in ordered {
-    let n = j_arr(group,"items").length()
-    let kind = j_str(group,"kind")
-    if (kind == "folder" || kind == "unclassified") && pg.opened(j_str(group,"key")) {
+    let n = group.items.items.length()
+    if (group.kind == "folder" || group.kind == "unclassified") && pg.opened(group.key) {
       if remaining >= 0 { extra += n }
     } else { remaining -= n }
   }
   pg.first_made = window + (if extra > GROUP_OPEN_BONUS_MAX { GROUP_OPEN_BONUS_MAX } else { extra })
   if stops() { return personal_arc_none() }
-  let (shown,past) = arc_paged(ordered,pg.first_made,if loose_collapsed && has_loose { 0 } else { body_more })
+  let (shown, past) = arc_paged(ordered, pg.first_made, if loose_collapsed && has_loose { 0 } else { body_more })
   // A focused row in an emitted folder or unclassified group takes no space from its normal page.
   let mut injected = false
-  if focused is Some((key,row,label)) {
+  if focused is Some((key, row, label)) {
     for i in 0..<shown.length() {
-      if j_str(shown[i],"key") != key { continue }
-      let items = j_arr(shown[i],"items")
+      if shown[i].key != key { continue }
+      let items = shown[i].items.items
       let mut visible = false
       for item in items { if pg.is_open(item) { visible = true; break } }
       if !visible {
-        let kept : Array[b::Json] = []
+        let kept : Array[core_bus::TypedChatItem] = []
         for item in items { kept.push(item) }
         kept.push(row)
-        let mut next = cl_with(shown[i],"items",b::json_arr(kept))
+        let mut day_breaks = shown[i].day_breaks
         if key == "unclassified" && label.length() > 0 {
           let prev_label = if items.length() > 0 && items.length() <= loose.items.length() { loose.items[items.length() - 1].label } else { "" }
           let need_break = if items.length() == 0 {
@@ -287,22 +297,29 @@ fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String
             label != prev_label
           }
           if need_break {
-            let breaks = j_arr(next, "dayBreaks").copy()
-            breaks.push(b::json_obj([("at", b::json_int(items.length())), ("label", b::json_str(label))]))
-            next = cl_with(next, "dayBreaks", b::json_arr(breaks))
+            let breaks = match day_breaks { Some(bs) => bs.items.to_array(); None => [] }
+            breaks.push(core_bus::TypedGroupDayBreak::{ at: items.length().to_int64(), label })
+            day_breaks = Some(core_bus::Rows::of(breaks))
           }
         }
-        shown[i] = next
+        shown[i] = core_bus::TypedChatProjectGroup::{ ..shown[i], items: core_bus::Rows::of(kept), day_breaks }
         injected = true
       }
       break
     }
   }
   let mut stub = false
-  for group in shown {
-    if j_str(group,"kind") == "folder" { for row in j_arr(group,"items") { if is_filed_stub(row) { stub = true } } }
+  let slim = match pg.reads { Some(l) => l.slim; None => Map::new() }
+  if slim.length() > 0 {
+    for group in shown {
+      if group.kind == "folder" {
+        for row in group.items.items {
+          if slim.contains(memo_key(row.station, row.id)) { stub = true }
+        }
+      }
+    }
   }
-  let made = PersonalArcMade::{groups:b::json_arr(shown),past,first_made:pg.first_made,injected,stub}
+  let made = PersonalArcMade::{ groups: core_bus::Rows::of(shown), past, first_made: pg.first_made, injected, stub }
   made.told(pg)
   made
 }
@@ -320,7 +337,7 @@ pub struct PersonalArcMemo {
 }
 
 struct PersonalArcHeld {
-  days : b::Json
+  days : core_bus::Rows[core_bus::TypedChatDay]
   more : Int
   doc : b::Json
   rows : Option[Array[store::ArcApartRow]]
@@ -333,7 +350,7 @@ struct PersonalArcHeld {
 }
 
 pub fn PersonalArcMemo::new() -> PersonalArcMemo {
-  PersonalArcMemo::{held:[],stub:false}
+  PersonalArcMemo::{ held: [], stub: false }
 }
 
 pub fn PersonalArcMemo::clear(self : PersonalArcMemo) -> Unit {
@@ -343,16 +360,16 @@ pub fn PersonalArcMemo::clear(self : PersonalArcMemo) -> Unit {
 /// What of `pg` a personal Arc list reads: its groups collapsed, those just opened (its basis), the chat open and
 /// how its folders are ordered.
 fn personal_arc_paging(pg : GroupPaging) -> String {
-  let basis = match pg.basis { Some((all,except)) => b::json_str(collapsed_text(all,except)); None => b::json_null() }
+  let basis = match pg.basis { Some((all, except)) => b::json_str(collapsed_text(all, except)); None => b::json_null() }
   let thread = match pg.open_thread { Some(t) => b::json_int(t); None => b::json_null() }
   let session = match pg.open_session { Some(s) => b::json_str(s); None => b::json_null() }
-  b::json_stringify(b::json_arr([b::json_str(pg.collapsed_text()),basis,b::json_str(pg.open_station),thread,session,b::json_str(pg.folder_sort)]))
+  b::json_stringify(b::json_arr([b::json_str(pg.collapsed_text()), basis, b::json_str(pg.open_station), thread, session, b::json_str(pg.folder_sort)]))
 }
 
-fn same_rows(a : Option[Array[store::ArcApartRow]],c : Option[Array[store::ArcApartRow]]) -> Bool {
-  match (a,c) {
-    (None,None) => true
-    (Some(x),Some(y)) => physical_equal(x,y)
+fn same_rows(a : Option[Array[store::ArcApartRow]], c : Option[Array[store::ArcApartRow]]) -> Bool {
+  match (a, c) {
+    (None, None) => true
+    (Some(x), Some(y)) => physical_equal(x, y)
     _ => false
   }
 }
@@ -360,22 +377,22 @@ fn same_rows(a : Option[Array[store::ArcApartRow]],c : Option[Array[store::ArcAp
 /// `personal_arc` of what `memo` holds where all it is made of is what one was made of (`rows`: the folders' rows
 /// `created` and `active` were made of, none where none was read): its groups the very value made then, its reads told
 /// as then. Where what `lists` gives way to comes meanwhile it stops, and nothing of it is kept.
-pub fn personal_arc_kept(memo : PersonalArcMemo,body : b::Json,doc : b::Json,pg : GroupPaging,lang : String,empty : Bool,window : Int,created : Map[String,Int64],rows : Option[Array[store::ArcApartRow]],loose_summary~ : Option[PersonalLooseSummary] = None,active~ : Map[String,Int64] = Map::new(),lists~ : Option[RowsMemo] = None) -> b::Json {
-  let days = b::json_get(body,"days").unwrap_or(b::json_null())
-  let more = j_opt_int(body,"more").unwrap_or(0)
+pub fn personal_arc_kept(memo : PersonalArcMemo, body : core_bus::TypedChatsView, doc : b::Json, pg : GroupPaging, lang : String, empty : Bool, window : Int, created : Map[String, Int64], rows : Option[Array[store::ArcApartRow]], loose_summary~ : Option[PersonalLooseSummary] = None, active~ : Map[String, Int64] = Map::new(), lists~ : Option[RowsMemo] = None) -> core_bus::TypedChatsView {
+  let days = body.days
+  let more = match body.more { Some(m) => m.to_int(); None => 0 }
   let paging = personal_arc_paging(pg)
   for h in memo.held {
-    if physical_equal(h.days,days) && h.more == more && physical_equal(h.doc,doc) && same_rows(h.rows,rows) && same_loose_summary(h.loose,loose_summary) && h.paging == paging && h.lang == lang && h.empty == empty && h.window == window {
+    if physical_equal(h.days, days) && h.more == more && physical_equal(h.doc, doc) && same_rows(h.rows, rows) && same_loose_summary(h.loose, loose_summary) && h.paging == paging && h.lang == lang && h.empty == empty && h.window == window {
       h.made.told(pg)
       memo.stub = h.made.stub
-      return personal_arc_body(body,h.made)
+      return personal_arc_body(body, h.made)
     }
   }
   let stops = fn() -> Bool { match lists { Some(l) => l.stops(); None => false } }
-  let made = personal_arc_made(body,doc,pg,lang,empty,window,created,loose_summary~,active~,stops~)
+  let made = personal_arc_made(body, doc, pg, lang, empty, window, created, loose_summary~, active~, stops~)
   if lists is Some(l) && l.gave_way() { return body }
   memo.stub = made.stub
   if memo.held.length() >= PERSONAL_ARC_KEPT { let _ = memo.held.remove(0) }
-  memo.held.push(PersonalArcHeld::{days,more,doc,rows,loose:loose_summary,paging,lang,empty,window,made})
-  personal_arc_body(body,made)
+  memo.held.push(PersonalArcHeld::{ days, more, doc, rows, loose: loose_summary, paging, lang, empty, window, made })
+  personal_arc_body(body, made)
 }

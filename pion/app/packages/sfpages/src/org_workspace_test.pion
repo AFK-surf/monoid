@@ -7,7 +7,7 @@ import "signals"
 test "organization summary refreshes security while detail loads and expires on a complete list" {
   sfbase::reset()
   let load = fn(name : String, loaded : Bool) {
-    let org = so_obj([("name", settings::str(name))])
+    let org = so_obj([("id", settings::str("acme")), ("name", settings::str(name))])
     let rows = if name == "" { [] } else { [so_obj([("id", settings::str("studio")), ("org", org)])] }
     let account = so_obj([("workspaces", codec::Json::Array(rows)), ("loaded", if loaded { codec::Json::True } else { codec::Json::False })])
     let _ = sfbase::workspaces_of(Some(codec::Json::Array([account])))

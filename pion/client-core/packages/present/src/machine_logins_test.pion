@@ -180,3 +180,46 @@ test "a login this device listens for, and one it could not (loginShown's listen
   let off = machine_logins_value("zh", held, "w/st1", "willow", true, MLT_NOW, 480, false, mlt_no_relay)
   mlt_must(mlt_said(off, "canRelay") == "false", "no relay where none listens")
 }
+
+test "machine logins: screen row index is capped so oversized keys do not expand past the row cap" {
+  let (id, s1) = mlt_some(
+    logins_put_screen(
+      None,
+      mlt_j(
+        "{\"id\":\"l1\",\"full\":true,\"rows\":{\"0\":\"top\",\"24\":\"mid\",\"199\":\"tail\",\"-1\":\"neg\",\"000002000\":\"pad-cap\",\"2000\":\"at-cap\",\"50000\":\"huge\",\"999999999\":\"oom\"}}",
+      ),
+    ),
+  )
+  mlt_must(id == "l1", "login id kept")
+  let rows1 = mlt_list(s1, "rows")
+  mlt_must(rows1.length() == 200, "oversized keys ignored without expanding array: len=" + rows1.length().to_string())
+  mlt_must(
+    base_codec::json_stringify(rows1[0]) == "\"top\"" &&
+    base_codec::json_stringify(rows1[24]) == "\"mid\"" &&
+    base_codec::json_stringify(rows1[199]) == "\"tail\"",
+    "valid rows kept intact",
+  )
+  // At-cap boundary (1999 = 2000th row) is accepted; 2000 and 999999999 are ignored on incremental update too.
+  let (_, s2) = mlt_some(logins_put_screen(Some(s1), mlt_j("{\"id\":\"l1\",\"rows\":{\"1999\":\"last\",\"2000\":\"over\",\"999999999\":\"oom\"}}")))
+  let rows2 = mlt_list(s2, "rows")
+  mlt_must(
+    rows2.length() == MACHINE_LOGIN_SCREEN_MAX_ROWS && base_codec::json_stringify(rows2[MACHINE_LOGIN_SCREEN_MAX_ROWS - 1]) == "\"last\"",
+    "max allowed row index 1999 accepted: len=" + rows2.length().to_string(),
+  )
+  mlt_must(base_codec::json_stringify(rows2[0]) == "\"top\"", "existing rows kept across delta")
+  // An oversized previous rows array is also truncated to MACHINE_LOGIN_SCREEN_MAX_ROWS on incremental update.
+  let big : Array[base_codec::Json] = []
+  for i in 0..<(MACHINE_LOGIN_SCREEN_MAX_ROWS + 5) {
+    big.push(base_codec::json_str("r" + i.to_string()))
+  }
+  let prior = base_codec::json_obj([("rows", base_codec::json_arr(big))])
+  let (_, s3) = mlt_some(logins_put_screen(Some(prior), mlt_j("{\"id\":\"l1\",\"rows\":{\"1\":\"patched\"}}")))
+  let rows3 = mlt_list(s3, "rows")
+  mlt_must(
+    rows3.length() == MACHINE_LOGIN_SCREEN_MAX_ROWS &&
+    base_codec::json_stringify(rows3[0]) == "\"r0\"" &&
+    base_codec::json_stringify(rows3[1]) == "\"patched\"" &&
+    base_codec::json_stringify(rows3[MACHINE_LOGIN_SCREEN_MAX_ROWS - 1]) == "\"r1999\"",
+    "oversized prior screen truncated at row cap: len=" + rows3.length().to_string(),
+  )
+}

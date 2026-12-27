@@ -13,6 +13,7 @@
 // once (`preload_station_row_addrs`).
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "sql"
 import "store"
@@ -57,7 +58,7 @@ struct StationRowAsk {
   state : String
   cause : Option[String]
   link_message : Option[String]
-  host_shaped : base_codec::Json
+  host_shaped : Option[core_bus::TypedHost]
   host_unreadable : Bool
   way : base_codec::Json
   shown_host : base_codec::Json
@@ -113,7 +114,7 @@ fn ClientCore::station_row_ask(
         if m.whole == whole && m.info == info && m.link == link && m.host_unreadable == host_unreadable &&
         m.legacy == legacy && m.home == home && m.clock == minute && present::cj_eq(m.host, shown_host) &&
         present::cj_eq(m.way, way) && present::cj_eq(m.safe, safe) &&
-        self.host_silent(address, online, present::cj_none(host_shaped), m.silent_unreadable, host.now_ms) == m.silent {
+        self.host_silent(address, online, host_shaped.is_none(), m.silent_unreadable, host.now_ms) == m.silent {
           kept = Some(m)
         }
       }

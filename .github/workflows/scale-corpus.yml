@@ -38,6 +38,7 @@ on:
       - "pion/rules/packages/history/src/**"
       - "pion/rules/packages/lock/src/**"
       - "pion/rules/packages/pair/src/**"
+      - "pion/rules/packages/person_match/src/**"
       - "pion/rules/packages/role/src/**"
       - "pion/rules/packages/usage_summary/src/**"
       - "pion/rules/packages/vault/src/**"
@@ -75,6 +76,7 @@ on:
       - "pion/rules/packages/history/pion.toml"
       - "pion/rules/packages/lock/pion.toml"
       - "pion/rules/packages/pair/pion.toml"
+      - "pion/rules/packages/person_match/pion.toml"
       - "pion/rules/packages/role/pion.toml"
       - "pion/rules/packages/usage_summary/pion.toml"
       - "pion/rules/packages/vault/pion.toml"
@@ -96,7 +98,7 @@ permissions:
 jobs:
   corpus:
     if: github.repository_owner == 'AFK-surf'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
@@ -113,10 +115,10 @@ jobs:
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup
         with: { node: 'false' }
-      # (pion-ui.yml's pion-client-core-test, building the same packages, seeds the CAS)
+      # (pion-ui.yml's pion-client-core-contract, building the same core_gate, seeds the CAS)
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: ./.github/actions/pion-ui
-        with: { slot: pion-scale-corpus, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: pion-scale-corpus, seed: pion-ui-cas-client-core-contract-linux-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - if: steps.kept.outputs.cache-hit != 'true'
         name: The root's packages (its lockfile alone, the records' cryptography)
         run: pnpm install --frozen-lockfile --prefer-offline

@@ -134,7 +134,10 @@ pub fn ClientCore::gi_shown(self : ClientCore, ws : String) -> base_codec::Json 
     Some(sub) => Some(self.gi_held(ws, sub))
     None => None
   }
-  views::gi_shown_json(held, self.gi_stations(ws), fn(id : String) -> String { self.git_identity.errors.get(ws + "/" + id).unwrap_or("") }, self.git_identity.seq)
+  // (what the person uses everywhere, followed where the workspace has none of its own)
+  let personal = match held { Some(h) => self.gp_words(h.sub); None => None }
+  let old = match (held, personal) { (Some(h), Some(_)) => self.gp_held(ws, h.sub).old; _ => [] }
+  views::gi_shown_json(held, self.gi_stations(ws), fn(id : String) -> String { self.git_identity.errors.get(ws + "/" + id).unwrap_or("") }, self.git_identity.seq, personal~, old~)
 }
 
 /// What a step moved: what is kept written where it changed, the count moved as it says, the other stations of the
@@ -227,11 +230,15 @@ fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : St
     self.gi_carried(address, token)
     return
   }
-  let prev = self.gi_held(ws, sub)
   let answered = match got {
     StationReply::Answered(status, said) => if status >= 200 && status < 300 { Some(said) } else { None }
     StationReply::Refused(_) | StationReply::NotAnswered(_) => None
   }
+  // (what the person uses in every workspace, said by the same answer: `cc_git_personal.pion`)
+  if answered is Some(_) || got is StationReply::Answered(404, _) {
+    self.gp_heard(address, ws, id, sub, epoch, answered)
+  }
+  let prev = self.gi_held(ws, sub)
   let said = match answered {
     Some(s) => s
     None => {
@@ -361,7 +368,7 @@ fn ClientCore::gi_first_show(self : ClientCore, ws : String) -> Unit {
       continue
     }
     let before = self.git_identity.shown.get(address).is_some()
-    if views::gi_first_show_wants(held, id, before, self.git_identity.errors.get(address).is_some()) {
+    if views::gi_first_show_wants(held, id, before, self.git_identity.errors.get(address).is_some()) || self.gp_wants(ws, sub, id) {
       self.git_identity.shown.set(address, true)
       self.gi_enqueue(address)
     }
@@ -387,7 +394,7 @@ fn ClientCore::gi_refused(self : ClientCore, ws : String, writes : Bool) -> Resu
   Ok(sub)
 }
 
-/// `gitIdentity.setMine` / `clearMine` / `retry` (`handlers.gitIdentity`): answered at once `{ok: true, seq}`, what it
+/// `gitIdentity.setMine` / `clearMine` / `setPersonal` / `retry` (`handlers.gitIdentity`): answered at once `{ok: true, seq}`, what it
 /// asks of the stations carried after.
 fn ClientCore::call_git_identity(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let ws = match base_codec::json_get(params, "workspace") {
@@ -404,6 +411,7 @@ fn ClientCore::call_git_identity(self : ClientCore, id : Int64, call_name : Stri
       }
       Err(e) => Err(e)
     }
+    "gitIdentity.setPersonal" => self.gp_set(ws, params)
     "gitIdentity.clearMine" =>
     match self.gi_refused(ws, true) {
       Ok(sub) => Ok(self.gi_begin(ws, sub, "clear", "", ""))

@@ -1,0 +1,385 @@
+// Wave 8D edge-case regression tests:
+// - P1-1: missing carried bundle detected via seal_exists_sink and repacked with 0 CAS/chat re-uploads.
+// - P1-2: empty retry batch after all anchors are evicted cleans all Round 1 CAS/bundle/chat/idx uploads.
+// - P2-1: catalog_stale_prewritten_count detects None/None routing descent shadowing.
+// - P2-2: seal_cleanup_stale_prewritten retains stale paths in carry.all_paths when delete fails.
+import "sql_db"
+import "station_replica"
+import "station_sys"
+
+fn w8de_insert_streamed_chat(rig : CaRig, thread_id : Int) -> Unit {
+  let chunk_sb = StringBuilder::new()
+  for _ in 0..<2500 { chunk_sb.write_string("chat-line-") }
+  let long_text = chunk_sb.to_string()
+  debug_assert(
+    rig.db.tx(fn(d : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<26 {
+        let n = 3 + i
+        let _ = d.run(
+          "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (" +
+          thread_id.to_string() + ", " + n.to_string() + ", 'message', 'w8de-" + n.to_string() +
+          "', 'person', 'lin@example.com', '" + long_text + "', " + n.to_string() + ")",
+          [],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "insert streamed chat rows",
+  )
+}
+
+test "wave8d: seal_batch repacks missing carried bundle on bulk-stale retry with 0 CAS and chat re-uploads" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, restores, _) = w7a_seed_multi_leaf(rig, t)
+  w8de_insert_streamed_chat(rig, 2)
+  let base_send = rig.bucket.send("kept")
+  let mut injected = false
+  let mut in_side = false
+  let mut r1_lock = false
+  let mut in_round2 = false
+  let mut r1_cas_puts = 0
+  let mut r1_chat_puts = 0
+  let r1_bundle_paths : Array[String] = []
+  let mut r2_cas_puts = 0
+  let mut r2_bundle_puts = 0
+  let mut r2_chat_puts = 0
+  let mut r2_locked_idx_puts = 0
+  let all_pw_puts : Array[String] = []
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let key = sbu_key_from_url("kept", url)
+    if !in_side && r1_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
+      if key.contains("/objects/cas/") { if in_round2 { r2_cas_puts += 1 } else { r1_cas_puts += 1 } }
+      if key.contains("/objects/chat/") { if in_round2 { r2_chat_puts += 1 } else { r1_chat_puts += 1 } }
+      if key.contains("/objects/bundle/") {
+        if in_round2 { r2_bundle_puts += 1 } else { r1_bundle_paths.push(key) }
+      }
+      if w8b_is_idx_enc(key) {
+        all_pw_puts.push(key)
+        let resp = base_send(method, url, headers, body)
+        if !injected {
+          injected = true
+          in_side = true
+          // Delete Round 1's carried bundle(s) from the bucket and mutate B0..B3 to force bulk-stale SealRetry.
+          for bp in r1_bundle_paths { let _ = rig.bucket.objects.remove(bp) }
+          let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+            let _ = w8d_mutate_buckets(side, ["B0", "B1", "B2", "B3"], "w8de-missing-bundle", rig.now_ref[0])
+            Ok(())
+          }, try_only=true, op="w8de_miss_mut")
+          in_side = false
+          debug_assert(r.is_ok(), "concurrent mutation ok")
+        }
+        return resp
+      }
+    }
+    if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !in_round2 {
+        r1_lock = true
+      } else if method == "PUT" && w8b_is_idx_enc(key) {
+        r2_locked_idx_puts += 1
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let (rs, took) = match cloud.seal_batch_taking(rig.db, t, "ws", anchors) {
+    Ok(v) => v
+    Err(e) => panic("missing carried bundle retry failed: " + e)
+  }
+  debug_assert(injected && in_round2 && rs.length() == 12 && took == 12, "repacked and sealed all 12 sessions")
+  debug_assert(r1_cas_puts >= 1 && r1_bundle_paths.length() >= 1 && r1_chat_puts >= 1, "round 1 uploaded cas+bundle+chat")
+  debug_assert(r2_bundle_puts >= 1, "round 2 must repack missing bundle, got " + r2_bundle_puts.to_string())
+  debug_assert(r2_cas_puts == 0 && r2_chat_puts == 0,
+    "round 2 must not re-upload cas/chat, got cas=" + r2_cas_puts.to_string() + " chat=" + r2_chat_puts.to_string())
+  debug_assert(r2_locked_idx_puts == 1, "expected 1 locked C1 PUT in round 2, got " + r2_locked_idx_puts.to_string())
+  w8d_assert_no_orphan_idx(live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)), rig.bucket.objects, all_pw_puts, "missing bundle")
+  sbu_verify_restore(rig, restores[0].0, restores[0].1, 28)
+  sbu_verify_restore(rig, restores[11].0, restores[11].1, 2)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave8d: seal_batch cleans all Round 1 uploads when all anchors are evicted before retry" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, _, _) = w7a_seed_multi_leaf(rig, t)
+  w8de_insert_streamed_chat(rig, 2)
+  let base_send = rig.bucket.send("kept")
+  let mut injected = false
+  let mut in_side = false
+  let r1_cas : Array[String] = []
+  let r1_bundles : Array[String] = []
+  let r1_chats : Array[String] = []
+  let r1_idx : Array[String] = []
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let key = sbu_key_from_url("kept", url)
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
+      if key.contains("/objects/cas/") { r1_cas.push(key) }
+      if key.contains("/objects/bundle/") { r1_bundles.push(key) }
+      if key.contains("/objects/chat/") { r1_chats.push(key) }
+      if w8b_is_idx_enc(key) {
+        r1_idx.push(key)
+        let resp = base_send(method, url, headers, body)
+        if !injected {
+          injected = true
+          in_side = true
+          let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+            let _ = w8d_mutate_buckets(side, ["B0", "B1", "B2", "B3"], "w8de-evict-all", rig.now_ref[0])
+            Ok(())
+          }, try_only=true, op="w8de_evict_mut")
+          in_side = false
+          debug_assert(r.is_ok(), "concurrent mutation ok")
+          for a in anchors {
+            cb_run(rig.db, "UPDATE sessions SET cloud_evicted_at = 1 WHERE key = '" + a + "'")
+          }
+        }
+        return resp
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let (rs, _) = match cloud.seal_batch_taking(rig.db, t, "ws", anchors) {
+    Ok(v) => v
+    Err(e) => panic("evict-all retry failed: " + e)
+  }
+  debug_assert(injected && rs.length() == 0, "expected 0 receipts after all anchors evicted")
+  debug_assert(r1_cas.length() >= 1 && r1_bundles.length() >= 1 && r1_chats.length() >= 1 && r1_idx.length() >= 1,
+    "expected round 1 cas+bundle+chat+idx uploads")
+  for p in r1_cas { debug_assert(!rig.bucket.objects.contains(p), "round 1 cas leaked after empty retry: " + p) }
+  for p in r1_bundles { debug_assert(!rig.bucket.objects.contains(p), "round 1 bundle leaked after empty retry: " + p) }
+  for p in r1_chats { debug_assert(!rig.bucket.objects.contains(p), "round 1 chat leaked after empty retry: " + p) }
+  for p in r1_idx { debug_assert(!rig.bucket.objects.contains(p), "round 1 idx leaked after empty retry: " + p) }
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave8d: catalog_stale_prewritten_count detects None/None routing shadow and seal_cleanup retains on failed delete" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let dummy_pw = fn() -> PrewrittenLeaf {
+    PrewrittenLeaf::{ base_page_id: None, rows_sha256: "", children: [], paths: [], uploaded_at_ms: 0L }
+  }
+  // 1) Empty catalog (no pages): "" is unshadowed; non-empty "B0" is shadowed because empty tree routes to "".
+  let pw_root : Map[String, PrewrittenLeaf] = Map::new()
+  pw_root.set("", dummy_pw())
+  let pw_b0 : Map[String, PrewrittenLeaf] = Map::new()
+  pw_b0.set("B0", dummy_pw())
+  debug_assert(catalog_stale_prewritten_count(cat, pw_root) == 0, "unsplit empty root not stale")
+  debug_assert(catalog_stale_prewritten_count(cat, pw_b0) == 1, "B0 shadowed on empty catalog")
+  // 2) Single root page "" present -> "B0" (None/None) is shadowed by "".
+  cat.set_page("", "p-root")
+  debug_assert(catalog_stale_prewritten_count(cat, pw_b0) == 1, "B0 shadowed by root page")
+  // 3) Root split into "B00" and "B1" -> "" is shadowed (pages non-empty), "B0" is shadowed by page_parents, "B1a" is shadowed by ancestor "B1".
+  cat.remove_page("")
+  cat.set_page("B00", "p-b00")
+  cat.set_page("B1", "p-b1")
+  let pw_b1a : Map[String, PrewrittenLeaf] = Map::new()
+  pw_b1a.set("B1a", dummy_pw())
+  let pw_b2 : Map[String, PrewrittenLeaf] = Map::new()
+  pw_b2.set("B2", dummy_pw())
+  debug_assert(catalog_stale_prewritten_count(cat, pw_root) == 1, "empty prefix shadowed when pages non-empty")
+  debug_assert(catalog_stale_prewritten_count(cat, pw_b0) == 1, "B0 shadowed by child page B00 in page_parents")
+  debug_assert(catalog_stale_prewritten_count(cat, pw_b1a) == 1, "B1a shadowed by ancestor page B1")
+  debug_assert(catalog_stale_prewritten_count(cat, pw_b2) == 0, "disjoint B2 not shadowed")
+  // 3b) Upward contraction: A + Bf -> remove Bf leaving only A -> B0/B1/B2 all shadowed (ancestor "B" no longer in page_parents).
+  cat.remove_page("B00")
+  cat.remove_page("B1")
+  cat.set_page("A", "p-a")
+  cat.set_page("Bf", "p-bf")
+  let pw_b012 : Map[String, PrewrittenLeaf] = Map::new()
+  pw_b012.set("B0", dummy_pw())
+  pw_b012.set("B1", dummy_pw())
+  pw_b012.set("B2", dummy_pw())
+  debug_assert(catalog_stale_prewritten_count(cat, pw_b012) == 0, "B0/B1/B2 directly routable while Bf keeps B in page_parents")
+  cat.remove_page("Bf")
+  debug_assert(catalog_stale_prewritten_count(cat, pw_b012) == 3,
+    "removing Bf contracts B out of page_parents so B0/B1/B2 must all count stale")
+
+  // 4) seal_cleanup_stale_prewritten retains stale paths in carry.all_paths when delete fails, then removes them when delete succeeds.
+  let stale_path = cat.base + "/idx/stale-keep-test.enc"
+  live_ok(ca_s3_put(cat.client, stale_path, "stale-idx".to_bytes()))
+  let base_send = rig.bucket.send("kept")
+  let mut fail_delete = true
+  let cloud_flaky = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    if fail_delete && (method == "DELETE" || (method == "POST" && url.contains("delete"))) {
+      return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "boom".to_bytes() })
+    }
+    base_send(method, url, headers, body)
+  })
+  let cat_flaky = live_ok(cloud_flaky.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let plan = SealPlan::{ cat: cat_flaky, mod_seq: 0, sweep_seq: 0 }
+  let stager = live_ok(SealStagedPass::new(plan, rig.db, t, "ws", CA_ORIGIN, None, [Some(cat_flaky)]))
+  let carry = SealCarry::new()
+  carry.track_path(stale_path)
+  stager.prewritten_leaves.set("B2", PrewrittenLeaf::{
+    base_page_id: None, rows_sha256: "", children: [], paths: [stale_path], uploaded_at_ms: 0L,
+  })
+  seal_cleanup_stale_prewritten(cloud_flaky, rig.db, t, "ws", Some(cat_flaky), stager, carry)
+  debug_assert(carry.all_paths.length() == 1 && carry.all_paths_seen.contains(stale_path),
+    "failed delete must keep stale_path in carry.all_paths for final exit retry")
+  debug_assert(rig.bucket.objects.contains(stale_path), "object still present after failed delete")
+  fail_delete = false
+  seal_cleanup_stale_prewritten(cloud_flaky, rig.db, t, "ws", Some(cat_flaky), stager, carry)
+  debug_assert(carry.all_paths.length() == 0 && !carry.all_paths_seen.contains(stale_path),
+    "successful delete must remove stale_path from carry.all_paths")
+  debug_assert(!rig.bucket.objects.contains(stale_path), "object deleted on retry")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave8d: seal_batch re-uploads missing swept carried streamed chat on bulk-stale retry" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, restores, _) = w7a_seed_multi_leaf(rig, t)
+  w8de_insert_streamed_chat(rig, 2)
+  let base_send = rig.bucket.send("kept")
+  let mut injected = false
+  let mut in_side = false
+  let mut r1_lock = false
+  let mut in_round2 = false
+  let mut r1_cas_puts = 0
+  let mut r1_bundle_puts = 0
+  let r1_chat_paths : Array[String] = []
+  let mut r2_cas_puts = 0
+  let mut r2_bundle_puts = 0
+  let mut r2_chat_puts = 0
+  let mut r2_locked_idx_puts = 0
+  let all_pw_puts : Array[String] = []
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let key = sbu_key_from_url("kept", url)
+    if !in_side && r1_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
+      if key.contains("/objects/cas/") { if in_round2 { r2_cas_puts += 1 } else { r1_cas_puts += 1 } }
+      if key.contains("/objects/bundle/") { if in_round2 { r2_bundle_puts += 1 } else { r1_bundle_puts += 1 } }
+      if key.contains("/objects/chat/") {
+        if in_round2 { r2_chat_puts += 1 } else { r1_chat_paths.push(key) }
+      }
+      if w8b_is_idx_enc(key) {
+        all_pw_puts.push(key)
+        let resp = base_send(method, url, headers, body)
+        if !injected {
+          injected = true
+          in_side = true
+          let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+            let _ = side.sweep(rig.now_ref[0])?
+            let _ = w8d_mutate_buckets(side, ["B0", "B1", "B2", "B3"], "w8de-miss-chat", rig.now_ref[0])
+            Ok(())
+          }, try_only=true, op="w8de_miss_chat_mut")
+          for cp in r1_chat_paths { let _ = rig.bucket.objects.remove(cp) }
+          in_side = false
+          debug_assert(r.is_ok(), "concurrent sweep + mutation ok")
+        }
+        return resp
+      }
+    }
+    if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !in_round2 {
+        r1_lock = true
+      } else if method == "PUT" && w8b_is_idx_enc(key) {
+        r2_locked_idx_puts += 1
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let (rs, took) = match cloud.seal_batch_taking(rig.db, t, "ws", anchors) {
+    Ok(v) => v
+    Err(e) => panic("missing carried chat retry failed: " + e)
+  }
+  debug_assert(injected && in_round2 && rs.length() == 12 && took == 12, "sealed 12 after missing chat retry")
+  debug_assert(r1_cas_puts >= 1 && r1_bundle_puts >= 1 && r1_chat_paths.length() >= 1, "round 1 uploaded cas+bundle+chat")
+  debug_assert(r2_chat_puts == r1_chat_paths.length(), "round 2 must re-upload only missing chat, got " + r2_chat_puts.to_string())
+  debug_assert(r2_cas_puts == 0 && r2_bundle_puts == 0,
+    "round 2 must not re-upload cas/bundle, got cas=" + r2_cas_puts.to_string() + " bundle=" + r2_bundle_puts.to_string())
+  debug_assert(r2_locked_idx_puts == 1, "expected 1 locked C1 PUT in round 2, got " + r2_locked_idx_puts.to_string())
+  w8d_assert_no_orphan_idx(live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)), rig.bucket.objects, all_pw_puts, "missing chat")
+  sbu_verify_restore(rig, restores[0].0, restores[0].1, 28)
+  sbu_verify_restore(rig, restores[11].0, restores[11].1, 2)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave8d: seal_batch re-uploads missing swept carried CAS on bulk-stale retry" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, restores, _) = w7a_seed_multi_leaf(rig, t)
+  w8de_insert_streamed_chat(rig, 2)
+  let base_send = rig.bucket.send("kept")
+  let mut injected = false
+  let mut in_side = false
+  let mut r1_lock = false
+  let mut in_round2 = false
+  let r1_cas_paths : Array[String] = []
+  let mut r1_bundle_puts = 0
+  let mut r1_chat_puts = 0
+  let mut r2_cas_puts = 0
+  let mut r2_bundle_puts = 0
+  let mut r2_chat_puts = 0
+  let mut r2_locked_idx_puts = 0
+  let all_pw_puts : Array[String] = []
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let key = sbu_key_from_url("kept", url)
+    if !in_side && r1_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
+      if key.contains("/objects/cas/") {
+        if in_round2 { r2_cas_puts += 1 } else { r1_cas_paths.push(key) }
+      }
+      if key.contains("/objects/bundle/") { if in_round2 { r2_bundle_puts += 1 } else { r1_bundle_puts += 1 } }
+      if key.contains("/objects/chat/") { if in_round2 { r2_chat_puts += 1 } else { r1_chat_puts += 1 } }
+      if w8b_is_idx_enc(key) {
+        all_pw_puts.push(key)
+        let resp = base_send(method, url, headers, body)
+        if !injected {
+          injected = true
+          in_side = true
+          let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+            let _ = side.sweep(rig.now_ref[0])?
+            let _ = w8d_mutate_buckets(side, ["B0", "B1", "B2", "B3"], "w8de-miss-cas", rig.now_ref[0])
+            Ok(())
+          }, try_only=true, op="w8de_miss_cas_mut")
+          debug_assert(r1_cas_paths.length() >= 1, "expected round 1 cas upload")
+          let _ = rig.bucket.objects.remove(r1_cas_paths[0])
+          in_side = false
+          debug_assert(r.is_ok(), "concurrent sweep + mutation ok")
+        }
+        return resp
+      }
+    }
+    if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !in_round2 {
+        r1_lock = true
+      } else if method == "PUT" && w8b_is_idx_enc(key) {
+        r2_locked_idx_puts += 1
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let (rs, took) = match cloud.seal_batch_taking(rig.db, t, "ws", anchors) {
+    Ok(v) => v
+    Err(e) => panic("missing carried cas retry failed: " + e)
+  }
+  debug_assert(injected && in_round2 && rs.length() == 12 && took == 12, "sealed 12 after missing cas retry")
+  debug_assert(r1_cas_paths.length() >= 1 && r1_bundle_puts >= 1 && r1_chat_puts >= 1, "round 1 uploaded cas+bundle+chat")
+  debug_assert(r2_cas_puts == 1, "round 2 must re-upload only the 1 missing CAS, got " + r2_cas_puts.to_string())
+  debug_assert(r2_bundle_puts == 0 && r2_chat_puts == 0,
+    "round 2 must not re-upload bundle/chat, got bundle=" + r2_bundle_puts.to_string() + " chat=" + r2_chat_puts.to_string())
+  debug_assert(r2_locked_idx_puts == 1, "expected 1 locked C1 PUT in round 2, got " + r2_locked_idx_puts.to_string())
+  w8d_assert_no_orphan_idx(live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)), rig.bucket.objects, all_pw_puts, "missing cas")
+  sbu_verify_restore(rig, restores[0].0, restores[0].1, 28)
+  sbu_verify_restore(rig, restores[11].0, restores[11].1, 2)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

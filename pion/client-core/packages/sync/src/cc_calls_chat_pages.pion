@@ -5,6 +5,7 @@
 // written to the `entry` table, and the `chat` topic's window moved to it.
 //
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "protocol"
@@ -14,6 +15,8 @@ import "views"
 
 /// Entries per page of a thread (`station/channel-kinds.ts` `PAGE`).
 let CHAT_PAGE : Int = 50
+/// Messages a window moved by the person holds at most (`cap_chat_window`).
+let CHAT_WINDOW : Int = 150
 /// How near its edge an entry is shown again about it (`station/topics.ts` `AROUND`).
 let CHAT_AROUND : Int = 10
 enum ChatOlder {
@@ -74,6 +77,10 @@ struct ChatPage {
   mut archivable_on_answer : Bool
   /// Whether `views::row_answered` changes a `block` asker in `row.agents` while `chat_view` falls back to `chat_doc.agents` (must fail open to full refresh).
   mut block_asker_row_fallback : Bool
+  /// Pending row card `(seq, is_system_or_login)` captured on `for_sub` renders for 0-SQL `decision.answer` patches.
+  mut row_card_info : Option[(Int, Bool)]
+  /// Pre-shape `(thread.createdAt, thread.lastMessage.createdAt)` captured on `for_sub` renders for 0-SQL `time.ago` refresh.
+  mut thread_times : (Option[Int64], Option[Int64])
   /// Whether its entries were read only ahead of a page: the chat taken as opened by the first read for one.
   mut only_ahead : Bool
   /// The edits held past its end of what it shows, and the very entries they were read for (`page_edits_past`).
@@ -83,7 +90,7 @@ struct ChatPage {
 fn chat_page_key(station : String, thread : Int) -> String { station + "\u{01}" + thread.to_string() }
 
 fn ChatPage::new(weighted : Bool) -> ChatPage {
-  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, only_ahead: false, edits_past: None }
+  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None }
 }
 
 fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool, held : Option[ChatOpenHeld] = None, window_rows : Int = CHAT_PAGE) -> ChatPage {
@@ -117,7 +124,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
           while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
           let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
           self.note_chat_entry_opened(station, thread)
-          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, only_ahead: false, edits_past: None }
+          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None }
         }
       }
     }
@@ -211,6 +218,17 @@ fn ChatPage::shown_last(self : ChatPage) -> Int {
     Some(raw) if raw.length() > 0 => raw[raw.length() - 1].0
     _ => self.first.unwrap_or(1) - 1
   }
+}
+
+/// `view` told how many more messages the window takes before a page brought in at one end lets go of as many at the
+/// other (`cap_chat_window`), under 0 by those that came at the chat's end past a full one, let go of with them: nothing
+/// said while a whole page fits, which a window of few entries says without counting its messages.
+fn ChatPage::with_room(self : ChatPage, view : core_bus::TypedChatView) -> core_bus::TypedChatView {
+  let spare = CHAT_WINDOW - CHAT_PAGE
+  guard self.entries is Some(raw) && raw.length() > spare else { return view }
+  let mut shown = 0
+  for pair in raw { if store::entry_json_shown(pair.1) { shown += 1 } }
+  if shown <= spare { view } else { core_bus::TypedChatView::{ ..view, room: Some((CHAT_WINDOW - shown).to_int64()) } }
 }
 
 /// Entry `n` written, an edit of entry `edits` (0: no edit; `None`: not known).
@@ -658,7 +676,7 @@ fn chat_param_missing(lang : String, field : String) -> protocol::CoreError {
   protocol::CoreError::{ code: "invalid_params", message: i18n::tr(lang, "core-misc.params.missing", [("field", field)]) }
 }
 
-/// Keep the first 150 visible messages in the direction the person paged.
+/// Keep the first `CHAT_WINDOW` visible messages in the direction the person paged.
 fn cap_chat_window(p : ChatPage, raw : Array[(Int, base_codec::Json)], older : Bool) -> Unit {
   let mut shown = 0
   let mut start = 0
@@ -668,7 +686,7 @@ fn cap_chat_window(p : ChatPage, raw : Array[(Int, base_codec::Json)], older : B
     let (_, item) = raw[pos]
     if store::entry_json_shown(item) {
       shown += 1
-      if shown > 150 {
+      if shown > CHAT_WINDOW {
         if older { stop = pos; p.last = Some(raw[pos - 1].0) }
         else { start = pos + 1 }
         break

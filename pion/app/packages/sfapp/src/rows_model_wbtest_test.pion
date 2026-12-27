@@ -51,12 +51,16 @@ test "a row's mark trusts the core's tone alone and never synthesizes dots from 
       ("lastTurn", codec::Json::Object(collections::ordered_map_from_array([("detail", codec::Json::String("other: session_cap"))]))),
     ]))),
   ]))
-  if !(sfbase::agent_badge(sfbase::agent_of(active_agent_json)) == "run") { panic("expected active agent badge run") }
-  if !(sfbase::agent_badge(sfbase::agent_of(waiting_agent_json)) == "waiting") { panic("expected waiting agent badge waiting") }
-  if !(sfbase::agent_badge(sfbase::agent_of(cap_queued_json)) == "run") { panic("expected cap_queued agent badge run, as its row (core counts queued at work)") }
-  if !(sfbase::agent_json_badge(Some(active_agent_json)) == "run") { panic("expected active json badge run") }
-  if !(sfbase::agent_json_badge(Some(waiting_agent_json)) == "waiting") { panic("expected waiting json badge waiting") }
-  if !(sfbase::agent_json_badge(Some(cap_queued_json)) == "run") { panic("expected cap_queued json badge run, as its row (core counts queued at work)") }
+  let ag_wrap = fn(j : codec::Json) { codec::Json::Object(collections::ordered_map_from_array([("agents", codec::Json::Array([j]))])) }
+  let ag_a = sfbase::chat_view_made(ag_wrap(active_agent_json)).agents[0]
+  let ag_w = sfbase::chat_view_made(ag_wrap(waiting_agent_json)).agents[0]
+  let ag_q = sfbase::chat_view_made(ag_wrap(cap_queued_json)).agents[0]
+  if !(sfbase::agent_badge(ag_a) == "run") { panic("expected active agent badge run") }
+  if !(sfbase::agent_badge(ag_w) == "waiting") { panic("expected waiting agent badge waiting") }
+  if !(sfbase::agent_badge(ag_q) == "run") { panic("expected cap_queued agent badge run, as its row (core counts queued at work)") }
+  if !(sfbase::agent_raw_badge(sfbase::chat_agent_raw_from_topic(Some(ag_wrap(active_agent_json)), "a1")) == "run") { panic("expected active json badge run") }
+  if !(sfbase::agent_raw_badge(sfbase::chat_agent_raw_from_topic(Some(ag_wrap(waiting_agent_json)), "a2")) == "waiting") { panic("expected waiting json badge waiting") }
+  if !(sfbase::agent_raw_badge(sfbase::chat_agent_raw_from_topic(Some(ag_wrap(cap_queued_json)), "a3")) == "run") { panic("expected cap_queued json badge run, as its row (core counts queued at work)") }
   // Core omits tone for orphan block (e.g. Slack/Feishu external thread), another's failure, or another's unread:
   // app must show no mark, never falling back to alert/done/busy.
   if !(sfbase::row_tone(row_json(({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::String("block")), ("unread", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))) == "") { panic("orphan block without tone must show no mark") }

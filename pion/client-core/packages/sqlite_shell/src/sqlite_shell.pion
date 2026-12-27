@@ -106,8 +106,8 @@ pub struct SqliteShell {
   pub ran_steps : Array[Int64]
   /// Asks to fail with `message` while `Some`, by op (`sql.run`): a disk that refuses writes, say.
   pub refuse : Map[String, String]
-  /// The next this many `COMMIT`s fail as a full disk fails them, the transaction left open for its `ROLLBACK`
-  /// (a test of a burst whose commit failed: the device's own writes written again, the cursors held).
+  /// The next this many `COMMIT`s fail as a full disk fails them: `sql.exec` leaves the transaction open for its
+  /// `ROLLBACK`, and `sql.end` rolls back before returning the error.
   pub mut fail_commits : Int
   /// The SQLite result code of the last statement run (`sql.exec`, `sql.run`, `sql.all`): 0 where it went through.
   pub mut last_err_code : Int
@@ -198,10 +198,15 @@ pub fn SqliteShell::new(
   )
   let waiting = sqlite_ffi::alloc_len_buf()
   // A temporary shell that builds a fixture must leave the active shell in charge of yielding.
-  if install_waiting { sqlite_ffi::set_waiting(waiting) }
+  if install_waiting { unsafe { sqlite_ffi::set_waiting(waiting) } }
   let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_params: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, last_err_code: 0, holder, waiting, col_len: sqlite_ffi::alloc_len_buf(), total_calls: 0L, total_us: 0L }
   holder.push(s)
   s
+}
+
+/// Set the test's waiting word without reading the statement meter.
+pub fn SqliteShell::set_waiting(self : SqliteShell, on : Bool) -> Unit {
+  if self.holder.length() > 0 { unsafe { ptr_write_i64(self.waiting, 0L, if on { 1L } else { 0L }) } }
 }
 
 /// Every database closed and forgotten.
@@ -220,7 +225,7 @@ pub fn SqliteShell::dispose(self : SqliteShell) -> Unit {
     }
   }
   self.kept.clear()
-  if self.holder.length() > 0 { sqlite_ffi::free_ptr(self.col_len) }
+  if self.holder.length() > 0 { unsafe { sqlite_ffi::free_ptr(self.col_len) } }
   self.holder.clear()
 }
 
@@ -382,7 +387,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       None => ()
     }
     match base_codec::json_get(args, "waiting") {
-      Some(base_codec::Json::Bool(b)) => ptr_write_i64(self.waiting, 0L, if b { 1L } else { 0L })
+      Some(base_codec::Json::Bool(b)) => self.set_waiting(b)
       _ => ()
     }
     let take = match base_codec::json_get(args, "take") { Some(base_codec::Json::Bool(b)) => b; _ => false }
@@ -463,6 +468,11 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     let steps = db.budget_steps()
     let commit = match base_codec::json_get(args, "commit") { Some(base_codec::Json::Bool(b)) => b; _ => false }
     if !db.autocommit() {
+      if commit && self.fail_commits > 0 {
+        self.fail_commits -= 1
+        let _ = db.exec("ROLLBACK")
+        return shell_err("database or disk is full")
+      }
       match db.exec(if commit { "COMMIT" } else { "ROLLBACK" }) {
         Ok(_) => ()
         Err(e) => {
@@ -532,7 +542,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     let _ = db.meter_note_exec(entry, if armed || conn.step == 1 { db.budget_steps() } else { 0L }, ended - t0, ended, out)
     r
   } else {
-    run_rows(conn, self.col_len, sql, params, op, named, entry, t0, armed || conn.step == 1, print, at)
+    unsafe { run_rows(conn, self.col_len, sql, params, op, named, entry, t0, armed || conn.step == 1, print, at) }
   }
   let by = if armed { db.budget_disarm() } else if conn.step == 1 { db.budget_by() } else { 0 }
   let steps = match ran {
@@ -622,7 +632,7 @@ fn bind_param(st : sqlite_ffi::Stmt, i : Int, p : base_codec::Json) -> Int {
 }
 
 /// A column as sql_native reads it into JSON.
-fn column_json(st : sqlite_ffi::Stmt, i : Int, col_len : Ptr) -> base_codec::Json {
+unsafe fn column_json(st : sqlite_ffi::Stmt, i : Int, col_len : Ptr) -> base_codec::Json {
   let t = st.column_type(i)
   if t == sqlite_ffi::COL_INTEGER {
     base_codec::json_int64(st.column_int64(i))
@@ -669,7 +679,7 @@ fn column_names(st : sqlite_ffi::Stmt) -> Array[String] {
   cols
 }
 
-fn run_rows(
+unsafe fn run_rows(
   conn : Conn,
   col_len : Ptr,
   sql : String,

@@ -25,7 +25,9 @@ fn b5cj_sha(j : base_codec::Json) -> String {
 fn b5cj_event_val(ev : Option[protocol::CoreEvent]) -> base_codec::Json {
   match ev {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => panic("expected CoreEvent::Value")
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => st_view_json(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatLetters(v))) => st_json(v)
+    _ => panic("expected CoreEvent::Value or View")
   }
 }
 
@@ -134,10 +136,8 @@ test "S1: SSE session summary update skips JOBS_CARD_CHECK_ONE_arr and matches c
     }
   }
   b5cj_must(job_scans == 0, "expected 0 session_job/group_concat queries, got " + job_scans.to_string() + ": " + job_sql)
-  // Compare against a clean cold answer (cleared row_caches + chat_shaped)
+  // Compare against a clean cold answer (cleared row_caches)
   core.db.row_caches.clear()
-  core.device_pages.chat_shaped.clear()
-  core.device_pages.chat_shaped_order.clear()
   let cold_val = b5cj_event_val(core.answer_chat_topic(3L, topic, host))
   b5cj_must(b5cj_sha(warm_val) == b5cj_sha(cold_val), "S1 warm output must match cold output byte-for-byte")
   s.dispose()
@@ -172,7 +172,7 @@ test "S2: cross-station MdStores flush does not force another station to rerun s
   s.dispose()
 }
 
-test "S3: chat_shown_out reuses ChatView shape across refresh, append, switch-back, and clears on account switch" {
+test "S3: chat_shown_out keeps TypedChatView identical across refresh, append, switch-back, and clears on account switch" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = co_open(rt, s, "b5cj-s3", 0)
@@ -182,16 +182,14 @@ test "S3: chat_shown_out reuses ChatView shape across refresh, append, switch-ba
   let topic2 = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(81))] }
   let host = core.own_topic_host()
   let v1 = b5cj_event_val(core.answer_chat_topic(1L, topic1, host))
-  b5cj_must(core.device_pages.chat_shaped.length() == 1, "chat_shaped should cache topic1")
-  // Repeat refresh -> identical SHA-256 and cached entry reused
+  // Repeat refresh -> identical SHA-256
   let v1_ref = b5cj_event_val(core.answer_chat_topic(2L, topic1, host))
   b5cj_must(b5cj_sha(v1_ref) == b5cj_sha(v1), "refresh matches initial")
-  // Switch to topic2 and back to topic1 -> topic1 still in LRU
+  // Switch to topic2 and back to topic1 -> identical SHA-256
   let _ = b5cj_event_val(core.answer_chat_topic(3L, topic2, host))
-  b5cj_must(core.device_pages.chat_shaped.length() == 2, "chat_shaped holds both chats")
   let v1_back = b5cj_event_val(core.answer_chat_topic(4L, topic1, host))
   b5cj_must(b5cj_sha(v1_back) == b5cj_sha(v1), "switch-back matches initial")
-  // Append 1 new message to topic1 -> unchanged messages reused and SHA-256 matches cold as_shaped
+  // Append 1 new message to topic1 -> unchanged messages match cold answer
   let prev_msgs = match base_codec::json_get(v1_back, "messages") {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => panic("missing messages")
@@ -207,35 +205,8 @@ test "S3: chat_shown_out reuses ChatView shape across refresh, append, switch-ba
     _ => panic("missing appended messages")
   }
   b5cj_must(app_msgs.length() >= 2 && prev_msgs.length() >= 2, "expected messages")
-  // Compare with cold uncached answer
-  core.device_pages.chat_shaped.clear()
-  core.device_pages.chat_shaped_order.clear()
   let v1_cold = b5cj_event_val(core.answer_chat_topic(6L, topic1, host))
-  b5cj_must(b5cj_sha(v1_app) == b5cj_sha(v1_cold), "appended ChatView must match cold as_shaped byte-for-byte")
-  // Verify direct chat_shown_out reuse preserves physical_equal on unchanged message objects
-  let raw_before = v1_cold
-  let raw_msgs = match base_codec::json_get(raw_before, "messages") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => panic("missing raw messages")
-  }
-  let shaped_before = present::as_shaped("ChatView", raw_before, tolerant=true)
-  let shaped_msgs_before = match base_codec::json_get(shaped_before, "messages") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => panic("missing shaped messages")
-  }
-  let next_msgs = raw_msgs.copy()
-  next_msgs.push(raw_msgs[raw_msgs.length() - 1])
-  let raw_after = present::cj_with(raw_before, "messages", base_codec::json_arr(next_msgs))
-  let shaped_after = present::as_shaped_struct_reuse("ChatView", raw_after, raw_before, shaped_before, tolerant=true)
-  let shaped_msgs_after = match base_codec::json_get(shaped_after, "messages") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => panic("missing shaped_after messages")
-  }
-  b5cj_must(b5cj_sha(shaped_after) == b5cj_sha(present::as_shaped("ChatView", raw_after, tolerant=true)), "reuse matches cold as_shaped")
-  b5cj_must(physical_equal(shaped_msgs_after[0], shaped_msgs_before[0]), "unchanged ChatView message must be physically reused")
-  // Account switch / reset clears chat_shaped
-  b5cj_must(core.device_pages.chat_shaped.length() > 0, "chat_shaped populated before reset")
+  b5cj_must(b5cj_sha(v1_app) == b5cj_sha(v1_cold), "appended ChatView must match cold typed view byte-for-byte")
   core.clear_account_scoped_runtime_state()
-  b5cj_must(core.device_pages.chat_shaped.length() == 0 && core.device_pages.chat_shaped_order.length() == 0, "account reset must clear chat_shaped")
   s.dispose()
 }

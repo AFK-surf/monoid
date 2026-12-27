@@ -7,15 +7,15 @@ import "ui"
 import "utf16"
 
 // A chat whose agent's messages each went elsewhere (sent there by the chat's agent or another, or come from there;
-// some failed) between groups of two to four notices, scrolled up and down through it: what was said elsewhere and a
+// some failed) between groups of four to six notices, scrolled up and down through it: what was said elsewhere and a
 // group of notices put by as they leave the view are taken for the next of their make (chat_body_shape), each showing
-// its own words, place, name, failure and count, a group opened by a press staying the only one open and showing only
-// its own notices.
+// its own words, place, name, failure, newest notice and count, a group opened by a press staying the only one open and
+// showing only its own notices.
 
 ///|
 /// How many notices group `i` (after message `i`, every fourth) holds.
 fn csn_group_n(i : Int) -> Int {
-  2 + i / 4 % 3
+  4 + i / 4 % 3
 }
 
 ///|
@@ -116,8 +116,18 @@ fn csn_num(w : String, head : String, ends : Array[String]) -> Option[Int] {
 }
 
 ///|
+/// Which of its group's notices words `w` (`通知 <group>.<nth>`) are.
+fn csn_nth(w : String) -> Option[Int] {
+  guard utf16::find(w, ".") is Some(i) else { return None }
+  match utf16::parse_int(utf16::exact_view(w, start=i + 1, end=utf16::len(w))) {
+    Ok(n) => Some(n)
+    _ => None
+  }
+}
+
+///|
 /// What is wrong with what shows now in a window `h` tall: a row of what was said elsewhere without its own place,
-/// name or failure; a group's count not its own; a notice shown of a group not `open`.
+/// name or failure; a group's newest notice or count not its own; another notice shown of a group not `open`.
 fn csn_wrong(t : ui::Tester, h : Double, open : Int) -> Array[String] {
   let wrong : Array[String] = []
   let words = collections::arr_filter(t.words(), fn(w) { w.5 > 0.5 && w.2 > 0.0 && w.2 + w.4 < h })
@@ -140,22 +150,30 @@ fn csn_wrong(t : ui::Tester, h : Double, open : Int) -> Array[String] {
     let failed = i % 5 == 0 && i % 2 != 0
     if near(y, fn(s) { s.contains("发送失败") }) != failed { wrong.push("#\{i}: 发送失败 shown \{!failed}") }
   }
-  // (each group's count: the group after the row of what was said elsewhere nearest over it)
+  // (each group's newest and count: the group after the row of what was said elsewhere nearest over it)
+  let after = fn(y : Double) {
+    let mut best = (-1, -1.0e9)
+    for e in sent {
+      if e.1 < y && e.1 > best.1 {
+        best = e
+      }
+    }
+    best.0
+  }
   for w in words {
-    match csn_num(w.0, "", [" 条系统提醒"]) {
-      Some(n) if w.0.contains("条系统提醒") => {
-        let mut best = (-1, -1.0e9)
-        for e in sent {
-          if e.1 < w.2 && e.1 > best.1 {
-            best = e
-          }
-        }
-        if best.0 > 0 && csn_group_n(best.0) != n { wrong.push("group after #\{best.0}: \{n} notices said, \{csn_group_n(best.0)} in it") }
+    match csn_num(w.0, "另有 ", [" 条"]) {
+      Some(n) => {
+        let g = after(w.2)
+        if g > 0 && csn_group_n(g) - 1 != n { wrong.push("group after #\{g}: \{n} more said, \{csn_group_n(g)} in it") }
       }
       _ => ()
     }
-    match csn_num(w.0, "通知 ", ["."]) {
-      Some(g) if g != open => wrong.push("通知 of group \{g} shown, only \{open}'s open")
+    match (csn_num(w.0, "通知 ", ["."]), csn_nth(w.0)) {
+      (Some(g), Some(k)) if g != open => {
+        if k != csn_group_n(g) - 1 { wrong.push("通知 \{g}.\{k} shown, only \{open}'s open") }
+        let under = after(w.2)
+        if under > 0 && under != g { wrong.push("group after #\{under}: 通知 \{g}.\{k} its newest") }
+      }
       _ => ()
     }
   }
@@ -193,12 +211,21 @@ test "what was said elsewhere and groups of notices taken for others as a chat i
   t.set_frame_period(1000.0 / 120.0)
   t.run_for(ui::move_most_ms)
   let wrong = csn_wrong(t, h, -1)
-  // (the last group opened by a press on its pill)
-  let pill = collections::arr_filter(t.words(), fn(x) { x.0.contains("条系统提醒") && x.5 > 0.5 && x.2 > 0.0 && x.2 + x.4 < h })
-  guard pill.length() > 0 else { panic("a group's pill shown at the chat's end") }
-  t.click(.Button, label=pill[pill.length() - 1].0)
+  // (the last group opened by a press on its line)
+  let more = collections::arr_filter(t.words(), fn(x) { x.0.starts_with("另有 ") && x.5 > 0.5 && x.2 > 0.0 && x.2 + x.4 < h })
+  guard more.length() > 0 else { panic("a group's line shown at the chat's end") }
+  let at = more[more.length() - 1]
+  t.tap(at.1 + at.3 / 2.0, at.2 + at.4 / 2.0)
   t.run_for(ui::move_most_ms)
-  let opened = collections::arr_filter_map(t.words(), fn(x) { csn_num(x.0, "通知 ", ["."]) })
+  let shown_of = fn() {
+    collections::arr_filter_map(t.words(), fn(x) {
+      match (csn_num(x.0, "通知 ", ["."]), csn_nth(x.0)) {
+        (Some(g), Some(k)) if k != csn_group_n(g) - 1 => Some(g)
+        _ => None
+      }
+    })
+  }
+  let opened = shown_of()
   guard opened.length() > 0 else { panic("the group pressed opened: its notices shown") }
   let open = opened[0]
   // (up through the chat and back down, a wheel's step a frame: what is made and let go, and what shows in each frame)
@@ -228,7 +255,7 @@ test "what was said elsewhere and groups of notices taken for others as a chat i
   }
   if sent_seen.length() < 30 { wrong.push("rows of what was said elsewhere shown scrolling: \{sent_seen.length()}") }
   // (the opened group, come back to, still open with its own notices)
-  let back = collections::arr_filter_map(t.words(), fn(x) { csn_num(x.0, "通知 ", ["."]) })
+  let back = shown_of()
   if back.is_empty() || collections::arr_iter(back).any(fn(g) { g != open }) { wrong.push("come back to: group \{open}'s notices shown \{back.length()}") }
   // (what was said elsewhere picked with the pointer: of its own key)
   let shown = collections::arr_filter(t.words(), fn(x) { x.0.starts_with("转发 #") && x.5 > 0.5 && x.2 > 40.0 && x.2 + x.4 < h - 40.0 })
@@ -246,9 +273,9 @@ test "what was said elsewhere and groups of notices taken for others as a chat i
     }
     ui::picked_let_go()
   }
-  // (544 made and 372 let go, a twentieth over that the bar; each row of what was said elsewhere and each group made
+  // (540 made and 378 let go, a twentieth over that the bar; each row of what was said elsewhere and each group made
   // anew as it came, never taken from those put by, were 3531 and 3487)
-  let most = (571, 391)
+  let most = (567, 397)
   if made > most.0 || let_go > most.1 {
     wrong.push("made \{made}, let go \{let_go} scrolling up and down: over \{most.0}, \{most.1}")
   }

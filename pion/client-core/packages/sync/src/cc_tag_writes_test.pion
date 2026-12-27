@@ -195,7 +195,7 @@ test "tag.rename SQLite: chats and archive match the new name, merged rows count
   let briefs = [cf_brief(TS_ST,"A")]
   let changes = [views::TagChange::{ station: TS_ST, from: "ui", to: Some("design") }]
   let list = fn(edits : Array[views::TagChange]) -> String {
-    base_codec::json_stringify(laa_ok(views::project_chats(core.db, "ws", briefs, rt.now(), core.rows_memo, core.viewer_marks, tag_changes=edits)))
+    core_bus::chats_view_to_json(laa_ok(views::project_chats(core.db, "ws", briefs, rt.now(), core.rows_memo, core.viewer_marks, tag_changes=edits)))
   }
   let before = list([])
   let held = core.rows_memo.lists_held()
@@ -204,7 +204,7 @@ test "tag.rename SQLite: chats and archive match the new name, merged rows count
   let check = fn(name : String, visible : Bool) -> Unit {
     let filter = views::ChatFilter::{ ..views::chat_filter_none(), tag: Some(name) }
     let chats = laa_ok(views::project_chats(core.db, "ws", briefs, rt.now(), core.rows_memo, core.viewer_marks, filter~, tag_changes=changes))
-    let active = base_codec::json_stringify(chats)
+    let active = core_bus::chats_view_to_json(chats)
     ch_must(active.contains("active-row") == visible, "chats " + name + " " + active)
     let page = ao_json(laa_ok(views::project_archive(core.db, "ws", briefs, rt.now(), tag=Some(name), tag_changes=changes)))
     let archived = base_codec::json_stringify(page)

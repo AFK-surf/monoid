@@ -53,7 +53,7 @@ fn lpr_queue_first(row : base_codec::Json) -> base_codec::Json {
 }
 
 fn lpr_shown(ob : LocalOutbox, op : PendingChatOp, lang : String) -> base_codec::Json {
-  views::project_pending_chat(op.queue, op.failed, op.failed_code, "a@b.c", 2000L, lang=lang, origin="")
+  st_view_json(views::project_pending_chat(op.queue, op.failed, op.failed_code, "a@b.c", 2000L, lang=lang, origin=""))
 }
 
 test "a chat refused with a code keeps it beside its words, on the row and on what waits; sent again, it is let go of" {

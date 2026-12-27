@@ -1,4 +1,4 @@
-// Markdown -> Slack Block Kit blocks (1:1 with `station/src/slack/markdown.ts`).
+// Markdown -> Slack Block Kit blocks (based on `station/src/slack/markdown.ts`).
 //
 // Preserves Slack's native `{ type: "markdown", text }` for ordinary content
 // (headings, tables, quotes, code blocks, simple lists) while:
@@ -64,10 +64,6 @@ struct SlackFenceInfo {
   ch : Int
   len : Int
   rest : String
-}
-
-fn smd_is_alnum(b : Int) -> Bool {
-  (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
 }
 
 fn smd_is_upper_or_digit(b : Int) -> Bool {
@@ -581,6 +577,23 @@ fn smd_parse_markdown_link(s : String, raw : Bytes, at : Int, style : SlackInlin
   if !smd_is_allowed_url(url) {
     return None
   }
+  // Slack's rich text takes a URL, so undo Markdown escapes of ASCII punctuation.
+  if station_common::str_contains(url, "\\") {
+    let bytes = url.to_bytes()
+    let dest = StringBuilder::with_capacity(bytes.length())
+    let mut pos = 0
+    while pos < bytes.length() {
+      if bytes[pos].to_int() == 92 && pos + 1 < bytes.length() {
+        let next = bytes[pos + 1].to_int()
+        if next >= 33 && next <= 126 && !station_common::is_ascii_alnum(next) {
+          pos = pos + 1
+        }
+      }
+      dest.write_byte(bytes[pos])
+      pos = pos + 1
+    }
+    url = dest.to_string()
+  }
   let mut label = station_common::slice_bytes_str((s).to_bytes(), at + 1, close_bracket)
   let mut lbold = style.bold
   let mut litalic = style.italic
@@ -647,7 +660,7 @@ fn smd_find_closing_delim(raw : Bytes, from : Int, ch : Int, dlen : Int, word_bo
         let after_ok = if !word_boundary || i + dlen >= n {
           true
         } else {
-          !smd_is_alnum(raw[i + dlen].to_int() & 0xFF)
+          !station_common::is_ascii_alnum(raw[i + dlen].to_int() & 0xFF)
         }
         if !is_ascii_ws(before) && after_ok {
           return i
@@ -761,7 +774,7 @@ fn smd_parse_inline_into(s : String, style : SlackInlineStyle, elems : Array[Sla
       while i + run < n && (raw[i + run].to_int() & 0xFF) == 95 {
         run = run + 1
       }
-      let prev_ok = if i == 0 { true } else { !smd_is_alnum(raw[i - 1].to_int() & 0xFF) }
+      let prev_ok = if i == 0 { true } else { !station_common::is_ascii_alnum(raw[i - 1].to_int() & 0xFF) }
       if run >= 1 && run <= 2 && prev_ok && i + run < n && !is_ascii_ws(raw[i + run].to_int() & 0xFF) {
         let close = smd_find_closing_delim(raw, i + run, 95, run, true)
         if close >= 0 {

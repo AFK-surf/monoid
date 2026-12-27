@@ -143,7 +143,7 @@ fn AndroidRemoteState::dispatch(self : AndroidRemoteState, w : World, stop : hos
       for pair in [tv_word("key",name),tv_int("keyCode",code),tv_word("press",press),tv_int("repeat",repeat)] { fields.push(pair) }
     }
     "launch" | "play_url" => {
-      let target = (if action == "launch" { station_common::json_str_field(args,"app").unwrap_or(tv_string(args,"url")) } else { tv_string(args,"url") }).trim()
+      let target = if action == "launch" { android_tv_launch_target(args) } else { tv_string(args,"url").trim() }
       if target == "" {
         return Err(android_error("invalid_params",if action == "launch" { "launch requires args.app (URL or deep link)" } else { "play_url requires args.url" }))
       }

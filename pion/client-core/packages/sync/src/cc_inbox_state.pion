@@ -61,8 +61,18 @@ fn kept_dot_before(a : KeptDot, b : KeptDot) -> Int {
   if a.actor < b.actor { -1 } else if a.actor > b.actor { 1 } else if a.counter < b.counter { -1 } else if a.counter > b.counter { 1 } else { 0 }
 }
 
+/// Newer dot first (at desc, seq desc with none below 0, counter desc, actor desc), matching `shared/inbox-state.ts` `dotNewer`.
+fn kept_dot_newer(a : KeptDot, b : KeptDot) -> Int {
+  if a.at != b.at { return if a.at > b.at { -1 } else { 1 } }
+  let sa = match a.seq { Some(q) => q; None => -1L }
+  let sb = match b.seq { Some(q) => q; None => -1L }
+  if sa != sb { return if sa > sb { -1 } else { 1 } }
+  if a.counter != b.counter { return if a.counter > b.counter { -1 } else { 1 } }
+  if a.actor > b.actor { -1 } else if a.actor < b.actor { 1 } else { 0 }
+}
+
 /// A kept entry of `dots` (`inbox-state.ts` `keptOfDots`): by actor then counter, one of each (the later time, the
-/// further read), its `at` and `seq` made of them.
+/// further read), bounded to `INBOX_DOTS_MOST` newest dots so merges always pass `inbox_state_of`, its `at` and `seq` made of them.
 fn inbox_kept_of_dots(dots : Array[KeptDot]) -> InboxKept {
   let sorted : Array[KeptDot] = []
   for d in dots {
@@ -89,16 +99,41 @@ fn inbox_kept_of_dots(dots : Array[KeptDot]) -> InboxKept {
       out.push(d)
     }
   }
+  let mut kept = out
+  if kept.length() > INBOX_DOTS_MOST {
+    let by_new : Array[KeptDot] = []
+    for d in kept {
+      by_new.push(d)
+      let mut at = by_new.length() - 1
+      while at > 0 && kept_dot_newer(d, by_new[at - 1]) < 0 {
+        by_new[at] = by_new[at - 1]
+        at -= 1
+      }
+      by_new[at] = d
+    }
+    let top : Array[KeptDot] = []
+    for i in 0..<INBOX_DOTS_MOST {
+      let d = by_new[i]
+      top.push(d)
+      let mut at = top.length() - 1
+      while at > 0 && kept_dot_before(d, top[at - 1]) < 0 {
+        top[at] = top[at - 1]
+        at -= 1
+      }
+      top[at] = d
+    }
+    kept = top
+  }
   let mut at = 0L
   let mut seq : Option[Int64] = None
-  for d in out {
+  for d in kept {
     if d.at > at { at = d.at }
     match d.seq {
       Some(q) => seq = match seq { Some(x) if x >= q => Some(x); _ => Some(q) }
       None => ()
     }
   }
-  InboxKept::{ at, seq, dots: out }
+  InboxKept::{ at, seq, dots: kept }
 }
 
 pub struct InboxState {
@@ -256,6 +291,26 @@ fn inbox_state_equal(a : InboxState, b : InboxState) -> Bool {
   true
 }
 
+fn inbox_dismissed_entry_of(k : String, raw : base_codec::Json) -> Result[InboxDismissed, String] {
+  if k.length() == 0 || k.length() > INBOX_KEY_MOST {
+    return Err("inboxState: invalid dismissed key")
+  }
+  match raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return Err("inboxState: invalid dismissed entry")
+  }
+  let at = match inbox_count(base_codec::json_get(raw, "at"), 0L) {
+    Some(n) => n
+    None => return Err("inboxState: dismissed.at must be a whole number")
+  }
+  let deleted = match base_codec::json_get(raw, "deleted") {
+    None => false
+    Some(base_codec::Json::Bool(b)) => b
+    Some(_) => return Err("inboxState: dismissed.deleted must be a boolean")
+  }
+  Ok(InboxDismissed::{ at, deleted })
+}
+
 fn inbox_state_of(raw : base_codec::Json) -> Result[InboxState, String] {
   match raw {
     base_codec::Json::Obj(_) => ()
@@ -275,24 +330,7 @@ fn inbox_state_of(raw : base_codec::Json) -> Result[InboxState, String] {
   }
   let dismissed : Map[String, InboxDismissed] = Map::new()
   for kv in d_fields {
-    let k = kv.0
-    if k.length() == 0 || k.length() > INBOX_KEY_MOST {
-      return Err("inboxState: invalid dismissed key")
-    }
-    match kv.1 {
-      base_codec::Json::Obj(_) => ()
-      _ => return Err("inboxState: invalid dismissed entry")
-    }
-    let at = match inbox_count(base_codec::json_get(kv.1, "at"), 0L) {
-      Some(n) => n
-      None => return Err("inboxState: dismissed.at must be a whole number")
-    }
-    let deleted = match base_codec::json_get(kv.1, "deleted") {
-      None => false
-      Some(base_codec::Json::Bool(b)) => b
-      Some(_) => return Err("inboxState: dismissed.deleted must be a boolean")
-    }
-    dismissed.set(k, InboxDismissed::{ at, deleted })
+    dismissed.set(kv.0, inbox_dismissed_entry_of(kv.0, kv.1)?)
   }
   let snoozed : Map[String, InboxSnoozed] = Map::new()
   for kv in s_fields {
@@ -482,7 +520,7 @@ fn inbox_dots_equal(a : Array[KeptDot], b : Array[KeptDot]) -> Bool {
 
 // Reusing an entry must give exactly what inbox_kept_of_dots would build, including its derived fields.
 fn inbox_kept_is_normalized(e : InboxKept) -> Bool {
-  if e.dots.length() == 0 { return false }
+  if e.dots.length() == 0 || e.dots.length() > INBOX_DOTS_MOST { return false }
   let mut at = 0L
   let mut seq : Option[Int64] = None
   for i, d in e.dots {
@@ -825,7 +863,7 @@ fn ClientCore::inbox_write(
     }
   })
   match result {
-    Ok(pending_changed) => {
+    Ok((pending_changed, moved)) => {
       for pair in pending_changed {
         pair.0.inbox_done = pending_done_val
       }
@@ -834,8 +872,15 @@ fn ClientCore::inbox_write(
       }
       if notify {
         self.device_touch("workspaceMarks")
-        // The runtime drains the device touch for both sets of subscribers. Standalone callers push here.
-        if !(defer_marks_push || self.inbox_memo.defer_marks_push) { self.push_topic_changes("workspaceMarks") }
+        // The runtime drains device touches. Standalone callers push here.
+        let push = !(defer_marks_push || self.inbox_memo.defer_marks_push)
+        if push { self.push_topic_changes("workspaceMarks") }
+        if moved.failure_changed() {
+          for name in ["chat", "chats", "chatRow"] {
+            self.device_touch(name)
+            if push { self.push_topic_changes(name) }
+          }
+        }
         self.inbox_arm_wake()
       }
       Ok(())
@@ -854,6 +899,7 @@ fn ClientCore::inbox_mark(self : ClientCore, ws : String, sub : String, owed_lis
 
 /// Station `id` put in or taken out of `owed` and `met` as given (none: as it is), in one write where either moved.
 fn ClientCore::inbox_mark_flags(self : ClientCore, ws : String, sub : String, id : String, owed? : Bool, met? : Bool) -> Unit {
+  if !self.choose_ws_held(ws) { return }
   let prev = match self.inbox_record(ws, sub) {
     Ok(h) => h
     Err(_) => return
@@ -1002,6 +1048,7 @@ fn ClientCore::inbox_arm_wake(self : ClientCore) -> Unit {
   self.inbox_wake_gen += 1L
   self.inbox_wake_at = earliest
   let gen = self.inbox_wake_gen
+  let epoch = self.account_epoch
   match earliest {
     None => ()
     Some(at) => {
@@ -1010,7 +1057,7 @@ fn ClientCore::inbox_arm_wake(self : ClientCore) -> Unit {
       let _ = self.rt.fork_quiet_named("inbox wake", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
         // timer: deadline to wake earliest snoozed inbox item
         effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
-          if self.inbox_wake_gen == gen {
+          if ex is effect::Exit::Succeeded(_) && self.account_epoch == epoch && self.inbox_wake_gen == gen && !self.db.is_closed() {
             self.inbox_wake_at = None
             self.inbox_record_woken_snoozes(self.choose_now())
             self.device_touch("workspaceMarks")

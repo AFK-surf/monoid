@@ -307,7 +307,8 @@ fn ws_frame(ctx : sdk::Ctx, s : sdk::SttSession, conn : Int64, frame : String, b
     } else if st.seg == 0L {
       words
     } else if !st.partial {
-      ""
+      // A short last phrase can arrive only in done. Without a guess, add it only after a known prefix.
+      if settled == "" { "" } else { after_said(words, settled).unwrap_or("") }
     } else {
       match after_said(words, settled) {
         Some(rest) => rest

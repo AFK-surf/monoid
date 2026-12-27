@@ -39,7 +39,9 @@ test "backup removal: a wake queues another deletion behind the first request's 
   debug_assert(DELETE_WAKE.try_recv() is Ok(Some(true)),"first wake")
   let first = live_ok(catalog_sql(station_store::cloud_delete_queue_list(rig.db)))[0]
   let stalled = ca_archive(CloudArchiveConfig::{..worker.cfg,
-    send:fn(method,url,_,_) {
+    send:fn(method,url,headers,body) {
+      // Let Wave 6B's unlocked warm-up reads complete; stall once the first request holds the fence lock.
+      if catalog_write_locks_held() == 0 { return (worker.cfg.send)(method,url,headers,body) }
       debug_assert(method == "GET" && url.ends_with("/fence.enc"),"first request held at the fence")
       remove("second")
       debug_assert(DELETE_WAKE.try_recv() is Ok(Some(true)),"second wake")

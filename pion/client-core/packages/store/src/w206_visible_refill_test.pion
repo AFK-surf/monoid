@@ -74,7 +74,7 @@ test "w206 seek_batch_eligible accepts exact 53-bit integers and rejects fractio
   w206s_must(!seek_batch_eligible("s0", w206s_row("s0", "c1", None, 100L, -1.0 / 0.0)), "-Inf rejected")
 }
 
-test "w206 visible_window skips visible_after_prefix on small gap and uses 1-SQL seek batch" {
+test "w206 visible_window skips visible_after_prefix on small workspace (<4 stations) and uses 1-SQL seek batch" {
   let ran : Array[String] = []
   let db = w206s_open_fake(ran, fn(stmt, _params) {
     if stmt.contains("json_extract(j.value, '$[0]')") && stmt.contains("chat_visible") {
@@ -82,9 +82,40 @@ test "w206 visible_window skips visible_after_prefix on small gap and uses 1-SQL
         base_codec::json_arr([base_codec::json_str("s0"), base_codec::json_str("[[\"s0-next\",null,\"900\",\"1.25\"]]")]),
         base_codec::json_arr([base_codec::json_str("s1"), base_codec::json_str("[[\"s1-next\",null,\"950\",\"2.5\"]]")]),
         base_codec::json_arr([base_codec::json_str("s2"), base_codec::json_str("[]")]),
-        base_codec::json_arr([base_codec::json_str("s3"), base_codec::json_str("[]")]),
-        base_codec::json_arr([base_codec::json_str("s4"), base_codec::json_str("[]")]),
-        base_codec::json_arr([base_codec::json_str("s5"), base_codec::json_str("[]")]),
+      ]
+    }
+    []
+  })
+  let stations = ["s0", "s1", "s2"]
+  let counts : Map[String, (Int, Int)] = Map::new()
+  let prefix : Array[ChatWindowRow] = []
+  for i in 0..<3 {
+    counts.set(stations[i], (100, 0))
+    prefix.push(w206s_row(stations[i], stations[i] + "-p", None, 960L - i.to_int64(), i.to_double()))
+  }
+  let q = ChatWindowQuery::{ stations, mine: true, hidden: 0, watching: false, apart_threads: ["s0\u{1}42"], apart_sessions: [], limit: 4 }
+  let out = match visible_window(db, q, Some(counts), Some(prefix), None) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w206s_must(ran.length() == 1, "expected 1 seek-batch SQL, got " + ran.length().to_string())
+  w206s_must(ran[0].contains("json_extract(j.value, '$[1]')") && ran[0].contains("chat_visible"), "seek batch SQL used")
+  w206s_must(out.length() == 4 && out[3].station == "s1" && out[3].id == "s1-next", "best next row picked")
+}
+
+test "w206 visible_window tries visible_after_prefix first on dense workspace (>=4 stations) even with small gap" {
+  let ran : Array[String] = []
+  let db = w206s_open_fake(ran, fn(stmt, _params) {
+    if stmt.contains("chat_mine WHERE archived = 0") {
+      return [
+        base_codec::json_arr([
+          base_codec::json_str("s1"), base_codec::json_int(0), base_codec::json_str("s1-next"),
+          base_codec::Json::Null, base_codec::json_int64(950L), base_codec::json_num(2.5),
+        ]),
+        base_codec::json_arr([
+          base_codec::json_str("s2"), base_codec::json_int(0), base_codec::json_str("s2-older"),
+          base_codec::Json::Null, base_codec::json_int64(940L), base_codec::json_num(3.0),
+        ]),
       ]
     }
     []
@@ -101,9 +132,8 @@ test "w206 visible_window skips visible_after_prefix on small gap and uses 1-SQL
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  w206s_must(ran.length() == 1, "expected 1 seek-batch SQL, got " + ran.length().to_string())
-  w206s_must(ran[0].contains("json_extract(j.value, '$[1]')") && ran[0].contains("chat_visible"), "seek batch SQL used")
-  w206s_must(out.length() == 7 && out[6].station == "s1" && out[6].id == "s1-next", "best next row picked")
+  w206s_must(ran.length() == 1 && ran[0].contains("chat_mine"), "dense >=4 stations ran visible_after_prefix in 1 SQL, got " + ran.length().to_string())
+  w206s_must(out.length() == 7 && out[6].station == "s1" && out[6].id == "s1-next", "exact row appended")
 }
 
 test "w206 visible_window falls back to merge_visible when visible_after_prefix returns None" {
@@ -158,12 +188,14 @@ test "w206 canonical apart checks and delta rows deduplication" {
         base_codec::json_int(7), base_codec::json_str("sess-1"), base_codec::json_str("proj-a"),
         base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0),
         base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int64(500L), base_codec::json_int(1),
+        base_codec::Json::Null, base_codec::json_num(-500.0),
       ]),
       base_codec::json_arr([
         base_codec::json_str("101"), base_codec::json_str("s0"), base_codec::json_str("c1"),
         base_codec::json_int(7), base_codec::json_str("sess-1"), base_codec::json_str("proj-a"),
         base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0),
         base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int64(500L), base_codec::json_int(1),
+        base_codec::Json::Null, base_codec::json_num(-500.0),
       ]),
     ]
   })
@@ -179,4 +211,32 @@ test "w206 canonical apart checks and delta rows deduplication" {
     sql::SqlResult::Err(e) => panic(e.message)
   }
   w206s_must(empty.length() == 0 && ran.length() == 1, "out-of-scope delta skipped with 0 SQL")
+}
+
+test "w206 query_chat_overlaid uses scoped SQL for canonical keys and falls back on non-canonical/NUL" {
+  let ran : Array[String] = []
+  let db = w206s_open_fake(ran, fn(_stmt, _params) { [] })
+  let q_t = ChatWindowQuery::{ stations: ["s0", "s1"], mine: false, hidden: 0, watching: false, apart_threads: ["s0\u{1}7"], apart_sessions: [], limit: 10 }
+  let _ = query_chat_overlaid(db, q_t)
+  w206s_must(ran.length() == 1 && !ran[0].contains("json_each(?3)") && ran[0].contains("k.thread") && !ran[0].contains("k.session"), "thread-only scoped SQL")
+
+  ran.clear()
+  let q_s = ChatWindowQuery::{ ..q_t, apart_threads: [], apart_sessions: ["s1\u{1}sess-1"] }
+  let _ = query_chat_overlaid(db, q_s)
+  w206s_must(ran.length() == 1 && !ran[0].contains("json_each(?3)") && !ran[0].contains("k.thread") && ran[0].contains("k.session"), "session-only scoped SQL")
+
+  ran.clear()
+  let q_both = ChatWindowQuery::{ ..q_t, apart_sessions: ["s1\u{1}sess-1"] }
+  let _ = query_chat_overlaid(db, q_both)
+  w206s_must(ran.length() == 1 && !ran[0].contains("json_each(?3)") && ran[0].contains("UNION ALL"), "both scoped SQL")
+
+  ran.clear()
+  let q_bad = ChatWindowQuery::{ ..q_t, apart_threads: ["s0\u{1}01"] }
+  let _ = query_chat_overlaid(db, q_bad)
+  w206s_must(ran.length() == 1 && ran[0] == sql_chat_overlaid(), "non-canonical falls back to sql_chat_overlaid")
+
+  ran.clear()
+  let q_nul = ChatWindowQuery::{ ..q_t, apart_sessions: ["s0\u{1}a\u{0}b"] }
+  let _ = query_chat_overlaid(db, q_nul)
+  w206s_must(ran.length() == 1 && ran[0] == sql_chat_overlaid(), "NUL falls back to sql_chat_overlaid")
 }

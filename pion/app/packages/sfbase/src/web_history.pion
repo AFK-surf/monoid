@@ -213,24 +213,40 @@ fn web_handoff_due() -> Unit {
 /// own where it has the entry (the place it said moved first, so the note of it moves the page no further), else the
 /// address opened in the entry's place (`led`: a link of the app's as from outside, any other its Home).
 fn web_history_went(by : Int, link : String) -> Unit {
+  // Browser Back can remove the page under its picture. An unnumbered entry reports zero steps.
+  let picture = if by <= 0 && display_in.v == 0 && viewer.untracked() is Some(v) &&
+  v.kind == Some(KImage) && v.drive_serial is Some(serial) && app.nav.has_active_serial(serial) {
+    Some((v, serial))
+  } else {
+    Option::None
+  }
   if by != 0 && link_src.v is Some(src) && history_can_step(by) {
     web_place_at.v += by
     history_step_by(src, by) |> ignore
-    return
-  }
-  // The tab crossed an entry the app did not keep. The remaining steps are relative to the old entry.
-  // Start the app's history at the tab's new entry and let the browser keep its own back and forward entries.
-  web_place_led.v = true
-  history_back.clear()
-  history_forward.clear()
-  history_dropped.v = 0
-  web_place_at.v = 0
-  web_place_path.v = ""
-  history_changed()
-  if link != "" {
-    link_opened_with(app_link(link))
   } else {
+    // The tab crossed an entry the app did not keep. The remaining steps are relative to the old entry.
+    // Start the app's history at the tab's new entry and let the browser keep its own back and forward entries.
+    web_place_led.v = true
+    history_back.clear()
+    history_forward.clear()
+    history_dropped.v = 0
+    web_place_at.v = 0
+    web_place_path.v = ""
+    history_changed()
+    if link != "" {
+      link_opened_with(app_link(link))
+      return
+    }
     history_act(fn() { history_apply_pages([Page::Home]) })
+  }
+  // The step may have brought another window forward, or the viewer may have changed during it.
+  if picture is Some((opened, serial)) && display_in.v == 0 && !app.nav.has_active_serial(serial) &&
+  viewer.untracked() is Some(now) && physical_equal(now, opened) && !now.closing &&
+  !marking.on && pv_under.untracked() is None && pv_leaving.untracked() is None {
+    let info = pv_info_open.untracked()
+    if info == 0 || info == now.serial {
+      close_now()
+    }
   }
 }
 

@@ -4,6 +4,7 @@
 // its kept row still asks; never a card its station put after the answer, a system card or one whose send failed.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "shell"
@@ -368,7 +369,7 @@ fn ac_taken(core : ClientCore) -> String {
   let work = core.start_chat_list_work()
   let (made, read) = (core.rows_memo.rows_made, core.rows_memo.json_reads)
   let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(CH_WS))] }
-  ch_must(core.answer_chats_topic(9L, topic, core.own_topic_host(), work~) is Some(protocol::CoreEvent::Value(_, _, _)), "a list")
+  ch_must(core.answer_chats_topic(9L, topic, core.own_topic_host(), work~) is Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(_))), "a list")
   let w = match work { Some(w) => w; None => panic("reported") }
   let (memory, disk) = match w.from { Some(from) => core.chat_rows_taken(from); None => panic("counted") }
   let told = base_codec::json_stringify(base_codec::json_obj(core.chat_list_told(w).1))
@@ -431,7 +432,7 @@ fn ac_found(core : ClientCore) -> String {
     _ => panic("its record")
   }
   match core.search_listed_whole(core.search_whole_ctx(), briefs, ch_st("st1"), 0, "k1", doc, None, 1000L, None) {
-    Some(item) => "tone=" + ch_s(item, "tone") + " lead=" + ch_s(item, "stateLead") + " ask=" + ch_s(item, "askSeq")
+    Some(item) => { let j = stv_item_json(item); "tone=" + ch_s(j, "tone") + " lead=" + ch_s(j, "stateLead") + " ask=" + ch_s(j, "askSeq") }
     None => "absent"
   }
 }
@@ -540,7 +541,7 @@ test "answered card: a search's hits read what their cards ask together, however
     let tones : Array[String] = []
     for d in docs {
       match core.search_listed_whole(ctx, briefs, ch_st("st1"), 0, "k" + d.0.to_string(), d.1, None, 1000L, None) {
-        Some(item) => tones.push(ch_s(item, "tone"))
+        Some(item) => tones.push(ch_s(stv_item_json(item), "tone"))
         None => tones.push("absent")
       }
     }

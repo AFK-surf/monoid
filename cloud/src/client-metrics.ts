@@ -5,9 +5,11 @@ const SPEED = [50e3, 100e3, 250e3, 500e3, 1e6, 2e6, 5e6, 10e6, 25e6, 50e6, 100e6
 export const MAX_VALID_FRAME_MS = 60_000;
 const MAX_CLOCK_JUMP_MS = 3_600_000;
 const MAX_BACK_MS = 30_500;
+// Preserve stored bucket indices. Wake samples in the 30–45s bucket can only reach MAX_BACK_MS.
+const BACK_LATENCY = [...SYNC_LATENCY.filter((ms) => ms < MAX_BACK_MS), MAX_BACK_MS, Infinity];
 export const HISTOGRAMS = {
   first_page: LATENCY, chat_open: LATENCY, chat_send: LATENCY, interaction: LATENCY, mesh_connect: LATENCY, mesh_speed: SPEED,
-  first_page_ready: SYNC_LATENCY, back_contact: SYNC_LATENCY, station_open: SYNC_LATENCY,
+  first_page_ready: SYNC_LATENCY, back_contact: BACK_LATENCY, station_open: SYNC_LATENCY,
   look_warm: SYNC_LATENCY, look_cold: SYNC_LATENCY, link_connect: SYNC_LATENCY, link_catch: SYNC_LATENCY,
   push_delivery: SYNC_LATENCY, push_bring: SYNC_LATENCY,
 };
@@ -183,11 +185,11 @@ export function extractClientMetrics(
         switch (span.name) {
           case "app.first_page": {
             const ms = n("duration_ms") ?? duration(span);
-            if (ms === undefined) continue;
+            if (ms === undefined || ms > MAX_CLOCK_JUMP_MS) continue;
             histogram("first_page", ms);
             if (get("expired") === true) {
               count("first_page_expired");
-            } else if (ms <= MAX_CLOCK_JUMP_MS) {
+            } else {
               // Fast starts (< first_page_ms) emit only app.first_page(expired!=true); merge them with
               // app.first_page_ready for an unbiased full distribution of first-page data readiness.
               count("first_page_ready_count");
@@ -208,24 +210,25 @@ export function extractClientMetrics(
               count("chat_open_cancelled");
               break;
             }
+            const ms = n("duration_ms") ?? duration(span);
+            if (ms === undefined || ms > MAX_CLOCK_JUMP_MS) continue;
             const freshAtOpen = get("fresh_at_open");
             if (freshAtOpen === true) count("chat_open_fresh");
             else if (freshAtOpen === false) count("chat_open_stale");
-            const ms = n("duration_ms") ?? duration(span);
-            if (ms === undefined) continue;
             histogram("chat_open", ms);
             break;
           }
           case "ui.interaction": {
             // (an interaction that waited for the core, till every wait it began was over: each one, so its spread is
-            // the whole of theirs; one given up is counted, not timed)
+            // the whole of theirs; one given up is counted, not timed; warm opens did not wait for the core)
+            if (get("warm") === true) break;
             if (get("cancelled") === true) {
               count("interaction_cancelled");
               break;
             }
-            if (get("cut") === true) count("interaction_cut");
             const ms = n("duration_ms") ?? duration(span);
             if (ms === undefined || ms > MAX_CLOCK_JUMP_MS) continue;
+            if (get("cut") === true) count("interaction_cut");
             histogram("interaction", ms);
             break;
           }
@@ -324,13 +327,19 @@ export function extractClientMetrics(
             const outcome = get("outcome");
             if (outcome !== "live" && outcome !== "failed" && outcome !== "timeout" && outcome !== "superseded") continue;
             count(`send_${outcome}`);
-            if (outcome === "live") histogram("chat_send", n("first_live_ms"));
+            const firstLiveMs = n("first_live_ms");
+            if (outcome === "live" && firstLiveMs !== undefined && firstLiveMs <= MAX_CLOCK_JUMP_MS) {
+              histogram("chat_send", firstLiveMs);
+            }
             break;
           }
           case "mesh.connect": {
             count("connect_attempts");
             if (isErrorStatus(span)) count("connect_failures");
-            else histogram("mesh_connect", duration(span));
+            else {
+              const ms = duration(span);
+              if (ms !== undefined && ms <= MAX_CLOCK_JUMP_MS) histogram("mesh_connect", ms);
+            }
             if (get("hedged") === true) count("hedged");
             if (get("rebound") === true) count("rebound");
             break;
@@ -399,7 +408,7 @@ export function extractClientMetrics(
             for (const row of [dimension("network", network, false), dimension("platform", platform, false), dimension("version", version, false)]) {
               row.sync_n = sum(row.sync_n ?? 0, 1);
               if (unreached) row.sync_fail = sum(row.sync_fail ?? 0, 1);
-              if (validOpened !== undefined) observe(row.sync ??= [], SYNC_LATENCY, validOpened);
+              if (validOpened !== undefined) observe(row.sync ??= [], HISTOGRAMS.back_contact, validOpened);
             }
             break;
           }

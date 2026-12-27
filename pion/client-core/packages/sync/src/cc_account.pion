@@ -103,6 +103,8 @@ pub fn ClientCore::set_db_account_sub(
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
   // (what is held of system items handled, taken out or answering is this account's alone)
   self.inbox_memo_reset_account()
+  self.inbox_wake_gen += 1L
+  self.inbox_wake_at = None
   self.inbox_carry_wanted.clear()
   self.inbox_carry_settled.clear()
   self.inbox_carries.clear()
@@ -139,8 +141,6 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.device_pages.move_starts.clear()
   self.device_pages.notices_open.clear()
   self.device_pages.focus_chats.clear()
-  self.device_pages.chat_shaped.clear()
-  self.device_pages.chat_shaped_order.clear()
   self.device_pages.clear_list_touches()
   self.device_pages.cold_at = None
   self.device_pages.cold_turn += 1
@@ -166,6 +166,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.rigs_devices.clear()
   self.plugins.clear()
   self.link_rooms.clear()
+  self.plugin_chats.clear()
   self.machine_logins.clear()
   // (a relay sends what it takes to the account's station: let go of with it)
   self.relays_close()
@@ -203,6 +204,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.software_batches_stop()
   self.chat_move_reads.clear()
   self.profile_pace.clear()
+  self.model_cache_memo.write_epoch += 1L
   self.pace_slots.clear()
   self.etag_cache.clear()
   self.reconnect_bg_clear()
@@ -211,6 +213,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.pace_ov_due.clear()
   self.pace_legacy_swept.clear()
   self.profiles_overview.clear()
+  self.model_cache_memo.clear()
   self.clear_profile_rows_memos()
   self.profiles_let_go_all()
   self.chat_gpus_kept.clear()

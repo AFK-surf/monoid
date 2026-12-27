@@ -72,7 +72,7 @@ test "chat station reads dismissals only for a nonempty failed array" {
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = ems_core(rt, s, "move-owner")
   let show = fn(raw : String) -> base_codec::Json {
-    c.with_chat_station(nr_json("{}"), EMS_ST, Some("own"), outbox_kept_of([]), [], c.own_topic_host(), nr_json("{\"move\":{\"failed\":" + raw + "}}"))
+    st_view_json(c.with_chat_station(st_view_of(nr_json("{}")), EMS_ST, Some("own"), outbox_kept_of([]), [], c.own_topic_host(), nr_json("{\"move\":{\"failed\":" + raw + "}}")))
   }
   let _ = show("[]")
   dob_run(c.db, "DELETE FROM meta WHERE key = 'moveFailedDismissed'")

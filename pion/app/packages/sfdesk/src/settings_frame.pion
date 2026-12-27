@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -99,21 +100,26 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
       sfpages::vault_setup_confirm(core, here, v, create_only=false)
     }
     "copies-confirm" =>
-    match settings::items(settings::fixture_copies(), "offers") {
-      xs if xs.length() >= 1 && (match xs[0] { copy => true, _ => false }) => match xs[0] { copy => sfpages::copies_restore_confirm(core, "ws1/st1", Some(copy)), _ => panic("unreachable") }
+    match sfbase::station_part_copies_of(settings::fixture_copies()) {
+      Some(cp) if cp.offers.items.length() >= 1 => sfpages::copies_restore_confirm_t(core, "ws1/st1", cp.offers.items[0])
       _ => ()
     }
-    "copies-s3-form-partial" => {
-      let backup = settings::field(settings::fixture_copies(), "backup")
-      let editing = settings::items(backup, "s3")[0]
-      if editing is codec::Json::Object(fields) {
-        let partial = fields.copy()
-        partial.set("includeAttachments", codec::Json::False)
-        sfpages::copies_s3_form_dialog(core, "ws1/st1", backup, Some(codec::Json::Object(partial)))
+    "copies-s3-form-partial" =>
+    match sfbase::station_part_copies_of(settings::fixture_copies()) {
+      Some(cp) if cp.backup is Some(backup) && backup.s3.items.length() >= 1 => {
+        let s = backup.s3.items[0]
+        let partial = core_bus::TypedCopyS3Target::{ ..s, include_attachments: Some(false) }
+        sfpages::copies_s3_form_dialog_t(core, "ws1/st1", Some(backup), Some(partial))
       }
+      _ => ()
     }
-    "copies-s3-form" =>
-    sfpages::copies_s3_form_dialog(core, "ws1/st1", settings::field(settings::fixture_copies(), "backup"), Option::None)
+    "copies-s3-form" => {
+      let backup = match sfbase::station_part_copies_of(settings::fixture_copies()) {
+        Some(cp) => cp.backup
+        Option::None => Option::None
+      }
+      sfpages::copies_s3_form_dialog_t(core, "ws1/st1", backup, Option::None)
+    }
     // (Willow's retirement asked: its ⋯'s 迁走聊天并移出工作区's panel, what it would take along as Willow says it)
     // (Willow's retirement asked: its ⋯'s 迁走聊天并移出工作区's panel, what it would take along as Willow says it)
     "retire-panel" =>

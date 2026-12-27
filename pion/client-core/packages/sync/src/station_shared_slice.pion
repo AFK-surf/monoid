@@ -371,6 +371,7 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
     // A partial baseline must not keep a validator across a flush or restart.
     if start == 0 {
       if ev.drop_shared_tag_in_burst(b) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      if ev.unname_shared_rows_in_burst(b, s.viewer) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     }
     let moved = [false]
     let mut n = match ev.apply_shared_delta_in_burst(b, rows, gone, s.viewer, affected, concurrent=Some(concurrent), moved~) {

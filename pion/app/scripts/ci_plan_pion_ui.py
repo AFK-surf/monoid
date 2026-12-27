@@ -18,7 +18,7 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   client_core_test     pion-client-core-test (pion/client-core's format and tests, the structure gate, the generators'
                        checks (math font included) and the secure natives)
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
-  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; core_gate's view-work,
+  client_core_contract pion-client-core-contract (live contract against cloud/src and the Pion station; core_gate's view-work,
                        pc-scale, perf and budgets, the replay audit, math drawing and the allocation gate;
                        the client core's web packages to wasm32)
   fullstack            pion-app-fullstack (`pion/fullstack`: the app over the real core over the station's own
@@ -41,7 +41,8 @@ planned skips (checking each segment diff separately, fail-open on any failure o
 On `schedule` (`--schedule`), perform a per-group 5-day cache freshness check for cache-writing
 groups only (excluding motion and contract jobs): skip a group when a recent completed
 attempt-1 `push`/`schedule` run on `main` actually executed and passed its cache-writing jobs within
-5 days with no changed inputs since; otherwise warm that group.
+5 days with no changed inputs since; otherwise warm that group. A round runs client_core_test on one of two
+machines (CORE_RUNNER), and only a run of it on that one counts.
 
 Main also checks MAIN_INPUTS and unmapped paths in each job's checkout. A workflow or toolchain change,
 a repeat attempt of this run, or an unverified baseline commit prevents baseline reuse.
@@ -161,30 +162,40 @@ CORE_SHARED = frozenset({
 
 CONTRACT_PREFIXES = (
     "cloud/src/",
-    "station/src/api/",
-    "station/src/ops/",
     "web/public/avatars/",
     "client/i18n/",
     "shared/",
 )
 
 CONTRACT_EXACT = frozenset({
-    "station/src/agents/runtime.ts",
-    "station/src/read/runtime-view.ts",
     "station/test/fixtures/vault-vectors.json",
     "pion/station-host/host_sessions/src/runtime_compat.pion",
     "pion/station-host/host_sessions/src/plugins_door.pion",
+    "pion/station-host/host_sessions/src/plugin_chats.pion",
     "pion/station-host/host_sessions/src/move_member.pion",
     "pion/station-host/host_sessions/src/member_reads.pion",
+    "pion/station-host/host_sessions/src/git_identities.pion",
     "pion/station-host/host_sessions/src/switch_station.pion",
     "pion/station-host/host_plugins/src/install.pion",
     "pion/station-host/host_plugins/src/asks.pion",
-    # (a workspace's records' routes, both stations', which the live contract reads)
-    "station/src/mesh/ws-records-routes.ts",
-    "station/src/move/routes.ts",
+    "pion/station-host/host_sessions/src/scheduling_door.pion",
+    "pion/station-host/host_mesh/src/hub_marks.pion",
+    "pion/station-host/host_mesh/src/member.pion",
+    "pion/station-host/host_mesh/src/member_builds.pion",
+    "pion/station-host/host_sessions/src/member_events.pion",
+    "pion/station-host/host_sessions/src/member_move.pion",
+    "pion/station-host/host_sessions/src/member_session_preview.pion",
+    "pion/station-host/host_sessions/src/members.pion",
+    "pion/station-host/host_sessions/src/move_tool_plan.pion",
+    "pion/station-host/host_sessions/src/presets_routes.pion",
+    "pion/station-host/host_sessions/src/profiles_pace_job.pion",
+    "pion/station-host/host_sessions/src/projects_batch.pion",
+    "pion/station-host/host_sessions/src/projects_organize.pion",
     "pion/station-host/host_mesh/src/ws_records_plane.pion",
     "pion/station-host/host_vault/src/member_routes.pion",
     "pion/station-main/packages/station_vault/src/routes.pion",
+    "pion/station/packages/reader_serve/src/proto.pion",
+    "pion/station/packages/readops_core/src/changed.pion",
 })
 
 
@@ -224,13 +235,11 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
     ((".github/actions/ensure-sqlite-dev/",), ("fullstack",)),
     (("scripts/with-timeout.sh",), ("client_core_test",)),
-    # (dynamically invoked by station/src/updates/release.ts when applying deltas from a checkout)
-    (("scripts/delta.ts",), ("client_core_contract",)),
+    # (the version of the SQLite the client core's tests run on, which main's run of them alone saves:
+    # pion/client-core/test/ci-sqlite.sh)
+    (("client/Cargo.lock",), ("client_core_test",)),
     # (the root's package.json and pnpm-lock.yaml)
     (("package.json", "pnpm-lock.yaml"), ("client_core_contract",)),
-    # (what the live contract reads beside the API)
-    (("station/src/mesh/serve.ts", "pion/station-host/host_sessions/src/scheduling_door.pion"),
-     ("client_core_contract",)),
     # (the native shell the live contract and Windows real-SQLite WAL worker test link, `scripts/native.ts`'s `shell`
     # part, made of these: native.ts reads them by git whatever the checkout holds)
     (("client/shell/", "libs/mesh-transport/", "client/Cargo.toml", "client/Cargo.lock", "vendor/"),
@@ -279,6 +288,10 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/fetch-web-worker-deps.mjs",
     "pion/app/scripts/memory-idb.mjs",
     "pion/app/scripts/test-stillfail-web.mjs",
+    "pion/app/scripts/web-words.mjs",
+    "pion/app/scripts/word-tables.mjs",
+    "pion/app/packages/settings/src/words_fetched.pion",
+    "pion/app/packages/sfbase/src/words_fetched.pion",
     # (invar's SFDELTA1 decoder the service worker carries: build-stillfail.sh web refuses a copy unlike the pinned invar's)
     "web/vendor/invar-wasm-delta.mjs",
     "web/src/app/boot-fetch.ts",
@@ -486,7 +499,17 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/check-window-globals.py": ("ui_check",),
     "pion/app/scripts/check-zero-hermes-test.sh": ("ui_check",),
     "pion/app/scripts/check-zero-hermes.sh": ("ui_check", "host"),
+    "pion/app/scripts/ci-pack-cas.sh": ("ui_check", "ui_smoke", "ui_suites", "host", "fullstack", "web_build"),
+    "pion/app/scripts/ci-setup-pionc.sh": (
+        "ui_check", "ui_smoke", "ui_suites", "client_core_test", "rules_sched",
+        "client_core_contract", "fullstack", "web_build",
+    ),
     "pion/app/scripts/ci-upgrade-preflight.sh": ("ui_check",),
+    "pion/app/scripts/ci-warn-slow.sh": ALL_KEYS,
+    "pion/app/scripts/ci-win-build-toolchain.sh": ("ui_check", "host_win"),
+    "pion/app/scripts/ci-win-cas-pack.sh": ("ui_check", "host_win"),
+    "pion/app/scripts/ci-win-prepare-invar.sh": ("ui_check", "host_win"),
+    "pion/app/scripts/ci-win-unpack-cold-cas.sh": ("ui_check", "host_win"),
     "pion/app/scripts/ci_core_reach.py": ("ui_check", "client_core_test"),
     "pion/app/scripts/ci_core_tests.py": ("ui_check", "client_core_test"),
     "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win", "client_core_test"),
@@ -687,7 +710,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             # read by both jobs)
             out["client_core_test"] = True
             out["client_core_contract"] = True
-            if p == "pion/client-core/test/shell-contract-parity.test.mjs":
+            if p == "pion/client-core/test/shell-contract-parity.test.mjs" or p.startswith("pion/client-core/test/live-contract-"):
+                # (the second: `test_ci_plan_pion_ui.py` holds this workflow to the station sources the live contract reads)
                 out["ui_check"] = True
         elif p.startswith("pion/station/packages/sqlite_ffi/"):
             # (linked by every app host through `sql_native` (the core's SQLite in the process), by core_gate and
@@ -844,18 +868,24 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 
+# The machine of client_core_test in every run but its x86_64 rounds: pion-client-core-test's `runs-on`.
+PUSH_CORE_RUNNER = "ubuntu-24.04-arm"
+
+
 def job_of(run_name: str) -> str:
     """The workflow's job id of a run GitHub names (`pion-app-ui-motion (2/2)`: `pion-app-ui-motion`)."""
     return run_name.split(" (", 1)[0]
 
 
 _JOB_LINE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
-_SPARSE_LINE = re.compile(r"^          (?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*(?:&[A-Za-z0-9_-]+\s+)?\|\s*$")
+_SPARSE_LINE = re.compile(r"^          (?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*(?:&([A-Za-z0-9_-]+)\s+)?\|\s*$")
+_SPARSE_ALIAS_LINE = re.compile(r"^          (?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*\*([A-Za-z0-9_-]+)\s*$")
 
 
 @lru_cache(maxsize=8)
 def _checkouts_cached(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
     out: dict[str, list[str]] = {}
+    anchors: dict[str, list[str]] = {}
     job = None
     block = None
     for line in text.split("\n"):
@@ -871,14 +901,19 @@ def _checkouts_cached(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
                     block.append(e.rstrip("/"))
                 continue
             block = None
-        if (
-            job
-            and (line.startswith("          sparse-checkout:") or line.startswith("          INPUT_SPARSE_CHECKOUT:"))
-            and _SPARSE_LINE.match(line)
-        ):
-            if job in out:
-                raise ValueError(f"{job}: two sparse checkouts")
-            block = out[job] = []
+        if job and (line.startswith("          sparse-checkout:") or line.startswith("          INPUT_SPARSE_CHECKOUT:")):
+            sm = _SPARSE_LINE.match(line)
+            if sm:
+                if job in out:
+                    raise ValueError(f"{job}: two sparse checkouts")
+                block = out[job] = []
+                if sm.group(1):
+                    anchors[sm.group(1)] = block
+                continue
+            am = _SPARSE_ALIAS_LINE.match(line)
+            if am and am.group(1) in anchors:
+                if job not in out:
+                    out[job] = list(anchors[am.group(1)])
     return tuple((k, tuple(v)) for k, v in out.items())
 
 
@@ -1069,7 +1104,7 @@ _MAIN_IGNORED_GITHUB_FILES = frozenset({
 })
 # Existing root `scripts/*` files visible in cone-mode sparse checkouts that no pion-ui.yml downstream group reads
 # (`scripts/git-history.sh` and `scripts/build-ui-pack-seed.sh` are only read by `plan`, which runs unconditionally;
-# `scripts/native.ts`, `scripts/with-timeout.sh`, and `scripts/delta.ts` are mapped explicitly above; any new/unknown
+# `scripts/native.ts` and `scripts/with-timeout.sh` are mapped explicitly above; any new/unknown
 # `scripts/*` fails open).
 _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/acquire-pipeline-natives.sh",
@@ -1089,6 +1124,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/ci_mq_native_artifact.py",
     "scripts/crash-symbols.ts",
     "scripts/delta-fast.c",
+    "scripts/delta.ts",
     "scripts/deployed-marker.py",
     "scripts/orphan-tests.ts",
     "scripts/pion-station-gaps.allow",
@@ -1109,7 +1145,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/gate-rerun-check.test.mjs",
     "scripts/gen-pion-i18n.d.mts",
     "scripts/gen-pion-i18n.mjs",
-    "scripts/gen-usage-cache-pion.ts",
     "scripts/git-history.sh",
     "scripts/git-history.test.mjs",
     "scripts/github-ci-wait-test.sh",
@@ -1145,6 +1180,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/plan.sh",
     "scripts/pq-release-guard.ts",
     "scripts/pq-tls-guard.ts",
+    "scripts/privacy-page.ts",
     "scripts/promote-web.py",
     "scripts/reader-skips.ts",
     "scripts/release-deltas.ts",
@@ -1169,9 +1205,8 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/station-host-macos-cleanup.sh",
     "scripts/station-shared-table-guard.ts",
     "scripts/station-slice.sh",
+    "scripts/station-support-apart.ts",
     "scripts/station-windows-posix-guard.ts",
-    "scripts/station-words.allow",
-    "scripts/station-words.ts",
     "scripts/test-mq-cancel-stale.py",
     "scripts/test-sleeps.allow.json",
     "scripts/test-sleeps.ts",
@@ -1213,13 +1248,11 @@ _MAIN_IGNORED_ACTION_PREFIXES: tuple[str, ...] = (
 )
 
 # Cone-mode sparse-checkout sibling directories exposed by `pion-client-core-contract` that no pion-ui.yml job reads
-# (real consumers such as `station/src/api/`, `station/src/ops/`, `station/src/mesh/serve.ts`,
-# `station/test/fixtures/vault-vectors.json`, `pion/station-host/...`, `web/public/avatars/`, and `cloud/src/` are
-# mapped in `plan_paths(..., main=True)` before `_is_main_ignored` is consulted).
+# (real consumers such as `station/test/fixtures/vault-vectors.json`, `pion/station-host/...`, `web/public/avatars/`,
+# and `cloud/src/` are mapped in `plan_paths(..., main=True)` before `_is_main_ignored` is consulted).
 _MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     "station/test/",
     "pion/station-host/",
-    "station/src/",
     "web/",
     "cloud/",
 )
@@ -1242,7 +1275,6 @@ _MAIN_IGNORED_EXACT = frozenset({
     "pion/station/TOOLCHAIN",
     "pion/station-main/hygiene-exceptions.json",
     "station/.gitignore",
-    "station/e2e-display.ts",
     "station/package.json",
     "station/pnpm-lock.yaml",
     "station/pnpm-workspace.yaml",
@@ -1411,6 +1443,9 @@ MG_RUNS_LOOKED_AT = 16
 CACHE_WARM_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
+# How long main goes at most without a round that runs every test of the client core. A push to main, the queue and a pull
+# request run only what differs from a snapshot, so a test that passed once by chance is run again by such a round alone.
+FULL_TESTS_MAX_AGE_S = 86400
 # Refresh after 30 minutes so source changes do not pile up in one cold rebuild.
 SOFT_CACHE_SEED_MAX_AGE_S = 1800
 # Maximum age of a prior push:main run trusted to keep main caches warm when the latest baseline failed on an unrelated job.
@@ -1435,6 +1470,13 @@ _CLIENT_CORE_CACHE_PINS = frozenset({
     "pion/plugin_registry/pion.lock",
     "pion/station/pion.lock",
 })
+# (and what pion-client-core-test alone saves, for its own machine: the SQLite its tests run on, and mold)
+_CLIENT_CORE_TEST_CACHE_PINS = _CLIENT_CORE_CACHE_PINS | {
+    ".github/actions/linux-linker/action.yml",
+    ".github/actions/linux-linker/setup-linux-linker.sh",
+    "client/Cargo.lock",
+    "pion/client-core/test/ci-sqlite.sh",
+}
 MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "ui_check": _UI_CACHE_PINS,
     "ui_smoke": _UI_CACHE_PINS,
@@ -1445,7 +1487,7 @@ MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "fullstack": _UI_CACHE_PINS | {"pion/fullstack/pion.lock"},
     # rules_sched restores the git checkouts for these locks. Its Zig and QEMU keys are fixed.
     "rules_sched": frozenset({"pion/rules/pion.lock", "pion/sched/pion.lock"}),
-    "client_core_test": _CLIENT_CORE_CACHE_PINS,
+    "client_core_test": _CLIENT_CORE_TEST_CACHE_PINS,
     "client_core_contract": _CLIENT_CORE_CACHE_PINS,
 }
 
@@ -1896,6 +1938,40 @@ def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id
     return None
 
 
+def _epoch(ts: object) -> float | None:
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _skip_may_owe_soft_refresh(group: str, skipped: dict, older: list[dict],
+                               paths_cache: dict[str, list[str] | None], deadline: float) -> bool:
+    """Whether `skipped`, a clean main run that skipped `group` and has no seed input of it changed since, may have
+    put off a soft refresh that no later run would see in its own diff. Reads git and the run listing alone.
+
+    A plan puts one off only while the last writer is younger than SOFT_CACHE_SEED_MAX_AGE_S. Where no run newer than
+    `r` is behind HEAD on a seed input, a change still unsaved was last written at `r` or before. If `r` ended that
+    long before `skipped` began, `skipped` would have run the group, so nothing is owed."""
+    if group not in MAIN_SOFT_CACHE_SEED_INPUTS:
+        return False
+    began = _epoch(skipped.get("created_at"))
+    for r in older:
+        if time.monotonic() >= deadline:
+            return True
+        # (updated_at even of a rerun: a later end only looks further back)
+        ended = _epoch(r.get("updated_at") or r.get("created_at"))
+        if began is not None and ended is not None and began - ended >= SOFT_CACHE_SEED_MAX_AGE_S:
+            return False
+        paths = _cache_paths_since(r, paths_cache)
+        if paths is None or group in _cache_seed_dirty(paths, MAIN_SOFT_CACHE_SEED_INPUTS):
+            return True
+    return False
+
+
 def _prior_main_cache_state(
     group: str,
     prior_cands: list[dict],
@@ -1904,17 +1980,18 @@ def _prior_main_cache_state(
     now_epoch: float,
     deadline: float,
 ) -> tuple[str, int, float, str | None] | None:
-    """For a cache-seeding `group` skipped in an unclean baseline, find the newest earlier completed
-    `push: main` run within `PRIOR_WARMED_CACHE_MAX_AGE_S` that passed the cache writers or
-    skipped the group in a clean plan.
+    """For a cache-seeding `group` skipped in an unclean baseline, or in a clean one that may owe a soft refresh,
+    find the newest earlier completed `push: main` run within `PRIOR_WARMED_CACHE_MAX_AGE_S` that passed the cache
+    writers or skipped the group in a clean plan owing no refresh.
 
     Returns:
       - `("clean", rid, age_s, None)` if no hard, foundational, or soft seed input changed since `rid`
       - `("soft_throttled", rid, age_s, path)` if only a soft seed input changed and `age_s < SOFT_CACHE_SEED_MAX_AGE_S`
-      - `("dirty", rid, age_s, path)` if a hard or foundational seed input changed, or a soft seed input exceeded its freshness window
+      - `("dirty", rid, age_s, path)` if a hard or foundational seed input changed, or a soft seed input changed since
+        `rid`, a run past the freshness window (not always the writer)
       - `None` if no matching prior run exists or verification fails/times out (caller fails open).
     """
-    for r in prior_cands[:CACHE_WARM_RUNS_LOOKED_AT]:
+    for i, r in enumerate(prior_cands[:CACHE_WARM_RUNS_LOOKED_AT]):
         if time.monotonic() >= deadline:
             return None
         age = _run_age_seconds(r, now_epoch)
@@ -1923,6 +2000,11 @@ def _prior_main_cache_state(
         if not _valid_cache_attempt(r):
             continue
         rid = r["id"]
+        if age >= SOFT_CACHE_SEED_MAX_AGE_S:
+            # (no newer run saved it, so whoever wrote it last is at least this old: due, without asking who)
+            stale = _cache_seed_dirty(_cache_paths_since(r, paths_cache) or [], MAIN_SOFT_CACHE_SEED_INPUTS)
+            if group in stale:
+                return ("dirty", rid, age, stale[group])
         try:
             jobs = jobs_of(rid)
         except Exception:
@@ -1941,8 +2023,10 @@ def _prior_main_cache_state(
             if group in at_once:
                 return ("dirty", rid, age, at_once[group])
         soft = _cache_seed_dirty(prior_paths, MAIN_SOFT_CACHE_SEED_INPUTS)
-        # A clean skip proves continuity, but only a writer starts a freshness window.
-        if not warmed and group in soft:
+        # A clean skip proves continuity unless it put a refresh off, and only a writer starts a freshness window.
+        if not warmed and (
+            group in soft or _skip_may_owe_soft_refresh(group, r, prior_cands[i + 1:], paths_cache, deadline)
+        ):
             continue
         if group in soft:
             if age >= SOFT_CACHE_SEED_MAX_AGE_S:
@@ -2052,10 +2136,15 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
             can_trace_skips = cache_attempt and _plan_job_passed(api_jobs)
             prior_cands: list[dict] | None = None
             prior_paths_cache: dict[str, list[str] | None] = {sha: paths}
+            soft_dirty = _cache_seed_dirty(paths, MAIN_SOFT_CACHE_SEED_INPUTS)
             for g in MAIN_CACHE_SEED_INPUTS:
-                if g in cache_seed_dirty or (plan_clean and _planned_skip(g, api_jobs)):
+                if g in cache_seed_dirty:
                     continue
                 if cache_attempt and _cache_group_warmed(g, api_jobs):
+                    continue
+                clean_skip = plan_clean and _planned_skip(g, api_jobs)
+                # (a soft input changed since the baseline is looked at below, back to the last writer)
+                if clean_skip and g in soft_dirty:
                     continue
                 if can_trace_skips and _planned_skip(g, api_jobs):
                     if prior_cands is None:
@@ -2066,6 +2155,10 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                             ]
                         except Exception:
                             prior_cands = []
+                    if clean_skip and not _skip_may_owe_soft_refresh(
+                        g, base, prior_cands, prior_paths_cache, deadline,
+                    ):
+                        continue
                     prior_state = _prior_main_cache_state(
                         g, prior_cands, jobs_of, prior_paths_cache, now, deadline,
                     )
@@ -2081,10 +2174,12 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                             continue
                         cache_seed_dirty[g] = f"after {ascii(dirty_path)} changed"
                         continue
+                    if clean_skip:
+                        cache_seed_dirty[g] = f"(baseline run {base['id']} may have put it off, no writer found)"
+                        continue
                 cache_seed_dirty[g] = f"(baseline run {base['id']} did not finish {g})"
             for g, p in _cache_seed_dirty(paths, MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS).items():
                 cache_seed_dirty.setdefault(g, f"after {ascii(p)} changed")
-            soft_dirty = _cache_seed_dirty(paths, MAIN_SOFT_CACHE_SEED_INPUTS)
             for g, p in soft_dirty.items():
                 if g in cache_seed_dirty:
                     continue
@@ -2105,7 +2200,9 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 try:
                     reused = _reuse_skips(
                         prior_chain, base, api_jobs, jobs_of, head, changed, sparse, deadline,
-                        mg_passed_for_tree=mg_passed_for_tree if mg_cands else None, mg_passed=mg_passed,
+                        mg_passed_for_tree=mg_passed_for_tree if mg_cands else None,
+                        # (an earlier pass shows the tests need no run, never that main's cache needs no refresh)
+                        mg_passed=mg_passed | set(cache_seed_dirty),
                     )
                     for k, passed_rid in reused.items():
                         out[k] = False
@@ -2220,15 +2317,35 @@ def _run_age_seconds(run: dict, now_epoch: float) -> float | None:
     ts = run.get("created_at")
     if run.get("run_attempt") == 1:
         ts = run.get("updated_at") or ts
-    if not isinstance(ts, str) or not ts:
-        return None
-    try:
-        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return max(0.0, now_epoch - dt.timestamp())
-    except ValueError:
-        return None
+    at = _epoch(ts)
+    return None if at is None else max(0.0, now_epoch - at)
+
+
+def _is_main_run(r: dict, repo: str, run_id: int, events: tuple[str, ...]) -> bool:
+    """A finished first run of this workflow on main, of one of `events`, that is not this one."""
+    return (r.get("id") != run_id
+            and r.get("event") in events
+            and r.get("head_branch") == "main"
+            and r.get("status") == "completed"
+            and r.get("run_attempt") == 1
+            and str(r.get("path") or "").split("@")[0] == WORKFLOW
+            and (r.get("head_repository") or {}).get("full_name") == repo
+            and bool(re.fullmatch(r"[0-9a-f]{40}", str(r.get("head_sha") or "")))
+            and isinstance(r.get("id"), int) and isinstance(r.get("run_number"), int))
+
+
+def _tested_whole(list_runs, get_jobs, now_epoch: float) -> int | None:
+    """The run that ran every test of the client core on main within `FULL_TESTS_MAX_AGE_S` and passed, if any. Only
+    `schedule` and `workflow_dispatch` run them all: a push may run none (`--no-run`) and pass."""
+    for r in sorted((r for event in ("schedule", "workflow_dispatch") for r in list_runs(event)),
+                    key=lambda r: r["run_number"], reverse=True):
+        # (from when it was made: what landed since is not in it)
+        age = _run_age_seconds({"created_at": r.get("created_at")}, now_epoch)
+        if age is not None and age <= FULL_TESTS_MAX_AGE_S and all(
+                _job_problem([j for j in get_jobs(r["id"]) if j.get("name") == name], name, gated) is None
+                for name, gated in GROUP_RUNS["client_core_test"].items()):
+            return r["id"]
+    return None
 
 
 def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> dict[str, bool]:
@@ -2236,7 +2353,9 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
     - `client_core_contract` writes only on main and is always `False` on `schedule`.
     - For each cache-writing group `g`, find the newest completed attempt-1 `push`/`schedule` run on `main`
       within 5 days that actually executed and passed `g`'s cache-writing jobs (never counting `skipped`).
-      If found and `g` has no changed inputs between that run's `head_sha` and `HEAD`, skip `g`; else warm `g`."""
+      If found and `g` has no changed inputs between that run's `head_sha` and `HEAD`, skip `g`; else warm `g`.
+    - `client_core_test` runs whatever its cache where no run within a day ran all its tests (`_tested_whole`), and only
+      runs of it on this round's machine count (`CORE_RUNNER`, by the label GitHub gives each job: none, none counts)."""
     deadline = time.monotonic() + MAIN_DEADLINE_S
     now = time.time() if now_epoch is None else now_epoch
     env = os.environ
@@ -2251,18 +2370,7 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
     api = env.get("GITHUB_API_URL", "https://api.github.com")
     run_id = int(env["GITHUB_RUN_ID"])
     listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?branch=main&per_page=100", token, deadline)
-    cands = []
-    for r in listing.get("workflow_runs") or []:
-        if (r.get("id") != run_id
-                and r.get("event") in ("push", "schedule")
-                and r.get("head_branch") == "main"
-                and r.get("status") == "completed"
-                and r.get("run_attempt") == 1
-                and str(r.get("path") or "").split("@")[0] == WORKFLOW
-                and (r.get("head_repository") or {}).get("full_name") == repo
-                and re.fullmatch(r"[0-9a-f]{40}", str(r.get("head_sha") or ""))
-                and isinstance(r.get("id"), int) and isinstance(r.get("run_number"), int)):
-            cands.append(r)
+    cands = [r for r in listing.get("workflow_runs") or [] if _is_main_run(r, repo, run_id, ("push", "schedule"))]
     cands.sort(key=lambda r: r["run_number"], reverse=True)
 
     jobs_cache: dict[int, list[dict]] = {}
@@ -2288,10 +2396,21 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
                 return None
         return diff_cache[r_sha]
 
+    core_runner = env.get("CORE_RUNNER")
+
+    def core_jobs(rid: int) -> list[dict]:
+        """A run's jobs, but for a client core's test of another machine than this round's."""
+        return [j for j in get_jobs(rid)
+                if j.get("name") not in GROUP_RUNS["client_core_test"] or j.get("labels") == [core_runner]]
+
     out = {k: False for k in ALL_KEYS}
     for g in SCHEDULE_WARM_GROUPS:
         warm_needed = True
         reason = "no fresh passing cache-writing run within 5 days"
+        jobs_of = get_jobs
+        if g == "client_core_test":
+            jobs_of = core_jobs
+            reason += f" on {core_runner}"
         for r in cands:
             if time.monotonic() >= deadline:
                 reason = "planning deadline reached"
@@ -2299,8 +2418,11 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
             age = _run_age_seconds(r, now)
             if age is None or age > SCHEDULE_CACHE_MAX_AGE_S:
                 break
+            if jobs_of is core_jobs and r["event"] == "push" and core_runner != PUSH_CORE_RUNNER:
+                # (no push runs it on this machine, and asking for the jobs of 100 of them takes this plan's time)
+                continue
             try:
-                r_jobs = get_jobs(r["id"])
+                r_jobs = jobs_of(r["id"])
             except Exception as e:
                 reason = f"run {r['id']} jobs unavailable ({e})"
                 break
@@ -2316,9 +2438,133 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
             warm_needed = False
             reason = f"fresh cache from {r['event']} run {r['id']} ({int(age // 3600)}h ago), no input changed"
             break
+        if g == "client_core_test" and not warm_needed:
+            # (asked for by event: a day of main has more runs than one page lists)
+            def list_runs(event: str) -> list[dict]:
+                got = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?branch=main&event={event}&per_page=20", token, deadline)
+                return [r for r in got["workflow_runs"] if _is_main_run(r, repo, run_id, (event,))]
+
+            try:
+                whole = _tested_whole(list_runs, core_jobs, now)
+                why = f"no run within {FULL_TESTS_MAX_AGE_S // 3600}h ran every test and passed on {core_runner}"
+            except Exception as e:
+                whole, why = None, f"cannot tell when every test last ran ({type(e).__name__}: {e})"
+            if whole is None:
+                warm_needed, reason = True, why
+            else:
+                reason += f"; every test passed in run {whole}"
         out[g] = warm_needed
         log(f"schedule {g}: {'warm' if warm_needed else 'skip'} ({reason})")
     log("schedule client_core_contract: skip (main-only cache writer)")
+    return out
+
+
+WIN_CAS_REF = "refs/heads/main"
+WIN_CAS_PER_PAGE = 100
+WIN_CAS_MAX_PAGES = 10
+
+
+def win_cas_key_base(arch: str, pion_sha: str, lock_hash: str) -> str:
+    return f"pion-ui-cas-host-win-{arch}-v2-{pion_sha}-{lock_hash}-"
+
+
+def has_warm_win_cas_entry(entries: list[dict], base: str, ref: str = WIN_CAS_REF) -> bool:
+    """Return True iff any cache entry on `ref` has `key == base + <lowercase hex src_hash>`."""
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("ref") != ref:
+            continue
+        key = entry.get("key")
+        if not isinstance(key, str) or not key.startswith(base):
+            continue
+        suffix = key[len(base):]
+        if re.fullmatch(r"[0-9a-f]+", suffix):
+            return True
+    return False
+
+
+def _default_gh_api(path: str) -> tuple[int, str, str]:
+    proc = subprocess.run(
+        ["gh", "api", path],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def probe_win_cold_cas(
+    repo: str,
+    pion_sha: str,
+    lock_hash: str,
+    *,
+    event_name: str,
+    host_win: str,
+    run_gh_api=_default_gh_api,
+    warn=None,
+    log=None,
+) -> dict[str, bool]:
+    """Probe main's Windows host CAS caches over REST (OS-independent).
+
+    Returns `cold_win_x64_pin` / `cold_win_arm64_pin`. Fails open to `False`
+    on non-`merge_group`, disabled `host_win`, invalid inputs, or API errors
+    so transient failures never launch extra Windows VMs.
+    """
+    warn_fn = warn or (lambda msg: print(f"::warning::{msg}", flush=True))
+    log_fn = log or (lambda msg: print(msg, flush=True))
+    out = {"cold_win_x64_pin": False, "cold_win_arm64_pin": False}
+    if event_name != "merge_group" or host_win != "true":
+        log_fn(f"Windows CAS probe: skipped (host_win={host_win or 'false'}, event={event_name or 'unknown'})")
+        return out
+    if not repo or not re.fullmatch(r"[0-9a-f]{40}", pion_sha) or not re.fullmatch(r"[0-9a-f]+", lock_hash):
+        warn_fn(
+            "Windows CAS probe: invalid inputs; failing open to cold_win_*_pin=false "
+            f"(repo={repo!r}, pion_sha={pion_sha!r}, lock_hash={lock_hash!r})"
+        )
+        return out
+    for arch in ("x64", "arm64"):
+        out_key = f"cold_win_{arch}_pin"
+        base = win_cas_key_base(arch, pion_sha, lock_hash)
+        seen = 0
+        cold = True
+        for page in range(1, WIN_CAS_MAX_PAGES + 1):
+            path = f"repos/{repo}/actions/caches?key={base}&ref={WIN_CAS_REF}&per_page={WIN_CAS_PER_PAGE}&page={page}"
+            try:
+                rc, stdout, stderr = run_gh_api(path)
+            except Exception as exc:
+                warn_fn(f"Windows {arch} CAS probe failed ({type(exc).__name__}: {exc}); failing open to {out_key}=false")
+                cold = False
+                break
+            if rc != 0:
+                detail = (stderr or stdout).strip().splitlines()
+                summary = detail[0] if detail else f"exit {rc}"
+                warn_fn(f"Windows {arch} CAS probe gh api failed ({summary}); failing open to {out_key}=false")
+                cold = False
+                break
+            try:
+                payload = json.loads(stdout)
+            except Exception as exc:
+                warn_fn(f"Windows {arch} CAS probe returned invalid JSON ({type(exc).__name__}: {exc}); failing open to {out_key}=false")
+                cold = False
+                break
+            entries = payload.get("actions_caches") if isinstance(payload, dict) else None
+            if not isinstance(entries, list):
+                warn_fn(f"Windows {arch} CAS probe response missing actions_caches list; failing open to {out_key}=false")
+                cold = False
+                break
+            if has_warm_win_cas_entry(entries, base, WIN_CAS_REF):
+                log_fn(f"Windows {arch} CAS probe: warm pin (found complete hex cache on {WIN_CAS_REF} for {base})")
+                cold = False
+                break
+            seen += len(entries)
+            total = payload.get("total_count")
+            if not entries or len(entries) < WIN_CAS_PER_PAGE or (isinstance(total, int) and not isinstance(total, bool) and seen >= total):
+                log_fn(f"Windows {arch} CAS probe: cold pin (no complete hex cache on {WIN_CAS_REF} for {base}; checked {seen} entries)")
+                break
+            if page == WIN_CAS_MAX_PAGES:
+                warn_fn(f"Windows {arch} CAS probe hit {WIN_CAS_MAX_PAGES}-page cap ({seen} entries, total={total!r}); failing open to {out_key}=false")
+                cold = False
+        out[out_key] = cold
     return out
 
 
@@ -2336,10 +2582,28 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--main", action="store_true", help="Plan a push to main against merge_group tree evidence and main baseline")
     ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes motion and contract jobs)")
     ap.add_argument("--shadow", action="store_true", help="With --main: log the plan, run everything")
+    ap.add_argument("--probe-win-cas", action="store_true", help="Probe main's Windows host CAS caches for merge_group")
+    ap.add_argument("--github-output", default=None, help="File path to append key=value outputs to (defaults to stdout)")
     ap.add_argument("--event", choices=("pull_request", "merge_group", "push"), default=None,
                     help="GitHub event for tiering (pull_request defers heavy host/host_win/web_build/ui_suites/client_core_contract/fullstack unless directly touched)")
     ap.add_argument("--workflow", default=WORKFLOW)
     args = ap.parse_args(argv)
+
+    if args.probe_win_cas:
+        res = probe_win_cold_cas(
+            os.environ.get("GITHUB_REPOSITORY", ""),
+            os.environ.get("PION_SHA", ""),
+            os.environ.get("LOCK_HASH", ""),
+            event_name=os.environ.get("GITHUB_EVENT_NAME", ""),
+            host_win=os.environ.get("HOST_WIN", ""),
+        )
+        lines = "".join(f"{k}={'true' if v else 'false'}\n" for k, v in res.items())
+        if args.github_output:
+            with open(args.github_output, "a", encoding="utf-8") as fh:
+                fh.write(lines)
+        else:
+            sys.stdout.write(lines)
+        return 0
 
     if args.schedule:
         def log(msg: str) -> None:

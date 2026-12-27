@@ -235,7 +235,7 @@ fn story_quota(at : Int) -> Option[core_bus::TypedProfileQuota] {
 }
 
 fn story_allowance(windows : Array[core_bus::TypedPickQuotaWindow]) -> Option[core_bus::TypedProfileQuota] {
-  Some(core_bus::TypedProfileQuota::{ state: "ok", windows: windows.take_imm(), detail: None, credits_text: None, reset_count: None, resets: None, machines: None, time: None, last: None })
+  Some(core_bus::TypedProfileQuota::{ state: "ok", windows: core_bus::Rows::of(windows), detail: None, credits_text: None, reset_count: None, resets: None, machines: None, time: None, last: None })
 }
 
 /// A window of it, `of` the model it is of alone.

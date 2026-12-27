@@ -1,0 +1,267 @@
+// The two pages of a workspace plugin's view (plugin_view_pages.pion) over `pion/plugin_sdk`'s view_list_demo as its real
+// module: a press opens the second, nothing else does, and every way back closes it whatever the plugin does.
+
+import "codec"
+import "collections"
+import "crypto"
+import "plugin_proto" as proto
+import "settings"
+import "sf"
+import "sfplugin_fixture" as fx
+import "signals"
+import "ui"
+
+fn pgt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn pgt_view() -> PluginView {
+  plugin_views_clear()
+  pgt_view_here()
+}
+
+/// The view as the window in place has it, loaded.
+fn pgt_view_here() -> PluginView {
+  plugins_feature.set(true)
+  let wasm = match viz_base64_decode(fx::view_list_wasm_b64) {
+    Some(b) => b
+    None => panic("the fixture's base64")
+  }
+  let v = plugin_view_of("ws-a", "st1", "monoid.example.view-list", "drafts")
+  let r = plugin_view_load(v, crypto::sha256_hex(wasm), fx::view_list_manifest, "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Drafts\"]}]", wasm)
+  pgt_must(r is Ok(_) && v.state.untracked() == PluginViewState::Live, "loaded")
+  v
+}
+
+/// An event as a press of the view's tree says it (its store's, not one sent by the app itself).
+fn pgt_press(v : PluginView, id : String) -> Unit {
+  match v.store.on_event {
+    Some(say) => say(pgt_event(id))
+    None => panic("its store hears")
+  }
+}
+
+fn pgt_event(id : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id))]))
+}
+
+fn pgt_on(v : PluginView) -> String {
+  (if plugin_view_layered(v) { "second" } else { "first" }) + " " + plugin_view_value(v, "at").stringify()
+}
+
+test "plugin pages: a press opens the second, back closes it at once and is told" {
+  let v = pgt_view()
+  pgt_must(pgt_on(v) == "first \"-1\"" && plugin_view_title(v, false) == "草稿", "as it opens: " + pgt_on(v))
+  pgt_press(v, "open/0")
+  pgt_must(pgt_on(v) == "second \"0\"" && plugin_view_title(v, true) == "周报模板" && plugin_view_title(v, false) == "草稿", "a row: " + pgt_on(v))
+  let brought = plugin_view_brought(v)
+  plugin_view_back(v)
+  pgt_must(pgt_on(v) == "first \"-1\"", "back: " + pgt_on(v))
+  // (gone on being drawn as it leaves)
+  pgt_must(v.pages.over.title == "周报模板" && v.pages.over.root != codec::Json::Null, "what it showed is kept")
+  plugin_view_back(v)
+  pgt_must(plugin_view_brought(v) == brought && pgt_on(v) == "first \"-1\"", "back again is nothing")
+}
+
+test "plugin pages: a second page no press asked for opens nothing" {
+  let v = pgt_view()
+  plugin_view_event(v, pgt_event("open/1"), 0)
+  pgt_must(!plugin_view_layered(v), "as it opened: " + pgt_on(v))
+  pgt_press(v, "open/0")
+  plugin_view_back(v)
+  // (an answer that comes late, or a plugin that says its second page again to `back`)
+  plugin_view_event(v, pgt_event("open/0"), 0)
+  pgt_must(!plugin_view_layered(v), "after back: " + pgt_on(v))
+  pgt_press(v, "open/2")
+  pgt_must(pgt_on(v) == "second \"2\"", "a press since: " + pgt_on(v))
+}
+
+test "plugin pages: one that hangs or fails is left; loaded again it is on its first" {
+  for how in ["hang", "fail"] {
+    let v = pgt_view()
+    pgt_press(v, "open/0")
+    pgt_press(v, how)
+    pgt_must(plugin_view_layered(v), how + ": still there")
+    plugin_view_back(v)
+    pgt_must(!plugin_view_layered(v), how + ": left")
+  }
+  let v = pgt_view()
+  pgt_press(v, "open/0")
+  plugin_view_stop(v, "")
+  pgt_must(!plugin_view_layered(v), "stopped")
+}
+
+/// The chain of a press made now (`pressed`), or of none, still waiting for its answer.
+fn pgt_chain(v : PluginView, pressed : Bool) -> PvChain {
+  if pressed { pv_chain(proto::OP_UI_EVENT, plugin_pages_pressed(v)) } else { pv_chain(proto::OP_UI_INIT, 0) }
+}
+
+/// Chain `c`'s answer come: what it goes on to opens draft `n` (-1: says the list alone).
+fn pgt_comes(v : PluginView, c : PvChain, n : Int) -> Unit {
+  let id = if n < 0 { "back" } else { "open/" + n.to_string() }
+  let r = pv_go(v, c, proto::OP_UI_EVENT, proto::json_text(proto::obj([("event", proto::obj([("id", proto::js(id)), ("state", pv_state_proto(v))])), ("nowMs", proto::ji(0L))])))
+  pgt_must(r is Ok(_), "it answers")
+}
+
+test "plugin pages: a second page opens for the last press alone, however late the others' answers come" {
+  // (its opening's own answer, after a press of something else)
+  let v = pgt_view()
+  let first = pgt_chain(v, false)
+  pgt_press(v, "back")
+  pgt_comes(v, first, 0)
+  pgt_must(!plugin_view_layered(v), "its opening: " + pgt_on(v))
+  // (an older press's, after a newer)
+  let old = pgt_chain(v, true)
+  let new = pgt_chain(v, true)
+  pgt_comes(v, old, 0)
+  pgt_must(!plugin_view_layered(v), "an older press: " + pgt_on(v))
+  pgt_comes(v, new, 1)
+  pgt_must(pgt_on(v) == "second \"1\"", "the last: " + pgt_on(v))
+}
+
+test "plugin pages: a press answered late opens nothing once the person went back, the view was loaded again, or the plugin went back itself" {
+  let ways : Array[(String, (PluginView) -> Unit)] = [
+    ("back", plugin_view_back),
+    ("loaded again", fn(v) {
+      let (sha, m) = (v.sha, fx::view_list_manifest)
+      let b = match v.bytes {
+        Some(b) => b
+        None => panic("its module")
+      }
+      pgt_must(plugin_view_load(v, sha, m, "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Drafts\"]}]", b) is Ok(_), "loaded")
+    }),
+    ("the plugin's own one page", fn(v) { plugin_view_event(v, pgt_event("back"), 0) }),
+  ]
+  for way in ways {
+    let v = pgt_view()
+    pgt_press(v, "open/0")
+    let late = pgt_chain(v, true)
+    (way.1)(v)
+    pgt_must(!plugin_view_layered(v), way.0 + ": on the first")
+    pgt_comes(v, late, 1)
+    pgt_must(!plugin_view_layered(v), way.0 + ": stays there: " + pgt_on(v))
+    pgt_press(v, "open/2")
+    pgt_must(pgt_on(v) == "second \"2\"", way.0 + ": a press since: " + pgt_on(v))
+  }
+}
+
+test "plugin pages: a page of too much shows what fits, and says so where no list on it does" {
+  let v = pgt_view()
+  let kids : Array[codec::Json] = []
+  for _ in 0..<4000 { kids.push(codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text")), ("text", codec::Json::String("x"))]))) }
+  plugin_pages_said(v, codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("col")), ("children", codec::Json::Array(kids))])), 0)
+  pgt_must(v.pages.base.cut && v.pages.base.root.stringify().split("\"text\":").length() <= 500, "held to 500")
+}
+
+test "plugin pages: the windows forgotten as a run begins, no view of any of them runs on, nor is one had again" {
+  window_shells_reset()
+  window_shell_begin(1)
+  shell_use(0)
+  let first = pgt_view()
+  let beside : signals::Ref[Option[PluginView]] = signals::ref_new(None)
+  in_shell(1, fn() { beside.v = Some(pgt_view_here()) })
+  let second = match beside.v {
+    Some(v) => v
+    None => panic("the second window's")
+  }
+  pgt_must(!physical_equal(first, second) && first.state.untracked() == PluginViewState::Live, "one a window")
+  window_shells_reset()
+  let runs = fn(v : PluginView) { v.state.untracked() == PluginViewState::Live }
+  pgt_must(!runs(first) && !runs(second), "stopped: " + runs(first).to_string() + " " + runs(second).to_string())
+  window_shell_begin(1)
+  in_shell(1, fn() { pgt_must(!physical_equal(plugin_view_of("ws-a", "st1", "monoid.example.view-list", "drafts"), second), "the next window 1 has its own") })
+  window_shells_reset()
+}
+
+test "plugin pages: a view made again as the one before it stops is held, not let go of with it" {
+  let ways : Array[(String, (PluginView) -> Unit)] = [
+    ("its account left", fn(v) { plugin_views_owner_left(v.owner, "ws-a") }),
+    ("its window closed", fn(v) { plugin_views_window_gone(v.shell) }),
+    ("all of them", fn(_) { plugin_views_clear() }),
+    ("its workspace's plugins off", fn(_) {
+      plugins_feature.set(false)
+      plugin_views_off()
+    }),
+  ]
+  let bad : Array[String] = []
+  for way in ways {
+    let v = pgt_view()
+    pgt_press(v, "open/0")
+    // (a page of it, built again as its second closes)
+    let made : signals::Ref[Option[PluginView]] = signals::ref_new(None)
+    let stop = signals::effect(fn() {
+      if !v.pages.open.get() && made.v is None {
+        made.v = Some(plugin_view_of("ws-a", "st1", "monoid.example.view-list", "drafts"))
+      }
+    })
+    pgt_must(made.v is None, way.0 + ": its second open")
+    (way.1)(v)
+    stop()
+    match made.v {
+      Some(w) => {
+        if physical_equal(w, v) { bad.push(way.0 + ": the one going") }
+        if !physical_equal(w, plugin_view_of("ws-a", "st1", "monoid.example.view-list", "drafts")) { bad.push(way.0 + ": not the one held") }
+      }
+      None => bad.push(way.0 + ": not made again")
+    }
+  }
+  plugins_feature.set(true)
+  pgt_must(bad.length() == 0, bad.join("; "))
+}
+
+test "plugin pages: a page of the stack closed another way and still sliding off closes none opened in place since" {
+  let ways : Array[(String, (PluginView) -> Unit)] = [
+    ("back in the sidebar", fn(v) { plugin_view_back(v) }),
+    ("loaded anew", fn(_) { pgt_view_here() |> ignore }),
+    ("the plugin's own one page", fn(v) { plugin_pages_said(v, codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text"))])), 0) }),
+  ]
+  let bad : Array[String] = []
+  for way in ways {
+    let v = pgt_view()
+    pgt_press(v, "open/0")
+    // (its page put on the stack, as plugin_layer_opens_node does)
+    v.pages.stacked = true
+    (way.1)(v)
+    pgt_must(!plugin_view_layered(v), way.0 + ": closed")
+    pgt_press(v, "open/1")
+    pgt_must(pgt_on(v) == "second \"1\"", way.0 + ": another opened: " + pgt_on(v))
+    // (slid off)
+    plugin_layer_left(Page::Setting(settings::Route::WorkspacePluginLayer(plugin_route("st1", "monoid.example.view-list"), "drafts")))
+    if pgt_on(v) != "second \"1\"" { bad.push(way.0 + ": " + pgt_on(v)) }
+  }
+  pgt_must(bad.length() == 0, bad.join("; "))
+}
+
+test "plugin pages: the second page's back is taken only where it is in use" {
+  let v = pgt_view()
+  pgt_press(v, "open/0")
+  let used = signals::signal(false)
+  sf::set_words(fill)
+  let t = ui::Tester::new(fn(_) { }, tree=fn(b) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    b.box(fn(p) { plugin_page_node(p, v, true, Some(fn() { used.get() })) }, loc="src/sfbase/plugin_view_pages_test.pion@stillfail") |> ignore
+  }, w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/plugin_view_pages_test.pion:1@stillfail")
+  t.draw()
+  t.back()
+  pgt_must(plugin_view_layered(v), "another panel's: left to it")
+  used.set(true)
+  t.draw()
+  t.back()
+  pgt_must(!plugin_view_layered(v), "in use: taken")
+}
+
+test "plugin pages: more than two are two, a tree of none is its own one, a page is as wide as the list only where it says" {
+  let read = fn(s : String) {
+    match codec::parse_json(s) {
+      Ok(j) => plugin_pages_of(j)
+      Err(_) => panic(s)
+    }
+  }
+  let three = read("{\"type\":\"pages\",\"items\":[{\"title\":\"a\",\"width\":\"list\",\"children\":[]},{\"title\":\"b\",\"children\":[]},{\"title\":\"c\",\"children\":[]}]}")
+  pgt_must(three.length() == 2 && three[0].list && !three[1].list && three[1].title == "b", "two")
+  let one = read("{\"type\":\"text\",\"text\":\"x\"}")
+  pgt_must(one.length() == 1 && one[0].title == "" && one[0].root != codec::Json::Null, "a tree")
+  pgt_must(read("{\"type\":\"pages\",\"items\":[]}").length() == 1, "none")
+}

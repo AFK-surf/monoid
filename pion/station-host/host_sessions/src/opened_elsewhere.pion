@@ -1,0 +1,43 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Whether the conversation a chat had can be gone on with here, for a chat that came from another station (moved, or taken
+// back from its copy). Its transcript comes with it; what its agent needs to go on may not.
+
+// Run `id` of session `key` came from another station, kept with no account (station_conv `run_came_in`), and its agent
+// has no conversation of it here. One brought in from this machine (machine_sessions.pion `continued`) has no record of its
+// run until it opens here, then one with its account (`runtime_session_opening`).
+fn opened_elsewhere(db : sql_db::Db, key : String, id : String, runtime : String, profile : String, data : String) -> Bool {
+  if !station_store::keeps_own_store(runtime) { return false }
+  let came = match db.first(
+    "SELECT 1 FROM runtime_sessions WHERE session_key=?1 AND id=?2 AND runtime=?3 AND profile IS NULL",
+    [base_codec::json_str(key), base_codec::json_str(id), base_codec::json_str(runtime)],
+  ) { Ok(Some(_)) => true; _ => false }
+  came && !own_store_has(afresh_profile_homes(None, data, profile).0, runtime, id)
+}
+
+// Whether the agent's own store in `home` holds conversation `id`, where a directory of its name is what holds it.
+fn own_store_has(home : String, runtime : String, id : String) -> Bool {
+  if home == "" || !kept_sid_valid(id) { return false }
+  match runtime {
+    "fx" => host_upkeep::kind_of(home + "/fx/home/sessions/v2/" + id) == "dir"
+    "vibe" => host_upkeep::kind_of(home + "/vibe/home/logs/session/unified/" + id) == "dir"
+    _ => false
+  }
+}
+
+// Whether transcript `name` in `dir` says in its first line a working directory gone from this machine. One that says
+// none, or cannot be read, does not.
+fn transcript_directory_gone(dir : String, name : String) -> Bool {
+  let f = match station_sys::file_open_ro_under_nofollow(dir, name) { Ok(f) => f; Err(_) => return false }
+  let read = f.pread(0L, 65536L)
+  let _ = f.close()
+  let text = match read { Ok(b) => b.to_string(); Err(_) => return false }
+  let end = text.index_of("\n")
+  if end < 0 { return false }
+  let cwd = match base_codec::json_parse(text.slice(0, end)) { Ok(j) => field(j, "cwd"); Err(_) => "" }
+  cwd != "" && match station_sys::stat_raw_err(cwd) { Err(-2) => true; _ => false }
+}

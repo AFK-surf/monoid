@@ -111,6 +111,8 @@ fn list_of(j : base_codec::Json, key : String) -> Array[base_codec::Json] {
 
 fn obj(j : base_codec::Json) -> Bool { match j { Obj(_) => true; _ => false } }
 
+fn cut_trimmed(s : String, most : Int) -> String { js_trim(cut_units(js_trim(s), most)) }
+
 /// What an organizing asks, checked (`organizeInput`).
 pub fn organize_input(raw : base_codec::Json) -> OrganizeInput {
   let folders : Array[OrganizeFolder] = []
@@ -120,7 +122,13 @@ pub fn organize_input(raw : base_codec::Json) -> OrganizeInput {
     if !obj(f) { continue }
     let id = match str_field(f, "id") { Some(x) if is_id(x) => x; _ => continue }
     let realm = match str_field(f, "scope") { Some("team") => "team"; Some("personal") => "personal"; _ => continue }
-    let name = match str_field(f, "name") { Some(x) if js_trim(x) != "" => cut_units(js_trim(x), 80); _ => continue }
+    let name = match str_field(f, "name") {
+      Some(x) => {
+        let trimmed_name = cut_trimmed(x, 80)
+        if trimmed_name != "" { trimmed_name } else { continue }
+      }
+      None => continue
+    }
     folders.push(OrganizeFolder::{ id, realm, name })
   }
   let items : Array[OrganizeItem] = []
@@ -137,7 +145,7 @@ pub fn organize_input(raw : base_codec::Json) -> OrganizeInput {
       key,
       title: match str_field(it, "title") { Some(t) => cut_units(t, 160); None => "" },
       station,
-      station_name: match str_field(it, "stationName") { Some(n) if js_trim(n) != "" => cut_units(js_trim(n), 80); _ => "" },
+      station_name: match str_field(it, "stationName") { Some(n) => cut_trimmed(n, 80); None => "" },
       target_kind: kind,
       screen: match str_field(it, "screen") { Some(s) => Some(cut_units(s, 128)); None => None },
       cwd: match str_field(it, "cwd") { Some(c) => Some(cut_units(c, 1024)); None => None },
@@ -229,7 +237,8 @@ pub fn organize_by_rules(input : OrganizeInput) -> base_codec::Json {
       if i.target_kind != "terminal" { terminals = false }
     }
     // non-ui: as above
-    let name = if screens { label + (if en { " Desktops" } else { " 桌面" }) } else if terminals { label + (if en { " Terminals" } else { " 终端" }) } else { label }
+    let raw_name = if screens { label + (if en { " Desktops" } else { " 桌面" }) } else if terminals { label + (if en { " Terminals" } else { " 终端" }) } else { label }
+    let name = cut_trimmed(raw_name, 80)
     let mut same : Option[OrganizeFolder] = None
     for f in personal { if same.is_none() && (folded(f.name) == folded(name) || folded(f.name) == folded(label)) { same = Some(f) } }
     let mut temp = ""
@@ -237,7 +246,7 @@ pub fn organize_by_rules(input : OrganizeInput) -> base_codec::Json {
       for nf in new_folders { if temp == "" && folded(nf.1) == folded(name) { temp = nf.0 } }
       if temp == "" {
         temp = "new-" + (new_folders.length() + 1).to_string()
-        new_folders.push((temp, cut_units(name, 80)))
+        new_folders.push((temp, name))
       }
     }
     for item in items {
@@ -269,7 +278,13 @@ pub fn organize_cleaned(raw : base_codec::Json, input : OrganizeInput) -> Option
     let f = raw_new[i]
     if !obj(f) { continue }
     let temp = match str_field(f, "tempId") { Some(t) if t != "" && units(t) <= 64 && !temps.contains(t) => t; _ => continue }
-    let name = match str_field(f, "name") { Some(n) if js_trim(n) != "" => cut_units(js_trim(n), 80); _ => continue }
+    let name = match str_field(f, "name") {
+      Some(n) => {
+        let trimmed_name = cut_trimmed(n, 80)
+        if trimmed_name != "" { trimmed_name } else { continue }
+      }
+      None => continue
+    }
     temps.set(temp, true)
     let fields : Array[(String, base_codec::Json)] = [("tempId", base_codec::json_str(temp)), ("scope", base_codec::json_str("personal")), ("name", base_codec::json_str(name))]
     match str_field(f, "note") { Some(n) if n != "" => fields.push(("note", base_codec::json_str(cut_units(n, 1000)))); _ => () }

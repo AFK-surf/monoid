@@ -34,8 +34,26 @@ fn fp_strings(v : base_codec::Json) -> Array[String] {
 }
 
 /// A form as its page reads it (`core_bus::view_text`).
+/// The historical TypeScript parity hashes predate PR 4's `provider.runtime` fields; omit those seven fields only
+/// while they hold their exact pre-PR4 defaults so every existing field and any accidental runtime leak stay checked.
 fn fp_view(v : core_bus::TypedView) -> base_codec::Json {
-  fp_parse(core_bus::view_text(v).1)
+  let j = fp_parse(core_bus::view_text(v).1)
+  match (v, j) {
+    (core_bus::TypedView::ProfileFlow(pf), base_codec::Json::Obj(fs)) => {
+      if pf.acp_plugin is None && pf.acp_show_command && pf.acp_need_command && !pf.acp_show_config && pf.acp_config == "" && pf.acp_config_hint is None && pf.acp_config_error is None {
+        let kept : Array[(String, base_codec::Json)] = []
+        for kv in fs {
+          if kv.0 != "acpPlugin" && kv.0 != "acpShowCommand" && kv.0 != "acpNeedCommand" && kv.0 != "acpShowConfig" && kv.0 != "acpConfig" && kv.0 != "acpConfigHint" && kv.0 != "acpConfigError" {
+            kept.push(kv)
+          }
+        }
+        base_codec::Json::Obj(kept)
+      } else {
+        base_codec::Json::Obj(fs)
+      }
+    }
+    _ => j
+  }
 }
 
 /// A scenario's steps, each said as the TypeScript core says it.
@@ -60,6 +78,7 @@ fn fp_run(spec_text : String) -> Array[String] {
       console: cj_true(s, "console"),
       colab: ch_has(fp_strings(cj_at(s, "services")), "colab"),
       acp: false,
+      runtime_plugins: [],
     }
     let shown = { ..core_bus::TypedProfileFlow::blank(), groups: fm_groups_shown(fm_groups(at, lang), lang) }
     out.push(cj_at(fp_view(core_bus::TypedView::ProfileFlow(shown)), "groups"))

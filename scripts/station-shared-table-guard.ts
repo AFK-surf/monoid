@@ -90,6 +90,10 @@ const ALLOWLIST: Pair[] = [
   [HOST + "host_upkeep/src/handover_out.pion", "deliveries"],
   // The sender marks only the letters included in the transfer.
   [HOST + "host_upkeep/src/handover_out.pion", "letter_deliveries"],
+  // The upkeep actor journals delivered rows on its own connection.
+  [HOST + "host_upkeep/src/handed.pion", "deliveries"],
+  // The upkeep actor journals delivered letters on its own connection.
+  [HOST + "host_upkeep/src/handed.pion", "letter_deliveries"],
   // The sessions actor restores the conversation's members together.
   [HOST + "host_upkeep/src/unarchive_session.pion", "sessions"],
   // The same transaction shows the conversation's home thread.

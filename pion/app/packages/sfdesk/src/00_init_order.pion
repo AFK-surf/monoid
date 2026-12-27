@@ -1137,9 +1137,6 @@ let jobs_row_gap : Double = sf::lit_apart
 // origin: jobs_tab_node.mbt:408:1:31:31
 let jobs_group_gap : Double = 6.0
 
-// origin: jobs_tab_node.mbt:412:1:30:30
-let job_stop_mark : Double = 14.0
-
 // origin: letters.mbt:10:1:52:52
 let letters_opened : sf::LiveMap[String, String] = sf::LiveMap::new()
 
@@ -1267,9 +1264,6 @@ let arch_clock : ui::TextStyle = ui::text_style(size=.Caption, color=.Subtle, le
 
 // origin: lists.mbt:273:1:26:26
 let arch_icon : Double = 14.0
-
-// origin: lists.mbt:276:1:26:26
-let arch_spin : Double = 12.0
 
 // origin: lists.mbt:280:1:30:30
 fn arch_empty() -> ui::Style {
@@ -2019,7 +2013,7 @@ let panel_terminal_pages : collections::OrderedMap[String, sfbase::TerminalAt] =
 let page_switch : WideSwitch = WideSwitch::{ was: Option::None }
 
 // origin: switcher.mbt:12:1:41:41
-let switching : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+let switching : sfbase::ShellSignal[Bool] = sfbase::ShellSignal::new(signals::signal(false, same=fn(a, b) { a == b }))
 
 // origin: switcher.mbt:68:1:35:35
 let switcher_in : motion::Trans = motion::trans(fade=0.0, spec=motion::tween(motion::pop_ms, ease=.Out), ground_first=true)

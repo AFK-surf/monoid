@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
+#include "../../../station/packages/host_shim/native/replace_file_win.h"
 
 wchar_t *hc_win_wide(const char *text) {
   int n = text ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, NULL, 0) : 0;
@@ -271,7 +272,9 @@ int hc_path_write_atomic(const char *path, const char *data, int32_t len) {
     rc = hc_win_write(h, 0, data, len, 0, NULL);
     if (!rc && !FlushFileBuffers(h)) rc = -hc_win_errno(GetLastError());
     CloseHandle(h);
-    if (!rc) rc = hc_path_rename(tmp, path);
+    // (the station's own files alone are written so: one open elsewhere is waited for. A person's file that is moved, by
+    // `hc_path_rename`, is not: they are told at once)
+    if (!rc) for (DWORD ms = 20; (rc = hc_path_rename(tmp, path)) == -EACCES && sf_wait_open(ERROR_ACCESS_DENIED, &ms);) {}
     if (rc) hc_path_unlink(tmp);
   }
   free(tmp);

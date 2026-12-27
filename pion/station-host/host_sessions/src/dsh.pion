@@ -17,13 +17,28 @@ fn dsh_session_dir_exists(profile_home : String, sid : String) -> Bool {
     let dir = root + "/" + d + "/" + sid
     match station_sys::lstat_raw(dir) {
       Some(raw) => match station_jobs::parse_lstat_str(raw) {
-        Some(st) if st.kind == "dir" => return true
+        Some(st) if st.kind == "dir" => return !dsh_directory_gone(dir)
         _ => ()
       }
       None => ()
     }
   }
   false
+}
+
+// Whether the conversation in `dir` was held in a directory gone from this machine: dsh goes on in that one whatever it is
+// started in, each turn failing (a chat moved here from another station).
+fn dsh_directory_gone(dir : String) -> Bool {
+  let mut newest = ""
+  let mut version = -1
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    if !name.starts_with("session.v") || !name.ends_with(".jsonl") { continue }
+    match parse_strict_nonneg_i64(name.slice(9, name.length() - 6)) {
+      Some(v) if v.to_int() > version => { version = v.to_int(); newest = name }
+      _ => ()
+    }
+  }
+  newest != "" && transcript_directory_gone(dir, newest)
 }
 
 fn dsh_prepare_launch(

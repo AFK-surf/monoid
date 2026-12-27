@@ -257,13 +257,13 @@ fn jobs_pop_last(body : view::View, src : sfbase::Source, station : String, job 
   let log = fn() {
     sfbase::hold(src, sfbase::jobs_scope(station), "jobLog", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("job", codec::Json::String(settings::text(job(), "id"))), ("lines", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(pairs) })).get().value
   }
-  let said = fn() { if log() is Some(codec::Json::Object(_)) { settings::text(log(), "said") } else { settings::text(job(), "outputSaid") } }
+  let said = fn() { match sfbase::job_log_said(log()) { Some(s) => s; Option::None => settings::text(job(), "outputSaid") } }
   body.show(fn() { said() != "" }, fn(b) {
     sf::style_node(b, fn() { job_last_box() }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
     sf::words_node(b, said, fn() { job_last_said }, loc="src/sfdesk/jobs_pop_node.pion@stillfail") |> ignore
-    b.show(fn() { settings::text(log(), "last") != "" }, fn(l) {
+    b.show(fn() { sfbase::job_log_last(log()) != "" }, fn(l) {
       l
-      .words_runs(.By(fn() { [text::span(settings::text(log(), "last"), mono=true)] }), loc="src/sfdesk/jobs_pop_node.pion@stillfail")
+      .words_runs(.By(fn() { [text::span(sfbase::job_log_last(log()), mono=true)] }), loc="src/sfdesk/jobs_pop_node.pion@stillfail")
       .words_look(.By(fn() { ui::style_words(job_last_line) }), loc="src/sfdesk/jobs_pop_node.pion@stillfail")
       .ink(.By(fn() { ui::style_ink(job_last_line) }), loc="src/sfdesk/jobs_pop_node.pion@stillfail")
       .allow_ellipsis(.Is(true), loc="src/sfdesk/jobs_pop_node.pion@stillfail")

@@ -323,3 +323,97 @@ test("a synchronous alarm read error does not pin a rejected promise or lose the
   await assert.rejects(sockets.alarm(() => true), /alarm read failed/);
   assert.equal(alarm.at, Date.now() + SILENT_MS);
 });
+
+test("a rolled-back retry keeps its backoff while another due target is still in flight", async (t) => {
+  const { sockets, host, sqlite, db, seed, alarm, calls, plans } = directory(t);
+  const errors = t.mock.method(console, "error", () => {});
+  seed("b", "inflight", now);
+  const framesA = Array.from({ length: 105 }, (_, n) => String(n));
+  for (const frame of framesA.slice(0, 104)) seed("a", frame, now);
+  db.run("UPDATE outbox SET tries = 9 WHERE id = 2");
+  sqlite.exec("CREATE TRIGGER fail_a_update BEFORE UPDATE ON outbox WHEN old.id = 102 BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+
+  let releaseB!: () => void;
+  let bEntered!: () => void;
+  const bGate = new Promise<void>((resolve) => { releaseB = resolve; });
+  const bStarted = new Promise<void>((resolve) => { bEntered = resolve; });
+
+  const origSend = host.send;
+  host.send = async (kind, key, body) => {
+    if (key === "a") {
+      await bStarted;
+      throw new Error("a down");
+    }
+    bEntered();
+    await bGate;
+    return origSend(kind, key, body);
+  };
+
+  sockets.deliver("account", "a", { frames: [framesA[104]!] }, { always: true, urgent: true });
+  await sockets.delivered();
+  assert.equal(errors.mock.callCount(), 1);
+  assert.equal(alarm.at, (now + 600) * 1000);
+
+  await sockets.arm();
+  assert.equal(alarm.at, (now + 600) * 1000, "rearming while another due target is in flight must not collapse backoff");
+
+  releaseB();
+  await sockets.settled();
+  assert.deepEqual(calls, [["account b", { frames: ["inflight"] }]]);
+  await sockets.arm();
+  assert.equal(alarm.at, (now + 600) * 1000, "completing the in-flight target keeps target A's 600 s backoff");
+
+  sqlite.exec("DROP TRIGGER fail_a_update");
+  host.send = origSend;
+  t.mock.timers.tick(600_000);
+  alarm.at = null;
+  await sockets.alarm(() => false);
+  assert.deepEqual(calls[1], ["account a", { frames: framesA }]);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM outbox").get() as { n: number }).n, 0);
+  assert.equal(alarm.at, null);
+  assert.ok(!plans.some((p) => /SCAN outbox\b/.test(p)), plans.join("\n"));
+});
+
+test("targets restored out of order after rolled-back retry updates dispatch in ascending first-id order", async (t) => {
+  const { sockets, host, sqlite, alarm, calls, plans } = directory(t);
+  const errors = t.mock.method(console, "error", () => {});
+  sqlite.exec("CREATE TRIGGER fail_both BEFORE UPDATE ON outbox WHEN old.id IN (101, 206) BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+
+  let aEntered!: () => void;
+  const aStarted = new Promise<void>((resolve) => { aEntered = resolve; });
+  let bDone!: Promise<void>;
+
+  const origSend = host.send;
+  host.send = async (_kind, key) => {
+    if (key === "a") {
+      aEntered();
+      await bDone;
+      throw new Error("a down");
+    }
+    await aStarted;
+    throw new Error("b down");
+  };
+
+  const framesA = Array.from({ length: 105 }, (_, n) => `a${n}`);
+  const framesB = Array.from({ length: 105 }, (_, n) => `b${n}`);
+  for (const frame of framesA) sockets.deliver("account", "a", { frames: [frame] }, { always: true });
+  for (const frame of framesB.slice(0, 104)) sockets.deliver("account", "b", { frames: [frame] }, { always: true });
+  sockets.deliver("account", "b", { frames: [framesB[104]!] }, { always: true, urgent: true });
+  bDone = sockets.delivered();
+  await sockets.settled();
+  assert.equal(errors.mock.callCount(), 2);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM outbox WHERE tries = 0").get() as { n: number }).n, 210);
+  assert.equal(alarm.at, (now + 2) * 1000);
+
+  sqlite.exec("DROP TRIGGER fail_both");
+  host.send = origSend;
+  t.mock.timers.tick(2000);
+  alarm.at = null;
+  await sockets.alarm(() => false);
+  assert.deepEqual(calls.map(([k]) => k), ["account a", "account b"]);
+  assert.deepEqual(calls[0]![1].frames, framesA);
+  assert.deepEqual(calls[1]![1].frames, framesB);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM outbox").get() as { n: number }).n, 0);
+  assert.equal(alarm.at, null);
+  assert.ok(!plans.some((p) => /SCAN outbox\b/.test(p)), plans.join("\n"));
+});

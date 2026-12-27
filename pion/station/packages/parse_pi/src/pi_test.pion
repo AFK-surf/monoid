@@ -144,6 +144,65 @@ test "parse_pi: a retry that went through clears the failure before it" {
   assert_eq_pi(got, want, "retry clears failure")
 }
 
+test "parse_pi: a failed reply ends unexecuted tools before retry" {
+  let s = fresh()
+  let _ = s.prompted()
+  let _ = said(
+    s,
+    [
+      "{\"type\":\"agent_start\"}",
+      "{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\"}}",
+      "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"toolcall_start\",\"contentIndex\":0,\"id\":\"old\",\"toolName\":\"read\"}}",
+      "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"toolcall_end\",\"contentIndex\":0,\"toolCall\":{\"type\":\"toolCall\",\"id\":\"old\",\"name\":\"read\",\"arguments\":{}}}}",
+    ],
+  )
+  let failed = s.line_with(
+    pparse("{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"error\",\"errorMessage\":\"Stream ended without finish_reason\"}}"),
+    pi_fmt_num,
+  )
+  assert_eq_pi(
+    pstr(js_json::JValue::Arr(failed.events)),
+    "[{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"old\"}}]",
+    "no execution follows the failed reply",
+  )
+  let again = Session::new(Turn::of_json(s.turn.json()), Live::of_state(s.live.state()))
+  let _ = said(
+    again,
+    [
+      "{\"type\":\"agent_end\",\"willRetry\":true}",
+      "{\"type\":\"auto_retry_start\",\"attempt\":1,\"maxAttempts\":3,\"delayMs\":2000,\"errorMessage\":\"Stream ended without finish_reason\"}",
+      "{\"type\":\"agent_start\"}",
+      "{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\"}}",
+      "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"toolcall_start\",\"contentIndex\":0,\"id\":\"new\",\"toolName\":\"read\"}}",
+      "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"toolcall_end\",\"contentIndex\":0,\"toolCall\":{\"type\":\"toolCall\",\"id\":\"new\",\"name\":\"read\",\"arguments\":{\"path\":\"a\"}}}}",
+      "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\"}}",
+      "{\"type\":\"auto_retry_end\",\"success\":true,\"attempt\":1}",
+      "{\"type\":\"tool_execution_start\",\"toolCallId\":\"new\",\"toolName\":\"read\",\"args\":{\"path\":\"a\"}}",
+    ],
+  )
+  let late = again.line_with(
+    pparse("{\"type\":\"tool_execution_end\",\"toolCallId\":\"old\",\"toolName\":\"read\",\"result\":{\"content\":[]},\"isError\":false}"),
+    pi_fmt_num,
+  )
+  assert_eq_pi(pstr(js_json::JValue::Arr(late.events)), "[]", "ignore a late result for the old call")
+  assert_eq_pi(
+    pstr(again.live.state()),
+    "{\"open\":[[\"new\",\"tool\"]],\"calls\":[],\"message\":2,\"phase\":\"working\"}",
+    "the new tool is still running",
+  )
+  let _ = said(
+    again,
+    [
+      "{\"type\":\"tool_execution_end\",\"toolCallId\":\"new\",\"toolName\":\"read\",\"result\":{\"content\":[]},\"isError\":false}",
+    ],
+  )
+  assert_eq_pi(
+    pstr(again.live.state()),
+    "{\"open\":[],\"calls\":[],\"message\":2,\"phase\":\"requesting\"}",
+    "waiting for the model after the retried tool finishes",
+  )
+}
+
 test "parse_pi: a turn stopped ends aborted, what it said so far ended" {
   let s = fresh()
   let _ = s.prompted()

@@ -162,6 +162,7 @@ test "replaced heed: a dead old link is said silent after its time, its relays' 
   t.net.rt.advance(300)
   let said = t.said("silent")
   rh_must(said.int("answered_ms") == -1L, "no answer's time")
+  rh_must(said.attrs.get("relayed") is Some(SpanValue::Flag(true)) && said.attrs.get("lost") is None, "by a relay, though it never answered")
   rh_must(t.client.heeding.length() == 0, "heard no more")
   let race = rh_named(t.spans, "mesh.race")[0]
   rh_must(race.attrs.get("reconnect_relays") is Some(SpanValue::Flag(true)), "the reconnect said")

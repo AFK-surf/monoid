@@ -149,7 +149,7 @@ fn ohm_menu_offers(org : String, online : Bool) -> Bool {
   sfbase::workspace_in_view(src) |> ignore
   let core = sfbase::settings_core(src, rig_workspace)
   let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
-  let station = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", if online { codec::Json::True } else { codec::Json::False }), ("mine", codec::Json::True)]))
+  let station = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("summary", codec::Json::String("")), ("stateText", codec::Json::String("")), ("online", if online { codec::Json::True } else { codec::Json::False }), ("mine", codec::Json::True)]))
   let offers = station_menu_offers(core, here, typed_station_of(station))
   sffixture::fix_org_said("")
   offers

@@ -23,7 +23,7 @@ test "vault card: the station's raw card.vault shown as its request and VaultAsk
   let (req, ask) = card_vault_shown(card, "en")
   cvc_must(req == Some("r1"), "its request id trimmed")
   let a = match ask {
-    Some(x) => base_codec::json_stringify(x)
+    Some(x) => base_codec::json_stringify(ct_json(x))
     None => panic("no ask")
   }
   cvc_must(a.contains("\"name\":\"GH\"") && a.contains("\"mode\":\"env\"") && a.contains("\"hosts\":[\"a.com\"]"), "what it asks: " + a)
@@ -31,13 +31,13 @@ test "vault card: the station's raw card.vault shown as its request and VaultAsk
   cvc_must(a.contains("\"status\":\"granted\"") && a.contains("\"scope\":\"hour\"") && a.contains("\"approvedTimeoutKind\":\"fixed\""), "decided: " + a)
   cvc_must(a.contains("\"cross\":{\"workspace\":\"w2\",\"workspaceName\":\"Two\",\"vaultName\":\"Team\"}") && a.contains("\"howText\":"), "across workspaces, how said: " + a)
   // shown in the chat's message
-  let (shown, _) = project_card(card, lang="en")
-  let s = base_codec::json_stringify(shown)
+  let (shown_t, _) = project_card(card, lang="en")
+  let s = base_codec::json_stringify(ct_json(shown_t))
   cvc_must(s.contains("\"vault\":\"r1\"") && s.contains("\"vaultAsk\":{"), "on the chat's card: " + s)
   // a secret to keep: its kind and about said where how would be
   let save = cvc_json("{\"type\":\"options\",\"vault\":{\"request\":\"r2\",\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[],\"save\":{\"kind\":\"token\",\"typed\":true},\"about\":\"CI token\"}}")
   let (_, sa) = card_vault_shown(save, "en")
-  let sj = match sa { Some(x) => base_codec::json_stringify(x); None => panic("no ask") }
+  let sj = match sa { Some(x) => base_codec::json_stringify(ct_json(x)); None => panic("no ask") }
   cvc_must(sj.contains("\"save\":{\"kind\":\"token\",\"typed\":true}") && sj.contains("CI token"), "kept: " + sj)
   // a card from before it said what it asks: its request alone
   let old = cvc_json("{\"type\":\"options\",\"vault\":{\"request\":\"r3\"}}")
@@ -49,7 +49,7 @@ test "vault card: the station's offer to share the grant with its owner's other 
   let ask_of = fn(extra : String) -> String {
     let card = cvc_json("{\"type\":\"options\",\"vault\":{\"request\":\"r1\",\"name\":\"gh\",\"reason\":\"r\",\"mode\":\"proxy\",\"hosts\":[]" + extra + "}}")
     match card_vault_shown(card, "en") {
-      (_, Some(x)) => base_codec::json_stringify(x)
+      (_, Some(x)) => base_codec::json_stringify(ct_json(x))
       _ => panic("no ask")
     }
   }

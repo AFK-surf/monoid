@@ -96,7 +96,7 @@ test "full overview shown: a page and its parts of one overview in one minute de
   let parts_before = held.parts.length()
   let raw_now = match core.station_overview_read(st) { Some(o) => o; None => panic("read") }
   let decorated = counted()
-  let _ = core.full_overview_part(st, raw_now, "__unknown__", held.clock)
+  let _ = core.full_overview_part_view(st, raw_now, "__unknown__", held.clock)
   let still = match core.overview_cache.full_shown.get(st) { Some(e) => physical_equal(e.shown, held.shown); None => false }
   ch_must(still && counted() == decorated, "taken of what is kept")
   ch_must(held.parts.length() == parts_before, "an unknown part keeps nothing: " + held.parts.length().to_string())

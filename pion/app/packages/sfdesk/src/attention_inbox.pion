@@ -44,7 +44,7 @@ fn attention_dismiss_key(i : codec::Json) -> String {
   }
   let failure = settings::text(v, "failure")
   if failure != "" {
-    return "fail:" + failure
+    return sfbase::failure_dismiss_key(failure)
   }
   attention_chat_keep_key(i)
 }
@@ -494,7 +494,7 @@ fn attention_acknowledge(src : sfbase::Source, i : codec::Json) -> Option[() -> 
   let failure = settings::text(v, "failure")
   if kind == "alert" && failure != "" {
     return Some(fn() {
-      sfbase::act(src, sf::t("web-main.attention.read"), "", "inbox.dismiss", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(settings::text(v, "workspace"))), ("key", codec::Json::String("fail:" + failure))])))
+      sfbase::act(src, sf::t("web-main.attention.read"), "", "inbox.dismiss", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(settings::text(v, "workspace"))), ("key", codec::Json::String(sfbase::failure_dismiss_key(failure)))])))
     })
   }
   guard kind == "wait" && settings::number(v, "thread") > 0.0 && settings::field(v, "seq") is Some(codec::Json::Number(_, _)) else { return None }
@@ -929,16 +929,19 @@ pub fn attention_snooze_open(src : sfbase::Source, w : sfbase::Workspace) -> Boo
 }
 
 ///|
-/// ⌥↑ ⌥↓ beside 待处理: the row before (-1) or after (1) the chat open, as the list shows; none open, its first. Whether
-/// it took the key.
-pub fn attention_neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Bool {
-  guard side_place() == "attention" && wide.attention_tab.untracked() != "history" else { return false }
-  let (all_flat, _) = signals::untracked(fn() { attention_flat_items(src, w) })
-  let flat = collections::arr_filter(all_flat, fn(x) { !attention_is_system(x.2) })
-  guard flat.length() > 0 else { return true }
+/// Whether ⌥↑ ⌥↓ go through 待处理's rows: its list beside, not 最近通知记录. Followed.
+fn attention_steps() -> Bool {
+  side_place() == "attention" && wide.attention_tab.get() != "history"
+}
+
+///|
+/// 待处理's row before (`way` -1) or after (1) the chat open, as the list shows; none open, its first. None past its ends.
+/// Followed.
+fn attention_step(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Option[codec::Json] {
+  let flat = collections::arr_filter(attention_flat_items(src, w).0, fn(x) { !attention_is_system(x.2) })
   let at = match attention_open_chat() {
     Some(r) => {
-      let sel = signals::untracked(fn() { attention_selected_key(flat, r) })
+      let sel = attention_selected_key(flat, r)
       let mut found = -1
       for k, x in flat {
         if attention_key(x.2) == sel {
@@ -958,8 +961,15 @@ pub fn attention_neighbour(src : sfbase::Source, w : sfbase::Workspace, way : In
     }
     Option::None => 0
   }
-  if at >= 0 && at < flat.length() {
-    attention_open_beside(flat[at].2, src=src)
+  if at >= 0 && at < flat.length() { Some(flat[at].2) } else { None }
+}
+
+///|
+/// ⌥↑ ⌥↓ beside 待处理: that row opened. Whether it took the key.
+pub fn attention_neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Bool {
+  guard signals::untracked(attention_steps) else { return false }
+  if signals::untracked(fn() { attention_step(src, w, way) }) is Some(item) {
+    attention_open_beside(item, src=src)
   }
   true
 }

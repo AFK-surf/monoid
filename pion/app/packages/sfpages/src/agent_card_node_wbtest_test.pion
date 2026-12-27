@@ -693,12 +693,17 @@ test "desktop agent card compaction attention note and context menu offer non-de
   }
   // 2) Context actions menu shows 压缩上下文, 换新上下文, and 清空上下文 in order
   sf::presenters_reset()
-  let s_json = Some(codec::Json::Object(collections::ordered_map_from_array([
-    ("canCompact", codec::Json::True),
-    ("canClear", codec::Json::True),
-    ("canAfresh", codec::Json::True),
-  ])))
-  open_context_actions(src, agent_ref(), agent_at, s_json, .At(20.0, 20.0, 40.0, 20.0))
+  let a_json = sfbase::chat_agent_raw_from_topic(Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+      ("session", codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("k")),
+        ("canCompact", codec::Json::True),
+        ("canClear", codec::Json::True),
+        ("canAfresh", codec::Json::True),
+      ]))),
+    ]))])),
+  ]))), "k")
+  open_context_actions(src, agent_ref(), agent_at, a_json, .At(20.0, 20.0, 40.0, 20.0))
   t.run_for(ui::move_most_ms)
   let y_compact = match t.find(sf::t("web-pages.chat.compact")) { Some((_, y)) => y, Option::None => panic("missing compact item") }
   let y_afresh = match t.find(sf::t("web-main.chat.afresh")) { Some((_, y)) => y, Option::None => panic("missing afresh item") }
@@ -813,6 +818,22 @@ test "desktop agent card keeping watch (监控中) has its stop, said 停止监�
   let rest_t = agent_new(agent_watch_src(false, calls_rest), fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
   if rest_t.query(.Button, label=said) is Some(_) || rest_t.query(.Button, label=sf::t("web-pages.chat.stopTurn")) is Some(_) { panic("at rest with no watch: no stop") }
   sf::presenters_reset()
+}
+
+///|
+test "desktop agent card headed by a name too long for it cuts it in its middle: its end tells it from another's" {
+  sf::presenters_reset()
+  let same = fn(j : codec::Json) { j }
+  let name = "Antigravity CLI · Gemini 4 Hydrogen Preview · 超高 · Fast #2"
+  let src = agent_src(same, fn(s) { agent_said_as(s, [("agentText", codec::Json::String(name))]) }, fn(v) { v })
+  for comma in [true, false] {
+    let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) }, comma=comma)
+    let lines = t.lines_of(name)
+    if !(lines.length() == 1 && lines[0].starts_with("Antigravity") && lines[0].contains("…") && lines[0].ends_with(" #2")) { panic("comma \{comma}: " + lines.join(" | ")) }
+    t.dispose()
+    sf::presenters_reset()
+  }
+  sf::set_comma_look(false)
 }
 
 ///|

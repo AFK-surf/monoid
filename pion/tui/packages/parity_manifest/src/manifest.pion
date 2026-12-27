@@ -71,6 +71,7 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "Fonts", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "Workspace", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "Members", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
+    entry(Surface::Route, "WsPlugins", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "Security", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "SecurityOpen", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "Vault", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
@@ -95,6 +96,7 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "Plugins", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Plugin", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "WorkspacePluginView", Coverage::NotApplicable, None, Status::Planned),
+    entry(Surface::Route, "WorkspacePluginLayer", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "NewProfile", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "ProfileAccount", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "VaultItems", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
@@ -156,6 +158,7 @@ pub fn title_key(surface : Surface, name : String) -> String {
     (Surface::Route, "Fonts") => "tui.ui.route.fonts"
     (Surface::Route, "Workspace") => "tui.ui.route.workspace"
     (Surface::Route, "Members") => "tui.ui.route.members"
+    (Surface::Route, "WsPlugins") => "tui.ui.route.wsPlugins"
     (Surface::Route, "Security") => "tui.ui.route.security"
     (Surface::Route, "SecurityOpen") => "tui.ui.route.securityOpen"
     (Surface::Route, "Vault") => "tui.ui.route.vault"
@@ -180,6 +183,7 @@ pub fn title_key(surface : Surface, name : String) -> String {
     (Surface::Route, "Plugins") => "tui.ui.route.plugins"
     (Surface::Route, "Plugin") => "tui.ui.route.plugin"
     (Surface::Route, "WorkspacePluginView") => "tui.ui.route.workspacePluginView"
+    (Surface::Route, "WorkspacePluginLayer") => "tui.ui.route.workspacePluginView"
     (Surface::Route, "NewProfile") => "tui.ui.route.newProfile"
     (Surface::Route, "ProfileAccount") => "tui.ui.route.profileAccount"
     (Surface::Route, "VaultItems") => "tui.ui.route.vaultItems"

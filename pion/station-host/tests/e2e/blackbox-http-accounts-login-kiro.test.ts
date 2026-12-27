@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fakeKiro } from "../../../../station/test/accounts-fakes.ts";
+import { fakeKiro } from "../../../../station/test/support/accounts-fakes.ts";
 import { launchOwned } from "./owner-door.ts";
 import { stationDir, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 

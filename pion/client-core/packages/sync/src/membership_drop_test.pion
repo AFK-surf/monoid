@@ -18,6 +18,7 @@ fn drop_test_db(s : sqlite_shell::SqliteShell) -> sql::Sql {
   prb_exec(db, store::STATION_HEARD_DDL)
   prb_exec(db, store::NOTICE_ITEM_DDL)
   prb_exec(db, "CREATE TABLE chat_opened_was " + store::OPENED_COLUMNS)
+  prb_exec(db, "CREATE TABLE letter_was " + store::LETTER_COLUMNS)
   db
 }
 
@@ -40,6 +41,7 @@ fn drop_seed_station(db : sql::Sql, st : String) -> Unit {
     "draft VALUES(?,'c','{}')",
     "said(station,thread,seq,n,text) VALUES(?,1,1,1,'msg')",
     "letter VALUES(?,1,1,'{}')",
+    "letter_was VALUES(?,1,1,'{}')",
     "file_kept VALUES(?,'s','n','k','t',1,1,'x')",
     "md_kept VALUES(?,'k','o',1,1,'{}')",
     "log_use(kind,station,id) VALUES('entry',?,'1')",

@@ -1,5 +1,6 @@
 // Count the first projection's reads before pa_same clears the caches for its independent second projection.
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -99,13 +100,18 @@ test "personal_arc tied folder rows stay in thread order across memo rotation" {
   gp_must(value == pa_same(core, 20, 60, "narrow"), "same rows, those shown alone read")
 }
 
-/// The personal Arc list's value as `chats` answers it now, of `window` rows.
-fn carry_value(core : ClientCore, window : Int) -> base_codec::Json {
+/// The personal Arc list's typed view as `chats` answers it now, of `window` rows.
+fn carry_typed(core : ClientCore, window : Int) -> core_bus::TypedChatsView {
   let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))] }
   match core.answer_chats_topic(0L, topic, core.own_topic_host(), window=Some(window)) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) => v
     _ => panic("no value")
   }
+}
+
+/// The personal Arc list's value as `chats` answers it now, of `window` rows.
+fn carry_value(core : ClientCore, window : Int) -> base_codec::Json {
+  protocol::view_as_json(core_bus::TypedView::Chats(carry_typed(core, window)))
 }
 
 /// A chat of `st` as its record stands (its row's JSON).
@@ -118,17 +124,17 @@ fn carry_doc(core : ClientCore, st : String, id : String) -> base_codec::Json {
 
 test "personal_arc made again of nothing moved: the very groups value, the folders' record parsed once" {
   let (core, shell) = pa_core(effect::Runtime::new(), false)
-  let first = carry_value(core, 30)
+  let first = carry_typed(core, 30)
   let from = shell.ran.length()
-  let again = carry_value(core, 30)
+  let again = carry_typed(core, 30)
   let (_, _, _, folders) = pa_reads(shell, from)
   gp_must(folders == 0, "folders read again: " + folders.to_string())
-  match (base_codec::json_get(first, "groups"), base_codec::json_get(again, "groups")) {
+  match (first.groups, again.groups) {
     (Some(a), Some(b)) => gp_must(physical_equal(a, b), "groups made again")
     _ => panic("no groups")
   }
   gp_must(physical_equal(core.folder_doc(OPS_WS), core.folder_doc(OPS_WS)), "folders' record parsed again")
-  gp_must(base_codec::json_stringify(again) == base_codec::json_stringify(first), "the same value")
+  gp_must(core_bus::chats_view_to_json(again) == core_bus::chats_view_to_json(first), "the same value")
   let _ = pa_same(core, 10, 30, "memo")
 }
 

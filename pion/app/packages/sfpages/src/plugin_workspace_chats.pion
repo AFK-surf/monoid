@@ -1,0 +1,83 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "view"
+
+// The chats a workspace's plugin is connected to on one station, on the plugin's page (plugin_workspace.pion): how it
+// stands in each, and disconnecting it or starting it again there. A press opens the chat. What the plugin shows of a
+// chat (`view`) is in its own words, for an app that knows it: none of it is read here.
+
+///|
+/// Plugin `id`'s chats on station `station`, as the core says them now.
+fn plugin_chats_here(core : settings::Core, ws : String, station : String, id : String) -> Array[core_bus::TypedPluginChat] {
+  if ws == "" {
+    return []
+  }
+  let v = (core.topic)("pluginChats", collections::ordered_map_from_array([("workspace", settings::str(ws))])).get().value
+  let out : Array[core_bus::TypedPluginChat] = []
+  for c in sfbase::plugin_chats_of(v) {
+    if c.station == station && c.plugin == id {
+      out.push(c)
+    }
+  }
+  out
+}
+
+///|
+fn plugin_chat_state_words(state : String) -> String {
+  match state {
+    "running" => sf::t("web-pages.plugins.ws.chats.running")
+    "starting" => sf::t("web-pages.plugins.ws.chats.starting")
+    _ => sf::t("web-pages.plugins.ws.chats.stopped")
+  }
+}
+
+///|
+fn plugin_workspace_chats_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, id : String) -> Unit {
+  let ws = fn() { here().workspace }
+  let title = fn(session : String) {
+    let row = (core.topic)("chatRow", sfbase::whole_params(ws() + "/" + station, session)).get().value
+    match settings::text(row, "title") {
+      "" => sf::t("web-pages.plugins.ws.chats.chat")
+      t => t
+    }
+  }
+  sf::section_node(b, fn() { sf::t("web-pages.plugins.ws.chats.title") }, fn(s) {
+    sf::group_node(s, fn(g) {
+      g.each(fn() { plugin_chats_here(core, ws(), station, id) }, fn(x) { x.session }, fn(row, x) {
+        let session = x.untracked().session
+        let name = fn() { title(session) }
+        let on = fn() { [("station", station), ("id", id), ("session", session)] }
+        let act = fn(name : String, what : String) {
+          plugin_act(core, signals::untracked(ws), station, name, [("id", settings::str(id)), ("session", settings::str(session))], what)
+        }
+        let may = fn() { x.get().mine || settings::manages(core, here()) == Some(true) }
+        sf::link_row_node(row, name, fn() {
+          sfbase::open_chat(sfbase::ChatRef::{ station: signals::untracked(ws) + "/" + station, session, title: signals::untracked(name), station_name: "" })
+        }, value=fn() { plugin_chat_state_words(x.get().state) }, value_bad=fn() { x.get().state == "stopped" }, note=fn() {
+          match x.get().why {
+            "" => ""
+            why => sf::t("web-pages.plugins.ws.why", args=[("why", why)])
+          }
+        }, chevron=false, busy=fn() { settings::is_doing(core, ["plugin.chat.unbind", "plugin.chat.again"], on()) }, control=fn(c) {
+          c.show(may, fn(t) {
+            sf::icon_button_opens_node(t, "more", fn() { sf::t("web-pages.plugins.ws.chats.more") }, fn(k) {
+              let items = [Some(sf::menu_item_of(sf::t("web-pages.plugins.ws.chats.cut"), fn() {
+                sf::confirm(sf::t("web-pages.plugins.ws.chats.cutTitle", args=[("title", signals::untracked(name))]), sf::t("web-pages.plugins.ws.chats.cutBody"), sf::t("web-pages.plugins.ws.chats.cut"), danger=true, fn() { act("chat.unbind", sf::t("web-pages.plugins.ws.chats.cutWhat")) })
+              }, danger=true))]
+              if signals::untracked(fn() { x.get().state }) == "stopped" {
+                collections::arr_insert(items, 0, Some(sf::menu_item_of(sf::t("web-pages.plugins.ws.chats.again"), fn() { act("chat.again", sf::t("web-pages.plugins.ws.chats.againWhat")) })))
+              }
+              sf::menu(items, from=.Node(k), along=.End)
+            }, loc="src/sfpages/plugin_workspace_chats.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/plugin_workspace_chats.pion@stillfail")
+        }, loc="src/sfpages/plugin_workspace_chats.pion@stillfail")
+      }, loc="src/sfpages/plugin_workspace_chats.pion@stillfail")
+    }, loc="src/sfpages/plugin_workspace_chats.pion@stillfail")
+  }, loc="src/sfpages/plugin_workspace_chats.pion@stillfail")
+}

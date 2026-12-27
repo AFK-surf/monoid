@@ -255,3 +255,34 @@ test "what folds open: nothing of it while shut; opening, out of focus on its wa
   t.run_for(ui::move_most_ms)
   if !(t.rect_of("the folded part") is Option::None && below() == y0 && u13_blur(t) == 0.0) { panic("turned back: shut at rest") }
 }
+
+///|
+test "what folds open stands as an answer says at once, on its way too: a row taken for another's never closes or opens over that one" {
+  let open = signals::signal(false)
+  let t = u13_case(fn(root) {
+    fold_part_node(root, fn() { open.get() }, fn(p) { words_node(p, fn() { "the folded part" }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui") |> ignore }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui")
+    words_node(root, fn() { "the row under" }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui") |> ignore
+  })
+  let below = fn() { collections::opt_unwrap(t.rect_of("the row under")).1 }
+  let shut = below()
+  let told = fn(on : Bool) {
+    view::answering(fn() { open.set(on) })
+    t.frame()
+  }
+  told(true)
+  let whole = below()
+  if !(t.rect_of("the folded part") is Some(_) && u13_blur(t) == 0.0 && whole > shut) { panic("told open: not whole at once") }
+  t.run_for(ui::move_most_ms)
+  if below() != whole { panic("told open: it went on opening") }
+  told(false)
+  if !(t.rect_of("the folded part") is Option::None && below() == shut) { panic("told shut: not gone at once") }
+  // (closing as a press left it, then taken for one that is shut: gone, its way let go with it)
+  told(true)
+  open.set(false)
+  t.run_for(48.0)
+  if !(below() > shut && below() < whole) { panic("pressed shut: not on its way") }
+  told(true)
+  if !(below() == whole && u13_blur(t) == 0.0) { panic("told open while it closed: not whole at once") }
+  t.run_for(ui::move_most_ms)
+  if !(t.rect_of("the folded part") is Some(_) && below() == whole) { panic("told open while it closed: let go all the same") }
+}

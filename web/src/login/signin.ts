@@ -83,8 +83,8 @@ function clearPending(matchState?: string): void {
 
 /** Why a sign-in did not finish: its words' key (web-login.*), or what the cloud said. */
 export class SignInError extends Error {
-  readonly key: "cancelled" | "failed" | "expired" | "stateMismatch" | "wrongPassword";
-  constructor(key: "cancelled" | "failed" | "expired" | "stateMismatch" | "wrongPassword", message = key) {
+  readonly key: "cancelled" | "failed" | "expired" | "stateMismatch" | "tooManySessions" | "wrongPassword";
+  constructor(key: "cancelled" | "failed" | "expired" | "stateMismatch" | "tooManySessions" | "wrongPassword", message = key) {
     super(message);
     this.key = key;
   }
@@ -199,8 +199,9 @@ export async function complete(query: string): Promise<string> {
     body: JSON.stringify({ code: params.get("code"), code_verifier: matched.verifier, redirect_uri: matched.redirectUri }),
   });
   clearPending(matched.state);
-  const tokens = answer.ok ? await answer.json().catch(() => null) : null;
-  const handed = handTokens(tokens);
+  const said = await answer.json().catch(() => null);
+  if (!answer.ok && said?.error === "too_many_sessions") throw new SignInError("tooManySessions");
+  const handed = handTokens(answer.ok ? said : null);
   if (handed === "invalid") throw new SignInError("expired");
   if (handed === "storage") throw new SignInError("failed");
   return matched.returnTo;

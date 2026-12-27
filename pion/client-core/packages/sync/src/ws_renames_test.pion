@@ -44,10 +44,10 @@ fn wrn_view(core : ClientCore) -> base_codec::Json {
 fn wrn_listed(core : ClientCore) -> String {
   match core.own_workspaces_value() {
     Some(v) => {
-      for e in present::cj_arr_of(v) {
-        for w in present::cj_arr(e, "workspaces") {
-          if present::cj_text(w, "id") == Some(CH_WS) {
-            return present::cj_text(w, "name").unwrap_or("?")
+      for e in v.accounts.items {
+        for w in e.workspaces.items {
+          if w.id == CH_WS {
+            return w.name
           }
         }
       }

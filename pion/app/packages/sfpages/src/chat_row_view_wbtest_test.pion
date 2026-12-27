@@ -1,4 +1,5 @@
 import "collections"
+import "core_bus"
 import "sf"
 import "sfbase"
 import "signals"
@@ -17,7 +18,7 @@ test "Chat rows keep their bindings asleep across working updates" {
       let m = sfbase::message_of(cp_proposal_msg(i))
       let words = "Line " + i.to_string()
       let late = i == 19
-      sfbase::Message::{ ..m, text: words, md: Some(body_md(words)), proposal: if late { m.proposal } else { None }, by: sfbase::By::{ ..m.by, name: if late { "Late" } else { "Runner" }, agent: if late { "late" } else { a.key } } }
+      sfbase::Message::{ ..m, text: words, md: Some(body_md(words)), proposal: if late { m.proposal } else { None }, by: core_bus::TypedMessageBy::{ ..m.by, name: if late { "Late" } else { "Runner" }, agent: Some(if late { "late" } else { a.key }) } }
     }
     let rows : Array[sfbase::Message] = []
     for i in 1..<21 { rows.push(msg(i)) }
@@ -54,15 +55,19 @@ test "Chat rows keep their bindings asleep across working updates" {
     update("append", 38, sfbase::ChatView::{ ..cv.get(), messages: collections::arr_concat(rows, [msg(21)]) })
     update("projects", 50, sfbase::ChatView::{ ..cv.get(), folders: true })
     // Only cp19 names Late. Joining or leaving costs 5 to 7 bindings even in the taller windows.
-    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
+    let late = sfbase::Agent::{ ..a, key: "late", status: "idle", runtime: "codex", maker: "openai" }
+    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], late] })
     update("removed", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0]] })
     update("hide", 50, sfbase::ChatView::{ ..cv.get(), folders: false })
-    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
-    update("empty", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "", status: "idle" }] })
+    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], late] })
+    update("empty", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..late, key: "" }] })
+    // One with the picture of the agent at work also names that one's row, or unnames it: that row's bindings, no more.
+    update("twin", 20, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "twin", status: "idle" }] })
+    update("untwinned", 20, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0]] })
     t.run_for(1000.0)
     let first = msg(22)
     let joined = sfbase::Agent::{ ..a, key: "new", status: "idle" }
-    let reply = sfbase::Message::{ ..first, by: sfbase::By::{ ..first.by, name: "Newcomer", agent: joined.key } }
+    let reply = sfbase::Message::{ ..first, by: core_bus::TypedMessageBy::{ ..first.by, name: "Newcomer", agent: Some(joined.key) } }
     let next = sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], joined], messages: collections::arr_concat(cv.get().messages, [reply]) }
     cv.set(next)
     entries.set(sfbase::entries_of(next))
@@ -94,7 +99,7 @@ test "Chat rows share status only within the same station and session" {
   if w.changed_now() || reads.v != 0 { panic("unread woke status") }
   cv.set(sfbase::ChatView::{ ..initial, offline: true })
   if w.read(status) != (true, false, false) { panic("offline") }
-  cv.set(sfbase::ChatView::{ ..initial, archived: true, folders: true, moving: Some(sfbase::ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: "other", text: "", held: false, detail: "", progress: None }) })
+  cv.set(sfbase::ChatView::{ ..initial, archived: true, folders: true, moving: Some(core_bus::TypedChatMoving::{ can_move: Some(false), can_pause: Some(false), paused: Some(false), stopping: Some(false), to: "other", text: "", held: false, detail: Option::None, progress: None }) })
   if w.read(status) != (false, true, true) { panic("move") }
   for other in [MessageNodeHere::{ ..here, station: "other" }, MessageNodeHere::{ ..here, session: "other" }] {
     let local = chat_row_view(v, other)

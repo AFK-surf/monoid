@@ -2,7 +2,7 @@
 // 1. `--version` (`stillfail-station-pion 0.1.0 roles:rig commands:`), `--smoke-sys`, `--smoke-http`.
 // 2. Non-rig & `"removed_at": null` launcher-parity rejection, `hub.json` handover barrier,
 //    `/healthz` 200, `drain` -> `run/drained` + `drained("idle")`, `stop` -> exit 0 + `hub.json` removed.
-// 3. REAL Rust launcher (`STILLFAIL_LAUNCHER`) live `Node -> Pion` and `Pion -> Pion` hot upgrades
+// 3. REAL Rust launcher (`STILLFAIL_LAUNCHER`) live `Pion -> Pion` hot upgrades
 //    via `SIGUSR2` (zero manual kills, zero 40s deadlock; proves `ready` emitted before `previous.gone`).
 // 4. Cross-workspace security negative test (P0-1): workspace B cannot read, list, or stop
 //    workspace A's task even with identical `key`; unscoped `task.list` refused.
@@ -12,9 +12,9 @@
 //    safe derived `spec.dir` + conflict rejection + fail-closed `sandbox`, `task.start` with 64-hex
 //    `push` ref + UNCONDITIONAL `task.changed` `{ method: "task.changed", ref }` delivery, recursive
 //    `task.files`, `file.get` binary tail, `task.gets`, `session.size`, `session.close`, `/jobs/notify`) (P0-2, P0-3, P1-4).
-// 7. Real bidirectional Node <-> Pion live-job handover (P1-3, P1-9): Node spawns live PGID job in
+// 7. Live-job adoption from the store a Node station left (P1-3, P1-9): a live PGID job running in
 //    `stillfail.db` -> Pion adopts with start-time verification -> owner revokes grant -> Pion kills
-//    Node-spawned PGID with 0 orphans & sends full `rig.changed` -> Node reopens DB & grants losslessly.
+//    that PGID with 0 orphans & sends full `rig.changed`; the store and grants are read back losslessly.
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign as nodeSign } from "node:crypto";
@@ -25,16 +25,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { after, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
 import { type GrantBody, type Kind, type Timeout, latest, signedBytes } from "../../shared/rig-form.ts";
 import { type Entry, entryHash, signedBytes as entryBytes } from "../../shared/lock.ts";
-import { loadMesh, type Endpoint } from "../src/mesh/native.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN } from "../src/mesh/peer.ts";
-import { Store } from "../src/store/store.ts";
+import { loadMesh, type Endpoint } from "../test/support/mesh/native.ts";
+import { PEER_ALPN, PEER_BYTES_ALPN } from "../test/support/mesh/alpns.ts";
+import { insert, makeStore, openStore } from "../test/support/store/fresh.ts";
 import { psField } from "../test/child-processes.ts";
-import { installEngine, nodeEngine } from "../test/node-engine.ts";
+import { installEngine } from "../test/node-engine.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest();
@@ -502,16 +502,16 @@ test("Gate 12.2: auto-routes non-rig & removed_at:null dirs to whole mode, emits
   mkdirSync(join(wholeDir, "mesh"), { recursive: true });
   writeFileSync(join(wholeDir, "mesh/cloud.json"), JSON.stringify({ workspace: "ws-whole", station: "aa".repeat(32) }));
   const wholeDbPath = join(wholeDir, "stillfail.db");
-  const wholeStore = Store.open(wholeDbPath);
+  const wholeStore = openStore(wholeDbPath);
   const wholeJob = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
   children.push(wholeJob);
   assert.ok(wholeJob.pid);
-  wholeStore.insertJob({
-    id: "remote_whole_notice", sessionKey: "remote:ws-whole:peer:chat:whole",
+  insert(wholeStore, "jobs", {
+    id: "remote_whole_notice", session_key: "remote:ws-whole:peer:chat:whole",
     name: "whole-notice", command: "sleep 30", cwd: wholeDir,
     port: null, token: "whole-notice-token", state: "running", pgid: wholeJob.pid,
-    exitCode: null, startedAt: Date.now(), endedAt: null, restarts: 0,
-    log: join(wholeDir, "whole-notice.log"), watch: false,
+    exit_code: null, started_at: Date.now(), ran_at: Date.now(), ended_at: null, restarts: 0,
+    log: join(wholeDir, "whole-notice.log"), watch: 0,
   });
   wholeStore.close();
   const wholeInst = startPionRig(bin, wholeDir);
@@ -526,8 +526,8 @@ test("Gate 12.2: auto-routes non-rig & removed_at:null dirs to whole mode, emits
   wholeInst.sendCtrl({ op: "stop" });
   assert.equal(await wholeInst.waitExit(), 0, wholeInst.stderr());
   wholeJob.kill("SIGTERM");
-  const wholeStoreAfter = Store.open(wholeDbPath);
-  assert.equal(wholeStoreAfter.jobNotices("remote_whole_notice", 20)[0]?.text, "remote job on a whole station");
+  const wholeStoreAfter = new DatabaseSync(wholeDbPath, { readOnly: true });
+  assert.equal(wholeStoreAfter.prepare("SELECT text FROM job_notices WHERE job_id = 'remote_whole_notice' ORDER BY rowid DESC LIMIT 1").get()?.text, "remote job on a whole station");
   wholeStoreAfter.close();
 
   // (b) Launcher-parity `"removed_at": null` is NOT rig-only (`data.rs:202`), so it boots as whole station.
@@ -553,8 +553,7 @@ test("Gate 12.2: auto-routes non-rig & removed_at:null dirs to whole mode, emits
   const data = freshDir("handover-barrier");
   const owner = makeOwner("owner-1");
   seedRigDataDir(data, owner.genesis(), randomBytes(32), "11".repeat(32), "22".repeat(32));
-  const nodeStore = Store.open(join(data, "stillfail.db"));
-  nodeStore.close();
+  makeStore(join(data, "stillfail.db"));
 
   const prev = spawn("sleep", ["30"], { stdio: "ignore" });
   children.push(prev);
@@ -593,8 +592,7 @@ test("Gate 12.2: auto-routes non-rig & removed_at:null dirs to whole mode, emits
   // (d) Stale `{ "pid": 1 }` in `hub.json` MUST be taken over in <2s (never deadlock on init PID!).
   const pid1Dir = freshDir("handover-pid1");
   seedRigDataDir(pid1Dir, owner.genesis(), randomBytes(32), "44".repeat(32), "55".repeat(32));
-  const pid1Store = Store.open(join(pid1Dir, "stillfail.db"));
-  pid1Store.close();
+  makeStore(join(pid1Dir, "stillfail.db"));
   mkdirSync(join(pid1Dir, "run"), { recursive: true });
   writeFileSync(join(pid1Dir, "run/hub.json"), JSON.stringify({ pid: 1 }) + "\n");
   const t0 = Date.now();
@@ -607,7 +605,7 @@ test("Gate 12.2: auto-routes non-rig & removed_at:null dirs to whole mode, emits
   assert.equal(await rigPid1.waitExit(), 0, rigPid1.stderr());
 });
 
-test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2 with zero deadlock", async (t) => {
+test("Gate 12.2b: real launcher hands the rig from one station process to the next over SIGUSR2 with zero deadlock", async (t) => {
   const launcher = resolveLauncherBinary();
   assert.ok(launcher, "STILLFAIL_LAUNCHER must be available for Gate 12.2b real launcher handover test");
   const pionFrontBin = resolvePionFrontBinary();
@@ -618,15 +616,10 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   const app = freshDir("launcher-app");
   const data = freshDir("launcher-data");
   mkdirSync(join(app, "station"), { recursive: true });
-  installEngine(app, nodeEngine);
+  installEngine(app, bin);
   const installedPionFront = join(app, "station", "stillfail-pion");
   copyFileSync(pionFrontBin, installedPionFront);
   chmodSync(installedPionFront, 0o755);
-  const nodeMain = process.env.STILLFAIL_ENGINE_MAIN || join(root, "station/src/main.ts");
-  writeFileSync(
-    join(app, "station", "main.js"),
-    `import ${JSON.stringify(pathToFileURL(nodeMain).href)};\n`,
-  );
   writeFileSync(join(app, "BUILD"), "9900\n");
 
   const owner = makeOwner("owner-1");
@@ -746,24 +739,22 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
       whole: true,
     });
     assert.equal(dl.binary?.toString("utf8"), `front-${stage}-ok`);
-    if (stage !== "node") {
-      await until(`${stage}: outbound task.changed tell via front`, () =>
-        tellsL.find((t) => t.request?.method === "task.changed" && t.request?.ref === refHex),
-      8_000);
-    }
+    await until(`${stage}: outbound task.changed tell via front`, () =>
+      tellsL.find((t) => t.request?.method === "task.changed" && t.request?.ref === refHex),
+    8_000);
   };
 
-  // 1. Wait for initial Node rig to start and serve `/healthz` + mesh via front.
-  let nodePid: number;
+  // 1. Wait for the first rig to start and serve `/healthz` + mesh via front.
+  let pionPid1: number;
   try {
-    nodePid = await until("Node rig hub.json pid", () => readHubPidNow(), 15_000);
+    pionPid1 = await until("rig hub.json pid", () => readHubPidNow(), 15_000);
   } catch (e) {
     throw new Error(`${(e as Error).message}\nlauncher logs:\n${logs}`);
   }
   const adminPort = await until("launcher admin port", () => readAdminPort(), 10_000);
-  await until("Node /healthz 200", async () => (await httpGet(adminPort, "/healthz")).status === 200, 10_000);
+  await until("/healthz 200", async () => (await httpGet(adminPort, "/healthz")).status === 200, 10_000);
   const frontPid0 = await assertPionFront(data);
-  await verifyMeshStage("node", "req-front-node", "k-front-node");
+  await verifyMeshStage("pion1", "req-front-pion1", "k-front-pion1");
 
   // Keep traffic on the front while it switches. Count successful probes on each side of the switch
   // so machine load cannot decide how many probes fit in a fixed time window.
@@ -802,37 +793,7 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
     assert.deepEqual(heldErrors, [], `${label}: zero held/refused errors across handover (all errors: ${JSON.stringify(errors)})`);
   };
 
-  // 2. Live `Node -> Pion` hot upgrade via `SIGUSR2` with continuous RPC traffic across the cutover!
-  let pionPid1 = 0;
-  await runAcrossHandover(
-    "Node -> Pion",
-    () => {
-      installEngine(app, bin);
-      lc.kill("SIGUSR2");
-    },
-    async () => {
-      pionPid1 = await until(
-        "Node -> Pion handover switched hub.json pid",
-        () => {
-          const p = readHubPidNow();
-          return p && p !== nodePid ? p : null;
-        },
-        15_000,
-      );
-      await until("old Node process exited after handover", () => !isAlive(nodePid), 10_000);
-    },
-  );
-  assert.equal((await httpGet(adminPort, "/healthz")).status, 200);
-  const frontPid1 = await assertPionFront(data);
-  assert.equal(frontPid1, frontPid0, "Pion Front PID must be preserved across Node -> Pion SIGUSR2 handover");
-  // Opus P1 (R7): 0ms zero-disruption handover on `Node -> Pion` via front: 30 serial `task.list` calls immediately succeed (0 refused)!
-  for (let i = 0; i < 30; i++) {
-    const r = (await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.list", session: "chat:front" })).result;
-    assert.ok(Array.isArray(r?.tasks), `serial task.list #${i} after Node -> Pion handover must succeed`);
-  }
-  await verifyMeshStage("pion1", "req-front-pion1", "k-front-pion1");
-
-  // 3. Live `Pion -> Pion` hot upgrade via `SIGUSR2` with continuous RPC traffic across the cutover!
+  // 2. Live `Pion -> Pion` hot upgrade via `SIGUSR2` with continuous RPC traffic across the cutover!
   let pionPid2 = 0;
   await runAcrossHandover(
     "Pion -> Pion",
@@ -854,6 +815,11 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   assert.equal((await httpGet(adminPort, "/healthz")).status, 200);
   const frontPid2 = await assertPionFront(data);
   assert.equal(frontPid2, frontPid0, "Pion Front PID must be preserved across Pion -> Pion SIGUSR2 handover");
+  // Nothing is refused right after the switch: 30 calls one after another.
+  for (let i = 0; i < 30; i++) {
+    const r = (await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.list", session: "chat:front" })).result;
+    assert.ok(Array.isArray(r?.tasks), `serial task.list #${i} after the handover must succeed`);
+  }
   await verifyMeshStage("pion2", "req-front-pion2", "k-front-pion2");
 
   // 3b. Concurrency race gate (Opus P1): concurrent fresh-connection `task.list` calls via REAL Pion front -> 0 failures!
@@ -976,53 +942,52 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   assert.equal(slowDone.job.exitCode, 0);
   assert.ok(String(slowDone.log).includes(createHash("sha256").update(slowBuf).digest("hex")));
 
-  // A live job started by Pion keeps its process group when Node takes over.
-  const reverse = { session: "chat:front", key: "k-front-reverse" };
+  // A live job keeps its process group when the next process takes over, and that process can stop it.
+  const live = { session: "chat:front", key: "k-front-live" };
   await peerRpc(peerL, rigId, frontAddr, wsL, {
-    method: "task.prepare", ...reverse, spec: { name: "reverse", command: "sleep 120" },
+    method: "task.prepare", ...live, spec: { name: "live", command: "sleep 120" },
   });
-  const started = (await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.start", ...reverse })).result;
-  const reverseId = String(started.job.id);
-  const readReverseJob = () => {
+  const started = (await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.start", ...live })).result;
+  const liveId = String(started.job.id);
+  const readLiveJob = () => {
     const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
     try {
-      return db.prepare("SELECT state, pgid FROM jobs WHERE id = ?").get(reverseId) as { state: string; pgid: number | null } | undefined;
+      return db.prepare("SELECT state, pgid FROM jobs WHERE id = ?").get(liveId) as { state: string; pgid: number | null } | undefined;
     } finally {
       db.close();
     }
   };
-  const reversePgid = await until("Pion reverse-handover job running", () => {
-    const job = readReverseJob();
+  const livePgid = await until("live job running", () => {
+    const job = readLiveJob();
     return job?.state === "running" && job.pgid && job.pgid > 0 ? job.pgid : null;
   });
   t.after(() => {
-    if (isAlive(reversePgid) && readProcCmdline(reversePgid).includes(join(data, "jobs"))) {
-      try { process.kill(-reversePgid, "SIGKILL"); } catch {}
+    if (isAlive(livePgid) && readProcCmdline(livePgid).includes(join(data, "jobs"))) {
+      try { process.kill(-livePgid, "SIGKILL"); } catch {}
     }
   });
-  let nodeAfterPion = 0;
+  let pionPid3 = 0;
   await runAcrossHandover(
-    "Pion -> Node",
+    "Pion -> Pion, a job running",
     () => {
-      installEngine(app, nodeEngine);
       lc.kill("SIGUSR2");
     },
     async () => {
-      nodeAfterPion = await until("Pion -> Node handover switched hub.json pid", () => {
+      pionPid3 = await until("handover with a live job switched hub.json pid", () => {
         const pid = readHubPidNow();
         return pid && pid !== pionPid2 ? pid : null;
       }, 15_000);
       await until("old Pion process exited after handover", () => !isAlive(pionPid2), 10_000);
     },
   );
-  assert.equal(await assertPionFront(data), frontPid0, "Pion Front PID must survive the hand-back to Node");
-  const reverseJob = (await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.get", ...reverse })).result;
-  assert.equal(reverseJob.job.id, reverseId);
-  assert.equal(reverseJob.job.state, "running");
-  assert.equal(readReverseJob()?.pgid, reversePgid);
-  assert.equal(isAlive(reversePgid), true);
-  await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.stop", ...reverse });
-  await until("Node stopped the Pion job's process group", () => !isAlive(reversePgid));
+  assert.equal(await assertPionFront(data), frontPid0, "Pion Front PID must survive the second handover");
+  const liveJob = (await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.get", ...live })).result;
+  assert.equal(liveJob.job.id, liveId);
+  assert.equal(liveJob.job.state, "running");
+  assert.equal(readLiveJob()?.pgid, livePgid);
+  assert.equal(isAlive(livePgid), true);
+  await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.stop", ...live });
+  await until("the next process stopped the job's process group", () => !isAlive(livePgid));
 
   // 4. Clean shutdown via SIGTERM.
   lc.kill("SIGTERM");
@@ -1032,7 +997,7 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   ]);
   assert.equal(code, 0, logs);
   assert.equal(isAlive(pionPid2), false, "the old Pion process stayed stopped");
-  assert.equal(isAlive(nodeAfterPion), false, "child Node process stopped with launcher");
+  assert.equal(isAlive(pionPid3), false, "the last Pion process stopped with launcher");
 });
 
 test("Gate 12.3: cross-workspace isolation (task.prepare/start/get/log/stop/list) and rig.describe snapshot", { skip: process.platform === "win32" }, async () => {
@@ -1095,13 +1060,13 @@ test("Gate 12.3: cross-workspace isolation (task.prepare/start/get/log/stop/list
     peerASockets,
   );
 
-  // ── Phase A (Node): seed historical DB with exited job + REAL LIVE PGID job for handover adoption ──
+  // ── Phase A: seed a Node-made DB with exited job + REAL LIVE PGID job for handover adoption ──
   const nodeDbPath = join(data, "stillfail.db");
-  const nodeStoreA = Store.open(nodeDbPath);
+  const nodeStoreA = openStore(nodeDbPath);
   const histStartedAt = Date.now() - 60_000;
-  nodeStoreA.insertJob({
+  insert(nodeStoreA, "jobs", {
     id: "job_node_hist",
-    sessionKey: `remote:${wsA}:${peerAId}:chat:hist`,
+    session_key: `remote:${wsA}:${peerAId}:chat:hist`,
     name: "node-hist",
     command: "echo hist",
     cwd: data,
@@ -1109,21 +1074,21 @@ test("Gate 12.3: cross-workspace isolation (task.prepare/start/get/log/stop/list
     token: "tok-hist",
     state: "exited",
     pgid: null,
-    exitCode: 0,
-    startedAt: histStartedAt,
-    endedAt: histStartedAt + 1000,
+    exit_code: 0,
+    started_at: histStartedAt,
+    ended_at: histStartedAt + 1000,
     restarts: 0,
     log: join(data, "jobs/logs/job_node_hist.log"),
-    watch: false,
+    watch: 0,
   });
 
   const liveNodeJob = spawn("sleep", ["120"], { detached: true, stdio: "ignore" });
   children.push(liveNodeJob);
   assert.ok(liveNodeJob.pid && liveNodeJob.pid > 0);
   const liveNodePgid = liveNodeJob.pid;
-  nodeStoreA.insertJob({
+  insert(nodeStoreA, "jobs", {
     id: "job_node_live_handover",
-    sessionKey: `remote:${wsA}:${peerAId}:chat:handover`,
+    session_key: `remote:${wsA}:${peerAId}:chat:handover`,
     name: "node-live-sleeper",
     command: "sleep 120",
     cwd: data,
@@ -1131,12 +1096,12 @@ test("Gate 12.3: cross-workspace isolation (task.prepare/start/get/log/stop/list
     token: "tok-live-handover",
     state: "running",
     pgid: liveNodePgid,
-    exitCode: null,
-    startedAt: Date.now() - 200,
-    endedAt: null,
+    exit_code: null,
+    started_at: Date.now() - 200, ran_at: Date.now() - 200,
+    ended_at: null,
     restarts: 0,
     log: join(data, "jobs/logs/job_node_live_handover.log"),
-    watch: false,
+    watch: 0,
   });
   nodeStoreA.close();
 
@@ -1328,13 +1293,13 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     scopedGrants: { [wsA]: { "req-handover": { signed: owner.says("grant", grantAHandover), usedAt: nowSec * 1000 } } },
   }), { mode: 0o600 });
 
-  // ── Phase A (Node): seed historical DB with exited job + REAL LIVE PGID job for handover adoption ──
+  // ── Phase A: seed a Node-made DB with exited job + REAL LIVE PGID job for handover adoption ──
   const nodeDbPath = join(data, "stillfail.db");
-  const nodeStoreA = Store.open(nodeDbPath);
+  const nodeStoreA = openStore(nodeDbPath);
   const histStartedAt = Date.now() - 60_000;
-  nodeStoreA.insertJob({
+  insert(nodeStoreA, "jobs", {
     id: "job_node_hist",
-    sessionKey: `remote:${wsA}:${peerAId}:chat:hist`,
+    session_key: `remote:${wsA}:${peerAId}:chat:hist`,
     name: "node-hist",
     command: "echo hist",
     cwd: data,
@@ -1342,21 +1307,21 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     token: "tok-hist",
     state: "exited",
     pgid: null,
-    exitCode: 0,
-    startedAt: histStartedAt,
-    endedAt: histStartedAt + 1000,
+    exit_code: 0,
+    started_at: histStartedAt,
+    ended_at: histStartedAt + 1000,
     restarts: 0,
     log: join(data, "jobs/logs/job_node_hist.log"),
-    watch: false,
+    watch: 0,
   });
 
   const liveNodeJob = spawn("sleep", ["120"], { detached: true, stdio: "ignore" });
   children.push(liveNodeJob);
   assert.ok(liveNodeJob.pid && liveNodeJob.pid > 0);
   const liveNodePgid = liveNodeJob.pid;
-  nodeStoreA.insertJob({
+  insert(nodeStoreA, "jobs", {
     id: "job_node_live_handover",
-    sessionKey: `remote:${wsA}:${peerAId}:chat:handover`,
+    session_key: `remote:${wsA}:${peerAId}:chat:handover`,
     name: "node-live-sleeper",
     command: "sleep 120",
     cwd: data,
@@ -1364,15 +1329,15 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     token: "tok-live-handover",
     state: "running",
     pgid: liveNodePgid,
-    exitCode: null,
-    startedAt: Date.now() - 200,
-    endedAt: null,
+    exit_code: null,
+    started_at: Date.now() - 200, ran_at: Date.now() - 200,
+    ended_at: null,
     restarts: 0,
     log: join(data, "jobs/logs/job_node_live_handover.log"),
-    watch: false,
+    watch: 0,
   });
   // (Node keeps each job's process group beside the job, jobs.ts `#spawn`: a group with none is never signalled)
-  nodeStoreA.recordProcess(liveNodePgid, Date.now(), "job", "job: node-live-sleeper");
+  insert(nodeStoreA, "processes", { pgid: liveNodePgid, started_at: Date.now(), runtime: "job", label: "job: node-live-sleeper" });
   nodeStoreA.close();
 
   // ── Phase B (Pion): start real `stillfail-station-pion` on the same data dir ──
@@ -2180,7 +2145,7 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   assert.equal(await resumed.waitExit(), 0, resumed.stderr());
   assert.equal(existsSync(join(data, "run/hub.json")), false);
 
-  // ── Phase C (Node): reopen exact same `stillfail.db` & `grants.json` losslessly ──
+  // ── Phase C: reopen exact same `stillfail.db` & `grants.json` losslessly ──
   const dbCheck = new DatabaseSync(nodeDbPath, { readOnly: true });
   const histRow = dbCheck.prepare("SELECT id, state FROM jobs WHERE id = ?").get("job_node_hist") as any;
   assert.equal(histRow?.state, "exited");
@@ -2193,8 +2158,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   assert.ok(notices.some((n) => n.text.includes("hello from pion rig")));
   dbCheck.close();
 
-  const nodeStoreC = Store.open(nodeDbPath);
-  assert.equal(nodeStoreC.jobsRunning().length, 0);
+  const nodeStoreC = new DatabaseSync(nodeDbPath, { readOnly: true });
+  assert.equal(nodeStoreC.prepare("SELECT count(*) AS n FROM jobs WHERE state = 'running'").get()?.n, 0);
   nodeStoreC.close();
 
   const grantsJson = JSON.parse(readFileSync(join(data, "rig/grants.json"), "utf8"));

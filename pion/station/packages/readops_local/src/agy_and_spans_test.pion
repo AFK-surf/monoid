@@ -1,0 +1,52 @@
+// What the machine's own Antigravity conversations say and where they are (station/test/agy-machine.test.ts), and
+// stretches of work joined where they overlap (station/test/usage-workload.test.ts).
+
+import "js_json"
+
+fn as_said(line : String) -> String {
+  let r = match js_json::parse(line) { Ok(v) => v; Err(_) => panic("a line of the transcript") }
+  let out : Array[String] = []
+  for s in agy_said(r) { out.push((if s.0 { "person: " } else { "agent: " }) + s.1) }
+  out.join("|")
+}
+
+test "agy machine: a transcript says what the person asked and the agent answered, nothing else it holds" {
+  assert(as_said("{\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST>old question</USER_REQUEST>\\nprivate metadata\"}") == "person: old question")
+  assert(as_said("{\"type\":\"USER_INPUT\",\"content\":\"note <USER_REQUEST> 问题 \"}") == "person: note <USER_REQUEST> 问题")
+  assert(as_said("{\"type\":\"USER_INPUT\",\"content\":\" plain \"}") == "person: plain")
+  assert(as_said("{\"type\":\"PLANNER_RESPONSE\",\"content\":\"<USER_REQUEST>x</USER_REQUEST>\",\"thinking\":\"private\"}") == "agent: <USER_REQUEST>x</USER_REQUEST>")
+  assert(as_said("{\"type\":\"TOOL_RESULT\",\"content\":\"private\"}") == "" && as_said("{\"content\":\"x\"}") == "")
+  assert(as_said("{\"type\":\"PLANNER_RESPONSE\"}") == "" && as_said("{\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST> </USER_REQUEST>\"}") == "")
+}
+
+test "agy machine: a conversation is a database named by its id, its words in the log beside it" {
+  let id = "aaaaaaaa-0000-4000-8000-000000000001"
+  assert(agy_id(id + ".db"))
+  assert(!agy_id(id) && !agy_id(id + ".db-wal") && !agy_id("AAAAAAAA-0000-4000-8000-000000000001.db"))
+  assert(!agy_id("aaaaaaaa00000-4000-8000-000000000001.db") && !agy_id("aaaaaaaa-0000-4000-8000-00000000000g.db") && !agy_id("../aaaaa-0000-4000-8000-000000000001.db"))
+  assert(agy_log("/", "/g/antigravity/conversations/" + id + ".db") == "/g/antigravity/brain/" + id + "/.system_generated/logs/transcript.jsonl")
+  assert(agy_log("\\", "C:\\g\\conversations\\" + id + ".db") == "C:\\g\\brain\\" + id + "\\.system_generated\\logs\\transcript.jsonl")
+}
+
+test "usage workload: stretches of work are joined where they touch, however many and in whatever order" {
+  // 40 stretches of 10 at every 20, each with one inside it, a pair that touches and one over three of them.
+  let spans : Array[Span64] = []
+  for i in 0..<40 {
+    let at = ((i * 17) % 40).to_int64() * 20L
+    spans.push(Span64::{ start_ms: at, end_ms: at + 10L })
+    spans.push(Span64::{ start_ms: at + 2L, end_ms: at + 5L })
+  }
+  spans.push(Span64::{ start_ms: 10L, end_ms: 20L })
+  spans.push(Span64::{ start_ms: 105L, end_ms: 165L })
+  let merged = wl_merge_intervals(spans)
+  let said : Array[String] = []
+  for s in merged { said.push(s.start_ms.to_string() + "-" + s.end_ms.to_string()) }
+  let want : Array[String] = ["0-30", "40-50", "60-70", "80-90", "100-170"]
+  for i in 9..<40 { want.push((i * 20).to_string() + "-" + (i * 20 + 10).to_string()) }
+  debug_assert(said.join(" ") == want.join(" "), said.join(" "))
+
+  let ordered : Array[Int] = []
+  for i in 0..<100 { ordered.push((i * 37) % 50) }
+  wl_sort(ordered, fn(a : Int, b : Int) -> Bool { a < b })
+  for i in 0..<100 { debug_assert(ordered[i] == i / 2, "sorted at " + i.to_string()) }
+}

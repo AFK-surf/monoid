@@ -3,7 +3,7 @@ import "session_state"
 
 fn tl_card_check(log : TimelineLog, stations : Array[(String, String)], lang : String,
   status : String, now : String) -> base_codec::Json {
-  let agent = CardAgent::{ status, session: session_state::raw_session(base_codec::json_obj([])), turns: [], jobs: [], attention: [] }
+  let agent = CardAgent::{ status, session: session_state::raw_session(base_codec::json_obj([])), turns: [], jobs: [], attention: core_bus::Rows::of([]) }
   let current = base_codec::json_obj([("text", base_codec::json_str(now))])
   let fields = base_codec::json_obj([
     ("first", base_codec::json_int(log.segment.from)),

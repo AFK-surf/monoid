@@ -312,6 +312,8 @@ pub fn column_laid(chat : String, n : view::View) -> ColumnLaid {
 pub struct CoveredPark {
   pub left_gen : signals::Ref[Int]
   pub on_active_stack : () -> Bool
+  pub stack_active : signals::Signal[Bool]
+  pub on_stack_active : ((Bool) -> Unit) -> () -> Unit
 }
 
 pub let covered_park_lent : view::Lent[CoveredPark] = view::Lent::new()
@@ -388,8 +390,10 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
       }
       Option::None => ()
     }
-    if held.v && was.v != "" { "\u{3}" + was.v } else { was.v }
-  }, fn(col, chat) {
+    let key = if held.v && was.v != "" { "\u{3}" + was.v } else { was.v }
+    (key, writings_gen.get())
+  }, fn(col, pick_key) {
+    let chat = pick_key.0
     col.grow(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail") |> ignore
     let made = if chat == "" { None } else { signals::untracked(fn() { app.nav.page_of(serial) }) }
     match made {
@@ -1288,8 +1292,10 @@ fn setting_kind(r : settings::Route) -> String {
     .Archive => "Archive"
     .AdbShare(_) => "AdbShare"
     .Plugins => "Plugins"
+    .WsPlugins => "WsPlugins"
     .Plugin(_) => "Plugin"
     .WorkspacePluginView(_, _) => "WorkspacePluginView"
+    .WorkspacePluginLayer(_, _) => "WorkspacePluginLayer"
     .NewProfile(_) => "NewProfile"
     .ProfileAccount(_) => "ProfileAccount"
     .VaultItems => "VaultItems"
@@ -1470,6 +1476,7 @@ fn page_entry_gone(serial : Int, p : Page) -> Unit {
 ///|
 /// Entry `serial` of page `p` told as left (page_entry_left), or as put by (`parked`: page_entry_parked).
 fn page_entry_tells_left(serial : Int, p : Page, parked : Bool) -> Unit {
+  (plugin_layers.left)(p)
   let entry = entry_last_source(serial, p)
   let chat : Option[LeftPageChat] = match (p, entry) {
     (Chat(r), Some(current)) => {
@@ -1661,8 +1668,8 @@ pub fn open_chat(r : ChatRef) -> Unit {
 
 ///|
 fn open_page_inner(p : Page, note_full : Bool) -> Unit {
-  if p == .Place("monoid-link") && monoid_link_windowed() {
-    monoid_link_window_open() |> ignore
+  if p == .Place("monoid-link") {
+    monoid_link_visit()
     return
   }
   if window_front(p) {
@@ -1683,13 +1690,13 @@ fn open_page_here_inner(p : Page, note_full : Bool) -> Unit {
     .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page_inner(p, note_full) }) => return
     _ => ()
   }
+  guard first_window_front() else { return }
   if note_full {
     full_page_noted(p)
   } else {
     full_page.v = Option::None
   }
   history_act(fn() { (shell.v.open)(p) })
-  first_window_front()
 }
 
 ///|
@@ -1708,14 +1715,16 @@ pub fn open_page_here(p : Page) -> Unit {
 
 ///|
 /// Asked from a window of this run beside the first (a chat's window of its own: a link, a popover's way to a page),
-/// what it opened is the first window's (or the workspace's own window it was opened from, window_shell.pion): that
-/// window to the front, never a page changed behind it unseen.
-pub fn first_window_front() -> Unit {
+/// what it opens is the first window's (or the workspace's own window it was opened from, window_shell.pion): that
+/// window to the front for it, never a page changed behind it, or under what is over its pages, unseen
+/// (shell_window_opens). Whether it is opened there: what that window asks is answered before (window_asks_first).
+pub fn first_window_front() -> Bool {
   // (the window that is the app whole for this shell: the first, or a workspace's own; never another that is)
   let sid = current_shell()
-  if ui::current_window_id() != sid {
-    ui::window_front_here(sid) |> ignore
-  }
+  guard ui::current_window_id() != sid else { return true }
+  if window_asks_first(sid) { return false }
+  shell_window_opens(sid)
+  true
 }
 
 ///|
@@ -1745,8 +1754,8 @@ pub fn page_opens(p : Page, ask : (String, collections::OrderedMap[String, codec
 /// Page `p` opened from the page in view (a chat's link in a message): over it, back coming to it again, where the
 /// layout has it (Shell's `open_over`).
 pub fn open_page_over(p : Page) -> Unit {
-  if p == .Place("monoid-link") && monoid_link_windowed() {
-    monoid_link_window_open() |> ignore
+  if p == .Place("monoid-link") {
+    monoid_link_visit()
     return
   }
   if window_front(p) {
@@ -1760,8 +1769,8 @@ pub fn open_page_over(p : Page) -> Unit {
     .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page_over(p) }) => return
     _ => ()
   }
+  guard first_window_front() else { return }
   history_act(fn() { (shell.v.open_over)(p) })
-  first_window_front()
 }
 
 ///|
@@ -1978,8 +1987,9 @@ pub fn reset() -> Unit {
   bar_timing_reset()
   review_reset()
   links_reset()
-  menu_bar_given.v = ""
+  menu_doers.set([])
   shell.v = bare_shell()
+  own_asked.v = ""
   beside_room_now.set(false)
   tab_full_reset()
   // the page shown alone in a window of its own (window.mbt)

@@ -1,0 +1,334 @@
+import "host_runtime"
+import "net"
+import "station_sys"
+
+fn rdo_test_plane(inbox : PlaneInbox, ops : Array[(String, String)]) -> (Plane, Door, Viewer) {
+  let base = hub_test_plane()
+  let p = Plane::{ ..base, front: None }
+  p.gate.shell_tap = Some(fn(op : String, args : String, _ : Option[Bytes]) -> Unit {
+    ops.push((op, args))
+  })
+  let viewer = duplex_test_viewer("owner", "w1")
+  let door = org_test_door(viewer)
+  p.members.doors.set(door.conn, door)
+  let _ = inbox
+  (p, door, viewer)
+}
+
+fn rdo_opener(door : Door, viewer : Viewer, inbox : PlaneInbox, reqs : Channel[ReverseBiReq]) -> ReverseBiOpener {
+  ReverseBiOpener::{
+    conn: door.conn,
+    viewer_key: viewer_key(viewer),
+    inbox: inbox,
+    reverse_reqs: Some(reqs),
+    mock_open: None,
+  }
+}
+
+fn rdo_has_op(ops : Array[(String, String)], want_op : String, sid : Int64) -> Bool {
+  let needle = "\"id\":" + sid.to_string()
+  for entry in ops {
+    if entry.0 == want_op && entry.1.contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+// Probes whether a Mailbox wake descriptor was closed in the kernel using a poller opened beforehand
+// (so opening the poller itself never reuses the closed descriptor number).
+fn rdo_fd_is_closed(w : World, poll : net::Poller, fd : Int) -> Bool {
+  if !net::poller_add(w, poll, fd, net::EV_READ) {
+    return true
+  }
+  let n = net::poller_wait(w, poll, 0)
+  let closed = n < 0 || (n > 0 && (poll.events[0] & net::EV_ERR) != 0)
+  let _ = net::poller_del(w, poll, fd)
+  closed
+}
+
+test "reverse duplex open: timeout closes reply so late reverse_open_done cuts stream and releases mailbox" (w : World) {
+  station_sys::set_world(w)
+  let poll = match net::poller_new(w) { Ok(pl) => pl; Err(e) => panic(e) }
+  // Sanity-check probe on a standalone mailbox: open before release, closed after release.
+  let probe_box : Result[host_runtime::Mailbox[DuplexIn], String] = host_runtime::Mailbox::new(2)
+  let probe = match probe_box { Ok(b) => b; Err(e) => panic(e) }
+  let probe_fd = probe.fd
+  debug_assert(!rdo_fd_is_closed(w, poll, probe_fd), "mailbox wake fd open before release")
+  probe.stop()
+  debug_assert(!rdo_fd_is_closed(w, poll, probe_fd), "stop alone keeps mailbox wake fd open")
+  probe.release(w)
+  debug_assert(rdo_fd_is_closed(w, poll, probe_fd), "release closes mailbox wake fd")
+
+  let ops : Array[(String, String)] = []
+  let inbox = PlaneInbox::over(host_runtime::BoundedChan::new(8))
+  let (p, door, viewer) = rdo_test_plane(inbox, ops)
+  let opener = rdo_opener(door, viewer, inbox, p.members.reverse_reqs)
+  let cancel = host_runtime::CancelToken::new()
+  let res = opener.open(w, cancel, -1L)
+  debug_assert(res is Err("the phone did not take the tunnel"), "timeout returns expected error")
+  debug_assert(host_runtime::cancelled(cancel), "timeout cancels token")
+  let req = match p.members.reverse_reqs.try_recv() {
+    Ok(Some(r)) => r
+    _ => panic("expected queued ReverseBiReq")
+  }
+  // Model the exact race where Plane::reverse_open_done already passed its `cancelled(req.cancel)`
+  // check right before ReverseBiOpener::open exited and closed `req.reply`.
+  p.members.reverse_pending.set(7L, ReverseBiReq::{
+    conn: req.conn,
+    viewer_key: req.viewer_key,
+    cancel: host_runtime::CancelToken::new(),
+    reply: req.reply,
+  })
+  p.reverse_open_done(w, 7L, 55L, "")
+  debug_assert(p.members.duplex.length() == 0, "no orphan duplex left when reply is closed")
+  debug_assert(req.reply.try_recv() is Ok(None), "reply channel is closed and empty")
+  debug_assert(rdo_has_op(ops, "istream.reset", 55L), "late reverse stream is reset")
+  debug_assert(!rdo_has_op(ops, "istream.read", 55L), "late reverse stream is never read")
+  if station_sys::os_name() != "win32" {
+    debug_assert(rdo_fd_is_closed(w, poll, probe_fd), "late reverse_open_done released its mailbox wake fd")
+  }
+  net::poller_close(w, poll)
+}
+
+test "reverse duplex open: cancel after reverse_open_done sends Ok drains reply, cuts stream, and releases mailbox" (w : World) {
+  station_sys::set_world(w)
+  let poll = match net::poller_new(w) { Ok(pl) => pl; Err(e) => panic(e) }
+  let ops : Array[(String, String)] = []
+  let inbox = PlaneInbox::over(host_runtime::BoundedChan::new(1))
+  let (p, door, viewer) = rdo_test_plane(inbox, ops)
+  let opener = rdo_opener(door, viewer, inbox, p.members.reverse_reqs)
+  let cancel = host_runtime::CancelToken::new()
+  // Fill capacity-1 inbox so open() deterministically blocks after enqueuing ReverseBiReq.
+  debug_assert(inbox.input.send(PlaneMessage::ProbeWake), "prefill inbox barrier")
+  let open_res : Channel[Result[MemberDuplexOpen, String]] = Channel::new(1)
+  let mut leaked_fd = -1
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = opener.open(w, cancel, 5000L)
+      let _ = open_res.send(move r)
+      let _ = inbox.input.send(PlaneMessage::ProbeWake)
+    })
+    let req = match p.members.reverse_reqs.recv() {
+      Some(r) => r
+      None => panic("expected ReverseBiReq")
+    }
+    p.members.reverse_pending.set(11L, req)
+    p.reverse_open_done(w, 11L, 66L, "")
+    debug_assert(p.members.duplex.length() == 1, "reverse_open_done registered duplex before cancel")
+    let tok = p.members.duplex.keys()[0]
+    let bx = p.members.duplex[tok].in_box
+    debug_assert(!rdo_fd_is_closed(w, poll, bx.fd), "mailbox fd still open before caller aborts")
+    leaked_fd = bx.fd
+    host_runtime::cancel(cancel)
+    // Pop barrier ProbeWake to unblock open() now that Ok(...) is already in reply AND cancel is set.
+    let _ = inbox.input.recv()
+    while true {
+      match inbox.input.recv() {
+        Some(PlaneMessage::DuplexReadAck(_)) => ()
+        Some(PlaneMessage::DuplexReset(t, why)) => p.duplex_reset_from_app(t, why=why)
+        Some(PlaneMessage::DuplexClosed(t)) => p.duplex_closed_from_app(t)
+        Some(PlaneMessage::ProbeWake) | None => break
+        _ => ()
+      }
+    }
+  })
+  let res = match open_res.recv() { Some(r) => r; None => panic("missing open_res") }
+  let got_err = match res {
+    Err(e) => e
+    Ok(opened) => { opened.release_aborted(w); "UNEXPECTED_OK" }
+  }
+  debug_assert(got_err == "reverse tunnel cancelled", "expected cancel error, got: " + got_err)
+  debug_assert(p.members.duplex.length() == 0, "raced duplex removed from plane")
+  debug_assert(leaked_fd >= 0 && rdo_fd_is_closed(w, poll, leaked_fd), "raced mailbox wake fd closed")
+  debug_assert(rdo_has_op(ops, "istream.reset", 66L), "raced stream reset")
+  net::poller_close(w, poll)
+}
+
+test "reverse duplex open: timeout after reverse_open_done sends Ok drains reply, cuts stream, and releases mailbox" (w : World) {
+  station_sys::set_world(w)
+  let poll = match net::poller_new(w) { Ok(pl) => pl; Err(e) => panic(e) }
+  let ops : Array[(String, String)] = []
+  let inbox = PlaneInbox::over(host_runtime::BoundedChan::new(1))
+  let (p, door, viewer) = rdo_test_plane(inbox, ops)
+  let opener = rdo_opener(door, viewer, inbox, p.members.reverse_reqs)
+  let cancel = host_runtime::CancelToken::new()
+  debug_assert(inbox.input.send(PlaneMessage::ProbeWake), "prefill inbox barrier")
+  let open_res : Channel[Result[MemberDuplexOpen, String]] = Channel::new(1)
+  let mut leaked_fd = -1
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = opener.open(w, cancel, -1L)
+      let _ = open_res.send(move r)
+      let _ = inbox.input.send(PlaneMessage::ProbeWake)
+    })
+    let req = match p.members.reverse_reqs.recv() {
+      Some(r) => r
+      None => panic("expected ReverseBiReq")
+    }
+    p.members.reverse_pending.set(12L, req)
+    p.reverse_open_done(w, 12L, 67L, "")
+    let tok = p.members.duplex.keys()[0]
+    leaked_fd = p.members.duplex[tok].in_box.fd
+    let _ = inbox.input.recv()
+    while true {
+      match inbox.input.recv() {
+        Some(PlaneMessage::DuplexReadAck(_)) => ()
+        Some(PlaneMessage::DuplexReset(t, why)) => p.duplex_reset_from_app(t, why=why)
+        Some(PlaneMessage::DuplexClosed(t)) => p.duplex_closed_from_app(t)
+        Some(PlaneMessage::ProbeWake) | None => break
+        _ => ()
+      }
+    }
+  })
+  let res = match open_res.recv() { Some(r) => r; None => panic("missing open_res") }
+  let got_err = match res {
+    Err(e) => e
+    Ok(opened) => { opened.release_aborted(w); "UNEXPECTED_OK" }
+  }
+  debug_assert(got_err == "the phone did not take the tunnel", "expected timeout error, got: " + got_err)
+  debug_assert(host_runtime::cancelled(cancel), "timeout cancels token")
+  debug_assert(p.members.duplex.length() == 0, "raced duplex removed on timeout")
+  debug_assert(leaked_fd >= 0 && rdo_fd_is_closed(w, poll, leaked_fd), "raced mailbox wake fd closed on timeout")
+  debug_assert(rdo_has_op(ops, "istream.reset", 67L), "raced stream reset on timeout")
+  net::poller_close(w, poll)
+}
+
+test "reverse duplex open: wake send failure after reverse_open_done drains reply and releases mailbox" (w : World) {
+  station_sys::set_world(w)
+  let poll = match net::poller_new(w) { Ok(pl) => pl; Err(e) => panic(e) }
+  let ops : Array[(String, String)] = []
+  let inbox = PlaneInbox::over(host_runtime::BoundedChan::new(1))
+  let (p, door, viewer) = rdo_test_plane(inbox, ops)
+  let opener = rdo_opener(door, viewer, inbox, p.members.reverse_reqs)
+  let cancel = host_runtime::CancelToken::new()
+  debug_assert(inbox.input.send(PlaneMessage::ProbeWake), "prefill inbox barrier")
+  let open_res : Channel[Result[MemberDuplexOpen, String]] = Channel::new(1)
+  let mut leaked_fd = -1
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = opener.open(w, cancel, 5000L)
+      let _ = open_res.send(move r)
+    })
+    let req = match p.members.reverse_reqs.recv() {
+      Some(r) => r
+      None => panic("expected ReverseBiReq")
+    }
+    p.members.reverse_pending.set(13L, req)
+    p.reverse_open_done(w, 13L, 68L, "")
+    let tok = p.members.duplex.keys()[0]
+    let d = p.members.duplex[tok]
+    leaked_fd = d.in_box.fd
+    // Simulate Plane stopping after reverse_open_done sent Ok(...): duplex cut + inbox closed.
+    p.duplex_cut(tok, d)
+    inbox.input.close()
+  })
+  let res = match open_res.recv() { Some(r) => r; None => panic("missing open_res") }
+  let got_err = match res {
+    Err(e) => e
+    Ok(opened) => { opened.release_aborted(w); "UNEXPECTED_OK" }
+  }
+  debug_assert(got_err == "station mesh plane stopped", "expected plane stopped error, got: " + got_err)
+  debug_assert(p.members.duplex.length() == 0, "duplex removed")
+  debug_assert(leaked_fd >= 0 && rdo_fd_is_closed(w, poll, leaked_fd), "mailbox wake fd closed when wake send fails after Ok raced into reply")
+  net::poller_close(w, poll)
+}
+
+test "reverse duplex open: mock_open closes reply on timeout and releases raced Ok on cancel" (w : World) {
+  station_sys::set_world(w)
+  let poll = match net::poller_new(w) { Ok(pl) => pl; Err(e) => panic(e) }
+  let viewer = duplex_test_viewer("member", "w1")
+  // Part 1: timeout closes mreply so a late mock send returns false.
+  let ch1 : Channel[(host_runtime::CancelToken, Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], PlaneInbox), String]])] = Channel::new(2)
+  let opener1 = ReverseBiOpener::from_mock(viewer, ch1)
+  let c1 = host_runtime::CancelToken::new()
+  debug_assert(opener1.open(w, c1, -1L) is Err("the phone did not take the tunnel"), "mock timeout error")
+  let (tok1, mreply1) = match ch1.try_recv() {
+    Ok(Some(pair)) => pair
+    _ => panic("expected mock request")
+  }
+  debug_assert(host_runtime::cancelled(tok1), "mock timeout cancels token")
+  debug_assert(!mreply1.send(Err("late")), "mock reply closed on timeout")
+
+  // Part 2: cancel racing with Ok(...) sent on mreply releases mailbox and notifies mock inbox.
+  let ch2 : Channel[(host_runtime::CancelToken, Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], PlaneInbox), String]])] = Channel::new(2)
+  let opener2 = ReverseBiOpener::from_mock(viewer, ch2)
+  let c2 = host_runtime::CancelToken::new()
+  let mock_inbox = PlaneInbox::new()
+  let open_res : Channel[Result[MemberDuplexOpen, String]] = Channel::new(1)
+  let saw_reset = AtomicInt::new(0)
+  let saw_closed = AtomicInt::new(0)
+  let mock_sent = AtomicInt::new(0)
+  let opened_box : Result[host_runtime::Mailbox[DuplexIn], String] = host_runtime::Mailbox::new(8)
+  let in_box = match opened_box { Ok(b) => b; Err(e) => panic(e) }
+  let in_fd = in_box.fd
+  let plane_done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = opener2.open(w, c2, 5000L)
+      let _ = open_res.send(move r)
+      let _ = mock_inbox.input.send(PlaneMessage::ProbeWake)
+    })
+    let (tok2, mreply2) = match ch2.recv() {
+      Some(pair) => pair
+      None => panic("expected mock request 2")
+    }
+    host_runtime::cancel(tok2)
+    if mreply2.send(Ok((-301L, in_box, plane_done, mock_inbox))) {
+      mock_sent.store(1)
+      while true {
+        match mock_inbox.input.recv() {
+          Some(PlaneMessage::DuplexReset(_, _)) => { let _ = saw_reset.fetch_add(1) }
+          Some(PlaneMessage::DuplexClosed(_)) => {
+            let _ = saw_closed.fetch_add(1)
+            in_box.stop()
+            let _ = plane_done.send(true)
+          }
+          Some(PlaneMessage::ProbeWake) | None => break
+          _ => ()
+        }
+      }
+    } else {
+      in_box.stop()
+      in_box.release(w)
+    }
+  })
+  let res2 = match open_res.recv() { Some(r) => r; None => panic("missing open_res 2") }
+  let got_err = match res2 {
+    Err(e) => e
+    Ok(opened) => { opened.release_aborted(w); "UNEXPECTED_OK" }
+  }
+  debug_assert(got_err == "reverse tunnel cancelled", "expected mock cancel error, got: " + got_err)
+  debug_assert(rdo_fd_is_closed(w, poll, in_fd), "mock mailbox wake fd closed on cancel race")
+  if mock_sent.load() == 1 {
+    debug_assert(saw_reset.load() == 1 && saw_closed.load() == 1, "mock inbox received DuplexReset and DuplexClosed")
+  }
+  net::poller_close(w, poll)
+}
+
+test "reverse duplex open: reverse_stop_all fails queued and pending requests and closes queue" (w : World) {
+  station_sys::set_world(w)
+  let ops : Array[(String, String)] = []
+  let inbox = PlaneInbox::new()
+  let (p, door, viewer) = rdo_test_plane(inbox, ops)
+  let queued_reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], Viewer), String]] = Channel::new(1)
+  let pending_reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], Viewer), String]] = Channel::new(1)
+  debug_assert(p.members.reverse_reqs.send(ReverseBiReq::{
+    conn: door.conn,
+    viewer_key: viewer_key(viewer),
+    cancel: host_runtime::CancelToken::new(),
+    reply: queued_reply,
+  }), "enqueue queued reverse req")
+  p.members.reverse_pending.set(99L, ReverseBiReq::{
+    conn: door.conn,
+    viewer_key: viewer_key(viewer),
+    cancel: host_runtime::CancelToken::new(),
+    reply: pending_reply,
+  })
+  p.reverse_stop_all("station stopping")
+  debug_assert(queued_reply.try_recv() is Ok(Some(Err("station stopping"))), "queued req failed on stop")
+  debug_assert(pending_reply.try_recv() is Ok(Some(Err("station stopping"))), "pending req failed on stop")
+  debug_assert(p.members.reverse_pending.length() == 0, "pending map cleared on stop")
+  let opener = rdo_opener(door, viewer, inbox, p.members.reverse_reqs)
+  debug_assert(opener.open(w, host_runtime::CancelToken::new(), 5000L) is Err("station mesh plane stopped"), "closed queue rejects new reverse open immediately")
+}

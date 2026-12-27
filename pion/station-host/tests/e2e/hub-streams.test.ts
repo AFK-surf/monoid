@@ -13,8 +13,7 @@ import type { WebSocket } from "ws";
 import { decodeHubStream, encodeHubStream, FLAG_FIN, FLAG_SSE_PRIO, FLAG_ZSTD, HUB_RESET, HUB_STREAM_CHUNK_MAX, HUB_STREAM_WINDOW, type HubStreamFrame } from "../../../../shared/hub-stream-frame.ts";
 import { entryHash, type Entry } from "../../../../shared/lock.ts";
 import { key } from "../../../../station/test/lock-chains.ts";
-import { verifyHubPqSignature } from "../../../../station/src/mesh/hub-client.ts";
-import { hubHelloSignMessage } from "../../../../station/src/mesh/hub-protocol.ts";
+import { hubHelloSignMessage, verifyHubPqSignature } from "../../../../station/test/support/mesh/hub-hello.ts";
 import { closers, fresh, given, http, launch, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 import { makeGrantKeysAndSigner } from "./member-door.ts";
 

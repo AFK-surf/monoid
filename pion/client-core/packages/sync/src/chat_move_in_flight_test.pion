@@ -487,7 +487,8 @@ test "send after handover: the open page sends and retries on the destination al
     ("station", base_codec::json_str("ws/s1")), ("session", base_codec::json_str("chat")),
   ] }
   match core.evaluate_view_topic(99L, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => {
+    Some(ev) => {
+      let v = st_ev_json(ev)
       if !(base_codec::json_get(v, "threadMoved") is Some(base_codec::Json::Bool(true))) {
         panic("the source page must know that the thread belongs to another station")
       }
@@ -576,6 +577,7 @@ test "move_chat_work preserves pinFolder, held, and changesArchive and releases 
     decision_seq: None,
     held: false,
     releasing: false,
+    on_before_undo_notify: None,
     on_done: None,
   }
   let archive_ov = ChangingOverlay::{
@@ -606,6 +608,7 @@ test "move_chat_work preserves pinFolder, held, and changesArchive and releases 
     decision_seq: None,
     held: true,
     releasing: false,
+    on_before_undo_notify: None,
     on_done: None,
   }
   core.local_outbox.queue_overlay(pin_ov)

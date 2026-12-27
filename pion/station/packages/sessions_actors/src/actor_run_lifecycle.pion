@@ -2354,6 +2354,7 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
           ("passive", sessions_core::jbool(r.passive)),
           ("fresh", sessions_core::jbool(r.fresh)),
           ("held", sessions_core::jbool(r.held)),
+          ("netWaitResume", sessions_core::jbool(r.net_wait_resume)),
         ])
         None => base_codec::json_null()
       },
@@ -2501,6 +2502,7 @@ pub fn ActorsGen::adopt(
         passive: is_opt_json_true(sessions_core::jget(q, "passive")),
         fresh: is_opt_json_true(sessions_core::jget(q, "fresh")),
         held: is_opt_json_true(sessions_core::jget(q, "held")),
+        net_wait_resume: is_opt_json_true(sessions_core::jget(q, "netWaitResume")),
       })
     }
     _ => a.queued_retry
@@ -3335,7 +3337,7 @@ pub fn ActorsGen::called_k(
                             match a.queued_retry {
                               Some(r) => {
                                 a.queued_retry = None
-                                self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, tk)
+                                self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, tk, net_wait_resume=r.net_wait_resume)
                                 return
                               }
                               None => ()
@@ -3389,6 +3391,7 @@ pub fn ActorsGen::called_k(
                                       passive: false,
                                       fresh: true,
                                       held: true,
+                                      net_wait_resume: false,
                                     }
                                   }
                                   self.start_kept_retry_k(a, retry, fn(ex_kr : effect::Exit[Unit]) -> Unit {
@@ -3465,6 +3468,7 @@ pub fn ActorsGen::called_k(
                           } else {
                             "GO_ON_AFTER_SPENT"
                           }
+                          let was_net_waiting = wk == "GO_ON_AFTER_NETWORK" && a.net_waiting
                           self.words_k(a, wk, [], fn(ex_w : effect::Exit[String]) -> Unit {
                             match ex_w {
                               effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
@@ -3472,8 +3476,11 @@ pub fn ActorsGen::called_k(
                               effect::Exit::Succeeded(words) => {
                                 if wk == "GO_ON_AFTER_NETWORK" {
                                   a.net_words = words
+                                  if was_net_waiting {
+                                    a.net_waiting = false
+                                  }
                                 }
-                                self.start_turn_k(a, "resume", words, turn_for_nobody(), None, false, 0, false, tk)
+                                self.start_turn_k(a, "resume", words, turn_for_nobody(), None, false, 0, false, tk, net_wait_resume=was_net_waiting)
                               }
                             }
                           })
@@ -3836,7 +3843,7 @@ pub fn ActorsGen::called_k(
                                 if r.held {
                                   self.start_kept_retry_k(a, r, tk)
                                 } else {
-                                  self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, tk)
+                                  self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, tk, net_wait_resume=r.net_wait_resume)
                                 }
                               }
                               None => {

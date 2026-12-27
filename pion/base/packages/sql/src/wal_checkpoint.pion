@@ -49,3 +49,25 @@ pub fn Sql::wal_checkpoint(self : Sql, pragma : String) -> WalCheckpoint {
     SqlResult::Err(_) => WalCheckpoint::Invalid
   }
 }
+
+/// Tells the host's native WAL worker whether this handle serves a foreground UI.
+pub fn Sql::set_wal_fg(self : Sql, fg : Bool) -> Unit {
+  if !self.use_native || self.closed || self.temporary { return }
+  let f = the_driver().set_wal_fg
+  f(self.id, fg)
+}
+
+/// Frames owed to the host's native WAL worker (`0` when unsupported, paused, fallen back, or clean).
+pub fn Sql::wal_owed_frames(self : Sql) -> Int {
+  if !self.use_native || self.closed || self.temporary { return 0 }
+  let f = the_driver().wal_owed_frames
+  let n = f(self.id)
+  if n > 0 { n } else { 0 }
+}
+
+/// Asks the host's native WAL worker to drain owed frames without blocking the caller.
+pub fn Sql::wal_kick(self : Sql) -> Unit {
+  if !self.use_native || self.closed || self.temporary { return }
+  let f = the_driver().wal_kick
+  f(self.id)
+}

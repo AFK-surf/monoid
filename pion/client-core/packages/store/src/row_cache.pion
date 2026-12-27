@@ -712,6 +712,34 @@ fn changing_cache_store_batch(
   }
 }
 
+/// Advance `CACHE_CHANGING_STATION` across a committed `changing` write touching only
+/// `touched_stations`. Drops only those stations and moves the cached map's generation to
+/// `after_gen`. Any unexpected state (closed/read-only/untrusted handle, non-advancing or
+/// mismatched generation, missing cache entry, or empty `touched_stations`) returns without
+/// touching the cache so existing `cached_gen != gen` checks fail-open invalidate everything.
+pub fn changing_cache_advance(
+  db : sql::Sql,
+  touched_stations : Array[String],
+  before_gen : Int64,
+  after_gen : Int64,
+) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) || after_gen <= before_gen || touched_stations.length() == 0 {
+    return
+  }
+  if !DbGuard::new(["changing"]).matches_gens(db, [after_gen]) {
+    return
+  }
+  match db.row_caches.get(CACHE_CHANGING_STATION) {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      for st in touched_stations {
+        map.remove(st)
+      }
+      db.row_caches.set(CACHE_CHANGING_STATION, (after_gen, map))
+    }
+    _ => ()
+  }
+}
+
 /// Station-scoped `changing` read cache (empty as `None`, bounded non-empty rows as length-prefixed `Some`).
 /// A write to `changing`, raw SQL exec, rollback, `set_read_only`, or `close` invalidates every station.
 /// Oversized stations (>64 rows or >65536 encoded bytes) and frame decode errors fail open to SQLite.

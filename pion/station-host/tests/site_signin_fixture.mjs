@@ -7,7 +7,7 @@ import { createServer } from "node:https";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { askTab } from "../../../station/src/browser/farview-agent.ts";
+import { askTab } from "../../../station/test/support/browser/farview-agent.ts";
 import { adminCall, LineReader, writeLine } from "./e2e/member-door.ts";
 
 const WebSocket = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");

@@ -1,0 +1,139 @@
+// `shared.marks` (`maintenance.json`): the shared rows an older core kept, made again of the viewer's marks kept beside
+// them. That core could write marks and leave their rows for a list read it then let go of (`apply_marks_to_db`): the
+// marks said the same ever after, so no answer of the station moved those rows again.
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+
+/// One listed shared row as `shared.marks` reads it.
+struct MarkedRow {
+  station : String
+  id : String
+  said : String
+  json : Option[String]
+  unread : Option[Int64]
+}
+
+/// One step of `shared.marks`: the next `n` rows of `shared_sidecar` past its `meta` cursor, those listed made again of
+/// `shared_mark` for the identity they are kept under (`shared_meta`), each written only where it changed.
+fn ClientCore::shared_marks_step(self : ClientCore, b : Option[sql::Budget], n : Int) -> store::MaintStepped {
+  let updated : Map[String, Array[String]] = Map::new()
+  let docs = self.events.kept_docs
+  let w = store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
+    updated.clear()
+    shared_marks_page(d, docs, if n < 1 { 1 } else { n }, updated)
+  })
+  if w is sql::Within::Done(_) {
+    for station in updated.keys() {
+      self.outbox.tell(CoreEvent::ChatsChanged(station, updated.get(station).unwrap_or([])))
+    }
+  }
+  store::maint_stepped_of(w, fn(more : Bool) -> Bool { more })
+}
+
+fn shared_marks_cursor(v : String) -> Option[(String, String)] {
+  match base_codec::json_parse(v) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) if xs.length() == 2 => match (xs[0], xs[1]) {
+      (base_codec::Json::Str(st), base_codec::Json::Str(id)) => Some((st, id))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// A page of `shared.marks` in `d`'s transaction: whether any is left after it, the rows written in `updated`.
+fn shared_marks_page(d : sql::Sql, docs : StationSearches, n : Int, updated : Map[String, Array[String]]) -> sql::SqlResult[Bool] {
+  if !store::maint_shared_marks_pending(d) {
+    return sql::SqlResult::Ok(false)
+  }
+  let cursor = match store::get_meta(d, store::SHARED_MARKS_KEY) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(v)) => shared_marks_cursor(v)
+    sql::SqlResult::Ok(None) => None
+  }
+  // (by its key alone, whatever each holds: a page whose rows are archived or gone moves the cursor past them)
+  let (page, params) = match cursor {
+    Some((st, id)) => ("SELECT station, id, said FROM shared_sidecar WHERE (station, id) > (?, ?) ORDER BY station, id LIMIT ?", [sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Int(n)])
+    None => ("SELECT station, id, said FROM shared_sidecar ORDER BY station, id LIMIT ?", [sql::SqlParam::Int(n)])
+  }
+  let stmt = "SELECT s.station, s.id, s.said, c.json, c.unread FROM (" + page + ") s " +
+  "LEFT JOIN chat c ON c.station = s.station AND c.id = s.id AND c.archived = 0 ORDER BY s.station, s.id"
+  let rows = match store::rows_typed(d, stmt, params, fn(r : sql::SqlRow) -> MarkedRow {
+    MarkedRow::{ station: r.col_text(0), id: r.col_text(1), said: r.col_text(2), json: r.col_opt_text(3), unread: r.col_opt_int64(4) }
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  let mut from = 0
+  while from < rows.length() {
+    let mut to = from + 1
+    while to < rows.length() && rows[to].station == rows[from].station { to += 1 }
+    match shared_marks_station_page(d, docs, rows, from, to, updated) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    from = to
+  }
+  if rows.length() < n {
+    match store::put_meta(d, store::SHARED_MARKS_V_KEY, "1") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    return match store::delete_meta(d, store::SHARED_MARKS_KEY) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(false)
+    }
+  }
+  let last = rows[rows.length() - 1]
+  match store::put_meta(d, store::SHARED_MARKS_KEY, base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(last.station), base_codec::json_str(last.id)]))) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+  }
+}
+
+/// The rows `from..<to` of a page, all of one station.
+fn shared_marks_station_page(d : sql::Sql, docs : StationSearches, rows : Array[MarkedRow], from : Int, to : Int, updated : Map[String, Array[String]]) -> sql::SqlResult[Unit] {
+  let station = rows[from].station
+  // (rows of no identity kept: the list is read whole and makes them again)
+  let viewer = match shared_rows_viewer(d, station) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(Some(v)) => v
+  }
+  let held : Array[(MarkedRow, base_codec::Json)] = []
+  let docs_held : Array[base_codec::Json] = []
+  for i in from..<to {
+    if rows[i].json is Some(json) {
+      let row = shared_object_of_text(json)
+      // (a kept record that cannot be read is left as it is)
+      if row is base_codec::Json::Obj(_) {
+        held.push((rows[i], row))
+        docs_held.push(row)
+      }
+    }
+  }
+  if held.length() == 0 { return sql::SqlResult::Ok(()) }
+  let b = sql::Burst::in_step(d)
+  let marks = match shared_marks_in_burst(b, station, keys=Some(scoped_shared_mark_keys(docs_held))) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
+  for one in held {
+    let (at, row) = one
+    let made = project_shared_marks(row, shared_object_of_text(at.said), viewer.me, viewer.selves, fn(kind : String, key : String) -> Option[String] { marks.get(kind + ":" + key) }, viewer.hidden_known, viewer.muted_known)
+    // (a row read here may be shown read before the station takes it, `cc_read_asked.pion`: never put back to unread)
+    let unread = at.unread == Some(1L) && j_bool(made, "unread")
+    if at.unread == Some(if unread { 1L } else { 0L }) && protocol::json_equal(row, j_without_keys(made, ["unread"])) { continue }
+    match upsert_chat_change_in_burst(b, station, j_set_field(made, "unread", base_codec::json_bool(unread)), docs) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(put) => if put.changed {
+        let ids = updated.get(station).unwrap_or([])
+        ids.push(put.id)
+        updated.set(station, ids)
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
+}

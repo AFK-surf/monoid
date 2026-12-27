@@ -110,3 +110,24 @@ test "presets clone routes return localized error and structured errorCode in en
     }
   })
 }
+
+test "repo_origin_of stops at INI section boundaries and ignores commented headers" (w : World) {
+  station_sys::set_world(w)
+  let write_cfg = fn(name : String, cfg : String) -> String {
+    let dir = scratch(name)
+    debug_assert(station_sys::mkdir_p(dir + "/.git") && station_sys::write_file_atomic(dir + "/.git/config", cfg.to_bytes()), "write git config")
+    dir
+  }
+  let upstream = write_cfg("origin-upstream", "[remote \"origin\"]\n\tprune = true\n[remote \"upstream\"]\n\turl = https://github.com/other/repo.git\n")
+  debug_assert(repo_origin_of(upstream) is None, "must not read url from [remote \"upstream\"]")
+  let submodule = write_cfg("origin-submodule", "[remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[submodule \"vendor/x\"]\n\turl = https://github.com/vendor/x.git\n")
+  debug_assert(repo_origin_of(submodule) is None, "must not read url from [submodule]")
+  let commented = write_cfg("origin-commented", "# [remote \"origin\"]\n[remote \"upstream\"]\n\turl = https://github.com/other/repo.git\n")
+  debug_assert(repo_origin_of(commented) is None, "must ignore commented [remote \"origin\"]")
+  let repeated = write_cfg("origin-repeated", "[remote \"origin\"]\n\tprune = true\n[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/acme/app.git\n")
+  debug_assert(repo_origin_of(repeated) == Some("github.com/acme/app"), "must read url from repeated [remote \"origin\"]")
+  let hash_comment = write_cfg("origin-hash-comment", "[remote \"origin\"] # primary\n\turl = https://github.com/acme/hash.git\n")
+  debug_assert(repo_origin_of(hash_comment) == Some("github.com/acme/hash"), "must read url when [remote \"origin\"] has trailing # comment")
+  let semi_comment = write_cfg("origin-semi-comment", "[remote \"origin\"] ; note\n\turl = https://github.com/acme/semi.git\n")
+  debug_assert(repo_origin_of(semi_comment) == Some("github.com/acme/semi"), "must read url when [remote \"origin\"] has trailing ; comment")
+}

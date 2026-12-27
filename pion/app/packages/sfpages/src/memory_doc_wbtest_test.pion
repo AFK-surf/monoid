@@ -93,6 +93,46 @@ test "the global memory edited, at each width and with either hand: its whole Ma
 }
 
 ///|
+test "Android memory editor saves the underlined word with the committed text" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = memory_edit_tester(.MemoryDoc("ws1/st1", "", 0), 390.0, 2, calls)
+  t.click(.Button, label="编辑")
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label="全局记忆")
+  let before = t.field_words() + "Use "
+  let words = before + "English"
+  let end = utf16::len(words)
+  t.ime_state(before, utf16::len(before), utf16::len(before))
+  t.ime_state(words, end, end, ca=utf16::len(before), cb=end)
+  t.click(.Button, label="保存")
+  let puts = memory_puts(calls)
+  if puts.length() != 1 { panic("expected one memory.put") }
+  let sent = settings::text(Some(puts[0]), "text")
+  if sent != words { panic("expected " + words + ", saved " + sent) }
+  t.dispose()
+}
+
+///|
+test "Android memory editor counts a composing word alone as an unsaved change" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = memory_edit_tester(.MemoryDoc("ws1/st1", "", 0), 390.0, 2, calls)
+  t.click(.Button, label="编辑")
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label="全局记忆")
+  let original = t.field_words()
+  let words = original + "中文"
+  let end = utf16::len(words)
+  t.ime_state(words, end, end, ca=utf16::len(original), cb=end)
+  if t.get(.Button, label="保存").disabled { panic("a composing word alone should enable saving") }
+  if !(t.find("MEMORY.md · 126 B") is Some(_)) { panic("the six composing bytes were not counted") }
+  t.click(.Button, label="取消")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("放弃修改？") is Some(_)) { panic("discarding a composing word should ask first") }
+  if memory_puts(calls).length() != 0 { panic("unexpected save") }
+  t.dispose()
+}
+
+///|
 test "a skill's SKILL.md and a page beside it edited as they are, front matter and all" {
   let calls : Array[(String, codec::Json)] = []
   let t = memory_edit_tester(.MemoryDoc("ws1/st1", "发布流程", 0), 390.0, 2, calls)

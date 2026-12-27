@@ -6,6 +6,7 @@ import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
+import "readops_core"
 import "sql_db"
 import "station_drivers"
 import "station_sys"
@@ -21,15 +22,15 @@ fn disk_space_from_probe(rc : Int, free_b : Int64, total_b : Int64) -> base_code
 }
 
 fn disk_space_json(data : String) -> base_codec::Json {
-  let fptr = ptr_alloc(8L)
-  let tptr = ptr_alloc(8L)
-  ptr_write_i64(fptr, 0L, 0L)
-  ptr_write_i64(tptr, 0L, 0L)
-  let rc = host_disk_space(data.as_cstr(), fptr, tptr)
-  let free_b = ptr_read_i64(fptr, 0L)
-  let total_b = ptr_read_i64(tptr, 0L)
-  ptr_free(fptr)
-  ptr_free(tptr)
+  let fptr = unsafe { ptr_alloc(8L) }
+  let tptr = unsafe { ptr_alloc(8L) }
+  unsafe { ptr_write_i64(fptr, 0L, 0L) }
+  unsafe { ptr_write_i64(tptr, 0L, 0L) }
+  let rc = unsafe { host_disk_space(data.as_cstr(), fptr, tptr) }
+  let free_b = unsafe { ptr_read_i64(fptr, 0L) }
+  let total_b = unsafe { ptr_read_i64(tptr, 0L) }
+  unsafe { ptr_free(fptr) }
+  unsafe { ptr_free(tptr) }
   disk_space_from_probe(rc, free_b, total_b)
 }
 
@@ -285,14 +286,15 @@ fn build_overview_fields(
   let reached = batch_presence_online(w, data, batch)
   let app_dir = if owner.assets == "" { "" } else { nodepath::dirname("/", owner.assets) }
   let (updates_arr, mar) = batch_updates(w, data, batch)
+  let mar_fast = match mar { Some(line) => prop(line, "installed") is Bool(true) && mar_runs_fast(field(line, "version")); None => false }
   let by = match viewer { Some(v) => v.email; None => "local" }
   let viewer_ws_id = match viewer { Some(v) => v.workspace; None => home_ws.unwrap_or("") }
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
   let console_only = is_console_only_mode(owner.borrow.share)
   let machine_arr = if console_only { [] } else { match batch { Some(b) => b.machines; None => match machine_logins { Some(ml) => ml.overview_json(w); None => [] } } }
-  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch, mar_available=mar.is_some()), profile_logins, viewer)
-  let accounts = profiles_key(viewer, mar.is_some(), console_only)
+  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch, mar_available=mar.is_some(), mar_fast~), profile_logins, viewer)
+  let accounts = profiles_key(viewer, mar.is_some(), console_only, mar_fast~)
   let (model_makers, context_caps) = batch_model_facts(data, profiles_arr, accounts, batch)
   if let Some(b) = batch {
     b.written.clear()
@@ -306,7 +308,14 @@ fn build_overview_fields(
   batch_prewarm_session_ws(db, sight, active_keys, warm_keys, batch)
   let features = batch_features(cfg, app_dir, data, batch)
   let mcp_servers = batch_mcp_servers(w, owner, cfg, batch)
-  let slack_users = batch_slack_users(db, by, batch)
+  let slack_by = match viewer {
+    Some(v) => match readops_core::accounts_of(db) {
+      Ok(a) => a.viewer(base_codec::json_obj([("sub", base_codec::json_str(v.sub)), ("email", base_codec::json_str(v.email))]))
+      Err(_) => ""
+    }
+    None => "local"
+  }
+  let slack_users = batch_slack_users(db, slack_by, batch)
   let disk = batch_disk(data, batch)
   let overview = [
     ("connects", base_codec::json_arr(connects_arr)),
@@ -390,7 +399,7 @@ fn build_overview_fields(
       ("afreshWhenCold", base_codec::json_bool(prop(cfg, "afreshWhenCold") is Bool(true))),
       ("afreshAbove", match prop(cfg, "afreshAbove") { Num(n, _) if n >= 0.0 => base_codec::json_num(n); _ => base_codec::json_int(1) }),
       ("agyColdAfterHour", base_codec::json_bool(prop(cfg, "agyColdAfterHour") is Bool(true))),
-      ("resumeAfterCrash", base_codec::json_bool(prop(cfg, "resumeAfterCrash") is Bool(true))),
+      ("resumeAfterCrash", base_codec::json_bool(resumes_after_crash(cfg))),
       ("afreshAfterCompactions", base_codec::json_int(afresh_after_compactions_of(prop(cfg, "afreshAfterCompactions")))),
     ])),
     ("diagnostics", base_codec::json_obj([("logs", base_codec::json_bool(!(prop(prop(cfg, "telemetry"), "logs") is Bool(false))))])),
@@ -432,6 +441,7 @@ fn build_overview_fields(
     Some(v) => if batch_sched_enforced(db, v.workspace, batch) { overview.push(("schedulingEnforced", base_codec::json_bool(true))) }
     None => ()
   }
+  push_runtime_plugins(overview, w, data, owner, viewer_ws_id, batch)
   let can_request_permission = match viewer { Some(v) => !v.read_only(); None => true }
   OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission, manages_station=Some(manages_station)))
 }
@@ -488,6 +498,7 @@ fn overview_batch(
     texts: Map::new(),
     models: Map::new(),
     written: Map::new(),
+    runtime_plugins: Map::new(),
   }
 }
 

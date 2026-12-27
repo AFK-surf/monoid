@@ -5,9 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test from "node:test";
 import { importJWK, jwtVerify } from "jose";
-import { DirectoryDb } from "../src/directory/db.ts";
 import { initSchema } from "../src/directory/schema.ts";
-import type { Env } from "../src/env.ts";
+import { directoryDb } from "./_directory-db.ts";
 import { harness } from "./harness.ts";
 
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
@@ -271,16 +270,18 @@ test("an account over its requests a minute is told to wait until the minute end
   }
 });
 
-test("the locks kept for the stations from before use up none of an account's requests a minute, and have a minute of their own", async () => {
-  // (the locks' end to end, 2026-11-10: what a person's devices signed was sent here too, not waited on, 44 requests
-  // of the account's 123 that minute, and the owner's next change, a member added, was refused, 429)
+test("the locks have a minute of their own, as wide as the credentials': their asks use up none of the account's requests, and the account's used up keep none of them", async () => {
+  // (the locks' end to end. 2026-11-10: 44 lock requests of the account's 123 that minute had the owner's next change,
+  // a member added, refused. 2026-12-26: past 120 on their own, 155 within a minute, each device reading each lock
+  // again after each change, had the removal of a device refused)
   const h = await harness();
   try {
     const alice = h.as(await h.login("alice"));
     const ws = (await (await alice("POST", "/v1/workspaces", { name: "Home" })).json() as any).id as string;
-    let lock = await alice("GET", "/v1/me/personal-lock");
-    for (let i = 0; i < 130 && lock.status === 200; i++) lock = await alice("GET", "/v1/me/personal-lock");
-    assert.equal(lock.status, 429);
+    const asks = [`/v1/workspaces/${ws}/lock`, `/v1/workspaces/${ws}/lock/requests`, "/v1/me/personal-lock"];
+    const statuses: number[] = [];
+    for (let i = 0; i < 361; i++) statuses.push((await alice("GET", asks[i % asks.length]!)).status);
+    assert.deepEqual([statuses.slice(0, 360).every((s) => s === 200), statuses[360]], [true, 429], "360 of the three together");
     assert.deepEqual([(await alice("GET", `/v1/workspaces/${ws}/lock`)).status, (await alice("GET", `/v1/workspaces/${ws}/devices`)).status], [429, 429], "the workspace's lock and its devices in the same minute");
     assert.equal((await alice("GET", "/v1/me")).status, 200);
     assert.equal((await alice("POST", `/v1/workspaces/${ws}/members`, { emails: ["bob@example.test"] })).status, 200);
@@ -486,33 +487,6 @@ test("mutators return WorkspaceView matching GET /v1/workspaces/:id without chan
   }
 });
 
-function directoryDb(sqlite: DatabaseSync) {
-  const sql = {
-    exec(query: string, ...args: SQLInputValue[]) {
-      if (/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
-        const rows = sqlite.prepare(query).all(...args);
-        return { toArray: () => rows };
-      }
-      if (args.length === 0) sqlite.exec(query);
-      else sqlite.prepare(query).run(...args);
-      return { toArray: () => [] };
-    },
-  };
-  // (as the Durable Object's: all of it or none of it)
-  const transactionSync = <T>(run: () => T): T => {
-    sqlite.exec("SAVEPOINT tx");
-    try {
-      const out = run();
-      sqlite.exec("RELEASE tx");
-      return out;
-    } catch (error) {
-      sqlite.exec("ROLLBACK TO tx; RELEASE tx");
-      throw error;
-    }
-  };
-  return new DirectoryDb({ storage: { sql, transactionSync } } as unknown as DurableObjectState, {} as Env);
-}
-
 test("station and rig views seek one workspace and keep enrollment order across workspaces for admin", (t) => {
   const sqlite = new DatabaseSync(":memory:");
   try {
@@ -619,6 +593,7 @@ test("initSchema creates indexes for hot Directory lookups and stays idempotent"
       "invitations_by_email",
       "invitations_by_workspace",
       "feedback_by_station",
+      "feedback_by_chat_workspace",
     ]) {
       assert.ok(indexes.has(name), `missing index ${name}`);
     }
@@ -628,6 +603,7 @@ test("initSchema creates indexes for hot Directory lookups and stays idempotent"
       ["invitations_by_email", "SELECT id FROM invitations WHERE email = 'a@b.c' AND expires_at > 100 ORDER BY expires_at"],
       ["invitations_by_workspace", "SELECT COUNT(*) AS n FROM invitations WHERE workspace = 'w1' AND expires_at > 100"],
       ["feedback_by_station", "SELECT id FROM feedback WHERE station = 's1' AND fixed_in IS NOT NULL AND told_at IS NULL AND status = 'fixed' ORDER BY number"],
+      ["feedback_by_chat_workspace", "SELECT f.id FROM feedback f JOIN station_members s ON s.station = f.station AND s.workspace = f.chat_workspace WHERE f.chat_workspace = 'w1' AND EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team') ORDER BY f.number DESC LIMIT 200"],
     ] as const;
     for (const [index, query] of plans) {
       const detail = (sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all() as { detail: string }[]).map((r) => r.detail).join(" | ");
@@ -651,9 +627,11 @@ test("deleteAccount's email sweeps and createInviteCode's read of its one code s
       ["invitations", "invitations_by_lower_email"],
       ["added_mail_retries", "added_mail_retries_by_lower_email"],
     ] as const) {
-      const detail = plan(`DELETE FROM ${table} WHERE lower(email) = lower(?)`, "A@B.c");
+      const detail = plan(`DELETE FROM ${table} WHERE lower(email) IN (?, lower(?))`, "ö@b.c", "Ö@B.c");
       assert.match(detail, new RegExp(`SEARCH ${table} USING (?:COVERING )?INDEX ${index}`), `${table}: ${detail}`);
     }
+    const otherUser = plan("SELECT 1 AS x FROM users WHERE email_lower = ? AND sub != ? LIMIT 1", "ö@b.c", "sub-1");
+    assert.match(otherUser, /SEARCH users USING (?:COVERING )?INDEX users_by_email_lower/, otherUser);
     const one = plan("SELECT c.code FROM invite_codes c WHERE c.code IN (SELECT value FROM json_each(?))", JSON.stringify(["abc"]));
     assert.match(one, /SEARCH c USING (?:COVERING )?INDEX sqlite_autoindex_invite_codes_1/, one);
     assert.doesNotMatch(one, /SCAN c\b/, one);
@@ -677,6 +655,37 @@ test("initSchema notes the station identities and whole-station beginnings from 
     initSchema(db, migrations);
     assert.deepEqual(sqlite.prepare("SELECT station, at FROM enrolled_stations ORDER BY station").all().map((r: any) => [r.station, r.at]), [["r1", 30], ["s1", 10]]);
     assert.deepEqual(sqlite.prepare("SELECT sub, first_station_at FROM users ORDER BY sub").all().map((r: any) => [r.sub, r.first_station_at]), [["bob", 99], ["carol", null], ["dave", null]], "noted once; a rig is no beginning");
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("initSchema adds and backfills feedback.chat_workspace once on legacy feedback tables", () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const ws1 = "01J9AAAAAAAAAAAAAAAAAAAAAA";
+    const ws2 = "01J9BBBBBBBBBBBBBBBBBBBBBB";
+    // Legacy feedback table without chat_workspace column.
+    sqlite.exec(`
+      CREATE TABLE feedback (id TEXT PRIMARY KEY, number INTEGER NOT NULL UNIQUE, key TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL, station TEXT, workspace TEXT, account TEXT, title TEXT NOT NULL, body TEXT NOT NULL, area TEXT NOT NULL, reporter TEXT NOT NULL DEFAULT '', context TEXT, logs TEXT, status TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO feedback (id, number, key, channel, sender, station, workspace, account, title, body, area, reporter, context, logs, status, created_at, updated_at) VALUES
+        ('f1', 1, 'k1', 'stable', 's1', 's1', '${ws1}', NULL, 't1', 'b1', 'station', '', '${JSON.stringify({ session: "c1", workspace: ws1 })}', NULL, 'new', 1, 1),
+        ('f2', 2, 'k2', 'stable', 's1', 's1', '${ws1}', NULL, 't2', 'b2', 'station', '', '${JSON.stringify({ session: "c2", link: `https://app.still.fail/o/${ws2}/s1/c2` })}', NULL, 'new', 2, 2),
+        ('f3', 3, 'k3', 'stable', 's1', 's1', '${ws1}', NULL, 't3', 'b3', 'station', '', '{"session":"c3","workspace":"truncated', NULL, 'new', 3, 3),
+        ('f4', 4, 'k4', 'stable', 's1', 's1', '${ws1}', NULL, 't4', 'b4', 'station', '', '{"session":"c4","workspace":""}', NULL, 'new', 4, 4),
+        ('f5', 5, 'k5', 'stable', 'u1', NULL, NULL, 'u1', 't5', 'b5', 'web', '', NULL, NULL, 'new', 5, 5);
+    `);
+    const db = directoryDb(sqlite);
+    const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
+    initSchema(db, migrations);
+    // Running initSchema again is a no-op once recorded in migrations.
+    sqlite.exec("UPDATE feedback SET chat_workspace = 'manual-override' WHERE id = 'f1'");
+    initSchema(db, migrations);
+
+    assert.deepEqual(
+      sqlite.prepare("SELECT id, chat_workspace FROM feedback ORDER BY number").all().map((r: any) => [r.id, r.chat_workspace]),
+      [["f1", "manual-override"], ["f2", ws2], ["f3", null], ["f4", null], ["f5", null]],
+    );
   } finally {
     sqlite.close();
   }

@@ -130,7 +130,7 @@ unlock_hdiutil() {
   exec 9>&-
 }
 
-# The whole disk (/dev/diskN) hdiutil has rw.dmg attached as now, by its own table (not by the device or mount point
+# The whole disk (/dev/diskN) and, if mounted, its partition from hdiutil info (not the device or mount point
 # attach said, which may since be another image's), empty when it is attached nowhere; status 2 when hdiutil info
 # itself did not answer.
 image_dev() {
@@ -139,7 +139,11 @@ image_dev() {
   printf '%s\n' "$info" | awk -v p="/${WORK##*/}/rw.dmg" '
     /^image-path/ { ours = length($0) >= length(p) && substr($0, length($0) - length(p) + 1) == p; next }
     /^=+$/ { ours = 0; next }
-    ours && $1 ~ /^\/dev\/disk[0-9]+/ { d = $1; sub(/s[0-9]+$/, "", d); print d; exit }'
+    ours && $1 ~ /^\/dev\/disk[0-9]+(s[0-9]+)?$/ {
+      if (!d) { d = $1; sub(/s[0-9]+$/, "", d) }
+      if ($1 ~ ("^" d "s[0-9]+$") && /\t\//) { part = $1; exit }
+    }
+    END { if (d) print d (part ? " " part : "") }'
 }
 
 # Detach rw.dmg by its device until hdiutil no longer has it. An eject that fails after the unmount (diskimagesiod
@@ -150,7 +154,12 @@ detach_image() {
   for attempt in 1 2 3 4 5 6; do
     if dev="$(image_dev)"; then
       [ -n "$dev" ] || return 0
-      target=$dev
+      target=${dev%% *}
+      # Disk Arbitration can wait 10 s for an unmount approval. Try a normal unmount of our
+      # staging partition first. If it is busy, let hdiutil handle the mounted disk as before.
+      if [ "$attempt" = 1 ] && [ "$dev" != "$target" ]; then
+        umount "${dev#* }" || true
+      fi
     else
       target=${ATTACH_DEV:-$MOUNT_POINT}
       [ -n "$target" ] && [ -e "$target" ] || return 0

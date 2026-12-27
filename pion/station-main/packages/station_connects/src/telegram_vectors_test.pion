@@ -142,6 +142,16 @@ test "telegram parity: markdown vectors" {
   }
 }
 
+test "telegram: a bracketed prefix stays separate from an image in an album caption" {
+  let chunks = tg_markdown_chunks("[v2] ![](out/first.png) [x] ![chart](data:image/png;base64,AAAA)", TG_MAX_CHUNK)
+  assert_eq_str(chunks.length().to_string(), "1", "short caption")
+  assert_eq_str(chunks[0].v2, "\\[v2\\] `first.png` \\[x\\] chart", "caption")
+  assert_eq_str(tg_to_markdown_v2("[x] ![plot](https://example.org/a.png)"), "\\[x\\] [plot](https://example.org/a.png)", "image link")
+  assert_eq_str(tg_to_markdown_v2("![a [b] c](p.png)"), "a \\[b\\] c \\(`p.png`\\)", "nested label")
+  assert_eq_str(tg_to_markdown_v2("[a\\]b](https://example.org)"), "[a\\]b](https://example.org)", "escaped bracket")
+  assert_eq_str(tg_to_markdown_v2("[`]`](https://example.org)"), "[`]`](https://example.org)", "code span")
+}
+
 test "telegram parity: chunk vectors" {
   for v in tgv_arr(tg_vectors_chunks()) {
     let limit = station_common::json_int_field(v, "limit").unwrap_or(0)

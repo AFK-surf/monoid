@@ -13,8 +13,8 @@ import "sql_db"
 // - stale waiter pruning on timeout/cancel (`PruneTurnWaiter`) and atomic `moving.waits = "turn"` updates
 // - `OnceBook` `keptSends` / `keepSends` callbacks across `handover.show`
 // - `moveOn` test hook (matching Node `MoveDeps.moveOn`) gating `move.open`, `POST /move`, `station_move`, `handover.begin`
-// - `Moved(keys)` notifications to `CopiesHandle` so arrived chats export on the next backup pass, and what a connect
-//   moved here kept for them given (`arrived_awaited`).
+// - `Moved(keys, elsewhere)` notifications to `CopiesHandle` so arrived chats export on the next backup pass, what a
+//   connect moved here kept for them given (`arrived_awaited`), and their devices told where they are (`chat_is_at`).
 
 let TURN_WAIT_MS : Int64 = 600000L
 
@@ -32,7 +32,8 @@ fn handle_hold_all_or_wait(db : sql_db::Db, jobs : station_jobs::JobManager, own
   // active/suspended state. Workers can only finish writes while we register.
   let mut turn = ""
   for key in keys {
-    if owner.active.contains(key) || has_suspended_turn(owner,key) { turn = key; break }
+    // (one that waits to go on after a crash is waited for as one at work: its rows alone would be left cut off there)
+    if owner.active.contains(key) || has_suspended_turn(owner,key) || crash_resume_waits(owner,key) { turn = key; break }
   }
   for key in keys {
     if turn != "" && key != turn { continue }
@@ -73,7 +74,6 @@ fn handle_hold_all_or_wait(db : sql_db::Db, jobs : station_jobs::JobManager, own
       }
     }
   }
-  for key in keys { cancel_waiting(owner, key) }
   let _ = ch.send(HoldOutcome::Held)
 }
 
@@ -136,6 +136,8 @@ fn return_moved_sessions_to_pool(
     if rt == "" || rt == "acp" || prof_id == "" { continue }
     if int_column(row, "profile_pinned") != 0L { continue }
     if owner.failover.cap_queue.is_queued(key) { continue }
+    // (one at work since it came: its turn ends on the account it began on)
+    if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
     let model = optional(text_column(row, "model"))
     let listed = parse_session_profiles(row)
     let ws = optional(text_column(row, "ws"))
@@ -145,6 +147,21 @@ fn return_moved_sessions_to_pool(
     }
   }
   switched
+}
+
+// Where chat `key` is now, read of the store as its devices are told it: at the station it went to once shown there, or
+// here. None while it is on its way, and for one no longer here at all (store.ts `shownThere`, `showChat`, `notGone`).
+fn chat_is_at(db : sql_db::Db, key : String) -> Option[base_codec::Json] {
+  let row = match db.first("SELECT s.ws,h.station,h.ws AS went,h.thread,h.there FROM sessions s LEFT JOIN handed_over h ON h.session=s.key WHERE s.key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let (ws, station) = (text_column(row, "ws"), sql_db::row_val(row, "station"))
+  match station {
+    Str(_) if ws.starts_with("handed:") => Some(moved_row(key, text_column(row, "went"), station=station, thread=sql_db::row_val(row, "thread"), there=sql_db::row_val(row, "there")))
+    Null if !ws.starts_with("handed:") && !ws.starts_with("coming:") && !ws.starts_with("retired:") => Some(moved_row(key, ws))
+    _ => None
+  }
 }
 
 fn handle_moved_keys(
@@ -160,27 +177,39 @@ fn handle_moved_keys(
   keys : String,
   take : (host_connects::ConnectInboundEvent) -> Bool,
   devices : Option[host_devices::DevicesService] = None,
+  elsewhere : String = "",
 ) -> Unit {
+  let said_elsewhere = elsewhere.split("\n")
   let mut any = false
   for key in keys.split("\n") {
     if key == "" { continue }
     any = true
-    match borrow_session(db, key) {
-      None => abandon_waiting(owner, key)
-      Some(_) => {
-        cancel_waiting(owner, key)
-        borrow_release_moved_input(owner, key)
+    let here = borrow_session(db, key)
+    // (a move says up to three times that its chat came: a turn it began here since keeps its process and what it waits by)
+    if here is Ok(None) || !(owner.active.contains(key) || has_suspended_turn(owner, key)) {
+      match here {
+        Ok(Some(_)) => {
+          cancel_waiting(owner, key)
+          borrow_release_moved_input(owner, key)
+        }
+        Ok(None) => wait_let_go(owner, key)
+        // (not read now: what waits here finds its chat gone as it comes due)
+        Err(_) => ()
       }
+      detach_warm_for_retry(owner, key)
     }
-    detach_warm_for_retry(owner, key)
     link_left_if_moved(db, owner, key, owner.wall_ms(w))
+    plugin_chat_gone_if_moved(db, owner, key)
     remoting.events.invalidate_session_ws(key)
     if station_store::session_is_live_here(db, key) is Ok(false) {
       revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
     }
+    // (before its row: a device is sent there, or back here, only once it is there to be read)
+    if said_elsewhere.contains(key) { match chat_is_at(db, key) { Some(row) => told_rows(owner, [row]); None => () } }
     told_session(owner, key)
   }
   if any {
+    owner.notices.look = true
     match owner.copies { Some(c) => c.poke(); None => () }
   }
   // (a chat come here: its system cards whose request stayed where it was closed before it wakes)
@@ -195,7 +224,7 @@ fn handle_moved_keys(
   remoting.events.overviews.asked(overview_now())
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
   for key in keys.split("\n") {
-    if key != "" { restore_moved_wait(db, owner, key, owner.wall_ms(w), owner.mono_ms()) }
+    if key != "" { restore_wait_of(db, owner, key, owner.wall_ms(w), owner.mono_ms()) }
   }
 }
 

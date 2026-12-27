@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "sql"
 import "sync"
@@ -36,7 +37,7 @@ fn marks_scene(name : String, kept : Bool = false, requests : Array[(String, Str
   pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
   fsl_wakes(sess)
   must_hold(sess.core.router.active_sub_value(63L).is_some() && fus_lines(62L).length() > 0 && fus_lines(65L).length() > 0, "initial subscriptions")
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   (sess, station, key)
 }
 
@@ -87,7 +88,7 @@ fn check_marks_call(name : String, close : Bool, count : Bool) -> Unit {
       None => panic("missing marks")
     }
     sess.core.workspace_marks_changed(IT_WS1 + "/" + IT_ST1, ["c-43"])
-    pion_rt_test_emitted_clear()
+    unsafe { pion_rt_test_emitted_clear() }
     emit_topic_refresh(sess, "workspaceMarks")
     if close {
       emit_topic_refresh(sess, "chat")
@@ -163,12 +164,18 @@ test "marks drain: nested scopes restore standalone synchronous pushes" {
 fn overlay_sub_val(sess : RuntimeSession, id : Int64, label : String) -> String {
   match sess.core.router.active_sub_value(id) {
     Some(x) => base_codec::json_stringify(x)
-    None => match sess.runtime_subs.get(id) {
-      Some(sub) => match sub.last_val {
-        Some(x) => base_codec::json_stringify(x)
-        None => panic(label + ": missing runtime val for sub " + id.to_string())
+    None => match sess.core.router.active_sub_view(id) {
+      Some(v) => core_bus::view_text(v).1
+      None => match sess.runtime_subs.get(id) {
+        Some(sub) => match sub.last_val {
+          Some(x) => base_codec::json_stringify(x)
+          None => match sub.last_view {
+            Some(v) => core_bus::view_text(v).1
+            None => panic(label + ": missing runtime val for sub " + id.to_string())
+          }
+        }
+        None => panic(label + ": missing sub " + id.to_string())
       }
-      None => panic(label + ": missing sub " + id.to_string())
     }
   }
 }
@@ -196,7 +203,7 @@ fn overlay_5_scene(name : String, online : Bool = true, count : Bool = false) ->
   let _ = sess.db.flush_soon()
   if count { frd_install_counter(sess, counts, []) }
   counts.clear()
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   (sess, station, counts)
 }
 
@@ -227,7 +234,7 @@ fn overlay_scoped_scene(name : String, online : Bool = true, count : Bool = fals
   let _ = sess.db.flush_soon()
   if count { frd_install_counter(sess, counts, []) }
   counts.clear()
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   (sess, station, counts)
 }
 
@@ -238,7 +245,7 @@ fn overlay_assert_all_5_match_full(sess : RuntimeSession, label : String) -> Uni
   for id in ids {
     before.push(overlay_sub_val(sess, id, label))
   }
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   for name in names { emit_topic_refresh(sess, name) }
   for i in 0..<ids.length() {
     let after = overlay_sub_val(sess, ids[i], label + " after")
@@ -525,9 +532,9 @@ test "overlay chatWatch: unrelated same-station thread and other station stay at
   must_hold(fus_lines(88L).length() == 1 && fus_lines(88L)[0].contains("\"waiting\":true"), "scoped offline chat.archive hold reply")
   let h_66 = frd_count(counts_h, 66L)
   let h_67 = frd_count(counts_h, 67L)
-  must_hold(h_66 == 2 && h_67 == 2, "scoped offline chat.archive hold target 2/2: 66=" + h_66.to_string() + " 67=" + h_67.to_string())
+  must_hold(h_66 == 1 && h_67 == 1, "scoped offline chat.archive hold target 1/1: 66=" + h_66.to_string() + " 67=" + h_67.to_string())
   overlay_assert_unrelated_zero(counts_h, "scoped offline chat.archive hold fg")
-  // `on_overlay_changed` (`fg`, apply_op + hold_overlay) stays strictly scoped to st1:43 (0 on st1:44 and st2:1).
+  // `on_overlay_changed` (`fg`, single held `apply_op`) stays strictly scoped to st1:43 (0 on st1:44 and st2:1).
   // On `wake`, `dispatch.pion`'s preexisting `call_refresh_followers("chats")` runs unfiltered because
   // `call_chat_target("chat.archive")` is intentionally `None` (`cc_chat_moves.pion:613`, locked by `call_refresh_test.pion:29`).
   fsl_wakes(sh)
@@ -647,7 +654,7 @@ fn overlay_moved_scene(count : Bool) -> (RuntimeSession, RlhStation, Map[Int64, 
   let _ = sess.db.flush_soon()
   if count { frd_install_counter(sess, counts, []) }
   counts.clear()
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   (sess, st2_station, counts)
 }
 
@@ -691,7 +698,7 @@ test "overlay chatWatch: moved chat dual subscriptions refresh together while un
   must_hold(rolled_old == init_old && rolled_old != opt_old, "moved 500 old watch restores init")
   must_hold(rolled_new == init_new && rolled_new != opt_new, "moved 500 new watch restores init")
   must_hold(fus_lines(267L).length() == 0, "moved unrelated watch emitted 0 on 500")
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   emit_topic_refresh(sp, "chatWatch")
   must_hold(emitted_text() == "", "moved full refresh delta must be empty: " + emitted_text())
   overlay_stop(sp)
@@ -723,7 +730,7 @@ test "overlay chatWatch: cross-selector chat.rename(thread=43, session=c-44) rol
   let rolled_44_watch = overlay_sub_val(sp, 167L, "cross rolled 44 watch")
   must_hold(rolled_43_row == init_43_row && rolled_43_watch == init_43_watch && overlay_json_str(rolled_43_watch, "title") == "Card", "cross 500 c-43 must restore Card before full refresh")
   must_hold(rolled_44_row == init_44_row && rolled_44_watch == init_44_watch && overlay_json_str(rolled_44_watch, "title") == "Other44", "cross 500 c-44 must restore Other44 before full refresh")
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   for name in ["chat", "chats", "workspaceMarks", "chatRow", "chatWatch"] {
     emit_topic_refresh(sp, name)
   }

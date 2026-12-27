@@ -188,7 +188,7 @@ test "committed shared marks leave the active chat list ready for the next row c
   let _ = b6e1a_cc_wire(core, "{\"id\":90,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + st + "\",\"session\":\"k1\",\"thread\":7,\"title\":\"After\"}}")
   let _ = rt.run_ready()
   let renamed = sr_frames_text(core)
-  b6c2a_cor_must(renamed.contains("\"id\":88") && renamed.contains("\"title\":\"After\",\"unread\":false"), "a local overlay refreshes the list: " + renamed)
+  b6c2a_cor_must(renamed.contains("\"id\":88") && renamed.contains("\"title\":\"After\"") && renamed.contains("\"unread\":false"), "a local overlay refreshes the list: " + renamed)
   rt.advance(5)
   let _ = core.drain_pending_wire_events()
   let _ = core.outbox.take()
@@ -219,7 +219,7 @@ test "an authoritative GET pushes unread changes to the active chat list" {
     wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"lastActiveAt\":1000,\"named\":{\"thread\":{\"surface\":\"chat\",\"title\":\"Unread\"}},\"said\":{\"n\":10,\"other\":10,\"author\":\"other@example.com\",\"authorKind\":\"person\"},\"last\":{\"seq\":10,\"author\":\"other@example.com\",\"authorKind\":\"person\"}}" },
   ])
   let first = b6e1a_cc_wire(core, "{\"id\":88,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}}")
-  b6c2a_cor_must(first.contains("\"title\":\"Unread\",\"unread\":true"), "the list starts unread: " + first)
+  b6c2a_cor_must(first.contains("\"title\":\"Unread\"") && first.contains("\"unread\":true"), "the list starts unread: " + first)
   let _ = b6e1a_cc_wire(core, "{\"id\":89,\"call\":\"chat.read\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"seq\":5}}")
   let _ = rt.run_ready()
   station.answer("PUT", "/threads/7/read", 200, "{\"n\":5}")

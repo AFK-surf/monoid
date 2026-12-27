@@ -72,6 +72,15 @@ test "workspace-settings parity: full role/LWW/isolation/validation/413 contract
   debug_assert(n2 == n0 + 2L && evs2.length() == 1, "exact 2nd event after admin newer rev")
   debug_assert(field(evs2[0].to, "workspace") == "w1" && evs2[0].text.contains("event: workspaceSettings") && evs2[0].text.contains("\"workspace\":\"w1\""), "event 2 targets w1")
 
+  // A feature turned on for everyone is kept by its own rev: a record without it, newer or not, takes none away.
+  let feature = "{\"plugins\":{\"on\":true,\"rev\":2,\"at\":3}}"
+  let put3 = workspace_settings(db, ev, sask(admin, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1,\"at\":0,\"features\":" + feature + "}}"))
+  if put3.body != "{\"workspaceSettings\":{\"agyFileInput\":false,\"rev\":1796223000001,\"at\":1796223000001,\"features\":" + feature + "}}" { panic("feature merged: " + put3.body) }
+  let put4 = workspace_settings(db, ev, sask(owner, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1796223000002,\"at\":1796223000002}}"))
+  if put4.body != "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1796223000002,\"at\":1796223000002,\"features\":" + feature + "}}" { panic("feature kept: " + put4.body) }
+  if workspace_settings(db, ev, sask(member, "GET", "")).body != put4.body { panic("a member reads it") }
+  if workspace_settings(db, ev, sask(owner, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1796223000003,\"at\":1,\"features\":{\"plugins\":true}}}")).status != 400 { panic("a feature without its rev refused") }
+
   // Bad bodies -> 400; >5000B body -> 413.
   let bads = [
     "{\"workspaceSettings\":null}",

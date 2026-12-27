@@ -489,7 +489,7 @@ pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String
       if t.name != "chatSearch" { return false }
       let sc = topic_text(t, "scope")
       (if sc.length() > 0 { sc } else { self.workspace }) == ws
-    })
+    }, names=Some(["chatSearch"]))
   }
 }
 

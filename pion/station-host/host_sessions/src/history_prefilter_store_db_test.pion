@@ -3,7 +3,7 @@
 // - Persist -> clear memory -> hydrate round-trip keeps MRU ordering and zero false negatives.
 // - Salted IEEE CRC32 tamper, illegal `bits` length, and stamp/len mismatch skip only bad rows.
 // - Wrong `format_version`, missing `bloom_meta`, and corrupt DB fail closed (delete DB/-wal/-shm).
-// - Persist and hydrate strictly enforce `PREFILTER_MAX_ENTRIES` (4096) and `PREFILTER_MAX_BYTES` (16 MiB).
+// - Persist and hydrate strictly enforce `PREFILTER_MAX_ENTRIES` (16384) and `PREFILTER_MAX_BYTES` (32 MiB).
 
 import "builders_search"
 import "host_shim"
@@ -235,7 +235,7 @@ test "history_prefilter_store db: corrupt DB, wrong format_version, and missing 
   builders_search::clear_history_prefilter_cache()
 }
 
-test "history_prefilter_store db: persist prunes oldest rows at entry cap (4096) and byte cap (16 MiB)" (w : World) {
+test "history_prefilter_store db: persist prunes oldest rows at entry cap (16384) and byte cap (32 MiB)" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   builders_search::clear_history_prefilter_cache()
@@ -245,7 +245,7 @@ test "history_prefilter_store db: persist prunes oldest rows at entry cap (4096)
   debug_assert(station_sys::mkdir_p(dir_entries), "mkdir entries")
   debug_assert(station_sys::mkdir_p(dir_bytes), "mkdir bytes")
 
-  // Entry cap: 100 old rows (ts=1000) + 4096 new rows (ts=2000) -> old rows pruned, 4096 kept.
+  // Entry cap: 100 old rows (ts=1000) + 16384 new rows (ts=2000) -> old rows pruned, 16384 kept.
   let small_bits = Bytes::new(512)
   let old_batch : Array[builders_search::HistPrefilterSnapshot] = []
   for i in 0..<100 {
@@ -256,11 +256,11 @@ test "history_prefilter_store db: persist prunes oldest rows at entry cap (4096)
   for i in 0..<builders_search::PREFILTER_MAX_ENTRIES {
     new_batch.push(hpsd_snap_bits("/new/" + i.to_string(), hpsd_stamp(size=100L, ino=10000L + i.to_int64()), small_bits))
   }
-  debug_assert(builders_search::persist_history_prefilter_batch(dir_entries, new_batch, 2000L) is Ok(4096), "persist new 4096")
+  debug_assert(builders_search::persist_history_prefilter_batch(dir_entries, new_batch, 2000L) is Ok(16384), "persist new 16384")
   let hse = builders_search::hydrate_history_prefilter_from_disk(dir_entries)
   debug_assert(
-    !hse.dropped_db && hse.loaded == 4096 && hse.skipped == 0,
-    "entry cap kept 4096: loaded=" + hse.loaded.to_string() + " skipped=" + hse.skipped.to_string(),
+    !hse.dropped_db && hse.loaded == 16384 && hse.skipped == 0,
+    "entry cap kept 16384: loaded=" + hse.loaded.to_string() + " skipped=" + hse.skipped.to_string(),
   )
   let db_e = match sql_db::Db::attach_isolated(builders_search::history_bloom_db_path(dir_entries), wait_ms=1000) {
     Ok(d) => d
@@ -276,9 +276,9 @@ test "history_prefilter_store db: persist prunes oldest rows at entry cap (4096)
   db_e.close()
   debug_assert(old_left == 0, "all old rows pruned, got " + old_left.to_string())
 
-  // Byte cap: 4 old 8KiB rows (ts=1000) + 2048 new 8KiB rows (ts=2000) -> 2048 rows (16 MiB) kept.
-  let big_stamp = hpsd_stamp(size=2000000L, ino=1L)
-  let big_bits = Bytes::new(8192)
+  // Byte cap: 4 old 16KiB rows (ts=1000) + 2048 new 16KiB rows (ts=2000) -> 2048 rows (32 MiB) kept.
+  let big_stamp = hpsd_stamp(size=500000L, ino=1L)
+  let big_bits = Bytes::new(16384)
   let old_big : Array[builders_search::HistPrefilterSnapshot] = []
   for i in 0..<4 {
     old_big.push(hpsd_snap_bits("/obig/" + i.to_string(), big_stamp, big_bits))
@@ -293,7 +293,92 @@ test "history_prefilter_store db: persist prunes oldest rows at entry cap (4096)
   let hsb = builders_search::hydrate_history_prefilter_from_disk(dir_bytes)
   debug_assert(
     !hsb.dropped_db && hsb.loaded == 2048 && hsb.bytes == builders_search::PREFILTER_MAX_BYTES && hsb.skipped == 0,
-    "byte cap kept 2048 (16 MiB): loaded=" + hsb.loaded.to_string() + " bytes=" + hsb.bytes.to_string() + " skipped=" + hsb.skipped.to_string(),
+    "byte cap kept 2048 (32 MiB): loaded=" + hsb.loaded.to_string() + " bytes=" + hsb.bytes.to_string() + " skipped=" + hsb.skipped.to_string(),
+  )
+
+  hpsd_cleanup(root)
+  builders_search::clear_history_prefilter_cache()
+}
+
+test "history_prefilter_store db: hydrate skips plain >= 1 MiB zombies and removed_paths deletes cleanly (0-IO if missing)" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_prefilter_cache()
+  let root = hpsd_tmp("zombies")
+  let missing_dir = root + "/missing"
+  debug_assert(
+    builders_search::persist_history_prefilter_batch(missing_dir, [], 1000L, removed_paths=["/z/a.jsonl"]) is Ok(0),
+    "removed_paths on missing DB returns Ok(0)",
+  )
+  debug_assert(sql_db::file_id_of(builders_search::history_bloom_db_path(missing_dir)).is_none(), "must not create DB when only removed_paths")
+
+  let dir = root + "/present"
+  debug_assert(station_sys::mkdir_p(dir), "mkdir present")
+  let small_snap = hpsd_snap_bits("/ok/small.jsonl", hpsd_stamp(size=120L, ino=1L), Bytes::new(512))
+  let drop_snap = hpsd_snap_bits("/ok/upgraded.jsonl", hpsd_stamp(size=120L, ino=2L), Bytes::new(512))
+  let zombie_plain_stamp = hpsd_stamp(is_zst=false, size=1048576L, ino=3L)
+  let zombie_plain_bits = Bytes::new(16384)
+  let zombie_plain_snap = hpsd_snap_bits("/zombie/plain_1m.jsonl", zombie_plain_stamp, zombie_plain_bits)
+  debug_assert(
+    builders_search::persist_history_prefilter_batch(dir, [small_snap, drop_snap, zombie_plain_snap], 1000L) is Ok(2),
+    "persist_history_prefilter_batch rejects plain >=1MiB zombie",
+  )
+  // Seed legacy plain >= 1 MiB zombie directly via SQL with valid CRC32 to emulate pre-upgrade DB.
+  let db_path = builders_search::history_bloom_db_path(dir)
+  let zdb = match sql_db::Db::attach_isolated(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic("open zombie db: " + e.message) }
+  let zcrc = builders_search::history_bloom_salted_crc32(
+    builders_search::HIST_BLOOM_FORMAT_VERSION,
+    "/zombie/plain_1m.jsonl",
+    zombie_plain_stamp,
+    zombie_plain_bits,
+  )
+  let ins = zdb.run_args(
+    "INSERT OR REPLACE INTO bloom_entries(path, is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, bits, crc32, updated_at) VALUES(?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 999)",
+    [
+      sql_db::SqlArg::Str("/zombie/plain_1m.jsonl"),
+      sql_db::SqlArg::I64(zombie_plain_stamp.size),
+      sql_db::SqlArg::I64(zombie_plain_stamp.ino),
+      sql_db::SqlArg::I64(zombie_plain_stamp.mtime_ms),
+      sql_db::SqlArg::I64(zombie_plain_stamp.mtime_nsec.to_int64()),
+      sql_db::SqlArg::I64(zombie_plain_stamp.ctime_ms),
+      sql_db::SqlArg::I64(zombie_plain_stamp.ctime_nsec.to_int64()),
+      sql_db::SqlArg::Blob(zombie_plain_bits),
+      sql_db::SqlArg::I64(zcrc),
+    ],
+  )
+  zdb.close()
+  debug_assert(ins is Ok(_), "seed zombie SQL row")
+
+  builders_search::clear_history_prefilter_cache()
+  let hs1 = builders_search::hydrate_history_prefilter_from_disk(dir)
+  debug_assert(
+    !hs1.dropped_db && hs1.loaded == 2 && hs1.skipped == 1,
+    "plain >=1MiB zombie skipped on hydrate: loaded=" + hs1.loaded.to_string() + " skipped=" + hs1.skipped.to_string(),
+  )
+
+  // Normal persist flush deletes legacy plain >= 1 MiB zombies and removed_paths in the same tx.
+  let small2 = hpsd_snap_bits("/ok/small2.jsonl", hpsd_stamp(size=120L, ino=4L), Bytes::new(512))
+  debug_assert(
+    builders_search::persist_history_prefilter_batch(dir, [small2], 2000L, removed_paths=["/ok/upgraded.jsonl"]) is Ok(1),
+    "normal persist flushes zombie sweep and removed_paths",
+  )
+  let cdb = match sql_db::Db::attach_isolated(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic("reopen db: " + e.message) }
+  let mut zombie_cnt = -1L
+  let _ = cdb.each_row_args(
+    "SELECT COUNT(*) FROM bloom_entries WHERE path = '/zombie/plain_1m.jsonl'",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      match cur.strict_i64(0) { Some(v) => zombie_cnt = v; None => () }
+    },
+  )
+  cdb.close()
+  debug_assert(zombie_cnt == 0L, "zombie row deleted from SQLite: cnt=" + zombie_cnt.to_string())
+
+  builders_search::clear_history_prefilter_cache()
+  let hs2 = builders_search::hydrate_history_prefilter_from_disk(dir)
+  debug_assert(
+    !hs2.dropped_db && hs2.loaded == 2 && hs2.skipped == 0,
+    "upgraded and zombie rows removed from DB: loaded=" + hs2.loaded.to_string() + " skipped=" + hs2.skipped.to_string(),
   )
 
   hpsd_cleanup(root)

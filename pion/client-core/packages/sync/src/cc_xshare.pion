@@ -8,8 +8,10 @@
 // holds one account's database at a time.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
+import "present"
 import "protocol"
 import "sql"
 import "store"
@@ -449,12 +451,9 @@ fn ClientCore::xshare_slack_users_for(self : ClientCore, station : String) -> Ar
 }
 
 /// A chat's view with its sharing put in (`views.ts` `chatView`: `v.xshare`), as its thread is kept here.
-fn ClientCore::with_xshare(self : ClientCore, view : base_codec::Json, station : String, me : String, lang : String, held : Option[ChatOpenHeld] = None) -> base_codec::Json {
-  let th = match base_codec::json_get(view, "thread") {
-    Some(t) => match base_codec::json_get(t, "id") {
-      Some(base_codec::Json::Num(n, _)) => n.to_int()
-      _ => return view
-    }
+fn ClientCore::with_xshare(self : ClientCore, view : core_bus::TypedChatView, station : String, me : String, lang : String, held : Option[ChatOpenHeld] = None) -> core_bus::TypedChatView {
+  let th = match view.thread {
+    Some(t) => t.id.to_int()
     None => return view
   }
   let thread = match self.xshare_thread(station, th, held~) {
@@ -462,7 +461,13 @@ fn ClientCore::with_xshare(self : ClientCore, view : base_codec::Json, station :
     None => return view
   }
   match self.xshare_shown(station, thread, if me.length() > 0 { Some(me) } else { None }, lang=Some(lang)) {
-    Some(shared) => xs_with(view, "xshare", shared)
+    Some(shared) => {
+      let xs_dec : Option[core_bus::TypedChatShare] = present::typed_from_json(shared)
+      match xs_dec {
+        Some(xs) => core_bus::TypedChatView::{ ..view, xshare: Some(xs) }
+        None => view
+      }
+    }
     None => view
   }
 }

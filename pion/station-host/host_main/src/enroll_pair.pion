@@ -155,6 +155,18 @@ fn pair_socket_line(ws : Int64) -> PairLine {
   }
 }
 
+/// One enrollment of this data at a time, from reading what it is in to writing what it joined: two installers may both be
+/// let in at once, and the later would write the earlier's workspace over. Never held while a person is waited for
+/// (`enroll_by_code` pairs first). Waits a minute at most (6000 x 10 ms), past the 20 s each of its requests may take.
+fn enroll_in_turn(data : String, enroll : () -> station_cli::CliResult, attempts : Int = 6000) -> station_cli::CliResult {
+  let mesh = data + "/mesh"
+  let _ = station_sys::mkdir_p(mesh)
+  match station_ops::with_file_lock(mesh + "/enroll.lock", fn() -> Result[station_cli::CliResult, String] { Ok(enroll()) }, attempts=attempts) {
+    Ok(res) => res
+    Err(e) => station_cli::CliResult::err(1, "Error: " + e + "\n")
+  }
+}
+
 /// `enroll` with a code: paired, then enrolled by `enroll` with the token and locks the app gave in the code's place.
 fn enroll_by_code(w : World, cli_args : Array[String], env : Map[String, String], data : String, ports : station_cli::CliPorts, at : (Int, String, String), enroll : (Array[String]) -> station_cli::CliResult) -> station_cli::CliResult {
   let (index, slot, secret) = at

@@ -128,7 +128,9 @@ fn close_station(
             let req = copies_close_json(line)
             let method = jstr(req, "method")
             debug_assert(to == peer, "only the current peer is reachable")
-            let _ = asks.fetch_add(1)
+            // (a chat deleted here is told to the other stations at a time of its own, `copies_owed.pion`: before a close
+            // as well, so it is no sign of the close asking)
+            if method != "replica.drop" || base_codec::json_get(req, "deleted").is_none() { let _ = asks.fetch_add(1) }
             if offline.load() != 0 { reply.tell_unreached("offline"); continue }
             // Copies sends hello (with `encodings`) after the initial synchronous levels; leave
             // those replies pending so they cannot trigger another level while closing.
@@ -159,7 +161,8 @@ fn close_station(
             let body = match raw { Some(b) => Some(b.to_bytes()); None => None }
             let result = close_serve(target, ws, line, body)
             reply.tell(result)
-            if handover && method == "replica.held" && !verified.contains(ws) {
+            // (the last ask of a handover: the lists of deleted chats made one, once the copy is there)
+            if handover && method == "replica.deleted" && !verified.contains(ws) {
               let held = host_upkeep::kept_held(target, ws, CL_ORIGIN)
               if held.gens.length() == 1 && held.gens[0].head.is_some() {
                 verified.set(ws,true)

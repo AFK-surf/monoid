@@ -229,7 +229,11 @@ interface MbHostFiles {
 const driveHeld = new DriveHeld();
 
 function stop(): void {
-  driveHeld.clear();
+  // A failed worker is already gone. core.pion's restart calls stop and start in the same turn.
+  // The upload row still has its retry button, and only this page still has the picked file.
+  if (cores.current === null && !pageSuspended()) {
+    queueMicrotask(() => { if (cores.current === null) driveHeld.clear(); });
+  } else driveHeld.clear();
   peripherals.stop();
   cores.stop();
 }
@@ -250,7 +254,7 @@ installWebReports(() => host()?.post("reporting", "{}"));
     return true;
   },
 };
-pageLife(globalThis, document, {
+const pageSuspended = pageLife(globalThis, document, {
   leave: () => {
     peripherals.stop();
     cores.current?.postMessage({ bye: true });

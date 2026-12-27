@@ -2,6 +2,7 @@
 // core applies a station's events (`phys_sqlite.pion`, `native/sql_phys_meter.c`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "store"
@@ -536,7 +537,7 @@ fn perf_cold_read(name : String, core : sync::ClientCore, ws : String, station :
     let brief = views::StationBrief::{ address: station, id: "st-cold", name: "Cold", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
     // (as the core reads it: its own memo, the rows it made kept beside their records after, `chat_row`)
     let shown = match views::project_chats(db, ws, [brief], 100000L, core.rows_memo, core.viewer_marks, window_limit=50, lang="en") {
-      sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+      sql::SqlResult::Ok(v) => core_bus::view_text(core_bus::TypedView::Chats(v)).1
       sql::SqlResult::Err(e) => return Err("project_chats: " + e.to_string())
     }
     core.rows_memo.flush_listed(db)

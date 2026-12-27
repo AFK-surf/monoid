@@ -41,7 +41,7 @@ test "chats: rows alike in time go by the workspace's station order and their pl
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let days = j_arr(view, "days")
+  let days = j_arr(tv_chats_json(view), "days")
   assert_eq(days.length(), 3)
   assert_opt_eq(j_opt_int64(days[0], "daysAgo"), Some(-1L))
   assert_eq(b10a_co_ids(days[0]), "pin")

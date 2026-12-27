@@ -23,7 +23,7 @@ trap 'rm -rf "$dir"' EXIT
 
 case "${1:?usage: release.sh station|android}" in
   station)
-    # The station in TypeScript, bundled for each platform (scripts/station-bundle.sh) with its native parts prebuilt:
+    # The Pion station, bundled for each platform (scripts/station-bundle.sh) with its native parts prebuilt:
     # the natives job before this one built and published those of this commit (all five platforms).
     case "$*" in
       "station --station-merge") sh scripts/release.sh ${beta:+$beta} --station-merge; exit 0 ;;

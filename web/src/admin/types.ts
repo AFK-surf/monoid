@@ -93,7 +93,7 @@ export type Relay = {
   seen: string;
   numbers: { label: string; value: string; tone?: "amber" | "red" }[];
   charts: RelayChart[];
-  /** Where times are marked along the charts: `index` a bucket's. */
+  /** Where times are marked along the charts: `index` can fall between two buckets. */
   ticks: { index: number; label: string }[];
   /** What the probes from China's carriers and Hong Kong found of it last, and when. */
   probes?: { seen: string; items: { label: string; value: string; tone?: "amber" | "red" }[] };

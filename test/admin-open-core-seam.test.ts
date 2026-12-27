@@ -60,10 +60,13 @@ test("the console and workspace pane show organization controls only with an ent
       load(id) {
         if (id.endsWith("/admin/store.ts")) return `
           export const afterWrite = async () => {};
-          export const useView = ({ topic, id }) => topic === "adminItem" ? { value: {
+          export const useView = ({ topic, id, list }) => topic === "adminItem" ? { value: {
             id, title: "Design", people: "1", members: [], invitations: [],
             org: id === "owned" ? { id: "o", name: "Studio" } : undefined,
             stations: [{ id: "s", name: "Lab", state: "offline" }]
+          } } : topic === "adminList" && list === "users" ? { value: {
+            total: 1, found: 1, filter: "all", filters: [], sort: "seen", sorts: [], more: false,
+            rows: [{ id: "u1", title: "Lin", line: "lin@example.com", marks: [] }],
           } } : {};`;
         if (id.endsWith("/admin/main.tsx")) return `
           import "../styles/index.ts";
@@ -129,4 +132,26 @@ test("the console and workspace pane show organization controls only with an ent
       }
     }
   }
+  await t.test("list searches keep literal percent escapes when typed and reloaded", async () => {
+    await page.goto("https://admin.example.com/workspaces/free?filter=all&sort=created");
+    const search = page.getByRole("searchbox");
+    const text = "report%20%2B.txt";
+    await search.fill(text);
+    await page.waitForURL((url) => url.searchParams.has("q"));
+    const url = new URL(page.url());
+    assert.equal(url.searchParams.get("q"), text);
+    assert.equal(url.searchParams.get("filter"), "all");
+    assert.equal(url.searchParams.get("sort"), "created");
+    assert.equal(await search.inputValue(), text);
+    await page.reload();
+    assert.equal(await search.inputValue(), text);
+  });
+  await t.test("switching lists never links a user as a workspace while the workspace list loads", async () => {
+    await page.goto("https://admin.example.com/workspaces/free");
+    await page.locator('nav a[href="/users"]').click();
+    assert.equal(await page.locator('main a[href="/users/u1"]').count(), 1);
+    await page.locator('nav a[href="/workspaces"]').click();
+    assert.equal(await page.locator('nav a[href="/workspaces"][aria-current="page"]').count(), 1);
+    assert.equal(await page.locator('main a[href="/workspaces/u1"]').count(), 0);
+  });
 });

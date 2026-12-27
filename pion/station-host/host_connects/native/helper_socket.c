@@ -179,9 +179,15 @@ int hc_helper_lan(void) { return 0; }
 #endif
 
 #ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
 int hc_helper_copy_symlink(const char *src, const char *dst) {
     char target[PATH_MAX];
@@ -211,13 +217,6 @@ int hc_helper_file_mode(const char *path) {
     return (int)(st.st_mode & 0777);
 }
 
-#include <dirent.h>
-#include <poll.h>
-#include <signal.h>
-#include <stdlib.h>
-#include <sys/wait.h>
-#include <time.h>
-
 static int64_t hc_mono_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -230,11 +229,86 @@ static const char *hc_errno_state(int err) {
     return "error";
 }
 
+static int hc_make_cloexec_pipe(int fds[2]) {
+#if defined(__linux__)
+    return pipe2(fds, O_CLOEXEC);
+#else
+    if (pipe(fds) != 0) return -1;
+    if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(fds[1], F_SETFD, FD_CLOEXEC) < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+#if defined(__linux__)
+static size_t hc_fmt_proc_fd(int fd, char *buf, size_t cap) {
+    static const char prefix[] = "/proc/self/fd/";
+    const size_t plen = sizeof(prefix) - 1;
+    char digits[16];
+    size_t dlen = 0;
+    unsigned int v = (unsigned int)fd;
+    if (fd < 0 || cap <= plen + 1) return 0;
+    do {
+        digits[dlen++] = (char)('0' + (v % 10U));
+        v /= 10U;
+    } while (v > 0 && dlen < sizeof(digits));
+    if (plen + dlen + 1 > cap) return 0;
+    memcpy(buf, prefix, plen);
+    for (size_t i = 0; i < dlen; ++i) {
+        buf[plen + i] = digits[dlen - 1 - i];
+    }
+    buf[plen + dlen] = '\0';
+    return plen + dlen;
+}
+#endif
+
+/* Async-signal-safe canonical path lookup for an open directory fd (no malloc/locks). */
+static const char *hc_fd_realpath(int dfd, const struct stat *st, const char *fallback, char *real, size_t cap) {
+#if defined(__APPLE__)
+    (void)st;
+    if (cap >= PATH_MAX && fcntl(dfd, F_GETPATH, real) == 0 && real[0] == '/') {
+        return real;
+    }
+    return fallback;
+#elif defined(__linux__)
+    char link_path[48];
+    if (cap < 2 || hc_fmt_proc_fd(dfd, link_path, sizeof(link_path)) == 0) {
+        return fallback;
+    }
+    ssize_t n = readlink(link_path, real, cap - 1);
+    if (n <= 0 || (size_t)n >= cap) {
+        return fallback;
+    }
+    real[n] = '\0';
+    if (real[0] != '/') {
+        return fallback;
+    }
+    struct stat check;
+    if (stat(real, &check) == 0 && check.st_dev == st->st_dev && check.st_ino == st->st_ino) {
+        return real;
+    }
+    return fallback;
+#else
+    (void)dfd;
+    (void)st;
+    (void)real;
+    (void)cap;
+    return fallback;
+#endif
+}
+
 static void hc_write_all_fd(int fd, const char *s, size_t n) {
     size_t off = 0;
     while (off < n) {
         ssize_t w = write(fd, s + off, n - off);
-        if (w <= 0) break;
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (w == 0) break;
         off += (size_t)w;
     }
 }
@@ -288,7 +362,7 @@ static int hc_wait_probe_pipe(pid_t pid, int rfd, int64_t timeout_ms, char *out,
 
 int hc_places_probe_dir(const char *path, int64_t timeout_ms, char *out, int out_cap, int *out_pid) {
     int fds[2];
-    if (pipe(fds) != 0) return -1;
+    if (hc_make_cloexec_pipe(fds) != 0) return -1;
     pid_t pid = fork();
     if (pid < 0) { close(fds[0]); close(fds[1]); return -1; }
     if (pid == 0) {
@@ -301,14 +375,19 @@ int hc_places_probe_dir(const char *path, int64_t timeout_ms, char *out, int out
         } else if (!S_ISDIR(st.st_mode)) {
             hc_write_all_fd(fds[1], "not_a_directory", 15);
         } else {
-            DIR *d = opendir(path);
-            if (!d) {
+            int dfd;
+            do {
+                dfd = open(path, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC);
+            } while (dfd < 0 && errno == EINTR);
+            if (dfd < 0) {
                 const char *s = hc_errno_state(errno);
                 hc_write_all_fd(fds[1], s, strlen(s));
             } else {
-                closedir(d);
+                struct stat fst;
+                const struct stat *id_st = fstat(dfd, &fst) == 0 ? &fst : &st;
                 char real[PATH_MAX];
-                const char *r = realpath(path, real) ? real : path;
+                const char *r = hc_fd_realpath(dfd, id_st, path, real, sizeof(real));
+                close(dfd);
                 hc_write_all_fd(fds[1], "ok\n", 3);
                 hc_write_all_fd(fds[1], r, strlen(r));
             }
@@ -316,6 +395,7 @@ int hc_places_probe_dir(const char *path, int64_t timeout_ms, char *out, int out
         close(fds[1]);
         _exit(0);
     }
+    (void)setpgid(pid, pid);
     close(fds[1]);
     if (out_pid) *out_pid = (int)pid;
     return hc_wait_probe_pipe(pid, fds[0], timeout_ms, out, out_cap);
@@ -323,7 +403,7 @@ int hc_places_probe_dir(const char *path, int64_t timeout_ms, char *out, int out
 
 int hc_places_probe_copy(const char *from, const char *to, int64_t most, int64_t timeout_ms, char *out, int out_cap, int *out_pid) {
     int fds[2];
-    if (pipe(fds) != 0) return -1;
+    if (hc_make_cloexec_pipe(fds) != 0) return -1;
     pid_t pid = fork();
     if (pid < 0) { close(fds[0]); close(fds[1]); return -1; }
     if (pid == 0) {
@@ -338,12 +418,18 @@ int hc_places_probe_copy(const char *from, const char *to, int64_t most, int64_t
         } else if ((int64_t)st.st_size > most) {
             hc_write_all_fd(fds[1], "too_large", 9);
         } else {
-            int in_fd = open(from, O_RDONLY);
+            int in_fd;
+            do {
+                in_fd = open(from, O_RDONLY | O_CLOEXEC);
+            } while (in_fd < 0 && errno == EINTR);
             if (in_fd < 0) {
                 const char *s = hc_errno_state(errno);
                 hc_write_all_fd(fds[1], s, strlen(s));
             } else {
-                int out_fd = open(to, O_WRONLY | O_CREAT | O_EXCL, 0644);
+                int out_fd;
+                do {
+                    out_fd = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+                } while (out_fd < 0 && errno == EINTR);
                 if (out_fd < 0) {
                     const char *s = hc_errno_state(errno);
                     hc_write_all_fd(fds[1], s, strlen(s));
@@ -388,6 +474,7 @@ int hc_places_probe_copy(const char *from, const char *to, int64_t most, int64_t
         close(fds[1]);
         _exit(0);
     }
+    (void)setpgid(pid, pid);
     close(fds[1]);
     if (out_pid) *out_pid = (int)pid;
     return hc_wait_probe_pipe(pid, fds[0], timeout_ms, out, out_cap);
@@ -395,14 +482,19 @@ int hc_places_probe_copy(const char *from, const char *to, int64_t most, int64_t
 
 int hc_places_probe_exec(const char *cmd, const char *arg1, const char *arg2, int64_t timeout_ms, char *out, int out_cap, int *out_pid) {
     int fds[2];
-    if (pipe(fds) != 0) return -1;
+    if (hc_make_cloexec_pipe(fds) != 0) return -1;
     pid_t pid = fork();
     if (pid < 0) { close(fds[0]); close(fds[1]); return -1; }
     if (pid == 0) {
         setpgid(0, 0);
         close(fds[0]);
-        dup2(fds[1], STDOUT_FILENO);
-        close(fds[1]);
+        if (fds[1] != STDOUT_FILENO) {
+            if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(127);
+            close(fds[1]);
+        } else {
+            int fdflags = fcntl(STDOUT_FILENO, F_GETFD, 0);
+            if (fdflags >= 0) (void)fcntl(STDOUT_FILENO, F_SETFD, fdflags & ~FD_CLOEXEC);
+        }
         char *argv[4];
         argv[0] = (char *)cmd;
         argv[1] = arg1 && arg1[0] ? (char *)arg1 : NULL;
@@ -411,6 +503,7 @@ int hc_places_probe_exec(const char *cmd, const char *arg1, const char *arg2, in
         execv(cmd, argv);
         _exit(127);
     }
+    (void)setpgid(pid, pid);
     close(fds[1]);
     if (out_pid) *out_pid = (int)pid;
     return hc_wait_probe_pipe(pid, fds[0], timeout_ms, out, out_cap);

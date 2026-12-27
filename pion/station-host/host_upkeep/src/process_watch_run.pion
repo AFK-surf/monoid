@@ -183,13 +183,13 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
   let h = ProcessWatchHandle::new(ASKS_MOST)
   let os_name = station_sys::os_name()
   if os_name == "linux" {
-    spawn(s, fn() -> Unit { host_mesh::owner_thread("kmsg", fn() -> Unit { run_kmsg_follower(w, h, token) }) })
+    spawn(s, fn() -> Unit { host_mesh::owner_thread(s, "kmsg", fn(s : Scope) -> Unit { run_kmsg_follower(w, h, token) }) })
   }
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("process_watch", fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread(s, "process_watch", fn(s : Scope) -> Unit {
     let lp = WatchLoop::new()
     let paused_file = data + "/run/paused-commands.json"
     let warn = fn(msg : String) -> Unit { io_eprintln(w, msg) }
-    let ports = production_pressure_ports(w, data, token, paused_file, warn)
+    let ports = production_pressure_ports(w, data, token, paused_file, warn, on_need_dir=fn() -> Unit { h.signal_need_session_dir() })
     let mut last_oom_seen : Option[(Int64, Seen)] = None
     start_process_watch_loop(
       h,
@@ -206,11 +206,11 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
           _ => None
         }
         last_oom_seen = None
-        look_once(w, data, token, lp.watch, app_bundles=Some(lp.app_bundles), io_scope=Some(s), watch_db=Some(lp.watch_db), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_need_sandbox_names=fn() -> Unit { h.signal_need_sandbox_names() }, on_seen=on_seen, reused_seen=reused)
+        look_once(w, data, token, lp.watch, app_bundles=Some(lp.app_bundles), bundle_reads=Some(lp.bundle_reads), watch_db=Some(lp.watch_db), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_need_sandbox_names=fn() -> Unit { h.signal_need_sandbox_names() }, on_seen=on_seen, reused_seen=reused)
       },
       fn(on_seen : (Seen) -> Unit) -> Unit {
         last_oom_seen = None
-        oom_sample_once(w, data, token, lp.watch, app_bundles=Some(lp.app_bundles), io_scope=Some(s), watch_db=Some(lp.watch_db), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_need_sandbox_names=fn() -> Unit { h.signal_need_sandbox_names() }, on_seen=fn(seen : Seen) -> Unit {
+        oom_sample_once(w, data, token, lp.watch, app_bundles=Some(lp.app_bundles), bundle_reads=Some(lp.bundle_reads), watch_db=Some(lp.watch_db), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_need_sandbox_names=fn() -> Unit { h.signal_need_sandbox_names() }, on_seen=fn(seen : Seen) -> Unit {
           last_oom_seen = Some((clock_now_ms(w), seen))
           on_seen(seen)
         })
@@ -222,11 +222,12 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
           h,
           lp.watch,
           now,
-          fn(alive : Array[Int]) -> Option[String] { resolve_session_by_proc_cwd(data, alive, watch_db=Some(lp.watch_db)) },
+          fn(alive : Array[Int]) -> Option[String] { resolve_session_by_proc_cwd(data, alive, watch_db=Some(lp.watch_db), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }) },
           fn() -> (Option[Int64], Int64) { read_mem_free_total() },
           warn,
         )
       },
+      io_scope=Some(s),
     )
     // (the watch's thread alone used it: closed as the thread ends)
     lp.watch_db.close()
@@ -420,9 +421,23 @@ fn ProcessWatchHandle::notify_followers(self : ProcessWatchHandle, watch : Proce
 // The looks' timing (watch.ts `want`): `due` the next look (-1: none going); those waiting are answered after it.
 struct PendingKill { pid : Int; command : String; start_id : String; session : String; due : Int64 }
 
-struct WatchLoop { watch : ProcessWatch; app_bundles : AppBundles; pressure : MemoryPressureWatch; waiting : Array[host_http::Pending]; mut wanted_at : Int64; mut due : Int64; mut oom_due : Int64; kills : Array[PendingKill]; watch_db : WatchDb }
+struct WatchLoop { watch : ProcessWatch; app_bundles : AppBundles; bundle_reads : Array[(String, String)]; pressure : MemoryPressureWatch; waiting : Array[host_http::Pending]; mut wanted_at : Int64; mut due : Int64; mut oom_due : Int64; kills : Array[PendingKill]; watch_db : WatchDb }
 
-fn WatchLoop::new() -> WatchLoop { WatchLoop::{watch:ProcessWatch::new(),app_bundles:AppBundles::new(),pressure:MemoryPressureWatch::new(),waiting:[],wanted_at:-1L,due:-1L,oom_due:-1L,kills:[],watch_db:WatchDb::new()} }
+fn WatchLoop::new() -> WatchLoop { WatchLoop::{watch:ProcessWatch::new(),app_bundles:AppBundles::new(),bundle_reads:[],pressure:MemoryPressureWatch::new(),waiting:[],wanted_at:-1L,due:-1L,oom_due:-1L,kills:[],watch_db:WatchDb::new()} }
+
+// The bundles' files a look asked for (`bundle_reads`: path, bundle), each read on a thread of its own in `s`.
+fn WatchLoop::start_bundle_reads(self : WatchLoop, s : Scope) -> Unit {
+  for read in self.bundle_reads {
+    let (path, bundle) = read
+    let bundles = self.app_bundles
+    spawn(s, fn() -> Unit { host_mesh::owner_thread(s, "app_bundle_read", fn(_ : Scope) -> Unit {
+      if let Ok(b) = station_sys::read_file_strict(path) {
+        bundles.loaded(bundle, b.to_string())
+      }
+    }) })
+  }
+  self.bundle_reads.clear()
+}
 
 // When the thread is next due by itself: the next look, periodic OOM sample, or an end's SIGKILL (-1: none).
 fn WatchLoop::next_due(self : WatchLoop) -> Int64 {
@@ -480,7 +495,7 @@ fn WatchLoop::wake_followers(self : WatchLoop, now : Int64, look : () -> Unit, n
   self.due = if fresh { now + LOOK_MS } else { now + FIRST_MS }
 }
 
-fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64, look : () -> Unit, chores : () -> Unit = fn() -> Unit { () }, on_start : () -> Unit = fn() -> Unit { () }, oom_sample : Option[() -> Unit] = None, on_close : () -> Unit = fn() -> Unit { () }) -> Unit {
+fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64, look : () -> Unit, chores : () -> Unit = fn() -> Unit { () }, on_start : () -> Unit = fn() -> Unit { () }, oom_sample : Option[() -> Unit] = None, on_close : () -> Unit = fn() -> Unit { () }, io_scope : Option[Scope] = None) -> Unit {
   let notify = fn() -> Unit { h.notify_followers(lp.watch) }
   on_start()
   if oom_sample.is_some() { lp.oom_due = now() }
@@ -497,6 +512,7 @@ fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64
     } else {
       lp.oom_due_now(now(), oom_sample)
     }
+    if let Some(s) = io_scope { lp.start_bundle_reads(s) }
     chores()
     let at = now()
     let due = lp.next_due()
@@ -522,12 +538,12 @@ fn answer(waiting : Array[host_http::Pending], watch : ProcessWatch) -> Unit {
 }
 
 fn net_bytes() -> Option[(Double, Double)] {
-  let rx = ptr_alloc(8L)
-  let tx = ptr_alloc(8L)
-  let ok = upkeep_net_bytes(rx, tx) == 0
-  let got = if ok { Some((ptr_read_f64(rx, 0L), ptr_read_f64(tx, 0L))) } else { None }
-  ptr_free(rx)
-  ptr_free(tx)
+  let rx = unsafe { ptr_alloc(8L) }
+  let tx = unsafe { ptr_alloc(8L) }
+  let ok = unsafe { upkeep_net_bytes(rx, tx) } == 0
+  let got = if ok { Some((unsafe { ptr_read_f64(rx, 0L) }, unsafe { ptr_read_f64(tx, 0L) })) } else { None }
+  unsafe { ptr_free(rx) }
+  unsafe { ptr_free(tx) }
   got
 }
 
@@ -730,36 +746,20 @@ fn resolve_runner_sessions(db : sql_db::Db, runner_ids : Array[String], on_need_
   Ok(out)
 }
 
-// Reads live runner files in `<data>/run/runners`: `(runner_pid, child_pid, id)`.
-fn read_live_runners(w : World, data : String) -> Array[(Int, Int, String)] {
-  let out : Array[(Int, Int, String)] = []
-  let dir = data + "/run/runners"
-  for name in station_sys::read_dir(dir).unwrap_or([]) {
-    if !name.ends_with(".json") { continue }
-    let j = match fs_read(w, dir + "/" + name) { Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => continue }; Err(_) => continue }
-    let num = fn(k : String) -> Int { match base_codec::json_get(j, k) { Some(Num(d, _)) => d.to_int(); _ => 0 } }
-    let runner = num("runner")
-    if runner <= 0 || station_sys::proc_kill(runner, 0, false) != 0 { continue }
-    let id = match base_codec::json_get(j, "id") { Some(Str(s)) => s; _ => "" }
-    out.push((runner, num("pid"), id))
-  }
-  out
-}
-
 fn read_mem_free_total() -> (Option[Int64], Int64) {
-  let a = ptr_alloc(8L)
-  let t = ptr_alloc(8L)
-  let p = ptr_alloc(8L)
-  let some = ptr_alloc(8L)
-  let anon = ptr_alloc(8L)
-  upkeep_read_memory("/proc/meminfo".as_cstr(), "".as_cstr(), a, t, p, some, anon)
-  let avail_kb = ptr_read_i64(a, 0L)
-  let total_kb = ptr_read_i64(t, 0L)
-  ptr_free(anon)
-  ptr_free(some)
-  ptr_free(p)
-  ptr_free(t)
-  ptr_free(a)
+  let a = unsafe { ptr_alloc(8L) }
+  let t = unsafe { ptr_alloc(8L) }
+  let p = unsafe { ptr_alloc(8L) }
+  let some = unsafe { ptr_alloc(8L) }
+  let anon = unsafe { ptr_alloc(8L) }
+  unsafe { upkeep_read_memory("/proc/meminfo".as_cstr(), "".as_cstr(), a, t, p, some, anon) }
+  let avail_kb = unsafe { ptr_read_i64(a, 0L) }
+  let total_kb = unsafe { ptr_read_i64(t, 0L) }
+  unsafe { ptr_free(anon) }
+  unsafe { ptr_free(some) }
+  unsafe { ptr_free(p) }
+  unsafe { ptr_free(t) }
+  unsafe { ptr_free(a) }
   let free_b = if avail_kb >= 0L { Some(avail_kb * 1024L) } else { None }
   let total_b = if total_kb > 0L { total_kb * 1024L } else { 0L }
   (free_b, total_b)
@@ -767,12 +767,32 @@ fn read_mem_free_total() -> (Option[Int64], Int64) {
 
 let ARCHIVED_DIR_CACHE_CAP : Int = 4096
 
+/// The archived session (or none) each directory was found to be of. A directory's first answer stays. Any thread may
+/// ask: the lock is held for the map alone, never while the store is read.
 struct ArchivedDirCache {
-  entries : station_common::BoundedFifoMap[Option[String]]
+  entries : Mutex[station_common::BoundedFifoMap[Option[String]]]
 }
 
 fn ArchivedDirCache::new() -> ArchivedDirCache {
-  ArchivedDirCache::{ entries: station_common::BoundedFifoMap::new(ARCHIVED_DIR_CACHE_CAP) }
+  ArchivedDirCache::{ entries: Mutex::new(station_common::BoundedFifoMap::new(ARCHIVED_DIR_CACHE_CAP)) }
+}
+
+fn ArchivedDirCache::get(self : ArchivedDirCache, dir : String) -> Option[Option[String]] {
+  self.entries.with_lock(fn(m) { m.get(dir) })
+}
+
+/// Keeps `found_key` for `dir` unless an answer is kept there already (another thread read the store too), and gives the
+/// one kept.
+fn ArchivedDirCache::keep_first(self : ArchivedDirCache, dir : String, found_key : Option[String]) -> Option[String] {
+  self.entries.with_lock(fn(m) {
+    match m.get(dir) {
+      Some(kept) => kept
+      None => {
+        let _ = m.put(dir, found_key)
+        found_key
+      }
+    }
+  })
 }
 
 fn dir_matches_prefix(dir : String, root : String) -> Bool {
@@ -802,31 +822,26 @@ fn fallback_session_in_rows(rows : Array[Map[String, base_codec::Json]], dir : S
   best_key
 }
 
-fn archived_cache_put(cache : ArchivedDirCache, dir : String, found_key : Option[String]) -> Unit {
-  let _ = cache.entries.put(dir, found_key)
-}
-
 /// Resolves the session owning `dir` (`jobs/memory.ts` `sessionAt`):
 /// a live directory match always wins over any cached archived answer, while a non-live (archived/none)
 /// answer is retained in `cache` across subsequent delete/reinsert of archived sessions.
 /// When the directory index is unready or dirty (> 64 rows), falls back to scanning live sessions first
 /// and then cached/archived sessions (matching `sessionIn(store.liveSessions(), dir) ?? elsewhere(dir)`).
-fn session_at_dir(db : sql_db::Db, dir : String, cache : ArchivedDirCache) -> Option[String] {
+fn session_at_dir(db : sql_db::Db, dir : String, cache : ArchivedDirCache, on_need_dir : () -> Unit = fn() -> Unit { () }) -> Option[String] {
   match station_store::session_directory_lookup(db, dir) {
     Ok(Some(res)) => {
       if res.live {
         return match res.key { Some(k) if k != "" => Some(k); _ => None }
       }
-      match cache.entries.get(dir) {
+      match cache.get(dir) {
         Some(cached) => cached
         None => {
-          let found_key : Option[String] = match res.key { Some(k) if k != "" => Some(k); _ => None }
-          archived_cache_put(cache, dir, found_key)
-          found_key
+          cache.keep_first(dir, match res.key { Some(k) if k != "" => Some(k); _ => None })
         }
       }
     }
     Ok(None) => {
+      on_need_dir()
       // Index unready or dirty > 64: live sessions take precedence, else cached/archived fallback.
       let live_rows = match db.all("SELECT key, workspace, cwd FROM sessions WHERE archived_at IS NULL ORDER BY last_active_at DESC, key DESC", []) {
         Ok(rs) => rs
@@ -836,16 +851,14 @@ fn session_at_dir(db : sql_db::Db, dir : String, cache : ArchivedDirCache) -> Op
         Some(k) => return Some(k)
         None => ()
       }
-      match cache.entries.get(dir) {
+      match cache.get(dir) {
         Some(cached) => cached
         None => {
           let arch_rows = match db.all("SELECT key, workspace, cwd FROM sessions WHERE archived_at IS NOT NULL ORDER BY last_active_at DESC, key DESC", []) {
             Ok(rs) => rs
             Err(_) => []
           }
-          let found_key = fallback_session_in_rows(arch_rows, dir)
-          archived_cache_put(cache, dir, found_key)
-          found_key
+          cache.keep_first(dir, fallback_session_in_rows(arch_rows, dir))
         }
       }
     }
@@ -855,24 +868,27 @@ fn session_at_dir(db : sql_db::Db, dir : String, cache : ArchivedDirCache) -> Op
 
 let PROC_CWD_ARCHIVED_CACHE : Mutex[Map[String, ArchivedDirCache]] = Mutex::new(Map::new())
 
-fn resolve_session_by_proc_cwd(data : String, alive_pids : Array[Int], watch_db : Option[WatchDb] = None) -> Option[String] {
-  if alive_pids.length() == 0 { return None }
-  let cache = {
-    // (a cache is a handle of its own lock, shared by design)
-    let created = ArchivedDirCache::new()
-    let mut c = created
-    PROC_CWD_ARCHIVED_CACHE.with_lock(fn(m) {
-      match m.get(data) {
-        Some(existing) => c = existing
-        None => m.set(data, created)
+/// The cache of the store under `data`, one for the process.
+fn archived_dir_cache_of(data : String) -> ArchivedDirCache {
+  PROC_CWD_ARCHIVED_CACHE.with_lock(fn(m) {
+    match m.get(data) {
+      Some(existing) => existing
+      None => {
+        let made = ArchivedDirCache::new()
+        m.set(data, made)
+        made
       }
-    })
-    c
-  }
+    }
+  })
+}
+
+fn resolve_session_by_proc_cwd(data : String, alive_pids : Array[Int], watch_db : Option[WatchDb] = None, on_need_dir : () -> Unit = fn() -> Unit { () }) -> Option[String] {
+  if alive_pids.length() == 0 { return None }
+  let cache = archived_dir_cache_of(data)
   let got = watch_with_db(watch_db, data, fn(db : sql_db::Db) -> Result[Option[String], sql_db::SqlError] {
     for pid in alive_pids {
       let dir = match station_sys::readlink("/proc/" + pid.to_string() + "/cwd") { Some(d) if d != "" => d; _ => continue }
-      match session_at_dir(db, dir, cache) {
+      match session_at_dir(db, dir, cache, on_need_dir=on_need_dir) {
         Some(k) if k != "" => return Ok(Some(k))
         _ => ()
       }
@@ -914,11 +930,11 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
   let r = match opened { Ok(x) => x; Err(_) => return }
   let cap = 8192
-  let buf = ptr_alloc(cap.to_int64())
+  let buf = unsafe { ptr_alloc(cap.to_int64()) }
   let mut quick = 0
   let mut started_once = false
   while !host_runtime::cancelled(token) {
-    let fd = upkeep_kmsg_open()
+    let fd = unsafe { upkeep_kmsg_open() }
     if fd < 0 {
       if !started_once { break }
       quick = quick + 1
@@ -929,7 +945,7 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
     }
     started_once = true
     if !r.add(w, fd, fd, net::EV_READ) {
-      upkeep_kmsg_close(fd)
+      unsafe { upkeep_kmsg_close(fd) }
       break
     }
     let mut records = 0
@@ -942,12 +958,12 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
           Cancelled => { stop = true; break }
           Source(_, _) => {
             while !host_runtime::cancelled(token) {
-              let n = upkeep_kmsg_read(fd, buf, cap)
+              let n = unsafe { upkeep_kmsg_read(fd, buf, cap) }
               if n == 0 { break }
               if n == -2 || n == -3 { continue }
               if n < 0 { failed = true; stop = true; break }
               let raw = Bytes::new(n)
-              for i in 0..<n { raw[i] = ptr_read_u8(buf, i.to_int64()) as Byte }
+              for i in 0..<n { raw[i] = unsafe { ptr_read_u8(buf, i.to_int64()) } as Byte }
               let line = raw.to_string()
               if kmsg_is_fresh_record(line, heard_to) {
                 records = records + 1
@@ -967,14 +983,14 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
       if stop { break }
     }
     r.remove(w, fd)
-    upkeep_kmsg_close(fd)
+    unsafe { upkeep_kmsg_close(fd) }
     if !failed || host_runtime::cancelled(token) { break }
     quick = kmsg_next_quick(quick, records)
     if quick > 5 { break }
     // timer: a retry after a transient /dev/kmsg failure, with exponential backoff
     let _ = r.wait(w, 1000 << quick)
   }
-  ptr_free(buf)
+  unsafe { ptr_free(buf) }
   r.close(w)
 }
 
@@ -1009,22 +1025,16 @@ fn seen_now(
   data : String,
   token : host_runtime::CancelToken,
   app_bundles : Option[AppBundles] = None,
-  io_scope : Option[Scope] = None,
+  bundle_reads : Option[Array[(String, String)]] = None,
   watch_db : Option[WatchDb] = None,
   on_need_dir : () -> Unit = fn() -> Unit { () },
   on_need_process_jobs : () -> Unit = fn() -> Unit { () },
   on_need_sandbox_names : () -> Unit = fn() -> Unit { () },
 ) -> Option[Seen] {
   let table = ps_table(w, token)?
-  let is_app = match (app_bundles, io_scope) {
-    (Some(bundles), Some(io_s)) if station_sys::os_name() == "darwin" => fn(cmd : String) -> Bool {
-      bundles.check_bundle(cmd, fn(path : String, bundle : String) -> Unit {
-        spawn(io_s, fn() -> Unit { host_mesh::owner_thread("app_bundle_read", fn() -> Unit {
-          if let Ok(b) = station_sys::read_file_strict(path) {
-            bundles.loaded(bundle, b.to_string())
-          }
-        }) })
-      })
+  let is_app = match (app_bundles, bundle_reads) {
+    (Some(bundles), Some(reads)) if station_sys::os_name() == "darwin" => fn(cmd : String) -> Bool {
+      bundles.check_bundle(cmd, fn(path : String, bundle : String) -> Unit { reads.push((path, bundle)) })
     }
     _ => fn(_ : String) -> Bool { false }
   }
@@ -1040,13 +1050,15 @@ fn seen_of(
   w : World,
   data : String,
   table : Array[WatchedProc],
-  live_runners : Array[(Int, Int, String)],
+  live_runners : Array[LiveRunner],
   args_of : () -> Map[Int, String],
   is_app : (String) -> Bool = fn(_ : String) -> Bool { false },
   watch_db : Option[WatchDb] = None,
   on_need_dir : () -> Unit = fn() -> Unit { () },
   on_need_process_jobs : () -> Unit = fn() -> Unit { () },
   on_need_sandbox_names : () -> Unit = fn() -> Unit { () },
+  fd_link : (Int, Int) -> Option[String] = runner_fd_link,
+  self_pid : Int = unsafe { getpid() },
 ) -> Seen {
   let at = clock_now_ms(w)
   let mut jobs : Array[(String, Int)] = []
@@ -1054,17 +1066,22 @@ fn seen_of(
   let places : Array[(String, String)] = []
   let home = station_sys::env_homedir()
   let runner_ids : Array[String] = []
-  for lr in live_runners { if lr.2 != "" { runner_ids.push(lr.2) } }
+  for lr in live_runners { if lr.id != "" { runner_ids.push(lr.id) } }
   let mut runner_sessions : Map[String, String] = Map::new()
   let mut arg_owners : Option[Map[String, String]] = None
   let mut args : Map[Int, String] = Map::new()
   // (this process, and its launcher where its parent is one: a shell's or launchd's all under it is not the station's)
-  let station = [getpid()]
+  let station = [self_pid]
   let ppid = station_sys::proc_ppid()
   for p in table { if p.pid == ppid && ppid > 1 && program_of(p.command).starts_with("stillfail") { station.push(ppid) } }
+  let launched = launch_socket_agents(table, live_runners, self_pid, fd_link)
   let runners_of = fn(found : Map[String, String]) -> Array[RunnerSeen] {
     let out : Array[RunnerSeen] = []
-    for lr in live_runners { out.push(RunnerSeen::{ runner: lr.0, pid: lr.1, session: found.get(lr.2) }) }
+    for lr in live_runners { out.push(RunnerSeen::{ runner: lr.runner, pid: lr.pid, session: found.get(lr.id) }) }
+    for pair in launched {
+      let (lr, pid) = pair
+      out.push(RunnerSeen::{ runner: lr.runner, pid: pid, session: found.get(lr.id) })
+    }
     out
   }
   let mut seeded : Option[WhoseSeed] = None
@@ -1129,8 +1146,8 @@ fn seen_of(
 }
 
 // Lightweight background OOM unit snapshot (WATCH_MS = 10s on Linux, independent of `/resources` page opens).
-fn oom_sample_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, app_bundles : Option[AppBundles] = None, io_scope : Option[Scope] = None, watch_db : Option[WatchDb] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_need_sandbox_names : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }) -> Unit {
-  let seen = match seen_now(w, data, token, app_bundles=app_bundles, io_scope=io_scope, watch_db=watch_db, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names) { Some(s) => s; None => return }
+fn oom_sample_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, app_bundles : Option[AppBundles] = None, bundle_reads : Option[Array[(String, String)]] = None, watch_db : Option[WatchDb] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_need_sandbox_names : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }) -> Unit {
+  let seen = match seen_now(w, data, token, app_bundles=app_bundles, bundle_reads=bundle_reads, watch_db=watch_db, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names) { Some(s) => s; None => return }
   watch.record_oom_snapshot(seen.at, seen.table, seen.whose, seen.own, seen.jobs_info)
   on_seen(seen)
 }
@@ -1138,10 +1155,10 @@ fn oom_sample_once(w : World, data : String, token : host_runtime::CancelToken, 
 // One look: the machine's table, the store's running jobs and live chats, the runners, what each used.
 // When `reused_seen` carries the snapshot `oom_sample_once` just collected, skip the duplicate `seen_now` pass and
 // skip re-invoking `on_seen` so pressure recovery hysteresis is not ticked twice.
-fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, app_bundles : Option[AppBundles] = None, io_scope : Option[Scope] = None, watch_db : Option[WatchDb] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_need_sandbox_names : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }, reused_seen : Option[Seen] = None) -> Unit {
+fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, app_bundles : Option[AppBundles] = None, bundle_reads : Option[Array[(String, String)]] = None, watch_db : Option[WatchDb] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_need_sandbox_names : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }, reused_seen : Option[Seen] = None) -> Unit {
   let (seen, already_seen) = match reused_seen {
     Some(s) => (s, true)
-    None => match seen_now(w, data, token, app_bundles=app_bundles, io_scope=io_scope, watch_db=watch_db, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names) { Some(s) => (s, false); None => return }
+    None => match seen_now(w, data, token, app_bundles=app_bundles, bundle_reads=bundle_reads, watch_db=watch_db, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names) { Some(s) => (s, false); None => return }
   }
   let mine : Array[WatchedProc] = []
   let pids : Array[Int] = []

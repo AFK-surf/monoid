@@ -196,6 +196,101 @@ export class Pairing extends ProductionPairing {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, isolatedEnv(env));
   }
+  #alarmGate: Promise<void> | null = null;
+  #letAlarm: (() => void) | null = null;
+  #alarmHeld: Promise<void> | null = null;
+  #markAlarmHeld: (() => void) | null = null;
+  #failAlarmOnce = false;
+  #tellGate: Promise<void> | null = null;
+  #letTell: (() => void) | null = null;
+  #tellHeld: Promise<void> | null = null;
+  #markTellHeld: (() => void) | null = null;
+  #failTells = 0;
+  /** Holds the next `scheduleAlarm` call before it reaches storage until `letAlarm()`. */
+  holdNextAlarm() {
+    this.#alarmGate = new Promise<void>((resolve) => (this.#letAlarm = resolve));
+    this.#alarmHeld = new Promise<void>((resolve) => (this.#markAlarmHeld = resolve));
+  }
+  alarmHeld() {
+    return this.#alarmHeld ?? Promise.resolve();
+  }
+  letAlarm() {
+    this.#letAlarm?.();
+    this.#letAlarm = null;
+  }
+  /** Rejects the next `scheduleAlarm` call once. */
+  failNextAlarm() {
+    this.#failAlarmOnce = true;
+  }
+  /** Holds the next `tell` call before delivery until `letTell()`. */
+  holdNextTell() {
+    this.#tellGate = new Promise<void>((resolve) => (this.#letTell = resolve));
+    this.#tellHeld = new Promise<void>((resolve) => (this.#markTellHeld = resolve));
+  }
+  tellHeld() {
+    return this.#tellHeld ?? Promise.resolve();
+  }
+  letTell() {
+    this.#letTell?.();
+    this.#letTell = null;
+  }
+  /** Rejects the next `times` `tell` calls. */
+  failNextTell(times = 1) {
+    this.#failTells = times;
+  }
+  getAlarm() {
+    return this.ctx.storage.getAlarm();
+  }
+  #logged: Record<string, string | number | undefined>[] = [];
+  /** What it put in the log so far. */
+  logged() {
+    return this.#logged;
+  }
+  protected override log(fields: Record<string, string | number | undefined>): void {
+    this.#logged.push(fields);
+  }
+  /** Its deadline come: the clock is the test's to move. */
+  async rings() {
+    await this.ctx.storage.deleteAlarm();
+    return this.alarm();
+  }
+  /** Runs `rings()` inside the DO and returns the thrown error message, or null when it resolved. */
+  async ringsCatching(): Promise<string | null> {
+    try {
+      await this.rings();
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+  protected override async tell(sub: string, frame: string): Promise<void> {
+    if (this.#failTells > 0) {
+      this.#failTells--;
+      throw new Error("tell_failed");
+    }
+    const gate = this.#tellGate;
+    if (gate) {
+      this.#tellGate = null;
+      this.#markTellHeld?.();
+      this.#markTellHeld = null;
+      await gate;
+    }
+    await super.tell(sub, frame);
+  }
+  protected override async scheduleAlarm(atMs: number): Promise<void> {
+    if (this.#failAlarmOnce) {
+      this.#failAlarmOnce = false;
+      throw new Error("alarm_failed");
+    }
+    const gate = this.#alarmGate;
+    if (gate) {
+      this.#alarmGate = null;
+      this.#markAlarmHeld?.();
+      this.#markAlarmHeld = null;
+      await gate;
+    }
+    await super.scheduleAlarm(atMs);
+  }
 }
 
 export class RelayLoad extends ProductionRelayLoad {
@@ -403,6 +498,18 @@ export class Directory extends ProductionDirectory {
   override isStation(station: string): boolean {
     this.#losing.call();
     return super.isStation(station);
+  }
+  #stationStateFails = 0;
+  /** The next `times` calls of `stationState` throw a non-retryable error. */
+  failStationState(times: number) {
+    this.#stationStateFails = times;
+  }
+  override stationState(station: string): string | null {
+    if (this.#stationStateFails > 0) {
+      this.#stationStateFails--;
+      throw new Error("stationState failed (test)");
+    }
+    return super.stationState(station);
   }
   #readLosing = new Losing();
   /** The next calls of `workspace`, `credentialDevice` and `me` fail. */
@@ -804,6 +911,43 @@ export class Directory extends ProductionDirectory {
     this.#holdingTarget = null;
     this.#lateSend.go();
   }
+  #lateRevoke = new LateOpening();
+  #revokingSub: string | null = null;
+  #revokeWasBlocked: boolean | null = null;
+  #upsertDuringRevoke = false;
+  holdRevokeSessions() {
+    this.#lateRevoke = new LateOpening();
+    this.#lateRevoke.hold();
+    this.#revokingSub = null;
+    this.#revokeWasBlocked = null;
+    this.#upsertDuringRevoke = false;
+  }
+  revokeSessionsHeld() {
+    return this.#lateRevoke.held();
+  }
+  letRevokeSessions() {
+    this.#lateRevoke.go();
+  }
+  revokeRaceInfo() {
+    return {
+      wasBlocked: this.#revokeWasBlocked,
+      upsertDuringRevoke: this.#upsertDuringRevoke,
+    };
+  }
+  override async revokeSessions(sub: string, sids: string[] | null): Promise<void> {
+    const id = this.env.ACCOUNTS.idFromName(sub).toString();
+    this.#revokingSub = sub;
+    this.#revokeWasBlocked = (accountBlocking.get(id) ?? 0) > 0;
+    try {
+      await this.#lateRevoke.through(super.revokeSessions(sub, sids));
+    } finally {
+      if (this.#revokingSub === sub) this.#revokingSub = null;
+    }
+  }
+  override upsertUser(identity: Parameters<ProductionDirectory["upsertUser"]>[0], proof?: Parameters<ProductionDirectory["upsertUser"]>[1]): void {
+    if (this.#revokingSub === identity.sub) this.#upsertDuringRevoke = true;
+    super.upsertUser(identity, proof);
+  }
   watchSend(target: string) {
     this.#sentResults.delete(target);
   }
@@ -1072,6 +1216,25 @@ export class Directory extends ProductionDirectory {
   resetProvisionKeysMigration() {
     this.ctx.storage.sql.exec("DELETE FROM migrations WHERE name = 'provision_keys_workspace_level'");
   }
+  /** Simulates pre-migration feedback rows lacking `chat_workspace` (plus an optional raw truncated-context row). */
+  resetFeedbackChatWorkspaceMigration(rawRow?: { station: string; workspace: string; context: string | null }) {
+    this.ctx.storage.sql.exec("UPDATE feedback SET chat_workspace = NULL");
+    if (rawRow) {
+      const nextNum = ((this.ctx.storage.sql.exec("SELECT MAX(number) AS n FROM feedback").toArray()[0]?.n as number | null) ?? 0) + 1;
+      const now = nowSeconds();
+      const id = `01LEGACYFB${String(nextNum).padStart(16, "0")}`;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO feedback (id, number, key, channel, sender, station, workspace, chat_workspace, account, title, body, area, reporter, context, logs, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'stable', 'legacy-raw', ?, ?, NULL, NULL, 'truncated context', 'body', 'station', '', ?, NULL, 'new', ?, ?)`,
+        id, nextNum, `legacy-raw-${nextNum}`, rawRow.station, rawRow.workspace, rawRow.context, now, now,
+      );
+      this.ctx.storage.sql.exec(
+        "INSERT INTO feedback_replies (id, feedback, author, by, text, created_at) VALUES (?, ?, 'team', 'team@example.test', 'reply', ?)",
+        `01LEGACYRP${String(nextNum).padStart(16, "0")}`, id, now,
+      );
+    }
+    this.ctx.storage.sql.exec("DELETE FROM migrations WHERE name = 'feedback-chat-workspace'");
+  }
   /** `n` stations more listed in a workspace (none of them a machine), to reach its limit without enrolling each. */
   fillStations(workspace: string, n: number) {
     for (let i = 0; i < n; i++) this.ctx.storage.sql.exec("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES (?, ?, ?, ?, ?)", workspace, String(i).padStart(64, "f"), `filler ${i}`, nowSeconds(), "test");
@@ -1079,6 +1242,31 @@ export class Directory extends ProductionDirectory {
   /** `n` rigs more listed in a workspace (none of them a machine), to reach its rig limit without enrolling each. */
   fillRigs(workspace: string, n: number, by = "test") {
     for (let i = 0; i < n; i++) this.ctx.storage.sql.exec("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig) VALUES (?, ?, ?, ?, ?, 1)", workspace, String(i).padStart(64, "e"), `filler-rig ${i}`, nowSeconds(), by);
+  }
+  /** Seeds `n` team-replied station feedback reports in one DO RPC using real `addFeedback` + `replyToFeedback`. */
+  seedRepliedFeedback(station: string, homeWorkspace: string, chatWorkspace: string, n: number, prefix = "seed") {
+    const replies: { id: string; number: number; replyId: string }[] = [];
+    for (let i = 0; i < n; i++) {
+      const made = this.addFeedback({
+        key: `${prefix}-${i}`,
+        channel: "stable",
+        sender: `${prefix}-sender-${Math.floor(i / 20)}`,
+        station,
+        workspace: homeWorkspace,
+        account: null,
+        title: `${prefix} report ${i}`,
+        body: `body ${i}`,
+        area: "station",
+        reporter: "",
+        context: JSON.stringify({ session: `chat:${prefix}-${i}`, workspace: chatWorkspace }),
+        logs: null,
+      });
+      if (!made) throw new Error(`seedRepliedFeedback rate-limited at ${i}`);
+      const ans = this.replyToFeedback(made.id, "team@example.test", `reply ${i}`);
+      if ("undeliverable" in ans) throw new Error(`seedRepliedFeedback undeliverable: ${ans.undeliverable}`);
+      replies.push({ id: made.id, number: made.number, replyId: ans.id });
+    }
+    return replies;
   }
   /** A member-mail reservation made `secs` ago, against the fixed test clock. */
   ageAddedMail(workspace: string, email: string, secs: number) {
@@ -1089,6 +1277,22 @@ export class Directory extends ProductionDirectory {
     const now = clock.now() + secs * 1000;
     clock.now = () => now;
     return nowSeconds();
+  }
+  private failTellAdminsRemaining = 0;
+  private tellAdminsAttempts = 0;
+  failTellAdmins(n = 1) {
+    this.failTellAdminsRemaining = n;
+  }
+  tellAdminsCalls() {
+    return this.tellAdminsAttempts;
+  }
+  override tellAdmins(event: Parameters<ProductionDirectory["tellAdmins"]>[0]): void {
+    this.tellAdminsAttempts++;
+    if (this.failTellAdminsRemaining > 0) {
+      this.failTellAdminsRemaining--;
+      throw new Error("Directory tellAdmins failed (test)");
+    }
+    super.tellAdmins(event);
   }
   /** A device's request to be confirmed into a workspace's lock, made `secs` ago. */
   ageLockRequest(workspace: string, base: string, secs: number) {
@@ -1247,8 +1451,46 @@ function socketsAt(where: "objects" | "primary") {
 }
 
 export class Station extends ProductionStation {
+  #alarmGate: Promise<void> | null = null;
+  #letAlarm: (() => void) | null = null;
+  #alarmHeld: Promise<void> | null = null;
+  #markAlarmHeld: (() => void) | null = null;
+  #failAlarm = false;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, isolatedEnv(env));
+    const origSetAlarm = ctx.storage.setAlarm.bind(ctx.storage);
+    ctx.storage.setAlarm = (async (scheduledTime: number | Date, options?: DurableObjectSetAlarmOptions) => {
+      const gate = this.#alarmGate;
+      if (gate !== null) {
+        this.#alarmGate = null;
+        this.#markAlarmHeld?.();
+        await gate;
+        if (this.#failAlarm) {
+          this.#failAlarm = false;
+          throw new Error("station setAlarm failed (test)");
+        }
+      }
+      return origSetAlarm(scheduledTime, options);
+    }) as DurableObjectStorage["setAlarm"];
+  }
+  holdNextAlarm() {
+    this.#failAlarm = false;
+    this.#alarmGate = new Promise<void>((resolve) => (this.#letAlarm = resolve));
+    this.#alarmHeld = new Promise<void>((resolve) => (this.#markAlarmHeld = resolve));
+  }
+  alarmHeld() {
+    return this.#alarmHeld ?? Promise.resolve();
+  }
+  letAlarm(fail = false) {
+    this.#failAlarm = fail;
+    this.#letAlarm?.();
+    this.#letAlarm = null;
+  }
+  getAlarm() {
+    return this.ctx.storage.getAlarm();
+  }
+  deleteAlarm() {
+    return this.ctx.storage.deleteAlarm();
   }
   #losing = new Losing();
   /** The next calls of `isStation` fail. */
@@ -1303,6 +1545,16 @@ export class Station extends ProductionStation {
   holdOpening() {
     this.#late.hold();
   }
+  #onlineLate = new LateOpening();
+  holdOnline() {
+    this.#onlineLate.hold();
+  }
+  letOnline() {
+    this.#onlineLate.go();
+  }
+  override async isOnline(): Promise<boolean> {
+    return this.#onlineLate.through(super.isOnline());
+  }
   openingHeld() {
     return this.#late.held();
   }
@@ -1325,6 +1577,51 @@ export class Station extends ProductionStation {
   }
   protected override state(station: string) {
     return this.#lateState.through(super.state(station));
+  }
+  #lateRelayToken = new LateOpening();
+  #failRelayToken = false;
+  #relayTokenHolds: { gate: Promise<void>; go: () => void; arrived: () => void; here: Promise<void>; taken: boolean }[] = [];
+  /** Holds signing of the initial `relay_token` frame during socket opening until `letRelayToken`. */
+  holdRelayToken() {
+    this.#lateRelayToken.hold();
+  }
+  relayTokenHeld() {
+    return this.#lateRelayToken.held();
+  }
+  letRelayToken(fail = false) {
+    this.#failRelayToken = fail;
+    this.#lateRelayToken.go();
+  }
+  /** Holds the next single `relayToken` call without blocking subsequent concurrent openings. */
+  holdOneRelayToken(): number {
+    let go!: () => void;
+    let arrived!: () => void;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    const here = new Promise<void>((resolve) => (arrived = resolve));
+    this.#relayTokenHolds.push({ gate, go, arrived, here, taken: false });
+    return this.#relayTokenHolds.length - 1;
+  }
+  relayTokenOneHeld(index: number) {
+    return this.#relayTokenHolds[index]!.here;
+  }
+  letRelayTokenOne(index: number) {
+    this.#relayTokenHolds[index]!.go();
+  }
+  protected override async relayToken(station: string) {
+    const slot = this.#relayTokenHolds.find((h) => !h.taken);
+    if (slot) {
+      slot.taken = true;
+      const token = await super.relayToken(station);
+      slot.arrived();
+      await slot.gate;
+      return token;
+    }
+    const token = await this.#lateRelayToken.through(super.relayToken(station));
+    if (this.#failRelayToken) {
+      this.#failRelayToken = false;
+      throw new Error("relay token failed (test)");
+    }
+    return token;
   }
   // How its membership tokens are signed (membership.ts): the next `n` failing, or the next held until let go.
   #signFails = 0;
@@ -1371,12 +1668,35 @@ export class Station extends ProductionStation {
   }
 }
 
+/** Active `Account` `blockConcurrencyWhile` depth by Durable Object id string (read by `Directory` in race tests). */
+const accountBlocking = new Map<string, number>();
+
 export class Account extends ProductionAccount {
   storedProof() {
     return Object.hasOwn(this.ctx.storage.kv.get<object>("account")!, "proof");
   }
+  /** When this account's session alarm is set to go off (ms), or null. */
+  alarmAt() {
+    return this.ctx.storage.getAlarm();
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
+    const id = ctx.id.toString();
+    const block = ctx.blockConcurrencyWhile.bind(ctx);
+    Object.defineProperty(ctx, "blockConcurrencyWhile", {
+      configurable: true,
+      value: <T>(callback: () => Promise<T>): Promise<T> =>
+        block(async () => {
+          accountBlocking.set(id, (accountBlocking.get(id) ?? 0) + 1);
+          try {
+            return await callback();
+          } finally {
+            const left = (accountBlocking.get(id) ?? 1) - 1;
+            if (left <= 0) accountBlocking.delete(id);
+            else accountBlocking.set(id, left);
+          }
+        }),
+    });
     super(ctx, isolatedEnv(env));
   }
   #losing = new Losing();
@@ -1685,6 +2005,7 @@ export default {
       bucketFails = null;
       bucketCalls = [];
       statusLosing.lose(0);
+      accountBlocking.clear();
       changelogStats = { calls: 0, notModified: 0, full: 0 };
       fixesAsked = 0;
       socketsAt("objects");

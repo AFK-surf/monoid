@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "sql"
 import "store"
 
@@ -20,9 +21,9 @@ test "a redraw reuses the twenty edited messages and a later edit remakes only i
   for n in 1..<21 { entries.push((20+n, edit(n, "after " + n.to_string(), 20+n))) }
   let memo = ChatMessages::new()
   let md = store::MdStore::new(db, st)
-  let shown = fn(online : Bool) -> Array[base_codec::Json] {
+  let shown = fn(online : Bool) -> ImmArray[core_bus::TypedChatMessage] {
     match project_chat(db, md, st, 7, "lin@example.com", 1000L, page_entries=Some(entries), online=online, message_memo=Some(memo)) {
-      sql::SqlResult::Ok(v) => j_arr(v, "messages")
+      sql::SqlResult::Ok(v) => v.messages.items
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }
@@ -31,7 +32,7 @@ test "a redraw reuses the twenty edited messages and a later edit remakes only i
   for online in [true, false, true] {
     let current = shown(online)
     for i in 0..<20 {
-      if base_codec::json_get(current[i], "editedAt").is_some() || !physical_equal(before[i], current[i]) || j_str(current[i], "text") != "after " + (i+1).to_string() { panic("lost identical edit") }
+      if !physical_equal(before[i], current[i]) || current[i].text != "after " + (i+1).to_string() { panic("lost identical edit") }
     }
   }
   entries.push((41, edit(3, "changed again", 41)))
@@ -39,7 +40,7 @@ test "a redraw reuses the twenty edited messages and a later edit remakes only i
   for i in 0..<20 {
     if physical_equal(after[i], before[i]) == (i == 2) { panic("unexpected message identity") }
   }
-  if memo.made != 21 || j_str(after[2], "text") != "changed again" { panic("one edit should remake one message") }
+  if memo.made != 21 || after[2].text != "changed again" { panic("one edit should remake one message") }
 }
 
 test "only the viewer's send settles among 1200 people; only the last two people wait" {
@@ -56,8 +57,8 @@ test "only the viewer's send settles among 1200 people; only the last two people
   fake.outbox.set("ws/a:7", "[{\"id\":\"mine\",\"after\":0,\"text\":\"shared\"},{\"id\":\"pending\",\"after\":599,\"text\":\"still unsent\"}]")
   let meta = parse_json_or_null("{\"agents\":[{\"key\":\"k\",\"pending\":2}]}")
   let persisted : Array[SettledOutbox] = []
-  let result = project_chat(db, store::MdStore::new(db, "ws/a"), "ws/a", 7, "lin@example.com", 1000L, page_entries=Some(entries), chat_meta=Some(meta),
-    settle=Some(fn(_st : String, _th : Int, s : SettledOutbox) -> sql::SqlResult[Unit] { persisted.push(s); sql::SqlResult::Ok(()) }))
+  let result = ct_view_res(project_chat(db, store::MdStore::new(db, "ws/a"), "ws/a", 7, "lin@example.com", 1000L, page_entries=Some(entries), chat_meta=Some(meta),
+    settle=Some(fn(_st : String, _th : Int, s : SettledOutbox) -> sql::SqlResult[Unit] { persisted.push(s); sql::SqlResult::Ok(()) })))
   let v = match result { sql::SqlResult::Ok(j) => j; sql::SqlResult::Err(e) => panic(e.message) }
   let msgs = j_arr(v, "messages")
   assert_eq(msgs.length(), 1200)
@@ -92,7 +93,7 @@ test "an edit overlay with identical words updates the legacy channel sender" {
       ("seq", base_codec::json_int(1)), ("text", base_codec::json_str(text))])
     fake.changing.clear()
     fake.changing.push(("ws/a", 1, base_codec::json_stringify(overlay)))
-    let view = match project_chat(db, md, "ws/a", 7, "", 1000L, page_entries=Some(entries), message_memo=Some(memo)) {
+    let view = match ct_view_res(project_chat(db, md, "ws/a", 7, "", 1000L, page_entries=Some(entries), message_memo=Some(memo))) {
       sql::SqlResult::Ok(v) => v
       sql::SqlResult::Err(e) => panic(e.message)
     }

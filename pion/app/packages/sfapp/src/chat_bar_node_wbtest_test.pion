@@ -1221,15 +1221,15 @@ fn title_band_alpha(a : Array[Double], y : Double) -> Double {
 test "chat_bar: Find below the three actions in the chat's own menu" {
   let t = screen_in("projects-chat-more", ("phone", 390.0, 844.0, 2, ""), "zh", loc="src/sfapp/chat_bar_node_wbtest.pion:1149@stillfail")
   t.run_for(ui::move_most_ms)
-  let (x, y) = collections::opt_unwrap(t.find("取消固定"))
+  let (_, y) = collections::opt_unwrap(t.find("移出文件夹"))
   let (mx, my) = collections::opt_unwrap(t.find("静音"))
   let (ax, ay) = collections::opt_unwrap(t.find("归档"))
   let (_, fy) = collections::opt_unwrap(t.find("在对话中查找"))
   if t.find("保留") is Some(_) { panic("a folder pin is already protected") }
   let (_, hy, _, _) = collections::opt_unwrap(board_words_at(t, "隐藏"))
   let (_, ty, _, _) = collections::opt_unwrap(board_words_at(t, "标题"))
-  if !(x < mx && mx < ax && y == my && my == ay && ay < fy && fy < hy && hy < ty) {
-    panic("expected Find and Hide below Unpin, Mute and Archive and above Title")
+  if !(mx < ax && my == ay && ay < y && y < fy && fy < hy && hy < ty) {
+    panic("expected Remove from folder below Mute and Archive quick bar and above Find, Hide and Title")
   }
   board_tap_words(t, "分类")
   if !(t.find("移至文件夹…") is Some(_) && t.find("设置标签") is Some(_)) { panic("missing organization choices: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }

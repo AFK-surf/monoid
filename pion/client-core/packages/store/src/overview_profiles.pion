@@ -60,14 +60,17 @@ pub fn has_overview_profiles(db : sql::Sql) -> Bool {
 }
 
 // An external writer can leave made unchanged when it replaces the slim document.
-fn profile_array_sql(alias : String, legacy : Bool) -> String {
+fn profile_array_sql(alias : String, legacy : Bool, col : String = "json", binary : Bool = false) -> String {
   let address = alias + ".address"
+  let doc = alias + "." + col
   let value = if legacy {
     "(SELECT json FROM station_overview_profiles WHERE address=" + address + ")"
   } else {
-    "(SELECT CASE WHEN count(*)=json_extract(" + alias + ".json,'$.profiles') AND coalesce(sum(json_valid(json)),0)=count(*) THEN coalesce('[' || group_concat(json, ',') || ']', '[]') END FROM (SELECT sp.json FROM station_profile sp WHERE sp.address=" + address + " ORDER BY sp.ord))"
+    "(SELECT CASE WHEN count(*)=json_extract(" + doc + ",'$.profiles') AND coalesce(sum(json_valid(json)),0)=count(*) THEN coalesce('[' || group_concat(json, ',') || ']', '[]') END FROM (SELECT sp.json FROM station_profile sp WHERE sp.address=" + address + " ORDER BY sp.ord))"
   }
-  "CASE WHEN " + alias + ".made IN (2,-2) AND " + alias + ".kind='overview' THEN CASE WHEN json_valid(" + alias + ".json) THEN CASE WHEN json_type(" + alias + ".json,'$.profiles')='integer' THEN " + value + " END END END"
+  let inner = "CASE WHEN json_type(" + doc + ",'$.profiles')='integer' THEN " + value + " END"
+  let checked = if binary { inner } else { "CASE WHEN json_valid(" + doc + ") THEN " + inner + " END" }
+  "CASE WHEN " + alias + ".made IN (2,-2) AND " + alias + ".kind='overview' THEN " + checked + " END"
 }
 
 pub fn overview_profiles_sql(db : sql::Sql) -> String {

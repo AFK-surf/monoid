@@ -101,12 +101,13 @@ test("the microphone's samples go as 20 ms packets of 48 kHz mono s16le, clipped
   assert.equal(resample(new Float32Array(441), 44_100).length, 480);
 });
 
-test("an active microphone epoch change drops the partial packet and sends new samples without waiting", async (t) => {
+function micPage(t: TestContext) {
   type Processor = { connect(): void; onaudioprocess?: (e: { inputBuffer: { getChannelData(): Float32Array } }) => void };
   let processor: Processor | undefined;
+  const released = { tracks: 0, contexts: 0 };
   const globals = {
     navigator: {
-      mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) },
+      mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() { released.tracks++; } }] }) },
     },
     AudioContext: class {
       sampleRate = 48_000;
@@ -118,7 +119,7 @@ test("an active microphone epoch change drops the partial packet and sends new s
         processor = { connect: () => undefined };
         return processor;
       }
-      async close() {}
+      async close() { released.contexts++; }
     },
   };
   for (const [name, value] of Object.entries(globals)) {
@@ -129,9 +130,9 @@ test("an active microphone epoch change drops the partial packet and sends new s
       else Reflect.deleteProperty(globalThis, name);
     });
   }
-  const packets: { withBytes: { params: { epoch: number } }; bytes: Uint8Array }[] = [];
+  const packets: { withBytes: { params: { view: string; epoch: number } }; bytes: Uint8Array }[] = [];
   const page = new ScreenPeripherals({ post: (m) => packets.push(m as typeof packets[number]), canvas: () => null });
-  const say = (epoch: number) => page.fromCore({ id: 7, value: { state: { phase: "live", control: true, mic: mic(true, epoch) } } });
+  const say = (epoch: number, id = 7) => page.fromCore({ id, value: { state: { phase: "live", control: true, mic: mic(true, epoch) } } });
   const audio = (length: number, sample: number) => {
     const samples = new Float32Array(length).fill(sample);
     processor!.onaudioprocess!({ inputBuffer: { getChannelData: () => samples } });
@@ -139,6 +140,36 @@ test("an active microphone epoch change drops the partial packet and sends new s
   opened(page.views);
   page.fromApp({ id: 8, call: "screen.micOn", params: { view: "screen-view-1", on: true } });
   say(3);
+  return { page, say, audio, packets, released };
+}
+
+test("a core rejoin releases the old screen's microphone so a reopened screen can record", async (t) => {
+  const { page, say, audio, packets, released } = micPage(t);
+  await Promise.resolve();
+  audio(MIC_SAMPLES, 0.5);
+  assert.equal(page.micView, "screen-view-1");
+
+  // The tab running the core closed. The old screen.view gets no final reply.
+  page.fromCore({ rejoin: true });
+  assert.deepEqual(released, { tracks: 1, contexts: 1 });
+  assert.equal(page.micView, null);
+  assert.equal(page.views.byCall.size, 0);
+  audio(MIC_SAMPLES, 0.5);
+  assert.equal(packets.length, 1, "late samples from the old view are ignored");
+
+  opened(page.views, 9, "screen-view-2");
+  say(4, 9);
+  page.fromApp({ id: 10, call: "screen.micOn", params: { view: "screen-view-2", on: true } });
+  await Promise.resolve();
+  audio(MIC_SAMPLES, -0.5);
+  assert.deepEqual(packets.map((p) => p.withBytes.params.view), ["screen-view-1", "screen-view-2"]);
+  page.fromApp({ id: 9, cancel: true });
+  assert.equal(page.micView, null);
+  assert.deepEqual(released, { tracks: 2, contexts: 2 });
+});
+
+test("an active microphone epoch change drops the partial packet and sends new samples without waiting", async (t) => {
+  const { page, say, audio, packets } = micPage(t);
   await Promise.resolve();
   audio(MIC_SAMPLES - 1, 0.5);
   assert.equal(packets.length, 0);

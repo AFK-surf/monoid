@@ -64,7 +64,13 @@ test "share_in chat_find: a heavy batch yields to maintenance, a single edit set
     cf_must(state.find_planned.is_some() || state.find_chunk_run.is_some(), topic + " saved work")
     let _ = core.maint_run()
     cf_must(!state.find_owed && !core.chat_find_left() && !core.maint_has("chat.find"), "drained")
-    let got = dp_s(core.router.active_sub_value(83L).unwrap_or(base_codec::Json::Null))
+    let got = dp_s(match core.router.active_sub_value(83L) {
+      Some(v) => v
+      None => match core.router.active_sub_view(83L) {
+        Some(v) => protocol::view_as_json(v)
+        None => base_codec::Json::Null
+      }
+    })
     let baseline = dp_s(sif_sub(core, 84, topic, "needle"))
     cf_must(got.contains("needle") && got == baseline, topic + " converged: " + got + " vs " + baseline)
     mt_run(core.db, "UPDATE chat SET json=json_set(json,'$.title','editednow') WHERE id='c-12'")

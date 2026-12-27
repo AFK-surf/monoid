@@ -22,6 +22,7 @@ import { setCloud, type Lang } from "./i18n.ts";
 import { MeshRelayEvents } from "./mesh-relay-events";
 import type { MeshRelay } from "./mesh-relay-registry";
 import type { Shows } from "./noticeText";
+import type { MovedApp } from "./pushProduct.ts";
 import { activityPushes, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
@@ -47,7 +48,7 @@ import { NO_ENTERPRISE, type DirectoryEnterprise } from "./enterprise";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
-import { fail, FAMILIES, UNCOUNTED, sockets, type AddedMail, type Delivery, type DirectoryLoad, type OutboxKind, type PushDevice, type PushRegistration, type Row } from "./directory/types";
+import { fail, FAMILIES, UNCOUNTED, sockets, type AddedMail, type Delivery, type DirectoryLoad, type OutboxKind, type PushDevice, type PushOrder, type PushRegistration, type Row } from "./directory/types";
 import { DirectoryWorkspaces } from "./directory/workspaces";
 
 export {
@@ -97,6 +98,7 @@ export class CoreDirectory extends DurableObject<Env> {
       sendPrimaryAccount: (sub, event) => this.#sockets.sendPrimaryAccount(sub, event),
       deliver: (kind, key, body, how) => this.#sockets.deliver(kind, key, body, how),
       delivered: () => this.#sockets.delivered(),
+      deliveredFor: (targets) => this.#sockets.deliveredFor(targets),
       send: (kind, key, body) => this.send(kind, key, body),
       opened: (kind, key) => this.#sockets.opened(kind, key),
       presence: (station) => this.#sockets.presence(station),
@@ -160,6 +162,8 @@ export class CoreDirectory extends DurableObject<Env> {
       stationSeesSub: (station, sub, workspace) => this.#locks.stationSeesSub(station, sub, workspace),
       resetFixesMarked: () => this.#feedback.resetFixesMarked(),
       resetDevicesSeen: (of) => this.#locks.resetDevicesSeen(of),
+      resetRelays: () => this.#relays.resetRelays(),
+      resetLocks: () => this.#locks.resetLocks(),
       flushDevices: (force) => this.#locks.flushDevices(force),
       hubUrlFor: (hubEnabled) => this.#hub.urlForWorkspace(hubEnabled),
       enableHub: (workspace) => void this.#hub.setWorkspaceHub(workspace, true),
@@ -410,8 +414,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.invite(sub, workspace, role, email, seen);
   }
 
-  previewInvitation(token: string): Promise<{ workspace: string; name: string; role: Role; inviter: string; email: string | null }> {
-    return this.#members.previewInvitation(token);
+  previewInvitation(token: string, viewerEmail?: string): Promise<{ workspace: string; name: string; role: Role; inviter: string; email: string | null }> {
+    return this.#members.previewInvitation(token, viewerEmail);
   }
 
   acceptInvitation(sub: string, email: string, token: string): Promise<WorkspaceView> {
@@ -422,7 +426,7 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.invitationsFor(email);
   }
 
-  acceptById(sub: string, email: string, id: string): WorkspaceView {
+  acceptById(sub: string, email: string, id: string): Promise<WorkspaceView> {
     return this.#members.acceptById(sub, email, id);
   }
 
@@ -613,6 +617,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#stations.isStation(station);
   }
 
+  isStationOnline(station: string): boolean {
+    return this.#sockets.presence(station).length > 0;
+  }
+
   stationConnected(station: string, version: string | null, caps = ""): { frame: string | null; gen: number } {
     return this.#stations.stationConnected(station, version, caps);
   }
@@ -656,15 +664,19 @@ export class CoreDirectory extends DurableObject<Env> {
     dropActivity(this.#db, token);
   }
 
-  registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null): void {
-    this.#stations.registerPush(sub, sid, device, lang, shows, product);
+  registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null, order: PushOrder | null = null): void {
+    this.#stations.registerPush(sub, sid, device, lang, shows, product, order);
   }
 
-  unregisterPush(sub: string, device: { endpoint: string } | { token: string }): void {
-    this.#stations.unregisterPush(sub, device);
+  pushLanguage(sub: string, sid: string, kind: PushDevice["kind"], address: string, change?: { id: string; ticket: string; from: string; lang: Lang }) {
+    return this.#stations.pushLanguage(sub, sid, kind, address, change);
   }
 
-  pushApps(took: { token: string; app: string }[]): void {
+  unregisterPush(sub: string, device: { endpoint: string } | { token: string }, order: PushOrder | null = null): void {
+    this.#stations.unregisterPush(sub, device, order);
+  }
+
+  pushApps(took: { id: string; token: string; app: string; kind?: "fcm" | "apns"; sandbox?: boolean }[]): void {
     this.#stations.pushApps(took);
   }
 
@@ -672,7 +684,7 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#stations.dropPush(devices);
   }
 
-  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[] } | null {
+  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
     return this.#stations.pushTargets(station, emails, wanted, includeManagers);
   }
 
@@ -748,7 +760,7 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#admin.moveExport();
   }
 
-  moveImport(tables: Record<string, Row[]>): Record<string, number> {
+  moveImport(tables: Record<string, Row[]>): Promise<Record<string, number>> {
     return this.#admin.moveImport(tables);
   }
 
@@ -938,8 +950,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#compute.takeGrant(sub, workspace, state);
   }
 
-  l4esConnect(sub: string, workspace: string, granted: Parameters<DirectoryCompute["connect"]>[2]) {
-    return this.#compute.connect(sub, workspace, granted);
+  l4esConnect(sub: string, workspace: string, granted: Parameters<DirectoryCompute["connect"]>[2], options?: { structured?: boolean }) {
+    return this.#compute.connect(sub, workspace, granted, options);
   }
 
   l4esRetired(limit: number) {
@@ -974,6 +986,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#garden.connect(sub, workspace, granted);
   }
 
+  gardenFiles(sub: string, workspace: string, files: unknown) {
+    return this.#garden.setFiles(sub, workspace, files);
+  }
+
   gardenDisconnect(sub: string, workspace: string) {
     return this.#garden.disconnect(sub, workspace);
   }
@@ -984,6 +1000,10 @@ export class CoreDirectory extends DurableObject<Env> {
 
   managedMade(workspace: string, id: string, externalId: number) {
     return this.#compute.managedMade(workspace, id, externalId);
+  }
+
+  recoverSandbox(workspace: string, id: string, station: string, externalId: number) {
+    return this.#compute.recoverSandbox(workspace, id, station, externalId);
   }
 
   managedFailed(workspace: string, id: string, leftAtProvider: boolean) {

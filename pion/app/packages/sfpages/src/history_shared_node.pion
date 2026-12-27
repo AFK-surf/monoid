@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sfbase"
 import "utf16"
@@ -11,7 +12,7 @@ import "utf16"
 
 ///|
 /// Whether agent `a` works now, waits to (its status running or queued) or keeps watch: it can be stopped.
-pub fn history_working(a : Option[codec::Json]) -> Bool {
+pub fn history_working(a : Option[core_bus::TypedChatAgent]) -> Bool {
   agent_can_stop(a)
 }
 

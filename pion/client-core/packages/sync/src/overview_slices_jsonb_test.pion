@@ -1,0 +1,278 @@
+// Regression and query-plan tests for JSONB overview slice queries (`model_overview_sql`,
+// `pc_station_overview_slice`, `station_ultra_overview`) and `field_sql` key filtering.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn osj_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("overview_slices_jsonb: " + msg) }
+}
+
+fn osj_is_bad_scan(detail : String, tbl : String) -> Bool {
+  detail == "SCAN " + tbl || detail.starts_with("SCAN " + tbl + " ")
+}
+
+fn osj_eqp_ok(db : sql::Sql, stmt : String, params : Array[base_codec::Json], label : String, split : Bool = false) -> Unit {
+  let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, params)
+  osj_must(rows.length() > 0, label + " empty EQP")
+  let mut saw_station = false
+  let mut saw_sp = false
+  for r in rows {
+    let detail = sql::col_text(r, 3)
+    if detail.contains("SEARCH station USING ") && detail.contains("(address=? AND kind=?)") {
+      saw_station = true
+    }
+    if detail.contains("SEARCH sp USING ") && detail.contains("(address=?)") {
+      saw_sp = true
+    }
+    osj_must(!osj_is_bad_scan(detail, "station"), label + " scanned station: " + detail)
+    osj_must(!osj_is_bad_scan(detail, "sp"), label + " scanned sp: " + detail)
+    osj_must(!osj_is_bad_scan(detail, "station_overview_field"), label + " scanned station_overview_field: " + detail)
+    osj_must(!osj_is_bad_scan(detail, "station_profile"), label + " scanned station_profile: " + detail)
+    osj_must(!detail.contains("TEMP B-TREE"), label + " used temp B-tree: " + detail)
+  }
+  osj_must(saw_station, label + " missing SEARCH station (address=? AND kind=?)")
+  if split {
+    osj_must(saw_sp, label + " missing SEARCH sp (address=?)")
+  }
+}
+
+fn osj_set_doc(db : sql::Sql, doc : String, made : Int = 1) -> Unit {
+  mt_run(db, "DELETE FROM station_overview_field")
+  mt_run(db, "DELETE FROM station_profile")
+  mt_run(db, "DELETE FROM station WHERE address='ws/a' AND kind='overview'")
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/a','overview',?1,100,?2)", params=[
+    base_codec::json_str(doc), base_codec::json_int(made),
+  ])
+}
+
+fn osj_set_ov(db : sql::Sql, field : String, present : Double, json : Option[String]) -> Unit {
+  let j = match json { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null }
+  mt_run(db, "INSERT INTO station_overview_field(address,field,present,json) VALUES ('ws/a',?1,?2,?3)", params=[
+    base_codec::json_str(field), base_codec::json_num(present), j,
+  ])
+}
+
+test "overview_fields_sql keeps baseline behavior and docs_many expands split profiles on unknown overlay" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "osj-field-filter")
+  let db = core.db
+  let raw = "{\"id\": \"a\" , \"updates\": [{\"id\":\"u1\"}]}"
+  osj_set_doc(db, raw)
+  osj_set_ov(db, "machine", 1.0, Some("{\"cpu\":16}"))
+  let fsql = store::overview_fields_sql(db)
+  osj_must(!fsql.contains("AND field IN ("), "generic field_sql stays unfiltered")
+  // Spaced marker with unknown override still expands valid split profile via get_station_docs_many.
+  osj_set_doc(db, "{\"profiles\" :1,\"id\":\"a\"}", made=2)
+  mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES ('ws/a',0,'p0','{\"id\":\"p0\"}')")
+  osj_set_ov(db, "unknown", 1.0, Some("1"))
+  let docs = pcb_ok(store::get_station_docs_many(db, [("ws/a", "overview")]))
+  let row = match docs.get(store::station_doc_key("ws/a", "overview")) { Some(r) => r; None => panic("missing ws/a") }
+  osj_must(row.json.contains("\"profiles\":[{\"id\":\"p0\"}]"), "docs_many returned array not count: " + row.json)
+  sh.dispose()
+}
+
+test "model_overview_sql JSONB slice edge cases, key order, escaped keys and fallback" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "osj-model")
+  let db = core.db
+  // Missing row, invalid JSON, non-object array, empty object.
+  mt_run(db, "DELETE FROM station WHERE address='ws/a' AND kind='overview'")
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)).is_none(), "missing row")
+  osj_set_doc(db, "{bad")
+  osj_set_ov(db, "updates", 1.0, Some("[{\"id\":\"x\"}]"))
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)).is_none(), "invalid json")
+  osj_set_doc(db, "[1,2]")
+  osj_set_ov(db, "updates", 1.0, Some("[{\"id\":\"x\"}]"))
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)).is_none(), "non-object array")
+  osj_set_doc(db, "{}")
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{}"), "empty object")
+  // Add at end, replace in place preserving key order, JSON null, delete, malformed override.
+  osj_set_ov(db, "updates", 1.0, Some("[{\"id\":\"t1\"}]"))
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"updates\":[{\"id\":\"t1\"}]}"), "add updates")
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"old\"}],\"sharing\":true}")
+  osj_set_ov(db, "updates", 1.0, Some("[{\"id\":\"new\"}]"))
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"updates\":[{\"id\":\"new\"}],\"sharing\":true}"), "replace keeps key order")
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"old\"}],\"sharing\":true}")
+  osj_set_ov(db, "updates", 1.0, Some("null"))
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"updates\":null,\"sharing\":true}"), "json null override")
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"old\"}],\"sharing\":true}")
+  osj_set_ov(db, "updates", 0.0, None)
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"sharing\":true}"), "tombstone delete")
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"old\"}],\"sharing\":true}")
+  osj_set_ov(db, "updates", 1.0, Some("{"))
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"updates\":[{\"id\":\"old\"}],\"sharing\":true}"), "malformed override ignored")
+  // Escaped key `\u0075pdates`: read, replace, delete.
+  osj_set_doc(db, "{\"profiles\":[],\"\\u0075pdates\":[{\"id\":\"a\"}],\"sharing\":true}")
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"profiles\":[],\"updates\":[{\"id\":\"a\"}],\"sharing\":true}"), "escaped key read")
+  osj_set_ov(db, "updates", 1.0, Some("[{\"id\":\"b\"}]"))
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"profiles\":[],\"updates\":[{\"id\":\"b\"}],\"sharing\":true}"), "escaped key replace")
+  osj_set_doc(db, "{\"profiles\":[],\"\\u0075pdates\":[{\"id\":\"a\"}],\"sharing\":true}")
+  osj_set_ov(db, "updates", 0.0, None)
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"profiles\":[],\"sharing\":true}"), "escaped key delete")
+  // Duplicate `updates` + tombstone removes only the first occurrence (1:1 baseline parity).
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"a\"}],\"updates\":[{\"id\":\"b\"}],\"sharing\":true}")
+  osj_set_ov(db, "updates", 0.0, None)
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"updates\":[{\"id\":\"b\"}],\"sharing\":true}"), "dup updates tombstone keeps second")
+  ce_unwarm(core)
+  core.overview_cache.clear_entries()
+  core.overview_cache.reset_counters()
+  let kept_second = core.choose_model_overview_or_null(OR_ST)
+  osj_must(core.overview_cache.overviews_read == 0 && core.overview_cache.model_slim_reads == 1, "dup tombstone stays on slim read")
+  osj_must(present::cj_true(kept_second, "sharing") && base_codec::json_stringify(present::cj_get(kept_second, "updates").unwrap_or(base_codec::Json::Null)) == "[{\"id\":\"b\"}]", "dup tombstone kept second updates: " + base_codec::json_stringify(kept_second))
+  // Three copies + tombstone leaves two copies, still returning `""` for whole-read fallback.
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"a\"}],\"updates\":[{\"id\":\"b\"}],\"updates\":[{\"id\":\"c\"}],\"sharing\":true}")
+  osj_set_ov(db, "updates", 0.0, None)
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some(""), "triple updates tombstone returns empty sentinel")
+  // Public STATION_MODEL_OVERVIEW_SQL bound with kind != 'overview' ignores overview overrides.
+  osj_set_doc(db, "{\"updates\":\"ov-raw\"}", made=2)
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/a','usage','{\"updates\":\"own\"}',100,2)")
+  osj_set_ov(db, "updates", 1.0, Some("\"overview-only\""))
+  let usage_set = sql::col_opt_text(mt_rows_p(db, store::STATION_MODEL_OVERVIEW_SQL, [base_codec::json_str(OR_ST), base_codec::json_str("usage")])[0], 0)
+  osj_must(usage_set == Some("{\"updates\":\"own\"}"), "usage kind ignores overview set: " + usage_set.unwrap_or("None"))
+  mt_run(db, "DELETE FROM station_overview_field")
+  osj_set_ov(db, "updates", 0.0, None)
+  let usage_del = sql::col_opt_text(mt_rows_p(db, store::STATION_MODEL_OVERVIEW_SQL, [base_codec::json_str(OR_ST), base_codec::json_str("usage")])[0], 0)
+  osj_must(usage_del == Some("{\"updates\":\"own\"}"), "usage kind ignores overview delete: " + usage_del.unwrap_or("None"))
+  mt_run(db, "DELETE FROM station WHERE address='ws/a' AND kind='usage'")
+  // Escaped NUL key `\u0000x` matches baseline `$.updates` path semantics.
+  osj_set_doc(db, "{\"updates\\u0000x\":[{\"id\":\"e\"}]}")
+  osj_set_ov(db, "updates", 1.0, Some("[{\"id\":\"new\"}]"))
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{}"), "nul-suffix only set")
+  osj_set_doc(db, "{\"updates\\u0000x\":[{\"id\":\"e\"}],\"updates\":[{\"id\":\"b\"}]}")
+  osj_set_ov(db, "updates", 0.0, None)
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"updates\":[{\"id\":\"b\"}]}"), "nul-suffix first delete keeps exact")
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"b\"}],\"updates\\u0000x\":[{\"id\":\"e\"}]}")
+  osj_set_ov(db, "updates", 0.0, None)
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{}"), "nul-suffix last delete")
+  // Split `station_profile` and legacy `station_overview_profiles`.
+  osj_set_doc(db, "{\"profiles\":2,\"sharing\":true}", made=2)
+  mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES ('ws/a',0,'p0','{\"id\":\"p0\"}'),('ws/a',1,'p1','{\"id\":\"p1\"}')")
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"profiles\":[{\"id\":\"p0\"},{\"id\":\"p1\"}],\"sharing\":true}"), "split profiles")
+  osj_eqp_ok(db, store::STATION_MODEL_OVERVIEW_SQL, [base_codec::json_str(OR_ST), base_codec::json_str("overview")], "model_overview_sql", split=true)
+  mt_exec(db, "CREATE TABLE station_overview_profiles (address TEXT PRIMARY KEY, json TEXT NOT NULL)")
+  mt_run(db, "INSERT INTO station_overview_profiles VALUES ('ws/a','[{\"id\":\"leg0\"},{\"id\":\"leg1\"}]')")
+  db.verified_tables.remove("station_profile")
+  db.verified_tables.set("station_overview_profiles", true)
+  osj_must(pcb_ok(store::get_station_model_overview(db, OR_ST)) == Some("{\"profiles\":[{\"id\":\"leg0\"},{\"id\":\"leg1\"}],\"sharing\":true}"), "legacy profiles")
+  sh.dispose()
+}
+
+test "pc_station_overview_slice JSONB overlay, mesh projection, duplicates and EQP" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "osj-pc")
+  let db = core.db
+  mt_run(db, "DELETE FROM station WHERE address='ws/a' AND kind='overview'")
+  osj_must(pcb_ok(store::pc_station_overview_slice(db, OR_ST)).is_none(), "missing row")
+  osj_set_doc(db, "{bad")
+  osj_set_ov(db, "mesh", 1.0, Some("{\"reached\":true}"))
+  osj_must(pcb_ok(store::pc_station_overview_slice(db, OR_ST)).is_none(), "invalid json")
+  osj_set_doc(db, "[1,2]")
+  osj_set_ov(db, "mesh", 1.0, Some("{\"reached\":true}"))
+  osj_must(pcb_ok(store::pc_station_overview_slice(db, OR_ST)).is_none(), "array row")
+  let mesh_cases : Array[(String, Double, Option[String], Option[String])] = [
+    ("null", 1.0, Some("null"), Some("{\"mesh\":{}}")),
+    ("primitive", 1.0, Some("123"), Some("{\"mesh\":{}}")),
+    ("empty", 1.0, Some("{}"), Some("{\"mesh\":{}}")),
+    ("true", 1.0, Some("{\"reached\":true,\"peers\":[1,2]}"), Some("{\"mesh\":{\"reached\":true}}")),
+    ("false", 1.0, Some("{\"reached\":false,\"peers\":[1]}"), Some("{\"mesh\":{\"reached\":false}}")),
+    ("reached-null", 1.0, Some("{\"reached\":null}"), Some("{\"mesh\":{\"reached\":null}}")),
+    ("peers-only", 1.0, Some("{\"peers\":[]}"), Some("{\"mesh\":{}}")),
+    ("tombstone", 0.0, None, Some("{}")),
+    ("malformed", 1.0, Some("{"), Some("{\"mesh\":{\"reached\":true}}")),
+    ("fractional", 1.5, Some("{\"reached\":false}"), Some("{\"mesh\":{\"reached\":true}}")),
+  ]
+  for c in mesh_cases {
+    osj_set_doc(db, "{\"mesh\":{\"origin\":\"edge\",\"reached\":true,\"peers\":[9]}}")
+    osj_set_ov(db, "mesh", c.1, c.2)
+    let got = pcb_ok(store::pc_station_overview_slice(db, OR_ST))
+    osj_must(got == c.3, "mesh " + c.0 + " got " + got.unwrap_or("None"))
+  }
+  // Key order preserved on replacement, JSON null on insert, and unrelated override ignored.
+  osj_set_doc(db, "{\"connects\":[{\"id\":\"c1\"}],\"sharing\":true,\"mesh\":{\"reached\":false}}")
+  osj_set_ov(db, "connects", 1.0, Some("[{\"id\":\"c2\"}]"))
+  osj_set_ov(db, "machine", 1.0, Some("{\"cpu\":99}"))
+  osj_must(pcb_ok(store::pc_station_overview_slice(db, OR_ST)) == Some("{\"connects\":[{\"id\":\"c2\"}],\"sharing\":true,\"mesh\":{\"reached\":false}}"), "replace keeps order")
+  osj_set_doc(db, "{}")
+  osj_set_ov(db, "connects", 1.0, Some("null"))
+  osj_must(pcb_ok(store::pc_station_overview_slice(db, OR_ST)) == Some("{\"connects\":null}"), "insert json null")
+  osj_set_doc(db, "{\"connects\":null}")
+  osj_set_ov(db, "connects", 1.0, Some("[{\"id\":\"c2\"}]"))
+  osj_must(pcb_ok(store::pc_station_overview_slice(db, OR_ST)) == Some("{\"connects\":[{\"id\":\"c2\"}]}"), "replace json null")
+  // Duplicate keys with tombstones remove only the first copy (1:1 baseline parity); duplicate with set replaces cleanly.
+  osj_set_doc(db, "{\"mesh\":{\"reached\":true},\"mesh\":{\"reached\":false}}")
+  osj_set_ov(db, "mesh", 0.0, None)
+  osj_must(pcb_ok(store::pc_station_overview_slice(db, OR_ST)) == Some("{\"mesh\":{\"reached\":false}}"), "dup tombstone mesh keeps second")
+  for key in ["connects", "machineLogins"] {
+    osj_set_doc(db, "{\"" + key + "\":[{\"id\":\"a\"}],\"" + key + "\":[{\"id\":\"b\"}]}")
+    osj_set_ov(db, key, 0.0, None)
+    osj_must(pcb_ok(store::pc_station_overview_slice(db, OR_ST)) == Some("{\"" + key + "\":[{\"id\":\"b\"}]}"), "dup tombstone " + key + " keeps second")
+  }
+  osj_set_doc(db, "{\"connects\":[{\"id\":\"a\"}],\"connects\":[{\"id\":\"b\"}]}")
+  osj_set_ov(db, "connects", 1.0, Some("[{\"id\":\"c\"}]"))
+  let dup_set = occ_json(pcb_ok(store::pc_station_overview_slice(db, OR_ST)).unwrap_or("{}"))
+  osj_must(base_codec::json_stringify(present::cj_get(dup_set, "connects").unwrap_or(base_codec::Json::Null)) == "[{\"id\":\"c\"}]", "dup set connects")
+  // Escaped NUL key `\u0000x` matches baseline `$.key` path semantics for all three overlay fields.
+  for key in ["mesh", "connects", "machineLogins"] {
+    let e = if key == "mesh" { "{\"reached\":true}" } else { "[{\"id\":\"e\"}]" }
+    let b = if key == "mesh" { "{\"reached\":false}" } else { "[{\"id\":\"b\"}]" }
+    let nv = if key == "mesh" { "{\"reached\":null}" } else { "[{\"id\":\"new\"}]" }
+    osj_set_doc(db, "{\"" + key + "\\u0000x\":" + e + "}")
+    osj_set_ov(db, key, 1.0, Some(nv))
+    osj_must(pcb_ok(store::pc_station_overview_slice(db, OR_ST)) == Some("{}"), "pc nul-suffix only set " + key)
+    osj_set_doc(db, "{\"" + key + "\\u0000x\":" + e + ",\"" + key + "\":" + b + "}")
+    osj_set_ov(db, key, 0.0, None)
+    osj_must(pcb_ok(store::pc_station_overview_slice(db, OR_ST)) == Some("{\"" + key + "\":" + b + "}"), "pc nul-suffix first delete " + key)
+  }
+  osj_set_doc(db, "{\"connects\":\"hello\",\"profiles\":1}", made=2)
+  mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES ('ws/a',0,'p0','{\"id\":\"p0\"}')")
+  let at = sh.ran.length()
+  let got = pcb_ok(store::pc_station_overview_slice(db, OR_ST))
+  osj_must(got == Some("{\"connects\":\"hello\",\"profiles\":[{\"id\":\"p0\"}]}"), "text connects + split profile: " + got.unwrap_or("None"))
+  osj_eqp_ok(db, sh.ran[at], [base_codec::json_str(OR_ST)], "pc_station_overview_slice", split=true)
+  sh.dispose()
+}
+
+test "station_ultra_overview JSONB overlay, edge cases and EQP" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "osj-ultra")
+  let db = core.db
+  mt_run(db, "DELETE FROM station WHERE address='ws/a' AND kind='overview'")
+  osj_must(base_codec::json_stringify(store::station_ultra_overview(db, OR_ST)) == "{}", "missing row")
+  osj_set_doc(db, "{bad")
+  osj_set_ov(db, "updates", 1.0, Some("[{\"id\":\"u1\"}]"))
+  osj_must(base_codec::json_stringify(store::station_ultra_overview(db, OR_ST)) == "{}", "invalid json")
+  osj_set_doc(db, "[1,2]")
+  osj_set_ov(db, "updates", 1.0, Some("[{\"id\":\"u1\"}]"))
+  osj_must(base_codec::json_stringify(store::station_ultra_overview(db, OR_ST)) == "{\"updates\":[],\"ultraRuntimes\":[]}", "non-object ignores override")
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"old\"}],\"ultraRuntimes\":[\"claude\",42,\"codex\"]}")
+  osj_set_ov(db, "updates", 1.0, Some("[{\"id\":\"new\"},{\"id\":99},\"bad\"]"))
+  osj_must(base_codec::json_stringify(store::station_ultra_overview(db, OR_ST)) == "{\"updates\":[{\"id\":\"new\"}],\"ultraRuntimes\":[\"claude\",\"codex\"]}", "valid override")
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"a\"}],\"updates\":[{\"id\":\"b\"}],\"ultraRuntimes\":[\"claude\"]}")
+  osj_set_ov(db, "updates", 0.0, None)
+  osj_must(base_codec::json_stringify(store::station_ultra_overview(db, OR_ST)) == "{\"updates\":[{\"id\":\"b\"}],\"ultraRuntimes\":[\"claude\"]}", "dup tombstone keeps second updates")
+  // Escaped NUL key `\u0000x` matches baseline `$.updates` path semantics.
+  osj_set_doc(db, "{\"updates\\u0000x\":[{\"id\":\"e\"}],\"updates\":[{\"id\":\"b\"}],\"ultraRuntimes\":[]}")
+  osj_set_ov(db, "updates", 0.0, None)
+  osj_must(base_codec::json_stringify(store::station_ultra_overview(db, OR_ST)) == "{\"updates\":[{\"id\":\"b\"}],\"ultraRuntimes\":[]}", "nul-suffix first delete keeps exact")
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"b\"}],\"updates\\u0000x\":[{\"id\":\"e\"}],\"ultraRuntimes\":[]}")
+  osj_set_ov(db, "updates", 0.0, None)
+  osj_must(base_codec::json_stringify(store::station_ultra_overview(db, OR_ST)) == "{\"updates\":[{\"id\":\"e\"}],\"ultraRuntimes\":[]}", "nul-suffix last delete keeps nul-suffix")
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"keep\"}],\"ultraRuntimes\":[]}")
+  osj_set_ov(db, "updates", 1.0, Some("{"))
+  osj_must(base_codec::json_stringify(store::station_ultra_overview(db, OR_ST)) == "{\"updates\":[{\"id\":\"keep\"}],\"ultraRuntimes\":[]}", "malformed override keeps raw")
+  osj_set_doc(db, "{\"updates\":[{\"id\":\"keep\"}],\"ultraRuntimes\":[]}")
+  osj_set_ov(db, "updates", 1.5, Some("[]"))
+  let at = sh.ran.length()
+  osj_must(base_codec::json_stringify(store::station_ultra_overview(db, OR_ST)) == "{\"updates\":[{\"id\":\"keep\"}],\"ultraRuntimes\":[]}", "fractional present ignored")
+  osj_eqp_ok(db, sh.ran[at], [base_codec::json_str(OR_ST)], "station_ultra_overview")
+  sh.dispose()
+}

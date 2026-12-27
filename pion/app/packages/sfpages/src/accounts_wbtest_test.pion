@@ -49,27 +49,31 @@ test "checking a Claude account does not ask for confirmation" {
 }
 
 ///|
-/// Measure the visible glyphs and the mark beside them, including the spinner's rotated strokes.
-fn recheck_edges(t : ui::Tester, y : Double, busy : Bool) -> (Double, Double) {
+/// What the recheck key shows at `t`: the left edges of its icon's ink and of its spinner's.
+fn recheck_marks(t : ui::Tester) -> (Option[Double], Option[Double]) {
+  let (x, y, w, h) = t.get(.Button, label="重新检查").rect
+  let holds = fn(cx : Double, cy : Double, ink : Int64) { (ink & 0xFFL) > 0L && cx >= x && cx <= x + w && cy >= y && cy <= y + h }
+  let left = fn(edges : Array[Double]) { if edges.is_empty() { Option::None } else { Some(collections::arr_fold(edges, 1.0e6, fn(m, e) { dmath::min(m, e) })) } }
+  let icon = collections::arr_filter(t.drawn_shapes(), fn(s) { holds(s.0 + s.2 / 2.0, s.1 + s.3 / 2.0, s.5) })
+  let arcs = collections::arr_filter(t.drawn_arcs(), fn(a) { holds(a.0, a.1, a.6) })
+  (left(collections::arr_map(icon, fn(s) { s.0 })), left(collections::arr_map(arcs, fn(a) { a.0 - a.2 - a.5 / 2.0 })))
+}
+
+///|
+/// Measure the visible glyphs at `y` and the mark after them, its icon's or its spinner's (the key's middle where, one
+/// giving way to the other, neither shows).
+fn recheck_edges(t : ui::Tester, y : Double) -> (Double, Double) {
   let mut right = -1.0
   for g in t.glyphs_shown() {
     if g.1 <= y && g.3 >= y { right = dmath::max(right, g.2) }
   }
-  let mut left = 1.0e6
-  if busy {
-    for l in t.drawn_lines() {
-      if (l.1 - y).abs() < pf_spin && (l.3 - y).abs() < pf_spin {
-        left = dmath::min(left, dmath::min(l.0, l.2) - l.4 / 2.0)
-      }
-    }
-  } else {
-    let (x, _, w, _) = t.get(.Button, label="重新检查").rect
-    for shape in t.drawn_shapes() {
-      let center = shape.0 + shape.2 / 2.0
-      if center >= x && center <= x + w && shape.1 <= y && shape.1 + shape.3 >= y { left = dmath::min(left, shape.0) }
-    }
+  if right < 0.0 { panic("missing status glyphs at y=\{y}") }
+  let (x, _, w, _) = t.get(.Button, label="重新检查").rect
+  let left = match recheck_marks(t) {
+    (Some(i), Some(s)) => dmath::min(i, s)
+    (Some(e), None) | (None, Some(e)) => e
+    (None, None) => x + w / 2.0
   }
-  if right < 0.0 || left == 1.0e6 { panic("missing status glyphs or mark at y=\{y}, right=\{right}, left=\{left}, busy=\{busy}") }
   (right, left)
 }
 
@@ -133,7 +137,6 @@ test "profile recheck keeps the status row steady and the mark clear of its word
       let status = signals::ref_new(idle)
       let moved = signals::ref_new(0.0)
       let overlap = signals::ref_new(0.0)
-      let icon = signals::ref_new(0.0)
       t.each_frame(Some(fn() {
         let words = t.words()
         let rows = collections::arr_filter(words, fn(w) { w.0 == status.v && w.5 > 0.0 })
@@ -154,10 +157,9 @@ test "profile recheck keeps the status row steady and the mark clear of its word
           if has(result) == tagged || has("需要登录") != red.get() || has("此处已停用") != off_here { panic("\{at}: wrong result beside \{status.v}") }
           if tagged && !collections::arr_iter(t.glyphs_shown()).any(fn(g) { g.1 <= y && g.3 >= y && g.2 <= row.1 }) { panic("\{at}: missing visible pill text") }
         }
-        if busy == (t.query(.Button, label=label) is Some(_)) { panic("\{at}: wrong recheck action") }
-        let (right, left) = recheck_edges(t, row.2 + row.4 / 2.0, busy)
+        if t.get(.Button, label=label).disabled != busy { panic("\{at}: its recheck said to be pressed at work, or not at rest") }
+        let (right, left) = recheck_edges(t, row.2 + row.4 / 2.0)
         overlap.v = dmath::max(overlap.v, right - left)
-        icon.v = left
       }))
       t.click(.Button, label=label)
       t.run_shown(ui::move_least_ms)
@@ -171,11 +173,15 @@ test "profile recheck keeps the status row steady and the mark clear of its word
         audit()
         t.run_shown(ui::move_most_ms)
         audit()
+        // (one mark alone: a spinner in its icon's place while something is asked)
+        let (icon, spinner) = recheck_marks(t)
+        if (icon is Some(_)) != pending.is_empty() || (spinner is Some(_)) == pending.is_empty() { panic("\{at}: \{pending.length()} asked, its icon shown \{icon is Some(_)}, its spinner \{spinner is Some(_)}") }
       }
       status.v = if off_here { "正在检查" } else { " · 正在检查" }
       publish()
       settle()
-      t.tap(icon.v + pf_spin / 2.0, y)
+      let key = t.get(.Button, label=label).rect
+      t.tap(key.0 + key.2 / 2.0, y)
       if calls != expected { panic("\{at}: a second tap sent another request") }
       for name in order {
         let (_, _, done) = collections::arr_remove(pending, if pending[0].0 == name { 0 } else { 1 })
@@ -336,7 +342,7 @@ test "a profile's workspace row shows its own mark, but no repeated initial with
         sfbase::Source::{ ..base, topic_read: fn(name, params) {
           if name == "memberships" {
             sfbase::Topic::{
-              value: Some(codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("home", codec::Json::False)]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("home", codec::Json::False), ("emoji", codec::Json::String(emoji)), ("icon", codec::Json::String(icon))]))]))]))),
+              value: Some(codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace")), ("emoji", codec::Json::String(emoji)), ("icon", codec::Json::String(icon))]))]))]))),
               error: Option::None,
               version: 1,
             }
@@ -1940,6 +1946,23 @@ test "批量管理 R2 regressions: SWR version -2 skipped, single-station empty 
   t3.run_for(ui::move_most_ms)
   if t3.find("已选 1 项") is None || !t3.get(.Button, label="批量设置").disabled { panic("an offline selection must remain visible but not writable") }
   if !(t3.get(.Checkbox, label="Claude 主账号").disabled) { panic("assertion failed at accounts_wbtest.mbt:2264: H3: offline unsupported row checkbox is disabled") }
+  // (in its panel: taken out of the choice, never put back while its station is away; back, chosen again)
+  t3.click(.Button, label="已选 1 项")
+  presented_in(t3)
+  let chosen = fn() { let sw = t3.get(.Switch, label="Claude 主账号"); (sw.check == Some(view::Check::On), sw.disabled) }
+  if chosen() != (true, false) { panic("H3: chosen and offline, not to be taken out") }
+  t3.click(.Switch, label="Claude 主账号")
+  t3.run_for(ui::move_most_ms)
+  if chosen() != (false, true) { panic("H3: taken out while offline, to be chosen again") }
+  t3.click(.Switch, label="Claude 主账号")
+  t3.run_for(ui::move_most_ms)
+  if chosen() != (false, true) { panic("H3: offline, chosen again") }
+  st1_online.set(true)
+  t3.run_for(ui::move_most_ms)
+  if chosen() != (false, false) { panic("H3: back online, not to be chosen again") }
+  t3.click(.Switch, label="Claude 主账号")
+  t3.run_for(ui::move_most_ms)
+  if chosen() != (true, false) { panic("H3: back online, not chosen again") }
 
   // 4. Batch delete skips machine login and disables delete when only machine login is selected.
   let deleted : Array[String] = []
@@ -3150,7 +3173,7 @@ test "批量管理 aligns quota chip columns across sibling rows (including miss
 ///|
 test "new profile Kiro sign-in keeps fixed title, shows method line above code, and shows Kiro device-code note" {
   let connect_view : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("step", codec::Json::String("connect")), ("method", codec::Json::String("kiro-google")), ("title", codec::Json::String("连接 Kiro")), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("signIn", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("kiro")), ("access", codec::Json::String("kiro-google")), ("provider", codec::Json::String("Google")), ("kind", codec::Json::String("kiro"))]))), ("usesLine", codec::Json::String("添加后可用于：Kiro")), ("showKey", codec::Json::False), ("showEndpoint", codec::Json::False), ("protocols", codec::Json::Array([])), ("regions", codec::Json::Array([])), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("error", codec::Json::Null)]))
-  let job_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("job-kiro-1")), ("job", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("needs_approval")), ("url", codec::Json::String("https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=Google")), ("userCode", codec::Json::String("ABCD-EFGH"))])))]))
+  let job_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("job-kiro-1")), ("job", codec::Json::Object(collections::ordered_map_from_array([("profile", codec::Json::String("")), ("state", codec::Json::String("needs_approval")), ("url", codec::Json::String("https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=Google")), ("userCode", codec::Json::String("ABCD-EFGH")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))])))]))
   let t = setting_tester(.NewProfile("ws1/st1"), 1280.0, over=fn(s) {
     sfbase::Source::{ ..s, topic_read: fn(name, params) {
       if name == "profileFlow" {
@@ -3185,7 +3208,7 @@ test "new profile Copilot sign-in shows GitHub's device-code note, as the core n
   let sign_ins : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("copilot")), ("provider", codec::Json::String("GitHub")), ("kind", codec::Json::String("copilot"))]))]
   for sign_in in sign_ins {
     let connect_view : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("step", codec::Json::String("connect")), ("method", codec::Json::String("plan")), ("title", codec::Json::String("连接 GitHub Copilot")), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("signIn", sign_in), ("usesLine", codec::Json::String("添加后可用于：GitHub Copilot")), ("showKey", codec::Json::False), ("showEndpoint", codec::Json::False), ("protocols", codec::Json::Array([])), ("regions", codec::Json::Array([])), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("error", codec::Json::Null)]))
-    let job_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("job-copilot-1")), ("job", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("needs_approval")), ("url", codec::Json::String("https://github.com/login/device")), ("userCode", codec::Json::String("WXYZ-1234"))])))]))
+    let job_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("job-copilot-1")), ("job", codec::Json::Object(collections::ordered_map_from_array([("profile", codec::Json::String("")), ("state", codec::Json::String("needs_approval")), ("url", codec::Json::String("https://github.com/login/device")), ("userCode", codec::Json::String("WXYZ-1234")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))])))]))
     let t = setting_tester(.NewProfile("ws1/st1"), 1280.0, over=fn(s) {
       sfbase::Source::{ ..s, topic_read: fn(name, params) {
         if name == "profileFlow" {
@@ -3215,7 +3238,7 @@ test "new profile Copilot sign-in shows GitHub's device-code note, as the core n
 ///|
 test "new profile sign-in steps take the core's kind over whom it names" {
   let connect_view : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("step", codec::Json::String("connect")), ("method", codec::Json::String("plan")), ("title", codec::Json::String("连接 Anthropic")), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("signIn", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("provider", codec::Json::String("Claude")), ("kind", codec::Json::String("mystery"))]))), ("usesLine", codec::Json::String("添加后可用于：Claude Code")), ("showKey", codec::Json::False), ("showEndpoint", codec::Json::False), ("protocols", codec::Json::Array([])), ("regions", codec::Json::Array([])), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("error", codec::Json::Null)]))
-  let job_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("job-mystery-1")), ("job", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("needs_code")), ("url", codec::Json::String("https://mystery.example/auth"))])))]))
+  let job_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("job-mystery-1")), ("job", codec::Json::Object(collections::ordered_map_from_array([("profile", codec::Json::String("")), ("state", codec::Json::String("needs_code")), ("url", codec::Json::String("https://mystery.example/auth")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))])))]))
   let t = setting_tester(.NewProfile("ws1/st1"), 1280.0, over=fn(s) {
     sfbase::Source::{ ..s, topic_read: fn(name, params) {
       if name == "profileFlow" {
@@ -3861,7 +3884,7 @@ test "disable management modal supports rapid consecutive toggles of different s
   let in_flight_doing = signals::signal(false)
   let pending : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let sent_inputs : Array[codec::Json] = []
-  let memberships_three : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("home", codec::Json::False)])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("实验室")), ("home", codec::Json::False)]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("home", codec::Json::False), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws3")), ("name", codec::Json::String("实验室")), ("home", codec::Json::False), ("mode", codec::Json::String("full"))]))]))]))
+  let memberships_three : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("实验室")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("mode", codec::Json::String("full")), ("line", codec::Json::String("加入的 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws3")), ("name", codec::Json::String("实验室")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("mode", codec::Json::String("full")), ("line", codec::Json::String("加入的 workspace"))]))]))]))
   ()
   let finish_next = fn(ok : Bool) -> Unit {
     let (params, done) = collections::arr_remove(pending, 0)
@@ -4049,7 +4072,7 @@ test "non-manager profile overflow menu hides bare disable and enable items" {
 test "legacy station without profileWithheld keeps workspace switches reflecting workspaces while disabled" {
   let srv_ws : signals::Signal[Array[String]] = signals::signal([])
   let sent_inputs : Array[codec::Json] = []
-  let memberships_legacy : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("home", codec::Json::False)]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("home", codec::Json::False), ("mode", codec::Json::String("full"))]))]))]))
+  let memberships_legacy : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("mode", codec::Json::String("full")), ("line", codec::Json::String("加入的 workspace"))]))]))]))
   ()
   let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
     sfbase::Source::{ ..s, topic_read: fn(name, params) {
@@ -4092,7 +4115,7 @@ test "disable modal keeps optimistic switch state after put succeeds until SSE o
   let srv_enabled = signals::signal(true)
   let srv_withheld : signals::Signal[Array[String]] = signals::signal([])
   let sent_inputs : Array[codec::Json] = []
-  let memberships_two : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("home", codec::Json::False)]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("home", codec::Json::False), ("mode", codec::Json::String("full"))]))]))]))
+  let memberships_two : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("mode", codec::Json::String("full")), ("line", codec::Json::String("加入的 workspace"))]))]))]))
   ()
   let srv_ver = signals::signal(1)
   let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
@@ -4208,7 +4231,7 @@ test "modern and legacy profile editors toggle peer workspace via stationWorkspa
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "memberships" {
         sfbase::Topic::{
-          value: Some(codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("home", codec::Json::False), ("here", codec::Json::False)]))]))]))),
+          value: Some(codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))]))]))]))),
           error: Option::None,
           version: 1,
         }
@@ -5169,6 +5192,12 @@ test "批量管理 enabling a globally disabled profile enables only this worksp
   guard signals::untracked(fn() { pb_workspace(edit, r, detail([]), true) }) is ProfileChange::Put(input) else { panic("expected to restore this workspace") }
   if !settings::flag(Some(input), "enabled") || settings::strings(Some(input), "withheld") != ["ws2"] { panic("do not restore peer workspaces") }
   if signals::untracked(fn() { pb_workspace(edit, r, detail([settings::str("withheld")]), true) }) != .Unconfirmed { panic("do not rewrite partial state") }
+  let base_src = sffixture::fixture("settings-profile-workspaces")
+  let unanswered = sfbase::settings_core(sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+    if name == "memberships" { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } } else { (base_src.topic_read)(name, params) }
+  } }, rig_workspace)
+  let edit_unanswered = ProfileEdit::{ ..edit, core: unanswered }
+  if signals::untracked(fn() { pb_workspace(edit_unanswered, r, detail([]), true) }) != .Unconfirmed { panic("unanswered memberships (version==0) must be Unconfirmed") }
   sfbase::reset()
   settings::reset()
 }
@@ -5597,4 +5626,218 @@ test "W101 R2: console_only station field, offline state, and ws_sync rollback s
     panic("W101 R2: failed write must restore disabledHere pill")
   }
   if !(t_sync.audit() == []) { panic("W101 R2: rollback audit failed") }
+}
+
+///|
+test "profile account page waits instead of panicking when profileDetail is stale without profile" {
+  sfbase::profile_carried.clear()
+  let key = "sub:claude:main"
+  let cached_profile = settings::obj([
+    ("id", settings::str("cc")),
+    ("runtime", settings::str("claude")),
+    ("name", settings::str("Claude 主账号")),
+    ("email", settings::str("main@example.com")),
+    ("kindText", settings::str("订阅账号")),
+    ("planText", settings::str("Ultra")),
+    ("checkTone", settings::str("green")),
+    ("checkText", settings::str("订阅有效")),
+    ("check", settings::obj([("detail", settings::str("5 分钟前检查"))])),
+  ])
+  let cached_station = settings::obj([("station", settings::str("ws1/st1"))])
+  let cached_account = settings::obj([
+    ("key", settings::str(key)),
+    ("items", codec::Json::Array([
+      settings::obj([
+        ("station", settings::str("ws1/st1")),
+        ("profileId", settings::str("cc")),
+        ("role", settings::str("owner")),
+        ("title", settings::str("Willow")),
+        ("about", settings::str("订阅有效")),
+        ("online", codec::Json::True),
+        ("usable", codec::Json::True),
+        ("checkTone", settings::str("green")),
+      ]),
+    ])),
+  ])
+  let stale_empty = settings::obj([("v", codec::Json::Number(1.0, Option::None)), ("state", settings::str("stale"))])
+  let stale_cached = settings::obj([
+    ("v", codec::Json::Number(1.0, Option::None)),
+    ("state", settings::str("stale")),
+    ("station", cached_station),
+    ("profile", cached_profile),
+    ("account", cached_account),
+  ])
+  let fresh_full = settings::obj([
+    ("v", codec::Json::Number(1.0, Option::None)),
+    ("state", settings::str("fresh")),
+    ("station", cached_station),
+    ("profile", cached_profile),
+    ("account", cached_account),
+  ])
+  let absent = settings::obj([("v", codec::Json::Number(1.0, Option::None)), ("state", settings::str("absent"))])
+
+  // 1) Without a carried row: stale payload without profile waits instead of panicking or showing absent.
+  let phase = signals::signal(0)
+  let t = setting_tester(.ProfileAccount(key), 1280.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      if name == "profileDetail" {
+        let step = phase.get()
+        let v = match step {
+          0 => stale_empty
+          1 => stale_cached
+          2 => fresh_full
+          _ => absent
+        }
+        return sfbase::Topic::{ value: Some(v), version: step + 1, error: Option::None }
+      }
+      r
+    } }
+  })
+  if t.find("Profile 不存在") is Some(_) { panic("stale profileDetail without profile showed absent") }
+  if !(t.audit() == []) { panic("stale empty account audit: " + t.audit().join("; ")) }
+
+  // Cached stale payload renders the account right away while refresh settles.
+  phase.set(1)
+  t.frame()
+  if t.find("Claude 主账号") is Option::None || t.find("Willow") is Option::None {
+    panic("stale profileDetail with profile failed to render cached account")
+  }
+  if t.find("Profile 不存在") is Some(_) { panic("stale profileDetail with profile showed absent") }
+  if !(t.audit() == []) { panic("stale cached account audit: " + t.audit().join("; ")) }
+
+  // Fresh payload keeps rendering the account.
+  phase.set(2)
+  t.frame()
+  if t.find("Claude 主账号") is Option::None || t.find("Willow") is Option::None {
+    panic("fresh profileDetail failed to render account")
+  }
+
+  // Confirmed absent still shows the absent note.
+  phase.set(3)
+  t.frame()
+  if t.find("Profile 不存在") is Option::None { panic("absent profileDetail did not show absent note") }
+  if !(t.audit() == []) { panic("absent account audit: " + t.audit().join("; ")) }
+
+  // 2) With a carried row: stale payload without profile keeps the carried header.
+  let tc = setting_tester(.ProfileAccount(key), 1280.0, ready=fn() {
+    sfbase::profile_carry("", key, Some(cached_profile))
+  }, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      if name == "profileDetail" {
+        return sfbase::Topic::{ value: Some(stale_empty), version: 1, error: Option::None }
+      }
+      r
+    } }
+  })
+  if tc.find("Claude 主账号") is Option::None { panic("carried profile account lost title while stale") }
+  if tc.find("Profile 不存在") is Some(_) { panic("carried profile account showed absent while stale") }
+  if !(tc.audit() == []) { panic("carried stale account audit: " + tc.audit().join("; ")) }
+  sfbase::profile_carried.clear()
+}
+
+///|
+test "profile page waits instead of showing not found when profileDetail is stale without profile" {
+  sfbase::profile_carried.clear()
+  let stale_empty = settings::obj([("v", codec::Json::Number(1.0, Option::None)), ("state", settings::str("stale"))])
+  let absent = settings::obj([("v", codec::Json::Number(1.0, Option::None)), ("state", settings::str("absent"))])
+  let phase = signals::signal(0)
+  let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      if name == "profileDetail" {
+        let step = phase.get()
+        if step == 0 {
+          return sfbase::Topic::{ ..r, version: r.version + 1, value: Some(stale_empty) }
+        } else if step == 1 {
+          let cached = match r.value {
+            Some(codec::Json::Object(m)) => {
+              let out = m.copy()
+              out.set("state", settings::str("stale"))
+              Some(codec::Json::Object(out))
+            }
+            other => other
+          }
+          return sfbase::Topic::{ ..r, version: r.version + 2, value: cached }
+        } else if step == 2 {
+          return sfbase::Topic::{ ..r, version: r.version + 3 }
+        } else {
+          return sfbase::Topic::{ ..r, version: r.version + 4, value: Some(absent) }
+        }
+      }
+      r
+    } }
+  })
+
+  // 1) Without a carried row: stale payload without profile shows waiting skeleton, never notFound.
+  if t.find("找不到 ID 为 cc 的 Profile") is Some(_) {
+    panic("stale profileDetail without profile falsely showed notFound")
+  }
+  if t.find("Claude 主账号") is Some(_) {
+    panic("stale profileDetail without profile rendered full profile before data arrived")
+  }
+  if !(t.audit() == []) { panic("stale empty profile audit: " + t.audit().join("; ")) }
+
+  // Stale payload with cached profile renders the full profile right away.
+  phase.set(1)
+  t.frame()
+  if t.find("Claude 主账号") is Option::None || t.find("额度") is Option::None {
+    panic("stale profileDetail with profile failed to render cached profile")
+  }
+  if t.find("找不到 ID 为 cc 的 Profile") is Some(_) {
+    panic("stale profileDetail with profile showed notFound")
+  }
+  if !(t.audit() == []) { panic("stale cached profile audit: " + t.audit().join("; ")) }
+
+  // Fresh payload keeps rendering the profile.
+  phase.set(2)
+  t.frame()
+  if t.find("Claude 主账号") is Option::None || t.find("额度") is Option::None {
+    panic("fresh profileDetail failed to render profile")
+  }
+
+  // Confirmed absent still shows notFound.
+  phase.set(3)
+  t.frame()
+  if t.find("找不到 ID 为 cc 的 Profile") is Option::None {
+    panic("absent profileDetail did not show notFound")
+  }
+  if !(t.audit() == []) { panic("absent profile audit: " + t.audit().join("; ")) }
+
+  // 2) With a carried row: stale payload without profile shows the carried header, never notFound.
+  let carried_phase = signals::signal(0)
+  let carried_row = settings::obj([
+    ("id", settings::str("cc")),
+    ("runtime", settings::str("claude")),
+    ("name", settings::str("Claude 主账号")),
+    ("access", settings::obj([("kind", settings::str("subscription"))])),
+    ("kindText", settings::str("订阅账号")),
+    ("planText", settings::str("Ultra")),
+    ("checkTone", settings::str("green")),
+    ("checkLine", settings::str("订阅有效 · 5 分钟前检查")),
+  ])
+  let tc = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, ready=fn() {
+    sfbase::profile_carry("ws1/st1", "cc", Some(carried_row))
+  }, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      if name == "profileDetail" && carried_phase.get() == 0 {
+        return sfbase::Topic::{ ..r, version: r.version + 1, value: Some(stale_empty) }
+      }
+      r
+    } }
+  })
+  if tc.find("Claude 主账号") is Option::None { panic("carried profile lost header while stale") }
+  if tc.find("找不到 ID 为 cc 的 Profile") is Some(_) { panic("carried profile falsely showed notFound while stale") }
+  if tc.find("额度") is Some(_) { panic("carried profile rendered full body before data arrived") }
+  if !(tc.audit() == []) { panic("carried stale profile audit: " + tc.audit().join("; ")) }
+
+  carried_phase.set(1)
+  tc.frame()
+  if tc.find("额度") is Option::None || tc.find("星火助手") is Option::None {
+    panic("carried profile did not promote to full page once fresh")
+  }
+  if !(tc.audit() == []) { panic("carried fresh profile audit: " + tc.audit().join("; ")) }
+  sfbase::profile_carried.clear()
 }

@@ -34,11 +34,10 @@ struct OpenedKeptEntry {
   dep_targets : NamedFacts
   asked : Array[(base_codec::Json, String, String)]
   places : Map[String, Option[present::OpenedPlace]]
-  items_by_idx : Array[base_codec::Json]
+  items_by_idx : Array[core_bus::TypedOpenedChat]
   ranks_by_idx : Array[Int]
   dirty_targets : Map[String, Bool]
-  mut items : Array[base_codec::Json]
-  mut items_json : base_codec::Json
+  mut items : core_bus::Rows[core_bus::TypedOpenedChat]
 }
 
 let OPENED_PARSED_MAX : Int = 2048
@@ -59,6 +58,9 @@ struct OpenedKeptState {
   entries : Map[String, OpenedKeptEntry]
   summaries : Map[String, OpenedSummaryHeld]
   summary_order : Array[String]
+  // (why each parent's summary was let go of, till one is held again)
+  summary_gone : Map[String, String]
+  summary_counts : Map[String, Int64]
   order : Array[String]
   mut next_id : Int64
 }
@@ -66,7 +68,7 @@ struct OpenedKeptState {
 fn OpenedKeptState::new() -> OpenedKeptState {
   OpenedKeptState::{
     fetches: Map::new(), pending_checks: Map::new(), raw_digests: Map::new(), raw_base: Map::new(), raw_rows: Map::new(), raw_db_id: 0, raw_opened_gen: -1L, raw_chat_gen: -1L, raw_rollback: -1L,
-    parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), summaries: Map::new(), summary_order: [], order: [], next_id: 0L }
+    parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), summaries: Map::new(), summary_order: [], summary_gone: Map::new(), summary_counts: Map::new(), order: [], next_id: 0L }
 }
 
 // The same target can change across a rollback. Only the exact source text identifies a parse.
@@ -113,7 +115,7 @@ fn OpenedKeptState::projection(self : OpenedKeptState, tk : String, row : base_c
 fn OpenedKeptState::shaped_item(
   self : OpenedKeptState, tk : String, o : base_codec::Json, at : String, session : String,
   found : Option[present::OpenedFound], place : Option[present::OpenedPlace], ctx : present::OpenedItemCtx,
-) -> (base_codec::Json, Int) {
+) -> (core_bus::TypedOpenedChat, Int) {
   let cached = match found {
     Some(f) => match f.row { Some(r) => Some(self.projection(tk, r, ctx)); None => None }
     None => None
@@ -386,8 +388,10 @@ fn ClientCore::opened_chats_committed(
   span : (Int64, Int64),
   opened_named : Option[(Int64, Int64, Array[(String, store::ChatNamed)])] = None,
   marks_noop : Bool = false,
+  find_last_active_moved : Bool = false,
 ) -> Unit {
   self.archive_rows_written(station, span.0, span.1, touched=archived.touched)
+  if find_last_active_moved { self.chat_find_last_active_moved() }
   self.inbox_memo.advance_kept_over_chat_writes(self.db, station, rows, archived, span.0, span.1)
   self.rows_memo.advance_overlays_over_chat_writes(self.db, station, span.0, span.1)
   let deleted : Map[String, Bool] = Map::new()
@@ -469,7 +473,9 @@ fn ClientCore::advance_opened_lists(
     entry.chat_gen = gen_after
   }
   for key in k.summaries.keys() {
-    if k.summaries.get(key) is Some(h) && !h.advance_chat(station, prefix, touched_keys, drop_station_all, drop_raw, deleted, gen_before, gen_after) { k.drop_summary(key) }
+    if k.summaries.get(key) is Some(h) && !h.advance_chat(station, prefix, touched_keys, drop_station_all, drop_raw, deleted, gen_before, gen_after) {
+      k.drop_summary(key, why=if h.dirty_reqs.length() > SUMMARY_PATCH_MAX { "dirty_overflow" } else { "other" })
+    }
   }
   let touched_pages : Map[String, Bool] = Map::new()
   for pkey in self.chat_pages.keys() {
@@ -515,10 +521,8 @@ fn ClientCore::advance_opened_table(self : ClientCore, station : String, touched
   if raw { for rk in touched { k.raw_rows.remove(rk) } }
   if raw { k.raw_opened_gen = og_after }
   for key in k.summaries.keys() {
-    if k.summaries.get(key) is Some(h) {
-      if hit.contains(h.split_raw) || (h.split_raw == "" && h.station == station) { k.drop_summary(key) }
-      else if h.opened_gen == og_before { h.opened_gen = og_after }
-    }
+    // One whose own list was written stays at the generation it read, and takes the new list as it is next asked.
+    if k.summaries.get(key) is Some(h) && !hit.contains(h.split_raw) && h.opened_gen == og_before { h.opened_gen = og_after }
   }
   for okey in k.entries.keys() {
     let entry = match k.entries.get(okey) { Some(e) => e; None => continue }
@@ -624,7 +628,7 @@ fn ClientCore::chat_opened_ws_stations(self : ClientCore, ws : String, failed : 
 }
 
 struct OpenedEntriesDeps {
-  items : Array[base_codec::Json]
+  items : Array[core_bus::TypedOpenedChat]
   ranks : Array[Int]
   sigs : Array[(String, Option[String], String, Bool, Bool)]
   dep_stations : Map[String, Bool]
@@ -824,7 +828,7 @@ fn ClientCore::opened_draw_hit(self : ClientCore, entry : OpenedKeptEntry, draw 
   }
 }
 
-fn ClientCore::patch_opened_entry(self : ClientCore, key : String, entry : OpenedKeptEntry, parent_id : String, lang : String, brand_name : String, cur_chat_gen : Int64, draw : Option[DrawReads]) -> Option[(Array[base_codec::Json], base_codec::Json)] {
+fn ClientCore::patch_opened_entry(self : ClientCore, key : String, entry : OpenedKeptEntry, parent_id : String, lang : String, brand_name : String, cur_chat_gen : Int64, draw : Option[DrawReads]) -> Option[core_bus::Rows[core_bus::TypedOpenedChat]] {
   let kept = self.opened_kept
   // Read and project only changed children. Reuse the other items and their ranks.
   let dirty_pairs : Array[(String, String)] = []
@@ -841,7 +845,7 @@ fn ClientCore::patch_opened_entry(self : ClientCore, key : String, entry : Opene
   }
   let patch_failed : Array[Bool] = [false]
   let patched_map : Array[Option[Map[String, store::ChatNamed]]] = [None]
-  let patched = self.timed_part("chat.opened", fn() -> (Array[base_codec::Json], base_codec::Json) {
+  let patched = self.timed_part("chat.opened", fn() -> core_bus::Rows[core_bus::TypedOpenedChat] {
     let fresh = if dirty_pairs.length() == 0 {
       Map::new()
     } else {
@@ -853,7 +857,7 @@ fn ClientCore::patch_opened_entry(self : ClientCore, key : String, entry : Opene
         }
       }
     }
-    if patch_failed[0] { return (entry.items, entry.items_json) }
+    if patch_failed[0] { return entry.items }
     patched_map[0] = Some(fresh)
     for pair in dirty_pairs {
       let tk = pair.0 + "\u{1}" + pair.1
@@ -871,14 +875,12 @@ fn ClientCore::patch_opened_entry(self : ClientCore, key : String, entry : Opene
       entry.ranks_by_idx[idx] = rank
     }
     entry.dirty_targets.clear()
-    let ordered = present::opened_ordered_ranked(entry.items_by_idx, entry.ranks_by_idx)
-    let j = base_codec::json_arr(ordered)
-    if protocol::json_equal(entry.items_json, j) {
-      (entry.items, entry.items_json)
+    let rows = core_bus::Rows::of(present::opened_ordered_ranked(entry.items_by_idx, entry.ranks_by_idx))
+    if entry.items == rows {
+      entry.items
     } else {
-      entry.items = ordered
-      entry.items_json = j
-      (ordered, j)
+      entry.items = rows
+      rows
     }
   })
   if patch_failed[0] {
@@ -904,10 +906,10 @@ fn ClientCore::chat_opened_cached(
   row : base_codec::Json,
   lang : String,
   draw : Option[DrawReads] = None,
-) -> (Array[base_codec::Json], base_codec::Json) {
+) -> core_bus::Rows[core_bus::TypedOpenedChat] {
   let inline = match base_codec::json_get(row, "opened") { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
   if inline.is_none() && (!j_has(row, "~opened") || views::opened_counts(row).0 == 0) {
-    return ([], base_codec::json_arr([]))
+    return core_bus::Rows::of([])
   }
   self.ensure_search_chat_observer()
   let cur_chat_gen = self.station_searches.chat_table_gen.gen
@@ -921,12 +923,12 @@ fn ClientCore::chat_opened_cached(
     if e.dirty_targets.length() == 0 {
       kept.touch(parent_key)
       self.opened_draw_hit(e, draw, cur_chat_gen)
-      return (e.items, e.items_json)
+      return e.items
     }
     if self.patch_opened_entry(parent_key, e, parent_id, lang, brand_name, cur_chat_gen, draw) is Some(patched) { return patched }
   }
   let raw = match inline { Some(xs) => xs; None => self.chat_opened_raw(station, row) }
-  if raw.length() == 0 { return ([], base_codec::json_arr([])) }
+  if raw.length() == 0 { return core_bus::Rows::of([]) }
   let raw_sigs = opened_raw_prefix_of(raw, prior)
   let exact = match prior {
     Some(e) => physical_equal(e.raw_prefix, raw_sigs)
@@ -934,7 +936,7 @@ fn ClientCore::chat_opened_cached(
   }
   let key = if parent_key.length() > 0 { parent_key } else { prefix + opened_sig_of_sigs(raw_sigs) }
   let cached = if parent_key == "" { kept.entries.get(key) } else if exact { prior } else { None }
-  let mut prev_opt : Option[(Array[base_codec::Json], base_codec::Json)] = None
+  let mut prev_opt : Option[core_bus::Rows[core_bus::TypedOpenedChat]] = None
   // Fresh signatures can prove an incremental update across a split write. A dirty entry still requires a rebuild.
   let mut mend = cached.is_none()
   match cached {
@@ -948,11 +950,11 @@ fn ClientCore::chat_opened_cached(
         if entry.dirty_targets.length() == 0 {
           kept.touch(key)
           self.opened_draw_hit(entry, draw, cur_chat_gen)
-          return (entry.items, entry.items_json)
+          return entry.items
         }
         if self.patch_opened_entry(key, entry, parent_id, lang, brand_name, cur_chat_gen, draw) is Some(patched) { return patched }
       }
-      prev_opt = Some((entry.items, entry.items_json))
+      prev_opt = Some(entry.items)
       mend = !entry.dirty
     }
     None => ()
@@ -1023,14 +1025,14 @@ fn ClientCore::chat_opened_cached(
             }
             let patch_failed : Array[Bool] = [false]
             let patched_map : Array[Option[Map[String, store::ChatNamed]]] = [None]
-            let appended = self.timed_part("chat.opened", fn() -> (Array[base_codec::Json], base_codec::Json) {
+            let appended = self.timed_part("chat.opened", fn() -> core_bus::Rows[core_bus::TypedOpenedChat] {
               let moved = if tail_origins.length() == 0 {
                 Map::new()
               } else {
                 self.moved_stations_cached(tail_origins, failed=Some(patch_failed))
               }
               if patch_failed[0] {
-                return (entry.items, entry.items_json)
+                return entry.items
               }
               let resolved_tail : Array[(base_codec::Json, String, String)] = []
               for i in 0..<tail_asked.length() {
@@ -1063,7 +1065,7 @@ fn ClientCore::chat_opened_cached(
                 }
               }
               if patch_failed[0] {
-                return (entry.items, entry.items_json)
+                return entry.items
               }
               let stations_in : Map[String, Array[base_codec::Json]] = Map::new()
               let new_places : Map[String, Option[present::OpenedPlace]] = Map::new()
@@ -1089,7 +1091,7 @@ fn ClientCore::chat_opened_cached(
                 new_places.set(at, res)
               }
               if patch_failed[0] {
-                return (entry.items, entry.items_json)
+                return entry.items
               }
               patched_map[0] = Some(fresh)
               for st in new_stations {
@@ -1157,14 +1159,12 @@ fn ClientCore::chat_opened_cached(
               }
               entry.raw_prefix = raw_sigs
               entry.dirty_targets.clear()
-              let ordered = present::opened_ordered_ranked(entry.items_by_idx, entry.ranks_by_idx)
-              let j = base_codec::json_arr(ordered)
-              if protocol::json_equal(entry.items_json, j) {
-                (entry.items, entry.items_json)
+              let rows = core_bus::Rows::of(present::opened_ordered_ranked(entry.items_by_idx, entry.ranks_by_idx))
+              if entry.items == rows {
+                entry.items
               } else {
-                entry.items = ordered
-                entry.items_json = j
-                (ordered, j)
+                entry.items = rows
+                rows
               }
             })
             if !patch_failed[0] {
@@ -1213,13 +1213,12 @@ fn ClientCore::chat_opened_cached(
   deps.dep_stations.set(station, true)
   let items_by_idx = deps.items
   let ranks_by_idx = deps.ranks
-  let (next_items, next_json) = self.timed_part("chat.opened", fn() -> (Array[base_codec::Json], base_codec::Json) {
+  let next_items = self.timed_part("chat.opened", fn() -> core_bus::Rows[core_bus::TypedOpenedChat] {
     let _ = self.chat_opened_entries(station, row, lang, false, places=true, draw=draw, deps=Some(deps), source=Some(raw))
-    let ordered = present::opened_ordered_ranked(items_by_idx, ranks_by_idx)
-    let j = base_codec::json_arr(ordered)
+    let rows = core_bus::Rows::of(present::opened_ordered_ranked(items_by_idx, ranks_by_idx))
     match prev_opt {
-      Some((prev_items, prev_json)) if protocol::json_equal(prev_json, j) => (prev_items, prev_json)
-      _ => (ordered, j)
+      Some(prev) if prev == rows => prev
+      _ => rows
     }
   })
   if !deps.failed[0] {
@@ -1246,7 +1245,6 @@ fn ClientCore::chat_opened_cached(
       ranks_by_idx,
       dirty_targets: Map::new(),
       items: next_items,
-      items_json: next_json,
     }
     self.opened_kept.put(key, entry)
     self.queue_opened_pack(entry, parent_id, lang, brand_name)
@@ -1263,12 +1261,12 @@ fn ClientCore::chat_opened_cached(
       None => ()
     }
   }
-  (next_items, next_json)
+  next_items
 }
 
 /// `#opened(station, row)`: the chats `row`'s agent opened, each shaped as `OpenedChat`, in their order.
-pub fn ClientCore::chat_opened(self : ClientCore, station : String, row : base_codec::Json, lang : String, draw : Option[DrawReads] = None) -> Array[base_codec::Json] {
-  self.chat_opened_cached(station, row, lang, draw=draw).0
+pub fn ClientCore::chat_opened(self : ClientCore, station : String, row : base_codec::Json, lang : String, draw : Option[DrawReads] = None) -> core_bus::Rows[core_bus::TypedOpenedChat] {
+  self.chat_opened_cached(station, row, lang, draw=draw)
 }
 
 /// Where each chat `row`'s agent opened is now (`#openedAt`), in their order: `chat_opened_entries`' second of each,
@@ -1311,8 +1309,8 @@ pub fn ClientCore::chat_opened_entries(
   found_ids : Option[Array[(String, String)]] = None,
   deps : Option[OpenedEntriesDeps] = None,
   source : Option[Array[base_codec::Json]] = None,
-) -> Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int, Bool)] {
-  let entries : Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int, Bool)] = []
+) -> Array[(core_bus::TypedOpenedChat, String, Option[base_codec::Json], Option[Int], Int, Bool)] {
+  let entries : Array[(core_bus::TypedOpenedChat, String, Option[base_codec::Json], Option[Int], Int, Bool)] = []
   let raw = match source { Some(xs) => xs; None => self.chat_opened_raw(station, row) }
   if raw.length() == 0 {
     return entries
@@ -1451,42 +1449,4 @@ pub fn ClientCore::chat_opened_entries(
     entries.push((present::opened_item(o, at, session, f, if places { place_of(at) } else { None }, lang), at, row_of, thread_of, idx, titled))
   }
   entries
-}
-
-/// A chat topic's value with its `opened` (and `openedText` where it opened any) put in place of the empty one its
-/// view leaves.
-pub fn ClientCore::with_opened(
-  self : ClientCore,
-  value : base_codec::Json,
-  station : String,
-  thread : Option[Int],
-  session : Option[String],
-  lang : String,
-  draw : Option[DrawReads] = None,
-  listed : Option[views::ListedChatRead] = None,
-  held : Option[views::ThreadChatRead] = None,
-  summary : Bool = false,
-  for_sub : Bool = false,
-) -> base_codec::Json {
-  let (row, active) = match views::projected_listed_chat(listed, self.db, station, thread) {
-    Some((_, doc)) => (doc, true)
-    // (its active row as the page's projection read it by its thread, where nothing wrote `chat` since)
-    None if held is Some(h) && thread is Some(th) && views::thread_chat_holds(self.db, h, station, th) => (h.row, true)
-    None => match self.chat_opened_record(station, thread, session) {
-      Some(r) => (parse_lineage_json(r.json), r.archived == 0)
-      None => (base_codec::Json::Null, false)
-    }
-  }
-  let lineage = if active { row } else { self.archived_lineage(station, thread, row) }
-  let related = self.with_chat_lineage(value, station, lineage, lang, draw)
-  if summary {
-    let result = self.with_opened_summary(related, station, row, lang, draw)
-    if for_sub && active { self.schedule_chat_opened_check(station, row) }
-    return result
-  }
-  let (opened, opened_json) = self.chat_opened_cached(station, row, lang, draw=draw)
-  if for_sub && active { self.schedule_chat_opened_check(station, row) }
-  if opened.length() == 0 { return related }
-  let text = i18n::tr(lang, "core-views.opened", args=[("n", opened.length().to_string())])
-  present::cj_with(present::cj_with(related, "opened", opened_json), "openedText", base_codec::json_str(text))
 }

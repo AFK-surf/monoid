@@ -1,0 +1,57 @@
+import "base_codec"
+import "effect"
+import "present"
+
+test "a stale composer.remove after composer.take preserves the pending file for chat.send" {
+  check_taken_upload("cm-taken-remove", true)
+}
+
+test "composer.take keeps the pending file for chat.send without a removal" {
+  check_taken_upload("cm-taken-control", false)
+}
+
+fn check_taken_upload(tag : String, stale_remove : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let (core, _sim, _kept, net, st, s1, posted) = b6e1a_cm_queued_upload(rt, tag)
+  let key = st + ":k"
+  let old = present::cj_arr(b6e1a_cm_sub_val(core, 1, s1), "files")
+  b6e1a_cm_must(old.length() == 1 && net.waiting_count("POST", "/uploads/parts?") == 1, "one visible file in flight")
+  let fid = b6e1a_cm_str(old[0], "id")
+  let taken = b6e1a_cm_ok(core, "{\"id\":501,\"call\":\"composer.take\",\"params\":{\"key\":\"" + key + "\"}}")
+  let uploads = present::cj_arr(taken, "uploads")
+  b6e1a_cm_must(fid == "slow" && uploads.length() == 1 && b6e1a_cm_str(uploads[0], "id") == fid && present::cj_arr(taken, "attachments").length() == 0, "took the pending file")
+  b6e1a_cm_must(present::cj_arr(b6e1a_cm_sub_val(core, 1, s1), "files").length() == 0, "draft cleared")
+
+  if stale_remove {
+    // The other tab still has the remove button from the earlier snapshot.
+    let _ = b6e1a_cm_ok(core, "{\"id\":502,\"call\":\"composer.remove\",\"params\":{\"key\":\"" + key + "\",\"id\":\"" + fid + "\"}}")
+  }
+  let sent = b6e1a_cm_ok(core, "{\"id\":503,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"serialized\":true,\"text\":" +
+    cs_field(taken, "text") + ",\"attachments\":" + cs_field(taken, "attachments") + ",\"quotes\":" + cs_field(taken, "quotes") + ",\"uploads\":" + cs_field(taken, "uploads") + "}}")
+  let client_key = b6e1a_cm_str(sent, "id")
+  b6e1a_cm_must(client_key.length() > 0, "expected a queued message id")
+  b6e1a_cm_settle(rt)
+  b6e1a_cm_must(posted.length() == 0 && net.waiting_count("POST", "/uploads/parts?") == 1, "wait for the original upload")
+  let part = net.answer_next("POST", "/uploads/parts?", 200, "{\"have\":3,\"file\":{\"name\":\"slow.txt\",\"size\":3,\"path\":\"/u/slow.txt\"}}")
+  b6e1a_cm_must(bytes_to_str(part) == "abc", "wrong upload body")
+  b6e1a_cm_settle(rt)
+  if posted.length() != 1 {
+    let rows = b6e1a_cm_outbox_rows(core, st, 7)
+    panic("expected one message, got " + posted.length().to_string() + ", clientKey: " + client_key + ", outbox: " + base_codec::json_stringify(base_codec::json_arr(rows)))
+  }
+  let mut parts = 0
+  for r in net.reqs {
+    if r.method == "POST" && r.path.starts_with("/uploads/parts?") {
+      parts += 1
+      b6e1a_cm_must(r.station == st && r.path.contains("&offset=0"), "wrong upload target")
+    }
+    if r.method == "POST" && r.path.ends_with("/messages") {
+      b6e1a_cm_must(r.station == st && r.path == "/threads/7/messages", "wrong destination")
+    }
+  }
+  b6e1a_cm_must(parts == 1, "unexpected reupload")
+  let msg = posted[0]
+  b6e1a_cm_must(b6e1a_cm_str(msg, "_thread") == "7" && b6e1a_cm_str(msg, "clientKey") == client_key, "wrong queued message")
+  let files = present::cj_arr(msg, "attachments")
+  b6e1a_cm_must(files.length() == 1 && b6e1a_cm_str(files[0], "path") == "/u/slow.txt", "sent the taken file once")
+}

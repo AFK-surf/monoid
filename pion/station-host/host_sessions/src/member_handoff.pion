@@ -45,7 +45,7 @@ fn keep_handoff(k : String, v : String) -> Unit {
 // What a body names, trimmed and cut to 200 (copies.ts `named`), None where nothing.
 fn body_named(j : base_codec::Json, k : String) -> Option[String] {
   match base_codec::json_get(j, k) {
-    Some(Str(s)) if s.trim() != "" => { let t = s.trim(); Some(if t.length() > 200 { t.slice(0, 200) } else { t }) }
+    Some(Str(s)) if s.trim() != "" => { let t = s.trim(); Some(if t.length() > 200 { utf8_prefix_bytes(t, 200) } else { t }) }
     _ => None
   }
 }

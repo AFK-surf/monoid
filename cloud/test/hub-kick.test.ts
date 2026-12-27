@@ -438,6 +438,247 @@ test("P1-new + P2-1 + P2-2: alarm() returns immediately while push is held, next
   }
 });
 
+test("DirectoryHub.#drainKicks advances next_at on newly enqueued kicks for an already-failed aud so backoff alarm does not spin", async () => {
+  const { DirectoryHub, initSchema, clock } = await loadAlarmBundle();
+  const sqlite = (await import("node:sqlite" as string)) as {
+    DatabaseSync: new (path: string) => {
+      exec(sql: string): void;
+      prepare(sql: string): {
+        run(...params: unknown[]): { changes: number; lastInsertRowid: number };
+        all(...params: unknown[]): Array<Record<string, unknown>>;
+        get(...params: unknown[]): Record<string, unknown> | undefined;
+      };
+      close(): void;
+    };
+  };
+
+  const makeHarness = () => {
+    const sqlDb = new sqlite.DatabaseSync(":memory:");
+    const db = {
+      ctx: {
+        storage: {
+          getAlarm: async () => null,
+          setAlarm: async () => {},
+          transactionSync: <T>(fn: () => T): T => fn(),
+          sql: {
+            exec: (sql: string, ...params: unknown[]) => {
+              if (params.length === 0 && !/^\s*(SELECT|PRAGMA|WITH)/i.test(sql)) {
+                sqlDb.exec(sql);
+                return { toArray: () => [], one: () => undefined };
+              }
+              const stmt = sqlDb.prepare(sql);
+              if (/^\s*(SELECT|PRAGMA|WITH)/i.test(sql)) {
+                const rows = stmt.all(...params);
+                return { toArray: () => rows, one: () => rows[0] };
+              }
+              stmt.run(...params);
+              return { toArray: () => [], one: () => undefined };
+            },
+          },
+        },
+        getWebSockets: () => [],
+      },
+      env: {},
+      lowerEmails: () => {},
+      one: (sql: string, ...params: unknown[]) => sqlDb.prepare(sql).get(...params) ?? null,
+      rows: (sql: string, ...params: unknown[]) => sqlDb.prepare(sql).all(...params),
+      run: (sql: string, ...params: unknown[]) => (params.length === 0 ? sqlDb.exec(sql) : sqlDb.prepare(sql).run(...params)),
+    };
+    initSchema(db, { freePlan() {}, stationMembers() {}, stationCapFloor() {} });
+    return { sqlDb, db };
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000) + 100;
+  const origNow = clock.now;
+  const origFetch = globalThis.fetch;
+  clock.now = () => nowSec * 1000;
+
+  // Case 1: 503 Retry-After: 25 while a second kick for the same aud is enqueued during scheduleAlarm.
+  {
+    const { sqlDb, db } = makeHarness();
+    const aud = "https://hub-rerun.example.test/v1/hub/kick";
+    const seed = generateHubSigningSeed();
+    db.run(
+      `INSERT INTO hub_config (id, url, mode, signing_seed, key_id, updated_at, updated_by)
+       VALUES (1, ?, 'allowlist', ?, 'k-rerun', ?, 'alice@example.test')`,
+      "https://hub-rerun.example.test/v1/hub/ws",
+      seed,
+      nowSec,
+    );
+    db.run(
+      `INSERT INTO hub_kick_outbox (aud, sub, workspace, device, cutoff, state, tries, next_at, created_at, updated_at)
+       VALUES (?, ?, ?, '*', ?, 'pending', 0, 0, ?, ?)`,
+      aud,
+      "acc_rerun_1",
+      "ws_rerun_1",
+      nowSec,
+      nowSec,
+      nowSec,
+    );
+
+    let fetchCalls = 0;
+    const alarmCalls: number[] = [];
+    let scheduledAlarm: number | null = null;
+    let enqueuedDuringAlarm = false;
+    let hub!: InstanceType<typeof DirectoryHub>;
+
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return new Response("unavailable", { status: 503, headers: { "retry-after": "25" } });
+    }) as typeof fetch;
+
+    const host = {
+      flushHubKicks: () => hub.flushKicks(),
+      nextHubKickAt: () => hub.nextKickAt(),
+      hubKicksSettled: () => hub.kicksSettled(),
+      scheduleAlarm: async (atMs: number) => {
+        alarmCalls.push(atMs);
+        if (scheduledAlarm === null || atMs < scheduledAlarm) scheduledAlarm = atMs;
+        if (!enqueuedDuringAlarm) {
+          enqueuedDuringAlarm = true;
+          // Simulate a concurrent revocation inserting a fresh kick (next_at = 0) and requesting a rerun.
+          db.run(
+            `INSERT INTO hub_kick_outbox (aud, sub, workspace, device, cutoff, state, tries, next_at, created_at, updated_at)
+             VALUES (?, ?, ?, '*', ?, 'pending', 0, 0, ?, ?)`,
+            aud,
+            "acc_rerun_2",
+            "ws_rerun_1",
+            nowSec,
+            nowSec,
+            nowSec,
+          );
+          void hub.flushKicks();
+        }
+      },
+    };
+    hub = new DirectoryHub(db, host);
+
+    try {
+      await hub.flushKicks();
+      await hub.kicksSettled();
+
+      const expectedNextAt = nowSec + 25;
+      assert.equal(fetchCalls, 1, "second kick for failed aud must not be sent before backoff expires");
+      const rows = (db.rows("SELECT sub, state, tries, next_at, last_status FROM hub_kick_outbox ORDER BY id") as Array<{
+        sub: string;
+        state: string;
+        tries: number;
+        next_at: number;
+        last_status: number | null;
+      }>).map((r) => ({ ...r }));
+      assert.equal(rows.length, 2);
+      assert.deepEqual(rows[0], { sub: "acc_rerun_1", state: "pending", tries: 1, next_at: expectedNextAt, last_status: 503 });
+      assert.deepEqual(rows[1], { sub: "acc_rerun_2", state: "pending", tries: 0, next_at: expectedNextAt, last_status: null });
+      assert.equal(hub.nextKickAt(), expectedNextAt, "nextKickAt() must stay at backoff deadline, not 0");
+      assert.equal(scheduledAlarm, expectedNextAt * 1000, "alarm must stay at backoff deadline instead of spinning at Date.now()");
+      assert.ok(
+        alarmCalls.every((ms) => ms >= expectedNextAt * 1000),
+        `all scheduleAlarm calls must respect backoff (${expectedNextAt * 1000}), got ${JSON.stringify(alarmCalls)}`,
+      );
+    } finally {
+      clock.now = origNow;
+      globalThis.fetch = origFetch;
+      sqlDb.close();
+    }
+  }
+
+  // Case 2: network failure on audA followed by concurrent enqueue for audA while audB fetch is in flight.
+  clock.now = () => nowSec * 1000;
+  {
+    const { sqlDb, db } = makeHarness();
+    const audA = "https://hub-a.example.test/v1/hub/kick";
+    const audB = "https://hub-b.example.test/v1/hub/kick";
+    const seed = generateHubSigningSeed();
+    db.run(
+      `INSERT INTO hub_config (id, url, mode, signing_seed, key_id, updated_at, updated_by)
+       VALUES (1, ?, 'allowlist', ?, 'k-rerun-2', ?, 'alice@example.test')`,
+      "https://hub-a.example.test/v1/hub/ws",
+      seed,
+      nowSec,
+    );
+    db.run(
+      `INSERT INTO hub_kick_outbox (aud, sub, workspace, device, cutoff, state, tries, next_at, created_at, updated_at)
+       VALUES (?, ?, ?, '*', ?, 'pending', 0, 0, ?, ?)`,
+      audA,
+      "acc_a_1",
+      "ws_a",
+      nowSec,
+      nowSec,
+      nowSec,
+    );
+    db.run(
+      `INSERT INTO hub_kick_outbox (aud, sub, workspace, device, cutoff, state, tries, next_at, created_at, updated_at)
+       VALUES (?, ?, ?, '*', ?, 'pending', 0, 0, ?, ?)`,
+      audB,
+      "acc_b_1",
+      "ws_b",
+      nowSec,
+      nowSec,
+      nowSec,
+    );
+
+    const fetchedAuds: string[] = [];
+    let scheduledAlarm: number | null = null;
+    let hub!: InstanceType<typeof DirectoryHub>;
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      fetchedAuds.push(url);
+      if (url === audA) {
+        throw new Error("network_down");
+      }
+      // While audB is in flight, enqueue a fresh kick for already-failed audA (next_at = 0) and request rerun.
+      db.run(
+        `INSERT INTO hub_kick_outbox (aud, sub, workspace, device, cutoff, state, tries, next_at, created_at, updated_at)
+         VALUES (?, ?, ?, '*', ?, 'pending', 0, 0, ?, ?)`,
+        audA,
+        "acc_a_2",
+        "ws_a",
+        nowSec,
+        nowSec,
+        nowSec,
+      );
+      void hub.flushKicks();
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+
+    const host = {
+      flushHubKicks: () => hub.flushKicks(),
+      nextHubKickAt: () => hub.nextKickAt(),
+      hubKicksSettled: () => hub.kicksSettled(),
+      scheduleAlarm: async (atMs: number) => {
+        if (scheduledAlarm === null || atMs < scheduledAlarm) scheduledAlarm = atMs;
+      },
+    };
+    hub = new DirectoryHub(db, host);
+
+    try {
+      await hub.flushKicks();
+      await hub.kicksSettled();
+
+      const expectedNextAt = nowSec + 2; // 2 ** 1
+      assert.deepEqual(fetchedAuds, [audA, audB], "audA must not be retried immediately on rerun after network error");
+      const rows = (db.rows("SELECT aud, sub, state, tries, next_at FROM hub_kick_outbox ORDER BY id") as Array<{
+        aud: string;
+        sub: string;
+        state: string;
+        tries: number;
+        next_at: number;
+      }>).map((r) => ({ ...r }));
+      assert.deepEqual(rows, [
+        { aud: audA, sub: "acc_a_1", state: "pending", tries: 1, next_at: expectedNextAt },
+        { aud: audA, sub: "acc_a_2", state: "pending", tries: 0, next_at: expectedNextAt },
+      ]);
+      assert.equal(hub.nextKickAt(), expectedNextAt);
+      assert.equal(scheduledAlarm, expectedNextAt * 1000);
+    } finally {
+      clock.now = origNow;
+      globalThis.fetch = origFetch;
+      sqlDb.close();
+    }
+  }
+});
+
 async function loadApiBundle(): Promise<{
   api: (req: Request, env: Env, url: URL) => Promise<Response | null>;
   clock: { now: () => number };

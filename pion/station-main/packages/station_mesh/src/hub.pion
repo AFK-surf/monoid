@@ -306,7 +306,8 @@ pub fn hub_settings_of(config : base_codec::Json, env_url : String, env_mode : S
   Some(HubSettings::{ url, mode: hub_mode_of(config, env_mode), token, fallback: station_common::json_bool_field(hub, "fallback") != Some(false) })
 }
 
-fn hub_mode_of(config : base_codec::Json, env_mode : String) -> String {
+/// Whether a station is "serverless" or "resident", by its config (`hub.mode`), else `env_mode` (`STILLFAIL_HUB_MODE`).
+pub fn hub_mode_of(config : base_codec::Json, env_mode : String) -> String {
   let hub = base_codec::json_get(config, "hub").unwrap_or(base_codec::json_null())
   match station_common::json_str_field(hub, "mode") {
     Some("resident") => "resident"
@@ -1212,6 +1213,9 @@ pub fn HubSleepState::answered(self : HubSleepState, let_sleep : Bool, idle_now 
 /// The connection lost: while draining, what the hub decided is not known (a later epoch is said at the next hello).
 /// Whether the epoch is to go up.
 pub fn HubSleepState::disconnected(self : HubSleepState) -> Bool {
+  if self.unknown {
+    return false
+  }
   match self.phase {
     HubSleepPhase::Draining => {
       self.unknown = true

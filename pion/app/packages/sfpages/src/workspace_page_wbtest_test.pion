@@ -68,6 +68,43 @@ test "Antigravity's file input on the workspace's page: its managers turn it for
 }
 
 ///|
+test "工作区插件 and Telegram 连接 on the workspace's page: a manager turns each once for everyone, the others see them as they are; one's own old switch said while nobody decided" {
+  let mine = "管理员还没设置。你以前自己打开过，现在只有你能用"
+  for case in page_cases {
+    let (w, platform) = case
+    for manager in [true, false] {
+      for own in ["", "plugins", "telegram"] {
+        let at = "\{dmath::format_double_shortest(w)} platform \{platform} manager \{manager} own \{own}"
+        let calls : Array[(String, codec::Json)] = []
+        let t = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) {
+          if own == "telegram" { (s.call)("prefs.set", settings::obj([("experimental", settings::obj([("telegram", codec::Json::True)]))]), fn(_) { () }) }
+          ws_changing(s, calls, workspace=fn(v) { if manager { v } else { ws_said(v, "role", codec::Json::String("member")) } })
+        })
+        sfbase::plugins_feature.set(own == "plugins")
+        t.frame()
+        if !((t.find(mine) is Some(_)) == (own != "")) { panic("one's own said: " + at + ": " + t.drawn_text()) }
+        if !(t.audit() == []) { panic("audit: " + at + ": " + t.audit().join("\n")) }
+        for f in [("工作区插件", "plugins"), ("Telegram 连接", "telegram")] {
+          let (label, id) = f
+          let sw = t.get(.Switch, label=label)
+          if !(sw.disabled == !manager && sw.check == Some(view::Check::Off)) { panic(label + " off till a manager says: " + at) }
+          calls.clear()
+          ws_press(t, .Switch, label)
+          t.frame()
+          let asked = collections::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" })
+          if !(asked.length() == (if manager { 1 } else { 0 })) { panic(label + " asked \{asked.length()}: " + at) }
+          if manager {
+            let p = Some(asked[0].1)
+            if !(settings::text(p, "workspace") == "ws1" && settings::field(p, "features") == Some(settings::obj([(id, codec::Json::True)])) && settings::field(p, "agyFileInput") is Option::None) { panic(label + " alone: " + at) }
+          }
+        }
+        sfbase::plugins_feature.set(false)
+      }
+    }
+  }
+}
+
+///|
 test "the workspace's ways its devices reach its stations, at each width: one row saying how many are off; pressed, a panel with custom relay input and still.fail's master switch (kept on while no custom relay is added)" {
   for case in page_cases {
     let (w, platform) = case
@@ -608,17 +645,17 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     if !(calls[0].0 == "gitIdentity.retry") { panic("assert_eq failed at workspace_page_wbtest.mbt:585: " + at) }
     if !(settings::text(Some(calls[0].1), "workspace") == "ws1") { panic("assert_eq failed at workspace_page_wbtest.mbt:586: " + at) }
 
-    // A set identity's row opens a menu of 编辑 and 清除; 编辑 opens the dialog with own name/email fields (no
+    // A set identity's row opens a menu of 编辑 and 改回跟随个人; 编辑 opens the dialog with own name/email fields (no
     // other-member selector), only 取消 and 保存 at its foot, and submits gitIdentity.setMine with workspace: "ws1".
     t.tap_text("我的 Git 提交署名")
     t.run_for(ui::move_most_ms)
     if !(t.find("编辑") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:592: " + at) }
-    if !(t.find("清除") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:593: " + at) }
+    if !(t.find("改回跟随个人") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:593: " + at) }
     t.tap_text("编辑")
     t.run_for(ui::move_most_ms)
     if !(sf::presenting()) { panic("assertion failed at workspace_page_wbtest.mbt:596: " + at) }
-    if !(t.find("设置我的 Git 提交署名") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:597: " + at) }
-    if !(t.query(.Button, label="清除") is Option::None) { panic("assertion failed at workspace_page_wbtest.mbt:598: " + at) }
+    if !(t.find("设置这个 workspace 的 Git 提交署名") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:597: " + at) }
+    if !(t.query(.Button, label="改回跟随个人") is Option::None) { panic("assertion failed at workspace_page_wbtest.mbt:598: " + at) }
     if !(t.query(.TextField, label="Git 姓名 (user.name)") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:599: " + at) }
     if !(t.query(.TextField, label="Git 邮箱 (user.email)") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:600: " + at) }
     ws_press(t, .Button, "保存")
@@ -630,7 +667,7 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     if !(settings::text(Some(calls[1].1), "gitEmail") == "lin@spark.example.com") { panic("assert_eq failed at workspace_page_wbtest.mbt:607: " + at) }
     sf::presenters_reset()
 
-    // 清除 from the menu asks first, then clears (gitIdentity.clearMine for "ws1").
+    // 改回跟随个人 from the menu asks first, then clears (gitIdentity.clearMine for "ws1").
     let clear_calls : Array[(String, codec::Json)] = []
     let tc = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) {
       ws_changing(s, clear_calls, ways=fn(v) { ways_with_git(v, git_json) })
@@ -638,11 +675,11 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     if !(tc.find("我的 Git 提交署名") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:615: " + at) }
     tc.tap_text("我的 Git 提交署名")
     tc.run_for(ui::move_most_ms)
-    tc.tap_text("清除")
+    tc.tap_text("改回跟随个人")
     tc.run_for(ui::move_most_ms)
-    if !(tc.find("清除 Git 提交署名") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:620: " + at) }
+    if !(tc.find("改回后，这个 workspace 用你在") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:620: " + at) }
     if !(clear_calls.length() == 0) { panic("assert_eq failed at workspace_page_wbtest.mbt:621: " + at) }
-    ws_press(tc, .Button, "清除")
+    ws_press(tc, .Button, "改回跟随个人")
     tc.draw()
     tc.run_for(ui::move_most_ms)
     if !(collections::arr_map(clear_calls, fn(c) { c.0 }) == ["gitIdentity.clearMine"]) { panic("assert_eq failed at workspace_page_wbtest.mbt:625: " + at) }
@@ -702,6 +739,24 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     })
     if !(tv.find("我的 Git 提交署名") is Option::None) { panic("assertion failed at workspace_page_wbtest.mbt:685: " + at) }
     if !(tv.audit() == []) { panic("assert_eq failed at workspace_page_wbtest.mbt:686: " + at) }
+    sf::presenters_reset()
+  }
+}
+
+///|
+test "workspace page's Git commit identity follows the person's where the workspace has none of its own" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Workspace, w, platform=platform, h=2400.0, mode="settings-workspace-git-follows")
+    if !(t.find("跟随个人 · Lin <lin@personal.example.com>") is Some(_)) { panic("does not say it follows: \{at}: \{t.drawn_text()}") }
+    // nothing of its own to take away: the row opens the dialog, its fields empty
+    t.tap_text("我的 Git 提交署名")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("设置这个 workspace 的 Git 提交署名") is Some(_)) { panic("no dialog: " + at) }
+    ws_press(t, .Button, "保存")
+    t.draw()
+    if !(sf::presenting()) { panic("saved with nothing filled in: " + at) }
     sf::presenters_reset()
   }
 }
@@ -930,6 +985,7 @@ test "Monoid Garden workspace settings: member visibility (hidden when unbound, 
   if !(t2.find("monoid-agent") is Some(_)) { panic("member must see agent handle read-only") }
   if !(t2.find("断开连接") is Option::None) { panic("member must not see disconnect") }
   if !(t2.find("重新连接") is Option::None) { panic("member must not see reconnect") }
+  if !(t2.find("不上传") is Some(_) && t2.query(.Switch, label="聊天附件") is Option::None) { panic("member reads whether attachments go, no switch") }
   if !(t2.audit() == []) { panic("member Garden panel audit must be clean") }
   sf::presenters_reset()
 }
@@ -1049,4 +1105,73 @@ test "Monoid Garden pending: focus return auto-finishes once, deduplicates in-fl
   t.draw()
   if !(finish_calls.v == 3) { panic("connected state must not call finishGarden on focus return, got \{finish_calls.v}") }
   sf::presenters_reset()
+}
+
+///|
+test "Garden's suggestions are offered only by the word of the very Garden workspace connected: unknown and another's are none" {
+  let person = fn(tenant : String, on : Bool) { Some(settings::obj([("gardenSuggests", settings::obj([("origin", settings::str("https://a.example")), ("tenant", settings::str(tenant)), ("on", if on { codec::Json::True } else { codec::Json::False })]))])) }
+  if !(garden_suggests(person("acme", true), "https://a.example", "acme") == Some(true) && garden_suggests(person("acme", false), "https://a.example", "acme") == Some(false)) { panic("said of it") }
+  if !(garden_suggests(person("other", true), "https://a.example", "acme") is Option::None) { panic("another's word") }
+  if !(garden_suggests(person("acme", true), "https://b.example", "acme") is Option::None) { panic("the same slug of another Garden") }
+  if !(garden_suggests(Some(settings::obj([])), "https://a.example", "acme") is Option::None && garden_suggests(Option::None, "https://a.example", "acme") is Option::None) { panic("nobody said") }
+}
+
+///|
+test "Monoid Garden settings: suggestions Garden has off say so beside the switch, which stays; on or unknown, nothing of it" {
+  let off = "需要 Garden 工作区的所有者先开启提示词推荐"
+  for case in [("off", true), ("on", false), ("unknown", false)] {
+    let t = setting_tester(.Workspace, 390.0, platform=2, h=960.0, over=fn(src) {
+      let wrapped = ws_changing(src, [], workspace=fn(v) {
+        ws_said(v, "garden", settings::obj([("origin", settings::str("https://monoid.garden")), ("tenant_slug", settings::str("spark-lab")), ("handle", settings::str("monoid-agent"))]))
+      })
+      sfbase::Source::{ ..wrapped, topic_read: fn(name, params) {
+        let now = (wrapped.topic_read)(name, params)
+        guard name == "settings" && now.value is Some(codec::Json::Object(fields)) else { return now }
+        let next = fields.copy()
+        if case.0 == "unknown" { next.remove("gardenSuggests") } else { next.set("gardenSuggests", settings::obj([("origin", settings::str("https://monoid.garden")), ("tenant", settings::str("spark-lab")), ("on", if case.0 == "on" { codec::Json::True } else { codec::Json::False })])) }
+        sfbase::Topic::{ ..now, value: Some(codec::Json::Object(next)) }
+      } }
+    })
+    t.tap_text("Monoid Garden")
+    t.run_for(ui::move_most_ms)
+    if !(t.query(.Switch, label="回复建议") is Some(_)) { panic("the switch stays: " + case.0) }
+    let said = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+    if said.contains(off) != case.1 { panic(case.0 + ": " + said) }
+  }
+}
+
+///|
+test "Monoid Garden settings: attachments are off till a manager turns them on, suggestions off till the person does, each said beside its switch" {
+  for case in page_cases {
+    let (width, platform) = case
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Workspace, width, platform=platform, h=960.0, over=fn(src) {
+      let wrapped = ws_changing(src, calls, workspace=fn(v) {
+        ws_said(v, "garden", settings::obj([("origin", settings::str("https://monoid.garden")), ("tenant_slug", settings::str("spark-lab")), ("handle", settings::str("monoid-agent"))]))
+      })
+      sfbase::Source::{ ..wrapped, topic_read: fn(name, params) {
+        let now = (wrapped.topic_read)(name, params)
+        guard name == "settings" && now.value is Some(codec::Json::Object(fields)) else { return now }
+        let next = fields.copy()
+        next.remove("replySuggest")
+        sfbase::Topic::{ ..now, value: Some(codec::Json::Object(next)) }
+      }, call: fn(name, params, done) {
+        calls.push((name, params))
+        (src.call)(name, params, done)
+      } }
+    })
+    t.tap_text("Monoid Garden")
+    t.run_for(ui::move_most_ms)
+    for name in ["聊天附件", "回复建议"] {
+      if !(t.query(.Switch, label=name, checked=.Off) is Some(_)) { panic(name + " must be off till chosen: ") }
+    }
+    let said = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+    if !(said.contains("OpenRouter") && said.contains("以前的附件会一起补传")) { panic("what is sent must stand beside the switches: " + said) }
+    ws_press(t, .Switch, "聊天附件")
+    t.run_for(ui::move_most_ms)
+    let set = collections::arr_filter(calls, fn(c) { c.0 == "workspace.setGardenFiles" })
+    if !(set.length() == 1 && settings::flag(Some(set[0].1), "files")) { panic("the switch must ask for the workspace's files to go") }
+    if !(t.audit() == []) { panic("Garden panel audit must be clean: " + t.audit().join(" | ")) }
+    sf::presenters_reset()
+  }
 }

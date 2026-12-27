@@ -1541,7 +1541,7 @@ pub fn shared_rows(
       ("pending", pending_v),
       ("lastTurn", last_turn_v),
     ]
-    if process == "warmFailed" || process == "coldFailed" {
+    if start_left_failed(process, last_turn_v) {
       v.push(("startFailed", base_codec::json_bool(true)))
     }
     match watches.get(key) {
@@ -2044,6 +2044,10 @@ pub fn shared_rows(
     }
     // (how often its own project was written: what classifies it writes its own)
     readops_core::put_project_rev(row, Some(readops_core::field(t.thread, "project_rev")))
+    match known.enrich_mine_of(mine_of) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
     row.push(("named", named))
     row.push(("mineOf", base_codec::json_arr(mine_of)))
     row.push(("said", said_val))
@@ -2408,6 +2412,10 @@ pub fn shared_rows(
         }
       }
       None => ()
+    }
+    match known.enrich_mine_of(mine_of) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
     }
     row.push(("named", named))
     row.push(("mineOf", base_codec::json_arr(mine_of)))

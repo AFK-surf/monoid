@@ -19,10 +19,12 @@ pub struct TransferRecords {
   all : Map[String, TransferRecord]
   members : Map[String, TransferHistory]
   ready : Array[TransferRecord]
+  // (the last record given was not written: said once, till one is)
+  mut unwritten : Bool
 }
 
 fn TransferRecords::new() -> TransferRecords {
-  TransferRecords::{ all: Map::new(), members: Map::new(), ready: [] }
+  TransferRecords::{ all: Map::new(), members: Map::new(), ready: [], unwritten: false }
 }
 
 // Times normally append. Only a new millisecond behind the clock moves later milliseconds of this member.

@@ -3,6 +3,7 @@
 // text one hands in and the other's answer.
 
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "sync"
 
@@ -46,57 +47,41 @@ fn handover_confirmed(sess : RuntimeSession, id : Int64, params : base_codec::Js
   }
 }
 
-fn handover_end_word(a : Option[sync::HandoverAnswer]) -> base_codec::Json {
-  match a {
-    Some(x) => base_codec::json_get(x.to_json(), "end").unwrap_or(base_codec::json_null())
-    None => base_codec::json_null()
-  }
-}
-
 /// The `handover` topic: `give`, still.fail's side (`intent`: the text its host hands monoid while it stands), `take`,
 /// monoid's (`step` "offered" before the person said yes; `standing`: where this device is on the person's own lock,
-/// once it syncs), each null where there is none.
-fn handover_topic(sess : RuntimeSession) -> base_codec::Json {
+/// once it syncs), each none where there is none.
+fn handover_view(sess : RuntimeSession) -> core_bus::TypedHandoverView {
   let dev = slot_dev(sess)
   let h = dev.handover
-  let now = handover_now_secs()
-  let str = base_codec::json_str
+  let end_word = fn(a : Option[sync::HandoverAnswer]) -> Option[String] {
+    match a {
+      Some(x) => match base_codec::json_get(x.to_json(), "end") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+      None => None
+    }
+  }
   let give = match h.give.now.intent {
-    Some(i) if i.exp > now => {
+    Some(i) if i.exp > handover_now_secs() => {
       let d = h.give.now
       let used = d.step == "moved" || (match d.answer { Some(a) => !(a.end is sync::HandoverEnd::Signed); None => false })
-      base_codec::json_obj([
-        ("step", str(d.step)),
-        ("going", base_codec::json_bool(h.going.is_some())),
-        ("id", str(match d.request { Some((r, _)) => r.id; None => "" })),
-        ("account", str(i.sub)),
-        ("email", str(i.email)),
-        ("exp", base_codec::json_int64(i.exp)),
-        ("end", handover_end_word(d.answer)),
-        ("intent", if used { base_codec::json_null() } else { str(base_codec::json_stringify(i.to_json())) }),
-      ])
+      Some(core_bus::TypedHandoverGive::{
+        step: d.step, going: h.going.is_some(), id: match d.request { Some((r, _)) => r.id; None => "" }, account: i.sub, email: i.email,
+        exp: i.exp, end: end_word(d.answer), intent: if used { None } else { Some(base_codec::json_stringify(i.to_json())) },
+      })
     }
-    _ => base_codec::json_null()
+    _ => None
   }
   let d = h.take.now
   let shown = if d.step == "" { h.offered } else { d.intent }
   let take = match (shown, h.take.known()) {
-    (Some(i), true) => base_codec::json_obj([
-      ("step", str(if d.step == "" { "offered" } else { d.step })),
-      ("going", base_codec::json_bool(h.making || h.joining)),
-      ("id", str(match d.request { Some((r, _)) => r.id; None => "" })),
-      ("account", str(i.sub)),
-      ("email", str(i.email)),
-      ("end", handover_end_word(d.answer)),
-      ("standing", str(match slot_of(dev, i.sub) { Some(s) if d.step == "joined" => s.core.personal_standing(); _ => "" })),
-    ])
-    _ => base_codec::json_null()
+    (Some(i), true) => Some(core_bus::TypedHandoverTake::{
+      step: if d.step == "" { "offered" } else { d.step }, going: h.making || h.joining, id: match d.request { Some((r, _)) => r.id; None => "" },
+      account: i.sub, email: i.email, end: end_word(d.answer),
+      standing: match slot_of(dev, i.sub) { Some(s) if d.step == "joined" => s.core.personal_standing(); _ => "" },
+    })
+    _ => None
   }
-  let shut = dev.core.handover_sync_blocked || slot_of(dev, d.sub) is Some(s) && s.core.handover_sync_blocked
-  base_codec::json_obj([
-    ("give", give),
-    ("take", take),
-    ("shut", base_codec::json_bool(shut)),
-    ("said", str(if h.take.state is HandoverRead::Failed(_) { "read" } else { h.said })),
-  ])
+  core_bus::TypedHandoverView::{
+    give, take, shut: dev.core.handover_sync_blocked || slot_of(dev, d.sub) is Some(s) && s.core.handover_sync_blocked,
+    said: if h.take.state is HandoverRead::Failed(_) { "read" } else { h.said },
+  }
 }

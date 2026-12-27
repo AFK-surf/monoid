@@ -272,6 +272,9 @@ fn jpeg_facts(r : ChunkReader) -> Option[MediaFacts] {
         None => ()
       }
     } else if kind >= 0xc0 && kind <= 0xcf && kind != 0xc4 && kind != 0xc8 && kind != 0xcc {
+      if seg_len < 7 {
+        return None
+      }
       let (sof, so) = match r.get(at + 4L, 5) {
         Some(p) => p
         None => return None
@@ -375,9 +378,18 @@ fn sample_size(r : ChunkReader, mdia : IsoBox) -> Option[(Int, Int)] {
   mf_size_ok(mf_be16(b, o).to_int64(), mf_be16(b, o + 2).to_int64())
 }
 
+fn header_version(r : ChunkReader, header : IsoBox) -> Option[Int] {
+  if header.start >= header.end {
+    return None
+  }
+  let (b, o) = match r.get(header.start, 1) { Some(p) => p; None => return None }
+  let version = mf_u8(b, o)
+  if version == 0 || version == 1 { Some(version) } else { None }
+}
+
 fn time_of(r : ChunkReader, header : IsoBox) -> Option[Int64] {
-  let (vb, vo) = match r.get(header.start, 1) { Some(p) => p; None => return None }
-  let wide = mf_u8(vb, vo) == 1
+  let version = match header_version(r, header) { Some(v) => v; None => return None }
+  let wide = version == 1
   let off = header.start + (if wide { 20L } else { 12L })
   let need = if wide { 12 } else { 8 }
   if off + need.to_int64() > header.end {
@@ -414,8 +426,8 @@ struct TrackHeader {
 }
 
 fn track_header(r : ChunkReader, tkhd : IsoBox) -> Option[TrackHeader] {
-  let (vb, vo) = match r.get(tkhd.start, 1) { Some(p) => p; None => return None }
-  let matrix = tkhd.start + (if mf_u8(vb, vo) == 1 { 52L } else { 40L })
+  let version = match header_version(r, tkhd) { Some(v) => v; None => return None }
+  let matrix = tkhd.start + (if version == 1 { 52L } else { 40L })
   if matrix + 44L > tkhd.end {
     return None
   }
@@ -736,6 +748,7 @@ fn heif_facts(r : ChunkReader) -> Option[MediaFacts] {
   let mut w = 0
   let mut h = 0
   let mut ispe_count = 0
+  let mut turned = false
   for p in props {
     match p {
       HeifProp::Clap(_, _) | HeifProp::ClapBad => return None
@@ -747,13 +760,14 @@ fn heif_facts(r : ChunkReader) -> Option[MediaFacts] {
         w = pw
         h = ph
       }
-      HeifProp::Irot(t) => if t && w > 0 && h > 0 {
-        let tmp = w
-        w = h
-        h = tmp
-      }
+      HeifProp::Irot(t) => if t { turned = !turned }
       HeifProp::NoneProp => ()
     }
+  }
+  if turned {
+    let tmp = w
+    w = h
+    h = tmp
   }
   if w > 0 && h > 0 {
     Some(MediaFacts::{ width: w, height: h, duration: None, frames: None })

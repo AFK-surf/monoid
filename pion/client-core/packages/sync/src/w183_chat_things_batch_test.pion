@@ -1,6 +1,7 @@
 // W183 regression suite: batch `md_kept` and `station` card reads for `chatThings` and `chatLetters`.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -103,10 +104,7 @@ fn w183_sub_things(core : ClientCore, id : Int64, q : String) -> base_codec::Jso
   ]
   if q.length() > 0 { params.push(("q", base_codec::json_str(q))) }
   let topic = protocol::Topic::{ name: "chatThings", params }
-  match core.handle_request(protocol::CoreRequest::Subscribe(id, topic, false, None, None, protocol::SubGen::none())) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => panic("w183: chatThings missing value for q=" + q)
-  }
+  page_test_said(core.handle_request(protocol::CoreRequest::Subscribe(id, topic, false, None, None, protocol::SubGen::none())))
 }
 
 fn w183_eval_things(core : ClientCore, id : Int64, q : String) -> base_codec::Json {
@@ -116,10 +114,7 @@ fn w183_eval_things(core : ClientCore, id : Int64, q : String) -> base_codec::Js
   ]
   if q.length() > 0 { params.push(("q", base_codec::json_str(q))) }
   let topic = protocol::Topic::{ name: "chatThings", params }
-  match core.evaluate_view_topic(id, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => panic("w183: chatThings eval missing value for q=" + q)
-  }
+  page_test_said(core.evaluate_view_topic(id, topic))
 }
 
 fn w183_station_table_sql(s : sqlite_shell::SqliteShell, from : Int) -> Array[String] {
@@ -134,10 +129,6 @@ fn w183_station_table_sql(s : sqlite_shell::SqliteShell, from : Int) -> Array[St
 }
 
 fn w183_things_baseline(core : ClientCore, id : Int64, q : String) -> base_codec::Json {
-  let topic = protocol::Topic::{
-    name: "chatThings",
-    params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("q", base_codec::json_str(q))],
-  }
   let view = match core.page_chat_head(id, CO_ST, 7, false) { Some(v) => v; None => panic("w183: base head") }
   let (summary, _, whole, held_last) = match core.page_entries_ask(CO_ST, 7) { Some(h) => h; None => panic("w183: base entries") }
   let kept = match core.page_things_read(CO_ST, 7, summary, held_last, images=false) { Some(k) => k; None => panic("w183: base kept") }
@@ -149,23 +140,9 @@ fn w183_things_baseline(core : ClientCore, id : Int64, q : String) -> base_codec
   let shown = present::things_shown(kept.some, agents, people, md, core.lang, core.cloud_origin)
   let things = present::Things::new()
   things.append(shown)
-  let pull_fn = fn(p : base_codec::Json) -> base_codec::Json {
-    let url = match base_codec::json_get(p, "url") { Some(base_codec::Json::Str(u)) if u.length() > 0 => u; _ => return p }
-    let card = match core.card_now(CO_ST, link_preview_key(url)) { Some(c) => c; None => return p }
-    if cj_string(card, "kind") != Some("github_pull_request") { return p }
-    let mut out = present::cj_with(p, "title", base_codec::json_str(cj_string(card, "title").unwrap_or("")))
-    if cj_string(card, "state") is Some(st_s) { out = present::cj_with(out, "state", base_codec::json_str(st_s)) }
-    if base_codec::json_get(card, "checks") is Some(base_codec::Json::Obj(fs)) { out = present::cj_with(out, "checks", base_codec::Json::Obj(fs)) }
-    if base_codec::json_get(card, "updatedAt") is Some(base_codec::Json::Num(n, _)) && n > 0.0 {
-      let clock = present::PresentClock::{ now: core.choose_now(), offset_min: core.utc_offset_min, lang: core.lang, origin: core.cloud_origin }
-      out = present::cj_with(out, "updatedAt", base_codec::json_int64(n.to_int64()))
-      out = present::cj_with(out, "time", base_codec::json_obj([("updatedAt", present::present_stamp(n.floor(), clock))]))
-    }
-    out
-  }
-  let title = match base_codec::json_get(view, "title") { Some(t) => t; None => base_codec::json_str("") }
-  let v = present::chat_things_value(title, whole, things, q, pull_fn, core.choose_now(), core.utc_offset_min, core.lang)
-  core.page_shaped(topic, "ChatThingsView", v)
+  let pulls : Array[present::SaidThing] = []
+  for p in things.pulls() { pulls.push(match core.card_now(CO_ST, link_preview_key(p.url())) { Some(c) => p.with_card(c); None => p }) }
+  cst_parse(core_bus::view_text(core_bus::TypedView::ChatThings(present::chat_things_view(whole, things, pulls, q, core.station_clock()))).1)
 }
 
 test "w183 1: cold chatThings with 250 md+PR messages batches md_kept and station reads and matches point baseline" {
@@ -352,7 +329,7 @@ test "w183 5: chatLetters preloads md_kept in batch with 0 point reads and ident
   let topic = protocol::Topic::{ name: "chatLetters", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7))] }
   let start = s.ran.length()
   let actual = match cold.evaluate_view_topic(50L, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(ev) => st_ev_json(ev)
     _ => panic("w183: chatLetters missing value")
   }
   let md_point = co_ran(s, start, "SELECT used, json FROM md_kept WHERE station = ? AND key = ?")
@@ -366,9 +343,11 @@ test "w183 5: chatLetters preloads md_kept in batch with 0 point reads and ident
   let view = match base.page_chat_head(50L, CO_ST, 7, false) { Some(v) => v; None => panic("w183: letters head") }
   let (summary, entries, letters, whole) = match base.page_letters_held(CO_ST, 7) { Some(h) => h; None => panic("w183: letters held") }
   let agents = present::cj_arr(view, "agents")
-  let title = match base_codec::json_get(view, "title") { Some(t) => t; None => base_codec::json_str("") }
+  let title = match base_codec::json_get(view, "title") { Some(base_codec::Json::Str(t)) => t; _ => "" }
   let expected_v = present::chat_letters_value(title, summary, agents, entries, letters, whole, base.page_people(CO_ST, agents, summary), base.page_md(CO_ST, 7), base.lang, base.cloud_origin)
-  let expected = base.page_shaped(topic, "ChatLettersView", expected_v)
+  let now = base.made_now_view("page", protocol::topic_key(topic), core_bus::TypedView::ChatLetters(expected_v), base.choose_now())
+  let c = present::PresentClock::{ now, offset_min: base.utc_offset_min, lang: base.lang, origin: base.cloud_origin }
+  let expected = cst_parse(core_bus::view_text(core_bus::TypedView::ChatLetters(present::stamp_chat_letters(expected_v, c))).1)
   w183_must(base_codec::json_stringify(actual) == base_codec::json_stringify(expected), "chatLetters output differs from baseline")
   w183_must(base_codec::json_stringify(actual).contains("\"md\":"), "chatLetters rendered markdown AST missing")
   base.stop()
@@ -483,7 +462,7 @@ test "w183 7: chatLetters with only older MD_READING rows batch-preloads with 0 
   let topic = protocol::Topic::{ name: "chatLetters", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7))] }
   let start = s.ran.length()
   let actual = match cold.evaluate_view_topic(65L, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(ev) => st_ev_json(ev)
     _ => panic("w183: chatLetters older missing value")
   }
   let md_point = co_ran(s, start, "SELECT used, json FROM md_kept WHERE station = ? AND key = ?")

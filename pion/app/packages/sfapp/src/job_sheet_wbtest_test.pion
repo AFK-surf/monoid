@@ -77,6 +77,69 @@ test "小屏: a job's sheet whose body is nodes: 停止 asks the core to stop it
 }
 
 ///|
+test "the keys that stop, run or hold something (an agent's turn, a job, a schedule), asked: a spinner in their mark's square, in their words' ink; every key and its words where they were; pressed again nothing more is asked till it is answered, then their mark again" {
+  for scale in [1.0, 1.6] {
+    for c in [("agent", ["停止"], agent_stop_icon), ("job", ["停止"], job_stop_icon), ("schedule", ["立即运行", "暂停"], job_stop_icon)] {
+      let (kind, labels, side) = c
+      new_run()
+      let asked : Array[String] = []
+      let answer : signals::Ref[(Result[codec::Json, codec::Json]) -> Unit] = signals::ref_new(fn(_) { })
+      let src : sfbase::Source = sfbase::Source::{ ..sffixture::fixture("chat"), call: fn(name, _, done) {
+        asked.push(name)
+        answer.v = done
+      } }
+      let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+      let job = fn() { Some(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("check"))]))) }
+      let t = ui::Tester::new(fn(_c) { }, w=390.0, h=200.0, platform=2, loc="src/sfapp/job_sheet_wbtest_test.pion:92@stillfail")
+      t.check_looks(false)
+      t.set_font_scale(scale)
+      ui::set_view_app(fn(root) {
+        root.box(fn(v) {
+          match kind {
+            "agent" => stop_button_node(v, src, r, "s-c1")
+            "job" => job_stop_node(v, src, r, "j1", job)
+            _ => job_schedule_keys_node(v, src, r, "j1", job, fn() { false })
+          }
+        }, loc="src/sfapp/job_sheet_wbtest_test.pion@stillfail")
+        |> ignore
+      }, theme=sf::ui_theme_now)
+      t.draw()
+      let tag = "\{kind} ×\{dmath::format_double_shortest(scale)}"
+      let places = fn() { collections::arr_map(labels, fn(l) { (t.get(.Button, label=l).rect, collections::opt_unwrap(t.rect_of(l))) }) }
+      let at = places()
+      let (x, y, _, h) = at[0].1
+      let ink = collections::opt_unwrap(collections::arr_iter(t.drawn_glyphs()).find_first(fn(g) { g.0 >= x })).2
+      // (6 before the words: the key's own gap)
+      let mark = (x - 6.0 - side, y + (h - side) / 2.0, side, side)
+      let still = fn(when : String) {
+        let end = t.time() + ui::move_most_ms
+        while t.time() < end {
+          t.frame()
+          if places() != at { panic("\{tag}: a key or its words moved as it was \{when}") }
+        }
+      }
+      if !(key_shows(t, mark) is (Some(_), Option::None)) { panic("\{tag}: at rest, not its mark alone") }
+      t.click(.Button, label=labels[0])
+      still("asked")
+      if asked.length() != 1 { panic("\{tag}: asked \{asked.join("|")}") }
+      let turns = t.drawn_arcs()
+      if !(key_shows(t, mark) is (Option::None, Some(_))) { panic("\{tag}: at work, not a spinner alone") }
+      for a in turns {
+        if (a.0 - (x - 6.0 - side / 2.0)).abs() > 0.5 || (a.1 - y - h / 2.0).abs() > 1.0 { panic("\{tag}: the spinner about \{dmath::format_double_shortest(a.0)},\{dmath::format_double_shortest(a.1)}, not where its mark was") }
+        if a.2 * 2.0 + a.5 > side || (a.6 >> 8) != (ink >> 8) { panic("\{tag}: the spinner bigger than its mark, or not in its words' ink") }
+      }
+      if !t.get(.Button, label=labels[0]).disabled { panic("\{tag}: at work, not said so") }
+      t.click(.Button, label=labels[0])
+      t.run_for(ui::move_most_ms)
+      if asked.length() != 1 { panic("\{tag}: pressed at work, asked \{asked.join("|")}") }
+      (answer.v)(Ok(codec::Json::Null))
+      still("answered")
+      if !(key_shows(t, mark) is (Some(_), Option::None)) || t.get(.Button, label=labels[0]).disabled { panic("\{tag}: answered, not its mark alone, or said to take no press") }
+    }
+  }
+}
+
+///|
 /// The lines of the job's output drawn whole in its box (the old one's, job_output_box_was), in their order: its
 /// made-up four and those come after (`deploy check N`), not the chat's under the sheet.
 fn job_lines_drawn(t : ui::Tester) -> Array[String] {

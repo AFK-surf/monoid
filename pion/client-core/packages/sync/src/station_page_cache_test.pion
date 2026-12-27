@@ -64,17 +64,30 @@ fn spc_whole(core : ClientCore, page : base_codec::Json, what : String) -> Unit 
 }
 
 /// The station's page as the core makes it, not read back from what it sends.
-fn spc_page(core : ClientCore) -> base_codec::Json {
+fn spc_page(core : ClientCore) -> core_bus::TypedStationView {
   let t = protocol::Topic::{ name: "station", params: [("scope", base_codec::json_str(CH_WS)), ("station", base_codec::json_str(ch_st("st1")))] }
   match core.evaluate_station_topic(1L, t) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Station(sv))) => sv
     _ => panic("no station page")
+  }
+}
+
+fn spc_page_json(sv : core_bus::TypedStationView) -> base_codec::Json {
+  let (_, text) = core_bus::view_text(core_bus::TypedView::Station(sv))
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad station page json")
   }
 }
 
 fn spc_step(kept : ClientCore, made : ClientCore, what : String) -> String {
   fs_same(kept, made, what)
-  let page = ch_topic(kept, 1, spc_page_topic())
+  let t = protocol::Topic::{ name: "station", params: [("scope", base_codec::json_str(CH_WS)), ("station", base_codec::json_str(ch_st("st1")))] }
+  let page = match kept.evaluate_station_topic(1L, t) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Station(sv))) => spc_page_json(sv)
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("no station page")
+  }
   spc_whole(kept, page, what)
   base_codec::json_stringify(page)
 }
@@ -152,8 +165,8 @@ test "station page cache: a page made again of the same overview walks and sums 
   // (its link moving and back, the same minute: the same overview and summary, not walked again)
   spc_link(core, "st1", "connecting")
   let again = spc_page(core)
-  ch_must(base_codec::json_stringify(again) != base_codec::json_stringify(first), "the page moved")
-  ch_must(physical_equal(present::cj_at(again, "overview"), shaped), "its overview taken as kept")
+  ch_must(again != first, "the page moved")
+  ch_must(match again.overview { Some(o) => physical_equal(o, shaped); None => false }, "its overview taken as kept")
   match held.summary {
     Some((_, s)) => ch_must(physical_equal(s.0, summed.0) && physical_equal(s.1, summed.1), "its summary taken as kept")
     None => panic("its summary let go of")

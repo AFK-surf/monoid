@@ -574,10 +574,14 @@ fn summary_with_row(
     process
   }
   readops_chats::obj_set(v, "process", base_codec::json_str(shown_proc))
-  if process == "warmFailed" || process == "coldFailed" {
+  let stat = l.stats.get(key)
+  let last_turn = match stat {
+    Some(r) => readops_chats::latest_turn(r)
+    None => base_codec::json_null()
+  }
+  if readops_chats::start_left_failed(process, last_turn) {
     readops_chats::obj_set(v, "startFailed", base_codec::json_bool(true))
   }
-  let stat = l.stats.get(key)
   let stat_field = fn(k : String, none : base_codec::Json) -> base_codec::Json {
     match stat {
       Some(r) => readops_core::field(r, k)
@@ -588,10 +592,6 @@ fn summary_with_row(
   readops_chats::obj_set(v, "workMs", stat_field("work_ms", base_codec::json_null()))
   readops_chats::obj_set(v, "pending", stat_field("pending", base_codec::json_num(0.0)))
   readops_chats::obj_set(v, "firstText", stat_field("first_text", base_codec::json_null()))
-  let last_turn = match stat {
-    Some(r) => readops_chats::latest_turn(r)
-    None => base_codec::json_null()
-  }
   readops_chats::obj_set(v, "lastTurn", last_turn)
   let creator = match known.creator_at(readops_core::field(row, "created_by"), readops_core::field(row, "created_at"), session=base_codec::json_str(key)) {
     Ok(c) => c

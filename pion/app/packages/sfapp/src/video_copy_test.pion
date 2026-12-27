@@ -1,5 +1,6 @@
 import "sf"
 import "sfbase"
+import "sfdesk"
 import "sffixture"
 import "ui"
 
@@ -30,6 +31,75 @@ test "copy video from a message, its full player or its side tab requests the or
     }
     t.dispose()
   }
+}
+
+fn chat_video_menu(t : ui::Tester) -> Unit {
+  let (x, y) = chat_film(t)
+  t.right_click(x, y)
+  t.run_for(ui::move_most_ms)
+}
+
+fn copy_sharing_video() -> ui::Tester {
+  let t = beside_tester(mode="chat-download", platform=0)
+  chat_video_menu(t)
+  t.tap_text(sf::t("android-misc.drive.share"))
+  t.run_for(ui::move_most_ms)
+  let jobs = sffixture::fix_downloads
+  if jobs.length() != 1 || jobs[0].purpose != "share" || jobs[0].state != "going" { panic("expected a share in progress") }
+  let first = jobs[0]
+  chat_video_menu(t)
+  t.tap_text(sf::t("web-main.preview.copyVideo"))
+  t.run_for(ui::move_most_ms)
+  if jobs.length() != 1 || !physical_equal(jobs[0], first) || t.clipboard_writes() != 0 { panic("restarted or copied before save") }
+  t
+}
+
+test "copy video during a Mac chat share keeps one file and completes both actions" {
+  let t = copy_sharing_video()
+  t.run_for(20.0 * sffixture::fix_download_step_ms)
+  t.draw()
+  let shared = t.shared_out()
+  if shared.length() != 1 || shared[0].1 != beside_film || shared[0].3.length() != 5242880 { panic("lost the original share") }
+  if t.kept().length() != 1 || t.clipboard_files() != ["Download/" + beside_film] || t.clipboard_writes() != 1 { panic("missing saved video on the clipboard") }
+  t.dispose()
+}
+
+test "copy video during a Mac chat share stops on cancellation or download failure" {
+  for outcome in ["cancel", "fail"] {
+    let t = copy_sharing_video()
+    let d = sffixture::fix_downloads[0]
+    if outcome == "cancel" {
+      sfdesk::open_transfers()
+      t.draw()
+      t.frame()
+      t.run_for(ui::move_most_ms)
+      t.click(.Button, label=sf::t("web-main.file.cancelDownload"))
+      t.draw()
+      if !sffixture::fix_downloads.is_empty() { panic("download still present after cancellation") }
+    } else {
+      sffixture::fix_now(fn() { d.state = "failed" })
+      t.frame()
+      if sfbase::toast_words() != sf::t("common.copyFailed") { panic("missing copy failure notice: " + sfbase::toast_words()) }
+    }
+    t.run_for(20.0 * sffixture::fix_download_step_ms)
+    t.draw()
+    if t.clipboard_writes() != 0 || !t.kept().is_empty() || !t.shared_out().is_empty() { panic("unexpected file after " + outcome) }
+    t.dispose()
+  }
+}
+
+test "copy video first keeps sharing disabled while saving the Mac chat video" {
+  let t = beside_tester(mode="chat-download", platform=0)
+  chat_video_menu(t)
+  t.tap_text(sf::t("web-main.preview.copyVideo"))
+  t.run_for(ui::move_most_ms)
+  chat_video_menu(t)
+  if !t.get(.MenuItem, label=sf::t("android-misc.drive.share")).disabled { panic("share enabled while saving") }
+  if sffixture::fix_downloads.length() != 1 || t.clipboard_writes() != 0 { panic("expected one pending download") }
+  t.run_for(20.0 * sffixture::fix_download_step_ms)
+  t.draw()
+  if !t.shared_out().is_empty() || t.kept().length() != 1 || t.clipboard_files() != ["Download/" + beside_film] || t.clipboard_writes() != 1 { panic("unexpected copy result") }
+  t.dispose()
 }
 
 test "copy video is available in a narrow detached viewer and absent on other media" {

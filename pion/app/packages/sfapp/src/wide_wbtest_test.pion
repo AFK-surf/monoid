@@ -2386,6 +2386,33 @@ test "wide: ⌘V with a picture or files on the clipboard puts them in as files 
 }
 
 ///|
+test "wide: Finder drops and folder pastes use this Mac's address in a second workspace" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat")
+  // The host names Maple's first workspace. The chat runs on Willow in another one Maple joined.
+  sfbase::machine_here.v = Some("ws2/st2")
+  let (x, y) = collections::opt_unwrap(t.find("做完了："))
+  t.drop_files(x, y, [("说明.txt", "a".to_bytes())], paths=["/Users/lin/说明.txt"])
+  t.run_for(ui::move_most_ms)
+  t.tap_text("发消息")
+  t.clipboard_gives_files([], text="项目", folders=["/Users/lin/项目"])
+  t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  let added = named(calls, "composer.add")
+  if added.length() != 2 { panic("expected a dropped file and a pasted folder by path, got \{added.length()}") }
+  for i in 0..<2 {
+    let file = handed(added[i])
+    let at = settings::field(file, "ref")
+    let path = if i == 0 { "/Users/lin/说明.txt" } else { "/Users/lin/项目" }
+    if settings::text(at, "station") != "ws1/st2" || settings::text(at, "stationName") != "Maple" ||
+    settings::text(settings::field(file, "drive"), "station") != "ws1/st2" ||
+    settings::text(at, "path") != path || settings::flag(at, "dir") != (i == 1) || settings::text(at, "mode") != "path" {
+      panic("expected \{path} by its path on Maple in the chat's workspace")
+    }
+  }
+}
+
+///|
 test "wide: a folder copied in the Finder and pasted goes into the draft by this machine's station and its path, a file beside it as a file; where this machine is no station of the workspace it is said so, its name not left as words" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
@@ -2590,7 +2617,7 @@ test "wide: a file an agent names by its path opens itself over the whole window
   if !(sfbase::viewer.get() is Option::None) { panic("assertion failed at wide_wbtest.mbt:2554: beside the chat, where there is a side panel") }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
   let tabs = match sfbase::view_of_chat(collections::opt_unwrap(made.v), r).0 {
-    Some(cv) => collections::arr_filter(cv.tabs.open, fn(k) { k.starts_with("view:") })
+    Some(cv) => collections::arr_filter(cv.tabs.open.to_array(), fn(k) { k.starts_with("view:") })
     Option::None => []
   }
   if !(tabs.length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2560: no tab of it beside the chat") }

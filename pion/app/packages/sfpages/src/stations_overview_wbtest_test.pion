@@ -83,7 +83,7 @@ test "older cloud unavailable memberships shows explicit unavailable notice inst
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "memberships" {
         sfbase::Topic::{
-          value: Some(codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("unavailable", codec::Json::String(msg)), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("here", codec::Json::True), ("line", codec::Json::String("主 workspace"))]))]))]))),
+          value: Some(codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("unavailable", codec::Json::String(msg)), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("line", codec::Json::String("主 workspace"))]))]))]))),
           error: Option::None,
           version: 1,
         }

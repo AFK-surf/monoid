@@ -983,7 +983,7 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     }
     // (the chat shown has its view: what its side panel shows is known)
     let known = match top {
-      .Chat(r) | .History(r, _, _) => sfbase::chat_head_json(src, r) is Some(_)
+      .Chat(r) | .History(r, _, _) => sfbase::chat_head_raw(src, r) is Some(_)
       _ => true
     }
     (chat, open, known, wide.tape_ask.get(), tape_page_ready(), tape_to_of(tape_room_now()))

@@ -15,7 +15,16 @@ import java.util.Map;
  * Android notification card + lock-screen {@code publicVersion}.
  */
 final class LiveWatchSnapshot {
-    private LiveWatchSnapshot() {}
+    interface GraphemeBoundary {
+        /** Return the last complete grapheme end at or before the UTF-16 limit, or zero. */
+        int atOrBefore(String text, int limit);
+    }
+
+    private final GraphemeBoundary boundary;
+
+    LiveWatchSnapshot(GraphemeBoundary boundary) {
+        this.boundary = boundary;
+    }
 
     /** Persisted target coordinates (never message bodies, steps, or secrets). */
     static final class Target {
@@ -176,8 +185,8 @@ final class LiveWatchSnapshot {
         }
     }
 
-    static CardModel build(Target target, WatchSnap snap, long fallbackSinceMs,
-                           long baselineSeq, boolean background, Map<String, String> texts) {
+    CardModel build(Target target, WatchSnap snap, long fallbackSinceMs,
+                    long baselineSeq, boolean background, Map<String, String> texts) {
         String privateTitle = tr(texts, "android-misc.liveWatch.privateTitle");
         String privateBody = tr(texts, "android-misc.liveWatch.privateBody");
         String opensPath = target.opensPath();
@@ -345,11 +354,13 @@ final class LiveWatchSnapshot {
         }
     }
 
-    static String clip(String s, int maxCodePoints) {
+    String clip(String s, int maxCodePoints) {
         if (s == null) return "";
         String cleaned = s.replace('\r', ' ').replace('\n', ' ').trim();
         if (cleaned.codePointCount(0, cleaned.length()) <= maxCodePoints) return cleaned;
-        int end = cleaned.offsetByCodePoints(0, Math.max(1, maxCodePoints - 1));
+        // Reserve the ellipsis and keep the suffix available to detect a split grapheme.
+        int limit = cleaned.offsetByCodePoints(0, Math.max(1, maxCodePoints - 1));
+        int end = boundary.atOrBefore(cleaned, limit);
         return cleaned.substring(0, end) + "…";
     }
 

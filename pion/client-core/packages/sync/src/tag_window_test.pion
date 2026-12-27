@@ -24,7 +24,7 @@ fn tag_repair_case(name : String, tag : String, hidden : Int, damage : String, b
   let read = fn(memo : views::RowsMemo, grouped : Bool, limit : Int) -> base_codec::Json {
     let filter = views::ChatFilter::{ ..views::chat_filter_none(), tag: Some("y"), project: if by_project { Some("p") } else { None }, group_by_project: grouped }
     match views::project_chats(core.db, "ws", [cf_brief(TS_ST,"Maple")], rt.now(), memo, core.viewer_marks, window_limit=limit, hidden_mode=hidden, filter~, changed_keys=Some([(TS_ST,"a")])) {
-      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Ok(j) => stv_chats_json(j)
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }
@@ -89,7 +89,7 @@ test "tag window repair checks one changed key only while a tag window needs it"
   let read = fn(tag : Option[String], memo : views::RowsMemo) -> base_codec::Json {
     let filter = views::ChatFilter::{ ..views::chat_filter_none(), tag, group_by_project: true }
     match views::project_chats(core.db, "ws", [cf_brief(TS_ST,"Maple")], rt.now(), memo, core.viewer_marks, filter~, changed_keys=Some([(TS_ST,"a")])) {
-      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Ok(j) => stv_chats_json(j)
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }

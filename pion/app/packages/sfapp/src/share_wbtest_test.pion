@@ -231,8 +231,8 @@ test "R2-G1: held staged file flows into composer without reading bytes and rele
     panic("expected drive.upload.release([9]) on dismiss, got len=" + released_dismiss.length().to_string())
   }
 
-  // Case 2: Tapping a chat transfers held ownership to composer (which sends `composer.add` with `blob.hostFile=12`)
-  // without releasing it when the share sheet finishes sinking.
+  // Case 2: Android staged two different files of the same name and size. Neither has a source URI.
+  // Tapping a chat must transfer both handles to the composer without releasing either one.
   new_run()
   let released_send : Array[Int] = []
   let added_held : Array[(Int, Double)] = []
@@ -264,7 +264,7 @@ test "R2-G1: held staged file flows into composer without reading bytes and rele
   h2.shared_in = fn() {
     if offered2 {
       offered2 = false
-      "{\"text\":\"\",\"files\":[{\"name\":\"clip.mp4\",\"size\":33554432,\"held\":12}]}"
+      "{\"text\":\"\",\"files\":[{\"name\":\"clip.mp4\",\"size\":33554432,\"held\":12},{\"name\":\"clip.mp4\",\"size\":33554432,\"held\":13}]}"
     } else {
       ""
     }
@@ -276,9 +276,9 @@ test "R2-G1: held staged file flows into composer without reading bytes and rele
   sheet_rested(t2, "sf-present")
   t2.frame()
   if !released_send.is_empty() {
-    panic("share sheet must not release held handle after transferring to draft_give")
+    panic("released hostFile=\{released_send[0]} after transferring the share to the composer")
   }
-  if added_held != [(12, 33554432.0)] {
-    panic("expected composer.add with hostFile=12 size=33554432, got len=" + added_held.length().to_string())
+  if added_held != [(12, 33554432.0), (13, 33554432.0)] {
+    panic("expected composer.add with hostFiles 12 and 13, got len=" + added_held.length().to_string())
   }
 }

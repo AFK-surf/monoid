@@ -187,8 +187,9 @@ exec "$REAL_GIT" "$@"
             self.assertNotEqual(result.returncode, 0)
 
     def test_worker_converts_drive_letter_before_setting_path(self) -> None:
-        with patch.object(cache.subprocess, "Popen") as spawn:
+        with patch.object(cache.subprocess, "Popen") as spawn, patch.object(cache, "created", return_value=5):
             spawn.return_value.pid = 47
+            spawn.return_value._handle = 9
             cache.start(self.root, "bash")
             command = spawn.call_args.args[0]
         (self.root / ".github").mkdir()
@@ -212,32 +213,73 @@ exec "$REAL_GIT" "$@"
 
     def test_join_requires_success_even_after_process_exit(self) -> None:
         api = Mock()
-        (self.root / "invar.pid").write_text("47")
+        with patch.object(cache, "created", return_value=5):
+            cache.note_pid(self.root, "invar", Mock(pid=47, _handle=9))
         (self.root / "invar.log").write_text("worker log")
-        with patch.dict(sys.modules, {"_winapi": api}), redirect_stdout(io.StringIO()):
+        flushed = ""
+
+        class Out(io.StringIO):
+            def flush(self) -> None:
+                nonlocal flushed
+                flushed = self.getvalue()
+
+        waited_with = []
+        api.WaitForSingleObject.side_effect = lambda *_: waited_with.append(flushed)
+        with patch.dict(sys.modules, {"_winapi": api}), patch.object(cache, "created", return_value=5) as created, \
+                redirect_stdout(Out()) as out:
             with self.assertRaises(SystemExit):
                 cache.join(self.root)
+            # A job cut in the wait has said what it waits for.
+            self.assertEqual(waited_with, ["Waiting for Invar checkout or SDK preparation: process 47, "
+                                           "success marker not there yet\n"])
+            self.assertNotIn("another one now", out.getvalue())
             api.WaitForSingleObject.assert_called_once_with(api.OpenProcess.return_value, api.INFINITE)
             api.CloseHandle.assert_called_once_with(api.OpenProcess.return_value)
-            gone = OSError()
-            gone.winerror = 87
-            api.OpenProcess.side_effect = gone
-            with self.assertRaises(SystemExit):
+
+            def exited(told: int) -> None:
+                out.seek(0)
+                out.truncate()
+                (self.root / "invar.ok").unlink(missing_ok=True)
+                with self.assertRaises(SystemExit):
+                    cache.join(self.root)
+                (self.root / "invar.ok").touch()
                 cache.join(self.root)
-            (self.root / "invar.ok").touch()
-            cache.join(self.root)
+                api.WaitForSingleObject.assert_called_once()
+                self.assertEqual(out.getvalue().count("has exited, and process 47 is another one now\n"), told)
+                self.assertEqual(out.getvalue().count("success marker there\n"), 1)
+
+            # The worker exited, and its ID is another process's now: that one is not waited for.
+            created.return_value = 6
+            exited(2)
+            self.assertEqual(api.CloseHandle.call_count, 3)
+            created.return_value = 5
+            for code, told in ((87, 0), (5, 2)):
+                api.OpenProcess.side_effect = OSError()
+                api.OpenProcess.side_effect.winerror = code
+                exited(told)
+            api.OpenProcess.side_effect.winerror = 6
+            with self.assertRaises(OSError):
+                cache.join(self.root)
 
     def test_keys_and_publication(self) -> None:
         with patch.object(cache, "INVAR", self.invar):
             locks = (self.app, self.ui)
+            pin = self.root / "TOOLCHAIN"
+            pin.write_text("1" * 40 + "\n", encoding="utf-8")
 
             def keys():
                 buf = io.StringIO()
                 with redirect_stdout(buf):
-                    cache.keys(locks)
+                    cache.keys(locks, pin)
                 return dict(line.split("=") for line in buf.getvalue().splitlines())
 
             original = keys()
+            # A new pionc makes the partial checkouts again. It takes Invar's whole commits.
+            pin.write_text("2" * 40 + "\n", encoding="utf-8")
+            self.assertNotEqual(keys()["deps"], original["deps"])
+            self.assertEqual(keys()["invar"], original["invar"])
+            pin.write_text("1" * 40 + "\n", encoding="utf-8")
+            self.assertEqual(keys(), original)
             lock(self.ui, [(self.invar, self.irevs[1], "packages/ui")])
             self.assertNotEqual(keys()["invar"], original["invar"])
             self.assertEqual(keys()["deps"], original["deps"])
@@ -373,15 +415,17 @@ exec "$REAL_GIT" "$@"
             self.assertFalse((bad_root / "win-invar").exists())
 
     def test_unpack_start_and_join(self) -> None:
-        with patch.object(cache.subprocess, "Popen") as spawn:
+        with patch.object(cache.subprocess, "Popen") as spawn, patch.object(cache, "created", return_value=5):
             spawn.return_value.pid = 73
+            spawn.return_value._handle = 9
             cache.unpack_start(self.root, "invar")
             args = spawn.call_args.args[0]
             self.assertEqual(args[-2:], ["unpack-worker", "invar"])
-        self.assertEqual((self.root / "invar.unpack.pid").read_text(encoding="ascii"), "73")
+        self.assertEqual((self.root / "invar.unpack.pid").read_text(encoding="ascii"), "73 5")
         api = Mock()
         (self.root / "invar.unpack.log").write_text("unpack log", encoding="utf-8")
-        with patch.dict(sys.modules, {"_winapi": api}), redirect_stdout(io.StringIO()):
+        with patch.dict(sys.modules, {"_winapi": api}), patch.object(cache, "created", return_value=5), \
+                redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit):
                 cache.unpack_join(self.root, "invar")
             (self.root / "invar.unpack.ok").touch()
@@ -394,9 +438,48 @@ class WorkflowTest(unittest.TestCase):
     wf = (ROOT / ".github/workflows/pion-ui.yml").read_text(encoding="utf-8")
     action = (ROOT / ".github/actions/pion-ui/action.yml").read_text(encoding="utf-8")
 
+    @staticmethod
+    def _expand_with_anchors(text: str) -> str:
+        anchors: dict[str, tuple[str, str]] = {}
+        for m in re.finditer(r"^(?P<indent> +)with: &(?P<name>[\w-]+)\s*\n(?P<body>(?:(?P=indent)  .*\n|\n)+)", text, re.M):
+            name = m.group("name")
+            if name in anchors:
+                raise AssertionError(f"duplicate YAML anchor &{name}")
+            anchors[name] = (m.group("indent"), m.group("body"))
+
+        def repl(m: re.Match[str]) -> str:
+            name = m.group("name")
+            if name not in anchors:
+                raise AssertionError(f"unknown YAML anchor *{name}")
+            indent, body = anchors[name]
+            if indent != m.group("indent"):
+                raise AssertionError(f"YAML anchor *{name} indent mismatch")
+            return f"{m.group('indent')}with:\n{body}"
+
+        return re.sub(r"^(?P<indent> +)with: \*(?P<name>[\w-]+)\s*$", repl, text, flags=re.M)
+
+    @staticmethod
+    def _expand_win_scripts(text: str) -> str:
+        scripts = (
+            "pion/app/scripts/ci-win-prepare-invar.sh",
+            "pion/app/scripts/ci-win-build-toolchain.sh",
+        )
+        for rel in scripts:
+            body = (ROOT / rel).read_text(encoding="utf-8").splitlines()
+            pat = re.compile(rf"^(?P<indent> +)run: bash {re.escape(rel)}\s*$", re.M)
+            text = pat.sub(
+                lambda m, lines=body: (
+                    f"{m.group('indent')}run: |\n"
+                    + "\n".join(f"{m.group('indent')}  {ln}" if ln else "" for ln in lines)
+                ),
+                text,
+            )
+        return text
+
     def test_two_jobs_one_way(self) -> None:
+        expanded = self._expand_win_scripts(self.wf)
         for arch in ("", "-arm64"):
-            job = self.wf.split(f"  pion-app-host-windows{arch}:\n", 1)[1]
+            job = expanded.split(f"  pion-app-host-windows{arch}:\n", 1)[1]
             job = re.split(r"^  [a-z]", job, maxsplit=1, flags=re.M)[0]
             phases = ["id: invar", "win_git_cache.py unpack-start invar", "win_git_cache.py start",
                       "id: git-cache", "win_git_cache.py unpack-start deps",
@@ -416,14 +499,15 @@ class WorkflowTest(unittest.TestCase):
             self.assertNotIn(gone, self.wf)
 
     def test_split_keys_and_release_consumer(self) -> None:
+        expanded = self._expand_with_anchors(self.wf)
         for key, path in (("invar", "win-invar.tar"), ("deps", "win-deps.tar")):
             pair = "path: ~/.cache/pion/" + path + r"\s+key: pion-ui-git-win-" + key + r"-v2-\$\{\{ steps.pin.outputs\." + key + r" \}\}"
-            self.assertEqual(len(re.findall(pair, self.wf)), 3)
+            self.assertEqual(len(re.findall(pair, expanded)), 5)
             self.assertEqual(len(re.findall(pair, self.action)), 1)
             self.assertNotRegex(self.action, pair + r"\s+restore-keys:")
             if key == "invar":
-                self.assertNotRegex(self.wf, pair + r"\s+restore-keys:")
-        self.assertEqual(self.wf.count("restore-keys: |\n            pion-ui-git-win-deps-v2-"), 2)
+                self.assertNotRegex(expanded, pair + r"\s+restore-keys:")
+        self.assertEqual(expanded.count("restore-keys: |\n            pion-ui-git-win-deps-v2-"), 4)
         self.assertIn("win_git_cache.py unpack", self.action)
         self.assertIn("win_git_cache.py publish", self.action)
         for step in ("invar", "git-win", "git"):

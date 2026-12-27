@@ -521,3 +521,36 @@ test "window growth: one snapshot per drain, superseded by a full refresh or acc
   core.clear_account_scoped_runtime_state()
   w7_must(core.take_chat_windows().is_none() && core.take_grouped_chats().is_none(), "reset")
 }
+
+test "7G-4 chat.cc and with_chat_cc skip or refuse thread IDs above signed 32-bit Int::MAX" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = w7_core(rt, st, 1)
+  let cc = "[{\"thread\":2147483648,\"surface\":\"slack\",\"channel\":\"C0OVF\",\"channelName\":\"overflow\"}," +
+  "{\"thread\":9007199254740991,\"surface\":\"slack\",\"channel\":\"C0MAX\",\"channelName\":\"maxsafe\"}," +
+  "{\"thread\":2147483647,\"surface\":\"slack\",\"channel\":\"C0TOP\",\"channelName\":\"top32\"}," +
+  "{\"thread\":42,\"surface\":\"slack\",\"channel\":\"C0OK\",\"channelName\":\"valid\"}]"
+  let _ = core.db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, json) VALUES (?, 7, 1, ?, ?)", params=[base_codec::json_str(DL_ST), base_codec::json_int(0), base_codec::json_str("{\"id\":7,\"cc\":" + cc + "}")])
+  let shown = w7_chat_cc(core, 1)
+  w7_must(
+    shown == "[{\"thread\":2147483647,\"place\":\"#top32\",\"via\":\"slack\",\"on\":false},{\"thread\":42,\"place\":\"#valid\",\"via\":\"slack\",\"on\":false}]",
+    "overflow cc entries must be skipped without truncating into 32-bit Int: " + shown,
+  )
+  // chat.cc call must also refuse > Int32::MAX without silently ticking 2147483647 or -2147483648.
+  w7_must(
+    w7_code(w7_call(core, 2, "chat.cc", "{\"station\":\"" + DL_ST + "\",\"thread\":7,\"to\":2147483648,\"on\":true}")) == "invalid_params",
+    "to above Int32::MAX refused",
+  )
+  w7_must(
+    w7_code(w7_call(core, 3, "chat.cc", "{\"station\":\"" + DL_ST + "\",\"thread\":2147483648,\"to\":42,\"on\":true}")) == "invalid_params",
+    "thread above Int32::MAX refused",
+  )
+  w7_must(core.cc_to(DL_ST, 7) == [], "refused overflow calls must not tick any thread")
+  w7_must(w7_s(w7_cc(core, 4, 2147483647, true)) == "{\"id\":4,\"ok\":null}", "Int32::MAX allowed")
+  w7_must(w7_s(w7_cc(core, 5, 42, true)) == "{\"id\":5,\"ok\":null}", "42 allowed")
+  let after = w7_chat_cc(core, 6)
+  w7_must(
+    after == "[{\"thread\":2147483647,\"place\":\"#top32\",\"via\":\"slack\",\"on\":true},{\"thread\":42,\"place\":\"#valid\",\"via\":\"slack\",\"on\":true}]",
+    "valid 32-bit boundary and normal thread ticked cleanly: " + after,
+  )
+}

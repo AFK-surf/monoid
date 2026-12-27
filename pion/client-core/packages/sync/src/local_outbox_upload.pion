@@ -536,6 +536,39 @@ fn uploads_due(msg : OutboxMessage) -> Array[(String, String)] {
   out
 }
 
+/// A mixed draft counts the ready attachments before each upload. Use the whole sequence
+/// or keep the old order if any position is missing or invalid.
+fn draft_attachments_in_order(
+  raw : base_codec::Json,
+  due : Array[(String, String)],
+  ready : Array[base_codec::Json],
+  files : Array[base_codec::Json],
+) -> Option[Array[base_codec::Json]] {
+  // The file carrying the words was appended after take. No draft position counts it.
+  let total = ready.length()
+  let max_before = if total > 0 && j_opt_str(raw, "inlineUpload").is_some() { total - 1 } else { total }
+  if max_before == 0 { return None }
+  let uploads = match base_codec::json_get(raw, "uploads") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  if uploads.length() != due.length() || files.length() != due.length() { return None }
+  let out : Array[base_codec::Json] = []
+  let mut used = 0
+  for i in 0..<files.length() {
+    if j_opt_str(uploads[i], "id") != Some(due[i].0) { return None }
+    let count = match base_codec::json_get(uploads[i], "attachmentsBefore") {
+      Some(base_codec::Json::Num(n, _)) if n >= used.to_double() && n <= max_before.to_double() && n == n.floor() => n.to_int()
+      _ => return None
+    }
+    for j in used..<count { out.push(ready[j]) }
+    used = count
+    out.push(files[i])
+  }
+  for j in used..<ready.length() { out.push(ready[j]) }
+  Some(out)
+}
+
 /// An entry whose files are still going up (`deliver`'s `composers.uploaded`): sent once each is up, among its own
 /// attachments (`outboxUploaded`), its files let go of then; whether it waits for them. Its station not reached as they
 /// went, it waits to be sent again as its station is (transient); a file that cannot go up takes it back as a refused
@@ -553,12 +586,17 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
     }
     match r {
       Ok(files) => {
-        let atts : Array[base_codec::Json] = match base_codec::json_get(msg.raw_json, "attachments") {
-          Some(base_codec::Json::Arr(xs)) => xs.copy()
+        let ready : Array[base_codec::Json] = match base_codec::json_get(msg.raw_json, "attachments") {
+          Some(base_codec::Json::Arr(xs)) => xs
           _ => []
         }
-        for i in 0..<files.length() {
-          atts.push(files[i])
+        let atts = match draft_attachments_in_order(msg.raw_json, due, ready, files) {
+          Some(ordered) => ordered
+          None => {
+            let all = ready.copy()
+            for file in files { all.push(file) }
+            all
+          }
         }
         let raw = ol_with(ol_with(msg.raw_json, "attachments", base_codec::json_arr(atts)), "uploads", base_codec::json_arr([]))
         let next = OutboxMessage::{

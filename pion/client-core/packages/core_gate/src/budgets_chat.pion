@@ -1,5 +1,6 @@
 // Reads at the visible chat boundary, including old database layouts.
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "sql"
@@ -361,7 +362,10 @@ fn ba_listed(gs : gate_session::GateSql) -> Result[base_codec::Json,String] {
   core.rows_memo.flush_listed(db)
   core.stop()
   db.close()
-  match res { sql::SqlResult::Ok(v) => Ok(v); sql::SqlResult::Err(e) => Err(e.message) }
+  match res {
+    sql::SqlResult::Ok(v) => Ok(ba_json(core_bus::view_text(core_bus::TypedView::Chats(v)).1))
+    sql::SqlResult::Err(e) => Err(e.message)
+  }
 }
 /// a cold list rebuilds its rows when an older writer removed the table or its triggers
 fn budget_rebuild_list(g : Budgets, world : World) -> Result[Unit, String] {

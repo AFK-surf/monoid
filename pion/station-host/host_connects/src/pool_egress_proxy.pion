@@ -23,6 +23,8 @@ extern "C" fn hc_sock_shutdown_write(fd : Int) -> Unit
 let POOL_EGRESS_HEADER_MOST : Int = 16384
 let POOL_EGRESS_HEADER_TIMEOUT_MS : Int = 5000
 let POOL_EGRESS_DNS_TIMEOUT_MS : Int = 2500
+let POOL_EGRESS_HALF_CLOSE_DRAIN_MS : Int64 = 15000L
+let POOL_EGRESS_DRAIN_SLICE_MS : Int64 = 100L
 let POOL_EGRESS_CONNS_MOST : Int = 256
 let POOL_EGRESS_TCP_CONNS_MOST : Int = 1024
 
@@ -84,7 +86,7 @@ fn pool_egress_dial_upstream_connect(
   target_port : Int,
   wake : Int,
 ) -> Option[(Int, Bytes)] {
-  let fd = hc_tcp_dial_bound("".as_cstr(), up.host.as_cstr(), up.port, wake, 5000)
+  let fd = unsafe { hc_tcp_dial_bound("".as_cstr(), up.host.as_cstr(), up.port, wake, 5000) }
   if fd < 0 { return None }
   let authority = if target_host.contains(":") {
     "[" + target_host + "]:" + target_port.to_string()
@@ -99,20 +101,20 @@ fn pool_egress_dial_upstream_connect(
   }
   req.write_string("\r\n")
   if !pool_egress_write_str(fd, wake, req.to_string()) {
-    hc_unix_close(fd)
+    unsafe { hc_unix_close(fd) }
     return None
   }
   let (raw_head, trailing) = match pool_egress_read_head(fd, wake) {
     Ok(pair) => pair
     Err(_) => {
-      hc_unix_close(fd)
+      unsafe { hc_unix_close(fd) }
       return None
     }
   }
   let lines = raw_head.split("\r\n")
   let parts = if lines.length() > 0 { lines[0].split(" ") } else { [] }
   if parts.length() < 2 || (parts[0] != "HTTP/1.1" && parts[0] != "HTTP/1.0") || parts[1] != "200" {
-    hc_unix_close(fd)
+    unsafe { hc_unix_close(fd) }
     return None
   }
   Some((fd, trailing))
@@ -270,85 +272,147 @@ fn pool_egress_rewrite_callback_head(method : String, target : String, version :
 
 fn pool_egress_write_str(fd : Int, wake : Int, s : String) -> Bool {
   if s.length() == 0 { return true }
-  hc_unix_write_all(fd, wake, 5000, s.as_cstr(), s.length()) == 0
+  unsafe { hc_unix_write_all(fd, wake, 5000, s.as_cstr(), s.length()) } == 0
 }
 
 fn pool_egress_reply_close(fd : Int, wake : Int, status : String) -> Unit {
   let _ = pool_egress_write_str(fd, wake, "HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-  hc_unix_close(fd)
+  unsafe { hc_unix_close(fd) }
 }
 
 fn pool_egress_read_head(fd : Int, wake : Int) -> Result[(String, Bytes), String] {
   let deadline = clock_monotonic_us() + POOL_EGRESS_HEADER_TIMEOUT_MS.to_int64() * 1000L
   let mut buf = Bytes::new(0)
-  let tmp = ptr_alloc(4096L)
+  let tmp = unsafe { ptr_alloc(4096L) }
   while true {
     let rem = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
     if rem <= 0 {
-      ptr_free(tmp)
+      unsafe { ptr_free(tmp) }
       return Err("408 Request Timeout")
     }
-    let n = hc_unix_read_wait(fd, wake, rem, tmp, 4096)
+    let n = unsafe { hc_unix_read_wait(fd, wake, rem, tmp, 4096) }
     if n == -2 { continue }
     if n <= 0 {
-      ptr_free(tmp)
+      unsafe { ptr_free(tmp) }
       return Err("400 Bad Request")
     }
-    let chunk = bytes_from_ptr(tmp, n)
+    let chunk = unsafe { bytes_from_ptr(tmp, n) }
     buf = linux_x11_concat(buf, chunk)
     let raw = buf.to_string()
     let idx = raw.index_of("\r\n\r\n")
     if idx >= 0 {
-      ptr_free(tmp)
+      unsafe { ptr_free(tmp) }
       if idx > POOL_EGRESS_HEADER_MOST { return Err("431 Request Header Fields Too Large") }
       return Ok((raw.slice(0, idx), buf.slice(idx + 4, buf.length())))
     }
     if buf.length() > POOL_EGRESS_HEADER_MOST {
-      ptr_free(tmp)
+      unsafe { ptr_free(tmp) }
       return Err("431 Request Header Fields Too Large")
     }
   }
-  ptr_free(tmp)
+  unsafe { ptr_free(tmp) }
   Err("400 Bad Request")
 }
 
-fn pool_egress_pipe_bridge(w : World, s : Scope, client_fd : Int, upstream : Int64, stop : host_runtime::CancelToken) -> Unit {
-  let conn_stop = host_runtime::CancelToken::new()
-  let wake = host_runtime::subscribe(stop)
+fn pool_egress_join_worker(
+  done : Channel[Bool],
+  conn_stop : host_runtime::CancelToken,
+  stop : host_runtime::CancelToken,
+  clean_eof : Bool,
+  drain_ms : Int64,
+) -> Unit {
+  let mut worker_done = false
+  if clean_eof && !host_runtime::cancelled(conn_stop) && drain_ms > 0L {
+    let deadline = clock_monotonic_us() + drain_ms * 1000L
+    while !worker_done && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
+      let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
+      if rem_ms <= 0L { break }
+      let wait_ms = if rem_ms < POOL_EGRESS_DRAIN_SLICE_MS { rem_ms } else { POOL_EGRESS_DRAIN_SLICE_MS }
+      match done.recv_timeout(wait_ms) {
+        Ok(Some(_)) => { worker_done = true }
+        Ok(None) => { worker_done = true }
+        Err(_) => ()
+      }
+    }
+  }
+  host_runtime::cancel(conn_stop)
+  if !worker_done {
+    let _ = done.recv()
+  }
+}
+
+fn pool_egress_pipe_bridge_with_drain(
+  w : World,
+  s : Scope,
+  client_fd : Int,
+  upstream : Int64,
+  stop : host_runtime::CancelToken,
+  drain_ms : Int64,
+) -> Unit {
+  if host_runtime::cancelled(stop) { return }
+  let conn_stop = host_runtime::CancelToken::child(stop)
+  let wake = host_runtime::subscribe(conn_stop)
+  if wake < 0 {
+    host_runtime::cancel(conn_stop)
+    return
+  }
   let done : Channel[Bool] = Channel::new(2)
   // Upstream -> client
   spawn(s, fn() -> Unit {
     let uwake = host_runtime::subscribe(conn_stop)
+    if uwake < 0 {
+      host_runtime::cancel(conn_stop)
+      let _ = done.send(true)
+      return
+    }
     let mut alive = true
-    while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
-      match host_native::sock_read(upstream, uwake, 2000) {
+    let mut err_abort = false
+    while alive && !host_runtime::cancelled(conn_stop) {
+      // No read deadline: host_sock_read closes the socket on any positive timeout, and uwake wakes on cancel.
+      match host_native::sock_read(upstream, uwake, 0) {
         Ok(data) if data.length() > 0 => {
-          let raw = data.to_string()
-          if hc_unix_write_all(client_fd, uwake, 5000, raw.as_cstr(), data.length()) != 0 { alive = false }
+          if (unsafe { hc_unix_write_all(client_fd, uwake, 5000, bytes_data_ptr(data), data.length()) }) != 0 {
+            alive = false
+            err_abort = true
+          }
         }
         Ok(_) => alive = false
-        Err(_) => alive = false
+        Err(_) => { alive = false; err_abort = true }
       }
     }
-    host_runtime::cancel(conn_stop)
+    unsafe { hc_sock_shutdown_write(client_fd) }
+    if err_abort || host_runtime::cancelled(stop) {
+      host_runtime::cancel(conn_stop)
+    }
     host_runtime::unsubscribe(w, conn_stop, uwake)
     let _ = done.send(true)
   })
   // Client -> upstream
-  let buf = ptr_alloc(16384L)
+  let buf = unsafe { ptr_alloc(16384L) }
   let mut alive = true
-  while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
-    let n = hc_unix_read_wait(client_fd, wake, 500, buf, 16384)
+  let mut client_err = false
+  while alive && !host_runtime::cancelled(conn_stop) {
+    let n = unsafe { hc_unix_read_wait(client_fd, wake, 500, buf, 16384) }
     if n == -2 { continue }
-    if n <= 0 { alive = false; break }
-    let chunk = bytes_from_ptr(buf, n)
-    if host_native::sock_write(upstream, chunk, wake, 5000).is_err() { alive = false }
+    if n == 0 { alive = false; break }
+    if n < 0 { alive = false; client_err = true; break }
+    let chunk = unsafe { bytes_from_ptr(buf, n) }
+    if host_native::sock_write(upstream, chunk, wake, 5000).is_err() {
+      alive = false
+      client_err = true
+    }
   }
-  ptr_free(buf)
-  host_runtime::cancel(conn_stop)
-  host_native::sock_end(upstream)
-  let _ = done.recv_timeout(2000L)
-  host_runtime::unsubscribe(w, stop, wake)
+  unsafe { ptr_free(buf) }
+  let clean_eof = !client_err && !host_runtime::cancelled(conn_stop)
+  if clean_eof {
+    host_native::sock_end(upstream)
+  }
+  pool_egress_join_worker(done, conn_stop, stop, clean_eof, drain_ms)
+  host_runtime::unsubscribe(w, conn_stop, wake)
+}
+
+fn pool_egress_pipe_bridge(w : World, s : Scope, client_fd : Int, upstream : Int64, stop : host_runtime::CancelToken) -> Unit {
+  pool_egress_pipe_bridge_with_drain(w, s, client_fd, upstream, stop, POOL_EGRESS_HALF_CLOSE_DRAIN_MS)
 }
 
 fn pool_egress_handle_client(
@@ -407,26 +471,26 @@ fn pool_egress_handle_client(
         }
       }
       if !pool_egress_write_str(client_fd, wake, "HTTP/1.1 200 Connection Established\r\n\r\n") {
-        hc_unix_close(ufd)
-        hc_unix_close(client_fd)
+        unsafe { hc_unix_close(ufd) }
+        unsafe { hc_unix_close(client_fd) }
         host_runtime::unsubscribe(w, stop, wake)
         return
       }
       if trailing.length() > 0 && !pool_egress_write_bytes(client_fd, wake, trailing) {
-        hc_unix_close(ufd)
-        hc_unix_close(client_fd)
+        unsafe { hc_unix_close(ufd) }
+        unsafe { hc_unix_close(client_fd) }
         host_runtime::unsubscribe(w, stop, wake)
         return
       }
       if rest.length() > 0 && !pool_egress_write_bytes(ufd, wake, rest) {
-        hc_unix_close(ufd)
-        hc_unix_close(client_fd)
+        unsafe { hc_unix_close(ufd) }
+        unsafe { hc_unix_close(client_fd) }
         host_runtime::unsubscribe(w, stop, wake)
         return
       }
       pool_egress_pipe_fds(w, s, client_fd, ufd, stop)
-      hc_unix_close(ufd)
-      hc_unix_close(client_fd)
+      unsafe { hc_unix_close(ufd) }
+      unsafe { hc_unix_close(client_fd) }
       host_runtime::unsubscribe(w, stop, wake)
       return
     }
@@ -450,7 +514,7 @@ fn pool_egress_handle_client(
     }
     if !pool_egress_write_str(client_fd, wake, "HTTP/1.1 200 Connection Established\r\n\r\n") {
       host_native::sock_close(upstream)
-      hc_unix_close(client_fd)
+      unsafe { hc_unix_close(client_fd) }
       host_runtime::unsubscribe(w, stop, wake)
       return
     }
@@ -459,7 +523,7 @@ fn pool_egress_handle_client(
     }
     pool_egress_pipe_bridge(w, s, client_fd, upstream, stop)
     host_native::sock_close(upstream)
-    hc_unix_close(client_fd)
+    unsafe { hc_unix_close(client_fd) }
     host_runtime::unsubscribe(w, stop, wake)
     return
   }
@@ -499,7 +563,7 @@ fn pool_egress_handle_client(
   }
   pool_egress_pipe_bridge(w, s, client_fd, upstream, stop)
   host_native::sock_close(upstream)
-  hc_unix_close(client_fd)
+  unsafe { hc_unix_close(client_fd) }
   host_runtime::unsubscribe(w, stop, wake)
 }
 
@@ -526,7 +590,7 @@ fn PoolEgressProxy::start(
     }
     None => None
   }
-  let lfd = hc_unix_listen_0600(socket_path.as_cstr())
+  let lfd = unsafe { hc_unix_listen_0600(socket_path.as_cstr()) }
   if lfd < 0 { return Err("could not listen on pool egress socket: " + socket_path) }
   let stop = host_runtime::CancelToken::new()
   let done : Channel[Bool] = Channel::new(1)
@@ -534,7 +598,7 @@ fn PoolEgressProxy::start(
   spawn(s, fn() -> Unit {
     let wake = host_runtime::subscribe(stop)
     while !host_runtime::cancelled(stop) {
-      let cfd = hc_unix_accept(lfd, wake, 500)
+      let cfd = unsafe { hc_unix_accept(lfd, wake, 500) }
       if cfd == -2 { continue }
       if cfd < 0 { break }
       let cur = active.fetch_add(1)
@@ -558,7 +622,7 @@ fn PoolEgressProxy::start(
       })
     }
     host_runtime::unsubscribe(w, stop, wake)
-    hc_unix_close(lfd)
+    unsafe { hc_unix_close(lfd) }
     let _ = fs_remove(w, socket_path)
     let _ = done.send(true)
   })
@@ -625,7 +689,7 @@ fn pool_egress_reply_407_close(fd : Int, wake : Int) -> Unit {
     wake,
     "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"egress\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
   )
-  hc_unix_close(fd)
+  unsafe { hc_unix_close(fd) }
 }
 
 /// Parses any syntactically valid `CONNECT host:port` authority (port 1..65535), without restricting to public hosts.
@@ -667,34 +731,51 @@ fn pool_egress_parse_connect_any(authority : String) -> Option[(String, Int)] {
 fn pool_egress_write_bytes(fd : Int, wake : Int, data : Bytes) -> Bool {
   let n = data.length()
   if n == 0 { return true }
-  let buf = ptr_alloc(n.to_int64())
+  let buf = unsafe { ptr_alloc(n.to_int64()) }
   for i in 0..<n {
-    ptr_write_u8(buf, i.to_int64(), data[i].to_int() & 255)
+    unsafe { ptr_write_u8(buf, i.to_int64(), data[i].to_int() & 255) }
   }
-  let ok = hc_unix_write_all(fd, wake, 5000, buf, n) == 0
-  ptr_free(buf)
+  let ok = unsafe { hc_unix_write_all(fd, wake, 5000, buf, n) } == 0
+  unsafe { ptr_free(buf) }
   ok
 }
 
-fn pool_egress_pipe_fds(w : World, s : Scope, client_fd : Int, upstream_fd : Int, stop : host_runtime::CancelToken) -> Unit {
-  let conn_stop = host_runtime::CancelToken::new()
-  let wake = host_runtime::subscribe(stop)
+fn pool_egress_pipe_fds_with_drain(
+  w : World,
+  s : Scope,
+  client_fd : Int,
+  upstream_fd : Int,
+  stop : host_runtime::CancelToken,
+  drain_ms : Int64,
+) -> Unit {
+  if host_runtime::cancelled(stop) { return }
+  let conn_stop = host_runtime::CancelToken::child(stop)
+  let wake = host_runtime::subscribe(conn_stop)
+  if wake < 0 {
+    host_runtime::cancel(conn_stop)
+    return
+  }
   let done : Channel[Bool] = Channel::new(2)
   // Upstream -> client
   spawn(s, fn() -> Unit {
     let uwake = host_runtime::subscribe(conn_stop)
-    let ubuf = ptr_alloc(16384L)
+    if uwake < 0 {
+      host_runtime::cancel(conn_stop)
+      let _ = done.send(true)
+      return
+    }
+    let ubuf = unsafe { ptr_alloc(16384L) }
     let mut alive = true
     let mut err_abort = false
-    while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
-      let n = hc_unix_read_wait(upstream_fd, uwake, 500, ubuf, 16384)
+    while alive && !host_runtime::cancelled(conn_stop) {
+      let n = unsafe { hc_unix_read_wait(upstream_fd, uwake, 500, ubuf, 16384) }
       if n == -2 { continue }
       if n == 0 { alive = false; break }
       if n < 0 { alive = false; err_abort = true; break }
-      if hc_unix_write_all(client_fd, uwake, 5000, ubuf, n) != 0 { alive = false; err_abort = true }
+      if (unsafe { hc_unix_write_all(client_fd, uwake, 5000, ubuf, n) }) != 0 { alive = false; err_abort = true }
     }
-    ptr_free(ubuf)
-    hc_sock_shutdown_write(client_fd)
+    unsafe { ptr_free(ubuf) }
+    unsafe { hc_sock_shutdown_write(client_fd) }
     if err_abort || host_runtime::cancelled(stop) {
       host_runtime::cancel(conn_stop)
     }
@@ -702,26 +783,27 @@ fn pool_egress_pipe_fds(w : World, s : Scope, client_fd : Int, upstream_fd : Int
     let _ = done.send(true)
   })
   // Client -> upstream
-  let cbuf = ptr_alloc(16384L)
+  let cbuf = unsafe { ptr_alloc(16384L) }
   let mut alive = true
   let mut client_err = false
-  while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
-    let n = hc_unix_read_wait(client_fd, wake, 500, cbuf, 16384)
+  while alive && !host_runtime::cancelled(conn_stop) {
+    let n = unsafe { hc_unix_read_wait(client_fd, wake, 500, cbuf, 16384) }
     if n == -2 { continue }
     if n == 0 { alive = false; break }
     if n < 0 { alive = false; client_err = true; break }
-    if hc_unix_write_all(upstream_fd, wake, 5000, cbuf, n) != 0 { alive = false; client_err = true }
+    if (unsafe { hc_unix_write_all(upstream_fd, wake, 5000, cbuf, n) }) != 0 { alive = false; client_err = true }
   }
-  ptr_free(cbuf)
-  hc_sock_shutdown_write(upstream_fd)
-  if client_err || host_runtime::cancelled(stop) {
-    host_runtime::cancel(conn_stop)
-    let _ = done.recv_timeout(2000L)
-  } else {
-    let _ = done.recv_timeout(15000L)
-    host_runtime::cancel(conn_stop)
+  unsafe { ptr_free(cbuf) }
+  let clean_eof = !client_err && !host_runtime::cancelled(conn_stop)
+  if clean_eof {
+    unsafe { hc_sock_shutdown_write(upstream_fd) }
   }
-  host_runtime::unsubscribe(w, stop, wake)
+  pool_egress_join_worker(done, conn_stop, stop, clean_eof, drain_ms)
+  host_runtime::unsubscribe(w, conn_stop, wake)
+}
+
+fn pool_egress_pipe_fds(w : World, s : Scope, client_fd : Int, upstream_fd : Int, stop : host_runtime::CancelToken) -> Unit {
+  pool_egress_pipe_fds_with_drain(w, s, client_fd, upstream_fd, stop, POOL_EGRESS_HALF_CLOSE_DRAIN_MS)
 }
 
 /// Selects whether a matched public target should bind `source_ip` and which resolved IPs to dial.
@@ -820,26 +902,26 @@ fn pool_egress_tcp_handle_client(
         }
       }
       if !pool_egress_write_str(client_fd, wake, "HTTP/1.1 200 Connection Established\r\n\r\n") {
-        hc_unix_close(ufd)
-        hc_unix_close(client_fd)
+        unsafe { hc_unix_close(ufd) }
+        unsafe { hc_unix_close(client_fd) }
         host_runtime::unsubscribe(w, stop, wake)
         return
       }
       if trailing.length() > 0 && !pool_egress_write_bytes(client_fd, wake, trailing) {
-        hc_unix_close(ufd)
-        hc_unix_close(client_fd)
+        unsafe { hc_unix_close(ufd) }
+        unsafe { hc_unix_close(client_fd) }
         host_runtime::unsubscribe(w, stop, wake)
         return
       }
       if rest.length() > 0 && !pool_egress_write_bytes(ufd, wake, rest) {
-        hc_unix_close(ufd)
-        hc_unix_close(client_fd)
+        unsafe { hc_unix_close(ufd) }
+        unsafe { hc_unix_close(client_fd) }
         host_runtime::unsubscribe(w, stop, wake)
         return
       }
       pool_egress_pipe_fds(w, s, client_fd, ufd, stop)
-      hc_unix_close(ufd)
-      hc_unix_close(client_fd)
+      unsafe { hc_unix_close(ufd) }
+      unsafe { hc_unix_close(client_fd) }
       host_runtime::unsubscribe(w, stop, wake)
       return
     }
@@ -865,7 +947,7 @@ fn pool_egress_tcp_handle_client(
     let mut direct_fd = -1
     for ip in direct_pinned {
       if host_runtime::cancelled(stop) { break }
-      let fd = hc_tcp_dial_bound("".as_cstr(), ip.as_cstr(), any_port, wake, 5000)
+      let fd = unsafe { hc_tcp_dial_bound("".as_cstr(), ip.as_cstr(), any_port, wake, 5000) }
       if fd >= 0 { direct_fd = fd; break }
     }
     if direct_fd < 0 {
@@ -874,20 +956,20 @@ fn pool_egress_tcp_handle_client(
       return
     }
     if !pool_egress_write_str(client_fd, wake, "HTTP/1.1 200 Connection Established\r\n\r\n") {
-      hc_unix_close(direct_fd)
-      hc_unix_close(client_fd)
+      unsafe { hc_unix_close(direct_fd) }
+      unsafe { hc_unix_close(client_fd) }
       host_runtime::unsubscribe(w, stop, wake)
       return
     }
     if rest.length() > 0 && !pool_egress_write_bytes(direct_fd, wake, rest) {
-      hc_unix_close(direct_fd)
-      hc_unix_close(client_fd)
+      unsafe { hc_unix_close(direct_fd) }
+      unsafe { hc_unix_close(client_fd) }
       host_runtime::unsubscribe(w, stop, wake)
       return
     }
     pool_egress_pipe_fds(w, s, client_fd, direct_fd, stop)
-    hc_unix_close(direct_fd)
-    hc_unix_close(client_fd)
+    unsafe { hc_unix_close(direct_fd) }
+    unsafe { hc_unix_close(client_fd) }
     host_runtime::unsubscribe(w, stop, wake)
     return
   }
@@ -969,7 +1051,7 @@ fn pool_egress_tcp_handle_client(
   for ip in pinned {
     if host_runtime::cancelled(stop) { break }
     if bind_this && (ip.contains(":") != bind_v6) { continue }
-    let fd = hc_tcp_dial_bound(bind_ip.as_cstr(), ip.as_cstr(), any_port, wake, 5000)
+    let fd = unsafe { hc_tcp_dial_bound(bind_ip.as_cstr(), ip.as_cstr(), any_port, wake, 5000) }
     if fd >= 0 {
       upstream_fd = fd
       break
@@ -981,20 +1063,20 @@ fn pool_egress_tcp_handle_client(
     return
   }
   if !pool_egress_write_str(client_fd, wake, "HTTP/1.1 200 Connection Established\r\n\r\n") {
-    hc_unix_close(upstream_fd)
-    hc_unix_close(client_fd)
+    unsafe { hc_unix_close(upstream_fd) }
+    unsafe { hc_unix_close(client_fd) }
     host_runtime::unsubscribe(w, stop, wake)
     return
   }
   if rest.length() > 0 && !pool_egress_write_bytes(upstream_fd, wake, rest) {
-    hc_unix_close(upstream_fd)
-    hc_unix_close(client_fd)
+    unsafe { hc_unix_close(upstream_fd) }
+    unsafe { hc_unix_close(client_fd) }
     host_runtime::unsubscribe(w, stop, wake)
     return
   }
   pool_egress_pipe_fds(w, s, client_fd, upstream_fd, stop)
-  hc_unix_close(upstream_fd)
-  hc_unix_close(client_fd)
+  unsafe { hc_unix_close(upstream_fd) }
+  unsafe { hc_unix_close(client_fd) }
   host_runtime::unsubscribe(w, stop, wake)
 }
 
@@ -1027,13 +1109,13 @@ fn PoolEgressTcpProxy::start_with(
     Ok(t) if t != "" => t
     _ => return Err("failed to generate proxy auth token")
   }
-  let pp = ptr_alloc(4L)
-  ptr_write_i32(pp, 0L, 0)
-  let lfd = hc_tcp_listen_loopback(pp)
-  let port = ptr_read_i32(pp, 0L)
-  ptr_free(pp)
+  let pp = unsafe { ptr_alloc(4L) }
+  unsafe { ptr_write_i32(pp, 0L, 0) }
+  let lfd = unsafe { hc_tcp_listen_loopback(pp) }
+  let port = unsafe { ptr_read_i32(pp, 0L) }
+  unsafe { ptr_free(pp) }
   if lfd < 0 || port <= 0 {
-    if lfd >= 0 { hc_unix_close(lfd) }
+    if lfd >= 0 { unsafe { hc_unix_close(lfd) } }
     return Err("failed to listen on loopback TCP port for egress proxy")
   }
   let expected_auth = "Basic " + base_codec::base64_encode(("u:" + token).to_bytes())
@@ -1046,7 +1128,7 @@ fn PoolEgressTcpProxy::start_with(
   spawn(s, fn() -> Unit {
     let wake = host_runtime::subscribe(stop)
     while !host_runtime::cancelled(stop) {
-      let cfd = hc_unix_accept(lfd, wake, 500)
+      let cfd = unsafe { hc_unix_accept(lfd, wake, 500) }
       if cfd == -2 { continue }
       if cfd < 0 { break }
       let cur = active.fetch_add(1)
@@ -1062,7 +1144,7 @@ fn PoolEgressTcpProxy::start_with(
     }
     alive.store(0)
     host_runtime::unsubscribe(w, stop, wake)
-    hc_unix_close(lfd)
+    unsafe { hc_unix_close(lfd) }
     let _ = done.send(true)
   })
   Ok(PoolEgressTcpProxy::{ port, token, url, alive, stop, done })

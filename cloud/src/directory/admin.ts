@@ -6,6 +6,7 @@ import { b64url, digest, nowSeconds } from "../auth";
 import type { AccountEvent, AddedView, ProvisionKeyView, WorkspaceTransportMode, WorkspaceUiPolicy, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
+import { backfillFeedbackChatWorkspace } from "./schema";
 import { allReferralSteps } from "./referrals";
 import { insertProvisionKey, mintProvisionKey, provisionKeyMade, provisionKeyNote, provisionKeyTerms } from "./stations";
 import { workspaceLatestSeen } from "./schema";
@@ -117,18 +118,17 @@ export class DirectoryAdmin {
       }
       // (made again of the email where it is taken in: schema.ts emailLowers; a cloud from before has no such column)
       if (t === "users") for (const row of rows) delete row.email_lower;
+      // (made again of the context where it is taken in: schema.ts backfillFeedbackChatWorkspace; a cloud from before has no such column)
+      if (t === "feedback") for (const row of rows) delete row.chat_workspace;
       return [t, rows];
     }));
   }
 
   /** Each of `tables` made what another cloud's moveExport said, in one transaction (its rows taken out first); what
    * a table here does not have of a row's columns refuses the whole. How many rows each now has. */
-  moveImport(tables: Record<string, Row[]>): Record<string, number> {
-    this.#host.resetFixesMarked();
-    this.#host.resetDevicesSeen();
-    this.#lastKeptAt = null;
+  async moveImport(tables: Record<string, Row[]>): Promise<Record<string, number>> {
     const here = new Set(this.#db.rows("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r.name as string));
-    return this.#db.ctx.storage.transactionSync(() => {
+    const counts = this.#db.ctx.storage.transactionSync(() => {
       const counts: Record<string, number> = {};
       for (const [table, rows] of Object.entries(tables)) {
         if (table === "lock_aside") continue;
@@ -142,8 +142,20 @@ export class DirectoryAdmin {
         }
         counts[table] = rows.length;
       }
+      if ("feedback" in tables) backfillFeedbackChatWorkspace(this.#db);
       return counts;
     });
+    this.#host.resetFixesMarked();
+    this.#host.resetDevicesSeen();
+    this.#host.resetRelays();
+    this.#host.resetLocks();
+    this.#operatorsSeen.clear();
+    this.#lastKeptAt = null;
+    const nextActivity = this.#db.one("SELECT MIN(expires) AS at FROM activity_push")?.at;
+    if (typeof nextActivity === "number") await this.#host.scheduleAlarm(nextActivity);
+    const nextOrgExpiry = this.#db.enterprise.earliestExpiry(this.#db);
+    if (typeof nextOrgExpiry === "number") await this.#host.scheduleExpiry(nextOrgExpiry);
+    return counts;
   }
 
   /** The accounts there are (moving each one's object: move.ts). */
@@ -418,39 +430,50 @@ export class DirectoryAdmin {
   adminAddOwners(by: string, workspace: string, emails: unknown): { joined: string[]; added: string[]; already: string[]; mail: AddedMail } {
     if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
     const wanted = emailsOf(emails);
+    this.#db.lowerEmails();
     const promoted: string[] = [];
+    const promoteSubs: string[] = [];
     const rest: string[] = [];
     for (const email of wanted) {
-      const members = this.#db.rows("SELECT m.sub, m.role FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND lower(u.email) = ?", workspace, email);
+      const members = this.#db.rows("SELECT m.sub, m.role FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ?", workspace, email);
       if (members.length === 0) rest.push(email);
-      else if (members.some((m) => m.role !== "owner")) promoted.push(email);
+      else {
+        const toPromote = members.filter((m) => m.role !== "owner").map((m) => m.sub as string);
+        if (toPromote.length > 0) {
+          promoted.push(email);
+          promoteSubs.push(...toPromote);
+        }
+      }
     }
-    const subs: string[] = [];
+    if (promoteSubs.length > 0) {
+      // Check enterprise role rules (directory/members.ts `setRole`) and any active linear lock for every account
+      // being promoted before modifying member, added, or revocation rows so mixed batches fail atomically.
+      for (const sub of promoteSubs) this.#db.enterprise.checkMemberRoleChange(workspace, sub, "owner");
+      const signed = this.#host.lockMembers(workspace);
+      if (signed !== null && promoteSubs.some((sub) => signed.get(sub) !== "owner")) fail(409, "lock_role_required");
+    }
     let addedResult: { joined: string[]; joinedSubs: string[]; added: string[]; already: string[] } = { joined: [], joinedSubs: [], added: [], already: [] };
     this.#db.ctx.storage.transactionSync(() => {
       // Check member cap and insert new owners first so a 429 rolls back before any promotion or revoke runs;
       // promoted and rest are strictly disjoint (existing members vs non-members).
       if (rest.length > 0) addedResult = this.#host.addEmailsTx(by, workspace, "owner", rest);
-      for (const email of promoted) {
-        for (const m of this.#db.rows("SELECT m.sub FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND lower(u.email) = ? AND m.role != 'owner'", workspace, email)) {
-          this.#db.run("UPDATE members SET role = 'owner' WHERE workspace = ? AND sub = ?", workspace, m.sub);
-          this.#host.revoke(workspace, "sub", m.sub as string);
-          subs.push(m.sub as string);
-        }
+      for (const sub of promoteSubs) {
+        this.#db.run("UPDATE members SET role = 'owner' WHERE workspace = ? AND sub = ?", workspace, sub);
+        this.#host.revoke(workspace, "sub", sub);
       }
     });
     const { joined, joinedSubs, added, already } = addedResult;
-    if (subs.length > 0 || rest.length > 0) {
-      const ownerChanged = subs.length > 0 || joinedSubs.length > 0;
+    if (promoteSubs.length > 0 || rest.length > 0) {
+      const ownerChanged = promoteSubs.length > 0 || joinedSubs.length > 0;
       const also = rest.length > 0 ? joined.flatMap((e) => this.#db.byEmail(e)) : [];
       this.#host.changed(workspace, rest.length > 0, also, null, "all", ownerChanged && this.#db.peerWorkspaces(workspace).length > 0);
       if (ownerChanged) this.#host.notifyStationPeers(workspace);
-      if (subs.length > 0) this.#host.tell(subs, LIST);
+      if (promoteSubs.length > 0) this.#host.tell(promoteSubs, LIST);
       if (joinedSubs.length > 0) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), joinedSubs);
     }
     const owners = wanted.filter((e) => !promoted.includes(e) && !rest.includes(e));
     this.adminChanged("workspaces", "users");
-    return { joined: [...promoted, ...joined], added, already: [...owners, ...already], mail: this.#host.toMail(by, workspace, joined, added, [], true) };
+    return { joined: [...promoted, ...joined], added, already: [...owners, ...already], mail: this.#host.toMail(by, workspace, joined, added, [...promoted, ...owners, ...already], true) };
   }
 
   /** The admin takes back an email added to a workspace that has not signed in yet (one written wrong). */

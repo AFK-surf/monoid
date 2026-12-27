@@ -1,0 +1,40 @@
+test "airplay_environment reports the candidate python that has pyatv" {
+  let env = pick_airplay_python(
+    ["python3", "python"],
+    fn(bin) {
+      match bin {
+        "python3" => "/usr/bin/python3"
+        "python" => "/opt/pyatv/bin/python"
+        _ => ""
+      }
+    },
+    fn(bin) { if bin == "python" { Some("0.16.9") } else { None } },
+  )
+  debug_assert(env.found == Some("/opt/pyatv/bin/python"), "found reports the candidate with pyatv")
+  debug_assert(env.ready_python == Some("python"), "ready_python selects the candidate with pyatv")
+  debug_assert(env.version == Some("0.16.9"), "version matches the selected candidate")
+  let rendered = base_codec::json_stringify(env.json())
+  debug_assert(
+    rendered.contains("\"python\":\"/opt/pyatv/bin/python\""),
+    "json exposes the ready interpreter path rather than the earlier candidate",
+  )
+}
+
+test "airplay_environment falls back to the first python path when none has pyatv" {
+  let env = pick_airplay_python(
+    ["python3", "python"],
+    fn(bin) {
+      match bin {
+        "python3" => "/usr/bin/python3"
+        "python" => "/opt/other/bin/python"
+        _ => ""
+      }
+    },
+    fn(_) { None },
+  )
+  debug_assert(env.found == Some("/usr/bin/python3"), "found retains first interpreter when pyatv is absent")
+  debug_assert(env.ready_python == None, "ready_python is None when pyatv is absent")
+  let rendered = base_codec::json_stringify(env.json())
+  debug_assert(rendered.contains("\"python\":\"/usr/bin/python3\""), "json reports first interpreter")
+  debug_assert(rendered.contains("pyatv is not installed on this station"), "json reports pyatv missing")
+}

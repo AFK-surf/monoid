@@ -130,6 +130,33 @@ jobs:
         with: { parts: "${{ matrix.parts }}" }
       - if: runner.os == 'macOS'
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # Read-only Cargo dependency cache warmed on main by native-cargo-cache.yml (branches never save).
+      - name: Shell Apple Cargo cache key
+        id: apple-cache-key
+        if: startsWith(matrix.name, 'shell-apple')
+        run: node scripts/native.ts apple-cache-key "${{ matrix.parts }}" >> "$GITHUB_OUTPUT"
+      - name: Restore shared Cargo registry cache
+        if: startsWith(matrix.name, 'shell-apple')
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+          key: ${{ steps.apple-cache-key.outputs.reg_key }}
+          restore-keys: prebuild-cargo-reg-v1-
+          enableCrossOsArchive: true
+      - name: Restore Apple shell Cargo target cache
+        id: apple-cargo-target
+        if: startsWith(matrix.name, 'shell-apple')
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci-target/native/${{ steps.apple-cache-key.outputs.slot }}
+          key: ${{ steps.apple-cache-key.outputs.key }}
+          restore-keys: ${{ steps.apple-cache-key.outputs.prefix }}-
+      - name: Restore cached source mtimes
+        if: startsWith(matrix.name, 'shell-apple') && steps.apple-cargo-target.outputs.cache-matched-key != ''
+        run: python3 .github/cargo_mtime.py crate-restore ".ci-target/native/${{ steps.apple-cache-key.outputs.slot }}"
       - name: Build ${{ matrix.parts }}, put it in the release
         env:
           GH_TOKEN: ${{ github.token }}

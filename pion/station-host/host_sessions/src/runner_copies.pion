@@ -377,15 +377,16 @@ fn take_cancelled_runner_ready(
 }
 
 fn drain_cancelled_deferred_launches_with(
+  s : Scope,
   owner : TurnOwner,
-  on_ready : (String, String) -> Option[Option[String]],
-  settle : (String, String, Option[String], TurnFailKind) -> Unit,
+  on_ready : (Scope, String, String) -> Option[Option[String]],
+  settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit,
 ) -> Unit {
   for sk in owner.failover.deferred_runner_launches.keys() {
     match owner.failover.deferred_runner_launches.get(sk) {
       Some(dl) if host_runtime::cancelled(dl.stop) => {
-        if let Some(err_opt) = on_ready(sk, dl.turn) {
-          settle(sk, dl.turn, err_opt, TurnFailKind::Other)
+        if let Some(err_opt) = on_ready(s, sk, dl.turn) {
+          settle(s, sk, dl.turn, err_opt, TurnFailKind::Other)
         }
       }
       _ => ()
@@ -397,11 +398,12 @@ fn drain_cancelled_deferred_launches(
   w : World,
   s : Scope,
   owner : TurnOwner,
-  settle : (String, String, Option[String], TurnFailKind) -> Unit,
+  settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit,
 ) -> Unit {
   drain_cancelled_deferred_launches_with(
+    s,
     owner,
-    fn(sk : String, turn : String) -> Option[Option[String]] {
+    fn(s : Scope, sk : String, turn : String) -> Option[Option[String]] {
       handle_runner_ready(w, s, owner, sk, turn, None)
     },
     settle,
@@ -550,12 +552,15 @@ fn RunnerCopies::copy_with_dll(self : RunnerCopies, _source : String, src_bytes 
       if !rc_is_file(copy) { return None }
     }
   }
+  // (one whose DLL is gone while its program is in use cannot be made anew: the DLL alone is put back)
+  let beside = rc_join(home, RUNNER_DLL_NAME)
+  if !rc_is_file(beside) && !station_sys::write_file_atomic(beside, dll_bytes) { return None }
   Some(copy)
 }
 
 /// Best-effort removal of old unused `stillfail-runner-*` copies in `self.dir`, serialized with `copy_of`
 /// and never deleting any copy already delivered in `self.copies`.
-pub fn RunnerCopies::prune(self : RunnerCopies) -> Unit {
+pub fn RunnerCopies::prune(self : RunnerCopies, remove~ : (String) -> Bool = station_sys::unlink) -> Unit {
   let _ = self.prune_lock.lock()
   let active : Array[String] = []
   self.copies.with_lock(fn(cm) {
@@ -579,11 +584,12 @@ pub fn RunnerCopies::prune(self : RunnerCopies) -> Unit {
     }
     if in_use { continue }
     if name.contains(".exe") {
-      let _ = station_sys::unlink(full)
+      let _ = remove(full)
     } else {
       let inner = rc_join(full, "stillfail-runner.exe")
-      let _ = station_sys::unlink(inner)
-      let _ = station_sys::unlink(rc_join(full, RUNNER_DLL_NAME))
+      // (Windows keeps a program in use, but not always the DLL beside it: without it no runner of this copy starts)
+      if !remove(inner) && rc_is_file(inner) { continue }
+      let _ = remove(rc_join(full, RUNNER_DLL_NAME))
       let _ = station_sys::rmdir(full)
     }
   }

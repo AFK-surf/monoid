@@ -11,7 +11,7 @@ import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { conformTy } from "../../../../shared/conform.ts";
 import { asCoreShows } from "./core-shown.ts";
 import { adminCall, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
@@ -149,7 +149,7 @@ test("each member's overview, asked and told on a stream coming back, is of thei
       assert.equal(share.users.includes(ELSEWHERE), name === "Home", `${who}: a station of the home workspace alone shown to its members`);
       assert.deepEqual(o.profiles[0].usedBy, mine, `${who}: the connects a profile runs, of its own workspace alone`);
       assert.equal(o.autoChats.enabled, true, `${who}: takes chats assigned automatically, as config.json says`);
-      assert.deepEqual(o.features, ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions", "moveSkipModules"], `${who}: advertises graduated features including projects, the scheduler, plugins, and member mentions`);
+      assert.deepEqual(o.features, ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions", "moveSkipModules", "retryWaiting"], `${who}: advertises graduated features including projects, the scheduler, plugins, and member mentions`);
       assert.equal(o.autoChats.canEdit, name === "Home", `${who}: only the station's managers change it (the joined member is no manager)`);
       const { shaped, dropped } = throughCore(o);
       assert.equal(dropped, 0, `${who}: the core keeps every connect`);

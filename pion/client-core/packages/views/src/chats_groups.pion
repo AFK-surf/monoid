@@ -4,6 +4,7 @@
 // `client/core-ts/src/shapes/chat.ts` (`ChatProjectGroup`, `GroupDayBreak`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "sql"
 import "store"
@@ -82,12 +83,11 @@ pub fn ChatFilter::to_store(self : ChatFilter) -> store::ChatListFilter {
 
 /// Whether a row the list made is one the filter keeps (`matchesClassification`): unread where asked, of no project
 /// (or `""`) for the unclassified, else of the project asked, and with the tag asked.
-pub fn chat_row_matches(row : base_codec::Json, f : ChatFilter) -> Bool {
-  if f.unread && !j_bool(row, "unread") {
+pub fn chat_row_matches(row : core_bus::TypedChatItem, f : ChatFilter) -> Bool {
+  if f.unread && !row.unread {
     return false
   }
-  let proj = j_opt_str(row, "project")
-  let unassigned = match proj {
+  let unassigned = match row.project {
     Some(p) => p.length() == 0
     None => true
   }
@@ -97,19 +97,16 @@ pub fn chat_row_matches(row : base_codec::Json, f : ChatFilter) -> Bool {
     }
   } else {
     match f.project {
-      Some(want) => if proj != Some(want) { return false }
+      Some(want) => if row.project != Some(want) { return false }
       None => ()
     }
   }
   match f.tag {
     Some(tag) => {
-      let tags = j_arr(row, "tags")
       let mut has = false
-      for i in 0..<tags.length() {
-        match tags[i] {
-          base_codec::Json::Str(t) => if t == tag { has = true }
-          _ => ()
-        }
+      match row.tags {
+        Some(ts) => { for t in ts.items { if t == tag { has = true } } }
+        None => ()
       }
       if !has {
         return false
@@ -121,8 +118,8 @@ pub fn chat_row_matches(row : base_codec::Json, f : ChatFilter) -> Bool {
 }
 
 /// A group's key of a row (`groupKeyOfRow`): `unclassified`, else `project:<name>`.
-fn group_key_of_row(row : base_codec::Json) -> String {
-  match j_opt_str(row, "project") {
+fn group_key_of_row(row : core_bus::TypedChatItem) -> String {
+  match row.project {
     Some(p) => if p.length() > 0 { "project:" + p } else { "unclassified" }
     None => "unclassified"
   }
@@ -176,38 +173,33 @@ fn group_totals_add_sums(totals : Map[String, GroupCounts], sums : Array[store::
 /// mark's); it asks (`asking`: `chatDerive.asks` of its record, the row's `asks` column; or, with none, waiting or a
 /// decision not let be); it lights the group's blue mark (`toned` `done`, else its own mark's): of a chat the viewer
 /// takes part in.
-fn row_group_flags(row : base_codec::Json, asking : Option[Bool], toned : Option[Option[String]]) -> (Bool, Bool, Bool, Bool) {
-  let state = j_opt_str(row, "state")
-  let tone = j_opt_str(row, "tone")
-  let running = state == Some("run")
-  let alert = j_bool(row, "unsent") || (match toned {
+fn row_group_flags(row : core_bus::TypedChatItem, asking : Option[Bool], toned : Option[Option[String]]) -> (Bool, Bool, Bool, Bool) {
+  let running = row.state == Some("run")
+  let alert = row.unsent == Some(true) || (match toned {
     Some(t) => t == Some("alert")
-    None => tone == Some("alert")
+    None => row.tone == Some("alert")
   })
   let asks = match asking {
     Some(a) => a
-    None => tone == Some("wait") || (match base_codec::json_get(row, "decision") {
-      Some(d) => match d {
-        base_codec::Json::Obj(_) => !j_bool(d, "dismissed")
-        _ => false
-      }
+    None => row.tone == Some("wait") || (match row.decision {
+      Some(d) => d.dismissed != Some(true)
       None => false
     })
   }
   let unread = match toned {
     Some(t) => t == Some("done")
-    None => tone == Some("done")
+    None => row.tone == Some("done")
   }
   (running, alert, asks, unread)
 }
 
 /// Whether a row is in the default priority set (`rowIsPriority`): pinned, non-stopped (`state` set), unsent, asking,
 /// or viewer's own unread (`tone == "done"`).
-fn row_is_priority(row : base_codec::Json, asking : Option[Bool] = None, toned : Option[Option[String]] = None) -> Bool {
-  if j_bool(row, "pinned") || j_bool(row, "unsent") {
+fn row_is_priority(row : core_bus::TypedChatItem, asking : Option[Bool] = None, toned : Option[Option[String]] = None) -> Bool {
+  if row.pinned == Some(true) || row.unsent == Some(true) {
     return true
   }
-  if j_opt_str(row, "state").is_some() {
+  if row.state.is_some() {
     return true
   }
   let (_, _, asks, unread) = row_group_flags(row, asking, toned)
@@ -218,7 +210,7 @@ fn row_is_priority(row : base_codec::Json, asking : Option[Bool] = None, toned :
 /// stations' counts leave out.
 fn group_totals_add_row(
   totals : Map[String, GroupCounts],
-  row : base_codec::Json,
+  row : core_bus::TypedChatItem,
   last_active : Int64,
   asking : Option[Bool],
   toned : Option[Option[String]] = None,
@@ -249,7 +241,7 @@ fn group_totals_add_row(
 /// A row of the list's window with its day's heading and when it was last active.
 struct DayRow {
   label : String
-  row : base_codec::Json
+  row : core_bus::TypedChatItem
   created_at : Int64
   last_active : Int64
 }
@@ -282,10 +274,10 @@ pub struct Folders {
 /// What a list grouped by project shows of the folders past what its rows made (`withFolders`): each folder no group is
 /// of shown as an empty one among the folders by name, before the unclassified (`has_info` marked as `make_group`
 /// marks the groups made).
-pub fn with_folders(groups : Array[base_codec::Json], totals : Map[String, GroupCounts], folders : Folders, top~ : Array[String] = [], cut_key~ : Option[String] = None) -> Array[base_codec::Json] {
+pub fn with_folders(groups : Array[core_bus::TypedChatProjectGroup], totals : Map[String, GroupCounts], folders : Folders, top~ : Array[String] = [], cut_key~ : Option[String] = None) -> Array[core_bus::TypedChatProjectGroup] {
   if folders.empty.length() == 0 { return groups }
   let has : Array[String] = []
-  for g in groups { has.push(j_str(g, "key")) }
+  for g in groups { has.push(g.key) }
   let filled = fn(k : String) -> Bool { match totals.get(k) { Some(c) => c.chat_count > 0; None => false } }
   // (a folder with chats is never one of no chat, shown or past the window; and none is put past where the window cut
   // the folders: before the first with chats it does not show, in the order the list shows them, an Arc list's `top`
@@ -307,20 +299,27 @@ pub fn with_folders(groups : Array[base_codec::Json], totals : Map[String, Group
     if !has.contains(k) && !filled(k) && at < cut_at && !names.contains(n) { names.push(n) }
   }
   if names.length() == 0 { return groups }
-  let named : Array[(String, base_codec::Json)] = []
-  let rest : Array[base_codec::Json] = []
-  for g in groups { if j_str(g, "kind") == "project" { named.push((j_str(g, "label"), g)) } else { rest.push(g) } }
+  let named : Array[(String, core_bus::TypedChatProjectGroup)] = []
+  let rest : Array[core_bus::TypedChatProjectGroup] = []
+  for g in groups { if g.kind == "project" { named.push((g.label, g)) } else { rest.push(g) } }
   for n in names {
-    let fs : Array[(String, base_codec::Json)] = [
-      ("key", base_codec::json_str("project:" + n)), ("kind", base_codec::json_str("project")), ("label", base_codec::json_str(n)),
-      ("project", base_codec::json_str(n)), ("chatCount", base_codec::json_int(0)), ("runningCount", base_codec::json_int(0)),
-      ("alertCount", base_codec::json_int(0)), ("askingCount", base_codec::json_int(0)), ("unreadCount", base_codec::json_int(0)),
-      ("latestActiveAt", base_codec::json_int64(0L)),
-    ]
-    if folders.prompted.contains(n) { fs.push(("hasInfo", base_codec::json_bool(true))) }
-    match folders.icons.get(n) { Some(i) => fs.push(("icon", base_codec::json_str(i))); None => () }
-    fs.push(("items", base_codec::json_arr([])))
-    named.push((n, base_codec::json_obj(fs)))
+    named.push((n, core_bus::TypedChatProjectGroup::{
+      key: "project:" + n,
+      kind: "project",
+      label: n,
+      project: Some(n),
+      chat_count: 0L,
+      running_count: 0L,
+      alert_count: Some(0L),
+      asking_count: 0L,
+      unread_count: 0L,
+      latest_active_at: 0L,
+      collapsed: None,
+      day_breaks: None,
+      has_info: if folders.prompted.contains(n) { Some(true) } else { None },
+      icon: folders.icons.get(n),
+      items: core_bus::Rows::of([]),
+    }))
   }
   // (by name, by their code points: `makeCollator` with no host `collate`)
   for i in 1..<named.length() {
@@ -332,7 +331,7 @@ pub fn with_folders(groups : Array[base_codec::Json], totals : Map[String, Group
     }
     named[j + 1] = cur
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedChatProjectGroup] = []
   for x in named { out.push(x.1) }
   for g in rest { out.push(g) }
   out
@@ -358,7 +357,7 @@ pub fn folders_of(raw : Option[String], with_empty : Bool) -> Folders {
   out
 }
 
-fn make_group(key : String, kind : String, label : String, project : Option[String], b : GroupBucket, totals : Map[String, GroupCounts], lang : String, shown? : GroupBucket, folders? : Folders, collapsed~ : Bool = false) -> base_codec::Json {
+fn make_group(key : String, kind : String, label : String, project : Option[String], b : GroupBucket, totals : Map[String, GroupCounts], lang : String, shown? : GroupBucket, folders? : Folders, collapsed~ : Bool = false) -> core_bus::TypedChatProjectGroup {
   let mut chat_count = 0
   let mut running_count = 0
   let mut alert_count = 0
@@ -396,62 +395,59 @@ fn make_group(key : String, kind : String, label : String, project : Option[Stri
       }
     }
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("key", base_codec::json_str(key)),
-    ("kind", base_codec::json_str(kind)),
-    ("label", base_codec::json_str(label)),
-  ]
-  match project {
-    Some(p) => fields.push(("project", base_codec::json_str(p)))
-    None => ()
-  }
-  fields.push(("chatCount", base_codec::json_int(chat_count)))
-  fields.push(("runningCount", base_codec::json_int(running_count)))
-  fields.push(("alertCount", base_codec::json_int(alert_count)))
-  fields.push(("askingCount", base_codec::json_int(asking_count)))
-  fields.push(("unreadCount", base_codec::json_int(unread_count)))
-  fields.push(("latestActiveAt", base_codec::json_int64(latest)))
-  // (said only of a group the list was made with collapsed: the app takes its rows apart from a background change)
-  if collapsed { fields.push(("collapsed", base_codec::json_bool(true))) }
   // (its counts of all of it; what it shows, `shown` where paged: `projectGroupsPaged`'s `pagedGroup`)
   let s = match shown { Some(x) => x; None => b }
   // (a folder's chats are where they are put, never by day: its time marks are the unclassified's alone)
   // (none for today where it begins the unclassified, right under its heading: what is newest needs no word; a later
   // day's, or today's after the pinned, still marked: `breaksShown`)
   let from = if s.breaks.length() > 0 && s.breaks[0].0 == 0 && s.breaks[0].1 == i18n::tr(lang, "core-logic.format.day.today") { 1 } else { 0 }
-  if kind == "unclassified" && s.breaks.length() > from {
-    let breaks : Array[base_codec::Json] = []
+  let day_breaks : Option[core_bus::Rows[core_bus::TypedGroupDayBreak]] = if kind == "unclassified" && s.breaks.length() > from {
+    let breaks : Array[core_bus::TypedGroupDayBreak] = []
     for i in from..<s.breaks.length() {
-      breaks.push(base_codec::json_obj([("at", base_codec::json_int(s.breaks[i].0)), ("label", base_codec::json_str(s.breaks[i].1))]))
+      breaks.push(core_bus::TypedGroupDayBreak::{ at: s.breaks[i].0.to_int64(), label: s.breaks[i].1 })
     }
-    fields.push(("dayBreaks", base_codec::json_arr(breaks)))
+    Some(core_bus::Rows::of(breaks))
+  } else {
+    None
   }
-  match (project, folders) {
-    (Some(p), Some(f)) => {
-      if f.prompted.contains(p) { fields.push(("hasInfo", base_codec::json_bool(true))) }
-      match f.icons.get(p) { Some(i) => fields.push(("icon", base_codec::json_str(i))); None => () }
-    }
-    _ => ()
+  let (has_info, icon) : (Option[Bool], Option[String]) = match (project, folders) {
+    (Some(p), Some(f)) => (if f.prompted.contains(p) { Some(true) } else { None }, f.icons.get(p))
+    _ => (None, None)
   }
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedChatItem] = []
   for i in 0..<s.items.length() {
     items.push(s.items[i].row)
   }
-  fields.push(("items", base_codec::json_arr(items)))
-  base_codec::json_obj(fields)
+  core_bus::TypedChatProjectGroup::{
+    key,
+    kind,
+    label,
+    project,
+    chat_count: chat_count.to_int64(),
+    running_count: running_count.to_int64(),
+    alert_count: Some(alert_count.to_int64()),
+    asking_count: asking_count.to_int64(),
+    unread_count: unread_count.to_int64(),
+    latest_active_at: latest,
+    collapsed: if collapsed { Some(true) } else { None },
+    day_breaks,
+    has_info,
+    icon,
+    items: core_bus::Rows::of(items),
+  }
 }
 
 /// The list's window as project groups (`projectGroupsOf`): its rows in their days' order (the pinned first, then the
 /// newest day), each in its project's group, where its day begins marked (`dayBreaks`); the folders by name first, the
 /// unclassified last (Arc's sidebar: folders above, what is not sorted yet below), the projects by name, by their code points (`makeCollator` with no host `collate`), never
 /// by activity. Each header's counts are of the whole of what the filter keeps (`totals`), at least its rows here.
-fn project_groups_of(rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, folders : Folders = folders_none(), manual : Map[String, Array[String]] = Map::new()) -> Array[base_codec::Json] {
+fn project_groups_of(rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, folders : Folders = folders_none(), manual : Map[String, Array[String]] = Map::new()) -> Array[core_bus::TypedChatProjectGroup] {
   let unclassified = GroupBucket::{ items: [], breaks: [] }
   let names : Array[String] = []
   let by_project : Map[String, GroupBucket] = Map::new()
   for i in 0..<rows.length() {
     let r = rows[i]
-    let bucket = match j_opt_str(r.row, "project") {
+    let bucket = match r.row.project {
       Some(p) => if p.length() == 0 {
         unclassified
       } else {
@@ -469,7 +465,7 @@ fn project_groups_of(rows : Array[DayRow], totals : Map[String, GroupCounts], la
     }
     bucket_push(bucket, r)
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedChatProjectGroup] = []
   for i in 1..<names.length() {
     let cur = names[i]
     let mut j = i - 1
@@ -509,7 +505,7 @@ fn chat_asks(db : sql::Sql, wr : store::ChatWindowRow) -> (Bool, Option[String])
 }
 
 // Keep input positions even when an overlay no longer has a stored row.
-fn batch_chat_asks(db : sql::Sql, rows : Array[(store::ChatWindowRow, base_codec::Json, Int64)]) -> Array[(Bool, Option[String])] {
+fn batch_chat_asks(db : sql::Sql, rows : Array[(store::ChatWindowRow, core_bus::TypedChatItem, Int64)]) -> Array[(Bool, Option[String])] {
   let out : Array[(Bool, Option[String])] = []
   let stmt = "SELECT j.key, c.asks, c.tone FROM json_each(?1) AS j CROSS JOIN chat AS c " +
   "WHERE c.station = j.value->>0 AND c.archived = j.value->>1 AND c.id = j.value->>2"
@@ -791,7 +787,7 @@ fn reconcile_group_totals_with_rows(totals : Map[String, GroupCounts], rows : Ar
   for r in rows {
     let key = group_key_of_row(r.row)
     let (n, a) = loaded.get(key).unwrap_or((0, 0))
-    loaded.set(key, (n + 1, if j_bool(r.row, "pinned") || row_is_priority(r.row) { a + 1 } else { a }))
+    loaded.set(key, (n + 1, if r.row.pinned == Some(true) || row_is_priority(r.row) { a + 1 } else { a }))
   }
   for key in loaded.keys() {
     let (n, a) = loaded.get(key).unwrap_or((0, 0))
@@ -847,12 +843,11 @@ pub fn GroupPaging::manual_of(self : GroupPaging, key : String) -> Array[String]
 
 /// A row's place in its folder's manual order (`manualAt`): its `station/id`, or the `station/clientKey` it was asked
 /// under, whichever is first; -1 where it has none.
-fn manual_at(row : base_codec::Json, at : Map[String, Int]) -> Int {
-  let station = j_str(row, "station")
-  let by_id = at.get(station + "/" + j_str(row, "id")).unwrap_or(-1)
-  let by_key = match j_opt_str(row, "clientKey") {
-    Some(ck) => at.get(station + "/" + ck).unwrap_or(-1)
-    None => -1
+fn manual_at(row : core_bus::TypedChatItem, at : Map[String, Int]) -> Int {
+  let by_id = at.get(row.station + "/" + row.id).unwrap_or(-1)
+  let by_key = match row.client_key {
+    Some(ck) if ck.length() > 0 => at.get(row.station + "/" + ck).unwrap_or(-1)
+    _ => -1
   }
   if by_id < 0 { by_key } else if by_key < 0 { by_id } else if by_key < by_id { by_key } else { by_id }
 }
@@ -861,15 +856,13 @@ fn manual_at(row : base_codec::Json, at : Map[String, Int]) -> Int {
 /// legacy rows use the project list's thread, id and station order.
 fn folder_loose_before(a : DayRow, b : DayRow, arc : Bool) -> Bool {
   if arc && a.created_at != b.created_at { return a.created_at > b.created_at }
-  let ta = j_opt_int(a.row, "thread")
-  let tb = j_opt_int(b.row, "thread")
+  let ta = a.row.thread
+  let tb = b.row.thread
   if ta != tb {
     return match (ta, tb) { (None, _) => false; (_, None) => true; (Some(x), Some(y)) => x > y }
   }
-  let ia = j_str(a.row, "id")
-  let ib = j_str(b.row, "id")
-  if ia != ib { return protocol::compare_utf16(ia, ib) > 0 }
-  protocol::compare_utf16(j_str(a.row, "station"), j_str(b.row, "station")) < 0
+  if a.row.id != b.row.id { return protocol::compare_utf16(a.row.id, b.row.id) > 0 }
+  protocol::compare_utf16(a.row.station, b.row.station) < 0
 }
 
 /// A folder's rows in its order (`folderOrdered`; never by activity: a chat stays where it is put as it talks): those
@@ -909,12 +902,12 @@ fn GroupPaging::has_open(self : GroupPaging) -> Bool {
 }
 
 /// Whether `row` (of `station`) is the chat open (`rowIsOpen`).
-fn GroupPaging::is_open(self : GroupPaging, row : base_codec::Json) -> Bool {
-  if !self.has_open() || j_str(row, "station") != self.open_station { return false }
+fn GroupPaging::is_open(self : GroupPaging, row : core_bus::TypedChatItem) -> Bool {
+  if !self.has_open() || row.station != self.open_station { return false }
   match self.open_thread {
-    Some(t) => j_opt_int(row, "thread") == Some(t)
+    Some(t) => row.thread == Some(t.to_int64())
     None => match self.open_session {
-      Some(s) => j_opt_str_any(row, "session") == Some(s) || j_opt_str_any(row, "id") == Some(s)
+      Some(s) => row.session == s || row.id == s
       None => false
     }
   }
@@ -1170,7 +1163,7 @@ fn read_grouped_window_rows(
 /// opened next would be put in beside them.
 struct OpenShown {
   mut injected : Bool
-  hidden : Array[base_codec::Json]
+  hidden : Array[core_bus::TypedChatItem]
 }
 
 fn OpenShown::new() -> OpenShown {
@@ -1273,7 +1266,7 @@ fn ListReads::open_take(self : ListReads, paging : Option[GroupPaging]) -> Unit 
 /// The groups of a list grouped by project (`grouped`; none for another list), paged where `paging` says how
 /// (`#chatsMade`), with how many rows more it has there; what they show is kept with the list's reads: the groups shown
 /// and expanded, the chat open and what it moved of them (`OpenShown`).
-fn ListReads::groups_made(self : ListReads, day_rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : Option[GroupPaging], grouped : Bool, window_limit : Int, folders : Folders = folders_none(), folder_order : String = "") -> (Option[Array[base_codec::Json]], Option[Int], Option[String]) {
+fn ListReads::groups_made(self : ListReads, day_rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : Option[GroupPaging], grouped : Bool, window_limit : Int, folders : Folders = folders_none(), folder_order : String = "") -> (Option[Array[core_bus::TypedChatProjectGroup]], Option[Int], Option[String]) {
   self.arc_grouped = false
   self.emitted_groups.clear()
   self.expanded_groups.clear()
@@ -1296,9 +1289,8 @@ fn ListReads::groups_made(self : ListReads, day_rows : Array[DayRow], totals : M
   self.open_injected = open.injected
   self.open_hidden = open.hidden
   for g in groups {
-    let gk = j_str(g, "key")
-    if gk.length() > 0 { self.emitted_groups.set(gk, true) }
-    if pg.arc && !pg.collapsed(gk) { self.expanded_groups.set(gk, true) }
+    if g.key.length() > 0 { self.emitted_groups.set(g.key, true) }
+    if pg.arc && !pg.collapsed(g.key) { self.expanded_groups.set(g.key, true) }
   }
   (Some(groups), Some(rest), cut_key)
 }
@@ -1307,7 +1299,7 @@ fn ListReads::groups_made(self : ListReads, day_rows : Array[DayRow], totals : M
 /// each up to `group_cap`, `first` rows in all,
 /// collapsed groups take 0 quota, and `openChat` is kept alive in any emitted group (collapsed or uncollapsed) without
 /// consuming `rem` or changing `more`.
-fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : GroupPaging, first : Int, open : OpenShown, folders : Folders = folders_none(), open_extra : Bool = false) -> (Array[base_codec::Json], Int, Option[String]) {
+fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : GroupPaging, first : Int, open : OpenShown, folders : Folders = folders_none(), open_extra : Bool = false) -> (Array[core_bus::TypedChatProjectGroup], Int, Option[String]) {
   let unclassified = GroupBucket::{ items: [], breaks: [] }
   let by_project : Map[String, GroupBucket] = Map::new()
   let keys : Array[String] = []
@@ -1332,7 +1324,7 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
     match totals.get(k) { Some(c) if c.chat_count > 0 && !keys.contains(k) => keys.push(k); _ => () }
   }
 
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedChatProjectGroup] = []
   let mut rem = first
   let mut more = 0
   let mut stopped = false
@@ -1347,7 +1339,7 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
     }
     let mut loaded_active = 0
     for r in bucket.items {
-      if j_bool(r.row, "pinned") || row_is_priority(r.row) { loaded_active += 1 }
+      if r.row.pinned == Some(true) || row_is_priority(r.row) { loaded_active += 1 }
     }
     // Day rows already put pins first, then newest first with stable ties.
     let ordered = if key == "unclassified" { bucket.items } else { folder_ordered(bucket.items, paging.manual_of(key), arc=paging.arc) }

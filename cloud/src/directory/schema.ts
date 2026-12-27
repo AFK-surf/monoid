@@ -3,6 +3,7 @@ import { nowSeconds } from "../auth";
 import { MESH_RELAY_TABLES } from "../mesh-relay-registry";
 import { RELAY_TABLES } from "../relay-registry";
 import type { DirectoryDb } from "./db";
+import { feedbackChatWorkspace } from "./types";
 
 /** Sets up Durable Object SQLite tables and forward-only column migrations. */
 export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }, initEnterprise?: (db: DirectoryDb) => void): void {
@@ -33,7 +34,9 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE TABLE IF NOT EXISTS push (id TEXT PRIMARY KEY, sub TEXT NOT NULL, sid TEXT NOT NULL, kind TEXT NOT NULL, endpoint TEXT, p256dh TEXT, auth TEXT, token TEXT, created INTEGER NOT NULL);
       CREATE UNIQUE INDEX IF NOT EXISTS push_by_endpoint ON push (sub, endpoint);
       CREATE UNIQUE INDEX IF NOT EXISTS push_by_token ON push (sub, token);
+      CREATE INDEX IF NOT EXISTS push_by_token_kind ON push (token, kind);
       CREATE INDEX IF NOT EXISTS push_by_user ON push (sub, sid);
+      CREATE TABLE IF NOT EXISTS push_id_seq (id INTEGER PRIMARY KEY CHECK (id = 1), last_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS activity_push (sub TEXT NOT NULL, sid TEXT NOT NULL, workspace TEXT NOT NULL, expires INTEGER NOT NULL, token TEXT UNIQUE, snapshot TEXT NOT NULL, PRIMARY KEY (sub, sid));
       CREATE INDEX IF NOT EXISTS activity_push_workspace ON activity_push (workspace, expires);
       CREATE INDEX IF NOT EXISTS activity_push_expiry ON activity_push (expires);
@@ -97,12 +100,13 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     CREATE UNIQUE INDEX IF NOT EXISTS referrals_by_station ON referrals (activated_station) WHERE activated_station IS NOT NULL;
   `);
   db.run("DROP TABLE IF EXISTS lock_aside");
-  // Nor had feedback where it was fixed (the changelog's version and parts, changelog.ts) and when its station was
-  // told, before the changelog.
+  // Nor had feedback where it was fixed (the changelog's version and parts, changelog.ts), when its station was
+  // told, or the chat's workspace parsed out of context (`chat_workspace`, for indexed workspace-scoped queries).
   const reported = new Set(db.rows("PRAGMA table_info(feedback)").map((r) => r.name as string));
-  for (const column of ["fixed_in INTEGER", "fixed_parts TEXT", "told_at INTEGER"]) {
+  for (const column of ["fixed_in INTEGER", "fixed_parts TEXT", "told_at INTEGER", "chat_workspace TEXT"]) {
     if (!reported.has(column.split(" ")[0]!)) db.run(`ALTER TABLE feedback ADD COLUMN ${column}`);
   }
+  db.run("CREATE INDEX IF NOT EXISTS feedback_by_chat_workspace ON feedback (chat_workspace, number DESC) WHERE chat_workspace IS NOT NULL");
   // Nor had invite codes the test channel to give with them (1), before they could.
   if (!db.rows("PRAGMA table_info(invite_codes)").some((r) => r.name === "beta")) db.run("ALTER TABLE invite_codes ADD COLUMN beta INTEGER");
   // Nor had admin API keys explicit scopes (JSON array; legacy NULL decodes to ["*"]).
@@ -197,6 +201,10 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       db.run(`ALTER TABLE workspace_garden DROP COLUMN ${column}`);
     }
   }
+  // (whether attachments are uploaded there: null until a manager answers)
+  if (!db.rows("PRAGMA table_info(workspace_garden)").some((r) => r.name === "files")) {
+    db.run("ALTER TABLE workspace_garden ADD COLUMN files INTEGER");
+  }
   db.run(`CREATE TABLE IF NOT EXISTS garden_grants (
     workspace TEXT PRIMARY KEY, sub TEXT NOT NULL, origin TEXT NOT NULL, device_code TEXT NOT NULL,
     user_code TEXT NOT NULL, expires_at INTEGER NOT NULL
@@ -250,6 +258,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   db.run("CREATE INDEX IF NOT EXISTS station_members_whole_by_station ON station_members (station, enrolled_at) WHERE rig IS NULL");
   migrateReferralHistory(db);
   migrateProvisionKeysWorkspaceLevel(db);
+  migrateFeedbackChatWorkspace(db);
+  migrateFeedbackChatWorkspaceNormalized(db);
   // The cloud's list of relays (relay-registry.ts), and the tokens made for relays to put themselves on it. (What a
   // deploy's config said before was taken as the list once, 2026-11-17: the `relays-listed` migration.)
   db.ctx.storage.sql.exec(RELAY_TABLES);
@@ -411,4 +421,41 @@ export function migrateProvisionKeysWorkspaceLevel(db: DirectoryDb): void {
     now,
   );
   db.run("INSERT INTO migrations (name, at) VALUES ('provision_keys_workspace_level', ?)", now);
+}
+
+/**
+ * Recomputes `feedback.chat_workspace` from `(station, context)` using the same rule as `addFeedback`
+ * (`feedbackChatWorkspace`). Safe on truncated non-JSON context strings (`chatWorkspaceNamed` returns null).
+ */
+export function backfillFeedbackChatWorkspace(db: DirectoryDb): void {
+  for (const r of db.rows("SELECT id, station, context, chat_workspace FROM feedback WHERE chat_workspace IS NOT NULL OR (station IS NOT NULL AND context IS NOT NULL)")) {
+    const next = feedbackChatWorkspace((r.station as string | null) ?? null, (r.context as string | null) ?? null);
+    const current = (r.chat_workspace as string | null) ?? null;
+    if (next !== current) db.run("UPDATE feedback SET chat_workspace = ? WHERE id = ?", next, r.id);
+  }
+}
+
+/**
+ * Backfills `feedback.chat_workspace` once for reports stored before the column existed so workspace-scoped
+ * feedback queries filter by workspace before applying `FEEDBACK_SHOWN`.
+ */
+export function migrateFeedbackChatWorkspace(db: DirectoryDb): void {
+  if (db.one("SELECT 1 AS x FROM migrations WHERE name = 'feedback-chat-workspace'")) return;
+  db.ctx.storage.transactionSync(() => {
+    backfillFeedbackChatWorkspace(db);
+    db.run("INSERT INTO migrations (name, at) VALUES ('feedback-chat-workspace', ?)", nowSeconds());
+  });
+}
+
+/**
+ * Recomputes `feedback.chat_workspace` once under the normalized rule (trimming `context.workspace`, falling back to
+ * `context.link` when blank, and clearing stationless account reports) on databases that already ran
+ * `feedback-chat-workspace`.
+ */
+export function migrateFeedbackChatWorkspaceNormalized(db: DirectoryDb): void {
+  if (db.one("SELECT 1 AS x FROM migrations WHERE name = 'feedback-chat-workspace-normalized'")) return;
+  db.ctx.storage.transactionSync(() => {
+    backfillFeedbackChatWorkspace(db);
+    db.run("INSERT INTO migrations (name, at) VALUES ('feedback-chat-workspace-normalized', ?)", nowSeconds());
+  });
 }

@@ -88,6 +88,16 @@ fn text_from_peer(answer : host_mesh::PeerAnswer) -> Result[String,String] {
   match prop(answer.json(),"text") { Str(t) => Ok(t); _ => Err("the station did not return text") }
 }
 
+// Check the local record before sending to a peer that may predate led_only.
+fn led_archive_args(db : sql_db::Db, caller : String, chat : String) -> Result[base_codec::Json,sql_db::SqlError] {
+  let (_,station,child) = match peer_chat_location(chat) { Some(loc) => loc; None => return Err(reject(ARCHIVE_LED_ONLY)) }
+  let row = db.first("SELECT 1 FROM opened_chats WHERE child=?1 AND parent_station='' AND parent=?2 AND led=1 AND " +
+    "(child_station=?3 OR (child_station='' AND EXISTS (SELECT 1 FROM handed_over WHERE session=?1 AND station=?3)))",
+    [base_codec::json_str(child),base_codec::json_str(caller),base_codec::json_str(station)])?
+  if row.is_none() { return Err(reject(ARCHIVE_LED_ONLY)) }
+  Ok(base_codec::json_obj([("chat",base_codec::json_str(chat)),("led_only",base_codec::json_bool(true))]))
+}
+
 fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[ToolStep,String] {
   let ws = call.workspace.unwrap_or(home.unwrap_or(""))
   let cloud = match disk_json(w,call.data+"/mesh/cloud.json") {
@@ -129,6 +139,9 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
   let fields : Array[(String,base_codec::Json)] = [
     ("method",base_codec::json_str(method)),("session",base_codec::json_str(call.session)),("chat",base_codec::json_str(chat)),
   ]
+  if method == "session.archive" && prop(args,"led_only") is Bool(true) {
+    fields.push(("led_only",base_codec::json_bool(true)))
+  }
   if method == "session.configure" {
     // (asked as this station reads it, a preset by its own: chat-configure.ts `parseChange` before the call)
     match parse_change(args,fn() -> Array[base_codec::Json] { workspace_presets(w,call.data,call.workspace) }) {

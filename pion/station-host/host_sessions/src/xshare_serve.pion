@@ -297,7 +297,7 @@ fn XShares::roster_of(self : XShares, peer : String, workspace : String, request
   let mut prev_legacy : Option[(String, Array[(String, String)])] = None
   if self.state.guest_has(workspace, peer) {
     let mut has_legacy_share = false
-    for pair in station_store::chat_shares(self.db, self.now()).unwrap_or([]) {
+    for pair in self.shares() {
       let (chat, share) = pair
       let has_per_chat = match self.state.hosted.get(chat) { Some(h) => h.guests.get(workspace).is_some(); None => false }
       if share.with(workspace) && !has_per_chat { has_legacy_share = true; break }
@@ -465,7 +465,7 @@ fn run_xwork(w : World, data : String, plane : host_mesh::PlaneInbox, jobs : Cha
       match letter_from_peer(w, data, home_workspace(w, data).unwrap_or(""), req, only_thread=only_th, share_as=share_as, box=Some(box)) {
         Ok(v) => {
           req.answer(Ok(host_mesh::PeerAnswer::of(v, None)))
-          if box.send(Request::Moved("")) { wake() }
+          if box.send(Request::Moved("", "")) { wake() }
           match job.grant { Some((session, grant)) => { let _ = input.send(XAnswered(session, grant)) }; None => () }
         }
         Err(e) => xs_refuse(req, e)

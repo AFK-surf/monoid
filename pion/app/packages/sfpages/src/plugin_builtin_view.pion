@@ -1,0 +1,60 @@
+import "codec"
+import "settings"
+import "sf"
+import "sfbase"
+import "ui"
+import "view"
+
+// The plugins with a page that the app carries built in (`设置 › 插件 › 内置插件`: GitHub PR), each a standard plugin whose
+// view runs here as an installed one's does (plugin_workspace.pion's plugin_view_page_node, its station `builtin`: the
+// core answers of it, cc_plugin_builtin.pion, and no station is asked). Offered while the workspace's plugins are on, as
+// their views run only then, and never on a browser, whose core has none and signs nobody in to a service.
+
+///|
+/// A built-in plugin with a page: its id, its view, its icon, and the words of its name and summary.
+struct BuiltinView {
+  id : String
+  view : String
+  icon : String
+  name : String
+  summary : String
+}
+
+///|
+fn builtin_views() -> Array[BuiltinView] {
+  [BuiltinView::{ id: "monoid.github-pr", view: "pulls", icon: "pull-request", name: "web-pages.plugins.githubPr.name", summary: "web-pages.plugins.githubPr.summary" }]
+}
+
+///|
+/// Whether a view's route names, as its plugin, one built in.
+fn builtin_view_route(plugin : String) -> Bool {
+  match sfbase::plugin_route_of(plugin) {
+    Some((station, _)) => station == sfbase::speech_builtin_station
+    None => false
+  }
+}
+
+///|
+/// Whether they are offered in workspace `ws`.
+fn builtin_views_offered(ws : String) -> Bool {
+  ui::platform() != 4 && ws != "" && sfbase::plugins_on(ws) && sfbase::workspace_feature_allowed(ws, "plugins")
+}
+
+///|
+/// Whether `station` is where the built-in ones are read of, on a browser, which has none.
+fn builtin_views_not_here(station : String) -> Bool {
+  ui::platform() == 4 && station == sfbase::speech_builtin_station
+}
+
+///|
+/// Their rows on the plugins' page: a press opens the plugin's page at once.
+fn builtin_view_rows(g : view::View, core : settings::Core) -> Unit {
+  for b in builtin_views() {
+    sf::row_box_node(g, fn() { sf::t(b.name) }, press=fn() { (core.push)(.WorkspacePluginView(sfbase::plugin_route(sfbase::speech_builtin_station, b.id), b.view)) }, fn(r) {
+      r.icon(b.icon)
+      r.title()
+      r.note(fn() { sf::t(b.summary) })
+      r.chevron()
+    }, loc="src/sfpages/plugin_builtin_view.pion@stillfail")
+  }
+}

@@ -239,7 +239,7 @@ fn mcp_served_none(key : String) -> McpServed {
     headers: Option::None,
     status: "",
     tool_count: 0,
-    tools: [].take_imm(),
+    tools: core_bus::Rows::of([]),
     tools_truncated: false,
     error: Option::None,
   }
@@ -737,9 +737,9 @@ fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[codec::J
       f_name.set(ed.name)
       f_cmd.set(ed.command.unwrap_or(""))
       f_args.set(match ed.args { Some(xs) => settings::join(xs.to_array(), "\n"); Option::None => "" })
-      f_env.set(mcp_entries_to_lines(ed.env, "="))
+      f_env.set(mcp_entries_to_lines(collections::opt_map(ed.env, fn(xs) { xs.items }), "="))
       f_url.set(ed.url.unwrap_or(""))
-      f_headers.set(mcp_entries_to_lines(ed.headers, ": "))
+      f_headers.set(mcp_entries_to_lines(collections::opt_map(ed.headers, fn(xs) { xs.items }), ": "))
     }
     Option::None => ()
   }

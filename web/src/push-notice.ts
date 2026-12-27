@@ -3,7 +3,7 @@
 // end of the rule the client core (pion/client-core views `push_notice_body`) holds too, both to the vectors in
 // client/i18n/push-notice-vectors.json. Pure: no DOM, no storage, no clock. `words` is the catalog of the reader's
 // language the worker fetched (`/push-words/<lang>.json`: every station key and the cloud's notice words).
-import { plainText } from "../../shared/plain.ts";
+import { noticeLine, plainText } from "../../shared/plain.ts";
 import { branded, productOf } from "../../client/i18n/brand.ts";
 
 /** A catalog's words: one text, or the `one` and `other` forms of a plural (chosen by `n`). */
@@ -20,8 +20,6 @@ export function pushWordsComplete(words: unknown): words is PushWords {
 }
 
 const KEY = /^station\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
-/** How long a notification's text may be, in characters (cloud/src/noticeText.ts MAX_TEXT). */
-const MAX_TEXT = 140;
 
 type Arg = string | number | { list: string[] } | Code;
 type Code = { key: string; args?: Record<string, Arg> };
@@ -84,12 +82,6 @@ function said(words: PushWords, c: Code, origin: string): string {
   return tr(words, c.key, Object.keys(args).length > 0 ? args : undefined, origin);
 }
 
-/** One line, whitespace collapsed, at most MAX_TEXT characters (an ellipsis ending one cut short): noticeText.ts `line`. */
-function line(text: string): string {
-  const chars = Array.from(text.replace(/\s+/g, " ").trim());
-  return chars.length <= MAX_TEXT ? chars.join("") : chars.slice(0, MAX_TEXT - 1).join("").trimEnd() + "…";
-}
-
 /**
  * A notification's words for a push of `kind` carrying `codeText` (the code's JSON), said from `words` (the catalog of
  * `lang`) as the product whose cloud is at `origin` says them; null where it cannot be said (not a `block` or `failed`,
@@ -113,7 +105,7 @@ export function pushBody(kind: string, codeText: string, words: PushWords, lang:
     image: tr(words, "cloud.notice.plain.image"),
     file: tr(words, "cloud.notice.plain.file"),
   });
-  const out = line(tr(words, kind === "block" ? "cloud.notice.block" : "cloud.notice.failed", { text }));
+  const out = noticeLine(tr(words, kind === "block" ? "cloud.notice.block" : "cloud.notice.failed", { text }));
   return out === "" ? null : out;
 }
 

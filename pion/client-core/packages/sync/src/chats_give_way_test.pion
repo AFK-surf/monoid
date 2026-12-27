@@ -13,7 +13,7 @@ fn cgw_must(cond : Bool, msg : String) -> Unit { if !cond { panic("chats give wa
 
 /// The app's messages waiting, as the shell's own word says it.
 fn FcSide::wait_word(self : FcSide, on : Bool) -> Unit {
-  let _ = self.core.db.shell.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(on))]))
+  self.shell.set_waiting(on)
 }
 
 fn FcSide::list(self : FcSide, keys : Option[Array[(String, String)]]) -> String {

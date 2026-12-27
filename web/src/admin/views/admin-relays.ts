@@ -1,4 +1,4 @@
-import { local } from "../../../../client/calendar.ts";
+import { local, remEuclid } from "../../../../client/calendar.ts";
 // The console's 中继 page (`adminRelays`): how loaded still.fail's relays are, from what still.fail cloud worked out of
 // their counters (GET /v1/admin/relays, cloud/src/relay-load-view.ts): the numbers now, and a chart over a day or a week.
 // And a card of the same shape for still.fail cloud's Directory, of what it counts of itself (cloud/src/directory.ts
@@ -29,13 +29,18 @@ export const peak = (series: (number | null)[][]) => Math.max(0, ...series.flat(
 
 /** Where its x axis is marked: every six hours over a day, every midnight over a week, in local time. */
 export function ticks(start: number, step: number, count: number, range: Range, offsetMin: number): { index: number; label: string }[] {
+  if (step <= 0) return [];
   const out: { index: number; label: string }[] = [];
+  // The cloud aligns buckets to UTC. At UTC+05:30, local midnight is half a step before an hourly sample.
+  const shift = remEuclid(offsetMin * 60, step);
   for (let i = 0; i < count; i++) {
-    const ms = (start + i * step) * 1000;
+    const index = i - shift / step;
+    if (index < 0) continue;
+    const ms = (start + i * step - shift) * 1000;
     const [, month, day, , hour, minute] = local(ms, offsetMin);
     if (minute !== 0) continue;
-    if (range === "day" && hour % 6 === 0) out.push({ index: i, label: format.clock(ms, offsetMin) });
-    if (range === "week" && hour === 0) out.push({ index: i, label: `${month}/${day}` });
+    if (range === "day" && hour % 6 === 0) out.push({ index, label: format.clock(ms, offsetMin) });
+    if (range === "week" && hour === 0) out.push({ index, label: `${month}/${day}` });
   }
   return out;
 }
@@ -75,7 +80,7 @@ const NETWORKS: [string, (line: J) => boolean][] = [
   ["cn", (l) => get(l, "probe_country") === "CN"],
 ];
 
-/** What the latest probes found of a relay (cloud/src/relay-load.ts recordProbes): each network's round trip and loss, on average. */
+/** What the latest probes found of a relay (cloud/src/relay-load.ts recordProbes): each network's TCP round trip and reachability. */
 function probed(r: J, now: number, offsetMin: number) {
   const p = get(r, "probes");
   const lines = arr(get(p, "lines"));
@@ -87,11 +92,54 @@ function probed(r: J, now: number, offsetMin: number) {
     const mine = lines.filter((l) => !taken.has(l) && of(l));
     for (const l of mine) taken.add(l);
     if (mine.length === 0) continue;
-    const avg = (key: string) => {
-      const v = mine.map((l) => num(l, key)).filter((x): x is number => x !== null);
+    const avg = (src: J[], key: string) => {
+      const v = src.map((l) => num(l, key)).filter((x): x is number => x !== null);
       return v.length === 0 ? null : v.reduce((a, b) => a + b, 0) / v.length;
     };
-    const rtt = avg("rtt_avg"), loss = avg("loss");
+    const isConclusive = (l: J) => {
+      const st = get(l, "status");
+      if (st === "offline" || st === "in-progress") return false;
+      const src = get(l, "failure_source");
+      if (st === "failed" && (src === "internal" || src === "resolver")) return false;
+      return true;
+    };
+    const conclusive = mine.filter(isConclusive);
+    if (conclusive.length === 0) {
+      items.push({ label: t(`core-views.admin.relay.probe.${id}`), value: t("core-views.admin.relay.probe.no_data") });
+      continue;
+    }
+    const isHttpProbe = conclusive.some(
+      (l) =>
+        num(l, "status_code") !== null ||
+        num(l, "tcp_ms") !== null ||
+        num(l, "total_ms") !== null ||
+        typeof get(l, "error_kind") === "string" ||
+        typeof get(l, "failure_source") === "string",
+    );
+    if (isHttpProbe) {
+      const ok = conclusive.filter((l) => {
+        if (get(l, "status") !== "finished") return false;
+        const code = num(l, "status_code");
+        if (code !== null) return code >= 200 && code < 400;
+        const lLoss = num(l, "loss");
+        return num(l, "rtt_avg") !== null && (lLoss === null || lLoss < 100);
+      });
+      const failed = conclusive.length - ok.length;
+      const rtt = avg(ok, "rtt_avg") ?? avg(ok, "tcp_ms") ?? avg(ok, "total_ms");
+      if (ok.length === 0 || rtt === null) {
+        items.push({ label: t(`core-views.admin.relay.probe.${id}`), value: t("core-views.admin.relay.probe.none"), tone: "red" });
+      } else if (failed > 0) {
+        const value = t("core-views.admin.relay.probe.value_failed", { ms: Math.round(rtt), failed, total: conclusive.length });
+        const tone = failed * 2 > conclusive.length ? "red" : "amber";
+        items.push({ label: t(`core-views.admin.relay.probe.${id}`), value, tone });
+      } else {
+        const value = t("core-views.admin.relay.probe.value", { ms: Math.round(rtt) });
+        const tone = rtt >= 300 ? "amber" : undefined;
+        items.push({ label: t(`core-views.admin.relay.probe.${id}`), value, ...(tone ? { tone } : {}) });
+      }
+      continue;
+    }
+    const rtt = avg(conclusive, "rtt_avg"), loss = avg(conclusive, "loss");
     const value = rtt === null ? t("core-views.admin.relay.probe.none") : loss !== null && loss > 0 ? t("core-views.admin.relay.probe.value_loss", { ms: Math.round(rtt), loss: format.fixed1(loss) }) : t("core-views.admin.relay.probe.value", { ms: Math.round(rtt) });
     const tone = rtt === null || (loss !== null && loss >= 20) ? "red" : (loss !== null && loss >= 5) || rtt >= 300 ? "amber" : undefined;
     items.push({ label: t(`core-views.admin.relay.probe.${id}`), value, ...(tone ? { tone } : {}) });

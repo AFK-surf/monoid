@@ -1,0 +1,366 @@
+// A chat moved by itself, or ahead of its job, has the repositories of its linked worktrees cloned on the other station
+// before it is handed over (`move_chat_repos.pion`; chat-handover-moves.test.ts).
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_replica"
+import "station_sys"
+
+fn mcr_json(raw : String) -> base_codec::Json { match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) } }
+
+// st-a with one chat for each of `chats` (`c1:one,src/two`: chat `chat:c1`, linked worktrees of the repositories one and
+// two at `one` and `src/two` in its workspace).
+fn mcr_station(tag : String, chats : Array[String]) -> String {
+  let dir = hs_dir(tag)
+  hs_config(dir, false, false)
+  let db = hs_store(dir).db
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_grants (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));").is_ok(), "vault_grants")
+  for chat in chats {
+    let at = chat.index_of(":")
+    let name = chat.slice(0, at)
+    let room = dir + "/sessions/chat/" + name + "/workspace"
+    debug_assert(station_sys::mkdir_p(room), "mkdir " + room)
+    for worktree in chat.slice(at + 1, chat.length()).split(",") {
+      let repo = nodepath::basename("/", worktree)
+      if repo != "" { mwp_seed_worktree(dir, repo, room + "/" + worktree.slice(0, worktree.length() - repo.length()), "https://example.test/" + repo + ".git") }
+    }
+    debug_assert(
+      db.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat',?1,'claude','a',?2,?1,1,1,'ws1')",
+        [base_codec::json_str("chat:" + name), base_codec::json_str(room)],
+      ).is_ok(),
+      "chat " + name,
+    )
+  }
+  db.close()
+  dir
+}
+
+// What st-b says, and what it is asked of repositories, secrets and hand-overs, in turn.
+struct McrThere {
+  // `move.repo.have`'s answer, "" for a refusal.
+  have : String
+  // How `move.repo.make` ends: "" there, "cloning" begun, else refused in these words.
+  make : String
+  asked : Channel[String]
+  // What is answered only once `held` is closed: an ask, or "roster", the next look for where st-b is after
+  // `move.repo.have`; "" for none.
+  hold : String
+  held : Channel[Unit]
+}
+
+fn mcr_there(have : String, make : String, hold~ : String = "") -> McrThere {
+  McrThere::{ have: have, make: make, asked: Channel::new(64), hold: hold, held: Channel::new(1) }
+}
+
+fn McrThere::asks(self : McrThere) -> String {
+  let out : Array[String] = []
+  while true { match self.asked.try_recv() { Ok(Some(m)) => out.push(m); _ => break } }
+  out.join(" ")
+}
+
+// The mesh of st-a, whose st-b has every login asked about and takes no chat.
+fn mcr_mesh(s : Scope, plane : host_mesh::PlaneInbox, there : McrThere) -> Unit {
+  spawn(s, fn() -> Unit {
+    let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(mcr_json(raw), None)) }
+    let mut had = false
+    while true {
+      match plane.input.recv() {
+        None => break
+        Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
+        Some(host_mesh::PlaneMessage::Roster(_, to)) => {
+          if had && there.hold == "roster" { had = false; let _ = there.asked.send("roster"); let _ = there.held.recv() }
+          to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
+        }
+        Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
+          let method = field(mcr_json(raw), "method")
+          if method.starts_with("move.repo.") || method.starts_with("move.vault.") || method.starts_with("handover.") { let _ = there.asked.send(method) }
+          if method == there.hold { let _ = there.held.recv() }
+          match method {
+            "move.open" => to.tell(ok("{\"on\":true}"))
+            "move.accounts" => {
+              let here : Array[(String, base_codec::Json)] = []
+              if let Obj(asked) = prop(mcr_json(raw), "accounts") { for a in asked { here.push((a.0, base_codec::json_str("there"))) } }
+              to.tell(ok(base_codec::json_stringify(base_codec::json_obj([("here", base_codec::json_obj(here))]))))
+            }
+            "move.repo.have" => {
+              had = true
+              if there.have == "" { to.tell_refused("not now") } else { to.tell(ok(there.have)) }
+            }
+            "move.repo.make" => match there.make {
+              "" => to.tell(ok("{\"there\":true}"))
+              "cloning" => to.tell(ok("{\"cloning\":true}"))
+              why => to.tell_refused(why)
+            }
+            "handover.begin" => to.tell_refused("no room there")
+            _ => to.tell(ok("{\"ok\":true}"))
+          }
+        }
+        _ => ()
+      }
+    }
+  })
+}
+
+// The sessions actor of st-a: no chat has a job up.
+fn mcr_actor(s : Scope, box : host_runtime::Mailbox[Request]) -> Unit {
+  spawn(s, fn() -> Unit {
+    while true {
+      match box.recv_timeout(30000L) {
+        Ok(None) => break
+        Ok(Some(Request::Http(Command::UpJobsIn(_), done))) => { let _ = done.send(host_http::Reply::{ status: 200, body: "[]" }) }
+        _ => ()
+      }
+    }
+  })
+}
+
+// `item` of `module` moved to st-b by a turn of its own: how it ended.
+fn mcr_moved(w : World, dir : String, there : McrThere, module : String, item : String, with_needs : Bool, meanwhile : (MoveHandle) -> Unit = fn(_h : MoveHandle) -> Unit { () }) -> base_codec::Json {
+  let mut last = base_codec::json_null()
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    mcr_mesh(s, plane, there)
+    let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+    let box = match made { Ok(b) => b; Err(e) => panic(e) }
+    mcr_actor(s, box)
+    let h = w7b_move_handle(dir)
+    let ended : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+    spawn(s, fn() -> Unit { h.turn_loop(w, dir, plane, box) })
+    let go = MoveTurn::Go("st-b", "There", "ws1", module, item, "lin@example.com", with_needs, false, Some(ended), false, "", true, false, [])
+    let taken = h.take_or_queue(host_upkeep::config_lang(w, dir), QueuedMove::{ data: dir, ws: "ws1", item: item, to: "st-b", to_name: "There", turn: go, wait_done: Some(ended), cut: "" }, [item])
+    debug_assert(taken.status == 202, "the turn begins: " + taken.body)
+    meanwhile(h)
+    last = match ended.recv() { Some(l) => mcr_json(l); None => panic("no end") }
+    there.held.close()
+    h.turns.close()
+    box.stop()
+    plane.input.close()
+  })
+  last
+}
+
+// A secret of its owner's the chat c1 uses: it goes there after the chat's repositories, before the chat.
+fn mcr_grant(dir : String) -> Unit {
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.run("INSERT INTO vault_grants(ws,id,session,body) VALUES('ws1','g1','chat:c1','{\"request\":{\"owner\":\"lin@example.com\"}}')", []).is_ok(), "a grant")
+  db.close()
+}
+
+fn mcr_why(last : base_codec::Json) -> String { field(prop(last, "failed"), "error") }
+
+let MCR_NONE : String = "{\"have\":{\"https://example.test/one.git\":false,\"https://example.test/two.git\":false}}"
+let MCR_ONE : String = "{\"have\":{\"https://example.test/one.git\":true,\"https://example.test/two.git\":false}}"
+
+test "a chat's repositories: only those the other station has no clone of go, from the chat's own clones" (w : World) {
+  station_sys::set_world(w)
+  let dir = mcr_station("chat-repos", ["c1:one,two", "c2:three", "c3:", "c4:src/four"])
+  let mut have = MCR_NONE
+  let mut refuse = ""
+  // Told to stop while the last of this many steps is under way.
+  let mut steps = 9
+  let did : Array[String] = []
+  let run = fn(key : String, with_needs : Bool) -> String {
+    did.clear()
+    let r = take_chat_repos(
+      dir, key, with_needs,
+      fn() -> Result[Unit, String] { if did.length() < steps { Ok(()) } else { Err("stopping") } },
+      fn(urls : Array[String]) -> Result[base_codec::Json, String] {
+        did.push("have " + urls.join(","))
+        if have == "" { Err("not now") } else { Ok(mcr_json(have)) }
+      },
+      fn(id : String, repo : String, label : String) -> Result[Unit, String] {
+        debug_assert(repo.ends_with("/repos/" + label), "its clone here: " + repo)
+        did.push("take " + id)
+        if refuse == label { Err("no login for it") } else { Ok(()) }
+      },
+    )
+    match r { Ok(_) => "ok"; Err(e) => e }
+  }
+  let asked = "have https://example.test/one.git,https://example.test/two.git"
+  let (one, two) = ("repo:https://example.test/one.git", "repo:https://example.test/two.git")
+  debug_assert(run("chat:c1", true) == "ok" && did == [asked, "take " + one, "take " + two], "none there: both go: " + did.join(" "))
+  refuse = "one"
+  debug_assert(run("chat:c1", true) == "no login for it" && did == [asked, "take " + one], "one that fails is the last: " + did.join(" "))
+  refuse = ""
+  debug_assert(run("chat:c1", false) == "move " + one + ", " + two + " first (or pass withNeeds: true)" && did == [asked], "alone it names what goes first: " + did.join(" "))
+  have = MCR_ONE
+  debug_assert(run("chat:c1", true) == "ok" && did == [asked, "take " + two], "one is there: " + did.join(" "))
+  have = "{\"have\":{\"https://example.test/one.git\":true,\"https://example.test/two.git\":true}}"
+  debug_assert(run("chat:c1", false) == "ok" && did == [asked], "both there: nothing goes: " + did.join(" "))
+  steps = 1
+  debug_assert(run("chat:c1", true) == "stopping" && did == [asked], "both there, but told to stop: " + did.join(" "))
+  have = MCR_NONE
+  debug_assert(run("chat:c1", false) == "stopping" && did == [asked], "told to stop, it is not said to need anything: " + did.join(" "))
+  let taken : Array[String] = []
+  for next in [asked, "take " + one, "take " + two, ""] {
+    steps = taken.length()
+    debug_assert(run("chat:c1", true) == "stopping" && did == taken, "nothing after the stop: " + did.join(" "))
+    taken.push(next)
+  }
+  steps = 0
+  debug_assert(run("chat:c3", true) == "stopping" && did == [], "none here, but told to stop")
+  steps = 9
+  debug_assert(run("chat:c3", false) == "ok" && did == [], "none here: nothing is asked: " + did.join(" "))
+  have = ""
+  for needs in [true, false] { debug_assert(run("chat:c1", needs) == "not now" && did == [asked], "not known: not taken for missing: " + did.join(" ")) }
+  for bad in ["{}", "{\"have\":[]}", "{\"have\":{\"https://example.test/one.git\":true}}", "{\"have\":{\"https://example.test/one.git\":0,\"https://example.test/two.git\":false}}"] {
+    have = bad
+    debug_assert(run("chat:c1", true) == "move.repo.have: not said" && did == [asked], "not said of each: not taken for missing: " + bad + ": " + did.join(" "))
+  }
+  // (a worktree further down in the workspace: it goes with the chat's files, so its repository too)
+  have = "{\"have\":{\"https://example.test/four.git\":false}}"
+  let (asked, four) = ("have https://example.test/four.git", "repo:https://example.test/four.git")
+  debug_assert(run("chat:c4", true) == "ok" && did == [asked, "take " + four], "one further down goes too: " + did.join(" "))
+  debug_assert(run("chat:c4", false) == "move " + four + " first (or pass withNeeds: true)" && did == [asked], "alone it is named too: " + did.join(" "))
+}
+
+test "a chat moved by itself, or ahead of its job, has its repository cloned there before it is handed over" (w : World) {
+  station_sys::set_world(w)
+  let ends = "handover.begin handover.drop"
+  for asked in ["chats chat:c1", "jobs chat:c1#build"] {
+    let module = asked.slice(0, asked.index_of(" "))
+    let item = asked.slice(module.length() + 1, asked.length())
+    let dir = mcr_station("chat-repos-" + module, ["c1:one", "c2:two"])
+    if module == "jobs" {
+      debug_assert(host_upkeep::move_jobs_set_kept(dir, item, mcr_json("{\"session\":\"chat:c1\",\"name\":\"build\",\"command\":\"true\"}")).is_ok(), "a job kept here")
+    }
+    // (its end: why the chat did not go, and what went)
+    let run = fn(have : String, make : String, with_needs : Bool) -> (String, String, String) {
+      let there = mcr_there(have, make)
+      let last = mcr_moved(w, dir, there, module, item, with_needs)
+      debug_assert(handover_left_session_here(dir, "chat:c1"), asked + ": the chat is here")
+      (there.asks(), mcr_why(last), base_codec::json_stringify(prop(last, "done")))
+    }
+    let (asks, why, went) = run(MCR_NONE, "", true)
+    debug_assert(asks == "move.repo.have move.repo.make " + ends && why.contains("no room there"), asked + ", none there: " + asks + ": " + why)
+    debug_assert(went == "[\"repos repo:https://example.test/one.git\"]", asked + ": its repository went, not the other chat's: " + went)
+    let (asks, why, went) = run(MCR_NONE, "no login for it", true)
+    debug_assert(asks == "move.repo.have move.repo.make" && why == "no login for it" && went == "[]", asked + ", not cloned: " + asks + ": " + why + went)
+    if module == "jobs" { continue }
+    let (asks, why, went) = run(MCR_ONE, "", true)
+    debug_assert(asks == "move.repo.have " + ends && why.contains("no room there") && went == "[]", "there already: " + asks + ": " + why + went)
+    let (asks, why, _) = run("", "", true)
+    debug_assert(asks == "move.repo.have" && why == "not now", "not known: " + asks + ": " + why)
+    let (asks, why, _) = run(MCR_NONE, "", false)
+    debug_assert(asks == "move.repo.have" && why == "move repo:https://example.test/one.git first (or pass withNeeds: true)", "alone: " + asks + ": " + why)
+  }
+}
+
+test "a chat moved by itself takes its repository, then its secrets" (w : World) {
+  station_sys::set_world(w)
+  let dir = mcr_station("chat-repos-vault", ["c1:one"])
+  mcr_grant(dir)
+  let there = mcr_there(MCR_NONE, "")
+  let last = mcr_moved(w, dir, there, "chats", "chat:c1", true)
+  let asks = there.asks()
+  debug_assert(asks.starts_with("move.repo.have move.repo.make move.vault.put") && asks.ends_with("handover.begin handover.drop"), "in turn: " + asks)
+  debug_assert(base_codec::json_stringify(prop(last, "done")) == "[\"repos repo:https://example.test/one.git\",\"vault vault:lin@example.com@ws1\"]", "both went: " + base_codec::json_stringify(last))
+}
+
+test "a stop naming the chat while its repository is cloned there ends its move, and the chat stays" (w : World) {
+  station_sys::set_world(w)
+  let dir = mcr_station("chat-repos-stop", ["c1:one"])
+  let lang = host_upkeep::config_lang(w, dir)
+  let there = mcr_there(MCR_NONE, "cloning")
+  let last = mcr_moved(w, dir, there, "chats", "chat:c1", true, meanwhile=fn(h : MoveHandle) -> Unit {
+    for want in ["move.repo.have", "move.repo.make"] { debug_assert(there.asked.recv() == Some(want), "asked " + want) }
+    let r = h.stop_reply(lang, "ws1", "lin@example.com", item="chat:c1")
+    debug_assert(r.status == 200, "it stops: " + r.body)
+  })
+  debug_assert(there.asks() == "", "nothing more is asked")
+  debug_assert(mcr_why(last) == move_words(lang, "station.move.why.stopping", []), "said so: " + base_codec::json_stringify(last))
+  debug_assert(handover_left_session_here(dir, "chat:c1"), "the chat is here")
+}
+
+// The chat c1 stopped while `hold` waits for its answer, which then comes (never, where this station `leaves`), st-b's of
+// which repositories it has being `have`: nothing more is asked of it, and the chat stays.
+fn mcr_stopped_asking(w : World, tag : String, have : String, hold~ : String = "move.repo.have", leaves~ : Bool = false) -> Unit {
+  station_sys::set_world(w)
+  let dir = mcr_station(tag, ["c1:one"])
+  mcr_grant(dir)
+  let lang = host_upkeep::config_lang(w, dir)
+  let there = mcr_there(have, "", hold=hold)
+  let last = mcr_moved(w, dir, there, "chats", "chat:c1", true, meanwhile=fn(h : MoveHandle) -> Unit {
+    debug_assert(there.asked.recv() == Some("move.repo.have"), "asked for it")
+    if hold != "move.repo.have" { debug_assert(there.asked.recv() == Some(hold), "then " + hold) }
+    if leaves { h.stop(); return }
+    let r = h.stop_reply(lang, "ws1", "lin@example.com", item="chat:c1")
+    debug_assert(r.status == 200, "it stops: " + r.body)
+    there.held.close()
+  })
+  let asks = there.asks()
+  debug_assert(asks == "", "nothing more is asked: " + asks)
+  debug_assert(mcr_why(last) == move_words(lang, "station.move.why.stopping", []), "said so: " + base_codec::json_stringify(last))
+  debug_assert(base_codec::json_stringify(prop(last, "done")) == "[]", "nothing went: " + base_codec::json_stringify(last))
+  debug_assert(handover_left_session_here(dir, "chat:c1"), "the chat is here")
+}
+
+test "a stop while the other station is asked for the chat's repository: not there, it is not cloned" (w : World) {
+  mcr_stopped_asking(w, "chat-repos-asked-none", MCR_NONE)
+}
+
+test "a stop while the other station is asked for the chat's repository: there already, nothing goes after it" (w : World) {
+  mcr_stopped_asking(w, "chat-repos-asked-one", MCR_ONE)
+}
+
+test "a stop as the other station, without the chat's repository, is looked up again: it is not asked to clone it" (w : World) {
+  mcr_stopped_asking(w, "chat-repos-asked-roster", MCR_NONE, hold="roster")
+}
+
+test "a stop while the other station is asked to clone the chat's repository: there at once, nothing goes after it" (w : World) {
+  mcr_stopped_asking(w, "chat-repos-asked-make", MCR_NONE, hold="move.repo.make")
+}
+
+test "this station stopping while the other is asked for the chat's repository does not wait for its answer" (w : World) {
+  mcr_stopped_asking(w, "chat-repos-asked-leaves", MCR_NONE, leaves=true)
+}
+
+test "a chat whose login is not shared is refused before anything it needs is asked of the other station" (w : World) {
+  station_sys::set_world(w)
+  let dir = mcr_station("chat-repos-login", ["c1:one"])
+  let needed : Array[String] = []
+  let r = w7b_move_handle(dir).move_chat_group_with(
+    dir, "ws1", "ws1", "chat:c1", parity_words(), false, "", host_upkeep::HISTORY_ASK_BYTES, true, Map::new(), [],
+    fn(k : String) -> Result[Unit, String] { needed.push(k); Ok(()) },
+    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Err("not shared") },
+    fn(_k : String, _l : host_upkeep::ChatLend) -> Unit { () },
+    fn(_k : String) -> Result[String, String] { Ok("") },
+    fn(_ks : Array[String], _sf : String, _nh : Bool) -> Result[Unit, String] { panic("handed over") },
+    fn(_k : String) -> host_upkeep::HandEnd { host_upkeep::HandEnd::NotGone },
+    fn(_e : String) -> Unit { () },
+    fn(_k : String) -> Unit { () },
+    fn(_ks : Array[String]) -> Unit { () },
+  )
+  debug_assert(r == Err("not shared") && needed == [], "nothing asked: " + needed.join(" "))
+}
+
+test "a whole station's move asks of no repository again as each chat goes" (w : World) {
+  station_sys::set_world(w)
+  let dir = mcr_station("chat-repos-whole", ["c1:one"])
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let there = mcr_there(MCR_NONE, "")
+    mcr_mesh(s, plane, there)
+    let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+    let box = match made { Ok(b) => b; Err(e) => panic(e) }
+    mcr_actor(s, box)
+    let mods = w7b_move_handle(dir).build_scheduled_move_modules(
+      w, dir, host_upkeep::config_lang(w, dir), plane, box, "st-b", "There", "ws1", "st-a", "ws1", true, "", "",
+      true, false, false, "", true, None, "", ["chat:c1"], Map::new(), [], [], [], [], extra_notes=[],
+    )
+    let mut end = "no chats module"
+    for m in mods {
+      if m.id == "chats" {
+        end = match (m.move_item)(station_replica::MoveItem::{ module_id: "chats", id: "chat:c1", label: "c1", needs: [], cannot: None, again: false, size: None, leaves: None }, "st-b", None) { Ok(_) => "went"; Err(e) => e }
+      }
+    }
+    box.stop()
+    plane.input.close()
+    let asks = there.asks()
+    debug_assert(end.contains("no room there") && asks == "handover.begin handover.drop", "handed over at once: " + asks + ": " + end)
+  })
+}

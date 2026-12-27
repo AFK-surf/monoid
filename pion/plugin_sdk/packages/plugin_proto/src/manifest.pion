@@ -36,6 +36,10 @@ pub let MAX_FUEL_PER_CALL : Int64 = 100000000L
 /// back to the policy's own ranking (a plugin is a soft constraint), never to a refusal.
 pub let SCHED_MAX_FUEL_PER_CALL : Int64 = 10000000L
 pub let SCHED_MAX_FUEL_PER_DECISION : Int64 = 16000000L
+/// Sandbox and fuel budget dedicated to `provider.runtime` sessions (other surfaces keep `DEFAULT_*`/`MAX_*`).
+pub let RUNTIME_DEFAULT_MEMORY_PAGES : Int64 = 256L
+pub let RUNTIME_DEFAULT_FUEL_PER_CALL : Int64 = 20000000L
+pub let RUNTIME_MAX_FUEL_PER_CALL : Int64 = 500000000L
 /// The schedule hooks' wire a host speaks: 2 hands a hook a whole batch (`targets`, `accounts`, `candidates` as
 /// index pairs). A manifest says the one its module was built for in `contributes.sched.protocol` (none said: 1, one
 /// object per candidate, from before the key). `parse_manifest` takes any, so a registry that still lists an old
@@ -60,7 +64,13 @@ pub let HOOK_EVENTS : ImmArray[String] = [
   "chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered",
 ]
 pub let WORKSPACE_READ : ImmArray[String] = ["projects", "chats.meta", "members.public", "stations.meta"]
-pub let PROVIDER_KINDS : ImmArray[String] = ["credentials", "signal", "stt"]
+pub let PROVIDER_KINDS : ImmArray[String] = ["credentials", "signal", "stt", "runtime"]
+/// How a runtime provider talks to its external agent process (`stdio` subprocess or `http_sse` HTTP stream).
+pub let RUNTIME_TRANSPORTS : ImmArray[String] = ["stdio", "http_sse"]
+/// Wire framing a runtime provider speaks over its transport (`ndjson` or `sse`).
+pub let RUNTIME_FRAMINGS : ImmArray[String] = ["ndjson", "sse"]
+/// Optional capabilities a runtime provider declares.
+pub let RUNTIME_CAPABILITIES : ImmArray[String] = ["cancel", "steer", "compact", "usage", "tools", "mcp"]
 /// How a speech-to-text provider takes audio: as it is spoken (`stream`) or the whole recording once (`batch`).
 pub let STT_MODES : ImmArray[String] = ["stream", "batch"]
 /// The audio encodings a speech-to-text provider may say it takes.
@@ -129,7 +139,7 @@ pub struct ToolContrib {
 
 pub struct ConnectContrib {
   pub kind : String
-  /// `external` (default: authors are `plugin:<id>:<uid>`) or `claimed` (needs `identityClaim`).
+  /// `external` (default), `claimed` (needs `identityClaim`) or `workspace` (owner-approved shared channels).
   pub identity_mode : String
 }
 
@@ -141,6 +151,15 @@ pub struct SttContrib {
   pub max_duration_sec : Int64
 }
 
+/// What a `provider` of kind `runtime` declares (`contributes.provider`'s `label`, `transports`, `framing`,
+/// `capabilities`). Defaults: `label=""`, `transports=["stdio"]`, `framing="ndjson"`, `capabilities=[]`.
+pub struct RuntimeContrib {
+  pub label : String
+  pub transports : Array[String]
+  pub framing : String
+  pub capabilities : Array[String]
+}
+
 pub struct Contributes {
   pub sched : Option[SchedContrib]
   pub views : Array[ViewContrib]
@@ -150,6 +169,22 @@ pub struct Contributes {
   pub provider : Option[String]
   /// Set exactly where `provider` is `stt`.
   pub stt : Option[SttContrib]
+  /// Set exactly where `provider` is `runtime`.
+  pub runtime : Option[RuntimeContrib]
+  pub chat : Option[ChatContrib]
+}
+
+/// What a plugin bound to a member's own chat says of itself (`contributes.chat`): the sentences it may wake the chat's
+/// agent with. They are its whole say there: `Effect::ChatWake` names one by its key, so nothing the plugin learnt from
+/// outside is ever put before an agent unasked.
+pub struct ChatContrib {
+  pub wake : Array[WakeText]
+}
+
+/// One sentence, by language (`en` always, then any others).
+pub struct WakeText {
+  pub key : String
+  pub texts : Array[(String, String)]
 }
 
 pub struct NetCap {
@@ -168,12 +203,29 @@ pub struct InjectSpec {
   pub prefix : String
 }
 
+/// How a person signs in with their own account for a `signin` secret (OAuth 2.0 device flow, RFC 8628): the host
+/// asks `code_url` for a code, shows it, and asks `token_url` until the person entered it at `site`. Every address,
+/// and every host the token goes to (`inject.hosts`), is `site` or a subdomain of it, so the one name the person is
+/// shown is where their account goes.
+pub struct SigninSpec {
+  /// `device`.
+  pub flow : String
+  pub site : String
+  pub client_id : String
+  pub code_url : String
+  pub token_url : String
+  pub scopes : Array[String]
+}
+
 pub struct SecretDecl {
   pub key : String
   pub label : String
-  /// `inject` (host adds it to outbound headers; the plugin never sees it) or `raw`.
+  /// `inject` (host adds it to outbound headers; the plugin never sees it), `signin` (the token of the person's own
+  /// sign-in, kept on their device and added as an `inject` one is; a view's alone) or `raw`.
   pub mode : String
   pub inject : Option[InjectSpec]
+  /// Set exactly where `mode` is `signin`.
+  pub signin : Option[SigninSpec]
 }
 
 pub struct UiServiceTarget {
@@ -675,8 +727,8 @@ fn note_unknown(v : V, unknown : Array[String], name : String, path : String) ->
 
 fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Array[String]) -> Contributes {
   let path = "contributes"
-  let empty = Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None }
-  let known = ["sched", "views", "tools", "connect", "hooks", "provider"]
+  let empty = Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None, runtime: None, chat: None }
+  let known = ["sched", "views", "tools", "connect", "hooks", "provider", "chat"]
   match j {
     Json::Obj(fields) => {
       for f in fields {
@@ -845,8 +897,8 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
         v.add("contributes.connect.kind", "invalid", "must match [a-z][a-z0-9-]{0,31}")
       }
       let mode = opt_str(v, c, "identityMode", "contributes.connect", "external")
-      if mode != "external" && mode != "claimed" {
-        v.add("contributes.connect.identityMode", "invalid", "must be `external` or `claimed`")
+      if mode != "external" && mode != "claimed" && mode != "workspace" {
+        v.add("contributes.connect.identityMode", "invalid", "must be `external`, `claimed` or `workspace`")
       }
       connect = Some(ConnectContrib::{ kind, identity_mode: mode })
     }
@@ -875,6 +927,7 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
   }
   let mut provider : Option[String] = None
   let mut stt : Option[SttContrib] = None
+  let mut runtime : Option[RuntimeContrib] = None
   match jget(j, "provider") {
     // (a kind this build does not know, spelled as a name, is a newer host's point: kept by name, nothing else of it read)
     Some(pj) =>
@@ -885,6 +938,11 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
       if check_keys(v, pj, "contributes.provider", ["kind", "mode", "formats", "maxDurationSec"]) {
         provider = Some(k)
         stt = Some(parse_stt(v, pj))
+      }
+      Some(Json::Str(k)) if k == "runtime" =>
+      if check_keys(v, pj, "contributes.provider", ["kind", "label", "transports", "framing", "capabilities"]) {
+        provider = Some(k)
+        runtime = Some(parse_runtime(v, pj))
       }
       _ =>
       if check_keys(v, pj, "contributes.provider", ["kind"]) {
@@ -897,11 +955,42 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
     }
     None => ()
   }
-  let c = Contributes::{ sched, views, tools, connect, hook_events, provider, stt }
+  let c = Contributes::{ sched, views, tools, connect, hook_events, provider, stt, runtime, chat: parse_chat(v, jget(j, "chat")) }
   if !has_any_surface(c) && unknown.length() == 0 {
-    v.add("contributes", "missing", "contribute at least one of sched, views, tools, connect, hooks, provider")
+    v.add("contributes", "missing", "contribute at least one of sched, views, tools, connect, hooks, provider, chat")
   }
   c
+}
+
+// A runtime provider's `label`, `transports`, `framing` and `capabilities`, each optional.
+fn parse_runtime(v : V, pj : Json) -> RuntimeContrib {
+  let path = "contributes.provider"
+  let label = opt_str(v, pj, "label", path, "")
+  if !is_printable_text(label, 64) {
+    v.add(path + ".label", "invalid", "at most 64 bytes of printable text")
+  }
+  let said_transports = opt_str_list(v, pj, "transports", path, RUNTIME_TRANSPORTS.length())
+  for i, t in said_transports {
+    if !contains_str(RUNTIME_TRANSPORTS, t) {
+      v.add(path + ".transports[" + i.to_string() + "]", "invalid", "unknown runtime transport `" + t + "`")
+    }
+  }
+  match jget(pj, "transports") {
+    Some(Json::Arr(xs)) if xs.length() == 0 => v.add(path + ".transports", "missing", "name at least one transport")
+    _ => ()
+  }
+  let transports = if said_transports.length() > 0 { said_transports } else { ["stdio"] }
+  let framing = opt_str(v, pj, "framing", path, "ndjson")
+  if !contains_str(RUNTIME_FRAMINGS, framing) {
+    v.add(path + ".framing", "invalid", "must be `ndjson` or `sse`")
+  }
+  let capabilities = opt_str_list(v, pj, "capabilities", path, RUNTIME_CAPABILITIES.length())
+  for i, c in capabilities {
+    if !contains_str(RUNTIME_CAPABILITIES, c) {
+      v.add(path + ".capabilities[" + i.to_string() + "]", "invalid", "unknown runtime capability `" + c + "`")
+    }
+  }
+  RuntimeContrib::{ label, transports, framing, capabilities }
 }
 
 // A speech-to-text provider's `mode`, `formats` and `maxDurationSec`, each optional.
@@ -985,13 +1074,13 @@ fn is_valid_kind(s : String) -> Bool {
 
 pub fn has_any_surface(c : Contributes) -> Bool {
   c.sched.is_some() || c.views.length() > 0 || c.tools.length() > 0 || c.connect.is_some() ||
-  c.hook_events.length() > 0 || c.provider.is_some()
+  c.hook_events.length() > 0 || c.provider.is_some() || c.chat.is_some()
 }
 
 /// Whether the plugin contributes only pure schedule hooks (no other surface).
 pub fn is_sched_only(c : Contributes) -> Bool {
   c.sched.is_some() && c.views.length() == 0 && c.tools.length() == 0 && c.connect.is_none() &&
-  c.hook_events.length() == 0 && c.provider.is_none()
+  c.hook_events.length() == 0 && c.provider.is_none() && c.chat.is_none()
 }
 
 fn parse_net(v : V, j : Json, key : String, scheme : String) -> NetCap {
@@ -1063,6 +1152,65 @@ pub fn is_valid_ui_file_path(path : String) -> Bool {
   false
 }
 
+/// The longest client id and scope a sign-in names, and the most scopes.
+let MAX_SIGNIN_TEXT : Int = 128
+
+let MAX_SIGNIN_SCOPES : Int = 16
+
+fn parse_signin(v : V, j : Option[Json], p0 : String, hosts : Array[String]) -> Option[SigninSpec] {
+  let p = p0 + ".signin"
+  let sj = match j {
+    Some(sj) => sj
+    None => {
+      v.add(p, "missing", "a sign-in names its site, client id and addresses")
+      return None
+    }
+  }
+  if !check_keys(v, sj, p, ["flow", "site", "clientId", "codeUrl", "tokenUrl", "scopes"]) {
+    return None
+  }
+  let flow = req_str(v, sj, "flow", p)
+  if flow.length() > 0 && flow != "device" {
+    v.add(p + ".flow", "invalid", "must be `device`")
+  }
+  let site = req_str(v, sj, "site", p)
+  // (a name whose subdomains are strangers' says nothing of who gets the token)
+  if site.length() > 0 && (!is_valid_hostname(site) || site.index_of(".") < 0 || is_shared_suffix(site)) {
+    v.add(p + ".site", "invalid", "must be the service's own lowercase DNS name (`github.com`)")
+  }
+  let client_id = req_str(v, sj, "clientId", p)
+  if !is_printable_text(client_id, MAX_SIGNIN_TEXT) || client_id.index_of(" ") >= 0 {
+    v.add(p + ".clientId", "invalid", "at most " + MAX_SIGNIN_TEXT.to_string() + " bytes of printable text without spaces")
+  }
+  let address = fn(key : String) -> String {
+    let url = req_str(v, sj, key, p)
+    if url.length() > 0 {
+      let ok = match parse_url(url) {
+        Ok(u) => u.scheme == "https" && u.port == 443 && u.ip.is_none() && u.query.length() == 0 && u.path != "/" && is_site_host(site, u.host)
+        Err(_) => false
+      }
+      if !ok {
+        v.add(p + "." + key, "invalid", "must be an https:// address with a path on `" + site + "` or a subdomain of it")
+      }
+    }
+    url
+  }
+  let code_url = address("codeUrl")
+  let token_url = address("tokenUrl")
+  let scopes = opt_str_list(v, sj, "scopes", p, MAX_SIGNIN_SCOPES)
+  for i, s in scopes {
+    if s.length() == 0 || !is_printable_text(s, MAX_SIGNIN_TEXT) || s.index_of(" ") >= 0 {
+      v.add(p + ".scopes[" + i.to_string() + "]", "invalid", "1.." + MAX_SIGNIN_TEXT.to_string() + " bytes of printable text without spaces")
+    }
+  }
+  for i, h in hosts {
+    if !is_site_host(site, h) {
+      v.add(p0 + ".inject.hosts[" + i.to_string() + "]", "invalid", "a sign-in's token goes only to `" + site + "` and its subdomains")
+    }
+  }
+  Some(SigninSpec::{ flow, site, client_id, code_url, token_url, scopes })
+}
+
 fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
   let none = Capabilities::{
     http: NetCap::{ outbound: [], allow_private_ip: false },
@@ -1126,7 +1274,7 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
       let keys : Map[String, Bool] = Map([])
       for i, x in xs {
         let p = "capabilities.secrets[" + i.to_string() + "]"
-        if !check_keys(v, x, p, ["key", "label", "mode", "inject"]) {
+        if !check_keys(v, x, p, ["key", "label", "mode", "inject", "signin"]) {
           continue
         }
         let key = req_str(v, x, "key", p)
@@ -1143,7 +1291,8 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
         }
         let mode = opt_str(v, x, "mode", p, "inject")
         let mut inject : Option[InjectSpec] = None
-        if mode == "inject" {
+        let mut signin : Option[SigninSpec] = None
+        if mode == "inject" || mode == "signin" {
           match jget(x, "inject") {
             Some(ij) =>
             if check_keys(v, ij, p + ".inject", ["hosts", "header", "prefix"]) {
@@ -1180,9 +1329,18 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
             v.add(p + ".inject", "invalid", "a raw secret has no injection rule")
           }
         } else {
-          v.add(p + ".mode", "invalid", "must be `inject` or `raw`")
+          v.add(p + ".mode", "invalid", "must be `inject`, `signin` or `raw`")
         }
-        secrets.push(SecretDecl::{ key, label, mode, inject })
+        if mode == "signin" {
+          let hosts = match inject {
+            Some(i) => i.hosts
+            None => []
+          }
+          signin = parse_signin(v, jget(x, "signin"), p, hosts)
+        } else if jget(x, "signin").is_some() {
+          v.add(p + ".signin", "invalid", "only a `signin` secret says how a person signs in")
+        }
+        secrets.push(SecretDecl::{ key, label, mode, inject, signin })
       }
     }
     Some(_) => v.add("capabilities.secrets", "type", "must be an array")
@@ -1293,12 +1451,25 @@ fn host_reachable(http : NetCap, ws : NetCap, host : String) -> Bool {
   false
 }
 
-fn parse_limits(v : V, j : Option[Json], sched_only : Bool, has_sched : Bool) -> Limits {
+fn parse_limits(v : V, j : Option[Json], sched_only : Bool, has_sched : Bool, is_runtime : Bool) -> Limits {
   let mem_cap = if sched_only { SCHED_MAX_MEMORY_PAGES } else { MAX_MEMORY_PAGES }
-  let fuel_cap = if sched_only { SCHED_MAX_FUEL_PER_CALL } else { MAX_FUEL_PER_CALL }
-  let fuel_dflt = if has_sched { SCHED_MAX_FUEL_PER_CALL } else { DEFAULT_FUEL_PER_CALL }
+  let mem_dflt = if is_runtime { RUNTIME_DEFAULT_MEMORY_PAGES } else { DEFAULT_MEMORY_PAGES }
+  let fuel_cap = if sched_only {
+    SCHED_MAX_FUEL_PER_CALL
+  } else if is_runtime {
+    RUNTIME_MAX_FUEL_PER_CALL
+  } else {
+    MAX_FUEL_PER_CALL
+  }
+  let fuel_dflt = if has_sched {
+    SCHED_MAX_FUEL_PER_CALL
+  } else if is_runtime {
+    RUNTIME_DEFAULT_FUEL_PER_CALL
+  } else {
+    DEFAULT_FUEL_PER_CALL
+  }
   let dflt = Limits::{
-    max_memory_pages: DEFAULT_MEMORY_PAGES,
+    max_memory_pages: mem_dflt,
     fuel_per_call: fuel_dflt,
     max_async_steps: DEFAULT_ASYNC_STEPS,
     max_concurrent_ops: DEFAULT_CONCURRENT_OPS,
@@ -1310,7 +1481,7 @@ fn parse_limits(v : V, j : Option[Json], sched_only : Bool, has_sched : Bool) ->
         return dflt
       }
       Limits::{
-        max_memory_pages: opt_int(v, l, "maxMemoryPages", "limits", DEFAULT_MEMORY_PAGES, 1L, mem_cap),
+        max_memory_pages: opt_int(v, l, "maxMemoryPages", "limits", mem_dflt, 1L, mem_cap),
         fuel_per_call: opt_int(v, l, "fuelPerCall", "limits", fuel_dflt, 1000L, fuel_cap),
         max_async_steps: opt_int(v, l, "maxAsyncSteps", "limits", DEFAULT_ASYNC_STEPS, 0L, MAX_ASYNC_STEPS),
         max_concurrent_ops: opt_int(v, l, "maxConcurrentOps", "limits", DEFAULT_CONCURRENT_OPS, 1L, MAX_CONCURRENT_OPS),
@@ -1385,13 +1556,19 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
     Some(c) => parse_contributes(v, c, sched_major(api_versions), unknown_points)
     None => {
       v.add("contributes", "missing", "required")
-      Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None }
+      Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None, runtime: None, chat: None }
     }
   }
   let capabilities = parse_capabilities(v, id, jget(j, "capabilities"))
   // (a plugin that also contributes a point this build does not know does more than schedule: held to a schedule-only
   // plugin's limits here, it would be refused where a host that knows the point takes it)
-  let limits = parse_limits(v, jget(j, "limits"), is_sched_only(contributes) && unknown_points.length() == 0, contributes.sched.is_some())
+  let limits = parse_limits(
+    v,
+    jget(j, "limits"),
+    is_sched_only(contributes) && unknown_points.length() == 0,
+    contributes.sched.is_some(),
+    contributes.provider == Some("runtime"),
+  )
   match contributes.connect {
     Some(cc) =>
     if cc.identity_mode == "claimed" && !capabilities.identity_claim {
@@ -1404,15 +1581,23 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
       None => v.add("capabilities.identityClaim", "unused", "only a connect plugin can claim identities")
       Some(cc) =>
       if cc.identity_mode != "claimed" {
-        v.add("capabilities.identityClaim", "identity", "an `external` connect claims no identities; use `identityMode: claimed` or drop the grant")
+        v.add("capabilities.identityClaim", "identity", "only a claimed connect can claim identities; use `identityMode: claimed` or drop the grant")
       }
     }
   }
   if capabilities.sched_signal_prefix.is_some() && unknown_points.length() == 0 && contributes.hook_events.length() == 0 &&
   contributes.provider.is_none() &&
   contributes.connect.is_none() &&
+  contributes.chat.is_none() &&
   contributes.tools.length() == 0 {
     v.add("capabilities.schedSignal", "unused", "schedule signals are written from hooks, tools, connects or providers")
+  }
+  if contributes.views.length() == 0 && unknown_points.length() == 0 {
+    for i, s in capabilities.secrets {
+      if s.signin.is_some() {
+        v.add("capabilities.secrets[" + i.to_string() + "].signin", "unused", "only a view has its person sign in")
+      }
+    }
   }
   if (capabilities.ui_services.length() > 0 || capabilities.ui_files.length() > 0) && unknown_points.length() == 0 {
     let mut has_main_page = false

@@ -85,15 +85,16 @@ pub fn SpoolGate::set(self : SpoolGate, peer : String, ws : String, id : String,
         }
       })
     }
-    now
+    move now
   })
   for tok in to_cancel { host_runtime::cancel(tok) }
 }
 
 // Only these are taken, all others not. Any in-flight stream whose key is no longer open is cancelled immediately.
 pub fn SpoolGate::reset(self : SpoolGate, open : Array[(String,String,String)]) -> Unit {
-  let now : Array[String] = []
-  for o in open { let (p, w, i) = o; now.push(gate_key(p, w, i)) }
+  let keys : Array[String] = []
+  for o in open { let (p, w, i) = o; keys.push(gate_key(p, w, i)) }
+  let now = keys.take_imm()
   let to_cancel : Array[host_runtime::CancelToken] = []
   self.open.update(fn(_) {
     self.watches.with_lock(fn(wm) {
@@ -107,7 +108,7 @@ pub fn SpoolGate::reset(self : SpoolGate, open : Array[(String,String,String)]) 
         }
       }
     })
-    now
+    now.to_array()
   })
   for tok in to_cancel { host_runtime::cancel(tok) }
 }
@@ -204,40 +205,36 @@ fn SpoolBudget::reserve(self : SpoolBudget, fs_key : String, path : String, need
   if fs_key == "" {
     return Err("this station cannot identify the spool filesystem: it takes no more files now")
   }
-  self.fs.with_lock(fn(map) { self.reserve_held(map, fs_key, path, need, floor) })
-}
-
-fn SpoolBudget::reserve_held(self : SpoolBudget, map : Map[String, FsBudget], fs_key : String, path : String, need : Int64, floor : Int64) -> Result[Unit, String] {
-  let st = match map.get(fs_key) {
-    Some(v) => v
-    None => FsBudget::{ reserved: 0L, last_free: 0L, spent_since: 0L, has_sample: false }
-  }
-  let projected_used = st.spent_since + st.reserved + need
-  let near_floor = !st.has_sample || st.last_free < projected_used || (st.last_free - projected_used) < floor
-  let must_probe = near_floor || need == 0L || (st.spent_since + need) >= SPOOL_LOOK
-  if must_probe {
-    let queried = match self.probe { Some(f) => f(path); None => disk_free_bytes(path) }
-    match queried {
-      None => {
-        st.has_sample = false
-        map.set(fs_key, st)
-        return Err("this station cannot check free disk space: it takes no more files now")
-      }
-      Some(free) => {
-        st.last_free = free
-        st.spent_since = 0L
-        st.has_sample = true
+  self.fs.with_lock(fn(map) {
+    if !map.contains(fs_key) { map.set(fs_key, FsBudget::{ reserved: 0L, last_free: 0L, spent_since: 0L, has_sample: false }) }
+    let st = map[fs_key]
+    let projected_used = st.spent_since + st.reserved + need
+    let near_floor = !st.has_sample || st.last_free < projected_used || (st.last_free - projected_used) < floor
+    if near_floor || need == 0L || (st.spent_since + need) >= SPOOL_LOOK {
+      match self.free_at(path) {
+        None => {
+          st.has_sample = false
+          return Err("this station cannot check free disk space: it takes no more files now")
+        }
+        Some(free) => {
+          st.last_free = free
+          st.spent_since = 0L
+          st.has_sample = true
+        }
       }
     }
-  }
-  let used = st.spent_since + st.reserved + need
-  if st.last_free < used || (st.last_free - used) < floor {
-    map.set(fs_key, st)
-    return Err("this station's disk has less than " + (floor / 1048576L).to_string() + " MiB free: it takes no more files now")
-  }
-  st.reserved = st.reserved + need
-  map.set(fs_key, st)
-  Ok(())
+    let used = st.spent_since + st.reserved + need
+    if st.last_free < used || (st.last_free - used) < floor {
+      return Err("this station's disk has less than " + (floor / 1048576L).to_string() + " MiB free: it takes no more files now")
+    }
+    st.reserved = st.reserved + need
+    Ok(())
+  })
+}
+
+// Never given the budgets: the probe is the maker's own function.
+fn SpoolBudget::free_at(self : SpoolBudget, path : String) -> Option[Int64] {
+  match self.probe { Some(f) => f(path); None => disk_free_bytes(path) }
 }
 
 fn SpoolBudget::commit(self : SpoolBudget, fs_key : String, bytes : Int64) -> Unit {
@@ -564,7 +561,7 @@ fn refuse_left(message : PlaneMessage) -> Unit {
 fn Exchange::came(self : Exchange, bytes : Option[Bytes], now : Int64) -> Result[Unit,String] {
   match bytes {
     Some(b) => {
-      match self.meter { Some(m) => { let _ = m.recv.fetch_add(b.length()) }; None => () }
+      self.metered_recv(b.length())
       self.frame.feed(b)?
       match self.frame.spool { Some(s) if s.error == "" && b.length() > 0 => self.deadline = now + ANSWER_MS; _ => () }
     }
@@ -706,31 +703,9 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
 // exchange whose peer was revoked or whose workspace was left, releasing temp files, fds, gate watches, and budgets.
 fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
   let store = self.client.store
-  let still_any = fn(peer : String) -> Bool {
-    if store.removed() { return false }
-    if !store.peers_current { return true }
-    for m in store.full_memberships(secs.to_double()) {
-      if eligible(store, m.workspace, peer, secs).is_some() { return true }
-    }
-    for m in store.memberships(secs.to_double()) {
-      if eligible_rig_peer(store, m.workspace, peer, secs).is_some() || waiting_rig_peer(store, m.workspace, peer, secs).is_some() { return true }
-    }
-    match store.state {
-      Some(st) => {
-        if off_eligible(store, self.client.key.id, st.workspace, peer).is_some() { return true }
-        for j in st.joined {
-          if off_eligible(store, self.client.key.id, j.workspace, peer).is_some() { return true }
-        }
-      }
-      None => ()
-    }
-    match store.home() {
-      Some(h) if inbound_controller_peer(store, h, peer, secs).is_some() => return true
-      _ => ()
-    }
-    if controlled_target_peer(store, None, peer, secs).is_some() { return true }
-    bootstrap_peer_any(store, self.client.key.id, peer, secs)
-  }
+  // (kept by the very rule its connections are let in by: a second list of it here missed the admitted rigs, and each
+  // change of the members cut them)
+  let still_any = fn(peer : String) -> Bool { !store.removed() && (!store.peers_current || self.peer_known(peer, secs)) }
   let revoked = fn(q : Exchange) -> Bool {
     // (one of another workspace's, as outside.pion lets it in; one whose head has not come yet, waited for)
     if q.outside { return !outside_still(store, self.inbox.reach, q, secs) }

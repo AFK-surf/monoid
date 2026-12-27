@@ -17,13 +17,14 @@ import "view"
 // No sentence explains it (the owner, 2026-11-14: 「字太多了，应该用更结构化更所见即所得的方式设计 UI」). Its first card
 // the station it goes to, chosen in one row (a chevron after its name while there is one to choose) and remembered for
 // this station on this device, and at its end the page's main action, 全部迁移 (the main case is retiring a station:
-// 2026-11-13), 移出 workspace once all of it is there; what moves now, with 停止; the modules that have items one
-// card, a row each (its name, done of total, its one action and a chevron on its first line, what it needs in a line
-// under it), one opened (by a press, or by itself where something of it moves, failed or stopped) showing its items in
-// the same card under its row, where each stands and its own action at its end (迁移, 迁回, 重试), why under it, a page
-// more as the list is scrolled to its end; 全部迁回 in its ⋯. While a turn runs 停止 is the only action: the station
-// answers any other a 409, so the core offers none. Everything said is the core's or the app's words by a module's id;
-// a press is a call to the core, a refusal said on the row it was pressed on.
+// 2026-11-13), 移出 workspace once all of it is there; what moves now, with 停止, or once nothing does, one line of how
+// many failed, stopped or were not brought whole; the modules that have items one card, a row each (its name, done of
+// total, its one action and a chevron on its first line, what it needs in a line under it), one opened (by a press, or
+// by itself where something of it moves, failed or stopped) showing its items in the same card under its row, where
+// each stands and its own action at its end (迁移, 迁回, 重试), why under it, a page more as the list is scrolled to
+// its end; 全部迁回 in its ⋯. While a turn runs 停止 is the only action: the station answers any other a 409, so the
+// core offers none. Everything said is the core's or the app's words by a module's id; a press is a call to the core, a
+// refusal said on the row it was pressed on.
 
 ///|
 /// Station `address`'s 迁移 (its ⋯'s 迁移到另一台 station) made once in node `v`, as wide as `width` gives it.
@@ -119,8 +120,9 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
     if !chosen() {
       return out
     }
-    if view() is Some(x) && x.moving is Some(_) {
-      out.push("now")
+    if view() is Some(x) {
+      // (nothing moving: how many failed, stopped or were not brought whole, in one line; each says why at its own row)
+      if x.moving is Some(_) { out.push("now") } else if x.note != "" { out.push("left") }
     }
     // (every module empty: its card's one line)
     if modules().length() == 0 {
@@ -237,6 +239,13 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
         }, loc="src/sfpages/station_move_node.pion@stillfail")
       }
       "foot" => sf::card_piece_node(b, fn() { sf::CardFoot }, wide_list=true, fn(_) { }, loc="src/sfpages/station_move_node.pion@stillfail")
+      "left" =>
+      // (over the modules' card, which stands with no room of its own over it)
+      b.box(fn(n) {
+        n.padding(.Is((0.0, 0.0, 0.0, ui::Space::S2.px())), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        sf::page_note_node(n, fn() { collections::opt_map(view(), fn(v) { v.note }).unwrap_or("") }, loc="src/sfpages/station_move_node.pion@stillfail")
+      }, loc="src/sfpages/station_move_node.pion@stillfail")
+      |> ignore
       "nothing" =>
       sf::group_node(b, fn(g) { sf::link_row_node(g, fn() { collections::opt_map(view(), fn(v) { v.nothing }).unwrap_or("") }, fn() { }, goes=false, loc="src/sfpages/station_move_node.pion@stillfail") }, loc="src/sfpages/station_move_node.pion@stillfail")
       _ if key.starts_with("i/") => {
@@ -352,8 +361,9 @@ fn station_move_now_node(b : view::View, moving : () -> Option[core_bus::TypedMo
   let paused = fn() { moving() is Some(x) && x.paused && !stopping() }
   let files = fn() { moving() is Some(m) && m.module == "chats" }
   let note = fn() {
-    if paused() { sf::t("web-pages.stations.move.paused") }
-    else if files() && held() && !stopping() { sf::t("web-pages.stations.move.switching") }
+    if stopping() { sf::t("web-pages.stations.move.stopping") }
+    else if paused() { sf::t("web-pages.stations.move.paused") }
+    else if files() && held() { sf::t("web-pages.stations.move.switching") }
     else { "" }
   }
   sf::group_node(b, fn(g) {
@@ -376,12 +386,13 @@ fn station_move_now_node(b : view::View, moving : () -> Option[core_bus::TypedMo
       content.box(fn(words) {
         words.grow(.Is(1.0), loc="src/sfpages/station_move_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_move_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
         sf::words_node(words, fn() { collections::opt_map(moving(), fn(m) { m.line }).unwrap_or("") }, fn() { moving_route_words }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
-        words.show(fn() { note() != "" }, at_once=true, fn(n) {
+        // (said after the controls, or under the move's line to whoever has none)
+        words.show(fn() { !can_move() && note() != "" }, at_once=true, fn(n) {
           sf::words_node(n, note, fn() { moving_detail_words }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/station_move_node.pion@stillfail")
         words.show(can_move, at_once=true, fn(actions) {
           actions.padding(.Is((0.0, ui::Space::S2.px(), 0.0, 0.0)), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
-          move_controls(actions, files, held, paused, stopping, call, asking)
+          move_controls(actions, files, held, paused, stopping, note, call, asking)
         }, loc="src/sfpages/station_move_node.pion@stillfail")
       }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
@@ -421,7 +432,7 @@ fn station_move_module_node(card : view::View, id : String, m : () -> Option[cor
     sf::link_row_node(r, fn() { sf::t("web-pages.stations.move.module." + id) }, toggle, value=fn() { collections::opt_map(m(), fn(x) { x.count }).unwrap_or("") }, note=fn() { failed().unwrap_or(needs()) }, lacks=refused, folds=is_open, control=fn(e) {
       sf::line_end_node(e, fn(c) {
         c.show(fn() { act_now() != "" }, fn(a) {
-          sf::row_end_button_node(a, fn() { sf::t(if act_now() == "back" { "web-pages.stations.move.back" } else { "web-pages.stations.move.move" }) }, fn() { act(signals::untracked(act_now)) }, busy=doing, disabled=doing, loc="src/sfpages/station_move_node.pion@stillfail")
+          sf::row_end_button_node(a, fn() { sf::t(if act_now() == "back" { "web-pages.stations.move.back" } else { "web-pages.stations.move.move" }) }, fn() { act(signals::untracked(act_now)) }, busy=doing, disabled=doing, in_turn=fn() { [sf::t("web-pages.stations.move.move"), sf::t("web-pages.stations.move.back")] }, loc="src/sfpages/station_move_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/station_move_node.pion@stillfail")
         station_move_chevron(c, fn() { if is_open() { "chevron-up" } else { "chevron-down" } })
@@ -486,7 +497,7 @@ fn station_move_item_node(card : view::View, x : () -> Option[core_bus::TypedMov
       // (the button alone: with lines always under its first (`below`), the row puts it on that line, as high as it,
       // itself: link_row's `under`)
       Some(fn(c : view::View) {
-        sf::row_end_button_node(c, fn() { sf::t(words()) }, fn() { act(signals::untracked(action)) }, busy=doing, disabled=doing, loc="src/sfpages/station_move_node.pion@stillfail")
+        sf::row_end_button_node(c, fn() { sf::t(words()) }, fn() { act(signals::untracked(action)) }, busy=doing, disabled=doing, in_turn=fn() { [sf::t("web-pages.stations.move.move"), sf::t("web-pages.stations.move.back"), sf::t("common.retry")] }, loc="src/sfpages/station_move_node.pion@stillfail")
         |> ignore
       })
     }, loc="src/sfpages/station_move_node.pion@stillfail")

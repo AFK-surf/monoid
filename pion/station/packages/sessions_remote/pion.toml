@@ -10,3 +10,14 @@ js_json = { workspace = true }
 nodepath = { workspace = true }
 sessions_core = { workspace = true }
 transcript_io = { workspace = true }
+
+[dev-dependencies]
+fs = { workspace = true }
+
+[link.test.linux]
+c_sources = ["../host_shim/native/station_host.c", "native/no_shell_test.c"]
+libs = ["pthread"]
+
+[link.test.macos]
+c_sources = ["../host_shim/native/station_host.c", "native/no_shell_test.c"]
+libs = ["pthread"]

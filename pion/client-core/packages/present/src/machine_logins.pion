@@ -12,6 +12,10 @@ import "regex"
 /// A login that ended without logging in is offered again from its card for this long after (`AGAIN_MS`).
 pub let MACHINE_LOGIN_AGAIN_MS : Int64 = 21600000L
 
+/// Maximum number of terminal rows kept for a machine login screen (indices `0..<MACHINE_LOGIN_SCREEN_MAX_ROWS`).
+/// Station VT100 login terminals are 40 rows (200 scrollback); 2000 fits any real terminal and stops unbounded allocation.
+pub let MACHINE_LOGIN_SCREEN_MAX_ROWS : Int = 2000
+
 /// What a station's link holds of its logins (`Held`): `supported` none until read, false for a station from before
 /// (404).
 pub struct LoginsHeld {
@@ -111,7 +115,8 @@ pub fn logins_put_screen(before : Option[base_codec::Json], told : base_codec::J
     if !whole {
       match ml_get(b, "rows") {
         Some(base_codec::Json::Arr(xs)) => {
-          for i in 0..<xs.length() {
+          let keep = if xs.length() > MACHINE_LOGIN_SCREEN_MAX_ROWS { MACHINE_LOGIN_SCREEN_MAX_ROWS } else { xs.length() }
+          for i in 0..<keep {
             rows.push(ml_str(Some(xs[i])).unwrap_or(""))
           }
         }
@@ -175,7 +180,7 @@ pub fn logins_put_screen(before : Option[base_codec::Json], told : base_codec::J
   )
 }
 
-/// `/^\d+$/`: a row's index as told, else none.
+/// `/^\d+$/` within `0..<MACHINE_LOGIN_SCREEN_MAX_ROWS`: a row's index as told, else none.
 fn ml_index(k : String) -> Option[Int] {
   if k.length() == 0 || k.length() > 9 {
     return None
@@ -187,6 +192,9 @@ fn ml_index(k : String) -> Option[Int] {
       return None
     }
     n = n * 10 + (u - 48)
+    if n >= MACHINE_LOGIN_SCREEN_MAX_ROWS {
+      return None
+    }
   }
   Some(n)
 }

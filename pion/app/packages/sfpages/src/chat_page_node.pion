@@ -54,14 +54,9 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
     sfbase::draft_given(draft)
     true
   })
-  .on_action("composer.file", fn(_) {
-    // (as its ＋ (composer_box_node's `no_files`): offline it waits with the draft and goes up once the station is
-    // reached; not while the chat goes to another station)
-    guard sfbase::chat_view_now(src, r) is Some(cv) && cv.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session) else { return false }
-    pick_files(w)
-    true
-  })
   |> ignore
+  // (as its ＋: composer_box_node's `no_files`)
+  sfbase::menu_action(v, "composer.file", fn() { pick_files(w) }, can=fn() { sfbase::chat_view_now(src, r) is Some(cv) && sfbase::chat_can(r, cv, "composer.file") })
   // its words in pieces picked with the pointer (@ui.words_picked), as the old page's in its frame are (c.selectable):
   // nothing that holds it on any screen says so (a settings page's host does: context_node, made_at), a passage of a
   // message quoted from there (chat_quote_node)
@@ -150,8 +145,8 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
     })
   }
   ui::paths_into(v, w.field, fn(paths) {
-    sfbase::files_into_many(draft, sfbase::finder_dragged(src, paths))
-  }, takes=fn() { writable() && sfbase::finder_by_station_in(settings::workspace_of(r.station)) })
+    sfbase::files_into_many(draft, sfbase::finder_dragged(src, settings::workspace_of(r.station), paths))
+  }, takes=fn() { writable() && sfbase::finder_by_station_in(src, settings::workspace_of(r.station)) })
   |> ui::files_into(w.field, fn(files) { if writable() { sfbase::picked_files_into(draft, files) } }, takes=writable)
   |> ignore
   // words_into has no takes callback. Disconnect the draft for the duration of a move.
@@ -248,7 +243,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       None => ()
     }
   })
-  let feedback_held = sfbase::topic_value_held(src, "chatFeedback", sfbase::chat_params(r))
+  let feedback_held = sfbase::chat_feedback_held(src, r)
   // (read chatFeedback once the chat head has answered, outside by_room so its subscription order relative to
   // chat_bar_node's chatRow is deterministic across 7 / 60 / 120 fps rather than racing the first layout frame)
   v.reacts(fn() { read.get() is Some(_) }, fn(loaded) {

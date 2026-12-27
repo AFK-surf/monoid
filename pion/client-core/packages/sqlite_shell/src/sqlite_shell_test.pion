@@ -103,9 +103,16 @@ test "a budget interrupts an endless read by steps, by time and to give way" {
   must(out_by(db.all_within(sql::budget(steps=Some(50000L)), ENDLESS)) == "steps", "steps")
   must(out_by(db.all_within(sql::budget(ms=Some(0L)), ENDLESS)) == "ms", "ms")
   must(out_by(db.all_within(sql::budget(steps=Some(20000L), give_way=true), ENDLESS)) == "steps", "nothing waits: runs to its steps")
-  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))]))
+  match s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))])) {
+    shell::AskResult::Ok(j) => must(base_codec::json_get(j, "entries").is_some(), "waiting still returns the meter")
+    shell::AskResult::Err(e) => panic(e.message)
+  }
+  must(sqlite_ffi::waiting_now(), "the meter set the waiting word")
+  s.set_waiting(false)
+  must(!sqlite_ffi::waiting_now(), "the shell cleared the same word")
+  s.set_waiting(true)
   must(out_by(db.all_within(sql::budget(give_way=true), ENDLESS)) == "yield", "gives way")
-  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(false))]))
+  s.set_waiting(false)
   match db.all_within(sql::budget(give_way=true), "SELECT 1") {
     sql::Within::Done(rows) => must(rows.length() == 1, "a read that fits")
     other => panic(out_by(other))
@@ -245,9 +252,9 @@ test "a step whose budget is spent as it begins runs no BEGIN and is out, nothin
   must(out_by(db.within_step(sql::budget(steps=Some(0L)), write)) == "steps", "steps 0")
   must(out_by(db.within_step(sql::budget(ms=Some(0L)), write)) == "ms", "ms 0")
   // (giving way, the app's messages already waiting)
-  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))]))
+  s.set_waiting(true)
   let w = db.within_step(sql::budget(give_way=true), write)
-  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(false))]))
+  s.set_waiting(false)
   must(out_by(w) == "yield", "give way: " + out_by(w))
   must(count_t(db) == 0, "nothing written")
   match db.within_step(sql::budget(steps=Some(1000000L)), write) {

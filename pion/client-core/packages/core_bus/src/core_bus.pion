@@ -84,43 +84,6 @@ pub fn from_base(j : base_codec::Json) -> BusJson {
   }
 }
 
-/// `j` as it crosses (`from_base`) and how long the core's JSON text of it would be (`bus_json_len` of that), both of
-/// one walk.
-pub fn from_base_sized(j : base_codec::Json) -> (BusJson, Int) {
-  match j {
-    base_codec::Json::Null => (BUS_NULL, 4)
-    base_codec::Json::Bool(b) => if b { (BUS_TRUE, 4) } else { (BUS_FALSE, 5) }
-    base_codec::Json::Num(d, repr) => (BusJson::Num(d, repr), if repr.length() > 0 { repr.length() } else { bus_num_len(d) })
-    base_codec::Json::Str(s) => (if s.length() == 0 { BUS_EMPTY_STR } else { BusJson::Str(s) }, s.length() + 2)
-    base_codec::Json::Arr(items) => {
-      if items.length() == 0 {
-        return (BUS_EMPTY_ARR, 2)
-      }
-      let out : Array[BusJson] = Array::with_capacity(items.length())
-      let mut n = items.length() + 1
-      for x in items {
-        let (b, len) = from_base_sized(x)
-        out.push(b)
-        n = n + len
-      }
-      (BusJson::Arr(out.take_imm()), n)
-    }
-    base_codec::Json::Obj(fields) => {
-      if fields.length() == 0 {
-        return (BUS_EMPTY_OBJ, 2)
-      }
-      let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
-      let mut n = fields.length() + 1
-      for f in fields {
-        let (b, len) = from_base_sized(f.1)
-        out.push((f.0, b))
-        n = n + f.0.length() + 3 + len
-      }
-      (BusJson::Obj(out.take_imm()), n)
-    }
-  }
-}
-
 /// `ops` as they cross (`from_base` of each).
 pub fn from_base_all(ops : Array[base_codec::Json]) -> ImmArray[BusJson] {
   let out : Array[BusJson] = Array::with_capacity(ops.length())

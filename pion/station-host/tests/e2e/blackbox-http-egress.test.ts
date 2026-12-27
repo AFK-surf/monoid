@@ -15,8 +15,8 @@ import https from "node:https";
 import net from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
-import { makeCa, makeLeaf, pem } from "../../../../station/src/secret-run/x509.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
+import { makeCa, makeLeaf, pem } from "../../../../station/test/support/secret-run/x509.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip, closers, http as local } from "./fault-replica-retire-harness.ts";
 

@@ -7,6 +7,22 @@ import "protocol"
 import "sync"
 import "views"
 
+fn json_with(obj : base_codec::Json, key : String, v : base_codec::Json) -> base_codec::Json {
+  match obj {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if f.0 != key {
+          out.push(f)
+        }
+      }
+      out.push((key, v))
+      base_codec::json_obj(out)
+    }
+    _ => obj
+  }
+}
+
 fn comma_op_path(method : String, path : String) -> Option[String] {
   let parts = path.split("/")
   if parts.length() < 5 || parts[1] != "v1" || parts[2] != "workspaces" || parts[3] == "" {

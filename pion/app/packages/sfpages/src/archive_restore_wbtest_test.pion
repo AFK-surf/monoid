@@ -15,19 +15,22 @@ fn restore_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
 }
 
 ///|
-/// The archive page of one chat, 390 across, every call held until `answer` answers it: the Tester and the calls held.
-fn restore_page() -> (ui::Tester, Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)]) {
+/// The archive page of one chat, 390 across unless said (`w`), every call held until `answer` answers it: the Tester and
+/// the calls held. The chat `deletable` or not, archived at `clock`; what is on its way as `doing` says.
+fn restore_page(w? : Double, deletable? : Bool, clock? : String, doing? : signals::Signal[Option[codec::Json]]) -> (ui::Tester, Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)]) {
   reset()
   settings::reset()
   sfbase::reset()
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
   let held : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let w = w.unwrap_or(390.0)
   let src = sfbase::made_source(topic=fn(name, _) {
+    if name == "doing" && doing is Some(d) { return d.get() }
     if name != "archive" {
       return Option::None
     }
-    let item = restore_obj([("station", codec::Json::String("ws-a/st")), ("id", codec::Json::String("a1")), ("session", codec::Json::String("a1")), ("thread", codec::Json::Null), ("title", codec::Json::String("发布前检查")), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("")), ("how", codec::Json::String("")), ("deletable", codec::Json::False)])
+    let item = restore_obj([("station", codec::Json::String("ws-a/st")), ("id", codec::Json::String("a1")), ("session", codec::Json::String("a1")), ("thread", codec::Json::Null), ("title", codec::Json::String("发布前检查")), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String(clock.unwrap_or(""))), ("how", codec::Json::String("")), ("deletable", if deletable == Some(true) { codec::Json::True } else { codec::Json::False })])
     Some(restore_obj([
       ("days", codec::Json::Array([restore_obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array([item]))])])),
       ("errors", codec::Json::Array([])),
@@ -39,7 +42,7 @@ fn restore_page() -> (ui::Tester, Array[(String, codec::Json, (Result[codec::Jso
       ("tags", codec::Json::Array([])),
     ]))
   }, call=fn(name, params, done) { held.push((name, params, done)) })
-  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=800.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfpages/archive_restore_wbtest.pion:40@stillfail")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=800.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfpages/archive_restore_wbtest.pion:40@stillfail")
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.box(fn(p) {
@@ -47,7 +50,7 @@ fn restore_page() -> (ui::Tester, Array[(String, codec::Json, (Result[codec::Jso
       let here = fn() { settings::here_of(core, "ws-a", "A") }
       p.grow(.Is(1.0), loc="src/sfpages/archive_restore_wbtest.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/archive_restore_wbtest.pion@stillfail") |> ignore
       let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
-      archive_node(p, src, core, here, on_back=core.pop, frame=frame, width=fn() { 390.0 })
+      archive_node(p, src, core, here, on_back=core.pop, frame=frame, width=fn() { w })
     }, loc="src/sfpages/archive_restore_wbtest.pion@stillfail")
     |> ignore
     sf::presented_nodes(root, loc="src/sfpages/archive_restore_wbtest.pion@stillfail")
@@ -94,4 +97,44 @@ test "恢复 the station refuses is said refused after it was said put back" {
   t.draw()
   let refused = sf::t("android-misc.act.failed", args=[("what", sf::t("android-misc.archive.restoreWhat")), ("error", "不在了")])
   if sfbase::toast_words() != refused { panic("its no said: " + sfbase::toast_words()) }
+}
+
+///|
+test "an archived chat's 恢复 or 删除 on its way, on a phone's page and a wide one: a spinner where its icon was, its red mark there for a moment where it failed; the other's icon quiet till it is answered; both keys, its title and when it was archived where they were on every frame, neither key pressed till then" {
+  for w in [390.0, 900.0] {
+    for it in [("restoreNamed", "chat.archive", "session"), ("deleteNamed", "session.delete", "key")] {
+      let (name, call, of) = it
+      let tag = "\{name} at \{w}"
+      let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+      let (t, held) = restore_page(w=w, deletable=true, clock="12:30", doing=doing)
+      t.run_for(ui::move_most_ms)
+      let named = fn(name : String) { sf::t("android-misc.archive." + name, args=[("title", "发布前检查")]) }
+      let keys = [named("restoreNamed"), named("deleteNamed")]
+      let places = fn() { collections::arr_concat(collections::arr_map(keys, fn(k) { t.get(.Button, label=k).rect }), collections::arr_map(["发布前检查", "12:30"], fn(s) { collections::opt_unwrap(t.rect_of(s)) })) }
+      let at = places()
+      guard aw_key_shows(t, named(name)) is (Some(icon), Option::None) else { panic(tag + ": at rest, not its icon alone") }
+      let other = if name == "restoreNamed" { at[1] } else { at[0] }
+      let (beside, clear) = (aw_shows(t, other), aw_clear(t, other))
+      let on = restore_obj([("station", codec::Json::String("ws-a/st")), (of, codec::Json::String("a1"))])
+      doing.set(aw_doing(call, on))
+      aw_still(t, at, places, tag + " on its way")
+      guard aw_key_shows(t, named(name)) is (Option::None, Some(turning)) else { panic(tag + ": on its way, not a spinner alone") }
+      aw_there(icon, turning, tag + " on its way")
+      if aw_shows(t, other) != beside || aw_clear(t, other) >= clear { panic(tag + " on its way: the other's not its icon where it was, or not quiet") }
+      let asked = held.length()
+      for k in keys {
+        if !t.get(.Button, label=k).disabled { panic("\{tag} on its way: \{k} not said so") }
+        t.click(.Button, label=k)
+      }
+      t.run_for(ui::move_most_ms)
+      if held.length() != asked || places() != at { panic(tag + " on its way: pressed, something asked or shown") }
+      doing.set(aw_doing(call, on, failed=true))
+      aw_still(t, at, places, tag + " failed")
+      guard aw_key_shows(t, named(name)) is (Some(mark), Option::None) && collections::arr_any(t.drawn_shapes(), fn(s) { s.5 == sf::theme().p.red }) else { panic(tag + ": failed, not its red mark alone") }
+      aw_there(icon, mark, tag + " failed")
+      doing.set(Option::None)
+      aw_still(t, at, places, tag + " a moment after")
+      if aw_key_shows(t, named(name)) != (Some(icon), Option::None) || aw_clear(t, other) != clear { panic(tag + ": a moment after, not its icon alone, or the other's quiet still") }
+    }
+  }
 }

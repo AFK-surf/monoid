@@ -44,7 +44,7 @@ test "station rows batch: either subscription can go first and a held host is no
       srm_must(rec.looked && rec.written.is_none() && !rec.pending && rec.turn == 0L, "only a disk read")
       srm_must(core.host_reading(st).is_none() && present::cj_is_obj(rec.value) == (i < 4), "missing host and kept hosts")
     }
-    srm_must(mt_rows(core.db, "SELECT address FROM station_fit").length() == 4, "missing fits filled")
+    srm_must(mt_rows(core.db, "SELECT address FROM station_fit WHERE shapes = '" + store::OVERVIEW_FIT_KEY + "'").length() == 4, "missing fits filled")
     dbs.dispose()
   }
 }

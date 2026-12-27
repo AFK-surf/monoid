@@ -199,11 +199,11 @@ fn saved_key_chat(station : String, key : String, name : String) -> String {
 }
 
 ///|
-fn saved_key_drive(station : String, root : String, path : String, mtime : Double) -> String {
+fn saved_key_drive(station : String, root : String, path : String, size : Double, mtime : Double) -> String {
   if station == "" || root == "" {
     ""
   } else {
-    "drive\n" + station + "\n" + root + "\n" + path + "\n" + mtime.to_int64().to_string()
+    "drive\n" + station + "\n" + root + "\n" + path + "\n" + size.to_int64().to_string() + "\n" + mtime.to_int64().to_string()
   }
 }
 
@@ -508,7 +508,7 @@ fn take_ready(src : Source, listed : ImmArray[core_bus::TypedDownload]) -> Unit 
         Ok(a) if settings::flag(Some(a), "taken") => {
           let saved_key = match d.root {
             _ if d.zip => ""
-            Some(root) if root != "" => saved_key_drive(d.station, root, d.path.unwrap_or(""), settings::number(Some(a), "mtime"))
+            Some(root) if root != "" => saved_key_drive(d.station, root, d.path.unwrap_or(""), d.size.to_double(), settings::number(Some(a), "mtime"))
             _ => saved_key_chat(d.station, d.key.unwrap_or(""), d.name)
           }
           let purpose = d.purpose.unwrap_or("")

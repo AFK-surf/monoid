@@ -6,6 +6,7 @@
 // station's own list then shown alone, its owners never taken.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// One of the viewer's workspaces as its `/v1/me` says it (`xshare.ts` `Place`).
@@ -133,15 +134,15 @@ pub fn membership_rig_only(env : MembershipsEnv, address : String) -> Bool {
 }
 
 /// `ownersOf`: the owners a cloud's item names, those with a name or an email.
-fn mv_owners_of(raw : Option[Array[base_codec::Json]]) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
+fn mv_owners_of(raw : Option[Array[base_codec::Json]]) -> Array[core_bus::TypedWorkspaceOwner] {
+  let out : Array[core_bus::TypedWorkspaceOwner] = []
   match raw {
     Some(xs) => {
       for i in 0..<xs.length() {
         let name = mv_str(xs[i], "name").unwrap_or("")
         let email = mv_str(xs[i], "email").unwrap_or("")
         if name != "" || email != "" {
-          out.push((name, email))
+          out.push(core_bus::TypedWorkspaceOwner::{ name, email })
         }
       }
     }
@@ -151,8 +152,8 @@ fn mv_owners_of(raw : Option[Array[base_codec::Json]]) -> Array[(String, String)
 }
 
 /// `workspaceOwnersFromHeld`: the owners of a workspace as its view held lists its members.
-fn mv_owners_held(env : MembershipsEnv, ws : String) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
+fn mv_owners_held(env : MembershipsEnv, ws : String) -> Array[core_bus::TypedWorkspaceOwner] {
+  let out : Array[core_bus::TypedWorkspaceOwner] = []
   let v = match (env.workspace)(ws) {
     Some(v) => v
     None => return out
@@ -169,7 +170,7 @@ fn mv_owners_held(env : MembershipsEnv, ws : String) -> Array[(String, String)] 
     let name = mv_str(m, "name").unwrap_or("")
     let email = mv_str(m, "email").unwrap_or("")
     if name != "" || email != "" {
-      out.push((name, email))
+      out.push(core_bus::TypedWorkspaceOwner::{ name, email })
     }
   }
   out
@@ -185,23 +186,13 @@ fn mv_format_owner(name : String, email : String) -> String {
   if n != "" { n } else { e }
 }
 
-fn mv_owners_text(owners : Array[(String, String)]) -> String {
+fn mv_owners_text(owners : Array[core_bus::TypedWorkspaceOwner]) -> String {
   let parts : Array[String] = []
-  for i in 0..<owners.length() {
-    let s = mv_format_owner(owners[i].0, owners[i].1)
-    if s != "" {
-      parts.push(s)
-    }
+  for o in owners {
+    let s = mv_format_owner(o.name, o.email)
+    if s != "" { parts.push(s) }
   }
   parts.join(", ")
-}
-
-fn mv_owners_json(owners : Array[(String, String)]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<owners.length() {
-    out.push(base_codec::json_obj([("name", base_codec::json_str(owners[i].0)), ("email", base_codec::json_str(owners[i].1))]))
-  }
-  base_codec::json_arr(out)
 }
 
 /// What a workspace is to the station, in a line (`core-views.memberships.*`).
@@ -216,21 +207,13 @@ fn mv_line(lang : String, home : Bool, tasks : Bool) -> String {
   i18n::tr(lang, key)
 }
 
+fn mv_nonempty(s : Option[String]) -> Option[String] {
+  match s { Some(v) if v != "" => Some(v); _ => None }
+}
+
 /// `markOf`: the viewer's own workspace's mark, none for one not theirs.
-fn mv_mark(out : Array[(String, base_codec::Json)], p : Option[MembershipPlace]) -> Unit {
-  match p {
-    Some(place) => {
-      match place.emoji {
-        Some(e) => if e != "" { out.push(("emoji", base_codec::json_str(e))) }
-        None => ()
-      }
-      match place.icon {
-        Some(i) => if i != "" { out.push(("icon", base_codec::json_str(i))) }
-        None => ()
-      }
-    }
-    None => ()
-  }
+fn mv_mark(p : Option[MembershipPlace]) -> (Option[String], Option[String]) {
+  match p { Some(pl) => (mv_nonempty(pl.emoji), mv_nonempty(pl.icon)); None => (None, None) }
 }
 
 fn mv_mixed_places(v : base_codec::Json, id : String) -> Option[Array[base_codec::Json]] {
@@ -303,22 +286,14 @@ fn mv_cloud_list(env : MembershipsEnv, ws : String, id : String, v : base_codec:
 }
 
 /// `mapCloudMembership`: one item of the cloud's list as the page shows it (its peers' names and owners alone).
-fn mv_cloud_item(env : MembershipsEnv, here : String, address : String, w : base_codec::Json) -> Option[base_codec::Json] {
+fn mv_cloud_item(env : MembershipsEnv, here : String, address : String, w : base_codec::Json) -> Option[core_bus::TypedStationMembership] {
   let raw_ws = mv_str(w, "workspace")
   let is_here = mv_true(w, "here") || raw_ws == Some(here)
   let workspace = if is_here { here } else { raw_ws.unwrap_or("") }
-  let name_raw = match mv_str(w, "workspace_name") {
-    Some(s) => Some(s)
-    None => mv_str(w, "workspaceName")
-  }
+  let name_raw = match mv_str(w, "workspace_name") { Some(s) => Some(s); None => mv_str(w, "workspaceName") }
   let place = if workspace != "" { mv_place(env.places, workspace) } else { None }
-  let name = match place {
-    Some(p) => p.name
-    None => name_raw.unwrap_or(workspace)
-  }
-  if name == "" {
-    return None
-  }
+  let name = match place { Some(p) => p.name; None => name_raw.unwrap_or(workspace) }
+  if name == "" { return None }
   let home = mv_true(w, "home")
   let raw_mode = mv_str(w, "mode")
   let mode : Option[String] = if is_here {
@@ -329,66 +304,46 @@ fn mv_cloud_item(env : MembershipsEnv, here : String, address : String, w : base
     None
   }
   let raw_owners = mv_owners_of(mv_list(w, "owners"))
-  let owners = if raw_owners.length() > 0 { raw_owners } else if is_here { mv_owners_held(env, here) } else { [] }
-  let out : Array[(String, base_codec::Json)] = [
-    ("workspace", base_codec::json_str(workspace)),
-    ("name", base_codec::json_str(name)),
-  ]
-  mv_mark(out, place)
-  out.push(("stationName", base_codec::json_str("")))
-  out.push(("home", base_codec::json_bool(home)))
-  out.push(("here", base_codec::json_bool(is_here)))
-  match mode {
-    Some(m) => out.push(("mode", base_codec::json_str(m)))
-    None => ()
+  let owners_list = if raw_owners.length() > 0 { raw_owners } else if is_here { mv_owners_held(env, here) } else { [] }
+  let (emoji, icon) = mv_mark(place)
+  let (owners, owners_text) = if owners_list.length() > 0 {
+    let text = mv_owners_text(owners_list)
+    (Some(core_bus::Rows::of(owners_list)), Some(text))
+  } else {
+    (None, None)
   }
-  out.push(("line", base_codec::json_str(mv_line(env.lang, home, mode == Some("tasks")))))
-  if owners.length() > 0 {
-    out.push(("owners", mv_owners_json(owners)))
-    out.push(("ownersText", base_codec::json_str(mv_owners_text(owners))))
-  }
-  Some(base_codec::json_obj(out))
+  Some(core_bus::TypedStationMembership::{
+    workspace, name, emoji, icon, station_name: "", home, here: is_here, mode,
+    line: mv_line(env.lang, home, mode == Some("tasks")), owners, owners_text,
+  })
 }
 
 /// `mapStationMembership`: one item of the station's own `GET /workspaces` (its owners never taken).
-fn mv_station_item(env : MembershipsEnv, here : String, w : base_codec::Json) -> Option[base_codec::Json] {
-  let workspace = match mv_str(w, "workspace") {
-    Some(s) => s
-    None => return None
-  }
+fn mv_station_item(env : MembershipsEnv, here : String, w : base_codec::Json) -> Option[core_bus::TypedStationWorkspace] {
+  let workspace = match mv_str(w, "workspace") { Some(s) => s; None => return None }
   let place = mv_place(env.places, workspace)
   let home = mv_true(w, "home")
   let tasks = mv_str(w, "mode") == Some("tasks")
-  let name = match place {
-    Some(p) => p.name
-    None => mv_str(w, "workspaceName").unwrap_or(workspace)
+  let name = match place { Some(p) => p.name; None => mv_str(w, "workspaceName").unwrap_or(workspace) }
+  let (emoji, icon) = mv_mark(place)
+  Some(core_bus::TypedStationWorkspace::{
+    workspace, name, emoji, icon, station_name: mv_str(w, "name").unwrap_or(""), home, here: workspace == here,
+    mode: Some(if tasks { "tasks" } else { "full" }), line: mv_line(env.lang, home, tasks),
+  })
+}
+
+fn mv_ws_as_membership(w : core_bus::TypedStationWorkspace) -> core_bus::TypedStationMembership {
+  core_bus::TypedStationMembership::{
+    workspace: w.workspace, name: w.name, emoji: w.emoji, icon: w.icon, station_name: w.station_name,
+    home: w.home, here: w.here, mode: w.mode, line: w.line, owners: None, owners_text: None,
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("workspace", base_codec::json_str(workspace)),
-    ("name", base_codec::json_str(name)),
-  ]
-  mv_mark(out, place)
-  out.push(("stationName", base_codec::json_str(mv_str(w, "name").unwrap_or(""))))
-  out.push(("home", base_codec::json_bool(home)))
-  out.push(("here", base_codec::json_bool(workspace == here)))
-  out.push(("mode", base_codec::json_str(if tasks { "tasks" } else { "full" })))
-  out.push(("line", base_codec::json_str(mv_line(env.lang, home, tasks))))
-  Some(base_codec::json_obj(out))
 }
 
 /// The home workspace first, the rest in their order (`sort` by `home`, which keeps the order of equals).
-fn mv_home_first(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<xs.length() {
-    if mv_true(xs[i], "home") {
-      out.push(xs[i])
-    }
-  }
-  for i in 0..<xs.length() {
-    if !mv_true(xs[i], "home") {
-      out.push(xs[i])
-    }
-  }
+fn mv_home_first[T](xs : Array[T], is_home : (T) -> Bool) -> Array[T] {
+  let out : Array[T] = []
+  for x in xs { if is_home(x) { out.push(x) } }
+  for x in xs { if !is_home(x) { out.push(x) } }
   out
 }
 
@@ -400,15 +355,10 @@ fn mv_held_old(held : Option[base_codec::Json]) -> Bool {
 }
 
 /// `stationWorkspacesOf`: what the station itself said, none where nothing was read or it is from before.
-fn mv_station_workspaces(env : MembershipsEnv, here : String, mixed : Option[Array[base_codec::Json]]) -> Option[Array[base_codec::Json]] {
-  let h = match env.held {
-    Some(h) => h
-    None => return None
-  }
-  if mv_true(h, "old") {
-    return None
-  }
-  let list : Array[base_codec::Json] = []
+fn mv_station_workspaces(env : MembershipsEnv, here : String, mixed : Option[Array[base_codec::Json]]) -> Option[Array[core_bus::TypedStationWorkspace]] {
+  let h = match env.held { Some(h) => h; None => return None }
+  if mv_true(h, "old") { return None }
+  let list : Array[core_bus::TypedStationWorkspace] = []
   let raw = mv_list(h, "workspaces").unwrap_or([])
   // The online station can report additional peers alongside the cloud list.
   let allowed = match mixed {
@@ -423,124 +373,62 @@ fn mv_station_workspaces(env : MembershipsEnv, here : String, mixed : Option[Arr
     None => None
   }
   for i in 0..<raw.length() {
-    if allowed is Some(ids) {
-      if ids.get(mv_str(raw[i], "workspace").unwrap_or("")).is_none() { continue }
-    }
-    match mv_station_item(env, here, raw[i]) {
-      Some(m) => list.push(m)
-      None => ()
-    }
+    if allowed is Some(ids) && ids.get(mv_str(raw[i], "workspace").unwrap_or("")).is_none() { continue }
+    if mv_station_item(env, here, raw[i]) is Some(m) { list.push(m) }
   }
-  Some(mv_home_first(list))
+  Some(mv_home_first(list, fn(w) { w.home }))
+}
+
+fn mv_empty(loading : Bool) -> core_bus::TypedMembershipsView {
+  core_bus::TypedMembershipsView::{
+    manages: loading, loading, error: None, unavailable: None, can_join: false,
+    workspaces: core_bus::Rows::of([]), station_workspaces: None,
+  }
 }
 
 /// The `memberships` topic's value for `address` (`MembershipsView`).
-pub fn project_memberships(env : MembershipsEnv, address : String) -> base_codec::Json {
-  let none = fn(loading : Bool) -> Array[(String, base_codec::Json)] {
-    [
-      ("manages", base_codec::json_bool(loading)),
-      ("loading", base_codec::json_bool(loading)),
-      ("canJoin", base_codec::json_bool(false)),
-      ("workspaces", base_codec::json_arr([])),
-    ]
-  }
-  if !membership_manages(env, address) {
-    return base_codec::json_obj(none(false))
-  }
-  let (here, id) = match membership_address(address) {
-    Some(pair) => pair
-    None => return base_codec::json_obj(none(false))
-  }
+pub fn project_memberships(env : MembershipsEnv, address : String) -> core_bus::TypedMembershipsView {
+  if !membership_manages(env, address) { return mv_empty(false) }
+  let (here, id) = match membership_address(address) { Some(pair) => pair; None => return mv_empty(false) }
   let rig_only = membership_rig_only(env, address)
-  let v = match (env.workspace)(here) {
-    Some(v) if mv_is_obj(v) => v
-    _ => return base_codec::json_obj(none(true))
-  }
+  let v = match (env.workspace)(here) { Some(v) if mv_is_obj(v) => v; _ => return mv_empty(true) }
   let mixed = mv_mixed_places(v, id)
   let station_ws = if rig_only { None } else { mv_station_workspaces(env, here, mixed) }
   match mv_cloud_list(env, here, id, v, mixed) {
     Some(cloud_ws) => {
-      let items : Array[base_codec::Json] = []
+      let items : Array[core_bus::TypedStationMembership] = []
       for i in 0..<cloud_ws.length() {
-        match mv_cloud_item(env, here, address, cloud_ws[i]) {
-          Some(m) => items.push(m)
-          None => ()
-        }
+        if mv_cloud_item(env, here, address, cloud_ws[i]) is Some(m) { items.push(m) }
       }
-      let can_join = if rig_only {
-        false
-      } else {
-        match env.held {
-          None => true
-          Some(h) => if mv_true(h, "old") { false } else { mv_true(h, "canJoin") }
-        }
+      let can_join = if rig_only { false } else {
+        match env.held { None => true; Some(h) => !mv_true(h, "old") && mv_true(h, "canJoin") }
       }
-      let out : Array[(String, base_codec::Json)] = [
-        ("manages", base_codec::json_bool(true)),
-        ("loading", base_codec::json_bool(false)),
-        ("canJoin", base_codec::json_bool(can_join)),
-        ("workspaces", base_codec::json_arr(mv_home_first(items))),
-      ]
-      match station_ws {
-        Some(sw) => out.push(("stationWorkspaces", base_codec::json_arr(sw)))
-        None => ()
+      return core_bus::TypedMembershipsView::{
+        manages: true, loading: false, error: None, unavailable: None, can_join,
+        workspaces: core_bus::Rows::of(mv_home_first(items, fn(m) { m.home })),
+        station_workspaces: match station_ws { Some(sw) => Some(core_bus::Rows::of(sw)); None => None },
       }
-      return base_codec::json_obj(out)
     }
     None => ()
   }
   // A cloud from before `station_memberships`: the whole list is said to be unavailable, never a part shown as whole
   // (nor a rig's made up).
-  let unavailable = i18n::tr(env.lang, "core-views.memberships.unavailable")
+  let unavailable = Some(i18n::tr(env.lang, "core-views.memberships.unavailable"))
   if rig_only {
-    return base_codec::json_obj([
-      ("manages", base_codec::json_bool(true)),
-      ("loading", base_codec::json_bool(false)),
-      ("canJoin", base_codec::json_bool(false)),
-      ("unavailable", base_codec::json_str(unavailable)),
-      ("workspaces", base_codec::json_arr([])),
-    ])
+    return core_bus::TypedMembershipsView::{ ..mv_empty(false), manages: true, unavailable }
   }
   match env.held {
-    None => {
-      let out : Array[(String, base_codec::Json)] = [
-        ("manages", base_codec::json_bool(true)),
-        ("loading", base_codec::json_bool(env.error.is_none())),
-        ("canJoin", base_codec::json_bool(false)),
-        ("workspaces", base_codec::json_arr([])),
-        ("unavailable", base_codec::json_str(unavailable)),
-      ]
-      match env.error {
-        Some(e) => out.push(("error", base_codec::json_str(e)))
-        None => ()
+    None => core_bus::TypedMembershipsView::{ ..mv_empty(false), manages: true, loading: env.error.is_none(), error: env.error, unavailable }
+    Some(_) if mv_held_old(env.held) =>
+    core_bus::TypedMembershipsView::{ ..mv_empty(false), manages: true, unavailable, error: Some(i18n::tr(env.lang, "core-misc.join.oldStation")) }
+    Some(h) => {
+      let sw = station_ws.unwrap_or([])
+      let ms : Array[core_bus::TypedStationMembership] = []
+      for w in sw { ms.push(mv_ws_as_membership(w)) }
+      core_bus::TypedMembershipsView::{
+        manages: true, loading: false, error: env.error, unavailable, can_join: mv_true(h, "canJoin"),
+        workspaces: core_bus::Rows::of(ms), station_workspaces: Some(core_bus::Rows::of(sw)),
       }
-      base_codec::json_obj(out)
-    }
-    Some(_) =>
-    if mv_held_old(env.held) {
-      base_codec::json_obj([
-        ("manages", base_codec::json_bool(true)),
-        ("loading", base_codec::json_bool(false)),
-        ("canJoin", base_codec::json_bool(false)),
-        ("workspaces", base_codec::json_arr([])),
-        ("unavailable", base_codec::json_str(unavailable)),
-        ("error", base_codec::json_str(i18n::tr(env.lang, "core-misc.join.oldStation"))),
-      ])
-    } else {
-      let ws_list = base_codec::json_arr(station_ws.unwrap_or([]))
-      let out : Array[(String, base_codec::Json)] = [
-        ("manages", base_codec::json_bool(true)),
-        ("loading", base_codec::json_bool(false)),
-        ("canJoin", base_codec::json_bool(match env.held { Some(h) => mv_true(h, "canJoin"); None => false })),
-        ("unavailable", base_codec::json_str(unavailable)),
-        ("workspaces", ws_list),
-        ("stationWorkspaces", ws_list),
-      ]
-      match env.error {
-        Some(e) => out.push(("error", base_codec::json_str(e)))
-        None => ()
-      }
-      base_codec::json_obj(out)
     }
   }
 }

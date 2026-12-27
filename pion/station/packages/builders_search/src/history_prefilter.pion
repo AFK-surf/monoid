@@ -19,9 +19,9 @@ import "base_codec"
 import "builders_core"
 import "host_shim"
 
-pub let PREFILTER_MAX_BYTES : Int = 16777216
+pub let PREFILTER_MAX_BYTES : Int = 33554432
 
-pub let PREFILTER_MAX_ENTRIES : Int = 4096
+pub let PREFILTER_MAX_ENTRIES : Int = 16384
 
 pub let PREFILTER_RACY_WINDOW_MS : Int64 = 2000L
 
@@ -100,7 +100,7 @@ pub enum HistPrefilterWarmOutcome {
 }
 
 fn is_valid_bloom_byte_len(len : Int) -> Bool {
-  len == 512 || len == 4096 || len == 8192
+  len == 512 || len == 4096 || len == 8192 || len == 16384
 }
 
 fn is_valid_hist_stamp(stamp : HistFileStamp) -> Bool {
@@ -169,19 +169,22 @@ fn bloom_has_trigram(bits : Bytes, bit_mask : Int, g : Int) -> Bool {
 }
 
 /// Adaptive bitmap byte length (all power-of-two bit counts):
-/// `< 32 KiB` -> `512 B`, `< 1 MiB` -> `4 KiB`, `>= 1 MiB` -> `8 KiB`.
+/// `< 16 KiB` -> `512 B`, `16..128 KiB` -> `4 KiB`, `128..384 KiB` -> `8 KiB`, `>= 384 KiB` -> `16 KiB`.
+/// `.zst` uses `16x` expansion factor (aligned with `BLOCK_FILTER_PACKED_TIMES`).
 fn bloom_byte_len_for_stamp(stamp : HistFileStamp) -> Int {
   let effective_size = if stamp.is_zst {
-    if stamp.size >= 262144L { 1048576L } else { stamp.size * 4L }
+    if stamp.size >= 65536L { 1048576L } else { stamp.size * 16L }
   } else {
     stamp.size
   }
-  if effective_size < 32768L {
+  if effective_size < 16384L {
     512
-  } else if effective_size < 1048576L {
+  } else if effective_size < 131072L {
     4096
-  } else {
+  } else if effective_size < 393216L {
     8192
+  } else {
+    16384
   }
 }
 
@@ -244,7 +247,7 @@ fn BloomBuilder::feed(self : BloomBuilder, text : String) -> Unit {
   }
 }
 
-fn has_utf8_fffd(b : Bytes) -> Bool {
+fn has_utf8_fffd(b : ImmBytes) -> Bool {
   let n = b.length()
   let mut i = 0
   while i + 2 < n {
@@ -259,7 +262,7 @@ fn has_utf8_fffd(b : Bytes) -> Bool {
 }
 
 /// Returns `true` if `form_bytes` may exist in `bits`, or `false` if definitively absent.
-fn bloom_may_match_bytes(bits : Bytes, bit_mask : Int, form_bytes : Bytes) -> Bool {
+fn bloom_may_match_bytes(bits : Bytes, bit_mask : Int, form_bytes : ImmBytes) -> Bool {
   let n = form_bytes.length()
   if n < 3 || has_utf8_fffd(form_bytes) {
     return true
@@ -293,7 +296,7 @@ fn bloom_may_match_matcher(bits : Bytes, bit_mask : Int, m : WordMatcher) -> Boo
     }
     WordMatcher::Exact(forms) => {
       for i in 0..<forms.length() {
-        if bloom_may_match_bytes(bits, bit_mask, forms[i].to_bytes()) {
+        if bloom_may_match_bytes(bits, bit_mask, ImmBytes::from_string(forms[i])) {
           return true
         }
       }
@@ -303,7 +306,7 @@ fn bloom_may_match_matcher(bits : Bytes, bit_mask : Int, m : WordMatcher) -> Boo
 }
 
 /// Zero-false-negative conjunction check across all remaining `WordMatcher`s.
-fn bloom_may_match_all(bits : Bytes, bit_mask : Int, matchers : Array[WordMatcher]) -> Bool {
+fn bloom_may_match_all(bits : Bytes, bit_mask : Int, matchers : ImmArray[WordMatcher]) -> Bool {
   for i in 0..<matchers.length() {
     if !bloom_may_match_matcher(bits, bit_mask, matchers[i]) {
       return false
@@ -472,7 +475,7 @@ fn BloomCache::stats(self : BloomCache) -> HistPrefilterStats {
 /// - `Some(true)`: cache hit and `!bloom_may_match_all` (definitely absent; caller may skip file).
 /// - `Some(false)`: cache hit and `bloom_may_match_all` (may match; caller scans without rebuilding).
 /// - `None`: cache miss or stale stamp (caller scans directly and enqueues path for off-path warming).
-fn BloomCache::lookup_skip(self : BloomCache, path : String, stamp : HistFileStamp, matchers : Array[WordMatcher]) -> Option[Bool] {
+fn BloomCache::lookup_skip(self : BloomCache, path : String, stamp : HistFileStamp, matchers : ImmArray[WordMatcher]) -> Option[Bool] {
   let idx = match self.index.get(path) {
     Some(i) => i
     None => {
@@ -566,6 +569,23 @@ pub fn clear_history_prefilter_cache() -> Unit {
   HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Unit { c.clear() })
 }
 
+/// Removes `path` from the in-memory global prefilter cache, returning true if an entry existed.
+pub fn hist_prefilter_remove(path : String) -> Bool {
+  if path == "" || !hist_prefilter_has_entries() {
+    return false
+  }
+  HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Bool {
+    match c.index.get(path) {
+      Some(idx) => {
+        c.remove_idx(idx)
+        c.sync_entry_count()
+        true
+      }
+      None => false
+    }
+  })
+}
+
 pub fn history_prefilter_stats() -> HistPrefilterStats {
   HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> HistPrefilterStats { c.stats() })
 }
@@ -577,8 +597,9 @@ fn hist_prefilter_has_matching_stamp(path : String, stamp : HistFileStamp) -> Bo
 }
 
 fn hist_prefilter_insert(path : String, stamp : HistFileStamp, bb : BloomBuilder) -> Unit {
+  let owned_bits = copy_bytes(bb.bits)
   HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Unit {
-    c.insert(path, stamp, bb)
+    c.insert_bits(path, stamp, move owned_bits)
   })
 }
 
@@ -595,7 +616,7 @@ pub fn hist_prefilter_import_entry(path : String, stamp : HistFileStamp, bits : 
   }
   let owned_bits = copy_bytes(bits)
   HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Unit {
-    c.insert_bits(path, stamp, owned_bits)
+    c.insert_bits(path, stamp, move owned_bits)
   })
   true
 }
@@ -604,43 +625,61 @@ pub fn hist_prefilter_import_entry(path : String, stamp : HistFileStamp, bits : 
 
 struct HistWarmQueue {
   buf : Array[String]
+  runtimes : Array[String]
   mut head : Int
   mut len : Int
-  seen : Map[String, Bool]
+  seen : Map[String, Int]
 }
 
 fn HistWarmQueue::new() -> HistWarmQueue {
-  HistWarmQueue::{ buf: [], head: 0, len: 0, seen: Map::new() }
+  HistWarmQueue::{ buf: [], runtimes: [], head: 0, len: 0, seen: Map::new() }
 }
 
 fn HistWarmQueue::ensure_buf(self : HistWarmQueue) -> Unit {
   if self.buf.length() == 0 {
     for _ in 0..<PREFILTER_WARM_QUEUE_CAP {
       self.buf.push("")
+      self.runtimes.push("")
     }
   }
 }
 
-fn HistWarmQueue::push(self : HistWarmQueue, path : String) -> Unit {
-  if path == "" || self.len >= PREFILTER_WARM_QUEUE_CAP || self.seen.contains(path) {
+fn HistWarmQueue::push(self : HistWarmQueue, path : String, runtime : String) -> Unit {
+  if path == "" {
+    return
+  }
+  match self.seen.get(path) {
+    Some(idx) => {
+      if self.runtimes[idx] == "" && runtime != "" {
+        self.runtimes[idx] = own_str(runtime)
+      }
+      return
+    }
+    None => ()
+  }
+  if self.len >= PREFILTER_WARM_QUEUE_CAP {
     return
   }
   self.ensure_buf()
   let owned = own_str(path)
+  let owned_rt = if runtime == "" { "" } else { own_str(runtime) }
   let tail = (self.head + self.len) % PREFILTER_WARM_QUEUE_CAP
   self.buf[tail] = owned
+  self.runtimes[tail] = owned_rt
   self.len = self.len + 1
-  self.seen.set(owned, true)
+  self.seen.set(owned, tail)
   HISTORY_PREFILTER_PENDING.store(self.len)
 }
 
-fn HistWarmQueue::pop(self : HistWarmQueue) -> Option[String] {
+fn HistWarmQueue::pop(self : HistWarmQueue) -> Option[(String, String)] {
   if self.len == 0 {
     return None
   }
   let idx = self.head
   let path = self.buf[idx]
+  let rt = self.runtimes[idx]
   self.buf[idx] = ""
+  self.runtimes[idx] = ""
   self.head = (idx + 1) % PREFILTER_WARM_QUEUE_CAP
   self.len = self.len - 1
   let _ = self.seen.remove(path)
@@ -648,13 +687,14 @@ fn HistWarmQueue::pop(self : HistWarmQueue) -> Option[String] {
     self.head = 0
   }
   HISTORY_PREFILTER_PENDING.store(self.len)
-  Some(path)
+  Some((path, rt))
 }
 
 fn HistWarmQueue::clear(self : HistWarmQueue) -> Unit {
   if self.buf.length() > 0 {
     for i in 0..<self.buf.length() {
       self.buf[i] = ""
+      self.runtimes[i] = ""
     }
   }
   self.head = 0
@@ -667,24 +707,32 @@ let HISTORY_PREFILTER_PENDING : AtomicInt = AtomicInt::new(0)
 
 let HISTORY_PREFILTER_WARM_QUEUE : Mutex[HistWarmQueue] = Mutex::new(HistWarmQueue::new())
 
-/// Pure-memory O(1) bounded enqueue of a transcript path for off-path Bloom warming.
-/// Deduplicates active pending paths and silently drops new items when full (never blocks or grows).
-pub fn hist_prefilter_enqueue_warm(path : String) -> Unit {
+/// Pure-memory O(1) bounded enqueue of a transcript path (and optional runtime) for off-path warming.
+/// Deduplicates active pending paths, upgrades an empty runtime if a concrete one arrives later,
+/// and silently drops new items when full (never blocks or grows).
+pub fn hist_prefilter_enqueue_warm(path : String, runtime~ : String = "") -> Unit {
   if path == "" {
     return
   }
   HISTORY_PREFILTER_WARM_QUEUE.with_lock(fn(q : HistWarmQueue) -> Unit {
-    q.push(path)
+    q.push(path, runtime)
+  })
+}
+
+pub fn hist_prefilter_pop_warm_with_runtime() -> Option[(String, String)] {
+  if HISTORY_PREFILTER_PENDING.load() <= 0 {
+    return None
+  }
+  HISTORY_PREFILTER_WARM_QUEUE.with_lock(fn(q : HistWarmQueue) -> Option[(String, String)] {
+    q.pop()
   })
 }
 
 pub fn hist_prefilter_pop_warm() -> Option[String] {
-  if HISTORY_PREFILTER_PENDING.load() <= 0 {
-    return None
+  match hist_prefilter_pop_warm_with_runtime() {
+    Some((path, _)) => Some(path)
+    None => None
   }
-  HISTORY_PREFILTER_WARM_QUEUE.with_lock(fn(q : HistWarmQueue) -> Option[String] {
-    q.pop()
-  })
 }
 
 pub fn hist_prefilter_pending_count() -> Int {

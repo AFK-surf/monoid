@@ -117,7 +117,7 @@ export class DirectoryReferrals {
     if (this.#db.one("SELECT 1 AS x FROM referrals WHERE invitee_sub = ? AND inviter_sub = ?", by, sub)) fail(409, "referral_cycle");
     // A whole station enrolled once, even one taken out since, is a beginning already made.
     const began = this.#db.one("SELECT first_station_at FROM users WHERE sub = ?", sub)?.first_station_at != null;
-    if (admin || began || this.#host.standard(sub) || this.#db.one("SELECT 1 AS x FROM station_members WHERE enrolled_by = ? LIMIT 1", sub)) fail(403, "referral_ineligible");
+    if (admin || began || this.#host.standard(sub) || this.#db.one("SELECT 1 AS x FROM station_members WHERE enrolled_by = ? AND rig IS NULL LIMIT 1", sub)) fail(403, "referral_ineligible");
     this.#db.run("INSERT INTO referrals (invitee_sub, inviter_sub, code, claimed_at) VALUES (?, ?, ?, ?)", sub, by, code, nowSeconds());
     this.#host.adminChanged("users");
     return { ok: true, inviter_name: (inviter.name as string | null) ?? "" };

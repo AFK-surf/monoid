@@ -53,7 +53,8 @@ fn MeshStationTransport::adb_payload(self : MeshStationTransport, method_name : 
 /// is asked again on the link `pick` gives, at most `STATION_LOST_TRIES` times, again only while each it was asked on
 /// is closed; anything else (a refusal, a station too old, any status) is told as it came. The head taken is told with
 /// the link it came on and whether that was a standby way (`by_standby`), the link held for the station staying `link`.
-/// One asked again is raced as the first was only where `again`; else asked on the next link alone.
+/// One asked again is raced as the first was only where `again`; else asked on the next link alone. With `ways` it is a
+/// person's message (`message_ways.pion`): asked on a standby sooner, and another way looked for where there is none.
 fn MeshStationTransport::head_race_k(
   self : MeshStationTransport,
   link : mesh::Link,
@@ -63,6 +64,7 @@ fn MeshStationTransport::head_race_k(
   tries : Int,
   k : (effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit,
   again : Bool = false,
+  ways : Option[MessageWays] = None,
 ) -> Unit {
   let wait_alt = fn(
     m : mesh::Mesh,
@@ -83,8 +85,11 @@ fn MeshStationTransport::head_race_k(
       // (slow on its way: asked on a standby as well; with none, or no hedging, it ends as the primary fails)
       fn(rk : (effect::Exit[Option[mesh::Link]]) -> Unit) -> Unit {
         if hedge {
-          let standby_of = fn(l : mesh::Link) -> Option[mesh::Link] { m.standby(l) }
-          wait_standby_k(link, primary_failed, m.hedge_after(link), standby_of, fn(ex : effect::Exit[mesh::Link]) -> Unit {
+          let (after, standby_of) = match ways {
+            Some(w) => (m.late_after(link), w.standby_of(m, self.sh.rt))
+            None => (m.hedge_after(link), fn(l : mesh::Link) -> Option[mesh::Link] { m.standby(l) })
+          }
+          wait_standby_k(link, primary_failed, after, standby_of, fn(ex : effect::Exit[mesh::Link]) -> Unit {
             match ex {
               effect::Exit::Succeeded(l) => rk(effect::Exit::Succeeded(Some(l)))
               effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
@@ -103,7 +108,7 @@ fn MeshStationTransport::head_race_k(
       wk,
     )
   }
-  self.head_race_with_k(link, ask, pick, hedge, tries, wait_alt, k, again=again)
+  self.head_race_with_k(link, ask, pick, hedge, tries, wait_alt, k, again=again, ways=ways)
 }
 
 fn MeshStationTransport::head_race_with_k(
@@ -116,6 +121,7 @@ fn MeshStationTransport::head_race_with_k(
   wait_alt : (mesh::Mesh, effect::Deferred[effect::EffectError], (effect::Exit[Option[mesh::Link]]) -> Unit) -> Unit,
   k : (effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit,
   again : Bool = false,
+  ways : Option[MessageWays] = None,
 ) -> Unit {
   let on = fn(l : mesh::Link, out : effect::Exit[mesh::Reply]) -> effect::Exit[(mesh::Link, mesh::Reply, Bool)] {
     match out {
@@ -148,7 +154,7 @@ fn MeshStationTransport::head_race_with_k(
     }
     pick(fn(pex : effect::Exit[mesh::Link]) -> Unit {
       match pex {
-        effect::Exit::Succeeded(next) => self.head_race_k(next, ask, pick, hedge, tried + 1, k, again=again)
+        effect::Exit::Succeeded(next) => self.head_race_k(next, ask, pick, hedge, tried + 1, k, again=again, ways=ways)
         effect::Exit::Failed(e2) => k(effect::Exit::Failed(e2))
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       }
@@ -369,6 +375,9 @@ fn MeshStationTransport::request_hedged_k(
   let times_body = payload.length() >= mesh::speed_min_bytes
   let asked_at = [self.sh.rt.now()]
   let asked = [false]
+  let kept = send_kept(self.said.build, method_name, path, headers)
+  // (a long body is a transfer: it is asked as any other request, never sent again for taking its time)
+  let ways = if kept && !times_body { Some(self.message_ways(headers)) } else { None }
   let ask = fn(l : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit {
     if !may() {
       done(effect::Exit::Interrupted)
@@ -379,6 +388,10 @@ fn MeshStationTransport::request_hedged_k(
       _ => ()
     }
     asked[0] = true
+    match (ways, self.mesh_inst) {
+      (Some(w), Some(m)) => w.asked_on(m, l)
+      _ => ()
+    }
     link_request_head_k(l, method_name, path, sent, payload, trace, may, told, done)
   }
   let pick = fn(pk : (effect::Exit[mesh::Link]) -> Unit) -> Unit {
@@ -387,21 +400,26 @@ fn MeshStationTransport::request_hedged_k(
   let hedge = header_said(headers, NO_HEDGE_HEADER).is_none()
   self.head_race_k(link, ask, pick, hedge, 0, fn(ex : effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit {
     match ex {
-      effect::Exit::Succeeded((on, reply, _)) =>
-      reply_whole_k(reply, fn(rex : effect::Exit[HttpReply]) -> Unit {
-        match (rex, self.mesh_inst, if times_body { on.speed_key() } else { None }) {
-          (effect::Exit::Succeeded(_), Some(m), Some(wk)) => {
-            let ms = (self.sh.rt.now() - asked_at[0]).to_int()
-            m.note_speed(self.config.peer_id, wk, payload.length(), if ms < 1 { 1 } else { ms })
+      effect::Exit::Succeeded((on, reply, _)) => {
+        reply_whole_k(reply, fn(rex : effect::Exit[HttpReply]) -> Unit {
+          match (rex, ways) {
+            (effect::Exit::Succeeded(_), Some(w)) => w.answered_on(on)
+            _ => ()
           }
-          _ => ()
-        }
-        k(rex)
-      })
+          match (rex, self.mesh_inst, if times_body { on.speed_key() } else { None }) {
+            (effect::Exit::Succeeded(_), Some(m), Some(wk)) => {
+              let ms = (self.sh.rt.now() - asked_at[0]).to_int()
+              m.note_speed(self.config.peer_id, wk, payload.length(), if ms < 1 { 1 } else { ms })
+            }
+            _ => ()
+          }
+          k(rex)
+        })
+      }
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
-  }, again=send_kept(self.said.build, method_name, path, headers))
+  }, again=kept, ways=ways)
 }
 
 /// The station's `/events` stream opened on its link: its head raced (`head_race_k`), then read on the link it came

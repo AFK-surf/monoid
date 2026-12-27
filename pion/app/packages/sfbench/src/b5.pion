@@ -58,7 +58,6 @@ fn b5_json(v : codec::Json) -> base_codec::Json {
 ///|
 fn b5_values(n : Int, mode : String, chat : Int64, marks : Int64) -> Array[core_bus::CoreFrameKind] {
   let values : Array[core_bus::CoreFrameKind] = []
-  let memo = core_bus::ChatMemo::new()
   let who = jobj([("name",jstr("Ana")),("email",jstr("ana@example.com"))])
   let rows : Array[base_codec::Json] = []
   for i in 1..<n {
@@ -89,7 +88,8 @@ fn b5_values(n : Int, mode : String, chat : Int64, marks : Int64) -> Array[core_
     let fs = fields.copy()
     if mode == "page" { base_codec::json_obj_set(fs,"more",b5_json(codec::Json::True)) }
     base_codec::json_obj_set(fs,"messages",base_codec::Json::Arr(all))
-    let snap = core_bus::typed_chat_from_base(base_codec::Json::Obj(fs),memo)
+    let raw = base_codec::json_stringify(base_codec::Json::Obj(fs))
+    guard core_bus::view_read("chat", raw) is Some(core_bus::TypedView::Chat(snap)) else { panic("B5 typed chat decode failed") }
     values.push(core_bus::CoreFrameKind::Typed(chat,core_bus::TypedView::Chat(snap)))
     if mode == "marks" {
       for i in 0..<21 {
@@ -133,12 +133,8 @@ fn b5_run(name : String, opts : RunOptions, n : Int, width : Int, mode : String)
   }
   let old_lookup = sfbase::chats_typed_lookup.v
   let old_messages = sfbase::chat_typed_beside.v
-  let old_decode = sfbase::chat_typed_decode.v
-  let old_decode_prev = sfbase::chat_typed_decode_prev.v
   sfbase::chats_typed_lookup.v = core::typed_of
   sfbase::chat_typed_beside.v = core::typed_messages_beside
-  sfbase::chat_typed_decode.v = core::bus_json_to_codec
-  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
   let src = sfbase::Source::{..base,topic_read:fn(tname,params){
     if mode=="marks" && tname=="workspaceMarks" {
       let s = current().1.followed()
@@ -216,7 +212,5 @@ fn b5_run(name : String, opts : RunOptions, n : Int, width : Int, mode : String)
   core::typed_views(false)
   sfbase::chats_typed_lookup.v = old_lookup
   sfbase::chat_typed_beside.v = old_messages
-  sfbase::chat_typed_decode.v = old_decode
-  sfbase::chat_typed_decode_prev.v = old_decode_prev
   summarize_samples(name,opts.mode,w,h,scale,platform,fps,samples_of(drawn),path,[summarize_phase("apply",updates)])
 }

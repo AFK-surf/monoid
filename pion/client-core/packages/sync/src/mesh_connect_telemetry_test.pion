@@ -1,0 +1,94 @@
+// Tests for Pion ClientCore `mesh.connect` telemetry sanitization (`client_trace.pion`):
+// - Official relays from `/v1/me` keep their normalized host[:port] in `stillfail.relay` and `stillfail.via`.
+// - User-configured custom relays are ALWAYS sanitized to `"custom"` (never exposing domain or IP).
+// - `stillfail.stage` accepts only bounded stage enum values.
+// - Non-`mesh.connect` spans (`mesh.race`, `mesh.path`) continue to drop `relay`, `via`, `stage`.
+
+import "base_codec"
+import "effect"
+import "mesh"
+import "store"
+
+fn mct_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("mesh_connect_telemetry: " + msg)
+  }
+}
+
+test "mesh.connect telemetry sanitizes official vs custom relays, via, and bounded stage" {
+  let core = dp_core(effect::Runtime::new(), HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let me_json = "{\"user\":{\"sub\":\"u-1\"},\"workspaces\":[],\"relay_urls\":[\"https://35.217.153.225/\",\"https://zj1.relay.monoid.build:43340\"],\"relay_entries\":[\"https://app.monoid.build:443/\"]}"
+  let _ = store::put_account_doc(core.db, "me", me_json)
+
+  let tracer = core.client_mesh_trace()
+  // 1. Failed mesh.connect with mix of official and custom relays + bounded stage + invalid stage rejected.
+  let s1 = (tracer.start_fn)("mesh.connect", None)
+  (s1.own_fn)("relay", mesh::SpanValue::Str(
+    "https://35.217.153.225/ up, https://ZJ1.relay.monoid.build:43340/ down, https://app.monoid.build:443/ up, https://corp-secret.acme.internal:8443/ up, https://10.20.30.40:9000/ down",
+  ))
+  (s1.own_fn)("stage", mesh::SpanValue::Str("dial"))
+  (s1.own_fn)("stage", mesh::SpanValue::Str("free text secret.internal"))
+  (s1.fail_fn)()
+  (s1.end_fn)()
+
+  // 2. Successful mesh.connect via official relay.
+  let s2 = (tracer.start_fn)("mesh.connect", None)
+  (s2.own_fn)("relay", mesh::SpanValue::Str("none"))
+  (s2.own_fn)("via", mesh::SpanValue::Str("https://35.217.153.225:443/"))
+  (s2.end_fn)()
+
+  // 3. Successful mesh.connect via custom relay -> must report "custom" only.
+  let s3 = (tracer.start_fn)("mesh.connect", None)
+  (s3.own_fn)("via", mesh::SpanValue::Str("corp-secret.acme.internal:8443"))
+  (s3.end_fn)()
+
+  // 4. Non-mesh.connect span (`mesh.race`) must still drop relay/via/stage.
+  let s4 = (tracer.start_fn)("mesh.race", None)
+  (s4.own_fn)("relay", mesh::SpanValue::Str("https://35.217.153.225/ up"))
+  (s4.own_fn)("via", mesh::SpanValue::Str("35.217.153.225"))
+  (s4.own_fn)("stage", mesh::SpanValue::Str("dial"))
+  (s4.end_fn)()
+
+  let spans = core.take_client_spans()
+  mct_must(spans.length() == 4, "expected 4 spans, got " + spans.length().to_string())
+  let all_json = base_codec::json_stringify(base_codec::json_arr(spans))
+  mct_must(!all_json.contains("corp-secret"), "must never leak custom relay domain")
+  mct_must(!all_json.contains("10.20.30.40"), "must never leak custom relay IP")
+  mct_must(!all_json.contains("free text"), "must never leak non-enum stage")
+
+  let j1 = base_codec::json_stringify(spans[0])
+  mct_must(
+    j1.contains("35.217.153.225 up, zj1.relay.monoid.build:43340 down, app.monoid.build up, custom up, custom down"),
+    "s1 sanitized relay list: " + j1,
+  )
+  mct_must(j1.contains("\"stillfail.stage\"") && j1.contains("\"dial\""), "s1 kept bounded stage=dial: " + j1)
+
+  let j2 = base_codec::json_stringify(spans[1])
+  mct_must(j2.contains("\"stillfail.relay\"") && j2.contains("\"none\""), "s2 kept relay=none: " + j2)
+  mct_must(j2.contains("\"stillfail.via\"") && j2.contains("\"35.217.153.225\""), "s2 kept official via: " + j2)
+
+  let j3 = base_codec::json_stringify(spans[2])
+  mct_must(j3.contains("\"stillfail.via\"") && j3.contains("\"custom\""), "s3 sanitized custom via: " + j3)
+
+  let j4 = base_codec::json_stringify(spans[3])
+  mct_must(!j4.contains("stillfail.relay") && !j4.contains("stillfail.via") && !j4.contains("stillfail.stage"), "mesh.race drops connect-only attrs: " + j4)
+
+  core.stop()
+}
+
+test "mesh.connect telemetry fails closed to custom when /v1/me is not cached" {
+  let core = dp_core(effect::Runtime::new(), HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let tracer = core.client_mesh_trace()
+  let s = (tracer.start_fn)("mesh.connect", None)
+  (s.own_fn)("relay", mesh::SpanValue::Str("https://unknown.example.com/ up"))
+  (s.own_fn)("via", mesh::SpanValue::Str("unknown.example.com"))
+  (s.end_fn)()
+  let j = base_codec::json_stringify(core.take_client_spans()[0])
+  mct_must(!j.contains("unknown.example.com"), "never leaks host when /v1/me absent")
+  mct_must(j.contains("custom up") && j.contains("\"custom\""), "fails closed to custom: " + j)
+  core.stop()
+}

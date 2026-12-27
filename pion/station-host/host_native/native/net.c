@@ -272,31 +272,83 @@ hn_call *hn_start(const char *op, const char *json, size_t json_len, const void 
 
 #ifdef _WIN32
 // `wake` is a Winsock socket (pion_rt.c's wakeup pair, a cancellation's reader): readable, or its peer gone, once
-// woken. Its readiness is given an event of its own for the wait (WSAEventSelect records FD_READ at once when data is
-// already there), taken off again before returning so the runtime's WSAPoll of it is as it was.
+// woken. Its readiness is given an event for the wait (WSAEventSelect records FD_READ at once when data is already
+// there), taken off again before returning so the runtime's WSAPoll of it is as it was. A socket has one event at a
+// time, the last one it was given: threads waiting on the same wake (a plugin's link readers beside its driver) share it,
+// or each would take it from the one before, which would then sleep through the wake.
+struct wake_watch {
+  SOCKET s;
+  WSAEVENT event;  // manual reset: every thread waiting sees it
+  int waiting;
+  struct wake_watch *next;
+};
+static SRWLOCK wakes_lock = SRWLOCK_INIT;
+static struct wake_watch *wakes;
+
 static int wake_ready(SOCKET s) {
   WSAPOLLFD p = { .fd = s, .events = POLLRDNORM };
   return WSAPoll(&p, 1, 0) > 0 && (p.revents & (POLLRDNORM | POLLHUP | POLLERR | POLLNVAL));
+}
+
+static struct wake_watch *watch_wake(SOCKET s) {
+  AcquireSRWLockExclusive(&wakes_lock);
+  struct wake_watch *w = wakes;
+  while (w && w->s != s) w = w->next;
+  if (!w && (w = calloc(1, sizeof *w))) {
+    w->s = s;
+    w->event = WSACreateEvent();
+    if (w->event == WSA_INVALID_EVENT || WSAEventSelect(s, w->event, FD_READ | FD_CLOSE) != 0) {
+      if (w->event != WSA_INVALID_EVENT) WSACloseEvent(w->event);
+      free(w);
+      w = NULL;
+    } else {
+      w->next = wakes;
+      wakes = w;
+    }
+  }
+  if (w) ++w->waiting;
+  ReleaseSRWLockExclusive(&wakes_lock);
+  return w;
+}
+
+static void unwatch_wake(struct wake_watch *w) {
+  AcquireSRWLockExclusive(&wakes_lock);
+  if (--w->waiting == 0) {
+    struct wake_watch **at = &wakes;
+    while (*at != w) at = &(*at)->next;
+    *at = w->next;
+    WSAEventSelect(w->s, NULL, 0);
+    WSACloseEvent(w->event);
+    free(w);
+  }
+  ReleaseSRWLockExclusive(&wakes_lock);
+}
+
+// Whether an event told is a wake. One that is stays set for the other threads; one whose bytes were read meanwhile is
+// cleared (first, so a wake that comes in between sets it again).
+static int wake_told(struct wake_watch *w) {
+  AcquireSRWLockExclusive(&wakes_lock);
+  WSANETWORKEVENTS what;
+  WSAEnumNetworkEvents(w->s, w->event, &what);
+  int ready = wake_ready(w->s);
+  if (ready) WSASetEvent(w->event);
+  ReleaseSRWLockExclusive(&wakes_lock);
+  return ready;
 }
 
 int hn_wait(hn_call *const *cs, int n, int wake, int64_t deadline_ms) {
   if (n < 1 || n > 8) return HN_FAILED;
   HANDLE events[9];
   for (int i = 0; i < n; ++i) events[i] = cs[i]->done_event;
-  SOCKET ws = wake >= 0 ? (SOCKET)(uintptr_t)(unsigned)wake : INVALID_SOCKET;
-  WSAEVENT wev = WSA_INVALID_EVENT;
+  struct wake_watch *w = NULL;
   int k = n, rc = HN_FAILED;
-  if (ws != INVALID_SOCKET) {
-    wev = WSACreateEvent();
-    if (wev == WSA_INVALID_EVENT || WSAEventSelect(ws, wev, FD_READ | FD_CLOSE) != 0) {
-      if (wev != WSA_INVALID_EVENT) WSACloseEvent(wev);
-      return HN_FAILED;
-    }
-    events[k++] = wev;
+  if (wake >= 0) {
+    if (!(w = watch_wake((SOCKET)(uintptr_t)(unsigned)wake))) return HN_FAILED;
+    events[k++] = w->event;
   }
   for (;;) {
     for (int i = 0; i < n; ++i) if (atomic_load(&cs[i]->done)) { rc = i; goto out; }
-    if (ws != INVALID_SOCKET && wake_ready(ws)) { rc = HN_WOKEN; goto out; }
+    if (w && wake_ready(w->s)) { rc = HN_WOKEN; goto out; }
     DWORD ms = INFINITE;
     if (deadline_ms > 0) {
       int64_t left = deadline_ms - hn_now_ms();
@@ -306,19 +358,10 @@ int hn_wait(hn_call *const *cs, int n, int wake, int64_t deadline_ms) {
     DWORD got = WaitForMultipleObjects((DWORD)k, events, FALSE, ms);
     if (got == WAIT_FAILED) { rc = HN_FAILED; goto out; }
     for (int i = 0; i < n; ++i) if (atomic_load(&cs[i]->done)) { rc = i; goto out; }
-    if (wev != WSA_INVALID_EVENT && got == WAIT_OBJECT_0 + (DWORD)n) {
-      WSANETWORKEVENTS what;
-      if (WSAEnumNetworkEvents(ws, wev, &what) != 0 || (what.lNetworkEvents & (FD_READ | FD_CLOSE))) {
-        rc = HN_WOKEN;
-        goto out;
-      }
-    }
+    if (w && got == WAIT_OBJECT_0 + (DWORD)n && wake_told(w)) { rc = HN_WOKEN; goto out; }
   }
 out:
-  if (wev != WSA_INVALID_EVENT) {
-    WSAEventSelect(ws, NULL, 0);
-    WSACloseEvent(wev);
-  }
+  if (w) unwatch_wake(w);
   return rc;
 }
 #else

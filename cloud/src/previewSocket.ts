@@ -14,6 +14,12 @@ export function socketScript(link: string): string {
   const link = ${link};
   if (!link) return;
   const Native = window.WebSocket;
+  const abByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")?.get;
+  const isArrayBuffer = (value) => {
+    if (value instanceof ArrayBuffer) return true;
+    if (!abByteLength || typeof value !== "object" || value === null) return false;
+    try { abByteLength.call(value); return true; } catch { return false; }
+  };
   // The sockets still open: a page that goes (reloaded, left) closes them, as the browser's own would be.
   const live = new Set();
   class PreviewSocket extends EventTarget {
@@ -71,19 +77,29 @@ export function socketScript(link: string): string {
     send(data) {
       if (this.readyState === 0) throw new DOMException(${browserWords("cloud.preview.socket.notOpen")}, "InvalidStateError");
       if (this.readyState !== 1) return;
-      // In the order sent, a Blob read first.
-      this._sending = this._sending.then(async () => {
+      let payload;
+      if (typeof data === "string" || data instanceof Blob) payload = data;
+      else if (ArrayBuffer.isView(data)) payload = data.byteLength === 0 ? new Uint8Array(0) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+      else if (isArrayBuffer(data)) payload = data.byteLength === 0 ? new Uint8Array(0) : new Uint8Array(data).slice();
+      else payload = String(data);
+      // In the order sent, a Blob read first; one failed read or send never poisons later ones or close().
+      const step = async () => {
         if (this.readyState === 3) return;
-        if (typeof data === "string") return this._link.send(data);
-        const buffer = data instanceof Blob ? await data.arrayBuffer() : ArrayBuffer.isView(data) ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data.slice(0);
-        if (this.readyState !== 3) this._link.send(new Uint8Array(buffer));
-      });
+        try {
+          const out = payload instanceof Blob ? new Uint8Array(await payload.arrayBuffer()) : payload;
+          if (this.readyState !== 3) this._link.send(out);
+        } catch {}
+      };
+      this._sending = this._sending.then(step, step);
     }
     close(code, reason) {
       if (this.readyState >= 2) return;
       const connecting = this.readyState === 0;
       this.readyState = 2;
-      const finish = () => { if (this.readyState === 2) return this._link.close(code ?? 1000, reason ?? ""); };
+      const finish = () => {
+        if (this.readyState !== 2) return;
+        try { this._link.close(code ?? 1000, reason ?? ""); } catch {}
+      };
       // Closing an open socket follows the messages it accepted, including a Blob still being read.
       if (connecting) finish();
       else this._sending = this._sending.then(finish, finish);
@@ -111,11 +127,17 @@ export function socketScript(link: string): string {
           open.delete(data.open);
           port.postMessage({ id: data.open, close: true, code: event.code, reason: event.reason, failed: !event.wasClean });
         };
-      } else if (data.send !== undefined) {
+      } else if ("send" in data) {
         open.get(data.id)?.send(data.send);
       } else if (data.close) {
         open.get(data.id)?.close(data.close[0], data.close[1]);
       }
+    };
+    return () => {
+      port.onmessage = null;
+      for (const socket of [...open.values()]) socket.close(1001, "");
+      open.clear();
+      port.close();
     };
   };
   const withShim = (code) => {
@@ -138,7 +160,11 @@ export function socketScript(link: string): string {
       }
       const worker = new Native(URL.createObjectURL(new Blob([withShim(code)], { type: "text/javascript" })), options);
       const { port1, port2 } = new MessageChannel();
-      relay(port1);
+      const closeAll = relay(port1);
+      if (!shared && typeof worker.terminate === "function") {
+        const terminate = worker.terminate.bind(worker);
+        worker.terminate = () => { closeAll(); return terminate(); };
+      }
       (shared ? worker.port : worker).postMessage({ stillfailSockets: port2 }, [port2]);
       return worker;
     };
@@ -155,6 +181,12 @@ export function socketScript(link: string): string {
 // go through the page, over the port the page hands it first (a message it never sees).
 const WORKER_SOCKET = `(() => {
   const Native = self.WebSocket;
+  const abByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")?.get;
+  const isArrayBuffer = (value) => {
+    if (value instanceof ArrayBuffer) return true;
+    if (!abByteLength || typeof value !== "object" || value === null) return false;
+    try { abByteLength.call(value); return true; } catch { return false; }
+  };
   let relay = null;
   const queued = [];
   const sockets = new Map();
@@ -186,6 +218,8 @@ const WORKER_SOCKET = `(() => {
       // A blob: worker's own location has no host: the page's origin is its.
       const here = new URL(location.origin);
       const to = new URL(url, location.protocol === "blob:" ? here : location.href);
+      if (to.protocol === "http:" || to.protocol === "https:") to.protocol = to.protocol === "http:" ? "ws:" : "wss:";
+      if (to.protocol !== "ws:" && to.protocol !== "wss:") throw new DOMException(${browserWords("cloud.preview.socket.notWebSocket", { url: "url" })}, "SyntaxError");
       if (to.host !== here.host) return new Native(url, protocols);
       this.url = to.href;
       this.readyState = 0;
@@ -220,7 +254,12 @@ const WORKER_SOCKET = `(() => {
     }
     send(data) {
       if (this.readyState === 0) throw new DOMException(${browserWords("cloud.preview.socket.notOpen")}, "InvalidStateError");
-      if (this.readyState === 1) post({ id: this._id, send: data });
+      if (this.readyState !== 1) return;
+      let payload;
+      if (typeof data === "string" || data instanceof Blob) payload = data;
+      else if (ArrayBuffer.isView(data) || isArrayBuffer(data)) payload = data.byteLength === 0 ? new Uint8Array(0) : data;
+      else payload = String(data);
+      post({ id: this._id, send: payload });
     }
     close(code, reason) {
       if (this.readyState >= 2) return;

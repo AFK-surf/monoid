@@ -339,14 +339,14 @@ test "open chat tail: the chat's view names its frontier of its asks and its row
     ("asks", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(44))])])),
     ("stateAsk", base_codec::json_int(47)),
   ])
-  octs_must(chat_view_frontier(7, j0, Some(row)) == 52, "its row's need")
-  octs_must(chat_view_frontier(7, j0, None) == 47, "its stateAsk")
-  octs_must(chat_view_frontier(8, j0, Some(row)) == 47, "a row of another thread says nothing of this one; the view still does")
+  octs_must(chat_view_frontier(7, st_view_of(j0), Some(row)) == 52, "its row's need")
+  octs_must(chat_view_frontier(7, st_view_of(j0), None) == 47, "its stateAsk")
+  octs_must(chat_view_frontier(8, st_view_of(j0), Some(row)) == 47, "a row of another thread says nothing of this one; the view still does")
   let said = base_codec::json_obj([("thread", base_codec::json_int(7)), ("last", base_codec::json_obj([("seq", base_codec::json_int(61))]))])
-  octs_must(chat_view_frontier(7, base_codec::json_obj([]), Some(said)) == 61, "its row's last message")
-  let summary = base_codec::json_obj([("thread", base_codec::json_obj([("lastMessage", base_codec::json_obj([("seq", base_codec::json_int(70))]))]))])
-  octs_must(chat_view_frontier(8, summary, Some(said)) == 70, "its summary's last message, the row of another thread aside")
-  octs_must(chat_view_frontier(7, base_codec::json_obj([]), None) == 0, "none")
+  octs_must(chat_view_frontier(7, st_view_of(base_codec::json_obj([])), Some(said)) == 61, "its row's last message")
+  let th_summary = base_codec::json_obj([("lastMessage", base_codec::json_obj([("seq", base_codec::json_int(70))]))])
+  octs_must(chat_view_frontier(8, st_view_of(base_codec::json_obj([])), Some(said), thread_summary=Some(th_summary)) == 70, "its summary's last message, the row of another thread aside")
+  octs_must(chat_view_frontier(7, st_view_of(base_codec::json_obj([])), None) == 0, "none")
 }
 
 test "open chat tail: chat.latest at its end as the summary says, short of its row's card, reads the rest; at its end answers at once" {

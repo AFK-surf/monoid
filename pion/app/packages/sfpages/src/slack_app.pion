@@ -39,6 +39,23 @@ struct SaDraft {
 }
 
 ///|
+/// Encode Slack app settings directly for `connect.putSlackApp` / `connect.flow.edit` without a JSON round-trip.
+fn slack_app_settings_json(s : core_bus::TypedSlackAppSettings) -> codec::Json {
+  let groups : Array[(String, codec::Json)] = []
+  for g in s.groups.items {
+    groups.push((g.0, if g.1 { codec::Json::True } else { codec::Json::False }))
+  }
+  settings::obj([
+    ("name", settings::str(s.name)),
+    ("displayName", settings::str(s.display_name)),
+    ("description", settings::str(s.description)),
+    ("longDescription", settings::str(s.long_description)),
+    ("backgroundColor", settings::str(s.background_color)),
+    ("groups", settings::obj(groups)),
+  ])
+}
+
+///|
 /// The groups `settings` (a Slack app's, as the core has them) turns on.
 fn sa_groups(settings : core_bus::TypedSlackAppSettings) -> collections::OrderedMap[String, Bool] {
   collections::ordered_map_from_array(settings.groups.items.to_array())
@@ -408,7 +425,7 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
       }, loc="src/sfpages/slack_app.pion@stillfail")
       sf::button_node(f, fn() { sf::t("web-pages.slackApp.apply") }, fn() {
         let (input0, from, links_now) = signals::untracked(fn() { (now(), settings(), links()) })
-        let input = sfbase::part_json(input0)
+        let input = slack_app_settings_json(input0)
         let icon = d.icon.untracked()
         if icon != "" && input is codec::Json::Object(m) {
           m.set("icon", settings::str(icon))

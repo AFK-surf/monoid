@@ -56,7 +56,7 @@ export function dumpSnapshot(path: string, afterMaster?: () => void): Dump {
 /// addresses the test gave it (`host:port`, each said as its name: its control plane, its Slack, its mesh), and when each
 /// event began on it (ms since the epoch, in order): a time is said as the event it came during. An address the run did
 /// not give is said as it is.
-export type Run = { dirs: [string, string][]; addrs?: [string, string][]; ids?: [string, string][]; marks: [string, number][] };
+export type Run = { dirs: [string, string][]; addrs?: [string, string][]; ids?: [string, string][]; marks: [string, number][]; credIats?: number[] };
 
 /// Columns no two runs can agree on (a machine's sample, how long something took, bytes of a transcript), each with why:
 /// compared by whether they are null alone. Never a whole table.
@@ -130,10 +130,12 @@ const isEpochS = (v: unknown) => typeof v === "number" && Number.isInteger(v) &&
 export class Namer {
   private ids = new Map<string, string>();
   private counts = new Map<string, number>();
+  private credIats = new Map<number, string>();
   private run: Run;
   constructor(run: Run) {
     this.run = run;
     for (const [raw, name] of run.ids ?? []) if (raw !== "") this.ids.set(raw, name);
+    for (const [i, sec] of (run.credIats ?? []).entries()) this.credIats.set(sec, `<cred_iat#${i + 1}>`);
   }
 
   private inWindow(ms: number): boolean {
@@ -160,6 +162,16 @@ export class Namer {
 
   time(ms: number): string {
     return during(ms, this.run.marks);
+  }
+
+  // Whole-second epoch columns compare against whole-second marks so a mark recorded later in the same second as an
+  // integer-second timestamp never buckets it as `<t:before>`.
+  timeSec(sec: number): string {
+    return during(sec, this.run.marks.map(([label, from]) => [label, Math.floor(from / 1000)]));
+  }
+
+  credIat(sec: number): string | undefined {
+    return this.credIats.get(sec);
   }
 
   text(s: string, where: string): string {
@@ -243,7 +255,8 @@ export function normalize(d: Dump, run: Run, namer: Namer = new Namer(run)): Dum
           else if (name === "entries" && c === "text" && typeof v === "string" && isPersonAuthor(r.author_kind)) o[c] = v;
           else if (typeof v === "string") o[c] = namer.text(v, where);
           else if (isEpochMs(v)) o[c] = namer.time(v as number);
-          else if (isEpochS(v) && /(_at|at|time|ts)$/i.test(c)) o[c] = namer.time((v as number) * 1000);
+          else if (where === "account_emails.cred_iat" && typeof v === "number" && namer.credIat(v) !== undefined) o[c] = namer.credIat(v);
+          else if (isEpochS(v) && /(_at|at|time|ts)$/i.test(c)) o[c] = namer.timeSec(v as number);
           else if (typeof v === "bigint") o[c] = String(v);
           else if (v instanceof Uint8Array) o[c] = `<blob ${v.length}>`;
           else o[c] = v ?? null;
@@ -362,7 +375,7 @@ function jsonAlike(a: unknown, b: unknown): boolean {
 /// only one has, and of the rows both have each column that differs. Rows are paired by their primary key where it is
 /// the same on both, else each of Node's with Pion's that differs from it in fewest columns (at most half of them): a
 /// row written otherwise is said by its columns, one only an engine writes as that row. Node's tables and columns are
-/// the judge: one only Pion has is a difference too. A row's ids are held to `over.ids` (the tables ids are made in
+/// the judge: a table or column only Pion has was made since the last release on Node and is none. A row's ids are held to `over.ids` (the tables ids are made in
 /// first), and a row of a chat of the test's (`over.chats`) is said with that chat's name (`entries.text [app]:
 /// differs`): Node's row's, or Pion's where Node has none.
 export function compare(node: Dump, pion: Dump, over: Over = {}): Diff[] {
@@ -376,12 +389,12 @@ export function compare(node: Dump, pion: Dump, over: Over = {}): Diff[] {
   for (const name of names) {
     const n = node[name];
     const p = pion[name];
-    if (n === undefined || p === undefined) {
-      out.push({ key: `${name}: table only in ${n === undefined ? "pion" : "node"}`, node: n === undefined ? "(none)" : `${n.rows.length} rows`, pion: p === undefined ? "(none)" : `${p.rows.length} rows` });
+    if (n === undefined) continue;
+    if (p === undefined) {
+      out.push({ key: `${name}: table only in node`, node: `${n.rows.length} rows`, pion: "(none)" });
       continue;
     }
     for (const c of n.cols) if (!p.cols.includes(c)) out.push({ key: `${name}.${c}: column only in node`, node: "", pion: "" });
-    for (const c of p.cols) if (!n.cols.includes(c)) out.push({ key: `${name}.${c}: column only in pion`, node: "", pion: "" });
     const cols = n.cols.filter((c) => p.cols.includes(c));
     const pk = n.pk.filter((c) => cols.includes(c));
     const keyOf = (r: Record<string, unknown>) => JSON.stringify(pk.map((c) => r[c]));
@@ -606,6 +619,63 @@ function normalizePrompt(raw: string, namer: Namer, where: string): string[] {
     out.push(namer.text(line, where));
   }
   return out;
+}
+
+/// The notes on how agents work this host has and the judge, a release, never gets: the last one the judge has
+/// (`judge`), and those written since, numbered in order.
+export type LaterNotes = { judge: number; since: [number, string][] };
+
+/// `LaterNotes` as migrations.pion (station_drivers) says them: its list from the judge's last note to the list's end,
+/// a line each. Anything else there, or a later note anywhere else in the file, is refused, never left out.
+export function laterNotes(source: string, judge: number): LaterNotes {
+  const lines = source.split("\n");
+  const note = (line: string | undefined) => /^    \((\d+), ("(?:[^"\\]|\\.)*")\),$/.exec(line ?? "");
+  const first = lines.findIndex((line) => Number(note(line)?.[1]) === judge);
+  if (first < 0) throw new Error(`migrations.pion holds no note ${judge}, the judge's last, as laterNotes reads one`);
+  const since: [number, string][] = [];
+  let last = judge;
+  for (let i = first + 1; lines[i] !== "  ]"; i++) {
+    const m = note(lines[i]);
+    if (m === null || Number(m[1]) <= last) throw new Error(`migrations.pion's line ${i + 1} is written as laterNotes does not read it: ${lines[i] ?? "the end, its list not closed"}`);
+    last = Number(m[1]);
+    since.push([last, JSON.parse(m[2]!) as string]);
+  }
+  // (the notes' own words left out: they may name a number so)
+  const all = [...source.replace(/"(?:[^"\\\n]|\\.)*"/g, '""').matchAll(/\(\s*(\d+)\s*,/g)].filter((m) => Number(m[1]) > judge);
+  if (all.length !== since.length) throw new Error(`migrations.pion holds ${all.length} notes after ${judge}, ${since.length} of them as laterNotes does read`);
+  return { judge, since };
+}
+
+/// This host's rows as the judge's would say how far each session was told: a session here is at the latest note, one
+/// begun under the judge and given nothing since (`waiting`) still at the judge's latest. One behind that stays behind.
+export function asJudgeTold(rows: Dump, notes: LaterNotes, waiting: Set<string>): Dump {
+  const sessions = rows.sessions;
+  if (sessions === undefined) return rows;
+  const ahead = (notes.since.at(-1)?.[0] ?? notes.judge) - notes.judge;
+  const told = (r: Record<string, unknown>) => (r.told_notes === null || waiting.has(String(r.key)) ? r.told_notes : Number(r.told_notes) - ahead);
+  return { ...rows, sessions: { ...sessions, rows: sessions.rows.map((r) => ({ ...r, told_notes: told(r) })) } };
+}
+
+/// This host's prompts to a session, without the later notes where they are told: once, word for word, before the
+/// messages of a prompt (`instructions`: the file they name). Said any other way or again they stay, and differ.
+/// `due`: whether they were to be told, the session begun under the judge and given something since; told or not
+/// against that is a difference too.
+export function withoutLaterNotes(role: string, prompts: string[], notes: LaterNotes, instructions: string, due: boolean): { prompts: string[]; diffs: Diff[] } {
+  const block = notes.since.length === 0 ? null : `[still.fail changed how you work since this session began]
+${notes.since.map(([, text]) => `- ${text}`).join("\n")}
+Today's whole instructions, tool parameters included, are in ${instructions}: read them when you need the details (your tool list may not show the new parameters; pass them anyway).
+
+`;
+  let told = 0;
+  const out = prompts.map((p) => {
+    const at = /^\[Delivered at [^\n]*\]\n/.exec(p)?.[0].length;
+    if (at === undefined || block === null || !p.startsWith(block, at)) return p;
+    told++;
+    return told > 1 ? p : p.slice(0, at) + p.slice(at + block.length);
+  });
+  const want = due && block !== null ? 1 : 0;
+  const said = (n: number) => `the later notes told ${n} times`;
+  return { prompts: out, diffs: told === want ? [] : [{ key: `prompt ${role}: later notes`, node: said(want), pion: said(told) }] };
 }
 
 /// What a session's agent was given, prompt by prompt (`role`: which chat of the test it is): aligned in order by

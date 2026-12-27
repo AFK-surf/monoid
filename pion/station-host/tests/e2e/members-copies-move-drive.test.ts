@@ -14,7 +14,7 @@ import { memoryS3 } from "./copies-s3.ts";
 import { request as httpRequest } from "node:http";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { LineReader, adminRaw, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip, closers } from "./fault-replica-retire-harness.ts";
 
@@ -125,8 +125,9 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     assert.ok(!saved.body.toString().includes("very-secret"), "the secret never answered back");
     const cfg = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
     assert.equal(cfg.language, "en", "the rest of config.json kept");
+    // (what nobody set is left out, `stations` here)
     assert.deepEqual(cfg.backup, {
-      stations: [], acceptOthers: false,
+      acceptOthers: false,
       s3: [],
       uploadMbps: 4,
     });

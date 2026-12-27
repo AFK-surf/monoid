@@ -154,7 +154,7 @@ fn pmf_station_said(part : Option[codec::Json], states : Array[(String, codec::J
   sf::presenters_reset()
   sf::set_language(Some("zh"))
   sf::set_words(sfbase::fill)
-  let st = pmf_json("{\"station\":\"ws-pmf/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"joined\":true,\"overview\":{\"sharing\":true}}")
+  let st = pmf_json("{\"station\":\"ws-pmf/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"summary\":\"\",\"stateText\":\"\",\"online\":true,\"joined\":true,\"overview\":{\"sharing\":true}}")
   let office = pmf_json("{\"station\":\"ws-pmf/st2\",\"id\":\"st2\",\"name\":\"office\",\"online\":true,\"joined\":true}")
   let station_view = pmf_with(st, [("profileStates", settings::obj(states))])
   let ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws-pmf", name: "W", emoji: "", icon: "", email: "" }
@@ -185,7 +185,7 @@ fn pmf_station_said(part : Option[codec::Json], states : Array[(String, codec::J
 ///|
 test "manual_fold: a station's own list folds those turned off by hand away, its host's and provider's in place" {
   let sub = fn(id : String, name : String, more : String) {
-    pmf_json("{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"group\":\"claude\",\"groupTitle\":\"Claude 订阅\",\"runtime\":\"claude\",\"workspaces\":[\"ws-pmf\"],\"access\":{\"kind\":\"subscription\"}" + more + "}")
+    pl_test_station_profile(pmf_json("{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"group\":\"claude\",\"groupTitle\":\"Claude 订阅\",\"runtime\":\"claude\",\"workspaces\":[\"ws-pmf\"],\"access\":{\"kind\":\"subscription\"}" + more + "}"))
   }
   let list = [
     sub("p-on", "ann@example.com", ",\"enabled\":true,\"checkText\":\"可用\",\"checkTone\":\"green\""),

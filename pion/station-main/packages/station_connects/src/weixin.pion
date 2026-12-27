@@ -370,51 +370,28 @@ fn wx_unwrap_triple_and_cjk_stars(line : String) -> String {
   sb1.to_string()
 }
 
-/// Filters Markdown syntax that renders poorly as plain text in WeChat while preserving code, lists, links, and prose
-/// (1:1 with `station/src/weixin/client.ts` `filterWeixinMarkdown`).
+/// Apply WeChat's plain-text substitutions only outside fenced code. A shorter
+/// fence in a Markdown example is part of the example.
 pub fn filter_weixin_markdown(text : String) -> String {
-  if text == "" {
-    return ""
-  }
-  let lines = str_split(text, "\n")
   let out : Array[String] = []
-  let mut in_fence = false
-  for i in 0..<lines.length() {
-    let raw = lines[i]
-    let trimmed = station_common::trim_ascii(raw)
-    if station_common::str_has_prefix(trimmed, "```") {
-      in_fence = !in_fence
-      out.push(raw)
-      continue
-    }
-    if in_fence {
-      out.push(raw)
-      continue
-    }
-    let l1 = wx_strip_h5_h6(raw)
-    let l2 = wx_strip_inline_images(l1)
-    let l3 = wx_unwrap_triple_and_cjk_stars(l2)
-    out.push(l3)
-  }
-  let sb = StringBuilder::new()
-  let mut blank_run = 0
-  for i in 0..<out.length() {
-    if i > 0 {
-      if out[i] == "" {
-        blank_run = blank_run + 1
-        if blank_run >= 2 {
-          continue
+  let mut fence : Option[SlackFenceInfo] = None
+  for raw in str_split(text, "\n") {
+    let marker = smd_parse_fence(station_common::trim_ascii(raw))
+    match (fence, marker) {
+      (None, Some(f)) if f.ch != 96 || !f.rest.contains("`") => fence = marker
+      (Some(open), Some(f)) if f.ch == open.ch && f.len >= open.len && f.rest == "" => fence = None
+      (None, None) => {
+        let line = wx_unwrap_triple_and_cjk_stars(wx_strip_inline_images(wx_strip_h5_h6(raw)))
+        if line != "" || out.length() == 0 || out[out.length() - 1] != "" {
+          out.push(line)
         }
-      } else {
-        blank_run = 0
+        continue
       }
-      sb.write_string("\n")
-    } else if out[i] == "" {
-      blank_run = 1
+      _ => ()
     }
-    sb.write_string(out[i])
+    out.push(raw)
   }
-  station_common::trim_ascii(sb.to_string())
+  station_common::trim_ascii(out.join("\n"))
 }
 
 /// Splits plain-text-filtered WeChat text into chunks within `WEIXIN_CHUNK_LIMIT` (3800).

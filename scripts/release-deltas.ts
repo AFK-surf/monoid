@@ -108,21 +108,32 @@ export function tarEntries(tar: Buffer): TarEntry[] {
     const h = tar.subarray(p, p + 512);
     if (h.every((b) => b === 0)) break;
     const field = (at: number, n: number) => cstr(h.subarray(at, at + n));
-    let size: number;
-    if (h[124]! & 0x80) { size = 0; for (let i = 125; i < 136; i++) size = size * 256 + h[i]!; }
-    else size = parseInt(field(124, 12).trim() || "0", 8);
     const type = h[156] === 0 ? "0" : String.fromCharCode(h[156]!);
+    let size: number;
+    const paxSize = type !== "x" && type !== "g" && type !== "L" && type !== "K" && pax.size !== undefined && /^[0-9]+$/.test(pax.size)
+      ? Number.parseInt(pax.size, 10)
+      : NaN;
+    if (Number.isSafeInteger(paxSize) && paxSize >= 0) size = paxSize;
+    else if (h[124]! & 0x80) { size = h[124]! & 0x3f; for (let i = 125; i < 136; i++) size = size * 256 + h[i]!; }
+    else size = parseInt(field(124, 12).trim() || "0", 8);
+    if (!Number.isSafeInteger(size) || size < 0 || p + 512 + size > tar.length) {
+      throw new Error(`truncated tar entry: ${pax.path ?? long ?? field(0, 100)}`);
+    }
     const data = tar.subarray(p + 512, p + 512 + size);
     p += 512 + Math.ceil(size / 512) * 512;
     if (type === "L") { long = cstr(data); continue; }
     if (type === "K") { longLink = cstr(data); continue; }
     if (type === "x") {
-      pax = {};
       for (let q = 0; q < data.length;) {
-        const sp = data.indexOf(0x20, q), len = parseInt(data.toString("utf8", q, sp), 10);
-        if (!(len > 0)) break;
+        const sp = data.indexOf(0x20, q);
+        if (sp <= q) break;
+        const lenText = data.toString("ascii", q, sp);
+        if (!/^[0-9]+$/.test(lenText)) break;
+        const len = Number.parseInt(lenText, 10);
+        if (!Number.isSafeInteger(len) || len <= sp - q + 1 || q + len > data.length) break;
+        if (data[q + len - 1] !== 0x0a) break;
         const rec = data.toString("utf8", sp + 1, q + len - 1), eq = rec.indexOf("=");
-        pax[rec.slice(0, eq)] = rec.slice(eq + 1);
+        if (eq > 0) pax[rec.slice(0, eq)] = rec.slice(eq + 1);
         q += len;
       }
       continue;
@@ -495,10 +506,41 @@ const wordsOf = (feed: any): any => {
   try { return typeof feed?.release === "string" ? JSON.parse(Buffer.from(feed.release, "base64").toString("utf8")) : null; } catch { return null; }
 };
 
-/** A release's signed words as its feed said them: what a station verifies (station/src/updates/signed.ts). */
-type Signed = { version: string; release: string; signature: string; key: string };
-const signedOf = (feed: any): Signed | null =>
-  ["version", "release", "signature", "key"].every((k) => typeof feed?.[k] === "string") ? { version: feed.version, release: feed.release, signature: feed.signature, key: feed.key } : null;
+/** A release's signed words as its feed said them: what a station verifies (shared/release-signed.ts). */
+type SignatureEntry = { alg: string; key: string; sig: string };
+type Signed = { version: string; release: string; signature?: string; key?: string; signatures?: SignatureEntry[] };
+const MAX_RELEASE_SIGNATURES = 16;
+
+function signaturesOf(raw: unknown): SignatureEntry[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_RELEASE_SIGNATURES) return null;
+  const out: SignatureEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || typeof (item as any).alg !== "string" || typeof (item as any).key !== "string" || typeof (item as any).sig !== "string") {
+      return null;
+    }
+    out.push({ alg: (item as any).alg, key: (item as any).key, sig: (item as any).sig });
+  }
+  return out;
+}
+
+const signedOf = (feed: any): Signed | null => {
+  if (typeof feed?.version !== "string" || typeof feed?.release !== "string") return null;
+  const hasLegacy = feed.signature !== undefined || feed.key !== undefined;
+  if (hasLegacy && (typeof feed.signature !== "string" || typeof feed.key !== "string")) return null;
+  let signatures: SignatureEntry[] | undefined;
+  if (feed.signatures !== undefined) {
+    const parsed = signaturesOf(feed.signatures);
+    if (!parsed) return null;
+    signatures = parsed;
+  }
+  if (!hasLegacy && !signatures) return null;
+  return {
+    version: feed.version,
+    release: feed.release,
+    ...(hasLegacy ? { signature: feed.signature, key: feed.key } : {}),
+    ...(signatures ? { signatures } : {}),
+  };
+};
 
 /** `from` moved to `to`, its directory made. `this.work` is in the system's temp (C: on Windows' runners) and `--into`
  * may be on another disk ($RUNNER_TEMP, D:), where a rename fails with EXDEV (preview 44334978946's windows, every
@@ -524,7 +566,7 @@ export function earlierOf(build: number, prev: any, most: number): Signed[] {
   const out: { build: number; signed: Signed }[] = [];
   for (const signed of all) {
     const b = Number(wordsOf(signed)?.build);
-    if (signed === null || !Number.isSafeInteger(b) || b >= build || seen.has(b)) continue;
+    if (signed === null || !Number.isSafeInteger(b) || b <= 0 || b >= build || seen.has(b)) continue;
     seen.add(b);
     out.push({ build: b, signed });
   }
@@ -1130,7 +1172,21 @@ export function mergeDeltas(dir: string): { lines: string[]; warnings: string[] 
       const channel = feedName === "station.json" ? "stable" : "beta";
       const { raw: _r, deltas: had, earlier: hadEarlier, ...words } = feed;
       const deltas: Record<string, Made[]> = { ...(had && typeof had === "object" ? had : {}) };
-      let earlier: Signed[] = Array.isArray(hadEarlier) ? hadEarlier : [];
+      const mergedEarlier = new Map<number, Signed>();
+      const addEarlier = (entry: Signed, build: number) => {
+        const prev = mergedEarlier.get(build);
+        // Prefer an envelope that carries `signatures` (hybrid/PQ) over a legacy-only copy of the same build.
+        if (!prev || (!prev.signatures && entry.signatures)) mergedEarlier.set(build, entry);
+      };
+      let earlierLimit = 0;
+      if (Array.isArray(hadEarlier)) {
+        for (const e of hadEarlier) {
+          const norm = signedOf(e);
+          const build = Number(wordsOf(norm)?.build);
+          if (norm && Number.isSafeInteger(build) && build > 0 && build < signedBuild) addEarlier(norm, build);
+        }
+        earlierLimit = mergedEarlier.size;
+      }
       const said: string[] = [];
       for (const name of names) {
         let f: Fragment;
@@ -1145,18 +1201,28 @@ export function mergeDeltas(dir: string): { lines: string[]; warnings: string[] 
           continue;
         }
         if (Array.isArray(f.earlier) && f.earlier.length) {
-          const valid = f.earlier.filter((e) => {
-            const build = Number(wordsOf(e)?.build);
-            return signedOf(e) && Number.isSafeInteger(build) && build > 0 && build < signedBuild;
-          });
-          if (valid.length !== f.earlier.length) warnings.push(`${name}: ignored invalid earlier releases`);
-          if (valid.length) earlier = valid;
+          const validBuilds = new Set<number>();
+          let validCount = 0;
+          for (const e of f.earlier) {
+            const norm = signedOf(e);
+            const build = Number(wordsOf(norm)?.build);
+            if (!norm || !Number.isSafeInteger(build) || build <= 0 || build >= signedBuild) continue;
+            validCount++;
+            validBuilds.add(build);
+            addEarlier(norm, build);
+          }
+          if (validCount !== f.earlier.length) warnings.push(`${name}: ignored invalid earlier releases`);
+          if (validBuilds.size > earlierLimit) earlierLimit = validBuilds.size;
         }
         if (f.deltas.length) deltas[f.platform] = [...f.deltas].sort((a, b) => b.from - a.from);
         else delete deltas[f.platform];
         said.push(`${f.platform} ${f.deltas.length}`);
       }
       if (!said.length) continue;
+      const earlier = [...mergedEarlier.entries()]
+        .sort((a, b) => b[0] - a[0])
+        .slice(0, earlierLimit)
+        .map(([, s]) => s);
       const order = (k: string) => (STATION_PLATFORMS.includes(k) ? STATION_PLATFORMS.indexOf(k) : STATION_PLATFORMS.length);
       const sorted = Object.fromEntries(Object.entries(deltas).sort(([a], [b]) => order(a) - order(b)));
       const amended = { ...words, ...(earlier.length ? { earlier } : {}), ...(Object.keys(sorted).length ? { deltas: sorted } : {}) };

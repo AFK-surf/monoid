@@ -11,7 +11,7 @@ import "signals"
 // changes. So an in-place update to one message tells what reads that message and nothing else: no reader walks the
 // chat, and what one change costs is the same in a chat of 50 messages as in one of 5,000. What reads the chat whole
 // (view_of_chat: the old page, a chat's sheets) reads it as before. A chat handed typed (chat_typed.pion) keeps its
-// messages by key as the core read them (`typed`), each read into JSON only as it is read as a Message, and what the
+// messages by key as the core read them (`typed`), each read directly as a Message only when read, and what the
 // list reads of every message (ChatMessages::said, slices) read of what the core read of it.
 
 struct ChatTsIndex {
@@ -27,10 +27,10 @@ pub struct ChatMessages {
   priv list : signals::KeyedList[String, codec::Json]
   // (where its chat comes typed: its messages as the core read them, by the same keys; empty while it comes as JSON,
   // as `list` is while it comes typed)
-  priv typed : Option[signals::KeyedList[String, core_bus::TypedChatMsg]]
+  priv typed : Option[signals::KeyedList[String, core_bus::TypedChatMessage]]
   priv read : collections::OrderedMap[String, (codec::Json, Message)]
-  // (each message handed typed as read into JSON, with what it was read of: apart from `read`, which JSON items fill)
-  priv typed_read : collections::OrderedMap[String, (core_bus::TypedChatMsg, codec::Json)]
+  // (each message handed typed as read into a Message, with what it was read of: apart from `read`, which JSON items fill)
+  priv typed_read : collections::OrderedMap[String, (core_bus::TypedChatMessage, Message)]
   // (what the list read of each message beside its words (said), with what it was read of: its JSON or the core's)
   priv said_read : collections::OrderedMap[String, (SaidOf, ChatSaid)]
   priv mut ts_index : Option[ChatTsIndex]
@@ -40,7 +40,7 @@ pub struct ChatMessages {
 /// What a message's ChatSaid was read of (ChatMessages' said_read): its JSON, or what the core read of it.
 enum SaidOf {
   Json(codec::Json)
-  Typed(core_bus::TypedChatMsg)
+  Typed(core_bus::TypedChatMessage)
 }
 
 ///|
@@ -58,7 +58,7 @@ fn ChatMessages::said_json(self : ChatMessages, k : String, j : codec::Json) -> 
 
 ///|
 /// ChatSaid of message `k` handed typed (`m`): as read where it is the same message.
-fn ChatMessages::said_typed(self : ChatMessages, k : String, m : core_bus::TypedChatMsg) -> ChatSaid {
+fn ChatMessages::said_typed(self : ChatMessages, k : String, m : core_bus::TypedChatMessage) -> ChatSaid {
   match collections::ordered_map_get_mapkey(self.said_read, k) {
     Some((SaidOf::Typed(was), s)) if physical_equal(was, m) => s
     _ => {
@@ -116,22 +116,6 @@ pub fn ChatMessages::get(self : ChatMessages, k : String) -> Option[Message] {
 }
 
 ///|
-/// Message `k`'s item as the core keeps it, its JSON (none where it is not there), not read as a Message: what reads it
-/// is told as that message changes, comes or goes. One handed typed is read into JSON for it (as get reads it): what
-/// reads a field or two of every message the list holds reads ChatMessages::said and slices instead.
-pub fn ChatMessages::raw(self : ChatMessages, k : String) -> Option[codec::Json] {
-  match self.typed {
-    Some(t) =>
-    match t.get(k) {
-      Some(m) => return Some(self.typed_json(k, m))
-      Option::None => ()
-    }
-    Option::None => ()
-  }
-  self.list.get(k)
-}
-
-///|
 /// What the list reads of message `k` beside its words (ChatSaid), never reading it whole: what reads it is told as
 /// that message changes, comes or goes.
 pub fn ChatMessages::said(self : ChatMessages, k : String) -> Option[ChatSaid] {
@@ -176,7 +160,7 @@ pub fn ChatMessages::slices(self : ChatMessages, k : String) -> Int {
   match self.typed {
     Some(t) =>
     match t.get(k) {
-      Some(m) => return chat_said_slices_typed(m, fn() { self.typed_json(k, m) })
+      Some(m) => return chat_said_slices_typed(m)
       Option::None => ()
     }
     Option::None => ()
@@ -217,32 +201,27 @@ pub fn ChatMessages::count(self : ChatMessages) -> Int {
 }
 
 ///|
-/// Message `k` handed typed (`m`) read into JSON: as it was where it is the same message, or one that crossed alike
-/// (bus_json_equal: a chat's value come whole anew), else read now (chat_typed_json). Nothing read as a Message.
-fn ChatMessages::typed_json(self : ChatMessages, k : String, m : core_bus::TypedChatMsg) -> codec::Json {
+/// Message `k` handed typed (`m`) read directly as a Message with incremental `md.raw` prefix reuse.
+fn ChatMessages::of_typed(self : ChatMessages, k : String, m : core_bus::TypedChatMessage) -> Message {
   match collections::ordered_map_get_mapkey(self.typed_read, k) {
-    Some((t, j)) if physical_equal(t, m) => j
-    Some((t, j)) if core_bus::bus_json_equal(t.raw, m.raw) => {
-      self.typed_read.set(k, (m, j))
-      j
+    Some((t, msg)) if physical_equal(t, m) => msg
+    Some((t, msg)) if t == m => {
+      self.typed_read.set(k, (m, msg))
+      msg
     }
-    Some((t, j)) => {
-      let next = chat_typed_json_prev(t, j, m)
+    Some((t, msg)) => {
+      chat_messages_read.v += 1
+      let next = message_of_typed(m, Some((t, msg)))
       self.typed_read.set(k, (m, next))
       next
     }
     _ => {
-      let j = chat_typed_json(m)
-      self.typed_read.set(k, (m, j))
-      j
+      chat_messages_read.v += 1
+      let msg = message_of_typed(m, Option::None)
+      self.typed_read.set(k, (m, msg))
+      msg
     }
   }
-}
-
-///|
-/// Message `k` handed typed (`m`) read as a Message (of, of typed_json's JSON).
-fn ChatMessages::of_typed(self : ChatMessages, k : String, m : core_bus::TypedChatMsg) -> Message {
-  self.of(k, self.typed_json(k, m))
 }
 
 ///|
@@ -415,26 +394,16 @@ fn chat_head_seed(key : String, v : codec::Json) -> Option[ChatHead] {
   if key != "" {
     return seeds_peek(chat_head_seeds, key)
   }
-  let s = Some(v)
   let mut i = chat_head_seeds.length() - 1
   while i >= 0 {
     let w = chat_head_seeds[i].1
-    if physical_equal(w.raw, v) || chat_head_part_same(settings::field(s, "people"), settings::field(Some(w.raw), "people")) ||
-    chat_head_part_same(settings::field(s, "agents"), settings::field(Some(w.raw), "agents")) {
-      return Some(w)
+    match chat_typed_of(v) {
+      Some(snap) if physical_equal(w.raw, snap) || physical_equal(w.raw.people.items, snap.people.items) || physical_equal(w.raw.agents.items, snap.agents.items) => return Some(w)
+      _ => ()
     }
     i -= 1
   }
   Option::None
-}
-
-///|
-/// Whether parts `a` and `b` of two chats' values are the same JSON (none is no part).
-fn chat_head_part_same(a : Option[codec::Json], b : Option[codec::Json]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y)
-    _ => false
-  }
 }
 
 ///|
@@ -508,21 +477,24 @@ fn chat_seeds_reset() -> Unit {
   chat_messages_seeds.clear()
   chat_openings.clear()
   messages_read_last.clear()
-  chat_typed_jsons_last.v = Option::None
+  md_split_cache.clear()
 }
 
 ///|
-/// A chat's head as chat_head_read made it: the topic's value it was read from and the view.
+/// A chat's head as chat_head_read made it: the message-free typed head it was read from and the view.
 struct ChatHead {
-  raw : codec::Json
+  raw : core_bus::TypedChatView
+  json_head : Option[collections::OrderedMap[String, codec::Json]]
   view : ChatView
 }
 
 ///|
-/// Whether chat heads `a` and `b` say the same (each part chat_view_of keeps as it was where its JSON is: by identity;
+/// Whether chat heads `a` and `b` say the same (each part kept as it was where its value is unchanged: by identity;
 /// the rest by value).
 fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.title == b.title &&
+  a.thread_moved == b.thread_moved &&
+  a.thread_station == b.thread_station &&
   a.thread == b.thread &&
   a.unread == b.unread &&
   physical_equal(a.people, b.people) &&
@@ -531,6 +503,7 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   physical_equal(a.elsewhere, b.elsewhere) &&
   a.more == b.more &&
   a.newer == b.newer &&
+  a.room == b.room &&
   a.first_entry == b.first_entry &&
   a.last_entry == b.last_entry &&
   a.older == b.older &&
@@ -548,6 +521,8 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.link_cause == b.link_cause &&
   a.moving == b.moving &&
   a.move_failed == b.move_failed &&
+  a.switch_station == b.switch_station &&
+  a.handoff_stage == b.handoff_stage &&
   a.cache_cold == b.cache_cold &&
   a.state == b.state &&
   a.state_ask == b.state_ask &&
@@ -559,10 +534,10 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.key == b.key &&
   physical_equal(a.asks, b.asks) &&
   physical_equal(a.mine_asks, b.mine_asks) &&
-  physical_equal(a.station_update, b.station_update) &&
+  a.station_update == b.station_update &&
   a.me == b.me &&
   physical_equal(a.tabs, b.tabs) &&
-  physical_equal(a.cc, b.cc) &&
+  (physical_equal(a.cc.items, b.cc.items) || a.cc == b.cc) &&
   physical_equal(a.screens, b.screens) &&
   physical_equal(a.opener, b.opener) &&
   physical_equal(a.openers, b.openers) &&
@@ -575,7 +550,7 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
 
 ///|
 /// A chat's head: its view as the core gives it but its messages (none read: ChatMessages' by key), each part read
-/// again only where its JSON is another (chat_view_of's `was`), and the view of before where it says the same, so what
+/// again only where its head changed, and the view of before where it says the same, so what
 /// reads it is told only as its head changes, not as a word comes into a message.
 // kept across runs: what it keeps is let go of by a run anew and by reset (derived.mbt)
 // moved to 00_init_order.pion: chat_head_read
@@ -606,63 +581,10 @@ pub fn chat_head(src : Source, r : ChatRef) -> (Option[ChatView], Option[codec::
 }
 
 ///|
-// kept across runs: the Kept is registered on first use and its stored values are cleared by kept_reset (derived.mbt)
-// moved to 00_init_order.pion: chat_head_jsons
-
-///|
-/// Chat `r`'s topic's value as `src` holds it but its messages (an object of every other field of it, none while it has
-/// none): the same object while each of those fields is the same JSON (the core's deltas keep what they do not touch:
-/// core's delta.mbt) or one written exactly alike (a value come whole anew: chat_head_json_same), so what reads a field of the chat's head that its view does not say (its row's `place`, its
-/// agents' sessions, `watch`, `xshare`) is told as that changes, never as a word comes into a message.
-pub fn chat_head_json(src : Source, r : ChatRef) -> Option[codec::Json] {
-  chat_head_jsons.read(src, chat_inputs_key(r), fn(was) {
-    guard src.topic("chat", chat_params(r)).get().value is Some(codec::Json::Object(o)) else { return Option::None }
-    match was {
-      Option::Some(Option::Some(before)) if (match before { .Object(w) => chat_head_json_same(o, w), _ => false }) => Some(before)
-      _ => {
-        let head : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(o.length())
-        for i in 0..<o.slot_len() {
-          if o.slot_live(i) && o.slot_key(i) != "messages" {
-            head.set(o.slot_key(i), o.slot_val(i))
-          }
-        }
-        Some(codec::Json::Object(head))
-      }
-    }
-  }, same=fn(a, b) {
-    match (a, b) {
-      (Some(x), Some(y)) => physical_equal(x, y)
-      (None, None) => true
-      _ => false
-    }
-  })
-}
-
-///|
-/// Whether chat value `o` says, but for its messages, what head `w` (chat_head_json's before) does: each field the same
-/// JSON, or one written exactly alike (a value come whole anew: json_exact). Nothing made to walk them.
-fn chat_head_json_same(o : collections::OrderedMap[String, codec::Json], w : collections::OrderedMap[String, codec::Json]) -> Bool {
-  let n = if collections::ordered_map_contains_mapkey(o, "messages") { o.length() - 1 } else { o.length() }
-  if w.length() != n {
-    return false
-  }
-  for i in 0..<o.slot_len() {
-    if o.slot_live(i) {
-      let k = o.slot_key(i)
-      if k != "messages" {
-        match collections::ordered_map_get_mapkey(w, k) {
-          Some(x) => {
-            let v = o.slot_val(i)
-            if !(physical_equal(x, v) || json_exact(x, v)) {
-              return false
-            }
-          }
-          Option::None => return false
-        }
-      }
-    }
-  }
-  true
+/// Chat `r`'s typed head without its messages: shares `chat_head_read` with `chat_head` via `Derived::value`, so
+/// message-only updates and identical whole-value refreshes neither re-decode nor notify callers.
+pub fn chat_head_raw(src : Source, r : ChatRef) -> Option[core_bus::TypedChatView] {
+  collections::opt_map(chat_head_read.value(src, chat_params(r)), fn(h) { h.raw })
 }
 
 ///|
@@ -714,8 +636,8 @@ pub fn chat_messages_of(list : signals::KeyedList[String, codec::Json]) -> ChatM
 
 ///|
 /// A chat's messages by key of list `list` and, beside it, of `typed` (a subscription's Sub::typed_messages; a test's
-/// own): each read as a Message as it is asked, one handed typed read into JSON then.
-pub fn chat_messages_typed_of(list : signals::KeyedList[String, codec::Json], typed : signals::KeyedList[String, core_bus::TypedChatMsg]) -> ChatMessages {
+/// own): each read as a Message as it is asked, one handed typed read directly then.
+pub fn chat_messages_typed_of(list : signals::KeyedList[String, codec::Json], typed : signals::KeyedList[String, core_bus::TypedChatMessage]) -> ChatMessages {
   ChatMessages::{ list, typed: Some(typed), read: collections::ordered_map_new(), typed_read: collections::ordered_map_new(), said_read: collections::ordered_map_new(), ts_index: Option::None }
 }
 
@@ -786,5 +708,5 @@ pub fn chat_sent_card(r : ChatRef, ms : ChatMessages) -> Option[(String, Message
 /// Card `m` as answered by words sent from here (chat_sent_here's): no more asked, its decision theirs.
 pub fn chat_card_answered(m : Message) -> Message {
   let said = sf::t("core-logic.decisions.replied", args=[("name", sf::t("core-logic.decisions.you"))])
-  Message::{ ..m, asked: false, decision: Some(Decision::{ resolved: true, dismissed: false, text: Some(said), chosen: Option::None, chosen_options: [] }) }
+  Message::{ ..m, asked: false, decision: Some(core_bus::TypedMessageDecision::{ resolved: true, dismissed: Some(false), text: Some(said), chosen: Option::None, chosen_options: Option::None }) }
 }

@@ -131,12 +131,16 @@ fn desktop_type(pipe : ComputerPipe, args : base_codec::Json) -> Result[String,S
     let line = lines[i]
     let mut at = 0
     while at < line.length() {
-      let end = if line.length()-at > 1000 { at+1000 } else { line.length() }
+      let mut end = if line.length()-at > 1000 { at+1000 } else { line.length() }
+      while end > at && end < line.length() && (line.code_unit_at(end) & 0xC0) == 0x80 {
+        end -= 1
+      }
+      if end == at { end = if line.length()-at > 1000 { at+1000 } else { line.length() } }
       desktop_text(pipe,line.slice(at,end))?
       at = end
     }
   }
-  Ok("Typed "+tree_quoted(if text.length() > 80 { text.slice(0,80)+"…" } else { text })+".")
+  Ok("Typed "+tree_quoted(if text.length() > 80 { utf8_prefix_bytes(text, 80) + "…" } else { text })+".")
 }
 
 fn keyboard_combo(raw : String, extra : Array[String]) -> Result[(String,Array[(String,Int)],String),String] {

@@ -90,6 +90,95 @@ pub fn read_public_under_nofollow(
   read_under_nofollow_as(root, rel, offset, len, true)
 }
 
+fn valid_nofollow_component(rel : String) -> Bool {
+  if rel == "" || rel == "." || rel == ".." || rel.contains("\x00") { return false }
+  if rel.contains("/") || rel.contains("\\") { return false }
+  if rel.length() >= 512 || (rel.length() >= 2 && rel.code_unit_at(1) == 58) { return false }
+  if fs::is_windows() && rel.contains(":") { return false }
+  true
+}
+
+fn read_open_file_range(
+  w : World,
+  f : fs::File,
+  offset : Int64,
+  len : Int64,
+  max_size : Option[Int64],
+  public_only : Bool,
+) -> Option[(Bytes, Int64)] {
+  let r = match fs::file_metadata(w, f) {
+    Err(_) => None
+    Ok(m) => if !(m.kind is fs::FileKind::File) || fs::is_name_surrogate(m) ||
+    offset > m.size || (public_only && !fs::is_windows() && (m.raw_mode & 63) == 0) { None } else {
+      match max_size {
+        Some(limit) if m.size > limit => None
+        _ => {
+          let n = if len > m.size - offset { m.size - offset } else { len }
+          match read_at_all(w, f, offset, n) { Ok(b) => Some((b, m.size)); Err(_) => None }
+        }
+      }
+    }
+  }
+  let _ = fs::close(w, f)
+  r
+}
+
+/// A directory handle for repeated single-component `O_NOFOLLOW` reads.
+/// On POSIX it keeps one directory descriptor open until `close()`. On Windows, where `std/fs` opens directories
+/// without `FILE_SHARE_DELETE`, it probes `root` and closes immediately so the directory is not held open during scans.
+pub struct NofollowDir {
+  w : World
+  root : String
+  mut dir : Option[fs::Dir]
+  mut closed : Bool
+}
+
+/// Open `root` as a `NofollowDir` for repeated single-component reads. Call `close()` when done.
+pub fn open_dir_nofollow(root : String) -> Option[NofollowDir] {
+  let w = require_world()
+  match fs::open_dir(w, root) {
+    Ok(d) =>
+    if fs::is_windows() {
+      let _ = fs::dir_close(w, d)
+      Some(NofollowDir::{ w, root, dir: None, closed: false })
+    } else {
+      Some(NofollowDir::{ w, root, dir: Some(d), closed: false })
+    }
+    Err(_) => None
+  }
+}
+
+/// Read a regular, non-symlink file `name` directly under this directory only if its size is `<= max_bytes`.
+/// Returns `None` without reading file data when metadata shows `size > max_bytes`.
+pub fn NofollowDir::read_file_if_le(self : NofollowDir, name : String, max_bytes : Int64) -> Option[Bytes] {
+  if self.closed || max_bytes < 0L || !valid_nofollow_component(name) { return None }
+  let f = if fs::is_windows() {
+    let d = match fs::open_dir(self.w, self.root) { Ok(v) => v; Err(_) => return None }
+    let res = fs::dir_open_file(self.w, d, name, RO_OPTS)
+    let _ = fs::dir_close(self.w, d)
+    match res { Ok(v) => v; Err(_) => return None }
+  } else {
+    let d = match self.dir { Some(v) => v; None => return None }
+    match fs::dir_open_file(self.w, d, name, RO_OPTS) { Ok(v) => v; Err(_) => return None }
+  }
+  match read_open_file_range(self.w, f, 0L, max_bytes, Some(max_bytes), false) {
+    Some((b, _)) => Some(b)
+    None => None
+  }
+}
+
+/// Close the underlying directory descriptor. Safe to call more than once.
+pub fn NofollowDir::close(self : NofollowDir) -> Unit {
+  self.closed = true
+  match self.dir {
+    Some(d) => {
+      self.dir = None
+      let _ = fs::dir_close(self.w, d)
+    }
+    None => ()
+  }
+}
+
 fn read_under_nofollow_as(root : String, rel : String, offset : Int64, len : Int64, public_only : Bool) -> Option[(Bytes, Int64)] {
   if offset < 0L || len < 0L { return None }
   let w = require_world()
@@ -104,16 +193,7 @@ fn read_under_nofollow_as(root : String, rel : String, offset : Int64, len : Int
     let _ = fs::dir_close(w, d)
     match result { Ok(v) => v; Err(_) => return None }
   }
-  let r = match fs::file_metadata(w, f) {
-    Err(_) => None
-    Ok(m) => if !(m.kind is fs::FileKind::File) || fs::is_name_surrogate(m) ||
-    offset > m.size || (public_only && !fs::is_windows() && (m.raw_mode & 63) == 0) { None } else {
-      let n = if len > m.size - offset { m.size - offset } else { len }
-      match read_at_all(w, f, offset, n) { Ok(b) => Some((b, m.size)); Err(_) => None }
-    }
-  }
-  let _ = fs::close(w, f)
-  r
+  read_open_file_range(w, f, offset, len, None, public_only)
 }
 
 pub fn read_dir_under_nofollow(root : String, rel : String) -> Option[Array[(String, String, Int)]] {

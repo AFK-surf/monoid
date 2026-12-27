@@ -1,0 +1,87 @@
+// A handed chat's files refused or put back (station/test/replica-path-escape-security.test.ts, its handover part): a
+// copy of a chat not handed over places nothing, a transcript another chat here owns is left out, and an original that
+// could not be put back stays set aside, with the record of where it goes, for the next try.
+
+import "base_codec"
+import "builders_replica"
+import "host_shim"
+import "station_sys"
+
+fn hrs_key() -> String { "cl:C1:1001.000100" }
+
+fn hrs_room() -> String { rrs_old() + "/sessions/cl/C1-1001-000100" }
+
+/// The blob of `body` as it came for hand-over `id`, and its hash.
+fn hrs_blob(data : String, id : String, body : String) -> String {
+  rrs_put(in_files(data, id) + "/" + rrs_hash(body), body.to_bytes())
+  rrs_hash(body)
+}
+
+/// Places `paths`, each holding `slack-file`, as chat `hrs_key()`'s, where the hand-over is of `keys`.
+fn hrs_place(w : World, data : String, id : String, keys : Array[String], paths : Array[String]) -> Result[base_codec::Json, String] {
+  let body = hrs_blob(data, id, "slack-file")
+  let lines : Array[String] = []
+  for p in paths { lines.push(rcs_file(p, body, 10)) }
+  let list = hrs_blob(data, id, lines.join("\n") + "\n")
+  let index = hrs_blob(
+    data, id,
+    "{\"v\":2,\"dataDir\":" + rrs_q(rrs_old()) + ",\"sessions\":[{\"key\":" + rrs_q(hrs_key()) + ",\"workspace\":" + rrs_q(hrs_room() + "/workspace") + ",\"room\":" + rrs_q(hrs_room()) + ",\"list\":\"" + list +
+    "\",\"files\":" + paths.length().to_string() + ",\"bytes\":0,\"at\":\"" + list + "\"}],\"gits\":[],\"skipped\":[],\"jobs\":[],\"bundles\":{}}",
+  )
+  let run = fn(sid : String) -> String { "{\"key\":" + rrs_q(hrs_key()) + ",\"runtime\":\"agy\",\"id\":\"" + sid + "\",\"profile\":\"p1\"}" }
+  place_carried(w, data, id, index, keys, json_of("[" + run("ownedsid") + "," + run("ok-tr") + "]"), rrs_old(), flushing=Some(fn(_d : String) -> Result[Unit, String] { Ok(()) }))
+}
+
+test "carry security: a hand-over places no chat but its own, and keeps an original it could not put back" (w : World) {
+  host_shim::set_world(w)
+  let at = RestoreAt::new("handover")
+  let data = at.data
+  at.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,runtime_session_id,token,created_at,last_active_at,ws) VALUES('chat:victim','chat','all','agy','p1','" + data + "/sessions/chat/victim/workspace','ownedsid','tok-v',1,1,'" + RW3_HOME + "')",
+  )
+  let ws = data + "/sessions/cl/C1-1001-000100/workspace"
+  let dest = ws + "/notes.txt"
+  rrs_put(dest, "ORIGINAL".to_bytes())
+  let id = "ho-rollback-2"
+  let dir = handover_dir(data) + "/in/" + id
+  let notes = hrs_room() + "/workspace/notes.txt"
+
+  // Handed over is another chat: this one's files are refused before any is placed or set aside.
+  match hrs_place(w, data, id, ["cl:C1:9999.000100"], [notes]) {
+    Err(e) => debug_assert(e == "session key not authorized for this handover", e)
+    Ok(j) => panic("placed: " + base_codec::json_stringify(j))
+  }
+  debug_assert(rw3_read_text(dest) == "ORIGINAL" && !rw3_exists(dir + "/made.txt") && !rw3_exists(dir + "/aside"), "nothing touched")
+
+  // The conversation is another chat's here: its transcript is left out, and said to be.
+  let owned = match hrs_place(w, data, id, [hrs_key()], [rrs_old() + "/transcripts/agy/ownedsid.jsonl"]) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(rrs_num(owned, "placed") == 0 && rrs_num(owned, "left") == 1, base_codec::json_stringify(owned))
+  debug_assert(!rw3_exists(data + "/transcripts/agy/ownedsid.jsonl"), "another chat's conversation written")
+
+  match hrs_place(w, data, id, [hrs_key()], [notes, rrs_old() + "/transcripts/agy/ok-tr.jsonl"]) {
+    Ok(j) => debug_assert(rrs_num(j, "placed") == 2, base_codec::json_stringify(j))
+    Err(e) => panic(e)
+  }
+  debug_assert(rw3_read_text(dest) == "slack-file" && rw3_exists(data + "/transcripts/agy/ok-tr.jsonl"), "placed")
+  let record = rw3_read_text(dir + "/aside/list.txt")
+  let original = dir + "/aside/" + jstr(json_of(record.trim()), "name")
+  debug_assert(rw3_read_text(original) == "ORIGINAL", "set aside: " + record)
+
+  // Where it goes back to is not there for now: taking away what came is nothing to do, and the rename back fails.
+  debug_assert(station_sys::rename(ws, ws + ".away"), "blocked")
+  let away = with_files(data, fn(files : builders_replica::Files) -> Result[Unit, String] { files.remove(dest, recursive=true) })
+  debug_assert(away.is_ok(), "one not there is taken away")
+  match unplace_carried_inner(data, id) {
+    Err(e) => debug_assert(e.contains("No such file"), "what failed: " + e)
+    Ok(_) => panic("put back through a directory that is not there")
+  }
+  debug_assert(!rw3_exists(data + "/transcripts/agy/ok-tr.jsonl"), "what came was taken away, as far as it was there")
+  debug_assert(rw3_read_text(original) == "ORIGINAL", "the original is still set aside")
+  debug_assert(rw3_read_text(dir + "/aside/list.txt") == record && rw3_exists(dir + "/made.txt"), "and the records of it")
+  debug_assert(station_sys::rename(ws + ".away", ws), "unblocked")
+
+  match unplace_carried_inner(data, id) { Ok(_) => (); Err(e) => panic("again: " + e) }
+  debug_assert(rw3_read_text(dest) == "ORIGINAL", "put back: " + rw3_read_text(dest))
+  debug_assert(!rw3_exists(data + "/transcripts/agy/ok-tr.jsonl") && !rw3_exists(dir), "and what came is gone")
+  at.remove()
+}

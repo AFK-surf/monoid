@@ -20,8 +20,9 @@ import "view"
 // moved to 00_init_order_test.pion: feel_past_ms
 
 ///|
-/// A button in a column at the window's top left, `busy` and `done` as they are, `icon` its icon.
-fn feel_case(busy : signals::Signal[Bool], done : signals::Signal[Bool], icon? : String) -> ui::Tester {
+/// A button in a column at the window's top left, `busy` and `done` as they are, `icon` its icon, its words saying how its
+/// work goes where `busy_words`.
+fn feel_case(busy : signals::Signal[Bool], done : signals::Signal[Bool], icon? : String, busy_words? : Bool) -> ui::Tester {
   let icon = match icon { Some(v) => v, None => "" }
 
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, loc="src/controls/button_feel_wbtest.mbt:20:11-20:57@ui")
@@ -29,7 +30,7 @@ fn feel_case(busy : signals::Signal[Bool], done : signals::Signal[Bool], icon? :
   ui::set_view_app(fn(root) {
     root.box(fn(col) {
       col.width(.Is(Some(300.0)), loc="src/controls/button_feel_wbtest.mbt:24:7-24:33@ui").height(.Is(Some(200.0)), loc="src/controls/button_feel_wbtest.mbt:24:7-24:57@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/button_feel_wbtest.mbt:24:7-24:83@ui") |> ignore
-      button_node(col, fn() { "发布" }, fn() { }, tone=Tone::Primary, icon=icon, busy=fn() { busy.get() }, done=fn() { done.get() }, loc="src/controls/button_feel_wbtest.mbt:25:7-25:122@ui") |> ignore
+      button_node(col, fn() { "发布" }, fn() { }, tone=Tone::Primary, icon=icon, busy=fn() { busy.get() }, busy_words?=busy_words, done=fn() { done.get() }, loc="src/controls/button_feel_wbtest.mbt:25:7-25:122@ui") |> ignore
     }, loc="src/controls/button_feel_wbtest.mbt:23:5-26:7@ui")
     |> ignore
   })
@@ -80,10 +81,10 @@ test "a button at work then done with an icon: the spinner and the tick in the i
 }
 
 ///|
-test "a button done without an icon: its room kept open from at work to done, closed once neither" {
+test "a button done without an icon, its words saying how its work goes: its room kept open from at work to done, closed once neither" {
   let busy = signals::signal(false)
   let done = signals::signal(false)
-  let t = feel_case(busy, done)
+  let t = feel_case(busy, done, busy_words=true)
   let rest = button_drawn(t)
   busy.set(true)
   t.frame()

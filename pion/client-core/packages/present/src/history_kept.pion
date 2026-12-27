@@ -1,19 +1,20 @@
 // The latest page's items and their inputs (history.ts Shown, depsOf and Sig).
 // No read callback is held past the call that supplied it.
 import "base_codec"
+import "core_bus"
 
 struct HistoryInputs {
   local_names : Array[(Bool, String, Option[String])]
-  markdown : Array[(String, base_codec::Json, String)]
+  markdown : Array[(String, core_bus::TypedMd, String)]
   names : Array[(Bool, String, Option[String])]
 }
 
 struct HistoryShown {
   deps : Array[base_codec::Json]
   inputs : HistoryInputs
-  mut turn : Option[base_codec::Json]
-  mut final : base_codec::Json
-  out : base_codec::Json
+  mut turn : Option[core_bus::TypedHistoryTurn]
+  mut final : core_bus::TypedHistoryItem
+  out : core_bus::TypedHistoryItem
 }
 
 /// Incremental prefix scanner for `tasks_of` and timeline-derived `agents_of`, avoiding repeated full-timeline
@@ -151,19 +152,21 @@ fn TimelineScan::known(self : TimelineScan, stations : Array[(String, String)], 
 pub fn HistoryMemo::set_raw_md(self : HistoryMemo, raw : Bool) -> Unit {
   if self.raw_md == raw { return }
   self.prefix = None
-  self.shaped = None
   self.items.clear()
   self.page = None
+  self.last_shown = None
+  self.last_rows = None
   self.raw_md = raw
 }
 
 pub struct HistoryMemo {
   mut raw_md : Bool
   mut prefix : Option[HistoryPrefix]
-  mut shaped : Option[HistoryShape]
   mut signature : base_codec::Json
   mut items : Map[Int, HistoryShown]
   mut page : Option[HistoryPage]
+  mut last_shown : Option[Array[core_bus::TypedHistoryItem]]
+  mut last_rows : Option[core_bus::Rows[core_bus::TypedHistoryItem]]
   mut held : Option[Array[base_codec::Json]]
   mut from : Int
   mut day : Option[Int64]
@@ -175,13 +178,15 @@ pub struct HistoryMemo {
 
 pub fn HistoryMemo::new(fixed_markdown : Bool = false) -> HistoryMemo {
   HistoryMemo::{
-    raw_md: false, prefix: None, shaped: None,
+    raw_md: false, prefix: None,
     signature: base_codec::Json::Null,
     items: Map::new(),
     held: None,
     from: 0,
     day: None,
     page: None,
+    last_shown: None,
+    last_rows: None,
     made: 0,
     fixed_markdown,
     scan: TimelineScan::new(),
@@ -235,7 +240,7 @@ fn HistoryInputs::current(self : HistoryInputs, cx : HistoryContext, known : Opt
   for dep in self.markdown {
     let (source, tree, line) = dep
     let (new_tree, new_line) = (cx.md_of)(source)
-    if new_line != line || !base_codec::json_eq(tree, new_tree) { return false }
+    if new_line != line || tree != new_tree { return false }
   }
   true
 }

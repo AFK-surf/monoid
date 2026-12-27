@@ -12,11 +12,10 @@ import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { Cloud } from "../../../../station/src/cloud/state.ts";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN, peerCall, servePeer } from "../../../../station/src/mesh/peer.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { binOf, fresh, given, launch, plane, readJson, promptsIn, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
+import { playStation } from "./peer-station.ts";
 
 setupRetireHarness();
 
@@ -51,12 +50,21 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
   const b = stationDir({ language: "en", profiles: [profile], connects: [] });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   // Another station of w1, played by the test: it asks A and B what only the other's own station may.
-  const epRogue = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [PEER_BYTES_ALPN, PEER_ALPN], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const rogueServedId = "roguelogin01";
+  const rogueStation = await playStation({
+    name: "rogue", workspace: "w1",
+    answer: (req) => {
+      if (req.method === "login.call") return { text: JSON.stringify({ id: rogueServedId, state: "running" }) };
+      throw new Error(`unexpected peer method ${req.method}`);
+    },
+  });
+  const rogue = rogueStation.ask;
   const peers = [
     { id: a.id, name: "a", ips: [] as string[] },
     { id: b.id, name: "b", ips: [] as string[] },
-    { id: epRogue.id() as string, name: "rogue", ips: epRogue.sockets().filter((x: string) => x.startsWith("127.0.0.1:")) },
+    { id: rogueStation.id, name: "rogue", ips: rogueStation.ips },
   ];
+  rogueStation.peers.push(peers[0]!, peers[1]!);
   const joined = [{ workspace: "w2", workspace_name: "Other", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], revocations: [] }];
   const p = await plane((req) => {
     const isB = req.station === b.id;
@@ -84,34 +92,10 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
   const outA = fresh("out-a");
   const sa = await launch(a.data, app, { PATH: binOf("a-reply"), FAKE_OUT: outA, FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
   const sb = await launch(b.data, b.app, { PATH: binOf("b-reply"), FAKE_OUT: fresh("out-b"), FAKE_STATION: "b", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  const rogueCloud: any = Object.assign(Object.create(Cloud.prototype), {
-    state: { workspace: "w1", workspace_name: "Team", name: "rogue", station: epRogue.id(), peers, revocations: [], joined: [] },
-    lock: null,
-    peersCurrent: true,
-    relays: () => [],
-  });
-  const rogueServedId = "roguelogin01";
-  const rogueConns: Connection[] = [];
-  void (async () => {
-    for (;;) {
-      const conn = await epRogue.accept();
-      if (!conn) return;
-      rogueConns.push(conn);
-      void servePeer(conn, rogueCloud, {
-        handle: async (_ws: string, _peer: string, req: any) => {
-          if (req.method === "describe") return { protocol: 1, version: "0.1.99", tasks: false, peerPool: true };
-          if (req.method === "login.call") return { text: JSON.stringify({ id: rogueServedId, state: "running" }) };
-          throw new Error(`unexpected peer method ${req.method}`);
-        },
-      } as any).catch(() => {});
-    }
-  })();
-  const rogueCall = peerCall(epRogue, rogueCloud, (id) => ({ id, ips: peers.find((x) => x.id === id)?.ips ?? [] }));
-  const rogue = (station: string, request: Record<string, unknown>) => rogueCall(station, "w1", { workspace: "w1", ...request });
   const bind = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const [epOwner, epMember, epViewer, epW2] = [await bind(), await bind(), await bind(), await bind()];
   const detail = () => `A:\n${sa.err()}\nB:\n${sb.err()}`;
-  let loginGate: string | null = null;
+  const loginGates: string[] = [];
   try {
     const pa = await given("A's mesh", () => sa.meshPort(), detail);
     const pb = await given("B's mesh", () => sb.meshPort(), detail);
@@ -244,11 +228,16 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
     const token2 = (db2.prepare("SELECT token FROM sessions WHERE key = ?").get(key2) as { token: string }).token;
     db2.close();
     const ownerB = (await openAdminConn(epOwner, b.id, `127.0.0.1:${pb}`, signMemberJwt("w1", epOwner.id(), "owner", { sub: "u_alice", email: "alice@example.com" }))).conn;
-    // (each run of the command waits at the gate until the test lets it fail)
-    const gate = join(fresh("login-gate"), "gate");
-    loginGate = gate;
-    execFileSync("mkfifo", [gate]);
-    const gatedCmd = `sh -c 'echo $$ >> "${gate}.pids"; echo fail; read go < "${gate}"; exit 1'`;
+    // Each run of a command waits at its login's own gate until the test lets it fail. With one gate for two logins, the
+    // shell of the other, cancelled but not gone yet, could take the word before this login's shell came to the gate,
+    // which then waits for ever.
+    const gated = () => {
+      const gate = join(fresh("login-gate"), "gate");
+      execFileSync("mkfifo", [gate]);
+      loginGates.push(gate);
+      return { gate, command: `sh -c 'echo $$ >> "${gate}.pids"; echo fail; read go < "${gate}"; exit 1'` };
+    };
+    const { gate, command: gatedCmd } = gated();
     const remoteFail = await mcpCall(mcpPort, token, 7, "login", { station: "b", command: gatedCmd });
     assert.equal(remoteFail.isError, undefined, JSON.stringify(remoteFail));
     const failHead = JSON.parse((remoteFail.content[0].text as string).split("\n\nScreen:")[0]) as { id: string; state: string };
@@ -262,7 +251,7 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
     assert.match(String(otherChatAct.content?.[0]?.text ?? ""), new RegExp(`no login ${failHead.id}`));
     // Same initiating station, same workspace, DIFFERENT session on B's own login.call gate: must be refused, while
     // the originating session can cancel it.
-    const rogueStart = await rogue(b.id, { method: "login.call", session: key, args: { command: gatedCmd } }) as { text: string };
+    const rogueStart = await rogue(b.id, { method: "login.call", session: key, args: { command: gated().command } }) as { text: string };
     const rogueLoginId = (JSON.parse(rogueStart.text.split("\n\nScreen:")[0]) as { id: string }).id;
     assert.ok(rogueLoginId, `expected login id started by rogue: ${rogueStart.text}`);
     await assert.rejects(rogue(b.id, { method: "login.call", session: key2, args: { id: rogueLoginId, cancel: true } }), new RegExp(`no login ${rogueLoginId}`));
@@ -315,7 +304,7 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
     }, detail);
     assert.ok(!told.includes(forged), `a forged word reached the agent: ${told}`);
   } finally {
-    if (loginGate) {
+    for (const loginGate of loginGates) {
       for (let i = 0; i < 4; i++) {
         try {
           const fd = openSync(loginGate, constants.O_WRONLY | constants.O_NONBLOCK);
@@ -334,9 +323,7 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
         }
       }
     }
-    rogueCall.close?.();
-    for (const c of rogueConns) c.close(0, "");
-    await epRogue.close().catch(() => {});
+    await rogueStation.close().catch(() => {});
     await epOwner.close().catch(() => {});
     await epMember.close().catch(() => {});
     await epViewer.close().catch(() => {});

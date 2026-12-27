@@ -1126,3 +1126,102 @@ test "elsewhere P1: 32-bit integer boundary ids -2147483648 and 2147483647 cache
   db.close()
   s.dispose()
 }
+
+test "elsewhere R17: surface_preserved, batch surfaces, outer rollback, savepoint rollback, direct SQL bypass" {
+  let (s, db) = ecp_open("ecp-r17-hotpath")
+  let st = "ws/a"
+  // Batch insert 3 threads with known surfaces via thread_run_batch -> warms CACHE_ELSEWHERE_THREAD directly.
+  let b = sql::Burst::new(db)
+  let stmt = "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, 1, NULL, NULL, NULL, 1, 1, ?, NULL, ?), (?, ?, 1, NULL, NULL, NULL, 1, 1, ?, NULL, ?), (?, ?, 1, NULL, NULL, NULL, 1, 1, ?, NULL, ?)"
+  let params = [
+    base_codec::json_str(st), base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_str("{\"id\":1,\"surface\":\"chat\"}"),
+    base_codec::json_str(st), base_codec::json_int(2), base_codec::json_str("chat"), base_codec::json_str("{\"id\":2,\"surface\":\"chat\"}"),
+    base_codec::json_str(st), base_codec::json_int(3), base_codec::json_null(), base_codec::json_str("{\"id\":3}"),
+  ]
+  let _ = ecp_ok(store::thread_run_batch(b, st, [1, 2, 3], "row", stmt, params=params, surfaces=Some([(1, Some("chat")), (2, Some("chat")), (3, None)])))
+  let _ = ecp_ok(b.commit())
+  ecp_session(db, st, "ks", "{\"threadIds\":[1,2,3]}")
+  let (p0, _, _, t0) = ecp_probe(s, db, st, "ks")
+  ecp_must(!p0.heard && t0 == 0, "batch upsert warmed CACHE_ELSEWHERE_THREAD: 0 thread SQL, heard=false")
+
+  // listed = 0/1 with surface_preserved=true keeps CACHE_ELSEWHERE_THREAD warm.
+  let b1 = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b1, st, 1, "row", "UPDATE thread SET listed = 0 WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(1)], surface_preserved=true))
+  let _ = ecp_ok(store::thread_run(b1, st, 1, "row", "UPDATE thread SET listed = 1 WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(1)], surface_preserved=true))
+  let _ = ecp_ok(b1.commit())
+  let (p1, _, _, t1) = ecp_probe(s, db, st, "ks")
+  ecp_must(!p1.heard && t1 == 0, "surface_preserved keeps cache warm: 0 thread SQL")
+
+  // In-place update surface -> 'slack' reflects immediately with 0 thread SQL.
+  let b2 = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b2, st, 2, "row", "UPDATE thread SET surface = 'slack', json = '{\"id\":2,\"surface\":\"slack\"}' WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(2)], surfaces=Some([(2, Some("slack"))])))
+  let _ = ecp_ok(b2.commit())
+  let (p2, _, _, t2) = ecp_probe(s, db, st, "ks")
+  ecp_must(p2.heard && t2 == 0, "in-place surface='slack' gives heard=true with 0 thread SQL")
+
+  // Revert thread 2 to 'chat'.
+  let b3 = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b3, st, 2, "row", "UPDATE thread SET surface = 'chat', json = '{\"id\":2,\"surface\":\"chat\"}' WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(2)], surfaces=Some([(2, Some("chat"))])))
+  let _ = ecp_ok(b3.commit())
+
+  // (1) Outer BEGIN IMMEDIATE + ROLLBACK drops stale surface='slack'.
+  let _ = ecp_ok(db.exec("BEGIN IMMEDIATE"))
+  let b_tx = sql::Burst::in_step(db)
+  let _ = ecp_ok(store::thread_run(b_tx, st, 2, "row", "UPDATE thread SET surface = 'slack', json = '{\"id\":2,\"surface\":\"slack\"}' WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(2)], surfaces=Some([(2, Some("slack"))])))
+  let _ = ecp_ok(db.exec("ROLLBACK"))
+  let (p3, _, _, _) = ecp_probe(s, db, st, "ks")
+  ecp_must(!p3.heard, "outer rollback leaves heard=false")
+
+  // (2) SAVEPOINT + ROLLBACK TO SAVEPOINT removes touched key so next read sees rolled-back 'chat'.
+  let _ = ecp_ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ecp_ok(db.exec("SAVEPOINT sp_r17"))
+  let b_sp = sql::Burst::in_step(db)
+  let _ = ecp_ok(store::thread_run(b_sp, st, 2, "row", "UPDATE thread SET surface = 'slack', json = '{\"id\":2,\"surface\":\"slack\"}' WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(2)], surfaces=Some([(2, Some("slack"))])))
+  let _ = ecp_ok(db.exec("ROLLBACK TO SAVEPOINT sp_r17"))
+  let _ = ecp_ok(db.exec("RELEASE SAVEPOINT sp_r17"))
+  let _ = ecp_ok(db.exec("COMMIT"))
+  let (p4, _, _, _) = ecp_probe(s, db, st, "ks")
+  ecp_must(!p4.heard, "savepoint rollback leaves heard=false")
+
+  // (3) Direct SQL bypassing thread_run invalidates cache and returns heard=true.
+  let _ = ecp_ok(db.run("UPDATE thread SET surface = 'slack', json = '{\"id\":2,\"surface\":\"slack\"}' WHERE station = 'ws/a' AND id = 2"))
+  let (p5, _, _, _) = ecp_probe(s, db, st, "ks")
+  ecp_must(p5.heard, "direct SQL bypass returns heard=true")
+
+  // (4) Hitting ELSEWHERE_THREAD_CACHE_MAX (8192) evicts boundedly and reads back accurately.
+  let _ = ecp_ok(db.exec("BEGIN IMMEDIATE"))
+  let mut id = 100
+  while id < 8300 {
+    let batch_ids : Array[Int] = []
+    let batch_params : Array[base_codec::Json] = []
+    let batch_surfaces : Array[(Int, Option[String])] = []
+    let groups : Array[String] = []
+    let mut k = 0
+    while k < 100 && id < 8300 {
+      batch_ids.push(id)
+      let surf = if id == 8299 { "slack" } else { "chat" }
+      groups.push("(?, ?, 1, NULL, NULL, NULL, 1, 1, ?, NULL, ?)")
+      batch_params.push(base_codec::json_str(st))
+      batch_params.push(base_codec::json_int(id))
+      batch_params.push(base_codec::json_str(surf))
+      batch_params.push(base_codec::json_str("{\"id\":" + id.to_string() + ",\"surface\":\"" + surf + "\"}"))
+      batch_surfaces.push((id, Some(surf)))
+      id += 1
+      k += 1
+    }
+    let cap_stmt = "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES " + groups.join(", ")
+    let _ = ecp_ok(store::thread_run_batch(sql::Burst::in_step(db), st, batch_ids, "row", cap_stmt, params=batch_params, surfaces=Some(batch_surfaces)))
+  }
+  let _ = ecp_ok(db.exec("COMMIT"))
+  let cached_len = match db.row_caches.get("elsewhere_thread") {
+    Some((_, m)) => m.length()
+    None => 0
+  }
+  ecp_must(cached_len > 0 && cached_len <= 8192, "ELSEWHERE_THREAD_CACHE_MAX bounded, got " + cached_len.to_string())
+  ecp_session(db, st, "kcap_ext", "{\"threadIds\":[8299]}")
+  let (p_cap, _, _, t_cap) = ecp_probe(s, db, st, "kcap_ext")
+  ecp_must(p_cap.heard && t_cap == 0, "latest thread 8299 after cap eviction reads heard=true from warm cache")
+
+  db.close()
+  s.dispose()
+}

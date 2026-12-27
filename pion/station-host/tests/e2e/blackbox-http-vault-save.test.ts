@@ -13,10 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
-import { TAG } from "../../../../station/src/vault/crypto.ts";
+import { TAG } from "../../../../station/test/support/vault/crypto.ts";
 import { openSaved, person, personalVault, signedBy, writePersonChains } from "./personal-vault-helper.mjs";
 
 setupRetireHarness();

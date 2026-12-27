@@ -127,6 +127,11 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> core_
   for r in cj_arr(last, "refused") {
     refused.set(mv_name_of(cj_at(r, "item")), mv_str(r, "why"))
   }
+  // (what a chat that went, or came back, is said with: its transcripts not all taken along)
+  let notes : Map[String, String] = Map::new()
+  for n in cj_arr(last, "notes") {
+    notes.set(mv_name_of(cj_at(n, "item")), mv_str(n, "why"))
+  }
   let failed = if cj_is_obj(cj_at(last, "failed")) {
     let f = cj_at(last, "failed")
     Some((mv_name_of(cj_at(f, "item")), mv_str(f, "error")))
@@ -200,6 +205,8 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> core_
       cannot.unwrap_or("")
     } else if failed_here.is_some() && state != "there" {
       failed_here.unwrap_or("")
+    } else if (state == "there" || state == "here") && notes.contains(named) {
+      notes.get(named).unwrap_or("")
     } else {
       refused.get(named).unwrap_or("")
     }
@@ -250,7 +257,13 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> core_
         failed_here = true
       }
     }
-    let opens = moving_in == id || failed_here || stopped_here
+    let mut noted_here = false
+    for n in notes.keys() {
+      if mv_module_of(n) == id {
+        noted_here = true
+      }
+    }
+    let opens = moving_in == id || failed_here || stopped_here || noted_here
     any_opens = any_opens || opens
     let open = o.module == id
     let needs : Array[String] = []
@@ -325,6 +338,9 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> core_
   }
   if stopped_names.length() > 0 {
     standout.push(i18n::tr(lang, "core-views.move.summary.stopped", [("n", stopped_names.length().to_string())]))
+  }
+  if notes.length() > 0 {
+    standout.push(i18n::tr(lang, "core-views.move.summary.notWhole", [("n", notes.length().to_string())]))
   }
   if cj_true(moving.unwrap_or(base_codec::Json::Null), "paused") {
     standout.push(i18n::tr(lang, "core-logic.looks.moving.paused"))

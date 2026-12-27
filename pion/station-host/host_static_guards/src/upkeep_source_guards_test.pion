@@ -487,10 +487,10 @@ test "parity(storage-classes): every top-level name Pion station joins onto <dat
   let mut saw_files_join_transcripts = false
   for pair in found {
     if pair.0 == "restore" && pair.1.contains("pion/station/packages/") { saw_files_join_restore = true }
-    if pair.0 == "transcripts" && pair.1.contains("handover_files.pion") { saw_files_join_transcripts = true }
+    if pair.0 == "transcripts" && pair.1.contains("packages/locate/src/paths.pion") { saw_files_join_transcripts = true }
   }
   debug_assert(saw_files_join_restore, "scanner must cover files.join([data, \"restore\"]) in pion/station/packages")
-  debug_assert(saw_files_join_transcripts, "scanner must cover files.join([data, \"transcripts\", ...]) in handover_files.pion")
+  debug_assert(saw_files_join_transcripts, "scanner must cover join([data, \"transcripts\", ...]) in locate's paths.pion")
   let missing : Array[String] = []
   for pair in found {
     if !sm_is_registered(manifest_names, pair.0) {

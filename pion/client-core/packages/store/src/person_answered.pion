@@ -122,3 +122,59 @@ pub fn thread_surface_gen_written(db : sql::Sql, before_gen : Int64, station : S
     if station == "" || threads.length() == 0 { drop_station_keys(map, station) } else { for th in threads { map.remove(open_reads_key(station, th.to_string())) } }
   }
 }
+
+/// Update `CACHE_ELSEWHERE_THREAD` in place for known `(id, surface)` rows written since `before_gen`.
+/// Respects `ELSEWHERE_THREAD_CACHE_MAX`, only bumps `THREAD_SURFACE_GEN` for rows whose surface changed
+/// or was unknown, and registers `on_savepoint_rollback` to remove touched keys when inside a savepoint.
+pub fn thread_surface_gen_updated(
+  db : sql::Sql,
+  before_gen : Int64,
+  station : String,
+  surfaces : Array[(Int, Option[String])],
+  exact_step~ : Bool = true,
+) -> Unit {
+  if surfaces.length() == 0 || station == "" || surfaces.length() > ELSEWHERE_THREAD_CACHE_MAX {
+    let ids : Array[Int] = []
+    for s in surfaces { ids.push(s.0) }
+    thread_surface_gen_written(db, before_gen, station, ids, exact_step~)
+    return
+  }
+  if db.is_closed() || db.is_read_only() || !row_cache_trusted(db) { return }
+  let now = elsewhere_thread_read(db).0
+  if (if exact_step { now != before_gen + 1L } else { now <= before_gen }) { return }
+  let (map, _) = match db.row_caches.get(CACHE_ELSEWHERE_THREAD) {
+    Some((cached_gen, m)) if cached_gen == before_gen => (m, true)
+    _ => (Map::new(), false)
+  }
+  let mut add = 0
+  for entry in surfaces {
+    let key = open_reads_key(station, entry.0.to_string())
+    if map.get(key).is_none() { add += 1 }
+  }
+  if map.length() + add > ELSEWHERE_THREAD_CACHE_MAX { map.clear() }
+  let tag = row_cache_batch_tag(db)
+  let touched : Array[String] = []
+  let in_sp = db.in_savepoint()
+  for entry in surfaces {
+    let (id, surface) = entry
+    let key = open_reads_key(station, id.to_string())
+    if in_sp { touched.push(key) }
+    match surface {
+      Some(s) => map.set(key, (Some(tag), s))
+      None => map.set(key, (None, ""))
+    }
+  }
+  db.row_caches.set(CACHE_ELSEWHERE_THREAD, (now, map))
+  if in_sp && touched.length() > 0 {
+    let min_gen = now
+    db.on_savepoint_rollback(fn() -> Unit {
+      match db.row_caches.get(CACHE_ELSEWHERE_THREAD) {
+        Some((g, m)) if g >= min_gen => { for k in touched { m.remove(k) } }
+        _ => ()
+      }
+    })
+  }
+  if keyed_gen_step_table(db, THREAD_SURFACE_GEN, "thread", before_gen, exact_step~) is Some((cur, tmap)) {
+    for entry in surfaces { row_cache_bounded_set(tmap, answer_thread_key(station, entry.0), (Some(cur), "")) }
+  }
+}

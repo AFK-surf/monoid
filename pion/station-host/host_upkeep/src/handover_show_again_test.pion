@@ -1,0 +1,137 @@
+// A hand-over's show asked again (`HandIns::show`): its rows were in, but its step `shown` was not kept (a full disk as it
+// was written, say), so its sender asks once more. The chat may have gone on from here since.
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn hsa_check(ok : Bool, why : String) -> Unit { if !ok { panic(why) } }
+
+fn hsa_db[T](dir : String, work : (sql_db::Db) -> Result[T, sql_db::SqlError]) -> T {
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let r = work(db)
+  db.close()
+  match r { Ok(v) => v; Err(e) => panic(e.message) }
+}
+
+fn hsa_one(dir : String, sql : String) -> String {
+  hsa_db(dir, fn(db : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    Ok(match db.first(sql, [])? { Some(row) => base_codec::json_stringify(sql_db::row_val(row, "v")); None => "none" })
+  })
+}
+
+fn hsa_station(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-hsa-" + tag + "-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  hsa_check(station_sys::mkdir_p(dir + "/replica/handover/in"), "mkdir " + dir)
+  hsa_check(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"name\":\"Demo\",\"runtime\":\"claude\"}]}".to_bytes()), "config.json")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  hsa_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  db.close()
+  dir
+}
+
+// `back` gets, for each show it answers, which of the chats were said to be elsewhere until then.
+fn hsa_ins(dir : String, back : Array[String]) -> HandIns {
+  HandIns::{
+    data: dir,
+    here: "st-here",
+    home: "w1",
+    lang: Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() },
+    shown: fn(_ : Array[String], was_away : Array[String]) -> Unit { back.push(was_away.join(",")) },
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    machines: fn() -> Map[String, Bool] { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+}
+
+fn hsa_ask(w : World, ins : HandIns, method : String, more : String = "") -> Unit {
+  match ins.answer_from(w, "st-a", "w1", "{\"method\":\"" + method + "\",\"id\":\"h-1\",\"origin\":\"st-a\",\"workspace\":\"w1\"" + more + "}", None) {
+    Ok(_) => ()
+    Err(e) => panic(method + ": " + e)
+  }
+}
+
+// The record of the hand-over as its step `shown` was never kept.
+fn hsa_not_kept(dir : String) -> Unit {
+  let meta = "{\"v\":1,\"id\":\"h-1\",\"origin\":\"st-a\",\"ws\":\"w1\",\"keys\":[\"chat:c1\"],\"step\":\"coming\",\"fromData\":\"/a\"}"
+  hsa_check(station_sys::write_file_atomic(dir + "/replica/handover/in/h-1.json", meta.to_bytes()), "the hand-over's record")
+}
+
+// The chat come from st-a and shown here, its step not kept.
+fn hsa_shown(w : World, dir : String, ins : HandIns) -> Unit {
+  hsa_not_kept(dir)
+  hsa_ask(w, ins, "handover.rows", more=",\"page\":\"p1\",\"table\":\"sessions\",\"rows\":[{\"key\":\"chat:c1\",\"connect\":\"chat\",\"scope\":\"chat:c1\",\"runtime\":\"claude\",\"profile\":\"cc\",\"workspace\":\"/a/sessions/chat/c1/workspace\",\"token\":\"t\",\"created_at\":1,\"last_active_at\":2,\"ws\":\"w1\"}]")
+  hsa_ask(w, ins, "handover.show")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "null", "in sight here")
+  hsa_not_kept(dir)
+}
+
+fn hsa_cleanup(dir : String) -> Unit { let _ = remove_tree_under_root(station_sys::tmpdir(), dir) }
+
+test "a hand-over's show asked again after the chat went on to a third station leaves it said to be there" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("went-on")
+  let back : Array[String] = []
+  let ins = hsa_ins(dir, back)
+  hsa_shown(w, dir, ins)
+  hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = db.run("UPDATE sessions SET ws='handed:w1' WHERE key='chat:c1'", [])?
+    let _ = db.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:c1','st-c','w1',1,2,3000)", [])?
+    station_store::mark_moved_note_told(db, "chat:c1", 2000L)
+  })
+  hsa_ask(w, ins, "handover.show")
+  let there = hsa_one(dir, "SELECT station AS v FROM handed_over WHERE session='chat:c1'")
+  hsa_check(there == "\"st-c\"", "it is at the third one: " + there)
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "\"handed:w1\"", "and not in sight here")
+  hsa_check(hsa_db(dir, fn(db : sql_db::Db) -> Result[Option[String], sql_db::SqlError] { station_store::untold_moved_note(db, "chat:c1") }) is None, "its agent is told nothing anew")
+  hsa_check(back == ["", ""], "it was never said to be elsewhere before it came: " + back.join(" | "))
+  hsa_cleanup(dir)
+}
+
+test "a show with a chat in sight already leaves alone where that one is said to be" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("one-of-two")
+  let back = hsa_db(dir, fn(db : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
+    for chat in [("chat:c1", "handed:w1"), ("chat:c2", "coming:w1")] {
+      let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat',?1,'claude','cc','/r',?1,1,1,?2)", [base_codec::json_str(chat.0), base_codec::json_str(chat.1)])?
+      let _ = db.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES(?1,'st-c','w1',1,2,1)", [base_codec::json_str(chat.0)])?
+    }
+    show_chat_in_db(db, "w1", "w1", ["chat:c1", "chat:c2"], 5L, "A", "/a", dir)
+  })
+  hsa_check(back == ["chat:c2"], "the one that came: " + back.join(" "))
+  hsa_check(hsa_one(dir, "SELECT group_concat(session) AS v FROM handed_over") == "\"chat:c1\"", "the other is where it was said to be")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "\"handed:w1\"", "and not in sight here")
+  hsa_cleanup(dir)
+}
+
+test "a hand-over's show asked again says the same of who came back: nobody at a first arrival, the chat that was away" (w : World) {
+  station_sys::set_world(w)
+  // (`away`: where this station said the chat was as it came from st-a, "" for one never here)
+  for away in ["", "st-a", "st-b"] {
+    let dir = hsa_station("back-" + away)
+    if away != "" {
+      hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c1','chat','chat:c1','claude','cc','" + dir + "/sessions/chat/c1/workspace','t',1,1,'handed:w1')", [])?
+        let _ = db.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:c1','" + away + "','w1',1,2,1000)", [])?
+        Ok(())
+      })
+    }
+    let back : Array[String] = []
+    let ins = hsa_ins(dir, back)
+    hsa_shown(w, dir, ins)
+    // (what was said where it was meanwhile, come between the two)
+    hsa_ask(w, ins, "handover.rows", more=",\"page\":\"p2\",\"table\":\"entries\",\"rows\":[]")
+    hsa_ask(w, ins, "handover.show")
+    let want = if away == "" { "" } else { "chat:c1" }
+    hsa_check(back == [want, want], "from " + away + ": " + back.join(" | "))
+    hsa_check(hsa_one(dir, "SELECT COUNT(*) AS v FROM handed_over") == "0", "said to be nowhere else")
+    hsa_ask(w, ins, "handover.show", more=",\"done\":true")
+    hsa_check(hsa_one(dir, "SELECT COUNT(*) AS v FROM handover_in") == "0", "nothing kept of it once all of it came")
+    hsa_cleanup(dir)
+  }
+}

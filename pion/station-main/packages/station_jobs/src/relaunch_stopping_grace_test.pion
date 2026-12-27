@@ -1,0 +1,128 @@
+import "station_sys"
+
+test "relaunch re-arms stop grace and escalates live adopted stopping jobs to SIGKILL" {
+  let t0 = 5000L
+  let mfs = MemFs::new(t0)
+  let (backend, killed, _, alive, starts) = make_test_backend_with_starts()
+  let stopping_pgid = 701
+  let running_pgid = 702
+  alive.set(stopping_pgid, true)
+  starts.set(stopping_pgid, 1000L)
+  alive.set(running_pgid, true)
+  starts.set(running_pgid, 1000L)
+
+  let jm = activity_manager(mfs, backend)
+  mfs.put_file(
+    jm.state_file("job_stopping_live"),
+    job_state_persist_json(g5_job("job_stopping_live", JobState::Stopping, Some(stopping_pgid))),
+  )
+  mfs.put_file(
+    jm.state_file("job_running_live"),
+    job_state_persist_json(g5_job("job_running_live", JobState::Running, Some(running_pgid))),
+  )
+
+  let report = jm.relaunch(t0)
+  expect(
+    report.adopted.contains("job_stopping_live") && report.adopted.contains("job_running_live"),
+    "both live jobs adopted",
+  )
+  expect(
+    killed == [(stopping_pgid, station_sys::SIG_TERM)],
+    "relaunch re-sends SIG_TERM only to live stopping job",
+  )
+  match jm.get("job_stopping_live") {
+    Some(j) => {
+      expect(j.state is JobState::Stopping, "stopping job remains stopping during grace")
+      expect(
+        j.stop_deadline_at == Some(t0 + JOB_STOP_GRACE_MS),
+        "relaunch arms stop grace deadline for live stopping job",
+      )
+    }
+    None => panic("missing job_stopping_live")
+  }
+  match jm.get("job_running_live") {
+    Some(j) => {
+      expect(j.state is JobState::Running, "running job stays running")
+      expect(j.stop_deadline_at is None, "running job has no stop deadline")
+    }
+    None => panic("missing job_running_live")
+  }
+  check_activity(jm)
+
+  expect(
+    jm.tick_stops(t0 + JOB_STOP_GRACE_MS - 1L).length() == 0,
+    "no escalation before grace expires",
+  )
+  let escalated = jm.tick_stops(t0 + JOB_STOP_GRACE_MS)
+  expect(
+    escalated == ["job_stopping_live"],
+    "tick_stops escalates adopted stopping job after grace",
+  )
+  expect(
+    killed == [(stopping_pgid, station_sys::SIG_TERM), (stopping_pgid, station_sys::SIG_KILL)],
+    "tick_stops sends SIG_KILL to adopted stopping job",
+  )
+  expect(!alive.contains(stopping_pgid) && alive.contains(running_pgid), "only stopping pgid killed")
+
+  let ended = jm.poll_followed(t0 + JOB_STOP_GRACE_MS + 1L)
+  expect(ended == ["job_stopping_live"], "poll_followed finalizes killed stopping job")
+  match jm.get("job_stopping_live") {
+    Some(j) => {
+      expect(j.state is JobState::Stopped, "adopted stopping job finalizes as stopped")
+      expect(j.stop_deadline_at is None, "stop deadline cleared after finalization")
+    }
+    None => panic("missing finalized job_stopping_live")
+  }
+  match jm.get("job_running_live") {
+    Some(j) => expect(j.state is JobState::Running, "running job unaffected")
+    None => panic("missing job_running_live")
+  }
+  check_activity(jm)
+}
+
+test "relaunch stopping job force-finalizes after second grace if process remains unreaped" {
+  let t0 = 8000L
+  let mfs = MemFs::new(t0)
+  let (backend, _, _, alive, starts) = make_test_backend_with_starts()
+  let pgid = 703
+  alive.set(pgid, true)
+  starts.set(pgid, 1000L)
+
+  let remote_changed : Array[(String, String)] = []
+  let jm = JobManager::new(
+    "/data",
+    mfs.to_port(),
+    backend,
+    "",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(j : JobRecord) -> Unit { remote_changed.push((j.id, job_state_to_str(j.state))) },
+  )
+  mfs.put_file(
+    jm.state_file("remote_stopping_live"),
+    job_state_persist_json(g5_job("remote_stopping_live", JobState::Stopping, Some(pgid))),
+  )
+
+  let report = jm.relaunch(t0)
+  expect(report.adopted == ["remote_stopping_live"], "adopted remote stopping task")
+
+  let first = jm.tick_stops(t0 + JOB_STOP_GRACE_MS)
+  expect(first == ["remote_stopping_live"], "first grace sends SIG_KILL")
+
+  // Simulate an unreaped zombie still visible to kill(pgid, 0) after SIG_KILL.
+  alive.set(pgid, true)
+  starts.set(pgid, 1000L)
+  let second = jm.tick_stops(t0 + 2L * JOB_STOP_GRACE_MS)
+  expect(second == ["remote_stopping_live"], "second grace force-finalizes unreaped task")
+  match jm.get("remote_stopping_live") {
+    Some(j) => {
+      expect(j.state is JobState::Stopped, "force-finalized state is stopped")
+      expect(j.pgid is None && j.stop_deadline_at is None, "pgid and stop deadline cleared")
+    }
+    None => panic("missing remote_stopping_live")
+  }
+  expect(
+    remote_changed == [("remote_stopping_live", "stopped")],
+    "on_remote_changed fires so mirror locks can release",
+  )
+  check_activity(jm)
+}

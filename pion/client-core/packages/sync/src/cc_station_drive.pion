@@ -6,6 +6,7 @@
 // station's word of each change in it is followed (`GET /drive/watch`, `cc_station_drive_watch.pion`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 import "sql"
@@ -402,7 +403,7 @@ fn ClientCore::evaluate_drive_topic(self : ClientCore, id : Int64, topic : proto
   // (only what was read in its workspace's current authorization)
   let current = self.drive_folders.gens.get(key) == Some(self.station_gen(st))
   match self.drive_held(topic, key) {
-    Some(raw) => return Some(protocol::CoreEvent::Value(id, views::project_drive_folder(raw, self.rt.now(), self.utc_offset_min, lang=self.lang), None))
+    Some(raw) => return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Drive(views::project_drive_folder(raw, self.rt.now(), self.utc_offset_min))))
     None => ()
   }
   // (nothing held: a station down says so rather than a wait until it is back, `topics.ts` `case "drive"`)

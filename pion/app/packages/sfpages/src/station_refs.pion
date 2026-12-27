@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -75,22 +76,23 @@ fn workspace_me_email(src : sfbase::Source, ws_id : String) -> String {
   if ws_id == "" {
     return ""
   }
-  match src.topic("workspaces", collections::ordered_map_new()).get().value {
-    Some(codec::Json::Array(accounts)) => {
+  match sfbase::workspaces_view_of(src.topic("workspaces", collections::ordered_map_new()).get().value) {
+    Some(wv) => {
+      let accounts = wv.accounts.items
       let mut has_owned_field = false
       for a in accounts {
-        if settings::field(Some(a), "ownedWorkspaces") is Some(codec::Json::Array(_)) {
+        if a.owned_workspaces is Some(_) {
           has_owned_field = true
           break
         }
       }
       if has_owned_field {
         for a in accounts {
-          for ow in settings::items(Some(a), "ownedWorkspaces") {
-            match ow {
-              codec::Json::String(id) if id == ws_id => return settings::text(settings::field(Some(a), "account"), "email")
-              _ => ()
-            }
+          match a.owned_workspaces {
+            Some(owned) => { for id in owned.items {
+              if id == ws_id { return a.account.email }
+            } }
+            None => ()
           }
         }
         return ""
@@ -99,9 +101,8 @@ fn workspace_me_email(src : sfbase::Source, ws_id : String) -> String {
       match sfbase::workspace_explicit_owner_of(ws_id) {
         Some(owner) => {
           for a in accounts {
-            let acc = settings::field(Some(a), "account")
-            let sub = settings::text(acc, "sub")
-            let email = settings::text(acc, "email")
+            let sub = a.account.sub
+            let email = a.account.email
             if (sub != "" && sub == owner) || (email != "" && email == owner) {
               return email
             }
@@ -113,9 +114,9 @@ fn workspace_me_email(src : sfbase::Source, ws_id : String) -> String {
       let mut matched_email = ""
       let mut match_count = 0
       for a in accounts {
-        for w in settings::items(Some(a), "workspaces") {
-          if settings::text(Some(w), "id") == ws_id {
-            matched_email = settings::text(settings::field(Some(a), "account"), "email")
+        for w in a.workspaces.items {
+          if w.id == ws_id {
+            matched_email = a.account.email
             match_count += 1
             break
           }

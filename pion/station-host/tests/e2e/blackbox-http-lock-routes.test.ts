@@ -11,11 +11,11 @@ import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign as 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { TAG_TOFU_BASE, TAG_TOFU_KEY, TAG_TOFU_SIGN, TOFU_FUTURE_SKEW_SECS, TOFU_MAX_BODY_BYTES, TOFU_PER_SUB_MAX, TOFU_TTL_SECS, tofuBindForm, tofuKeyForm } from "../../../../shared/tofu-form.ts";
 import { type Entry, endpointBytes, entryHash, genesis, signedBytes as lockBytes } from "../../../../shared/lock.ts";
-import { TAG, newBoxPair, signedBytes } from "../../../../station/src/vault/crypto.ts";
+import { TAG, newBoxPair, signedBytes } from "../../../../station/test/support/vault/crypto.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();

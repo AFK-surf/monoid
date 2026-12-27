@@ -238,7 +238,7 @@ test "An archive sealed between two steps and the live copy stand in one catalog
   ca_cleanup(rig.root)
 }
 
-test "A round of letting go keeps other writers out of the catalog from its first check to the last" (w : World) {
+test "A round of letting go leaves the catalog open to other writers while checking" (w : World) {
   station_sys::set_world(w)
   let (rig,_) = ca_round_sealed(2)
   let holder : Array[CloudArchive] = []
@@ -251,7 +251,7 @@ test "A round of letting go keeps other writers out of the catalog from its firs
   })
   holder.push(cloud)
   let done = live_ok(cloud.upkeep(rig.db,rig.now_ref[0]))
-  debug_assert(done.evicted == 2 && looked > 0 && let_in == 0,"checked with no other writer")
+  debug_assert(done.evicted == 2 && looked > 0 && let_in == looked,"checked with the catalog left open")
   debug_assert(catalog_write_locks_held() == 0,"let go after")
   rig.db.close()
   ca_cleanup(rig.root)

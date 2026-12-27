@@ -44,6 +44,11 @@ pub fn sql_chat_drop_session() -> String {
   "DELETE FROM chat WHERE station = ? AND session = ?"
 }
 
+/// Whether the origin still lists the chat, its archive included.
+pub fn sql_chat_held_at_move() -> String {
+  "SELECT 1 FROM chat WHERE station = ? AND session = ? LIMIT 1"
+}
+
 pub fn sql_chat_thread_for_move() -> String {
   "SELECT thread FROM chat WHERE station = ? AND session = ? AND thread IS NOT NULL LIMIT 1"
 }
@@ -198,6 +203,12 @@ pub fn put_moved_in_burst(b : sql::Burst, station : String, session : String, to
       ]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
+      }
+      // Asked first: a write of `chat` lets go of what is kept of it, even one that takes no row.
+      match row_typed(b.db, sql_chat_held_at_move(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(true)
+        sql::SqlResult::Ok(Some(_)) => ()
       }
       match b.run_typed(sql_chat_drop_session(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

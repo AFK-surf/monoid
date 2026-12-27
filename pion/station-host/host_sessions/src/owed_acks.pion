@@ -115,15 +115,15 @@ fn written_steer_for_seq(run : Running, seq : Int) -> Option[WrittenInput] {
 }
 
 fn has_steer_prefix_work(run : Running) -> Bool {
-  let has_written = run.queue.written.length() > 0 && run.queue.written[0].seq <= run.queue.read
-  has_written || run.queue.read > run.queue.declared_read
+  for b in run.queue.written { if run.queue.was_read(b.seq) { return true } }
+  run.queue.untold
 }
 
 fn owed_ack_needed(run : Running, kind : OwedAckKind) -> Bool {
   match kind {
     Written => run.pending.is_some()
     Read => run.pending.is_some() || run.unread || run.direct_in_flight()
-    SteerKeep(seq) => run.queue.exact && seq > run.queue.read && written_steer_for_seq(run, seq).is_some()
+    SteerKeep(seq) => run.queue.exact && !run.queue.was_read(seq) && written_steer_for_seq(run, seq).is_some()
     SteerPrefix => has_steer_prefix_work(run)
   }
 }
@@ -137,7 +137,7 @@ fn note_owed_turn_ack(owner : TurnOwner, key : String, turn : String, kind : Owe
 
 fn note_owed_steer_receipt(owner : TurnOwner, key : String, turn : String, seq : Int, receipt : BatchReceipt, at_ms : Int64, now_mono_ms : Int64) -> Unit {
   let r = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return }
-  if receipt is Wrote && r.queue.exact && seq > r.queue.read && written_steer_for_seq(r, seq).is_some() {
+  if receipt is Wrote && r.queue.exact && !r.queue.was_read(seq) && written_steer_for_seq(r, seq).is_some() {
     owner.failover.owed_acks.owe(key, turn, OwedAckKind::SteerKeep(seq), at_ms, now_mono_ms)
   }
   if has_steer_prefix_work(r) {
@@ -174,12 +174,7 @@ fn retry_owed_ack(db : sql_db::Db, owner : TurnOwner, o : OwedAck, r : Running) 
         None => Ok(false)
       }
       SteerPrefix => {
-        commit_written_prefix(db, owner, o.key, r, r.queue.read, o.at_ms)?
-        if r.queue.read > r.queue.declared_read {
-          r.queue.declared_read = r.queue.read
-          r.refresh_unread()
-          undeclare_read(db, owner, o.key, o.turn)
-        }
+        steers_read(db, owner, o.key, r, o.at_ms)?
         Ok(should_deliver_after_turn_ack(db, owner, o.key, r))
       }
     }

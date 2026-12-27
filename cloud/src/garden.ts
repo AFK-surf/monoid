@@ -242,7 +242,7 @@ export async function finishGardenConnect(
       return reply({ status: "pending", reason: "slow_down" }, 202);
     }
     if (err === "expired_token") {
-      await dir.gardenDeleteGrant(workspace, sub, grant.sealed);
+      // Keep the row so a concurrent finish that just received a token can still consume it.
       return reply({ error: "garden_expired" }, 409);
     }
     if (err === "access_denied") {
@@ -281,7 +281,7 @@ export async function finishGardenConnect(
   });
   if (!result.saved) {
     await revokeGardenToken(obtained);
-    return reply({ error: result.error }, result.error === "forbidden" ? 403 : 409);
+    return reply({ error: result.error }, result.status ?? (result.error === "forbidden" ? 403 : 409));
   }
   await revokeGardenToken(result.revoke);
   return { garden: result.garden };

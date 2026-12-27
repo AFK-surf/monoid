@@ -305,11 +305,17 @@ fn repo_origin_of(path : String) -> Option[String] {
     None => return None
   }
   let config = match station_sys::read_file_strict(git + "/config") { Ok(b) => b.to_string(); Err(_) => return None }
-  let start = config.index_of("[remote \"origin\"]")
-  if start < 0 { return None }
-  for line in config.slice(start,config.length()).split("\n") {
+  let mut in_origin = false
+  for line in config.split("\n") {
     let t = line.trim()
-    if t.starts_with("url") {
+    if t.starts_with("[") {
+      if t.starts_with("[remote \"origin\"]") {
+        let rest = t.slice(17, t.length()).trim() // cap: literal "[remote \"origin\"]" header length
+        in_origin = rest == "" || rest.starts_with("#") || rest.starts_with(";")
+      } else {
+        in_origin = false
+      }
+    } else if in_origin && t.starts_with("url") {
       let eq = t.index_of("=")
       if eq > 0 && t.slice(0,eq).trim() == "url" { let u = t.slice(eq + 1,t.length()).trim(); if u != "" { return Some(repo_name_of(u)) } }
     }

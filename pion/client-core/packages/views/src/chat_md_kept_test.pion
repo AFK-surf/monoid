@@ -3,6 +3,7 @@
 // for again till the one read anew in the background is there.
 
 import "base_codec"
+import "core_bus"
 import "sql"
 import "store"
 
@@ -54,7 +55,7 @@ test "chat-md: a current tree is drawn again without the store after it let it g
   let entries = [mk_message(1, current), mk_message(2, provisional)]
   let at = [2000L]
   let shown = fn(page : Array[(Int, base_codec::Json)]) -> base_codec::Json {
-    match project_chat(db, md, st, 7, "lin@example.com", at[0], page_entries=Some(page), message_memo=Some(memo)) {
+    match ct_view_res(project_chat(db, md, st, 7, "lin@example.com", at[0], page_entries=Some(page), message_memo=Some(memo))) {
       sql::SqlResult::Ok(v) => v
       sql::SqlResult::Err(e) => panic(e.message)
     }
@@ -142,7 +143,7 @@ test "chat-memo: expanded agy attachment message hits memo while un-fetched agy 
     agy_text: fn(_path : String) -> Option[String] { loaded[0] },
   }
   let run = fn() -> base_codec::Json {
-    match project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some([agy_msg]), message_memo=Some(memo), chat_meta=meta, reads=reads) {
+    match ct_view_res(project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some([agy_msg]), message_memo=Some(memo), chat_meta=meta, reads=reads)) {
       sql::SqlResult::Ok(v) => v
       sql::SqlResult::Err(e) => panic(e.message)
     }
@@ -220,7 +221,7 @@ fn mk_rewritten_page(count : Int, all_kept : Bool = false) -> (Array[String], Ar
     page.push(mk_message(i + 1, "**Reply** " + i.to_string() + " to @lin"))
   }
   let mark = fake.ran.length()
-  let v = match project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(page), message_memo=Some(ChatMessages::new()), reads=reads) {
+  let v = match ct_view_res(project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(page), message_memo=Some(ChatMessages::new()), reads=reads)) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
@@ -229,13 +230,14 @@ fn mk_rewritten_page(count : Int, all_kept : Bool = false) -> (Array[String], Ar
     if j_str(j_arr(v, "messages")[i], "text") != shown_of(i) { panic("the rewritten words shown: " + j_str(j_arr(v, "messages")[i], "text")) }
     drawn.push(mk_md_of(v, i))
   }
-  let notices : Array[base_codec::Json] = []
+  let notices : Array[core_bus::TypedChatMessage] = []
   for i in 0..<count {
-    notices.push(base_codec::json_obj([("seq", base_codec::json_int(100 + i)), ("notice", base_codec::json_obj([("words", base_codec::json_str(words_of(i)))]))]))
+    notices.push(ct_msg_of(base_codec::json_obj([("seq", base_codec::json_int(100 + i)), ("notice", base_codec::json_obj([("words", base_codec::json_str(words_of(i)))]))])))
   }
   let noticed : Array[String] = []
   for m in notice_md(notices, md, 7, 2000L) {
-    noticed.push(base_codec::json_stringify(base_codec::json_get(base_codec::json_get(m, "notice").unwrap_or(base_codec::Json::Null), "md").unwrap_or(base_codec::Json::Null)))
+    let md_raw = match m.notice { Some(n) => match n.md { Some(x) => x.raw; None => "null" }; None => "null" }
+    noticed.push(if md_raw.length() == 0 { "null" } else { md_raw })
   }
   (drawn, noticed, mk_md_one_reads(fake, mark), mk_md_reads(fake, mark), refreshed)
 }
@@ -310,9 +312,9 @@ test "a warm tail keeps the agent time but rechecks mentions, people, edits and 
     ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")),
     ("text", base_codec::json_str("hi")),
   ]))]
-  let show = fn(now : Int64) -> Array[base_codec::Json] {
+  let show = fn(now : Int64) -> Array[core_bus::TypedChatMessage] {
     match project_chat(db, md, "ws/a", 7, "lin@example.com", now, page_entries=Some(page), message_memo=Some(memo), reads=reads) {
-      sql::SqlResult::Ok(j) => j_arr(j, "messages")
+      sql::SqlResult::Ok(v) => v.messages.items.to_array()
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }
@@ -322,14 +324,14 @@ test "a warm tail keeps the agent time but rechecks mentions, people, edits and 
   page.push(mk_message(4, "tail"))
   let next = show(3000L)
   if !physical_equal(next[0], first[0]) || !(memo.times.get(1) is Some(t) && physical_equal(t, at)) { panic("same minute") }
-  if j_str(next[1], "text") != "Lee" || j_str(base_codec::json_get(next[2], "by").unwrap_or(base_codec::Json::Null), "name") != "Lee" { panic("old name") }
+  if next[1].text != "Lee" || next[2].by.name != "Lee" { panic("old name") }
   let later = show(242000L)
-  if base_codec::json_eq(later[0], first[0]) { panic("time did not advance") }
+  if base_codec::json_eq(ct_json(later[0]), ct_json(first[0])) { panic("time did not advance") }
   page.push((5, base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("1"))])))
   page.push((6, base_codec::json_obj([("kind", base_codec::json_str("tool_result")), ("callId", base_codec::json_str("1"))])))
-  if base_codec::json_stringify(base_codec::json_arr(show(242000L))) != base_codec::json_stringify(base_codec::json_arr(later)) { panic("tool rows leaked") }
+  if base_codec::json_stringify(base_codec::json_arr(ct_msgs_json(show(242000L)))) != base_codec::json_stringify(base_codec::json_arr(ct_msgs_json(later))) { panic("tool rows leaked") }
   page.push((7, base_codec::json_obj([("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("text", base_codec::json_str("edited"))])))
   page.push((8, base_codec::json_obj([("kind", base_codec::json_str("delete")), ("target", base_codec::json_int(2))])))
   let changed = show(242000L)
-  if changed.length() != 3 || j_str(changed[0], "text") != "edited" || j_opt_int(changed[1], "seq") != Some(3) { panic("edit or delete lost") }
+  if changed.length() != 3 || changed[0].text != "edited" || changed[1].seq != 3L { panic("edit or delete lost") }
 }

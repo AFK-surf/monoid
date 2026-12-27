@@ -225,3 +225,24 @@ test "station host: a stream unheard past STREAM_QUIET_MS is not taken over quie
   hst_must(opens[0] == 2 && hst_connected(core), "opened for new: " + opens[0].to_string())
   core.stop()
 }
+
+test "station host: evaluate_host_topic emits Waiting, typed Host View, and Null Value when unreadable" {
+  let env = CapSimEnv::new()
+  let station = SimStation::new(env.rt)
+  let core = ClientCore::new("ws-h", "ws-h/st-1", env.rt, env.db, station.transport(), fn() -> Unit {})
+  let topic = protocol::Topic::{ name: "host", params: [("station", base_codec::json_str("ws-h/st-1"))] }
+  hst_must(core.evaluate_host_topic(1L, topic) is Some(protocol::CoreEvent::Waiting(1L)), "waiting before reading")
+  let ok = match base_codec::json_parse(hst_reading(1)) {
+    base_codec::JsonParseResult::Ok(r) => r
+    base_codec::JsonParseResult::Err(_) => panic("bad reading")
+  }
+  core.station_memory_told("ws-h/st-1", "host", ok)
+  guard core.evaluate_host_topic(2L, topic) is Some(protocol::CoreEvent::View(2L, core_bus::TypedView::Host(h))) else { panic("expected TypedView::Host") }
+  let (tname, wire) = core_bus::view_text(core_bus::TypedView::Host(h))
+  hst_must(tname == "host" && !wire.contains(":null") && core_bus::view_read("host", wire) is Some(core_bus::TypedView::Host(h2)) && h2 == h, "wire round-trip")
+  core.station_memory_told("ws-h/st-1", "host", base_codec::json_obj([("os", base_codec::json_str("Linux 6.8"))]))
+  hst_must(core.evaluate_host_topic(3L, topic) is Some(protocol::CoreEvent::Value(3L, base_codec::Json::Null, None)), "unreadable emits null")
+  core.station_memory_told("ws-h/st-1", "host", ok)
+  hst_must(core.evaluate_host_topic(4L, topic) is Some(protocol::CoreEvent::View(4L, core_bus::TypedView::Host(_))), "recovers to TypedView::Host")
+  core.stop()
+}

@@ -161,19 +161,29 @@ fn ClientCore::ws_renamed(self : ClientCore, ws : String, v : base_codec::Json) 
 }
 
 /// The `workspaces` topic's value (each account's, each of its workspaces) with what is renamed shown.
-fn ClientCore::ws_renamed_list(self : ClientCore, value : base_codec::Json) -> base_codec::Json {
-  if self.ws_renames.shown.length() == 0 {
-    return value
-  }
-  let entries : Array[base_codec::Json] = []
-  for entry in present::cj_arr_of(value) {
-    let wss : Array[base_codec::Json] = []
-    for w in present::cj_arr(entry, "workspaces") {
-      wss.push(self.ws_renamed(present::cj_text(w, "id").unwrap_or(""), w))
+fn ClientCore::ws_renamed_list(self : ClientCore, value : core_bus::TypedWorkspacesView) -> core_bus::TypedWorkspacesView {
+  if self.ws_renames.shown.length() == 0 { return value }
+  let entries : Array[core_bus::TypedWorkspaceAccount] = []
+  for entry in value.accounts.items {
+    let wss : Array[core_bus::TypedWorkspaceSummary] = []
+    let mut any = false
+    for w in entry.workspaces.items {
+      let asks = self.ws_renames_now(w.id)
+      if asks.length() == 0 { wss.push(w); continue }
+      any = true
+      let mut name = w.name
+      let mut emoji = w.emoji
+      let mut icon = w.icon
+      for a in asks {
+        for f in a.fields {
+          if f.0 == "name" && f.1 is Some(x) { name = x } else if f.0 == "emoji" { emoji = f.1 } else if f.0 == "icon" { icon = f.1 }
+        }
+      }
+      wss.push(core_bus::TypedWorkspaceSummary::{ ..w, name, emoji, icon })
     }
-    entries.push(if present::cj_is_obj(entry) { present::cj_with(entry, "workspaces", base_codec::json_arr(wss)) } else { entry })
+    entries.push(if any { core_bus::TypedWorkspaceAccount::{ ..entry, workspaces: core_bus::Rows::of(wss) } } else { entry })
   }
-  base_codec::json_arr(entries)
+  core_bus::TypedWorkspacesView::{ accounts: core_bus::Rows::of(entries) }
 }
 
 /// The pages that show a workspace's name told again.

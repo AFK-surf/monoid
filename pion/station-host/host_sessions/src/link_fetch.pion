@@ -151,19 +151,24 @@ fn get_at(u : url::Url, addresses : Array[String], accept : String, limit : Body
 
 // The answer to a request sent, as `read` gives its bytes ("" at its end).
 fn exchange(read : () -> Result[Bytes, String], href : String, limit : BodyLimit) -> Result[Option[Fetched], String] {
-  let parts : Array[Bytes] = []
   let mut held = Bytes::new(0)
   let mut head : Option[(http1::Response, Int)] = None
   while head is None {
-    let piece = read()?
-    if piece.length() == 0 { return Err("the connection closed before an answer") }
-    parts.push(piece)
-    held = station_common::bytes_concat_all(parts)
     match http1::parse_response(held) {
-      Ok(http1::ParseStatus::Complete(r, used)) => head = Some((r, used))
+      Ok(http1::ParseStatus::Complete(r, used)) => {
+        if r.status >= 100 && r.status < 200 && r.status != 101 {
+          held = station_common::bytes_slice(held, used, held.length())
+          continue
+        }
+        head = Some((r, used))
+        break
+      }
       Ok(http1::ParseStatus::Partial) => ()
       Err(e) => return Err(http1::http_error_string(e))
     }
+    let piece = read()?
+    if piece.length() == 0 { return Err("the connection closed before an answer") }
+    held = if held.length() == 0 { piece } else { station_common::bytes_concat_all([held, piece]) }
   }
   let (res, used) = match head { Some(h) => h; None => return Err("no answer") }
   let fetched = Fetched::{ status: res.status, url: href, headers: res.headers, body: Bytes::new(0) }

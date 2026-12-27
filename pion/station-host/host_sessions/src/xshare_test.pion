@@ -190,7 +190,8 @@ fn xs_harness(name : String) -> (String, XShares, host_mesh::PlaneInbox, host_ru
   let x = XShares::{
     w: None, data: dir, plane: plane, box: box, answers: host_mesh::ReplyQueue::new(32), db: db, state: XState::new(), world: world,
     asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
-    listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: 0L, lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false, jobs: Channel::new(16),
+    listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: 0L, lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false,
+    reach_dirty: true, reach_synced_shares_gen: -1, reach_synced_shares_ext: None, reach_synced_ws_gen: -1, prepared_shares_gen: -1, prepared_shares_ext: None, cached_shares: None, jobs: Channel::new(16),
   }
   (dir, x, plane, box)
 }

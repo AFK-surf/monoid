@@ -168,3 +168,49 @@ test "git_identity: per-workspace (workspace, email) isolation and legacy entrie
     None => abort("ws_personal must remain intact")
   }
 }
+
+fn git_personal_must(cond : Bool, why : String) -> Unit {
+  if !cond { abort(why) }
+}
+
+test "git_identity: a member's own for every workspace stands under the workspace's, name and email each by itself; the newer wins, a cleared one stays" {
+  let lin = GitPersonal::{ git_name: "Lin", git_email: "lin@example.com", rev: 5L, at: 5L }
+  let set = fn(raw : String, given : GitPersonal) -> (Option[String], GitPersonal) {
+    match git_personal_set_json(raw, "ws1", "Lin@Example.com", given) {
+      Ok((next, now)) => ((match next { Some(j) => Some(base_codec::json_stringify(j)); None => None }), now)
+      Err(e) => abort("set personal failed: " + e)
+    }
+  }
+  let own = "{\"version\":2,\"workspaces\":{\"ws1\":{\"lin@example.com\":{\"email\":\"lin@example.com\",\"gitEmail\":\"lin@work.example.com\",\"updatedAt\":1}}}}"
+  let raw = match set(own, lin).0 { Some(r) => r; None => abort("nothing written") }
+  match resolve_session_git_identity_from_json(raw, Some("ws1"), Some("lin@example.com")) {
+    Some(id) => git_personal_must(id.git_name == Some("Lin") && id.git_email == Some("lin@work.example.com"), "the workspace's email over the person's name")
+    None => abort("no identity")
+  }
+  git_personal_must(resolve_session_git_identity_from_json(raw, Some("ws2"), Some("lin@example.com")).is_none(), "brought to ws1 alone")
+  git_personal_must(resolve_session_git_identity_from_json(raw, Some("ws1"), Some("ann@example.com")).is_none(), "no other member's")
+  // an older or the same one writes nothing and is told what stands
+  let (none, now) = set(raw, GitPersonal::{ ..lin, git_name: "Old", rev: 4L })
+  git_personal_must(none.is_none() && now.git_name == "Lin", "the older one loses")
+  git_personal_must(set(raw, lin).0.is_none(), "the same one moves nothing")
+  // the workspace's own cleared: the person's whole, and never dropped by a workspace's write
+  let cleared = match git_identities_delete_json(raw, "ws1", "lin@example.com") { Ok((j, _)) => base_codec::json_stringify(j); Err(e) => abort(e) }
+  match resolve_session_git_identity_from_json(cleared, Some("ws1"), Some("lin@example.com")) {
+    Some(id) => git_personal_must(id.git_email == Some("lin@example.com"), "follows the person's")
+    None => abort("the person's dropped by a clear")
+  }
+  // cleared by the person: none used, the word kept so an older one never comes back
+  let gone = match set(cleared, GitPersonal::{ git_name: "", git_email: "", rev: 6L, at: 6L }).0 { Some(r) => r; None => abort("nothing written") }
+  git_personal_must(resolve_session_git_identity_from_json(gone, Some("ws1"), Some("lin@example.com")).is_none() && set(gone, lin).0.is_none(), "cleared, and stays so")
+}
+
+test "git_identity: a personal one that is not whole or not an address is refused; a file with none reads as before" {
+  let of = fn(text : String) -> Bool {
+    match base_codec::json_parse(text) { Ok(j) => git_personal_of(j) is Ok(_); Err(_) => abort("test json") }
+  }
+  git_personal_must(of("{\"gitName\":\"Lin\",\"gitEmail\":\"\",\"rev\":1,\"at\":0}"), "a name alone")
+  git_personal_must(!of("{\"gitName\":\"Lin\",\"gitEmail\":\"nobody\",\"rev\":1,\"at\":0}"), "not an address")
+  git_personal_must(!of("{\"gitName\":\"a\\nb\",\"gitEmail\":\"\",\"rev\":1,\"at\":0}"), "two lines")
+  git_personal_must(!of("{\"gitName\":\"Lin\",\"gitEmail\":\"\",\"rev\":0,\"at\":0}") && !of("{\"gitName\":\"Lin\",\"gitEmail\":\"\",\"rev\":1.5,\"at\":0}"), "rev not a whole number from 1")
+  git_personal_must(git_personal_get("{\"version\":2,\"workspaces\":{}}", "ws1", "lin@example.com").is_none(), "none kept")
+}

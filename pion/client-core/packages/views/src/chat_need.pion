@@ -1,31 +1,39 @@
 // The agent's request for help at the end of its chat (views.ts's state line and asks).
+
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "session_state"
 
-fn push_chat_need(
-  fields : Array[(String, base_codec::Json)],
+struct ChatNeedState {
+  state_lead : Option[String]
+  state_text : Option[String]
+  state_rest : Option[String]
+  state_ask : Option[Int64]
+}
+
+fn chat_need_state(
   row : base_codec::Json,
   agents : Array[session_state::RawSession],
   shown_agents : Array[ShownChatAgent],
-  messages : Array[base_codec::Json],
-  outbox : Array[base_codec::Json],
+  messages : Array[core_bus::TypedChatMessage],
+  outbox : Array[core_bus::TypedOutgoing],
   dismissed : Array[Int],
   lang : String,
   archived : Bool,
-  // (each of `outbox` as its outbox keeps it: only words sent after the need answer it, `outbox_answers`)
   outbox_raw : Array[base_codec::Json] = [],
-) -> Unit {
+) -> ChatNeedState {
+  let none_state = ChatNeedState::{ state_lead: None, state_text: None, state_rest: None, state_ask: None }
   if archived || card_of_row(row).is_some() {
-    return
+    return none_state
   }
   let need = match asked_of_row(row) {
     Some(value) => value
-    None => return
+    None => return none_state
   }
   let seq = match j_opt_int(need, "seq") {
     Some(n) => n
-    None => return
+    None => return none_state
   }
   let let_go = dismissed.contains(seq) || is_dismissed_card(need)
   let mut waiting_words = ""
@@ -48,54 +56,51 @@ fn push_chat_need(
   }
   let need_ts = j_str(base_codec::json_get(need, "message").unwrap_or(base_codec::Json::Null), "ts")
   for i, message in outbox {
-    if j_str(message, "state") != "failed" && (i >= outbox_raw.length() || outbox_answers(outbox_raw[i], seq, need_ts)) { busy = true }
+    if message.state != "failed" && (i >= outbox_raw.length() || outbox_answers(outbox_raw[i], seq, need_ts)) { busy = true }
   }
   for message in messages {
-    if j_opt_str(message, "outgoing").is_some() && j_opt_int64(message, "createdAt").unwrap_or(0L) > latest_turn {
+    if message.outgoing.is_some() && message.created_at > latest_turn {
       busy = true
     }
   }
-  if busy || waiting_words.length() == 0 { return }
+  if busy || waiting_words.length() == 0 { return none_state }
   let text = if let_go {
     i18n::tr(lang, "core-logic.decisions.dismissedNeed", [("text", waiting_words)])
   } else {
     i18n::tr(lang, "core-views.present.need_help", [("need", waiting_words)])
   }
-  fields.push(("stateLead", base_codec::json_str(if let_go { "dismissed" } else { "need" })))
-  fields.push(("stateText", base_codec::json_str(text)))
-  fields.push(("stateRest", base_codec::json_str(waiting_words)))
-  if !let_go {
-    fields.push(("stateAsk", base_codec::json_int(seq)))
+  ChatNeedState::{
+    state_lead: Some(if let_go { "dismissed" } else { "need" }),
+    state_text: Some(text),
+    state_rest: Some(waiting_words),
+    state_ask: if !let_go { Some(seq.to_int64()) } else { None },
   }
 }
 
-fn finish_chat_asks(fields : Array[(String, base_codec::Json)], asks : Array[base_codec::Json], messages : Array[base_codec::Json], queued : Bool, newer : Bool) -> Unit {
-  if asks.length() == 0 { return }
-  let state = base_codec::json_obj(fields.copy())
-  let state_ask = j_opt_int(state, "stateAsk")
+fn finish_chat_asks(need : ChatNeedState, asks : Array[core_bus::TypedChatAsk], messages : Array[core_bus::TypedChatMessage], queued : Bool, newer : Bool) -> Option[Bool] {
+  if asks.length() == 0 { return None }
+  let state_ask = need.state_ask
   let last_seq = if messages.length() == 0 { None } else {
     let last = messages[messages.length() - 1]
-    let notice = base_codec::json_get(last, "notice").unwrap_or(base_codec::Json::Null)
-    match j_opt_int(notice, "lastSeq") {
-      Some(n) => Some(n)
-      None => j_opt_int(last, "seq")
+    match last.notice {
+      Some(n) if n.last_seq.is_some() => n.last_seq
+      _ => Some(last.seq)
     }
   }
   let mut clear = false
   for ask in asks {
-    let seq = j_opt_int(ask, "seq")
-    // (a card's post, and an agent's need where the chat's end does not say it: `views.ts` `#chat`)
-    if j_bool(ask, "card") || seq != state_ask {
+    let seq = ask.seq
+    if ask.card || Some(seq) != state_ask {
       for i in 0..<messages.length() {
-        if j_opt_int(messages[i], "seq") == seq {
-          messages[i] = nv_set(messages[i], "asked", base_codec::json_bool(true))
+        if messages[i].seq == seq {
+          messages[i] = core_bus::TypedChatMessage::{ ..messages[i], asked: Some(true) }
           break
         }
       }
     }
-    if newer || (seq != state_ask && (seq != last_seq || queued || base_codec::json_get(state, "stateText").is_some())) {
+    if newer || (Some(seq) != state_ask && (Some(seq) != last_seq || queued || need.state_text.is_some())) {
       clear = true
     }
   }
-  if clear { fields.push(("askClear", base_codec::json_bool(true))) }
+  if clear { Some(true) } else { None }
 }

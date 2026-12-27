@@ -1,0 +1,208 @@
+// The viewer's marks and the rows they show are written together, whatever is still owed of the list: what is owed is
+// held in memory alone, and a link lost before it is read lets go of it. The marks read next are the ones kept, so a row
+// left behind would never be made again. On real SQLite.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+let MRT_ME : Array[String] = ["alice@example.com"]
+
+/// The listed rows that say otherwise than the marks kept.
+fn mrt_wrong(db : sql::Sql) -> String {
+  let flag = fn(field : String, kind : String) -> String {
+    "(coalesce(json_extract(c.json, '$." + field + "'), 0) <> EXISTS (SELECT 1 FROM shared_mark m WHERE m.station = c.station AND m.kind = '" + kind + "' AND m.k = CAST(c.thread AS TEXT)))"
+  }
+  let pin = "(SELECT CAST(m.v AS INTEGER) FROM shared_mark m WHERE m.station = c.station AND m.kind = 'pin' AND m.k = c.id)"
+  let out : Array[String] = []
+  for row in mt_rows(db, "SELECT c.id FROM chat c JOIN shared_sidecar s ON s.station = c.station AND s.id = c.id WHERE c.archived = 0 AND (json_extract(c.json, '$.pinned') IS NOT " + pin + " OR c.pinned_at IS NOT " + pin + " OR " + flag("hidden", "hidden") + " OR " + flag("muted", "muted") + " OR " + flag("archiveReminderDismissed", "kept") + ") ORDER BY c.id") {
+    out.push(sql::col_text(row, 0))
+  }
+  out.join(",")
+}
+
+fn mrt_level(db : sql::Sql, what : String) -> Unit {
+  let wrong = mrt_wrong(db)
+  ses_must(wrong == "", what + ": rows against their marks: " + wrong)
+}
+
+fn mrt_one(db : sql::Sql, q : String) -> String {
+  let rows = mt_rows(db, q)
+  if rows.length() == 0 { "<none>" } else { sql::col_text(rows[0], 0) }
+}
+
+fn mrt_open(rt : effect::Runtime, name : String) -> MssRun {
+  mss_open(rt, name, MssCase::{ before: mss_rows(0, 12, 1), truth: mss_rows(0, 12, 1), delta: false, selves: MRT_ME })
+}
+
+/// The link lost, then the same marks answered over the next one, as a `304` replays them.
+fn mrt_again(r : MssRun, marks : base_codec::Json) -> Unit {
+  r.sy.bump_epoch()
+  r.ev.marks_pending = true
+  let _ = pcb_ok(r.ev.apply_marks_to_db(marks, true, marks_tag=Some(("m1", "p"))))
+}
+
+test "marks and rows together: marks taken while the list staged is let go of move their rows, and stay so after the link is lost" {
+  let r = mrt_open(effect::Runtime::new(), "mrt-stale-staged")
+  let marks = mss_marks(MRT_ME)
+  let _ = pcb_ok(r.ev.apply_marks_to_db(marks, true, shared_fence="another-link", marks_tag=Some(("m1", "p"))))
+  ses_must(r.ev.shared_refetch, "the list is still owed whole")
+  mrt_level(r.ev.db, "as the marks are written")
+  ses_must(r.ev.read_sync_tag("marks") is Some(("m1", _)), "the marks' tag with them")
+  mrt_again(r, marks)
+  mrt_level(r.ev.db, "over the next link")
+  r.sh.dispose()
+}
+
+test "marks and rows together: a list owed for frames let go of does not hold the marks' rows back" {
+  let r = mrt_open(effect::Runtime::new(), "mrt-needs-list")
+  r.ev.clear_staged_shared()
+  r.ev.shared_list_read = false
+  r.ev.woke.shared_unwritten = SharedUnwritten::NeedsList(r.ev.shared_list_read_gen + 1L)
+  let marks = mss_marks(MRT_ME)
+  let _ = pcb_ok(r.ev.apply_marks_to_db(marks, true, marks_tag=Some(("m1", "p"))))
+  ses_must(r.ev.shared_refetch, "the list is still owed whole")
+  mrt_level(r.ev.db, "as the marks are written")
+  mrt_again(r, marks)
+  mrt_level(r.ev.db, "over the next link")
+  r.sh.dispose()
+}
+
+test "marks and rows together: a sliced list cut short leaves no row behind the marks written before its slices" {
+  // (listed last first, so the rows the marks move are in the last slice, never written)
+  let truth : Array[base_codec::Json] = []
+  for i in 0..<40 { truth.push(ses_shared_row(39 - i, rev=2)) }
+  let c = MssCase::{ before: mss_rows(0, 40, 1), truth, delta: false, selves: MRT_ME }
+  let (r, slices, _) = mss_run("mrt-sliced-cut", c, mode="transport")
+  ses_must(slices.length() == 1, "cut after its first slice")
+  mrt_level(r.ev.db, "cut short")
+  ses_must(mrt_one(r.ev.db, "SELECT me FROM shared_meta") == "alice@example.com", "rows of one identity all along: read again by their digests")
+  mrt_again(r, mss_marks(MRT_ME))
+  mrt_level(r.ev.db, "over the next link")
+  r.sh.dispose()
+}
+
+test "marks and rows together: another identity's marks move the rows of the identity kept, and their tag waits for it" {
+  let r = mrt_open(effect::Runtime::new(), "mrt-identity")
+  let _ = pcb_ok(r.ev.apply_marks_to_db(mss_marks(MRT_ME, empty=true), true, shared_fence=r.sy.shared_read_fence(), marks_tag=Some(("m0", "p"))))
+  ses_must(r.ev.read_sync_tag("marks") is Some(("m0", _)) && !r.ev.shared_refetch, "level first")
+  r.ev.marks_pending = true
+  let _ = pcb_ok(r.ev.apply_marks_to_db(mss_marks(["alice@example.com", "alias@example.com"]), true, marks_tag=Some(("m1", "p"))))
+  ses_must(r.ev.shared_refetch && !mss_selves(r).contains("alias@example.com"), "the list owed, the rows still of the identity kept")
+  ses_must(r.ev.read_sync_tag("marks").is_none(), "no tag of marks whose identity is not kept")
+  mrt_level(r.ev.db, "as the marks are written")
+  // (the identity said as before again: nothing is owed for it any more)
+  mrt_again(r, mss_marks(MRT_ME))
+  mrt_level(r.ev.db, "the identity back")
+  r.sh.dispose()
+}
+
+test "marks and rows together: a scoped answer moves the rows of every mark it says" {
+  let r = mrt_open(effect::Runtime::new(), "mrt-scoped")
+  let _ = pcb_ok(r.ev.apply_marks_to_db(mss_marks(MRT_ME, empty=true), true, shared_fence=r.sy.shared_read_fence()))
+  // (asked of `sh-0` alone, answered with `sh-5` and the chat of thread 302 besides)
+  let _ = pcb_ok(r.ev.apply_marks_to_db(mss_marks(MRT_ME), false, scoped_sessions=["sh-0"]))
+  ses_must(mrt_one(r.ev.db, "SELECT count(*) FROM shared_mark WHERE kind IN ('pin', 'hidden')") == "3", "every mark said is kept")
+  mrt_level(r.ev.db, "scoped")
+  r.sh.dispose()
+}
+
+test "marks and rows together: a chat kept by a stream event while the list is owed moves its row" {
+  let r = mrt_open(effect::Runtime::new(), "mrt-kept-event")
+  let _ = pcb_ok(r.ev.apply_marks_to_db(mss_marks(MRT_ME, empty=true), true, shared_fence="another-link"))
+  ses_must(r.ev.shared_refetch, "the list owed")
+  let _ = pcb_ok(r.ev.apply_sse_batch([wire::Event::{ id: Some("live.1"), name: "kept", data: "{\"thread\":303,\"kept\":true}" }]))
+  ses_must(mrt_one(r.ev.db, "SELECT count(*) FROM shared_mark WHERE kind = 'kept' AND k = '303'") == "1", "the mark is kept")
+  mrt_level(r.ev.db, "after the event")
+  r.sh.dispose()
+}
+
+/// Rows an alias's person is part of: the viewer's own where they have the alias, else not.
+fn mrt_alias_rows(n : Int) -> Array[base_codec::Json] {
+  let person = base_codec::json_obj([("id", base_codec::json_str("sub-alias")), ("via", base_codec::json_str("cloud"))])
+  let out : Array[base_codec::Json] = []
+  for row in mss_rows(0, n, 2) { out.push(j_set_field(row, "mineOf", base_codec::json_arr([person]))) }
+  out
+}
+
+fn mrt_mine(db : sql::Sql) -> String {
+  mrt_one(db, "SELECT sum(mine = 1) FROM chat WHERE archived = 0")
+}
+
+test "marks and rows together: another identity's list cut short, then the first identity again, makes every row as the first" {
+  let rows = mrt_alias_rows(32)
+  let c = MssCase::{ before: rows, truth: rows, delta: false, selves: ["alice@example.com", "sub-alias"] }
+  let rt = effect::Runtime::new()
+  let (r, slices, _) = mss_run("mrt-identity-cut", c, mode="transport", rt~, empty_marks=true)
+  ses_must(slices.length() == 1, "cut after its first slice")
+  let mixed = mrt_mine(r.ev.db)
+  ses_must(mixed != "0" && mixed != "32", "some rows of each identity: " + mixed)
+  // (the first identity said again; the station's list has not changed, and it answers a delta by the digests kept)
+  let _ = c.selves.pop()
+  c.delta = true
+  r.sy.bump_epoch()
+  r.ev.marks_pending = true
+  let _ = b6c1_fetch_sync(rt, r.sy)
+  let _ = b6c1_fetch_marks(rt, r.sy)
+  if r.ev.shared_refetch { let _ = b6c1_fetch_sync(rt, r.sy) }
+  ses_must(mrt_mine(r.ev.db) == "0", "every row the first identity's: " + mrt_mine(r.ev.db))
+  ses_must(mrt_one(r.ev.db, "SELECT me FROM shared_meta") == "alice@example.com" && !r.ev.shared_refetch, "and said to be")
+  // (as on a first run, a list read before whose it is was known keeps no tag: the next read, by the digests, does)
+  let _ = b6c1_fetch_sync(rt, r.sy)
+  ses_must(r.ev.read_sync_tag("shared") is Some(("fresh", _)) && mrt_mine(r.ev.db) == "0", "the list's tag over them")
+  r.sh.dispose()
+}
+
+test "marks and rows together: a chat kept by a stream event between another identity's slices stays that identity's" {
+  let rows = mrt_alias_rows(32)
+  let c = MssCase::{ before: rows, truth: rows, delta: false, selves: ["alice@example.com", "sub-alias"] }
+  let (r, slices, _) = mss_run("mrt-identity-kept", c, mode="kept", empty_marks=true)
+  ses_must(slices.length() >= 2 && !r.ev.shared_refetch, "told to its end")
+  ses_must(mrt_mine(r.ev.db) == "32", "every row the new identity's: " + mrt_mine(r.ev.db))
+  mrt_level(r.ev.db, "kept between slices")
+  r.sh.dispose()
+}
+
+test "shared.marks: rows an older core left behind their marks are made again a step at a time, once, those read here still read" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "mrt-heal")
+  let ev = core.events
+  b6c1_seed_baseline(ev, mss_rows(0, 12, 1))
+  for mark in [("pin", "sh-0", "5001"), ("pin", "sh-7", "5002"), ("hidden", "302", "1"), ("muted", "309", "1"), ("kept", "311", "1")] {
+    mt_run(ev.db, "INSERT INTO shared_mark (station, kind, k, v) VALUES (?, ?, ?, ?)", params=[base_codec::json_str(ev.station), base_codec::json_str(mark.0), base_codec::json_str(mark.1), base_codec::json_str(mark.2)])
+  }
+  // (said to `n` 9: unread as the station's marks say it, shown read here where a read of it is on its way)
+  mt_run(ev.db, "UPDATE shared_sidecar SET said = '{\"n\":9,\"other\":9}' WHERE id IN ('sh-3', 'sh-4')")
+  mt_run(ev.db, "UPDATE chat SET unread = 1 WHERE id IN ('sh-4', 'sh-5')")
+  let _ = pcb_ok(ev.db.flush_soon())
+  ses_must(mrt_wrong(ev.db) == "sh-0,sh-11,sh-2,sh-7,sh-9", "as an older core left them: " + mrt_wrong(ev.db))
+  ses_must(store::maint_shared_marks_pending(core.db), "pending")
+  let _ = core.outbox.take()
+  let mut told = 0
+  let mut steps = 0
+  let before = mrt_one(ev.db, "SELECT json FROM chat WHERE id = 'sh-1'")
+  while true {
+    steps += 1
+    ses_must(steps < 20, "ends")
+    let more = match core.shared_marks_step(None, 5) {
+      store::MaintStepped::More(more) => more
+      _ => panic("marks_rows_together_test: a step not done")
+    }
+    for e in core.outbox.take() {
+      if e is CoreEvent::ChatsChanged(_, ids) { told += ids.length() }
+    }
+    if !more { break }
+  }
+  ses_must(steps == 3, "twelve rows five a step: " + steps.to_string())
+  mrt_level(ev.db, "made again")
+  ses_must(told == 6, "each row moved is told once: " + told.to_string())
+  ses_must(mrt_one(ev.db, "SELECT json FROM chat WHERE id = 'sh-1'") == before, "a row level already is left as it is")
+  ses_must(mrt_one(ev.db, "SELECT group_concat(id || ':' || unread) FROM (SELECT id, unread FROM chat WHERE id IN ('sh-3', 'sh-4', 'sh-5') ORDER BY id)") == "sh-3:0,sh-4:1,sh-5:0", "never put back to unread")
+  ses_must(!store::maint_shared_marks_pending(core.db), "done")
+  ses_must(mrt_one(ev.db, "SELECT count(*) FROM meta WHERE key = 'shared_marks'") == "0", "its cursor let go of")
+  sh.dispose()
+}

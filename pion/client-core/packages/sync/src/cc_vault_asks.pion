@@ -4,8 +4,10 @@
 // held here, a workspace not the account's to read never read.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "lock"
+import "present"
 import "protocol"
 import "store"
 import "vault"
@@ -938,17 +940,17 @@ fn vault_save_targets(here : VaultHere) -> Option[base_codec::Json] {
 
 /// A chat's view with its messages' vault cards answered (`#vaultCards`, `#vaultCard`, `vaultAskOf`): how this device
 /// answers each request still waiting, from the vault as held here; any other message as it is.
-fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, station : String) -> base_codec::Json {
-  let messages = vj_arr(base_codec::json_get(view, "messages"))
+fn ClientCore::with_vault_cards(self : ClientCore, view : core_bus::TypedChatView, station : String) -> core_bus::TypedChatView {
+  let messages = view.messages.items
   let mut any_local = false
   let mut any_pending = false
   for m in messages {
-    match base_codec::json_get(m, "card") {
+    match m.card {
       Some(c) => {
-        let request = vj_text(c, "vault")
+        let request = c.vault.unwrap_or("")
         if request.length() > 0 {
-          match base_codec::json_get(c, "vaultAsk") {
-            Some(ask) if vj_is_obj(Some(ask)) && vj_text(ask, "status").length() == 0 =>
+          match c.vault_ask {
+            Some(ask) if ask.status.unwrap_or("").length() == 0 =>
             if self.vault_outcome(request).is_some() {
               any_local = true
             } else {
@@ -971,52 +973,48 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
     None
   }
   let settled : Array[Int64] = []
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedChatMessage] = []
   for m in messages {
-    let card = match base_codec::json_get(m, "card") {
+    let card = match m.card {
       Some(c) => c
       None => {
         out.push(m)
         continue
       }
     }
-    let request = vj_text(card, "vault")
-    let ask = match base_codec::json_get(card, "vaultAsk") {
-      Some(a) => if request.length() > 0 && vj_is_obj(Some(a)) { a } else {
-        out.push(m)
-        continue
-      }
-      None => {
+    let request = card.vault.unwrap_or("")
+    let ask_typed = match card.vault_ask {
+      Some(a) if request.length() > 0 && a.status.unwrap_or("").length() == 0 => a
+      _ => {
         out.push(m)
         continue
       }
     }
-    if vj_text(ask, "status").length() > 0 {
-      out.push(m)
-      continue
-    }
+    let ask = present::typed_to_json(ask_typed)
     let local = self.vault_outcome(request).is_some()
     let shown = if local {
       self.vault_card_decided(request, ask)
     } else {
       match memo {
         Some(mm) => {
-          let save = base_codec::json_get(ask, "save").is_some() || base_codec::json_get(ask, "describe").is_some() || base_codec::json_get(ask, "remove").is_some()
-          let cross = match base_codec::json_get(ask, "cross") {
-            Some(c) => match vj_field(c, "workspace") { Some(w) => if w.length() > 0 { Some(w) } else { None }; None => None }
+          let save = ask_typed.save.is_some() || ask_typed.describe.is_some() || ask_typed.remove.is_some()
+          let cross = match ask_typed.cross {
+            Some(c) => if c.workspace.length() > 0 { Some(c.workspace) } else { None }
             None => None
           }
-          let answered = self.vault_ask_answer_in(mm, request, save, base_codec::json_get(ask, "browse").is_some(), cross)
+          let answered = self.vault_ask_answer_in(mm, request, save, ask_typed.browse.is_some(), cross)
           vault_merge(ask, vj_fields(Some(answered)))
         }
         None => ask
       }
     }
-    let updated = vault_merge(card, [("vaultAsk", shown)])
+    let va_dec : Option[core_bus::TypedVaultAsk] = present::typed_from_json(shown)
+    let next_ask = match va_dec { Some(a) => Some(a); None => Some(ask_typed) }
+    let updated = views::tv_card_set_vault_ask(card, next_ask)
     if local {
       out.push(resolved_ask_message(m, updated, settled))
     } else {
-      out.push(vault_merge(m, [("card", updated)]))
+      out.push(core_bus::TypedChatMessage::{ ..m, card: Some(updated) })
     }
   }
   without_settled_asks(view, out, settled)

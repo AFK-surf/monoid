@@ -755,6 +755,7 @@ fn Slice1Router::refresh_sub_read(self : Slice1Router, sub : ActiveSub, read : (
     // (what this read was made of, noted as it was made: whatever goes to it now is of that)
     sub.retained_stamp = stamp
   }
+  let value = self.wire_view(sub, value)
   match value {
     CoreEvent::View(_, now) => self.next_view(sub, now)
     CoreEvent::Value(_, next_val, bytes) => {
@@ -933,6 +934,7 @@ fn Slice1Router::force_read(self : Slice1Router, sub : ActiveSub, read : (CoreEv
   if !self.current(sub) { return None }
   if reads_chats { self.chat_reads.promote(sub) }
   sub.retained_stamp = stamp
+  let value = self.wire_view(sub, value)
   match value {
     CoreEvent::Value(_, next_val, bytes) => {
       self.note_sent(sub, Some(next_val))
@@ -1384,6 +1386,7 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
       self.subs.set(id, topic, tk, sub)
       if reads_chats { self.chat_reads.add(sub) }
       if self.on_sub_change is Some(change) { change(id, previous, Some(topic)) }
+      let ev = self.wire_view(sub, ev)
       match ev {
         CoreEvent::Value(_, payload, bytes) => {
           self.note_sent(sub, Some(payload))

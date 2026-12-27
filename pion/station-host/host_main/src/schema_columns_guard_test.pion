@@ -1,0 +1,495 @@
+// Live SQLite 1-to-1 guard for `station_store::core_schema_reconcilable_columns()` and targeted
+// Phase 2 / Phase 2.5 busy-lock and direct `total_changes` verification for `reconcile_core_schema`.
+// Pure-Pion DDL parser checks live in `station_store/src/core_ddl_test.pion` (which does not link sqlite_ffi).
+
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn scg_cleanup_db(path : String) -> Unit {
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+}
+
+fn scg_dflt_repr(v : base_codec::Json) -> String {
+  match v {
+    base_codec::Json::Null => "<NULL>"
+    base_codec::Json::Str(s) => "S:" + s
+    other => base_codec::json_stringify(other)
+  }
+}
+
+fn scg_col_sig(row : Map[String, base_codec::Json]) -> String {
+  let typ = match sql_db::row_val(row, "type") { Str(s) => s; _ => "" }
+  let notnull = station_store::json_i64(sql_db::row_val(row, "notnull")).unwrap_or(-1L)
+  let dflt = scg_dflt_repr(sql_db::row_val(row, "dflt_value"))
+  typ + "|" + notnull.to_string() + "|" + dflt
+}
+
+test "core_schema_reconcilable_columns matches SQLite PRAGMA table_info/index_list 1-to-1 and executes cleanly" (w : World) {
+  station_sys::set_world(w)
+  let db = match sql_db::Db::create(":memory:", wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create :memory: db: " + e.message)
+  }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "exec core_schema_ddl")
+  let parsed = station_store::core_schema_reconcilable_columns()
+  debug_assert(parsed.length() >= 180, "expected >= 180 reconcilable columns, got " + parsed.length().to_string())
+
+  let parsed_map : Map[String, station_store::CoreColumnSpec] = Map::new()
+  for spec in parsed {
+    let key = spec.table + "." + spec.column
+    debug_assert(!parsed_map.contains(key), "duplicate parsed column: " + key)
+    parsed_map.set(key, spec)
+  }
+  // Check preserved fatal prefixes on critical columns.
+  let fatal_of = fn(key : String) -> String {
+    match parsed_map.get(key) {
+      Some(s) => s.fatal_prefix
+      None => "<missing>"
+    }
+  }
+  debug_assert(fatal_of("pins.folder") == "pin folders", "pins.folder fatal_prefix")
+  debug_assert(fatal_of("session_creators.initial_folder") == "pin folders", "session_creators.initial_folder fatal_prefix")
+  debug_assert(fatal_of("handed_over.vault_owners") == "handed_over vault_owners", "handed_over.vault_owners fatal_prefix")
+  debug_assert(fatal_of("entries.from_bot") == "entries from_bot", "entries.from_bot fatal_prefix")
+
+  let tables = match db.schema_statements() {
+    Ok(ss) => {
+      let ts : Array[String] = []
+      for s in ss {
+        if s.0 == "table" { ts.push(s.1) }
+      }
+      ts
+    }
+    Err(e) => panic("schema_statements: " + e.message)
+  }
+  debug_assert(tables.length() >= 82, "expected >= 82 core tables, got " + tables.length().to_string())
+
+  let sqlite_sigs : Map[String, String] = Map::new()
+  for tbl in tables {
+    let unique_cols : Map[String, Bool] = Map::new()
+    let idxs = match db.all("PRAGMA index_list('" + tbl + "')", []) {
+      Ok(rs) => rs
+      Err(e) => panic("index_list " + tbl + ": " + e.message)
+    }
+    for ir in idxs {
+      let uniq = station_store::json_i64(sql_db::row_val(ir, "unique")).unwrap_or(0L)
+      let origin = match sql_db::row_val(ir, "origin") { Str(s) => s; _ => "" }
+      if uniq == 1L && origin == "u" {
+        let iname = match sql_db::row_val(ir, "name") { Str(s) => s; _ => "" }
+        let icols = match db.all("PRAGMA index_info('" + iname + "')", []) {
+          Ok(rs) => rs
+          Err(e) => panic("index_info " + iname + ": " + e.message)
+        }
+        for ic in icols {
+          let cname = match sql_db::row_val(ic, "name") { Str(s) => s; _ => "" }
+          unique_cols.set(cname, true)
+        }
+      }
+    }
+    let cols = match db.all("PRAGMA table_info('" + tbl + "')", []) {
+      Ok(rs) => rs
+      Err(e) => panic("table_info " + tbl + ": " + e.message)
+    }
+    for cr in cols {
+      let cname = match sql_db::row_val(cr, "name") { Str(s) => s; _ => "" }
+      let pk = station_store::json_i64(sql_db::row_val(cr, "pk")).unwrap_or(0L)
+      let notnull = station_store::json_i64(sql_db::row_val(cr, "notnull")).unwrap_or(0L)
+      let dflt_is_null = sql_db::row_val(cr, "dflt_value") is base_codec::Json::Null
+      let can_add = pk == 0L && !unique_cols.contains(cname) && (notnull == 0L || !dflt_is_null)
+      if can_add {
+        sqlite_sigs.set(tbl + "." + cname, scg_col_sig(cr))
+      }
+    }
+  }
+
+  let missing : Array[String] = []
+  let extra : Array[String] = []
+  for k in sqlite_sigs.keys() {
+    if !parsed_map.contains(k) { missing.push(k) }
+  }
+  for k in parsed_map.keys() {
+    if !sqlite_sigs.contains(k) { extra.push(k) }
+  }
+  debug_assert(
+    missing.length() == 0 && extra.length() == 0,
+    "reconcilable columns mismatch — missing: [" + missing.join(", ") + "], extra: [" + extra.join(", ") + "]",
+  )
+
+  // Execute every single parsed ALTER TABLE ADD COLUMN on a scratch table and verify PRAGMA table_info parity.
+  let tmp_db = match sql_db::Db::create(":memory:", wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create tmp db: " + e.message)
+  }
+  for i in 0..<parsed.length() {
+    let spec = parsed[i]
+    let tmp_tbl = "_chk_" + i.to_string()
+    debug_assert(tmp_db.exec("CREATE TABLE " + tmp_tbl + " (_k INTEGER PRIMARY KEY); INSERT INTO " + tmp_tbl + " (_k) VALUES (1);").is_ok(), "create and seed " + tmp_tbl)
+    let alter_sql = "ALTER TABLE " + tmp_tbl + " ADD COLUMN " + spec.column + " " + spec.def
+    match tmp_db.exec(alter_sql) {
+      Ok(_) => ()
+      Err(e) => panic("ALTER failed for " + spec.table + "." + spec.column + " (" + alter_sql + "): " + e.message)
+    }
+    let got_row = match tmp_db.first("SELECT type, \"notnull\", dflt_value FROM pragma_table_info('" + tmp_tbl + "') WHERE name = ?1", [base_codec::json_str(spec.column)]) {
+      Ok(Some(r)) => r
+      Ok(None) => panic("missing column after ALTER: " + spec.table + "." + spec.column + " (" + alter_sql + ")")
+      Err(e) => panic("pragma_table_info failed for " + spec.table + "." + spec.column + " (" + alter_sql + "): " + e.message)
+    }
+    let want_sig = sqlite_sigs.get(spec.table + "." + spec.column).unwrap_or("")
+    let got_sig = scg_col_sig(got_row)
+    debug_assert(got_sig == want_sig, "signature mismatch for " + spec.table + "." + spec.column + ": got " + got_sig + ", want " + want_sig)
+  }
+  tmp_db.close()
+  db.close()
+}
+
+test "Phase 2 missing columns and Phase 2.5 stale merged view stop on first SQLITE_BUSY with remaining count and warm reopen has zero total_changes" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v13-phase2-busy-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  scg_cleanup_db(path)
+
+  debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create baseline v13 db")
+  let seed = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach seed db: " + e.message)
+  }
+  debug_assert(seed.exec("ALTER TABLE pins DROP COLUMN folder").is_ok(), "drop pins.folder")
+  debug_assert(seed.exec("ALTER TABLE handed_over DROP COLUMN vault_owners").is_ok(), "drop handed_over.vault_owners")
+  debug_assert(seed.exec("DROP VIEW merged").is_ok(), "drop merged")
+  debug_assert(seed.exec(V13G_FEA98115_LEGACY_MERGED).is_ok(), "install legacy merged view")
+  seed.close()
+
+  // Phase 2 busy: no Phase 1 tables missing; first missing column must stop immediately with 2 remaining (1 column + merged).
+  let lock = match sql_db::Db::attach(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("attach lock db: " + e.message)
+  }
+  debug_assert(lock.exec("BEGIN IMMEDIATE").is_ok(), "hold BEGIN IMMEDIATE for phase 2")
+  match open_schema_db_detail(path, 2000L, nonfatal_busy_ms=20) {
+    Ok((Some(warn), false)) => {
+      debug_assert(warn.contains("pins.folder") || warn.contains("handed_over.vault_owners"), "expected missing column label, got: " + warn)
+      debug_assert(warn.contains("(2 remaining)"), "expected 2 remaining pending items, got: " + warn)
+    }
+    Ok((warn, fresh)) =>
+    panic("expected busy warn in Phase 2, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("Phase 2 busy must not fail startup: " + e)
+  }
+  let _ = lock.exec("ROLLBACK")
+  lock.close()
+
+  // Unlock -> recovers columns + merged view.
+  match open_schema_db_detail(path, 3000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) => panic("Phase 2 recovery failed: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("Phase 2 recovery error: " + e)
+  }
+
+  // Phase 2.5 busy: only stale merged view missing.
+  let seed2 = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach seed2 db: " + e.message)
+  }
+  debug_assert(seed2.exec("DROP VIEW merged").is_ok(), "drop merged for phase 2.5")
+  debug_assert(seed2.exec(V13G_FEA98115_LEGACY_MERGED).is_ok(), "reinstall legacy merged view")
+  seed2.close()
+
+  let lock2 = match sql_db::Db::attach(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("attach lock2 db: " + e.message)
+  }
+  debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), "hold BEGIN IMMEDIATE for phase 2.5")
+  match open_schema_db_detail(path, 4000L, nonfatal_busy_ms=20) {
+    Ok((Some(warn), false)) => {
+      debug_assert(warn.starts_with("merged:"), "expected merged busy warn, got: " + warn)
+    }
+    Ok((warn, fresh)) =>
+    panic("expected busy warn in Phase 2.5, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("Phase 2.5 busy must not fail startup: " + e)
+  }
+  let _ = lock2.exec("ROLLBACK")
+  lock2.close()
+
+  match open_schema_db_detail(path, 5000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) => panic("Phase 2.5 recovery failed: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("Phase 2.5 recovery error: " + e)
+  }
+
+  // Direct connection check: warm reconcile_core_schema changes zero rows on the same handle.
+  let check = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach check db: " + e.message)
+  }
+  debug_assert(check.has_column("pins", "folder") is Ok(true), "pins.folder restored")
+  debug_assert(check.has_column("handed_over", "vault_owners") is Ok(true), "handed_over.vault_owners restored")
+  debug_assert(check.has_column("merged", "from_bot") is Ok(true), "merged.from_bot restored")
+  let sv0 = v13g_schema_version(check)
+  let tc0 = check.total_changes()
+  match station_store::reconcile_core_schema(check) {
+    Ok(ws) => debug_assert(ws.length() == 0, "expected zero warnings on warm reconcile: " + ws.join("; "))
+    Err(e) => panic("warm reconcile_core_schema failed: " + e.message)
+  }
+  debug_assert(v13g_schema_version(check) == sv0, "warm reconcile_core_schema modified schema_version")
+  debug_assert(check.total_changes() == tc0, "warm reconcile_core_schema modified total_changes")
+  check.close()
+  scg_cleanup_db(path)
+}
+
+test "Db::has_columns groups misses per table, prewarms existing and missing columns, preserves case sensitivity, and leaves temp snapshots uncached" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/has-cols-batch-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  scg_cleanup_db(path)
+  sql_db::clear_shared_schema_cache()
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+
+  let db = match sql_db::Db::create(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, alpha TEXT, Beta TEXT); CREATE TABLE other (id INTEGER PRIMARY KEY, v INTEGER);").is_ok(), "seed tables")
+  let _ = sql_db::take_meter_top(most=64)
+
+  // Multiple columns across 2 existing tables + 1 nonexistent table -> exactly 1 pragma_table_info per table (3 total).
+  let got = match db.has_columns([
+    ("items", "alpha"),
+    ("items", "beta"),
+    ("items", "Beta"),
+    ("items", "missing"),
+    ("items", "missing"),
+    ("other", "v"),
+    ("absent_tbl", "x"),
+    ("absent_tbl", "y"),
+  ]) {
+    Ok(rs) => rs
+    Err(e) => panic("has_columns failed: " + e.message)
+  }
+  let meter1 = sql_db::take_meter_top(most=64)
+  let mut pti_calls = 0
+  for line in meter1 {
+    if line.contains("pragma_table_info") {
+      debug_assert(line.contains("×3 "), "expected 3 batched pragma_table_info calls, got: " + line)
+      pti_calls += 1
+    }
+  }
+  debug_assert(pti_calls == 1, "expected 1 pragma_table_info fingerprint, got " + pti_calls.to_string())
+  debug_assert(got.length() == 8 && got[0] && !got[1] && got[2] && !got[3] && !got[4] && got[5] && !got[6] && !got[7], "unexpected has_columns results")
+
+  // Second connection on same file hits SHARED_SCHEMA_COLS for prewarmed existing ("id") and missing ("missing") columns with 0 pragma_table_info.
+  let db2 = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach db2: " + e.message)
+  }
+  let _ = sql_db::take_meter_top(most=64)
+  match db2.has_columns([("items", "id"), ("items", "Beta"), ("items", "missing"), ("absent_tbl", "x")]) {
+    Ok(rs) => debug_assert(rs[0] && rs[1] && !rs[2] && !rs[3], "unexpected shared cache results")
+    Err(e) => panic("db2 has_columns failed: " + e.message)
+  }
+  let meter2 = sql_db::take_meter_top(most=64)
+  for line in meter2 {
+    debug_assert(!line.contains("pragma_table_info"), "expected 0 pragma_table_info on warm shared cache, got: " + line)
+  }
+
+  // Temp snapshot table must stay uncached yet still deduplicate within a single has_columns call.
+  debug_assert(db.exec("CREATE TEMP TABLE history_session_snapshot_7 (k INTEGER, v TEXT)").is_ok(), "create temp snapshot")
+  let _ = sql_db::take_meter_top(most=64)
+  match db.has_columns([("history_session_snapshot_7", "k"), ("history_session_snapshot_7", "v"), ("history_session_snapshot_7", "z")]) {
+    Ok(rs) => debug_assert(rs[0] && rs[1] && !rs[2], "unexpected temp snapshot results")
+    Err(e) => panic("temp snapshot has_columns failed: " + e.message)
+  }
+  let meter3 = sql_db::take_meter_top(most=64)
+  let mut temp_pti = 0
+  for line in meter3 {
+    if line.contains("pragma_table_info") {
+      debug_assert(line.contains("×1 "), "expected temp snapshot deduplicated to 1 pragma_table_info, got: " + line)
+      temp_pti += 1
+    }
+  }
+  debug_assert(temp_pti == 1, "expected temp snapshot query")
+
+  db2.close()
+  db.close()
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Disabled)
+  sql_db::clear_shared_schema_cache()
+  scg_cleanup_db(path)
+}
+
+test "v12 to v13 upgrade reconciles pins.folder and session_creators.initial_folder in the same process open" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v12-core-cols-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  scg_cleanup_db(path)
+  let seed = match sql_db::Db::create(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create v12 db: " + e.message)
+  }
+  debug_assert(
+    seed.exec(
+      "CREATE TABLE sessions (key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, title TEXT, created_by TEXT, runtime TEXT NOT NULL, profile TEXT NOT NULL, profile_pinned INTEGER NOT NULL DEFAULT 0, model TEXT, effort TEXT, runtime_session_id TEXT, workspace TEXT NOT NULL, token TEXT NOT NULL UNIQUE, running INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, archived_at INTEGER, archived_by TEXT, shown_at INTEGER, cwd TEXT);" +
+      "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT, hidden_at INTEGER, hidden_by TEXT, shown_at INTEGER, auto_title TEXT, auto_title_n INTEGER, auto_title_changes INTEGER NOT NULL DEFAULT 0, UNIQUE (surface, channel, thread_ts));" +
+      "CREATE INDEX threads_archived ON threads(archived_at) WHERE archived_at IS NOT NULL;" +
+      "CREATE TABLE items (id INTEGER PRIMARY KEY);" +
+      "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY (thread, session));" +
+      "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT, options TEXT, declared TEXT, client TEXT, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
+      "CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'input', started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, declared TEXT, profile TEXT, person TEXT, thread INTEGER);" +
+      "CREATE TABLE pins (viewer TEXT NOT NULL, session TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, session));" +
+      "CREATE TABLE session_creators (session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT NOT NULL);" +
+      "PRAGMA user_version = 12;",
+    ).is_ok(),
+    "seed v12 legacy pins/session_creators",
+  )
+  seed.close()
+
+  match open_schema_db_detail(path, 2000L) {
+    Ok((None, true)) => ()
+    Ok((warn, fresh)) =>
+    panic("unexpected v12->v13 upgrade result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("v12->v13 upgrade failed: " + e)
+  }
+  let check = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach upgraded v13 db: " + e.message)
+  }
+  debug_assert(check.has_column("pins", "folder") is Ok(true), "pins.folder missing after v12->v13 upgrade")
+  debug_assert(check.has_column("session_creators", "initial_folder") is Ok(true), "session_creators.initial_folder missing after v12->v13 upgrade")
+  check.close()
+  scg_cleanup_db(path)
+}
+
+test "reconcile_core_schema preserves threads.home backfill on legacy v13 stores" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v13-threads-home-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  scg_cleanup_db(path)
+  let seed = match sql_db::Db::create(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create legacy threads.home db: " + e.message)
+  }
+  debug_assert(
+    seed.exec(
+      "PRAGMA user_version = 13;" +
+      "CREATE TABLE sessions (key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, runtime TEXT NOT NULL, profile TEXT NOT NULL, workspace TEXT NOT NULL, token TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, archived_at INTEGER);" +
+      "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (surface, channel, thread_ts));" +
+      "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY (thread, session));" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at) VALUES('s-old','chat','thread','claude','p1','/ws','tok-old',1000,1000,5000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'stillfail','CHAT','t-old',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-old','stillfail',1000);",
+    ).is_ok(),
+    "seed legacy v13 threads without home",
+  )
+  seed.close()
+
+  let db = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach legacy threads.home db: " + e.message)
+  }
+  match station_store::reconcile_core_schema(db) {
+    Ok(ws) => debug_assert(ws.length() == 0, "expected zero warnings on threads.home backfill: " + ws.join("; "))
+    Err(e) => panic("reconcile_core_schema failed on threads.home backfill: " + e.message)
+  }
+  match db.first("SELECT home, hidden_at, hidden_by FROM threads WHERE id = 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(base_codec::json_eq(sql_db::row_val(r, "home"), base_codec::json_str("s-old")), "threads.home backfilled")
+      debug_assert(station_store::json_i64(sql_db::row_val(r, "hidden_at")) == Some(5000L), "threads.hidden_at backfilled")
+      debug_assert(base_codec::json_eq(sql_db::row_val(r, "hidden_by"), base_codec::json_str("manual")), "threads.hidden_by backfilled")
+    }
+    _ => panic("thread 1 missing after backfill")
+  }
+  match db.first("SELECT archived_by FROM sessions WHERE key = 's-old'", []) {
+    Ok(Some(r)) => debug_assert(base_codec::json_eq(sql_db::row_val(r, "archived_by"), base_codec::json_str("manual")), "sessions.archived_by backfilled")
+    _ => panic("session s-old missing after backfill")
+  }
+  db.close()
+  scg_cleanup_db(path)
+}
+
+test "open_schema_db_detail recovers from broken legacy merged view referencing missing entries columns" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v13-broken-merged-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  scg_cleanup_db(path)
+  v13g_seed_fea98115_db(path)
+  let seed = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach broken merged db: " + e.message)
+  }
+  debug_assert(
+    seed.exec(
+      "CREATE TABLE IF NOT EXISTS letters (thread INTEGER NOT NULL, n INTEGER NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, attachments TEXT, at INTEGER NOT NULL, letter TEXT NOT NULL, PRIMARY KEY (thread, n));" +
+      "CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session));" +
+      "CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;" +
+      "CREATE TABLE IF NOT EXISTS thread_state (thread INTEGER PRIMARY KEY, last_n INTEGER NOT NULL, said_n INTEGER, person_n INTEGER, letters INTEGER NOT NULL);" +
+      "CREATE TABLE IF NOT EXISTS thread_people (thread INTEGER NOT NULL, author TEXT NOT NULL, first_n INTEGER NOT NULL, PRIMARY KEY (thread, author)) WITHOUT ROWID;" +
+      "CREATE TABLE IF NOT EXISTS session_first (session TEXT PRIMARY KEY, thread INTEGER NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID;" +
+      "DROP VIEW merged;" +
+      "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, m.text, m.attachments, m.quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, NULL AS edited_at, m.letter, m.from_bot FROM entries m WHERE m.kind = 'message';",
+    ).is_ok(),
+    "install broken merged view referencing missing entries columns",
+  )
+  debug_assert(seed.has_columns([("merged", "client")]).is_err(), "broken merged view must fail pragma_table_info before repair")
+  seed.close()
+
+  match open_schema_db_detail(path, 2000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("unexpected broken merged repair result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("open_schema_db_detail failed on broken merged view: " + e)
+  }
+  let check = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach repaired broken merged db: " + e.message)
+  }
+  match check.first("SELECT client, agent_identity, letter, from_bot FROM merged WHERE thread = 1 AND n = 1", []) {
+    Ok(Some(r)) => debug_assert(base_codec::json_eq(sql_db::row_val(r, "client"), base_codec::json_str("web")), "merged row 1 readable")
+    _ => panic("merged row 1 missing after repair")
+  }
+  match check.first("SELECT letter FROM merged WHERE thread = 1 AND n = 2", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "letter") {
+      base_codec::Json::Str(s) => debug_assert(s.contains("\"way\":\"in\""), "expected way=in on repaired merged row 2, got: " + s)
+      other => panic("expected non-NULL letter on repaired merged row 2, got: " + base_codec::json_stringify(other))
+    }
+    _ => panic("merged row 2 missing after repair")
+  }
+  check.close()
+  scg_cleanup_db(path)
+}
+
+test "v12 to v13 upgrade with archived_threads reconciles pins.folder and session_creators.initial_folder" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v12-archived-cols-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  scg_cleanup_db(path)
+  let seed = match sql_db::Db::create(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create v12 archived db: " + e.message)
+  }
+  debug_assert(
+    seed.exec(
+      "CREATE TABLE sessions (key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, title TEXT, created_by TEXT, runtime TEXT NOT NULL, profile TEXT NOT NULL, profile_pinned INTEGER NOT NULL DEFAULT 0, model TEXT, effort TEXT, runtime_session_id TEXT, workspace TEXT NOT NULL, token TEXT NOT NULL UNIQUE, running INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, archived_at INTEGER, archived_by TEXT, shown_at INTEGER, cwd TEXT);" +
+      "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT, hidden_at INTEGER, hidden_by TEXT, shown_at INTEGER, auto_title TEXT, auto_title_n INTEGER, auto_title_changes INTEGER NOT NULL DEFAULT 0, UNIQUE (surface, channel, thread_ts));" +
+      "CREATE INDEX threads_archived ON threads(archived_at) WHERE archived_at IS NOT NULL;" +
+      "CREATE TABLE items (id INTEGER PRIMARY KEY);" +
+      "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY (thread, session));" +
+      "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT, options TEXT, declared TEXT, client TEXT, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
+      "CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'input', started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, declared TEXT, profile TEXT, person TEXT, thread INTEGER);" +
+      "CREATE TABLE pins (viewer TEXT NOT NULL, session TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, session));" +
+      "CREATE TABLE session_creators (session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT NOT NULL);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,archived_at) VALUES(1,'chat','CHAT','arch-1',1000,2000);" +
+      "PRAGMA user_version = 12;",
+    ).is_ok(),
+    "seed v12 db with archived thread and legacy pins/session_creators",
+  )
+  seed.close()
+
+  let db = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach v12 archived db: " + e.message)
+  }
+  let noop_reader = fn(_tid : Int64, _on_line : (String) -> Result[Unit, String]) -> Result[Unit, String] { Ok(()) }
+  match station_store::init_schema(db, wait_ms=5000, now_ms=2000L, read_archive=Some(noop_reader)) {
+    Ok(v) => debug_assert(v == station_store::SCHEMA_VERSION, "expected user_version 13, got " + v.to_string())
+    Err(e) => panic("init_schema v12 archived failed: " + e.message)
+  }
+  debug_assert(db.has_column("pins", "folder") is Ok(true), "pins.folder missing on archived v12->v13 path")
+  debug_assert(db.has_column("session_creators", "initial_folder") is Ok(true), "session_creators.initial_folder missing on archived v12->v13 path")
+  db.close()
+  scg_cleanup_db(path)
+}

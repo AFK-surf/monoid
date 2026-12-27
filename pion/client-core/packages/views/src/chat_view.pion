@@ -6,6 +6,7 @@
 // and computes `unreadLine`, `hasMore`, `oldest` with 0 SQL writes on cold open.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "session_state"
 import "sql"
@@ -172,14 +173,14 @@ fn localize_system_option(
 fn project_card_options(
   card : base_codec::Json,
   lang : String = "zh",
-) -> Option[Array[base_codec::Json]] {
+) -> Option[Array[core_bus::TypedDecisionOption]] {
   let raw_opts = j_arr(card, "options")
   if raw_opts.length() == 0 {
     return None
   }
   let keep_order = j_bool(card, "multiple")
-  let normal : Array[base_codec::Json] = []
-  let recommended : Array[base_codec::Json] = []
+  let normal : Array[core_bus::TypedDecisionOption] = []
+  let recommended : Array[core_bus::TypedDecisionOption] = []
   for i in 0..<raw_opts.length() {
     let o = raw_opts[i]
     let own = match trimmed_str(o, "label") {
@@ -191,26 +192,22 @@ fn project_card_options(
       Some((l, d)) => (trimmed_or(l, own), trimmed_or_opt(d, trimmed_str(o, "detail")))
       None => (own, trimmed_str(o, "detail"))
     }
-    let of : Array[(String, base_codec::Json)] = [("label", base_codec::json_str(label))]
-    push_opt_str(of, "detail", detail)
     let is_rec = j_bool(o, "recommended")
-    if is_rec {
-      of.push(("recommended", base_codec::json_bool(true)))
-    }
-    // (`decisions.ts` `optionsShown`: only an agent-provided `action: "close"`, as `resolve_card_options` reads it)
     let closes = j_str(o, "action") == "close"
-    if closes {
-      of.push(("closes", base_codec::json_bool(true)))
+    let built = core_bus::TypedDecisionOption::{
+      label,
+      detail,
+      recommended: if is_rec { Some(true) } else { None },
+      closes: if closes { Some(true) } else { None },
     }
-    let built = base_codec::json_obj(of)
     if !keep_order && is_rec {
       recommended.push(built)
     } else {
       normal.push(built)
     }
   }
-  for i in 0..<recommended.length() {
-    normal.push(recommended[i])
+  for r in recommended {
+    normal.push(r)
   }
   Some(normal)
 }
@@ -279,45 +276,37 @@ fn entry_card(card : Option[base_codec::Json], options : Option[base_codec::Json
 
 /// A card as the clients show it (`decisions.ts` `cardShown`): its type (`""` where it names none), its options only
 /// on an options card, its placeholder only on a text card, its login and station only on a login card.
-fn project_card(
+pub fn project_card(
   card : base_codec::Json,
   lang : String = "zh",
-) -> (base_codec::Json, Option[Array[base_codec::Json]]) {
-  let ctype = match j_opt_str(card, "type") {
-    Some(t) => t
-    None => ""
-  }
-  let out : Array[(String, base_codec::Json)] = [("type", base_codec::json_str(ctype))]
-  push_opt_str(out, "assignee", j_opt_str(card, "assignee"))
-  push_opt_str(out, "assigneeText", j_opt_str(card, "assigneeText"))
+) -> (core_bus::TypedMessageCard, Option[core_bus::Rows[core_bus::TypedDecisionOption]]) {
+  let ctype = j_opt_str(card, "type").unwrap_or("")
   let (vault_request, vault_ask) = card_vault_shown(card, lang)
-  push_opt_str(out, "vault", vault_request)
-  match vault_ask {
-    Some(ask) => out.push(("vaultAsk", ask))
-    None => ()
-  }
-  push_card_asks(out, card, lang)
-  let opts = if ctype == "options" {
-    Some(project_card_options(card, lang=lang).unwrap_or([]))
+  let base_card = fill_card_asks(
+    core_bus::TypedMessageCard::{
+      ..tv_empty_card(ctype),
+      assignee: j_opt_str(card, "assignee"),
+      assignee_text: j_opt_str(card, "assigneeText"),
+      vault: vault_request,
+      vault_ask,
+    },
+    card,
+    lang,
+  )
+  let opts : Option[core_bus::Rows[core_bus::TypedDecisionOption]] = if ctype == "options" {
+    Some(core_bus::Rows::of(project_card_options(card, lang=lang).unwrap_or([])))
   } else {
     None
   }
-  match opts {
-    Some(arr) => {
-      out.push(("options", base_codec::json_arr(arr)))
-      if j_bool(card, "multiple") {
-        out.push(("multiple", base_codec::json_bool(true)))
-      }
-    }
-    None => ()
+  let out = core_bus::TypedMessageCard::{
+    ..base_card,
+    options: opts,
+    multiple: if opts.is_some() && j_bool(card, "multiple") { Some(true) } else { None },
+    placeholder: if ctype == "text" { trimmed_str(card, "placeholder") } else { None },
+    login: if ctype == "login" { trimmed_str(card, "login") } else { None },
+    station: if ctype == "login" { trimmed_str(card, "station") } else { None },
   }
-  if ctype == "text" {
-    push_opt_str(out, "placeholder", trimmed_str(card, "placeholder"))
-  } else if ctype == "login" {
-    push_opt_str(out, "login", trimmed_str(card, "login"))
-    push_opt_str(out, "station", trimmed_str(card, "station"))
-  }
-  (base_codec::json_obj(out), opts)
+  (out, opts)
 }
 
 fn is_system_author(author_kind : String) -> Bool {
@@ -468,7 +457,8 @@ pub fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms
       let read = base_codec::json_parse(cached_json)
       md_store.note_tree_parse(store::md_now_us() - from)
       match read {
-        base_codec::JsonParseResult::Ok(j) => {
+        base_codec::JsonParseResult::Ok(j) =>
+        if j is base_codec::Json::Arr(_) {
           let units = match store::md_key_utf16_len(md_k) { Some(n) => n; None => store::utf16_len(text) }
           trees.put_with_units(text, j, units, store::utf16_len(cached_json))
           return (j, false)
@@ -504,6 +494,9 @@ pub fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms
   let (json_bytes, json_units) = store::md_json_size_hint(parsed_md)
   md_store.note_fresh(store::md_now_us() - from, json_bytes)
   md_store.put_prepared_tree(md_k, parsed_md, if of_ == "" { "t:" + thread.to_string() } else { of_ }, now_ms)
+  if raw {
+    return (trees.put_raw_with_units(text, base_codec::json_stringify(parsed_md), text_units, json_units), false)
+  }
   trees.put_sized(text, parsed_md, text_units, json_units)
   (parsed_md, false)
 }
@@ -527,16 +520,87 @@ pub fn md_preload_texts(md_store : store::MdStore, texts : Array[String], older~
   if keys.length() > 0 { md_store.preload(keys, older=older) }
 }
 
+/// Encode `text`'s Markdown AST as a raw JSON string (`TypedMd.raw`), taking kept SQLite JSON unread on cloud origins.
+fn md_raw_for_origin(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64, origin : String) -> (String, Bool) {
+  let cloud = origin == "" || is_cloud_origin_url(origin)
+  let (j, provisional) = md_of_kept(md_store, text, thread, now_ms, raw=cloud)
+  match j {
+    base_codec::Json::Str(raw) => (raw, provisional)
+    _ => (base_codec::json_stringify(if cloud { j } else { md_for_origin(j, origin) }), provisional)
+  }
+}
+
 /// An agent's message whose tree is drawn after the page's words are all known (`md_preload_texts`), in its place.
 struct MdLater {
   at : Int
-  fields : Array[(String, base_codec::Json)]
-  slot : Int
   seq : Int
   text : String
 }
 
-/// Project a chat's detail view (`ChatView`) from SQLite with **zero SQL writes** on cold open.
+fn tv_chat_people(xs : Array[base_codec::Json]) -> core_bus::Rows[core_bus::TypedChatPerson] {
+  let out : Array[core_bus::TypedChatPerson] = []
+  for p in xs {
+    let id = j_str(p, "id")
+    let name = j_str(p, "name")
+    let email = tv_str(p, "email")
+    let via = j_str(p, "via")
+    let shown = match ca_person_shown(base_codec::json_get(p, "shown")) {
+      Some(s) => s
+      None => core_bus::TypedChatPersonShown::{ name, display: name, picture: tv_str(p, "picture"), mine: false }
+    }
+    out.push(core_bus::TypedChatPerson::{ id, name, email, via, shown })
+  }
+  core_bus::Rows::of(out)
+}
+
+fn tv_thread_shown(id : Int, surface : String, unread : Int, summary : base_codec::Json) -> core_bus::TypedThreadShown {
+  let last_message = match base_codec::json_get(summary, "lastMessage") {
+    Some(lm) => Some(core_bus::TypedThreadLast::{ time: tv_said_at_map(base_codec::json_get(lm, "time")) })
+    None => None
+  }
+  core_bus::TypedThreadShown::{
+    id: id.to_int64(),
+    surface,
+    creator: ca_creator(base_codec::json_get(summary, "creator")),
+    unread: unread.to_int64(),
+    last_message,
+    time: tv_said_at_map(base_codec::json_get(summary, "time")),
+  }
+}
+
+fn tv_row_watch(agents : Array[session_state::RawSession], lang : String) -> Option[core_bus::TypedChatRowWatch] {
+  match row_watch(agents, lang) {
+    Some(w) => Some(core_bus::TypedChatRowWatch::{ text: j_str(w, "text"), ask: j_str(w, "ask") })
+    None => None
+  }
+}
+
+fn classified_typed(
+  classified : base_codec::Json,
+  overlay : Array[(String, base_codec::Json)],
+  tag_changes : Array[TagChange],
+  station : String,
+) -> (Option[String], Option[Bool], Option[core_bus::Rows[String]]) {
+  let fields : Array[(String, base_codec::Json)] = []
+  push_chat_classified_shown(fields, classified, overlay, tag_changes, station)
+  let obj = base_codec::json_obj(fields)
+  let project = tv_str(obj, "project")
+  let locked = if tv_bool(obj, "projectLocked") == Some(true) { Some(true) } else { None }
+  let tags = match base_codec::json_get(obj, "tags") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => tv_rows_str(Some(base_codec::Json::Arr(xs)))
+    _ => None
+  }
+  (project, locked, tags)
+}
+
+fn pin_folder_typed(raw : base_codec::Json, ov : ChatChangeOverlay) -> (Option[String], Option[Int64]) {
+  let folder = if ov.pin_override.is_some() { ov.pin_folder } else { j_opt_str(raw, "pinFolder") }
+  guard folder is Some(fid) && fid != "" else { return (None, None) }
+  let at = if ov.pin_override.is_some() { ov.pinned_at_override } else { tv_i64(raw, "pinFolderAt") }
+  (Some(fid), at)
+}
+
+/// Project a chat's detail view (`TypedChatView`) from SQLite with **zero SQL writes** on cold open.
 pub fn project_chat(
   db : sql::Sql,
   md_store : store::MdStore,
@@ -547,11 +611,9 @@ pub fn project_chat(
   tag_changes : Array[TagChange] = [],
   rows : Int = 30,
   page_entries : Option[Array[(Int, base_codec::Json)]] = None,
-  // (the edits past the page's end of what it shows, `store::chat_edits_past`)
   edits_past : Array[(Int, base_codec::Json)] = [],
   message_memo : Option[ChatMessages] = None,
   settle : Option[(String, Int, SettledOutbox) -> sql::SqlResult[Unit]] = None,
-  // (the sends its station refused whose record is not written yet, by the key the page names them by)
   refused_keys : Option[Map[String, Bool]] = None,
   newer : Bool = false,
   at : Option[Int] = None,
@@ -568,901 +630,31 @@ pub fn project_chat(
   given : Option[Array[(Int, base_codec::Json)]] = None,
   out_thread_read : Option[Array[Option[Int]]] = None,
   out_chat_row : Option[Array[base_codec::Json]] = None,
-  // (its thread's record as the opening read it, taken where it still holds; and as read here, for the page's rest)
   held_thread : Option[store::ThreadRead] = None,
   out_thread : Option[Array[store::ThreadRead]] = None,
-  // (whether the station took a person's words after what a row asks: `answered_here.pion`)
   answered : Option[(String, Int, Int) -> Bool] = None,
-  // (the page goes to the app typed, where its agents' trees cross as their kept JSON: `md_of_kept`'s `raw`)
-  raw_md_bus : Bool = false,
-) -> sql::SqlResult[base_codec::Json] {
-  let notice_ctx = match notices {
-    Some(c) => c
-    None => NoticeContext::none()
-  }
-  // (only where no link of it is made again for another origin, `md_for_origin`)
-  let raw_md = raw_md_bus && (notice_ctx.origin == "" || is_cloud_origin_url(notice_ctx.origin))
-  // (a chat's agents as its row lists them, whose sessions a message's words sent as a file are read of)
-  let agy_agents = match chat_meta {
-    Some(cm) => j_arr(cm, "agents")
-    None => []
-  }
-  // 1. Cold open entries + 1-statement md_kept preload (0 SQL writes!).
-  // (`given`: the entries a picture of the chat is drawn of, `views.ts` `listed`: nothing of the page's own in them)
-  let raw_entries = match (given, page_entries) {
-    (Some(g), _) | (_, Some(g)) => g
-    _ => match store::read_chat_entries(md_store, thread, now_ms, rows=rows, at=at) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(v) => v
-    }
-  }
-  // 2. Read thread metadata, outbox, and changing overlays (all pure SELECTs, 0 writes).
-  let thread_rec = match store::read_thread(db, station, thread, held=held_thread) {
+  out_handoff : Option[Array[base_codec::Json]] = None,
+) -> sql::SqlResult[core_bus::TypedChatView] {
+  let stepper = match PublishProjectStepper::new(
+    db, md_store, station, thread, viewer_email, now_ms,
+    tag_changes=tag_changes, rows=rows, page_entries=page_entries, edits_past=edits_past,
+    message_memo=message_memo, settle=settle, refused_keys=refused_keys, newer=newer,
+    at=at, at_offset=at_offset, utc_offset_min=utc_offset_min, lang=lang, online=online,
+    station_name=station_name, chat_meta=chat_meta, archived_row=archived_row, compact=compact,
+    notices=notices, reads=reads, given=given, out_thread_read=out_thread_read,
+    out_chat_row=out_chat_row, held_thread=held_thread, out_thread=out_thread,
+    answered=answered, out_handoff=out_handoff,
+  ) {
+    sql::SqlResult::Ok(s) => s
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(r) => {
-      match out_thread { Some(out) => out.push(r); None => () }
-      r.rec
-    }
   }
-  let outbox_row = if given.is_some() { None } else {
-    match store::get_outbox(db, station, thread) {
+  let never = fn() -> Bool { false }
+  while true {
+    match stepper.step(never) {
+      sql::SqlResult::Ok(Some(v)) => return sql::SqlResult::Ok(v)
+      sql::SqlResult::Ok(None) => ()
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(v) => v
     }
   }
-  let changing_rows = if given.is_some() { [] } else {
-    match store::changing_for_chat_row(db, station) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(v) => v
-    }
-  }
-
-  let (changing_id_m, changing_th_m) = collect_changing_overlays(changing_rows)
-  let early_chat_doc = match chat_meta {
-    Some(cm) => cm
-    None => base_codec::json_null()
-  }
-  let mut chat_row_ov = empty_change_overlay()
-  match j_opt_str(early_chat_doc, "id") {
-    Some(cid) => match changing_id_m.get(cid) { Some(x) => { chat_row_ov = merge_overlays(chat_row_ov, x) }; None => () }
-    None => ()
-  }
-  match j_opt_str(early_chat_doc, "session") {
-    Some(csess) => match changing_id_m.get(csess) { Some(x) => { chat_row_ov = merge_overlays(chat_row_ov, x) }; None => () }
-    None => ()
-  }
-  match changing_th_m.get(thread) {
-    Some(x) => { chat_row_ov = merge_overlays(chat_row_ov, x) }
-    None => ()
-  }
-  // Parse local optimistic overlays from `changing` for this thread.
-  let edit_overlays : Map[Int, MessageEditOverlay] = Map::new()
-  // (a classification asked from here, `chat.classify`: what its `row` says over the station's, `local.ts` `asChanging`)
-  let classify_overlay = chat_row_ov.classify
-  for i in 0..<changing_rows.length() {
-    let cj = parse_json_or_null(changing_rows[i].json)
-    let c_thread = match j_opt_int(cj, "thread") {
-      Some(t) => t
-      None => -1
-    }
-    if c_thread != thread {
-      continue
-    }
-    let kind = j_str(cj, "kind")
-    if kind == "classify" || is_changing_row_kind(kind) {
-      continue
-    }
-    let target_seq = match j_opt_int(cj, "seq") {
-      Some(s) => s
-      None => match j_opt_int(cj, "target") {
-        Some(s) => s
-        None => -1
-      }
-    }
-    if target_seq < 0 {
-      continue
-    }
-    if kind == "message_edit" {
-      edit_overlays.set(target_seq, MessageEditOverlay::{
-        text: j_opt_str_any(cj, "text"),
-        deleted: false,
-      })
-    } else if kind == "message_delete" {
-      edit_overlays.set(target_seq, MessageEditOverlay::{
-        text: None,
-        deleted: true,
-      })
-    }
-  }
-
-  // Fold entry-level edits, deletes, and card answers from the loaded raw_entries stream.
-  let entry_edits : Map[Int, Array[base_codec::Json]] = Map::new()
-  let merged : Map[Int, EditedMessage] = Map::new()
-  let entry_deletes : Map[Int, Bool] = Map::new()
-  let mut oldest_opt : Option[Int] = None
-  let mut newest_opt : Option[Int] = None
-  let card_settled_at : Map[Int, Int] = Map::new()
-  let fold_edit = fn(n : Int, raw : base_codec::Json) -> Unit {
-    match j_opt_int(raw, "target") {
-      Some(t) if t < n => {
-        match entry_edits.get(t) {
-          Some(steps) => steps.push(raw)
-          None => entry_edits.set(t, [raw])
-        }
-        if edit_settles_system_ask(raw) {
-          match card_settled_at.get(t) {
-            Some(prev) if prev <= n => ()
-            _ => card_settled_at.set(t, n)
-          }
-        }
-      }
-      _ => ()
-    }
-  }
-
-  for i in 0..<raw_entries.length() {
-    let (n, raw) = raw_entries[i]
-    match oldest_opt {
-      None => {
-        oldest_opt = Some(n)
-      }
-      Some(o) => if n < o { oldest_opt = Some(n) }
-    }
-    match newest_opt {
-      None => {
-        newest_opt = Some(n)
-      }
-      Some(mx) => if n > mx { newest_opt = Some(n) }
-    }
-    let kind = j_str(raw, "kind")
-    if kind == "edit" {
-      fold_edit(n, raw)
-    } else if kind == "delete" {
-      match j_opt_int(raw, "target") {
-        Some(t) => entry_deletes.set(t, true)
-        None => ()
-      }
-    }
-  }
-
-  for e in edits_past { fold_edit(e.0, e.1) }
-
-  // Whether it goes on before its page: its first entry is not the thread's first (`views.ts` `#chat`'s `more`, of
-  // `page.first`), whether the device holds those before it or not.
-  let has_more = match oldest_opt {
-    Some(old_n) => old_n > 1
-    None => false
-  }
-
-  // Its outbox items: the list the cores write, none where the row is not one (`sync` `outbox_kept.pion`).
-  let raw_outbox_items : Array[base_codec::Json] = match outbox_row {
-    Some(ob) => {
-      match parse_json_or_null(ob.json) {
-        base_codec::Json::Arr(xs) => xs
-        _ => []
-      }
-    }
-    None => []
-  }
-  let outbox_by_ck : Map[String, Bool] = Map::new()
-  for i in 0..<raw_outbox_items.length() {
-    let ck = match j_opt_str(raw_outbox_items[i], "clientKey") {
-      Some(k) => k
-      None => j_str(raw_outbox_items[i], "id")
-    }
-    if ck.length() > 0 {
-      outbox_by_ck.set(ck, true)
-    }
-  }
-
-  let chat_doc = match (chat_meta, thread_rec) {
-    (Some(cm), _) => cm
-    (None, Some(rec)) => match (rec.surface, rec.first_member) {
-      (Some(surface), Some(key)) if surface == "slack" || surface.starts_with("slack:") =>
-      match chat_record_for_session_any(db, station, key) {
-        Some(row) => parse_json_or_null(row.json)
-        None => base_codec::json_null()
-      }
-      _ => base_codec::json_null()
-    }
-    _ => base_codec::json_null()
-  }
-  // (what its row asks as the station settles it, answered from anywhere: its page, footer, asks and end alike)
-  let chat_doc = row_answered_by(chat_doc, station, answered)
-  match (out_chat_row, chat_doc) {
-    (Some(rows), base_codec::Json::Obj(_)) => rows.push(chat_doc)
-    _ => ()
-  }
-  // A chat's agents: those its thread names that are known, as its page reads them (`views.ts` `#agentsOf`,
-  // `agent(…, forChat)`): each one's session as its detail held says it (its summary as listed now, `session_detail`),
-  // else as its station lists it, else as the chat's row lists it; its jobs as its detail has them.
-  let thread_json = match thread_rec {
-    Some(tr) => parse_json_or_null(tr.json)
-    None => base_codec::json_null()
-  }
-  let (chat_agents_raw, chat_agents_jobs) : (Array[session_state::RawSession], Array[Option[Array[base_codec::Json]]]) = match thread_rec {
-    Some(_) => chat_agents_raw_many(db, station, thread_member_keys(thread_json), chat_doc, compact_jobs=compact)
-    None => ([], [])
-  }
-  if thread_rec.is_none() {
-    let agents = j_arr(chat_doc, "agents")
-    let keys : Array[String] = []
-    for r in agents {
-      let key = j_str(r, "key")
-      if key.length() > 0 { keys.push(key) }
-    }
-    let cards = store::session_agent_cards_many(db, station, keys, compact_jobs=compact)
-    for r in agents {
-      let key = j_str(r, "key")
-      let card = cards.get(key)
-      let raw = match card {
-        Some(c) => match (if c.summary.is_some() { c.summary } else { c.detail_session }) {
-          Some(src) => match base_codec::json_get(src, "handoffStage") {
-            Some(base_codec::Json::Obj(fs)) => cl_with(r, "handoffStage", base_codec::Json::Obj(fs))
-            _ => r
-          }
-          None => r
-        }
-        None => r
-      }
-      chat_agents_raw.push(session_state::raw_session(raw))
-      chat_agents_jobs.push(match card { Some(c) => c.session_jobs; None => None })
-    }
-  }
-  let chat_agents_out : Array[ShownChatAgent] = []
-  let row_connect = j_opt_str_any(chat_doc, "connect")
-  for ai in 0..<chat_agents_raw.length() {
-    chat_agents_out.push(chat_agent_shown(chat_agents_raw[ai], row_connect, reads, lang=lang, jobs=chat_agents_jobs[ai]))
-  }
-  let thread_agents = match thread_rec {
-    Some(_) => j_arr(thread_json, "sessions")
-    None => []
-  }
-  let thread_keys : Map[String, Bool] = Map::new()
-  for agent in thread_agents {
-    match j_opt_str(agent, "session") { Some(key) => thread_keys.set(key, true); None => () }
-  }
-  let message_agents : Map[String, (String, String, Option[String], base_codec::Json, Option[(String, String)])] = Map::new()
-  for i in 0..<chat_agents_out.length() {
-    let shown = chat_agents_out[i]
-    let key = shown.key()
-    if key.length() > 0 && message_agents.get(key).is_none() {
-      // The renderer has a runtime label for old summaries even where the station did not say the runtime.
-      let runtime = j_str(chat_agents_raw[i].as_json(), "runtime")
-      let shown_session = base_codec::json_get(shown.as_json(), "session").unwrap_or(base_codec::Json::Null)
-      let shown_maker = match base_codec::json_get(shown_session, "maker") {
-        Some(maker) => match j_opt_str(maker, "id") {
-          Some(id) => Some((id, j_opt_str(maker, "name").unwrap_or("")))
-          None => None
-        }
-        None => None
-      }
-      message_agents.set(key, (shown.agent_text(), runtime, shown.model(), chat_agents_raw[i].as_json(), shown_maker))
-    }
-  }
-
-  // Project messages and track confirmed client keys.
-  let messages : Array[base_codec::Json] = []
-  let mut has_any_card = false
-  let mut has_any_install = false
-  let mut has_any_notice = false
-  let confirmed_cks : Map[String, Int] = Map::new()
-  let written : Map[String, Array[Int]] = Map::new()
-  let read_cursor = match thread_rec {
-    Some(tr) => match tr.read {
-      Some(r) => r
-      None => 0
-    }
-    None => 0
-  }
-  let waiting_seqs : Map[Int, Bool] = Map::new()
-  let mut waiting_count = 0
-  // Match `views.ts:5786`: read `pending` from the live session summaries (`chat_agents_raw`),
-  // updated immediately by `session-pending`/`session`, rather than waiting for delayed `chat-shared`.
-  for a in chat_agents_raw {
-    let waiting = j_opt_int(a.as_json(), "pending").unwrap_or(0)
-    if waiting > waiting_count { waiting_count = waiting }
-  }
-  let mut pos = raw_entries.length()
-  while waiting_count > 0 && pos > 0 {
-    pos -= 1
-    let (seq, raw) = raw_entries[pos]
-    if j_str(raw, "kind") != "message" || j_str(raw, "authorKind") != "person" || entry_deletes.get(seq).is_some() { continue }
-    match base_codec::json_get(raw, "letter") { Some(base_codec::Json::Obj(_)) => continue; _ => () }
-    match edit_overlays.get(seq) { Some(ov) if ov.deleted => continue; _ => () }
-    waiting_seqs.set(seq, true)
-    waiting_count -= 1
-  }
-  let kept : Map[Int, ShownMessage] = Map::new()
-  // (agents' messages whose trees are drawn once every message's words are known, their rows read in one statement)
-  let md_later : Array[MdLater] = []
-  let times_kept : Map[Int, MessageMade] = Map::new()
-  // A station offer is tied to the merged message, before blocked_under can remove rows. Never send its code.
-  let cap_choices : Array[Int64] = []
-  let borrow_choices : Array[Int64] = []
-
-  for i in 0..<raw_entries.length() {
-    let (n, raw) = raw_entries[i]
-    let fields = entry_fields(raw)
-    if fields.kind != "message" || fields.letter { continue }
-    // Skip deleted messages (either confirmed or optimistic).
-    if entry_deletes.get(n).is_some() {
-      continue
-    }
-    match edit_overlays.get(n) {
-      Some(ov) => if ov.deleted { continue }
-      None => ()
-    }
-
-    let author_kind = fields.author_kind
-    let author = fields.author
-    let system_flag = is_system_author(author_kind)
-    let mine = author_kind == "person" &&
-    ((viewer_email.length() > 0 && ascii_lower(author) == ascii_lower(viewer_email)) || (reads.is_viewer)(author))
-    let (raw, fields) = match entry_edits.get(n) {
-      Some(steps) => {
-        let old = match message_memo { Some(m) => m.edits.get(n); None => None }
-        let edited = merge_edits(raw, steps, old)
-        merged.set(n,edited)
-        (edited.value, entry_fields(edited.value))
-      }
-      None => (raw, fields)
-    }
-    let mut text = fields.text
-    let mut legacy_sender : Option[String] = None
-    match edit_overlays.get(n) {
-      Some(ov) => {
-        match ov.text {
-          Some(t) => {
-            text = t
-          }
-          None => ()
-        }
-      }
-      None => ()
-    }
-
-    if author_kind == "person" && text.starts_with("<cmft-event ") {
-      match cmft_view_extract_legacy(text) {
-        Some((clean_text, sender)) => {
-          text = clean_text
-          legacy_sender = Some(sender)
-        }
-        None => ()
-      }
-    }
-
-    let message_agent_detail = if author_kind == "agent" { message_agents.get(author) } else { None }
-    let (message_agent, message_agent_session) = match message_agent_detail {
-      Some((name, runtime, model, raw_session, maker)) => (
-        Some((name, runtime, model)),
-        Some((name, runtime, model, raw_session, maker)),
-      )
-      None => (None, None)
-    }
-    let sent = if author_kind == "agent" && message_agent.is_none() && !thread_keys.contains(author) { (reads.sent_message)(raw, text) } else { None }
-    match sent {
-      Some((_, _, false)) => continue
-      _ => ()
-    }
-
-    let delivered = match message_memo { Some(m) => m.delivered.get(n); None => None }
-    // (one an earlier draw settled whose write was lost, its row still kept: that same send settles again)
-    match delivered {
-      Some(owner) if mine && outbox_by_ck.get(owner).is_some() => confirmed_cks.set(owner, n)
-      _ => ()
-    }
-    // (an entry an earlier send already took, or naming a clientKey of its own, is no other send's by its words)
-    if mine && delivered.is_none() && fields.client_key.is_none() && raw_outbox_items.length() > 0 {
-      let key = files_named_key(raw, text)
-      match written.get(key) { Some(seqs) => seqs.push(n); None => written.set(key, [n]) }
-    }
-    // Track confirmed outbox reconciliation by exact `clientKey`.
-    let outgoing_ck : Option[String] = match fields.client_key {
-      Some(ck) => {
-        if mine { confirmed_cks.set(ck, n) }
-        if outbox_by_ck.get(ck).is_some() { Some(ck) } else { delivered }
-      }
-      None => delivered
-    }
-
-    let created_at = fields.at
-    let waiting = fields.waiting || waiting_seqs.contains(n)
-    let raw_atts = match fields.attachments { base_codec::Json::Arr(xs) => xs; _ => [] }
-    // Only a local agent has a byline independent of the sender lookup. An earlier
-    // draw may already have expanded a mention or applied an overlay.
-    let local_agent = author_kind == "agent" && sent.is_none() && fields.card.is_none() &&
-    raw_atts.length() == 0 && !entry_edits.contains(n) && !edit_overlays.contains(n)
-    if local_agent && message_memo is Some(memo) {
-      match memo.items.get(n) {
-        Some(old) if old.local_agent && physical_equal(old.source, raw) && !old.md_provisional &&
-        old.lang == lang && old.offset == utc_offset_min && old.mine == mine && old.waiting == waiting &&
-        old.outgoing == outgoing_ck && old.agent == message_agent && old.text == text && text.index_of("<@") < 0 => {
-          match memo.times.get(n) {
-            Some(t) if physical_equal(t.source, raw) && t.at / 60000L == now_ms / 60000L && t.offset == utc_offset_min && t.lang == lang => {
-              match shown_md_again(md_store, old, raw_md) {
-                Some(again) => {
-                  times_kept.set(n, t)
-                  kept.set(n, again)
-                  messages.push(again.value)
-                  continue
-                }
-                None => ()
-              }
-            }
-            _ => ()
-          }
-        }
-        _ => ()
-      }
-    }
-    // (of the moment its words were made in this minute while it is the same: `output.ts` `#made`)
-    let mut cached_ago : Option[String] = None
-    if message_memo is Some(memo) {
-      match (memo.times.get(n), memo.items.get(n)) {
-        (Some(t), Some(old)) if physical_equal(t.source, raw) && t.at / 60000L == now_ms / 60000L && t.offset == utc_offset_min && t.lang == lang &&
-        physical_equal(old.source, raw) && old.offset == utc_offset_min && old.lang == lang => {
-          times_kept.set(n, t)
-          cached_ago = Some(old.ago)
-        }
-        _ => ()
-      }
-    }
-    let ago = match cached_ago {
-      Some(a) => a
-      None => {
-        let made_at = message_made_at(message_memo, times_kept, n, raw, now_ms, utc_offset_min, lang)
-        if created_at > 0L { format_relative_time(created_at, made_at, utc_offset_min, lang) } else { "" }
-      }
-    }
-    let by = match sent {
-      Some((rest, byline, _)) => { text = rest; byline }
-      None => {
-        if author_kind == "ember" || author_kind == "stillfail" {
-          base_codec::json_obj([("name", base_codec::json_str(notice_ctx.brand))])
-        } else {
-          let person = if author_kind == "person" && legacy_sender.is_none() && !author.starts_with("channel:") { (reads.person_by)(raw) } else { None }
-          match person {
-            Some(byline) => byline
-            None => build_message_by(fields, author_kind, author, lang=lang, legacy_sender=legacy_sender, session=message_agent_session, model_display=reads.model_display)
-          }
-        }
-      }
-    }
-    if author_kind == "person" || author_kind == "agent" {
-      text = (reads.expand_mentions)(text, chat_agents_out)
-    }
-    // (a message's words sent as a file shown as its words: `#agyWords`; evaluate before memo check so
-    // expanded agy messages compare their resolved text and reuse memoized entries cleanly)
-    let agy_expanded = if author_kind == "person" && raw_atts.length() > 0 { agy_words_of(raw, agy_agents, reads) } else { None }
-    match agy_expanded {
-      Some((words, _)) =>
-      text = if author_kind == "person" || author_kind == "agent" { (reads.expand_mentions)(words, chat_agents_out) } else { words }
-      None => ()
-    }
-    let agy_waiting = agy_expanded.is_none() && agy_agents.length() > 0 && find_agy_file_input_attachment(raw_atts).is_some()
-    let cacheable = !system_flag && fields.card.is_none() && !agy_waiting
-    if cacheable {
-      match message_memo {
-        Some(m) => match m.items.get(n) {
-          Some(old) if (physical_equal(old.source, raw) || base_codec::json_eq(old.source, raw)) &&
-          old.text == text && old.legacy_sender == legacy_sender && old.lang == lang && old.offset == utc_offset_min && old.ago == ago && old.mine == mine &&
-          old.waiting == waiting && old.outgoing == outgoing_ck && old.agent == message_agent &&
-          base_codec::json_eq(base_codec::json_get(old.value, "by").unwrap_or(base_codec::Json::Null), by) &&
-          !old.md_provisional => {
-            match shown_md_again(md_store, old, raw_md) {
-              Some(again) => {
-                kept.set(n, again)
-                messages.push(again.value)
-                continue
-              }
-              None => ()
-            }
-          }
-          _ => ()
-        }
-        None => ()
-      }
-    }
-    let ts = match fields.ts {
-      Some(s) => s
-      None => n.to_string()
-    }
-    let atts = match agy_expanded {
-      Some((_, rest)) => sanitize_message_files(rest)
-      None => sanitize_message_files(raw_atts)
-    }
-    let quotes = match fields.quotes { base_codec::Json::Arr(xs) => xs; _ => [] }
-
-    let mf : Array[(String, base_codec::Json)] = [
-      ("seq", base_codec::json_int(n)),
-      ("thread", base_codec::json_int(thread)),
-      ("ts", base_codec::json_str(ts)),
-      ("authorKind", base_codec::json_str(author_kind)),
-      ("author", base_codec::json_str(author)),
-      ("text", base_codec::json_str(text)),
-      ("attachments", base_codec::json_arr(atts)),
-      ("quotes", base_codec::json_arr(quotes)),
-      ("createdAt", base_codec::json_int64(created_at)),
-      ("mine", base_codec::json_bool(mine)),
-      ("system", base_codec::json_bool(system_flag)),
-      ("by", by),
-      ("waiting", base_codec::json_bool(waiting)),
-    ]
-    // The edit timestamp stays with the core entry. The page receives its current text.
-    // (whether its tree is of an older reading: `ShownMessage.md_provisional`)
-    let md_provisional = false
-    let mut md_slot = -1
-    if author_kind == "agent" && text.length() > 0 {
-      let old = match message_memo { Some(m) => m.items.get(n); None => None }
-      // Rewording a timestamp or applying a reaction makes a new message. Its tree read as the words are read now is
-      // theirs for good, whether or not the store still keeps it (`views.ts` `drawn`: never asked of the store again,
-      // which would read `md_kept` once more after it let it go); only a tree of an older reading (`md_provisional`) is
-      // asked for again, to take the one read anew in the background.
-      let tree = match old {
-        Some(was) if was.text == text && !was.md_provisional =>
-        match base_codec::json_get(was.value, "md") {
-          Some(j) => md_drawn_again(md_store, text, j, raw_md)
-          None => None
-        }
-        _ => None
-      }
-      match tree {
-        Some(j) => mf.push(("md", j))
-        None => {
-          md_slot = mf.length()
-          mf.push(("md", base_codec::json_null()))
-        }
-      }
-    } else if author_kind == "person" {
-      // (a person's words drawn as they wrote them: `views.ts` `drawn`, `refLinks.ts` `personWords`)
-      mf.push(("words", drawn_words(words_units(text), false, origin=notice_ctx.origin)))
-    }
-    // (a project its agent proposes to make, as its station keeps it with how it went: `entries.ts` `messageOf`)
-    match fields.proposal {
-      base_codec::Json::Obj(p) => mf.push(("proposal", base_codec::Json::Obj(p)))
-      _ => ()
-    }
-    if created_at > 0.to_int64() {
-      mf.push((
-        "time",
-        base_codec::json_obj([
-          (
-            "createdAt",
-            base_codec::json_obj([
-              ("ago", base_codec::json_str(ago)),
-              ("full", base_codec::json_str(format_absolute_time(created_at, utc_offset_min))),
-            ]),
-          ),
-        ]),
-      ))
-    }
-    push_opt_str(mf, "outgoing", outgoing_ck)
-    push_opt_str(mf, "ending", fields.ending)
-
-    // Interactive decision card (`options` / `text` / `login`) + resolution state
-    match fields.card {
-      Some(card_raw) =>
-      match card_raw {
-        base_codec::Json::Obj(_) => {
-          let (card_json, opts_opt) = project_card(card_raw, lang=lang)
-          has_any_card = true
-          mf.push(("card", card_json))
-          match opts_opt {
-            Some(opts) => mf.push(("options", base_codec::json_arr(opts)))
-            None => ()
-          }
-          // (how it stands is said once all are shown: `cards_in_messages`, `decisions.ts` `inMessages`)
-        }
-        _ => ()
-      }
-      None => ()
-    }
-
-    if system_flag {
-      // (the station's code of its words: `entries.ts` `mergeNow`, `messageOf`)
-      let own_code = match base_codec::json_get(raw, "noticeCode") {
-        Some(base_codec::Json::Obj(f)) => Some(base_codec::Json::Obj(f))
-        _ => None
-      }
-      let code = if text == fields.text { own_code } else { None }
-      put_notice_fields(mf, raw, text, notice_ctx, lang, code=code)
-      has_any_notice = true
-      if base_codec::json_obj_get(mf, "install").is_some() { has_any_install = true }
-      match code {
-        Some(c) if author_kind != "system" && is_cap_choice(c) && fields.ts.is_some() &&
-        (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(thread.to_int64())) => cap_choices.push(n.to_int64())
-        Some(c) if author_kind != "system" && is_borrow_retry_code(c) && fields.ts.is_some() &&
-        (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(thread.to_int64())) => borrow_choices.push(n.to_int64())
-        _ => ()
-      }
-    }
-    let value = base_codec::json_obj(mf)
-    if md_slot >= 0 {
-      md_later.push(MdLater::{ at: messages.length(), fields: mf, slot: md_slot, seq: n, text })
-    }
-    messages.push(value)
-    match message_memo {
-      Some(m) => {
-        m.made += 1
-        if cacheable {
-          kept.set(n, ShownMessage::{ source: raw, text, local_agent, legacy_sender, lang, offset: utc_offset_min, ago, mine, waiting, outgoing: outgoing_ck, agent: message_agent,
-            md_provisional, value })
-        }
-      }
-      None => ()
-    }
-  }
-  if md_later.length() > 0 {
-    let texts : Array[String] = []
-    for l in md_later { texts.push(l.text) }
-    md_preload_texts(md_store, texts)
-    for l in md_later {
-      let (j, provisional) = md_of_kept(md_store, l.text, thread, now_ms, raw=raw_md)
-      l.fields[l.slot] = ("md", md_for_origin(j, notice_ctx.origin))
-      let value = base_codec::json_obj(l.fields)
-      messages[l.at] = value
-      match kept.get(l.seq) {
-        Some(was) => kept.set(l.seq, was.drawn(provisional, value))
-        None => ()
-      }
-    }
-  }
-  match message_memo { Some(m) => { m.items = kept; m.edits = merged; m.times = times_kept }; None => () }
-
-  let outbox_out : Array[base_codec::Json] = []
-  // (each as its outbox keeps it, beside what is shown of it)
-  let outbox_raw : Array[base_codec::Json] = []
-  if raw_outbox_items.length() > 0 {
-    let settled = settle_outbox(raw_outbox_items, written, confirmed_cks, if raw_entries.length() > 0 { raw_entries[raw_entries.length()-1].0 } else { 0 }, refused_keys~)
-    if settled.changed {
-      match settle { Some(f) => match f(station, thread, settled) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }; None => () }
-      let ids : Map[Int, String] = Map::new()
-      for entry in settled.arrived {
-        let (ck, seq) = entry
-        ids.set(seq, ck)
-        match message_memo { Some(m) => m.remember(seq, ck); None => () }
-      }
-      for i in 0..<messages.length() {
-        match ids.get(j_opt_int(messages[i], "seq").unwrap_or(-1)) {
-          Some(ck) => messages[i] = cl_with(messages[i], "outgoing", base_codec::json_str(ck))
-          None => ()
-        }
-      }
-    }
-    for item in settled.kept { outbox_raw.push(item); outbox_out.push(outgoing_shown(item, j_str(item, "clientKey"), now_ms, utc_offset_min, lang, origin=notice_ctx.origin)) }
-  }
-
-  // still.fail's notices as the page shows them together (`views.ts` `#shown`'s `blockedUnder`, the turns' marks,
-  // `foldNotices`, `drawn`'s `notice.md`).
-  // Where each card stands (`decisions.ts` `inMessages`): the one its row waits on still waiting unless answered from
-  // here (`local.ts` `answered`: something sent on its way, or sent here after it; never settling a system card), the
-  // rest as answered or replaced.
-  let sending : Array[base_codec::Json] = []
-  let sending_raw : Array[base_codec::Json] = []
-  for i, o in outbox_out { if j_str(o, "state") != "failed" { sending.push(o); sending_raw.push(outbox_raw[i]) } }
-  let sent_after = fn(seq : Int) -> Bool {
-    let mut ts = ""
-    for m in messages { if j_opt_int(m, "seq") == Some(seq) { ts = j_str(m, "ts"); break } }
-    for o in sending_raw { if outbox_answers(o, seq, ts) { return true } }
-    for m in messages {
-      if j_opt_str(m, "outgoing").is_some() && j_opt_int(m, "seq").unwrap_or(0) > seq { return true }
-    }
-    false
-  }
-  let row_now = match chat_meta {
-    Some(_) => Some(if chat_row_ov.dismissed.length() > 0 { with_let_go(chat_doc, chat_row_ov.dismissed) } else { chat_doc })
-    None => None
-  }
-  // (words sent here settle no system card: its station keeps it waiting, and so does its page: `views.ts` `#chat`'s
-  // `open`, `decisions.ts` `system`)
-  let row_system = match row_now {
-    Some(row) => match card_of_row(row) {
-      Some(d) => is_system_card(base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null))
-      None => false
-    }
-    None => false
-  }
-  let sent_answer = fn(seq : Int) -> Bool { !row_system && sent_after(seq) }
-  let pending = match row_now {
-    Some(row) => match card_of_row(row) {
-      Some(d) => {
-        let seq = j_opt_int(d, "seq").unwrap_or(0)
-        if sent_answer(seq) { Some(None) } else { Some(Some((seq, is_dismissed_card(d)))) }
-      }
-      None => Some(None)
-    }
-    None => None
-  }
-  if has_any_card { cards_in_messages(messages, pending, sending, lang, pending_system=row_system, sending_raw~) }
-  let under = if has_any_install { blocked_under(messages) } else { messages }
-  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(notice_ctx.overview, "cancelRefill"), cap_choices=cap_choices, borrow_choices=borrow_choices, agents_out=chat_agents_out)
-  // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a
-  // run of notices is not folded across one.
-  let own_thread = match thread_rec {
-    Some(_) => Some(j_str(thread_json, "channel") + "/" + j_str(thread_json, "threadTs"))
-    None => Some("/")
-  }
-  let elsewhere = elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, own_thread, under, has_more, newer), now_ms, utc_offset_min, lang, memo=message_memo)
-  chat_agents_answered(chat_agents_out, chat_agents_raw, under, outbox_out, outbox_raw~)
-  let shown_messages = if has_any_notice {
-    notice_md(fold_notices(under, after=elsewhere_after_seqs(elsewhere)), md_store, thread, now_ms, origin=notice_ctx.origin)
-  } else { under }
-  let shown_messages = if has_any_card {
-    place_approval_cards_after_reply(shown_messages, card_settled_at)
-  } else { shown_messages }
-  // (its people as its thread names them, `views.ts` `#chat`: each named as the viewer knows them as it goes out)
-  let chat_people_out = match thread_rec {
-    Some(_) => j_arr(thread_json, "people")
-    None => j_arr(chat_doc, "people")
-  }
-  let title = if !online && thread_rec.is_none() {
-    chat_cold_offline_title(chat_doc, chat_row_ov.rename_title, lang)
-  } else {
-    chat_view_title(chat_doc, match thread_rec { Some(_) => Some(thread_json); None => None }, chat_row_ov.rename_title, lang)
-  }
-
-  let eff_archived_bool = match chat_row_ov.archive_override {
-    Some(ab) => ab
-    None => archived_row || json_is_archived(chat_doc) || match thread_rec {
-      Some(_) => match base_codec::json_get(thread_json, "hiddenAt") {
-        Some(base_codec::Json::Num(_, _)) => true
-        _ => false
-      }
-      None => false
-    }
-  }
-  let out : Array[(String, base_codec::Json)] = [
-    ("archived", base_codec::json_bool(eff_archived_bool)),
-    ("me", chat_viewer(viewer_email)),
-    ("title", base_codec::json_str(title)),
-    ("cc", base_codec::json_arr([])),
-    ("people", base_codec::json_arr(chat_people_out)),
-    ("agents", base_codec::json_arr(shown_chat_agents_json(chat_agents_out))),
-    ("elsewhere", base_codec::json_arr(elsewhere)),
-    ("outbox", base_codec::json_arr(outbox_out)),
-    ("screens", base_codec::json_arr([])),
-    ("openers", base_codec::json_arr([])),
-    ("opened", base_codec::json_arr([])),
-    ("more", base_codec::json_bool(has_more)),
-    ("newer", base_codec::json_bool(newer)),
-    ("offline", base_codec::json_bool(!online)),
-    ("pending", base_codec::json_bool(false)),
-    ("link", base_codec::json_obj([("state", base_codec::json_str(if online { "online" } else { "offline" }))])),
-  ]
-  if !online {
-    let sname = if station_name.length() > 0 { station_name } else { station }
-    let note = i18n::tr(lang, "core-views.station.offline", [("name", sname)])
-    out.push(("offlineNote", base_codec::json_str(note)))
-  }
-  project_pin_folder(out,chat_doc,chat_row_ov)
-  match chat_row_ov.pin_override {
-    Some(pb) => out.push(("pinned", base_codec::json_bool(pb)))
-    None => match base_codec::json_get(chat_doc, "pinned") {
-      Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Bool(true)) => out.push(("pinned", base_codec::json_bool(true)))
-      // (said by its row, not pinned: `views.ts` `#chat`'s `typeof row.pinned === "number"`)
-      Some(_) => out.push(("pinned", base_codec::json_bool(false)))
-      None => ()
-    }
-  }
-  // (silenced by the viewer, as its row says it: `views.ts` `#chat`'s `row.muted === true`)
-  match base_codec::json_get(chat_doc, "muted") {
-    Some(base_codec::Json::Bool(true)) => out.push(("muted", base_codec::json_bool(true)))
-    _ => ()
-  }
-  if !eff_archived_bool && archivable_row(chat_doc, unread=Some(false), pinned=chat_row_ov.pin_override) {
-    out.push(("archivable", base_codec::json_bool(true)))
-  }
-  // What its row waits on (`views.ts` `#chat`'s `decision`) and what is asked in it (`asks`), as its row has them,
-  // neither once answered from here. A vault edit can arrive ahead of this row.
-  let answered = fn(seq : Int) -> Bool {
-    if sent_answer(seq) { return true }
-    if !has_any_card { return false }
-    for m in shown_messages {
-      if j_opt_int(m, "seq") == Some(seq) && shown_card_settled(base_codec::json_get(m, "card").unwrap_or(base_codec::Json::Null)) &&
-      j_bool(base_codec::json_get(m, "decision").unwrap_or(base_codec::Json::Null), "resolved") { return true }
-    }
-    false
-  }
-  match row_now {
-    Some(row) => match card_of_row(row) {
-      Some(card) => if !answered(j_opt_int(card, "seq").unwrap_or(0)) { out.push(("decision", row_decision_shown(card, lang))) }
-      None => ()
-    }
-    None => ()
-  }
-  let asks = match row_now {
-    Some(row) if !eff_archived_bool => row_asks(row, chat_viewer(viewer_email), answered, lang)
-    _ => []
-  }
-  push_chat_need(out, chat_doc, chat_agents_raw, chat_agents_out, shown_messages, outbox_out, chat_row_ov.dismissed, lang, eff_archived_bool, outbox_raw~)
-  finish_chat_asks(out, asks, shown_messages, outbox_out.length() > 0, newer)
-  out.push(("messages", base_codec::json_arr(shown_messages)))
-  out.push(("asks", base_codec::json_arr(asks)))
-  // Its classification as its row has it (the row follows the station; the thread is as the page last read it), what
-  // was asked from here over it (`views.ts` `ChatView`'s `project` / `projectLocked` / `tags`).
-  let classified = match chat_doc {
-    base_codec::Json::Obj(_) => chat_doc
-    _ => thread_json
-  }
-  push_chat_classified_shown(out, classified, classify_overlay, tag_changes, station)
-  push_opt_int(out, "firstEntry", oldest_opt)
-  push_opt_int(out, "lastEntry", newest_opt)
-  // The unread line (`attend.ts` `chat`'s `unreadLine`, as the chat opens): over the first message past what the viewer
-  // read (only when `read_cursor > 0`; a chat never read in still.fail opens at its end), said by then, not theirs;
-  // none while its page starts past the first unread (older pages to find it).
-  // Use the minimum seq in `shown_messages` because same-turn approval cards may be placed after the reply that follows them.
-  let mut first_seq = 0
-  for m in shown_messages {
-    let s = j_opt_int(m, "seq").unwrap_or(0)
-    if s > 0 && (first_seq == 0 || s < first_seq) {
-      first_seq = s
-    }
-  }
-  if read_cursor > 0 && !(has_more && (shown_messages.length() == 0 || first_seq > read_cursor + 1)) {
-    for m in shown_messages {
-      let end = match j_opt_int(base_codec::json_get(m, "notice").unwrap_or(base_codec::Json::Null), "lastSeq") {
-        Some(e) => e
-        None => j_opt_int(m, "seq").unwrap_or(0)
-      }
-      match base_codec::json_get(m, "createdAt") {
-        Some(base_codec::Json::Num(at, _)) => if end > read_cursor && at <= now_ms.to_double() && !j_bool(m, "mine") && !is_non_unread_notice(m) {
-          out.push(("unreadLine", base_codec::json_int(j_opt_int(m, "seq").unwrap_or(0))))
-          break
-        }
-        _ => ()
-      }
-    }
-  }
-  out.push(("unreadAbove", base_codec::json_bool(false)))
-  match at {
-    Some(at_seq) => {
-      out.push(("at", base_codec::json_int(at_seq)))
-      match at_offset {
-        Some(off) => out.push(("atOffset", base_codec::json_num(off)))
-        None => ()
-      }
-    }
-    None => ()
-  }
-  match out_thread_read {
-    Some(cell) => {
-      cell.clear()
-      cell.push(match thread_rec { Some(tr) => tr.read; None => None })
-    }
-    None => ()
-  }
-  // (its thread as its summary has it, as `ChatView.thread` reads it: `ThreadShown`, put as the chat goes out)
-  match thread_rec {
-    Some(tr) => {
-      let unread_cnt = match tr.unread {
-        Some(u) => u
-        None => 0
-      }
-      let surf = match tr.surface {
-        Some(s) => s
-        None => "chat"
-      }
-      let summary = thread_json
-      let fields : Array[(String, base_codec::Json)] = [
-        ("id", base_codec::json_int(tr.id)),
-        ("surface", base_codec::json_str(surf)),
-        ("unread", base_codec::json_int(unread_cnt)),
-      ]
-      for k in ["creator", "lastMessage", "createdAt"] {
-        match base_codec::json_get(summary, k) {
-          Some(v) => fields.push((k, v))
-          None => ()
-        }
-      }
-      out.push(("thread", base_codec::json_obj(fields)))
-    }
-    None => ()
-  }
-  match row_watch(chat_agents_raw, lang) {
-    Some(watch) => out.push(("watch", watch))
-    None => ()
-  }
-  let built = base_codec::json_obj(out)
-  sql::SqlResult::Ok(if compact { compact_chat_json(built) } else { built })
+  sql::SqlResult::Ok(empty_chat_view(viewer_email, "", online, false))
 }

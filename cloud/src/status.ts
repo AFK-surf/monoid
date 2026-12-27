@@ -48,9 +48,20 @@ const STARTED = /^started:[ \t]*(\S+)[ \t]*$/im;
 /** Incidents from what GitHub lists of a repository's issues: pull requests are listed as issues too. */
 export function incidentsOf(issues: unknown): Incident[] {
   if (!Array.isArray(issues)) return [];
-  return issues.flatMap((issue: Record<string, unknown>): Incident[] => {
-    if (issue.pull_request || typeof issue.title !== "string" || typeof issue.html_url !== "string" || typeof issue.number !== "number" || typeof issue.created_at !== "string") return [];
-    const labels = Array.isArray(issue.labels) ? issue.labels.map((l: { name?: unknown }) => l.name) : [];
+  return issues.flatMap((raw: unknown): Incident[] => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+    const issue = raw as Record<string, unknown>;
+    if (
+      issue.pull_request ||
+      typeof issue.title !== "string" ||
+      typeof issue.html_url !== "string" ||
+      typeof issue.number !== "number" ||
+      !Number.isSafeInteger(issue.number) ||
+      typeof issue.created_at !== "string"
+    ) return [];
+    const labels = Array.isArray(issue.labels)
+      ? issue.labels.map((l: unknown) => (l && typeof l === "object" && !Array.isArray(l) ? (l as { name?: unknown }).name : undefined))
+      : [];
     const text = typeof issue.body === "string" ? issue.body : "";
     const started = STARTED.exec(text)?.[1];
     return [{
@@ -433,7 +444,15 @@ export class ServiceStatus extends DurableObject<Env> {
     const today = dayOf(now);
     for (const { id, found } of checks) {
       const ok = found === "up" ? 1 : 0;
-      this.ctx.storage.sql.exec("INSERT INTO last (service, at, found, fails) VALUES (?, ?, ?, ?) ON CONFLICT (service) DO UPDATE SET at = excluded.at, found = excluded.found, fails = CASE WHEN excluded.fails = 0 THEN 0 ELSE last.fails + 1 END", id, now, found, 1 - ok);
+      const failed = found === "down" ? 1 : 0;
+      this.ctx.storage.sql.exec(
+        "INSERT INTO last (service, at, found, fails) VALUES (?, ?, ?, ?) ON CONFLICT (service) DO UPDATE SET at = excluded.at, found = CASE WHEN excluded.found = 'down' AND last.found = 'degraded' AND last.fails + 1 < ? THEN 'degraded' ELSE excluded.found END, fails = CASE WHEN excluded.fails = 0 THEN 0 ELSE last.fails + 1 END",
+        id,
+        now,
+        found,
+        failed,
+        DOWN_AFTER,
+      );
       this.ctx.storage.sql.exec("INSERT INTO days (service, day, ok, total) VALUES (?, ?, ?, 1) ON CONFLICT (service, day) DO UPDATE SET ok = ok + excluded.ok, total = total + 1", id, today, ok);
     }
     this.ctx.storage.sql.exec("DELETE FROM days WHERE day <= ?", today - DAYS);
@@ -461,11 +480,12 @@ export class ServiceStatus extends DurableObject<Env> {
 
   view(ids: string[]): Omit<ServiceView, "name" | "relay">[] {
     const now = nowSeconds();
-    const first = dayOf(now) - DAYS + 1;
+    const today = dayOf(now);
+    const first = today - DAYS + 1;
     return ids.map((id) => {
       const last = this.ctx.storage.sql.exec<{ at: number; found: Found; fails: number }>("SELECT at, found, fails FROM last WHERE service = ?", id).toArray()[0];
       const days: (number | null)[] = Array.from({ length: DAYS }, () => null);
-      for (const row of this.ctx.storage.sql.exec<{ day: number; ok: number; total: number }>("SELECT day, ok, total FROM days WHERE service = ? AND day >= ?", id, first)) days[row.day - first] = row.ok / row.total;
+      for (const row of this.ctx.storage.sql.exec<{ day: number; ok: number; total: number }>("SELECT day, ok, total FROM days WHERE service = ? AND day >= ? AND day <= ?", id, first, today)) days[row.day - first] = row.ok / row.total;
       const state = !last || now - last.at > STALE ? "unknown" : last.found === "down" && last.fails < DOWN_AFTER ? "up" : last.found;
       return { id, state, days };
     });
@@ -642,7 +662,11 @@ export async function checkServices(env: Env, full: string[]): Promise<void> {
   const now = nowSeconds();
   const pages = Object.entries(env.STATUS_PAGES ?? {}).map(async ([id, url]): Promise<Check> => ({
     id,
-    found: await passes(async () => (await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(CHECK_MS) })).ok),
+    found: await passes(async () => {
+      const response = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(CHECK_MS) });
+      void response.body?.cancel();
+      return response.ok;
+    }),
   }));
   // The API: this Worker runs, as the cron shows, and reaches the object every signed-in call goes through, which
   // answers which relays are listed (relay-registry.ts); none checked while it does not.
@@ -653,14 +677,21 @@ export async function checkServices(env: Env, full: string[]): Promise<void> {
   const asked = await api;
   const listed = got.relays ?? null;
   const status = env.SERVICE_STATUS.getByName("primary");
-  const relays = listed === null ? [] : relayUrls(listed).map(async (url, i): Promise<Check> => {
-    const at = await loads.lastSampled(url);
+  const relays = listed === null ? [] : relayUrls(listed).map(async (url, i): Promise<Check | null> => {
     // Its budget run out stops the process, and its counters come no more: refusing for the day, not down.
-    const found = i === 0 && !env.RELAY_URL && full.length > 0 ? "degraded" : at === null || now - at > RELAY_SAMPLED ? "down" : "up";
-    return { id: `relay:${url}`, found };
+    if (i === 0 && !env.RELAY_URL && full.length > 0) return { id: `relay:${url}`, found: "degraded" };
+    let at: number | null;
+    try {
+      at = await loads.lastSampled(url);
+    } catch (error) {
+      console.error(`status relay load ${url}:`, error);
+      return null;
+    }
+    return { id: `relay:${url}`, found: at === null || now - at > RELAY_SAMPLED ? "down" : "up" };
   });
+  const checks = (await Promise.all([...pages, asked, ...releases, ...relays])).filter((c): c is Check => c !== null);
   if (listed !== null) await status.keepRelays(relayUrls(listed).map((url) => ({ url, name: relayName(listed, url) })));
-  await status.record(await Promise.all([...pages, asked, ...releases, ...relays]));
+  await status.record(checks);
 }
 
 /** GET /v1/status. From any page, as the site's status page is on a host of its own; what it says is no secret. */

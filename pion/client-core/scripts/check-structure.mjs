@@ -133,7 +133,7 @@
 //    write of `write-classes.json` (a station's or the cloud's alone, never shown at once; one named in a comment is
 //    none), or hands on to a `let` or helper `fn` naming one (two hops, `r18Expand`), each say it: `busy=` (a button's
 //    ring; one always false is none), a ring or a doing mark in it, or on the lines just before it under a condition
-//    naming a write on its way (`spinner_node`, `doing_mark_node`, `progress_node`), or its words while it is
+//    naming a write on its way (`R18_RING`), or its words while it is
 //    (`if saving() { sf::t(…) }`); never a `disabled=` alone, which draws a still control. Its press is its `press=` or
 //    the argument it stands at (`R18_PRESS_AT`), never its look or what it holds (`control=`, a control inside it
 //    answering for itself). A write it hands on to, and one a row, choice or chooser asks itself (all but `R18_TURNS`),
@@ -146,8 +146,9 @@
 //    (`sf::menu_item_of`) shuts the menu as it is pressed, so one whose call (or a `let … = fn` of its file it hands
 //    on, a `confirm` in it too) names a `server` write shows that write where it acts instead: a page or row of the
 //    app's shipped sources shows that write on its way (its name, or a `let` naming it, in a doing mark, ring or bar,
-//    a `busy=`, or words under `if`), else it opens what acts (`further=`) or says at once (`toast_later(`). None shows
-//    it nowhere (`R18_MENU_OWED` is empty and `R18_MENU_OWED_MOST` 0, which only fall).
+//    a `busy=`, the `going=` of a row leading to it, or words under `if`), else it opens what acts (`further=`) or says
+//    at once (`toast_later(`). None shows it nowhere (`R18_MENU_OWED` is empty and `R18_MENU_OWED_MOST` 0, which only
+//    fall).
 //
 // 19. Every event `ClientCore::station_memory_told` (`packages/sync/src/cc_station_reads.pion`) takes by its name
 //    (`name == "…"`) is one `is_memory_event` (`packages/sync/src/station_events.pion`) hands it, but those the stream
@@ -171,9 +172,7 @@
 //    narrowed or gone) fails until it goes. Make it a rowid table, or keep the value apart.
 //
 // 22. Every topic `packages/protocol/src/protocol.pion`'s `topic_spec_fields` names (at least 20, or it was not read)
-//    that `packages/core_runtime/src/bus_out.pion` does not say typed (`router_typed_topic`, `typed_sub`: a
-//    `core_bus::TypedView` of it, made by a branch of its own in `bus_router_sub_said`, `emit_typed`, or the one their
-//    `else` makes: `R22_TYPED_VIEWS`) and `core_bus`'s `is_view_topic` does not name (made as a struct) is in `R22_UNTYPED_TOPICS`, which only falls: a topic added goes typed, never as
+//    that `core_bus`'s `is_view_topic` does not name (made as a struct) is in `R22_UNTYPED_TOPICS`, which only falls: a topic added goes typed, never as
 //    JSON the app parses on its frame thread. An entry made typed, or one `topic_spec_fields` no longer names, fails
 //    until it goes, so a topic made typed cannot fall back to JSON unseen. The list holds `R22_UNTYPED_MOST` topics,
 //    exactly, so a new topic cannot go as JSON by being listed. A topic's struct is made by the view, not read back out
@@ -202,6 +201,13 @@
 //    before it (`packages/store/AGENTS.md`) before the list here is changed. A change of the list that also touches
 //    a file of a gate's bounds fails `engine-bounds.mjs` (`scripts/check.sh`).
 //
+// 26. Every call the app's shipped sources (rule 6's) wait for by its name on `doing` is one the core puts there: not
+//    `Silent` in `call_doing_written`, or in `call_doing_asked` (rule 10's tables). A name is read of the list handed
+//    to `is_doing(`, `failed_of(`, `refused_of(`, `core_doing(`, `core_failed(` or `debug_doing(`, written there or in
+//    a `let` it names, and of `.asker(`'s second argument; one another helper is handed as its parameter is not
+//    followed. A ring bound to a call never put there never turns, and the page's own tests pass all the same: they say
+//    its row themselves.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -226,6 +232,10 @@ const DOING_ROW_CALL = /(?<![A-Za-z0-9_])doing\.(start|fail)\s*\(/g;
 const CALL_DOING = "packages/sync/src/cc_call_doing.pion";
 const WRITE_KINDS = ["put", "overlay", "carried", "outbox", "server"];
 const DOING_POLICIES = ["TrackInFlight", "OptimisticFailOnly", "Silent"];
+// Rule 26: what of the app reads `doing` by calls' names (its second argument), and the fewest names it reads now
+// (fewer: they were not read, as a reader's name moved).
+const DOING_READERS = /(?<!\bfn )\b(?:is_doing|failed_of|refused_of|core_doing|core_failed|debug_doing)\(|\.asker\(/g;
+const DOING_READ_LEAST = 150;
 
 const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc(?:_json)?\s*\(/g;
 const DEBUG_ASSERT_CALL = /(?<![A-Za-z0-9_])debug_assert\s*\(/g;
@@ -260,8 +270,8 @@ const STATION_ROW_WRITERS = {
   "packages/store/src/chat_list.pion": 11,
   // (store `upsert_station_usage_with_tag` / `trim_held_usage_with_tag`: write only `kind = 'usage'` and preserve `station_ov_gen` via `station_brief_cache_preserved`)
   "packages/store/src/station_usage_store.pion": 2,
-  // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
-  "packages/store/src/station_parts.pion": 2,
+  // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes, plus guarded `page/clean/1` `station_fit` upsert that never changes `station` or `OVERVIEW_FIT_KEY`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
+  "packages/store/src/station_parts.pion": 3,
   // The station upsert, both projections and deletion of stale fit shapes share the SSE transaction and OverviewChanged.
   "packages/store/src/station_parts_project.pion": 6,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
@@ -288,7 +298,7 @@ const STATION_ROW_WRITERS = {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // Rule 14: the topics a station routes by session, in order.
-const SESSION_TOPICS = ["chat", "chatFeedback", "chatGpus", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "chatWatch", "imageNear"];
+const SESSION_TOPICS = ["chat", "chatFeedback", "chatGpus", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "chatWatch", "imageNear", "pluginChats"];
 const PROTOCOL_SRC = "packages/protocol/src/protocol.pion";
 // Rule 15: routes and parameters no station serves, each with the word its finding is told by.
 const NEVER_SERVED = [[/\/messages\/.*\/edit/, "edit-route"], [/\/cards\/.*\/answer/, "card-answer-route"], [/\/events\?after=/, "events-after-param"]];
@@ -347,39 +357,45 @@ const R20_REPLACE_MOST = {
   "packages/sync/src/overview_fit.pion#station_fit": 2,
   "packages/sync/src/station_events.pion#thread": 1,
   "packages/sync/src/station_thread_list.pion#thread": 1,
-  "packages/views/src/kept_chat_rows.pion#chat_row": 1,
   "packages/views/src/kept_profiles.pion#profile_row": 1,
 };
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
 const R21_WIDE_WITHOUT_ROWID = new Set([
   "chat_linked_meta", "chat_marks_row", "chat_marks_sum", "chat_opened_named", "chat_opened_pack",
-  "entry", "entry_media", "entry_preview", "letter",
+  "entry", "entry_media", "entry_preview",
   "pc_station_head", "pc_view_gen", "session_detail_jobs", "session_job", "shared_meta", "station_overview_profiles",
   "station_profile", "transcript",
 ]);
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
   "accounts", "adbCard", "adbShare", "agentCard", "agentRates",
-  "boardDrafts", "chatFeedback", "chatGpus", "chatJobs", "chatOutline", "chatPeek", "chatRow",
+  "boardDrafts", "chatJobs", "chatPeek", "chatRow",
   "chatSubchats", "chatWatch", "composer",
   "connection", "devices", "draft", "driveBrowse", "drivePlace",
-  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host",
-  "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
+  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts",
+  "imageNear", "job", "jobs", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
-  "memberships", "memory", "messagePeek", "net", "newChat", "notify",
-  "overview", "passwords", "pick", "plugin", "plugins", "prefs", "previewLoad", "profile",
+  "memory", "messagePeek", "net", "newChat", "notify",
+  "overview", "passwords", "pick", "plugin", "plugins", "prefs", "profile",
   "profileDetail", "profileModels", "profilePlaces", "profiles",
   "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
   "settings", "shareIn", "slackApp",
   "stationRates", "stationResources", "stationSearch",
-  "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread",
+  "stations", "status", "sttSession", "terminalCard", "terminals", "thread",
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
-  "workspaces",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 91;
+const R22_UNTYPED_MOST = 82;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
-const R22_BRIDGE_MOST = 12;
+const R22_BRIDGE_MOST = 0;
+// Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
+const R22_CB_JSON_FN_MOST = 47;
+const R22_CB_PUB_BRIDGE_MOST = 1;
+const R22_TV_DECODE_MOST = 8;
+const R22_APP_ROUNDTRIP_MOST = 1;
+const R22_CB_JSON_FN = /^\s*(?:pub )?fn [A-Za-z0-9_]+.*base_codec::Json/;
+const R22_CB_PUB_RET = /-> (?:Typed|Option\[Typed|Rows\[Typed|Array\[Typed)/;
+const R22_APP_RT_KEYS = ["to_string", "wire_text", "view_text", "strip_null"];
 const BRIDGE_DIR = "packages/core_bus/src/";
 const R22_BRIDGE = /\bfn\s+(typed_\w*_from_base)\b/g;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
@@ -506,7 +522,6 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/store/src/count_fill.pion#chat_tag_counts": 1,
   "packages/store/src/entry_span.pion#entry_span": 5,
   "packages/store/src/maint_gen.pion#chat_counts": 4,
-  "packages/store/src/maint_gen.pion#chat_ws_counts": 4,
   "packages/store/src/maint_gen.pion#md_kept_v2": 2,
   "packages/store/src/md_kept_bytes.pion#log_bytes": 4,
   "packages/store/src/schema.pion#*": 1,
@@ -522,9 +537,10 @@ const R24_UNGUARDED_UPSERT_MOST = {
 const R18_CONTROLS = [
   "button_node", "action_box_node", "icon_button_node", "text_action_node", "link_row_node", "panel_row_node", "choice_row_node",
   "switch_row_node", "panel_switch_row_node", "row_end_button_node", "panel_button_node", "row_action_node", "way_in_button_node",
-  "press_chip_node", "float_button_node", "float_pill_item_node", "notice_end_action_node", "card_link_node", "setting_link_node",
+  "press_chip_node", "float_button_node", "float_pill_item_node", "card_link_node", "setting_link_node",
+  "link_node", "link_opens_node",
   "note_link_node", "card_select_node", "card_choice_node", "panel_select_row_node", "seg_node", "chooser_button_node",
-  "foot_chooser_node", "row_box_node", "fixed_row_node", "segmented_node", "switch_node", "select_node", "action_node", "check_row_node", "toggle_chip_node", "setting_switch_node", "card_switch_node", "setting_choice_node", "chip_node", "icon_action_node", "page_action_node", "send_button_node", "quiet_action_node", "panel_link_button_node", "words_button_node", "capsule_chooser_node", "chooser_node", "radio_rows_node", "check_node", "row_corner_button_node",
+  "foot_chooser_node", "row_box_node", "fixed_row_node", "segmented_node", "switch_node", "select_node", "action_node", "check_row_node", "toggle_chip_node", "setting_switch_node", "card_switch_node", "setting_choice_node", "chip_node", "icon_action_node", "page_action_node", "send_button_node", "quiet_action_node", "panel_link_button_node", "words_button_node", "capsule_chooser_node", "chooser_node", "radio_rows_node", "check_node",
 ];
 // Rule 18: where a control's press stands among its arguments not named, where it is not the last (-1: `press=` alone).
 const R18_PRESS_AT = { action_box_node: 2, choice_row_node: -1, row_box_node: -1, fixed_row_node: -1, switch_node: 2, check_node: 2, radio_rows_node: 4 };
@@ -536,14 +552,13 @@ const R18_OPENS = /\b(?:sf::panel_nodes|open_dialog_nodes|sf::dialog_nodes|sf::s
 const R18_INFLIGHT = /(?<![A-Za-z0-9_])(?:[a-z0-9]+_)*(?:busy|doing|saving|checking|testing|stopping|updating|sending|submitting|removing|deleting|installing|switching|working|retiring|restoring|joining|signing|verifying|connecting|uploading|approving|pending)(?:_[a-z0-9]+)*(?![A-Za-z0-9_])|\bis_doing\s*\(/g;
 const R18_COMPANION = /"[a-zA-Z0-9-]+(?:\.[A-Za-z0-9]+)*\.(?:cancel|close|clear|back|notNow|later|skip|dismiss)"/;
 const R18_ELSEWHERE = {
-  "sfpages/src/profiles_batch.pion#web-pages.profiles.manage.more": "opens the batch's menu; the share or delete it asked turns on its own button",
   "sfpages/src/publish.pion#web-pages.chat.publish.deselectAll": "chooses here alone; publishing turns on its own button",
   "sfpages/src/station_copies_node.pion#web-pages.stations.copies.s3Edit": "opens the target's form; its delete beside it and the form's save turn",
   "sfpages/src/news_node.pion#web-main.restartInterrupted.resumeAll": "shown at once: the card leaves as pressed (restart_interrupted_gone), back with why where refused",
   "sfpages/src/news_node.pion#web-main.restartInterrupted.dismissAll": "shown at once: the card leaves as pressed (restart_interrupted_gone), back with why where refused",
   "sfpages/src/connect.pion#web-pages.connect.moveDo": "goes back to the connects at once, where the connect is the other station's",
 };
-const R18_ELSEWHERE_MOST = 6;
+const R18_ELSEWHERE_MOST = 5;
 // Rule 18: the menus' items naming a `server` write the app shows nowhere on its way (`<package>/src/<file>#<write>`:
 // what it owes), which only fall.
 const R18_MENU_OWED = {};
@@ -1808,6 +1823,32 @@ function checkCallDoing(classes, text) {
   return errors;
 }
 
+/// Rule 26: each call the app's shipped production sources (`files`, read by `read`) wait for on `doing` by its name
+/// that `text` (cc_call_doing.pion) never puts there; and that at least `least` names were read.
+function checkDoingWaited(files, read, text, least = DOING_READ_LEAST) {
+  const errors = [];
+  const written = new Set(armsOf(fnBodyOf(text ?? "", "call_doing_written") ?? "").map(([n]) => n));
+  const asked = new Set(armsOf(fnBodyOf(text ?? "", "call_doing_asked") ?? "").map(([n]) => n));
+  const silent = silentWrites(text);
+  const names = (s) => [...s.matchAll(/"([\w-]+(?:\.[\w-]+)+)"/g)].map((m) => m[1]);
+  const seen = new Set();
+  const env = r18BuildEnv(files, read);
+  for (const f of env.parsed) {
+    for (const m of f.code.matchAll(DOING_READERS)) {
+      const open = m.index + m[0].length - 1;
+      const calls = callArgs(f.str, f.code, open)[1] ?? "";
+      const lets = [...(callArgs(f.code, f.code, open)[1] ?? "").matchAll(/(?<![\w.:])[a-z_]\w*(?![\w(:])/g)].map(([id]) => r18LookupLet(f, id, m.index, env)?.str ?? "");
+      for (const n of new Set([calls, ...lets].flatMap(names))) {
+        seen.add(n);
+        if (written.has(n) ? !silent.has(n) : asked.has(n)) continue;
+        errors.push(`rule 26: pion/app/packages/${f.rel}:${lineCount(f.code.slice(0, m.index + 1))}: waits for \`${n}\` on \`doing\`, where the core never puts it (${written.has(n) ? "`Silent` in call_doing_written" : "in neither call_doing_written nor call_doing_asked"}): its ring never turns, its failure is never said. Decide it in ${CALL_DOING}, or answer its press by what it does at once`);
+      }
+    }
+  }
+  if (seen.size < least) errors.push(`rule 26: ${seen.size} calls' names read of the app's waits on \`doing\`, fewer than DOING_READ_LEAST (${least}): one of DOING_READERS goes by another name now`);
+  return errors;
+}
+
 /// Rule 14: the topics `text` (protocol.pion) addresses to a session, sorted, or none where `topic_spec_fields` is not found.
 function sessionTopicsOf(text) {
   const fn = /fn topic_spec_fields\(name : String\)[\s\S]*?\n\}/.exec(text);
@@ -1957,6 +1998,9 @@ function controlCalls(raw, code) {
   return out;
 }
 
+/// Rule 18: what shows a write on its way: a ring, one where words or an icon were, a doing mark or a bar.
+const R18_RING = String.raw`\b(?:spinner_node|words_spinner_node|words_at_work_node|icon_at_work_node|stop_mark_node|doing_mark_node|words_doing_node|icon_doing_node|progress_node)\s*\(`;
+
 /// Rule 18: the names saying a write is on its way in `expr`.
 function inflightOf(expr) {
   return [...new Set([...expr.matchAll(R18_INFLIGHT)].map((m) => m[0].replace(/\s*\($/, "")))];
@@ -1975,9 +2019,9 @@ function r18Shows(c, code, names) {
     const starting = placed[3];
     if (starting && !/^fn\s*\(\s*\)\s*(?:->\s*Bool\s*)?\{\s*false\s*\}$/.test(starting.code.trim())) return true;
   }
-  if (/\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/.test(c.code)) return true;
+  if (new RegExp(R18_RING).test(c.code)) return true;
   const before = code.slice(0, c.at).split("\n").slice(-4).join("\n");
-  for (const m of before.matchAll(/\b([\w.]+)\.(?:show|pick)\(([^\n]*?)\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/g)) {
+  for (const m of before.matchAll(new RegExp(String.raw`\b([\w.]+)\.(?:show|pick)\(([^\n]*?)${R18_RING}`, "g"))) {
     const signals = inflightOf(m[2].split(/,\s*fn\b/)[0]);
     if (signals.length && (names.length ? signals.some((x) => names.includes(x)) : m[1] === c.args[0]?.code)) return true;
   }
@@ -1990,7 +2034,7 @@ function r18Shows(c, code, names) {
     const close = closeOf(code, open);
     if (close > c.at) continue;
     const whole = code.slice(open, close + 1);
-    if (!/\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/.test(whole)) continue;
+    if (!new RegExp(R18_RING).test(whole)) continue;
     const args = listParts(code, open + 1, close).map(([a, b]) => code.slice(a, b).trim()).filter((x) => !/^[a-z_]+\s*=(?!=)/.test(x));
     const signals = inflightOf(args[0] ?? "");
     if (signals.length && (names.length ? signals.some((x) => names.includes(x)) : m[1] === c.args[0]?.code)) return true;
@@ -2468,7 +2512,7 @@ function r18MenuShownOf(env, server) {
   for (const f of env.parsed) {
     const { code, str } = f;
     const sites = [];
-    for (const m of code.matchAll(/\b(?:doing_mark_node|spinner_node|progress_node)\s*\(/g)) {
+    for (const m of code.matchAll(new RegExp(R18_RING, "g"))) {
       const open = m.index + m[0].length - 1;
       const start = code.lastIndexOf("\n", m.index) + 1;
       const end = Math.min(code.length, closeOf(code, open) + 1);
@@ -2477,7 +2521,7 @@ function r18MenuShownOf(env, server) {
     for (const m of code.matchAll(/\.(?:show|pick)\s*\(/g)) {
       const open = m.index + m[0].length - 1;
       const close = closeOf(code, open);
-      if (/\b(?:doing_mark_node|spinner_node|progress_node)\s*\(/.test(code.slice(open, Math.min(code.length, close + 1)))) {
+      if (new RegExp(R18_RING).test(code.slice(open, Math.min(code.length, close + 1)))) {
         // Only the first positional argument (the condition, which may itself be a `fn() { ... }` closure), never the
         // body closure argument (which may hold unrelated actions).
         const parts = listParts(code, open + 1, close);
@@ -2488,7 +2532,7 @@ function r18MenuShownOf(env, server) {
         }
       }
     }
-    for (const m of code.matchAll(/\bbusy\s*=(?!=)/g)) {
+    for (const m of code.matchAll(/\b(?:busy|going)\s*=(?!=)/g)) {
       if (/\blet(?:\s+mut)?\s+$/.test(code.slice(Math.max(0, m.index - 16), m.index))) continue;
       let at = m.index + m[0].length;
       while (at < code.length && (code[at] === " " || code[at] === "\t")) at++;
@@ -3012,20 +3056,20 @@ function fnNames(text, fn) {
   return out;
 }
 
-/// Rule 22: each function saying a topic typed, the one making its view, and the topic that one's `else` makes.
-const R22_TYPED_VIEWS = [["router_typed_topic", "bus_router_sub_said", "jobLog"], ["typed_sub", "emit_typed", "chats"]];
+/// Rule 22: each function saying a topic typed, the one making its view, and the topic that one's `else` makes (none
+/// left once every typed topic lives in `core_bus::is_view_topic`).
+const R22_TYPED_VIEWS = [];
 
-/// Rule 22: each topic `protocolText` (`topic_spec_fields`) knows that `busText` (`router_typed_topic`, `typed_sub`)
-/// says typed nowhere, `viewText` (`is_view_topic`) makes as no struct and `allowed` does not name (which only falls: a
-/// topic made typed passes).
-function checkUntypedBusTopics(protocolText, busText, allowed = R22_UNTYPED_TOPICS, viewText = "fn is_view_topic() {}") {
+/// Rule 22: each topic `protocolText` (`topic_spec_fields`) knows that `viewText` (`is_view_topic`) makes as no struct
+/// (nor any legacy `typedViews` pair in `busText`) and `allowed` does not name (which only falls: a topic made typed passes).
+function checkUntypedBusTopics(protocolText, busText, allowed = R22_UNTYPED_TOPICS, viewText = "fn is_view_topic() {}", typedViews = R22_TYPED_VIEWS) {
   const known = fnNames(protocolText, "topic_spec_fields");
   if (known === null) return [`rule 22: ${PROTOCOL_SRC}: \`topic_spec_fields\` not found`];
   if (known.size < 20) return [`rule 22: ${PROTOCOL_SRC}: \`topic_spec_fields\` names ${known.size} topics, fewer than 20: read it again`];
   // (a topic said typed is typed only where the function making its view names it too, or is the one its `else` makes)
   const typed = fnNames(viewText, "is_view_topic");
   if (typed === null) return [`rule 22: ${VIEW_PIPE_SRC}: \`is_view_topic\` not found`];
-  for (const [fn, view, rest] of R22_TYPED_VIEWS) {
+  for (const [fn, view, rest] of typedViews) {
     const names = fnNames(busText, fn);
     if (names === null) return [`rule 22: ${BUS_OUT_SRC}: \`${fn}\` not found`];
     const made = fnNames(busText, view);
@@ -3033,9 +3077,9 @@ function checkUntypedBusTopics(protocolText, busText, allowed = R22_UNTYPED_TOPI
     for (const t of names) if (made.has(t) || t === rest) typed.add(t);
   }
   return [
-    ...[...known].filter((t) => !typed.has(t) && !allowed.has(t)).sort().map((t) => `rule 22: topic \`${t}\` (${PROTOCOL_SRC}) goes on the core bus as untyped JSON (R22_UNTYPED_TOPICS, which only falls): give it a core_bus::TypedView in ${BUS_OUT_SRC} (\`router_typed_topic\` or \`typed_sub\`)`),
+    ...[...known].filter((t) => !typed.has(t) && !allowed.has(t)).sort().map((t) => `rule 22: topic \`${t}\` (${PROTOCOL_SRC}) goes on the core bus as untyped JSON (R22_UNTYPED_TOPICS, which only falls): give it a core_bus::TypedView in ${VIEW_PIPE_SRC} (\`is_view_topic\`)`),
     // (held exactly: an entry made typed or gone would let it fall back to JSON unseen)
-    ...[...allowed].filter((t) => typed.has(t)).sort().map((t) => `rule 22: R22_UNTYPED_TOPICS names \`${t}\`, which ${BUS_OUT_SRC} sends typed: delete its entry, so it cannot fall back to JSON unseen`),
+    ...[...allowed].filter((t) => typed.has(t)).sort().map((t) => `rule 22: R22_UNTYPED_TOPICS names \`${t}\`, which ${VIEW_PIPE_SRC} sends typed: delete its entry, so it cannot fall back to JSON unseen`),
     ...[...allowed].filter((t) => !typed.has(t) && !known.has(t)).sort().map((t) => `rule 22: R22_UNTYPED_TOPICS names \`${t}\`, which \`topic_spec_fields\` (${PROTOCOL_SRC}) no longer names: delete its entry`),
   ];
 }
@@ -3059,6 +3103,162 @@ function checkBridgeMost(files, read, most = R22_BRIDGE_MOST) {
   if (n > most) return [`rule 22: ${BRIDGE_DIR} has ${n} typed_*_from_base functions, more than the ${most} of R22_BRIDGE_MOST, which only falls: the view makes its struct itself, not JSON to be read back into one`];
   if (n < most) return [`rule 22: ${BRIDGE_DIR} has ${n} typed_*_from_base functions, fewer than the ${most} of R22_BRIDGE_MOST: lower it to ${n}`];
   return [];
+}
+
+/// Rule 22 honest scoreboard (1:1 with tools/r3-pr-gate.py): core_bus functions naming `base_codec::Json` in their
+/// signature line (parameter or return type), `pub fn` implicit typed bridges, and `tv_decode` calls outside defs.
+function honestCoreCounts(files, read) {
+  let cbJsonFn = 0;
+  let cbPubBridge = 0;
+  let tvDecode = 0;
+  for (const rel of files) {
+    if (!rel.endsWith(".pion") || rel.endsWith("_test.pion") || rel.endsWith("wbtest.pion")) continue;
+    const lines = read(rel).split("\n");
+    const inBus = rel.startsWith(BRIDGE_DIR) && !rel.slice(BRIDGE_DIR.length).includes("/");
+    for (const line of lines) {
+      if (inBus && R22_CB_JSON_FN.test(line)) {
+        cbJsonFn++;
+        if (line.includes("pub fn ") && R22_CB_PUB_RET.test(line)) cbPubBridge++;
+      }
+      if (line.includes("tv_decode") && !line.includes("fn tv_decode")) tvDecode++;
+    }
+  }
+  return { cbJsonFn, cbPubBridge, tvDecode };
+}
+
+/// Rule 22 honest scoreboard (1:1 with tools/r3-pr-gate.py): production `pion/app/` roundtrips parsing serialized JSON.
+function appRoundtripHits(appFiles, appRead) {
+  const hits = [];
+  for (const rel of appFiles) {
+    if (!rel.endsWith(".pion") || rel.endsWith("_test.pion") || rel.endsWith("wbtest.pion") || rel.includes("sffixture") || rel.includes("sflink_native")) continue;
+    const lines = appRead(rel).split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.trimStart().startsWith("//")) continue;
+      if (line.includes("parse_json") && R22_APP_RT_KEYS.some((k) => line.includes(k))) hits.push(`${rel}:${i + 1}`);
+    }
+  }
+  return hits;
+}
+
+function checkRatchet(label, n, most, why) {
+  if (n > most) return [`rule 22: ${label} is ${n}, more than the ${most} ratchet, which only falls: ${why}`];
+  if (n < most) return [`rule 22: ${label} is ${n}, fewer than the ${most} ratchet: lower it to ${n}`];
+  return [];
+}
+
+function checkHonestRatchets(files, read, appFiles, appRead, caps = {
+  cbJsonFn: R22_CB_JSON_FN_MOST,
+  cbPubBridge: R22_CB_PUB_BRIDGE_MOST,
+  tvDecode: R22_TV_DECODE_MOST,
+  appRoundtrip: R22_APP_ROUNDTRIP_MOST,
+}) {
+  const c = honestCoreCounts(files, read);
+  const rt = appRoundtripHits(appFiles, appRead);
+  return [
+    ...checkRatchet("core_bus base_codec::Json fn count", c.cbJsonFn, caps.cbJsonFn, "keep core_bus typed without JSON-taking functions"),
+    ...checkRatchet("core_bus pub fn -> Typed* implicit bridges", c.cbPubBridge, caps.cbPubBridge, "construct Typed* directly in views/present/sync"),
+    ...checkRatchet("client-core tv_decode calls", c.tvDecode, caps.tvDecode, "do not add tv_decode fallbacks"),
+    ...checkRatchet("pion/app Typed->JSON->parse_json roundtrips", rt.length, caps.appRoundtrip, `read typed view structs directly (${rt.join(", ")})`),
+  ];
+}
+
+function matchClose(text, openAt, openCh, closeCh) {
+  let depth = 0;
+  for (let i = openAt; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      i++;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === "\\") i++;
+        i++;
+      }
+      continue;
+    }
+    if (ch === openCh) depth++;
+    else if (ch === closeCh && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/// Rule 22: scan `pion/app/` prod files for `topic`/`held`/`peek_topic` on an `is_view_topic` topic whose `.value`
+/// (with optional `.get()` / `.snapshot()` between call and `.value`) is directly matched against `Json::Object/Array`.
+function checkViewTopicValueShape(viewText, appFiles, appRead) {
+  const topics = fnNames(viewText, "is_view_topic");
+  if (topics === null) return [`rule 22: ${VIEW_PIPE_SRC}: \`is_view_topic\` not found`];
+  const errors = [];
+  const callRe = /\b(?:topic|held|peek_topic)\s*\(/g;
+  const firstStrRe = /^\s*"([A-Za-z0-9_]+)"/;
+  const tailValRe = /^(?:\s*\.\s*(?:get|snapshot)\s*\(\s*\))?\s*\.value\b/;
+  const jsonShapeRe = /(?:Json::|(?<![A-Za-z0-9_])\.)(?:Object|Array)\s*\(/;
+  for (const rel of appFiles) {
+    if (!rel.endsWith(".pion") || rel.endsWith("_test.pion") || rel.endsWith("wbtest.pion")) continue;
+    const text = withStrings(appRead(rel), false);
+    for (const m of text.matchAll(callRe)) {
+      const openAt = m.index + m[0].length - 1;
+      const closeAt = matchClose(text, openAt, "(", ")");
+      if (closeAt < 0) continue;
+      const first = firstStrRe.exec(text.slice(openAt + 1, closeAt));
+      if (!first || !topics.has(first[1])) continue;
+      const tail = tailValRe.exec(text.slice(closeAt + 1));
+      if (!tail) continue;
+      const valEnd = closeAt + 1 + tail[0].length;
+      const line = text.slice(0, m.index).split("\n").length;
+      const lineStart = text.lastIndexOf("\n", m.index) + 1;
+      const lineEnd = (() => { const n = text.indexOf("\n", valEnd); return n < 0 ? text.length : n; })();
+      const before = text.slice(lineStart, m.index);
+      const after = text.slice(valEnd, lineEnd);
+      // Direct inline `is ... Json::Object/Array` or `guard ... is ... .Object/.Array`
+      if (/^\s*is\s+[^;{]*(?:Json::|(?<![A-Za-z0-9_])\.)(?:Object|Array)\s*\(/.test(after)) {
+        errors.push(`rule 22: ${rel}:${line}: \`${first[1]}\` view_mark() .value checked directly against Json::Object/Array (use typed sfbase reader)`);
+        continue;
+      }
+      // Direct `match <call>.value { ... Json::Object/Array ... }`
+      if (/\bmatch\s+(?:\([^)]*\)|[^;\n]*)$/.test(before) && after.includes("{")) {
+        const braceAt = valEnd + after.indexOf("{");
+        const braceEnd = matchClose(text, braceAt, "{", "}");
+        const body = braceEnd > braceAt ? text.slice(braceAt, braceEnd + 1) : after;
+        if (jsonShapeRe.test(body)) {
+          errors.push(`rule 22: ${rel}:${line}: \`${first[1]}\` view_mark() .value matched directly against Json::Object/Array (use typed sfbase reader)`);
+          continue;
+        }
+      }
+      // Bound `let x = <call>.value` followed in the same block by `match x { ... Json::Object/Array ... }`, `guard x is ...`, or `x is ...`
+      const bind = /\blet\s+([A-Za-z_]\w*)(?:\s*:[^=]+)?\s*=\s*(?:[A-Za-z_]\w*\s*\.\s*)?$/.exec(before);
+      if (bind) {
+        const v = bind[1];
+        const restLines = text.slice(lineEnd).split("\n").slice(0, 61);
+        const rest = restLines.join("\n");
+        const stop = rest.length;
+        // Stop at the end of the enclosing block where brace depth drops below 0.
+        let depth = 0;
+        let scopeEnd = stop;
+        for (let i = 0; i < rest.length; i++) {
+          if (rest[i] === "{") depth++;
+          else if (rest[i] === "}") {
+            if (depth === 0) { scopeEnd = i; break; }
+            depth--;
+          }
+        }
+        const scope = rest.slice(0, scopeEnd);
+        const isRe = new RegExp(`\\b(?:guard\\s+)?${v}\\s+is\\s+[^;\\n{]*(?:Json::|(?<![A-Za-z0-9_])\\.)(?:Object|Array)\\s*\\(`);
+        const matchVarRe = new RegExp(`\\bmatch\\s+${v}\\s*\\{`, "g");
+        let bad = isRe.test(scope);
+        if (!bad) {
+          for (const mm of scope.matchAll(matchVarRe)) {
+            const bAt = mm.index + mm[0].length - 1;
+            const bEnd = matchClose(scope, bAt, "{", "}");
+            const body = bEnd > bAt ? scope.slice(bAt, bEnd + 1) : "";
+            if (jsonShapeRe.test(body)) { bad = true; break; }
+          }
+        }
+        if (bad) {
+          errors.push(`rule 22: ${rel}:${line}: \`${first[1]}\` view_mark() .value bound to \`${v}\` and checked against Json::Object/Array (use typed sfbase reader)`);
+        }
+      }
+    }
+  }
+  return errors;
 }
 
 /// Rule 22: the topics `protocolText` knows and how many of them `R22_UNTYPED_TOPICS` leaves typed, for the summary.
@@ -3543,6 +3743,10 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const action = (look) => `sf::action_box_node(e, label, disabled=busy, fn(_) { press() }, fn(k) {\n  ${look}\n  sf::words_node(k, label, fn() { if sf::lit_node(k) && !busy() { lit } else { words } }) |> ignore\n})`;
     assert(r18(action("")).length === 1, "rule 18: software_action_node's action_box_node(…, disabled=busy) with no ring or words of its own fails");
     assert(r18(action('k.show(doing, fn(s) { sf::spinner_node(s) |> ignore })')).length === 0, "rule 18: a ring in its look passes");
+    assert(r18(action("sf::words_at_work_node(k, words, doing, style)")).length === 0, "rule 18: a spinner where its words were passes");
+    assert(r18(action("sfpages::words_doing_node(k, words, style, doing, failed)")).length === 0, "rule 18: a spinner, then its failure's mark, where its words were passes");
+    assert(r18(action('icon_doing_node(k, "trash", side, ink, doing, failed)')).length === 0, "rule 18: the same where its icon was passes");
+    assert(r18('a.show(busy, fn(s) { sf::words_spinner_node(s, size, ink) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a spinner of words' size just before it passes");
     assert(r18('sf::action_box_node(w, fn() { sf::t("a.check") }, disabled=checking, fn(_) { go() }, fn(k) {\n  sf::words_node(k, fn() {\n    if checking() {\n      sf::t("a.checking")\n    } else {\n      sf::t("a.check")\n    }\n  })\n})').length === 0, "rule 18: its words while it is pass");
     assert(r18('a.show(busy, fn(s) { sf::spinner_node(s) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a ring just before it passes");
     assert(r18('sf::button_node(v, fn() { sf::t("common.cancel") }, shut, disabled=fn() { busy.get() })').length === 0, "rule 18: Cancel kept still beside the one that turns passes");
@@ -3607,6 +3811,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(menu(item).length === 1, "rule 18: a menu's item asking a server write shown nowhere fails");
     assert(menu(item, 'doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 0, "rule 18: a doing mark of its write in another file passes");
     assert(menu(item, 'sf::button_node(v, label, go, busy=fn() { is_doing(core, ["x.remove"], on()) })').length === 0, "rule 18: a busy= of its write passes");
+    assert(menu(item, 'sf::link_row_node(v, label, go, going=fn() { is_doing(core, ["x.remove"], on()) })').length === 0, "rule 18: the going= of a row leading to its write passes");
+    assert(menu(item, 'sf::link_row_node(v, label, go, going=fn() { is_doing(core, ["x.other"], on()) })').length === 1, "rule 18: the going= of a row leading to another write fails");
     assert(menu(item, 'let calls : Array[String] = ["x.remove"]\nlet busy = fn() { core_doing(src, calls, on) }\nsf::spinner_node(a) |> ignore\nk.show(busy, fn(s) { sf::spinner_node(s) })').length === 0, "rule 18: its write shown through lets naming it passes");
     assert(menu(item, 'doing_mark_node(row, fn() { is_doing(core, ["x.other"], on()) }, failed)').length === 1, "rule 18: a doing mark of another write fails");
     assert(menu(item, '// doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 1, "rule 18: a doing mark in a comment alone fails");
@@ -3686,6 +3892,19 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkCallDoing(classes, good.replace('"r.get" | "x.y"', '"r.get" | "s.go"')).length === 1, "rule 10: a write named among the asked fails");
     assert(checkCallDoing(classes, good.replace("Some(CallDoingPolicy::Silent)", "Some(CallDoingPolicy::Quiet)")).length === 4, "rule 10: no such policy fails, and leaves its writes undecided");
     assert(checkCallDoing(classes, "fn other() {}").length === 1, "rule 10: no table fails");
+    const waited = (src, least = 0, other = "") => checkDoingWaited(["sfpages/src/a.pion", "sfpages/src/b.pion"], (rel) => (rel.endsWith("a.pion") ? src : other), good, least);
+    for (const n of ["s.go", "a.put", "r.get"]) assert(waited(`fn a() { settings::is_doing(core, ["${n}"], on()) }`, 1).length === 0, "rule 26: a call tracked, one shown at once and one asked pass");
+    for (const n of ["c.send", "z.z"]) {
+      for (const reads of [`settings::is_doing(core, ["s.go", "${n}"], on())`, `failed_of(core, ["${n}"], [])`, `refused_of(core, ["${n}"], [])`, `sfbase::core_doing(src, [if yes { "s.go" } else { "${n}" }], on)`, `core_failed(src, ["${n}"], on)`, `debug_doing(s, ["${n}"])`, `core.asker(by, "${n}", fn() { on })`]) {
+        assert(waited(`fn a() {\n  ${reads}\n}`).length === 1, `rule 26: ${n} waited for by ${reads} fails`);
+      }
+      assert(waited(`fn a() {\n  let calls = ["${n}"]\n  let busy = fn() { is_doing(core, calls, on) }\n}`).length === 1, "rule 26: a list its let names fails");
+      assert(waited("fn a() { core_failed(src, row_calls, on) }", 0, `let row_calls : Array[String] = ["${n}"]\n`).length === 1, "rule 26: a list the package's let names fails");
+      assert(waited(`fn a() {\n  // is_doing(core, ["${n}"], on)\n  let s = "is_doing(core, [x], on)"\n  act(core, "w", "${n}", obj)\n}`).length === 0, "rule 26: a comment, a string and the ask itself wait for nothing");
+      assert(waited(`fn a(call : String) { is_doing(core, [call], [("id", "${n}")]) }\n`).length === 0, "rule 26: a helper's parameter, and what a call is on, name no call");
+    }
+    assert(waited('pub fn is_doing(core : Core, calls : Array[String]) -> Bool { core.any(["c.send"]) }').length === 0, "rule 26: the reader itself waits for nothing");
+    assert(waited('fn a() { is_doing(core, ["s.go"], on) }', 2).length === 1, "rule 26: fewer names than known of fails");
   }
   assert(checkRuntimes(kinds, 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 8: one left out fails");
   assert(checkRuntimes(kinds, 'let X = 1').length === 1, "rule 8: no list fails");
@@ -4009,7 +4228,9 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const views = (routed, subs) => `\nfn bus_router_sub_said(topic : protocol::Topic) -> Bool {\n  let view = ${routed.map((t) => `if topic.name == "${t}" {\n    V(1)\n  } else `).join("")}{\n    V(0)\n  }\n  true\n}\n\nfn emit_typed(sub : RuntimeSub) -> Bool {\n  let view = ${subs.map((t) => `if sub.topic.name == "${t}" {\n    V(1)\n  } else `).join("")}{\n    V(0)\n  }\n  true\n}\n`;
     const bus = (routed, subs, made = routed, emitted = subs) => `fn router_typed_topic(topic : protocol::Topic) -> Bool {\n  ${routed.map((t) => `topic.name == "${t}"`).join(" || ")}\n}\n\nfn typed_sub(sub : RuntimeSub) -> Bool {\n  (${subs.map((t) => `sub.topic.name == "${t}"`).join(" || ")}) && bus_id(sub.id)\n}\n` + views(made, emitted);
     const allowed = new Set(known.slice(4));
-    assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1"], ["t2", "t3"]), allowed).length === 0, "rule 22: typed or listed passes");
+    const sampleViews = [["router_typed_topic", "bus_router_sub_said", ""], ["typed_sub", "emit_typed", "chat"]];
+    const checkSample = (p, b, a = allowed) => checkUntypedBusTopics(p, b, a, "fn is_view_topic() {}", sampleViews);
+    assert(checkSample(proto(known), bus(["t0", "t1"], ["t2", "t3"]), allowed).length === 0, "rule 22: typed or listed passes");
     const counts = busTopicCounts(proto(known), allowed);
     assert(counts.known === 22 && counts.typed === 4 && counts.untyped === 18, "rule 22: the summary counts the known topics typed and untyped");
     assert(checkUntypedMost(allowed, 18).length === 0, "rule 22: a list of as many topics as said passes");
@@ -4023,40 +4244,40 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(bridges(twoBridges, 3)[0]?.includes("lower it to 2"), "rule 22: fewer bridges than said fail until the count falls");
     assert(bridges('// fn typed_a_from_base(j)\nfn from_base(j : Json) -> J {\n  typed_a_from_base(j, "fn typed_b_from_base(")\n}\n', 0).length === 0, "rule 22: a comment, a string, a call and from_base are no bridge");
     assert(bridges(twoBridges, 0, "packages/views/src/a.pion").length === 0, "rule 22: only core_bus's bridges are counted");
-    const added = checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1"], ["t2", "t3"]), allowed);
+    const added = checkSample(proto([...known, "fresh"]), bus(["t0", "t1"], ["t2", "t3"]), allowed);
     assert(added.length === 1 && added[0].includes("`fresh`") && added[0].includes("TypedView"), "rule 22: a topic added untyped fails");
-    assert(checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1", "fresh"], ["t2", "t3"]), allowed).length === 0, "rule 22: a topic added typed passes");
-    const madeTyped = checkUntypedBusTopics(proto(known), bus(["t0", "t1", "t4"], ["t2", "t3", "t5"]), allowed);
+    assert(checkSample(proto([...known, "fresh"]), bus(["t0", "t1", "fresh"], ["t2", "t3"]), allowed).length === 0, "rule 22: a topic added typed passes");
+    const madeTyped = checkSample(proto(known), bus(["t0", "t1", "t4"], ["t2", "t3", "t5"]), allowed);
     assert(madeTyped.length === 2 && madeTyped[0].includes("`t4`") && madeTyped[1].includes("`t5`") && madeTyped.every((e) => e.includes("sends typed: delete its entry")), "rule 22: listed topics made typed (routed or subscribed) fail, to be deleted");
-    const goneTopic = checkUntypedBusTopics(proto(known.slice(0, 21)), bus(["t0", "t1"], ["t2", "t3"]), allowed);
+    const goneTopic = checkSample(proto(known.slice(0, 21)), bus(["t0", "t1"], ["t2", "t3"]), allowed);
     assert(goneTopic.length === 1 && goneTopic[0].includes("`t21`") && goneTopic[0].includes("no longer names"), "rule 22: a listed topic gone fails, to be deleted");
-    assert(checkUntypedBusTopics(proto(known.slice(0, 21)), bus(["t0", "t1"], ["t2", "t3"]), new Set(known.slice(4, 21))).length === 0, "rule 22: a topic gone with its entry passes");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1"], ["t2"]), allowed).length === 1, "rule 22: a typed topic made untyped fails");
+    assert(checkSample(proto(known.slice(0, 21)), bus(["t0", "t1"], ["t2", "t3"]), new Set(known.slice(4, 21))).length === 0, "rule 22: a topic gone with its entry passes");
+    assert(checkSample(proto(known), bus(["t0", "t1"], ["t2"]), allowed).length === 1, "rule 22: a typed topic made untyped fails");
     const commented = bus(["t0"], ["t2", "t3"]).replace('topic.name == "t0"', 'topic.name == "t0"\n  // || topic.name == "t1"');
-    assert(checkUntypedBusTopics(proto(known), commented, allowed).some((e) => e.includes("`t1`")), "rule 22: a name in a comment is not typed");
-    assert(checkUntypedBusTopics("fn other() {}\n", bus(["t0"], ["t2"]), allowed)[0].includes("topic_spec_fields` not found"), "rule 22: no topic_spec_fields fails");
-    assert(checkUntypedBusTopics(proto(known.slice(0, 5)), bus(["t0"], ["t2"]), allowed)[0].includes("fewer than 20"), "rule 22: fewer than 20 topics read fails");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn typed_sub", "fn typed_sub_old"), allowed)[0].includes("`typed_sub` not found"), "rule 22: no typed_sub fails");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn router_typed_topic", "fn router_topic"), allowed)[0].includes("`router_typed_topic` not found"), "rule 22: no router_typed_topic fails");
+    assert(checkSample(proto(known), commented, allowed).some((e) => e.includes("`t1`")), "rule 22: a name in a comment is not typed");
+    assert(checkSample("fn other() {}\n", bus(["t0"], ["t2"]), allowed)[0].includes("topic_spec_fields` not found"), "rule 22: no topic_spec_fields fails");
+    assert(checkSample(proto(known.slice(0, 5)), bus(["t0"], ["t2"]), allowed)[0].includes("fewer than 20"), "rule 22: fewer than 20 topics read fails");
+    assert(checkSample(proto(known), bus(["t0"], ["t2"]).replace("fn typed_sub", "fn typed_sub_old"), allowed)[0].includes("`typed_sub` not found"), "rule 22: no typed_sub fails");
+    assert(checkSample(proto(known), bus(["t0"], ["t2"]).replace("fn router_typed_topic", "fn router_topic"), allowed)[0].includes("`router_typed_topic` not found"), "rule 22: no router_typed_topic fails");
     const flipped = bus(["t0", "t1"], ["t2", "t3"]).replace('topic.name == "t1"', '"t1" == topic.name');
-    assert(checkUntypedBusTopics(proto(known), flipped, allowed).length === 0, "rule 22: a name compared from the left is read too");
+    assert(checkSample(proto(known), flipped, allowed).length === 0, "rule 22: a name compared from the left is read too");
     const matched = bus(["t0", "t1"], ["t2", "t3"], []).replace("let view = {\n    V(0)\n  }", 'let view = match topic.name {\n    "t0" | "t1" => V(1)\n    "t9" => f("t4")\n    _ => {\n      V(0)\n    }\n  }');
-    assert(checkUntypedBusTopics(proto(known), matched, allowed).length === 0, "rule 22: names a match's arms say are read too");
-    assert(checkUntypedBusTopics(proto(known), matched, new Set(known.slice(5))).some((e) => e.includes("`t4`")), "rule 22: a string an arm's body says is no arm");
+    assert(checkSample(proto(known), matched, allowed).length === 0, "rule 22: names a match's arms say are read too");
+    assert(checkSample(proto(known), matched, new Set(known.slice(5))).some((e) => e.includes("`t4`")), "rule 22: a string an arm's body says is no arm");
     const armRefused = matched.replace('"t0" | "t1" => V(1)', '"t0" => V(1)\n    "t5" | "t1" => false\n    "t6" => {\n      return false\n    }');
-    assert(checkUntypedBusTopics(proto(known), armRefused, new Set(known.slice(7))).map((e) => e.match(/`(t\d)`/)?.[1]).join() === "t1,t4,t5,t6", "rule 22: an arm answering false says no");
+    assert(checkSample(proto(known), armRefused, new Set(known.slice(7))).map((e) => e.match(/`(t\d)`/)?.[1]).join() === "t1,t4,t5,t6", "rule 22: an arm answering false says no");
     const refused = (pre) => `fn router_typed_topic(topic : protocol::Topic) -> Bool {\n  ${pre}\n  topic.name == "t0" || topic.name == "t1"\n}\n\nfn typed_sub(sub : RuntimeSub) -> Bool {\n  sub.topic.name == "t2" || sub.topic.name == "t3"\n}\n` + views(["t0", "t1", "fresh"], ["t2", "t3"]);
     const proto23 = proto([...known, "fresh"]);
-    assert(checkUntypedBusTopics(proto23, refused('if topic.name == "fresh" { return false }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a topic refused by an if is not typed");
-    assert(checkUntypedBusTopics(proto23, refused('if "fresh" == topic.name {\n    false\n  } else'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a branch answering false is no yes");
-    assert(checkUntypedBusTopics(proto23, refused('guard !(topic.name == "fresh") else { return false }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a negated name is not typed");
-    assert(checkUntypedBusTopics(proto23, refused('if topic.name == "fresh" { return true }'), allowed).length === 0, "rule 22: a branch answering true is typed");
-    assert(checkUntypedBusTopics(proto23, bus(["t0", "t1", "fresh"], ["t2", "t3"], ["t0", "t1"]), allowed).some((e) => e.includes("`fresh`")), "rule 22: a topic said typed whose view no branch makes fails");
-    assert(checkUntypedBusTopics(proto23, bus(["t0", "t1", "fresh", "jobLog"], ["t2", "t3"], ["t0", "t1", "fresh"]), allowed).length === 0, "rule 22: the view the else makes is typed");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1"], ["t2", "t3"], ["t0", "t1"], ["t2"]), allowed).some((e) => e.includes("`t3`")), "rule 22: a subscription said typed whose view emit_typed makes not fails");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn bus_router_sub_said", "fn router_said"), allowed)[0].includes("`bus_router_sub_said` not found"), "rule 22: no bus_router_sub_said fails");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn emit_typed", "fn emit_old"), allowed)[0].includes("`emit_typed` not found"), "rule 22: no emit_typed fails");
-    assert(checkUntypedBusTopics(proto23, refused('if topic.name == "t9" ||\n    topic.name == "fresh" {\n    return false\n  }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a refusing if across lines is no yes");
+    assert(checkSample(proto23, refused('if topic.name == "fresh" { return false }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a topic refused by an if is not typed");
+    assert(checkSample(proto23, refused('if "fresh" == topic.name {\n    false\n  } else'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a branch answering false is no yes");
+    assert(checkSample(proto23, refused('guard !(topic.name == "fresh") else { return false }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a negated name is not typed");
+    assert(checkSample(proto23, refused('if topic.name == "fresh" { return true }'), allowed).length === 0, "rule 22: a branch answering true is typed");
+    assert(checkSample(proto23, bus(["t0", "t1", "fresh"], ["t2", "t3"], ["t0", "t1"]), allowed).some((e) => e.includes("`fresh`")), "rule 22: a topic said typed whose view no branch makes fails");
+    assert(checkSample(proto23, bus(["t0", "t1", "fresh", "jobLog"], ["t2", "t3"], ["t0", "t1", "fresh"]), allowed).length === 0, "rule 22: the view the else makes is typed");
+    assert(checkSample(proto(known), bus(["t0", "t1"], ["t2", "t3"], ["t0", "t1"], ["t2"]), allowed).some((e) => e.includes("`t3`")), "rule 22: a subscription said typed whose view emit_typed makes not fails");
+    assert(checkSample(proto(known), bus(["t0"], ["t2"]).replace("fn bus_router_sub_said", "fn router_said"), allowed)[0].includes("`bus_router_sub_said` not found"), "rule 22: no bus_router_sub_said fails");
+    assert(checkSample(proto(known), bus(["t0"], ["t2"]).replace("fn emit_typed", "fn emit_old"), allowed)[0].includes("`emit_typed` not found"), "rule 22: no emit_typed fails");
+    assert(checkSample(proto23, refused('if topic.name == "t9" ||\n    topic.name == "fresh" {\n    return false\n  }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a refusing if across lines is no yes");
   }
   // Rule 23: `.table_generation(` called by hand held to R23_TABLE_GEN_MOST by file, exactly.
   {
@@ -4159,18 +4380,16 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkWideWithoutRowid(files, read, new Set([...R21_WIDE_WITHOUT_ROWID, "__probe_table__"])).length === 1, "rule 21: an entry no table answers to fails");
     const widened = (rel) => rel === ops ? read(rel) + '\nlet NOTE : String = "CREATE TABLE IF NOT EXISTS note (id TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID"\n' : read(rel);
     assert(checkWideWithoutRowid(files, widened).length === 1, "rule 21: a new wide WITHOUT ROWID table fails");
-    // (every typed topic in turn taken out of the bus's two functions, however they are laid out: each one fails)
+    // (every typed topic in turn taken out of is_view_topic: each one fails)
     const bus = read(BUS_OUT_SRC);
-    const typedNow = [...(fnNames(bus, "router_typed_topic") ?? []), ...(fnNames(bus, "typed_sub") ?? [])].filter((t) => !R22_UNTYPED_TOPICS.has(t));
-    assert(typedNow.length >= 2, "rule 22: the bus's typed topics read");
-    const said = fnBodyRange(codeOnly(bus), "bus_router_sub_said");
-    const viewless = bus.slice(0, said[0]) + bus.slice(said[0], said[1]).replace(/topic\.name\s*==\s*"drive"|"drive"(?=\s*=>)/, (m) => m.replace("drive", "__gone__")) + bus.slice(said[1]);
-    assert(viewless !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), viewless).some((e) => e.includes("`drive`")), "rule 22: drive's view taken out of bus_router_sub_said fails");
+    const viewPipe = read(VIEW_PIPE_SRC);
+    const typedNow = [...(fnNames(viewPipe, "is_view_topic") ?? [])].filter((t) => !R22_UNTYPED_TOPICS.has(t));
+    assert(typedNow.length >= 2 && typedNow.includes("chat") && typedNow.includes("chatLetters"), "rule 22: the bus's typed topics read");
     for (const t of typedNow) {
-      const untyped = bus.replace(new RegExp(String.raw`((?:[A-Za-z_][A-Za-z0-9_]*\.)*name\s*==\s*)"${t}"|"${t}"(\s*==\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)*name)`, "g"), (_m, a, b) => a !== undefined ? `${a}"__gone__"` : `"__gone__"${b}`);
-      assert(untyped !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), untyped).some((e) => e.includes(`\`${t}\``)), `rule 22: ${t} taken out of the bus fails`);
+      const untyped = viewPipe.replace(`"${t}"`, '"__gone__"');
+      assert(untyped !== viewPipe && checkUntypedBusTopics(read(PROTOCOL_SRC), bus, undefined, untyped).some((e) => e.includes(`\`${t}\``)), `rule 22: ${t} taken out of is_view_topic fails`);
     }
-    const stale = checkUntypedBusTopics(read(PROTOCOL_SRC), bus, new Set([...R22_UNTYPED_TOPICS, typedNow[0], "__gone__"]), read(VIEW_PIPE_SRC));
+    const stale = checkUntypedBusTopics(read(PROTOCOL_SRC), bus, new Set([...R22_UNTYPED_TOPICS, typedNow[0], "__gone__"]), viewPipe);
     assert(checkUntypedBusTopics(read(PROTOCOL_SRC), bus).join().includes("`usageWorkload`"), "rule 22: a topic made as a struct taken out of is_view_topic fails");
     assert(checkUntypedBusTopics(read(PROTOCOL_SRC), bus, undefined, "fn other() {}")[0].includes("`is_view_topic` not found"), "rule 22: no is_view_topic fails");
     assert(stale.length === 2 && stale.some((e) => e.includes(`\`${typedNow[0]}\``) && e.includes("sends typed")) && stale.some((e) => e.includes("`__gone__`") && e.includes("no longer names")), "rule 22: a typed or gone topic listed fails");
@@ -4178,6 +4397,36 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const bridgeHome = files.find((rel) => rel.startsWith(BRIDGE_DIR));
     const bridged = (rel) => rel === bridgeHome ? read(rel) + "\npub fn typed_probe_from_base(j : base_codec::Json) -> Int {\n  0\n}\n" : read(rel);
     assert(checkBridgeMost(files, bridged)[0]?.includes("only falls"), "rule 22: one more bridge in core_bus fails");
+    const appBase = path.resolve(root, "..", "app");
+    const appFiles = productionSources(appBase);
+    const appRead = cachedReader(appBase);
+    const hNow = honestCoreCounts(files, read);
+    assert(checkHonestRatchets(files, read, appFiles, appRead, { cbJsonFn: R22_CB_JSON_FN_MOST, cbPubBridge: R22_CB_PUB_BRIDGE_MOST, tvDecode: R22_TV_DECODE_MOST, appRoundtrip: appRoundtripHits(appFiles, appRead).length }).length === 0, `rule 22 honest: core counts match (${JSON.stringify(hNow)})`);
+    const cbMore = (rel) => rel === "packages/core_bus/src/typed_chat.pion" ? read(rel) + "\npub fn __probe_cb__(j : base_codec::Json) -> TypedChatView { todo }\n" : read(rel);
+    assert(checkHonestRatchets(files, cbMore, [], () => "", { cbJsonFn: R22_CB_JSON_FN_MOST, cbPubBridge: R22_CB_PUB_BRIDGE_MOST, tvDecode: R22_TV_DECODE_MOST, appRoundtrip: 0 }).length === 2, "rule 22 honest: extra core_bus pub fn -> Typed* fails both cbJsonFn and cbPubBridge");
+    const tvMore = (rel) => rel === ops ? read(rel) + "\nlet _ = tv_decode(x)\n" : read(rel);
+    assert(checkHonestRatchets(files, tvMore, [], () => "", { cbJsonFn: R22_CB_JSON_FN_MOST, cbPubBridge: R22_CB_PUB_BRIDGE_MOST, tvDecode: R22_TV_DECODE_MOST, appRoundtrip: 0 }).length === 1, "rule 22 honest: extra tv_decode call fails");
+    const rtSample = (rel) => rel === "packages/sfbase/src/probe.pion" ? "codec::parse_json(core_bus::chat_head_wire_text(h))\n" : "";
+    assert(checkHonestRatchets([], () => "", ["packages/sfbase/src/probe.pion"], rtSample, { cbJsonFn: 0, cbPubBridge: 0, tvDecode: 0, appRoundtrip: 0 }).length === 1, "rule 22 honest: app roundtrip fails");
+    assert(checkHonestRatchets([], () => "", ["packages/sffixture/src/probe.pion"], rtSample, { cbJsonFn: 0, cbPubBridge: 0, tvDecode: 0, appRoundtrip: 0 }).length === 0, "rule 22 honest: sffixture excluded");
+    const rtComment = (rel) => rel === "packages/sfbase/src/probe.pion" ? "  // codec::parse_json(core_bus::chat_head_wire_text(h))\n" : "";
+    assert(checkHonestRatchets([], () => "", ["packages/sfbase/src/probe.pion"], rtComment, { cbJsonFn: 0, cbPubBridge: 0, tvDecode: 0, appRoundtrip: 0 }).length === 0, "rule 22 honest: comment line excluded");
+    assert(checkViewTopicValueShape(viewPipe, appFiles, appRead).length === 0, "rule 22 view_mark: origin/main app has 0 false positives");
+    const vmBad = {
+      "a.pion": 'fn f() {\n  match src.topic("chats", collections::ordered_map_new()).get().value {\n    Some(codec::Json::Object(o)) => ()\n    _ => ()\n  }\n}\n',
+      "b.pion": 'fn f() {\n  let v = src.topic("chat", p).snapshot().value\n  guard v is Some(codec::Json::Array(_)) else { return }\n}\n',
+      "c.pion": 'fn f() {\n  guard held("history", p).value is Some(codec::Json::Object(_)) else { return }\n}\n',
+      "d.pion": 'fn f() {\n  let v = src.topic("chat", p).get().value\n  match v {\n    Some(codec::Json::Object(o)) => ()\n    _ => ()\n  }\n}\n',
+      "e.pion": 'fn f() {\n  match src.topic("chat", p).get().value {\n    Some(.Object(_)) => ()\n    _ => ()\n  }\n}\n',
+    };
+    const vmBadErrs = checkViewTopicValueShape(viewPipe, Object.keys(vmBad), (k) => vmBad[k]);
+    assert(vmBadErrs.length === 5, `rule 22 view_mark: expected 5 hits, got ${vmBadErrs.length}: ${vmBadErrs.join("; ")}`);
+    const vmOk = {
+      "ok1.pion": 'fn f() {\n  match src.topic("prefs", collections::ordered_map_new()).get().value {\n    Some(codec::Json::Object(o)) => ()\n    _ => ()\n  }\n}\n',
+      "ok2.pion": 'fn f() {\n  let v = src.topic("chats", p).get().value\n  sfbase::chats_read(v)\n}\n',
+      "ok3.pion": 'fn f() {\n  // match src.topic("chats", p).get().value { Some(codec::Json::Object(o)) => () }\n}\n',
+    };
+    assert(checkViewTopicValueShape(viewPipe, Object.keys(vmOk), (k) => vmOk[k]).length === 0, "rule 22 view_mark: non-view/typed/comment pass");
     assert(checkTableGeneration(files, read).length === 0, "rule 23: the sources as they stand pass");
     const genMore = (rel) => rel === ops ? read(rel) + '\nfn __probe_gen__(db : Sql) -> Int { db.table_generation("meta") }\n' : read(rel);
     const genProbed = checkTableGeneration(files, genMore);
@@ -4223,6 +4472,9 @@ if (process.argv.includes("--self-test")) {
     console.error("check-structure: rule 6 reads the app's sources and pion/app/packages is not here (check it out)");
     process.exit(1);
   }
+  const appBase = path.resolve(root, "..", "app");
+  const appProdFiles = productionSources(appBase);
+  const appProdRead = cachedReader(appBase);
   const shipped = shippedSources(shippedPackages((p) => {
     const f = path.join(appRoot, p, "pion.toml");
     return fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
@@ -4253,7 +4505,7 @@ if (process.argv.includes("--self-test")) {
     ...checkPersonCrypto(files, read),
     ...checkWorkspaceLockCrypto(files, read),
     ...checkRuntimes(need("shared/shapes/common.ts", 8), read("packages/present/src/present_profile.pion")),
-    ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
+    ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)), ...checkDoingWaited(shipped, appRead, read(CALL_DOING)),
     ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), triggeredTablesOf(files.filter((f) => f.startsWith("packages/store/src/")).map(read))),
     ...checkStationRowWriters(files, read),
     ...checkSessionTopics(read(PROTOCOL_SRC)),
@@ -4268,6 +4520,8 @@ if (process.argv.includes("--self-test")) {
     ...checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC), undefined, read(VIEW_PIPE_SRC)),
     ...checkUntypedMost(),
     ...checkBridgeMost(files, read),
+    ...checkHonestRatchets(files, read, appProdFiles, appProdRead),
+    ...checkViewTopicValueShape(read(VIEW_PIPE_SRC), appProdFiles, appProdRead),
     ...checkTableGeneration(files, read),
     ...checkUnguardedUpserts(files, read),
     ...checkEngine(read(R25_MANIFEST), read(R25_DRIVER), need("client/Cargo.lock", 25)),
@@ -4278,5 +4532,7 @@ if (process.argv.includes("--self-test")) {
   }
   const listed = Object.keys(OVER).length;
   const bus = busTopicCounts(read(PROTOCOL_SRC));
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus, no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite})`);
+  const honest = honestCoreCounts(files, read);
+  const appRt = appRoundtripHits(appProdFiles, appProdRead).length;
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone, its policy of every write decided and every call the app waits for there put there, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite})`);
 }

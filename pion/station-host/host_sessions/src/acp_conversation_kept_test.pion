@@ -142,3 +142,109 @@ test "acp: a turn that said its state is not given again where its conversation 
   debug_assert(agy_trajectory_lost("error: Trajectory not found.") && !agy_trajectory_lost("trajectory not foundation") && !agy_trajectory_lost("subtrajectory not found"), "its own words alone")
   engine.close()
 }
+
+// Hermes told to go on with ACK_OLD, whose `session/load` is answered with `loaded` (a result's or an error's member), as
+// `spec` runs it: Hermes 0.21.7 refuses every prompt of a conversation it does not have. What it was asked, how the
+// turn ended and what it was given to keep.
+fn hermes_turn(home : String, spec : station_drivers::DriverLaunchSpec, loaded : String) -> (Array[(String, String)], Result[Unit, String], RunnerInput) {
+  let input = ack_input(home)
+  let asked : Array[(String, String)] = []
+  let io = bs_io([], fn(line : String) -> Array[String] {
+    let frame = match base_codec::json_parse(line) { Ok(f) => f; Err(e) => panic(e) }
+    let method = field(frame, "method")
+    asked.push((method, line))
+    let said = match method {
+      "initialize" => "\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"hermes-agent\",\"version\":\"0.22.0\"}}"
+      "session/load" => loaded
+      "session/new" => "\"result\":{\"sessionId\":\"" + ACK_NEW + "\"," + HERMES_OPENED + "}"
+      "session/prompt" => if line.contains(ACK_OLD) && !loaded.contains("modes") { "\"result\":{\"stopReason\":\"refusal\"}" } else { "\"result\":{\"stopReason\":\"end_turn\"}" }
+      _ => "\"result\":{}"
+    }
+    ["{\"jsonrpc\":\"2.0\",\"id\":\"" + field(frame, "id") + "\"," + said + "}"]
+  })
+  let p = AcpProcess::new(io, spec, input, AgyState::unwatched())
+  let ran = acp_exchange(None, p, spec, user_line("carry on"), input, input.stop)
+  (asked, ran, input)
+}
+
+// What a real Hermes answered a load of a conversation it has with, in a new process: 0.21.7 (its model a made-up one).
+let HERMES_0_21_7_LOADED : String = "{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"" + ACK_OLD + "\",\"currentHermesSessionId\":\"" + ACK_OLD + "\",\"rootHermesSessionId\":\"" + ACK_OLD + "\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"models\":{\"availableModels\":[{\"description\":\"Provider: Custom endpoint • current\",\"modelId\":\"custom:fake-model\",\"name\":\"Custom endpoint · fake-model\"}],\"currentModelId\":\"custom:fake-model\"},\"modes\":{\"availableModes\":[{\"description\":\"Ask before edits.\",\"id\":\"default\",\"name\":\"Default\"},{\"description\":\"Auto-allow workspace and temp-dir edits; still asks for sensitive paths.\",\"id\":\"accept_edits\",\"name\":\"Accept Edits\"},{\"description\":\"Auto-allow file edits for this session except sensitive paths.\",\"id\":\"dont_ask\",\"name\":\"Don't Ask\"}],\"currentModeId\":\"default\"}}"
+
+// The same of 1.1.1 (0.22.6 answered alike).
+let HERMES_1_1_1_LOADED : String = "{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"" + ACK_OLD + "\",\"currentHermesSessionId\":\"" + ACK_OLD + "\",\"rootHermesSessionId\":\"" + ACK_OLD + "\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"configOptions\":[{\"currentValue\":\"ask\",\"options\":[{\"name\":\"Default\",\"value\":\"ask\"},{\"name\":\"Accept Edits\",\"value\":\"workspace_session\"},{\"name\":\"Don't Ask\",\"value\":\"session\"}],\"category\":\"mode\",\"id\":\"edit_approval_policy\",\"name\":\"Edits\",\"type\":\"select\"},{\"currentValue\":\"custom:fake-model\",\"options\":[{\"name\":\"Custom endpoint · fake-model\",\"value\":\"custom:fake-model\"}],\"category\":\"model\",\"id\":\"model\",\"name\":\"Model\",\"type\":\"select\"},{\"currentValue\":\"default\",\"options\":[{\"name\":\"default\",\"value\":\"default\"},{\"name\":\"none\",\"value\":\"none\"},{\"name\":\"minimal\",\"value\":\"minimal\"},{\"name\":\"low\",\"value\":\"low\"},{\"name\":\"medium\",\"value\":\"medium\"},{\"name\":\"high\",\"value\":\"high\"},{\"name\":\"xhigh\",\"value\":\"xhigh\"},{\"name\":\"max\",\"value\":\"max\"},{\"name\":\"ultra\",\"value\":\"ultra\"}],\"category\":\"thought_level\",\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"type\":\"select\"}],\"models\":{\"availableModels\":[{\"description\":\"Provider: Custom endpoint • current\",\"modelId\":\"custom:fake-model\",\"name\":\"Custom endpoint · fake-model\"}],\"currentModelId\":\"custom:fake-model\"},\"modes\":{\"availableModes\":[{\"description\":\"Ask before edits.\",\"id\":\"default\",\"name\":\"Default\"},{\"description\":\"Auto-allow workspace and temp-dir edits; still asks for sensitive paths.\",\"id\":\"accept_edits\",\"name\":\"Accept Edits\"},{\"description\":\"Auto-allow file edits for this session except sensitive paths.\",\"id\":\"dont_ask\",\"name\":\"Don't Ask\"}],\"currentModeId\":\"default\"}}"
+
+let HERMES_OPENED : String = "\"modes\":{\"currentModeId\":\"default\",\"availableModes\":[]}"
+
+fn hermes_spec(env : Array[(String, String)], setup : Option[String]) -> station_drivers::DriverLaunchSpec {
+  station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Hermes), env: env.to_imm(), setup_json: setup }
+}
+
+fn hermes_ids(input : RunnerInput) -> String {
+  let ids : Array[String] = []
+  for r in rdl_drain_requests(input.sessions) { match r { RuntimeId(_, _, id) => ids.push(id); _ => () } }
+  ids.join(",")
+}
+
+test "hermes: a conversation it answers a load of with nothing, or says is not found, begins anew and its agent is told" (w : World) {
+  station_sys::set_world(w)
+  let home = ack_home(station_drivers::RuntimeKind::Hermes, "hermes-gone")
+  let spec = hermes_spec([("HERMES_HOME", home + "/hermes")], None)
+  // (0.21.7; the same as its library may write it; 0.22.6 and 1.1.1, their gateway's refusal)
+  for said in ["\"result\":{}", "\"result\":null", "\"error\":{\"code\":-32603,\"message\":\"Internal error\",\"data\":{\"details\":\"not_found\"}}"] {
+    let (asked, ran, input) = hermes_turn(home, spec, said)
+    debug_assert(ran.is_ok(), said + ": " + match ran { Err(e) => e; Ok(_) => "" })
+    let prompts = ack_of(asked, "session/prompt")
+    debug_assert(ack_of(asked, "session/new").length() == 1 && prompts.length() == 1 && prompts[0].contains(ACK_NEW), said + ": " + prompts.join(""))
+    debug_assert(prompts[0].contains(bs_lost_words()) && prompts[0].contains("carry on"), said + " told: " + prompts[0])
+    let ids = hermes_ids(input)
+    debug_assert(ids == ACK_NEW, said + ": the chat's conversation now: " + ids)
+  }
+  for loaded in [HERMES_0_21_7_LOADED, HERMES_1_1_1_LOADED] {
+    let (asked, ran, input) = hermes_turn(home, spec, "\"result\":" + loaded)
+    let prompts = ack_of(asked, "session/prompt")
+    let ids = hermes_ids(input)
+    debug_assert(ran.is_ok() && ack_of(asked, "session/new").length() == 0 && ids == ACK_OLD, "one it opened goes on: " + ids)
+    debug_assert(prompts.length() == 1 && prompts[0].contains(ACK_OLD) && !prompts[0].contains(bs_lost_words()), "told nothing: " + prompts.join(""))
+  }
+}
+
+test "acp: another runtime's load answered with nothing is one it opened" (w : World) {
+  station_sys::set_world(w)
+  let home = ack_home(station_drivers::RuntimeKind::Devin, "empty-load")
+  let (asked, ran, input) = hermes_turn(home, station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Devin) }, "\"result\":{}")
+  let _ = ran
+  let ids = hermes_ids(input)
+  debug_assert(ack_of(asked, "session/new").length() == 0 && ids == ACK_OLD, "kept: " + ids)
+}
+
+test "hermes: a conversation not in the home it began in begins anew in its account's own, in a process of its own" (w : World) {
+  station_sys::set_world(w)
+  let home = ack_home(station_drivers::RuntimeKind::Hermes, "hermes-elsewhere")
+  let elsewhere = home + "/other/hermes"
+  let own = home + "/hermes"
+  let setup = Some("{\"afresh\":{\"HERMES_HOME\":\"" + own + "\",\"CLAUDE_CONFIG_DIR\":\"" + own + "/claude\"}}")
+  let spec = hermes_spec([("HERMES_HOME", elsewhere), ("CLAUDE_CONFIG_DIR", elsewhere + "/claude"), ("LANG", "C")], setup)
+  // (one that is there goes on where it is)
+  let (_, stayed, kept) = hermes_turn(home, spec, "\"result\":{" + HERMES_OPENED + "}")
+  let ids = hermes_ids(kept)
+  debug_assert(stayed.is_ok() && ids == ACK_OLD, "kept: " + ids)
+  let homes : Array[String] = []
+  let news : Array[Int] = []
+  let tried : (Result[Unit,String], Bool, WarmTurn) = run_agy_spawn_retries(
+    spec, home, "chat:k", WarmTurn::{ mar: None, input: ack_input(home), prompt: user_line("carry on"), warm_only: false },
+    fn() -> Bool { false }, fn() -> Bool { false }, fn() -> String { "id" }, fn(_ : Int) -> Bool { true },
+    fn(_ : Int, _ : String, _ : Int, _ : station_drivers::DriverLaunchSpec, _ : Bool) -> Unit { () },
+    fn(_ : Int, t : WarmTurn, now : station_drivers::DriverLaunchSpec, _ : Bool) -> (WarmSessionResult, Bool) {
+      homes.push(now.env_var("HERMES_HOME").unwrap_or("") + " " + now.env_var("CLAUDE_CONFIG_DIR").unwrap_or("") + " " + now.env_var("LANG").unwrap_or(""))
+      let (asked, ran, _) = hermes_turn(home, now, "\"result\":{}")
+      news.push(ack_of(asked, "session/new").length())
+      (match ran { Err(e) if bridge_session_lost(e) => WarmSessionResult::RetryOpen(e, t); r => WarmSessionResult::Done(r) }, true)
+    },
+    fn() -> Option[String] { None },
+  )
+  debug_assert(tried.0.is_ok(), match tried.0 { Err(e) => e; Ok(_) => "" })
+  debug_assert(homes.join("|") == elsewhere + " " + elsewhere + "/claude C|" + own + " " + own + "/claude C", homes.join("|"))
+  debug_assert(news.length() == 2 && news[0] == 0 && news[1] == 1, "opened anew only in its own home")
+  let first = hermes_header(home, "hermes", Some(ACK_NEW)).unwrap_or("")
+  debug_assert(first.contains("\"hermesHome\":\"" + own + "\""), "and names it: " + first)
+}

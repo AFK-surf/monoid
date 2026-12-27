@@ -3,7 +3,7 @@
 // forced, whether it comes again, what it runs after, its step's first size and least; the budget of a step), so that
 // both cores run one register (`store`'s maint.pion, `sync`'s cc_maint.pion), and the statements of `maint-sql.mjs`.
 // Run after either changes (`node pion/client-core/scripts/gen-maint.mjs`; `--check` says whether the table is current).
-import { workspaceCounts, CHAT_COUNTS_REMAKE, countsTable, countsTriggers, madeStart, oldMadeStart, overlayRows, overlayLatest, refillCounts, listCounts, projectCounts, ENTRY_THING_TABLE, ENTRY_THING_FILL_KEY, ENTRY_THING_PRED, ENTRY_THING_ROWS, entryThingTriggers, MD_LAYOUT } from "./maint-sql.mjs";
+import { CHAT_COUNTS_REMAKE, countsTable, countsTriggers, madeStart, oldMadeStart, overlayRows, overlayLatest, refillCounts, listCounts, projectCounts, ENTRY_THING_TABLE, ENTRY_THING_FILL_KEY, ENTRY_THING_PRED, ENTRY_THING_ROWS, entryThingTriggers, MD_LAYOUT } from "./maint-sql.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,6 @@ const rows = json.tasks.map((t) => `  MaintSpec::{ name: ${lit(t.name)}, whole: 
 // Keep the DDL, rebuild and overlay arithmetic in one place for both engines.
 const counts = {
   ...MD_LAYOUT,
-  ...workspaceCounts,
   ENTRY_THING_TABLE, ENTRY_THING_FILL_KEY, ENTRY_THING_PRED, ENTRY_THING_ROWS,
   ...Object.fromEntries(entryThingTriggers.map(([name, sql]) => [name.toUpperCase(), sql])),
   CHAT_COUNTS_REMAKE,

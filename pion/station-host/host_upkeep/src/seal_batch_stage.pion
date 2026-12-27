@@ -13,7 +13,7 @@ import "station_replica"
 import "station_store"
 import "station_sys"
 
-let SEAL_MAX_COMMIT_RETRIES : Int = 3
+let SEAL_MAX_COMMIT_RETRIES : Int = 6
 let SEAL_MAX_SNAPSHOT_REFRESHES : Int = 8
 let SEAL_RETRY_SENTINEL : String = "__seal_batch_retry__"
 let SEAL_COMMIT_UNCERTAIN : String = "__seal_commit_uncertain__"
@@ -65,6 +65,7 @@ struct SealReusedEntry {
 
 struct SealCarry {
   cas : Map[String, SealStagedCas]
+  bundles : Map[String, SealStagedBundle]
   chats : Map[String, SealStagedChat]
   archive_ids : Map[String, String]
   all_paths : Array[String]
@@ -73,11 +74,8 @@ struct SealCarry {
 
 fn SealCarry::new() -> SealCarry {
   SealCarry::{
-    cas: Map::new(),
-    chats: Map::new(),
-    archive_ids: Map::new(),
-    all_paths: [],
-    all_paths_seen: Map::new(),
+    cas: Map::new(), bundles: Map::new(), chats: Map::new(),
+    archive_ids: Map::new(), all_paths: [], all_paths_seen: Map::new(),
   }
 }
 
@@ -128,6 +126,7 @@ struct SealStagedPass {
   cas_order : Array[SealStagedCas]
   cas_by_stored : Map[String, SealStagedCas]
   bundles : Array[SealStagedBundle]
+  bundles_seen : Map[String, Bool]
   bundle_items : Array[station_replica::BundleItem]
   bundle_item_set : Map[String, Bool]
   chats : Array[SealStagedChat]
@@ -136,6 +135,9 @@ struct SealStagedPass {
   reused_seen : Map[String, Bool]
   broken_priors : Map[String, SealBrokenPrior]
   present : Map[String, Bool]
+  prewritten_leaves : Map[String, PrewrittenLeaf]
+  prewrite_paths : Array[String]
+  mut prewrite_aborted : Bool
   staged_archives : Array[SealStagedArchive]
   mut took : Int
   mut attachment_budget : Int
@@ -169,6 +171,7 @@ fn SealStagedPass::new(
     cas_order: [],
     cas_by_stored: Map::new(),
     bundles: [],
+    bundles_seen: Map::new(),
     bundle_items: [],
     bundle_item_set: Map::new(),
     chats: [],
@@ -177,6 +180,9 @@ fn SealStagedPass::new(
     reused_seen: Map::new(),
     broken_priors: Map::new(),
     present: Map::new(),
+    prewritten_leaves: Map::new(),
+    prewrite_paths: [],
+    prewrite_aborted: false,
     staged_archives: [],
     took: 0,
     attachment_budget: 8388608,
@@ -335,10 +341,7 @@ fn SealStagedPass::put_file(
           }
           let id = "c:" + stored
           if self.present.contains(id) { return Ok(id) }
-          if let Some(c) = carry.cas.get(stored) {
-            self.remember_carry_cas(id, c)
-            return Ok(id)
-          }
+          if seal_try_carry_cas(self, carry, stored, id)? { return Ok(id) }
           if !self.known(arch, id)? {
             let path = self.allocate("cas")
             carry.track_path(path)
@@ -402,55 +405,52 @@ fn SealStagedPass::put_blob(
       self.present.set(id, true)
     }
   } else if !self.present.contains(id) {
-    match carry.cas.get(meta.stored_sha256) {
-      Some(c) => self.remember_carry_cas(id, c)
-      None => if !self.known(arch, id)? {
-        let obj_key = self.allocate("cas")
-        carry.track_path(obj_key)
-        let ctx = self.ctx("cas/" + meta.stored_sha256)
-        let w = if meta.codec != "raw" {
-          let sealed = station_replica::sfb1_seal(self.key, ctx, packed, ca_nonce()?)?
-          self.upload_tracked(obj_key, sealed)?
-        } else {
-          let digest = crypto::Sha256::new()
-          let uploader = self.stream_uploader(obj_key, ctx, ca_nonce()?)?
-          let h = match station_sys::file_open_ro(file) {
-            Ok(f) => f
-            Err(rc) => { uploader.abort(); return Err("cannot open " + file + " (" + rc.to_string() + ")") }
-          }
-          let mut off = 0L
-          let mut err = ""
-          while true {
-            (arch.cfg.yield_asks)()
-            if arch.is_stopping() || cloud_is_deleting(anchor) {
-              err = "the station is stopping or conversation is being deleted"
-              break
-            }
-            match h.pread(off, CLOUD_STREAM_SLICE) {
-              Ok(piece) => {
-                if piece.length() == 0 { break }
-                off = off + piece.length().to_int64()
-                digest.update(piece)
-                match uploader.push_plain(piece) { Ok(_) => (); Err(e) => { err = e; break } }
-              }
-              Err(rc) => { err = "read failed (" + rc.to_string() + ") for " + file; break }
-            }
-          }
-          let _ = h.close()
-          if err != "" { uploader.abort(); return Err(err) }
-          if digest.finalize_hex() != sha || off != size { uploader.abort(); return Err("Attachment changed during seal") }
-          let proof = uploader.finish_tracked()?
-          if !proof_valid(proof) { return Err(catalog_bad) }
-          proof
+    if !seal_try_carry_cas(self, carry, meta.stored_sha256, id)? && !self.known(arch, id)? {
+      let obj_key = self.allocate("cas")
+      carry.track_path(obj_key)
+      let ctx = self.ctx("cas/" + meta.stored_sha256)
+      let w = if meta.codec != "raw" {
+        let sealed = station_replica::sfb1_seal(self.key, ctx, packed, ca_nonce()?)?
+        self.upload_tracked(obj_key, sealed)?
+      } else {
+        let digest = crypto::Sha256::new()
+        let uploader = self.stream_uploader(obj_key, ctx, ca_nonce()?)?
+        let h = match station_sys::file_open_ro(file) {
+          Ok(f) => f
+          Err(rc) => { uploader.abort(); return Err("cannot open " + file + " (" + rc.to_string() + ")") }
         }
-        let staged = SealStagedCas::{
-          stored: meta.stored_sha256, path: obj_key, proof: w, uploaded_at_ms: self.client.catalog_time(),
+        let mut off = 0L
+        let mut err = ""
+        while true {
+          (arch.cfg.yield_asks)()
+          if arch.is_stopping() || cloud_is_deleting(anchor) {
+            err = "the station is stopping or conversation is being deleted"
+            break
+          }
+          match h.pread(off, CLOUD_STREAM_SLICE) {
+            Ok(piece) => {
+              if piece.length() == 0 { break }
+              off = off + piece.length().to_int64()
+              digest.update(piece)
+              match uploader.push_plain(piece) { Ok(_) => (); Err(e) => { err = e; break } }
+            }
+            Err(rc) => { err = "read failed (" + rc.to_string() + ") for " + file; break }
+          }
         }
-        self.cas_by_stored.set(meta.stored_sha256, staged)
-        self.cas_order.push(staged)
-        carry.cas.set(meta.stored_sha256, staged)
-        self.present.set(id, true)
+        let _ = h.close()
+        if err != "" { uploader.abort(); return Err(err) }
+        if digest.finalize_hex() != sha || off != size { uploader.abort(); return Err("Attachment changed during seal") }
+        let proof = uploader.finish_tracked()?
+        if !proof_valid(proof) { return Err(catalog_bad) }
+        proof
       }
+      let staged = SealStagedCas::{
+        stored: meta.stored_sha256, path: obj_key, proof: w, uploaded_at_ms: self.client.catalog_time(),
+      }
+      self.cas_by_stored.set(meta.stored_sha256, staged)
+      self.cas_order.push(staged)
+      carry.cas.set(meta.stored_sha256, staged)
+      self.present.set(id, true)
     }
   }
   Ok(station_replica::CloudAttachment::{ session: session, name: ca_basename(file), key: id, size: size, sha256: sha, meta: Some(meta) })
@@ -464,27 +464,8 @@ fn SealStagedPass::chat(
   archive_id : String,
   source : ((Bytes, Int64) -> Result[Unit, String]) -> Result[Unit, String],
 ) -> Result[(String, String, Int64, Int64, Int64), String] {
-  if let Some(prev) = carry.chats.get(anchor) {
-    if prev.archive_id == archive_id {
-      let digest = crypto::Sha256::new()
-      let mut size = 0L
-      let mut rows = 0L
-      source(fn(chunk, n) {
-        digest.update(chunk)
-        rows += n
-        size += chunk.length().to_int64()
-        Ok(())
-      })?
-      let sha = digest.finalize_hex()
-      if sha == prev.chat_sha && size == prev.chat_raw_size && rows == prev.rows {
-        if !self.chats_seen.contains(prev.path) {
-          self.chats_seen.set(prev.path, true)
-          self.chats.push(prev)
-        }
-        return Ok((prev.q_id, prev.chat_sha, prev.chat_raw_size, prev.chat_comp_size, prev.rows))
-      }
-      carry.drop_chat(anchor)
-    }
+  if let Some(reused) = seal_try_carry_chat(self, carry, anchor, archive_id, source)? {
+    return Ok(reused)
   }
   let mut stream : Option[station_replica::S3StreamUploader] = None
   let mut enc = 0L
@@ -548,7 +529,9 @@ fn SealStagedPass::chat(
 
 fn SealStagedPass::pack_bundles(self : SealStagedPass, arch : CloudArchive, carry : SealCarry) -> Result[Unit, String] {
   if self.bundle_items.length() == 0 { return Ok(()) }
-  station_replica::pack_bundles(self.key, self.ctx("bundles/v1"), self.bundle_items, fn(b) {
+  let remaining = seal_reuse_carried_bundles(self, carry)?
+  if remaining.length() == 0 { return Ok(()) }
+  station_replica::pack_bundles(self.key, self.ctx("bundles/v1"), remaining, fn(b) {
     if arch.is_stopping() { return Err("Archive cancelled") }
     let path = self.allocate("bundle")
     carry.track_path(path)
@@ -563,6 +546,8 @@ fn SealStagedPass::pack_bundles(self : SealStagedPass, arch : CloudArchive, carr
       path: path, locator: locator, proof: w, entries: entries, uploaded_at_ms: self.client.catalog_time(),
     }
     self.bundles.push(staged)
+    self.bundles_seen.set(path, true)
+    carry.bundles.set(path, staged)
     Ok(())
   }, ca_nonce, ca_zstd_all)
 }
@@ -665,6 +650,57 @@ fn SealStagedPass::stage_archive(
   })
 }
 
+fn SealStagedPass::prefetch_key(self : SealStagedPass, arch : CloudArchive, key : String) -> Result[Unit, String] {
+  let mut refreshes = 0
+  while true {
+    match self.read_cat_get(key) {
+      Ok(_) => return Ok(())
+      Err(e) if e == SEAL_RETRY_SENTINEL && refreshes < SEAL_MAX_SNAPSHOT_REFRESHES => {
+        refreshes += 1
+        seal_refresh_snapshot(self, arch)?
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  Err(SEAL_RETRY_SENTINEL)
+}
+
+fn SealStagedPass::prefetch_commit_leaves(self : SealStagedPass, arch : CloudArchive) -> Result[Unit, String] {
+  for r in self.reused {
+    self.prefetch_key(arch, r.id)?
+    if r.id.starts_with("c:") && r.value.starts_with("b:s:") && r.value.length() == 68 {
+      self.prefetch_key(arch, r.value)?
+    }
+  }
+  for c in self.cas_order {
+    self.prefetch_key(arch, "z:" + c.path)?
+    self.prefetch_key(arch, "c:" + c.stored)?
+    self.prefetch_key(arch, "p:" + c.path)?
+  }
+  for b in self.bundles {
+    self.prefetch_key(arch, "z:" + b.path)?
+    self.prefetch_key(arch, "p:" + b.path)?
+    for e in b.entries {
+      if e.stored {
+        self.prefetch_key(arch, "c:" + e.hash)?
+        self.prefetch_key(arch, "b:s:" + e.hash)?
+      } else {
+        self.prefetch_key(arch, "b:r:" + e.hash)?
+      }
+    }
+  }
+  for ch in self.chats {
+    self.prefetch_key(arch, "z:" + ch.path)?
+    self.prefetch_key(arch, "p:" + ch.path)?
+    self.prefetch_key(arch, ch.q_id)?
+  }
+  for item in self.staged_archives {
+    self.prefetch_key(arch, item.receipt.manifest_key)?
+    self.prefetch_key(arch, "m:" + item.receipt.archive_id)?
+  }
+  Ok(())
+}
+
 fn seal_run_stage(
   arch : CloudArchive,
   plan : SealPlan,
@@ -702,5 +738,15 @@ fn seal_run_stage(
   stager.took = took
   if stager.staged_archives.length() == 0 { return Ok(stager) }
   stager.pack_bundles(arch, carry)?
+  match stager.prefetch_commit_leaves(arch) {
+    Ok(_) => ()
+    Err(e) if e == "Archive cancelled" || arch.is_stopping() => return Err(e)
+    Err(_) => stager.prewrite_aborted = true
+  }
+  match stager.prewrite_dirty_leaves(arch, carry) {
+    Ok(_) => ()
+    Err(e) if prewrite_is_cancel(arch, e) => return Err(e)
+    Err(_) => stager.prewrite_aborted = true
+  }
   Ok(stager)
 }

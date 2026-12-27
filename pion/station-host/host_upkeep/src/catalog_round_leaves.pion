@@ -1,0 +1,25 @@
+// The catalog leaves one round of letting go has read, kept as they are stored: encrypted, each by where it is stored: its
+// target and its path there, which its hash names. One target holding a leaf says nothing of another that should.
+// The round opens the catalog for each conversation it checks, and their keys are spread over the same leaves: without
+// this each conversation read most of the catalog again, and a round's time was over after a dozen. What says the archive
+// still stands is read for each as before: the fence, the root, and every object.
+
+// (a catalog of some thousand archives; what does not fit is read each time)
+let catalog_round_leaves_most : Int = 67108864
+
+struct CatalogRoundLeaves {
+  blobs : Map[String,Bytes]
+  mut size : Int
+  most : Int
+}
+
+fn CatalogRoundLeaves::new(most : Int = catalog_round_leaves_most) -> CatalogRoundLeaves {
+  CatalogRoundLeaves::{ blobs:Map::new(), size:0, most:most }
+}
+
+// `blob` was read at `place` and checked against the hash that names it there.
+fn CatalogRoundLeaves::keep(self : CatalogRoundLeaves, place : String, blob : Bytes) -> Unit {
+  if self.blobs.contains(place) || blob.length() > self.most - self.size { return }
+  self.blobs.set(place,blob)
+  self.size += blob.length()
+}

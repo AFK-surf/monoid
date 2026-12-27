@@ -53,7 +53,7 @@ fn token_of(_k : String, _h : String) -> Result[Secret, proto::PolicyError] {
 fn FakeWire::wire(self : FakeWire, secret~ : (String, String) -> Result[Secret, proto::PolicyError] = token_of) -> Wire {
   Wire::{
     open: fn(m, url, secret_ref, given, _deadline) {
-      let t = ws_target(m, url, secret_ref, fn(h, _ms) { self.resolved.push(h); Ok(self.dns.get(h).unwrap_or(["93.184.216.34"])) }, secret, given)?
+      let t = ws_target(m, url, secret_ref, fn(_u) { "" }, fn(h, _ms) { self.resolved.push(h); Ok(self.dns.get(h).unwrap_or(["93.184.216.34"])) }, secret, given)?
       if self.refuse {
         return Err(proto::policy_err("network", "refused"))
       }
@@ -167,14 +167,14 @@ test "connect (2): no socket to a private or rebinding address, another scheme, 
   for row in rows {
     let (ips, want) = row
     let given : Array[String] = []
-    let r = ws_target(m, "wss://echo.example.com/socket", "bot_token", fn(_h, _ms) { Ok(ips) }, token_of, given)
+    let r = ws_target(m, "wss://echo.example.com/socket", "bot_token", fn(_u) { "" }, fn(_h, _ms) { Ok(ips) }, token_of, given)
     ck(r is Err(pe) && pe.code == want && given.length() == 0, ips[ips.length() - 1] + ": refused before any secret or dial")
   }
   let nores = fn(_h : String, _ms : Int) -> Result[Array[String], String] { panic("resolved") }
   for url in ["ws://echo.example.com/socket", "wss://evil.example.com/socket", "https://echo.example.com/socket", "wss://echo.example.com/other"] {
-    ck(ws_target(m, url, "", nores, token_of, []) is Err(_), url + ": refused before resolving")
+    ck(ws_target(m, url, "", fn(_u) { "" }, nores, token_of, []) is Err(_), url + ": refused before resolving")
   }
-  ck(ws_target(m, "wss://echo.example.com/socket", "other_token", fn(_h, _ms) { Ok(["93.184.216.34"]) }, token_of, []) is Err(pe) && pe.code == "secret_unknown", "an undeclared secret")
+  ck(ws_target(m, "wss://echo.example.com/socket", "other_token", fn(_u) { "" }, fn(_h, _ms) { Ok(["93.184.216.34"]) }, token_of, []) is Err(pe) && pe.code == "secret_unknown", "an undeclared secret")
   // (a WebSocket is a connect's alone)
   let tool_m = match proto::parse_manifest(linear_manifest()) { Ok(x) => x; Err(_) => panic("linear") }
   ck(proto::check_effect(tool_m, proto::OpClass::Tool, proto::Effect::WsConnect(1L, "wss://echo.example.com/socket", "")) is Err(_), "a tool opens no socket")
@@ -332,7 +332,7 @@ test "connect: a socket asking for a secret this station has none of is dialed a
   let env = CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unavailable", "")) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
   let wire = Wire::{
     open: fn(m, url, secret_ref, given, _d) {
-      let _ = ws_target(m, url, secret_ref, fn(_h, _ms) { Ok(["93.184.216.34"]) }, fn(_k, _h) { Err(proto::policy_err("secret_unavailable", "none here")) }, given)?
+      let _ = ws_target(m, url, secret_ref, fn(_u) { "" }, fn(_h, _ms) { Ok(["93.184.216.34"]) }, fn(_k, _h) { Err(proto::policy_err("secret_unavailable", "none here")) }, given)?
       Ok(1L)
     },
     send: fn(_c, _t, _b) { Ok(()) },
@@ -343,6 +343,32 @@ test "connect: a socket asking for a secret this station has none of is dialed a
   let _ = d.start()
   ck(d.conns().length() == 0 && d.next_due() == BACKOFF_MOST_MS, "backed off the longest: " + d.next_due().to_string())
   ck(said.length() == 1 && said[0].contains("secret"), "said once why")
+}
+
+test "connect: a server that cannot be reached is said once with why, and again only after a socket opened" (w : World) {
+  station_sys::set_world(w)
+  let c = TestClock::{ now: 0L }
+  let said : Array[String] = []
+  let data = temp_data("connect-unreached")
+  let env = CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "")) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
+  let up = AtomicInt::new(0)
+  let wire = Wire::{
+    open: fn(_m, _url, _r, _given, _d) { if up.load() == 1 { Ok(1L) } else { Err(proto::policy_err("network", "invalid peer certificate: UnknownIssuer")) } },
+    send: fn(_c, _t, _b) { Ok(()) },
+    close: fn(_c) { () },
+  }
+  let d = ConnectDriver::new(PluginTools::new(data, SyncBox::new()), WS, "monoid.example.connect-echo", echo_manifest(), crypto::sha256_hex(echo_wasm()), echo_wasm(), wire, env, fn(_m) { () })
+  d.said = fn(s) { said.push(s) }
+  let url = echo_manifest().capabilities.ws.outbound[0]
+  let dial = fn() -> Unit { let _ = d.perform(proto::Effect::WsConnect(1L, url, "")) }
+  dial()
+  dial()
+  ck(said.length() == 1 && said[0].contains("UnknownIssuer"), "once, with why: " + said.join(" | "))
+  up.store(1)
+  dial()
+  up.store(0)
+  dial()
+  ck(said.length() == 2, "again after it was reached")
 }
 
 test "connect (R3): a connect's users together post at most 120 messages a minute, uids changed or not" (w : World) {

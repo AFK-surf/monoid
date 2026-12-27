@@ -94,9 +94,11 @@ struct PeerPool {
   busy_finishes : Map[Int64, Int64]
   draining_reads : Map[Int64, DrainRead]
   mux_capable : Map[String, (Bool, Int64)]
-  // Each station whose dial timed out: until when a background sync is not dialed to it (`SYNC_OFFLINE_COOLDOWN_MS`),
-  // by station whatever the workspace; gone as anything connects to it, either way.
+  // Each station whose dial timed out: until when a background sync is not dialed to it (`SYNC_OFFLINE_COOLDOWN_MS`,
+  // exponentially backed off on consecutive dial timeouts up to `SYNC_OFFLINE_MAX_COOLDOWN_MS`), by station whatever
+  // the workspace; gone as anything connects to it, either way.
   sync_offline_until : Map[String, Int64]
+  sync_offline_strikes : Map[String, Int]
   mut mux_gen : Int64
   mut next_dial_id : Int64
 }
@@ -116,6 +118,7 @@ fn PeerPool::new() -> PeerPool {
     draining_reads: Map::new(),
     mux_capable: Map::new(),
     sync_offline_until: Map::new(),
+    sync_offline_strikes: Map::new(),
     mux_gen: 0L,
     next_dial_id: 1L,
   }
@@ -221,7 +224,7 @@ fn Plane::pool_ask(self : Plane, q : Exchange, relays : Array[String], ips : Arr
   if self.sync_cooled(q, now) { return }
   if !self.net.pool.can_mux(q.peer) {
     q.pooled = false
-    self.dial_peer_exchange(q, relays, ips, secs)
+    self.dial_peer_exchange(q, relays, ips, secs, now=now)
     return
   }
   let key = pool_key(q.workspace, q.peer, q.outside)
@@ -272,7 +275,7 @@ fn Plane::pool_ask(self : Plane, q : Exchange, relays : Array[String], ips : Arr
     waiters: [q],
   }
   self.net.pool.dialing.set(key, dial)
-  self.dial_peer_exchange(q, relays, ips, secs, dial_id=did)
+  self.dial_peer_exchange(q, relays, ips, secs, dial_id=did, now=now)
 }
 
 fn Plane::pool_dial_connect(self : Plane, q : Exchange, relays : Array[String], ips : Array[String], use_per_dial : Bool, err : String, now : Int64, secs : Int64, dial_id : Int64 = 0L) -> Unit {
@@ -340,7 +343,7 @@ fn Plane::pool_register_conn(self : Plane, dial : DialState, handle : Int64, now
   }
   self.net.pool.conns.set(dial.key, pc)
   self.net.pool.by_conn.set(handle, pc)
-  let _ = self.net.pool.sync_offline_until.remove(dial.peer)
+  self.sync_offline_clear(dial.peer)
   self.net.pool.by_call.set(closed_cid, handle)
   pc
 }
@@ -691,6 +694,24 @@ fn Plane::pool_evict_conn(self : Plane, conn : Int64, reason : String, now : Int
       self.pool_evict_maps(pc)
       let _ = self.net.pool.closing_by_conn.remove(conn)
       self.pool_clear_calls(pc)
+      let hard_fail = reason == "peer membership changed" || reason == "station stopping" || reason == "mesh endpoint ended"
+      let recoverable = reason == "no stream" || reason == "its relay turned off" || reason == POOL_CLOSED_REASON
+      let act = self.pool_active_on_conn(pc.conn)
+      for q in act {
+        self.remove_active(q)
+        let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
+        q.connection = -1L
+        if hard_fail {
+          self.end_exchange(q, Err(reason), now)
+        } else if recoverable {
+          if reason == POOL_CLOSED_REASON && self.pool_redial_closed(q, false, now, secs) { continue }
+          let why = if reason == "its relay turned off" { "relay disabled" } else { PEER_GONE_ERR }
+          self.end_unreached(q, why, now, stopped=!pre_write)
+        } else {
+          self.end_unreached(q, reason, now, stopped=!pre_write)
+        }
+      }
+      pc.in_flight = 0
       let waiting = pc.waiting_close.to_imm()
       pc.waiting_close.clear()
       for w in waiting {
@@ -702,8 +723,6 @@ fn Plane::pool_evict_conn(self : Plane, conn : Int64, reason : String, now : Int
       if !pc.closed_heard {
         let _ = self.issue(mesh_door::direct_conn_close(conn, 0, reason))
       }
-      let hard_fail = reason == "peer membership changed" || reason == "station stopping" || reason == "mesh endpoint ended"
-      let recoverable = reason == "no stream" || reason == "its relay turned off" || reason == POOL_CLOSED_REASON
       if recoverable {
         self.pool_redial_pending_probe(pending, now, secs)
       } else {
@@ -776,7 +795,7 @@ fn Plane::pool_probe_now(self : Plane, pc : PooledConn) -> Unit {
 }
 
 fn Plane::pool_peer_arrived(self : Plane, peer : String, inbound_conn : Int64) -> Unit {
-  let _ = self.net.pool.sync_offline_until.remove(peer)
+  self.sync_offline_clear(peer)
   for k in self.net.pool.conns.keys() {
     match self.net.pool.conns.get(k) {
       Some(pc) if pc.peer == peer && pc.conn != inbound_conn && !pc.gone && !pc.closed_heard => self.pool_probe_now(pc)
@@ -940,10 +959,12 @@ fn Plane::pool_check_revocations(self : Plane, revoked : (Exchange) -> Bool, sti
       pc.pending_probe.clear()
       for q in kept_pending { pc.pending_probe.push(q) }
     }
+    // (a station of no standing here keeps it only for what may still be asked of it, all else on it ended by now: of a
+    // rig the lock does not hold, `rig.proof`)
     let ok = if pc.outside {
       self.inbox.reach.has(pc.peer, pc.workspace)
     } else {
-      still_any(pc.peer)
+      still_any(pc.peer) || pc.pending_probe.length() > 0 || self.pool_active_on_conn(pc.conn).length() > 0
     }
     if !ok {
       self.pool_evict_conn(pc.conn, "peer membership changed")

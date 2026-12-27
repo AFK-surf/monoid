@@ -10,11 +10,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
-import { RECENT_CHAT_LIST } from "../../../../station/src/store/chat-list.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
+import { RECENT_CHAT_LIST } from "../../../../station/test/support/store/recent-chats.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
-import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { emptyStore, stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
@@ -206,13 +205,13 @@ test("blackbox HTTP: chat_list's recent page (its chats and count) is the origin
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
-  // A store the Node station made, with an undisplayed chat of a 64-bit id there before this station opens it.
+  // A store made before, with an undisplayed chat of a 64-bit id there before this station opens it.
   {
-    const made = Store.open(join(a.data, "stillfail.db"));
+    await emptyStore(a.data);
+    const made = new DatabaseSync(join(a.data, "stillfail.db"));
     try {
-      const visible = made.openThread("ember", "CHAT", "seed-visible", "Visible", null).id;
-      made.db.prepare("UPDATE threads SET created_at = 100 WHERE id = ?").run(visible);
-      made.db.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES (?,'ember','CHAT','seed-hidden','Hidden',0)").run(9_007_199_254_740_993n);
+      made.exec("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES ('chat','CHAT','seed-visible','Visible',100)");
+      made.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES (?,'ember','CHAT','seed-hidden','Hidden',0)").run(9_007_199_254_740_993n);
     } finally { made.close(); }
   }
   const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
@@ -247,7 +246,7 @@ test("blackbox HTTP: chat_list's recent page (its chats and count) is the origin
       const more = /^\((\d+) more of (\d+);/m.exec(text);
       return { ids, total: more ? Number(more[2]) : ids.length, text };
     };
-    /// What the original query (store/chat-list.ts RECENT_CHAT_LIST) says now, for this workspace.
+    /// What the original query (RECENT_CHAT_LIST) says now, for this workspace.
     const original = (limit: number) => {
       const query = reader.prepare(RECENT_CHAT_LIST);
       query.setReadBigInts(true);

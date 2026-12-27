@@ -9,6 +9,8 @@ on:
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/station/packages/host_shim/native/job_memory_fence.h"
+      - "pion/station/packages/host_shim/native/replace_file_win.h"
+      - "pion/station/packages/host_shim/native/runner_program_win.h"
       - ".github/workflows/pion-runner.yml"
   pull_request:
     branches: [main]
@@ -19,6 +21,8 @@ on:
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/station/packages/host_shim/native/job_memory_fence.h"
+      - "pion/station/packages/host_shim/native/replace_file_win.h"
+      - "pion/station/packages/host_shim/native/runner_program_win.h"
       - ".github/workflows/pion-runner.yml"
   workflow_dispatch:
 
@@ -65,7 +69,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-station-git-v2-${{ hashFiles('pion/runner/pion.lock') }}
+          key: pion-station-git-v2-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/runner/pion.lock') }}
           restore-keys: pion-station-git-v2-
 
       - name: Cache Ghostty VT archives
@@ -194,7 +198,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-station-git-v2-${{ hashFiles('pion/runner/pion.lock') }}
+          key: pion-station-git-v2-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/runner/pion.lock') }}
           restore-keys: pion-station-git-v2-
 
       - name: Cache Ghostty VT archives

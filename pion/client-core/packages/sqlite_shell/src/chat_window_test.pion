@@ -438,7 +438,7 @@ test "window growth reads many stations' rows after the prefix by key, or merges
           must(reads.length() <= 1, what + " one statement")
           for r in reads {
             let unbound : Array[base_codec::Json] = []
-            for _ in 0..<(if apart > 0 { 6 } else { 4 }) { unbound.push(base_codec::json_null()) }
+            for _ in 0..<(if apart > 0 { 8 } else { 6 }) { unbound.push(base_codec::json_null()) }
             let plan = window_ok(db.all("EXPLAIN QUERY PLAN " + r, params=unbound))
             let mut covering = false
             let details : Array[String] = []
@@ -509,6 +509,229 @@ test "window growth seeded 32..48: shuffled stations, sparse fallback and deferr
   must(keyset_reads(s, later).length() == 0, "no keyset before chat_recent is made")
   db.indexes_later.remove("chat_recent")
   same_windows(dgrown, window_ok(store::query_chat_window_filtered(db, dn, f, counts=Some(dcounts))), "later merged")
+  db.close()
+  s.dispose()
+}
+
+fn check_after_prefix_plan(db : sql::Sql, stmt : String, mine : Bool, apart : Bool, pinned : Bool, what : String) -> Unit {
+  let params : Array[base_codec::Json] = [base_codec::json_str("\u{01}ws/s0\u{01}"), base_codec::json_int(160)]
+  if apart {
+    params.push(base_codec::json_str(""))
+    params.push(base_codec::json_str(""))
+  }
+  if pinned {
+    params.push(base_codec::json_int(900))
+    params.push(base_codec::json_int(500))
+    params.push(base_codec::json_str("9223372036854775807"))
+  } else {
+    params.push(base_codec::json_null())
+    params.push(base_codec::json_int(0))
+    params.push(base_codec::json_int(500))
+  }
+  params.push(base_codec::json_int(28))
+  let plan = window_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params~))
+  let details : Array[String] = []
+  let idx_name = "USING COVERING INDEX " + (if mine { "chat_mine" } else { "chat_recent" })
+  let mut covering = 0
+  let mut unions = 0
+  let mut has_compound = false
+  let mut has_leftmost = false
+  for row in plan {
+    let detail = sql::col_text(row, 3)
+    details.push(detail)
+    must(!detail.contains("TEMP B-TREE") && !detail.starts_with("SCAN chat"), what + " bad plan: " + detail)
+    if detail.contains(idx_name) { covering += 1 }
+    if detail.contains("COMPOUND QUERY") { has_compound = true }
+    if detail.contains("LEFT-MOST SUBQUERY") { has_leftmost = true }
+    if detail.contains("UNION ALL") { unions += 1 }
+  }
+  must(has_compound && has_leftmost && unions == 2, what + " expected COMPOUND QUERY / LEFT-MOST SUBQUERY / 2 UNION ALL, got " + details.join(" | "))
+  must(covering == 3, what + " expected 3 covering seeks on " + idx_name + ", got " + details.join(" | "))
+}
+
+test "pinned tail visible_after_prefix plans, crossing, ties, hard-limit non-leak, apart+mine, and exhausted total" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("pinned-after-prefix")
+  let db = window_ok(store::open_account_db(s.sh, "pinned-after-prefix")).db
+  window_ok(db.exec(store::sql_ensure_chat_window_indexes()))
+  let f = store::chat_list_filter_none()
+  let stations = ["ws/s3", "ws/s1", "ws/s0", "ws/s2"]
+
+  // 1) Pure pinned tail -> more pinned rows, 2) pinned -> unpinned crossing,
+  // 3) same pinned_at with distinct and tied last_active, 5) apart=true & mine=true.
+  window_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<=30) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 'ws/s'||(i%4),printf('p%02d',i),0,(i%5)/2.0,i,'ps'||i," +
+    "CASE WHEN i<=12 THEN 900 WHEN i<=20 THEN 800 ELSE 700 END," +
+    "CASE WHEN i BETWEEN 4 AND 9 THEN 500 WHEN i<=12 THEN 600-i*10 ELSE 900-i*10 END," +
+    "CASE WHEN i%3=0 THEN 0 ELSE 1 END,'{}' FROM seq"
+  ))
+  window_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<=30) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 'ws/s'||(i%4),printf('u%02d',i),0,(i%5)/2.0,100+i,'us'||i,NULL," +
+    "CASE WHEN i=1 THEN 9223372036854775807 ELSE 200000-i*1000 END," +
+    "CASE WHEN i%4=0 THEN 0 ELSE 1 END,'{}' FROM seq"
+  ))
+  for mine in [false, true] {
+    for apart in [false, true] {
+      let q_base = store::ChatWindowQuery::{
+        stations, mine, hidden: 0, watching: false, limit: 6,
+        apart_threads: if apart { ["ws/s1\u{01}5", "ws/s2\u{01}14"] } else { [] },
+        apart_sessions: if apart { ["ws/s3\u{01}us3"] } else { [] },
+      }
+      let counts : Map[String, (Int, Int)] = Map::new()
+      window_ok(store::read_chat_counts(db, q_base, f, counts))
+      let p6 = window_ok(store::query_chat_window_filtered(db, q_base, f, counts=Some(counts)))
+      must(p6.length() == 6 && p6[5].pinned_at is Some(_), "prefix ends pinned")
+      let mut checked_pinned = false
+      let mut checked_unpinned = false
+      let mut prefix = p6
+      // Steps hit pinned->pinned (same pinned_at & tied last_active), pinned->unpinned, and unpinned->unpinned.
+      for next_lim in [12, 34, 42] {
+        let q_next = store::ChatWindowQuery::{ ..q_base, limit: next_lim }
+        let tail_pinned = prefix[prefix.length() - 1].pinned_at.is_some()
+        let from = s.ran.length()
+        let grown = window_ok(store::query_chat_window_filtered(db, q_next, f, counts=Some(counts), prefix=Some(prefix), density=Some(store::WindowDensity::new())))
+        let reads = keyset_reads(s, from)
+        must(reads.length() == 1 && s.ran.length() - from == 1, "single unified keyset SQL with no fallback for next_lim=" + next_lim.to_string())
+        check_after_prefix_plan(db, reads[0], mine, apart, tail_pinned, "mine=" + mine.to_string() + " apart=" + apart.to_string() + " pinned=" + tail_pinned.to_string())
+        if tail_pinned { checked_pinned = true } else { checked_unpinned = true }
+        let cold = window_ok(store::query_chat_window_filtered(db, q_next, f, counts=Some(counts)))
+        same_windows(grown, cold, "pinned matrix mine=" + mine.to_string() + " apart=" + apart.to_string() + " n=" + next_lim.to_string())
+        if tail_pinned && grown[grown.length() - 1].pinned_at.is_none() {
+          let mut first_unpinned = -1
+          for j in 0..<grown.length() {
+            if grown[j].pinned_at.is_none() {
+              first_unpinned = j
+              break
+            }
+          }
+          must(first_unpinned >= 0 && grown[first_unpinned].id == "u01" && grown[first_unpinned].last_active == 9223372036854775807L, "u01 with INT64_MAX must be first unpinned row")
+        }
+        prefix = grown
+      }
+      must(checked_pinned && checked_unpinned, "covered both pinned and unpinned tails")
+    }
+  }
+
+  // 4) Other-workspace / hidden pinned rows exceeding `hard` must never leak unpinned rows.
+  window_ok(db.exec(
+    "DELETE FROM chat; " +
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<12) " +
+    "INSERT INTO chat(station,id,archived,ord,pinned_at,last_active,mine,json) " +
+    "SELECT 'ws/s'||(i%4),printf('vp%02d',i),0,i,900,1000-i*10,1,'{}' FROM seq; " +
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<220) " +
+    "INSERT INTO chat(station,id,archived,ord,pinned_at,last_active,mine,hidden,json) " +
+    "SELECT CASE WHEN i%2=0 THEN 'other/x' ELSE 'ws/s0' END,printf('hp%03d',i),0,i,800,900-i,1," +
+    "CASE WHEN i%2=0 THEN 0 ELSE 1 END," +
+    "CASE WHEN i%2=0 THEN '{}' ELSE '{\"hidden\":true}' END FROM seq; " +
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<6) " +
+    "INSERT INTO chat(station,id,archived,ord,pinned_at,last_active,mine,json) " +
+    "SELECT 'ws/s'||(i%4),printf('pl%02d',i),0,i,700,800-i*10,1,'{}' FROM seq; " +
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<10) " +
+    "INSERT INTO chat(station,id,archived,ord,pinned_at,last_active,mine,json) " +
+    "SELECT 'ws/s'||(i%4),printf('un%02d',i),0,i,NULL,500000-i*10,1,'{}' FROM seq"
+  ))
+  let q_h0 = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 8 }
+  let counts_h : Map[String, (Int, Int)] = Map::new()
+  window_ok(store::read_chat_counts(db, q_h0, f, counts_h))
+  let pref_h = window_ok(store::query_chat_window_filtered(db, q_h0, f, counts=Some(counts_h)))
+  must(pref_h.length() == 8 && pref_h[7].id == "vp08" && pref_h[7].pinned_at == Some(900L), "hard prefix pinned at vp08")
+  let q_h1 = store::ChatWindowQuery::{ ..q_h0, limit: 18 }
+  let d_h = store::WindowDensity::new()
+  let from_h = s.ran.length()
+  let grown_h = window_ok(store::query_chat_window_filtered(db, q_h1, f, counts=Some(counts_h), prefix=Some(pref_h), density=Some(d_h)))
+  let reads_h = keyset_reads(s, from_h)
+  must(reads_h.length() == 1, "hard truncation probed visible_after_prefix once")
+  must(s.ran.length() - from_h > 1, "hard truncation fell back cleanly")
+  must(d_h.sparse, "hard truncation marked sparse when need >= 8 and got < enough")
+  // Execute the captured SQL directly with exact hard=47 (need=10 -> 10*3+1+16=47):
+  // raw inclusive SQL returns vp08..vp12 (5 rows), leaving exact vp09..vp12 (4 rows) after tail, with 0 unpinned leaks.
+  let leaked = window_ok(db.all(reads_h[0], params=[
+    base_codec::json_str(store::in_order(stations)),
+    base_codec::json_int(47),
+    base_codec::json_int(900),
+    base_codec::json_int64(pref_h[7].last_active),
+    base_codec::json_str("9223372036854775807"),
+    base_codec::json_int(19),
+  ]))
+  let leaked_ids : Array[String] = []
+  let after_ids : Array[String] = []
+  for row in leaked {
+    must(sql::col_opt_int64(row, 3).is_some(), "LIMIT ?2 stopped Leg 1 without leaking unpinned row")
+    let id = sql::col_text(row, 2)
+    leaked_ids.push(id)
+    if id != pref_h[7].id { after_ids.push(id) }
+  }
+  must(leaked_ids == ["vp08", "vp09", "vp10", "vp11", "vp12"], "exact hard=47 raw rows")
+  must(after_ids.length() == 4 && after_ids == ["vp09", "vp10", "vp11", "vp12"], "exact vp09..vp12 after tail")
+  same_windows(grown_h, window_ok(store::query_chat_window_filtered(db, q_h1, f, counts=Some(counts_h))), "hard truncation fallback parity")
+
+  // 6) Total exactly exhausted where all prefix tail and remaining rows share (pinned_at, last_active).
+  window_ok(db.exec(
+    "DELETE FROM chat; " +
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<15) " +
+    "INSERT INTO chat(station,id,archived,ord,pinned_at,last_active,mine,json) " +
+    "SELECT 'ws/s'||(i%4),printf('t%02d',i),0,i,900,500,1,'{}' FROM seq"
+  ))
+  let q_t0 = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 10 }
+  let counts_t : Map[String, (Int, Int)] = Map::new()
+  window_ok(store::read_chat_counts(db, q_t0, f, counts_t))
+  let pref_t = window_ok(store::query_chat_window_filtered(db, q_t0, f, counts=Some(counts_t)))
+  let q_t1 = store::ChatWindowQuery::{ ..q_t0, limit: 15 }
+  let from_t = s.ran.length()
+  let grown_t = window_ok(store::query_chat_window_filtered(db, q_t1, f, counts=Some(counts_t), prefix=Some(pref_t), density=Some(store::WindowDensity::new())))
+  must(keyset_reads(s, from_t).length() == 1 && s.ran.length() - from_t == 1, "exhausted tied total proved in 1 SQL")
+  same_windows(grown_t, window_ok(store::query_chat_window_filtered(db, q_t1, f, counts=Some(counts_t))), "exhausted tied total parity")
+
+  // 7) Negative and zero pinned_at crossing cleanly into unpinned rows.
+  window_ok(db.exec(
+    "DELETE FROM chat; " +
+    "INSERT INTO chat(station,id,archived,ord,pinned_at,last_active,mine,json) VALUES " +
+    "('ws/s0','z0',0,1,0,500,1,'{}'),('ws/s1','z1',0,2,0,400,1,'{}')," +
+    "('ws/s2','n0',0,3,-10,900,1,'{}'),('ws/s3','n1',0,4,-10,800,1,'{}')," +
+    "('ws/s0','n2',0,5,-100,700,1,'{}'),('ws/s1','u0',0,6,NULL,200000,1,'{}')," +
+    "('ws/s2','u1',0,7,NULL,190000,1,'{}'),('ws/s3','u2',0,8,NULL,180000,1,'{}')"
+  ))
+  let q_n0 = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 3 }
+  let counts_n : Map[String, (Int, Int)] = Map::new()
+  window_ok(store::read_chat_counts(db, q_n0, f, counts_n))
+  let pref_n = window_ok(store::query_chat_window_filtered(db, q_n0, f, counts=Some(counts_n)))
+  must(pref_n[2].pinned_at == Some(-10L), "negative pinned tail")
+  let q_n1 = store::ChatWindowQuery::{ ..q_n0, limit: 7 }
+  let from_n = s.ran.length()
+  let grown_n = window_ok(store::query_chat_window_filtered(db, q_n1, f, counts=Some(counts_n), prefix=Some(pref_n), density=Some(store::WindowDensity::new())))
+  must(keyset_reads(s, from_n).length() == 1 && s.ran.length() - from_n == 1, "negative/zero pinned crossing in 1 SQL")
+  same_windows(grown_n, window_ok(store::query_chat_window_filtered(db, q_n1, f, counts=Some(counts_n))), "negative/zero pinned parity")
+
+  // 8) More than 32 tied (pinned_at, last_active) rows at prefix tail falls back safely without probing visible_after_prefix.
+  window_ok(db.exec(
+    "DELETE FROM chat; " +
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<45) " +
+    "INSERT INTO chat(station,id,archived,ord,pinned_at,last_active,mine,json) " +
+    "SELECT 'ws/s'||(i%4),printf('k%02d',i),0,i,900,500,1,'{}' FROM seq"
+  ))
+  let q_k0 = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 33 }
+  let counts_k : Map[String, (Int, Int)] = Map::new()
+  window_ok(store::read_chat_counts(db, q_k0, f, counts_k))
+  let pref_k = window_ok(store::query_chat_window_filtered(db, q_k0, f, counts=Some(counts_k)))
+  let q_k1 = store::ChatWindowQuery::{ ..q_k0, limit: 40 }
+  let from_k = s.ran.length()
+  let grown_k = window_ok(store::query_chat_window_filtered(db, q_k1, f, counts=Some(counts_k), prefix=Some(pref_k), density=Some(store::WindowDensity::new())))
+  must(keyset_reads(s, from_k).length() == 0, "ties > 32 skipped visible_after_prefix")
+  same_windows(grown_k, window_ok(store::query_chat_window_filtered(db, q_k1, f, counts=Some(counts_k))), "ties > 32 fallback parity")
+
+  // 9) Unexhausted total where every remaining row ties tail's (pinned_at, last_active) falls back safely after 1 probe.
+  let q_u0 = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 10 }
+  let pref_u = window_ok(store::query_chat_window_filtered(db, q_u0, f, counts=Some(counts_k)))
+  let q_u1 = store::ChatWindowQuery::{ ..q_u0, limit: 20 }
+  let from_u = s.ran.length()
+  let grown_u = window_ok(store::query_chat_window_filtered(db, q_u1, f, counts=Some(counts_k), prefix=Some(pref_u), density=Some(store::WindowDensity::new())))
+  must(keyset_reads(s, from_u).length() == 1 && s.ran.length() - from_u > 1, "unexhausted tied tail fell back safely")
+  same_windows(grown_u, window_ok(store::query_chat_window_filtered(db, q_u1, f, counts=Some(counts_k))), "unexhausted tied tail parity")
+
   db.close()
   s.dispose()
 }

@@ -2,6 +2,7 @@
 // and view-bounded auto-read (`client/core-ts/src/attend.ts:292-466`).
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "views"
@@ -150,54 +151,22 @@ pub fn ClientCore::attend_tracked_entry_count(self : ClientCore) -> Int {
   total
 }
 
-fn prune_slot_said_seqs(slot : ChatOpenSlot, msgs : Array[base_codec::Json]) -> Unit {
-  if slot.said_seqs.length() == 0 {
-    return
-  }
-  if msgs.length() > 0 {
-    let shown : Map[Int, Bool] = Map::new()
-    for i in 0..<msgs.length() {
-      match base_codec::json_get(msgs[i], "seq") {
-        Some(base_codec::Json::Num(n, _)) => shown.set(n.to_int(), true)
-        _ => ()
-      }
-    }
-    let sks = slot.said_seqs.keys()
-    for i in 0..<sks.length() {
-      if shown.get(sks[i]) != Some(true) {
-        slot.said_seqs.remove(sks[i])
-      }
-    }
-  }
-  if slot.said_seqs.length() > MAX_SLOT_LIVE_SEQS {
-    let ks = slot.said_seqs.keys()
-    ks.sort()
-    let drop_n = ks.length() - MAX_SLOT_LIVE_SEQS
-    for i in 0..<drop_n {
-      slot.said_seqs.remove(ks[i])
-    }
-  }
-}
-
-fn chat_msg_end_seq(msg : base_codec::Json) -> Int {
-  match base_codec::json_get(msg, "notice") {
-    Some(nj) => match base_codec::json_get(nj, "lastSeq") {
-      Some(base_codec::Json::Num(n, _)) => return n.to_int()
-      _ => ()
+fn chat_msg_end_seq(msg : core_bus::TypedChatMessage) -> Int {
+  match msg.notice {
+    Some(nj) => match nj.last_seq {
+      Some(n) => return n.to_int()
+      None => ()
     }
     None => ()
   }
-  match base_codec::json_get(msg, "seq") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => 0
-  }
+  msg.seq.to_int()
 }
 
 /// The newest message a view shows (its end seq), whether it is short of its end (`newer`), and what its end laid out
 /// reads to (`attend.ts` `tail`): its last entry loaded where its page is at its end and that is past the newest shown
 /// (letters, notices folded away, edits: never shown, counted unread by its station), else the newest shown.
-fn chat_view_shown_newest_and_short(view : base_codec::Json) -> (Int, Bool, Int) {
-  let msgs = present::cj_arr(view, "messages")
+fn chat_view_shown_newest_and_short(view : core_bus::TypedChatView) -> (Int, Bool, Int) {
+  let msgs = view.messages.items
   let mut newest = 0
   for i in 0..<msgs.length() {
     let es = chat_msg_end_seq(msgs[i])
@@ -205,11 +174,8 @@ fn chat_view_shown_newest_and_short(view : base_codec::Json) -> (Int, Bool, Int)
       newest = es
     }
   }
-  let short = present::cj_bool(view, "newer").unwrap_or(false)
-  let last = match base_codec::json_get(view, "lastEntry") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => 0
-  }
+  let short = view.newer
+  let last = view.last_entry.unwrap_or(0L).to_int()
   let tail = if !short && last > newest { last } else { newest }
   (newest, short, tail)
 }
@@ -590,29 +556,16 @@ struct SlotViewAgent {
 }
 
 // Keep only the inputs of the next visit. The wire view can omit turn details.
-fn slot_view_agents(view : base_codec::Json) -> Array[SlotViewAgent] {
+fn slot_view_agents(view : core_bus::TypedChatView) -> Array[SlotViewAgent] {
   let out : Array[SlotViewAgent] = []
-  let agents = present::cj_arr(view, "agents")
-  for i in 0..<agents.length() {
-    let a = agents[i]
-    let sess_j = match base_codec::json_get(a, "session") {
-      Some(sj) => sj
-      None => continue
-    }
-    let k = match present::cj_string(sess_j, "key") {
-      Some(s) if s.length() > 0 => s
-      _ => continue
-    }
-    let status = present::cj_string(a, "status").unwrap_or("")
-    let cur_id = match base_codec::json_get(sess_j, "lastTurn") {
-      Some(lt) => present::cj_string(lt, "id").unwrap_or("")
+  for a in view.agents.items {
+    let k = a.session.key
+    if k.length() == 0 { continue }
+    let cur_id = match a.session.last_turn {
+      Some(lt) => lt.id.unwrap_or("")
       None => ""
     }
-    let cur_since : Option[Int64] = match base_codec::json_get(a, "since") {
-      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
-      _ => None
-    }
-    out.push(SlotViewAgent::{ key: k, status, turn: cur_id, since: cur_since })
+    out.push(SlotViewAgent::{ key: k, status: a.status, turn: cur_id, since: a.since })
   }
   out
 }
@@ -678,25 +631,20 @@ fn ClientCore::note_view_agents(self : ClientCore, slot : ChatOpenSlot, caught_u
 fn ClientCore::apply_slot_agent_started(
   self : ClientCore,
   slot : ChatOpenSlot,
-  view : base_codec::Json,
+  view : core_bus::TypedChatView,
   caught_up_messages : Bool,
-) -> base_codec::Json {
+) -> core_bus::TypedChatView {
   if !self.note_view_agents(slot, caught_up_messages) { return view }
-  let agents = present::cj_arr(view, "agents")
-  let next_agents : Array[base_codec::Json] = []
-  for i in 0..<agents.length() {
-    let a = agents[i]
-    let k = match base_codec::json_get(a, "session") {
-      Some(sj) => present::cj_string(sj, "key").unwrap_or("")
-      None => ""
-    }
+  let next_agents : Array[core_bus::TypedChatAgent] = []
+  for a in view.agents.items {
+    let k = a.session.key
     if k.length() > 0 && slot.started_agents.get(k) == Some(true) {
-      next_agents.push(present::cj_with(a, "started", base_codec::json_bool(true)))
+      next_agents.push(core_bus::TypedChatAgent::{ ..a, started: Some(true) })
     } else {
       next_agents.push(a)
     }
   }
-  present::cj_with(view, "agents", base_codec::json_arr(next_agents))
+  core_bus::TypedChatView::{ ..view, agents: core_bus::Rows::of(next_agents) }
 }
 
 /// Compute `unreadLine` strictly from a snapshotted `(read_cursor, opened_at)` pair (1:1 with `attend.ts:365-369`),
@@ -705,7 +653,7 @@ fn ClientCore::apply_slot_agent_started(
 /// phone-vs-station clock skew cannot flash a spurious unread divider on incoming live messages.
 fn compute_chat_unread_line(
   slot : ChatOpenSlot,
-  msgs : Array[base_codec::Json],
+  msgs : ImmArray[core_bus::TypedChatMessage],
   has_more : Bool,
   read_cursor : Int,
   opened_at : Int64,
@@ -714,39 +662,13 @@ fn compute_chat_unread_line(
   if read_cursor <= 0 {
     return None
   }
-  let first_seq = if msgs.length() > 0 {
-    match base_codec::json_get(msgs[0], "seq") {
-      Some(base_codec::Json::Num(n, _)) => n.to_int()
-      _ => 0
-    }
-  } else {
-    0
-  }
+  let first_seq = if msgs.length() > 0 { msgs[0].seq.to_int() } else { 0 }
   if has_more && (msgs.length() == 0 || first_seq > read_cursor + 1) {
     return None
   }
-  let at_limit = opened_at.to_double()
   for i in 0..<msgs.length() {
     let m = msgs[i]
-    let mut got_seq : Option[base_codec::Json] = None
-    let mut got_notice : Option[base_codec::Json] = None
-    let mut got_mine : Option[base_codec::Json] = None
-    let mut got_created_at : Option[base_codec::Json] = None
-    if m is base_codec::Json::Obj(fields) {
-      for pair in fields {
-        match pair.0 {
-          "seq" => if got_seq.is_none() { got_seq = Some(pair.1) }
-          "notice" => if got_notice.is_none() { got_notice = Some(pair.1) }
-          "mine" => if got_mine.is_none() { got_mine = Some(pair.1) }
-          "createdAt" => if got_created_at.is_none() { got_created_at = Some(pair.1) }
-          _ => ()
-        }
-      }
-    }
-    let seq = match got_seq {
-      Some(base_codec::Json::Num(n, _)) => n.to_int()
-      _ => 0
-    }
+    let seq = m.seq.to_int()
     let is_live_said = match live_ranges {
       Some(rs) => seq_ranges_has(rs, seq)
       None => false
@@ -754,35 +676,23 @@ fn compute_chat_unread_line(
     if is_live_said || views::is_non_unread_notice(m) {
       continue
     }
-    let end = match got_notice {
-      Some(notice) => match base_codec::json_get(notice, "lastSeq") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int()
-        _ => seq
+    let end = match m.notice {
+      Some(notice) => match notice.last_seq {
+        Some(n) => n.to_int()
+        None => seq
       }
       None => seq
     }
-    let mine = match got_mine {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
-    match got_created_at {
-      Some(base_codec::Json::Num(at, _)) => {
-        if end > read_cursor && !mine {
-          if at <= at_limit { return Some(seq) }
-          slot.view_had_future_unread = true
-        }
-      }
-      _ => ()
+    if end > read_cursor && !m.mine {
+      if m.created_at <= opened_at { return Some(seq) }
+      slot.view_had_future_unread = true
     }
   }
   None
 }
 
-fn apply_chat_unread_line(view : base_codec::Json, ul : Option[Int]) -> base_codec::Json {
-  match ul {
-    Some(seq) => present::cj_with(view, "unreadLine", base_codec::json_int(seq))
-    None => present::cj_without(view, "unreadLine")
-  }
+fn apply_chat_unread_line(view : core_bus::TypedChatView, ul : Option[Int]) -> core_bus::TypedChatView {
+  core_bus::TypedChatView::{ ..view, unread_line: match ul { Some(seq) => Some(seq.to_int64()); None => None } }
 }
 
 /// Apply `Attend` live-message motion (`said: true`), `agents[].started`, stable `unreadLine` snapshotted per
@@ -792,24 +702,21 @@ pub fn ClientCore::attend_chat_view(
   st : String,
   th : Int,
   sess : Option[String],
-  view : base_codec::Json,
+  view : core_bus::TypedChatView,
   known_read : Int = 0,
   now_ms : Int64 = -1L,
   preserve_agents : Bool = false,
-) -> base_codec::Json {
+) -> core_bus::TypedChatView {
   let (shown_newest, short, shown_tail) = chat_view_shown_newest_and_short(view)
   let slot = self.chat_open_slot_for(st, th)
   let at_now = if now_ms >= 0L { now_ms } else { self.rt.now() }
-  let msgs = present::cj_arr(view, "messages")
-  let has_more = match base_codec::json_get(view, "more") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let msgs = view.messages.items
+  let has_more = view.more
   slot.focus_clean = false
   slot.focus_patchable = false
   // A compact reader omits the turn and start time captured by the full projection.
   if !preserve_agents { slot.view_agents = slot_view_agents(view) }
-  slot.view_offline = present::cj_bool(view, "offline").unwrap_or(false)
+  slot.view_offline = view.offline
   slot.view_had_future_unread = false
   slot.view_rendered = true
   slot.view_shown_newest = shown_newest
@@ -876,26 +783,18 @@ pub fn ClientCore::attend_chat_view(
     slot.visit_again = false
   }
   let prev_top = slot.visit_top
-  let visit_at_limit = slot.visit_at.to_double()
   let mut any_live_msg = false
   for i in 0..<msgs.length() {
-    match base_codec::json_get(msgs[i], "seq") {
-      Some(base_codec::Json::Num(n, _)) => {
-        let seq = n.to_int()
-        if slot.live_seqs.get(seq) == Some(true) {
-          match base_codec::json_get(msgs[i], "createdAt") {
-            Some(base_codec::Json::Num(at, _)) if at <= visit_at_limit => {
-              seq_ranges_add(slot.visit_live_ranges, seq)
-            }
-            _ => ()
-          }
-          if seq > live_prev_top && seq > prev_top && slot.visit_visible {
-            slot.said_seqs.set(seq, true)
-            any_live_msg = true
-          }
-        }
+    let m = msgs[i]
+    let seq = m.seq.to_int()
+    if slot.live_seqs.get(seq) == Some(true) {
+      if m.created_at <= slot.visit_at {
+        seq_ranges_add(slot.visit_live_ranges, seq)
       }
-      _ => ()
+      if seq > live_prev_top && seq > prev_top && slot.visit_visible {
+        slot.said_seqs.set(seq, true)
+        any_live_msg = true
+      }
     }
   }
   // `slot.visit_live_ranges` stores exact disjoint intervals for the open visit and clears on visit end.
@@ -910,26 +809,41 @@ pub fn ClientCore::attend_chat_view(
       }
     }
   }
-  prune_slot_said_seqs(slot, msgs)
   let mut out = view
+  if slot.said_seqs.length() > 0 {
+    if msgs.length() > 0 {
+      let shown : Map[Int, Bool] = Map::new()
+      for m in msgs { shown.set(m.seq.to_int(), true) }
+      let sks = slot.said_seqs.keys()
+      for i in 0..<sks.length() {
+        if shown.get(sks[i]) != Some(true) {
+          slot.said_seqs.remove(sks[i])
+        }
+      }
+    }
+    if slot.said_seqs.length() > MAX_SLOT_LIVE_SEQS {
+      let ks = slot.said_seqs.keys()
+      ks.sort()
+      let drop_n = ks.length() - MAX_SLOT_LIVE_SEQS
+      for i in 0..<drop_n {
+        slot.said_seqs.remove(ks[i])
+      }
+    }
+  }
   if slot.said_seqs.length() > 0 && msgs.length() > 0 {
     let mut changed = false
-    let next_msgs : Array[base_codec::Json] = []
+    let next_msgs : Array[core_bus::TypedChatMessage] = []
     for i in 0..<msgs.length() {
       let m = msgs[i]
-      let mark_said = match base_codec::json_get(m, "seq") {
-        Some(base_codec::Json::Num(n, _)) => slot.said_seqs.get(n.to_int()) == Some(true)
-        _ => false
-      }
-      if mark_said {
+      if slot.said_seqs.get(m.seq.to_int()) == Some(true) {
         changed = true
-        next_msgs.push(present::cj_with(m, "said", base_codec::json_bool(true)))
+        next_msgs.push(core_bus::TypedChatMessage::{ ..m, said: Some(true) })
       } else {
         next_msgs.push(m)
       }
     }
     if changed {
-      out = present::cj_with(out, "messages", base_codec::json_arr(next_msgs))
+      out = core_bus::TypedChatView::{ ..out, messages: core_bus::Rows::of(next_msgs) }
     }
   }
   out = self.apply_slot_agent_started(slot, out, shown_newest > prev_top && !any_live_msg)

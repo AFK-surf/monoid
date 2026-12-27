@@ -1,15 +1,19 @@
 import base64
 import contextlib
 import hashlib
+import http.server
 import importlib.util
 import io
 import os
+import platform
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -69,12 +73,43 @@ class Dir(unittest.TestCase):
         self.dir = Path(self._tmp.name)
 
 
+def pe(machine: int = 0x8664, sym_ptr: int = 0, sym_cnt: int = 0, sections: tuple[str, ...] = (".text",), dbg_type: int | None = None) -> bytes:
+    pe_off = 0x40
+    opt_sz = 240
+    sec_off = pe_off + 24 + opt_sz
+    body_off = max(0x200, sec_off + len(sections) * 40)
+    dos = bytearray(pe_off)
+    dos[:2] = b"MZ"
+    struct.pack_into("<I", dos, 0x3C, pe_off)
+    coff = b"PE\0\0" + struct.pack("<HHIIIHH", machine, len(sections), 0, sym_ptr, sym_cnt, opt_sz, 0x22)
+    opt = bytearray(opt_sz)
+    struct.pack_into("<H", opt, 0, 0x020B)
+    struct.pack_into("<I", opt, 108, 16)
+    extra = bytearray()
+    if dbg_type is not None:
+        struct.pack_into("<II", opt, 112 + 6 * 8, 0x1000, 28)
+        dbg = bytearray(28)
+        struct.pack_into("<I", dbg, 12, dbg_type)
+        extra.extend(dbg)
+    sec_tbl = bytearray()
+    for i, name in enumerate(sections):
+        rsize = len(extra) if i == 0 and extra else 0
+        sec_tbl += struct.pack("<8sIIIIIIHHI", name.encode("ascii")[:8].ljust(8, b"\0"), max(rsize, 1), 0x1000 * (i + 1), rsize, body_off, 0, 0, 0, 0, 0)
+    out = bytearray(body_off) + extra
+    out[:len(dos)] = dos
+    out[pe_off:pe_off + len(coff)] = coff
+    out[pe_off + len(coff):pe_off + len(coff) + len(opt)] = opt
+    out[sec_off:sec_off + len(sec_tbl)] = sec_tbl
+    return bytes(out)
+
+
 class Format(unittest.TestCase):
     def test_right_ones_pass(self):
         self.assertEqual(cli.check_format("monoid-link-linux-x64", elf()), [])
         self.assertEqual(cli.check_format("monoid-link-linux-arm64", elf(183)), [])
         self.assertEqual(cli.check_format("monoid-link-darwin-arm64", macho()), [])
         self.assertEqual(cli.check_format("monoid-link-darwin-x64", macho(0x01000007)), [])
+        self.assertEqual(cli.check_format("monoid-link-windows-x64.exe", pe(dbg_type=16)), [])
 
     def test_wrong_ones_stop(self):
         for name, data in {
@@ -82,8 +117,10 @@ class Format(unittest.TestCase):
             "monoid-link-linux-x64": macho(),
             "monoid-link-darwin-x64": macho(),
             "monoid-link-darwin-arm64": b"#!/bin/sh\n",
+            "monoid-link-windows-x64.exe": elf(),
         }.items():
             self.assertEqual(cli.check_format(name, data), ["not the format or processor its name says"], name)
+        self.assertEqual(cli.check_format("monoid-link-windows-x64.exe", pe(machine=0xAA64)), ["not the format or processor its name says"])
         self.assertIn("needs a glibc newer than 2.28", cli.check_format("monoid-link-linux-x64", elf(tail=b"\0GLIBC_2.9\0GLIBC_2.34\0")))
         self.assertIn("not built for macOS 14.0 on", cli.check_format("monoid-link-darwin-arm64", macho(minos=15)))
         with mock.patch.object(cli, "MAX_PROGRAM_BYTES", 100):
@@ -96,6 +133,8 @@ class Format(unittest.TestCase):
         # A local function, and a debug entry.
         for symbol in ((b"_local", 0x0E), (b"main.o", 0x66)):
             self.assertIn(left, cli.check_format("monoid-link-darwin-arm64", macho(symbols=(symbol,))), symbol)
+        for bad_pe in (pe(sym_ptr=512, sym_cnt=1), pe(sections=(".text", ".debug_i")), pe(sections=(".text", "/4")), pe(dbg_type=2)):
+            self.assertIn(left, cli.check_format("monoid-link-windows-x64.exe", bad_pe))
 
     def test_exports_stop_and_are_cleared(self):
         # The list of exports keeps the names in pieces, so the text scan does not know them again.
@@ -126,11 +165,13 @@ class Scan(unittest.TestCase):
             "keys": b"ghp_" + b"a1" * 18,
         }.items():
             self.assertIn(category, self.found(text), category)
+        self.assertIn("keys", self.found(b"-----BEGIN PRIVATE KEY-----"))
+        self.assertIn("keys", self.found(b"-----BEGIN CERTIFICATE-----\nMII"))
         self.assertIn("local paths", self.found(b"x/builds/here/y"))
 
     def test_the_products_own_words_pass(self):
         for text in (b"https://link.monoid.build/api/v1", b"https://github.com/AFK-surf/pion-packages.git", b"mlk1_...", b"usage: monoid-link room join",
-                     b"-----", b"mayan", b"text/html"):
+                     b"-----", b"mayan", b"text/html", b"-----BEGIN CERTIFICATE-----\x00-----END CERTIFICATE-----"):
             self.assertEqual(self.found(text), {}, text)
 
     def test_the_log_names_the_kind_and_never_the_find(self):
@@ -214,9 +255,10 @@ class Hand(Dir):
         d.mkdir()
         report.mkdir()
         for name in names:
-            where, _, (_, machine) = cli.PROGRAMS[name]
+            where, _, (fmt, machine) = cli.PROGRAMS[name]
             signed = b"\0build.monoid.link.cli\0http://ocsp.apple.com/ocsp\0"
-            (d / name).write_bytes(elf(machine) if where == "linux" else macho(machine, signature=signed))
+            data = elf(machine) if fmt == "elf" else pe(machine) if fmt == "pe" else macho(machine, signature=signed)
+            (d / name).write_bytes(data)
         (report / "x.build.log").write_text(SECRET, "utf-8")
         cli.keep_words((set(), {SECRET}, set()), report)
         return d, report
@@ -261,8 +303,39 @@ class Hand(Dir):
             self.assertIn(line, said)
         self.assertEqual({p.name for p in d.iterdir()}, cli.PACKABLE)
 
-    def test_checksums_need_all_four(self):
-        d, report = self.programs(tuple(cli.PROGRAMS)[:3])
+    def test_decrypt_on_windows_helper(self):
+        d, report = self.programs()
+        win_gpg = self.dir / "win.gpg"
+        with mock.patch.dict(os.environ, {"MONOID_LINK_BUNDLE_KEY": KEY, "GNUPGHOME": r"C:\bogus\gnupg"}):
+            said, stopped = quietly(cli.main, ["pack", "--dir", str(d), "--report", str(report), "--out", str(win_gpg)])
+            self.assertFalse(stopped, said)
+            tar_out = self.dir / "win.tar"
+            (self.dir / "wout").mkdir()
+            (self.dir / "wrep").mkdir()
+            with mock.patch.object(cli.subprocess, "run", wraps=subprocess.run) as spy:
+                cli.decrypt_on_windows(win_gpg, tar_out, KEY.encode("utf-8"))
+            cli.unpack_tar(tar_out, self.dir / "wout", self.dir / "wrep")
+        self.assertEqual((self.dir / "wout/monoid-link-windows-x64.exe").read_bytes(), (d / "monoid-link-windows-x64.exe").read_bytes())
+        gpg_calls = [c for c in spy.call_args_list if "--decrypt" in c.args[0]]
+        self.assertEqual(len(gpg_calls), 1)
+        argv = gpg_calls[0].args[0]
+        kwargs = gpg_calls[0].kwargs
+        self.assertEqual(argv[argv.index("--homedir") + 1], ".")
+        self.assertEqual(argv[argv.index("--status-file") + 1], "status.txt")
+        self.assertEqual(argv[argv.index("--output") + 1], "out.tar")
+        self.assertEqual(argv[argv.index("--decrypt") + 1], "in.gpg")
+        self.assertTrue(kwargs.get("cwd"))
+        self.assertNotIn("GNUPGHOME", kwargs["env"])
+        self.assertNotIn("MONOID_LINK_BUNDLE_KEY", kwargs["env"])
+        empty = self.dir / "empty.gpg"
+        empty.write_bytes(b"")
+        self.assertTrue(quietly(cli.decrypt_on_windows, empty, self.dir / "e.tar", KEY.encode("utf-8"))[1])
+        link = self.dir / "link.gpg"
+        link.symlink_to(win_gpg)
+        self.assertTrue(quietly(cli.decrypt_on_windows, link, self.dir / "l.tar", KEY.encode("utf-8"))[1])
+
+    def test_checksums_need_all_five(self):
+        d, report = self.programs(tuple(cli.PROGRAMS)[:4])
         self.assertTrue(quietly(cli.main, ["finish", "--dir", str(d), "--report", str(report)])[1])
 
     def test_the_files_are_checked_again_as_they_go_out(self):
@@ -294,7 +367,20 @@ class Hand(Dir):
         if not name:
             self.skipTest("no program for this machine")
         d, report = self.programs()
-        for script, good in (("[ $1 = --version ] && echo cli 1.2.3 && exit; echo 'error [invalid_token]'; exit 2", True),
+        strict = (
+            '[ "$1" = --version ] && echo cli 1.2.3 && exit\n'
+            'seen_room=0\n'
+            'for arg in "$@"; do\n'
+            '  case "$arg" in\n'
+            '    room) seen_room=1 ;;\n'
+            '    --server|--server=*|--home|--home=*|--profile|--profile=*)\n'
+            '      [ "$seen_room" = 1 ] && echo "error: flag after room" && exit 2 ;;\n'
+            '  esac\n'
+            'done\n'
+            '[ "$*" = "--server https://monoid.link room join --name check" ] || { echo "error: unexpected args"; exit 2; }\n'
+            'echo "error [invalid_token]"; exit 2'
+        )
+        for script, good in ((strict, True),
                              ("[ $1 = --version ] && echo cli 1.2.30 && exit; echo 'error [invalid_token]'; exit 2", False),
                              ("[ $1 = --version ] && echo cli 1.2.3 && exit; exit 0", False),
                              ("kill -9 $$", False)):
@@ -302,6 +388,12 @@ class Hand(Dir):
             (d / name).chmod(0o755)
             said, stopped = quietly(cli.main, ["run", "--dir", str(d), "--version", "1.2.3", "--report", str(report)])
             self.assertEqual(stopped, not good, said)
+        (d / name).write_text(f"#!/bin/sh\n{strict}\n", "utf-8")
+        (d / name).chmod(0o755)
+        old = subprocess.run([str(d / name), "room", "join", "--server", "https://monoid.link", "--name", "check"],
+                             input=b"mlk1_AAAA\n", capture_output=True)
+        self.assertNotEqual(old.returncode, 0)
+        self.assertNotIn(b"invalid_token", old.stdout + old.stderr)
 
     def test_a_trial_opens_only_with_its_own_key(self):
         d, report = self.programs()
@@ -352,7 +444,7 @@ class Workflow(unittest.TestCase):
         self.jobs = dict(zip(parts[1::2], parts[2::2]))
 
     def test_jobs(self):
-        self.assertEqual(set(self.jobs), {"build", "linux-arm64", "sign", "darwin-x64", "trial", "release"})
+        self.assertEqual(set(self.jobs), {"build", "linux-arm64", "windows-x64", "sign", "darwin-x64", "trial", "release"})
         self.assertNotIn("actions/cache", "".join(self.jobs.values()))
         for name, job in self.jobs.items():
             self.assertIn("github.ref == 'refs/heads/main'", job, name)
@@ -362,6 +454,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(holds, {
             "build": {"MONOID_LINK_DEPLOY_KEY", "MONOID_LINK_BUNDLE_KEY"},
             "linux-arm64": {"MONOID_LINK_BUNDLE_KEY"},
+            "windows-x64": {"MONOID_LINK_BUNDLE_KEY"},
             "sign": {"MONOID_LINK_BUNDLE_KEY", "MACOS_DEVELOPER_ID_KEYCHAIN_B64_1", "MACOS_DEVELOPER_ID_KEYCHAIN_B64_2", "KEYCHAIN_PASSWORD_AFK"},
             "darwin-x64": {"MONOID_LINK_BUNDLE_KEY"},
             "trial": {"MONOID_LINK_BUNDLE_KEY"},
@@ -380,12 +473,12 @@ class Workflow(unittest.TestCase):
             self.assertIn(" fetch-depth: 2147483647\n", steps[0], name)
 
     def test_every_program_is_started_before_it_goes_out(self):
-        machines = {n: re.search(r"runs-on: (.*)", self.jobs[n])[1] for n in ("linux-arm64", "darwin-x64")}
-        self.assertEqual(machines, {"linux-arm64": "ubuntu-24.04-arm", "darwin-x64": "macos-26-intel"})
+        machines = {n: re.search(r"runs-on: (.*)", self.jobs[n])[1] for n in ("linux-arm64", "windows-x64", "darwin-x64")}
+        self.assertEqual(machines, {"linux-arm64": "ubuntu-24.04-arm", "windows-x64": "windows-latest", "darwin-x64": "macos-26-intel"})
         for name in machines:
             self.assertIn("cli_release.py run ", self.jobs[name], name)
         for name in ("trial", "release"):
-            self.assertIn("needs: [build, linux-arm64, sign, darwin-x64]\n", self.jobs[name], name)
+            self.assertIn("needs: [build, linux-arm64, windows-x64, sign, darwin-x64]\n", self.jobs[name], name)
 
     def test_a_trial_releases_nothing(self):
         self.assertIn("contents: read", self.head)
@@ -406,6 +499,139 @@ class Workflow(unittest.TestCase):
         for name, job in self.jobs.items():
             for script in re.findall(r"^ {8}run: (.*\n(?: {10}.*\n|\n)*)", job, re.M):
                 self.assertNotRegex(script, r"\$\{\{ *(?:github|inputs|secrets)", name)
+
+    def test_release_notes_install_script(self):
+        text = WORKFLOW.read_text("utf-8")
+        self.assertNotIn("not from the GitHub release", text)
+        m = re.search(r"cat <<'NOTES_EOF' > \"\$notes\.tmpl\"\n(.*?)\n {10}NOTES_EOF\n", text, re.S)
+        self.assertIsNotNone(m, "NOTES_EOF template missing")
+        notes = textwrap.dedent(m.group(1)).replace("__VERSION__", "0.1.1").replace("__TAG__", "monoid-link-cli-v0.1.1")
+        self.assertIn("monoid-link-windows-x64.exe", notes)
+        self.assertIn("not code-signed yet", notes)
+        self.assertIn('"$DEST/$OUT"', notes)
+        self.assertIn("UTF8Encoding", notes)
+        self.assertIn("--server https://link.monoid.build room join", notes)
+        self.assertIn("room send <number> -", notes)
+        ps_blocks = re.findall(r"```powershell\n(.*?)```", notes, re.S)
+        self.assertEqual(len(ps_blocks), 2)
+        self.assertNotIn("Get-FileHash", ps_blocks[0])
+        self.assertIn("[System.Security.Cryptography.SHA256]::Create()", ps_blocks[0])
+        blocks = re.findall(r"```sh\n(.*?)```", notes, re.S)
+        self.assertEqual(len(blocks), 1, "install instructions must be a single self-contained sh block")
+        script_tmpl = blocks[0]
+        os_name = platform.system()
+        arch = platform.machine()
+        asset = {
+            ("Darwin", "arm64"): "monoid-link-darwin-arm64",
+            ("Darwin", "x86_64"): "monoid-link-darwin-x64",
+            ("Linux", "aarch64"): "monoid-link-linux-arm64",
+            ("Linux", "arm64"): "monoid-link-linux-arm64",
+            ("Linux", "x86_64"): "monoid-link-linux-x64",
+            ("Linux", "amd64"): "monoid-link-linux-x64",
+        }[(os_name, arch)]
+        payload = b"#!/bin/sh\necho monoid-link 0.1.1\n"
+        good_sum = hashlib.sha256(payload).hexdigest()
+        bad_sum = "0" * 64
+
+        with tempfile.TemporaryDirectory() as tmp:
+            srv_dir = Path(tmp) / "assets"
+            srv_dir.mkdir()
+            (srv_dir / asset).write_bytes(payload)
+
+            class Handler(http.server.SimpleHTTPRequestHandler):
+                def __init__(self, *args, **kwargs):
+                    super().__init__(*args, directory=str(srv_dir), **kwargs)
+
+                def log_message(self, format, *args):
+                    pass
+
+            httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+                script = script_tmpl.replace(
+                    'BASE="https://github.com/AFK-surf/monoid/releases/download/monoid-link-cli-v0.1.1"',
+                    f'BASE="{base_url}"',
+                )
+                self.assertIn(f'BASE="{base_url}"', script)
+
+                # 1. Valid checksum installs and prints version using full path.
+                (srv_dir / "SHA256SUMS").write_text(f"{good_sum}  {asset}\n", encoding="utf-8")
+                home_ok = Path(tmp) / "home-ok"
+                home_ok.mkdir()
+                cwd_ok = Path(tmp) / "cwd-ok"
+                cwd_ok.mkdir()
+                r_ok = subprocess.run(
+                    ["sh", "-eu"],
+                    input=script,
+                    text=True,
+                    capture_output=True,
+                    cwd=cwd_ok,
+                    env={"PATH": os.environ["PATH"], "HOME": str(home_ok)},
+                )
+                self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+                self.assertIn("monoid-link 0.1.1", r_ok.stdout)
+                installed = home_ok / ".local" / "bin" / "monoid-link"
+                self.assertTrue(installed.is_file() and os.access(installed, os.X_OK))
+
+                # 1b. Git Bash uname simulation installs monoid-link.exe.
+                win_payload = b"#!/bin/sh\necho monoid-link 0.1.1\n"
+                win_sum = hashlib.sha256(win_payload).hexdigest()
+                (srv_dir / "monoid-link-windows-x64.exe").write_bytes(win_payload)
+                (srv_dir / "SHA256SUMS").write_text(f"{win_sum}  monoid-link-windows-x64.exe\n", encoding="utf-8")
+                fake_bin = Path(tmp) / "fake-bin"
+                fake_bin.mkdir()
+                fake_uname = fake_bin / "uname"
+                fake_uname.write_text("#!/bin/sh\n[ \"$1\" = -s ] && echo MINGW64_NT-10.0-20348 || echo x86_64\n", encoding="utf-8")
+                fake_uname.chmod(0o755)
+                home_win = Path(tmp) / "home-win"
+                home_win.mkdir()
+                r_win = subprocess.run(
+                    ["sh", "-eu"],
+                    input=script,
+                    text=True,
+                    capture_output=True,
+                    cwd=cwd_ok,
+                    env={"PATH": f"{fake_bin}:{os.environ['PATH']}", "HOME": str(home_win)},
+                )
+                self.assertEqual(r_win.returncode, 0, r_win.stdout + r_win.stderr)
+                self.assertIn("monoid-link 0.1.1", r_win.stdout)
+                self.assertTrue((home_win / ".local" / "bin" / "monoid-link.exe").is_file())
+
+                # 2. Mismatched checksum exits non-zero and installs nothing.
+                (srv_dir / "SHA256SUMS").write_text(f"{bad_sum}  {asset}\n", encoding="utf-8")
+                home_bad = Path(tmp) / "home-bad"
+                home_bad.mkdir()
+                r_bad = subprocess.run(
+                    ["sh", "-eu"],
+                    input=script,
+                    text=True,
+                    capture_output=True,
+                    cwd=cwd_ok,
+                    env={"PATH": os.environ["PATH"], "HOME": str(home_bad)},
+                )
+                self.assertNotEqual(r_bad.returncode, 0)
+                self.assertFalse((home_bad / ".local" / "bin" / "monoid-link").exists())
+
+                # 3. Missing entry in SHA256SUMS exits non-zero and installs nothing.
+                (srv_dir / "SHA256SUMS").write_text(f"{good_sum}  monoid-link-other\n", encoding="utf-8")
+                home_miss = Path(tmp) / "home-miss"
+                home_miss.mkdir()
+                r_miss = subprocess.run(
+                    ["sh", "-eu"],
+                    input=script,
+                    text=True,
+                    capture_output=True,
+                    cwd=cwd_ok,
+                    env={"PATH": os.environ["PATH"], "HOME": str(home_miss)},
+                )
+                self.assertNotEqual(r_miss.returncode, 0)
+                self.assertFalse((home_miss / ".local" / "bin" / "monoid-link").exists())
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
 
 if __name__ == "__main__":

@@ -85,6 +85,7 @@ test "copies stop: a kept copy's handover asks no further keeper, and the next p
   let c_root = kept_root(base + "/c")
   hlt_keep(c_root, ws, a)
   let cp = rsc_make_copies(base + "/c", c, ws, [a, c, ids[0], ids[1]])
+  hrt_no_accept_others(cp)
   let roots : Map[String, String] = Map::new()
   let online : Map[String, Bool] = Map::new()
   for p in ids {
@@ -132,6 +133,7 @@ test "copies stop: of many copies kept for others, none after the one at hand is
   let roster = [here, ids[0], ids[1]]
   for o in origins { hlt_keep(kept_root(base + "/c"), ws, o); roster.push(o) }
   let cp = rsc_make_copies(base + "/c", here, ws, roster)
+  hrt_no_accept_others(cp)
   let read : Map[String, Bool] = Map::new()
   let ask = fn(_w : String, _p : String, r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     // (asked only once the copy it is of was read whole here)

@@ -42,6 +42,9 @@ fn SharedHubLink::duplex_close_stream(self : SharedHubLink, st : HubStream, send
   if send_rst && st.error.is_none() && !st.received_fin {
     self.reset_stream(st, HUB_CANCEL)
   }
+  if !send_rst {
+    st.eof()
+  }
 }
 
 /// Queue decoded/wire receive credit back to the Hub peer as one coalesced `HUB_WIN` per stream.

@@ -149,7 +149,7 @@ test "a struct in text that cannot be read is told once a topic, by the field's 
   let other = "{\"id\":4,\"value\":{\"year\":\"lin\"},\"view\":\"usageRecap\",\"conn\":7}"
   let _ = view_wire(other)
   // (a value of a topic that is no struct is not one that could not be read)
-  let _ = view_wire("{\"id\":4,\"value\":{},\"view\":\"chat\",\"conn\":7}")
+  let _ = view_wire("{\"id\":4,\"value\":{},\"view\":\"notAView\",\"conn\":7}")
   on_view_unread.v = Option::None
   views_unread.v = []
   if once != "usageWorkload buckets.agent" || said.join("|") != once + "|usageRecap year" { panic("told " + said.join("|")) }

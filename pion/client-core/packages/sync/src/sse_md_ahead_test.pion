@@ -128,7 +128,7 @@ fn sma_thread_ev(th : Int, entries : Array[base_codec::Json], eid : String) -> w
 fn sma_open_chat(core : ClientCore, th : Int) -> base_codec::Json {
   let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(SMA_ST)), ("thread", base_codec::json_int(th))] }
   match core.answer_chat_topic(1L, topic, core.own_topic_host()) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(ev) => st_ev_json(ev)
     _ => panic("sse_md_ahead: no chat value for thread " + th.to_string())
   }
 }

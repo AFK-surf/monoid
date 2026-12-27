@@ -223,40 +223,42 @@ fn recap_build_render_sig(
 /// Strict multi-account guard: returns `Option::None` whenever `ws_id == ""` (never borrows
 /// a sole signed-in account), and otherwise only matches the group owning `ws_id` or an account
 /// matching `ws_email`.
-fn recap_viewer_account(src : sfbase::Source, ws_id : String, ws_email : String) -> Option[codec::Json] {
+fn recap_viewer_account(src : sfbase::Source, ws_id : String, ws_email : String) -> (String, String, String) {
   if ws_id == "" {
-    return Option::None
+    return ("", "", "")
   }
   let empty_args = collections::ordered_map_new()
-  match src.topic("workspaces", empty_args).get().value {
-    Some(codec::Json::Array(groups)) => {
-      for g in groups {
-        let acct = settings::field(Some(g), "account")
-        if acct is Some(_) {
-          for w in settings::items(Some(g), "workspaces") {
-            if settings::text(Some(w), "id") == ws_id {
-              return acct
+  match sfbase::workspaces_view_of(src.topic("workspaces", empty_args).get().value) {
+    Some(wv) => {
+      for g in wv.accounts.items {
+        let a = g.account
+        if a.sub != "" || a.email != "" || a.name != "" {
+          for w in g.workspaces.items {
+            if w.id == ws_id {
+              return (a.name, a.email, a.sub)
             }
           }
         }
       }
     }
-    _ => ()
+    None => ()
   }
   let want_email = recap_ascii_lower(words::js_space_trim(ws_email))
   if want_email != "" {
     match src.topic("accounts", empty_args).get().value {
       Some(codec::Json::Array(accts)) => {
         for a in accts {
-          if recap_ascii_lower(words::js_space_trim(settings::text(Some(a), "email"))) == want_email {
-            return Some(a)
+          let email = settings::text(Some(a), "email")
+          if recap_ascii_lower(words::js_space_trim(email)) == want_email {
+            let id = settings::text(Some(a), "id")
+            return (settings::text(Some(a), "name"), email, if id != "" { id } else { settings::text(Some(a), "sub") })
           }
         }
       }
       _ => ()
     }
   }
-  Option::None
+  ("", "", "")
 }
 
 ///|
@@ -272,17 +274,15 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
   let ws_t = src.topic("workspaces", empty_args).get()
   let prefs_pending = prefs_t.value is Option::None && prefs_t.error is Option::None
   let ws_topic_pending = ws_t.value is Option::None && ws_t.error is Option::None
-  let ws_confirmed_empty = match ws_t.value {
-    Some(codec::Json::Array(arr)) => arr.is_empty()
-    _ => false
+  let ws_confirmed_empty = match sfbase::workspaces_view_of(ws_t.value) {
+    Some(wv) => wv.accounts.length() == 0
+    None => false
   }
   let workspace_pending = ws_id == "" && (prefs_pending || ws_topic_pending || (!ws_answered && !ws_confirmed_empty) || sfbase::window_workspace_pin() != "")
-  let me = recap_viewer_account(src, ws_id, ws_email)
-  let raw_me_name = settings::text(me, "name")
-  let acct_email = words::js_space_trim(settings::text(me, "email"))
+  let (raw_me_name, me_email, me_id) = recap_viewer_account(src, ws_id, ws_email)
+  let acct_email = words::js_space_trim(me_email)
   let trimmed_email = if acct_email != "" { acct_email } else { ws_email }
-  let raw_id = words::js_space_trim(settings::text(me, "id"))
-  let trimmed_id = if raw_id != "" { raw_id } else { words::js_space_trim(settings::text(me, "sub")) }
+  let trimmed_id = words::js_space_trim(me_id)
   let me_key = if trimmed_email != "" {
     recap_ascii_lower(trimmed_email)
   } else {

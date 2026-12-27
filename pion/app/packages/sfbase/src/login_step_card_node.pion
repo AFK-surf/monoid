@@ -206,8 +206,8 @@ pub fn login_code_node(p : view::View, code : () -> String, copy : (String) -> U
 
 ///|
 /// A step's button (StepButton), as `s` says it now: the card's width, solid while it is the next thing to do, a plain
-/// grey one once it has been, lit under the hand; a spinner while it is under way, ↗ for a page opened elsewhere; the
-/// other ways in a ⋯ beside it.
+/// grey one once it has been, lit under the hand; its words, and ↗ after them for a page opened elsewhere; a spinner in
+/// their place while it is under way (sf's words_at_work_node); the other ways in a ⋯ beside it.
 pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
   let in_sheet = p.lent(lc_in_sheet_lent).unwrap_or(false)
   let comma_made = sf::comma_look_now()
@@ -262,9 +262,19 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
         |> ignore
       }
       let ink = fn() { if s().solid { sf::theme().p.on_primary } else { sf::theme().p.text } }
-      b.show(fn() { s().busy }, fn(x) { sf::spinner_node(x, size=login_spin, arc=ink, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore }, loc="src/sfbase/login_step_card_node.pion@stillfail")
-      sf::words_node(b, fn() { s().label }, fn() { if s().solid { login_step_words_solid } else { login_step_words } }, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
-      b.show(fn() { s().external }, fn(x) { sf::icon_node(x, "arrow-up-right", login_icon, .By(ink), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      let style = fn() { if s().solid { login_step_words_solid } else { login_step_words } }
+      let said = b.box(fn(k) {
+        k
+        .row(.Is(true), loc="src/sfbase/login_step_card_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfbase/login_step_card_node.pion@stillfail")
+        .gap(.Is(ui::Space::S1_5.px()), loc="src/sfbase/login_step_card_node.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfbase/login_step_card_node.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfbase/login_step_card_node.pion@stillfail")
+        |> ignore
+        sf::words_node(k, fn() { s().label }, style, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
+        k.show(fn() { s().external }, fn(x) { sf::icon_node(x, "arrow-up-right", login_icon, .By(ink), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      sf::words_at_work_node(b, said, fn() { s().busy }, style, loc="src/sfbase/login_step_card_node.pion@stillfail")
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     |> ignore
   }
@@ -363,20 +373,9 @@ pub fn login_paste_node(x : view::View, lead : () -> LoginSaid, step : () -> Log
           login_done_round
         }
         sf::style_node(go, fn() { (if sf::lit_node(go) && !busy() { lc_done_lit() } else { login_done }).then(done_round) }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
-        // busy: a spinner over its word, as wide as before
-        sf::words_node(go, fn() { sf::t("web-main.logins.finish") }, fn() { login_done_words }, loc="src/sfbase/login_step_card_node.pion@stillfail").alpha(.By(fn() {
-          if busy() {
-            0.0
-          } else {
-            1.0
-          }
-        }), loc="src/sfbase/login_step_card_node.pion@stillfail")
-        |> ignore
-        go.show(busy, fn(s) {
-          s.over(.Is(true), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
-          sf::style_node(s, fn() { login_done_spin }, loc="src/sfbase/login_step_card_node.pion@stillfail")
-          sf::spinner_node(s, size=login_spin, arc=fn() { sf::theme().p.on_primary }, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
-        }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+        let style = fn() { login_done_words }
+        let done = sf::words_node(go, fn() { sf::t("web-main.logins.finish") }, style, loc="src/sfbase/login_step_card_node.pion@stillfail")
+        sf::words_at_work_node(go, done, busy, style, loc="src/sfbase/login_step_card_node.pion@stillfail")
       }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
@@ -656,10 +655,6 @@ pub fn step_card_node(v : view::View, title : () -> String, line : () -> String,
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: lc_done_lit
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: login_done_spin
 
 ///|
 // kept across runs: a value (no field of it changes)

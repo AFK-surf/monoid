@@ -4,9 +4,9 @@ import "sfreplay"
 import "ui"
 
 // 51-sheets-sinking (e2e/traces/sheets-sinking.trace): what leaves is only drawn: the workspaces' sheet let go of (its
-// scrim tapped), the bar's 文件 tapped under it as it sinks opens 文件; then the chat's own sheet (ⓘ) let go of, and
-// the composer tapped through it as it goes down takes the words, sent; nothing of the sheet was tapped on the way (no
-// chat.pin asked).
+// scrim tapped), the bar's Profile tapped under it as it sinks opens Profile; then the chat's own sheet (ⓘ) let go of,
+// and the composer tapped through it as it goes down takes the words, sent; nothing of the sheet was tapped on the way
+// (no chat.pin asked).
 
 ///|
 test "51-sheets-sinking" {
@@ -20,10 +20,10 @@ test "51-sheets-sinking" {
     f.see("切换 workspace", loc="src/sfreplay/flows/sheets_sinking_test.mbt:15:5-15:26@stillfail")
     f.run_for(ui::move_most_ms)
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/sheets_sinking_test.mbt:17:5-17:33@stillfail")
-    // its outside tapped below the top popover: it closes, only drawn; the bar's 文件 tapped under it as it goes
+    // its outside tapped below the top popover: it closes, only drawn; the bar's Profile tapped under it as it goes
     f.tap_at(195.0, 700.0)
-    f.tap("icon:folder", loc="src/sfreplay/flows/sheets_sinking_test.mbt:20:5-20:25@stillfail")
-    f.see("=文件", loc="src/sfreplay/flows/sheets_sinking_test.mbt:21:5-21:17@stillfail")
+    f.tap("icon:quota", loc="src/sfreplay/flows/sheets_sinking_test.mbt:20:5-20:25@stillfail")
+    f.see("=Profile", loc="src/sfreplay/flows/sheets_sinking_test.mbt:21:5-21:17@stillfail")
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/sheets_sinking_test.mbt:22:5-22:33@stillfail")
     f.gone("切换 workspace", loc="src/sfreplay/flows/sheets_sinking_test.mbt:23:5-23:27@stillfail")
     f.run_for(ui::move_most_ms)
@@ -44,10 +44,10 @@ test "51-sheets-sinking" {
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/sheets_sinking_test.mbt:39:5-39:33@stillfail")
     f.see("穿过下去的面板 082939", loc="src/sfreplay/flows/sheets_sinking_test.mbt:40:5-40:28@stillfail")
     f.gone("正在发送", loc="src/sfreplay/flows/sheets_sinking_test.mbt:41:5-41:19@stillfail")
-    // the test station's agent answers with a failure (no model there), its notice offering 重试 (its session to go
-    // again: message.mbt's notice_after, before 上报): looked for, so the run ends once it is in, as the replay does
-    // (else whether its row was built before the end is the run's luck)
-    f.see("重试", loc="src/sfreplay/flows/sheets_sinking_test.mbt:45:5-45:16@stillfail")
+    // the test station's agent stops without posting (no model there), its notice offering 继续 (its session to go on):
+    // looked for, so the run ends once it is in, as the replay does (else whether its row was built before the end is
+    // the run's luck)
+    f.see("继续", loc="src/sfreplay/flows/sheets_sinking_test.mbt:45:5-45:16@stillfail")
     f.end()
   })
 }

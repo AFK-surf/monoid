@@ -23,7 +23,7 @@ fn cm_make_agent(compactions : Option[Int], times : Array[Double]) -> CardAgent 
     }
     sess_fields.push(("compactionTimes", base_codec::json_arr(arr)))
   }
-  CardAgent::{ status: "", session: session_state::raw_session(base_codec::json_obj(sess_fields)), turns: [], jobs: [], attention: [] }
+  CardAgent::{ status: "", session: session_state::raw_session(base_codec::json_obj(sess_fields)), turns: [], jobs: [], attention: core_bus::Rows::of([]) }
 }
 
 fn cm_live_usage() -> base_codec::Json {

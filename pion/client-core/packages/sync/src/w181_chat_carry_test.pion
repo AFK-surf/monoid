@@ -211,7 +211,7 @@ test "w181 restore releases another row of the same thread or session into the w
     c.settle_missing_restore(pa_station(0), "s0c0", cur, drop, kept)
     let start = s.ran.length()
     let value = w181_read(c)
-    gp_must(co_ran(s, start, "FROM chat INDEXED BY chat_recent") > 0, "must read the window again")
+    gp_must(co_ran(s, start, "FROM chat INDEXED BY chat_recent") == 0, "undo re-inserts incrementally with 0 window SQL")
     gp_must(value.contains("\"id\":\"s0c1\""), mode + " sibling visible")
     w181_cold(c, value)
     s.dispose()

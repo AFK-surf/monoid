@@ -58,8 +58,18 @@ fn kept_dot_before(a : KeptDot, b : KeptDot) -> Int {
   if a.actor < b.actor { -1 } else if a.actor > b.actor { 1 } else if a.counter < b.counter { -1 } else if a.counter > b.counter { 1 } else { 0 }
 }
 
-/// A kept entry of `dots` (`keptOfDots`): by actor then counter, one of each (the later time, the further read), its
-/// `at` and `seq` made of them.
+/// Newer dot first (at desc, seq desc with none below 0, counter desc, actor desc), matching `shared/inbox-state.ts` `dotNewer`.
+fn kept_dot_newer(a : KeptDot, b : KeptDot) -> Int {
+  if a.at != b.at { return if a.at > b.at { -1 } else { 1 } }
+  let sa = match a.seq { Some(q) => q; None => -1L }
+  let sb = match b.seq { Some(q) => q; None => -1L }
+  if sa != sb { return if sa > sb { -1 } else { 1 } }
+  if a.counter != b.counter { return if a.counter > b.counter { -1 } else { 1 } }
+  if a.actor > b.actor { -1 } else if a.actor < b.actor { 1 } else { 0 }
+}
+
+/// A kept entry of `dots` (`keptOfDots`): by actor then counter, one of each (the later time, the further read),
+/// bounded to `INBOX_STATE_DOTS_MOST` newest dots so merges always pass `inbox_state_of`, its `at` and `seq` made of them.
 fn inbox_kept_of_dots(dots : Array[KeptDot]) -> InboxKept {
   let sorted : Array[KeptDot] = []
   for d in dots {
@@ -86,13 +96,38 @@ fn inbox_kept_of_dots(dots : Array[KeptDot]) -> InboxKept {
       out.push(d)
     }
   }
+  let mut kept = out
+  if kept.length() > INBOX_STATE_DOTS_MOST {
+    let by_new : Array[KeptDot] = []
+    for d in kept {
+      by_new.push(d)
+      let mut at = by_new.length() - 1
+      while at > 0 && kept_dot_newer(d, by_new[at - 1]) < 0 {
+        by_new[at] = by_new[at - 1]
+        at -= 1
+      }
+      by_new[at] = d
+    }
+    let top : Array[KeptDot] = []
+    for i in 0..<INBOX_STATE_DOTS_MOST {
+      let d = by_new[i]
+      top.push(d)
+      let mut at = top.length() - 1
+      while at > 0 && kept_dot_before(d, top[at - 1]) < 0 {
+        top[at] = top[at - 1]
+        at -= 1
+      }
+      top[at] = d
+    }
+    kept = top
+  }
   let mut at = 0L
   let mut seq : Option[Int64] = None
-  for d in out {
+  for d in kept {
     if d.at > at { at = d.at }
     match d.seq { Some(q) => seq = match seq { Some(x) if x >= q => Some(x); _ => Some(q) }; None => () }
   }
-  InboxKept::{at:at,seq:seq,dots:out}
+  InboxKept::{at:at,seq:seq,dots:kept}
 }
 
 fn inbox_dismissed_json(e : InboxDismissed) -> base_codec::Json {

@@ -64,7 +64,7 @@ fn join(xs : Array[String], sep : String) -> String {
 /// Every grant of the manifest, one line each, in a fixed order. Tiers: 0 an ephemeral display
 /// (a message card); 1 what stays inside the workspace (schedule hooks, resident views, KV,
 /// workspace reads, providers); 2 what reaches out or acts (network, injected secrets, tools,
-/// hooks, schedule signals, an external-identity connect); 3 privileged (raw secrets, private
+/// hooks, schedule signals, an external-identity connect, a member's own chat); 3 privileged (raw secrets, private
 /// networks, claimed identities).
 pub fn permissions(m : Manifest) -> Array[Permission] {
   let out : Array[Permission] = []
@@ -101,6 +101,8 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
     out.push(perm("hooks.events", c.hook_events, Tier::Tier2Networked, "接收工作区事件：" + join(c.hook_events, "、")))
   }
   match c.provider {
+    Some("runtime") =>
+    out.push(perm("provider", ["runtime"], Tier::Tier2Networked, "接入外部智能体运行时（可读写智能体会话输入输出）"))
     Some(k) => out.push(perm("provider", [k], Tier::Tier1PureWorkspace, "作为集成提供方：" + k))
     None => ()
   }
@@ -126,18 +128,34 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
     out.push(perm("net.private_ip", [], Tier::Tier3Privileged, "可访问内网私有地址"))
   }
   for s in caps.secrets {
-    match s.inject {
-      Some(i) =>
+    match (s.inject, s.signin) {
+      (Some(i), Some(g)) =>
+      out.push(perm("secret.signin", [s.key, s.label, g.site, join(i.hosts, ",")], Tier::Tier2Networked, "让每个人用自己的账号登录 " + g.site + "（登录只留在本人的设备上，仅由宿主代为发往 " + join(i.hosts, "、") + "，插件和其他成员都看不到）"))
+      (Some(i), None) =>
       out.push(perm("secret.inject", [s.key, s.label, join(i.hosts, ",")], Tier::Tier2Networked, "使用密钥「" + s.label + "」（仅由宿主代为发往 " + join(i.hosts, "、") + "，插件看不到明文）"))
-      None => out.push(perm("secret.raw", [s.key, s.label], Tier::Tier3Privileged, "读取密钥「" + s.label + "」明文"))
+      (None, _) => out.push(perm("secret.raw", [s.key, s.label], Tier::Tier3Privileged, "读取密钥「" + s.label + "」明文"))
     }
   }
   match c.connect {
     Some(cc) =>
-    if cc.identity_mode == "claimed" {
+    if cc.identity_mode == "workspace" {
+      out.push(perm("connect.workspace", [cc.kind], Tier::Tier3Privileged, "信任 " + cc.kind + " 的所有频道、群聊和私聊。每个对话内所有人共享上下文，均可使用工作区工具（含终端和文件）"))
+    } else if cc.identity_mode == "claimed" {
       out.push(perm("connect.identity_claim", [cc.kind], Tier::Tier3Privileged, "连接 " + cc.kind + "，并可把外部用户认作工作区成员"))
     } else {
       out.push(perm("connect", [cc.kind], Tier::Tier2Networked, "连接 " + cc.kind + "（外部用户以 plugin:" + m.id + ":<uid> 身份出现）"))
+    }
+    None => ()
+  }
+  match c.chat {
+    Some(ch) => {
+      let said : Array[String] = []
+      let shown : Array[String] = []
+      for w in ch.wake {
+        said.push(w.key)
+        shown.push("「" + w.said("zh") + "」")
+      }
+      out.push(perm("chat", said, Tier::Tier2Networked, "由成员接到自己的聊天里运行" + (if shown.length() > 0 { "，可用这些固定的话唤醒那里的智能体：" + join(shown, "、") } else { "" })))
     }
     None => ()
   }

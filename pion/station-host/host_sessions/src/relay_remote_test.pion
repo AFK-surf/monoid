@@ -1140,7 +1140,7 @@ test "T18 relay_remote: end-to-end two-station discovery, route install, and unm
   let mut begun_ts = ""
   let prev_slack = env_get(w, "STILLFAIL_SLACK_API")
   let slack_url = "http://127.0.0.1:" + port.to_string()
-  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), slack_url.as_cstr(), 1)
+  let _ = unsafe { setenv("STILLFAIL_SLACK_API".as_cstr(), slack_url.as_cstr(), 1) }
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       while srv_stop.load() == 0 {
@@ -1175,7 +1175,7 @@ test "T18 relay_remote: end-to-end two-station discovery, route install, and unm
       Err(e) => panic("holder execute_connect_call begin failed: " + e)
     }
   })
-  match prev_slack { Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }; None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) } }
+  match prev_slack { Some(v) => { let _ = unsafe { setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) } }; None => { let _ = unsafe { unsetenv("STILLFAIL_SLACK_API".as_cstr()) } } }
   debug_assert(begun_ts == "1800.1", "holder begin returned mock Slack ts")
   let route_peer = match holder_db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3", [base_codec::json_str("sl-peer"), base_codec::json_str("C_CHAIN"), base_codec::json_str("1800.1")]) {
     Ok(Some(r)) => match sql_db::row_val(r, "station") { Str(s) => s; _ => "" }
@@ -1310,6 +1310,22 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
         }
       }
     })
+    // Six answerers, one a remote, wait for what the dispatch below hands them.
+    let asked : Channel[(String, host_mesh::Reply)] = Channel::new(6)
+    for _ in 0..<6 {
+      spawn(s, fn() -> Unit {
+        let (vid, reply) = match asked.recv() { Some(a) => a; None => return }
+        let _ = wave_gate.recv_timeout(5000L)
+        inflight.with_lock(fn(st) { st[0] = st[0] - 1 })
+        let body = base_codec::json_obj([("result", base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str("C_" + vid)), ("name", base_codec::json_str("c")), ("kind", base_codec::json_str("channel"))]),
+        ]))])
+        reply.tell(Ok(host_mesh::PeerAnswer::of(body, None)))
+        if remote_done_cnt.fetch_add(1) + 1 == 6 && loc2_done.load() == 1 {
+          let _ = hang_release.send(())
+        }
+      })
+    }
     let got_all = relay_places_collect_async(
       w,
       groups,
@@ -1320,7 +1336,6 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
       None,
       timeout_ms=5000L,
       dispatch_remote=Some(fn(_idx, v, reply) {
-        let vid = v.id
         inflight.with_lock(fn(st) {
           st[0] = st[0] + 1
           if st[0] > st[1] { st[1] = st[0] }
@@ -1329,22 +1344,13 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
         if arr == 4 {
           for _ in 0..<6 { let _ = wave_gate.send(()) }
         }
-        spawn(s, fn() -> Unit {
-          let _ = wave_gate.recv_timeout(5000L)
-          inflight.with_lock(fn(st) { st[0] = st[0] - 1 })
-          let body = base_codec::json_obj([("result", base_codec::json_arr([
-            base_codec::json_obj([("id", base_codec::json_str("C_" + vid)), ("name", base_codec::json_str("c")), ("kind", base_codec::json_str("channel"))]),
-          ]))])
-          reply.tell(Ok(host_mesh::PeerAnswer::of(body, None)))
-          if remote_done_cnt.fetch_add(1) + 1 == 6 && loc2_done.load() == 1 {
-            let _ = hang_release.send(())
-          }
-        })
+        let _ = asked.send((v.id, reply))
         Ok(true)
       }),
       local_hook=Some(hook_ch),
       read_pool=Some(read_pool),
     )
+    asked.close()
     hook_stop.store(1)
     hook_ch.close()
     host_runtime::cancel(pool_stop)
@@ -1415,7 +1421,7 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
   let feishu_fast_hits = AtomicInt::new(0)
   let prev_slack2 = env_get(w, "STILLFAIL_SLACK_API")
   let mock_base = "http://127.0.0.1:" + port.to_string()
-  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), mock_base.as_cstr(), 1)
+  let _ = unsafe { setenv("STILLFAIL_SLACK_API".as_cstr(), mock_base.as_cstr(), 1) }
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       while srv_stop.load() == 0 {
@@ -1483,7 +1489,7 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
     debug_assert(post_res == Err("Slack post returned no ts"), "slack_call_post returns no-ts error instead of nothing to post")
     debug_assert(match r_500_arch { Err(e) => e.contains("HTTP 500") && !e.contains("connect_refused:") && !is_relay_definite_refusal_err(e); Ok(_) => false }, "HTTP 500 with is_archived body must not be connect_refused")
   })
-  match prev_slack2 { Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }; None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) } }
+  match prev_slack2 { Some(v) => { let _ = unsafe { setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) } }; None => { let _ = unsafe { unsetenv("STILLFAIL_SLACK_API".as_cstr()) } } }
 
   // 3. P1-1 & P1-3: Mixed-version holder replies with `refused: true`:
   // bare "nothing to post", "Slack post returned no ts", and bare "slack chat.postMessage: is_archived" -> RemoteFailUnknown (504);
@@ -1661,7 +1667,7 @@ test "T20 relay_remote: open timeout preserves places, Slack multi-segment route
   let cancel_429_seen : Channel[Unit] = Channel::new(1)
   let prev_slack = env_get(w, "STILLFAIL_SLACK_API")
   let mock_base = "http://127.0.0.1:" + port.to_string()
-  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), mock_base.as_cstr(), 1)
+  let _ = unsafe { setenv("STILLFAIL_SLACK_API".as_cstr(), mock_base.as_cstr(), 1) }
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       while srv_stop.load() == 0 {
@@ -1788,6 +1794,166 @@ test "T20 relay_remote: open timeout preserves places, Slack multi-segment route
     if wake >= 0 { tcp_close(w, wake) }
   })
   r6_db.close()
-  match prev_slack { Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }; None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) } }
+  match prev_slack { Some(v) => { let _ = unsafe { setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) } }; None => { let _ = unsafe { unsetenv("STILLFAIL_SLACK_API".as_cstr()) } } }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// T21: Multi-segment Feishu partial begin (`FeishuBeginAfterPost`) records `connect_threads` for routed
+// group/topic chats (matching Slack P1-4 parity) while skipping flat DMs and unrouted begin calls.
+test "T21 relay_remote: Feishu partial begin route_failed installs connect_threads for routed chats" (w : World) {
+  station_sys::set_world(w)
+  let data = rr_test_dir("t21")
+  let fs_entry = base_codec::json_obj([
+    ("id", base_codec::json_str("fs-r6")),
+    ("kind", base_codec::json_str("feishu")),
+    ("mode", base_codec::json_str("routed")),
+    ("workspace", base_codec::json_str("ws_1")),
+    ("enabled", base_codec::json_bool(true)),
+    ("feishu", base_codec::json_obj([
+      ("appId", base_codec::json_str("cli_r6")),
+      ("appSecret", base_codec::json_str("sec_r6")),
+      ("domain", base_codec::json_str("feishu")),
+      ("threads", base_codec::json_bool(true)),
+      ("directThreads", base_codec::json_bool(false)),
+    ])),
+  ])
+  let fs_dt_entry = base_codec::json_obj([
+    ("id", base_codec::json_str("fs-r6-dt")),
+    ("kind", base_codec::json_str("feishu")),
+    ("mode", base_codec::json_str("routed")),
+    ("workspace", base_codec::json_str("ws_1")),
+    ("enabled", base_codec::json_bool(true)),
+    ("feishu", base_codec::json_obj([
+      ("appId", base_codec::json_str("cli_r6_dt")),
+      ("appSecret", base_codec::json_str("sec_r6_dt")),
+      ("domain", base_codec::json_str("feishu")),
+      ("threads", base_codec::json_bool(true)),
+      ("directThreads", base_codec::json_bool(true)),
+    ])),
+  ])
+  let fs_cfg = base_codec::json_stringify(base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws_1")),
+    ("connects", base_codec::json_arr([fs_entry, fs_dt_entry])),
+  ]))
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", fs_cfg.to_bytes(), mode=384), "write fs-r6 config")
+
+  let sb = StringBuilder()
+  for _ in 0..<6000 { sb.write_string("a") }
+  sb.write_string("\n\nb")
+  let two_seg_msg = sb.to_string()
+  debug_assert(station_connects::feishu_text_posts(two_seg_msg).length() >= 2, "two_seg_msg splits into >= 2 Feishu posts")
+
+  let r6_db = rr_test_db(data)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen mock feishu")
+  let port = tcp_local_port(w, lfd)
+  let mock_base = "http://127.0.0.1:" + port.to_string()
+  let srv_stop = AtomicInt::new(0)
+  let route_of = fn(conn : String, ch : String, tts : String) -> String {
+    match r6_db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3", [base_codec::json_str(conn), base_codec::json_str(ch), base_codec::json_str(tts)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "station") { Str(st) => st; _ => "" }
+      _ => ""
+    }
+  }
+  let make_begin_req = fn(conn : String, target : String, routed : Bool) -> base_codec::Json {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("method", base_codec::json_str("connect.call")),
+      ("workspace", base_codec::json_str("ws_1")),
+      ("connect", base_codec::json_obj([("id", base_codec::json_str(conn)), ("origin", base_codec::json_str("st-holder"))])),
+      ("op", base_codec::json_str("begin")),
+      ("args", base_codec::json_arr([base_codec::json_str(target), base_codec::json_str(two_seg_msg)])),
+    ]
+    if routed { fs.push(("routed", base_codec::json_bool(true))) }
+    base_codec::json_obj(fs)
+  }
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while srv_stop.load() == 0 {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if srv_stop.load() != 0 { tcp_close(w, cfd); break }
+        let (first_line, req_body) = rr_read_http_req(w, cfd)
+        let b = if first_line.contains("/tenant_access_token/") {
+          "{\"code\":0,\"tenant_access_token\":\"t-r6\",\"expire\":7200}"
+        } else if first_line.contains("GET /open-apis/im/v1/chats/oc_topic_multi") {
+          "{\"code\":0,\"data\":{\"chat_mode\":\"topic\",\"group_message_type\":\"thread\"}}"
+        } else if first_line.contains("GET /open-apis/im/v1/chats/") {
+          "{\"code\":0,\"data\":{\"chat_mode\":\"group\",\"group_message_type\":\"chat\"}}"
+        } else if first_line.contains("/om_grp_1/reply") {
+          "{\"code\":230001,\"msg\":\"channel_archived\"}"
+        } else if first_line.contains("/om_top_1/reply") {
+          "{\"code\":230001,\"msg\":\"topic_closed\"}"
+        } else if first_line.contains("/om_dmt_1/reply") {
+          "{\"code\":230001,\"msg\":\"dm_thread_failed\"}"
+        } else if first_line.contains("/om_unr_1/reply") {
+          "{\"code\":230001,\"msg\":\"unrouted_failed\"}"
+        } else if req_body.contains("oc_dm_flat") {
+          "{\"code\":230001,\"msg\":\"dm_failed\"}"
+        } else if req_body.contains("ou_flat_user") {
+          "{\"code\":0,\"data\":{\"message_id\":\"om_dm_1\",\"chat_id\":\"oc_dm_flat\"}}"
+        } else if req_body.contains("ou_threaded_user") {
+          "{\"code\":0,\"data\":{\"message_id\":\"om_dmt_1\",\"chat_id\":\"oc_dm_threaded\"}}"
+        } else if req_body.contains("oc_topic_multi") {
+          "{\"code\":0,\"data\":{\"message_id\":\"om_top_1\",\"chat_id\":\"oc_topic_multi\",\"thread_id\":\"omt_top_1\"}}"
+        } else if req_body.contains("oc_unrouted") {
+          "{\"code\":0,\"data\":{\"message_id\":\"om_unr_1\",\"chat_id\":\"oc_unrouted\"}}"
+        } else if req_body.contains("oc_multi") {
+          "{\"code\":0,\"data\":{\"message_id\":\"om_grp_1\",\"chat_id\":\"oc_multi\"}}"
+        } else {
+          "{\"code\":404,\"msg\":\"unexpected mock path\"}"
+        }
+        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        let _ = tcp_write(w, cfd, resp)
+        tcp_close(w, cfd)
+      }
+      tcp_close(w, lfd)
+    })
+
+    // 1. Routed regular group chat: chunk 1 posts om_grp_1, chunk 2 fails -> route_failed + connect_threads recorded.
+    let r_grp = execute_connect_call(Some(w), data, "st-holder", Some("ws_1"), "st-req", "ws_1", None, None, Mutex::new(Map::new()), make_begin_req("fs-r6", "oc_multi", true), feishu_base=mock_base)
+    debug_assert(match r_grp {
+      Err(e) => match decode_relay_route_failed_err(e) { Some((ch, tts, ts, err)) => ch == "oc_multi" && tts == "om_grp_1" && ts == "om_grp_1" && err.contains("channel_archived"); None => false }
+      Ok(_) => false
+    }, "T21: routed Feishu group partial failure returns route_failed")
+    debug_assert(route_of("fs-r6", "oc_multi", "om_grp_1") == "st-req", "T21: routed Feishu group partial failure records connect_threads route")
+
+    // 2. Routed topic group chat: chunk 1 posts om_top_1 in omt_top_1, chunk 2 fails -> route_failed + connect_threads recorded.
+    let r_top = execute_connect_call(Some(w), data, "st-holder", Some("ws_1"), "st-req", "ws_1", None, None, Mutex::new(Map::new()), make_begin_req("fs-r6", "oc_topic_multi", true), feishu_base=mock_base)
+    debug_assert(match r_top {
+      Err(e) => match decode_relay_route_failed_err(e) { Some((ch, tts, ts, err)) => ch == "oc_topic_multi" && tts == "omt_top_1" && ts == "om_top_1" && err.contains("topic_closed"); None => false }
+      Ok(_) => false
+    }, "T21: routed Feishu topic partial failure returns route_failed")
+    debug_assert(route_of("fs-r6", "oc_topic_multi", "omt_top_1") == "st-req", "T21: routed Feishu topic partial failure records connect_threads route")
+
+    // 3. Flat DM (directThreads=false): chunk 2 fails -> route_failed, but MUST NOT record connect_threads route.
+    let r_dm = execute_connect_call(Some(w), data, "st-holder", Some("ws_1"), "st-req", "ws_1", None, None, Mutex::new(Map::new()), make_begin_req("fs-r6", "ou_flat_user", true), feishu_base=mock_base)
+    debug_assert(match r_dm {
+      Err(e) => match decode_relay_route_failed_err(e) { Some((ch, tts, ts, err)) => ch == "oc_dm_flat" && tts == "om_dm_1" && ts == "om_dm_1" && err.contains("dm_failed"); None => false }
+      Ok(_) => false
+    }, "T21: flat Feishu DM partial failure returns route_failed")
+    debug_assert(route_of("fs-r6", "oc_dm_flat", "om_dm_1") == "", "T21: flat Feishu DM partial failure must not record connect_threads route")
+
+    // 4. Threaded DM (directThreads=true): chunk 1 posts om_dmt_1, chunk 2 fails -> route_failed + connect_threads recorded.
+    let r_dmt = execute_connect_call(Some(w), data, "st-holder", Some("ws_1"), "st-req", "ws_1", None, None, Mutex::new(Map::new()), make_begin_req("fs-r6-dt", "ou_threaded_user", true), feishu_base=mock_base)
+    debug_assert(match r_dmt {
+      Err(e) => match decode_relay_route_failed_err(e) { Some((ch, tts, ts, err)) => ch == "oc_dm_threaded" && tts == "om_dmt_1" && ts == "om_dmt_1" && err.contains("dm_thread_failed"); None => false }
+      Ok(_) => false
+    }, "T21: threaded Feishu DM partial failure returns route_failed")
+    debug_assert(route_of("fs-r6-dt", "oc_dm_threaded", "om_dmt_1") == "st-req", "T21: threaded Feishu DM partial failure records connect_threads route")
+
+    // 5. Unrouted begin call (routed omitted): chunk 2 fails -> route_failed, but MUST NOT record connect_threads route.
+    let r_unr = execute_connect_call(Some(w), data, "st-holder", Some("ws_1"), "st-req", "ws_1", None, None, Mutex::new(Map::new()), make_begin_req("fs-r6", "oc_unrouted", false), feishu_base=mock_base)
+    debug_assert(match r_unr {
+      Err(e) => match decode_relay_route_failed_err(e) { Some((ch, tts, ts, err)) => ch == "oc_unrouted" && tts == "om_unr_1" && ts == "om_unr_1" && err.contains("unrouted_failed"); None => false }
+      Ok(_) => false
+    }, "T21: unrouted Feishu group partial failure returns route_failed")
+    debug_assert(route_of("fs-r6", "oc_unrouted", "om_unr_1") == "", "T21: unrouted Feishu partial failure must not record connect_threads route")
+
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  r6_db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

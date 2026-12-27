@@ -22,12 +22,10 @@ import "view"
 ///|
 /// A web link's card (web_peek's) over `row` (what draws it: the node the pointer rests on, what is pressed) while a
 /// mouse rests on it, as the link's station `station` reads it (`href` the link, `words` what the row says of it, as
-/// they are now): opened at its `side` (under it, else beside a list it would cover: a chat's things'); `peek` the kind
-/// the core says it is (pull, issue) while it is read, its bones that one's then. Nothing for what is no web link, nor
-/// from a station not known.
-pub fn web_peek_node(row : view::View, src : sfbase::Source, station : String, href : () -> String, words : () -> String, side? : view::Side, peek? : () -> String) -> Unit {
+/// they are now): opened at its `side` (under it, else beside a list it would cover: a chat's things'), a page's tile
+/// while it is read. Nothing for what is no web link, nor from a station not known.
+pub fn web_peek_node(row : view::View, src : sfbase::Source, station : String, href : () -> String, words : () -> String, side? : view::Side) -> Unit {
   let side = match side { Some(v2) => v2, None => .Bottom }
-  let peek = match peek { Some(v2) => v2, None => fn() { "" } }
 
   if station == "" {
     return
@@ -70,16 +68,11 @@ pub fn web_peek_node(row : view::View, src : sfbase::Source, station : String, h
       Option::None => None
     }
   }, fn(v) { sfbase::link_pictures_ask(src, station, signals::untracked(href), v) })
-  // (a page's tile is content-sized, or 320 wide if pictured; a pull request's or an issue's card is 320: by what the
-  // core says it is as it opens, said once; on a mouse's pointer resting on the row while it is a web link, nothing of
-  // the hand put on the row: what holds it says that)
+  // (on a mouse's pointer resting on the row while it is a web link, nothing of the hand put on the row: what holds it
+  // says that)
   let hand = sf::hover_card_node(tips, row, fn(inner) {
-    let tile = signals::untracked(fn() { peek() == "" || peek() == "run" })
-    if !tile {
-      inner.width(.Is(Some(peek_change_w)), loc="src/sfpages/peeks_node.pion@stillfail") |> ignore
-    }
     let read = sfbase::hold(src, scope_, "linkPreview", link_params(station, signals::untracked(href)))
-    link_card_node(inner, src, station, read, href, words, peek, fn(at) { link_copy_node(at, href) })
+    link_card_node(inner, src, station, read, href, words, fn() { "" }, fn(at) { link_copy_node(at, href) })
     // (gone, the pointer not on the row: what it read let go of)
     inner.owns(fn() {
       if !signals::untracked(fn() { row.pointed_in() }) {
@@ -141,10 +134,10 @@ enum PeekShows {
 }
 
 ///|
-/// The card (link_card's) in `parent`, of what `read` reads (`href`, `words`, `peek` as web_peek_node's) of station
-/// `station`: what it shows made again as that changes kind, its words and facts as they are read, as it is while it is
-/// read till the pictures they name are here (@sfbase.link_pictures_here_told); `copy` makes what copies it, at its foot's
-/// end.
+/// The card (link_card's) in `parent`, of what `read` reads (`href`, `words` as web_peek_node's, `peek` as
+/// web_link_card's) of station `station`: what it shows made again as that changes kind, its words and facts as they are
+/// read, as it is while it is read till the pictures they name are here (@sfbase.link_pictures_here_told); `copy` makes
+/// what copies it, at its foot's end.
 fn link_card_node(parent : view::View, src : sfbase::Source, station : String, read : signals::Computed[sfbase::TopicState], href : () -> String, words : () -> String, peek : () -> String, copy : (view::View) -> Unit) -> Unit {
   // (the pictures its value names asked as it is read, as that changes: told to what reads them as each comes, none
   // asked as a binding runs)

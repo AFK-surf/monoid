@@ -1,91 +1,143 @@
-// An agent's history read typed (typed_history.pion): each item's fields as the app reads them, the item kept as said,
-// the head without `items`, and an item said again unchanged taken as the one read before.
+// An agent's history (`TypedHistoryView`) round-trips through `view_text`/`view_read`, omits optional `None` fields
+// on the wire, keeps required `"md":null` on `thought`/`text`/`post`, accepts key-reordered tagged enums, and rejects
+// out-of-range `I54` numbers.
 
-fn th_item(key : String, body : String) -> String {
-  "{\"key\":\"" + key + "\",\"entries\":[1,2],\"body\":{\"kind\":\"text\",\"content\":{\"text\":\"" + body + "\"}}}"
+fn th_sample_md() -> TypedMd {
+  TypedMd::{ raw: "[[\"p\",[\"中文😀\",{\"href\":\"https://example.com\",\"title\":null}]]]" }
 }
 
-fn th_value(items : Array[String], head : String) -> String {
-  "{\"loaded\":true," + head + ",\"items\":[" + items.join(",") + "]}"
+fn th_sample_place() -> TypedPlace {
+  TypedPlace::{ name: "#ops", surface: "slack", session: Some("s1"), url: None, app: None }
 }
 
-test "history items read every field the steps read, as the app reads them" {
-  let text = "{\"more\":true,\"items\":[],\"phase\":{\"state\":\"x\"},\"items\":[" +
-  "{\"key\":\"a\",\"key\":\"k1\",\"work\":true,\"turn\":{\"time\":\"10:00\",\"time\":\"10:01\"},\"entries\":[3,7],\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[1]}}}," +
-  "{\"key\":5,\"work\":\"yes\",\"turn\":null,\"entries\":[1],\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[]}}}," +
-  "{\"key\":\"k3\",\"work\":true,\"work\":false,\"turn\":{},\"entries\":[1,\"2\"],\"body\":7}," +
-  "{\"key\":\"k4\",\"turn\":{\"time\":3},\"entries\":[1,2,3],\"entries\":[4.9,8]}," +
-  "{\"key\":\"k5\",\"turn\":\"t\",\"turn\":{\"time\":\"T\"},\"entries\":[1,2],\"entries\":null}," +
-  "5,null]}"
-  let v = typed_history_from_base(vi_base(text), None)
-  if !bus_json_equal(v.head, from_base(vi_base("{\"more\":true,\"phase\":{\"state\":\"x\"}}"))) { panic("head") }
-  if v.items.length() != 7 { panic("items") }
-  let a = v.items[0]
-  if a.key != "k1" || !a.work || !a.has_turn || a.turn_time != "10:01" || !a.has_entries || a.entries_from != 3 || a.entries_to != 7 || a.body_kind != "received" || !a.body_messages { panic("first") }
-  let b = v.items[1]
-  if b.key != "" || b.work || b.has_turn || b.turn_time != "" || b.has_entries || b.body_kind != "received" || b.body_messages { panic("odd types") }
-  let c = v.items[2]
-  if c.key != "k3" || c.work || !c.has_turn || c.turn_time != "" || c.has_entries || c.body_kind != "" { panic("replaced, no time") }
-  let d = v.items[3]
-  if !d.has_turn || d.turn_time != "" || !d.has_entries || d.entries_from != 4 || d.entries_to != 8 { panic("number time, last entries") }
-  let e = v.items[4]
-  if !e.has_turn || e.turn_time != "T" || e.has_entries { panic("last turn, null entries") }
-  for x in [v.items[5], v.items[6]] {
-    if x.key != "" || x.work || x.has_turn || x.has_entries || x.body_kind != "" { panic("no object") }
+fn th_full_view() -> TypedHistoryView {
+  let msg = TypedHistoryMessage::{
+    from: TypedHistoryFrom::{ name: "Lin", slack_user: Some("U1"), bound: true },
+    text: "hi",
+    md: Some(th_sample_md()),
+    place: Some(th_sample_place()),
+    notice: None,
   }
-  if !bus_json_equal(v.items[5].raw, from_base(vi_base("5"))) || !bus_json_equal(v.items[6].raw, BusJson::Null) { panic("raw kept") }
-  if !bus_json_equal(a.raw, from_base(vi_base("{\"key\":\"a\",\"key\":\"k1\",\"work\":true,\"turn\":{\"time\":\"10:00\",\"time\":\"10:01\"},\"entries\":[3,7],\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[1]}}}"))) { panic("raw as said") }
-}
-
-test "history items said again unchanged are the ones read before, a changed one never" {
-  let read = fn(items : Array[String], prev : Option[TypedHistoryView]) { typed_history_from_base(vi_base(th_value(items, "\"more\":false")), prev) }
-  let a = read([th_item("k1", "one"), th_item("k2", "two"), th_item("k3", "three")], None)
-  // (a page before put above, one after put under, the last changed)
-  let b = read([th_item("k0", "zero"), th_item("k1", "one"), th_item("k2", "two"), th_item("k3", "THREE"), th_item("k4", "four")], Some(a))
-  if !physical_equal(b.items[1], a.items[0]) || !physical_equal(b.items[2], a.items[1]) { panic("unchanged kept") }
-  if physical_equal(b.items[3], a.items[2]) || b.items[3].key != "k3" { panic("changed read again") }
-  if typed_history_same(a, b) { panic("different") }
-  let c = read([th_item("k0", "zero"), th_item("k1", "one"), th_item("k2", "two"), th_item("k3", "THREE"), th_item("k4", "four")], Some(b))
-  for i in 0..<5 { if !physical_equal(c.items[i], b.items[i]) { panic("all kept " + i.to_string()) } }
-  if !typed_history_same(b, c) { panic("same") }
-  // (the same key twice, and an empty one twice: each taken only where its JSON is the same)
-  let d = read([th_item("k1", "one"), th_item("k1", "uno"), th_item("", "x"), th_item("", "y")], Some(a))
-  if !physical_equal(d.items[0], a.items[0]) || physical_equal(d.items[1], a.items[0]) || bus_json_equal(d.items[1].raw, d.items[0].raw) { panic("same key twice") }
-  let e = read([th_item("k1", "uno"), th_item("k1", "one"), th_item("", "y"), th_item("", "x")], Some(d))
-  if !physical_equal(e.items[1], d.items[0]) || physical_equal(e.items[0], d.items[0]) || !physical_equal(e.items[3], d.items[2]) || physical_equal(e.items[2], d.items[2]) { panic("first of a key") }
-  // (a field nested deep in an item, a field of the head, an item more: each told)
-  let nested = read([th_item("k1", "one"), th_item("k2", "two"), "{\"key\":\"k3\",\"body\":{\"content\":{\"a\":[{\"b\":1}]}}}"], Some(a))
-  let nested2 = read([th_item("k1", "one"), th_item("k2", "two"), "{\"key\":\"k3\",\"body\":{\"content\":{\"a\":[{\"b\":2}]}}}"], Some(nested))
-  if typed_history_same(nested, nested2) || !physical_equal(nested2.items[0], a.items[0]) { panic("nested") }
-  let more = typed_history_from_base(vi_base(th_value([th_item("k1", "one"), th_item("k2", "two"), th_item("k3", "three")], "\"more\":true")), Some(a))
-  if typed_history_same(a, more) || !physical_equal(more.items[2], a.items[2]) { panic("head") }
-  if typed_history_same(a, read([th_item("k1", "one"), th_item("k2", "two")], Some(a))) { panic("fewer") }
-  // (the same JSON not kept from before: the same too)
-  if !typed_history_same(a, read([th_item("k1", "one"), th_item("k2", "two"), th_item("k3", "three")], None)) { panic("same anew") }
-}
-
-test "history items the router kept as they were are taken at once, those moved or changed by their JSON" {
-  let item = fn(key : String, body : String) { vi_base(th_item(key, body)) }
-  let k1 = item("k1", "one")
-  let k2 = item("k2", "two")
-  let k3 = item("k3", "three")
-  let value = fn(xs : Array[base_codec::Json]) { base_codec::Json::Obj([("items", base_codec::Json::Arr(xs))]) }
-  let was = value([k1, k2, k3])
-  let a = typed_history_from_base(was, None)
-  // (the router's kept items as they were, one moved, one said anew, one changed)
-  let next = value([k2, k1, item("k3", "three"), item("k4", "four")])
-  let b = typed_history_from_base(next, Some(a), was=was)
-  if !physical_equal(b.items[0], a.items[1]) || !physical_equal(b.items[1], a.items[0]) || !physical_equal(b.items[2], a.items[2]) { panic("kept") }
-  let c = typed_history_from_base(value([k2, k1, item("k3", "THREE")]), Some(b), was=next)
-  if !physical_equal(c.items[0], b.items[0]) || physical_equal(c.items[2], b.items[2]) || c.items[2].key != "k3" { panic("changed") }
-  if typed_history_same(b, c) || !typed_history_same(c, typed_history_from_base(value([k2, k1, item("k3", "THREE")]), None)) { panic("same") }
-}
-
-test "history entries that are no numbers read as none, as their JSON says null" {
-  let inf = 1.0 / 0.0
-  for xs in [[inf, 2.0], [1.0, 0.0 / 0.0]] {
-    let it = base_codec::json_obj([("key", base_codec::json_str("k")), ("entries", base_codec::Json::Arr([base_codec::Json::Num(xs[0], ""), base_codec::Json::Num(xs[1], "")]))])
-    let v = typed_history_from_base(base_codec::json_obj([("items", base_codec::Json::Arr([it]))]), None)
-    if v.items[0].has_entries || v.items[0].entries_from != 0 { panic("non-finite entries") }
+  let msg_no_md = TypedHistoryMessage::{
+    from: TypedHistoryFrom::{ name: "Mei", slack_user: None, bound: false },
+    text: "plain",
+    md: None,
+    place: None,
+    notice: Some("n"),
   }
+  let task = TypedHistoryTask::{ text: "run", agent: true, failed: false, result: Some("ok"), md: None, line: None }
+  let th = TypedHistoryThought::{ text: "think", md: TypedMd::{ raw: "" }, first: "think", entries: Rows::of([0L]), brief: true }
+  let st = TypedHistoryStep::{ said: None, name: "Read", hint: "a.pion", meta: "", failed: false, call: "c1", result: Some("done"), entries: Rows::of([1L, 2L]), brief: false }
+  TypedHistoryView::{
+    items: Rows::of([
+      TypedHistoryItem::{
+        key: "k1", entries: Rows::of([0L, 1L]),
+        body: TypedHistoryBody::Received(TypedHistoryReceived::{ note: None, tasks: Rows::of([task]), messages: Rows::of([msg, msg_no_md]) }),
+        turn: Some(TypedHistoryTurn::{ time: Some("10:00") }),
+        work: None,
+      },
+      TypedHistoryItem::{
+        key: "k2", entries: Rows::of([2L, 2L]),
+        body: TypedHistoryBody::Text(TypedHistoryText::{ text: "t", md: TypedMd::{ raw: "null" }, line: "t", subagent: false }),
+        turn: None,
+        work: Some(true),
+      },
+      TypedHistoryItem::{
+        key: "k3", entries: Rows::of([3L, 3L]),
+        body: TypedHistoryBody::Post(TypedHistoryPost::{ text: "p", md: th_sample_md(), place: Some(th_sample_place()), block: true, failed: false, unsent: false, ends: None }),
+        turn: Some(TypedHistoryTurn::{ time: None }),
+        work: None,
+      },
+      TypedHistoryItem::{
+        key: "k4", entries: Rows::of([4L, 4L]),
+        body: TypedHistoryBody::Mark(TypedHistoryMark::{ text: "wait", wait: Some(TypedHistoryWait::{ since: 9007199254740991L, until: None, seconds: Some(30L), what: None }), ends: Some("waiting") }),
+        turn: None,
+        work: None,
+      },
+      TypedHistoryItem::{
+        key: "k5", entries: Rows::of([5L, 7L]),
+        body: TypedHistoryBody::Group(TypedHistoryGroup::{ summary: "s", title: "T", failures: 0L, pending: 1L, rows: Rows::of([TypedHistoryRow::Thought(th), TypedHistoryRow::Step(st)]) }),
+        turn: None,
+        work: Some(true),
+      },
+    ]),
+    live: Rows::of([TypedHistoryLive::{ text: "working" }]),
+    phase: Some(TypedHistoryPhase::{ phase: "requesting", text: "Thinking", since: -9007199254740991L }),
+    usage: Some(Rows::of([TypedUsageLine::{ label: "In", value: "10" }])),
+    usage_line: Some("10 in"),
+    edge: "start",
+    empty: false,
+    loaded: true,
+    more: Some(true),
+    failed: None,
+    older: None,
+  }
+}
+
+test "history view_text round-trips, omits optional nulls, and keeps required md null" {
+  let v = th_full_view()
+  let (topic, text) = view_text(TypedView::History(v))
+  if topic != "history" { panic("topic: " + topic) }
+  // Optional None fields omitted on wire.
+  for absent in ["\"work\":null", "\"turn\":null", "\"failed\":null", "\"older\":null", "\"notice\":null", "\"note\":null", "\"url\":null", "\"app\":null", "\"until\":null", "\"what\":null", "\"said\":null", "\"ends\":null", "\"slackUser\":null", "\"line\":null"] {
+    if text.contains(absent) { panic("unexpected optional null " + absent + " in " + text) }
+  }
+  // Message/task optional md omitted; thought/text/post required md kept as null when empty.
+  if text.contains("\"text\":\"plain\",\"md\":null") || text.contains("\"result\":\"ok\",\"md\":null") { panic("optional md emitted null: " + text) }
+  if !text.contains("\"text\":\"think\",\"md\":null") || !text.contains("\"text\":\"t\",\"md\":null") { panic("required md dropped: " + text) }
+  // Raw Markdown AST emitted verbatim (not double-escaped) with nested null untouched.
+  if !text.contains("\"md\":[[\"p\",[\"中文😀\",{\"href\":\"https://example.com\",\"title\":null}]]]") { panic("raw md altered: " + text) }
+  // Round-trip back via view_read.
+  guard view_read("history", text) is Some(TypedView::History(back)) else { panic("view_read failed: " + text) }
+  if back.items.items.length() != 5 || !back.loaded || back.more != Some(true) || back.phase != v.phase || back.usage != v.usage { panic("round-trip mismatch") }
+  if !typed_history_same(back, back) { panic("self equality") }
+  match back.items.items[0].body {
+    TypedHistoryBody::Received(r) => {
+      if r.messages.items[0].md != Some(th_sample_md()) || r.messages.items[1].md.is_some() || r.tasks.items[0].md.is_some() { panic("received md mismatch") }
+    }
+    _ => panic("expected received")
+  }
+  match back.items.items[4].body {
+    TypedHistoryBody::Group(g) => {
+      match g.rows.items[0] {
+        TypedHistoryRow::Thought(th) => if th.md.raw != "null" { panic("thought md: " + th.md.raw) }
+        _ => panic("expected thought")
+      }
+    }
+    _ => panic("expected group")
+  }
+}
+
+test "history view_read accepts content before kind and rejects out-of-range I54 values" {
+  let reordered = "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"live\":[],\"items\":[{\"key\":\"k\",\"entries\":[0,1],\"body\":{\"content\":{\"summary\":\"\",\"title\":\"\",\"failures\":0,\"pending\":0,\"rows\":[{\"content\":{\"text\":\"x\",\"md\":null,\"first\":\"x\",\"entries\":[0],\"brief\":false},\"kind\":\"thought\"}]},\"kind\":\"group\"}}]}"
+  guard view_read("history", reordered) is Some(TypedView::History(ok)) else { panic("reordered enum failed") }
+  if ok.items.items.length() != 1 { panic("reordered item count") }
+  let bads = [
+    ("phase.since", "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"live\":[],\"items\":[],\"phase\":{\"phase\":\"p\",\"text\":\"\",\"since\":9007199254740992}}"),
+    ("items.entries", "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"live\":[],\"items\":[{\"key\":\"k\",\"entries\":[-9007199254740992],\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"m\"}}}]}"),
+    ("wait.since", "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"live\":[],\"items\":[{\"key\":\"k\",\"entries\":[],\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"m\",\"wait\":{\"since\":9007199254740992}}}}]}"),
+    ("wait.until", "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"live\":[],\"items\":[{\"key\":\"k\",\"entries\":[],\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"m\",\"wait\":{\"since\":0,\"until\":9007199254740992}}}}]}"),
+    ("wait.seconds", "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"live\":[],\"items\":[{\"key\":\"k\",\"entries\":[],\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"m\",\"wait\":{\"since\":0,\"seconds\":-9007199254740992}}}}]}"),
+    ("group.failures", "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"live\":[],\"items\":[{\"key\":\"k\",\"entries\":[],\"body\":{\"kind\":\"group\",\"content\":{\"summary\":\"\",\"title\":\"\",\"failures\":9007199254740992,\"pending\":0,\"rows\":[]}}}]}"),
+    ("group.pending", "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"live\":[],\"items\":[{\"key\":\"k\",\"entries\":[],\"body\":{\"kind\":\"group\",\"content\":{\"summary\":\"\",\"title\":\"\",\"failures\":0,\"pending\":-9007199254740992,\"rows\":[]}}}]}"),
+    ("thought.entries", "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"live\":[],\"items\":[{\"key\":\"k\",\"entries\":[],\"body\":{\"kind\":\"group\",\"content\":{\"summary\":\"\",\"title\":\"\",\"failures\":0,\"pending\":0,\"rows\":[{\"kind\":\"thought\",\"content\":{\"text\":\"\",\"md\":null,\"first\":\"\",\"entries\":[9007199254740992],\"brief\":false}}]}}}]}"),
+    ("step.entries", "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"live\":[],\"items\":[{\"key\":\"k\",\"entries\":[],\"body\":{\"kind\":\"group\",\"content\":{\"summary\":\"\",\"title\":\"\",\"failures\":0,\"pending\":0,\"rows\":[{\"kind\":\"step\",\"content\":{\"name\":\"n\",\"hint\":\"\",\"meta\":\"\",\"failed\":false,\"call\":\"\",\"entries\":[9007199254740992],\"brief\":false}}]}}}]}"),
+  ]
+  for case in bads {
+    let seen = [""]
+    let got = view_read_or("history", case.1, fn(msg) { seen[0] = msg })
+    if got.is_some() || !seen[0].contains(case.0) { panic("expected I54 rejection for " + case.0 + ", got: " + seen[0]) }
+  }
+}
+
+test "typed_history_same compares physical identity and head/item changes" {
+  let a = th_full_view()
+  let b = TypedHistoryView::{ ..a }
+  if !typed_history_same(a, a) || !typed_history_same(a, b) { panic("same view") }
+  let c = TypedHistoryView::{ ..a, more: Some(false) }
+  if typed_history_same(a, c) { panic("more changed") }
+  let d = TypedHistoryView::{ ..a, live: Rows::of([]) }
+  if typed_history_same(a, d) { panic("live changed") }
+  let e = TypedHistoryView::{ ..a, items: Rows::of([]) }
+  if typed_history_same(a, e) { panic("items changed") }
 }

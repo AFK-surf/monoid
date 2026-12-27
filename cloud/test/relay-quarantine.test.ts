@@ -6,6 +6,8 @@ import {
   evaluateRelayQuarantine,
   isHttpProbeFailed,
   isHttpProbeReachable,
+  isProbeFailed,
+  isProbeReachable,
   QUARANTINE_GRACE_SEC,
   QUARANTINE_PROBE_MAX_AGE_SEC,
   QUARANTINE_SILENT_SEC,
@@ -546,4 +548,113 @@ test("HTTP probes older than what RelayLoad keeps go with each round's TCP probe
   } finally {
     await h.close();
   }
+});
+
+test("scheduled HTTP 2xx/3xx probe without tcp_ms counts as reachable and prevents false quarantine", () => {
+  const now = 1_700_000_000;
+  const silent = now - QUARANTINE_SILENT_SEC - 10;
+  const row = (url: string, quarantined_at: number | null = null): RelayQuarantineRow => ({ url, target: null, added_at: now - 7200, quarantined_at });
+  const httpOkNoTcp = (status_code = 200): ProbeLine => ({
+    probe_country: "HK",
+    probe_region: "",
+    probe_city: "Hong Kong",
+    probe_asn: 9269,
+    probe_network: "HKBN",
+    status: "finished",
+    status_code,
+    total_ms: 90,
+    loss: 0,
+  });
+  const http502NoTcp: ProbeLine = { ...httpOkNoTcp(502), loss: 100 };
+
+  assert.equal(isProbeReachable(httpOkNoTcp(200)), true);
+  assert.equal(isProbeReachable(httpOkNoTcp(302)), true);
+  assert.equal(isProbeReachable(http502NoTcp), false);
+
+  const health: RelayHealthSnapshot = {
+    lastSampled: { [DEAD]: silent, [LIVE]: now - 60 },
+    probes: { [DEAD]: { at: now - 300, lines: [deadProbe(), httpOkNoTcp(200)] }, [LIVE]: { at: now - 300, lines: [probe()] } },
+  };
+  assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], health, now), []);
+  assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD, now - 600), row(LIVE)], health, now), [{ url: DEAD, quarantined_at: null }]);
+});
+
+test("probe-side scheduled faults never quarantine a silent relay while conclusive failures still do", () => {
+  const now = 1_700_000_000;
+  const silent = now - QUARANTINE_SILENT_SEC - 10;
+  const row = (url: string): RelayQuarantineRow => ({ url, target: null, added_at: now - 7200, quarantined_at: null });
+  const base: Omit<ProbeLine, "status"> = {
+    probe_country: "CN",
+    probe_region: "East",
+    probe_city: "Shanghai",
+    probe_asn: 4134,
+    probe_network: "Chinanet",
+  };
+  assert.equal(isProbeFailed({ ...base, status: "offline" }), false);
+  assert.equal(isProbeFailed({ ...base, status: "in-progress" }), false);
+  assert.equal(isProbeFailed({ ...base, status: "failed", failure_source: "internal", loss: 100 }), false);
+  assert.equal(isProbeFailed({ ...base, status: "failed", failure_source: "resolver" }), false);
+  assert.equal(isProbeFailed({ ...base, status: "failed", failure_source: "target", tcp_ms: 16, loss: 100 }), false);
+  assert.equal(isProbeFailed({ ...base, status: "finished" }), false);
+  assert.equal(isProbeFailed(deadProbe()), true);
+  assert.equal(isProbeFailed({ ...base, status: "failed", failure_source: "target", loss: 100 }), true);
+  assert.equal(isProbeFailed({ ...base, status: "finished", status_code: 502, loss: 100 }), true);
+  const unsettled: ProbeLine[][] = [
+    [{ ...base, status: "offline" }],
+    [{ ...base, status: "in-progress" }],
+    [{ ...base, status: "failed", failure_source: "internal" }],
+    [{ ...base, status: "failed", failure_source: "resolver" }],
+    [{ ...base, status: "finished" }],
+    [deadProbe(), { ...base, status: "failed", failure_source: "internal" }],
+    [deadProbe(), { ...base, status: "offline" }],
+  ];
+  for (const lines of unsettled) {
+    const health: RelayHealthSnapshot = {
+      lastSampled: { [DEAD]: silent, [LIVE]: now - 60 },
+      probes: { [DEAD]: { at: now - 300, lines }, [LIVE]: { at: now - 300, lines: [probe()] } },
+      httpProbes: { [DEAD]: { at: now - 300, lines: [{ ...pingTimeout(), status: "offline" }] } },
+    };
+    assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], health, now), [], JSON.stringify(lines));
+  }
+
+  // Conclusive scheduled failures (target timeout, HTTP 502 without tcp_ms, or legacy 100% loss) still quarantine.
+  const conclusive: ProbeLine[][] = [
+    [deadProbe(), { ...base, status: "failed", failure_source: "target", loss: 100 }],
+    [{ ...base, status: "finished", status_code: 502, loss: 100 }],
+  ];
+  for (const lines of conclusive) {
+    const health: RelayHealthSnapshot = {
+      lastSampled: { [DEAD]: silent, [LIVE]: now - 60 },
+      probes: { [DEAD]: { at: now - 300, lines }, [LIVE]: { at: now - 300, lines: [probe()] } },
+    };
+    assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], health, now), [{ url: DEAD, quarantined_at: now }], JSON.stringify(lines));
+  }
+});
+
+test("scheduled probes recorded before a relay's last load sample are ignored", () => {
+  const now = 1_700_000_000;
+  const silent = now - QUARANTINE_SILENT_SEC - 10;
+  const row = (url: string, quarantined_at: number | null = null): RelayQuarantineRow => ({ url, target: null, added_at: now - 7200, quarantined_at });
+
+  // Dead scheduled probe older than lastSampled must not quarantine (relay reported healthy load after the probe).
+  const beforeDead: RelayHealthSnapshot = {
+    lastSampled: { [DEAD]: silent, [LIVE]: now - 60 },
+    probes: { [DEAD]: { at: silent - 60, lines: [deadProbe()] }, [LIVE]: { at: now - 300, lines: [probe()] } },
+  };
+  assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], beforeDead, now), []);
+
+  // Reachable scheduled probe older than lastSampled must not un-quarantine a relay when httpProbes is unsettled.
+  const beforeLive: RelayHealthSnapshot = {
+    lastSampled: { [DEAD]: silent, [LIVE]: now - 60 },
+    probes: { [DEAD]: { at: silent - 60, lines: [probe()] }, [LIVE]: { at: now - 300, lines: [probe()] } },
+    httpProbes: { [DEAD]: { at: now - 300, lines: [{ ...pingTimeout(), status: "offline" }] } },
+  };
+  assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD, now - 600), row(LIVE)], beforeLive, now), []);
+
+  // Dead scheduled probe at or after lastSampled still quarantines.
+  const afterDead: RelayHealthSnapshot = {
+    lastSampled: { [DEAD]: silent, [LIVE]: now - 60 },
+    probes: { [DEAD]: { at: silent, lines: [deadProbe()] }, [LIVE]: { at: now - 300, lines: [probe()] } },
+  };
+  assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], afterDead, now), [{ url: DEAD, quarantined_at: now }]);
 });

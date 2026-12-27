@@ -1,6 +1,6 @@
 // Typed plugin builders: a plugin is a `Plugin` value holding one handler set per surface it
 // contributes (`SchedPlugin`, `UiPlugin`, `ToolPlugin`, `ConnectPlugin`, `HookPlugin`,
-// `CredPlugin`, `SttPlugin`). `Plugin::handle` decodes the request, routes it, and encodes the answer, so a
+// `CredPlugin`, `SttPlugin`, `ChatPlugin`). `Plugin::handle` decodes the request, routes it, and encodes the answer, so a
 // handler sees typed values and returns an `InvokeResult`, never bytes or pointers.
 //
 // Continuations: a handler that returns `Pending(effects, state)` gets `state` back in its
@@ -22,7 +22,14 @@ pub fn Ctx::of(req : proto::Json, config : proto::Json) -> Ctx {
   Ctx::{ now_ms: proto::jint_or(req, "nowMs", 0L), config, request: req }
 }
 
-/// Open WebSocket connections the host holds for this plugin (connect requests carry them).
+/// The view's state as it is now, as a view's `resume` is told it (`{}` where the host says none). A long list right
+/// under it is text yet, as in an event's `state` (`proto::Json::Kept`): `proto::jarr` reads it.
+pub fn Ctx::view(self : Ctx) -> proto::Json {
+  proto::jget(self.request, "view").unwrap_or(proto::obj([]))
+}
+
+/// Open WebSocket connections the host holds for this plugin (a connect's requests carry them, a chat's, and a tool's
+/// where the chat that calls is bound to the plugin).
 pub fn Ctx::ws_conns(self : Ctx) -> Array[Int64] {
   let out : Array[Int64] = []
   for x in proto::jarr(self.request, "wsConns") {
@@ -126,6 +133,9 @@ pub struct SchedPlugin {
 /// (an object of state values). A node with an `id` pressed is `OP_UI_EVENT` with `event` `{id, type, label, state}`;
 /// `OP_UI_INIT`'s request carries `state` too. Both are the whole state as the host holds it: a host may let the
 /// instance go between calls and begin it again (`monoid_plugin_init` alone), so a view keeps nothing of its own.
+/// From `v1alpha2` a view may make its own HTTP requests and have its person sign in (`Effects::signin_begin`): they go
+/// from the person's own device, several presses' answers may come in any order, and `resume`'s request says the
+/// view's state as it is then (`Ctx::view`).
 pub struct UiPlugin {
   pub init : (Ctx) -> proto::InvokeResult
   pub event : (Ctx, proto::Json) -> proto::InvokeResult
@@ -209,6 +219,56 @@ pub struct SttPlugin {
   pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
 }
 
+/// A plugin bound to a member's own chat (`contributes.chat`). A member binds it to a chat of theirs, and the host runs
+/// it for that chat alone, on the station the chat is on: its own sockets (`Ctx::ws_conns`), timers and store
+/// (`Effects::chat_kv_get`), apart from every other chat's. Its tools, called from that chat, run in between and may send
+/// over its sockets. Nothing it keeps in memory outlives an op: what must last goes in the store.
+pub struct ChatPlugin {
+  /// `(ctx, input, language)`: the chat is bound with what the member's app handed over (`input`, the plugin's own
+  /// format) and the language they use. Run once, on an empty store: an error leaves the chat unbound and nothing kept.
+  /// What it answers goes back to the app.
+  pub bind : (Ctx, proto::Json, String) -> proto::InvokeResult
+  /// `(ctx, language)`: after `bind`, and each time the host takes the chat up again (the station or a new version of
+  /// the plugin started). No socket or timer of before is left. The host starts it again by itself, after a while that
+  /// grows, where a start failed, a socket it dialed did not open, or its last socket ended by itself: never dial
+  /// again from a timer. One that dials nothing, or closed its sockets itself, is left as it is.
+  pub start : (Ctx, String) -> proto::InvokeResult
+  /// `(ctx, reason)`: `pause` (it may start again) or `end` (never here again: the store is let go of after).
+  pub stop : (Ctx, String) -> proto::InvokeResult
+  /// `(ctx, connection, frame, binary)`: a binary frame's bytes in standard base64.
+  pub ws_frame : (Ctx, Int64, String, Bool) -> proto::InvokeResult
+  /// `(ctx, timer id)`.
+  pub timer : (Ctx, Int64) -> proto::InvokeResult
+  /// `(ctx, name, args, language)`: the app of the member who bound the chat asks something of the plugin, both in the
+  /// plugin's own words; what it answers goes back to the app. (An API of `v1alpha2` or later: `no_asks` before.)
+  pub ask : (Ctx, String, proto::Json, String) -> proto::InvokeResult
+  pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
+}
+
+/// The `ChatPlugin::ask` of a plugin its app asks nothing of.
+pub fn no_asks(ctx : Ctx, name : String, args : proto::Json, locale : String) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(args)
+  ignore(locale)
+  fail("unknown_ask", "nothing is asked of this plugin as `" + name + "`")
+}
+
+fn run_chat(h : ChatPlugin, op : Int, ctx : Ctx, req : proto::Json) -> proto::InvokeResult {
+  if op == proto::OP_CHAT_BIND {
+    (h.bind)(ctx, proto::jget(req, "input").unwrap_or(proto::Json::Null), proto::jstr_or(req, "locale", ""))
+  } else if op == proto::OP_CHAT_START {
+    (h.start)(ctx, proto::jstr_or(req, "locale", ""))
+  } else if op == proto::OP_CHAT_STOP {
+    (h.stop)(ctx, proto::jstr_or(req, "reason", "pause"))
+  } else if op == proto::OP_CHAT_WS_FRAME {
+    (h.ws_frame)(ctx, proto::jint_or(req, "conn", 0L), proto::jstr_or(req, "frame", ""), proto::jbool(req, "binary").unwrap_or(false))
+  } else if op == proto::OP_CHAT_ASK {
+    (h.ask)(ctx, proto::jstr_or(req, "name", ""), proto::jget(req, "args").unwrap_or(proto::Json::Null), proto::jstr_or(req, "locale", ""))
+  } else {
+    (h.timer)(ctx, proto::jint_or(req, "timer", 0L))
+  }
+}
+
 /// A speech-to-text op's answer: the session's state for the host to keep and hand back with its next op.
 pub fn stt_done(state : String) -> proto::InvokeResult {
   proto::InvokeResult::Done(proto::obj([("state", proto::js(state))]))
@@ -256,6 +316,51 @@ fn run_stt(h : SttPlugin, op : Int, ctx : Ctx, req : proto::Json) -> proto::Invo
   }
 }
 
+/// A `provider.runtime` (`contributes.provider` of kind `runtime`) resident session adapter.
+/// Hot-path ops (`chunk_raw`, `chunk_batch`) skip outer JSON parsing in `Plugin::handle`.
+pub struct RuntimePlugin {
+  pub open : (Ctx, proto::Json) -> proto::InvokeResult
+  pub turn_start : (Ctx, proto::Json) -> proto::InvokeResult
+  pub steer : (Ctx, proto::Json) -> proto::InvokeResult
+  pub cancel : (Ctx, proto::Json) -> proto::InvokeResult
+  pub compact : (Ctx, proto::Json) -> proto::InvokeResult
+  pub close : (Ctx, proto::Json) -> proto::InvokeResult
+  /// Raw single frame line from the external runtime (no outer JSON envelope). String values over 32 KiB arrive as
+  /// session-unique `$monoid_blob:<nonce>:<seq>$` placeholders that the host restores only inside the same call's
+  /// `runtime_emit` events; never persist them across calls or write them to external I/O or HTTP.
+  pub chunk_raw : (String) -> proto::InvokeResult
+  /// Up to 16 `\n`-separated raw frame lines (no outer JSON envelope). Same `$monoid_blob:<nonce>:<seq>$` rule as
+  /// `chunk_raw`: single-call `runtime_emit` restoration only, never persisted or sent to external I/O or HTTP.
+  pub chunk_batch : (String) -> proto::InvokeResult
+  /// `(ctx, stream, error)`: the active HTTP stream ended (`error == ""` for clean EOF).
+  pub stream_eof : (Ctx, Int64, String) -> proto::InvokeResult
+  /// `(ctx, timer id)`: a `SetTimer` of the session fell due.
+  pub timer : (Ctx, Int64) -> proto::InvokeResult
+  pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
+}
+
+fn run_runtime(h : RuntimePlugin, op : Int, ctx : Ctx, req : proto::Json) -> proto::InvokeResult {
+  if op == proto::OP_RUNTIME_OPEN {
+    (h.open)(ctx, req)
+  } else if op == proto::OP_RUNTIME_TURN_START {
+    (h.turn_start)(ctx, req)
+  } else if op == proto::OP_RUNTIME_STEER {
+    (h.steer)(ctx, req)
+  } else if op == proto::OP_RUNTIME_CANCEL {
+    (h.cancel)(ctx, req)
+  } else if op == proto::OP_RUNTIME_COMPACT {
+    (h.compact)(ctx, req)
+  } else if op == proto::OP_RUNTIME_CLOSE {
+    (h.close)(ctx, req)
+  } else if op == proto::OP_RUNTIME_STREAM_EOF {
+    (h.stream_eof)(ctx, proto::jint_or(req, "stream", 0L), proto::jstr_or(req, "error", ""))
+  } else if op == proto::OP_RUNTIME_TIMER {
+    (h.timer)(ctx, proto::jint_or(req, "timer", 0L))
+  } else {
+    err("bad_request", "raw runtime chunk ops must be sent through Plugin::handle")
+  }
+}
+
 pub struct Plugin {
   pub sched : Option[SchedPlugin]
   pub ui : Option[UiPlugin]
@@ -264,12 +369,34 @@ pub struct Plugin {
   pub hook : Option[HookPlugin]
   pub cred : Option[CredPlugin]
   pub stt : Option[SttPlugin]
+  pub chat : Option[ChatPlugin]
+  pub runtime : Option[RuntimePlugin]
+  runtime_raw : Option[(Int, String) -> String]
+  runtime_op : Option[(Int, Ctx, proto::Json) -> proto::InvokeResult]
+  runtime_resume : Option[(Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult]
+  /// Whether its view reads the long lists of its state as text (`with_lists_as_text`).
+  pub lists_as_text : Bool
   /// Runs on `monoid_plugin_init` with the public configuration; its `Done` data is answered.
   pub init : Option[(proto::Json) -> proto::InvokeResult]
 }
 
 pub fn Plugin::new() -> Plugin {
-  Plugin::{ sched: None, ui: None, tool: None, connect: None, hook: None, cred: None, stt: None, init: None }
+  Plugin::{
+    sched: None,
+    ui: None,
+    tool: None,
+    connect: None,
+    hook: None,
+    cred: None,
+    stt: None,
+    chat: None,
+    runtime: None,
+    runtime_raw: None,
+    runtime_op: None,
+    runtime_resume: None,
+    lists_as_text: false,
+    init: None,
+  }
 }
 
 pub fn Plugin::with_sched(self : Plugin, h : SchedPlugin) -> Plugin {
@@ -278,6 +405,13 @@ pub fn Plugin::with_sched(self : Plugin, h : SchedPlugin) -> Plugin {
 
 pub fn Plugin::with_ui(self : Plugin, h : UiPlugin) -> Plugin {
   Plugin::{ ..self, ui: Some(h) }
+}
+
+/// The long lists right under its view's state are handed to the view as text (`proto::Json::Kept`): for one whose state is
+/// so large that reading it whole takes too much of a press's fuel. It reads them by `proto::jarr`, `proto::json_items`
+/// and `proto::json_item`, never by a match on `Json::Arr`. A view that does not say so is handed every list as a list.
+pub fn Plugin::with_lists_as_text(self : Plugin) -> Plugin {
+  Plugin::{ ..self, lists_as_text: true }
 }
 
 pub fn Plugin::with_tool(self : Plugin, h : ToolPlugin) -> Plugin {
@@ -298,6 +432,31 @@ pub fn Plugin::with_cred(self : Plugin, h : CredPlugin) -> Plugin {
 
 pub fn Plugin::with_stt(self : Plugin, h : SttPlugin) -> Plugin {
   Plugin::{ ..self, stt: Some(h) }
+}
+
+pub fn Plugin::with_chat(self : Plugin, h : ChatPlugin) -> Plugin {
+  Plugin::{ ..self, chat: Some(h) }
+}
+
+pub fn Plugin::with_runtime(self : Plugin, h : RuntimePlugin) -> Plugin {
+  Plugin::{
+    ..self,
+    runtime: Some(h),
+    runtime_raw: Some(fn(op : Int, req_text : String) -> String {
+      let res = if op == proto::OP_RUNTIME_CHUNK_RAW {
+        (h.chunk_raw)(req_text)
+      } else {
+        (h.chunk_batch)(req_text)
+      }
+      proto::result_text(tag_state("runtime", res))
+    }),
+    runtime_op: Some(fn(op : Int, ctx : Ctx, req : proto::Json) -> proto::InvokeResult {
+      tag_state("runtime", run_runtime(h, op, ctx, req))
+    }),
+    runtime_resume: Some(fn(ctx : Ctx, inner : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+      tag_state("runtime", (h.resume)(ctx, inner, results))
+    }),
+  }
 }
 
 pub fn Plugin::with_init(self : Plugin, f : (proto::Json) -> proto::InvokeResult) -> Plugin {
@@ -492,6 +651,16 @@ fn resume(p : Plugin, ctx : Ctx, req : proto::Json) -> proto::InvokeResult {
       Some(h) => tag_state("stt", (h.resume)(ctx, inner, results))
       None => err("bad_state", "no stt surface")
     }
+  } else if tag == "chat" {
+    match p.chat {
+      Some(h) => tag_state("chat", (h.resume)(ctx, inner, results))
+      None => err("bad_state", "no chat surface")
+    }
+  } else if tag == "runtime" {
+    match p.runtime_resume {
+      Some(f) => f(ctx, inner, results)
+      None => err("bad_state", "no runtime surface")
+    }
   } else {
     err("bad_state", "unknown surface `" + tag + "`")
   }
@@ -565,6 +734,16 @@ pub fn Plugin::dispatch(self : Plugin, op : Int, req : proto::Json) -> proto::In
       Some(h) => tag_state("stt", run_stt(h, op, ctx, req))
       None => unsupported(op)
     }
+    proto::OpClass::Chat =>
+    match self.chat {
+      Some(h) => tag_state("chat", run_chat(h, op, ctx, req))
+      None => unsupported(op)
+    }
+    proto::OpClass::Runtime =>
+    match self.runtime_op {
+      Some(f) => f(op, ctx, req)
+      None => unsupported(op)
+    }
     proto::OpClass::Unknown => unsupported(op)
   }
 }
@@ -575,9 +754,20 @@ pub fn Plugin::dispatch(self : Plugin, op : Int, req : proto::Json) -> proto::In
 let SCHED_MEMO : proto::JsonMemo = proto::JsonMemo::new()
 
 pub fn Plugin::handle(self : Plugin, op : Int, req_text : String) -> String {
+  // Fast path: raw runtime frames bypass outer JSON parsing completely.
+  if op == proto::OP_RUNTIME_CHUNK_RAW || op == proto::OP_RUNTIME_CHUNK_BATCH {
+    return match self.runtime_raw {
+      Some(f) => f(op, req_text)
+      None => proto::result_text(unsupported(op))
+    }
+  }
   let text = if req_text.length() == 0 { "{}" } else { req_text }
   let parsed = if proto::op_class(op) is proto::OpClass::Sched {
     proto::parse_json_memo(text, SCHED_MEMO)
+  } else if self.lists_as_text && (proto::op_class(op) is proto::OpClass::Ui || proto::op_class(op) is proto::OpClass::Async) {
+    // (a view that said so reads its lists as it asks for them. No other surface's request is read so. A resumed step does not say whose it is before it is read, but nothing of another surface's is kept in it: its
+    // own `state` is a string, and a `view` is told by a view's host alone)
+    proto::parse_json_kept(text)
   } else {
     proto::parse_json(text)
   }

@@ -8,19 +8,24 @@ import "signals"
 import "ui"
 import "utf16"
 
-// 连接远程: 远程's machines, two of them or twenty, a line each pressed whole, on its canvas while no tab is shown (its
-// sidebar's 连接远程 and ⌘T show it, the tabs kept in the list) and on a phone's page of it (the bottom bar's ＋); what runs
-// on them is 远程's list's, a line each under 已打开, and under a machine's line as it opens.
+// 连接远程: 远程's machines, two of them or twenty, a line each pressed whole, which opens what its end says (its screen,
+// 桌面), on its canvas while no tab is shown (its sidebar's 连接远程 and ⌘T show it, the tabs kept in the list) and on a
+// phone's page of it (the bottom bar's ＋); what else is on a machine under its line, by the arrow at its end; what runs on
+// them is 远程's list's too, a line each under 已打开.
 
 ///|
 /// The twenty machines of place-remote-20, in the order they joined.
 let launcher_twenty : Array[String] = ["studio-east-0", "office-north-1", "office-north-2", "us-west-build-1", "us-west-build-2", "eu-fra-gpu-0", "eu-fra-gpu-1", "sg-edge-0", "sg-edge-1", "lab-mac-mini-1", "lab-mac-mini-2", "lab-linux-a", "lab-linux-b", "ci-arm64-0", "ci-arm64-1", "ci-x64-0", "ci-x64-1", "dev-box-1", "dev-box-2", "backup-nas-0"]
 
 ///|
-/// The wide frame in fixture mode `mode` (windows of their own able to open), 远程 in place.
-fn launcher_desk(mode : String) -> ui::Tester {
+/// The wide frame in fixture mode `mode` (its source made over by `of`; windows of their own able to open), 远程 in place.
+fn launcher_desk(mode : String, of? : (sfbase::Source) -> sfbase::Source) -> ui::Tester {
   new_run()
-  let src = fixture_app(mode)
+  let base = fixture_app(mode)
+  let src = match of {
+    Some(f) => f(base)
+    Option::None => base
+  }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp/remote_launcher_wbtest_test.pion:21")
   t.set_window_opens(true)
   t.set_windows_in_process(true)
@@ -56,27 +61,29 @@ fn launcher_line(t : ui::Tester, name : String) -> Array[ui::SemNode] {
 }
 
 ///|
-/// Machine `name`'s line pressed (one with more than one thing to open: what each is opened under it).
-fn launcher_connect_open(t : ui::Tester, name : String) -> Unit {
-  let line = launcher_line(t, name)
-  if line.is_empty() { panic("no line of " + name) }
-  t.tap(line[0].rect.0 + line[0].rect.2 / 2.0, line[0].rect.1 + line[0].rect.3 / 2.0)
+/// The arrow at machine `name`'s line's end pressed: what else is on it opened under its line, or shut again.
+fn launcher_unfold(t : ui::Tester, name : String) -> Unit {
+  let key = collections::arr_concat(launcher_keys(t, "展开 " + name), launcher_keys(t, "收起 " + name))
+  if key.is_empty() { panic("no arrow at the end of " + name + "'s line") }
+  t.tap(key[0].rect.0 + key[0].rect.2 / 2.0, key[0].rect.1 + key[0].rect.3 / 2.0)
   t.run_for(ui::move_most_ms)
 }
 
 ///|
-/// Machine `name`'s line pressed, then `what` of it (its line open under it: 查看桌面, 打开浏览器, 新建终端, what runs);
-/// a machine with that alone to open opens it as its line is pressed.
+/// `what` of machine `name` opened: its line pressed where its end says so (桌面, 新建终端, 浏览器), else a line under it
+/// (打开浏览器, 新建终端, what runs), its arrow pressed first where they are shut.
 fn launcher_connect(t : ui::Tester, name : String, what : String, away? : Bool) -> Unit {
   let line = launcher_line(t, name)
   if line.is_empty() { panic("no line of " + name) }
-  t.tap(line[0].rect.0 + line[0].rect.2 / 2.0, line[0].rect.1 + line[0].rect.3 / 2.0)
-  t.run_for(ui::move_most_ms)
-  let item = launcher_keys(t, name + " " + what)
-  // (a machine with that alone to open: opened as its line is pressed, 连接远程 gone)
-  if item.is_empty() && !remote_connect_up() { return }
-  if item.is_empty() { panic(name + ": no " + what + " under its line") }
-  t.tap(item[0].rect.0 + item[0].rect.2 / 2.0, item[0].rect.1 + item[0].rect.3 / 2.0)
+  let at = if line[0].label.ends_with(", " + what) {
+    line[0].rect
+  } else {
+    if launcher_keys(t, name + " " + what).is_empty() { launcher_unfold(t, name) }
+    let item = launcher_keys(t, name + " " + what)
+    if item.is_empty() { panic(name + ": no " + what + " under its line") }
+    item[0].rect
+  }
+  t.tap(at.0 + at.2 / 2.0, at.1 + at.3 / 2.0)
   // (`away`: a mouse's pointer then off what it pressed, as a hand moves on)
   if away.unwrap_or(false) {
     t.move_to(1200.0, 700.0)
@@ -105,7 +112,7 @@ fn launcher_clean(t : ui::Tester, at : String) -> Unit {
 }
 
 ///|
-test "大屏 远程's 连接远程 as 新建对话 is: pressed, no panel, the canvas the machines' page (连接远程 lit), the tab shown before kept in the list; a machine's line, then its 新建终端, a new tab shown (连接远程 no more lit); ⌘T the same" {
+test "大屏 远程's 连接远程 as 新建对话 is: pressed, no panel, the canvas the machines' page (连接远程 lit), the tab shown before kept in the list; a machine's arrow, then its 新建终端, a new tab shown (连接远程 no more lit); ⌘T the same" {
   let t = launcher_desk("place-remote-ws")
   let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
   sfbase::open_page(desk)
@@ -119,7 +126,7 @@ test "大屏 远程's 连接远程 as 新建对话 is: pressed, no panel, the ca
   if sfbase::remote_space_tabs("ws1").length() != 1 || t.query(.Link, label="Willow 的桌面") is Option::None { panic("连接远程: the tab kept in the list") }
   if t.find("Maple") is Option::None || t.find("Apple M3 · 空闲") is Option::None { panic("each machine with how it is") }
   if t.find("筛选机器") is Some(_) { panic("two machines: no words' field") }
-  // Willow's line, then its 新建终端: a new tab shown, 连接远程 lit no more
+  // Willow's arrow, then its 新建终端: a new tab shown, 连接远程 lit no more
   if launcher_line(t, "Willow").length() != 1 || launcher_line(t, "Maple").length() != 1 { panic("each machine's line") }
   launcher_connect(t, "Willow", "新建终端", away=true)
   if remote_connect_up() { panic("终端: a tab shown") }
@@ -643,7 +650,7 @@ test "大屏 远程's 连接远程 with 与我有关 chosen: a phone plugged int
   t.click(.Button, label="远程")
   t.run_for(ui::move_most_ms)
   if sfbase::remote_shows_all("ws1") { panic("与我有关 chosen") }
-  launcher_connect_open(t, "Maple")
+  launcher_unfold(t, "Maple")
   if launcher_keys(t, "Maple Pixel 9 · Android 16").length() != 1 { panic("the phone under its machine's line") }
   if t.find("运行中") is Some(_) { panic("a phone plugged in is not said to run") }
   // (the list beside it at rest again after the press)

@@ -8,12 +8,13 @@
 // one, and one that failed leaves the want to be given again by the next heartbeat, read again from the state.
 import { MEMBERSHIP_TTL_SEC, membershipFrame, wholeWorkspacesOf } from "./grants";
 import type { Env } from "./env";
+import { isSocketOpen, sendIfOpen } from "./ws-send";
 
 /** The membership token a presence socket was last given: when, for which workspaces and origin. */
 export type MemberGiven = { at: number; ws: string[]; aud: string };
 /** What a presence socket is to be given, the latest asked (`gen`). */
 export type MemberWant = { gen: number; ws: string[]; aud: string };
-export type MemberAttachment = { station: string; member?: MemberGiven; memberWant?: MemberWant };
+export type MemberAttachment = { station: string; dropped?: boolean; member?: MemberGiven; memberWant?: MemberWant };
 
 /** A socket's token is given again once half its life has gone. */
 export const MEMBERSHIP_RENEW_MS = (MEMBERSHIP_TTL_SEC * 1000) / 2;
@@ -21,6 +22,7 @@ export const MEMBERSHIP_RENEW_MS = (MEMBERSHIP_TTL_SEC * 1000) / 2;
 /** Whether a socket is due a token at `now` whatever its state says: none given (one from before tokens too), half its
  * life gone, or one asked for that was not given (its signing failed or came back late). */
 export function membershipDue(att: MemberAttachment, now: number): boolean {
+  if (att.dropped) return false;
   const had = att.member;
   if (had === undefined || now - had.at >= MEMBERSHIP_RENEW_MS) return true;
   const want = att.memberWant;
@@ -33,7 +35,7 @@ export function membershipDue(att: MemberAttachment, now: number): boolean {
  * it fail or late).
  */
 export async function giveMembership(env: Env, ws: WebSocket, frame: string | null, now: number, sign = membershipFrame): Promise<void> {
-  if (frame === null) return;
+  if (frame === null || !isSocketOpen(ws)) return;
   const workspaces = wholeWorkspacesOf(frame);
   if (workspaces === null) return;
   let aud: string;
@@ -59,13 +61,9 @@ export async function giveMembership(env: Env, ws: WebSocket, frame: string | nu
     // (not given: the next heartbeat gives it, for the state as it is then)
     return;
   }
-  if (ws.readyState !== WebSocket.OPEN) return;
+  if (!isSocketOpen(ws)) return;
   const now2 = ws.deserializeAttachment() as MemberAttachment;
   if (now2.memberWant?.gen !== gen) return;
+  if (!sendIfOpen(ws, token)) return;
   ws.serializeAttachment({ ...now2, member: { at: now, ws: workspaces, aud } } satisfies MemberAttachment);
-  try {
-    ws.send(token);
-  } catch {
-    // Closing already: it is given one as it connects again.
-  }
 }

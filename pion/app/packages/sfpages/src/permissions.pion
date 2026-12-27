@@ -321,7 +321,7 @@ pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settin
               collections::arr_mapi([5, 3], fn(i, n) {
                 codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("overview", codec::Json::Object(collections::ordered_map_new()))]; collections::ordered_map_from_array(pairs) }))
               })
-            }, fn(_) { (true, Some(core_bus::TypedArchivingView::{ days: 0.0, slack_days: 0.0, can_edit: false, mode: "", days_offered: [].take_imm(), slack_days_offered: [].take_imm(), days_offered_text: [].take_imm(), slack_days_offered_text: [].take_imm(), line_text: sf::sample_words(12), modes: [].take_imm(), mode_note: "" })) })
+            }, fn(_) { (true, Some(core_bus::TypedArchivingView::{ days: 0.0, slack_days: 0.0, can_edit: false, mode: "", days_offered: core_bus::Rows::of([]), slack_days_offered: core_bus::Rows::of([]), days_offered_text: core_bus::Rows::of([]), slack_days_offered_text: core_bus::Rows::of([]), line_text: sf::sample_words(12), modes: core_bus::Rows::of([]), mode_note: "" })) })
           }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.readingStations"), failing: [] } }, loc="src/sfpages/permissions.pion@stillfail")
         } else {
           archiving_rows_node(p, core, stint, fn() {

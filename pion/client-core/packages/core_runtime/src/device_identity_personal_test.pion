@@ -19,12 +19,33 @@ struct DpKeep {
   mut plain_err : Option[String]
   // (the id's write held until let go of)
   mut hold_plain : Bool
+  mut hold_get_plain : Bool
+  mut hold_delete_plain : Bool
+  mut hold_delete_sealed : Bool
   held : Array[() -> Unit]
   mut delete_err : Option[String]
+  mut delete_sealed_err : Option[String]
+  delete_ops : Array[String]
 }
 
 fn DpKeep::new() -> DpKeep {
-  DpKeep::{ sealed: Map::new(), plain: Map::new(), ask: Ok(()), asks: 0, strict_no: None, sets: 0, plain_err: None, hold_plain: false, held: [], delete_err: None }
+  DpKeep::{
+    sealed: Map::new(),
+    plain: Map::new(),
+    ask: Ok(()),
+    asks: 0,
+    strict_no: None,
+    sets: 0,
+    plain_err: None,
+    hold_plain: false,
+    hold_get_plain: false,
+    hold_delete_plain: false,
+    hold_delete_sealed: false,
+    held: [],
+    delete_err: None,
+    delete_sealed_err: None,
+    delete_ops: [],
+  }
 }
 
 fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
@@ -38,10 +59,21 @@ fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
       k(Ok(()))
     },
     get_plain: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
-      match self.plain_err {
-        Some(e) => k(Err(e))
-        None => k(Ok(match self.plain.get(key) { Some(v) => Some(copy_bytes(v)); None => None }))
+      let run = fn() -> Unit {
+        match self.plain_err {
+          Some(e) => k(Err(e))
+          None => k(Ok(match self.plain.get(key) { Some(v) => Some(copy_bytes(v)); None => None }))
+        }
       }
+      if self.hold_get_plain {
+        let snap : Result[Option[Bytes], String] = match self.plain_err {
+          Some(e) => Err(e)
+          None => Ok(match self.plain.get(key) { Some(v) => Some(copy_bytes(v)); None => None })
+        }
+        self.held.push(fn() -> Unit { k(snap) })
+        return
+      }
+      run()
     },
     set_plain: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
       if self.hold_plain {
@@ -55,15 +87,23 @@ fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
       k(Ok(()))
     },
     delete_plain: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
-      match self.delete_err {
-        Some(e) => {
-          k(Err(e))
-          return
+      let run = fn() -> Unit {
+        self.delete_ops.push("plain:" + key)
+        match self.delete_err {
+          Some(e) => {
+            k(Err(e))
+            return
+          }
+          None => ()
         }
-        None => ()
+        self.plain.remove(key)
+        k(Ok(()))
       }
-      self.plain.remove(key)
-      k(Ok(()))
+      if self.hold_delete_plain {
+        self.held.push(run)
+        return
+      }
+      run()
     },
     ask: fn(_reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
       self.asks += 1
@@ -83,8 +123,23 @@ fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
       }
     },
     delete_sealed: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
-      self.sealed.remove(key)
-      k(Ok(()))
+      let run = fn() -> Unit {
+        self.delete_ops.push("sealed:" + key)
+        match self.delete_sealed_err {
+          Some(e) => {
+            k(Err(e))
+            return
+          }
+          None => ()
+        }
+        self.sealed.remove(key)
+        k(Ok(()))
+      }
+      if self.hold_delete_sealed {
+        self.held.push(run)
+        return
+      }
+      run()
     },
     get_sealed_strict: fn(keys : Array[String], reason : String, k : (Result[Array[Option[Bytes]], String]) -> Unit) -> Unit {
       match self.strict_no {
@@ -390,4 +445,217 @@ test "personal key r6: forgetting the quiet key wipes its kept seed first, even 
   let gone2 : Array[Bool] = []
   id2.forget_fresh_personal_k(made2[0], fn(g : Bool) -> Unit { gone2.push(g) })
   dp_must(gone2 == [true], "the key still forgotten")
+}
+
+fn dp_v2_peek(d : DpKeep) -> (String, Bool) -> Result[Option[String], String] {
+  fn(key : String, user : Bool) -> Result[Option[String], String] {
+    if key == PERSONAL_KEY && user {
+      match d.sealed.get(PERSONAL_KEY) {
+        Some(seed) => Ok(signer_id_of(seed))
+        None => Ok(None)
+      }
+    } else {
+      Ok(None)
+    }
+  }
+}
+
+fn dp_seed(tag : Int) -> Bytes {
+  let b = Bytes::new(32)
+  for i in 0..<32 {
+    b[i] = ((tag * 29 + i * 7 + 3) & 255).to_byte()
+  }
+  b
+}
+
+test "personal key: secure/v2 forget_fresh_personal_k deletes plain id then sealed key so retry and restart mint a fresh key" {
+  let f = FakeKeep::new()
+  f.drawn = dp_seed(1)
+  let d = DpKeep::new()
+  let id = dp_identity(f, d)
+  id.set_v2_peek_pub_key(Some(dp_v2_peek(d)))
+  let k1 : Array[String] = []
+  id.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok((k, Some(h))) => {
+        k1.push(k)
+        id.release_personal(h)
+      }
+      Ok((k, None)) => panic("expected handle for k1, got None: " + k)
+      Err(e) => panic("make k1: " + e)
+    }
+  }, quietly=true)
+  dp_must(k1.length() == 1 && d.plain.get(PERSONAL_KEY_ID).is_some() && d.sealed.get(PERSONAL_KEY).is_some(), "k1 kept plain and sealed")
+
+  let gone : Array[Bool] = []
+  id.forget_fresh_personal_k(k1[0], fn(g : Bool) -> Unit { gone.push(g) })
+  dp_must(gone == [true], "forgotten returns true")
+  dp_must(d.delete_ops == ["plain:" + PERSONAL_KEY_ID, "sealed:" + PERSONAL_KEY], "deletes plain id first then sealed key")
+  dp_must(d.plain.get(PERSONAL_KEY_ID).is_none() && d.sealed.get(PERSONAL_KEY).is_none(), "both plain id and sealed key removed")
+  dp_must(id.personal_id() == Ok(None) && d.asks == 0, "personal_id cleared with zero prompts")
+
+  // Next quiet begin in the same session must mint a fresh key with a signing handle.
+  f.drawn = dp_seed(2)
+  let k2 : Array[String] = []
+  id.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok((k, Some(h))) => {
+        k2.push(k)
+        id.release_personal(h)
+      }
+      Ok((k, None)) => panic("quiet retry resurrected key with None handle: " + k)
+      Err(e) => panic("make k2: " + e)
+    }
+  }, quietly=true)
+  dp_must(k2.length() == 1 && k2[0] != k1[0] && d.asks == 0, "quiet retry minted a new key with handle")
+
+  // Forget k2 and simulate restart: load_personal_k must not resurrect k2 or rewrite PERSONAL_KEY_ID.
+  let gone2 : Array[Bool] = []
+  id.forget_fresh_personal_k(k2[0], fn(g : Bool) -> Unit { gone2.push(g) })
+  dp_must(gone2 == [true] && d.sealed.get(PERSONAL_KEY).is_none(), "k2 forgotten")
+  let f_restart = FakeKeep::new()
+  f_restart.drawn = dp_seed(3)
+  let id_restart = dp_identity(f_restart, d)
+  id_restart.set_v2_peek_pub_key(Some(dp_v2_peek(d)))
+  let loaded : Array[Result[Option[String], String]] = []
+  id_restart.load_personal_k(fn(r : Result[Option[String], String]) -> Unit { loaded.push(r) })
+  dp_must(loaded == [Ok(None)] && d.plain.get(PERSONAL_KEY_ID).is_none(), "restart sees no key and rewrites no plain id")
+  let k3 : Array[String] = []
+  id_restart.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok((k, Some(h))) => {
+        k3.push(k)
+        id_restart.release_personal(h)
+      }
+      Ok((k, None)) => panic("restart quiet begin returned None handle: " + k)
+      Err(e) => panic("make k3: " + e)
+    }
+  }, quietly=true)
+  dp_must(k3.length() == 1 && k3[0] != k2[0] && d.asks == 0, "restart quiet begin minted k3 with handle")
+}
+
+test "personal key: forget_fresh_personal_k failure paths on delete_plain, delete_sealed (v2 and legacy), concurrent close, and stale read" {
+  // 1) delete_plain fails: never calls delete_sealed so PERSONAL_KEY_ID never dangles; retry succeeds.
+  let d1 = DpKeep::new()
+  let id1 = dp_identity(FakeKeep::new(), d1)
+  id1.set_v2_peek_pub_key(Some(dp_v2_peek(d1)))
+  let k1 : Array[String] = []
+  id1.make_personal_k(None, fn(r) {
+    match r { Ok((k, Some(h))) => { k1.push(k); id1.release_personal(h) }; _ => panic("make k1") }
+  }, quietly=true)
+  d1.delete_err = Some("io")
+  let g1_fail : Array[Bool] = []
+  id1.forget_fresh_personal_k(k1[0], fn(g) { g1_fail.push(g) })
+  dp_must(g1_fail == [false], "delete_plain failure returns false")
+  dp_must(d1.delete_ops == ["plain:" + PERSONAL_KEY_ID], "delete_sealed not called when delete_plain fails")
+  dp_must(d1.plain.get(PERSONAL_KEY_ID).is_some() && d1.sealed.get(PERSONAL_KEY).is_some(), "both kept after delete_plain failure")
+  dp_must(id1.personal_id() == Ok(Some(k1[0])) && id1.personal_fresh == Some(k1[0]) && id1.personal_fresh_seed.is_none(), "state consistent after delete_plain failure")
+  d1.delete_err = None
+  let g1_ok : Array[Bool] = []
+  id1.forget_fresh_personal_k(k1[0], fn(g) { g1_ok.push(g) })
+  dp_must(g1_ok == [true] && d1.plain.get(PERSONAL_KEY_ID).is_none() && d1.sealed.get(PERSONAL_KEY).is_none() && id1.personal_id() == Ok(None), "retry after delete_plain recovers")
+
+  // 2) delete_sealed fails on secure/v2: returns false, keeps personal_id and personal_fresh for retry, never overwrites.
+  let d2 = DpKeep::new()
+  let id2 = dp_identity(FakeKeep::new(), d2)
+  id2.set_v2_peek_pub_key(Some(dp_v2_peek(d2)))
+  let k2 : Array[String] = []
+  id2.make_personal_k(None, fn(r) {
+    match r { Ok((k, Some(h))) => { k2.push(k); id2.release_personal(h) }; _ => panic("make k2") }
+  }, quietly=true)
+  d2.delete_sealed_err = Some("io")
+  let g2_fail : Array[Bool] = []
+  id2.forget_fresh_personal_k(k2[0], fn(g) { g2_fail.push(g) })
+  dp_must(g2_fail == [false], "v2 delete_sealed failure returns false")
+  dp_must(d2.plain.get(PERSONAL_KEY_ID).is_none() && d2.sealed.get(PERSONAL_KEY).is_some(), "plain deleted, sealed still on disk")
+  dp_must(id2.personal_id() == Ok(Some(k2[0])) && id2.personal_fresh == Some(k2[0]) && id2.personal_fresh_seed.is_none(), "v2 keeps authoritative personal_id and fresh mark")
+  let no_overwrite : Array[Bool] = []
+  id2.make_personal_k(None, fn(r) {
+    match r { Ok((k, None)) => no_overwrite.push(k == k2[0]); _ => no_overwrite.push(false) }
+  }, quietly=true)
+  dp_must(no_overwrite == [true], "quiet make does not overwrite un-deleted v2 key")
+  d2.delete_sealed_err = None
+  let g2_ok : Array[Bool] = []
+  id2.forget_fresh_personal_k(k2[0], fn(g) { g2_ok.push(g) })
+  dp_must(g2_ok == [true] && d2.sealed.get(PERSONAL_KEY).is_none() && id2.personal_id() == Ok(None), "v2 retry removes sealed key")
+
+  // 3) delete_sealed fails on non-v2 (peek_pub_key is None): returns false and invalidates personal_id cache so disk/memory do not diverge.
+  let f3 = FakeKeep::new()
+  f3.drawn = dp_seed(11)
+  let d3 = DpKeep::new()
+  let id3 = dp_identity(f3, d3)
+  let k3 : Array[String] = []
+  id3.make_personal_k(None, fn(r) {
+    match r { Ok((k, Some(h))) => { k3.push(k); id3.release_personal(h) }; _ => panic("make k3") }
+  }, quietly=true)
+  d3.delete_sealed_err = Some("io")
+  let g3_fail : Array[Bool] = []
+  id3.forget_fresh_personal_k(k3[0], fn(g) { g3_fail.push(g) })
+  dp_must(g3_fail == [false], "non-v2 delete_sealed failure still returns false")
+  dp_must(d3.plain.get(PERSONAL_KEY_ID).is_none(), "non-v2 plain id deleted")
+  dp_must(id3.personal_id() == Err("not read yet") && id3.personal_fresh.is_none() && id3.personal_fresh_seed.is_none(), "non-v2 invalidates personal_id cache after plain deletion")
+  f3.drawn = dp_seed(12)
+  let k3_next : Array[String] = []
+  id3.make_personal_k(None, fn(r) {
+    match r { Ok((k, Some(h))) => { k3_next.push(k); id3.release_personal(h) }; _ => panic("non-v2 next make failed") }
+  }, quietly=true)
+  dp_must(k3_next.length() == 1 && k3_next[0] != k3[0] && d3.plain.get(PERSONAL_KEY_ID).is_some(), "non-v2 next make writes both sealed and plain")
+
+  // 4) Concurrent forget() (session close) while delete_plain is in flight: does not call delete_sealed and keeps Err("closed").
+  let d4 = DpKeep::new()
+  let id4 = dp_identity(FakeKeep::new(), d4)
+  id4.set_v2_peek_pub_key(Some(dp_v2_peek(d4)))
+  let k4 : Array[String] = []
+  id4.make_personal_k(None, fn(r) {
+    match r { Ok((k, Some(h))) => { k4.push(k); id4.release_personal(h) }; _ => panic("make k4") }
+  }, quietly=true)
+  d4.hold_delete_plain = true
+  let g4 : Array[Bool] = []
+  id4.forget_fresh_personal_k(k4[0], fn(g) { g4.push(g) })
+  dp_must(d4.held.length() == 1 && g4.length() == 0, "delete_plain held")
+  id4.forget()
+  d4.hold_delete_plain = false
+  (d4.held[0])()
+  dp_must(g4 == [false], "close during delete_plain returns false")
+  dp_must(d4.delete_ops == ["plain:" + PERSONAL_KEY_ID], "close during delete_plain does not call delete_sealed")
+  dp_must(id4.personal_id() == Err("closed"), "personal_id remains closed")
+
+  // 5) Concurrent forget() (session close) while delete_sealed is in flight: never overwrites Err("closed") with Ok(None).
+  let d5 = DpKeep::new()
+  let id5 = dp_identity(FakeKeep::new(), d5)
+  id5.set_v2_peek_pub_key(Some(dp_v2_peek(d5)))
+  let k5 : Array[String] = []
+  id5.make_personal_k(None, fn(r) {
+    match r { Ok((k, Some(h))) => { k5.push(k); id5.release_personal(h) }; _ => panic("make k5") }
+  }, quietly=true)
+  d5.hold_delete_sealed = true
+  let g5 : Array[Bool] = []
+  id5.forget_fresh_personal_k(k5[0], fn(g) { g5.push(g) })
+  dp_must(d5.held.length() == 1 && g5.length() == 0, "delete_sealed held after delete_plain")
+  id5.forget()
+  d5.hold_delete_sealed = false
+  (d5.held[0])()
+  dp_must(id5.personal_id() == Err("closed"), "close during delete_sealed keeps personal_id closed")
+
+  // 6) Stale in-flight load_personal_k finishing after forget_fresh_personal_k must not resurrect deleted id.
+  let d6 = DpKeep::new()
+  let id6 = dp_identity(FakeKeep::new(), d6)
+  id6.set_v2_peek_pub_key(Some(dp_v2_peek(d6)))
+  let k6 : Array[String] = []
+  id6.make_personal_k(None, fn(r) {
+    match r { Ok((k, Some(h))) => { k6.push(k); id6.release_personal(h) }; _ => panic("make k6") }
+  }, quietly=true)
+  // Start a fresh read that snapshots k6 from plain storage, then hold its callback while k6 is forgotten.
+  id6.personal_id = Err("not read yet")
+  d6.hold_get_plain = true
+  let stale_read : Array[Result[Option[String], String]] = []
+  id6.load_personal_k(fn(r) { stale_read.push(r) })
+  dp_must(d6.held.length() == 1, "get_plain held")
+  d6.hold_get_plain = false
+  id6.personal_id = Ok(Some(k6[0]))
+  let g6 : Array[Bool] = []
+  id6.forget_fresh_personal_k(k6[0], fn(g) { g6.push(g) })
+  dp_must(g6 == [true] && id6.personal_id() == Ok(None), "k6 forgotten before stale get_plain answers")
+  (d6.held[0])()
+  dp_must(id6.personal_id() == Ok(None) && stale_read == [Ok(None)], "stale get_plain never resurrects forgotten id over Ok(None)")
 }

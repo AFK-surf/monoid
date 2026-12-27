@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { LINK_OPENS_APP, planLinkHandoff } from "../web/src/app/link-handoff.ts";
 import { linkSaid, sharedOf, takeShare } from "../web/src/app/share.ts";
 
 const q = (p: Record<string, string>) => `?${new URLSearchParams(p)}`;
@@ -49,15 +50,16 @@ test("no link: never said", () => {
   assert.equal(linkSaid("", ""), false);
 });
 
-function blockedShareWindow(t: TestContext) {
+function shareWindow(t: TestContext, accepted = false) {
   const origin = "https://app.example";
   const open = t.mock.fn(() => null);
   const replace = t.mock.fn<(url: string) => void>();
   const close = t.mock.fn();
+  const sendMessage = t.mock.fn((_id: string, _message: { open: string }, answer: (reply: unknown) => void) => answer({ ok: accepted }));
   const globals = {
     location: { origin, pathname: "/share", search: q({ text: "note", popup: "1", ext: "extension" }), replace },
     window: { open, close },
-    chrome: { runtime: { sendMessage(_id: string, _message: unknown, answer: (reply: unknown) => void) { answer({ ok: false }); } } },
+    chrome: { runtime: { sendMessage } },
     setTimeout: t.mock.fn<(close: () => void, delay: number) => void>(),
     __mbshare: undefined,
   };
@@ -73,20 +75,34 @@ function blockedShareWindow(t: TestContext) {
   takeShare(() => {}, (open) => { openChat = open; });
   const hook = (globalThis as { __mbshare?: { done(openApp: boolean): void } }).__mbshare;
   assert.ok(hook);
-  return { origin, openChat, hook, close, replace, closeLater: globals.setTimeout };
+  return { origin, openChat, hook, close, replace, sendMessage, closeLater: globals.setTimeout };
 }
 
+test("the extension opens the chat with its browser draft even when links normally open on desktop", (t) => {
+  const share = shareWindow(t, true);
+  const path = "/o/ws/st/chat?entry=12#message";
+  assert.equal(share.openChat(path), true);
+  const url = new URL(share.sendMessage.mock.calls[0]!.arguments[1].open);
+  const plan = planLinkHandoff({
+    href: url.href, hostname: url.hostname, pathname: url.pathname, search: url.search, hash: url.hash,
+    beta: false, initial: true, webdriver: false, userAgent: "Chrome", linkOpens: LINK_OPENS_APP,
+  });
+  assert.equal(plan.desktopUrl, null);
+  assert.equal(plan.appLink, share.origin + path);
+  assert.equal(share.replace.mock.callCount(), 0);
+});
+
 test("the share window opens the chosen chat itself if the extension and new tab both fail", (t) => {
-  const share = blockedShareWindow(t);
+  const share = shareWindow(t);
   const path = "/o/ws/st/chat";
   assert.equal(share.openChat(path), true);
-  assert.deepEqual(share.replace.mock.calls.map((call) => call.arguments), [[share.origin + path]]);
+  assert.deepEqual(share.replace.mock.calls.map((call) => call.arguments), [[share.origin + path + "?web=1"]]);
   assert.equal(share.closeLater.mock.callCount(), 0);
   assert.equal(share.close.mock.callCount(), 0);
 });
 
 test("the share window keeps the shared text for sign-in if the new tab is blocked", (t) => {
-  const share = blockedShareWindow(t);
+  const share = shareWindow(t);
   share.hook.done(true);
   assert.deepEqual(share.replace.mock.calls.map((call) => call.arguments), [[`${share.origin}/share?text=note`]]);
   assert.equal(share.close.mock.callCount(), 0);

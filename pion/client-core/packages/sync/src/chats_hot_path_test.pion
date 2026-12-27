@@ -113,7 +113,21 @@ fn hp_classed_whole(unread_only : Bool, filter : views::ChatFilter, rec : store:
     }
     _ => ()
   }
-  views::chat_row_matches(base_codec::json_obj(fields), views::ChatFilter::{ ..filter, unclassified: false, unread: filter.unread || unread_only })
+  let obj = base_codec::json_obj(fields)
+  let tags : Option[core_bus::Rows[String]] = match base_codec::json_get(obj, "tags") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[String] = []
+      for x in xs { if x is base_codec::Json::Str(s) { out.push(s) } }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => None
+  }
+  let row_v = core_bus::TypedChatItem::{
+    ..core_bus::TypedChatItem::empty("", "", "", "", "", unread),
+    project: match base_codec::json_get(obj, "project") { Some(base_codec::Json::Str(p)) => Some(p); _ => None },
+    tags,
+  }
+  views::chat_row_matches(row_v, views::ChatFilter::{ ..filter, unclassified: false, unread: filter.unread || unread_only })
 }
 
 /// Every pin's hit judged of its columns as of its record whole, under each filter: the same.

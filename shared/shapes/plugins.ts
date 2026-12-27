@@ -17,6 +17,13 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["formats", vec("String"), { doc: "The audio encodings it takes (`pcm_s16le`, `wav`, `ogg/opus`, …), as its manifest names them: 8 at most." }],
     ["maxDurationSec", "u32", { doc: "The longest recording it takes, in seconds." }],
   ], { doc: "What a speech-to-text provider (`contributes.provider` of kind `stt`) granted here says of the audio it takes." }),
+  PluginRuntime: struct([
+    ["label", opt("String"), { said: true, doc: "Optional display label declared by `contributes.provider` of kind `runtime` (64 bytes at most)." }],
+    ["transports", vec("String"), { doc: "Supported transports (`stdio` | `http_sse`)." }],
+    ["framing", "String", { doc: "Wire framing (`ndjson` | `sse`)." }],
+    ["capabilities", vec("String"), { doc: "Declared optional capabilities (`cancel` | `steer` | `compact` | `usage` | `tools` | `mcp`)." }],
+    ["apiIssue", opt("String"), { doc: "First `provider` API compatibility issue code reported by the station (e.g. `api_alpha_disabled`, `api_host_too_old`, `api_plugin_too_old`)." }],
+  ], { doc: "What a runtime provider (`contributes.provider` of kind `runtime`) granted here declares." }),
   PluginMainPage: struct([
     ["id", "String", { doc: "The view's id (`contributes.views[]` of slot `main_page`)." }],
     ["title", "String", { said: true, doc: "Its title as its manifest says it (64 bytes at most); empty where none fit." }],
@@ -32,6 +39,7 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["views", vec("String"), { doc: "The ids of its sidebar applets (`contributes.views[]` of slot `sidebar_applet`), as its manifest names them: 2 at most. The app's rail shows each while the `plugins` experimental feature is on." }],
     ["mainPages", opt(vec("PluginMainPage")), { doc: "Its full-width main-pane views (`contributes.views[]` of slot `main_page`), 2 at most. Omitted where none are granted." }],
     ["stt", opt("PluginStt"), { doc: "Its speech-to-text provider, where it was granted one (`plugin.stt.start` begins a session of it)." }],
+    ["runtime", opt("PluginRuntime"), { doc: "Its runtime provider, where it was granted one (`provider.runtime`)." }],
   ], { doc: "A plugin of the `plugins` topic's page." }),
   PluginsView: struct([
     ["station", "String", { doc: "The station (its id) the plugins are read of." }],
@@ -66,6 +74,7 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["views", vec("String"), { doc: "Its sidebar applets' ids, as the `plugins` topic's row says them." }],
     ["mainPages", opt(vec("PluginMainPage")), { doc: "Its full-width main-pane views, as the `plugins` topic's row says them." }],
     ["stt", opt("PluginStt"), { doc: "Its speech-to-text provider, as the `plugins` topic's row says it." }],
+    ["runtime", opt("PluginRuntime"), { doc: "Its runtime provider, as the `plugins` topic's row says it." }],
     ["station", "String"],
     ["epoch", "i64", { client: "I54" }],
     ["locked", "bool"],
@@ -82,6 +91,19 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["permissionsTotal", "u32", { doc: "How many grants it has in all." }],
     ["quarantine", opt("PluginQuarantine")],
   ], { doc: "One plugin installed on a station (the `plugin` topic)." }),
+  PluginChat: struct([
+    ["station", "String", { doc: "The station (its id) the chat is on, where the plugin runs for it." }],
+    ["session", "String", { doc: "The chat's session there." }],
+    ["plugin", "String", { doc: "The plugin's id." }],
+    ["state", "String", { doc: "starting | running | stopped." }],
+    ["why", "String", { said: true, doc: "Why it is stopped, as the station says it (cut to 1 KB); empty otherwise." }],
+    ["mine", "bool", { doc: "This person connected it: they alone are told its `view`, and ask it things (`plugin.chat.ask`)." }],
+    ["view", "String", { default: true, said: true, doc: "What the plugin shows this person of the chat, JSON text in its own words; empty where it shows nothing." }],
+    ["cut", "bool", { default: true, doc: "Its `view` is left out for its size: the topic asked for this `session` alone says it." }],
+  ], { doc: "A chat a plugin is connected to." }),
+  PluginChatsView: struct([
+    ["items", vec("PluginChat")],
+  ], { doc: "The chats a workspace's plugins are connected to, of every station this person reaches (the `pluginChats` topic)." }),
   SttSegment: struct([
     ["segment", "u32", { doc: "Its place in the session, from 0, as the provider numbers what it hears." }],
     ["text", "String", { said: true, doc: "Its latest words (16 KB at most): a partial guess the next of its segment replaces, or its final." }],

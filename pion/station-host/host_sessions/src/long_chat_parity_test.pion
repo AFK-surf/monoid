@@ -28,6 +28,7 @@ test "parity(long-chat): Codex contextCompaction item/completed dispatches Reque
   let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
   let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
   let input = RunnerInput::{
+    mark: "",
     compact: false, data: "/tmp/lc-codex", mid_turn_waits: None, profile_home: "", mcp_url: "", credential: "",
     model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "",
     sessions: sessions, inbox: inbox, events: events,

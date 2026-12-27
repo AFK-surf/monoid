@@ -151,6 +151,38 @@ test "segment, query_pairs, batched, route_read, and changed_read" {
   }
 }
 
+// What the client core sends for a list read again: pion/client-core/test/parity-b6c1-sync.test.mjs holds the core to it.
+test "changed_read takes { held } whole, refuses { digests } and a body over 1,000,000 bytes" {
+  let viewer = base_codec::json_obj([("email", base_codec::json_str("p@x"))])
+  let asked = fn(body : String) -> Route {
+    changed_read("/admin/api/changed/shared", [], viewer, "en", body.to_bytes(), ["claude"])
+  }
+  match asked("{\"digests\":{\"c1\":\"d1\"}}") {
+    Route::Refuse(status, _) => eq_int(status, 400)
+    _ => panic("expected 400")
+  }
+  match asked("{\"held\":{\"c1\":\"d1\",\"c2\":\"old\"}}") {
+    Route::Read(op, args) => {
+      eq_str(op, "changed")
+      eq_str(base_codec::json_stringify(field_or_null(args, "op")), "\"sharedChats\"")
+      eq_str(base_codec::json_stringify(field_or_null(args, "id")), "\"id\"")
+      eq_str(base_codec::json_stringify(field_or_null(args, "held")), "{\"c1\":\"d1\",\"c2\":\"old\"}")
+    }
+    _ => panic("expected changed")
+  }
+  let held = "{\"held\":{}}"
+  let mut spaces = " "
+  while spaces.length() < 1000001 { spaces = spaces + spaces }
+  match asked(held + spaces.slice(0, 1000000 - held.length())) {
+    Route::Read(_, _) => ()
+    _ => panic("expected changed at 1,000,000 bytes")
+  }
+  match asked(held + spaces.slice(0, 1000001 - held.length())) {
+    Route::Refuse(status, _) => eq_int(status, 413)
+    _ => panic("expected 413")
+  }
+}
+
 test "threads archived=0 adds archived false, others keep the args as before" {
   let viewer = base_codec::json_obj([("email", base_codec::json_str("p@x"))])
   match route_read("/admin/api/threads", [("archived", "0")], viewer, "en") {

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import * as rules from "../../shared/rules-runtime.ts";
 // @ts-ignore: untyped Wasm wrapper
 import * as wasm from "../../pion/rules/js/rules-wasm.mjs";
-import { handover, world } from "./lock-moved-world.ts";
+import { handover, world } from "./support/lock/moved-world.ts";
 import { walk, walkOf } from "./rules-walk.ts";
 
 test("the shared API exports all 42 Pion rules unchanged", () => {

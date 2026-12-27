@@ -101,7 +101,7 @@ fn rmw_ask(root : String, heads : Array[String], put : Array[String], sent : Arr
     if method == "replica.drop" {
       return ok(kept_drop(root, RMW_WS, origin, jstr(request, "gen"), json_strings(jget(request, "batches")), json_strings(jget(request, "files")), allow_current_gen_transcripts=jtrue(request, "allowCurrentGenTranscripts")))
     }
-    Err(Failed::{ refused: false, why: "unsupported method " + method, unreached: false })
+    Err(Failed::{ refused: true, why: "no such replica request", unreached: false })
   }
 }
 

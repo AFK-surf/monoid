@@ -75,7 +75,7 @@ export class WebStorage {
       // Some engines ignore the third parameter. Abort before issuing any request.
       const done = this.#complete(tx);
       tx.abort();
-      await done;
+      await done.catch(() => {});
       throw new Error("Strict IndexedDB transactions unavailable");
     }
     return tx;

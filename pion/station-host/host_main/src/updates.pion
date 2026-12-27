@@ -17,6 +17,8 @@ import "station_sys"
 // (`UpdatesDoor::wake`). Pages see the lines through host_upkeep's `UpdatesDoor`.
 
 let EVERY_MS : Int64 = 21600000L
+// How long the first reading waits to be tried again after it failed, and a reading in which a runtime's latest
+// version was not read (doubled each time it is not again, at most EVERY_MS).
 let FIRST_RETRY_MS : Int64 = 60000L
 let RUNTIME_LIMIT_MS : Int64 = 600000L
 // How long nothing is heard of the station's installer before it is given up on, and the most one is followed however
@@ -25,9 +27,9 @@ let STATION_LIMIT_MS : Int64 = 1200000L
 let STATION_MOST_MS : Int64 = 21600000L
 let DONE_SHOWN_MS : Int64 = 600000L
 // How often an update under way is looked at: its installer is another program writing run/update.* (Node watches
-// run/ and looks every 5 s besides; here the look is the watch). 200 ms keeps post-handoff detection fast while
+// run/ and looks every 5 s besides; here the look is the watch). 100 ms keeps post-handoff detection fast while
 // idle stations pay nothing (only scheduled while `self.following is Some(_)`).
-let FOLLOW_LOOK_MS : Int64 = 200L
+let FOLLOW_LOOK_MS : Int64 = 100L
 let STATION_RETRY_MS : Int64 = 60000L
 let UPDATE_BACKOFF_FILE : String = "/run/update-backoff.json"
 let UPDATE_BACKOFF_1_MS : Int64 = 300000L
@@ -96,6 +98,8 @@ struct Seen {
   installed : Bool
   version : Option[String]
   latest : Option[String]
+  // Its latest version not read (the registry not reached): the one read before is kept (`seen_item`).
+  latest_unread : Bool
   how : Option[How]
   uninstall : Option[How]
   unremovable : Option[host_upkeep::Said]
@@ -130,7 +134,8 @@ enum Work {
   // The station's update was planned and is now downloading its delta/starting the installer.
   Planned(Int64)
   // The station's installer started, or why not (its words), for the update begun at `Int64`.
-  Started(Int64, Result[StartedUpdate, host_upkeep::Said])
+  // Carries an optional one-shot native->legacy fallback descriptor.
+  Started(Int64, Result[StartedUpdate, host_upkeep::Said], Option[PendingFallback])
   // A runtime's install or removal says where it is (kind, task generation, words, percent).
   Progress(String, Int, host_upkeep::Said, Option[Int])
   // A runtime's install or removal ended: kind, task generation, why it failed, what is read of it after,
@@ -145,6 +150,15 @@ enum Work {
 }
 
 struct StartedUpdate { version : String; from : Option[String]; at : Int64 }
+
+/// One-shot fallback plan kept while following native `stillfail-apply` in case it exits 75 or 76.
+pub struct PendingFallback {
+  script : String
+  given : ImmArray[(String, String)]
+  version : String
+  at : Int64
+  run : String
+}
 
 /// What workers came to, kept until the actor takes it.
 struct Works { done : Mutex[Array[Work]] }
@@ -165,10 +179,42 @@ fn Works::take(self : Works) -> Array[Work] {
   out
 }
 
+struct RuntimeRunJob {
+  kind : String
+  gen : Int
+  task_stop : host_runtime::CancelToken
+  prev_done : Option[host_runtime::CancelToken]
+  done : host_runtime::CancelToken
+  plan : How
+  removal : Bool
+  heal : Bool
+}
+
+struct CodexRepairJob {
+  gen : Int
+  task_stop : host_runtime::CancelToken
+  prev_done : Option[host_runtime::CancelToken]
+  done : host_runtime::CancelToken
+  found : Found
+  plan : How
+  prefix : String
+}
+
+/// Leavable background jobs dispatched onto the `updates_reads` thread (loose.pion).
+enum UpdatesReadJob {
+  Check(Bool, Bool, String, Bool, ImmArray[(String, Int)], Bool)
+  StationRead(String, Bool)
+  RuntimeRead(String, Int)
+  OldCodexRead(Int)
+  DropCodexRepairsLeft(ImmArray[String])
+  RuntimeRun(RuntimeRunJob)
+  CodexRepair(CodexRepairJob)
+}
+
 /// The actor's state.
 struct Updates {
-  // Where what loses nothing if ended runs, which a stop may leave (loose.pion); none in a test, which joins it with the rest.
-  mut loose : Option[Scope]
+  // Channel to the leavable `updates_reads` dispatcher (loose.pion); none in unit tests, which join in `s`.
+  reads_ch : Option[Channel[UpdatesReadJob]]
   logins : host_upkeep::MachineLogins
   data : String
   app : String
@@ -190,6 +236,10 @@ struct Updates {
   kinds : Array[String]
   mut checked_at : Option[Int64]
   mut last_check : Option[Int64]
+  // The station's feed or a runtime's latest version not read in the reading under way, and how long after the last
+  // reading the next is due for that (0: all were read, the next EVERY_MS after).
+  mut unread : Bool
+  mut read_retry : Int64
   mut checking : Bool
   // Whether the check under way reads the runtimes too (a release out, a setting changed, an update's end: the
   // station's feed alone).
@@ -203,10 +253,10 @@ struct Updates {
   // An update ended: the station's feed is read as soon as no check goes on (`on_follow_finished`).
   mut station_check_due : Bool
   // Those waiting for the check under way, and for the one after it.
-  waiters : Array[Channel[Result[Unit, (Int, String, Option[String])]]]
-  waiters_again : Array[Channel[Result[Unit, (Int, String, Option[String])]]]
+  waiters : Array[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]]
+  waiters_again : Array[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]]
   // An update of the station being planned: who asked, to be answered once it started or was refused.
-  mut planning : Option[Channel[Result[Unit, (Int, String, Option[String])]]]
+  mut planning : Option[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]]
   mut latest_release : Option[station_cli::SignedRelease]
   mut latest_included : Option[Included]
   mut tried : Option[String]
@@ -220,7 +270,12 @@ struct Updates {
   mut following : Option[StartedUpdate]
   // The name update.started gives the update followed (none by a station from before).
   mut following_run : Option[String]
+  mut native_fallback : Option[PendingFallback]
   mut follow_at : Int64
+  // Whether the update under way is the one begun again for the rights it lacked (`rights_again`), and one to begin so
+  // now: the release it goes to.
+  mut rights_tried : Bool
+  mut rights_due : Option[StartedUpdate]
   mut done_until : Int64
   // The nearest end of an observation window (`until`) still ahead, looked at as it comes (-1: none).
   mut until_at : Int64
@@ -242,8 +297,6 @@ struct Updates {
   mut repaired : Option[(Int, String)]
   old_codex : OldCodexWaits
 }
-
-fn Updates::reads_in(self : Updates, s : Scope) -> Scope { self.loose.unwrap_or(s) }
 
 fn kind_name(kind : String) -> String {
   if kind == "station" { return "Station" }

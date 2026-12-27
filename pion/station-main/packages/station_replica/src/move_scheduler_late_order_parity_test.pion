@@ -167,3 +167,150 @@ test "move-scheduler parity: mid-move stop breaks cleanly with empty failures an
   debug_assert(out.failures.length() == 0, "stop records zero failures, got: " + out.failures.length().to_string())
   debug_assert(where_map.get("chats c2") == Some("here") && where_map.get("chats c3") == Some("here"), "remaining chats stay here")
 }
+
+test "move-scheduler parity: lateOrder preserves topological order across a two-stopper chain" {
+  // accounts:A (stopper) <- chats:c1 (stopper) <- jobs:j1 (needs both accounts:A and chats:c1), plus unrelated repos:r1.
+  let where_map : Map[String, String] = Map::new()
+  for k in ["accounts A", "repos r1", "chats c1", "jobs j1"] {
+    where_map.set(k, "here")
+  }
+  let moved : Array[String] = []
+  let state_fn = fn(it : MoveItem) -> MoveItemStateKind {
+    match where_map.get(it.module_id + " " + it.id) {
+      Some("there") => MoveItemStateKind::There
+      _ => MoveItemStateKind::Here
+    }
+  }
+  let mk_mod = fn(id : String, needs : Array[String], items : Array[MoveItem], has_stop : Bool) -> MoveModule {
+    MoveModule::{
+      id: id,
+      needs: needs,
+      plan: fn(_w, _t) { Ok(items) },
+      move_item: fn(it, _t, _w) {
+        moved.push(it.module_id + ":" + it.id)
+        where_map.set(it.module_id + " " + it.id, "there")
+        Ok(())
+      },
+      back_item: fn(_, _, _) { Ok(()) },
+      state: state_fn,
+      usable_here: fn(_) { false },
+      usable_there: fn(_) { false },
+      can_lend: fn(_) { false },
+      lend: fn(_, _, _) { Ok(()) },
+      left: fn(_) { Ok(()) },
+      has_stop: has_stop,
+      stop_item: fn(_, _) { Ok(()) },
+      resume_item: fn(_) { Ok(()) },
+      abandon: fn() { () },
+    }
+  }
+  let sched = match MoveScheduler::new([
+    mk_mod("accounts", [], [mk_item("accounts", "A", "Acct A")], false),
+    mk_mod("repos", [], [mk_item("repos", "r1", "Repo 1")], false),
+    mk_mod("chats", ["accounts"], [mk_item("chats", "c1", "Chat 1", needs=[MoveNeed::{ module_id: "accounts", id: "A" }])], true),
+    mk_mod(
+      "jobs",
+      ["accounts", "chats"],
+      [mk_item("jobs", "j1", "Job 1", needs=[MoveNeed::{ module_id: "accounts", id: "A" }, MoveNeed::{ module_id: "chats", id: "c1" }])],
+      true,
+    ),
+  ]) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let out = match sched.move_forward("ws1", "B", mk_sel(all=true)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(out.refused.length() == 0, "two-stopper chain must not refuse any item, got refused=" + out.refused.length().to_string() + " order=" + moved.join(","))
+  debug_assert(out.failures.length() == 0, "two-stopper chain must not fail")
+  debug_assert(moved.join(",") == "repos:r1,accounts:A,chats:c1,jobs:j1", "exact order r1 -> A -> c1 -> j1, got: " + moved.join(","))
+}
+
+test "move-scheduler parity: lateOrder preserves topological order across direct and transitive two-stopper diamonds" {
+  // Two independent stoppers S1 and S2; X needs [S1, S2]; A needs [S1], B needs [S2], C needs [A, B]; plus unrelated r1.
+  let where_map : Map[String, String] = Map::new()
+  for k in ["accounts S1", "connects S2", "repos r1", "chats A", "chats B", "chats X", "jobs C"] {
+    where_map.set(k, "here")
+  }
+  let moved : Array[String] = []
+  let state_fn = fn(it : MoveItem) -> MoveItemStateKind {
+    match where_map.get(it.module_id + " " + it.id) {
+      Some("there") => MoveItemStateKind::There
+      _ => MoveItemStateKind::Here
+    }
+  }
+  let mk_mod = fn(id : String, needs : Array[String], items : Array[MoveItem], usable_here : Bool, has_stop : Bool) -> MoveModule {
+    MoveModule::{
+      id: id,
+      needs: needs,
+      plan: fn(_w, _t) { Ok(items) },
+      move_item: fn(it, _t, _w) {
+        moved.push(it.module_id + ":" + it.id)
+        where_map.set(it.module_id + " " + it.id, "there")
+        Ok(())
+      },
+      back_item: fn(_, _, _) { Ok(()) },
+      state: state_fn,
+      usable_here: fn(_) { usable_here },
+      usable_there: fn(_) { false },
+      can_lend: fn(_) { false },
+      lend: fn(_, _, _) { Ok(()) },
+      left: fn(_) { Ok(()) },
+      has_stop: has_stop,
+      stop_item: fn(_, _) { Ok(()) },
+      resume_item: fn(_) { Ok(()) },
+      abandon: fn() { () },
+    }
+  }
+  let sched = match MoveScheduler::new([
+    mk_mod("accounts", [], [mk_item("accounts", "S1", "Acct S1")], false, false),
+    mk_mod("connects", [], [mk_item("connects", "S2", "Conn S2")], false, false),
+    mk_mod("repos", [], [mk_item("repos", "r1", "Repo 1")], false, false),
+    mk_mod(
+      "chats",
+      ["accounts", "connects"],
+      [
+        mk_item("chats", "A", "Chat A", needs=[MoveNeed::{ module_id: "accounts", id: "S1" }]),
+        mk_item("chats", "B", "Chat B", needs=[MoveNeed::{ module_id: "connects", id: "S2" }]),
+        mk_item("chats", "X", "Chat X", needs=[MoveNeed::{ module_id: "accounts", id: "S1" }, MoveNeed::{ module_id: "connects", id: "S2" }]),
+      ],
+      true,
+      true,
+    ),
+    mk_mod(
+      "jobs",
+      ["chats"],
+      [mk_item("jobs", "C", "Job C", needs=[MoveNeed::{ module_id: "chats", id: "A" }, MoveNeed::{ module_id: "chats", id: "B" }])],
+      true,
+      true,
+    ),
+  ]) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let out = match sched.move_forward("ws1", "B", mk_sel(all=true)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(out.refused.length() == 0, "two-stopper diamond must not refuse any item, got refused=" + out.refused.length().to_string() + " order=" + moved.join(","))
+  debug_assert(out.failures.length() == 0, "two-stopper diamond must not fail")
+  let idx_of = fn(tag : String) -> Int {
+    for i in 0..<moved.length() {
+      if moved[i] == tag { return i }
+    }
+    -1
+  }
+  let ir1 = idx_of("repos:r1")
+  let is1 = idx_of("accounts:S1")
+  let is2 = idx_of("connects:S2")
+  let ia = idx_of("chats:A")
+  let ib = idx_of("chats:B")
+  let ix = idx_of("chats:X")
+  let ic = idx_of("jobs:C")
+  debug_assert(ir1 >= 0 && is1 >= 0 && is2 >= 0 && ia >= 0 && ib >= 0 && ix >= 0 && ic >= 0, "all 7 items moved: " + moved.join(","))
+  debug_assert(ir1 < is1 && ir1 < is2, "unrelated r1 moves before both stoppers: " + moved.join(","))
+  debug_assert(is1 < ia && is2 < ib, "stoppers move before single-stopper dependents A and B: " + moved.join(","))
+  debug_assert(is1 < ix && is2 < ix, "both stoppers move before direct diamond X: " + moved.join(","))
+  debug_assert(ia < ic && ib < ic, "A and B both move before transitive diamond C: " + moved.join(","))
+}

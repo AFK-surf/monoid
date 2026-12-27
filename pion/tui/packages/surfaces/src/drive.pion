@@ -381,9 +381,9 @@ pub fn Drive::handle(self : Drive, event : input::Event, height : Int) -> Array[
   if mod != 0 { return [] }
   if enter || code == 57351 {
     if flag(item, "dir") { return self.open(place) }
-    let target = match field(item, "opens") {
-      "read" => "DriveRead"
-      "play" => "DrivePlay"
+    let target = match field(item, "kind") {
+      "text" | "markdown" => "DriveRead"
+      "video" | "audio" => "DrivePlay"
       _ => "PreviewFile"
     }
     let args = place.params()
@@ -462,7 +462,9 @@ pub fn Drive::render(self : Drive, buf : cellbuf::ScreenBuf, area : cellbuf::Rec
       row(buf, parent, y + 1, (if hit { "› " } else { "  " }) + field(entry, "name"), if hit { selected } else { muted }, light=light)
     }
   }
-  row(buf, current, 0, tui_words::fill("tui.ui.drive.colFiles", [("count", field(self.current, "countText"))]), heading, light=light)
+  let shown = field(self.arrangement, "countText")
+  let count = if shown == "" { field(self.current, "countText") } else { shown }
+  row(buf, current, 0, tui_words::fill("tui.ui.drive.colFiles", [("count", count)]), heading, light=light)
   let files = self.entries()
   let start = max(0, self.at - max(0, current.h - 2))
   if files.is_empty() { row(buf, current, 1, if self.current is codec::Json::Null { tui_words::tr("tui.ui.drive.loading") } else { tui_words::tr("tui.ui.drive.emptyFolder") }, muted, light=light) }

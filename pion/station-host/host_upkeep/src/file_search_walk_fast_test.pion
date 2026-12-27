@@ -268,3 +268,86 @@ test "file search walk fast: d_type, forced DT_UNKNOWN, special entries, mount b
   let _ = remove_tree_under_root(station_sys::tmpdir(), swap_root)
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
+
+test "file search walk fast: skips site-packages and dist-packages, skips >256KiB reads with zero read_bytes, and leaks no FDs on early exit" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+
+  let root = fs_tmp("fswf-pr3")
+  let ok_file = fs_mkfile(root + "/src/keep.ts", "hello pr3hitword")
+  let sp_file = fs_mkfile(root + "/site-packages/pkg/mod.py", "hello pr3hitword")
+  let dp_file = fs_mkfile(root + "/dist-packages/pkg/mod.py", "hello pr3hitword")
+
+  // Exact 262144-byte file (must be read and matched)
+  let exact_buf = Bytes::new(262144)
+  for i in 0..<262144 { exact_buf[i] = 97.to_byte() } // 'a'
+  let needle = "pr3exactneedle".to_bytes()
+  for i in 0..<needle.length() { exact_buf[262144 - needle.length() + i] = needle[i] }
+  let exact_dir = root + "/exact"
+  debug_assert(station_sys::mkdir_p(exact_dir), "mkdir exact")
+  let exact_file = exact_dir + "/fit.log"
+  debug_assert(station_sys::write_file_atomic(exact_file, exact_buf), "write exact")
+
+  // Over-limit 262145-byte file (must be skipped with 0 bytes read)
+  let over_buf = Bytes::new(262145)
+  for i in 0..<262145 { over_buf[i] = 97.to_byte() }
+  for i in 0..<needle.length() { over_buf[i] = needle[i] }
+  let over_dir = root + "/over"
+  debug_assert(station_sys::mkdir_p(over_dir), "mkdir over")
+  let over_file = over_dir + "/huge.log"
+  debug_assert(station_sys::write_file_atomic(over_file, over_buf), "write over")
+
+  // Extra files for early-stop / deadline / cancel FD-leak checks
+  let early_dir = root + "/early"
+  let _ = fs_mkfile(early_dir + "/a_target.txt", "x")
+  let _ = fs_mkfile(early_dir + "/b_body.txt", "unrelated text")
+  let _ = fs_mkfile(early_dir + "/c_body.txt", "unrelated text")
+  let _ = fs_mkfile(early_dir + "/d_body.txt", "unrelated text")
+
+  let stop = host_runtime::CancelToken::new()
+
+  // 1) site-packages and dist-packages are skipped without entering them
+  let r_skip = walk_files([root + "/src"], ["pr3hitword"], [], 100, 60000L, fn() -> Int64 { 1000L }, stop)
+  debug_assert(r_skip.paths == [ok_file], "src match found")
+  let r_sp = walk_files([root], ["pr3hitword"], [], 100, 60000L, fn() -> Int64 { 1000L }, stop)
+  debug_assert(r_sp.paths.contains(ok_file), "ok_file found in root walk")
+  debug_assert(!r_sp.paths.contains(sp_file), "site-packages file must be skipped")
+  debug_assert(!r_sp.paths.contains(dp_file), "dist-packages file must be skipped")
+
+  // 2) >256 KiB file contributes read_bytes == 0L
+  let r_over = walk_files([over_dir], ["pr3exactneedle"], [], 100, 60000L, fn() -> Int64 { 1000L }, stop)
+  debug_assert(r_over.paths.length() == 0, "262145-byte file must not match")
+  debug_assert(r_over.read_bytes == 0L, "262145-byte file must read 0 bytes, got " + r_over.read_bytes.to_string())
+
+  // 3) ==256 KiB file matches and reads exact 262144 bytes
+  let r_exact = walk_files([exact_dir], ["pr3exactneedle"], [], 100, 60000L, fn() -> Int64 { 1000L }, stop)
+  debug_assert(r_exact.paths == [exact_file], "262144-byte file must match")
+  debug_assert(r_exact.read_bytes == 262144L, "262144-byte file must read 262144 bytes, got " + r_exact.read_bytes.to_string())
+
+  // 4) Early stop (enough_named), deadline expiry, and cancel paths must not leak FDs
+  let fd_before = host_shim::open_fd_count()
+  for _i in 0..<20 {
+    let _ = walk_files([root], ["body"], [], 1, 60000L, fn() -> Int64 { 1000L }, stop, enough_named=Some(1))
+    let ticks : Array[Int64] = [0L]
+    let expiring = fn() -> Int64 {
+      let v = ticks[0]
+      ticks[0] = v + 1L
+      v
+    }
+    let r_dl = walk_files([early_dir], ["nope_miss"], [], 100, 4L, expiring, stop)
+    debug_assert(r_dl.cut && r_dl.read_bytes > 0L, "deadline test must open dir and read before cutting")
+    let tok = host_runtime::CancelToken::new()
+    let cticks : Array[Int] = [0]
+    let cnow = fn() -> Int64 {
+      cticks[0] = cticks[0] + 1
+      if cticks[0] >= 5 { host_runtime::cancel(tok) }
+      1000L
+    }
+    let r_cancel = walk_files([early_dir], ["nope_miss"], [], 100, 60000L, cnow, tok)
+    debug_assert(r_cancel.cut && r_cancel.read_bytes > 0L, "cancel test must open dir and read before cutting")
+  }
+  let fd_after = host_shim::open_fd_count()
+  debug_assert(fd_before < 0 || fd_after == fd_before, "FD leaked in walk_files early exits: " + fd_before.to_string() + " -> " + fd_after.to_string())
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}

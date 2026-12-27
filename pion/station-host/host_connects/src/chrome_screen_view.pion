@@ -210,7 +210,7 @@ fn ChromeScreencast::new(width : Int = 1280, height : Int = 900) -> ChromeScreen
 }
 
 fn ChromeScreencast::next_ts(self : ChromeScreencast) -> Int64 {
-  let now = clock_monotonic_us()
+  let now = screen_clock_us()
   let ts = if now > self.last_ts { now } else { self.last_ts+1L }
   self.last_ts = ts
   ts
@@ -718,7 +718,7 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
   let start_rate = stats.start_browser(video,screen_clock_ms())
   let views = connects.screen_views
   let id = "browser:"+key
-  let viewer = if peek { None } else { Some(views.join(id,reader,control,taken,hc_wall_ms())) }
+  let viewer = if peek { None } else { Some(views.join(id,reader,control,taken,unsafe { hc_wall_ms() })) }
   let serve = fn(capture : ScreenCapture) -> Result[Unit,String] {
     let first = capture.first_picture()?
     screen_reply(link,w,datagrams)?

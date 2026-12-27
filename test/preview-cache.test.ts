@@ -108,7 +108,7 @@ test("an older response cannot discard the asset fetched after a mutation", () =
   cache.prepare(asked({ method: "POST", path: "/update" }));
   const newer = answer({ body: new TextEncoder().encode("export default 2") });
   cache.prepare(asked()).save(newer);
-  older.discard();
+  older.discard(200);
   assert.deepEqual(cache.prepare(asked()).fresh?.body, newer.body);
 });
 
@@ -119,7 +119,7 @@ test("a HEAD or no-store read invalidates the saved asset and leaves the next GE
     const cache = new PreviewCache();
     cache.prepare(asked()).save(answer());
     const request = cache.prepare(asked(options));
-    request.discard();
+    request.discard(200);
     request.save(answer());
     request.finish();
     assert.equal(cache.prepare(asked()).fresh, undefined, JSON.stringify(options));
@@ -133,7 +133,7 @@ test("a late HEAD or no-store read cannot discard a newer reload's asset", () =>
     const older = cache.prepare(asked(options));
     const newer = answer({ body: new TextEncoder().encode("export default 2") });
     cache.prepare(asked({ cache: "reload" })).save(newer);
-    older.discard();
+    older.discard(200);
     older.finish();
     assert.deepEqual(cache.prepare(asked()).fresh?.body, newer.body, JSON.stringify(options));
   }
@@ -198,6 +198,45 @@ test("explicit preconditions on a preview resource are checked against the servi
   }
   assert.equal(calls, 4);
 });
+
+for (const order of ["before", "after"]) {
+  test(`a preview GET that finishes ${order} a concurrent PUT succeeds cannot keep the old image cached`, async (t) => {
+    const { port1, port2 } = new MessageChannel();
+    const reading = Promise.withResolvers<void>();
+    const commit = Promise.withResolvers<void>();
+    const send = Promise.withResolvers<void>();
+    let image = "old", reads = 0;
+    const stop = bridge(port1, { station: "s", service: 1234, streams: true, call: async (_name, params, bytes, progress) => {
+      if ((params as Asked).method === "PUT") {
+        await commit.promise;
+        image = new TextDecoder().decode(bytes);
+        progress!({ head: { status: 204, headers: [] } });
+      } else {
+        reads++;
+        const body = new TextEncoder().encode(image);
+        reading.resolve();
+        await send.promise;
+        progress!({ head: { status: 200, headers: [["content-type", "image/png"], ["cache-control", "max-age=3600"]] } });
+        progress!({ chunk: true }, body);
+      }
+      return { value: null };
+    } });
+    t.after(() => { stop(); port2.close(); });
+    const path = "/cover.png";
+    const put = requestPreview(port2, asked({ id: 1, path, method: "PUT", body: new TextEncoder().encode("new") }));
+    const get = (id: number) => requestPreview(port2, asked({ id, path }));
+    const during = get(2);
+    await reading.promise;
+    if (order === "before") { send.resolve(); await during; }
+    commit.resolve();
+    assert.equal((await put).status, 204);
+    send.resolve();
+    assert.equal((await during).body, "old");
+    assert.equal((await get(3)).body, "new");
+    assert.equal((await get(4)).body, "new");
+    assert.equal(reads, 2);
+  });
+}
 
 test("a slow preview response cannot replace the asset from a newer reload", async () => {
   const { port1, port2 } = new MessageChannel();

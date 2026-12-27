@@ -364,8 +364,6 @@ try {
     for (const [name, text] of Object.entries(taker)) assert.equal(await readFile(join(runDir, `${name}.json`), "utf8"), text, `the next station's ${name}.json left as it wrote it`);
     await access(join(runDir, "status.sock"));
     await access(join(runDir, "mcp.sock"));
-
-    await farviewFixture?.nodeAdopted();
   };
   // The cases below each have a directory of their own and run beside that chain, not after it: a station starts in
   // seconds on a slow runner, and six of them one after another were all of the 20 s this file is given.

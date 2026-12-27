@@ -26,11 +26,6 @@ struct DevicePages {
   /// (`evaluate_prefs_topic`).
   prefs_memo : views::PrefsViewMemo
   mut prefs_shaped : Option[(base_codec::Json, base_codec::Json)]
-  /// Bounded LRU of the last shaped `ChatView` per chat topic key
-  /// (`(raw, shaped, thread_created_at, thread_last_msg_at)`), for incremental `as_shaped_struct_reuse`
-  /// and 0-SQL `thread.time` refresh in optimistic `chat.send` patches.
-  chat_shaped : Map[String, (base_codec::Json, base_codec::Json, Option[Int64], Option[Int64])]
-  chat_shaped_order : Array[String]
   /// `device/drive_place` as read, in its order (`None`: not read, or not read whole: nothing written over it).
   mut places : Option[Array[(String, base_codec::Json)]]
   mut on_places_saved : Option[(base_codec::Json) -> Result[Unit, String]]
@@ -54,40 +49,7 @@ struct DevicePages {
 }
 
 fn DevicePages::new() -> DevicePages {
-  DevicePages::{ fonts: FontsState::new(), prefs_memo: views::PrefsViewMemo::new(), prefs_shaped: None, chat_shaped: Map::new(), chat_shaped_order: [], places: None, on_places_saved: None, touched: [], grouped_workspaces: [], window_keys: Map::new(), focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new() }
-}
-
-fn DevicePages::put_chat_shaped(
-  self : DevicePages,
-  key : String,
-  raw : base_codec::Json,
-  shaped : base_codec::Json,
-  thread_created_at : Option[Int64] = None,
-  thread_last_msg_at : Option[Int64] = None,
-) -> Unit {
-  let order = self.chat_shaped_order
-  let mut idx = -1
-  for i in 0..<order.length() {
-    if order[i] == key {
-      idx = i
-      break
-    }
-  }
-  if idx >= 0 {
-    for i in idx..<(order.length() - 1) {
-      order[i] = order[i + 1]
-    }
-    order[order.length() - 1] = key
-  } else if order.length() >= CHAT_SHAPED_MAX {
-    self.chat_shaped.remove(order[0])
-    for i in 0..<(order.length() - 1) {
-      order[i] = order[i + 1]
-    }
-    order[order.length() - 1] = key
-  } else {
-    order.push(key)
-  }
-  self.chat_shaped.set(key, (raw, shaped, thread_created_at, thread_last_msg_at))
+  DevicePages::{ fonts: FontsState::new(), prefs_memo: views::PrefsViewMemo::new(), prefs_shaped: None, places: None, on_places_saved: None, touched: [], grouped_workspaces: [], window_keys: Map::new(), focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new() }
 }
 
 /// A topic of the device's pages told again.

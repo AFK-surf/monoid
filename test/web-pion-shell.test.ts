@@ -2071,4 +2071,120 @@ test("startPionWeb preserves composer hostBytes, isolates hostFile per client, a
   web.disconnect(c2);
   api.pion_core_picked_read(108n, d1, 0n, 4n);
   assert.equal((await waitFrame(108n)).kind, 2);
+
+  // Helper to emit a core frame into handleEmit.
+  const emitFromCore = (frame: Record<string, unknown>) => {
+    const payload = encode(JSON.stringify(frame));
+    const ptr = api.pion_ptr_alloc(BigInt(payload.length));
+    new Uint8Array(memory.buffer, Number(ptr), payload.length).set(payload);
+    api.mb_core_emit(ptr, BigInt(payload.length), 0n, 0n);
+  };
+
+  // 7. If a tab disconnects while composer.add is in flight, a core rejection still frees its picked Blobs
+  // without emitting to the disconnected client, while a core ok keeps them readable until core releases them.
+  const c3 = web.connect();
+  await Promise.resolve();
+  const orphanBase = sends.length;
+  web.receive(c3, {
+    id: 20,
+    call: "composer.add",
+    params: { files: [{ id: "o1", name: "o1.bin", size: 13, blob: { hostFile: 5, size: 13, type: "application/octet-stream" } }] },
+  }, undefined, [[5, new Blob(["orphan-reject"])]]);
+  web.receive(c3, {
+    id: 21,
+    call: "composer.add",
+    params: { files: [{ id: "o2", name: "o2.bin", size: 9, blob: { hostFile: 6, size: 9, type: "application/octet-stream" } }] },
+  }, undefined, [[6, new Blob(["orphan-ok"])]]);
+  await waitSends(orphanBase + 2);
+  const orphanReject = sends.at(-2)!.json as { id: number; params: { files: { blob: { hostFile: number } }[] } };
+  const orphanOk = sends.at(-1)!.json as { id: number; params: { files: { blob: { hostFile: number } }[] } };
+  const widOrphanReject = orphanReject.params.files[0]!.blob.hostFile;
+  const widOrphanOk = orphanOk.params.files[0]!.blob.hostFile;
+
+  web.disconnect(c3);
+  const emittedAfterDisconnect = emitted.length;
+  emitFromCore({ id: orphanReject.id, error: { code: "denied", message: "no" } });
+  assert.equal(emitted.length, emittedAfterDisconnect);
+  api.pion_core_picked_read(109n, widOrphanReject, 0n, 1n);
+  assert.equal((await waitFrame(109n)).kind, 2);
+
+  emitFromCore({ id: orphanOk.id, ok: {} });
+  assert.equal(emitted.length, emittedAfterDisconnect);
+  api.pion_core_picked_read(110n, widOrphanOk, 0n, 9n);
+  const orphanOkRead = await waitFrame(110n);
+  assert.equal(orphanOkRead.kind, 1);
+  assert.equal(new TextDecoder().decode(orphanOkRead.bytes), "orphan-ok");
+  api.pion_core_picked_release(111n, widOrphanOk);
+  assert.equal((await waitFrame(111n)).kind, 0);
+
+  // 8. Promoting an existing non-composer picked file via composer.add releases it if composer.add is rejected
+  // (both while connected and after disconnect), while rejecting a duplicate composer.add does not release
+  // an already composer-owned file.
+  const c4 = web.connect();
+  await Promise.resolve();
+  const promoBase = sends.length;
+  web.receive(c4, {
+    id: 30,
+    call: "drive.upload.part",
+    params: { offset: 0, length: 4, blob: { hostFile: 7, size: 8, type: "application/octet-stream" } },
+  }, undefined, [[7, new Blob(["promoted"])]]);
+  web.receive(c4, {
+    id: 31,
+    call: "composer.add",
+    params: { files: [{ id: "p1", name: "p1.bin", size: 8, blob: { hostFile: 7, size: 8, type: "application/octet-stream" } }] },
+  }, undefined, [[7, new Blob(["promoted"])]]);
+  web.receive(c4, {
+    id: 32,
+    call: "drive.upload.part",
+    params: { offset: 0, length: 4, blob: { hostFile: 8, size: 8, type: "application/octet-stream" } },
+  }, undefined, [[8, new Blob(["promo-dc"])]]);
+  web.receive(c4, {
+    id: 33,
+    call: "composer.add",
+    params: { files: [{ id: "p2", name: "p2.bin", size: 8, blob: { hostFile: 8, size: 8, type: "application/octet-stream" } }] },
+  }, undefined, [[8, new Blob(["promo-dc"])]]);
+  web.receive(c4, {
+    id: 34,
+    call: "composer.add",
+    params: { files: [{ id: "p3", name: "p3.bin", size: 4, blob: { hostFile: 10, size: 4, type: "application/octet-stream" } }] },
+  }, undefined, [[10, new Blob(["kept"])]]);
+  web.receive(c4, {
+    id: 35,
+    call: "composer.add",
+    params: { files: [{ id: "p4", name: "p4.bin", size: 4, blob: { hostFile: 10, size: 4, type: "application/octet-stream" } }] },
+  }, undefined, [[10, new Blob(["kept"])]]);
+  await waitSends(promoBase + 6);
+  const driveMsg1 = sends.at(-6)!.json as { params: { blob: { hostFile: number } } };
+  const promoAdd1 = sends.at(-5)!.json as { id: number; params: { files: { blob: { hostFile: number } }[] } };
+  const driveMsg2 = sends.at(-4)!.json as { params: { blob: { hostFile: number } } };
+  const promoAdd2 = sends.at(-3)!.json as { id: number; params: { files: { blob: { hostFile: number } }[] } };
+  const ownedOk = sends.at(-2)!.json as { id: number; params: { files: { blob: { hostFile: number } }[] } };
+  const ownedDupErr = sends.at(-1)!.json as { id: number; params: { files: { blob: { hostFile: number } }[] } };
+  const widPromo1 = promoAdd1.params.files[0]!.blob.hostFile;
+  const widPromo2 = promoAdd2.params.files[0]!.blob.hostFile;
+  const widOwned = ownedOk.params.files[0]!.blob.hostFile;
+  assert.equal(widPromo1, driveMsg1.params.blob.hostFile);
+  assert.equal(widPromo2, driveMsg2.params.blob.hostFile);
+  assert.equal(widOwned, ownedDupErr.params.files[0]!.blob.hostFile);
+
+  // Connected rejection of promoted file frees it.
+  emitFromCore({ id: promoAdd1.id, error: { code: "denied", message: "no" } });
+  api.pion_core_picked_read(112n, widPromo1, 0n, 1n);
+  assert.equal((await waitFrame(112n)).kind, 2);
+
+  // Rejecting a second composer.add on an already composer-owned file keeps it readable.
+  emitFromCore({ id: ownedOk.id, ok: {} });
+  emitFromCore({ id: ownedDupErr.id, error: { code: "denied", message: "no" } });
+  api.pion_core_picked_read(113n, widOwned, 0n, 4n);
+  const ownedRead = await waitFrame(113n);
+  assert.equal(ownedRead.kind, 1);
+  assert.equal(new TextDecoder().decode(ownedRead.bytes), "kept");
+  api.pion_core_picked_release(114n, widOwned);
+  assert.equal((await waitFrame(114n)).kind, 0);
+
+  // Disconnected rejection of promoted file also frees it.
+  web.disconnect(c4);
+  emitFromCore({ id: promoAdd2.id, error: { code: "denied", message: "no" } });
+  api.pion_core_picked_read(115n, widPromo2, 0n, 1n);
+  assert.equal((await waitFrame(115n)).kind, 2);
 });

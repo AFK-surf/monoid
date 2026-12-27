@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { Store } from "../../../../station/src/store/store.ts";
+import { TestStore } from "../e2e/test-store.ts";
 import { binOf, cloudJson, fresh, given, launch, plane, readJson, stationDir } from "../e2e/fault-replica-retire-harness.ts";
 import { makeGrantKeysAndSigner } from "../e2e/member-door.ts";
 
@@ -25,9 +25,9 @@ export async function pair(target: object, source: object = {}) {
         return roster?.length === 2 && roster.every((x: { ips: string[] }) => x.ips.length === 1);
       }, detail);
     }
-    const store = Store.open(join(a.data, "stillfail.db"), join(a.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+    const store = new TestStore(a.data);
     try {
-      store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: fresh("work"), token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
+      store.insertSession({ key: "s1", workspace: fresh("work"), token: "t1" });
     } finally { store.close(); }
     let id = 0;
     const rpc = async (method: string, params: object) => {

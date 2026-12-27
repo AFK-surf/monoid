@@ -24,7 +24,7 @@ int main(void) {
   CHECK(setup_text(SETUP_EN, (enum setup_text)99) != NULL);
   lang(0x0409, SETUP_EN); lang(0x0809, SETUP_EN); lang(0x040C, SETUP_EN); lang(0x0000, SETUP_EN);
 
-  static const int want_ls[SETUP_TEXTS] = {1, 1, 0, 0, 0};
+  static const int want_ls[SETUP_TEXTS] = {1, 1, 0, 0, 0, 1};
   for (int l = 0; l < SETUP_LANGS; l++) {
     for (int t = 0; t < SETUP_TEXTS; t++) {
       const wchar_t *s = setup_text((enum setup_lang)l, (enum setup_text)t);

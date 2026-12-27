@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "monoid.example.chat-store",
+  "version": "0.1.0",
+  "name": "A chat's own notes",
+  "summary": "Keeps notes for the chat that calls it, sealed on disk and out of every other chat's reach.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "tools": "v1.1" },
+  "wasm": { "file": "plugin.wasm", "sha256": "d63a5695c61792369b93519d0cd58498a9441ce35f996717fa587b50fa48da10", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "tools": [
+      {
+        "name": "note_put",
+        "description": "Keep a note for this chat.",
+        "inputSchema": {
+          "type": "object",
+          "required": ["key", "value"],
+          "properties": { "key": { "type": "string" }, "value": { "type": "string" } }
+        }
+      },
+      {
+        "name": "note_get",
+        "description": "Read a note of this chat.",
+        "inputSchema": { "type": "object", "required": ["key"], "properties": { "key": { "type": "string" } } }
+      },
+      {
+        "name": "note_del",
+        "description": "Remove a note of this chat.",
+        "inputSchema": { "type": "object", "required": ["key"], "properties": { "key": { "type": "string" } } }
+      }
+    ]
+  },
+  "capabilities": { "kv": { "scope": "workspace", "maxBytes": 256 } },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 2000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+}

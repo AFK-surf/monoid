@@ -1,0 +1,261 @@
+// Regression tests for stale shell completions in `FrontLink` across front loss, reconnect,
+// and stream-id reuse:
+// 1. Stale `ControlWrite` (error or ok) from a lost control socket must not tear down or
+//    double-flush a reconnected control socket.
+// 2. Stale `ControlRead` (EOF/error or late bytes) from a lost control socket must not double
+//    backoff while disconnected, tear down a reconnected control socket, or arm a duplicate read.
+// 3. Stale `LinkRead` and `LinkFinish` (error or ok) from a closed stream socket must not fail,
+//    close, or prematurely reclaim a new stream that reused the same stream id.
+// 4. Stale `LinkHead` from before `front_lost` and stray `LinkAccept` sockets arriving while
+//    disconnected must not register streams on the new front session.
+
+import "base_codec"
+import "host_shim"
+import "mesh_door"
+
+fn fls_done(id : Int64, error : String, json : String, bytes : Option[Bytes]) -> host_shim::ShellDone {
+  host_shim::ShellDone::{ id: id, error: error, json: json, bytes: bytes }
+}
+
+fn fls_hand_header(conn : Int64, sid : Int64, kind : Int, carry : Bytes = Bytes::new(0)) -> Bytes {
+  let out = Bytes::new(17 + carry.length())
+  for i in 0..<8 {
+    let shift = 8 * (7 - i)
+    out[i] = ((conn >> shift) & 255L).to_int() as Byte
+    out[8 + i] = ((sid >> shift) & 255L).to_int() as Byte
+  }
+  out[16] = kind as Byte
+  for i in 0..<carry.length() {
+    out[17 + i] = carry[i]
+  }
+  out
+}
+
+fn fls_ready_for(front : FrontLink, serial : Int64) -> Option[host_shim::ShellDone] {
+  for i in 0..<front.ready.length() {
+    if front.ready[i].id == serial {
+      return Some(front.ready[i])
+    }
+  }
+  None
+}
+
+// Opens listener=50L and control=100L through the real front_tick -> LinkListen -> LinkOpen path.
+// Returns (plane, front, accept_id, read_id).
+fn fls_connect(name : String) -> (Plane, FrontLink, Int64, Int64) {
+  let front = FrontLink::new("/tmp/" + name + ".sock", 77)
+  let p = wr_plane(wr_cloud(""), front=Some(front))
+  p.front_tick(0L)
+  let listen_id = p.serial
+  let before_listen = p.serial
+  debug_assert(p.front_completed(fls_done(listen_id, "", "{\"id\":50}", None)), "LinkListen completed")
+  let accept_id = before_listen - 1L
+  let open_id = before_listen - 2L
+  debug_assert(p.serial == open_id && front.listener == 50L, "LinkListen armed LinkAccept and LinkOpen")
+  debug_assert(p.front_completed(fls_done(open_id, "", "{\"id\":100}", None)), "LinkOpen completed")
+  let read_id = p.serial
+  debug_assert(front.control == 100L, "control socket 100 opened")
+  (p, front, accept_id, read_id)
+}
+
+// Reconnects after front_lost onto a fresh control handle, returning its new ControlRead call id.
+fn fls_reconnect(p : Plane, front : FrontLink, new_control : Int64) -> Int64 {
+  p.front_tick(front.again_at)
+  let open_id = p.serial
+  debug_assert(
+    p.front_completed(fls_done(open_id, "", "{\"id\":" + new_control.to_string() + "}", None)),
+    "reconnected LinkOpen completed",
+  )
+  debug_assert(front.control == new_control, "new control handle installed")
+  p.serial
+}
+
+test "front-link-stale-completion: stale ControlWrite error and ok never disrupt reconnected control socket" {
+  // Case A: stale ControlWrite error from dead control=100 arrives after reconnecting to control=200.
+  let (p, front, _accept_id, read1_id) = fls_connect("fls-ctrl-write-err")
+  p.front_issue(1001L, mesh_door::ShellEnvelope::{ op: "iroh.relayStatus", args: base_codec::json_obj([]), bytes: None })
+  let write1_id = p.serial
+  debug_assert(front.writing, "write1 in flight on control 100")
+
+  // Old front dies on read1 EOF while write1 is still in flight.
+  debug_assert(p.front_completed(fls_done(read1_id, "", "{}", None)), "read1 EOF triggers front_lost")
+  debug_assert(front.control == -1L, "control cleared after front_lost")
+  let _read2_id = fls_reconnect(p, front, 200L)
+
+  // Issue a new ask on reconnected control=200.
+  p.front_issue(2001L, mesh_door::ShellEnvelope::{ op: "iroh.relayStatus", args: base_codec::json_obj([]), bytes: None })
+  let ask2_id = front.next
+  let said_before = p.said.length()
+  debug_assert(front.writing && front.asks.contains(ask2_id), "write2 in flight on control 200")
+
+  // Delayed write1 error from dead control=100 arrives -> must be ignored cleanly.
+  debug_assert(p.front_completed(fls_done(write1_id, "broken pipe", "{}", None)), "stale write1 consumed")
+  debug_assert(front.control == 200L, "stale ControlWrite error must not tear down reconnected control 200")
+  debug_assert(front.writing, "stale ControlWrite error must not clear active control 200 writing flag")
+  debug_assert(front.asks.contains(ask2_id), "stale ControlWrite error must not drop active ask on control 200")
+  debug_assert(fls_ready_for(front, 2001L).is_none(), "active ask 2001 must not fail on stale write1 error")
+  debug_assert(p.said.length() == said_before, "stale ControlWrite error must not log spurious front_lost")
+
+  // Case B: stale ControlWrite ok from dead control=100 arrives while control=200 has an active write + queued ask.
+  let (p2, front2, _accept_id2, read1_id2) = fls_connect("fls-ctrl-write-ok")
+  p2.front_issue(1101L, mesh_door::ShellEnvelope::{ op: "iroh.relayStatus", args: base_codec::json_obj([]), bytes: None })
+  let write1_id2 = p2.serial
+  debug_assert(p2.front_completed(fls_done(read1_id2, "", "{}", None)), "read1 EOF triggers front_lost")
+  let _read2_id2 = fls_reconnect(p2, front2, 200L)
+
+  p2.front_issue(2101L, mesh_door::ShellEnvelope::{ op: "iroh.relayStatus", args: base_codec::json_obj([]), bytes: None })
+  p2.front_issue(2102L, mesh_door::ShellEnvelope::{ op: "iroh.relayStatus", args: base_codec::json_obj([]), bytes: None })
+  debug_assert(front2.writing && front2.queue.length() == 1, "second ask queued behind active write2")
+  let serial_before = p2.serial
+
+  debug_assert(p2.front_completed(fls_done(write1_id2, "", "{}", None)), "stale write1 ok consumed")
+  debug_assert(front2.writing, "stale ControlWrite ok must not clear writing flag of control 200")
+  debug_assert(front2.queue.length() == 1, "stale ControlWrite ok must not flush control 200 queue concurrently")
+  debug_assert(p2.serial == serial_before, "stale ControlWrite ok must not issue overlapping tcp.write")
+}
+
+test "front-link-stale-completion: stale ControlRead EOF and late bytes never double-backoff or corrupt reconnected session" {
+  // Case A: ControlWrite fails first; stale ControlRead EOF arrives while disconnected -> must not double backoff.
+  let (p, front, _accept_id, read1_id) = fls_connect("fls-ctrl-read-disconn")
+  p.front_issue(1201L, mesh_door::ShellEnvelope::{ op: "iroh.relayStatus", args: base_codec::json_obj([]), bytes: None })
+  let write1_id = p.serial
+  debug_assert(p.front_completed(fls_done(write1_id, "broken pipe", "{}", None)), "write1 error triggers front_lost")
+  let wait_after_first = front.wait
+  let said_after_first = p.said.length()
+  debug_assert(front.control == -1L && wait_after_first == 500L, "first front_lost doubled backoff once")
+
+  debug_assert(p.front_completed(fls_done(read1_id, "", "{}", None)), "stale read1 EOF consumed while disconnected")
+  debug_assert(front.wait == wait_after_first, "stale ControlRead EOF while disconnected must not double backoff again")
+  debug_assert(p.said.length() == said_after_first, "stale ControlRead EOF while disconnected must not log second front_lost")
+
+  // Case B: stale ControlRead EOF arrives AFTER reconnecting to control=200 -> must not tear down control=200.
+  let (p2, front2, _accept_id2, read1_id2) = fls_connect("fls-ctrl-read-reconn-eof")
+  p2.front_issue(1301L, mesh_door::ShellEnvelope::{ op: "iroh.relayStatus", args: base_codec::json_obj([]), bytes: None })
+  let write1_id2 = p2.serial
+  debug_assert(p2.front_completed(fls_done(write1_id2, "broken pipe", "{}", None)), "write1 error triggers front_lost")
+  let _read2_id2 = fls_reconnect(p2, front2, 200L)
+  p2.front_issue(2301L, mesh_door::ShellEnvelope::{ op: "iroh.relayStatus", args: base_codec::json_obj([]), bytes: None })
+  let ask2_id2 = front2.next
+
+  debug_assert(p2.front_completed(fls_done(read1_id2, "", "{}", None)), "stale read1 EOF consumed after reconnect")
+  debug_assert(front2.control == 200L, "stale ControlRead EOF must not tear down reconnected control 200")
+  debug_assert(front2.asks.contains(ask2_id2) && fls_ready_for(front2, 2301L).is_none(), "active ask on control 200 survives stale read1 EOF")
+
+  // Case C: stale ControlRead delivers late bytes AFTER reconnecting to control=200 -> must not parse or re-arm duplicate read.
+  let (p3, front3, _accept_id3, read1_id3) = fls_connect("fls-ctrl-read-reconn-bytes")
+  p3.front_issue(1401L, mesh_door::ShellEnvelope::{ op: "iroh.relayStatus", args: base_codec::json_obj([]), bytes: None })
+  let write1_id3 = p3.serial
+  debug_assert(p3.front_completed(fls_done(write1_id3, "broken pipe", "{}", None)), "write1 error triggers front_lost")
+  let _read2_id3 = fls_reconnect(p3, front3, 200L)
+  let serial_before = p3.serial
+  let late_line = "{\"event\":\"streamNotHanded\",\"stream\":99,\"conn\":1,\"error\":\"from-dead-front\"}\n"
+
+  debug_assert(
+    p3.front_completed(fls_done(read1_id3, "", "{}", Some(late_line.to_bytes()))),
+    "stale read1 bytes consumed after reconnect",
+  )
+  debug_assert(!front3.failed_sockets.contains(99L), "stale ControlRead bytes must not mutate reconnected front state")
+  debug_assert(p3.serial == serial_before, "stale ControlRead bytes must not arm a duplicate ControlRead on control 200")
+}
+
+test "front-link-stale-completion: stale LinkRead and LinkFinish never corrupt a reused stream id" {
+  // Case A: stale LinkRead EOF + stale LinkFinish error from old handle=301 arrive after sid=7 is reused on handle=401.
+  let (p, front, _accept_id, read1_id) = fls_connect("fls-stream-reuse-err")
+  p.front_stream(301L, fls_hand_header(1L, 7L, 1))
+  let old_read_id = p.serial
+  p.front_issue(3001L, mesh_door::ShellEnvelope::{
+    op: "istream.finish",
+    args: base_codec::json_obj([("id", base_codec::json_int64(7L))]),
+    bytes: None,
+  })
+  let old_finish_id = p.serial
+
+  // Front dies and reconnects; restarted front reuses stream id 7 on new handle 401.
+  debug_assert(p.front_completed(fls_done(read1_id, "", "{}", None)), "front lost")
+  let _read2_id = fls_reconnect(p, front, 200L)
+  p.front_stream(401L, fls_hand_header(1L, 7L, 1))
+  p.front_issue(4001L, mesh_door::ShellEnvelope::{
+    op: "istream.read",
+    args: base_codec::json_obj([("id", base_codec::json_int64(7L))]),
+    bytes: None,
+  })
+  debug_assert(front.socks.contains(7L) && front.socks[7L].handle == 401L && front.socks[7L].waiting == 4001L, "new sid=7 ready on handle 401")
+
+  // Stale LinkRead EOF from dead handle=301 arrives -> must not fail new sid=7.
+  debug_assert(p.front_completed(fls_done(old_read_id, "", "{}", Some(Bytes::new(0)))), "stale LinkRead consumed")
+  debug_assert(front.socks.contains(7L) && front.socks[7L].handle == 401L, "new sid=7 stays open after stale LinkRead")
+  debug_assert(front.socks[7L].failed == "" && front.socks[7L].reading, "new sid=7 keeps healthy reading state")
+  debug_assert(front.socks[7L].waiting == 4001L && fls_ready_for(front, 4001L).is_none(), "new reader 4001 not failed by stale LinkRead")
+
+  // Stale LinkFinish error from dead handle=301 arrives -> settles old serial 3001 only, never closes new sid=7.
+  debug_assert(p.front_completed(fls_done(old_finish_id, "broken pipe", "{}", None)), "stale LinkFinish error consumed")
+  match fls_ready_for(front, 3001L) {
+    Some(d) => debug_assert(d.error == "broken pipe", "old finish serial still receives its error")
+    None => panic("old finish serial 3001 must still be answered")
+  }
+  debug_assert(front.socks.contains(7L) && front.socks[7L].handle == 401L, "stale LinkFinish error must not close reused sid=7")
+  debug_assert(front.socks[7L].waiting == 4001L && fls_ready_for(front, 4001L).is_none(), "new reader 4001 survives stale LinkFinish error")
+
+  // Case B: stale LinkFinish ok from old handle=302 arrives after reused sid=8 already read EOF (waiting to write reply).
+  let (p2, front2, _accept_id2, read1_id2) = fls_connect("fls-stream-reuse-ok")
+  p2.front_stream(302L, fls_hand_header(1L, 8L, 1))
+  p2.front_issue(3101L, mesh_door::ShellEnvelope::{
+    op: "istream.finish",
+    args: base_codec::json_obj([("id", base_codec::json_int64(8L))]),
+    bytes: None,
+  })
+  let old_finish_ok_id = p2.serial
+
+  debug_assert(p2.front_completed(fls_done(read1_id2, "", "{}", None)), "front lost")
+  let _read2_id2 = fls_reconnect(p2, front2, 200L)
+  // New sid=8 carries PIPE_END; caller reads EOF so eof_delivered=true while reply is not finished yet (end_flushed=false).
+  p2.front_stream(402L, fls_hand_header(1L, 8L, 1, carry=be32(END)))
+  p2.front_issue(4101L, mesh_door::ShellEnvelope::{
+    op: "istream.read",
+    args: base_codec::json_obj([("id", base_codec::json_int64(8L))]),
+    bytes: None,
+  })
+  debug_assert(
+    front2.socks.contains(8L) && front2.socks[8L].handle == 402L && front2.socks[8L].eof_delivered && !front2.socks[8L].end_flushed,
+    "new sid=8 read EOF and stays open for reply write",
+  )
+
+  debug_assert(p2.front_completed(fls_done(old_finish_ok_id, "", "{}", None)), "stale LinkFinish ok consumed")
+  match fls_ready_for(front2, 3101L) {
+    Some(d) => debug_assert(d.error == "", "old finish serial receives ok")
+    None => panic("old finish serial 3101 must still be answered")
+  }
+  debug_assert(front2.socks.contains(8L) && front2.socks[8L].handle == 402L, "stale LinkFinish ok must not reclaim reused sid=8")
+  debug_assert(!front2.socks[8L].end_flushed, "stale LinkFinish ok must not set end_flushed on reused sid=8")
+}
+
+test "front-link-stale-completion: stale LinkHead and disconnected LinkAccept sockets never leak into reconnected session" {
+  let (p, front, accept1_id, read1_id) = fls_connect("fls-head-accept-stale")
+
+  // Old front opens stream socket 350 on the shared streams listener; LinkHead is in flight.
+  let before_accept1 = p.serial
+  debug_assert(p.front_completed(fls_done(accept1_id, "", "{\"id\":350}", None)), "accept1 delivered handle 350")
+  let head1_id = before_accept1 - 1L
+  let accept2_id = before_accept1 - 2L
+  debug_assert(p.serial == accept2_id, "accept1 issued LinkHead and re-armed LinkAccept")
+
+  // Front dies while head1_id is still reading its header.
+  debug_assert(p.front_completed(fls_done(read1_id, "", "{}", None)), "read1 EOF triggers front_lost")
+  debug_assert(front.control == -1L, "disconnected after front_lost")
+
+  // Stray stream socket 351 arrives on the kept listener while disconnected (control == -1L).
+  let before_accept2 = p.serial
+  debug_assert(p.front_completed(fls_done(accept2_id, "", "{\"id\":351}", None)), "accept2 handled while disconnected")
+  let stray_call_id = before_accept2 - 1L
+  // If stray_call_id were wrongly armed as LinkHead instead of tcp.close/LinkIgnore, delivering a header would register sid=88.
+  let _ = p.front_completed(fls_done(stray_call_id, "", "{}", Some(fls_hand_header(1L, 88L, 1))))
+  debug_assert(!front.socks.contains(88L) && !front.came.contains(88L), "stray socket accepted while disconnected must not register stream")
+
+  // Reconnect onto control=200; delayed head1_id from pre-loss socket 350 now arrives with (conn=1, sid=1, kind=1).
+  let _read2_id = fls_reconnect(p, front, 200L)
+  debug_assert(
+    p.front_completed(fls_done(head1_id, "", "{}", Some(fls_hand_header(1L, 1L, 1)))),
+    "stale LinkHead from previous session consumed",
+  )
+  debug_assert(!front.socks.contains(1L) && !front.came.contains(1L), "stale pre-loss LinkHead must not register stream on reconnected session")
+}

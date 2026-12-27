@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Connection } from "../src/mesh/native.ts";
+import type { Connection } from "./support/mesh/native.ts";
 
 type Closing = Pick<Connection, "closed" | "closeReason">;
 type Options = { at?: number; limit?: number | null; timeout?: number; now?: () => number };

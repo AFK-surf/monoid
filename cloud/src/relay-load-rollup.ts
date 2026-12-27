@@ -15,7 +15,7 @@
 //   any other way (seedLoad's, by hand) mark their relay (triggers on `samples`), and a relay so marked, or one from
 //   before this, is made again as it is next read.
 import type { Load } from "./relay-metrics";
-import { addPair, emptyBucket, GAP, grew, NOW, readAt, relayLoadView, seriesOf, type BucketSums, type RelayLoadView, type Sample } from "./relay-load-view";
+import { addPair, emptyBucket, GAP, NOW, readAt, relayGrew, relayLoadView, relayRestarted, seriesOf, type BucketSums, type RelayLoadView, type Sample } from "./relay-load-view";
 
 /** The ranges kept: the day's buckets and the week's. */
 const STEPS = [300, 3600] as const;
@@ -23,16 +23,29 @@ const DAY = 86_400;
 /** A week, as the console's week range shows it (and what a view reads of the samples, GAP before it). */
 const WEEK = 7 * DAY;
 
+const ROLLUP_VERSION = 2;
+
 export const ROLLUP_TABLES = `
   CREATE TABLE IF NOT EXISTS relay_buckets (relay TEXT NOT NULL, step INTEGER NOT NULL, bucket INTEGER NOT NULL, secs INTEGER NOT NULL, sent REAL NOT NULL, recv REAL NOT NULL, packets REAL NOT NULL, dropped REAL NOT NULL, open INTEGER NOT NULL, PRIMARY KEY (relay, step, bucket));
   CREATE TABLE IF NOT EXISTS relay_daily (relay TEXT NOT NULL, day INTEGER NOT NULL, bytes REAL NOT NULL, frames REAL NOT NULL, PRIMARY KEY (relay, day));
   CREATE TABLE IF NOT EXISTS relay_rollup_meta (relay TEXT PRIMARY KEY, max_raw_at INTEGER NOT NULL, sample_count INTEGER NOT NULL, last_eff_at INTEGER NOT NULL, last_load TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS relay_rollup_dirty (relay TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS relay_rollup_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
   CREATE TRIGGER IF NOT EXISTS samples_rollup_insert AFTER INSERT ON samples BEGIN INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (new.relay); END;
   CREATE TRIGGER IF NOT EXISTS samples_rollup_update AFTER UPDATE ON samples BEGIN
     INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (old.relay); INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (new.relay); END;
   CREATE TRIGGER IF NOT EXISTS samples_rollup_delete AFTER DELETE ON samples BEGIN INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (old.relay); END;
 `;
+
+/** Ensures rollup tables exist and marks pre-existing rollups dirty once when the rollup logic version advances. */
+export function initRelayRollup(sql: SqlStorage): void {
+  sql.exec(ROLLUP_TABLES);
+  const version = sql.exec<{ version: number }>("SELECT version FROM relay_rollup_version WHERE id = 1").toArray()[0]?.version ?? 0;
+  if (version < ROLLUP_VERSION) {
+    sql.exec("INSERT OR IGNORE INTO relay_rollup_dirty (relay) SELECT relay FROM relay_rollup_meta");
+    sql.exec("INSERT OR REPLACE INTO relay_rollup_version (id, version) VALUES (1, ?)", ROLLUP_VERSION);
+  }
+}
 
 /** The reads a view makes (each by a primary key: test/relay-rollup.test.ts holds their plans). */
 export const ROLLUP_SQL = {
@@ -72,9 +85,10 @@ function putPair(sql: SqlStorage, relay: string, a: Sample, b: Sample): void {
   }
   const day = Math.floor(b.at / DAY);
   if (Math.floor(a.at / DAY) !== day) return;
+  const restarted = relayRestarted(a.load, b.load);
   sql.exec(`INSERT INTO relay_daily (relay, day, bytes, frames) VALUES (?, ?, ?, ?)
     ON CONFLICT (relay, day) DO UPDATE SET bytes = bytes + excluded.bytes, frames = frames + excluded.frames`,
-  relay, day, grew(a.load.sent, b.load.sent), grew(a.load.frames, b.load.frames));
+  relay, day, relayGrew(a.load, b.load, "sent", restarted), relayGrew(a.load, b.load, "frames", restarted));
 }
 
 /** The relay's rollup made again from all its samples (none kept: all of it gone). */
@@ -101,8 +115,9 @@ export function rebuildRelayRollup(sql: SqlStorage, relay: string): void {
     const day = Math.floor(b.at / DAY);
     if (Math.floor(a.at / DAY) !== day) continue;
     const d = days.get(day) ?? { bytes: 0, frames: 0 };
-    d.bytes += grew(a.load.sent, b.load.sent);
-    d.frames += grew(a.load.frames, b.load.frames);
+    const restarted = relayRestarted(a.load, b.load);
+    d.bytes += relayGrew(a.load, b.load, "sent", restarted);
+    d.frames += relayGrew(a.load, b.load, "frames", restarted);
     days.set(day, d);
   }
   for (const s of buckets.values()) {
@@ -219,8 +234,9 @@ function todayOf(sql: SqlStorage, relay: string, now: number, from: number): { b
   const today = { bytes: 0, frames: 0 };
   const edge = crossing(sql, relay, midnight, from);
   if (edge) {
-    today.bytes += grew(edge.a.load.sent, edge.b.load.sent);
-    today.frames += grew(edge.a.load.frames, edge.b.load.frames);
+    const restarted = relayRestarted(edge.a.load, edge.b.load);
+    today.bytes += relayGrew(edge.a.load, edge.b.load, "sent", restarted);
+    today.frames += relayGrew(edge.a.load, edge.b.load, "frames", restarted);
   }
   const day = sql.exec<{ bytes: number; frames: number }>(ROLLUP_SQL.daily, relay, midnight / DAY).toArray()[0];
   if (day) {

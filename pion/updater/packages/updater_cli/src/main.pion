@@ -13,7 +13,7 @@ import "updater_sys"
 import "zip"
 
 pub fn version_line() -> String {
-  "stillfail-updater 0.1.0 commands:verify-manifest,station-plan,station-apply,stage,stage-slot,apply-mac,launch-slot,commit-health,recover"
+  "stillfail-updater 0.1.0 commands:verify-manifest,station-plan,station-apply,stage,stage-slot,apply-mac,launch-slot,commit-health,recover " + station_apply_abi_version_tag()
 }
 
 pub fn usage_line() -> String {
@@ -248,7 +248,7 @@ fn read_matching_health(
   }
 }
 
-/// The receipt of a watched trial process `trial_pid` the caller launched and has already seen exit. Its liveness is
+/// The receipt of a watched trial process `trial_pid` the caller has already seen exit. Its liveness is
 /// not asked: the receipt names this attempt's fresh nonce and this pid, and a process that wrote one and quit (or
 /// wrote one while `updater.lock` was held, so its `commit-health` could not commit itself) did come up healthy.
 /// Callers check the process gone BEFORE reading, so a receipt it wrote before exiting is already on disk.
@@ -1595,11 +1595,18 @@ fn load_open_record(state_dir : String) -> Option[OpenRecord] {
 
 /// Keeps what the app reports and holds the build by (`OpenRecord`): an update whose new build the system refused.
 fn record_open(state_dir : String, build : Int64, from : Int64, opened : Bool, tries : Int, reason : String) -> Unit {
-  let r = open_recorded(load_open_record(state_dir), build, from, opened, tries, reason, updater_sys::wall_unix())
+  save_open_record(state_dir, open_recorded(load_open_record(state_dir), build, from, opened, tries, reason, updater_sys::wall_unix()))
+}
+
+fn save_open_record(state_dir : String, r : OpenRecord) -> Unit {
   if !write_text(open_failures_path(state_dir), open_record_text(r)) {
     log_msg(state_dir, "open: failed to write open-failures.json")
   }
 }
+
+/// `apply-mac`'s exit status where the staged bundle keeps its quarantine mark, told before the app is asked to end; every
+/// other refusal is `1`. It is what invar's host reads from any updater (`DESKTOP.md`): never change it.
+let EXIT_QUARANTINE_LEFT : Int = 3
 
 fn cmd_apply_mac(args : Array[String]) -> Int {
   let raw_target = match parse_flag(args, "--target") {
@@ -1763,7 +1770,18 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   }
 
   // 5. Clear quarantine xattr on staged bundle (never inherit old bundle xattr/ACL)
-  let _ = updater_sys::strip_quarantine(staged)
+  match updater_sys::strip_quarantine(staged) {
+    Ok(_) => ()
+    Err(why) => {
+      // (macOS would ask the person before it opens such a build, and tell nobody here: refused while the old app is
+      // still open, and not called bad)
+      log_msg(state_dir, "apply-mac: quarantine mark left on staged bundle (" + why + "); not swapped")
+      save_open_record(state_dir, mark_recorded(load_open_record(state_dir), build, prev_build, why, updater_sys::wall_unix()))
+      let _ = updater_sys::lock_release(lock_handle)
+      updater_sys::write_stderr("apply-mac: quarantine mark left on staged bundle\n")
+      return EXIT_QUARANTINE_LEFT
+    }
+  }
 
   // 6. Verify same volume for single-syscall atomic RENAME_SWAP
   if !updater_sys::same_volume(target, staged) {
@@ -2707,8 +2725,16 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     st = finish_rollback(st, "recovered interrupted rollback", updater_sys::wall_unix())
     let _ = save_state(state_dir, st)
   } else if st.phase == updater::UpdatePhase::Trial {
-    // First check if the trial already committed a valid live health receipt.
-    match read_matching_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid) {
+    // The previous watcher may have stopped after commit-health wrote health.json but before it committed the trial.
+    // If the process exited during the live check, read again after observing its exit, as in watch_slot_trial.
+    let live = read_matching_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid)
+    let running = st.trial_pid > 0L && updater_sys::pid_alive(st.trial_pid)
+    let receipt = if live.is_none() && st.trial_pid > 0L && !running {
+      read_exited_trial_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid)
+    } else {
+      live
+    }
+    match receipt {
       Some(r) => match confirm_health(st, r, updater_sys::wall_unix()) {
         Ok(done_st) => {
           if save_state(state_dir, done_st) {
@@ -2722,7 +2748,7 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
       }
       None => {
         // If the trial process is STILL ALIVE, do NOT overwrite trial_nonce or burn a retry attempt!
-        let trial_alive = (st.trial_pid > 0L && updater_sys::pid_alive(st.trial_pid)) ||
+        let trial_alive = running ||
         (st.trial_pid == 0L && run_dir_name.length() > 0 && any_active_exe_in_use(root, st.trial_build, rel_exe, run_dir_name))
         if trial_alive {
           log_msg(state_dir, "launch-slot: trial build=" + st.trial_build.to_string() + " pid=" + st.trial_pid.to_string() + " is already running; leaving state untouched")
@@ -2995,6 +3021,18 @@ fn watch_slot_trial(
   let same_tx = fresh.phase == updater::UpdatePhase::Trial &&
   fresh.trial_build == run_build &&
   fresh.trial_nonce == trial_nonce
+
+  if matched_receipt.is_none() && same_tx {
+    // commit-health may have written health.json during the final sleep or while we held updater.lock
+    // (so its try_lock saw Busy and state.json is still Trial). Re-check under the lock before rolling back.
+    let live = read_matching_health(state_dir, run_build, trial_nonce, child_pid)
+    let running = child_pid > 0L && updater_sys::pid_alive(child_pid)
+    matched_receipt = if live.is_none() && child_pid > 0L && !running {
+      read_exited_trial_health(state_dir, run_build, trial_nonce, child_pid)
+    } else {
+      live
+    }
+  }
 
   match matched_receipt {
     Some(receipt) => {
@@ -3325,6 +3363,120 @@ fn cmd_commit_health(args : Array[String]) -> Int {
 
 // ---- Command: recover ----
 
+fn finish_cold_watch(
+  state_dir : String,
+  watch_cold_pid : Int64,
+  launch_cmd : Option[String],
+  matched_receipt : Option[updater::HealthReceipt],
+  watched_build : Int64,
+  watched_nonce : String,
+) -> Int {
+  // Re-check under lock; if still the same uncommitted quit-time Trial, commit a matched receipt
+  // or terminate the hung process, roll back, and relaunch the previous build.
+  let wlock = match acquire_lock_wait(state_dir, 5000L) {
+    updater_sys::LockResult::Acquired(h) => h
+    updater_sys::LockResult::Busy => {
+      updater_sys::write_stderr("recover: updater lock busy during cold-trial watch\n")
+      return 2
+    }
+    updater_sys::LockResult::Error(_) => return 1
+  }
+  let wst = match load_state_strict(state_dir) {
+    StateLoad::Loaded(s) => s
+    StateLoad::Missing => {
+      let _ = updater_sys::lock_release(wlock)
+      return 0
+    }
+    StateLoad::Corrupt(e) => {
+      log_msg(state_dir, "recover: corrupt state.json in cold watch: " + e)
+      let _ = updater_sys::lock_release(wlock)
+      return 1
+    }
+  }
+  if wst.phase != updater::UpdatePhase::Trial || wst.trial_pid != 0L {
+    let _ = updater_sys::lock_release(wlock)
+    return 0
+  }
+  if watched_build > 0L && (wst.trial_build != watched_build || wst.trial_nonce != watched_nonce) {
+    let _ = updater_sys::lock_release(wlock)
+    return 0
+  }
+  let live = read_matching_health(state_dir, wst.trial_build, wst.trial_nonce, 0L)
+  let running = updater_sys::pid_alive(watch_cold_pid)
+  let captured = match matched_receipt {
+    Some(r) => if r.build == wst.trial_build && r.nonce == wst.trial_nonce { Some(r) } else { None }
+    None => None
+  }
+  let receipt = match live {
+    Some(r) => Some(r)
+    None => match captured {
+      Some(r) => Some(r)
+      None => if !running {
+        read_exited_trial_health(state_dir, wst.trial_build, wst.trial_nonce, watch_cold_pid)
+      } else {
+        None
+      }
+    }
+  }
+  match receipt {
+    Some(r) => {
+      let mut wrc = 0
+      match confirm_health(wst, r, updater_sys::wall_unix()) {
+        Ok(ns) => if save_state(state_dir, ns) {
+          let _ = save_lkg(state_dir, ns.current_build)
+          forget_bundle(wst.backup_path)
+        } else {
+          wrc = 1
+        }
+        Err(_) => wrc = 1
+      }
+      let _ = updater_sys::lock_release(wlock)
+      return wrc
+    }
+    None => ()
+  }
+  if running {
+    if !updater_sys::terminate_pid(watch_cold_pid, 1500L) {
+      log_msg(state_dir, "recover: cold-trial pid=" + watch_cold_pid.to_string() + " refused to exit; refusing rollback")
+      let _ = updater_sys::lock_release(wlock)
+      return 1
+    }
+  }
+  if wst.target_path.length() > 0 && updater_sys::mac_terminate_bundle(wst.target_path, 1500L) < 0 {
+    log_msg(state_dir, "recover: failed to confirm cold-trial bundle processes stopped; refusing rollback")
+    let _ = updater_sys::lock_release(wlock)
+    return 1
+  }
+  let wgood = if wst.previous_build > 0L { wst.previous_build } else { wst.current_build }
+  let rb0 = begin_rollback(wst, "cold-launched quit-time update failed health gate", updater_sys::wall_unix())
+  let mut wrc = 0
+  if !save_state(state_dir, rb0) {
+    log_msg(state_dir, "recover: failed to persist cold-trial begin_rollback")
+    wrc = 1
+  } else {
+    match restore_bundle_idempotent(state_dir, rb0, wgood, wst.trial_build) {
+      Ok(_) => {
+        let rb1 = finish_rollback(rb0, "cold-launched quit-time update failed health gate", updater_sys::wall_unix())
+        if !save_state(state_dir, rb1) {
+          log_msg(state_dir, "recover: failed to persist cold-trial finish_rollback")
+          wrc = 1
+        } else {
+          log_msg(state_dir, "recover: cold-trial rolled back to build=" + rb1.current_build.to_string() + " and quarantined build=" + wst.trial_build.to_string())
+          if wst.target_path.length() > 0 {
+            reopen_app(wst.target_path, launch_cmd, state_dir, rb1.current_build)
+          }
+        }
+      }
+      Err(e) => {
+        log_msg(state_dir, "recover: cold-trial rollback restore failed: " + e)
+        wrc = 1
+      }
+    }
+  }
+  let _ = updater_sys::lock_release(wlock)
+  wrc
+}
+
 fn cmd_recover(args : Array[String]) -> Int {
   let state_dir = match parse_flag(args, "--state-dir") {
     Some(p) => p
@@ -3344,17 +3496,29 @@ fn cmd_recover(args : Array[String]) -> Int {
 
   // Cold-launch watchdog mode for quit-time updates (`trial_pid == 0L`):
   // waits without holding `updater.lock` for either `commit-health --allow-cold-commit`
-  // or premature process exit / timeout, then rolls back and relaunches the previous app.
+  // or premature process exit / timeout, then commits or rolls back under lock.
   if watch_cold_pid > 0L {
     let deadline = updater_sys::mono_ms() + health_timeout_ms
+    let mut matched_receipt : Option[updater::HealthReceipt] = None
+    let mut watched_build = 0L
+    let mut watched_nonce = ""
     while true {
       match load_state_strict(state_dir) {
         StateLoad::Loaded(cur) => {
           if cur.phase != updater::UpdatePhase::Trial || cur.trial_pid != 0L {
             return 0
           }
+          if watched_build == 0L {
+            watched_build = cur.trial_build
+            watched_nonce = cur.trial_nonce
+          } else if cur.trial_build != watched_build || cur.trial_nonce != watched_nonce {
+            return 0
+          }
           match read_matching_health(state_dir, cur.trial_build, cur.trial_nonce, 0L) {
-            Some(_) => return 0
+            Some(r) => {
+              matched_receipt = Some(r)
+              break
+            }
             None => ()
           }
         }
@@ -3369,88 +3533,7 @@ fn cmd_recover(args : Array[String]) -> Int {
       }
       updater_sys::sleep_ms(50L)
     }
-    // Re-check under lock; if still uncommitted quit-time Trial, terminate hung process, roll back, and relaunch old!
-    let wlock = match acquire_lock_wait(state_dir, 5000L) {
-      updater_sys::LockResult::Acquired(h) => h
-      updater_sys::LockResult::Busy => {
-        updater_sys::write_stderr("recover: updater lock busy during cold-trial watch\n")
-        return 2
-      }
-      updater_sys::LockResult::Error(_) => return 1
-    }
-    let wst = match load_state_strict(state_dir) {
-      StateLoad::Loaded(s) => s
-      StateLoad::Missing => {
-        let _ = updater_sys::lock_release(wlock)
-        return 0
-      }
-      StateLoad::Corrupt(e) => {
-        log_msg(state_dir, "recover: corrupt state.json in cold watch: " + e)
-        let _ = updater_sys::lock_release(wlock)
-        return 1
-      }
-    }
-    if wst.phase != updater::UpdatePhase::Trial || wst.trial_pid != 0L {
-      let _ = updater_sys::lock_release(wlock)
-      return 0
-    }
-    match read_matching_health(state_dir, wst.trial_build, wst.trial_nonce, 0L) {
-      Some(r) => {
-        let mut wrc = 0
-        match confirm_health(wst, r, updater_sys::wall_unix()) {
-          Ok(ns) => if save_state(state_dir, ns) {
-            let _ = save_lkg(state_dir, ns.current_build)
-            forget_bundle(wst.backup_path)
-          } else {
-            wrc = 1
-          }
-          Err(_) => wrc = 1
-        }
-        let _ = updater_sys::lock_release(wlock)
-        return wrc
-      }
-      None => ()
-    }
-    if updater_sys::pid_alive(watch_cold_pid) {
-      if !updater_sys::terminate_pid(watch_cold_pid, 1500L) {
-        log_msg(state_dir, "recover: cold-trial pid=" + watch_cold_pid.to_string() + " refused to exit; refusing rollback")
-        let _ = updater_sys::lock_release(wlock)
-        return 1
-      }
-    }
-    if wst.target_path.length() > 0 && updater_sys::mac_terminate_bundle(wst.target_path, 1500L) < 0 {
-      log_msg(state_dir, "recover: failed to confirm cold-trial bundle processes stopped; refusing rollback")
-      let _ = updater_sys::lock_release(wlock)
-      return 1
-    }
-    let wgood = if wst.previous_build > 0L { wst.previous_build } else { wst.current_build }
-    let rb0 = begin_rollback(wst, "cold-launched quit-time update failed health gate", updater_sys::wall_unix())
-    let mut wrc = 0
-    if !save_state(state_dir, rb0) {
-      log_msg(state_dir, "recover: failed to persist cold-trial begin_rollback")
-      wrc = 1
-    } else {
-      match restore_bundle_idempotent(state_dir, rb0, wgood, wst.trial_build) {
-        Ok(_) => {
-          let rb1 = finish_rollback(rb0, "cold-launched quit-time update failed health gate", updater_sys::wall_unix())
-          if !save_state(state_dir, rb1) {
-            log_msg(state_dir, "recover: failed to persist cold-trial finish_rollback")
-            wrc = 1
-          } else {
-            log_msg(state_dir, "recover: cold-trial rolled back to build=" + rb1.current_build.to_string() + " and quarantined build=" + wst.trial_build.to_string())
-            if wst.target_path.length() > 0 {
-              reopen_app(wst.target_path, launch_cmd, state_dir, rb1.current_build)
-            }
-          }
-        }
-        Err(e) => {
-          log_msg(state_dir, "recover: cold-trial rollback restore failed: " + e)
-          wrc = 1
-        }
-      }
-    }
-    let _ = updater_sys::lock_release(wlock)
-    return wrc
+    return finish_cold_watch(state_dir, watch_cold_pid, launch_cmd, matched_receipt, watched_build, watched_nonce)
   }
 
   let lock_h = match try_lock(state_dir) {
@@ -3600,7 +3683,16 @@ fn cmd_recover(args : Array[String]) -> Int {
       }
     }
     updater::RecoveryAction::CommitOrRollbackTrial => {
-      match read_matching_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid) {
+      // The previous watcher may have stopped after commit-health wrote health.json but before it committed the trial.
+      // If the process exited during the live check, read again after observing its exit, as in launch-slot.
+      let live = read_matching_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid)
+      let running = st.trial_pid > 0L && updater_sys::pid_alive(st.trial_pid)
+      let receipt = if live.is_none() && st.trial_pid > 0L && !running {
+        read_exited_trial_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid)
+      } else {
+        live
+      }
+      match receipt {
         Some(r) => {
           let pid_ok = if st.trial_pid <= 0L {
             st.target_path.length() == 0 || skip_bundle_check || pid_runs_from(r.pid, st.target_path)
@@ -3637,7 +3729,7 @@ fn cmd_recover(args : Array[String]) -> Int {
         None => {
           // NEVER blindly send SIGTERM/SIGKILL to an unverified numeric PID read from state.json.
           // If a watched trial PID (other than our own caller requesting recovery) is still alive, refuse premature rollback.
-          if st.trial_pid > 0L && st.trial_pid != caller_pid && updater_sys::pid_alive(st.trial_pid) {
+          if running && st.trial_pid != caller_pid {
             log_msg(state_dir, "recover: trial pid=" + st.trial_pid.to_string() + " is still alive; refusing premature rollback")
             updater_sys::write_stderr("recover: trial process is still alive\n")
             rc = 2

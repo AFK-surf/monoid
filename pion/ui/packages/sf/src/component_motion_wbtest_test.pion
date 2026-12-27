@@ -305,6 +305,7 @@ test "tab_strip_node active capsule glides smoothly via Handoff instead of 1-fra
       tabs: fn() { ["a", "b"] },
       front: fn() { front.get() },
       names: fn(k) { if k == "a" { ("Claude", "关闭 Claude") } else { ("任务", "关闭 任务") } },
+      keeps_end: fn(_) { false },
       mark: fn(_, _, _) { },
       on_select: fn(k) { front.set(k) },
       on_close: fn(_) { },

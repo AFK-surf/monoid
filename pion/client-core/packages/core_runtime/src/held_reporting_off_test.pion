@@ -8,7 +8,7 @@ import "wire"
 
 let HRO_KINDS : Array[String] = [
   "stillfail.overview.write_top", "stillfail.overview.write_builds", "stillfail.overview.profile_diff",
-  "stillfail.pref.write_top", "stillfail.session.summary_diff", "stillfail.chat.json_diff",
+  "stillfail.pref.write_top", "stillfail.session.summary_diff", "stillfail.entry.write_size", "stillfail.chat.json_diff",
   "stillfail.vault.write_fields",
 ]
 
@@ -37,6 +37,7 @@ fn hro_write(core : sync::ClientCore, events : sync::StationEvents, n : Int) -> 
   tell("chat-shared", chat("u" + n.to_string()))
   store::note_pref_write(core.db, "w1", "inboxState", "{}")
   store::note_session_summary_diff(core.db, "title", 120L)
+  store::note_entry_write(core.db, 1600, 1)
   core.station_memory_told("w1/st1", "vault-plain", rh_json("{\"id\":\"item-1\",\"name\":\"Item " + n.to_string() + "\",\"updatedAt\":" + n.to_string() + "}"))
   let kept = match store::get_workspace_pref(core.db, "w1", "vault") { sql::SqlResult::Ok(Some(x)) => x; _ => "" }
   // (signed out, nothing of a vault is written)
@@ -46,11 +47,11 @@ fn hro_write(core : sync::ClientCore, events : sync::StationEvents, n : Int) -> 
 /// A turn that held the core 150 ms, a minute after the last one told: what `core.held` and `core.fg` say of it.
 fn hro_turn(h : Harness, dev : RuntimeSession) -> (String, String) {
   h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
-  pion_rt_test_set_mono_us(1000000L)
+  unsafe { pion_rt_test_set_mono_us(1000000L) }
   held_begin(dev)
-  pion_rt_test_set_mono_us(1150000L)
+  unsafe { pion_rt_test_set_mono_us(1150000L) }
   held_turn(dev, Some(rh_json("{\"id\":9,\"call\":\"chat.place\"}")), 1000000L)
-  pion_rt_test_set_mono_us(0L)
+  unsafe { pion_rt_test_set_mono_us(0L) }
   let mut held = ""
   let mut fg = ""
   for sp in dev.core.take_client_spans() {

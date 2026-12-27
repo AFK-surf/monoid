@@ -183,19 +183,11 @@ fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Sourc
       |> ignore
       // (light, as ＋ is: no ground of its own but the hover's under the hand)
       sf::hover_ground_node(b, on=fn() { !live() })
-      // (its hearing being opened, on a station or this device, as it is asked: a ring in the mic's place)
+      // (its hearing being opened, on a station or this device, as it is asked: a spinner in the mic's place)
       let opening = fn() { sfbase::core_doing(src, ["plugin.stt.start", "plugin.stt.device.start"], []) }
-      b.pick(opening, fn(m, ring) {
-        if ring {
-          sf::spinner_node(m, size=speech_icon, loc="src/sfpages/composer_speech_node.pion@stillfail") |> ignore
-        } else {
-          sf::icon_node(m, "mic", speech_icon, .By(fn() {
-            let p = sf::theme().p
-            if sf::lit_node(b) { p.text } else { p.muted }
-          }), loc="src/sfpages/composer_speech_node.pion@stillfail")
-          |> ignore
-        }
-      }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+      let ink = fn() { if sf::lit_node(b) { sf::theme().p.text } else { sf::theme().p.muted } }
+      let mark = sf::icon_node(b, "mic", speech_icon, .By(ink), loc="src/sfpages/composer_speech_node.pion@stillfail")
+      sf::icon_at_work_node(b, mark, speech_icon, ink, opening, loc="src/sfpages/composer_speech_node.pion@stillfail")
       // (held and let go, slid: the pointer's own; a press at once begins it, as a walkie-talkie's)
       b.gesture(ui::touch_slop(), press=fn(_) {
         if signals::untracked(live) {

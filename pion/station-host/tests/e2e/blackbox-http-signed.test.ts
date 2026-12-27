@@ -12,8 +12,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { storedZip } from "../../../../scripts/delta.ts";
 import { keyId, sha256, verifyFeed, verifySigned } from "../../../../shared/release-signed.ts";
-import { platform } from "../../../../station/src/updates/versions.ts";
-import { KEY, OTHER, SHA_A, SHA_B, feedOf, nextRelease, programBytes, signed, trusted, withDeltas, words } from "../../../../station/test/release-fakes.ts";
+import { KEY, OTHER, SHA_A, SHA_B, feedOf, nextRelease, platform, programBytes, signed, trusted, withDeltas, words } from "../../../../station/test/release-fakes.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const bin = process.env.STILLFAIL_MB_STATION_BIN ?? "";

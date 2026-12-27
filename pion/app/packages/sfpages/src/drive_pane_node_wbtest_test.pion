@@ -61,7 +61,7 @@ test "drive_pane_node: side empty and multi-select states center vertically in f
     panic("expected side previewMany centered near y=300, got y=\{y1} h=\{h1} mid=\{mid1}")
   }
 
-  let sample = sfbase::dv_entry((sfbase::made().entry)("报告.pdf", false, 1024, "10/01"))
+  let sample = (sfbase::made().entry)("报告.pdf", false, 1024, "10/01")
   let at = sfbase::DriveAt::{ station: "ws1/st1", root: Some(sfbase::made().docs), path: "" }
   shown.set(Previewed::One(at, sample))
   t.draw()
@@ -104,7 +104,7 @@ test "drive_pane_node: below=true empty and multi-select states stay compact at 
 ///|
 test "drive file context menu hides unsupported Share item on Windows and Linux while keeping it on macOS/Android/Web" {
   let share_label = sf::t("android-misc.drive.share")
-  let sample = sfbase::dv_entry((sfbase::made().entry)("note.txt", false, 128, "10/01"))
+  let sample = (sfbase::made().entry)("note.txt", false, 128, "10/01")
   let at = sfbase::DriveAt::{ station: "ws1/st1", root: Some(sfbase::made().docs), path: "" }
   for pair in [(0, true), (2, true), (3, false), (4, true), (5, false)] {
     let (plat, want_share) = pair

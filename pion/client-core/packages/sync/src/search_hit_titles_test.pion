@@ -44,8 +44,8 @@ test "a station's untitled chat hit is a new chat in the viewer's language, neve
   // (what it was found by said beside the placeholder, which never stands for it)
   ss_must(present::cj_text(row, "foundText").unwrap_or("").contains("new model"), "found by its text: " + base_codec::json_stringify(row))
   ss_must(present::cj_arr(row, "foundMarks").length() > 0, "its words marked")
-  let bare = base_codec::json_obj([("title", base_codec::json_str("New chat")), ("untitled", base_codec::json_bool(true))])
-  ss_must(present::cj_text(search_title_excerpt(bare, "", ["new"]), "foundText").is_none(), "found by nothing of it: the placeholder never said as found")
+  let bare = stv_item_from_json(base_codec::json_obj([("id", base_codec::json_str("x")), ("session", base_codec::json_str("x")), ("station", base_codec::json_str("s")), ("stationName", base_codec::json_str("S")), ("unread", base_codec::json_bool(false)), ("agents", base_codec::json_arr([])), ("title", base_codec::json_str("New chat")), ("untitled", base_codec::json_bool(true))]))
+  ss_must(search_title_excerpt(bare, "", ["new"]).found_text.is_none(), "found by nothing of it: the placeholder never said as found")
 }
 
 test "a station's untitled message hit names its chat a new chat in the viewer's language" {

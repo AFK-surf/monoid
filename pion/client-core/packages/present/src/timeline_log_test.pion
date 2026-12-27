@@ -76,8 +76,9 @@ test "transcript history projects only the unseen suffix and resets for a differ
     let live = tl_test_live(source)
     let cx = HistoryContext::{ ..stream_context(), lang }
     let cached = present_history(cj_with(live, "timeline", base_codec::json_arr([])), cx, memo=Some(memo), log=Some(source))
-    if !base_codec::json_eq(cached, present_history(live, cx)) { panic("projected page differs") }
-    cached
+    let cached_j = hv_json(cached)
+    if !base_codec::json_eq(cached_j, hv_json(present_history(live, cx))) { panic("projected page differs") }
+    cached_j
   }
   for i in 0..<5 {
     let _ = log.put(i, hi_index_entry("thinking", "", "", "carried"))
@@ -107,7 +108,8 @@ test "transcript history projects only the unseen suffix and resets for a differ
   let _ = history_items(raw, 0, cx, memo=Some(memo))
   raw[3] = hi_index_entry("user", "", "", "rewritten")
   let page = history_items(raw, 0, cx, memo=Some(memo))
-  if !base_codec::json_eq(base_codec::json_arr(page.shown), base_codec::json_arr(history_items(raw, 0, cx).shown)) {
+  let fresh = history_items(raw, 0, cx)
+  if page.shown != fresh.shown {
     panic("aliased an untrusted mutable input")
   }
   let _ = compare(next, "zh")
@@ -132,7 +134,7 @@ fn tl_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
   let model : Array[base_codec::Json] = []
   let stations = [("s", "Maple")]
   let empty = base_codec::json_obj([])
-  let no_agent = CardAgent::{ status: "", session: session_state::raw_session(empty), turns: [], jobs: [], attention: [] }
+  let no_agent = CardAgent::{ status: "", session: session_state::raw_session(empty), turns: [], jobs: [], attention: core_bus::Rows::of([]) }
   let mut lang = "en"
   for i in 0..<steps.length() {
     let (choice, replace) = steps[i]

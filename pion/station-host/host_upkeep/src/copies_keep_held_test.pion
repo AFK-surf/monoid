@@ -1,0 +1,210 @@
+// Stations of a workspace stopping to take copies of others one after another: one nobody set it on (as each is once
+// upgraded to where that is the default) keeps the copies it holds, sending none on; one where a person turned it off
+// hands them on, and lets its own go only while two other stations hold them whole (all others where there are fewer).
+
+import "base_codec"
+import "host_mesh"
+import "station_replica"
+import "station_sys"
+
+// How a station stops: `acceptOthers` not in its config, or `false` there (a person's, or what serverless stations wrote).
+enum KhtStop {
+  Unset
+  Off
+}
+
+fn kht_config(c : Copies, backup : String) -> Unit {
+  c.backup = station_replica::read_backup_config(match base_codec::json_parse("{\"backup\":" + backup + "}") { Ok(j) => j; Err(e) => panic(e) })
+}
+
+// What a run came to: whole copies sent, asks made in all and in its last hour, and the fewest and the last holders.
+struct KhtRun {
+  mut sent : Int
+  mut asks : Int
+  mut late : Int
+  mut least : Int
+  mut held : Array[Int]
+}
+
+fn KhtRun::said(self : KhtRun) -> String {
+  let at : Array[String] = []
+  for i in self.held { at.push(i.to_string()) }
+  self.sent.to_string() + " whole copies sent, fewest held " + self.least.to_string() + ", in the end by ranks [" + at.join(" ") + "], " + self.asks.to_string() + " asks, " + self.late.to_string() + " in the last hour"
+}
+
+// `n` stations beside A, all taking copies, the first two in rank (all where fewer) holding A's; each in `order` stops
+// its way and says so. All look at what they keep each minute, for half an hour after each and two hours at the end.
+// `gone`: A left the workspace before.
+fn kht_run(name : String, n : Int, order : Array[(Int, KhtStop)], gone~ : Bool = false) -> KhtRun {
+  let ws = "wshome"
+  let a = hlt_id(0)
+  let some : Array[String] = []
+  for i in 0..<n { some.push(hlt_id(i + 1)) }
+  let ids = station_replica::ranked(ws, a, some)
+  let roster : Array[String] = if gone { [] } else { [a] }
+  for s in ids { roster.push(s) }
+  let (parent, base) = hlt_dir("keep-" + name)
+  let roots : Map[String, String] = Map::new()
+  let online : Map[String, Bool] = Map::new()
+  let cs : Map[String, Copies] = Map::new()
+  let handles : Map[String, CopiesHandle] = Map::new()
+  let shut : Map[String, Bool] = Map::new()
+  for i in 0..<n {
+    let d = base + "/" + i.to_string()
+    debug_assert(station_sys::mkdir_p(d), "mkdir")
+    let c = rsc_make_copies(d, ids[i], ws, roster)
+    kht_config(c, "{\"acceptOthers\":true}")
+    roots.set(ids[i], kept_root(d))
+    online.set(ids[i], true)
+    cs.set(ids[i], c)
+    handles.set(ids[i], c.handle)
+    if i < station_replica::replica_copies { hlt_keep(roots[ids[i]], ws, a) }
+  }
+  let mut now = 1700000000000L
+  let clock = fn() -> Int64 { now }
+  let mesh = rsc_mesh_ask(roots, online, [0], peer_handles=Some(handles), now_ms=Some(clock))
+  let run = KhtRun::{ sent: 0, asks: 0, late: 0, least: n, held: [] }
+  let ask = fn(w2 : String, to : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    run.asks += 1
+    run.late += 1
+    if jstr(r, "method") == "replica.put" {
+      if shut.contains(to) { return Err(Failed::{ refused: true, why: "not accepting copies", unreached: false }) }
+      if jstr(r, "kind") == "batch" { run.sent += 1 }
+    }
+    mesh(w2, to, r, b)
+  }
+  let look = fn(minutes : Int) -> Unit {
+    for _ in 0..<minutes {
+      for p in ids {
+        let _ = cs[p].run_hand_over_on(ask, clock)
+        let held = rsc_holders(roots, ids, ws, a).length()
+        if held < run.least { run.least = held }
+      }
+      now += 60000L
+    }
+  }
+  look(30)
+  for step in order {
+    let (rank, how) = step
+    let s = ids[rank]
+    kht_config(cs[s], match how { Unset => "{\"s3\":[]}"; Off => "{\"acceptOthers\":false}" })
+    shut.set(s, true)
+    for p in ids { if p != s { cs[p].accepts.set(s, false) } }
+    look(30)
+  }
+  look(60)
+  run.late = 0
+  look(60)
+  for i in 0..<n { if hlt_kept(roots[ids[i]], ws, a) { run.held.push(i) } }
+  let _ = remove_tree_under_root(parent, base)
+  run
+}
+
+fn kht_order(ranks : Array[Int], how : (Int) -> KhtStop) -> Array[(Int, KhtStop)] {
+  let out : Array[(Int, KhtStop)] = []
+  for r in ranks { out.push((r, how(r))) }
+  out
+}
+
+fn kht_check(r : KhtRun, sent : Int, held : Array[Int], what : String) -> Unit {
+  debug_assert(r.sent <= sent && r.least >= (if held.length() < 2 { held.length() } else { 2 }) && r.held.length() == held.length(), what + ": " + r.said())
+  for i in 0..<held.length() { debug_assert(r.held[i] == held[i], what + ": " + r.said()) }
+}
+
+test "keep held: six stations upgraded one after another to a config saying nothing, in the worst order, send no copy on and both stay" (w : World) {
+  station_sys::set_world(w)
+  let r = kht_run("six", 6, kht_order([0, 1, 2, 3, 4, 5], fn(_) { Unset }))
+  kht_check(r, 0, [0, 1], "six")
+  debug_assert(r.asks == 0, "nobody asked: " + r.said())
+}
+
+test "keep held: ten stations the same" (w : World) {
+  station_sys::set_world(w)
+  let r = kht_run("ten", 10, kht_order([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], fn(_) { Unset }))
+  kht_check(r, 0, [0, 1], "ten")
+  debug_assert(r.asks == 0, "nobody asked: " + r.said())
+}
+
+test "keep held: the same with the copy's own station gone from the workspace" (w : World) {
+  station_sys::set_world(w)
+  let r = kht_run("gone", 6, kht_order([0, 1, 2, 3, 4, 5], fn(_) { Unset }), gone=true)
+  kht_check(r, 0, [0, 1], "gone")
+}
+
+test "keep held: turned off one after another by a person, six or ten stations, whatever the order: never fewer than two whole copies" (w : World) {
+  station_sys::set_world(w)
+  // (each holder that stops sends its copy once to the next in rank, until one station alone takes copies: the last two
+  // holders stay as they are, and what they wait for costs a few asks an hour at most)
+  for ranks in [[0, 1, 2, 3, 4, 5], [5, 4, 3, 2, 1, 0], [3, 0, 5, 1, 4, 2], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]] {
+    let r = kht_run("off", ranks.length(), kht_order(ranks, fn(_) { Off }))
+    debug_assert(r.least == 2 && r.held.length() == 2 && r.sent <= ranks.length() - 2 && r.late == 0, "off: " + r.said())
+  }
+}
+
+test "keep held: some turned off, by a person or a serverless station's own false, some not set: never fewer than two whole copies" (w : World) {
+  station_sys::set_world(w)
+  for ranks in [[0, 1, 2, 3, 4, 5], [1, 0, 3, 2, 5, 4], [3, 0, 5, 1, 4, 2]] {
+    for odd in [0, 1] {
+      let r = kht_run("mixed", 6, kht_order(ranks, fn(i : Int) -> KhtStop { if i % 2 == odd { Off } else { Unset } }))
+      debug_assert(r.least >= 2 && r.held.length() >= 2 && r.sent <= 4, "mixed: " + r.said())
+    }
+  }
+}
+
+test "keep held: turned off among four stations, a copy goes only once two others hold it, and is sent once to one that is alone" (w : World) {
+  station_sys::set_world(w)
+  // (A and three: the first in rank hands its own to the third)
+  let both = kht_run("four", 3, [(0, Off)])
+  kht_check(both, 1, [1, 2], "two others take copies")
+  // (with the third off, the second alone takes copies: the first keeps its own)
+  let one = kht_run("four-one", 3, [(2, Off), (0, Off)])
+  kht_check(one, 0, [0, 1], "one other takes copies")
+  // (the first two off with only the third left: each sends it its copy at most, neither lets go)
+  let sent = kht_run("four-sent", 3, [(0, Unset), (1, Off)])
+  kht_check(sent, 1, [0, 1, 2], "one other, holding none")
+}
+
+test "keep held: turned off among three stations, a copy goes once the one other holds it; among two, none can take it and it stays" (w : World) {
+  station_sys::set_world(w)
+  kht_check(kht_run("three", 2, [(0, Off)]), 0, [1], "three")
+  kht_check(kht_run("two", 1, [(0, Off)]), 0, [0], "two")
+}
+
+test "keep held: a save of the upload limit leaves out what was not set, and the copies held stay; what was set is kept" (w : World) {
+  station_sys::set_world(w)
+  let parse = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
+  let saved = fn(was : String, change : String) -> String {
+    match station_replica::apply_backup_update(parse(was), parse(change), fn(n : Int) -> String { n.to_string() }, "ws", "ws") {
+      Ok(r) => base_codec::json_stringify(r.raw)
+      Err(e) => panic(e)
+    }
+  }
+  let limit = "{\"uploadMbps\":20}"
+  let still = saved("{}", limit)
+  debug_assert(still == "{\"s3\":[],\"uploadMbps\":20}", "neither stations nor acceptOthers: " + still)
+  let set = saved("{\"backup\":{\"stations\":[],\"acceptOthers\":false}}", limit)
+  debug_assert(set == "{\"stations\":[],\"acceptOthers\":false,\"s3\":[],\"uploadMbps\":20}", "both kept: " + set)
+  let on = saved("{\"backup\":{\"stations\":\"auto\",\"acceptOthers\":true}}", limit)
+  debug_assert(on == "{\"stations\":\"auto\",\"acceptOthers\":true,\"s3\":[],\"uploadMbps\":20}", "both kept on: " + on)
+  debug_assert(saved("{}", "{\"acceptOthers\":false}") == "{\"acceptOthers\":false,\"s3\":[]}", "acceptOthers alone")
+  debug_assert(saved("{}", "{\"mode\":\"auto\"}") == "{\"stations\":\"auto\",\"s3\":[]}", "stations alone")
+
+  // (as the station reads it back: the copy it holds stays, though another takes copies)
+  let ws = "wshome"
+  let a = hlt_id(0)
+  let c = hlt_id(1)
+  let x = hlt_id(2)
+  let (parent, base) = hlt_dir("keep-saved")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/x"), "mkdir")
+  hlt_keep(kept_root(base + "/c"), ws, a)
+  let cp = rsc_make_copies(base + "/c", c, ws, [a, c, x])
+  kht_config(cp, still)
+  let roots : Map[String, String] = Map::new()
+  roots.set(x, kept_root(base + "/x"))
+  let online : Map[String, Bool] = Map::new()
+  online.set(x, true)
+  let asks : Array[Int] = [0]
+  debug_assert(!cp.run_hand_over_on(rsc_mesh_ask(roots, online, asks), fn() -> Int64 { 100000L }), "nothing to hand over")
+  debug_assert(asks[0] == 0 && hlt_kept(kept_root(base + "/c"), ws, a), "kept, X asked nothing")
+  let _ = remove_tree_under_root(parent, base)
+}

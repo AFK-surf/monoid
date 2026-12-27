@@ -48,7 +48,7 @@ fn batch_hold_case(w : World, count : Int, upto : Int, early : Bool, reject : Bo
   for i in 1..<(count + 1) {
     let n = i.to_string()
     debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2," + n + ",'1701." + n + "','message','person','lin@example.com','correction-" + n + "',2000); INSERT INTO deliveries(thread,n,session) VALUES(2," + n + ",'" + key + "')").is_ok())
-    debug_assert(pt_deliver(db, owner, key, [], [], 1250L).is_ok())
+    debug_assert(pt_deliver(w, db, owner, key, [], [], 1250L).is_ok())
     match run.input.try_recv() {
       Ok(Some(line)) => debug_assert(line.contains("correction-" + n) && (i == 1 || !line.contains("correction-1")))
       _ => panic("missing steer " + n)
@@ -98,7 +98,8 @@ test "batch steer hold: paired prefix commits only read messages and leaves the 
   batch_hold_case(w, 2, 1, false, true)
 }
 
-test "batch steer hold: Claude snapshots two writes at requesting" {
+test "batch steer hold: Claude snapshots two writes at requesting" (w : World) {
+  station_sys::set_world(w)
   let input = warm_input("")
   debug_assert(input.inbox.send("seq:1\n" + user_line("one")))
   debug_assert(input.inbox.send("seq:2\n" + user_line("two")))
@@ -174,15 +175,17 @@ fn claude_split_requesting_case(first_chunk : String) -> Unit {
   debug_assert(writes.length() == 2 && writes[0].contains("one") && writes[1].contains("two"))
 }
 
-test "batch steer hold: Claude waits for split requesting line before writing next steer" {
+test "batch steer hold: Claude waits for split requesting line before writing next steer" (w : World) {
+  station_sys::set_world(w)
   claude_split_requesting_case("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}")
 }
 
-test "batch steer hold: Claude waits for whole line plus split requesting line before writing next steer" {
+test "batch steer hold: Claude waits for whole line plus split requesting line before writing next steer" (w : World) {
+  station_sys::set_world(w)
   claude_split_requesting_case("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"thinking\"}\n{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}")
 }
 
-test "batch steer hold: Codex waits for contiguous echoes and a failed commit retains the unread batch" (w : World) {
+test "batch steer hold: Codex echoes settle each batch by itself and a failed commit retains the unread batch" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/batch-echo-" + clock_monotonic_us().to_string()
@@ -194,7 +197,7 @@ test "batch steer hold: Codex waits for contiguous echoes and a failed commit re
   for i in 1..<3 {
     let n = i.to_string()
     debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2," + n + ",'1701." + n + "','message','person','lin@example.com','change-" + n + "',2000); INSERT INTO deliveries(thread,n,session) VALUES(2," + n + ",'" + key + "')").is_ok())
-    debug_assert(pt_deliver(db, owner, key, [], [], 1250L).is_ok())
+    debug_assert(pt_deliver(w, db, owner, key, [], [], 1250L).is_ok())
     let raw = match run.input.try_recv() { Ok(Some(v)) => v; _ => panic("missing steer") }
     let (seq, line) = unpack_steer(raw)
     debug_assert(seq == i)
@@ -203,10 +206,10 @@ test "batch steer hold: Codex waits for contiguous echoes and a failed commit re
     debug_assert(!run.steer_direct(user_line("direct"), 1300L))
   }
   debug_assert(batch_receipt(db, owner, key, "turn-1", 2, BatchReceipt::Echo, 1400L).is_ok())
-  debug_assert(run.queue.read == 0 && run.queue.written.length() == 2)
+  debug_assert(run.queue.read == 0 && run.queue.written.length() == 1 && run.queue.written[0].seq == 1, "the one before it waits on, it does not")
   debug_assert(db.exec("CREATE TRIGGER fail_batch BEFORE UPDATE OF delivered_at ON deliveries BEGIN SELECT RAISE(ABORT,'blocked'); END").is_ok())
   debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Echo, 1500L) is Err(_))
-  debug_assert(run.has_unread_in(2L) && run.queue.written.length() == 2)
+  debug_assert(run.has_unread_in(2L) && run.queue.written.length() == 1)
   debug_assert(db.exec("DROP TRIGGER fail_batch").is_ok())
   debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Echo, 1600L).is_ok())
   debug_assert(!run.unread && run.queue.written.length() == 0)
@@ -229,7 +232,7 @@ test "batch steer hold: Vibe takeover retains each written input and old aggrega
     let marks = [InputMark::{ letter: false, thread: base_codec::json_int(i), n: base_codec::json_int(1) }]
     run.mark_unread_deliveries(marks)
     let pending = PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "batch" }
-    run.queue.written.push(WrittenInput::{ seq: i, pending, text: "" })
+    run.queue.written.push(WrittenInput::{ seq: i, notices_after: 0L, pending, text: "", id: "" })
   }
   let handed : Map[String, String] = Map::new()
   handed.set(key, run.turn)
@@ -257,9 +260,7 @@ test "batch steer hold: Vibe takeover retains each written input and old aggrega
     let frame = sched_j("{\"params\":{\"sessionId\":\"vibe-session\",\"deliveryId\":\"vibe:" + i.to_string() + "\"}}")
     vibe_handle_steered_notif(process, input, frame, "vibe-session", 4, -1L, pending)
     let reports = rdl_drain_requests(input.sessions)
-    if i == 2 { debug_assert(reports.length() == 0) } else {
-      debug_assert(reports.length() == 1 && reports[0] is SteerReceipt(_, _, 2, Through))
-    }
+    debug_assert(reports.length() == 1 && (match reports[0] { SteerReceipt(_, _, seq, Echo) => seq == i; _ => false }), "each is read by itself")
   }
   let (_, _, unread, marks) = restore_vibe_handover_refs(agent, run.turn)
   debug_assert(unread && marks.length() == 2)
@@ -281,9 +282,9 @@ test "batch steer hold: Vibe takeover retains each written input and old aggrega
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "batch steer hold: only a surviving non-Vibe runner commits the written prefix at takeover" (w : World) {
+test "batch steer hold: what was written and not read is delivered by no hand-over, its runner surviving or not, but where no read of it is heard" (w : World) {
   station_sys::set_world(w)
-  let run_case = fn(tag : String, runtime : String, survive : Bool, expect_stamped : Bool) -> Unit {
+  let run_case = fn(tag : String, runtime : String, survive : Bool) -> Unit {
     let dir = fo_temp("batch-ho-steer-" + tag)
     let db = hr_open_db(dir)
     let owner = wt_test_owner(dir)
@@ -299,36 +300,36 @@ test "batch steer hold: only a surviving non-Vibe runner commits the written pre
       owner.warm.set(key, slot)
       let _ = slot.joined.send(false)
     }
-    for seq in 1..<4 {
+    // (one at a time where no read is heard)
+    let heard = runtime != "devin"
+    let count = if heard { 2 } else { 1 }
+    for seq in 1..=count + 1 {
       let text = "msg-ho-" + tag + seq.to_string()
       dreg_insert_incoming(db, key, false, 100 + seq, text, 2010L)
-      debug_assert(pt_deliver(db, owner, key, [], [], 2050L).is_ok())
-      if seq < 3 {
+      debug_assert(pt_deliver(w, db, owner, key, [], [], 2050L).is_ok())
+      if seq <= count {
         debug_assert(run.input.try_recv() is Ok(Some(_)))
         debug_assert(batch_receipt(db, owner, key, turn, seq, BatchReceipt::Wrote, 2100L).is_ok())
       }
       debug_assert(dreg_stamp_of(db, key, false, text) == -1L)
     }
-    debug_assert(run.queue.written.length() == 2 && run.pending.is_some())
+    debug_assert(run.queue.written.length() == count && run.pending.is_some() == heard)
     let (handed, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2200L }, wait_ms=0L)
     if survive {
       debug_assert(handed.get(key) == Some(turn), tag + " handed over")
     } else {
       debug_assert(handed.get(key).is_none(), tag + " not handed over")
     }
-    for seq in 1..<4 {
-      let stamp = dreg_stamp_of(db, key, false, "msg-ho-" + tag + seq.to_string())
-      debug_assert(stamp == (if expect_stamped && seq < 3 { 2200L } else { -1L }), tag + seq.to_string())
-    }
-    debug_assert(run.pending.is_some())
-    debug_assert(run.queue.written.length() == (if expect_stamped { 0 } else { 2 }))
+    for seq in 1..=count + 1 { debug_assert(dreg_stamp_of(db, key, false, "msg-ho-" + tag + seq.to_string()) == (if heard || seq > count { -1L } else { 2200L }), tag + seq.to_string()) }
+    debug_assert(run.pending.is_some() == heard && run.queue.written.length() == (if heard { 2 } else { 0 }))
     engine.close()
     db.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
-  run_case("claude-live", "claude", true, true)
-  run_case("claude-dead", "claude", false, false)
-  run_case("vibe-live", "vibe", true, false)
+  run_case("claude-live", "claude", true)
+  run_case("claude-dead", "claude", false)
+  run_case("vibe-live", "vibe", true)
+  run_case("devin-live", "devin", true)
 }
 
 fn batch_failed_turn(w : World, pending : Bool, queued : Bool = false) -> Unit {
@@ -344,23 +345,23 @@ fn batch_failed_turn(w : World, pending : Bool, queued : Bool = false) -> Unit {
   owner.active.set(key, run)
   let started : Array[String] = []
   dreg_insert_incoming(db, key, false, 100, "first", 2000L)
-  debug_assert(pt_deliver(db, owner, key, [], started, 2050L).is_ok())
+  debug_assert(pt_deliver(w, db, owner, key, [], started, 2050L).is_ok())
   debug_assert(run.input.try_recv() is Ok(Some(_)))
   debug_assert(batch_receipt(db, owner, key, turn, 1, BatchReceipt::Wrote, 2100L).is_ok())
   if pending {
     dreg_insert_incoming(db, key, false, 101, "second", 2110L)
-    debug_assert(pt_deliver(db, owner, key, [], started, 2120L).is_ok())
+    debug_assert(pt_deliver(w, db, owner, key, [], started, 2120L).is_ok())
   }
   debug_assert(run.queue.written.length() == 1 && run.pending.is_some() == pending)
   if queued { dreg_insert_incoming(db, key, false, 120, "new input", 2150L) }
   let _ = actor_handle_ended_with(None, None, engine, db, owner, key, turn, Some("runner failed"), dir, 2200L, 2200L)
   debug_assert(!owner.active.contains(key))
-  debug_assert(pt_deliver(db, owner, key, [], started, 2300L).is_ok())
+  debug_assert(pt_deliver(w, db, owner, key, [], started, 2300L).is_ok())
   if !queued {
     debug_assert(started.length() == 0, "failed steer restarted automatically")
     debug_assert(owner.failed_input.contains(key) && pending_newest_for(db, owner, key) is Ok(Some(n)) && n == owner.failed_input[key])
     dreg_insert_incoming(db, key, false, 120, "new input", 2400L)
-    debug_assert(pt_deliver(db, owner, key, [], started, 2450L).is_ok())
+    debug_assert(pt_deliver(w, db, owner, key, [], started, 2450L).is_ok())
   }
   debug_assert(started.length() == 1 && started[0].contains("first") && started[0].contains("new input"))
   engine.close()
@@ -380,7 +381,7 @@ test "batch steer hold: MAR consumption reports the matching sequence only" {
   let input = warm_input("01M9MM82A0MM7RNDKB8F4FM54C")
   let link = MarLink::{ p: BridgeProcess::new(cl_noop_io(), false), parser: parse_mar::Session::new(None, None), profile: "p", cwd: "/test",
     revision: 1L, last: 42L, read: 40L, lease: station_drivers::external_credential_lease("p"), settings: "",
-    background: fn() -> Bool { false } }
+    mark: fn(_ : String) -> Unit { () } }
   link.p.session = input.resume
   let batches : Map[Int64, Int] = Map::new()
   batches.set(41L, 3)
@@ -410,7 +411,7 @@ test "batch steer hold: Codex pairs numbered RPCs and user echoes in either orde
     frame(echo)
     let reports = rdl_drain_requests(input.sessions)
     debug_assert(reports.length() == 2)
-    debug_assert(reports[0] is SteerReceipt(_, _, written, Wrote) && written == i)
+    debug_assert(reports[0] is SteerReceipt(_, _, written, Took(name)) && written == i && name == id.to_string())
     debug_assert(reports[1] is SteerReceipt(_, _, read, Echo) && read == i)
   }
 }

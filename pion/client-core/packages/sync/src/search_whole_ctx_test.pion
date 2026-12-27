@@ -85,8 +85,8 @@ fn swx_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
 }
 
 /// Each chat's row as a row reads what it needs for itself alone: a fresh `SearchWholeCtx` each.
-fn swx_alone(core : ClientCore) -> (store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json {
-  fn(hit : store::SearchChatHit, raw : base_codec::Json, item : base_codec::Json) -> base_codec::Json {
+fn swx_alone(core : ClientCore) -> (store::SearchChatHit, base_codec::Json, core_bus::TypedChatItem) -> core_bus::TypedChatItem {
+  fn(hit : store::SearchChatHit, raw : base_codec::Json, item : core_bus::TypedChatItem) -> core_bus::TypedChatItem {
     (core.search_chat_output(Map::new(), core.search_whole_ctx()))(hit, raw, item)
   }
 }
@@ -120,22 +120,22 @@ test "a search's rows read together are the rows each read alone" {
     let ctx = core.search_whole_ctx()
     let together = match views::project_search(core.db, CF_WS, briefs, q, limit=30, include_messages=false, lang=core.lang, terms~,
       show_chat=Some(core.search_chat_output(Map::new(), ctx)), prepare_chats=Some(core.search_chat_prepare(ctx))) {
-      sql::SqlResult::Ok(v) => swx_s(v)
+      sql::SqlResult::Ok(v) => core_bus::search_view_to_json(v)
       sql::SqlResult::Err(e) => panic("search_whole_ctx_test: search: " + e.message)
     }
     let alone = match views::project_search(core.db, CF_WS, briefs, q, limit=30, include_messages=false, lang=core.lang, terms~, show_chat=Some(swx_alone(core))) {
-      sql::SqlResult::Ok(v) => swx_s(v)
+      sql::SqlResult::Ok(v) => core_bus::search_view_to_json(v)
       sql::SqlResult::Err(e) => panic("search_whole_ctx_test: search alone: " + e.message)
     }
     swx_must(together == alone, "search q=" + q + "\n together " + together + "\n alone    " + alone)
     let picked = core.search_whole_ctx()
     let menu = match views::project_chat_search(core.db, CF_WS, briefs, q, limit=20, include_messages=false, lang=core.lang, terms~, exclude="c-6",
       show_chat=Some(core.search_chat_output(Map::new(), picked)), prepare_chats=Some(core.search_chat_prepare(picked))) {
-      sql::SqlResult::Ok(v) => swx_s(v)
+      sql::SqlResult::Ok(v) => core_bus::chat_search_view_to_json(v)
       sql::SqlResult::Err(e) => panic("search_whole_ctx_test: chatSearch: " + e.message)
     }
     let menu_alone = match views::project_chat_search(core.db, CF_WS, briefs, q, limit=20, include_messages=false, lang=core.lang, terms~, exclude="c-6", show_chat=Some(swx_alone(core))) {
-      sql::SqlResult::Ok(v) => swx_s(v)
+      sql::SqlResult::Ok(v) => core_bus::chat_search_view_to_json(v)
       sql::SqlResult::Err(e) => panic("search_whole_ctx_test: chatSearch alone: " + e.message)
     }
     swx_must(menu == menu_alone, "chatSearch q=" + q + "\n together " + menu + "\n alone    " + menu_alone)
@@ -174,7 +174,7 @@ test "a search's rows read together are the rows each read alone" {
       let (name, ctx) = pair
       let got = core.search_listed_whole(ctx, briefs, st, 0, id, doc, pinned, la, None)
       let (a, b) = match (got, alone) {
-        (Some(x), Some(y)) => (swx_s(x), swx_s(y))
+        (Some(x), Some(y)) => (core_bus::chat_item_to_json(x), core_bus::chat_item_to_json(y))
         (None, None) => ("", "")
         _ => ("some", "none")
       }
@@ -301,7 +301,7 @@ test "station messages read the first chat and its session draft together and fi
   let briefs = core.confirmed_station_briefs(CF_WS)
   let ctx = core.search_whole_ctx()
   let remote : Map[String, (views::StationBrief, Array[base_codec::Json])] = Map::new()
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedFoundMessage] = []
   let keys = [(SWX_A, 2), (SWX_B, 1), (SWX_A, 4), (SWX_B, 3)]
   // An absent draft, two ASCII characters, two astral characters, and a longer draft.
   let sessions = ["c-2", "c-1", "agent", "session"]
@@ -313,13 +313,25 @@ test "station messages read the first chat and its session draft together and fi
     let (st, th) = k
     let row = match store::search_chat_thread(core.db, st, th) { Some(r) => r; None => panic("missing chat") }
     let doc = views::with_search_thread(search_decode(row.json), th)
-    let whole = core.search_listed_whole(core.search_whole_ctx(), briefs, st, 0, row.id, doc, row.pinned_at, row.last_active, row.unread).unwrap_or(base_codec::json_null())
-    expected.push(swx_s(present::as_shaped("ChatItem", present::present_times(whole, core.station_clock()), tolerant=true)))
+    let whole = match core.search_listed_whole(core.search_whole_ctx(), briefs, st, 0, row.id, doc, row.pinned_at, row.last_active, row.unread) {
+      Some(w) => {
+        let w = if row.last_active > 0L {
+          core_bus::TypedChatItem::{ ..w, time: Some(core_bus::TypedRowTime::{ last_active_at: Some(search_row_stamp(row.last_active, core.station_clock())) }) }
+        } else { w }
+        core_bus::chat_item_to_json(w)
+      }
+      None => "null"
+    }
+    expected.push(whole)
     let hit = base_codec::json_obj([("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th)), ("seq", base_codec::json_int(1))])
     for b in briefs {
       if b.address == st { remote.set(search_message_key(st, th.to_double(), 1.0), (b, [hit])) }
     }
-    items.push(hit)
+    items.push(core_bus::TypedFoundMessage::{
+      station: st, thread: th.to_int64(), seq: 1L,
+      chat: core_bus::TypedChatItem::empty("", "", st, "", "", false),
+      by: "", text: "", marks: core_bus::Rows::of([]), created_at: None, time: None, more_in_chat: None, more_in_chat_at_least: None,
+    })
   }
   let from = s.ran.length()
   let active : Map[String, Int64] = Map::new()
@@ -332,13 +344,19 @@ test "station messages read the first chat and its session draft together and fi
   }
   swx_must(reads == 1, "one thread batch")
   for i in 0..<keys.length() {
-    let chat = present::cj_at(items[i], "chat")
-    swx_must(swx_s(chat) == expected[i], "same chat: " + swx_s(chat))
+    let chat = items[i].chat
+    let chat_s = core_bus::chat_item_to_json(chat)
+    swx_must(chat_s == expected[i], "same chat: " + chat_s)
     swx_must(ctx.has_draft_of.get(keys[i].0 + "\u{1}" + sessions[i]) == Some(i >= 2), "draft: " + sessions[i])
     swx_must(active.get(search_chat_key(chat)) == Some(1000L + keys[i].1.to_int64() * 10L), "message time")
   }
   items.push(items[0])
-  let value = base_codec::json_obj([("messages", base_codec::json_arr(items))])
+  let value = core_bus::TypedSearchView::{
+    items: core_bus::Rows::of([]), chats_more: false, words: core_bus::Rows::of([]),
+    messages: core_bus::Rows::of(items), messages_more: false, groups: core_bus::Rows::of([]),
+    wait: core_bus::TypedListNote::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false },
+    note: None, local_reading: None, recent_queries: None,
+  }
   let times : Map[String, Int64] = Map::new()
   let mark = s.ran.length()
   let _ = core.search_out(71L, value, times)

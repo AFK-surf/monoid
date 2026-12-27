@@ -77,7 +77,12 @@ export class PreviewCache {
         this.size += answer.body.length;
       },
       collect: (head: Pick<Answer, "status" | "headers">) => eligible && staticResponse(head),
-      discard: () => { if (current()) this.remove(key); },
+      discard: (status: number) => {
+        // Reads started while a write was in flight may have seen the old files. Invalidate them
+        // before the page sees the successful response, even if it never reads the body.
+        if (!read && status >= 200 && status < 400) this.clear();
+        else if (current()) this.remove(key);
+      },
       finish: () => { if (current()) this.pending.delete(key); },
       maxBody: MAX_BODY,
     };

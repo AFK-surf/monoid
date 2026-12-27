@@ -1,28 +1,48 @@
-import "base_codec"
-
-fn tc_parse(text : String) -> base_codec::Json {
-  match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => panic("not JSON: " + text)
+fn tc_sample_row(id : String, title : String) -> TypedChatItem {
+  let base = TypedChatItem::empty(id, id, "ws/st1", "Studio", title, false)
+  TypedChatItem::{
+    ..base,
+    thread: Some(7L),
+    agents: Rows::of([TypedRowAgent::{ runtime: "claude", agent_text: "Opus", maker: Some(TypedMaker::{ id: "anthropic" }) }]),
+    last: Some(TypedRowMessage::{ seq: 9L, by: Some(TypedLastBy::{ mine: true }), preview: "hello" }),
+    pinned: Some(false),
+    tags: Some(Rows::of(["alpha"])),
+    moving: Some(TypedChatMoving::{
+      paused: Some(false), stopping: None, can_move: Some(true), can_pause: None,
+      to: "ws/st2", text: "moving", held: true, detail: None,
+      progress: Some(TypedMoveProgress::{ done: 3L, total: 10L, unit: "files", text: "3 / 10 files" }),
+    }),
   }
 }
 
-fn tc_row(id : String, title : String) -> base_codec::Json {
-  base_codec::json_obj([("id", base_codec::json_str(id)), ("station", base_codec::json_str("ws/st1")), ("title", base_codec::json_str(title))])
+fn tc_sample_list(rows : Array[TypedChatItem]) -> TypedChatsView {
+  TypedChatsView::{
+    stations: Rows::of([TypedStationState::{ station: "ws/st1", folders: Some(true), offline: None, updating: None, late: None, reconnecting: None }]),
+    days: Rows::of([TypedChatDay::{ days_ago: 0L, label: "Today", items: Rows::of(rows) }]),
+    groups: None,
+    more: Some(4L),
+    trouble: None,
+    members: None,
+    leading: None,
+    glyph: None,
+    note: Some(TypedListNote::{
+      reading: false,
+      text: None,
+      failing: Rows::of([TypedStationFailing::{ station: "ws/st2", text: "down", message: None }]),
+      empty: false,
+    }),
+    syncing: None,
+    interrupted: None,
+    folders: None,
+    projects: None,
+    projects_writable: None,
+  }
 }
 
-fn tc_list(rows : Array[base_codec::Json]) -> base_codec::Json {
-  base_codec::json_obj([
-    ("days", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Today")), ("items", base_codec::json_arr(rows))])])),
-    ("stations", base_codec::json_arr([])),
-    ("more", base_codec::json_int(4)),
-  ])
-}
-
-test "a typed frame's marker says its kind, read as a whole value's" {
+test "a typed chats frame's marker says its kind and crosses whole" {
   let gen = enable(typed=true)
   if !typed_enabled() { panic("typed not on") }
-  let snap = typed_chats_from_base(tc_list([tc_row("a", "A")]), Map::new())
+  let snap = tc_sample_list([tc_sample_row("a", "A")])
   let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(42L, TypedView::Chats(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
   match parse_marker(mark) {
     Some((g, _, id, tag)) => if g != gen || id != 42L || tag != 116 { panic("marker read wrong") }
@@ -36,117 +56,82 @@ test "a typed frame's marker says its kind, read as a whole value's" {
     }
     None => panic("not taken")
   }
-  // (a view let go of goes to the core's thread, let go of as it next sends)
   release_view(TypedView::Chats(snap))
   if released() != 1 { panic("not released to the core's thread") }
   drain_trash()
   disable()
   if typed_enabled() { panic("typed after disable") }
-  enable() |> ignore
-  if typed_enabled() { panic("typed when enabled without it") }
-  disable()
 }
 
-test "a row read again only where it is not the JSON read last, what is kept of them the list's rows alone" {
-  let memo : Map[String, (base_codec::Json, TypedChatItem)] = Map::new()
-  let a = tc_row("a", "A")
-  let b = tc_row("b", "B")
-  let c = tc_row("c", "C")
-  let first = typed_chats_from_base(tc_list([a, b, c]), memo)
-  let b2 = tc_row("b", "B2")
-  // (b changed and moved to the top, c gone)
-  let second = typed_chats_from_base(tc_list([b2, a]), memo)
-  let r1 = first.days[0].items
-  let r2 = second.days[0].items
-  if !physical_equal(r2[1], r1[0]) { panic("an unchanged row read again") }
-  if physical_equal(r2[0], r1[1]) || r2[0].title != "B2" { panic("a changed row taken as it was") }
-  if memo.length() != 2 || memo.get("ws/st1\u{1}c") is Some(_) { panic("a row gone still kept: " + memo.length().to_string()) }
-  if second.rows != 2 || second.more != 4 { panic("counts") }
-  if typed_chats_same(first, second) { panic("the same though changed") }
-  let third = typed_chats_from_base(tc_list([b2, a]), memo)
-  if !typed_chats_same(second, third) { panic("not the same though nothing changed") }
+test "chats view_text preserves keepNone keys and note.text while stripping skipNone and nested nulls" {
+  let v = tc_sample_list([tc_sample_row("a", "A")])
+  let (name, text) = view_text(TypedView::Chats(v))
+  if name != "chats" { panic("name: " + name) }
+  for kept in ["\"groups\":null", "\"trouble\":null", "\"members\":null", "\"leading\":null", "\"glyph\":null", "\"syncing\":null", "\"interrupted\":null", "\"projects\":null", "\"projectsWritable\":null", "\"note\":{\"reading\":false,\"text\":null,\"failing\":[{\"station\":\"ws/st2\",\"text\":\"down\"}],\"empty\":false}"] {
+    if !text.contains(kept) { panic("missing kept null: " + kept + " in " + text) }
+  }
+  for dropped in ["\"folders\":null", "\"offline\":", "\"updating\":", "\"late\":", "\"reconnecting\":", "\"message\":null", "\"stopping\":", "\"canPause\":", "\"detail\":", "\"slackUrl\":", "\"decision\":"] {
+    if text.contains(dropped) { panic("unexpected null field: " + dropped + " in " + text) }
+  }
+  let cut = text.index_of("\"interrupted\":null")
+  if cut < 0 { panic("missing interrupted:null in " + text) }
+  if text.slice(cut, text.length()).contains("\"folders\":") { panic("root folders leaked in " + text) }
+  match view_read("chats", text) {
+    Some(TypedView::Chats(back)) => if !typed_chats_same(v, back) { panic("round-trip mismatch") }
+    _ => panic("view_read failed: " + text)
+  }
 }
 
-test "the list's value beside its rows crosses as it is, its rows' days and groups left out" {
-  let j = tc_parse("{\"days\":[],\"groups\":[],\"stations\":[{\"station\":\"s\"}],\"glyph\":{\"online\":1},\"trouble\":null,\"more\":2}")
-  let snap = typed_chats_from_base(j, Map::new())
-  match snap.head {
-    BusJson::Obj(fields) => {
-      let keys : Array[String] = []
-      for f in fields { keys.push(f.0) }
-      if keys != ["stations", "glyph", "trouble", "more"] { panic("head keys") }
+test "chat_item_from_json reads legacy r.sent with omitted, null, and extra fields" {
+  let raw = "{\"id\":\"x\",\"session\":\"x\",\"title\":\"Legacy\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"GPT\",\"maker\":null}],\"unread\":false,\"station\":\"ws/st1\",\"stationName\":\"Studio\",\"pinFolder\":null,\"extraLegacyField\":123}"
+  match chat_item_from_json(raw) {
+    Some(item) => {
+      if item.id != "x" || item.title != "Legacy" || item.agents.items.length() != 1 || item.agents.items[0].maker.is_some() || item.pin_folder.is_some() {
+        panic("bad decode")
+      }
+      let compact = chat_item_to_json(item)
+      if compact.contains("null") || compact.contains("extraLegacyField") { panic("compact leaked: " + compact) }
     }
-    _ => panic("head kind")
+    None => panic("failed to decode legacy r.sent")
   }
-  if !snap.grouped || snap.stations != 1 { panic("grouped") }
 }
 
-test "fields read as the app reads the JSON: a key said twice by its last, a number written null as none" {
-  let row = base_codec::Json::Obj([
-    ("id", base_codec::json_str("x")),
-    ("title", base_codec::json_str("first")),
-    ("title", base_codec::json_str("last")),
-    ("thread", base_codec::json_num(0.0 / 0.0)),
-    ("stateAbout", base_codec::json_num(-0.0)),
-    ("askSeq", base_codec::Json::Null),
-    ("decision", base_codec::json_obj([("seq", base_codec::json_int(5)), ("dismissed", base_codec::json_bool(true))])),
-    ("last", base_codec::json_obj([("seq", base_codec::json_int(9)), ("by", base_codec::json_obj([("mine", base_codec::json_bool(true))]))])),
-    ("swipeArchive", base_codec::json_bool(true)),
-    ("moving", base_codec::json_obj([("to", base_codec::json_str("st2")), ("progress", base_codec::json_obj([("done", base_codec::json_int(3)), ("total", base_codec::json_int(2)), ("unit", base_codec::json_str("bytes"))]))])),
-    ("pinned", base_codec::json_bool(false)),
-    ("connect", base_codec::json_str("go")),
-    ("tags", base_codec::json_arr([base_codec::json_str("t1"), base_codec::json_int(2), base_codec::json_str("t2")])),
+test "TypedRowDecision card BusJson round-trips through view_text and view_read" {
+  let card = BusJson::Obj([
+    ("type", BusJson::Str("options")),
+    ("timeoutSeconds", BusJson::Num(30.0, "30")),
+    ("multiple", BusJson::Bool(true)),
+    ("extra", BusJson::Null),
   ])
-  let t = typed_chat_item(row)
-  if t.title != "last" { panic("a key said twice read by its first") }
-  if t.thread is Some(_) { panic("a number written null read as one") }
-  if t.state_about != Some(0.0) { panic("-0") }
-  if t.decision_seq is Some(_) { panic("a dismissed card's seq") }
-  if t.wrote != Some(9.0) || t.last_seq != Some(9.0) { panic("wrote") }
-  if t.swipe_archive { panic("swiped away while it moves") }
-  match t.moving {
-    Some(m) => if m.to != "st2" || m.progress is Some(_) { panic("a progress past its total kept") }
-    None => panic("moving")
+  let row = TypedChatItem::{
+    ..TypedChatItem::empty("d", "d", "ws/st1", "Studio", "Card", false),
+    decision: Some(TypedRowDecision::{
+      seq: 5L,
+      options: Rows::of([TypedDecisionOption::{ label: "Yes", detail: None, recommended: Some(true), closes: None }]),
+      card: Some(card),
+      dismissed: None,
+      text: Some("Pick one"),
+    }),
   }
-  if t.pinned != Some(false) || !t.connect || t.tags.length() != 2 { panic("pinned, connect, tags") }
-}
-
-test "rows said with other orders of keys, or a key twice, each read by its own places" {
-  let a = base_codec::Json::Obj([("id", base_codec::json_str("a")), ("station", base_codec::json_str("s")), ("title", base_codec::json_str("A"))])
-  let b = base_codec::Json::Obj([("title", base_codec::json_str("B")), ("id", base_codec::json_str("b")), ("station", base_codec::json_str("s"))])
-  let c = base_codec::Json::Obj([("id", base_codec::json_str("c")), ("station", base_codec::json_str("s")), ("title", base_codec::json_str("C"))])
-  let d = base_codec::Json::Obj([("id", base_codec::json_str("d")), ("title", base_codec::json_str("first")), ("station", base_codec::json_str("s")), ("title", base_codec::json_str("D"))])
-  let e = base_codec::Json::Obj([("id", base_codec::json_str("e")), ("station", base_codec::json_str("s"))])
-  let snap = typed_chats_from_base(tc_list([a, b, c, d, e, a]), Map::new())
-  let titles : Array[String] = []
-  let ids : Array[String] = []
-  for r in snap.days[0].items {
-    titles.push(r.title)
-    ids.push(r.id)
-  }
-  if titles != ["A", "B", "C", "D", "", "A"] || ids != ["a", "b", "c", "d", "e", "a"] {
-    panic("read by another row's places: " + titles.join(","))
+  let text = chat_item_to_json(row)
+  match chat_item_from_json(text) {
+    Some(back) => {
+      match back.decision {
+        Some(d) => match d.card {
+          Some(BusJson::Obj(fs)) => if fs.length() != 3 || d.seq != 5L { panic("card fields: " + text) }
+          _ => panic("missing card")
+        }
+        None => panic("missing decision")
+      }
+    }
+    None => panic("decode failed: " + text)
   }
 }
 
-test "a flip of only a group's collapsed is a changed day, read as the app reads it" {
-  let group = fn(collapsed : Bool) -> base_codec::Json {
-    let fields : Array[(String, base_codec::Json)] = [
-      ("key", base_codec::json_str("project:a")),
-      ("kind", base_codec::json_str("project")),
-      ("label", base_codec::json_str("a")),
-      ("project", base_codec::json_str("a")),
-      ("chatCount", base_codec::json_int(3)),
-      ("items", base_codec::json_arr([])),
-    ]
-    if collapsed { fields.push(("collapsed", base_codec::json_bool(true))) }
-    base_codec::json_obj([("days", base_codec::json_arr([])), ("groups", base_codec::json_arr([base_codec::json_obj(fields)])), ("stations", base_codec::json_arr([]))])
-  }
-  let open = typed_chats_from_base(group(false), Map::new())
-  let shut = typed_chats_from_base(group(true), Map::new())
-  if open.days[0].collapsed || !shut.days[0].collapsed { panic("collapsed read wrong") }
-  if typed_chats_same(open, shut) || typed_chats_same(shut, open) { panic("a flip of only collapsed kept the stale day") }
-  if !typed_chats_same(shut, typed_chats_from_base(group(true), Map::new())) { panic("the same day said changed") }
-  let timed = typed_chats_from_base(tc_list([tc_row("a", "A")]), Map::new())
-  if timed.days[0].collapsed { panic("a time day is never collapsed") }
+test "typed_chats_same detects row and group changes" {
+  let a = tc_sample_list([tc_sample_row("a", "A")])
+  let b = tc_sample_list([tc_sample_row("a", "A")])
+  let c = tc_sample_list([tc_sample_row("a", "B")])
+  if !typed_chats_same(a, a) || !typed_chats_same(a, b) { panic("same") }
+  if typed_chats_same(a, c) { panic("different") }
 }

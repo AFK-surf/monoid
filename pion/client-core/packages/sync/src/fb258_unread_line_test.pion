@@ -249,7 +249,7 @@ test "fb258: read=0 partial cache (tail-only offline, prefix-only online jumps t
   let off_host1 = TopicHost::{ now_ms: own1.now_ms, utc_offset_min: own1.utc_offset_min, lang: own1.lang, viewer_email: own1.viewer_email, is_online: Some(fn(_ : String) -> Bool { false }) }
   let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(77))] }
   match core1.answer_chat_topic(1L, topic, off_host1) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => fb258_assert_no_at_or_line_at_latest(v, 120, "tail-only offline")
+    Some(ev) => fb258_assert_no_at_or_line_at_latest(st_ev_json(ev), 120, "tail-only offline")
     _ => panic("tail-only offline expected immediate view")
   }
   s1.dispose()
@@ -279,7 +279,8 @@ test "fb258: read=0 partial cache (tail-only offline, prefix-only online jumps t
   let own3 = core3.own_topic_host()
   let off_host3 = TopicHost::{ now_ms: own3.now_ms, utc_offset_min: own3.utc_offset_min, lang: own3.lang, viewer_email: own3.viewer_email, is_online: Some(fn(_ : String) -> Bool { false }) }
   match core3.answer_chat_topic(1L, topic, off_host3) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => {
+    Some(ev) => {
+      let v = st_ev_json(ev)
       let raw = base_codec::json_stringify(v)
       fb258_must(base_codec::json_get(v, "at").is_none(), "prefix-only offline must omit at: " + raw)
       fb258_must(base_codec::json_get(v, "unreadLine").is_none(), "prefix-only offline must omit unreadLine: " + raw)
@@ -352,26 +353,26 @@ test "fb258: read=0 chat whose first message is mine=true still omits at/unreadL
 
 test "fb258: compute_chat_unread_line and AttendState omit unreadLine for read_cursor<=0 even with more=true first_seq=1 and live arrivals" {
   let core = focus_visit_test_core()
-  let raw0 = b6e1a_att_chat(0, true, b6e1a_att_msgs_n(5, created=1L))
-  let v0 = core.attend_chat_view(DL_ST, 7, None, raw0, known_read=0, now_ms=100L)
+  let raw0 = st_view_of(b6e1a_att_chat(0, true, b6e1a_att_msgs_n(5, created=1L)))
+  let v0 = st_view_json(core.attend_chat_view(DL_ST, 7, None, raw0, known_read=0, now_ms=100L))
   fb258_must(b6e1a_att_unread_line(v0).is_none(), "known_read=0 with more=true first_seq=1 must omit unreadLine")
 
   // Unfocused visible visit stays free of unreadLine when a live message arrives while read is still 0.
   core.history_focus(w7_parse("{\"visible\":true,\"focused\":false,\"chat\":{\"station\":\"" + DL_ST + "\",\"thread\":7}}"))
-  let _ = core.attend_chat_view(DL_ST, 7, None, b6e1a_att_chat(0, false, b6e1a_att_msgs_n(2, created=1L)), known_read=0, now_ms=100L)
+  let _ = core.attend_chat_view(DL_ST, 7, None, st_view_of(b6e1a_att_chat(0, false, b6e1a_att_msgs_n(2, created=1L))), known_read=0, now_ms=100L)
   core.note_live_thread_entries(DL_ST, 7, [3])
-  let v_live = core.attend_chat_view(DL_ST, 7, None, b6e1a_att_chat(0, false, b6e1a_att_msgs_n(3, created=50L)), known_read=0, now_ms=150L)
+  let v_live = st_view_json(core.attend_chat_view(DL_ST, 7, None, st_view_of(b6e1a_att_chat(0, false, b6e1a_att_msgs_n(3, created=50L))), known_read=0, now_ms=150L))
   fb258_must(b6e1a_att_unread_line(v_live).is_none(), "read_cursor=0 visit must keep unreadLine absent on live arrivals")
 
   // Previously read chat (known_read=2) skips mine=true seq 3 and pins unreadLine at 4 across read advancing to 4.
-  let raw_prev = b6e1a_att_chat(2, false, [(1, 1L, false), (2, 2L, false), (3, 3L, true), (4, 4L, false)], thread=8)
+  let raw_prev = st_view_of(b6e1a_att_chat(2, false, [(1, 1L, false), (2, 2L, false), (3, 3L, true), (4, 4L, false)], thread=8))
   core.history_focus(w7_parse("{\"visible\":true,\"focused\":false,\"chat\":{\"station\":\"" + DL_ST + "\",\"thread\":8}}"))
-  let v_prev = core.attend_chat_view(DL_ST, 8, None, raw_prev, known_read=2, now_ms=100L)
+  let v_prev = st_view_json(core.attend_chat_view(DL_ST, 8, None, raw_prev, known_read=2, now_ms=100L))
   fb258_must(b6e1a_att_unread_line(v_prev) == Some(4), "known_read=2 must show unreadLine=4")
-  let v_prev_after = core.attend_chat_view(DL_ST, 8, None, raw_prev, known_read=4, now_ms=101L)
+  let v_prev_after = st_view_json(core.attend_chat_view(DL_ST, 8, None, raw_prev, known_read=4, now_ms=101L))
   fb258_must(b6e1a_att_unread_line(v_prev_after) == Some(4), "visit must keep unreadLine=4 after read=4 until leave")
   core.history_focus(w7_parse("{\"chat\":null}"))
-  let v_prev_left = core.attend_chat_view(DL_ST, 8, None, raw_prev, known_read=4, now_ms=102L)
+  let v_prev_left = st_view_json(core.attend_chat_view(DL_ST, 8, None, raw_prev, known_read=4, now_ms=102L))
   fb258_must(b6e1a_att_unread_line(v_prev_left).is_none(), "leaving clears unreadLine after read=4")
 
   // views::AttendState parity check.

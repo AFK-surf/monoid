@@ -394,7 +394,7 @@ fn cursor_dashboard_call(
       Ok(j) => match prop(j, "message") { Str(m) if m != "" => m; _ => text }
       Err(_) => text
     }
-    let clipped = if said.length() > 300 { said.slice(0, 300) } else { said }
+    let clipped = if said.length() > 300 { utf8_prefix_bytes(said, 300) } else { said }
     let suffix = if clipped != "" { ": " + clipped } else { "" }
     return Err(method + ": HTTP " + status.to_string() + suffix)
   }

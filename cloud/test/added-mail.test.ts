@@ -1,7 +1,12 @@
 // Someone added to a workspace (POST /v1/workspaces/:id/members) is told so by mail (mail.ts `sendAdded`): in it at
 // once, or once they first sign in with that email; once a day at most, what could not be sent said to the app.
 import assert from "node:assert/strict";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import esbuild from "esbuild";
 import type { MailMessage } from "../src/mail.ts";
 import { harness } from "./harness.ts";
 
@@ -266,5 +271,146 @@ test("changing a member's email clears the failed notification to their previous
   } finally {
     await h.close();
   }
+});
+
+type MailAddedFn = (
+  env: unknown,
+  lang: "en" | "zh",
+  workspace: string,
+  mail: { to: Array<{ email: string; joined: boolean }>; inviter: string; workspace: string },
+) => Promise<string[]>;
+
+let cachedMailAdded: Promise<MailAddedFn> | null = null;
+let mailBundleDir: string | null = null;
+test.after(() => {
+  if (mailBundleDir) rmSync(mailBundleDir, { recursive: true, force: true });
+});
+
+function loadMailAdded(): Promise<MailAddedFn> {
+  if (!cachedMailAdded) {
+    cachedMailAdded = (async () => {
+      const cloudSrc = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
+      const built = await esbuild.build({
+        stdin: { contents: `export { mailAdded } from "./api.ts";`, resolveDir: cloudSrc, loader: "ts" },
+        bundle: true,
+        write: false,
+        platform: "node",
+        format: "esm",
+        banner: { js: 'import { createRequire } from "node:module"; const require = createRequire("file:///worker.js");' },
+        plugins: [{
+          name: "cf-stubs",
+          setup(build) {
+            build.onResolve({ filter: /^cloudflare:/ }, (args) => ({ path: args.path, namespace: "cf-stub" }));
+            build.onLoad({ filter: /.*/, namespace: "cf-stub" }, (args) => ({
+              loader: "js",
+              contents: args.path === "cloudflare:workers"
+                ? `export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }`
+                : `export const connect = () => { throw new Error("cloudflare:sockets stub"); };`,
+            }));
+            build.onResolve({ filter: /\.wasm$/ }, (args) => ({ path: resolve(args.resolveDir, args.path), namespace: "wasm-inline" }));
+            build.onLoad({ filter: /.*/, namespace: "wasm-inline" }, (args) => ({
+              loader: "js",
+              contents: `export default new WebAssembly.Module(Buffer.from(${JSON.stringify(readFileSync(args.path).toString("base64"))}, "base64"));`,
+            }));
+          },
+        }],
+      });
+      mailBundleDir = mkdtempSync(join(tmpdir(), "stillfail-added-mail-"));
+      copyFileSync(resolve(cloudSrc, "../../pion/rules/js/rules.wasm"), join(mailBundleDir, "rules.wasm"));
+      const file = join(mailBundleDir, "bundle.mjs");
+      writeFileSync(file, built.outputFiles[0]!.text, "utf8");
+      return ((await import(pathToFileURL(file).href)) as { mailAdded: MailAddedFn }).mailAdded;
+    })();
+  }
+  return cachedMailAdded;
+}
+
+test("dropped mailFailed reply after commit does not retry over a newer successful send", async (t) => {
+  const mailAdded = await loadMailAdded();
+  const h = await harness({ mail: true });
+  t.after(async () => {
+    await h.close();
+  });
+
+  const owner = await h.login("alice");
+  await h.login("bob");
+  const alice = h.as(owner);
+  const team = await create(alice, "Team");
+  const dir = await h.object("DIRECTORY", "primary");
+
+  // Attempt A adds bob and reserves the daily slot in real Directory SQLite.
+  const first = await dir.addMembers(owner.subject, team, "member", ["bob@example.test"], true);
+  assert.deepEqual(first.mail.to.map((m: { email: string }) => m.email), ["bob@example.test"]);
+
+  // Attempt A's SMTP send fails, its first mailFailed commits on Directory, then concurrent Attempt B succeeds
+  // before Attempt A observes a dropped RPC reply. Attempt A must not blindly retry mailFailed over Attempt B.
+  let mailFailedCalls = 0;
+  const unmailed = await mailAdded({
+    PUBLIC_ORIGIN: h.origin,
+    EMAIL_FROM: "noreply@still.fail",
+    EMAIL: { send: async () => { throw new Error("smtp_down"); } },
+    DIRECTORY: {
+      getByName: () => ({
+        mailFailed: async (ws: string, failed: string[], ok: string[]) => {
+          mailFailedCalls++;
+          await dir.mailFailed(ws, failed, ok);
+          if (mailFailedCalls === 1) {
+            const concurrent = await add(alice, team, ["bob@example.test"]);
+            assert.deepEqual(concurrent.unmailed, []);
+            assert.equal(to(h, "bob@example.test").length, 1);
+            throw Object.assign(new Error("network connection lost"), { retryable: true });
+          }
+        },
+      }),
+    },
+  }, "en", team, first.mail);
+
+  assert.equal(mailFailedCalls, 1, "failed mail batches must not blindly retry via onceMore");
+  assert.deepEqual(unmailed, [], "dropped mailFailed outcome must not promise a resend");
+  assert.deepEqual(await waiting(h), [], "concurrent successful send stays cleared");
+
+  // Same-day re-add must still respect Attempt B's daily rate limit.
+  await add(alice, team, ["bob@example.test"]);
+  assert.equal(to(h, "bob@example.test").length, 1, "stale failure must not re-open same-day mail eligibility");
+});
+
+test("uncommitted mailFailed error does not promise resend in unmailed when no retry was stored", async (t) => {
+  const mailAdded = await loadMailAdded();
+  const h = await harness({ mail: true });
+  t.after(async () => {
+    await h.close();
+  });
+
+  const owner = await h.login("alice");
+  await h.login("carol");
+  const alice = h.as(owner);
+  const team = await create(alice, "Team");
+  const dir = await h.object("DIRECTORY", "primary");
+
+  const first = await dir.addMembers(owner.subject, team, "member", ["carol@example.test"], true);
+  assert.deepEqual(first.mail.to.map((m: { email: string }) => m.email), ["carol@example.test"]);
+
+  let mailFailedCalls = 0;
+  const unmailed = await mailAdded({
+    PUBLIC_ORIGIN: h.origin,
+    EMAIL_FROM: "noreply@still.fail",
+    EMAIL: { send: async () => { throw new Error("smtp_down"); } },
+    DIRECTORY: {
+      getByName: () => ({
+        mailFailed: async () => {
+          mailFailedCalls++;
+          throw Object.assign(new Error("durable object reset"), { retryable: true });
+        },
+      }),
+    },
+  }, "en", team, first.mail);
+
+  assert.equal(mailFailedCalls, 1);
+  assert.deepEqual(unmailed, [], "must not promise resend in unmailed when retry was not stored");
+  assert.deepEqual(await waiting(h), []);
+
+  // Re-adding carol does not resend because no retry row was persisted.
+  await add(alice, team, ["carol@example.test"]);
+  assert.equal(to(h, "carol@example.test").length, 0);
 });
 

@@ -6,6 +6,7 @@ import { attachHostBridge } from "./pion_host_bridge.mjs";
 import { attachMbcoreBridge, carryAssets } from "./pion_mbcore_bridge.mjs";
 import { attachGpuBridge } from "./pion_gpu_webgl2.mjs";
 import { createPdfProvider } from "./pdf_provider.mjs";
+import { createWords } from "./words.mjs";
 
 const RETRY_DELAYS = [0, 1000, 2500, 5000];
 const STALL_MS = 20_000;
@@ -169,11 +170,124 @@ async function fetchAndInstantiateWasm(url, imports, { fetchImpl = globalThis.fe
   throw lastError;
 }
 
-/// Instantiates `stillfail_web.wasm` (fetched beside this module, or `wasmBytes`) and runs its `main`.
-export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmUrl, beforeRun, perfHooks = {}, print = console.log, eprint = console.error, fetchImpl, retryDelays, stallMs } = {}) {
+/// `load(address)` with the wasm's tries for what may pass (a dropped connection, a busy server).
+async function withRetries(url, load, retryDelays = RETRY_DELAYS) {
+  for (let attempt = 0; ; attempt++) {
+    if (attempt > 0) {
+      await waitOnline();
+      const delay = retryDelays[attempt] ?? 0;
+      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+    }
+    try {
+      return await load(retryUrl(url, attempt));
+    } catch (err) {
+      if (attempt >= retryDelays.length - 1 || (typeof err?.status === "number" && !isRetryableStatus(err.status))) throw err;
+    }
+  }
+}
+
+/// Till trying again is worth it: `ms` on, or as the browser comes online, which alone is waited for while it is not;
+/// or as `signal` says now.
+function worthTrying(ms, signal) {
+  return new Promise((resolve) => {
+    const hears = typeof addEventListener === "function";
+    let timer;
+    const finish = () => {
+      clearTimeout(timer);
+      if (hears) removeEventListener("online", finish);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    if (hears) addEventListener("online", finish);
+    signal.addEventListener("abort", finish);
+    if (!hears || !isOffline()) timer = setTimeout(finish, ms);
+  });
+}
+
+function isOffline() {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+/// Tells sandboxed viz iframes (`sandbox="allow-scripts"`) when the pointer leaves them onto the parent page or window.
+/// Chromium site isolation can omit `pointerleave` inside an opaque-origin OOPIF when the pointer moves straight out.
+export function watchSandboxedFrames(doc = globalThis.document) {
+  if (!doc || typeof doc.addEventListener !== "function") return () => {};
+  const win = doc.defaultView ?? globalThis;
+  const openWindows = new Set();
+  const isSandboxedFrame = (el) => el?.tagName === "IFRAME" && typeof el.hasAttribute === "function" && el.hasAttribute("sandbox");
+  const notifyWindow = (targetWin) => {
+    openWindows.delete(targetWin);
+    try {
+      targetWin?.postMessage({ vizMessage: true, type: "leave" }, "*");
+    } catch {}
+  };
+  const dismissAll = () => {
+    for (const targetWin of [...openWindows]) notifyWindow(targetWin);
+  };
+  const onMessage = (event) => {
+    if (!event?.data?.vizMessage || event.data.type !== "tooltip" || !event.source) return;
+    if (event.data.open) openWindows.add(event.source);
+    else openWindows.delete(event.source);
+  };
+  const onParentPointer = (event) => {
+    if (openWindows.size === 0 || isSandboxedFrame(event.target)) return;
+    dismissAll();
+  };
+  const onOut = (event) => {
+    if (event?.pointerType === "touch") return;
+    if (isSandboxedFrame(event.target) && event.target.contentWindow) {
+      notifyWindow(event.target.contentWindow);
+    }
+  };
+  const onDocLeave = (event) => {
+    if (event?.pointerType !== "touch") dismissAll();
+  };
+  const onBlur = () => {
+    const active = doc.activeElement;
+    const focusedWin = isSandboxedFrame(active) ? active.contentWindow : null;
+    for (const targetWin of [...openWindows]) {
+      if (targetWin !== focusedWin) notifyWindow(targetWin);
+    }
+  };
+  win?.addEventListener?.("message", onMessage);
+  doc.addEventListener("pointermove", onParentPointer, true);
+  doc.addEventListener("pointerover", onParentPointer, true);
+  doc.addEventListener("pointerdown", onParentPointer, true);
+  doc.addEventListener("pointerout", onOut, true);
+  doc.documentElement?.addEventListener("pointerleave", onDocLeave);
+  win?.addEventListener?.("blur", onBlur);
+  return () => {
+    win?.removeEventListener?.("message", onMessage);
+    doc.removeEventListener("pointermove", onParentPointer, true);
+    doc.removeEventListener("pointerover", onParentPointer, true);
+    doc.removeEventListener("pointerdown", onParentPointer, true);
+    doc.removeEventListener("pointerout", onOut, true);
+    doc.documentElement?.removeEventListener("pointerleave", onDocLeave);
+    win?.removeEventListener?.("blur", onBlur);
+    openWindows.clear();
+  };
+}
+
+/// Instantiates `stillfail_web.wasm` (fetched beside this module, or `wasmBytes`) and runs its `main`, the words of the
+/// language it opens in fetched at the same time (`words.mjs`; `wordsLang` and `wordsText` where the caller has them).
+export async function bootStillfail({ wasmUrl, wasmBytes, wordsUrl, wordsLang, wordsText, pdfWorkerUrl, pdfWasmUrl, beforeRun, perfHooks = {}, print = console.log, eprint = console.error, fetchImpl, retryDelays, stallMs } = {}) {
   const rt = createPionRuntime({ print, println: print, eprintln: eprint });
   const hostBridge = attachHostBridge(rt, perfHooks);
-  attachMbcoreBridge(rt);
+  const words = createWords({
+    url: wordsUrl ?? ((lang) => new URL(`./words-${lang}.txt${wasmUrl ? new URL(wasmUrl, import.meta.url).search : ""}`, import.meta.url).href),
+    first: wordsLang,
+    boot: (url, load) => withRetries(url, load, retryDelays),
+    again: retryUrl,
+    post: (said) => globalThis.__mbhost?.post("words", JSON.stringify(said)),
+    later: worthTrying,
+    offline: isOffline,
+    fetchImpl,
+    stallMs,
+  });
+  const firstWords = words.begin(wordsText);
+  // (awaited below, after the wasm: a failure there first must not leave this one unheard)
+  firstWords.catch(() => undefined);
+  attachMbcoreBridge(rt, words);
   // (ThreeP's device for the Christmas recap: its `pion_gpu_*` imports there as the module is instantiated, one offscreen
   // WebGL2 context of its own made only as a scene is first drawn, never the host canvas's)
   const gpuBridge = attachGpuBridge(rt);
@@ -191,8 +305,10 @@ export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmU
     const url = wasmUrl ?? new URL("./stillfail_web.wasm", import.meta.url);
     instance = await fetchAndInstantiateWasm(url, rt.imports, { fetchImpl, retryDelays, stallMs });
   }
+  await firstWords;
   rt.bindExports(instance.exports);
   globalThis.__mbBootChannelDone?.("app");
+  const unwatchSandboxed = watchSandboxedFrames();
   if (typeof beforeRun === "function") await beforeRun();
   const run = instance.exports.main ?? instance.exports._start;
   // (through the host bridge's fail-stop, as every call into the instance: a throw out of `main` ends the instance
@@ -200,6 +316,7 @@ export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmU
   hostBridge.enter(run, 0, 0n);
   const failed = hostBridge.dead();
   if (failed !== null) {
+    unwatchSandboxed();
     gpuBridge.dispose?.();
     throw failed;
   }

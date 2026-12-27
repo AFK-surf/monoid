@@ -1,11 +1,17 @@
 // An append must cost only its own candidate rows, even after edits in the retained prefix.
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "sqlite_shell"
 import "store"
 import "protocol"
 import "present"
+
+/// What a page says of all of `things`.
+fn tcc_page(things : present::Things) -> core_bus::TypedChatThingsView {
+  present::chat_things_view(true, things, things.pulls(), "", present::PresentClock::{ now: 1000L, offset_min: 0, lang: "en", origin: "" })
+}
 
 test "chat things append: only new candidates leave SQLite" {
   let rt = effect::Runtime::new()
@@ -88,7 +94,7 @@ test "chat things append: background Markdown replaces an older link" {
   core.md_store_for(station).put_prepared(old, "[[\"p\",[[\"a\",[\"old\"],{\"href\":\"https://example.com/stale\"}]]]]", "t:7", 1000L)
   page_test_sub(core, 10, "chatThings", station, 7)
   page_test_frame(core)
-  let before = match core.router.active_sub_value(10L) { Some(v) => v; None => panic("no first page") }
+  let before = page_test_sent(core, 10L)
   tcc_must(core.md_ahead.remaining() == 1, "first page queued")
   let work : Map[String, Int] = Map::new()
   core.chat_page_reads.work = Some(work)
@@ -99,11 +105,11 @@ test "chat things append: background Markdown replaces an older link" {
   tcc_must(!work.contains("thingsVisited"), "waiting reuses the aggregate")
   tcc_must(base_codec::json_stringify(before).contains("example.com/stale"), "older reading")
   tcc_must(core.md_ahead_has_work(), "refresh requested")
-  let caption = fn(page : base_codec::Json) -> String { present::cj_text(present::cj_arr(page, "media")[0], "words").unwrap_or("") }
+  let caption = fn(page : base_codec::Json) -> String { ch_text(present::cj_arr(present::cj_arr(page, "mediaDays")[0], "groups")[0], ["words"]) }
   tcc_must(caption(before) == "old", "old caption")
   let _ = core.md_ahead_step()
   page_test_frame(core)
-  let after = match core.router.active_sub_value(10L) { Some(v) => v; None => panic("no refreshed page") }
+  let after = page_test_sent(core, 10L)
   tcc_must(protocol::json_equal(after, page_test_full(core, 10L)), "refreshed subscription")
   tcc_must(protocol::json_equal(after, page_test_full(core, 11L)) && work.get("thingsVisited") == Some(1), "one refresh for both subscriptions")
   tcc_must(base_codec::json_stringify(after).contains("example.com/refreshed"), "refreshed link")
@@ -187,8 +193,7 @@ fn check_shared_refresh(rt : effect::Runtime, prepared : Bool) -> Unit {
     let _ = core.things_drawn(c, st, th, summary, [], true)
     let d = core.things_drawn(c, st, th, summary, [], false)
     let things = match d.things { Some(v) => v; None => panic("no things") }
-    let (_, _, links, _) = things.values()
-    present::cj_text(links[0], "url").unwrap_or("")
+    tcc_page(things).links.items[0].url
   }
   let stale = "https://example.com/stale"
   for th in [7,8,7,8] { tcc_must(read(th) == stale, "waiting") }
@@ -229,16 +234,18 @@ test "chat things append: repeated links and pulls move to the front without alt
   add(3,"https://example.com/c","third")
   add(4,"https://github.com/Acme/App/pull/3","one")
   add(5,"https://github.com/Acme/App/pull/4","two")
-  let (_, _, old, prior) = all.values()
+  let old = tcc_page(all)
   add(6,b,b)
   add(7,a,a)
   add(8,a,"latest")
   add(9,"https://github.com/acme/APP/pull/3","again")
-  let (_, _, links, pulls) = all.values()
-  tcc_must(links.length() == 3 && present::cj_text(links[0],"title") == Some("latest") && present::cj_num(links[0],"count") == Some(3.0), "move and repeat latest")
-  tcc_must(present::cj_text(links[1],"title") == Some("second") && present::cj_text(links[2],"title") == Some("third"), "previous title")
-  tcc_must(pulls.length() == 2 && present::cj_text(pulls[0],"repository") == Some("acme/APP") && present::cj_num(pulls[0],"count") == Some(2.0), "repository casing")
-  tcc_must(present::cj_text(old[2],"title") == Some("first") && present::cj_num(old[2],"count") == Some(1.0) && present::cj_text(prior[1],"repository") == Some("Acme/App"), "previous page")
+  let now = tcc_page(all)
+  let links = now.links.items
+  let pulls = now.pulls.items
+  tcc_must(links.length() == 3 && links[0].title == "latest" && links[0].count == 3, "move and repeat latest")
+  tcc_must(links[1].title == "second" && links[2].title == "third", "previous title")
+  tcc_must(pulls.length() == 2 && pulls[0].repository == "acme/APP" && pulls[0].count == 2, "repository casing")
+  tcc_must(old.links.items[2].title == "first" && old.links.items[2].count == 1 && old.pulls.items[1].repository == "Acme/App", "previous page")
 }
 
 test "chat things append: summary arrives first, including before several rows" {

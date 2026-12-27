@@ -1,0 +1,67 @@
+// Where a copy may put a file and what of a workspace it leaves out, on a real disk
+// (station/test/replica-path-escape-security.test.ts, station/test/replica-carry.test.ts).
+
+import "builders_replica"
+import "host_shim"
+import "station_sys"
+
+fn rpp_files(tag : String, look : (builders_replica::Files, String) -> Unit) -> Unit {
+  let (parent, data) = rw3_tmp(tag)
+  match with_files(data, fn(files : builders_replica::Files) -> Result[Unit, String] { look(files, data); Ok(()) }) {
+    Ok(()) => ()
+    Err(e) => panic(e)
+  }
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "copy places: a DSH transcript is taken only as a version of its own session, at its own depth" (w : World) {
+  host_shim::set_world(w)
+  rpp_files("rpp-dsh", fn(files : builders_replica::Files, data : String) -> Unit {
+    let id = "5d2c9c1e-dsh"
+    let at = data + "/transcripts/dsh/project/" + id
+    let mine = ["dsh-id:" + id]
+    for path in [at + "/session.v2.jsonl", at + "/session.v11.jsonl.zst", at + "/x/../session.v2.jsonl"] {
+      debug_assert(files.transcript_path_allowed(data, path, mine), path + " comes back")
+    }
+    for path in [
+      at + "/session.v2.evil.jsonl", at + "/session.v.jsonl", at + "/session.v2.jsonl.sh", at + "/notes.jsonl", at + "/deeper/session.v2.jsonl", at + ".jsonl",
+      data + "/transcripts/dsh/project/another/session.v2.jsonl", data + "/transcripts/dsh/" + id + "/session.v2.jsonl", data + "/transcripts/grok/project/" + id + "/session.v2.jsonl",
+      at + "/../../../../../session.v2.jsonl", "/etc/" + id + "/session.v2.jsonl",
+    ] { debug_assert(!files.transcript_path_allowed(data, path, mine), path + " does not") }
+    for other in [[], [""], ["dsh-id:"], ["dsh-id:.."], ["dsh-id:another"], ["grok-id:" + id]] {
+      debug_assert(!files.transcript_path_allowed(data, at + "/session.v2.jsonl", other), "granted by " + other.join(","))
+    }
+  })
+}
+
+test "copy places: an upload from before chats had rooms is one file right in uploads" (w : World) {
+  host_shim::set_world(w)
+  rpp_files("rpp-uploads", fn(files : builders_replica::Files, data : String) -> Unit {
+    for path in ["/uploads/shot.png", "/uploads/文件.txt", "/uploads/x/../shot.png"] { debug_assert(files.is_legacy_data_uploads(data, data + path), path) }
+    for path in ["/uploads", "/uploads/", "/uploads/..", "/uploads/../stillfail.db", "/uploads/a/b.png", "/Uploads2/a.png", "/uploads-b/a.png", "/uploads/a\u{0}.png", "/../uploads/a.png"] {
+      debug_assert(!files.is_legacy_data_uploads(data, data + path), "taken: " + path)
+    }
+    debug_assert(!files.is_legacy_data_uploads(data, "/uploads/a.png"), "another directory's")
+  })
+}
+
+test "copy places: what a build makes again is left out only beside what makes it" (w : World) {
+  host_shim::set_world(w)
+  rpp_files("rpp-rebuilt", fn(files : builders_replica::Files, data : String) -> Unit {
+    let made = fn(project : String, beside : String, dir : String) -> Bool {
+      let at = data + "/" + project
+      debug_assert(station_sys::mkdir_p(at + "/" + dir), "mkdir")
+      if beside != "" { debug_assert(station_sys::write_file_mode(at + "/" + beside, "x".to_bytes()), "write") }
+      files.rebuildable(at + "/" + dir)
+    }
+    for dir in ["node_modules", ".next", ".turbo", "__pycache__"] { debug_assert(made("any", "", dir), dir + " is by its name alone") }
+    for dir in ["target", ".gradle", "build", "dist", "src", "node_modules2"] { debug_assert(!made("bare", "", dir), dir + " alone may be a person's") }
+    debug_assert(made("rust", "Cargo.toml", "target") && !made("rust", "", "build"), "Cargo's target, no other's build")
+    for file in ["settings.gradle", "settings.gradle.kts"] {
+      debug_assert(made("set-" + file, file, ".gradle") && !made("set-" + file, "", "build"), file + ": Gradle's own directory, not yet a build")
+    }
+    for file in ["build.gradle", "build.gradle.kts"] {
+      debug_assert(made("build-" + file, file, ".gradle") && made("build-" + file, "", "build") && !made("build-" + file, "", "target"), file)
+    }
+  })
+}

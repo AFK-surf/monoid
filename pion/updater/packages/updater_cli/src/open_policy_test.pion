@@ -49,6 +49,18 @@ test "a crash as it starts ends the asking, after a refusal too" {
   debug_assert(got.end is OpenEnd::Crashed("signal 6") && got.tries == 2, "the trial counts it")
 }
 
+test "a build that kept its quarantine mark holds every build for a day" {
+  let r = mark_recorded(None, 201L, 200L, "errno=13", 1000L)
+  debug_assert(!r.opened && r.any_build && r.tries == 0 && r.retry_at == 87400L, "a day, whatever the build")
+  debug_assert(r.reason == "quarantine mark left errno=13", "why")
+  match open_record_of(open_record_text(r)) {
+    Some(b) => debug_assert(b.any_build && b.retry_at == 87400L && b.reason == r.reason, "kept as written")
+    None => debug_assert(false, "read back")
+  }
+  let refused = open_recorded(Some(r), 201L, 200L, false, 7, "x", 2000L)
+  debug_assert(!refused.any_build && refused.count == 2, "one macOS refused to open holds itself alone")
+}
+
 test "a build that does not open is held longer each time, another build starts anew" {
   let one = open_recorded(None, 201L, 200L, false, 7, "no error, no process", 1000L)
   debug_assert(one.count == 1 && one.retry_at == 2800L, "half an hour")

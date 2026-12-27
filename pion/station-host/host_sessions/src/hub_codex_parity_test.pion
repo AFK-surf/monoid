@@ -21,6 +21,7 @@ fn hc_make_turn(
   let events = match ev_r { Ok(m) => m; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
   let input = RunnerInput::{
+    mark: "",
     compact: false,
     resume: "",
     mcp_url: "",

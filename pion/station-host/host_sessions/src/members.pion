@@ -193,6 +193,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   match remoting.settings_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   match remoting.scheduling_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   match plugin_identity_route(w,db,owner,jobs,ask,path) { Some(r) => return Some(r); None => () }
+  match plugin_chats_route(db,owner,ask,path) { Some(r) => return r; None => () }
   match remoting.stt_route(ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   match remoting.plugins_route(ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   if (path == "/board/files" && (ask.method == "GET" || ask.method == "POST")) || (path == "/board/stage" && ask.method == "POST") { return remoting.board_route(pool,ask,path,query) }
@@ -241,7 +242,10 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if path.starts_with("/copies/") && !(ask.method == "GET" && path == "/copies/settings") { return copies_route(owner,pool,remoting,ask,path,query) }
   match session_files_route(w,s,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
   match session_preview_route(w,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
-  match git_identities_route(owner.data,Some(ask.viewer),home_workspace(w,owner.data),ask.method,path,query,ask.body,clock_now_ms(w)) { Some(r) => return Some(r); None => () }
+  match git_identities_route(owner.data,Some(ask.viewer),home_workspace(w,owner.data),ask.method,path,query,ask.body,clock_now_ms(w),told=fn(ws : String, sub : String) {
+    remoting.events.tell("gitIdentity",base_codec::json_obj([("workspace",base_codec::json_str(ws))]),base_codec::json_obj([("workspace",base_codec::json_str(ws)),("subs",base_codec::json_arr([base_codec::json_str(sub)]))]),
+      Some("gitIdentity\u{0}" + ws + "\u{0}" + sub))
+  }) { Some(r) => return Some(r); None => () }
   let parts = path.split("/")
   if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && parts[3] == "report" && feedback_offered(w,owner.data,app) {
     return member_thread_report(w,db,owner,pool,ask,parts[2],updates=updates)
@@ -280,7 +284,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   }
   if path == "/presets" || path.starts_with("/presets/") {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
-      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),station_sys::env_homedir(),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events),told=Some(remoting.box),lang=ask_lang(ask)) {
+      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),station_sys::env_homedir(),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events),told=Some(remoting.box),lang=ask_lang(ask),stop=Some(remoting.stop_tok)) {
         Some((r,changed)) => { if changed { tell_presets(remoting.events) }; return Some(r) }
         None => ()
       }
@@ -298,38 +302,40 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
       sends.refused(ask, taken, 503, "prepare", "unready")
       ask.answer(503, "application/json", said_body(why))
     }
-    let finish_post = fn(previews : String) -> Unit {
+    let finish_post = fn(on : Option[Scope], previews : String) -> Unit {
       record_owner_active(owner, author, clock_now_ms(w), ws=ws)
       let r = post_member_message_with_cc(w, db, owner, events, ask, thread_id, author, previews=previews, taken=Some(taken))
       drain_archived(w, db, owner, remoting, passwords, connects, devices=devices)
       ask.answer(r.status, "application/json", r.body)
       if r.status == 200 {
-        match deliver_pending(w, s, engine, db, owner) {
-          Err(e) => io_eprintln(w, e)
-          _ => ()
+        if let Some(s) = on {
+          match deliver_pending(w, s, engine, db, owner) {
+            Err(e) => io_eprintln(w, e)
+            _ => ()
+          }
         }
       }
     }
-    let prepare = fn() -> Bool {
+    let prepare = fn(on : Option[Scope]) -> Bool {
       if host_runtime::cancelled(ask.cancel) || host_runtime::cancelled(owner.stop) {
         unprepared("cancelled")
         return true
       }
-      submit_message_prep(owner, pool, db, thread_id, ask.body, ask.cancel, fn(result : Result[String, String]) -> Unit {
-        match result { Ok(files) => finish_post(files); Err(e) => unprepared(e) }
+      submit_message_prep(owner, pool, db, thread_id, ask.body, ask.cancel, on, fn(on : Option[Scope], result : Result[String, String]) -> Unit {
+        match result { Ok(files) => finish_post(on, files); Err(e) => unprepared(e) }
       })
     }
     let missing = find_archived_message_attachments(db, owner.data, thread_id, ask.body)
     if missing.length() > 0 {
-      restore_archived_attachments_async(w, s, owner, missing, 0, fn(res : Result[Unit, String]) -> Unit {
+      restore_archived_attachments_async(w, s, owner, missing, 0, fn(on : Option[Scope], res : Result[Unit, String]) -> Unit {
         match res {
-          Ok(_) => if !prepare() { finish_post("") }
+          Ok(_) => if !prepare(on) { finish_post(on, "") }
           Err(e) => unprepared(e)
         }
       })
       return None
     }
-    if prepare() { return None }
+    if prepare(Some(s)) { return None }
   }
   if ask.method == "POST" && parts.length() == 3 && parts[1] == "sessions" && parts[2] == "subchats" {
     return Some(subchats_route(db, owner, Some(ask.viewer), ask.body))
@@ -392,13 +398,10 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("GET",4) if key != "" && parts[3] == "skills" => session_skills_listed(w,db,owner.data,viewer,key)
     ("POST",4) if key != "" && parts[3] == "archive" => {
       if !session_here(db,key) { return coded(404,"unknown session " + key,"station.refused.chat.gone") }
-      cancel_waiting(owner,key)
-      let _ = owner.failover.overloaded_retries.remove(key)
       match archive_chat(w,db,jobs,owner,None,key) {
         // (answered with its summary, as hub.ts `read(r, "summary", ...)`; its notifications go from the archiver's
         // other devices, hub.ts `chatSeen`)
         Ok(_) => {
-          borrow_forget(owner, key)
           cloud_notify_chat_seen(w,db,owner,key,0L,ask.viewer.email)
           op_later(owner,ask,ask_lang(ask),"summary",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
         }
@@ -443,7 +446,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       Err((code,e)) => said_refusal(code,e)
     }
     ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
-    ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.text()) }
+    ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said_refusal(409,e.text()) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed_checked(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err(err) => { let (code, e) = err.to_pair(); said_refusal(code, e) } }
     ("POST", 4) if key != "" && parts[3] == "settings" => {
       let by = if viewer.email != "" { viewer.email } else { viewer.sub }

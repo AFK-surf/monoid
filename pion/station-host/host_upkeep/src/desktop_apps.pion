@@ -39,8 +39,8 @@ fn compare_digits(a : String, b : String) -> Int {
   if x == y { 0 } else if x < y { -1 } else { 1 }
 }
 
-// 2.1.12 after 2.1.4: part by part as numbers, a part that is no number before any that is.
-fn compare_versions(a : String, b : String) -> Int {
+/// 2.1.12 after 2.1.4: part by part as numbers, a part that is no number before any that is.
+pub fn compare_versions(a : String, b : String) -> Int {
   let xs = a.split(".")
   let ys = b.split(".")
   let most = if xs.length() > ys.length() { xs.length() } else { ys.length() }

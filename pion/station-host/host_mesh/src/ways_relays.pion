@@ -262,9 +262,9 @@ fn Plane::bind_anew(self : Plane, secs : Int64) -> Unit {
   self.ways_sync.relay_retry = 0L
   self.ways_sync.relay.binding = self.ways_sync.relay.token
   self.ways_sync.relay.giving = ""
-  self.ways_sync.peer_relays.reset()
   self.leaf_reset_endpoint()
   self.pool_detach_all()
+  self.reset_peer_relays("mesh endpoint ended", secs=secs)
 }
 
 fn relay_entries_key(entries : Array[(String, String)]) -> String {
@@ -423,7 +423,7 @@ fn Plane::tell_ways_members(self : Plane, ws : String) -> Unit {
   match self.members.sink {
     Some((queue, wake)) => {
       let note = MemberNote::Told("ways", base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(ws))])), ws, "ways\u{0}" + ws)
-      if queue.put(note) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+      if queue.put(note) && wake != 0L { unsafe { sth_push_sys(wake, ptr_null(), 0L) } }
     }
     None => ()
   }

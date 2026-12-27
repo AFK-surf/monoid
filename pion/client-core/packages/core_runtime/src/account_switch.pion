@@ -128,55 +128,55 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
       return
     }
     let mount = fn(ures : Result[(Array[views::StoredAccount], Map[String, String], views::StoredAccount, String), String]) -> Unit {
-        if expired() {
-          pool_unstage(sess, staged.sub, staged.gen)
-          done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
-          return
+      if expired() {
+        pool_unstage(sess, staged.sub, staged.gen)
+        done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
+        return
+      }
+      // (the cloud bound with what disk holds of it: a refresh may have rotated its tokens since `target` was read)
+      let (access, session) = match ures {
+        Ok((all_accts, all_sessions, head, head_sid)) => {
+          sync_mem_accounts_from_list(sess, all_accts, all_sessions)
+          (head.access, head_sid)
         }
-        // (the cloud bound with what disk holds of it: a refresh may have rotated its tokens since `target` was read)
-        let (access, session) = match ures {
-          Ok((all_accts, all_sessions, head, head_sid)) => {
-            sync_mem_accounts_from_list(sess, all_accts, all_sessions)
-            (head.access, head_sid)
-          }
-          Err(msg) => {
-            // (taken off disk meanwhile: never mounted, its staging let go)
-            if msg.starts_with(sync::ACCOUNT_GONE) {
-              pool_unstage(sess, staged.sub, staged.gen)
-              done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
-              return
-            }
-            // (which account a restart mounts is all that is lost: the switch goes on)
-            log_runtime_warn("account.switch: <dir>/accounts not reordered: " + msg)
-            (target.access, target.session)
-          }
-        }
-        match install_staged_account_db(sess, staged, target.sub, session) {
-          Err(e) => {
-            done(Err(("sql_error", e)))
+        Err(msg) => {
+          // (taken off disk meanwhile: never mounted, its staging let go)
+          if msg.starts_with(sync::ACCOUNT_GONE) {
+            pool_unstage(sess, staged.sub, staged.gen)
+            done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
             return
           }
-          Ok(_) => ()
+          // (which account a restart mounts is all that is lost: the switch goes on)
+          log_runtime_warn("account.switch: <dir>/accounts not reordered: " + msg)
+          (target.access, target.session)
         }
-        sess.login_gen += 1L
-        sess.active_account_gen += 1L
-        let _ = bump_runtime_session_gen(sess)
-        sess.bearer_gen += 1L
-        let _ = sess.core.auth_store.switch_account(target.sub, lang=sess_lang(sess))
-        sess.core.set_viewer(target.email, sub=target.sub, role=verified_viewer_role(sess.core))
-        persist_accounts_doc(sess.db, sess.core)
-        rebind_cloud_for_account(sess, sess.origin, target.sub, session, access)
-        let _ = attach_loopback_transport(sess)
-        let _ = reconcile_station_autodial(sess)
-        if sess.desired_live_sync && (sess.mesh_transports.length() > 0 || is_loopback_http_url(sess.origin)) {
-          sess.live_sync_enabled = true
-          sess.core.start()
-        }
-        // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`)
-        sess.core.personal_read_soon(None)
-        let _ = sess.core.auth.bump_all()
-        done(Ok(()))
       }
+      match install_staged_account_db(sess, staged, target.sub, session) {
+        Err(e) => {
+          done(Err(("sql_error", e)))
+          return
+        }
+        Ok(_) => ()
+      }
+      sess.login_gen += 1L
+      sess.active_account_gen += 1L
+      let _ = bump_runtime_session_gen(sess)
+      sess.bearer_gen += 1L
+      let _ = sess.core.auth_store.switch_account(target.sub, lang=sess_lang(sess))
+      sess.core.set_viewer(target.email, sub=target.sub, role=verified_viewer_role(sess.core))
+      persist_accounts_doc(sess.db, sess.core)
+      rebind_cloud_for_account(sess, sess.origin, target.sub, session, access)
+      let _ = attach_loopback_transport(sess)
+      let _ = reconcile_station_autodial(sess)
+      if sess.desired_live_sync && (sess.mesh_transports.length() > 0 || is_loopback_http_url(sess.origin)) {
+        sess.live_sync_enabled = true
+        sess.core.start()
+      }
+      // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`)
+      sess.core.personal_read_soon(None)
+      let _ = sess.core.auth.bump_all()
+      done(Ok(()))
+    }
     // (this device's own space is none of `<dir>/accounts`: nothing to put first there)
     if target.sub == LOCAL_SUB {
       mount(Ok(([], Map::new(), stored_of(target), target.session)))

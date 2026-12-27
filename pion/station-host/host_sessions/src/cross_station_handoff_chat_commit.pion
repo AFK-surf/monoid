@@ -4,6 +4,7 @@
 import "base_codec"
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -33,6 +34,63 @@ fn handoff_chat_delta_fits(deltas : Array[Array[base_codec::Json]]) -> Result[Un
     }
   }
   Ok(())
+}
+
+// Scrubs secrets/emails/URLs and strips ASCII control bytes (`\r`, `\n`, tabs, etc.) so
+// peer-supplied or error strings stay single-line and safe in both `stillfail.log` and OTLP logs.
+fn handoff_log_token(raw : String, max_bytes~ : Int = 240) -> String {
+  let scrubbed = host_upkeep::scrub_log_text(raw, "")
+  let n = scrubbed.length()
+  let mut i = 0
+  let mut span_start = 0
+  let mut out_len = 0
+  let sb = StringBuilder()
+  while i < n {
+    let b = scrubbed[i]
+    if b < 32 || b == 127 {
+      if i > span_start {
+        sb.write_string(scrubbed.slice(span_start, i))
+      }
+      sb.write_string(" ")
+      out_len = out_len + 1
+      i = i + 1
+      span_start = i
+    } else {
+      i = i + 1
+      out_len = out_len + 1
+    }
+    if out_len >= max_bytes {
+      let mut end = i
+      while end > span_start && end < n && scrubbed[end] >= 128 && scrubbed[end] < 192 {
+        end = end - 1
+      }
+      if end > span_start {
+        sb.write_string(scrubbed.slice(span_start, end))
+      }
+      if end < n { sb.write_string("…") }
+      return sb.to_string()
+    }
+  }
+  if span_start < n {
+    sb.write_string(scrubbed.slice(span_start, n))
+  }
+  sb.to_string()
+}
+
+fn handoff_emit_warn(
+  now_ms : Int64,
+  message : String,
+  fields : Array[(String, base_codec::Json)],
+) -> Unit {
+  let safe : Array[(String, base_codec::Json)] = []
+  for kv in fields {
+    let v = match kv.1 {
+      base_codec::Json::Str(s) => base_codec::json_str(handoff_log_token(s))
+      other => other
+    }
+    safe.push((kv.0, v))
+  }
+  host_upkeep::station_log_emit_ms(now_ms, host_upkeep::LogLevel::Warn, "handoff", handoff_log_token(message), safe)
 }
 
 /// Fence 2 atomic DB commit on A: verifies not abandoned & S_A still live, writes `handed_over`, and grabs delta entries/deliveries.
@@ -146,9 +204,11 @@ fn handoff_chat_commit_source_db_deltas(
 /// Fence 4 source-side DB finalization after B confirms `activate`: hides S_A as `handed:<ws>` and marks deliveries.
 fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64) -> Result[Unit, String] {
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
-    match t.run(
+    match t.run_opened_view_session(
       "UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",
       [base_codec::json_str("handed:" + ws), base_codec::json_str(key)],
+      key,
+      false,
     ) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -161,6 +221,8 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
       HANDOFF_CHAT_MARK_LETTERS,
       [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
     )
+    // (its messages are the other station's now)
+    let _ = written_ids_forget(t, key)
     Ok(())
   }, fn(e : sql_db::SqlError) -> String { e.message })?
   enqueue_usage_maintenance()
@@ -176,16 +238,9 @@ fn handoff_chat_emit_moved_event(
   ws : String,
   home_ws : String,
 ) -> Unit {
-  let ws_json = if ws != "" && ws != home_ws { base_codec::json_str(ws) } else { base_codec::json_null() }
+  remoting.notices.look = true
   remoting.events.changed([
-    base_codec::json_obj([
-      ("type", base_codec::json_str("moved")),
-      ("key", base_codec::json_str(key)),
-      ("station", base_codec::json_str(to)),
-      ("thread", sql_db::int64_to_json(thread_a)),
-      ("there", sql_db::int64_to_json(thread_b)),
-      ("ws", ws_json),
-    ]),
+    moved_row(key, if ws == home_ws { "" } else { ws }, station=base_codec::json_str(to), thread=sql_db::int64_to_json(thread_a), there=sql_db::int64_to_json(thread_b)),
   ])
 }
 
@@ -244,11 +299,18 @@ fn handle_native_chat_handoff_prepared(
   }
   let parked = take_parked_rate_limit_run(owner, outcome.key, outcome.token)
   let stopped = take_stopped_handoff(owner, outcome.key, outcome.token)
-  let fail_cleanup = fn(err : String, retain : Bool) -> Unit {
+  let fail_cleanup = fn(s : Scope, err : String, retain : Bool) -> Unit {
     let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
     clear_handoff_stage(owner, outcome.key, token=Some(outcome.token))
     if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key) } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
     handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
+    if outcome.reason == "manual" && !outcome.deferred {
+      handoff_emit_warn(now_ms, "manual handoff failed", [
+        ("session", base_codec::json_str(outcome.key)),
+        ("to", base_codec::json_str(outcome.to)),
+        ("error", base_codec::json_str(err)),
+      ])
+    }
     match outcome.pending_reply {
       Some(done) => {
         complete_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,err,outcome.turn,outcome.deferred,outcome.to,outcome.to_name,outcome.resolved_runtime)
@@ -283,50 +345,43 @@ fn handle_native_chat_handoff_prepared(
             match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
           }
         } else if outcome.reason == "pre_turn_exhausted" {
-          owner.failover.handoff_failed_at.set(outcome.key, now_ms)
-          owner.failover.handoff_skip_preturn.set(outcome.key, "skip")
-          if !retain {
-            match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) {
-              Err(e) => io_eprintln(w, e)
-              _ => ()
-            }
-          }
+          handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, err, outcome.fail_kind, ImmArray::from_array([]), outcome.thread_a, retain, now_ms)
         } else if outcome.reason == "manual" {
-          io_eprintln(w, "manual handoff failed for " + outcome.key + ": " + err)
           told_rows(owner, [comma_session_row(outcome.key)])
         }
       }
     }
   }
   if !outcome.ok {
-    fail_cleanup(outcome.error, outcome.retain_in_flight)
+    fail_cleanup(s, outcome.error, outcome.retain_in_flight)
     return
   }
   if cancelled_precommit {
-    fail_cleanup("the move was stopped before it committed", true)
+    fail_cleanup(s, "the move was stopped before it committed", true)
     return
   }
   // (a turn a person stopped while its chat was staged: nothing is committed, the target's staging aborted by the
   // recovery, the turn ended as stopped)
   if stopped {
-    fail_cleanup("the turn was stopped before the handoff was committed", true)
+    fail_cleanup(s, "the turn was stopped before the handoff was committed", true)
     return
   }
   // Fence 2: verify no new active turn started (except the just-ended rate_limit turn).
   if outcome.turn == "" && owner.active.contains(outcome.key) {
     handoff_schedule_recover_backoff(owner, owner.mono_ms())
-    fail_cleanup("session became busy before handoff commit", true)
+    fail_cleanup(s, "session became busy before handoff commit", true)
     return
   }
   let (delta_entries, delta_deliveries, delta_letters, delta_letter_deliveries) = match handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key)) {
     Ok(quad) => quad
     Err(e) => {
       handoff_schedule_recover_backoff(owner, owner.mono_ms())
-      fail_cleanup(e, true)
+      fail_cleanup(s, e, true)
       return
     }
   }
   link_left(owner, outcome.key, "moved", now_ms)
+  plugin_chat_gone(db, owner, outcome.key)
   if outcome.turn != "" {
     engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str("other: handed_off"), now_ms)
   }
@@ -486,9 +541,9 @@ fn handle_native_chat_activate_done(
     clear_handoff_stage(owner, key, token=Some(token))
     let now_ms = owner.wall_ms(w)
     let _ = handoff_chat_finalize_source_db(db, key, ws, now_ms)
-    abandon_waiting(owner, key)
     detach_warm_for_retry(owner, key)
     abandon_session_retries(owner, key)
+    wait_let_go(owner, key)
     revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
     handoff_chat_emit_moved_event(remoting, key, to, thread_a, thread_b, ws, home_ws)
     told_rows(owner, [comma_session_row(key)])
@@ -681,9 +736,9 @@ fn handoff_finalize_recovered_chat_in_actor(
   if eff_ws != "" {
     let _ = handoff_chat_finalize_source_db(db, sk, eff_ws, now_ms)
   }
-  abandon_waiting(owner, sk)
   detach_warm_for_retry(owner, sk)
   abandon_session_retries(owner, sk)
+  wait_let_go(owner, sk)
   match remoting {
     Some(r) => handoff_chat_emit_moved_event(r, sk, to, thread_a, thread_b, eff_ws, home_ws)
     None => ()

@@ -13,8 +13,8 @@ import net from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
-import { makeCa, makeLeaf, pem } from "../../../../station/src/secret-run/x509.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
+import { makeCa, makeLeaf, pem } from "../../../../station/test/support/secret-run/x509.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, http as local, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 

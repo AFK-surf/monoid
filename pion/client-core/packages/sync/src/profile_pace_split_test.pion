@@ -1,6 +1,7 @@
 import "base_codec"
 import "effect"
 import "present"
+import "shell"
 import "sql"
 import "store"
 
@@ -94,5 +95,126 @@ test "the first split pace write keeps unrelated row and list cache generations"
   let result = store::put_profile_pace_split(db, pow_address(1), "e", "r", fh, mh, mq, body, 1L, cache, speed)
   ppc_must(result is sql::SqlResult::Ok(_), "first split write")
   ppc_must(db.table_generation("list") == gen && db.row_caches.contains("pace-test") && db.list_caches.contains("pace-test"), "unrelated cache invalidated")
+  core.stop()
+}
+
+test "split pace: Burst::in_tx rollback does not poison verified_tables" {
+  let (core, s) = pwa_open(effect::Runtime::new(), 1)
+  let db = core.db
+  let a = pow_address(1)
+  let beside = dk_beside(s)
+  dk_exec(beside, "DROP TABLE profile_pace_part; DROP TABLE profile_pace")
+  for key in ["profile_pace", "profile_pace_part", "profile_pace_part_ready", "profile_pace_absent", "profile_pace_part_absent"] {
+    db.verified_tables.remove(key)
+  }
+  // Cache absence in autocommit before the rolled-back write creates and drops the tables.
+  ppc_must(store::get_profile_pace_head(db, a) is sql::SqlResult::Ok(None), "initial absent head")
+  let abort = fn(msg : String) -> shell::ShellError { shell::ShellError::{ message: msg } }
+  let rolled = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match store::put_profile_pace_split_in_burst(b, a, "e0", "r0", 0, 0, 0, "{\"compact\":1,\"split\":1}", 1L, Some("c0"), None) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    sql::SqlResult::Err(abort("abort tx"))
+  })
+  ppc_must(rolled is sql::SqlResult::Err(_), "tx rolled back")
+  match db.all("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('profile_pace', 'profile_pace_part')") {
+    sql::SqlResult::Ok(rows) => ppc_must(sql::col_int(rows[0], 0) == 0, "tables dropped on tx rollback")
+    sql::SqlResult::Err(e) => panic("sqlite_master: " + e.message)
+  }
+  ppc_must(store::get_profile_pace_head(db, a) is sql::SqlResult::Ok(None), "head read after tx rollback returns None")
+  match store::get_profile_pace_parts(db, a) {
+    sql::SqlResult::Ok(m) => ppc_must(m.length() == 0, "parts read after tx rollback is empty")
+    sql::SqlResult::Err(e) => panic("parts read after tx rollback failed: " + e.message)
+  }
+  // Uncommitted reads inside a rolled-back transaction must not cache presence either.
+  let read_rolled = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.exec(store::sql_ensure_profile_pace()) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    match b.exec(store::sql_ensure_profile_pace_part()) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    db.verified_tables.remove("profile_pace_absent")
+    db.verified_tables.remove("profile_pace_part_absent")
+    match store::get_profile_pace_head(db, a) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    match store::get_profile_pace_parts(db, a) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    sql::SqlResult::Err(abort("abort read tx"))
+  })
+  ppc_must(read_rolled is sql::SqlResult::Err(_), "read tx rolled back")
+  ppc_must(store::get_profile_pace_head(db, a) is sql::SqlResult::Ok(None), "head read after uncommitted read rollback returns None")
+  match store::put_profile_pace_split(db, a, "e1", "r1", 0, 0, 0, "{\"compact\":1,\"split\":1}", 2L, Some("c1"), None) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("split write after tx rollback failed: " + e.message)
+  }
+  match store::get_profile_pace_head(db, a) {
+    sql::SqlResult::Ok(Some(row)) => ppc_must(row.etag == "e1", "committed head read back")
+    sql::SqlResult::Ok(None) => panic("missing committed head")
+    sql::SqlResult::Err(e) => panic("read committed head: " + e.message)
+  }
+  match store::get_profile_pace_parts(db, a) {
+    sql::SqlResult::Ok(m) => ppc_must(m.get("cache") == Some("c1"), "committed cache part read back")
+    sql::SqlResult::Err(e) => panic("read committed parts: " + e.message)
+  }
+  core.stop()
+}
+
+test "split pace: savepoint rollback inside in_soon_tx does not poison the open soon batch" {
+  let (core, s) = pwa_open(effect::Runtime::new(), 1)
+  let db = core.db
+  let a = pow_address(1)
+  let beside = dk_beside(s)
+  dk_exec(beside, "DROP TABLE profile_pace_part; DROP TABLE profile_pace")
+  for key in ["profile_pace", "profile_pace_part", "profile_pace_part_ready", "profile_pace_absent", "profile_pace_part_absent"] {
+    db.verified_tables.remove(key)
+  }
+  let noop_sched = fn(_cb : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  let seeded = sql::Burst::new(db).in_soon_tx(noop_sched, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('pace-sp-seed', '1')")
+  })
+  ppc_must(seeded is sql::SqlResult::Ok(_) && db.has_soon_open(), "outer soon batch open")
+  let batch_id = db.soon_batch()
+  let abort = fn(msg : String) -> shell::ShellError { shell::ShellError::{ message: msg } }
+  let sp_rolled = sql::Burst::new(db).in_soon_tx(noop_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match store::put_profile_pace_split_in_burst(b, a, "e0", "r0", 0, 0, 0, "{\"compact\":1,\"split\":1}", 1L, Some("c0"), None) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    match store::put_profile_pace_ov_in_burst(b, a, "e0", "r0", 0, 0, 0, Some("ov0")) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    sql::SqlResult::Err(abort("abort savepoint"))
+  })
+  ppc_must(sp_rolled is sql::SqlResult::Err(_), "savepoint rolled back")
+  ppc_must(db.has_soon_open() && db.soon_batch() == batch_id, "outer soon batch stays open")
+  match db.all("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('profile_pace', 'profile_pace_part')") {
+    sql::SqlResult::Ok(rows) => ppc_must(sql::col_int(rows[0], 0) == 0, "tables dropped on savepoint rollback")
+    sql::SqlResult::Err(e) => panic("sqlite_master: " + e.message)
+  }
+  let next_step = sql::Burst::new(db).in_soon_tx(noop_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match store::put_profile_pace_split_in_burst(b, a, "e1", "r1", 0, 0, 0, "{\"compact\":1,\"split\":1}", 2L, Some("c1"), None) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    store::put_profile_pace_ov_in_burst(b, a, "e1", "r1", 0, 0, 0, Some("ov1"))
+  })
+  match next_step {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("next step in same soon batch failed: " + e.message)
+  }
+  ppc_must(db.flush_soon() is sql::SqlResult::Ok(_), "flush soon batch")
+  match store::get_profile_pace_head(db, a) {
+    sql::SqlResult::Ok(Some(row)) => ppc_must(row.etag == "e1", "committed head from soon batch")
+    sql::SqlResult::Ok(None) => panic("missing head from soon batch")
+    sql::SqlResult::Err(e) => panic("read head from soon batch: " + e.message)
+  }
+  match store::get_profile_pace_parts(db, a) {
+    sql::SqlResult::Ok(m) => ppc_must(m.get("cache") == Some("c1"), "committed cache part from soon batch")
+    sql::SqlResult::Err(e) => panic("read parts from soon batch: " + e.message)
+  }
+  match store::get_profile_pace_ovs_for(db, [a]) {
+    sql::SqlResult::Ok(m) => match m.get(a) {
+      Some((row, ov)) => ppc_must(row.etag == "e1" && ov == "ov1", "committed ov from soon batch")
+      None => panic("missing ov from soon batch")
+    }
+    sql::SqlResult::Err(e) => panic("read ov from soon batch: " + e.message)
+  }
   core.stop()
 }

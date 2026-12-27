@@ -83,9 +83,9 @@ pub fn query_chat_folder_one(db : sql::Sql, station : String, id : String) -> sq
   }
 }
 
-// Before the deferred upgrade has filled the two columns, read their source.
+// Before the deferred upgrade or folder column backfill has filled the two columns, read their source.
 pub fn personal_folder_columns(db : sql::Sql) -> (String, String) {
-  if db.indexes_later.contains("chat_pin_folder") {
+  if db.indexes_later.contains("chat_pin_folder") || !folder_columns_ready(db) {
     (chat_column_of("pin_folder", "json"), chat_column_of("created_at", "json"))
   } else {
     ("pin_folder", "created_at")

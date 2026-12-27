@@ -601,3 +601,117 @@ test "encode_peer_answer_timeout marks transport read timeout separately from bu
   assert(v1.contains("\"error\":\"peer request timed out\""))
   assert(v1.contains("\"timeout\":true"))
 }
+
+test "WaysStore matches relay URLs via same_url across workspace_relays, off_relays, and last-relay guard" {
+  let store = WaysStore::new("st-1", ["https://r1.still.fail/", "https://r2.still.fail/"])
+  let seeded = WaysRecord::{
+    relays: [OwnRelay::{ url: "https://r1.still.fail", by: None }],
+    off: ["https://r1.still.fail"],
+    at: 100L,
+    station: "st-0",
+  }
+  assert(store.take("ws-1", seeded))
+
+  // Disabled relay (different trailing slash) is excluded from workspace_relays, deduplicated, and reported in off_relays.
+  let active = store.workspace_relays("ws-1")
+  assert(active.length() == 1 && active[0] == "https://r2.still.fail/")
+  let disabled = store.off_relays("ws-1")
+  assert(disabled.length() == 1 && disabled[0] == "https://r1.still.fail/")
+
+  // Last-relay guard refuses disabling the only remaining relay even when the other was disabled in non-canonical form.
+  match store.set_way("ws-1", "https://R2.STILL.FAIL:443", false, 200L) {
+    Err(msg) => assert(msg.contains("the last relay stays on"))
+    Ok(_) => panic("expected last-relay guard refusal")
+  }
+}
+
+test "WaysStore set_way ours clears non-canonical stillfail URLs from off" {
+  let store = WaysStore::new("st-1", ["https://r1.still.fail/", "https://r2.still.fail/"])
+  let seeded = WaysRecord::{
+    relays: [OwnRelay::{ url: "https://custom.example:8443", by: Some("ada") }],
+    off: [
+      "https://R1.STILL.FAIL:443/",
+      "https://r2.still.fail",
+      "lan",
+      "https://custom.example:8443/",
+    ],
+    at: 100L,
+    station: "st-0",
+  }
+  assert(store.take("ws-1", seeded))
+
+  let rec = match store.set_way("ws-1", "ours", true, 300L) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  assert(rec.off.length() == 1 && rec.off[0] == "https://custom.example:8443/")
+  let active = store.workspace_relays("ws-1")
+  assert(active.length() == 2 && active[0] == "https://r1.still.fail/" && active[1] == "https://r2.still.fail/")
+
+  // Re-enabling custom relay and disabling "ours" excludes both stillfail_relays while keeping custom relay active.
+  let _ = match store.set_way("ws-1", "https://custom.example:8443", true, 350L) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  let rec_off = match store.set_way("ws-1", "ours", false, 400L) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  assert(rec_off.off.length() == 1 && rec_off.off[0] == "ours")
+  let active2 = store.workspace_relays("ws-1")
+  assert(active2.length() == 1 && active2[0] == "https://custom.example:8443")
+  let disabled2 = store.off_relays("ws-1")
+  assert(disabled2.length() == 2 && disabled2[0] == "https://r1.still.fail/" && disabled2[1] == "https://r2.still.fail/")
+}
+
+test "WaysStore set_relays deduplicates via same_url, preserves off entries, and recovers via keep_relay_on" {
+  let store = WaysStore::new("st-1", ["https://r1.still.fail/"])
+  let seeded = WaysRecord::{
+    relays: [
+      OwnRelay::{ url: "https://custom.example", by: Some("orig") },
+      OwnRelay::{ url: "https://removed.example", by: Some("orig") },
+    ],
+    off: [
+      "https://R1.STILL.FAIL:443/",
+      "https://CUSTOM.EXAMPLE:443/",
+      "https://removed.example/",
+      "lan",
+    ],
+    at: 100L,
+    station: "st-0",
+  }
+  assert(store.take("ws-1", seeded))
+
+  // Deduplicates stillfail relay + duplicate custom URL variants, preserves valid non-canonical off entries, drops removed relay.
+  let r1 = match store.set_relays(
+    "ws-1",
+    [
+      "https://R1.STILL.FAIL:443/",
+      "https://custom.example/",
+      "HTTPS://CUSTOM.EXAMPLE:443",
+      "https://extra.example/",
+    ],
+    Some("ada"),
+    400L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  assert(r1.relays.length() == 2)
+  assert(r1.relays[0].url == "https://custom.example" && opt_str_is(r1.relays[0].by, "orig"))
+  assert(r1.relays[1].url == "https://extra.example" && opt_str_is(r1.relays[1].by, "ada"))
+  assert(r1.off.length() == 3)
+  assert(r1.off[0] == "https://R1.STILL.FAIL:443/")
+  assert(r1.off[1] == "https://CUSTOM.EXAMPLE:443/")
+  assert(r1.off[2] == "lan")
+
+  // Removing all custom relays while stillfail relay is disabled in non-canonical form triggers keep_relay_on recovery.
+  let r2 = match store.set_relays("ws-1", [], Some("ada"), 500L) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  assert(r2.relays.length() == 0)
+  assert(r2.off.length() == 1 && r2.off[0] == "lan")
+  let active = store.workspace_relays("ws-1")
+  assert(active.length() == 1 && active[0] == "https://r1.still.fail/")
+}

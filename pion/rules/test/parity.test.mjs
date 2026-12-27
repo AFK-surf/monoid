@@ -145,8 +145,8 @@ test("lock & vault random chains/certs/vaults/items against the TypeScript oracl
   const { endpointBytes, endpointProof, sigValid, taggedSigValid, validKeyId } = await import("../../../shared/lock.ts");
   const oracle = await import("../../../station/test/lock-oracle.ts");
   const vault = await import("../../../station/test/vault-oracle.ts");
-  const { sigOver } = await import("../../../station/src/secret-run/seal.ts");
-  const { signedBytes, TAG } = await import("../../../station/src/vault/crypto.ts");
+  const { sigOver } = await import("../../../station/test/support/secret-run/seal.ts");
+  const { signedBytes, TAG } = await import("../../../station/test/support/vault/crypto.ts");
   const { WS, bases, genesisOf, key, nextOf, people, rng, signers, spare } = await import("../../../station/test/lock-chains.ts");
 
   const crypto = {
@@ -272,7 +272,7 @@ test("lock & vault random chains/certs/vaults/items against the TypeScript oracl
 });
 
 test("a moved workspace reads both engines’ carried handles", async () => {
-  const { handover, world } = await import("../../../station/test/lock-moved-world.ts");
+  const { handover, world } = await import("../../../station/test/support/lock/moved-world.ts");
   const { walk, walkOf } = await import("../../../station/test/rules-walk.ts");
   const w = world();
   handover(w);
@@ -971,7 +971,7 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
 });
 
 test("moved_return_ok_js: a moved workspace goes back to a linear chain only on an owner's succeed as the list stands now", async () => {
-  const { world, handover, signed, ed, dev } = await import("../../../station/test/lock-moved-world.ts");
+  const { world, handover, signed, ed, dev } = await import("../../../station/test/support/lock/moved-world.ts");
   const { entryHash, sigValid, validKeyId, endpointProof, taggedSigValid, wsTag, bodyHash } = await import("../../../shared/lock.ts");
   const crypto = { sha256Hex: (s) => createHash("sha256").update(s).digest("hex"), sigValid, validKeyId, endpointProof, taggedSigValid };
   const linear = (w, at, tail) => {

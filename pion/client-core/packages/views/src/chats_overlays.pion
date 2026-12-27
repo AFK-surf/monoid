@@ -3,6 +3,7 @@
 // (`chats_view.pion`).
 
 import "base_codec"
+import "core_bus"
 import "store"
 
 pub struct ChatChangeOverlay {
@@ -263,22 +264,21 @@ pub fn merge_overlays(a : ChatChangeOverlay, b : ChatChangeOverlay) -> ChatChang
   }
 }
 
-fn project_pin_folder(out : Array[(String,base_codec::Json)],raw : base_codec::Json,ov : ChatChangeOverlay) -> Unit {
-  let folder = if ov.pin_override.is_some() { ov.pin_folder } else { j_opt_str(raw,"pinFolder") }
-  guard folder is Some(fid) && fid != "" else { return }
-  out.push(("pinFolder",base_codec::json_str(fid)))
-  let at = if ov.pin_override.is_some() { ov.pinned_at_override } else { j_opt_int64(raw,"pinFolderAt") }
-  if let Some(n) = at { out.push(("pinFolderAt",base_codec::json_int64(n))) }
+fn project_pin_folder(raw : base_codec::Json, ov : ChatChangeOverlay) -> (Option[String], Option[Int64]) {
+  let folder = if ov.pin_override.is_some() { ov.pin_folder } else { j_opt_str(raw, "pinFolder") }
+  guard folder is Some(fid) && fid != "" else { return (None, None) }
+  let at = if ov.pin_override.is_some() { ov.pinned_at_override } else { j_opt_int64(raw, "pinFolderAt") }
+  (Some(fid), at)
 }
 
 fn row_id_has_changing_overlay(station : String, id : String, changing_id_map : Map[String, Map[String, ChatChangeOverlay]]) -> Bool {
   changing_id_map.get(station) is Some(m) && m.contains(id)
 }
 
-fn sent_overlay_thread(sent : base_codec::Json) -> Option[Int] {
-  match j_opt_int(sent, "thread") {
-    Some(th) => Some(th)
-    None => j_opt_int(sent, "originThread")
+fn sent_overlay_thread(sent : core_bus::TypedChatItem) -> Option[Int] {
+  match sent.thread {
+    Some(th) => Some(th.to_int())
+    None => match sent.origin_thread { Some(th) => Some(th.to_int()); None => None }
   }
 }
 

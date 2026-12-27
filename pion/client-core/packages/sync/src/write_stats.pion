@@ -37,6 +37,7 @@ pub fn take_write_stats(cores : Array[ClientCore]) -> Array[(String, String)] {
     ("stillfail.overview.profile_diff", take_overview_profile_diffs_all(cores)),
     ("stillfail.pref.write_top", merge_db_write_top(dbs, store::take_pref_writes)),
     ("stillfail.session.summary_diff", merge_db_write_top(dbs, store::take_session_summary_diffs)),
+    ("stillfail.entry.write_size", merge_db_write_top(dbs, store::take_entry_writes, limit=12)),
     ("stillfail.chat.json_diff", take_chat_json_diffs_all(cores)),
     ("stillfail.vault.write_fields", take_vault_field_writes_all(cores)),
   ] {
@@ -56,8 +57,8 @@ fn ClientCore::write_stats_on_db(self : ClientCore) -> Unit {
   self.db.write_stats = self.client_reports.consent() != Some(false)
 }
 
-/// Drain and merge `"bucket=rows/bytes"` top-6 write attribution strings across unique account databases.
-pub fn merge_db_write_top(dbs : Array[sql::Sql], take : (sql::Sql) -> String) -> String {
+/// Drain and merge `"bucket=rows/bytes"` top-`limit` write attribution strings across unique account databases.
+pub fn merge_db_write_top(dbs : Array[sql::Sql], take : (sql::Sql) -> String, limit~ : Int = 6) -> String {
   if dbs.length() == 0 { return "" }
   if dbs.length() == 1 { return take(dbs[0]) }
   let parts : Array[String] = []
@@ -100,7 +101,7 @@ pub fn merge_db_write_top(dbs : Array[sql::Sql], take : (sql::Sql) -> String) ->
     items[i] = (key, rows, bytes)
   }
   let out : Array[String] = []
-  for i in 0..<(if items.length() < 6 { items.length() } else { 6 }) {
+  for i in 0..<(if items.length() < limit { items.length() } else { limit }) {
     let (key, rows, bytes) = items[i]
     out.push(key + "=" + rows.to_string() + "/" + bytes.to_string())
   }

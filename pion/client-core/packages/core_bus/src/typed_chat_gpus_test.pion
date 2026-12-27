@@ -1,0 +1,40 @@
+fn tcg_text() -> String {
+  "{\"items\":[{\"id\":\"g1\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"profile\":\"colab\",\"account\":\"lin@example.com\",\"title\":\"NVIDIA L4\",\"shortTitle\":\"L4\",\"note\":\"n:null\",\"usage\":\"u\",\"infoEnd\":\"5m · 4.24 CU/h\"}],\"capsuleTitle\":\"L4\",\"infoTitle\":\"NVIDIA L4\",\"infoEnd\":\"8m · 4.24 CU/h\"}"
+}
+
+fn tcg_read(text : String) -> Option[TypedChatGpusView] {
+  match view_read("chatGpus", text) { Some(TypedView::ChatGpus(v)) => Some(v); _ => None }
+}
+
+test "chatGpus read back as sent, compare by every field, and preserve literal :null in strings" {
+  guard tcg_read(tcg_text()) is Some(a) else { panic("not chatGpus") }
+  let (name, wire) = view_text(TypedView::ChatGpus(a))
+  if name != "chatGpus" || wire != tcg_text() || tcg_read(wire) != Some(a) { panic("round trip: " + wire) }
+  if a.capsule_title != "L4" || a.info_title != "NVIDIA L4" || a.info_end != "8m · 4.24 CU/h" { panic("head") }
+  if a.items.items.length() != 1 || a.items.items[0].note != "n:null" || a.items.items[0].info_end != "5m · 4.24 CU/h" { panic("items") }
+  for w in [
+    ("\"g1\"", "\"g2\""), ("\"ws1/st1\"", "\"ws1/st2\""), ("\"Willow\"", "\"Maple\""), ("\"colab\"", "\"colab-2\""),
+    ("\"lin@example.com\"", "\"kai@example.com\""), ("\"title\":\"NVIDIA L4\"", "\"title\":\"NVIDIA T4\""),
+    ("\"shortTitle\":\"L4\"", "\"shortTitle\":\"T4\""), ("\"n:null\"", "\"n:none\""), ("\"u\"", "\"u2\""),
+    ("\"infoEnd\":\"5m · 4.24 CU/h\"}],", "\"infoEnd\":\"6m · 4.24 CU/h\"}],"),
+    ("\"capsuleTitle\":\"L4\"", "\"capsuleTitle\":\"T4\""),
+    ("\"infoTitle\":\"NVIDIA L4\"", "\"infoTitle\":\"NVIDIA T4\""),
+    ("\"infoEnd\":\"8m · 4.24 CU/h\"}", "\"infoEnd\":\"9m · 4.24 CU/h\"}"),
+  ] {
+    let text = tcg_text().replace(w.0, w.1)
+    if text == tcg_text() { panic("not in it: " + w.0) }
+    guard tcg_read(text) is Some(b) else { panic("unread: " + w.1) }
+    if typed_view_same(TypedView::ChatGpus(a), TypedView::ChatGpus(b)) { panic("the same with " + w.1) }
+  }
+}
+
+test "chatGpus reject malformed and incomplete shapes" {
+  for odd in [
+    "null", "[]", "{}", "{\"items\":[]}",
+    "{\"items\":[null],\"capsuleTitle\":\"\",\"infoTitle\":\"\",\"infoEnd\":\"\"}",
+    "{\"items\":[{\"id\":\"g1\"}],\"capsuleTitle\":\"\",\"infoTitle\":\"\",\"infoEnd\":\"\"}",
+    tcg_text().replace(",\"infoEnd\":\"5m · 4.24 CU/h\"}],", "}],"),
+  ] {
+    if tcg_read(odd) is Some(_) { panic("read: " + odd) }
+  }
+}

@@ -55,6 +55,8 @@ test "chat_find gram: 0-hit short-circuit performs zero chat_find row walks, and
   for q in ["zzz", "龍", "🚀", "deploy zzz"] {
     core.station_searches.find_kept.clear()
     core.station_searches.find_kept_order.clear()
+    core.station_searches.find_walk_kept.clear()
+    core.station_searches.find_walk_kept_order.clear()
     let walked_chat_find = [false]
     let got = core.db.with_read_trace(fn(stmt : String) -> Unit {
       if stmt.contains("chat_find AS f") {

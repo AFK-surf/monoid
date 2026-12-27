@@ -7,27 +7,27 @@
 import "base_codec"
 import "i18n"
 
-/// A notification's words as `noticeBody` makes them, at most 140 characters: one line, whitespace collapsed, a cut one
-/// ending in an ellipsis (`noticeText.ts` `line`: its characters are code points, its `trimEnd` JavaScript's).
+/// As in noticeLine, count up to 140 code points and leave room for the ellipsis
+/// by dropping the last grapheme of that prefix only when the line overflows.
 fn push_line(text : String) -> String {
   let s = fv_squeeze_space(text)
   let n = s.length()
   let mut points = 0
   let mut i = 0
-  // (the byte after the 139th code point, where there are more than 140)
-  let mut cut = n
-  while i < n {
-    if points == 139 {
-      cut = i
-    }
+  while i < n && points < 140 {
     let (_, next) = fv_decode_at(s, i, n)
     i = next
     points += 1
   }
-  if points <= 140 {
+  if i == n {
     return s
   }
-  js_trim(jc_slice_bytes_str(s.to_bytes(), 0, cut)) + "…"
+  let mut prefix = notice_prefix(s.slice(0, i))
+  // Skip breaks after a space without splitting the grapheme that ends there.
+  while prefix.ends_with(" ") {
+    prefix = notice_prefix(prefix)
+  }
+  prefix + "…"
 }
 
 /// `words.split("\n\n")[0].trim()`: the words before the first blank line, which say what the station means (what it

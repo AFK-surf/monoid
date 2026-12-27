@@ -10,6 +10,13 @@ fn comma_session_row(key : String) -> base_codec::Json {
   base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))])
 }
 
+// Where chat `key` of workspace `ws` ("": the home one) is from now on, as its devices are told (store.ts `moved`): at
+// `station`, this station's thread `thread` of it being `there` on that one, or none of them: here again.
+fn moved_row(key : String, ws : String, station~ : base_codec::Json = base_codec::json_null(), thread~ : base_codec::Json = base_codec::json_null(), there~ : base_codec::Json = base_codec::json_null()) -> base_codec::Json {
+  let of = if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) }
+  base_codec::json_obj([("type", base_codec::json_str("moved")), ("key", base_codec::json_str(key)), ("station", station), ("thread", thread), ("there", there), ("ws", of)])
+}
+
 fn comma_inbound_rows(on_rows : Option[(Array[base_codec::Json]) -> Unit], thread : Int64, made : Array[String]) -> Unit {
   if thread == 0L { return }
   if let Some(tell) = on_rows {

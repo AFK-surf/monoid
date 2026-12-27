@@ -74,7 +74,7 @@ pub fn folder_orders_strict(raw : String) -> Result[FolderOrders, String] {
 /// `restoreOrder`, as `prevOrder` gave it): its key, its place there, its neighbours then.
 pub struct RestoreOrder {
   pub key : String
-  pub index : Int
+  pub index : Int64
   pub before : Option[String]
   pub after : Option[String]
 }
@@ -86,8 +86,8 @@ pub fn restore_order_of(v : base_codec::Json) -> Option[RestoreOrder] {
     _ => return None
   }
   let index = match base_codec::json_get(v, "index") {
-    None => 0
-    Some(base_codec::Json::Num(n, _)) if n == n.floor() && n >= 0.0 && n <= 9007199254740991.0 => n.to_int()
+    None => 0L
+    Some(base_codec::Json::Num(n, _)) if n == n.floor() && n >= 0.0 && n <= 9007199254740991.0 => n.to_int64()
     _ => return None
   }
   match v { base_codec::Json::Obj(_) => (); _ => return None }

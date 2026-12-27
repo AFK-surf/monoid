@@ -104,4 +104,7 @@ fn OverviewCache::drop_borrow_delta(self : OverviewCache, station : String, delt
   if d.fit_changed {
     self.fit_readable.remove(station)
   }
+  if d.row_changed || d.fit_changed {
+    self.switch_chats.remove(station)
+  }
 }

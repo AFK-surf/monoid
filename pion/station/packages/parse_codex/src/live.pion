@@ -155,7 +155,9 @@ pub fn Live::feed_with(
   } else if method == "item/agentMessage/delta" || method.starts_with("item/reasoning/") {
     self.to_phase("responding", out)
   } else if method == "item/completed" && str_in(tool_items, item_type) {
-    self.to_phase("requesting", out)
+    // A background command can finish after the next model step starts.
+    // Sending "requesting" would retire that step on live subscribers.
+    self.to_phase(if self.model.length() == 0 { "requesting" } else { "responding" }, out)
   }
   if method == "item/started" {
     let id : Array[Int] = match live_wire::field(item, "id") {

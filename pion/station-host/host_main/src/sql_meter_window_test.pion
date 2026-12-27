@@ -204,3 +204,40 @@ test "sql_db::take_meter_snapshot captures real sqlite statements once with alig
     let _ = station_sys::unlink(path + suffix)
   }
 }
+
+test "sql meter flush appends read cache extra_fields, omits on zero delta, and skips drain when empty" {
+  let state = SqlMeterWindow::{ last_take_us: 0L }
+  let logs : Array[RecordedSqlLog] = []
+  let mut snap = sample_meter_snapshot()
+  let mut extra_calls = 0
+  let take_fn = fn(_most : Int) -> sql_db::MeterTopSnapshot { snap }
+  let emit_fn = fn(level : host_upkeep::LogLevel, at : String, msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push(RecordedSqlLog::{ level, at, message: msg, fields })
+  }
+  let extra_fn = fn() -> Array[(String, base_codec::Json)] {
+    extra_calls += 1
+    if extra_calls == 1 {
+      [
+        ("searchCorpus", base_codec::json_obj([("hits", base_codec::json_int(4)), ("inFlightBypass", base_codec::json_int(1))])),
+        ("outflowCache", base_codec::json_obj([("hits", base_codec::json_int(9)), ("inFlightBypass", base_codec::json_int(3)), ("tokenUpgrades", base_codec::json_int(1))])),
+      ]
+    } else {
+      []
+    }
+  }
+  // Empty snapshot must not invoke extra_fields (must not swallow deltas).
+  snap = empty_meter_snapshot()
+  debug_assert(!flush_sql_meter_with(state, 300000000L, 0, take_fn, emit_fn, extra_fields=extra_fn), "empty skipped")
+  debug_assert(extra_calls == 0 && logs.length() == 0, "extra_fields not called on empty meter")
+  // First non-empty flush attaches both searchCorpus and outflowCache.
+  snap = sample_meter_snapshot()
+  debug_assert(flush_sql_meter_with(state, 600000000L, 0, take_fn, emit_fn, extra_fields=extra_fn), "first flush")
+  debug_assert(extra_calls == 1 && logs.length() == 1, "extra_fields called once")
+  debug_assert(sql_log_field(logs[0], "searchCorpus") is Some(_), "searchCorpus present")
+  debug_assert(sql_log_field(logs[0], "outflowCache") is Some(_), "outflowCache present")
+  // Second flush with zero delta omits both fields.
+  debug_assert(flush_sql_meter_with(state, 900000000L, 0, take_fn, emit_fn, extra_fields=extra_fn), "second flush")
+  debug_assert(extra_calls == 2 && logs.length() == 2, "extra_fields called twice")
+  debug_assert(sql_log_field(logs[1], "searchCorpus") is None, "searchCorpus omitted on zero delta")
+  debug_assert(sql_log_field(logs[1], "outflowCache") is None, "outflowCache omitted on zero delta")
+}

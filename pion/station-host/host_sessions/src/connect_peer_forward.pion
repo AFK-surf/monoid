@@ -21,8 +21,8 @@ enum ForwardDone {
   Ack(Option[Channel[Bool]])
 }
 
-// Its station took the event (`ok`) or not.
-fn ForwardDone::done(self : ForwardDone, ok : Bool) -> Unit {
+// Its station took the event (`ok`) or not; `tell`: what whoever pressed is told of why not, where it said so.
+fn ForwardDone::done(self : ForwardDone, ok : Bool, tell~ : String = "") -> Unit {
   match self {
     FeishuCard(ts) => host_connects::feishu_card_delivery_done(ts, ok)
     Press(pool, ok_job, err_job, answered) => {
@@ -30,7 +30,7 @@ fn ForwardDone::done(self : ForwardDone, ok : Bool) -> Unit {
         let _ = submit_slack_press_with_retry(pool, ok_job, answered)
       } else {
         match answered { Some((a, asked)) => a.drop(asked); None => () }
-        let _ = pool.submit(SlackPress(err_job))
+        let _ = submit_slack_press_with_retry(pool, if tell == "" { err_job } else { SlackPressJob::{ ..err_job, tell } }, None)
       }
     }
     Cap(_, _, _, _, _, _) | FeishuCap(_) => self.status(if ok { "ok" } else { "err" })
@@ -75,8 +75,8 @@ fn PeerConnectForward::run(self : PeerConnectForward, w : World, forwards : Peer
   else { forwards.ask(w,self.plane,self.target,self.workspace,request,KeptConnect(self)) }
 }
 
-fn PeerConnectForward::done(self : PeerConnectForward, ok : Bool, status : String) -> Unit {
-  match self.on_done { Some(d) => d.done(ok); None => () }
+fn PeerConnectForward::done(self : PeerConnectForward, ok : Bool, status : String, tell~ : String = "") -> Unit {
+  match self.on_done { Some(d) => d.done(ok, tell~); None => () }
   match self.on_status { Some(d) => d.status(status); None => () }
 }
 
@@ -87,7 +87,7 @@ fn PeerConnectForward::told(self : PeerConnectForward, w : World, got : Result[h
     Ok(ans) => {
       let j = ans.json()
       let ok = peer_connect_forward_ok(Ok(j))
-      self.done(ok,if field(j,"status") == "stale" { "stale" } else if ok { "ok" } else { "err" })
+      self.done(ok,if field(j,"status") == "stale" { "stale" } else if ok { "ok" } else { "err" },tell=field(j,"tell"))
     }
     Err(e) => {
       if self.target != station_mesh::HUB_PEER { io_eprintln(w,"connect.event forward to "+self.target+" failed: "+e) }
@@ -287,10 +287,40 @@ fn build_forward_connect_event(
   quoted : String = "",
   quoted_text : String = "",
   quoted_files_json : String = "",
+  data~ : String = "",
 ) -> base_codec::Json {
   let (known_id, known_origin) = connect_known_of(entry.id, here)
   let described = build_connect_described(entry, ws, bot_user_id, surface_team_of(ev.surface))
-  let event_json = chat_event_of(ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
+  let raw_event = chat_event_of(ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
+  let event_json = if data != "" && entry.kind == "feishu" && !ev.from_bot && field(raw_event, "type") == "message" {
+    let dom = host_connects::feishu_union_domain(entry.feishu_domain)
+    let tk = match feishu_real_tenant_of(ev.surface, ev.connect_id) {
+      Some(t) => t
+      None => host_connects::feishu_tenant_of(ev.connect_id)
+    }
+    let uid = host_connects::feishu_union_of(data, dom, tk, ev.author)
+    if uid != "" && dom != "" && tk != "" {
+      match prop(raw_event, "message") {
+        Obj(mfs) => {
+          base_codec::json_obj_set(mfs, "unionId", base_codec::json_str(uid))
+          base_codec::json_obj_set(mfs, "unionDomain", base_codec::json_str(dom))
+          base_codec::json_obj_set(mfs, "unionTenant", base_codec::json_str(tk))
+          match raw_event {
+            Obj(efs) => {
+              base_codec::json_obj_set(efs, "message", base_codec::json_obj(mfs))
+              base_codec::json_obj(efs)
+            }
+            _ => raw_event
+          }
+        }
+        _ => raw_event
+      }
+    } else {
+      raw_event
+    }
+  } else {
+    raw_event
+  }
   base_codec::json_obj([
     ("method", base_codec::json_str("connect.event")),
     ("workspace", base_codec::json_str(ws)),
@@ -416,7 +446,7 @@ fn maybe_forward_connect_inbound(
   }
   let live = live_bot_ids_by_connect(connects)
   let bot_id = live.get(entry.id).unwrap_or("")
-  let req = build_forward_connect_event(here, ws, entry, bot_id, ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
+  let req = build_forward_connect_event(here, ws, entry, bot_id, ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, data=data)
   match owner_box {
     Some(box) => {
       // (read only where a fresh chat may be placed: a brand-new thread, or one whose station left. A store that cannot
@@ -750,6 +780,7 @@ fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundI
 /// otherwise delivers the settled local item and replays queued same-thread events in FIFO order, unless the item
 /// is routed again (a chat the scheduling policy placed here that this station then has no account for).
 fn settle_connect_route_core(
+  s : Scope,
   db : sql_db::Db,
   route_key : String,
   cid : String,
@@ -759,8 +790,8 @@ fn settle_connect_route_core(
   drop_old : Bool,
   on_err : (String) -> Unit,
   // (true: the item is being routed again, so the thread's turn is not over and what waits behind it keeps waiting)
-  on_local : (PendingInboundItem) -> Bool,
-  on_replay : (PendingInboundItem) -> Unit,
+  on_local : (Scope, PendingInboundItem) -> Bool,
+  on_replay : (Scope, PendingInboundItem) -> Unit,
   on_fail : (PendingInboundItem) -> Unit,
   // (the pin left marked not yet taken by its station: connect_route_intents.pion)
   unsure : Bool = false,
@@ -789,18 +820,19 @@ fn settle_connect_route_core(
     match route_pin_and_intent_drop(db, cid, ch, tts) { Ok(_) => (); Err(e) => on_err(e) }
   }
   match take_settled_local_item(route_key) {
-    Some(item) => if on_local(item) { return }
+    Some(item) => if on_local(s, item) { return }
     None => ()
   }
   let queued = thread_route_finish(route_key)
   for item in queued {
-    on_replay(item)
+    on_replay(s, item)
   }
 }
 
 /// Settles a completed `PeerConnectRouteJob` on the sessions actor.
 fn settle_connect_route_in_actor(
   w : World,
+  s : Scope,
   db : sql_db::Db,
   data : String,
   owner : TurnOwner,
@@ -816,15 +848,16 @@ fn settle_connect_route_in_actor(
   tts : String,
   pin_st : String,
   drop_old : Bool,
-  on_delivered : Option[(World) -> Unit] = None,
+  on_delivered : Option[(World, Scope) -> Unit] = None,
   unsure : Bool = false,
 ) -> Unit {
-  let notify_delivered = fn() -> Unit {
-    match on_delivered { Some(f) => f(w); None => () }
+  let notify_delivered = fn(s : Scope) -> Unit {
+    match on_delivered { Some(f) => f(w, s); None => () }
   }
   // (the job that placed the chat here by the scheduling policy, where one did: connect_peer_sched.pion)
   let placed = take_settled_local_job(route_key)
   settle_connect_route_core(
+    s,
     db,
     route_key,
     cid,
@@ -833,7 +866,7 @@ fn settle_connect_route_in_actor(
     pin_st,
     drop_old,
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
-    fn(item : PendingInboundItem) -> Bool {
+    fn(s : Scope, item : PendingInboundItem) -> Bool {
       match item {
         PendingInboundItem::Direct(ev, cb, snap) => {
           let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
@@ -852,7 +885,7 @@ fn settle_connect_route_in_actor(
             Some(d) => d.done(delivered)
             None => if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, delivered) }
           }
-          if delivered { notify_delivered() }
+          if delivered { notify_delivered(s) }
         }
         PendingInboundItem::SlackLoginCode(slc) => {
           handle_slack_login_code_local(db, remoting, connect_pool, slc)
@@ -862,7 +895,7 @@ fn settle_connect_route_in_actor(
           match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=events_rows_sink(remoting.events), console_only=Some(effective_console_only(owner.borrow.share, data))) {
             Ok(true) => {
               for k in made { chat_made(owner, k, clock_now_ms(w)) }
-              notify_delivered()
+              notify_delivered(s)
             }
             Ok(false) => { for k in made { chat_made(owner, k, clock_now_ms(w)) } }
             Err(e) => {
@@ -887,18 +920,18 @@ fn settle_connect_route_in_actor(
       }
       false
     },
-    fn(item : PendingInboundItem) -> Unit {
+    fn(s : Scope, item : PendingInboundItem) -> Unit {
       match item {
         PendingInboundItem::Direct(ev, cb, snap) => {
           if dispatch_connect_inbound_with_cb(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, snap=snap) {
-            notify_delivered()
+            notify_delivered(s)
           }
         }
         PendingInboundItem::SlackLoginCode(slc) => {
           dispatch_slack_login_code_local(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, slc)
         }
         PendingInboundItem::Group(gl) => {
-          let _ = dispatch_group_local_inbound_cb(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, gl, on_delivered=on_delivered)
+          let _ = dispatch_group_local_inbound_cb(w, s, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, gl, on_delivered=on_delivered)
         }
         PendingInboundItem::GroupEdit(ge) => {
           match dispatch_group_local_edit(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, ge) {

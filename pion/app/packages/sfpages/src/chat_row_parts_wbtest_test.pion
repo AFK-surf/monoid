@@ -14,8 +14,9 @@ import "view"
 // message_notice_node), a message said elsewhere whose sending fails and then goes after all (发送失败 in where it
 // went, message_head_node's elsewhere_route_node). From the cause to rest no glyph of the last two rows of the list is
 // drawn cut at any look 10 ms apart: each drawn wholly inside what shows of it (each holder that clips it, up to the
-// list's own window) or not at all. Such a part says `leave` (the coordinator of the migration, 2026-11-13). On 小屏 and
-// 大屏, at every rate.
+// list's own window), out of focus yet (what a control folds open comes into focus as its room opens: sf's
+// fold_part_node), or not at all. Any other such part says `leave` (the coordinator of the migration, 2026-11-13). On
+// 小屏 and 大屏, at every rate.
 
 ///|
 /// A chat's view of twelve messages of a person's, then `last` (a message, or one said elsewhere after the last of them).
@@ -66,6 +67,10 @@ fn rp_over(d : view::Drawn, rows : Array[(Double, Double, Double, Double)]) -> B
 }
 
 ///|
+/// How far out of focus words are that have no edge to be seen cut at.
+let rp_out_of_focus : Double = 1.0
+
+///|
 /// Where a glyph of the last two rows of the list holding `anchor` is drawn cut now (see the file's head; the list's
 /// own window is no part's way): none, or what.
 fn rp_cut(anchor : String) -> Option[String] {
@@ -76,9 +81,11 @@ fn rp_cut(anchor : String) -> Option[String] {
     guard d.words != "" && d.alpha > 0.0 && rp_over(d, rows) else { continue }
     let mut lo = dmath::neg_inf()
     let mut hi = dmath::inf()
+    let mut blur = d.blur
     let mut k = held[i].1
     while k >= 0 {
       let (c, up, _) = held[k]
+      if c.blur > blur { blur = c.blur }
       // (the list's window: what is scrolled out of it is no part's way)
       if c.clips && !(c.y <= top + 0.01 && c.y + c.h >= foot - 0.01) {
         if c.y > lo {
@@ -92,8 +99,10 @@ fn rp_cut(anchor : String) -> Option[String] {
     }
     let seen_lo = if d.y > lo { d.y } else { lo }
     let seen_hi = if d.y + d.h < hi { d.y + d.h } else { hi }
-    guard seen_hi - seen_lo > 0.01 else { continue }
-    if seen_lo > d.y + 0.01 || seen_hi < d.y + d.h - 0.01 {
+    guard seen_hi - seen_lo > 0.01 && blur < rp_out_of_focus else { continue }
+    // (the room its line keeps over and under its glyphs, cut, cuts no glyph)
+    let spare = (d.words_look.line - d.words_look.size) / 2.0
+    if seen_lo > d.y + spare + 0.01 || seen_hi < d.y + d.h - spare - 0.01 {
       return Some("\{d.words} drawn \{dmath::format_double_shortest(d.y)}..\{dmath::format_double_shortest(d.y + d.h)} at \{dmath::format_double_shortest(d.alpha)}, seen \{dmath::format_double_shortest(seen_lo)}..\{dmath::format_double_shortest(seen_hi)}")
     }
   }

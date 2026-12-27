@@ -62,10 +62,11 @@ fn ClientCore::evaluate_folders_topic(self : ClientCore,id : Int64,topic : proto
   let order = shared_field(shared_field(doc,"order"),"byFolder")
   let held : Map[String,Bool] = Map::new()
   let natural : Array[String] = []
+  let (folder_col, _) = store::personal_folder_columns(self.db)
   for st in self.choose_ws_stations(ws) {
     let address = ws + "/" + j_str(st,"id")
     if !self.can_read_station(address) { continue }
-    match store::rows_typed(self.db,"SELECT coalesce(session,id) FROM chat WHERE station=? AND archived=0 AND pin_folder=? ORDER BY json_extract(json,'$.pinFolderAt') DESC,id",[sql::SqlParam::Text(address),sql::SqlParam::Text(fid)],fn(r : sql::SqlRow) { r.col_text(0) }) {
+    match store::rows_typed(self.db,"SELECT coalesce(session,id) FROM chat WHERE station=? AND archived=0 AND " + folder_col + "=? ORDER BY json_extract(json,'$.pinFolderAt') DESC,id",[sql::SqlParam::Text(address),sql::SqlParam::Text(fid)],fn(r : sql::SqlRow) { r.col_text(0) }) {
       sql::SqlResult::Ok(keys) => { for key in keys { held.set(address + "/" + key,true); natural.push(address + "/" + key) } }
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id,protocol::CoreError::{code:"sql_error",message:e.to_string()}))
     }

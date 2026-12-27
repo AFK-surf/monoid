@@ -71,17 +71,11 @@ fn preset_projects_of(raw : base_codec::Json) -> Result[Array[(String,PProject)]
       Some(r) => match pp_count(r,0L) { Some(n) => Some(n); None => return Err("presetProjects: " + k + ".ren must be a non-negative integer") }
     }
     let project = match prop(v,"project") {
-      Null => {
-        gone += 1
-        if gone > GONE_PRESET_PROJECTS_MOST { return Err("presetProjects: " + GONE_PRESET_PROJECTS_MOST.to_string() + " cleared tombstones at most") }
-        None
-      }
+      Null => None
       Str(s) => {
         let t = js_json::trim_js(s)
         if js_json::utf16_len(t) > PRESET_PROJECT_MOST { return Err("presetProjects: " + k + " project is " + PRESET_PROJECT_MOST.to_string() + " characters at most") }
         if pp_forbidden(t) { return Err("presetProjects: " + k + " project must not contain control characters or commas") }
-        live += 1
-        if live > PRESET_PROJECTS_MOST { return Err("presetProjects: " + PRESET_PROJECTS_MOST.to_string() + " presets at most") }
         Some(t)
       }
       _ => return Err("presetProjects: " + k + ".project must be a string or null")
@@ -90,6 +84,13 @@ fn preset_projects_of(raw : base_codec::Json) -> Result[Array[(String,PProject)]
       None => None
       Some(Str(fid)) if preset_id_ok(fid) => Some(fid)
       _ => return Err("presetProjects: " + k + ".folder must be a folder id")
+    }
+    if project.is_none() && folder.is_none() {
+      gone += 1
+      if gone > GONE_PRESET_PROJECTS_MOST { return Err("presetProjects: " + GONE_PRESET_PROJECTS_MOST.to_string() + " cleared tombstones at most") }
+    } else {
+      live += 1
+      if live > PRESET_PROJECTS_MOST { return Err("presetProjects: " + PRESET_PROJECTS_MOST.to_string() + " presets at most") }
     }
     pp_set(out,k,PProject::{folder,project,rev,at,ren})
   }

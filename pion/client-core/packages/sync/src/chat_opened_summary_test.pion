@@ -11,7 +11,7 @@ fn summary_chat(c : ClientCore, summary : Bool) -> base_codec::Json {
   let params = [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("compact", base_codec::json_bool(true))]
   if summary { params.push(("openedSummary", base_codec::json_bool(true))) }
   match c.answer_chat_topic(1L, protocol::Topic::{ name: "chat", params }, c.own_topic_host()) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(ev) => st_ev_json(ev)
     _ => panic("missing chat")
   }
 }
@@ -27,18 +27,37 @@ fn summary_list(c : ClientCore, q : String = "") -> base_codec::Json {
   }
 }
 
+fn summary_item(led : Bool = false, archived : Bool = false, tone : Option[String] = None, mark : Option[String] = None, state_lead : Option[String] = None) -> core_bus::TypedOpenedChat {
+  core_bus::TypedOpenedChat::{
+    station: "", session: "", title: "",
+    station_name: None, station_emoji: None, station_icon: None,
+    agents: None, mark, tone, state_text: None, state_lead, state_lead_text: None, state_rest: None,
+    last: None, archived: if archived { Some(true) } else { None }, note: None,
+    led: if led { Some(true) } else { None }, since: None,
+  }
+}
+
 test "opened summary: led active marks follow the bar priority and old-core fallbacks" {
-  let items : Array[base_codec::Json] = [b6a_q("{'led':true,'archived':true,'tone':'alert'}"), b6a_q("{'mark':'failed'}")]
-  om_must(opened_summary_tone_of_items(items) == "", "archived and not led")
+  let items : Array[core_bus::TypedOpenedChat] = [
+    summary_item(led=true, archived=true, tone=Some("alert")),
+    summary_item(mark=Some("failed")),
+  ]
+  om_must(opened_summary_tone_of_items(core_bus::Rows::of(items).items) == "", "archived and not led")
   for pair in [
-    ("'tone':'busy','stateLead':'wait'", "waiting"), ("'mark':'run','stateLead':'wait'", "waiting"),
-    ("'mark':'run'", "run"), ("'tone':'busy'", "run"), ("'stateLead':'need'", "need"),
-    ("'stateLead':'decision'", "need"), ("'mark':'block'", "need"), ("'tone':'wait'", "need"),
-    ("'mark':'failed'", "fail"), ("'tone':'alert'", "fail"),
+    (Some("busy"), None, Some("wait"), "waiting"),
+    (None, Some("run"), Some("wait"), "waiting"),
+    (None, Some("run"), None, "run"),
+    (Some("busy"), None, None, "run"),
+    (None, None, Some("need"), "need"),
+    (None, None, Some("decision"), "need"),
+    (None, Some("block"), None, "need"),
+    (Some("wait"), None, None, "need"),
+    (None, Some("failed"), None, "fail"),
+    (Some("alert"), None, None, "fail"),
   ] {
-    let o = b6a_q("{'led':true," + pair.0 + "}")
+    let o = summary_item(led=true, tone=pair.0, mark=pair.1, state_lead=pair.2)
     items.push(o)
-    om_must(opened_item_tone(o) == pair.1 && opened_summary_tone_of_items(items) == pair.1, pair.0)
+    om_must(opened_item_tone(o) == pair.3 && opened_summary_tone_of_items(core_bus::Rows::of(items).items) == pair.3, pair.3)
   }
 }
 
@@ -60,7 +79,7 @@ test "opened summary: compact and full subscriptions, live changes and placed re
   om_must(b6a_json(placed).contains("Station A") && b6a_json(placed).contains("agents"), "marks and agents")
   om_must(b6a_json(summary_list(c, q="子会话")).contains("Station A"), "placed search")
   let draw = DrawReads::new()
-  let _ = c.with_opened_summary(base_codec::json_obj([]), CO_ST, co_parent("parent-0", 7, raw), c.lang, Some(draw))
+  let _ = c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, co_parent("parent-0", 7, raw), c.lang, Some(draw))
   let names : Map[String, Bool] = Map::new()
   names.set("sub-2", true)
   om_must(draw.summary_touched(CO_ST + "\u{1}", names, false), "led dependency")
@@ -153,12 +172,12 @@ test "opened summary: column decisions agree with full records" {
     let tone = opened_item_tone(item)
     let malformed = row.1 == "{'process':'running'}" || row.1.starts_with("{'lastTurn'") || row.1.contains("'future'") ||
     row.2.starts_with(",'last'") || doc.contains("startedAt")
-    om_must(present::opened_row_summary_tone(b6a_q(doc)) == (if malformed { None } else { Some(tone) }), "row tone " + doc + " item=" + b6a_json(item))
+    om_must(present::opened_row_summary_tone(b6a_q(doc)) == (if malformed { None } else { Some(tone) }), "row tone " + doc + " item=" + base_codec::json_stringify(present::typed_to_json(item)))
     if row.3 || row.1 == done { om_must(tone == "", "empty tone " + doc) }
     if row.1 == queued { om_must(tone == "run", "queued " + doc) }
     if row.1.starts_with(aborted) && row.1.contains("'need'") { om_must(tone == "need", "aborted lead " + doc) }
-    let view = c.with_opened_summary(base_codec::json_obj([]), CO_ST, parent, c.lang, None)
-    om_must(j_str(base_codec::json_get(view, "openedSummary").unwrap_or(base_codec::Json::Null), "tone") == opened_item_tone(item), "full tone " + doc + " view=" + b6a_json(view) + " item=" + b6a_json(item))
+    let view = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+    om_must(j_str(base_codec::json_get(view, "openedSummary").unwrap_or(base_codec::Json::Null), "tone") == opened_item_tone(item), "full tone " + doc + " view=" + b6a_json(view) + " item=" + base_codec::json_stringify(present::typed_to_json(item)))
   }
   sh.dispose()
 }
@@ -173,7 +192,7 @@ test "opened summary: page reuse follows aliases, access, moves and direct write
   om_run(c.db, "UPDATE chat SET station='ws/b' WHERE id='sub-4'")
   let parent = co_parent("parent-0", 7, [b6a_q("{'session':'alias','led':true}")])
   let read = fn(row : base_codec::Json) -> String {
-    let v = c.with_opened_summary(base_codec::json_obj([]), CO_ST, row, c.lang, Some(d))
+    let v = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, row, c.lang, Some(d)))
     j_str(base_codec::json_get(v, "openedSummary").unwrap_or(base_codec::Json::Null), "tone")
   }
   om_must(read(parent) == "run", "cold")
@@ -215,7 +234,7 @@ test "opened summary: page reuse follows aliases, access, moves and direct write
   let first_split = opened_table_gen(c.db)
   om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-2\",\"led\":true}]' WHERE id='split'")
   c.advance_opened_table(CO_ST, [opened_raw_key(CO_ST, "split", 0)], first_split, opened_table_gen(c.db))
-  om_must(!c.opened_kept.summaries.contains(c.opened_parent_keys(CO_ST, split, c.lang).3) && read(split) == "", "tracked split replacement")
+  om_must(read(split) == "" && summary_held(c, split).req_pairs.contains(CO_ST + "\u{1}sub-2"), "tracked split replacement")
   om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-3\",\"led\":true}]' WHERE id='split'")
   om_must(read(split) == "run", "direct split replacement")
   om_run(c.db, "UPDATE chat_opened SET json='[]' WHERE id='split'")
@@ -265,7 +284,7 @@ test "opened summary: switching chats reuses a split summary through both entry 
   }
   c.forget_chat_pages(chat_page_key(CO_ST, 7))
   let direct = sh.ran.length()
-  let got = c.with_opened_summary(base_codec::json_obj([]), CO_ST, parent, c.lang, Some(DrawReads::new()))
+  let got = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, Some(DrawReads::new())))
   om_must(summary_bytes(got) == first && sh.ran.length() == direct, "new draw reuses summary")
   sh.dispose()
 }
@@ -282,7 +301,7 @@ fn summary_child(id : String, session : String, state : String, archived : Bool)
 }
 
 fn summary_read(c : ClientCore, parent : base_codec::Json) -> String {
-  summary_bytes(c.with_opened_summary(base_codec::json_obj([]), CO_ST, parent, c.lang, Some(DrawReads::new())))
+  summary_bytes(st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, Some(DrawReads::new()))))
 }
 
 test "opened summary: SSE patches single targets including changed aliases" {
@@ -476,4 +495,87 @@ test "opened summary: forgetting only a moved child's workspace drops its parent
   c.opened_kept_forget_workspace("other", ["other/b"])
   om_must(!c.opened_kept.summaries.contains(h.parent_key) && c.opened_kept.summaries.contains(kept.parent_key), "only affected parent")
   sh.dispose()
+}
+
+test "switch_station: station_switches_chats_cached reads station_part.chat and invalidates cleanly" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "switch-chats-slim"
+  let c = co_open(rt, sh, name, 0)
+  let sb = StringBuilder::new()
+  for _ in 0..<512 { sb.write_string("x") }
+  let pad = sb.to_string()
+  for i in 0..<12 {
+    let addr = "ws/s" + i.to_string()
+    let feat = if i % 2 == 0 { "[\"scheduling\"]" } else { "[]" }
+    let ov = "{\"features\":" + feat + ",\"pad\":\"" + pad + "\"}"
+    let _ = pcb_ok(c.db.run("INSERT OR REPLACE INTO station(address, kind, json) VALUES (?, 'overview', ?)", params=[base_codec::json_str(addr), base_codec::json_str(ov)]))
+  }
+  let _ = pcb_ok(c.db.flush_soon())
+  let start = sh.ran.length()
+  for i in 0..<12 {
+    let addr = "ws/s" + i.to_string()
+    om_must(c.station_switches_chats_cached(addr) == (i % 2 == 0), "first read " + addr)
+  }
+  let cold_ov = co_ran(sh, start, "FROM station WHERE")
+  om_must(cold_ov == 0, "must not read full station overview row, got " + cold_ov.to_string())
+
+  // Second pass hits in-memory switch_chats cache with 0 SQL.
+  let warm_start = sh.ran.length()
+  for i in 0..<12 {
+    let addr = "ws/s" + i.to_string()
+    om_must(c.station_switches_chats_cached(addr) == (i % 2 == 0), "warm read " + addr)
+  }
+  om_must(sh.ran.length() == warm_start, "warm pass runs 0 SQL, got " + (sh.ran.length() - warm_start).to_string())
+
+  // Direct SQL update invalidates via rows_tables generation bump.
+  om_run(c.db, "UPDATE station SET json='{\"features\":[\"scheduling\"]}' WHERE address='ws/s1' AND kind='overview'")
+  om_must(c.station_switches_chats_cached("ws/s1"), "direct SQL update reflected")
+
+  // Accounted drop_borrow_delta with row_changed=true clears only the changed station.
+  om_must(c.station_switches_chats_cached("ws/s0") && c.station_switches_chats_cached("ws/s2"), "re-warm ws/s0 and ws/s2")
+  let d = OverviewDelta::{
+    pc_changed: false, updates_changed: false, settings_page_changed: false, scheduling_enforced_changed: false,
+    model_changed: false, agent_changed: false, fit_changed: false, profiled_changed: false, borrow_changed: false,
+    settings_changed: false, row_changed: true, connects_changed: false, trusted: true,
+  }
+  c.overview_cache.drop_borrow_delta("ws/s0", Some(d))
+  om_must(!c.overview_cache.switch_chats.contains("ws/s0") && c.overview_cache.switch_chats.contains("ws/s2"), "drop_borrow_delta clears only ws/s0")
+
+  // drop_stations removes matching workspace entries from switch_chats and keeps other workspaces.
+  let _ = pcb_ok(c.db.run("INSERT OR REPLACE INTO station(address, kind, json) VALUES ('other/s0', 'overview', '{\"features\":[\"scheduling\"]}')"))
+  let _ = pcb_ok(c.db.flush_soon())
+  om_must(c.station_switches_chats_cached("ws/s2") && c.station_switches_chats_cached("other/s0"), "warm two workspaces")
+  c.overview_cache.drop_stations(fn(st : String) -> Bool { st.starts_with("ws/") })
+  om_must(!c.overview_cache.switch_chats.contains("ws/s2") && c.overview_cache.switch_chats.contains("other/s0"), "drop_stations clears only ws entries from switch_chats")
+
+  // Read-only handle never populates cross-call switch_chats cache.
+  let ro = co_open(rt, sh, name, 0)
+  ro.db.set_read_only(true)
+  om_must(ro.station_switches_chats_cached("ws/s0") && !ro.overview_cache.switch_chats.contains("ws/s0"), "read-only does not populate switch_chats")
+  ro.db.close()
+  sh.dispose()
+}
+
+test "chatSubchats: one child told of makes one item again, the rest stay the very ones sent before" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "subchats-by-reference", 0, fresh_schema=true)
+  let raw : Array[base_codec::Json] = []
+  for i in 0..<40 { raw.push(pack_child(i, title="Raw")) }
+  let rows : Array[base_codec::Json] = [co_parent("parent-0", 7, raw)]
+  for i in 0..<40 { rows.push(projection_sub(i, "Review " + i.to_string())) }
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr(rows)))
+  let before = summary_list(c)
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([projection_sub(1, "Renamed")])))
+  match (before, summary_list(c)) {
+    (base_codec::Json::Arr(was), base_codec::Json::Arr(now)) => {
+      let mut kept = 0
+      for i in 0..<now.length() { if i < was.length() && physical_equal(was[i], now[i]) { kept += 1 } }
+      // The list is compared with what was sent by reference first: an item made again is walked field by field.
+      om_must(now.length() == 40 && kept == 39, "kept by reference: " + kept.to_string() + " of " + now.length().to_string())
+    }
+    _ => panic("no list")
+  }
+  s.dispose()
 }

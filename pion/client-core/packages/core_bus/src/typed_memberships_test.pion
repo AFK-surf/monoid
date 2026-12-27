@@ -1,0 +1,35 @@
+test "a station's memberships are read as their text says, reject missing required fields, omit nulls, and are sensitive" {
+  let owner = "{\"name\":\"Lin\",\"email\":\"lin@example.com\"}"
+  let ws = "{\"workspace\":\"ws1\",\"name\":\"Studio\",\"emoji\":\"🌿\",\"icon\":\"glyph:star\",\"stationName\":\"Mac\",\"home\":true,\"here\":true,\"mode\":\"full\",\"line\":\"Home\",\"owners\":[" + owner + "],\"ownersText\":\"Lin (lin@example.com)\"}"
+  let sw = "{\"workspace\":\"ws2\",\"name\":\"Lab\",\"stationName\":\"mini\",\"home\":false,\"here\":false,\"mode\":\"tasks\",\"line\":\"Joined\"}"
+  let full = "{\"manages\":true,\"loading\":false,\"error\":\"e\",\"unavailable\":\"u\",\"canJoin\":true,\"workspaces\":[" + ws + "],\"stationWorkspaces\":[" + sw + "]}"
+  let got = tv_whole("memberships", full, [
+    ("\"manages\":true", "\"manages\":false"),
+    ("\"loading\":false", "\"loading\":true"),
+    ("\"error\":\"e\"", "\"error\":null"),
+    ("\"unavailable\":\"u\"", "\"unavailable\":null"),
+    ("\"canJoin\":true", "\"canJoin\":false"),
+    ("\"stationName\":\"Mac\"", "\"stationName\":\"Pro\""),
+    ("\"home\":true", "\"home\":false"),
+    ("\"here\":true", "\"here\":false"),
+    ("\"mode\":\"full\"", "\"mode\":null"),
+    ("\"email\":\"lin@example.com\"", "\"email\":\"bo@example.com\""),
+    ("\"ownersText\":\"Lin (lin@example.com)\"", "\"ownersText\":null"),
+    ("\"stationWorkspaces\":[" + sw + "]", "\"stationWorkspaces\":null"),
+  ], [
+    ("\"manages\":true,", ""),
+    ("\"loading\":false,", ""),
+    ("\"canJoin\":true,", ""),
+    (",\"workspaces\":[" + ws + "]", ""),
+    ("\"stationName\":\"Mac\",", ""),
+    ("\"line\":\"Home\",", ""),
+    ("\"email\":\"lin@example.com\"", ""),
+  ])
+  if !view_is_sensitive(got) { panic("memberships must be sensitive") }
+  let sparse_raw = "{\"manages\":false,\"loading\":false,\"canJoin\":false,\"workspaces\":[]}"
+  guard view_read("memberships", sparse_raw) is Some(sparse) else { panic("sparse memberships") }
+  let (_, text) = view_text(sparse)
+  if text.contains("\"error\"") || text.contains("\"unavailable\"") || text.contains("\"stationWorkspaces\"") {
+    panic("none fields must be omitted: " + text)
+  }
+}

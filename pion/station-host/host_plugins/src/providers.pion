@@ -26,6 +26,71 @@ pub let CRED_VALUE_MOST : Int = 4096
 /// The shortest timer of a signal provider: what it looks at has no push of its own, and a signal lives up to an hour.
 pub let SIGNAL_TIMER_MS : Int64 = 5000L
 
+/// Safe summary of a workspace `provider.runtime` plugin ready to run on this station.
+pub struct RuntimePluginSummary {
+  pub id : String
+  pub name : String
+  pub label : Option[String]
+  pub transports : Array[String]
+  pub framing : String
+  pub capabilities : Array[String]
+}
+
+// Bounds printable UTF-8 text to `most` bytes on a UTF-8 character boundary; returns "" on control bytes.
+fn safe_runtime_text(s : String, most : Int) -> String {
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c < 32 || c == 127 {
+      return ""
+    }
+  }
+  if b.length() <= most {
+    return s
+  }
+  let mut end = most
+  while end > 0 && (b[end].to_int() & 0xC0) == 0x80 {
+    end = end - 1
+  }
+  s.slice(0, end)
+}
+
+/// Lists usable `provider.runtime` plugins in workspace `ws` (up to 64, in registry order).
+pub fn PluginTools::list_runtime_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[RuntimePluginSummary] {
+  let out : Array[RuntimePluginSummary] = []
+  if !station_alpha_enabled() {
+    return out
+  }
+  let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
+    Ok(rk) => rk
+    Err(_) => return out
+  }
+  for entry in rk.registry.entries {
+    if out.length() >= 64 {
+      break
+    }
+    let (m, rt) = match provider_of(entry, "runtime") {
+      Some(m) if rk.usable(entry.id) is Ok(_) =>
+      match m.contributes.runtime {
+        Some(rt) => (m, rt)
+        None => continue
+      }
+      _ => continue
+    }
+    let name = safe_runtime_text(m.name, 64)
+    let label = safe_runtime_text(rt.label, 64)
+    out.push(RuntimePluginSummary::{
+      id: entry.id,
+      name: if name == "" { entry.id } else { name },
+      label: if label == "" { None } else { Some(label) },
+      transports: rt.transports.copy(),
+      framing: rt.framing,
+      capabilities: rt.capabilities.copy(),
+    })
+  }
+  out
+}
+
 /// Plugin `e` as provider of `kind` where the workspace granted it and this station speaks the version it says (another is
 /// passed over before its module is read, never a trap).
 fn provider_of(e : reg::InstalledPlugin, kind : String) -> Option[proto::Manifest] {
@@ -85,7 +150,7 @@ pub fn PluginTools::provider_secret(self : PluginTools, ws : String, policy_now 
         continue
       }
     }
-    let run = Run::{ tools: self, ws, id: entry.id, m, cls: proto::OpClass::Cred, op: proto::OP_CRED_REQUEST, env: CallEnv::{ ..env, now_ms: (env.clock)() }, given: [], deadline, signalled: 0, fx: None }
+    let run = Run::{ tools: self, ws, id: entry.id, m, cls: proto::OpClass::Cred, op: proto::OP_CRED_REQUEST, env: CallEnv::{ ..env, now_ms: (env.clock)() }, given: [], deadline, signalled: 0, fx: None, chat: None }
     let req = proto::obj([("key", proto::js(key)), ("host", proto::js(host)), ("workspace", proto::js(ws)), ("plugin", proto::js(plugin))])
     let gave = match self.kept(ws, entry.id, entry.wasm_sha256, run.go(wasm, req)) {
       Ran::Trapped(_) => Err("trap")
@@ -135,10 +200,11 @@ fn claims_identities(m : proto::Manifest) -> Bool {
 }
 
 /// The plugins of this reckoning that may claim identities: usable here, the claim granted.
-pub fn Reckoning::claiming(self : Reckoning) -> Array[String] {
+pub fn Reckoning::claiming(self : Reckoning, trusted~ : Array[String] = []) -> Array[String] {
   let out : Array[String] = []
   for e in self.registry.entries {
     match effective_of(e) {
+      Some(m) if m.contributes.connect is Some(cc) && cc.identity_mode == "workspace" && connect_here(m) && self.usable(e.id) is Ok(_) => trusted.push(e.id)
       Some(m) if claims_identities(m) && self.usable(e.id) is Ok(_) => out.push(e.id)
       _ => ()
     }
@@ -164,13 +230,14 @@ fn settle_gates_at(store : station_cloud::CloudStore, data : String, signals : S
   let policy = policy_of(store, ws, now)
   settle_signals_at(data, signals, ws, full, policy)
   let members = if full { lock_writers(store, ws, policy, now) } else { [] }
+  let trusted : Array[String] = []
   let ids = if members.length() == 0 { [] } else {
     match reckon(data, ws, policy) {
-      Ok(rk) => rk.claiming()
+      Ok(rk) => rk.claiming(trusted~)
       Err(_) => []
     }
   }
-  if station_store::open_plugin_identities(ws, ids, members) {
+  if station_store::open_plugin_identities(ws, ids, members, trusted~) {
     CLAIMS_WAKE.notify()
   }
 }

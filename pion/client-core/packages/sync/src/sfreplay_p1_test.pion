@@ -10,6 +10,7 @@
 //                  and full composer.* closure (refuses a file with no bytes beside it atomically with zero LRU eviction).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "sql"
@@ -47,6 +48,11 @@ fn sf_sub_val(core : ClientCore, id : Int64, topic_name : String, params : Array
   let req = protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: topic_name, params: params }, true, None, None, protocol::SubGen::none())
   match core.handle_request(req) {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, tv)) =>
+    match base_codec::json_parse(core_bus::view_text(tv).1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("sub " + topic_name + " invalid view json: " + e)
+    }
     Some(protocol::CoreEvent::Err(_, e)) => panic("sub " + topic_name + " failed: " + e.code + " " + e.message)
     _ => panic("sub " + topic_name + " returned unexpected event")
   }

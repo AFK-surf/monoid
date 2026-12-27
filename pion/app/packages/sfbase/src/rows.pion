@@ -167,10 +167,9 @@ pub fn first_window(tall : Double) -> Int {
 }
 
 ///|
-/// The least height a row the core counts in a chat's window has, in points: a station's notice joined to the one before
-/// it (38 on 小屏's 390×844 with a finger's rows and on a wide 1280×800 with a mouse's; one alone 54 and 62; a message
-/// of a person's or an agent's joined to the one before 55 and 57, with its author's name 71 and 81), measured in the
-/// Tester. Rows the core does not count (a day's line, what an agent is at) only add to what is laid out above.
+/// The least height a row the core counts in a chat's window has, in points: a fact still.fail says, a line of its own
+/// after another (34 on 小屏's 390×844 with a finger's rows and on a wide 1280×800 with a mouse's; a message of a person's
+/// or an agent's joined to the one before 55 and 57, with its author's name 71 and 81), measured in the Tester. Rows the core does not count (a day's line, what an agent is at) only add to what is laid out above.
 /// chat_window_wbtest.mbt holds it.
 // moved to 00_init_order.pion: chat_row_least
 
@@ -191,7 +190,7 @@ pub fn chat_first_window(tall : Double) -> Int {
 ///|
 /// How many of a chat's messages more its page asks for (`chat.older`'s `rows`) once the reader has moved it off its
 /// end and less than a screen of it is laid out above what shows, or while what it lays out does not fill its window,
-/// the core having more (chat_list.mbt chat_short_above): at least 760 points at chat_row_least, what a fling at its
+/// the core having more (chat_list.mbt chat_short_above): at least 680 points at chat_row_least, what a fling at its
 /// fastest goes in the frames the core's answer takes, a frame on a Mac (chat_window_wbtest.mbt measures it).
 // moved to 00_init_order.pion: chat_grow_rows
 
@@ -301,10 +300,7 @@ pub fn chats_more(src : Source, scope_ : String, filter : String) -> Int {
 /// How many rows list `q` of workspace `scope` has past those the core sent (its `more`).
 pub fn chats_more_query(src : Source, scope_ : String, q : ListQuery) -> Int {
   let (params, said) = chats_asked_said_query(scope_, q)
-  match settings::field(src.topic_said("chats", params, said).get().value, "more") {
-    Some(codec::Json::Number(n, _)) => n.to_int()
-    _ => 0
-  }
+  chats_more_of(src.topic_said("chats", params, said).get().value)
 }
 
 ///|
@@ -487,7 +483,7 @@ fn chats_read_work(v : codec::Json, was : Option[ChatsRead]) -> ChatsRead {
         Option::None => chats_typed_last.v
       })
       chats_typed_last.v = typed
-      chats_scale_seen.v = (snap.stations, snap.rows + snap.more)
+      chats_scale_seen.v = (snap.stations.length(), typed.length() + snap.more.unwrap_or(0L).to_int())
       return ChatsRead::{ view, read: [], typed, from_val: Some(v) }
     }
     Option::None => ()
@@ -648,6 +644,24 @@ pub fn open_listed(view : ChatsView) -> Unit {
 // moved to 00_init_order.pion: shown_days
 
 ///|
+// monoid-process-global: how many times shown_days changed, for what follows them (days_shown)
+let shown_told : signals::Signal[Int] = signals::signal(0)
+
+///|
+/// List `key`'s days as last shown (held_order). Followed.
+pub fn days_shown(key : String) -> Array[ChatDay] {
+  shown_told.get() |> ignore
+  collections::ordered_map_get_mapkey(shown_days, key).unwrap_or([])
+}
+
+///|
+fn days_show(key : String, days : Array[ChatDay]) -> Unit {
+  if collections::ordered_map_get_mapkey(shown_days, key) is Some(was) && physical_equal(was, days) { return }
+  shown_days.set(key, days)
+  shown_told.set(shown_told.untracked() + 1)
+}
+
+///|
 /// The days, by list, the order last shown was made from (held_order): while they are the same, so is it.
 // moved to 00_init_order.pion: held_from
 
@@ -773,7 +787,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
   }
   let here = if current { acted_here_rows(key, days) } else { [] }
   if !hold || shown.is_empty() || (hover && same_day_rows(shown, days)) {
-    shown_days.set(key, days)
+    days_show(key, days)
     held_from.set(key, days)
     return days
   }
@@ -1017,7 +1031,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
         ChatDay::{ ..head, day_breaks: breaks, items: o.1 }
       }
   })
-  shown_days.set(key, result)
+  days_show(key, result)
   held_from.set(key, days)
   result
 }
@@ -1286,22 +1300,26 @@ pub fn stations_at_glance(src : Source, ws : String) -> (sf::GlyphCounts, String
 /// The stations at a glance as the topics say them now (stations_at_glance's getter).
 fn stations_at_glance_now(src : Source, ws : String) -> (sf::GlyphCounts, String) {
   let chats = chats_topic(src, ws)
-  let g = settings::field(chats.value, "glyph")
   let status = src.topic("status", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value
-  let asleep = settings::flag(g, "asleep")
-  let glyph : sf::GlyphCounts = sf::GlyphCounts::{
-    online: count(g, "online"),
-    dim: count(g, "dim"),
-    failing: count(g, "failing"),
-    working: count(g, "working"),
-    connecting: count(g, "connecting"),
-    asleep: asleep,
+  let empty_glyph = sf::GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, connecting: 0, asleep: false }
+  let (glyph, label) = match chats.value {
+    Some(v) => match chats_typed_of(v) {
+      Some(s) => match s.glyph {
+        Some(g) => (sf::GlyphCounts::{ online: g.online.to_int(), dim: g.dim.to_int(), failing: g.failing.to_int(), working: g.working.to_int(), connecting: g.connecting.unwrap_or(0L).to_int(), asleep: g.asleep.unwrap_or(false) }, g.label)
+        None => (empty_glyph, "")
+      }
+      None => {
+        let g = settings::field(chats.value, "glyph")
+        (sf::GlyphCounts::{ online: count(g, "online"), dim: count(g, "dim"), failing: count(g, "failing"), working: count(g, "working"), connecting: count(g, "connecting"), asleep: settings::flag(g, "asleep") }, settings::text(g, "label"))
+      }
+    }
+    None => (empty_glyph, "")
   }
-  let said = if asleep && settings::text(status, "text") != "" { settings::text(status, "text") } else { settings::text(g, "label") }
-  let words = match settings::field(chats.value, "trouble") {
+  let said = if glyph.asleep && settings::text(status, "text") != "" { settings::text(status, "text") } else { label }
+  let words = match chats_trouble_of(chats.value) {
     _ if said == "" => ""
-    trouble if (match trouble { Some(codec::Json::Object(_)) => true, _ => false }) => sf::t("android-chat.home.stations.trouble", args=[("said", said), ("trouble", settings::text(trouble, "text"))])
-    _ => sf::t("android-chat.home.stations", args=[("said", said)])
+    Some((t, _)) => sf::t("android-chat.home.stations.trouble", args=[("said", said), ("trouble", t)])
+    None => sf::t("android-chat.home.stations", args=[("said", said)])
   }
   (glyph, words)
 }

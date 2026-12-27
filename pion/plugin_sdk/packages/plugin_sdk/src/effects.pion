@@ -100,13 +100,67 @@ pub fn Effects::emit_transcript(self : Effects, segment : Int64, text : String, 
   id
 }
 
+/// Raw frame text to write to the external runtime transport (`stdio`).
+pub fn Effects::runtime_io_write(self : Effects, data : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::RuntimeIoWrite(id, data))
+  id
+}
+
+/// Normalized `monoid-runtime-v1` event emitted by a `provider.runtime` adapter. `turn.ended` names the `turnId` of the
+/// `turn_start` it ends: the session takes no other turn until then.
+pub fn Effects::runtime_emit(self : Effects, event : proto::Json) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::RuntimeEmit(id, event))
+  id
+}
+
+/// Opens a streaming HTTP request for a `provider.runtime` plugin declaring `http_sse` and granted `capabilities.http`.
+/// A compatible 2xx response resolves to `AsyncResult::RuntimeHttpStreamOpened`; a non-2xx response or a 2xx non-SSE /
+/// HTML response resolves to `HttpResponse`.
+pub fn Effects::runtime_http_stream_open(
+  self : Effects,
+  method : String,
+  url : String,
+  headers : Array[proto::Header],
+  body : String,
+  secret_ref : String,
+) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::RuntimeHttpStreamOpen(id, method, url, headers, body, secret_ref, proto::BODY_UTF8))
+  id
+}
+
+/// Opens a streaming HTTP `POST` with a JSON body (`application/json`).
+pub fn Effects::runtime_http_stream_post_json(
+  self : Effects,
+  url : String,
+  body : proto::Json,
+  secret_ref : String,
+) -> Int64 {
+  self.runtime_http_stream_open(
+    "POST",
+    url,
+    [proto::Header::{ name: "Content-Type", value: "application/json" }],
+    proto::json_text(body),
+    secret_ref,
+  )
+}
+
+/// Closes an active runtime HTTP stream handle opened by `runtime_http_stream_open`.
+pub fn Effects::runtime_http_stream_close(self : Effects, stream : Int64) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::RuntimeHttpStreamClose(id, stream))
+  id
+}
+
 pub fn Effects::ws_close(self : Effects, conn : Int64) -> Int64 {
   let id = self.id()
   self.items.push(proto::Effect::WsClose(id, conn))
   id
 }
 
-/// A timer; the host fires `OP_CONNECT_TIMER` with the returned id after `delay_ms`.
+/// A timer; the host fires `OP_CONNECT_TIMER` (a chat's or a session's own timer op there) with the returned id after `delay_ms`.
 pub fn Effects::timer(self : Effects, delay_ms : Int64) -> Int64 {
   let id = self.id()
   self.items.push(proto::Effect::SetTimer(id, delay_ms))
@@ -128,6 +182,46 @@ pub fn Effects::kv_put(self : Effects, key : String, value : String) -> Int64 {
 pub fn Effects::kv_del(self : Effects, key : String) -> Int64 {
   let id = self.id()
   self.items.push(proto::Effect::KvDel(id, key))
+  id
+}
+
+/// Reads `key` of the calling chat's own store (a tool's, of an API of `v1.1` or later, or a `ChatPlugin`'s): what is kept there is
+/// kept by the host for this chat, sealed on disk, and goes as the chat is deleted or leaves the station. The answer is
+/// `kv_result`'s. No other chat's is ever read: the host alone knows which chat calls.
+pub fn Effects::chat_kv_get(self : Effects, key : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::ChatKvGet(id, key))
+  id
+}
+
+pub fn Effects::chat_kv_put(self : Effects, key : String, value : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::ChatKvPut(id, key, value))
+  id
+}
+
+pub fn Effects::chat_kv_del(self : Effects, key : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::ChatKvDel(id, key))
+  id
+}
+
+/// Wakes the agent of the chat this plugin is bound to with the manifest's own sentence `key`
+/// (`contributes.chat.wake`): a `ChatPlugin`'s, or its tools' as one takes in something new while it runs. One waiting
+/// for the agent already is that one. What came from outside is never said here: the agent reads it with the plugin's
+/// tools.
+pub fn Effects::chat_wake(self : Effects, key : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::ChatWake(id, key))
+  id
+}
+
+/// Shows the app of the member who bound the chat how it stands: `view`, in the plugin's own words and shape, at most
+/// `proto::MAX_CHAT_VIEW` bytes, in place of the one before. The host keeps it in memory alone, so a `ChatPlugin` shows it
+/// again as it starts. For a chat's API of `v1alpha2` or later.
+pub fn Effects::chat_show(self : Effects, view : proto::Json) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::ChatShow(id, view))
   id
 }
 
@@ -172,6 +266,29 @@ pub fn Effects::station_rpc(self : Effects, op : String, payload : proto::Json) 
   id
 }
 
+/// Asks after the person's own sign-in for `signin` secret `key` (a view's alone, from `v1alpha2`): the answer is
+/// `signin_result`'s. The host shows the sign-in itself, naming the plugin and the site.
+pub fn Effects::signin_status(self : Effects, key : String) -> Int64 {
+  self.signin(key, "status")
+}
+
+/// Has the person sign in for `signin` secret `key`, from a press alone: resumed once they did (`signin_result`), or
+/// failed with `signin_cancelled`, `signin_denied`, `signin_expired` or `signin_unavailable`.
+pub fn Effects::signin_begin(self : Effects, key : String) -> Int64 {
+  self.signin(key, "begin")
+}
+
+/// Signs the person out: their token for `key` is deleted from their device.
+pub fn Effects::signin_out(self : Effects, key : String) -> Int64 {
+  self.signin(key, "out")
+}
+
+fn Effects::signin(self : Effects, key : String, action : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::UiSignin(id, key, action))
+  id
+}
+
 /// Ends the call, to be resumed with every effect's result and `state` (non-empty). With no
 /// effects there is nothing to wait for: `Done(null)`.
 pub fn Effects::then(self : Effects, state : String) -> proto::InvokeResult {
@@ -204,6 +321,29 @@ pub fn http_result(results : Array[proto::AsyncResult], id : Int64) -> Option[(I
   for r in results {
     match r {
       proto::AsyncResult::HttpResponse(rid, status, _, body) => if rid == id { return Some((status, body)) }
+      _ => ()
+    }
+  }
+  None
+}
+
+/// The runtime HTTP stream opened for effect `id`: `(stream, status, headers)`; `None` when non-2xx, failed or absent.
+pub fn runtime_http_stream_opened(results : Array[proto::AsyncResult], id : Int64) -> Option[(Int64, Int, Array[proto::Header])] {
+  for r in results {
+    match r {
+      proto::AsyncResult::RuntimeHttpStreamOpened(rid, stream, status, hs) => if rid == id { return Some((stream, status, hs)) }
+      _ => ()
+    }
+  }
+  None
+}
+
+/// What a sign-in effect answered: whether the person is signed in, and whether this device can sign them in at all
+/// (a browser cannot). None when it failed or is absent.
+pub fn signin_result(results : Array[proto::AsyncResult], id : Int64) -> Option[(Bool, Bool)] {
+  for r in results {
+    match r {
+      proto::AsyncResult::RpcReply(rid, p) => if rid == id { return Some((proto::jbool(p, "signedIn") == Some(true), proto::jbool(p, "available") == Some(true))) }
       _ => ()
     }
   }

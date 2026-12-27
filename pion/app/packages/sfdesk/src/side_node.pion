@@ -285,10 +285,15 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
         parts.push(sfpages::NodePart::{ key: "stale-build-card", make: fn(p) { sfpages::stale_build_card_node(p, src) } })
       }
       match workspace() {
-        Some(w) =>
-        match sfpages::monoid_card_part(src, w.id, tips, on_page=false) {
-          Some(part) => parts.push(part)
-          Option::None => ()
+        Some(w) => {
+          match sfpages::monoid_card_part(src, w.id, tips, on_page=false) {
+            Some(part) => parts.push(part)
+            Option::None => ()
+          }
+          match sfpages::garden_ask_part(src, w.id, tips, on_page=false) {
+            Some(part) => parts.push(part)
+            Option::None => ()
+          }
         }
         Option::None => ()
       }
@@ -499,7 +504,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           }
         }
         let folders_on = fn() {
-          collections::opt_map(workspace(), fn(w) { w.id != "" && (settings::flag(sfbase::chats_topic(src, w.id).value, "folders") || sfbase::workspace_projects_on(src, w.id)) }).unwrap_or(false)
+          collections::opt_map(workspace(), fn(w) { w.id != "" && (sfbase::chats_folders_of(sfbase::chats_topic(src, w.id).value) || sfbase::workspace_projects_on(src, w.id)) }).unwrap_or(false)
         }
         let archive_panel_on = fn() {
           shown() == "archive"
@@ -528,7 +533,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         line.show(at_once=true, fn() { !sf::native_on() }, fn(k) {
           sf::icon_button_node(k, "search", fn() { sf::t("web-main.switcher.search") }, fn() {
             attention_set(false)
-            if !(sf::layout(k.window_w()) is sf::Layout::Small) || sf::native_able() { switcher_summoned() } else { sfpages::search_pressed() }
+            if wide_at(k.window_w()) { switcher_summoned() } else { sfpages::search_pressed() }
           }, tips=tips, size=sf::icon_button_side, icon_size=side_icon, radius=fn() { sf::comma_control_corner }, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
         }, loc="src/sfdesk/side_node.pion@stillfail")
       }

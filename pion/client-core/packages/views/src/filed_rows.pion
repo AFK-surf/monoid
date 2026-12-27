@@ -6,11 +6,9 @@
 // (`FiledAsk::pick`) is all that differs from a list made whole: a stub is never told to a page (`PersonalArcMade`).
 
 import "base_codec" as b
+import "core_bus"
 import "sql"
 import "store"
-
-/// The first field of a stub, which no row told to a page has.
-let FILED_STUB : String = "~filed"
 
 /// What a personal Arc list's filed chats are chosen by: its folders' rows as read (`rows`, one array while they stand),
 /// the folders' record (`doc`), the rows its window shows, and which rows the list keeps at all (`mine`, `hidden`,
@@ -37,7 +35,7 @@ fn FiledAsk::same(self : FiledAsk, other : FiledAsk) -> Bool {
 /// some were asked under too (`FiledChoice::named`), which the rows do not say.
 struct FiledPick {
   rows : Array[store::ArcApartRow]
-  stubs : Array[Option[b::Json]]
+  stubs : Array[Option[core_bus::TypedChatItem]]
   slim : Map[String, Int]
   named : Bool
 }
@@ -51,7 +49,7 @@ struct FiledPick {
 /// `chat` as it stands (`arc_folder_rows`), read again whenever that is not certain.
 struct FiledKept {
   mut rows : Array[store::ArcApartRow]
-  mut stubs : Array[Option[b::Json]]
+  mut stubs : Array[Option[core_bus::TypedChatItem]]
   mut asked : Option[FiledAsk]
   mut paging : String
   mut picked : Option[FiledPick]
@@ -79,24 +77,10 @@ fn FiledOver::none(self : FiledOver) -> Bool {
 
 /// A filed chat's row of its columns alone: its keys, its folder, and its state and mark as `build_listed_chat` makes
 /// them of a record its columns say all of (`store::ArcApartRow::whole` false): running, else unread as its viewer's.
-fn filed_stub(r : store::ArcApartRow) -> b::Json {
-  let out : Array[(String, b::Json)] = [
-    (FILED_STUB, b::json_bool(true)), ("id", b::json_str(r.id)), ("session", b::json_str(r.session.unwrap_or(r.id))),
-    ("station", b::json_str(r.station)),
-  ]
-  match r.thread { Some(t) => out.push(("thread", b::json_int64(t))); None => () }
-  if r.run != 0 {
-    out.push(("tone", b::json_str("busy")))
-    out.push(("state", b::json_str("run")))
-  } else if r.unread && r.mine {
-    out.push(("tone", b::json_str("done")))
-  }
-  out.push(("pinFolder", b::json_str(r.folder)))
-  b::json_obj(out)
-}
-
-fn is_filed_stub(row : b::Json) -> Bool {
-  match row { Obj(fs) => fs.length() > 0 && fs[0].0 == FILED_STUB; _ => false }
+fn filed_stub(r : store::ArcApartRow) -> core_bus::TypedChatItem {
+  let base = core_bus::TypedChatItem::empty(r.id, r.session.unwrap_or(r.id), r.station, "", "", false)
+  let (tone, state) = if r.run != 0 { (Some("busy"), Some("run")) } else if r.unread && r.mine { (Some("done"), None) } else { (None, None) }
+  core_bus::TypedChatItem::{ ..base, thread: r.thread, tone, state, pin_folder: Some(r.folder) }
 }
 
 /// Whether a stub of `x` is one of `y` too: all `filed_stub` reads, and the row's own identity.
@@ -106,13 +90,13 @@ fn stub_same(x : store::ArcApartRow, y : store::ArcApartRow) -> Bool {
 }
 
 /// The stubs of `rows`, those still good of the last ones kept; the rest are made as they are taken (`FiledPick::take`).
-fn FiledKept::stubs_of(self : FiledKept, rows : Array[store::ArcApartRow]) -> Array[Option[b::Json]] {
+fn FiledKept::stubs_of(self : FiledKept, rows : Array[store::ArcApartRow]) -> Array[Option[core_bus::TypedChatItem]] {
   if physical_equal(self.rows, rows) { return self.stubs }
-  let out : Array[Option[b::Json]] = []
+  let out : Array[Option[core_bus::TypedChatItem]] = []
   // (a row come or gone moves the ones after it by one: looked for where it was, then beside it)
   let mut shift = 0
   for i in 0..<rows.length() {
-    let mut found : Option[b::Json] = None
+    let mut found : Option[core_bus::TypedChatItem] = None
     for d in [shift, shift - 1, shift + 1] {
       let at = i + d
       if at < 0 || at >= self.rows.length() || !stub_same(self.rows[at], rows[i]) { continue }
@@ -127,7 +111,7 @@ fn FiledKept::stubs_of(self : FiledKept, rows : Array[store::ArcApartRow]) -> Ar
   out
 }
 
-fn stub_at(rows : Array[store::ArcApartRow], stubs : Array[Option[b::Json]], i : Int) -> b::Json {
+fn stub_at(rows : Array[store::ArcApartRow], stubs : Array[Option[core_bus::TypedChatItem]], i : Int) -> core_bus::TypedChatItem {
   match stubs[i] {
     Some(s) => s
     None => { let s = filed_stub(rows[i]); stubs[i] = Some(s); s }
@@ -247,7 +231,7 @@ fn folder_is_live(folders : b::Json, fid : String) -> Bool {
 /// The rows of each folder still to be stubs (their places in `rows`), as the rows that can be shown are taken out.
 struct FiledChoice {
   rows : Array[store::ArcApartRow]
-  stubs : Array[Option[b::Json]]
+  stubs : Array[Option[core_bus::TypedChatItem]]
   by : Map[String, Array[Int]]
   /// Whether a key was looked up (`named`).
   mut looked : Bool
@@ -313,7 +297,7 @@ fn FiledChoice::past(self : FiledChoice, at : Array[Int], by_hand : Array[b::Jso
   let out : Array[Int] = []
   for k in n..<ordered.length() {
     let row = ordered[k].row
-    match place.get(memo_key(j_str(row, "station"), j_str(row, "id"))) { Some(i) => out.push(i); None => () }
+    match place.get(memo_key(row.station, row.id)) { Some(i) => out.push(i); None => () }
   }
   out
 }

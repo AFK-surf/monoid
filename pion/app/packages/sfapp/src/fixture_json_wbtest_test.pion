@@ -10,15 +10,21 @@ test "a screen's JSON: its topics by name and params, its calls answered, its pa
     #|{"workspace": "ws1",
     #| "open": [{"page": "settings"}],
     #| "topics": [{"topic": {"topic": "notify"}, "value": {"on": true}},
-    #|            {"topic": {"topic": "chat", "station": "ws1/st1", "session": "s-c1"}, "value": {"title": "整理发布清单"}}],
+    #|            {"topic": {"topic": "chat", "station": "ws1/st1", "session": "s-c1"}, "value": {"title": "整理发布清单", "messages": [{"seq": 1, "outgoing": "", "text": "a"}, {"seq": 2, "outgoing": "o1", "text": "b"}]}}],
     #| "calls": [{"call": "draft.get", "params": {"key": "b"}, "ok": "B"}, {"call": "draft.get", "params": {"key": "a"}, "ok": "A"}]}
   ))
   if !(src.topic("notify", collections::ordered_map_new()).get().value == Some(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True)])))) { panic("assert_eq failed at fixture_json_wbtest.mbt:12") }
   let chat : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c1"))])
   if !(settings::text(src.topic("chat", chat).get().value, "title") == "整理发布清单") { panic("assert_eq failed at fixture_json_wbtest.mbt:14") }
+  // its messages by key, one list of them however often it is asked: drawn as the app draws a chat of its core's
+  let by_key = fn() { (src.topic_keyed)("chat", chat, "messages", ["seq", "outgoing"]) }
+  guard by_key() is Some(list) else { panic("no messages by key") }
+  if list.peek_keys() != ["[1,\"\"]", "[2,\"o1\"]"] { panic("keys " + list.peek_keys().join(" ")) }
+  if !(by_key() is Some(again) && physical_equal(list, again)) { panic("another list of the same messages") }
   // another chat's: none (a page that waits for it, as over a core that has not said it yet)
   chat.set("session", codec::Json::String("s-c2"))
   if !(src.topic("chat", chat).get().value is Option::None) { panic("assertion failed at fixture_json_wbtest.mbt:17: expected true") }
+  if by_key() is Some(_) { panic("messages of a chat not said") }
   let got : Array[Result[codec::Json, codec::Json]] = []
   (src.call)("draft.get", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a"))])), fn(r) { got.push(r) })
   // another's params: the first answer by its name

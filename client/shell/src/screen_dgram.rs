@@ -116,6 +116,12 @@ const PACE_EVERY: usize = 32;
 const PACE_BEFORE_MOST: Duration = Duration::from_millis(4);
 /// Loss rate below which a link is treated as a clean LAN (bypassing RS parity encoding when no recent burst loss).
 const CLEAN_LAN_LOSS: f64 = 0.001;
+/// Active path RTT above which a link is treated as WAN/metro and never eligible for clean-LAN zero-parity bypass.
+const CLEAN_LAN_RTT: Duration = Duration::from_millis(20);
+/// Cutoff on active path RTT used for receiver recovery timers: at `<= 180 ms`, interior NACK #1 arrives at
+/// `<= 185 ms` and narrowband tail NACK #1 (`tail_grace <= 45 ms`) arrives at `<= 225 ms < RTX_MAX_AGE (250 ms)`;
+/// above `180 ms`, NACK + RTX cannot reliably beat `RTX_MAX_AGE`, so the receiver falls back to baseline timers.
+const WAN_RTT_CAP: Duration = Duration::from_millis(180);
 /// Cooldown after observing loss >= `CLEAN_LAN_LOSS` before re-entering clean-LAN zero-parity bypass.
 const CLEAN_LAN_COOLDOWN: Duration = Duration::from_secs(5);
 /// How often the link's loss is read again for the parity a frame gets.
@@ -1194,6 +1200,84 @@ impl LossMeter {
     }
 }
 
+/// Active path's `(id, rtt)` from `(id, is_selected, is_relay, tx_datagrams, same_path_rtt)` tuples using the same
+/// selection priority as `chosen_way` (`iroh_ops.rs` / `station/native/mesh/src/lib.rs`). Never borrows a backup
+/// relay's RTT when a direct path is selected.
+fn pick_active_path<I: Copy>(paths: &[(I, bool, bool, u64, Option<Duration>)]) -> Option<(I, Option<Duration>)> {
+    if let Some(p) = paths.iter().find(|p| p.1) {
+        return Some((p.0, p.4));
+    }
+    if let Some((_, p)) = paths.iter().enumerate().filter(|(_, p)| p.3 > 0).max_by_key(|(i, p)| (!p.2, p.3, std::cmp::Reverse(*i))) {
+        return Some((p.0, p.4));
+    }
+    if paths.len() == 1 || (!paths.is_empty() && paths.iter().all(|p| !p.2)) {
+        return Some((paths[0].0, paths[0].4));
+    }
+    None
+}
+
+/// Applies an active-path RTT sample, retaining the previous RTT across transient `None` samples on the same
+/// `PathId` (e.g. `noq-proto` cross-path/stale-generation ACK resets) while clearing immediately on path switch.
+fn apply_rtt_sample<I: Copy + Eq>(cur_path: &mut Option<I>, cur_rtt: &mut Option<Duration>, sample: Option<(I, Option<Duration>)>) {
+    match sample {
+        Some((id, Some(r))) => {
+            *cur_path = Some(id);
+            *cur_rtt = Some(r);
+        }
+        Some((id, None)) => {
+            if *cur_path != Some(id) {
+                *cur_path = Some(id);
+                *cur_rtt = None;
+            }
+        }
+        None => {
+            *cur_path = None;
+            *cur_rtt = None;
+        }
+    }
+}
+
+fn conn_path_rtt(conn: &Connection) -> Option<(iroh::endpoint::PathId, Option<Duration>)> {
+    let paths: Vec<_> = conn
+        .paths()
+        .iter()
+        .map(|p| {
+            let s = p.stats();
+            (p.id(), p.is_selected(), p.is_relay(), s.udp_tx.datagrams, s.same_path_rtt)
+        })
+        .collect();
+    pick_active_path(&paths)
+}
+
+/// Rate-limited reader of the active path's RTT (sampled at most once per `LOSS_EVERY`).
+#[derive(Default)]
+struct RttMeter {
+    last: Option<Instant>,
+    path: Option<iroh::endpoint::PathId>,
+    rtt: Option<Duration>,
+}
+
+impl RttMeter {
+    fn current(&self) -> Option<Duration> {
+        self.rtt
+    }
+
+    #[cfg(test)]
+    fn set(&mut self, rtt: Option<Duration>, now: Instant) {
+        self.path = None;
+        self.rtt = rtt;
+        self.last = Some(now);
+    }
+
+    fn of(&mut self, conn: &Connection, now: Instant) -> Option<Duration> {
+        if self.last.is_none_or(|at| now.saturating_duration_since(at) >= LOSS_EVERY) {
+            apply_rtt_sample(&mut self.path, &mut self.rtt, conn_path_rtt(conn));
+            self.last = Some(now);
+        }
+        self.rtt
+    }
+}
+
 /// Target send deadline for shard `index` of a `total`-shard frame started at `start`.
 /// Small frames (`total <= PACE_SMALL`) return `None` (zero-delay direct send). Medium/large frames spread in
 /// micro-batches of `PACE_BATCH` shards across a linear budget capped at `PACE_MOST` (P-frame) or `PACE_MOST_KEY`
@@ -1248,6 +1332,7 @@ pub(crate) struct MediaOut {
     has_acked: Arc<AtomicBool>,
     prev_audio: Option<Vec<u8>>,
     loss: LossMeter,
+    rtt: RttMeter,
     /// Last time loss >= `CLEAN_LAN_LOSS` was observed, keeping parity armed during `CLEAN_LAN_COOLDOWN`.
     last_loss_at: Option<Instant>,
     /// What the receiving end says of the loss its frames have (None: not heard; an end from before says nothing).
@@ -1263,6 +1348,8 @@ pub(crate) struct MediaOut {
     pub(crate) lose: Option<(f64, u64)>,
     #[cfg(test)]
     pub(crate) assumed_loss: Option<f64>,
+    #[cfg(test)]
+    pub(crate) assumed_rtt: Option<Duration>,
     #[cfg(test)]
     pub(crate) no_parity: bool,
     /// A test's: as it was before the receiving end's reports (one parity shard on a clean link, the connection's
@@ -1308,6 +1395,7 @@ impl MediaOut {
             has_acked,
             prev_audio: None,
             loss: LossMeter::default(),
+            rtt: RttMeter::default(),
             last_loss_at: None,
             heard,
             ack_rx,
@@ -1317,6 +1405,8 @@ impl MediaOut {
             lose: None,
             #[cfg(test)]
             assumed_loss: None,
+            #[cfg(test)]
+            assumed_rtt: None,
             #[cfg(test)]
             no_parity: false,
             #[cfg(test)]
@@ -1351,6 +1441,7 @@ impl MediaOut {
 
     /// Frame-aware effective loss rate:
     /// - Before at least one frame has been ACKed (`!has_acked`), never bypass RS parity.
+    /// - On WAN/metro paths (`rtt > CLEAN_LAN_RTT`), never bypass RS parity, without arming `last_loss_at`.
     /// - Recovery keyframes (`key && video_seq > 0`) always keep baseline minimum parity and arm the 5 s cooldown.
     pub(crate) fn effective_loss_for_frame(&mut self, now: Instant, raw_loss: f64, key: bool) -> f64 {
         if key && self.video_seq > 0 {
@@ -1358,7 +1449,7 @@ impl MediaOut {
             return raw_loss.max(CLEAN_LAN_LOSS);
         }
         let eff = self.effective_loss(now, raw_loss);
-        if !self.has_acked.load(Ordering::Acquire) {
+        if !self.has_acked.load(Ordering::Acquire) || self.rtt.current().is_some_and(|r| r > CLEAN_LAN_RTT) {
             eff.max(CLEAN_LAN_LOSS)
         } else {
             eff
@@ -1514,6 +1605,11 @@ impl MediaOut {
             return None;
         };
         let now = Instant::now();
+        self.rtt.of(&self.conn, now);
+        #[cfg(test)]
+        if let Some(r) = self.assumed_rtt {
+            self.rtt.set(Some(r), now);
+        }
         let key = video && body[0] & 1 == 1;
         // (the larger of the connection's counters, which miss a datagram lost, and what the receiving end says)
         let raw_loss = self.loss.of(&self.conn).max(self.heard.as_ref().map_or(0.0, |h| h.loss.at(now)));
@@ -1817,33 +1913,31 @@ impl Block {
         (0..self.top.min(self.k)).filter(|&i| self.shards[i].is_none()).count()
     }
 
-    /// RS-aware NACK gating: when `m > 0` and no later block/frame has arrived, missing `<= m` shards can be
-    /// recovered in 0 RTT once the block's parity shards arrive, so do not fire premature NACKs.
-    fn nack_allowed(&self, has_later: bool) -> bool {
-        if self.data.is_some() || self.have >= self.k || self.nack_sent >= NACK_MAX_PER_BLOCK {
-            return false;
-        }
-        if self.m > 0 && !has_later {
-            return self.missing_below_top() > self.m;
-        }
-        true
+    fn nack_allowed(&self) -> bool {
+        self.data.is_none() && self.have < self.k && self.nack_sent < NACK_MAX_PER_BLOCK
     }
 
-    fn nack_due(&self, has_later: bool, tail_grace: Duration) -> Option<Instant> {
-        if !self.nack_allowed(has_later) {
+    fn nack_due(&self, has_later: bool, tail_grace: Duration, nack_retry: Duration) -> Option<Instant> {
+        if !self.nack_allowed() {
             return None;
         }
+        // RS-aware NACK gating: when `m > 0` and no later block/frame has arrived and `<= m` gaps exist
+        // below `top`, in-flight parity shards can recover the block in 0 RTT. Defer until `last_at + tail_grace`
+        // instead of firing at `gap + NACK_GRACE`, then NACK if still incomplete.
+        let rs_wait = self.m > 0 && !has_later && self.missing_below_top() <= self.m;
         if self.nack_sent > 0 {
             return self.nack_last.map(|at| {
-                let retry = at + NACK_RETRY;
-                if self.gap_since.is_none() && !has_later {
+                let retry = at + nack_retry;
+                if (self.gap_since.is_none() || rs_wait) && !has_later {
                     retry.max(self.last_at + tail_grace)
                 } else {
                     retry
                 }
             });
         }
-        if let Some(gap) = self.gap_since {
+        if rs_wait {
+            Some(self.last_at + tail_grace)
+        } else if let Some(gap) = self.gap_since {
             Some(gap + NACK_GRACE)
         } else if has_later {
             Some(self.last_at + NACK_GRACE)
@@ -1960,9 +2054,9 @@ impl Pending {
         (self.block_whole(h.block as usize, now, count), inter_shard)
     }
 
-    fn nack_in_flight(&self, now: Instant) -> bool {
+    fn nack_in_flight(&self, now: Instant, nack_wait_max: Duration) -> bool {
         self.blocks.iter().flatten().any(|b| {
-            b.data.is_none() && b.nack_last.is_some_and(|at| now.saturating_duration_since(at) < NACK_WAIT_MAX)
+            b.data.is_none() && b.nack_last.is_some_and(|at| now.saturating_duration_since(at) < nack_wait_max)
         })
     }
 
@@ -2083,6 +2177,8 @@ pub(crate) struct MediaIn {
     pub(crate) counts: Counts,
     /// The shards missing of the frames had or let go since the loss was last said (`take_report`).
     pub(crate) loss: LossCount,
+    /// Rate-limited active-path RTT sample scaling NACK/reassembly timers on WAN links.
+    rtt: RttMeter,
     /// The time last told (a datagram's, a tick's): when what is let go between is counted.
     clock: Option<Instant>,
     /// EWMA of observed video shard arrival span / reorder wait in microseconds, driving adaptive `gap_wait()`.
@@ -2132,6 +2228,7 @@ impl MediaIn {
             last_video_epoch: None,
             counts: Counts::default(),
             loss: LossCount::default(),
+            rtt: RttMeter::default(),
             clock: None,
             jitter_us: 0.0,
             inter_shard_us: 0.0,
@@ -2152,6 +2249,73 @@ impl MediaIn {
     #[allow(dead_code)] // Used by stillfail-shell (client side); station's stillfail-mesh only sends KIND_CAPS.
     pub(crate) fn set_peer_pointer_cap(&mut self, cap: Arc<AtomicBool>) {
         self.peer_pointer_cap = Some(cap);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rtt(&mut self, rtt: Option<Duration>) {
+        self.rtt.path = None;
+        self.rtt.rtt = rtt;
+    }
+
+    fn rtt_eff(&self) -> Duration {
+        if !self.peer_nack_cap {
+            return Duration::ZERO;
+        }
+        match self.rtt.current() {
+            Some(r) if r <= WAN_RTT_CAP => r,
+            _ => Duration::ZERO,
+        }
+    }
+
+    fn nack_rtt_budget(&self) -> Duration {
+        let rtt = self.rtt_eff();
+        rtt + (rtt / 3).max(Duration::from_millis(25))
+    }
+
+    /// RTT-scaled retry interval before issuing a second NACK for the same block (LAN baseline: 25 ms).
+    pub(crate) fn nack_retry(&self) -> Duration {
+        let rtt = self.rtt_eff();
+        NACK_RETRY.max(rtt + (rtt / 4).max(Duration::from_millis(10)))
+    }
+
+    /// RTT-scaled maximum wait for an in-flight NACK before falling back to `give_up` (LAN baseline: 55 ms).
+    pub(crate) fn nack_wait_max(&self) -> Duration {
+        NACK_WAIT_MAX.max(self.nack_rtt_budget())
+    }
+
+    /// RTT-scaled gap wait while a NACK is in flight (LAN baseline: 45 ms).
+    pub(crate) fn nack_gap_wait(&self) -> Duration {
+        GAP_WAIT_MAX.max(self.nack_rtt_budget())
+    }
+
+    /// RTT-scaled inactivity timeout for an incomplete head frame (LAN baseline: 80 ms).
+    pub(crate) fn stale(&self) -> Duration {
+        STALE.max(self.rtt_eff() + Duration::from_millis(60))
+    }
+
+    /// RTT-scaled hard upper bound for an incomplete frame (P-frame LAN baseline: 120 ms; keyframe: 400 ms).
+    pub(crate) fn stale_max(&self, key: bool) -> Duration {
+        if key {
+            STALE_MAX_KEY
+        } else {
+            STALE_MAX.max(self.stale() + Duration::from_millis(40))
+        }
+    }
+
+    /// Maximum frames allowed ahead of `next` before giving up (4 on LAN/without an in-flight NACK; `WINDOW - 2`
+    /// while a NACK is in flight on a WAN link so 120 fps streams survive a full RTT).
+    pub(crate) fn max_ahead(&self, has_nack: bool) -> u32 {
+        if has_nack && self.nack_gap_wait() > GAP_WAIT_MAX {
+            (WINDOW - 2) as u32
+        } else {
+            4
+        }
+    }
+
+    /// Maximum frames ahead of `next` eligible for proactive NACK (LAN baseline: 2; scales with WAN hold window
+    /// so a second loss inside `next + 3 .. next + max_ahead` starts RTX before `next` completes).
+    pub(crate) fn nack_lookahead(&self) -> u32 {
+        self.max_ahead(true).saturating_sub(2).max(2)
     }
 
     /// Adaptive reorder/gap wait: `GAP_WAIT_MIN` (12 ms) on a clean link, expanding up to `GAP_WAIT_MAX` (45 ms)
@@ -2403,17 +2567,23 @@ impl MediaIn {
         }
         let next = self.video.last.wrapping_add(1);
         let gap_wait = self.gap_wait();
+        let nack_wait_max = self.nack_wait_max();
+        let nack_gap_wait = self.nack_gap_wait();
+        let stale = self.stale();
+        let stale_max_p = self.stale_max(false);
+        let stale_max_k = self.stale_max(true);
         let next_p = self.video.pending.get(&next);
-        let has_nack = next_p.is_some_and(|p| p.nack_in_flight(now));
-        let eff_gap_wait = if has_nack { gap_wait.max(GAP_WAIT_MAX) } else { gap_wait };
-        let stale_max = |p: &Pending| if p.key { STALE_MAX_KEY } else { STALE_MAX };
+        let has_nack = next_p.is_some_and(|p| p.nack_in_flight(now, nack_wait_max));
+        let eff_gap_wait = if has_nack { gap_wait.max(nack_gap_wait) } else { gap_wait };
+        let max_ahead = self.max_ahead(has_nack);
+        let stale_max = |p: &Pending| if p.key { stale_max_k } else { stale_max_p };
         let next_active = next_p.is_some_and(|p| {
-            (now.saturating_duration_since(p.last_activity) < eff_gap_wait || p.nack_in_flight(now))
+            (now.saturating_duration_since(p.last_activity) < eff_gap_wait || p.nack_in_flight(now, nack_wait_max))
                 && now.saturating_duration_since(p.first) < stale_max(p)
         });
         let after = self.video.pending.iter().filter(|(s, p)| **s > next && p.whole.is_some()).map(|(s, p)| (*s, p.whole.as_ref().unwrap().1)).last();
         match after {
-            Some((s, _)) if s > next.wrapping_add(4) => self.give_up(),
+            Some((s, _)) if s > next.saturating_add(max_ahead) => self.give_up(),
             Some((s, at)) if s >= next.wrapping_add(2) => {
                 if !next_active {
                     self.give_up();
@@ -2435,7 +2605,7 @@ impl MediaIn {
             None => {
                 self.wait_from = None;
                 if next_p.is_some_and(|p| {
-                    now.saturating_duration_since(p.last_activity) >= STALE
+                    now.saturating_duration_since(p.last_activity) >= stale
                         || now.saturating_duration_since(p.first) >= stale_max(p)
                 }) {
                     self.give_up();
@@ -2504,18 +2674,24 @@ impl MediaIn {
             };
         }
         let gap_wait = self.gap_wait();
+        let nack_wait_max = self.nack_wait_max();
         let next = self.video.last.wrapping_add(1);
         let next_p = self.video.pending.get(&next).filter(|p| p.whole.is_none());
-        let has_nack = self.clock.is_some_and(|now| next_p.is_some_and(|p| p.nack_in_flight(now)));
-        let eff_gap_wait = if has_nack { gap_wait.max(GAP_WAIT_MAX) } else { gap_wait };
+        let has_nack = self.clock.is_some_and(|now| next_p.is_some_and(|p| p.nack_in_flight(now, nack_wait_max)));
+        let eff_gap_wait = if has_nack { gap_wait.max(self.nack_gap_wait()) } else { gap_wait };
         let nack_expire = next_p.and_then(|p| {
             p.blocks
                 .iter()
                 .flatten()
                 .filter(|b| b.data.is_none())
-                .filter_map(|b| b.nack_last.map(|at| at + NACK_WAIT_MAX))
+                .filter_map(|b| b.nack_last.map(|at| at + nack_wait_max))
                 .max()
         });
+        let ahead_expire = if has_nack && self.video.pending.iter().any(|(s, p)| *s > next.saturating_add(4) && p.whole.is_some()) {
+            nack_expire
+        } else {
+            None
+        };
         let wait = self.wait_from.map(|w| {
             let base = w + eff_gap_wait;
             if has_nack {
@@ -2539,14 +2715,14 @@ impl MediaIn {
             None
         };
         let stale = next_p.map(|p| {
-            let hard = p.first + if p.key { STALE_MAX_KEY } else { STALE_MAX };
+            let hard = p.first + self.stale_max(p.key);
             if has_after && !p.key {
                 hard
             } else {
-                (p.last_activity + STALE).min(hard)
+                (p.last_activity + self.stale()).min(hard)
             }
         });
-        [wait, active_expire, stale, self.first_frame.map(|(_, at)| at)].into_iter().flatten().min()
+        [wait, active_expire, ahead_expire, stale, self.first_frame.map(|(_, at)| at)].into_iter().flatten().min()
     }
 
     /// Earliest time `take_nacks` should be called for any incomplete video block when the peer supports `FLAG_NACK`.
@@ -2557,6 +2733,8 @@ impl MediaIn {
         let next = self.video.last.wrapping_add(1);
         let max_seq = self.video.pending.keys().next_back().copied().unwrap_or(0);
         let tail_grace = self.tail_grace();
+        let nack_retry = self.nack_retry();
+        let nack_lookahead = self.nack_lookahead();
         let mut earliest: Option<Instant> = None;
         for (&s, p) in &self.video.pending {
             if p.whole.is_some() || s <= self.video.last {
@@ -2566,14 +2744,14 @@ impl MediaIn {
                 if !p.key {
                     continue;
                 }
-            } else if s > next.wrapping_add(2) && !p.key {
+            } else if s > next.saturating_add(nack_lookahead) && !p.key {
                 continue;
             }
             let has_later_frame = max_seq > s;
             for (bi, b) in p.blocks.iter().enumerate() {
                 let Some(block) = b else { continue };
                 let has_later_block = p.blocks[bi + 1..].iter().any(Option::is_some);
-                if let Some(due) = block.nack_due(has_later_frame || has_later_block, tail_grace) {
+                if let Some(due) = block.nack_due(has_later_frame || has_later_block, tail_grace, nack_retry) {
                     earliest = Some(earliest.map_or(due, |e| e.min(due)));
                 }
             }
@@ -2606,6 +2784,8 @@ impl MediaIn {
         let next = self.video.last.wrapping_add(1);
         let max_seq = self.video.pending.keys().next_back().copied().unwrap_or(0);
         let tail_grace = self.tail_grace();
+        let nack_retry = self.nack_retry();
+        let nack_lookahead = self.nack_lookahead();
         let mut out = Vec::new();
         for (&s, p) in &mut self.video.pending {
             if self.nack_times.len() >= NACK_RATE_MAX {
@@ -2618,7 +2798,7 @@ impl MediaIn {
                 if !p.key {
                     continue;
                 }
-            } else if s > next.wrapping_add(2) && !p.key {
+            } else if s > next.saturating_add(nack_lookahead) && !p.key {
                 continue;
             }
             let has_later_frame = max_seq > s;
@@ -2630,7 +2810,7 @@ impl MediaIn {
                 let has_later_block = p.blocks[bi + 1..].iter().any(Option::is_some);
                 let Some(block) = p.blocks[bi].as_mut() else { continue };
                 let has_later = has_later_frame || has_later_block;
-                let Some(due) = block.nack_due(has_later, tail_grace) else { continue };
+                let Some(due) = block.nack_due(has_later, tail_grace, nack_retry) else { continue };
                 if now < due {
                     continue;
                 }
@@ -2660,8 +2840,9 @@ impl MediaIn {
             if !self.want_keyframe && self.asked_keyframe.is_some_and(|at| now.duration_since(at) >= KEYFRAME_RETRY) {
                 // Count any timed-out incomplete keyframe shards into `self.loss` immediately so the peer
                 // raises FEC parity instead of retrying with zero parity.
+                let stale = self.stale();
                 retain_counted(&mut self.video.pending, &mut self.loss, now, |_, p| {
-                    p.whole.is_some() || now.saturating_duration_since(p.last_activity) < STALE
+                    p.whole.is_some() || now.saturating_duration_since(p.last_activity) < stale
                 });
                 self.want_keyframe = true;
             }
@@ -2674,10 +2855,11 @@ impl MediaIn {
         }
         // If an incomplete keyframe at the head of the stream went stale, count its missing shards immediately.
         let next = self.video.last.wrapping_add(1);
+        let stale = self.stale();
         let stale_key = self.video.pending.get(&next).is_some_and(|p| {
             p.key
                 && p.whole.is_none()
-                && (now.saturating_duration_since(p.last_activity) >= STALE
+                && (now.saturating_duration_since(p.last_activity) >= stale
                     || now.saturating_duration_since(p.first) >= STALE_MAX_KEY)
         });
         if stale_key {
@@ -2995,6 +3177,7 @@ impl MediaRx {
 
     /// Advances receiver timers and transmits any due `KIND_NACK` and `KIND_REPORT` datagrams.
     pub(crate) fn tick(&mut self, now: Instant) {
+        self.media.rtt.of(&self._route.demux.conn, now);
         self.media.tick(now);
         self.flush_nacks(now);
         if let Some(report) = self.media.take_report(now) {
@@ -3007,7 +3190,10 @@ impl MediaRx {
     /// Every datagram waiting taken in.
     pub(crate) fn take_waiting(&mut self, first: Option<Bytes>, now: Instant) {
         match first {
-            Some(d) => self.media.datagram(&d, now),
+            Some(d) => {
+                self.media.rtt.of(&self._route.demux.conn, now);
+                self.media.datagram(&d, now);
+            }
             None => self.rx_done = true,
         }
         while let Ok(d) = self.rx.try_recv() {
@@ -4757,7 +4943,7 @@ mod tests {
         // Drop only 1 data shard (<= m=1): receive shards 0 and 2 (gap of 1).
         rs_gate.datagram(&rs_frames[0][0], ms(0));
         rs_gate.datagram(&rs_frames[0][2], ms(1));
-        assert_eq!(rs_gate.nack_deadline(), None, "missing <= m without later frame must not schedule NACK");
+        assert_eq!(rs_gate.nack_deadline(), Some(ms(1) + NACK_TAIL_GRACE_MIN), "missing <= m defers NACK until last_at + tail_grace");
         assert!(rs_gate.take_nacks(ms(20)).is_empty());
         // Drop a second data shard (> m=1): receive shard 4 (shards 1 and 3 missing -> 2 > m=1).
         // `gap_since` was recorded at ms(1) when shard 2 first created the gap -> due at ms(1) + NACK_GRACE = ms(6).
@@ -4778,7 +4964,7 @@ mod tests {
         );
         rs_later.datagram(&rs_frames2[0][0], ms(0));
         rs_later.datagram(&rs_frames2[0][2], ms(1));
-        assert_eq!(rs_later.nack_deadline(), None);
+        assert_eq!(rs_later.nack_deadline(), Some(ms(1) + NACK_TAIL_GRACE_MIN));
         // Frame 2 arrives -> has_later = true -> frame 1 can now NACK!
         rs_later.datagram(&rs_frames2[1][0], ms(16));
         assert!(rs_later.nack_deadline().is_some());
@@ -5245,5 +5431,666 @@ mod tests {
 
         a.close().await;
         b.close().await;
+    }
+
+    #[test]
+    fn wan_73ms_pframe_loss_and_tail_keyframe_recover() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+
+        // 1. 60 fps P-frame (seq=2) losing 1 or 2 shards while seq=3..8 arrive during 73 ms RTT RTX flight (t=78 ms).
+        for drop_shards in [vec![1usize], vec![1usize, 2usize]] {
+            let mut media = MediaIn::new(81, false);
+            media.set_rtt(Some(Duration::from_millis(73)));
+            stream_at(&mut media, &config(1), t0);
+            let frames: Vec<(u8, bool, Vec<u8>)> = (0..8)
+                .map(|i| (FRAME_VIDEO, i == 0, video_body(i == 0, i as u64, 4_000, i as u8)))
+                .collect();
+            let sent = send(81, &frames, 1, 0.0);
+            for d in &sent[0] {
+                media.datagram(d, ms(0));
+            }
+            assert_eq!(given(&mut media).len(), 1);
+            for (i, d) in sent[1].iter().enumerate() {
+                if !drop_shards.contains(&i) {
+                    media.datagram(d, ms(0));
+                }
+            }
+            // NACK #1 fires at t=5 ms with all missing indices.
+            let nacks = media.take_nacks(ms(5));
+            assert_eq!(nacks.len(), 1, "NACK #1 should fire at NACK_GRACE");
+            let (_, nack_seq, _, missing) = nack_of(&nacks[0]).unwrap();
+            assert_eq!(nack_seq, 2);
+            assert_eq!(missing.len(), drop_shards.len());
+            // No premature NACK #2 at t=30 ms (before NACK #1 reaches sender on 73 ms RTT).
+            assert!(media.take_nacks(ms(30)).is_empty(), "must not fire duplicate NACK #2 at t=30 ms on 73 ms RTT");
+            // seq=3..8 arrive at 60 fps during RTX flight (up to 6 frames ahead, within max_ahead(true) == 8).
+            for (idx, at_ms) in [(2usize, 16u64), (3, 32), (4, 48), (5, 64), (6, 70), (7, 75)] {
+                for d in &sent[idx] {
+                    media.datagram(d, ms(at_ms));
+                }
+                media.tick(ms(at_ms));
+                assert_eq!(media.counts.given_up, 0, "must stay alive at t={at_ms} ms with {} dropped", drop_shards.len());
+            }
+            // RTX for missing shard(s) returns at t=78 ms (5 ms grace + 73 ms RTT).
+            for &idx in &drop_shards {
+                let mut rtx = sent[1][idx].clone();
+                rtx[1] |= FLAG_RTX;
+                media.datagram(&rtx, ms(78));
+            }
+            assert_eq!(media.counts.given_up, 0, "P-frame must not give up while 73 ms RTX is in flight");
+            assert_eq!(media.counts.keyframes, 0, "must not trigger keyframe recovery");
+            assert_eq!(given(&mut media).len(), 7, "seq=2..8 must all deliver after RTX arrives");
+        }
+
+        // 2. Incomplete head keyframe losing tail shard (tail_grace=20 ms, RTX at t=93 ms > old 80 ms STALE).
+        let mut mk = MediaIn::new(82, false);
+        mk.set_rtt(Some(Duration::from_millis(73)));
+        stream_at(&mut mk, &config(1), t0);
+        let kframes = vec![(FRAME_VIDEO, true, video_body(true, 1, 4_000, 9))];
+        let ksent = send(82, &kframes, 1, 0.0);
+        let last = ksent[0].len() - 1;
+        for d in &ksent[0][..last] {
+            mk.datagram(d, ms(0));
+        }
+        assert_eq!(mk.take_nacks(ms(20)).len(), 1, "tail NACK #1 should fire at tail_grace=20 ms");
+        assert!(mk.take_nacks(ms(45)).is_empty(), "must not retry tail NACK before nack_retry on 73 ms RTT");
+        mk.tick(ms(80));
+        assert_eq!(mk.counts.given_up, 0, "head keyframe must survive past 80 ms while 73 ms tail RTX is in flight");
+        let mut krtx = ksent[0][last].clone();
+        krtx[1] |= FLAG_RTX;
+        mk.datagram(&krtx, ms(93));
+        assert_eq!(mk.counts.given_up, 0);
+        assert_eq!(mk.counts.keyframes, 0);
+        assert_eq!(given(&mut mk).len(), 1, "head keyframe must recover after tail RTX arrives at t=93 ms");
+    }
+
+    #[test]
+    fn rtt_budget_table_and_invariants() {
+        let lan_and_wan: [Option<Duration>; 9] = [
+            None,
+            Some(Duration::from_millis(0)),
+            Some(Duration::from_millis(5)),
+            Some(Duration::from_millis(15)),
+            Some(Duration::from_millis(20)),
+            Some(Duration::from_millis(40)),
+            Some(Duration::from_millis(73)),
+            Some(Duration::from_millis(120)),
+            Some(Duration::from_millis(180)),
+        ];
+        let mut media = MediaIn::new(83, false);
+        media.peer_nack_cap = true;
+        let mut prev = (Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, 0u32, 0u32);
+        for sample in lan_and_wan {
+            media.set_rtt(sample);
+            let nr = media.nack_retry();
+            let ngw = media.nack_gap_wait();
+            let nwm = media.nack_wait_max();
+            let st = media.stale();
+            let sm = media.stale_max(false);
+            let smk = media.stale_max(true);
+            let ma = media.max_ahead(true);
+            let nl = media.nack_lookahead();
+            assert_eq!(media.max_ahead(false), 4);
+            assert!(nr < nwm, "nack_retry {nr:?} < nack_wait_max {nwm:?} for rtt={sample:?}");
+            assert!(ngw <= nwm, "nack_gap_wait {ngw:?} <= nack_wait_max {nwm:?} for rtt={sample:?}");
+            assert!(nwm <= st, "nack_wait_max {nwm:?} <= stale {st:?} for rtt={sample:?}");
+            assert!(st < sm, "stale {st:?} < stale_max(P) {sm:?} for rtt={sample:?}");
+            assert!(sm < smk, "stale_max(P) {sm:?} < STALE_MAX_KEY {smk:?} for rtt={sample:?}");
+            assert_eq!(smk, STALE_MAX_KEY);
+            assert!(ma >= 4 && ma <= (WINDOW - 2) as u32, "max_ahead {ma} out of range for rtt={sample:?}");
+            assert!(nl >= 2 && nl <= ma, "nack_lookahead {nl} out of range for rtt={sample:?}");
+            // Monotonic non-decreasing across ordered RTT inputs up to WAN_RTT_CAP.
+            assert!(nr >= prev.0 && ngw >= prev.1 && nwm >= prev.2 && st >= prev.3 && sm >= prev.4 && ma >= prev.5 && nl >= prev.6);
+            prev = (nr, ngw, nwm, st, sm, ma, nl);
+            if sample.is_none_or(|r| r <= Duration::from_millis(15)) {
+                assert_eq!(nr, NACK_RETRY);
+                assert_eq!(ngw, GAP_WAIT_MAX);
+                assert_eq!(nwm, NACK_WAIT_MAX);
+                assert_eq!(st, STALE);
+                assert_eq!(sm, STALE_MAX);
+                assert_eq!(ma, 4);
+                assert_eq!(nl, 2);
+            }
+        }
+        // At 180 ms cap: interior/tail NACK #1 arrives before RTX_MAX_AGE (250 ms).
+        media.set_rtt(Some(Duration::from_millis(180)));
+        assert_eq!(media.nack_wait_max(), Duration::from_millis(240));
+        assert_eq!(media.stale(), Duration::from_millis(240));
+        assert_eq!(media.stale_max(false), Duration::from_millis(280));
+        assert_eq!(media.max_ahead(true), (WINDOW - 2) as u32);
+        assert_eq!(media.nack_lookahead(), (WINDOW - 4) as u32);
+
+        // Above WAN_RTT_CAP: cutoff (NOT clamp) falls back to exact LAN baseline budgets.
+        for over_ms in [Some(Duration::from_millis(181)), Some(Duration::from_millis(260)), Some(Duration::from_millis(500)), Some(Duration::MAX)] {
+            media.set_rtt(over_ms);
+            assert_eq!(media.nack_retry(), NACK_RETRY, "cutoff failed for {over_ms:?}");
+            assert_eq!(media.nack_gap_wait(), GAP_WAIT_MAX, "cutoff failed for {over_ms:?}");
+            assert_eq!(media.nack_wait_max(), NACK_WAIT_MAX, "cutoff failed for {over_ms:?}");
+            assert_eq!(media.stale(), STALE, "cutoff failed for {over_ms:?}");
+            assert_eq!(media.stale_max(false), STALE_MAX, "cutoff failed for {over_ms:?}");
+            assert_eq!(media.max_ahead(true), 4, "cutoff failed for {over_ms:?}");
+            assert_eq!(media.nack_lookahead(), 2, "cutoff failed for {over_ms:?}");
+        }
+
+        // Without FLAG_NACK (`!peer_nack_cap`), receiver MUST keep baseline LAN budgets even at 73/180 ms RTT.
+        media.peer_nack_cap = false;
+        for rtt_ms in [73u64, 180u64] {
+            media.set_rtt(Some(Duration::from_millis(rtt_ms)));
+            assert_eq!(media.nack_retry(), NACK_RETRY);
+            assert_eq!(media.nack_gap_wait(), GAP_WAIT_MAX);
+            assert_eq!(media.nack_wait_max(), NACK_WAIT_MAX);
+            assert_eq!(media.stale(), STALE);
+            assert_eq!(media.stale_max(false), STALE_MAX);
+            assert_eq!(media.max_ahead(true), 4);
+            assert_eq!(media.nack_lookahead(), 2);
+        }
+    }
+
+    #[test]
+    fn pick_path_rtt_and_rtt_meter_rate_limiting() {
+        let d = |ms: u64| Some(Duration::from_millis(ms));
+        let pick_rtt = |ps: &[(u32, bool, bool, u64, Option<Duration>)]| pick_active_path(ps).and_then(|(_, r)| r);
+        // Selected direct with RTT wins over backup relay.
+        assert_eq!(pick_rtt(&[(1, false, true, 100, d(150)), (2, true, false, 10, d(22))]), d(22));
+        // Selected direct with None RTT must NOT borrow backup relay's RTT.
+        assert_eq!(pick_rtt(&[(2, true, false, 10, None), (1, false, true, 100, d(150))]), None);
+        // Unmarked selection picks busiest direct over relay.
+        assert_eq!(pick_rtt(&[(1, false, true, 500, d(150)), (2, false, false, 5, d(18)), (3, false, false, 20, d(35))]), d(35));
+        // Unmarked with only relays picks busiest relay.
+        assert_eq!(pick_rtt(&[(1, false, true, 5, d(120)), (2, false, true, 50, d(90))]), d(90));
+        // Single relay with zero tx.
+        assert_eq!(pick_rtt(&[(1, false, true, 0, d(80))]), d(80));
+        // Multiple paths all zero tx with a relay -> None.
+        assert_eq!(pick_rtt(&[(1, false, false, 0, d(10)), (2, false, true, 0, d(80))]), None);
+        // Empty paths -> None.
+        assert_eq!(pick_rtt(&[]), None);
+
+        // Sticky same-path RTT across transient None, immediate clear/update on path switch.
+        let mut cur_path: Option<u32> = None;
+        let mut cur_rtt: Option<Duration> = None;
+        apply_rtt_sample(&mut cur_path, &mut cur_rtt, Some((1, d(73))));
+        assert_eq!((cur_path, cur_rtt), (Some(1), d(73)));
+        apply_rtt_sample(&mut cur_path, &mut cur_rtt, Some((1, None)));
+        assert_eq!((cur_path, cur_rtt), (Some(1), d(73)), "same path None must retain last RTT");
+        apply_rtt_sample(&mut cur_path, &mut cur_rtt, Some((2, None)));
+        assert_eq!((cur_path, cur_rtt), (Some(2), None), "path switch to None must clear RTT");
+        apply_rtt_sample(&mut cur_path, &mut cur_rtt, Some((2, d(150))));
+        assert_eq!((cur_path, cur_rtt), (Some(2), d(150)));
+        apply_rtt_sample(&mut cur_path, &mut cur_rtt, Some((3, d(5))));
+        assert_eq!((cur_path, cur_rtt), (Some(3), d(5)), "path switch to new RTT must update immediately");
+        apply_rtt_sample(&mut cur_path, &mut cur_rtt, None);
+        assert_eq!((cur_path, cur_rtt), (None, None), "no active path must clear state");
+
+        // Verify RttMeter::of caches for LOSS_EVERY and refreshes once LOSS_EVERY elapses.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            use iroh::endpoint::presets::Minimal;
+            use iroh::{Endpoint, EndpointAddr, RelayMode};
+
+            let alpn = b"stillfail-rtt-meter".to_vec();
+            let a = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+            let b = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(vec![alpn.clone()]).bind().await.unwrap();
+            let port = b.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+            let addr = EndpointAddr::new(b.id()).with_ip_addr(std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+            let take = tokio::spawn({
+                let b = b.clone();
+                async move { b.accept().await.unwrap().await.unwrap() }
+            });
+            let conn = a.connect(addr, &alpn).await.unwrap();
+            let _station = take.await.unwrap();
+            let mut meter = RttMeter::default();
+            let t0 = Instant::now();
+            let initial = conn_path_rtt(&conn).and_then(|(_, r)| r);
+            let sentinel = Some(Duration::from_millis(777));
+            meter.set(sentinel, t0);
+            assert_eq!(meter.of(&conn, t0 + Duration::from_millis(50)), sentinel, "must stay cached before LOSS_EVERY");
+            assert_eq!(meter.of(&conn, t0 + LOSS_EVERY - Duration::from_millis(1)), sentinel);
+            assert_eq!(meter.of(&conn, t0 + LOSS_EVERY), initial, "must refresh at LOSS_EVERY");
+            assert_eq!(meter.current(), initial);
+            drop(conn);
+            drop(_station);
+            a.close().await;
+            b.close().await;
+        });
+    }
+
+    #[test]
+    fn deadline_bijection_wan_rtt_and_ahead_expire() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+
+        // Test ahead_expire bijection at both 73 ms and 180 ms RTT:
+        // when has_nack is true with after > next + 4 and w + gap_wait > nack_expire, deadline() must return
+        // nack_expire (> now) and tick(dl) must immediately give_up() with zero busy-wait spin.
+        for rtt_ms in [73u64, 180u64] {
+            let mut media = MediaIn::new(84, false);
+            media.set_rtt(Some(Duration::from_millis(rtt_ms)));
+            stream_at(&mut media, &config(1), t0);
+            let frames: Vec<(u8, bool, Vec<u8>)> = (0..7)
+                .map(|i| (FRAME_VIDEO, i == 0, video_body(i == 0, i as u64, 4_000, i as u8)))
+                .collect();
+            let sent = send(84, &frames, 1, 0.0);
+            for d in &sent[0] {
+                media.datagram(d, ms(0));
+            }
+            let _ = given(&mut media);
+            // seq=2 loses shard 1 at t=0; NACK #1 fires at t=5 ms -> nack_expire = 5 + nack_wait_max.
+            for (i, d) in sent[1].iter().enumerate() {
+                if i != 1 {
+                    media.datagram(d, ms(0));
+                }
+            }
+            assert_eq!(media.take_nacks(ms(5)).len(), 1);
+            let nack_expire = ms(5) + media.nack_wait_max();
+            // Deliver seq=7 (next + 5 > next + 4) whole right before nack_expire so w + gap_wait > nack_expire.
+            let late_at = nack_expire - Duration::from_millis(2);
+            for d in &sent[6] {
+                media.datagram(d, late_at);
+            }
+            media.tick(late_at);
+            assert_eq!(media.counts.given_up, 0, "rtt={rtt_ms}: must hold seq=7 while NACK is in flight");
+            let dl = media.deadline().expect("must schedule ahead_expire");
+            assert_eq!(dl, nack_expire, "rtt={rtt_ms}: deadline must equal nack_expire via ahead_expire");
+            assert!(dl > late_at, "rtt={rtt_ms}: deadline must be strictly > now to prevent busy-wait");
+            media.tick(dl);
+            assert_eq!(media.counts.given_up, 1, "rtt={rtt_ms}: tick(nack_expire) must immediately give up");
+        }
+
+        // Verify stale and stale_max bijection at 180 ms RTT with no later frames.
+        let mut ms180 = MediaIn::new(85, false);
+        ms180.set_rtt(Some(Duration::from_millis(180)));
+        stream_at(&mut ms180, &config(1), t0);
+        let frames = send(85, &[(FRAME_VIDEO, true, video_body(true, 1, 4_000, 1)), (FRAME_VIDEO, false, video_body(false, 2, 4_000, 2))], 1, 0.0);
+        for d in &frames[0] {
+            ms180.datagram(d, ms(0));
+        }
+        let _ = given(&mut ms180);
+        // First shard of seq=2 arrives at t=0, second shard arrives at t=100 ms -> last_activity + 240 = 340 > first + 280.
+        ms180.datagram(&frames[1][0], ms(0));
+        ms180.datagram(&frames[1][1], ms(100));
+        ms180.tick(ms(150));
+        assert_eq!(ms180.counts.given_up, 0);
+        let dl = ms180.deadline().expect("must have stale_max deadline");
+        assert_eq!(dl, ms(280), "180 ms RTT P-frame must cap at first + stale_max(280 ms)");
+        ms180.tick(dl);
+        assert_eq!(ms180.counts.given_up, 1);
+    }
+
+    #[test]
+    fn media_out_wan_fec_guard() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            use iroh::endpoint::presets::Minimal;
+            use iroh::{Endpoint, EndpointAddr, RelayMode};
+
+            let alpn = b"stillfail-wan-fec".to_vec();
+            let a = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+            let b = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(vec![alpn.clone()]).bind().await.unwrap();
+            let port = b.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+            let addr = EndpointAddr::new(b.id()).with_ip_addr(std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+            let take = tokio::spawn({
+                let b = b.clone();
+                async move { b.accept().await.unwrap().await.unwrap() }
+            });
+            let conn = a.connect(addr, &alpn).await.unwrap();
+            let _station = take.await.unwrap();
+            let mut out = MediaOut::new(conn, 86).unwrap();
+            out.video_seq = 1;
+            out.has_acked.store(true, Ordering::Release);
+            let now = Instant::now();
+
+            // Clean LAN RTT (15 ms / 20 ms) with 0.0 loss keeps m == 0.
+            for lan_ms in [15u64, 20u64] {
+                out.rtt.set(Some(Duration::from_millis(lan_ms)), now);
+                let eff = out.effective_loss_for_frame(now, 0.0, false);
+                assert_eq!(eff, 0.0, "rtt={lan_ms} ms must keep 0.0 loss");
+                assert_eq!(parity_for(40, false, eff), 0, "rtt={lan_ms} ms must keep m == 0");
+            }
+
+            // WAN RTT (21 ms / 73 ms) with 0.0 loss yields >= CLEAN_LAN_LOSS (m > 0) WITHOUT arming last_loss_at.
+            for wan_ms in [21u64, 73u64] {
+                out.rtt.set(Some(Duration::from_millis(wan_ms)), now);
+                let eff = out.effective_loss_for_frame(now, 0.0, false);
+                assert!(eff >= CLEAN_LAN_LOSS, "rtt={wan_ms} ms must yield >= CLEAN_LAN_LOSS");
+                assert!(parity_for(40, false, eff) > 0, "rtt={wan_ms} ms must emit RS parity");
+                assert!(out.last_loss_at.is_none(), "RTT guard must NOT arm 5 s last_loss_at cooldown");
+            }
+
+            // Dropping back to 5 ms RTT immediately resumes zero-parity bypass with no cooldown.
+            out.rtt.set(Some(Duration::from_millis(5)), now + Duration::from_millis(16));
+            let back = out.effective_loss_for_frame(now + Duration::from_millis(16), 0.0, false);
+            assert_eq!(back, 0.0, "dropping back to LAN RTT must immediately resume m == 0");
+            assert_eq!(parity_for(40, false, back), 0);
+
+            // End-to-end prepare_media wiring: assumed_rtt = 73 ms emits parity shards; 5 ms emits zero parity shards.
+            let p_body = video_body(false, 42, 40_000, 7);
+            out.shards = (0, 0);
+            out.assumed_rtt = Some(Duration::from_millis(73));
+            assert!(out.prepare_media(FRAME_VIDEO, &p_body, 0..0).is_some());
+            assert!(out.shards.0 > 0 && out.shards.1 > 0, "prepare_media at 73 ms RTT must emit parity shards: {:?}", out.shards);
+            assert!(out.last_loss_at.is_none(), "prepare_media RTT guard must NOT arm last_loss_at");
+
+            out.shards = (0, 0);
+            out.assumed_rtt = Some(Duration::from_millis(5));
+            assert!(out.prepare_media(FRAME_VIDEO, &p_body, 0..0).is_some());
+            assert!(out.shards.0 > 0 && out.shards.1 == 0, "prepare_media at 5 ms RTT must emit 0 parity shards: {:?}", out.shards);
+
+            drop(out);
+            drop(_station);
+            a.close().await;
+            b.close().await;
+        });
+    }
+
+    #[test]
+    fn wan_73ms_multi_frame_loss_sim_avoids_keyframe_cliff() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let frames: Vec<(u8, bool, Vec<u8>)> = (0..120)
+            .map(|i| (FRAME_VIDEO, i == 0, video_body(i == 0, i as u64, 8_000, (i & 0xff) as u8)))
+            .collect();
+        let sent = send(87, &frames, 1, 0.0);
+
+        let run_sim = |rtt: Option<Duration>| -> (u64, u64, u64) {
+            let mut media = MediaIn::new(87, false);
+            media.set_rtt(rtt);
+            stream_at(&mut media, &config(1), t0);
+            // Event queue: (arrive_at, packet) for regular shards and RTX replies (5 ms grace + 73 ms RTT).
+            let mut events: std::collections::BTreeMap<(Instant, usize), Vec<u8>> = std::collections::BTreeMap::new();
+            let mut eid = 0usize;
+            let mut rng: u64 = 0x9e37_79b9_7f4a_7c15;
+            let mut forced_drop = false;
+            for (fi, pkt_list) in sent.iter().enumerate() {
+                let base_ms = (fi as u64) * 16;
+                for (si, pkt) in pkt_list.iter().enumerate() {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 7;
+                    rng ^= rng << 17;
+                    // ~0.2% random shard loss, plus guarantee at least 2 dropped P-frame shards across the stream.
+                    let is_forced = (fi == 20 || fi == 60) && si == 1;
+                    let dropped = fi > 0 && (is_forced || (rng % 1000) < 2);
+                    if is_forced {
+                        forced_drop = true;
+                    }
+                    if !dropped {
+                        eid += 1;
+                        events.insert((ms(base_ms), eid), pkt.clone());
+                    }
+                }
+            }
+            assert!(forced_drop);
+            let mut cur = t0;
+            let limit = ms(120 * 16 + 300);
+            const MAX_STEPS: usize = 50_000;
+            let mut steps = 0usize;
+            loop {
+                steps += 1;
+                assert!(steps <= MAX_STEPS, "simulation exceeded MAX_STEPS ({MAX_STEPS})");
+                let next_ev = events.keys().next().map(|(at, _)| *at);
+                let next_dl = media.deadline();
+                let next_ndl = media.nack_deadline();
+                let next_t = [next_ev, next_dl, next_ndl].into_iter().flatten().min();
+                let Some(now) = next_t.filter(|&t| t <= limit) else { break };
+                cur = cur.max(now);
+                while let Some(((at, _), _)) = events.first_key_value() {
+                    if *at > cur {
+                        break;
+                    }
+                    let (_, pkt) = events.pop_first().unwrap();
+                    media.datagram(&pkt, cur);
+                }
+                media.tick(cur);
+                let _ = media.take_keyframe(cur);
+                for nack in media.take_nacks(cur) {
+                    if let Some((_, seq, _, missing)) = nack_of(&nack) {
+                        for si in missing {
+                            if let Some(orig) = sent.get(seq.saturating_sub(1) as usize).and_then(|v| v.get(si as usize)) {
+                                let mut rtx = orig.clone();
+                                rtx[1] |= FLAG_RTX;
+                                eid += 1;
+                                events.insert((cur + Duration::from_millis(73), eid), rtx);
+                            }
+                        }
+                    }
+                }
+                let _ = given(&mut media);
+            }
+            (media.counts.video, media.counts.given_up, media.counts.keyframes)
+        };
+
+        let (lan_del, lan_gu, lan_kf) = run_sim(None);
+        let (wan_del, wan_gu, wan_kf) = run_sim(Some(Duration::from_millis(73)));
+        assert!(lan_gu > 0 && lan_kf > 0, "fixed LAN timers must hit keyframe cliff on 73 ms WAN (got del={lan_del}, gu={lan_gu}, kf={lan_kf})");
+        assert_eq!(wan_gu, 0, "RTT-aware timers must avoid keyframe cliff on 73 ms WAN (del={wan_del}, gu={wan_gu}, kf={wan_kf})");
+        assert_eq!(wan_kf, 0, "RTT-aware timers must emit 0 keyframe requests");
+        assert_eq!(wan_del, 120, "all 120 frames must deliver cleanly with RTT-aware timers");
+    }
+
+    #[test]
+    fn wan_rs_gating_recovers_after_tail_grace_and_zero_rtt_parity() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+
+        // 1. Head keyframe (k >= 4, m >= 2) losing 1 interior data shard + all m parity shards at 73 ms RTT.
+        let mut mk = MediaIn::new(88, false);
+        mk.set_rtt(Some(Duration::from_millis(73)));
+        stream_at(&mut mk, &config(1), t0);
+        let ksent = send(88, &[(FRAME_VIDEO, true, video_body(true, 1, 4_000, 3))], 1, 0.001);
+        let hk = Head::of(&ksent[0][0]).unwrap();
+        let (k, m) = (hk.k as usize, hk.m as usize);
+        assert!(k >= 4 && m >= 2, "expected k >= 4 and m >= 2, got k={k} m={m}");
+        for (i, d) in ksent[0].iter().enumerate() {
+            if i != 1 && i < k {
+                mk.datagram(d, ms(0));
+            }
+        }
+        assert!(mk.take_nacks(ms(19)).is_empty(), "rs_wait must suppress NACK before tail_grace");
+        let nacks = mk.take_nacks(ms(20));
+        assert_eq!(nacks.len(), 1, "NACK must fire at tail_grace (20 ms) when parity never arrives");
+        assert_eq!(nack_of(&nacks[0]).unwrap().3, vec![1]);
+        mk.tick(ms(80));
+        assert_eq!(mk.counts.given_up, 0, "head keyframe must wait for RTX past 80 ms on 73 ms RTT");
+        let mut rtx = ksent[0][1].clone();
+        rtx[1] |= FLAG_RTX;
+        mk.datagram(&rtx, ms(93));
+        assert_eq!(mk.counts.given_up, 0);
+        assert_eq!(mk.counts.keyframes, 0);
+        assert_eq!(given(&mut mk).len(), 1);
+
+        // 2. Tail-only loss on head keyframe AND last P-frame with m >= 1 (losing last data shard + parity shards).
+        let mut mt = MediaIn::new(89, false);
+        mt.set_rtt(Some(Duration::from_millis(73)));
+        stream_at(&mut mt, &config(1), t0);
+        let tsent = send(
+            89,
+            &[(FRAME_VIDEO, true, video_body(true, 1, 4_000, 4)), (FRAME_VIDEO, false, video_body(false, 2, 4_000, 5))],
+            1,
+            0.001,
+        );
+        // Keyframe tail-only loss.
+        let tk = Head::of(&tsent[0][0]).unwrap().k as usize;
+        for d in &tsent[0][..tk - 1] {
+            mt.datagram(d, ms(0));
+        }
+        assert!(mt.take_nacks(ms(19)).is_empty());
+        assert_eq!(mt.take_nacks(ms(20)).len(), 1);
+        let mut krtx = tsent[0][tk - 1].clone();
+        krtx[1] |= FLAG_RTX;
+        mt.datagram(&krtx, ms(93));
+        assert_eq!(mt.counts.given_up, 0);
+        assert_eq!(mt.counts.keyframes, 0);
+        assert_eq!(given(&mut mt).len(), 1);
+        // Last P-frame before still screen: tail-only loss with m >= 1.
+        let hp = Head::of(&tsent[1][0]).unwrap();
+        let pk = hp.k as usize;
+        assert!(hp.m >= 1, "expected m >= 1 on WAN P-frame");
+        for d in &tsent[1][..pk - 1] {
+            mt.datagram(d, ms(100));
+        }
+        assert!(mt.take_nacks(ms(119)).is_empty());
+        assert_eq!(mt.take_nacks(ms(120)).len(), 1);
+        let mut prtx = tsent[1][pk - 1].clone();
+        prtx[1] |= FLAG_RTX;
+        mt.datagram(&prtx, ms(193));
+        assert_eq!(mt.counts.given_up, 0);
+        assert_eq!(mt.counts.keyframes, 0);
+        assert_eq!(given(&mut mt).len(), 1);
+
+        // 3. Normal RS 0-RTT recovery (m >= 1, 1 data shard lost, parity arrives at t=5 ms): 0 NACKs.
+        let mut mrs = MediaIn::new(89, false);
+        mrs.set_rtt(Some(Duration::from_millis(73)));
+        stream_at(&mut mrs, &config(1), t0);
+        for (i, d) in tsent[0].iter().enumerate() {
+            if i != 1 && i < tk {
+                mrs.datagram(d, ms(0));
+            }
+        }
+        mrs.datagram(&tsent[0][tk], ms(5));
+        assert!(mrs.take_nacks(ms(5)).is_empty());
+        assert!(mrs.take_nacks(ms(25)).is_empty());
+        assert_eq!(mrs.counts.nacks, 0, "0-RTT RS recovery must emit 0 NACKs");
+        assert_eq!(given(&mut mrs).len(), 1);
+    }
+
+    #[test]
+    fn wan_120fps_and_two_losses_within_one_rtt_recover() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+
+        // 1. 120 fps (8 ms spacing) at 73 ms RTT: seq=2 loses shard 1 while seq=3..12 arrive during RTX flight.
+        let mut m120 = MediaIn::new(91, false);
+        m120.set_rtt(Some(Duration::from_millis(73)));
+        stream_at(&mut m120, &config(1), t0);
+        let frames: Vec<(u8, bool, Vec<u8>)> = (0..12)
+            .map(|i| (FRAME_VIDEO, i == 0, video_body(i == 0, i as u64, 4_000, i as u8)))
+            .collect();
+        let sent = send(91, &frames, 1, 0.0);
+        for d in &sent[0] {
+            m120.datagram(d, ms(0));
+        }
+        assert_eq!(given(&mut m120).len(), 1);
+        for (i, d) in sent[1].iter().enumerate() {
+            if i != 1 {
+                m120.datagram(d, ms(8));
+            }
+        }
+        assert_eq!(m120.take_nacks(ms(13)).len(), 1);
+        for fi in 2..12usize {
+            let at = ms((fi as u64) * 8);
+            for d in &sent[fi] {
+                m120.datagram(d, at);
+            }
+            m120.tick(at);
+            assert_eq!(m120.counts.given_up, 0, "120 fps frame {fi} must stay alive during 73 ms RTX flight");
+        }
+        let mut rtx = sent[1][1].clone();
+        rtx[1] |= FLAG_RTX;
+        m120.datagram(&rtx, ms(86));
+        assert_eq!(m120.counts.given_up, 0);
+        assert_eq!(m120.counts.keyframes, 0);
+        assert_eq!(given(&mut m120).len(), 11, "seq=2..12 must all deliver at 120 fps");
+
+        // 2. Two losses within 1 RTT (fi=20 and fi=23, 3 frames apart) at 73 ms and 150 ms RTT.
+        for rtt_ms in [73u64, 150u64] {
+            let mut m2 = MediaIn::new(92, false);
+            m2.set_rtt(Some(Duration::from_millis(rtt_ms)));
+            stream_at(&mut m2, &config(1), t0);
+            let f2: Vec<(u8, bool, Vec<u8>)> = (0..26)
+                .map(|i| (FRAME_VIDEO, i == 0, video_body(i == 0, i as u64, 4_000, i as u8)))
+                .collect();
+            let s2 = send(92, &f2, 1, 0.0);
+            for fi in 0..20usize {
+                let at = ms((fi as u64) * 16);
+                for d in &s2[fi] {
+                    m2.datagram(d, at);
+                }
+                let _ = given(&mut m2);
+            }
+            let mut rtxs: Vec<(Instant, Vec<u8>)> = Vec::new();
+            for fi in 20..26usize {
+                let at = ms((fi as u64) * 16);
+                for (si, d) in s2[fi].iter().enumerate() {
+                    if (fi == 20 || fi == 23) && si == 1 {
+                        continue;
+                    }
+                    m2.datagram(d, at);
+                }
+                m2.tick(at);
+                for nack in m2.take_nacks(at + Duration::from_millis(5)) {
+                    if let Some((_, seq, _, missing)) = nack_of(&nack) {
+                        for si in missing {
+                            let mut pkt = s2[seq as usize - 1][si as usize].clone();
+                            pkt[1] |= FLAG_RTX;
+                            rtxs.push((at + Duration::from_millis(5 + rtt_ms), pkt));
+                        }
+                    }
+                }
+                assert_eq!(m2.counts.given_up, 0, "rtt={rtt_ms}: must survive fi={fi}");
+            }
+            assert!(m2.nack_lookahead() > 2, "rtt={rtt_ms}: WAN nack_lookahead must exceed 2");
+            assert_eq!(rtxs.len(), 2, "rtt={rtt_ms}: both fi=20 and fi=23 must NACK proactively");
+            rtxs.sort_by_key(|(t, _)| *t);
+            for (at, pkt) in rtxs {
+                m2.datagram(&pkt, at);
+                m2.tick(at);
+            }
+            assert_eq!(m2.counts.given_up, 0, "rtt={rtt_ms}: both losses must recover without give_up");
+            assert_eq!(m2.counts.keyframes, 0, "rtt={rtt_ms}: must emit 0 keyframe requests");
+            assert_eq!(given(&mut m2).len(), 6, "rtt={rtt_ms}: frames 20..25 must all deliver");
+        }
+    }
+
+    #[test]
+    fn mid_frame_rtt_transition_deadline_bijection() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+
+        for (from_rtt, to_rtt) in [
+            (Some(Duration::from_millis(180)), Some(Duration::from_millis(5))),
+            (Some(Duration::from_millis(5)), Some(Duration::from_millis(180))),
+            (Some(Duration::from_millis(180)), Some(Duration::from_millis(300))),
+            (Some(Duration::from_millis(73)), None),
+        ] {
+            let mut media = MediaIn::new(93, false);
+            media.set_rtt(from_rtt);
+            stream_at(&mut media, &config(1), t0);
+            let frames = send(
+                93,
+                &[
+                    (FRAME_VIDEO, true, video_body(true, 1, 4_000, 1)),
+                    (FRAME_VIDEO, false, video_body(false, 2, 4_000, 2)),
+                    (FRAME_VIDEO, false, video_body(false, 3, 4_000, 3)),
+                ],
+                1,
+                0.0,
+            );
+            for d in &frames[0] {
+                media.datagram(d, ms(0));
+            }
+            let _ = given(&mut media);
+            // seq=2 loses shard 1; NACK fires at t=5 ms; seq=3 arrives whole at t=20 ms.
+            for (i, d) in frames[1].iter().enumerate() {
+                if i != 1 {
+                    media.datagram(d, ms(0));
+                }
+            }
+            let _ = media.take_nacks(ms(5));
+            for d in &frames[2] {
+                media.datagram(d, ms(20));
+            }
+            let at = ms(40);
+            media.tick(at);
+            // Transition RTT mid-frame.
+            media.set_rtt(to_rtt);
+            media.tick(at);
+            if media.counts.given_up == 0 {
+                let dl = media.deadline().expect("active incomplete frame must have deadline after RTT transition");
+                assert!(dl > at, "transition {from_rtt:?} -> {to_rtt:?}: deadline {dl:?} must be > now {at:?}");
+                let before_gu = media.counts.given_up;
+                media.tick(dl);
+                assert!(media.counts.given_up > before_gu, "transition {from_rtt:?} -> {to_rtt:?}: tick(dl) must advance state");
+            }
+        }
     }
 }

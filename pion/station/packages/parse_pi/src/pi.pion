@@ -81,7 +81,14 @@ pub fn Live::feed_with(
   } else if kind == "message_update" {
     self.update_with(live_wire::field(m, "assistantMessageEvent"), out, fmt_num)
   } else if kind == "message_end" {
-    if live_wire::is_str(live_wire::field(live_wire::field(m, "message"), "role"), "assistant") {
+    let answer = live_wire::field(m, "message")
+    if live_wire::is_str(live_wire::field(answer, "role"), "assistant") {
+      let stop = live_wire::field(answer, "stopReason")
+      if live_wire::is_str(stop, "error") || live_wire::is_str(stop, "aborted") {
+        // Pi skips these tool calls and may retry before agent_settled.
+        self.calls.clear()
+        return live_wire::end_open_u16(self.open)
+      }
       let prefix = self.prefix_u16()
       live_wire::end_non_tool_prefix_u16(self.open, prefix, out)
       let kept : Array[(Array[Int], Array[Int])] = []

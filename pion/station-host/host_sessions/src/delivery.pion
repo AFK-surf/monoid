@@ -533,13 +533,13 @@ fn deliver_peer_letter_in_move(w : World, data : String, home : String, req : ho
   match letter_from_peer_local(w, data, home, req, has_plane=true, box=Some(box)) {
     Answered(Ok(v)) => {
       req.answer(Ok(host_mesh::PeerAnswer::of(v, None)))
-      if box.send(Request::Moved("")) { wake() }
+      if box.send(Request::Moved("", "")) { wake() }
     }
     Answered(Err(e)) => req.answer(Err(e))
     AnsweredRejected(e) => req.reject(e)
     AnsweredCommitted(Ok(v), dup) => {
       req.answer_with_hub_receipt(Ok(host_mesh::PeerAnswer::of(v, None)), duplicate=dup)
-      if !dup && box.send(Request::Moved("")) { wake() }
+      if !dup && box.send(Request::Moved("", "")) { wake() }
     }
     AnsweredCommitted(Err(e), _) => req.answer(Err(e))
     Forward(dest_station, forward_ws, fwd) => forwards.letter(plane, req, dest_station, forward_ws, fwd)

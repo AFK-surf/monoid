@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -24,7 +25,19 @@ fn probe_insts(lines : Int) -> Int {
       (base.call)(n, params, reply)
     }
   } }
-  let rows : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("step")), ("content", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Bash")), ("said", codec::Json::String("probe step")), ("result", codec::Json::String(big)), ("entries", codec::Json::Array([codec::Json::Number(1.0, Option::None), codec::Json::Number(2.0, Option::None)]))])))]))]
+  let rows : Array[core_bus::TypedHistoryRow] = [
+    core_bus::TypedHistoryRow::Step(core_bus::TypedHistoryStep::{
+      said: Some("probe step"),
+      name: "Bash",
+      hint: "",
+      meta: "",
+      failed: false,
+      call: "",
+      result: Some(big),
+      entries: core_bus::Rows::of([1L, 2L]),
+      brief: false,
+    }),
+  ]
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     group_rows_each_node(root, src, "ws/st1", "b", fn() { "g" }, fn() { rows })

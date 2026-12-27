@@ -457,7 +457,7 @@ pub fn folder_head_node(parent : view::View, src : sfbase::Source, f : FolderOf,
         (_, Some(_)) => (4, "")
         (Some(v), None) =>
         match b.count_text(src) {
-          Some(shown) => (3, shown + (if settings::flag(Some(v), "truncated") { " · " + sf::t("web-pages.drive.truncated") } else { "" }))
+          Some(shown) => (3, shown + (if sfbase::drive_view_of(Some(v)) is Some(d) && d.truncated { " · " + sf::t("web-pages.drive.truncated") } else { "" }))
           Option::None => (0, "")
         }
         (None, None) => (0, "")

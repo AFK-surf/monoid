@@ -1,0 +1,55 @@
+// A small request that must not wait on a way gone slow (the program says which): asked on a standby sooner than
+// `hedge_after` has it, on one whose last ping was missed where there is no better, and, with none, another way looked
+// for while it waits. `hedge_after` and `standby` stay as they are for every other request: a transfer that is only
+// long is never asked twice for it.
+
+import "effect"
+
+/// The longest a late request waits on its own way alone, however slow that way is known to be.
+pub let late_most_ms : Int = 3000
+
+/// How long after a late request had a place's other ways looked for another may.
+let late_explore_ms : Int64 = 30000L
+
+/// The way a late request on `link` is asked on as well: `standby`, else one on another path that missed its last ping
+/// alone and is still up.
+pub fn Mesh::late_standby(self : Mesh, link : Link) -> Option[Link] {
+  match self.standby(link) {
+    Some(l) => Some(l)
+    None => self.standby_missed(link, 1)
+  }
+}
+
+/// How long a late request waits on `link` alone: what it or its standby is expected to take, the lesser (a standby
+/// not timed yet as `hedge_floor_ms`), within `hedge_floor_ms` and `late_most_ms`.
+pub fn Mesh::late_after(self : Mesh, link : Link) -> Int {
+  let own = self.hedge_after(link)
+  let other = match self.late_standby(link) {
+    Some(l) => self.hedge_after(l)
+    None => own
+  }
+  let least = if other < own { other } else { own }
+  if least > late_most_ms { late_most_ms } else { least }
+}
+
+/// Looks for the place's other ways on behalf of a late request that has none (`explore_k`), once in `late_explore_ms`
+/// and never beside another look, nor where there is none to dial. The mesh's own work, ended by itself: what it opens is a way like any other, whether
+/// or not the request still waits. Whether it began one.
+pub fn Mesh::late_explore(self : Mesh, link : Link) -> Bool {
+  let place = Place::{ link_scope: link.link_scope, peer: link.peer }
+  if self.closed || !link.usable() || !self.links.contains(place.map_key()) {
+    return false
+  }
+  let ws = self.ways_at(place)
+  if ws.exploring || self.since(ws.late_explored_at) < late_explore_ms {
+    return false
+  }
+  if self.explore_tries(place, link.credentials, false).length() == 0 {
+    return false
+  }
+  ws.late_explored_at = Some(self.now_ms())
+  let _ = self.fibers.fork_named("mesh late explore", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.explore_k(place, link.credentials, false, k)
+  })
+  true
+}

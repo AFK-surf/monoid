@@ -342,7 +342,9 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
       _ => false
     }
   }
-  let busy = fn() { archive_doing(src, station(), session()) }
+  let restoring = fn() { sfbase::core_doing(src, ["chat.archive"], [("station", station()), ("session", session())]) }
+  let deleting = fn() { sfbase::core_doing(src, ["session.delete"], [("station", station()), ("key", session())]) }
+  let busy = fn() { restoring() || deleting() }
   parent.box(fn(holder) {
     sf::style_node(holder, fn() { if more() { sf::list_more(at) } else { sfpages::row_last } }, loc="src/sfdesk/archive_side_node.pion@stillfail")
     let row = holder.box(fn(_) { }, loc="src/sfdesk/archive_side_node.pion@stillfail")
@@ -429,9 +431,11 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
       |> ignore
       o.box(fn(line) {
         line.row(.Is(true), loc="src/sfdesk/archive_side_node.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfdesk/archive_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
-        archive_key_node(line, tips, "retry", fn() { t().p.text }, fn() { sf::t("web-pages.archive.restoreNamed", args=[("title", title())]) }, busy, fn() { archive_restore(src, signals::untracked(it)) })
+        // (a press on the one held, or between the two, is not the row's under them)
+        line.on_press(fn() { }).as_ground() |> ignore
+        archive_key_node(line, tips, "retry", fn() { t().p.text }, fn() { sf::t("web-pages.archive.restoreNamed", args=[("title", title())]) }, restoring, busy, fn() { archive_restore(src, signals::untracked(it)) })
         line.show(fn() { it().deletable }, fn(d) {
-          archive_key_node(d, tips, "trash", fn() { t().p.red }, fn() { sf::t("web-pages.archive.deleteNamed", args=[("title", title())]) }, fn() { false }, fn() { archive_delete(src, signals::untracked(it)) })
+          archive_key_node(d, tips, "trash", fn() { t().p.red }, fn() { sf::t("web-pages.archive.deleteNamed", args=[("title", title())]) }, deleting, busy, fn() { archive_delete(src, signals::untracked(it)) })
         }, loc="src/sfdesk/archive_side_node.pion@stillfail")
       }, loc="src/sfdesk/archive_side_node.pion@stillfail")
       |> ignore
@@ -443,16 +447,10 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
 ///|
 /// A key of an archived chat's row (@sf.row_key_box's) in `parent`: the library's icon button (@sf.icon_button_node),
 /// round, 24 across, the pointer's ground on it; its `icon` muted, in `lit()` under the hand; read out a button named
-/// `label()`, its tip; pressed, `press`. While `busy`, a spinner in its place, taking no press.
-fn archive_key_node(parent : view::View, tips : sf::TipLayer, icon : String, lit : () -> Int64, label : () -> String, busy : () -> Bool, press : () -> Unit) -> Unit {
-  parent.pick(busy, at_once=true, fn(k, on) {
-    if on {
-      k.width(.Is(Some(row_key_side)), loc="src/sfdesk/archive_side_node.pion@stillfail").height(.Is(Some(row_key_side)), loc="src/sfdesk/archive_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/archive_side_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
-      sf::spinner_node(k, size=arch_spin, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
-    } else {
-      sf::icon_button_node(k, icon, label, press, tips=tips, size=row_key_side, icon_size=arch_icon, ink=lit, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
-    }
-  }, loc="src/sfdesk/archive_side_node.pion@stillfail")
+/// `label()`, its tip; pressed, `press`. While `busy`, a spinner in its icon's place; while either of the row's is on
+/// its way (`held`), neither takes a press, the other faded.
+fn archive_key_node(parent : view::View, tips : sf::TipLayer, icon : String, lit : () -> Int64, label : () -> String, busy : () -> Bool, held : () -> Bool, press : () -> Unit) -> Unit {
+  sf::icon_button_node(parent, icon, label, press, tips=tips, size=row_key_side, icon_size=arch_icon, ink=lit, disabled=held, busy=busy, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
 }
 
 ///|

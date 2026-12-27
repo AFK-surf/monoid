@@ -510,7 +510,7 @@ pub struct Block {
   pub subagent : Option[Array[Int]]
 }
 
-/// Claude Code's partial messages as live steps (live.ts `LiveFromClaude`, lossless UTF-16).
+/// Claude Code's partial messages and subagent tool calls as live steps (lossless UTF-16).
 pub struct Live {
   pub mut message : Array[Int]
   /// by index, as a Map keeps them
@@ -744,13 +744,35 @@ pub fn Live::feed_with(
         None => ()
       }
     }
-  } else if kind == "user" {
+  } else if kind == "user" || (kind == "assistant" && has_parent) {
     let content = match live_wire::field(live_wire::field(f, "message"), "content") {
       Some(js_json::JValue::Arr(c)) => c
       _ => []
     }
     for i in 0..<content.length() {
       let cc = Some(content[i])
+      // Claude Code sends subagent tool calls as complete messages without stream events.
+      if kind == "assistant" {
+        if !live_wire::is_str(live_wire::field(cc, "type"), "tool_use") {
+          continue
+        }
+        let id = match live_wire::non_empty_u16(live_wire::field(cc, "id")) {
+          Some(u) => u
+          None => continue
+        }
+        if live_wire::u16_contains(self.tools, id) {
+          continue
+        }
+        let tool = match live_wire::non_empty_u16(live_wire::field(cc, "name")) {
+          Some(u) => u
+          None => continue
+        }
+        let args = live_wire::or_else(live_wire::field(cc, "input"), live_wire::obj([]))
+        let input = chars_u16(js_json::utf16_units(js_json::stringify_with_num(args, fmt_num)), live_wire::INPUT_MOST)
+        self.tools.push(id)
+        out.push(start_claude(id, "tool", Some(tool), Some(input), parent))
+        continue
+      }
       let id = match live_wire::str_u16(live_wire::field(cc, "tool_use_id")) {
         Some(u) => u
         None => []

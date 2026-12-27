@@ -79,7 +79,7 @@ final class Daemon {
     defer { lock.unlock() }
     return Self.mayStartAgain(grant: true, update: false, views: views, programs: programs)
   }
-  static let afterQcc = "\(Product.name) Helper takes up the new permission once QCC on this Mac is closed"
+  static let afterQcc = "\(Product.name) Helper uses the new permission after you close Quick control computer on this Mac"
 
   private func startAgainWhereWaiting() {
     lock.lock()

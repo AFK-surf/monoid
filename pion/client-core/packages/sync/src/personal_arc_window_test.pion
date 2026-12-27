@@ -3,6 +3,7 @@
 // takes the place of the last unclassified row, and every folder keeps its rows and its count.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "sql"
@@ -198,7 +199,7 @@ test "personal arc window: a filtered list counts only the filed chats it shows"
     if f != "tag" { p.push(("unread",base_codec::json_bool(true))) }
     let topic = protocol::Topic::{name:"chats",params:p}
     let v = match c.answer_chats_topic(0L,topic,c.own_topic_host(),window=Some(30)) {
-      Some(protocol::CoreEvent::Value(_,v,_)) => v
+      Some(protocol::CoreEvent::View(_,v)) => protocol::view_as_json(v)
       _ => panic("no value")
     }
     let g = arc_group(v,"folder:fa")
@@ -212,7 +213,7 @@ test "personal arc window: a list by time counts filed chats as any others" {
   c.chats_windows.forget_made()
   let topic = protocol::Topic::{ name:"chats",params:[("scope",base_codec::json_str(OPS_WS))] }
   let v = match c.answer_chats_topic(0L,topic,c.own_topic_host(),window=Some(30)) {
-    Some(protocol::CoreEvent::Value(_,v,_)) => v
+    Some(protocol::CoreEvent::View(_,v)) => protocol::view_as_json(v)
     _ => panic("no value")
   }
   gp_must(w7_rows(v)==(30,15), "plain")

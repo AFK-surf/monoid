@@ -165,8 +165,8 @@ pub struct RemoteHost {
   in_spooled : Map[Int, String]
   /// Outgoing binary payloads for peers (`file.get` / `sync.get`) keyed by `outBytes` ID.
   out_bytes : Map[Int, Bytes]
-  /// In-flight landed `sync.put` file paths cleaned up on completion, worker exit or close.
-  active_landed : Map[Int, String]
+  /// Cleanup for local files only. The mesh exchange owns its spool until reply or cancellation.
+  active_landed : Map[Int, () -> Unit]
   /// Active manifest write barriers from `tell("writing", [path, id])` / `tell("wrote", [path, id])`.
   writing_barriers : Map[String, Array[Int]]
   /// Pending `when_written` / `node.written` callbacks waiting for `writing_barriers[path]` to drain.
@@ -306,17 +306,16 @@ pub fn RemoteHost::when_written(
 }
 
 fn RemoteHost::cleanup_active_landed(self : RemoteHost) -> Unit {
-  let paths : Array[String] = []
-  let keys = self.active_landed.keys()
-  for i in 0..<keys.length() {
-    match self.active_landed.get(keys[i]) {
-      Some(p) => paths.push(p)
-      None => ()
+  for id in self.active_landed.keys() { self.release_landed(id) }
+}
+
+fn RemoteHost::release_landed(self : RemoteHost, id : Int) -> Unit {
+  match self.active_landed.get(id) {
+    Some(cleanup) => {
+      let _ = self.active_landed.remove(id)
+      cleanup()
     }
-  }
-  self.active_landed.clear()
-  for i in 0..<paths.length() {
-    (self.ports.unlink_landed_async)(paths[i], fn() -> Unit { () })
+    None => ()
   }
 }
 
@@ -347,6 +346,7 @@ pub fn RemoteHost::on_worker_exited(self : RemoteHost) -> Unit {
   let _ = self.bulk_queue.cancel_all("sessions worker exited")
   self.cleanup_active_landed()
   self.in_bytes.clear()
+  self.in_spooled.clear()
   self.out_bytes.clear()
   self.workspace_size_inflight.clear()
 }
@@ -358,6 +358,7 @@ pub fn RemoteHost::close(self : RemoteHost) -> Unit {
   let _ = self.bulk_queue.cancel_all("remote host closed")
   self.cleanup_active_landed()
   self.in_bytes.clear()
+  self.in_spooled.clear()
   self.out_bytes.clear()
   self.workspace_size_inflight.clear()
 }
@@ -386,6 +387,25 @@ pub fn RemoteHost::expire(
   on_done : (Result[base_codec::Json, String]) -> Unit,
 ) -> Int {
   self.call_remote("expire", [base_codec::json_int64(now_ms)], on_done)
+}
+
+/// A local copy has no mesh exchange. Keep its cleanup until file.put publishes it.
+pub fn RemoteHost::handle_local_upload(
+  self : RemoteHost,
+  workspace : String,
+  peer : String,
+  request : base_codec::Json,
+  path : String,
+  cleanup : () -> Unit,
+  on_done : (Result[HandleResult, RpcError]) -> Unit,
+) -> Unit {
+  self.bytes_next += 1
+  let id = self.bytes_next
+  self.active_landed.set(id, cleanup)
+  self.handle_peer_request(workspace, peer, request, None, fn(res) {
+    if res.is_err() { self.release_landed(id) } else { let _ = self.active_landed.remove(id) }
+    on_done(res)
+  }, spooled_path=Some(path))
 }
 
 /// 7. Full `handle_peer_request` (`station/src/jobs/remote.ts:469-523` `answer()` 1:1):
@@ -514,20 +534,15 @@ pub fn RemoteHost::handle_peer_request(
                   }
                   None => ()
                 }
-                self.active_landed.set(counter, landed_path)
+                let unlink = self.ports.unlink_landed_async
+                self.active_landed.set(counter, fn() { unlink(landed_path, fn() -> Unit { () }) })
                 let with_landed = json_obj_set_key(asked, "landed", base_codec::json_str(landed_path))
                 let _ = self.call_remote(
                   "handle",
                   [base_codec::json_str(workspace), base_codec::json_str(peer), with_landed],
                   fn(res : Result[base_codec::Json, String]) -> Unit {
                     // `finally`: always unlink landed file on success or error!
-                    match self.active_landed.get(counter) {
-                      Some(p) => {
-                        let _ = self.active_landed.remove(counter)
-                        (self.ports.unlink_landed_async)(p, fn() -> Unit { () })
-                      }
-                      None => ()
-                    }
+                    self.release_landed(counter)
                     finish_answer(res)
                   },
                 )
@@ -581,10 +596,7 @@ pub fn RemoteHost::handle_peer_request(
             let _ = self.call_remote(
               "handle",
               [base_codec::json_str(workspace), base_codec::json_str(peer), with_landed],
-              fn(res : Result[base_codec::Json, String]) -> Unit {
-                (self.ports.unlink_landed_async)(sp_path, fn() -> Unit { () })
-                finish_answer(res)
-              },
+              finish_answer,
             )
           }
           Some(sp_path) => {

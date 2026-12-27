@@ -1417,6 +1417,7 @@ pub fn ComposerManager::take(
     words.push(trimmed)
   }
   let sent : Array[ComposerFile] = []
+  let mut has_ready = false
   for i in 0..<taken.files.length() {
     let f = taken.files[i]
     match f.link {
@@ -1442,6 +1443,7 @@ pub fn ComposerManager::take(
     }
     if !is_named_file(f) {
       sent.push(f)
+      if f.done.is_some() { has_ready = true }
     }
   }
   let sb = StringBuilder::new()
@@ -1453,10 +1455,13 @@ pub fn ComposerManager::take(
   for i in 0..<taken.quotes.length() {
     quotes_j.push(sent_quote_json(taken.quotes[i], sent, true))
   }
+  let attachments : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
   let uploads_j : Array[base_codec::Json] = []
-  for i in 0..<sent.length() {
-    let f = sent[i]
-    if f.done.is_none() && f.error.is_none() {
+  for f in sent {
+    if f.done is Some(d) {
+      up_push_once(attachments, seen, f.id, d)
+    } else if f.error.is_none() {
       let uf : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str(f.id)),
         ("name", base_codec::json_str(f.name)),
@@ -1473,12 +1478,16 @@ pub fn ComposerManager::take(
         }
         None => ()
       }
+      // A pending file before the first ready attachment in a mixed draft needs an explicit zero.
+      if has_ready {
+        uf.push(("attachmentsBefore", base_codec::json_int(attachments.length())))
+      }
       uploads_j.push(base_codec::json_obj(uf))
     }
   }
   Some(base_codec::json_obj([
     ("text", base_codec::json_str(sb.to_string())),
-    ("attachments", base_codec::json_arr(up_once_files(sent))),
+    ("attachments", base_codec::json_arr(attachments)),
     ("quotes", base_codec::json_arr(quotes_j)),
     ("uploads", base_codec::json_arr(uploads_j)),
     ("version", base_codec::json_int(version)),

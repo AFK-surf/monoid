@@ -42,14 +42,16 @@ fn mf_written(messages : Array[String], frames : Array[String], on : Bool) -> Ar
 
 fn mf_is(got : Array[String], want : String) -> Unit { debug_assert(got.join(" ") == want, got.join(" ")) }
 
-test "message first: Claude Code moves what its turn waits on before a message is written" {
+test "message first: Claude Code moves what its turn waits on before a message is written" (w : World) {
+  station_sys::set_world(w)
   let one = "seq:1\n" + user_line("one")
   mf_is(mf_written([one], [], true), "move say")
   mf_is(mf_written([one], [mf_started(",\"is_backgrounded\":false")], false), "say")
   mf_is(mf_written([user_line("the station's own reminder")], [mf_started(",\"is_backgrounded\":false")], true), "say")
 }
 
-test "message first: a command known as a task only after the message is moved then" {
+test "message first: a command known as a task only after the message is moved then" (w : World) {
+  station_sys::set_world(w)
   let one = "seq:1\n" + user_line("one")
   let held = mf_started(",\"is_backgrounded\":false")
   mf_is(mf_written([one], [held], true), "move say move")
@@ -98,7 +100,7 @@ fn mf_running(owner : TurnOwner, runtime : String, profile~ : String = "cc", unr
 }
 
 fn mf_unread(run : Running) -> Unit {
-  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", id: "" })
 }
 
 fn mf_answer(text : String, error : Bool) -> host_http::Reply {
@@ -337,7 +339,7 @@ fn mf_give(run : Running) -> Unit {
 fn mf_told_by(db : sql_db::Db, owner : TurnOwner, run : Running, receipt : BatchReceipt) -> Unit {
   let _ = if run.queue.numbered { batch_receipt(db, owner, "chat:a", run.turn, run.queue.seq, receipt, 1000L) } else {
     match receipt {
-      Wrote => handle_turn_written(db, owner, "chat:a", run.turn, 1000L)
+      Wrote | Took(_) => handle_turn_written(db, owner, "chat:a", run.turn, 1000L)
       Rejected => { handle_turn_steer_rejected(owner, "chat:a", run.turn); Ok(false) }
       Through | Echo => handle_turn_read(db, owner, "chat:a", run.turn, at_ms=1000L)
     }

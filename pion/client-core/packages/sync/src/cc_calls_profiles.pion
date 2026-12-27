@@ -191,13 +191,7 @@ fn presets_projects_of(raw : base_codec::Json) -> Result[Array[(String, base_cod
       some => if pp_count(some, 0.0) { some } else { return Err("presetProjects: " + k + ".ren must be a non-negative integer") }
     }
     let project = match present::cj_get(v, "project") {
-      Some(base_codec::Json::Null) => {
-        gone += 1
-        if gone > GONE_PRESET_PROJECTS_MOST {
-          return Err("presetProjects: " + GONE_PRESET_PROJECTS_MOST.to_string() + " cleared tombstones at most")
-        }
-        base_codec::Json::Null
-      }
+      Some(base_codec::Json::Null) => base_codec::Json::Null
       Some(base_codec::Json::Str(s)) => {
         let t = present::js_trim(s)
         if present::js_len(t) > 80 {
@@ -209,24 +203,36 @@ fn presets_projects_of(raw : base_codec::Json) -> Result[Array[(String, base_cod
             return Err("presetProjects: " + k + " project must not contain control characters or commas")
           }
         }
+        base_codec::json_str(t)
+      }
+      _ => return Err("presetProjects: " + k + ".project must be a string or null")
+    }
+    let folder = match present::cj_get(v, "folder") {
+      None => None
+      Some(base_codec::Json::Str(fid)) if pp_id_ok(fid) => Some(base_codec::json_str(fid))
+      _ => return Err("presetProjects: " + k + ".folder must be a folder id")
+    }
+    match (project, folder) {
+      (base_codec::Json::Null, None) => {
+        gone += 1
+        if gone > GONE_PRESET_PROJECTS_MOST {
+          return Err("presetProjects: " + GONE_PRESET_PROJECTS_MOST.to_string() + " cleared tombstones at most")
+        }
+      }
+      _ => {
         live += 1
         if live > PRESET_PROJECTS_MOST {
           return Err("presetProjects: " + PRESET_PROJECTS_MOST.to_string() + " presets at most")
         }
-        base_codec::json_str(t)
       }
-      _ => return Err("presetProjects: " + k + ".project must be a string or null")
     }
     let e : Array[(String, base_codec::Json)] = [("project", project), ("rev", present::cj_at(v, "rev")), ("at", present::cj_at(v, "at"))]
     match ren {
       Some(r) => e.push(("ren", r))
       None => ()
     }
-    if let Some(folder) = present::cj_get(v,"folder") {
-      guard folder is Str(fid) && pp_id_ok(fid) else {
-        return Err("presetProjects: " + k + ".folder must be a folder id")
-      }
-      e.push(("folder",folder))
+    if let Some(f) = folder {
+      e.push(("folder", f))
     }
     out.push((k, base_codec::json_obj(e)))
   }

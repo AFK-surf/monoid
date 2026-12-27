@@ -58,7 +58,7 @@ test "api gate: GET /plugins says each surface that does not run here, [] where 
   install_tools(d, wide_manifest(FULL, crypto::sha256_hex(wf)), wf, fn(_k) { true })
   let wq = plugin_module("q", 64)
   let text = wide_manifest(Q, crypto::sha256_hex(wq))
-  install_tools(d, text.slice(0, text.length() - 1) + ",\"apiVersions\":{\"tools\":\"v1.1\",\"views.sidebar_applet\":\"v9.0\"}}", wq, fn(_k) { true })
+  install_tools(d, text.slice(0, text.length() - 1) + ",\"apiVersions\":{\"tools\":\"v1.9\",\"views.sidebar_applet\":\"v9.0\"}}", wq, fn(_k) { true })
   let ps = plugins_of(answer(d, locked()))
   ck(field(by_id(ps, FULL), "apiIssues") == "[]", "all run")
   let said = field(by_id(ps, Q), "apiIssues")

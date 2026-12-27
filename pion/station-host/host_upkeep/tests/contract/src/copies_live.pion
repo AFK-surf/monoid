@@ -349,6 +349,8 @@ fn cl_serve_kept(root : String, ws : String, req_str : String, bytes : Option[By
     let payload = base_codec::json_stringify(base_codec::json_obj([("gens", base_codec::json_arr(gens)), ("files", base_codec::json_arr(fs))])).to_bytes()
     return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("size", base_codec::json_int(payload.length()))]), Some(payload)))
   }
+  // (no chat was deleted from what is kept here)
+  if method == "replica.deleted" { return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("size", base_codec::json_int(2))]), Some("[]".to_bytes()))) }
   if method == "replica.put" {
     if disk_low { return Err(host_upkeep::DISK_LOW_REFUSAL) }
     let gen = match base_codec::json_get(req, "gen") { Some(Str(s)) => s; _ => "" }

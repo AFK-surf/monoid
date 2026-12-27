@@ -85,7 +85,11 @@ fn hhp_history_topic(st : String, key : String) -> protocol::Topic {
 
 fn hhp_eval_history(core : ClientCore, st : String, key : String) -> base_codec::Json {
   match core.evaluate_history_topic(1L, hhp_history_topic(st, key)) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) =>
+    match base_codec::json_parse(core_bus::view_text(v).1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => panic("invalid history view_text")
+    }
     _ => panic("evaluate_history_topic returned unexpected event")
   }
 }
@@ -125,16 +129,19 @@ test "history_hot_path RC1: skips session_job, caches warm refreshes, invalidate
     core.host_brand(),
     fn(link : String) -> Option[String] { core.chat_title_of_link(link, CO_ST) },
     fn(path : String) -> Option[String] { core.agy_text_of(CO_ST, path) },
-    fn(text : String) -> (base_codec::Json, String) {
+    fn(text : String) -> (core_bus::TypedMd, String) {
       let raw = views::parse_md_ast(text)
       let tree = views::md_for_origin(raw, core.cloud_origin)
-      (tree, present::md_line_of(tree, text))
+      (core_bus::TypedMd::{ raw: base_codec::json_stringify(tree) }, present::md_line_of(tree, text))
     },
     slack_names=core.slack_names_of(CO_ST),
     memo=Some(baseline_memo),
     log=Some(cached_tl.log),
   )
-  let baseline_shaped = baseline_memo.shaped_history(baseline_val)
+  let baseline_shaped = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::History(baseline_val)).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("invalid baseline history view_text")
+  }
   hhp_must(
     base_codec::json_stringify(got) == base_codec::json_stringify(baseline_shaped),
     "history output must match full session_detail baseline byte-for-byte",
@@ -378,9 +385,9 @@ test "history raw Markdown batches posts and isolates the shaped memo across bus
     hhp_count_matching(sh.ran, at, store::sql_md_many()) == 1,
     "posts preloaded together",
   )
-  hhp_must(base_codec::json_stringify(raw).contains("\"md\":\"[["), "typed markers")
+  hhp_must(base_codec::json_stringify(raw).contains("\"md\":[["), "raw md array emitted")
   typed[0] = false
-  hhp_must(base_codec::json_stringify(hhp_eval_history(cold, CO_ST, key)) == first, "no raw in JSON")
+  hhp_must(base_codec::json_stringify(hhp_eval_history(cold, CO_ST, key)) == first, "no raw marker in JSON")
   typed[0] = true
   hhp_must(base_codec::json_stringify(hhp_eval_history(cold, CO_ST, key)) == base_codec::json_stringify(raw), "typed again")
   hhp_must(!base_codec::json_stringify(cold.history_value(CO_ST, key)).contains("\"md\":\"[["), "public projection")

@@ -1140,8 +1140,8 @@ test "vault: a chat's vault card answered as this device can, nothing else of th
     }
   }
   // a secret to keep with no vault made yet, set up here: approve
-  let save = base_codec::json_stringify(core.with_vault_cards(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[],\"save\":{\"kind\":\"token\"}}"), vt_addr()))
-  vt_must(save.contains("\"answer\":\"approve\"") && save.contains("{\"id\":1,\"text\":\"hi\"}"), "kept here: " + save)
+  let save = base_codec::json_stringify(st_view_json(core.with_vault_cards(st_view_of(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[],\"save\":{\"kind\":\"token\"}}")), vt_addr())))
+  vt_must(save.contains("\"answer\":\"approve\"") && save.contains("\"text\":\"hi\""), "kept here: " + save)
   // a use of an item of a vault this device holds no key to: noKey
   let id = vt_made(core, st)
   let req = base_codec::json_obj([
@@ -1151,14 +1151,14 @@ test "vault: a chat's vault card answered as this device can, nothing else of th
   st.requests.push(req)
   core.station_memory_told(vt_addr(), "vault-request", req)
   let _ = rt.run_ready()
-  let usage = base_codec::json_stringify(core.with_vault_cards(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[]}"), vt_addr()))
+  let usage = base_codec::json_stringify(st_view_json(core.with_vault_cards(st_view_of(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[]}")), vt_addr())))
   vt_must(usage.contains("\"answer\":\"approve\"") && usage.contains("\"lasts\":\"chat\""), "keyed here, its longest grant: " + usage)
   // another device's key alone in the vault: noKey
   let _ = core.set_device_identity(lw_pub_hex(lw_seed(29)), Some(ed25519_key_id(lw_keys().a2_sign)))
-  let other = base_codec::json_stringify(core.with_vault_cards(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[]}"), vt_addr()))
+  let other = base_codec::json_stringify(st_view_json(core.with_vault_cards(st_view_of(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[]}")), vt_addr())))
   vt_must(other.contains("\"answer\":\"noKey\""), "no key on this device: " + other)
   // a browse with nothing in other workspaces: empty
-  let browse = base_codec::json_stringify(core.with_vault_cards(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[],\"browse\":{}}"), vt_addr()))
+  let browse = base_codec::json_stringify(st_view_json(core.with_vault_cards(st_view_of(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[],\"browse\":{}}")), vt_addr())))
   vt_must(browse.contains("\"browseItems\":0"), "nothing to browse: " + browse)
 }
 

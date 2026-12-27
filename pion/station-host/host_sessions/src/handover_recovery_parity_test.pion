@@ -123,7 +123,7 @@ test "parity(handover-recovery): settle_for_handover preserves aborted non-input
   let next_owner = wt_test_owner(dir)
   let resumed : Array[(String, String)] = []
   let ended_manual : Array[String] = []
-  adopt_cut_off_turns_with(
+  adopt_cut_off_turns_with_bare(w,
     engine,
     db,
     next_owner,
@@ -238,6 +238,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
   let mk_wt = fn(skey : String, tid : String) -> WarmTurn {
     WarmTurn::{mar: None,
       input: RunnerInput::{
+        mark: "",
         compact: false, data: dir, mid_turn_waits: None, profile_home: dir, mcp_url: "http://127.0.0.1:0/mcp", credential: "tok",
         model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "",
         key: skey, turn: tid, inbox: inbox, sessions: box, events: admin, stop: host_runtime::CancelToken::new(),
@@ -326,7 +327,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
   debug_assert(next_owner.left.length() == 0, "successor has no stale idle left runners")
   let resumed : Array[(String, String, String)] = []
   let ended_manual : Array[String] = []
-  adopt_cut_off_turns_with(
+  adopt_cut_off_turns_with_bare(w,
     engine,
     db,
     next_owner,

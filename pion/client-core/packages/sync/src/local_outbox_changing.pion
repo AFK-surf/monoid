@@ -17,6 +17,7 @@ import "store"
 import "views"
 
 fn finish_overlay_done(ov : ChangingOverlay, res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  ov.on_before_undo_notify = None
   match ov.on_done {
     Some(cb) => {
       ov.on_done = None
@@ -822,6 +823,7 @@ pub fn LocalOutbox::apply_op(
   station : Option[String] = None,
   send_after_restore : Option[String] = None,
   on_done : Option[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = None,
+  on_before_undo_notify : Option[() -> Unit] = None,
 ) -> sql::SqlResult[Int] {
   match self.keep_refused() {
     Some(e) => return sql::SqlResult::Err(e)
@@ -879,11 +881,26 @@ pub fn LocalOutbox::apply_op(
     decision_seq: decision_overlay_seq_of(op_kind, raw),
     held: false,
     releasing: false,
+    on_before_undo_notify: on_before_undo_notify,
     on_done: on_done,
+  }
+  // (archived while its station is not reached or has no transport yet: held for it, asked as its link comes up: local_outbox_held.pion)
+  let will_hold = overlay_archives(ov) && (
+    !self.online ||
+    (self.station_down)(st) ||
+    (self.in_flight_overlays.get(lane).is_none() && self.transport_for(st).is_none())
+  )
+  let write_raw = if will_hold {
+    ov.held = true
+    let h = held_json(raw, true)
+    ov.raw_json = h
+    h
+  } else {
+    raw
   }
   self.queue_overlay(ov)
   match self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
-    w.write(st, op_id, Some(raw))
+    w.write(st, op_id, Some(write_raw))
   }) {
     sql::SqlResult::Err(e) => {
       let _ = self.remove_queued_overlay(st, op_id)
@@ -902,9 +919,8 @@ pub fn LocalOutbox::apply_op(
   }
   self.tell_change(ov)
   self.notify_overlay_changed(st, self.verified_overlay_thread(ov))
-  // (archived while its station is not reached: held for it, asked as its link comes up: local_outbox_held.pion)
-  if overlay_archives(ov) && (!self.online || (self.station_down)(st)) {
-    self.hold_overlay(ov)
+  if will_hold {
+    finish_overlay_done(ov, Ok(base_codec::json_obj([("waiting", base_codec::json_bool(true))])))
   } else if self.online {
     self.pump_overlay_lane(rt, lane)
   } else if ov.on_done.is_some() {
@@ -938,6 +954,13 @@ fn LocalOutbox::undo_overlay(self : LocalOutbox, ov : ChangingOverlay, code : St
   let _ = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
     w.write(ov.station, ov.op_id, None)
   })
+  match ov.on_before_undo_notify {
+    Some(cb) => {
+      ov.on_before_undo_notify = None
+      cb()
+    }
+    None => ()
+  }
   self.tell_target(CoreEvent::OverlayRolledBack(
     ov.station,
     ov.chat_id,

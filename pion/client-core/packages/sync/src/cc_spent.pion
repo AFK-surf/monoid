@@ -42,7 +42,8 @@ pub fn ClientCore::md_tree_max(self : ClientCore) -> Int64 {
 }
 
 /// How much of the Markdown spent on (`spent_now`) there was so far: rows of `md_kept` read and the bytes of their
-/// JSON (`md.kept_rows`, `md.kept_bytes`), trees read of them (`md.trees`), formulas typeset (`md.math`).
+/// JSON (`md.kept_rows`, `md.kept_bytes`), trees read of them (`md.trees`), formulas typeset (`md.math`). And how each
+/// opened summary was answered (`chat.summary.*`, `SUMMARY_COUNTED`).
 pub fn ClientCore::spent_counts(self : ClientCore) -> Map[String, Int64] {
   let out : Map[String, Int64] = Map::new()
   for w in self.md_stores.default_store.work() {
@@ -51,6 +52,7 @@ pub fn ClientCore::spent_counts(self : ClientCore) -> Map[String, Int64] {
     }
   }
   out.set("md.math", views::math_drawn_work().0)
+  for k in self.opened_kept.summary_counts.keys() { out.set(k, self.opened_kept.summary_counts.get(k).unwrap_or(0L)) }
   out
 }
 
@@ -127,4 +129,32 @@ fn ClientCore::timed_part[T](self : ClientCore, part : String, f : () -> T) -> T
     self.spent_us.set(part, self.spent_part_us(part) + dt)
   }
   out
+}
+
+/// Clock and recorder for `client.focus` sub-parts inside `ClientCore` (`core_runtime`'s `CoreSteps::note_part`).
+pub struct FocusStepParts {
+  clock_us : () -> Int64
+  note : (String, Int64, Int64) -> Unit
+}
+
+pub fn FocusStepParts::new(clock_us : () -> Int64, note : (String, Int64, Int64) -> Unit) -> FocusStepParts {
+  FocusStepParts::{ clock_us, note }
+}
+
+pub fn ClientCore::set_focus_step_parts(self : ClientCore, parts : Option[FocusStepParts]) -> Unit {
+  self.focus_step_parts = parts
+}
+
+fn ClientCore::focus_part_from(self : ClientCore) -> Int64 {
+  match self.focus_step_parts {
+    Some(p) => (p.clock_us)()
+    None => 0L
+  }
+}
+
+fn ClientCore::note_focus_part(self : ClientCore, name : String, from : Int64) -> Unit {
+  match self.focus_step_parts {
+    Some(p) => (p.note)(name, from, (p.clock_us)())
+    None => ()
+  }
 }

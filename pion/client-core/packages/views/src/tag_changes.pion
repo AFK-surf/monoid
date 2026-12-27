@@ -28,22 +28,17 @@ fn tag_sources(changes : Array[TagChange], station : String, tag : String) -> Ar
   names
 }
 
-fn shown_tags(row : base_codec::Json, changes : Array[TagChange], station : String) -> base_codec::Json {
+fn shown_tags(row : core_bus::TypedChatItem, changes : Array[TagChange], station : String) -> core_bus::TypedChatItem {
   if changes.length() == 0 { return row }
+  let raw = match row.tags { Some(ts) => ts.items; None => return row }
   let names : Array[String] = []
-  let tags : Array[base_codec::Json] = []
   let mut changed = false
-  for item in j_arr(row, "tags") {
-    if item is base_codec::Json::Str(t) {
-      let next = shown_tag(changes, station, t)
-      if next != Some(t) { changed = true }
-      if next is Some(name) && !names.contains(name) {
-        names.push(name)
-        tags.push(base_codec::json_str(name))
-      }
-    }
+  for t in raw {
+    let next = shown_tag(changes, station, t)
+    if next != Some(t) { changed = true }
+    if next is Some(name) && !names.contains(name) { names.push(name) }
   }
-  if changed { nv_set(row, "tags", base_codec::json_arr(tags)) } else { row }
+  if changed { core_bus::TypedChatItem::{ ..row, tags: if names.length() > 0 { Some(core_bus::Rows::of(names)) } else { None } } } else { row }
 }
 
 /// Read only the affected names apart from a filtered window, as for chat.classify. Other lists map the visible rows alone.

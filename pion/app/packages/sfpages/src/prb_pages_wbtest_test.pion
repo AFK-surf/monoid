@@ -4,6 +4,7 @@ import "motion"
 import "settings"
 import "sf"
 import "sfbase"
+import "sffixture"
 import "signals"
 import "ui"
 import "view"
@@ -229,15 +230,7 @@ test "P2-8: Drive drag Replace surfaces drive.remove error and never invokes dri
   files_reset()
   let calls : Array[String] = []
   let base = sfbase::made_source()
-  let folder_val = codec::Json::Object(collections::ordered_map_from_array([
-    ("entries", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("name", codec::Json::String("report.pdf")),
-        ("dir", codec::Json::False),
-        ("size", codec::Json::Number(10.0, Option::None)),
-      ])),
-    ])),
-  ]))
+  let folder_val = sffixture::fix_drive_json([batch_dv("report.pdf", 10.0)])
   let src = sfbase::Source::{
     ..base,
     topic_read: fn(name, params) {

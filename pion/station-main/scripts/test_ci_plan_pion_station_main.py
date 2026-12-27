@@ -166,7 +166,6 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "client/i18n/notice-edit-vectors.json",
             "station/test/setup-env.mjs",
             "station/test/fixtures/reader-serve/golden.json",
-            "station/test/reference.ts",
             "station/test/reference/helper.ts",
         ):
             self.assertEqual(set(planner._input_changes([p])), set(planner.NODE_HOST_KEYS), p)
@@ -211,6 +210,19 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             set(planner._input_changes(["station/test/mb-harness.ts"])),
             {"host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity"},
         )
+        # The shared test support runs every suite that takes it, and on a pull request the unit tests (its vault the
+        # token suite too).
+        for module, on_pr in (
+            ("mesh/endpoint.ts", {"host_unit"}),
+            ("vault/crypto.ts", {"host_unit", "host_token"}),
+            ("secret-run/seal.ts", {"host_unit"}),
+        ):
+            for pr, expected in (
+                (False, {"host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity"}),
+                (True, on_pr),
+            ):
+                plan = planner.plan_paths([f"station/test/support/{module}"], pr=pr)
+                self.assertEqual({k for k, v in plan.items() if v}, expected, (module, pr))
         # cloud/src/** is mapped (never ignored) and enables host_portable_x64 + host_token.
         self.assertEqual(set(planner._input_changes(["cloud/src/a.ts"])), {"host_portable_x64", "host_token"})
         # The Pion core the side scripts drive (e2e/pion-core-driver.ts, what it imports and builds) runs the real-binary
@@ -251,7 +263,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 "pion/station/scripts/ci_plan_pion_station.py",
                 "pion/station/scripts/test_ci_plan_pion_station.py",
                 "test/native-missing-plan.test.ts",
-                "station/test/places-level-chunk-batch.test.ts",
+                "station/test/airplay-worker.test.ts",
                 "station/test/other-node-only.test.mjs",
                 "station/test/legacy-unit.test.js",
                 "pion/cli/packages/job_cli/src/job_cli_test.pion",
@@ -428,7 +440,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
     def test_ignored_shared_client_and_github_files_anti_drift(self) -> None:
         # Ignored client-only shared/*.ts and client/*.ts files must have zero references in station or pion/station-*.
         station_specs = (
-            "station/src/",
+            "station/test/support/",
             "pion/station-host/",
             "pion/station-main/",
             "pion/station-test-harness/",
@@ -442,8 +454,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             grep_args.extend(["-e", p[:-3] if p.endswith(".ts") else p])
         if os.environ.get("PION_STATION_SPARSE_PLAN") != "1":
             self.assertTrue(
-                (REPO_ROOT / "station/src").is_dir(),
-                "station/src must be checked out before running git grep anti-drift check",
+                (REPO_ROOT / "station/test/support").is_dir(),
+                "station/test/support must be checked out before running git grep anti-drift check",
             )
             grep_args.extend(["--", *station_specs])
             res = subprocess.run(grep_args, cwd=REPO_ROOT, capture_output=True, text=True)
@@ -473,7 +485,6 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "station/docker/Dockerfile",
             "station/l4es/setup.sh",
             "station/tools/inspect.ts",
-            "station/integration/smoke.ts",
             "station/test/golden-corpus/claude.jsonl",
             "pion/rules/proofs/lock.lean",
             "pion/rules/protocol/lock.spthy",
@@ -684,6 +695,13 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(r_nat["host_upkeep"])
         self.assertTrue(r_nat["host_unit"])
 
+    def test_last_node_release_runs_what_hands_over_from_it(self) -> None:
+        for pr in (False, True):
+            res = planner.plan_paths(["scripts/last-node-release.sh"], pr=pr)
+            self.assertTrue(res["host_engines"], pr)
+            self.assertTrue(res["host_rows_parity"], pr)
+            self.assertFalse(res["host_e2e"], pr)
+
     def test_runner_runs_host_runtime(self) -> None:
         res = planner.plan_paths(["pion/runner/packages/stillfail_runner/src/main.pion"])
         for key in planner.HOST_RUNTIME_KEYS:
@@ -712,7 +730,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertEqual(planner.portable_targets_of(res), ["linux-x64"], f"pr={pr}")
 
         # Standalone blackbox test crates must not trigger heavy host_* jobs,
-        # while launcher blackbox still matches LAUNCHER_INPUT for node_flags guards.
+        # while launcher blackbox still matches LAUNCHER_INPUT for station_flags guards.
         for path in (
             "pion/launcher/tests/blackbox/tests/launcher.rs",
             "pion/runner/tests/blackbox/tests/runner.rs",
@@ -721,9 +739,9 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 res = planner.plan_paths([path], pr=pr)
                 self.assertFalse(any(res.values()), f"{path} pr={pr}: {res}")
         self.assertIsNotNone(planner.LAUNCHER_INPUT.match("pion/launcher/tests/blackbox/tests/launcher.rs"))
-        # Mixed with an indirect station/src change on a PR, launcher blackbox must not act as a PR-direct trigger.
+        # Mixed with an indirect test support change on a PR, launcher blackbox must not act as a PR-direct trigger.
         mixed = planner.plan_paths(
-            ["pion/launcher/tests/blackbox/tests/launcher.rs", "station/src/ops/launcher.ts"],
+            ["pion/launcher/tests/blackbox/tests/launcher.rs", "station/test/support/mesh/endpoint.ts"],
             pr=True,
         )
         self.assertFalse(mixed["host_portable_x64"])
@@ -814,6 +832,14 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for path in ("scripts/check.sh", "scripts/mesh-base.ts", "station/test/w10-0-station-pion-guards.test.ts"):
             self.assertIsNotNone(planner.LAUNCHER_INPUT.match(path), path)
         self.assertIsNone(planner.LAUNCHER_INPUT.match("scripts/ci-timeouts.py"))
+        # A file of a directory the guards read whole: the pattern ends at the path's end.
+        for path in ("station/test/support/mesh/wire.ts", "station/test/support/mesh/endpoint.ts",
+                     "pion/station-main/packages/mesh_wire/src/wire.pion", "pion/station-main/packages/mesh_door/pion.toml",
+                     "pion/station-main/packages/mesh_accept/src/accept.pion"):
+            self.assertIsNotNone(planner.LAUNCHER_INPUT.match(path), path)
+        for path in ("station/test/support/meshed.ts", "station/test/support/store/fresh.ts",
+                     "pion/station-main/packages/mesh_wired/src/a.pion"):
+            self.assertIsNone(planner.LAUNCHER_INPUT.match(path), path)
 
     def test_guard_inputs_plan_alike_on_every_event(self) -> None:
         # The static guards' inputs run launcher-guards-and-harness alone, on a pull request, in the merge queue and on
@@ -827,8 +853,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             # (matched, so it does not fail open either)
             self.assertEqual(planner._input_changes([p]), {}, p)
 
-    def test_station_src_alongside_host_test_covers_cross_engine(self) -> None:
-        res = planner.plan_paths(["station/src/mesh/mesh.ts", "pion/station-host/host_mesh/src/foo_test.pion"])
+    def test_station_support_alongside_host_test_covers_cross_engine(self) -> None:
+        res = planner.plan_paths(["station/test/support/mesh/endpoint.ts", "pion/station-host/host_mesh/src/foo_test.pion"])
         self.assertTrue(res["host_unit"])
         self.assertTrue(res["host_portable_x64"])
         self.assertTrue(res["host_e2e"])
@@ -849,7 +875,6 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/client-core/packages/core_abi/native/core_api.h",
             "pion/station-host/tests/e2e/core-station.test.ts",
             "pion/station-host/tests/e2e/core-station-harness.ts",
-            "pion/client-core/test/fb241-core-node-e2e.test.mjs",
             "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
         ):
             res = planner.plan_paths([p])
@@ -1374,23 +1399,24 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         ):
             self.assertTrue(matches_workflow(p), f"{p} must match pion-station-main.yml on.push.paths")
             self.assertTrue(planner.plan_paths([p])["host_rows_parity"], f"{p} must schedule host_rows_parity")
-        # Documented #10484 boundary: Node-only station/src/** edits do not trigger pion-station-main.yml alone,
-        # while companion station/src/** edits alongside a trigger path still enable host_rows_parity.
-        self.assertFalse(matches_workflow("station/src/sessions/hub.ts"))
-        self.assertTrue(planner.plan_paths(["station/src/sessions/hub.ts"])["host_rows_parity"])
 
-    def test_member_routes_run_rows_parity_on_pr(self) -> None:
+    def test_member_routes_run_token_on_pr(self) -> None:
         for path in (
             "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
+            "pion/station-host/tests/e2e/member-routes-by-node.json",
+            "pion/station-host/tests/e2e/member-routes-pion-only.json",
             "pion/station-host/host_sessions/src/member_reads.pion",
             "pion/station-host/host_sessions/src/member_marks.pion",
             "pion/station-host/host_sessions/src/members.pion",
-            "station/src/api/routes/new.ts",
-            "station/src/api/admin.ts",
-            "station/src/api/seen.ts",
-            "station/src/terminals/module.ts",
         ):
-            self.assertTrue(planner.plan_paths([path], pr=True)["host_rows_parity"], path)
+            plan = planner.plan_paths([path], pr=True)
+            self.assertTrue(plan["host_token"], path)
+            self.assertFalse(plan["host_rows_parity"], path)
+        # What each role is answered is read by that one suite: a change of it alone runs no other.
+        for name in ("by-node", "pion-only"):
+            plan = planner.plan_paths([f"pion/station-host/tests/e2e/member-routes-{name}.json"], pr=True)
+            self.assertFalse(plan["host_unit"], name)
+            self.assertFalse(plan["host_e2e"], name)
 
     def test_pr_tiering_defers_heavy_suites_and_passes_direct_edits(self) -> None:
         # Regular station-host / station-main edits defer upkeep/e2e/portable/token/engines/rows-parity/c-shims on PR,
@@ -1426,16 +1452,16 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 self.assertFalse(pr_res[deferred], f"PR must defer {deferred} for {path}")
             self.assertEqual(planner.portable_targets_of(pr_res), [])
 
-        # client/shell/ and station/src/ also defer host_upkeep on PR while keeping fast feedback.
+        # client/shell/ and station/test/support/ also defer host_upkeep on PR while keeping fast feedback.
         shell_pr = planner.plan_paths(["client/shell/src/net.rs"], pr=True)
         self.assertTrue(shell_pr["host_unit"])
         self.assertFalse(shell_pr["host_upkeep"])
         self.assertTrue(planner.plan_paths(["client/shell/src/net.rs"], pr=False)["host_upkeep"])
 
-        station_src_pr = planner.plan_paths(["station/src/mesh/mesh.ts", "pion/station-host/host_sessions/src/app.pion"], pr=True)
-        self.assertTrue(station_src_pr["host_unit"])
-        self.assertFalse(station_src_pr["host_upkeep"])
-        self.assertTrue(planner.plan_paths(["station/src/mesh/mesh.ts", "pion/station-host/host_sessions/src/app.pion"], pr=False)["host_upkeep"])
+        support_pr = planner.plan_paths(["station/test/support/mesh/endpoint.ts", "pion/station-host/host_sessions/src/app.pion"], pr=True)
+        self.assertTrue(support_pr["host_unit"])
+        self.assertFalse(support_pr["host_upkeep"])
+        self.assertTrue(planner.plan_paths(["station/test/support/mesh/endpoint.ts", "pion/station-host/host_sessions/src/app.pion"], pr=False)["host_upkeep"])
 
         # Direct host_upkeep edits stay enabled on PR.
         for path in (
@@ -1468,11 +1494,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "station/side/claude-token-e2e.ts",
             "pion/station-host/tests/e2e/overview-workspaces.test.ts",
             "pion/station-host/tests/e2e/core-station.test.ts",
-            "pion/client-core/test/fb241-core-node-e2e.test.mjs",
             "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
-            "station/src/vault/reset.ts",
-            "station/src/api/routes/vault.ts",
-            "station/src/cloud/vault-lock.ts",
+            "station/test/support/vault/store.ts",
             "pion/station-host/host_vault/src/vault_reset.pion",
             "pion/station-main/packages/station_cloud/src/vault_lock.pion",
             "pion/station-main/packages/station_vault/src/store.pion",
@@ -1541,6 +1564,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
             "pion/station-host/tests/e2e/rows-parity-baseline.json",
             "pion/station-main/packages/station_store/src/schema.pion",
+            "pion/station-main/packages/station_drivers/src/migrations.pion",
         ):
             self.assertTrue(planner.plan_paths([path], pr=True)["host_rows_parity"], path)
 

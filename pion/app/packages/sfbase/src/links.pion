@@ -225,7 +225,7 @@ pub fn chat_public_session(src : Source, r : ChatRef) -> String {
   if !r.session.starts_with("new:") {
     return r.session
   }
-  let head_key = settings::text(chat_head_json(src, r), "key")
+  let head_key = match chat_head(src, r).0 { Some(v) => v.key; Option::None => "" }
   if head_key != "" && !head_key.starts_with("new:") {
     return head_key
   }

@@ -179,24 +179,30 @@ test("a key whose words name still.fail is said only with tr_branded in producti
   assert.equal(packedKeys(generateClientCore(branded)).length, 3);
 });
 
-test("the client core says every station key, and the pills' words and classes of notice-codes.json", () => {
+test("the client core says every station key, and the words and classes of notice-codes.json", () => {
   const codes = "client/i18n/notice-codes.json";
   const root = repo({ [VIEW]: SAYS }, (_lang, p) => {
     part(p, "station")["station.notice.x"] = "出错了：{why}";
-    part(p, "core-views")["core-views.notice.pill"] = "坏了";
+    part(p, "core-views")["core-views.notice.broke"] = "坏了";
+    part(p, "core-views")["core-views.notice.mends"] = "修好就接着做";
   });
-  writeFileSync(join(root, codes), JSON.stringify({ "station.notice.x": { external: "startReason", software: { runtime: "codex", preferRepair: true }, pill: "core-views.notice.pill" } }));
+  writeFileSync(
+    join(root, codes),
+    JSON.stringify({
+      "station.notice.x": { external: "startReason", software: { runtime: "codex", preferRepair: true }, words: "core-views.notice.broke", then: "core-views.notice.mends", note: "why" },
+    }),
+  );
   const core = generateClientCore(root);
   const keys = packedKeys(core).sort();
-  assert.deepEqual(keys, ["core-views.in_table", "core-views.notice.pill", "core-views.offline", "core-views.plain.link", "station.notice.x", "station.ok"]);
+  assert.deepEqual(keys, ["core-views.in_table", "core-views.notice.broke", "core-views.notice.mends", "core-views.offline", "core-views.plain.link", "station.notice.x", "station.ok"]);
   assert.match(
     core,
-    /"station\.notice\.x" => Some\(NoticeCodeClass::\{ external: "startReason", profile_action: "", software: "codex", prefer_repair: true, pill: "core-views\.notice\.pill", short: "", mark: "", opened_chat: false \}\)/,
+    /"station\.notice\.x" => Some\(NoticeCodeClass::\{ external: "startReason", profile_action: "", software: "codex", prefer_repair: true, words: "core-views\.notice\.broke", then: "core-views\.notice\.mends", note: "why", quotes: false, mark: "", opened_chat: false \}\)/,
   );
   writeFileSync(join(root, codes), JSON.stringify({ "station.notice.gone": {} }));
   assert.throws(() => generateClientCore(root), /station\.notice\.gone is not a key of station\.json/);
-  writeFileSync(join(root, codes), JSON.stringify({ "station.notice.x": { pill: "core-views.nope" } }));
-  assert.throws(() => generateClientCore(root), /its pill core-views\.nope is not in/);
+  writeFileSync(join(root, codes), JSON.stringify({ "station.notice.x": { words: "core-views.nope" } }));
+  assert.throws(() => generateClientCore(root), /its words core-views\.nope are not in/);
   writeFileSync(join(root, codes), JSON.stringify({ "station.notice.x": { colour: "red" } }));
   assert.throws(() => generateClientCore(root), /colour is read by no client/);
 });

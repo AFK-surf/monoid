@@ -66,7 +66,7 @@ fn ow_open(name : String, last : Int, read : Int, held : Array[Int], rows : Opti
     TopicHost::{ now_ms: own.now_ms, utc_offset_min: own.utc_offset_min, lang: own.lang, viewer_email: own.viewer_email, is_online: Some(fn(_ : String) -> Bool { false }) }
   }
   let out = match core.answer_chat_topic(1L, ow_topic(), host) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(ev) => base_codec::json_stringify(st_ev_json(ev))
     _ => ""
   }
   let mut items = 0
@@ -179,7 +179,7 @@ test "a page opened before entry_edit is made shows the edits past it once it is
   o.core.db.indexes_later.remove("entry_edit")
   let from = o.s.ran.length()
   let out = match o.core.answer_chat_topic(1L, ow_topic(), o.core.own_topic_host()) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(ev) => base_codec::json_stringify(st_ev_json(ev))
     _ => ""
   }
   ow_must(out.contains("edited past the page"), "shown once the index is made")
@@ -357,7 +357,7 @@ test "an edit past the screen of an entry above what it first shows comes as the
   let a = ow_open("acct-ow-edit-older", 131, 99, ow_range(1, 130), Some(30), extra=[ow_edit(131, 93)])
   ow_must(ow_shown(ow_page(a)).ends_with("..131") && ow_page(a).first.unwrap_or(0) > 93, "read on to its edit: " + ow_shown(ow_page(a)))
   let _ = cw_now(a.core, 2, "chat.older", "{\"station\":\"" + CO_ST + "\",\"thread\":40}")
-  let v = match a.core.answer_chat_topic(1L, ow_topic(), a.core.own_topic_host()) { Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v); _ => "" }
+  let v = match a.core.answer_chat_topic(1L, ow_topic(), a.core.own_topic_host()) { Some(ev) => base_codec::json_stringify(st_ev_json(ev)); _ => "" }
   ow_must(ow_page(a).first.unwrap_or(200) <= 93 && v.contains("edited 93"), "93 edited: " + ow_shown(ow_page(a)))
   a.s.dispose()
   // (a hole above its place mended: 97 shown with its edit)
@@ -366,7 +366,7 @@ test "an edit past the screen of an entry above what it first shows comes as the
   let _ = b.core.events.apply_thread_entries(40, base_codec::json_obj([("last", base_codec::json_int(131)), ("entries", base_codec::json_arr([co_entry(98, 0, thread=40)]))]))
   let _ = b.core.db.flush_soon()
   b.core.chat_page_range_applied(CO_ST, 40, 50, 131)
-  let w = match b.core.answer_chat_topic(1L, ow_topic(), b.core.own_topic_host()) { Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v); _ => "" }
+  let w = match b.core.answer_chat_topic(1L, ow_topic(), b.core.own_topic_host()) { Some(ev) => base_codec::json_stringify(st_ev_json(ev)); _ => "" }
   ow_must(ow_page(b).first.unwrap_or(200) <= 97 && w.contains("edited 97"), "97 edited: " + ow_shown(ow_page(b)))
   b.s.dispose()
 }
@@ -377,7 +377,7 @@ test "a hole above its place asked with its screen whole short of the chat's end
   let _ = o.core.events.apply_thread_entries(40, base_codec::json_obj([("last", base_codec::json_int(132)), ("entries", base_codec::json_arr([co_entry(98, 0, thread=40), ow_edit(131, 100)]))]))
   let _ = o.core.db.flush_soon()
   o.core.chat_page_range_applied(CO_ST, 40, 50, 132)
-  let v = match o.core.answer_chat_topic(1L, ow_topic(), o.core.own_topic_host()) { Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v); _ => "" }
+  let v = match o.core.answer_chat_topic(1L, ow_topic(), o.core.own_topic_host()) { Some(ev) => base_codec::json_stringify(st_ev_json(ev)); _ => "" }
   ow_must(v.contains("edited 100"), "100 edited: " + ow_shown(ow_page(o)))
   o.s.dispose()
 }

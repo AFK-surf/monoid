@@ -39,13 +39,13 @@ test "station network can edit controls the congestion picker and falls back on 
 }
 
 test "station settings keys include network when online and station_network_node shows DHT toggle and notes" {
-  let online_station = sfbase::station_view_from_json(settings::obj([("online", codec::Json::True), ("overview", settings::obj([("network", settings::obj([("congestion", settings::str("bbr")), ("dht", codec::Json::False)]))]))]))
+  let online_station = typed_station_fill(settings::obj([("online", codec::Json::True), ("overview", settings::obj([("network", settings::obj([("congestion", settings::str("bbr")), ("dht", codec::Json::False)]))]))]))
   let keys = station_settings_keys(Some(online_station), true)
   let mut has_net = false
   for k in keys { if k == "network" { has_net = true } }
   if !has_net { panic("station_settings_keys missing network") }
 
-  let offline_station = sfbase::station_view_from_json(settings::obj([("online", codec::Json::False), ("overview", settings::obj([("network", settings::obj([("congestion", settings::str("bbr"))]))]))]))
+  let offline_station = typed_station_fill(settings::obj([("online", codec::Json::False), ("overview", settings::obj([("network", settings::obj([("congestion", settings::str("bbr"))]))]))]))
   for k in station_settings_keys(Some(offline_station), true) {
     if k == "network" { panic("offline station_settings_keys should not include network") }
   }

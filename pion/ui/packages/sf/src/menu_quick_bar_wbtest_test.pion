@@ -150,11 +150,11 @@ test "menu quick bar: a submenu, a check or a radio keeps its own ordinary row" 
 ///|
 test "menu quick bar: five languages, both states, full labels in a 320pt popover and held sheet at 1.3x and 1.6x" {
   for labels in [
-    ["固定", "静音", "归档"], ["取消固定", "取消静音", "归档"],
-    ["釘選", "靜音", "封存"], ["取消釘選", "取消靜音", "封存"],
-    ["Pin", "Mute", "Archive"], ["Unpin", "Unmute", "Archive"],
-    ["ピン留め", "ミュート", "アーカイブ"], ["ピン留めを解除", "ミュート解除", "アーカイブ"],
-    ["고정", "음소거", "보관"], ["고정 해제", "음소거 해제", "보관"],
+    ["固定", "静音", "归档"], ["取消固定", "取消静音", "归档"], ["移出文件夹", "取消静音", "归档"],
+    ["釘選", "靜音", "封存"], ["取消釘選", "取消靜音", "封存"], ["移出資料夾", "取消靜音", "封存"],
+    ["Pin", "Mute", "Archive"], ["Unpin", "Unmute", "Archive"], ["Remove from folder", "Unmute", "Archive"],
+    ["ピン留め", "ミュート", "アーカイブ"], ["ピン留めを解除", "ミュート解除", "アーカイブ"], ["フォルダから外す", "ミュート解除", "アーカイブ"],
+    ["고정", "음소거", "보관"], ["고정 해제", "음소거 해제", "보관"], ["폴더에서 빼기", "음소거 해제", "보관"],
   ] {
     for sheet in [false, true] {
       for scale in [1.3, 1.6] {

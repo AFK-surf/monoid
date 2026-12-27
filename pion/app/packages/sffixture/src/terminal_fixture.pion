@@ -56,7 +56,20 @@ fn fixture_terminals(station : String, mode : String) -> codec::Json {
       Option::None => ()
     }
   }
-  let terminals : Array[codec::Json] = if some {
+  // (place-remote-ws-refused: the person let in none of Willow's, Maple too old to say)
+  if mode == "place-remote-ws-refused" {
+    return codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), (if some { "denied" } else { "outdated" }, codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+  }
+  let terminals : Array[codec::Json] = if mode == "place-remote-ws-one" {
+    // (the person's own, left going in their home as their machine opened it)
+    match item("term-1", "林", "/Users/lin", "", []) {
+      codec::Json::Object(o) => {
+        o.set("mine", codec::Json::True)
+        [codec::Json::Object(o)]
+      }
+      _ => []
+    }
+  } else if some {
     [item("term-1", "周知远", "~/still.fail/station", "周知远", ["许宁"]), item("term-2", "周知远", "~/still.fail", "", []), item("term-3", "许宁", "~", "", [])]
   } else if station == "ws1/st2" && mode.starts_with("place-remote") {
     // (远程's Maple, online beside Willow: one terminal open on it)

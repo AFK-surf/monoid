@@ -1,6 +1,6 @@
 // Telegram (a bot made with @BotFather) as a connect: the pure half of it. Mirrors `station/src/telegram/markdown.ts`,
-// `client.ts` and `surface.ts` (`parseUpdate`, `formatCard`, `pollAction`, `addressOf`), byte for byte; the shared vectors
-// are `station/test/fixtures/telegram-vectors.json` (`telegram_vectors_test.pion`). No timer and no request here: the
+// `client.ts` and `surface.ts` (`parseUpdate`, `formatCard`, `pollAction`, `addressOf`) on the shared vectors, byte for byte:
+// `station/test/fixtures/telegram-vectors.json` (`telegram_vectors_test.pion`). No timer and no request here: the
 // worker (`pion/station-host/host_connects/src/telegram_live.pion`) owns those.
 //
 // Text is worked on as UTF-16 code units, as the Node code indexes it, so a character outside the BMP behaves alike.
@@ -196,6 +196,14 @@ struct TgFlags {
   links : Bool
 }
 
+/// The number of opening backticks and the start of their closing run, or -1 if unmatched.
+fn tg_code_span(s : Array[Int], i : Int) -> (Int, Int) {
+  let mut n = 1
+  while tg_at(s, i + n) == 96 { n = n + 1 }
+  let end = tg_find(s, tg_repeat(96, n), i + n)
+  (n, if end > i + n && tg_at(s, end + n) != 96 { end } else { -1 })
+}
+
 /// `[text](url)` whose `[` is at `open`: its text, its url (no spaces, not empty) and the index after its `)`. The text is
 /// empty only where `empty_text` allows it (an image's alt).
 struct TgBracket {
@@ -205,8 +213,27 @@ struct TgBracket {
 }
 
 fn tg_bracketed(s : Array[Int], open : Int, empty_text : Bool) -> Option[TgBracket] {
-  let mid = tg_find(s, [93, 40], open + 1)
-  if mid < open + (if empty_text { 1 } else { 2 }) { return None }
+  // Only this label's closing bracket can start the target. In `[v2] ![](a.png)` the first pair is plain text.
+  let mut mid = open + 1
+  let mut nested = 0
+  while mid < s.length() {
+    if s[mid] == 92 {
+      mid = mid + 2
+      continue
+    }
+    if s[mid] == 96 {
+      let (n, end) = tg_code_span(s, mid)
+      mid = if end < 0 { mid + n } else { end + n }
+      continue
+    }
+    if s[mid] == 91 { nested = nested + 1 }
+    if s[mid] == 93 {
+      if nested == 0 { break }
+      nested = nested - 1
+    }
+    mid = mid + 1
+  }
+  if tg_at(s, mid + 1) != 40 || (!empty_text && mid == open + 1) { return None }
   let mut depth = 1
   let mut end = -1
   let mut j = mid + 2
@@ -274,11 +301,8 @@ fn tg_inline(s : Array[Int], flags : TgFlags, out : Array[Int]) -> Unit {
       continue
     }
     if c == 96 {
-      let mut n = 1
-      while tg_at(s, i + n) == 96 { n = n + 1 }
-      let fence = tg_repeat(96, n)
-      let end = tg_find(s, fence, i + n)
-      if end > i + n && tg_at(s, end + n) != 96 {
+      let (n, end) = tg_code_span(s, i)
+      if end >= 0 {
         out.push(96)
         for k in (i + n)..<end { tg_push_escaped(out, s[k], TgPlace::Code) }
         out.push(96)

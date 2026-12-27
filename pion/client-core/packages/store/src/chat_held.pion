@@ -7,7 +7,7 @@ import "sql"
 
 /// The letters' log (`ensureLetters`): made where missing at every open.
 pub fn sql_ensure_letters() -> String {
-  "CREATE TABLE IF NOT EXISTS letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID"
+  "CREATE TABLE IF NOT EXISTS letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n))"
 }
 
 /// Each row of `q` as its number and JSON text, in order.
@@ -34,7 +34,6 @@ pub fn ensure_letters(db : sql::Sql) -> sql::SqlResult[Unit] {
 pub fn log_numbers() -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   out.push(("entry_n", "CREATE INDEX IF NOT EXISTS entry_n ON entry (station, thread, n)"))
-  out.push(("letter_n", "CREATE INDEX IF NOT EXISTS letter_n ON letter (station, thread, n)"))
   out.push(("transcript_n", "CREATE INDEX IF NOT EXISTS transcript_n ON transcript (station, session, i)"))
   out
 }
@@ -76,7 +75,7 @@ pub fn ensure_log_numbers_on_open(db : sql::Sql, names : Map[String, Bool]) -> s
 }
 
 /// Creates or upgrades at most one deferred large-table index starting at `from` (background step after open):
-/// `LOG_NUMBERS` (`entry_n`, `letter_n`, `transcript_n`), then `entry_edit`, `entry_person`, `said_station_at`, `said_at`, and
+/// `LOG_NUMBERS` (`entry_n`, `transcript_n`), then `entry_edit`, `entry_person`, `said_station_at`, `said_at`, and
 /// `slack_said_at`. Returns the next slot to check, or `None` once all slots are checked/done.
 pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
   let made = log_numbers()
@@ -162,8 +161,12 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
 }
 
 let LETTER_PENDING : String = "letter_pending"
+let LETTER_PENDING_BYTES : String = "letter_pending_bytes"
+let LETTER_PENDING_BYTES_KEY : String = "b"
 let LETTER_BEFORE_COMMIT : String = "soon_letters"
+let LETTER_FLUSH_DUE : String = "soon_letters_bytes"
 pub let LETTER_PENDING_MAX : Int = 2048
+pub let LETTER_PENDING_FLUSH_BYTES : Int = 524288
 
 fn letter_pending_key(station : String, thread : Int, n : Int) -> String {
   thread.to_string() + "\u{0}" + n.to_string() + "\u{0}" + station
@@ -214,6 +217,43 @@ fn letter_sort_groups(groups : Array[(String, Int, Array[(Int, String)])]) -> Un
   }
 }
 
+fn letter_pending_bytes_raw(db : sql::Sql) -> Int64 {
+  if pending_map(db, LETTER_PENDING).is_none() { return 0L }
+  match pending_map(db, LETTER_PENDING_BYTES) {
+    Some(bm) => match bm.get(LETTER_PENDING_BYTES_KEY) {
+      Some((Some(v), _)) => if v > 0L { v } else { 0L }
+      _ => 0L
+    }
+    None => 0L
+  }
+}
+
+fn letter_pending_bytes_set(db : sql::Sql, mark : Int64, bytes : Int64) -> Unit {
+  if bytes <= 0L {
+    db.row_caches.remove(LETTER_PENDING_BYTES)
+    return
+  }
+  let bm = match pending_map(db, LETTER_PENDING_BYTES) {
+    Some(existing) => existing
+    None => {
+      let fresh : Map[String, (Option[Int64], String)] = Map::new()
+      db.row_caches.set(LETTER_PENDING_BYTES, (mark, fresh))
+      fresh
+    }
+  }
+  bm.set(LETTER_PENDING_BYTES_KEY, (Some(bytes), ""))
+}
+
+/// Cumulative UTF-8 payload bytes held in `LETTER_PENDING` for the open deferred batch.
+pub fn letter_pending_bytes(db : sql::Sql) -> Int {
+  let n = letter_pending_bytes_raw(db)
+  if n > 2147483647L { 2147483647 } else { n.to_int() }
+}
+
+fn letter_pending_flush_due(db : sql::Sql) -> Bool {
+  letter_pending_bytes_raw(db) >= LETTER_PENDING_FLUSH_BYTES.to_int64()
+}
+
 fn letter_pending_edit(
   db : sql::Sql,
   m : Map[String, (Option[Int64], String)],
@@ -221,12 +261,31 @@ fn letter_pending_edit(
   value : Option[(Option[Int64], String)],
 ) -> Unit {
   let prev = m.get(key)
+  let mark = heard_batch_mark(db)
+  let prev_total = letter_pending_bytes_raw(db)
+  let delta : Int64 = match (prev, value) {
+    (None, None) => 0L
+    (None, Some((_, raw))) => raw.length().to_int64()
+    (Some((_, old_raw)), None) => -old_raw.length().to_int64()
+    (Some((_, old_raw)), Some((_, raw))) => raw.length().to_int64() - old_raw.length().to_int64()
+  }
+  let next_total = if prev_total + delta < 0L { 0L } else { prev_total + delta }
   if db.in_savepoint() {
     db.on_savepoint_rollback(fn() -> Unit {
       match prev { Some(v) => m.set(key, v); None => m.remove(key) }
+      match pending_map(db, LETTER_PENDING) {
+        Some(cur) =>
+        if physical_equal(cur, m) && db.has_soon_open() && !db.is_closed() && heard_batch_mark(db) == mark {
+          letter_pending_bytes_set(db, mark, prev_total)
+        }
+        None => ()
+      }
     })
   }
   match value { Some(v) => m.set(key, v); None => m.remove(key) }
+  if delta != 0L {
+    letter_pending_bytes_set(db, mark, next_total)
+  }
 }
 
 fn letter_pending_clear_in(
@@ -320,6 +379,13 @@ pub fn log_range(db : sql::Sql, table : String, station : String, thread : Int, 
   while di < disk.length() { out.push(disk[di]); di += 1 }
   while oi < overlay.length() { out.push(overlay[oi]); oi += 1 }
   sql::SqlResult::Ok(out)
+}
+
+/// `entry` items after `after_n` up to `max_n`, at most `limit` rows in order (reuses `(station, thread, n)` primary
+/// key index, O(limit) even for sparse `n`). Only reads `entry` (never `letter`, which has an in-memory pending overlay).
+pub fn log_entry_page_after(db : sql::Sql, station : String, thread : Int, after_n : Int, max_n : Int, limit : Int) -> sql::SqlResult[Array[(Int, String)]] {
+  let q = "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n > ? AND n <= ? ORDER BY n LIMIT ?"
+  held_pairs(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(after_n), sql::SqlParam::Int(max_n), sql::SqlParam::Int(limit)])
 }
 
 /// Pass 1 of a chat's things read cold (`logThings`, `#thingsMade`): of entries `1..to`, only those that may say
@@ -488,9 +554,11 @@ pub fn sql_log_put(table : String) -> String {
   }
 }
 
-fn log_chunks(prefix : String) -> Array[(Int, String)] {
+let LETTER_CHUNK_SIZES : Array[Int] = [64, 32, 16, 8, 4, 2, 1]
+
+fn log_chunks(prefix : String, sizes : Array[Int]) -> Array[(Int, String)] {
   let out : Array[(Int, String)] = []
-  for size in [64, 16, 8, 4, 2, 1] {
+  for size in sizes {
     let values = [prefix]
     for _ in 1..<size { values.push("(?, ?, ?, ?)") }
     out.push((size, values.join(", ")))
@@ -498,8 +566,19 @@ fn log_chunks(prefix : String) -> Array[(Int, String)] {
   out
 }
 
-let ENTRY_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)")
-let LETTER_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)")
+fn letter_held_chunks(sizes : Array[Int]) -> Array[(Int, String)] {
+  let out : Array[(Int, String)] = []
+  for size in sizes {
+    let values = ["(?, ?, ?)"]
+    for _ in 1..<size { values.push("(?, ?, ?)") }
+    out.push((size, "SELECT station, thread, n, json FROM letter WHERE (station, thread, n) IN (VALUES " + values.join(", ") + ")"))
+  }
+  out
+}
+
+let ENTRY_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", [64, 16, 8, 4, 2, 1])
+let LETTER_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)", LETTER_CHUNK_SIZES)
+let LETTER_HELD_CHUNKS : Array[(Int, String)] = letter_held_chunks(LETTER_CHUNK_SIZES)
 
 pub fn sql_log_put_chunk(table : String, size : Int) -> String {
   let chunks = if table == "letter" { LETTER_CHUNKS } else { ENTRY_CHUNKS }
@@ -530,6 +609,10 @@ fn log_put_rows_raw(b : sql::Burst, table : String, rows : Array[(String, Int, I
       stmts += 1
     }
     if at == rows.length() { break }
+  }
+  if table == "entry" && b.db.write_stats {
+    let batch_len = rows.length()
+    for r in rows { note_entry_write(b.db, r.3.to_bytes().length(), batch_len) }
   }
   if clear_pending && table == "letter" {
     if let Some(m) = pending_map(b.db, LETTER_PENDING) {
@@ -606,6 +689,39 @@ fn log_unique(items : Array[(Int, String)]) -> Array[(Int, String)] {
   out
 }
 
+fn log_held_letters_disk(b : sql::Burst, rows : Array[(String, Int, Int, String)]) -> sql::SqlResult[Map[String, String]] {
+  let held : Map[String, String] = Map::new()
+  if rows.length() == 0 { return sql::SqlResult::Ok(held) }
+  if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let mut at = 0
+  while at < rows.length() {
+    let rem = rows.length() - at
+    let mut chosen = LETTER_HELD_CHUNKS[0]
+    if rem < chosen.0 {
+      for c in LETTER_HELD_CHUNKS {
+        if c.0 >= rem && c.0 < chosen.0 { chosen = c }
+      }
+    }
+    let take = if rem < chosen.0 { rem } else { chosen.0 }
+    let params : Array[sql::SqlParam] = Array::with_capacity(chosen.0 * 3)
+    for i in 0..<chosen.0 {
+      let idx = if i < take { at + i } else { rows.length() - 1 }
+      let (st, th, n, _) = rows[idx]
+      params.push(sql::SqlParam::Text(st))
+      params.push(sql::SqlParam::Int(th))
+      params.push(sql::SqlParam::Int(n))
+    }
+    if b.db.query_each(chosen.1, params, fn(r : sql::SqlRow) -> Bool {
+      held.set(letter_pending_key(r.col_text(0), r.col_int(1), r.col_int(2)), r.col_text(3))
+      true
+    }) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+    at += take
+  }
+  sql::SqlResult::Ok(held)
+}
+
 fn log_put_many_disk(b : sql::Burst, table : String, station : String, thread : Int, unique : Array[(Int, String)]) -> sql::SqlResult[Int] {
   let ns : Array[Int] = []
   for it in unique { ns.push(it.0) }
@@ -663,7 +779,9 @@ pub fn log_put_letters_soon(b : sql::Burst, station : String, thread : Int, item
     None => {
       let fresh : Map[String, (Option[Int64], String)] = Map::new()
       b.db.row_caches.set(LETTER_PENDING, (heard_batch_mark(b.db), fresh))
+      b.db.row_caches.remove(LETTER_PENDING_BYTES)
       b.db.on_soon_before_commit(LETTER_BEFORE_COMMIT, flush_letter_pending)
+      b.db.on_soon_flush_due(LETTER_FLUSH_DUE, letter_pending_flush_due)
       fresh
     }
   }
@@ -680,6 +798,8 @@ pub fn flush_letter_pending_in_burst(b : sql::Burst) -> sql::SqlResult[Unit] {
   if m.length() == 0 {
     if !b.db.in_savepoint() {
       b.db.row_caches.remove(LETTER_PENDING)
+      b.db.row_caches.remove(LETTER_PENDING_BYTES)
+      b.db.clear_soon_flush_due(LETTER_FLUSH_DUE)
     }
     return sql::SqlResult::Ok(())
   }
@@ -704,16 +824,37 @@ pub fn flush_letter_pending_in_burst(b : sql::Burst) -> sql::SqlResult[Unit] {
     if let Some(g) = groups.get(gk) { ordered.push(g) }
   }
   letter_sort_groups(ordered)
+  let all_rows : Array[(String, Int, Int, String)] = []
   for g in ordered {
     let (st, th, items) = g
     letter_sort_pairs(items)
-    if items.length() == 1 {
-      let (n, raw) = items[0]
-      if b.run_typed(sql_log_put("letter"), params=log_params(st, th, n, raw)) is sql::SqlResult::Err(e) {
+    for it in items { all_rows.push((st, th, it.0, it.1)) }
+  }
+  if all_rows.length() == 1 {
+    let (st, th, n, raw) = all_rows[0]
+    if b.run_typed(sql_log_put("letter"), params=log_params(st, th, n, raw)) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+  } else if ordered.length() == 1 {
+    let (st, th, items) = ordered[0]
+    if log_put_many_disk(b, "letter", st, th, items) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+  } else if all_rows.length() > 1 {
+    let held = match log_held_letters_disk(b, all_rows) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(h) => h
+    }
+    let to_write : Array[(String, Int, Int, String)] = []
+    for r in all_rows {
+      if held.get(letter_pending_key(r.0, r.1, r.2)) != Some(r.3) {
+        to_write.push(r)
+      }
+    }
+    if to_write.length() > 0 {
+      if log_put_rows_raw(b, "letter", to_write, false) is sql::SqlResult::Err(e) {
         return sql::SqlResult::Err(e)
       }
-    } else if log_put_many_disk(b, "letter", st, th, items) is sql::SqlResult::Err(e) {
-      return sql::SqlResult::Err(e)
     }
   }
   if b.db.in_savepoint() {
@@ -721,8 +862,11 @@ pub fn flush_letter_pending_in_burst(b : sql::Burst) -> sql::SqlResult[Unit] {
       letter_pending_edit(b.db, m, pair.0, None)
     }
     b.db.on_soon_before_commit(LETTER_BEFORE_COMMIT, flush_letter_pending)
+    b.db.on_soon_flush_due(LETTER_FLUSH_DUE, letter_pending_flush_due)
   } else {
     b.db.row_caches.remove(LETTER_PENDING)
+    b.db.row_caches.remove(LETTER_PENDING_BYTES)
+    b.db.clear_soon_flush_due(LETTER_FLUSH_DUE)
   }
   sql::SqlResult::Ok(())
 }
@@ -738,7 +882,10 @@ pub fn log_put_in_burst(b : sql::Burst, table : String, station : String, thread
     let (n, raw) = unique[0]
     match b.run_typed(sql_log_put(table), params=log_params(station, thread, n, raw)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => 1
+      sql::SqlResult::Ok(changed) => {
+        if changed > 0 && table == "entry" && b.db.write_stats { note_entry_write(b.db, raw.to_bytes().length(), 1) }
+        1
+      }
     }
   } else {
     match log_put_many(b, table, station, thread, unique) {
@@ -760,6 +907,7 @@ pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, it
     match db.run_typed(sql_log_put(table), params=log_params(station, thread, n, raw)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(v) => {
+        if v > 0 && table == "entry" && db.write_stats { note_entry_write(db, raw.to_bytes().length(), 1) }
         if table == "letter" { letter_pending_clear_keys(db, station, thread, unique) }
         sql::SqlResult::Ok(v)
       }

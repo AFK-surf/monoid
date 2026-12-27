@@ -6,8 +6,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { request } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
+import { TestStore } from "./test-store.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { binOf, fresh, given, launch, plane, readJson, setupRetireHarness, sha, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
@@ -76,14 +76,14 @@ async function withPair(fn: (ctx: {
   const env = (name: string) => ({ PATH: binOf(`${name}-reply`), FAKE_OUT: fresh("out"), FAKE_STATION: name, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
   const [sa, sb] = [await launch(a.data, a.app, env("alpha")), await launch(b.data, b.app, env("beta"))];
   const detail = () => `A: ${sa.err()}\nB: ${sb.err()}`;
-  const store = Store.open(join(a.data, "stillfail.db"), join(a.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(a.data);
   try {
     const [portA, portB] = [await given("A mesh port", () => sa.meshPort(), detail), await given("B mesh port", () => sb.meshPort(), detail)];
     peers[0]!.ips = [`127.0.0.1:${portA}`];
     peers[1]!.ips = [`127.0.0.1:${portB}`];
     p.push();
     for (const s of [a, b]) await given("peer ips", () => readJson(join(s.data, "mesh", "cloud.json"))?.peers?.every((x: any) => x.ips.length === 1), detail);
-    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
+    store.insertSession({ key: "s1", workspace: work, token: "t1" });
     const useRaw = (tool: string, args: Record<string, unknown>, tok = "t1") => mcpCall(sa.door, tok, tool, tool === "station_list" ? args : { station: "beta", ...args });
     const use = async (tool: string, args: Record<string, unknown>, tok = "t1") => {
       const r = await useRaw(tool, args, tok);

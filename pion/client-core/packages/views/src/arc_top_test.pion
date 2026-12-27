@@ -1,8 +1,8 @@
 import "base_codec"
 
 test "Arc keeps project pins and their counts inside the folder" {
-  let pin = base_codec::json_obj([("pinned", base_codec::json_bool(true))])
-  let filed = base_codec::json_obj([("pinned", base_codec::json_bool(true)), ("project", base_codec::json_str("P"))])
+  let pin = tv_item_from_json(base_codec::json_obj([("id", base_codec::json_str("p1")), ("session", base_codec::json_str("p1")), ("title", base_codec::json_str("P1")), ("unread", base_codec::json_bool(false)), ("station", base_codec::json_str("s")), ("stationName", base_codec::json_str("S")), ("agents", base_codec::json_arr([])), ("pinned", base_codec::json_bool(true))]))
+  let filed = tv_item_from_json(base_codec::json_obj([("id", base_codec::json_str("p2")), ("session", base_codec::json_str("p2")), ("title", base_codec::json_str("P2")), ("unread", base_codec::json_bool(false)), ("station", base_codec::json_str("s")), ("stationName", base_codec::json_str("S")), ("agents", base_codec::json_arr([])), ("pinned", base_codec::json_bool(true)), ("project", base_codec::json_str("P"))]))
   let totals : Map[String, GroupCounts] = Map::new()
   for k in ["project:P", "unclassified"] {
     let g = group_counts_zero()

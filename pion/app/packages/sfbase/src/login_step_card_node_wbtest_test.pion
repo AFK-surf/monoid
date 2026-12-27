@@ -129,6 +129,59 @@ test "a code pasted back: 完成 comes in once a code is typed, Enter sends it a
 }
 
 ///|
+test "a login's step under way, and 完成 while its code is sent: a spinner alone in the button's middle, the step's ↗ gone with its words; both buttons where they were on every frame, there and back" {
+  for c in [(false, 1.0), (true, 1.0), (true, 1.6)] {
+    let (comma, scale) = c
+    let field = ui::Field::new()
+    let under_way = signals::signal(false)
+    let sent = signals::signal(false)
+    let (open, finish) = ("打开登录页", sf::t("web-main.logins.finish"))
+    let t = u16_case(scale=scale, fn(root) {
+      sf::set_comma_look(comma)
+      login_step_card_node(root, fn() { "Claude Code" }, fn(c) {
+        login_active_node(c, fn() { true }, fn(x, _) {
+          login_paste_node(x, fn() { LoginSaid::{ words: "把页面给出的码粘贴回来", red: false, busy: false, last: false } }, fn() { LoginStep::{ ..u16_step(open, true, [], fn() { }), external: true, last: false, busy: under_way.get() } }, field, fn() { sent.get() }, fn(_) { }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
+        })
+      }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
+    })
+    t.tap_text(sf::t("web-main.logins.pasteCode"))
+    t.type_text("abc123")
+    t.run_for(ui::move_most_ms)
+    let places = fn() { (t.get(.Button, label=open).rect, t.get(.Button, label=finish).rect) }
+    let at = places()
+    let steady = fn(tag : String) {
+      let end = t.time() + ui::move_most_ms
+      while t.time() < end {
+        t.frame()
+        if places() != at { panic("\{tag}: a button moved") }
+      }
+    }
+    for one in [(open, under_way), (finish, sent)] {
+      let (label, asked) = one
+      let tag = "\{label} comma=\{comma} ×\{dmath::format_double_shortest(scale)}"
+      let (x, y, w, h) = t.get(.Button, label=label).rect
+      let holds = fn(px : Double, py : Double) { px > x && px < x + w && py > y && py < y + h }
+      // (what shows in it: its words' glyphs, its icon's shapes, the arcs in its middle)
+      let drawn = fn() {
+        let shapes = collections::arr_filter(t.drawn_shapes(), fn(s) { (s.5 & 0xFFL) > 0L && holds(s.0 + s.2 / 2.0, s.1 + s.3 / 2.0) }).length()
+        let arcs = collections::arr_filter(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && (a.0 - x - w / 2.0).abs() <= 0.5 && (a.1 - y - h / 2.0).abs() <= 0.5 }).length()
+        (collections::arr_filter(t.glyphs_shown(), fn(g) { holds((g.0 + g.2) / 2.0, (g.1 + g.3) / 2.0) }).length(), shapes, arcs)
+      }
+      let rest = drawn()
+      if (rest.1 > 0) != (label == open) { panic("\{tag}: \{rest.1} shapes at rest: its ↗ missing, or one it has not") }
+      asked.set(true)
+      steady(tag)
+      let at_work = drawn()
+      if at_work.0 != 0 || at_work.1 != 0 || at_work.2 == 0 { panic("\{tag}: at work \{at_work.0} glyphs, \{at_work.1} shapes and \{at_work.2} arcs in its middle") }
+      asked.set(false)
+      steady(tag)
+      if drawn() != rest || rest.0 == 0 || rest.2 != 0 { panic("\{tag}: not as it was once done") }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
 test "login_paste_node: visible resting border, padding click focuses with IBeam, focus ring on click, NotAllowed when busy" {
   for comma in [false, true] {
     for dark in [false, true] {

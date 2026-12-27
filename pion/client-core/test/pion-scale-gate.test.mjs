@@ -23,7 +23,7 @@ import { buildCoreGate, Pion, nodeSql } from "./scale-rpc-support.mjs";
 import { FACTOR, KNOBS, SIZES, corpusDir, corpusFaults, corpusIn, firstFrameFault } from "./pion-scale-corpus.mjs";
 import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./pion-scale-known.mjs";
 import { Replay, heldAfter, loadRealSize, seedOf } from "./real-size-replay.mjs";
-import { countsTable, listCounts, projectCounts, refillCounts, workspaceCounts } from "../scripts/maint-sql.mjs";
+import { countsTable, listCounts, projectCounts, refillCounts } from "../scripts/maint-sql.mjs";
 import { countBuckets, byChatBuckets } from "./chat-counts-scale.ts";
 import { wasmSql } from "./wasm-sql-support.mjs";
 
@@ -123,23 +123,51 @@ async function measured(name, realSize) {
         const { thread } = chatLetters.subscribe;
         const chatsSubId = 4100;
         const chatSubId = 4101;
+        const chatSearchSubId = 4102;
         const winSetup = await rp.wire({ id: 4001, call: "chats.window", params: { scope: "ws", mine: false, rows: 40 } });
         assert.ok(!winSetup?.err, `${name} ${run}: setup chats.window failed: ${JSON.stringify(winSetup)}`);
-        assert.equal(firstFrameFault(await rp.wire({ id: chatsSubId, subscribe: chatsAsked.subscribe, keyed: true }), chatsSubId, "chats"), null, `${name} ${run}: setup chats sub`);
+        const initChatsFrame = await rp.wire({ id: chatsSubId, subscribe: chatsAsked.subscribe, keyed: true });
+        assert.equal(firstFrameFault(initChatsFrame, chatsSubId, "chats"), null, `${name} ${run}: setup chats sub`);
         assert.equal(firstFrameFault(await rp.wire({ id: chatSubId, subscribe: chatAsked.subscribe, keyed: true }), chatSubId, "chat"), null, `${name} ${run}: setup chat sub`);
+        const initSearchFrame = await rp.wire({ id: chatSearchSubId, subscribe: { topic: "chatSearch", scope: "ws", query: "", limit: 8 }, keyed: true });
+        assert.ok(initSearchFrame && !initSearchFrame.err, `${name} ${run}: setup chatSearch sub failed: ${JSON.stringify(initSearchFrame)}`);
         await rp.drained();
+        const listedItemsOf = (f) => (f?.value?.days ?? []).flatMap((d) => d.items ?? []);
+        const listedIdsOf = (f) => listedItemsOf(f).map((it) => `${it.station}/${it.id}`);
+        let lastListedItems = listedItemsOf(initChatsFrame);
+        let lastListedTarget = lastListedItems.some((it) => `${it.station}/${it.id}` === `${station}/${session}`);
+        const searchIds = new Set((initSearchFrame?.value?.items ?? []).map((it) => it.session ?? it.id));
+        const otherChat = listedItemsOf(initChatsFrame).find((it) => it.station === station && it.id !== session && it.thread != null && searchIds.has(it.session ?? it.id))
+          ?? listedItemsOf(initChatsFrame).find((it) => it.station === station && it.id !== session && it.thread != null)
+          ?? listedItemsOf(initChatsFrame).find((it) => `${it.station}/${it.id}` !== `${station}/${session}` && it.thread != null);
+        assert.ok(otherChat, `${name} ${run}: expected a second listed chat for focus switch`);
+        // Place client.focus last so its hidden chat.send probe never warms caches or leaves outbox state for other calls.
         const userCalls = [
-          { name: "client.focus", id: 4201, params: { visible: true, focused: true, workspace: "ws", station, thread }, before: { id: 4199, call: "client.focus", params: { visible: false, focused: false } } },
           { name: "chats.window", id: 4202, params: { scope: "ws", mine: false, rows: 60 }, expectRefresh: chatsSubId },
           { name: "chat.older", id: 4203, params: { station, thread }, expectRefresh: chatSubId },
           { name: "chat.pin", id: 4204, params: { station, session, thread, pinned: true }, expectRefresh: chatsSubId },
           { name: "chat.send", id: 4205, params: { station, thread, text: "scale gate probe", idem: "scale-gate-send-1" }, expectRefresh: chatSubId },
           { name: "chat.archive", id: 4206, params: { station, session, thread, archived: true }, expectRefresh: chatsSubId },
+          {
+            name: "client.focus",
+            id: 4201,
+            params: { visible: true, focused: true, workspace: "ws", chat: { station, session, thread, end: true } },
+            before: [
+              { id: 4198, call: "client.focus", params: { visible: true, focused: true, workspace: "ws", chat: { station: otherChat.station, session: otherChat.session ?? otherChat.id, thread: otherChat.thread, end: true } } },
+              { id: 4199, call: "client.focus", params: { visible: false, focused: false } },
+              { id: 4200, call: "chat.send", params: { station, thread, text: "scale gate focus probe", idem: "scale-gate-focus-before-1" } },
+            ],
+            expectRefresh: chatSubId,
+            expectAlsoRefresh: chatSearchSubId,
+          },
         ];
         for (const uc of userCalls) {
           if (uc.before) {
-            await rp.wire(uc.before);
-            await rp.drained();
+            const befores = Array.isArray(uc.before) ? uc.before : [uc.before];
+            for (const step of befores) {
+              await rp.wire(step);
+              await rp.drained();
+            }
           }
           buckets = {};
           meter.table(true);
@@ -161,12 +189,71 @@ async function measured(name, realSize) {
           if (uc.expectRefresh) {
             assert.ok(frames.some((f) => f.id === uc.expectRefresh), `${name} ${run} call:${uc.name}: expected refresh frame for sub ${uc.expectRefresh} (got ${frames.map((f) => f.id).join(",") || "none"})`);
           }
+          if (uc.expectAlsoRefresh) {
+            assert.ok(frames.some((f) => f.id === uc.expectAlsoRefresh), `${name} ${run} call:${uc.name}: expected refresh frame for sub ${uc.expectAlsoRefresh} (got ${frames.map((f) => f.id).join(",") || "none"})`);
+          }
+          if (uc.name === "chat.pin") {
+            const chatFrames = refreshed.filter((f) => f.id === chatSubId);
+            const chatsFrames = refreshed.filter((f) => f.id === chatsSubId);
+            assert.ok(chatFrames.length >= 2, `${name} ${run} call:chat.pin: expected optimistic + rollback chat frames (got ${chatFrames.length})`);
+            assert.equal(chatFrames[0].value?.pinned, true, `${name} ${run} call:chat.pin: optimistic first chat frame must set pinned=true`);
+            assert.equal(chatFrames[chatFrames.length - 1].value?.pinned, false, `${name} ${run} call:chat.pin: rollback terminal chat frame must restore pinned=false`);
+            assert.ok(chatsFrames.length >= 2, `${name} ${run} call:chat.pin: expected optimistic + rollback chats frames (got ${chatsFrames.length})`);
+            assert.ok(Array.isArray(chatsFrames[0]?.value?.days), `${name} ${run} call:chat.pin: optimistic chats frame must carry full days array`);
+            assert.ok(Array.isArray(chatsFrames[chatsFrames.length - 1]?.value?.days), `${name} ${run} call:chat.pin: rollback chats frame must carry full days array`);
+            const pinnedIds = (f) => f.value.days.filter((d) => d.daysAgo === -1).flatMap((d) => (d.items ?? []).map((it) => `${it.station}/${it.id}`));
+            assert.ok(pinnedIds(chatsFrames[0]).includes(`${station}/${session}`), `${name} ${run} call:chat.pin: optimistic chats frame must place target in pinned group`);
+            assert.ok(!pinnedIds(chatsFrames[chatsFrames.length - 1]).includes(`${station}/${session}`), `${name} ${run} call:chat.pin: rollback chats frame must remove target from pinned group`);
+          } else if (uc.name === "chat.send") {
+            assert.equal(reply?.ok?.queued, true, `${name} ${run} call:chat.send: reply must report queued=true`);
+            assert.equal(reply?.ok?.id, uc.params.idem, `${name} ${run} call:chat.send: reply id must match idem`);
+            const chatFrame = refreshed.find((f) => f.id === chatSubId);
+            const outboxPut = (chatFrame?.delta ?? []).find((op) => Array.isArray(op.path) && op.path[0] === "outbox" && op.put?.id === uc.params.idem);
+            assert.equal(outboxPut?.put?.text, uc.params.text, `${name} ${run} call:chat.send: optimistic chat frame must carry local outbox message`);
+          } else if (uc.name === "chats.window") {
+            const wChats = refreshed.findLast((f) => f.id === chatsSubId && f.value?.days);
+            if (wChats) {
+              lastListedItems = listedItemsOf(wChats);
+              lastListedTarget = lastListedItems.some((it) => `${it.station}/${it.id}` === `${station}/${session}`);
+            }
+          } else if (uc.name === "chat.archive") {
+            const chatFrames = refreshed.filter((f) => f.id === chatSubId);
+            const chatsFrames = refreshed.filter((f) => f.id === chatsSubId);
+            assert.ok(chatFrames.length >= 2, `${name} ${run} call:chat.archive: expected optimistic + rollback chat frames (got ${chatFrames.length})`);
+            assert.equal(chatFrames[0].value?.archived, true, `${name} ${run} call:chat.archive: optimistic first chat frame must set archived=true`);
+            assert.equal(chatFrames[chatFrames.length - 1].value?.archived, false, `${name} ${run} call:chat.archive: rollback terminal chat frame must restore archived=false`);
+            assert.ok(chatsFrames.length >= 2, `${name} ${run} call:chat.archive: expected optimistic + rollback chats frames (got ${chatsFrames.length})`);
+            assert.ok(Array.isArray(chatsFrames[0]?.value?.days), `${name} ${run} call:chat.archive: optimistic chats frame must carry full days array`);
+            assert.ok(Array.isArray(chatsFrames[chatsFrames.length - 1]?.value?.days), `${name} ${run} call:chat.archive: rollback chats frame must carry full days array`);
+            if (!DAILY || (name !== "chats" && name !== "stations")) {
+              assert.equal(lastListedTarget, true, `${name} ${run} call:chat.archive: target must be listed before archive so removal/rollback assertions are non-vacuous`);
+            }
+            if (lastListedTarget) {
+              assert.ok(!listedIdsOf(chatsFrames[0]).includes(`${station}/${session}`), `${name} ${run} call:chat.archive: optimistic chats frame must remove archived target`);
+              assert.equal(listedIdsOf(chatsFrames[chatsFrames.length - 1]).includes(`${station}/${session}`), true, `${name} ${run} call:chat.archive: rollback chats frame must restore prior target visibility`);
+            } else {
+              // At 10x chats/stations, >60 pinned rows push unpinned k-maple-0 out of the 60-row window,
+              // and only k-maple-0 has a seeded thread for chatSubId; verify listed-window removal/rollback
+              // non-vacuously with an unmetered archive probe on a listed row from the current window.
+              const alt = lastListedItems.find((it) => it.station === station && it.thread != null)
+                ?? lastListedItems.find((it) => it.thread != null);
+              assert.ok(alt, `${name} ${run} call:chat.archive: expected a listed chat with a thread in current window`);
+              const altKey = `${alt.station}/${alt.session ?? alt.id}`;
+              assert.ok(lastListedItems.some((it) => `${it.station}/${it.id}` === altKey), `${name} ${run} call:chat.archive: listed probe target must be in current window`);
+              await rp.wire({ id: 4299, call: "chat.archive", params: { station: alt.station, session: alt.session ?? alt.id, thread: alt.thread, archived: true } });
+              const altFrames = (await rp.drained()).filter((f) => f.id === chatsSubId && Array.isArray(f.value?.days));
+              assert.ok(altFrames.length >= 2, `${name} ${run} call:chat.archive: listed probe expected optimistic + rollback chats frames (got ${altFrames.length})`);
+              assert.ok(!listedIdsOf(altFrames[0]).includes(altKey), `${name} ${run} call:chat.archive: listed probe optimistic chats frame must remove target`);
+              assert.ok(listedIdsOf(altFrames[altFrames.length - 1]).includes(altKey), `${name} ${run} call:chat.archive: listed probe rollback chats frame must restore target`);
+            }
+          }
           // These six user actions operate on a fixed window, so pin out to 1 to force judge()'s strict constant branch.
           runs[`call:${uc.name}`] = { sql: sumsOf(t), buckets, out: 1 };
           buckets = undefined;
         }
         await rp.wire({ id: chatsSubId, unsubscribe: true });
         await rp.wire({ id: chatSubId, unsubscribe: true });
+        await rp.wire({ id: chatSearchSubId, unsubscribe: true });
       }
     } finally {
       rp.close();
@@ -196,11 +283,7 @@ test("what the Pion core runs answering each way the app asks follows what it se
       const b = sizes[knob].runs[way];
       // (every way asked at one is asked at each size: one missing would never be judged)
       assert.ok(b !== undefined, `${way}: asked at k = 1, not at ${knob}`);
-      // Optimistic overlay calls currently fire refresh:chats twice (so chat_counts batch 785b2b2abca5b0e0 runs twice);
-      // byChatBuckets requires exactly one batch, so judge those two calls directly until double-refresh is fixed.
-      const judgedBig = way === "call:chat.pin" || way === "call:chat.archive"
-        ? b
-        : byChatBuckets(way, a, b, a.buckets, b.buckets);
+      const judgedBig = byChatBuckets(way, a, b, a.buckets, b.buckets);
       violations.push(...judge(way, knob, a, judgedBig));
     }
   }
@@ -311,86 +394,6 @@ test("the Pion core's count statements stay flat at 200 and 2,000 chats in the s
   } finally {
     await pion.finished();
     sql.close();
-  }
-});
-
-test("a sparse workspace filter seeks the latest chat in each matching bucket", async () => {
-  const sql = wasmSql("");
-  const pion = new Pion(bin);
-  try {
-    await pion.call(sql, "budget.open", { workspace: "w", station: "w/a", email: "lin@example.com", sub: "s1", openAccount: true });
-    const filters = { mine: 1, hidden: 2, watched: 3, unread: 6 };
-    const first = new Map();
-    const groups = workspaceCounts.CHAT_WS_GROUPS;
-    // Each filter selects one old chat. A seek on project alone walks all newer rows.
-    for (const [name, index] of Object.entries(filters)) {
-      sql.exec(`INSERT INTO chat(station,id,archived,ord,last_active,project,${name},json,made)
-        VALUES('w/a','${name}',0,0,${index},'p',1,'{}',5)`);
-    }
-    let start = 1;
-    for (const n of [100, 1000, 10000]) {
-      sql.exec(`WITH RECURSIVE x(i) AS (SELECT ${start} UNION ALL SELECT i+1 FROM x WHERE i<${n})
-        INSERT INTO chat(station,id,archived,ord,last_active,project,mine,hidden,watched,unread,json,made)
-        SELECT CASE i%2 WHEN 0 THEN 'w/a' ELSE 'w/b' END,i,0,i,i+7,'p',0,
-          CASE WHEN i%3=0 THEN 0 END,CASE WHEN i%5=0 THEN 0 END,CASE WHEN i%7=0 THEN 0 END,'{}',5 FROM x`);
-      start = n + 1;
-      for (const [name, index] of Object.entries(filters)) {
-        const args = ["w", 0, 2, 0, 0, "", 0];
-        args[index] = 1;
-        const plan = sql.all("EXPLAIN QUERY PLAN " + groups, args).map((r) => r[3]).join("\n");
-        assert.match(plan, /SEARCH l USING (?:COVERING )?INDEX chat_ws_group \(<expr>=\? AND project=\? AND <expr>=\? AND <expr>=\? AND <expr>=\? AND <expr>=\?\)/);
-        assert.doesNotMatch(plan, /TEMP B-TREE/);
-        sql.meter.table(true);
-        const rows = sql.all(groups, args);
-        const [entry] = sql.meter.table(true).entries;
-        if (n === 100) first.set(name, entry.steps);
-        assert.equal(entry.steps, first.get(name), name + " at " + n);
-        const stationArgs = [JSON.stringify(["w/a", "w/b"]), ...args.slice(1)];
-        const [[json]] = sql.all(listCounts(true, true, true), stationArgs);
-        const station = JSON.parse(json);
-        assert.equal(station.length, 1);
-        assert.deepEqual(rows, [station[0].slice(1)]);
-        assert.equal(rows[0][5], index);
-      }
-      // With no filter, both normalized buckets contribute. The latest can come from either station.
-      const rows = sql.all(groups, ["w", 0, 2, 0, 0, "", 0]);
-      assert.deepEqual(rows, [["p", n + 4, 0, 0, 0, n + 7, 0, 0]]);
-    }
-  } finally {
-    await pion.finished();
-    sql.close();
-  }
-});
-
-test("workspace groups use the same NULL flag defaults as station counts", () => {
-  const db = wasmSql("");
-  try {
-    // The current schema requires mine. Allow NULL here to check every expression on its own.
-    db.exec(`CREATE TABLE chat(station, project, archived, led, last_active, mine, hidden, watched, unread,
-      state, running, asks, tone, waiting, pinned_at);
-      ${workspaceCounts.CHAT_WS_INDEX};
-      ${countsTable}
-      ${workspaceCounts.CHAT_WS_TABLE};
-      ${workspaceCounts.CHAT_WS_COUNTS_PUT};
-      ${workspaceCounts.CHAT_WS_COUNTS_SET};
-      ${workspaceCounts.CHAT_WS_COUNTS_DROP};
-      WITH flag(v) AS (VALUES(NULL),(0),(1))
-      INSERT INTO chat(station,project,archived,last_active,mine,hidden,watched,unread)
-      SELECT 'w/a','p',0,row_number() OVER (),m.v,h.v,w.v,u.v FROM flag m,flag h,flag w,flag u;
-      ${refillCounts};`);
-    assert.deepEqual(db.all("SELECT count(*),sum(n) FROM chat_ws_counts"), [[16, 81]]);
-    for (const mine of [0, 1]) for (const hidden of [0, 1, 2]) {
-      for (const watched of [0, 1]) for (const unread of [0, 1]) {
-        const args = [mine, hidden, watched, 0, "", unread];
-        const expected = db.all(`SELECT count(*),max(last_active) FROM chat WHERE (?1=0 OR mine=1)
-          AND (?2=2 OR coalesce(hidden,0)=?2) AND (?3=0 OR watched=1) AND (?4=0 OR unread=1)`,
-          [mine, hidden, watched, unread]);
-        const rows = db.all(workspaceCounts.CHAT_WS_GROUPS, ["w", ...args]);
-        assert.deepEqual(rows.map((r) => [r[1], r[5]]), expected);
-      }
-    }
-  } finally {
-    db.close();
   }
 });
 

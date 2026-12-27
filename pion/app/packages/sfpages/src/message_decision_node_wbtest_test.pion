@@ -145,9 +145,9 @@ fn dec_new_row(w : Double, src : sfbase::Source, m : () -> sfbase::Message, plat
   dec_new(w, fn() { dec_view() }, platform=platform, fn(f, here) {
     sf::set_comma_look(comma.unwrap_or(false))
     message_row_frame_node(f, fn() { "m:ts8" }, fn() { row_side(w) }, fn() { 0.0 }, fn(r) {
-      message_others_node(r, here, fn() { m().time }, fn(av) { agent_avatar_node(av, fn() { m().by.maker }, fn() { m().by.runtime }) |> ignore }, fn(h) {
-        message_name_node(h, src, here, fn() { m().by.name }, fn() { message_agent_of(here, m().by.agent) }, fn() {
-          m().by.from
+      message_others_node(r, here, fn() { m().time }, fn(av) { agent_avatar_node(av, fn() { maker_id_of(m().by.maker) }, fn() { m().by.runtime.unwrap_or("") }) |> ignore }, fn(h) {
+        message_name_node(h, src, here, fn() { m().by.name }, fn() { message_agent_of(here, m().by.agent.unwrap_or("")) }, fn() {
+          m().by.from.unwrap_or("")
         })
       }, Option::None, fn(b) {
         sf::words_node(b, fn() { m().text }, fn() { dec_words }, loc="src/sfpages/message_decision_node_wbtest.mbt:191:11-191:67@stillfail") |> ignore
@@ -1169,4 +1169,35 @@ test "text reply card submit shortcuts: command mode, soft keyboard, IME composi
   }
   t.dispose()
   decision_reply_reset()
+}
+
+///|
+test "decision multi-select: the button counts what is ticked, 回复 then 回复 3 项, one box through all of it" {
+  for c in [(false, "zh"), (false, "en"), (true, "zh"), (true, "en")] {
+    let (comma, lang) = c
+    rows_reset()
+    decision_reply_reset()
+    sf::presenters_reset()
+    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), []), fn() { dec_multi_msg("asked") }, comma=comma)
+    sf::set_language(Some(lang))
+    t.run_for(ui::move_most_ms)
+    let says = fn(n : Int) { if n == 0 { sf::t("web-main.decisions.reply") } else { sf::t("web-main.decisions.replyCount", args=[("n", n.to_string())]) } }
+    let box = t.get(.Button, label=says(0)).rect
+    for i in 0..<3 {
+      let tick = t.all(.Checkbox)[i].rect
+      t.tap(tick.0 + tick.2 / 2.0, tick.1 + tick.3 / 2.0)
+      let end = t.time() + ui::move_most_ms
+      while t.time() < end {
+        t.frame()
+        let now = match t.query(.Button, label=says(i + 1)) { Some(b) => b, None => t.get(.Button, label=says(i)) }
+        if now.rect != box { panic("comma=\{comma} \{lang}, \{i + 1} ticked: \{now.label} \{now.rect.2} wide at \{now.rect.0}, was \{box.2} at \{box.0}") }
+      }
+      if t.query(.Button, label=says(i + 1)) is None { panic("comma=\{comma} \{lang}, \{i + 1} ticked: not said") }
+    }
+  }
+  sf::set_language(Option::None)
+  sf::set_comma_look(false)
+  sf::presenters_reset()
+  decision_reply_reset()
+  rows_reset()
 }

@@ -46,8 +46,8 @@ fn swl_open_page(local_accounts : Array[String], agent_extra : String, detail : 
     ])])),
   ])
   let host = TopicHost::{ ..core.own_topic_host(), now_ms: now_ms, is_online: Some(fn(_) { true }) }
-  let res = match core.switch_station_view(DL_ST, out, row_agents, host) {
-    Some(sw) => base_codec::json_stringify(sw)
+  let res = match core.switch_station_view(DL_ST, st_view_of(out), row_agents, host) {
+    Some(sw) => base_codec::json_stringify(st_json(sw))
     None => ""
   }
   (core, res)
@@ -156,9 +156,9 @@ fn swl_apply_auth_notice(
     ("messages", msgs),
   ])
   let host = TopicHost::{ ..core.own_topic_host(), now_ms: 10000L, is_online: Some(fn(_) { true }) }
-  let (next_out, sw_opt) = core.switch_station_apply(DL_ST, out, [agent], host, auth_actions~)
-  let sw_s = match sw_opt { Some(sw) => base_codec::json_stringify(sw); None => "" }
-  (base_codec::json_stringify(next_out), sw_s)
+  let (next_out, sw_opt) = core.switch_station_apply(DL_ST, st_view_of(out), [agent], host, auth_actions~)
+  let sw_s = match sw_opt { Some(sw) => base_codec::json_stringify(st_json(sw)); None => "" }
+  (base_codec::json_stringify(st_view_json(next_out)), sw_s)
 }
 
 test "switch_station local: auth suppression marks againSession and/or reassignSession on the matching notice" {

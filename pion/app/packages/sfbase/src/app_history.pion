@@ -185,11 +185,14 @@ pub fn history_settled() -> Unit {
 /// `p` is taken off, the stack `pages` then: the entry before traversed to, the one it left (where it was, `p` on
 /// those, whatever the entry now was told meanwhile) kept for forward.
 fn went_back(p : Page, _over : Bool, _risen : Bool, pages : Array[Page]) -> Unit {
-  guard history_now.v is Some(now) && history_back.length() > 0 else { return }
-  history_back.pop() |> ignore
-  history_forward.push(Spot::{ ws: now.ws, pages: ({ let out : Array[Page] = []; let src : Array[Page] = pages; for x in src { out.push(x) }; out.push(p); out }) })
-  history_changed()
-  // (the stack decides where it lands: history_note puts it in the entry now)
+  if history_now.v is Some(now) && history_back.length() > 0 {
+    history_back.pop() |> ignore
+    history_forward.push(Spot::{ ws: now.ws, pages: ({ let out : Array[Page] = []; let src : Array[Page] = pages; for x in src { out.push(x) }; out.push(p); out }) })
+    history_changed()
+    // (the stack decides where it lands: history_note puts it in the entry now)
+  }
+  // (a plugin's second page closed as back is asked for, before its slide: a press in the first meanwhile opens it anew)
+  (plugin_layers.left)(p)
 }
 
 ///|
@@ -444,5 +447,63 @@ fn history_page_replaced(old : Page, next : Page) -> Unit {
   match history_now.v {
     Some(s) => swap(s)
     Option::None => ()
+  }
+}
+
+///|
+/// Page `p` is no more, whatever led to it (a plugin's second page closed): every entry that had it is without it, and
+/// one that is then the entry beside it, or where the app is, goes: a step along the history always leads somewhere else.
+/// (A browser's own forward cannot be taken back: there the entry stays, and going to it moves nothing. Nor can an entry
+/// behind: one gone of those before is counted as dropped, so the app is still at the place the tab is.)
+fn history_page_gone(p : Page) -> Unit {
+  let here = spot_here()
+  let before = history_back.length()
+  let changed = signals::ref_new(false)
+  let less = fn(s : Spot) { Spot::{ ..s, pages: collections::arr_filter(s.pages, fn(x) { x != p }) } }
+  let without = fn(entries : Array[Spot], ahead : Bool) {
+    let kept : Array[Spot] = []
+    for s in entries {
+      let had = s.pages.contains(p)
+      let s = if had { less(s) } else { s }
+      changed.v = changed.v || had
+      if had && !(ahead && web_tab_here()) && (s.pages.is_empty() || collections::arr_last(kept) is Some(b) && same_spot(b, s)) {
+        continue
+      }
+      kept.push(s)
+    }
+    entries.clear()
+    entries.extend(kept)
+  }
+  let last_had = fn(entries : Array[Spot]) { collections::arr_last(entries) is Some(s) && s.pages.contains(p) }
+  let (back_had, forward_had) = (last_had(history_back), last_had(history_forward))
+  without(history_back, false)
+  without(history_forward, true)
+  if back_had && collections::arr_last(history_back) is Some(s) && same_spot(s, here) {
+    history_back.pop() |> ignore
+  }
+  if forward_had && !web_tab_here() && collections::arr_last(history_forward) is Some(s) && same_spot(s, here) {
+    history_forward.pop() |> ignore
+  }
+  // (gone in an act under way, the stack made another: where the act left from is noted only as the act is done, so it is
+  // without the page too, and the entry it then repeats goes; an act the browser's entry led adds none, and that one
+  // stays. The entry now is told anew by that same note, but a step along the history in the act takes it as it is)
+  match history_now.v {
+    Some(now) if now.pages.contains(p) => history_now.v = Some(less(now))
+    _ => ()
+  }
+  match history_from.v {
+    Some(from) if from.pages.contains(p) => {
+      let left = less(from)
+      history_from.v = Some(left)
+      if !web_place_led.v && collections::arr_last(history_back) is Some(b) && same_spot(b, left) {
+        history_back.pop() |> ignore
+        changed.v = true
+      }
+    }
+    _ => ()
+  }
+  history_dropped.v += before - history_back.length()
+  if changed.v {
+    history_changed()
   }
 }

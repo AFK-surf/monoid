@@ -459,7 +459,7 @@ fn test_member_duplex_phone_reverse_handshake_and_fin(w : World) -> Unit {
       }
       let _ = phone_got.send((out, saw_finish, saw_reset))
     })
-    let rev = match opener.open(cancel, 2000L) {
+    let rev = match opener.open(w, cancel, 2000L) {
       Ok(v) => v
       Err(e) => panic("reverse open failed: " + e)
     }

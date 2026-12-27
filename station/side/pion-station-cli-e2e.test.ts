@@ -1,6 +1,7 @@
 // Wave 12-CLI-Main Real-Machine E2E Parity & Launcher Routing Test for `stillfail-station-pion`:
 // 1. `--version` exact 4-token handshake (`stillfail-station-pion 0.1.0 roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree`).
-// 2. Real binary vs real Node `station/src/main.ts` (+ `bin/admin-cli.ts`) parity across CLI subcommands:
+// 2. The real binary's CLI subcommands, held to the words the last station on Node (0.1.17960) and its admin CLI said to
+//    the same data directory (`nodeSaid`, taken down from that release):
 //    `id` (OS CSPRNG keygen + mode 0600), `status`, `lock` (signed genesis Ed25519 verification + reset),
 //    `channel`, `enroll` (Ed25519 enroll signature + `--lock`), `update` (signed feed + tamper rejection +
 //    `--replace-prepare` `.tar.gz` extraction + verbatim-symlink `copy_dir` + executable mode bits),
@@ -9,7 +10,7 @@
 //    under `config.json` `"engine": "pion"` to `stillfail-station-pion` without invoking Node, plus the error for a command it does not have.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
-import { createHash, createPublicKey, generateKeyPairSync, sign as nodeSign, verify as nodeVerify } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as nodeSign, verify as nodeVerify } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
@@ -17,13 +18,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type Entry, entryHash, signedBytes as entryBytes } from "../../shared/lock.ts";
+import { type Entry, entryHash, shortCode, signedBytes as entryBytes } from "../../shared/lock.ts";
 import { keyId } from "../../shared/release-signed.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const nodeMain = process.env.STILLFAIL_ENGINE_MAIN || join(root, "station/src/main.ts");
-const nodeAdminCli = process.env.STILLFAIL_ENGINE_ADMIN_CLI || join(root, "bin/admin-cli.ts");
-
 const dirs: string[] = [];
 const servers: Array<HttpServer | HttpsServer> = [];
 const children: ChildProcess[] = [];
@@ -87,14 +85,19 @@ function runBin(bin: string, args: string[], env: Record<string, string | undefi
   });
 }
 
-function runNodeCli(args: string[], env: Record<string, string | undefined> = {}): SpawnSyncReturns<string> {
-  return spawnSync(process.execPath, [nodeMain, ...args], {
-    cwd: root,
-    encoding: "utf8",
-    timeout: 20_000,
-    env: { ...process.env, ...env },
-  });
-}
+/// What the last station on Node printed for the same command: `data`, `station` and the rest are the test's own.
+const nodeSaid = {
+  statusAlone: (data: string) =>
+    `Data directory: ${data}\nStation: not running\nWorkspace: not joined\nWork: stopped. A station outside a workspace doesn't connect to Slack or run agents and jobs. To join: stillfail station enroll <cloud> <token> (generate the token under “Add station” in still.fail)\n`,
+  statusJoined: (data: string, station: string) =>
+    `Data directory: ${data}\nStation: not running\nWorkspace: CLI Test WS (ws_cli_1)\nStation name: cli-host (${station.slice(0, 12)})\nCloud: https://app.still.fail\nSecurity code: ${shortCode(station)}\nOnline: no (the station isn't running)\nWork: stopped (the station isn't running: it doesn't connect to Slack or run agents and jobs). To start it: stillfail start\n`,
+  lockPinned: (head: string) => `Security mode: on, record 0 (${head.slice(0, 16)}…), 1 members, 1 devices, 1 stations\n`,
+  lockNone: (station: string) => `Security mode: off (still.fail's servers manage access)\nSecurity code: ${shortCode(station)}\n`,
+  enrolled: (station: string) =>
+    `Joined workspace “Enroll WS” as station “enrolled-box” (${station.slice(0, 12)})\nThis station enters security mode once it receives the workspace's trusted list. Verify the station in still.fail with security code ${shortCode(station)}\n`,
+  update: (app: string, origin: string, archive: string, node: string) =>
+    `script=${app}/bin/install.en.sh\nSTILLFAIL_ORIGIN=${origin}\nSTILLFAIL_CHANNEL=beta\nSTILLFAIL_RELEASE_SHA256=${archive}\nSTILLFAIL_RELEASE_BUILD=9999\nSTILLFAIL_NODE_SHA256=${node}\nSTILLFAIL_INSTALL_LANG=en\n`,
+};
 
 interface AsyncRunResult {
   status: number | null;
@@ -133,14 +136,6 @@ function runAsync(bin: string, args: string[], env: Record<string, string | unde
   });
 }
 
-function runNodeCliAsync(args: string[], env: Record<string, string | undefined> = {}): Promise<AsyncRunResult> {
-  return runAsync(process.execPath, [nodeMain, ...args], env);
-}
-
-function runNodeAdminAsync(args: string[], env: Record<string, string | undefined> = {}): Promise<AsyncRunResult> {
-  return runAsync(process.execPath, [nodeAdminCli, ...args], env);
-}
-
 function edKey() {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const rawPub = (publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32);
@@ -170,7 +165,7 @@ test("1. --version advertises exact 4-token handshake with all 9 CLI commands", 
   assert.equal(line.split(/\s+/).length, 4);
 });
 
-test("2. id: OS CSPRNG key generation (mode 0600) and exact Node parity", () => {
+test("2. id: OS CSPRNG key generation (mode 0600), the public key of the seed kept", () => {
   const bin = resolvePionBinary();
   const d1 = freshDir("id-1");
   const d2 = freshDir("id-2");
@@ -193,17 +188,16 @@ test("2. id: OS CSPRNG key generation (mode 0600) and exact Node parity", () => 
     assert.equal(st.mode & 0o777, 0o600, "secret.key must be mode 0600");
   }
 
-  // Node reads the exact same key generated by Pion and outputs the exact same ID.
-  const n1 = runNodeCli(["id", "--data", d1]);
-  assert.equal(n1.status, 0, n1.stderr);
-  assert.equal(n1.stdout.trim(), id1, "Node and Pion must agree on station ID");
+  // The ID is the Ed25519 public key of the 32 bytes kept, as the station on Node read them.
+  const seed = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), readFileSync(keyFile)]), format: "der", type: "pkcs8" });
+  assert.equal((createPublicKey(seed).export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("hex"), id1, "the ID must be the kept key's");
 
   const pJson = runBin(bin, ["id", "--data", d1, "--json"]);
   assert.equal(pJson.status, 0, pJson.stderr);
   assert.deepEqual(JSON.parse(pJson.stdout), { id: id1 });
 });
 
-test("3. status & channel: exact Node parity across unenrolled/enrolled states and config updates", () => {
+test("3. status & channel: the words the Node station said across unenrolled/enrolled states and config updates", () => {
   const bin = resolvePionBinary();
   const data = freshDir("status-channel");
   const app = freshDir("app-channel");
@@ -212,10 +206,8 @@ test("3. status & channel: exact Node parity across unenrolled/enrolled states a
 
   // Unenrolled status parity
   const pStatus0 = runBin(bin, ["status", "--data", data]);
-  const nStatus0 = runNodeCli(["status", "--data", data]);
   assert.equal(pStatus0.status, 0, pStatus0.stderr);
-  assert.equal(nStatus0.status, 0, nStatus0.stderr);
-  assert.equal(pStatus0.stdout, nStatus0.stdout, "unenrolled status must match Node");
+  assert.equal(pStatus0.stdout, nodeSaid.statusAlone(data), "unenrolled status must match Node");
 
   // Enrolled state parity
   const k = edKey();
@@ -231,10 +223,8 @@ test("3. status & channel: exact Node parity across unenrolled/enrolled states a
     }),
   );
   const pStatus1 = runBin(bin, ["status", "--data", data]);
-  const nStatus1 = runNodeCli(["status", "--data", data]);
   assert.equal(pStatus1.status, 0, pStatus1.stderr);
-  assert.equal(nStatus1.status, 0, nStatus1.stderr);
-  assert.equal(pStatus1.stdout, nStatus1.stdout, "enrolled status must match Node");
+  assert.equal(pStatus1.stdout, nodeSaid.statusJoined(data, k.hex), "enrolled status must match Node");
 
   const pStatusJson = runBin(bin, ["status", "--data", data, "--json"]);
   assert.equal(pStatusJson.status, 0, pStatusJson.stderr);
@@ -244,19 +234,14 @@ test("3. status & channel: exact Node parity across unenrolled/enrolled states a
 
   // Channel get/set parity
   const pCh0 = runBin(bin, ["channel", "--app", app, "--data", data]);
-  const nCh0 = runNodeCli(["channel", "--app", app, "--data", data]);
   assert.equal(pCh0.status, 0, pCh0.stderr);
-  assert.equal(nCh0.status, 0, nCh0.stderr);
-  assert.equal(pCh0.stdout, nCh0.stdout);
-  assert.equal(pCh0.stdout.trim(), "stable");
+  assert.equal(pCh0.stdout, "stable\n");
 
   const pChSet = runBin(bin, ["channel", "beta", "--app", app, "--data", data]);
   assert.equal(pChSet.status, 0, pChSet.stderr);
   assert.equal(pChSet.stdout.trim(), "beta");
 
-  const nChRead = runNodeCli(["channel", "--app", app, "--data", data]);
-  assert.equal(nChRead.status, 0, nChRead.stderr);
-  assert.equal(nChRead.stdout.trim(), "beta");
+  assert.equal(JSON.parse(readFileSync(join(data, "config.json"), "utf8")).updateChannel, "beta", "kept where the station on Node read it");
 
   const pChJson = runBin(bin, ["channel", "--app", app, "--data", data, "--json"]);
   assert.equal(pChJson.status, 0, pChJson.stderr);
@@ -266,7 +251,7 @@ test("3. status & channel: exact Node parity across unenrolled/enrolled states a
   assert.equal(pBadCh.status, 1, "invalid channel must exit 1");
 });
 
-test("4. lock: Ed25519 genesis verification via libcrux and lock status/reset parity with Node", () => {
+test("4. lock: Ed25519 genesis verification via libcrux and the words the Node station said of a lock pinned and reset", () => {
   const bin = resolvePionBinary();
   const data = freshDir("lock");
   writeFileSync(join(data, "config.json"), JSON.stringify({ language: "en" }) + "\n");
@@ -310,10 +295,8 @@ test("4. lock: Ed25519 genesis verification via libcrux and lock status/reset pa
   writeFileSync(join(data, "mesh", "lock.json"), JSON.stringify({ entries: [signed] }, null, 2) + "\n");
 
   const pStat = runBin(bin, ["lock", "status", "--data", data]);
-  const nStat = runNodeCli(["lock", "status", "--data", data]);
   assert.equal(pStat.status, 0, pStat.stderr);
-  assert.equal(nStat.status, 0, nStat.stderr);
-  assert.equal(pStat.stdout, nStat.stdout, "pinned lock status must match Node");
+  assert.equal(pStat.stdout, nodeSaid.lockPinned(hash), "pinned lock status must match Node");
 
   const pStatJson = runBin(bin, ["lock", "status", "--data", data, "--json"]);
   assert.equal(pStatJson.status, 0, pStatJson.stderr);
@@ -327,13 +310,11 @@ test("4. lock: Ed25519 genesis verification via libcrux and lock status/reset pa
   assert.equal(existsSync(join(data, "mesh", "lock.json")), false, "lock.json must be moved aside on reset");
 
   const pAfter = runBin(bin, ["lock", "status", "--data", data]);
-  const nAfter = runNodeCli(["lock", "status", "--data", data]);
   assert.equal(pAfter.status, 0, pAfter.stderr);
-  assert.equal(nAfter.status, 0, nAfter.stderr);
-  assert.equal(pAfter.stdout, nAfter.stdout, "post-reset lock status must match Node");
+  assert.equal(pAfter.stdout, nodeSaid.lockNone(stKey), "post-reset lock status must match Node");
 });
 
-test("5. enroll: real HTTP enroll with verified Ed25519 signatures and Node parity", async () => {
+test("5. enroll: real HTTP enroll with verified Ed25519 signatures and what the Node station kept of it", async () => {
   const bin = resolvePionBinary();
   const seen: Array<{ token: string; station: string; signature: string }> = [];
 
@@ -384,24 +365,19 @@ test("5. enroll: real HTTP enroll with verified Ed25519 signatures and Node pari
   const origin = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
 
   const dPion = freshDir("enroll-pion");
-  const dNode = freshDir("enroll-node");
   writeFileSync(join(dPion, "config.json"), JSON.stringify({ language: "en" }) + "\n");
-  writeFileSync(join(dNode, "config.json"), JSON.stringify({ language: "en" }) + "\n");
   const lockHash = "a".repeat(64);
 
   const pRes = await runAsync(bin, ["enroll", origin, "tok_pion_123", "--lock", lockHash, "--data", dPion]);
   assert.equal(pRes.status, 0, `pion enroll failed: ${pRes.stderr}`);
-  const nRes = await runNodeCliAsync(["enroll", origin, "tok_node_123", "--lock", lockHash, "--data", dNode]);
-  assert.equal(nRes.status, 0, `node enroll failed: ${nRes.stderr}`);
 
-  assert.equal(seen.length, 2, "server must receive valid signed enroll requests from both Pion and Node");
+  assert.equal(seen.length, 1, "server must receive one valid signed enroll request");
+  assert.equal(pRes.stdout, nodeSaid.enrolled(seen[0]!.station), "enroll output must match Node");
   const pCloud = JSON.parse(readFileSync(join(dPion, "mesh", "cloud.json"), "utf8"));
-  const nCloud = JSON.parse(readFileSync(join(dNode, "mesh", "cloud.json"), "utf8"));
-  assert.equal(pCloud.workspace, nCloud.workspace);
-  assert.equal(pCloud.origin, nCloud.origin);
-  assert.equal(pCloud.name, nCloud.name);
+  assert.equal(pCloud.workspace, "ws_enr_1");
+  assert.equal(pCloud.origin, origin);
+  assert.equal(pCloud.name, "enrolled-box");
   assert.ok(existsSync(join(dPion, "mesh", "lock-pending.json")), "pion enroll --lock must write lock-pending.json");
-  assert.ok(existsSync(join(dNode, "mesh", "lock-pending.json")), "node enroll --lock must write lock-pending.json");
   if (process.platform !== "win32") {
     assert.equal(statSync(join(dPion, "mesh", "cloud.json")).mode & 0o777, 0o600, "cloud.json must be mode 0600");
     assert.equal(statSync(join(dPion, "mesh", "lock-pending.json")).mode & 0o777, 0o600, "lock-pending.json must be mode 0600");
@@ -473,22 +449,16 @@ test("6. update: signed release verification, tamper rejection, and --replace-pr
 
   const env = { STILLFAIL_RELEASE_KEYS: relKey.b64Pub };
 
-  // Valid signed feed parity
+  // Valid signed feed
   const pUp = await runAsync(bin, ["update", "--app", app, "--data", data], env);
-  const nUp = await runNodeCliAsync(["update", "--app", app, "--data", data], env);
   assert.equal(pUp.status, 0, `pion update failed: ${pUp.stderr}`);
-  assert.equal(nUp.status, 0, `node update failed: ${nUp.stderr}`);
-  assert.equal(pUp.stdout, nUp.stdout, "verified update plan output must match Node byte-for-byte");
-  assert.match(pUp.stdout, /STILLFAIL_CHANNEL=beta/);
-  assert.match(pUp.stdout, new RegExp(`STILLFAIL_RELEASE_SHA256=${fakeArchiveSha}`));
-  assert.match(pUp.stdout, new RegExp(`STILLFAIL_NODE_SHA256=${fakeNodeSha}`));
+  assert.equal(pUp.stdout, nodeSaid.update(app, origin, fakeArchiveSha, fakeNodeSha), "verified update plan output must match Node byte-for-byte");
 
-  // Tampered signature rejection parity
+  // Tampered signature rejection
   serveTampered = true;
   const pTamper = await runAsync(bin, ["update", "--app", app, "--data", data], env);
-  const nTamper = await runNodeCliAsync(["update", "--app", app, "--data", data], env);
   assert.equal(pTamper.status, 1, "pion update must reject tampered release signature");
-  assert.equal(nTamper.status, 1, "node update must reject tampered release signature");
+  assert.equal(pTamper.stderr, "Error: This release's signature couldn't be verified; not updating (the release's signature does not verify)\n");
 
   // --replace-prepare with real .tar.gz containing a verbatim symlink and executable mode bit
   const srcRoot = freshDir("replace-src");
@@ -528,7 +498,7 @@ test("6. update: signed release verification, tamper rejection, and --replace-pr
   assert.ok(existsSync(join(stage, "OVERRIDE")), "--replace-prepare must write OVERRIDE metadata");
 });
 
-test("7. heap: real request/answer handshake parity with Node", async () => {
+test("7. heap: real request/answer handshake, answered in the words of the Node station", async () => {
   const bin = resolvePionBinary();
   const data = freshDir("heap");
   const runDir = join(data, "run");
@@ -571,12 +541,7 @@ tick();`,
   const pHeap = runBin(bin, ["heap", "--data", data]);
   assert.equal(pHeap.status, 0, `pion heap failed: ${pHeap.stderr}`);
 
-  spawnResponder();
-  const nHeap = runNodeCli(["heap", "--data", data]);
-  assert.equal(nHeap.status, 0, `node heap failed: ${nHeap.stderr}`);
-
-  assert.equal(pHeap.stdout, nHeap.stdout, "heap output must match Node");
-  assert.equal(pHeap.stdout.trim(), `${snapPath} (2 MB, 42 ms)`);
+  assert.equal(pHeap.stdout, `${snapPath} (2 MB, 42 ms)\n`, "heap output must match Node");
 
   spawnResponder();
   const pHeapJson = runBin(bin, ["heap", "--data", data, "--json"]);
@@ -688,7 +653,7 @@ test("8. admin: real self-signed CA TLS rejection without CA and acceptance with
   });
   assert.notEqual(pNoCa.status, 0, "admin against self-signed TLS without CA must fail");
 
-  // With SSL_CERT_FILE: MUST succeed and match Node bin/admin-cli.ts.
+  // With SSL_CERT_FILE: MUST succeed, in the words of the admin CLI on Node.
   const pWithCa = await runAsync(bin, ["admin", "whoami", "--origin", origin, "--key", "sfa_test_secret_key"], {
     SSL_CERT_FILE: caCertPath,
     NODE_EXTRA_CA_CERTS: "",
@@ -697,15 +662,7 @@ test("8. admin: real self-signed CA TLS rejection without CA and acceptance with
   });
   assert.equal(pWithCa.status, 0, `pion admin with SSL_CERT_FILE failed: ${pWithCa.stderr}`);
 
-  const nWithCa = await runNodeAdminAsync(["whoami", "--origin", origin, "--key", "sfa_test_secret_key"], {
-    SSL_CERT_FILE: caCertPath,
-    NODE_EXTRA_CA_CERTS: caCertPath,
-    HTTPS_PROXY: "",
-    https_proxy: "",
-  });
-  assert.equal(nWithCa.status, 0, `node admin-cli failed: ${nWithCa.stderr}`);
-  assert.equal(pWithCa.stdout, nWithCa.stdout, "admin whoami output must match bin/admin-cli.ts");
-  assert.equal(pWithCa.stdout.trim(), "admin@example.test (key: cli-test-key sfa_test…)");
+  assert.equal(pWithCa.stdout, "admin@example.test (key: cli-test-key sfa_test…)\n", "admin whoami output must match Node");
 
   // With NODE_EXTRA_CA_CERTS + --json: MUST succeed.
   const pJson = await runAsync(bin, ["admin", "whoami", "--origin", origin, "--key", "sfa_test_secret_key", "--json"], {
@@ -965,20 +922,13 @@ with zipfile.ZipFile(${JSON.stringify(join(work, "bundle.zip"))}, "w") as z:
 
   for (const relName of ["bundle.tar.gz", "bundle.zip"]) {
     const pStage = join(work, `stage-pion-${relName}`);
-    const nStage = join(work, `stage-node-${relName}`);
     const pRes = spawnSync(
       bin,
       ["update", "--replace-prepare", "--app", app, "--data", data, "--stage", pStage, "--source", relName],
       { cwd: work, encoding: "utf8", timeout: 20_000 },
     );
-    const nRes = spawnSync(
-      process.execPath,
-      [nodeMain, "update", "--replace-prepare", "--app", app, "--data", data, "--stage", nStage, "--source", relName],
-      { cwd: work, encoding: "utf8", timeout: 20_000 },
-    );
     assert.equal(pRes.status, 0, `pion relative ${relName} failed: ${pRes.stderr}`);
-    assert.equal(nRes.status, 0, `node relative ${relName} failed: ${nRes.stderr}`);
-    assert.ok(existsSync(join(pStage, "station", "main.js")), `staged main.js missing for ${relName}`);
+    assert.equal(readFileSync(join(pStage, "station", "main.js"), "utf8"), "// new\n", `staged main.js for ${relName}`);
   }
 
   // Special file (FIFO) inside source dir must fail immediately without hanging.
@@ -1028,7 +978,7 @@ test("12. id refuses unreadable secret.key (chmod 0000) without overwriting exis
   assert.deepEqual(readFileSync(keyFile), origBytes, "unreadable secret.key must NEVER be overwritten");
 });
 
-test("13. admin does not follow 302 redirects (matches Node bin/admin-cli.ts)", async () => {
+test("13. admin does not follow 302 redirects", async () => {
   const bin = resolvePionBinary();
   const srv = createHttpServer((req, res) => {
     if (req.url === "/v1/admin/me") {
@@ -1044,13 +994,11 @@ test("13. admin does not follow 302 redirects (matches Node bin/admin-cli.ts)", 
   const origin = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
 
   const pRes = await runAsync(bin, ["admin", "whoami", "--origin", origin, "--key", "sfa_test_secret_key"]);
-  const nRes = await runNodeAdminAsync(["whoami", "--origin", origin, "--key", "sfa_test_secret_key"]);
   assert.equal(pRes.status, 1, `pion admin must reject 302 with exit 1, got stdout=${pRes.stdout}`);
-  assert.equal(nRes.status, 1, `node admin must reject 302 with exit 1, got stdout=${nRes.stdout}`);
   assert.match(pRes.stderr, /302/, `pion admin stderr must report 302: ${pRes.stderr}`);
 });
 
-test("14. update --replace-prepare handles 240-byte regular filenames identically to Node (no ENAMETOOLONG)", { skip: process.platform === "win32" }, () => {
+test("14. update --replace-prepare handles 240-byte regular filenames (no ENAMETOOLONG)", { skip: process.platform === "win32" }, () => {
   const bin = resolvePionBinary();
   const base = freshDir("update-long-name");
   const app = join(base, "app");
@@ -1080,14 +1028,8 @@ test("14. update --replace-prepare handles 240-byte regular filenames identicall
   execFileSync("tar", ["-czf", tarPath, "-C", srcBundle, "stillfail"]);
 
   const stageP = join(base, "stage-pion");
-  const stageN = join(base, "stage-node");
   const pRes = runBin(bin, ["update", "--replace-prepare", "--app", app, "--data", data, "--stage", stageP, "--source", tarPath]);
-  const nRes = runNodeCli(["update", "--replace-prepare", "--app", app, "--data", data, "--stage", stageN, "--source", tarPath]);
   assert.equal(pRes.status, 0, `pion replace-prepare 240B filename failed: ${pRes.stderr}`);
-  assert.equal(nRes.status, 0, `node replace-prepare 240B filename failed: ${nRes.stderr}`);
 
-  const pStaged = readFileSync(join(stageP, "station", longName));
-  const nStaged = readFileSync(join(stageN, "station", longName));
-  assert.deepEqual(pStaged, longPayload);
-  assert.deepEqual(pStaged, nStaged);
+  assert.deepEqual(readFileSync(join(stageP, "station", longName)), longPayload);
 });

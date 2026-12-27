@@ -27,7 +27,7 @@ import { serveChangelog, serveFixed } from "./changelog";
 import { changelogFixesNow } from "./admin-isolate";
 import { noteOperatorOnce } from "./admin-noted";
 import { serveModels } from "./models";
-import { FEEDBACK_LIMITS, receiveFeedback, receiveReply } from "./feedback";
+import { FEEDBACK_LIMITS, receiveFeedback, receiveReply, safeSlice } from "./feedback";
 import { lockRequestPush, pushKey, registration, stationNotify } from "./push";
 import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
@@ -43,7 +43,7 @@ import { cloudEnterprise } from "./enterprise";
 
 /** Directory errors travel over RPC as their code; this gives each its status. */
 const STATUS: Record<string, number> = {
-  workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404, pairing_not_found: 404, pairing_busy: 503,
+  workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, install_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404, pairing_not_found: 404, pairing_busy: 503,
   forbidden: 403, invitation_for_other_email: 403, handover_disabled: 403,
   already_member: 409, invalid_name: 400, invalid_emoji: 400, invalid_icon: 400, invalid_role: 400, invalid_email: 400, invalid_relay: 400, invalid_relays: 400, invalid_way: 400, last_relay: 409,
   last_owner: 409, sole_owner: 409, locked_workspace: 409, not_before_owner: 409, rig_enrollment: 409, station_enrollment: 409, station_in_others: 409, last_station: 409, not_alone: 409, stations_changed: 409,
@@ -54,7 +54,7 @@ const STATUS: Record<string, number> = {
   feedback_not_found: 404, unauthorized: 401, invalid_cursor: 400,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
-  hub_not_configured: 404, hub_kick_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, garden_not_started: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
+  hub_not_configured: 404, hub_kick_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, garden_not_started: 409, garden_not_connected: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
   invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
 };
 
@@ -131,8 +131,52 @@ export async function mailAdded(env: Env, lang: Lang, workspace: string, mail: A
   const sent = await Promise.allSettled(mail.to.map((m) => sendAdded(env, lang, m.email, m.joined, mail.inviter, mail.workspace)));
   const failed = mail.to.filter((_, i) => sent[i]!.status === "rejected").map((m) => m.email);
   for (const s of sent) if (s.status === "rejected") console.warn(`an added member's mail not sent: ${(s.reason as { code?: string })?.code ?? s.reason}`);
-  await env.DIRECTORY.getByName("primary").mailFailed(workspace, failed, mail.to.filter((_, i) => sent[i]!.status === "fulfilled").map((m) => m.email));
+  const ok = mail.to.filter((_, i) => sent[i]!.status === "fulfilled").map((m) => m.email);
+  try {
+    // Never blindly retry failed-mail write-backs via onceMore: mailFailed keys on (workspace, email), so a
+    // retried failure after a dropped reply could erase a newer successful send's daily rate-limit slot.
+    if (failed.length === 0) await onceMore(() => env.DIRECTORY.getByName("primary").mailFailed(workspace, failed, ok));
+    else await env.DIRECTORY.getByName("primary").mailFailed(workspace, failed, ok);
+  } catch (error) {
+    console.warn(`mailAdded: failed to record mail outcome for ${workspace}:`, error);
+    // Do not promise resend in `unmailed` when the retry record was not confirmed stored.
+    return [];
+  }
   return failed;
+}
+
+/**
+ * Wraps `env` for `lockRequestPush` so post-delivery Directory cleanup (`dropPush` / `pushApps`) cannot erase the
+ * actual delivered push count (`sent` / `notified`).
+ */
+function lockPushEnv(env: Env): Env {
+  const cleanupDir = {
+    getByName(id: string) {
+      return {
+        dropPush: async (gone: Parameters<Directory["dropPush"]>[0]) => {
+          try {
+            await env.DIRECTORY.getByName(id).dropPush(gone);
+          } catch (error) {
+            console.warn(`lock request push dropPush: ${error}`);
+          }
+        },
+        pushApps: async (updates: Parameters<Directory["pushApps"]>[0]) => {
+          try {
+            await env.DIRECTORY.getByName(id).pushApps(updates);
+          } catch (error) {
+            console.warn(`lock request push pushApps: ${error}`);
+          }
+        },
+      };
+    },
+  };
+  return new Proxy(env, {
+    get(target, prop, receiver) {
+      if (prop === "DIRECTORY") return cleanupDir;
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }
 
 /** Whether an error from a Directory call is an application refusal rather than a lost Durable Object/connection. */
@@ -147,6 +191,19 @@ function errorStatus(code: string): number | undefined {
   if (Object.hasOwn(STATUS, code)) return STATUS[code];
   const extra = cloudEnterprise().extraErrorStatus;
   return extra && Object.hasOwn(extra, code) ? extra[code] : undefined;
+}
+
+/**
+ * Best-effort revocation of retired L4ES tokens after an account or workspace deletion commits.
+ * The minute cron (`index.ts` `scheduled`) retries any tokens left in `l4es_retired`, so a transient failure here
+ * must not skip Account erasure, fail a committed deletion with 500, or drop its audit entry.
+ */
+export async function revokeRetiredBestEffort(env: Env): Promise<void> {
+  try {
+    await revokeRetired(env);
+  } catch (error) {
+    console.error("revokeRetired: failed after delete", error);
+  }
 }
 
 export async function directory<T>(run: () => Promise<T> | T, status = 200): Promise<Response> {
@@ -171,10 +228,9 @@ export const onTestChannel = new WeakSet<Request>();
 /** What a request's account's object said of its token, asked once a request (index.ts asks first on the test channel). */
 const said = new WeakMap<Request, Promise<Live>>();
 /**
- * The locks' routes (the workspace's lock, the person's own, the devices that came): kept here only for the stations
- * and devices from before the stations carried them (the root AGENTS.md, The cloud is the account system), and counted
- * apart from the account system's requests a minute (account.ts `charge`), which they are not to use up. They go with
- * what they serve.
+ * The locks' routes (the workspace's lock, the person's own, the devices that came): each device reads a lock again
+ * after every change to it, so they are counted on a minute of their own (account.ts `charge`, 360), not to use up the
+ * account system's requests, nor the next change to a lock.
  */
 const LOCK_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/(lock(\/.*)?|devices))$/;
 /**
@@ -481,7 +537,10 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       ? await primaryEvents(request, env, claims, socket.protocol)
       // On the account's object, which checks the session itself (and, on the test channel, that it is let in).
       : await onceMore(() => env.ACCOUNTS.getByName(claims.sub).fetch(new Request("https://account/events", { headers: eventHeaders })));
-    if (answer.status === 403) return noted(notBetaReply(env, request), { "stillfail.ws.reason": "not_beta" });
+    if (answer.status === 403) {
+      await answer.body?.cancel().catch(() => {});
+      return noted(notBetaReply(env, request), { "stillfail.ws.reason": "not_beta" });
+    }
     const reason = EVENTS_REFUSED[answer.status];
     return reason ? noted(answer, { "stillfail.ws.reason": reason }) : answer;
   }
@@ -722,9 +781,9 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/me" && method === "DELETE") {
     return directory(async () => {
       const { appleTokens } = await dir.deleteAccount(sub);
-      // (the workspaces it was alone in went with it, and their L4ES tokens to give back)
-      await revokeRetired(env);
       await env.ACCOUNTS.getByName(sub).erase();
+      // (the workspaces it was alone in went with it, and their L4ES tokens to give back; the minute cron retries)
+      await revokeRetiredBestEffort(env);
       for (const sealed of appleTokens) {
         const token = await unsealAppleToken(env, sealed);
         if (!token) continue;
@@ -743,7 +802,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return directory(() => dir.declineById(claims.email, byId[1]!));
   }
   if (path === "/v1/workspaces" && method === "POST") return directory(() => dir.createWorkspace(sub, text("name"), isAdmin(env, claims.email, sub), input.invite_code));
-  if (path === "/v1/invitations/preview" && method === "POST") return directory(() => dir.previewInvitation(text("token")));
+  if (path === "/v1/invitations/preview" && method === "POST") return directory(() => dir.previewInvitation(text("token"), claims.email));
   if (path === "/v1/invitations/accept" && method === "POST") return directory(() => dir.acceptInvitation(sub, claims.email, text("token")));
 
   let parts: string[];
@@ -767,7 +826,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "PATCH") return directory(async () => dir.updateWorkspace(sub, ws, { name: input.name, emoji: input.emoji, icon: await icon() }));
     if (method === "DELETE") return directory(async () => {
       await dir.deleteWorkspace(sub, ws);
-      await revokeRetired(env);
+      await revokeRetiredBestEffort(env);
     });
   }
   // The workspace's L4ES compute (l4es.ts): its binding, connected by OAuth and disconnected, and its serverless stations.
@@ -779,6 +838,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (kind === "l4es" && target === "finish" && parts.length === 3 && method === "POST") return directory(() => finishL4esConnect(dir, sub, ws, input, env));
   // The workspace's Monoid Garden binding (garden.ts): device authorization flow and best-effort token revoke on disconnect.
   if (kind === "garden" && parts.length === 2 && method === "DELETE") return directory(() => disconnectGarden(dir, sub, ws));
+  if (kind === "garden" && target === "files" && parts.length === 3 && method === "PUT") return directory(() => dir.gardenFiles(sub, ws, input.files));
   if (kind === "garden" && target === "connect" && parts.length === 3 && method === "POST") return directory(() => beginGardenConnect(dir, sub, ws, env));
   if (kind === "garden" && target === "finish" && parts.length === 3 && method === "POST") return directory(() => finishGardenConnect(dir, sub, ws));
   if (kind === "serverless-stations" && !target && method === "POST") return directory(() => createServerlessStation(dir, sub, ws, input, env));
@@ -795,7 +855,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // those chats; a member's answer on one: { text }.
   if (kind === "feedback" && !target && method === "GET") return directory(() => readDirectory(env, (d) => d.feedbackOf(sub, ws)));
   if (kind === "feedback" && target && action === "reply" && method === "POST") {
-    const said = text("text").trim().slice(0, FEEDBACK_LIMITS.reply);
+    const said = safeSlice(text("text").trim(), FEEDBACK_LIMITS.reply);
     if (!said || !/^[0-9A-Z]{26}$/.test(target)) return reply({ error: "invalid_request" }, 400);
     return directory(() => dir.memberFeedbackReply(sub, ws, target, said));
   }
@@ -838,6 +898,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "POST") return directory(() => pairing.say(sub, action, input.conn, input.data));
     if (method === "DELETE") return directory(() => pairing.end(sub, action));
   }
+  // Where the installer that came with that code is: asked after the pairing's end too, as it goes on once the machine joined.
+  if (kind === "pairings" && target && action && parts[4] === "install" && parts.length === 5 && method === "GET") {
+    if (!validSlot(target)) return reply({ error: "not_found" }, 404);
+    return directory(() => env.PAIRINGS.getByName(target).install(sub, action));
+  }
   // The workspace's provisioning keys (directory/stations.ts), its owners' and admins': listed, one made ({ name,
   // days? }, the key in this answer alone), one revoked.
   if (kind === "provision-keys" && !target && method === "GET") return directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(sub, ws)) }));
@@ -878,7 +943,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   // The workspace lock, coordinated via linear CAS on Directory (directory.ts, lock.ts).
   if (kind === "lock" && !target) {
-    const after = url.searchParams.has("after") ? Number(url.searchParams.get("after")) : -1;
+    const afterRaw = url.searchParams.get("after");
+    const after = afterRaw !== null && /^-?[0-9]+$/.test(afterRaw) ? Number(afterRaw) : -1;
     if (method === "GET") return directory(() => readDirectory(env, (d) => d.lock(sub, ws, Number.isSafeInteger(after) ? after : -1)));
     if (method === "POST") {
       // (any other write held to LOCK_BODY of the bytes it came as, as before `replaceMoved` made room)
@@ -921,7 +987,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       try {
         const said = await dir.lockRequestNotify(sub, ws, made.base);
         cooled = said.cooled === true;
-        if (said.notify) notified = await lockRequestPush(env, said.notify.devices, ws, said.notify.title, "cloud.notice.approveAsk", said.notify.name, said.notify.tag);
+        if (said.notify) notified = await lockRequestPush(lockPushEnv(env), said.notify.devices, ws, said.notify.title, "cloud.notice.approveAsk", said.notify.name, said.notify.tag);
       } catch (error) {
         console.warn(`lock request push: ${error}`);
       }
@@ -930,7 +996,15 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (action && parts[4] === "ready" && parts.length === 5 && method === "POST") return directory(async () => {
       // (`noted`: its page told, whatever was pushed; none where the workspace is not in safe mode)
       const { notify, cooled, off } = await dir.readyLockRequest(sub, ws, action);
-      return { sent: notify ? await lockRequestPush(env, notify.devices, ws, notify.title, "cloud.notice.approveReady", notify.name, notify.tag) : 0, noted: off !== true, ...(cooled ? { cooled: true } : {}) };
+      let sent = 0;
+      if (notify) {
+        try {
+          sent = await lockRequestPush(lockPushEnv(env), notify.devices, ws, notify.title, "cloud.notice.approveReady", notify.name, notify.tag);
+        } catch (error) {
+          console.warn(`lock ready push: ${error}`);
+        }
+      }
+      return { sent, noted: off !== true, ...(cooled ? { cooled: true } : {}) };
     });
     if (action && parts.length === 4 && method === "DELETE") return directory(() => dir.dropLockRequest(sub, ws, action));
   }
@@ -984,6 +1058,7 @@ export async function blockAccount(env: Env, sub: string, on: boolean): Promise<
     return answer;
   }
   if (answer.status === 404 && (await dir.identityProfile(sub))) {
+    await answer.body?.cancel().catch(() => {});
     await dir.setBlocked(sub, on);
     return reply({ blocked: on });
   }
@@ -1449,7 +1524,7 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   const remove = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/delete$/.exec(path);
   if (remove && method === "POST") return audited(env, by, "workspace.delete", `workspace:${remove[1]!}`, "", () => directory(async () => {
     await dir.adminDeleteWorkspace(remove[1]!, actor.sub);
-    await revokeRetired(env);
+    await revokeRetiredBestEffort(env);
   }));
   // Enables or disables Monoid Hub for a workspace (allowlist): { enabled: boolean, transport_mode?: "hybrid" | "hub_only" | null }.
   const wsHub = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/hub$/.exec(path);

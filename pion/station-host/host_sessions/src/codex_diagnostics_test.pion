@@ -18,6 +18,7 @@ fn cxd_make_turn(
   let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
   let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
   let input = RunnerInput::{
+    mark: "",
     compact: false,
     resume: "thr-diag",
     mcp_url: "http://127.0.0.1:4750/mcp",

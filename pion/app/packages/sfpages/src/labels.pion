@@ -9,8 +9,8 @@ import "ui"
 import "utf16"
 import "view"
 
-fn pb_invar_icon_node(parent : view::View, name : String, size : Double, tint : view::Live[Int64]) -> view::View {
-  sf::icon_node(parent, name, size, tint, loc="src/sfpages/labels.pion@stillfail").shrink(.Is(0.0))
+fn pb_invar_icon_node(parent : view::View, name : String, size : Double, tint : view::Live[Int64], name_now? : () -> String) -> view::View {
+  sf::icon_node(parent, name, size, tint, name_now?=name_now, loc="src/sfpages/labels.pion@stillfail").shrink(.Is(0.0))
 }
 
 fn pb_invar_icon_button(parent : view::View, name : String, label : () -> String, press : () -> Unit, size : Double, icon_size : Double, tint : () -> Int64) -> Unit {

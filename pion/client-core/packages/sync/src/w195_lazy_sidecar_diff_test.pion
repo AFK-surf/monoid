@@ -65,13 +65,19 @@ test "w195 A1: non-state chat_row is lazy with 0 flush_listed ping-pong, keep_st
   // Step 1: update both c0 and c1 in subscribed state.
   let from = sh.ran.length()
   let ev_c0_s1 = wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"c0\",\"mineOf\":[],\"digest\":\"d1\",\"thread\":101,\"session\":\"c0\",\"title\":\"Updated c0\",\"lastActiveAt\":1797200000000,\"summary\":\"s1\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}" }
-  let _ = csb_burst(core, [ev_c0_s1, w195_shared_ev("c1", "d1", "s1")])
+  let ev_c1_s1 = wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"c1\",\"mineOf\":[],\"digest\":\"d1\",\"thread\":101,\"session\":\"c1\",\"title\":\"Updated c1\",\"lastActiveAt\":1797200000000,\"summary\":\"s1\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}" }
+  let _ = csb_burst(core, [ev_c0_s1, ev_c1_s1])
   let _ = core.answer_chats_topic(2L, protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(CO_WS))] }, core.own_topic_host())
   core.rows_memo.flush_listed(core.db)
   w195_must(w195_count(sh.ran, from, csb_kept_made) == 1, "only keep_state row c1 eagerly rewritten")
   w195_must(w195_count(sh.ran, from, w195_flush_listed) == 0, "subscribed chats must have 0 flush_listed ping-pong")
   w195_must(mt_rows(core.db, "SELECT 1 FROM chat_row WHERE station = 'ws/a' AND id = 'c0'").length() == 0, "c0 remains lazy")
   w195_must(mt_rows(core.db, "SELECT 1 FROM chat_row WHERE station = 'ws/a' AND id = 'c1' AND state IS NOT NULL").length() == 1, "c1 keeps state row")
+  // Volatile-only update (digest/summary) on keep_state row c1 skips rewriting chat_row.
+  let from_vol = sh.ran.length()
+  let ev_c1_vol = wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"c1\",\"mineOf\":[],\"digest\":\"d2\",\"thread\":101,\"session\":\"c1\",\"title\":\"Updated c1\",\"lastActiveAt\":1797200000000,\"summary\":\"s2\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}" }
+  let _ = csb_burst(core, [ev_c1_vol])
+  w195_must(w195_count(sh.ran, from_vol, csb_kept_made) == 0, "volatile-only update skips keep_state chat_row rewrite")
   // Step 2: invalidate rows_memo so read path rebuilds and backfills c0's chat_row with updated summary.
   core.rows_memo.invalidate_station(TS_ST)
   let ans = core.answer_chats_topic(3L, protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(CO_WS))] }, core.own_topic_host())

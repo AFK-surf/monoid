@@ -70,7 +70,8 @@ test "personal folders: stale marks, replay and dangling ids" {
   gp_must(marks.contains("pin:top") && !marks.contains("pin:in") && marks.contains("pinFolder:in"),"exclusive")
   let row = with_folder_mark(b::json_obj([]),match marks.get("pinFolder:in") { Some(m) => m.value; None => None })
   gp_must(j_str(row,"pinFolder") == "a" && j_opt_int64(row,"pinFolderAt") == Some(9L),"pair")
-  gp_must(!j_has(views::live_pin_row(row,b::json_obj([])),"pinFolder"),"dangling")
+  let trow = stv_item_from_json(b::json_obj([("id", b::json_str("x")), ("session", b::json_str("x")), ("title", b::json_str("t")), ("unread", b::json_bool(false)), ("agents", b::json_arr([])), ("station", b::json_str("s")), ("stationName", b::json_str("S")), ("pinFolder", b::json_str("a")), ("pinFolderAt", b::json_int(9))]))
+  gp_must(views::live_pin_row(trow, b::json_obj([])).pin_folder.is_none(), "dangling")
   gp_must(!j_has(with_folder_mark(row,None),"pinFolderAt"),"unpin")
 }
 
@@ -433,8 +434,8 @@ test "personal folders: refusals say what is wrong in the reader's language, nev
 }
 
 fn org_bench_on() -> Bool {
-  let p = cf_getenv(str_data_ptr("ORGANIZE_BENCH\u{0}"))
-  !ptr_is_null(p) && cstr_to_str(p) == "1"
+  let p = unsafe { cf_getenv(str_data_ptr("ORGANIZE_BENCH\u{0}")) }
+  !ptr_is_null(p) && unsafe { cstr_to_str(p) } == "1"
 }
 
 /// Legacy pre-optimization organize query (per-station chat_recent scan + N+1 get_chat_by_key) for 1:1 parity & bench.

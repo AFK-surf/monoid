@@ -330,21 +330,28 @@ export function presetProjectsOf(raw: unknown): PresetProjects {
     let project: string | null;
     if (v.project === null) {
       project = null;
-      if (++gone > GONE_PRESET_PROJECTS_MOST) throw new RecordRefusal(`presetProjects: ${GONE_PRESET_PROJECTS_MOST} cleared tombstones at most`);
     } else if (typeof v.project === "string") {
       const trimmed = v.project.trim();
       if (trimmed.length > PRESET_PROJECT_MAX) throw new RecordRefusal(`presetProjects: ${k} project is ${PRESET_PROJECT_MAX} characters at most`);
       if (FORBIDDEN_PROJECT_CHAR.test(trimmed)) throw new RecordRefusal(`presetProjects: ${k} project must not contain control characters or commas`);
       project = trimmed;
-      if (++live > PRESET_PROJECTS_MOST) throw new RecordRefusal(`presetProjects: ${PRESET_PROJECTS_MOST} presets at most`);
     } else {
       throw new RecordRefusal(`presetProjects: ${k}.project must be a string or null`);
     }
-    if (v.folder !== undefined && (typeof v.folder !== "string" || !ID.test(v.folder))) {
-      throw new RecordRefusal('presetProjects: ' + k + '.folder must be a folder id');
+    let folder: string | undefined;
+    if (v.folder !== undefined) {
+      if (typeof v.folder !== "string" || !ID.test(v.folder)) {
+        throw new RecordRefusal('presetProjects: ' + k + '.folder must be a folder id');
+      }
+      folder = v.folder;
+    }
+    if (project === null && folder === undefined) {
+      if (++gone > GONE_PRESET_PROJECTS_MOST) throw new RecordRefusal(`presetProjects: ${GONE_PRESET_PROJECTS_MOST} cleared tombstones at most`);
+    } else if (++live > PRESET_PROJECTS_MOST) {
+      throw new RecordRefusal(`presetProjects: ${PRESET_PROJECTS_MOST} presets at most`);
     }
     out[k] = ren !== undefined ? { project, rev: v.rev, at: v.at, ren } : { project, rev: v.rev, at: v.at };
-    if (v.folder !== undefined) out[k]!.folder = v.folder;
+    if (folder !== undefined) out[k]!.folder = folder;
   }
   return out;
 }

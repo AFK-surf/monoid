@@ -488,3 +488,21 @@ test "bridge: dsh/pi contextWindow & maxTokens and non-session open errors" {
   b2b_true(station_common::str_has_prefix(cl_win, "C:\\data\\homes\\cl\\stillfail\\") && station_common::str_has_suffix(cl_win, ".md"), "claude instructions path win")
   b2b_eq_str(cl_posix, claude_instructions_file_path("/data/homes/cl", "chat:c-1", "/"), "claude instructions path deterministic")
 }
+
+test "DSH omits Chat Completions compat on a custom Responses endpoint" {
+  let base = make_b2b_opts(RuntimeKind::Dsh, "/data/homes/custom")
+  let prof = Profile::{
+    ..base.profile,
+    access_kind: AccessKind::ApiProvider,
+    access_provider: Some("custom"),
+    access_key: "k",
+    access_endpoint: Some("https://gateway.example/v1"),
+    access_protocol: Some("responses"),
+  }
+  let patch = match build_dsh_launch(OpenOptions::{ ..base, profile: prof, model: Some("gpt-5"), effort: Some("high") }) {
+    Ok(s) => s.patch_yaml.unwrap_or("")
+    Err(e) => panic("build_dsh_launch failed: " + e)
+  }
+  b2b_true(patch.contains("\"api\":\"openai-responses\""), "Responses API")
+  b2b_true(!patch.contains("\"compat\""), "provider compat")
+}

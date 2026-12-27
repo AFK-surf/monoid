@@ -181,7 +181,7 @@ fn tree_command(args : base_codec::Json, action : String, ref : String, latest :
       let command = [if action == "type" { "type" } else { "set-value" },target]
       if text.starts_with("-") { command.push("--") }
       command.push(text)
-      let quoted = base_codec::json_stringify(base_codec::json_str(if text.length() > 80 { text.slice(0,80)+"…" } else { text }))
+      let quoted = base_codec::json_stringify(base_codec::json_str(if text.length() > 80 { utf8_prefix_bytes(text, 80) + "…" } else { text }))
       let said = if action == "type" { "Typed "+quoted+" into "+ref+"." } else { "Set "+ref+" to "+quoted+"." }
       Ok((command,said,latest))
     }
@@ -260,7 +260,7 @@ fn tree_bare_ref(raw : String) -> String {
 }
 
 fn tree_quoted(s : String) -> String {
-  base_codec::json_stringify(base_codec::json_str(if s.length() > 200 { s.slice(0,200)+"…" } else { s }))
+  base_codec::json_stringify(base_codec::json_str(if s.length() > 200 { utf8_prefix_bytes(s, 200) + "…" } else { s }))
 }
 
 fn tree_lines(node : base_codec::Json, depth : Int, parent : String, output : Array[String]) -> Unit {

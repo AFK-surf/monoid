@@ -132,7 +132,7 @@ sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc.sh" \
 rt_extra=()
 if [[ "$target" == linux-* ]]; then rt_extra+=(-Dmmap=sf_mmap); fi
 if [ "$target" = "linux-x64" ] || [ "$target" = win32-x64 ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
-"${cc[@]}" -std=c11 "${LAUNCHER_OPT:--Os}" "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+"${cc[@]}" -std=c11 "${LAUNCHER_OPT:--Os}" "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -DPION_RT_WITH_BUDGET_STUB -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
 mkdir -p "$(dirname "$out")"
 "${cc[@]}" "${LAUNCHER_OPT:--Os}" "${cc_extra[@]}" -o "$out" "$work/liblauncher.a" "$work/pion_rt.o" "${libs[@]}"
 if [ "$target" = "darwin-arm64" ]; then
@@ -157,7 +157,7 @@ case "$target" in
   win32-*)
     hidden="$(dirname "$out")/stillfail-station-w.exe"
     [[ "$hidden" != "$out" ]] || fail "uses the wrapper's name"
-    "${cc[@]}" -std=c11 -Os "${cc_extra[@]}" -o "$hidden" "$LAUNCHER_DIR/launcher/csrc/win_hidden.c" -Wl,--subsystem,windows -Wl,--gc-sections -s -lshell32
+    "${cc[@]}" -std=c11 -Os "${cc_extra[@]}" -o "$hidden" "$LAUNCHER_DIR/launcher/csrc/win_hidden.c" -Wl,--subsystem,windows -Wl,--gc-sections -s -lshell32 -lole32 -loleaut32
     want="machine:8664"
     if [[ "$target" == win32-arm64 ]]; then want="machine:aa64"; fi
     for file in "$out" "$hidden"; do
@@ -166,6 +166,7 @@ case "$target" in
       while IFS= read -r dll; do
         case "$dll" in
           machine:*|api-ms-win-*.dll|kernel32.dll|ws2_32.dll|advapi32.dll|shell32.dll) ;;
+          ole32.dll|oleaut32.dll) [[ "$file" == "$hidden" ]] || fail "unexpected DLL $dll in $file" ;;
           *) fail "unexpected DLL $dll in $file" ;;
         esac
       done <<< "$imports"

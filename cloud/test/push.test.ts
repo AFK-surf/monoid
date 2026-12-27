@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
+import { encodeTime } from "ulid";
 import { pushSampling } from "../src/push-sampling.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
@@ -125,6 +126,17 @@ test("a notification's text is one line of at most 140 characters, made by its k
   assert.ok(long.endsWith("…"));
   assert.equal(Array.from(line("🔥".repeat(141))).length, 140, "cut by character, not UTF-16 unit");
   assert.equal(line("x".repeat(140)), "x".repeat(140));
+});
+
+test("a message notice keeps a flag whole at the 140-code-point limit", () => {
+  const lead = "a".repeat(133);
+  const text = lead + "🇯🇵!";
+  assert.equal(noticeBody("message", text, undefined, "en"), text);
+  assert.equal(noticeBody("message", text, "Lee", "en"), "Lee: " + lead + "…");
+  const fits = "a".repeat(138) + "🇯🇵";
+  assert.equal(line(fits), fits);
+  assert.equal(line("a".repeat(137) + "🇯🇵!!"), "a".repeat(137) + "🇯🇵…");
+  assert.equal(line("a".repeat(138) + "e\u0301!"), "a".repeat(138) + "…");
 });
 
 test("a notification says what was said as plain words, Markdown's marks out, as a chat's row shows it", () => {
@@ -773,6 +785,50 @@ async function fcmHarness() {
 
 const presence = (h: Harness, tokens: { access_token: string }, value: unknown) =>
   h.fetch("/v1/presence", { method: "POST", headers: { authorization: `Bearer ${tokens.access_token}`, "content-type": "application/json" }, body: JSON.stringify(value) });
+
+test("a late opt-out leaves the same phone registered after re-enabling push", async () => {
+  const { h, sent } = await fcmHarness();
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    const phone = { kind: "fcm", token: "phone_keep_1" };
+    const run = "111122223333444455556666";
+    const post = async (off: number, preview: boolean) => {
+      const r = await register(h, aliceTokens, "POST", { ...phone, pushOrder: { run, off }, preview });
+      assert.equal(r.status, 204);
+    };
+    const remove = async (off: number) => {
+      const r = await register(h, aliceTokens, "DELETE", { ...phone, pushOrder: { run, off } });
+      assert.equal(r.status, 204);
+    };
+    const check = async (n: number, hidden = false) => {
+      const start = sent().length;
+      const r = await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "private detail" })]);
+      assert.deepEqual(await r.json(), { sent: n });
+      await h.settled();
+      const messages = sent().slice(start);
+      assert.deepEqual(messages.map(x => x.token), n ? [phone.token] : []);
+      assert.ok(!JSON.stringify(messages).includes(run));
+      if (n) assert.equal(messages[0].data.body.includes("private detail"), !hidden);
+    };
+    assert.equal((await register(h, aliceTokens, "POST", phone)).status, 204);
+    await post(1, true);
+    await remove(1);
+    await check(1);
+    // Updating the preview registers a new row. The next off still applies.
+    await post(1, false);
+    await remove(1);
+    await check(1, true);
+    await remove(2);
+    await check(0);
+    await post(3, true);
+    await remove(1);
+    await check(1);
+    assert.equal((await register(h, aliceTokens, "DELETE", phone)).status, 204);
+    await check(0);
+  } finally {
+    await h.close();
+  }
+});
 
 test("a person at a desktop hears there, not on their phone: of the chat in front nothing, elsewhere all but a safe-mode request", async () => {
   const { h, sent } = await fcmHarness();
@@ -1625,7 +1681,7 @@ const IPHONE = { sf: "a1".repeat(32), mo: "b2".repeat(32) };
  * is still.fail's Firebase project's and `mo-` monoid's (IPHONE for APNs), another's credential refused. `heard`: the
  * alerts taken since it was last asked, by token; `cleared`: the dismissals; a token in `gone` is one no longer there.
  */
-async function bothProducts(more: { telemetry?: (request: Request) => Promise<Response>; slow?: true } = {}) {
+async function bothProducts(more: { telemetry?: (request: Request) => Promise<Response>; slow?: true; beforePush?: (request: OutboundRequest) => Promise<void> | void } = {}) {
   const pem = await exportPKCS8((await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }))).privateKey);
   const account = (project: string) => JSON.stringify({ type: "service_account", project_id: project, client_email: `push@${project}.iam.gserviceaccount.com`, private_key: pem, token_uri: "https://oauth.example/token" });
   const p8 = await exportPKCS8((await generateKeyPair("ES256", { extractable: true })).privateKey);
@@ -1645,6 +1701,7 @@ async function bothProducts(more: { telemetry?: (request: Request) => Promise<Re
     apnsMore: apnsKey("fail.still.iphone", "KEYSTILLF1"),
     telemetry: more.telemetry,
     push: async (request) => {
+      if (more.beforePush) await more.beforePush(request);
       if (more.slow) await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 2 }) });
       if (request.url === "https://oauth.example/token") return { status: 200, body: JSON.stringify({ access_token: "access", expires_in: 3600, token_type: "Bearer" }) };
       const text = () => JSON.parse(new TextDecoder().decode(request.body));
@@ -1873,6 +1930,466 @@ test("the notices still.fail's app is not told are counted on the cloud.push.not
     const said = new Map<string, any>((await span).attributes.map((a: any) => [a.key, a.value.intValue]));
     assert.equal(said.get("stillfail.push.skipped_superseded"), "1");
     assert.equal(said.get("stillfail.push.skipped_muted"), "0");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a shared device still gets a notice when one signed-in account suppresses it and another wants it", async () => {
+  const vapid = await vapidKeys();
+  const services = pushServices();
+  const h = await harness({ vapid, push: services.answer });
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+    const ua = await browser();
+    const shared = "https://push.example/shared-suppressed";
+    const sub = (tokens: { access_token: string }, extra: Record<string, unknown> = {}) =>
+      register(h, tokens, "POST", { kind: "web", endpoint: shared, keys: { p256dh: ua.p256dh, auth: ua.auth }, preview: true, kinds: {}, ...extra });
+
+    // Alice hears notices in English; Bob mutes the workspace on the same device.
+    assert.equal((await sub(aliceTokens, { lang: "en" })).status, 204);
+    assert.equal((await sub(bobTokens, { lang: "zh", muted: [id] })).status, 204);
+    for (const to of [[...ALICE, ...BOB], [...BOB, ...ALICE]]) {
+      const before = services.to(shared).length;
+      assert.deepEqual(await (await notify(h, station, [notice(to, { kind: "block", text: "confirm" })])).json(), { sent: 1 }, `muted: ${to.join(",")}`);
+      const payload = JSON.parse(await decrypt(services.to(shared)[before]!.body, ua));
+      assert.equal(payload.body, "Needs you · confirm", "delivered using the eligible account's registration");
+    }
+
+    // Bob disables the notice kind instead of muting the workspace.
+    assert.equal((await sub(bobTokens, { kinds: { done: "off" } })).status, 204);
+    for (const to of [[...ALICE, ...BOB], [...BOB, ...ALICE]]) {
+      assert.deepEqual(await (await notify(h, station, [notice(to)])).json(), { sent: 1 }, `kind off: ${to.join(",")}`);
+    }
+
+    // Bob turns on temporary DND (`resting`).
+    assert.equal((await sub(bobTokens, { dndUntil: h.now() * 1000 + 3_600_000 })).status, 204);
+    for (const to of [[...ALICE, ...BOB], [...BOB, ...ALICE]]) {
+      assert.deepEqual(await (await notify(h, station, [notice(to)])).json(), { sent: 1 }, `resting: ${to.join(",")}`);
+    }
+
+    // Bob is active at a desktop (`quieted`), while Alice is away.
+    assert.equal((await sub(bobTokens)).status, 204);
+    const bobDesktop = await h.login("bob");
+    assert.equal((await presence(h, bobDesktop, { focused: true, app: "desktop", workspace: id, chat: null })).status, 204);
+    assert.deepEqual(await (await notify(h, station, [notice(BOB)])).json(), { sent: 0 }, "bob alone is quieted");
+    for (const to of [[...ALICE, ...BOB], [...BOB, ...ALICE]]) {
+      assert.deepEqual(await (await notify(h, station, [notice(to)])).json(), { sent: 1 }, `quieted: ${to.join(",")}`);
+    }
+
+    // Managers audience: both Alice and Bob are managers; Bob registers later (higher id) with muted workspace.
+    assert.equal((await h.as(aliceTokens)("PATCH", `/v1/workspaces/${id}/members/${bobTokens.subject}`, { role: "admin" })).status, 200);
+    assert.equal((await sub(bobTokens, { muted: [id] })).status, 204);
+    assert.deepEqual(
+      await (await notify(h, station, [{ ...notice([]), audience: "managers", kind: "failed", session: "profile:claude" }])).json(),
+      { sent: 1 },
+      "managers notice still reaches the shared device for Alice",
+    );
+
+    // When both accounts on the shared device suppress the notice, nothing is sent.
+    assert.equal((await sub(aliceTokens, { muted: [id] })).status, 204);
+    assert.deepEqual(await (await notify(h, station, [notice([...ALICE, ...BOB])])).json(), { sent: 0 });
+  } finally {
+    await h.close();
+  }
+});
+
+test("muted monoid past the 32-row email cap or 200-row manager cap still suppresses still.fail while preserving approve, dismiss, and revoke", async () => {
+  const { h, heard, cleared, on, directory } = await bothProducts();
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const ua = await browser();
+
+    // Register Alice's muted Monoid FCM first so its ID is older than every filler row, then push it past the 32-row
+    // shared-email cap while Alice's newer still.fail FCM stays inside the cap.
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice", kinds: {}, preview: true, muted: [id] });
+    const baseMs = h.now() * 1000;
+    const filler: [string, ...unknown[]][] = [
+      ["INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('alice_dup', 'Alice@Example.test', 'alice@example.test', 'Alice Dup', ?)", h.now()],
+      ["INSERT INTO members (workspace, sub, role, added_at) VALUES (?, 'alice_dup', 'member', ?)", id, h.now()],
+    ];
+    for (let i = 0; i < 31; i++) {
+      const pushId = encodeTime(baseMs + 10_000 + i * 10, 10) + "0000000000000000";
+      filler.push([
+        "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, 'alice_dup', ?, 'web', ?, ?, ?, ?, 'en', 'monoid')",
+        pushId, `dup_${i}`, `https://push.example/dup/${i}`, ua.p256dh, ua.auth, h.now(),
+      ]);
+    }
+    await directory.sqlBatch(filler);
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 60 }) });
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+
+    // Confirm mo-alice falls outside the newest 32 rows for alice@example.test while sf-alice is inside.
+    const top32 = await directory.sqlRows(
+      "SELECT p.token FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ? WHERE u.email_lower = 'alice@example.test' ORDER BY p.id DESC LIMIT 32",
+      id,
+    );
+    assert.equal(top32.some((r: any) => r.token === "sf-alice"), true);
+    assert.equal(top32.some((r: any) => r.token === "mo-alice"), false);
+
+    // Normal notice must NOT wake Alice's still.fail app while her muted Monoid registration exists.
+    await notify(h, station, [notice(ALICE)]);
+    assert.equal(heard().includes("sf-alice"), false, "muted monoid past 32-row email cap must still suppress still.fail");
+
+    // Safe-mode approval reaches still.fail; dismissal clears both still.fail and backfilled monoid.
+    await notify(h, station, [notice(ALICE, { kind: "approve" })]);
+    assert.equal(heard().includes("sf-alice"), true, "approve must still reach still.fail");
+    await notifyWhole(h, station, { workspace: id, notices: [], dismiss: [{ to: ALICE, session: "chat:c-1/x y", at: 1 }] });
+    assert.deepEqual([heard(), cleared().sort()], [[], ["mo-alice", "sf-alice"]], "dismiss must clear both still.fail and backfilled monoid");
+
+    // Push Alice's muted Monoid registration past the 200-row managers cap while keeping sf-alice inside.
+    const mgrFiller: [string, ...unknown[]][] = [];
+    for (let m = 0; m < 7; m++) {
+      const sub = `mgr_cap_${m}`;
+      mgrFiller.push(["INSERT INTO users (sub, email, email_lower, name, created_at) VALUES (?, ?, ?, ?, ?)", sub, `${sub}@example.test`, `${sub}@example.test`, sub, h.now()]);
+      mgrFiller.push(["INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'admin', ?)", id, sub, h.now()]);
+      const count = m < 6 ? 30 : 19; // 6*30 + 19 = 199 newer manager rows
+      for (let d = 0; d < count; d++) {
+        const pushId = encodeTime(baseMs + 20_000 + (m * 30 + d) * 10, 10) + "0000000000000000";
+        mgrFiller.push([
+          "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, 'en', 'monoid')",
+          pushId, sub, `msid_${m}_${d}`, `https://push.example/mgr/${m}/${d}`, ua.p256dh, ua.auth, h.now(),
+        ]);
+      }
+    }
+    await directory.sqlBatch(mgrFiller);
+    await notify(h, station, [{ ...notice([]), audience: "managers", kind: "failed", session: "profile:claude" }]);
+    assert.equal(heard().includes("sf-alice"), false, "muted monoid past 200-row manager cap must still suppress still.fail");
+
+    // Once Alice revokes/unregisters her Monoid registration, still.fail hears notices again.
+    assert.equal((await register(h, aliceTokens, "DELETE", { token: "mo-alice" })).status, 204);
+    await notify(h, station, [notice(ALICE)]);
+    assert.equal(heard().includes("sf-alice"), true, "still.fail must hear again after monoid is unregistered");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a late APNs send receipt does not overwrite app on a newer sandbox re-registration of the same token", async () => {
+  let reregister: (() => Promise<void>) | null = null;
+  const { h, heard, on, directory } = await bothProducts({
+    beforePush: async (request) => {
+      if (request.url.includes("api.push.apple.com") && reregister) {
+        const fn = reregister;
+        reregister = null;
+        await fn();
+      }
+    },
+  });
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    await on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo, sandbox: false });
+    reregister = () => on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo, sandbox: true });
+
+    await notify(h, station, [notice(ALICE)]);
+    assert.deepEqual(heard(), [IPHONE.mo]);
+
+    const kept = await directory.sqlRows("SELECT sandbox, app FROM push WHERE token = ?", IPHONE.mo);
+    assert.deepEqual(kept, [{ sandbox: 1, app: null }]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("shared FCM token across multiple accounts prefers unsuppressed entries and newest ID settings for managers and shared-email targets", async () => {
+  const fcmBodies: Array<{ token: string; body: string }> = [];
+  const { h, heard, on, directory } = await bothProducts({
+    beforePush: (request) => {
+      if (request.url.includes("fcm.googleapis.com") && request.body) {
+        const raw = typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body);
+        const msg = JSON.parse(raw).message;
+        if (msg?.token && msg?.data?.body !== undefined) fcmBodies.push({ token: msg.token, body: msg.data.body });
+      }
+    },
+  });
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+    const alice = h.as(aliceTokens);
+    assert.equal((await alice("PATCH", `/v1/workspaces/${id}/members/${bobTokens.subject}`, { role: "admin" })).status, 200);
+
+    // 1. Admin-target list: Alice registers earlier (preview on, unmuted); Bob registers later on the same FCM token
+    //    (preview off, workspace muted). Alice's eligible registration still receives the notice (per #16932).
+    await on("mo", aliceTokens, { kind: "fcm", token: "shared-mgr-fcm", lang: "en", kinds: {}, preview: true, muted: [] });
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 5 }) });
+    await on("mo", bobTokens, { kind: "fcm", token: "shared-mgr-fcm", lang: "en", kinds: {}, preview: false, muted: [id] });
+
+    await notify(h, station, [{ ...notice([], { text: "SECRET-MGR-TEXT" }), audience: "managers", kind: "failed", session: "profile:claude" }]);
+    assert.deepEqual(heard(), ["shared-mgr-fcm"], "eligible manager registration on shared token still receives delivery");
+
+    // Unmute Bob while keeping preview=false: both are eligible, so Bob's newer preview=false wins over Alice's older preview=true.
+    await on("mo", bobTokens, { kind: "fcm", token: "shared-mgr-fcm", lang: "en", kinds: {}, preview: false, muted: [] });
+    fcmBodies.length = 0;
+    await notify(h, station, [{ ...notice([], { text: "SECRET-MGR-TEXT" }), audience: "managers", kind: "failed", session: "profile:claude" }]);
+    assert.deepEqual(heard(), ["shared-mgr-fcm"]);
+    assert.equal(fcmBodies.some((b) => b.token === "shared-mgr-fcm" && b.body.includes("SECRET-MGR-TEXT")), false, "newer manager preview=false must not leak preview text");
+
+    // 2. Shared-email-target list: Alice registers earlier (preview on, unmuted); second account on alice@example.test
+    //    registers later on the same FCM token (preview off, workspace muted). Eligible Alice still receives the notice.
+    await on("mo", aliceTokens, { kind: "fcm", token: "shared-email-fcm", lang: "en", kinds: {}, preview: true, muted: [] });
+    const newerId = encodeTime((h.now() + 60) * 1000, 10) + "0000000000000000";
+    await directory.sqlBatch([
+      ["INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('alice_newer', 'Alice@Example.test', 'alice@example.test', 'Alice Newer', ?)", h.now()],
+      ["INSERT INTO members (workspace, sub, role, added_at) VALUES (?, 'alice_newer', 'member', ?)", id, h.now()],
+      [
+        "INSERT INTO push (id, sub, sid, kind, token, created, lang, shows, product) VALUES (?, 'alice_newer', 's_newer', 'fcm', 'shared-email-fcm', ?, 'en', ?, 'monoid')",
+        newerId, h.now() + 60, JSON.stringify({ kinds: {}, preview: false, muted: [id] }),
+      ],
+    ]);
+
+    await notify(h, station, [notice(ALICE, { text: "SECRET-EMAIL-TEXT" })]);
+    assert.equal(heard().includes("shared-email-fcm"), true, "eligible shared-email registration on shared token still receives delivery");
+
+    // Unmute alice_newer while keeping preview=false: both are eligible, so newer preview=false wins without leaking preview text.
+    await directory.sqlBatch([
+      ["UPDATE push SET shows = ? WHERE id = ?", JSON.stringify({ kinds: {}, preview: false, muted: [] }), newerId],
+    ]);
+    fcmBodies.length = 0;
+    await notify(h, station, [notice(ALICE, { text: "SECRET-EMAIL-TEXT" })]);
+    assert.equal(heard().includes("shared-email-fcm"), true);
+    assert.equal(fcmBodies.some((b) => b.token === "shared-email-fcm" && b.body.includes("SECRET-EMAIL-TEXT")), false, "newer shared-email preview=false must not leak preview text");
+
+    // 3. Unsuppressed still.fail registration on a shared token still beats a newer superseded registration.
+    await on("sf", bobTokens, { kind: "fcm", token: "shared-sf-coexist", lang: "en", kinds: {}, preview: true });
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 5 }) });
+    await on("sf", aliceTokens, { kind: "fcm", token: "shared-sf-coexist", lang: "en", kinds: {}, preview: true });
+    // Remove Bob's monoid registration so Bob is unsuppressed on still.fail while Alice is superseded by her monoid registration.
+    assert.equal((await register(h, bobTokens, "DELETE", { token: "shared-mgr-fcm" })).status, 204);
+    await notify(h, station, [notice([...ALICE, ...BOB])]);
+    assert.equal(heard().includes("shared-sf-coexist"), true, "unsuppressed account on shared still.fail token must still receive notice");
+  } finally {
+    await h.close();
+  }
+});
+
+test("unmuted monoid still receives normal notices when superseded still.fail + filler rows exceed the 32-row email or 200-row manager cap", async () => {
+  const { h, heard, cleared, on, directory } = await bothProducts();
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const ua = await browser();
+
+    // Register Alice's UNMUTED Monoid FCM oldest, 31 newer filler rows on alice@example.test, then Alice's still.fail FCM newest.
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice", kinds: {}, preview: true, muted: [] });
+    const baseMs = h.now() * 1000;
+    const filler: [string, ...unknown[]][] = [
+      ["INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('alice_dup', 'Alice@Example.test', 'alice@example.test', 'Alice Dup', ?)", h.now()],
+      ["INSERT INTO members (workspace, sub, role, added_at) VALUES (?, 'alice_dup', 'member', ?)", id, h.now()],
+    ];
+    for (let i = 0; i < 31; i++) {
+      const pushId = encodeTime(baseMs + 10_000 + i * 10, 10) + "0000000000000000";
+      filler.push([
+        "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, 'alice_dup', ?, 'web', ?, ?, ?, ?, 'en', 'monoid')",
+        pushId, `dup_${i}`, `https://push.example/unmuted-dup/${i}`, ua.p256dh, ua.auth, h.now(),
+      ]);
+    }
+    await directory.sqlBatch(filler);
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 60 }) });
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+
+    // Confirm raw top-32 excludes mo-alice and includes sf-alice.
+    const top32 = await directory.sqlRows(
+      "SELECT p.token FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ? WHERE u.email_lower = 'alice@example.test' ORDER BY p.id DESC LIMIT 32",
+      id,
+    );
+    assert.equal(top32.some((r: any) => r.token === "sf-alice"), true);
+    assert.equal(top32.some((r: any) => r.token === "mo-alice"), false);
+
+    // Normal notice must filter superseded sf-alice before the 32-row cap so unmuted mo-alice IS delivered!
+    await notify(h, station, [notice(ALICE)]);
+    const emailDelivered = heard();
+    assert.equal(emailDelivered.includes("mo-alice"), true, "unmuted monoid must receive normal notice past raw 32-row email cap");
+    assert.equal(emailDelivered.includes("sf-alice"), false, "superseded still.fail must not receive normal notice");
+
+    // Approvals still use the original candidate set; dismissals clear both sf-alice and backfilled mo-alice.
+    await notify(h, station, [notice(ALICE, { kind: "approve" })]);
+    assert.equal(heard().includes("sf-alice"), true, "approve must still reach sf-alice");
+    await notifyWhole(h, station, { workspace: id, notices: [], dismiss: [{ to: ALICE, session: "chat:c-1/x y", at: 1 }] });
+    assert.deepEqual([heard(), cleared().sort()], [[], ["mo-alice", "sf-alice"]], "dismiss must clear both sf-alice and backfilled mo-alice");
+
+    // Same for the 200-row managers cap: 199 newer manager rows + sf-alice push mo-alice past raw top 200.
+    const mgrFiller: [string, ...unknown[]][] = [];
+    for (let m = 0; m < 7; m++) {
+      const sub = `mgr_unmuted_${m}`;
+      mgrFiller.push(["INSERT INTO users (sub, email, email_lower, name, created_at) VALUES (?, ?, ?, ?, ?)", sub, `${sub}@example.test`, `${sub}@example.test`, sub, h.now()]);
+      mgrFiller.push(["INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'admin', ?)", id, sub, h.now()]);
+      const count = m < 6 ? 30 : 19; // 6*30 + 19 = 199 newer manager rows
+      for (let d = 0; d < count; d++) {
+        const pushId = encodeTime(baseMs + 20_000 + (m * 30 + d) * 10, 10) + "0000000000000000";
+        mgrFiller.push([
+          "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, 'en', 'monoid')",
+          pushId, sub, `umsid_${m}_${d}`, `https://push.example/unmuted-mgr/${m}/${d}`, ua.p256dh, ua.auth, h.now(),
+        ]);
+      }
+    }
+    await directory.sqlBatch(mgrFiller);
+    await notify(h, station, [{ ...notice([]), audience: "managers", kind: "failed", session: "profile:claude" }]);
+    const mgrDelivered = heard();
+    assert.equal(mgrDelivered.includes("mo-alice"), true, "unmuted monoid must receive manager notice past raw 200-row manager cap");
+    assert.equal(mgrDelivered.includes("sf-alice"), false, "superseded still.fail must not receive manager notice");
+  } finally {
+    await h.close();
+  }
+});
+
+test("provider-confirmed app updates all accounts sharing (token, channel, apns_env) at send time without polluting re-registered rows", async () => {
+  let reregister: (() => Promise<void>) | null = null;
+  const { h, heard, on, directory } = await bothProducts({
+    beforePush: async (request) => {
+      if (request.url.includes("api.push.apple.com") && reregister) {
+        const fn = reregister;
+        reregister = null;
+        await fn();
+      }
+    },
+  });
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+
+    // 1. Cross-account mute coexistence on a shared legacy Monoid FCM token:
+    //    Alice has a legacy muted row (empty product/app) + unmuted still.fail device; Bob shares the same token.
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-shared-legacy", kinds: {}, preview: true, muted: [id] });
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice-legacy", kinds: {}, preview: true, muted: [] });
+    await on("mo", bobTokens, { kind: "fcm", token: "mo-shared-legacy", kinds: {}, preview: true, muted: [] });
+    // Clear product and app on Alice's shared row to simulate a pre-product legacy registration.
+    await directory.sqlBatch([
+      ["UPDATE push SET product = NULL, app = NULL WHERE sub = ? AND token = 'mo-shared-legacy'", aliceTokens.subject],
+      ["UPDATE push SET app = NULL WHERE sub = ? AND token = 'mo-shared-legacy'", bobTokens.subject],
+    ]);
+
+    // Sending first to Bob confirms monoid-build on the shared token and must update Alice's legacy row too.
+    await notify(h, station, [notice(BOB)]);
+    assert.deepEqual(heard(), ["mo-shared-legacy"]);
+
+    const rowsAfterBob = await directory.sqlRows(
+      "SELECT sub, app FROM push WHERE token = 'mo-shared-legacy' ORDER BY sub",
+    );
+    assert.deepEqual(
+      rowsAfterBob.map((r: any) => r.app),
+      ["monoid-build", "monoid-build"],
+      "confirming monoid-build on Bob must also update Alice's matching legacy row",
+    );
+
+    // Notifying Alice next must see Alice has Monoid (muted) and suppress sf-alice-legacy.
+    await notify(h, station, [notice(ALICE)]);
+    assert.deepEqual(heard(), [], "Alice's muted legacy Monoid row must suppress sf-alice-legacy after Bob confirmed app");
+
+    // 2. Preserving send-time ID checks: if Alice re-registers the shared APNs token to sandbox while Bob's prod send
+    //    is in flight, Bob's prod row gets build.monoid.iphone while Alice's newer sandbox row is not polluted.
+    await on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo, sandbox: false });
+    await on("mo", bobTokens, { kind: "apns", token: IPHONE.mo, sandbox: false });
+    reregister = () => on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo, sandbox: true });
+
+    await notify(h, station, [notice(BOB)]);
+    assert.equal(heard().includes(IPHONE.mo), true);
+
+    const apnsRows = await directory.sqlRows(
+      "SELECT sub, sandbox, app FROM push WHERE token = ? ORDER BY sub",
+      IPHONE.mo,
+    );
+    const bySub = new Map(apnsRows.map((r: any) => [r.sub as string, { sandbox: r.sandbox, app: r.app }]));
+    assert.deepEqual(bySub.get(bobTokens.subject), { sandbox: 0, app: "build.monoid.iphone" });
+    assert.deepEqual(bySub.get(aliceTokens.subject), { sandbox: 1, app: null }, "mid-flight re-registered sandbox row must not be polluted by prod receipt");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a language change only updates the current session's existing push registration", async () => {
+  const services = pushServices();
+  const h = await harness({ vapid: await vapidKeys(), push: services.answer });
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    const other = await h.login("alice");
+    const ua = await browser();
+    const endpoint = "https://push.example/send/language";
+    const web = { kind: "web", endpoint, keys: { p256dh: ua.p256dh, auth: ua.auth } };
+    const lookup = { kind: "language", channel: "web", endpoint };
+    const read = async (tokens = aliceTokens) => {
+      const result = await register(h, tokens, "POST", lookup);
+      assert.equal(result.status, 200);
+      return await result.json() as { id: string, ticket: string, lang: string } | null;
+    };
+    const deliver = async () => {
+      const count = services.to(endpoint).length;
+      await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "upstream 500", noticeCode: CODE })]);
+      const sent = services.to(endpoint).slice(count);
+      assert.equal(sent.length, 1);
+      return JSON.parse(await decrypt(sent[0]!.body, ua));
+    };
+    assert.equal(await read(), null);
+    assert.equal((await register(h, aliceTokens, "POST", { ...web, lang: "en" })).status, 204);
+    const first = await read();
+    assert.ok(first?.id);
+    assert.equal(await read(other), null);
+    assert.equal(await read(bobTokens), null);
+    const update = { ...lookup, id: first.id, ticket: first.ticket, from: first.lang, lang: "ja" };
+    assert.equal((await register(h, other, "POST", update)).status, 409);
+    assert.equal((await deliver()).lang, "en");
+    assert.equal((await register(h, aliceTokens, "POST", update)).status, 204);
+    assert.equal((await deliver()).lang, "ja");
+    // A lookup abandoned at a proxy reaches the Directory after the English lookup.
+    const english = await read();
+    const lateRead = await read();
+    assert.ok(english && lateRead && english.ticket !== lateRead.ticket);
+    const backToEnglish = { ...update, ticket: english.ticket, from: "ja", lang: "en" };
+    const conflict = await register(h, aliceTokens, "POST", backToEnglish);
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(await conflict.json(), { error: "push_ticket_changed" });
+    assert.equal((await deliver()).lang, "ja");
+    const fresh = await read();
+    assert.equal(fresh?.id, first.id);
+    assert.equal(fresh.lang, "ja");
+    assert.equal((await register(h, aliceTokens, "POST", { ...backToEnglish, ticket: fresh.ticket })).status, 204);
+    assert.equal((await deliver()).lang, "en");
+    const reset = await read();
+    assert.ok(reset);
+    assert.equal((await register(h, aliceTokens, "POST", { ...update, ticket: reset.ticket })).status, 204);
+    // With no outstanding ticket the Directory may ask for confirmation, but must not write.
+    const lost = { ...update, from: "ja", lang: "en" };
+    const again = await register(h, aliceTokens, "POST", lost);
+    assert.equal(again.status, 200);
+    const replacement = await again.json() as { id: string, ticket: string, lang: string };
+    assert.equal(replacement.id, first.id);
+    assert.equal(replacement.lang, "ja");
+    assert.ok(replacement.ticket && replacement.ticket !== first.ticket);
+    // Another delayed request arriving first cannot reserve confirmation for itself.
+    const waiting = await register(h, aliceTokens, "POST", { ...lost, ticket: "also-lost" });
+    assert.equal(waiting.status, 200);
+    assert.deepEqual(await waiting.json(), replacement);
+    assert.equal((await deliver()).lang, "ja");
+    // The latest choice arrives first. The delayed update still names the previous language.
+    const japanese = await read();
+    assert.ok(japanese);
+    assert.equal((await register(h, aliceTokens, "POST", { ...lost, ticket: replacement.ticket })).status, 409);
+    const late = { ...update, ticket: japanese.ticket, from: "ja", lang: "ko" };
+    assert.equal((await register(h, aliceTokens, "POST", { ...late, lang: "en" })).status, 204);
+    assert.equal((await register(h, aliceTokens, "POST", late)).status, 409);
+    assert.equal((await deliver()).lang, "en");
+    // English again before the Japanese write reaches the Directory. The second read finds English
+    // and needs no write of its own, but the timed-out request must no longer apply.
+    const pending = await read();
+    assert.ok(pending);
+    const back = await read();
+    assert.equal(back?.id, pending.id);
+    assert.equal(back?.lang, "en");
+    assert.equal((await register(h, aliceTokens, "POST", { ...update, ticket: pending.ticket })).status, 409);
+    assert.equal((await deliver()).lang, "en");
+    const stale = { ...update, ticket: back?.ticket };
+    assert.equal((await register(h, aliceTokens, "DELETE", { endpoint })).status, 204);
+    assert.equal((await register(h, aliceTokens, "POST", stale)).status, 409);
+    assert.equal(await read(), null);
+    assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test"])])).json(), { sent: 0 });
+    await register(h, aliceTokens, "POST", { ...web, lang: "en", preview: false });
+    const next = await read();
+    assert.ok(next?.id && next.id !== first.id);
+    assert.equal((await register(h, aliceTokens, "POST", { ...stale, preview: true })).status, 409);
+    const unchanged = await read();
+    assert.equal(unchanged?.id, next.id);
+    assert.equal(unchanged?.lang, next.lang);
+    assert.equal(next.lang, "en");
+    assert.equal("noticeCode" in await deliver(), false);
+    assert.equal((await register(h, aliceTokens, "POST", { ...update, id: next.id, ticket: unchanged?.ticket })).status, 204);
+    assert.equal((await read())?.lang, "ja");
+    assert.equal("noticeCode" in await deliver(), false);
   } finally {
     await h.close();
   }

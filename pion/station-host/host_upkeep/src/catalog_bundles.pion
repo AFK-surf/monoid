@@ -96,7 +96,16 @@ fn catalog_pack_range(sink : station_replica::ReplicaSink, path : String, size :
 }
 
 fn Catalog::open_pack(self : Catalog, locator : String, eviction : Bool = false) -> Result[CatalogPack,String] {
-  if !eviction { match self.opened.get(locator) { Some(pack) => return Ok(pack); None => () } }
+  if !eviction {
+    match self.opened.get(locator) {
+      Some(pack) => {
+        self.opened_tick += 1L
+        self.opened_used.set(locator,self.opened_tick)
+        return Ok(pack)
+      }
+      None => ()
+    }
+  }
   let fields = locator.split(" ")
   if fields.length() != 4 || !station_replica::is_hash(fields[0]) || !station_replica::is_hash(fields[1]) { return Err(catalog_bad) }
   let path = self.base+"/objects/bundle/"+fields[0]+".enc"
@@ -111,8 +120,34 @@ fn Catalog::open_pack(self : Catalog, locator : String, eviction : Bool = false)
   let dir = station_replica::open_bundle(self.key,self.ctx("bundles/v1"),descriptor,range)?
   let pack = CatalogPack::{ path:path, dir:dir, range:range }
   if eviction { return Ok(pack) }
-  if self.opened.length() >= 4 { self.opened.clear() }
+  if self.opened_limit <= 0 { return Ok(pack) }
+  if self.opened.length() >= self.opened_limit {
+    if self.snapshot || self.opened_limit >= CATALOG_WARM_OPENED_LIMIT {
+      if self.opened_limit < CATALOG_WARM_OPENED_MAX {
+        self.ensure_warm_opened_capacity(1)
+      }
+      if self.opened.length() >= self.opened_limit {
+        if self.opened_seeded && self.opened_replay_slot != "" && self.opened.contains(self.opened_replay_slot) {
+          let _ = self.opened.remove(self.opened_replay_slot)
+          let _ = self.opened_used.remove(self.opened_replay_slot)
+        } else {
+          self.evict_warm_opened_lru(1)
+        }
+        if self.opened.length() >= self.opened_limit {
+          return Ok(pack)
+        }
+        if self.opened_seeded {
+          self.opened_replay_slot = locator
+        }
+      }
+    } else {
+      self.opened.clear()
+      self.opened_used.clear()
+    }
+  }
+  self.opened_tick += 1L
   self.opened.set(locator,pack)
+  self.opened_used.set(locator,self.opened_tick)
   Ok(pack)
 }
 
@@ -198,32 +233,40 @@ fn Catalog::bundle_matches(self : Catalog, dir : station_replica::BundleDirector
 }
 
 fn Catalog::mark_pack(self : Catalog, locator : String, at : Int64) -> Result[Unit,String] {
-  let pack = self.open_pack(locator)?
-  let dir = pack.dir
-  let live = self.bundle_matches(dir,locator)?
-  // Keep the original order for the half-full test.
-  let mut total = 0.0
-  let mut dead = 0.0
-  let mut count = 0
-  for i in 0..<dir.entries.length() {
-    let e = dir.entries[i]
-    let f = dir.frames[e.frame]
-    let cost = f.size.to_double() * (if f.plain == 0 { 1.0 / f.entries.length().to_double() } else { e.length.to_double()/f.plain.to_double() })
-    total += cost
-    if live[i].to_int() == 1 { count += 1 } else { dead += cost }
-  }
-  let name = "d:"+dir.descriptor.id
-  if count == 0 {
-    self.retire(pack.path)?
-    return self.set(name,None)
-  }
-  let old = self.get(name)?.unwrap_or("")
-  let first = base_codec::parse_int64_str(old.split(" ")[0]).unwrap_or(at)
-  self.set(name,Some((if first < at { first } else { at }).to_string() + (if dead*2.0 >= total { " 1 " } else { " 0 " }) + locator))
+  let t0 = clock_monotonic_us() / 1000L
+  let res = fn() -> Result[Unit,String] {
+    let pack = self.open_pack(locator)?
+    let dir = pack.dir
+    let live = self.bundle_matches(dir,locator)?
+    // Keep the original order for the half-full test.
+    let mut total = 0.0
+    let mut dead = 0.0
+    let mut count = 0
+    for i in 0..<dir.entries.length() {
+      let e = dir.entries[i]
+      let f = dir.frames[e.frame]
+      let cost = f.size.to_double() * (if f.plain == 0 { 1.0 / f.entries.length().to_double() } else { e.length.to_double()/f.plain.to_double() })
+      total += cost
+      if live[i].to_int() == 1 { count += 1 } else { dead += cost }
+    }
+    let name = "d:"+dir.descriptor.id
+    if count == 0 {
+      self.retire(pack.path)?; self.set(name,None)
+    } else {
+      let old = self.get(name)?.unwrap_or("")
+      let first = base_codec::parse_int64_str(old.split(" ")[0]).unwrap_or(at)
+      self.set(name,Some((if first < at { first } else { at }).to_string() + (if dead*2.0 >= total { " 1 " } else { " 0 " }) + locator))
+    }
+  }()
+  if !self.snapshot { self.last_stats.mark_pack_ms += clock_monotonic_us() / 1000L - t0 }
+  res
 }
 
 fn Catalog::compact_bundles(self : Catalog, now : Int64, force : Bool) -> Result[Unit,String] {
   let dirty = self.entries("d:")?
+  if (self.snapshot || self.opened_limit >= CATALOG_WARM_OPENED_LIMIT) && dirty.length() > 0 {
+    self.ensure_warm_opened_capacity(dirty.length())
+  }
   for pair in dirty {
     let fields = pair.1.split(" ")
     if fields.length() != 6 { return Err(catalog_bad) }
@@ -249,34 +292,129 @@ fn Catalog::compact_bundles(self : Catalog, now : Int64, force : Bool) -> Result
   Ok(())
 }
 
-fn Catalog::flush_bundles(self : Catalog, at : Int64) -> Result[Unit,String] {
-  if self.released.length() > 0 {
-    self.scan("a:",fn(k,v) {
-      let m = self.manifest(k,v)?
-      for ref in catalog_refs(m) { let _ = self.released.remove(ref) }
-      Ok(())
-    })?
-    let packs : Map[String,Bool] = Map::new()
-    for ref in self.released.keys() {
-      if ref.starts_with("c:") && self.get("f:"+ref.slice(2,ref.length()))? is Some(_) { continue }
-      let mut id = ref
-      if self.pending.contains(id) { let _ = self.pending.remove(id); continue }
-      let mut value = match self.get(id)? { Some(v) => v; None => continue }
-      self.set(id,None)?
-      if value.starts_with("b:s:") && value.length() == 68 {
-        if value != catalog_logical(ref.slice(2,ref.length()),true) { return Err(catalog_bad) }
-        id = value
-        if self.pending.contains(id) { let _ = self.pending.remove(id); continue }
-        value = self.get(id)?.unwrap_or("")
-        self.set(id,None)?
+struct ArchiveReleaseCheck {
+  archive_pages_hash : String
+  checked : Map[String, Bool]
+  held : Map[String, Bool]
+}
+
+// Read-only unlocked precheck of `a:` manifests against candidate `released` refs.
+// Never inserts `A*` pages into `self.loaded`, avoiding eviction of cached `B*` pages
+// and keeping peak memory O(1) in leaf-page count.
+fn Catalog::precheck_archive_releases(self : Catalog, refs : Map[String, Bool],
+  stop : () -> Bool = fn() { false }) -> Result[ArchiveReleaseCheck, String] {
+  let hash = self.archive_pages_hash()
+  let held : Map[String, Bool] = Map::new()
+  if refs.length() > 0 {
+    for p in self.pages.keys() {
+      if p != "" && !p.starts_with("A") { continue }
+      if stop() { return Err(S3_STOPPED) }
+      let rows = match self.loaded.get(p) {
+        Some(m) => m
+        None => {
+          let page = self.load("P1", self.pages[p])?
+          for k in page.keys() {
+            if catalog_root_key(k) || !catalog_route(k).starts_with(p) { return Err(catalog_bad) }
+            self.check_legacy_row(k, page.get(k))?
+          }
+          page
+        }
       }
-      if id.starts_with("b:") { packs.set(value,true) } else { self.retire(value)? }
+      for k in rows.keys() {
+        if !k.starts_with("a:") { continue }
+        if stop() { return Err(S3_STOPPED) }
+        let m = self.manifest(k, rows.get(k).unwrap_or(""))?
+        for ref in catalog_refs(m) {
+          if refs.contains(ref) { held.set(ref, true) }
+        }
+      }
     }
-    for locator in packs.keys() { self.mark_pack(locator,at)? }
   }
-  let items : Array[station_replica::BundleItem] = []
-  for k in self.pending.keys() { match self.pending.get(k) { Some(v) => items.push(v); None => () } }
-  self.pack(items)?
-  self.pending.clear()
-  Ok(())
+  Ok(ArchiveReleaseCheck::{ archive_pages_hash: hash, checked: refs.copy(), held: held })
+}
+
+fn Catalog::flush_bundles(self : Catalog, at : Int64,
+  archive_releases : Option[ArchiveReleaseCheck] = None) -> Result[Unit,String] {
+  let t_fb0 = clock_monotonic_us() / 1000L
+  let res = fn() -> Result[Unit,String] {
+    let was_unmutated = !self.archive_mutated
+    let mut only_cas_releases = true
+    for ref in self.released.keys() {
+      if !ref.starts_with("c:") { only_cas_releases = false; break }
+    }
+    if self.released.length() > 0 {
+      let mut use_precheck = false
+      match archive_releases {
+        Some(chk) if self.archive_pages_hash() == chk.archive_pages_hash => {
+          let mut dirty_a = false
+          for p in self.dirty.keys() {
+            if p == "" || p.starts_with("A") { dirty_a = true; break }
+          }
+          let mut all_checked = !dirty_a
+          if all_checked {
+            for ref in self.released.keys() {
+              if !chk.checked.contains(ref) { all_checked = false; break }
+            }
+          }
+          if all_checked {
+            use_precheck = true
+            for ref in chk.held.keys() { let _ = self.released.remove(ref) }
+          }
+        }
+        _ => ()
+      }
+      if use_precheck {
+        self.last_stats.precheck = "hit"
+        self.last_stats.scan_a_ms = 0L
+      } else {
+        self.last_stats.precheck = if archive_releases.is_some() { "miss" } else { "none" }
+        let t_scan0 = clock_monotonic_us() / 1000L
+        self.scan("a:",fn(k,v) {
+          let m = self.manifest(k,v)?
+          for ref in catalog_refs(m) { let _ = self.released.remove(ref) }
+          Ok(())
+        })?
+        self.last_stats.scan_a_ms = clock_monotonic_us() / 1000L - t_scan0
+      }
+      let packs : Map[String,Bool] = Map::new()
+      let groups : Map[String,Array[String]] = Map::new()
+      for ref in self.released.keys() {
+        let bucket = self.bucket(ref)
+        let group = groups.get(bucket).unwrap_or([])
+        group.push(ref)
+        groups.set(bucket,group)
+      }
+      for bucket in station_replica::sort_strings(groups.keys()) {
+        for ref in groups.get(bucket).unwrap_or([]) {
+          if ref.starts_with("c:") && self.get("f:"+ref.slice(2,ref.length()))? is Some(_) { continue }
+          let mut id = ref
+          if self.pending.contains(id) { let _ = self.pending.remove(id); continue }
+          let mut value = match self.get(id)? { Some(v) => v; None => continue }
+          self.set(id,None)?
+          if value.starts_with("b:s:") && value.length() == 68 {
+            if value != catalog_logical(ref.slice(2,ref.length()),true) { return Err(catalog_bad) }
+            id = value
+            if self.pending.contains(id) { let _ = self.pending.remove(id); continue }
+            value = self.get(id)?.unwrap_or("")
+            self.set(id,None)?
+          }
+          if id.starts_with("b:") { packs.set(value,true) } else { self.retire(value)? }
+        }
+      }
+      if (self.snapshot || self.opened_limit >= CATALOG_WARM_OPENED_LIMIT) && packs.length() > 0 {
+        self.ensure_warm_opened_capacity(packs.length())
+      }
+      for locator in packs.keys() { self.mark_pack(locator,at)? }
+      // `a:` refs were removed above, so releasing remaining unreferenced `c:`/`b:s:` (and writing `d:` or
+      // retiring an empty pack) cannot mutate any archive. Reset strictly before `pack(items)`.
+      if was_unmutated && only_cas_releases { self.archive_mutated = false }
+    }
+    let items : Array[station_replica::BundleItem] = []
+    for k in self.pending.keys() { match self.pending.get(k) { Some(v) => items.push(v); None => () } }
+    self.pack(items)?
+    self.pending.clear()
+    Ok(())
+  }()
+  if !self.snapshot { self.last_stats.flush_bundles_ms = clock_monotonic_us() / 1000L - t_fb0 }
+  res
 }

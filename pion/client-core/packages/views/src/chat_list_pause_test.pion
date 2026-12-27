@@ -5,13 +5,12 @@ fn clp_must(cond : Bool, msg : String) -> Unit { if !cond { panic("list pause: "
 /// A list with something of each kind of its reads held.
 fn clp_list(memo : RowsMemo) -> ListReads {
   let list = memo.list_for("clp")
-  list.body = Some(base_codec::Json::Null)
+  list.body = Some(tv_dummy_chats())
   list.window = Some([])
   list.window_gen = 4L
   list.adv_gen_from = 3L
   list.counts.set("all", (3, 1))
   list.group_sums.set("all", [])
-  list.workspace_sums = Some(([], group_index([])))
   list.arc_threads = ["1"]
   list.tags_checked = true
   list.tags_ready = true
@@ -20,7 +19,7 @@ fn clp_list(memo : RowsMemo) -> ListReads {
 
 fn clp_held(list : ListReads) -> Bool {
   list.body.is_some() || list.window.is_some() || list.counts.length() > 0 || list.group_sums.length() > 0 ||
-  list.workspace_sums.is_some() || list.arc_threads.length() > 0 || list.tags_checked || list.tags_ready
+  list.arc_threads.length() > 0 || list.tags_checked || list.tags_ready
 }
 
 test "a list that stopped part way keeps none of its reads; one whole before the stop keeps all, and one not asked to stop never looks" {

@@ -30,21 +30,23 @@ test "rewording a message timestamp sends the Markdown tree already prepared for
     None => panic("b6d1b2a: the chat topic")
   }
   let host = c.core.own_topic_host()
-  let first = match c.core.answer_chat_topic(1L, topic, host) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+  let first_v = match c.core.answer_chat_topic(1L, topic, host) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
     _ => panic("b6d1b2a: missing first chat page")
   }
   let later = TopicHost::{ ..host, now_ms: host.now_ms + 60000L }
-  let next = match c.core.answer_chat_topic(1L, topic, later) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+  let next_v = match c.core.answer_chat_topic(1L, topic, later) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
     _ => panic("b6d1b2a: missing second chat page")
   }
-  let one = b6a_items(b6a_at(first, "messages"))
-  let two = b6a_items(b6a_at(next, "messages"))
+  let one = first_v.messages.items
+  let two = next_v.messages.items
   b6a_must(one.length() == 1 && two.length() == 1, "one message on both pages")
-  b6a_must(present::cj_in(one[0], "md") && present::cj_in(two[0], "md"), "prepared Markdown on both")
-  b6a_must(physical_equal(b6a_at(one[0], "md"), b6a_at(two[0], "md")), "the same tree sent again")
-  b6a_must(!protocol::json_equal(one[0], two[0]), "the message reworded")
+  match (one[0].md, two[0].md) {
+    (Some(m1), Some(m2)) => b6a_must(physical_equal(m1, m2), "the same tree sent again")
+    _ => panic("b6d1b2a: prepared Markdown on both")
+  }
+  b6a_must(!protocol::json_equal(st_json(one[0]), st_json(two[0])), "the message reworded")
   c.stop()
   d.dispose()
 }

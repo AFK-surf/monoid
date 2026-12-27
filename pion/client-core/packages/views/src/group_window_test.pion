@@ -23,8 +23,11 @@ test "a grouped prefix survives resizing but not a failed read, changed marks or
   let marks = ViewerMarks::new("lin@example.com")
   let memo = RowsMemo::new()
   let read = fn(m : RowsMemo, n : Int) -> sql::SqlResult[base_codec::Json] {
-    project_chats(db, "ws", [b10a_co_brief("ws/s")], 101L, m, marks, window_limit=n,
-      filter~, paging=Some(group_paging_of("", None, Map::new())))
+    match project_chats(db, "ws", [b10a_co_brief("ws/s")], 101L, m, marks, window_limit=n,
+      filter~, paging=Some(group_paging_of("", None, Map::new()))) {
+      sql::SqlResult::Ok(v) => sql::SqlResult::Ok(tv_chats_json(v))
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
   }
   let same = fn(n : Int) -> Unit {
     let kept = cab_ok(read(memo, n))
@@ -108,7 +111,10 @@ test "a grouped prefix survives move history only while no source row needs excl
     let rows : Map[String, Int] = Map::new()
     rows.set("project:alpha", n)
     let pg = group_paging_of("", Some(("ws/s", "c6")), rows, folder_order="{\"alpha\":[\"ws/s/c7\"]}")
-    project_chats(db, "ws", [b10a_co_brief("ws/s")], 101L, m, ViewerMarks::new("lin@example.com"), window_limit=8, filter~, paging=Some(pg))
+    match project_chats(db, "ws", [b10a_co_brief("ws/s")], 101L, m, ViewerMarks::new("lin@example.com"), window_limit=8, filter~, paging=Some(pg)) {
+      sql::SqlResult::Ok(v) => sql::SqlResult::Ok(tv_chats_json(v))
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
   }
   let same = fn(n : Int, reuse : Bool, label : String) -> Unit {
     sh.ran.clear()

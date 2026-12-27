@@ -235,6 +235,50 @@ test("a station's log goes on to Cloud Logging, signed with its key; a member's 
   }
 });
 
+test("malformed OTLP resourceLogs payloads return 400 without crashing or reaching Google", async (t) => {
+  const google = fakeGoogle();
+  const h = await harness({ telemetry: google.answer });
+  t.after(() => h.close());
+  const station = await enrolled(h);
+  const sendLogs = async (payload: unknown) => {
+    const body = JSON.stringify(payload);
+    return h.fetch("/v1/telemetry/logs", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(await signed(h, station, body)) },
+      body,
+      cf: { asn: 4134, asOrganization: "Chinanet", country: "CN" },
+    } as RequestInit);
+  };
+  const malformed: unknown[] = [
+    { resourceLogs: [123] },
+    { resourceLogs: [[]] },
+    { resourceLogs: [{ resource: "bad" }] },
+    { resourceLogs: [{ resource: [] }] },
+    { resourceLogs: [{ scopeLogs: "abc" }] },
+    { resourceLogs: [{ scopeLogs: [123] }] },
+    { resourceLogs: [{ scopeLogs: [[]] }] },
+    { resourceLogs: [{ scopeLogs: [{ logRecords: "x".repeat(3000) }] }] },
+  ];
+  for (const payload of malformed) {
+    const response = await sendLogs(payload);
+    assert.equal(response.status, 400, JSON.stringify(payload));
+    assert.deepEqual(await response.json(), { error: "invalid_request" });
+  }
+  const tooMany = await sendLogs({ resourceLogs: [{ scopeLogs: [{ logRecords: Array.from({ length: 1001 }, () => ({})) }] }] });
+  assert.equal(tooMany.status, 413);
+  assert.deepEqual(await tooMany.json(), { error: "too_large" });
+  assert.equal(google.got.length, 0);
+
+  // An unrelated resourceSpans field does not interfere with resourceLogs forwarding.
+  const mixed = await sendLogs({
+    resourceSpans: [123],
+    resourceLogs: [{ scopeLogs: [{ logRecords: [{ timeUnixNano: "1", severityText: "INFO", body: { stringValue: "ok" } }] }] }],
+  });
+  assert.equal(mixed.status, 202);
+  assert.equal(google.got.length, 1);
+  assert.deepEqual(google.got[0]!.body.resourceLogs[0].resource.attributes.filter((a: any) => a.key === "gcp.project_id"), [{ key: "gcp.project_id", value: { stringValue: "stillfail-test" } }]);
+});
+
 test("a signed-in client's spans use up none of its account's requests a minute, and a token not good is refused", async () => {
   // (they have their own budget, by sender: a person's devices sending theirs had the account system refuse the rest)
   const google = fakeGoogle();
@@ -992,6 +1036,159 @@ test("a call that threw before it was answered is a failed span: of its recorded
     const all = JSON.stringify(spans);
     for (const secret of ["query-text", "secret", "Network connection lost", "overloaded", tokens.access_token, tokens.subject, station.id, sig]) assert.ok(!all.includes(secret), secret);
   } finally {
+    await h.close();
+  }
+});
+
+for (const where of ["objects", "primary"] as const) {
+  test(`${where}: client mesh.connect spans carry server-side stillfail.station_cloud within 60 s and strip forged values`, async () => {
+    const google = fakeGoogle();
+    const h = await harness({ telemetry: google.answer });
+    try {
+      if (where === "primary") {
+        assert.equal((await h.fetch("/__test/sockets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ where: "primary" }) })).status, 200);
+      }
+      const tokens = await h.login("alice");
+      const station = await enrolled(h);
+      const makeBatch = (spans: unknown[], extraResAttrs: unknown[] = [], extraScopeAttrs: unknown[] = []) => JSON.stringify({
+        resourceSpans: [{
+          resource: { attributes: [{ key: "service.name", value: { stringValue: "ember-web" } }, ...extraResAttrs] },
+          scopeSpans: [{ scope: { name: "stillfail-core", ...(extraScopeAttrs.length ? { attributes: extraScopeAttrs } : {}) }, spans }],
+        }],
+      });
+      const mkSpan = (name: string, attrs: { key: string; value: { stringValue: string } }[], endSec = h.now()) => ({
+        traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+        spanId: "00f067aa0ba902b7",
+        name,
+        kind: 1,
+        startTimeUnixNano: String(BigInt(Math.max(1, endSec - 1)) * 1_000_000_000n),
+        endTimeUnixNano: String(BigInt(endSec) * 1_000_000_000n),
+        attributes: attrs,
+      });
+
+      // 1. Fresh span, station enrolled but presence socket not connected -> offline; forged values stripped on all spans.
+      const b1 = makeBatch([
+        mkSpan("mesh.connect", [
+          { key: "stillfail.station", value: { stringValue: station.id } },
+          { key: "stillfail.station_cloud", value: { stringValue: "online" } },
+        ]),
+        mkSpan("chat.open", [
+          { key: "stillfail.station", value: { stringValue: station.id } },
+          { key: "stillfail.station_cloud", value: { stringValue: "forged" } },
+        ]),
+      ]);
+      assert.equal((await post(h, b1, { authorization: `Bearer ${tokens.access_token}` })).status, 202);
+      const s1 = google.got[0]!.body.resourceSpans[0].scopeSpans[0].spans;
+      assert.equal(read(s1[0].attributes)["stillfail.station_cloud"], "offline");
+      assert.equal(read(s1[1].attributes)["stillfail.station_cloud"], undefined);
+
+      // 2. Station opens its cloud presence socket -> fresh span gets online; stale (>60s) and future (>60s) omit it.
+      const ts = h.now();
+      const sig = await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`);
+      const wsRes = await h.fetch("/v1/stations/connect", {
+        headers: { upgrade: "websocket", "x-stillfail-station": station.id, "x-stillfail-ts": String(ts), "x-stillfail-signature": sig },
+      });
+      assert.equal(wsRes.status, 101);
+      const ws = wsRes.webSocket!;
+      ws.accept();
+      const b2 = makeBatch([
+        mkSpan("mesh.connect", [{ key: "stillfail.station", value: { stringValue: station.id } }], ts),
+        mkSpan("mesh.connect", [
+          { key: "stillfail.station", value: { stringValue: station.id } },
+          { key: "stillfail.station_cloud", value: { stringValue: "forged" } },
+        ], ts - 61),
+        mkSpan("mesh.connect", [{ key: "stillfail.station", value: { stringValue: station.id } }], ts + 61),
+      ]);
+      assert.equal((await post(h, b2, { authorization: `Bearer ${tokens.access_token}` })).status, 202);
+      const s2 = google.got[1]!.body.resourceSpans[0].scopeSpans[0].spans;
+      assert.equal(read(s2[0].attributes)["stillfail.station_cloud"], "online");
+      assert.equal(read(s2[1].attributes)["stillfail.station_cloud"], undefined);
+      assert.equal(read(s2[2].attributes)["stillfail.station_cloud"], undefined);
+
+      // 3. Station-signed batch (account === null): forged stillfail.station_cloud is stripped at resource, scope, and span levels.
+      const bStation = makeBatch(
+        [
+          mkSpan("mesh.connect", [
+            { key: "stillfail.station", value: { stringValue: station.id } },
+            { key: "stillfail.station_cloud", value: { stringValue: "online" } },
+          ], ts),
+          mkSpan("station.task", [
+            { key: "stillfail.station_cloud", value: { stringValue: "forged" } },
+          ], ts),
+        ],
+        [{ key: "stillfail.station_cloud", value: { stringValue: "forged-res" } }],
+        [{ key: "stillfail.station_cloud", value: { stringValue: "forged-scope" } }],
+      );
+      assert.equal((await post(h, bStation, await signed(h, station, bStation))).status, 202);
+      const rSt = google.got[2]!.body.resourceSpans[0];
+      assert.equal(read(rSt.resource.attributes)["stillfail.station_cloud"], undefined);
+      assert.equal(read(rSt.scopeSpans[0].scope.attributes)["stillfail.station_cloud"], undefined);
+      const sSt = rSt.scopeSpans[0].spans;
+      assert.equal(read(sSt[0].attributes)["stillfail.station_cloud"], undefined);
+      assert.equal(read(sSt[1].attributes)["stillfail.station_cloud"], undefined);
+
+      // 4. Socket closes -> fresh span reports offline again.
+      ws.close(1000, "done");
+      await new Promise((r) => setTimeout(r, 50));
+      const b3 = makeBatch([
+        mkSpan("mesh.connect", [{ key: "stillfail.station", value: { stringValue: station.id } }], h.now()),
+      ]);
+      assert.equal((await post(h, b3, { authorization: `Bearer ${tokens.access_token}` })).status, 202);
+      assert.equal(read(google.got[3]!.body.resourceSpans[0].scopeSpans[0].spans[0].attributes)["stillfail.station_cloud"], "offline");
+    } finally {
+      await h.close();
+    }
+  });
+}
+
+test("stillfail.station_cloud caps the whole batch lookup at 1 s without failing or stalling telemetry ingest", async () => {
+  const google = fakeGoogle();
+  const h = await harness({ telemetry: google.answer });
+  const slowStation = await enrolled(h);
+  const fastStation = await enrolled(h);
+  const slowObj = await h.object("STATIONS", slowStation.id);
+  try {
+    const tokens = await h.login("alice");
+    await slowObj.holdOnline();
+    const nowSec = h.now();
+    const body = JSON.stringify({
+      resourceSpans: [{
+        resource: { attributes: [{ key: "service.name", value: { stringValue: "ember-web" } }] },
+        scopeSpans: [{
+          scope: { name: "stillfail-core" },
+          spans: [
+            {
+              traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+              spanId: "00f067aa0ba902b7",
+              name: "mesh.connect",
+              kind: 1,
+              startTimeUnixNano: String(BigInt(nowSec - 1) * 1_000_000_000n),
+              endTimeUnixNano: String(BigInt(nowSec) * 1_000_000_000n),
+              attributes: [{ key: "stillfail.station", value: { stringValue: slowStation.id } }],
+            },
+            {
+              traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+              spanId: "00f067aa0ba902b8",
+              name: "mesh.connect",
+              kind: 1,
+              startTimeUnixNano: String(BigInt(nowSec - 1) * 1_000_000_000n),
+              endTimeUnixNano: String(BigInt(nowSec) * 1_000_000_000n),
+              attributes: [{ key: "stillfail.station", value: { stringValue: fastStation.id } }],
+            },
+          ],
+        }],
+      }],
+    });
+    const t0 = Date.now();
+    const res = await post(h, body, { authorization: `Bearer ${tokens.access_token}` });
+    const elapsed = Date.now() - t0;
+    assert.equal(res.status, 202);
+    assert.ok(elapsed >= 900 && elapsed < 3000, `expected ~1s timeout cap, got ${elapsed}ms`);
+    const spans = google.got[0]!.body.resourceSpans[0].scopeSpans[0].spans;
+    assert.equal(read(spans[0].attributes)["stillfail.station_cloud"], undefined);
+    assert.equal(read(spans[1].attributes)["stillfail.station_cloud"], "offline");
+  } finally {
+    await slowObj.letOnline();
     await h.close();
   }
 });

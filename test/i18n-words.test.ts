@@ -7,7 +7,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { BRAND_RULE, carriedBlank, CARRIED_PACKED, CARRIED_TABLE_FILES, CARRIED_WEB, listOf, literalsOf, literalsOfC, literalsOfPion, literalsOfRust, literalsOfSwift, literalsOfTsx, run, TARGETS } from "../scripts/i18n-words.ts";
+// @ts-expect-error: the generators' own reading is plain JavaScript
+import { PACKAGES } from "../pion/app/scripts/word-tables.mjs";
+import { BRAND_RULE, carriedBlank, CARRIED_PACKED, CARRIED_TABLE_FILES, CARRIED_WEB, decodeUnicodeEscapes, listOf, literalsOf, literalsOfC, literalsOfPion, literalsOfRust, literalsOfSwift, literalsOfTsx, resolveBase, run, TARGETS } from "../scripts/i18n-words.ts";
 
 function initTempGit(dir: string) {
   const env = {
@@ -250,12 +252,6 @@ test("pion-app and pion-ui read what ships, blank what gen-carried writes, and c
       `${app}sfbase/src/00_init_order.pion`,
       [
         'pub let read_only_words : String = "只读"',
-        "let words_keys : String =",
-        '"a.b\\u{1e}" +',
-        '""',
-        "let zh_packed : String =",
-        '"中文\\u{1e}" +',
-        '""',
         "pub let page_js : String =",
         "#|// 中文注释",
         "// non-ui: test that line numbers survive the blanking",
@@ -264,8 +260,9 @@ test("pion-app and pion-ui read what ships, blank what gen-carried writes, and c
         "",
       ].join("\n"),
     );
-    // (the web blocks are skipped in sfbase alone, a packed table in sfbase and settings alone)
-    write(`${app}settings/src/00_init_order.pion`, ["let zh_packed : String =", '"中文\\u{1e}" +', '""', "pub let viz_css : String =", "#|中文", ""].join("\n"));
+    // (the web blocks are skipped in sfbase's 00_init_order alone, a packed table in both packages' words_tables alone)
+    write(`${app}sfbase/src/words_tables.pion`, ["let words_keys : String =", '"a.b\\u{1e}" +', '""', "let zh_packed : String =", '"中文\\u{1e}" +', '""', ""].join("\n"));
+    write(`${app}settings/src/words_tables.pion`, ["let zh_packed : String =", '"中文\\u{1e}" +', '""', "pub let viz_css : String =", "#|中文", ""].join("\n"));
     write(`${app}sfpages/src/00_init_order.pion`, ["let zh_packed : String =", '"中文\\u{1e}" +', '""', ""].join("\n"));
     // (a packed table in any other file is read, as the shape of one gen-carried does not write is)
     write(`${app}sfbase/src/broken.pion`, 'let ja_packed : String =\n"日\\u{1e}" +\nlet x = 1\n');
@@ -278,7 +275,7 @@ test("pion-app and pion-ui read what ships, blank what gen-carried writes, and c
     assert.equal(found.code, 1);
     const said = [...found.stderr.matchAll(/^\s*(\S+\.pion): (".*")$/gm)].map((m) => `${m[1]}: ${m[2]}`);
     assert.deepEqual(said, [
-      `${app}settings/src/00_init_order.pion: "中文"`,
+      `${app}settings/src/words_tables.pion: "中文"`,
       `${app}sfbase/src/00_init_order.pion: "只读"`,
       `${app}sfbase/src/00_init_order.pion: "尾巴"`,
       `${app}sfbase/src/broken.pion: "日\\\\u{1e}"`,
@@ -350,8 +347,7 @@ test("the gate's skipped shapes are what gen-carried.mjs writes", () => {
   const section = (name: string) => new RegExp(`const ${name} = \\[([\\s\\S]*?)\\n\\];?`).exec(gen)?.[1] ?? assert.fail(`no ${name}`);
   const langs = [...section("LANGS").matchAll(/\["(\w+)",/g)].map((m) => `${m[1]}_packed`);
   assert.deepEqual(langs, CARRIED_PACKED);
-  const packages = /const PACKAGES = \[([^\]]*)\]/.exec(gen)?.[1] ?? assert.fail("no PACKAGES");
-  assert.deepEqual([...packages.matchAll(/"packages\/(\w+)"/g)].map((m) => `${m[1]}/src/00_init_order.pion`), CARRIED_TABLE_FILES);
+  assert.deepEqual(PACKAGES.map((p: string) => `${p.replace("packages/", "")}/src/words_tables.pion`), CARRIED_TABLE_FILES);
   const web = [...section("WEB").matchAll(/\["(\w+)",/g)].map((m) => m[1]!);
   assert.deepEqual([...web, ...[...gen.matchAll(/block\("(\w+)"/g)].map((m) => m[1]!).filter((n) => !web.includes(n))], CARRIED_WEB);
 });
@@ -392,7 +388,6 @@ test("each target reads its own files to its own list: --init, an empty list, --
   try {
     const git = initTempGit(dir);
     mkdirSync(join(dir, "scripts"));
-    write("station/src/s.ts", 'export const s = "乙";\n');
     write("shared/c.ts", 'export const c = "甲";\nexport const d = "丙";\n');
     write("shared/sh.ts", 'export const sh = "己";\n');
     write("web/src/ok.tsx", 'export const ok = <b title={t("k")}>{t("words")}</b>;\n// non-ui: input matcher\nexport const m = /[，；]/;\n');
@@ -410,7 +405,6 @@ test("each target reads its own files to its own list: --init, an empty list, --
     // A target's list missing fails cleanly; --init names one list.
     assert.equal(run(["--target", "shared"], dir).code, 1);
     assert.equal(run(["--all", "--init"], dir).code, 1);
-    assert.equal(run(["--target", "station", "--init"], dir).code, 0);
     assert.equal(run(["--target", "shared", "--init"], dir).code, 0);
     assert.equal(run(["--target", "web", "--init"], dir).code, 0);
     assert.equal(run(["--target", "web", "--init"], dir).code, 1, "the list is there: it only falls");
@@ -423,7 +417,6 @@ test("each target reads its own files to its own list: --init, an empty list, --
     assert.equal(run(["--target", "brand", "--init"], dir).code, 0);
     assert.equal(read("scripts/pion-tui-words.allow"), TARGETS["pion-tui"]!.header, "the TUI's list is empty: its words are in the catalog");
     assert.deepEqual(listOf(read("scripts/shared-words.allow")), ['shared/c.ts: "丙"', 'shared/c.ts: "甲"', 'shared/sh.ts: "己"']);
-    assert.deepEqual(listOf(read("scripts/station-words.allow")), ['station/src/s.ts: "乙"']);
     // An empty list is its header alone: no line after it.
     assert.equal(read("scripts/web-words.allow"), TARGETS.web!.header);
 
@@ -460,11 +453,9 @@ test("each target reads its own files to its own list: --init, an empty list, --
     assert.equal(run(["--all", "--update"], dir).code, 0);
     assert.equal(run(["--all", "--base", "HEAD"], dir).code, 0);
 
-    // The station's stays the default, and an unknown target is refused.
-    write("station/src/s.ts", "export const s = 1;\n");
-    assert.equal(run([], dir).code, 1);
-    assert.equal(run(["--update"], dir).code, 0);
-    assert.equal(read("scripts/station-words.allow"), TARGETS.station!.header);
+    // A run names a target, or all of them; an unknown one is refused.
+    assert.match(run([], dir).stderr, /name a target with --target, or --all/);
+    assert.match(run(["--update"], dir).stderr, /name a target with --target, or --all/);
     assert.equal(run(["--target", "nope"], dir).code, 1);
     assert.equal(run(["--target", "toString"], dir).code, 1);
     assert.equal(run(["--target"], dir).code, 1);
@@ -550,7 +541,7 @@ test("the product's name in Swift and Rust: within what a string says, past a li
   assert.deepEqual(literalsOfRust(modules, BRAND_RULE), ["still.fail f", "still.fail i"]);
 });
 
-test("brand reads the app's, the core's and the stations' files to one list, which only falls", () => {
+test("brand reads the app's, the core's and the station's files to one list, which only falls", () => {
   const dir = mkdtempSync(join(tmpdir(), "brand-words-"));
   try {
     const write = (path: string, text: string) => {
@@ -561,17 +552,17 @@ test("brand reads the app's, the core's and the stations' files to one list, whi
     for (const name of TARGETS.brand!.parts!) mkdirSync(join(dir, TARGETS[name]!.dir), { recursive: true });
     write("pion/app/packages/sfpages/src/share.pion", 'let mark = "still.fail"\n');
     write("pion/app/packages/sfpages/src/share_test.pion", 'let mark = "still.fail"\n');
-    write("station/src/a.ts", 'export const a = "Use the still.fail app";\n');
+    write("pion/station-main/packages/station_ops/src/a.pion", 'let a = "Use the still.fail app"\n');
     assert.equal(run(["--target", "brand", "--init"], dir).code, 0);
     const list = () => listOf(readFileSync(join(dir, TARGETS.brand!.list), "utf8"));
-    assert.deepEqual(list(), ['pion/app/packages/sfpages/src/share.pion: "still.fail"', 'station/src/a.ts: "Use the still.fail app"']);
+    assert.deepEqual(list(), ['pion/app/packages/sfpages/src/share.pion: "still.fail"', 'pion/station-main/packages/station_ops/src/a.pion: "Use the still.fail app"']);
     assert.equal(run(["--target", "brand"], dir).code, 0);
     write("pion/station-host/host_main/src/h.pion", 'let title = "still.fail"\n');
     assert.equal(run(["--target", "brand"], dir).code, 1, "a new one is refused");
     write("pion/station-host/host_main/src/h.pion", 'let title = product.name\n');
     write("pion/app/packages/sfpages/src/share.pion", "let mark = sf::product()\n");
     assert.equal(run(["--target", "brand", "--update"], dir).code, 0);
-    assert.deepEqual(list(), ['station/src/a.ts: "Use the still.fail app"']);
+    assert.deepEqual(list(), ['pion/station-main/packages/station_ops/src/a.pion: "Use the still.fail app"']);
     for (const [path, text] of [
       ["pion/app/windows/setup.c", 'reg_str(k, L"Publisher", L"still.fail");\n'],
       ["pion/app/packages/stillfail_host/native/speech.c", 'open("still.fail");\n'],
@@ -586,6 +577,203 @@ test("brand reads the app's, the core's and the stations' files to one list, whi
     write("pion/app/packages/stillfail_host/native/speech_test.c", 'open("still.fail");\n');
     write("cloud/src/api.ts", 'export const a = "still.fail";\n');
     assert.equal(run(["--target", "brand"], dir).code, 0, "a test and the rest of the cloud are not");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("literalsOf ignores comments (LF, CRLF, CR) and finds string, template, and regex literals", () => {
+  const src = [
+    "// 中文注释",
+    "/* 多行\n       中文注释 */",
+    'const a = "hello";',
+    'const b = "中文";',
+    "const c = '日本語';",
+    "const d = `line one\n    line with 한국어\n    line three`;",
+    "const e = /测试/;",
+    "// CR-only comment\rconst f = \"行尾\";",
+  ].join("\n");
+  assert.deepEqual(literalsOf(src), ["中文", "日本語", "    line with 한국어", "/测试/", "行尾"]);
+});
+
+test("literalsOf tracks keywords, statement parens, and division accurately", () => {
+  const src = `
+    export default /默认/;
+    export default /a'b/; // 中文注释 must not be swallowed
+    async function f(x: string, cond: boolean, obj: { return: number }, xs: AsyncIterable<string>) {
+      const n = (1 + 2) / 3; // "除号后注释一"
+      const m = obj.return / 2; // "除号后注释二"
+      const of = 10;
+      const k = of / 2; // "变量of除法"
+      if (cond) /foo'bar/.test(x); // 中文注释 must stay a comment
+      if (cond) /条件/.test(x);
+      for await (const item of xs) /异步/.test(item);
+      if (x instanceof /实例/) return /返回/.test(x);
+      switch (x) {
+        case /分支/: break;
+      }
+      if (cond) return /返回二/.test(x);
+      else /否则/.test(x);
+      const val: number | null = 4;
+      const arr: number[] = [4];
+      const p = val! / 2; const s = "后置断言";
+      const q = arr[0]! / 2; const s2 = "数组断言";
+      if (!/取反/.test(x)) return !!/双取反/.test(x);
+      if (x !== /不等/) return;
+      return typeof /类型/ === "object";
+    }
+  `;
+  assert.deepEqual(literalsOf(src), ["/默认/", "/条件/", "/异步/", "/实例/", "/返回/", "/分支/", "/返回二/", "/否则/", "后置断言", "数组断言", "/取反/", "/双取反/", "/不等/", "/类型/"]);
+});
+
+test("literalsOf catches Unicode escapes, non-BMP CJK, compat, Jamo, Bopomofo, halfwidth Katakana, and CJK symbols", () => {
+  const src = [
+    `const a = "\\u4e2d\\u6587";`,
+    `const b = "\\u{20000}";`,
+    `const c = /\\u4e2d/;`,
+    `const d = "\\\\u4e2d";`, // escaped backslash: literal \u4e2d, not CJK
+    `const e = "𠮷";`,
+    `const f = "\uF900";`,
+    `const g = "\u1100";`,
+    `const h = "\u3105";`,
+    `const i = "ｱ";`,
+    `const j = "「」";`,
+    `const k = "\u3000";`,
+    `const l = "ー";`,
+    `const m = "㈱";`,
+    `const n = "Ａ";`,
+    `const o = "hello … → · — “”";`,
+  ].join("\n");
+  assert.deepEqual(literalsOf(src), [
+    "\\u4e2d\\u6587",
+    "\\u{20000}",
+    "/\\u4e2d/",
+    "𠮷",
+    "\uF900",
+    "\u1100",
+    "\u3105",
+    "ｱ",
+    "「」",
+    "\u3000",
+    "ー",
+    "㈱",
+    "Ａ",
+  ]);
+  assert.equal(decodeUnicodeEscapes("\\\\u4e2d"), "\\\\u4e2d");
+  assert.equal(decodeUnicodeEscapes("\\u4e2d"), "中");
+  assert.equal(decodeUnicodeEscapes("\\u{20BB7}"), "𠮷");
+});
+
+test("literalsOf honors real // non-ui: <reason> comments without self-exemption, sibling bleed, or template drift", () => {
+  const src = `
+    const ok1 = "待处理"; // non-ui: agent prompt naming UI button
+    // non-ui: input matcher for Chinese command
+    const ok2 = /^新对话$/;
+    const bad1 = "未标记";
+    const bad2 = "空理由"; // non-ui:
+    const bad3 = "字符串自豁免 // non-ui: fake";
+    const bad4 = "同行前字面量", ok3 = "同行后字面量"; // non-ui: only ok3
+    const tpl = \`line1
+\${
+  // non-ui: inner ok
+  "内嵌已标"
+}
+外层未标\`;
+    const tpl2 = \`line1
+\${
+  "内嵌未标"
+}
+外层已标\`; // non-ui: outer tpl2 only
+  `;
+  assert.deepEqual(literalsOf(src), [
+    "未标记",
+    "空理由",
+    "字符串自豁免 // non-ui: fake",
+    "同行前字面量",
+    "外层未标",
+    "内嵌未标",
+  ]);
+});
+
+test("literalsOf handles CRLF line continuations, nested templates, and CRLF allowlist", () => {
+  const src = 'const a = "hello\\\r\n中文";\r\nconst b = `ok ${`内嵌`} done`;\r\n';
+  assert.deepEqual(literalsOf(src), ["中文", "内嵌"]);
+  assert.deepEqual(listOf("# header\r\nshared/a.ts: \"中\"\r\n\r\n"), ['shared/a.ts: "中"']);
+});
+
+test("resolveBase handles --base validation and computes merge-base for diverged ranges", () => {
+  assert.equal(resolveBase(["--base", "HEAD"]), "HEAD");
+  assert.equal(resolveBase([]), null);
+  assert.throws(() => resolveBase(["--base"]), /requires a git ref/);
+  assert.throws(() => resolveBase(["--base", "--update"]), /requires a git ref/);
+
+  const dir = mkdtempSync(join(tmpdir(), "i18n-words-base-"));
+  try {
+    const git = initTempGit(dir);
+    writeFileSync(join(dir, "a.txt"), "base\n");
+    git("add", "a.txt");
+    git("commit", "-m", "base");
+    const baseCommit = git("rev-parse", "HEAD");
+
+    git("checkout", "-b", "feature");
+    writeFileSync(join(dir, "b.txt"), "feature\n");
+    git("add", "b.txt");
+    git("commit", "-m", "feature");
+
+    git("checkout", "main");
+    writeFileSync(join(dir, "a.txt"), "main-moved\n");
+    git("add", "a.txt");
+    git("commit", "-m", "main moved");
+
+    git("checkout", "feature");
+    assert.equal(resolveBase(["main..HEAD"], dir), baseCommit);
+    assert.equal(resolveBase(["main...HEAD"], dir), baseCommit);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run enforces duplicate counts, --update shrinking, shrink-only baseline, and invalid base errors", () => {
+  const shared = (...args: string[]) => run(["--target", "shared", ...args], dir);
+  const dir = mkdtempSync(join(tmpdir(), "i18n-words-list-"));
+  try {
+    const git = initTempGit(dir);
+    mkdirSync(join(dir, "shared"), { recursive: true });
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(join(dir, "shared/a.ts"), 'export const x = "甲";\nexport const y = "甲";\n');
+
+    // Missing allowlist fails cleanly instead of throwing.
+    assert.equal(shared().code, 1);
+
+    // --init writes both duplicate occurrences.
+    assert.equal(shared("--init").code, 0);
+    assert.equal(listOf(readFileSync(join(dir, "scripts/shared-words.allow"), "utf8")).length, 2);
+
+    git("add", "-A");
+    git("commit", "-m", "init");
+
+    // Clean check against HEAD passes.
+    assert.equal(shared("--base", "HEAD").code, 0);
+
+    // Unreadable baseline commit fails loudly.
+    assert.equal(shared("--base", "nonexistent-ref-xyz").code, 1);
+
+    // Adding a third duplicate fails without allowlist, and adding to allowlist fails against HEAD.
+    writeFileSync(join(dir, "shared/a.ts"), 'export const x = "甲";\nexport const y = "甲";\nexport const z = "甲";\n');
+    assert.equal(shared("--base", "HEAD").code, 1);
+    const curAllow = readFileSync(join(dir, "scripts/shared-words.allow"), "utf8");
+    writeFileSync(join(dir, "scripts/shared-words.allow"), curAllow + 'shared/a.ts: "甲"\n');
+    const anew = shared("--base", "HEAD");
+    assert.equal(anew.code, 1);
+    assert.match(anew.stderr, /is listed anew/);
+
+    // Removing one occurrence requires --update, which shrinks the list and passes.
+    writeFileSync(join(dir, "scripts/shared-words.allow"), curAllow);
+    writeFileSync(join(dir, "shared/a.ts"), 'export const x = "甲";\n');
+    assert.equal(shared("--base", "HEAD").code, 1);
+    assert.equal(shared("--update").code, 0);
+    assert.equal(listOf(readFileSync(join(dir, "scripts/shared-words.allow"), "utf8")).length, 1);
+    assert.equal(shared("--base", "HEAD").code, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

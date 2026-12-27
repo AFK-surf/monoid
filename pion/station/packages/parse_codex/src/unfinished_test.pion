@@ -23,6 +23,22 @@ test "parse_codex: unfinished reasoning closes on steer, replacement and tool st
   assert_eq_codex(cstr(live.state()), "{\"open\":[],\"phase\":\"requesting\"}", "nothing left")
 }
 
+test "parse_codex: a background command ending does not retire a streaming reply" {
+  let live = Live::new()
+  let cmd = cparse("{\"item\":{\"type\":\"commandExecution\",\"id\":\"cmd\"}}")
+  let msg = cparse("{\"item\":{\"type\":\"agentMessage\",\"id\":\"msg\"}}")
+  let _ = live.feed_with("item/started", cmd, codex_fmt_num)
+  let _ = live.feed_with("item/started", msg, codex_fmt_num)
+  let _ = live.feed_with("item/agentMessage/delta", cparse("{\"itemId\":\"msg\",\"delta\":\"hello\"}"), codex_fmt_num)
+
+  let resumed = Live::of_state(cparse(cstr(live.state())))
+  let done = resumed.feed_with("item/completed", cmd, codex_fmt_num)
+  assert_eq_codex(cstr(js_json::JValue::Arr(done)), "[{\"kind\":\"end\",\"id\":\"cmd\"}]", "only the command ends")
+  assert_eq_codex(cstr(resumed.state()), "{\"open\":[\"msg\"],\"phase\":\"responding\",\"model\":[\"msg\"]}", "reply still live")
+  let end = resumed.feed_with("item/completed", msg, codex_fmt_num)
+  assert_eq_codex(cstr(js_json::JValue::Arr(end)), "[{\"kind\":\"end\",\"id\":\"msg\"}]", "reply ends separately")
+}
+
 test "parse_codex: unfinished model ids survive handover and late completion" {
   let live = Live::of_state(cparse("{\"open\":[\"m\\ud800\"],\"phase\":null,\"model\":[\"absent\",\"m\\ud800\",\"m\\ud800\"]}"))
   assert_eq_codex(cstr(live.state()), "{\"open\":[\"m\\ud800\"],\"phase\":null,\"model\":[\"m\\ud800\"]}", "only open, once")

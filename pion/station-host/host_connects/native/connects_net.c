@@ -231,7 +231,12 @@ static void hc_mcp_sse_line(hc_mcp_sse_ctx *ctx, const char *s, size_t n) {
   if (n > 0 && s[n - 1] == '\r') --n;
   if (n == 0) {
     if (ctx->ev.len > 0) {
-      if (hn_int(ctx->ev.p, ctx->ev.len, "id", INT64_MIN) == ctx->want_id) ctx->found = 1;
+      size_t mlen = 0;
+      const char *mv = hn_find(ctx->ev.p, ctx->ev.len, "method", &mlen);
+      if (!(mv && mlen > 0 && mv[0] == '"') &&
+          hn_int(ctx->ev.p, ctx->ev.len, "id", INT64_MIN) == ctx->want_id) {
+        ctx->found = 1;
+      }
       ctx->ev.len = 0;
     }
     return;
@@ -549,9 +554,9 @@ int32_t hc_ws_write_frame(int64_t handle, int32_t opcode, const char *data, int3
   return hc_ws_write_frame_ex(handle, opcode, data, len, -1, 30000);
 }
 
-// Reads one whole message. out_opcode: 1 text, 2 binary, 8 closed by the peer, -1 timed out, -2 failed or cancelled.
+// Reads one whole message. out_opcode: 1 text, 2 binary, 8 closed by the peer, -1 timed out, -2 woken by cancel_fd, -3 failed or ended without a close code.
 char *hc_ws_read_frame(int64_t handle, int32_t cancel_fd, int32_t timeout_ms, int32_t *out_opcode, int32_t *out_len) {
-  if (out_opcode) *out_opcode = -2;
+  if (out_opcode) *out_opcode = -3;
   if (out_len) *out_len = 0;
   hc_ws_t *ws = (hc_ws_t *)(uintptr_t)handle;
   if (!ws) return NULL;
@@ -565,6 +570,7 @@ char *hc_ws_read_frame(int64_t handle, int32_t cancel_fd, int32_t timeout_ms, in
     }
     int rc = hn_wait(&ws->next, 1, cancel_fd, deadline);
     if (rc == HN_TIMEOUT) { if (out_opcode) *out_opcode = -1; return NULL; }
+    if (rc == HN_WOKEN) { if (out_opcode) *out_opcode = -2; return NULL; }
     if (rc != 0) return NULL;
     hn_call *c = ws->next;
     ws->next = NULL;
@@ -589,7 +595,7 @@ char *hc_ws_read_frame(int64_t handle, int32_t cancel_fd, int32_t timeout_ms, in
     } else if (hn_true(a, n, "ping")) {
       op = 9;
     } else if (hn_true(a, n, "end")) {
-      op = hn_find(a, n, "code", &vl) ? 8 : -2;
+      op = hn_find(a, n, "code", &vl) ? 8 : -3;
     }
     hn_release(c);
     if (op == 0) continue;

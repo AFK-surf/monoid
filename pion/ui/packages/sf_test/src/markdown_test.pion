@@ -8,6 +8,18 @@ import "utf16"
 import "view"
 
 ///|
+test "markdown list markers reach the parser after every line ending" {
+  for line_end in [("LF", "\n"), ("CRLF", "\r\n"), ("CR", "\r"), ("LS", "\u{2028}"), ("PS", "\u{2029}")] {
+    let (name, sep) = line_end
+    for mark in ["- ", "* ", "12) ", "1. "] {
+      let text = "note" + sep + "  " + mark + "item"
+      if !sf::words_may_mark(text) { panic("missed " + mark + "after " + name) }
+    }
+    if sf::words_may_mark("note" + sep + "text - item") { panic("mid-line dash after " + name) }
+  }
+}
+
+///|
 // moved to 00_init_order_test.pion: sample
 
 ///|

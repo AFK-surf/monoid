@@ -65,7 +65,8 @@ fn window_keys_at_line(kl : KeysLine, roots : paint::CornerRoots) -> (Double, Do
 /// video stage), switches the pill glass, solid fallback, and button icons/hover wash to dark-surface styling.
 /// `dock`: in a window of the run beside the first, what takes what it shows back there (移回主窗口), its key first in
 /// the pill, before minimize (`[移回主窗口 | − | □ | ×]`), named `dock_label` where the app says it otherwise; none (the
-/// first window's, a window run alone), the three.
+/// first window's, a window run alone), the three. Quiet while a dialog asks something there: what is written in it would
+/// go with the window.
 /// `close`: what its close button does, where the app says it otherwise than the window's own close (the first window
 /// hidden while another of the run is the app whole); none, the window's own close (@ui.window_act 3).
 
@@ -150,7 +151,7 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
             Some(f) => f()
             Option::None => ()
           }
-        }, tips, bar_key_side(), 16.0, Option::None, never_disabled, dark_surface=on_dark)
+        }, tips, bar_key_side(), 16.0, Option::None, presenting_modal, dark_surface=on_dark)
         |> ignore
       })
       icon_button_by(loc=loc, r, "minus", fn() { t("desktop.menu.minimize") }, fn(_) { ui::window_act(1) }, tips, bar_key_side(), 16.0, Option::None, never_disabled, dark_surface=on_dark)

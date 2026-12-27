@@ -881,14 +881,14 @@ test "vault B6b-3c: the existing chat cards show setup, item limits and the loca
   let messages : Array[base_codec::Json] = []
   for raw_card in [("r_live_use", use_raw), ("r_live_save", save_raw)] {
     let (id, raw) = raw_card
-    let ask = views::vault_ask_of("zh", raw).unwrap_or(base_codec::json_null())
+    let ask = match views::vault_ask_of("zh", raw) { Some(a) => st_json(a); None => base_codec::json_null() }
     messages.push(base_codec::json_obj([
       ("card", base_codec::json_obj([("vault", base_codec::json_str(id)), ("vaultAsk", ask)])),
     ]))
   }
   let original = base_codec::json_obj([("messages", base_codec::json_arr(messages))])
   let answers = fn() -> (base_codec::Json, base_codec::Json) {
-    let shown = vj_arr(base_codec::json_get(core.with_vault_cards(original, vt_addr()), "messages"))
+    let shown = vj_arr(base_codec::json_get(st_view_json(core.with_vault_cards(st_view_of(original), vt_addr())), "messages"))
     let asks : Array[base_codec::Json] = []
     for message in shown {
       let card = base_codec::json_get(message, "card").unwrap_or(base_codec::json_null())
@@ -928,7 +928,7 @@ test "vault B6b-3c: the existing chat cards show setup, item limits and the loca
   let web_core = vt_core(rt, "b6b3c-live-web-answers", st, VtHost::new(), box_ready=false)
   web_core.device_kind = "web"
   web_core.vault.host = None
-  let web = vj_arr(base_codec::json_get(web_core.with_vault_cards(original, vt_addr()), "messages"))
+  let web = vj_arr(base_codec::json_get(st_view_json(web_core.with_vault_cards(st_view_of(original), vt_addr())), "messages"))
   for message in web {
     let card = base_codec::json_get(message, "card").unwrap_or(base_codec::json_null())
     let ask = base_codec::json_get(card, "vaultAsk").unwrap_or(base_codec::json_null())

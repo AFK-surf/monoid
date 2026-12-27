@@ -17,10 +17,12 @@ fn d288_attrs(core : ClientCore, raw : String) -> base_codec::Json {
   (span.end_fn)()
   let item = core.take_client_spans()[0]
   let text = base_codec::json_stringify(item)
-  for private_word in ["stillfail.relay", "private-relay", "budget.pdf", "secret", "demo"] {
+  for private_word in ["private-relay", "budget.pdf", "secret", "demo"] {
     dl_must(!text.contains(private_word), "private data in mesh.connect")
   }
-  span_attrs(item)
+  let attrs = span_attrs(item)
+  dl_must(j_str(attrs, "stillfail.relay") == "custom up", "private relay sanitized to custom")
+  attrs
 }
 
 test "d288 mesh.connect keeps fixed dial sources" {

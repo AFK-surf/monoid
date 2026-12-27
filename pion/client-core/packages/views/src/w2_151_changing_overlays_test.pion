@@ -330,19 +330,19 @@ test "w2_151 real SQLite: read_list_overlays non-BMP order parity, trusted vs un
   let cv_sess = "sess-unchatted"
   w2151v_put(db, cv_st, 1, "{\"kind\":\"chat.rename\",\"session\":\"sess-unchatted\",\"title\":\"Optimistic v1\"}")
   let at_cv = sh.ran.length()
-  let cv1 = cab_ok(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en"))
-  let cv2 = cab_ok(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en"))
+  let cv1 = cab_ok(ct_view_res(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en")))
+  let cv2 = cab_ok(ct_view_res(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en")))
   w2151v_must(w2151v_count_changing_queries(sh, at_cv) == 1, "chat_view_params caches non-empty changing read (1 SQL for 2 calls)")
   w2151v_must(j_str(cv1, "title") == "Optimistic v1" && j_str(cv2, "title") == "Optimistic v1", "chat_view_params reflects cached rename")
 
   w2151v_put(db, cv_st, 1, "{\"kind\":\"chat.rename\",\"session\":\"sess-unchatted\",\"title\":\"Optimistic v2\"}")
-  let cv3 = cab_ok(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en"))
+  let cv3 = cab_ok(ct_view_res(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en")))
   w2151v_must(j_str(cv3, "title") == "Optimistic v2", "chat_view_params refreshes after UPDATE")
 
   pic_run(db, "DELETE FROM changing WHERE station='s-cv'")
   let at_cv_del = sh.ran.length()
-  let cv4 = cab_ok(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en"))
-  let cv5 = cab_ok(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en"))
+  let cv4 = cab_ok(ct_view_res(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en")))
+  let cv5 = cab_ok(ct_view_res(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en")))
   w2151v_must(w2151v_count_changing_queries(sh, at_cv_del) == 1, "chat_view_params caches empty after DELETE")
   w2151v_must(j_str(cv4, "title") != "Optimistic v2" && j_str(cv5, "title") != "Optimistic v2", "chat_view_params dropped deleted rename")
 

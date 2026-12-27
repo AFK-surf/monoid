@@ -223,7 +223,7 @@ fn PluginHookJob::run(self : PluginHookJob, w : World, stop : host_runtime::Canc
   }
   // (no wake, no hook: a socket the stop could not end would hold the pool past the station's stop)
   let wake = host_runtime::subscribe(stop)
-  match host_plugins::system_net(wake) {
+  match host_plugins::system_net(wake, plugin_way_out) {
     Ok(net) => {
       let env = host_plugins::CallEnv::{ secret: host_plugins::no_secret, net, stop, now_ms: clock_now_ms(w), clock: host_plugins::wall_clock }
       let _ = self.tools.hook(ws, policy, e, fn() { title }, env)

@@ -272,10 +272,37 @@ const { langOf, pushBody, pushWordsComplete } = (() => {
 // end of the rule the client core (pion/client-core views `push_notice_body`) holds too, both to the vectors in
 // client/i18n/push-notice-vectors.json. Pure: no DOM, no storage, no clock. `words` is the catalog of the reader's
 // language the worker fetched (`/push-words/<lang>.json`: every station key and the cloud's notice words).
-const { plainText } = (() => {
+const { noticeLine, plainText } = (() => {
 // A message's text as plain words on a line, one rule for where it is shown in brief: a chat's row and a notice in the
 // core (format.ts plainText), a push still.fail cloud sends (cloud/src/noticeText.ts). Pure: the words a link, a
 // picture and a file are shown as are the caller's, in its own language.
+
+/** Maximum number of code points in a notification line, including the ellipsis. */
+const MAX_TEXT = 140;
+let graphemes                            ;
+
+/** Collapse whitespace and shorten the line at a grapheme boundary. */
+function noticeLine(text        )         {
+  const value = text.replace(/\s+/g, " ").trim();
+  if (value.length <= MAX_TEXT) return value;
+
+  let units = 0;
+  let points = 0;
+  for (const point of value) {
+    units += point.length;
+    if (++points === MAX_TEXT) break;
+  }
+  if (units === value.length) return value;
+
+  // The last code point needs to make way for the ellipsis. Its cluster may extend past the prefix.
+  const prefix = value.slice(0, units);
+  graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  let cut = 0;
+  for (const { index } of graphemes.segment(prefix)) {
+    if (index > 0 && prefix[index - 1] !== " ") cut = index;
+  }
+  return prefix.slice(0, cut) + "…";
+}
 
 /// What a link, a picture and a file are shown as ([链接], [图片], [文件]).
 
@@ -337,7 +364,7 @@ const LAST_HELD = 0xf8ff;
 
 /// What a link's address names as a picture.
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|heic|avif)(\?[^)\s]*)?$/i;
-return { plainText };
+return { noticeLine, plainText };
 })();
 const { branded, productOf } = (() => {
 // Which product the words are for. The same code is two products: still.fail, and monoid (the company's, its cloud on
@@ -405,8 +432,6 @@ function pushWordsComplete(words         )                     {
 }
 
 const KEY = /^station\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
-/** How long a notification's text may be, in characters (cloud/src/noticeText.ts MAX_TEXT). */
-const MAX_TEXT = 140;
 
 
 
@@ -469,12 +494,6 @@ function said(words           , c      , origin        )         {
   return tr(words, c.key, Object.keys(args).length > 0 ? args : undefined, origin);
 }
 
-/** One line, whitespace collapsed, at most MAX_TEXT characters (an ellipsis ending one cut short): noticeText.ts `line`. */
-function line(text        )         {
-  const chars = Array.from(text.replace(/\s+/g, " ").trim());
-  return chars.length <= MAX_TEXT ? chars.join("") : chars.slice(0, MAX_TEXT - 1).join("").trimEnd() + "…";
-}
-
 /**
  * A notification's words for a push of `kind` carrying `codeText` (the code's JSON), said from `words` (the catalog of
  * `lang`) as the product whose cloud is at `origin` says them; null where it cannot be said (not a `block` or `failed`,
@@ -498,7 +517,7 @@ function pushBody(kind        , codeText        , words           , lang        
     image: tr(words, "cloud.notice.plain.image"),
     file: tr(words, "cloud.notice.plain.file"),
   });
-  const out = line(tr(words, kind === "block" ? "cloud.notice.block" : "cloud.notice.failed", { text }));
+  const out = noticeLine(tr(words, kind === "block" ? "cloud.notice.block" : "cloud.notice.failed", { text }));
   return out === "" ? null : out;
 }
 
@@ -653,14 +672,18 @@ async function fetchVapidKey() {
   }
 }
 
-// Standalone web pages that never boot the Pion app (cloud/src/web.ts WEB_PAGES + admin console).
-const NON_APP_PAGE = /^\/(?:login|auth\/callback|slack\/installed|l4es\/connected|vault\/oauth|connect\/station|web|admin(?:\/.*)?|w\/[^/]+\/s\/[^/]+\/services\/[^/]+)\/?$/;
+// The web pages (cloud/src/web.ts WEB_PAGES), admin console and API responses such as sign-in confirmations never boot the app.
+const NON_APP_PAGE = /^\/(?:login|auth\/callback|slack\/installed|l4es\/connected|vault\/oauth|connect\/station|web(?:\.html)?|v1(?:\/.*)?|admin(?:\/.*)?|w\/[^/]+\/s\/[^/]+\/services\/[^/]+)\/?$/;
+// The static pages in web/public and web/public/en have no app to receive a notification click.
+const STATIC_PAGE = /^\/(?:en\/)?(?:privacy|support|terms|trademark)(?:\.html)?\/?$/;
 
 function isAppPageUrl(rawUrl) {
   if (typeof rawUrl !== "string" || rawUrl === "") return false;
   try {
     const url = new URL(rawUrl, self.location.origin);
-    return url.origin === self.location.origin && !NON_APP_PAGE.test(url.pathname);
+    if (url.origin !== self.location.origin || NON_APP_PAGE.test(url.pathname) || STATIC_PAGE.test(url.pathname)) return false;
+    // Only /join with a key shows the standalone monoid.link page (src/app/link-handoff.ts planJoin).
+    return !(url.pathname === "/join" && url.hash.length > 1);
   } catch {
     return false;
   }
@@ -836,6 +859,8 @@ function matchesAssetMime(pathname, mime) {
       || mime === "application/ecmascript";
   }
   if (pathname.endsWith(".css")) return mime === "text/css";
+  // (the app's words, a file a language)
+  if (pathname.endsWith(".txt")) return mime === "text/plain";
   if (pathname.endsWith(".woff2") || pathname.endsWith(".woff") || pathname.endsWith(".ttf")) {
     return mime.startsWith("font/")
       || mime === "application/font-woff"
@@ -1122,19 +1147,35 @@ self.addEventListener("fetch", (event) => {
 function askPage(page, message) {
   return new Promise((resolve) => {
     const channel = new MessageChannel();
-    const timer = setTimeout(() => resolve({ error: "timeout" }), 60_000);
-    channel.port1.onmessage = (event) => { clearTimeout(timer); resolve(event.data); };
-    page.postMessage({ stillfailDrive: 1, ...message }, [channel.port2]);
+    const finish = (answer) => {
+      clearTimeout(timer);
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      resolve(answer);
+    };
+    const timer = setTimeout(() => finish({ error: "timeout" }), 60_000);
+    channel.port1.onmessage = (event) => finish(event.data ?? { unknown: true });
+    try {
+      page.postMessage({ stillfailDrive: 1, ...message }, [channel.port2]);
+    } catch {
+      channel.port2.close();
+      finish({ unknown: true });
+    }
   });
 }
 
 /** The page that opened `token` (the one asking, else any of the app's) answers for its bytes. */
 async function ask(clientId, message) {
   const own = clientId ? await self.clients.get(clientId) : null;
-  const pages = own ? [own] : await self.clients.matchAll({ type: "window" });
+  if (own) {
+    const answer = await askPage(own, message);
+    if (answer && !answer.unknown) return answer;
+  }
+  const pages = await self.clients.matchAll({ type: "window" });
   for (const page of pages) {
+    if (page === own || (own && page.id !== undefined && page.id === own.id)) continue;
     const answer = await askPage(page, message);
-    if (!answer.unknown) return answer;
+    if (answer && !answer.unknown) return answer;
   }
   return { error: "gone" };
 }
@@ -1142,15 +1183,16 @@ async function ask(clientId, message) {
 /** A 206 with the range asked for (all of it, 200, when none was), its bytes asked for as they are read. */
 async function driveAnswer(event, url) {
   const token = url.pathname.slice("/__drive/".length);
-  const total = Number(url.searchParams.get("n"));
+  const rawTotal = url.searchParams.get("n");
+  const total = rawTotal !== null && /^\d+$/.test(rawTotal) ? Number(rawTotal) : NaN;
   const type = url.searchParams.get("t") || "application/octet-stream";
   const clientId = event.clientId || event.resultingClientId;
   if (!Number.isSafeInteger(total) || total < 0) return new Response(null, { status: 400 });
-  const range = /^bytes=(\d*)-(\d*)$/.exec(event.request.headers.get("range") || "");
+  const range = /^bytes=(?:(\d+)-(\d*)|-(\d+))$/.exec(event.request.headers.get("range") || "");
   let start = 0;
   let end = total - 1;
   if (range) {
-    if (range[1] === "" && range[2] !== "") start = Math.max(0, total - Number(range[2]));
+    if (range[3] !== undefined) start = Math.max(0, total - Number(range[3]));
     else {
       start = Number(range[1]);
       if (range[2] !== "") end = Math.min(Number(range[2]), total - 1);
@@ -1166,7 +1208,7 @@ async function driveAnswer(event, url) {
       if (at > end) { controller.close(); return; }
       const got = await ask(clientId, { token, offset: at, length: Math.min(DRIVE_PART, end - at + 1) });
       if (stopped) return;
-      if (got.error || !got.bytes || got.bytes.byteLength === 0) { controller.error(new Error(got.error || "nothing read")); return; }
+      if (!got || got.error || !got.bytes || got.bytes.byteLength === 0) { controller.error(new Error(got?.error || "nothing read")); return; }
       controller.enqueue(new Uint8Array(got.bytes));
       at += got.bytes.byteLength;
       if (at > end) controller.close();

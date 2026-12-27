@@ -531,3 +531,134 @@ test "memory-watch parity: stopping a unit on critical, high orphan, or all-paus
   }
   debug_assert(!ap_pressed && ap_stopped, "all-paused high stop skips duplicate pressure warning")
 }
+
+test "memory-watch parity: vanished paused unit resumes surviving children and stop_unit signals diverged paused PIDs" {
+  let agents = [RunnerSeen::{ runner: 20, pid: 21, session: Some("s2") }]
+
+  // 1. POSIX vanished paused unit: shell 40 exits (PID recycled to nginx), child 41 survives, pid:50 stays paused.
+  let sigs : Array[(Int, Int)] = []
+  let saved : Array[Array[Int]] = []
+  let w1 = MemoryPressureWatch::new()
+  let step1 = fn(ts : Int64, level : String, tbl : Array[WatchedProc]) -> Unit {
+    w1.step(
+      ts, Some(level), tbl, 64L * TEST_GIB, [], agents, 10, [],
+      fn(_ : Array[Int]) -> Option[Map[Int, String]] { Some(Map::new()) }, fn(_ : String) -> Option[String] { None },
+      fn() -> Option[CgroupMemory] { None }, fn(_ : Array[Int]) -> Unit { () },
+      fn(pid : Int, sig : Int) -> Unit { sigs.push((pid, sig)) },
+      None, fn(pids : Array[Int]) -> Unit { saved.push(mp_sort_ints(pids)) },
+      fn(_ : String) -> Unit { () }, fn(_ : PressureUnit, _ : String) -> Unit { () },
+      fn(_ : Option[String]) -> Unit { () }, fn(_ : String, _ : base_codec::Json) -> Unit { () },
+    )
+  }
+  step1(1000L, "normal", [mp_proc(21, 20, 20, 5L, "claude"), mp_proc(30, 21, 30, 1L, "zsh"), mp_proc(31, 30, 30, 60L, "lean")])
+  step1(
+    2000L,
+    "high",
+    [
+      mp_proc(21, 20, 20, 5L, "claude"),
+      mp_proc(30, 21, 30, 1L, "zsh"),
+      mp_proc(31, 30, 30, 60L, "lean"),
+      mp_proc(40, 21, 40, 1L, "zsh"),
+      mp_proc(41, 40, 40, 50L, "python3"),
+      mp_proc(50, 21, 50, 1L, "zsh"),
+      mp_proc(51, 50, 50, 40L, "cargo"),
+    ],
+  )
+  debug_assert(saved.length() == 1 && saved[0] == [40, 41, 50, 51], "paused 40/41 and 50/51")
+  sigs.clear()
+  step1(
+    3000L,
+    "normal",
+    [
+      mp_proc(21, 20, 20, 5L, "claude"),
+      mp_proc(30, 21, 30, 1L, "zsh"),
+      mp_proc(31, 30, 30, 60L, "lean"),
+      mp_proc(40, 1, 40, 1L, "nginx"),
+      mp_proc(41, 1, 40, 50L, "python3"),
+      mp_proc(50, 21, 50, 1L, "zsh"),
+      mp_proc(51, 50, 50, 40L, "cargo"),
+    ],
+  )
+  debug_assert(sigs == [(41, SIGCONT_NUM)], "surviving child 41 resumed; recycled 40 and paused 50/51 untouched")
+  debug_assert(saved.length() == 2 && saved[1] == [50, 51], "saved retains only remaining paused unit 50/51")
+
+  // 2. Windows custom pause callback: vanished paused unit calls pause([41], false).
+  let win_calls : Array[(Bool, Array[Int])] = []
+  let win_sigs : Array[(Int, Int)] = []
+  let w_pause = Some(fn(pids : Array[Int], stop_flag : Bool) -> Bool { win_calls.push((stop_flag, mp_sort_ints(pids))); true })
+  let w_win = MemoryPressureWatch::new()
+  let step_win = fn(ts : Int64, level : String, tbl : Array[WatchedProc]) -> Unit {
+    w_win.step(
+      ts, Some(level), tbl, 64L * TEST_GIB, [], agents, 10, [],
+      fn(_ : Array[Int]) -> Option[Map[Int, String]] { Some(Map::new()) }, fn(_ : String) -> Option[String] { None },
+      fn() -> Option[CgroupMemory] { None }, fn(_ : Array[Int]) -> Unit { () },
+      fn(pid : Int, sig : Int) -> Unit { win_sigs.push((pid, sig)) },
+      w_pause, fn(_ : Array[Int]) -> Unit { () }, fn(_ : String) -> Unit { () },
+      fn(_ : PressureUnit, _ : String) -> Unit { () }, fn(_ : Option[String]) -> Unit { () },
+      fn(_ : String, _ : base_codec::Json) -> Unit { () },
+    )
+  }
+  step_win(1000L, "normal", [mp_proc(21, 20, 20, 5L, "claude.exe"), mp_proc(30, 21, 30, 60L, "lean.exe")])
+  step_win(
+    2000L,
+    "high",
+    [
+      mp_proc(21, 20, 20, 5L, "claude.exe"),
+      mp_proc(30, 21, 30, 60L, "lean.exe"),
+      mp_proc(40, 21, 40, 1L, "bash.exe"),
+      mp_proc(41, 40, 41, 50L, "python.exe"),
+    ],
+  )
+  step_win(
+    3000L,
+    "normal",
+    [mp_proc(21, 20, 20, 5L, "claude.exe"), mp_proc(30, 21, 30, 60L, "lean.exe"), mp_proc(41, 1, 41, 50L, "python.exe")],
+  )
+  debug_assert(win_calls == [(true, [40, 41]), (false, [41])], "Windows resumes surviving child 41 via pause callback")
+  debug_assert(win_sigs.length() == 0, "no POSIX signals on Windows")
+
+  // 3. stop_unit on paused unit with diverged surviving child 41 and recycled intermediate 42 ("nginx").
+  let stop_sigs : Array[(Int, Int)] = []
+  let stop_saved : Array[Array[Int]] = []
+  let w2 = MemoryPressureWatch::new()
+  let step2 = fn(ts : Int64, level : String, tbl : Array[WatchedProc]) -> Unit {
+    w2.step(
+      ts, Some(level), tbl, 64L * TEST_GIB, [], agents, 10, [],
+      fn(_ : Array[Int]) -> Option[Map[Int, String]] { Some(Map::new()) }, fn(_ : String) -> Option[String] { None },
+      fn() -> Option[CgroupMemory] { None }, fn(_ : Array[Int]) -> Unit { () },
+      fn(pid : Int, sig : Int) -> Unit { stop_sigs.push((pid, sig)) },
+      None, fn(pids : Array[Int]) -> Unit { stop_saved.push(mp_sort_ints(pids)) },
+      fn(_ : String) -> Unit { () }, fn(_ : PressureUnit, _ : String) -> Unit { () },
+      fn(_ : Option[String]) -> Unit { () }, fn(_ : String, _ : base_codec::Json) -> Unit { () },
+    )
+  }
+  step2(1000L, "normal", [mp_proc(21, 20, 20, 5L, "claude"), mp_proc(30, 21, 30, 30L, "lean")])
+  step2(
+    2000L,
+    "high",
+    [
+      mp_proc(21, 20, 20, 5L, "claude"),
+      mp_proc(30, 21, 30, 30L, "lean"),
+      mp_proc(40, 21, 40, 1L, "zsh"),
+      mp_proc(42, 40, 40, 1L, "sh"),
+      mp_proc(41, 42, 40, 70L, "python3"),
+    ],
+  )
+  stop_sigs.clear()
+  step2(
+    3000L,
+    "critical",
+    [
+      mp_proc(21, 20, 20, 5L, "claude"),
+      mp_proc(40, 21, 40, 50L, "zsh"),
+      mp_proc(42, 21, 42, 2L, "nginx"),
+      mp_proc(41, 1, 40, 4L, "python3"),
+    ],
+  )
+  w2.flush_due_kills(3000L + STOP_GRACE_MS, fn(pid : Int, sig : Int) -> Unit { stop_sigs.push((pid, sig)) })
+  debug_assert(
+    stop_sigs == [(40, SIGTERM_NUM), (41, SIGTERM_NUM), (40, SIGCONT_NUM), (41, SIGCONT_NUM), (40, SIGKILL_NUM), (41, SIGKILL_NUM)],
+    "stop_unit signals and unfreezes both 40 and diverged surviving 41, skipping recycled 42",
+  )
+  debug_assert(stop_saved.length() == 2 && stop_saved[1].length() == 0, "stop_unit clears saved paused pids")
+}

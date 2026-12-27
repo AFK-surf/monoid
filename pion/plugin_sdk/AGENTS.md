@@ -9,7 +9,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 - Depend on no other part of the repository (`pion/app`, `pion/station`, `pion/client-core`, `cloud/`, any Wasm engine). Hosts depend on
   this workspace, not the other way round.
 - No Node, no JIT, no C: every package is pure Pion. Plugins are written in Pion and built with
-  `pionc build --release --target wasm32 --wasm-plugin`.
+  `pionc build --release --target wasm32 --wasm-plugin`. `templates/runtime_rust/` is an optional zero-WASI Rust template outside `packages/` and `examples/`.
 
 ## Guest code (`packages/plugin_proto`, `packages/plugin_sdk`, `examples/`)
 
@@ -18,7 +18,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   carry `Double`; `plugin_proto`'s float-free `Json` is the one to use.
 - Pion's `Ptr` is 64-bit even on wasm32. Exports and `#wasm_import` declarations take and return addresses as `Int`
   (Wasm i32) and convert with the SDK's `ptr_at` / `addr_of`, or the canonical signatures break.
-- Host functions are `#wasm_import("monoid", …)` and must match `plugin_proto`'s `HOST_IMPORTS` exactly. Network,
+- Host functions are `#wasm_import("monoid", …)` and must match `plugin_proto`'s `host_imports` exactly. Network,
   timers, connect messages, schedule signals and UI are effects, never imports.
 - Handlers take the clock from `Ctx.now_ms`, never from `host_now_ms`: native tests cannot link the imports, and
   schedule hooks read only the supplied `nowMs`.
@@ -47,6 +47,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   no version is its point's first (`api_default_of`, frozen apart from what hosts speak). Changing a point's wire
   changes its version and `surface_api_test.pion`'s frozen table in the same change; a host speaks an old major beside
   a new one until no plugin needs it. A point no host of this build runs speaks nothing (`UnsupportedPoint`).
+  While `provider.runtime` stays at `v1alpha1` behind `STILLFAIL_PLUGIN_ALPHA` with no installed plugins, it evolves in place.
 - Each operation's top-level request and answer keys, op ids and every effect's wire are `wire.pion`'s one table,
   frozen by `wire_contract_test.pion`: a key renamed or taken away is a new version of its point. The op that begins a
   surface's work tells it `hostApi` and `capabilities` (`handshake_fields`), fields a plugin built before ignores.
@@ -56,6 +57,19 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   adversarial tests, and the harness enforces it through the same functions; never a second copy of a rule.
 - A host hands a plugin nothing that `echoes_secret` (results through `withhold_secret_echoes`, every request text
   at the last gate), and parses what a plugin hands it with `parse_json_limited`; guests use `parse_json`.
+- A person's own sign-in is a `signin` secret (`secret.signin`), told apart from a workspace's `inject` one: the host
+  runs its flow and holds its token, and a plugin learns only whether someone is signed in and how a sign-in ended. Its
+  addresses are held to its `site`, its client id is public (no field takes a client secret), and one begins only from a
+  person's press (`check_signin_press`). Only a view of `v1alpha2` or later reaches out (`view_reaches_out`), on the
+  person's own device; no station runs one.
+- What a plugin keeps for one chat (`ChatKvGet`, `ChatKvPut`, `ChatKvDel`) names no chat: the host takes it from the
+  call, answers `no_chat` where none calls, and keeps it apart and sealed. Never give a plugin a chat to name.
+- A plugin bound to a member's own chat (`contributes.chat`) wakes that chat's agent by naming a sentence of its
+  manifest (`ChatWake`, a key): the effect has no field for words, so nothing an outsider wrote can be said to wake
+  one. Never add one. What was written is read through a tool, which says whose words they are. What it tells the
+  member's own app (`ChatShow`, an answer to `OP_CHAT_ASK`) is untrusted there too, and never reaches the agent.
+- A `monoid` import a host does natively is bounded and paid for in fuel by `host_call_fits` and `host_call_fuel`, or a
+  loop of them would run on after its tank. A host without one answers `HOST_CALL_REFUSED`, never a verdict on a signature.
 - A host serving a `monoid` import calls `import_allowed_in` with the class of the op being served: the static audit
   can refuse impure imports only for plugins that schedule and do nothing else.
 
@@ -66,9 +80,10 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   pinned toolchain and the pinned `wasm-opt` (`scripts/wasm-opt.sh`; pionc otherwise takes any it finds, or none). After changing the
   SDK, `plugin_proto`'s guest code (`json.pion` included), an example or the toolchain pin, run
   `scripts/examples.sh --stamp <out>` and commit the manifests. Copy `sched_vn_affinity.wasm` and
-  `sched_model_router.wasm` to `pion/sched/packages/sched_plugin/testdata/`. Copy `tool_linear_demo.wasm`,
+  `sched_model_router.wasm` to `pion/sched/packages/sched_plugin/testdata/`. Copy `tool_linear_demo.wasm`, `tool_crypto_demo.wasm`,
+  `chat_store_demo.wasm`, `chat_relay_demo.wasm`,
   `kv_counter.wasm`, `hook_audit.wasm`, `connect_echo_demo.wasm`, `provider_cred_demo.wasm`,
-  `provider_stt_stream_demo.wasm` and `provider_stt_batch_demo.wasm` to `pion/station-host/host_plugins/testdata/`.
+  `provider_stt_stream_demo.wasm`, `provider_stt_batch_demo.wasm`, `runtime_acp_demo.wasm`, `runtime_http_sse_demo.wasm` and `runtime_rust_demo.wasm` (built from the standalone `#![no_std]` zero-WASI template in `templates/runtime_rust/`, kept outside `packages/` and `examples/`) to `pion/station-host/host_plugins/testdata/`.
   Run `scripts/check-app-fixture.py <out> --write` for the app and client core. Keep each example test's manifest
   in sync with its example, with a zero hash.
 - A scheduler with `decide` must declare `apiVersions.sched` at least `v2.1`. Protocol 2 alone means `v2.0`.
@@ -79,9 +94,18 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 - The loopback is out of every plugin's reach on a station (`NetOpts::station()`, whatever a manifest says); only an
   app running a speech-to-text provider for its own person passes `NetOpts::local` with the ports that person named,
   and a name resolving to the loopback stays refused there too (`check_resolved_for`).
+- On the person's own device alone (`NetOpts::local`), a name reached over TLS may resolve into 198.18.0.0/15: a proxy
+  there makes up every name's address, and nothing would reach out otherwise. Never a literal address, never beside
+  another private one, never `fc00::/18` by itself (no different from a real private network's), never on a station.
 - A view's tree (`UiSetTree`) is an `.mbui` widget's `root` (the app draws it with the mini-programs' renderer), and a
   view keeps nothing of its own between calls: the host hands its whole state with `OP_UI_INIT` and every `OP_UI_EVENT`
-  (`event.state`), and may begin its instance again between them.
+  (`event.state`), and may begin its instance again between them. A long list belongs in the state alone, the tree
+  naming it (`{"type":"state","key":…}`, `view_tree.pion`): a press then says only what it changed.
+- `pion/wasm_vm` charges fuel as a function is entered and as a loop goes round, for all of its body, branches not taken
+  too. In what runs once a byte or a value (`json.pion`), keep a loop's body small and what is rare in a function of its
+  own. A view that says so (`with_lists_as_text`, never one that did not) is handed the long lists of its state as text
+  until it reads them (`parse_json_kept`): `jarr` reads one whole, `json_item` and
+  `json_items` the few it needs, and one only handed on is never read. Measure a change with a view's largest state.
 
 ## Verification
 

@@ -684,7 +684,7 @@ test "a chat's page made with its inside nodes opens where the core says it was 
     // (in the screen's pixels: as many again under the list's top moves it as far again, whatever the screen's scale)
     for px in [Some(120.0), Some(240.0), Some(360.0), None] {
       let l = long_chat()
-      let t = place_long_open(l, s, at=Some((n.to_double() - 0.5, px)))
+      let t = place_long_open(l, s, at=Some((n.to_double(), px)))
       match t.rect_of(words) {
         Some((_, y, _, _)) => {
 
@@ -2548,15 +2548,16 @@ test "小屏, a chat's page made with its inside nodes: a finger's pick whose wo
 }
 
 ///|
-/// A notice folding several (×n) pressed open or shut moved as it did (what it holds under its pill coming or going
-/// round it): it never said it opens and shuts, so the framework did not hold it where it was pressed (press_stays;
+/// A notice folding several (×n) pressed open or shut moved as it did (what stands behind it coming or going under its
+/// line): it never said it opens and shuts, so the framework did not hold it where it was pressed (press_stays;
 /// 2026-11-17). Read up from the chat's foot: there the list's following its foot is the framework's (said apart).
 test "小屏, a chat's page made with its inside nodes, read up: a notice folding several pressed open and shut again stays where it was pressed" {
   let calls : Array[(String, codec::Json)] = []
-  let words = "Willow 上 codex 的登录已失效：请在设置里重新登录。这一行写得长一些，打开以后要折成好几行才放得下全部的话。"
+  let words = "Willow 上 codex 的登录已失效"
+  let behind = "请在设置里重新登录。这一行写得长一些，打开以后要折成好几行才放得下全部的话。"
   let t = message_changed_open(calls, 9, fn(c) {
-    c.set("text", codec::Json::String(words))
-    c.set("notice", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("failed", codec::Json::True), ("words", codec::Json::String(words)), ("count", codec::Json::Number(3.0, Option::None))]; collections::ordered_map_from_array(pairs) })))
+    c.set("text", codec::Json::String(words + "：" + behind))
+    c.set("notice", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("failed", codec::Json::True), ("words", codec::Json::String(words)), ("detail", codec::Json::String(behind)), ("count", codec::Json::Number(3.0, Option::None))]; collections::ordered_map_from_array(pairs) })))
   })
   let label = words + " ×3"
   // (read up off the chat's foot, the notice still in sight)
@@ -2573,13 +2574,14 @@ test "小屏, a chat's page made with its inside nodes, read up: a notice foldin
 
           if !(opened.expanded == Some(true)) { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:1990") }
           if !((opened.rect.1 - y).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:1991: opened: from \{dmath::format_double_shortest(y)} to \{dmath::format_double_shortest(opened.rect.1)}") }
-          if !(opened.rect.3 > h) { panic("assertion failed at chat_page_nodes_wbtest.mbt:1992: not open: \{dmath::format_double_shortest(opened.rect.3)}") }
+          if !(t.find(behind) is Some(_)) { panic("assertion failed at chat_page_nodes_wbtest.mbt:1992: not open: what stands behind it is not said") }
           let (x, y2, w, h2) = opened.rect
           t.tap(x + w / 2.0, y2 + h2 / 2.0)
           t.run_for(ui::move_most_ms)
           match t.query(.Button, label=label) {
             Some(shut) => {
 
+              if !(t.find(behind) is None) { panic("not shut: what stands behind it is still said") }
               if !((shut.rect.1 - y2).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:1997: shut: from \{dmath::format_double_shortest(y2)} to \{dmath::format_double_shortest(shut.rect.1)}") }
             }
             _ => { { panic("abort: fail at chat_page_nodes_wbtest.mbt:1996: no notice's pill, shut") } }

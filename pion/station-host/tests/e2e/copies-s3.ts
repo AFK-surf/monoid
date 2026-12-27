@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
-import { escapeXml, extractAllXmlTags } from "../../../../station/src/replica/s3.ts";
+import { escapeXml, extractAllXmlTags } from "../../../../station/test/support/replica/s3-xml.ts";
 
 const tag = (bytes: Buffer) => `"${createHash("sha256").update(bytes).digest("hex")}"`;
 

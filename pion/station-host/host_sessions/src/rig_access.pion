@@ -139,7 +139,11 @@ fn open_rig_words(plane : host_mesh::PlaneInbox, svc : host_devices::DevicesServ
 }
 
 struct RigAccessJob {
+  // The chat's stop, or the agents' doors closing (`cut`, PeerToolCalls), which answers it as a stop answers the others.
   stop : host_runtime::CancelToken
+  cut : host_runtime::CancelToken
+  // The station station_list named, "" for all.
+  named : String
   svc : host_devices::DevicesService
   plane : host_mesh::PlaneInbox
   ws : String
@@ -150,13 +154,19 @@ struct RigAccessJob {
 }
 
 fn RigAccessJob::run(self : RigAccessJob) -> Unit {
+  if host_runtime::cancelled(self.cut) { self.restarted(); return }
   if host_runtime::cancelled(self.stop) { self.refuse(); return }
   let listed = match base_codec::json_parse(self.listed) { Ok(j) => j; Err(_) => { answer(self.rid, Ok(self.listed), self.done); return } }
   let ids = access_rig_ids(listed)
   let silent : Array[String] = []
   for row in access_rows(listed) { if field(row, "unanswered") != "" { silent.push(field(row, "id")) } }
   say_rig_access(listed, if ids.length() == 0 { base_codec::json_null() } else { rig_access_now(self.plane, self.svc, self.stop, self.ws, self.session, ids, silent) })
+  if host_runtime::cancelled(self.cut) { self.restarted(); return }
   answer(self.rid, Ok(base_codec::json_stringify(listed)), self.done)
+}
+
+fn RigAccessJob::restarted(self : RigAccessJob) -> Unit {
+  answer(self.rid, Ok(base_codec::json_stringify(peer_restarts(self.named, true, reads=true))), self.done)
 }
 
 fn RigAccessJob::refuse(self : RigAccessJob) -> Unit {

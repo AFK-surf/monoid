@@ -603,6 +603,8 @@ pub fn Ctx::keep_most(self : Ctx) -> Int {
 }
 
 ///| The live targets of a branch a chat may begin on (`chat_target_ok`), in the world's order.
+///| Targets in `excludedTargets` still run `chat_target_ok` so offline or full refused peers feed spillover.
+///| In `session_handoff` the leaving `stationId` is skipped before any check.
 fn Ctx::chat_targets(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration]) -> Array[Target] {
   let ok_targets : Array[Target] = []
   let mut i = 0
@@ -613,8 +615,8 @@ fn Ctx::chat_targets(self : Ctx, tier : Tier, pool : String, tols : Array[Tolera
     } else {
       self.in_pool(pool, t)
     }
-    let excluded = self.req.kind == "session_handoff" && (t.id == self.req.station_id || has_str(self.req.excluded_targets, t.id))
-    if eligible && !excluded && self.chat_target_ok(t, tier, tols) {
+    let leaving = self.req.kind == "session_handoff" && t.id == self.req.station_id
+    if eligible && !leaving && self.chat_target_ok(t, tier, tols) {
       ok_targets.push(t)
     }
     i = i + 1
@@ -632,6 +634,10 @@ fn Ctx::place_station_in(self : Ctx, tier : Tier, pool : String, tols : Array[To
   let mut i = 0
   while i < ok_targets.length() {
     let t = ok_targets[i]
+    if has_str(self.req.excluded_targets, t.id) {
+      i = i + 1
+      continue
+    }
     let (code, detail) = self.constraints_blocker(t, None, cs)
     if code != "" {
       self.refuse(t.id, "", tier.name, code, detail)
@@ -646,6 +652,14 @@ fn Ctx::place_station_in(self : Ctx, tier : Tier, pool : String, tols : Array[To
 fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration], cs : Array[(String, Program)], scorers : Array[Scorer], fair_penalty : Double, rule : Rule) -> Array[Candidate] {
   let ok_targets = self.chat_targets(tier, pool, tols)
   let mut i = 0
+  let mut has_selectable = false
+  while i < ok_targets.length() {
+    if !has_str(self.req.excluded_targets, ok_targets[i].id) {
+      has_selectable = true
+      break
+    }
+    i = i + 1
+  }
   // An account that lends itself nowhere (`host_only`) is judged where its host is a live target of the branch alone,
   // and paired with it alone: S stations of one such account each make S pairs, not S × S. Every other account is
   // judged and paired everywhere, its own refusals feeding the reason only where a live target may run it at all.
@@ -665,16 +679,20 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
       // (a host-only account whose host is not live here is passed over before anything is asked of it)
       if k != -1 {
         let counts = if k >= 0 { self.scope_blocker(ok_targets[k], a).0 == "" } else { self.runs_on_any(a, ok_targets) }
-        if self.account_ok(a, tier, tols, counts) {
+        let excluded_host = k >= 0 && has_str(self.req.excluded_targets, ok_targets[k].id)
+        if self.account_ok(a, tier, tols, counts) && !excluded_host {
           ok_accounts.push(a)
         }
       }
       i = i + 1
     }
-    if ok_accounts.length() == 0 {
+    if has_selectable && ok_accounts.length() == 0 {
       self.refuse("*", "", tier.name, "NO_ACCOUNT", "no usable account runs " +
         (if self.req.runtime == "" { "the request" } else { self.req.runtime }))
     }
+  }
+  if !has_selectable {
+    return []
   }
   // (the indices of ok_accounts lent beyond their host, and of host-only ones ordered by host, then index)
   let lent : Array[Int] = []
@@ -691,6 +709,10 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
   i = 0
   while i < ok_targets.length() {
     let t = ok_targets[i]
+    if has_str(self.req.excluded_targets, t.id) {
+      i = i + 1
+      continue
+    }
     // (the target's own host-only accounts and every lent one, in the order the world gave them)
     let mut h = first_homed(ok_accounts, homed, t.id)
     let mut l = 0

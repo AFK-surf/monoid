@@ -161,7 +161,8 @@ test "still.fail: monoid says it is in once, however often it says so" {
   let calls : Array[Made] = []
   let t = handover_tester(calls, "home-monoid-hint", over=fn(name) {
     if name == "handover" {
-      Some(settings::obj([("give", settings::obj([("step", settings::str(step.get())), ("id", settings::str("r-1")), ("intent", codec::Json::Null)])), ("take", codec::Json::Null)]))
+      let give = core_bus::TypedHandoverGive::{ step: step.get(), going: false, id: "r-1", account: "", email: "", exp: 0L, end: None, intent: None }
+      Some(sffixture::fix_view_json(core_bus::TypedView::Handover(core_bus::TypedHandoverView::{ give: Some(give), take: None, shut: false, said: "" })))
     } else {
       None
     }
@@ -293,7 +294,8 @@ test "monoid: in the person's lock, 换好了 is said, still.fail told and the c
   let standing = signals::signal("outside")
   let t = handover_tester(calls, "home", env=handover_monoid, over=fn(name) {
     if name == "handover" {
-      Some(settings::obj([("give", codec::Json::Null), ("take", settings::obj([("step", settings::str("joined")), ("id", settings::str("r-1")), ("standing", settings::str(standing.get()))]))]))
+      let take = core_bus::TypedHandoverTake::{ step: "joined", going: false, id: "r-1", account: "", email: "", end: None, standing: standing.get() }
+      Some(sffixture::fix_view_json(core_bus::TypedView::Handover(core_bus::TypedHandoverView::{ give: None, take: Some(take), shut: false, said: "" })))
     } else {
       None
     }

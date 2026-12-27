@@ -731,3 +731,134 @@ test("releaseEtag: the bucket's, else the upstream's (never through the zone's c
     globalThis.fetch = originalFetch;
   }
 });
+
+test("cachedRelease handles Cloudflare PoP weakened ETags and skips blank ETags", async (t) => {
+  const file = "fonts/noto-sans-sc/2.004/font.css";
+  assert.ok(VERSIONED.test(file));
+  const store = new Map<string, { body: string; headers: [string, string][] }>();
+  const prevCaches = (globalThis as { caches?: unknown }).caches;
+  const waited: Promise<unknown>[] = [];
+  const ctx = { waitUntil: (p: Promise<unknown>) => void waited.push(p) };
+  let weakenOnMatch = true;
+  (globalThis as { caches?: unknown }).caches = {
+    default: {
+      async match(req: Request) {
+        const kept = store.get(req.url);
+        if (!kept) return undefined;
+        const headers = new Headers(kept.headers);
+        const tag = headers.get("etag");
+        if (weakenOnMatch && tag && tag.startsWith('"')) headers.set("etag", `W/${tag}`);
+        return new Response(kept.body, { status: 200, headers });
+      },
+      async put(req: Request, res: Response) {
+        store.set(req.url, { body: await res.text(), headers: [...res.headers] });
+      },
+    },
+  };
+  t.after(() => {
+    (globalThis as { caches?: unknown }).caches = prevCaches;
+  });
+
+  let origin = { body: "@font-face{v:1}", etag: '"v1"' };
+  let loads = 0;
+  const load = async () => {
+    loads++;
+    return new Response(origin.body, { status: 200, headers: { etag: origin.etag } });
+  };
+  const ask = async (currentEtag: string | null = origin.etag) => {
+    const r = await cachedRelease(new Request(`https://app.monoid.build/releases/${file}`), ctx, file, load, async () => currentEtag);
+    await Promise.all(waited.splice(0));
+    return r;
+  };
+
+  assert.equal(await (await ask()).text(), "@font-face{v:1}");
+  assert.equal(loads, 1);
+
+  // Cloudflare PoP returns W/"v1" from cache while R2 head returns strong "v1": must hit edge cache.
+  assert.equal(await (await ask('"v1"')).text(), "@font-face{v:1}");
+  assert.equal(loads, 1, "weakened PoP cache ETag matching strong origin ETag must hit cache");
+
+  // Strong cached "v1" matching weakened upstream HEAD W/"v1": must also hit edge cache.
+  weakenOnMatch = false;
+  assert.equal(await (await ask('W/"v1"')).text(), "@font-face{v:1}");
+  assert.equal(loads, 1, "strong cached ETag matching weakened origin ETag must hit cache");
+
+  // Origin updated to a different ETag: weakened cached W/"v1" must miss and reload.
+  weakenOnMatch = true;
+  origin = { body: "@font-face{v:2}", etag: '"v2"' };
+  assert.equal(await (await ask('"v2"')).text(), "@font-face{v:2}");
+  assert.equal(loads, 2, "divergent weakened ETag must miss and reload");
+
+  // Blank or malformed ETag header must never be stored in the edge cache.
+  const blankFile = "fonts/noto-sans-sc/2.005/font.css";
+  const blankRes = await cachedRelease(
+    new Request(`https://app.monoid.build/releases/${blankFile}`),
+    ctx,
+    blankFile,
+    async () => new Response("blank-etag", { status: 200, headers: { etag: "   " } }),
+    async () => null,
+  );
+  await Promise.all(waited.splice(0));
+  assert.equal(await blankRes.text(), "blank-etag");
+  assert.equal(store.has(`https://app.monoid.build/releases/${blankFile}`), false, "blank ETag must not be cached");
+});
+
+test("releaseEtag treats upstream 429 and 408 as transient errors so cachedRelease serves the edge copy", async (t) => {
+  const { releaseEtag } = await import("../src/releases.ts");
+  const originalFetch = globalThis.fetch;
+  const prevCaches = (globalThis as { caches?: unknown }).caches;
+  let cancelled = 0;
+  const streamResponse = (status: number) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("busy"));
+        },
+        cancel() {
+          cancelled++;
+        },
+      }),
+      { status },
+    );
+
+  const file = "fonts/noto-sans-sc/2.004/font.css";
+  const store = new Map<string, { body: string; headers: [string, string][] }>([
+    [`https://app.monoid.build/releases/${file}`, { body: "cached-font", headers: [["etag", '"v1"']] }],
+  ]);
+  (globalThis as { caches?: unknown }).caches = {
+    default: {
+      async match(req: Request) {
+        const kept = store.get(req.url);
+        return kept && new Response(kept.body, { status: 200, headers: kept.headers });
+      },
+      async put() {},
+    },
+  };
+  globalThis.fetch = (async (url: string) => {
+    if (String(url).endsWith("/rate-limited")) return streamResponse(429);
+    if (String(url).endsWith("/timed-out")) return streamResponse(408);
+    return streamResponse(429);
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    (globalThis as { caches?: unknown }).caches = prevCaches;
+  });
+
+  await assert.rejects(releaseEtag(undefined, "https://up.example/releases", "rate-limited"), /429/);
+  await assert.rejects(releaseEtag(undefined, "https://up.example/releases", "timed-out"), /408/);
+  assert.equal(cancelled, 2, "upstream 429/408 response bodies must be cancelled");
+
+  let loads = 0;
+  const served = await cachedRelease(
+    new Request(`https://app.monoid.build/releases/${file}`),
+    { waitUntil() {} },
+    file,
+    async () => {
+      loads++;
+      return new Response("origin", { status: 200 });
+    },
+    () => releaseEtag(undefined, "https://up.example/releases", file),
+  );
+  assert.equal(await served.text(), "cached-font", "429 from upstream HEAD must keep serving valid edge copy");
+  assert.equal(loads, 0);
+});

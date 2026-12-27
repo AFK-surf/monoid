@@ -277,6 +277,7 @@ test "a serverless station sleeps once idle, stays awake when refused, and is ne
   check(s.sample(true, true, 2300L), "asks again")
   // The connection lost before the answer.
   check(s.disconnected(), "a later epoch")
+  check(!s.disconnected(), "repeated disconnect while unknown does not bump epoch again")
   check(!s.takes_work(), "not awake by itself")
   check(after(s.answered(true, true)) == "nothing", "an answer of the lost connection")
   check(phase(s.phase) == "draining", "an answer of the earlier connection is not taken")

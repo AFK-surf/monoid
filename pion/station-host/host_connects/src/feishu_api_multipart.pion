@@ -82,7 +82,7 @@ pub fn feishu_extract_non_get_query_and_body(params : base_codec::Json) -> (Opti
         if kv.0 == "query" {
           match kv.1 {
             Obj(_) => q = Some(kv.1)
-            _ => ()
+            _ => rest.push(kv)
           }
         } else {
           rest.push(kv)

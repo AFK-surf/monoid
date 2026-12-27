@@ -108,7 +108,7 @@ fn links_later_said() -> Unit {
 ///|
 /// A link the system opened the app with (app_frame.mbt's system_said), kept for the frame to open (links_wait).
 pub fn link_opened_with(url : String) -> Unit {
-  if activity_send_url(url) { return }
+  if monoid_link_opens(url) || activity_send_url(url) { return }
   link_later.push(url)
   links_later_said()
 }
@@ -148,14 +148,9 @@ pub fn links_given(src : Source) -> Unit {
 /// the app with; an invitation's shows its sheet (signed out, to sign in first, as InviteLinkSheet does), any other
 /// waits until signed in with a workspace.
 pub fn signed_out_links(src : Source) -> Unit {
-  // (a chat's of monoid.link waits for the sign-in where it is, asked of nobody: it holds a key)
-  let given = collections::arr_filter(link_later, fn(u) { monoid_link_join_of(u) is None })
-  if given.is_empty() {
-    return
-  }
-  let kept = collections::arr_filter(link_later, fn(u) { monoid_link_join_of(u) is Some(_) })
+  if link_later.is_empty() { return }
+  let given = link_later.copy()
   link_later.clear()
-  for u in kept { link_later.push(u) }
   links_later_said()
   for url in given {
     hostapi::log("link opens " + link_logged(url) + " (signed out)")
@@ -196,8 +191,7 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
   let at = match at { Some(v) => v, None => Option::None }
   let notice = match notice { Some(v) => v, None => false }
   let or_else = match or_else { Some(v) => v, None => fn() { } }
-  // (a chat's of monoid.link: its key goes to the plugin alone)
-  if monoid_link_opens(src, url) {
+  if monoid_link_opens(url) {
     return
   }
 
@@ -255,9 +249,8 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   let notice = match notice { Some(x) => x, None => false }
 
   let at = match at { Some(_) => at; Option::None => t.message }
-  if t.service != "" && t.path != "" {
-    service_opens_at(t.workspace + "/" + t.station, t.service, t.path)
-  }
+  // (the window it is pressed in; a notice, tapped outside the app, in none: window_asks_first's `by`)
+  let by = if notice && outside && notice_windows_here() { -1 } else { ui::current_window_id() }
   // Opening a chat from a notification keeps it in the Notification Center when `inbox` is ON,
   // even if another device already marked it read before this click.
   let keep_params : Option[codec::Json] = if notice && t.workspace != "" && t.station != "" && t.service == "" && target_chat(t) is Some(r) &&
@@ -286,9 +279,20 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       flush_keep()
       return true
     }
-    let open_new = prefs.value is Some(_) && settings::pref_from(prefs.value, "noticeWindow") == "on"
+    // (as the settings say; or while the window it would open in asks something (asks_here): a notice is tapped once, so
+    // its chat goes in a window of its own then, what is being written or drawn there left)
+    let home = workspace_home(t.workspace).unwrap_or(current_shell())
+    let asks = window_asks(home)
+    let open_new = asks || (prefs.value is Some(_) && settings::pref_from(prefs.value, "noticeWindow") == "on")
     if open_new && workspace_explicit_owner_of(t.workspace) is Some(_) {
       if chat_window_front_at(r, at) { flush_keep(); return true }
+      // (the chat in view there already, under what it asks: at that message, never taken from it)
+      if asks && chat_on_top_of(home, r) {
+        shell_window_front(home)
+        match at { Some(seq) => go_to(r, seq, keep_place=false, ask=true); Option::None => () }
+        flush_keep()
+        return true
+      }
       // It goes in the window the last notice's chat is in, where that one is free (chat_window_open).
       // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window. Tapped outside
       // the app, the system may bring the app forward first: the window goes to the display under the pointer.
@@ -307,7 +311,7 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
     } else if open_new && !workspace_is_revoked(t.workspace) {
       // Another account may still own the chat. The ordinary link route would replace the current stack.
       let ws = signals::untracked(fn() { src.topic("workspaces", collections::ordered_map_new()).get().snapshot() })
-      if ws.error is None && ws.value is Some(codec::Json::Array(accounts)) && !accounts.is_empty() && !workspaces_of(ws.value).1 {
+      if ws.error is None && workspaces_view_of(ws.value) is Some(wv) && wv.accounts.length() > 0 && !workspaces_of(ws.value).1 {
         // A cached tap skips link.parse. Ask only when it first has to wait, never on a workspace update.
         notice_wait_for(t, at, claimed)
         flush_keep()
@@ -317,7 +321,7 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   }
   let opened = signals::ref_new(false)
   let taken = claimed.unwrap_or(false)
-  let route = fn() { history_act(fn() { opened.v = open_target_now(src, t, outside, at, notice, taken) }) }
+  let route = fn() { history_act(fn() { opened.v = open_target_now(src, t, outside, at, notice, taken, by) }) }
   if taken { ui::as_window(0, route) } else { route() }
   flush_keep()
   opened.v
@@ -336,19 +340,29 @@ fn target_chat(t : LinkTarget) -> Option[ChatRef] {
 }
 
 ///|
-fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice : Bool, claimed : Bool) -> Bool {
+/// What a link opens, opened in the window that shows its workspace, else in this shell's: false when it opens nothing
+/// here. Pressed in window `by` (window_asks_first's): what the window it opens in asks, or the one that shows the web
+/// service's page it names, is answered before anything of it is done.
+fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice : Bool, claimed : Bool, by : Int) -> Bool {
   let ws = t.workspace
   let address = ws + "/" + t.station
   let current = link_workspace.v
   // A registered chat can still fail to come forward. In that case, continue in its workspace.
   if target_chat(t) is Some(r) && chat_window_front_at(r, at) { return true }
-  if ws != "" && t.opens != "history" && t.opens != "invite" &&
-  in_workspace_window(ws, fn() {
-    let route = fn() { history_act(fn() { open_target_now(src, t, outside, at, notice, false) |> ignore }) }
-    if claimed { ui::as_window(current_shell(), route) } else { route() }
-  }) {
-    return true
+  // (before its workspace's window comes to the front: a page in a window of its own is asked alone)
+  if t.service != "" && service_asks_first(address, t.service, t.path, by) { return true }
+  if ws != "" && t.opens != "history" && t.opens != "invite" {
+    if in_workspace_window(ws, fn() {
+      let route = fn() { history_act(fn() { open_target_now(src, t, outside, at, notice, false, by) |> ignore }) }
+      if claimed { ui::as_window(current_shell(), route) } else { route() }
+    }) {
+      return true
+    }
+    // (pressed in a page's own window, or a notice, it opens in this shell's: what that one asks is answered first,
+    // nothing of it put down nor left before. A login of the workspace in view is asked in the window it is pressed in)
+    if (t.opens != "login" || ws != current) && window_asks_first(current_shell(), by=by) { return true }
   }
+  if t.service != "" { service_opens_at(address, t.service, t.path, by) }
   // No window took the tap. Restore the first window if the host left that to us.
   if claimed { first_window_back() }
   let notice_chat = if !outside { signals::untracked(fn() { (shell.v.notice_sheet_chat)() }) } else { Option::None }
@@ -670,7 +684,7 @@ pub fn chat_ref(station : String, session : String) -> ChatRef {
 /// Whether `session` is one of the agents of the chat `r` shows (AppState.chatAgents): a link to an agent's own item
 /// tapped in the chat it works in.
 pub fn chat_works_in(src : Source, r : ChatRef, session : String) -> Bool {
-  agent_json(src.topic("chat", chat_params(r)).get().value, session) is Some(_)
+  chat_agent_raw(chat_head_raw(src, r), session) is Some(_)
 }
 
 fn works_in(src : Source, r : ChatRef, session : String) -> Bool {
@@ -725,7 +739,8 @@ fn open_workspace_security_here(src : Source, ws : String, outside : Bool) -> Bo
 
 ///|
 /// Opens workspace `ws`'s Settings › Security page: activates another window already showing `ws`,
-/// otherwise switches this window to `ws`, clears overlays, and opens Security over Home.
+/// otherwise switches this window to `ws`, clears overlays, and opens Security over Home (what the window it opens in
+/// asks of a press in another answered before: window_asks_first).
 pub fn open_workspace_security(src : Source, ws : String, outside? : Bool) -> Bool {
   if ws == "" {
     return false
@@ -735,7 +750,7 @@ pub fn open_workspace_security(src : Source, ws : String, outside? : Bool) -> Bo
   let run = fn() {
     history_act(fn() { opened.v = open_workspace_security_here(src, ws, outside) })
   }
-  if in_workspace_window(ws, run) {
+  if in_workspace_window(ws, run) || window_asks_first(current_shell()) {
     return true
   }
   run()
@@ -743,8 +758,9 @@ pub fn open_workspace_security(src : Source, ws : String, outside? : Bool) -> Bo
 }
 
 ///|
-/// The workspace `ws` in view from now on (AppState.pickWorkspace): the prefs' `workspace`.
-pub fn pick_workspace(src : Source, ws : String) -> Unit {
+/// The workspace `ws` in view from now on (AppState.pickWorkspace): the prefs' `workspace`. `found`:
+/// window_workspace_to's.
+pub fn pick_workspace(src : Source, ws : String, found? : Bool) -> Unit {
   if ws == "" || ws == current_shell_workspace() {
     return
   }
@@ -753,7 +769,7 @@ pub fn pick_workspace(src : Source, ws : String) -> Unit {
     return
   }
   history_act(fn() {
-    if window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }) && process_host.untracked() == current_shell() {
+    if window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }, found?=found) && process_host.untracked() == current_shell() {
       link_workspace.v = ws
     }
   })

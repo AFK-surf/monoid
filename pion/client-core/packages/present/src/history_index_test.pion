@@ -61,12 +61,15 @@ test "history name dependencies invalidate only readers, leaving old pages uncha
   ]
   let memo = HistoryMemo::new()
   let cx = HistoryContext::{ ..stream_context(), lang: "en" }
-  let page = fn() -> Array[base_codec::Json] {
+  let page = fn() -> Array[core_bus::TypedHistoryItem] {
     let cached = history_items(timeline, 0, cx, memo=Some(memo)).shown
-    if !base_codec::json_eq(base_codec::json_arr(cached), base_codec::json_arr(history_items(timeline, 0, cx).shown)) {
+    if cached != history_items(timeline, 0, cx).shown {
       panic("stale history")
     }
     return cached
+  }
+  let item_text = fn(it : core_bus::TypedHistoryItem) -> String {
+    core_bus::view_text(core_bus::TypedView::History(core_bus::TypedHistoryView::{ items: core_bus::Rows::of([it]), live: core_bus::Rows::of([]), phase: None, usage: None, usage_line: None, edge: "", empty: false, loaded: false, more: None, failed: None, older: None })).1
   }
   let prepare = fn(key : String, name : String) -> Unit {
     timeline.push(hi_index_entry("tool_call", name, "station_task", "{\"action\":\"prepare\",\"station\":\"s\",\"key\":\"" + key + "\",\"name\":\"" + name + "\"}"))
@@ -74,14 +77,14 @@ test "history name dependencies invalidate only readers, leaving old pages uncha
   let missing = page()
   prepare("k", "Compile")
   let first = page()
-  let old = base_codec::json_stringify(first[0])
+  let old = item_text(first[0])
   if physical_equal(missing[0], first[0]) || !old.contains("Compile") { panic("missing dependency not invalidated") }
   prepare("other", "Publish")
   let other = page()
   if !physical_equal(first[0], other[0]) { panic("unrelated dependency invalidated") }
   prepare("k", "Rebuild")
   let last = page()
-  if !base_codec::json_stringify(last[0]).contains("Rebuild") || base_codec::json_stringify(first[0]) != old {
+  if !item_text(last[0]).contains("Rebuild") || item_text(first[0]) != old {
     panic("renamed task or old page changed")
   }
   if tasks_of(timeline) != [("s/k", "Rebuild"), ("s/other", "Publish")] { panic("task order") }
@@ -141,23 +144,30 @@ test "history resolves each address once per page with the first supplied worksp
   for to in addresses {
     entries.push(hi_index_entry("tool_call", entries.length().to_string(), "mcp__stillfail__chat_post", "{\"text\":\"note\",\"to\":\"" + to + "\"}"))
   }
-  let place = fn(row : base_codec::Json) -> base_codec::Json { hw_at(hw_at(hw_at(row, "body"), "content"), "place") }
+  let place = fn(row : core_bus::TypedHistoryItem) -> Option[core_bus::TypedPlace] {
+    match row.body { core_bus::TypedHistoryBody::Post(p) => p.place; _ => None }
+  }
   let memo = HistoryMemo::new()
   let page = history_items(entries, 0, cx, memo=Some(memo)).shown
-  let original = base_codec::json_stringify(base_codec::json_arr(page))
+  let page_text = fn(xs : Array[core_bus::TypedHistoryItem]) -> String {
+    core_bus::view_text(core_bus::TypedView::History(core_bus::TypedHistoryView::{ items: core_bus::Rows::of(xs.copy()), live: core_bus::Rows::of([]), phase: None, usage: None, usage_line: None, edge: "", empty: false, loaded: false, more: None, failed: None, older: None })).1
+  }
+  let original = page_text(page)
   if page.length() != addresses.length() { panic("post count") }
   for i in 0..<addresses.length() {
     let single = hist_place(threads, addresses[i], ws, None, "en")
-    if !base_codec::json_eq(place(page[i]), single) { panic("wrong place " + addresses[i]) }
+    if place(page[i]) != single { panic("wrong place " + addresses[i]) }
   }
-  if hw_s(place(page[3]), "name") != "First#one" || hw_s(place(page[0]), "session") != "a" || hw_str(place(page[2]), "session").is_some() { panic("first match") }
-  if !hw_s(place(page[4]), "url").starts_with("https://example.com/") { panic("first supplied tenant") }
+  guard place(page[3]) is Some(p3) && p3.name == "First#one" else { panic("first match") }
+  guard place(page[0]) is Some(p0) && p0.session == Some("a") else { panic("first match") }
+  guard place(page[2]) is Some(p2) && p2.session.is_none() else { panic("first match") }
+  guard place(page[4]) is Some(p4) && p4.url.unwrap_or("").starts_with("https://example.com/") else { panic("first supplied tenant") }
   let made = memo.made
   let again = history_items(entries, 0, cx, memo=Some(memo)).shown
   if memo.made != made || !physical_equal(again[0], page[0]) { panic("lost hot page") }
   let changed = HistoryContext::{ ..cx, workspaces: [("T1", later), ("T1", first)] }
   let fresh = history_items(entries, 0, changed, memo=Some(memo)).shown
-  if hw_s(place(fresh[0]), "name") != "Later#one" || base_codec::json_stringify(base_codec::json_arr(page)) != original { panic("stale or mutated history") }
+  guard place(fresh[0]) is Some(pf0) && pf0.name == "Later#one" && page_text(page) == original else { panic("stale or mutated history") }
 }
 
 test "place lookups stop at the first match and distinguish missing, empty and slash-containing fields" {

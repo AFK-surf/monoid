@@ -1,0 +1,91 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+/// A copy of `manifest.json` with a zero hash: tests drive the handlers natively.
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.example.view-signin",
+#|  "version": "0.1.0",
+#|  "name": "Sign-in view",
+#|  "summary": "A page that signs its person in with their own account and says who they are.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "views.main_page": "v1alpha2" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": {
+#|    "views": [{ "slot": "main_page", "id": "who", "title": "Who am I", "icon": "chart" }]
+#|  },
+#|  "capabilities": {
+#|    "http": { "outbound": ["https://api.example.com/*"] },
+#|    "secrets": [
+#|      {
+#|        "key": "account",
+#|        "label": "Example",
+#|        "mode": "signin",
+#|        "signin": { "flow": "device", "site": "example.com", "clientId": "Iv23.example", "codeUrl": "https://example.com/login/device/code", "tokenUrl": "https://example.com/login/oauth/access_token" },
+#|        "inject": { "hosts": ["api.example.com"], "header": "Authorization", "prefix": "Bearer " }
+#|      }
+#|    ]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+#|}
+
+let TOKEN : String = "gho_alice-token-1"
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn h() -> harness::Harness {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  hh.route("GET", "https://api.example.com/user", 200, "{\"login\":\"alice\"}")
+  hh
+}
+
+fn press(hh : harness::Harness, id : String) -> harness::Outcome {
+  hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js(id)), ("state", hh.view_state())]))]))
+}
+
+fn who(hh : harness::Harness) -> String {
+  proto::jstr_or(hh.view_state(), "who", "")
+}
+
+test "view_signin_demo: opened signed out, signed in from a press, and says who the person is" {
+  let hh = h()
+  ck(hh.call(proto::OP_UI_INIT, proto::obj([])).is_done(), "init")
+  ck(hh.ui_trees.length() == 1 && who(hh) == "没有登录", "signed out: " + who(hh))
+  hh.answer_signin_with("account", Ok(TOKEN))
+  ck(press(hh, "signin").is_done() && who(hh) == "alice", "signed in: " + who(hh))
+  ck(hh.sent_header(0, "Authorization") == Some("Bearer " + TOKEN), "the host adds the token")
+  ck(hh.assert_no_secret_leak().is_ok(), "the plugin never sees it")
+  // (opened again, still signed in; then signed out)
+  ck(hh.call(proto::OP_UI_INIT, proto::obj([])).is_done() && who(hh) == "alice", "still")
+  ck(press(hh, "signout").is_done() && who(hh) == "没有登录", "out: " + who(hh))
+  ck(press(hh, "load").is_done() && who(hh) == "没有登录" && hh.sent.length() == 2, "nothing sent signed out")
+  ck(hh.violations.length() == 0, "within the rules: " + hh.violations.join("; "))
+}
+
+test "view_signin_demo: a sign-in refused, left or not possible here is said" {
+  let hh = h()
+  for code in ["signin_denied", "signin_expired", "network"] {
+    hh.answer_signin_with("account", Err(code))
+    ck(press(hh, "signin").is_done() && who(hh) == "没有登录：" + code, code + ": " + who(hh))
+  }
+  hh.signin_available = false
+  ck(press(hh, "signin").is_done() && who(hh) == "没有登录：signin_unavailable", "a browser: " + who(hh))
+  ck(hh.call(proto::OP_UI_INIT, proto::obj([])).is_done() && who(hh) == "这里不能登录", "said as it opens: " + who(hh))
+}
+
+test "view_signin_demo: a view cannot begin a sign-in as it opens" {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, _req : String) -> String {
+    if op == proto::OP_ASYNC_COMPLETE {
+      return proto::result_text(proto::InvokeResult::Done(proto::obj([])))
+    }
+    proto::result_text(proto::InvokeResult::Pending([proto::Effect::UiSignin(1L, "account", "begin")], "begin"))
+  })
+  hh.answer_signin_with("account", Ok(TOKEN))
+  let _ = hh.call(proto::OP_UI_INIT, proto::obj([]))
+  ck(hh.has_violation("signin_press"), "refused: " + hh.violations.join("; "))
+}

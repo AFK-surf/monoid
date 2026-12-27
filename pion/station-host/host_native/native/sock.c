@@ -449,17 +449,29 @@ int host_lookup_all_timeout(const char *host, char *out, int cap, int ms) {
 #endif
 }
 
-// One shell operation run to its end within `ms` (0: none) unless `wake` is readable first: its answer's JSON (malloc'd,
+// One shell operation begun (NULL: it could not be): ended once, by host_shell_finish or host_shell_drop.
+void *host_shell_begin(const char *op, const char *json, const void *bytes, int bytes_len, int has_bytes) {
+  return hn_start(op, json, strlen(json), bytes, has_bytes ? (size_t)bytes_len : 0, has_bytes);
+}
+
+// A begun operation given up: what its answer makes, now or later, is closed.
+void host_shell_drop(void *call) {
+  if (!call) return;
+  hn_cancel(call);
+  hn_abandon(call);
+}
+
+// A begun operation waited for within `ms` (0: none) unless `wake` is readable first: its answer's JSON (malloc'd,
 // `*json_len` long) and bytes (`*bytes`, malloc'd, NULL when none), or NULL with `*err` (malloc'd) saying why.
-char *host_shell_run(const char *op, const char *json, const void *bytes, int bytes_len, int has_bytes, int wake, int ms,
-                     int *json_len, char **bytes_out, int *bytes_out_len, char **err) {
+char *host_shell_finish(void *call, int wake, int ms, int *json_len, char **bytes_out, int *bytes_out_len, char **err) {
   *json_len = 0;
   *bytes_out = NULL;
   *bytes_out_len = 0;
   *err = NULL;
-  int status = 0;
-  hn_call *c = hn_run(op, json, strlen(json), bytes, has_bytes ? (size_t)bytes_len : 0, has_bytes, wake, ms, &status);
-  if (!c) {
+  hn_call *c = call;
+  int status = c ? hn_wait(&c, 1, wake, ms > 0 ? hn_now_ms() + ms : 0) : HN_FAILED;
+  if (status != 0) {
+    host_shell_drop(c);
     *err = strdup(status == HN_WOKEN ? "cancelled" : status == HN_TIMEOUT ? "timed out" : "the network shell did not start");
     return NULL;
   }

@@ -5,8 +5,9 @@ import "ui"
 import "view"
 
 // The library's button as a node of the window's tree (button_node): at rest, its
-// words its content's width or as wide as a column (its own height kept); at work, its spinner's room opening and the
-// spinner turning, then closing; its words changed, going to their place; nothing turning at rest, before or after.
+// words its content's width or as wide as a column (its own height kept); at work with words that say how it goes, its
+// spinner's room opening and the spinner turning, then closing; its words changed, going to their place; nothing turning at
+// rest, before or after.
 
 ///|
 /// What a button draws: its ground's rects (x, y, w, h) and its glyphs' places.
@@ -16,8 +17,8 @@ fn button_drawn(t : ui::Tester) -> (Array[(Double, Double, Double, Double)], Arr
 
 ///|
 /// A button in a column 300 wide and 200 tall at the window's top left, its words `words`, `tone`, at work as `busy`
-/// says, as wide as the column where `across`. The Tester.
-fn button_case(words : signals::Signal[String], busy : signals::Signal[Bool], tone? : Tone, across? : Bool, there? : signals::Signal[Bool], start? : Bool) -> ui::Tester {
+/// says (its words saying how it goes where `busy_words`), as wide as the column where `across`. The Tester.
+fn button_case(words : signals::Signal[String], busy : signals::Signal[Bool], busy_words? : Bool, tone? : Tone, across? : Bool, there? : signals::Signal[Bool], start? : Bool) -> ui::Tester {
   let tone = match tone { Some(v) => v, None => Tone::Plain }
   let across = match across { Some(v) => v, None => false }
   let there = match there { Some(v) => v, None => signals::signal(true) }
@@ -32,7 +33,7 @@ fn button_case(words : signals::Signal[String], busy : signals::Signal[Bool], to
         // (what it is shown in as wide as the column and lining it up as the column does: the button laid out as
         // in the column itself)
         at.width_share(.Is(1.0), loc="src/controls/button_node_wbtest.mbt:30:9-30:32@ui").lines_up(.Is(if start { Some(view::Along::Start) } else { Option::None }), loc="src/controls/button_node_wbtest.mbt:30:9-30:85@ui") |> ignore
-        button_node(at, fn() { words.get() }, fn() { }, tone=tone, busy=fn() { busy.get() }, across=across, loc="src/controls/button_node_wbtest.mbt:31:9-31:99@ui") |> ignore
+        button_node(at, fn() { words.get() }, fn() { }, tone=tone, busy=fn() { busy.get() }, busy_words?=busy_words, across=across, loc="src/controls/button_node_wbtest.mbt:31:9-31:99@ui") |> ignore
       }, loc="src/controls/button_node_wbtest.mbt:27:7-32:9@ui")
     }, loc="src/controls/button_node_wbtest.mbt:25:5-33:7@ui")
     |> ignore
@@ -102,21 +103,23 @@ test "quiet buttons show their ground while busy, then return to words alone" {
 }
 
 ///|
-test "the button as a node let go at work, its spinner's room opening: none of it left, drawn or turning" {
-  let busy = signals::signal(false, same=fn(a, b) { a == b })
-  let there = signals::signal(true, same=fn(a, b) { a == b })
-  let t = button_case(signals::signal("Join"), busy, there=there)
-  let tree = collections::opt_unwrap(ui::view_tree())
-  busy.set(true)
-  t.frame()
-  t.run_for(button_half_ms)
-  let (alive, turning) = (tree.alive(), t.wanted_after() != dmath::inf())
-  there.set(false)
-  t.frame()
-  let pieces = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 10.0 }).length()
-  let left = tree.alive()
-  t.run_for(past_button_ms)
-  if !((turning, t.wanted_after() != dmath::inf(), pieces, t.drawn_rects().length(), alive > left, tree.alive() == left) == (true, false, 0, 0, true, true)) { panic("assert_eq failed at button_node_wbtest.mbt:123") }
+test "the button as a node let go at work, its spinner coming in: none of it left, drawn or turning" {
+  for busy_words in [false, true] {
+    let busy = signals::signal(false, same=fn(a, b) { a == b })
+    let there = signals::signal(true, same=fn(a, b) { a == b })
+    let t = button_case(signals::signal("Join"), busy, busy_words=busy_words, there=there)
+    let tree = collections::opt_unwrap(ui::view_tree())
+    busy.set(true)
+    t.frame()
+    t.run_for(button_half_ms)
+    let (alive, turning) = (tree.alive(), t.wanted_after() != dmath::inf())
+    there.set(false)
+    t.frame()
+    let pieces = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 10.0 }).length()
+    let left = tree.alive()
+    t.run_for(past_button_ms)
+    if !((turning, t.wanted_after() != dmath::inf(), pieces, t.drawn_rects().length(), alive > left, tree.alive() == left) == (true, false, 0, 0, true, true)) { panic("assert_eq failed at button_node_wbtest.mbt:123") }
+  }
 }
 
 ///|
@@ -140,9 +143,9 @@ fn button_pieces(t : ui::Tester) -> Array[Array[Double]] {
 
 ///|
 /// What a button draws (its ground, its words, its spinner's pieces) on the way after each of `steps` at each of
-/// `moments`: its words `words`, at work as `busy` says.
+/// `moments`: its words `words`, at work as `busy` says, its words saying how that goes.
 fn button_along(words : signals::Signal[String], busy : signals::Signal[Bool], steps : Array[() -> Unit], moments : Array[Double]) -> Array[((Array[(Double, Double, Double, Double)], Array[(Double, Double)]), Array[Array[Double]])] {
-  let t = button_case(words, busy)
+  let t = button_case(words, busy, busy_words=true)
   let out = [(button_drawn(t), button_pieces(t))]
   for step in steps {
     let t0 = t.time()
@@ -177,7 +180,7 @@ test "the button as a node, its words longer and shorter again: its ground eases
 }
 
 ///|
-test "the button as a node set to work and back: its spinner's room opens and closes" {
+test "the button as a node set to work and back, its words saying how it goes: its spinner's room opens and closes" {
   let words = signals::signal("Join", same=fn(a, b) { a == b })
   let busy = signals::signal(false, same=fn(a, b) { a == b })
   let frames = button_along(words, busy, [fn() { busy.set(true) }, fn() { busy.set(false) }], button_moments)

@@ -65,6 +65,27 @@ function createControlPlane(handle) {
   });
 }
 
+// The grants of `ws` as `rig/grants.json` keeps them, which the next process of the rig reads: by request, until when
+// each holds (unix seconds), an idle one counted from when it was last used. One revoked is none, its revocation kept
+// until the grant itself would have ended.
+async function keptUntil(rigDir, ws) {
+  const kept = JSON.parse(await readFile(join(rigDir, "rig/grants.json"), "utf8"));
+  const nowS = Math.floor(Date.now() / 1000);
+  const revoked = Object.fromEntries(Object.entries(kept.scopedRevoked?.[ws] ?? {}).filter(([request, until]) => {
+    assert.ok(Number.isSafeInteger(until), `revocation of ${request} until ${until}`);
+    return until > nowS;
+  }));
+  return Object.fromEntries(Object.entries(kept.scopedGrants?.[ws] ?? {}).filter(([request]) => !Object.hasOwn(revoked, request)).map(([request, { signed, usedAt }]) => {
+    const { exp, timeout } = signed.body;
+    assert.ok(Number.isSafeInteger(exp), `grant ${request} until ${exp}`);
+    assert.ok(Number.isSafeInteger(usedAt), `grant ${request} last used at ${usedAt}`);
+    if (timeout.kind === "fixed") return [request, exp];
+    assert.equal(timeout.kind, "idle", `grant ${request}'s timeout`);
+    assert.ok(Number.isSafeInteger(timeout.seconds), `grant ${request} idle for ${timeout.seconds} s`);
+    return [request, Math.min(exp, Math.floor(usedAt / 1000) + timeout.seconds)];
+  }));
+}
+
 // How many requests station_use's `done` says it handed back (rigs/module.ts `done`: "Handed back: a (id), b (id).").
 function handedBack(res) {
   const text = res.content?.[0]?.text ?? "";
@@ -73,9 +94,6 @@ function handedBack(res) {
 
 const require = createRequire(import.meta.url);
 const { WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
-const { RigGrants } = await import("../../../station/src/rig/grants.ts");
-const { RigAdds } = await import("../../../station/src/rigs/adds.ts");
-const { Cloud } = await import("../../../station/src/cloud/state.ts");
 const { makeGrantKeysAndSigner, openAdminConn, adminCall, LineReader, writeLine } = await import("./e2e/member-door.ts");
 // A card as the clients show it, and who decides it: the TypeScript core's `cardShown` (its `type`, `assignee`,
 // options and `rigAsk`, all a rig's card says) and `decider`, written out here so this test needs no client core.
@@ -182,6 +200,10 @@ async function until(check, ms = 12000, stepMs = 50) {
     await delay(stepMs);
   } while (Date.now() < deadline);
   throw lastErr;
+}
+
+async function online(dir) {
+  await until(async () => assert.equal(JSON.parse(await readFile(join(dir, "run/presence.json"), "utf8")).online, true));
 }
 
 async function readHead(stream) {
@@ -776,28 +798,16 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     assert.equal(gotB1.toString("utf8"), "PING-JOINED-1");
 
     // 4b. P1-1 + R2 P1-2: Verify Stream A renewed `until` > `expectedUntil` in SQLite AND wrote `usedAt` back to `rig/grants.json`
-    // so production Node `RigGrants` immediately observes the renewed `until` on handover!
+    // so the next process observes the renewed `until` on handover!
     const rigsAfterOpen = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
     const renewedUntil = rigsAfterOpen.rigs[0].grants[0].until;
     assert.ok(renewedUntil > expectedUntil, `expected renewed until (${renewedUntil}) > initial (${expectedUntil})`);
-    const wsSelf = { id: rigId, workspace: "ws-home", owner: "user-lin", person: owner.genesis };
-    const nodeGrants = new RigGrants({
-      path: join(rigDir, "rig/grants.json"),
-      selfFor: (ws) => (ws === "ws-home" ? wsSelf : null),
-      workspaces: () => [wsSelf],
-      busy: () => false,
-      stop: () => {},
-      running: () => [],
-      ended: () => {},
-      changed: () => {},
-    });
-    const nodeView = nodeGrants.view("ws-home");
-    assert.ok(nodeView !== null && nodeView.grants.length === 1, "Node RigGrants must load ws-home grant from Pion-updated grants.json");
+    const kept = await keptUntil(rigDir, "ws-home");
+    assert.deepEqual(Object.keys(kept), ["req-home-1"], "grants.json must keep the ws-home grant");
     assert.ok(
-      nodeView.grants[0].until >= renewedUntil,
-      `R2 P1-2: Node RigGrants until (${nodeView.grants[0].until}) must observe Pion renewal >= ${renewedUntil} (old ${expectedUntil})`,
+      kept["req-home-1"] >= renewedUntil,
+      `R2 P1-2: grants.json until (${kept["req-home-1"]}) must observe Pion renewal >= ${renewedUntil} (old ${expectedUntil})`,
     );
-    nodeGrants.close();
 
     // 5. P1-2: Atomic hot-reload of `rig/grants.json` WITHOUT any roster change:
     // rename signed device in `ws-home` AND revoke `req-joined-1` -> `/rigs` updates AND Stream B is cut immediately!
@@ -842,26 +852,16 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     conn.close(0, "done");
 
     // 6. Restart recovery + R3 P1-1: after step 5 replaced grants.json with OLD `usedAt`, hot-reload MUST have
-    // backfilled the newer SQLite `usedAt` into `rig/grants.json` so Node `RigGrants` sees `until >= renewedUntil`!
+    // backfilled the newer SQLite `usedAt` into `rig/grants.json`, so what it keeps still holds `until >= renewedUntil`!
     await stopRig();
-    const nodeGrantsAfterReload = new RigGrants({
-      path: join(rigDir, "rig/grants.json"),
-      selfFor: (ws) => (ws === "ws-home" ? wsSelf : null),
-      workspaces: () => [wsSelf],
-      busy: () => false,
-      stop: () => {},
-      running: () => [],
-      ended: () => {},
-      changed: () => {},
-    });
-    const nodeViewAfterReload = nodeGrantsAfterReload.view("ws-home");
-    assert.ok(nodeViewAfterReload !== null && nodeViewAfterReload.grants.length === 1);
-    assert.equal(nodeViewAfterReload.devices[0].name, "Home Box Renamed", "hot-reload backfill must preserve device rename");
+    const keptAfterReload = await keptUntil(rigDir, "ws-home");
+    assert.deepEqual(Object.keys(keptAfterReload), ["req-home-1"]);
+    const keptDevices = JSON.parse(await readFile(join(rigDir, "rig/grants.json"), "utf8")).devices["ws-home"];
+    assert.equal(keptDevices[devHome].body.device.name, "Home Box Renamed", "hot-reload backfill must preserve device rename");
     assert.ok(
-      nodeViewAfterReload.grants[0].until >= renewedUntil,
-      `R3 P1-1: Node RigGrants until (${nodeViewAfterReload.grants[0].until}) must NOT regress after external snapshot replace (expected >= ${renewedUntil})`,
+      keptAfterReload["req-home-1"] >= renewedUntil,
+      `R3 P1-1: grants.json until (${keptAfterReload["req-home-1"]}) must NOT regress after external snapshot replace (expected >= ${renewedUntil})`,
     );
-    nodeGrantsAfterReload.close();
 
     const mcpPort2 = await startRig();
     const rigsAfterRestart = await (await fetch(`http://127.0.0.1:${mcpPort2}/rigs?workspace=ws-home`)).json();
@@ -1601,7 +1601,7 @@ while True:
   }
 });
 
-test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace and never pollutes same request_id in another workspace (verified with Node RigGrants)", async (t) => {
+test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace and never pollutes same request_id in another workspace (verified in the grants.json it keeps)", async (t) => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
 
   const root = await mkdtemp(join(tmpdir(), "n3-rig-mig-"));
@@ -1758,29 +1758,12 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
     assert.equal(homeUntil["req-mig-unowned"], homeSnapSecs + 3600, "ws-home must keep snapshot usedAt for unowned bare row");
     assert.equal(joinedUntil["req-mig-unowned"], joinedSnapSecs + 3600, "ws-joined must keep snapshot usedAt for unowned bare row");
 
-    // 3. Stop Pion and verify production Node `RigGrants.view` reads back exact same `until` for both workspaces!
+    // 3. Stop Pion and verify `rig/grants.json` keeps the exact same `until` for both workspaces!
     child.kill("SIGTERM");
     assert.deepEqual(await ended, [0, null]);
 
-    const wsHomeSelf = { id: rigId, workspace: "ws-home", owner: "user-lin", person: owner.genesis };
-    const wsJoinedSelf = { id: rigId, workspace: "ws-joined", owner: "user-lin", person: owner.genesis };
-    const nodeGrants = new RigGrants({
-      path: join(rigDir, "rig/grants.json"),
-      selfFor: (ws) => (ws === "ws-home" ? wsHomeSelf : ws === "ws-joined" ? wsJoinedSelf : null),
-      workspaces: () => [wsHomeSelf, wsJoinedSelf],
-      busy: () => false,
-      stop: () => {},
-      running: () => [],
-      ended: () => {},
-      changed: () => {},
-    });
-    const nh = byReq(nodeGrants.view("ws-home").grants);
-    const nj = byReq(nodeGrants.view("ws-joined").grants);
-    assert.equal(nh["req-mig-owned"], ownedUsedSecs + 3600, "Node RigGrants ws-home owned until");
-    assert.equal(nj["req-mig-owned"], joinedSnapSecs + 3600, "Node RigGrants ws-joined owned until untouched");
-    assert.equal(nh["req-mig-unowned"], homeSnapSecs + 3600, "Node RigGrants ws-home unowned until");
-    assert.equal(nj["req-mig-unowned"], joinedSnapSecs + 3600, "Node RigGrants ws-joined unowned until");
-    nodeGrants.close();
+    assert.deepEqual(await keptUntil(rigDir, "ws-home"), homeUntil, "grants.json keeps ws-home's until");
+    assert.deepEqual(await keptUntil(rigDir, "ws-joined"), joinedUntil, "grants.json keeps ws-joined's until");
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill("SIGTERM");
@@ -2164,7 +2147,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
   }
 });
 
-test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, rig.proof/log, read-only dir error, multi-owner chains handover to Node RigGrants, and seq/device floors", async (t) => {
+test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, rig.proof/log, read-only dir error, multi-owner chains kept across a restart, and seq/device floors", async (t) => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
 
@@ -2272,11 +2255,12 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
     stdio: ["ignore", "ignore", "inherit"],
   });
   const wholeEnded = once(wholeChild, "exit");
-  const rigChild = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
+  const spawnRig = () => spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
     env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: rigAddr },
     stdio: ["ignore", "ignore", "inherit"],
   });
-  const rigEnded = once(rigChild, "exit");
+  let rigChild = spawnRig();
+  let rigEnded = once(rigChild, "exit");
 
   const peerRpcOn = async (conn, request, bodyBuf = null) => {
     const s = await conn.openBi();
@@ -2306,7 +2290,7 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
 
   try {
     await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+    await online(rigDir);
 
     // 1. P1 #2: Real Pion whole station accepts `task.changed` from a listed rig (in `m.rigs`, NOT `m.peers`),
     //    and rejects non-notify methods from that rig!
@@ -2430,7 +2414,7 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
       try { rpcConn.close(0, "done"); } catch {}
     }
 
-    // 3. P1 #5: Multi-owner `chains` handover to real Node `station/src/rig/grants.ts` `RigGrants`!
+    // 3. P1 #5: Multi-owner `chains` kept in grants.json, and Owner B's grant read back and revoked by the next process!
     rigChild.kill("SIGTERM");
     assert.deepEqual(await rigEnded, [0, null]);
 
@@ -2438,22 +2422,30 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
     assert.ok(Array.isArray(rawGrants.chains?.[ownerA.genesis]), "Owner A chain must be preserved in grants.json");
     assert.ok(Array.isArray(rawGrants.chains?.[ownerB.genesis]), "Owner B chain must be persisted in grants.json");
 
-    const wsSelfB = { id: rigId, workspace: "ws-r10", owner: "user-owner-b", person: ownerB.genesis };
-    const nodeGrants = new RigGrants({
-      path: join(rigDir, "rig/grants.json"),
-      selfFor: (ws) => (ws === "ws-r10" ? wsSelfB : null),
-      workspaces: () => [wsSelfB],
-      busy: () => false,
-      stop: () => {},
-      running: () => [],
-      ended: () => {},
-      changed: () => {},
-    });
-    assert.equal(nodeGrants.view("ws-r10")?.grants?.length, 1, "Node RigGrants must load Owner B grant written by Pion");
-    const revB = ownerB.signRig("revoke", { v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, request: "req-r10-b", at: nowSecs + 30 });
-    nodeGrants.revoke("ws-r10", revB);
-    assert.equal(nodeGrants.view("ws-r10")?.grants?.length, 0, "Node RigGrants must revoke Owner B grant cleanly");
-    nodeGrants.close();
+    assert.deepEqual(Object.keys(await keptUntil(rigDir, "ws-r10")), ["req-r10-b"], "Owner B's grant must be persisted in grants.json");
+
+    rigChild = spawnRig();
+    rigEnded = once(rigChild, "exit");
+    await online(rigDir);
+    const nextConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
+    try {
+      const ask = async (req) => (await peerRpcOn(nextConn, req)).head;
+      const grants = async () => {
+        const desc = await ask({ method: "rig.describe" });
+        assert.equal(desc.error, undefined, `rig.describe failed: ${JSON.stringify(desc)}`);
+        return desc.result.rig.grants.map((g) => g.request);
+      };
+      assert.deepEqual(await grants(), ["req-r10-b"], "the next process must load Owner B's grant");
+      const revB = ownerB.signRig("revoke", { v: 1, sub: "user-owner-b", ws: "ws-r10", rig: rigId, request: "req-r10-b", at: nowSecs + 30 });
+      const revoked = await ask({ method: "rig.revoke", signed: revB });
+      assert.equal(revoked.error, undefined, `rig.revoke failed: ${JSON.stringify(revoked)}`);
+      assert.deepEqual(await grants(), [], "Owner B's grant must be revoked cleanly");
+    } finally {
+      try { nextConn.close(0, "done"); } catch {}
+    }
+    rigChild.kill("SIGTERM");
+    assert.deepEqual(await rigEnded, [0, null]);
+    assert.deepEqual(await keptUntil(rigDir, "ws-r10"), {}, "a revoked grant must not be kept");
   } finally {
     try { await chmod(join(rigDir, "rig"), 0o755); } catch {}
     if (wholeChild.exitCode === null && wholeChild.signalCode === null) {
@@ -3032,7 +3024,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     }
   };
 
-  // ── Part B: P1 #3 — Security-mode workspace lock + real Node RigAdds.take -> Pion whole RigAdds.holds ──
+  // ── Part B: P1 #3 — Security-mode workspace lock + a kept signed add -> Pion whole RigAdds.holds ──
   const partB = async () => {
     const root = await mkdtemp(join(tmpdir(), "n3-r12b-"));
     t.after(() => cleanupTestRoot(root));
@@ -3119,21 +3111,11 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
       assert.deepEqual(await bootEnded, [0, null]);
     }
 
-    // Use REAL Node `RigAdds.take` to write ownerB's signed AddBody for `vouched-rig` into `<wholeDir>/stillfail.db`!
+    // ownerB's signed AddBody for `vouched-rig`, kept in `<wholeDir>/stillfail.db` as a station keeps the one it takes.
+    const signedAdd = ownerB.signRig("add", { v: 1, sub: "user-owner-b", ws: "ws-r12b", rig: rigId, lock: h1, at: nowSecs - 10 });
     const seedDb = new DatabaseSync(join(wholeDir, "stillfail.db"), { timeout: 5000 });
     try {
-      const nodeCloud = new Cloud(wholeDir);
-      nodeCloud.reload(true);
-      const nodeAdds = new RigAdds({
-        db: seedDb,
-        cloud: nodeCloud,
-        chain: (g) => (g === ownerB.genesis ? ownerB.chain : null),
-        now: () => Math.floor(Date.now() / 1000),
-      });
-      const signedAdd = ownerB.signRig("add", { v: 1, sub: "user-owner-b", ws: "ws-r12b", rig: rigId, lock: h1, at: nowSecs - 10 });
-      const takeErr = nodeAdds.take("ws-r12b", rigsList[0], signedAdd);
-      assert.equal(takeErr, null, `Node RigAdds.take failed: ${takeErr}`);
-      assert.equal(nodeAdds.holds("ws-r12b", rigsList[0]), true, "Node RigAdds.holds must return true");
+      seedDb.prepare("INSERT INTO rig_adds (ws, rig, body, pin) VALUES (?, ?, ?, NULL)").run("ws-r12b", rigId, JSON.stringify(signedAdd));
     } finally {
       seedDb.close();
     }

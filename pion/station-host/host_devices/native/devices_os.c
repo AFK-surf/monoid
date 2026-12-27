@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "../../../station/packages/host_shim/native/replace_file_win.h"
 
 static BOOL CALLBACK hd_init_wsa(PINIT_ONCE once, PVOID arg, PVOID *context) {
   (void)once;
@@ -326,7 +327,7 @@ int hd_mkdir_p(const char *dir) {
 
 int hd_rename(const char *src, const char *dst) {
   wchar_t *from = hd_path(src), *to = hd_path(dst);
-  int ok = from && to && MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+  int ok = from && to && sf_replace_file(from, to) == 0;
   free(from);
   free(to);
   return ok ? 0 : -1;

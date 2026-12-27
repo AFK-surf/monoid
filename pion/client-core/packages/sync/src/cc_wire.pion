@@ -5,6 +5,7 @@ import "outbox"
 import "protocol"
 
 fn ClientCore::set_output_in_view(self : ClientCore, in_view : Bool) -> Unit {
+  self.db.set_wal_fg(in_view)
   self.pc_on_view_changed(in_view)
   self.search_on_view_changed(in_view)
   if in_view {
@@ -192,9 +193,6 @@ pub fn ClientCore::emit_sub_out(self : ClientCore, topic : protocol::Topic, ev :
   if self.try_sub_event_sink_with_gen(topic, ev, gen) {
     return
   }
-  let ev = if topic.name == "history" && ev is protocol::CoreEvent::Value(id, v, b) {
-    protocol::CoreEvent::Value(id, materialize_raw_md_history(v, self.md_store.trees()), b)
-  } else { ev }
   match self.event_sink {
     Some(sink) => if sink(ev, Some(gen)) { return }
     None => ()
@@ -415,6 +413,8 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.fence_station_observations(None)
       self.workspace_marks.clear()
       self.profiles_overview.clear()
+      self.model_cache_memo.clear()
+      self.model_cache_memo.write_epoch += 1L
       self.clear_profile_rows_memos()
       self.pc.forget_parsed_all()
       self.chat_gpus_kept.clear()
@@ -447,6 +447,8 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       if self.membership.has_pending_auth_confirm(ws) {
         self.workspace_marks.forget_workspace(ws, [], keep_sent_in=true)
         self.profiles_overview.forget_workspace(ws)
+        self.model_cache_memo.forget_workspace(ws)
+        self.model_cache_memo.write_epoch += 1L
         self.forget_profile_rows_workspace(ws, drop_parts=true)
         self.notices_drop_workspace(ws)
       }

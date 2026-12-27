@@ -3,12 +3,59 @@
 import "base_codec" as b
 import "crypto"
 import "host_runtime"
+import "host_upkeep"
 import "js_json" as j
 import "parse_mar"
 import "station_drivers" as d
 
+// The first MAR that runs Fast (`service_tier`). One from before leaves it out of the turn unsaid.
+let MAR_FAST : String = "0.1.17"
+// The setup's word of a Fast no one asked the chat for (mar_setup.pion), taken off before MAR is sent the rest.
+let FAST_BY_DEFAULT : String = "fast_by_default"
+
+fn mar_runs_fast(version : String) -> Bool {
+  let plus = version.index_of("+")
+  let no_build = if plus >= 0 { version.slice(0, plus) } else { version }
+  let dash = no_build.index_of("-")
+  let (core, has_pre) = if dash >= 0 { (no_build.slice(0, dash), true) } else { (no_build, false) }
+  if core == "" { return false }
+  for p in core.split(".") {
+    if p == "" { return false }
+    for i in 0..<p.length() {
+      let c = p.code_unit_at(i)
+      if c < 48 || c > 57 { return false }
+    }
+  }
+  let cmp = host_upkeep::compare_versions(core, MAR_FAST)
+  cmp > 0 || (cmp == 0 && !has_pre)
+}
+
+/// Whether the MAR this station starts runs Fast, by what was last read of its version.
+fn mar_here_runs_fast(data : String) -> Bool {
+  match updates_door_for(data) { Some(door) => mar_runs_fast(door.version_of("mar")); None => false }
+}
+
+/// Why Fast is not taken on this station's MAR, one this process read to be too old for it. None till it has read one:
+/// what the process before knew may be of the MAR an update just replaced.
+fn mar_too_old(data : String) -> Option[OpenLocalErr] {
+  let read = match updates_door_for(data) { Some(door) => door.version_read("mar"); None => "" }
+  if read == "" || mar_runs_fast(read) { return None }
+  Some(open_err_coded("station.mar.fastTooOld",args=[("version",MAR_FAST)]))
+}
+
 fn mar_json(raw : String) -> b::Json {
   match b::json_parse(raw) { Ok(v) => v; Err(_) => b::json_null() }
+}
+
+// What the station before wrote into the turn (written_marks.pion), waited on by its input id: the next status says how
+// far MAR read. Whether `raw` was that, and no steer.
+fn mar_marks_taken(batches : Map[Int64, Int], raw : String) -> Bool {
+  let taken = match taken_of(raw) { Some(t) => t; None => return false }
+  for t in taken {
+    if t.seq <= 0 { continue }
+    match parse_strict_nonneg_i64(t.id) { Some(id) => batches.set(id,t.seq); None => () }
+  }
+  true
 }
 
 struct MarLink {
@@ -21,7 +68,8 @@ struct MarLink {
   mut read : Int64
   mut lease : d::CredentialLease
   mut settings : String
-  background : () -> Bool
+  // Names the next line written to its runner (written_marks.pion).
+  mark : (String) -> Unit
 }
 
 fn MarLink::rpc(self : MarLink, method : String, params : b::Json) -> Result[String,String] {
@@ -31,7 +79,7 @@ fn MarLink::rpc(self : MarLink, method : String, params : b::Json) -> Result[Str
   Ok(id)
 }
 
-fn MarLink::send_input(self : MarLink, method : String, text : String) -> Result[String,String] {
+fn MarLink::send_input(self : MarLink, method : String, text : String, mark~ : String = "") -> Result[String,String] {
   let args = [("host_turn_id",b::json_str(self.parser.host))]
   if method != "compact" {
     self.last += 1L
@@ -40,17 +88,24 @@ fn MarLink::send_input(self : MarLink, method : String, text : String) -> Result
     args.push(("request_id",b::json_str(self.p.session + "/" + id)))
     args.push(("content_hash",b::json_str(crypto::sha256_hex(text.to_bytes()))))
     args.push(("text",b::json_str(text)))
+    if mark != "" { (self.mark)(mark_known(mark,id)) }
   }
   self.rpc(method,b::json_obj(args))
 }
 
-fn MarLink::status(self : MarLink, input : RunnerInput, result : b::Json, batches : Map[Int64, Int]) -> Result[Unit,String] {
+// `taken_up`: of a turn followed, maybe over by now, whose reads are told all the same.
+fn MarLink::status(self : MarLink, input : RunnerInput, result : b::Json, batches : Map[Int64, Int], taken_up~ : Bool = false) -> Result[Unit,String] {
   let binding = prop(result,"binding")
   let revision = json_int64_field(result,"config_revision")
   let sid = field(result,"session_id")
+  let elsewhere = field(binding,"profile_id") != self.profile || field(binding,"workspace") != self.cwd
+  // (a session keeps the account and directory it was made with: one opened again in others, as a chat moved to another
+  // station or back is, begins anew, bridge_session.pion)
+  if elsewhere && self.p.opening && !self.p.opened && input.resume != "" {
+    return Err(if input.compact { BRIDGE_COMPACT_LOST } else { BRIDGE_SESSION_LOST + "MAR session binding mismatch" })
+  }
   if json_int64_field(result,"protocol_version") != 1L || !is_valid_bridge_session_id(sid) ||
-  (self.p.session != "" && self.p.session != sid) || field(binding,"profile_id") != self.profile ||
-  field(binding,"workspace") != self.cwd || revision < 1L || revision < self.revision {
+  (self.p.session != "" && self.p.session != sid) || elsewhere || revision < 1L || revision < self.revision {
     return Err("MAR session binding mismatch")
   }
   if self.p.session == "" && !input.report(Request::RuntimeId(input.key,input.turn,sid)) { return Err("station stopped") }
@@ -60,19 +115,24 @@ fn MarLink::status(self : MarLink, input : RunnerInput, result : b::Json, batche
   let last = parse_strict_nonneg_i64(field(prop(result,"last_input_receipt"),"input_id")).unwrap_or(0L)
   let read = parse_strict_nonneg_i64(field(result,"last_consumed_input_id")).unwrap_or(0L)
   if last > self.last { self.last = last }
-  if read > self.read && prop(result,"active_turn") is Obj(_) {
+  // (what the station before wrote may be told of after MAR said how far it read: settled by what is in it, not by a step)
+  if taken_up || prop(result,"active_turn") is Obj(_) {
     let mut upto = 0
+    // (the station's own reminder, which has no number)
+    let mut own = false
     let done : Array[Int64] = []
     for id in batches.keys() {
       if id <= read {
         if batches[id] > upto { upto = batches[id] }
+        if batches[id] == 0 { own = true }
         done.push(id)
       }
     }
     for id in done { let _ = batches.remove(id) }
-    if upto > 0 {
-      self.read = read
-      if !input.receipt(upto, BatchReceipt::Through) { return Err("station stopped") }
+    if own || upto > 0 {
+      if read > self.read { self.read = read }
+      if own && !input.receipt(0, BatchReceipt::Through) { return Err("station stopped") }
+      if upto > 0 && !input.receipt(upto, BatchReceipt::Through) { return Err("station stopped") }
       return Ok(())
     }
   }
@@ -87,13 +147,19 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
   let p = self.p
   let input = t.input
   let follow = t.prompt == "" && !input.compact
-  let setup = mar_json(t.mar.unwrap_or(""))
+  let given = mar_json(t.mar.unwrap_or(""))
+  let by_default = prop(given,FAST_BY_DEFAULT) is Bool(true)
+  let setup = without_key(given,FAST_BY_DEFAULT)
   let exec = prop(setup,"execution")
-  let settings = crypto::sha256_hex(b::json_stringify(b::json_arr([
+  let bound = [
     prop(exec,"model"),prop(exec,"protocol"),prop(exec,"thinking"),prop(setup,"context_cap"),prop(setup,"mcp_servers"),
     prop(setup,"system_prompt"),prop(setup,"text_only"),prop(setup,"no_local_tools"),prop(setup,"host_isolated"),
     prop(exec,"base_url"),prop(exec,"auth"),prop(exec,"headers"),
-  ])).to_bytes())
+  ]
+  // (only where it says one, so a session at standard is known by the digest it was left with)
+  let fast = field(exec,"service_tier") != ""
+  if fast { bound.push(prop(exec,"service_tier")) }
+  let settings = crypto::sha256_hex(b::json_stringify(b::json_arr(bound)).to_bytes())
   let cold = !p.opened && input.resume != ""
   let refresh = cold || (p.opened && settings != self.settings)
   if !follow && field(exec,"profile_id") != self.profile { return Err("MAR requires an admitted profile") }
@@ -111,6 +177,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
   let mut check = ""
   let mut cancelled = false
   let batches : Map[Int64, Int] = Map::new()
+  if follow { match taken_first(input) { Some(raw) => { let _ = mar_marks_taken(batches,raw) }; None => () } }
   let mut seq = 0
   let mut ready = false
   let deadline = clock_monotonic_us() + BRIDGE_HANDSHAKE_TIMEOUT_US
@@ -124,13 +191,16 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
       }
       if !cancelled && pending == "" {
         if input.inbox.receive() is Some(raw) {
-          if (self.background)() {
-            let _ = self.rpc("background_tools",b::json_obj([("host_turn_id",b::json_str(self.parser.host))]))?
+          if mar_marks_taken(batches,raw) {
+            if check == "" { check = self.rpc("status",b::json_obj([]))? }
+            continue
           }
+          // (alone: MAR ends its turn's wait for a command as a message comes, and the command goes on in the background.
+          // Asked for that first, `background_tools`, it went on with its model before it had the message)
           let (next, line) = unpack_steer(raw)
           seq = next
-          pending = self.send_input("steer",bridge_prompt_text(line)?)?
-          if seq > 0 { batches.set(self.last, seq) }
+          pending = self.send_input("steer",bridge_prompt_text(line)?,mark=steer_mark(raw))?
+          batches.set(self.last, seq)
         }
       }
     }
@@ -155,7 +225,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
             if !matches_null(prop(reply,"error")) { return Err("MAR refused the session request") }
             let result = prop(reply,"result")
             if id == initial || id == check {
-              self.status(input,result,batches)?
+              self.status(input,result,batches,taken_up=follow)?
               if id == check { check = "" } else {
                 initial = ""
                 let active = field(prop(result,"active_turn"),"host_turn_id")
@@ -166,6 +236,12 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
                   self.parser.busy = true
                   ready = true
                 } else if active != "" { return Err("MAR already has a running turn") }
+                else if fast && !input.compact && (p.taken || !by_default) && !mar_runs_fast(field(result,"runtime_version")) {
+                  // (one taken up from the process before is ended and the turn given to this station's own; there a Fast
+                  // no one asked this chat for runs at standard, as such a MAR does)
+                  let old = host_upkeep::words_at(input.data).tr("station.mar.fastTooOld",[("version",MAR_FAST)])
+                  return Err(if p.taken { ACP_LENT_REOPEN + old } else { old })
+                }
                 else if refresh {
                   let binding = prop(result,"binding")
                   let changed = field(exec,"model") != field(binding,"model") || field(exec,"protocol") != field(binding,"protocol")
@@ -181,7 +257,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
             } else if id == pending {
               pending = ""
               if prop(result,"accepted") is Bool(true) {
-                if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
+                if !input.receipt(seq, BatchReceipt::Took(self.last.to_string())) { return Err("station stopped") }
                 p.opening = false
                 ready = true
               } else if ready && field(result,"code") == "not_running" {
@@ -194,7 +270,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
             // includes a terminal event even if the runner dropped it.
             continue
           }
-          let (events,wake) = self.parser.line(frame)
+          let (events,wake) = self.parser.line(frame,separate_receipts=true)
           if self.parser.closed { return Err("MAR protocol error") }
           if wake && id == "" && check == "" { check = self.rpc("status",b::json_obj([]))? }
           if bridge_emit_events(input,events,[])? is Some(outcome) {
@@ -206,7 +282,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
             self.lease = mar_lease(self.profile,t.mar)
             self.parser.host = input.turn
             let _ = self.parser.prompted()
-            pending = if input.compact { self.send_input("compact","")? } else { self.send_input("prompt",bridge_prompt_text(t.prompt)?)? }
+            pending = if input.compact { self.send_input("compact","")? } else { self.send_input("prompt",bridge_prompt_text(t.prompt)?,mark=input.mark)? }
           }
         }
         (p.io.consumed)(taken)
@@ -216,7 +292,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
   Err("station stopped")
 }
 
-fn mar_agent(w : World, io : AgentIo, taken : Bool, runner : String, snap : String, first : RunnerInput, profile : String, cwd : String, stop : host_runtime::CancelToken) -> Result[WarmAgent,String] {
+fn mar_agent(w : World, io : AgentIo, taken : Bool, runner : String, snap : String, first : RunnerInput, profile : String, cwd : String, stop : host_runtime::CancelToken, mark~ : (String) -> Unit = fn(_ : String) -> Unit { () }) -> Result[WarmAgent,String] {
   let p = BridgeProcess::new(io,taken)
   let saved = mar_json(snap)
   let named = field(saved,"id")
@@ -227,8 +303,7 @@ fn mar_agent(w : World, io : AgentIo, taken : Bool, runner : String, snap : Stri
   let parser = parse_mar::Session::new(state.get("turn"),state.get("live"))
   parser.id = p.session
   let link = MarLink::{p,parser,profile,cwd,revision:json_int64_field(saved,"config_revision"),last:0L,read:0L,
-    lease:d::external_credential_lease(profile),settings:field(saved,"settings"),
-    background: fn() -> Bool { message_first(w,first.data,profile) }}
+    lease:d::external_credential_lease(profile),settings:field(saved,"settings"),mark}
   let expired = fn() -> Bool { d::credential_lease_expired(link.lease,clock_now_ms(w),0L) }
   Ok(WarmAgent::{ idle: None, bg: None,
     turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { link.exchange(t,stop,fk) },

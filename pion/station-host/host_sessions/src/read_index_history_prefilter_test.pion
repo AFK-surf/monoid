@@ -365,6 +365,20 @@ test "read_index_history_prefilter: a transcript of 1 MiB gets a block filter al
     }
   }
 
+  // Seed a superseded small-bloom row for rs1.jsonl; real step_history_prefilter (Built + flush) must delete it.
+  let idx_dir = builders_search::history_bloom_dir_for_db(db_path)
+  rfl_expect(station_sys::mkdir_p(idx_dir), "mkdir idx_dir")
+  let rs1_path = dir + "/prof/projects/-w-s/rs1.jsonl"
+  let st_old = builders_search::HistFileStamp::{ is_zst: false, size: 120L, ino: 2L, mtime_ms: 1000L, mtime_nsec: 0, ctime_ms: 1000L, ctime_nsec: 0 }
+  rfl_expect(
+    builders_search::persist_history_prefilter_batch(
+      idx_dir,
+      [builders_search::HistPrefilterSnapshot::{ path: rs1_path, stamp: st_old, bits: Bytes::new(512) }],
+      1000L,
+    ) is Ok(1),
+    "seed superseded rs1 bloom row",
+  )
+
   // Found with no filter; the background makes each its own kind.
   rfl_expect(rip_num(search("absent_everywhere"), "prefilterMissNone") == 2L, "no filter yet")
   let st = HistoryPrefilterWorkerState::new()
@@ -373,6 +387,22 @@ test "read_index_history_prefilter: a transcript of 1 MiB gets a block filter al
   rfl_expect(steps == 3, "one file a step: " + steps.to_string())
   rfl_expect(builders_search::block_filter_stats().entries == 1 && builders_search::history_prefilter_stats().entries == 1, "one of each kind")
   // (whether so short a search has the time to read a block is the clock's to say; that there is a filter is not)
+  // Confirm real step_history_prefilter Built + flush removed rs1.jsonl from SQLite without disturbing in-memory cache.
+  let cdb = match sql_db::Db::attach_isolated(builders_search::history_bloom_db_path(idx_dir), wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach bloom db: " + e.message)
+  }
+  let mut rs1_cnt = -1L
+  let _ = cdb.each_row_args(
+    "SELECT COUNT(*) FROM bloom_entries WHERE path = ?1",
+    [sql_db::SqlArg::Str(rs1_path)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      match cur.strict_i64(0) { Some(v) => rs1_cnt = v; None => () }
+    },
+  )
+  cdb.close()
+  rfl_expect(rs1_cnt == 0L, "real step_history_prefilter Built+flush deleted rs1 row: rs1=" + rs1_cnt.to_string())
+
   let both_have_one = fn(hs : base_codec::Json) -> Bool {
     rip_num(hs, "prefilterMissNone") == 0L && rip_num(hs, "prefilterMissChanged") == 0L && rip_num(hs, "prefilterMissMaybe") == 0L &&
     rip_num(hs, "prefilterSkips") >= 1L && rip_num(hs, "prefilterSkips") + rip_num(hs, "prefilterMissBudget") == 2L
@@ -407,6 +437,80 @@ test "read_index_history_prefilter: a transcript of 1 MiB gets a block filter al
   rfl_expect(told, "the load is told")
   db.close()
   host_native::release_shell()
+  rip_cleanup(dir)
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+  builders_search::clear_block_filters()
+}
+
+test "read_index_history_prefilter: NoRoom logs in noRoom (not skipped) and flush_staged clears removed_small_paths" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+  builders_search::clear_block_filters()
+  let dir = rip_tmp("noroom")
+  let db_path = dir + "/stillfail.db"
+  let index_dir = builders_search::history_bloom_dir_for_db(db_path)
+  debug_assert(station_sys::mkdir_p(index_dir), "mkdir index_dir")
+
+  // Seed history-bloom-v1.db with a small row and a row that will be listed in removed_small_paths.
+  let st_keep = builders_search::HistFileStamp::{
+    is_zst: false, size: 120L, ino: 1L, mtime_ms: 10000L, mtime_nsec: 0, ctime_ms: 10000L, ctime_nsec: 0,
+  }
+  let st_drop = builders_search::HistFileStamp::{
+    is_zst: false, size: 120L, ino: 2L, mtime_ms: 10000L, mtime_nsec: 0, ctime_ms: 10000L, ctime_nsec: 0,
+  }
+  debug_assert(
+    builders_search::persist_history_prefilter_batch(
+      index_dir,
+      [
+        builders_search::HistPrefilterSnapshot::{ path: "/keep.jsonl", stamp: st_keep, bits: Bytes::new(512) },
+        builders_search::HistPrefilterSnapshot::{ path: "/upgraded.jsonl", stamp: st_drop, bits: Bytes::new(512) },
+      ],
+      1000L,
+    ) is Ok(2),
+    "seed bloom db",
+  )
+
+  let logs : Array[String] = []
+  let cap_log = fn(line : String) -> Unit { logs.push(line) }
+  let worker_state = HistoryPrefilterWorkerState::new()
+  worker_state.removed_small_paths.push("/upgraded.jsonl")
+  worker_state.no_room_count = 3
+  worker_state.skipped_count = 1
+  debug_assert(
+    worker_state.flush_staged(index_dir, 2000L, fn() -> Int64 { clock_monotonic_us() }, None, Some(cap_log), "summary"),
+    "flush_staged with removed_small_paths",
+  )
+  debug_assert(worker_state.removed_small_paths.length() == 0, "removed_small_paths cleared")
+  let mut saw_noroom = false
+  for line in logs {
+    if line.contains("noRoom=3") && line.contains("skipped=1") {
+      saw_noroom = true
+    }
+  }
+  debug_assert(saw_noroom, "expected noRoom=3 skipped=1 in warm log")
+
+  builders_search::clear_history_prefilter_cache()
+  let hs = builders_search::hydrate_history_prefilter_from_disk(index_dir)
+  debug_assert(hs.loaded == 1 && hs.skipped == 0, "upgraded row deleted from db: loaded=" + hs.loaded.to_string())
+
+  // Missing DB with only removed_small_paths must stay 0-IO, not create DB, and preserve consecutive_backoffs.
+  let empty_dir = dir + "/no_db_yet"
+  worker_state.removed_small_paths.push("/x.jsonl")
+  worker_state.consecutive_backoffs = 2
+  worker_state.backoff_until_ms = 9999L
+  worker_state.warmed_count = 0
+  worker_state.skipped_count = 0
+  worker_state.no_room_count = 0
+  debug_assert(
+    worker_state.flush_staged(empty_dir, 3000L, fn() -> Int64 { clock_monotonic_us() }, None, Some(cap_log), "summary"),
+    "flush_staged on missing dir",
+  )
+  debug_assert(sql_db::file_id_of(builders_search::history_bloom_db_path(empty_dir)).is_none(), "must not create DB")
+  debug_assert(worker_state.consecutive_backoffs == 2 && worker_state.backoff_until_ms == 9999L, "pure-delete Ok must not reset backoff")
+
   rip_cleanup(dir)
   builders_search::clear_history_prefilter_cache()
   builders_search::clear_history_prefilter_warm_queue()

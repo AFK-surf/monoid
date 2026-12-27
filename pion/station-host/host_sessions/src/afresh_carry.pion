@@ -370,6 +370,7 @@ fn resume_rate_limit_switch(
           box: owner.box,
           stop: owner.stop,
         })) {
+          requeue_steered_on_switch(db, owner, key, run.turn, "", run.prompt.trim() != "")
           owner.failover.pending_afresh_carry.set(key, (to_id, pending))
           return true
         }
@@ -378,7 +379,12 @@ fn resume_rate_limit_switch(
     }
   }
   let prompt = if stopped.length() > 0 { noted_prompt(base_prompt, background_stopped_note(stopped, [])) } else { base_prompt }
-  resume_failover(w_opt, group_opt, engine, db, owner, key, PendingFailover::{ ..pending, prompt }, now_ms).is_ok()
+  if resume_failover(w_opt, group_opt, engine, db, owner, key, PendingFailover::{ ..pending, prompt }, now_ms).is_ok() {
+    requeue_steered_on_switch(db, owner, key, run.turn, "", run.prompt.trim() != "")
+    true
+  } else {
+    false
+  }
 }
 
 /// Actor-side completion handler for `Request::SubagentsCarried`: launches the deferred failover

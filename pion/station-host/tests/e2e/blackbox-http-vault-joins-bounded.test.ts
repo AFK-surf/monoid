@@ -9,9 +9,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type Entry, entryHash, signedBytes as lockBytes } from "../../../../shared/lock.ts";
-import { TAG, newBoxPair, signedBytes, type BoxCert, type JoinAsk, type JoinDismiss, type Vault } from "../../../../station/src/vault/crypto.ts";
-import { VaultStore } from "../../../../station/src/vault/store.ts";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { TAG, newBoxPair, signedBytes, type BoxCert, type JoinAsk, type JoinDismiss, type Vault } from "../../../../station/test/support/vault/crypto.ts";
+import { VaultStore } from "../../../../station/test/support/vault/store.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 

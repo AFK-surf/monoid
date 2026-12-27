@@ -244,7 +244,7 @@ fn b6c2a_rr_run_sqlite_failure_stage(stage : String) -> Unit {
   fdb.full = true
   push_ev(5)
   if stage == "COMMIT" {
-    b6c2a_rr_pump(rt, 2000, step=50)
+    b6c2a_rr_pump(rt, 4000, step=50)
     core.drain_station_observations()
     let _ = rt.run_ready()
   }
@@ -263,10 +263,11 @@ fn b6c2a_rr_run_sqlite_failure_stage(stage : String) -> Unit {
   b6c2a_rr_must(stream_paths[stream_paths.length() - 1].contains("since=abcdef.4"), stage + ": reopened with since=abcdef.4")
   push_ev(5)
   b6c2a_rr_must(fdb.inner.entry_count(st, 7) == 2, stage + ": entries 4 and 5 both held")
-  b6c2a_rr_must(store::heard_read(db, "ws", st) == Some("abcdef.5"), stage + ": heard advanced to abcdef.5")
+  b6c2a_rr_must(core.events.cursor.since() == Some("abcdef.5"), stage + ": live cursor advanced to abcdef.5")
 
   core.stop()
   let _ = rt.run_ready()
+  b6c2a_rr_must(store::heard_read(db, "ws", st) == Some("abcdef.5"), stage + ": heard advanced to abcdef.5 on stop")
 }
 
 test "b6c2a reconnect-recovery [1]: a lost event is read again in the same app after SQLite fails at BEGIN IMMEDIATE, statement, and COMMIT" {
@@ -363,10 +364,11 @@ test "b6c2a reconnect-recovery [2]: a replay that fills SQLite again backs off (
   b6c2a_rr_must(stream_paths.length() == before + 2, "second replay opened at 2000ms")
   send_big()
   b6c2a_rr_must(fdb.inner.entry_count(st, 7) == 2, "large message 5 kept after room increased")
-  b6c2a_rr_must(store::heard_read(db, "ws", st) == Some("abcdef.5"), "heard advanced to abcdef.5")
+  b6c2a_rr_must(core.events.cursor.since() == Some("abcdef.5"), "live cursor advanced to abcdef.5")
 
   core.stop()
   let _ = rt.run_ready()
+  b6c2a_rr_must(store::heard_read(db, "ws", st) == Some("abcdef.5"), "heard advanced to abcdef.5 on stop")
 }
 
 test "b6c2a reconnect-recovery [3]: a snapshot held open before a rollback does not hold the recovery snapshot back" {
@@ -442,7 +444,7 @@ test "b6c2a reconnect-recovery [3]: a snapshot held open before a rollback does 
     None => ()
   }
   b6c2a_rr_pump(rt, 20, step=10)
-  b6c2a_rr_pump(rt, 2000, step=50)
+  b6c2a_rr_pump(rt, 4000, step=50)
   core.drain_station_observations()
   let _ = rt.run_ready()
   fdb.full = false
@@ -668,10 +670,12 @@ test "b6c2a reconnect-recovery [7],[8]: incomplete fresh read (held across resta
     None => ()
   }
   b6c2a_rr_pump(rt, 100)
-  b6c2a_rr_must(store::heard_read(db, "ws", st) == Some("abcdef.61"), "[8] full snapshot succeeded and persisted abcdef.61")
+  b6c2a_rr_must(store::heard_read(db, "ws", st) == Some("abcdef.60"), "[8] full snapshot succeeded and persisted abcdef.60")
+  b6c2a_rr_must(core2.events.cursor.since() == Some("abcdef.61"), "[8] live cursor advanced to abcdef.61")
 
   core2.stop()
   let _ = rt.run_ready()
+  b6c2a_rr_must(store::heard_read(db, "ws", st) == Some("abcdef.61"), "[8] stop flushed throttled abcdef.61")
 }
 
 fn b6c2a_rr_link(core : ClientCore, st : String) -> StationLinkSeen {

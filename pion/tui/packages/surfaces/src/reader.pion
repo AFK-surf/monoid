@@ -5,13 +5,22 @@ import "tui_words"
 
 let read_page_size : Int64 = 262144L
 
+// A character belongs to the section containing its first byte. Advance both
+// ends past its continuation bytes, keeping the read offsets on a fixed grid.
+fn reader_boundary(data : Bytes, at : Int) -> Int {
+  let mut i = at
+  while i < data.length() && i < at + 3 && (data[i].to_int() & 0xC0) == 0x80 { i += 1 }
+  i
+}
+
 pub struct DriveReader {
   place : DrivePlace
   doc : Document
   size : Int64
   mtime : codec::Json
   mut offset : Int64
-  mut length : Int
+  mut start : Int64
+  mut more : Bool
   mut request : Int
   mut error : String
 }
@@ -19,13 +28,15 @@ pub struct DriveReader {
 pub fn DriveReader::new(place : DrivePlace, size : Int64, mtime : codec::Json) -> DriveReader {
   let doc = Document::new("")
   doc.path = place.path
-  DriveReader::{ place, doc, size, mtime, offset: 0L, length: 0, request: 0, error: "" }
+  DriveReader::{ place, doc, size, mtime, offset: 0L, start: 0L, more: false, request: 0, error: "" }
 }
 
 pub fn DriveReader::open(self : DriveReader) -> SurfaceEffect {
   let params = self.place.params()
   let left = self.size - self.offset
-  let count = if left <= 0L && self.size >= 0L { 0L } else if self.size < 0L || left > read_page_size { read_page_size } else { left }
+  // Up to three bytes finish the last character. A fourth tells us if another section exists.
+  let limit = read_page_size + 4L
+  let count = if left <= 0L && self.size >= 0L { 0L } else if self.size < 0L || left > limit { limit } else { left }
   params.push(("offset", num64(self.offset)))
   params.push(("length", num64(count)))
   if !(self.mtime is codec::Json::Null) { params.push(("mtime", self.mtime)) }
@@ -45,9 +56,12 @@ pub fn DriveReader::answered(self : DriveReader, ticket : String, value : codec:
   if ticket != "drive-page:" + request { return [] }
   self.error = failed
   if failed != "" { return [] }
-  let contents = match bytes { Some(data) => data; None => Bytes::new(0) }
-  self.length = contents.length()
-  let contents = contents.to_string()
+  let data = match bytes { Some(chunk) => chunk; None => Bytes::new(0) }
+  let begin = reader_boundary(data, 0)
+  let end = reader_boundary(data, min(data.length(), read_page_size.to_int()))
+  self.start = self.offset + begin.to_int64()
+  self.more = end < data.length()
+  let contents = data.slice(begin, end).to_string()
   self.doc.replace(contents, 1)
   let lang = code_language(self.place.path)
   if lang == "" || contents == "" { return [] }
@@ -58,8 +72,8 @@ pub fn DriveReader::handle(self : DriveReader, event : input::Event, rows : Int)
   let (code, mod) = key(event)
   if !self.doc.editing_search && mod == 0 {
     let at = self.offset
-    if code == 93 && self.length > 0 && (at + self.length.to_int64() < self.size || (self.size < 0L && self.length.to_int64() == read_page_size)) {
-      self.offset = at + self.length.to_int64()
+    if code == 93 && self.more {
+      self.offset = at + read_page_size
     } else if code == 91 && at > 0L {
       self.offset = if at > read_page_size { at - read_page_size } else { 0L }
     } else if code == 121 {
@@ -67,6 +81,9 @@ pub fn DriveReader::handle(self : DriveReader, event : input::Event, rows : Int)
     }
     if self.offset != at {
       self.request = self.request + 1
+      self.start = self.offset
+      // Allow another ] while loading if even a split character cannot reach EOF.
+      self.more = self.size - self.offset > read_page_size + 3L
       self.doc.replace("", 1)
       return [self.open()]
     }
@@ -78,7 +95,8 @@ pub fn DriveReader::render(self : DriveReader, buf : cellbuf::ScreenBuf, rect : 
   self.doc.title = tui_words::tr("tui.ui.reader.title")
   let atoms = [tui_words::tr("tui.ui.hint.readerScroll"), tui_words::tr("tui.ui.hint.search")]
   if self.offset > 0L {
-    atoms.push(tui_words::fill("tui.ui.reader.window", [("from", self.offset.to_string()), ("to", (self.offset + self.length.to_int64()).to_string())]))
+    let end = self.start + self.doc.content.length().to_int64()
+    atoms.push(tui_words::fill("tui.ui.reader.window", [("from", self.start.to_string()), ("to", end.to_string())]))
   }
   atoms.push(tui_words::tr("tui.ui.hint.readerSections"))
   atoms.push(tui_words::tr("tui.ui.hint.readerPath"))

@@ -146,6 +146,66 @@ fn writing_picture_drop(id : String) -> Unit {
 }
 
 ///|
+fn writing_drop_local(id : String, gen : Int) -> Unit {
+  guard gen == writings_gen.untracked() else { return }
+  let picture = collections::ordered_map_get_mapkey(writing_pictures, id)
+  writing_went.remove(id)
+  writing_stations.remove(id)
+  writing_seeds.remove(id)
+  writing_sizes.remove(id)
+  writing_unseen.remove(id)
+  writing_picture_drop(id)
+  sent_picture_drop("upload\u{1}" + id)
+  match picture {
+    Some(p) => sent_picture_let_go(p)
+    Option::None => ()
+  }
+}
+
+///|
+fn writing_drop_optimistic_id(w : Writing, id : String, quote : String) -> Unit {
+  if quote == "" {
+    let files = w.state.files.untracked()
+    let mut found = false
+    for f in files {
+      if settings::text(Some(f), "id") == id {
+        found = true
+        break
+      }
+    }
+    if found {
+      w.state.files.set(collections::arr_filter(files, fn(f) { settings::text(Some(f), "id") != id }))
+    }
+  } else {
+    let quotes = w.state.quotes.untracked()
+    let mut changed = false
+    let next = collections::arr_map(quotes, fn(q) {
+      match q {
+        .Object(m) if settings::text(Some(q), "id") == quote && settings::text(settings::field(Some(q), "own"), "id") == id => {
+          changed = true
+          let n = m.copy()
+          n.remove("own")
+          codec::Json::Object(n)
+        }
+        _ => q
+      }
+    })
+    if changed {
+      w.state.quotes.set(next)
+    }
+  }
+}
+
+///|
+fn add_error_text(e : codec::Json) -> String {
+  match settings::text(Some(e), "code") {
+    "auth_stale" => sf::t("core-misc.auth.stale")
+    "sql_error" | "bad_params" | "unsupported" => sf::t("android-misc.failed")
+    _ => dv_error(e)
+  }
+}
+
+///|
 // moved to 00_init_order.pion: writing_went
 
 ///|
@@ -248,6 +308,7 @@ pub fn writings_reset() -> Unit {
   writing_n.v = 0
   writing_recalled.clear()
   writing_taken_kept.clear()
+  writings_gen.set(writings_gen.untracked() + 1)
 }
 
 ///|
@@ -637,6 +698,8 @@ fn writing_act(src : Source, w : Writing, what : String, params : collections::O
           w.state.on_non_text_settled = Option::None
           let said = settings::text(Some(e), "message")
           settle_err = Some(if said != "" { said } else { sf::t("web-main.outside.changed") })
+        } else if what == "add" {
+          settle_err = Some(add_error_text(e))
         }
       }
     }
@@ -787,6 +850,7 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
     return
   }
   writing_n.v += 1
+  let gen = writings_gen.untracked()
   let id = "f" + upload_id(w.key + "\u{1}" + seed, writing_n.v)
   if picked {
     writing_seeds.set(id, seed)
@@ -862,6 +926,11 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
         }
       }))
     }
+  }, done=fn(r) {
+    if r is Err(_) {
+      writing_drop_optimistic_id(w, id, quote)
+      writing_drop_local(id, gen)
+    }
   }, bytes=bytes, moves=true)
 }
 
@@ -870,15 +939,18 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
 /// up to `station`, reading it from the host a part at a time as it goes (`composer.add` with `blob: {hostFile, size,
 /// type}`: still.fail's Android app's PickedFiles.kt); its tile the host's picture of it (a video's still).
 pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi::Picked) -> Unit {
-  // (the same file picked again, where the host has it: one tile, one upload)
+  // A staged Android share has no source URI. Its name and size alone cannot identify a repeat pick.
   let seed = held_seed(station, f)
-  if writing_has(w, seed) {
+  if f.src != "" && writing_has(w, seed) {
     release_held_file(src, f.held, f.name, f.size)
     return
   }
   writing_n.v += 1
+  let gen = writings_gen.untracked()
   let id = "f" + upload_id(w.key + "\u{1}held\u{1}" + station + "\u{1}" + f.name + "\u{1}\{dmath::format_double_shortest(f.size)}", writing_n.v)
-  writing_seeds.set(id, seed)
+  if f.src != "" {
+    writing_seeds.set(id, seed)
+  }
   let mut held_dims : Option[(Int, Int)] = Option::None
   match host_picture(f.name, f.src) {
     "" => ()
@@ -906,7 +978,16 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi
     Option::None => ()
   }
   shown_waiting(src, w, station, shown)
-  writing_act(src, w, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(pairs) }), show=fn(w) { w.state.files.set(collections::arr_concat(w.state.files.get(), [codec::Json::Object(shown)])) }, moves=true)
+  writing_act(src, w, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(pairs) }), show=fn(w) { w.state.files.set(collections::arr_concat(w.state.files.get(), [codec::Json::Object(shown)])) }, done=fn(r) {
+    if r is Err(e) {
+      writing_drop_optimistic_id(w, id, "")
+      writing_drop_local(id, gen)
+      let code = settings::text(Some(e), "code")
+      if code == "core_restarted" || code == "auth_stale" {
+        release_held_file(src, f.held, f.name, f.size)
+      }
+    }
+  }, moves=true)
 }
 
 ///|
@@ -1024,8 +1105,15 @@ pub fn writing_drop(src : Source, d : Writing, station : String, dropped : Array
     }
     codec::Json::Object(one)
   })
+  let dropped_ids = collections::arr_map(files, fn(f) { settings::text(Some(f), "id") })
   writing_act(src, d, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array(files))]; collections::ordered_map_from_array(pairs) }), moves=true, show=fn(d) {
     d.state.files.set(collections::arr_concat(d.state.files.get(), files))
+  }, done=fn(r) {
+    if r is Err(_) {
+      for fid in dropped_ids {
+        writing_drop_optimistic_id(d, fid, "")
+      }
+    }
   })
 }
 
@@ -1905,7 +1993,7 @@ pub fn compose_mp4_size(b : Bytes) -> Option[(Int, Int)] {
         let mut h = 0L
         let mut turned = false
         match mp4_child(b, trak_start, trak_end, tag_tkhd) {
-          Some((ts, te)) if ts < te => {
+          Some((ts, te)) if ts < te && mp4_u8(b, ts) <= 1 => {
             let m = ts + (if mp4_u8(b, ts) == 1 { 52 } else { 40 })
             if m + 44 <= te {
               let a = mp4_be32_signed(b, m)
@@ -2006,9 +2094,23 @@ pub fn finder_by_station() -> Bool {
 /// Whether files from this machine's Finder let go on a chat of workspace `ws` are taken by where they are
 /// (finder_dragged): where this machine is a station of that workspace, which the chat's agent can read them from.
 /// Elsewhere they are read and sent as the chat's files (picked_files_into).
-pub fn finder_by_station_in(ws : String) -> Bool {
+pub fn finder_by_station_in(src : Source, ws : String) -> Bool {
+  finder_station_in(src, ws) is Some(_)
+}
+
+///|
+/// The host names only the first workspace. For another, use the address and name its own list gives
+/// this machine, never a path on the first workspace's station in a draft of the second.
+fn finder_station_in(src : Source, ws : String) -> Option[(String, String)] {
   let here = this_machine()
-  here != "" && ws != "" && settings::workspace_of(here) == ws
+  if here == "" || ws == "" { return None }
+  for s in station_marks(src, ws) {
+    if settings::workspace_of(s.address) == ws && same_machine(s.address, here) {
+      return Some((s.address, s.name))
+    }
+  }
+  // The host already confirms the first workspace even before its list arrives.
+  if settings::workspace_of(here) == ws { Some((here, "")) } else { None }
 }
 
 ///|
@@ -2026,26 +2128,9 @@ pub fn picked_files_into(chat : String, files : Array[hostapi::Picked]) -> Unit 
 /// Files from this machine's Finder let go on a chat (@ui.Ctx::paths_into), as a 文件 row of this machine's station
 /// carries them: each by its station and path, for the chat's message to name so or send as a file as it takes what is
 /// dragged in (prefs `dropFiles`, `dropAs`), the station reading it from where it is. None where this machine is no
-/// station (finder_by_station).
-pub fn finder_dragged(src : Source, paths : Array[ui::DroppedPath]) -> Array[Dragged] {
-  let station = this_machine()
-  if station == "" {
-    return []
-  }
-  let station_name = match dv_stations(src, settings::workspace_of(station)).0 {
-    Some(list) =>
-    {
-      let mut name = ""
-      for i in 0..<list.length() {
-        if list[i].station == station {
-          name = list[i].name
-          break
-        }
-      }
-      name
-    }
-    Option::None => ""
-  }
+/// station of the draft's workspace.
+pub fn finder_dragged(src : Source, ws : String, paths : Array[ui::DroppedPath]) -> Array[Dragged] {
+  guard finder_station_in(src, ws) is Some((station, station_name)) else { return [] }
   let station_name = if station_name != "" {
     station_name
   } else {

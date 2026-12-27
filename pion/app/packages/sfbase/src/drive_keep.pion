@@ -150,7 +150,7 @@ pub fn keep_bytes_now(name : String, mime : String, bytes : Bytes, way? : hostap
 pub fn drive_fetch(src : Source, station : String, root : String, path : String, part : (Bytes) -> Bool, done : (Option[codec::Json]) -> Unit, row? : String, listed? : Option[(Double, Double)]) -> Unit {
   let key = row.unwrap_or(dv_fetch_key(station, root, path))
   dv_fetches.put(key, 0)
-  let got : signals::Ref[Int] = signals::ref_new(0)
+  let got : signals::Ref[Int64] = signals::ref_new(0L)
   let root_ = root; let src_ = src; let station_ = station; ()
   drive_fetch_next(done, got, key, listed, part, path, root_, src_, station_)
 }
@@ -184,7 +184,17 @@ fn keep_now_with(name : String, mime : String, bytes : Bytes, on_kept : (String)
     Option::None => toast_later(failed)
   }
 }
-fn drive_fetch_next(done : (Option[codec::Json]) -> Unit, got : signals::Ref[Int], key : String, listed : Option[Option[(Double, Double)]], part : (Bytes) -> Bool, path : String, root : String, src : Source, station : String) -> Unit {
+///|
+/// Parse a non-negative finite byte total from a JSON `"total"` field as `Int64`, falling back to `fallback`.
+fn drive_total_bytes(answer : codec::Json, fallback : Int64) -> Int64 {
+  match settings::field(Some(answer), "total") {
+    Some(codec::Json::Number(n, _)) if n >= 0.0 && n <= 9007199254740991.0 => n.to_int64()
+    _ => fallback
+  }
+}
+
+///|
+fn drive_fetch_next(done : (Option[codec::Json]) -> Unit, got : signals::Ref[Int64], key : String, listed : Option[Option[(Double, Double)]], part : (Bytes) -> Bool, path : String, root : String, src : Source, station : String) -> Unit {
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path)), ("offset", codec::Json::Number(got.v.to_double(), Option::None)), ("length", codec::Json::Number(drive_part.to_double(), Option::None))])
   match listed {
     Some(Some((mtime, size))) => drive_keep(p, "file", mtime, size)
@@ -193,16 +203,17 @@ fn drive_fetch_next(done : (Option[codec::Json]) -> Unit, got : signals::Ref[Int
   (src.read_bytes)("drive.read", codec::Json::Object(p), fn(r) {
     match r {
       Ok((answer, bytes)) => {
-        let total = match settings::field(Some(answer), "total") {
-          Some(codec::Json::Number(n, _)) => n.to_int()
-          _ => got.v + bytes.length()
-        }
-        got.v += bytes.length()
-        dv_fetches.put(key, if total > 0 {
-          (got.v.to_double() * 100.0 / total.to_double()).to_int()
+        let next_got = got.v + bytes.length().to_int64()
+        let total = drive_total_bytes(answer, next_got)
+        got.v = next_got
+        let pct = if total > 0L {
+          let ratio = got.v.to_double() * 100.0 / total.to_double()
+          let clamped = if ratio < 0.0 { 0.0 } else if ratio > 100.0 { 100.0 } else { ratio }
+          clamped.to_int()
         } else {
           0
-        })
+        }
+        dv_fetches.put(key, pct)
         let wanted = bytes.length() == 0 || part(bytes)
         if !wanted || bytes.length() == 0 || got.v >= total {
           dv_fetches.remove(key, loc="src/sfbase/drive_keep.pion@stillfail")

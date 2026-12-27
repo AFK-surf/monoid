@@ -222,3 +222,70 @@ test "open_watch: a request cancelled as it waits leaves no timer and no link lo
   ow_must(spans.length() == 1 && spans[0].attrs.join(" ") == "ms=2000 streams=0 outcome=left", "said as left")
   dw_close(net, client, server)
 }
+
+test "open_watch: an open past 5 s on a link that was kept says why" {
+  for why in ["full", "slept", "recent"] {
+    let net = SimNet::new()
+    let _ = net.relay(sim_r1, 20)
+    let spans : Array[OwSpan] = []
+    let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], trace=ow_trace(spans))
+    let peer = server.device_id()
+    let first = dw_open(net, client, peer)
+    let link = if why == "recent" {
+      net.take_room(first)
+      let _ = ow_ask(net, first)
+      net.rt.advance(5100)
+      dw_open(net, client, peer)
+    } else { first }
+    ow_must(link.usable(), "a link stands")
+    spans.clear()
+    if why == "full" { for _ in 0..<open_own_full { let _ = link.stream_began() } }
+    net.take_room(link)
+    let ask = ow_ask(net, link)
+    if why == "slept" {
+      net.rt.advance(4900)
+      link.judge_openings(net.rt.now() - 1100L)
+    }
+    net.rt.advance(if why == "slept" { 200 } else { 5100 })
+    ow_must(link.usable() && !ask.failed, why + ": kept")
+    ask.fiber[0].interrupt()
+    net.rt.advance(10)
+    let streams = if why == "full" { open_own_full } else { 0 }
+    let said = "ms=5100 streams=" + streams.to_string() + " outcome=left kept=" + why
+    ow_must(spans.length() == 1 && spans[0].attrs.join(" ") == said, why + ": " + spans[0].attrs.join(" "))
+    dw_close(net, client, server)
+  }
+}
+
+test "open_watch: why a link was kept is said of the opens that waited then alone, and never of one replaced" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let spans : Array[OwSpan] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], trace=ow_trace(spans))
+  let peer = server.device_id()
+  let link = dw_open(net, client, peer)
+  let held : Array[() -> Unit] = []
+  for _ in 0..<open_own_full { held.push(link.stream_began()) }
+  net.take_room(link)
+  let first = ow_ask(net, link)
+  net.rt.advance(10)
+  for end in held { end() }
+  net.rt.advance(10)
+  // (come after the link was full: nothing kept it on its account)
+  let second = ow_ask(net, link)
+  net.rt.advance(10)
+  first.fiber[0].interrupt()
+  net.rt.advance(4970)
+  second.fiber[0].interrupt()
+  net.rt.advance(10)
+  ow_must(spans.length() == 1 && !spans[0].attrs.join(" ").contains("kept"), "the second: no reason")
+  spans.clear()
+  // (kept once as the program slept, then taken for gone: replaced, and no reason beside it)
+  let last = ow_ask(net, link)
+  net.rt.advance(4900)
+  link.judge_openings(net.rt.now() - 1100L)
+  net.rt.advance(5100)
+  ow_must(last.failed && spans.length() == 1, "taken for gone at last")
+  ow_must(spans[0].attrs.join(" ").contains("outcome=replaced") && !spans[0].attrs.join(" ").contains("kept"), spans[0].attrs.join(" "))
+  dw_close(net, client, server)
+}

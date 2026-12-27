@@ -52,15 +52,21 @@ fn publish_profile(sess : RuntimeSession, profile : views::StoredAccount) -> Uni
       break
     }
   }
-  for i in 0..<sess.core.auth_store.accounts.length() {
-    let a = sess.core.auth_store.accounts[i]
-    if a.sub == profile.sub {
-      sess.core.auth_store.accounts[i] = views::StoredAccount::{ ..a, email: profile.email, name: profile.name, picture: profile.picture }
-      break
+  for s in all_slots(sess) {
+    if !s.stopped || physical_equal(s, sess) {
+      for i in 0..<s.core.auth_store.accounts.length() {
+        let a = s.core.auth_store.accounts[i]
+        if a.sub == profile.sub {
+          s.core.auth_store.accounts[i] = views::StoredAccount::{ ..a, email: profile.email, name: profile.name, picture: profile.picture }
+          break
+        }
+      }
+      if !s.stopped {
+        persist_accounts_doc(s.db, s.core)
+      }
     }
   }
-  sess.core.asks_accounts_said(runtime_account_pictures(sess))
-  persist_accounts_doc(sess.db, sess.core)
+  slot_dev(sess).core.asks_accounts_said(runtime_account_pictures(sess))
   emit_topic_refresh(sess, "accounts")
   let _ = drain_and_emit(sess)
 }

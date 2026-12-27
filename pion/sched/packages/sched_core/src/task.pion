@@ -68,9 +68,10 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
         let asked : Array[Int] = []
         let hw : Array[(Target, Option[Account])] = []
         for r in rows {
-          if self.task_hardware_fits(self.targets[r], tier, pools[bi], tols, cs) {
+          let t = self.targets[r]
+          if !has_str(self.req.excluded_targets, t.id) && self.task_hardware_fits(t, tier, pools[bi], tols, cs) {
             asked.push(r)
-            hw.push((self.targets[r], None))
+            hw.push((t, None))
           }
         }
         let said = self.hook_verdicts(tier, hw)
@@ -86,6 +87,7 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
       let ready : Array[Candidate] = []
       for r in rows {
         let t = self.targets[r]
+        let excluded = has_str(self.req.excluded_targets, t.id)
         match verdicts.get(r) {
           Some(why) => {
             self.refuse_by_plugin(tier, (t, None), why)
@@ -96,11 +98,15 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
         if fit_ids.contains(t.id) || !self.task_hardware_ok(t, tier, pools[bi], tols, cs) {
           continue
         }
-        fit.push(t)
-        fit_ids.set(t.id, true)
+        if !excluded {
+          fit.push(t)
+          fit_ids.set(t.id, true)
+        }
         let why = self.task_blocker(t)
         if why == "" {
-          ready.push(self.score(t, None, tier, scorers, tols, fair.penalty))
+          if !excluded {
+            ready.push(self.score(t, None, tier, scorers, tols, fair.penalty))
+          }
         } else {
           self.refuse(t.id, "", tier.name, blocker_code(why), why)
         }

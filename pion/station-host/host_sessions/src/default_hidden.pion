@@ -55,7 +55,7 @@ fn hide_new_rows(db : sql_db::Db, thread : Int64) -> Array[base_codec::Json] {
   if thread == 0L { return told }
   let t = sql_db::int64_to_json(thread)
   if asks_person(db, t) { return told }
-  match db.run("UPDATE threads SET default_hidden=1 WHERE id=?1 AND default_hidden=0", [t]) {
+  match db.run_outflow_thread("UPDATE threads SET default_hidden=1 WHERE id=?1 AND default_hidden=0", [t], thread) {
     Ok(n) if n > 0 => told.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", t)]))
     _ => ()
   }

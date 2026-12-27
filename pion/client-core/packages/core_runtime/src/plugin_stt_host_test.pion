@@ -278,6 +278,26 @@ test "stt host: a name is resolved once and the request goes to the address chec
   sth_must(net2.opened.length() == 0 && said2.ends == ["error:stt_unavailable"], "one loopback answer among public ones: refused whole")
 }
 
+test "stt host: a proxy that makes up each name's address is gone through, by a request and a socket over TLS" {
+  for ips in [["fc00::21", "198.18.0.21"], ["198.18.0.21", "10.0.0.1"], ["fc00::21"]] {
+    let good = ips.contains("198.18.0.21") && !ips.contains("10.0.0.1")
+    let net = SthNet::new()
+    net.turns.push(ips)
+    let said = SthSaid::{ heard: [], ends: [] }
+    let h = sth_host(stt_batch_manifest, stt_batch_wasm_b64, net, said)
+    h.begin("wav", 16000L, 1L, "", [])
+    h.audio(sth_pcm(64, 2), 10L)
+    h.end("commit", "")
+    let net2 = SthNet::new()
+    net2.turns.push(ips)
+    let said2 = SthSaid::{ heard: [], ends: [] }
+    let h2 = sth_host(stt_stream_manifest, stt_stream_wasm_b64, net2, said2)
+    h2.begin("pcm_s16le", 16000L, 1L, "", [])
+    let want : Array[String] = if good { ["198.18.0.21"] } else { [] }
+    sth_must(net.pinned == want && net2.pinned == want, ips.join(",") + ": " + net.pinned.join(",") + " / " + net2.pinned.join(","))
+  }
+}
+
 test "stt host: a session ended while its name resolves sends nothing" {
   let net = SthNet::new()
   net.hold = true
@@ -475,4 +495,187 @@ test "stt host: ws_send secretRef substitutes JSON-escaped secret without prefix
   // Inbound frame echoing the JSON-escaped secret is withheld.
   h.ws_frame(1L, "{\"type\":\"partial\",\"segment\":0,\"text\":\"" + escaped + "\"}", false)
   sth_must(said.heard.length() == 0, "escaped echo withheld")
+}
+
+fn sth_host_clock(text : String, b64 : String, net : SthNet, s : SthSaid, clock : () -> Int64) -> SttHost {
+  let bytes = sth_wasm(b64)
+  let m = sth_manifest(text)
+  let eff = match plugin_stt_check(crypto::sha256_hex(bytes), text, proto::full_grants(m), bytes, true) {
+    Ok(e) => e
+    Err(e) => panic("check: " + e)
+  }
+  match SttHost::open("stt-local-clock", eff, bytes, net.net(), proto::NetOpts::local([]), fn(_k, _h) { Some(STH_KEY) }, sth_events(s), clock) {
+    Ok(h) => h
+    Err(e) => panic("open: " + e)
+  }
+}
+
+test "stt host: batch commit at max duration and duplicate commit keep the upload alive" {
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let now : Array[Int64] = [1_790_000_000_000L]
+  let h = sth_host_clock(stt_batch_manifest, stt_batch_wasm_b64, net, said, fn() { now[0] })
+  h.begin("wav", 16000L, 1L, "en-US", [])
+  h.audio(sth_pcm(64, 1), 10L)
+  sth_must(h.next_due() == 1_790_000_300_000L, "max duration due: " + h.next_due().to_string())
+  now[0] = 1_790_000_300_000L
+  h.fire_due()
+  sth_must(net.asked.length() == 1 && !h.ended() && said.ends.length() == 0, "upload started on max duration")
+  sth_must(h.next_due() == -1L, "committing clears expired max duration: " + h.next_due().to_string())
+  h.fire_due()
+  h.end("commit", "audio/wav")
+  sth_must(!h.ended() && said.ends.length() == 0 && net.asked.length() == 1, "duplicate commit keeps upload alive: " + said.ends.join(","))
+  (net.answers[0])(Ok((200, [], "{\"text\":\"full five minutes\"}")))
+  sth_must(said.heard == ["0F:full five minutes"] && said.ends == ["commit"] && h.ended(), "transcript delivered and committed")
+}
+
+test "stt host: max duration while busy queues one commit and flush deadline ends even while busy" {
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let now : Array[Int64] = [1_790_000_000_000L]
+  let h = sth_host_clock(stt_stream_manifest, stt_stream_wasm_b64, net, said, fn() { now[0] })
+  h.begin("pcm_s16le", 16000L, 1L, "en-US", [])
+  sth_must(net.opens.length() == 1, "socket dialled")
+  now[0] = 1_790_000_300_000L
+  h.fire_due()
+  sth_must(h.next_due() == -1L, "committing clears expired max duration: " + h.next_due().to_string())
+  h.fire_due()
+  h.audio(sth_pcm(16, 1), 10L)
+  (net.opens[0])(Ok(9L))
+  sth_must(net.sent.length() == 1 && net.sent[0].1 == "{\"type\":\"finalize\"}" && !h.ended(), "one finalize sent after open: " + net.sent.length().to_string())
+  sth_must(h.next_due() == now[0] + 10_000L, "flush deadline set: " + h.next_due().to_string())
+  h.busy = true
+  now[0] = now[0] + 10_000L
+  h.fire_due()
+  sth_must(h.ended() && said.ends == ["commit"] && h.next_due() == -1L, "flush deadline finishes even while busy: " + said.ends.join(","))
+}
+
+fn sth_stream_open(id : String, net : SttNet, ev : SttHostEvents) -> SttHost {
+  let bytes = sth_wasm(stt_stream_wasm_b64)
+  let m = sth_manifest(stt_stream_manifest)
+  let eff = match plugin_stt_check(crypto::sha256_hex(bytes), stt_stream_manifest, proto::full_grants(m), bytes, true) {
+    Ok(e) => e
+    Err(e) => panic("check: " + e)
+  }
+  match SttHost::open(id, eff, bytes, net, proto::NetOpts::local([]), fn(_k, _h) { Some(STH_KEY) }, ev, fn() { 1_790_000_000_000L }) {
+    Ok(h) => h
+    Err(e) => panic("open: " + e)
+  }
+}
+
+test "stt host: socket drop during commit finalize drains queued final transcript" {
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let host_ref : Array[SttHost] = []
+  let base = net.net()
+  let hooked = SttNet::{
+    ..base,
+    ws_send: fn(c, payload, binary) {
+      let r = (base.ws_send)(c, payload, binary)
+      if !binary && payload == "{\"type\":\"finalize\"}" && host_ref.length() > 0 {
+        host_ref[0].ws_frame(c, "{\"type\":\"final\",\"segment\":0,\"text\":\"hello\"}", false)
+        host_ref[0].ws_dropped(c)
+      }
+      r
+    },
+  }
+  let h = sth_stream_open("stt-commit-drop", hooked, sth_events(said))
+  host_ref.push(h)
+  h.begin("pcm_s16le", 16000L, 1L, "en-US", [])
+  sth_must(net.opens.length() == 1, "socket dialled")
+  (net.opens[0])(Ok(9L))
+  h.end("commit", "")
+  host_ref.clear()
+  sth_must(said.heard == ["0F:hello"], "queued final transcript delivered: " + said.heard.join(","))
+  sth_must(said.ends == ["commit"] && h.ended(), "committed cleanly without stt_unavailable: " + said.ends.join(","))
+  // Control: dropping the last socket before commit still ends with stt_unavailable.
+  let net2 = SthNet::new()
+  let said2 = SthSaid::{ heard: [], ends: [] }
+  let h2 = sth_host(stt_stream_manifest, stt_stream_wasm_b64, net2, said2)
+  h2.begin("pcm_s16le", 16000L, 1L, "en-US", [])
+  (net2.opens[0])(Ok(10L))
+  h2.ws_dropped(10L)
+  sth_must(said2.ends == ["error:stt_unavailable"] && h2.ended(), "live drop still reports stt_unavailable: " + said2.ends.join(","))
+}
+
+test "stt host: socket drop while flushing busy frame drains queued final transcript" {
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let host_ref : Array[SttHost] = []
+  let ev_base = sth_events(said)
+  let ev = SttHostEvents::{
+    ..ev_base,
+    on_transcript: fn(seg, text, fin) {
+      (ev_base.on_transcript)(seg, text, fin)
+      if !fin && text == "he" && host_ref.length() > 0 {
+        host_ref[0].ws_frame(9L, "{\"type\":\"final\",\"segment\":0,\"text\":\"hello\"}", false)
+        host_ref[0].ws_dropped(9L)
+      }
+    },
+  }
+  let h = sth_stream_open("stt-flush-drop", net.net(), ev)
+  host_ref.push(h)
+  h.begin("pcm_s16le", 16000L, 1L, "en-US", [])
+  (net.opens[0])(Ok(9L))
+  h.end("commit", "")
+  sth_must(!h.ended() && said.ends.length() == 0, "flushing after finalize")
+  h.ws_frame(9L, "{\"type\":\"partial\",\"segment\":0,\"text\":\"he\"}", false)
+  host_ref.clear()
+  sth_must(said.heard == ["0p:he", "0F:hello"], "both partial and queued final delivered: " + said.heard.join(","))
+  sth_must(said.ends == ["commit"] && h.ended(), "committed after draining queue: " + said.ends.join(","))
+}
+
+test "stt host: socket drop while commit is queued behind busy op reports stt_unavailable" {
+  // Sub-case A: commit queued behind a busy OP_STT_AUDIO when the last socket drops unexpectedly.
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let host_ref : Array[SttHost] = []
+  let hooked = SttNet::{
+    ..net.net(),
+    ws_send: fn(conn, payload, bin) {
+      let r = (net.net().ws_send)(conn, payload, bin)
+      if bin && host_ref.length() > 0 {
+        host_ref[0].end("commit", "")
+        host_ref[0].ws_dropped(conn)
+      }
+      r
+    },
+  }
+  let h = sth_stream_open("stt-queued-commit-audio-drop", hooked, sth_events(said))
+  host_ref.push(h)
+  h.begin("pcm_s16le", 16000L, 1L, "en-US", [])
+  (net.opens[0])(Ok(9L))
+  h.audio("abc", 20L)
+  host_ref.clear()
+  sth_must(h.ended(), "session ended on socket drop while commit was queued behind audio")
+  sth_must(said.ends == ["error:stt_unavailable"], "queued commit behind busy audio reports stt_unavailable: " + said.ends.join(","))
+  let mut sent_finalize = false
+  for msg in net.sent {
+    if msg.1.contains("finalize") { sent_finalize = true }
+  }
+  sth_must(!sent_finalize, "finalize was never sent after socket dropped while commit was queued")
+
+  // Sub-case B: commit queued behind a busy OP_STT_WS_FRAME when the last socket drops unexpectedly.
+  let net2 = SthNet::new()
+  let said2 = SthSaid::{ heard: [], ends: [] }
+  let host_ref2 : Array[SttHost] = []
+  let ev_base = sth_events(said2)
+  let ev2 = SttHostEvents::{
+    ..ev_base,
+    on_transcript: fn(seg, text, fin) {
+      (ev_base.on_transcript)(seg, text, fin)
+      if !fin && text == "he" && host_ref2.length() > 0 {
+        host_ref2[0].end("commit", "")
+        host_ref2[0].ws_dropped(9L)
+      }
+    },
+  }
+  let h2 = sth_stream_open("stt-queued-commit-frame-drop", net2.net(), ev2)
+  host_ref2.push(h2)
+  h2.begin("pcm_s16le", 16000L, 1L, "en-US", [])
+  (net2.opens[0])(Ok(9L))
+  h2.ws_frame(9L, "{\"type\":\"partial\",\"segment\":0,\"text\":\"he\"}", false)
+  host_ref2.clear()
+  sth_must(h2.ended(), "session ended on socket drop while commit was queued behind frame")
+  sth_must(said2.ends == ["error:stt_unavailable"], "queued commit behind busy frame reports stt_unavailable: " + said2.ends.join(","))
 }

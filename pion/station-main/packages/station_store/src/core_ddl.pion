@@ -1,4 +1,5 @@
-// Core SQLite table and index DDL extracted from `schema.pion`.
+// Core SQLite table, index, and trigger DDL — single source of truth shared by `mesh_schema_ddl()`,
+// `core_schema_ddl()`, and `reconcile_core_schema()`.
 
 // A member's keyed message's answer, kept with the message (host_mesh member_once_store.pion), read by both stations as
 // they take a station up and before they write a keyed message, gone with its thread: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
@@ -11,6 +12,11 @@ pub let KEPT_WRITES_DDL : String = "CREATE TABLE IF NOT EXISTS kept_writes (view
 // Accounts whose allowance a turn ran into (host_sessions `failover_state.pion`, station `accounts.ts`), by account and
 // model group (`scope`, '' the whole account), kept across restarts and handovers; read by `until_at`.
 // `is_api`: 0 a subscription's limit, 1 an API key out of credits, 2 an administrator-managed plan's (`SPENT_KIND_ADMIN`).
+pub let PROFILE_SPENT_SCHEMA_OBJECTS : ImmArray[(String, String)] = [
+  ("table", "profile_spent"),
+  ("index", "profile_spent_until"),
+]
+
 pub let PROFILE_SPENT_DDL : String = "CREATE TABLE IF NOT EXISTS profile_spent (account TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', spent_at INTEGER NOT NULL, until_at INTEGER NOT NULL, strikes INTEGER NOT NULL DEFAULT 1, is_api INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, scope)) WITHOUT ROWID;CREATE INDEX IF NOT EXISTS profile_spent_until ON profile_spent(until_at);"
 
 // Per-person inbox triage state (dismissed alerts/failures and snoozed items; host_sessions `inbox_state.pion`,
@@ -20,15 +26,6 @@ pub let INBOX_STATE_DDL : String = "CREATE TABLE IF NOT EXISTS inbox_state (ws T
 // The emails each account came with here (host_sessions `account_emails.pion`, station `store/account-emails.ts`), kept
 // though the account's email changes. `first_at`, `last_at`: when seen with it, unix ms; 0: before the station kept when.
 pub let ACCOUNT_EMAILS_DDL : String = "CREATE TABLE IF NOT EXISTS account_emails (ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, cred_iat INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, shown TEXT NOT NULL DEFAULT '', PRIMARY KEY (ws, sub, email)) WITHOUT ROWID;"
-
-/// The table where there is none, else the columns one made before them lacks.
-pub fn ensure_account_emails(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  if !db.has_schema("table", "account_emails")? { return db.exec(ACCOUNT_EMAILS_DDL) }
-  for column in ["cred_iat INTEGER NOT NULL DEFAULT 0", "settled INTEGER NOT NULL DEFAULT 0", "shown TEXT NOT NULL DEFAULT ''"] {
-    if !db.has_column("account_emails", column.slice(0, column.index_of(" ")))? { let _ = db.exec("ALTER TABLE account_emails ADD COLUMN " + column)? }
-  }
-  Ok(())
-}
 
 pub let SIDEBAR_ORDERS_DDL : String = "CREATE TABLE IF NOT EXISTS sidebar_orders (ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub));"
 
@@ -49,6 +46,16 @@ pub let SESSION_READ_BACK_DDL : String = "CREATE TABLE IF NOT EXISTS session_rea
 // or more. A chat with no row stays on the station it is on unless a person moves it.
 pub let SESSION_STATIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;"
 
+// The deletions other stations are owed (`copy_deletions.pion`). A row's id is never given again: an answer names by it
+// what was asked.
+pub let COPY_DELETIONS_DDL : String = "CREATE TABLE IF NOT EXISTS copy_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, station TEXT NOT NULL DEFAULT '', session_key TEXT NOT NULL, session_created_at INTEGER NOT NULL, again INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '');"
+
+// Partial index over live non-empty session workspaces for process argument lookup (`#16705`).
+pub let SESSIONS_LIVE_WORKSPACE_DDL : String = "CREATE INDEX IF NOT EXISTS sessions_live_workspace ON sessions (workspace, key) WHERE archived_at IS NULL AND workspace <> '';"
+
+// Partial index over owed opener notifications for full-queue scans (no table lookup) and per-parent lookups.
+pub let OPENED_CHATS_OWED_DDL : String = "CREATE INDEX IF NOT EXISTS opened_chats_owed ON opened_chats (parent_station, parent, child_station, child) WHERE owed IS NOT NULL;"
+
 // Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
 pub let THREAD_MENTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS thread_mentions (viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread));"
 
@@ -56,12 +63,41 @@ pub let THREAD_MENTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS thread_mentio
 // promotion / re-enrollment survives a crash between `cloud.json` write and DB commit.
 pub let STATION_HOME_WS_DDL : String = "CREATE TABLE IF NOT EXISTS station_home_ws (id INTEGER PRIMARY KEY CHECK (id = 1), home TEXT NOT NULL, last_move TEXT NOT NULL DEFAULT '');"
 
+/// A card posted in a chat its connect hid shows it again for everyone (schema.ts `DEFAULT_HIDDEN_ASKED`, the same words).
+/// Included in `core_schema_ddl()` relying on SQLite not validating trigger column names at `CREATE TRIGGER` time;
+/// during v12 upgrades nothing may write rows to `entries` before `add_client_columns_and_merged` completes.
+pub let DEFAULT_HIDDEN_ASKED : String =
+"CREATE TRIGGER IF NOT EXISTS default_hidden_asked AFTER INSERT ON entries\n" +
+"WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) BEGIN\n" +
+"  UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;\nEND;"
+
 // Strictly monotonic AUTOINCREMENT sequence of ended declared turns resolved to their verified local thread_id.
 // Single invariant: `seq` advances ONLY when a turn's synced status content (`declared`, `ended_at`, `need`,
 // `wait_for`, `detail`, `thread`, `about_thread`, `session_key`) is newly recorded or genuinely changes —
 // NEVER on `DELETE` + `INSERT OR IGNORE` (cloud-archive eviction/restore) and NEVER on no-op `UPDATE`s.
 // Startup DDL is O(1): `turn_sync_seq_meta` records `(complete, last_rowid, end_rowid)` and reserves
 // `sqlite_sequence > end_rowid` so lazy batched backfill assigns `seq = turns.rowid` while live writes get `seq > end_rowid`.
+pub let TURN_SYNC_SEQ_SCHEMA_OBJECTS : ImmArray[(String, String)] = [
+  ("table", "turn_sync_seq"),
+  ("table", "turn_sync_seq_meta"),
+  ("index", "turn_sync_seq_thread"),
+  ("index", "turn_sync_seq_hist"),
+  ("index", "turn_sync_seq_session"),
+  ("trigger", "turn_sync_seq_ins"),
+  ("trigger", "turn_sync_seq_upd"),
+  ("trigger", "turn_sync_seq_join"),
+  ("trigger", "turn_sync_seq_home"),
+  ("trigger", "turn_sync_seq_home_upd"),
+]
+
+fn schema_objects_to_array(objs : ImmArray[(String, String)]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for o in objs {
+    out.push(o)
+  }
+  out
+}
+
 pub let TURN_SYNC_SEQ_DDL : String = "CREATE TABLE IF NOT EXISTS turn_sync_seq (seq INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL UNIQUE, thread_id INTEGER NOT NULL, session_key TEXT NOT NULL, ended_at INTEGER NOT NULL);" +
 "CREATE TABLE IF NOT EXISTS turn_sync_seq_meta (id INTEGER PRIMARY KEY CHECK (id = 1), complete INTEGER NOT NULL, last_rowid INTEGER NOT NULL DEFAULT 0, end_rowid INTEGER NOT NULL DEFAULT 0);" +
 "CREATE INDEX IF NOT EXISTS turn_sync_seq_thread ON turn_sync_seq (thread_id, seq);" +
@@ -76,296 +112,1737 @@ pub let TURN_SYNC_SEQ_DDL : String = "CREATE TABLE IF NOT EXISTS turn_sync_seq (
 "DELETE FROM turn_sync_seq WHERE turn_id = '__init__';" +
 "INSERT OR IGNORE INTO turn_sync_seq_meta (id, complete, last_rowid, end_rowid) SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM turns LIMIT 1) THEN 0 ELSE 1 END, 0, COALESCE((SELECT MAX(rowid) FROM turns), 0);"
 
-pub fn core_schema_ddl() -> String {
-  mesh_schema_ddl() +
-  "CREATE TABLE IF NOT EXISTS sessions (" +
-  "  key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, title TEXT, created_by TEXT," +
-  "  runtime TEXT NOT NULL, profile TEXT NOT NULL, profile_pinned INTEGER NOT NULL DEFAULT 0, profiles TEXT," +
-  "  model TEXT, effort TEXT, fast INTEGER, speed TEXT, tui INTEGER, afresh INTEGER, context INTEGER," +
-  "  context_before INTEGER, compactions INTEGER, runtime_session_id TEXT, workspace TEXT NOT NULL," +
-  "  token TEXT NOT NULL UNIQUE, running INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL," +
-  "  last_active_at INTEGER NOT NULL, archived_at INTEGER, archived_by TEXT, shown_at INTEGER," +
-  "  cwd TEXT, original_runtime TEXT, conv TEXT, told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER" +
-  ");" +
-  SESSION_COMPACTIONS_DDL +
-  SESSION_READ_BACK_DDL +
-  SESSION_STATIONS_DDL +
-  "CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;" +
-  "CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;" +
-  "CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;" +
-  "CREATE TABLE IF NOT EXISTS threads (" +
-  "  id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL," +
-  "  title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT," +
-  "  hidden_at INTEGER, hidden_by TEXT, shown_at INTEGER, auto_title TEXT, auto_title_n INTEGER," +
-  "  auto_title_changes INTEGER NOT NULL DEFAULT 0, links TEXT, project TEXT," +
-  "  project_locked INTEGER NOT NULL DEFAULT 0, auto_project INTEGER NOT NULL DEFAULT 1, tags TEXT, default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER, project_rev INTEGER NOT NULL DEFAULT 0," +
-  "  UNIQUE (surface, channel, thread_ts)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS thread_sessions (" +
-  "  thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL," +
-  "  left_at INTEGER, PRIMARY KEY (thread, session)" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS thread_sessions_session ON thread_sessions (session);" +
-  "CREATE TABLE IF NOT EXISTS slack_stops (" +
-  "  session TEXT NOT NULL, connect TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL," +
-  "  event_ts TEXT NOT NULL, turn_id TEXT, PRIMARY KEY (session, connect, channel, thread_ts)" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS threads_at ON threads (channel, thread_ts);" +
-  "CREATE TABLE IF NOT EXISTS entries (" +
-  "  thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT," +
-  "  author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT," +
-  "  declared TEXT, at INTEGER NOT NULL, client TEXT, profile TEXT, runtime TEXT, options TEXT," +
-  "  card TEXT, proposal TEXT, agent_identity TEXT, change TEXT, letter TEXT, notice TEXT, from_bot INTEGER, PRIMARY KEY (thread, n)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS proposal_outcomes (" +
-  "  thread INTEGER NOT NULL, n INTEGER NOT NULL, status TEXT NOT NULL, project TEXT," +
-  "  resolved_by TEXT NOT NULL, resolved_at INTEGER NOT NULL, info_note TEXT, info_refs TEXT," +
-  "  info_synced INTEGER NOT NULL DEFAULT 0, info_op_id TEXT, PRIMARY KEY (thread, n)" +
-  ");" +
-  "CREATE UNIQUE INDEX IF NOT EXISTS entries_ts ON entries (thread, ts) WHERE ts IS NOT NULL;" +
-  "CREATE INDEX IF NOT EXISTS entries_people_by_n ON entries (thread, n) WHERE author_kind = 'person' AND kind = 'message';" +
-  "CREATE TABLE IF NOT EXISTS deferred_files (" +
-  "  thread INTEGER NOT NULL, n INTEGER NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL," +
-  "  size INTEGER NOT NULL, url TEXT, ord INTEGER NOT NULL, resolved_at INTEGER," +
-  "  thumb_url TEXT, width INTEGER, height INTEGER, upload_name TEXT, PRIMARY KEY (thread, n, file_id)" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS deferred_files_by_id ON deferred_files (thread, file_id, n, ord);" +
-  "CREATE INDEX IF NOT EXISTS deferred_files_unresolved ON deferred_files (thread, n, ord) WHERE resolved_at IS NULL;" +
+struct CoreSchemaUnit {
+  objects : Array[(String, String)]
+  ddl : String
+  atomic : Bool
+  fatal_prefix : String
+}
+
+fn core_table(name : String, ddl : String) -> CoreSchemaUnit {
+  CoreSchemaUnit::{ objects: [("table", name)], ddl, atomic: false, fatal_prefix: "" }
+}
+
+fn core_table_fatal(name : String, ddl : String, fatal_prefix : String) -> CoreSchemaUnit {
+  CoreSchemaUnit::{ objects: [("table", name)], ddl, atomic: false, fatal_prefix }
+}
+
+// Large tables (`entries`, `usage`, `turns`) must NOT add synchronous startup core indexes here;
+// use background incremental backfill instead so restarts and hot handovers stay bounded.
+fn core_index(name : String, ddl : String) -> CoreSchemaUnit {
+  CoreSchemaUnit::{ objects: [("index", name)], ddl, atomic: false, fatal_prefix: "" }
+}
+
+fn core_trigger(name : String, ddl : String) -> CoreSchemaUnit {
+  CoreSchemaUnit::{ objects: [("trigger", name)], ddl, atomic: false, fatal_prefix: "" }
+}
+
+fn core_unit(objects : Array[(String, String)], ddl : String, atomic : Bool) -> CoreSchemaUnit {
+  CoreSchemaUnit::{ objects, ddl, atomic, fatal_prefix: "" }
+}
+
+fn core_unit_fatal(objects : Array[(String, String)], ddl : String, atomic : Bool, fatal_prefix : String) -> CoreSchemaUnit {
+  CoreSchemaUnit::{ objects, ddl, atomic, fatal_prefix }
+}
+
+fn unit_has_table(u : CoreSchemaUnit) -> Bool {
+  for o in u.objects {
+    if o.0 == "table" {
+      return true
+    }
+  }
+  false
+}
+
+fn concat_unit_ddl(units : Array[CoreSchemaUnit]) -> String {
+  let sb = StringBuilder::new()
+  for u in units {
+    sb.write_string(u.ddl)
+  }
+  sb.to_string()
+}
+
+fn mesh_schema_units() -> Array[CoreSchemaUnit] {
+  [
+    core_table(
+      "mesh_relay_tokens",
+      "CREATE TABLE IF NOT EXISTS mesh_relay_tokens (" +
+      "  hash TEXT PRIMARY KEY, scope TEXT NOT NULL, name TEXT NOT NULL," +
+      "  made_by TEXT NOT NULL, expires INTEGER NOT NULL" +
+      ");",
+    ),
+    core_index(
+      "mesh_relay_tokens_scope",
+      "CREATE INDEX IF NOT EXISTS mesh_relay_tokens_scope ON mesh_relay_tokens(scope, expires);",
+    ),
+    core_table(
+      "mesh_relay_registrations",
+      "CREATE TABLE IF NOT EXISTS mesh_relay_registrations (" +
+      "  scope TEXT NOT NULL, node TEXT NOT NULL, issuer TEXT NOT NULL," +
+      "  generation INTEGER NOT NULL, name TEXT NOT NULL, made_by TEXT NOT NULL," +
+      "  revoked INTEGER NOT NULL DEFAULT 0," +
+      "  PRIMARY KEY(scope, node)" +
+      ");",
+    ),
+    core_table(
+      "mesh_announcements",
+      "CREATE TABLE IF NOT EXISTS mesh_announcements (" +
+      "  scope TEXT NOT NULL, node TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, signature TEXT NOT NULL," +
+      "  PRIMARY KEY(scope, node)" +
+      ");",
+    ),
+    core_table(
+      "mesh_relay_records",
+      "CREATE TABLE IF NOT EXISTS mesh_relay_records (" +
+      "  scope TEXT NOT NULL, node TEXT NOT NULL, issuer TEXT NOT NULL, generation INTEGER NOT NULL," +
+      "  body TEXT NOT NULL, signature TEXT NOT NULL, PRIMARY KEY(scope, node)" +
+      ");",
+    ),
+  ]
+}
+
+/// DDL for mesh directory tables and indexes, derived from `mesh_schema_units()`.
+pub fn mesh_schema_ddl() -> String {
+  concat_unit_ddl(mesh_schema_units())
+}
+
+fn core_only_schema_units() -> Array[CoreSchemaUnit] {
+  let units : Array[CoreSchemaUnit] = []
+  units.push(
+    core_table(
+      "sessions",
+      "CREATE TABLE IF NOT EXISTS sessions (" +
+      "  key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, title TEXT, created_by TEXT," +
+      "  runtime TEXT NOT NULL, profile TEXT NOT NULL, profile_pinned INTEGER NOT NULL DEFAULT 0, profiles TEXT," +
+      "  model TEXT, effort TEXT, fast INTEGER, speed TEXT, tui INTEGER, afresh INTEGER, context INTEGER," +
+      "  context_before INTEGER, compactions INTEGER, runtime_session_id TEXT, workspace TEXT NOT NULL," +
+      "  token TEXT NOT NULL UNIQUE, running INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL," +
+      "  last_active_at INTEGER NOT NULL, archived_at INTEGER, archived_by TEXT, shown_at INTEGER," +
+      "  cwd TEXT, original_runtime TEXT, conv TEXT, told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER" +
+      ");",
+    ),
+  )
+  units.push(core_table_fatal("session_compactions", SESSION_COMPACTIONS_DDL, "schema"))
+  units.push(core_table("session_read_back", SESSION_READ_BACK_DDL))
+  units.push(core_table("session_stations", SESSION_STATIONS_DDL))
+  units.push(
+    core_index(
+      "sessions_live",
+      "CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;",
+    ),
+  )
+  units.push(
+    core_index(
+      "sessions_live_profile",
+      "CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;",
+    ),
+  )
+  units.push(core_index("sessions_live_workspace", SESSIONS_LIVE_WORKSPACE_DDL))
+  units.push(
+    core_index(
+      "sessions_running",
+      "CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;",
+    ),
+  )
+  units.push(
+    core_table(
+      "threads",
+      "CREATE TABLE IF NOT EXISTS threads (" +
+      "  id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL," +
+      "  title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT," +
+      "  hidden_at INTEGER, hidden_by TEXT, shown_at INTEGER, auto_title TEXT, auto_title_n INTEGER," +
+      "  auto_title_changes INTEGER NOT NULL DEFAULT 0, links TEXT, project TEXT," +
+      "  project_locked INTEGER NOT NULL DEFAULT 0, auto_project INTEGER NOT NULL DEFAULT 1, tags TEXT, default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER, project_rev INTEGER NOT NULL DEFAULT 0, agent_numbers TEXT," +
+      "  UNIQUE (surface, channel, thread_ts)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "thread_sessions",
+      "CREATE TABLE IF NOT EXISTS thread_sessions (" +
+      "  thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL," +
+      "  left_at INTEGER, PRIMARY KEY (thread, session)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "thread_sessions_session",
+      "CREATE INDEX IF NOT EXISTS thread_sessions_session ON thread_sessions (session);",
+    ),
+  )
+  units.push(
+    core_table(
+      "slack_stops",
+      "CREATE TABLE IF NOT EXISTS slack_stops (" +
+      "  session TEXT NOT NULL, connect TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL," +
+      "  event_ts TEXT NOT NULL, turn_id TEXT, PRIMARY KEY (session, connect, channel, thread_ts)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "threads_at",
+      "CREATE INDEX IF NOT EXISTS threads_at ON threads (channel, thread_ts);",
+    ),
+  )
+  units.push(
+    core_table(
+      "entries",
+      "CREATE TABLE IF NOT EXISTS entries (" +
+      "  thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT," +
+      "  author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT," +
+      "  declared TEXT, at INTEGER NOT NULL, client TEXT, profile TEXT, runtime TEXT, options TEXT," +
+      "  card TEXT, proposal TEXT, agent_identity TEXT, change TEXT, letter TEXT, notice TEXT, from_bot INTEGER, PRIMARY KEY (thread, n)" +
+      ");",
+    ),
+  )
+  units.push(core_trigger("default_hidden_asked", DEFAULT_HIDDEN_ASKED))
+  units.push(
+    core_table(
+      "proposal_outcomes",
+      "CREATE TABLE IF NOT EXISTS proposal_outcomes (" +
+      "  thread INTEGER NOT NULL, n INTEGER NOT NULL, status TEXT NOT NULL, project TEXT," +
+      "  resolved_by TEXT NOT NULL, resolved_at INTEGER NOT NULL, info_note TEXT, info_refs TEXT," +
+      "  info_synced INTEGER NOT NULL DEFAULT 0, info_op_id TEXT, PRIMARY KEY (thread, n)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "entries_ts",
+      "CREATE UNIQUE INDEX IF NOT EXISTS entries_ts ON entries (thread, ts) WHERE ts IS NOT NULL;",
+    ),
+  )
+  units.push(
+    core_index(
+      "entries_people_by_n",
+      "CREATE INDEX IF NOT EXISTS entries_people_by_n ON entries (thread, n) WHERE author_kind = 'person' AND kind = 'message';",
+    ),
+  )
+  units.push(
+    core_table(
+      "deferred_files",
+      "CREATE TABLE IF NOT EXISTS deferred_files (" +
+      "  thread INTEGER NOT NULL, n INTEGER NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL," +
+      "  size INTEGER NOT NULL, url TEXT, ord INTEGER NOT NULL, resolved_at INTEGER," +
+      "  thumb_url TEXT, width INTEGER, height INTEGER, upload_name TEXT, PRIMARY KEY (thread, n, file_id)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "deferred_files_by_id",
+      "CREATE INDEX IF NOT EXISTS deferred_files_by_id ON deferred_files (thread, file_id, n, ord);",
+    ),
+  )
+  units.push(
+    core_index(
+      "deferred_files_unresolved",
+      "CREATE INDEX IF NOT EXISTS deferred_files_unresolved ON deferred_files (thread, n, ord) WHERE resolved_at IS NULL;",
+    ),
+  )
   // deferred_files_by_upload_name and deferred_files_by_file_id are created in
   // add_remaining_columns_and_indexes after adding upload_name, so opening a pre-#9313 DB succeeds.
-  "CREATE TABLE IF NOT EXISTS downloaded_files (" +
-  "  scope TEXT NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL," +
-  "  path TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (scope, file_id)" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS downloaded_files_at ON downloaded_files (at);" +
-  "CREATE TABLE IF NOT EXISTS comma_router_once (" +
-  "  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, thread INTEGER NOT NULL," +
-  "  n INTEGER NOT NULL, at INTEGER NOT NULL, pending INTEGER NOT NULL" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS comma_router_once_age ON comma_router_once (at);" +
-  "CREATE INDEX IF NOT EXISTS comma_router_once_thread ON comma_router_once (thread);" +
-  "CREATE TABLE IF NOT EXISTS comma_router_once_targets (" +
-  "  id INTEGER NOT NULL, position INTEGER NOT NULL, session TEXT NOT NULL, PRIMARY KEY (id, position)" +
-  ") WITHOUT ROWID;" +
-  "CREATE INDEX IF NOT EXISTS comma_router_once_target_session ON comma_router_once_targets (session, id);" +
-  "CREATE TABLE IF NOT EXISTS comma_router_connects (" +
-  "  thread INTEGER NOT NULL, connect TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, connect)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS comma_task_participants (" +
-  "  thread INTEGER NOT NULL, connect TEXT NOT NULL, email TEXT NOT NULL, at INTEGER NOT NULL," +
-  "  PRIMARY KEY (thread, connect, email)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS deliveries (" +
-  "  thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER," +
-  "  PRIMARY KEY (thread, n, session)" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL;" +
-  "CREATE INDEX IF NOT EXISTS deliveries_session ON deliveries (session, thread);" +
-  "CREATE INDEX IF NOT EXISTS deliveries_taken ON deliveries (session, delivered_at) WHERE delivered_at IS NOT NULL;" +
-  "CREATE TABLE IF NOT EXISTS reads (" +
-  "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS hidden_chats (" +
-  "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS shown_chats (" +
-  "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS muted_chats (" +
-  "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
-  ");" +
-  THREAD_MENTIONS_DDL +
-  "CREATE TABLE IF NOT EXISTS profile_status (" +
-  "  profile TEXT PRIMARY KEY, check_json TEXT, checked_at INTEGER, quota_json TEXT, quota_at INTEGER" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS profile_quota_hours (" +
-  "  profile TEXT NOT NULL, hour INTEGER NOT NULL, windows_json TEXT NOT NULL, at INTEGER NOT NULL," +
-  "  PRIMARY KEY (profile, hour)" +
-  ") WITHOUT ROWID;" +
-  "CREATE INDEX IF NOT EXISTS profile_quota_hours_hour ON profile_quota_hours (hour);" +
-  "CREATE TABLE IF NOT EXISTS bindings (" +
-  "  connect TEXT PRIMARY KEY, session_key TEXT NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS turns (" +
-  "  id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL," +
-  "  ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_seconds INTEGER, wait_for TEXT," +
-  "  need TEXT, about_thread INTEGER, about_n INTEGER, about_ts TEXT, wait_watch INTEGER," +
-  "  profile TEXT, person TEXT, thread INTEGER, state_seq INTEGER, progress_seq INTEGER" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_key, started_at);" +
-  "CREATE INDEX IF NOT EXISTS turns_ended ON turns (ended_at);" +
-  "CREATE TABLE IF NOT EXISTS processes (" +
-  "  pgid INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, runtime TEXT NOT NULL, label TEXT NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS jobs (" +
-  "  id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL," +
-  "  cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL UNIQUE, state TEXT NOT NULL, pgid INTEGER," +
-  "  exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0," +
-  "  log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER," +
-  "  ran_at INTEGER, kind TEXT, summary TEXT, run_count INTEGER NOT NULL DEFAULT 0, schedule_json TEXT," +
-  " prompt TEXT, paused INTEGER NOT NULL DEFAULT 0, next_run_at INTEGER, last_slot TEXT, move_lease TEXT" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs (session_key);" +
-  "CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state);" +
-  "CREATE INDEX IF NOT EXISTS jobs_up ON jobs (state, port);" +
-  "CREATE TABLE IF NOT EXISTS host_15m (" +
-  "  quarter INTEGER PRIMARY KEY, cpu_last_at INTEGER NOT NULL, cpu_up_ms INTEGER NOT NULL," +
-  "  cpu_core_ms INTEGER NOT NULL, cpu_peak_milli INTEGER NOT NULL, mem_last_at INTEGER NOT NULL," +
-  "  mem_up_ms INTEGER NOT NULL, mem_kib_ms INTEGER NOT NULL, mem_peak_kib INTEGER NOT NULL," +
-  "  cpus INTEGER NOT NULL, mem_total_kib INTEGER NOT NULL" +
-  ") WITHOUT ROWID;" +
-  "CREATE TABLE IF NOT EXISTS job_notices (" +
-  "  job_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS job_notices_by_job ON job_notices (job_id, at);" +
-  "CREATE TABLE IF NOT EXISTS identities (" +
-  "  viewer TEXT NOT NULL, slack_user TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, slack_user)" +
-  ");" +
-  USER_FOLDERS_DDL +
-  "CREATE TABLE IF NOT EXISTS pins (" +
-  "  viewer TEXT NOT NULL, session TEXT NOT NULL, at INTEGER NOT NULL, folder TEXT, PRIMARY KEY (viewer, session)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS widget_states (" +
-  "  session TEXT NOT NULL, path TEXT NOT NULL, state TEXT NOT NULL, model TEXT," +
-  "  updated_at INTEGER NOT NULL, told_at INTEGER, PRIMARY KEY (session, path)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS dismissed (" +
-  "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread, n)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS kept_chats (" +
-  "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
-  ");" +
-  KEPT_SENDS_DDL +
-  KEPT_WRITES_DDL +
-  "CREATE TABLE IF NOT EXISTS closed_cards (" +
-  "  thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS card_choices (" +
-  "  thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, ts TEXT, viewer TEXT NOT NULL," +
-  "  option TEXT NOT NULL, at INTEGER NOT NULL, told_at INTEGER, PRIMARY KEY (thread, n)" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS card_choices_untold ON card_choices (session, at) WHERE told_at IS NULL;" +
-  "CREATE TABLE IF NOT EXISTS moved_notes (" +
-  "  session TEXT PRIMARY KEY, text TEXT NOT NULL, told_at INTEGER" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS usage (" +
-  "  id TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, turn TEXT, thread INTEGER," +
-  "  person TEXT, profile TEXT, runtime TEXT NOT NULL, model TEXT, subagent INTEGER NOT NULL DEFAULT 0," +
-  "  fast INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL, cache_read INTEGER NOT NULL," +
-  "  cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL," +
-  "  calls INTEGER NOT NULL DEFAULT 1, context INTEGER, context_window INTEGER" +
-  ", rollup_counted INTEGER NOT NULL DEFAULT 0, gen_ms INTEGER NOT NULL DEFAULT 0, gen_output INTEGER NOT NULL DEFAULT 0, compact_counted INTEGER NOT NULL DEFAULT 0" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS usage_at ON usage (at);" +
-  "CREATE INDEX IF NOT EXISTS usage_session ON usage (session, at);" +
-  "CREATE TABLE IF NOT EXISTS runtime_sessions (" +
-  "  session_key TEXT NOT NULL, id TEXT NOT NULL, profile TEXT, at INTEGER NOT NULL, runtime TEXT," +
-  "  PRIMARY KEY (session_key, id)" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS runtime_sessions_by_id ON runtime_sessions (id);" +
-  "CREATE INDEX IF NOT EXISTS sessions_by_runtime_id ON sessions (runtime_session_id) WHERE runtime_session_id IS NOT NULL;" +
-  "CREATE TABLE IF NOT EXISTS usage_files (" +
-  "  path TEXT PRIMARY KEY, session TEXT, offset INTEGER NOT NULL, model TEXT," +
-  "  counter_cutoff INTEGER, counter_anchor TEXT, speed TEXT" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS opened_chats (" +
-  "  child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL," +
-  "  key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL," +
-  "  opener_title TEXT, led INTEGER, PRIMARY KEY (child_station, child)" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);" +
-  "CREATE TABLE IF NOT EXISTS chat_shares (" +
-  "  session TEXT PRIMARY KEY, shared TEXT NOT NULL, write INTEGER NOT NULL DEFAULT 0, by TEXT NOT NULL, at INTEGER NOT NULL," +
-  "  thread INTEGER" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS relayed_to (" +
-  "  connect TEXT NOT NULL, channel TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (connect, channel)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS connect_threads (" +
-  "  connect TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, station TEXT NOT NULL," +
-  "  PRIMARY KEY (connect, channel, thread_ts)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS remote_runs (" +
-  "  job TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS transcript_lengths (" +
-  "  session TEXT PRIMARY KEY, n INTEGER NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS session_usage (" +
-  "  session TEXT PRIMARY KEY, usage TEXT NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS device_builds (" +
-  "  id TEXT PRIMARY KEY, build INTEGER NOT NULL, at INTEGER NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS device_builds_since (" +
-  "  one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS model_stars (" +
-  "  ws TEXT NOT NULL, sub TEXT NOT NULL, stars TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS progress_prefs (" +
-  "  ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);" +
-  REPLY_SUGGEST_PREFS_DDL +
-  INBOX_STATE_DDL +
-  ACCOUNT_EMAILS_DDL +
-  SIDEBAR_ORDERS_DDL +
-  "CREATE TABLE IF NOT EXISTS workspace_settings (" +
-  "  ws TEXT PRIMARY KEY, json TEXT NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS scheduling_policy (" +
-  "  ws TEXT PRIMARY KEY, epoch INTEGER NOT NULL, policy_hash TEXT NOT NULL, json TEXT NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS preset_projects (" +
-  "  workspace TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, meta TEXT, PRIMARY KEY (workspace, sub)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS session_creators (" +
-  "  session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT NOT NULL, initial_folder TEXT" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS session_creators_by_email ON session_creators (email_lower, sub) WHERE email_lower IS NOT NULL;" +
-  "CREATE TABLE IF NOT EXISTS project_rename_events (" +
-  "  seq INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL, action TEXT NOT NULL DEFAULT 'rename'," +
-  "  from_name TEXT NOT NULL, to_name TEXT NOT NULL, renamed_at INTEGER NOT NULL, wall_at INTEGER NOT NULL DEFAULT 0," +
-  "  origin_seq INTEGER NOT NULL DEFAULT 0, op_key TEXT, op_id TEXT, pending_peers TEXT NOT NULL DEFAULT '[]'," +
-  "  pending_roster INTEGER NOT NULL DEFAULT 0, pending_info INTEGER NOT NULL DEFAULT 0," +
-  "  local_updated INTEGER NOT NULL DEFAULT 0, remote_updated INTEGER NOT NULL DEFAULT 0" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS project_rename_events_ws_seq ON project_rename_events (workspace, seq);" +
-  "CREATE INDEX IF NOT EXISTS project_rename_events_ws_at ON project_rename_events (workspace, renamed_at);" +
-  "CREATE UNIQUE INDEX IF NOT EXISTS project_rename_events_ws_op ON project_rename_events (workspace, op_key) WHERE op_key IS NOT NULL;" +
-  "CREATE UNIQUE INDEX IF NOT EXISTS project_rename_events_ws_opid ON project_rename_events (workspace, op_id) WHERE op_id IS NOT NULL;" +
-  "CREATE TABLE IF NOT EXISTS project_rename_op_keys (" +
-  "  workspace TEXT NOT NULL, op_key TEXT NOT NULL, event_seq INTEGER NOT NULL, PRIMARY KEY (workspace, op_key)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS board_drafts (" +
-  "  ws TEXT NOT NULL, sub TEXT NOT NULL, drafts TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS handed_over (" +
-  "  session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL, vault_owners TEXT" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS cut_off_let_be (" +
-  "  session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS cap_admitted (" +
-  "  session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL" +
-  ") WITHOUT ROWID;" +
-  PROFILE_SPENT_DDL +
-  "CREATE TABLE IF NOT EXISTS moved_in_sessions (" +
-  "  session TEXT PRIMARY KEY" +
-  ") WITHOUT ROWID;" +
-  "CREATE TABLE IF NOT EXISTS handover_in (" +
-  "  id TEXT PRIMARY KEY, ctx TEXT NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS rig_adds (" +
-  "  ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, pin TEXT, PRIMARY KEY (ws, rig)" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS rig_outbox (" +
-  "  n INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, rig TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);" +
-  STATION_HOME_WS_DDL +
-  TURN_SYNC_SEQ_DDL
+  units.push(
+    core_table(
+      "downloaded_files",
+      "CREATE TABLE IF NOT EXISTS downloaded_files (" +
+      "  scope TEXT NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL," +
+      "  path TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (scope, file_id)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "downloaded_files_at",
+      "CREATE INDEX IF NOT EXISTS downloaded_files_at ON downloaded_files (at);",
+    ),
+  )
+  units.push(
+    core_table(
+      "comma_router_once",
+      "CREATE TABLE IF NOT EXISTS comma_router_once (" +
+      "  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, thread INTEGER NOT NULL," +
+      "  n INTEGER NOT NULL, at INTEGER NOT NULL, pending INTEGER NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "comma_router_once_age",
+      "CREATE INDEX IF NOT EXISTS comma_router_once_age ON comma_router_once (at);",
+    ),
+  )
+  units.push(
+    core_index(
+      "comma_router_once_thread",
+      "CREATE INDEX IF NOT EXISTS comma_router_once_thread ON comma_router_once (thread);",
+    ),
+  )
+  units.push(
+    core_table(
+      "comma_router_once_targets",
+      "CREATE TABLE IF NOT EXISTS comma_router_once_targets (" +
+      "  id INTEGER NOT NULL, position INTEGER NOT NULL, session TEXT NOT NULL, PRIMARY KEY (id, position)" +
+      ") WITHOUT ROWID;",
+    ),
+  )
+  units.push(
+    core_index(
+      "comma_router_once_target_session",
+      "CREATE INDEX IF NOT EXISTS comma_router_once_target_session ON comma_router_once_targets (session, id);",
+    ),
+  )
+  units.push(
+    core_table(
+      "comma_router_connects",
+      "CREATE TABLE IF NOT EXISTS comma_router_connects (" +
+      "  thread INTEGER NOT NULL, connect TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, connect)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "comma_task_participants",
+      "CREATE TABLE IF NOT EXISTS comma_task_participants (" +
+      "  thread INTEGER NOT NULL, connect TEXT NOT NULL, email TEXT NOT NULL, at INTEGER NOT NULL," +
+      "  PRIMARY KEY (thread, connect, email)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "deliveries",
+      "CREATE TABLE IF NOT EXISTS deliveries (" +
+      "  thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER," +
+      "  PRIMARY KEY (thread, n, session)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "deliveries_pending",
+      "CREATE INDEX IF NOT EXISTS deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL;",
+    ),
+  )
+  units.push(
+    core_index(
+      "deliveries_session",
+      "CREATE INDEX IF NOT EXISTS deliveries_session ON deliveries (session, thread);",
+    ),
+  )
+  units.push(
+    core_index(
+      "deliveries_taken",
+      "CREATE INDEX IF NOT EXISTS deliveries_taken ON deliveries (session, delivered_at) WHERE delivered_at IS NOT NULL;",
+    ),
+  )
+  units.push(
+    core_table(
+      "reads",
+      "CREATE TABLE IF NOT EXISTS reads (" +
+      "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "hidden_chats",
+      "CREATE TABLE IF NOT EXISTS hidden_chats (" +
+      "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "shown_chats",
+      "CREATE TABLE IF NOT EXISTS shown_chats (" +
+      "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "muted_chats",
+      "CREATE TABLE IF NOT EXISTS muted_chats (" +
+      "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
+      ");",
+    ),
+  )
+  units.push(core_table_fatal("thread_mentions", THREAD_MENTIONS_DDL, "thread_mentions"))
+  units.push(
+    core_table(
+      "profile_status",
+      "CREATE TABLE IF NOT EXISTS profile_status (" +
+      "  profile TEXT PRIMARY KEY, check_json TEXT, checked_at INTEGER, quota_json TEXT, quota_at INTEGER" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "profile_quota_hours",
+      "CREATE TABLE IF NOT EXISTS profile_quota_hours (" +
+      "  profile TEXT NOT NULL, hour INTEGER NOT NULL, windows_json TEXT NOT NULL, at INTEGER NOT NULL," +
+      "  PRIMARY KEY (profile, hour)" +
+      ") WITHOUT ROWID;",
+    ),
+  )
+  units.push(
+    core_index(
+      "profile_quota_hours_hour",
+      "CREATE INDEX IF NOT EXISTS profile_quota_hours_hour ON profile_quota_hours (hour);",
+    ),
+  )
+  units.push(
+    core_table(
+      "bindings",
+      "CREATE TABLE IF NOT EXISTS bindings (" +
+      "  connect TEXT PRIMARY KEY, session_key TEXT NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "turns",
+      "CREATE TABLE IF NOT EXISTS turns (" +
+      "  id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL," +
+      "  ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_seconds INTEGER, wait_for TEXT," +
+      "  need TEXT, about_thread INTEGER, about_n INTEGER, about_ts TEXT, wait_watch INTEGER," +
+      "  profile TEXT, person TEXT, thread INTEGER, state_seq INTEGER, progress_seq INTEGER" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "turns_by_session",
+      "CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_key, started_at);",
+    ),
+  )
+  units.push(
+    core_index(
+      "turns_ended",
+      "CREATE INDEX IF NOT EXISTS turns_ended ON turns (ended_at);",
+    ),
+  )
+  units.push(
+    core_table(
+      "processes",
+      "CREATE TABLE IF NOT EXISTS processes (" +
+      "  pgid INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, runtime TEXT NOT NULL, label TEXT NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "jobs",
+      "CREATE TABLE IF NOT EXISTS jobs (" +
+      "  id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL," +
+      "  cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL UNIQUE, state TEXT NOT NULL, pgid INTEGER," +
+      "  exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0," +
+      "  log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER," +
+      "  ran_at INTEGER, kind TEXT, summary TEXT, run_count INTEGER NOT NULL DEFAULT 0, schedule_json TEXT," +
+      " prompt TEXT, paused INTEGER NOT NULL DEFAULT 0, next_run_at INTEGER, last_slot TEXT, move_lease TEXT" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "jobs_by_session",
+      "CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs (session_key);",
+    ),
+  )
+  units.push(
+    core_index(
+      "jobs_state",
+      "CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state);",
+    ),
+  )
+  units.push(
+    core_index(
+      "jobs_up",
+      "CREATE INDEX IF NOT EXISTS jobs_up ON jobs (state, port);",
+    ),
+  )
+  units.push(
+    core_table(
+      "host_15m",
+      "CREATE TABLE IF NOT EXISTS host_15m (" +
+      "  quarter INTEGER PRIMARY KEY, cpu_last_at INTEGER NOT NULL, cpu_up_ms INTEGER NOT NULL," +
+      "  cpu_core_ms INTEGER NOT NULL, cpu_peak_milli INTEGER NOT NULL, mem_last_at INTEGER NOT NULL," +
+      "  mem_up_ms INTEGER NOT NULL, mem_kib_ms INTEGER NOT NULL, mem_peak_kib INTEGER NOT NULL," +
+      "  cpus INTEGER NOT NULL, mem_total_kib INTEGER NOT NULL" +
+      ") WITHOUT ROWID;",
+    ),
+  )
+  units.push(
+    core_table(
+      "job_notices",
+      "CREATE TABLE IF NOT EXISTS job_notices (" +
+      "  job_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "job_notices_by_job",
+      "CREATE INDEX IF NOT EXISTS job_notices_by_job ON job_notices (job_id, at);",
+    ),
+  )
+  units.push(
+    core_table(
+      "identities",
+      "CREATE TABLE IF NOT EXISTS identities (" +
+      "  viewer TEXT NOT NULL, slack_user TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, slack_user)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_unit_fatal(
+      [("table", "folder_migrations"), ("table", "user_folders")],
+      USER_FOLDERS_DDL,
+      false,
+      "pin folders",
+    ),
+  )
+  units.push(
+    core_table(
+      "pins",
+      "CREATE TABLE IF NOT EXISTS pins (" +
+      "  viewer TEXT NOT NULL, session TEXT NOT NULL, at INTEGER NOT NULL, folder TEXT, PRIMARY KEY (viewer, session)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "widget_states",
+      "CREATE TABLE IF NOT EXISTS widget_states (" +
+      "  session TEXT NOT NULL, path TEXT NOT NULL, state TEXT NOT NULL, model TEXT," +
+      "  updated_at INTEGER NOT NULL, told_at INTEGER, PRIMARY KEY (session, path)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "dismissed",
+      "CREATE TABLE IF NOT EXISTS dismissed (" +
+      "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread, n)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "kept_chats",
+      "CREATE TABLE IF NOT EXISTS kept_chats (" +
+      "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_unit(
+      [("table", "kept_sends"), ("index", "kept_sends_at"), ("index", "kept_sends_thread")],
+      KEPT_SENDS_DDL,
+      false,
+    ),
+  )
+  units.push(
+    core_unit(
+      [("table", "kept_writes"), ("index", "kept_writes_at")],
+      KEPT_WRITES_DDL,
+      false,
+    ),
+  )
+  units.push(
+    core_table(
+      "closed_cards",
+      "CREATE TABLE IF NOT EXISTS closed_cards (" +
+      "  thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "card_choices",
+      "CREATE TABLE IF NOT EXISTS card_choices (" +
+      "  thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, ts TEXT, viewer TEXT NOT NULL," +
+      "  option TEXT NOT NULL, at INTEGER NOT NULL, told_at INTEGER, PRIMARY KEY (thread, n)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "card_choices_untold",
+      "CREATE INDEX IF NOT EXISTS card_choices_untold ON card_choices (session, at) WHERE told_at IS NULL;",
+    ),
+  )
+  units.push(
+    core_table(
+      "moved_notes",
+      "CREATE TABLE IF NOT EXISTS moved_notes (" +
+      "  session TEXT PRIMARY KEY, text TEXT NOT NULL, told_at INTEGER" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "usage",
+      "CREATE TABLE IF NOT EXISTS usage (" +
+      "  id TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, turn TEXT, thread INTEGER," +
+      "  person TEXT, profile TEXT, runtime TEXT NOT NULL, model TEXT, subagent INTEGER NOT NULL DEFAULT 0," +
+      "  fast INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL, cache_read INTEGER NOT NULL," +
+      "  cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL," +
+      "  calls INTEGER NOT NULL DEFAULT 1, context INTEGER, context_window INTEGER" +
+      ", rollup_counted INTEGER NOT NULL DEFAULT 0, gen_ms INTEGER NOT NULL DEFAULT 0, gen_output INTEGER NOT NULL DEFAULT 0, compact_counted INTEGER NOT NULL DEFAULT 0" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "usage_at",
+      "CREATE INDEX IF NOT EXISTS usage_at ON usage (at);",
+    ),
+  )
+  units.push(
+    core_index(
+      "usage_session",
+      "CREATE INDEX IF NOT EXISTS usage_session ON usage (session, at);",
+    ),
+  )
+  units.push(
+    core_table(
+      "runtime_sessions",
+      "CREATE TABLE IF NOT EXISTS runtime_sessions (" +
+      "  session_key TEXT NOT NULL, id TEXT NOT NULL, profile TEXT, at INTEGER NOT NULL, runtime TEXT," +
+      "  PRIMARY KEY (session_key, id)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "runtime_sessions_by_id",
+      "CREATE INDEX IF NOT EXISTS runtime_sessions_by_id ON runtime_sessions (id);",
+    ),
+  )
+  units.push(
+    core_index(
+      "sessions_by_runtime_id",
+      "CREATE INDEX IF NOT EXISTS sessions_by_runtime_id ON sessions (runtime_session_id) WHERE runtime_session_id IS NOT NULL;",
+    ),
+  )
+  units.push(
+    core_table(
+      "usage_files",
+      "CREATE TABLE IF NOT EXISTS usage_files (" +
+      "  path TEXT PRIMARY KEY, session TEXT, offset INTEGER NOT NULL, model TEXT," +
+      "  counter_cutoff INTEGER, counter_anchor TEXT, speed TEXT" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "opened_chats",
+      "CREATE TABLE IF NOT EXISTS opened_chats (" +
+      "  child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL," +
+      "  key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL," +
+      "  opener_title TEXT, led INTEGER, owed TEXT, PRIMARY KEY (child_station, child)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "opened_chats_by_key",
+      "CREATE INDEX IF NOT EXISTS opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);",
+    ),
+  )
+  units.push(core_index("opened_chats_owed", OPENED_CHATS_OWED_DDL))
+  units.push(
+    core_table(
+      "chat_shares",
+      "CREATE TABLE IF NOT EXISTS chat_shares (" +
+      "  session TEXT PRIMARY KEY, shared TEXT NOT NULL, write INTEGER NOT NULL DEFAULT 0, by TEXT NOT NULL, at INTEGER NOT NULL," +
+      "  thread INTEGER" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "relayed_to",
+      "CREATE TABLE IF NOT EXISTS relayed_to (" +
+      "  connect TEXT NOT NULL, channel TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (connect, channel)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "connect_threads",
+      "CREATE TABLE IF NOT EXISTS connect_threads (" +
+      "  connect TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, station TEXT NOT NULL," +
+      "  PRIMARY KEY (connect, channel, thread_ts)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "remote_runs",
+      "CREATE TABLE IF NOT EXISTS remote_runs (" +
+      "  job TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "transcript_lengths",
+      "CREATE TABLE IF NOT EXISTS transcript_lengths (" +
+      "  session TEXT PRIMARY KEY, n INTEGER NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "session_usage",
+      "CREATE TABLE IF NOT EXISTS session_usage (" +
+      "  session TEXT PRIMARY KEY, usage TEXT NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "device_builds",
+      "CREATE TABLE IF NOT EXISTS device_builds (" +
+      "  id TEXT PRIMARY KEY, build INTEGER NOT NULL, at INTEGER NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "device_builds_since",
+      "CREATE TABLE IF NOT EXISTS device_builds_since (" +
+      "  one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "model_stars",
+      "CREATE TABLE IF NOT EXISTS model_stars (" +
+      "  ws TEXT NOT NULL, sub TEXT NOT NULL, stars TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "progress_prefs",
+      "CREATE TABLE IF NOT EXISTS progress_prefs (" +
+      "  ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "progress_prefs_by_email",
+      "CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);",
+    ),
+  )
+  units.push(core_table("reply_suggest_prefs", REPLY_SUGGEST_PREFS_DDL))
+  units.push(core_table("inbox_state", INBOX_STATE_DDL))
+  units.push(core_table("account_emails", ACCOUNT_EMAILS_DDL))
+  units.push(core_table("sidebar_orders", SIDEBAR_ORDERS_DDL))
+  units.push(
+    core_table(
+      "workspace_settings",
+      "CREATE TABLE IF NOT EXISTS workspace_settings (" +
+      "  ws TEXT PRIMARY KEY, json TEXT NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "scheduling_policy",
+      "CREATE TABLE IF NOT EXISTS scheduling_policy (" +
+      "  ws TEXT PRIMARY KEY, epoch INTEGER NOT NULL, policy_hash TEXT NOT NULL, json TEXT NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "preset_projects",
+      "CREATE TABLE IF NOT EXISTS preset_projects (" +
+      "  workspace TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, meta TEXT, PRIMARY KEY (workspace, sub)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "session_creators",
+      "CREATE TABLE IF NOT EXISTS session_creators (" +
+      "  session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT NOT NULL, initial_folder TEXT" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "session_creators_by_email",
+      "CREATE INDEX IF NOT EXISTS session_creators_by_email ON session_creators (email_lower, sub) WHERE email_lower IS NOT NULL;",
+    ),
+  )
+  units.push(
+    core_table(
+      "project_rename_events",
+      "CREATE TABLE IF NOT EXISTS project_rename_events (" +
+      "  seq INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL, action TEXT NOT NULL DEFAULT 'rename'," +
+      "  from_name TEXT NOT NULL, to_name TEXT NOT NULL, renamed_at INTEGER NOT NULL, wall_at INTEGER NOT NULL DEFAULT 0," +
+      "  origin_seq INTEGER NOT NULL DEFAULT 0, op_key TEXT, op_id TEXT, pending_peers TEXT NOT NULL DEFAULT '[]'," +
+      "  pending_roster INTEGER NOT NULL DEFAULT 0, pending_info INTEGER NOT NULL DEFAULT 0," +
+      "  local_updated INTEGER NOT NULL DEFAULT 0, remote_updated INTEGER NOT NULL DEFAULT 0" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "project_rename_events_ws_seq",
+      "CREATE INDEX IF NOT EXISTS project_rename_events_ws_seq ON project_rename_events (workspace, seq);",
+    ),
+  )
+  units.push(
+    core_index(
+      "project_rename_events_ws_at",
+      "CREATE INDEX IF NOT EXISTS project_rename_events_ws_at ON project_rename_events (workspace, renamed_at);",
+    ),
+  )
+  units.push(
+    core_index(
+      "project_rename_events_ws_op",
+      "CREATE UNIQUE INDEX IF NOT EXISTS project_rename_events_ws_op ON project_rename_events (workspace, op_key) WHERE op_key IS NOT NULL;",
+    ),
+  )
+  units.push(
+    core_index(
+      "project_rename_events_ws_opid",
+      "CREATE UNIQUE INDEX IF NOT EXISTS project_rename_events_ws_opid ON project_rename_events (workspace, op_id) WHERE op_id IS NOT NULL;",
+    ),
+  )
+  units.push(
+    core_table(
+      "project_rename_op_keys",
+      "CREATE TABLE IF NOT EXISTS project_rename_op_keys (" +
+      "  workspace TEXT NOT NULL, op_key TEXT NOT NULL, event_seq INTEGER NOT NULL, PRIMARY KEY (workspace, op_key)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "board_drafts",
+      "CREATE TABLE IF NOT EXISTS board_drafts (" +
+      "  ws TEXT NOT NULL, sub TEXT NOT NULL, drafts TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "handed_over",
+      "CREATE TABLE IF NOT EXISTS handed_over (" +
+      "  session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL, vault_owners TEXT" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "cut_off_let_be",
+      "CREATE TABLE IF NOT EXISTS cut_off_let_be (" +
+      "  session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "cap_admitted",
+      "CREATE TABLE IF NOT EXISTS cap_admitted (" +
+      "  session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL" +
+      ") WITHOUT ROWID;",
+    ),
+  )
+  units.push(
+    core_unit(
+      schema_objects_to_array(PROFILE_SPENT_SCHEMA_OBJECTS),
+      PROFILE_SPENT_DDL,
+      false,
+    ),
+  )
+  units.push(
+    core_table(
+      "moved_in_sessions",
+      "CREATE TABLE IF NOT EXISTS moved_in_sessions (" +
+      "  session TEXT PRIMARY KEY" +
+      ") WITHOUT ROWID;",
+    ),
+  )
+  units.push(
+    core_table(
+      "handover_in",
+      "CREATE TABLE IF NOT EXISTS handover_in (" +
+      "  id TEXT PRIMARY KEY, ctx TEXT NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "rig_adds",
+      "CREATE TABLE IF NOT EXISTS rig_adds (" +
+      "  ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, pin TEXT, PRIMARY KEY (ws, rig)" +
+      ");",
+    ),
+  )
+  units.push(
+    core_table(
+      "rig_outbox",
+      "CREATE TABLE IF NOT EXISTS rig_outbox (" +
+      "  n INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, rig TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL" +
+      ");",
+    ),
+  )
+  units.push(
+    core_index(
+      "rig_outbox_by_rig",
+      "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);",
+    ),
+  )
+  units.push(core_table("station_home_ws", STATION_HOME_WS_DDL))
+  units.push(core_table("copy_deletions", COPY_DELETIONS_DDL))
+  units.push(
+    core_unit(
+      schema_objects_to_array(TURN_SYNC_SEQ_SCHEMA_OBJECTS),
+      TURN_SYNC_SEQ_DDL,
+      true,
+    ),
+  )
+  units
+}
+
+/// All `(kind, name)` schema objects declared across `core_schema_units()`.
+pub fn core_schema_declared_objects() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for u in core_schema_units() {
+    for o in u.objects {
+      out.push(o)
+    }
+  }
+  out
+}
+
+fn core_schema_units() -> Array[CoreSchemaUnit] {
+  let units = mesh_schema_units()
+  for u in core_only_schema_units() {
+    units.push(u)
+  }
+  units
+}
+
+/// Full core schema DDL concatenated from `mesh_schema_ddl()` and `core_only_schema_units()`.
+pub fn core_schema_ddl() -> String {
+  mesh_schema_ddl() + concat_unit_ddl(core_only_schema_units())
+}
+
+/// Reconcilable core column metadata derived directly from `core_schema_units()`.
+pub struct CoreColumnSpec {
+  pub table : String
+  pub column : String
+  pub def : String
+  pub fatal_prefix : String
+}
+
+fn core_column_fatal_prefix(table : String, column : String) -> String {
+  if (table == "pins" && column == "folder") ||
+  (table == "session_creators" && column == "initial_folder") {
+    "pin folders"
+  } else if table == "handed_over" && column == "vault_owners" {
+    "handed_over vault_owners"
+  } else if table == "entries" && column == "from_bot" {
+    "entries from_bot"
+  } else {
+    ""
+  }
+}
+
+fn ddl_is_ident_char(b : Int) -> Bool {
+  station_common::is_ascii_alnum(b) || b == 0x5F || b == 0x24
+}
+
+fn ddl_skip_single_quote(bs : Bytes, start : Int) -> Int {
+  let mut i = start + 1
+  while i < bs.length() {
+    if (bs[i].to_int() & 0xFF) == 0x27 {
+      if i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x27 {
+        i += 2
+      } else {
+        return i + 1
+      }
+    } else {
+      i += 1
+    }
+  }
+  bs.length()
+}
+
+fn ddl_skip_quoted_ident(bs : Bytes, start : Int, close_b : Int) -> Int {
+  let mut i = start + 1
+  while i < bs.length() {
+    if (bs[i].to_int() & 0xFF) == close_b {
+      if close_b != 0x5D && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == close_b {
+        i += 2
+      } else {
+        return i + 1
+      }
+    } else {
+      i += 1
+    }
+  }
+  bs.length()
+}
+
+fn ddl_skip_line_comment(bs : Bytes, start : Int) -> Int {
+  let mut i = start + 2
+  while i < bs.length() && (bs[i].to_int() & 0xFF) != 0x0A {
+    i += 1
+  }
+  i
+}
+
+fn ddl_skip_block_comment(bs : Bytes, start : Int) -> Int {
+  let mut i = start + 2
+  while i + 1 < bs.length() {
+    if (bs[i].to_int() & 0xFF) == 0x2A && (bs[i + 1].to_int() & 0xFF) == 0x2F {
+      return i + 2
+    }
+    i += 1
+  }
+  bs.length()
+}
+
+fn ddl_skip_ws_and_comments(bs : Bytes, start : Int) -> Int {
+  let mut i = start
+  while i < bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    if station_common::is_ascii_space(b) {
+      i += 1
+    } else if b == 0x2D && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2D {
+      i = ddl_skip_line_comment(bs, i)
+    } else if b == 0x2F && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2A {
+      i = ddl_skip_block_comment(bs, i)
+    } else {
+      break
+    }
+  }
+  i
+}
+
+fn ddl_unquote_ident(raw : String) -> String {
+  let bs = raw.to_bytes()
+  if bs.length() >= 2 {
+    let first = bs[0].to_int() & 0xFF
+    let last = bs[bs.length() - 1].to_int() & 0xFF
+    if (first == 0x22 && last == 0x22) || (first == 0x60 && last == 0x60) {
+      let q = if first == 0x22 { "\"" } else { "`" }
+      return station_common::slice_bytes_str(bs, 1, bs.length() - 1).replace(q + q, q)
+    }
+    if first == 0x5B && last == 0x5D {
+      return station_common::slice_bytes_str(bs, 1, bs.length() - 1)
+    }
+  }
+  raw
+}
+
+fn ddl_next_token(bs : Bytes, start : Int) -> Option[(String, Bool, Int)] {
+  let i = ddl_skip_ws_and_comments(bs, start)
+  if i >= bs.length() {
+    return None
+  }
+  let b = bs[i].to_int() & 0xFF
+  if b == 0x22 || b == 0x60 {
+    let end = ddl_skip_quoted_ident(bs, i, b)
+    return Some((ddl_unquote_ident(station_common::slice_bytes_str(bs, i, end)), true, end))
+  }
+  if b == 0x5B {
+    let end = ddl_skip_quoted_ident(bs, i, 0x5D)
+    return Some((ddl_unquote_ident(station_common::slice_bytes_str(bs, i, end)), true, end))
+  }
+  if ddl_is_ident_char(b) {
+    let mut j = i + 1
+    while j < bs.length() && ddl_is_ident_char(bs[j].to_int() & 0xFF) {
+      j += 1
+    }
+    return Some((station_common::slice_bytes_str(bs, i, j), false, j))
+  }
+  None
+}
+
+fn ddl_split_statements(ddl : String) -> Array[String] {
+  let bs = ddl.to_bytes()
+  let out : Array[String] = []
+  let mut start = 0
+  let mut i = 0
+  while i < bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    if b == 0x27 {
+      i = ddl_skip_single_quote(bs, i)
+    } else if b == 0x22 || b == 0x60 {
+      i = ddl_skip_quoted_ident(bs, i, b)
+    } else if b == 0x5B {
+      i = ddl_skip_quoted_ident(bs, i, 0x5D)
+    } else if b == 0x2D && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2D {
+      i = ddl_skip_line_comment(bs, i)
+    } else if b == 0x2F && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2A {
+      i = ddl_skip_block_comment(bs, i)
+    } else if b == 0x3B {
+      let piece = station_common::trim_ascii(station_common::slice_bytes_str(bs, start, i))
+      if piece != "" {
+        out.push(piece)
+      }
+      i += 1
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  let tail = station_common::trim_ascii(station_common::slice_bytes_str(bs, start, bs.length()))
+  if tail != "" {
+    out.push(tail)
+  }
+  out
+}
+
+fn ddl_find_matching_paren(bs : Bytes, open_pos : Int) -> Int {
+  let mut depth = 0
+  let mut i = open_pos
+  while i < bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    if b == 0x27 {
+      i = ddl_skip_single_quote(bs, i)
+    } else if b == 0x22 || b == 0x60 {
+      i = ddl_skip_quoted_ident(bs, i, b)
+    } else if b == 0x5B {
+      i = ddl_skip_quoted_ident(bs, i, 0x5D)
+    } else if b == 0x2D && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2D {
+      i = ddl_skip_line_comment(bs, i)
+    } else if b == 0x2F && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2A {
+      i = ddl_skip_block_comment(bs, i)
+    } else if b == 0x28 {
+      depth += 1
+      i += 1
+    } else if b == 0x29 {
+      depth -= 1
+      if depth == 0 {
+        return i
+      }
+      i += 1
+    } else {
+      i += 1
+    }
+  }
+  -1
+}
+
+fn ddl_split_top_level_commas(body : String) -> Array[String] {
+  let bs = body.to_bytes()
+  let out : Array[String] = []
+  let mut start = 0
+  let mut depth = 0
+  let mut i = 0
+  while i < bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    if b == 0x27 {
+      i = ddl_skip_single_quote(bs, i)
+    } else if b == 0x22 || b == 0x60 {
+      i = ddl_skip_quoted_ident(bs, i, b)
+    } else if b == 0x5B {
+      i = ddl_skip_quoted_ident(bs, i, 0x5D)
+    } else if b == 0x2D && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2D {
+      i = ddl_skip_line_comment(bs, i)
+    } else if b == 0x2F && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2A {
+      i = ddl_skip_block_comment(bs, i)
+    } else if b == 0x28 {
+      depth += 1
+      i += 1
+    } else if b == 0x29 {
+      if depth > 0 {
+        depth -= 1
+      }
+      i += 1
+    } else if b == 0x2C && depth == 0 {
+      let piece = station_common::trim_ascii(station_common::slice_bytes_str(bs, start, i))
+      if piece != "" {
+        out.push(piece)
+      }
+      i += 1
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  let tail = station_common::trim_ascii(station_common::slice_bytes_str(bs, start, bs.length()))
+  if tail != "" {
+    out.push(tail)
+  }
+  out
+}
+
+fn ddl_parse_create_table(stmt : String) -> Option[(String, String)] {
+  let bs = stmt.to_bytes()
+  let (t0, q0, p0) = match ddl_next_token(bs, 0) { Some(v) => v; None => return None }
+  if q0 || station_common::ascii_lower(t0) != "create" { return None }
+  let first_tok = match ddl_next_token(bs, p0) { Some(v) => v; None => return None }
+  if first_tok.1 { return None }
+  let mut kw = station_common::ascii_lower(first_tok.0)
+  let mut pos = first_tok.2
+  if kw == "temp" || kw == "temporary" {
+    let next_tok = match ddl_next_token(bs, pos) { Some(v) => v; None => return None }
+    if next_tok.1 { return None }
+    kw = station_common::ascii_lower(next_tok.0)
+    pos = next_tok.2
+  }
+  if kw != "table" { return None }
+  let name_tok = match ddl_next_token(bs, pos) { Some(v) => v; None => return None }
+  let mut name = name_tok.0
+  let mut name_q = name_tok.1
+  let mut after_name = name_tok.2
+  if !name_q && station_common::ascii_lower(name) == "if" {
+    let (t_not, q_not, p_not) = match ddl_next_token(bs, after_name) { Some(v) => v; None => return None }
+    let (t_ex, q_ex, p_ex) = match ddl_next_token(bs, p_not) { Some(v) => v; None => return None }
+    if q_not || q_ex || station_common::ascii_lower(t_not) != "not" || station_common::ascii_lower(t_ex) != "exists" {
+      return None
+    }
+    let next = match ddl_next_token(bs, p_ex) { Some(v) => v; None => return None }
+    name = next.0
+    name_q = next.1
+    after_name = next.2
+  }
+  let mut cur = ddl_skip_ws_and_comments(bs, after_name)
+  if cur < bs.length() && (bs[cur].to_int() & 0xFF) == 0x2E {
+    let next = match ddl_next_token(bs, cur + 1) { Some(v) => v; None => return None }
+    name = next.0
+    cur = ddl_skip_ws_and_comments(bs, next.2)
+  }
+  if cur >= bs.length() || (bs[cur].to_int() & 0xFF) != 0x28 {
+    return None
+  }
+  let close = ddl_find_matching_paren(bs, cur)
+  if close < 0 {
+    return None
+  }
+  Some((name, station_common::slice_bytes_str(bs, cur + 1, close)))
+}
+
+fn ddl_collect_constraint_cols(bs : Bytes, open_pos : Int) -> Array[String] {
+  let close = ddl_find_matching_paren(bs, open_pos)
+  if close < 0 {
+    return []
+  }
+  let inner = station_common::slice_bytes_str(bs, open_pos + 1, close)
+  let cols : Array[String] = []
+  for part in ddl_split_top_level_commas(inner) {
+    match ddl_next_token(part.to_bytes(), 0) {
+      Some((col, _, _)) => cols.push(station_common::ascii_lower(col))
+      None => ()
+    }
+  }
+  cols
+}
+
+fn ddl_is_table_constraint_kw(kw : String) -> Bool {
+  kw == "constraint" || kw == "primary" || kw == "unique" || kw == "check" || kw == "foreign"
+}
+
+fn ddl_parse_reconcilable_columns(table_name : String, body : String, out : Array[CoreColumnSpec]) -> Unit {
+  let items = ddl_split_top_level_commas(body)
+  let excluded : Map[String, Bool] = Map::new()
+  // Pass 1: collect columns referenced by any table-level PRIMARY KEY (...) or UNIQUE (...).
+  for item in items {
+    let bs = item.to_bytes()
+    let tok0_v = match ddl_next_token(bs, 0) { Some(v) => v; None => continue }
+    if tok0_v.1 { continue }
+    let mut kw = station_common::ascii_lower(tok0_v.0)
+    let mut pos = tok0_v.2
+    if kw == "constraint" {
+      let (_, _, p_name) = match ddl_next_token(bs, pos) { Some(v) => v; None => continue }
+      let (t_next, q_next, p_next) = match ddl_next_token(bs, p_name) { Some(v) => v; None => continue }
+      if q_next { continue }
+      kw = station_common::ascii_lower(t_next)
+      pos = p_next
+    }
+    if kw == "primary" {
+      match ddl_next_token(bs, pos) {
+        Some((t_key, false, p_key)) if station_common::ascii_lower(t_key) == "key" => {
+          let op = ddl_skip_ws_and_comments(bs, p_key)
+          if op < bs.length() && (bs[op].to_int() & 0xFF) == 0x28 {
+            for c in ddl_collect_constraint_cols(bs, op) {
+              excluded.set(c, true)
+            }
+          }
+        }
+        _ => ()
+      }
+    } else if kw == "unique" {
+      let op = ddl_skip_ws_and_comments(bs, pos)
+      if op < bs.length() && (bs[op].to_int() & 0xFF) == 0x28 {
+        for c in ddl_collect_constraint_cols(bs, op) {
+          excluded.set(c, true)
+        }
+      }
+    }
+  }
+  // Pass 2: emit columns valid for SQLite `ALTER TABLE <table> ADD COLUMN <col> <def>`.
+  // Excludes PRIMARY KEY, UNIQUE, generated columns (`GENERATED` / `AS (...)`), `NOT NULL DEFAULT NULL`,
+  // and non-constant defaults (`DEFAULT (...)`, `CURRENT_TIME`, `CURRENT_DATE`, `CURRENT_TIMESTAMP`).
+  for item in items {
+    let bs = item.to_bytes()
+    let (col_name, col_q, col_end) = match ddl_next_token(bs, 0) { Some(v) => v; None => continue }
+    if !col_q && ddl_is_table_constraint_kw(station_common::ascii_lower(col_name)) {
+      continue
+    }
+    if excluded.contains(station_common::ascii_lower(col_name)) {
+      continue
+    }
+    let def = station_common::trim_ascii(station_common::slice_bytes_str(bs, col_end, bs.length()))
+    let def_bs = def.to_bytes()
+    let mut depth = 0
+    let mut i = 0
+    let mut has_pk = false
+    let mut has_unique = false
+    let mut has_not_null = false
+    let mut has_default = false
+    let mut has_bad_default = false
+    let mut has_default_null = false
+    let mut has_generated = false
+    let mut expect_default_val = false
+    let mut prev_kw = ""
+    while i < def_bs.length() {
+      let b = def_bs[i].to_int() & 0xFF
+      if station_common::is_ascii_space(b) {
+        i += 1
+      } else if b == 0x2D && i + 1 < def_bs.length() && (def_bs[i + 1].to_int() & 0xFF) == 0x2D {
+        i = ddl_skip_line_comment(def_bs, i)
+      } else if b == 0x2F && i + 1 < def_bs.length() && (def_bs[i + 1].to_int() & 0xFF) == 0x2A {
+        i = ddl_skip_block_comment(def_bs, i)
+      } else if b == 0x27 {
+        expect_default_val = false
+        prev_kw = ""
+        i = ddl_skip_single_quote(def_bs, i)
+      } else if b == 0x22 || b == 0x60 {
+        expect_default_val = false
+        prev_kw = ""
+        i = ddl_skip_quoted_ident(def_bs, i, b)
+      } else if b == 0x5B {
+        expect_default_val = false
+        prev_kw = ""
+        i = ddl_skip_quoted_ident(def_bs, i, 0x5D)
+      } else if b == 0x28 {
+        if depth == 0 && expect_default_val {
+          has_bad_default = true
+          expect_default_val = false
+        }
+        depth += 1
+        i += 1
+      } else if b == 0x29 {
+        if depth > 0 {
+          depth -= 1
+        }
+        i += 1
+      } else if ddl_is_ident_char(b) {
+        let mut j = i + 1
+        while j < def_bs.length() && ddl_is_ident_char(def_bs[j].to_int() & 0xFF) {
+          j += 1
+        }
+        if depth == 0 {
+          let w = station_common::ascii_lower(station_common::slice_bytes_str(def_bs, i, j))
+          if expect_default_val {
+            if w == "null" {
+              has_default_null = true
+            } else if w == "current_time" || w == "current_date" || w == "current_timestamp" {
+              has_bad_default = true
+            }
+            expect_default_val = false
+          }
+          if prev_kw == "primary" && w == "key" {
+            has_pk = true
+          } else if w == "unique" {
+            has_unique = true
+          } else if prev_kw == "not" && w == "null" {
+            has_not_null = true
+          } else if w == "default" {
+            has_default = true
+            expect_default_val = true
+          } else if w == "generated" || w == "as" {
+            has_generated = true
+          }
+          prev_kw = w
+        }
+        i = j
+      } else {
+        if depth == 0 && expect_default_val {
+          expect_default_val = false
+        }
+        i += 1
+      }
+    }
+    if !has_pk && !has_unique && !has_generated && !has_bad_default && (!has_not_null || (has_default && !has_default_null)) {
+      out.push(CoreColumnSpec::{
+        table: table_name,
+        column: col_name,
+        def,
+        fatal_prefix: core_column_fatal_prefix(table_name, col_name),
+      })
+    }
+  }
+}
+
+let CORE_RECONCILABLE_COLS_CACHE : Mutex[Array[CoreColumnSpec]] = Mutex::new([])
+
+/// All core columns safe to add via `ALTER TABLE <table> ADD COLUMN <col> <def>`, parsed once from `core_schema_units()`.
+pub fn core_schema_reconcilable_columns() -> ImmArray[CoreColumnSpec] {
+  CORE_RECONCILABLE_COLS_CACHE.with_lock(fn(xs : Array[CoreColumnSpec]) -> ImmArray[CoreColumnSpec] {
+    if xs.length() == 0 {
+      for u in core_schema_units() {
+        if !unit_has_table(u) {
+          continue
+        }
+        for stmt in ddl_split_statements(u.ddl) {
+          match ddl_parse_create_table(stmt) {
+            Some((tbl, body)) => ddl_parse_reconcilable_columns(tbl, body, xs)
+            None => ()
+          }
+        }
+      }
+    }
+    xs.to_imm()
+  })
+}
+
+fn quote_sql_ident(name : String) -> String {
+  "\"" + name.replace("\"", "\"\"") + "\""
+}
+
+/// Add any missing reconcilable core columns inside an active transaction.
+/// Called in `init_schema` during v12 -> v13 upgrades strictly AFTER `run_v13_migrations(t, now_ms)`,
+/// so both backfill-sensitive migrations (`add_archive_columns` for `threads.home` and `add_letter_column`
+/// for `entries.letter`) have already run before generic `ALTER TABLE` fills remaining columns such as
+/// `pins.folder` and `session_creators.initial_folder`. Ignores `duplicate column name`; propagates all
+/// other errors so the caller's transaction rolls back cleanly.
+pub fn reconcile_core_columns_in_tx(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let specs = core_schema_reconcilable_columns()
+  let queries : Array[(String, String)] = []
+  for spec in specs {
+    queries.push((spec.table, spec.column))
+  }
+  let found = t.has_columns(queries)?
+  for i in 0..<specs.length() {
+    if !found[i] {
+      let spec = specs[i]
+      match t.exec("ALTER TABLE " + quote_sql_ident(spec.table) + " ADD COLUMN " + quote_sql_ident(spec.column) + " " + spec.def) {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  Ok(())
+}
+
+/// Reconcile an existing v13+ store against every unit and reconcilable column in `core_schema_units()`,
+/// plus the `merged` view when present and stale.
+/// Warm-open fast path calls `db.has_schemas(...)` + `db.has_columns(...)` (zero SQLite column queries when
+/// `SHARED_SCHEMA_COLS` is warm, one `SELECT name FROM pragma_table_info(?1)` per core table with reconcilable
+/// columns plus `merged` when cold) and performs zero writes.
+/// When drift exists, executes in causal order:
+///   Phase 1: missing non-atomic table units
+///   Phase 2: missing reconcilable columns on tables that already existed before Phase 1
+///   Phase 2.5: rebuild `merged` view if present and lacking client/agent_identity/letter/from_bot (once `entries` has all 4)
+///   Phase 3: missing index, trigger (incl. `default_hidden_asked`), and atomic multi-object units (incl. `turn_sync_seq`)
+/// Note: Phase 2 adds missing reconcilable columns before downstream migrations run; any future migration that
+/// needs to backfill data based on a column being absent must NOT rely solely on checking whether the column is missing.
+/// Stops immediately on the first `SQLITE_BUSY` error with a concise warning reporting remaining pending items;
+/// non-busy errors on fatal units/columns (`thread_mentions`, `session_compactions`, `pin folders`,
+/// `handed_over vault_owners`, `entries from_bot`) return `Err`.
+pub fn reconcile_core_schema(db : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
+  let units = core_schema_units()
+  let all_objects = core_schema_declared_objects()
+  let unit_starts : Array[Int] = []
+  let mut pos = 0
+  for u in units {
+    unit_starts.push(pos)
+    pos += u.objects.length()
+  }
+  let merged_idx = all_objects.length()
+  let schema_queries : Array[(String, String)] = []
+  for o in all_objects {
+    schema_queries.push(o)
+  }
+  schema_queries.push(("view", "merged"))
+  let found = match db.has_schemas(schema_queries) {
+    Ok(f) => f
+    Err(e) => if sql_db::is_busy(e) { return Ok(["core_schema: " + e.message]) } else { return Err(e) }
+  }
+  let table_existed_before : Map[String, Bool] = Map::new()
+  let missing_table_units : Array[(CoreSchemaUnit, String)] = []
+  let missing_other_units : Array[(CoreSchemaUnit, String)] = []
+  for i in 0..<units.length() {
+    let u = units[i]
+    let start = unit_starts[i]
+    let mut first_missing = ""
+    for j in 0..<u.objects.length() {
+      let obj = u.objects[j]
+      let present = found[start + j]
+      if obj.0 == "table" && present {
+        table_existed_before.set(obj.1, true)
+      }
+      if !present && first_missing == "" {
+        first_missing = obj.1
+      }
+    }
+    if first_missing != "" {
+      if !u.atomic && unit_has_table(u) {
+        missing_table_units.push((u, first_missing))
+      } else {
+        missing_other_units.push((u, first_missing))
+      }
+    }
+  }
+  let candidate_cols : Array[CoreColumnSpec] = []
+  let col_queries : Array[(String, String)] = []
+  for spec in core_schema_reconcilable_columns() {
+    if table_existed_before.get(spec.table).unwrap_or(false) {
+      candidate_cols.push(spec)
+      col_queries.push((spec.table, spec.column))
+    }
+  }
+  let has_merged_view = found[merged_idx]
+  let merged_col_start = col_queries.length()
+  if has_merged_view {
+    col_queries.push(("merged", "client"))
+    col_queries.push(("merged", "agent_identity"))
+    col_queries.push(("merged", "letter"))
+    col_queries.push(("merged", "from_bot"))
+  }
+  let mut need_merged_rebuild = false
+  let mut col_found : Array[Bool] = []
+  match db.has_columns(col_queries) {
+    Ok(f) => {
+      col_found = f
+      need_merged_rebuild = has_merged_view && (
+        !col_found[merged_col_start] ||
+        !col_found[merged_col_start + 1] ||
+        !col_found[merged_col_start + 2] ||
+        !col_found[merged_col_start + 3]
+      )
+    }
+    Err(e) =>
+    if sql_db::is_busy(e) {
+      return Ok(["core_schema: " + e.message])
+    } else if has_merged_view {
+      // A legacy `merged` view may project columns (e.g. `m.agent_identity`, `m.letter`) not yet on
+      // `entries`, making `pragma_table_info('merged')` fail with `no such column`. Retry base tables alone.
+      let base_queries : Array[(String, String)] = []
+      for i in 0..<merged_col_start {
+        base_queries.push(col_queries[i])
+      }
+      match db.has_columns(base_queries) {
+        Ok(base_found) => {
+          col_found = base_found
+          need_merged_rebuild = true
+        }
+        Err(e2) =>
+        if sql_db::is_busy(e2) {
+          return Ok(["core_schema: " + e2.message])
+        } else {
+          return Err(e2)
+        }
+      }
+    } else {
+      return Err(e)
+    }
+  }
+  let entries_cols : Map[String, Bool] = Map::new()
+  let missing_columns : Array[CoreColumnSpec] = []
+  for i in 0..<candidate_cols.length() {
+    let spec = candidate_cols[i]
+    if col_found[i] {
+      if spec.table == "entries" {
+        entries_cols.set(spec.column, true)
+      }
+    } else {
+      missing_columns.push(spec)
+    }
+  }
+  let mut missing_threads_home = false
+  let mut missing_entries_letter = false
+  for spec in missing_columns {
+    if spec.table == "threads" && spec.column == "home" {
+      missing_threads_home = true
+    } else if spec.table == "entries" && spec.column == "letter" {
+      missing_entries_letter = true
+    }
+  }
+  let generic_missing_columns : Array[CoreColumnSpec] = []
+  for spec in missing_columns {
+    if spec.table == "entries" && spec.column == "letter" {
+      continue
+    }
+    if missing_threads_home && spec.table == "threads" && (
+      spec.column == "home" ||
+      spec.column == "hidden_at" ||
+      spec.column == "hidden_by" ||
+      spec.column == "shown_at"
+    ) {
+      continue
+    }
+    generic_missing_columns.push(spec)
+  }
+  if missing_table_units.length() == 0 && missing_columns.length() == 0 && !need_merged_rebuild && missing_other_units.length() == 0 {
+    return Ok([])
+  }
+  let total_pending = missing_table_units.length() +
+  generic_missing_columns.length() +
+  (if missing_threads_home { 1 } else { 0 }) +
+  (if missing_entries_letter { 1 } else { 0 }) +
+  (if need_merged_rebuild { 1 } else { 0 }) +
+  missing_other_units.length()
+  let mut attempted = 0
+  let warns : Array[String] = []
+  let mut entries_created_in_phase1 = false
+
+  // Phase 1: create missing non-atomic table units.
+  for entry in missing_table_units {
+    let (u, label) = entry
+    attempted += 1
+    match db.exec(u.ddl) {
+      Ok(_) => {
+        for o in u.objects {
+          if o.0 == "table" && o.1 == "entries" {
+            entries_created_in_phase1 = true
+          }
+        }
+      }
+      Err(e) =>
+      if sql_db::is_busy(e) {
+        let remaining = total_pending - attempted
+        let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
+        warns.push(label + ": " + e.message + suffix)
+        return Ok(warns)
+      } else if u.fatal_prefix != "" {
+        return Err(sql_db::sql_error(e.code, u.fatal_prefix + ": " + e.message))
+      } else {
+        warns.push(label + ": " + e.message)
+      }
+    }
+  }
+
+  // Phase 2: add generic missing reconcilable columns to pre-existing tables first (including
+  // `sessions.archived_at`/`archived_by` and `entries.{agent_identity,client,from_bot}`), then run the
+  // two backfill-sensitive migrations (`threads.home` and `entries.letter`) that rely on column absence.
+  for spec in generic_missing_columns {
+    attempted += 1
+    let label = spec.table + "." + spec.column
+    match db.exec("ALTER TABLE " + quote_sql_ident(spec.table) + " ADD COLUMN " + quote_sql_ident(spec.column) + " " + spec.def) {
+      Ok(_) => if spec.table == "entries" { entries_cols.set(spec.column, true) }
+      Err(e) if e.message.contains("duplicate column name") =>
+      if spec.table == "entries" { entries_cols.set(spec.column, true) }
+      Err(e) =>
+      if sql_db::is_busy(e) {
+        let remaining = total_pending - attempted
+        let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
+        warns.push(label + ": " + e.message + suffix)
+        return Ok(warns)
+      } else if spec.fatal_prefix != "" {
+        return Err(sql_db::sql_error(e.code, spec.fatal_prefix + ": " + e.message))
+      } else {
+        warns.push(label + ": " + e.message)
+      }
+    }
+  }
+  if missing_threads_home {
+    attempted += 1
+    match add_threads_home_and_backfill(db) {
+      Ok(_) => ()
+      Err(e) =>
+      if sql_db::is_busy(e) {
+        let remaining = total_pending - attempted
+        let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
+        warns.push("threads.home: " + e.message + suffix)
+        return Ok(warns)
+      } else {
+        warns.push("threads.home: " + e.message)
+      }
+    }
+  }
+  if missing_entries_letter {
+    attempted += 1
+    match add_letter_column(db) {
+      Ok(_) => entries_cols.set("letter", true)
+      Err(e) =>
+      if sql_db::is_busy(e) {
+        let remaining = total_pending - attempted
+        let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
+        warns.push("entries.letter: " + e.message + suffix)
+        return Ok(warns)
+      } else {
+        warns.push("entries.letter: " + e.message)
+      }
+    }
+  }
+
+  // Phase 2.5: rebuild stale `merged` view once `entries` carries all four projected columns.
+  if need_merged_rebuild {
+    attempted += 1
+    let entries_ready = entries_created_in_phase1 || (
+      entries_cols.contains("client") &&
+      entries_cols.contains("agent_identity") &&
+      entries_cols.contains("letter") &&
+      entries_cols.contains("from_bot")
+    )
+    if entries_ready {
+      match with_write_tx(db, "st_reconcile_merged", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        rebuild_merged_view_in_tx(t)
+      }) {
+        Ok(_) => ()
+        Err(e) =>
+        if sql_db::is_busy(e) {
+          let remaining = total_pending - attempted
+          let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
+          warns.push("merged: " + e.message + suffix)
+          return Ok(warns)
+        } else {
+          return Err(sql_db::sql_error(e.code, "entries from_bot: " + e.message))
+        }
+      }
+    } else {
+      warns.push("merged: entries lacks client/agent_identity/letter/from_bot")
+    }
+  }
+
+  // Phase 3: create missing indexes, triggers (incl. `default_hidden_asked`), and atomic multi-object units.
+  for entry in missing_other_units {
+    let (u, label) = entry
+    attempted += 1
+    let res = if u.atomic && db.autocommit() {
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(u.ddl) })
+    } else {
+      db.exec(u.ddl)
+    }
+    match res {
+      Ok(_) => ()
+      Err(e) =>
+      if sql_db::is_busy(e) {
+        let remaining = total_pending - attempted
+        let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
+        warns.push(label + ": " + e.message + suffix)
+        return Ok(warns)
+      } else if u.fatal_prefix != "" {
+        return Err(sql_db::sql_error(e.code, u.fatal_prefix + ": " + e.message))
+      } else {
+        warns.push(label + ": " + e.message)
+      }
+    }
+  }
+  Ok(warns)
 }
 
 pub let MERGED_VIEW_SQL : String = "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter, m.from_bot FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n) WHERE m.kind = 'message';"

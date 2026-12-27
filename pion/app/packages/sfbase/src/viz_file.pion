@@ -462,7 +462,7 @@ fn preview_bytes_match(raw : Bytes, version : String) -> Bool {
 fn opening_preview(r : ChatRef, raw : codec::Json, limit : Int) -> Option[(String, String, Double, Option[String], String)] {
   // (a chat handed typed: its posts looked through by what the core read of them, those that may hold a file read whole)
   match chat_typed_of(raw) {
-    Some(snap) => return opening_preview_typed(r, raw, snap, limit)
+    Some(snap) => return opening_preview_typed(r, snap, limit)
     Option::None => ()
   }
   let messages = settings::items(Some(raw), "messages")
@@ -494,13 +494,13 @@ fn opening_preview(r : ChatRef, raw : codec::Json, limit : Int) -> Option[(Strin
 }
 
 ///|
-/// opening_preview of a chat handed typed (`snap`, its value `raw`): its posts in the same order, a post read into JSON
+/// opening_preview of a chat handed typed (`snap`): its posts in the same order, a post read directly
 /// only where it is an agent's with words and something placed that may be drawn (is_viz), the others never.
-fn opening_preview_typed(r : ChatRef, raw : codec::Json, snap : core_bus::TypedChatView, limit : Int) -> Option[(String, String, Double, Option[String], String)] {
-  let messages = snap.messages
-  let at = match opt_number(Some(raw), "unreadLine") {
-    Some(line) => Some(line)
-    None => opt_number(Some(raw), "at")
+fn opening_preview_typed(r : ChatRef, snap : core_bus::TypedChatView, limit : Int) -> Option[(String, String, Double, Option[String], String)] {
+  let messages = snap.messages.items
+  let at = match snap.unread_line {
+    Some(line) => Some(line.to_double())
+    None => match snap.at { Some(x) => Some(x.to_double()); None => None }
   }
   let mut start = messages.length() - 1
   let mut step = -1
@@ -509,7 +509,7 @@ fn opening_preview_typed(r : ChatRef, raw : codec::Json, snap : core_bus::TypedC
     let mut hi = messages.length()
     while lo < hi {
       let mid = lo + (hi - lo) / 2
-      if messages[mid].seq < seq { lo = mid + 1 } else { hi = mid }
+      if messages[mid].seq.to_double() < seq { lo = mid + 1 } else { hi = mid }
     }
     start = lo
     step = 1
@@ -518,13 +518,19 @@ fn opening_preview_typed(r : ChatRef, raw : codec::Json, snap : core_bus::TypedC
     let i = start + step * n
     if i < 0 || i >= messages.length() { break }
     let m = messages[i]
-    if m.author_kind != "agent" || !(bus_field(m.raw, "text") is Some(core_bus::BusJson::Str(t)) && t != "") {
+    if m.author_kind != "agent" || m.text == "" {
       continue
     }
-    guard bus_field(m.raw, "placed") is Some(core_bus::BusJson::Arr(placed)) && places_viz(placed) else {
-      continue
+    guard m.placed is Some(ps) else { continue }
+    let mut has_viz = false
+    for p in ps.items {
+      if is_viz(p) {
+        has_viz = true
+        break
+      }
     }
-    match opening_preview_of(r, raw, chat_typed_json(m)) {
+    guard has_viz else { continue }
+    match opening_preview_of_typed(r, snap, m) {
       Some(found) => return Some(found)
       None => ()
     }
@@ -533,21 +539,47 @@ fn opening_preview_typed(r : ChatRef, raw : codec::Json, snap : core_bus::TypedC
 }
 
 ///|
-/// Whether any of what a post placed (`placed`, as it crossed) may be drawn (is_viz).
-fn places_viz(placed : ImmArray[core_bus::BusJson]) -> Bool {
-  for p in placed {
-    match p {
-      core_bus::BusJson::Str(name) if is_viz(name) => return true
-      _ => ()
+fn opening_preview_of_typed(r : ChatRef, snap : core_bus::TypedChatView, m : core_bus::TypedChatMessage) -> Option[(String, String, Double, Option[String], String)] {
+  if m.author_kind != "agent" || m.text == "" { return None }
+  guard m.placed is Some(ps) else { return None }
+  let agent = if snap.agents.items.length() > 0 { Some(snap.agents.items[0].session.key) } else { Option::None }
+  let has_pv = chat_typed_has_preview_versions(snap)
+  let previews = chat_previews_typed(snap)
+  let mut files : Option[Array[Attachment]] = None
+  for let mut j = ps.items.length() - 1; j >= 0; j = j - 1 {
+    let name = ps.items[j]
+    if !is_viz(name) { continue }
+    let candidates = match files {
+      Some(fs) => fs
+      None => {
+        let fs = files_beside_quotes(m.quotes.to_array(), collections::arr_map(m.attachments.to_array(), ct_att))
+        files = Some(fs)
+        fs
+      }
+    }
+    guard collections::arr_iter(candidates).find_first(fn(a) { a.name == name }) is Some(a) else { continue }
+    if a.path == "" || a.size > big_file { continue }
+    let key = attachment_owner(a, agent, r.session)
+    if key != "" {
+      let version = match collections::arr_iter(m.attachments.to_array()).find_first(fn(f) { f.name == name }) { Some(f) => f.pv.unwrap_or(""); _ => "" }
+      let carried = if version != "" || !has_pv { preview_text(previews, a) } else { None }
+      return Some((key, a.path, a.size, carried, version))
     }
   }
-  false
+  None
 }
 
 ///|
 /// What opening_preview finds in post `m` of chat value `raw`: the last file placed in it that may be drawn, its key,
 /// path, size, words carried and version; none where it has none.
 fn opening_preview_of(r : ChatRef, raw : codec::Json, msg : codec::Json) -> Option[(String, String, Double, Option[String], String)] {
+  let first = collections::arr_get(settings::items(Some(raw), "agents"), 0)
+  let agent = collections::opt_map(first, fn(ag) { settings::text(settings::field(Some(ag), "session"), "key") })
+  opening_preview_msg(r, agent, raw_has_preview_versions(raw), chat_previews(raw), msg)
+}
+
+///|
+fn opening_preview_msg(r : ChatRef, agent : Option[String], has_pv : Bool, previews : Array[(String, String)], msg : codec::Json) -> Option[(String, String, Double, Option[String], String)] {
   let m = Some(msg)
   if settings::text(m, "authorKind") != "agent" || settings::text(m, "text") == "" { return None }
   guard settings::field(m, "placed") is Some(.Array(placed)) else { return None }
@@ -566,13 +598,11 @@ fn opening_preview_of(r : ChatRef, raw : codec::Json, msg : codec::Json) -> Opti
     }
     guard collections::arr_iter(candidates).find_first(fn(a) { a.name == name }) is Some(a) else { continue }
     if a.path == "" || a.size > big_file { continue }
-    let first = collections::arr_get(settings::items(Some(raw), "agents"), 0)
-    let agent = collections::opt_map(first, fn(ag) { settings::text(settings::field(Some(ag), "session"), "key") })
     let key = attachment_owner(a, agent, r.session)
     if key != "" {
       let file = collections::arr_iter(settings::items(m, "attachments")).find_first(fn(f) { settings::text(Some(f), "name") == name })
       let version = settings::text(file, "pv")
-      let carried = if version != "" || !raw_has_preview_versions(raw) { preview_text(chat_previews(raw), a) } else { None }
+      let carried = if version != "" || !has_pv { preview_text(previews, a) } else { None }
       return Some((key, a.path, a.size, carried, version))
     }
   }

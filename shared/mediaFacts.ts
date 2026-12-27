@@ -128,6 +128,7 @@ function* jpegSize(): Reading<Facts | null> {
       if (note) turned = exifTurned(note) ?? turned;
     } else if (kind >= 0xc0 && kind <= 0xcf && kind !== 0xc4 && kind !== 0xc8 && kind !== 0xcc) {
       // a start of frame (not DHT C4, JPG C8, DAC CC): its precision, then its height and width
+      if (len < 7) return null;
       const f = yield* get(at + 4, 5);
       if (!f) return null;
       const height = (f[1]! << 8) | f[2]!;
@@ -282,6 +283,7 @@ function* heifFacts(): Reading<Facts | null> {
 
   let size: { w: number; h: number } | null = null;
   let ispeCount = 0;
+  let turned = false;
   for (const p of props) {
     if (!p) continue;
     if (p.kind === "clap" || p.kind === "clap_bad") return null;
@@ -289,11 +291,12 @@ function* heifFacts(): Reading<Facts | null> {
       ispeCount++;
       if (ispeCount > 1) return null;
       size = { w: p.w, h: p.h };
-    } else if (p.kind === "irot" && p.turned && size) {
-      size = { w: size.h, h: size.w };
+    } else if (p.kind === "irot" && p.turned) {
+      turned = !turned;
     }
   }
-  return size ? ok(size.w, size.h) : null;
+  if (!size) return null;
+  return turned ? ok(size.h, size.w) : ok(size.w, size.h);
 }
 
 /// Returns `Facts` when `primaryId` resolved cleanly, `null` when `primaryId` was found but has
@@ -384,7 +387,7 @@ function* filmTime(moov: Box, trak: Box, mdia?: Box | null): Reading<{ duration?
   if (stbl) {
     const sizes = (yield* child(stbl.start, stbl.end, "stsz")) ?? (yield* child(stbl.start, stbl.end, "stz2"));
     // after its version and flags, a size for every sample (stsz) or a field's size (stz2), then their count
-    const count = sizes && (yield* get(sizes.start + 8, 4));
+    const count = sizes && sizes.start + 12 <= sizes.end ? yield* get(sizes.start + 8, 4) : null;
     const frames = count ? new DataView(count.buffer, count.byteOffset, 4).getUint32(0) : 0;
     if (frames > 0) out.frames = frames;
   }
@@ -394,11 +397,15 @@ function* filmTime(moov: Box, trak: Box, mdia?: Box | null): Reading<{ duration?
 /// What a media or a movie header (mdhd, mvhd: the same up to there) says its length is, in ms; null for none (0, or
 /// all ones: not known).
 function* timeOf(header: Box): Reading<number | null> {
+  if (header.start >= header.end) return null;
   const version = yield* get(header.start, 1);
-  if (!version) return null;
+  if (!version || (version[0] !== 0 && version[0] !== 1)) return null;
   // after its version and flags, its two times (64-bit ones in version 1), its scale, then its length
   const wide = version[0] === 1;
-  const b = yield* get(header.start + (wide ? 20 : 12), wide ? 12 : 8);
+  const off = header.start + (wide ? 20 : 12);
+  const len = wide ? 12 : 8;
+  if (off + len > header.end) return null;
+  const b = yield* get(off, len);
   if (!b) return null;
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const scale = v.getUint32(0);
@@ -411,12 +418,14 @@ function* timeOf(header: Box): Reading<number | null> {
 
 /// A track header's picture size (16.16 each) and whether its matrix turns it a quarter (90°/270°).
 function* trackHeader(tkhd: Box): Reading<{ width: number; height: number; turned: boolean } | null> {
+  if (tkhd.start >= tkhd.end) return null;
   const version = yield* get(tkhd.start, 1);
-  if (!version) return null;
+  if (!version || (version[0] !== 0 && version[0] !== 1)) return null;
   // after its version and flags, its times, id and duration (64-bit ones in version 1), 16 more, then the matrix
   const matrix = tkhd.start + (version[0] === 1 ? 52 : 40);
+  if (matrix + 44 > tkhd.end) return null;
   const b = yield* get(matrix, 44);
-  if (!b || matrix + 44 > tkhd.end) return null;
+  if (!b) return null;
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const a = v.getInt32(0);
   const bm = v.getInt32(4);

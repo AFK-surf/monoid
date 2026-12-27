@@ -26,12 +26,26 @@ pub fn null_or_why(a : base_codec::Json, e : ioerr::IoError) -> Result[base_code
   if !nothing && bool_or(a, "tell", false) { Err(e.message) } else { Ok(base_codec::Json::Null) }
 }
 
+fn null_or_why_opt(tell : Bool, e : ioerr::IoError) -> Result[Option[String], String] {
+  let nothing = ioerr::is_not_found(e) || ioerr::is_not_a_directory(e) || ioerr::is_kind(e, ioerr::ErrorKind::InvalidFilename)
+  if !nothing && tell { Err(e.message) } else { Ok(None) }
+}
+
+/// A path's kind ("file", "dir", "link" when `!follow`, "other"); `None` when it cannot be looked at unless `tell`.
+pub fn stat_kind(w : World, path : String, follow : Bool, tell : Bool) -> Result[Option[String], String] {
+  match meta_of(w, path, follow) {
+    Ok(m) => Ok(Some(kind_word(m.kind)))
+    Err(e) => null_or_why_opt(tell, e)
+  }
+}
+
 /// A path's kind ("file", "dir", "link" with `lstat`, "other"); null when it cannot be looked at (`null_or_why`).
 pub fn op_stat(w : World, a : base_codec::Json) -> Result[base_codec::Json, String] {
   let path = str_of(a, "path")?
-  match meta_of(w, path, !bool_or(a, "lstat", false)) {
-    Ok(m) => Ok(jstr(kind_word(m.kind)))
-    Err(e) => null_or_why(a, e)
+  match stat_kind(w, path, !bool_or(a, "lstat", false), bool_or(a, "tell", false)) {
+    Ok(Some(k)) => Ok(jstr(k))
+    Ok(None) => Ok(base_codec::Json::Null)
+    Err(e) => Err(e)
   }
 }
 
@@ -105,22 +119,12 @@ pub fn op_meta(w : World, a : base_codec::Json) -> Result[base_codec::Json, Stri
   )
 }
 
-/// A directory's names (`types`: [name, kind], links not followed), sorted by the bytes of the names as given
-/// (lossy UTF-8) but on Windows or with `disk` (the file system's order); null when it cannot be read. (std/fs lists a
-/// directory whole or fails it: where the shell kept, with `disk`, what it had read before an entry failed, this is
-/// null.)
-pub fn op_readdir(w : World, a : base_codec::Json) -> Result[base_codec::Json, String] {
-  let path = str_of(a, "path")?
-  let entries = match fs::read_dir_unsorted(w, path) {
-    Ok(es) => es
-    Err(e) => return null_or_why(a, e)
-  }
-  Ok(listing(entries, !is_win() && !bool_or(a, "disk", false), bool_or(a, "types", false)))
+/// Whether `fs.readdir` sorts by lossy UTF-8 byte order by default (`disk: false`).
+pub fn sort_readdir_default() -> Bool {
+  !is_win()
 }
 
-/// Entries as `fs.readdir` lists them: their names decoded lossily, `sorted` by those names' bytes (names alike
-/// once decoded kept apart, in the order they came), each with its kind with `types`.
-pub fn listing(entries : Array[fs::DirEntry], sorted : Bool, types : Bool) -> base_codec::Json {
+fn listing_order(entries : Array[fs::DirEntry], sorted : Bool) -> (Array[String], Array[String], Array[Int]) {
   let names : Array[String] = []
   let kinds : Array[String] = []
   let mut clean = true
@@ -133,15 +137,6 @@ pub fn listing(entries : Array[fs::DirEntry], sorted : Bool, types : Bool) -> ba
       names.push(entries[i].name)
     }
     kinds.push(kind_word(entries[i].kind))
-  }
-  if sorted && clean && !types {
-    // (names alone, as they are: sorted as they stand)
-    names.sort()
-    let out : Array[base_codec::Json] = []
-    for i in 0..<names.length() {
-      out.push(jstr(names[i]))
-    }
-    return base_codec::Json::Arr(out)
   }
   let order : Array[Int] = []
   if sorted && clean {
@@ -181,16 +176,94 @@ pub fn listing(entries : Array[fs::DirEntry], sorted : Bool, types : Bool) -> ba
       order.push(i)
     }
   }
-  let out : Array[base_codec::Json] = []
-  for i in 0..<order.length() {
-    let k = order[i]
-    if types {
-      out.push(base_codec::Json::Arr([jstr(names[k]), jstr(kinds[k])]))
-    } else {
-      out.push(jstr(names[k]))
+  (names, kinds, order)
+}
+
+/// A directory's names (`sorted` by lossy UTF-8 bytes, ties keep disk order); `None` when it cannot be read unless `tell`.
+pub fn readdir_names(w : World, path : String, sorted : Bool, tell : Bool) -> Result[Option[Array[String]], String] {
+  let entries = match fs::read_dir_unsorted(w, path) {
+    Ok(es) => es
+    Err(e) =>
+    match null_or_why_opt(tell, e) {
+      Ok(_) => return Ok(None)
+      Err(msg) => return Err(msg)
     }
   }
-  base_codec::Json::Arr(out)
+  let mut clean = true
+  let names : Array[String] = []
+  for i in 0..<entries.length() {
+    let raw = entries[i].name.to_bytes()
+    if utf8_bad_at(raw, 0, raw.length()) >= 0 {
+      clean = false
+      break
+    }
+    names.push(entries[i].name)
+  }
+  if clean {
+    if sorted {
+      names.sort()
+    }
+    return Ok(Some(names))
+  }
+  let (lossy_names, _, order) = listing_order(entries, sorted)
+  let out : Array[String] = []
+  for i in 0..<order.length() {
+    out.push(lossy_names[order[i]])
+  }
+  Ok(Some(out))
+}
+
+/// A directory's `(name, kind)` pairs (`sorted` by lossy UTF-8 bytes, ties keep disk order); `None` when it cannot be read unless `tell`.
+pub fn readdir_typed(w : World, path : String, sorted : Bool, tell : Bool) -> Result[Option[Array[(String, String)]], String] {
+  let entries = match fs::read_dir_unsorted(w, path) {
+    Ok(es) => es
+    Err(e) =>
+    match null_or_why_opt(tell, e) {
+      Ok(_) => return Ok(None)
+      Err(msg) => return Err(msg)
+    }
+  }
+  let (names, kinds, order) = listing_order(entries, sorted)
+  let out : Array[(String, String)] = []
+  for i in 0..<order.length() {
+    let k = order[i]
+    out.push((names[k], kinds[k]))
+  }
+  Ok(Some(out))
+}
+
+/// A directory's names (`types`: [name, kind], links not followed), sorted by the bytes of the names as given
+/// (lossy UTF-8) but on Windows or with `disk` (the file system's order); null when it cannot be read. (std/fs lists a
+/// directory whole or fails it: where the shell kept, with `disk`, what it had read before an entry failed, this is
+/// null.)
+pub fn op_readdir(w : World, a : base_codec::Json) -> Result[base_codec::Json, String] {
+  let path = str_of(a, "path")?
+  let sorted = !is_win() && !bool_or(a, "disk", false)
+  let tell = bool_or(a, "tell", false)
+  if bool_or(a, "types", false) {
+    match readdir_typed(w, path, sorted, tell)? {
+      None => Ok(base_codec::Json::Null)
+      Some(pairs) => {
+        let out : Array[base_codec::Json] = []
+        for i in 0..<pairs.length() {
+          let (n, k) = pairs[i]
+          out.push(base_codec::Json::Arr([jstr(n), jstr(k)]))
+        }
+        Ok(base_codec::Json::Arr(out))
+      }
+    }
+  } else {
+    match readdir_names(w, path, sorted, tell)? {
+      None => Ok(base_codec::Json::Null)
+      Some(names) => {
+        let out : Array[base_codec::Json] = []
+        for i in 0..<names.length() {
+          out.push(jstr(names[i]))
+        }
+        Ok(base_codec::Json::Arr(out))
+      }
+    }
+  }
 }
 
 fn is_sep(c : Int) -> Bool {
@@ -412,15 +485,25 @@ pub fn node_realpath(w : World, path : String) -> Result[String, String] {
   Ok(join_parts(root, parts))
 }
 
+/// The path with its links resolved as Node's realpathSync resolves them; `None` when a part is not there unless `tell`.
+pub fn realpath_str(w : World, path : String, tell : Bool) -> Result[Option[String], String] {
+  match node_realpath(w, path) {
+    Ok(p) => Ok(Some(p))
+    Err(why) =>
+    match fs::stat(w, path) {
+      Ok(_) => if tell { Err(why) } else { Ok(None) }
+      Err(e) => null_or_why_opt(tell, e)
+    }
+  }
+}
+
 /// The path with its links resolved as Node's realpathSync resolves them; null when a part is not there.
 pub fn op_realpath(w : World, a : base_codec::Json) -> Result[base_codec::Json, String] {
   let path = str_of(a, "path")?
-  match node_realpath(w, path) {
-    Ok(p) => Ok(jstr(p))
-    Err(why) => match fs::stat(w, path) {
-      Ok(_) => if bool_or(a, "tell", false) { Err(why) } else { Ok(base_codec::Json::Null) }
-      Err(e) => null_or_why(a, e)
-    }
+  match realpath_str(w, path, bool_or(a, "tell", false)) {
+    Ok(Some(p)) => Ok(jstr(p))
+    Ok(None) => Ok(base_codec::Json::Null)
+    Err(e) => Err(e)
   }
 }
 

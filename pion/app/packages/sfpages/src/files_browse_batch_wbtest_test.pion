@@ -5,18 +5,11 @@ import "settings"
 import "sfbase"
 import "sffixture"
 
-fn batch_dv_json(name : String, size : Double) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([
-    ("name", codec::Json::String(name)),
-    ("dir", codec::Json::False),
-    ("size", codec::Json::Number(size, Option::None)),
-    ("mtime", codec::Json::Number(1.0, Option::None)),
-    ("type", codec::Json::String("text/plain")),
-    ("kind", codec::Json::String("text")),
-  ]))
+fn batch_dv(name : String, size : Double) -> core_bus::TypedDriveEntry {
+  core_bus::TypedDriveEntry::{ name, dir: false, size, mtime: 1.0, mime: "text/plain", kind: "text", size_text: "", time_text: "" }
 }
 
-fn batch_browse_source(folders : Map[String, Array[codec::Json]], chosen_folder : String, chosen_names : Array[String]) -> sfbase::Source {
+fn batch_browse_source(folders : Map[String, Array[core_bus::TypedDriveEntry]], chosen_folder : String, chosen_names : Array[String]) -> sfbase::Source {
   let base = sffixture::fixture("chat")
   sfbase::Source::{
     ..base,
@@ -26,9 +19,7 @@ fn batch_browse_source(folders : Map[String, Array[codec::Json]], chosen_folder 
         match folders.get(path) {
           Some(entries) =>
           sfbase::Topic::{
-            value: Some(codec::Json::Object(collections::ordered_map_from_array([
-              ("entries", codec::Json::Array(entries)),
-            ]))),
+            value: Some(sffixture::fix_drive_json(entries)),
             error: Option::None,
             version: 1,
           }
@@ -61,14 +52,14 @@ fn batch_browse_source(folders : Map[String, Array[codec::Json]], chosen_folder 
 test "Browse::chosen_with preserves order, first-occurrence on duplicates, and skips missing entries" {
   sfbase::reset()
   files_reset()
-  let entries : Array[codec::Json] = [
-    batch_dv_json("dup.txt", 10.0),
-    batch_dv_json("dup.txt", 99.0),
+  let entries : Array[core_bus::TypedDriveEntry] = [
+    batch_dv("dup.txt", 10.0),
+    batch_dv("dup.txt", 99.0),
   ]
   for i in 0..<200 {
-    entries.push(batch_dv_json("f-\{i}.txt", i.to_double()))
+    entries.push(batch_dv("f-\{i}.txt", i.to_double()))
   }
-  let folders : Map[String, Array[codec::Json]] = Map::new()
+  let folders : Map[String, Array[core_bus::TypedDriveEntry]] = Map::new()
   folders.set("docs", entries)
   let chosen = ["f-150.txt", "missing.txt", "dup.txt", "f-3.txt"]
   let src = batch_browse_source(folders, "docs", chosen)
@@ -80,7 +71,7 @@ test "Browse::chosen_with preserves order, first-occurrence on duplicates, and s
     write: fn() { true },
     does: BrowseDoes::{ open: fn(_, _) { }, preview: fn(_, _) { }, go: fn(_, _) { }, remove: fn(_) { } },
   }
-  let target = sfbase::dv_entry(batch_dv_json("f-3.txt", 3.0))
+  let target = (batch_dv("f-3.txt", 3.0))
   let got = b.chosen_with(src, "docs", target)
   let got_names = collections::arr_map(got, fn(x) { x.1.name })
   if got_names != ["f-150.txt", "dup.txt", "f-3.txt"] {
@@ -90,7 +81,7 @@ test "Browse::chosen_with preserves order, first-occurrence on duplicates, and s
     panic("chosen_with should keep first duplicate entry (size 10), got \{got[1].1.size}")
   }
   // Entry not in chosen returns only itself
-  let other = sfbase::dv_entry(batch_dv_json("f-9.txt", 9.0))
+  let other = (batch_dv("f-9.txt", 9.0))
   let single = b.chosen_with(src, "docs", other)
   if single.length() != 1 || single[0].1.name != "f-9.txt" {
     panic("chosen_with for non-chosen entry should return only itself")
@@ -102,15 +93,15 @@ test "Browse::chosen_with preserves order, first-occurrence on duplicates, and s
 test "browse_after remove caches per-folder index, keeps first duplicate, and skips missing" {
   sfbase::reset()
   files_reset()
-  let folders : Map[String, Array[codec::Json]] = Map::new()
+  let folders : Map[String, Array[core_bus::TypedDriveEntry]] = Map::new()
   folders.set("a", [
-    batch_dv_json("dup.txt", 11.0),
-    batch_dv_json("dup.txt", 22.0),
-    batch_dv_json("keep.txt", 33.0),
+    batch_dv("dup.txt", 11.0),
+    batch_dv("dup.txt", 22.0),
+    batch_dv("keep.txt", 33.0),
   ])
   folders.set("b", [
-    batch_dv_json("x.txt", 44.0),
-    batch_dv_json("y.txt", 55.0),
+    batch_dv("x.txt", 44.0),
+    batch_dv("y.txt", 55.0),
   ])
   let src = batch_browse_source(folders, "a", [])
   let removed : Array[(sfbase::DriveAt, core_bus::TypedDriveEntry)] = []

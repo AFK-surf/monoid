@@ -48,7 +48,7 @@ test "download-ring arrow stays inside coming_ring and ring_shapes matches the 2
 ///|
 test "an icon alone in a round key has its weight in its middle" {
   // (a folder's drawing stands in the middle of its box, a chevron's is moved towards its point)
-  for name in ["folder", "folder-open", "folder-plus"] {
+  for name in ["folder", "folder-open", "folder-plus", "folder-minus"] {
     let mut top = 24.0
     let mut bottom = 0.0
     for sh in icon_drawn(name, 24.0, 0x000000FFL, weighed=true) {

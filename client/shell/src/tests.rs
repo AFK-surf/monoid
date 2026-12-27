@@ -322,6 +322,143 @@ fn a_request_and_a_websocket_go_through_a_cloud_entry() {
     assert_eq!(answer(95_003).1, "an entry has a host");
 }
 
+/// A request to checked addresses (`addrs`) goes to the first that takes it, at the URL's own port and under the URL's
+/// Host; the next request there goes on the same connection, and one to other addresses never does. A name in place of an
+/// address, or a proxy or an entry beside them, is refused with nothing dialed, and only so many pools are kept.
+#[test]
+fn requests_to_checked_addresses_share_a_connection() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let listener = shell.runtime.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
+    let port = listener.local_addr().unwrap().port();
+    // (each connection's requests, by the order the connections came in)
+    let heard = Arc::new(Mutex::new(Vec::<(usize, String)>::new()));
+    let kept = heard.clone();
+    let _served = shell.runtime.spawn(async move {
+        let mut n = 0;
+        while let Ok((mut socket, _)) = listener.accept().await {
+            n += 1;
+            let kept = kept.clone();
+            tokio::spawn(async move {
+                loop {
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let Ok(b) = socket.read_u8().await else { return };
+                        request.push(b);
+                    }
+                    kept.lock().unwrap().push((n, String::from_utf8(request).unwrap().to_lowercase()));
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+                }
+            });
+        }
+    });
+    let ask = |id: u64, extra: Value| {
+        let mut args = json!({ "url": format!("http://api.invalid:{port}/a"), "method": "GET", "headers": [] });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        shell.call(id, "fetch".into(), serde_json::to_vec(&args).unwrap().as_slice(), None);
+        answer(id).1
+    };
+    assert_eq!(ask(96_001, json!({ "addrs": ["127.0.0.1"] })), "");
+    assert_eq!(ask(96_002, json!({ "addrs": ["127.0.0.1"] })), "");
+    // (nothing listens on the first: the second takes it)
+    assert_eq!(ask(96_003, json!({ "addrs": ["::1", "127.0.0.1"] })), "");
+    {
+        let heard = heard.lock().unwrap();
+        assert_eq!(heard.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [1, 1, 2]);
+        assert!(heard[0].1.starts_with("get /a http/1.1\r\n") && heard[0].1.contains(&format!("host: api.invalid:{port}\r\n")), "{}", heard[0].1);
+    }
+    for bad in [json!({ "addrs": ["localhost"] }), json!({ "addrs": [] }), json!({ "addrs": "127.0.0.1" })] {
+        assert_eq!(ask(96_004, bad), "addrs is a list of addresses");
+    }
+    for beside in [json!({ "proxy": "http://127.0.0.1:1" }), json!({ "entry": { "host": "127.0.0.1", "port": port } })] {
+        let mut args = json!({ "addrs": ["127.0.0.1"] });
+        args.as_object_mut().unwrap().extend(beside.as_object().unwrap().clone());
+        assert_eq!(ask(96_005, args), "addrs go with no entry and no proxy");
+    }
+    assert_eq!(heard.lock().unwrap().len(), 3);
+    for i in 0..=crate::net::WAY_POOLS_MOST {
+        assert_eq!(ask(96_010 + i as u64, json!({ "addrs": vec!["127.0.0.1"; i + 2] })), "");
+    }
+    assert_eq!(shell.inner.entries.lock().unwrap().len(), crate::net::WAY_POOLS_MOST);
+}
+
+/// Through an HTTP proxy: `tls.connect` asks it for a tunnel by name with the user and password its URL holds, and TLS is
+/// the target's own, verified for its name; requests with `proxyKept` go on in one tunnel, and others each ask one of
+/// their own. A proxy that refuses is said by its status, never by its URL.
+#[test]
+fn sockets_and_requests_go_through_a_proxy() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let proxy = shell.runtime.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
+    let at = proxy.local_addr().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let kept = asked.clone();
+    let _served = shell.runtime.spawn(async move {
+        let keys = crate::tls::test_certs::LEAF_PKCS8_KEY;
+        let certs = crate::tls::test_certs::LEAF_PEM;
+        while let Ok((mut socket, _)) = proxy.accept().await {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap();
+            kept.lock().unwrap().push(head.clone());
+            if head.starts_with("CONNECT refused.test:") {
+                socket.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await.unwrap();
+                continue;
+            }
+            // (the tunnel's far end is played here: a TLS server for cloud.test, answering every request)
+            socket.write_all(b"HTTP/1.1 200 Connection established\r\nVia: test\r\n\r\n").await.unwrap();
+            let config = crate::tls::server_tls_config(certs, keys, None).unwrap();
+            tokio::spawn(async move {
+                let Ok(mut tls) = tokio_rustls::TlsAcceptor::from(Arc::new(config)).accept(socket).await else { return };
+                loop {
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let Ok(b) = tls.read_u8().await else { return };
+                        request.push(b);
+                    }
+                    tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+                    tls.flush().await.unwrap();
+                }
+            });
+        }
+    });
+    let ca = crate::tls::test_certs::CA_PEM;
+    let run = |id: u64, op: &str, a: Value| {
+        shell.call(id, op.into(), a.to_string().as_bytes(), None);
+        let (json, error, _) = answer(id);
+        (serde_json::from_str::<Value>(&json).unwrap_or_default(), error)
+    };
+    let through = format!("http://ann:p%40ss@{at}");
+    let (opened, error) = run(97_001, "tls.connect", json!({ "host": "cloud.test", "port": 443, "sni": "cloud.test", "caPem": ca, "proxy": through, "timeoutMs": 5000 }));
+    assert_eq!(error, "");
+    assert!(opened["id"].is_u64());
+    {
+        let asked = asked.lock().unwrap();
+        // ("ann:p@ss")
+        assert_eq!(asked[..], ["CONNECT cloud.test:443 HTTP/1.1\r\nHost: cloud.test:443\r\nProxy-Authorization: Basic YW5uOnBAc3M=\r\n\r\n"]);
+    }
+    let (_, error) = run(97_002, "tls.connect", json!({ "host": "other.test", "port": 443, "sni": "other.test", "caPem": ca, "proxy": through, "timeoutMs": 5000 }));
+    assert!(error.starts_with("tls.connect: "), "the target's certificate is checked through the proxy too: {error}");
+    let (_, error) = run(97_003, "tls.connect", json!({ "host": "refused.test", "port": 443, "caPem": ca, "proxy": through, "timeoutMs": 5000 }));
+    assert_eq!(error, "the proxy refused the tunnel (403)");
+    let (_, error) = run(97_004, "tls.connect", json!({ "host": "cloud.test", "port": 443, "proxy": format!("socks5://ann:p%40ss@{at}") }));
+    assert_eq!(error, "a proxy is http:// or https://, not socks5://");
+    let get = |id: u64, kept: bool, ca: Value| {
+        let a = json!({ "url": "https://cloud.test/a", "method": "GET", "headers": [], "caPem": ca, "proxy": through, "proxyKept": kept });
+        let (json, error) = run(id, "fetch", a);
+        assert_eq!((json["status"].as_u64(), error.as_str()), (Some(200), ""));
+    };
+    let before = asked.lock().unwrap().len();
+    get(97_005, true, json!(ca));
+    get(97_006, true, json!(ca));
+    assert_eq!(asked.lock().unwrap().len(), before + 1, "one tunnel for both");
+    get(97_007, false, json!(ca));
+    get(97_008, false, json!(ca));
+    assert_eq!(asked.lock().unwrap().len(), before + 3, "a tunnel each");
+}
+
 /// A dial the core gave up (its opening ended: client/core-ts mesh.ts) is cancelled here as a fetch is: its
 /// handshake dropped, which closes it (what that stops, the Initial sent again for ten minutes, the station addon's
 /// `a_dial_given_up_sends_no_more` counts), and the endpoint closes at once.
@@ -3145,6 +3282,93 @@ fn tcp_pipe_transfers_ownership_without_cancelling_stream() {
     });
 }
 
+/// Many connections piped at once: each client gets its own bytes back, reversed by the server once the client ended its
+/// side, then a word, then the end. No byte of one goes to another.
+#[test]
+fn tcp_pipe_keeps_many_connections_apart() {
+    const MANY: usize = 24;
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let front = inner.run("tcp.listen", json!({ "port": 0 }), None).await.unwrap().json;
+        let front_port = front["port"].as_u64().unwrap() as u16;
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let serving = tokio::spawn(async move {
+            let mut served = Vec::new();
+            for _ in 0..MANY {
+                let (mut socket, _) = target.accept().await.unwrap();
+                served.push(tokio::spawn(async move {
+                    let mut got = Vec::new();
+                    socket.read_to_end(&mut got).await.unwrap();
+                    got.reverse();
+                    got.extend_from_slice(b"|done");
+                    socket.write_all(&got).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                }));
+            }
+            for one in served { one.await.unwrap(); }
+        });
+        let sent = |i: usize| -> Vec<u8> {
+            // (a megabyte on every third, past what the sockets between hold)
+            let length = if i % 3 == 0 { 1 << 20 } else { 1000 + i };
+            let mut state = i as u32 + 1;
+            (0..length).map(|_| { state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (state >> 24) as u8 }).collect()
+        };
+        // (every client is connected and has begun before any is piped)
+        let begun = Arc::new(tokio::sync::Barrier::new(MANY + 1));
+        let clients: Vec<_> = (0..MANY).map(|i| {
+            let (bytes, begun) = (sent(i), begun.clone());
+            tokio::spawn(async move {
+                let (mut read, mut write) = tokio::net::TcpStream::connect(("127.0.0.1", front_port)).await.unwrap().into_split();
+                write.write_all(&bytes[..500]).await.unwrap();
+                begun.wait().await;
+                let sending = async {
+                    write.write_all(&bytes[500..]).await.unwrap();
+                    write.shutdown().await.unwrap();
+                };
+                let mut got = Vec::new();
+                let (_, read) = tokio::join!(sending, read.read_to_end(&mut got));
+                read.unwrap();
+                got
+            })
+        }).collect();
+        // (a client that fails before it has begun leaves the others waiting for it: the bound is on all of it)
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            begun.wait().await;
+            let mut piping = Vec::new();
+            for _ in 0..MANY {
+                let accepted = inner.run("tcp.accept", json!({ "id": front["id"] }), None).await.unwrap().json["id"].clone();
+                let opened = inner.run("tcp.open", json!({ "port": target_port }), None).await.unwrap().json["id"].clone();
+                let inner = inner.clone();
+                piping.push(tokio::spawn(async move { inner.run("tcp.pipe", json!({ "ids": [accepted, opened] }), None).await.unwrap().json }));
+            }
+            for (i, client) in clients.into_iter().enumerate() {
+                let mut want = sent(i);
+                want.reverse();
+                want.extend_from_slice(b"|done");
+                let got = client.await.unwrap();
+                assert!(got == want, "connection {i}: {} bytes of {}, first other at {:?}", got.len(), want.len(), got.iter().zip(&want).position(|(a, b)| a != b));
+            }
+            serving.await.unwrap();
+            let mut carried = Vec::new();
+            for pipe in piping {
+                let said = pipe.await.unwrap();
+                let there = said["there"].as_u64().unwrap();
+                assert_eq!(said["back"].as_u64().unwrap(), there + 5);
+                carried.push(there);
+            }
+            carried.sort();
+            let mut lengths: Vec<u64> = (0..MANY).map(|i| sent(i).len() as u64).collect();
+            lengths.sort();
+            assert_eq!(carried, lengths);
+        })
+        .await
+        .expect("every client begins, and every pipe ends");
+    });
+}
+
 #[test]
 fn tcp_close_stops_mesh_subscribe_without_tearing_partial_write() {
     let dir = TempDir::new();
@@ -5814,4 +6038,222 @@ fn an_endpoint_without_discovery_takes_no_dht() {
             inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();
         }
     });
+}
+
+/// A request to a checked address goes there whatever proxy the environment names; the app's own client takes that proxy
+/// (the control). The environment is the process's, so the test runs itself again with it set.
+#[test]
+fn an_entry_request_takes_no_proxy_of_the_environment() {
+    const PROXY: &str = "STILLFAIL_TEST_ENTRY_PROXY";
+    if std::env::var_os(PROXY).is_none() {
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = proxy.local_addr().unwrap().to_string();
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", "tests::an_entry_request_takes_no_proxy_of_the_environment", "--nocapture"]);
+        for no in ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy", "https_proxy"] {
+            again.env_remove(no);
+        }
+        // (what each of the two connections says first: `CONNECT …` to a proxy, TLS's hello to a server)
+        let first = std::thread::spawn(move || {
+            let (mut to, _) = proxy.accept().unwrap();
+            let mut b = [0u8; 7];
+            std::io::Read::read_exact(&mut to, &mut b).unwrap();
+            b
+        });
+        let out = again.env(PROXY, "1").env("HTTPS_PROXY", format!("http://{at}")).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(&first.join().unwrap(), b"CONNECT", "the app's own client goes by the environment's proxy");
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let tls = crate::tls::tls_config();
+        let entry = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = entry.local_addr().unwrap().port();
+        let client = crate::net::entry_http_client(&tls, false, crate::net::Way::Entry("127.0.0.1".into(), port)).unwrap();
+        let asked = tokio::spawn(client.get("https://api.example.test/user").send());
+        let (mut to, _) = entry.accept().await.unwrap();
+        assert_eq!(to.read_u8().await.unwrap(), 0x16, "TLS's hello, at the address itself");
+        drop(to);
+        assert!(asked.await.unwrap().is_err());
+        // (the proxy answers nothing: it closes)
+        assert!(crate::net::http_client(&tls, false).get("https://api.example.test/user").send().await.is_err());
+    });
+}
+
+#[test]
+fn unzstd_pool_reuses_cleanly_is_bounded_and_caps_bogus_content_size() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+
+    // 1. Corrupt frame followed by close must leave zero state contamination when pooled decoder is reused.
+    let valid_raw: Vec<u8> = (0..10_000).map(|i| format!("{{\"seq\":{i}}}\n")).collect::<String>().into_bytes();
+    let valid_packed = zstd::stream::encode_all(&valid_raw[..], 3).unwrap();
+
+    shell.call(14_001, "zstd.open".into(), b"{}", None);
+    let id_bad = serde_json::from_str::<Value>(&answer(14_001).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_002, "zstd.push".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), Some(b"not valid zstd data at all".to_vec()));
+    assert_ne!(answer(14_002).1, "");
+    shell.call(14_003, "zstd.close".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_003).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 0);
+
+    // Normal small-window frame IS returned to the pool and reused cleanly.
+    shell.call(14_004, "zstd.open".into(), b"{}", None);
+    let id_ok = serde_json::from_str::<Value>(&answer(14_004).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_005, "zstd.push".into(), format!(r#"{{"id":{id_ok}}}"#).as_bytes(), Some(valid_packed.clone()));
+    let (json, error, bytes) = answer(14_005);
+    assert_eq!(error, "");
+    assert_eq!(bytes.as_deref(), Some(valid_raw.as_slice()));
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(true));
+    shell.call(14_006, "zstd.close".into(), format!(r#"{{"id":{id_ok}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_006).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 1);
+
+    // 2. Truncated frame followed by close + reuse.
+    shell.call(14_007, "zstd.open".into(), b"{}", None);
+    let id_cut = serde_json::from_str::<Value>(&answer(14_007).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_008, "zstd.push".into(), format!(r#"{{"id":{id_cut}}}"#).as_bytes(), Some(valid_packed[..valid_packed.len() / 2].to_vec()));
+    let (json, error, _) = answer(14_008);
+    assert_eq!(error, "");
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(false));
+    shell.call(14_009, "zstd.close".into(), format!(r#"{{"id":{id_cut}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_009).1, "");
+
+    shell.call(14_010, "zstd.open".into(), b"{}", None);
+    let id_ok2 = serde_json::from_str::<Value>(&answer(14_010).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_011, "zstd.push".into(), format!(r#"{{"id":{id_ok2}}}"#).as_bytes(), Some(valid_packed.clone()));
+    let (json, error, bytes) = answer(14_011);
+    assert_eq!(error, "");
+    assert_eq!(bytes.as_deref(), Some(valid_raw.as_slice()));
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(true));
+    shell.call(14_012, "zstd.close".into(), format!(r#"{{"id":{id_ok2}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_012).1, "");
+
+    // 3. Pool bound: opening 12 concurrent decoders and closing all keeps pool len <= UNZSTD_POOL_MAX (8).
+    let mut ids = Vec::new();
+    let mut call = 14_100;
+    for _ in 0..12 {
+        shell.call(call, "zstd.open".into(), b"{}", None);
+        ids.push(serde_json::from_str::<Value>(&answer(call).0).unwrap()["id"].as_u64().unwrap());
+        call += 1;
+    }
+    for id in ids {
+        shell.call(call, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+        assert_eq!(answer(call).1, "");
+        call += 1;
+    }
+    assert!(shell.inner.unzstd_pool.lock().unwrap().len() <= crate::zstd_ops::UNZSTD_POOL_MAX);
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), crate::zstd_ops::UNZSTD_POOL_MAX);
+
+    // 4. Forged huge frame_content_size header must be capped and must fail cleanly without OOM.
+    // Magic 0xFD2FB528 LE, FHD 0xE0 (FCS=8B, single segment=1, no dict), bogus FCS = 1 TiB (0x0000_0100_0000_0000)
+    let mut bogus = vec![0x28, 0xB5, 0x2F, 0xFD, 0xE0];
+    bogus.extend_from_slice(&(1u64 << 40).to_le_bytes());
+    bogus.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // invalid block payload
+    let capped = crate::zstd_ops::Unzstd::initial_capacity(&bogus, true, 64 * 1024 * 1024);
+    assert_eq!(capped, 128 * 1024);
+    shell.call(call, "zstd.open".into(), b"{}", None);
+    let id_bogus = serde_json::from_str::<Value>(&answer(call).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(call + 1, "zstd.push".into(), format!(r#"{{"id":{id_bogus}}}"#).as_bytes(), Some(bogus));
+    assert_ne!(answer(call + 1).1, "");
+    shell.call(call + 2, "zstd.close".into(), format!(r#"{{"id":{id_bogus}}}"#).as_bytes(), None);
+    assert_eq!(answer(call + 2).1, "");
+
+    // 5. Errored decoder is not returned to the pool.
+    shell.inner.unzstd_pool.lock().unwrap().clear();
+    let mut bad_frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x10, 0xFF, 0xFF, 0xFF, 0xFF];
+    bad_frame.extend_from_slice(&[0x00; 16]);
+    shell.call(call + 3, "zstd.open".into(), b"{}", None);
+    let id_bad = serde_json::from_str::<Value>(&answer(call + 3).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(call + 4, "zstd.push".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), Some(bad_frame));
+    assert_ne!(answer(call + 4).1, "");
+    shell.call(call + 5, "zstd.close".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), None);
+    assert_eq!(answer(call + 5).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 0);
+
+    // 6. Large-window frame (WindowLog 24 = 16 MiB > UNZSTD_POOL_MAX_BYTES 4 MiB) is not returned to pool.
+    let mut large_win_raw = Vec::with_capacity(6 * 1024 * 1024);
+    for i in 0..81920u32 {
+        large_win_raw.extend_from_slice(format!("row={i:06} payload=alpha-beta-gamma-delta-epsilon-zeta-eta-theta-0123456789\n").as_bytes());
+    }
+    let mut cctx = zstd::zstd_safe::CCtx::try_create().unwrap();
+    cctx.set_parameter(zstd::zstd_safe::CParameter::WindowLog(24)).unwrap();
+    cctx.set_parameter(zstd::zstd_safe::CParameter::CompressionLevel(3)).unwrap();
+    let mut large_win_packed = Vec::new();
+    let mut in_pos = 0;
+    let mut out_chunk = vec![0u8; 64 * 1024];
+    loop {
+        let mut in_buf = zstd::zstd_safe::InBuffer::around(&large_win_raw[in_pos..]);
+        let mut out_buf = zstd::zstd_safe::OutBuffer::around(&mut out_chunk);
+        let dir = zstd::zstd_safe::zstd_sys::ZSTD_EndDirective::ZSTD_e_end;
+        let rem = cctx.compress_stream2(&mut out_buf, &mut in_buf, dir).unwrap();
+        in_pos += in_buf.pos();
+        large_win_packed.extend_from_slice(out_buf.as_slice());
+        if in_pos == large_win_raw.len() && rem == 0 {
+            break;
+        }
+    }
+    shell.inner.unzstd_pool.lock().unwrap().clear();
+    shell.call(call + 6, "zstd.open".into(), b"{}", None);
+    let id_big = serde_json::from_str::<Value>(&answer(call + 6).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(call + 7, "zstd.push".into(), format!(r#"{{"id":{id_big},"most":10485760}}"#).as_bytes(), Some(large_win_packed));
+    let (json, error, bytes) = answer(call + 7);
+    assert_eq!(error, "");
+    let got = bytes.as_deref().unwrap_or(&[]);
+    assert_eq!(got.len(), large_win_raw.len(), "large-window decoded length mismatch");
+    assert!(got == large_win_raw.as_slice(), "large-window decoded bytes mismatch");
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(true));
+    shell.call(call + 8, "zstd.close".into(), format!(r#"{{"id":{id_big}}}"#).as_bytes(), None);
+    assert_eq!(answer(call + 8).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 0);
+    call += 3;
+
+    // 5. Content-size frames vs streaming (no content-size) frames decode byte-identically (small and large).
+    for raw_len in [64 * 1024usize, 2 * 1024 * 1024usize] {
+        let raw: Vec<u8> = (0..raw_len).map(|i| b'a' + (i % 26) as u8).collect();
+        let with_size = zstd::bulk::Compressor::new(3).unwrap().compress(&raw).unwrap();
+        let mut enc = zstd::stream::raw::Encoder::new(3).unwrap();
+        let mut streaming = Vec::new();
+        let mut tmp = vec![0u8; 64 * 1024];
+        {
+            use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+            let mut inb = InBuffer::around(&raw);
+            while inb.pos() < raw.len() {
+                let mut outb = OutBuffer::around(&mut tmp[..]);
+                enc.run(&mut inb, &mut outb).unwrap();
+                let n = outb.pos();
+                streaming.extend_from_slice(&tmp[..n]);
+            }
+            loop {
+                let mut outb = OutBuffer::around(&mut tmp[..]);
+                let left = enc.finish(&mut outb, true).unwrap();
+                let n = outb.pos();
+                streaming.extend_from_slice(&tmp[..n]);
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        assert!(zstd::zstd_safe::get_frame_content_size(&with_size).unwrap().is_some());
+        assert!(zstd::zstd_safe::get_frame_content_size(&streaming).unwrap().is_none());
+
+        for packed in [with_size, streaming] {
+            shell.call(call, "zstd.open".into(), b"{}", None);
+            let id = serde_json::from_str::<Value>(&answer(call).0).unwrap()["id"].as_u64().unwrap();
+            call += 1;
+            let mut out = Vec::new();
+            for pc in packed.chunks(16 * 1024) {
+                shell.call(call, "zstd.push".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), Some(pc.to_vec()));
+                let (_, error, bytes) = answer(call);
+                assert_eq!(error, "");
+                out.extend_from_slice(&bytes.unwrap_or_default());
+                call += 1;
+            }
+            assert_eq!(out, raw);
+            shell.call(call, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+            assert_eq!(answer(call).1, "");
+            call += 1;
+        }
+    }
 }
