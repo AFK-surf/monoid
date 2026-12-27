@@ -1,6 +1,6 @@
 import "base_codec"
 import "grant_proto"
-import "sqlite_ffi"
+import "sql_db"
 
 pub fn card_outbox_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS card_outbox_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,next_id INTEGER NOT NULL) WITHOUT ROWID;" +
@@ -32,28 +32,21 @@ pub fn build_adb_card_outcome_json(rec : grant_proto::PhoneRequestRecord, words~
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
-fn table_exists_in_tx(db : sqlite_ffi::Db, name : String) -> Bool {
-  let stmt = match db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1 LIMIT 1") {
-    Ok(s) => s
-    Err(_) => return false
-  }
-  let _ = stmt.bind_text(1, name)
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  rc == sqlite_ffi::SQLITE_ROW
+fn table_exists_in_tx(db : sql_db::Db, name : String) -> Bool {
+  db.has_schema("table", name).unwrap_or(false)
 }
 
-fn resolve_card_entry_n_in_tx(db : sqlite_ffi::Db, thread : Int64, card_ts : String) -> Option[Int64] {
+fn resolve_card_entry_n_in_tx(db : sql_db::Db, thread : Int64, card_ts : String) -> Option[Int64] {
   if !table_exists_in_tx(db, "entries") { return None }
-  let stmt = match db.prepare("SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' ORDER BY n DESC LIMIT 1") {
-    Ok(s) => s
-    Err(_) => return None
-  }
-  let _ = stmt.bind_int64(1, thread)
-  let _ = stmt.bind_text(2, card_ts)
-  let rc = stmt.step()
-  let out = if rc == sqlite_ffi::SQLITE_ROW { Some(stmt.column_int64(0)) } else { None }
-  let _ = stmt.finalize()
+  let mut out : Option[Int64] = None
+  let _ = db.each_row_while(
+    "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' ORDER BY n DESC LIMIT 1",
+    [sql_db::int64_to_json(thread), base_codec::json_str(card_ts)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      out = Some(row.raw_i64(0))
+      false
+    },
+  )
   out
 }
 
@@ -62,7 +55,7 @@ fn card_outbox_needs_widening_ddl(ddl : String) -> Bool {
   !ddl.contains("'adb'") || !ddl.contains("'enroll'") || !ddl.contains("'folderOrganize'") || !ddl.contains("'password'") || !ddl.contains("'plugin'") || !ddl.contains("'rig'") || !ddl.contains("'signin'") || !ddl.contains("'vault'")
 }
 
-fn widen_card_outbox_in_tx(db : sqlite_ffi::Db) -> Result[Unit, String] {
+fn widen_card_outbox_in_tx(db : sql_db::Db) -> Result[Unit, String] {
   let sql = "DROP TABLE IF EXISTS card_outbox_wider;" +
   "CREATE TABLE card_outbox_wider(thread INTEGER NOT NULL,ts TEXT NOT NULL,id INTEGER NOT NULL,agent TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN ('adb','enroll','folderOrganize','password','plugin','rig','signin','vault')),close_card INTEGER NOT NULL CHECK(close_card IN (0,1)),outcome TEXT NOT NULL,PRIMARY KEY(thread,ts,id)) WITHOUT ROWID;" +
   "INSERT INTO card_outbox_wider(thread,ts,id,agent,field,close_card,outcome) SELECT thread,ts,id,agent,field,close_card,outcome FROM card_outbox;" +
@@ -74,8 +67,16 @@ fn widen_card_outbox_in_tx(db : sqlite_ffi::Db) -> Result[Unit, String] {
   }
 }
 
-pub fn ensure_card_outbox_in_tx(db : sqlite_ffi::Db) -> Result[Unit, String] {
-  if table_exists_in_tx(db, "card_outbox_meta") && table_exists_in_tx(db, "card_outbox") && table_exists_in_tx(db, "card_outbox_head") {
+pub fn ensure_card_outbox_in_tx(db : sql_db::Db) -> Result[Unit, String] {
+  let ready = match db.has_schemas([
+    ("table", "card_outbox_meta"),
+    ("table", "card_outbox"),
+    ("table", "card_outbox_head"),
+  ]) {
+    Ok(xs) => xs.length() == 3 && xs[0] && xs[1] && xs[2]
+    Err(_) => false
+  }
+  if ready {
     return Ok(())
   }
   match db.exec(card_outbox_ddl()) {
@@ -89,7 +90,7 @@ pub fn DevicesStore::ensure_card_outbox(self : DevicesStore) -> Result[Unit, Str
 }
 
 pub fn enqueue_card_outcome_in_tx(
-  db : sqlite_ffi::Db,
+  db : sql_db::Db,
   thread : Int64,
   card_ts : String,
   agent : String,
@@ -98,53 +99,40 @@ pub fn enqueue_card_outcome_in_tx(
   field : String = "adb",
 ) -> Result[Int64, String] {
   ensure_card_outbox_in_tx(db)?
-  let upd = match db.prepare(
+  let mut next_id_opt : Option[Int64] = None
+  match db.each_row(
     "UPDATE card_outbox_meta SET next_id = next_id + 1 WHERE id = 1 AND next_id < 9223372036854775807 RETURNING next_id",
+    [],
+    fn(row : sql_db::RowCursor) -> Unit {
+      next_id_opt = Some(row.raw_i64(0))
+    },
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    Ok(_) => ()
+    Err(e) => return Err("card_outbox_meta next_id failed: " + sql_err(e))
   }
-  let rc0 = upd.step()
-  if rc0 != sqlite_ffi::SQLITE_ROW {
-    let msg = db.errmsg()
-    let _ = upd.finalize()
-    return Err("card_outbox_meta next_id failed: " + msg)
+  let next_id = match next_id_opt {
+    Some(v) => v
+    None => return Err("card_outbox_meta next_id failed: no row")
   }
-  let next_id = upd.column_int64(0)
-  let _ = upd.finalize()
-
-  let head_stmt = match db.prepare(
+  if let Err(e) = db.run(
     "INSERT INTO card_outbox_head(id, thread, ts) SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM card_outbox WHERE thread = ?2 AND ts = ?3 LIMIT 1)",
+    [sql_db::int64_to_json(next_id), sql_db::int64_to_json(thread), base_codec::json_str(card_ts)],
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    return Err("insert card_outbox_head failed: " + e.message)
   }
-  let _ = head_stmt.bind_int64(1, next_id)
-  let _ = head_stmt.bind_int64(2, thread)
-  let _ = head_stmt.bind_text(3, card_ts)
-  let rc1 = head_stmt.step()
-  let _ = head_stmt.finalize()
-  if rc1 != sqlite_ffi::SQLITE_DONE {
-    return Err("insert card_outbox_head failed: " + db.errmsg())
-  }
-
-  let ins = match db.prepare(
+  if let Err(e) = db.run(
     "INSERT INTO card_outbox(thread, ts, id, agent, field, close_card, outcome) VALUES (?1, ?2, ?3, ?4, ?7, ?5, ?6)",
+    [
+      sql_db::int64_to_json(thread),
+      base_codec::json_str(card_ts),
+      sql_db::int64_to_json(next_id),
+      base_codec::json_str(agent),
+      sql_db::int64_to_json(if close_card { 1L } else { 0L }),
+      base_codec::json_str(outcome_json),
+      base_codec::json_str(field),
+    ],
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
-  let _ = ins.bind_int64(1, thread)
-  let _ = ins.bind_text(2, card_ts)
-  let _ = ins.bind_int64(3, next_id)
-  let _ = ins.bind_text(4, agent)
-  let _ = ins.bind_int64(5, if close_card { 1L } else { 0L })
-  let _ = ins.bind_text(6, outcome_json)
-  let _ = ins.bind_text(7, field)
-  let rc2 = ins.step()
-  let _ = ins.finalize()
-  if rc2 != sqlite_ffi::SQLITE_DONE {
-    return Err("insert card_outbox failed: " + db.errmsg())
+    return Err("insert card_outbox failed: " + e.message)
   }
   Ok(next_id)
 }
@@ -248,72 +236,61 @@ fn merge_card_outcome(field : String, card_json : String, outcome_json : String)
 pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -> Result[Int, String] {
   if !table_exists_in_tx(self.db, "entries") || !table_exists_in_tx(self.db, "card_outbox_head") { return Ok(0) }
   // Standalone stores with a minimal entries table cannot append edits. Leave the heads intact.
-  match self.db.prepare("SELECT target FROM entries LIMIT 0") {
-    Ok(s) => { let _ = s.finalize() }
-    Err(_) => return Ok(0)
-  }
+  if !self.db.has_column("entries", "target").unwrap_or(false) { return Ok(0) }
   let mut applied = 0
   while true {
-    let stmt = match self.db.prepare(
+    let mut head_opt : Option[(Int64, Int64, String, String, Bool, String, String)] = None
+    match self.db.each_row_while(
       "SELECT q.id, q.thread, q.ts, q.agent, q.close_card, q.outcome, q.field FROM card_outbox_head h CROSS JOIN card_outbox q ON q.thread = h.thread AND q.ts = h.ts AND q.id = h.id WHERE q.field IN ('adb', 'rig') ORDER BY h.id LIMIT 1",
+      [],
+      fn(row : sql_db::RowCursor) -> Bool {
+        head_opt = Some((
+          row.raw_i64(0),
+          row.raw_i64(1),
+          row.str(2),
+          row.str(3),
+          row.raw_i64(4) != 0L,
+          row.str(5),
+          row.str(6),
+        ))
+        false
+      },
     ) {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
+      Ok(_) => ()
+      Err(e) => return Err("replay_card_outcomes read failed: " + sql_err(e))
     }
-    let rc = stmt.step()
-    if rc == sqlite_ffi::SQLITE_DONE {
-      let _ = stmt.finalize()
-      break
+    let (oid, thread, ts, agent, close_card, outcome, field) = match head_opt {
+      Some(h) => h
+      None => break
     }
-    if rc != sqlite_ffi::SQLITE_ROW {
-      let msg = self.db.errmsg()
-      let _ = stmt.finalize()
-      return Err("replay_card_outcomes read failed: " + msg)
-    }
-    let oid = stmt.column_int64(0)
-    let thread = stmt.column_int64(1)
-    let ts = stmt.column_text(2)
-    let agent = stmt.column_text(3)
-    let close_card = stmt.column_int64(4) != 0L
-    let outcome = stmt.column_text(5)
-    let field = stmt.column_text(6)
-    let _ = stmt.finalize()
-
     let mut claimed = false
     self.with_immediate_tx(fn() -> Result[Unit, String] {
       // Atomically claim the outbox head BEFORE writing any edit so a concurrent consumer
       // (such as host_sessions::CardOutcomeWorker) can never produce duplicate edits.
-      let d1 = match self.db.prepare("DELETE FROM card_outbox_head WHERE thread = ?1 AND ts = ?2 AND id = ?3") {
-        Ok(s) => s
+      let del_head = match self.db.run(
+        "DELETE FROM card_outbox_head WHERE thread = ?1 AND ts = ?2 AND id = ?3",
+        [sql_db::int64_to_json(thread), base_codec::json_str(ts), sql_db::int64_to_json(oid)],
+      ) {
+        Ok(n) => n
         Err(e) => return Err(sql_err(e))
       }
-      let _ = d1.bind_int64(1, thread)
-      let _ = d1.bind_text(2, ts)
-      let _ = d1.bind_int64(3, oid)
-      let _ = d1.step()
-      let _ = d1.finalize()
-      if self.db.changes() == 0 {
+      if del_head == 0 {
         return Ok(())
       }
-      let d2 = match self.db.prepare("DELETE FROM card_outbox WHERE thread = ?1 AND ts = ?2 AND id = ?3") {
-        Ok(s) => s
-        Err(e) => return Err(sql_err(e))
-      }
-      let _ = d2.bind_int64(1, thread)
-      let _ = d2.bind_text(2, ts)
-      let _ = d2.bind_int64(3, oid)
-      let _ = d2.step()
-      let _ = d2.finalize()
-      let prom = match self.db.prepare(
-        "INSERT INTO card_outbox_head(id, thread, ts) SELECT id, thread, ts FROM card_outbox WHERE thread = ?1 AND ts = ?2 ORDER BY id LIMIT 1",
+      let _ = match self.db.run(
+        "DELETE FROM card_outbox WHERE thread = ?1 AND ts = ?2 AND id = ?3",
+        [sql_db::int64_to_json(thread), base_codec::json_str(ts), sql_db::int64_to_json(oid)],
       ) {
-        Ok(s) => s
+        Ok(n) => n
         Err(e) => return Err(sql_err(e))
       }
-      let _ = prom.bind_int64(1, thread)
-      let _ = prom.bind_text(2, ts)
-      let _ = prom.step()
-      let _ = prom.finalize()
+      let _ = match self.db.run(
+        "INSERT INTO card_outbox_head(id, thread, ts) SELECT id, thread, ts FROM card_outbox WHERE thread = ?1 AND ts = ?2 ORDER BY id LIMIT 1",
+        [sql_db::int64_to_json(thread), base_codec::json_str(ts)],
+      ) {
+        Ok(n) => n
+        Err(e) => return Err(sql_err(e))
+      }
       claimed = true
       match resolve_card_entry_n_in_tx(self.db, thread, ts) {
         Some(target_n) => {
@@ -323,59 +300,58 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
           // Read latest text & card (preferring latest edit targeting target_n, else original message).
           let mut cur_text = ""
           let mut cur_card = "{}"
-          let s_edit = match self.db.prepare(
+          let mut has_edit = false
+          if let Err(e) = self.db.each_row_while(
             "SELECT text, COALESCE(card, '{}') FROM entries WHERE thread = ?1 AND kind = 'edit' AND target = ?2 ORDER BY n DESC LIMIT 1",
+            [sql_db::int64_to_json(thread), sql_db::int64_to_json(target_n)],
+            fn(row : sql_db::RowCursor) -> Bool {
+              has_edit = true
+              cur_text = row.str(0)
+              cur_card = row.str(1)
+              false
+            },
           ) {
-            Ok(s) => s
-            Err(e) => return Err(sql_err(e))
+            return Err(sql_err(e))
           }
-          let _ = s_edit.bind_int64(1, thread)
-          let _ = s_edit.bind_int64(2, target_n)
-          let has_edit = s_edit.step() == sqlite_ffi::SQLITE_ROW
-          if has_edit {
-            cur_text = s_edit.column_text(0)
-            cur_card = s_edit.column_text(1)
-          }
-          let _ = s_edit.finalize()
           if !has_edit {
-            let s_msg = match self.db.prepare("SELECT text, COALESCE(card, '{}') FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1") {
-              Ok(s) => s
-              Err(e) => return Err(sql_err(e))
+            if let Err(e) = self.db.each_row_while(
+              "SELECT text, COALESCE(card, '{}') FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
+              [sql_db::int64_to_json(thread), sql_db::int64_to_json(target_n)],
+              fn(row : sql_db::RowCursor) -> Bool {
+                cur_text = row.str(0)
+                cur_card = row.str(1)
+                false
+              },
+            ) {
+              return Err(sql_err(e))
             }
-            let _ = s_msg.bind_int64(1, thread)
-            let _ = s_msg.bind_int64(2, target_n)
-            if s_msg.step() == sqlite_ffi::SQLITE_ROW {
-              cur_text = s_msg.column_text(0)
-              cur_card = s_msg.column_text(1)
-            }
-            let _ = s_msg.finalize()
           }
           let merged_card = merge_card_outcome(field, cur_card, outcome)
-          let s_max = match self.db.prepare("SELECT COALESCE(MAX(n), 0) + 1 FROM entries WHERE thread = ?1") {
-            Ok(s) => s
-            Err(e) => return Err(sql_err(e))
-          }
-          let _ = s_max.bind_int64(1, thread)
-          let next_n = if s_max.step() == sqlite_ffi::SQLITE_ROW { s_max.column_int64(0) } else { target_n + 1L }
-          let _ = s_max.finalize()
-
-          let ins_e = match self.db.prepare(
-            "INSERT INTO entries(thread, n, kind, target, author_kind, author, text, at, card) VALUES (?1, ?2, 'edit', ?3, 'agent', ?4, ?5, ?6, ?7)",
+          let mut next_n = target_n + 1L
+          if let Err(e) = self.db.each_row_while(
+            "SELECT COALESCE(MAX(n), 0) + 1 FROM entries WHERE thread = ?1",
+            [sql_db::int64_to_json(thread)],
+            fn(row : sql_db::RowCursor) -> Bool {
+              next_n = row.raw_i64(0)
+              false
+            },
           ) {
-            Ok(s) => s
-            Err(e) => return Err(sql_err(e))
+            return Err(sql_err(e))
           }
-          let _ = ins_e.bind_int64(1, thread)
-          let _ = ins_e.bind_int64(2, next_n)
-          let _ = ins_e.bind_int64(3, target_n)
-          let _ = ins_e.bind_text(4, agent)
-          let _ = ins_e.bind_text(5, cur_text)
-          let _ = ins_e.bind_int64(6, now_ms)
-          let _ = ins_e.bind_text(7, merged_card)
-          let rce = ins_e.step()
-          let _ = ins_e.finalize()
-          if rce != sqlite_ffi::SQLITE_DONE {
-            return Err("insert card outcome edit failed: " + self.db.errmsg())
+          if let Err(e) = self.db.run_thread_entry(
+            "INSERT INTO entries(thread, n, kind, target, author_kind, author, text, at, card) VALUES (?1, ?2, 'edit', ?3, 'agent', ?4, ?5, ?6, ?7)",
+            [
+              sql_db::int64_to_json(thread),
+              sql_db::int64_to_json(next_n),
+              sql_db::int64_to_json(target_n),
+              base_codec::json_str(agent),
+              base_codec::json_str(cur_text),
+              sql_db::int64_to_json(now_ms),
+              base_codec::json_str(merged_card),
+            ],
+            thread,
+          ) {
+            return Err("insert card outcome edit failed: " + e.message)
           }
         }
         None => ()
@@ -391,14 +367,18 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
 
 pub fn DevicesStore::card_outcome_heads_count(self : DevicesStore) -> Result[Int, String] {
   if !table_exists_in_tx(self.db, "card_outbox_head") { return Ok(0) }
-  let stmt = match self.db.prepare("SELECT COUNT(*) FROM card_outbox_head") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  let mut n = 0
+  match self.db.each_row_while(
+    "SELECT COUNT(*) FROM card_outbox_head",
+    [],
+    fn(row : sql_db::RowCursor) -> Bool {
+      n = row.raw_i64(0).to_int()
+      false
+    },
+  ) {
+    Ok(_) => Ok(n)
+    Err(e) => Err(sql_err(e))
   }
-  let rc = stmt.step()
-  let n = if rc == sqlite_ffi::SQLITE_ROW { stmt.column_int64(0).to_int() } else { 0 }
-  let _ = stmt.finalize()
-  Ok(n)
 }
 
 fn strip_angle_mentions(s : String) -> String {
@@ -428,35 +408,33 @@ fn first_line_capped(s : String, max_len : Int) -> String {
   first.slice(0, end)
 }
 
-fn read_opt_text_col(stmt : sqlite_ffi::Stmt, col : Int) -> Option[String] {
-  if stmt.column_type(col) == sqlite_ffi::COL_NULL { return None }
-  let t = stmt.column_text(col).trim()
+fn read_opt_text_col(row : sql_db::RowCursor, col : Int) -> Option[String] {
+  if row.is_null(col) { return None }
+  let t = row.str(col).trim()
   if t == "" { None } else { Some(t) }
 }
 
-fn thread_first_text(db : sqlite_ffi::Db, tid : Int64) -> Option[String] {
+fn thread_first_text(db : sql_db::Db, tid : Int64) -> Option[String] {
   if !table_exists_in_tx(db, "entries") { return None }
-  let stmt = match db.prepare("SELECT text FROM entries WHERE thread = ?1 AND kind = 'message' AND text IS NOT NULL AND trim(text) != '' ORDER BY n ASC LIMIT 1") {
-    Ok(s) => s
-    Err(_) => return None
-  }
-  let _ = stmt.bind_int64(1, tid)
-  let out = if stmt.step() == sqlite_ffi::SQLITE_ROW {
-    match read_opt_text_col(stmt, 0) {
-      Some(t) => {
-        let cap = first_line_capped(t, 80)
-        if cap == "" { None } else { Some(cap) }
+  let mut out : Option[String] = None
+  let _ = db.each_row_while(
+    "SELECT text FROM entries WHERE thread = ?1 AND kind = 'message' AND text IS NOT NULL AND trim(text) != '' ORDER BY n ASC LIMIT 1",
+    [sql_db::int64_to_json(tid)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      match read_opt_text_col(row, 0) {
+        Some(t) => {
+          let cap = first_line_capped(t, 80)
+          if cap != "" { out = Some(cap) }
+        }
+        None => ()
       }
-      None => None
-    }
-  } else {
-    None
-  }
-  let _ = stmt.finalize()
+      false
+    },
+  )
   out
 }
 
-fn thread_title_of(db : sqlite_ffi::Db, tid : Int64, surface : String, channel : String, title : Option[String], auto_title : Option[String], allow_first_text : Bool) -> Option[String] {
+fn thread_title_of(db : sql_db::Db, tid : Int64, surface : String, channel : String, title : Option[String], auto_title : Option[String], allow_first_text : Bool) -> Option[String] {
   match title { Some(t) => return Some(t); None => () }
   match auto_title { Some(t) => return Some(t); None => () }
   if allow_first_text {
@@ -473,55 +451,57 @@ fn thread_title_of(db : sqlite_ffi::Db, tid : Int64, surface : String, channel :
 // gracefully falling back when `deliveries` or `joined_at` is absent in minimal test DBs.
 let ADB_LATEST_THREAD_ROW_SQL : String = "SELECT t.id, COALESCE(t.surface, ''), COALESCE(t.channel, ''), COALESCE(t.thread_ts, ''), t.title, t.auto_title FROM latest_thread_rows r CROSS JOIN thread_sessions m ON m.session = r.session AND m.thread = r.thread CROSS JOIN threads t ON t.id = r.thread WHERE r.session = ?1 AND m.left_at IS NULL ORDER BY r.has_last DESC, r.last_delivery DESC, r.joined_at DESC, r.member_rowid DESC LIMIT 1"
 
-fn read_thread_tuple(stmt : sqlite_ffi::Stmt) -> (Int64, String, String, String, Option[String], Option[String]) {
-  (stmt.column_int64(0), stmt.column_text(1), stmt.column_text(2), stmt.column_text(3), read_opt_text_col(stmt, 4), read_opt_text_col(stmt, 5))
+fn read_thread_tuple(row : sql_db::RowCursor) -> (Int64, String, String, String, Option[String], Option[String]) {
+  (row.raw_i64(0), row.str(1), row.str(2), row.str(3), read_opt_text_col(row, 4), read_opt_text_col(row, 5))
 }
 
-fn select_latest_session_thread(db : sqlite_ffi::Db, session_key : String) -> Option[(Int64, String, String, String, Option[String], Option[String])] {
+fn select_latest_session_thread(db : sql_db::Db, session_key : String) -> Option[(Int64, String, String, String, Option[String], Option[String])] {
   if !table_exists_in_tx(db, "thread_sessions") || !table_exists_in_tx(db, "threads") { return None }
   // Fast path 1: prepared latest_thread_rows (PRIMARY KEY seek, zero TEMP B-TREE).
   if table_exists_in_tx(db, "latest_thread_meta") && table_exists_in_tx(db, "latest_thread_scopes") && table_exists_in_tx(db, "latest_thread_rows") {
-    match db.prepare("SELECT (SELECT version FROM latest_thread_meta WHERE id = 1), COALESCE((SELECT complete FROM latest_thread_scopes WHERE session = ?1), 0)") {
-      Ok(st) => {
-        let _ = st.bind_text(1, session_key)
-        let ready = if st.step() == sqlite_ffi::SQLITE_ROW { st.column_int64(0) == 1L && st.column_int64(1) == 1L } else { false }
-        let _ = st.finalize()
-        if ready {
-          match db.prepare(ADB_LATEST_THREAD_ROW_SQL) {
-            Ok(rs) => {
-              let _ = rs.bind_text(1, session_key)
-              let got = if rs.step() == sqlite_ffi::SQLITE_ROW { Some(read_thread_tuple(rs)) } else { None }
-              let _ = rs.finalize()
-              return got
-            }
-            Err(_) => ()
-          }
-        }
+    let mut ready = false
+    if db.each_row_while(
+      "SELECT (SELECT version FROM latest_thread_meta WHERE id = 1), COALESCE((SELECT complete FROM latest_thread_scopes WHERE session = ?1), 0)",
+      [base_codec::json_str(session_key)],
+      fn(row : sql_db::RowCursor) -> Bool {
+        ready = row.raw_i64(0) == 1L && row.raw_i64(1) == 1L
+        false
+      },
+    ).is_ok() && ready {
+      let mut got : Option[(Int64, String, String, String, Option[String], Option[String])] = None
+      if db.each_row_while(
+        ADB_LATEST_THREAD_ROW_SQL,
+        [base_codec::json_str(session_key)],
+        fn(row : sql_db::RowCursor) -> Bool {
+          got = Some(read_thread_tuple(row))
+          false
+        },
+      ).is_ok() {
+        return got
       }
-      Err(_) => ()
     }
   }
   // Fast path 2: O(1) LIMIT 2 single-membership probe without sorting deliveries.
-  match db.prepare("SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL LIMIT 2") {
-    Ok(ps) => {
-      let _ = ps.bind_text(1, session_key)
-      let tids : Array[Int64] = []
-      while ps.step() == sqlite_ffi::SQLITE_ROW { tids.push(ps.column_int64(0)) }
-      let _ = ps.finalize()
-      if tids.length() == 0 { return None }
-      if tids.length() == 1 {
-        match db.prepare("SELECT id, COALESCE(surface, ''), COALESCE(channel, ''), COALESCE(thread_ts, ''), title, auto_title FROM threads WHERE id = ?1") {
-          Ok(ts) => {
-            let _ = ts.bind_int64(1, tids[0])
-            let got = if ts.step() == sqlite_ffi::SQLITE_ROW { Some(read_thread_tuple(ts)) } else { None }
-            let _ = ts.finalize()
-            return got
-          }
-          Err(_) => ()
-        }
+  let tids : Array[Int64] = []
+  if db.each_row(
+    "SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL LIMIT 2",
+    [base_codec::json_str(session_key)],
+    fn(row : sql_db::RowCursor) -> Unit { tids.push(row.raw_i64(0)) },
+  ).is_ok() {
+    if tids.length() == 0 { return None }
+    if tids.length() == 1 {
+      let mut got : Option[(Int64, String, String, String, Option[String], Option[String])] = None
+      if db.each_row_while(
+        "SELECT id, COALESCE(surface, ''), COALESCE(channel, ''), COALESCE(thread_ts, ''), title, auto_title FROM threads WHERE id = ?1",
+        [sql_db::int64_to_json(tids[0])],
+        fn(row : sql_db::RowCursor) -> Bool {
+          got = Some(read_thread_tuple(row))
+          false
+        },
+      ).is_ok() {
+        return got
       }
     }
-    Err(_) => ()
   }
   let has_deliv = table_exists_in_tx(db, "deliveries")
   let candidates : Array[String] = if has_deliv {
@@ -539,31 +519,22 @@ fn select_latest_session_thread(db : sqlite_ffi::Db, session_key : String) -> Op
   }
   for sql in candidates {
     if sql.contains("ORDER BY (SELECT d.rowid FROM deliveries") { adb_record_slow_latest_read() }
-    match db.prepare(sql) {
-      Ok(stmt) => {
-        let _ = stmt.bind_text(1, session_key)
-        let out = if stmt.step() == sqlite_ffi::SQLITE_ROW {
-          Some((
-            stmt.column_int64(0),
-            stmt.column_text(1),
-            stmt.column_text(2),
-            stmt.column_text(3),
-            read_opt_text_col(stmt, 4),
-            read_opt_text_col(stmt, 5),
-          ))
-        } else {
-          None
-        }
-        let _ = stmt.finalize()
-        return out
-      }
-      Err(_) => ()
+    let mut out : Option[(Int64, String, String, String, Option[String], Option[String])] = None
+    if db.each_row_while(
+      sql,
+      [base_codec::json_str(session_key)],
+      fn(row : sql_db::RowCursor) -> Bool {
+        out = Some(read_thread_tuple(row))
+        false
+      },
+    ).is_ok() {
+      return out
     }
   }
   None
 }
 
-fn latest_session_thread_row(db : sqlite_ffi::Db, session_key : String) -> Option[(Int64, String, String, Option[String], Option[String])] {
+fn latest_session_thread_row(db : sql_db::Db, session_key : String) -> Option[(Int64, String, String, Option[String], Option[String])] {
   match select_latest_session_thread(db, session_key) {
     Some((id, surf, chan, _tts, ttl, attl)) => Some((id, surf, chan, ttl, attl))
     None => None
@@ -579,24 +550,22 @@ pub fn DevicesStore::find_pending_phone_request(
   owner_email : String,
 ) -> Result[Option[grant_proto::PhoneRequestRecord], String] {
   let owner_lc = ascii_lower(owner_email)
-  let stmt = match self.db.prepare(ADB_PENDING_BY_SESSION_SQL) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  let mut raw_opt : Option[String] = None
+  match self.db.each_row_while(
+    ADB_PENDING_BY_SESSION_SQL,
+    [base_codec::json_str(session_key), base_codec::json_str(owner_lc)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      raw_opt = Some(row.str(0))
+      false
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("find_pending_phone_request failed: " + sql_err(e))
   }
-  let _ = stmt.bind_text(1, session_key)
-  let _ = stmt.bind_text(2, owner_lc)
-  let rc = stmt.step()
-  if rc == sqlite_ffi::SQLITE_DONE {
-    let _ = stmt.finalize()
-    return Ok(None)
+  let raw = match raw_opt {
+    Some(r) => r
+    None => return Ok(None)
   }
-  if rc != sqlite_ffi::SQLITE_ROW {
-    let msg = self.db.errmsg()
-    let _ = stmt.finalize()
-    return Err("find_pending_phone_request failed: " + msg)
-  }
-  let raw = stmt.column_text(0)
-  let _ = stmt.finalize()
   match grant_proto::PhoneRequestRecord::from_json(raw) {
     Ok(r) => Ok(Some(r))
     Err(e) => Err("corrupt pending adb_requests row: " + e)
@@ -618,37 +587,31 @@ fn DevicesStore::grant_chat_title_with(
     if slash >= 0 {
       let ch = rec.chat.slice(0, slash)
       let tts = rec.chat.slice(slash + 1, rec.chat.length())
-      match self.db.prepare(
+      let mut own : Option[(Int64, String, String, Option[String], Option[String])] = None
+      if self.db.each_row_while(
         "SELECT t.id, COALESCE(t.surface, ''), COALESCE(t.channel, ''), t.title, t.auto_title FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND t.channel = ?2 AND t.thread_ts = ?3 LIMIT 1",
-      ) {
-        Ok(stmt) => {
-          let _ = stmt.bind_text(1, rec.session)
-          let _ = stmt.bind_text(2, ch)
-          let _ = stmt.bind_text(3, tts)
-          let own = if stmt.step() == sqlite_ffi::SQLITE_ROW {
-            Some((stmt.column_int64(0), stmt.column_text(1), stmt.column_text(2), read_opt_text_col(stmt, 3), read_opt_text_col(stmt, 4)))
-          } else {
-            None
-          }
-          let _ = stmt.finalize()
-          match own {
-            Some((tid, surf, chan, ttl, attl)) => {
-              match ttl { Some(v) => return Some(v); None => () }
-              match attl { Some(v) => return Some(v); None => () }
-              if surf == "chat" || surf == "stillfail" { return self.session_title(rec.session) }
-              match thread_first_text(self.db, tid) {
-                Some(ft) => {
-                  let latest_id = match latest_fn() { Some((id, _, _, _, _)) => id; None => -1L }
-                  if tid == latest_id { return Some(ft) }
-                }
-                None => ()
+        [base_codec::json_str(rec.session), base_codec::json_str(ch), base_codec::json_str(tts)],
+        fn(row : sql_db::RowCursor) -> Bool {
+          own = Some((row.raw_i64(0), row.str(1), row.str(2), read_opt_text_col(row, 3), read_opt_text_col(row, 4)))
+          false
+        },
+      ).is_ok() {
+        match own {
+          Some((tid, surf, chan, ttl, attl)) => {
+            match ttl { Some(v) => return Some(v); None => () }
+            match attl { Some(v) => return Some(v); None => () }
+            if surf == "chat" || surf == "stillfail" { return self.session_title(rec.session) }
+            match thread_first_text(self.db, tid) {
+              Some(ft) => {
+                let latest_id = match latest_fn() { Some((id, _, _, _, _)) => id; None => -1L }
+                if tid == latest_id { return Some(ft) }
               }
-              return if chan != "" { Some(chan) } else { self.session_title(rec.session) }
+              None => ()
             }
-            None => ()
+            return if chan != "" { Some(chan) } else { self.session_title(rec.session) }
           }
+          None => ()
         }
-        Err(_) => ()
       }
     }
     match latest_fn() {
@@ -663,19 +626,18 @@ fn DevicesStore::grant_chat_title_with(
 
 // Reads the chat's current title from `sessions.title`, gracefully returning None if absent or NULL.
 pub fn DevicesStore::session_title(self : DevicesStore, session_key : String) -> Option[String] {
-  let stmt = match self.db.prepare("SELECT title FROM sessions WHERE key = ?1 LIMIT 1") {
-    Ok(s) => s
-    Err(_) => return None
-  }
-  let _ = stmt.bind_text(1, session_key)
-  let rc = stmt.step()
-  let out = if rc == sqlite_ffi::SQLITE_ROW && stmt.column_type(0) != sqlite_ffi::COL_NULL {
-    let t = stmt.column_text(0)
-    if t == "" { None } else { Some(t) }
-  } else {
-    None
-  }
-  let _ = stmt.finalize()
+  let mut out : Option[String] = None
+  let _ = self.db.each_row_while(
+    "SELECT title FROM sessions WHERE key = ?1 LIMIT 1",
+    [base_codec::json_str(session_key)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      if !row.is_null(0) {
+        let t = row.str(0)
+        if t != "" { out = Some(t) }
+      }
+      false
+    },
+  )
   out
 }
 
@@ -717,32 +679,34 @@ pub fn DevicesStore::create_phone_request_with_card(
     if table_exists_in_tx(self.db, "entries") {
       match select_latest_session_thread(self.db, req.session) {
         Some((tid, surf, ch, tts, _ttl, _attl)) => {
-          let s_max = match self.db.prepare("SELECT COALESCE(MAX(n), 0) + 1 FROM entries WHERE thread = ?1") {
-            Ok(s) => s
-            Err(e) => return Err(sql_err(e))
+          let mut next_n = 1L
+          if let Err(e) = self.db.each_row_while(
+            "SELECT COALESCE(MAX(n), 0) + 1 FROM entries WHERE thread = ?1",
+            [sql_db::int64_to_json(tid)],
+            fn(row : sql_db::RowCursor) -> Bool {
+              next_n = row.raw_i64(0)
+              false
+            },
+          ) {
+            return Err(sql_err(e))
           }
-          let _ = s_max.bind_int64(1, tid)
-          let next_n = if s_max.step() == sqlite_ffi::SQLITE_ROW { s_max.column_int64(0) } else { 1L }
-          let _ = s_max.finalize()
           let card_ts = (at_ms / 1000L).to_string() + "." + next_n.to_string()
           let (text, card) = adb_request_words(words.unwrap_or(default_adb_words()), req.id, ascii_lower(req.owner), session_starter(self.db, req.session), req.reason, is_stillfail_surface(surf))
-          let ins = match self.db.prepare(
+          let card_json = match card { Some(c) => base_codec::json_str(c); None => base_codec::json_null() }
+          if let Err(e) = self.db.run_thread_entry(
             "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at, card) VALUES (?1, ?2, 'message', ?3, 'agent', ?4, ?5, ?6, ?7)",
+            [
+              sql_db::int64_to_json(tid),
+              sql_db::int64_to_json(next_n),
+              base_codec::json_str(card_ts),
+              base_codec::json_str(req.session),
+              base_codec::json_str(text),
+              sql_db::int64_to_json(at_ms),
+              card_json,
+            ],
+            tid,
           ) {
-            Ok(s) => s
-            Err(e) => return Err(sql_err(e))
-          }
-          let _ = ins.bind_int64(1, tid)
-          let _ = ins.bind_int64(2, next_n)
-          let _ = ins.bind_text(3, card_ts)
-          let _ = ins.bind_text(4, req.session)
-          let _ = ins.bind_text(5, text)
-          let _ = ins.bind_int64(6, at_ms)
-          match card { Some(c) => { let _ = ins.bind_text(7, c) }; None => { let _ = ins.bind_null(7) } }
-          let rc = ins.step()
-          let _ = ins.finalize()
-          if rc != sqlite_ffi::SQLITE_DONE {
-            return Err("insert pending adb card failed: " + self.db.errmsg())
+            return Err("insert pending adb card failed: " + e.message)
           }
           give_card_to_others(self.db, tid, req.session, next_n)
           let chat_addr = if ch != "" && tts != "" { ch + "/" + tts } else { req.chat }

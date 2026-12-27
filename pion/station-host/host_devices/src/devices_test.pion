@@ -1,9 +1,11 @@
 import "adb_proto"
 import "adb_wire_proto"
+import "base_codec"
 import "grant_proto"
 import "rig_proto"
 import "rig_signed_proto"
 import "rig_use_proto"
+import "sql_db"
 import "station_sys"
 
 fn test_db_path(tag : String) -> String {
@@ -406,17 +408,15 @@ test "7. P1-2 atomic closed_cards + card_outbox rollback/replay + shown chatTitl
   debug_assert(store.create_phone_request(preq).is_ok(), "create pending request")
 
   // P2-4: EXPLAIN QUERY PLAN must use adb_requests_by_owner index (no LOWER(owner) scan)
-  let plan_stmt = match store.db.prepare("EXPLAIN QUERY PLAN SELECT id, body FROM adb_requests WHERE owner = ?1 AND status IN ('pending', 'granted')") {
-    Ok(s) => s
-    Err(e) => { debug_assert(false, sql_err(e)); return }
-  }
-  let _ = plan_stmt.bind_text(1, "lin@example.com")
   let mut used_idx = false
-  while plan_stmt.step() == sqlite_ffi::SQLITE_ROW {
-    let detail = plan_stmt.column_text(3)
-    if detail.contains("adb_requests_by_owner") { used_idx = true }
-  }
-  let _ = plan_stmt.finalize()
+  debug_assert(store.db.each_row(
+    "EXPLAIN QUERY PLAN SELECT id, body FROM adb_requests WHERE owner = ?1 AND status IN ('pending', 'granted')",
+    [base_codec::json_str("lin@example.com")],
+    fn(row : sql_db::RowCursor) -> Unit {
+      let detail = row.str(3)
+      if detail.contains("adb_requests_by_owner") { used_idx = true }
+    },
+  ).is_ok(), "explain adb_requests_by_owner")
   debug_assert(used_idx, "adb_requests query must use index adb_requests_by_owner")
 
   // Verify shown() chatTitle in list_owner_grants_and_revokes_json
@@ -455,13 +455,17 @@ test "7. P1-2 atomic closed_cards + card_outbox rollback/replay + shown chatTitl
     Err(e) => debug_assert(false, e)
   }
   debug_assert(store.card_outcome_heads_count() == Ok(0), "outbox drained after replay")
-  let check_stmt = match store.db.prepare("SELECT card FROM entries WHERE thread=7 AND kind='edit' ORDER BY n DESC LIMIT 1") {
-    Ok(s) => s
-    Err(e) => { debug_assert(false, sql_err(e)); return }
-  }
-  debug_assert(check_stmt.step() == sqlite_ffi::SQLITE_ROW, "edit entry written")
-  let last_card = check_stmt.column_text(0)
-  let _ = check_stmt.finalize()
+  let mut last_card = ""
+  let mut has_edit = false
+  debug_assert(store.db.each_row_while(
+    "SELECT card FROM entries WHERE thread=7 AND kind='edit' ORDER BY n DESC LIMIT 1",
+    [],
+    fn(row : sql_db::RowCursor) -> Bool {
+      has_edit = true
+      last_card = row.str(0)
+      false
+    },
+  ).is_ok() && has_edit, "edit entry written")
   debug_assert(last_card.contains("\"status\":\"ended\"") && last_card.contains("\"why\":\"已收回\""), "final replayed outcome: " + last_card)
   store.close()
 
@@ -703,15 +707,7 @@ test "R12b: handle_ask_station_use_for_mcp rejects forged resolved NUL sentinel 
     Some(Err(msg)) => debug_assert(msg == "no matching rig in workspace", "expected no matching rig in workspace, got: " + msg)
     _ => debug_assert(false, "forged sentinel must be rejected")
   }
-  match store.db.prepare("SELECT COUNT(*) FROM rig_requests") {
-    Ok(stmt) => {
-      let mut cnt = -1L
-      if stmt.step() == sqlite_ffi::SQLITE_ROW { cnt = stmt.column_int64(0) }
-      stmt.finalize()
-      debug_assert(cnt == 0L, "rig_requests must remain empty after forged sentinel")
-    }
-    Err(e) => debug_assert(false, e.message)
-  }
+  debug_assert(rn_count(store, "SELECT COUNT(*) FROM rig_requests") == 0L, "rig_requests must remain empty after forged sentinel")
   store.close()
 }
 

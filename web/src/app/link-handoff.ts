@@ -94,6 +94,14 @@ export function handoffTarget(pathname: string, search = ""): HandoffTarget {
   return "link";
 }
 
+/** The chat a link opens in front, excluding the list and pages over a chat (service or history). */
+export function linkedChat({ pathname, search }: Pick<Location, "pathname" | "search">) {
+  if (handoffTarget(pathname, search) !== "chat" || new URLSearchParams(search).get("history")) return null;
+  const s = pathname.split("/").filter(Boolean).map(decodeSeg);
+  const session = s[0] === "o" ? s[3] : s[5];
+  return session ? { station: s[1] + "/" + (s[0] === "o" ? s[2] : s[3]), session } : null;
+}
+
 export interface JoinPlan {
   /** The link in the desktop app; null on a phone, whose app takes no link of this kind from a browser yet. */
   readonly openUrl: string | null;

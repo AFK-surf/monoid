@@ -2663,6 +2663,21 @@ const docs: Record<string, { on?: WorkflowInputs; true?: WorkflowInputs; env?: R
     'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
   ].join("\n")], { cwd: join(import.meta.dirname, ".."), encoding: "utf8", maxBuffer: 8 << 20 }));
 
+// (a fetch that never hears back takes the job's 5 minutes and says nothing, so its gate lets no second attempt through)
+test("a checkout on GitHub's machines has a limit of its own, and one that failed is made again", () => {
+  let guarded = 0;
+  for (const [job, { steps = [] }] of Object.entries(docs[".github/workflows/pipeline.yml"]!.jobs!)) {
+    const checkouts = steps.filter((s) => s.uses?.startsWith("actions/checkout@") && s.if !== "runner.environment == 'self-hosted'");
+    for (const step of checkouts) {
+      assert.ok(step["timeout-minutes"] === 1 || step.env?.GIT_HTTP_LOW_SPEED_TIME, `${job}: a checkout with no limit of its own`);
+      if (!step["continue-on-error"]) continue;
+      guarded++;
+      assert.ok(step.id && checkouts.some((s) => s.if?.includes(`steps.${step.id}.outcome != 'success'`)), `${job}: a checkout that failed is not made again`);
+    }
+  }
+  assert.ok(guarded > 0);
+});
+
 test("main reuses queue stations before setup and keeps build tools for mixed jobs", () => {
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
   for (const target of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {

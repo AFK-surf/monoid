@@ -202,6 +202,8 @@ test "garden_chat_store: R8 pre-bind cloud restore replays chronologically via t
   gct_must_exec(db, station_store::STATION_HOME_WS_DDL)
   gct_must_exec(db, "CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, at INTEGER NOT NULL, thread INTEGER, there INTEGER)")
   gct_must_exec(db, "CREATE TABLE moved_notes (session TEXT PRIMARY KEY, text TEXT NOT NULL, told_at INTEGER)")
+  gct_must_exec(db, "ALTER TABLE sessions ADD COLUMN archived_at INTEGER")
+  gct_must_exec(db, "CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, created_at INTEGER NOT NULL, led INTEGER, PRIMARY KEY (child_station, child))")
   gct_must_run(db, "INSERT INTO station_home_ws(id, home, last_move) VALUES(1, 'ws-a', '')", [])
   gct_must_run(db, "INSERT INTO sessions(key, ws) VALUES('s-old-a', NULL), ('s-in-b', 'coming:ws-b')", [])
   // Even if mesh already reports home='ws-b', persisted station_home_ws is still 'ws-a' -> MUST store explicit 'ws-b'!

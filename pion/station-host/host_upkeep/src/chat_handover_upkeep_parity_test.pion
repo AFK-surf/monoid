@@ -454,6 +454,26 @@ test "parity(chat-handover): show_chat_in_db tells its agent once where it runs 
   db.close()
 }
 
+test "show_chat_in_db: the rows of a chat shown here name its leader here, and one that leads it no more is owed nothing" {
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let said = fn(sql : String) -> String { match db.first(sql, []) { Ok(Some(r)) => match sql_db::row_val(r, "said") { Str(s) => s; _ => "" }; _ => panic(sql) } }
+  for leads in ["p", "q"] {
+    for sql in [
+      "DELETE FROM sessions", "DELETE FROM opened_chats", "DELETE FROM opener_owed",
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('c','chat','c','claude','cc','/w/c','t1',1,1,'coming:w1'),('p','chat','p','claude','cc','/w/p','t2',1,1,NULL),('q','chat','q','claude','cc','/w/q','t3',1,1,NULL)",
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led) VALUES('','c','st-x','" + leads + "','k',1,1),('st-a','c','','p','k',1,1),('st-x','c','','p','k',1,1)",
+      "INSERT INTO opener_owed(parent,child,id,stage,state,words,at) VALUES('p','c','t1:all_done','owed','all_done','w',1)",
+    ] { match db.run(sql, []) { Ok(_) => (); Err(e) => panic(e.message) } }
+    debug_assert(show_chat_in_db(db, "w1", "w1", ["c"], 5000L, "A", "", "").is_ok(), "shown")
+    let rows = said("SELECT group_concat(child_station||':'||parent||'@'||parent_station) AS said FROM opened_chats")
+    debug_assert(rows == ":" + leads + "@", "its own row alone: " + rows)
+    let stage = said("SELECT stage AS said FROM opener_owed")
+    debug_assert(stage == (if leads == "p" { "owed" } else { "read" }), leads + ": " + stage)
+  }
+  db.close()
+}
+
 test "parity(conversation-settle): show_chat_in_db activates coming: member and settles conversation anchor" {
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db

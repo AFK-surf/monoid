@@ -351,7 +351,7 @@ test "ending acks: a notice read and not noted is not said again as its turn end
       let due = kept_ends_due(at.owner, 99000L)
       debug_assert(due.length() == 1, how + ": due")
     } else {
-      debug_assert(at.db.exec("CREATE TEMP TRIGGER no_read BEFORE UPDATE OF owed ON opened_chats BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
+      debug_assert(at.db.exec("CREATE TEMP TRIGGER no_read BEFORE UPDATE ON opener_owed BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
       read()
       debug_assert(at.db.exec("DROP TRIGGER no_read").is_ok())
     }

@@ -1,6 +1,8 @@
+import "base_codec"
 import "grant_proto"
 import "rig_signed_proto"
 import "rig_use_proto"
+import "sql_db"
 import "sqlite_ffi"
 import "station_store"
 
@@ -28,7 +30,7 @@ pub struct ClosedCard {
 }
 
 pub struct DevicesStore {
-  pub db : sqlite_ffi::Db
+  pub db : sql_db::Db
   pub home_workspace : String
   pub mut station_id : String
   pub mut rig_host_bridge : Option[Channel[RigHostOp]]
@@ -40,7 +42,7 @@ pub struct DevicesStore {
   pub mut words : Option[() -> host_upkeep::Words]
 }
 
-fn sql_err(e : sqlite_ffi::SqliteError) -> String {
+fn sql_err(e : sql_db::SqlError) -> String {
   "sqlite(" + e.code.to_string() + "): " + e.message
 }
 
@@ -101,22 +103,27 @@ pub fn is_phone_grant_live(rec : grant_proto::PhoneRequestRecord, now_ms : Int64
 }
 
 pub fn DevicesStore::open(path : String, home_workspace : String, station_id : String = "") -> Result[DevicesStore, String] {
-  let db = match sqlite_ffi::Db::open(path, sqlite_ffi::default_rw_flags(), 5000) {
+  let existing = path != "" && path != ":memory:" && !path.starts_with("file:") && sql_db::file_id_of(path).is_some()
+  let db = match if existing { sql_db::Db::attach(path, wait_ms=5000) } else { sql_db::Db::create(path, wait_ms=5000) } {
     Ok(d) => d
     Err(e) => return Err(sql_err(e))
+  }
+  if let Err(e) = db.set_writer_wal_pragmas() {
+    db.close()
+    return Err(sql_err(e))
   }
   let store = DevicesStore::{ db: db, home_workspace: home_workspace, station_id: station_id, rig_host_bridge: None, external_card_outbox: false, rig_unsent: host_runtime::RigUnsent::new(), rig_outbox_peers: Mutex::new(Map::new()), titles: PhoneTitleTracker::new(), words: None }
   match store.init_schema() {
     Ok(_) => Ok(store)
     Err(e) => {
-      let _ = db.close()
+      db.close()
       Err(e)
     }
   }
 }
 
 pub fn DevicesStore::close(self : DevicesStore) -> Unit {
-  let _ = self.db.close()
+  self.db.close()
 }
 
 let DEVICES_DDL : String =
@@ -141,32 +148,42 @@ let DEVICES_DDL : String =
 pub fn store_ddl() -> String { DEVICES_DDL + RIG_OUTBOX_DDL }
 
 fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
-  self.exec_raw("PRAGMA synchronous = NORMAL;")?
   // Read-only fast path: when all tables/indexes already exist (e.g. handover or another
   // process holding a write lock on stillfail.db), skip journal_mode change and BEGIN IMMEDIATE
   // so opening DevicesStore never blocks on another writer's lock.
-  let (schema_ready, card_outbox_sql) = match self.db.prepare(
-    "SELECT SUM(CASE WHEN name != 'card_outbox' THEN 1 ELSE 0 END), " +
-    "MAX(CASE WHEN type = 'table' AND name = 'card_outbox' THEN sql END) FROM sqlite_master WHERE name IN (" +
-    "'adb_requests','adb_requests_by_owner','adb_requests_by_session'," +
-    "'devices','devices_by_ws','adb_revokes','adb_revokes_by_owner'," +
-    "'rig_requests','rig_requests_by_session','rig_requests_by_rig'," +
-    "'closed_cards','sessions','jobs','rig_person_chains','rig_grant_usage','card_outbox')",
-  ) {
-    Ok(s) => {
-      let mut ok = false
-      let mut outbox_ddl = ""
-      if s.step() == sqlite_ffi::SQLITE_ROW {
-        ok = s.column_int64(0) == 15L
-        if s.column_type(1) != 5 { outbox_ddl = s.column_text(1) }
-      }
-      let _ = s.finalize()
-      (ok, outbox_ddl)
-    }
+  let has = match self.db.has_schemas([
+    ("table", "adb_requests"),
+    ("index", "adb_requests_by_owner"),
+    ("index", "adb_requests_by_session"),
+    ("table", "devices"),
+    ("index", "devices_by_ws"),
+    ("table", "adb_revokes"),
+    ("index", "adb_revokes_by_owner"),
+    ("table", "rig_requests"),
+    ("index", "rig_requests_by_session"),
+    ("index", "rig_requests_by_rig"),
+    ("table", "closed_cards"),
+    ("table", "sessions"),
+    ("table", "jobs"),
+    ("table", "rig_person_chains"),
+    ("table", "rig_grant_usage"),
+  ]) {
+    Ok(xs) => xs
+    Err(e) => return Err(sql_err(e))
+  }
+  let mut schema_ready = has.length() == 15
+  for ok in has {
+    if !ok { schema_ready = false; break }
+  }
+  let card_outbox_sql = match self.db.sqlite_master_sql("table", "card_outbox") {
+    Ok(Some(s)) => s
+    Ok(None) => ""
     Err(e) => return Err(sql_err(e))
   }
   if !schema_ready {
-    self.exec_raw("PRAGMA journal_mode = WAL;")?
+    if let Err(e) = self.db.set_journal_wal() {
+      return Err(sql_err(e))
+    }
     self.with_immediate_tx(fn() -> Result[Unit, String] {
       self.exec_raw(DEVICES_DDL)
     })?
@@ -185,22 +202,7 @@ fn DevicesStore::exec_raw(self : DevicesStore, sql : String) -> Result[Unit, Str
 }
 
 fn DevicesStore::with_immediate_tx(self : DevicesStore, body : () -> Result[Unit, String]) -> Result[Unit, String] {
-  self.exec_raw("BEGIN IMMEDIATE")?
-  match body() {
-    Ok(_) => {
-      match self.exec_raw("COMMIT") {
-        Ok(_) => Ok(())
-        Err(e) => {
-          let _ = self.db.exec("ROLLBACK")
-          Err(e)
-        }
-      }
-    }
-    Err(e) => {
-      let _ = self.db.exec("ROLLBACK")
-      Err(e)
-    }
-  }
+  self.db.tx_err(fn(_db : sql_db::Db) -> Result[Unit, String] { body() }, sql_err)
 }
 
 pub fn DevicesStore::upsert_job(
@@ -210,50 +212,37 @@ pub fn DevicesStore::upsert_job(
   state : String,
   pgid : Option[Int],
 ) -> Result[Unit, String] {
-  let stmt = match self.db.prepare(
+  let pgid_json = match pgid {
+    Some(v) => sql_db::int64_to_json(v.to_int64())
+    None => base_codec::json_null()
+  }
+  match self.db.run_job_insert(
     "INSERT INTO jobs (id, session_key, state, pgid) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET session_key = excluded.session_key, state = excluded.state, pgid = excluded.pgid",
+    [base_codec::json_str(id), base_codec::json_str(session_key), base_codec::json_str(state), pgid_json],
+    id,
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    Ok(_) => Ok(())
+    Err(e) => Err("upsert_job failed: " + e.message)
   }
-  let _ = stmt.bind_text(1, id)
-  let _ = stmt.bind_text(2, session_key)
-  let _ = stmt.bind_text(3, state)
-  match pgid {
-    Some(v) => { let _ = stmt.bind_int64(4, v.to_int64()) }
-    None => { let _ = stmt.bind_null(4) }
-  }
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  if rc != sqlite_ffi::SQLITE_DONE {
-    return Err("upsert_job failed: " + self.db.errmsg())
-  }
-  station_store::note_jobs_added_id(id)
-  Ok(())
 }
 
 // Fail-closed: returns Err on any SQLite failure.
 pub fn DevicesStore::get_session_info(self : DevicesStore, session_key : String) -> Result[Option[SessionInfo], String] {
-  let stmt = match self.db.prepare("SELECT workspace, ws, archived_at FROM sessions WHERE key = ?1") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  let mut found : Option[SessionInfo] = None
+  match self.db.each_row_while(
+    "SELECT workspace, ws, archived_at FROM sessions WHERE key = ?1",
+    [base_codec::json_str(session_key)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      let workspace_dir = row.str(0)
+      let ws = if row.is_null(1) { None } else { Some(row.str(1)) }
+      let archived_at = if row.is_null(2) { None } else { Some(row.raw_i64(2)) }
+      found = Some(SessionInfo::{ key: session_key, workspace_dir: workspace_dir, ws: ws, archived_at: archived_at })
+      false
+    },
+  ) {
+    Ok(_) => Ok(found)
+    Err(e) => Err("get_session_info step failed: " + sql_err(e))
   }
-  let _ = stmt.bind_text(1, session_key)
-  let rc = stmt.step()
-  if rc == sqlite_ffi::SQLITE_DONE {
-    let _ = stmt.finalize()
-    return Ok(None)
-  }
-  if rc != sqlite_ffi::SQLITE_ROW {
-    let msg = self.db.errmsg()
-    let _ = stmt.finalize()
-    return Err("get_session_info step failed: " + msg)
-  }
-  let workspace_dir = stmt.column_text(0)
-  let ws = if stmt.column_type(1) == sqlite_ffi::COL_NULL { None } else { Some(stmt.column_text(1)) }
-  let archived_at = if stmt.column_type(2) == sqlite_ffi::COL_NULL { None } else { Some(stmt.column_int64(2)) }
-  let _ = stmt.finalize()
-  Ok(Some(SessionInfo::{ key: session_key, workspace_dir: workspace_dir, ws: ws, archived_at: archived_at }))
 }
 
 pub fn SessionInfo::is_live_here(self : SessionInfo) -> Bool {
@@ -261,23 +250,21 @@ pub fn SessionInfo::is_live_here(self : SessionInfo) -> Bool {
 }
 
 pub fn DevicesStore::is_session_handed_over(self : DevicesStore, session_key : String) -> Result[Bool, String] {
-  let stmt = match self.db.prepare("SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1") {
-    Ok(s) => s
+  let mut hit = false
+  match self.db.each_row_while(
+    "SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1",
+    [base_codec::json_str(session_key)],
+    fn(_row : sql_db::RowCursor) -> Bool {
+      hit = true
+      false
+    },
+  ) {
+    Ok(_) => Ok(hit)
     Err(e) => {
       let msg = sql_err(e)
       if msg.contains("no such table") { return Ok(false) }
-      return Err(msg)
+      Err("is_session_handed_over step failed: " + msg)
     }
-  }
-  let _ = stmt.bind_text(1, session_key)
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  if rc == sqlite_ffi::SQLITE_ROW {
-    Ok(true)
-  } else if rc == sqlite_ffi::SQLITE_DONE {
-    Ok(false)
-  } else {
-    Err("is_session_handed_over step failed: " + self.db.errmsg())
   }
 }
 
@@ -290,25 +277,17 @@ pub fn DevicesStore::session_is_live_here(self : DevicesStore, session_key : Str
 
 // Uses the real stillfail.db schema columns `jobs(session_key, pgid)`. Strictly fail-closed.
 pub fn DevicesStore::load_running_jobs(self : DevicesStore) -> Result[Array[RunningJob], String] {
-  let stmt = match self.db.prepare("SELECT session_key, pgid FROM jobs WHERE state = 'running' AND pgid IS NOT NULL") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
   let out : Array[RunningJob] = []
-  while true {
-    let rc = stmt.step()
-    if rc == sqlite_ffi::SQLITE_DONE { break }
-    if rc != sqlite_ffi::SQLITE_ROW {
-      let msg = self.db.errmsg()
-      let _ = stmt.finalize()
-      return Err("load_running_jobs step failed: " + msg)
-    }
-    let sk = stmt.column_text(0)
-    let pg = stmt.column_int64(1).to_int()
-    out.push(RunningJob::{ session_key: sk, pgid: pg })
+  match self.db.each_row(
+    "SELECT session_key, pgid FROM jobs WHERE state = 'running' AND pgid IS NOT NULL",
+    [],
+    fn(row : sql_db::RowCursor) -> Unit {
+      out.push(RunningJob::{ session_key: row.str(0), pgid: row.raw_i64(1).to_int() })
+    },
+  ) {
+    Ok(_) => Ok(out)
+    Err(e) => Err("load_running_jobs step failed: " + sql_err(e))
   }
-  let _ = stmt.finalize()
-  Ok(out)
 }
 
 pub fn DevicesStore::session_workspace(self : DevicesStore, session_key : String) -> Result[Option[String], String] {
@@ -321,7 +300,7 @@ pub fn DevicesStore::session_workspace(self : DevicesStore, session_key : String
   }
 }
 
-fn insert_pending_phone_in_tx(db : sqlite_ffi::Db, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
+fn insert_pending_phone_in_tx(db : sql_db::Db, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
   let owner_lc = ascii_lower(req.owner)
   let pending_req = grant_proto::PhoneRequestRecord::{
     id: req.id,
@@ -342,86 +321,55 @@ fn insert_pending_phone_in_tx(db : sqlite_ffi::Db, req : grant_proto::PhoneReque
     told_link: req.told_link,
   }
   let body = pending_req.to_json()
-  let stmt = match db.prepare(
+  let changed = match db.run(
     "INSERT OR IGNORE INTO adb_requests (id, session, owner, status, body) VALUES (?1, ?2, ?3, 'pending', ?4)",
+    [base_codec::json_str(pending_req.id), base_codec::json_str(pending_req.session), base_codec::json_str(pending_req.owner), base_codec::json_str(body)],
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    Ok(n) => n
+    Err(e) => return Err("create_phone_request failed: " + e.message)
   }
-  let _ = stmt.bind_text(1, pending_req.id)
-  let _ = stmt.bind_text(2, pending_req.session)
-  let _ = stmt.bind_text(3, pending_req.owner)
-  let _ = stmt.bind_text(4, body)
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  if rc != sqlite_ffi::SQLITE_DONE {
-    return Err("create_phone_request failed: " + db.errmsg())
-  }
-  if db.changes() != 1 {
+  if changed != 1 {
     return Err("phone request id already exists: " + pending_req.id)
   }
   Ok(())
 }
 
-fn save_phone_request_in_tx(db : sqlite_ffi::Db, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
+fn save_phone_request_in_tx(db : sql_db::Db, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
   let body = req.to_json()
-  let stmt = match db.prepare(
+  match db.run(
     "UPDATE adb_requests SET status = ?1, body = ?2 WHERE id = ?3",
+    [base_codec::json_str(status_to_sql(req.status)), base_codec::json_str(body), base_codec::json_str(req.id)],
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    Ok(_) => Ok(())
+    Err(e) => Err("save_phone_request failed: " + e.message)
   }
-  let _ = stmt.bind_text(1, status_to_sql(req.status))
-  let _ = stmt.bind_text(2, body)
-  let _ = stmt.bind_text(3, req.id)
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  if rc != sqlite_ffi::SQLITE_DONE {
-    return Err("save_phone_request failed: " + db.errmsg())
-  }
-  Ok(())
 }
 
 // Irreversible state transition: ONLY transitions rows still in `status = 'pending'`.
-fn decide_pending_phone_in_tx(db : sqlite_ffi::Db, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
+fn decide_pending_phone_in_tx(db : sql_db::Db, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
   let body = req.to_json()
-  let stmt = match db.prepare(
+  let changed = match db.run(
     "UPDATE adb_requests SET status = ?1, body = ?2 WHERE id = ?3 AND status = 'pending'",
+    [base_codec::json_str(status_to_sql(req.status)), base_codec::json_str(body), base_codec::json_str(req.id)],
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    Ok(n) => n
+    Err(e) => return Err("decide_pending_phone failed: " + e.message)
   }
-  let _ = stmt.bind_text(1, status_to_sql(req.status))
-  let _ = stmt.bind_text(2, body)
-  let _ = stmt.bind_text(3, req.id)
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  if rc != sqlite_ffi::SQLITE_DONE {
-    return Err("decide_pending_phone failed: " + db.errmsg())
-  }
-  if db.changes() != 1 {
+  if changed != 1 {
     return Err("the request is no longer pending")
   }
   Ok(())
 }
 
-fn insert_closed_card_in_tx(db : sqlite_ffi::Db, card : ClosedCard) -> Result[Unit, String] {
-  let stmt = match db.prepare(
+fn insert_closed_card_in_tx(db : sql_db::Db, card : ClosedCard) -> Result[Unit, String] {
+  match db.run_thread_entry(
     "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+    [sql_db::int64_to_json(card.thread), sql_db::int64_to_json(card.n), base_codec::json_str(card.viewer), sql_db::int64_to_json(card.at)],
+    card.thread,
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    Ok(_) => Ok(())
+    Err(e) => Err("insert_closed_card failed: " + e.message)
   }
-  let _ = stmt.bind_int64(1, card.thread)
-  let _ = stmt.bind_int64(2, card.n)
-  let _ = stmt.bind_text(3, card.viewer)
-  let _ = stmt.bind_int64(4, card.at)
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  if rc != sqlite_ffi::SQLITE_DONE {
-    return Err("insert_closed_card failed: " + db.errmsg())
-  }
-  Ok(())
 }
 
 pub fn DevicesStore::create_phone_request(self : DevicesStore, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
@@ -458,18 +406,14 @@ pub fn DevicesStore::touch_phone_grant(self : DevicesStore, id : String, now_ms 
       told_link: rec.told_link,
     }
     let body = updated.to_json()
-    let stmt = match self.db.prepare("UPDATE adb_requests SET body = ?1 WHERE id = ?2 AND status = 'granted'") {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
+    let changed = match self.db.run(
+      "UPDATE adb_requests SET body = ?1 WHERE id = ?2 AND status = 'granted'",
+      [base_codec::json_str(body), base_codec::json_str(id)],
+    ) {
+      Ok(n) => n
+      Err(e) => return Err("touch_phone_grant failed: " + e.message)
     }
-    let _ = stmt.bind_text(1, body)
-    let _ = stmt.bind_text(2, id)
-    let rc = stmt.step()
-    let _ = stmt.finalize()
-    if rc != sqlite_ffi::SQLITE_DONE {
-      return Err("touch_phone_grant failed: " + self.db.errmsg())
-    }
-    if self.db.changes() != 1 {
+    if changed != 1 {
       return Err("phone grant was revoked or modified concurrently: " + id)
     }
     Ok(())
@@ -495,23 +439,22 @@ pub fn DevicesStore::decide_phone_request_atomic(
 
 // Fail-closed: any SQLite error OR JSON decode error returns Err.
 pub fn DevicesStore::get_phone_request(self : DevicesStore, id : String) -> Result[Option[grant_proto::PhoneRequestRecord], String] {
-  let stmt = match self.db.prepare("SELECT body FROM adb_requests WHERE id = ?1") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  let mut raw_opt : Option[String] = None
+  match self.db.each_row_while(
+    "SELECT body FROM adb_requests WHERE id = ?1",
+    [base_codec::json_str(id)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      raw_opt = Some(row.str(0))
+      false
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("get_phone_request step failed: " + sql_err(e))
   }
-  let _ = stmt.bind_text(1, id)
-  let rc = stmt.step()
-  if rc == sqlite_ffi::SQLITE_DONE {
-    let _ = stmt.finalize()
-    return Ok(None)
+  let raw = match raw_opt {
+    Some(r) => r
+    None => return Ok(None)
   }
-  if rc != sqlite_ffi::SQLITE_ROW {
-    let msg = self.db.errmsg()
-    let _ = stmt.finalize()
-    return Err("get_phone_request step failed: " + msg)
-  }
-  let raw = stmt.column_text(0)
-  let _ = stmt.finalize()
   match grant_proto::PhoneRequestRecord::from_json(raw) {
     Ok(rec) => Ok(Some(rec))
     Err(e) => Err("corrupt adb_requests row " + id + ": " + e)
@@ -529,34 +472,32 @@ pub fn DevicesStore::load_live_phone_grants(
   owner : String,
   now_ms : Int64,
 ) -> Result[Array[grant_proto::PhoneRequestRecord], String] {
-  let stmt = match self.db.prepare(ADB_GRANTS_BY_OWNER_SQL) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
-  let _ = stmt.bind_text(1, ascii_lower(owner))
   let out : Array[grant_proto::PhoneRequestRecord] = []
-  while true {
-    let rc = stmt.step()
-    if rc == sqlite_ffi::SQLITE_DONE { break }
-    if rc != sqlite_ffi::SQLITE_ROW {
-      let msg = self.db.errmsg()
-      let _ = stmt.finalize()
-      return Err("load_live_phone_grants step failed: " + msg)
-    }
-    let rid = stmt.column_text(0)
-    let raw = stmt.column_text(1)
-    let rec = match grant_proto::PhoneRequestRecord::from_json(raw) {
-      Ok(r) => r
-      Err(e) => {
-        let _ = stmt.finalize()
-        return Err("corrupt adb_requests grant " + rid + ": " + e)
+  let mut row_err = ""
+  match self.db.each_row_while(
+    ADB_GRANTS_BY_OWNER_SQL,
+    [base_codec::json_str(ascii_lower(owner))],
+    fn(row : sql_db::RowCursor) -> Bool {
+      let rid = row.str(0)
+      let raw = row.str(1)
+      match grant_proto::PhoneRequestRecord::from_json(raw) {
+        Ok(rec) => {
+          if is_phone_grant_live(rec, now_ms) {
+            out.push(rec)
+          }
+          true
+        }
+        Err(e) => {
+          row_err = "corrupt adb_requests grant " + rid + ": " + e
+          false
+        }
       }
-    }
-    if is_phone_grant_live(rec, now_ms) {
-      out.push(rec)
-    }
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("load_live_phone_grants step failed: " + sql_err(e))
   }
-  let _ = stmt.finalize()
+  if row_err != "" { return Err(row_err) }
   Ok(out)
 }
 
@@ -565,34 +506,32 @@ pub fn DevicesStore::load_live_phone_grants_for_session(
   session : String,
   now_ms : Int64,
 ) -> Result[Array[grant_proto::PhoneRequestRecord], String] {
-  let stmt = match self.db.prepare(ADB_GRANTS_BY_SESSION_SQL) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
-  let _ = stmt.bind_text(1, session)
   let out : Array[grant_proto::PhoneRequestRecord] = []
-  while true {
-    let rc = stmt.step()
-    if rc == sqlite_ffi::SQLITE_DONE { break }
-    if rc != sqlite_ffi::SQLITE_ROW {
-      let msg = self.db.errmsg()
-      let _ = stmt.finalize()
-      return Err("load_live_phone_grants_for_session step failed: " + msg)
-    }
-    let rid = stmt.column_text(0)
-    let raw = stmt.column_text(1)
-    let rec = match grant_proto::PhoneRequestRecord::from_json(raw) {
-      Ok(r) => r
-      Err(e) => {
-        let _ = stmt.finalize()
-        return Err("corrupt adb_requests grant " + rid + ": " + e)
+  let mut row_err = ""
+  match self.db.each_row_while(
+    ADB_GRANTS_BY_SESSION_SQL,
+    [base_codec::json_str(session)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      let rid = row.str(0)
+      let raw = row.str(1)
+      match grant_proto::PhoneRequestRecord::from_json(raw) {
+        Ok(rec) => {
+          if is_phone_grant_live(rec, now_ms) {
+            out.push(rec)
+          }
+          true
+        }
+        Err(e) => {
+          row_err = "corrupt adb_requests grant " + rid + ": " + e
+          false
+        }
       }
-    }
-    if is_phone_grant_live(rec, now_ms) {
-      out.push(rec)
-    }
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("load_live_phone_grants_for_session step failed: " + sql_err(e))
   }
-  let _ = stmt.finalize()
+  if row_err != "" { return Err(row_err) }
   Ok(out)
 }
 
@@ -605,7 +544,7 @@ pub fn use_status_to_sql(st : rig_use_proto::UseStatus) -> String {
   }
 }
 
-fn insert_pending_rig_in_tx(db : sqlite_ffi::Db, req : rig_use_proto::StationUseRecord) -> Result[Unit, String] {
+fn insert_pending_rig_in_tx(db : sql_db::Db, req : rig_use_proto::StationUseRecord) -> Result[Unit, String] {
   let pending_req = rig_use_proto::StationUseRecord::{
     id: req.id,
     ws: req.ws,
@@ -629,65 +568,47 @@ fn insert_pending_rig_in_tx(db : sqlite_ffi::Db, req : rig_use_proto::StationUse
     chain: None,
   }
   let body = pending_req.to_json()
-  let stmt = match db.prepare(
+  let changed = match db.run(
     "INSERT OR IGNORE INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+    [
+      base_codec::json_str(pending_req.id),
+      base_codec::json_str(pending_req.ws),
+      base_codec::json_str(pending_req.session),
+      base_codec::json_str(pending_req.rig),
+      base_codec::json_str(pending_req.owner),
+      base_codec::json_str(body),
+    ],
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    Ok(n) => n
+    Err(e) => return Err("create_rig_request failed: " + e.message)
   }
-  let _ = stmt.bind_text(1, pending_req.id)
-  let _ = stmt.bind_text(2, pending_req.ws)
-  let _ = stmt.bind_text(3, pending_req.session)
-  let _ = stmt.bind_text(4, pending_req.rig)
-  let _ = stmt.bind_text(5, pending_req.owner)
-  let _ = stmt.bind_text(6, body)
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  if rc != sqlite_ffi::SQLITE_DONE {
-    return Err("create_rig_request failed: " + db.errmsg())
-  }
-  if db.changes() != 1 {
+  if changed != 1 {
     return Err("rig request id already exists: " + pending_req.id)
   }
   Ok(())
 }
 
-fn save_rig_request_in_tx(db : sqlite_ffi::Db, req : rig_use_proto::StationUseRecord) -> Result[Unit, String] {
+fn save_rig_request_in_tx(db : sql_db::Db, req : rig_use_proto::StationUseRecord) -> Result[Unit, String] {
   let body = req.to_json()
-  let stmt = match db.prepare(
+  match db.run(
     "UPDATE rig_requests SET status = ?1, body = ?2 WHERE id = ?3",
+    [base_codec::json_str(use_status_to_sql(req.status)), base_codec::json_str(body), base_codec::json_str(req.id)],
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    Ok(_) => Ok(())
+    Err(e) => Err("save_rig_request failed: " + e.message)
   }
-  let _ = stmt.bind_text(1, use_status_to_sql(req.status))
-  let _ = stmt.bind_text(2, body)
-  let _ = stmt.bind_text(3, req.id)
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  if rc != sqlite_ffi::SQLITE_DONE {
-    return Err("save_rig_request failed: " + db.errmsg())
-  }
-  Ok(())
 }
 
-fn decide_pending_rig_in_tx(db : sqlite_ffi::Db, req : rig_use_proto::StationUseRecord) -> Result[Unit, String] {
+fn decide_pending_rig_in_tx(db : sql_db::Db, req : rig_use_proto::StationUseRecord) -> Result[Unit, String] {
   let body = req.to_json()
-  let stmt = match db.prepare(
+  let changed = match db.run(
     "UPDATE rig_requests SET status = ?1, body = ?2 WHERE id = ?3 AND status = 'pending'",
+    [base_codec::json_str(use_status_to_sql(req.status)), base_codec::json_str(body), base_codec::json_str(req.id)],
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    Ok(n) => n
+    Err(e) => return Err("decide_pending_rig failed: " + e.message)
   }
-  let _ = stmt.bind_text(1, use_status_to_sql(req.status))
-  let _ = stmt.bind_text(2, body)
-  let _ = stmt.bind_text(3, req.id)
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  if rc != sqlite_ffi::SQLITE_DONE {
-    return Err("decide_pending_rig failed: " + db.errmsg())
-  }
-  if db.changes() != 1 {
+  if changed != 1 {
     return Err("station_use request is no longer pending")
   }
   Ok(())
@@ -718,23 +639,22 @@ pub fn DevicesStore::end_rig_request_atomic(self : DevicesStore, req : rig_use_p
 }
 
 pub fn DevicesStore::get_rig_request(self : DevicesStore, id : String) -> Result[Option[rig_use_proto::StationUseRecord], String] {
-  let stmt = match self.db.prepare("SELECT body FROM rig_requests WHERE id = ?1") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  let mut raw_opt : Option[String] = None
+  match self.db.each_row_while(
+    "SELECT body FROM rig_requests WHERE id = ?1",
+    [base_codec::json_str(id)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      raw_opt = Some(row.str(0))
+      false
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("get_rig_request step failed: " + sql_err(e))
   }
-  let _ = stmt.bind_text(1, id)
-  let rc = stmt.step()
-  if rc == sqlite_ffi::SQLITE_DONE {
-    let _ = stmt.finalize()
-    return Ok(None)
+  let raw = match raw_opt {
+    Some(r) => r
+    None => return Ok(None)
   }
-  if rc != sqlite_ffi::SQLITE_ROW {
-    let msg = self.db.errmsg()
-    let _ = stmt.finalize()
-    return Err("get_rig_request step failed: " + msg)
-  }
-  let raw = stmt.column_text(0)
-  let _ = stmt.finalize()
   match rig_use_proto::StationUseRecord::from_json(raw) {
     Ok(rec) => Ok(Some(rec))
     Err(e) => Err("corrupt rig_requests row " + id + ": " + e)
@@ -746,40 +666,37 @@ pub fn DevicesStore::load_live_rig_grants(
   workspace : String,
   now_secs : Int64,
 ) -> Result[Array[rig_use_proto::StationUseRecord], String] {
-  let stmt = match self.db.prepare("SELECT id, body FROM rig_requests WHERE ws = ?1 AND status = 'granted'") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
-  let _ = stmt.bind_text(1, workspace)
   let out : Array[rig_use_proto::StationUseRecord] = []
-  while true {
-    let rc = stmt.step()
-    if rc == sqlite_ffi::SQLITE_DONE { break }
-    if rc != sqlite_ffi::SQLITE_ROW {
-      let msg = self.db.errmsg()
-      let _ = stmt.finalize()
-      return Err("load_live_rig_grants step failed: " + msg)
-    }
-    let rid = stmt.column_text(0)
-    let raw = stmt.column_text(1)
-    let rec = match rig_use_proto::StationUseRecord::from_json(raw) {
-      Ok(r) => r
-      Err(e) => {
-        let _ = stmt.finalize()
-        return Err("corrupt rig_requests row " + rid + ": " + e)
+  let mut row_err = ""
+  match self.db.each_row_while(
+    "SELECT id, body FROM rig_requests WHERE ws = ?1 AND status = 'granted'",
+    [base_codec::json_str(workspace)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      let rid = row.str(0)
+      let raw = row.str(1)
+      let rec = match rig_use_proto::StationUseRecord::from_json(raw) {
+        Ok(r) => r
+        Err(e) => {
+          row_err = "corrupt rig_requests row " + rid + ": " + e
+          return false
+        }
       }
-    }
-    let effective_exp = match rec.signed {
-      Some(s_json) => match rig_signed_proto::SignedRigGrant::from_json_value(s_json) {
-        Ok(sg) => sg.body.exp
-        Err(_) => rec.exp.unwrap_or(0L)
+      let effective_exp = match rec.signed {
+        Some(s_json) => match rig_signed_proto::SignedRigGrant::from_json_value(s_json) {
+          Ok(sg) => sg.body.exp
+          Err(_) => rec.exp.unwrap_or(0L)
+        }
+        None => rec.exp.unwrap_or(0L)
       }
-      None => rec.exp.unwrap_or(0L)
-    }
-    if effective_exp > now_secs {
-      out.push(rec)
-    }
+      if effective_exp > now_secs {
+        out.push(rec)
+      }
+      true
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("load_live_rig_grants step failed: " + sql_err(e))
   }
-  let _ = stmt.finalize()
+  if row_err != "" { return Err(row_err) }
   Ok(out)
 }

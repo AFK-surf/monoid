@@ -1,6 +1,6 @@
 import "base_codec"
 import "grant_proto"
-import "sqlite_ffi"
+import "sql_db"
 
 pub let SIGNED_MAX : Int = 4096
 pub let SIGNED_REVOKE_MAX : Int = 4096
@@ -237,7 +237,7 @@ pub fn validate_signed_revoke(v : base_codec::Json) -> Result[(String, Int64, St
 }
 
 fn keep_phone_revoke_in_tx(
-  db : sqlite_ffi::Db,
+  db : sql_db::Db,
   owner : String,
   request : String,
   exp : Int64,
@@ -245,42 +245,28 @@ fn keep_phone_revoke_in_tx(
   now_secs : Int64,
 ) -> Result[Unit, String] {
   let row_id = owner + " " + request
-  let del_exp = match db.prepare("DELETE FROM adb_revokes WHERE owner = ?1 AND exp <= ?2") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
-  let _ = del_exp.bind_text(1, owner)
-  let _ = del_exp.bind_int64(2, now_secs)
-  let rc1 = del_exp.step()
-  let _ = del_exp.finalize()
-  if rc1 != sqlite_ffi::SQLITE_DONE {
-    return Err("prune expired adb_revokes failed: " + db.errmsg())
-  }
-  let ins = match db.prepare("INSERT OR REPLACE INTO adb_revokes (id, owner, exp, body) VALUES (?1, ?2, ?3, ?4)") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
-  let _ = ins.bind_text(1, row_id)
-  let _ = ins.bind_text(2, owner)
-  let _ = ins.bind_int64(3, exp)
-  let _ = ins.bind_text(4, text)
-  let rc2 = ins.step()
-  let _ = ins.finalize()
-  if rc2 != sqlite_ffi::SQLITE_DONE {
-    return Err("insert adb_revokes failed: " + db.errmsg())
-  }
-  let cap_stmt = match db.prepare(
-    "DELETE FROM adb_revokes WHERE id IN (SELECT id FROM adb_revokes WHERE owner = ?1 ORDER BY exp DESC LIMIT -1 OFFSET ?2)",
+  if let Err(e) = db.run(
+    "DELETE FROM adb_revokes WHERE owner = ?1 AND exp <= ?2",
+    [base_codec::json_str(owner), sql_db::int64_to_json(now_secs)],
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    return Err("prune expired adb_revokes failed: " + e.message)
   }
-  let _ = cap_stmt.bind_text(1, owner)
-  let _ = cap_stmt.bind_int64(2, REVOKES_PER_OWNER_MAX.to_int64())
-  let rc3 = cap_stmt.step()
-  let _ = cap_stmt.finalize()
-  if rc3 != sqlite_ffi::SQLITE_DONE {
-    return Err("cap adb_revokes failed: " + db.errmsg())
+  if let Err(e) = db.run(
+    "INSERT OR REPLACE INTO adb_revokes (id, owner, exp, body) VALUES (?1, ?2, ?3, ?4)",
+    [
+      base_codec::json_str(row_id),
+      base_codec::json_str(owner),
+      sql_db::int64_to_json(exp),
+      base_codec::json_str(text),
+    ],
+  ) {
+    return Err("insert adb_revokes failed: " + e.message)
+  }
+  if let Err(e) = db.run(
+    "DELETE FROM adb_revokes WHERE id IN (SELECT id FROM adb_revokes WHERE owner = ?1 ORDER BY exp DESC LIMIT -1 OFFSET ?2)",
+    [base_codec::json_str(owner), sql_db::int64_to_json(REVOKES_PER_OWNER_MAX.to_int64())],
+  ) {
+    return Err("cap adb_revokes failed: " + e.message)
   }
   Ok(())
 }
@@ -311,28 +297,19 @@ pub fn DevicesStore::revokes_of_owner(
   now_secs : Int64,
 ) -> Result[Array[String], String] {
   let owner = ascii_lower(email)
-  let stmt = match self.db.prepare(
-    "SELECT body FROM adb_revokes WHERE owner = ?1 AND exp > ?2 ORDER BY exp LIMIT ?3",
-  ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
-  let _ = stmt.bind_text(1, owner)
-  let _ = stmt.bind_int64(2, now_secs)
-  let _ = stmt.bind_int64(3, REVOKES_PER_OWNER_MAX.to_int64())
   let out : Array[String] = []
-  while true {
-    let rc = stmt.step()
-    if rc == sqlite_ffi::SQLITE_DONE { break }
-    if rc != sqlite_ffi::SQLITE_ROW {
-      let msg = self.db.errmsg()
-      let _ = stmt.finalize()
-      return Err("revokes_of_owner step failed: " + msg)
-    }
-    out.push(stmt.column_text(0))
+  match self.db.each_row(
+    "SELECT body FROM adb_revokes WHERE owner = ?1 AND exp > ?2 ORDER BY exp LIMIT ?3",
+    [
+      base_codec::json_str(owner),
+      sql_db::int64_to_json(now_secs),
+      sql_db::int64_to_json(REVOKES_PER_OWNER_MAX.to_int64()),
+    ],
+    fn(row : sql_db::RowCursor) -> Unit { out.push(row.str(0)) },
+  ) {
+    Ok(_) => Ok(out)
+    Err(e) => Err("revokes_of_owner step failed: " + sql_err(e))
   }
-  let _ = stmt.finalize()
-  Ok(out)
 }
 
 pub fn signed_revoke_station(body_json : String) -> String {
@@ -359,27 +336,29 @@ pub fn DevicesStore::is_phone_grant_revoked(
   now_secs : Int64,
 ) -> Result[Bool, String] {
   let row_id = ascii_lower(owner) + " " + request_id
-  let stmt = match self.db.prepare("SELECT body FROM adb_revokes WHERE id = ?1 AND exp > ?2 LIMIT 1") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  let mut raw_opt : Option[String] = None
+  match self.db.each_row_while(
+    "SELECT body FROM adb_revokes WHERE id = ?1 AND exp > ?2 LIMIT 1",
+    [base_codec::json_str(row_id), sql_db::int64_to_json(now_secs)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      raw_opt = Some(row.str(0))
+      false
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("is_phone_grant_revoked failed: " + sql_err(e))
   }
-  let _ = stmt.bind_text(1, row_id)
-  let _ = stmt.bind_int64(2, now_secs)
-  let rc = stmt.step()
-  if rc == sqlite_ffi::SQLITE_ROW {
-    let raw = stmt.column_text(0)
-    let _ = stmt.finalize()
-    if self.station_id != "" {
-      let rev_station = signed_revoke_station(raw)
-      if rev_station != "" && rev_station != self.station_id && !rev_station.ends_with("/" + self.station_id) {
-        return Ok(false)
-      }
+  let raw = match raw_opt {
+    Some(r) => r
+    None => return Ok(false)
+  }
+  if self.station_id != "" {
+    let rev_station = signed_revoke_station(raw)
+    if rev_station != "" && rev_station != self.station_id && !rev_station.ends_with("/" + self.station_id) {
+      return Ok(false)
     }
-    return Ok(true)
   }
-  let _ = stmt.finalize()
-  if rc == sqlite_ffi::SQLITE_DONE { return Ok(false) }
-  Err("is_phone_grant_revoked failed: " + self.db.errmsg())
+  Ok(true)
 }
 
 // Attaches a signed grant payload to an existing live `granted` request (`station/src/adb/grants.ts:480`).
@@ -443,30 +422,23 @@ pub fn DevicesStore::list_owner_grants_and_revokes_json(
 ) -> Result[String, String] {
   let owner_lc = ascii_lower(owner)
   let now_secs = now_ms / 1000L
-  let stmt = match self.db.prepare(
+  let rows : Array[(String, String)] = []
+  match self.db.each_row(
     "SELECT id, body FROM adb_requests WHERE owner = ?1 AND status IN ('pending', 'granted')",
+    [base_codec::json_str(owner_lc)],
+    fn(row : sql_db::RowCursor) -> Unit {
+      rows.push((row.str(0), row.str(1)))
+    },
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    Ok(_) => ()
+    Err(e) => return Err("list_owner_grants step failed: " + sql_err(e))
   }
-  let _ = stmt.bind_text(1, owner_lc)
   let grants_out : Array[String] = []
-  while true {
-    let rc = stmt.step()
-    if rc == sqlite_ffi::SQLITE_DONE { break }
-    if rc != sqlite_ffi::SQLITE_ROW {
-      let msg = self.db.errmsg()
-      let _ = stmt.finalize()
-      return Err("list_owner_grants step failed: " + msg)
-    }
-    let rid = stmt.column_text(0)
-    let raw = stmt.column_text(1)
+  for pair in rows {
+    let (rid, raw) = pair
     let rec = match grant_proto::PhoneRequestRecord::from_json(raw) {
       Ok(r) => r
-      Err(e) => {
-        let _ = stmt.finalize()
-        return Err("corrupt adb_requests row " + rid + ": " + e)
-      }
+      Err(e) => return Err("corrupt adb_requests row " + rid + ": " + e)
     }
     let ws = match self.session_workspace(rec.session)? {
       Some(v) => v
@@ -484,7 +456,6 @@ pub fn DevicesStore::list_owner_grants_and_revokes_json(
       grants_out.push(phone_request_shown_json(self, rec))
     }
   }
-  let _ = stmt.finalize()
   let revokes = self.revokes_of_owner(owner_lc, now_secs)?
   let sb = StringBuilder()
   sb.write_string("{\"grants\":[")

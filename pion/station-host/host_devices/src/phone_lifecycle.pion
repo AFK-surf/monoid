@@ -1,6 +1,6 @@
 import "base_codec"
 import "grant_proto"
-import "sqlite_ffi"
+import "sql_db"
 
 // Session-archive, expiry, and agent hand-back lifecycle for phone grants
 // (mirrors `station/src/adb/grants.ts` `archive`, `grantedOfOwner`, and `release`).
@@ -9,25 +9,22 @@ fn load_session_active_phone_requests(
   store : DevicesStore,
   session : String,
 ) -> Result[Array[grant_proto::PhoneRequestRecord], String] {
-  let stmt = match store.db.prepare(
+  let out : Array[grant_proto::PhoneRequestRecord] = []
+  let mut row_err = ""
+  match store.db.each_row_while(
     "SELECT body FROM adb_requests WHERE session = ?1 AND status IN ('pending', 'granted') ORDER BY rowid ASC",
+    [base_codec::json_str(session)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      match grant_proto::PhoneRequestRecord::from_json(row.str(0)) {
+        Ok(r) => { out.push(r); true }
+        Err(e) => { row_err = "corrupt adb_requests row: " + e.to_string(); false }
+      }
+    },
   ) {
-    Ok(s) => s
+    Ok(_) => ()
     Err(e) => return Err(sql_err(e))
   }
-  let _ = stmt.bind_text(1, session)
-  let out : Array[grant_proto::PhoneRequestRecord] = []
-  while stmt.step() == sqlite_ffi::SQLITE_ROW {
-    let raw = stmt.column_text(0)
-    match grant_proto::PhoneRequestRecord::from_json(raw) {
-      Ok(r) => out.push(r)
-      Err(e) => {
-        let _ = stmt.finalize()
-        return Err("corrupt adb_requests row: " + e.to_string())
-      }
-    }
-  }
-  let _ = stmt.finalize()
+  if row_err != "" { return Err(row_err) }
   Ok(out)
 }
 
@@ -38,23 +35,22 @@ fn load_owner_granted_phone_requests(
   store : DevicesStore,
   owner_lc : String,
 ) -> Result[Array[grant_proto::PhoneRequestRecord], String] {
-  let stmt = match store.db.prepare(OWNER_GRANTED_PHONE_REQUESTS_SQL) {
-    Ok(s) => s
+  let out : Array[grant_proto::PhoneRequestRecord] = []
+  let mut row_err = ""
+  match store.db.each_row_while(
+    OWNER_GRANTED_PHONE_REQUESTS_SQL,
+    [base_codec::json_str(owner_lc)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      match grant_proto::PhoneRequestRecord::from_json(row.str(0)) {
+        Ok(r) => { out.push(r); true }
+        Err(e) => { row_err = "corrupt adb_requests row: " + e.to_string(); false }
+      }
+    },
+  ) {
+    Ok(_) => ()
     Err(e) => return Err(sql_err(e))
   }
-  let _ = stmt.bind_text(1, owner_lc)
-  let out : Array[grant_proto::PhoneRequestRecord] = []
-  while stmt.step() == sqlite_ffi::SQLITE_ROW {
-    let raw = stmt.column_text(0)
-    match grant_proto::PhoneRequestRecord::from_json(raw) {
-      Ok(r) => out.push(r)
-      Err(e) => {
-        let _ = stmt.finalize()
-        return Err("corrupt adb_requests row: " + e.to_string())
-      }
-    }
-  }
-  let _ = stmt.finalize()
+  if row_err != "" { return Err(row_err) }
   Ok(out)
 }
 
@@ -260,26 +256,33 @@ fn DevicesStore::can_reuse_pending_phone_request(
   if !table_exists_in_tx(self.db, "thread_sessions") { return Ok(true) }
   match rec.thread {
     Some(tid) => {
-      let s1 = match self.db.prepare("SELECT 1 FROM thread_sessions WHERE session = ?1 AND thread = ?2 AND left_at IS NULL LIMIT 1") {
-        Ok(s) => s
-        Err(e) => return Err(sql_err(e))
+      let mut orig_ok = false
+      if let Err(e) = self.db.each_row_while(
+        "SELECT 1 FROM thread_sessions WHERE session = ?1 AND thread = ?2 AND left_at IS NULL LIMIT 1",
+        [base_codec::json_str(rec.session), sql_db::int64_to_json(tid)],
+        fn(_row : sql_db::RowCursor) -> Bool {
+          orig_ok = true
+          false
+        },
+      ) {
+        return Err(sql_err(e))
       }
-      let _ = s1.bind_text(1, rec.session)
-      let _ = s1.bind_int64(2, tid)
-      let orig_ok = s1.step() == sqlite_ffi::SQLITE_ROW
-      let _ = s1.finalize()
       if orig_ok { return Ok(true) }
       if reask { return Err("original conversation is no longer available") }
     }
     None => ()
   }
-  let s2 = match self.db.prepare("SELECT 1 FROM thread_sessions WHERE session = ?1 AND left_at IS NULL LIMIT 1") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  let mut any_joined = false
+  if let Err(e) = self.db.each_row_while(
+    "SELECT 1 FROM thread_sessions WHERE session = ?1 AND left_at IS NULL LIMIT 1",
+    [base_codec::json_str(rec.session)],
+    fn(_row : sql_db::RowCursor) -> Bool {
+      any_joined = true
+      false
+    },
+  ) {
+    return Err(sql_err(e))
   }
-  let _ = s2.bind_text(1, rec.session)
-  let any_joined = s2.step() == sqlite_ffi::SQLITE_ROW
-  let _ = s2.finalize()
   if !any_joined {
     return Err("no chat to ask in")
   }
@@ -312,76 +315,87 @@ fn DevicesStore::reask_phone_request_with_card(
       // Match Node: if this request's own card is still open & actionable, reuse it (1 -> 1, 0 closed).
       let own_ts = existing.card_ts.unwrap_or("")
       if own_ts != "" {
-        let own_chk = match self.db.prepare(
+        let mut own_open = false
+        if let Err(e) = self.db.each_row_while(
           "SELECT 1 FROM entries e WHERE e.thread = ?1 AND e.ts = ?2 AND e.card IS NOT NULL AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = e.thread AND c.n = e.n) LIMIT 1",
+          [sql_db::int64_to_json(tid), base_codec::json_str(own_ts)],
+          fn(_row : sql_db::RowCursor) -> Bool {
+            own_open = true
+            false
+          },
         ) {
-          Ok(s) => s
-          Err(e) => return Err(sql_err(e))
+          return Err(sql_err(e))
         }
-        let _ = own_chk.bind_int64(1, tid)
-        let _ = own_chk.bind_text(2, own_ts)
-        let own_open = own_chk.step() == sqlite_ffi::SQLITE_ROW
-        let _ = own_chk.finalize()
         if own_open {
           return Ok(())
         }
       }
       // Own card is closed/absent: refuse if another unclosed card is still pending in this thread.
-      let chk = match self.db.prepare(
+      let mut other_pending = false
+      if let Err(e) = self.db.each_row_while(
         "SELECT 1 FROM entries e WHERE e.thread = ?1 AND e.card IS NOT NULL AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = e.thread AND c.n = e.n) LIMIT 1",
+        [sql_db::int64_to_json(tid)],
+        fn(_row : sql_db::RowCursor) -> Bool {
+          other_pending = true
+          false
+        },
       ) {
-        Ok(s) => s
-        Err(e) => return Err(sql_err(e))
+        return Err(sql_err(e))
       }
-      let _ = chk.bind_int64(1, tid)
-      let other_pending = chk.step() == sqlite_ffi::SQLITE_ROW
-      let _ = chk.finalize()
       if other_pending {
         return Err("Another card is pending")
       }
-      let s_max = match self.db.prepare("SELECT COALESCE(MAX(n), 0) + 1 FROM entries WHERE thread = ?1") {
-        Ok(s) => s
-        Err(e) => return Err(sql_err(e))
+      let mut next_n = 1L
+      if let Err(e) = self.db.each_row_while(
+        "SELECT COALESCE(MAX(n), 0) + 1 FROM entries WHERE thread = ?1",
+        [sql_db::int64_to_json(tid)],
+        fn(row : sql_db::RowCursor) -> Bool {
+          next_n = row.raw_i64(0)
+          false
+        },
+      ) {
+        return Err(sql_err(e))
       }
-      let _ = s_max.bind_int64(1, tid)
-      let next_n = if s_max.step() == sqlite_ffi::SQLITE_ROW { s_max.column_int64(0) } else { 1L }
-      let _ = s_max.finalize()
       let card_ts = (at_ms / 1000L).to_string() + "." + next_n.to_string()
       let use_reason = if reason.trim() != "" { reason.trim() } else { existing.reason }
-      let surface = match self.db.prepare("SELECT COALESCE(surface, '') FROM threads WHERE id = ?1") {
-        Ok(st) => { let _ = st.bind_int64(1, tid); let out = if st.step() == sqlite_ffi::SQLITE_ROW { st.column_text(0) } else { "" }; let _ = st.finalize(); out }
-        Err(e) => return Err(sql_err(e))
+      let mut surface = ""
+      if let Err(e) = self.db.each_row_while(
+        "SELECT COALESCE(surface, '') FROM threads WHERE id = ?1",
+        [sql_db::int64_to_json(tid)],
+        fn(row : sql_db::RowCursor) -> Bool {
+          surface = row.str(0)
+          false
+        },
+      ) {
+        return Err(sql_err(e))
       }
       let (text, card) = adb_request_words(words.unwrap_or(default_adb_words()), existing.id, owner_lc, session_starter(self.db, existing.session), use_reason, is_stillfail_surface(surface))
-      let ins = match self.db.prepare(
+      let card_json = match card { Some(c) => base_codec::json_str(c); None => base_codec::json_null() }
+      if let Err(e) = self.db.run_thread_entry(
         "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at, card) VALUES (?1, ?2, 'message', ?3, 'agent', ?4, ?5, ?6, ?7)",
+        [
+          sql_db::int64_to_json(tid),
+          sql_db::int64_to_json(next_n),
+          base_codec::json_str(card_ts),
+          base_codec::json_str(existing.session),
+          base_codec::json_str(text),
+          sql_db::int64_to_json(at_ms),
+          card_json,
+        ],
+        tid,
       ) {
-        Ok(s) => s
-        Err(e) => return Err(sql_err(e))
-      }
-      let _ = ins.bind_int64(1, tid)
-      let _ = ins.bind_int64(2, next_n)
-      let _ = ins.bind_text(3, card_ts)
-      let _ = ins.bind_text(4, existing.session)
-      let _ = ins.bind_text(5, text)
-      let _ = ins.bind_int64(6, at_ms)
-      match card { Some(c) => { let _ = ins.bind_text(7, c) }; None => { let _ = ins.bind_null(7) } }
-      let rc = ins.step()
-      let _ = ins.finalize()
-      if rc != sqlite_ffi::SQLITE_DONE {
-        return Err("insert reask adb card failed: " + self.db.errmsg())
+        return Err("insert reask adb card failed: " + e.message)
       }
       give_card_to_others(self.db, tid, existing.session, next_n)
       updated = grant_proto::PhoneRequestRecord::{ ..existing, card_ts: Some(card_ts) }
-      let up = match self.db.prepare("UPDATE adb_requests SET body = ?1 WHERE id = ?2 AND status = 'pending'") {
-        Ok(s) => s
+      let changed = match self.db.run(
+        "UPDATE adb_requests SET body = ?1 WHERE id = ?2 AND status = 'pending'",
+        [base_codec::json_str(updated.to_json()), base_codec::json_str(updated.id)],
+      ) {
+        Ok(n) => n
         Err(e) => return Err(sql_err(e))
       }
-      let _ = up.bind_text(1, updated.to_json())
-      let _ = up.bind_text(2, updated.id)
-      let rc2 = up.step()
-      let _ = up.finalize()
-      if rc2 != sqlite_ffi::SQLITE_DONE || self.db.changes() != 1 {
+      if changed != 1 {
         return Err("the request is no longer pending")
       }
     }

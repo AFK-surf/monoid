@@ -238,11 +238,19 @@ fn opener_remote_check(note : OpenerNotice, hops : Int) -> Option[String] {
 // apart from it).
 fn Remoting::tell_opener(self : Remoting, turn : String, child : String, state : String, words : String) -> Unit {
   let id = job_runs::opener_owed_id(turn,state)
-  match job_runs::opener_owe(owed_rows(self.db,child),"",child,job_runs::opener_owed_json(id,state,words,remote_now())) {
+  let kept = self.db.tx(fn(t : sql_db::Db) -> Result[(String,Option[(String,Int)]),sql_db::SqlError] {
+    let on = job_runs::RunsDb::of(t)
+    let _ = job_runs::opener_owe(on,child,job_runs::opener_owed_json(id,state,words,remote_now()))?
+    let parent = job_runs::opener_owed_leader(on,child)?
+    Ok((parent,job_runs::opener_owed_stage(on,parent,child,id)?))
+  })
+  match kept {
+    Ok((parent,Some(("owed",_)))) => { self.send_owed(parent,child); return }
+    // (told already)
+    Ok((_,Some(_))) => return
+    Ok((_,None)) => ()
     Err(e) => io_eprintln(self.world(),"what the leader of " + child + " is told is kept in memory alone: " + e.message)
-    Ok(_) => ()
   }
-  for o in self.owed_of(child) { if job_runs::opener_owed_id_of(o) == id { self.send_owed(child); return } }
   // (a store that could not keep it: told once, from memory)
   let cloud = self.cloud_state()
   let home = field(cloud,"workspace")

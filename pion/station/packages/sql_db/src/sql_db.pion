@@ -3128,6 +3128,27 @@ pub fn Db::run_thread_entry(self : Db, sql : String, params : Array[base_codec::
   out
 }
 
+/// `Db::each_row` of one write of thread `thread`'s rows alone (`is_thread_entry_sql`),
+/// stepping through every row (including `RETURNING`) to `SQLITE_DONE` while scoping
+/// both `answers_touched_since` and `outflow_chats_touched_since` to `thread`.
+pub fn Db::each_row_thread_entry(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  thread : Int64,
+  on_row : (RowCursor) -> Unit,
+) -> Result[Unit, SqlError] {
+  if !is_thread_entry_sql(sql) {
+    return self.each_row(sql, params, on_row)
+  }
+  self.answers_thread = Some(thread)
+  self.outflow_thread = Some(thread)
+  let out = self.each_row(sql, params, on_row)
+  self.answers_thread = None
+  self.outflow_thread = None
+  out
+}
+
 /// `Db::run_thread_entry` of the thread `thread` names, where it is an integer a double holds exactly; any other runs
 /// as `Db::run` runs it.
 pub fn Db::run_thread_entry_json(self : Db, sql : String, params : Array[base_codec::Json], thread : base_codec::Json) -> Result[Int, SqlError] {

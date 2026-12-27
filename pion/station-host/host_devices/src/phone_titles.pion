@@ -1,6 +1,6 @@
 import "base_codec"
 import "grant_proto"
-import "sqlite_ffi"
+import "sql_db"
 
 // Bounded phone-title membership & shown-request queries (1:1 with `station/src/adb/grants.ts:60-65,152-177`).
 // Inspect at most one more membership than there are sessions with shown titles; outer ORDER BY applies
@@ -109,7 +109,7 @@ pub fn PhoneTitleTracker::forget(self : PhoneTitleTracker, id : String) -> Unit 
 
 fn PhoneTitleTracker::collect_title_changes(
   self : PhoneTitleTracker,
-  db : sqlite_ffi::Db,
+  db : sql_db::Db,
   thread_id : Int64,
   title_of : (grant_proto::PhoneRequestRecord) -> Option[String],
   stats : Option[TitleQueryStats],
@@ -120,85 +120,104 @@ fn PhoneTitleTracker::collect_title_changes(
   let count = shown_sessions.length()
   if count == 0 { return changed }
 
-  let members : Array[String] = []
-  if count == 1 {
-    let only_session = shown_sessions[0]
-    match db.prepare(TITLE_ONE_MEMBER) {
-      Ok(stmt) => {
-        let _ = stmt.bind_int64(1, thread_id)
-        let _ = stmt.bind_text(2, only_session)
-        let rc = stmt.step()
-        let steps = stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, false)
-        if rc == sqlite_ffi::SQLITE_ROW {
-          members.push(stmt.column_text(0))
+  let obs_phase : Array[Int] = [0]
+  let obs_vm : Array[Int] = [0]
+  match stats {
+    Some(_) => {
+      db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+        obs_vm[0] = obs_vm[0] + vm
+        if obs_phase[0] == 0 {
           match stats {
-            Some(st) => { st.member_rows = st.member_rows + 1 }
+            Some(st) => {
+              st.member_vm_steps = st.member_vm_steps + vm
+              st.total_vm_steps = st.total_vm_steps + vm
+            }
+            None => ()
+          }
+        } else {
+          match stats {
+            Some(st) => {
+              st.request_vm_steps = st.request_vm_steps + vm
+              st.total_vm_steps = st.total_vm_steps + vm
+            }
             None => ()
           }
         }
-        let _ = stmt.finalize()
+      }))
+    }
+    None => ()
+  }
+  let clear_obs = fn() -> Unit {
+    if stats is Some(_) { db.set_query_observer(None) }
+  }
+
+  let members : Array[String] = []
+  obs_phase[0] = 0
+  if count == 1 {
+    let only_session = shown_sessions[0]
+    if db.each_row_while(
+      TITLE_ONE_MEMBER,
+      [sql_db::int64_to_json(thread_id), base_codec::json_str(only_session)],
+      fn(row : sql_db::RowCursor) -> Bool {
+        members.push(row.str(0))
         match stats {
-          Some(st) => {
-            st.member_queries = st.member_queries + 1
-            st.member_vm_steps = st.member_vm_steps + steps
-            st.total_vm_steps = st.total_vm_steps + steps
-          }
+          Some(st) => { st.member_rows = st.member_rows + 1 }
           None => ()
         }
-      }
-      Err(_) => return changed
+        false
+      },
+    ).is_err() {
+      clear_obs()
+      return changed
+    }
+    match stats {
+      Some(st) => { st.member_queries = st.member_queries + 1 }
+      None => ()
     }
   } else {
     let candidates : Array[String] = []
-    match db.prepare(TITLE_MEMBER_PROBE) {
-      Ok(stmt) => {
-        let _ = stmt.bind_int64(1, thread_id)
-        let _ = stmt.bind_int64(2, (count + 1).to_int64())
-        while stmt.step() == sqlite_ffi::SQLITE_ROW {
-          candidates.push(stmt.column_text(0))
-        }
-        let steps = stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, false)
-        let _ = stmt.finalize()
-        match stats {
-          Some(st) => {
-            st.member_queries = st.member_queries + 1
-            st.member_rows = st.member_rows + candidates.length()
-            st.member_vm_steps = st.member_vm_steps + steps
-            st.total_vm_steps = st.total_vm_steps + steps
-          }
-          None => ()
-        }
+    if db.each_row(
+      TITLE_MEMBER_PROBE,
+      [sql_db::int64_to_json(thread_id), sql_db::int64_to_json((count + 1).to_int64())],
+      fn(row : sql_db::RowCursor) -> Unit {
+        candidates.push(row.str(0))
+      },
+    ).is_err() {
+      clear_obs()
+      return changed
+    }
+    match stats {
+      Some(st) => {
+        st.member_queries = st.member_queries + 1
+        st.member_rows = st.member_rows + candidates.length()
       }
-      Err(_) => return changed
+      None => ()
     }
     if candidates.length() <= count {
       for c in candidates { members.push(c) }
     } else {
       let sessions_json = str_arr_json(shown_sessions)
-      match db.prepare(TITLE_SHOWN_MEMBERS) {
-        Ok(stmt) => {
-          let _ = stmt.bind_int64(1, thread_id)
-          let _ = stmt.bind_text(2, sessions_json)
-          while stmt.step() == sqlite_ffi::SQLITE_ROW {
-            members.push(stmt.column_text(0))
-          }
-          let steps = stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, false)
-          let _ = stmt.finalize()
-          match stats {
-            Some(st) => {
-              st.member_queries = st.member_queries + 1
-              st.member_rows = st.member_rows + members.length()
-              st.member_vm_steps = st.member_vm_steps + steps
-              st.total_vm_steps = st.total_vm_steps + steps
-            }
-            None => ()
-          }
+      if db.each_row(
+        TITLE_SHOWN_MEMBERS,
+        [sql_db::int64_to_json(thread_id), base_codec::json_str(sessions_json)],
+        fn(row : sql_db::RowCursor) -> Unit {
+          members.push(row.str(0))
+        },
+      ).is_err() {
+        clear_obs()
+        return changed
+      }
+      match stats {
+        Some(st) => {
+          st.member_queries = st.member_queries + 1
+          st.member_rows = st.member_rows + members.length()
         }
-        Err(_) => return changed
+        None => ()
       }
     }
   }
 
+  obs_phase[0] = 1
   for session in members {
     let shown_ids = match self.shown_by_session.get(session) {
       Some(ids) if ids.length() > 0 => ids
@@ -206,27 +225,22 @@ fn PhoneTitleTracker::collect_title_changes(
     }
     let ids_json = str_arr_json(shown_ids)
     let bodies : Array[String] = []
-    match db.prepare(TITLE_SHOWN_REQUESTS) {
-      Ok(stmt) => {
-        let _ = stmt.bind_text(1, ids_json)
-        let _ = stmt.bind_text(2, session)
-        while stmt.step() == sqlite_ffi::SQLITE_ROW {
-          bodies.push(stmt.column_text(0))
-        }
-        let steps = stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, false)
-        let _ = stmt.finalize()
-        match stats {
-          Some(st) => {
-            st.request_queries = st.request_queries + 1
-            st.request_rows = st.request_rows + bodies.length()
-            st.request_vm_steps = st.request_vm_steps + steps
-            st.total_vm_steps = st.total_vm_steps + steps
-            st.request_sqls.push((TITLE_SHOWN_REQUESTS, ids_json, session))
-          }
-          None => ()
-        }
+    if db.each_row(
+      TITLE_SHOWN_REQUESTS,
+      [base_codec::json_str(ids_json), base_codec::json_str(session)],
+      fn(row : sql_db::RowCursor) -> Unit {
+        bodies.push(row.str(0))
+      },
+    ).is_err() {
+      continue
+    }
+    match stats {
+      Some(st) => {
+        st.request_queries = st.request_queries + 1
+        st.request_rows = st.request_rows + bodies.length()
+        st.request_sqls.push((TITLE_SHOWN_REQUESTS, ids_json, session))
       }
-      Err(_) => continue
+      None => ()
     }
     for body in bodies {
       match grant_proto::PhoneRequestRecord::from_json(body) {
@@ -244,6 +258,7 @@ fn PhoneTitleTracker::collect_title_changes(
       }
     }
   }
+  clear_obs()
   changed
 }
 

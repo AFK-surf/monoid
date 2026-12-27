@@ -1,13 +1,13 @@
 // What a chat's leader is told of how the chat's turns end, kept until the leader has read it (job_runs
-// `opener_owed.pion`: in the chat's `opened_chats` row, written with the turn's end). Who owes it, never two at once:
+// `opener_owed.pion`: by leader and chat, written with the turn's end). Who owes it, never two at once:
 // - a leader here: this station, until the turn it was handed to is over (`given`), however that ended but by the leader's
 //   agent or this station going with it. Then what the agent itself kept decides, as for any message (written_ids.pion);
 //   where that cannot be told, it was read if the leader said anything since, else it is told again;
-// - a leader on another station: this one, until that one answers. It answers once it has written it in its own row of
-//   the chat, and owes it to its leader from then on. One it was told before (`hub_relay_dedup`, never let go of by
-//   time) it does not tell its leader again, but where it handed that on since and it comes back unread (`over`).
-// A chat or a leader that moves takes none of it along: the station that owes it tells the leader where it is now
-// (`tell_on`), whoever has the chat by then.
+// - a leader on another station: this one, until that one answers. It answers once it owes it to its leader itself. One it
+//   had before it does not tell its leader again, but where it handed that on, and it comes back unread (`over`,
+//   station_store `opener_owed_seen`). An answer that comes late says nothing of one that is back since.
+// A chat or a leader that moves takes none of it along: the station that owes it tells the leader where it is now, whoever
+// has the chat by then (`send_owed`).
 // Told again from the store as a station starts, and as a chat came or went (`InboxNotices::look`). One read just
 // before a kill, its write lost, is told twice: its number says that it is the same one.
 import "base_codec"
@@ -24,47 +24,27 @@ let OPENER_OWED_MS : Int64 = 604800000L
 let OPENER_OWED_TRIES : Int = 12
 
 struct OwedToOpener {
-  station : String
   child : String
   parent : String
   owed : base_codec::Json
 }
 
-fn owed_rows(db : sql_db::Db, child : String) -> job_runs::RunsDb {
-  job_runs::RunsDb::new(
-    fn(sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String,base_codec::Json]],sql_db::SqlError] { db.all(sql,args) },
-    fn(sql : String, args : Array[base_codec::Json]) -> Result[Int,sql_db::SqlError] { db.run_opened_view_child(sql,args,child,false) },
-  )
-}
-
 fn OwedToOpener::id(self : OwedToOpener) -> String { job_runs::opener_owed_id_of(self.owed) }
-
-// The station its row names now: a chat that moved on since is told of on another.
-fn OwedToOpener::station_now(self : OwedToOpener, t : sql_db::Db) -> Result[String,sql_db::SqlError] {
-  let rows = t.all("SELECT child_station FROM opened_chats WHERE parent_station='' AND parent=?1 AND child=?2",[base_codec::json_str(self.parent),base_codec::json_str(self.child)])?
-  for r in rows { if text_column(r,"child_station") == self.station { return Ok(self.station) } }
-  Ok(if rows.length() > 0 { text_column(rows[0],"child_station") } else { self.station })
-}
 
 // Handed to `turn` of its leader, under `name`; to none: read.
 fn OwedToOpener::taken(self : OwedToOpener, t : sql_db::Db, turn : String, name : String, at : Int64) -> Result[Unit,sql_db::SqlError] {
-  let on = owed_rows(t,self.child)
-  let station = self.station_now(t)?
-  let _ = if turn == "" { job_runs::opener_owed_strike(on,station,self.child,self.id())? } else { job_runs::opener_owed_given(on,station,self.child,self.id(),turn,name,at)? }
+  let on = job_runs::RunsDb::of(t)
+  let _ = if turn == "" { job_runs::opener_owed_read(on,self.parent,self.child,self.id())? } else { job_runs::opener_owed_given(on,self.parent,self.child,self.id(),turn,name,at)? }
   Ok(())
 }
 
 // Its reader's turn failed with nothing done: owed again, in its place, and that turn not counted. False: another leads the
 // chat since, or nobody, and it is told to neither.
 fn OwedToOpener::owed_again(self : OwedToOpener, t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-  let on = owed_rows(t,self.child)
-  let station = self.station_now(t)?
-  let leads = t.first("SELECT 1 FROM opened_chats WHERE child_station=?1 AND child=?2 AND parent_station='' AND parent=?3 AND (led IS NULL OR led!=0)",[
-    base_codec::json_str(station),base_codec::json_str(self.child),base_codec::json_str(self.parent),
-  ])?.is_some()
-  if !leads { let _ = job_runs::opener_owed_strike(on,station,self.child,self.id())?; return Ok(false) }
-  let _ = job_runs::opener_owed_unread(on,station,self.child,self.id(),false,counted=false)?
-  let _ = job_runs::opener_owed_back(on,station,self.child,self.parent,owed_ungiven(self.owed,false))?
+  let on = job_runs::RunsDb::of(t)
+  if !job_runs::opener_owed_leads(on,self.parent,self.child)? { let _ = job_runs::opener_owed_read(on,self.parent,self.child,self.id())?; return Ok(false) }
+  let _ = job_runs::opener_owed_unread(on,self.parent,self.child,self.id(),false,counted=false)?
+  let _ = job_runs::opener_owed_back(on,self.parent,self.child,self.owed)?
   Ok(true)
 }
 
@@ -74,17 +54,24 @@ enum LeaderAt {
   LeaderOn(String)
   // (going to another station or coming here, neither done nor given up: told once it is)
   LeaderMoving
-  // (archived, deleted, or its thread taken up elsewhere by another chat)
+  // (archived or deleted here)
   LeaderGone
+  // (nothing here says: it was never here, or left without a word of where to)
+  LeaderUnknown
 }
 
 fn leader_at(db : sql_db::Db, key : String, home : String, ws : String) -> LeaderAt {
   match local_opener_move(db,key,home,ws) { Ok(Some(st)) => return LeaderOn(st); Err(_) => return LeaderMoving; Ok(None) => () }
-  match db.first("SELECT ("+INBOX_SESSION_LIVE+") AS live,s.archived_at IS NULL AND COALESCE(s.ws,'') NOT LIKE 'handed:%' AS moving FROM sessions s WHERE s.key=?1",[base_codec::json_str(key)]) {
+  match db.first("SELECT CASE WHEN "+INBOX_SESSION_LIVE+" THEN 'here' WHEN COALESCE(s.ws,'') LIKE 'handed:%' THEN '' WHEN s.archived_at IS NULL THEN 'moving' ELSE 'gone' END AS said FROM sessions s WHERE s.key=?1",[base_codec::json_str(key)]) {
     Err(_) => LeaderMoving
-    Ok(None) => LeaderGone
-    Ok(Some(r)) => if sql_db::row_val(r,"live") is Num(n,_) && n == 1.0 { LeaderHere } else if sql_db::row_val(r,"moving") is Num(n,_) && n == 1.0 { LeaderMoving } else { LeaderGone }
+    Ok(None) => LeaderUnknown
+    Ok(Some(r)) => match text_column(r,"said") { "here" => LeaderHere; "moving" => LeaderMoving; "gone" => LeaderGone; _ => LeaderUnknown }
   }
+}
+
+// The workspace leader `key` left here in, `home` where it did not.
+fn leader_left_ws(db : sql_db::Db, key : String, home : String) -> String {
+  match db.first("SELECT ws FROM handed_over WHERE session=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => optional(text_column(r,"ws")).unwrap_or(home); _ => home }
 }
 
 fn owes_through(notes : Array[InboxNotice]) -> Array[OwedToOpener] {
@@ -139,38 +126,29 @@ fn owed_turn(id : String) -> String {
   if at > 0 { id.slice(0,at) } else { id }
 }
 
-// Another station's leader yet to be told of a row's chat: `due` when to ask it again (-1: asked now).
+// Another station's leader yet to be told of a chat: `due` when to ask it again (-1: asked now).
 struct OpenerAsk {
   mut station : String
   mut tries : Int
   mut due : Int64
 }
 
-// What chat `child` here has its leader owed, the oldest first; none of another leader's or of a chat not led.
-fn Remoting::owed_of(self : Remoting, child : String) -> Array[base_codec::Json] {
-  let row = match self.db.first("SELECT parent,led,owed FROM opened_chats WHERE child_station='' AND child=?1 AND owed IS NOT NULL",[base_codec::json_str(child)]) {
-    Ok(Some(r)) => r
-    _ => return []
-  }
-  self.owed_standing(row,"",child)
-}
-
-// Those of `row` that are its leader's still; the others are let go of.
-fn Remoting::owed_standing(self : Remoting, row : Map[String,base_codec::Json], station : String, child : String) -> Array[base_codec::Json] {
-  let parent = text_column(row,"parent")
-  let led = !(sql_db::row_val(row,"led") is Num(n,_) && n == 0.0)
+// What leader `parent` is to be told of `child` now, the oldest first: none handed to a turn that is not over. `here`:
+// the chat is here, and says it where its leader is not told.
+fn Remoting::owed_standing(self : Remoting, parent : String, child : String, here : Bool) -> Array[base_codec::Json] {
+  let on = job_runs::RunsDb::of(self.db)
   let out : Array[base_codec::Json] = []
-  for o in job_runs::opener_owed_list(sql_db::row_val(row,"owed")) {
+  let list = match job_runs::opener_owed_list(on,parent,child) { Ok(xs) => xs; Err(e) => { io_eprintln(self.world(),"what the leader of " + child + " is owed is not read: " + e.message); return out } }
+  for o in list {
     let id = job_runs::opener_owed_id_of(o)
-    if !led || field(o,"parent") != parent { let _ = self.owed_struck(station,child,id); continue }
     match owed_given_over(self.db,self.notices,parent,o) {
       GivenWaits => ()
-      GivenRead => { let _ = self.owed_struck(station,child,id) }
-      GivenUnread(_) | GivenNone if owed_handed_out(o) => if self.owed_struck(station,child,id) {
+      GivenRead => { let _ = self.owed_struck(parent,child,id) }
+      GivenUnread(_) | GivenNone if owed_handed_out(o) => if self.owed_struck(parent,child,id) {
         let why = "its agent went " + OWED_HANDED_MOST.to_string() + " times before it read this"
-        if station == "" { self.opener_not_told(owed_turn(id),child,why) } else { io_eprintln(self.world(),"the leader of " + child + " is not told of its turn " + owed_turn(id) + ": " + why) }
+        if here { self.opener_not_told(owed_turn(id),child,why) } else { io_eprintln(self.world(),"the leader of " + child + " is not told of its turn " + owed_turn(id) + ": " + why) }
       }
-      GivenUnread(again) => match job_runs::opener_owed_unread(owed_rows(self.db,child),station,child,id,again) {
+      GivenUnread(again) => match job_runs::opener_owed_unread(on,parent,child,id,again) {
         Ok(_) => out.push(owed_ungiven(o,again))
         Err(e) => io_eprintln(self.world(),"what the leader of " + child + " did not read is not told again: " + e.message)
       }
@@ -197,7 +175,7 @@ fn owed_handed_out(owed : base_codec::Json) -> Bool { owed_count(owed,"tries") >
 
 fn owed_again_said(owed : base_codec::Json) -> Bool { prop(owed,"again") is Num(_,_) }
 
-// `owed` as its row keeps it once it is not handed to a turn any more.
+// `owed` as it is kept once it is not handed to a turn any more.
 fn owed_ungiven(owed : base_codec::Json, again : Bool) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   for name in ["id","parent","state","words","at","more","tries","over"] { if base_codec::json_get(owed,name) is Some(v) { out.push((name,v)) } }
@@ -243,22 +221,21 @@ fn owed_unsure(db : sql_db::Db, parent : String, given : base_codec::Json) -> Gi
 // `turn` of leader `parent` is over (`gone`: its agent went) or was looked for in what its agent kept (`found`): what it
 // was handed is read, or told again.
 fn owed_turn_over(db : sql_db::Db, notices : InboxNotices, parent : String, turn : String, gone~ : Bool = false, found~ : Map[String, Bool] = Map::new()) -> Result[Unit,sql_db::SqlError] {
-  if turn == "" || !db.has_column("opened_chats","owed")? { return Ok(()) }
-  for r in db.all("SELECT child_station,child,owed FROM opened_chats WHERE parent_station='' AND parent=?1 AND owed IS NOT NULL",[base_codec::json_str(parent)])? {
-    let (station,child) = (text_column(r,"child_station"),text_column(r,"child"))
-    for o in job_runs::opener_owed_list(sql_db::row_val(r,"owed")) {
-      let given = prop(o,"given")
-      if field(given,"turn") != turn { continue }
-      let id = job_runs::opener_owed_id_of(o)
-      let went = if !gone { GivenRead } else { match found.get(field(given,"name")) { Some(true) => GivenRead; Some(false) => GivenUnread(false); None => owed_unsure(db,parent,given) } }
-      match went {
-        GivenUnread(again) => {
-          let _ = job_runs::opener_owed_unread(owed_rows(db,child),station,child,id,again)?
-          if !again { notices.unread.set(id,true) }
-          notices.look = true
-        }
-        _ => { let _ = job_runs::opener_owed_strike(owed_rows(db,child),station,child,id)? }
+  if turn == "" { return Ok(()) }
+  let on = job_runs::RunsDb::of(db)
+  for r in job_runs::opener_owed_to(on,parent)? {
+    let (child,o) = r
+    let given = prop(o,"given")
+    if field(given,"turn") != turn { continue }
+    let id = job_runs::opener_owed_id_of(o)
+    let went = if !gone { GivenRead } else { match found.get(field(given,"name")) { Some(true) => GivenRead; Some(false) => GivenUnread(false); None => owed_unsure(db,parent,given) } }
+    match went {
+      GivenUnread(again) => {
+        let _ = job_runs::opener_owed_unread(on,parent,child,id,again)?
+        if !again { notices.unread.set(id,true) }
+        notices.look = true
       }
+      _ => { let _ = job_runs::opener_owed_read(on,parent,child,id)? }
     }
   }
   Ok(())
@@ -274,38 +251,51 @@ fn owed_read_by(w : Option[World], db : sql_db::Db, owner : TurnOwner, parent : 
   }
 }
 
-// False: it is owed still.
-fn Remoting::owed_struck(self : Remoting, station : String, child : String, id : String) -> Bool {
-  match job_runs::opener_owed_strike(owed_rows(self.db,child),station,child,id) {
+// Read, or never to be told. False: it was not owed any more, or is still.
+fn Remoting::owed_struck(self : Remoting, parent : String, child : String, id : String) -> Bool {
+  match job_runs::opener_owed_read(job_runs::RunsDb::of(self.db),parent,child,id) {
     Err(e) => { io_eprintln(self.world(),"what the leader of " + child + " was told is not struck off, and is told again: " + e.message); false }
-    Ok(_) => true
+    Ok(n) => n > 0
   }
 }
 
-// Tells the leader of chat `child` here what it is owed: all of it to one here, to one on another station one at a time,
-// each once the one before was taken.
-fn Remoting::send_owed(self : Remoting, child : String, again~ : Bool = false) -> Unit {
-  if self.db.first("SELECT 1 FROM handed_over WHERE session=?1",[base_codec::json_str(child)]) is Ok(Some(_)) { self.tell_on("",child,again); return }
-  let key = owed_key("",child)
+fn owed_key(parent : String, child : String) -> String { parent + "\n" + child }
+
+// Tells leader `parent` what it is owed of chat `child`: all of it to one here, to one on another station one at a time,
+// each once the one before was taken. While another station is asked to take one, nothing of that chat is told here.
+fn Remoting::send_owed(self : Remoting, parent : String, child : String, again~ : Bool = false) -> Unit {
+  let key = owed_key(parent,child)
   if self.opener_asks.get(key) is Some(a) && a.due < 0L { return }
+  // (a chat here as `tell_opener_flow` finds it, else told without it)
+  let here = self.db.first("SELECT 1 FROM opened_chats o JOIN sessions s ON s.key=o.child WHERE o.child_station='' AND o.child=?2 AND o.parent=?1 AND (o.led IS NULL OR o.led!=0) AND COALESCE(s.ws,'') NOT LIKE 'coming:%' AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[
+    base_codec::json_str(parent),base_codec::json_str(child),
+  ])
+  let waits = match here {
+    Ok(Some(_)) => self.tell_from_here(parent,child,again)
+    Ok(None) => self.tell_from_afar(parent,child,again)
+    Err(e) => { io_eprintln(self.world(),"what the leader of " + child + " is owed is not told now: " + e.message); true }
+  }
+  if !waits { let _ = self.opener_asks.remove(key) }
+}
+
+// Of a chat on this station. True: another station is asked to take one.
+fn Remoting::tell_from_here(self : Remoting, parent : String, child : String, again : Bool) -> Bool {
   let cloud = self.cloud_state()
   let home = field(cloud,"workspace")
-  let (at,ws) = match self.db.first("SELECT o.parent_station,COALESCE(s.ws,?2) AS ws FROM opened_chats o LEFT JOIN sessions s ON s.key=o.child WHERE o.child_station='' AND o.child=?1",[base_codec::json_str(child),base_codec::json_str(home)]) {
+  let (at,ws) = match self.db.first("SELECT o.parent_station,COALESCE(s.ws,?2) AS ws FROM opened_chats o JOIN sessions s ON s.key=o.child WHERE o.child_station='' AND o.child=?1",[base_codec::json_str(child),base_codec::json_str(home)]) {
     Ok(Some(r)) => (text_column(r,"parent_station"),text_column(r,"ws"))
     _ => ("",home)
   }
-  for owed in self.owed_of(child) {
+  for owed in self.owed_standing(parent,child,true) {
     let id = job_runs::opener_owed_id_of(owed)
     // (waiting for its leader here already)
-    if self.notices.holds(field(owed,"parent"),id) { continue }
-    if at == "" && leader_at(self.db,field(owed,"parent"),home,ws) is LeaderMoving { continue }
-    let turn = owed_turn(id)
+    if self.notices.holds(parent,id) { continue }
+    if at == "" && leader_at(self.db,parent,home,ws) is LeaderMoving { continue }
     let mut asked = false
     let mut told = false
     let not_told = fn(err : String) -> Unit {
       told = true
-      let _ = self.owed_struck("",child,id)
-      self.opener_not_told(turn,child,err)
+      if self.owed_struck(parent,child,id) { self.opener_not_told(owed_turn(id),child,err) }
     }
     tell_opener_flow(
       self.db,home,field(cloud,"station"),self.chat_link(cloud,home,child),child,field(owed,"state"),field(owed,"words"),
@@ -313,14 +303,12 @@ fn Remoting::send_owed(self : Remoting, child : String, again~ : Bool = false) -
       fn(n : OpenerNotice, st : String, hops : Int) -> Unit { told = true; asked = self.ask_opener(n,st,hops,owed,again) },
       not_told,
     )
-    // (nobody to tell: its chat is gone, or an old store could not say who leads it)
-    if !told { let _ = self.owed_struck("",child,id) }
-    if asked { return }
+    // (nobody to tell: its leader is told no such thing of a chat it does not lead)
+    if !told { let _ = self.owed_struck(parent,child,id) }
+    if asked { return true }
   }
-  let _ = self.opener_asks.remove(key)
+  false
 }
-
-fn owed_key(station : String, child : String) -> String { station + "\n" + child }
 
 fn owed_row_text(row : Map[String,base_codec::Json], child : String, title : String, link : String, owed : base_codec::Json) -> String {
   let name = optional(text_column(row,"title")).unwrap_or(optional(title).unwrap_or(child))
@@ -328,27 +316,33 @@ fn owed_row_text(row : Map[String,base_codec::Json], child : String, title : Str
   opener_notice_text(name,at,field(owed,"state"),field(owed,"words"),sql_db::row_val(row,"led") is Num(n,_) && n == 1.0)
 }
 
-// What the row of `child` on `station` owes, where the chat is not on this station (or no more): its leader told here, or
-// where it went, one at a time.
-fn Remoting::tell_on(self : Remoting, station : String, child : String, again : Bool) -> Unit {
-  let key = owed_key(station,child)
-  if self.opener_asks.get(key) is Some(a) && a.due < 0L { return }
+// Of a chat that is not on this station (or no more), or that no row here is of: its leader told here, or where it went. True:
+// that station is asked to take one.
+fn Remoting::tell_from_afar(self : Remoting, parent : String, child : String, again : Bool) -> Bool {
   let home = field(self.cloud_state(),"workspace")
-  let row = match self.db.first("SELECT o.parent,o.parent_station,o.title,o.link,o.led,o.owed,COALESCE((SELECT h.ws FROM handed_over h WHERE h.session=o.parent),(SELECT h.ws FROM handed_over h WHERE h.session=o.child),?3) AS ws FROM opened_chats o WHERE o.child_station=?1 AND o.child=?2 AND o.owed IS NOT NULL",[base_codec::json_str(station),base_codec::json_str(child),base_codec::json_str(home)]) {
+  // (as its leader's own row says it, where there are several)
+  let row = match self.db.first("SELECT o.parent IS NOT NULL AS known,o.parent_station,o.title,o.link,o.led,COALESCE((SELECT h.ws FROM handed_over h WHERE h.session=?1),(SELECT h.ws FROM handed_over h WHERE h.session=?2),?3) AS ws FROM (SELECT 1) LEFT JOIN opened_chats o ON o.parent=?1 AND o.child=?2 ORDER BY "+job_runs::OPENED_LED_FIRST+",o.parent_station='' DESC LIMIT 1",[
+    base_codec::json_str(parent),base_codec::json_str(child),base_codec::json_str(home),
+  ]) {
     Ok(Some(r)) => r
-    _ => { let _ = self.opener_asks.remove(key); return }
+    _ => return false
   }
-  let (parent,ws) = (text_column(row,"parent"),text_column(row,"ws"))
+  let ws = text_column(row,"ws")
   let at = text_column(row,"parent_station")
-  let there = if at != "" { LeaderOn(at) } else { leader_at(self.db,parent,home,ws) }
-  for owed in self.owed_standing(row,station,child) {
+  // (where it went from here is later than what a chat's row says of it)
+  let there = match leader_at(self.db,parent,home,ws) { LeaderUnknown if at != "" => LeaderOn(at); there => there }
+  let known = sql_db::row_val(row,"known") is Num(n,_) && n == 1.0
+  let lead = match sql_db::row_val(row,"led") { Num(n,_) => n; _ => -1.0 }
+  for owed in self.owed_standing(parent,child,false) {
     let id = job_runs::opener_owed_id_of(owed)
+    // (told no such thing of a chat it does not lead, as one here is not)
+    if known && (lead == 0.0 || (field(owed,"state") == OPENER_COMPACT_FAILED && lead != 1.0)) { let _ = self.owed_struck(parent,child,id); continue }
     match there {
       LeaderMoving => ()
       LeaderHere => if !self.notices.holds(parent,id) {
-        self.notify_owed(parent,owed_row_text(row,child,"","",owed),OwedToOpener::{station,child,parent,owed},again)
+        self.notify_owed(parent,owed_row_text(row,child,"","",owed),OwedToOpener::{child,parent,owed},again)
       }
-      LeaderGone => { let _ = self.owed_struck(station,child,id) }
+      LeaderGone | LeaderUnknown => { let _ = self.owed_struck(parent,child,id) }
       LeaderOn(st) => {
         let title = text_column(row,"title")
         let link = text_column(row,"link")
@@ -361,14 +355,23 @@ fn Remoting::tell_on(self : Remoting, station : String, child : String, again : 
           for f in owed_carried(owed) { fields.push(f) }
           base_codec::json_obj(fields)
         }
-        let moved = fn(to : String, hops : Int) -> Result[(String,Int),String] { if hops >= OPENER_MOVED_HOPS || to == field(self.cloud_state(),"station") { Err("its leader is moving") } else { Ok((to,hops)) } }
-        if self.ask_owed(key,station,child,ws,owed,st,0,request,moved,fn() -> Unit { self.tell_on(station,child,again) },fn(why : String) -> Unit {
+        let moved = fn(to : String, hops : Int) -> Result[(String,Int),String] {
+          if hops >= OPENER_MOVED_HOPS { return Err("its leader is moving") }
+          if to != field(self.cloud_state(),"station") { return Ok((to,hops)) }
+          match leader_at(self.db,parent,home,ws) {
+            LeaderOn(st) => Ok((st,hops))
+            // (seen to as it stands here)
+            LeaderHere | LeaderGone => Err("")
+            _ => Err("its leader is moving")
+          }
+        }
+        if self.ask_owed(parent,child,ws,owed,st,0,request,moved,again,fn(why : String) -> Unit {
           io_eprintln(self.world(),"the leader of " + child + ", moved, is not told of its turn " + owed_turn(id) + ": " + why)
-        }) { return }
+        }) { return true }
       }
     }
   }
-  let _ = self.opener_asks.remove(key)
+  false
 }
 
 fn Remoting::chat_link(self : Remoting, cloud : base_codec::Json, home : String, child : String) -> String {
@@ -377,7 +380,7 @@ fn Remoting::chat_link(self : Remoting, cloud : base_codec::Json, home : String,
 }
 
 fn Remoting::owe_here(self : Remoting, note : OpenerNotice, home : String, owed : base_codec::Json, again : Bool, not_told : (String) -> Unit) -> Unit {
-  let owes = OwedToOpener::{station:"",child:note.child,parent:note.parent,owed}
+  let owes = OwedToOpener::{child:note.child,parent:note.parent,owed}
   deliver_local_opener(
     self.db,note,home,
     fn(parent : String, text : String) -> Unit { self.notify_owed(parent,text,owes,again) },
@@ -388,24 +391,38 @@ fn Remoting::owe_here(self : Remoting, note : OpenerNotice, home : String, owed 
 
 fn Remoting::notify_owed(self : Remoting, parent : String, text : String, owes : OwedToOpener, again : Bool) -> Unit {
   let id = owes.id()
+  let home = field(self.cloud_state(),"workspace")
   let said = opener_owed_text(text,id,owed_more(owes.owed),again=owed_again_said(owes.owed) || (again && !self.notices.unread.contains(id)))
   match self.notices.push(self.db,parent,said,remote_now(),owes=Some(owes)) {
     Ok(true) => self.notified = true
     // (its leader is archived, and hears nothing more; one that moves is told where it is then)
-    Ok(false) => if leader_at(self.db,parent,"","") is LeaderGone { let _ = self.owed_struck(owes.station,owes.child,id) }
+    Ok(false) => match leader_at(self.db,parent,home,leader_left_ws(self.db,parent,home)) { LeaderGone | LeaderUnknown => { let _ = self.owed_struck(parent,owes.child,id) }; _ => () }
     Err(e) => { self.notices.look = true; io_eprintln(self.world(),"could not queue station notice: " + e.message) }
   }
 }
 
-// Asks station `station` to take `owed` of row `key` (`on`, `child`). `moved`: where to ask next, its leader gone on from
-// there (Err: asked again later for that reason, or with none: seen to). `next`: what is owed after it. `not_told`: it is refused, and owed no more. True while an
-// answer is awaited, or it is to be asked again.
-fn Remoting::ask_owed(self : Remoting, key : String, on : String, child : String, ws : String, owed : base_codec::Json, station : String, hops : Int, request : () -> base_codec::Json, moved : (String, Int) -> Result[(String,Int),String], next : () -> Unit, not_told : (String) -> Unit) -> Bool {
+// Another station answered for `owed` as it was asked: owed here no more. False: a turn here has it since, or it came back
+// meanwhile. None: it cannot be written now, and is owed still.
+fn Remoting::owed_passed(self : Remoting, parent : String, child : String, owed : base_codec::Json, read~ : Bool = false) -> Option[Bool] {
+  let on = job_runs::RunsDb::of(self.db)
   let id = job_runs::opener_owed_id_of(owed)
-  let refused = fn(why : String) -> Unit {
-    let _ = self.opener_asks.remove(key)
-    let _ = self.owed_struck(on,child,id)
-    not_told(why)
+  match (if read { job_runs::opener_owed_read(on,parent,child,id) } else { job_runs::opener_owed_passed(on,parent,child,id,owed_count(owed,"over")) }) {
+    Err(e) => { io_eprintln(self.world(),"what the leader of " + child + " was told is not struck off, and is told again: " + e.message); None }
+    Ok(n) => Some(n > 0)
+  }
+}
+
+// Asks station `station` to take `owed`, which leader `parent` is owed of `child`. `moved`: where to ask next, its leader
+// gone on from there (Err: asked again later for that reason, or with none: seen to). `not_told`: it is refused, and owed no
+// more. True while an answer is awaited, or it is to be asked again; the rest is told once it is not (`again`).
+fn Remoting::ask_owed(self : Remoting, parent : String, child : String, ws : String, owed : base_codec::Json, station : String, hops : Int, request : () -> base_codec::Json, moved : (String, Int) -> Result[(String,Int),String], again : Bool, not_told : (String) -> Unit) -> Bool {
+  let key = owed_key(parent,child)
+  // (said once, and only where nothing here tells it since)
+  let refused = fn(why : String) -> Bool {
+    match self.owed_passed(parent,child,owed) {
+      None => false
+      Some(gone) => { let _ = self.opener_asks.remove(key); if gone { not_told(why) }; true }
+    }
   }
   let ask = match self.opener_asks.get(key) {
     Some(a) => a
@@ -417,7 +434,7 @@ fn Remoting::ask_owed(self : Remoting, key : String, on : String, child : String
     let at = match prop(owed,"at") { Num(n,_) => n.to_int64(); _ => 0L }
     self.opener_asks.set(key,ask)
     ask.tries += 1
-    if remote_now() - at > OPENER_OWED_MS && ask.tries >= OPENER_OWED_TRIES { refused(why); return false }
+    if remote_now() - at > OPENER_OWED_MS && ask.tries >= OPENER_OWED_TRIES && refused(why) { return false }
     if ask.tries == 1 { io_eprintln(self.world(),"the leader of " + child + " is not told yet, asked again: " + why) }
     let mut wait = LOGIN_TOLD_MS
     for _ in 1..<ask.tries { if wait < LOGIN_TOLD_MOST_MS { wait = wait * 2L } }
@@ -433,17 +450,18 @@ fn Remoting::ask_owed(self : Remoting, key : String, on : String, child : String
         let to = field(answer.json(),"movedTo")
         if to != "" {
           match moved(to,hops + 1) {
-            Ok((st,h)) => self.ask_owed(key,on,child,ws,owed,st,h,request,moved,next,not_told)
+            Ok((st,h)) => self.ask_owed(parent,child,ws,owed,st,h,request,moved,again,not_told)
             Err("") => { let _ = self.opener_asks.remove(key); false }
             Err(why) => put_off(why)
           }
         }
         // (one that cannot be struck off now is not asked again at once)
-        else if self.owed_struck(on,child,id) { let _ = self.opener_asks.remove(key); false } else { put_off("it is taken, and not struck off") }
+        else if self.owed_passed(parent,child,owed,read=prop(answer.json(),"read") is Bool(true)).is_some() { let _ = self.opener_asks.remove(key); false }
+        else { put_off("it is taken, and not struck off") }
       }
-      Err(why) => if r.refused && !opener_asked_later(why) { refused(why); false } else { put_off(why) }
+      Err(why) => if r.refused && !opener_asked_later(why) && refused(why) { false } else { put_off(why) }
     }
-    if !waits { next() }
+    if !waits { self.send_owed(parent,child,again~) }
   })
   let _ = plane.try_enqueue_ask_to(Some(ws),station,request(),None,self.reply_to(token))
   true
@@ -454,14 +472,18 @@ fn Remoting::ask_opener(self : Remoting, note : OpenerNotice, station : String, 
   let child = note.child
   let id = job_runs::opener_owed_id_of(owed)
   let not_told = fn(why : String) -> Unit { self.opener_not_told(owed_turn(id),child,why) }
-  let refused = fn(why : String) -> Unit { let _ = self.owed_struck("",child,id); not_told(why) }
-  match opener_remote_check(note,hops) { Some(why) => { let _ = self.opener_asks.remove(owed_key("",child)); refused(why); return false }; None => () }
+  let refused = fn(why : String) -> Unit { if self.owed_passed(note.parent,child,owed) == Some(true) { not_told(why) } }
+  match opener_remote_check(note,hops) { Some(why) => { refused(why); return false }; None => () }
   let mut at = station
   // (its leader went on: told there, the chat's row made to say so)
   let moved = fn(to : String, h : Int) -> Result[(String,Int),String] {
     let mut there : Result[(String,Int),String] = Err("")
     step_follow_opener(self.db,note,field(self.cloud_state(),"workspace"),at,to,h,
-      fn(n : OpenerNotice, home : String) -> Unit { self.events.changed([comma_session_row(n.child)]); self.owe_here(n,home,owed,again,refused) },
+      fn(n : OpenerNotice, home : String) -> Unit {
+        self.events.changed([comma_session_row(n.child)])
+        // (it was here, and went on or is not shown yet)
+        match leader_at(self.db,n.parent,home,n.workspace) { LeaderOn(_) | LeaderMoving => there = Err("its leader is moving"); _ => self.owe_here(n,home,owed,again,refused) }
+      },
       fn(n : OpenerNotice, st : String, hs : Int) -> Unit {
         self.events.changed([comma_session_row(n.child)])
         match opener_remote_check(n,hs) { Some(why) => refused(why); None => there = Ok((st,hs)) }
@@ -471,7 +493,7 @@ fn Remoting::ask_opener(self : Remoting, note : OpenerNotice, station : String, 
     at = to
     there
   }
-  self.ask_owed(owed_key("",child),"",child,note.workspace,owed,station,hops,fn() -> base_codec::Json { opener_request(self,note,Some(id),owed_carried(owed)) },moved,fn() -> Unit { self.send_owed(child,again~) },not_told)
+  self.ask_owed(note.parent,child,note.workspace,owed,station,hops,fn() -> base_codec::Json { opener_request(self,note,Some(id),owed_carried(owed)) },moved,again,not_told)
 }
 
 // A leader its station has yet to show: neither there nor gone.
@@ -495,7 +517,7 @@ fn Remoting::opener_asks_tick(self : Remoting, now : Int64, peer~ : String = "")
   }
   for key in due {
     let parts = key.split("\n")
-    if parts[0] == "" { self.send_owed(parts[1]) } else { self.tell_on(parts[0],parts[1],false) }
+    self.send_owed(parts[0],parts[1])
   }
 }
 
@@ -522,13 +544,11 @@ fn Remoting::tell_owed(self : Remoting) -> Unit {
   let again = !self.owed_looked
   self.owed_looked = true
   for key in self.notices.pending.keys() { if !self.reads_here(key) { self.notices.let_go_owed(key) } }
-  let rows = match self.db.all("SELECT child_station,child FROM opened_chats WHERE owed IS NOT NULL",[]) {
-    Ok(rs) => rs
-    Err(e) => { if !e.message.contains("no such column: owed") { io_eprintln(self.world(),"what leaders are owed is not read: " + e.message) }; return }
-  }
-  for r in rows {
-    let (station,child) = (text_column(r,"child_station"),text_column(r,"child"))
-    if station == "" { self.send_owed(child,again~) } else { self.tell_on(station,child,again) }
+  // (what a station from before kept its own way, not moved as this one started: its store was locked)
+  if !self.owed_ready { match station_store::opener_owed_ready(self.db) { Ok(_) => self.owed_ready = true; Err(e) => io_eprintln(self.world(),"what leaders were owed before is not told yet: " + e.message) } }
+  match job_runs::opener_owed_waiting(job_runs::RunsDb::of(self.db)) {
+    Ok(pairs) => { for p in pairs { self.send_owed(p.0,p.1,again~) } }
+    Err(e) => io_eprintln(self.world(),"what leaders are owed is not read: " + e.message)
   }
 }
 

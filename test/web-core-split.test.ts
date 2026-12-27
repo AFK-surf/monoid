@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { preloadApp } from "../web/src/app/boot.ts";
 import { pageEntries } from "../web/src/app/split-app.ts";
@@ -362,7 +362,7 @@ test("a bad idle response fails only the first real call, without downloading it
   assert.equal(loads, 1);
 });
 
-test("idle prefetch waits for the visible ground and the list's paint, even when the worker answers late", t => {
+function warmFrames(t: TestContext) {
   const frames: FrameRequestCallback[] = [], idle: (() => void)[] = [];
   t.mock.timers.enable({ apis: ["setTimeout"] });
   Object.assign(globalThis, {
@@ -373,20 +373,25 @@ test("idle prefetch waits for the visible ground and the list's paint, even when
     Reflect.deleteProperty(globalThis, "requestAnimationFrame");
     Reflect.deleteProperty(globalThis, "requestIdleCallback");
   });
+  return { frames, idle };
+}
+
+test("idle prefetch waits for the visible ground and the list's paint, even when the worker answers late", t => {
+  const { frames, idle } = warmFrames(t);
   let calls = 0;
   for (const order of ["reply first", "visible first", "no list"]) {
-    const view = warmAfterView(() => { calls++; });
+    const view = warmAfterView(() => { calls++; }, { pathname: "/", search: "" });
     if (order !== "no list") view.sent({ id: 8, subscribe: { topic: "chats" } });
-    if (order === "reply first") view.received(8);
+    if (order === "reply first") view.received({ id: 8, value: {} });
     assert.equal(frames.length, 0);
     view.visible();
-    view.received(10);
+    view.received({ id: 10, value: {} });
     t.mock.timers.runAll();
     if (order === "visible first") {
       assert.equal(frames.length, 0);
-      view.received(8);
+      view.received({ id: 8, value: {} });
     }
-    view.received(8);
+    view.received({ id: 8, value: {} });
     frames.shift()!(0);
     assert.equal(idle.length, 0);
     frames.shift()!(1);
@@ -394,4 +399,187 @@ test("idle prefetch waits for the visible ground and the list's paint, even when
     assert.equal(frames.length + idle.length, 0);
   }
   assert.equal(calls, 3);
+});
+
+test("a direct chat waits for its drawn messages, even if the sidebar answers before the chat subscribes", t => {
+  const { frames, idle } = warmFrames(t);
+  const chat = { station: "ws/maple", session: "a/b" };
+  for (const [pathname, end] of [["/o/ws/maple/a%2Fb", false], ["/w/ws/s/maple/chats/a%2Fb/", true]] as const) {
+    let calls = 0;
+    const where = new URL(pathname + "?message=9&web=1", "https://example.com");
+    const view = warmAfterView(() => { calls++; }, where);
+    where.pathname = "/";
+    if (!end) view.visible();
+    t.mock.timers.runAll();
+    view.sent({ id: 13, subscribe: { topic: "chats" } });
+    view.received({ id: 13, value: {} });
+    const focus = (chat: object) => view.sent({ call: "client.focus", params: { chat } });
+    focus({ ...chat, station: "other/maple", end });
+    focus({ ...chat, session: "other", end });
+    view.sent({ id: 22, call: "link.parse" });
+    view.received({ id: 22, value: {} }); // call progress
+    t.mock.timers.tick(14000);
+    view.received({ id: 22, ok: { opens: "item", workspace: "ws", station: "maple", session: "a/b" } });
+    view.sent({ id: 35, subscribe: { topic: "chat", ...chat } });
+    view.sent({ id: 36, subscribe: { topic: "chats" } });
+    view.received({ id: 35, value: {} });
+    view.received({ id: 36, value: {} });
+    focus(chat); // window handoff, no sight yet
+    view.sent({ call: "client.metric", params: { kind: "chat_open" } });
+    t.mock.timers.runAll();
+    assert.equal(frames.length + idle.length, 0);
+    focus({ ...chat, end });
+    if (end) {
+      assert.equal(frames.length, 0);
+      view.visible();
+    }
+    focus({ ...chat, end: !end });
+    frames.shift()!(0);
+    assert.equal(idle.length, 0);
+    frames.shift()!(1);
+    assert.equal(calls, 0);
+    idle.shift()!();
+    assert.equal(calls, 1);
+    assert.equal(frames.length + idle.length, 0);
+  }
+});
+
+test("a page without a specific chat in front keeps its three-second fallback", t => {
+  const { frames } = warmFrames(t);
+  for (const url of ["/w/ws/s/maple/chats", "/o/ws/maple/profile%3Ap", "/o/ws/maple/key?service=x", "/o/ws/maple/key?history=h"]) {
+    warmAfterView(() => {}, new URL(url, "https://example.com")).visible();
+  }
+  t.mock.timers.tick(2999);
+  assert.equal(frames.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(frames.length, 4);
+});
+
+function directView(t: TestContext) {
+  const { frames, idle } = warmFrames(t);
+  let calls = 0;
+  function start(deferIfBusy?: (retry: () => void) => boolean) {
+    const view = warmAfterView(() => { calls++; }, { pathname: "/o/ws/maple/a", search: "" }, deferIfBusy);
+    view.visible();
+    return view;
+  }
+  function paint(expected: number) {
+    frames.shift()!(0);
+    assert.equal(idle.length, 0);
+    frames.shift()!(1);
+    idle.shift()!();
+    assert.equal(calls, expected);
+    assert.equal(frames.length + idle.length, 0);
+  }
+  return { start, paint, frames };
+}
+
+test("a moved link waits for the resolved station and session, including a late subscription", t => {
+  const { start, paint, frames } = directView(t);
+  const view = start();
+  const moved = { station: "ws/birch", session: "17" };
+  view.sent({ id: 1, call: "link.parse" });
+  view.received({ id: 1, ok: { opens: "chat", workspace: "ws", station: "birch", chat: "17" } });
+  t.mock.timers.tick(3000);
+  view.sent({ id: 2, subscribe: { topic: "chat", ...moved } });
+  paint(0); // the fallback expired, but the reader subscribed before it could run
+  view.received({ id: 2, value: {} });
+  view.sent({ call: "client.focus", params: { left: { station: "ws/maple", session: "a" } } });
+  t.mock.timers.tick(28000);
+  assert.equal(frames.length, 0);
+  view.sent({ call: "client.focus", params: { chat: { ...moved, end: false } } });
+  paint(1);
+});
+
+test("leaving a slow target or drawing another chat allows prefetch without the original sight", t => {
+  const { start, paint, frames } = directView(t);
+  const chat = { station: "ws/maple", session: "a" };
+  const other = { ...chat, session: "b" };
+  const first = start();
+  first.sent({ id: 1, subscribe: { topic: "chat", ...chat } });
+  first.sent({ call: "client.focus", params: { chat: other } });
+  assert.equal(frames.length, 0);
+  first.sent({ call: "client.focus", params: { chat: { ...other, end: false } } });
+  first.sent({ call: "client.focus", params: { left: chat } });
+  paint(1);
+  const second = start();
+  second.sent({ id: 2, call: "link.parse" });
+  second.received({ id: 2, ok: { opens: "item", workspace: "ws", station: "maple", session: "a" } });
+  second.sent({ call: "client.focus", params: { left: chat } });
+  t.mock.timers.runAll();
+  paint(2);
+});
+
+test("a hidden chat can warm after its frames resume without a second focus", t => {
+  const { start, paint, frames } = directView(t);
+  const doc = { visibilityState: "hidden" };
+  Object.assign(globalThis, { document: doc });
+  t.after(() => { Reflect.deleteProperty(globalThis, "document"); });
+  const view = start();
+  view.sent({ id: 1, subscribe: { topic: "chat", station: "ws/maple", session: "a" } });
+  view.received({ id: 1, waiting: true });
+  t.mock.timers.runAll();
+  assert.equal(frames.length, 0);
+  view.received({ id: 1, value: {} });
+  doc.visibilityState = "visible";
+  paint(1);
+});
+
+test("signed-out, inaccessible, invalid and failed chat links still warm once", t => {
+  const { start, paint, frames } = directView(t);
+  const login = start();
+  login.sent({ id: 1, subscribe: { topic: "accounts" } });
+  login.received({ id: 1, value: [] });
+  t.mock.timers.tick(2999);
+  assert.equal(frames.length, 0);
+  t.mock.timers.tick(1);
+  paint(1);
+  const denied = start();
+  denied.sent({ id: 2, call: "link.parse" });
+  denied.received({ id: 2, ok: { opens: "item", workspace: "ws", station: "maple", session: "a" } });
+  t.mock.timers.tick(2999);
+  assert.equal(frames.length, 0);
+  t.mock.timers.tick(1);
+  paint(2);
+  const bad = start();
+  bad.sent({ id: 3, subscribe: { topic: "chat", station: "ws/maple", session: "a" } });
+  bad.received({ id: 3, error: "deleted" });
+  paint(3);
+  let count = 3;
+  for (const result of [{ ok: null }, { error: "invalid" }, { ok: { opens: "login" } }]) {
+    const view = start();
+    view.sent({ id: 4, subscribe: { topic: "chats" } });
+    view.received({ id: 4, value: [] });
+    assert.equal(frames.length, 0);
+    view.sent({ id: 5, call: "link.parse" });
+    view.received({ id: 5, ...result });
+    paint(++count);
+  }
+});
+
+test("an idle browser cannot time out a link while JSPI suspends the frame opening it", { skip: !hasPionJSPI() }, async t => {
+  const { start, paint, frames } = directView(t);
+  const pending = Promise.withResolvers<WebAssembly.Module>();
+  const draw = Promise.withResolvers<void>();
+  const imports = { pion_rt: { once(x: number) { return x; } } };
+  const split = await instantiateSplitWasm(hot(), imports, js, () => pending.promise);
+  const page = pageEntries({ imports, rawFree() {} }, { enter: (fn, ...args) => fn(...args), dead: () => null }, {
+    stop() {}, requestFrame() { draw.resolve(); }, setIdlePrewarm() {},
+  }, split, () => assert.fail("unexpected failure"));
+  const view = start(page.deferIfBusy);
+  const chat = { station: "ws/maple", session: "a" };
+  view.sent({ id: 1, call: "link.parse" });
+  view.received({ id: 1, ok: { opens: "item", workspace: "ws", station: "maple", session: "a" } });
+  const frame = page.exports.web_frame as Function;
+  frame(1);
+  frame(2);
+  t.mock.timers.tick(3000);
+  paint(0);
+  pending.resolve(new WebAssembly.Module(cold));
+  await draw.promise;
+  view.sent({ id: 2, subscribe: { topic: "chat", ...chat } });
+  t.mock.timers.tick(28000);
+  assert.equal(frames.length, 0);
+  view.sent({ call: "client.focus", params: { chat: { ...chat, end: true } } });
+  paint(1);
 });

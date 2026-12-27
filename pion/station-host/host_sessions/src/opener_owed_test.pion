@@ -2,6 +2,7 @@
 import "base_codec"
 import "host_mesh"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 let OO_WS : String = "ws-1"
@@ -77,7 +78,7 @@ fn OoStation::reads(self : OoStation, key : String) -> Unit {
 }
 
 fn OoStation::owes(self : OoStation) -> String {
-  ot_said(self.db, "SELECT child_station||'/'||child||':'||(SELECT group_concat(json_extract(value,'$.id')) FROM json_each(owed)) AS said FROM opened_chats WHERE owed IS NOT NULL ORDER BY child_station,child")
+  ot_said(self.db, "SELECT o.child||':'||(SELECT group_concat(id) FROM (SELECT id FROM opener_owed WHERE parent=o.parent AND child=o.child AND stage='owed' ORDER BY at,rowid)) AS said FROM (SELECT DISTINCT parent,child FROM opener_owed WHERE stage='owed') o ORDER BY parent,child")
 }
 
 // What `from` asks now is answered by `to`; `lost`: the answer never comes. How many asks there were.
@@ -137,7 +138,7 @@ test "opener_owed: a leader here hears of an end its station was killed right af
   a.chat("c")
   a.opened("", "c", "", "p")
   a.ends("c", "t1", told=false)
-  debug_assert(a.owes() == "/c:t1:all_done", "kept with the end: " + a.owes())
+  debug_assert(a.owes() == "c:t1:all_done", "kept with the end: " + a.owes())
   let b = a.again(w)
   let first = b.heard("p")
   debug_assert(first.length() == 1 && first[0].contains("words of t1"), first.join("|"))
@@ -172,7 +173,7 @@ test "opener_owed: a turn whose end met a locked store owes its leader as it is 
   b.engine.owed.take_up(handed)
   // The next turn's start writes the end of the one before it.
   debug_assert(b.engine.start_turn_for(70000L, "t2", base_codec::json_str("c"), "input", base_codec::json_null()).is_ok())
-  debug_assert(b.owes() == "/c:t1:all_done", "written with it: " + b.owes())
+  debug_assert(b.owes() == "c:t1:all_done", "written with it: " + b.owes())
   let c = b.again(w)
   debug_assert(c.heard("p").length() == 1, "told")
   c.close()
@@ -190,7 +191,7 @@ test "opener_owed: a leader on another station is asked again until it answers, 
   let a2 = a.again(w)
   // Taken there, its answer lost.
   debug_assert(oo_carry(a2, b, lost=true) == 1 && b.heard("p").length() == 1, "told")
-  debug_assert(a2.owes() == "/c:t1:all_done", "owed till it is answered: " + a2.owes())
+  debug_assert(a2.owes() == "c:t1:all_done", "owed till it is answered: " + a2.owes())
   let due = a2.remote.opener_asks_delay(login_now())
   debug_assert(due > 0L && due <= LOGIN_TOLD_MS, "asked again in a second, not at once: " + due.to_string())
   // That station is killed before its agent reads it, this one too.
@@ -218,7 +219,7 @@ test "opener_owed: a leader's station not reached is asked again ever later, and
     while a.plane.input.try_recv() is Ok(Some(msg)) {
       match msg { host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply) => { reply.tell_unreached("offline"); oo_answers(a) }; _ => () }
     }
-    let ask = a.remote.opener_asks[owed_key("", "c")]
+    let ask = a.remote.opener_asks[owed_key("p", "c")]
     debug_assert(ask.tries == i + 1 && ask.due - login_now() <= LOGIN_TOLD_MOST_MS, "try " + i.to_string())
     a.remote.opener_asks_tick(ask.due)
   }
@@ -256,7 +257,7 @@ test "opener_owed: a leader's station never reached is given up after a week, an
   let mut asked = 0
   while asked <= OPENER_OWED_TRIES && a.plane.input.try_recv() is Ok(Some(msg)) {
     match msg { host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply) => { asked += 1; reply.tell_unreached("offline"); oo_answers(a) }; _ => () }
-    match a.remote.opener_asks.get(owed_key("", "c")) { Some(ask) => a.remote.opener_asks_tick(ask.due); None => () }
+    match a.remote.opener_asks.get(owed_key("p", "c")) { Some(ask) => a.remote.opener_asks_tick(ask.due); None => () }
   }
   debug_assert(asked == OPENER_OWED_TRIES && a.owes() == "", asked.to_string() + " " + a.owes())
   debug_assert(ot_said(a.db, "SELECT CAST(COUNT(*) AS TEXT) AS said FROM entries WHERE thread=1") == "1", "said in its chat")
@@ -383,18 +384,18 @@ test "opener_owed: a chat that comes to its leader's station keeps what the lead
   ])
   debug_assert(b.db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] { handoff_chat_put_opened(t, "c", row, "st-a", "st-b", "") }).is_ok(), "staged")
   tell("t2")
-  debug_assert(b.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { handoff_chat_home_opened(t, "c", "st-a") }).is_ok(), "activated")
-  debug_assert(b.owes() == "/c:t1:all_done,t2:all_done", "what it left owed there is that station's to tell: " + b.owes())
+  debug_assert(b.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::opened_chats_here(t, "c") }).is_ok(), "activated")
+  debug_assert(b.owes() == "c:t1:all_done,t2:all_done", "what it left owed there is that station's to tell: " + b.owes())
   b.reads("p")
   debug_assert(b.owes() == "", "struck off where it is now: " + b.owes())
   b.close()
 }
 
-test "opener_owed: a store without the column tells its leaders from memory" (w : World) {
+test "opener_owed: a store without the table tells its leaders from memory" (w : World) {
   station_sys::set_world(w)
   let a = oo_station(w, "st-a")
-  jno_must_run(a.db, "DROP INDEX IF EXISTS opened_chats_owed", [])
-  jno_must_run(a.db, "ALTER TABLE opened_chats DROP COLUMN owed", [])
+  jno_must_run(a.db, "DROP TRIGGER opener_owed_let_go", [])
+  jno_must_run(a.db, "DROP TABLE opener_owed", [])
   a.chat("p")
   a.chat("c")
   a.opened("", "c", "", "p")

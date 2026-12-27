@@ -1,4 +1,5 @@
 import "base_codec"
+import "base_codec"
 import "grant_proto"
 
 // Parity tests for `station/test/adb-door.test.ts` (cases 1-5: gate_check + adb_failure_frame):
@@ -128,13 +129,13 @@ test "parity(adb-door): gate_check admits session agent, job, station adb; refus
 
   // 3. Shared runtime's command is the session's only in the session's own directory (exact, subdir admitted; sibling prefix refused).
   let upd_ws = fn(ws_dir : String) -> Unit {
-    let stmt = match store.db.prepare("UPDATE sessions SET workspace = ?1 WHERE key = 'sess-a'") {
-      Ok(s) => s
-      Err(e) => panic("prepare update workspace: " + sql_err(e))
+    match store.db.run(
+      "UPDATE sessions SET workspace = ?1 WHERE key = 'sess-a'",
+      [base_codec::json_str(ws_dir)],
+    ) {
+      Ok(_) => ()
+      Err(e) => panic("update workspace: " + sql_err(e))
     }
-    debug_assert(stmt.bind_text(1, ws_dir) == sqlite_ffi::SQLITE_OK, "bind ws_dir")
-    debug_assert(stmt.step() == sqlite_ffi::SQLITE_DONE, "step update workspace")
-    debug_assert(stmt.finalize() == sqlite_ffi::SQLITE_OK, "finalize update workspace")
   }
   // Exact match: cwd == own
   upd_ws(my_cwd)

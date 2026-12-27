@@ -173,7 +173,7 @@ test "waits owed: a wait let go of before the store took the end of its turn is 
         debug_assert(bpr_launched(told).length() == 0 && !has_pending_delivery(db, "s1"), at + ": woken")
       }
       debug_assert(heard.length() == 0, at + ": its leader is told " + heard.join("|"))
-      debug_assert(text_column(ma_row(db, "SELECT COALESCE(owed,'') AS owed FROM opened_chats"), "owed") == "", at + ": or is to be")
+      debug_assert(ot_said(db, "SELECT id AS said FROM opener_owed") == "", at + ": or is to be")
     })
   } }
 }

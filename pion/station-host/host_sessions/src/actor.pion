@@ -229,7 +229,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   if let Some(h) = upkeep { remoting.clones.active = h.pass.clones }
   match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
   // (a store locked as it was opened may lack it yet)
-  match station_store::ensure_opener_owed(db) { Ok(_) => (); Err(e) => io_eprintln(w,"what leaders are owed is not kept until the next start: " + e.message) }
+  match station_store::opener_owed_ready(db) { Ok(_) => (); Err(e) => io_eprintln(w,"what leaders were owed before is not told yet: " + e.message) }
   // (connect threads' first stations not yet taken, as the store says them now, tidied)
   route_intents_tidy_logged(w,db,data,plane)
   // (the store is ready here: the asks' table made and what no pending ask stages swept, before any agent can ask)

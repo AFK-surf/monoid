@@ -737,6 +737,7 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
       }
       for tid in station_conv::birth_threads_of(t,k)? { let _ = station_conv::settle_conversation_in_tx(t,tid,now)? }
       if arrived {
+        station_store::opened_chats_here(t,k)?
         match t.first("SELECT workspace FROM sessions WHERE key=?1",[key])? {
           Some(row) => match sql_db::row_val(row,"workspace") {
             Str(room) => station_store::set_moved_note(t,k,station_store::moved_here(from,room,from_data,to_data))?

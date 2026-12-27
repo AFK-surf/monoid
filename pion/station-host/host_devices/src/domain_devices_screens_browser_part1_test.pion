@@ -2,7 +2,7 @@ import "adb_wire_proto"
 import "base_codec"
 import "grant_proto"
 import "host_runtime"
-import "sqlite_ffi"
+import "sql_db"
 import "station_sys"
 
 fn d3_dev_req(
@@ -47,35 +47,28 @@ fn d3_seed_outbox_rig(store : DevicesStore) -> Int64 {
     if !store.db.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title) VALUES(1,'ember','CHAT','phone',NULL,NULL)").is_ok() {
       return Err("insert thread")
     }
-    let ins_m = match store.db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','p','other',?1)") {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
-    }
     for n in 1..<101 {
-      let _ = ins_m.reset()
-      let _ = ins_m.bind_int64(1, n.to_int64())
-      let _ = ins_m.bind_text(2, "other-" + n.to_string())
-      let _ = ins_m.step()
-    }
-    let _ = ins_m.finalize()
-    let ins_e = match store.db.prepare("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,?1,'edit',?2,'person','p','other edit',?1)") {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
+      if let Err(e) = store.db.run(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','p','other',?1)",
+        [sql_db::int64_to_json(n.to_int64()), base_codec::json_str("other-" + n.to_string())],
+      ) {
+        return Err(sql_err(e))
+      }
     }
     for n in 101..<201 {
-      let _ = ins_e.reset()
-      let _ = ins_e.bind_int64(1, n.to_int64())
-      let _ = ins_e.bind_int64(2, (n - 100).to_int64())
-      let _ = ins_e.step()
+      if let Err(e) = store.db.run(
+        "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,?1,'edit',?2,'person','p','other edit',?1)",
+        [sql_db::int64_to_json(n.to_int64()), sql_db::int64_to_json((n - 100).to_int64())],
+      ) {
+        return Err(sql_err(e))
+      }
     }
-    let _ = ins_e.finalize()
-    let ins_c = match store.db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,201,'message','card','agent','agent','question',201,?1)") {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
+    if let Err(e) = store.db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,201,'message','card','agent','agent','question',201,?1)",
+      [base_codec::json_str(card_json)],
+    ) {
+      return Err(sql_err(e))
     }
-    let _ = ins_c.bind_text(1, card_json)
-    let _ = ins_c.step()
-    let _ = ins_c.finalize()
     Ok(())
   })
   if !tx_res.is_ok() { panic("seed 201 entries in tx") }
@@ -84,35 +77,39 @@ fn d3_seed_outbox_rig(store : DevicesStore) -> Int64 {
   1L
 }
 
-fn d3_read_outbox_edit_outcomes(db : sqlite_ffi::Db, thread : Int64) -> Array[String] {
+fn d3_read_outbox_edit_outcomes(db : sql_db::Db, thread : Int64) -> Array[String] {
   let out : Array[String] = []
-  let stmt = match db.prepare("SELECT card FROM entries WHERE thread = ?1 AND kind = 'edit' AND target = 201 ORDER BY n ASC") {
-    Ok(s) => s
-    Err(e) => panic(sql_err(e))
-  }
-  let _ = stmt.bind_int64(1, thread)
-  while stmt.step() == sqlite_ffi::SQLITE_ROW {
-    let card_s = stmt.column_text(0)
-    match base_codec::json_parse(card_s) {
-      Ok(v) => match base_codec::json_get(v, "adb") {
-        Some(adb_v) => match base_codec::json_get(adb_v, "outcome") {
-          Some(o) => out.push(base_codec::json_stringify(o))
+  match db.each_row(
+    "SELECT card FROM entries WHERE thread = ?1 AND kind = 'edit' AND target = 201 ORDER BY n ASC",
+    [sql_db::int64_to_json(thread)],
+    fn(row : sql_db::RowCursor) -> Unit {
+      let card_s = row.str(0)
+      match base_codec::json_parse(card_s) {
+        Ok(v) => match base_codec::json_get(v, "adb") {
+          Some(adb_v) => match base_codec::json_get(adb_v, "outcome") {
+            Some(o) => out.push(base_codec::json_stringify(o))
+            None => ()
+          }
           None => ()
         }
-        None => ()
+        Err(_) => ()
       }
-      Err(_) => ()
-    }
+    },
+  ) {
+    Ok(_) => out
+    Err(e) => panic(sql_err(e))
   }
-  let _ = stmt.finalize()
-  out
 }
 
-fn d3_count_rows(db : sqlite_ffi::Db, sql : String) -> Int {
-  let stmt = match db.prepare(sql) { Ok(s) => s; Err(e) => panic(sql_err(e)) }
-  let n = if stmt.step() == sqlite_ffi::SQLITE_ROW { stmt.column_int64(0).to_int() } else { 0 }
-  let _ = stmt.finalize()
-  n
+fn d3_count_rows(db : sql_db::Db, sql : String) -> Int {
+  let mut n = 0
+  match db.each_row_while(sql, [], fn(row : sql_db::RowCursor) -> Bool {
+    n = row.raw_i64(0).to_int()
+    false
+  }) {
+    Ok(_) => n
+    Err(e) => panic(sql_err(e))
+  }
 }
 
 // ── 1. adb-grant-title-bounded.test.ts ──
@@ -137,13 +134,12 @@ test "parity(adb-grant-title-bounded): known title, chat/stillfail, and empty/me
     if !store.db.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title) VALUES(5,'slack','C','words',NULL,NULL)").is_ok() { return Err("words") }
     if !store.db.exec("INSERT INTO thread_sessions(thread,session,joined_at,left_at) VALUES(1,'s',1,NULL),(2,'s',2,NULL),(3,'s',3,NULL),(4,'s',4,NULL),(5,'s',5,NULL)").is_ok() { return Err("joins") }
     if !store.db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(4,1,'message','m4','person','p','<@U123>',10,NULL)").is_ok() { return Err("m4") }
-    let ins_cjk = match store.db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(5,1,'message','m5','person','p',?1,11,NULL)") {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
+    if let Err(e) = store.db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(5,1,'message','m5','person','p',?1,11,NULL)",
+      [base_codec::json_str(cjk_30)],
+    ) {
+      return Err(sql_err(e))
     }
-    let _ = ins_cjk.bind_text(1, cjk_30)
-    let _ = ins_cjk.step()
-    let _ = ins_cjk.finalize()
     Ok(())
   })
   debug_assert(seed_ok.is_ok(), "seed")
@@ -178,20 +174,21 @@ test "parity(adb-grant-title-bounded): known title, chat/stillfail, and empty/me
   let mut next_id = 10
   for target_count in [40, 400] {
     let batch = store.with_immediate_tx(fn() -> Result[Unit, String] {
-      let ins_t = match store.db.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title) VALUES(?1,'slack','C',?2,NULL,NULL)") { Ok(s) => s; Err(e) => return Err(sql_err(e)) }
-      let ins_m = match store.db.prepare("INSERT INTO thread_sessions(thread,session,joined_at,left_at) VALUES(?1,'s',?1,NULL)") { Ok(s) => s; Err(e) => return Err(sql_err(e)) }
       while next_id < target_count + 10 {
-        let _ = ins_t.reset()
-        let _ = ins_t.bind_int64(1, next_id.to_int64())
-        let _ = ins_t.bind_text(2, "extra-" + next_id.to_string())
-        let _ = ins_t.step()
-        let _ = ins_m.reset()
-        let _ = ins_m.bind_int64(1, next_id.to_int64())
-        let _ = ins_m.step()
+        if let Err(e) = store.db.run(
+          "INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title) VALUES(?1,'slack','C',?2,NULL,NULL)",
+          [sql_db::int64_to_json(next_id.to_int64()), base_codec::json_str("extra-" + next_id.to_string())],
+        ) {
+          return Err(sql_err(e))
+        }
+        if let Err(e) = store.db.run(
+          "INSERT INTO thread_sessions(thread,session,joined_at,left_at) VALUES(?1,'s',?1,NULL)",
+          [sql_db::int64_to_json(next_id.to_int64())],
+        ) {
+          return Err(sql_err(e))
+        }
         next_id = next_id + 1
       }
-      let _ = ins_t.finalize()
-      let _ = ins_m.finalize()
       Ok(())
     })
     debug_assert(batch.is_ok(), "insert extra threads")
