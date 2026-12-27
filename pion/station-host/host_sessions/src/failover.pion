@@ -291,7 +291,8 @@ fn select_profile_with_config(
   let eff_speed = if speed.trim() != "" { speed.trim() } else if require_ultrafast { "ultrafast" } else { "" }
   let need_uf = require_ultrafast || eff_speed == "ultrafast"
   if need_uf && runtime != "codex" { return Err("no profile to run on") }
-  let route_speed = if runtime == "claude" || runtime == "codex" { eff_speed } else { "" }
+  let need_fast = runtime == "mar" && eff_speed == "fast"
+  let route_speed = policy_speed(runtime, eff_speed)
   if runtime == "acp" && listed.length() != 1 { return Err("Choose one ACP profile by ID or unique name") }
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
   match w_opt {
@@ -352,6 +353,7 @@ fn select_profile_with_config(
     if !profile_allowed_in(entry, prof_raw, ws, home, console_only~) || !copy_serves(entry, ws, home) { note_skip("not allowed for this workspace"); return None }
     if only_paid && station_drivers::billed_per_use(prof_raw) { note_skip("billed per use"); return None }
     if need_uf && !supports_reported_ultrafast(snap.status(prof_raw.id).ultrafast, prof_raw, model) { note_skip("does not support ultrafast"); return None }
+    if need_fast && !account_runs_fast(runtime, prof_raw) { note_skip("does not run Fast"); return None }
     if refused_here(refused, snap, ws_eff, owner.failover.handoff_here, entry, prof_raw, runtime, model) { note_skip("refused earlier"); return None }
     Some(prof_raw)
   }
@@ -581,8 +583,10 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
   sched_pick_account(routed.policy, request, cfg, here, raw, first, known, runtime, model, strict, judged, down, signals.now_ms, soft~, ultrafast~, circuits~)
 }
 
-fn speed_allows_runtime(runtime : String, speed : String, require_ultrafast : Bool) -> Bool {
-  !(require_ultrafast || speed == "ultrafast") || runtime == "codex"
+// Whether a chat of `own` at `speed` may go on by itself on `runtime`, another one: never at a speed only some accounts
+// of its own runtime run (Codex's Ultrafast, MAR's Fast). It waits for one of those.
+fn speed_allows_runtime(own : String, runtime : String, speed : String, require_ultrafast : Bool) -> Bool {
+  if require_ultrafast || speed == "ultrafast" { runtime == "codex" } else { own != "mar" || speed != "fast" }
 }
 
 fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, exclude_key~ : String = "", moving~ : Bool = false, only_paid~ : Bool = false, speed~ : String = "", require_ultrafast~ : Bool = false, refused~ : Array[RefusedAccount] = [], failed_too~ : Bool = false) -> Result[station_drivers::Profile, String] {
@@ -627,9 +631,11 @@ fn select_profile_across_with_config(
       for entry in raw {
         let rts = effective_profile_runtimes(entry)
         for other_rt in rts {
-          if other_rt == "" || other_rt == "acp" || !speed_allows_runtime(other_rt, speed.trim(), require_ultrafast) || has_name(seen_rt, other_rt) { continue }
+          if other_rt == "" || other_rt == "acp" || !speed_allows_runtime(runtime, other_rt, speed.trim(), require_ultrafast) || has_name(seen_rt, other_rt) { continue }
           seen_rt.push(other_rt)
-          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, uncapped~, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~, note_pass~) {
+          match pick_moved_to(other_rt, speed, fn(speed : String) -> Result[station_drivers::Profile, String] {
+            select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, uncapped~, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~, note_pass~)
+          }) {
             Ok(p) => return Ok((other_rt, p))
             Err(_) => ()
           }
@@ -746,7 +752,7 @@ fn maybe_failover_before_turn_with_config(
   let only_paid = only_paid || (owner.failover.tools.is_tools_out(prof_id, rt, now_ms) && is_profile_paid_in_cfg(w_opt, cfg, owner.data, prof_id, rt))
   owner.failover.passed.begin()
   // (at the caller's clock and config: the pick it judged by, never a second read of them)
-  let next_res = select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, exclude_key=key, moving=!any_room, snap~, speed=text_column(row, "speed"))
+  let next_res = select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, exclude_key=key, moving=!any_room, snap~, speed=kept_speed(row))
   match next_res {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
       let allow_pinned = pinned && !in_among
@@ -805,8 +811,10 @@ fn select_cross_runtime_profile(
   if model == "" || own_runtime == "acp" { return None }
   let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
   for rt in other_runtimes(cfg, own_runtime) {
-    if !speed_allows_runtime(rt, speed.trim(), false) { continue }
-    match select_profile_at(w, db, owner, rt, Some(model), ws, [], tried, true, now_ms, exclude_key~, moving~, only_paid~, speed~) {
+    if !speed_allows_runtime(own_runtime, rt, speed.trim(), false) { continue }
+    match pick_moved_to(rt, speed, fn(speed : String) -> Result[station_drivers::Profile, String] {
+      select_profile_at(w, db, owner, rt, Some(model), ws, [], tried, true, now_ms, exclude_key~, moving~, only_paid~, speed~)
+    }) {
       Ok(p) => {
         if forbid_billed_api && station_drivers::billed_per_use(p) { continue }
         return Some((rt, p))
@@ -845,7 +853,7 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, optional(model), listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
-  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy"), speed=text_column(row, "speed"), refused=refused_for(owner, key, now_ms)) {
+  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy"), speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
     Ok(p) => p.id
     Err(_) => return None
   }
@@ -983,7 +991,7 @@ fn spend_profile_commit(
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
   let from_label = profile_label_in_cfg(cfg, failed_profile)
   owner.failover.passed.begin()
-  let pick = fn(moving : Bool) -> Result[station_drivers::Profile, String] { select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms, exclude_key=key, moving~, only_paid~, speed=text_column(row, "speed")) }
+  let pick = fn(moving : Bool) -> Result[station_drivers::Profile, String] { select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms, exclude_key=key, moving~, only_paid~, speed=kept_speed(row)) }
   let picked = match pick(true) {
     // (a refused Team account is left for one with little left too, once no other station may be asked: `leave_team_account`)
     Err(_) if !only_paid && team_held(w, db, owner, failed_profile, runtime, model.unwrap_or(""), now_ms) > 0L => match pick(false) {
@@ -1013,7 +1021,7 @@ fn spend_profile_commit(
   if listed.length() == 0 {
     match model {
       Some(m) if m != "" => {
-        match select_cross_runtime_profile(w, db, owner, runtime, m, ws, [failed_profile], only_paid || (!is_api && !paid_fallback), now_ms, exclude_key=key, moving=true, only_paid~, speed=text_column(row, "speed")) {
+        match select_cross_runtime_profile(w, db, owner, runtime, m, ws, [failed_profile], only_paid || (!is_api && !paid_fallback), now_ms, exclude_key=key, moving=true, only_paid~, speed=kept_speed(row)) {
           Some((next_rt, next)) => {
             match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms, next_runtime=Some(next_rt)) {
               Some((updated, afresh_note)) => {
@@ -1242,6 +1250,37 @@ fn config_profile_for_refill(cfg : base_codec::Json, entry : base_codec::Json, d
   }
 }
 
+/// Shared runtime and Fast eligibility judgement for `session_refills_at_with_config` and `session_goes_on_with`.
+fn refill_candidate_runtimes(
+  entry : base_codec::Json,
+  prof_raw : station_drivers::Profile,
+  own_runtime : String,
+  speed : String,
+  kept_rts : Array[String],
+  non_agy_ok : Bool,
+  disabled : Array[String],
+  listed : Array[String],
+  model : Option[String],
+) -> (Bool, Array[String]) {
+  let sp = speed.trim()
+  let need_fast = own_runtime == "mar" && sp == "fast"
+  // (a Codex subscription runs MAR's chats too, whatever runtime its entry names: `parse_profile_entry`)
+  let own = has_name(kept_rts, own_runtime) || (own_runtime == "mar" && non_agy_ok && resolved_profile_runtimes(entry).contains("mar"))
+  if own && (!need_fast || account_runs_fast(own_runtime, prof_raw)) {
+    return (true, [])
+  }
+  if listed.length() == 0 && own_runtime != "acp" && model.is_some() {
+    let to : Array[String] = []
+    for r in kept_rts {
+      if r != "acp" && !has_name(disabled, r) && speed_allows_runtime(own_runtime, r, sp, false) {
+        to.push(r)
+      }
+    }
+    return (false, to)
+  }
+  (false, [])
+}
+
 fn session_refills_at_with_config(
   db : sql_db::Db,
   cfg : base_codec::Json,
@@ -1343,14 +1382,12 @@ fn session_refills_at_with_config(
       rts = kept_rts
       if rts.length() == 0 { continue }
       rts_map.set(id, rts)
-      if has_name(rts, own_runtime) {
+      let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, rts, non_agy_ok, disabled, listed, model)
+      if own_ok {
         same.push(prof)
-      } else if listed.length() == 0 && own_runtime != "acp" && model.is_some() {
-        // (the runtimes `select_profile_across` would move it to: none for a chat that names no model)
-        let to : Array[String] = []
-        for r in rts { if r != "acp" && !has_name(disabled, r) && speed_allows_runtime(r, speed.trim(), false) { to.push(r) } }
-        rts_map.set(id, to)
-        if to.length() > 0 { across.push(prof) }
+      } else if across_rts.length() > 0 {
+        rts_map.set(id, across_rts)
+        across.push(prof)
       }
     }
   }
@@ -1430,6 +1467,6 @@ fn session_refills_at(w : World, db : sql_db::Db, owner : TurnOwner, srow : Map[
     ws=optional(text_column(srow, "ws")),
     home=home_workspace(w, owner.data),
     w_opt=Some(w),
-    speed=text_column(srow, "speed"),
+    speed=kept_speed(srow),
   )
 }

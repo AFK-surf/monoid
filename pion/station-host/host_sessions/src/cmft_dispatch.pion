@@ -96,7 +96,7 @@ fn opt_json(v : Option[String]) -> base_codec::Json { match v { Some(s) => base_
 
 /// `setSessionRuntime`: another runtime (or login, model, effort) for an existing session, the runtime session it ran
 /// in kept where it moved (`ranIn`), its context handed on afresh.
-fn cmft_set_runtime(db : sql_db::Db, key : String, row : Map[String, base_codec::Json], p : CmftPick, effort : Option[String], now : Int64) -> Result[Unit, String] {
+fn cmft_set_runtime(db : sql_db::Db, key : String, row : Map[String, base_codec::Json], p : CmftPick, effort : Option[String], now : Int64, cfg~ : base_codec::Json = base_codec::json_null()) -> Result[Unit, String] {
   let k = base_codec::json_str(key)
   let moved = p.runtime != text_column(row, "runtime")
   let keep_ctx = !moved && p.model == optional(text_column(row, "model"))
@@ -104,8 +104,8 @@ fn cmft_set_runtime(db : sql_db::Db, key : String, row : Map[String, base_codec:
   let rsid = text_column(row, "runtime_session_id")
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     if moved && rsid != "" { let _ = station_store::ran_in(t, key, rsid, optional(text_column(row, "profile")), now)? }
-    // (its Fast as it was; context cap kept only when runtime and model stay the same, speed and TUI let go of: cmft.ts `setSessionRuntime`)
-    let _ = station_store::set_session_runtime(t, key, p.runtime, p.profile, p.pinned, p.model, effort, row_flag(row, "fast"), next_ctx, profiles=Some(p.profiles))?
+    // (its Fast as it was, where the account runs it; context cap kept only when runtime and model stay the same, speed and TUI let go of: cmft.ts `setSessionRuntime`)
+    let _ = station_store::set_session_runtime(t, key, p.runtime, p.profile, p.pinned, p.model, effort, kept_row_fast_on(cfg, p.runtime, p.profile, row), next_ctx, profiles=Some(p.profiles))?
     if !keep_ctx { let _ = t.run("UPDATE sessions SET context_before=NULL WHERE key=?1", [k])? }
     Ok(())
   })
@@ -121,7 +121,7 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
     match cmft_pick_with(db, cfg, data, accounts, t.runtime, t.model, t.profiles, choose) {
       Ok(p) if p.runtime == t.runtime => {
         let effort = cmft_allowed_effort(db, p.runtime, p.model, t.effort, p.profile)
-        match cmft_set_runtime(db, key, row, p, effort, now) { Ok(_) => return (true, true); Err(_) => return (false, false) }
+        match cmft_set_runtime(db, key, row, p, effort, now, cfg~) { Ok(_) => return (true, true); Err(_) => return (false, false) }
       }
       _ => return (false, false)
     }
@@ -150,7 +150,7 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
     match cmft_pick_with(db, cfg, data, accounts, rt, next_model, t.profiles, choose) {
       Ok(p) => {
         let effort = if t.effort != "" { cmft_allowed_effort(db, p.runtime, p.model, t.effort, p.profile) } else if t.from_bind { None } else { cur_effort }
-        match cmft_set_runtime(db, key, row, p, effort, now) { Ok(_) => (); Err(_) => return (false, true) }
+        match cmft_set_runtime(db, key, row, p, effort, now, cfg~) { Ok(_) => (); Err(_) => return (false, true) }
         (p.runtime != cur_rt || p.profile != cur_profile || p.model != cur_model || effort != cur_effort, true)
       }
       // (no account runs it: kept as it is)

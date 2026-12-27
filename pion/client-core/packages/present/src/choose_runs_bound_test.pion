@@ -26,13 +26,23 @@ fn rb_reference(overview : base_codec::Json, pm : base_codec::Json, ws : String,
       unserved = true
     }
   }
+  let rt = cj_text(pm, "runtime")
+  let (asked_accts, _) = choice_accounts(pm)
   let served = if unserved { serving_in(overview, ws, joined) } else { overview }
-  let options = station_models(served, 1800000000000L, lang)
+  let scoped = if rt.is_none() && asked_accts.length() > 0 {
+    let kept : Array[base_codec::Json] = []
+    for p in cj_arr(served, "profiles") {
+      if ch_has(asked_accts, cj_string(p, "id").unwrap_or("")) { kept.push(p) }
+    }
+    cj_with(served, "profiles", base_codec::json_arr(kept))
+  } else {
+    served
+  }
+  let options = station_models(scoped, 1800000000000L, lang)
   let entry = match option_of(options, cj_text(pm, "model"), lang) {
     Some(e) => e
     None => return false
   }
-  let rt = cj_text(pm, "runtime")
   let runtimes = ch_strings(cj_arr(entry, "runtimes"))
   if cj_true(pm, "tui") && ((rt.is_some() && rt != Some("claude")) || !ch_has(runtimes, "claude")) {
     return false
@@ -312,11 +322,11 @@ fn rb_pm(r : RbRng, ov : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj(fs)
 }
 
-test "station_runs_bound answers as the whole list did over 2,000 generated overviews and bound models" {
+test "station_runs_bound answers as the whole list did over 2,400 generated overviews and bound models" {
   let r = RbRng::{ s: 20261213L }
   let mut yes = 0
   let mut no = 0
-  for i in 0..<500 {
+  for i in 0..<600 {
     let ov = rb_overview(r)
     for j in 0..<4 {
       let pm = rb_pm(r, ov)

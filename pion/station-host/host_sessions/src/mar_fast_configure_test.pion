@@ -1,0 +1,895 @@
+// Fast on MAR as a chat is configured: kept as a speed, given to the accounts that run it alone, and refused before
+// anything is written where it cannot run.
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_ops"
+import "station_sys"
+
+let MFC_MODEL : String = "gpt-6.3-astra"
+let MFC_NOW : Int64 = 1800000000000L
+
+// Two Codex subscriptions, a provider MAR runs the same model on, and a Claude one. `fast`: `c1`'s own default.
+fn mfc_config(fast : Bool) -> base_codec::Json {
+  let sub = fn(id : String, more : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"codex\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + MFC_MODEL + "\"]" + more + "}"
+  }
+  sched_j("{\"profiles\":[" + sub("c1", if fast { ",\"fast\":true" } else { "" }) + "," + sub("c2", "") + "," +
+    "{\"id\":\"api\",\"name\":\"api\",\"home\":\"homes/api\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-made-up\"},\"models\":[\"" + MFC_MODEL + "\"]}," +
+    "{\"id\":\"cc\",\"name\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}]}")
+}
+
+fn mfc_station(tag : String, fast~ : Bool = false) -> (sql_db::Db, TurnOwner) {
+  let (db, owner) = summary_station("mar-fast-" + tag, mfc_config(fast))
+  for id in ["c1", "c2", "api"] { fo_set_status(db, id, ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", id), ccpp_quota_ok(MFC_NOW, 0, 0)) }
+  // (the busier of the two, so a pick among them is `c1`)
+  fo_set_status(db, "c2", ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", "c2"), ccpp_quota_ok(MFC_NOW, 60, 60))
+  fo_set_status(db, "cc", ccpp_check_ok(MFC_NOW, "[\"claude-opus-5-6\"]", "cc"), ccpp_quota_ok(MFC_NOW, 0, 0))
+  (db, owner)
+}
+
+// The chat this file configures, set to `runtime` on `profile` (`pinned`) with `speed` ("" none) and `fast` (as SQL).
+fn mfc_chat(db : sql_db::Db, runtime : String, profile : String, pinned : Bool, speed : String, fast : String) -> Unit {
+  jno_must_run(db, "DELETE FROM sessions WHERE key='chat'", [])
+  jno_must_run(
+    db,
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,profiles,model,workspace,token,created_at,last_active_at,ws,speed,fast) VALUES('chat','ember','chat',?1,?2,?3,?4,?5,'/w','tok',1,1,'w1',?6," + fast + ")",
+    [
+      base_codec::json_str(runtime), base_codec::json_str(profile), base_codec::json_int(if pinned { 1 } else { 0 }),
+      if pinned { base_codec::json_str("[\"" + profile + "\"]") } else { base_codec::json_null() },
+      base_codec::json_str(if runtime == "claude" { "claude-opus-5-6" } else { MFC_MODEL }), nullable_text(speed),
+    ],
+  )
+}
+
+// What the chat is set to: its runtime, account, pin, speed and Fast.
+fn mfc_said(db : sql_db::Db) -> String { mfc_said_of(cap_row(db)) }
+
+fn mfc_said_of(row : Map[String, base_codec::Json]) -> String {
+  let v = fn(name : String) -> String { base_codec::json_stringify(sql_db::row_val(row, name)) }
+  text_column(row, "runtime") + " " + text_column(row, "profile") + " pinned " + v("profile_pinned") + " speed " + v("speed") + " fast " + v("fast")
+}
+
+fn mfc_row(db : sql_db::Db) -> String { base_codec::json_stringify(handoff_row_to_json(cap_row(db))) }
+
+fn mfc_words(key : String) -> String {
+  open_err_text(station_ops::Lang::En, open_err_coded(key, args=[("version", MAR_FAST)]))
+}
+
+// The three ways a chat here is configured: from the app, by an agent here, by one on another station of the workspace.
+struct MfcWays {
+  settings : (String) -> Result[Unit, String]
+  here : (String, Array[base_codec::Json]) -> Result[Unit, String]
+  peer : (base_codec::Json) -> Result[Unit, String]
+}
+
+fn mfc_ways(w : World, db : sql_db::Db, owner : TurnOwner) -> MfcWays {
+  let cloud = parity_cloud("w1", "station-a")
+  let picker = profile_picker_at(Some(w), db, owner, "w1", MFC_NOW)
+  let cfg = fn() -> base_codec::Json { match failover_disk_json(Some(w), owner.data + "/config.json") { Ok(c) => c; Err(e) => panic(e) } }
+  MfcWays::{
+    settings: fn(args : String) -> Result[Unit, String] {
+      match configure_settings_db(Some(w), db, owner, "chat", sched_j(args), MFC_NOW) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    },
+    here: fn(args : String, presets : Array[base_codec::Json]) -> Result[Unit, String] {
+      match configure_here_with_effect(db, cloud, Some("w1"), "chat", sched_j(args), MFC_NOW, fn() -> Array[base_codec::Json] { presets }, picker, data=owner.data, cfg=cfg()) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    },
+    peer: fn(change : base_codec::Json) -> Result[Unit, String] {
+      let ask = base_codec::json_obj([("chat", base_codec::json_str("https://still.fail/o/w1/station-a/chat")), ("change", change)])
+      match peer_configure_at(db, owner, cloud, "w1", "station-b", ask, MFC_NOW, picker("w1"), fn(_, _, _) -> Unit { () }, w_opt=Some(w), on_configured=Some(fn(_, _, _) -> Unit { () })) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    },
+  }
+}
+
+// This station's versions as its pages show them (`shown`) and as this process read them ("" not yet).
+fn mfc_versions(data : String, read : String, shown : String, body : () -> Unit) -> Unit {
+  let door = host_upkeep::UpdatesDoor::new()
+  let gen = register_read_status_procs(data, StatusProcesses::new(), updates=Some(door))
+  door.show(if read == "" { [] } else { w180_sw_line("0.1.1300", read, MFC_NOW) }, shown=Some(w180_sw_line("0.1.1300", shown, MFC_NOW)))
+  body()
+  unregister_read_status_procs(data, gen)
+  door.stop()
+}
+
+test "mar fast: a chat set to Fast is kept at that speed, a speed said beside it first, and only on a subscription" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = mfc_station("set")
+  let ways = mfc_ways(w, db, owner)
+  for item in [
+    ("{\"fast\":true}", "mar c1 pinned 0 speed \"fast\" fast 1"), ("{\"speed\":\"fast\"}", "mar c1 pinned 0 speed \"fast\" fast 1"),
+    ("{\"fast\":false}", "mar c1 pinned 0 speed null fast 0"), ("{\"fast\":null}", "mar c1 pinned 0 speed null fast null"),
+    ("{\"speed\":\"standard\",\"fast\":true}", "mar c1 pinned 0 speed \"standard\" fast 0"), ("{\"speed\":\"fast\",\"fast\":false}", "mar c1 pinned 0 speed \"fast\" fast 1"),
+  ] {
+    let (args, expected) = item
+    for way in ["settings", "here", "peer"] {
+      for from in [("", "NULL"), ("fast", "1"), ("standard", "0")] {
+        mfc_chat(db, "mar", "c1", false, from.0, from.1)
+        let done = match way { "settings" => (ways.settings)(args); "here" => (ways.here)(args, []); _ => (ways.peer)(sched_j(args)) }
+        if done is Err(e) { panic(way + " " + args + ": " + e) }
+        sched_must(mfc_said(db) == expected, way + " " + args + " from " + from.0 + ": " + mfc_said(db))
+      }
+    }
+  }
+  // Where its pinned account runs none it is refused saying what to choose, the chat as it was.
+  mfc_chat(db, "mar", "api", true, "", "0")
+  let before = mfc_row(db)
+  for args in ["{\"fast\":true}", "{\"speed\":\"fast\"}", "{\"profile\":\"api\",\"fast\":true}"] {
+    for done in [(ways.settings)(args), (ways.here)(args, []), (ways.peer)(sched_j(args))] {
+      match done { Err(e) => sched_must(e == mfc_words("station.speed.fast_unavailable"), args + ": " + e); Ok(_) => panic("taken: " + args) }
+      sched_must(mfc_row(db) == before, "left as it was by " + args)
+    }
+  }
+  match (ways.settings)("{\"speed\":\"ultrafast\"}") { Err(e) => sched_must(e.contains("only supported on codex"), e); Ok(_) => panic("MAR has no Ultrafast") }
+  db.close()
+}
+
+test "mar fast: another account, runtime or repick keeps a Fast only where it runs, and never asks for it anew" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = mfc_station("move")
+  let ways = mfc_ways(w, db, owner)
+  let to_api = "{\"profile\":\"api\",\"model\":\"" + MFC_MODEL + "\",\"effort\":\"medium\"}"
+  for item in [
+    // To an account that runs none, as the app asks it: the Fast it was set to is let go of, with nothing said of it.
+    (("mar", "c1", false, "fast", "1"), to_api, "mar api pinned 1 speed null fast null"),
+    (("mar", "c1", true, "fast", "1"), to_api, "mar api pinned 1 speed null fast null"),
+    // (a row of before, its Fast kept by `fast` alone)
+    (("mar", "c1", false, "", "1"), to_api, "mar api pinned 1 speed null fast null"),
+    // A speed every account runs stays, and so does Fast turned off.
+    (("mar", "c1", false, "standard", "0"), to_api, "mar api pinned 1 speed \"standard\" fast 0"),
+    (("mar", "c1", false, "", "0"), to_api, "mar api pinned 1 speed null fast 0"),
+    // To another subscription it stays.
+    (("mar", "c1", false, "fast", "1"), "{\"profile\":\"c2\"}", "mar c2 pinned 1 speed \"fast\" fast 1"),
+    // Picked again, it is among those that run it.
+    (("mar", "api", false, "fast", "1"), "{\"repick\":true}", "mar c1 pinned 0 speed \"fast\" fast 1"),
+    // Another runtime starts at its own speed, unless one is asked.
+    (("claude", "cc", false, "fast", "1"), "{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\"}", "mar c1 pinned 0 speed null fast null"),
+    (("claude", "cc", false, "", "0"), "{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true}", "mar c1 pinned 0 speed \"fast\" fast 1"),
+    (("claude", "cc", false, "fast", "1"), "{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\",\"fast\":false}", "mar c1 pinned 0 speed null fast 0"),
+    (("mar", "c1", false, "fast", "1"), "{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\"}", "claude cc pinned 0 speed null fast null"),
+  ] {
+    let (from, args, expected) = item
+    for peer in [false, true] {
+      mfc_chat(db, from.0, from.1, from.2, from.3, from.4)
+      match (if peer { (ways.peer)(sched_j(args)) } else { (ways.settings)(args) }) { Ok(_) => (); Err(e) => panic(args + ": " + e) }
+      sched_must(mfc_said(db) == expected, args + " from " + from.0 + " " + from.1 + ": " + mfc_said(db))
+    }
+  }
+  // Asked with an account that runs none, it is refused from another runtime too, the chat left on its own.
+  for from in [("mar", "c1"), ("claude", "cc")] {
+    mfc_chat(db, from.0, from.1, false, "", "0")
+    let before = mfc_row(db)
+    let args = "{\"runtime\":\"mar\",\"profile\":\"api\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true}"
+    match (ways.settings)(args) { Err(e) => sched_must(e == mfc_words("station.speed.fast_unavailable"), e); Ok(_) => panic("taken from " + from.0) }
+    sched_must(mfc_row(db) == before, "left as it was on " + from.0)
+  }
+  db.close()
+}
+
+test "mar fast: a preset's Fast, said with no speed, sets an open chat here and one another station asks about" (w : World) {
+  station_sys::set_world(w)
+  // (`c1` runs Fast by default, so one turned off by the preset has to be kept as turned off)
+  let (db, owner) = mfc_station("preset", fast=true)
+  let ways = mfc_ways(w, db, owner)
+  let preset = fn(more : String) -> Array[base_codec::Json] {
+    [sched_j("{\"id\":\"p1\",\"name\":\"Deep\",\"model\":{\"model\":\"" + MFC_MODEL + "\"," + more + "}}")]
+  }
+  let fast_on = "speed \"fast\" fast 1"
+  for item in [
+    ("\"runtime\":\"mar\",\"profile\":\"c1\",\"fast\":true", "mar c1 pinned 1 " + fast_on),
+    ("\"runtime\":\"mar\",\"fast\":true", "mar c1 pinned 0 " + fast_on),
+    ("\"runtime\":\"mar\",\"profile\":\"c1\",\"fast\":false", "mar c1 pinned 1 speed null fast 0"),
+    ("\"runtime\":\"mar\",\"fast\":false", "mar c1 pinned 0 speed null fast 0"),
+    // A speed the preset names comes before its Fast; one that names neither leaves the chat at its account's.
+    ("\"runtime\":\"mar\",\"profile\":\"c1\",\"fast\":false,\"speed\":\"fast\"", "mar c1 pinned 1 " + fast_on),
+    ("\"runtime\":\"mar\",\"profile\":\"c1\",\"fast\":true,\"speed\":\"standard\"", "mar c1 pinned 1 speed \"standard\" fast 0"),
+    ("\"runtime\":\"mar\",\"profile\":\"c1\"", "mar c1 pinned 1 speed null fast null"),
+    ("\"runtime\":\"mar\",\"profile\":\"api\"", "mar api pinned 1 speed null fast null"),
+    // Every runtime's preset is kept as it says, its Fast no speed of its own.
+    ("\"runtime\":\"codex\",\"profile\":\"c1\",\"fast\":true", "codex c1 pinned 1 speed null fast 1"),
+    ("\"runtime\":\"codex\",\"profile\":\"c1\",\"fast\":false", "codex c1 pinned 1 speed null fast 0"),
+  ] {
+    let (more, expected) = item
+    for from in [("mar", "c1", "standard", "0"), ("mar", "c1", "fast", "1"), ("codex", "c1", "fast", "1"), ("claude", "cc", "", "NULL")] {
+      let start = fn() -> Unit { mfc_chat(db, from.0, from.1, false, from.2, from.3) }
+      let told = fn(way : String) -> Unit { sched_must(mfc_said(db) == expected, way + " {" + more + "} from " + from.0 + " " + from.1 + ": " + mfc_said(db)) }
+      start()
+      match (ways.here)("{\"preset\":\"deep\"}", preset(more)) { Ok(_) => told("here"); Err(e) => panic("here {" + more + "}: " + e) }
+      // The opener expands its preset and sends the rest; one from before says the speed it lacks as null.
+      let change = match parse_change(sched_j("{\"preset\":\"p1\"}"), fn() -> Array[base_codec::Json] { preset(more) }) { Ok(Some(c)) => c; _ => panic("a preset") }
+      let sent = [change]
+      if base_codec::json_get(change, "speed").is_none() { sent.push(with_key(change, "speed", base_codec::json_null())) }
+      for c in sent {
+        start()
+        match (ways.peer)(c) { Ok(_) => told("peer " + base_codec::json_stringify(c)); Err(e) => panic("peer {" + more + "}: " + e) }
+      }
+    }
+  }
+  // Its account runs none: refused, whichever station asks, and the chat stays as it was.
+  for more in ["\"runtime\":\"mar\",\"profile\":\"api\",\"fast\":true", "\"runtime\":\"mar\",\"profile\":\"api\",\"speed\":\"fast\""] {
+    for from in [("mar", "c1", "standard", "0"), ("claude", "cc", "", "NULL")] {
+      mfc_chat(db, from.0, from.1, false, from.2, from.3)
+      let before = mfc_row(db)
+      let change = match parse_change(sched_j("{\"preset\":\"p1\"}"), fn() -> Array[base_codec::Json] { preset(more) }) { Ok(Some(c)) => c; _ => panic("a preset") }
+      for done in [(ways.here)("{\"preset\":\"p1\"}", preset(more)), (ways.peer)(change), (ways.peer)(with_key(change, "speed", prop(sched_j("{" + more + "}"), "speed")))] {
+        match done { Err(e) => sched_must(e == mfc_words("station.speed.fast_unavailable"), e); Ok(_) => panic("taken {" + more + "}: " + mfc_said(db)) }
+        sched_must(mfc_row(db) == before, "left as it was by {" + more + "}")
+      }
+    }
+  }
+  db.close()
+}
+
+test "mar fast: a chat let go of its pinned account picks one that runs it" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = mfc_station("unpin")
+  let ways = mfc_ways(w, db, owner)
+  // What the app sends as a person picks the automatic account and turns Fast on, after the provider was pinned.
+  let auto = "{\"profile\":null,\"model\":\"" + MFC_MODEL + "\",\"effort\":\"medium\",\"fast\":true}"
+  let on_c1 = "mar c1 pinned 0 speed \"fast\" fast 1"
+  for args in [auto, "{\"profile\":\"\",\"fast\":true}", "{\"profile\":null,\"speed\":\"fast\"}", "{\"profiles\":null,\"fast\":true}"] {
+    for preferred in ["", "api", "c1"] {
+      mfc_chat(db, "mar", "api", true, "", "0")
+      match configure_settings_db(Some(w), db, owner, "chat", sched_j(args), MFC_NOW, preferred_account=preferred) { Ok(_) => (); Err(e) => panic(args + " preferring " + preferred + ": " + e.message) }
+      sched_must(mfc_said(db) == on_c1, args + " preferring " + preferred + ": " + mfc_said(db))
+    }
+    mfc_chat(db, "mar", "api", true, "", "0")
+    match (ways.peer)(sched_j(args)) { Ok(_) => sched_must(mfc_said(db) == on_c1, "peer " + args + ": " + mfc_said(db)); Err(e) => panic("peer " + args + ": " + e) }
+  }
+  mfc_chat(db, "mar", "api", true, "", "0")
+  match (ways.here)("{\"preset\":\"p1\"}", [sched_j("{\"id\":\"p1\",\"name\":\"Deep\",\"model\":{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true}}")]) {
+    Ok(_) => sched_must(mfc_said(db) == on_c1, "a preset with no account: " + mfc_said(db))
+    Err(e) => panic("a preset with no account: " + e)
+  }
+  // The pin it had stands where nothing takes it away, whichever account the station would rather give.
+  for preferred in ["", "c1"] {
+    mfc_chat(db, "mar", "api", true, "", "0")
+    let before = mfc_row(db)
+    match configure_settings_db(Some(w), db, owner, "chat", sched_j("{\"fast\":true}"), MFC_NOW, preferred_account=preferred) {
+      Err(e) => sched_must(e.message == mfc_words("station.speed.fast_unavailable"), e.message)
+      Ok(_) => panic("a pinned chat was moved: " + mfc_said(db))
+    }
+    sched_must(mfc_row(db) == before, "the pinned chat is left as it was")
+  }
+  db.close()
+}
+
+test "mar fast: a chat let go of its pinned subscription picks one that runs Ultrafast" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = speed_failover_station("mar-fast-unpin-uf")
+  let _ = speed_session(db, "plain", "standard")
+  jno_must_run(db, "UPDATE sessions SET profile_pinned=1,profiles='[\"plain\"]' WHERE key='chat'", [])
+  let set = fn(args : String) -> Result[Unit, String] { match configure_settings_db(Some(w), db, owner, "chat", sched_j(args), SCHED_PLACE_T_NOW) { Ok(_) => Ok(()); Err(e) => Err(e.message) } }
+  match set("{\"speed\":\"ultrafast\"}") { Err(e) => sched_must(e.contains("does not support Ultrafast"), e); Ok(_) => panic("a pinned chat was moved") }
+  match set("{\"profile\":null,\"speed\":\"ultrafast\"}") { Ok(_) => (); Err(e) => panic(e) }
+  sched_must(text_column(cap_row(db), "profile") == "quick" && int_column(cap_row(db), "profile_pinned") == 0L, "picked again: " + mfc_said(db))
+  db.close()
+}
+
+test "mar fast: refused before anything is written where this station read a MAR too old for it" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = mfc_station("old", fast=true)
+  let ways = mfc_ways(w, db, owner)
+  let preset = [sched_j("{\"id\":\"p1\",\"name\":\"Deep\",\"model\":{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true}}")]
+  let change = match parse_change(sched_j("{\"preset\":\"p1\"}"), fn() -> Array[base_codec::Json] { preset }) { Ok(Some(c)) => c; _ => panic("a preset") }
+  let asks : Array[(String, () -> Result[Unit, String])] = [
+    ("settings fast", fn() -> Result[Unit, String] { (ways.settings)("{\"fast\":true}") }),
+    ("settings speed", fn() -> Result[Unit, String] { (ways.settings)("{\"speed\":\"fast\"}") }),
+    ("settings unpinned", fn() -> Result[Unit, String] { (ways.settings)("{\"profile\":null,\"model\":\"" + MFC_MODEL + "\",\"fast\":true}") }),
+    ("chat_configure", fn() -> Result[Unit, String] { (ways.here)("{\"chat\":\"self\",\"fast\":true}", []) }),
+    ("chat_configure preset", fn() -> Result[Unit, String] { (ways.here)("{\"preset\":\"p1\"}", preset) }),
+    ("another station", fn() -> Result[Unit, String] { (ways.peer)(sched_j("{\"fast\":true}")) }),
+    ("another station's preset", fn() -> Result[Unit, String] { (ways.peer)(change) }),
+  ]
+  // (read by this process, shown on the pages, refused): what the one before knew refuses nothing, as an update may just
+  // have replaced it.
+  for v in [("0.1.16", "0.1.16", true), ("0.1.9", "0.1.17", true), ("0.1.17", "0.1.16", false), ("0.2.0", "0.2.0", false), ("", "0.1.16", false), ("", "", false)] {
+    mfc_versions(owner.data, v.0, v.1, fn() -> Unit {
+      for a in asks {
+        for from in [("mar", "c1"), ("claude", "cc")] {
+          if from.0 == "claude" && !a.0.contains("preset") { continue }
+          mfc_chat(db, from.0, from.1, false, "", "NULL")
+          let before = mfc_row(db)
+          match (a.1)() {
+            Err(e) => sched_must(v.2 && e == mfc_words("station.mar.fastTooOld") && mfc_row(db) == before, a.0 + " at " + v.0 + ": " + e + " " + mfc_said(db))
+            Ok(_) => sched_must(!v.2 && mfc_said(db) == "mar c1 pinned 0 speed \"fast\" fast 1", a.0 + " at " + v.0 + ": " + mfc_said(db))
+          }
+        }
+      }
+    })
+  }
+  // On the old one: what asks for no Fast goes through as ever, a chat already set to it too.
+  mfc_versions(owner.data, "0.1.16", "0.1.16", fn() -> Unit {
+    for from in [("", "NULL"), ("fast", "1"), ("standard", "0")] {
+      let kept = "speed " + (if from.0 == "" { "null" } else { "\"" + from.0 + "\"" }) + " fast " + (if from.1 == "NULL" { "null" } else { from.1 })
+      for item in [
+        ("{\"effort\":\"high\"}", kept), ("{\"model\":\"" + MFC_MODEL + "\",\"effort\":\"low\"}", kept), ("{\"afresh\":true}", kept),
+        ("{\"fast\":false}", "speed null fast 0"), ("{\"speed\":\"standard\"}", "speed \"standard\" fast 0"), ("{\"fast\":null}", "speed null fast null"),
+      ] {
+        mfc_chat(db, "mar", "c1", false, from.0, from.1)
+        for done in [(ways.settings)(item.0), (ways.here)(if item.0.contains("afresh") { "{\"effort\":\"high\"}" } else { item.0 }, []), (ways.peer)(sched_j(item.0))] {
+          if done is Err(e) { panic(item.0 + " from " + from.0 + ": " + e) }
+        }
+        sched_must(mfc_said(db) == "mar c1 pinned 0 " + item.1, item.0 + " from " + from.0 + ": " + mfc_said(db))
+      }
+    }
+    // Every other runtime's Fast is its own.
+    mfc_chat(db, "claude", "cc", false, "", "NULL")
+    match (ways.settings)("{\"fast\":true}") { Ok(_) => sched_must(mfc_said(db) == "claude cc pinned 0 speed null fast 1", mfc_said(db)); Err(e) => panic(e) }
+    // The app says why in its reader's words, by a code of its own.
+    mfc_chat(db, "mar", "c1", false, "", "NULL")
+    let refusals : Array[OpenLocalErr] = []
+    sched_must(configure_settings_db(Some(w), db, owner, "chat", sched_j("{\"fast\":true}"), MFC_NOW, refusals~).is_err() && refusals.length() == 1, "one refusal, coded")
+    let told = open_err_reply(parity_words().in_lang("zh"), refusals[0])
+    sched_must(told.status == 400 && told.body.contains("station.mar.fastTooOld") && told.body.contains("MAR 太旧") && told.body.contains(MAR_FAST), told.body)
+  })
+  db.close()
+}
+
+test "mar fast: effort-only edit repeating same model and profile preserves Fast when account loses it" (w : World) {
+  station_sys::set_world(w)
+  let cfg = mfa_config(["c1"])
+  let (db, owner) = summary_station("edit-only-fast", cfg)
+  let changed = "{\"profiles\":[{\"id\":\"c1\",\"home\":\"homes/c1\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"mock-only\"},\"models\":[\"gpt-6.3-astra\"]}]}"
+  mfa_used(db, "c1", 0)
+  for opt in [("fast", "1"), ("", "1")] {
+    for send in ["effort", "model", "profile", "turnoff"] {
+      ds_write(owner.data + "/config.json", base_codec::json_stringify(cfg))
+      mfc_chat(db, "mar", "c1", true, opt.0, opt.1)
+      jno_must_run(db, "UPDATE sessions SET workspace=?1,cwd=?1 WHERE key='chat'", [base_codec::json_str(owner.data)])
+      ds_write(owner.data + "/config.json", changed)
+      let args = if send == "effort" { "{\"effort\":\"medium\"}" } else {
+        "{\"effort\":\"medium\",\"model\":\"gpt-6.3-astra\"" + (if send == "model" { "" } else { ",\"profile\":\"c1\"" }) + (if send == "turnoff" { ",\"fast\":false" } else { "" }) + "}"
+      }
+      let accepted = (mfc_ways(w, db, owner).settings)(args)
+      let row = cap_row(db)
+      let outcome = match plan(w, db, owner.data, owner.data + "/assets", 8080, "", row, None, true) {
+        Ok(_) => "allowed"
+        Err(e) => if e.contains("Fast") { "blocked" } else { e }
+      }
+      let tag = "speed=" + opt.0 + " send=" + send + " outcome=" + outcome + " row=" + mfc_said(db)
+      sched_must(accepted is Ok(_), "accepted " + tag)
+      if send == "turnoff" {
+        sched_must(outcome == "allowed" && mfc_said(db) == "mar c1 pinned 1 speed null fast 0", tag)
+      } else {
+        let want_speed = if opt.0 == "fast" { "\"fast\"" } else { "null" }
+        sched_must(outcome == "blocked" && mfc_said(db) == "mar c1 pinned 1 speed " + want_speed + " fast 1" && text_column(row, "effort") == "medium", tag)
+      }
+    }
+  }
+  db.close()
+}
+
+test "mar fast: effort-only edit repeating same model keeps Fast when unpinned account is removed, and order-only subset repeat is unchanged" (w : World) {
+  station_sys::set_world(w)
+  let cfg = mfa_config(["c1", "api"])
+  let (db, owner) = summary_station("edit-auto-missing", cfg)
+  let only_api = base_codec::json_stringify(mfa_config(["api"]))
+  let with_c2 = base_codec::json_stringify(mfa_config(["c2", "api"]))
+  mfa_used(db, "api", 0)
+  mfa_used(db, "c1", 0)
+  mfa_used(db, "c2", 0)
+  for opt in [("fast", "1"), ("", "1")] {
+    for send in ["effort", "model", "off-automatic", "turnoff"] {
+      ds_write(owner.data + "/config.json", base_codec::json_stringify(cfg))
+      mfc_chat(db, "mar", "c1", false, opt.0, opt.1)
+      jno_must_run(db, "UPDATE sessions SET workspace=?1,cwd=?1 WHERE key='chat'", [base_codec::json_str(owner.data)])
+      ds_write(owner.data + "/config.json", only_api)
+      let args = if send == "effort" { "{\"effort\":\"medium\"}" } else {
+        "{\"effort\":\"medium\",\"model\":\"gpt-6.3-astra\"" + (if send == "model" || send == "off-automatic" { "" } else { ",\"profile\":\"api\"" }) + (if send == "turnoff" || send == "off-automatic" { ",\"fast\":false" } else { "" }) + "}"
+      }
+      let accepted = (mfc_ways(w, db, owner).settings)(args)
+      let row = cap_row(db)
+      let outcome = match plan(w, db, owner.data, owner.data + "/assets", 8080, "", row, None, true) {
+        Ok(_) => "allowed"
+        Err(e) => if e.contains("Fast") { "blocked" } else { e }
+      }
+      let tag = "missing speed=" + opt.0 + " send=" + send + " outcome=" + outcome + " row=" + mfc_said(db)
+      sched_must(accepted is Ok(_), "accepted " + tag)
+      if send == "effort" || send == "model" {
+        let want_speed = if opt.0 == "fast" { "\"fast\"" } else { "null" }
+        sched_must(outcome != "allowed" && mfc_said(db) == "mar c1 pinned 0 speed " + want_speed + " fast 1" && text_column(row, "effort") == "medium", tag)
+      } else {
+        let want_pin = if send == "turnoff" { "1" } else { "0" }
+        sched_must(outcome == "allowed" && mfc_said(db) == "mar api pinned " + want_pin + " speed null fast 0", tag)
+      }
+    }
+    // When another eligible subscription c2 is available, repeating model moves to c2 and keeps Fast.
+    ds_write(owner.data + "/config.json", with_c2)
+    mfc_chat(db, "mar", "c1", false, opt.0, opt.1)
+    jno_must_run(db, "UPDATE sessions SET workspace=?1,cwd=?1 WHERE key='chat'", [base_codec::json_str(owner.data)])
+    let moved = (mfc_ways(w, db, owner).settings)("{\"effort\":\"medium\",\"model\":\"gpt-6.3-astra\"}")
+    let want_speed = if opt.0 == "fast" { "\"fast\"" } else { "null" }
+    sched_must(moved is Ok(_) && mfc_said(db) == "mar c2 pinned 0 speed " + want_speed + " fast 1", "fallback to c2: " + mfc_said(db))
+  }
+  // Reversed-order subset repeat is treated as unchanged and preserves Fast when accounts lost Fast.
+  let two_api = "{\"profiles\":[{\"id\":\"c1\",\"home\":\"homes/c1\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"mock-only\"},\"models\":[\"gpt-6.3-astra\"]},{\"id\":\"c2\",\"home\":\"homes/c2\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"mock-only\"},\"models\":[\"gpt-6.3-astra\"]}]}"
+  ds_write(owner.data + "/config.json", two_api)
+  mfc_chat(db, "mar", "c1", false, "fast", "1")
+  jno_must_run(db, "UPDATE sessions SET profiles='[\"c1\",\"c2\"]',workspace=?1,cwd=?1 WHERE key='chat'", [base_codec::json_str(owner.data)])
+  let reordered = (mfc_ways(w, db, owner).settings)("{\"effort\":\"medium\",\"model\":\"gpt-6.3-astra\",\"profiles\":[\"c2\",\"c1\"]}")
+  sched_must(reordered is Ok(_) && mfc_said(db) == "mar c1 pinned 0 speed \"fast\" fast 1", "reordered subset keeps Fast: " + mfc_said(db))
+  db.close()
+}
+
+test "mar fast: implicit runtime inference honors runtimeOrder, keeps pinned/pool on move, and skips disabled MAR or API profiles" (w : World) {
+  station_sys::set_world(w)
+  let mk_cfg = fn(profiles_json : String) -> base_codec::Json {
+    sched_j("{\"profiles\":[" + profiles_json + "]}")
+  }
+  let sub_ord = fn(id : String, extra : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"codex\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + MFC_MODEL + "\"]" + extra + "}"
+  }
+  let api_ord = fn(id : String, extra : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openai\",\"key\":\"sk-made-up\"},\"models\":[\"" + MFC_MODEL + "\"]" + extra + "}"
+  }
+  let claude_p = "{\"id\":\"cc\",\"name\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}"
+
+  // 1) Subscription preferring MAR: omitted runtime with speed="fast" or fast:true moves codex -> mar
+  //    and preserves single pinned account (keep_pinned_on_move) and multi-account pool (keep_pool_on_move).
+  let cfg_pref = mk_cfg(
+    sub_ord("c1", ",\"runtimeOrder\":[\"mar\",\"codex\"]") + "," +
+    sub_ord("c2", ",\"runtimeOrder\":[\"mar\",\"codex\"]") + "," +
+    api_ord("api", ",\"runtimeOrder\":[\"mar\",\"codex\"]") + "," + claude_p,
+  )
+  let (db1, owner1) = summary_station("mar-fast-rt-order", cfg_pref)
+  for id in ["c1", "c2", "api"] { fo_set_status(db1, id, ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", id), ccpp_quota_ok(MFC_NOW, 0, 0)) }
+  fo_set_status(db1, "c2", ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", "c2"), ccpp_quota_ok(MFC_NOW, 60, 60))
+  fo_set_status(db1, "cc", ccpp_check_ok(MFC_NOW, "[\"claude-opus-5-6\"]", "cc"), ccpp_quota_ok(MFC_NOW, 0, 0))
+  let ways1 = mfc_ways(w, db1, owner1)
+  for args in ["{\"model\":\"" + MFC_MODEL + "\",\"speed\":\"fast\"}", "{\"model\":\"" + MFC_MODEL + "\",\"fast\":true}"] {
+    // Pinned c2 on codex -> moves to mar, keeps c2 pinned.
+    mfc_chat(db1, "codex", "c2", true, "", "NULL")
+    match (ways1.here)(args, []) { Ok(_) => (); Err(e) => panic("pinned move " + args + ": " + e) }
+    sched_must(mfc_said(db1) == "mar c2 pinned 1 speed \"fast\" fast 1", "pinned move " + args + ": " + mfc_said(db1))
+    // Multi-account pool ["c1","c2"] on codex -> moves to mar, preserves pool.
+    mfc_chat(db1, "codex", "c1", false, "", "NULL")
+    jno_must_run(db1, "UPDATE sessions SET profiles='[\"c1\",\"c2\"]' WHERE key='chat'", [])
+    match (ways1.here)(args, []) { Ok(_) => (); Err(e) => panic("pool move " + args + ": " + e) }
+    let row = cap_row(db1)
+    sched_must(mfc_said_of(row) == "mar c1 pinned 0 speed \"fast\" fast 1" && text_column(row, "profiles") == "[\"c1\",\"c2\"]", "pool move " + args + ": " + mfc_said_of(row) + " profiles=" + text_column(row, "profiles"))
+  }
+  // Switching explicitly to API profile preferring MAR: Fast (speed & bool) skips MAR -> codex; Standard honors MAR.
+  for args in ["{\"profile\":\"api\",\"model\":\"" + MFC_MODEL + "\",\"speed\":\"fast\"}", "{\"profile\":\"api\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true}"] {
+    mfc_chat(db1, "claude", "cc", false, "", "NULL")
+    match (ways1.here)(args, []) { Ok(_) => (); Err(e) => panic("api fast " + args + ": " + e) }
+    sched_must(text_column(cap_row(db1), "runtime") == "codex" && text_column(cap_row(db1), "profile") == "api", "api fast skips MAR " + args + ": " + mfc_said(db1))
+  }
+  mfc_chat(db1, "claude", "cc", false, "", "NULL")
+  match (ways1.here)("{\"profile\":\"api\",\"model\":\"" + MFC_MODEL + "\",\"speed\":\"standard\"}", []) { Ok(_) => (); Err(e) => panic("api standard: " + e) }
+  sched_must(mfc_said(db1) == "mar api pinned 1 speed \"standard\" fast 0", "api standard honors MAR: " + mfc_said(db1))
+  db1.close()
+
+  // 2) Subscription with disabledRuntimes:["mar"]: omits marFast in profile_view_with even with mar_fast=true
+  //    (whereas enabled MAR sets marFast=true), and never infers MAR.
+  let p_en = sched_j(sub_ord("c1", ",\"runtimeOrder\":[\"mar\",\"codex\"]"))
+  let view_en = profile_view_with(
+    "/tmp/data", p_en, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(),
+    [], None, Some("w1"), fn(_) { Err("none") }, fn(_) { false }, mar_fast=true,
+  )
+  sched_must(prop(view_en, "marFast") is Bool(true), "enabled MAR with mar_fast=true must expose marFast: " + base_codec::json_stringify(view_en))
+  let p_dis = sched_j(sub_ord("c1", ",\"disabledRuntimes\":[\"mar\"],\"runtimeOrder\":[\"mar\",\"codex\"]"))
+  let view_dis = profile_view_with(
+    "/tmp/data", p_dis, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(),
+    [], None, Some("w1"), fn(_) { Err("none") }, fn(_) { false }, mar_fast=true,
+  )
+  sched_must(!(prop(view_dis, "marFast") is Bool(true)), "disabled MAR with mar_fast=true must omit marFast: " + base_codec::json_stringify(view_dis))
+  let cfg_dis = mk_cfg(sub_ord("c1", ",\"disabledRuntimes\":[\"mar\"],\"runtimeOrder\":[\"mar\",\"codex\"]") + "," + claude_p)
+  let (db2, owner2) = summary_station("mar-fast-rt-disabled", cfg_dis)
+  fo_set_status(db2, "c1", ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", "c1"), ccpp_quota_ok(MFC_NOW, 0, 0))
+  fo_set_status(db2, "cc", ccpp_check_ok(MFC_NOW, "[\"claude-opus-5-6\"]", "cc"), ccpp_quota_ok(MFC_NOW, 0, 0))
+  let ways2 = mfc_ways(w, db2, owner2)
+  for args in ["{\"model\":\"" + MFC_MODEL + "\",\"speed\":\"fast\"}", "{\"model\":\"" + MFC_MODEL + "\",\"fast\":true}", "{\"model\":\"" + MFC_MODEL + "\",\"speed\":\"standard\"}"] {
+    mfc_chat(db2, "claude", "cc", false, "", "NULL")
+    match (ways2.here)(args, []) { Ok(_) => (); Err(e) => panic("disabled mar " + args + ": " + e) }
+    sched_must(text_column(cap_row(db2), "runtime") == "codex", "disabled mar picks codex " + args + ": " + mfc_said(db2))
+  }
+  db2.close()
+
+  // 3) App /settings repeating the same model on speed/effort-only edits keeps runtime and runtime_session_id
+  //    across runtimeOrder (mar/codex/auto), 0.1.17 & 0.1.16, and pinned/pool/unpinned chats.
+  for rule in ["mar", "codex", "auto"] {
+    let order = if rule == "codex" { ",\"runtimeOrder\":[\"codex\",\"mar\"]" } else if rule == "mar" { ",\"runtimeOrder\":[\"mar\",\"codex\"]" } else { "" }
+    let cfg_hold = mk_cfg(sub_ord("c1", order) + "," + sub_ord("c2", order))
+    let (dbh, ownerh) = summary_station("mar-fast-hold-" + rule, cfg_hold)
+    for id in ["c1", "c2"] { fo_set_status(dbh, id, ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", id), ccpp_quota_ok(MFC_NOW, 0, 0)) }
+    let waysh = mfc_ways(w, dbh, ownerh)
+    for ver in ["0.1.17", "0.1.16"] {
+      mfc_versions(ownerh.data, ver, ver, fn() -> Unit {
+        for prev in ["mar", "codex"] {
+          for lim in ["one", "two", "all"] {
+            for sp in ["fast", "standard"] {
+              mfc_chat(dbh, prev, "c1", lim == "one", "", "NULL")
+              if lim == "two" { jno_must_run(dbh, "UPDATE sessions SET profiles='[\"c1\",\"c2\"]' WHERE key='chat'", []) }
+              jno_must_run(dbh, "UPDATE sessions SET runtime_session_id='existing-run' WHERE key='chat'", [])
+              let f = if sp == "fast" { "true" } else { "false" }
+              let res = (waysh.settings)("{\"model\":\"" + MFC_MODEL + "\",\"effort\":\"medium\",\"speed\":\"" + sp + "\",\"fast\":" + f + "}")
+              let row = cap_row(dbh)
+              let tag = "HOLD " + rule + " " + ver + " " + prev + " " + lim + " " + sp + " row=" + mfc_said_of(row) + " rsid=" + text_column(row, "runtime_session_id")
+              sched_must(text_column(row, "runtime") == prev && text_column(row, "runtime_session_id") == "existing-run", tag)
+              if prev == "mar" && ver == "0.1.16" && sp == "fast" {
+                sched_must(res.is_err(), "0.1.16 mar fast must refuse without switching runtime: " + tag)
+              } else {
+                sched_must(res.is_ok(), "must succeed keeping runtime: " + tag)
+              }
+            }
+          }
+        }
+      })
+    }
+    dbh.close()
+  }
+
+  // 4) COST & NIL:
+  //    - Subscription -> API on MAR Fast chat: repeating same model + effort (settings/tool/peer) keeps MAR Fast blocked (never switches to Codex/allows API).
+  //    - speed:null + fast:true matches absent speed + fast:true during inference across tool & peer (API or 0.1.16 preferring MAR -> Codex; 0.1.17 sub -> MAR; explicit speed:"standard" still wins).
+  for rule in ["mar", "codex", "auto"] {
+    let order = if rule == "mar" { ",\"runtimeOrder\":[\"mar\",\"codex\"]" } else if rule == "codex" { ",\"runtimeOrder\":[\"codex\",\"mar\"]" } else { "" }
+    let cfg_s = mk_cfg(sub_ord("c1", order) + "," + claude_p)
+    let cfg_a = mk_cfg(api_ord("c1", order) + "," + claude_p)
+    let (dbc, ownerc) = summary_station("mar-fast-cost-nil-" + rule, cfg_s)
+    mfa_used(dbc, "c1", 0)
+    fo_set_status(dbc, "cc", ccpp_check_ok(MFC_NOW, "[\"claude-opus-5-6\"]", "cc"), ccpp_quota_ok(MFC_NOW, 0, 0))
+    let waysc = mfc_ways(w, dbc, ownerc)
+    for pin in [true, false] {
+      for opt in ["fast", ""] {
+        for send in ["effort", "model", "turnoff"] {
+          for way in ["settings", "tool", "peer"] {
+            ds_write(ownerc.data + "/config.json", base_codec::json_stringify(cfg_s))
+            mfc_chat(dbc, "mar", "c1", pin, opt, "1")
+            jno_must_run(dbc, "UPDATE sessions SET workspace=?1,cwd=?1 WHERE key='chat'", [base_codec::json_str(ownerc.data)])
+            ds_write(ownerc.data + "/config.json", base_codec::json_stringify(cfg_a))
+            let args = if send == "effort" { "{\"effort\":\"medium\"}" } else {
+              "{\"effort\":\"medium\",\"model\":\"" + MFC_MODEL + "\"" + (if send == "turnoff" { ",\"fast\":false" } else { "" }) + "}"
+            }
+            let accepted = if way == "tool" { (waysc.here)(args, []) } else if way == "peer" { (waysc.peer)(sched_j(args)) } else { (waysc.settings)(args) }
+            let row = cap_row(dbc)
+            let outcome = match plan(w, dbc, ownerc.data, ownerc.data + "/assets", 8080, "", row, None, true) {
+              Ok(_) => "allowed"
+              Err(e) => if e.contains("Fast") { "blocked" } else { e }
+            }
+            let tag = "COST " + rule + " pin=" + pin.to_string() + " opt=" + opt + " send=" + send + " way=" + way + " row=" + mfc_said_of(row) + " out=" + outcome
+            sched_must(accepted is Ok(_) && text_column(row, "runtime") == "mar", tag)
+            if send == "turnoff" {
+              sched_must(outcome == "allowed" && row_flag(row, "fast") == Some(false), tag)
+            } else {
+              sched_must(outcome == "blocked" && row_flag(row, "fast") == Some(true), tag)
+            }
+          }
+        }
+      }
+    }
+    for kind in ["api", "sub"] {
+      ds_write(ownerc.data + "/config.json", base_codec::json_stringify(if kind == "api" { cfg_a } else { cfg_s }))
+      for ver in ["0.1.16", "0.1.17"] {
+        mfc_versions(ownerc.data, ver, ver, fn() -> Unit {
+          for way in ["tool", "peer"] {
+            for s in ["absent", "null", "fast", "standard"] {
+              mfc_chat(dbc, "claude", "cc", false, "", "NULL")
+              let frag = if s == "absent" { "" } else if s == "null" { ",\"speed\":null" } else { ",\"speed\":\"" + s + "\"" }
+              let args = "{\"profile\":\"c1\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true" + frag + "}"
+              let rc = if way == "tool" { (waysc.here)(args, []) } else { (waysc.peer)(sched_j(args)) }
+              let row = cap_row(dbc)
+              let tag = "NIL " + rule + " " + kind + " " + ver + " " + way + " " + s + " row=" + mfc_said_of(row)
+              sched_must(rc is Ok(_), tag)
+              let want_rt = if rule == "mar" && (s == "standard" || (kind == "sub" && ver == "0.1.17")) { "mar" } else { "codex" }
+              sched_must(text_column(row, "runtime") == want_rt, tag + " want=" + want_rt)
+            }
+          }
+        })
+      }
+    }
+    dbc.close()
+  }
+
+  // 5) Two API profiles with no runtimeOrder: Fast omits MAR from ambiguous candidates and picks codex directly.
+  let cfg_two_api = mk_cfg(api_ord("a1", "") + "," + api_ord("a2", "") + "," + claude_p)
+  let (db3, owner3) = summary_station("mar-fast-two-api", cfg_two_api)
+  for id in ["a1", "a2"] { fo_set_status(db3, id, ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", id), ccpp_quota_ok(MFC_NOW, 0, 0)) }
+  fo_set_status(db3, "cc", ccpp_check_ok(MFC_NOW, "[\"claude-opus-5-6\"]", "cc"), ccpp_quota_ok(MFC_NOW, 0, 0))
+  let ways3 = mfc_ways(w, db3, owner3)
+  for args in ["{\"model\":\"" + MFC_MODEL + "\",\"speed\":\"fast\"}", "{\"model\":\"" + MFC_MODEL + "\",\"fast\":true}"] {
+    mfc_chat(db3, "claude", "cc", false, "", "NULL")
+    match (ways3.here)(args, []) { Ok(_) => (); Err(e) => panic("two api fast " + args + ": " + e) }
+    sched_must(text_column(cap_row(db3), "runtime") == "codex", "two api fast picks codex " + args + ": " + mfc_said(db3))
+  }
+  db3.close()
+}
+
+test "mar fast: unified runtime re-inference holds runtime across settings, tool, and peer under enforce policy and pool updates" (w : World) {
+  let mk_cfg = fn(profiles_json : String) -> base_codec::Json {
+    sched_j("{\"profiles\":[" + profiles_json + "]}")
+  }
+  let sub_ord = fn(id : String, extra : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"codex\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + MFC_MODEL + "\"]" + extra + "}"
+  }
+  let api_ord = fn(id : String, extra : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openai\",\"key\":\"sk-made-up\"},\"models\":[\"" + MFC_MODEL + "\"]" + extra + "}"
+  }
+  // 1) PLAIN + POLICY (enforce): repeating same model + effort (no runtime/account/speed) across settings,
+  //    tool_model_change -> submit_model_rpc, and try_peer_model_change MUST keep current runtime, session ID, and Fast.
+  for rule in ["mar", "codex"] {
+    let order = if rule == "mar" { ",\"runtimeOrder\":[\"mar\",\"codex\"]" } else { ",\"runtimeOrder\":[\"codex\",\"mar\"]" }
+    let cfg_sub = mk_cfg(sub_ord("c1", order))
+    let cfg_api = mk_cfg(api_ord("c1", order))
+    let (d, o) = summary_station("b15-plain-" + rule, cfg_sub)
+    fo_set_status(d, "c1", ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", "c1"), ccpp_quota_ok(MFC_NOW, 0, 0))
+    let ways = mfc_ways(w, d, o)
+    for current in ["mar", "codex"] {
+      for sp in ["fast", ""] {
+        for pin in [true, false] {
+          for way in ["settings", "tool", "peer"] {
+            mfc_chat(d, current, "c1", pin, sp, "1")
+            jno_must_run(d, "UPDATE sessions SET runtime_session_id='existing-run' WHERE key='chat'", [])
+            ds_write(o.data + "/config.json", base_codec::json_stringify(cfg_sub))
+            let args = "{\"effort\":\"medium\",\"model\":\"" + MFC_MODEL + "\"}"
+            let rc = if way == "tool" { (ways.here)(args, []) } else if way == "peer" { (ways.peer)(sched_j(args)) } else { (ways.settings)(args) }
+            sched_must(rc is Ok(_), "PLAIN repeat ok " + rule + "/" + current + "/" + sp + "/" + way)
+            let row = cap_row(d)
+            sched_must(text_column(row, "runtime") == current && text_column(row, "runtime_session_id") == "existing-run" && row_flag(row, "fast") == Some(true), "PLAIN repeat held runtime+fast: " + mfc_said_of(row))
+          }
+        }
+      }
+    }
+    d.close()
+
+    // Enforce policy path: tool_model_change -> submit_model_rpc, try_peer_model_change, settings_submit.
+    let dir = hs_dir("b15-policy-" + rule)
+    hs_config(dir, false, false)
+    let db_store = hs_store(dir)
+    let db = db_store.db
+    let owner = hs_owner(dir)
+    let eng = r2_test_engine(dir, owner.events)
+    let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("pool") }
+    let cloud = read_cloud_doc(w, dir)
+    let policy = sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[]}")
+    sched_must(sched_policy_merge(db, "ws1", policy).is_ok(), "policy")
+    fo_set_status(db, "c1", ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", "c1"), ccpp_quota_ok(MFC_NOW, 0, 0))
+    let mut counter = 0
+    scope(w, fn(s : Scope) -> Unit {
+      for current in ["mar", "codex"] {
+        for kind in ["sub", "api"] {
+          for sp in ["fast", ""] {
+            for way in ["settings", "tool", "peer"] {
+              counter += 1
+              let key = "chat:c-b15-" + counter.to_string()
+              let _ = csh_chat_seed_native(db, dir, key, "ws1", 1)
+              jno_must_run(db, "UPDATE sessions SET runtime=?1,profile='c1',profile_pinned=0,profiles=NULL,model=?2,speed=?3,fast=1,runtime_session_id='existing-run',effort='low' WHERE key=?4", [base_codec::json_str(current), base_codec::json_str(MFC_MODEL), nullable_text(sp), base_codec::json_str(key)])
+              ds_write(dir + "/config.json", base_codec::json_stringify(if kind == "api" { cfg_api } else { cfg_sub }))
+              let c = sched_j("{\"effort\":\"medium\",\"model\":\"" + MFC_MODEL + "\"}")
+              let ch : Channel[host_http::Reply] = Channel::new(1)
+              if way == "tool" {
+                let asked = with_key(c, "chat", base_codec::json_str("self"))
+                match tool_model_change(w, db, owner, cloud, Some("ws1"), key, asked) {
+                  Some((k, x)) => {
+                    let submit = fn(active_scope : Scope, sess : String, change : base_codec::Json, by : String, dest : SettingsDestination) -> Option[host_http::Reply] {
+                      settings_submit(w, active_scope, eng, db, owner, sess, change, by, dest)
+                    }
+                    let _ = submit_model_rpc(s, submit, k, x, key, host_http::Pending::waiting(ch), "42")
+                  }
+                  None => panic("expected tool_model_change")
+                }
+              } else if way == "peer" {
+                let ask = base_codec::json_obj([("chat", base_codec::json_str(key)), ("change", c)])
+                let req = host_mesh::PeerRequest::local("ws1", "st3", base_codec::json_stringify(ask), host_mesh::PlaneInbox::new())
+                sched_must(try_peer_model_change(w, s, eng, db, owner, cloud, "ws1", req, ask), "peer handled")
+              } else {
+                let _ = settings_submit(w, s, eng, db, owner, key, c, "local", LocalSettings(host_http::Pending::waiting(ch)))
+              }
+              sched_must(model_pool_take(pool).is_none(), "POLICY repeat must stay local without handoff: " + rule + "/" + current + "/" + kind + "/" + way)
+              let row = hs_row(db, key)
+              sched_must(text_column(row, "runtime") == current && text_column(row, "runtime_session_id") == "existing-run" && row_flag(row, "fast") == Some(true) && text_column(row, "effort") == "medium", "POLICY repeat held runtime+fast+effort: " + mfc_said_of(row))
+            }
+          }
+        }
+      }
+    })
+    eng.close()
+    db_store.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+
+  // 2) HOLD: 2-account pool sending App's {"profile":null,"profiles":["c1","c2"]} or permuted ["c2","c1"]
+  //    keeps runtime, session ID, and pool; explicit {"profile":null} alone still clears and allows re-inference.
+  for rule in ["mar", "codex"] {
+    let order = if rule == "codex" { ",\"runtimeOrder\":[\"codex\",\"mar\"]" } else { ",\"runtimeOrder\":[\"mar\",\"codex\"]" }
+    let cfg = mk_cfg(sub_ord("c1", order) + "," + sub_ord("c2", order))
+    let (db, owner) = summary_station("b15-hold-" + rule, cfg)
+    for id in ["c1", "c2"] { fo_set_status(db, id, ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", id), ccpp_quota_ok(MFC_NOW, 0, 0)) }
+    let ways = mfc_ways(w, db, owner)
+    mfc_versions(owner.data, "0.1.17", "0.1.17", fn() -> Unit {
+      for prev in ["mar", "codex"] {
+        for sp in [("fast", "true"), ("standard", "false")] {
+          for scope_fields in ["\"profile\":null,\"profiles\":[\"c1\",\"c2\"],", "\"profile\":null,\"profiles\":[\"c2\",\"c1\"],"] {
+            mfc_chat(db, prev, "c1", false, "", "NULL")
+            jno_must_run(db, "UPDATE sessions SET profiles='[\"c1\",\"c2\"]',runtime_session_id='existing-run' WHERE key='chat'", [])
+            let raw = "{\"model\":\"" + MFC_MODEL + "\",\"effort\":\"medium\"," + scope_fields + "\"speed\":\"" + sp.0 + "\",\"fast\":" + sp.1 + "}"
+            sched_must((ways.settings)(raw) is Ok(_), "HOLD same-pool ok")
+            let row = cap_row(db)
+            sched_must(text_column(row, "runtime") == prev && text_column(row, "runtime_session_id") == "existing-run" && text_column(row, "speed") == sp.0, "HOLD sameNull/permute kept runtime: " + mfc_said_of(row))
+          }
+          // Explicit clear {"profile":null} (no profiles) still counts as an account change.
+          mfc_chat(db, prev, "c1", false, "", "NULL")
+          jno_must_run(db, "UPDATE sessions SET profiles='[\"c1\",\"c2\"]',runtime_session_id='existing-run' WHERE key='chat'", [])
+          let clear_raw = "{\"model\":\"" + MFC_MODEL + "\",\"effort\":\"medium\",\"profile\":null,\"speed\":\"" + sp.0 + "\",\"fast\":" + sp.1 + "}"
+          sched_must((ways.settings)(clear_raw) is Ok(_), "HOLD explicit clear ok")
+          sched_must(text_column(cap_row(db), "profiles") == "", "HOLD explicit clear wiped profiles")
+        }
+      }
+    })
+    db.close()
+  }
+}
+
+test "mar fast: kept_row_fast_on preserves explicit speed intent across switch_session_runtime, failover, tier_apply_connect, and cmft_set_runtime" (w : World) {
+  station_sys::set_world(w)
+  // 1) All 4 local runtime-switch paths × 2 account defaults × 9 (speed, fast) combinations + ultrafast on MAR.
+  for initial in [true, false] {
+    let (db, owner) = mfc_station("b16-switch-" + initial.to_string(), fast=initial)
+    let one = values(prop(mfc_config(initial), "profiles"))[0]
+    let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([one])), ("disabledRuntimes", sched_j("[\"codex\"]"))])
+    ds_write(owner.data + "/config.json", base_codec::json_stringify(cfg))
+    mfc_versions(owner.data, "0.1.17", "0.1.17", fn() -> Unit {
+      for way in ["normal", "direct", "tier", "cmft"] {
+        for case_s in [
+          ("standard", "NULL", "standard", Some(false)),
+          ("standard", "1", "standard", Some(false)),
+          ("standard", "0", "standard", Some(false)),
+          ("", "0", "standard", Some(false)),
+          ("", "NULL", if initial { "priority" } else { "standard" }, None),
+          ("", "1", "priority", Some(true)),
+          ("fast", "NULL", "priority", Some(true)),
+          ("fast", "0", "priority", Some(true)),
+          ("fast", "1", "priority", Some(true)),
+          ("ultrafast", "1", if initial { "priority" } else { "standard" }, None),
+        ] {
+          mfc_chat(db, "codex", "c2", false, case_s.0, case_s.1)
+          let row = cap_row(db)
+          let changed = match way {
+            "normal" => {
+              let (rt, id) = maybe_failover_before_turn_with_config(None, db, owner, cfg, Some("w1"), MFC_NOW, row, "chat", "codex", "c2", false)
+              rt == "mar" && id == "c1"
+            }
+            "direct" => switch_session_runtime(db, cfg, "chat", row, "mar", "c1", MFC_NOW) is Ok(1)
+            "tier" => tier_apply_connect(db, row, InboundRun::{ runtime: "mar", profile: "c1", profiles: base_codec::json_null(), pinned: false, model: Some(MFC_MODEL), effort: base_codec::json_null() }, cfg~)
+            _ => cmft_set_runtime(db, "chat", row, CmftPick::{ runtime: "mar", profile: "c1", model: Some(MFC_MODEL), pinned: false, profiles: None }, None, MFC_NOW, cfg~) is Ok(_)
+          }
+          if way == "normal" && case_s.0 == "ultrafast" {
+            // Normal failover intentionally does not move a Codex Ultrafast chat onto MAR (which cannot run Ultrafast).
+            sched_must(!changed, "normal failover keeps ultrafast off MAR")
+            continue
+          }
+          sched_must(changed, "switch succeeded: " + way + " " + case_s.0 + "/" + case_s.1)
+          let after = cap_row(db)
+          let got_fast = row_flag(after, "fast")
+          let setup = mfw_setup(true, optional(text_column(after, "speed")), got_fast, initial)
+          let tier = optional(field(prop(mar_json(setup), "execution"), "service_tier")).unwrap_or("standard")
+          let desc = way + " init=" + initial.to_string() + " in=" + case_s.0 + "/" + case_s.1 + " stored=" + mfc_said_of(after) + " tier=" + tier
+          sched_must(got_fast == case_s.3 && tier == case_s.2, desc)
+        }
+      }
+    })
+    db.close()
+  }
+  // 2) Ineligible MAR API account: explicit Fast is dropped to None (never upgraded), explicit Standard stays Some(false).
+  let api_cfg = sched_j("{\"profiles\":[{\"id\":\"api\",\"name\":\"api\",\"home\":\"homes/api\",\"runtime\":\"codex\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openai\",\"key\":\"sk-made-up\"},\"models\":[\"" + MFC_MODEL + "\"]}],\"disabledRuntimes\":[\"codex\"]}")
+  let (db_api, _) = summary_station("b16-switch-api", api_cfg)
+  for case_s in [("fast", "NULL", None), ("fast", "1", None), ("standard", "NULL", Some(false)), ("standard", "1", Some(false))] {
+    mfc_chat(db_api, "codex", "c2", false, case_s.0, case_s.1)
+    let row = cap_row(db_api)
+    sched_must(switch_session_runtime(db_api, api_cfg, "chat", row, "mar", "api", MFC_NOW) is Ok(1), "api switch ok")
+    sched_must(row_flag(cap_row(db_api), "fast") == case_s.2, "api switch fast: " + case_s.0 + "/" + case_s.1 + " -> " + mfc_said(db_api))
+  }
+  db_api.close()
+}
+
+test "mar fast: disabled MAR still allows Standard or effort-only edits, and account-only edits keep runtime and deduplicate profiles" (w : World) {
+  station_sys::set_world(w)
+  // 1) Disabled MAR on pinned c1: App-shaped same-model fast:false (including with saved effort="persistent") and
+  //    effort-only edits succeed keeping pin/runtime/session ID; newly supplied invalid effort and fast:true still refuse.
+  let en_cfg = sched_j("{\"profiles\":[{\"id\":\"c1\",\"name\":\"c1\",\"home\":\"homes/c1\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + MFC_MODEL + "\"]}]} ")
+  let dis_cfg = sched_j("{\"profiles\":[{\"id\":\"c1\",\"name\":\"c1\",\"home\":\"homes/c1\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + MFC_MODEL + "\"],\"disabledRuntimes\":[\"mar\"]}]} ")
+  let (db_dis, owner_dis) = summary_station("b17-disabled-mar", en_cfg)
+  let check_persistent = "{\"ok\":true,\"checkedAt\":" + MFC_NOW.to_string() + ",\"models\":[\"" + MFC_MODEL + "\"],\"account\":\"c1\",\"modelEfforts\":{\"mar\":{\"" + MFC_MODEL + "\":[\"low\",\"medium\",\"high\",\"persistent\"]}}}"
+  fo_set_status(db_dis, "c1", check_persistent, ccpp_quota_ok(MFC_NOW, 0, 0))
+  let ways_dis = mfc_ways(w, db_dis, owner_dis)
+  mfc_versions(owner_dis.data, "0.1.17", "0.1.17", fn() -> Unit {
+    // While MAR is enabled, select effort="persistent" + Fast on pinned c1.
+    mfc_chat(db_dis, "mar", "c1", true, "fast", "1")
+    jno_must_run(db_dis, "UPDATE sessions SET runtime_session_id='existing-run',effort='medium' WHERE key='chat'", [])
+    sched_must((ways_dis.settings)("{\"model\":\"" + MFC_MODEL + "\",\"effort\":\"persistent\"}") is Ok(_), "enabled MAR accepts persistent effort")
+    sched_must(text_column(cap_row(db_dis), "effort") == "persistent", "saved persistent effort")
+    // Now disable MAR on c1: repeating saved effort="persistent" while turning off Fast MUST succeed.
+    ds_write(owner_dis.data + "/config.json", base_codec::json_stringify(dis_cfg))
+    let r_std = (ways_dis.settings)("{\"model\":\"" + MFC_MODEL + "\",\"effort\":\"persistent\",\"fast\":false}")
+    sched_must(r_std is Ok(_), "disabled MAR standard edit with saved persistent effort ok")
+    let row_std = cap_row(db_dis)
+    sched_must(mfc_said_of(row_std) == "mar c1 pinned 1 speed null fast 0" && text_column(row_std, "effort") == "persistent" && text_column(row_std, "runtime_session_id") == "existing-run", "disabled MAR standard persistent row: " + mfc_said_of(row_std) + " effort=" + text_column(row_std, "effort"))
+    // Effort-only edit to a valid fallback effort while MAR is disabled.
+    mfc_chat(db_dis, "mar", "c1", true, "fast", "1")
+    jno_must_run(db_dis, "UPDATE sessions SET runtime_session_id='existing-run',effort='medium' WHERE key='chat'", [])
+    let r_eff = (ways_dis.settings)("{\"model\":\"" + MFC_MODEL + "\",\"effort\":\"high\"}")
+    sched_must(r_eff is Ok(_), "disabled MAR effort edit ok")
+    let row_eff = cap_row(db_dis)
+    sched_must(mfc_said_of(row_eff) == "mar c1 pinned 1 speed \"fast\" fast 1" && text_column(row_eff, "effort") == "high" && text_column(row_eff, "runtime_session_id") == "existing-run", "disabled MAR effort row: " + mfc_said_of(row_eff))
+    // Newly specified unsupported effort still refuses.
+    sched_must((ways_dis.settings)("{\"model\":\"" + MFC_MODEL + "\",\"effort\":\"bogus\"}") is Err(_), "disabled MAR bogus new effort must refuse")
+    // Re-enabling Fast while MAR is disabled MUST still refuse.
+    mfc_chat(db_dis, "mar", "c1", true, "standard", "0")
+    let r_on = (ways_dis.settings)("{\"model\":\"" + MFC_MODEL + "\",\"effort\":\"medium\",\"fast\":true}")
+    sched_must(r_on is Err(_), "disabled MAR fast:true must refuse")
+  })
+  db_dis.close()
+
+  // 2) Account-only edits (profile:c2, profiles:["c2"], duplicate profiles:["c2","c2"]) keep current runtime & all
+  //    untouched attributes (model/effort/context/speed/fast/session ID) even when c2's runtimeOrder puts the other runtime first.
+  for cur_rt in ["codex", "mar"] {
+    let other_first = if cur_rt == "codex" { "[\"mar\",\"codex\"]" } else { "[\"codex\",\"mar\"]" }
+    let sub = fn(id : String) -> String {
+      "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"home\":\"homes/" + id + "\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"fast\":true,\"models\":[\"" + MFC_MODEL + "\"],\"runtimeOrder\":" + other_first + "}"
+    }
+    let cfg = sched_j("{\"profiles\":[" + sub("c1") + "," + sub("c2") + "]}")
+    let (db, owner) = summary_station("b17-acct-only-" + cur_rt, cfg)
+    for id in ["c1", "c2"] { fo_set_status(db, id, ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", id), ccpp_quota_ok(MFC_NOW, 0, 0)) }
+    let ways = mfc_ways(w, db, owner)
+    mfc_versions(owner.data, "0.1.17", "0.1.17", fn() -> Unit {
+      for body in ["{\"profile\":\"c2\"}", "{\"profiles\":[\"c2\"]}", "{\"profiles\":[\"c2\",\"c2\"]}"] {
+        for way in ["settings", "tool", "peer"] {
+          if way == "tool" && body.contains("\"profiles\"") { continue }
+          let (sp, fl) = if cur_rt == "codex" { ("standard", "0") } else { ("fast", "1") }
+          mfc_chat(db, cur_rt, "c1", false, sp, fl)
+          jno_must_run(db, "UPDATE sessions SET runtime_session_id='existing-run',effort='medium',context=350000 WHERE key='chat'", [])
+          let rc = if way == "tool" { (ways.here)(body, []) } else if way == "peer" { (ways.peer)(sched_j(body)) } else { (ways.settings)(body) }
+          sched_must(rc is Ok(_), "acct-only ok " + cur_rt + " " + way + " " + body)
+          let row = cap_row(db)
+          let desc = cur_rt + "/" + way + "/" + body + " -> " + mfc_said_of(row) + " profiles=" + text_column(row, "profiles") + " ctx=" + int_column(row, "context").to_string()
+          sched_must(text_column(row, "runtime") == cur_rt && text_column(row, "profile") == "c2" && int_column(row, "profile_pinned") == 1L && text_column(row, "profiles") == "[\"c2\"]", desc)
+          sched_must(text_column(row, "model") == MFC_MODEL && text_column(row, "effort") == "medium" && int_column(row, "context") == 350000L && text_column(row, "speed") == sp && text_column(row, "runtime_session_id") == "existing-run", desc)
+        }
+      }
+    })
+    db.close()
+  }
+
+  // 3) Split-runtime accounts (c1 Codex-only, c2 MAR-only): account-only edits on an existing Codex/MAR session
+  //    with any explicit speed (standard/0, fast/1, ""/1, ""/0) NEVER implicitly switch runtime — they refuse cleanly
+  //    leaving the row intact; unset speed ("", NULL) and explicit runtime switches still switch as before.
+  {
+    let split_cfg = sched_j("{\"profiles\":[{\"id\":\"c1\",\"name\":\"c1\",\"home\":\"homes/c1\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"fast\":true,\"models\":[\"" + MFC_MODEL + "\"],\"disabledRuntimes\":[\"mar\"]},{\"id\":\"c2\",\"name\":\"c2\",\"home\":\"homes/c2\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"fast\":true,\"models\":[\"" + MFC_MODEL + "\"],\"disabledRuntimes\":[\"codex\"]}]}")
+    let (db_sp, owner_sp) = summary_station("b18-split-acct-speed", split_cfg)
+    for id in ["c1", "c2"] { fo_set_status(db_sp, id, ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", id), ccpp_quota_ok(MFC_NOW, 0, 0)) }
+    let ways_sp = mfc_ways(w, db_sp, owner_sp)
+    mfc_versions(owner_sp.data, "0.1.17", "0.1.17", fn() -> Unit {
+      for pair in [("codex", "c1", "c2"), ("mar", "c2", "c1")] {
+        let (src_rt, src_p, dst_p) = pair
+        let dst_rt = if src_rt == "codex" { "mar" } else { "codex" }
+        for sp_case in [("standard", "0", true), ("fast", "1", true), ("", "1", true), ("", "0", true), ("", "NULL", false)] {
+          for way in ["tool", "peer", "settings"] {
+            mfc_chat(db_sp, src_rt, src_p, false, sp_case.0, sp_case.1)
+            jno_must_run(db_sp, "UPDATE sessions SET runtime_session_id='existing-run',effort='medium',context=350000 WHERE key='chat'", [])
+            let body = "{\"profile\":\"" + dst_p + "\"}"
+            let rc = if way == "tool" { (ways_sp.here)(body, []) } else if way == "peer" { (ways_sp.peer)(sched_j(body)) } else { (ways_sp.settings)(body) }
+            let row = cap_row(db_sp)
+            let desc = "SPLITRT " + src_rt + "->" + dst_p + " " + sp_case.0 + "/" + sp_case.1 + " " + way + " row=" + mfc_said_of(row)
+            if sp_case.2 {
+              sched_must(rc is Err(_), desc + " must refuse")
+              sched_must(text_column(row, "runtime") == src_rt && text_column(row, "profile") == src_p && text_column(row, "model") == MFC_MODEL && text_column(row, "effort") == "medium" && int_column(row, "context") == 350000L && text_column(row, "runtime_session_id") == "existing-run", desc)
+            } else {
+              sched_must(rc is Ok(_) && text_column(row, "runtime") == dst_rt && text_column(row, "profile") == dst_p, desc + " unset switches")
+            }
+          }
+        }
+        // Explicit runtime override still switches even when row has explicit speed.
+        mfc_chat(db_sp, src_rt, src_p, false, "standard", "0")
+        let exp_rc = (ways_sp.settings)("{\"runtime\":\"" + dst_rt + "\",\"profile\":\"" + dst_p + "\"}")
+        sched_must(exp_rc is Ok(_) && text_column(cap_row(db_sp), "runtime") == dst_rt && text_column(cap_row(db_sp), "profile") == dst_p, "explicit runtime switch ok")
+      }
+    })
+    db_sp.close()
+  }
+}

@@ -483,17 +483,23 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
           None => return Err("unknown preset: " + preset)
         }
       }
+      let model = prop(copy, "model")
+      let runtime = field(args, "runtime").trim()
+      let preset_rt = field(model, "runtime").trim()
+      if preset_rt == "mar" || preset_rt == "" || runtime == "mar" {
+        if preset_model_override_refusal(model, args) is Some(why) { return Err(why) }
+      }
+      let args = with_created_speed(optional(preset_rt).unwrap_or(runtime), args, model)
       let speed = field(args, "speed").trim()
       let method = if copy is Null {
         if speed == "" { "session.create" } else { "session.create.speed" }
-      } else if speed != "" || field(prop(copy, "model"), "speed") != "" {
+      } else if speed != "" || field(model, "speed") != "" {
         "session.create.preset.speed"
-      } else if prop(prop(copy, "model"), "tui") is Bool(true) {
+      } else if prop(model, "tui") is Bool(true) {
         "session.create.preset.tui"
       } else {
         "session.create.preset"
       }
-      let runtime = field(args, "runtime").trim()
       let from = org_control_sender_book(call)
       let settings : Array[(String, base_codec::Json)] = [
         ("method", base_codec::json_str(method)),

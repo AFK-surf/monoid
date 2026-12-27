@@ -1,10 +1,12 @@
 // What a model control's panel (`pick`) and a new chat's page (`newChat`) read of a station's overview, read once a
-// view: each profile by its id, those that can run fast, and Ultrafast as each account offers it. `choose_uf_offers`
+// view: each profile by its id, those that can run fast (on MAR by its own word, `marFast`: `fast` is what the account's
+// own runtime can do, Codex's or Claude Code's), and Ultrafast as each account offers it. `choose_uf_offers`
 // answers what `present::offers_ultrafast` (`model-speed.ts` `offersUltrafast`) answers for the same overview, model,
 // accounts and allowed ids, without reading the overview's profiles again each time; a profile that reports no list
 // is answered by `present::offers_ultrafast` itself, once a model, so its default list stays in `present` alone.
 
 import "base_codec"
+import "i18n"
 import "present"
 
 struct ChooseOvIndex {
@@ -14,6 +16,8 @@ struct ChooseOvIndex {
   fast_said : Map[String, Bool]
   /// The ids of profiles that run fast (`fast: true`).
   fast_on : Map[String, Bool]
+  /// The ids of profiles that can run fast on MAR (`marFast: true`; a station from before it says none).
+  mar_fast : Map[String, Bool]
   /// Each subscription's id: the keys of the models its reported lists name.
   uf_listed : Map[String, Map[String, Bool]]
   /// Each subscription's id one of which reports no list (the default list holds for it).
@@ -28,6 +32,7 @@ fn choose_ov_index(overview : base_codec::Json) -> ChooseOvIndex {
     by_id: Map::new(),
     fast_said: Map::new(),
     fast_on: Map::new(),
+    mar_fast: Map::new(),
     uf_listed: Map::new(),
     uf_default: Map::new(),
     uf_default_of: Map::new(),
@@ -52,6 +57,9 @@ fn choose_ov_index(overview : base_codec::Json) -> ChooseOvIndex {
         }
       }
       None => ()
+    }
+    if present::cj_true(p, "marFast") {
+      ix.mar_fast.set(id, true)
     }
     if cj_string(present::cj_at(p, "access"), "kind") != Some("subscription") {
       continue
@@ -91,6 +99,16 @@ fn ChooseOvIndex::profile(self : ChooseOvIndex, id : String) -> base_codec::Json
     Some(p) => p
     None => base_codec::Json::Null
   }
+}
+
+/// Whether account `id` can run fast on `runtime`.
+fn ChooseOvIndex::takes_fast(self : ChooseOvIndex, runtime : String, id : String) -> Bool {
+  if runtime == "mar" { self.mar_fast.contains(id) } else { self.fast_said.contains(id) }
+}
+
+/// Whether account `id` runs fast on `runtime` where a chat says nothing.
+fn ChooseOvIndex::runs_fast(self : ChooseOvIndex, runtime : String, id : String) -> Bool {
+  self.fast_on.contains(id) && self.takes_fast(runtime, id)
 }
 
 /// Whether a subscription of id `pid` reports Ultrafast for `model` with precomputed `model_key`.
@@ -247,4 +265,298 @@ fn choose_sidekicks(base_lead : Option[String], avail_sides : Array[String], lea
     None => ()
   }
   sidekicks
+}
+
+/// Build the context menu items for `choose_pick_view`: default `""` item first, followed by standard steps
+/// plus any active custom MAR cap not already in `contexts` (so custom/whole-window MAR caps display their real
+/// formatted value instead of falling back to "Full" while keeping the default clear option available).
+fn choose_panel_ctx_levels(
+  option : Option[base_codec::Json],
+  on_name : String,
+  contexts : Array[Double],
+  custom_ctx : Option[Double],
+  lang : String,
+) -> Array[base_codec::Json] {
+  let ctx_levels : Array[base_codec::Json] = []
+  if contexts.length() == 0 && custom_ctx.is_none() {
+    return ctx_levels
+  }
+  ctx_levels.push(base_codec::json_obj([("id", base_codec::json_str("")), ("text", base_codec::json_str(present::whole_window(option, on_name, lang)))]))
+  let mut inserted = custom_ctx.is_none()
+  for i in 0..<contexts.length() {
+    match custom_ctx {
+      Some(c) if !inserted && c > contexts[i] => {
+        ctx_levels.push(base_codec::json_obj([("id", base_codec::json_str(present::ch_num_text(c))), ("text", base_codec::json_str(present::compact_number(c)))]))
+        inserted = true
+      }
+      _ => ()
+    }
+    ctx_levels.push(base_codec::json_obj([("id", base_codec::json_str(present::ch_num_text(contexts[i]))), ("text", base_codec::json_str(present::compact_number(contexts[i])))]))
+  }
+  match custom_ctx {
+    Some(c) if !inserted => ctx_levels.push(base_codec::json_obj([("id", base_codec::json_str(present::ch_num_text(c))), ("text", base_codec::json_str(present::compact_number(c)))]))
+    _ => ()
+  }
+  ctx_levels
+}
+
+/// Whether `draft` leaves `value`'s raw account restriction unchanged: true when `draft` did not touch accounts at all,
+/// or when the raw asked account IDs equal `value`'s raw account IDs as an unordered set (distinguishing unrestricted
+/// `[]` from explicitly listing every available account).
+fn same_raw_accounts(draft : base_codec::Json, value : base_codec::Json) -> Bool {
+  if !ch_any_field(draft, ["profile", "profiles"]) {
+    return true
+  }
+  let uniq_of = fn(ids : Array[String]) -> Array[String] {
+    let uniq : Array[String] = []
+    for x in ids {
+      if !present::ch_has(uniq, x) { uniq.push(x) }
+    }
+    uniq
+  }
+  let a = uniq_of(choose_asked_accounts(draft, value).0)
+  let b = uniq_of(present::choice_accounts(value).0)
+  if a.length() != b.length() {
+    return false
+  }
+  for x in a {
+    if !present::ch_has(b, x) { return false }
+  }
+  true
+}
+
+/// Resolve panel speed fields (`takes_speed`, `fast_unavailable`, `explicit_standard`, `preset_keep_fast`, `speed`, `fast`) for `choose_pick_view`.
+fn choose_panel_speed(
+  is_session : Bool,
+  is_preset : Bool,
+  is_agg : Bool,
+  panel_open : Bool,
+  same_accounts : Bool,
+  on_name : String,
+  on : Option[String],
+  value_rt : Option[String],
+  fast_available : Bool,
+  option : Option[base_codec::Json],
+  profile : Option[String],
+  profiles : Option[Array[String]],
+  next_model : base_codec::Json,
+  draft : base_codec::Json,
+  value : base_codec::Json,
+) -> (Bool, Bool, Bool, Bool, Option[String], Option[Bool]) {
+  // (MAR where no account takes it: explicit Standard is kept as fast:false without a speed string across session,
+  // preset, new chat and MAR-to-MAR moves; an open MAR chat already on Fast on the same model keeps the speed control
+  // open with Fast disabled so the person can switch to Standard; a preset's explicit Fast is preserved across
+  // non-account edits like effort when capability is temporarily absent, without deriving Standard from old Fast.
+  // For pooled options (`is_agg`), `fast_available` already verified `(model, runtime, effort, context)` on one station,
+  // so merged `option_mar_fast` never overrides it.)
+  let takes_speed = present::fast_runtime(Some(on_name)) && (on_name != "mar" || fast_available || (!is_agg && (match option { Some(x) => present::option_mar_fast(x, profile, profiles); None => false })))
+  let draft_speed = present::model_speed_of(present::cj_get(draft, "speed"))
+  let draft_speed_set = draft_speed.is_some() || present::cj_in(draft, "fast")
+  let draft_explicit_std = draft_speed == Some("standard") || (draft_speed.is_none() && present::cj_bool(draft, "fast") == Some(false))
+  let value_explicit_std = on == value_rt && (present::model_speed_of(present::cj_get(value, "speed")) == Some("standard") ||
+    (present::model_speed_of(present::cj_get(value, "speed")).is_none() && present::cj_bool(value, "fast") == Some(false)))
+  let is_seed = is_preset && present::cj_text(value, "model").is_none() && !panel_open
+  let preset_acct_changed = !is_seed && !same_accounts
+  let draft_explicit_fast = present::chosen_speed(draft) == Some("fast")
+  let value_explicit_fast = on == value_rt && present::chosen_speed(value) == Some("fast")
+  let agg_context_std = is_agg && !is_session && !is_preset && on_name == "mar" && !takes_speed &&
+  (if draft_speed_set { draft_explicit_fast } else { value_explicit_fast && (present::cj_in(draft, "context") || present::cj_in(draft, "effort")) })
+  let explicit_standard = (on_name == "mar" && !takes_speed && (if draft_speed_set { draft_explicit_std } else { value_explicit_std })) || agg_context_std
+  let preset_keep_fast = is_preset && on_name == "mar" && !takes_speed && !explicit_standard &&
+  (if draft_speed_set { draft_explicit_fast && (is_seed || value_explicit_fast) } else { value_explicit_fast && !preset_acct_changed })
+  let fast_unavailable = (is_session || is_preset) && on_name == "mar" && !fast_available && !takes_speed &&
+  (preset_keep_fast ||
+    (on == value_rt && present::cj_eq(next_model, present::cj_at(value, "model")) && present::chosen_speed(value) == Some("fast")) ||
+    (is_preset && !is_seed && draft_explicit_fast))
+  let fast_raw = if present::cj_in(draft, "fast") { present::cj_get(draft, "fast") } else { present::cj_get(value, "fast") }
+  let speed = if takes_speed || preset_keep_fast {
+    present::model_speed_of(if present::cj_in(draft, "speed") { present::cj_get(draft, "speed") } else { present::cj_get(value, "speed") })
+  } else if fast_unavailable && !explicit_standard {
+    present::model_speed_of(if present::cj_in(draft, "speed") { present::cj_get(draft, "speed") } else { present::cj_get(value, "speed") })
+  } else {
+    None
+  }
+  let fast : Option[Bool] = if explicit_standard {
+    Some(false)
+  } else if fast_unavailable || preset_keep_fast {
+    Some(true)
+  } else {
+    match speed {
+      Some(s) => Some(s != "standard")
+      None =>
+      match fast_raw {
+        Some(base_codec::Json::Bool(b)) => if takes_speed { Some(b) } else { None }
+        _ => None
+      }
+    }
+  }
+  (takes_speed, fast_unavailable, explicit_standard, preset_keep_fast, speed, fast)
+}
+
+/// Intersect `asked` account IDs with `accounts` (or keep `asked` verbatim when `preserve_missing` is true),
+/// without display-folding an all-visible multi-account list into unrestricted `(None, None)`.
+fn kept_accounts_in(
+  asked : Array[String],
+  accounts : Array[base_codec::Json],
+  preserve_missing : Bool = false,
+) -> (Option[String], Option[Array[String]]) {
+  if asked.length() == 0 {
+    return (None, None)
+  }
+  let ids = if preserve_missing {
+    asked
+  } else {
+    let matched : Array[String] = []
+    for i in 0..<accounts.length() {
+      match cj_string(accounts[i], "id") {
+        Some(id) if present::ch_has(asked, id) && !present::ch_has(matched, id) => matched.push(id)
+        _ => ()
+      }
+    }
+    matched
+  }
+  if ids.length() == 0 {
+    (None, None)
+  } else if ids.length() == 1 {
+    (Some(ids[0]), None)
+  } else {
+    (None, Some(ids))
+  }
+}
+
+/// Allowed MAR account IDs carried into pooled capability/plan_fast checks (`None` = unrestricted).
+fn mar_allowed_ids(on_name : String, profile : Option[String], profiles : Option[Array[String]]) -> Option[Array[String]] {
+  if on_name != "mar" { return None }
+  match profiles {
+    Some(ps) if ps.length() > 0 => Some(ps)
+    _ => match profile { Some(p) if p.length() > 0 => Some([p]); _ => None }
+  }
+}
+
+/// Format an account's display label for the model panel (`account_text`).
+fn panel_account_text(account_by_id_map : Map[String, base_codec::Json], id : Option[String], lang : String) -> String {
+  match id {
+    None => i18n::tr(lang, "core-logic.choose.account.auto")
+    Some(x) => {
+      let p = account_by_id_map.get(x)
+      let n = match p {
+        Some(pp) => match present::cj_get(pp, "name") { Some(base_codec::Json::Str(s)) => s; Some(base_codec::Json::Null) | None => x; Some(v) => base_codec::json_stringify(v) }
+        None => x
+      }
+      present::with_account_plan(n, match p { Some(pp) => pp; None => base_codec::Json::Null })
+    }
+  }
+}
+
+/// Apply non-folded account restriction `(bp, bps)` onto a JSON choice value.
+fn with_kept_accounts(v : base_codec::Json, bp : Option[String], bps : Option[Array[String]]) -> base_codec::Json {
+  match bp {
+    Some(p) => present::cj_with(present::cj_without(v, "profiles"), "profile", base_codec::json_str(p))
+    None => match bps {
+      Some(ps) => present::cj_with(present::cj_with(v, "profile", base_codec::Json::Null), "profiles", present::ch_str_arr(ps))
+      None => v
+    }
+  }
+}
+
+/// Allowed-account filter for capability checks: empty map when `mar_dropped_kept` keeps an unavailable restriction
+/// (so other accounts are never counted as eligible), else the selected subset/single profile, else unrestricted.
+fn allowed_accounts_set(mar_dropped_kept : Bool, profile : Option[String], profiles_set : Option[Map[String, Bool]]) -> Option[Map[String, Bool]] {
+  if mar_dropped_kept {
+    return Some(Map::new())
+  }
+  match profiles_set {
+    Some(m) => Some(m)
+    None => match profile {
+      Some(p) => {
+        let m : Map[String, Bool] = Map::new()
+        m.set(p, true)
+        Some(m)
+      }
+      None => None
+    }
+  }
+}
+
+/// Human-readable speed summary for `PickView.was` / `becomes`.
+fn choose_speed_text(f : Option[Bool], s : Option[String], lang : String) -> String {
+  if s == Some("ultrafast") {
+    "Ultrafast"
+  } else {
+    match f {
+      Some(true) => "Fast"
+      Some(false) => i18n::tr(lang, "core-logic.choose.speed.standard")
+      None => i18n::tr(lang, "core-logic.choose.speed.plan")
+    }
+  }
+}
+
+/// Unanimous account-default Fast across `accounts` (filtered by `allowed_set` when given):
+/// `Some(true)` if every matching account runs Fast by default, `Some(false)` if none does,
+/// and `None` when matching accounts disagree (mixed defaults — UI shows Auto).
+fn plan_fast_of_accounts(
+  ix : ChooseOvIndex,
+  on_name : String,
+  accounts : Array[base_codec::Json],
+  allowed_set : Option[Map[String, Bool]],
+) -> Option[Bool] {
+  let mut any_true = false
+  let mut any_false = false
+  for i in 0..<accounts.length() {
+    match cj_string(accounts[i], "id") {
+      Some(id) => {
+        let ok = match allowed_set { Some(m) => m.contains(id); None => true }
+        if !ok { continue }
+        if ix.runs_fast(on_name, id) { any_true = true } else { any_false = true }
+      }
+      None => ()
+    }
+  }
+  if any_true && any_false {
+    None
+  } else {
+    Some(any_true)
+  }
+}
+
+/// Real target-station `(fast_available, fast_plan)` for cross-station move/start options (`route == "move" || "start"`),
+/// reusing the target station's own serving profiles and model matching without altering the borrow proxy path or leaking remote accounts.
+fn ClientCore::choose_elsewhere_fast(
+  self : ClientCore,
+  option : Option[base_codec::Json],
+  scope_ws : String,
+  all_stations : Array[present::ChooseStation],
+  mid : Option[String],
+  on : Option[String],
+  on_name : String,
+  can_context : Bool,
+  lang : String,
+) -> Option[(Bool, Option[Bool])] {
+  guard option is Some(x) else { return None }
+  let route = present::elsewhere_route(x)
+  if route != "move" && route != "start" { return None }
+  let target_st = cj_string(present::cj_at(x, "borrow"), "station").unwrap_or("")
+  if target_st.length() == 0 { return None }
+  if !present::fast_runtime(Some(on_name)) || !can_context {
+    return Some((false, Some(false)))
+  }
+  let target_profiles = self.choose_readable_profiles(target_st).unwrap_or([])
+  let target_joined = choose_station_is_joined(all_stations, target_st)
+  let target_serving = present::serving_in(base_codec::json_obj([("profiles", base_codec::json_arr(target_profiles))]), scope_ws, target_joined)
+  let target_options = present::station_models(target_serving, self.choose_now(), lang, include_accounts=true, sort=false)
+  let target_opt = present::option_of(target_options, mid, lang, runtime=on)
+  let target_accounts = match target_opt {
+    Some(to) => present::cj_arr(present::cj_at(to, "accounts"), on_name)
+    None => []
+  }
+  let target_ix = choose_ov_index(target_serving)
+  let mut avail = false
+  for i in 0..<target_accounts.length() {
+    match cj_string(target_accounts[i], "id") {
+      Some(id) => if target_ix.takes_fast(on_name, id) { avail = true; break }
+      None => ()
+    }
+  }
+  let plan = if avail { plan_fast_of_accounts(target_ix, on_name, target_accounts, None) } else { Some(false) }
+  Some((avail, plan))
 }

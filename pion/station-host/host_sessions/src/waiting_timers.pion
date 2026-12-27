@@ -495,7 +495,7 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
     let refill_at = session_refills_at_with_config(
       db, cfg, active, text_column(srow, "profile"), text_column(srow, "runtime"), optional(text_column(srow, "model")),
       eff_now, since_ms, fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, eff_now) },
-      on_capped=Some(fn(id : String) -> Unit { capped.push(id) }), owner=Some(owner), listed=listed, pinned=pinned, ws=optional(text_column(srow, "ws")), home=home, w_opt=w_opt, speed=text_column(srow, "speed"),
+      on_capped=Some(fn(id : String) -> Unit { capped.push(id) }), owner=Some(owner), listed=listed, pinned=pinned, ws=optional(text_column(srow, "ws")), home=home, w_opt=w_opt, speed=kept_speed(srow),
     )
     let prev_failures = owner.failover.refill_failures.get(key).unwrap_or(0)
     let min_at = eff_now + refill_failure_backoff_ms(prev_failures)
@@ -682,7 +682,7 @@ fn resolve_due_refill(
     ws=optional(text_column(srow, "ws")),
     home=home,
     w_opt=w_opt,
-    speed=text_column(srow, "speed"),
+    speed=kept_speed(srow),
   )
   if refill_at > now_ms {
     // Keep the exhausted profile until a slot actually opens. The notice

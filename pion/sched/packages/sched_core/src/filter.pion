@@ -248,7 +248,9 @@ fn model_refused(a : Account, model : String) -> Bool {
 fn speed_refused(a : Account, speed : String, model : String) -> (String, String) {
   if speed == "" { return pass() }
   if speed == "standard" || speed == "fast" {
-    if a.runtime != "" && a.runtime != "claude" && a.runtime != "codex" {
+    // (MAR takes Fast on some of its accounts alone, each saying so)
+    let takes = a.runtime == "" || a.runtime == "claude" || a.runtime == "codex" || (a.runtime == "mar" && (speed == "standard" || a.mar_fast))
+    if !takes {
       return ("SPEED_UNSUPPORTED", a.id + " (" + a.runtime + ") does not support speed " + speed)
     }
     return pass()

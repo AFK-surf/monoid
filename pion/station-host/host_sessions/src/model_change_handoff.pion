@@ -4,6 +4,7 @@ import "host_mesh"
 import "host_upkeep"
 import "sched_core"
 import "sql_db"
+import "station_drivers"
 import "station_rules_bridge"
 
 // Keep the caller and the original validated settings with the pool job. Only the
@@ -116,7 +117,7 @@ fn unmoved_code(error : String) -> Option[String] {
     // (asked and not answered: it may have gone, so none of these says it stayed)
     "station is stopping while handoff outcome is still unknown" | "move stopped while handoff outcome is still unknown" => Some("station.refused.station.stoppingUnsure")
     "timed out waiting for zero-file handoff; outcome is still unknown" => Some("station.refused.chat.moveUnsure")
-    _ => if error.starts_with(NOT_LIVE_HERE) { Some("station.refused.chat.gone") } else if error.starts_with(POLICY_UNREAD) { Some("station.refused.failed") } else if handoff_kept_detail(error).is_some() { Some("station.refused.chat.keptAccountsThere") } else if error == NO_ACCOUNT_THERE || error.starts_with(NO_ACCOUNT_THERE + ": ") || error == NO_SUBSCRIPTION_THERE || error.starts_with(NO_SUBSCRIPTION_THERE + ": ") { Some("station.refused.chat.noAccountThere") } else { None }
+    _ => if error == NO_MAR_FAST_THERE { Some("station.refused.chat.noMarFastThere") } else if error == NO_MAR_SPEED_HANDOFF_THERE { Some("station.refused.chat.noMarSpeedThere") } else if error.starts_with(NOT_LIVE_HERE) { Some("station.refused.chat.gone") } else if error.starts_with(POLICY_UNREAD) { Some("station.refused.failed") } else if handoff_kept_detail(error).is_some() { Some("station.refused.chat.keptAccountsThere") } else if error == NO_ACCOUNT_THERE || error.starts_with(NO_ACCOUNT_THERE + ": ") || error == NO_SUBSCRIPTION_THERE || error.starts_with(NO_SUBSCRIPTION_THERE + ": ") { Some("station.refused.chat.noAccountThere") } else { None }
   }
 }
 
@@ -157,8 +158,9 @@ fn handoff_target_settings(row : Map[String,base_codec::Json], change : Option[b
 }
 
 fn apply_handoff_target(original : base_codec::Json,change : Option[base_codec::Json]) -> base_codec::Json {
-  let c = match change { Some(v) => v; None => return original }
-  let rt = optional(field(c,"runtime")).unwrap_or(field(original,"runtime"))
+  let asked = match change { Some(v) => v; None => return original }
+  let rt = optional(field(asked,"runtime")).unwrap_or(field(original,"runtime"))
+  let c = with_asked_speed(rt,asked)
   let moved = rt != field(original,"runtime")
   let remodel = !moved && (match base_codec::json_get(c,"model") {
     Some(Str(m)) if m != "" => field(original,"model") == "" || !station_sessions::same_model(m,field(original,"model"))
@@ -166,11 +168,14 @@ fn apply_handoff_target(original : base_codec::Json,change : Option[base_codec::
     None => false
   })
   let drop_uf = drop_model_ultrafast(c,moved,field(original,"model"),field(original,"speed"))
+  // (MAR's Fast it is set to and not asked for now is said as `fast` alone, so no account is passed over for it:
+  // `handoff_at_speed`)
+  let kept_fast = rt == "mar" && remodel && base_codec::json_get(c,"speed").is_none() && base_codec::json_get(c,"fast").is_none() && handoff_speed(rt,original) == "fast"
   let mut next = with_key(original,"runtime",base_codec::json_str(rt))
   for k in ["model","effort","speed","context"] {
     match base_codec::json_get(c,k) {
       Some(v) => next = with_key(next,k,v)
-      None if (moved && k == "speed") || ((moved || remodel) && k == "context") || (k == "speed" && (drop_uf || base_codec::json_get(c,"fast").is_some())) => next = with_key(next,k,base_codec::json_null())
+      None if (moved && k == "speed") || ((moved || remodel) && k == "context") || (k == "speed" && (drop_uf || kept_fast || base_codec::json_get(c,"fast").is_some())) => next = with_key(next,k,base_codec::json_null())
       None => ()
     }
   }
@@ -179,7 +184,7 @@ fn apply_handoff_target(original : base_codec::Json,change : Option[base_codec::
     Some(_) => None
     None => match base_codec::json_get(c,"fast") {
       Some(v) => json_flag(v)
-      None => if moved || drop_uf { None } else { json_flag(prop(original,"fast")) }
+      None => if kept_fast { Some(true) } else if moved || drop_uf { None } else { json_flag(prop(original,"fast")) }
     }
   }
   let tui = if rt == "claude" { json_flag(base_codec::json_get(c,"tui").unwrap_or(prop(original,"tui"))) } else { None }
@@ -190,13 +195,277 @@ fn handoff_flag(value : Option[Bool]) -> base_codec::Json {
   match value { Some(b) => base_codec::json_bool(b); None => base_codec::json_null() }
 }
 
-// Keep false distinct from unset, including a chat returning to an earlier host.
-fn handoff_prepare_flags(t : sql_db::Db, key : String, rt : String, sess : base_codec::Json) -> Result[Unit,String] {
-  let fast = settings_flag(prop(sess,"fast"))
-  let tui = if rt == "claude" { settings_flag(prop(sess,"tui")) } else { base_codec::json_null() }
-  match t.run("UPDATE sessions SET fast=?1,tui=?2 WHERE key=?3",[fast,tui,base_codec::json_str(key)]) {
-    Ok(_) => Ok(())
-    Err(e) => Err(e.message)
+/// The effective speed a chat of `rt` runs at by its `settings` (same precedence as `kept_row_fast_on`:
+/// named `speed` beats `fast` bool; empty `speed` with `fast: true` on any fast runtime counts as `"fast"`).
+fn handoff_speed(rt : String, settings : base_codec::Json) -> String {
+  let sp = field(settings,"speed").trim()
+  if sp != "" { return sp }
+  if base_codec::string_in(FAST_RUNTIMES, rt) && json_flag(prop(settings,"fast")) is Some(true) { "fast" } else { "" }
+}
+
+/// Advertised in `connect.describe` by a station that preserves explicit MAR Standard / `fast: false` across
+/// manual and automatic handoffs (including runtime switches), independent of MAR binary version or `marFast`.
+let HANDOFF_MAR_SPEED_FLAG : String = "sessionMarSpeedHandoff"
+
+/// Refusal token mapped by `unmoved_code` to `station.refused.chat.noMarSpeedThere` (localized, no wire flag or ID).
+let NO_MAR_SPEED_HANDOFF_THERE : String = "target station must be updated to preserve Standard speed"
+
+/// Whether a non-`model_change` handoff carries an explicit Standard / `fast: false` choice (`speed == "standard"`
+/// takes precedence over `fast`; otherwise `speed == ""` with `fast == Some(false)`).
+fn handoff_has_explicit_standard(reason : String, speed : String, fast : Option[Bool]) -> Bool {
+  if reason == "model_change" { return false }
+  let sp = speed.trim()
+  sp == "standard" || (sp == "" && fast == Some(false))
+}
+
+/// Whether target `described` has a usable bucket that explicitly runs `runtime` for `model` (without cross-runtime
+/// fallback), or when `scheduling.accountSummary` is absent, lists `runtime` in `described.runtimes` (or omits both).
+fn handoff_target_runs_runtime(described : base_codec::Json, runtime : String, model : String) -> Bool {
+  match base_codec::json_get(prop(described, "scheduling"), "accountSummary") {
+    Some(Arr(buckets)) => {
+      for b in buckets {
+        if !is_obj(b) || summary_bucket_empty(b) { continue }
+        let matches_rt = field(b, "runtime") == runtime || string_items(prop(b, "runtimes")).contains(runtime)
+        if matches_rt && !summary_model_refused(b, model) {
+          return true
+        }
+      }
+      false
+    }
+    _ => match base_codec::json_get(described, "runtimes") {
+      Some(Arr(rts)) => {
+        for r in rts {
+          match r { Str(s) if s == runtime => return true; _ => () }
+        }
+        false
+      }
+      _ => true
+    }
+  }
+}
+
+/// Whether target `described` could accept or fall back to MAR for `model`.
+fn handoff_target_may_use_mar(described : base_codec::Json, model : String) -> Bool {
+  handoff_target_runs_runtime(described, "mar", model)
+}
+
+/// Shared peer filter for preserving explicit speeds (both explicit Standard and automatic/required Fast) across
+/// native chat and Connect run transfers (explicit target, automatic no-policy ranking, and enforced policy):
+/// - Explicit Standard (`needs_std`): excludes any peer lacking `sessionMarSpeedHandoff` whenever the handoff can
+///   land on MAR (`runtime == "mar"` or `handoff_target_may_use_mar`); explicit target refuses with `NO_MAR_SPEED_HANDOFF_THERE`.
+/// - Required Fast (`needs_fast`, i.e. effective speed `"fast"` when not let-go-able by manual/model_change wish):
+///   excludes any peer that lacks `sessionMarSpeedHandoff` on non-`model_change` handoffs whenever it may land on MAR
+///   (including legacy Codex+MAR peers where a full Codex bucket could fall back to MAR), and excludes any peer that
+///   would land on MAR without MAR Fast capability; explicit target refuses with `NO_MAR_FAST_THERE` (never Standard wording).
+/// Pure non-MAR legacy peers (e.g. Codex-only) stay eligible and receive named `"standard"`/`"fast"` via `handoff_wire_speed_for`.
+fn handoff_filter_mar_speed_candidates(
+  explicit_to : String,
+  probed : Array[(String, base_codec::Json)],
+  scored : Array[(Int, StationCandidate, String)],
+  runtime : String,
+  model : String,
+  reason : String,
+  speed : String,
+  fast : Option[Bool],
+) -> Result[(Array[(String, base_codec::Json)], Array[(Int, StationCandidate, String)]), String] {
+  let needs_std = handoff_has_explicit_standard(reason, speed, fast)
+  let eff_speed = handoff_speed(runtime, base_codec::json_obj([("speed", nullable_text(speed)), ("fast", handoff_flag(fast))]))
+  let needs_fast = eff_speed == "fast" && !handoff_mar_fast_let_go(reason, speed)
+  if !needs_std && !needs_fast {
+    return Ok((probed, scored))
+  }
+  let peer_ok = fn(described : base_codec::Json) -> Bool {
+    let has_flag = prop(described, HANDOFF_MAR_SPEED_FLAG) is Bool(true)
+    let may_use_mar = runtime == "mar" || handoff_target_may_use_mar(described, model)
+    if needs_std {
+      has_flag || !may_use_mar
+    } else {
+      if reason != "model_change" && may_use_mar && !has_flag {
+        return false
+      }
+      !handoff_target_lacks_mar_fast(described, runtime, model)
+    }
+  }
+  if explicit_to != "" && probed.length() > 0 && !peer_ok(probed[0].1) {
+    return Err(if needs_std { NO_MAR_SPEED_HANDOFF_THERE } else { NO_MAR_FAST_THERE })
+  }
+  let kept_probed : Array[(String, base_codec::Json)] = []
+  let kept_ids : Map[String, Bool] = Map::new()
+  for item in probed {
+    if peer_ok(item.1) {
+      kept_probed.push(item)
+      kept_ids.set(item.0, true)
+    }
+  }
+  let kept_scored : Array[(Int, StationCandidate, String)] = []
+  for item in scored {
+    if kept_ids.contains(item.1.station) { kept_scored.push(item) }
+  }
+  Ok((kept_probed, kept_scored))
+}
+
+/// Whether `to_id` in `probed` advertised `sessionMarSpeedHandoff: true`.
+fn handoff_peer_has_mar_speed(probed : Array[(String, base_codec::Json)], to_id : String) -> Bool {
+  for item in probed {
+    if item.0 == to_id { return prop(item.1, HANDOFF_MAR_SPEED_FLAG) is Bool(true) }
+  }
+  false
+}
+
+/// Wire `speed` for an outgoing handoff `prepare` to `to_id`:
+/// - automatic Codex failover with bare boolean `fast: true` and empty `speed` sends named `"fast"` (both legacy and
+///   current Codex receivers keep named `speed`; unset and manual moves stay unchanged);
+/// - non-MAR explicit `fast: false` with empty `speed` to a legacy peer (without `sessionMarSpeedHandoff`) sends
+///   named `"standard"` so the legacy pure-Codex receiver preserves Standard.
+fn handoff_wire_speed_for(
+  probed : Array[(String, base_codec::Json)],
+  to_id : String,
+  runtime : String,
+  reason : String,
+  speed : String,
+  fast : Option[Bool],
+  strip_stale_mar_fast : Bool,
+) -> String {
+  if strip_stale_mar_fast { return "" }
+  if speed.trim() == "" && runtime != "mar" && base_codec::string_in(FAST_RUNTIMES, runtime) {
+    if runtime == "codex" && !handoff_mar_fast_let_go(reason, "") && fast == Some(true) {
+      return "fast"
+    }
+    if handoff_has_explicit_standard(reason, "", fast) && !handoff_peer_has_mar_speed(probed, to_id) {
+      return "standard"
+    }
+  }
+  speed
+}
+
+/// Whether MAR Fast on a hand-over is a carried preference (manual move, or a model change without an explicit speed)
+/// that may be let go of when the target cannot run MAR Fast, as opposed to an explicit Fast request or automatic failover.
+fn handoff_mar_fast_let_go(reason : String, explicit_speed : String) -> Bool {
+  reason == "manual" || (reason == "model_change" && explicit_speed.trim() == "")
+}
+
+/// Whether target `described` will land on MAR for `(runtime, model)` and cannot run MAR Fast.
+fn handoff_target_lacks_mar_fast(described : base_codec::Json, runtime : String, model : String) -> Bool {
+  let lands_on_mar = runtime == "mar" || (!handoff_target_runs_runtime(described, runtime, model) && handoff_target_may_use_mar(described, model))
+  lands_on_mar && (station_account_fit(described, "mar", model, speed="fast") is NoMatch)
+}
+
+/// Whether an explicitly chosen target station (`probed[0]`) should have carried (let-go-able) stale MAR Fast
+/// stripped before prepare (`true` only when `handoff_mar_fast_let_go` holds and the target lacks MAR Fast;
+/// non-let-go-able Fast refusals are handled uniformly by `handoff_filter_mar_speed_candidates`).
+fn handoff_explicit_mar_fast_check(
+  explicit_to : String,
+  probed : Array[(String, base_codec::Json)],
+  runtime : String,
+  model : String,
+  reason : String,
+  explicit_speed : String,
+  effective_speed : String,
+) -> Result[Bool, String] {
+  if explicit_to == "" || effective_speed != "fast" || probed.length() == 0 {
+    return Ok(false)
+  }
+  if !handoff_target_lacks_mar_fast(probed[0].1, runtime, model) {
+    return Ok(false)
+  }
+  if handoff_mar_fast_let_go(reason, explicit_speed) {
+    Ok(true)
+  } else {
+    Err(NO_MAR_FAST_THERE)
+  }
+}
+
+/// Speed to pass into `handoff_request` for scheduling policy placement:
+/// - `""` when stale MAR Fast is stripped on an explicit target
+/// - `explicit_speed` when Fast is a let-go-able preference (manual move or model_change wish)
+/// - `effective_speed` otherwise (so automatic failover carries `"fast"` even for legacy `speed=NULL, fast=1` chats)
+fn handoff_place_speed(reason : String, explicit_speed : String, effective_speed : String, strip_stale_mar_fast : Bool) -> String {
+  if strip_stale_mar_fast {
+    ""
+  } else if handoff_mar_fast_let_go(reason, explicit_speed) {
+    explicit_speed
+  } else {
+    effective_speed
+  }
+}
+
+/// The account `admit` gives a chat handed here for a speed, and the speed it runs at there. Fast the chat was
+/// set to before, and nobody asks for now (a person's move, or a change of its model), keeps it from no account: it is
+/// let go of where the account given cannot run it, or this station's MAR (`data`) is too old for it. Asked for, or on
+/// a chat that moves by itself (including Codex -> MAR failover), it is kept to: refused as an account is, so that
+/// whoever asked knows nothing was made here (`may_have_run_handoff_error`).
+fn handoff_at_speed(rt : String, settings : base_codec::Json, reason : String, data : String, admit : (String) -> Result[(String, station_drivers::Profile), String]) -> Result[(String, station_drivers::Profile, String), String] {
+  let speed = handoff_speed(rt,settings)
+  let wants_fast = speed == "fast"
+  let kept = wants_fast && handoff_mar_fast_let_go(reason, field(settings,"speed"))
+  let old = if wants_fast { mar_too_old(data) } else { None }
+  let (to,prof) = match (match old {
+    Some(e) if rt == "mar" => Err(handoff_account_refusal(NO_ACCOUNT_THERE,rt,optional(field(settings,"model")),"",[open_err_text(station_ops::Lang::En,e)],[]))
+    _ => admit(speed)
+  }) {
+    Err(why) if kept => match admit("") { Ok(v) => v; Err(_) => return Err(why) }
+    Err(why) => return Err(why)
+    Ok(v) => v
+  }
+  // If a non-MAR Fast chat (e.g. Codex) landed on MAR here, enforce MAR binary/account Fast eligibility identically.
+  if to == "mar" && wants_fast && (old is Some(_) || !account_runs_fast("mar", prof)) {
+    if !kept {
+      let why = match old {
+        Some(e) => open_err_text(station_ops::Lang::En, e)
+        None => fast_refusal_words()
+      }
+      return Err(handoff_account_refusal(NO_ACCOUNT_THERE, to, optional(field(settings,"model")), "", [why], []))
+    }
+    return Ok((to, prof, ""))
+  }
+  let out_speed = if speed == "standard" && base_codec::string_in(FAST_RUNTIMES, to) {
+    "standard"
+  } else if wants_fast && ((to == "mar" && old is None && account_runs_fast("mar", prof)) || (to == rt && field(settings, "speed").trim() != "")) {
+    "fast"
+  } else if to == rt && old is None && speed != "" && !wants_fast {
+    speed
+  } else {
+    ""
+  }
+  Ok((to, prof, out_speed))
+}
+
+fn handoff_explicit_off(sess : base_codec::Json) -> Bool {
+  field(sess, "speed").trim() == "standard" || json_flag(prop(sess, "fast")) == Some(false)
+}
+
+// Keep false distinct from unset, including a chat returning to an earlier host, and honor named `speed` over `fast`
+// (matching `kept_row_fast_on`). `speed`: what it runs at here, none where MAR's Fast was let go of (`handoff_at_speed`).
+// `copy_tui` is true only on a model change.
+fn handoff_prepare_flags(t : sql_db::Db, key : String, rt : String, sess : base_codec::Json, speed : String, copy_tui~ : Bool = true) -> Result[Unit,String] {
+  let set = if speed == "standard" || field(sess, "speed").trim() == "standard" {
+    Some(false)
+  } else if speed == "fast" {
+    Some(true)
+  } else {
+    json_flag(prop(sess,"fast"))
+  }
+  let kept = if !base_codec::string_in(FAST_RUNTIMES, rt) {
+    None
+  } else if rt == "mar" && speed == "" && set == Some(true) {
+    None
+  } else if !copy_tui && rt != "mar" && speed == "" && set == Some(true) {
+    None
+  } else {
+    set
+  }
+  let fast = settings_flag(handoff_flag(kept))
+  if copy_tui {
+    let tui = if rt == "claude" { settings_flag(prop(sess,"tui")) } else { base_codec::json_null() }
+    match t.run("UPDATE sessions SET fast=?1,tui=?2 WHERE key=?3",[fast,tui,base_codec::json_str(key)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e.message)
+    }
+  } else {
+    match t.run("UPDATE sessions SET fast=?1 WHERE key=?2",[fast,base_codec::json_str(key)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e.message)
+    }
   }
 }
 
@@ -251,18 +520,23 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   let model = field(c,"model")
   let mut infer_runtime = false
   let mut change = c
-  if infer && field(c,"runtime") == "" && model != "" {
+  if infer && field(c,"runtime") == "" && model != "" && session_change_wants_infer(row, c, infer) {
     let want_speed = match base_codec::json_get(c,"speed") {
       Some(Str(s)) => s.trim()
       Some(_) => ""
-      None => if drop_model_ultrafast(c, false, text_column(row,"model"), text_column(row,"speed")) { "" } else { text_column(row,"speed") }
+      None => if base_codec::json_get(c,"fast").is_some() || drop_model_ultrafast(c, false, text_column(row,"model"), text_column(row,"speed")) { "" } else { kept_speed(row) }
+    }
+    let want_fast_bool = match base_codec::json_get(c,"fast") {
+      Some(Bool(b)) => field(c,"speed").trim() == "" && b
+      Some(_) => false
+      None => base_codec::json_get(c,"speed").is_none() && want_speed == "" && !drop_model_ultrafast(c, false, text_column(row,"model"), text_column(row,"speed")) && row_flag(row,"fast") == Some(true)
     }
     let cur_rt = text_column(row,"runtime")
-    match preferred_model_runtime_at(Some(w),db,owner.data,ws,home,model,speed=want_speed,fallback_rt=cur_rt) {
+    match preferred_model_runtime_at(Some(w),db,owner.data,ws,home,model,speed=want_speed,fast_bool=want_fast_bool,fallback_rt=cur_rt) {
       Some(pref) => change = with_key(c,"runtime",base_codec::json_str(pref))
       None => {
         let matches : Array[String] = []
-        for rt in model_runtimes_at(Some(w),db,owner.data,ws,home,model) {
+        for rt in model_runtimes_at(Some(w),db,owner.data,ws,home,model,speed=want_speed,fast_bool=want_fast_bool,keep_rt=cur_rt) {
           if rt != "acp" && runtime_fits_speed(rt, want_speed) && !matches.contains(rt) { matches.push(rt) }
         }
         if !matches.contains(cur_rt) {

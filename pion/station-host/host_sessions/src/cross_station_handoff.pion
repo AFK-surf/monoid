@@ -264,6 +264,7 @@ fn may_have_run_handoff_error(err : String) -> Bool {
   let low = station_common::ascii_lower(err)
   if low.contains("no usable account") ||
   low.contains("no usable subscription account") ||
+  low.contains("cannot run mar fast") ||
   low.contains("no available account") ||
   low.contains("not a station of this workspace") ||
   low.contains("not a full station") ||
@@ -299,15 +300,16 @@ fn is_route_conflict_error(err : String) -> Bool {
 /// Cross-runtime buckets match ONLY when they explicitly declare `models` containing `model`.
 /// `subscription_only`: a bucket billed per use (`billing` "metered") is none; one saying no billing (an older station)
 /// still counts, its target refusing for itself (`handoff_admit_local`).
-fn peer_summary_capacity(described : base_codec::Json, runtime : String, model : Option[String], subscription_only~ : Bool = false) -> String {
+/// `speed`: what the chat runs at; one at MAR's Fast goes only where an account is said to run it.
+fn peer_summary_capacity(described : base_codec::Json, runtime : String, model : Option[String], subscription_only~ : Bool = false, speed~ : String = "") -> String {
   let summary = match prop(prop(described, "scheduling"), "accountSummary") {
     Arr(xs) => xs
-    _ => return "unknown"
+    _ => return if summary_speed_refused(base_codec::json_null(), runtime, speed) { "none" } else { "unknown" }
   }
   if summary.length() == 0 { return "none" }
   let m = model.unwrap_or("")
   for bucket in summary {
-    if !is_obj(bucket) || !summary_bucket_runs(bucket, runtime, m) { continue }
+    if !is_obj(bucket) || !summary_bucket_runs(bucket, runtime, m) || summary_speed_refused(bucket, runtime, speed) { continue }
     if subscription_only && field(bucket, "billing") == "metered" { continue }
     if summary_bucket_empty(bucket) || summary_bucket_open(bucket) || summary_bucket_full(bucket) || summary_model_refused(bucket, m) { continue }
     return "usable"
@@ -510,7 +512,7 @@ fn handoff_is_locally_exhausted(
   if on_own && !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~, snap~) {
     return false
   }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], tried, false, only_paid=only_paid, moving=true, snap~, speed=text_column(row, "speed"), refused=refused_for(owner, key, now_ms)) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], tried, false, only_paid=only_paid, moving=true, snap~, speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
     Ok(_) => false
     Err(_) => true
   }
@@ -521,6 +523,8 @@ fn handoff_is_locally_exhausted(
 let NO_ACCOUNT_THERE : String = "no usable account on target station"
 
 let NO_SUBSCRIPTION_THERE : String = "no usable subscription account on target station"
+
+let NO_MAR_FAST_THERE : String = "target station cannot run MAR Fast"
 
 /// Builds a PII-free refusal string keeping `base` as an exact prefix for `may_have_run_handoff_error` and older cores.
 /// Never echoes raw `err` from scheduling policy filters, runtime hooks, or rate-cap backends (which can embed profile

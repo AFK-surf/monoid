@@ -421,7 +421,7 @@ fn execute_cross_station_handoff_with(
         let desc = if job.subscription_only { handoff_desc_without_metered(desc) } else { desc }
         probed.push((c.0, desc))
         if job.explicit_to == "" && policy_opt.is_none() {
-          let cap = peer_summary_capacity(desc, job.runtime, optional(job.model), subscription_only=job.subscription_only)
+          let cap = peer_summary_capacity(desc, job.runtime, optional(job.model), subscription_only=job.subscription_only, speed=handoff_speed(job.runtime, base_codec::json_obj([("speed", nullable_text(job.speed)), ("fast", handoff_flag(job.fast))])))
           if cap == "none" { continue }
           match parse_station_load_candidate(c.0, idx, desc, false) {
             Some(sc) => {
@@ -447,6 +447,32 @@ fn execute_cross_station_handoff_with(
   }
   if job.explicit_to != "" && probed.length() == 0 {
     return fail("target station " + job.explicit_to + " does not support sessionHandoff", false)
+  }
+  let (probed, scored) = match handoff_filter_mar_speed_candidates(
+    job.explicit_to,
+    probed,
+    scored,
+    job.runtime,
+    job.model,
+    job.reason,
+    job.speed,
+    job.fast,
+  ) {
+    Ok(pair) => pair
+    Err(e) => return fail(e, false)
+  }
+  let effective_speed = handoff_speed(job.runtime, base_codec::json_obj([("speed", nullable_text(job.speed)), ("fast", handoff_flag(job.fast))]))
+  let strip_stale_mar_fast = match handoff_explicit_mar_fast_check(
+    job.explicit_to,
+    probed,
+    job.runtime,
+    job.model,
+    job.reason,
+    job.speed,
+    effective_speed,
+  ) {
+    Ok(strip) => strip
+    Err(e) => return fail(e, false)
   }
   // Prepare static non-policy ranking when no enforced `SchedPolicy` stands.
   let ranked : Array[(String, String)] = []
@@ -507,12 +533,13 @@ fn execute_cross_station_handoff_with(
   let out_path = handoff_out_path(job.data, job.key)
   let mut last_err = "all candidate stations refused handoff"
   let (surface,channel,ts) = if job.threads.length() > 0 { (job.threads[0].surface, job.threads[0].channel, job.threads[0].thread_ts) } else { ("","","") }
-  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,job.connect,surface,channel,ts,speed=job.speed)
+  let place_speed = handoff_place_speed(job.reason, job.speed, effective_speed, strip_stale_mar_fast)
+  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,job.connect,surface,channel,ts,speed=place_speed)
   let excluded : Array[String] = []
   if cooldown_origin != "" && job.explicit_to == "" { excluded.push(cooldown_origin) }
   let mut policy_left = probed
   let mut rank_pos = 0
-  let max_attempts = if policy_opt.is_some() { probed.length() + 1 } else { ranked.length() }
+  let max_attempts = if policy_opt.is_some() { policy_left.length() + 1 } else { ranked.length() }
   for _ in 0..<max_attempts {
     if host_runtime::cancelled(job.stop) {
       return fail("station stopping", false)
@@ -556,6 +583,8 @@ fn execute_cross_station_handoff_with(
       ]))
     }
     write_out("preparing", "", "")
+    let wire_speed = handoff_wire_speed_for(probed, to_id, job.runtime, job.reason, job.speed, job.fast, strip_stale_mar_fast)
+    let wire_fast = if strip_stale_mar_fast { None } else if wire_speed.trim() == "standard" { Some(false) } else { job.fast }
     let sess_fields : Array[(String, base_codec::Json)] = [
       ("connect", base_codec::json_str(job.connect)),
       ("knownConnect", base_codec::json_obj([("id", base_codec::json_str(job.known_id)), ("origin", base_codec::json_str(job.known_origin))])),
@@ -564,13 +593,19 @@ fn execute_cross_station_handoff_with(
       ("runtime", base_codec::json_str(job.runtime)),
       ("model", if job.model != "" { base_codec::json_str(job.model) } else { base_codec::json_null() }),
       ("effort", if job.effort != "" { base_codec::json_str(job.effort) } else { base_codec::json_null() }),
-      ("speed", if job.speed != "" { base_codec::json_str(job.speed) } else { base_codec::json_null() }),
+      ("speed", if wire_speed != "" { base_codec::json_str(wire_speed) } else { base_codec::json_null() }),
       ("context", if job.context != "" { base_codec::json_str(job.context) } else { base_codec::json_null() }),
     ]
-    if job.reason == "model_change" {
-      sess_fields.push(("fast",handoff_flag(job.fast)))
-      sess_fields.push(("tui",handoff_flag(job.tui)))
+    // (on MAR, model_change, or Codex with explicit bool fast: keep Fast/off across failover including Codex->MAR;
+    // on other runtimes like Claude, only explicit off is sent outside model_change)
+    if job.reason == "model_change" || job.runtime == "mar" {
+      sess_fields.push(("fast", handoff_flag(wire_fast)))
+    } else if job.runtime == "codex" && wire_fast is Some(b) {
+      sess_fields.push(("fast", base_codec::json_bool(b)))
+    } else if wire_fast == Some(false) {
+      sess_fields.push(("fast", base_codec::json_bool(false)))
     }
+    if job.reason == "model_change" { sess_fields.push(("tui",handoff_flag(job.tui))) }
     if job.hub_connect_id != "" { sess_fields.push(("hubConnectId", base_codec::json_str(job.hub_connect_id))) }
     let prep_req = base_codec::json_obj([
       ("method", base_codec::json_str(HANDOFF_PREPARE)), ("workspace", base_codec::json_str(job.ws)),

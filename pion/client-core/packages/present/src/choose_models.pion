@@ -660,6 +660,7 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
     let contexts : Array[(String, base_codec::Json)] = []
     let accounts : Array[(String, base_codec::Json)] = []
     let by_runtime : Array[(String, Array[base_codec::Json])] = []
+    let mut mar_fast = false
     for a in 0..<rts.length() {
       let r = rts[a]
       let offered : Array[base_codec::Json] = []
@@ -667,6 +668,7 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       let reported : Array[Array[String]] = []
       for account in gather_profiles_of(g, r) {
         offered.push(account.profile)
+        if r == "mar" && account.mar_fast { mar_fast = true }
         let rep = profile_levels(account.profile, r, Some(m), account.catalog, index=Some(account.efforts))
         match rep {
           Some(xs) => reported.push(xs)
@@ -730,8 +732,10 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       Some(w) => fields.push(("contextWindow", cj_opt_num(Some(w))))
       None => ()
     }
+    push_context_bounds(fields, overview, rts, window)
     push_context_defaults(fields, overview, window, by_runtime)
     fields.push(("accounts", base_codec::json_obj(accounts)))
+    if mar_fast { fields.push(("marFast", base_codec::json_bool(true))) }
     fields.push(("spent", if all_back && g.backs.length() > 0 { spent_view(spent_min, now, lang) } else if all_back { spent_view(CH_FOREVER, now, lang) } else { base_codec::Json::Null }))
     out.push(base_codec::json_obj(fields))
   }
@@ -831,8 +835,17 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
       Some(w) => fields.push(("contextWindow", cj_opt_num(Some(w))))
       None => ()
     }
+    push_context_bounds(fields, overview, [runtime], window)
     push_context_defaults(fields, overview, window, [(runtime, offered)])
     fields.push(("accounts", base_codec::json_obj([(runtime, base_codec::json_arr(profile_lines(offered, runtime, Some(m), current, now, lang)))])))
+    if runtime == "mar" {
+      for p in offered {
+        if cj_true(p, "marFast") {
+          fields.push(("marFast", base_codec::json_bool(true)))
+          break
+        }
+      }
+    }
     out.push(base_codec::json_obj(fields))
   }
   for i in 0..<acp_defaults.length() {

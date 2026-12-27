@@ -291,8 +291,8 @@ fn handoff_handle_chat_prepare(
   let refused = refused_of_json(prop(request, "refused"), now_ms)
   let last_ran = field(request, HANDOFF_LAST_RAN)
   let exact = field(request, "reason") == "model_change"
-  let admit = fn(listed : Array[String]) -> Result[(String, station_drivers::Profile), String] {
-    handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~, exact~, by_person=field(request, "reason") == "manual", refused~, listed~)
+  let admit = fn(listed : Array[String], speed : String) -> Result[(String, station_drivers::Profile), String] {
+    handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed~, subscription_only~, exact~, by_person=field(request, "reason") == "manual", refused~, listed~)
   }
   // (handed back with no turn run elsewhere: the account it had here before any other, for its runtime session is that
   // account's)
@@ -301,17 +301,19 @@ fn handoff_handle_chat_prepare(
   let bound = handoff_kept_to(prev_session)
   let keeps = was_handed && !exact && handoff_goes_on_here(prev_session, last_ran, here, rt_in, own) &&
   field(prev_session, "model") == field(sess, "model") && (bound.length() == 0 || bound.contains(own))
-  let kept = if keeps { admit([own]) } else { Err("") }
-  let admitted = match (if kept.is_ok() { kept } else { admit(bound) }) {
-    Err(e) if bound.length() > 0 => {
-      let waits = if field(request, "reason") == "manual" {
-        handoff_kept_waits(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, field(sess, "speed"), own, bound)
-      } else { None }
-      match waits { Some(p) => Ok((rt_in, p)); None => Err(handoff_kept_refusal(e)) }
+  let admitted = handoff_at_speed(rt_in, sess, field(request, "reason"), data, fn(speed : String) -> Result[(String, station_drivers::Profile), String] {
+    let kept = if keeps { admit([own], speed) } else { Err("") }
+    match (if kept.is_ok() { kept } else { admit(bound, speed) }) {
+      Err(e) if bound.length() > 0 => {
+        let waits = if field(request, "reason") == "manual" {
+          handoff_kept_waits(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed, own, bound)
+        } else { None }
+        match waits { Some(p) => Ok((rt_in, p)); None => Err(handoff_kept_refusal(e)) }
+      }
+      r => r
     }
-    r => r
-  }
-  let (admit_rt, admit_prof) = match admitted {
+  })
+  let (admit_rt, admit_prof, speed) = match admitted {
     Ok(v) => v
     Err(e) => {
       if w_opt.is_some() {
@@ -331,7 +333,6 @@ fn handoff_handle_chat_prepare(
   let th_title = { let t = field(th, "title"); if t != "" { t } else { title } }
   let created_by = { let cb = field(sess, "created_by"); if cb != "" { cb } else { field(th, "created_by") } }
   let effort = field(sess, "effort")
-  let speed = if admit_rt == rt_in { field(sess, "speed") } else { "" }
   let context_opt : Option[Int64] = match prop(sess, "context") { Num(n, _) => Some(n.to_int64()); _ => None }
   let created_at = handoff_json_i64(th, "created_at", now_ms)
   let began_on = { let b = field(sess, "began_on"); if b != "" { b } else { peer } }
@@ -429,7 +430,10 @@ fn handoff_handle_chat_prepare(
         Err(e) => return Err(e.message)
       }
     }
-    if reason == "model_change" { handoff_prepare_flags(t,session_key,admit_rt,sess)? }
+    // (on MAR, or whenever explicit off/standard is kept across runtimes: Fast turned off there is not to come on here by the account's default)
+    if reason == "model_change" || admit_rt == "mar" || (base_codec::string_in(FAST_RUNTIMES, admit_rt) && handoff_explicit_off(sess)) {
+      handoff_prepare_flags(t, session_key, admit_rt, sess, speed, copy_tui=reason == "model_change")?
+    }
     let _ = t.run(
       "UPDATE threads SET title=COALESCE(?1,title), auto_title=?2, auto_title_n=?3, auto_title_changes=?4, project=?5, project_locked=?6, auto_project=?7, tags=?8, links=?9, default_hidden=?10, shown_at=?11, hidden_at=?12, hidden_by=?13, created_by=COALESCE(?14,created_by), created_at=?15 WHERE id=?16",
       [

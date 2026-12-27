@@ -28,9 +28,35 @@ fn auto_clean_choice(choice : base_codec::Json) -> base_codec::Json {
   present::cj_without(present::cj_without(choice, "profile"), "profiles")
 }
 
+/// Resolve a bound preset model `pm` against `pool` (or fixed `station` when given), inheriting any omitted
+/// runtime from the pool's load-leader station preference first, then workspace auto preference.
+fn ClientCore::choose_bound_pool_choice(
+  self : ClientCore,
+  ws : String,
+  pool : Array[base_codec::Json],
+  pm : base_codec::Json,
+  station : String = "",
+) -> base_codec::Json {
+  let sid = if station.length() > 0 {
+    present::choose_station_id(station)
+  } else {
+    match self.choose_pick_best(pool, ws, Some(pm), remember=false) {
+      Some(lead) => row_text(lead, "id")
+      None => ""
+    }
+  }
+  let base = auto_clean_choice(self.choose_bound_base_choice(ws, sid, pm))
+  self.choose_bound_choice_with_base(ws, sid, pm, base)
+}
+
 // An old station preference follows the load leader, independent of which
-// station the last choice caused us to show.
-fn ClientCore::choose_auto_raw_choice(self : ClientCore, ws : String, pool : Array[base_codec::Json]) -> base_codec::Json {
+// station the last choice caused us to show. For a bound preset, resolve the
+// omitted runtime from the same station-first base as the new-chat page.
+fn ClientCore::choose_auto_raw_choice(self : ClientCore, ws : String, pool : Array[base_codec::Json], station : String = "") -> base_codec::Json {
+  match self.choose_bound(ws) {
+    Some((_, Some(pm), _)) => return self.choose_bound_pool_choice(ws, pool, pm, station=station)
+    _ => ()
+  }
   let kept = match self.choose_record(choose_auto_choice_key(ws)) {
     Some(c) => c
     None => match self.choose_pick_best(pool, ws, None, remember=false, sticky=false) {
@@ -39,10 +65,6 @@ fn ClientCore::choose_auto_raw_choice(self : ClientCore, ws : String, pool : Arr
     }
   }
   let clean = auto_clean_choice(kept)
-  match self.choose_bound(ws) {
-    Some((_, Some(pm), _)) => return present::bound_choice(pm, clean)
-    _ => ()
-  }
   let mut supported = false
   for row in pool {
     if self.choose_model_overview(row_text(row, "station")).is_some() {
@@ -104,19 +126,33 @@ fn ClientCore::choose_auto_pool_active(self : ClientCore, ws : String, station :
   if pool.length() > 1 && self.choose_is_auto_mode(ws, up, picked, pool=pool, kept=kept) { Some(pool) } else { None }
 }
 
-/// Which model controls list what the whole pool runs.
-fn pick_follows_auto_pool(of_name : String) -> Bool {
-  of_name == "new" || of_name == "connect-new:preset-auto"
+/// Explicit station subset encoded in a preset editor control name (`connect-new:preset-stations:<id1>,<id2>`).
+fn preset_form_stations(form : String) -> Option[Array[String]] {
+  let prefix = "preset-stations:"
+  if !form.starts_with(prefix) { return None }
+  let raw = form.slice(prefix.length(), form.length())
+  let ids : Array[String] = []
+  for part in raw.split(",") {
+    let s = part.trim()
+    if s.length() > 0 && !ids.contains(s) { ids.push(s) }
+  }
+  if ids.length() > 0 { Some(ids) } else { None }
 }
 
-/// Where the picks of a control not saved to a station yet are kept. A preset's dialog changes between its two controls
-/// (`preset`, one station's; `preset-auto`, the pool's) with one model picked, so both keep it in one place.
+/// Which model controls list what a station pool runs.
+fn pick_follows_auto_pool(of_name : String) -> Bool {
+  of_name == "new" || of_name == "connect-new:preset-auto" || of_name.starts_with("connect-new:preset-stations:")
+}
+
+/// Where the picks of a control not saved to a station yet are kept. A preset's dialog changes between its controls
+/// (`preset`, one station's; `preset-auto`, the pool's; `preset-stations:...`, an explicit station subset) with one
+/// model picked, so all keep it in one place.
 fn choose_adding_key(station : String, form : String) -> String {
-  station + "\u{1}" + (if form == "preset-auto" { "preset" } else { form })
+  station + "\u{1}" + (if form == "preset-auto" || form.starts_with("preset-stations:") { "preset" } else { form })
 }
 
 fn choose_is_preset(o : present::ChooseOf) -> Bool {
-  match o { present::ChooseOf::ConnectNew(f) => f == "preset" || f == "preset-auto"; _ => false }
+  match o { present::ChooseOf::ConnectNew(f) => f == "preset" || f == "preset-auto" || f.starts_with("preset-stations:"); _ => false }
 }
 
 /// The union a control lists, none where it lists one station's models.
@@ -124,7 +160,50 @@ fn ClientCore::choose_auto_of(self : ClientCore, station : String, o : present::
   match o {
     present::ChooseOf::New => self.choose_auto_options(choose_scope_of(station), station)
     present::ChooseOf::ConnectNew("preset-auto") => self.choose_auto_preset_options(choose_scope_of(station), station)
+    present::ChooseOf::ConnectNew(form) if form.starts_with("preset-stations:") =>
+    self.choose_preset_stations_options(choose_scope_of(station), station, form)
     _ => None
+  }
+}
+
+/// Online stations of `ws` matching an explicit multi-station preset subset (by id or full address),
+/// without filtering by `acceptAutoChats`.
+fn ClientCore::choose_preset_stations_pool(self : ClientCore, ws : String, subset : Array[String]) -> Option[Array[base_codec::Json]] {
+  if !self.can_read_workspace(ws) || !self.can_read_confirmed_key(ws, "stations:" + ws) { return None }
+  guard self.choose_online(ws) is Ok((up, _)) else { return None }
+  let pool : Array[base_codec::Json] = []
+  for row in up {
+    let sid = row_text(row, "id")
+    let sst = row_text(row, "station")
+    if (sid.length() > 0 && subset.contains(sid)) || (sst.length() > 0 && subset.contains(sst)) {
+      pool.push(row)
+    }
+  }
+  Some(pool)
+}
+
+fn ClientCore::choose_preset_stations_options(self : ClientCore, ws : String, station : String, form : String) -> Option[AutoOptions] {
+  if choose_hub_workspace(station) != "" { return None }
+  guard preset_form_stations(form) is Some(subset) else { return None }
+  let pool = match self.choose_preset_stations_pool(ws, subset) {
+    Some(p) => p
+    None => []
+  }
+  if pool.length() == 0 {
+    return Some(AutoOptions::{ options: [], sources: [], pool: [], choice: base_codec::json_obj([]), by_key: Map::new() })
+  }
+  if self.choose.adding.get(choose_adding_key(station, form)) is Some(saved) {
+    return Some(self.choose_auto_pool_options(ws, pool, saved))
+  }
+  let kept = match self.choose_pick_best(pool, ws, None, remember=false, sticky=false) {
+    Some(lead) => self.choose_kept_choice(ws, row_text(lead, "id"))
+    None => base_codec::json_obj([])
+  }
+  let a = self.choose_auto_pool_options(ws, pool, kept)
+  if self.choose_auto_matches(pool, kept).length() > 0 { return Some(a) }
+  match self.choose_auto_default_target(ws, pool, kept, [], built=Some(a.sources)) {
+    Some((_, r)) => Some(AutoOptions::{ ..a, choice: present::picked_value(r) })
+    None => Some(a)
   }
 }
 
@@ -162,11 +241,19 @@ fn ClientCore::choose_auto_preset_options(self : ClientCore, ws : String, statio
 
 /// A preset's control as it is now. What was picked stays as it was picked: `resolve_choice` puts the first model listed
 /// in the place of one gone, and another runtime, effort, context or speed in the place of one that the stations up now
-/// do not offer, and the preset would be saved with those. Only a new pick is held to what is offered now.
+/// do not offer, and the preset would be saved with those. When nothing is saved yet, start from a blank model alone so
+/// seeding or picking a preset never inherits a prior new chat's speed, account, effort, or context.
 fn choose_preset_now(options : Array[base_codec::Json], saved : Option[base_codec::Json], r : present::Resolved) -> ChooseNow {
   let value = match saved {
     Some(s) => s
-    None => present::cj_without(present::cj_with(present::picked_value(r), "model", base_codec::Json::Null), "tui")
+    None => base_codec::json_obj([
+      ("model", base_codec::Json::Null),
+      ("runtime", base_codec::json_str(match r.runtime { Some(x) => x; None => "claude" })),
+      ("effort", base_codec::Json::Null),
+      ("fast", base_codec::Json::Null),
+      ("context", base_codec::Json::Null),
+      ("profile", base_codec::Json::Null),
+    ])
   }
   ChooseNow::{ options, value, current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }
 }
@@ -175,7 +262,7 @@ fn choose_preset_now(options : Array[base_codec::Json], saved : Option[base_code
 fn ClientCore::choose_note_auto_pick(self : ClientCore, station : String, o : present::ChooseOf, listed : Bool) -> Unit {
   let held = match o {
     present::ChooseOf::New => self.choose.auto_pick_stations
-    present::ChooseOf::ConnectNew("preset-auto") => self.choose.auto_preset_stations
+    present::ChooseOf::ConnectNew(f) if f == "preset-auto" || f.starts_with("preset-stations:") => self.choose.auto_preset_stations
     _ => return
   }
   if listed { held.set(station, true) } else { held.remove(station) }
@@ -191,6 +278,9 @@ fn auto_overview_changes_pick(cols : Array[String], delta : Option[OverviewDelta
 // Watch the previous pool through a contraction and the current pool on expansion.
 fn ClientCore::choose_pick_watches_auto_pool(self : ClientCore, ws : String, station : String, of_name : String) -> Bool {
   if ws.length() == 0 || choose_hub_workspace(station) != "" || !pick_follows_auto_pool(of_name) { return false }
+  if of_name.starts_with("connect-new:preset-stations:") {
+    return true
+  }
   if of_name != "new" { return self.choose.auto_preset_stations.contains(station) || self.choose_auto_pool_for_preset(ws).is_some() }
   let kept = self.choose_kept(ws)
   let picked = self.choose_picked_one(ws)
@@ -226,10 +316,21 @@ fn auto_merge(group : Array[(AutoSource, base_codec::Json)]) -> base_codec::Json
   let ids_seen : Map[String, Bool] = Map::new()
   let levels : Map[String, (Array[String], Map[String, Bool])] = Map::new()
   let sizes : Map[String, Array[Double]] = Map::new()
+  let cap_rts : Array[String] = []
+  let mut max_window : Option[Double] = None
   let mut borrowed = true
   let mut spent = true
+  let mut mar_fast = false
   for pair in group {
     let o = pair.1
+    if present::cj_true(o, "marFast") { mar_fast = true }
+    for cr in present::ch_strings(present::cj_arr(o, "contextRuntimes")) {
+      if !cap_rts.contains(cr) { cap_rts.push(cr) }
+    }
+    match present::cj_num(o, "contextWindow") {
+      Some(w) => match max_window { Some(cur) if cur >= w => (); _ => max_window = Some(w) }
+      None => ()
+    }
     if present::cj_none(present::cj_at(o, "fromStation")) { borrowed = false }
     if !present::cj_is_obj(present::cj_at(o, "spent")) { spent = false }
     for id_v in present::cj_arr(o, "ids") {
@@ -305,6 +406,7 @@ fn auto_merge(group : Array[(AutoSource, base_codec::Json)]) -> base_codec::Json
   for f in fs {
     match f.0 {
       "accounts" => { out.push((f.0, empty_accounts)); saw_accounts = true }
+      "marFast" => ()
       "spent" if !spent => ()
       "fromStation" | "fromStationName" | "from" | "fromText" if !borrowed => ()
       "availability" if !borrowed => { out.push((f.0, here_val)); saw_avail = true }
@@ -312,6 +414,7 @@ fn auto_merge(group : Array[(AutoSource, base_codec::Json)]) -> base_codec::Json
       "runtimes" => { out.push((f.0, rts_val)); saw_runtimes = true }
       "efforts" => { out.push((f.0, efforts_val)); saw_efforts = true }
       "contexts" => { out.push((f.0, contexts_val)); saw_contexts = true }
+      "contextWindow" | "contextRuntimes" => ()
       _ => out.push(f)
     }
   }
@@ -321,6 +424,9 @@ fn auto_merge(group : Array[(AutoSource, base_codec::Json)]) -> base_codec::Json
   if !saw_runtimes { out.push(("runtimes", rts_val)) }
   if !saw_efforts { out.push(("efforts", efforts_val)) }
   if !saw_contexts { out.push(("contexts", contexts_val)) }
+  match max_window { Some(w) => out.push(("contextWindow", present::cj_opt_num(Some(w)))); None => () }
+  if cap_rts.length() > 0 { out.push(("contextRuntimes", present::ch_str_arr(cap_rts))) }
+  if mar_fast { out.push(("marFast", base_codec::json_bool(true))) }
   base_codec::json_obj(out)
 }
 
@@ -427,7 +533,7 @@ fn ClientCore::choose_auto_pool_options(self : ClientCore, ws : String, pool : A
 
 fn ClientCore::choose_auto_options(self : ClientCore, ws : String, station : String, allow_any : Bool = false, allow_bound : Bool = false) -> Option[AutoOptions] {
   guard self.choose_auto_pool_active(ws, station, allow_any=allow_any, allow_bound=allow_bound) is Some(pool) else { return None }
-  let raw = self.choose_auto_raw_choice(ws, pool)
+  let raw = self.choose_auto_raw_choice(ws, pool, station=station)
   let a = self.choose_auto_pool_options(ws, pool, raw)
   let is_bound = allow_bound && (match self.choose_bound(ws) { Some((_, Some(_), _)) => true; _ => false })
   if self.choose_auto_matches(pool, raw, exact_runtime=is_bound).length() > 0 { return Some(a) }
@@ -452,11 +558,46 @@ fn auto_outside(agg : Option[AutoOptions], stations : Array[present::ChooseStati
   out
 }
 
-fn AutoSource::offers(self : AutoSource, o : base_codec::Json, rt : String, capability : String, effort : Option[String] = None, context : Option[Double] = None) -> Bool {
-  if effort is Some(e) && !json_strs(present::cj_at(o, "efforts"), rt).contains(e) { return false }
-  if context is Some(c) && !present::ch_has_num(present::ch_numbers(present::cj_arr(present::cj_at(o, "contexts"), rt)), c) { return false }
+fn AutoSource::offers(
+  self : AutoSource,
+  o : base_codec::Json,
+  rt : String,
+  capability : String,
+  effort : Option[String] = None,
+  context : Option[Double] = None,
+  allowed : Option[Array[String]] = None,
+) -> Bool {
+  if context is Some(c) && !present::option_takes_context(o, rt, c) { return false }
+  let raw_accounts = present::cj_arr(present::cj_at(o, "accounts"), rt)
+  let accounts = match allowed {
+    Some(xs) => {
+      let kept : Array[base_codec::Json] = []
+      for account in raw_accounts {
+        let id = row_text(account, "id")
+        if id.length() > 0 && xs.contains(id) { kept.push(account) }
+      }
+      if kept.length() == 0 { return false }
+      kept
+    }
+    None => raw_accounts
+  }
+  if effort is Some(e) {
+    let eff_ok = match allowed {
+      Some(_) => {
+        let mut ok = false
+        for account in accounts {
+          match present::cj_get(account, "efforts") {
+            Some(base_codec::Json::Arr(xs)) => if present::ch_has(present::ch_strings(xs), e) { ok = true; break }
+            _ => if json_strs(present::cj_at(o, "efforts"), rt).contains(e) { ok = true; break }
+          }
+        }
+        ok
+      }
+      None => json_strs(present::cj_at(o, "efforts"), rt).contains(e)
+    }
+    if !eff_ok { return false }
+  }
   if capability == "combo" { return true }
-  let accounts = present::cj_arr(present::cj_at(o, "accounts"), rt)
   if capability == "ultrafast" {
     return rt == "codex" && self.ix.uf_offers(cj_string(o, "model"), accounts)
   }
@@ -464,26 +605,99 @@ fn AutoSource::offers(self : AutoSource, o : base_codec::Json, rt : String, capa
   if capability == "tui" { return rt == "claude" }
   for account in accounts {
     let id = row_text(account, "id")
-    if capability == "plan" && self.ix.fast_on.contains(id) { return true }
-    if capability == "fast" && self.ix.fast_said.contains(id) { return true }
+    if capability == "plan" && self.ix.runs_fast(rt, id) { return true }
+    if capability == "fast" && self.ix.takes_fast(rt, id) { return true }
   }
   false
 }
 
-fn AutoOptions::offers(self : AutoOptions, mid : Option[String], rt : String, capability : String, lang : String, effort : Option[String] = None, context : Option[Double] = None) -> Bool {
+fn AutoOptions::offers(
+  self : AutoOptions,
+  mid : Option[String],
+  rt : String,
+  capability : String,
+  lang : String,
+  effort : Option[String] = None,
+  context : Option[Double] = None,
+  allowed : Option[Array[String]] = None,
+) -> Bool {
   if self.by_key.get(present::model_key(mid.unwrap_or(""))) is Some(entries) {
     for pair in entries {
       let (src, o) = pair
-      if present::runs_on(Some(o), Some(rt)) && src.offers(o, rt, capability, effort=effort, context=context) { return true }
+      if present::runs_on(Some(o), Some(rt)) && src.offers(o, rt, capability, effort=effort, context=context, allowed=allowed) { return true }
     }
     return false
   }
   // A model alias can still resolve through the station's own list.
   for src in self.sources {
     guard present::option_of(src.options, mid, lang) is Some(o) else { continue }
-    if present::runs_on(Some(o), Some(rt)) && src.offers(o, rt, capability, effort=effort, context=context) { return true }
+    if present::runs_on(Some(o), Some(rt)) && src.offers(o, rt, capability, effort=effort, context=context, allowed=allowed) { return true }
   }
   false
+}
+
+/// Union of accounts across pooled sources for `(mid, rt)` (deduplicated by `id`), used to intersect and check
+/// preset account restrictions without exposing per-station accounts in the pooled UI list.
+fn AutoOptions::accounts_for(self : AutoOptions, mid : Option[String], rt : String, lang : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add_from = fn(o : base_codec::Json) -> Unit {
+    if !present::runs_on(Some(o), Some(rt)) { return }
+    for account in present::cj_arr(present::cj_at(o, "accounts"), rt) {
+      let id = row_text(account, "id")
+      if id.length() > 0 && !seen.contains(id) {
+        seen.set(id, true)
+        out.push(account)
+      }
+    }
+  }
+  match self.by_key.get(present::model_key(mid.unwrap_or(""))) {
+    Some(entries) => { for pair in entries { add_from(pair.1) } }
+    None => { for src in self.sources { if present::option_of(src.options, mid, lang) is Some(o) { add_from(o) } } }
+  }
+  out
+}
+
+/// Unanimous account-default Fast across every matching source/account in the auto pool:
+/// `Some(true)` if all run Fast by default, `Some(false)` if none does, `None` when mixed.
+fn AutoOptions::plan_fast(
+  self : AutoOptions,
+  mid : Option[String],
+  rt : String,
+  lang : String,
+  effort : Option[String] = None,
+  context : Option[Double] = None,
+  allowed : Option[Array[String]] = None,
+) -> Option[Bool] {
+  let mut any_true = false
+  let mut any_false = false
+  let check_src = fn(src : AutoSource, o : base_codec::Json) -> Unit {
+    if !present::runs_on(Some(o), Some(rt)) { return }
+    if context is Some(c) && !present::option_takes_context(o, rt, c) { return }
+    let raw_accounts = present::cj_arr(present::cj_at(o, "accounts"), rt)
+    let matched : Array[base_codec::Json] = []
+    for account in raw_accounts {
+      let id = row_text(account, "id")
+      if allowed is Some(xs) && !xs.contains(id) { continue }
+      if effort is Some(e) {
+        let ok = match present::cj_get(account, "efforts") {
+          Some(base_codec::Json::Arr(es)) => present::ch_has(present::ch_strings(es), e)
+          _ => json_strs(present::cj_at(o, "efforts"), rt).contains(e)
+        }
+        if !ok { continue }
+      }
+      matched.push(account)
+    }
+    for account in matched {
+      let id = row_text(account, "id")
+      if src.ix.runs_fast(rt, id) { any_true = true } else { any_false = true }
+    }
+  }
+  match self.by_key.get(present::model_key(mid.unwrap_or(""))) {
+    Some(entries) => { for pair in entries { check_src(pair.0, pair.1) } }
+    None => { for src in self.sources { if present::option_of(src.options, mid, lang) is Some(o) { check_src(src, o) } } }
+  }
+  if any_true && any_false { None } else { Some(any_true) }
 }
 
 // A draft may repeat the saved effort while changing only the context.
@@ -627,23 +841,56 @@ fn AutoSource::matches_choice(self : AutoSource, choice : base_codec::Json, lang
   present::option_of(self.options, mid, lang).is_some()
 }
 
+fn AutoSource::mar_fast_room(self : AutoSource, o : base_codec::Json) -> Bool {
+  for account in present::cj_arr(present::cj_at(o, "accounts"), "mar") {
+    let id = row_text(account, "id")
+    if self.ix.takes_fast("mar", id) && !present::cj_is_obj(present::cj_at(account, "spent")) && !present::profile_away(self.ix.profile(id)) {
+      return true
+    }
+  }
+  false
+}
+
+fn AutoSource::mar_standard_room(self : AutoSource, o : base_codec::Json) -> Bool {
+  for account in present::cj_arr(present::cj_at(o, "accounts"), "mar") {
+    let id = row_text(account, "id")
+    let p = self.ix.profile(id)
+    if present::cj_bool(p, "marFast").is_some() && !present::cj_is_obj(present::cj_at(account, "spent")) && !present::profile_away(p) {
+      return true
+    }
+  }
+  false
+}
+
 fn AutoSource::supports(self : AutoSource, choice : base_codec::Json, r : present::Resolved) -> Bool {
   guard r.entry is Some(o) else { return false }
   guard r.runtime is Some(rt) else { return false }
   if present::cj_text(choice, "runtime") is Some(wrt) && r.runtime != Some(wrt) { return false }
   if present::cj_text(choice, "effort") is Some(we) && r.effort != Some(we) { return false }
   if present::context_of(present::cj_get(choice, "context")) is Some(wc) && r.context != Some(wc) { return false }
-  if r.speed == Some("ultrafast") {
-    return self.offers(o, rt, "ultrafast")
+  let wanted = present::chosen_speed(choice)
+  if r.speed == Some("ultrafast") || wanted == Some("ultrafast") {
+    return self.offers(o, rt, "ultrafast", effort=r.effort, context=r.context)
   }
-  if r.fast == Some(true) || present::cj_true(choice, "fast") { return self.offers(o, rt, "fast") }
+  if wanted == Some("fast") || (wanted.is_none() && r.fast == Some(true)) {
+    return self.offers(o, rt, "fast", effort=r.effort, context=r.context)
+  }
   true
 }
 
 fn AutoSource::ready_for(self : AutoSource, choice : base_codec::Json, r : present::Resolved) -> Bool {
   guard r.entry is Some(o) else { return false }
-  present::runtime_installed(self.raw, r.runtime) && !present::cj_is_obj(present::cj_at(o, "spent")) &&
-  present::cj_none(present::cj_at(o, "fromStation")) && self.supports(choice, r)
+  if !present::runtime_installed(self.raw, r.runtime) || !present::cj_none(present::cj_at(o, "fromStation")) || !self.supports(choice, r) {
+    return false
+  }
+  if r.runtime == Some("mar") {
+    match present::chosen_speed(choice) {
+      Some("fast") => return self.mar_fast_room(o)
+      Some("standard") => return self.mar_standard_room(o)
+      _ => ()
+    }
+  }
+  !present::cj_is_obj(present::cj_at(o, "spent"))
 }
 
 fn ClientCore::choose_auto_station_ready(self : ClientCore, ws : String, pool : Array[base_codec::Json], station : String, preview : base_codec::Json) -> Bool {
@@ -659,6 +906,20 @@ fn ClientCore::choose_auto_station_ready(self : ClientCore, ws : String, pool : 
 
 // The caller has already filtered these sources by model and runtime.
 fn ClientCore::choose_auto_rank(self : ClientCore, ws : String, a : AutoOptions, remember : Bool = true) -> Option[base_codec::Json] {
+  let wants_mar_fast = present::cj_text(a.choice, "runtime") == Some("mar") && present::chosen_speed(a.choice) == Some("fast")
+  let want_effort = present::cj_text(a.choice, "effort")
+  let want_ctx = present::context_of(present::cj_get(a.choice, "context"))
+  let mut any_mar_fast = false
+  if wants_mar_fast {
+    for src in a.sources {
+      if !src.matches_choice(a.choice, self.lang) { continue }
+      let r = present::resolve_choice(src.options, a.choice, self.lang)
+      if r.entry is Some(o) && r.runtime == Some("mar") && src.offers(o, "mar", "fast", effort=want_effort, context=want_ctx) {
+        any_mar_fast = true
+        break
+      }
+    }
+  }
   let ready : Array[base_codec::Json] = []
   let installed : Array[base_codec::Json] = []
   let usable : Array[base_codec::Json] = []
@@ -666,6 +927,9 @@ fn ClientCore::choose_auto_rank(self : ClientCore, ws : String, a : AutoOptions,
     if !src.matches_choice(a.choice, self.lang) { continue }
     let r = present::resolve_choice(src.options, a.choice, self.lang)
     if r.entry.is_none() || r.runtime.is_none() { continue }
+    if any_mar_fast {
+      guard r.entry is Some(o) && r.runtime == Some("mar") && src.offers(o, "mar", "fast", effort=want_effort, context=want_ctx) else { continue }
+    }
     usable.push(src.row)
     if !present::runtime_installed(src.raw, r.runtime) { continue }
     installed.push(src.row)

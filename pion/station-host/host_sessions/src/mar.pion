@@ -3,9 +3,45 @@
 import "base_codec" as b
 import "crypto"
 import "host_runtime"
+import "host_upkeep"
 import "js_json" as j
 import "parse_mar"
 import "station_drivers" as d
+
+// The first MAR that runs Fast (`service_tier`). One from before leaves it out of the turn unsaid.
+let MAR_FAST : String = "0.1.17"
+// The setup's word of a Fast no one asked the chat for (mar_setup.pion), taken off before MAR is sent the rest.
+let FAST_BY_DEFAULT : String = "fast_by_default"
+
+fn mar_runs_fast(version : String) -> Bool {
+  let plus = version.index_of("+")
+  let no_build = if plus >= 0 { version.slice(0, plus) } else { version }
+  let dash = no_build.index_of("-")
+  let (core, has_pre) = if dash >= 0 { (no_build.slice(0, dash), true) } else { (no_build, false) }
+  if core == "" { return false }
+  for p in core.split(".") {
+    if p == "" { return false }
+    for i in 0..<p.length() {
+      let c = p.code_unit_at(i)
+      if c < 48 || c > 57 { return false }
+    }
+  }
+  let cmp = host_upkeep::compare_versions(core, MAR_FAST)
+  cmp > 0 || (cmp == 0 && !has_pre)
+}
+
+/// Whether the MAR this station starts runs Fast, by what was last read of its version.
+fn mar_here_runs_fast(data : String) -> Bool {
+  match updates_door_for(data) { Some(door) => mar_runs_fast(door.version_of("mar")); None => false }
+}
+
+/// Why Fast is not taken on this station's MAR, one this process read to be too old for it. None till it has read one:
+/// what the process before knew may be of the MAR an update just replaced.
+fn mar_too_old(data : String) -> Option[OpenLocalErr] {
+  let read = match updates_door_for(data) { Some(door) => door.version_read("mar"); None => "" }
+  if read == "" || mar_runs_fast(read) { return None }
+  Some(open_err_coded("station.mar.fastTooOld",args=[("version",MAR_FAST)]))
+}
 
 fn mar_json(raw : String) -> b::Json {
   match b::json_parse(raw) { Ok(v) => v; Err(_) => b::json_null() }
@@ -111,13 +147,19 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
   let p = self.p
   let input = t.input
   let follow = t.prompt == "" && !input.compact
-  let setup = mar_json(t.mar.unwrap_or(""))
+  let given = mar_json(t.mar.unwrap_or(""))
+  let by_default = prop(given,FAST_BY_DEFAULT) is Bool(true)
+  let setup = without_key(given,FAST_BY_DEFAULT)
   let exec = prop(setup,"execution")
-  let settings = crypto::sha256_hex(b::json_stringify(b::json_arr([
+  let bound = [
     prop(exec,"model"),prop(exec,"protocol"),prop(exec,"thinking"),prop(setup,"context_cap"),prop(setup,"mcp_servers"),
     prop(setup,"system_prompt"),prop(setup,"text_only"),prop(setup,"no_local_tools"),prop(setup,"host_isolated"),
     prop(exec,"base_url"),prop(exec,"auth"),prop(exec,"headers"),
-  ])).to_bytes())
+  ]
+  // (only where it says one, so a session at standard is known by the digest it was left with)
+  let fast = field(exec,"service_tier") != ""
+  if fast { bound.push(prop(exec,"service_tier")) }
+  let settings = crypto::sha256_hex(b::json_stringify(b::json_arr(bound)).to_bytes())
   let cold = !p.opened && input.resume != ""
   let refresh = cold || (p.opened && settings != self.settings)
   if !follow && field(exec,"profile_id") != self.profile { return Err("MAR requires an admitted profile") }
@@ -194,6 +236,12 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
                   self.parser.busy = true
                   ready = true
                 } else if active != "" { return Err("MAR already has a running turn") }
+                else if fast && !input.compact && (p.taken || !by_default) && !mar_runs_fast(field(result,"runtime_version")) {
+                  // (one taken up from the process before is ended and the turn given to this station's own; there a Fast
+                  // no one asked this chat for runs at standard, as such a MAR does)
+                  let old = host_upkeep::words_at(input.data).tr("station.mar.fastTooOld",[("version",MAR_FAST)])
+                  return Err(if p.taken { ACP_LENT_REOPEN + old } else { old })
+                }
                 else if refresh {
                   let binding = prop(result,"binding")
                   let changed = field(exec,"model") != field(binding,"model") || field(exec,"protocol") != field(binding,"protocol")

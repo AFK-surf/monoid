@@ -717,7 +717,7 @@ fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, c
       return
     }
   }
-  let _ = tier_apply_connect(db, row, run)
+  let _ = tier_apply_connect(db, row, run, cfg~)
 }
 
 /// Whether session `key` runs on `target` now (cmft_dispatch.pion's read back after converging).
@@ -726,11 +726,11 @@ fn cmft_tier_landed(db : sql_db::Db, key : String, target : CmftTarget) -> Bool 
 }
 
 /// A platform thread's session put on its tier's run (hub.ts `createSession`).
-fn tier_apply_connect(db : sql_db::Db, row : Map[String, base_codec::Json], run : InboundRun) -> Bool {
+fn tier_apply_connect(db : sql_db::Db, row : Map[String, base_codec::Json], run : InboundRun, cfg~ : base_codec::Json = base_codec::json_null()) -> Bool {
   let key = text_column(row, "key")
   let keep_ctx = run.runtime == text_column(row, "runtime") && run.model == optional(text_column(row, "model"))
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = station_store::set_session_runtime(t, key, run.runtime, run.profile, run.pinned, run.model, json_opt_text(run.effort), row_flag(row, "fast"), if keep_ctx { row_whole(row, "context") } else { None }, profiles=Some(json_profiles(run.profiles)))?
+    let _ = station_store::set_session_runtime(t, key, run.runtime, run.profile, run.pinned, run.model, json_opt_text(run.effort), kept_row_fast_on(cfg, run.runtime, run.profile, row), if keep_ctx { row_whole(row, "context") } else { None }, profiles=Some(json_profiles(run.profiles)))?
     if !keep_ctx { let _ = t.run("UPDATE sessions SET context_before=NULL WHERE key=?1", [base_codec::json_str(key)])? }
     Ok(())
   }).is_ok()

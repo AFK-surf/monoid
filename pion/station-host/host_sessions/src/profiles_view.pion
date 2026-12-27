@@ -72,8 +72,8 @@ fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
 }
 
 // Viewers of the same key are shown the same accounts.
-fn profiles_key(viewer : Option[host_mesh::Viewer], mar_available : Bool, console_only : Bool) -> String {
-  profile_projection_key(viewer) + (if mar_available { "/mar" } else { "" }) + (if console_only { "/co" } else { "" })
+fn profiles_key(viewer : Option[host_mesh::Viewer], mar_available : Bool, console_only : Bool, mar_fast~ : Bool = false) -> String {
+  profile_projection_key(viewer) + (if mar_available { "/mar" } else { "" }) + (if mar_fast { "/marfast" } else { "" }) + (if console_only { "/co" } else { "" })
 }
 
 // The profiles as the overview says them (accounts/index.ts `profilesView`), the same to the station's own door and a
@@ -81,9 +81,9 @@ fn profiles_key(viewer : Option[host_mesh::Viewer], mar_available : Bool, consol
 // share actor keeps it (share/index.ts `profileView`). A member of a workspace the station joined sees the copies that
 // serve it alone, and of the stations a share names only this one and those of their workspace.
 
-fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true) -> Array[base_codec::Json] {
+fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true, mar_fast~ : Bool = false) -> Array[base_codec::Json] {
   let console_only = is_console_only_mode(share)
-  let key = profiles_key(viewer, mar_available, console_only)
+  let key = profiles_key(viewer, mar_available, console_only, mar_fast~)
   match batch {
     Some(b) => match b.profiles.get(key) { Some(rows) => return rows; None => () }
     None => ()
@@ -141,7 +141,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
       }
       None => None
     }
-    let view = profile_view_with(data,p,check,quota,with_pool_settings(share_view(p,state,seen,shown_ws,host_reachable=host_reachable),p,viewer,home),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws,models=models)
+    let view = profile_view_with(data,p,check,quota,with_pool_settings(share_view(p,state,seen,shown_ws,host_reachable=host_reachable),p,viewer,home),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws,models=models,mar_fast~)
     let view = with_team_limit(view,p,check,limits)
     out.push(if prop(p,"machine") is Bool(true) { with_machine_email(view,field(p,"runtime"),machine_logins) } else { view })
   }
@@ -271,6 +271,7 @@ fn profile_view_with(
   manages~ : Bool = true,
   viewer_ws~ : Option[String] = None,
   models~ : Option[(Array[base_codec::Json], Array[base_codec::Json], String)] = None,
+  mar_fast~ : Bool = false,
 ) -> base_codec::Json {
   let p = host_upkeep::pool_run_profile(entry)
   let id = field(p,"id")
@@ -408,6 +409,13 @@ fn profile_view_with(
   }
   if prop(p,"newAccountProtection") is Bool(true) && prop(p,"maxConcurrentSessions") is Num(_,_) { out.push(("newAccountProtection",base_codec::json_bool(true))) }
   out.push(("fast",fast))
+  // (MAR's Fast is told apart from `fast`, which a station from before says of Codex's own: `account_runs_fast`.
+  // Emit an explicit boolean for every MAR profile so auto-placement can tell modern stations apart from legacy ones
+  // that reject explicit MAR Standard; non-MAR profiles omit `marFast`.)
+  if has_name(names,"mar") {
+    let runs_mar_fast = mar_fast && subscription && config_runs_fast(base_codec::json_obj([("profiles",base_codec::json_arr([p]))]),"mar",id)
+    out.push(("marFast",base_codec::json_bool(runs_mar_fast)))
+  }
   out.push(("check",check))
   out.push(("login",base_codec::json_null()))
   out.push(("quota",quota))

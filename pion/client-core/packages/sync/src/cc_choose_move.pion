@@ -296,18 +296,12 @@ fn choose_asked_key(draft : base_codec::Json, value : base_codec::Json, m : Opti
 
 /// The accounts it is set to run on (none: any that can), and whether they are several to switch among.
 fn choose_asked_accounts(draft : base_codec::Json, value : base_codec::Json) -> (Array[String], Bool) {
-  if present::cj_in(draft, "profiles") {
-    match present::norm_profiles(present::cj_get(draft, "profiles")) {
-      Some(ps) => (ps, true)
-      None => ([], false)
-    }
-  } else if present::cj_in(draft, "profile") {
-    match present::cj_text(draft, "profile") {
-      Some(p) => ([p], false)
-      None => ([], false)
-    }
-  } else {
-    present::choice_accounts(value)
+  if !ch_any_field(draft, ["profile", "profiles"]) {
+    return present::choice_accounts(value)
+  }
+  match present::cj_get(draft, "profiles") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => ([], false)
+    _ => present::choice_accounts(draft)
   }
 }
 

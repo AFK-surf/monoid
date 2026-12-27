@@ -1,0 +1,65 @@
+///| Fast on MAR: an account runs it only where it says so (`marFast`), whoever decides, the tiers or a scheduler plugin.
+
+import "form"
+
+///| One account of MAR's that says it runs Fast, three that do not (one says it in no truth value), and one of Codex's.
+let MAR_FAST_WORLD : String = "{\"targets\":[{\"id\":\"here\",\"runtimes\":[\"mar\",\"codex\"]},{\"id\":\"there\",\"runtimes\":[\"mar\"]}],\"accounts\":[" +
+"{\"id\":\"sub\",\"profileId\":\"sub\",\"hostStationId\":\"there\",\"runtime\":\"mar\",\"marFast\":true}," +
+"{\"id\":\"key\",\"profileId\":\"key\",\"hostStationId\":\"here\",\"runtime\":\"mar\"}," +
+"{\"id\":\"no\",\"profileId\":\"no\",\"hostStationId\":\"here\",\"runtime\":\"mar\",\"marFast\":false}," +
+"{\"id\":\"word\",\"profileId\":\"word\",\"hostStationId\":\"here\",\"runtime\":\"mar\",\"marFast\":\"true\"}," +
+"{\"id\":\"codex\",\"profileId\":\"codex\",\"hostStationId\":\"here\",\"runtime\":\"codex\",\"marFast\":true}]}"
+
+fn mar_fast_input(policy : String, request : String) -> form::Json {
+  parse("{\"policy\":{\"version\":1," + policy + "},\"world\":" + MAR_FAST_WORLD + ",\"request\":{\"model\":\"m\"," + request + "}}")
+}
+
+///| The accounts a decision left out for the speed asked, by id.
+fn left_out_for_speed(out : form::Json) -> String {
+  let ids : Array[String] = []
+  for f in json_path(out, "trace.filteredOut.*") {
+    if path_str(f, "code") == "SPEED_UNSUPPORTED" { ids.push(path_str(f, "accountId")) }
+  }
+  ids.sort()
+  ids.join(",")
+}
+
+test "the tiers put Fast on MAR only on an account that says it runs it, and every other speed as before" {
+  let tiers = "\"rules\":[{\"id\":\"any\",\"tiers\":[{\"name\":\"any\"}]}]"
+  let place = "\"kind\":\"chat_placement\",\"runtime\":\"mar\""
+  // (what is asked; the account picked, "[]" for none; those left out for the speed)
+  for item in [
+    (tiers, place + ",\"speed\":\"fast\"", "sub", "key,no,word"),
+    // An account's own policy leaves what it runs as it is.
+    (tiers + ",\"accountPolicies\":[{\"profileId\":\"sub\",\"priority\":5},{\"profileId\":\"key\",\"priority\":100}]", place + ",\"speed\":\"fast\"", "sub", "key,no,word"),
+    (tiers, place + ",\"speed\":\"ultrafast\"", "[]", "key,no,sub,word"),
+    (tiers, "\"kind\":\"turn_account_route\",\"runtime\":\"mar\",\"stationId\":\"there\",\"currentAccountId\":\"sub\",\"speed\":\"fast\"", "sub", ""),
+    (tiers, "\"kind\":\"turn_account_route\",\"runtime\":\"mar\",\"stationId\":\"here\",\"currentAccountId\":\"key\",\"speed\":\"fast\"", "[]", "key,no,word"),
+    (tiers, "\"kind\":\"chat_placement\",\"runtime\":\"codex\",\"speed\":\"fast\"", "codex", ""),
+  ] {
+    let (policy, request, account, left_out) = item
+    let out = decide_json(mar_fast_input(policy, request))
+    let picked = path_str(out, "decision.selected.accountId")
+    sched_must(picked == account && left_out_for_speed(out) == left_out, request + ": " + form::json_stringify(out))
+  }
+  for speed in ["", ",\"speed\":\"standard\""] {
+    let out = decide_json(mar_fast_input(tiers, place + speed))
+    sched_must(path_str(out, "decision.action") == "admit_now" && left_out_for_speed(out) == "", "at" + speed + ": " + form::json_stringify(out))
+  }
+}
+
+test "a scheduler plugin puts Fast on MAR only on an account that says it runs it" {
+  let router = "\"defaultScheduler\":\"example.router\",\"onSchedulerFault\":\"reject\""
+  for speed in [("fast", ["sub"]), ("standard", ["sub", "key", "no", "word"]), ("ultrafast", [])] {
+    for account in [("sub", "there"), ("key", "here"), ("no", "here"), ("word", "here")] {
+      let hooks = plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("place", account.1, account.0, "chosen") }))
+      let out = decide_json_with_hooks(mar_fast_input(router, "\"kind\":\"chat_placement\",\"runtime\":\"mar\",\"speed\":\"" + speed.0 + "\""), hooks)
+      let expected = if speed.1.contains(account.0) { "chosen" } else { "scheduler_fault" }
+      sched_must(path_str(out, "decision.why") == expected, account.0 + " at " + speed.0 + ": " + form::json_stringify(out))
+      // And one it keeps a turn on.
+      let stay = plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("stay", "", account.0, "chosen") }))
+      let route = decide_json_with_hooks(mar_fast_input(router, "\"kind\":\"turn_account_route\",\"runtime\":\"mar\",\"stationId\":\"" + account.1 + "\",\"speed\":\"" + speed.0 + "\""), stay)
+      sched_must(path_str(route, "decision.why") == expected, "a turn on " + account.0 + " at " + speed.0 + ": " + form::json_stringify(route))
+    }
+  }
+}

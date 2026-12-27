@@ -108,7 +108,9 @@ struct OpenLocalOptions {
   context : Option[Int64]
   tui : Bool
   preset_id : String
+  preset_name : String
   preset_to_write : Option[base_codec::Json]
+  bound_accounts : Array[String]
   // (the stations it may be handed to by itself: `session_stations.pion`)
   stations : SessionStations
 }
@@ -272,28 +274,60 @@ fn parse_open_local_options(
     }
     None => None
   }
-  let speed = field(asked, "speed").trim()
+  let bound_preset_model : base_codec::Json = match raw_preset {
+    Some(p) => {
+      let pm = prop(p, "model")
+      if pm is Obj(_) && field(pm, "model").trim() != "" { pm } else { base_codec::json_null() }
+    }
+    None => base_codec::json_null()
+  }
+  let bound_mar_model : base_codec::Json = if mode == "mar" { bound_preset_model } else { base_codec::json_null() }
+  let speed = if bound_mar_model is Obj(_) {
+    created_speed(mode, asked, bound_mar_model)
+  } else {
+    asked_speed(mode, field(asked, "speed"), prop(asked, "fast"))
+  }
   if speed != "" {
-    if !["standard", "fast", "ultrafast"].contains(speed) || !["claude", "codex"].contains(mode) {
+    if !["standard", "fast", "ultrafast"].contains(speed) || !base_codec::string_in(FAST_RUNTIMES, mode) {
       return Err(open_err_coded("station.speed.invalid"))
     }
     if speed == "ultrafast" && mode != "codex" {
       return Err(open_err_coded("station.speed.ultrafast_unavailable"))
     }
+    if speed == "fast" && mode == "mar" && mar_too_old(data) is Some(e) { return Err(e) }
   }
-  let cap = prop(asked,"context")
+  let cap = if !(prop(asked, "context") is Null) {
+    prop(asked, "context")
+  } else if bound_mar_model is Obj(_) {
+    prop(bound_mar_model, "context")
+  } else {
+    base_codec::json_null()
+  }
   let model = req_model.unwrap_or(field(asked,"model"))
   let window = context_window(data,model,cap)
   if context_problem(cap,mode,model,window,defer_floor=choosing_profile && model == "") is Some(e) { return Err(e) }
   let context = json_count(cap,1L)
-  let fast : Option[Bool] = match prop(asked, "fast") {
-    Bool(b) => Some(b)
-    _ => None
+  let fast : Option[Bool] = if bound_mar_model is Obj(_) {
+    match prop(bound_mar_model, "fast") {
+      Bool(b) => Some(b)
+      _ => None
+    }
+  } else {
+    match prop(asked, "fast") {
+      Bool(b) => Some(b)
+      _ => None
+    }
   }
   let tui = mode == "claude" && prop(asked, "tui") is Bool(true)
   let effective_preset_id = if preset_id != "" { preset_id } else { field(raw_preset_copy, "id").trim() }
+  let preset_name = match raw_preset { Some(p) => field(p, "name").trim(); None => "" }
+  let bound_accounts = if bound_preset_model is Obj(_) && (mode == "mar" || field(bound_preset_model, "runtime").trim() == "") {
+    preset_accounts(bound_preset_model)
+  } else {
+    []
+  }
   let stations = session_stations_asked(asked, raw_preset)
-  Ok(OpenLocalOptions::{ speed, fast, context, tui, preset_id: effective_preset_id, preset_to_write, stations })
+  Ok(OpenLocalOptions::{ speed, fast, context, tui, preset_id: effective_preset_id, preset_name, preset_to_write, bound_accounts, stations })
 }
 
 fn apply_open_local_options(
@@ -304,7 +338,7 @@ fn apply_open_local_options(
   creator_sub : String,
   opts : OpenLocalOptions,
 ) -> Result[Unit, sql_db::SqlError] {
-  let fast_runtime = mode == "claude" || mode == "codex"
+  let fast_runtime = base_codec::string_in(FAST_RUNTIMES, mode)
   let fast_val = if !fast_runtime {
     base_codec::json_null()
   } else if opts.speed != "" {
@@ -463,6 +497,32 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     Ok(c) => c
     Err(e) => return said(500, e)
   }
+  if opts.bound_accounts.length() > 0 {
+    let canon = fn(id : String) -> String {
+      match config_profile_named(cfg, id) { Ok(pid) => pid; Err(_) => id.trim() }
+    }
+    let bound_canon : Array[String] = []
+    for b in opts.bound_accounts {
+      let cb = canon(b)
+      if cb != "" && !bound_canon.contains(cb) { bound_canon.push(cb) }
+    }
+    if wanted.length() == 0 {
+      wanted = opts.bound_accounts
+    } else {
+      let narrowed : Array[String] = []
+      for w_id in wanted {
+        let cw = canon(w_id)
+        if !bound_canon.contains(cw) {
+          return open_err_reply(words_lazy(), open_err_coded("station.presets.modelBound", args=[("preset", opts.preset_name), ("model", req.model.unwrap_or(""))]))
+        }
+        if !narrowed.contains(w_id) { narrowed.push(w_id) }
+      }
+      if narrowed.length() == 0 {
+        return open_err_reply(words_lazy(), open_err_coded("station.presets.modelBound", args=[("preset", opts.preset_name), ("model", req.model.unwrap_or(""))]))
+      }
+      wanted = narrowed
+    }
+  }
   if mode == "acp" {
     let choices = acp_profile_choices(db,cfg,owner.data,ws,home_ws,req.model)
     if wanted.length() == 0 && choices.length() == 1 { wanted = [field(choices[0],"id")] }
@@ -475,10 +535,16 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     None => ()
   }
   // (one account asked for is run on as asked; any other pick is this station's, which the policy's placement narrows)
-  let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked) { Ok(a) => a; Err(e) => return said(500,e) } }
+  let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked,speed=Some(opts.speed)) { Ok(a) => a; Err(e) => return said(500,e) } }
   let now_ms = owner.wall_ms(w)
   owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
   let want_uf = opts.speed == "ultrafast"
+  // (whatever their standing: a subscription out of quota is no reason to say MAR runs Fast on none)
+  let fast_refused = fn() -> Bool {
+    fast_alone_refused(mode,opts.speed,fn(sp : String) -> Result[station_drivers::Profile, String] {
+      select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,uncapped=true,allow_unhealthy_fallback=true,speed=sp,failed_too=true,serving_first=true)
+    })
+  }
   let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
     Ok(p) => p
     // (a chat for a room is made only on an account that runs it: link_open.pion)
@@ -489,7 +555,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
       Err(rep) => return rep
     }
     // (an account out of quota is none a placement counts on, and its first turn would move to another)
-    Err(e) if admit.is_some() => return if want_uf { said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable") } else { said(400,e) }
+    Err(e) if admit.is_some() => return if want_uf { said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable") } else if fast_refused() { said_coded(words_lazy(), 400, "station.speed.fast_unavailable") } else { said(400,e) }
     Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
       Ok(p) => p
       // (none for either: as `pool.ts` `pickProfile` makes it, still one that runs its model (asked strictly), a check
@@ -501,6 +567,8 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
           Some((key, args)) => return said_coded(words_lazy(), 400, key, args=args)
           None => if want_uf {
             return said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable")
+          } else if fast_refused() {
+            return said_coded(words_lazy(), 400, "station.speed.fast_unavailable")
           } else if e == "no profile has any model enabled; enable a model on a profile first" {
             return coded(400, e, "station.refused.profile.noModelEnabled", args=[("runtime", base_codec::json_str(runtime_title_of(mode)))])
           } else {
@@ -515,7 +583,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   }
   let model = match req.model { Some(m) => base_codec::json_str(m); None => if mode == "acp" { base_codec::json_null() } else { match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } } }
   if req.model.is_none() && opts.context.is_some() {
-    let cap = prop(asked,"context")
+    let cap = match opts.context { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() }
     if context_problem(cap,mode,jtext(model),context_window(owner.data,jtext(model),cap)) is Some(e) { return open_err_reply(words_lazy(),e) }
   }
   let effort = match req.effort { Some(s) if s != "" => base_codec::json_str(s); _ => base_codec::json_null() }

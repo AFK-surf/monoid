@@ -750,6 +750,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ], { doc: "One key-value diagnostic line explaining why reasoning effort levels are unavailable." }),
   PickView: struct([
     ["fastAvailable", opt("bool")],
+    ["fastUnavailable", opt("bool"), { doc: "An open MAR chat was set to Fast on an account or station that no longer runs it: show the speed control with Fast disabled so the person can switch to Standard." }],
     ["defaultTui", opt("bool"), { doc: "New Claude chats opened on this device default to TUI." }],
     ["claudeModeAvailable", opt("bool"), { doc: "This Claude chat or preset can select its run mode." }],
     ["ultrafastAvailable", opt("bool"), { doc: "The station supports Ultrafast for this Codex model; the account still needs an eligible OpenAI plan." }],
