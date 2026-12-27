@@ -70,7 +70,7 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
   let ask = sw_member_ask(plane, 501L, "ws-1", "POST", "/sessions/chat%3Am202/handoff")
   let outcome_m = NativeChatHandoffOutcome::{
     token: 11L, key: "chat:m202", ws: "ws-1", home_ws: "ws-1", reason: "manual",
-    ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
+    ok: true, to: "maple", to_name: "Maple",
     thread_a: tid_m, thread_b: 91L, target_link: "https://still.fail/o/ws-1/maple/chat:m202", handoff_id: "h-m202",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "", turn: "", error_msg: "",
@@ -165,7 +165,7 @@ test "handoff 202: ManualMove waits when pool+plane present, falls back to 202 a
   owner.failover.handoff_active_jobs.set("chat:h202-wait", true)
   let outcome_wait = NativeChatHandoffOutcome::{
     token: 22L, key: "chat:h202-wait", ws: "ws-1", home_ws: "ws-1", reason: "manual",
-    ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
+    ok: true, to: "maple", to_name: "Maple",
     thread_a: tid_w, thread_b: 92L, target_link: "https://still.fail/t", handoff_id: "h-h202-wait",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "", turn: "", error_msg: "",
@@ -210,7 +210,7 @@ test "handoff 202: ManualMove waits when pool+plane present, falls back to 202 a
   owner.failover.handoff_active_jobs.set("chat:h202-fb", true)
   let outcome_fb = NativeChatHandoffOutcome::{
     token: 24L, key: "chat:h202-fb", ws: "ws-1", home_ws: "ws-1", reason: "manual",
-    ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
+    ok: true, to: "maple", to_name: "Maple",
     thread_a: tid_fb, thread_b: 93L, target_link: "", handoff_id: "h-h202-fb",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "", turn: "", error_msg: "",
@@ -338,7 +338,7 @@ test "handoff stage: lifecycle, stale token ignored, failure clears, and execute
 
   // Matching failure clears stage immediately
   let eng_a = r2_test_engine(dir_a, owner_a.events)
-  let fail_out = NativeChatHandoffOutcome::{ ..outcome, token: 100L, ok: false, retain_in_flight: false, error: "aborted" }
+  let fail_out = NativeChatHandoffOutcome::{ ..outcome, token: 100L, ok: false, error: "aborted" }
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng_a, db_a, owner_a, dir_a, None, fail_out)
   })

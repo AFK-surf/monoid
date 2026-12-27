@@ -23,6 +23,7 @@ fn run_handoff_pool_job(w : World, job : HandoffPoolJob, sched_cache : host_plug
     Recover(j) => run_handoff_recover_job(j)
     VerifyPrepared(j) => run_handoff_verify_prepared_job(j)
     VerifyPreparedChat(j) => run_handoff_verify_prepared_chat_job(j)
+    AbortChat(j) => j.run()
     TellMoved(j) => j.run(w, forwards)
   }
 }
@@ -633,10 +634,7 @@ fn execute_cross_station_handoff_with(
         }
         // Fence 4: mayHaveRun -> abort B; NEVER blindly try C; preserve `out_path` if abort fails!
         if may_have_run_handoff_error(e) {
-          let abort_ok = ask_fn(to_id, base_codec::json_obj([
-            ("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str(job.ws)),
-            ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str("")),
-          ])).is_ok()
+          let abort_ok = ask_fn(to_id, handoff_abort_request(job.ws, handoff_id, "")).is_ok()
           if abort_ok { let _ = station_sys::unlink(out_path) }
           return fail("handoff to " + to_id + " uncertain: " + e, !abort_ok)
         }
@@ -670,10 +668,7 @@ fn execute_cross_station_handoff_with(
           rollback_ok = false
         }
       }
-      let abort_ok = ask_fn(to_id, base_codec::json_obj([
-        ("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str(job.ws)),
-        ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(target_session)),
-      ])).is_ok()
+      let abort_ok = ask_fn(to_id, handoff_abort_request(job.ws, handoff_id, target_session)).is_ok()
       // P1-2/P1-4: ONLY unlink `out_path` when ALL rollbacks AND abort succeeded!
       if rollback_ok && abort_ok {
         let _ = station_sys::unlink(out_path)
@@ -794,8 +789,10 @@ fn handle_cross_station_handoff_recovered(
     owner.inbox_changed = true
   }
   let wake_keys : Array[String] = []
+  let mut left = remaining
   for sk in aborted {
     if owner.failover.handoff_active_jobs.contains(sk) { continue }
+    if !handoff_call_off(db, owner, sk) { left = left + 1; continue }
     let _ = owner.failover.handoff_in_flight.remove(sk)
     clear_handoff_stage(owner, sk)
     wake_keys.push(sk)
@@ -806,7 +803,7 @@ fn handle_cross_station_handoff_recovered(
       _ => ()
     }
   }
-  if remaining > 0 {
+  if left > 0 {
     handoff_schedule_recover_backoff(owner, owner.mono_ms())
   } else {
     owner.failover.handoff_recover_next_mono = 0L
@@ -815,6 +812,7 @@ fn handle_cross_station_handoff_recovered(
 }
 
 /// Collects window-period user messages (including `attachments`) that arrived on A during Phase 1–2 and marks A's pending deliveries as handled.
+/// None that is put aside by now.
 fn handoff_collect_window_triggers(
   db : sql_db::Db,
   key : String,
@@ -823,9 +821,10 @@ fn handoff_collect_window_triggers(
   now_ms : Int64,
 ) -> ImmArray[HandoffTriggerMsg] {
   let merged : Array[HandoffTriggerMsg] = []
-  let seen : Map[String, Bool] = Map::new()
+  // (its threads are the other station's by now: where this cannot be read, a message too many rather than one lost)
+  let seen = handoff_aside_messages(db, key).unwrap_or(Map::new())
   let add_msg = fn(m : HandoffTriggerMsg) -> Unit {
-    let sig = m.channel + "\u{0000}" + m.thread_ts + "\u{0000}" + m.ts
+    let sig = m.key()
     if m.ts != "" && !seen.contains(sig) {
       seen.set(sig, true)
       merged.push(m)
@@ -915,6 +914,7 @@ fn try_submit_cross_station_handoff(
     Ok(p) => match p.enforced() { Some(ep) => base_codec::json_stringify(ep); None => "" }
     Err(e) => return Err("scheduling policy unavailable: " + e)
   }
+  let aside = handoff_aside_messages(db, key)?
   let triggers : Array[HandoffTriggerMsg] = []
   let threads_with_n : Array[HandoffThreadSpec] = []
   for t in elig.threads {
@@ -939,10 +939,13 @@ fn try_submit_cross_station_handoff(
       }
     }
     for r in rows {
-      triggers.push(HandoffTriggerMsg::{ channel: t.channel, thread_ts: t.thread_ts, ts: text_column(r, "ts"), author: text_column(r, "author"), text: text_column(r, "text"), attachments: text_column(r, "attachments") })
+      let m = HandoffTriggerMsg::{ channel: t.channel, thread_ts: t.thread_ts, ts: text_column(r, "ts"), author: text_column(r, "author"), text: text_column(r, "text"), attachments: text_column(r, "attachments") }
+      if !aside.contains(m.key()) { triggers.push(m) }
     }
     threads_with_n.push(HandoffThreadSpec::{ ..t, captured_max_n: max_n })
   }
+  // (there it would begin nothing, and what woke the chat would be lost with this session: it waits here for its account)
+  if triggers.length() == 0 && reason != "manual" && reason != "model_change" { return Err("no message here for another station to go on with") }
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
   owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L
   let token = owner.failover.handoff_next_token

@@ -1,0 +1,27 @@
+// What 取消 put aside in a chat (station_store store_chat.pion) is no message for the station that takes its thread to
+// run: its person took it back, and there it would be the first thing said to the new session.
+import "base_codec"
+import "sql_db"
+
+/// (`CROSS JOIN` keeps the order: what is aside first, by its index, never each message of the thread.)
+let HANDOFF_ASIDE_MESSAGES : String = "SELECT t.channel, t.thread_ts, e.ts FROM deliveries d CROSS JOIN threads t ON t.id=d.thread CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at<0"
+
+fn handoff_message_key(channel : String, thread_ts : String, ts : String) -> String {
+  channel + "\u{0000}" + thread_ts + "\u{0000}" + ts
+}
+
+fn HandoffTriggerMsg::key(self : HandoffTriggerMsg) -> String {
+  handoff_message_key(self.channel, self.thread_ts, self.ts)
+}
+
+/// What is aside for `key`, by `handoff_message_key`.
+fn handoff_aside_messages(db : sql_db::Db, key : String) -> Result[Map[String, Bool], String] {
+  match db.all(HANDOFF_ASIDE_MESSAGES, [base_codec::json_str(key)]) {
+    Ok(rows) => {
+      let aside : Map[String, Bool] = Map::new()
+      for r in rows { aside.set(handoff_message_key(text_column(r, "channel"), text_column(r, "thread_ts"), text_column(r, "ts")), true) }
+      Ok(aside)
+    }
+    Err(e) => Err(e.message)
+  }
+}

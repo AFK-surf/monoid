@@ -108,16 +108,14 @@ test "handoff_aside: a wait that ends while its chat is on its way calls that mo
       match how { "cleared" => rn_clear(w, db, owner); "nothing" => (); _ => rk_stop(w, s, engine, db, owner, how, how) }
       debug_assert(host_runtime::cancelled(stop) == (how != "nothing"), how + ": called off")
       if how == "nothing" { return }
-      // (the other station has all it needs to take it)
+      // (the other station has all it needs to take it, and does not answer)
       handle_native_chat_handoff_prepared(w, s, engine, db, owner, owner.data, None, NativeChatHandoffOutcome::{
-        token: 7L, key: "s1", ws: BPR_WS, home_ws: BPR_WS, reason: "manual", ok: true, retain_in_flight: false, to: "station-b", to_name: "b", thread_a: 1L, thread_b: 1L,
+        token: 7L, key: "s1", ws: BPR_WS, home_ws: BPR_WS, reason: "manual", ok: true, to: "station-b", to_name: "b", thread_a: 1L, thread_b: 1L,
         target_link: "", handoff_id: "h-1", exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false, resolved_runtime: "",
         error: "", turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
       })
       br_ready(owner)
-      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, how + ": nothing begins till the other station let go of it")
-      if how == "cancelled" { debug_assert(rn_press(w, s, engine, db, owner, notice) == "409 session is busy" && ln_aside(db) == 1L, how + ": nor is it asked for") }
-      handle_cross_station_handoff_recovered(w, s, engine, db, owner, ImmArray::from_array([]), ImmArray::from_array(["s1"]), 0)
+      debug_assert(!moving_here(owner, "s1") && deliver_pending(w, s, engine, db, owner).is_ok(), how + ": here at once")
       if how == "cancelled" {
         debug_assert(bpr_launched(told).length() == 0 && rn_left(db, owner), how + ": left for a person")
         debug_assert(rn_press(w, s, engine, db, owner, notice) == "", how + ": asked for")

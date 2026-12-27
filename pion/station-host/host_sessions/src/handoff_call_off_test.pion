@@ -1,0 +1,148 @@
+// A chat moved without its files whose move ends half-way goes on here at once, whatever became of the other station, and
+// one that went stays gone. (Its stations are handoff_last_ran_test.pion's, its held chat borrow_parked_retry_test.pion's.)
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_sys"
+
+/// What was asked back since, "station-b h-1 s1" each.
+fn hco_asked_back(owner : TurnOwner) -> String {
+  let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
+  let out : Array[String] = []
+  while true {
+    match model_pool_take(pool) {
+      Some(Job::HandoffWork(HandoffPoolJob::AbortChat(j))) => out.push(j.to + " " + j.handoff_id + " " + j.session)
+      Some(_) => out.push("something else")
+      None => break
+    }
+  }
+  out.join(", ")
+}
+
+/// The prepare of LR_KEY's move from `peer`, begun at `started` (0: a station from before does not say it), as `at`
+/// answers it: "taken", or why not.
+fn hco_prepared(w : World, at : LrStation, peer : String, started : Int64) -> String {
+  let cloud = base_codec::json_obj([("station", base_codec::json_str(at.id)), ("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-1"))])
+  let ask = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("h-" + peer + started.to_string())),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str(peer)), ("session", base_codec::json_str(LR_KEY))])),
+    ("session", base_codec::json_obj([("key", base_codec::json_str(LR_KEY)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-sonnet-4-6"))])),
+    ("thread", base_codec::json_obj([("surface", base_codec::json_str("chat")), ("channel", base_codec::json_str("CHAT")), ("thread_ts", base_codec::json_str("t-" + LR_KEY))])),
+    ("reason", base_codec::json_str("manual")), (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
+  ])
+  let ask = if started > 0L { with_key(ask, HANDOFF_STARTED, base_codec::json_int(started.to_int())) } else { ask }
+  match handoff_handle_chat_prepare(Some(w), at.db, at.owner, at.dir, cloud, at.id, at.id, peer, "ws-1", ask, 11000L) { Ok(_) => "taken"; Err(e) => e }
+}
+
+test "handoff_call_off: a chat whose move ends half-way goes on here at once, and the other station is asked back once" (w : World) {
+  let hows = ["prepare not answered", "rows cut short", "rows refused", "stopped by a person", "not kept here"]
+  for i in 0..<hows.length() {
+    let how = hows[i]
+    bpr_run(w, "call-off-" + i.to_string(), ["s1"], fn(s, engine, db, base, told) {
+      let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+      owner.failover.handoff_pool = Some(WaitPool::new(1, 8))
+      owner.failover.handoff_plane = Some(host_mesh::PlaneInbox::new())
+      jno_must_run(db, "UPDATE threads SET title='Named'", [])
+      jno_must_run(db, "UPDATE turns SET outcome='completed',detail=NULL,declared='all_done',wait_seconds=NULL WHERE id='t-s1'", [])
+      let stop = host_runtime::CancelToken::new()
+      owner.failover.handoff_in_flight.set("s1", 7L)
+      owner.failover.handoff_active_jobs.set("s1", true)
+      owner.failover.handoff_cancels.set("s1", (7L, stop))
+      let job = NativeChatHandoffJob::{
+        ..csh_chat_make_job(owner.data, db, "s1", 1L, [("station-b", "B")], 1700000000000L),
+        token: 7L, ws: BPR_WS, home_ws: BPR_WS, reason: "manual", explicit_to: "station-b", stop,
+      }
+      let out = execute_native_chat_handoff_with(job, fn(_ : String, ask : base_codec::Json) -> Result[base_codec::Json, String] {
+        let m = field(ask, "method")
+        if m == CONNECT_DESCRIBE_METHOD { return Ok(hs_desc("prepaid")) }
+        if m == HANDOFF_CHAT_PREPARE && how != "prepare not answered" { return Ok(base_codec::json_obj([("thread", base_codec::json_int(9))])) }
+        if m == HANDOFF_CHAT_ROWS && how == "rows refused" { return Err("no usable account") }
+        if m == HANDOFF_CHAT_ROWS && how != "rows cut short" { return Ok(base_codec::json_obj([])) }
+        debug_assert(m != HANDOFF_ABORT, how + ": nobody waits for the other to let go of it")
+        Err("timeout")
+      })
+      let given = match handoff_read_json(handoff_out_path(owner.data, "s1")) { Some(r) => field(r, "handoffId"); None => panic(how + ": no record: " + out.error) }
+      hs_say(db, 31, "and this, please")
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && !owner.borrow.slot_asking.contains("s1"), how + ": nothing begins meanwhile")
+      match how {
+        "stopped by a person" => host_runtime::cancel(stop)
+        "not kept here" => jno_must_run(db, "CREATE TRIGGER no_room BEFORE INSERT ON handed_over BEGIN SELECT RAISE(ABORT, 'no room'); END", [])
+        _ => debug_assert(!out.ok, how + ": it does not go")
+      }
+      owner.inbox_changed = false
+      handle_native_chat_handoff_prepared(w, s, engine, db, owner, owner.data, None, out)
+      debug_assert(!moving_here(owner, "s1") && handoff_read_json(handoff_out_path(owner.data, "s1")).is_none(), how + ": held no longer")
+      let asked = hco_asked_back(owner)
+      debug_assert(asked == "station-b " + given + " s1", how + ": asked back: " + asked)
+      debug_assert(lg_round(w, s, engine, db, owner), how + ": looked at anew")
+      lg_lent(w, s, engine, db, owner)
+      let sent = bpr_launched(told)
+      debug_assert(sent.length() == 1 && sent[0].contains("and this, please"), how + ": given, once: " + sent.join("|"))
+      owner.active["s1"].input.release(w)
+    })
+  }
+}
+
+test "handoff_call_off: a move a restart cut short is called off as the station starts; one that went, or cannot be told, is held" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("call-off-start")
+  let path = handoff_out_path(a.dir, LR_KEY)
+  let engine = r2_test_engine(a.dir, a.owner.events)
+  for how in ["not gone", "gone", "not told", "a platform's thread"] {
+    let owner = hs_owner(a.dir)
+    let _ = handoff_write_json(path, base_codec::json_obj([
+      ("kind", base_codec::json_str(if how == "a platform's thread" { "" } else { "chat" })), ("handoffId", base_codec::json_str("h-1")),
+      ("session", base_codec::json_str(LR_KEY)), ("workspace", base_codec::json_str("ws-1")), ("to", base_codec::json_str("station-b")), ("state", base_codec::json_str("staging")),
+    ]))
+    if how == "gone" { lr_run(a, "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES(?1,'station-b','ws-1',1,9,1)") }
+    if how == "not told" { jno_must_run(a.db, "ALTER TABLE handed_over RENAME TO not_there", []) }
+    let as_said = fn(at : String, held : Bool) -> Unit {
+      let asked = hco_asked_back(owner)
+      debug_assert(moving_here(owner, LR_KEY) == held && handoff_read_json(path).is_some() == held, how + at)
+      debug_assert(asked == (if held { "" } else { "station-b h-1 " + LR_KEY }), how + at + ": asked back: " + asked)
+    }
+    handoff_load_outgoing_on_start(a.db, a.dir, owner)
+    as_said(", as it starts", how != "not gone")
+    if how == "not told" { jno_must_run(a.db, "ALTER TABLE not_there RENAME TO handed_over", []) }
+    // (what the recovery read of it may be from before it went)
+    if how == "gone" || how == "not told" {
+      scope(w, fn(s : Scope) -> Unit {
+        handle_cross_station_handoff_recovered(w, s, engine, a.db, owner, ImmArray::from_array([]), ImmArray::from_array([LR_KEY]), 0)
+      })
+      as_said(", as the recovery says it did not go", how == "gone")
+      debug_assert((owner.failover.handoff_recover_next_mono > 0L) == (how == "gone"), how + ": asked again")
+    }
+    lr_run(a, "DELETE FROM handed_over WHERE session=?1")
+    let _ = station_sys::unlink(path)
+  }
+  engine.close()
+}
+
+test "handoff_call_off: what the other station still has of a move called off makes way for the next, and for nothing else" (w : World) {
+  station_sys::set_world(w)
+  // (the chat was at the other station before, or never)
+  for been in [false, true] {
+    let at = if been { "there before: " } else { "new there: " }
+    let a = lr_first("call-off-next")
+    let b = lr_station("call-off-next", "station-b")
+    if been {
+      lr_move(w, a, b, 2000L)
+      lr_move(w, b, a, 3000L)
+    }
+    let half = lr_stage(w, a, b, 10000L)
+    debug_assert(handoff_call_off(a.db, a.owner, LR_KEY), at + "called off, the other station does not hear of it")
+    ha_said(a, 4)
+    // (one begun before that comes late, itself with another id, one of a station from before, another station's)
+    for late in [("station-a", 9000L), ("station-a", 10000L), ("station-a", 0L), ("station-c", 20000L)] {
+      let said = hco_prepared(w, b, late.0, late.1)
+      debug_assert(said == "session is already staging in another handoff", at + late.0 + " " + late.1.to_string() + ": " + said)
+    }
+    lr_move(w, a, b, 20000L)
+    let whole = lr_one(b, "SELECT COUNT(*) || ' of ' || MAX(n) AS v FROM entries WHERE kind='message' AND thread=(SELECT id FROM threads WHERE home=?1)")
+    debug_assert(whole == "4 of 4" && ha_state(b) == "4 waits", at + "there whole, once: " + whole + ", " + ha_state(b))
+    let asked_late = handoff_handle_abort(b.db, b.owner, b.dir, "station-a", "ws-1", handoff_abort_request("ws-1", half.handoff_id, LR_KEY))
+    debug_assert(asked_late.is_ok() && lr_one(b, "SELECT ws AS v FROM sessions WHERE key=?1") == "ws-1", at + "asked back late, it stays")
+    a.db.close()
+    b.db.close()
+  }
+}

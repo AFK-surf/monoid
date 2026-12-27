@@ -626,7 +626,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       grants.start(w,s,runs,spawner=Some((sessions_spawner,slot_grants)))
       decisions.start(w,s,runs,spawner=Some((sessions_spawner,slot_decisions)))
       handoff_load_prepared_on_start(data, owner)
-      handoff_load_outgoing_on_start(data, owner)
+      handoff_load_outgoing_on_start(db, data, owner)
       let cloud_here_start = field(remoting.cloud_state(), "station")
       if cloud_here_start != "" {
         maybe_submit_handoff_recover(data, cloud_here_start, owner, owner.mono_ms())

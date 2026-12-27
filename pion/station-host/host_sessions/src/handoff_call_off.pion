@@ -1,0 +1,71 @@
+// A chat moved without its files is the other station's only once this one wrote so (`handed_over`,
+// cross_station_handoff_chat_commit.pion): that row is all the other asks for before it takes the chat. So a move that ends
+// with none is called off here at once, whatever the other station answers or whether it answers at all: the chat goes on.
+// What the other was given is no one's then: it is asked once to let go of it, and one that did not hear that asks here by
+// itself (`session.handoff.chat.status`, HANDOFF_PREPARED_TTL_MS after it was given the last of it).
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+/// When the move began, by the clock of the station it goes from: in its record, its prepare and what the target keeps.
+let HANDOFF_STARTED : String = "startedAt"
+let HANDOFF_WENT : String = "SELECT 1 FROM handed_over WHERE session=?1 AND station=?2 LIMIT 1"
+
+/// What `to` was given for hand-over `handoff_id`, asked back: once, and nobody waits for the answer.
+pub struct HandoffAbortJob {
+  pub ws : String
+  pub to : String
+  pub handoff_id : String
+  pub session : String
+  pub stop : host_runtime::CancelToken
+  pub plane : host_mesh::PlaneInbox
+}
+
+fn HandoffAbortJob::run(self : HandoffAbortJob) -> Unit {
+  let _ = self.plane.ask_cancel_reply(self.stop, Some(self.ws), self.to, handoff_abort_request(self.ws, self.handoff_id, self.session), None)
+}
+
+fn handoff_abort_request(ws : String, handoff_id : String, session : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_ABORT)),
+    ("workspace", base_codec::json_str(ws)),
+    ("handoffId", base_codec::json_str(handoff_id)),
+    ("session", base_codec::json_str(session)),
+  ])
+}
+
+/// Calls the move of chat `key` off. False where it may have gone, or cannot be told: its record stays, for the recovery.
+/// On the sessions actor alone, where a move commits: what another thread read of it may be from before that.
+fn handoff_call_off(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  let path = handoff_out_path(owner.data, key)
+  let rec = match handoff_read_json(path) { Some(j) => j; None => return true }
+  // (a platform's thread goes with its route, which its connect's station keeps)
+  if field(rec, "kind") != "chat" { return false }
+  let to = field(rec, "to")
+  if !(db.first(HANDOFF_WENT, [base_codec::json_str(key), base_codec::json_str(to)]) is Ok(None)) { return false }
+  let _ = station_sys::unlink(path)
+  match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
+    (Some(pool), Some(plane)) => {
+      let _ = pool.submit(Job::HandoffWork(HandoffPoolJob::AbortChat(HandoffAbortJob::{
+        ws: field(rec, "workspace"), to, handoff_id: field(rec, "handoffId"), session: key, stop: owner.stop, plane,
+      })))
+    }
+    _ => ()
+  }
+  true
+}
+
+/// At the target: what is staged here of chat `key` makes way for the prepare `request` of station `peer`. That is of the
+/// station it came from, which began this move later: it called the one before off, and that did not get here. One begun
+/// earlier that comes late takes no place, nor does one that does not say when it began (a station from before). True once
+/// nothing of the one before is kept.
+fn handoff_makes_way(db : sql_db::Db, owner : TurnOwner, data : String, key : String, peer : String, request : base_codec::Json) -> Bool {
+  let path = handoff_in_path(data, key)
+  let staged = match handoff_read_json(path) { Some(m) => m; None => return false }
+  if field(staged, "state") != "prepared" || field(prop(staged, "origin"), "station") != peer { return false }
+  if handoff_json_i64(request, HANDOFF_STARTED, 0L) <= handoff_json_i64(staged, HANDOFF_STARTED, 0L) { return false }
+  handoff_chat_cleanup_prepared(db, owner, data, key, staged)
+  handoff_read_json(path).is_none()
+}

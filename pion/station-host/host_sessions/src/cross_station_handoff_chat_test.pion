@@ -204,7 +204,7 @@ test "cross_station_handoff_chat: E2E native chat handoff preserves key, LONG_CH
   db_b.close()
 }
 
-test "cross_station_handoff_chat: moving_here blocks concurrent writes and mayHaveRun aborts B without trying C" (w : World) {
+test "cross_station_handoff_chat: moving_here blocks concurrent writes, and where B may have taken it C is not tried" (w : World) {
   station_sys::set_world(w)
   let dir_a = csh_chat_dir("fence-a")
   csh_write_config(dir_a, true)
@@ -222,8 +222,8 @@ test "cross_station_handoff_chat: moving_here blocks concurrent writes and mayHa
   debug_assert(handoff_check_native_chat_eligibility(db_a, owner_a, dir_a, key, "ws-1").is_err(), "eligibility rejects moving session")
   let _ = owner_a.failover.handoff_in_flight.remove(key)
 
-  // Fence 5: `mayHaveRun` timeout on B must abort B and NEVER try C!
-  let mut aborted_b = false
+  // Fence 5: `mayHaveRun` timeout on B must NEVER try C, nor wait for B to let go of it: the actor calls it off.
+  let mut asked_b = 0
   let mut tried_c = false
   let job = csh_chat_make_job(dir_a, db_a, key, tid_a, [("station-b", "B"), ("station-c", "C")], 20000L)
   let outcome = execute_native_chat_handoff_with(job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -239,12 +239,13 @@ test "cross_station_handoff_chat: moving_here blocks concurrent writes and mayHa
     }
     if dest == "station-c" && m == HANDOFF_CHAT_PREPARE { tried_c = true }
     if dest == "station-b" && m == HANDOFF_CHAT_PREPARE { return Err("stream reset mid-response") }
-    if dest == "station-b" && m == HANDOFF_ABORT { aborted_b = true; return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
+    if dest == "station-b" { asked_b += 1 }
     Err("unexpected")
   })
   debug_assert(!outcome.ok, "uncertain prepare must fail")
-  debug_assert(aborted_b, "must send abort to B on mayHaveRun")
-  debug_assert(!tried_c, "must NOT blindly try station C after mayHaveRun on B")
+  debug_assert(asked_b == 0 && !tried_c, "must NOT blindly try station C after mayHaveRun on B")
+  debug_assert(handoff_read_json(handoff_out_path(dir_a, key)).is_some(), "its record says where it may be")
+  debug_assert(handoff_call_off(db_a, owner_a, key) && handoff_read_json(handoff_out_path(dir_a, key)).is_none(), "called off")
   db_a.close()
 }
 
@@ -335,7 +336,7 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   db_b.close()
 }
 
-test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitted->abort) and chat.status oracle" (w : World) {
+test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitted->the actor's to call off) and chat.status oracle" (w : World) {
   station_sys::set_world(w)
   let dir_a = csh_chat_dir("rec-a")
   let db_a = csh_chat_db(dir_a)
@@ -376,9 +377,9 @@ test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitt
       else { Err("unexpected " + m) }
     },
   )
-  debug_assert(sent_activate && sent_abort, "recovery must activate committed & abort uncommitted")
+  debug_assert(sent_activate && !sent_abort, "recovery activates the committed, and asks nothing of the other")
   debug_assert(completed.length() == 1 && completed[0] == "chat:c-committed", "completed list matches")
-  debug_assert(aborted.length() == 1 && aborted[0] == "chat:c-uncommitted", "aborted list matches")
+  debug_assert(aborted.length() == 1 && aborted[0] == "chat:c-uncommitted" && handoff_read_json(handoff_out_path(dir_a, "chat:c-uncommitted")).is_some(), "left to the actor")
   debug_assert(remaining == 0, "no remaining out files")
   db_a.close()
 }

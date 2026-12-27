@@ -248,6 +248,9 @@ fn handoff_handle_chat_prepare(
               ("link", base_codec::json_str(link)),
             ]))
           }
+          _ if handoff_makes_way(db, owner, data, session_key, peer, request) => {
+            return handoff_handle_chat_prepare(w_opt, db, owner, data, cloud, here, here_name, peer, ws, request, now_ms)
+          }
           _ => return Err("session is already staging in another handoff")
         }
       } else {
@@ -478,6 +481,7 @@ fn handoff_handle_chat_prepare(
     ("chain", base_codec::json_arr(chain)),
     ("originMessageCount", sql_db::int64_to_json(origin_msg_count)),
     (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
+    (HANDOFF_STARTED, sql_db::int64_to_json(handoff_json_i64(request, HANDOFF_STARTED, 0L))),
   ])
   refused_keep(owner, session_key, refused, now_ms)
   let in_meta = if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta }

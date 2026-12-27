@@ -314,7 +314,7 @@ test "light move stop and timeout send CancelHandoff pre-commit, preserve Unknow
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "cancel during prepare retains out_path with retain_in_flight=true and skips remaining candidates (Phase 1 and Phase 2)" (w : World) {
+test "a hand-over cancelled while its first station is asked keeps its record, and asks no other station (a connect's, a chat's)" (w : World) {
   station_sys::set_world(w)
   let dir = rc_test_dir("cancel-during-prepare")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -392,9 +392,9 @@ test "cancel during prepare retains out_path with retain_in_flight=true and skip
       Ok(p2_desc)
     },
   )
-  debug_assert(!p2_out.ok && p2_out.retain_in_flight, "Phase 2 cancel during prepare must retain_in_flight=true")
+  debug_assert(!p2_out.ok, "Phase 2 cancel during prepare does not go")
   debug_assert(p2_preps.length() == 1 && p2_preps[0] == "st-b", "Phase 2 must not try candidate st-c after cancel")
-  debug_assert(handoff_read_json(handoff_out_path(dir, "chat:cp2")).is_some(), "Phase 2 out_path must remain for recovery abort")
+  debug_assert(handoff_read_json(handoff_out_path(dir, "chat:cp2")).is_some(), "Phase 2 out_path remains, for the actor to call it off")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 

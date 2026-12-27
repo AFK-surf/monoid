@@ -801,7 +801,7 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
       ("triggeringMessages", base_codec::json_arr([])),
     ]),
   )
-  handoff_load_outgoing_on_start(dir, owner)
+  handoff_load_outgoing_on_start(db, dir, owner)
   debug_assert(owner.failover.handoff_in_flight.contains("s-rec-fail"), "startup must load out-*.json into handoff_in_flight")
   let (c_fail, a_fail, rem_fail) = handoff_recover_outgoing_core(
     dir, "station-a", ImmArray::from_array([]),

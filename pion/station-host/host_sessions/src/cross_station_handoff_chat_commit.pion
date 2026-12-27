@@ -307,7 +307,8 @@ fn handle_native_chat_handoff_prepared(
   }
   let parked = take_parked_rate_limit_run(owner, outcome.key, outcome.token)
   let stopped = take_stopped_handoff(owner, outcome.key, outcome.token)
-  let fail_cleanup = fn(s : Scope, err : String, retain : Bool) -> Unit {
+  let fail_cleanup = fn(s : Scope, err : String) -> Unit {
+    let retain = !handoff_call_off(db, owner, outcome.key)
     let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
     clear_handoff_stage(owner, outcome.key, token=Some(outcome.token))
     // (it did not go: what came while it was held for that is looked at)
@@ -362,32 +363,26 @@ fn handle_native_chat_handoff_prepared(
     }
   }
   if !outcome.ok {
-    fail_cleanup(s, outcome.error, outcome.retain_in_flight)
+    fail_cleanup(s, outcome.error)
     return
   }
   if cancelled_precommit {
-    fail_cleanup(s, "the move was stopped before it committed", true)
+    fail_cleanup(s, "the move was stopped before it committed")
     return
   }
-  // (a turn a person stopped while its chat was staged: nothing is committed, the target's staging aborted by the
-  // recovery, the turn ended as stopped)
+  // (a turn a person stopped while its chat was staged: nothing is committed, the turn ended as stopped)
   if stopped {
-    fail_cleanup(s, "the turn was stopped before the handoff was committed", true)
+    fail_cleanup(s, "the turn was stopped before the handoff was committed")
     return
   }
   // Fence 2: verify no new active turn started (except the just-ended rate_limit turn).
   if outcome.turn == "" && owner.active.contains(outcome.key) {
-    handoff_schedule_recover_backoff(owner, owner.mono_ms())
-    fail_cleanup(s, "session became busy before handoff commit", true)
+    fail_cleanup(s, "session became busy before handoff commit")
     return
   }
   let (delta_entries, delta_deliveries, delta_letters, delta_letter_deliveries) = match handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key)) {
     Ok(quad) => quad
-    Err(e) => {
-      handoff_schedule_recover_backoff(owner, owner.mono_ms())
-      fail_cleanup(s, e, true)
-      return
-    }
+    Err(e) => { fail_cleanup(s, e); return }
   }
   link_left(owner, outcome.key, "moved", now_ms)
   plugin_chat_gone(db, owner, outcome.key)
@@ -662,10 +657,7 @@ fn handoff_chat_is_committed_ro(data : String, key : String, to_id : String) -> 
     Err(e) => return Err(e.message)
   }
   let _ = db.set_query_only(true)
-  let res = match db.first(
-    "SELECT 1 FROM handed_over WHERE session=?1 AND station=?2 LIMIT 1",
-    [base_codec::json_str(key), base_codec::json_str(to_id)],
-  ) {
+  let res = match db.first(HANDOFF_WENT, [base_codec::json_str(key), base_codec::json_str(to_id)]) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
     Err(e) => Err(e.message)
@@ -675,7 +667,7 @@ fn handoff_chat_is_committed_ro(data : String, key : String, to_id : String) -> 
 }
 
 /// Fence 5 recovery for a single `kind == "chat"` `out-*.json` record.
-/// Returns `1` (completed), `2` (aborted), or `0` (retry later).
+/// Returns `1` (completed), `2` (not committed: the actor's to call off, `handoff_call_off`), or `0` (retry later).
 fn handoff_recover_chat_out_record(
   data : String,
   fpath : String,
@@ -715,16 +707,7 @@ fn handoff_recover_chat_out_record(
       Err(_) => 0
     }
   } else {
-    let req = base_codec::json_obj([
-      ("method", base_codec::json_str(HANDOFF_ABORT)),
-      ("workspace", base_codec::json_str(ws)),
-      ("handoffId", base_codec::json_str(handoff_id)),
-      ("session", base_codec::json_str(sk)),
-    ])
-    match ask_fn(ws, to_id, req) {
-      Ok(_) => { let _ = station_sys::unlink(fpath); 2 }
-      Err(_) => 0
-    }
+    2
   }
 }
 

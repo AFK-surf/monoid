@@ -164,6 +164,7 @@ pub enum HandoffPoolJob {
   Recover(HandoffRecoverJob)
   VerifyPrepared(HandoffVerifyPreparedJob)
   VerifyPreparedChat(HandoffVerifyPreparedChatJob)
+  AbortChat(HandoffAbortJob)
   TellMoved(MovedAnswerJob)
 }
 
@@ -702,7 +703,7 @@ fn handoff_load_prepared_on_start(data : String, owner : TurnOwner) -> Unit {
   if loaded { owner.failover.handoff_sweep_next_mono = 1L }
 }
 
-fn handoff_load_outgoing_on_start(data : String, owner : TurnOwner) -> Unit {
+fn handoff_load_outgoing_on_start(db : sql_db::Db, data : String, owner : TurnOwner) -> Unit {
   let dir = handoff_dir(data)
   let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return }
   for name in names {
@@ -710,7 +711,7 @@ fn handoff_load_outgoing_on_start(data : String, owner : TurnOwner) -> Unit {
     match handoff_read_json(dir + "/" + name) {
       Some(rec) => {
         let sk = field(rec, "session")
-        if sk != "" && !owner.failover.handoff_in_flight.contains(sk) {
+        if sk != "" && !owner.failover.handoff_in_flight.contains(sk) && !handoff_call_off(db, owner, sk) {
           owner.failover.handoff_in_flight.set(sk, -1L)
         }
       }
@@ -727,7 +728,7 @@ fn handoff_has_outgoing_records(data : String) -> Bool {
 }
 
 /// Unified Fence 5 recovery core (shared by `run_handoff_recover_job` and unit tests; never writes SQLite directly).
-/// Returns `(completed_sessions, aborted_sessions, remaining_out_files)`.
+/// Returns `(completed_sessions, aborted_sessions, remaining_out_files)`; a chat among the aborted is the actor's to call off.
 fn handoff_recover_outgoing_core(
   data : String,
   here : String,
@@ -809,12 +810,7 @@ fn handoff_recover_outgoing_core(
         }
       }
       if !rollback_ok { remaining = remaining + 1; continue }
-      match ask_fn(ws, to_id, base_codec::json_obj([
-        ("method", base_codec::json_str(HANDOFF_ABORT)),
-        ("workspace", base_codec::json_str(ws)),
-        ("handoffId", base_codec::json_str(handoff_id)),
-        ("session", base_codec::json_str(target_session)),
-      ])) {
+      match ask_fn(ws, to_id, handoff_abort_request(ws, handoff_id, target_session)) {
         Ok(_) => { let _ = station_sys::unlink(fpath); aborted.push(sk) }
         Err(_) => { remaining = remaining + 1 }
       }

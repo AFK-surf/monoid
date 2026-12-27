@@ -1,0 +1,104 @@
+// What 取消 put aside in a thread of a platform is none of what its hand-over gives the new session to run, and a hand-over
+// begun by itself with nothing else to give does not go. (Its helpers are cross_station_handoff_subscription_test.pion's.)
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+let HPA_KEY : String = "s-1"
+
+/// Message `n` is said in the thread, and waits for the chat's agent.
+fn hpa_said(db : sql_db::Db, n : Int) -> Unit {
+  let at = [base_codec::json_int(n)]
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT id,?1,'message','m-'||?1,'person','lin@example.com','said '||?1,8000+?1 FROM threads WHERE thread_ts='om_1'", at).is_ok(), "said")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) SELECT id,?1,'s-1' FROM threads WHERE thread_ts='om_1'", at).is_ok(), "waits")
+}
+
+fn hpa_run(db : sql_db::Db, sql : String) -> Unit { debug_assert(db.run(sql, []).is_ok(), sql) }
+
+fn hpa_put_aside(db : sql_db::Db) -> Unit {
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::put_aside_in_tx(t, HPA_KEY, 7000L) }).is_ok(), "put aside")
+}
+
+fn hpa_ts(triggers : ImmArray[HandoffTriggerMsg]) -> String {
+  let out : Array[String] = []
+  for m in triggers { out.push(m.ts) }
+  out.join(" ")
+}
+
+/// Asks for the thread's hand-over for `reason`: what it gives there, "" nothing, or "stays: " and why. `meanwhile` happens
+/// while it is under way: what it gives then.
+fn hpa_goes(w : World, db : sql_db::Db, owner : TurnOwner, reason : String, meanwhile~ : Option[() -> Unit] = None) -> String {
+  let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
+  let gives = match try_submit_cross_station_handoff(Some(w), db, owner, HPA_KEY, reason, "", 9000L, "", "", TurnFailKind::Other, None) {
+    Err(e) => { debug_assert(!owner.failover.handoff_in_flight.contains(HPA_KEY), "held by nothing: " + e); return "stays: " + e }
+    Ok(_) => match pool.queue.try_recv() {
+      Ok(Some(Job::HandoffWork(HandoffPoolJob::Start(j)))) => match meanwhile {
+        None => hpa_ts(j.triggers)
+        Some(f) => { f(); hpa_ts(handoff_collect_window_triggers(db, HPA_KEY, j.threads, j.triggers, 9100L)) }
+      }
+      _ => panic("no hand-over asked")
+    }
+  }
+  let _ = owner.failover.handoff_in_flight.remove(HPA_KEY)
+  let _ = owner.failover.handoff_cancels.remove(HPA_KEY)
+  let _ = owner.failover.handoff_active_jobs.remove(HPA_KEY)
+  gives
+}
+
+test "handoff_put_aside: the thread's new session is not given what its person cancelled, nor an older message in its place" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("aside")
+  hs_config(dir, true, false)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  hs_seed_connect(db, HPA_KEY, "a", "om_1")
+  let stays = "stays: no message here for another station to go on with"
+
+  hpa_said(db, 2)
+  debug_assert(hpa_goes(w, db, owner, "manual") == "m-2" && hpa_goes(w, db, owner, "pre_turn_exhausted") == "m-2", "what waits goes along")
+  hpa_put_aside(db)
+  let moved = hpa_goes(w, db, owner, "manual")
+  debug_assert(moved == "", "moved by a person, it waits there for their next word: " + moved)
+  for reason in ["pre_turn_exhausted", "rate_limit", "auth"] {
+    let by_itself = hpa_goes(w, db, owner, reason)
+    debug_assert(by_itself == stays, reason + ": " + by_itself)
+  }
+
+  hpa_said(db, 3)
+  let since = hpa_goes(w, db, owner, "pre_turn_exhausted")
+  debug_assert(since == "m-3", "what was said since goes alone: " + since)
+  hpa_run(db, "UPDATE deliveries SET delivered_at=8500 WHERE n=3")
+  let given = hpa_goes(w, db, owner, "rate_limit")
+  debug_assert(given == "m-3", "one given is gone on with there: " + given)
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_put_aside: one cancelled while the thread is handed over is not given there, one said meanwhile is" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("aside-mean")
+  hs_config(dir, true, false)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  hs_seed_connect(db, HPA_KEY, "a", "om_1")
+
+  hpa_said(db, 2)
+  let taken_back = hpa_goes(w, db, owner, "manual", meanwhile=Some(fn() -> Unit { hpa_put_aside(db) }))
+  debug_assert(taken_back == "", "the one it began with: " + taken_back)
+  let both = hpa_goes(w, db, owner, "manual", meanwhile=Some(fn() -> Unit {
+    hpa_said(db, 3)
+    hpa_put_aside(db)
+    hpa_said(db, 4)
+  }))
+  debug_assert(both == "m-4", "one said meanwhile and cancelled, and one that waits: " + both)
+  debug_assert(!station_store::has_pending_db(db, HPA_KEY).unwrap_or(true), "nothing waits here once it went")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
