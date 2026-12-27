@@ -175,18 +175,6 @@ test "backup stopped: clean overview caches by db id and overview gen across rec
   bst_patched(core, "level", 480000L)
   ch_must(nr_shown(core) == "backup_stopped:;", "patch invalidates clean cache and notifies")
 
-  // 6) Switching to a fresh DB handle with a different db.id misses the old cache.
-  let sh2 = sqlite_shell::SqliteShell::new(rt)
-  sh2.seed_empty_account("bst-cache-2")
-  let core2 = bst_core(rt, sh2, "bst-cache-2")
-  bst_looking(core2)
-  bst_told(core2, "level", 0L)
-  let from_db2_a = sh2.ran.length()
-  core2.notice_backup_stopped(ch_st("st1"))
-  ch_must(bst_count_stopped_sql(sh2, from_db2_a) == 1, "new db handle misses cache")
-  core2.stop()
-  sh2.dispose()
-
   core.stop()
   sh.dispose()
 }

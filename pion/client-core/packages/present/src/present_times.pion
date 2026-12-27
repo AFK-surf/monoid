@@ -172,7 +172,6 @@ fn pt_windows_fit(list : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = Array::with_capacity(list.length())
   let empty = base_codec::json_str("")
   let level_ok = base_codec::json_str("ok")
-  let zero = base_codec::json_int64(0L)
   let zero_i = base_codec::json_int(0)
   for i in 0..<list.length() {
     let w = list[i]
@@ -197,7 +196,7 @@ fn pt_windows_fit(list : Array[base_codec::Json]) -> Array[base_codec::Json] {
     fs_out.push(("label", empty))
     fs_out.push(("mark", empty))
     fs_out.push(("order", zero_i))
-    fs_out.push(("left", zero))
+    fs_out.push(("left", base_codec::json_int64(left)))
     fs_out.push(("level", level_ok))
     fs_out.push(("refills", if has_reset { empty } else { base_codec::Json::Null }))
     if set_short { fs_out.push(("refillShort", empty)) }

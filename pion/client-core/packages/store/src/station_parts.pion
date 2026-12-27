@@ -1230,7 +1230,6 @@ pub fn station_page_clean_mask(value : base_codec::Json) -> Int64 {
 let PAGE_CLEAN_MASK_SQL : String =
 "CASE WHEN NOT json_valid(s.json) THEN NULL " +
 "WHEN json_type(s.json) != 'object' THEN 0 " +
-"WHEN instr(s.json, '\\u') = 0 AND instr(s.json, '\"software\"') = 0 AND instr(s.json, '\"dismissedUpdate\"') = 0 AND instr(s.json, '\"overview\"') = 0 THEN 3 " +
 "ELSE (CASE WHEN json_type(s.json,'$.software') IS NULL AND json_type(s.json,'$.dismissedUpdate') IS NULL AND json_type(s.json,'$.overview.software') IS NULL AND json_type(s.json,'$.overview.dismissedUpdate') IS NULL THEN 1 ELSE 0 END)" +
 "+(CASE WHEN json_type(s.json,'$.overview.copies.formerly') IS NULL THEN 2 ELSE 0 END) END"
 

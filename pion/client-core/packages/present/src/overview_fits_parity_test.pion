@@ -278,7 +278,20 @@ test "overview_fits fast path matches overview_shown on fit-only overlay, profil
   ofp_assert_same("profile bad reauthAt dropped when disabled", cj_with(base, "profiles", base_codec::json_arr([cj_with(cj_with(p0, "enabled", base_codec::json_bool(false)), "reauthAt", base_codec::json_str("bad"))])), true)
   let codex_leg = cj_with(cj_with(p0, "runtime", base_codec::json_str("codex")), "quota", ofp_parse("{\"state\":\"unavailable\",\"checkedAt\":1791274980000,\"windows\":[],\"detail\":\"codex {\\\"status\\\":429}\"}"))
   ofp_assert_same("profile codex legacy quota fallback", cj_with(base, "profiles", base_codec::json_arr([codex_leg])), true)
-  let dup_prof = ofp_parse("{\"id\":\"p1\",\"id\":123,\"name\":\"One\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"claude\"}")
+  let dup_prof = base_codec::json_obj([
+    ("id", base_codec::json_str("p1")),
+    ("id", base_codec::json_int(123)),
+    ("name", base_codec::json_str("One")),
+    ("runtime", base_codec::json_str("claude")),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+    ("models", base_codec::json_arr([])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+    ("home", base_codec::json_str("/h")),
+    ("homeExists", base_codec::json_bool(true)),
+    ("env", base_codec::json_arr([])),
+    ("usedBy", base_codec::json_arr([])),
+    ("loginCommand", base_codec::json_str("claude")),
+  ])
   ofp_assert_same("profile duplicate key fallback", cj_with(base, "profiles", base_codec::json_arr([dup_prof])), true)
   // 8) Verify across both zh and en clocks with non-zero now (triggers reauthText/creditsText/resetText paths).
   let q_credits = ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":20,\"resetsAt\":1791285240000}],\"credits\":{\"balance\":10,\"currency\":\"USD\"},\"resetCount\":2,\"resetExpiries\":[1791285240000,1791295240000]}")

@@ -649,7 +649,7 @@ fn fit_connect_overlay(c : base_codec::Json, lang : String) -> base_codec::Json 
   match c {
     base_codec::Json::Obj(fs) => {
       let kind = cj_string(c, "kind").unwrap_or("")
-      if kind == "comma" || kind == "feishu" || cj_in(c, "workerBind") {
+      if kind == "comma" || kind == "feishu" || cj_in(c, "workerBind") || cj_is_obj(cj_at(c, "feishu")) {
         return connect_json_of(c, connect_shown(c, lang))
       }
       let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 11)
