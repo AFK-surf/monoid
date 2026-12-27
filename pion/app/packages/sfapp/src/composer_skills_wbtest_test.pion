@@ -8,6 +8,7 @@ import "sfbase"
 import "sffixture"
 import "sfpages"
 import "ui"
+import "utf16"
 
 // Composer `/` slash skill menu following the attached agent's runtime (sfbase/skills.mbt, sfpages/composer_node.mbt):
 // typing `/` opens skills for the attached agent (e.g. Antigravity vs Claude), filters as letters are typed, supports
@@ -448,12 +449,9 @@ test "composer /: an answer after the caret leaves the slash word cannot take En
 }
 
 ///|
-fn pending_slash_by_mention(rename : Bool) -> Unit {
-  new_run()
+fn slash_chat_with_title(title : signals::Signal[String]) -> sfbase::Source {
   let base = sffixture::fixture("chat")
-  let title = signals::signal("rock2a")
-  let held : Array[() -> Unit] = []
-  let src : sfbase::Source = sfbase::Source::{
+  sfbase::Source::{
     ..base,
     topic_read: fn(name, params) {
       if name == "chatRow" {
@@ -468,6 +466,17 @@ fn pending_slash_by_mention(rename : Bool) -> Unit {
       }
       base.topic(name, params).get().snapshot()
     },
+  }
+}
+
+///|
+fn pending_slash_by_mention(rename : Bool) -> Unit {
+  new_run()
+  let title = signals::signal("rock2a")
+  let base = slash_chat_with_title(title)
+  let held : Array[() -> Unit] = []
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
     call: fn(name, params, done) {
       if name == "skill.at" {
         let text = settings::text(Some(params), "text")
@@ -516,4 +525,140 @@ test "composer /: pending answer after moving back before a mention" {
 ///|
 test "composer /: pending answer after moving back before a renamed mention" {
   pending_slash_by_mention(true)
+}
+
+///|
+fn switch_slash_while_renaming(next : String, reverse : Bool) -> Unit {
+  new_run()
+  let mut delay = false
+  let title = signals::signal("rock2a")
+  let base = slash_chat_with_title(title)
+  let held : Array[() -> Unit] = []
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "skill.at" {
+        let text = settings::text(Some(params), "text")
+        let caret = settings::number(Some(params), "caret").to_int()
+        let end = utf16::len(text)
+        let reply = fn(q : String) {
+          let at = settings::obj([("start", codec::Json::number((caret - 3).to_double())), ("query", codec::Json::String(q))])
+          done(Ok(settings::obj([("at", at)])))
+        }
+        if text.ends_with(" /mo") && caret == end {
+          if delay { held.push(fn() { reply("mo") }) } else { reply("mo") }
+        } else if text.ends_with(" /co body /mo") && caret == end - 9 {
+          reply("co")
+        } else {
+          done(Ok(settings::obj([])))
+        }
+        return
+      }
+      (base.call)(name, params, done)
+    },
+  }
+  sfbase::open_chat(btw_parent())
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/composer_skills_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  desk_focus(t)
+  let f = recall_field(src)
+  fmm_pick(t, src, recall_key, f, "s-c2", "rock2a", [("openai", "codex")])
+  t.type_text("/co body /mo")
+  for _ in 0..<9 { t.key(ui::key_code_left) }
+  t.run_for(motion::pop_ms)
+  if f.text() != "@rock2a /co body /mo" || f.selection() != (11, 11) || !(sfbase::skills_at(recall_key) is Some((8, "co"))) || !(t.find("/code-review") is Some(_)) {
+    panic("setup: first slash " + f.text() + " caret=\{f.selection().1}")
+  }
+  delay = true
+  t.key(ui::key_code_end)
+  t.draw()
+  if f.selection() != (20, 20) || held.length() != 1 { panic("setup: End caret=\{f.selection().1} requests=\{held.length()}") }
+  title.set(next)
+  t.frame()
+  t.draw()
+  let draft = "@" + next + " /co body /mo"
+  let end = utf16::len(draft)
+  if f.text() != draft || f.selection() != (end, end) || f.spans().length() != 1 { panic("setup: title sync " + f.text() + " caret=\{f.selection().1}") }
+  if sfbase::skills_at(recall_key) is Some(_) { panic("the first slash still owns Enter") }
+  if reverse {
+    t.key(ui::key_code_left)
+    t.key(ui::key_code_end)
+    t.draw()
+    if held.length() != 2 { panic("expected another lookup after moving the caret") }
+    (held[1])()
+    (held[0])()
+  } else {
+    if held.length() != 1 { panic("a title change repeated the lookup") }
+    (held[0])()
+  }
+  t.run_for(motion::pop_ms)
+  let matches = match sfbase::skills_at(recall_key) {
+    Some((i, q)) => i == end - 3 && q == "mo"
+    _ => false
+  }
+  let visible = t.find("/monoid") is Some(_)
+  t.key(ui::key_code_enter)
+  t.run_for(motion::pop_ms)
+  if !matches || !visible || f.text() != "@" + next + " /co body /monoid " || f.spans().length() != 1 {
+    panic("requests=\{held.length()} expected second=\{matches} visible=\{visible} Enter: " + f.text())
+  }
+}
+
+///|
+test "composer /: switch slash words during a same length rename" {
+  switch_slash_while_renaming("planet", false)
+}
+
+///|
+test "composer /: switch slash words during a longer rename" {
+  switch_slash_while_renaming("planetary", false)
+}
+
+///|
+test "composer /: switch slash words during a shorter rename and a late reply" {
+  switch_slash_while_renaming("sun", true)
+}
+
+///|
+test "composer /: switch slash words during a shorter rename without moving" {
+  switch_slash_while_renaming("sun", false)
+}
+
+///|
+test "composer /: returning to the same slash word keeps the newer answer" {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let held : Array[() -> Unit] = []
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "skill.at" {
+        if settings::text(Some(params), "text") != "/mo" {
+          panic("unexpected text")
+        }
+        let at = settings::obj([("start", codec::Json::number(0.0)), ("query", codec::Json::String("mo"))])
+        let reply = if held.is_empty() { settings::obj([]) } else { settings::obj([("at", at)]) }
+        held.push(fn() { done(Ok(reply)) })
+        return
+      }
+      (base.call)(name, params, done)
+    },
+  }
+  sfbase::open_chat(btw_parent())
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/composer_skills_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  desk_focus(t)
+  let f = recall_field(src)
+  t.type_text("/mo")
+  t.key(ui::key_code_home)
+  t.key(ui::key_code_end)
+  if held.length() != 2 || f.selection() != (3, 3) { panic("expected two requests at the same caret") }
+  (held[1])()
+  t.run_for(motion::pop_ms)
+  if !(t.find("/monoid") is Some(_)) { panic("missing newer answer") }
+  (held[0])()
+  t.run_for(motion::pop_ms)
+  if !(sfbase::skills_at(recall_key) is Some((0, "mo"))) { panic("the earlier empty answer hid the new menu") }
+  t.key(ui::key_code_enter)
+  if f.text() != "/monoid " { panic("expected completion from the newer answer") }
 }

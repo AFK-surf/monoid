@@ -26,6 +26,8 @@ pub struct SkillOffer {
 /// pick (-1 none).
 struct SkillField {
   mut input : Option[ui::Field]
+  mut lookup : Int
+  mut lookup_caret : Int
   at_of : signals::Signal[String]
   at : signals::Signal[Option[(Int, String)]]
   closed : signals::Signal[Int]
@@ -84,6 +86,8 @@ fn skill_field(key : String) -> SkillField {
     Option::None => {
       let f : SkillField = SkillField::{
         input: Option::None,
+        lookup: 0,
+        lookup_caret: 0,
         at_of: signals::signal("", same=fn(a, b) { a == b }),
         at: signals::signal(Option::None),
         closed: signals::signal(-1),
@@ -148,33 +152,41 @@ pub fn skills_follow(key : String, input : ui::Field) -> Unit {
 /// starting at index 0 or after whitespace (up to 64 code units after `/`, with no whitespace or slashes inside).
 /// Avoids calling `skill.at` on normal typing, URLs, and file paths.
 pub fn skills_may_be_at(words : String, caret : Int) -> Bool {
+  skill_word_start(words, caret) >= 0
+}
+
+///|
+fn skill_word_start(words : String, caret : Int) -> Int {
   let len = utf16::len(words)
   if caret <= 0 || caret > len {
-    return false
+    return -1
   }
   let mut i = caret - 1
   let mut walked = 0
   while i >= 0 && walked <= 64 {
     let u = utf16::code_unit_at(words, i).to_int()
     if u == 47 {
-      return i == 0 || is_skill_space(utf16::code_unit_at(words, i - 1).to_int())
+      return if i == 0 || is_skill_space(utf16::code_unit_at(words, i - 1).to_int()) { i } else { -1 }
     }
     if u == 92 || is_skill_space(u) {
-      return false
+      return -1
     }
     i -= 1
     walked += 1
   }
-  false
+  -1
 }
 
 ///|
 /// The person's edit `e` of draft `key`'s field (`input`), tracking `/query` at the caret for the skill menu.
 pub fn skills_edited(src : Source, key : String, input : ui::Field, e : ui::FieldEdit) -> Unit {
+  let f = skill_field(key)
+  // A title update moves the caret with the slash word. It does not start a new lookup.
+  f.lookup_caret = e.selection.1
   if refs_is_syncing(key) {
     return
   }
-  let f = skill_field(key)
+  f.lookup += 1
   f.input = Some(input)
   let (anchor, caret) = e.selection
   let now = e.now
@@ -191,31 +203,44 @@ pub fn skills_edited(src : Source, key : String, input : ui::Field, e : ui::Fiel
     f.at.set(Option::None)
     return
   }
-  if !skills_may_be_at(now, caret) {
+  let start = skill_word_start(now, caret)
+  if start < 0 {
     f.closed.set(-1)
     f.at.set(Option::None)
     f.at_of.set(ref_key(now, caret))
     return
   }
+  // Keep suggestions while typing in the same word, never across two slashes.
+  match f.at.untracked() {
+    Some((was, _)) if was != start => f.at.set(Option::None)
+    _ => ()
+  }
+  let lookup = f.lookup
   (src.call)("skill.at", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(now)), ("caret", codec::Json::Number(caret.to_double(), Option::None))])), fn(r) {
     match r {
       Ok(v) => {
-        // Moving out of the slash word can clear the menu without another lookup.
-        // A mention after the caret can change its title without changing the query.
         guard f.input is Some(field) else { return }
-        let words = field.text()
-        if field.selection() != (caret, caret) || (words != now && utf16::slice(words, 0, caret) != utf16::slice(now, 0, caret)) {
+        let here = f.lookup_caret
+        if lookup != f.lookup || !physical_equal(field, input) || field.selection() != (here, here) {
           return
         }
+        let words = field.text()
+        let shift = here - caret
+        if words != now || shift != 0 {
+          let moved = skill_word_start(words, here)
+          if moved < 0 || moved != start + shift || utf16::slice(words, moved, here) != utf16::slice(now, start, caret) {
+            return
+          }
+        }
         let at = match settings::field(Some(v), "at") {
-          o if (match o { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::number(o, "start").to_int(), settings::text(o, "query")))
+          o if (match o { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::number(o, "start").to_int() + shift, settings::text(o, "query")))
           _ => Option::None
         }
         if at is Option::None {
           f.closed.set(-1)
         }
         f.at.set(at)
-        f.at_of.set(ref_key(words, caret))
+        f.at_of.set(ref_key(words, here))
       }
       Err(_) => ()
     }
@@ -485,6 +510,7 @@ pub fn skills_with_commands(skills : Array[SkillOffer]) -> Array[SkillOffer] {
 /// read of a `/` at its caret let go, so no skill menu opens of words nobody typed.
 pub fn skills_put(key : String) -> Unit {
   let f = skill_field(key)
+  f.lookup += 1
   f.at.set(Option::None)
   f.at_of.set("")
   f.closed.set(-1)
