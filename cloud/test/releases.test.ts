@@ -439,6 +439,25 @@ test("a release read upstream keeps the client's If-Range condition", async () =
   }
 });
 
+test("only web deltas for the hot and cold parts are shared, never their base snapshots", () => {
+  const suffix = "-0123456789abcdef-to-fedcba9876543210.delta";
+  for (const name of ["core.hot", "core.cold", "stillfail_web.hot", "stillfail_web.cold"]) {
+    const delta = `web-deltas/${name}${suffix}`;
+    assert.equal(releaseType(delta), "application/octet-stream");
+    assert.ok(VERSIONED.test(delta));
+    assert.ok(sharedRelease(delta));
+    const base = `web-deltas/bases/${name}-0123456789abcdef.wasm.zst`;
+    assert.equal(releaseType(base), null);
+    assert.ok(!sharedRelease(base));
+  }
+  for (const name of ["coreXhot", "core/hot", "core.hot.cold", "core.HOT", "stillfail_webXcold", "stillfail_web.warm"]) {
+    const file = `web-deltas/${name}${suffix}`;
+    assert.equal(releaseType(file), null);
+    assert.ok(!VERSIONED.test(file));
+    assert.ok(!sharedRelease(file));
+  }
+});
+
 // A release's deltas (scripts/release-deltas.ts), the Windows installer's raw form and the station's archives kept under
 // names of their own: served by those names alone, each with its type, cached for good (named by version or content).
 test("the deltas, raw installers and kept station archives are served by their names, for good", () => {

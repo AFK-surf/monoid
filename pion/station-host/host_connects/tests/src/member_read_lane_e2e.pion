@@ -102,20 +102,39 @@ fn test_member_read_lane_e2e(w : World, base : String) -> Result[Unit, String] {
       }
       // 1. One send, one wake: two timelines' ends told back to the actor (`TimelineEnd`); without any extra ask to
       //    wake the actor, the two `wake()`s alone deliver both ends.
-      // (counted as the actor takes each, not by the rows it writes: a store another writer holds puts those off)
+      // (counted as the actor takes each, not by the rows it writes: a store another writer holds puts those off, and
+      // on `SQLITE_BUSY` the gatherer defers `transcript_lengths` to retry later; wait for both rows before comparing
+      // read routes in step 2)
       let ends_before = lane.timeline_ends_taken()
       let (st_t1, _) = ask("GET", "/sessions/s1/timeline", "")?
       let (st_t2, _) = ask("GET", "/sessions/s2/timeline", "")?
       if st_t1 != 200 || st_t2 != 200 { return Err("timelines: " + st_t1.to_string() + " " + st_t2.to_string()) }
+      let chk = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
       let ends_deadline = clock_monotonic_us() + 5000000L
-      while lane.timeline_ends_taken() - ends_before < 2 && clock_monotonic_us() < ends_deadline {
-        sleep_ms(w, 10)
+      let mut s1_len = false
+      let mut s2_len = false
+      while (lane.timeline_ends_taken() - ends_before < 2 || !s1_len || !s2_len) && clock_monotonic_us() < ends_deadline {
+        if !s1_len {
+          match chk.first("SELECT 1 FROM transcript_lengths WHERE session='s1'", []) {
+            Ok(Some(_)) => s1_len = true
+            _ => ()
+          }
+        }
+        if !s2_len {
+          match chk.first("SELECT 1 FROM transcript_lengths WHERE session='s2'", []) {
+            Ok(Some(_)) => s2_len = true
+            _ => ()
+          }
+        }
+        if lane.timeline_ends_taken() - ends_before < 2 || !s1_len || !s2_len {
+          sleep_ms(w, 10)
+        }
       }
       let taken = lane.timeline_ends_taken() - ends_before
-      if taken != 2 { return Err("both timelines' ends taken by the actor without another ask, got " + taken.to_string()) }
-      let (_, _) = ask("PUT", "/threads/2/keep", "{}")?
-      let reads_before = actor_reads()?
-      let chk = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+      if taken != 2 { chk.close(); return Err("both timelines' ends taken by the actor without another ask, got " + taken.to_string()) }
+      if !s1_len || !s2_len { chk.close(); return Err("transcript_lengths rows not persisted: s1=" + s1_len.to_string() + " s2=" + s2_len.to_string()) }
+      let (_, _) = match ask("PUT", "/threads/2/keep", "{}") { Ok(x) => x; Err(e) => { chk.close(); return Err(e) } }
+      let reads_before = match actor_reads() { Ok(x) => x; Err(e) => { chk.close(); return Err(e) } }
 
       // (the names the actor keeps of who spoke, which it hands every read: the asker's, as it took them in)
       let names : Array[(String, String)] = [(viewer.email, viewer.name)]

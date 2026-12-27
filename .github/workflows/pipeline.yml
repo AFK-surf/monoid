@@ -4956,8 +4956,8 @@ jobs:
 
   # The app for the browser (each of the web's pages: pion/app/scripts/web-app.sh), handed to the static job: the
   # pure-Pion one, built as pion-ui.yml's pion-app-web-build builds it (sparse checkout, actions/node, pionc of
-  # pion/app/TOOLCHAIN, binaryen's wasm-opt and esbuild, the web CAS pion-ui.yml keeps, and scripts/assets reading the
-  # Pion asset packages; zero MoonBit/pnpm).
+  # pion/app/TOOLCHAIN, Binaryen's wasm-opt and wasm-split, esbuild, the web CAS pion-ui.yml keeps, and scripts/assets
+  # reading the Pion asset packages; zero MoonBit/pnpm).
   app-web:
     needs: [plan]
     if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
@@ -5028,36 +5028,45 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
-      - name: Ensure wasm-opt and esbuild
+          key: pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2
+      - name: Ensure wasm-opt, wasm-split and esbuild
         run: |
           set -eu
           T="$HOME/.cache/pion-web-tools"
-          if [ ! -x "$T/wasm-opt" ] || [ ! -x "$T/esbuild" ]; then
+          web_tools_ready() {
+            [ -x "$T/wasm-opt" ] && [ "$("$T/wasm-opt" --version)" = "wasm-opt version 134" ] &&
+            [ -x "$T/wasm-split" ] && [ "$("$T/wasm-split" --version)" = "wasm-split version 134" ] &&
+            [ -x "$T/esbuild" ] && [ "$("$T/esbuild" --version)" = "0.24.2" ]
+          }
+          if ! web_tools_ready; then
             mkdir -p "$T"
             D="$RUNNER_TEMP/web-tools"
             mkdir -p "$D"
             curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
               https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz
             echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  $D/binaryen.tar.gz" | sha256sum -c -
-            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_134.a/bin/wasm-opt
+            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_134.a/bin/wasm-opt binaryen-version_134.a/bin/wasm-split
             curl -fsSL --retry 3 -o "$D/esbuild.tgz" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.24.2.tgz
             echo "aa469e907204bade7c37df6376f7ce3562574e937a61984ba8b89db63e03883a  $D/esbuild.tgz" | sha256sum -c -
             tar -xzf "$D/esbuild.tgz" -C "$D" package/bin/esbuild
-            install -m 755 "$D/binaryen-version_134.a/bin/wasm-opt" "$T/wasm-opt"
+            install -m 755 "$D/binaryen-version_134.a/bin/"{wasm-opt,wasm-split} "$T/"
             install -m 755 "$D/package/bin/esbuild" "$T/esbuild"
             rm -rf "$D"
+            web_tools_ready || { echo "::error::Unexpected web build tool version"; exit 1; }
           fi
-          "$T/wasm-opt" --version
-          "$T/esbuild" --version
-          { echo "PION_WASM_OPT=$T/wasm-opt"; echo "ESBUILD=$T/esbuild"; echo "STILLFAIL_WEB_JS_MINIFY=1"; } >> "$GITHUB_ENV"
+          {
+            echo "PION_WASM_OPT=$T/wasm-opt"
+            echo "WASM_SPLIT=$T/wasm-split"
+            echo "ESBUILD=$T/esbuild"
+            echo "STILLFAIL_WEB_JS_MINIFY=1"
+          } >> "$GITHUB_ENV"
       - if: github.ref == 'refs/heads/main' && steps.web-tools.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
+          key: pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2
       # (pdf-worker.wasm is folio's worker at the revision pion.lock pins, as build-stillfail.sh looks it up, built by
       # this pionc and this wasm-opt alone: a new pin, pionc or wasm-opt is a new key, never an old module)
       - id: pdf-key

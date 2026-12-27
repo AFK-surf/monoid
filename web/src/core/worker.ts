@@ -125,9 +125,12 @@ function fatal(reason: string, error?: unknown): void {
   dead = true;
   closeProbe();
   console.error("still.fail core: fatal:", reason);
-  // A bad catalog or module needs a fresh page. Interrupted downloads still retry.
-  const badModule = error instanceof CoreWasmError && !(error instanceof CoreDownloadError);
-  toPage({ fatal: error instanceof CoreWordsError ? "core-words" : badModule ? "core-wasm" : reason });
+  // An interrupted Wasm download can retry. A bad module or any catalog failure needs a fresh page.
+  const code = error instanceof CoreDownloadError ? "core-download"
+    : error instanceof CoreWasmError ? "core-wasm"
+    : error instanceof CoreWordsError ? "core-words"
+    : reason;
+  toPage({ fatal: code });
   closeWorker();
 }
 

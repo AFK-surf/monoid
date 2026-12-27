@@ -1,4 +1,4 @@
-// Generates SFDELTA1 binary deltas for web WASM builds (`stillfail_web.wasm`, `core.wasm`) against recent bases in R2
+// Generates SFDELTA1 binary deltas for whole web WASM builds and their hot and cold parts against recent bases in R2
 // (`web-deltas/bases.json`, `web-deltas/bases/<name>-<hash16>.wasm.zst`) and publishes them to
 // `web-deltas/<name>-<from16>-to-<to16>.delta` for `web/public/sw.js` to reconstruct and verify with SHA-256.
 // Never fails or holds back a release: any error warns and exits 0.
@@ -13,7 +13,10 @@ import { promisify } from "node:util";
 import { zstdCompress, zstdDecompress } from "node:zlib";
 import { brotliQ11Cached } from "../shared/brotli-cache.ts";
 import { ensureNativeDelta, makeTreeFromBufferAsync } from "./delta.ts";
-import { apiWithRetry, encodeObjectKey, listKeys, parseWebDeltaBasesManifest, type ListPage, type Sleep } from "./release-prune.ts";
+import {
+  apiWithRetry, encodeObjectKey, listKeys, parseWebDeltaBasesManifest, WEB_WASM_NAMES, webFeedWasmHashes,
+  type ListPage, type Sleep, type WebDeltaBasesManifest, type WebWasmName as BaseName,
+} from "./release-prune.ts";
 
 const zstdCompressAsync = promisify(zstdCompress);
 const zstdDecompressAsync = promisify(zstdDecompress);
@@ -27,13 +30,7 @@ const KEPT_BELOW = 0.8;
 const DEFAULT_BASES = 10;
 const DEFAULT_DEADLINE_SECONDS = 180;
 
-const TARGETS = [
-  { file: "stillfail_web.wasm", baseName: "stillfail_web" },
-  { file: "core.wasm", baseName: "core" },
-] as const;
-
-type BaseName = (typeof TARGETS)[number]["baseName"];
-export type BasesManifest = Record<BaseName, string[]>;
+export type BasesManifest = WebDeltaBasesManifest;
 
 export interface DeltaStore {
   has(key: string): Promise<boolean>;
@@ -148,20 +145,6 @@ async function createR2Store(token: string, deadlineMs: number): Promise<DeltaSt
   };
 }
 
-function stableHashesFromWebFeed(raw: unknown): Partial<Record<BaseName, string>> {
-  const out: Partial<Record<BaseName, string>> = {};
-  if (!raw || typeof raw !== "object") return out;
-  const obj = raw as Record<string, unknown>;
-  const hashes = (obj.wasmHashes && typeof obj.wasmHashes === "object" ? obj.wasmHashes : obj) as Record<string, unknown>;
-  for (const { file, baseName } of TARGETS) {
-    const candidate = hashes[file] ?? hashes[baseName];
-    if (typeof candidate === "string" && /^[0-9a-f]{16,}$/.test(candidate)) {
-      out[baseName] = candidate.slice(0, 16);
-    }
-  }
-  return out;
-}
-
 export function updateBaseList(prev: string[], current: string, maxBases: number, pinStable?: string): string[] {
   const deduped = [current, ...prev.filter((h) => h !== current)];
   const trimmed = deduped.slice(0, maxBases);
@@ -216,7 +199,7 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
   let stablePinned: Partial<Record<BaseName, string>> = {};
   try {
     const rawFeed = await opts.store.get(WEB_FEED_KEY);
-    if (rawFeed) stablePinned = stableHashesFromWebFeed(JSON.parse(rawFeed.toString("utf8")));
+    if (rawFeed) stablePinned = webFeedWasmHashes(rawFeed.toString("utf8")) ?? {};
   } catch {
     // Optional pin hint; ignore when absent or unreadable.
   }
@@ -231,15 +214,22 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
   try {
     // Phase 1: hash current builds, upload current base snapshots first, and plan historical delta lists.
     const plans: TargetPlan[] = [];
-    const nextBases: BasesManifest = {
-      stillfail_web: [...bases.stillfail_web],
-      core: [...bases.core],
+    // Preserve the history of a part while a release without it is live.
+    const nextBases: BasesManifest = { ...bases };
+    let deadlineWarned = false;
+    const expired = () => {
+      if (deadlineWarned) return true;
+      if (nowMs() < deadlineMs) return false;
+      deadlineWarned = true;
+      warn("deadline reached; skipping remaining web deltas");
+      return true;
     };
 
-    const prepareTarget = async ({ file, baseName }: (typeof TARGETS)[number]) => {
+    const prepareTarget = async (baseName: BaseName) => {
+      const file = `${baseName}.wasm`;
       const newPath = join(opts.appDir, file);
       if (!existsSync(newPath)) {
-        warn(`missing ${newPath}, skipping ${baseName}`);
+        if (!baseName.includes(".")) warn(`missing ${newPath}, skipping ${baseName}`);
         return null;
       }
       const newBuf = readFileSync(newPath);
@@ -249,7 +239,7 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
       const extra = (opts.extraBases?.[baseName] ?? []).filter((h) => /^[0-9a-f]{16}$/.test(h) && h !== to16);
       const seenPrior = new Set<string>();
       const priorBases: string[] = [];
-      for (const h of [...extra, ...bases[baseName]]) {
+      for (const h of [...extra, ...(bases[baseName] ?? [])]) {
         if (h === to16 || seenPrior.has(h)) continue;
         seenPrior.add(h);
         priorBases.push(h);
@@ -294,21 +284,23 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
       };
     };
 
-    const prepared = jobs > 1
-      ? await Promise.all(TARGETS.map((t) => prepareTarget(t)))
-      : [await prepareTarget(TARGETS[0]), await prepareTarget(TARGETS[1])];
+    // Bound concurrent Q11 compressions as well as the historical delta workers.
+    const prepared = [];
+    for (let i = 0; i < WEB_WASM_NAMES.length && !expired(); i += jobs) {
+      prepared.push(...await Promise.all(WEB_WASM_NAMES.slice(i, i + jobs).map(prepareTarget)));
+    }
 
     for (const item of prepared) {
       if (!item) continue;
       if (item.uploadedKey) uploadedBases.push(item.uploadedKey);
       if (item.baseReady) {
-        nextBases[item.plan.baseName] = updateBaseList(bases[item.plan.baseName], item.plan.to16, maxBases, item.pinned);
+        nextBases[item.plan.baseName] = updateBaseList(bases[item.plan.baseName] ?? [], item.plan.to16, maxBases, item.pinned);
       }
       plans.push(item.plan);
     }
 
     // Phase 2: persist updated bases.json before generating historical deltas (never overwrite on read/parse error).
-    if (writeManifest && !basesReadFailed && !dryRun) {
+    if (writeManifest && !basesReadFailed && !dryRun && !expired()) {
       try {
         await opts.store.put(BASES_KEY, `${JSON.stringify(nextBases, null, 2)}\n`, "application/json");
         basesUpdated = true;
@@ -318,7 +310,7 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
     }
     bases = nextBases;
 
-    // Phase 3: interleave delta generation across stillfail_web and core (newest bases first) under shared deadlineMs.
+    // Give each target its newest base before trying an older one, under the same deadline.
     const tasks: { plan: TargetPlan; from16: string }[] = [];
     const maxLen = plans.reduce((m, p) => Math.max(m, p.priorBases.length), 0);
     for (let i = 0; i < maxLen; i++) {
@@ -329,18 +321,9 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
     }
 
     let nextIndex = 0;
-    let deadlineWarned = false;
     const workerCount = Math.min(jobs, tasks.length);
     const runWorker = async () => {
-      while (true) {
-        if (deadlineWarned || nextIndex >= tasks.length) return;
-        if (nowMs() >= deadlineMs) {
-          if (!deadlineWarned) {
-            deadlineWarned = true;
-            warn(`deadline reached; skipping remaining historical deltas`);
-          }
-          return;
-        }
+      while (nextIndex < tasks.length && !expired()) {
         const { plan, from16 } = tasks[nextIndex++]!;
         const deltaKey = `web-deltas/${plan.baseName}-${from16}-to-${plan.to16}.delta`;
         try {
@@ -408,9 +391,9 @@ export function parseArgs(argv: string[]): {
       writeManifest = false;
     } else if (arg === "--extra-base" || arg.startsWith("--extra-base=")) {
       const raw = (arg === "--extra-base" ? argv[++i] : arg.slice("--extra-base=".length)) ?? "";
-      const m = /^(stillfail_web|core):([0-9a-f]{16})$/.exec(raw);
-      if (!m) throw new Error(`Invalid --extra-base value: ${raw || "(missing)"}`);
-      const name = m[1] as BaseName;
+      const m = /^([^:]+):([0-9a-f]{16})$/.exec(raw);
+      const name = WEB_WASM_NAMES.find(n => n === m?.[1]);
+      if (!m || !name) throw new Error(`Invalid --extra-base value: ${raw || "(missing)"}`);
       (extraBases[name] ??= []).push(m[2]!);
     } else if (arg === "--bases" || arg.startsWith("--bases=")) {
       const raw = arg === "--bases" ? argv[++i] : arg.slice("--bases=".length);

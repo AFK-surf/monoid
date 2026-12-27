@@ -5,6 +5,7 @@ import { stripTypeScriptTypes } from "node:module";
 import test, { type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createRetryableLoader } from "../web/src/app/boot-fetch.ts";
+import { CoreWorker } from "../web/src/app/core-worker.ts";
 import { CoreDownloadError, CoreWasmError } from "../web/src/core/core-split.ts";
 import { CoreWordsError, loadCoreWords } from "../web/src/core/pion-words.ts";
 
@@ -835,18 +836,41 @@ test("a failed core start reports fatal once without a duplicate fault from lost
   assert.equal(a.scopeClosed, true);
 });
 
-for (const [error, fatal] of [
-  [new CoreDownloadError("offline"), "core failed to start: Error: offline"],
-  [new CoreWasmError("bad module"), "core-wasm"],
-] as const) {
-  test(`a failed core part reports ${fatal} to the page`, async t => {
+test("a bad core module asks the page to reload", async t => {
+  const a = origin(t).open("a");
+  a.grant();
+  await settled();
+  a.failStart(new CoreWasmError("bad module"));
+  await settled();
+  assert.deepEqual(a.page, [{ coreHolder: "a" }, { fatal: "core-wasm" }]);
+  assert.equal(a.scopeClosed, true);
+});
+
+for (const phase of ["startup", "first cold call"]) {
+  test(`an interrupted core download at ${phase} lets the app restart the worker`, async t => {
     const a = origin(t).open("a");
     a.grant();
     await settled();
-    a.failStart(error);
+    const error = new CoreDownloadError("offline");
+    if (phase === "startup") a.failStart(error);
+    else {
+      a.ready();
+      await settled();
+      a.boot!.onFatal(String(error), error);
+    }
     await settled();
-    assert.deepEqual(a.page, [{ coreHolder: "a" }, { fatal }]);
+    const failures = a.page.filter(m => "fatal" in (m as object) || "fault" in (m as object));
+    assert.deepEqual(failures, [{ fatal: "core-download" }]);
     assert.equal(a.scopeClosed, true);
+    const make = () => ({ postMessage() {}, terminate() {} });
+    const core = new CoreWorker<ReturnType<typeof make>>();
+    const first = core.start(make)!;
+    assert.equal(core.heard(failures[0], first), false);
+    assert.equal(core.current, null);
+    const next = core.start(make);
+    assert.ok(next);
+    core.markReady(next);
+    assert.equal(core.isReady, true);
   });
 }
 

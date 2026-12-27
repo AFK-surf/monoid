@@ -2350,7 +2350,11 @@ fn toast_bottom_now(v : view::View, src : sfbase::Source, tall : Double) -> (Dou
 /// error. Said at once where there is one (splash's `now`).
 fn splash_label(src : sfbase::Source, state : AppIs) -> Option[String] {
   match state {
-    AppIs::Failed => (src.fatal)()
+    AppIs::Failed =>
+    match (src.fatal)() {
+      Some("core-download") => Some(sf::t("web-boot.boot.failed", args=[("product", sf::product())]))
+      other => other
+    }
     _ =>
     match src.topic("accounts", collections::ordered_map_new()).get().error {
       Some(e) => Some(settings::text(Some(e), "message"))

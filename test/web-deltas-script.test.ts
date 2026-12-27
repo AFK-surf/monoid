@@ -434,6 +434,89 @@ test("web-deltas.ts parses --jobs, runs concurrent workers (>1 in flight) with b
   assert.equal(deadlineWarnings.length, 1, `expected exactly one deadline warning, got ${deadlineWarnings.length}`);
 });
 
+test("split web releases use only the matching file, even after a release without parts", async t => {
+  const appDir = mkdtempSync(join(tmpdir(), "web-parts-"));
+  t.after(() => rmSync(appDir, { recursive: true, force: true }));
+  const store = createLocalStore(join(appDir, "store"));
+  const names = ["stillfail_web.hot", "core.hot", "stillfail_web", "core", "stillfail_web.cold", "core.cold"] as const;
+  const versions = names.map((name, i) => {
+    const bytes = makePseudoWasm(i, 32 * 1024), next = makePseudoWasm(i + 10, 32 * 1024);
+    return { name, file: name + ".wasm", bytes, next, from: sha256(bytes).slice(0, 16), to: sha256(next).slice(0, 16) };
+  });
+  const warnings: string[] = [];
+  const opts = { appDir, store, jobs: 1, bases: 2, log: () => {}, warn: (s: string) => warnings.push(s) };
+  const manifest = "web-deltas/bases.json";
+  const legacy = JSON.stringify({ stillfail_web: [], core: [] });
+  await store.put(manifest, legacy, "application/json");
+  for (const { file, bytes } of versions) writeFileSync(join(appDir, file), bytes);
+  const first = await runWebDeltas({ ...opts, writeManifest: false });
+  assert.equal(first.uploadedBases.length, 6);
+
+  // Stable has already deployed. Its previous hashes are not in the beta history.
+  for (const { file, next } of versions) writeFileSync(join(appDir, file), next);
+  const args = parseArgs([appDir, "--no-manifest-write", ...versions.flatMap(v => ["--extra-base", `${v.name}:${v.from}`])]);
+  const second = await runWebDeltas({ ...opts, extraBases: args.extraBases, writeManifest: args.writeManifest });
+  assert.equal((await store.get(manifest))!.toString(), legacy);
+  const keys = versions.map(v => `web-deltas/${v.name}-${v.from}-to-${v.to}.delta`);
+  assert.deepEqual(second.uploaded, keys);
+  for (const [i, key] of keys.entries()) {
+    const { bytes, next, file } = versions[i]!;
+    const delta = (await store.get(key))!;
+    const header = parseHeader(delta);
+    assert.deepEqual(header.files, [file]);
+    const chunks: Buffer[] = [];
+    apply(header, bytes, delta, chunk => chunks.push(Buffer.from(chunk)));
+    assert.deepEqual(Buffer.concat(chunks), next, file);
+  }
+
+  // All six files share the 180 seconds. With only two attempts, both hot files get one.
+  let now = 0;
+  const tried: string[] = [];
+  const timed: DeltaStore = { ...store, async has(key) {
+    if (key.endsWith(".delta")) { tried.push(key); now += 90_000; }
+    return store.has(key);
+  } };
+  await runWebDeltas({ ...opts, store: timed, extraBases: args.extraBases, writeManifest: false, nowMs: () => now });
+  assert.deepEqual(tried, keys.slice(0, 2));
+  assert.deepEqual(warnings.splice(0), ["deadline reached; skipping remaining web deltas"]);
+
+  // Beta keeps stable's bases. Stop shipping the parts, then bring them back.
+  const wasmHashes = Object.fromEntries(versions.map(v => [v.file, sha256(v.bytes)]));
+  await store.put("web.json", JSON.stringify({ wasmHashes }), "application/json");
+  const pinned = await runWebDeltas(opts);
+  for (const { name, file, from, to } of versions) {
+    assert.deepEqual(pinned.bases[name], [to, from]);
+    if (name.includes(".")) rmSync(join(appDir, file));
+  }
+  const whole = await runWebDeltas(opts);
+  assert.deepEqual(whole.bases, pinned.bases);
+  for (const [i, v] of versions.entries()) writeFileSync(join(appDir, v.file), makePseudoWasm(i + 20, 32 * 1024));
+  writeFileSync(join(appDir, "core.cold.wasm.br"), "small");
+  let busy = 0, peak = 0;
+  const bounded: DeltaStore = { ...store, async has(key) {
+    if (!key.startsWith("web-deltas/bases/")) return store.has(key);
+    peak = Math.max(peak, ++busy);
+    const present = await store.has(key);
+    busy--;
+    return present;
+  } };
+  const resumed = await runWebDeltas({ ...opts, store: bounded, jobs: 2 });
+  assert.equal(peak, 2);
+  assert.equal(resumed.uploaded.length, 10);
+  assert.equal(resumed.skippedTooLarge.length, 2);
+  for (const key of resumed.skippedTooLarge) assert.ok(key.startsWith("web-deltas/core.cold-"));
+  for (const { name, from } of versions) assert.equal(resumed.bases[name]?.[1], from);
+  assert.deepEqual(warnings, []);
+
+  const broken = JSON.stringify({ ...resumed.bases, "core.hot": ["invalid"] });
+  await store.put(manifest, broken, "application/json");
+  assert.equal((await runWebDeltas(opts)).basesUpdated, false);
+  assert.equal((await store.get(manifest))!.toString(), broken);
+  for (const name of ["coreXhot", "core/hot", "core.hot.cold", "stillfail_web.warm"]) {
+    assert.throws(() => parseArgs([appDir, `--extra-base=${name}:0123456789abcdef`]), /Invalid --extra-base/);
+  }
+});
+
 test("web deltas reuse cached Q11 but prefer the deployed .br file", async (t) => {
   const appDir = mkdtempSync(join(tmpdir(), "web-delta-cache-"));
   const old = process.env.STILLFAIL_BROTLI_CACHE_DIR;
