@@ -246,6 +246,25 @@ test "a notice is a line or two of its own: what it quotes under them stands apa
   ncc_must(!j_str(own, "words").contains("System Settings") && j_str(own, "note").contains("System Settings") && j_str(own, "detail") == j_str(own, "note"), "the station's own: " + base_codec::json_stringify(own))
 }
 
+test "station.notice.modelDowngraded renders localized non-failure wording without account identifiers" {
+  let code = "{\"key\":\"station.notice.modelDowngraded\",\"args\":{\"requested\":\"Claude Opus 5.6\",\"actual\":\"Claude Opus 4.8\"}}"
+  let en_n = ncc_notice(ncc_chat([ncc_msg(1, "fallback", code=code)], "en")[0])
+  ncc_must(j_str(en_n, "words").contains("Claude Opus 5.6") && j_str(en_n, "words").contains("Claude Opus 4.8"), "en words: " + base_codec::json_stringify(en_n))
+  ncc_must(!j_str(en_n, "words").contains("⚠️"), "no warning icon prefix: " + base_codec::json_stringify(en_n))
+  ncc_must(!(base_codec::json_get(en_n, "failed") is Some(Bool(true))), "not marked failed: " + base_codec::json_stringify(en_n))
+  let zh_n = ncc_notice(ncc_chat([ncc_msg(1, "fallback", code=code)], "zh")[0])
+  ncc_must(j_str(zh_n, "words").contains("Claude Opus 5.6") && j_str(zh_n, "words").contains("Claude Opus 4.8"), "zh words: " + base_codec::json_stringify(zh_n))
+}
+
+test "station.notice.modelDowngradeStopped renders localized wording without account identifiers" {
+  let code = "{\"key\":\"station.notice.modelDowngradeStopped\",\"args\":{\"requested\":\"Claude Opus 5.6\",\"actual\":\"Claude Opus 4.8\"}}"
+  let en_n = ncc_notice(ncc_chat([ncc_msg(1, "fallback", code=code)], "en")[0])
+  ncc_must(j_str(en_n, "words").contains("Claude Opus 5.6") && j_str(en_n, "words").contains("Claude Opus 4.8"), "en words: " + base_codec::json_stringify(en_n))
+  ncc_must(!j_str(en_n, "words").contains("⚠️"), "no warning icon prefix: " + base_codec::json_stringify(en_n))
+  let zh_n = ncc_notice(ncc_chat([ncc_msg(1, "fallback", code=code)], "zh")[0])
+  ncc_must(j_str(zh_n, "words").contains("Claude Opus 5.6") && j_str(zh_n, "words").contains("Claude Opus 4.8"), "zh words: " + base_codec::json_stringify(zh_n))
+}
+
 test "an edit's words carry their own code; words an edit changed with none are read as text" {
   let first = ncc_msg(1, "Stopped the current task", code="{\"key\":\"station.notice.stopped\"}")
   let with_code = (2, "{\"kind\":\"edit\",\"target\":1,\"text\":\"Retry canceled\",\"noticeCode\":{\"key\":\"station.notice.retryCanceled\"}}")

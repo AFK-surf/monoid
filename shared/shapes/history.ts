@@ -20,6 +20,7 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["tui", opt("bool"), { doc: "Run Claude Code in interactive terminal mode." }],
     ["speed", opt("String"), { doc: "Explicit speed: standard, fast or ultrafast; absent uses the legacy fast flag or account default." }],
     ["afresh", opt("bool"), { doc: "Whether it goes on afresh once its prompt cache is over, as chosen in its chat (`session.settings`);\nabsent: as its station is set (`StationContext::afreshWhenCold`)." }],
+    ["forbidDowngrade", opt("bool"), { doc: "Whether silent upstream model downgrades abort the active turn and end the downgraded warm process (`session.settings`);\nabsent: as its station is set (`StationContext::forbidModelDowngrade`)." }],
     ["context", opt("u32"), { doc: "The most context it runs with, in tokens: its runtime compacts at it (`session.settings`); absent, the\nmodel's whole window." }],
     ["workspace", opt("String")],
     ["running", opt("bool")],

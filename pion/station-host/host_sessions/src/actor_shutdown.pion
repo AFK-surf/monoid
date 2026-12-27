@@ -18,6 +18,7 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
     link_left(owner,key,"archived",clock_now_ms(w))
     plugin_chat_left(db,owner,key)
     cancel_model_switch(owner,key)
+    clear_model_downgraded_notified(owner, key)
     // (its wait ends as its turn under way does, stopped: nothing here goes on with it, nor once it is shown again but
     // with what waits in it)
     let (left, gives) = held_as_wait_ends(db,owner,key)
@@ -43,6 +44,7 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
 
 /// Revokes source grants/approvals and cuts open tunnels after a chat move commits on this station.
 fn revoke_moved_session_grants(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], devices : Option[host_devices::DevicesService], key : String) -> Unit {
+  clear_model_downgraded_notified(owner, key)
   let _ = owner.device_tunnels.close(key, None)
   remoting.archived(key, db=Some(db), moved=true)
   release_archived_passwords(passwords, key, clock_now_ms(w), db=Some(db))
@@ -141,6 +143,11 @@ fn drain_stopping_request(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     // (said once in the room's life: handed on with the notices, never lost to a stop)
     LinkSaid(k, Wake(text)) => if owner.link.inside(k) { owner.notices.keep(k, text, host_shim::wall_ms()) }
     PluginChatSaid(word) => plugin_chat_said_stopping(db, owner, word, host_shim::wall_ms())
+    ModelDowngraded(key, turn, requested, actual) => {
+      let now_ms = match w { Some(ww) => owner.wall_ms(ww); None => host_shim::wall_ms() }
+      let _ = model_downgraded_mid_turn_with(w, db, owner, key, turn, requested, actual, now_ms, draining_handover=true)
+    }
+    ModelRecovered(key, turn, requested, actual) => model_recovered_mid_turn(w, db, owner, key, turn, requested, actual, draining_handover=true)
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
     CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)
     CascadeCommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err("station stopping")) }

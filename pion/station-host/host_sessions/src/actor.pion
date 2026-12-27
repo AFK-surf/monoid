@@ -862,7 +862,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             _ => None
           }
-          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed && rate_stopped.is_none(),lengths=Some(lengths)) { Err(e) => io_eprintln(w,e); _ => () }
+          let downgrade_stopped = take_downgrade_stop(owner, key, turn)
+          if downgrade_stopped { kill_downgraded_warm_process(owner, key) }
+          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed && rate_stopped.is_none() && !downgrade_stopped,lengths=Some(lengths),detail=if downgrade_stopped { "other: model_downgrade" } else { "other: stopped" }) { Err(e) => io_eprintln(w,e); _ => () }
           match rate_stopped {
             Some((p, used, lim)) => rate_cap_pause_after_stop(w,db,owner,key,run.thread_id,p,used,lim,owner.wall_ms(w),turn=turn)
             None => ()
@@ -875,7 +877,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           remoting.events.end_live(key)
           let _ = lengths.request_refresh(key)
           // (an afresh whose context could not be rotated starts nothing in the old one: what waits stays waiting)
-          if rate_stopped.is_none() && (!afreshed || rotated) {
+          if rate_stopped.is_none() && !downgrade_stopped && (!afreshed || rotated) {
             if let Some(s) = s_opt {
               let _ = try_compact_to_cap(w,s,engine,db,owner,key)
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -2237,6 +2239,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(CodedNotice(key,turn,word)) => coded_turn_notice(w,db,owner,key,turn,word)
               Some(Worked(key,turn)) => { owner.failover.worked.set(key,turn); ledger_note_worked(owner,key,turn) }
               Some(OverloadNotice(key,turn)) => overloaded_mid_turn(w,db,owner,key,turn)
+              Some(ModelDowngraded(key,turn,requested,actual)) => model_downgraded_mid_turn(w,db,owner,key,turn,requested,actual)
+              Some(ModelRecovered(key,turn,requested,actual)) => model_recovered_mid_turn(Some(w),db,owner,key,turn,requested,actual)
               Some(Compacted(key,turn)) => {
                 let now_ms = owner.wall_ms(w)
                 match builders_core::record_session_compaction_in_db(db, key, now_ms, None) {
@@ -2612,6 +2616,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
       box.stop()
       while true { match box.receive() { Some(req) => drain_stopping_request(Some(w), db, owner, req); None => break } }
+      owner.failover.model_downgraded_notified.clear()
+      owner.failover.turn_account_keys.clear()
       if let Some(lane) = mcp_lane {
         lane.close()
         while true { match lane.ch.try_recv() { Ok(Some(req)) => refuse_stopping(req, data=owner.data); _ => break } }
@@ -2766,6 +2772,7 @@ fn actor_handle_ended_with(
   let is_compact = run.compact
   match w_opt { Some(w) => run.input.release(w); None => () }
   owner.active_drop(key)
+  clear_turn_account_key(owner, key, turn)
   owner.unclaim(key)
   // (before anything reads what waits for the chat)
   let gives_again = written_steers_ended(db, owner, key, run, fn(why : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, why); None => () } })
@@ -2802,6 +2809,7 @@ fn actor_handle_ended_with(
   let error = if archived_done { None } else { error }
   let fail_kind = if archived_done { TurnFailKind::Other } else { fail_kind }
   let user_or_suspend = owner.stopping.get(key) == Some(turn) || owner.suspending.get(key) == Some(turn)
+  if !user_or_suspend { clear_stale_downgrade_stop(owner, key, turn) }
   // Trailing auth or silent-stall cleanup after a turn already declared its state (`actor_run_turn.pion`):
   // close the stale/hung process and preserve the declared state as `completed` instead of posting a false disconnect.
   let trailing_declared = if !is_compact && !user_or_suspend {
@@ -2855,6 +2863,7 @@ fn actor_handle_ended_with(
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.
   if owner.stopping.get(key) == Some(turn) {
+    clear_model_downgraded_notified(owner, key)
     if is_compact {
       let _ = db.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [base_codec::json_str(key)])
     }

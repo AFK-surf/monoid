@@ -171,6 +171,7 @@ fn add_archive_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     ("speed", "TEXT"),
     ("tui", "INTEGER"),
     ("afresh", "INTEGER"),
+    ("forbid_downgrade", "INTEGER"),
     ("context", "INTEGER"),
     ("context_before", "INTEGER"),
     ("profiles", "TEXT"),

@@ -596,7 +596,7 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let key_enc = match p_at(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let body = p_pick(params, [
-      "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "repick", "afresh",
+      "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "repick", "afresh", "forbidDowngrade",
     ])
     return OpResult::Ok(OpRequest::{
       target: OpTarget::Station(station),
@@ -976,7 +976,7 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     return make_station_op(params, "POST", "/sessions/dismiss-interrupted", body, OpEffect::Overview)
   }
   if op == "context.setAfresh" {
-    return make_station_op(params, "PUT", "/context/settings", Some(p_pick(params, ["afreshWhenCold", "afreshAbove", "agyColdAfterHour", "afreshAfterCompactions"])), OpEffect::Overview)
+    return make_station_op(params, "PUT", "/context/settings", Some(p_pick(params, ["afreshWhenCold", "afreshAbove", "agyColdAfterHour", "afreshAfterCompactions", "forbidModelDowngrade"])), OpEffect::Overview)
   }
   if op == "diagnostics.setLogs" {
     return make_station_op(params, "PUT", "/diagnostics/settings", Some(p_pick(params, ["logs"])), OpEffect::Overview)

@@ -420,8 +420,12 @@ fn afresh_after_compactions_of(v : base_codec::Json) -> Int {
   }
 }
 
-// How a session goes on once its prompt cache is over, and whether a turn a crash cut off is taken up again by
-// itself, once (context.ts).
+fn forbids_model_downgrade_cfg(cfg : base_codec::Json) -> Bool {
+  prop(cfg,"forbidModelDowngrade") is Bool(true)
+}
+
+// How a session goes on once its prompt cache is over, whether a turn a crash cut off is taken up again by
+// itself, and whether silent upstream model downgrades abort turns immediately (context.ts).
 fn context_view(cfg : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj([
     ("afreshWhenCold",base_codec::json_bool(prop(cfg,"afreshWhenCold") is Bool(true))),
@@ -429,6 +433,7 @@ fn context_view(cfg : base_codec::Json) -> base_codec::Json {
     ("agyColdAfterHour",base_codec::json_bool(prop(cfg,"agyColdAfterHour") is Bool(true))),
     ("resumeAfterCrash",base_codec::json_bool(resumes_after_crash(cfg))),
     ("afreshAfterCompactions",base_codec::json_int(afresh_after_compactions_of(prop(cfg,"afreshAfterCompactions")))),
+    ("forbidModelDowngrade",base_codec::json_bool(forbids_model_downgrade_cfg(cfg))),
   ])
 }
 
@@ -441,10 +446,12 @@ fn context_settings(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_htt
   let agy = base_codec::json_get(body,"agyColdAfterHour")
   let resume = base_codec::json_get(body,"resumeAfterCrash")
   let after_compactions = base_codec::json_get(body,"afreshAfterCompactions")
-  if on.is_none() && above.is_none() && agy.is_none() && resume.is_none() && after_compactions.is_none() { return said(400,"no context setting given") }
+  let forbid_downgrade = base_codec::json_get(body,"forbidModelDowngrade")
+  if on.is_none() && above.is_none() && agy.is_none() && resume.is_none() && after_compactions.is_none() && forbid_downgrade.is_none() { return said(400,"no context setting given") }
   match on { Some(Bool(_)) | None => (); _ => return said(400,"afreshWhenCold is true or false") }
   match agy { Some(Bool(_)) | None => (); _ => return said(400,"agyColdAfterHour is true or false") }
   match resume { Some(Bool(_)) | None => (); _ => return said(400,"resumeAfterCrash is true or false") }
+  match forbid_downgrade { Some(Bool(_)) | None => (); _ => return said(400,"forbidModelDowngrade is true or false") }
   match above { Some(Num(n,_)) if n >= 0.0 && n - n == 0.0 => (); None => (); _ => return said(400,"afreshAbove is a nonnegative amount in USD") }
   match after_compactions { Some(Num(n,_)) if n >= 0.0 && n <= 2147483647.0 && n.to_int64().to_double() == n => (); None => (); _ => return said(400,"afreshAfterCompactions is a nonnegative integer") }
   match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {
@@ -453,6 +460,7 @@ fn context_settings(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_htt
     match agy { Some(Bool(true)) => base_codec::json_obj_set(fields,"agyColdAfterHour",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"agyColdAfterHour"); None => () }
     match resume { Some(Bool(false)) => base_codec::json_obj_set(fields,"resumeAfterCrash",base_codec::json_bool(false)); Some(_) => fields_drop(fields,"resumeAfterCrash"); None => () }
     match after_compactions { Some(Num(n,_)) => if n == DEFAULT_AFRESH_AFTER_COMPACTIONS.to_double() { fields_drop(fields,"afreshAfterCompactions") } else { base_codec::json_obj_set(fields,"afreshAfterCompactions",base_codec::json_int(n.to_int())) }; _ => () }
+    match forbid_downgrade { Some(Bool(true)) => base_codec::json_obj_set(fields,"forbidModelDowngrade",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"forbidModelDowngrade"); None => () }
   }) { Err(e) => return said(400,e); Ok(_) => () }
   overview_changed(owner)
   reply(200,base_codec::json_stringify(context_view(config_now(w,owner.data))))
