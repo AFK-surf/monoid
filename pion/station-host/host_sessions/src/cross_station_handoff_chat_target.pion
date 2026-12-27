@@ -362,11 +362,16 @@ fn handoff_handle_chat_prepare(
       anchor_name, anchor_path, chain, origin_msg_count, origin_path~,
     )
   }
-  let incoming_activity_seq_raw = handoff_json_i64(sess, "activity_seq", 0L)
-  let incoming_activity_seq = if incoming_activity_seq_raw > 0L {
-    incoming_activity_seq_raw
-  } else {
-    handoff_json_i64(sess, "last_active_at", 0L)
+  let mut incoming_activity_seq = handoff_json_i64(sess, "activity_seq", 0L)
+  let incoming_last_active = handoff_json_i64(sess, "last_active_at", 0L)
+  if incoming_last_active > incoming_activity_seq {
+    incoming_activity_seq = incoming_last_active
+  }
+  for h in chain {
+    let c_seq = handoff_json_i64(h, "activitySeq", 0L)
+    if c_seq > incoming_activity_seq {
+      incoming_activity_seq = c_seq
+    }
   }
   let coming_ws = "coming:" + ws
   let mut tid_out = 0L

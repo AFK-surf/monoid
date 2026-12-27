@@ -1196,7 +1196,11 @@ pub fn turn_notices(
     } else {
       None
     }
-    let seq = sql_db::read_session_activity_seq(db, key)
+    let explicit_order = match readops_core::json_val(args, "turnOrder") {
+      Some(base_codec::Json::Num(d, _)) if d > 0.0 => d.to_int64()
+      _ => 0L
+    }
+    let seq = if explicit_order > 0L { explicit_order } else { sql_db::read_session_activity_seq(db, key) }
     let t_order = if seq > 0L { Some(seq) } else { None }
     match notice(
       db,
@@ -1249,7 +1253,7 @@ pub fn said_notices(
   }
   let mut last_person : Option[(base_codec::Json, Array[String])] = None
   let person_mentions : Array[(base_codec::Json, Array[String])] = []
-  let mut wrong : Option[(base_codec::Json, String, Option[base_codec::Json], String)] = None
+  let mut wrong : Option[(base_codec::Json, String, Option[base_codec::Json], String, Int64)] = None
   let agent_mentions : Array[(base_codec::Json, Array[String])] = []
   for i in 0..<entries.length() {
     let e = entries[i]
@@ -1271,7 +1275,13 @@ pub fn said_notices(
         match readops_core::json_val(e, "text") {
           Some(base_codec::Json::Str(t)) => {
             match went_wrong(t) {
-              Some(w) => wrong = Some((readops_core::json_val_or_null(e, "n"), w, entry_notice_for_push(e), readops_core::js_text(readops_core::json_val_or_null(e, "session"))))
+              Some(w) => {
+                let entry_order = match readops_core::json_val(e, "turnOrder") {
+                  Some(base_codec::Json::Num(d, _)) if d > 0.0 => d.to_int64()
+                  _ => 0L
+                }
+                wrong = Some((readops_core::json_val_or_null(e, "n"), w, entry_notice_for_push(e), readops_core::js_text(readops_core::json_val_or_null(e, "session")), entry_order))
+              }
               None => ()
             }
           }
@@ -1376,11 +1386,11 @@ pub fn said_notices(
     }
     None => ()
   }
-  let wrong_resolved : Option[(base_codec::Json, String, Option[base_codec::Json], base_codec::Json)] = if no_wrong {
+  let wrong_resolved : Option[(base_codec::Json, String, Option[base_codec::Json], base_codec::Json, Int64)] = if no_wrong {
     None
   } else {
     match wrong {
-      Some((n, what, pushed, hint_sess)) => {
+      Some((n, what, pushed, hint_sess, explicit_order)) => {
         let target_sess = if hint_sess != "" {
           base_codec::json_str(hint_sess)
         } else {
@@ -1393,7 +1403,7 @@ pub fn said_notices(
           }
         }
         match is_led(db, target_sess) {
-          Ok(led) => if led { None } else { Some((n, what, pushed, target_sess)) }
+          Ok(led) => if led { None } else { Some((n, what, pushed, target_sess, explicit_order)) }
           Err(e) => return Err(e)
         }
       }
@@ -1401,8 +1411,8 @@ pub fn said_notices(
     }
   }
   match wrong_resolved {
-    Some((n, what, pushed, target_sess)) => {
-      let seq = sql_db::read_session_activity_seq(db, readops_core::js_text(target_sess))
+    Some((n, what, pushed, target_sess, explicit_order)) => {
+      let seq = if explicit_order > 0L { explicit_order } else { sql_db::read_session_activity_seq(db, readops_core::js_text(target_sess)) }
       let w_order = if seq > 0L { Some(seq) } else { None }
       match starter_of(known, t) {
         Ok(Some(starter)) => {

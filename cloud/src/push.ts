@@ -586,6 +586,9 @@ async function sendActivityPushes(
       await dir.dropActivity(push.token);
     } else if (result === "failed") {
       console.warn("ActivityKit push failed");
+      if (push.aps.event === "end" && push.sub && push.sid && push.group) {
+        await dir.retryActivityEnd(push.sub, push.sid, push.group, push.aps.timestamp);
+      }
     }
   }));
 }

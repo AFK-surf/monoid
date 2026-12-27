@@ -58,7 +58,7 @@ pub let SESSION_PENDING_SQL : String = "(CASE WHEN g.has_del THEN (SELECT COUNT(
 
 pub let SESSION_LAST_TURN_FIELDS_SQL : String = "l.id AS turn_id, l.kind, l.outcome, l.declared, l.wait_seconds, l.wait_for, l.wait_watch, l.need, l.about_thread, l.about_n, l.about_ts, l.detail, l.started_at, l.ended_at"
 
-pub let SESSION_LAST_TURN_JOIN_SQL : String = "\n     LEFT JOIN turns l ON l.rowid = (SELECT t2.rowid FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC LIMIT 1)"
+pub let SESSION_LAST_TURN_JOIN_SQL : String = "\n     LEFT JOIN turns l ON l.rowid = COALESCE((SELECT t_open.rowid FROM turns t_open WHERE t_open.session_key = s.key AND t_open.ended_at IS NULL ORDER BY t_open.rowid DESC LIMIT 1), (SELECT t2.rowid FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1))"
 
 let SESSION_ACTIVITY_HEAD_SQL : String = "WITH g AS MATERIALIZED (SELECT " + SESSION_PENDING_PROBES_SQL + ")\nSELECT s.key, " + SESSION_PENDING_SQL + ", " + SESSION_LAST_TURN_FIELDS_SQL
 

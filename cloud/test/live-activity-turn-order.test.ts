@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { exportPKCS8, generateKeyPair } from "jose";
 
-import { activityPushes, completeActivityEnd, liveRegistration, saveActivity } from "../src/liveActivity.ts";
+import { activityPushes, completeActivityEnd, dueActivityEndPushes, liveRegistration, nextActivityEndRetryAt, saveActivity, scheduleActivityEndRetry } from "../src/liveActivity.ts";
 import { directoryDb } from "./_directory-db.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
 
@@ -49,9 +49,9 @@ async function enrollStation(h: Harness, owner: Awaited<ReturnType<Harness["logi
   return station;
 }
 
-async function notifyWhole(h: Harness, station: Station, payload: Record<string, unknown>) {
+async function notifyWhole(h: Harness, station: Station, payload: Record<string, unknown>, tsOverride?: number) {
   const body = JSON.stringify(payload);
-  const ts = h.now();
+  const ts = tsOverride ?? h.now();
   const digest = createHash("sha256").update(body).digest("hex");
   const headers = {
     "content-type": "application/json",
@@ -880,4 +880,473 @@ test("R1 P1-4b: transient APNs end failure preserves pendingEnd for retry on rot
   } finally {
     await h.close();
   }
+});
+
+test("R2 P1-1: same-batch completion + restart folds entire batch before emitting APNs end", () => {
+  const T0 = 1_766_900_000_000;
+
+  // 1. Single-agent row: A done@10 followed by A running@20 in the same batch must NOT emit `end`.
+  {
+    const { db, stored } = makeSqliteDirDb();
+    saveActivity(
+      db,
+      SUB,
+      SID,
+      liveRegistration(
+        {
+          kind: "liveactivity",
+          workspace: WS,
+          revision: T0 + 1,
+          registration: {
+            kind: "liveactivity",
+            group: GROUP,
+            app: APP,
+            token: TOKEN1,
+            expires: T0 + 600_000,
+            rows: [{ id: ROW1_ID, number: 1, phase: "running", since: T0, tag: ROW1_TAG, turn: T0 + 10 }],
+          },
+        },
+        T0 + 1,
+      )!,
+      T0 + 1,
+    );
+    const pushes = activityPushes(
+      db,
+      "st-a",
+      WS,
+      [
+        { to: [EMAIL], tag: ROW1_TAG, phase: "done", at: T0 + 100, order: T0 + 10 },
+        { to: [EMAIL], tag: ROW1_TAG, phase: "running", at: T0 + 105, order: T0 + 20 },
+      ],
+      T0 + 110,
+    );
+    assert.equal(pushes.length, 0, "same-batch A done@10 + A running@20 must not emit premature end");
+    assert.equal(stored().rows[0].phase, "running");
+    assert.equal(stored().rows[0].order, T0 + 20);
+    assert.equal(stored().pendingEnd, undefined);
+  }
+
+  // 2. Multi-agent row: A done@11 followed by sibling B running@20 in the same batch must NOT emit `end`.
+  {
+    const { db, stored } = makeSqliteDirDb();
+    saveActivity(
+      db,
+      SUB,
+      SID,
+      liveRegistration(
+        makeReg({ revision: T0 + 1, now: T0 + 1, since: T0, b: { phase: "running", order: T0 + 10 }, c: { phase: "done", order: T0 + 5 } }),
+        T0 + 1,
+      )!,
+      T0 + 1,
+    );
+    const pushes = activityPushes(
+      db,
+      "st-a",
+      WS,
+      [
+        { to: [EMAIL], tag: TAG_B, phase: "done", at: T0 + 100, order: T0 + 11 },
+        { to: [EMAIL], tag: TAG_C, phase: "running", at: T0 + 105, order: T0 + 20 },
+      ],
+      T0 + 110,
+    );
+    assert.equal(pushes.length, 0, "same-batch A done + B running must not emit premature end");
+    assert.equal(stored().rows[0].phase, "running");
+    assert.equal(stored().rows[0].agents[TAG_B].phase, "done");
+    assert.equal(stored().rows[0].agents[TAG_C].phase, "running");
+    assert.equal(stored().rows[0].agents[TAG_C].order, T0 + 20);
+    assert.equal(stored().pendingEnd, undefined);
+  }
+
+  // 3. Same-batch A done@10 + A approval@20 emits `update` (approval), NOT `end`.
+  {
+    const { db, stored } = makeSqliteDirDb();
+    saveActivity(
+      db,
+      SUB,
+      SID,
+      liveRegistration(
+        {
+          kind: "liveactivity",
+          workspace: WS,
+          revision: T0 + 1,
+          registration: {
+            kind: "liveactivity",
+            group: GROUP,
+            app: APP,
+            token: TOKEN1,
+            expires: T0 + 600_000,
+            rows: [{ id: ROW1_ID, number: 1, phase: "running", since: T0, tag: ROW1_TAG, turn: T0 + 10 }],
+          },
+        },
+        T0 + 1,
+      )!,
+      T0 + 1,
+    );
+    const pushes = activityPushes(
+      db,
+      "st-a",
+      WS,
+      [
+        { to: [EMAIL], tag: ROW1_TAG, phase: "done", at: T0 + 100, order: T0 + 10 },
+        { to: [EMAIL], tag: ROW1_TAG, phase: "approval", at: T0 + 105, order: T0 + 20 },
+      ],
+      T0 + 110,
+    );
+    assert.equal(pushes.length, 1);
+    assert.equal(pushes[0]!.aps.event, "update");
+    assert.equal(pushes[0]!.aps["content-state"].rows[0]!.phase, "approval");
+    assert.equal(stored().rows[0].order, T0 + 20);
+  }
+});
+
+test("R2 P1-2: token rotation accepts newer ordered running over un-ordered Old Station done, and single<->multi preserves order", () => {
+  const T0 = 1_766_910_000_000;
+
+  // 1. Old Station sends un-ordered done for B at T0+10; token rotation carries B's newer ordered running@(T0+20).
+  //    Must accept running@(T0+20) immediately so A finishing does NOT emit premature `end`.
+  {
+    const { db, stored } = makeSqliteDirDb();
+    saveActivity(
+      db,
+      SUB,
+      SID,
+      liveRegistration(makeReg({ revision: T0 + 1, now: T0 + 1, since: T0, b: { phase: "running", order: T0 }, c: { phase: "running", order: T0 } }), T0 + 1)!,
+      T0 + 1,
+    );
+    assert.equal(activityPushes(db, "st-old", WS, [{ to: [EMAIL], tag: TAG_C, phase: "done", at: T0 + 10 }], T0 + 10).length, 0);
+    assert.equal(stored().rows[0].agents[TAG_C].phase, "done");
+    assert.equal(stored().rows[0].agents[TAG_C].order, undefined);
+
+    assert.deepEqual(
+      saveActivity(
+        db,
+        SUB,
+        SID,
+        liveRegistration(
+          makeReg({
+            token: TOKEN2,
+            revision: T0 + 25,
+            now: T0 + 25,
+            since: T0,
+            b: { phase: "running", order: T0 },
+            c: { phase: "running", order: T0 + 20 },
+          }),
+          T0 + 25,
+        )!,
+        T0 + 25,
+      ),
+      [],
+    );
+    assert.equal(stored().rows[0].agents[TAG_C].phase, "running");
+    assert.equal(stored().rows[0].agents[TAG_C].order, T0 + 20);
+    // A finishes -> B is running@(T0+20) -> MUST NOT send premature `end`!
+    assert.equal(activityPushes(db, "st-a", WS, [{ to: [EMAIL], tag: TAG_B, phase: "done", at: T0 + 30, order: T0 }], T0 + 30).length, 0);
+  }
+
+  // 2. Reverse sanity: stale cached rotation with order <= Old Station done `at` MUST NOT resurrect B.
+  {
+    const { db, stored } = makeSqliteDirDb();
+    saveActivity(
+      db,
+      SUB,
+      SID,
+      liveRegistration(makeReg({ revision: T0 + 1, now: T0 + 1, since: T0, b: { phase: "running", order: T0 }, c: { phase: "running", order: T0 } }), T0 + 1)!,
+      T0 + 1,
+    );
+    activityPushes(db, "st-old", WS, [{ to: [EMAIL], tag: TAG_C, phase: "done", at: T0 + 10 }], T0 + 10);
+    saveActivity(
+      db,
+      SUB,
+      SID,
+      liveRegistration(
+        makeReg({
+          token: TOKEN2,
+          revision: T0 + 25,
+          now: T0 + 25,
+          since: T0,
+          b: { phase: "running", order: T0 },
+          c: { phase: "running", order: T0 },
+        }),
+        T0 + 25,
+      )!,
+      T0 + 25,
+    );
+    assert.equal(stored().rows[0].agents[TAG_C].phase, "done");
+  }
+
+  // 3. Single-agent -> Multi-agent preserves A's highest order so stale A done@50 cannot prematurely end.
+  {
+    const { db, stored } = makeSqliteDirDb();
+    const singleReg = (rev: number, phase: string, order: number, token = TOKEN1) =>
+      liveRegistration(
+        {
+          kind: "liveactivity",
+          workspace: WS,
+          revision: rev,
+          registration: {
+            kind: "liveactivity",
+            group: GROUP,
+            app: APP,
+            token,
+            expires: T0 + 600_000,
+            rows: [{ id: ROW1_ID, number: 1, phase, since: T0, tag: TAG_B, turn: order }],
+          },
+        },
+        rev,
+      )!;
+    const multiReg = (rev: number, bPhase: string, bOrder: number | null, cPhase: string, cOrder: number | null, token = TOKEN1) => {
+      const agents: Record<string, string> = { [TAG_B]: bPhase, [TAG_C]: cPhase };
+      const sorted = Object.keys(agents).sort();
+      const orders: Record<string, number | null> = { [TAG_B]: bOrder, [TAG_C]: cOrder };
+      return liveRegistration(
+        {
+          kind: "liveactivity",
+          workspace: WS,
+          revision: rev,
+          registration: {
+            kind: "liveactivity",
+            group: GROUP,
+            app: APP,
+            token,
+            expires: T0 + 600_000,
+            rows: [
+              {
+                id: ROW1_ID,
+                number: 1,
+                phase: bPhase === "running" || cPhase === "running" ? "running" : "done",
+                since: T0,
+                tag: TAG_B,
+                agents,
+                turns: sorted.map((t) => orders[t]),
+              },
+            ],
+          },
+        },
+        rev,
+      )!;
+    };
+
+    // Start single-agent A (TAG_B) running@(T0+100).
+    assert.deepEqual(saveActivity(db, SUB, SID, singleReg(T0 + 1, "running", T0 + 100), T0 + 1), []);
+    // Switch single -> multi with stale A order T0+50 and new sibling C running@(T0+20).
+    assert.deepEqual(saveActivity(db, SUB, SID, multiReg(T0 + 2, "running", T0 + 50, "running", T0 + 20), T0 + 2), []);
+    assert.equal(stored().rows[0].agents[TAG_B].order, T0 + 100, "single->multi must preserve A's highest order");
+    // Delayed A done@(T0+50) rejected; C done@(T0+20) does NOT emit `end` because A is still running@(T0+100).
+    assert.equal(activityPushes(db, "st-a", WS, [{ to: [EMAIL], tag: TAG_B, phase: "done", at: T0 + 30, order: T0 + 50 }], T0 + 30).length, 0);
+    assert.equal(activityPushes(db, "st-a", WS, [{ to: [EMAIL], tag: TAG_C, phase: "done", at: T0 + 31, order: T0 + 20 }], T0 + 31).length, 0);
+    assert.equal(stored().rows[0].agents[TAG_B].phase, "running");
+
+    // Now switch multi -> single with stale A done@(T0+50) -> MUST keep A running@(T0+100) and NOT emit `end`!
+    assert.deepEqual(saveActivity(db, SUB, SID, singleReg(T0 + 40, "done", T0 + 50, TOKEN2), T0 + 40), []);
+    assert.equal(stored().rows[0].phase, "running");
+    assert.equal(stored().rows[0].order, T0 + 100, "multi->single must preserve A's highest order");
+    assert.equal(stored().rows[0].agents, undefined);
+    // Delayed A done@(T0+50) STILL rejected after multi->single collapse!
+    assert.equal(activityPushes(db, "st-a", WS, [{ to: [EMAIL], tag: TAG_B, phase: "done", at: T0 + 50, order: T0 + 50 }], T0 + 50).length, 0);
+    // Real A done@(T0+101) ends cleanly!
+    const end = activityPushes(db, "st-a", WS, [{ to: [EMAIL], tag: TAG_B, phase: "done", at: T0 + 60, order: T0 + 101 }], T0 + 60);
+    assert.equal(end.length === 1 && end[0]!.aps.event === "end", true);
+  }
+});
+
+test("R2 P1-7: transient APNs 503 on end autonomously retries via DO alarm with no follow-up events, plus same-revision retry and revival cancel", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const topic = "fail.still.iphone";
+  let apnsStatus = 503;
+  const got: Array<{ url: string; aps: Record<string, unknown>; status: number }> = [];
+  const h = await harness({
+    apns: JSON.stringify({ topic, keyId: "LA55555555", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }),
+    push: (req) => {
+      const aps = JSON.parse(new TextDecoder().decode(req.body)).aps as Record<string, unknown>;
+      const status = apnsStatus;
+      got.push({ url: req.url, aps, status });
+      return { status };
+    },
+  });
+  try {
+    const aliceTokens = await h.login("alice");
+    const wsId = ((await (await h.as(aliceTokens)("POST", "/v1/workspaces", { name: "Home" })).json()) as { id: string }).id;
+    const station = await enrollStation(h, aliceTokens, wsId, "station-a");
+    const dir = await h.object("DIRECTORY", "primary");
+    const keyB = "chat:c-" + "9".repeat(32);
+    const tagB = createHash("sha256").update(wsId + "/" + keyB).digest("hex");
+
+    const advanceSec = async (seconds: number) => {
+      const res = await h.fetch("/__test/later", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ seconds }),
+      });
+      assert.equal(res.status, 200);
+    };
+
+    const postSingleReg = (token: string, revision: number, group: string, phase: string, order: number, expires: number) =>
+      h.fetch("/v1/push", {
+        method: "POST",
+        headers: { authorization: `Bearer ${aliceTokens.access_token}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "liveactivity",
+          workspace: wsId,
+          revision,
+          registration: {
+            group,
+            app: topic,
+            token,
+            expires,
+            rows: [{ id: "77777777-7777-4777-8777-777777777771", number: 1, phase, since: revision - 1, tag: tagB, turn: order }],
+          },
+        }),
+      });
+
+    // 1. Autonomous alarm retry with ZERO follow-up events while phone stays locked:
+    //    503 -> alarm armed (+5s) -> still 503 -> alarm armed (+15s) -> 200 -> tombstoned!
+    const t0 = h.now() * 1000;
+    const group1 = "99999999-9999-4999-8999-999999999991";
+    assert.equal((await postSingleReg("91".repeat(32), t0 + 1, group1, "running", t0, t0 + 600_000)).status, 204);
+    apnsStatus = 503;
+    assert.equal(
+      (await notifyWhole(h, station, {
+        notices: [{ to: ["alice@example.test"], kind: "done", session: keyB, title: "Chat", text: "Done", at: t0 + 10, turnOrder: t0 + 1 }],
+      })).status,
+      200,
+    );
+    assert.equal(got.length, 1);
+    assert.equal(got[0]!.aps.event, "end");
+    assert.equal(got[0]!.status, 503);
+    const alarm1 = (await dir.alarmAt()) as number | null;
+    assert.ok(alarm1 !== null && alarm1 <= t0 + 10_000, `expected early retry alarm, got ${String(alarm1)}`);
+
+    // Before backoff is due (+2s), alarm does not fire a premature retry.
+    await advanceSec(2);
+    await dir.retry();
+    assert.equal(got.length, 1, "alarm before due time must not resend early");
+
+    // Backoff #1 due (+5s total -> advance +4s): still 503 -> retries once and schedules backoff #2 (+15s).
+    await advanceSec(4);
+    await dir.retry();
+    assert.equal(got.length, 2, "alarm #1 must autonomously retry APNs end with zero follow-up events");
+    assert.equal(got[1]!.aps.event, "end");
+    assert.equal(got[1]!.status, 503);
+    assert.ok((got[1]!.aps.timestamp as number) > (got[0]!.aps.timestamp as number));
+
+    // Before backoff #2 (+15s) is due, firing alarm at +10s must NOT resend early.
+    await advanceSec(10);
+    await dir.retry();
+    assert.equal(got.length, 2, "alarm before backoff #2 (+15s) must not resend early");
+
+    // APNs recovers to 200; backoff #2 due (+16s total after alarm #1): succeeds and tombstones!
+    apnsStatus = 200;
+    await advanceSec(6);
+    await dir.retry();
+    assert.equal(got.length, 3, "alarm #2 must deliver APNs end when APNs recovers");
+    assert.equal(got[2]!.aps.event, "end");
+    assert.equal(got[2]!.status, 200);
+
+    await advanceSec(60);
+    await dir.retry();
+    assert.equal(got.length, 3, "tombstoned after alarm retry succeeded");
+
+    // 2. Same-revision registration while pendingEnd is set immediately retries `end`,
+    //    and a revival before alarm cancels pendingEnd retry!
+    const t1Sec = (await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 1 }) }).then((r) => r.json()) as { now: number }).now;
+    const t1 = t1Sec * 1000;
+    const group2 = "99999999-9999-4999-8999-999999999992";
+    assert.equal((await postSingleReg("92".repeat(32), t1 + 1, group2, "running", t1, t1 + 600_000)).status, 204);
+    apnsStatus = 503;
+    assert.equal(
+      (await notifyWhole(h, station, {
+        notices: [{ to: ["alice@example.test"], kind: "done", session: keyB, title: "Chat", text: "Done 2", at: t1 + 10, turnOrder: t1 + 1 }],
+      }, t1Sec)).status,
+      200,
+    );
+    assert.equal(got.length, 4);
+    assert.equal(got[3]!.status, 503);
+
+    // Same-revision re-registration (revision == t1 + 1) retries immediately when APNs recovers!
+    apnsStatus = 200;
+    assert.equal((await postSingleReg("92".repeat(32), t1 + 1, group2, "running", t1, t1 + 600_000)).status, 204);
+    assert.equal(got.length, 5, "same-revision registration while pendingEnd must retry end");
+    assert.equal(got[4]!.aps.event, "end");
+    assert.equal(got[4]!.status, 200);
+
+    // 3. Revival clears pendingEnd retry so alarm sends 0 `end` pushes.
+    const t2Sec = (await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 1 }) }).then((r) => r.json()) as { now: number }).now;
+    const t2 = t2Sec * 1000;
+    const group3 = "99999999-9999-4999-8999-999999999993";
+    assert.equal((await postSingleReg("93".repeat(32), t2 + 1, group3, "running", t2, t2 + 600_000)).status, 204);
+    apnsStatus = 503;
+    assert.equal(
+      (await notifyWhole(h, station, {
+        notices: [{ to: ["alice@example.test"], kind: "done", session: keyB, title: "Chat", text: "Done 3", at: t2 + 10, turnOrder: t2 + 1 }],
+      }, t2Sec)).status,
+      200,
+    );
+    assert.equal(got.length, 6);
+    assert.equal(got[5]!.aps.event, "end");
+
+    // Revive with newer turn before alarm fires.
+    apnsStatus = 200;
+    assert.equal(
+      (await notifyWhole(h, station, {
+        notices: [],
+        dismiss: [{ to: ["alice@example.test"], session: keyB, at: t2 + 12, resumed: true, turnOrder: t2 + 2 }],
+      }, t2Sec)).status,
+      200,
+    );
+    assert.equal(got.length, 7);
+    assert.equal(got[6]!.aps.event, "update");
+
+    await advanceSec(10);
+    await dir.retry();
+    assert.equal(got.length, 7, "revival must cancel scheduled pendingEnd alarm retry");
+  } finally {
+    await h.close();
+  }
+});
+
+test("R2 P1-7 unit: scheduleActivityEndRetry uses bounded backoff schedule and stops after max retries", () => {
+  const T0 = 1_766_920_000_000;
+  const { db, stored } = makeSqliteDirDb();
+  saveActivity(
+    db,
+    SUB,
+    SID,
+    liveRegistration(
+      {
+        kind: "liveactivity",
+        workspace: WS,
+        revision: T0 + 1,
+        registration: {
+          kind: "liveactivity",
+          group: GROUP,
+          app: APP,
+          token: TOKEN1,
+          expires: T0 + 3_600_000,
+          rows: [{ id: ROW1_ID, number: 1, phase: "running", since: T0, tag: ROW1_TAG, turn: T0 }],
+        },
+      },
+      T0 + 1,
+    )!,
+    T0 + 1,
+  );
+  let lastPush = activityPushes(db, "st-a", WS, [{ to: [EMAIL], tag: ROW1_TAG, phase: "done", at: T0 + 10, order: T0 + 1 }], T0 + 10)[0]!;
+  let now = T0 + 10;
+  const expectedDelays = [5_000, 15_000, 45_000, 120_000, 300_000];
+  for (const delay of expectedDelays) {
+    const nextAt = scheduleActivityEndRetry(db, SUB, SID, GROUP, lastPush.aps.timestamp, now);
+    assert.equal(nextAt, now + delay);
+    assert.equal(nextActivityEndRetryAt(db, now), nextAt);
+    assert.equal(dueActivityEndPushes(db, nextAt! - 1).length, 0);
+    const due = dueActivityEndPushes(db, nextAt!);
+    assert.equal(due.length, 1);
+    assert.equal(due[0]!.aps.event, "end");
+    assert.ok(due[0]!.aps.timestamp > lastPush.aps.timestamp);
+    lastPush = due[0]!;
+    now = nextAt!;
+  }
+  // Exhausting bounded retries stops autonomous scheduling cleanly.
+  assert.equal(scheduleActivityEndRetry(db, SUB, SID, GROUP, lastPush.aps.timestamp, now), null);
+  assert.equal(nextActivityEndRetryAt(db, now), null);
+  assert.equal(stored().pendingEnd, true);
+  assert.equal(stored().pendingEndAt, undefined);
 });

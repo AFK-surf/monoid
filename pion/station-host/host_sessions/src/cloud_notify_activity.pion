@@ -95,15 +95,24 @@ fn CloudNotifier::enqueue_activity(
   self.enqueue_activity_ws(ws, session, phase, to, now_ms, seq)
 }
 
-/// Takes waiting silent Live Activity updates (at most NOTIFY_MAX_BATCH), each with its workspace.
+/// Takes waiting silent Live Activity updates (at most NOTIFY_MAX_BATCH), each with its workspace, in O(1) amortized time.
 fn CloudNotifier::take_activities(self : CloudNotifier) -> Array[(String, base_codec::Json)] {
-  let n = if self.waiting_activities.length() < NOTIFY_MAX_BATCH { self.waiting_activities.length() } else { NOTIFY_MAX_BATCH }
-  let out : Array[(String, base_codec::Json)] = []
-  let rest : Array[(String, base_codec::Json)] = []
-  for i in 0..<self.waiting_activities.length() {
-    if i < n { out.push(self.waiting_activities[i]) } else { rest.push(self.waiting_activities[i]) }
+  let pending = self.waiting_activities.length() - self.activity_head
+  if pending <= 0 { return [] }
+  let take = if pending < NOTIFY_MAX_BATCH { pending } else { NOTIFY_MAX_BATCH }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(take)
+  for i in self.activity_head..<(self.activity_head + take) {
+    out.push(self.waiting_activities[i])
+    self.waiting_activities[i] = ("", base_codec::json_null())
   }
-  self.waiting_activities = rest
+  self.activity_head += take
+  let remaining = pending - take
+  if self.activity_head >= remaining {
+    let rest : Array[(String, base_codec::Json)] = Array::with_capacity(remaining)
+    for i in self.activity_head..<self.waiting_activities.length() { rest.push(self.waiting_activities[i]) }
+    self.waiting_activities = rest
+    self.activity_head = 0
+  }
   out
 }
 
@@ -172,8 +181,7 @@ fn cloud_notify_activity_wire_json(
   base_codec::json_stringify(base_codec::json_arr([item]))
 }
 
-/// Applies off-actor gathered silent Live Activity entries back on the sessions actor (zero SQL).
-fn cloud_notify_apply_activities_ready(owner : TurnOwner, raw_json : String, now_ms : Int64) -> Unit {
+fn CloudNotifier::enqueue_activities_wire(self : CloudNotifier, raw_json : String, now_ms : Int64) -> Unit {
   if raw_json == "" { return }
   match base_codec::json_parse(raw_json) {
     Ok(Arr(items)) => {
@@ -181,15 +189,80 @@ fn cloud_notify_apply_activities_ready(owner : TurnOwner, raw_json : String, now
         let ws = field(item, "ws")
         let act = prop(item, "activity")
         if act is Obj(_) {
-          owner.failover.cloud_notifier.waiting_activities.push((ws, act))
-          if owner.failover.cloud_notifier.gather_due_at is None {
-            owner.failover.cloud_notifier.gather_due_at = Some(now_ms + NOTIFY_GATHER_MS)
+          self.waiting_activities.push((ws, act))
+          if self.gather_due_at is None {
+            self.gather_due_at = Some(now_ms + NOTIFY_GATHER_MS)
           }
         }
       }
     }
     _ => ()
   }
+}
+
+/// Applies off-actor gathered silent Live Activity entries back on the sessions actor (zero SQL).
+fn cloud_notify_apply_activities_ready(owner : TurnOwner, raw_json : String, now_ms : Int64) -> Unit {
+  owner.failover.cloud_notifier.enqueue_activities_wire(raw_json, now_ms)
+}
+
+/// Resolves silent `failed` Live Activity updates for station `⚠️` warnings whose recipients
+/// (e.g. a muted sole recipient or a non-starter participant) were not covered by a `failed` alert.
+fn cloud_notify_said_warning_silent_json(
+  db : sql_db::Db,
+  data : String,
+  thread_id : Int64,
+  entries_json : String,
+  since_ms : Int64,
+  notices_raw : String,
+  now_ms : Int64,
+  names : Array[(String, String)],
+) -> String {
+  if data == "" || entries_json == "" { return "" }
+  let entries = match base_codec::json_parse(entries_json) { Ok(Arr(xs)) => xs; _ => return "" }
+  let mut warn_entry : Option[base_codec::Json] = None
+  for e in entries {
+    let at = match prop(e, "at") { Num(n, _) => n.to_int64(); _ => 0L }
+    if field(e, "kind") == "message" && field(e, "authorKind") == "station" && at >= since_ms && field(e, "text").starts_with("⚠️") {
+      warn_entry = Some(e)
+    }
+  }
+  let we = match warn_entry { Some(e) => e; None => return "" }
+  let mut sess = field(we, "session")
+  if sess == "" {
+    let n = prop(we, "n")
+    match db.first("SELECT session_key FROM turns WHERE about_thread = ?1 AND about_n = ?2 LIMIT 1", [sql_db::int64_to_json(thread_id), n]) {
+      Ok(Some(tr)) => sess = text_column(tr, "session_key")
+      _ => ()
+    }
+  }
+  if sess == "" {
+    match db.first("SELECT home FROM threads WHERE id = ?1 LIMIT 1", [sql_db::int64_to_json(thread_id)]) {
+      Ok(Some(tr)) => sess = text_column(tr, "home")
+      _ => ()
+    }
+  }
+  if sess == "" { return "" }
+  let explicit_ord = match prop(we, "turnOrder") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
+  let seq = if explicit_ord > 0L { explicit_ord } else { sql_db::read_session_activity_seq(db, sess) }
+  if seq <= 0L { return "" }
+  let covered : Array[String] = []
+  if notices_raw != "" {
+    match base_codec::json_parse(notices_raw) {
+      Ok(Arr(items)) => {
+        for item in items {
+          if field(item, "kind") == "failed" && field(item, "session") == sess {
+            if prop(item, "to") is Arr(xs) {
+              for x in xs {
+                if x is Str(email) && !covered.contains(email) { covered.push(email) }
+              }
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  cloud_notify_gather_silent_activity_json(db, data, sess, "failed", now_ms, seq, covered, names)
 }
 
 /// Off-actor worker helper: resolves recipients for a silent Live Activity update (`running`/`done`/`failed`),
@@ -238,15 +311,18 @@ fn cloud_notify_silent_activity(
     Some(pool) => {
       let names_imm = snap.take_imm()
       let cov_imm = covered.copy().take_imm()
-      let _ = pool.submit(Profile(ProfileJob::{
-        work: ProfileWork::GatherSilentActivity(key, phase, now_ms, seq, cov_imm, names_imm),
+      let work = ProfileWork::GatherSilentActivity(key, phase, now_ms, seq, cov_imm, names_imm)
+      if !pool.submit(Profile(ProfileJob::{
+        work: work,
         data: eff_data,
         stop: owner.stop,
         box: owner.box,
         share: None,
         ask: 0L,
         ws: "",
-      }))
+      })) {
+        owner.failover.cloud_notifier.defer_gather(None, eff_data, work, now_ms)
+      }
     }
     None => {
       if cloud_notify_is_led(db, key) { return }

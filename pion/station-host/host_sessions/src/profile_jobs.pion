@@ -87,6 +87,17 @@ fn login_notices_of(wire : ImmArray[(Option[String],String)]) -> Array[(Option[S
   out
 }
 
+fn open_profile_ro(data : String, stop : host_runtime::CancelToken, reads : Option[IndexStop]) -> Option[sql_db::Db] {
+  if host_runtime::cancelled(stop) || index_stop_said(reads) { return None }
+  match stopped_store_open(data, 5000, reads) {
+    Ok(ro) => match ro.set_query_only(true) {
+      Ok(_) => Some(ro)
+      Err(_) => { ro.close(); None }
+    }
+    Err(_) => None
+  }
+}
+
 struct ProfileJob {
   work : ProfileWork
   data : String
@@ -261,6 +272,7 @@ fn ProfileJob::run(
   leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new(),
   plugins~ : Option[host_plugins::PluginTools] = None,
   vault~ : Option[host_vault::VaultDoor] = None,
+  reads~ : Option[IndexStop] = None,
 ) -> Unit {
   match self.work {
     OpenLoginPage(connects,ask,failed,nothing) => match connects.open_login_page(ask) {
@@ -409,11 +421,10 @@ fn ProfileJob::run(
       job.told(CloudBatchesDone(ws_key))
     }
     GatherTurnNotices(key,since_ms,now_ms,lang_str,names,turn_id,raw_order,outcome,declared,started_at) => {
-      if host_runtime::cancelled(self.stop) { return }
-      match sql_db::Db::attach(self.data + "/stillfail.db") {
-        Ok(ro) => {
+      match open_profile_ro(self.data, self.stop, reads) {
+        Some(ro) => {
           let names_arr = names.to_array()
-          let raw = cloud_notify_gather_turn_notices_json(ro, self.data, key, since_ms, lang_str, now_ms=now_ms, names=names_arr, turn_id=turn_id)
+          let raw = cloud_notify_gather_turn_notices_json(ro, self.data, key, since_ms, lang_str, now_ms=now_ms, names=names_arr, turn_id=turn_id, turn_order=raw_order)
           let covered : Array[String] = []
           if raw != "" {
             match base_codec::json_parse(raw) {
@@ -431,32 +442,36 @@ fn ProfileJob::run(
           }
           let acts = cloud_notify_gather_silent_completed_json(ro, self.data, names_arr, key, now_ms, outcome, declared, started_at, raw_order, covered)
           ro.close()
+          if host_runtime::cancelled(self.stop) || index_stop_said(reads) { return }
           if raw != "" { self.told(CloudNoticesReady(raw, now_ms)) }
           if acts != "" { self.told(CloudActivitiesReady(acts, now_ms)) }
         }
-        Err(_) => ()
+        None => ()
       }
     }
     GatherSaidNotices(thread_id,entries_json,since_ms,now_ms,lang_str,names) => {
-      if host_runtime::cancelled(self.stop) { return }
-      match sql_db::Db::attach(self.data + "/stillfail.db") {
-        Ok(ro) => {
-          let raw = cloud_notify_gather_said_notices_json(ro, self.data, thread_id, entries_json, since_ms, lang_str, now_ms=now_ms, names=names.to_array())
+      match open_profile_ro(self.data, self.stop, reads) {
+        Some(ro) => {
+          let names_arr = names.to_array()
+          let raw = cloud_notify_gather_said_notices_json(ro, self.data, thread_id, entries_json, since_ms, lang_str, now_ms=now_ms, names=names_arr)
+          let acts = cloud_notify_said_warning_silent_json(ro, self.data, thread_id, entries_json, since_ms, raw, now_ms, names_arr)
           ro.close()
+          if host_runtime::cancelled(self.stop) || index_stop_said(reads) { return }
           if raw != "" { self.told(CloudNoticesReady(raw, now_ms)) }
+          if acts != "" { self.told(CloudActivitiesReady(acts, now_ms)) }
         }
-        Err(_) => ()
+        None => ()
       }
     }
     GatherSilentActivity(key,phase,now_ms,seq,covered,names) => {
-      if host_runtime::cancelled(self.stop) { return }
-      match sql_db::Db::attach(self.data + "/stillfail.db") {
-        Ok(ro) => {
+      match open_profile_ro(self.data, self.stop, reads) {
+        Some(ro) => {
           let acts = cloud_notify_gather_silent_activity_json(ro, self.data, key, phase, now_ms, seq, covered.to_array(), names.to_array())
           ro.close()
+          if host_runtime::cancelled(self.stop) || index_stop_said(reads) { return }
           if acts != "" { self.told(CloudActivitiesReady(acts, now_ms)) }
         }
-        Err(_) => ()
+        None => ()
       }
     }
     ScanRenewKimis(now_ms,skip_json) => {

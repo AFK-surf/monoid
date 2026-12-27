@@ -440,7 +440,15 @@ pub fn chat_page(
     return Ok(rows)
   }
   if table == "sessions" {
-    return db.all("SELECT * FROM sessions WHERE key = ?1", [target_id])
+    let rows = db.all("SELECT * FROM sessions WHERE key = ?1", [target_id])?
+    for r in rows {
+      let seq = row_i64(r, "activity_seq", 0L)
+      let active = row_i64(r, "last_active_at", 0L)
+      if seq > active {
+        r.set("last_active_at", sql_db::int64_to_json(seq))
+      }
+    }
+    return Ok(rows)
   }
   if table == "thread_sessions" {
     return db.all(
@@ -1344,7 +1352,8 @@ fn import_session_row(
   record_session_before(next, key, before)
   if station_common::str_array_contains(cols, "activity_seq") {
     let in_seq = row_i64(r, "activity_seq", 0L)
-    let floor_seq = if in_seq > 0L { in_seq } else { row_i64(r, "last_active_at", 0L) }
+    let in_active = row_i64(r, "last_active_at", 0L)
+    let floor_seq = if in_seq > in_active { in_seq } else { in_active }
     let prev_seq = match before {
       Some(b) => row_i64(b, "activity_seq", 0L)
       None => 0L

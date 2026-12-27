@@ -20,6 +20,7 @@ let NOTIFY_MAX_TO : Int = 20
 let BILLED_NOTIFY_COOLDOWN_MS : Int64 = 14400000L
 let NOTIFY_RETRY_BACKOFF_MS : Array[Int64] = [1500L, 4000L]
 let NOTIFY_MAX_WS_QUEUE : Int = 64
+let NOTIFY_MAX_DEFERRED_GATHERS : Int = 256
 
 /// Parses an HTTP status code from `"answered <status>"` in a cloud notify error string.
 fn cloud_notify_error_status(err : String) -> Option[Int] {
@@ -95,6 +96,9 @@ struct CloudNotifier {
   requests : PushedRecently
   mut waiting_dismiss : Array[(String, base_codec::Json)]
   mut waiting_activities : Array[(String, base_codec::Json)]
+  mut activity_head : Int
+  mut deferred_gathers : Array[(Option[(String, Int64)], String, ProfileWork)]
+  mut deferred_gather_head : Int
   // Per-workspace serialized wire batch FIFO queue (bounded to `NOTIFY_MAX_WS_QUEUE`) and in-flight marker.
   pending_by_ws : Map[String, Array[(Option[String], String)]]
   in_flight_ws : Map[String, Bool]
@@ -113,8 +117,76 @@ fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
     requests: PushedRecently::new(),
     waiting_dismiss: [],
     waiting_activities: [],
+    activity_head: 0,
+    deferred_gathers: [],
+    deferred_gather_head: 0,
     pending_by_ws: Map::new(),
     in_flight_ws: Map::new(),
+  }
+}
+
+fn CloudNotifier::has_deferred_gathers(self : CloudNotifier) -> Bool {
+  self.deferred_gathers.length() > self.deferred_gather_head
+}
+
+fn CloudNotifier::defer_gather(
+  self : CloudNotifier,
+  ended_mark : Option[(String, Int64)],
+  data : String,
+  work : ProfileWork,
+  now_ms : Int64,
+) -> Unit {
+  self.deferred_gathers.push((ended_mark, data, work))
+  let live = self.deferred_gathers.length() - self.deferred_gather_head
+  if live > NOTIFY_MAX_DEFERRED_GATHERS {
+    self.deferred_gather_head += live - NOTIFY_MAX_DEFERRED_GATHERS
+    let remaining = self.deferred_gathers.length() - self.deferred_gather_head
+    if self.deferred_gather_head >= remaining {
+      let rest : Array[(Option[(String, Int64)], String, ProfileWork)] = Array::with_capacity(remaining)
+      for i in self.deferred_gather_head..<self.deferred_gathers.length() { rest.push(self.deferred_gathers[i]) }
+      self.deferred_gathers = rest
+      self.deferred_gather_head = 0
+    }
+  }
+  self.drain_retry_at = Some(now_ms + NOTIFY_GATHER_MS)
+}
+
+fn CloudNotifier::drain_deferred_gathers(
+  self : CloudNotifier,
+  pool : WaitPool,
+  stop : host_runtime::CancelToken,
+  box : host_runtime::Mailbox[Request],
+  now_ms : Int64,
+) -> Unit {
+  while self.deferred_gather_head < self.deferred_gathers.length() {
+    let (ended_opt, g_data, work) = self.deferred_gathers[self.deferred_gather_head]
+    match ended_opt {
+      Some((k, mark)) if self.ended.get(k) == Some(mark) => {
+        self.deferred_gather_head += 1
+        continue
+      }
+      _ => ()
+    }
+    if pool.submit(Profile(ProfileJob::{ work, data: g_data, stop, box, share: None, ask: 0L, ws: "" })) {
+      match ended_opt {
+        Some((k, mark)) => self.ended.set(k, mark)
+        None => ()
+      }
+      self.deferred_gather_head += 1
+    } else {
+      self.drain_retry_at = Some(now_ms + NOTIFY_GATHER_MS)
+      break
+    }
+  }
+  let remaining = self.deferred_gathers.length() - self.deferred_gather_head
+  if remaining == 0 {
+    self.deferred_gathers = []
+    self.deferred_gather_head = 0
+  } else if self.deferred_gather_head >= remaining {
+    let rest : Array[(Option[(String, Int64)], String, ProfileWork)] = Array::with_capacity(remaining)
+    for i in self.deferred_gather_head..<self.deferred_gathers.length() { rest.push(self.deferred_gathers[i]) }
+    self.deferred_gathers = rest
+    self.deferred_gather_head = 0
   }
 }
 
@@ -211,7 +283,7 @@ fn CloudNotifier::drain_idle_wire_batches(
       None => ()
     }
   }
-  self.drain_retry_at = None
+  self.drain_retry_at = if self.has_deferred_gathers() { Some(now_ms + NOTIFY_GATHER_MS) } else { None }
 }
 
 fn cloud_notifier_membership_name(cloud : base_codec::Json, ws : String) -> String {
@@ -397,6 +469,7 @@ fn cloud_notify_gather_turn_notices_json(
   now_ms~ : Int64 = 0L,
   names~ : Array[(String, String)] = [],
   turn_id~ : String = "",
+  turn_order~ : Int64 = 0L,
 ) -> String {
   let arg_fields : Array[(String, base_codec::Json)] = [
     ("key", base_codec::json_str(key)),
@@ -408,6 +481,9 @@ fn cloud_notify_gather_turn_notices_json(
   ]
   if turn_id != "" {
     arg_fields.push(("turnId", base_codec::json_str(turn_id)))
+  }
+  if turn_order > 0L {
+    arg_fields.push(("turnOrder", sql_db::int64_to_json(turn_order)))
   }
   let req = base_codec::json_obj([
     ("args", base_codec::json_obj(arg_fields)),
@@ -497,7 +573,7 @@ fn CloudNotifier::on_session_changed(
   }
   self.ended.set(key, seen_mark)
   let eff_since = if ended_at < self.since { ended_at } else { self.since }
-  let raw = cloud_notify_gather_turn_notices_json(db, data, key, eff_since, cloud_notify_lang_str(words), now_ms=now_ms, names=names, turn_id=turn_id.unwrap_or(""))
+  let raw = cloud_notify_gather_turn_notices_json(db, data, key, eff_since, cloud_notify_lang_str(words), now_ms=now_ms, names=names, turn_id=turn_id.unwrap_or(""), turn_order=raw_order)
   let covered : Array[String] = []
   if raw != "" {
     match base_codec::json_parse(raw) {
@@ -531,20 +607,26 @@ fn CloudNotifier::on_thread_entries(
   words : host_upkeep::Words,
   deadline_fn : (String) -> Option[Int64],
   names~ : Array[(String, String)] = [],
+  since_override~ : Option[Int64] = None,
 ) -> Unit {
-  if !cloud_notify_entries_worth(entries, self.since) { return }
-  let raw = cloud_notify_gather_said_notices_json(db, data, thread_id, base_codec::json_stringify(base_codec::json_arr(entries)), self.since, cloud_notify_lang_str(words), now_ms=now_ms, names=names)
-  if raw == "" { return }
-  match base_codec::json_parse(raw) {
-    Ok(Arr(items)) => {
-      let out : Array[base_codec::Json] = []
-      for n in items {
-        out.push(cloud_notifier_apply_login_deadline(db, n, now_ms, words, deadline_fn))
+  let eff_since = since_override.unwrap_or(self.since)
+  if !cloud_notify_entries_worth(entries, eff_since) { return }
+  let entries_raw = base_codec::json_stringify(base_codec::json_arr(entries))
+  let raw = cloud_notify_gather_said_notices_json(db, data, thread_id, entries_raw, eff_since, cloud_notify_lang_str(words), now_ms=now_ms, names=names)
+  if raw != "" {
+    match base_codec::json_parse(raw) {
+      Ok(Arr(items)) => {
+        let out : Array[base_codec::Json] = []
+        for n in items {
+          out.push(cloud_notifier_apply_login_deadline(db, n, now_ms, words, deadline_fn))
+        }
+        self.enqueue(out, now_ms, db=Some(db))
       }
-      self.enqueue(out, now_ms, db=Some(db))
+      _ => ()
     }
-    _ => ()
   }
+  let acts = cloud_notify_said_warning_silent_json(db, data, thread_id, entries_raw, eff_since, raw, now_ms, names)
+  self.enqueue_activities_wire(acts, now_ms)
 }
 
 fn cloud_notify_entries_worth(entries : Array[base_codec::Json], since_ms : Int64) -> Bool {
@@ -726,18 +808,22 @@ fn cloud_notify_turn_ended(w_opt : Option[World], db : sql_db::Db, data : String
       if ended_at < owner.failover.cloud_notifier.since && turn_id.is_none() && !newer_order { return }
       let seen_mark = if raw_order > 0L { raw_order } else { ended_at }
       match prev_opt { Some(prev) if prev == seen_mark => return; _ => () }
-      owner.failover.cloud_notifier.ended.set(key, seen_mark)
       let eff_since = if ended_at < owner.failover.cloud_notifier.since { ended_at } else { owner.failover.cloud_notifier.since }
       let names = cloud_notify_names_snapshot(owner.names).take_imm()
-      let _ = pool.submit(Profile(ProfileJob::{
-        work: ProfileWork::GatherTurnNotices(key, eff_since, now_ms, cloud_notify_lang_str(words), names, turn_id.unwrap_or(""), raw_order, outcome, declared, started_at),
+      let work = ProfileWork::GatherTurnNotices(key, eff_since, now_ms, cloud_notify_lang_str(words), names, turn_id.unwrap_or(""), raw_order, outcome, declared, started_at)
+      if pool.submit(Profile(ProfileJob::{
+        work: work,
         data: data,
         stop: owner.stop,
         box: owner.box,
         share: None,
         ask: 0L,
         ws: "",
-      }))
+      })) {
+        owner.failover.cloud_notifier.ended.set(key, seen_mark)
+      } else {
+        owner.failover.cloud_notifier.defer_gather(Some((key, seen_mark)), data, work, now_ms)
+      }
     }
     None => owner.failover.cloud_notifier.on_session_changed(db, data, key, now_ms, words, fn(_ : String) -> Option[Int64] { None }, names=cloud_notify_names_snapshot(owner.names), turn_id~)
   }
@@ -753,9 +839,11 @@ fn cloud_notify_said_entries(
   thread_id : Int64,
   entries : Array[base_codec::Json],
   now_ms : Int64,
+  since_override~ : Option[Int64] = None,
 ) -> Unit {
   if data == "" || entries.length() == 0 { return }
-  if !cloud_notify_entries_worth(entries, owner.failover.cloud_notifier.since) { return }
+  let eff_since = since_override.unwrap_or(owner.failover.cloud_notifier.since)
+  if !cloud_notify_entries_worth(entries, eff_since) { return }
   let words = match w_opt {
     Some(w) => host_upkeep::config_lang(w, data)
     None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
@@ -764,9 +852,12 @@ fn cloud_notify_said_entries(
     Some(pool) => {
       let raw = base_codec::json_stringify(base_codec::json_arr(entries))
       let names = cloud_notify_names_snapshot(owner.names).take_imm()
-      let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherSaidNotices(thread_id, raw, owner.failover.cloud_notifier.since, now_ms, cloud_notify_lang_str(words), names), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L, ws: "" }))
+      let work = ProfileWork::GatherSaidNotices(thread_id, raw, eff_since, now_ms, cloud_notify_lang_str(words), names)
+      if !pool.submit(Profile(ProfileJob::{ work: work, data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L, ws: "" })) {
+        owner.failover.cloud_notifier.defer_gather(None, data, work, now_ms)
+      }
     }
-    None => owner.failover.cloud_notifier.on_thread_entries(db, data, thread_id, entries, now_ms, words, fn(_ : String) -> Option[Int64] { None }, names=cloud_notify_names_snapshot(owner.names))
+    None => owner.failover.cloud_notifier.on_thread_entries(db, data, thread_id, entries, now_ms, words, fn(_ : String) -> Option[Int64] { None }, names=cloud_notify_names_snapshot(owner.names), since_override=Some(eff_since))
   }
 }
 
@@ -815,6 +906,7 @@ fn cloud_notify_station_warning(
   at : Int64,
   notice : Option[station_store::EntryNotice] = None,
   session~ : String = "",
+  turn_order~ : Int64 = 0L,
 ) -> Unit {
   if !text.starts_with("⚠️") { return }
   let fields : Array[(String, base_codec::Json)] = [
@@ -826,6 +918,9 @@ fn cloud_notify_station_warning(
   ]
   if session != "" {
     fields.push(("session", base_codec::json_str(session)))
+  }
+  if turn_order > 0L {
+    fields.push(("turnOrder", sql_db::int64_to_json(turn_order)))
   }
   // The entry's code as the store keeps it beside its text (`notice_kept`), an object with a string `key` as the reader takes one
   // (`station/src/store/rows.ts` `withNoticeCode`): the reader says what a push keeps of it.
@@ -845,7 +940,8 @@ fn cloud_notify_station_warning(
   fields.push(("at", sql_db::int64_to_json(at)))
   let entry = base_codec::json_obj(fields)
   let eff_data = if data != "" { data } else { owner.data }
-  cloud_notify_said_entries(w_opt, db, eff_data, owner, thread_id, [entry], at)
+  let eff_since = if at < owner.failover.cloud_notifier.since { at } else { owner.failover.cloud_notifier.since }
+  cloud_notify_said_entries(w_opt, db, eff_data, owner, thread_id, [entry], at, since_override=Some(eff_since))
 }
 
 /// Production hook called from `maybe_failover_before_turn_with_config` (`failover.pion`) on billed-per-use fallback.
@@ -942,6 +1038,7 @@ fn cloud_notify_tick(
   }
   // Only a refused submission leaves idle work between ticks. A pool slot may
   // already be free when another event wakes the actor before the retry deadline.
+  if notifier.has_deferred_gathers() { notifier.drain_deferred_gathers(pool, stop, box, now_ms) }
   if notifier.drain_retry_at.is_some() { notifier.drain_idle_wire_batches(now_ms, submit) }
   let (cloud, batches) = match notifier.take_due_with_cloud(Some(w), data, db, now_ms) {
     Some(Ok(got)) => got
@@ -951,7 +1048,7 @@ fn cloud_notify_tick(
   let home = field(cloud, "workspace")
   let dismissing = notifier.take_dismiss()
   let activities = notifier.take_activities()
-  if (notifier.waiting_dismiss.length() > 0 || notifier.waiting_activities.length() > 0) && notifier.gather_due_at is None {
+  if (notifier.waiting_dismiss.length() > 0 || notifier.waiting_activities.length() > notifier.activity_head) && notifier.gather_due_at is None {
     notifier.gather_due_at = Some(now_ms + NOTIFY_GATHER_MS)
   }
   let groups : Array[(Option[String], Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json])] = []

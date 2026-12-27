@@ -13,7 +13,8 @@
 // Sockets held here are those of before (`sub:<account>`, `station:<id>`), and, with DIRECTORY_SOCKETS "primary",
 // those opened while the cloud is rolled back to them (`sockets`): told as they were, beside the objects.
 import { DurableObject } from "cloudflare:workers";
-import { nowSeconds, type EmailProof, type Identity } from "./auth";
+import { clock, nowSeconds, type EmailProof, type Identity } from "./auth";
+import { apnsActivity, apnsKeys } from "./apns";
 import type { Part } from "./changelog";
 import { normalizeClassicPrefs, serializeClassicPrefs, type ClassicAdoptionStats } from "./classic";
 import type { Env } from "./env";
@@ -23,7 +24,7 @@ import { MeshRelayEvents } from "./mesh-relay-events";
 import type { MeshRelay } from "./mesh-relay-registry";
 import type { Shows } from "./noticeText";
 import type { MovedApp } from "./pushProduct.ts";
-import { activityPushes, completeActivityEnd, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
+import { activityPushes, completeActivityEnd, dropActivity, dueActivityEndPushes, nextActivityEndRetryAt, saveActivity, scheduleActivityEndRetry, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
 import { CLASSIC_SWITCH_IDS, type AccountEvent, type AdminAuditEntry, type AdminFeedback, type AdminHubConfig, type AdminKeyScope, type AdminKeyView, type AdminLocksInventory, type AdminPending, type AdminUser, type AdminWorkspace, type ClassicPrefs, type ClassicSwitchId, type DeviceView, type FeedbackStatus, type HubPublicKeyEntry, type InviteCodeView, type LockHead, type LockRequestView, type MeView, type PendingInvitation, type ProvisionKeyView, type Role, type StationEvent, type WorkspaceFeedback, type WorkspaceSummary, type WorkspaceUiPolicy, type WorkspaceView } from "./types";
@@ -146,6 +147,8 @@ export class CoreDirectory extends DurableObject<Env> {
       flushHubKicks: () => this.#hub.flushKicks(),
       nextHubKickAt: () => this.#hub.nextKickAt(),
       hubKicksSettled: () => this.#hub.kicksSettled(),
+      flushActivityEnds: () => this.#flushActivityEnds(),
+      nextActivityEndRetryAt: () => nextActivityEndRetryAt(this.#db, clock.now()),
       scheduleAlarm: (atMs) => this.#sockets.scheduleAlarm(atMs),
       meshRelays: () => this.meshRelays(),
       lockHead: (workspace) => this.#locks.lockHead(workspace),
@@ -204,7 +207,7 @@ export class CoreDirectory extends DurableObject<Env> {
     const ends = this.enterprise.earliestExpiry(db);
     if (typeof ends === "number") void ctx.blockConcurrencyWhile(() => this.#sockets.activityExpiry(ends * 1000));
     // What deliveries a restart cut short still owe.
-    if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1") || this.#db.one("SELECT 1 AS x FROM hub_kick_outbox WHERE state = 'pending' LIMIT 1")) {
+    if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1") || this.#db.one("SELECT 1 AS x FROM hub_kick_outbox WHERE state = 'pending' LIMIT 1") || nextActivityEndRetryAt(this.#db) !== null) {
       void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
     }
     if (this.#db.one(`SELECT 1 AS x FROM workspace_l4es WHERE token NOT LIKE '${SEALED}%' LIMIT 1`)) void ctx.blockConcurrencyWhile(() => this.#compute.sealLegacy());
@@ -667,6 +670,33 @@ export class CoreDirectory extends DurableObject<Env> {
 
   completeActivityEnd(sub: string, sid: string, group: string, timestamp: number): void {
     completeActivityEnd(this.#db, sub, sid, group, timestamp);
+  }
+
+  async retryActivityEnd(sub: string, sid: string, group: string, timestamp: number, now: number = clock.now()): Promise<number | null> {
+    const nextAt = scheduleActivityEndRetry(this.#db, sub, sid, group, timestamp, now);
+    if (nextAt !== null) await this.#sockets.scheduleAlarm(nextAt);
+    return nextAt;
+  }
+
+  async #flushActivityEnds(): Promise<void> {
+    const keys = apnsKeys(this.env.APNS_KEY, this.env.APNS_KEY_MORE);
+    if (!keys.length) return;
+    const due = dueActivityEndPushes(this.#db, clock.now());
+    if (!due.length) return;
+    await Promise.all(due.map(async (push) => {
+      const key = keys.find((k) => k.topic === push.app);
+      if (!key) return;
+      const result = await apnsActivity(key, push).catch(() => "failed");
+      if (result === "sent" && push.sub && push.sid && push.group) {
+        completeActivityEnd(this.#db, push.sub, push.sid, push.group, push.aps.timestamp);
+      } else if (result === "gone") {
+        dropActivity(this.#db, push.token);
+      } else if (result === "failed" && push.sub && push.sid && push.group) {
+        console.warn("ActivityKit end retry failed");
+        const nextAt = scheduleActivityEndRetry(this.#db, push.sub, push.sid, push.group, push.aps.timestamp, clock.now());
+        if (nextAt !== null) await this.#sockets.scheduleAlarm(nextAt);
+      }
+    }));
   }
 
   registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null, order: PushOrder | null = null): void {

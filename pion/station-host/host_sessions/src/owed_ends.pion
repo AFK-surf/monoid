@@ -203,7 +203,7 @@ fn owed_end_log(w_opt : Option[World], key : String, turn : String, why : String
 
 // What its chat was to be told and was not yet, said as of its end: a stop whoever ended the turn, its failure only
 // where that is how it ended.
-fn say_owed(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : OwedEnd) -> Result[Unit, sql_db::SqlError] {
+fn say_owed(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : OwedEnd, deferred_warn~ : Option[Array[(Int64, Int64, String, station_store::EntryNotice)]] = None) -> Result[Unit, sql_db::SqlError] {
   match o.notice {
     None => return Ok(())
     // (a turn began since: nothing to offer to take up again)
@@ -211,7 +211,14 @@ fn say_owed(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : OwedE
     Some(Stopped(said)) => { let _ = say_turn_stopped(db, o.key, said, o.at)? }
     Some(Failed(text, code)) => {
       match db.first("SELECT kind,thread,profile FROM turns WHERE id=?1 AND session_key=?2 AND (ended_at IS NULL OR ended_at=?3)", [base_codec::json_str(o.turn), base_codec::json_str(o.key), sql_db::int64_to_json(o.at)])? {
-        Some(row) => post_failure_notice_at(db, o.key, o.turn, row, text, code, o.at, Some(owner), w_opt, owner.data)?
+        Some(row) => {
+          let written : Array[(Int64, Int64)] = []
+          let defer_now = deferred_warn.is_some()
+          let _ = post_failure_notice_at(db, o.key, o.turn, row, text, code, o.at, Some(owner), w_opt, owner.data, notify=!defer_now, written_out=Some(written))?
+          if defer_now && written.length() > 0 {
+            match deferred_warn { Some(xs) => xs.push((written[0].0, written[0].1, text, code)); None => () }
+          }
+        }
         None => ()
       }
     }
@@ -225,13 +232,29 @@ fn write_owed_end(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, own
   let k = base_codec::json_str(o.key)
   let write = fn() -> Result[Bool, sql_db::SqlError] {
     if o.notice is Some(CutOff) { return end_cut_off_in_db(db, o.key, o.turn, o.at, words=match w_opt { Some(w) => Some(host_upkeep::config_lang(w, owner.data)); None => None }, owed=e.owed.telling.get(o.turn)) }
-    say_owed(w_opt, db, owner, o)?
-    if db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(o.turn), k])? is None { return Ok(false) }
+    let deferred_warn : Array[(Int64, Int64, String, station_store::EntryNotice)] = []
+    say_owed(w_opt, db, owner, o, deferred_warn=Some(deferred_warn))?
+    if db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(o.turn), k])? is None {
+      if deferred_warn.length() > 0 {
+        let w0 = deferred_warn[0]
+        cloud_notify_station_warning(w_opt, db, owner.data, owner, w0.0, w0.1, w0.2, o.at, notice=Some(w0.3), session=o.key, turn_order=sql_db::read_session_activity_seq(db, o.key))
+      }
+      return Ok(false)
+    }
     e.app.gen().counters.now = o.at.to_double()
     let ended = finish_with_length(lengths, db, o.key, clock_monotonic_us() / 1000L, w_opt, fn() -> Result[Unit, String] {
       e.end_turn(o.turn, o.status, o.detail, o.declared, o.wait_seconds, stop_key=Some(o.key))
     })
-    match ended { Ok(_) => Ok(true); Err(why) => Err(sql_db::sql_error(5, why)) }
+    match ended {
+      Ok(_) => {
+        if deferred_warn.length() > 0 {
+          let w0 = deferred_warn[0]
+          cloud_notify_station_warning(w_opt, db, owner.data, owner, w0.0, w0.1, w0.2, o.at, notice=Some(w0.3), session=o.key, turn_order=sql_db::read_session_activity_seq(db, o.key))
+        }
+        Ok(true)
+      }
+      Err(why) => Err(sql_db::sql_error(5, why))
+    }
   }
   let clock = e.app.gen().counters.now
   // (both connections: the engine writes on its own)

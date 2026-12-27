@@ -207,10 +207,14 @@ fn stop_session_at(
   owner.notices.forget_calls(key)
   if stop_suspended_auth_turn(db, owner, key, now_ms) {
     cancel_model_switch(owner,key)
-    let _ = stop_waiting_session(db, owner, key)
+    let _ = stop_waiting_session(db, owner, key, now_ms=now_ms)
     let _ = match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
     clear_failed_input(owner, key)
     post_notice()?
+    let seq = sql_db::read_session_activity_seq(db, key)
+    if seq > 0L {
+      cloud_notify_silent_activity(None, db, owner.data, owner, key, "done", now_ms, seq)
+    }
     return Ok(())
   }
   // (a person's stop is a stop: a change of its run or an afresh asked before it takes nothing up again, `stop_for_switch_now`,
@@ -221,7 +225,7 @@ fn stop_session_at(
   let _ = owner.afresh_pending.remove(key)
   match owner.active.get(key) {
     Some(run) => {
-      let _ = stop_waiting_session(db, owner, key)
+      let _ = stop_waiting_session(db, owner, key, now_ms=now_ms)
       let _ = match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
       clear_failed_input(owner, key)
       let _ = owner.nudging.remove(key)
@@ -253,12 +257,13 @@ fn stop_session_at(
       }
       let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
       let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
-      let stopped_wait = stop_waiting_session(db, owner, key)
+      let stopped_wait = stop_waiting_session(db, owner, key, now_ms=now_ms)
       // (its wait let go: its devices told at once, as store.ts' stopWait tells it)
       if stopped_wait { told_session(owner, key) }
       let stopped_tools_retry = owner.failover.tools.cancel_retry(key)
       if stopped_tools_retry {
         let _ = db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])
+        let _ = sql_db::bump_session_activity_seq(db, key, now_ms)
         told_session(owner, key)
       }
       let keep_failed_retry = match owner.failed_input.get(key) {
@@ -275,6 +280,10 @@ fn stop_session_at(
       }
       if dropped || stopped_wait || stopped_tools_retry {
         post_notice()?
+        let seq = sql_db::read_session_activity_seq(db, key)
+        if seq > 0L {
+          cloud_notify_silent_activity(None, db, owner.data, owner, key, "done", now_ms, seq)
+        }
       }
     }
   }
@@ -314,6 +323,9 @@ fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool,
     marked += if h.apart { t.run(sql, params)? } else { t.run_thread_entry(sql, params, h.thread)? }
   }
   written_steers_let_go(t, key)?
+  if marked > 0 {
+    let _ = sql_db::bump_session_activity_seq(t, key, at)?
+  }
   let left = station_store::count_pending_in_tx(t, key)?
   Ok((marked > 0, Some(left)))
 }
@@ -385,10 +397,12 @@ fn stop_remote_connect_sessions(
     let action_scope = hub_action_scope_of(hub_inbox_key, hub_relay_key)
     let mut is_dup = false
     let effects : Array[(String, Bool, Bool, Bool, Option[Int64], Option[String], Bool, Option[(String, Int)])] = []
+    let settle_seqs : Array[(String, Int64)] = []
     let post_jobs : Array[(String, Bool, Bool, Bool, Int)] = []
     let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       is_dup = false
       effects.clear()
+      settle_seqs.clear()
       post_jobs.clear()
       if hub_inbox_check_dup_tx(t, hub_inbox_key, now_ms, relay_key=hub_relay_key)? {
         is_dup = true
@@ -466,13 +480,17 @@ fn stop_remote_connect_sessions(
               "UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)",
               [base_codec::json_str(key)],
             )?
-            let stopped_wait = stop_wait_in_db(t, key)? || kept_wait_stands(owner, key)
+            let _ = sql_db::bump_session_activity_seq(t, key, now_ms)?
+            let stopped_wait = stop_wait_in_db(t, key, now_ms=now_ms)? || kept_wait_stands(owner, key)
             let (dropped, left) = drop_pending_in_tx(t, key, now_ms)?
             let _ = post_session_notice_in_tx(t, notice_text, key, "station.notice.stopped", false, now_ms)?
+            let seq = sql_db::read_session_activity_seq(t, key)
+            if seq > 0L { settle_seqs.push((key, seq)) }
             effects.push((key, stopped_wait, dropped, false, left, Some(turn_id), false, active_intent))
           }
           None => {
-            let stopped_wait = stop_wait_in_db(t, key)? || kept_wait_stands(owner, key) || resume_put_off(owner, key)
+            let db_stopped_wait = stop_wait_in_db(t, key, now_ms=now_ms)?
+            let stopped_wait = db_stopped_wait || kept_wait_stands(owner, key) || resume_put_off(owner, key)
             let stopped_tools_retry = !is_active && owner.failover.tools.retry_due.contains(key)
             let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
             let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
@@ -491,8 +509,13 @@ fn stop_remote_connect_sessions(
             if stopped_tools_retry {
               let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])?
             }
+            if !is_active && ((!db_stopped_wait && stopped_wait) || stopped_tools_retry) {
+              let _ = sql_db::bump_session_activity_seq(t, key, now_ms)?
+            }
             if !is_active && (dropped || stopped_wait || stopped_tools_retry) {
               let _ = post_session_notice_in_tx(t, notice_text, key, "station.notice.stopped", false, now_ms)?
+              let seq = sql_db::read_session_activity_seq(t, key)
+              if seq > 0L { settle_seqs.push((key, seq)) }
             }
             effects.push((key, stopped_wait, dropped, stopped_tools_retry, left, None, keep_failed_retry, active_intent))
           }
@@ -536,6 +559,9 @@ fn stop_remote_connect_sessions(
       }
     }
     // Apply idempotent in-memory / process cancellations strictly AFTER SQLite commit.
+    for s_item in settle_seqs {
+      cloud_notify_silent_activity(None, db, owner.data, owner, s_item.0, "done", now_ms, s_item.1)
+    }
     for eff in effects {
       let (key, stopped_wait, _dropped, _stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
       owner.notices.forget_calls(key)
@@ -821,12 +847,24 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   if !(is_retrying_wait(last) || is_rate_limit_refill(last)) || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq { return Ok(()) }
   hold_now(db,owner,key)
   // (written first: one the store does not take is said, that retry still to come. What it held is left for a person's 重试)
+  let now_ms = owner.wall_ms(w)
   let held = owner.failed_input.contains(key) || owner.failover.held_said.contains(key)
-  let stopped = match stop_wait_in_db(db,key,held~) { Ok(b) => b; Err(e) => return Err((500,e.message)) }
+  let stopped = match stop_wait_in_db(db,key,held~,now_ms~) { Ok(b) => b; Err(e) => return Err((500,e.message)) }
   wait_let_go(owner,key)
   if stopped { told_session(owner,key) }
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-  match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") { Err(e) => Err((500,e.message)); Ok(_) => Ok(()) }
+  match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") {
+    Err(e) => Err((500,e.message))
+    Ok(_) => {
+      if stopped {
+        let seq = sql_db::read_session_activity_seq(db, key)
+        if seq > 0L {
+          cloud_notify_silent_activity(Some(w), db, owner.data, owner, key, if held { "failed" } else { "done" }, now_ms, seq)
+        }
+      }
+      Ok(())
+    }
+  }
 }
 
 // A failure notice's `{thread, seq}` (hub.ts: both whole numbers above 0).

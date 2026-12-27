@@ -428,17 +428,25 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
 // resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, so its turn stays a
 // failed one: the station does no more by itself, and its notice offers 重试, which gives the message.
-fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
+fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Bool = false, now_ms~ : Int64 = 0L) -> Result[Bool, sql_db::SqlError] {
   // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion)
   crash_wait_over(db, key)?
-  Ok(db.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held { "failed" } else { "aborted" })], key)? > 0)
+  let updated = db.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held { "failed" } else { "aborted" })], key)?
+  if updated > 0 {
+    let _ = sql_db::bump_session_activity_seq(db, key, now_ms)?
+  }
+  Ok(updated > 0)
 }
 
-fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false) -> Bool {
+fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, now_ms~ : Int64 = 0L) -> Bool {
   let kept = kept_wait_stands(owner, key)
   wait_let_go(owner, key)
   let put_off = stop_put_off_resume(owner, key)
-  stop_wait_in_db(db, key, held~) is Ok(true) || kept || put_off
+  let db_stopped = stop_wait_in_db(db, key, held~, now_ms~) is Ok(true)
+  if !db_stopped && (kept || put_off) {
+    let _ = sql_db::bump_session_activity_seq(db, key, now_ms)
+  }
+  db_stopped || kept || put_off
 }
 
 fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Array[String], home_ws : String, rig_only : Bool) -> Unit {

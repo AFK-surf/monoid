@@ -89,7 +89,8 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     Err(err) => return Err(err.message)
   }
   let mut unsaid : Option[(String, station_store::EntryNotice)] = None
-  let mut deduped_fail = false
+  let mut failed_payload : Option[(String, station_store::EntryNotice)] = None
+  let written_fail : Array[(Int64, Int64)] = []
   match error {
     Some(msg) => {
       let said_in = match (words, w_opt) { (Some(ws), _) => Some(ws); (None, Some(world)) if data != "" => Some(host_upkeep::config_lang(world, data)); _ => None }
@@ -107,8 +108,10 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
         None if text_column(row, "kind") == CODEX_RETRY && codex_too_old(msg) => failed_notice(words_or_station(said_in), "station.notice.codexStillOld", [], msg)
         None => failed_turn_notice_payload(msg, words=said_in, kind=fail_kind, profile=profile_opt)
       }
-      match post_failure_notice_at(db, key, turn, row, text, coded, now_ms, owner, w_opt, data) {
-        Ok(deduped) => deduped_fail = deduped
+      failed_payload = Some((text, coded))
+      // Defer `cloud_notify_station_warning` until after `e.end_turn` commits the final `activity_seq`.
+      match post_failure_notice_at(db, key, turn, row, text, coded, now_ms, owner, w_opt, data, notify=false, written_out=Some(written_fail)) {
+        Ok(_) => ()
         Err(_) => unsaid = Some((text, coded))
       }
     }
@@ -135,9 +138,17 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
       return Err(why)
     }
   }
-  if deduped_fail {
+  if error.is_some() {
     if let Some(o) = owner {
-      cloud_notify_silent_activity(w_opt, db, data, o, key, "failed", now_ms, sql_db::read_session_activity_seq(db, key))
+      let end_seq = sql_db::read_session_activity_seq(db, key)
+      if written_fail.length() > 0 {
+        match failed_payload {
+          Some((text, coded)) => cloud_notify_station_warning(w_opt, db, data, o, written_fail[0].0, written_fail[0].1, text, now_ms, notice=Some(coded), session=key, turn_order=end_seq)
+          None => ()
+        }
+      } else {
+        cloud_notify_silent_activity(w_opt, db, data, o, key, "failed", now_ms, end_seq)
+      }
     }
   }
   if keep_running { return Ok(None) }

@@ -25,10 +25,13 @@ fn rebind_failure_notice(db : sql_db::Db, key : String, turn : String, row : Map
   Ok(true)
 }
 
-fn post_failure_notice_at(db : sql_db::Db, key : String, turn : String, row : Map[String,base_codec::Json], text : String, code : station_store::EntryNotice, now : Int64, owner : Option[TurnOwner], world : Option[World], data : String) -> Result[Bool,sql_db::SqlError] {
+fn post_failure_notice_at(db : sql_db::Db, key : String, turn : String, row : Map[String,base_codec::Json], text : String, code : station_store::EntryNotice, now : Int64, owner : Option[TurnOwner], world : Option[World], data : String, notify~ : Bool = true, written_out~ : Option[Array[(Int64, Int64)]] = None) -> Result[Bool,sql_db::SqlError] {
   if rebind_failure_notice(db, key, turn, row, text, code)? {
     return Ok(true)
   }
-  let _ = turn_notice_at(db, key, turn, text, now, notice=Some(code), owner=owner, w_opt=world, data=data)?
+  match turn_notice_at(db, key, turn, text, now, notice=Some(code), owner=owner, w_opt=world, data=data, notify=notify)? {
+    Some((tid, n, _)) => match written_out { Some(xs) => xs.push((tid, n)); None => () }
+    None => ()
+  }
   Ok(false)
 }

@@ -368,10 +368,14 @@ export class DirectorySockets {
   async arm(): Promise<void> {
     const next = this.#outbox.next();
     const nextKick = this.#host.nextHubKickAt();
+    const nextActivityRetry = this.#host.nextActivityEndRetryAt?.() ?? null;
     let dueMs: number | null = next !== null ? Math.max(next * 1000, Date.now()) : null;
     if (nextKick !== null) {
       const kickMs = Math.max(nextKick * 1000, Date.now());
       dueMs = dueMs === null ? kickMs : Math.min(dueMs, kickMs);
+    }
+    if (nextActivityRetry !== null) {
+      dueMs = dueMs === null ? nextActivityRetry : Math.min(dueMs, nextActivityRetry);
     }
     if (dueMs !== null) await this.#earlier(dueMs);
     else if (this.#requested !== Infinity) await this.#earlier(this.#requested);
@@ -915,6 +919,7 @@ export class DirectorySockets {
   async alarm(sweepFn: (now: number) => boolean): Promise<void> {
     try {
       this.#db.run("DELETE FROM activity_push WHERE expires <= ?", clock.now());
+      await this.#host.flushActivityEnds?.();
       const next = this.#db.rows("SELECT MIN(expires) AS at FROM activity_push")[0]?.at;
       if (typeof next === "number") await this.activityExpiry(next);
       if (sweepFn(Date.now())) await this.#earlier(Date.now() + SILENT_MS);

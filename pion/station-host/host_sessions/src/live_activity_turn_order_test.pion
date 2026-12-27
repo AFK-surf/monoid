@@ -288,6 +288,7 @@ test "Live Activity activity_seq: P1-3 multi-agent compaction & warnings attribu
   // Agent B compacts successfully -> ONLY s-b advances; s-a is untouched!
   engine.app.gen().counters.now = (t0 + 10L).to_double()
   sched_must(engine.store("setRunning", [base_codec::json_str("s-b"), base_codec::json_bool(true)]).is_ok(), "compact start B")
+  sched_must(sql_db::bump_session_activity_seq(db, "s-b", t0 + 10L) is Ok(_), "compact start bump B")
   let seq_b_running = lato_agent_turn_order(db, dir, "alice@example.com", "s-b", processes=[("s-b", "running")])
   sched_must(seq_b_running > seq_b_before, "B compact start advances s-b")
   sched_must(lato_agent_turn_order(db, dir, "alice@example.com", "s-a", processes=[("s-a", "running")]) == seq_a_before, "B compact start leaves s-a untouched")
@@ -299,7 +300,10 @@ test "Live Activity activity_seq: P1-3 multi-agent compaction & warnings attribu
   let cmp_batches = lato_flush_wire_batches(w, db, dir, owner, t0 + 3000L)
   sched_must(cmp_batches.length() == 1, "B compact ok flushes 1 silent batch")
   let cmp_acts = match prop(cmp_batches[0], "activities") { Arr(xs) => xs; _ => [] }
-  sched_must(cmp_acts.length() == 1 && field(cmp_acts[0], "session") == "s-b" && field(cmp_acts[0], "phase") == "done", "B compact ok silent activity targets s-b (not s-a)")
+  sched_must(
+    cmp_acts.length() == 1 && field(cmp_acts[0], "session") == "s-b" && field(cmp_acts[0], "phase") == "done" && lato_i64(prop(cmp_acts[0], "turnOrder")) == seq_b_ok,
+    "B compact ok silent activity targets s-b with exact DB activity_seq (no +1 drift): emitted=" + lato_i64(prop(cmp_acts[0], "turnOrder")).to_string() + " db=" + seq_b_ok.to_string(),
+  )
 
   // Agent B compaction fails with ⚠️ warning -> alert targets s-b (NOT first-joined s-a!), s-a activity_seq untouched!
   sched_must(finish_compaction(Some(w), engine, db, "s-b", Some("context full"), t0 + 30L, owner=Some(owner), data=dir).is_ok(), "compact fail B")
@@ -481,6 +485,335 @@ test "Live Activity activity_seq: rollback + 3x dedup, rebind_failure_notice, qu
   sched_must(finish_compaction(Some(w), engine, db, "s-tr", None, now_live + 20L, owner=Some(owner), data=dir).is_ok(), "compact ok on comma")
   sched_must(lato_flush_wire_batches(w, db, dir, owner, now_live + 15000L).length() == 0, "Comma plane emits 0 activity batches")
 
+  if owned { host_native::release_shell() }
+  db.close()
+  lrm_rm_dir(dir)
+}
+
+test "R2 P1-3: async GatherTurnNotices & GatherSaidNotices capture emit-time turnOrder across T2 start, and WaitPool backpressure does not drop settlements" (w : World) {
+  let (dir, db, owner, engine) = lato_setup(w, "lato-r2-p13")
+  let owned = host_native::acquire_shell(dir + "/shell")
+  let tid = lato_seed_chat(db, dir, "s-p13", "alice@example.com")
+  let t0 : Int64 = 1_766_750_000_000L
+  let by = base_codec::json_obj([("profile", base_codec::json_str("cc1")), ("thread", sql_db::int64_to_json(tid)), ("person", base_codec::json_str("alice@example.com"))])
+
+  // 1) Normal turn T1 ends at seq_t1, queues GatherTurnNotices into an unstarted WaitPool,
+  //    then T2 starts at seq_t2 > seq_t1 BEFORE the worker runs. Worker MUST stamp T1 with seq_t1 (NOT seq_t2)!
+  let pool1 = WaitPool::new(1, 16)
+  owner.cmft.pool = Some(pool1)
+  sched_must(engine.start_turn_for(t0, "t1", base_codec::json_str("s-p13"), "input", by).is_ok(), "start t1")
+  sched_must(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(?1,1,'1.1','message','agent','s-p13','t1 reply',?2,'all_done')", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0 + 5L)]).is_ok(), "e1")
+  engine.app.gen().counters.now = (t0 + 10L).to_double()
+  sched_must(engine.end_turn("t1", "completed", base_codec::json_null(), base_codec::json_str("all_done"), base_codec::json_null(), stop_key=Some("s-p13")).is_ok(), "end t1")
+  let seq_t1 = sql_db::read_session_activity_seq(db, "s-p13")
+  cloud_notify_turn_ended(Some(w), db, dir, owner, "s-p13", t0 + 11L, turn_id=Some("t1"))
+
+  // Start T2 BEFORE pool1 worker executes T1's GatherTurnNotices!
+  sched_must(engine.start_turn_for(t0 + 20L, "t2", base_codec::json_str("s-p13"), "input", by).is_ok(), "start t2")
+  let seq_t2_start = sql_db::read_session_activity_seq(db, "s-p13")
+  sched_must(seq_t2_start > seq_t1, "t2 start bumped activity_seq")
+
+  let mut got_t1_order = 0L
+  scope(w, fn(s : Scope) -> Unit {
+    pool1.start(w, s, None)
+    for _ in 0..<200 {
+      match owner.box.recv_timeout(25L) {
+        Ok(Some(Profiled(CloudNoticesReady(raw, _)))) => {
+          match base_codec::json_parse(raw) {
+            Ok(Arr(items)) if items.length() > 0 => {
+              got_t1_order = lato_i64(prop(items[0], "turnOrder"))
+              break
+            }
+            _ => ()
+          }
+        }
+        Ok(Some(_)) => ()
+        _ => ()
+      }
+    }
+    pool1.stop()
+  })
+  sched_must(got_t1_order == seq_t1, "GatherTurnNotices must keep T1 emit-time seq=" + seq_t1.to_string() + ", got " + got_t1_order.to_string() + " (T2=" + seq_t2_start.to_string() + ")")
+
+  // 2) Failed turn T2 via finish_turn_core queues GatherSaidNotices into an unstarted WaitPool,
+  //    then T3 starts at seq_t3_start > seq_t2_fail BEFORE the worker runs.
+  //    Worker MUST stamp T2's warning alert with seq_t2_fail (post-end_turn seq, NOT pre-end and NOT T3!).
+  let pool2 = WaitPool::new(1, 16)
+  owner.cmft.pool = Some(pool2)
+  sched_must(finish_turn_core(engine, db, "s-p13", "t2", Some("upstream boom"), t0 + 30L, owner=Some(owner), w_opt=Some(w), data=dir).is_ok(), "fail t2")
+  let seq_t2_fail = sql_db::read_session_activity_seq(db, "s-p13")
+  sched_must(seq_t2_fail > seq_t2_start, "t2 fail bumped activity_seq")
+  sched_must(engine.start_turn_for(t0 + 40L, "t3", base_codec::json_str("s-p13"), "input", by).is_ok(), "start t3")
+  let seq_t3_start = sql_db::read_session_activity_seq(db, "s-p13")
+  sched_must(seq_t3_start > seq_t2_fail, "t3 start bumped activity_seq")
+
+  let mut got_t2_order = 0L
+  scope(w, fn(s : Scope) -> Unit {
+    pool2.start(w, s, None)
+    for _ in 0..<200 {
+      match owner.box.recv_timeout(25L) {
+        Ok(Some(Profiled(CloudNoticesReady(raw, _)))) => {
+          match base_codec::json_parse(raw) {
+            Ok(Arr(items)) if items.length() > 0 => {
+              got_t2_order = lato_i64(prop(items[0], "turnOrder"))
+              break
+            }
+            _ => ()
+          }
+        }
+        Ok(Some(_)) => ()
+        _ => ()
+      }
+    }
+    pool2.stop()
+  })
+  sched_must(got_t2_order == seq_t2_fail, "GatherSaidNotices warning must keep T2 post-end seq=" + seq_t2_fail.to_string() + ", got " + got_t2_order.to_string() + " (T3=" + seq_t3_start.to_string() + ")")
+
+  // 3) WaitPool backpressure (`pool.submit` returns false): MUST NOT mark `ended` seen and MUST
+  //    deliver once WaitPool frees up (both on replay and on cloud_notify_tick).
+  let pool3 = WaitPool::new(1, 2)
+  pool3.held.store(2)
+  owner.cmft.pool = Some(pool3)
+  sched_must(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(?1,3,'1.3','message','agent','s-p13','t3 reply',?2,'all_done')", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0 + 45L)]).is_ok(), "e3")
+  engine.app.gen().counters.now = (t0 + 50L).to_double()
+  sched_must(engine.end_turn("t3", "completed", base_codec::json_null(), base_codec::json_str("all_done"), base_codec::json_null(), stop_key=Some("s-p13")).is_ok(), "end t3")
+  let seq_t3_end = sql_db::read_session_activity_seq(db, "s-p13")
+  cloud_notify_turn_ended(Some(w), db, dir, owner, "s-p13", t0 + 51L, turn_id=Some("t3"))
+  sched_must(owner.failover.cloud_notifier.ended.get("s-p13") != Some(seq_t3_end), "WaitPool backpressure must NOT mark ended before submit succeeds")
+  pool3.held.store(0)
+  let mut got_t3 = false
+  scope(w, fn(s : Scope) -> Unit {
+    pool3.start(w, s, None)
+    cloud_notify_tick(w, owner.stop, pool3, owner.box, dir, None, db, owner, t0 + 2000L)
+    for _ in 0..<200 {
+      match owner.box.recv_timeout(25L) {
+        Ok(Some(Profiled(CloudNoticesReady(raw, _)))) => {
+          if raw.contains("t3 reply") {
+            got_t3 = true
+            break
+          }
+        }
+        Ok(Some(_)) => ()
+        _ => ()
+      }
+    }
+    pool3.stop()
+  })
+  sched_must(got_t3, "deferred WaitPool GatherTurnNotices must deliver on tick once pool frees")
+
+  if owned { host_native::release_shell() }
+  db.close()
+  lrm_rm_dir(dir)
+}
+
+test "R2 P1-4: 60s backward clock skew and muted sole-recipient first failures emit batches, and SESSION_ACTIVITY_OF_SQL pairs open T2" (w : World) {
+  let (dir, db, owner, engine) = lato_setup(w, "lato-r2-p14")
+  let owned = host_native::acquire_shell(dir + "/shell")
+  let tid = lato_seed_chat(db, dir, "s-p14", "alice@example.com")
+  let t0 : Int64 = 1_766_760_000_000L
+  owner.failover.cloud_notifier.since = t0
+  let by = base_codec::json_obj([("profile", base_codec::json_str("cc1")), ("thread", sql_db::int64_to_json(tid)), ("person", base_codec::json_str("alice@example.com"))])
+
+  // 1) 60s backward clock skew before `notifier.since`: both normal first failure and compaction failure MUST emit!
+  let t_skew = t0 - 60_000L
+  sched_must(engine.start_turn_for(t_skew, "t-skew-fail", base_codec::json_str("s-p14"), "input", by).is_ok(), "start skewed fail")
+  sched_must(finish_turn_core(engine, db, "s-p14", "t-skew-fail", Some("skew normal failure"), t_skew + 5L, owner=Some(owner), w_opt=Some(w), data=dir).is_ok(), "finish skewed fail")
+  sched_must(owner.failover.cloud_notifier.waiting.length() == 1, "60s backward-skew normal failure must emit alert batch")
+  sched_must(finish_compaction(Some(w), engine, db, "s-p14", Some("skew compact failure"), t_skew + 10L, owner=Some(owner), data=dir).is_ok(), "finish skewed compact fail")
+  sched_must(owner.failover.cloud_notifier.waiting.length() == 2, "60s backward-skew compaction failure must emit alert batch")
+
+  // Clear queue and mute sole recipient `alice@example.com`.
+  owner.failover.cloud_notifier.waiting = []
+  owner.failover.cloud_notifier.head = 0
+  owner.failover.cloud_notifier.gather_due_at = None
+  sched_must(db.run("INSERT INTO muted_chats(viewer, thread) VALUES('alice@example.com', ?1)", [sql_db::int64_to_json(tid)]).is_ok(), "mute sole recipient")
+
+  // 2) Muted sole-recipient first normal failure & compaction failure: 0 alerts, 1 silent `failed` activity each!
+  sched_must(engine.start_turn_for(t0 + 10L, "t-muted-fail", base_codec::json_str("s-p14"), "input", by).is_ok(), "start muted fail")
+  sched_must(finish_turn_core(engine, db, "s-p14", "t-muted-fail", Some("muted normal failure"), t0 + 15L, owner=Some(owner), w_opt=Some(w), data=dir).is_ok(), "finish muted fail")
+  let seq_mf = sql_db::read_session_activity_seq(db, "s-p14")
+  sched_must(owner.failover.cloud_notifier.waiting.length() == 0, "muted sole recipient gets 0 alerts")
+  let mf_batches = lato_flush_wire_batches(w, db, dir, owner, t0 + 2000L)
+  sched_must(mf_batches.length() == 1, "muted sole-recipient first failure must emit 1 silent activity batch")
+  let mf_acts = match prop(mf_batches[0], "activities") { Arr(xs) => xs; _ => [] }
+  sched_must(mf_acts.length() == 1 && field(mf_acts[0], "phase") == "failed" && lato_i64(prop(mf_acts[0], "turnOrder")) == seq_mf, "muted normal failure silent activity carries exact seq")
+
+  sched_must(finish_compaction(Some(w), engine, db, "s-p14", Some("muted compact failure"), t0 + 25L, owner=Some(owner), data=dir).is_ok(), "finish muted compact fail")
+  let seq_mc = sql_db::read_session_activity_seq(db, "s-p14")
+  sched_must(owner.failover.cloud_notifier.waiting.length() == 0, "muted compaction failure gets 0 alerts")
+  let mc_batches = lato_flush_wire_batches(w, db, dir, owner, t0 + 5000L)
+  sched_must(mc_batches.length() == 1, "muted sole-recipient compaction failure must emit 1 silent activity batch")
+  let mc_acts = match prop(mc_batches[0], "activities") { Arr(xs) => xs; _ => [] }
+  sched_must(mc_acts.length() == 1 && field(mc_acts[0], "phase") == "failed" && lato_i64(prop(mc_acts[0], "turnOrder")) == seq_mc, "muted compaction failure silent activity carries exact seq")
+
+  // 3) `shared_sql.pion:61` (`SESSION_ACTIVITY_OF_SQL`): under 60s backward clock skew, open T2 MUST be returned
+  //    instead of pairing T2's new `activity_seq` with T1's completed status!
+  let tid2 = lato_seed_chat(db, dir, "s-p14-open", "alice@example.com")
+  let by2 = base_codec::json_obj([("profile", base_codec::json_str("cc1")), ("thread", sql_db::int64_to_json(tid2))])
+  sched_must(engine.start_turn_for(t0 + 60_000L, "t1-hi", base_codec::json_str("s-p14-open"), "input", by2).is_ok(), "start t1-hi")
+  engine.app.gen().counters.now = (t0 + 60_500L).to_double()
+  sched_must(engine.end_turn("t1-hi", "completed", base_codec::json_null(), base_codec::json_str("all_done"), base_codec::json_null(), stop_key=Some("s-p14-open")).is_ok(), "end t1-hi")
+  sched_must(engine.start_turn_for(t0, "t2-skew-open", base_codec::json_str("s-p14-open"), "input", by2).is_ok(), "start t2-skew-open")
+  let act_map = match readops_chats::session_activity(db, ["s-p14-open"]) { Ok(m) => m; Err(e) => panic(readops_core::read_error_message(e)) }
+  let (_, last_t) = match act_map.get("s-p14-open") { Some(v) => v; None => panic("missing session_activity") }
+  sched_must(field(last_t, "id") == "t2-skew-open" && matches_null(prop(last_t, "endedAt")), "SESSION_ACTIVITY_OF_SQL must return open T2 under backward clock skew, got " + base_codec::json_stringify(last_t))
+
+  if owned { host_native::release_shell() }
+  db.close()
+  lrm_rm_dir(dir)
+}
+
+test "R2 P1-5: local dequeue cancel, Hub dequeue cancel, and stop-waiting bump activity_seq and emit silent done" (w : World) {
+  let (dir, db, owner, engine) = lato_setup(w, "lato-r2-p15")
+  let owned = host_native::acquire_shell(dir + "/shell")
+  let tid = lato_seed_chat(db, dir, "s-p15", "alice@example.com")
+  let t0 : Int64 = 1_766_770_000_000L
+  let by = base_codec::json_obj([("profile", base_codec::json_str("cc1")), ("thread", sql_db::int64_to_json(tid))])
+  let jobs = waiting_jobs(dir)
+
+  // 1) Local dequeue cancel (`stop_session_at`): bumps activity_seq AND emits silent `done`!
+  sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?1,1,'1.1','message','person','alice@example.com','q1',?2)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0)])?
+    let _ = station_store::deliver_in_tx(t, tid, 1L, "s-p15", t0)?
+    Ok(())
+  }).is_ok(), "queue q1")
+  let seq_q1 = sql_db::read_session_activity_seq(db, "s-p15")
+  sched_must(stop_session_at(db, owner, "s-p15", jobs, t0 + 1L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "local dequeue cancel")
+  let seq_c1 = sql_db::read_session_activity_seq(db, "s-p15")
+  sched_must(seq_c1 > seq_q1, "local dequeue cancel bumps activity_seq")
+  let b1 = lato_flush_wire_batches(w, db, dir, owner, t0 + 2000L)
+  sched_must(b1.length() == 1, "local dequeue cancel emits 1 silent activity batch")
+  let a1 = match prop(b1[0], "activities") { Arr(xs) => xs; _ => [] }
+  sched_must(a1.length() == 1 && field(a1[0], "phase") == "done" && lato_i64(prop(a1[0], "turnOrder")) == seq_c1, "local dequeue cancel silent done carries exact seq")
+
+  // 2) Hub dequeue cancel (`stop_remote_connect_sessions` with hub_inbox_key): bumps activity_seq AND emits silent `done`!
+  sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?1,2,'1.2','message','person','alice@example.com','q2',?2)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0 + 10L)])?
+    let _ = station_store::deliver_in_tx(t, tid, 2L, "s-p15", t0 + 10L)?
+    Ok(())
+  }).is_ok(), "queue q2")
+  let seq_q2 = sql_db::read_session_activity_seq(db, "s-p15")
+  let hub_key = Some(station_store::HubInboxScope::{ hub_id: "hub-1", station_id: "st1", workspace_id: "ws-home", seq: 1L, msg_id: "hub-stop-q2" })
+  sched_must(
+    stop_remote_connect_sessions(db, owner, jobs, "ember", "CHAT", "s-p15", "ws-home", t0 + 11L, fn(_ : String) -> Result[Unit, (Int, String)] { Ok(()) }, hub_inbox_key=hub_key).is_ok(),
+    "hub dequeue cancel",
+  )
+  let seq_c2 = sql_db::read_session_activity_seq(db, "s-p15")
+  sched_must(seq_c2 > seq_q2, "Hub dequeue cancel must bump activity_seq")
+  let b2 = lato_flush_wire_batches(w, db, dir, owner, t0 + 5000L)
+  sched_must(b2.length() == 1, "Hub dequeue cancel must emit 1 silent activity batch")
+  let a2 = match prop(b2[0], "activities") { Arr(xs) => xs; _ => [] }
+  sched_must(a2.length() == 1 && field(a2[0], "phase") == "done" && lato_i64(prop(a2[0], "turnOrder")) == seq_c2, "Hub dequeue cancel silent done carries exact seq")
+
+  // 3) Stop-waiting (`stop_session_at` on `declared='waiting'` turn): bumps activity_seq AND emits silent `done`!
+  sched_must(engine.start_turn_for(t0 + 20L, "t-wait", base_codec::json_str("s-p15"), "input", by).is_ok(), "start t-wait")
+  engine.app.gen().counters.now = (t0 + 25L).to_double()
+  sched_must(engine.end_turn("t-wait", "completed", base_codec::json_null(), base_codec::json_str("waiting"), base_codec::json_int(60), stop_key=Some("s-p15")).is_ok(), "end t-wait")
+  let seq_w = sql_db::read_session_activity_seq(db, "s-p15")
+  sched_must(stop_session_at(db, owner, "s-p15", jobs, t0 + 30L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stop waiting")
+  let seq_sw = sql_db::read_session_activity_seq(db, "s-p15")
+  sched_must(seq_sw > seq_w, "stop-waiting must bump activity_seq")
+  let b3 = lato_flush_wire_batches(w, db, dir, owner, t0 + 8000L)
+  sched_must(b3.length() == 1, "stop-waiting must emit 1 silent activity batch")
+  let a3 = match prop(b3[0], "activities") { Arr(xs) => xs; _ => [] }
+  sched_must(a3.length() == 1 && field(a3[0], "phase") == "done" && lato_i64(prop(a3[0], "turnOrder")) == seq_sw, "stop-waiting silent done carries exact seq")
+
+  if owned { host_native::release_shell() }
+  db.close()
+  lrm_rm_dir(dir)
+}
+
+test "R2 P1-6: New -> Old (bb9892bc) -> Fresh New full and lightweight handovers preserve activity_seq without regression" (w : World) {
+  let (dir, db, owner, engine) = lato_setup(w, "lato-r2-p16")
+  let owned = host_native::acquire_shell(dir + "/shell")
+  let t0 : Int64 = 1_766_740_000_000L
+
+  // 1) Full handover: R2 session has last_active_at=t0+2, activity_seq=t0+12 (same-ms bumps).
+  //    Export via chat_page -> simulate Old Station (bb9892bc) dropping activity_seq and keeping last_active_at ->
+  //    import into fresh R2 DB -> MUST preserve t0+12 (never regress to t0+2)!
+  let _ = lato_seed_chat(db, dir, "s-ho-full", "alice@example.com")
+  sched_must(db.run("UPDATE sessions SET last_active_at=?1, activity_seq=?2 WHERE key='s-ho-full'", [sql_db::int64_to_json(t0 + 2L), sql_db::int64_to_json(t0 + 12L)]).is_ok(), "seed high seq")
+  let exported = match station_store::chat_page(db, "sessions", base_codec::json_str("s-ho-full")) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  sched_must(exported.length() == 1, "exported 1 session row")
+  // Simulate Old Station bb9892bc dropping unknown `activity_seq` column while preserving `last_active_at`.
+  let via_old = exported[0].copy()
+  let _ = via_old.remove("activity_seq")
+  let fresh_dir = dir + "/fresh-r2"
+  sched_must(station_sys::mkdir_p(fresh_dir), "mkdir fresh-r2")
+  let fresh_st = match station_store::Store::open(fresh_dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let fresh_db = fresh_st.db
+  let fresh_state = station_store::HandoverImportState::new("st-old", "/old", fresh_dir, "ws-home", here_station=Some("st-new2"), home_ws="ws-home")
+  let _ = match station_store::import_rows_tx(fresh_db, fresh_state, "sessions", [via_old]) { Ok((_, next)) => next; Err(e) => panic(e.message) }
+  let fresh_seq = sql_db::read_session_activity_seq(fresh_db, "s-ho-full")
+  sched_must(fresh_seq == t0 + 12L, "New->Old->New full handover must preserve activity_seq=" + (t0 + 12L).to_string() + ", got " + fresh_seq.to_string())
+  let bumped = match sql_db::bump_session_activity_seq(fresh_db, "s-ho-full", t0 + 3L) { Ok(v) => v; Err(e) => panic(e.message) }
+  sched_must(bumped > t0 + 12L, "next bump on fresh R2 must exceed previous high-water")
+  fresh_st.close()
+
+  // 2) Lightweight handover: New -> Old (1s slower clock, drops activity_seq, preserves `chain` verbatim) -> Fresh New.
+  let t_hi : Int64 = 1_766_900_000_042L
+  let t_old_slow : Int64 = 1_766_899_999_043L
+  let cloud_j = base_codec::json_obj([("workspace", base_codec::json_str("ws-home")), ("station", base_codec::json_str("st-new2")), ("origin", base_codec::json_str("https://app.monoid.build"))])
+  let req = base_codec::json_obj([
+    ("handoffId", base_codec::json_str("ho-r2-p16")),
+    ("workspace", base_codec::json_str("ws-home")),
+    ("reason", base_codec::json_str("manual")),
+    (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
+    ("runtime", base_codec::json_str("claude")),
+    ("profile", base_codec::json_str("cc1")),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str("st-old")), ("stationName", base_codec::json_str("Old"))])),
+    ("workspaceAnchor", base_codec::json_obj([("station", base_codec::json_str("st-new1")), ("stationName", base_codec::json_str("New1")), ("path", base_codec::json_str(dir))])),
+    ("chain", base_codec::json_arr([
+      base_codec::json_obj([("station", base_codec::json_str("st-new1")), ("stationName", base_codec::json_str("New1")), ("session", base_codec::json_str("chat:c-11111111111111111111111111111111")), ("link", base_codec::json_str("https://app.monoid.build/c1")), ("activitySeq", sql_db::int64_to_json(t_hi))]),
+      base_codec::json_obj([("station", base_codec::json_str("st-old")), ("stationName", base_codec::json_str("Old")), ("session", base_codec::json_str("chat:c-11111111111111111111111111111111")), ("link", base_codec::json_str("https://app.monoid.build/c2"))]),
+    ])),
+    ("session", base_codec::json_obj([
+      ("key", base_codec::json_str("chat:c-11111111111111111111111111111111")),
+      ("connect", base_codec::json_str("ember")),
+      ("runtime", base_codec::json_str("claude")),
+      ("model", base_codec::json_str("claude-sonnet-4-6")),
+      ("title", base_codec::json_str("Light HO")),
+      ("created_by", base_codec::json_str("alice@example.com")),
+      ("last_active_at", sql_db::int64_to_json(t_old_slow)),
+    ])),
+    ("thread", base_codec::json_obj([
+      ("surface", base_codec::json_str("chat")),
+      ("channel", base_codec::json_str("CHAT")),
+      ("thread_ts", base_codec::json_str("1766900000.1")),
+      ("title", base_codec::json_str("Light HO")),
+      ("created_by", base_codec::json_str("alice@example.com")),
+      ("created_at", sql_db::int64_to_json(t_old_slow)),
+    ])),
+  ])
+  // Seed matching profile in config.json + profile_status so handoff_handle_chat_prepare admits it.
+  csh_write_config(dir, true)
+  csh_chat_seed_profile_ok(db)
+  let prep = handoff_handle_chat_prepare(Some(w), db, owner, dir, cloud_j, "st-new2", "New2", "st-old", "ws-home", req, t_old_slow + 10L)
+  sched_must(prep is Ok(_), "lightweight prepare ok: " + match prep { Ok(_) => "ok"; Err(e) => e })
+  let lw_seq = sql_db::read_session_activity_seq(db, "chat:c-11111111111111111111111111111111")
+  sched_must(lw_seq == t_hi, "New->Old(slow clock)->New lightweight handover must preserve activity_seq=" + t_hi.to_string() + ", got " + lw_seq.to_string())
+
+  // 3) P2-1 cursor `take_activities` drains >50 items in FIFO order and compacts cleanly.
+  let n_p2 = CloudNotifier::new(t0)
+  for i in 0..<120 {
+    n_p2.enqueue_activity_ws("ws-home", "s-" + i.to_string(), "done", ["alice@example.com"], t0 + i.to_int64(), t0 + i.to_int64())
+  }
+  let p1 = n_p2.take_activities()
+  let p2 = n_p2.take_activities()
+  let p3 = n_p2.take_activities()
+  sched_must(p1.length() == 50 && p2.length() == 50 && p3.length() == 20, "P2-1 cursor drains 50+50+20")
+  sched_must(field(p1[0].1, "session") == "s-0" && field(p2[0].1, "session") == "s-50" && field(p3[19].1, "session") == "s-119", "P2-1 preserves FIFO order")
+  sched_must(n_p2.waiting_activities.length() == 0 && n_p2.activity_head == 0, "P2-1 compacts to empty")
+
+  // 4) P2-2 `open_profile_ro` sets query_only=ON and refuses to open once IndexStop is signalled.
+  let idx_stop = IndexStop::new()
+  let ro = match open_profile_ro(dir, owner.stop, Some(idx_stop)) { Some(d) => d; None => panic("open_profile_ro ok") }
+  sched_must(ro.run("UPDATE sessions SET running=1 WHERE key='nonexistent'", []).is_err(), "P2-2 open_profile_ro enforces query_only=ON")
+  ro.close()
+  idx_stop.say()
+  sched_must(open_profile_ro(dir, owner.stop, Some(idx_stop)) is None, "P2-2 open_profile_ro respects IndexStop cancellation")
+
+  let _ = engine
   if owned { host_native::release_shell() }
   db.close()
   lrm_rm_dir(dir)

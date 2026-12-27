@@ -864,21 +864,41 @@ fn execute_native_chat_handoff_with(
       ("path", base_codec::json_str(job.workspace_path)),
     ])
   }
+  let handoff_id = handoff_hash(job.here + ":chat:" + job.key + ":" + job.now_ms.to_string() + ":" + job.reason)
+  let raw_sess_j = match base_codec::json_parse(job.session_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  let thread_j = match base_codec::json_parse(job.thread_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let chain : Array[base_codec::Json] = []
-  match prev_meta { Some(m) => { for h in values(prop(m, "chain")) { chain.push(h) } }; None => () }
-  chain.push(base_codec::json_obj([
+  let mut out_seq = handoff_json_i64(raw_sess_j, "activity_seq", 0L)
+  let raw_last_active = handoff_json_i64(raw_sess_j, "last_active_at", 0L)
+  if raw_last_active > out_seq { out_seq = raw_last_active }
+  match prev_meta {
+    Some(m) => {
+      for h in values(prop(m, "chain")) {
+        let c_seq = handoff_json_i64(h, "activitySeq", 0L)
+        if c_seq > out_seq { out_seq = c_seq }
+        chain.push(h)
+      }
+    }
+    None => ()
+  }
+  let hop_fields : Array[(String, base_codec::Json)] = [
     ("station", base_codec::json_str(job.here)),
     ("stationName", base_codec::json_str(job.here_name)),
     ("session", base_codec::json_str(job.key)),
     ("link", base_codec::json_str(job.origin_link)),
-  ]))
+  ]
+  if out_seq > 0L {
+    hop_fields.push(("activitySeq", sql_db::int64_to_json(out_seq)))
+  }
+  chain.push(base_codec::json_obj(hop_fields))
   let trimmed_chain : Array[base_codec::Json] = []
   let start = if chain.length() > HANDOFF_CHAIN_MAX { chain.length() - HANDOFF_CHAIN_MAX } else { 0 }
   for i in start..<chain.length() { trimmed_chain.push(chain[i]) }
-
-  let handoff_id = handoff_hash(job.here + ":chat:" + job.key + ":" + job.now_ms.to_string() + ":" + job.reason)
-  let sess_j = match base_codec::json_parse(job.session_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-  let thread_j = match base_codec::json_parse(job.thread_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  let sess_j = if out_seq > raw_last_active {
+    with_key(raw_sess_j, "last_active_at", sql_db::int64_to_json(out_seq))
+  } else {
+    raw_sess_j
+  }
   let out_path = handoff_out_path(job.data, job.key)
   let last_ran = handoff_last_ran_ro(job.data, job.key, job.here, prev_meta)
   let mut last_err = "all candidate stations refused native chat handoff"
