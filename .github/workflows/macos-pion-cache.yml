@@ -121,6 +121,7 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
+            pion/app/scripts
       - uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
       - id: keys
@@ -240,6 +241,9 @@ jobs:
     if: needs.check.result == 'success' && needs.check.outputs.slots != '[]'
     runs-on: macos-26
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # Read the merge queue's verified station-host-macos reach artifact
     strategy:
       fail-fast: false
       matrix:
@@ -350,6 +354,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           PREV_REACH_KEY: ${{ steps.prev-reach.outputs.cache-matched-key }}
+          CAS_HIT: ${{ steps.pion-cas.outputs.hit }}
+          TC_HIT: ${{ steps.toolchain.outputs.cache-hit }}
         run: |
           set -euo pipefail
           if [ -n "${PION_TOOLCHAIN_FILE:-}" ] && [ -s "$PION_TOOLCHAIN_FILE" ] && [ -n "${PION_HOST_PIONC:-}" ] && [ -x "$PION_HOST_PIONC" ]; then
@@ -393,23 +399,8 @@ jobs:
                 if (!r.ok || r.passed !== 1) { console.error("expected one passed warm test:", r); process.exit(1); }
               '
           }
-          select_reach_args() {
-            local label="$1" prev_reach="$2" prev_ext="$3" ext_now="$4" prev_key="${5:-}"
-            reach_args=()
-            if [ ! -f "$prev_reach" ] || [ ! -s "$prev_reach" ]; then
-              echo "reach mode: full (${label}, reason=missing_prev_reach)"
-              return 0
-            fi
-            if [ ! -f "$prev_ext" ] || [ ! -s "$prev_ext" ]; then
-              echo "reach mode: full (${label}, reason=missing_prev_ext)"
-              return 0
-            fi
-            if ! printf '%s\n' "$ext_now" | cmp -s - "$prev_ext"; then
-              echo "reach mode: full (${label}, reason=ext_mismatch)"
-              return 0
-            fi
-            local v_reason
-            if ! v_reason=$(python3 - "$prev_reach" <<'PY'
+          validate_reach() {
+            python3 - "$1" <<'PY'
           import json, sys
           try:
               with open(sys.argv[1], "r", encoding="utf-8") as f:
@@ -439,10 +430,29 @@ jobs:
                   print("bad_env_fp")
                   sys.exit(1)
           PY
-            ); then
+          }
+          select_reach_args() {
+            local label="$1" prev_reach="$2" prev_ext="$3" ext_now="$4" prev_key="${5:-}"
+            reach_args=()
+            main_reach=""
+            if [ ! -f "$prev_reach" ] || [ ! -s "$prev_reach" ]; then
+              echo "reach mode: full (${label}, reason=missing_prev_reach)"
+              return 0
+            fi
+            if [ ! -f "$prev_ext" ] || [ ! -s "$prev_ext" ]; then
+              echo "reach mode: full (${label}, reason=missing_prev_ext)"
+              return 0
+            fi
+            if ! printf '%s\n' "$ext_now" | cmp -s - "$prev_ext"; then
+              echo "reach mode: full (${label}, reason=ext_mismatch)"
+              return 0
+            fi
+            local v_reason
+            if ! v_reason=$(validate_reach "$prev_reach"); then
               echo "reach mode: full (${label}, reason=invalid_prev_reach:${v_reason:-unknown})"
               return 0
             fi
+            main_reach="$prev_reach"
             reach_args+=(--affected-from "$prev_reach")
             echo "reach mode: incremental (${label}, prev=${prev_key:-unknown})"
           }
@@ -484,11 +494,52 @@ jobs:
                 [ "${#ext_now}" -eq 64 ] || { echo "::error::invalid station-host-macos ext_now '$ext_now'"; exit 1; }
                 rm -f "$reach_out" "$ext_out"
                 printf '%s\n' "$ext_now" > "$ext_out"
-                echo "reach_prefix=pion-station-reach-station-host-macos-darwin-arm64-v2-${tc_sha}-${shell_key}${pionc_sha}" >> "$GITHUB_OUTPUT"
+                reach_prefix="pion-station-reach-station-host-macos-darwin-arm64-v2-${tc_sha}-${shell_key}${pionc_sha}"
+                echo "reach_prefix=${reach_prefix}" >> "$GITHUB_OUTPUT"
+                # Reuse the merge queue's verified snapshot for this exact toolchain/shell/fixtures/OS when present:
+                # an exact-HEAD hit avoids re-running all 5,200+ tests that merge_group just ran minutes earlier;
+                # an older ancestor hit still narrows the test run over a missing or older main snapshot.
+                head_sha=$(git rev-parse HEAD)
+                queue_reach="$RUNNER_TEMP/queue-reach.json"
+                queue_commits="${queue_reach%.json}.commits"
+                rm -f "$queue_reach" "$queue_commits"
+                if system=$(bash scripts/host-sessions-made-with.sh station-host-macos); then
+                  qname="station-host-macos-reach-darwin-arm64-$(printf '%s\n' "$reach_prefix" "$ext_now" "$system" | shasum -a 256 | cut -c1-64)"
+                  perl -MPOSIX -e 'setsid(); alarm 15; exec @ARGV' -- env GITHUB_TOKEN="${GH_TOKEN:-}" GITHUB_SHA="$head_sha" \
+                    python3 -B pion/app/scripts/ci_core_reach.py take "$queue_reach" "$qname" \
+                    < /dev/null || true
+                fi
+                if [ -s "$queue_reach" ]; then
+                  if [ ! -s "$queue_commits" ]; then
+                    rm -f "$queue_reach"
+                  elif ! v_reason=$(validate_reach "$queue_reach"); then
+                    echo "Ignoring invalid merge queue reach snapshot (${v_reason:-unknown})"
+                    rm -f "$queue_reach" "$queue_commits"
+                  fi
+                fi
+                if [ -s "$queue_reach" ] && [ -s "$queue_commits" ] \
+                  && [ "$(wc -l < "$queue_commits" | tr -d ' ')" -eq 1 ] \
+                  && [ "$(tr -d ' \t\r\n' < "$queue_commits")" = "$head_sha" ]; then
+                  if [ "${CAS_HIT:-}" != "true" ] || [ "${PION_CAS_GIT_HIT:-}" != "true" ] || [ "${TC_HIT:-}" != "true" ]; then
+                    echo "reach mode: queue-exact-compile (station-host-macos, sha=$head_sha)"
+                    compile_tests --exclude host_sessions
+                  else
+                    echo "reach mode: queue-exact-skip (station-host-macos, sha=$head_sha)"
+                  fi
+                  cp "$queue_reach" "$reach_out"
+                  exit 0
+                fi
                 prev_reach="$HOME/.cache/pion-reach/station-host-macos-darwin-arm64/reach.json"
                 prev_ext="$HOME/.cache/pion-reach/station-host-macos-darwin-arm64/ext.sha256"
                 reach_args=()
                 select_reach_args "station-host-macos" "$prev_reach" "$prev_ext" "$ext_now" "${PREV_REACH_KEY:-}"
+                picked_reach=$(python3 -B pion/app/scripts/ci_core_reach.py pick "$queue_reach" "${main_reach:-$RUNNER_TEMP/no-main-reach.json}")
+                if [ -n "$picked_reach" ]; then
+                  reach_args=(--affected-from "$picked_reach")
+                  if [ "$picked_reach" = "$queue_reach" ]; then
+                    echo "reach mode: queue-incremental (station-host-macos, from=$(tail -n 1 "$queue_commits" 2>/dev/null || echo unknown))"
+                  fi
+                fi
                 source scripts/station-host-macos-cleanup.sh
                 job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
                 test_pid=
@@ -502,7 +553,7 @@ jobs:
                 trap 'exit 130' INT
                 trap 'exit 143' TERM
                 export TMPDIR="$job_tmp"
-                pionc test --json --timings --exclude host_sessions pion/station-host --jobs 8 --write-reach "$reach_out" ${reach_args[@]+"${reach_args[@]}"} & test_pid=$!
+                PION_NO_PROVENANCE=1 pionc test --json --timings --exclude host_sessions pion/station-host --jobs 8 --write-reach "$reach_out" ${reach_args[@]+"${reach_args[@]}"} & test_pid=$!
                 rc=0
                 wait "$test_pid" || rc=$?
                 test_pid=
