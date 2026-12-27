@@ -587,6 +587,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       })
       let turns_open = turns_left(db)
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen,by_stop=last_stop.is_some())
+      restore_handed_live_now(owner, remoting.events, handed)
       if looked_back || !owner.leaving() {
         let under_way = match turns_open { Ok(l) => l.open.length() > 0; Err(_) => true }
         looked_back = true
@@ -2515,7 +2516,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       drain_plugin_connects(w, budget_ms=plugin_ms)
       plugin_chats_stopped(w, chats, sessions_stop_step_budget_ms(stop_began_us, clock_monotonic_us(), host_plugins::STOP_BUDGET_MS, 5000L, min_ms=250L))
       let runner_ms = sessions_stop_step_budget_ms(stop_began_us, clock_monotonic_us(), SETTLE_RUNNERS_MS, 2000L, min_ms=250L)
-      let (left_turns, told) = settle_for_handover(w,engine,db,owner,box,lengths=Some(lengths),wait_ms=runner_ms)
+      let (left_turns, told) = settle_for_handover(w,engine,db,owner,box,lengths=Some(lengths),wait_ms=runner_ms,live_now=Some(remoting.events.live_now))
       // (what the next process takes of connect threads' first stations: each mark with its pin)
       for broken in route_intent_without_pin(db) { io_eprintln(w,"WARN " + broken) }
       let settled = host_upkeep::stop_step(w, "sessions settle", stopping_since)
@@ -2529,7 +2530,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       watch.at_sub(SUB_STOP_HANDOVER_ONCE)
       owner.once.stopping()
       match owner.mcp { Some(m) => m.drain_writes(w, db, data); None => () }
-      let handed_leases = hand_over(w,data,db,owner,left_turns,told,owed_ends=engine.owed.hand_on(),watch=Some(watch),handing_over=match handover_flag { Some(f) => f.load() != 0; None => false })
+      let handed_leases = hand_over(w,data,db,owner,left_turns,told,owed_ends=engine.owed.hand_on(),watch=Some(watch),handing_over=match handover_flag { Some(f) => f.load() != 0; None => false },live_now=Some(remoting.events.live_now))
       let _ = host_upkeep::stop_step(w, "sessions handover", lengths_done)
       watch.at_sub(SUB_STOP_POOLS)
       watch.at_sub(SUB_STOP_POOLS_LOGINS)
