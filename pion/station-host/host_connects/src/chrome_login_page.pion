@@ -286,6 +286,7 @@ pub struct LoginPageAsk {
   pub egress_lang : Option[String]
   pub egress_expected_ip : Option[String]
   pub egress_strict : Bool
+  pub browser_engine : Option[String]
 }
 
 struct ChromeLoginTab {
@@ -385,6 +386,10 @@ fn ChromeHost::sweep_login_tabs(self : ChromeHost, w : World) -> Unit {
 
 fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPageAsk) -> Result[String,String] {
   if ask.own { return self.account_login_page(w,s,ask) }
+  let engine = ask.browser_engine.unwrap_or("chrome")
+  if engine != "chrome" {
+    return Err("browser engine " + engine + " requires a pool account X11 session")
+  }
   if let Some(refused) = pool_browser_egress_refusal(false, ask.egress_source_ip, egress_proxy_url=ask.egress_proxy_url, egress_strict=ask.egress_strict) {
     return Err(refused)
   }
@@ -398,6 +403,7 @@ fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPa
       return Ok("browser:"+tab_string(data,"active"))
     }
     let browser = PoolBrowserHandle::new()?
+    browser.set_browser_info("chrome", pool_probe_browser_version(w, ask.life.stop, chrome.binary))
     if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
     self.pool_browsers.set(ask.id,browser)
     let _ = ask.life.pool.lock()

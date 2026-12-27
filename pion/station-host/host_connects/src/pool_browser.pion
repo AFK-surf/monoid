@@ -8,6 +8,8 @@ pub struct PoolBrowserHandle {
   commands : host_runtime::Mailbox[PoolBrowserCommand]
   tabs : Mutex[String]
   closed : Mutex[String]
+  engine : Mutex[String]
+  version : Mutex[String]
   seq : AtomicInt
 }
 
@@ -26,7 +28,28 @@ pub enum PoolBrowserCommand {
 }
 
 fn PoolBrowserHandle::new() -> Result[PoolBrowserHandle,String] {
-  Ok(PoolBrowserHandle::{commands:host_runtime::Mailbox::new(256)?,tabs:Mutex::new(""),closed:Mutex::new(""),seq:AtomicInt::new(0)})
+  Ok(PoolBrowserHandle::{commands:host_runtime::Mailbox::new(256)?,tabs:Mutex::new(""),closed:Mutex::new(""),engine:Mutex::new(""),version:Mutex::new(""),seq:AtomicInt::new(0)})
+}
+
+fn PoolBrowserHandle::set_browser_info(self : PoolBrowserHandle, engine : String, version : Option[String]) -> Unit {
+  let _ = self.engine.lock()
+  self.engine.set(engine)
+  self.engine.unlock()
+  let _ = self.version.lock()
+  self.version.set(version.unwrap_or(""))
+  self.version.unlock()
+}
+
+pub fn PoolBrowserHandle::browser_engine(self : PoolBrowserHandle) -> Option[String] {
+  let e = self.engine.lock()
+  self.engine.unlock()
+  if e == "" { None } else { Some(e) }
+}
+
+pub fn PoolBrowserHandle::browser_version(self : PoolBrowserHandle) -> Option[String] {
+  let v = self.version.lock()
+  self.version.unlock()
+  if v == "" { None } else { Some(v) }
 }
 
 fn pool_clipboard_accept(watching : Bool, gesture : Int64, now : Int64, payload : String) -> Bool {
@@ -345,7 +368,10 @@ fn PoolChrome::tabs_json(self : PoolChrome) -> String {
         input_word("title",title),("primary",base_codec::json_bool(id == self.primary))]))
     }
   }
-  base_codec::json_stringify(base_codec::json_obj([input_word("active",self.active),("tabs",base_codec::json_arr(tabs))]))
+  let fields : Array[(String,base_codec::Json)] = [input_word("active",self.active),("tabs",base_codec::json_arr(tabs))]
+  if let Some(eng) = self.browser.browser_engine() { fields.push(input_word("browser_engine",eng)) }
+  if let Some(ver) = self.browser.browser_version() { fields.push(input_word("browser_version",ver)) }
+  base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
 fn PoolChrome::send(self : PoolChrome, kind : Int, payload : String) -> Bool {

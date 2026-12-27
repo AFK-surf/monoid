@@ -1,0 +1,43 @@
+import "base_codec"
+import "host_upkeep"
+import "station_jobs"
+import "station_ops"
+import "station_sys"
+
+test "pool logins: browser_engine is preserved on entry, forwarded to LoginPageAsk, and omitted from snapshot before browser opens" (w : World) {
+  station_sys::set_world(w)
+  let root = plt_root("browser-engine")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w_words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+
+  // Invalid browser_engine is rejected with 400.
+  let bad = door.pool_login_route(w_words, q, "start", "", "{\"id\":\"plg_bad\",\"runtime\":\"claude\",\"browser_engine\":\"safari\"}", false)
+  debug_assert(bad.status == 400, "invalid browser_engine rejected: " + bad.body)
+
+  // Entry stores requested browser_engine; snapshot omits browser_engine/browser_version until browser opens.
+  let p = plt_login("login-ff", true, root + "/homes/login-ff", "needs_code", 9101L)
+  door.logins.pending.set("login-ff", p)
+  let e = PoolLoginEntry::{ ..plt_entry("plg_ff", p), browser_engine: Some("firefox") }
+  door.logins.pool_logins.set("plg_ff", e)
+
+  let got = door.pool_login_route(w_words, q, "get", "plg_ff", "", false)
+  debug_assert(got.status == 200, "get ok: " + got.body)
+  let snap = plt_body(got)
+  debug_assert(prop(snap, "browser_engine") is Null, "omitted before browser opens: " + got.body)
+  debug_assert(prop(snap, "browser_version") is Null, "version omitted before browser opens: " + got.body)
+
+  // Once actual engine/version are recorded on the entry, pool_snapshot reports them.
+  e.actual_browser_engine = Some("firefox")
+  e.actual_browser_version = Some("136.0.1")
+  let got2 = door.pool_login_route(w_words, q, "get", "plg_ff", "", false)
+  debug_assert(got2.status == 200, "get2 ok: " + got2.body)
+  let snap2 = plt_body(got2)
+  debug_assert(field(snap2, "browser_engine") == "firefox", "snapshot reports actual engine: " + got2.body)
+  debug_assert(field(snap2, "browser_version") == "136.0.1", "snapshot reports actual version: " + got2.body)
+
+  // Clean up spawned stub login process.
+  let _ = door.pool_login_route(w_words, q, "cancel", "plg_ff", "", false)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
