@@ -103,6 +103,11 @@ while IFS= read -r line; do
   case "$line" in *then-read-on*)
     came_read ;;
   esac
+  # (the turn fails and it goes, whatever came meanwhile)
+  case "$line" in *fails-and-goes*)
+    say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"refused for the test"}'
+    exit 0 ;;
+  esac
   # (the turn fails, what came meanwhile never read)
   case "$line" in *then-fail*)
     came_told

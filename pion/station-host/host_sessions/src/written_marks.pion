@@ -175,6 +175,9 @@ struct MarkTaken {
   text : String
 }
 
+// (Claude Code's, `text`) No write of its own: what is in flight under `seq` went under `id` too.
+let ALSO_UNDER : String = "also"
+
 // What the runner's thread is told of them, before any steer: one with nothing to write. All it names was written by the
 // station before this one.
 fn taken_line(seq : Int, taken : Array[MarkTaken]) -> String {
@@ -263,6 +266,19 @@ fn written_began(run : Running, p : PendingInput) -> Array[MarkTaken] {
   out
 }
 
+// What `run` has in flight of `unnamed` (`written_ids_mend`) went under those names.
+fn written_also(run : Running, unnamed : Array[(String, Array[(Int, base_codec::Json, base_codec::Json)])]) -> Array[MarkTaken] {
+  let out : Array[MarkTaken] = []
+  for u in unnamed {
+    for b in run.queue.written {
+      let mut of_it = false
+      for h in written_refs(b.pending) { for r in u.1 { if ref_name(h) == ref_name(r) { of_it = true } } }
+      if of_it { out.push(MarkTaken::{ seq: b.seq, first: false, id: u.0, text: ALSO_UNDER }) }
+    }
+  }
+  out
+}
+
 // On the sessions actor: those of `marks` its turn has yet to be known to have read are in flight in it. Answers whether
 // something else waits to be given to it now. `noted`: where its runner's thread waits to be told, if it still does.
 // First what it read is delivered: only what is left may be given again. Not kept now (the store busy), it stays in flight
@@ -280,8 +296,12 @@ fn written_marks_told(db : sql_db::Db, owner : TurnOwner, key : String, turn : S
       Ok(names) => { for t in names { settled.push(t) } }
       Err(e) => log_err("what its runner never took not noted: " + e.message)
     }
-    let kept = match written_steers_keep(db, key, turn, p) { Ok(_) => written_steers_taken_up(db, key, run, run.input, read=settled); Err(e) => Err(e) }
+    let held = written_steers_keep(db, key, turn, p)
+    let unnamed = written_ids_mend(db, key, turn, marks, log_err)
+    let kept = match held { Ok(_) => written_steers_taken_up(db, key, run, run.input, read=settled); Err(e) => Err(e) }
     if let Err(e) = kept { log_err("messages its runner took not noted: " + e.message) }
+    let also = written_also(run, unnamed)
+    if also.length() > 0 { let _ = run.input.send(taken_line(run.queue.seq, also)) }
     // (said apart from the taking up: a station before this one may have kept it, so it was taken up as the turn was)
     let began = if first { written_began(run, p) } else { [] }
     if began.length() > 0 { let _ = run.input.send(taken_line(run.queue.seq, began)) }
@@ -311,7 +331,6 @@ fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : 
   let mut named = false
   for b in q.written {
     if b.name != "" && names.contains(b.name) {
-      for r in written_refs(b.pending) { let _ = read.remove(ref_name(r)) }
       q.echoes.set(b.seq, true)
       named = true
       rest.push(b)

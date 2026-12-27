@@ -1,0 +1,103 @@
+import "base_codec"
+import "station_sys"
+
+// A message whose name the store failed to keep, its turn taken up by the next station: its runner still names it.
+
+fn wmend_pending(n : Int) -> PendingInput {
+  PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(n) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+}
+
+fn wmend_refused(a : OoStation, refused : Bool, f : () -> Unit) -> Unit {
+  if refused { debug_assert(a.db.exec("CREATE TEMP TRIGGER no_name BEFORE INSERT ON written_ids BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok()) }
+  f()
+  if refused { debug_assert(a.db.exec("DROP TRIGGER no_name").is_ok()) }
+}
+
+// Message `n` written into turn p1. `refused`: its name is not kept. `held`: it is noted as held by its process.
+fn wmend_written(a : OoStation, n : Int, refused : Bool, held : Bool) -> String {
+  dreg_insert_incoming(a.db, "p", false, n, "message " + n.to_string(), WID_AT + n.to_int64())
+  let mut name = ""
+  wmend_refused(a, refused, fn() -> Unit { name = written_id_for(a.db, "p", "p1", wmend_pending(n), WID_AT + n.to_int64()) })
+  if held { debug_assert(written_steers_keep(a.db, "p", "p1", wmend_pending(n)).is_ok()) }
+  name
+}
+
+fn wmend_delivered(a : OoStation, n : Int) -> Bool { dreg_stamp_of(a.db, "p", false, "message " + n.to_string()) > 0L }
+
+fn wmend_hears(b : OoStation, reader : ClaudeReads, name : String) -> Unit {
+  let heard = reader.requested(base_codec::json_obj([("user_message_uuids", base_codec::json_arr([base_codec::json_str(name)]))]))
+  for r in heard.receipts { debug_assert(batch_receipt(b.db, b.owner, "p", "p1", r.0, r.1, WID_AT + 200L).is_ok(), "heard") }
+}
+
+fn wmend_named(a : OoStation) -> Int64 { ot_said(a.db, "SELECT CAST(COUNT(*) AS TEXT) AS said FROM written_ids WHERE thread=1").to_int64().unwrap_or(-1L) }
+
+// `run`'s turn is taken up, its runner having said `marks`; the thread that follows it knows what it was told.
+fn wmend_follows(b : OoStation, run : Running, raw : String, marks : Array[String], log_err : (String) -> Unit) -> ClaudeReads {
+  let reader = ClaudeReads::new(names=true)
+  let _ = reader.took_up(raw, false)
+  let _ = written_marks_told(b.db, b.owner, "p", "p1", wm_marks(marks), WID_AT + 190L, log_err)
+  while true {
+    let line = wm_taken(run)
+    if line == "" { break }
+    let _ = reader.took_up(line, false)
+  }
+  reader
+}
+
+test "written ids: messages whose names were not kept wait for their own after an update, never for a request that names another" (w : World) {
+  station_sys::set_world(w)
+  for held in [true, false] {
+    for lost in ["first", "second", "both"] {
+      for again in [false, true] {
+        let a = on_station(w, "st-a")
+        dreg_insert_incoming(a.db, "p", false, 100, "what it began with", WID_AT)
+        debug_assert(a.db.exec("UPDATE deliveries SET delivered_at=5 WHERE session='p' AND thread=1 AND n=100").is_ok())
+        let one = wmend_written(a, 101, lost != "second", held)
+        let two = wmend_written(a, 102, lost != "first", held)
+        let b = a.again(w)
+        let (run, raw) = b.takes_up("p1")
+        let marks = [written_mark("p1", Some(wmend_pending(100)), first=true, uuid="origin"), written_mark("p1", Some(wmend_pending(101)), uuid=one), written_mark("p1", Some(wmend_pending(102)), uuid=two)]
+        let how = held.to_string() + " " + lost + " " + again.to_string() + ": " + raw
+        let mut reader = ClaudeReads::new()
+        // (`again`: the store refuses them once more)
+        wmend_refused(b, again, fn() -> Unit { reader = wmend_follows(b, run, raw, marks, fn(why : String) -> Unit { debug_assert(again, why) }) })
+        debug_assert(again || wmend_named(b) == 2L, how + ": kept now")
+        wmend_hears(b, reader, "origin")
+        debug_assert(!wmend_delivered(b, 101) && !wmend_delivered(b, 102) && reader.waits(), how + ": neither is read")
+        wmend_hears(b, reader, two)
+        debug_assert(!wmend_delivered(b, 101) && wmend_delivered(b, 102) && reader.waits(), how + ": the second alone")
+        wmend_hears(b, reader, one)
+        debug_assert(wmend_delivered(b, 101) && !reader.waits() && run.queue.written.length() == 0, how + ": both")
+        b.close()
+      }
+    }
+  }
+}
+
+test "written ids: one whose name nobody knows any more is given again as its turn ends, not taken for read" (w : World) {
+  station_sys::set_world(w)
+  let a = on_station(w, "st-a")
+  let _ = wmend_written(a, 101, true, true)
+  let two = wmend_written(a, 102, false, true)
+  let b = a.again(w)
+  let (run, raw) = b.takes_up("p1")
+  // (its runner let go of the mark)
+  let reader = wmend_follows(b, run, raw, [written_mark("p1", Some(wmend_pending(102)), uuid=two)], wm_log)
+  wmend_hears(b, reader, two)
+  debug_assert(!wmend_delivered(b, 101) && wmend_delivered(b, 102) && reader.waits(), "the other alone")
+  b.turn_over()
+  debug_assert(!wmend_delivered(b, 101) && wmend_delivered(b, 102), "it waits for the next turn")
+  b.close()
+}
+
+test "written ids: what a person's stop let go of gets no name back from its runner" (w : World) {
+  station_sys::set_world(w)
+  let a = on_station(w, "st-a")
+  let one = wmend_written(a, 101, false, true)
+  debug_assert(a.db.exec("UPDATE deliveries SET delivered_at=5 WHERE session='p' AND thread=1 AND n=101").is_ok() && written_steers_let_go(a.db, "p").is_ok())
+  let b = a.again(w)
+  let (run, raw) = b.takes_up("p1")
+  let _ = wmend_follows(b, run, raw, [written_mark("p1", Some(wmend_pending(101)), uuid=one)], wm_log)
+  debug_assert(wmend_named(b) == 0L, "none to look for")
+  b.close()
+}

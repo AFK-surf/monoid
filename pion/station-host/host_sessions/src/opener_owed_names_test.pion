@@ -1,0 +1,92 @@
+import "base_codec"
+import "station_sys"
+
+// What a leader is owed goes with a message of its chat in one write, which has one name; the message may have gone under
+// another name too.
+
+fn on_pending(n : Int, upto : Int64) -> PendingInput {
+  PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(n) }], notices_upto: upto, choices: [], widgets: [], moved: false, newest: "" }
+}
+
+// `n` written into turn p1 with every notice up to the station's last, under the name answered. `refused`: the store does
+// not keep the notices' name.
+fn on_written(a : OoStation, n : Int, after : Int64, at : Int64, refused~ : Bool = false) -> String {
+  let p = on_pending(n, a.owner.notices.serial)
+  if refused { debug_assert(a.db.exec("CREATE TEMP TRIGGER no_name BEFORE INSERT ON written_ids WHEN NEW.thread=0 BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok()) }
+  let name = written_id_for(a.db, "p", "p1", p, at)
+  if refused { debug_assert(a.db.exec("DROP TRIGGER no_name").is_ok()) }
+  debug_assert(a.owner.notices.written_into(a.db, "p", p.notices_upto, after, "p1", name, at).is_ok() && written_steers_keep(a.db, "p", "p1", p).is_ok())
+  name
+}
+
+fn on_station(w : World, id : String) -> OoStation {
+  let a = og_station(w, id)
+  og_letters(a.db)
+  r2_seed_turn(a.db, "p", "p1", "cc", "input", WID_AT)
+  debug_assert(written_ids_begin(a.db, "p", "p1").is_ok() && a.db.exec(WRITTEN_IDS_DDL).is_ok())
+  a
+}
+
+fn on_delivered(a : OoStation, text : String) -> Bool { dreg_stamp_of(a.db, "p", false, text) > 0L }
+
+test "opener_owed: one that went with a message is read by its own name alone, whatever else that message went under" (w : World) {
+  station_sys::set_world(w)
+  for i in 0..<4 {
+    // (which of the message's two names its agent read, and whether before this station had it)
+    let (second, before) = (i >= 2, i % 2 == 0)
+    let a = on_station(w, "st-a")
+    dreg_insert_incoming(a.db, "p", false, 101, "one more thing", WID_AT)
+    let alone = on_pending(101, 0L)
+    let first_name = written_id_for(a.db, "p", "p1", alone, WID_AT + 1L)
+    let name = on_written(a, 101, 0L, WID_AT + 2L)
+    let b = a.again(w)
+    let (run, raw) = b.takes_up("p1")
+    let reader = ClaudeReads::new(names=true)
+    let _ = reader.took_up(raw, false)
+    let marks = [written_mark("p1", Some(alone), uuid=first_name), written_mark("p1", Some(alone), uuid=name)]
+    let at = if second { 1 } else { 0 }
+    if before { marks[at] = mark_read(marks[at]) }
+    let _ = written_marks_told(b.db, b.owner, "p", "p1", wm_marks(marks), WID_AT + 9L, wm_log)
+    if !before {
+      let heard = reader.requested(base_codec::json_obj([("user_message_uuids", base_codec::json_arr([base_codec::json_str(if second { name } else { first_name })]))]))
+      for r in heard.receipts { debug_assert(batch_receipt(b.db, b.owner, "p", "p1", r.0, r.1, WID_AT + 10L).is_ok(), "heard") }
+    }
+    let how = i.to_string() + ": " + raw
+    debug_assert(on_delivered(b, "one more thing") && b.tries() == (if second { "1p1" } else { "0" }), how + b.tries())
+    debug_assert(run.queue.written.length() == (if second { 0 } else { 1 }), how + ": what is waited for")
+    b.turn_over()
+    debug_assert(b.heard("p").length() == (if second { 0 } else { 1 }) && (b.owes() == "") == second, how + b.heard("p").join("|") + b.owes())
+    b.close()
+  }
+}
+
+test "opener_owed: of two messages with one each, those of the write read are read, once, and a write to the store that fails is made up" (w : World) {
+  station_sys::set_world(w)
+  for refuses in ["", "owed ON opened_chats", "delivered_at ON deliveries"] {
+    for refused in [false, true] {
+      let a = on_station(w, "st-a")
+      dreg_insert_incoming(a.db, "p", false, 101, "first", WID_AT + 1L)
+      let one = on_written(a, 101, 0L, WID_AT + 1L, refused~)
+      let upto = a.owner.notices.serial
+      a.ends("c", "t2")
+      dreg_insert_incoming(a.db, "p", false, 102, "second", WID_AT + 2L)
+      let two = on_written(a, 102, upto, WID_AT + 2L)
+      let b = a.again(w)
+      debug_assert(b.heard("p").length() == 0, "each its turn's")
+      let _ = b.takes_up("p1")
+      let marks = wm_marks([mark_read(written_mark("p1", Some(on_pending(101, 0L)), uuid=one)), written_mark("p1", Some(on_pending(102, 0L)), uuid=two)])
+      if refuses != "" { debug_assert(b.db.exec("CREATE TEMP TRIGGER no_word BEFORE UPDATE OF " + refuses + " BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok()) }
+      let _ = written_marks_told(b.db, b.owner, "p", "p1", marks, WID_AT + 9L, fn(why : String) -> Unit { debug_assert(refuses != "", why) })
+      if refuses != "" {
+        debug_assert(b.db.exec("DROP TRIGGER no_word").is_ok())
+        let _ = settle_owed_acks(None, b.db, b.owner, 5000L, all=true)
+        let _ = settle_owed_acks(None, b.db, b.owner, 6000L, all=true)
+      }
+      debug_assert(b.owner.failover.owed_acks.by.length() == 0, refuses + ": made up")
+      debug_assert(on_delivered(b, "first") && !on_delivered(b, "second") && b.tries() == "1p1", refuses + ": the first alone: " + b.tries())
+      b.turn_over()
+      debug_assert(b.owes() == "/c:t2:all_done" && b.heard("p").length() == 1 && b.heard("p")[0].contains("words of t2"), refuses + ": " + b.owes() + b.heard("p").join("|"))
+      b.close()
+    }
+  }
+}

@@ -124,7 +124,8 @@ fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer :
     let kind = int_column(r, "kind").to_int()
     if in_flight_row(Some(run), r, kind == 1, choice=kind == 2) { continue }
     let names = text_column(r, "names")
-    if writes.length() == 0 || taken[taken.length() - 1].id != names {
+    // (those with no name were not one write for that: each may be found to have one yet: `written_ids_mend`)
+    if writes.length() == 0 || names == "" || taken[taken.length() - 1].id != names {
       seq += 1
       taken.push(MarkTaken::{ seq, first: false, id: names, text: "" })
       writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", name: "" })
@@ -132,15 +133,12 @@ fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer :
     writes[writes.length() - 1].pending.hold((kind, sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")))
     if kind != 2 { said = true }
   }
-  // (what a leader is owed, alone in its write or with a message of these)
-  let first = taken.length() - writes.length()
+  // (what a leader is owed waits for its own write alone, though a message went with it: that may have gone under another
+  // name too, and its being read under that says nothing of this)
   for name in owed_unread_names(db, key, run.turn)? {
     let mut waited = false
     for b in run.queue.written { if b.name == name { waited = true } }
     if waited { continue }
-    let mut with_it = -1
-    for i in 0..<writes.length() { if taken[first + i].id.split(",").contains(name) { with_it = i } }
-    if with_it >= 0 { writes[with_it] = WrittenInput::{ ..writes[with_it], name }; continue }
     seq += 1
     taken.push(MarkTaken::{ seq, first: false, id: name, text: "" })
     writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", name })

@@ -606,7 +606,9 @@ test "opener_owed: a reply to what its reader's turn began with is no word of ha
     let name = a.steered(w)
     let b = a.again(w)
     let with_it = how.contains("a message with")
-    if with_it { jno_must_run(b.db, "INSERT INTO written_ids(session,turn,uuid,sid,at,kind,thread,n) VALUES('p','p1',?1,'sid',1,0,1,3)", [base_codec::json_str(name)]) }
+    let named = fn(uuid : String, n : Int) -> Unit { jno_must_run(b.db, "INSERT INTO written_ids(session,turn,uuid,sid,at,kind,thread,n) VALUES('p','p1',?1,'sid',1,0,1,?2)", [base_codec::json_str(uuid), base_codec::json_int(n)]) }
+    named("u1", 2)
+    if with_it { named(name, 3) }
     let reader = ClaudeReads::new(names=true)
     let told = fn(h : ClaudeHeard) -> Unit { for r in h.receipts { debug_assert(batch_receipt(b.db, b.owner, "p", "p1", r.0, r.1, WID_AT).is_ok()) } }
     let (run, line) = b.takes_up("p1")
