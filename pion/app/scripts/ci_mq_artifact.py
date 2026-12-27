@@ -90,6 +90,7 @@ KIND_SPEC: dict[str, dict[str, object]] = {
             "host.js",
             "host_webgpu.js",
             "app.js",
+            "preview-viz.txt",
             "words-zh.txt",
             "words-zh-TW.txt",
             "words-en.txt",

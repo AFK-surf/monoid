@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { previewViz } from "./web-preview.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const bundle = resolve(process.argv[2] ?? join(here, "..", "out", "web"));
@@ -195,6 +196,7 @@ globalThis.sessionStorage = {
 };
 
 // ---- 1. the module's imports: all resolved, no native core's ----
+const { bootStillfail, attachPreviewBridge } = await import(pathToFileURL(join(bundle, "stillfail_web.mjs")).href);
 const { createPionRuntime } = await import(pathToFileURL(join(bundle, "pion_wasm_rt_web.mjs")).href);
 const { attachHostBridge } = await import(pathToFileURL(join(bundle, "pion_host_bridge.mjs")).href);
 const { attachGpuBridge } = await import(pathToFileURL(join(bundle, "pion_gpu_webgl2.mjs")).href);
@@ -205,6 +207,7 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   const rt = createPionRuntime({});
   attachHostBridge(rt);
   attachMbcoreBridge(rt);
+  attachPreviewBridge(rt);
   attachGpuBridge(rt);
   const app = new WebAssembly.Module(wasmBytes);
   // The page fetches one language. Linking the core's catalog here would ship all five a second time.
@@ -218,7 +221,7 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   console.log(`imports: ${imports.length} (${coreImports.length} core/link: ${coreImports.map((i) => i.name).join(", ")})`);
   check(unresolved.length === 0, `0 unresolved Wasm imports${unresolved.length ? ": " + unresolved.map((i) => i.name).join(", ") : ""}`);
   check(native.length === 0, "0 native pion_mbc_* imports");
-  check(coreImports.length === 16, "all 16 mb_core_web_*/mb_stillfail_web_* imports present");
+  check(coreImports.length === 17 && coreImports.some((i) => i.name === "mb_stillfail_web_preview_want"), "all 17 mb_core_web_*/mb_stillfail_web_* imports present");
   check(
     ["mb_stillfail_web_tab_workspace", "mb_stillfail_web_tab_workspace_set", "mb_stillfail_web_tab_workspace_forget_stale"].every((n) => coreImports.some((i) => i.name === n)),
     "the tab's workspace imports present",
@@ -227,8 +230,56 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   check(gpuImports.length > 0, `the recap's ThreeP device imports pion_gpu_* (${gpuImports.length}), each the WebGL2 bridge's`);
 }
 
+// Preview payloads must match the strings the native app uses. Test the bridge
+// separately from the frames so the browser host never has to execute a guest script.
+{
+  const name = "preview-viz.txt";
+  const body = previewViz();
+  check(readFileSync(join(bundle, name), "utf8") === body, "preview-viz.txt matches the native source");
+  const parts = body.split("\u001d").slice(0, -1);
+  check(parts.every((s) => !wasmBytes.includes(s.slice(0, 512)) && !wasmBytes.includes(s.slice(-512))), "visualization is outside the app Wasm");
+  check(!wasmBytes.includes("window.StillFailPreviewNative") && !wasmBytes.includes("top.StillFailPreviewNative"), "native preview scripts are outside the app Wasm");
+  const asked = [];
+  const replies = [];
+  const rt = createPionRuntime({});
+  const wasmUrl = pathToFileURL(join(bundle, "stillfail_web.wasm")).href + "?b=build1&h=wasmhash&r=1";
+  let deployed = "current";
+  attachPreviewBridge(rt, {
+    wasmUrl,
+    fetchImpl: async (url, init) => {
+      asked.push([url, init]);
+      if (asked.length === 1) throw new TypeError("offline");
+      if (asked.length === 2) return new Response("missing", { status: 404 });
+      const file = readFileSync(fileURLToPath(url));
+      if (deployed === "changed") file[0] ^= 1; // still the right tag, from a newer build
+      return new Response(file, { headers: { "cache-control": deployed === "current" ? "immutable" : "no-store" } });
+    },
+  });
+  const want = rt.imports.pion_rt.mb_stillfail_web_preview_want;
+  const post = H.post;
+  try {
+    H.post = (channel, stale, bytes) => replies.push([channel, bytes, JSON.parse(stale)]);
+    check(asked.length === 0, "installing the preview bridge fetches nothing");
+    await want();
+    await want();
+    check(replies.length === 2 && replies.every(([ch, bytes, stale]) => ch === "asset:" + name && !bytes && !stale), "offline and missing files release the preview without asking for a refresh");
+    await want();
+    const [url, init] = asked[2];
+    const [ch, bytes] = replies[2];
+    check(url === new URL(name + "?b=build1", wasmUrl).href && init.mode === "same-origin" && init.redirect === "error", "preview uses the app version and refuses redirects");
+    check(ch === "asset:" + name && Buffer.from(bytes).equals(Buffer.from(body)), "preview delivered intact after retry");
+    deployed = "changed";
+    await want();
+    check(replies.at(-1)[2] === true && replies.at(-1)[1] === null, "preview requests a refresh and withholds changed bytes after deployment");
+    deployed = "unchanged";
+    await want();
+    check(replies.at(-1)[2] === false && Buffer.from(replies.at(-1)[1]).equals(Buffer.from(body)), "preview still works after an unrelated deployment");
+  } finally {
+    H.post = post;
+  }
+}
+
 // ---- 2. control: a page without __mbcore (core_linked 0) runs the app without starting a core ----
-const { bootStillfail } = await import(pathToFileURL(join(bundle, "stillfail_web.mjs")).href);
 const printed = [];
 let lastBoot = null;
 // (the page's words files, as the server gives them: each address asked noted, `wordsDown` a network that is not there)
@@ -267,6 +318,7 @@ await drawFrames(3);
 check(host.presents > 0, `frames drawn (${host.presents} presents)`);
 const accountsSub = core.sends.find((s) => s.msg.subscribe?.topic === "accounts");
 check(accountsSub !== undefined && accountsSub.bytes === null, `app -> core JSON: ${JSON.stringify(accountsSub?.msg)}`);
+check(!wordsAsked.some((name) => name.startsWith("preview-")), "no preview file requested at startup");
 const beforeAnswer = core.sends.length;
 check(!core.sends.some((s) => s.msg.call === "auth.begin"), "no auth.begin before the core says who is signed in");
 
@@ -466,6 +518,37 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
         sent().some((s) => s.msg.call === "client.focus" && s.msg.params?.chat?.session === "c-1"),
         "chat open: sent client.focus for opened chat",
       );
+      check(!wordsAsked.some((n) => n.startsWith("preview-")), "chat open: no visualization request for plain text");
+      // Drive an inline HTML attachment through the app Wasm, up to host.js's iframe.
+      const name = "chart.html";
+      const path = "work/c-1/" + name;
+      const html = "<p>Preview from a chat</p>";
+      const pages = [];
+      H.viewOpen = (_kind, doc) => {
+        if (doc.includes(html)) pages.push(doc);
+        return 1;
+      };
+      coreSays({
+        id: chatSub.msg.id,
+        value: {
+          title: "Test Chat",
+          messages: [{
+            seq: 1, id: 1, ts: "ts1", authorKind: "agent", by: { agent: "demo", name: "Lin" },
+            text: "Plan [Chart](chart.html)",
+            md: [["p", ["Plan"]], ["p", [["a", ["Chart"], { href: name, path: name }]]]],
+            placed: [name], attachments: [{ name, path, owner: "c-1", size: html.length }],
+          }],
+          inlinePreviews: { [path]: html },
+        },
+      });
+      await drawFrames(4);
+      const state = sent().find((s) => s.msg.call === "widget.state" && s.msg.params.path === path);
+      if (state) coreSays({ id: state.msg.id, ok: { state: null } });
+      await drawFrames(16);
+      delete H.viewOpen;
+      check(wordsAsked.filter((n) => n.startsWith("preview-")).join() === "preview-viz.txt", "chat preview: requested only the visualization file, once");
+      const parts = previewViz().split("\u001d").slice(0, -1);
+      check(pages.length === 1 && pages[0].includes("Content-Security-Policy") && parts.every((part) => pages[0].includes(part)), "chat preview: opened one frame with its CSP and all four assets");
     }
   }
 }
@@ -553,6 +636,7 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
     }
   };
   const a11yNodes = new Map();
+  const prevEnv = H.env;
   const prevA11yOn = H.a11yOn;
   const prevA11yTree = H.a11yTree;
   const prevCore = globalThis.__mbcore;
@@ -578,6 +662,7 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
     send(json) {
       const m = JSON.parse(json);
       if (m.subscribe) coreSays({ id: m.id, value: fixtureByTopic(m.subscribe.topic), ...(views.has(m.subscribe.topic) ? { view: m.subscribe.topic } : {}) });
+      else if (m.call === "station.file") coreSays({ id: m.id, ok: {} }, new TextEncoder().encode("<p>File preview</p>"));
       else if (m.call) coreSays({ id: m.id, ok: m.call === "chats.window" ? fixtureByTopic("chats") : {} });
     },
   };
@@ -622,7 +707,41 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
       check(uiFaults.length === 0, `comma Wasm smoke (${tag}): 0 ui faults in host.logs${uiFaults.length ? " (got " + uiFaults.join("; ") + ")" : ""}`);
       check(host.stops === 0 && commaErrors.length === 0, `comma Wasm smoke (${tag}): 0 stops and 0 errors (stops=${host.stops}${commaErrors.length ? ", err=" + commaErrors[0].split("\n")[0] : ""})`);
     }
+
+    // A PreviewFile must wait for the visualization file before opening its site frame.
+    resetHost();
+    a11yNodes.clear();
+    tabStore.clear();
+    host.said.clear();
+    const previewFile = { station: "ws-1/st-1", key: "c-1", path: "work/c-1/chart.html", name: "chart.html" };
+    H.env = (key) => key === "INVAR_WINDOW" ? JSON.stringify({ previewFile }) : prevEnv(key);
+    const frames = [];
+    H.viewOpen = (kind) => frames.push(kind);
+    let requests = 0;
+    const fetchImpl = async (url) => {
+      if (!new URL(url).pathname.endsWith("/preview-viz.txt")) return wordsFetch(url);
+      requests++;
+      if (requests === 1) throw new TypeError("offline");
+      if (requests === 2) return new Response(null, { status: 503 });
+      if (requests === 3) return new Response("another build");
+      return wordsFetch(url);
+    };
+    await bootStillfail({ wasmBytes, wordsLang: "zh", fetchImpl });
+    for (const [attempt, failure] of [[1, "offline"], [2, "503"], [3, "stale"]]) {
+      await drawFrames(16);
+      // Each error gives the retry button a new id. Activate the current one.
+      const retry = [...a11yNodes.values()].findLast((n) => n.role === "Button" && n.label === "重试");
+      const text = [...host.said].join("");
+      check(requests === attempt && !frames.length && retry && text.includes("无法读取"), `PreviewFile: ${failure} offers retry without opening a frame`);
+      check(text.includes("刷新以更新") === (failure === "stale"), `PreviewFile: only changed bytes offer reload (${failure})`);
+      if (!retry) break;
+      H.post("a11y", JSON.stringify({ op: "press", action: "activate", id: Number(retry.id) }));
+    }
+    await drawFrames(16);
+    check(requests === 4 && frames.length === 1 && frames[0] === 3 && host.stops === 0 && !commaErrors.length, "PreviewFile: a successful retry opens exactly one site frame");
   } finally {
+    H.env = prevEnv;
+    delete H.viewOpen;
     H.a11yOn = prevA11yOn;
     H.a11yTree = prevA11yTree;
     globalThis.__mbcore = prevCore;
