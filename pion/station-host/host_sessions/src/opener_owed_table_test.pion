@@ -92,6 +92,9 @@ test "opener_owed: one asked over is not told here before that is answered, wher
   oo_answers(a)
   debug_assert(a.stage("t1:all_done") == "passed", "it went on: " + a.stage("t1:all_done"))
   debug_assert(oo_carry(c, a) == 1 && a.heard("p").length() == 1 && a.over() == "3", "and came back: " + a.heard("p").join("|"))
+  // An ask from before, late, does not count it down: what is answered for the count it has now is struck off still.
+  let late = station_store::opener_owed_seen(a.db, OO_WS, "p", "c", job_runs::opener_owed_json("t1:all_done", "all_done", "words of t1", 1L), 1)
+  debug_assert(late is Ok(OwedTold) && a.over() == "3", "asked late: " + a.over())
   a.turn_reads("p1")
   on_none([a, c, g], "once")
 }
