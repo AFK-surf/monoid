@@ -258,7 +258,7 @@ fn comma_adopt_k(sess : RuntimeSession, comma : CommaProvider, me : sync::CloudM
       _ => sync::generate_ulid(sess.sh.rt.now(), sess.sh.random(10))
     }
     let keep_session_on_fail = match before {
-      Some(acct) => acct.sub == me.sub && acct.session != ""
+      Some(acct) => acct.sub == me.sub
       None => false
     }
     let acct = AccountInfo::{ sub: me.sub, email: me.email, name: me.name, picture: "", session: sid, access: "", refresh: "", access_expires: 0L }
