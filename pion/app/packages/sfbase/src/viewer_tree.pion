@@ -1573,6 +1573,11 @@ fn Viewer::wheel_page(self : Viewer, canvas : view::View, src : Source, w : view
     self.go_tree(src, step, vx * 1000.0)
     return true
   }
+  // Marking can stop a sweep before the page turns. Keep its last horizontal motion for the next wheel event.
+  if dx != 0.0 {
+    sw.spent_dir = if dx > 0.0 { 1.0 } else { -1.0 }
+    sw.spent_min_dx = dx.abs()
+  }
   let due = w.at + wheel_rest_ms
   self.wheel_arm(canvas, due, fn() {
     if pv_strip.wheel.state == .Paging {

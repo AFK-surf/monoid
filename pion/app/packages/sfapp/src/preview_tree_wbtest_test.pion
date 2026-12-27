@@ -5175,7 +5175,77 @@ test "viewer on the tree, marking: a trackpad sweep stops at once if it has not 
   if strip.wheel.state != .Paging || strip.way.value_at(t.time()) == 0.0 { panic("expected a partial sweep") }
   t.click(.Button, label=sf::t("web-main.annotate.image"))
   if !sfbase::marking.on { panic("did not enter marking") }
-  if strip.wheel.state != .Idle || strip.way.value_at(t.time()) != 0.0 || viewed_name() != "对照草图.png" {
+  if strip.wheel.state != .Spent || strip.way.value_at(t.time()) != 0.0 || viewed_name() != "对照草图.png" {
     panic("expected the first picture at rest when marking starts")
   }
+}
+
+///|
+/// Leave marking before the next wheel event. The tail turns down far enough
+/// to close the viewer if it starts a new pull.
+fn diagonal_through_marking(native : Bool, direction : Double) -> ui::Tester {
+  let t = desk_viewer_three()
+  t.advance(ui::input_step_ms)
+  t.wheel_phase(640.0, 400.0, -21.0, if native { 1 } else { 0 }, dx=direction * 22.0)
+  t.draw()
+  if sfbase::pv_strip.wheel.state != .Paging || viewed_name() != "对照草图.png" {
+    panic("expected a horizontal sweep short of a page turn")
+  }
+  let next = t.time() + 7.0 * ui::input_step_ms
+  t.click(.Button, label=sf::t("web-main.annotate.image"))
+  if !sfbase::marking.on { panic("did not enter marking") }
+  t.run_for(3.0 * ui::input_step_ms)
+  t.key(ui::key_escape)
+  t.move_to(640.0, 400.0)
+  if sfbase::marking.on || viewed_name() != "对照草图.png" || t.time() > next {
+    panic("expected Escape to leave marking on the first picture")
+  }
+  t.run_for(next - t.time())
+  for d in [19.0, 18.0, 17.0, 16.0, 15.0, 14.0] {
+    t.wheel_phase(640.0, 400.0, -d - 1.0, if native { 3 } else { 0 }, dx=direction * d)
+    t.advance(ui::input_step_ms)
+  }
+  t
+}
+
+///|
+test "viewer on the tree, marking: a diagonal web sweep cannot close the viewer after Escape" {
+  let t = diagonal_through_marking(false, 1.0)
+  t.run_for(sfbase::wheel_rest_ms + ui::move_most_ms)
+  if viewed_name() == "" { panic("web momentum closed the viewer") }
+  if viewed_name() != "对照草图.png" { panic("web momentum turned the page to \{viewed_name()}") }
+}
+
+///|
+test "viewer on the tree, marking: a diagonal native sweep cannot close the viewer after Escape" {
+  let t = diagonal_through_marking(true, 1.0)
+  t.run_for(sfbase::wheel_rest_ms + ui::move_most_ms)
+  if viewed_name() == "" { panic("native momentum closed the viewer") }
+  if viewed_name() != "对照草图.png" { panic("native momentum turned the page to \{viewed_name()}") }
+}
+
+///|
+fn sweep_again_after_marking(t : ui::Tester, phase : Int, dx : Double) -> Unit {
+  if viewed_name() != "对照草图.png" { panic("before the new sweep, got '\{viewed_name()}'") }
+  for _ in 0..<6 {
+    t.wheel_phase(640.0, 400.0, 0.0, phase, dx=dx)
+    t.advance(ui::input_step_ms)
+  }
+  t.run_for(sfbase::wheel_rest_ms + ui::move_most_ms)
+  if viewed_name() != "界面草图.png" { panic("after the new sweep, got '\{viewed_name()}'") }
+}
+
+///|
+test "viewer on the tree, marking: a diagonal web sweep allows another sweep without a pause" {
+  sweep_again_after_marking(diagonal_through_marking(false, 1.0), 0, 28.0)
+}
+
+///|
+test "viewer on the tree, marking: a diagonal native sweep allows fingers down during momentum" {
+  sweep_again_after_marking(diagonal_through_marking(true, 1.0), 1, 14.0)
+}
+
+///|
+test "viewer on the tree, marking: a diagonal web sweep allows a reversal at the same speed" {
+  sweep_again_after_marking(diagonal_through_marking(false, -1.0), 0, 14.0)
 }
