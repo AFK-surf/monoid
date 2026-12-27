@@ -121,6 +121,9 @@ let on_shown : signals::Ref[Option[(Double) -> Unit]] = signals::ref_new(Option:
 // monoid-process-global: all windows share the core connection and its network wake
 let on_network : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
 
+// monoid-process-global: all windows share the app's image caches trimmed on memory warnings
+let on_memory_warning : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+
 // origin: app_frame.mbt:354:1:29:29
 let attention : Attention = Attention::{
   told: false,

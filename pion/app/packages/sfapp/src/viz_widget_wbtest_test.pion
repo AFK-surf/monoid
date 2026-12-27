@@ -508,3 +508,58 @@ test "short of memory, the core is told to let go of what it can make again, onc
   t.frame()
   if !(named(calls, "client.memoryWarning").length() == 2) { panic("each warning told") }
 }
+
+///|
+test "memory warning trims idle src.images and calls on_memory_warning, ignoring non-warnings" {
+  new_run()
+  let src = sffixture::fixture("home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/viz_widget_wbtest_test.pion:515@stillfail")
+  t.run_for(ui::move_most_ms)
+  let done : collections::OrderedMap[String, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = collections::ordered_map_new()
+  let get = fn(id : String) { src.images.get("st", id, "mem:ci-mw/" + id, fn(_, d) { done.set(id, d) }) }
+  get("idle") |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "idle")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(collections::bytes_make(40, 1.to_byte())))))
+  get("watched") |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "watched")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(collections::bytes_make(40, 1.to_byte())))))
+  let stop = signals::effect(fn() { src.images.held_told("watched") |> ignore }, loc="src/sfapp/viz_widget_wbtest_test.pion:527@stillfail")
+  let hook_calls = signals::ref_new(0)
+  sfbase::set_on_memory_warning(Some(fn() { hook_calls.v += 1 }))
+  for said in ["{\"memory_warning\":false}", "{\"memory_warning\":", "{\"memory_warning\":\"true\"}", "{}"] {
+    t.post(hostapi::system_channel, said)
+    t.frame()
+    if !(hook_calls.v == 0 && ui::has_image("mem:ci-mw/idle")) { panic("trimmed by " + said) }
+  }
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  t.frame()
+  if !(hook_calls.v == 1) { panic("on_memory_warning hook called once") }
+  if ui::has_image("mem:ci-mw/idle") { panic("idle src image evicted") }
+  if !(ui::has_image("mem:ci-mw/watched")) { panic("watched src image kept") }
+  stop()
+  src.images.trim_idle()
+  sfbase::set_on_memory_warning(None)
+  t.dispose()
+
+  // read_only source still runs local trims and on_memory_warning while skipping client.memoryWarning
+  new_run()
+  let ro_calls : Array[String] = []
+  let base = sffixture::fixture("home")
+  let ro_src : sfbase::Source = sfbase::Source::{ ..base, read_only: true, call: fn(name, params, done) {
+    ro_calls.push(name)
+    (base.call)(name, params, done)
+  } }
+  let t2 = ui::Tester::new(fn(c) { view(c, ro_src) }, tree=app_tree(ro_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/viz_widget_wbtest_test.pion:547@stillfail")
+  t2.run_for(ui::move_most_ms)
+  let ro_done : collections::OrderedMap[String, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = collections::ordered_map_new()
+  ro_src.images.get("st", "ro-idle", "mem:ci-mw/ro-idle", fn(_, d) { ro_done.set("ro-idle", d) }) |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(ro_done, "ro-idle")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(collections::bytes_make(40, 1.to_byte())))))
+  let ro_hook = signals::ref_new(0)
+  sfbase::set_on_memory_warning(Some(fn() { ro_hook.v += 1 }))
+  t2.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  t2.frame()
+  if !(ro_hook.v == 1) { panic("read_only still invokes on_memory_warning") }
+  if ui::has_image("mem:ci-mw/ro-idle") { panic("read_only still trims idle src images") }
+  if ro_calls.contains("client.memoryWarning") { panic("read_only must skip client.memoryWarning") }
+  ro_src.images.trim_idle()
+  sfbase::set_on_memory_warning(None)
+  t2.dispose()
+}

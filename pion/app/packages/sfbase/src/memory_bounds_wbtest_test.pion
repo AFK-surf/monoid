@@ -383,3 +383,309 @@ test "chat_images_default_budget scales desktop up to 256 MiB and set_budget tri
   if ui::has_image("mem:ci/a") { panic("oldest unwatched evicted after lowering budget") }
   if !(ui::has_image("mem:ci/b") && images.total.v == 60) { panic("newest kept after lowering budget") }
 }
+
+///|
+test "ChatImages::trim_idle evicts unwatched entries, keeps watched and shown previews, preserves budget, and refetches" {
+  bounds_run()
+  let images = ChatImages::new(budget=200)
+  let asked : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let done : collections::OrderedMap[String, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = collections::ordered_map_new()
+  let get = fn(id : String) {
+    images.get("st", id, "mem:ci/" + id, fn(_, d) {
+      asked.set(id, collections::ordered_map_get_mapkey(asked, id).unwrap_or(0) + 1)
+      done.set(id, d)
+    })
+  }
+  get("idle") |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "idle")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(50)))))
+  get("watched_told") |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "watched_told")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(40)))))
+  get("watched_coming") |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "watched_coming")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(30)))))
+  let pv_key = "mem:preview/st/k//w/open.png"
+  ui::add_image(pv_key, bounds_bytes(60))
+  images.whole("pv_open", pv_key, size=60)
+  let v = new_viewer("st", "k", bounds_attachment("open.png"), Option::None, .NoSteps)
+  v.image = pv_key
+  viewer.set(Some(v))
+  let stop_told = signals::effect(fn() { images.held_told("watched_told") |> ignore }, loc="src/sfbase/memory_bounds_wbtest_test.pion:405@stillfail")
+  let stop_coming = signals::effect(fn() { images.coming_told("watched_coming") |> ignore }, loc="src/sfbase/memory_bounds_wbtest_test.pion:406@stillfail")
+  if !(images.total.v == 180) { panic("total before trim_idle") }
+  images.trim_idle()
+  if ui::has_image("mem:ci/idle") { panic("idle image must be evicted") }
+  if !(collections::ordered_map_get_mapkey(images.keys, "idle") is Option::None) { panic("idle key removed") }
+  if !(ui::has_image("mem:ci/watched_told")) { panic("told-watched image kept") }
+  if !(ui::has_image("mem:ci/watched_coming")) { panic("coming-watched image kept") }
+  if !(collections::ordered_map_get_mapkey(images.keys, "pv_open") is Option::None) { panic("unwatched chat entry for preview removed") }
+  if !(collections::ordered_map_get_mapkey(whole_given, pv_key) is Option::None) { panic("whole_given decremented") }
+  if !(ui::has_image(pv_key)) { panic("preview shown in open viewer must stay") }
+  if !(images.total.v == 70) { panic("total matches remaining watched bytes: \{images.total.v}") }
+  if !(images.budget == 200) { panic("budget must stay unchanged") }
+  // Second trim_idle with only watched entries exits cleanly without looping
+  images.trim_idle()
+  if !(images.total.v == 70 && ui::has_image("mem:ci/watched_told") && ui::has_image("mem:ci/watched_coming")) { panic("watched entries remain after second trim_idle") }
+  // Evicted idle image refetches from core when requested again
+  if !(get("idle") == "") { panic("evicted idle image refetches") }
+  if !(collections::opt_unwrap(collections::ordered_map_get_mapkey(asked, "idle")) == 2) { panic("idle asked twice") }
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "idle")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(50)))))
+  if !(ui::has_image("mem:ci/idle") && images.total.v == 120) { panic("idle restored after refetch") }
+  // Unwatching allows trim_idle to evict all remaining entries down to 0
+  stop_told()
+  stop_coming()
+  images.trim_idle()
+  if !(images.total.v == 0) { panic("total reaches zero once unwatched") }
+  if ui::has_image("mem:ci/idle") || ui::has_image("mem:ci/watched_told") || ui::has_image("mem:ci/watched_coming") { panic("all unwatched evicted") }
+  // Closing viewer releases the preview image once nothing shows it
+  close_now()
+  if ui::has_image(pv_key) { panic("preview released after viewer closes") }
+}
+
+///|
+test "preview handed to ChatImages and leaving on strip is queued in pv_previews_gone on trim_idle and freed on close or strip clear" {
+  // (1) freed on close_now()
+  bounds_run()
+  let files = [bounds_drive("a.png"), bounds_drive("b.png")]
+  let src = made_source()
+  let v = new_viewer("st", "", drive_attachment(files[0]), Some(files[0]), .InFolder(files))
+  let key = v.image_name()
+  v.image = key
+  v.zoom.boxed(400.0, 300.0, at=0.0)
+  v.zoom.natural(10.0, 10.0, at=0.0)
+  viewer.set(Some(v))
+  let stepped = signals::ref_new(false)
+  let t = ui::Tester::new(fn(c) {
+    if !stepped.v {
+      stepped.v = true
+      v.go(c, src, 1, 0.0)
+    }
+  }, w=400.0, h=300.0, loc="src/sfbase/memory_bounds_wbtest_test.pion:455@stillfail")
+  ui::add_image(key, bounds_bytes(60))
+  src.images.whole("pv_leave", key, size=60)
+  t.draw()
+  if !(collections::opt_map(pv_strip.leaving, fn(l) { l.picture }) == Some(key)) { panic("leaving holds preview key") }
+  // whole_given still holds key until trim_idle drops ChatImages entry
+  pv_previews_gone.clear()
+  src.images.trim_idle()
+  if !(collections::ordered_map_get_mapkey(whole_given, key) is Option::None) { panic("whole_given released") }
+  if !(ui::has_image(key)) { panic("preview kept while strip slides it out") }
+  if !(pv_previews_gone.contains(key)) { panic("preview queued in pv_previews_gone") }
+  close_now()
+  if ui::has_image(key) { panic("preview freed on close_now") }
+  if !(pv_previews_gone.is_empty()) { panic("pv_previews_gone emptied on close_now") }
+  t.dispose()
+
+  // (2) freed when strip leaving is cleared via clear_strip_leaving() without closing viewer
+  bounds_run()
+  let v2 = new_viewer("st", "", drive_attachment(files[0]), Some(files[0]), .InFolder(files))
+  let key2 = v2.image_name()
+  v2.image = key2
+  v2.zoom.boxed(400.0, 300.0, at=0.0)
+  v2.zoom.natural(10.0, 10.0, at=0.0)
+  viewer.set(Some(v2))
+  let stepped2 = signals::ref_new(false)
+  let t2 = ui::Tester::new(fn(c) {
+    if !stepped2.v {
+      stepped2.v = true
+      v2.go(c, src, 1, 0.0)
+    }
+  }, w=400.0, h=300.0, loc="src/sfbase/memory_bounds_wbtest_test.pion:483@stillfail")
+  ui::add_image(key2, bounds_bytes(60))
+  src.images.whole("pv_leave2", key2, size=60)
+  t2.draw()
+  pv_previews_gone.clear()
+  src.images.trim_idle()
+  if !(ui::has_image(key2) && pv_previews_gone.contains(key2)) { panic("preview2 kept and queued while leaving") }
+  clear_strip_leaving()
+  if ui::has_image(key2) { panic("preview2 freed on clear_strip_leaving") }
+  if pv_previews_gone.contains(key2) { panic("preview2 removed from pv_previews_gone") }
+  close_now()
+  t2.dispose()
+}
+
+///|
+test "ChatImages::trim_idle skips non-preview thumbnail held in pv_strip.leaving until strip closes" {
+  bounds_run()
+  let images = ChatImages::new(budget=200)
+  let thumb = "mem:ci/leave-thumb"
+  let done : collections::OrderedMap[String, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = collections::ordered_map_new()
+  images.get("st", "t1", thumb, fn(_, d) { done.set("t1", d) }) |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "t1")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(50)))))
+  pv_strip.leaving = Some(Leaving::{ picture: thumb, x: 0.0, y: 0.0, w: 100.0, h: 100.0, dir: 1, width: 120.0 })
+  images.trim_idle()
+  if !(ui::has_image(thumb) && images.total.v == 50) { panic("thumbnail kept while strip slides it out") }
+  clear_strip_leaving()
+  images.trim_idle()
+  if ui::has_image(thumb) || images.total.v != 0 { panic("thumbnail evicted after strip cleared") }
+}
+
+///|
+test "ChatImages ignores stale in-flight get callbacks after whole takeover, trim_idle, and refetch" {
+  bounds_run()
+  let images = ChatImages::new(budget=200)
+  let progress_cbs : Array[(codec::Json) -> Unit] = []
+  let done_cbs : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+  let get = fn(id : String) {
+    images.get("st", id, "mem:ci/" + id, fn(p, d) {
+      progress_cbs.push(p)
+      done_cbs.push(d)
+    })
+  }
+  get("pic") |> ignore
+  if !(progress_cbs.length() == 1 && done_cbs.length() == 1) { panic("first get started") }
+  let pv_key = "mem:preview/st/k//w/pic.png"
+  ui::add_image(pv_key, bounds_bytes(60))
+  images.whole("pic", pv_key, size=60)
+  images.trim_idle()
+  if !(collections::ordered_map_get_mapkey(images.keys, "pic") is Option::None && images.total.v == 0) { panic("evicted after whole") }
+  // Stale progress, Ok, and Err from first get do nothing
+  (progress_cbs[0])(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(10.0, Option::None))])))
+  if !(images.coming("pic") is Option::None) { panic("stale progress ignored") }
+  (done_cbs[0])(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(30)))))
+  if ui::has_image("mem:ci/pic") || images.total.v != 0 || !(collections::ordered_map_get_mapkey(images.keys, "pic") is Option::None) {
+    panic("stale Ok ignored")
+  }
+  (done_cbs[0])(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("net"))]))))
+  if !(collections::ordered_map_get_mapkey(images.keys, "pic") is Option::None) { panic("stale Err ignored") }
+  // Start a second get; stale callbacks from the first must not disturb the second
+  get("pic") |> ignore
+  if !(done_cbs.length() == 2) { panic("second get started") }
+  (progress_cbs[0])(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(5.0, Option::None))])))
+  if !(images.coming("pic") is Option::None) { panic("stale progress does not pollute second get") }
+  (done_cbs[0])(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("net"))]))))
+  if !(collections::ordered_map_get_mapkey(images.keys, "pic") == Some("")) { panic("stale Err does not fail second get") }
+  (done_cbs[1])(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(25)))))
+  if !(ui::has_image("mem:ci/pic") && images.total.v == 25) { panic("second get completes normally") }
+  images.trim_idle()
+  if ui::has_image("mem:ci/pic") || images.total.v != 0 { panic("cleaned up mem:ci/pic") }
+}
+
+///|
+test "ChatImages::trim_idle evicts 0-byte whole entries and decrements whole_given" {
+  bounds_run()
+  let images = ChatImages::new(budget=200)
+  let pv_key = "mem:preview/st/k//w/zero.png"
+  ui::add_image(pv_key, bounds_bytes(10))
+  images.whole("zero", pv_key)
+  if !(images.total.v == 0 && collections::ordered_map_get_mapkey(whole_given, pv_key) == Some(1)) { panic("zero-byte whole recorded") }
+  images.trim_idle()
+  if !(collections::ordered_map_get_mapkey(images.keys, "zero") is Option::None) { panic("zero-byte whole removed from keys") }
+  if !(collections::ordered_map_get_mapkey(whole_given, pv_key) is Option::None) { panic("zero-byte whole decremented whole_given") }
+  if ui::has_image(pv_key) { panic("zero-byte whole image forgotten") }
+}
+
+///|
+test "drop_preview_image keeps live whole image after ChatImages::trim_idle releases whole_given" {
+  bounds_run()
+  let images = ChatImages::new(budget=200)
+  let p_key = "mem:preview-p/st/k//w/live.png"
+  let k_key = "mem:preview/st/k//w/live.png"
+  ui::add_image(p_key, bounds_bytes(20))
+  ui::add_image(k_key, bounds_bytes(60))
+  let v = new_viewer("st", "k", bounds_attachment("live.png"), Option::None, .NoSteps)
+  v.preview_image = p_key
+  v.image = k_key
+  viewer.set(Some(v))
+  images.whole("live", k_key, size=60)
+  pv_previews_gone.clear()
+  images.trim_idle()
+  if !(collections::ordered_map_get_mapkey(whole_given, k_key) is Option::None) { panic("whole_given cleared") }
+  if !(ui::has_image(k_key)) { panic("live whole image kept after trim_idle") }
+  if pv_previews_gone.contains(k_key) { panic("owned whole image must not enter pv_previews_gone") }
+  v.drop_preview_image()
+  if ui::has_image(p_key) { panic("preview image dropped") }
+  if !(ui::has_image(k_key)) { panic("live whole image must stay after drop_preview_image") }
+  if !(pv_previews_gone.is_empty()) { panic("pv_previews_gone stays empty") }
+  close_now()
+  if ui::has_image(k_key) { panic("whole image freed on close_now") }
+}
+
+///|
+test "viewer_from_tab preserves whole image after ChatImages::trim_idle and retains pre-queued key" {
+  bounds_run()
+  let images = ChatImages::new(budget=200)
+  let k_key = "mem:preview/st/k//w/tab.png"
+  let other_key = "mem:preview/st/k//w/other-near.png"
+  ui::add_image(k_key, bounds_bytes(60))
+  ui::add_image(other_key, bounds_bytes(40))
+  let chat = ChatRef::{ station: "st", session: "s-tab", title: "t", station_name: "Willow" }
+  let f = TabFull::{ chat: chat, tab: "t1" }
+  let tab_v = new_viewer("st", "k", bounds_attachment("tab.png"), Option::None, .NoSteps)
+  tab_v.image = k_key
+  let near_shared = new_viewer("st", "k", bounds_attachment("tab.png"), Option::None, .NoSteps)
+  near_shared.image = k_key
+  let near_other = new_viewer("st", "k", bounds_attachment("other-near.png"), Option::None, .NoSteps)
+  near_other.image = other_key
+  let near : collections::OrderedMap[String, Viewer] = collections::ordered_map_new()
+  near.set("shared", near_shared)
+  near.set("other", near_other)
+  let id = tab_viewer_id("st:s-tab", "t1")
+  tab_viewers.set(id, TabViewer::{ viewer: tab_v, owner: "", ws: "", drawn: 0, closing: false, goes_on: false, near: near })
+  images.whole("tab", k_key, size=60)
+  images.whole("other-near", other_key, size=40)
+  pv_previews_gone.clear()
+  images.trim_idle()
+  if !(collections::ordered_map_get_mapkey(whole_given, k_key) is Option::None) { panic("whole_given cleared for tab viewer") }
+  if !(collections::ordered_map_get_mapkey(whole_given, other_key) is Option::None) { panic("whole_given cleared for near viewer") }
+  if pv_previews_gone.contains(k_key) || pv_previews_gone.contains(other_key) { panic("tab-owned whole images must not enter pv_previews_gone") }
+  if !(ui::has_image(k_key) && ui::has_image(other_key)) { panic("tab-owned whole images kept") }
+  // Also simulate a pre-queued key in pv_previews_gone to verify pv_previews_retain during hand_to
+  pv_previews_gone.push(k_key)
+  if !(viewer_from_tab(f, display_in.v)) { panic("viewer_from_tab succeeded") }
+  if ui::has_image(other_key) { panic("unshared neighbor image must be freed on viewer_from_tab") }
+  if !(ui::has_image(k_key)) { panic("whole image must survive release_near + hand_to + was.let_go + close_now") }
+  if pv_previews_gone.contains(k_key) { panic("retained key removed from pv_previews_gone") }
+  close_now()
+  if ui::has_image(k_key) { panic("whole image freed when main window viewer closes") }
+}
+
+///|
+test "tab_viewer_let_go releases detached t.near neighbors while preserving keys shared with main viewer" {
+  // (1) unshared main + near images both freed on tab_viewer_let_go after trim_idle
+  bounds_run()
+  let images = ChatImages::new(budget=200)
+  let main_key = "mem:preview/st/k//w/main-tab.png"
+  let near_key = "mem:preview/st/k//w/near-tab.png"
+  ui::add_image(main_key, bounds_bytes(50))
+  ui::add_image(near_key, bounds_bytes(60))
+  let tab_v = new_viewer("st", "k", bounds_attachment("main-tab.png"), Option::None, .NoSteps)
+  tab_v.image = main_key
+  let near_v = new_viewer("st", "k", bounds_attachment("near-tab.png"), Option::None, .NoSteps)
+  near_v.image = near_key
+  let near : collections::OrderedMap[String, Viewer] = collections::ordered_map_new()
+  near.set("n1", near_v)
+  let id = tab_viewer_id("st:s-drop", "t1")
+  tab_viewers.set(id, TabViewer::{ viewer: tab_v, owner: "", ws: "", drawn: 0, closing: false, goes_on: false, near: near })
+  images.whole("near", near_key, size=60)
+  pv_previews_gone.clear()
+  images.trim_idle()
+  if !(collections::ordered_map_get_mapkey(whole_given, near_key) is Option::None) { panic("whole_given cleared for near") }
+  if !(ui::has_image(near_key) && ui::has_image(main_key)) { panic("both kept while tab viewer is live") }
+  tab_viewer_let_go("st:s-drop", "t1")
+  if ui::has_image(near_key) { panic("near image freed on tab_viewer_let_go") }
+  if ui::has_image(main_key) { panic("main image freed on tab_viewer_let_go") }
+  if !(pv_previews_gone.is_empty()) { panic("pv_previews_gone empty after tab_viewer_let_go") }
+
+  // (2) when main window viewer also holds near_key, tab_viewer_let_go keeps it until close_now
+  bounds_run()
+  let images2 = ChatImages::new(budget=200)
+  ui::add_image(main_key, bounds_bytes(50))
+  ui::add_image(near_key, bounds_bytes(60))
+  let win_v = new_viewer("st", "k", bounds_attachment("near-tab.png"), Option::None, .NoSteps)
+  win_v.image = near_key
+  viewer.set(Some(win_v))
+  let tab_v2 = new_viewer("st", "k", bounds_attachment("main-tab.png"), Option::None, .NoSteps)
+  tab_v2.image = main_key
+  let near_v2 = new_viewer("st", "k", bounds_attachment("near-tab.png"), Option::None, .NoSteps)
+  near_v2.image = near_key
+  let near2 : collections::OrderedMap[String, Viewer] = collections::ordered_map_new()
+  near2.set("n2", near_v2)
+  let id2 = tab_viewer_id("st:s-drop2", "t2")
+  tab_viewers.set(id2, TabViewer::{ viewer: tab_v2, owner: "", ws: "", drawn: 0, closing: false, goes_on: false, near: near2 })
+  images2.whole("near2", near_key, size=60)
+  images2.trim_idle()
+  tab_viewer_let_go("st:s-drop2", "t2")
+  if ui::has_image(main_key) { panic("unshared main image freed") }
+  if !(ui::has_image(near_key)) { panic("shared near image kept for main window viewer") }
+  close_now()
+  if ui::has_image(near_key) { panic("shared near image freed after close_now") }
+}

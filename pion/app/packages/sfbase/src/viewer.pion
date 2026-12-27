@@ -886,7 +886,7 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
       Some(prev) => {
         close_viewer_info()
         marks_leave()
-        pv_strip.leaving = Option::None
+        clear_strip_leaving()
         pv_strip.way.put(0.0, loc="src/sfbase/viewer.pion@stillfail")
         pv_strip.wheel.reset()
         leaving_done()
@@ -902,7 +902,7 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
     close_now()
   }
   if !chat_display() { tab_players_pause() }
-  pv_strip.leaving = Option::None
+  clear_strip_leaving()
   let v = new_viewer(station, key, a, drive, steps, named=named, at=at)
   v.drive_serial = drive_serial
   // (from its start too, where that is where it was asked from: a tab's 全屏 at 0:00)
@@ -1371,6 +1371,7 @@ pub fn close_now() -> Unit {
   }
   pv_under.set(Option::None)
   leaving_done()
+  pv_previews_sweep()
 }
 
 ///|
@@ -1466,12 +1467,14 @@ fn Viewer::drop_preview_image(self : Viewer) -> Unit {
     self.preview_image = ""
     if is_preview_image_key(key) && !whole_given_shown(key) {
       if preview_shown(key, but=self) {
-        pv_previews_gone.push(key)
+        if !pv_previews_gone.contains(key) {
+          pv_previews_gone.push(key)
+        }
       } else {
         ui::forget_image(key)
       }
     }
-    pv_previews_sweep(but=self)
+    pv_previews_sweep()
   }
 }
 
@@ -1480,6 +1483,35 @@ fn Viewer::drop_preview_image(self : Viewer) -> Unit {
 /// nothing does (pv_previews_sweep).
 // kept across runs: emptied by file_viewer_reset
 // moved to 00_init_order.pion: pv_previews_gone
+
+///|
+/// Remove `key` from `pv_previews_gone` when ownership transfers to a live viewer before a sweep runs.
+fn pv_previews_retain(key : String) -> Unit {
+  if key == "" || pv_previews_gone.is_empty() {
+    return
+  }
+  let still : Array[String] = []
+  for k in pv_previews_gone {
+    if k != key {
+      still.push(k)
+    }
+  }
+  if still.length() != pv_previews_gone.length() {
+    pv_previews_gone.clear()
+    for k in still {
+      pv_previews_gone.push(k)
+    }
+  }
+}
+
+///|
+/// Clear the leaving strip picture and immediately sweep any preview images that were waiting on it.
+fn clear_strip_leaving() -> Unit {
+  if pv_strip.leaving is Some(_) {
+    pv_strip.leaving = Option::None
+    pv_previews_sweep()
+  }
+}
 
 ///|
 /// The whole pictures waiting to be let go of (pv_previews_gone) let go of where nothing but `but` shows them now:
@@ -1754,6 +1786,7 @@ fn viz_move_viewers(id : String, origin : String, next : Option[(String, Attachm
       Some(v) => t.viewer = v
       None => {
         tab_viewers.remove(tab)
+        t.release_near()
         tab_gone.set(tab, true)
       }
     }
@@ -3428,6 +3461,71 @@ fn Viewer::took_whole(self : Viewer, src : Source, b : Bytes) -> Unit {
 }
 
 ///|
+/// Snapshot of preview/strip image keys currently referenced across all tabs and live shells,
+/// split between keys directly owned by a live `Viewer` and keys held only transiently by transitions.
+struct PreviewShownKeys {
+  owned : Map[String, Unit]
+  transient : Map[String, Unit]
+}
+
+fn PreviewShownKeys::contains(self : PreviewShownKeys, key : String) -> Bool {
+  self.owned.contains(key) || self.transient.contains(key)
+}
+
+fn PreviewShownKeys::owned_by_viewer(self : PreviewShownKeys, key : String) -> Bool {
+  self.owned.contains(key)
+}
+
+fn PreviewShownKeys::only_transient(self : PreviewShownKeys, key : String) -> Bool {
+  !self.owned.contains(key) && self.transient.contains(key)
+}
+
+///|
+/// Collect all live viewers' owned keys (`image`, `preview_image`) and transient keys
+/// (`leaving_pic_untracked`, `pv_strip.leaving.picture`) in a single pass across tabs and shells.
+fn preview_shown_keys() -> PreviewShownKeys {
+  let owned : Map[String, Unit] = Map::new()
+  let transient : Map[String, Unit] = Map::new()
+  let record = fn(v : Option[Viewer]) {
+    match v {
+      Some(v) => {
+        if v.image != "" {
+          owned.set(v.image, ())
+        }
+        if v.preview_image != "" {
+          owned.set(v.preview_image, ())
+        }
+        let leaving = v.leaving_pic_untracked()
+        if leaving != "" {
+          transient.set(leaving, ())
+        }
+      }
+      Option::None => ()
+    }
+  }
+  { let it = collections::ordered_map_iter_lazy(tab_viewers); while true { match (it.next)() { Some((_, t)) => {
+    record(Some(t.viewer))
+    for n in t.near.values() {
+      record(Some(n))
+    }
+  }, None => break } } }
+  let _ = any_live_shell(fn() {
+    record(viewer.untracked())
+    record(pv_under.untracked())
+    record(pv_leaving.untracked())
+    { let it = collections::ordered_map_iter_lazy(pv_strip.near); while true { match (it.next)() { Some((_, n)) => {
+      record(Some(n))
+    }, None => break } } }
+    match pv_strip.leaving {
+      Some(l) if l.picture != "" => transient.set(l.picture, ())
+      _ => ()
+    }
+    false
+  }, include_chats=true)
+  PreviewShownKeys::{ owned, transient }
+}
+
+///|
 /// Whether a viewer's picture `key` (its whole picture: Viewer::image_name) is what any viewer but `but` shows or leaves
 /// with (the one open, the one going, one beside a chat, those read ahead beside them, the one the strip slides out).
 fn preview_shown(key : String, but? : Viewer) -> Bool {
@@ -3721,7 +3819,7 @@ pub fn Viewer::drag_zoomed(self : Viewer, z : motion::Zoom, strip : motion::Way,
     self.past_x = past_x
     if !self.swiping {
       self.swiping = true
-      pv_strip.leaving = Option::None
+      clear_strip_leaving()
     }
     strip.put(strip.value_at(at) + left * give(left), loc="src/sfbase/viewer.pion@stillfail")
   } else {

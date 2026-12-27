@@ -25,6 +25,12 @@ pub fn set_on_network(f : Option[() -> Unit]) -> Unit {
 }
 
 ///|
+/// Run when the system reports a memory warning, to trim idle app-level image caches.
+pub fn set_on_memory_warning(f : Option[() -> Unit]) -> Unit {
+  on_memory_warning.v = f
+}
+
+///|
 /// The words' language as the core says it (its prefs' `lang`: as chosen, else the device's), I18n.kt's follow, and the
 /// product they name (its `product`): told
 /// each frame (appearance) and as the app's tree is made, before any page of nodes says a word.
@@ -806,6 +812,13 @@ fn system_said(json : String) -> Unit {
     // (iOS, short of memory: what is on screen goes on; the core lets go of what it can make again, told below)
     if collections::ordered_map_get_mapkey(m, "memory_warning") is Some(codec::Json::True) {
       viz_widget_release_idle(false)
+      if attention.src is Some(s) {
+        s.images.trim_idle()
+      }
+      if on_memory_warning.v is Some(f) {
+        f()
+      }
+      pv_previews_sweep()
       short_of_memory = true
     }
   }
