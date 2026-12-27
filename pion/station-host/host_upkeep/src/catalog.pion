@@ -58,6 +58,7 @@ struct Catalog {
   mut plain : Bytes
   mut deferred_delete : Option[CatalogDeferredDelete]
   mut deferred_superseded : Bool
+  mut drained_previous_pin : String
   mut forbid_remote_leaf_reads : Bool
   last_stats : CatalogCommitStats
 }
@@ -237,7 +238,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
     committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false,
     allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, snapshot:false, snap_base:Map::new(), attachment_budget:8388608,
     pending:Map::new(), opened:Map::new(), opened_used:Map::new(), opened_tick:0L, opened_seeded:false, opened_replay_slot:"",
-    frame:"", plain:Bytes::new(0), deferred_delete:None, deferred_superseded:false, forbid_remote_leaf_reads:false,
+    frame:"", plain:Bytes::new(0), deferred_delete:None, deferred_superseded:false, drained_previous_pin:"", forbid_remote_leaf_reads:false,
     last_stats:CatalogCommitStats::new(),
   }
   let root = match state { Some(s) => s.root; None => None }
@@ -685,17 +686,13 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   if self.closed { return Err(catalog_bad) }
   let t_commit0 = clock_monotonic_us() / 1000L
   (a.check)()?
+  let unconf_prev = self.unconfirmed_previous(state.pin.hash)
+  self.check_deferred_previous_cap(defer_delete, unconf_prev, t_commit0)?
   self.flush_bundles(if now >= 0L { now } else if events.length() > 0 { events[0].deleted_at } else { self.client.catalog_time() }, archive_releases=archive_releases)?
   for k in self.allocated.keys() { if !self.live_object(k) { return Err(catalog_bad) } }
+  self.check_deferred_previous_cap(defer_delete, unconf_prev, t_commit0)?
   self.closed = true
-  let t_del_prev0 = clock_monotonic_us() / 1000L
-  let del_prev_res = self.delete_retired(state, catalog_unconfirmed_previous(self.client.target, self.ws, self.origin, state.pin.hash, self.previous))
-  let del_prev_ms = clock_monotonic_us() / 1000L - t_del_prev0
-  if del_prev_res.is_err() {
-    self.last_stats.delete_ms = del_prev_ms
-    self.last_stats.commit_ms = clock_monotonic_us() / 1000L - t_commit0
-  }
-  del_prev_res?
+  let del_prev_ms = self.settle_unconfirmed_previous(state, unconf_prev, defer_delete, t_commit0)?
   let mut root = state.root
   if self.root_dirty || self.dirty.length() > 0 || self.retired.length() > 0 {
     let t_pages0 = clock_monotonic_us() / 1000L
@@ -773,8 +770,11 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
     self.last_stats.delete_ms = del_prev_ms
   } else {
     let t_del0 = clock_monotonic_us() / 1000L
-    self.delete_retired(published[0],self.retired.keys())?
+    let retired_keys = self.retired.keys()
+    let del_seq = catalog_alloc_confirm_seq()
+    self.delete_retired(published[0], retired_keys)?
     self.last_stats.delete_ms = del_prev_ms + (clock_monotonic_us() / 1000L - t_del0)
+    self.note_confirmed_sync(published[0].pin.hash, retired_keys, del_seq)
   }
   self.last_stats.commit_ms = clock_monotonic_us() / 1000L - t_commit0
   self.committed_hash = published[0].pin.hash

@@ -172,6 +172,7 @@ static char *local_carried(void) {
   return dir;
 }
 
+static void local_own_changed(void);
 // One look at this machine's station (station_snap.h: on a thread of its own, or an act's as it ends): its data, its
 // service, its run/station.json, release and workspace; what is being done to it is the host's own, said as it is asked
 // (sf_station_said_utf8).
@@ -184,7 +185,8 @@ static void local_probe(station_probe *out) {
   int there = g_file_test(data, G_FILE_TEST_IS_DIR) || moved, service = local_service_of(t.linux_unit);
   GString *o = g_string_new("{");
   jv run = local_json(data, "run/station.json");
-  int alive = local_alive(jnum(&run, "pid", -1));
+  double pid = jnum(&run, "pid", -1);
+  int alive = local_alive(pid);
   g_string_append_printf(o, "\"runner\":\"%s\"", !alive ? "none" : service ? "service" : "other");
   if (there || service) local_field(o, "data", data);
   if (moved) {
@@ -217,7 +219,7 @@ static void local_probe(station_probe *out) {
   if (g_file_test(own, G_FILE_TEST_IS_DIR)) g_string_append(o, ",\"bundled\":true");
   g_free(own);
   // its local door: told anew by this as it changes, handed to the core by `local_door` alone
-  char *door = alive ? station_own_door(data) : NULL, *carried = local_carried();
+  char *door = station_own_door_watched(data, alive ? (pid_t)pid : 0, local_own_changed), *carried = local_carried();
   if (door) g_string_append_printf(o, ",\"door\":\"%08x\"", station_own_door_mark(door));
   if (!door && (alive || service || station_own_can(data, carried))) door = strdup("{\"can\":true}");
   g_free(carried);

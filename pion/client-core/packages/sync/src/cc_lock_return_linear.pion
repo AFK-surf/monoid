@@ -439,6 +439,8 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
     k(Err(invalid))
     return
   }
+  self.lock_read_part(ws).signed_here.set(successor, true)
+  self.note_signed_here_lock_entry(ws, successor)
   if !return_fits(entries) {
     k(Err(lock_err("lock_too_large", i18n::tr(self.lang, "core-misc.lock.upgrade.returnTooLarge"))))
     return
@@ -544,7 +546,11 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
         ("movedReturn", base_codec::json_obj([("from", base_codec::json_str(from.genesis)), ("body", form_to_codec(body)), ("log", lock_entries_json(log))])),
       ])).to_bytes()
       for id in stations {
-        self.lock_station_ask_k(ws, id, "POST", "/lock", payload, fn(_s : StationSaid) -> Unit { () })
+        self.lock_station_ask_k(ws, id, "POST", "/lock", payload, fn(s : StationSaid) -> Unit {
+          if mv_ok(s).is_some() && self.held_genesis_of(ws) == Some(successor) {
+            self.read_lock_of_k(ws, [id], fn(_ : LockReadOut) -> Unit { () }, check_moved_return=false)
+          }
+        })
       }
     }
     let done = fn() -> Unit {
@@ -595,6 +601,7 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
       let rem = (deadline - self.rt.now()).to_int()
       // (a write that may need a read after it keeps room for that read)
       let budget = if rem > LOCK_ASKED_MS + 1000 { rem - LOCK_ASKED_MS } else { rem }
+      let refusal_rev = self.lock_read_part(ws).refusal_seq
       self.cloud_lock_req_k(sub, "POST", path, Some(req), budget, fn() -> Bool { self.lock_read_stands(rf) }, fn(step : CloudLockStep) -> Unit {
         // (an answer come after the account or the workspace went is no answer of this one's)
         if !self.lock_read_stands(rf) {
@@ -610,8 +617,8 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
               k(Err(self.gate_err()))
               return
             }
-            let waiting = WaitingReturn::{ sub: sub, held: from, head: head, entries: entries, body: Some(body), log: Some(form::Json::Arr(log)), gen: self.moved_return_gen_next(ws) }
-            match self.try_moved_return(ws, waiting) {
+            let waiting = WaitingReturn::{ sub: sub, held: from, head: head, entries: entries, body: Some(body), log: Some(form::Json::Arr(log)), gen: self.moved_return_gen_next(ws), refusal_rev: refusal_rev }
+            match self.try_moved_return(ws, waiting, sync_scrubbed=false) {
               _ => ()
             }
             if self.held_genesis_of(ws) != Some(successor) {
@@ -673,6 +680,7 @@ fn return_fits(entries : Array[form::Json]) -> Bool {
 fn ClientCore::return_read_back_k(self : ClientCore, ws : String, rf : LockReadFence, sub : String, from : LockHeadSaid, k : () -> Unit) -> Unit {
   let fence = self.lock_fence(ws, sub, by_hand=true)
   let gen = self.moved_return_gen_next(ws)
+  let refusal_rev = self.lock_read_part(ws).refusal_seq
   let deadline = self.rt.now() + LOCK_ASKED_MS.to_int64()
   self.cloud_lock_rate_limited_k(fence, "GET", workspace_lock_path(ws) + "?after=-1", None, deadline, fn(step : CloudLockStep) -> Unit {
     if !self.lock_read_stands(rf) {
@@ -731,7 +739,7 @@ fn ClientCore::return_read_back_k(self : ClientCore, ws : String, rf : LockReadF
       }
       None => (None, None)
     }
-    let waiting = WaitingReturn::{ sub: sub, held: from, head: head, entries: entries, body: body, log: log, gen: gen }
+    let waiting = WaitingReturn::{ sub: sub, held: from, head: head, entries: entries, body: body, log: log, gen: gen, refusal_rev: refusal_rev }
     match self.try_moved_return(ws, waiting) {
       MovedTry::Waiting | MovedTry::Failed(_) => {
         let p = self.lock_read_part(ws)

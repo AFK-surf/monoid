@@ -298,7 +298,10 @@ fn LiveNow::take(self : LiveNow, event : base_codec::Json, now : Int64) -> (Bool
 // The `steps` message of `key` (sessions/live.ts `LiveMessage`), its `key` beside it as a stream is told it.
 fn LiveNow::message(self : LiveNow, key : String, now : Int64) -> String {
   let phase = match self.phase {
-    Some((p, at)) => base_codec::json_obj([("phase", base_codec::json_str(p)), ("elapsedMs", base_codec::json_int64(now - at))])
+    Some((p, at)) => {
+      let elapsed = if now > at { now - at } else { 0L }
+      base_codec::json_obj([("phase", base_codec::json_str(p)), ("elapsedMs", base_codec::json_int64(elapsed))])
+    }
     None => base_codec::json_null()
   }
   base_codec::json_stringify(base_codec::json_obj([
@@ -415,5 +418,159 @@ fn MemberEvents::rates_delay(self : MemberEvents, now : Int64) -> Int64 {
   match self.prune_stale_rate_top() {
     Some((due, _)) => if due <= now { 0L } else { due - now }
     None => -1L
+  }
+}
+
+// Cap per-session steps carried in `handover.json` (most recent steps kept).
+let HANDOVER_LIVE_STEPS_MAX : Int = 64
+
+// Applies a queued live step payload to `live_now` during handover settle (without broadcasting to closing streams),
+// keeping handed-over steps aligned with what the runner already acknowledged before letting go.
+fn live_now_take_payload(live_now : Map[String, LiveNow], session : String, payload : String, at : Int64) -> Unit {
+  if checklist_of(payload).is_some() { return }
+  match base_codec::json_parse(payload) {
+    Ok(m) => {
+      if base_codec::json_get(m, "type") is Some(Str("clear")) {
+        let _ = live_now.remove(session)
+        return
+      }
+      match base_codec::json_get(m, "event") {
+        Some(event) => {
+          // Deltas only update ephemeral token rate, which is not carried across restart.
+          if live_text(event, "kind") == "delta" { return }
+          let now = match live_now.get(session) {
+            Some(n) => n
+            None => {
+              let n = live_now_new()
+              live_now.set(session, n)
+              n
+            }
+          }
+          let (going, _) = now.take(event, at)
+          if !going { let _ = live_now.remove(session) }
+        }
+        None => ()
+      }
+    }
+    Err(_) => ()
+  }
+}
+
+fn live_step_clean(item : base_codec::Json, clamp_now : Option[Int64]) -> Option[(String, base_codec::Json)] {
+  let id = match base_codec::json_get(item, "id") { Some(Str(s)) if s != "" => s; _ => return None }
+  let step = match base_codec::json_get(item, "step") { Some(Str(s)) if s != "" => s; _ => "text" }
+  let raw_at = match base_codec::json_get(item, "startedAt") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+  let started_at = match clamp_now {
+    Some(now) => if raw_at > 0L && raw_at <= now { raw_at } else { now }
+    None => if raw_at > 0L { raw_at } else { 0L }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("step", base_codec::json_str(step)),
+  ]
+  match base_codec::json_get(item, "tool") { Some(Str(t)) if t != "" => fields.push(("tool", base_codec::json_str(t))); _ => () }
+  if base_codec::json_get(item, "subagent") is Some(Bool(true)) { fields.push(("subagent", base_codec::json_bool(true))) }
+  match base_codec::json_get(item, "parent") { Some(Str(p)) if p != "" => fields.push(("parent", base_codec::json_str(p))); _ => () }
+  let input = match base_codec::json_get(item, "input") { Some(Str(s)) => sessions_jobs_live::brief_input(s); _ => "" }
+  fields.push(("input", base_codec::json_str(input)))
+  fields.push(("startedAt", base_codec::json_int64(started_at)))
+  Some((id, base_codec::json_obj(fields)))
+}
+
+// Encodes active steps and phase for `handover.json` (rate is ephemeral and omitted).
+fn LiveNow::export_handover(self : LiveNow) -> Option[base_codec::Json] {
+  let steps : Array[base_codec::Json] = []
+  let start = if self.steps.length() > HANDOVER_LIVE_STEPS_MAX { self.steps.length() - HANDOVER_LIVE_STEPS_MAX } else { 0 }
+  for i in start..<self.steps.length() {
+    match live_step_clean(self.steps[i], None) {
+      Some((_, clean)) => steps.push(clean)
+      None => ()
+    }
+  }
+  let phase_opt = match self.phase {
+    Some((p, at)) if p != "" => Some(base_codec::json_obj([("phase", base_codec::json_str(p)), ("at", base_codec::json_int64(at))]))
+    _ => None
+  }
+  if steps.length() == 0 && phase_opt.is_none() { return None }
+  let fields : Array[(String, base_codec::Json)] = []
+  if steps.length() > 0 { fields.push(("steps", base_codec::json_arr(steps))) }
+  match phase_opt { Some(ph) => fields.push(("phase", ph)); None => () }
+  Some(base_codec::json_obj(fields))
+}
+
+// Decodes and validates a session's handed-over `liveSteps` snapshot, clamping future timestamps to `now`.
+fn live_now_from_handover(j : base_codec::Json, now : Int64) -> Option[LiveNow] {
+  let steps : Array[base_codec::Json] = []
+  let seen : Map[String, Int] = Map::new()
+  match base_codec::json_get(j, "steps") {
+    Some(Arr(items)) => {
+      let start = if items.length() > HANDOVER_LIVE_STEPS_MAX { items.length() - HANDOVER_LIVE_STEPS_MAX } else { 0 }
+      for i in start..<items.length() {
+        match live_step_clean(items[i], Some(now)) {
+          Some((id, clean)) => match seen.get(id) {
+            Some(idx) => steps[idx] = clean
+            None => {
+              seen.set(id, steps.length())
+              steps.push(clean)
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let phase : Option[(String, Int64)] = match base_codec::json_get(j, "phase") {
+    Some(Obj(_)) => {
+      let ph = prop(j, "phase")
+      let name = live_text(ph, "phase")
+      if name == "" {
+        None
+      } else {
+        let raw_at = match base_codec::json_get(ph, "at") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+        let at = if raw_at > 0L && raw_at <= now { raw_at } else { now }
+        Some((name, at))
+      }
+    }
+    _ => None
+  }
+  if steps.length() == 0 && phase.is_none() { return None }
+  let ln = live_now_new()
+  ln.steps = steps
+  ln.phase = phase
+  ln.rebuild_step_index()
+  Some(ln)
+}
+
+// Handed-over running steps per session, paired with the exact turn id they belong to.
+fn handed_live_now(sessions : Array[base_codec::Json], now : Int64) -> Map[String, (String, LiveNow)] {
+  let out : Map[String, (String, LiveNow)] = Map::new()
+  for snap in sessions {
+    let key = match base_codec::json_get(snap, "key") { Some(Str(k)) if k != "" => k; _ => continue }
+    let turn_id = match base_codec::json_get(snap, "turn") {
+      Some(t) => match base_codec::json_get(t, "id") { Some(Str(id)) if id != "" => id; _ => continue }
+      None => continue
+    }
+    match base_codec::json_get(snap, "liveSteps") {
+      Some(v) if v is Obj(_) => match live_now_from_handover(v, now) {
+        Some(ln) => out.set(key, (turn_id, ln))
+        None => ()
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+// Seeds `ev.live_now` for handed-over turns actually adopted into `owner.active` (matching exact turn id).
+fn restore_handed_live_now(owner : TurnOwner, ev : MemberEvents, handed : ClaimedHandover) -> Unit {
+  for key in handed.live_now.keys() {
+    let (turn_id, ln) = handed.live_now[key]
+    match owner.active.get(key) {
+      Some(run) if !run.compact && run.turn == turn_id => {
+        if !ev.live_now.contains(key) { ev.live_now.set(key, ln) }
+      }
+      _ => ()
+    }
   }
 }

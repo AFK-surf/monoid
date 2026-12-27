@@ -1023,7 +1023,6 @@ fn deliver_pending_with(
     if apart.contains(key) { continue }
     // (a press is told of its own chat alone: another's is looked at again)
     let fails = fn(err : String) -> Unit { if pressed == "" || key == pressed { failed.push(err) } else { look_failed(owner) } }
-    if catch_up.on && places && !cap_place_taken(db, owner, key) { continue }
     // Keep incoming deliveries for the last sync. Commands too must not stop
     // a turn that is finishing here or start a compact turn on the source.
     let held = fn(why : String) -> Unit { owner.failover.spans.sends.held(key, why) }
@@ -1040,6 +1039,7 @@ fn deliver_pending_with(
       }
       continue
     }
+    if catch_up.on && places && !cap_place_taken(db, owner, key) { continue }
     if owner.failover.handoff_in_flight.contains(key) { held("handoff"); continue }
     // (what a turn given up on may have read stays: held_said.pion)
     let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => continue }
@@ -1075,7 +1075,7 @@ fn deliver_pending_with(
     // (nothing begins beside a process that may act on what it holds unread; asked again as it is over: written_held.pion)
     if running.is_none() && owner.failover.held_runners.contains(key) { continue }
     let rt = text_column(row, "runtime")
-    if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
+    if !runs_runtime(rt) { continue }
     let prof_id = text_column(row, "profile")
     let pinned = sql_db::row_val(row, "profile_pinned") is Num(n, _) && n != 0.0
     if running.is_none() {
@@ -1294,6 +1294,8 @@ fn pending_failover_started(e : SessionEngine, keyarg : base_codec::Json) -> Res
 }
 
 fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None, pressed~ : String = "") -> Result[Unit,String] {
+  // (each chat this lets go of the timer or the place of is looked after all the same: own_start.pion)
+  waits_noted(owner)
   // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
   let looked : Map[String, ClaudeLogin] = Map::new()
   // Lazily load config.json and home workspace once per pass, only when an idle session runs preturn_prepare_turn.
@@ -1430,9 +1432,12 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     step~,
     pressed~,
   ) }) }
-  look_on(s, owner, db, only_keys.is_none() && !owner.failover.catch_up.on, fn(s : Scope) -> Result[Unit, String] {
+  let given = look_on(s, owner, db, only_keys.is_none() && !owner.failover.catch_up.on, fn(s : Scope) -> Result[Unit, String] {
     if only_keys.is_some() { return give(s, None) }
     owner.inbox_changed = false
     owner.failover.catch_up.within_scope(s, fn() -> Int64 { owner.mono_ms() }, give)
   })
+  // (who gives a few chats' alone has more to do for them yet)
+  if only_keys.is_none() { waits_looked_after(db, owner) }
+  given
 }

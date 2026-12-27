@@ -1,0 +1,598 @@
+// node --test test/web-profile-split.test.ts
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { get } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+// @ts-expect-error: the profiler is plain JavaScript
+import { calibratedIds, coldIds, hits, inspect, samples, smallBranches, summarize, takeTrial } from "../pion/app/scripts/profile-web-binary.mjs";
+// @ts-expect-error: the profiler is plain JavaScript
+import { heldFixture, prepareVisit } from "../pion/app/scripts/profile-web-fixture.mjs";
+// @ts-expect-error: the profiler is plain JavaScript
+import { holdList, holdLogin, loginReady, observeReconnect, observeWasm, readProfile, replies } from "../pion/app/scripts/profile-web-probe.mjs";
+// @ts-expect-error: the profiler is plain JavaScript
+import { checkTraffic, publish, serve, settleProfile } from "../pion/app/scripts/profile-web-split.mjs";
+
+test("only stripped, optimized release input can supply a profile", () => {
+  // A valid module with one empty function. Pin the count to the code section.
+  const header = Buffer.from("0061736d01000000010401600000030201000a040102000b", "hex");
+  const custom = (name: string, value: string) => {
+    const text = Buffer.from(name + value);
+    return Buffer.concat([Buffer.from([0, text.length + 1, name.length]), text]);
+  };
+  const build = (release: boolean, wasm_opt: string) => Buffer.concat([header,
+    custom("pion.provenance", JSON.stringify({ build: { release, wasm_opt } }))]);
+  assert.throws(() => inspect(header), /provenance/);
+  assert.throws(() => inspect(build(false, "applied")), /optimized/);
+  assert.throws(() => inspect(build(true, "skipped")), /optimized/);
+  const optimized = build(true, "applied");
+  assert.deepEqual(inspect(optimized), [2]);
+  assert.throws(() => inspect(Buffer.concat([optimized, custom("name", "")])), /stripped/);
+});
+
+function profile(...ids: number[]) {
+  const p = Buffer.alloc(8 + 4 * 5);
+  p.writeBigUInt64LE(42n);
+  for (const id of ids) p.writeUInt32LE(256, 8 + 4 * id);
+  return p;
+}
+
+test("Binaryen uses a size query and a private allocation, even after memory grows", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const bytes = profile(4), trace: (bigint | number[])[] = [];
+  const result = readProfile({
+    memory,
+    __write_profile(ptr: number, size: number) {
+      trace.push([ptr, size]);
+      if (size) new Uint8Array(memory.buffer, ptr, size).set(bytes);
+      return bytes.length;
+    },
+  }, {
+    pion_ptr_alloc(n: bigint) { trace.push(n); memory.grow(1); return 65536n; },
+    pion_ptr_free(p: bigint) { trace.push(p); new Uint8Array(memory.buffer).fill(0); },
+  });
+  assert.deepEqual(trace, [[0, 0], 28n, [65536, 28], 65536n]);
+  assert.deepEqual(Buffer.from(result), bytes);
+});
+
+test("the test host ignores other Wasm modules and refuses a second profile writer", async () => {
+  const runtime = {};
+  const writer = { __write_profile() {} };
+  const host = {
+    btoa,
+    WebAssembly: {
+      instantiate: async (exports: object, _imports: object) => ({ exports }),
+      instantiateStreaming: async (exports: object, _imports: object) => ({ instance: { exports } }),
+    },
+    read(exports: object, rt: object) {
+      assert.equal(exports, writer);
+      assert.equal(rt, runtime);
+      return profile(1);
+    },
+  };
+  const take = runInNewContext(`(${observeWasm})("capture", read); takeProfile`, host) as () => string;
+  await host.WebAssembly.instantiate({ memory: {} }, {});
+  assert.throws(() => take(), /No instrumented instance/);
+  await host.WebAssembly.instantiateStreaming(writer, { pion_rt: runtime });
+  assert.deepEqual(Buffer.from(take(), "base64"), profile(1));
+  await assert.rejects(host.WebAssembly.instantiate(writer, {}), /Unexpected instrumented/);
+});
+
+test("a module ID alone, no hits and a short write cannot pass", () => {
+  for (const size of [0, 8, 17]) {
+    assert.throws(() => readProfile({ __write_profile: () => size }, {}), /size/);
+  }
+  for (const short of [true, false]) {
+    let freed = 0;
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    const runtime = { pion_ptr_alloc: () => 8n, pion_ptr_free: () => freed++ };
+    function write(p: number, size: number) {
+      if (!size) return 28;
+      new Uint8Array(memory.buffer, p, size).set(profile());
+      return short ? size - 4 : size;
+    }
+    assert.throws(() => readProfile({ memory, __write_profile: write }, runtime), short ? /Incomplete/ : /Empty/);
+    assert.equal(freed, 1);
+  }
+});
+
+test("coverage is the exact union per module, with both list timings counted once", () => {
+  assert.deepEqual(samples, ["login", "migrate", "list", "list-slow", "chat"]);
+  const input = [profile(0), profile(3), profile(1), profile(1, 2), profile(0, 2)];
+  const result = profile(0, 1, 2, 3);
+  assert.deepEqual(summarize(input, result, 5), {
+    login: { hits: 1, added: 0 }, list: { hits: 2, added: 2 }, migrate: { hits: 1, added: 1 },
+    chat: { hits: 2, added: 1 }, merged: 4, count: 5,
+  });
+  assert.throws(() => hits(result, 6), /entries/);
+  assert.throws(() => hits(profile(), 5), /Empty/);
+  assert.throws(() => summarize(input.slice(1), result, 5), /Missing visit/);
+  assert.throws(() => summarize(input, profile(0, 1, 2), 5), /union/);
+  assert.throws(() => summarize(input, profile(0, 1, 2, 3, 4), 5), /union/);
+  input[2]!.writeBigUInt64LE(43n);
+  assert.throws(() => summarize(input, result, 5), /different modules/);
+});
+
+test("follow small direct calls and tagged closures to a fixed point", () => {
+  const bodies = [
+    "(call $1)(call $1)(call $2)(call $fimport$2)(i32.const 1062)(i64.const 10)(i64.const 11)" +
+      "(i32.const 6)(i64.const 12)(i32.const 37)(i64.const 13)",
+    "(call $3)(i32.const 6)(i64.const 11)", "(call $7)", "", "(call $4)", "(call $1)", "(call $7)", "",
+  ];
+  const wat = "(elem $0 (i32.const 10) $4 $5)(elem $1 (i32.const 12) $6 $7)" +
+    bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+  const sizes = [5100, 1536, 1537, 32, 257, 1536, 1537, 200];
+  const hot = new Set([0]);
+  assert.deepEqual(smallBranches(wat, hot, sizes), [1, 3, 4, 5]);
+  assert.deepEqual([...hot], [0]);
+  assert.deepEqual(smallBranches(wat, new Set([0, 1, 4]), sizes), [3, 5]);
+  assert.deepEqual(smallBranches(wat, new Set([0, 1, 3, 4, 5]), sizes), []);
+  assert.throws(() => smallBranches("", hot, sizes), /table/);
+  assert.throws(() => smallBranches(wat, hot, [40]), /names/);
+  assert.throws(() => smallBranches(wat.replace("(call $1)", "(call $25)"), hot, sizes), /target/);
+});
+
+test("an imported table entry occupies a slot but has no definition to keep", () => {
+  const wat = "(elem $0 (i32.const 5) $1 $fimport$3 $2 $3)" +
+    "(func $0 (type $0)(i32.const 6)(i64.const 6)(i64.const 7))" +
+    "(func $1 (type $0))(func $2 (type $0))(func $3 (type $0))";
+  assert.deepEqual(smallBranches(wat, new Set([0]), [2000, 20, 100, 100]), [1, 2]);
+});
+
+test("the last function ends after its nested calls and before code-like data", () => {
+  const wat = "(elem $0 (i32.const 1) $0 $1)" +
+    "(func $0 (type $0))(func $1 (type $0))" +
+    "(func $2 (type $0)(block(nop)(call $0)))" +
+    '(data $0 (i32.const 0) "(call $1)(i32.const 6)(i64.const 2)")';
+  assert.deepEqual(smallBranches(wat, new Set([2]), [100, 100, 2000]), [0]);
+});
+
+test("a tagged pair covers both slots, never a third, an untagged pair or an oversized target", () => {
+  const bodies = [
+    "(i32.const 3174)(i64.const 7)(i64.const 8)(i64.const 9)" +
+    "(i32.const 37)(i64.const 9)(i64.const 10)(i32.const 6)(i64.const 7)(i64.const 11)",
+    "", "", "", "", "",
+  ];
+  const wat = "(elem $0 (i32.const 7) $1 $2 $3 $4 $5)" +
+    bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+  assert.deepEqual(smallBranches(wat, new Set([0]), [2500, 72, 1536, 72, 72, 1537]), [1, 2]);
+});
+
+test("only a stack closure constructor gives its second argument a table slot", () => {
+  const helper = "(param $0 i64)(param $1 i64)(param $2 i64)(result i64)" +
+    "(i64.store(i32.wrap_i64(local.get $0))(i64.const 0))" +
+    "(i64.store offset=8(i32.wrap_i64(local.get $0))(i64.const 844450699935745))" +
+    "(i64.store offset=16(i32.wrap_i64(local.get $0))(i64.const 0))" +
+    "(i64.store(i32.wrap_i64(local.tee $0(i64.add(local.get $0)(i64.const 24))))(local.get $1))" +
+    "(i64.store offset=8(i32.wrap_i64(local.get $0))(local.get $2))(local.get $0)";
+  const calls = "(call $1(local.get $7)(i64.const 10)(i64.const 12))" +
+    "(call $1(i64.extend_i32_u(i32.add(local.get $6)(i32.const 16)))(i64.const 11)(i64.const 12))" +
+    "(call $1(local.get $7)(local.get $8)(i64.const 12))(call $1(local.get $7)(i64.const 13)(local.get $8))";
+  function added(constructor: string) {
+    const wat = "(elem $0 (i32.const 10) $2 $3 $4 $5)" +
+      [calls, constructor, "", "", "", ""].map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+    return smallBranches(wat, new Set([0, 1]), [2000, 60, 512, 1536, 120, 1537]);
+  }
+  assert.deepEqual(added(helper.replace("844450699935745", "0")), []);
+  assert.deepEqual(added(helper.replace("(local.get $1)", "(local.get $2)")), []);
+  assert.deepEqual(added(helper), [2, 3]);
+});
+
+test("short table leaves are extra roots", () => {
+  const bodies = ["", "(i64.const 200)", "(call $0)", "(call_indirect (type $0))", "(call_ref $0)", "", ""];
+  const wat = "(elem $0 (i32.const 2) $1 $2 $3 $4 $5 $1)" +
+    bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+  assert.deepEqual(smallBranches(wat, new Set([0]), [100, 64, 5, 16, 5, 65, 5]), [1]);
+});
+
+test("a short table bridge must make just one call, directly to a host import", () => {
+  const call = "(call $fimport$12(f64.reinterpret_i64(local.get $1)))";
+  const bodies = ["", call, call + call, call + "(call $0)", "(call_indirect (type $0))" + call,
+    "(call_ref $0)" + call, call, "(return_call $0)", call];
+  const wat = "(elem $0 (i32.const 3) $1 $2 $3 $4 $5 $6 $7)" +
+    bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+  assert.deepEqual(smallBranches(wat, new Set([0]), [100, 64, 30, 30, 30, 30, 65, 10, 12]), [1]);
+});
+
+test("calibration skips imports and maps each actual cold hit back to the original module once", () => {
+  const symbols = ["0:fimport$0", "1:4", "2:1", "3:0", "4:3", "5:5"].join("\n");
+  const ids = coldIds(symbols, 1, new Set([2]), 6);
+  assert.deepEqual(ids, [4, 1, 0, 3, 5]);
+  const profiles = { login: null, list: profile(0, 4), "list-slow": profile(0, 2), chat: profile(3) };
+  assert.deepEqual(calibratedIds(ids, profiles), {
+    counts: { login: 0, list: 2, "list-slow": 2, chat: 1 }, extra: [0, 3, 4, 5],
+  });
+  assert.throws(() => coldIds(symbols.replace("1:4", "1:1"), 1, new Set([2]), 6), /Duplicate/);
+  assert.throws(() => coldIds(symbols, 1, new Set([0]), 6), /symbol/);
+  assert.throws(() => coldIds(symbols, 1, new Set(), 6), /Incomplete/);
+  assert.throws(() => coldIds(symbols, 0, new Set(), 6), /symbol/);
+  profiles.chat.writeBigUInt64LE(50n);
+  assert.throws(() => calibratedIds(ids, profiles), /Mixed/);
+});
+
+test("taking the trial inputs removes both symbol maps and all trial binaries", t => {
+  const dir = mkdtempSync(join(tmpdir(), "split-trial-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hot = join(dir, "core.trial.hot.wasm"), cold = join(dir, "core.trial.cold.wasm");
+  const instrumented = join(dir, "core.trial.instrumented.wasm");
+  for (const file of [hot, cold, hot + ".symbols", cold + ".symbols", instrumented]) writeFileSync(file, file);
+  const inputs = takeTrial("core", hot, cold, instrumented);
+  assert.equal(inputs["core.hot.wasm"].toString(), hot);
+  assert.equal(inputs["core.cold.wasm"].toString(), instrumented);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("cold counters use the matching primary allocator and imported memory only after a link", async () => {
+  const memory = {}, runtime = {};
+  const host = {
+    btoa, WebAssembly: { instantiate: async (exports: object, _imports: object) => ({ exports }) },
+    read(exports: { memory: object }, rt: object) {
+      assert.equal(exports.memory, memory);
+      assert.equal(rt, runtime);
+      return profile(0);
+    },
+  };
+  const take = runInNewContext(`(${observeWasm})("calibrate", read); takeProfile`, host) as () => string | null;
+  const primary = { memory, __indirect_function_table: { get() { return () => {}; } } };
+  await host.WebAssembly.instantiate(primary, { "deferred.deferred": { 1: {} }, pion_rt: runtime });
+  assert.equal(take(), null);
+  const writer = { __write_profile() {} };
+  await assert.rejects(host.WebAssembly.instantiate(writer, { primary: {} }), /cold module/);
+  await host.WebAssembly.instantiate(writer, { primary });
+  assert.deepEqual(Buffer.from(take()!, "base64"), profile(0));
+});
+
+test("the profile includes two frames and the next 250 ms before reading counters", async () => {
+  const frames: (() => void)[] = [], timers: { f: () => void; ms: number }[] = [];
+  const sample = runInNewContext(`(${settleProfile})()`, {
+    requestAnimationFrame: (f: () => void) => frames.push(f),
+    setTimeout: (f: () => void, ms: number) => timers.push({ f, ms }),
+    checkpoint: {}, performance: { now: () => 282 },
+  });
+  assert.equal(frames.length, 1);
+  frames.shift()!();
+  assert.equal(timers.length, 0);
+  frames.shift()!();
+  await Promise.resolve();
+  assert.equal(frames.length, 0);
+  assert.deepEqual(timers.map(t => t.ms), [250]);
+  timers[0]!.f();
+  assert.equal(await sample, 282);
+});
+
+test("only the second events dial completes the slow visit", async () => {
+  let now = 10;
+  const calls: [string, string[] | undefined][] = [];
+  class Socket {
+    url: string;
+    constructor(url: string, protocols?: string[]) { this.url = url; calls.push([url, protocols]); }
+  }
+  const host = { URL, WebSocket: Socket, performance: { timeOrigin: 500, now: () => now } };
+  const retry = runInNewContext(`(${observeReconnect})(); eventsRetry`, host) as Promise<number[]>;
+  const url = "wss://127.0.0.1/v1/events";
+  const protocols = ["stillfail-events"];
+  let resolved = false;
+  const ready = retry.then(value => { resolved = true; return value; });
+  assert(new host.WebSocket(url, protocols) instanceof Socket);
+  new host.WebSocket(url + "/other");
+  await Promise.resolve();
+  assert.equal(resolved, false);
+  assert.deepEqual(calls[0], [url, protocols]);
+  now += 1000;
+  new host.WebSocket(url);
+  const result = await ready;
+  new host.WebSocket(url);
+  assert.deepEqual([...result], [510, 1510]);
+  assert.equal(calls.length, 4);
+});
+
+test("a disabled or still opening sign-in button is not a checkpoint", () => {
+  const button = { innerText: "Sign in or sign up", disabled: false, getAttribute: () => null };
+  assert(loginReady(button));
+  assert(!loginReady({ ...button, disabled: true }));
+  assert(!loginReady({ ...button, getAttribute: () => "true" }));
+  assert(!loginReady({ ...button, innerText: "Opening" }));
+});
+
+test("hold only the matching auth reply, then return that reply once", async () => {
+  const worker = new EventTarget(), received: unknown[] = [];
+  const seen: { loginId?: number; openingAt?: number } = {};
+  const release = holdLogin(worker, seen);
+  worker.addEventListener("message", e => { assert(e instanceof MessageEvent); received.push(e.data); });
+  const send = (data: unknown) => worker.dispatchEvent(new MessageEvent("message", { data }));
+  const reply = { id: 7, ok: { url: "https://example.invalid/login" } };
+  seen.loginId = 7;
+  send({ id: 7, value: 1 });
+  send({ id: 8, ok: true });
+  send(reply);
+  assert.deepEqual(received, [{ id: 7, value: 1 }, { id: 8, ok: true }]);
+  await assert.rejects(release(), /Unexpected/);
+  seen.openingAt = performance.now();
+  await release();
+  assert.equal(received[2], reply);
+  await assert.rejects(release(), /Unexpected/);
+  assert.equal(received.length, 3);
+  const other = new EventTarget();
+  const late = holdLogin(other, { loginId: 9, openingAt: 0 })();
+  other.dispatchEvent(new MessageEvent("message", { data: { id: 9, error: { message: "offline" } } }));
+  await assert.rejects(late, /Missing auth.begin URL/);
+});
+
+const data = { user: { sub: "example" }, workspace: "ws", station: "ws/example", session: "chat", thread: 3,
+  title: "Notes", body: "A post in another thread", draft: "Unsent text" };
+
+test("a reopened list requires the saved workspace, language and appearance together", () => {
+  const { seen, sent, received } = replies(data, "list");
+  sent({ id: 1, subscribe: { topic: "prefs" } });
+  const prefs = { workspace: data.workspace, lang: "en", appearance: "light" };
+  for (const change of [{ workspace: "other" }, { lang: "ja" }, { appearance: "system" }]) {
+    const value = { ...prefs, ...change };
+    received({ id: 1, value });
+    assert.equal(seen.prefs, false);
+    assert.deepEqual(seen.observedPrefs, value);
+  }
+  received({ id: 1, value: prefs });
+  assert.equal(seen.prefs, true);
+});
+
+test("chat profiling waits for the matching jobs reply and a different chat", () => {
+  const { seen, sent, received } = replies(data, "chat");
+  const { station, session } = data;
+  const sub = { topic: "chatJobs", station, session, summary: true };
+  sent({ id: 1, subscribe: sub });
+  sent({ id: 2, subscribe: { ...sub, session: "other" } });
+  received({ id: 2, value: [] });
+  assert(seen.jobs && seen.summaryAt == null);
+  received({ id: 1, value: [] });
+  assert(seen.summaryAt != null);
+  seen.switchAt = performance.now();
+  seen.nextTitle = "Another";
+  const value = { title: seen.nextTitle, thread: { id: 4 } };
+  sent({ id: 3, subscribe: { topic: "chat", station, session } });
+  received({ id: 3, value });
+  assert.equal(seen.switchedAt, undefined);
+  sent({ id: 4, subscribe: { topic: "chat", station, session: "other" } });
+  received({ id: 4, value });
+  assert(seen.switchedAt >= seen.switchAt);
+});
+
+test("a stale reply, wrong chat, empty list or uncommitted edit cannot advance the visit", () => {
+  const { seen, sent, received } = replies(data);
+  const { workspace, station, title, session, user, draft, body } = data;
+  const key = station + ":" + session;
+  const watch = (id: number, topic: string, fields: object = {}) => sent({ id, subscribe: { topic, ...fields } });
+  watch(1, "accounts");
+  received({ id: 1, value: [] });
+  assert(seen.empty && !seen.signIn);
+  sent({ call: "auth.begin" });
+  assert(seen.signIn);
+  received({ id: 1, value: [user] });
+  watch(2, "prefs");
+  received({ id: 2, value: { workspace, lang: "en", appearance: "light" } });
+  assert(!seen.empty && seen.prefs && seen.account);
+  const list = { days: [{ items: [{ station, session, title }] }] };
+  watch(3, "chats", { scope: "other" });
+  received({ id: 3, value: list });
+  watch(4, "chats", { scope: workspace });
+  received({ id: 4, value: { days: [] } });
+  assert(!seen.list);
+  received({ id: 4, value: list });
+  assert(seen.list);
+  const chat = { title, thread: { id: data.thread }, elsewhere: [{ text: body }] };
+  watch(5, "chat", { station, session: "other" });
+  received({ id: 5, value: chat });
+  watch(6, "chat", { station, session });
+  sent({ id: 6, unsubscribe: true });
+  received({ id: 6, value: chat });
+  watch(7, "chat", { station, session });
+  received({ id: 7, value: { ...chat, elsewhere: [] } });
+  assert(!seen.chat);
+  received({ id: 7, value: { ...chat, thread: { id: data.thread + 1 } } });
+  assert(!seen.chat);
+  received({ id: 7, value: chat });
+  watch(8, "composer", { key });
+  received({ id: 8, value: { text: draft, ready: true } });
+  sent({ id: 9, call: "composer.text", params: { key, text: draft + "z" } });
+  received({ id: 10, ok: { contentRev: 2 } });
+  assert(seen.chat && seen.draft && !seen.edited);
+  received({ id: 9, ok: { contentRev: 2 } });
+  assert(seen.edited);
+  for (const message of [{ warmCore: true }, { call: "migrate" }]) {
+    const observer = replies(data);
+    observer.sent(message);
+    assert(observer.seen.error);
+  }
+});
+
+test("only the first visit imports the database, subsequent pages require persisted summaries", async () => {
+  const fixture = heldFixture(), state = { files: new Map(), requests: [] as string[] };
+  const values = new Map<string, string>(), tabs = new Map<string, string>(), visits: string[] = [];
+  let terminated = 0, sums = 0, imports = 0;
+  class Worker {
+    onmessage!: (event: { data: unknown }) => void;
+    postMessage: (message: { sample: string }) => void;
+    constructor(url: string) {
+      assert.equal(url, "/snapshot.mjs");
+      // Exercise the actual worker against a pool that needs exclusive locking
+      // before the first read, as when the previous core used WAL.
+      const image = state.files.get("/snapshot.sqlite");
+      const pool = {
+        importDb(_path: string, bytes: Uint8Array) {
+          imports++;
+          assert.equal(Buffer.from(bytes.subarray(0, 15)).toString(), "SQLite format 3");
+        },
+        OpfsSAHPoolDb: class {
+          locked = false;
+          rows = [720, 1600, 2, data.body, sums];
+          exec(sql: string) {
+            if (!this.locked) assert.equal(sql, "PRAGMA locking_mode = EXCLUSIVE;");
+            this.locked = true;
+          }
+          selectValue() { assert(this.locked); return this.rows.shift(); }
+          selectObject() { assert(this.locked); return { ...data, agent: "agent" }; }
+          close() {}
+        },
+        pauseVfs() {},
+      };
+      const script = state.files.get(url)[1].replace('import("/sqlite.mjs")', "sqliteModule");
+      const start = runInNewContext(script, {
+        sqliteModule: { default: () => ({ installOpfsSAHPoolVfs: () => pool }) },
+        fetch: () => ({ arrayBuffer: () => image[1] }),
+        postMessage: (result: unknown) => this.onmessage({ data: structuredClone(result) }),
+      });
+      this.postMessage = message => {
+        visits.push(message.sample);
+        assert.equal(Boolean(image), message.sample === "migrate");
+        start({ data: message });
+      };
+    }
+    terminate() { terminated++; }
+  }
+  const page = {
+    goto(url: string) { assert.equal(url, "https://127.0.0.1/seed"); },
+    evaluate(fn: () => unknown, arg: unknown) {
+      return runInNewContext(`(${fn})(arg)`, {
+        Worker, arg, navigator: { locks: { request: async (name: string, f: () => void) => { assert.equal(name, "stillfail-core"); f(); } } },
+        localStorage: { getItem: values.get.bind(values), setItem: values.set.bind(values) },
+        sessionStorage: { setItem: tabs.set.bind(tabs) },
+      });
+    },
+  };
+  const open = (sample: string) => prepareVisit(page, "https://127.0.0.1", state, sample, fixture);
+  const visit = await open("migrate");
+  assert.equal(JSON.parse(values.get("stillfail.signedIn")!)[0].sub, fixture.data.user.sub);
+  assert.equal(tabs.get("stillfail.tabWorkspace"), visit.workspace);
+  assert.deepEqual(visit.stations.map((s: { name: string }) => s.name), ["Maple", "Willow"]);
+  assert(!state.files.has("/snapshot.sqlite"));
+  await assert.rejects(open("list"), /Unfinished handover/);
+  values.clear();
+  await assert.rejects(open("list"), /persisted/);
+  sums = 7;
+  for (const sample of ["list", "list-slow", "chat"]) assert.equal((await open(sample)).sums, sums);
+  assert(!values.size);
+  assert.deepEqual(visits, ["migrate", "list", "list", "list-slow", "chat"]);
+  assert.equal(imports, 1);
+  assert.equal(terminated, visits.length);
+  state.requests.push("core.wasm");
+  await assert.rejects(open("list"), /Core ran/);
+});
+
+test("handover needs one queued account, core readiness, a matching reply and real list rows", () => {
+  const user = { ...data.user, access: "test", refresh: "test" };
+  const start = { id: 7, call: "migrate", params: { accounts: [user] } };
+  const answer = { id: 7, ok: null, conn: 1, authGen: 2 };
+  const visit = () => replies({ ...data, stations: [{ address: data.station }] }, "migrate");
+  const { sent, received, seen } = visit();
+  sent(start);
+  received({ coreReady: true });
+  received({ id: 0, auth: { global: 1 } });
+  sent({ id: 3, subscribe: { topic: "accounts" } });
+  received({ ...answer, id: 6 });
+  assert.equal(seen.migratedAt, undefined);
+  received(answer);
+  received({ id: 0, auth: { global: 2 } });
+  assert(seen.migrateAt <= seen.readyAt && seen.readyAt <= seen.migratedAt);
+  assert.equal(seen.initialAuth, 1);
+  assert.equal(seen.currentAuth, seen.authGen);
+  sent({ id: 4, subscribe: { topic: "chats", scope: data.workspace } });
+  const list = (station: string) => ({ id: 4, value: { days: [{ items: [{ station, session: data.session, title: data.title }] }] } });
+  received(list("elsewhere"));
+  assert(!seen.list);
+  received(list(data.station));
+  assert(seen.list && !seen.error);
+  sent(start);
+  assert(seen.error);
+  for (const message of [{ ...start, params: { accounts: [] } }, { warmCore: true }, { ...start, params: { accounts: [{}] } }]) {
+    const v = visit();
+    v.sent(message);
+    assert(v.seen.error);
+  }
+  for (const message of [answer, { ...answer, error: "failed" }, { id: 7, ok: null }]) {
+    const v = visit();
+    v.sent(start);
+    if (message !== answer) v.received({ coreReady: true });
+    v.received(message);
+    assert(v.seen.error && !v.seen.migratedAt);
+  }
+});
+
+test("a slow list holds the workspace, list and blank new chat across the deadline, then forwards each reply once", () => {
+  const worker = new EventTarget(), received: unknown[] = [], seen = {};
+  const pending = new Map(["workspaces", "workspace", "chats", "newChat"].map((topic, id) => [id, { topic }]));
+  let now = 40;
+  const release = runInNewContext(`(${holdList})(worker, seen, pending)`, {
+    MessageEvent, worker, seen, pending, performance: { now: () => now },
+  });
+  worker.addEventListener("message", e => { assert(e instanceof MessageEvent); received.push(e.data); });
+  const messages = [0, 1, 2, 3, 2].map(id => ({ id, value: {} }));
+  const send = (m: unknown) => worker.dispatchEvent(new MessageEvent("message", { data: m }));
+  messages.forEach(send);
+  assert.deepEqual(received, [messages[0]]);
+  now += 1000;
+  assert.throws(release, /Missed/);
+  now++;
+  release();
+  assert.deepEqual(received, messages);
+  assert.throws(release, /Missed/);
+  send(messages[2]);
+  assert.equal(received.at(-1), messages[2]);
+  assert.equal(received.length, 6);
+});
+
+test("the offline server cannot serve chat history or an early cold module", async t => {
+  const unexpected = Promise.withResolvers<Error>();
+  const state = { files: new Map(), inputs: { "core.cold.wasm": "cold" }, requests: [] as string[], release: false, fail: unexpected.resolve };
+  const server = await serve(".", state);
+  t.after(() => server.close());
+  assert.match(server.origin, /^https:\/\/127\.0\.0\.1:\d+$/);
+  function request(url: URL | string, signal?: AbortSignal) {
+    return new Promise<{ status: number | undefined; text: string }>((resolve, reject) => {
+      get(url, { ca: server.cert, signal }, res => {
+        let text = "";
+        res.on("data", chunk => { text += chunk; });
+        res.on("end", () => resolve({ status: res.statusCode, text }));
+      }).on("error", reject);
+    });
+  }
+  const url = new URL("/threads/1/entries", server.origin);
+  assert.equal((await request(url)).status, 503);
+  const cold = server.origin + "/mbui/core.cold.wasm";
+  const block = new AbortController();
+  const blocked = request(cold, block.signal).catch(() => null);
+  const error = await Promise.race([unexpected.promise, blocked]);
+  block.abort();
+  assert(error instanceof Error);
+  assert.match(error.message, /Cold request before checkpoint/);
+  assert.deepEqual(state.requests, ["core.cold.wasm"]);
+  state.release = true;
+  assert.equal((await request(cold)).text, "cold");
+});
+
+test("both cold downloads must come from one real call each and must fill every slot", () => {
+  const hot = ["core.hot.wasm", "stillfail_web.hot.wasm"];
+  const cold = ["core.cold.wasm", "stillfail_web.cold.wasm"];
+  const both = hot.concat(cold);
+  const fresh = { slots: 3, attempts: [], links: 0, resumes: 0 };
+  const linked = { slots: 3, attempts: [2], links: 1, resumes: 1, samePrimary: true, stale: 0 };
+  checkTraffic(hot, [fresh, fresh], false);
+  checkTraffic(both, [linked, linked], true);
+  assert.throws(() => checkTraffic(hot, [fresh, { ...fresh, attempts: [2] }], false), /calls/);
+  assert.throws(() => checkTraffic(both, [fresh, fresh], false), /requests/);
+  assert.throws(() => checkTraffic([...both, cold[0]], [linked, linked], true), /requests/);
+  assert.throws(() => checkTraffic(["core.wasm", hot[1]], [fresh, fresh], false), /requests/);
+  for (const bad of [{ slots: 0 }, { attempts: [] }, { resumes: 0 }, { links: 2 }, { stale: 1 }, { samePrimary: false }]) {
+    assert.throws(() => checkTraffic(both, [linked, { ...linked, ...bad }], true));
+  }
+});
+
+test("a blocked demand cannot publish even a partially written set", async t => {
+  const root = mkdtempSync(join(tmpdir(), "split-check-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  await assert.rejects(publish(join(root, "release"), async (stage: string) => {
+    writeFileSync(join(stage, "core.hot.wasm"), "partial");
+    checkTraffic(["core.hot.wasm", "stillfail_web.hot.wasm", "core.cold.wasm"], [], false);
+  }), /requests/);
+  assert.deepEqual(readdirSync(root), []);
+});

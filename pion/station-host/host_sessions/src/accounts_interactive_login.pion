@@ -156,6 +156,7 @@ struct InteractiveLoginState {
   mut in_flight : Bool
   words : Option[host_upkeep::Words]
   egress_proxy_url : Option[String]
+  egress_timezone : Option[String]
 }
 
 pub enum InteractivePollOutcome {

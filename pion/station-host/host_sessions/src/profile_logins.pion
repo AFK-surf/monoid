@@ -97,9 +97,10 @@ struct ProfileLogins {
   mut update_hold : Option[host_runtime::UpdateHold]
   /// New sign-ins' homes to remove once their account's own Chrome ended (never one under a Chrome still there).
   homes_after_browser : Array[(host_connects::LoginPageLife,String)]
-  /// Explicit upstream egress proxy URLs and local loopback TCP proxy handles keyed by login id.
+  /// Explicit upstream egress proxy URLs, local loopback TCP proxy handles, and egress timezones keyed by login id.
   login_egress_proxy_url : Map[String, String]
   login_egress_proxy_handle : Map[String, String]
+  login_egress_timezone : Map[String, String]
 }
 
 fn open_profile_logins(
@@ -142,6 +143,7 @@ fn open_profile_logins(
     homes_after_browser: [],
     login_egress_proxy_url: Map::new(),
     login_egress_proxy_handle: Map::new(),
+    login_egress_timezone: Map::new(),
   }
 }
 
@@ -158,6 +160,38 @@ fn ProfileLogins::close_login_egress_proxy(self : ProfileLogins, id : String) ->
 fn ProfileLogins::clear_login_egress(self : ProfileLogins, id : String) -> Unit {
   self.close_login_egress_proxy(id)
   let _ = self.login_egress_proxy_url.remove(id)
+  let _ = self.login_egress_timezone.remove(id)
+}
+
+fn ProfileLogins::finish_login_egress_after_settle(self : ProfileLogins, p : ProfileLogin) -> Unit {
+  if p.fresh && p.page.waiting() == 1 {
+    self.close_login_egress_proxy(p.id)
+  } else {
+    self.clear_login_egress(p.id)
+  }
+}
+
+fn apply_login_egress_timezone(env : Array[String], egress_timezone : Option[String], os_name~ : String = station_sys::os_name()) -> Option[String] {
+  match egress_timezone {
+    Some(raw) => {
+      let tz = raw.trim()
+      if host_upkeep::pool_is_timezone(tz) {
+        let is_win = os_name == "win32"
+        let kept : Array[String] = []
+        for entry in env {
+          let is_tz = if is_win { station_common::ascii_lower(entry).starts_with("tz=") } else { entry.starts_with("TZ=") }
+          if !is_tz { kept.push(entry) }
+        }
+        env.clear()
+        for entry in kept { env.push(entry) }
+        env.push("TZ=" + tz)
+        Some(tz)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
 }
 
 fn ProfileLogins::has_active_login(self : ProfileLogins) -> Bool {
@@ -468,7 +502,7 @@ fn is_spawn_cli_missing_error(err : String) -> Bool {
   lower.contains("enoent") || lower.contains("no such file or directory") || lower.contains("cannot find the file specified") || lower.contains("cannot find the path specified")
 }
 
-fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : String = "", words : Option[host_upkeep::Words] = None, egress_proxy_url~ : Option[String] = None) -> host_http::Reply {
+fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : String = "", words : Option[host_upkeep::Words] = None, egress_proxy_url~ : Option[String] = None, egress_timezone~ : Option[String] = None) -> host_http::Reply {
   let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return reply(400, "{\"error\":\"invalid JSON\"}") }
   let now = host_shim::wall_ms()
   let id = "login-" + station_sys::random_hex(4).unwrap_or(now.to_string())
@@ -477,22 +511,22 @@ fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : S
   let c_urls = colab_urls_env()
   let service = field(parsed, "service").trim()
   if service == COLAB_SERVICE_ID {
-    return self.launch_interactive_login_with(id, "", COLAB_SERVICE_ID, home, true, curls, workspace=workspace, words=words, colab_urls=Some(c_urls), egress_proxy_url=egress_proxy_url)
+    return self.launch_interactive_login_with(id, "", COLAB_SERVICE_ID, home, true, curls, workspace=workspace, words=words, colab_urls=Some(c_urls), egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
   let access = field(parsed, "access").trim()
   if access == "opencode-go" {
-    return self.launch_interactive_login_with(id, "", "opencode", home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url)
+    return self.launch_interactive_login_with(id, "", "opencode", home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
   if access == "kimi-code" || access == "kimi-code-global" {
     let region = field(parsed, "region").trim()
     let kimi_prov = if access == "kimi-code-global" || region == "global" { "kimi-global" } else { "kimi" }
-    return self.launch_interactive_login_with(id, "", kimi_prov, home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url)
+    return self.launch_interactive_login_with(id, "", kimi_prov, home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
   if access == "agy-enterprise" {
-    return self.launch_login(id, "agy", home, true, workspace=workspace, agy_enterprise=true, words=words, egress_proxy_url=egress_proxy_url)
+    return self.launch_login(id, "agy", home, true, workspace=workspace, agy_enterprise=true, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
   if let Some(kmethod) = kiro_access_method(access) {
-    return self.launch_login(id, "kiro", home, true, workspace=workspace, kiro_method=kmethod, words=words, egress_proxy_url=egress_proxy_url)
+    return self.launch_login(id, "kiro", home, true, workspace=workspace, kiro_method=kmethod, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
   let runtime = field(parsed, "runtime").trim()
   // (a sign-in to a plan: the Google AI Ultra plan's, with a harness that has it: ultra.pion)
@@ -501,15 +535,15 @@ fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : S
     return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown plan " + plan + " for " + runtime))])))
   }
   if runtime == "cursor" {
-    return self.launch_interactive_login_with(id, "cursor", "", home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url)
+    return self.launch_interactive_login_with(id, "cursor", "", home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
   if runtime == "copilot" {
-    return self.launch_interactive_login_with(id, "copilot", "copilot", home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url)
+    return self.launch_interactive_login_with(id, "copilot", "copilot", home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
-  self.launch_login(id, runtime, home, true, workspace=workspace, words=words, plan=plan, egress_proxy_url=egress_proxy_url)
+  self.launch_login(id, runtime, home, true, workspace=workspace, words=words, plan=plan, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
 }
 
-fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : String, home : String, fresh : Bool, workspace : String = "", email : String = "", kiro_method : String = "", agy_enterprise : Bool = false, words : Option[host_upkeep::Words] = None, plan : String = "", egress_proxy_url~ : Option[String] = None) -> host_http::Reply {
+fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : String, home : String, fresh : Bool, workspace : String = "", email : String = "", kiro_method : String = "", agy_enterprise : Bool = false, words : Option[host_upkeep::Words] = None, plan : String = "", egress_proxy_url~ : Option[String] = None, egress_timezone~ : Option[String] = None) -> host_http::Reply {
   if runtime != "codex" && runtime != "claude" && runtime != "grok" && runtime != "devin" && runtime != "kiro" && runtime != "agy" && runtime != "vibe" && station_drivers::ultra_plan_of(runtime, "subscription", plan).is_none() {
     return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))])))
   }
@@ -571,6 +605,10 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       env.push("NO_PROXY=localhost,127.0.0.1,::1")
       env.push("no_proxy=localhost,127.0.0.1,::1")
     }
+    None => ()
+  }
+  match apply_login_egress_timezone(env, egress_timezone, os_name=os) {
+    Some(tz) => self.login_egress_timezone.set(id, tz)
     None => ()
   }
   env.push("PATH=" + login_path_for(os, path, shims, no_keychain))
@@ -856,6 +894,7 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
     if p.page.waiting() == 1 && p.page.browser_gone_now().is_some() {
       p.page.waited()
       settle(p)
+      self.finish_login_egress_after_settle(p)
       if p.created.is_some() { signed_in.push(p.created.unwrap_or("")) }
       else if p.fresh && p.page.waiting() == 0 { self.drop_login_home(p) }
       changed = true
@@ -869,7 +908,7 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
         // (its page closed first: its account's own Chrome ends before the home it keeps its profile in moves)
         self.close_page(p, p.home)
         settle(p)
-        self.clear_login_egress(id)
+        self.finish_login_egress_after_settle(p)
         match (if p.fresh { p.created } else { Some(p.id) }) { Some(pid) => signed_in.push(pid); None => () }
         if p.fresh && p.created.is_none() && p.page.waiting() == 0 { self.drop_login_home(p) }
       } else {
@@ -1003,7 +1042,7 @@ fn ProfileLogins::save_settled_profile(self : ProfileLogins, w : World, p : Prof
     Ok(_) => {
       p.created = Some(profile_id)
       match self.login_egress_proxy_url.get(p.id) {
-        Some(u) => host_upkeep::pool_login_egress_override_set(self.data, profile_id, u)
+        Some(u) => host_upkeep::pool_login_egress_override_set(self.data, profile_id, u, timezone=self.login_egress_timezone.get(p.id))
         None => ()
       }
       self.clear_login_egress(p.id)
@@ -1047,7 +1086,7 @@ fn ProfileLogins::on_sys_with(
         p.state = "done"
         self.close_page(p, p.home)
         settle(p)
-        self.clear_login_egress(id)
+        self.finish_login_egress_after_settle(p)
         signed_in = if p.fresh { p.created } else { Some(p.id) }
         self.sync_update_hold()
         return (true, true, signed_in)
@@ -1108,7 +1147,7 @@ fn ProfileLogins::on_sys_with(
         // (its page closed first: its account's own Chrome ends before the home it keeps its profile in moves)
         self.close_page(p,p.home)
         settle(p)
-        self.clear_login_egress(id)
+        self.finish_login_egress_after_settle(p)
         signed_in = if p.fresh { p.created } else { Some(p.id) }
       } else {
         let was_starting = p.state == "starting"
@@ -1146,6 +1185,7 @@ fn ProfileLogins::close(self : ProfileLogins) -> Unit {
   }
   self.login_egress_proxy_url.clear()
   self.login_egress_proxy_handle.clear()
+  self.login_egress_timezone.clear()
   self.pending.clear()
   self.interactive.clear()
   self.vibe.clear()

@@ -79,7 +79,7 @@ fn waits_slept(db : sql_db::Db, owner : TurnOwner, now_ms : Int64, now_mono_ms :
   let slept = match owner.retries.clocks { Some((ms, mono)) if now_mono_ms >= mono => (now_ms - ms) - (now_mono_ms - mono); _ => 0L }
   if slept >= WAKE_JUMP_MS {
     let told = fn(key : String, due_mono_ms : Int64) -> Result[Int64, sql_db::SqlError] {
-      match standing_turn(db, key)? {
+      match before_pause(db, key)? {
         Some(last) if wait_left_ms(last, now_ms) is Some(left) && now_mono_ms + left < due_mono_ms => Ok(now_mono_ms + left)
         _ => Ok(due_mono_ms)
       }

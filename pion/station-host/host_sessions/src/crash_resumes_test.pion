@@ -48,8 +48,9 @@ fn CrsRig::tick(self : CrsRig, w : World, s : Scope) -> Int64 {
   crash_resumes_tick(s, self.owner, fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, self.engine, self.db, self.owner, key, turn, tid) })
 }
 
-// The station killed as it is, what it holds in memory gone, and another begun after it.
-fn CrsRig::killed(self : CrsRig, s : Scope) -> Unit {
+// The station killed as it is, what it holds in memory gone, and another begun after it (`refuses`: its store takes none
+// of the turns that waited as under way again).
+fn CrsRig::killed(self : CrsRig, s : Scope, refuses~ : Bool = false) -> Unit {
   for key in self.owner.active.keys() { self.owner.active_drop(key) }
   self.owner.failover.unbound_resumes.clear()
   self.owner.failover.words_out.clear()
@@ -57,7 +58,15 @@ fn CrsRig::killed(self : CrsRig, s : Scope) -> Unit {
   while c.order.length() > 0 { let _ = c.order.remove(0) }
   c.opening.clear()
   c.untold.clear()
-  crs_must(crash_waits_left(self.db).is_ok(), "what waited read")
+  if refuses { jno_must_run(self.db, "CREATE TEMP TRIGGER refused BEFORE UPDATE ON turns BEGIN SELECT RAISE(ABORT,'disk full'); END", []) }
+  crs_must(crash_waits_left(self.db).is_ok() == !refuses, "what waited read")
+  if refuses {
+    jno_must_run(self.db, "DROP TRIGGER refused", [])
+    // (one set to go on with nothing by itself does not with these: the next one, as this left the store)
+    let marked = ma_rows(self.db, "SELECT key FROM sessions WHERE running=1")
+    adopt_cut_off_turns_with(s, self.engine, self.db, self.owner, Map::new(), false, self.clock.now_wall(), fn(_ : Scope, key : String, _ : String, _ : Int64) -> Unit { panic(key + " goes on") }, fn(_ : String, _ : String) -> Unit {}, fn(msg : String) -> Unit { panic(msg) })
+    for r in marked { jno_must_run(self.db, "UPDATE sessions SET running=1 WHERE key=?1", [base_codec::json_str(text_column(r, "key"))]) }
+  }
   self.adopt(s)
 }
 
@@ -291,7 +300,9 @@ test "crash resumes: one whose room was taken while it waited goes on once it is
     r.clock.advance(CRASH_RESUME_OPENS_MS)
     let _ = r.tick(w, s)
     crs_must(r.owner.active.contains(last), "none held takes another's place")
-    for key in taken { crs_must(!r.owner.active.contains(key) && resume_put_off(r.owner, key), key + " waits for its room") }
+    // (and for nothing else, whatever looks at all that waits)
+    crash_waits_later(r.db, r.owner)
+    for key in taken { crs_must(!r.owner.active.contains(key) && resume_put_off(r.owner, key) && !r.owner.waiting.contains(key), key + " waits for its room") }
     crs_must(stop_put_off_resume(r.owner, stopped), "a stop finds it")
     jno_must_run(r.db, "UPDATE sessions SET ws='handed:x' WHERE key=?1", [base_codec::json_str(moved)])
     jno_must_run(r.db, "UPDATE sessions SET runtime='mar' WHERE key=?1", [base_codec::json_str(mar)])
@@ -381,28 +392,34 @@ fn CrsRig::move_waits(self : CrsRig, key : String) -> Channel[Bool] {
 }
 
 test "crash resumes: a station killed again before it began them all leaves those to the next, once each" (w : World) {
-  crs_run(w, "killed", 7, fn(s, r) {
+  for refuses in [false, true] { crs_run(w, "killed" + (if refuses { "-refused" } else { "" }), 8, fn(s, r) {
     jno_must_run(r.db, "UPDATE turns SET detail=?1", [base_codec::json_str(WORDS_UNREAD)])
     r.adopt(s)
     let _ = r.tick(w, s)
     let begun = r.owner.active.keys()
     let waits = r.owner.failover.crash_resumes.order.copy()
-    crs_must(begun.length() == CRASH_RESUMES_AT_ONCE && waits.length() == 3, "a few begun")
-    // (of the three that wait, one is stopped by a person and one archived)
+    crs_must(begun.length() == CRASH_RESUMES_AT_ONCE && waits.length() == 4, "a few begun")
+    // (of the four that wait, one is stopped by a person and one archived)
     crs_must(stop_waiting_session(r.db, r.owner, waits[0]), "stopped")
     jno_must_run(r.db, "UPDATE sessions SET archived_at=5 WHERE key=?1", [base_codec::json_str(waits[1])])
-    r.killed(s)
+    // (and one of the two that go on is marked as at work yet: the store did not take that back as it was cut off)
+    jno_must_run(r.db, "UPDATE sessions SET running=1 WHERE key=?1", [base_codec::json_str(waits[2])])
+    r.killed(s, refuses~)
     let left = r.manual.copy()
+    let goes_on = [waits[2], waits[3]]
     left.sort()
     begun.sort()
+    goes_on.sort()
     crs_must(left == begun, "those begun are left for a person: " + left.join(",") + ", begun " + begun.join(","))
-    crs_must(r.owner.failover.words_out.get(waits[2]) == Some("t-" + waits[2].slice(2, waits[2].length())), "what it was not known to have read is known still")
+    for key in goes_on { crs_must(cut_off_unread(r.db, r.owner, key), "what " + key + " was not known to have read is known still") }
     let _ = r.tick(w, s)
-    crs_must(r.owner.active.keys() == [waits[2]], "the one that waited goes on: " + r.owner.active.keys().join(","))
+    let now = r.owner.active.keys()
+    now.sort()
+    crs_must(now == goes_on, "those that waited go on: " + now.join(",") + " of " + goes_on.join(","))
     crs_must(al_count(r.db, "SELECT COUNT(*) AS n FROM crash_waits WHERE session!=?1", [base_codec::json_str(waits[1])]) == 0L, "none waits now")
     r.killed(s)
     crs_must(r.tick(w, s) == -1L && r.owner.active.length() == 0, "nor again")
-  })
+  }) }
 }
 
 test "crash resumes: a runtime that does not go on by itself is left for a person, who is told to reply" (w : World) {

@@ -115,6 +115,40 @@ test "a station that ends as it starts is tried a few times, then its person is 
   lf_expect(r.t.app_told("local_station_act").length() == 4, "not tried again as asked")
 }
 
+test "a station still closing as the app opens again is waited for and another run, never brought up to date" {
+  let r = lf_run(lf_door)
+  r.opened()
+  // it was taken for one that runs; its door goes, it is up a moment yet
+  r.t.set_app_said("local_door", lf_can)
+  settings::local_station_heard("{\"runner\":\"other\",\"bundled\":true}")
+  r.t.frame()
+  r.opened()
+  lf_expect(r.t.app_told("local_station_act") == ["open"], "told " + r.t.app_told("local_station_act").join(","))
+  // slow to end: neither asked again and again nor made a login service of
+  settings::local_station_heard("{\"runner\":\"other\",\"bundled\":true,\"doing\":\"open\"}")
+  r.t.frame()
+  settings::local_station_heard("{\"runner\":\"other\",\"bundled\":true}")
+  r.t.frame()
+  lf_expect(r.t.app_told("local_station_act") == ["open"], "slow: told " + r.t.app_told("local_station_act").join(","))
+  // ended: another is run
+  settings::local_station_heard("{\"runner\":\"none\",\"bundled\":true}")
+  r.t.frame()
+  lf_expect(r.t.app_told("local_station_act") == ["open", "open"], "ended: told " + r.t.app_told("local_station_act").join(","))
+}
+
+test "a station from before it had a door is brought up to date, once its door was waited for" {
+  let r = lf_run(lf_can)
+  settings::local_station_heard("{\"runner\":\"service\",\"installed\":true,\"service\":{\"name\":\"x\"}}")
+  r.opened()
+  lf_expect(r.t.app_told("local_station_act") == ["open"], "told " + r.t.app_told("local_station_act").join(","))
+  for i in 0..<3 {
+    settings::local_station_heard("{\"runner\":\"service\",\"installed\":true,\"service\":{\"name\":\"x\"},\"n\":" + i.to_string() + "}")
+    r.t.frame()
+  }
+  let told = r.t.app_told("local_station_act")
+  lf_expect(told.length() == 2 && told[1].starts_with("update "), "told " + told.join(","))
+}
+
 test "a host slow to say it has a station: this device's own new chat as it does" {
   let r = lf_run("")
   lf_expect(r.asked("local.open").length() == 0, "asked before it was said")

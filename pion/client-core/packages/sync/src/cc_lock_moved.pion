@@ -1112,6 +1112,7 @@ fn ClientCore::refresh_moved_effective(
   } else if tx_epoch_committed {
     self.auth.advance_auth_epoch()
   }
+  self.sync_lock_obs_snapshot(ws)
   self.outbox.tell(CoreEvent::LockUpdated(ws, state.head, state.seq, match next {
     Some(e) => e.state.members.length()
     None => state.members.length()

@@ -6,6 +6,7 @@
 #include "stillfail_station_win.c"
 
 static int as_monoid;
+static HANDLE told;  // the app told that its station changed
 
 // invar's host, made up: the process's environment first, then the program's resource (win_life.h's app_env)
 const wchar_t *mb_win_env(const wchar_t *name) {
@@ -20,7 +21,8 @@ int32_t mb_win_launch_url(const wchar_t *url) {
   return 0;
 }
 void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen) {
-  (void)channel, (void)json, (void)len, (void)bytes, (void)blen;
+  (void)json, (void)len, (void)bytes, (void)blen;
+  if (told && !strcmp(channel, "local_station")) SetEvent(told);
 }
 void invar_host_app_calls_utf8(invar_app_said_utf8_fn said, invar_app_tell_utf8_fn tell) { (void)said, (void)tell; }
 int sf_speech_said_utf8(const char *name, size_t name_len, invar_utf8_sink_fn reply, void *reply_ctx) {
@@ -246,6 +248,21 @@ static void stopped(void) {
   over(&other), over(&plain), over(&another);
 }
 
+// one with no door any more as it is first watched (it was closing as the app opened): its end is told
+static void closing(void) {
+  WCHAR data[MAX_PATH], ping[MAX_PATH];
+  profile();
+  dir(L".monoid\\run");
+  _snwprintf(data, MAX_PATH, L"%ls\\.monoid", home);
+  ping_exe(ping);
+  PROCESS_INFORMATION p = waits(ping);
+  launcher_file(data, p.dwProcessId, local_began(p.hProcess));
+  told = CreateEventW(NULL, TRUE, FALSE, NULL);
+  own_watch(data);
+  over(&p);
+  if (WaitForSingleObject(told, 10000) != WAIT_OBJECT_0) bad = 1, printf("a station that ended with no door was not told\n");
+}
+
 int main(int argc, char **argv) {
   WCHAR ping[MAX_PATH];
   ping_exe(ping);
@@ -300,8 +317,9 @@ int main(int argc, char **argv) {
   is("both installed", L".monoid", L"monoid station");
 
   stopped();
+  closing();
 
   gone(root);
-  if (!bad) printf("stillfail_station_win_test: which home each app looks after, and what a stopped station leaves\n");
+  if (!bad) printf("stillfail_station_win_test: which home each app looks after, what a stopped station leaves, and that its end is told\n");
   return bad;
 }

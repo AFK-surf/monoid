@@ -14,6 +14,8 @@ let READING_VERSION : Int = 4
 
 let KEPT_MOST : Int = 16
 
+let MARK_DISK_MOST : Int = 32
+
 let PIECE_SIZE : Int64 = 4194304.to_int64() // 4 << 20
 
 let MARK_EVERY : Int = 256
@@ -50,15 +52,17 @@ pub struct Marked {
   pub marks : Array[Mark]
 }
 
-// Process-wide generation bumped on every successful mark-file write so readers can skip
-// steady-state `fs.read` + JSON parse via `(gen, tr_meta)` while still catching same-tick writes.
+// Process-wide generation bumped before and after every mark-file write, plus an in-flight write count,
+// so readers can skip steady-state `fs.read` + JSON parse via `(gen, tr_meta)` without a race window.
 let MARK_DISK_GEN : AtomicInt = AtomicInt::new(0)
+let MARK_DISK_WRITING : AtomicInt = AtomicInt::new(0)
 
 pub struct TranscriptCache {
   kept : Map[String, Marked]
   kept_order : Array[String]
   on_disk : Map[String, Int64]
-  mark_disk : Map[String, (String, Int, Option[(Int64, Double)], Option[Marked])]
+  pub mark_disk : Map[String, (String, Int, Option[(Int64, Double)], Option[Marked])]
+  mark_disk_order : Array[String]
   pub mut mark_disk_reads : Int
   mut unpacked : Option[(String, String, Bytes)]
 }
@@ -69,6 +73,7 @@ pub fn TranscriptCache::new() -> TranscriptCache {
     kept_order: [],
     on_disk: Map::new(),
     mark_disk: Map::new(),
+    mark_disk_order: [],
     mark_disk_reads: 0,
     unpacked: None,
   }
@@ -101,8 +106,42 @@ fn TranscriptCache::touch_kept(self : TranscriptCache, path : String, m : Marked
   if self.kept_order.length() > KEPT_MOST {
     let oldest = self.kept_order[0]
     self.kept.remove(oldest)
-    self.mark_disk.remove(oldest)
     self.remove_kept_order(oldest)
+  }
+}
+
+fn TranscriptCache::touch_mark_disk(
+  self : TranscriptCache,
+  path : String,
+  entry : (String, Int, Option[(Int64, Double)], Option[Marked]),
+) -> Unit {
+  self.remove_mark_disk_order(path)
+  self.mark_disk.set(path, entry)
+  self.mark_disk_order.push(path)
+  if self.mark_disk_order.length() > MARK_DISK_MOST {
+    let oldest = self.mark_disk_order[0]
+    self.mark_disk.remove(oldest)
+    self.remove_mark_disk_order(oldest)
+  }
+}
+
+fn TranscriptCache::remove_mark_disk(self : TranscriptCache, path : String) -> Unit {
+  self.mark_disk.remove(path)
+  self.remove_mark_disk_order(path)
+}
+
+fn TranscriptCache::remove_mark_disk_order(self : TranscriptCache, path : String) -> Unit {
+  let next : Array[String] = []
+  for i in 0..<self.mark_disk_order.length() {
+    if self.mark_disk_order[i] != path {
+      next.push(self.mark_disk_order[i])
+    }
+  }
+  while self.mark_disk_order.length() > 0 {
+    let _ = self.mark_disk_order.pop()
+  }
+  for i in 0..<next.length() {
+    self.mark_disk_order.push(next[i])
   }
 }
 
@@ -1600,7 +1639,7 @@ fn marked_of_json(v : base_codec::Json) -> Result[(Int, Marked), String] {
 
 fn opt_meta_hit(cached : Option[(Int64, Double)], actual : Option[(Int64, Double)]) -> Bool {
   match (cached, actual) {
-    (Some((sa, ma)), Some((sb, mb))) => sa == sb && (ma == mb || ma < 0.0)
+    (Some((sa, ma)), Some((sb, mb))) => sa == sb && ma == mb
     (None, None) => true
     _ => false
   }
@@ -1617,24 +1656,25 @@ fn marked_on_disk(
 ) -> Option[Marked] {
   let fpath = mark_file_of(sep, match dir { Some(d) => d; None => return None }, path)
   let gen = MARK_DISK_GEN.load()
+  let writing = MARK_DISK_WRITING.load()
   let meta = tr_meta(client, fpath)
-  match cache.mark_disk.get(path) {
-    Some((cf, cg, cm, cv)) if cf == fpath && cg == gen && opt_meta_hit(cm, meta) => {
-      if let Some((_, ma)) = cm {
-        if ma < 0.0 {
-          cache.mark_disk.set(path, (fpath, gen, meta, cv))
+  if writing == 0 && MARK_DISK_WRITING.load() == 0 && MARK_DISK_GEN.load() == gen {
+    match cache.mark_disk.get(path) {
+      Some((cf, cg, cm, cv)) if cf == fpath && cg == gen && opt_meta_hit(cm, meta) => {
+        cache.touch_mark_disk(path, (fpath, gen, cm, cv))
+        match cv {
+          Some(v) if v.state.path == path && v.state.runtime.unwrap_or(runtime) == runtime => return Some(v)
+          None => return None
+          _ => ()
         }
       }
-      match cv {
-        Some(v) if v.state.path == path && v.state.runtime.unwrap_or(runtime) == runtime => return Some(v)
-        None => return None
-        _ => ()
-      }
+      _ => ()
     }
-    _ => ()
   }
   if meta.is_none() {
-    cache.mark_disk.set(path, (fpath, gen, None, None))
+    if writing == 0 && MARK_DISK_WRITING.load() == 0 && MARK_DISK_GEN.load() == gen {
+      cache.touch_mark_disk(path, (fpath, gen, None, None))
+    }
     return None
   }
   cache.mark_disk_reads = cache.mark_disk_reads + 1
@@ -1649,7 +1689,9 @@ fn marked_on_disk(
   match read {
     Ok((r, v)) if r == READING_VERSION && v.state.path == path && v.state.runtime.unwrap_or(runtime) == runtime => {
       cache.on_disk.set(path, v.state.offset)
-      cache.mark_disk.set(path, (fpath, gen, meta, Some(v)))
+      if writing == 0 && MARK_DISK_WRITING.load() == 0 && MARK_DISK_GEN.load() == gen {
+        cache.touch_mark_disk(path, (fpath, gen, meta, Some(v)))
+      }
       Some(v)
     }
     _ => None
@@ -1676,6 +1718,37 @@ fn seen_eq(a : Bytes, b : Bytes) -> Bool {
     }
   }
   true
+}
+
+fn marked_differs(now : Marked, disk : Option[Marked]) -> Bool {
+  match disk {
+    None => true
+    Some(k) =>
+    now.state.anew_at != k.state.anew_at ||
+    now.state.offset != k.state.offset ||
+    now.marks.length() != k.marks.length() ||
+    !host_shim::opt_str_eq(now.state.packed_stamp, k.state.packed_stamp) ||
+    !seen_eq(now.state.seen, k.state.seen)
+  }
+}
+
+fn write_mark_file(
+  client : builders_core::ShellClient,
+  fpath : String,
+  text : String,
+) -> Result[base_codec::Json, builders_core::ShellError] {
+  let _ = MARK_DISK_WRITING.fetch_add(1)
+  let _ = MARK_DISK_GEN.fetch_add(1)
+  let wrote = client.shell_sync_json(
+    "fs.write",
+    base_codec::json_obj([
+      ("path", base_codec::json_str(fpath)),
+      ("text", base_codec::json_str(text)),
+    ]),
+  )
+  let _ = MARK_DISK_GEN.fetch_add(1)
+  let _ = MARK_DISK_WRITING.fetch_add(-1)
+  wrote
 }
 
 fn marked_of(
@@ -1711,7 +1784,13 @@ fn marked_of(
   let mut now = Marked::{ state: tail.snapshot(), marks: tail.marks }
   match dir {
     Some(d) => {
-      let disk_after = if MARK_DISK_GEN.load() == gen_before { disk } else { on_disk() }
+      let mut rechecked = false
+      let disk_after = if MARK_DISK_GEN.load() == gen_before && MARK_DISK_WRITING.load() == 0 {
+        disk
+      } else {
+        rechecked = true
+        on_disk()
+      }
       // If another reader advanced the shared on-disk cursor past where we started, re-verify from that
       // fresher cursor so a stale in-memory reader never misses a prefix-preserving rewrite or clobbers disk.
       let disk_raced_ahead = match (disk_after, had) {
@@ -1727,15 +1806,12 @@ fn marked_of(
         }
       }
       cache.touch_kept(path, now)
-      let latest_disk = if disk_raced_ahead { on_disk() } else { disk_after }
-      let changed = match latest_disk {
-        None => true
-        Some(k) =>
-        now.state.anew_at != k.state.anew_at ||
-        now.state.offset != k.state.offset ||
-        now.marks.length() != k.marks.length() ||
-        !host_shim::opt_str_eq(now.state.packed_stamp, k.state.packed_stamp) ||
-        !seen_eq(now.state.seen, k.state.seen)
+      let mut latest_disk = if disk_raced_ahead { on_disk() } else { disk_after }
+      let mut changed = marked_differs(now, latest_disk)
+      if changed && !disk_raced_ahead && !rechecked {
+        // Re-check disk metadata right before writing so a concurrent cross-process write is never clobbered.
+        latest_disk = on_disk()
+        changed = marked_differs(now, latest_disk)
       }
       if changed {
         let fresher = match latest_disk {
@@ -1748,19 +1824,12 @@ fn marked_of(
         if !fresher {
           let fpath = mark_file_of(sep, d, path)
           let text = sql_db::stringify_json(marked_json(now))
-          match client.shell_sync_json(
-            "fs.write",
-            base_codec::json_obj([
-              ("path", base_codec::json_str(fpath)),
-              ("text", base_codec::json_str(text)),
-            ]),
-          ) {
+          match write_mark_file(client, fpath, text) {
             Ok(_) => {
-              let next_gen = MARK_DISK_GEN.fetch_add(1) + 1
               cache.on_disk.set(path, now.state.offset)
-              cache.mark_disk.set(path, (fpath, next_gen, Some((text.to_bytes().length().to_int64(), -1.0)), Some(now)))
+              cache.remove_mark_disk(path)
             }
-            Err(_) => ()
+            Err(_) => cache.remove_mark_disk(path)
           }
         }
       }
@@ -2155,21 +2224,18 @@ pub fn tail_read(
       if !disk_ahead {
         let fpath = mark_file_of(sep, d, st.path)
         let text = sql_db::stringify_json(marked_json(now_m))
-        match client.shell_sync_json(
-          "fs.write",
-          base_codec::json_obj([
-            ("path", base_codec::json_str(fpath)),
-            ("text", base_codec::json_str(text)),
-          ]),
-        ) {
+        match write_mark_file(client, fpath, text) {
           Ok(_) => {
-            let next_gen = MARK_DISK_GEN.fetch_add(1) + 1
             if let Some(c) = cache {
               c.on_disk.set(st.path, now_m.state.offset)
-              c.mark_disk.set(st.path, (fpath, next_gen, Some((text.to_bytes().length().to_int64(), -1.0)), Some(now_m)))
+              c.remove_mark_disk(st.path)
             }
           }
-          Err(_) => ()
+          Err(_) => {
+            if let Some(c) = cache {
+              c.remove_mark_disk(st.path)
+            }
+          }
         }
       }
     }

@@ -210,6 +210,8 @@ struct FailoverState {
   // on their messages is over (written_held.pion), by session.
   unbound_resumes : Map[String, (String, Int64)]
   crash_resumes : CrashResumes
+  // session_key -> how long it waits, of those with a timer or a place in their account's queue: own_start.pion
+  looked_after : Map[String, Int64]
   mut launch_drive : Option[host_connects::DriveHttpState]
   // session_key -> the account its runtime session was last opened on here (actor.ts `how.profile`: what
   // `starts_afresh_for` goes by where the runtime session it is in has none recorded).
@@ -298,6 +300,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     launch_dirs: Map::new(),
     unbound_resumes: Map::new(),
     crash_resumes: CrashResumes::new(),
+    looked_after: Map::new(),
     launch_drive: None,
     opened_on: Map::new(),
     auth_reopens: Map::new(),

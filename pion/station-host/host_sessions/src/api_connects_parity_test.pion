@@ -494,7 +494,7 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
   let ok_job = SlackPressJob::{
     data: "", connect_id: "sl-1", workspace: "ws1", home_ws: "ws1",
     channel: "C1", user: "U1", thread: "1.1", asked: "1.5",
-    tell: "Sent", payload: "{}", said: "", words: words, ended: "", card_type: "", text: "",
+    tell: "Sent", payload: "{}", said: "", words: words, ended: "", card_type: "", card_raw: "", end_by_ts: "", plane: None, text: "",
   }
   let err_job = SlackPressJob::{ ..ok_job, tell: "Unconfirmed" }
   let login_ev = host_connects::ConnectInboundEvent::{

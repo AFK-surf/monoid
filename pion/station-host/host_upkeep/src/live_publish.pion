@@ -573,7 +573,12 @@ fn live_publish(
     pass += 1
     // Phase 1A: unlocked remote open (fence.read + C1 GET), then short pure-local lock verification.
     let init = live_open_init(level,ws,head.origin,open_catalog,open_plan)?
-    if !host_runtime::cancelled(level.stop) { init.cat.drain_unconfirmed_previous_unlocked() }
+    if !host_runtime::cancelled(level.stop) {
+      if let Err(e) = init.cat.drain_unconfirmed_previous_unlocked() {
+        init.cat.release_caches()
+        return Err(e)
+      }
+    }
     if let Some(vp) = verified_packs {
       if init.cat.replayed { vp.clear() } else { vp.prepare(init.sweep_seq) }
     }
@@ -660,7 +665,12 @@ fn live_publish(
             },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
-          live_finish_prewrite(level, prewrite, outcome.is_ok(), cstats.cat)
+          let pw_committed = match outcome {
+            Ok(Retry(_)) => false
+            Ok(_) => true
+            Err(_) => false
+          }
+          live_finish_prewrite(level, prewrite, pw_committed, cstats.cat)
           let ok_outcome = match outcome {
             Ok(o) => o
             Err(e) => {

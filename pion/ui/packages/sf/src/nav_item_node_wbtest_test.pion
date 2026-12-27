@@ -136,3 +136,58 @@ test "nav_title_node aligns bare row_tag_node on first-line baseline across web_
     }
   }
 }
+
+///|
+test "nav_title_node with keep_after truncates a long title to keep its plan tag visible, while default keeps a station name whole and drops its tag first" {
+  let long_email = "richard.example.macmini5@example.com"
+  let row_w = signals::signal(240.0)
+  let t = ui::Tester::tree(w=300.0, h=120.0, platform=0, theme=fn() { ui_theme() }, fn(root) {
+    root.box(fn(list) {
+      list.width(.By(fn() { Some(row_w.get()) }), loc="src/controls/nav_item_node_wbtest_test.pion@ui") |> ignore
+      nav_item_node(list, .Side, fn() { false }, fn() { long_email }, fn(_) { }, fn(m) { icon_node(m, "user", nav_mark_side, .By(fn() { theme().p.text }), loc="src/controls/nav_item_node_wbtest_test.pion@ui") |> ignore }, fn(h) {
+        nav_title_node(h, fn() { long_email }, after=fn(a) { row_tag_node(a, fn() { "Ultra" }, loc="src/controls/nav_item_node_wbtest_test.pion@ui") }, keep_after=true, loc="src/controls/nav_item_node_wbtest_test.pion@ui")
+      }, loc="src/controls/nav_item_node_wbtest_test.pion@ui")
+    }, loc="src/controls/nav_item_node_wbtest_test.pion@ui")
+    |> ignore
+  }, loc="src/controls/nav_item_node_wbtest_test.pion@ui")
+  t.draw()
+  // With keep_after=true at realistic sidebar widths (240pt, 200pt, 180pt), the long email truncates while "Ultra" stays visible and aligned.
+  for w in [240.0, 200.0, 180.0] {
+    row_w.set(w)
+    t.frame()
+    if !(t.audit() == []) { panic("nav_title_node audit failed at w=\{dmath::format_double_shortest(w)}: " + t.audit().join("; ")) }
+    let runs = t.text_runs()
+    let tags = collections::arr_filter(runs, fn(r) { r.text == "Ultra" })
+    if !(tags.length() == 1) { panic("plan tag Ultra must stay visible when title truncates at w=\{dmath::format_double_shortest(w)}, runs=" + collections::arr_map(runs, fn(r) { r.text }).join(", ")) }
+    let names = collections::arr_filter(runs, fn(r) { r.text.starts_with("richard") })
+    if !(names.length() == 1) { panic("truncated title must stay visible at w=\{dmath::format_double_shortest(w)}") }
+    if !(names[0].text != long_email) { panic("long title should truncate at w=\{dmath::format_double_shortest(w)}, got full text") }
+    if !((names[0].base - tags[0].base).abs() < 0.05) { panic("baseline drifted at w=\{dmath::format_double_shortest(w)}") }
+  }
+  // When squeezed impossibly narrow (110pt), the tag drops so the title keeps readable room.
+  row_w.set(110.0)
+  t.frame()
+  if !(t.audit() == []) { panic("nav_title_node audit failed at extreme 110pt: " + t.audit().join("; ")) }
+  let narrow_tags = collections::arr_filter(t.text_runs(), fn(r) { r.text == "Ultra" })
+  if !(narrow_tags.length() == 0) { panic("plan tag should drop at impossibly narrow 110pt") }
+
+  // Default (keep_after=false): a station name that fits whole without its "本机" tag stays untruncated and drops "本机" first.
+  let station_name = "tokyo-mac-studio-01"
+  let t_st = ui::Tester::tree(w=300.0, h=120.0, platform=0, theme=fn() { ui_theme() }, fn(root) {
+    root.box(fn(list) {
+      list.width(.Is(Some(190.0)), loc="src/controls/nav_item_node_wbtest_test.pion@ui") |> ignore
+      nav_item_node(list, .Side, fn() { false }, fn() { station_name }, fn(_) { }, fn(m) { icon_node(m, "user", nav_mark_side, .By(fn() { theme().p.text }), loc="src/controls/nav_item_node_wbtest_test.pion@ui") |> ignore }, fn(h) {
+        nav_title_node(h, fn() { station_name }, after=fn(a) { row_tag_node(a, fn() { "本机" }, loc="src/controls/nav_item_node_wbtest_test.pion@ui") }, loc="src/controls/nav_item_node_wbtest_test.pion@ui")
+      }, loc="src/controls/nav_item_node_wbtest_test.pion@ui")
+    }, loc="src/controls/nav_item_node_wbtest_test.pion@ui")
+    |> ignore
+  }, loc="src/controls/nav_item_node_wbtest_test.pion@ui")
+  t_st.draw()
+  if !(t_st.audit() == []) { panic("default nav_title_node audit failed: " + t_st.audit().join("; ")) }
+  let st_runs = t_st.text_runs()
+  let st_names = collections::arr_filter(st_runs, fn(r) { r.text == station_name })
+  let st_tags = collections::arr_filter(st_runs, fn(r) { r.text == "本机" })
+  if !(st_names.length() == 1 && st_tags.length() == 0) {
+    panic("default nav_title_node should keep full station name and drop 本机 first, runs=" + collections::arr_map(st_runs, fn(r) { r.text }).join(", "))
+  }
+}

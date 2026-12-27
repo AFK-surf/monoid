@@ -328,10 +328,11 @@ pub fn slack_user_info(
   want_ws : String,
   home_ws : String,
   user : String,
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[base_codec::Json, String] {
   let res = slack_post_form(w, data, connect_id, want_ws, home_ws, "users.info", [
     ("user", base_codec::json_str(user)),
-  ])?
+  ], stop=stop)?
   Ok(base_codec::json_get(res, "user").unwrap_or(base_codec::json_null()))
 }
 

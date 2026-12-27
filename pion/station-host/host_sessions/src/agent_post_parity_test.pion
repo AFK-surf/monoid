@@ -75,6 +75,7 @@ fn AgentPostFixture::platform_post(self : AgentPostFixture, w : World, args : St
 
 // A Slack that answers every call but an upload's, for which the app has no scope.
 fn app_slack(target : String) -> String {
+  if target.contains("/users.info") { return "{\"ok\":true,\"user\":{\"profile\":{\"display_name\":\"Lin & <Kai>\"}}}" }
   if target.contains("files.") { "{\"ok\":false,\"error\":\"missing_scope\",\"needed\":\"files:write\"}" } else { "{\"ok\":true,\"channel\":\"C777\",\"ts\":\"1700.9\"}" }
 }
 
@@ -89,25 +90,32 @@ fn app_feishu(target : String) -> String {
 }
 
 // The platform whose address `env` names: it answers each call by its path, and gives its line and body.
-fn app_serve(w : World, lfd : Int, stop : AtomicInt, seen : Channel[String], env : String) -> Unit {
+fn app_serve(w : World, lfd : Int, stop : AtomicInt, seen : Channel[String], env : String, fail_first_update : Bool) -> Unit {
+  let mut fail_update = fail_first_update
   while stop.load() == 0 {
     let fd = tcp_accept(w, lfd)
     if fd < 0 { break }
     if stop.load() != 0 { tcp_close(w, fd); break }
     let (_, target, body) = fbe_read_req(w, fd)
     let _ = seen.send(target + "\n" + body)
-    fbe_send_json(w, fd, if env == "STILLFAIL_FEISHU_API" { app_feishu(target) } else { app_slack(target) })
+    let reply = if env == "STILLFAIL_FEISHU_API" {
+      app_feishu(target)
+    } else if fail_update && target == "/chat.update" {
+      fail_update = false
+      "{\"ok\":false,\"error\":\"internal_error\"}"
+    } else { app_slack(target) }
+    fbe_send_json(w, fd, reply)
     tcp_close(w, fd)
   }
   tcp_close(w, lfd)
 }
 
-fn app_with_slack(w : World, seen : Channel[String], act : () -> Unit) -> Unit {
-  app_with_platform(w, "STILLFAIL_SLACK_API", seen, act)
+fn app_with_slack(w : World, seen : Channel[String], act : () -> Unit, fail_first_update~ : Bool = false) -> Unit {
+  app_with_platform(w, "STILLFAIL_SLACK_API", seen, act, fail_first_update~)
 }
 
 // Runs `act` with the platform whose address `env` names answered here (`app_serve`).
-fn app_with_platform(w : World, env : String, seen : Channel[String], act : () -> Unit) -> Unit {
+fn app_with_platform(w : World, env : String, seen : Channel[String], act : () -> Unit, fail_first_update~ : Bool = false) -> Unit {
   let lfd = tcp_listen(w, "127.0.0.1", 0)
   debug_assert(lfd >= 0, "listen")
   let port = tcp_local_port(w, lfd)
@@ -115,7 +123,7 @@ fn app_with_platform(w : World, env : String, seen : Channel[String], act : () -
   let before = env_get(w, env)
   let _ = unsafe { setenv(env.as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1) }
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() { app_serve(w, lfd, stop, seen, env) })
+    spawn(s, fn() { app_serve(w, lfd, stop, seen, env, fail_first_update) })
     act()
     stop.store(1)
     let wake = tcp_connect(w, "127.0.0.1", port)

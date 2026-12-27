@@ -92,6 +92,20 @@ test "interrupted_all: fifty cut off, the overview's first 20, all fifty in one 
   ds_rm_rf(dir)
 }
 
+test "interrupted: a person's to take up while no turn of the chat began since, held for its login or compacted" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner("")
+  for case in [("held", "", false, true), ("compacted", "c", true, true), ("a turn", "t", false, false)] {
+    let (what, turn, compact, theirs) = case
+    owner.interrupted.set("s", true)
+    let run = match held_run("cc", turn, [], "", compact~) { Ok(r) => r; Err(e) => panic(e) }
+    owner.active_put("s", run)
+    debug_assert(owner.interrupted.contains("s") == theirs, what)
+    owner.active_drop("s")
+    run.input.release(w)
+  }
+}
+
 // store.ts `CUT_OFF_KEPT` read as station/test/cut-off-kept-bounded.test.ts holds it: by the open sessions
 // (sessions_live), each by its latest turn (turns_by_session), never by every turn ended this week (turns_ended).
 fn ck_plan(db : sql_db::Db) -> String {

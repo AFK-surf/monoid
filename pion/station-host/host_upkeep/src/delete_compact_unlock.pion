@@ -207,7 +207,12 @@ fn dcu_warm_delete_batch(
     Some(c) => c
     None => return Ok(DeleteWarmup::{ ..empty(), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: "open", abort_err: open_err })
   }
-  if !arch.is_stopping() { cat.drain_unconfirmed_previous_unlocked() }
+  if !arch.is_stopping() {
+    if let Err(e) = cat.drain_unconfirmed_previous_unlocked() {
+      cat.release_caches()
+      return Err(e)
+    }
+  }
   let (cached_heads, warm_aborted, warm_reason, warm_err) = match dcu_warm_roots_and_leaves(arch, cat, false) {
     Ok(h) => h
     Err(e) => { cat.release_caches(); return Err(e) }
@@ -486,21 +491,6 @@ fn dcu_apply_staged_compacts(
   Ok(())
 }
 
-fn dcu_broker_delete_locked(
-  arch : CloudArchive,
-  db : sql_db::Db,
-  t : station_replica::NormalizedS3Target,
-  ws : String,
-  origin : String,
-  unique : Array[String],
-) -> Unit {
-  let _ = with_catalog_write_lock(t, ws, origin, fn() { arch.is_stopping() }, fn() -> Result[Unit,String] {
-    let fresh = arch.catalog(db, t, ws, origin)?
-    if let Some(s) = fresh.state { let _ = fresh.delete_retired(s, unique) }
-    Ok(())
-  }, try_only=true, op="compact_cleanup")
-}
-
 fn dcu_delete_paths_best_effort(
   arch : CloudArchive,
   db : sql_db::Db,
@@ -521,15 +511,13 @@ fn dcu_delete_paths_best_effort(
   if unique.length() == 0 { return }
   match last_cat {
     Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
-      let mut cleaned = false
-      if let Some(s) = cat.state {
-        if cat.delete_retired(s, unique).is_ok() { cleaned = true }
-      }
-      if !cleaned { dcu_broker_delete_locked(arch, db, t, ws, origin, unique) }
+      let _ = catalog_broker_delete_unlocked(db, t, cat.sink, ws, origin, unique, cat_opt=Some(cat))
     }
     Some(cat) => { let _ = ca_delete_objects_strict(cat.client, unique) }
     None => if t.kind == "broker" {
-      dcu_broker_delete_locked(arch, db, t, ws, origin, unique)
+      if let Ok(sink) = arch.sink_of(t) {
+        let _ = catalog_broker_delete_unlocked(db, t, sink, ws, origin, unique)
+      }
     } else {
       let _ = ca_delete_objects_strict(arch.client_of(t), unique)
     }
@@ -568,7 +556,12 @@ fn dcu_warm_compact(
       return Ok(CompactWarmup::{ ..dcu_empty_compact(), skip_attempted: true })
     }
   }
-  if !arch.is_stopping() { cat.drain_unconfirmed_previous_unlocked() }
+  if !arch.is_stopping() {
+    if let Err(e) = cat.drain_unconfirmed_previous_unlocked() {
+      cat.release_caches()
+      return Err(e)
+    }
+  }
   let mut prewrite_aborted = false
   let mut abort_reason = "none"
   let sweep = if force { false } else {

@@ -113,6 +113,20 @@ fn live_note_publish_err(cat : Catalog, prewrite : Option[LivePrewrite]) -> Unit
   }
 }
 
+fn live_settle_pub_err(
+  cat : Catalog,
+  prewrite : Option[LivePrewrite],
+  err : String,
+) -> Result[LiveCommitOutcome, String] {
+  live_note_publish_err(cat, prewrite)
+  cat.unpublished = None
+  if err == CATALOG_UNCONFIRMED_PREVIOUS_DEFERRED {
+    if let Some(pw) = prewrite { pw.adopted_paths.clear() }
+    return Ok(Retry(false))
+  }
+  Err(err)
+}
+
 fn live_adopt_prior_pack_missing_or_corrupt(e : String) -> Bool {
   e == s3_error_text(station_replica::S3ErrorKind::NotFound) ||
   e == catalog_bad ||

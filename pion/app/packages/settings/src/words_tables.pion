@@ -494,6 +494,7 @@ let words_keys : String =
 "android-settings.station.pairAsk\u{1e}" +
 "android-settings.station.pairConfirm\u{1e}" +
 "android-settings.station.pairDone\u{1e}" +
+"android-settings.station.pairFullCappedNote\u{1e}" +
 "android-settings.station.pairJoining\u{1e}" +
 "android-settings.station.pairMaking\u{1e}" +
 "android-settings.station.pairMet\u{1e}" +
@@ -2768,6 +2769,7 @@ let zh_packed : String =
 "这台机器请求加入：\u{1e}" +
 "确认添加\u{1e}" +
 "已加入：\u{1e}" +
+"完整 station 已达上限，仅可添加为只跑任务\u{1e}" +
 "正在加入\u{1e}" +
 "正在获取配对码\u{1e}" +
 "已连上：\u{1e}" +
@@ -5042,6 +5044,7 @@ let zh_tw_packed : String =
 "這台機器請求加入：\u{1e}" +
 "確認新增\u{1e}" +
 "已加入：\u{1e}" +
+"完整 station 已達上限，僅可新增為只跑任務\u{1e}" +
 "正在加入\u{1e}" +
 "正在取得配對碼\u{1e}" +
 "已連上：\u{1e}" +
@@ -7316,6 +7319,7 @@ let en_packed : String =
 "This machine asks to join:\u{1e}" +
 "Add station\u{1e}" +
 "Joined:\u{1e}" +
+"Full station limit reached. Adding as tasks-only.\u{1e}" +
 "Joining\u{1e}" +
 "Getting a code\u{1e}" +
 "Connected:\u{1e}" +
@@ -9590,6 +9594,7 @@ let ja_packed : String =
 "このマシンが参加を求めています:\u{1e}" +
 "追加する\u{1e}" +
 "参加しました:\u{1e}" +
+"通常 station が上限に達したため、タスク専用で追加します\u{1e}" +
 "参加しています\u{1e}" +
 "コードを取得しています\u{1e}" +
 "接続しました:\u{1e}" +
@@ -11864,6 +11869,7 @@ let ko_packed : String =
 "이 기기가 참여를 요청합니다:\u{1e}" +
 "추가\u{1e}" +
 "참여 완료:\u{1e}" +
+"일반 station 한도에 도달해 작업 전용으로만 추가됩니다\u{1e}" +
 "참여하는 중\u{1e}" +
 "코드를 받는 중\u{1e}" +
 "연결됨:\u{1e}" +

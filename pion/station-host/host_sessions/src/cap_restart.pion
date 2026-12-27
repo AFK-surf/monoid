@@ -1,0 +1,256 @@
+// What waits for room on its account over a restart of the station (cap_queue.pion, hourly_calls.pion): kept by its last
+// turn alone, a pause, with the notice bound to it. What goes on by itself there is what the store says, by that pause and
+// the turn before it (`cap_goes_on`), until a turn of the chat begins or somebody ends it: stopped, cleared, let be, left to
+// a person, each written at once, all of it or none. What waits to be given there ends nothing, nor does a command asked:
+// it may be taken back, be refused, or be gone with its process. So the store is asked again as the chat's place is reached,
+// and whether it goes on, and when, is what the store says then: the place kept here (`CapPausedInfo` `queued_auto`) has only
+// the words this process has for it. Nor does its account letting it in end anything: till a turn of it begins, a chat that
+// stands by such a pause and has no place has its timer (`goes_on_later`), which puts it in its place again (own_start.pion);
+// so has one the store was not read of. What is not written now is owed with the next look at the inbox (look_again.pion).
+
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+
+// The normal wait index follows the last turn and excludes cap notices.
+// Each live session's last turn is asked for, never every cap notice there was: those are kept for good, and reading
+// them all from a cold disk held a start for seconds. In notice order even when clocks tie, those at the cap of
+// sessions (`cap:`) and at the hourly one (`rcap:`, hourly_calls.pion) in one line. `paused_on`: the account the notice
+// told of, which a person may have changed since. One marked as at work is no such chat as the station starts: it was cut
+// off. Asked for alone, only what runs here is at work.
+let RESTORE_CAP_WAITS_SQL : String =
+"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,s.speed,s.fast,COALESCE(NULLIF(t.profile,''),s.profile) AS paused_on,t.thread,t.id,t.kind,t.detail,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
+"WHERE (?1 IS NULL OR s.key=?1) AND (t.id GLOB 'cap:*' OR t.id GLOB 'rcap:*') AND t.detail IN " + CAP_PAUSE_DETAILS + " AND t.outcome='failed' AND t.ended_at IS NOT NULL AND s.archived_at IS NULL AND (?1 IS NOT NULL OR COALESCE(s.running,0)=0) " +
+"AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
+"ORDER BY t.started_at,t.rowid"
+
+// What waits for room on its account, back in its queue: as the process before left it, or `only` that chat's, its place
+// let go of and no turn begun in its stead (`keep_own_try`), or none kept here (`restore_wait_of`). Each in its place
+// again, bound to the notice it has, so no chat that began to wait later goes first and none is told twice. What has a
+// place is what goes on by itself now, or what was said to the chat, which takes that place: the station's own words to it
+// too, so a start takes those up first (`restore_handed`), and how a chat it leads ended, told it once the start is through
+// (opener_owed.pion). A chat with neither has none. Whatever has the place, a wait that is not over has its timer, and a turn
+// a restart cut off that nobody decided on is offered to a person again. One whose account changed since is asked of its new
+// one as it is reached (`cap_decide`), as it would have been with no restart.
+fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (Int64, Int64)], now_wall_ms : Int64, now_mono_ms : Int64, only~ : Option[String] = None) -> Unit {
+  let queue = owner.failover.cap_queue
+  let rows = match db.all(RESTORE_CAP_WAITS_SQL, [match only { Some(key) => base_codec::json_str(key); None => base_codec::json_null() }]) {
+    Ok(xs) => xs
+    Err(_) => return
+  }
+  for row in rows {
+    let key = text_column(row, "key")
+    if owner.active.contains(key) || has_suspended_turn(owner, key) || resume_kept(owner, key) { continue }
+    let paused_on = text_column(row, "paused_on")
+    let read = cap_restored_pause(db, key, paused_on, row)
+    let info = read.unwrap_or(cap_told_pause(paused_on, row))
+    // (what tells it that calls may be made again: `enforce_hourly_cap_running`)
+    let kind = rate_cap_kind_of(text_column(row, "detail"))
+    let in_line = fn() -> Bool {
+      if !queue.enqueue(key, info) { return false }
+      // (what came after its notice not read now: in line all the same, `cap_read_rest`)
+      if read is Err(_) { queue.unread.set(key, row) }
+      queue.set_rate_cap_kind(key, kind)
+      true
+    }
+    let wait = handed.get(key)
+    let due = match cap_goes_on(db, owner, key, row, now_wall_ms, handed=wait) {
+      Ok(Some((auto, left))) if left > 0L => { cap_look_at(owner, key, Some(auto), now_mono_ms + left); None }
+      Ok(Some((auto, _))) => Some(auto)
+      Ok(None) => None
+      Err(_) => { wait_not_read(owner, key, now_mono_ms); continue }
+    }
+    if due is None {
+      match cut_off_undecided(db, key, now_wall_ms) {
+        Ok(true) => owner.interrupted.set(key, true)
+        Ok(false) => ()
+        Err(_) => wait_not_read(owner, key, now_mono_ms)
+      }
+    }
+    // (not read now, there may be something: a chat told that it waits keeps its place, or it would be told so again)
+    let (owed, said) = (leader_owed(db, key), has_pending_delivery_checked(db, key))
+    let unread = owed is Err(_) || said is Err(_)
+    // (but for what is held for this very wait: that goes on by itself)
+    if (unread || owed is Ok(true) || can_give(db, owner, key)) && !held_for_retry_wait(db, owner, key) && cap_takes_place(due, said is Ok(true)) {
+      // (let past that cap by a person: it waits for no room, only for its account's login)
+      let let_in = kind == "" && cap_admitted(db, key) == text_column(row, "profile")
+      if !let_in && !rate_cap_cut_short(row) { let _ = in_line() }
+      // (what is to be given may be taken back all the same)
+      if unread || (due.is_some() && !queue.is_queued(key)) { cap_look_at(owner, key, due, now_mono_ms + CAP_LOOK_MS) }
+      continue
+    }
+    match due {
+      None => continue
+      Some(WaitingWake(_, _)) => cap_look_at(owner, key, due, now_mono_ms + (match wait { Some((ms, _)) if ms > 0L => ms; _ => 0L }))
+      Some(_) => ()
+    }
+    info.queued_auto = due
+    if in_line() { remember_cap_group(owner, row, key) }
+  }
+}
+
+// timer: backoff. How long until a chat its account let in, no turn of which began, is looked at again, or one of which the
+// store was not read.
+let CAP_LOOK_MS : Int64 = 30000L
+
+// The timer of `key`, which stands by a pause: it is looked at again at `due_mono_ms`, by what the store says then
+// (`fire_due_waiting`). `auto`: what goes on by itself there. None: not read now, so nor is how long it waits (`seconds`).
+// One armed already stands.
+fn cap_look_at(owner : TurnOwner, key : String, auto : Option[QueuedAutoTurn], due_mono_ms : Int64) -> Unit {
+  if owner.waiting.contains(key) { return }
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms, seconds: match auto { Some(WaitingWake(_, seconds)) => seconds; Some(_) => 1L; None => 0L } })
+}
+
+// What `key` waits for was not read now: the store is asked again later. Its place in its account's queue alone does not have
+// that done, nothing may be to be given there.
+fn wait_not_read(owner : TurnOwner, key : String, now_mono_ms : Int64) -> Unit {
+  if has_suspended_turn(owner, key) || (goes_on_here(owner, key) && !owner.failover.cap_queue.is_queued(key)) { return }
+  cap_look_at(owner, key, None, now_mono_ms + CAP_LOOK_MS)
+}
+
+// Where something goes on by itself in the chat `key` and nothing here will look at it: its timer, till a turn of it begins.
+fn goes_on_later(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  if goes_on_here(owner, key) || has_suspended_turn(owner, key) { return }
+  let now = owner.mono_ms()
+  match goes_on_in_store(db, owner, key) {
+    // (due already, no turn began for it: in a while)
+    Ok(Some((auto, left))) => cap_look_at(owner, key, Some(auto), now + (if left > 0L { left } else { CAP_LOOK_MS }))
+    Ok(None) => ()
+    Err(_) => wait_not_read(owner, key, now)
+  }
+}
+
+// What goes on by itself in the chat `key`, and in how many ms: after the pause it stands by, a turn cut off that has not
+// gone on yet (crash_resumes.pion), or a wait of its own. None: nothing does, nor in a chat that is not here any more, or not
+// yet. Not read is neither: nothing is begun for it, given in its stead or let go of, and it is asked again.
+fn goes_on_in_store(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Option[(QueuedAutoTurn, Int64)], sql_db::SqlError] {
+  if resumable_session(db, key)? is None { return Ok(None) }
+  let now = owner.wall_ms_opt(None)
+  if let Some(pause) = standing_pause(db, key)? { return cap_goes_on(db, owner, key, pause, now) }
+  if let Some((turn, tid)) = crash_wait_stands(db, key)? { return Ok(Some((ResumeWake(tid, "", true, None, turn), 0L))) }
+  Ok(match standing_turn(db, key)? {
+    Some(last) if wait_left_ms(last, now) is Some(left) => Some((WaitingWake(last, wait_seconds_of(last)), left))
+    _ => None
+  })
+}
+
+// `key` in its place again, where it stands by a pause and something is to be given to it or goes on by itself; or its timer,
+// where that is not due yet, or was not read. Whether it has one: it is looked at then.
+fn cap_place_back(db : sql_db::Db, owner : TurnOwner, key : String, now_wall_ms : Int64, now_mono_ms : Int64) -> Bool {
+  restore_cap_waits(db, owner, Map::new(), now_wall_ms, now_mono_ms, only=Some(key))
+  let placed = owner.failover.cap_queue.is_queued(key)
+  if placed { owner.inbox_changed = true }
+  placed
+}
+
+// What `key` goes on with by itself after `pause`, the one it stands by, and in how many ms (0: as there is room), as that
+// pause and the turn before it say. One that waits is waited for till its time, which was there already where its pause
+// says "resume", but for a try of the station's own: one put off since is due as its chat was told last (wait_put_off.pion).
+// `handed`: how long yet, and of how many seconds, as the process before had it. One a restart cut off goes
+// on where it waits to begin (crash_resumes.pion `crash_waits`) or a person asked for it, and nobody let it be since: a
+// pause saying "input", as a station of before wrote them all, says neither, and it goes on. After any other the pause
+// alone knows that there was something to go on with ("resume"), whose words went with the process before.
+fn cap_goes_on(db : sql_db::Db, owner : TurnOwner, key : String, pause : Map[String, base_codec::Json], now_ms : Int64, handed~ : Option[(Int64, Int64)] = None) -> Result[Option[(QueuedAutoTurn, Int64)], sql_db::SqlError] {
+  let prev = match before_pause(db, key)? { Some(r) if !matches_null(sql_db::row_val(r, "ended_at")) => r; _ => return Ok(None) }
+  let (says, turn) = (text_column(pause, "kind"), text_column(prev, "id"))
+  if waits_by_itself(prev) {
+    let told = wait_left_ms(prev, now_ms).unwrap_or(0L)
+    let (ms, seconds) = match handed { Some(wait) => wait; None => (told, wait_seconds_of(prev)) }
+    let left = if is_retrying_wait(prev) { if told < ms { told } else { ms } } else if says == "resume" { 0L } else { ms }
+    return Ok(Some((WaitingWake(prev, if seconds > 0L { seconds } else { 1L }), if left > 0L { left } else { 0L })))
+  }
+  if text_column(prev, "detail") == "other: cut off by restart" {
+    // (their 重试 comes after they let it be: what they let be as it stood by that pause is their last word)
+    let since = if says == "resume" { text_column(pause, "id") } else { turn }
+    if (says == "message" && crash_wait_of(db, key, turn)? is None) || cut_off_let_be_since(db, key, since)? { return Ok(None) }
+    return Ok(Some((ResumeWake(int_column(pause, "thread"), cut_off_words(db, owner, key), true, None, turn), 0L)))
+  }
+  if says != "resume" { return Ok(None) }
+  let ran_in = int_column(prev, "thread")
+  Ok(Some((ResumeWake(if ran_in > 0L { ran_in } else { int_column(pause, "thread") }, with_unread_words(station_drivers::GO_ON_AFTER_CAP, left_unread(db, owner, key)), false, None, ""), 0L)))
+}
+
+// What goes on by itself now in the place of `key`, `pause` the one it stands by, if by any. One not due yet has its timer.
+fn cap_goes_on_now(db : sql_db::Db, owner : TurnOwner, key : String, pause : Option[Map[String, base_codec::Json]]) -> Result[Option[QueuedAutoTurn], sql_db::SqlError] {
+  let stands = match pause { Some(p) => p; None => return Ok(None) }
+  match cap_goes_on(db, owner, key, stands, owner.wall_ms_opt(None))? {
+    Some((auto, left)) if left > 0L => { cap_look_at(owner, key, Some(auto), owner.mono_ms() + left); Ok(None) }
+    Some((auto, _)) => Ok(Some(auto))
+    None => Ok(None)
+  }
+}
+
+// Whether a person let the chat `key` be since its turn `turn` began.
+fn cut_off_let_be_since(db : sql_db::Db, key : String, turn : String) -> Result[Bool, sql_db::SqlError] {
+  Ok(db.first("SELECT 1 FROM cut_off_let_be l JOIN turns t ON t.id=l.turn WHERE l.session=?1 AND (t.started_at,t.rowid)>=(SELECT started_at,rowid FROM turns WHERE id=?2)", [base_codec::json_str(key), base_codec::json_str(turn)])?.is_some())
+}
+
+// Whether the turn of `key` before the pause it stands by was cut off and nobody took it up or let it be: offered to a
+// person as with no pause after it (cut_off_kept.pion `cut_off_kept`).
+fn cut_off_undecided(db : sql_db::Db, key : String, now : Int64) -> Result[Bool, sql_db::SqlError] {
+  match before_pause(db, key)? {
+    Some(prev) if text_column(prev, "detail") == "other: cut off by restart" && int_column(prev, "ended_at") >= now - CUT_OFF_KEPT_MS => Ok(!cut_off_let_be_since(db, key, text_column(prev, "id"))?)
+    _ => Ok(false)
+  }
+}
+
+// Whether all there is to give is the station's own notices.
+fn InputBatch::only_notices(self : InputBatch) -> Bool { self.deliveries.length() == 0 && self.commands.length() == 0 }
+
+// Whether what is to be given to a chat takes the place of `auto`, which goes on by itself. Of one that goes on with words of
+// its own only what was `said` to the chat does: a notice is given in that turn, or after it. A wait loses nothing: the turn
+// before says it still.
+fn cap_takes_place(auto : Option[QueuedAutoTurn], said : Bool) -> Bool { said || !(auto is Some(ResumeWake(_, _, _, _, _))) }
+
+// Whether `turn` of `key` waits behind the pause its chat stands by.
+fn cap_waits_for(db : sql_db::Db, key : String, turn : String) -> Result[Bool, sql_db::SqlError] {
+  if standing_pause(db, key)? is None { return Ok(false) }
+  Ok(match before_pause(db, key)? { Some(r) => text_column(r, "id") == turn; None => false })
+}
+
+// What a new pause of `key` says of its place: "resume" where something goes on by itself as there is room, `auto` or what
+// the pause it stands by till now says; "message" where only what was said to the chat does.
+fn cap_pause_kind(t : sql_db::Db, key : String, auto : Option[QueuedAutoTurn]) -> Result[String, sql_db::SqlError] {
+  if auto is Some(_) { return Ok("resume") }
+  Ok(match standing_pause(t, key)? {
+    Some(pause) if text_column(pause, "kind") == "resume" && !cut_off_let_be_since(t, key, text_column(pause, "id"))? => "resume"
+    _ => "message"
+  })
+}
+
+// `auto` goes on by itself at the place `info` of `key` from now on. Where the chat was told of a pause, that says so too;
+// where the store does not take that, the place is one its chat was not told of, asked for anew with the next look and
+// written then.
+fn cap_place_goes_on(db : sql_db::Db, owner : TurnOwner, key : String, info : CapPausedInfo, auto : QueuedAutoTurn) -> Unit {
+  info.queued_auto = Some(auto)
+  if info.turn == "" || cap_says_it_goes_on(db, owner, key, info.turn) { return }
+  owner.failover.cap_queue.queued.set(key, CapPausedInfo::{ ..info, turn: "" })
+  look_failed(owner)
+}
+
+// The pause `turn` of `key` says that something goes on by itself there, from now on: a try of the station's own too, asked
+// for before its time by a change of the chat's settings. False: the store did not take it.
+fn cap_says_it_goes_on(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
+  let id = base_codec::json_str(turn)
+  match db.first("SELECT 1 FROM turns WHERE id=?1 AND kind!='resume'", [id]) {
+    Ok(None) => ()
+    Ok(Some(_)) => if db.run_outflow_session("UPDATE turns SET kind='resume' WHERE id=?1", [id], key).is_err() { return false }
+    Err(_) => return false
+  }
+  let now = owner.wall_ms_opt(None)
+  match before_pause(db, key) {
+    // (in whole seconds, none of which is to come yet)
+    Ok(Some(last)) if is_retrying_wait(last) && wait_left_ms(last, now).unwrap_or(0L) > 0L => tell_wait(db, owner, key, last, now - 999L)
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+// The pauses `key` was told of since `turn` was cut off, let go of as that is left to a person: it is the chat's last turn
+// again, which is what a start offers them (`CUT_OFF_KEPT_SQL`), what they let be and what their 重试 is of, and nothing of
+// it goes on by itself any more. Never behind a turn begun since.
+fn cap_pauses_over(db : sql_db::Db, key : String, turn : String) -> Result[Unit, sql_db::SqlError] {
+  match before_pause(db, key)? { Some(r) if text_column(r, "id") == turn => (); _ => return Ok(()) }
+  let _ = db.run_outflow_session("DELETE FROM turns WHERE session_key=?1 AND detail IN " + CAP_PAUSE_DETAILS + " AND (started_at,rowid)>(SELECT started_at,rowid FROM turns WHERE id=?2)", [base_codec::json_str(key), base_codec::json_str(turn)], key)?
+  Ok(())
+}

@@ -550,3 +550,114 @@ test "stations_side_node: reconnecting, incompatible, no-meters fallback, touch 
   settings::local_station_heard("")
   if !(place_route(src, w, "stations") == initial_route) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:790: clearing local_station_heard must not jump the default station page") }
 }
+
+///|
+test "profiles_side_node shows Monoid pool origin (with state tag when troubled) and keeps plan tier visible when long account names truncate" {
+  let o = fn(a : Array[(String, codec::Json)]) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array(a)) }
+  let s = fn(x : String) -> codec::Json { codec::Json::String(x) }
+  let mk = fn(key : String, id : String, name : String, plan : String, usable : Bool, state : Option[(String, String, String)], with_quota : Bool) -> codec::Json {
+    let fields : Array[(String, codec::Json)] = [
+      ("key", s(key)),
+      ("station", s("st1")),
+      ("group", s("antigravity")),
+      ("groupTitle", s("Google 订阅")),
+      ("title", s(name)),
+      ("usable", if usable { codec::Json::True } else { codec::Json::False }),
+    ]
+    match state {
+      Some((text, tone, kind)) => {
+        let sf_arr : Array[(String, codec::Json)] = [("text", s(text)), ("tone", s(tone))]
+        if kind != "" { sf_arr.push(("kind", s(kind))) }
+        fields.push(("state", o(sf_arr)))
+      }
+      Option::None => ()
+    }
+    let prof : Array[(String, codec::Json)] = [
+      ("id", s(id)),
+      ("name", s(name)),
+      ("runtime", s("antigravity")),
+      ("planText", s(plan)),
+      ("access", o([("kind", s("subscription"))])),
+    ]
+    if with_quota {
+      prof.push(("quota", o([
+        ("state", s("ok")),
+        ("windows", codec::Json::Array([
+          o([("label", s("5 小时 · Gemini")), ("mark", s("Gemini 5H")), ("scope", s("gemini")), ("left", codec::Json::Number(100.0, Option::None)), ("level", s("ok"))]),
+          o([("label", s("每周 · Gemini")), ("mark", s("Gemini W")), ("scope", s("gemini")), ("left", codec::Json::Number(85.0, Option::None)), ("level", s("ok"))]),
+        ])),
+      ])))
+    }
+    fields.push(("profile", o(prof)))
+    o(fields)
+  }
+  let pooled_ok = mk("pool:sh-1", "p1", "alex.chen@example.com", "Ultra", true, Option::None, true)
+  let pooled_warn = mk("pool:sh-2", "p2", "maya.lin@example.com", "Pro", true, Some(("额度查询失败", "amber", "")), false)
+  let pooled_long_err = mk("pool:sh-3", "p3", "sam.park@example.com", "Max", true, Some(("ChatGPT sign-in is no longer valid. Sign in again.", "red", "")), false)
+  let pooled_manual = mk("pool:sh-4", "p4", "kai.wu@example.com", "Plus", false, Some(("已手动停用", "neutral", "manual")), false)
+  let own_long = mk("st1/g-long", "g-long", "richard.example.macmini5@example.com", "Ultra", true, Option::None, true)
+  let items = [pooled_ok, pooled_warn, pooled_long_err, pooled_manual, own_long]
+
+  for comma in [false, true] {
+    for cfg in [(280.0, 1.0), (side_own + 8.0, 1.0), (220.0, 1.0), (side_min, 1.0), (side_own + 8.0, 1.3), (side_min, 1.3)] {
+      let (laid_w, scale) = cfg
+      sf::set_comma_look(comma)
+      let t = open_profiles_side_tester(items, laid_w=laid_w, words_scale=scale)
+      let at = "comma=\{comma} w=\{dmath::format_double_shortest(laid_w)} scale=\{dmath::format_double_shortest(scale)}"
+      if !(t.audit() == []) {
+        sf::set_comma_look(false)
+        panic("pooled/plan sidebar audit failed at \{at}: " + t.audit().join("; "))
+      }
+      // Exactly 3 active pooled rows show "Monoid 下发" (ordinary own_long does not; pooled_manual is folded).
+      let pool_labels = collections::arr_filter(t.words(), fn(w) { w.0 == "Monoid 下发" })
+      if !(pool_labels.length() == 3) {
+        sf::set_comma_look(false)
+        panic("expected 3 active Monoid 下发 labels at \{at}, got \{pool_labels.length().to_string()}")
+      }
+      // Pooled row with trouble keeps both "Monoid 下发" and trouble text visible on the same meta line.
+      if t.find("额度查询失败") is None {
+        sf::set_comma_look(false)
+        panic("expected pooled row trouble 额度查询失败 at \{at}")
+      }
+      // Long email row truncates its name while keeping "Ultra" visible (at scale 1.0 across 280/248/220/180pt).
+      if scale == 1.0 {
+        let long_runs = collections::arr_filter(t.words(), fn(w) { w.0.starts_with("richard") })
+        if long_runs.length() != 1 {
+          sf::set_comma_look(false)
+          panic("expected truncated long email at \{at}")
+        }
+        let long_y = long_runs[0].2
+        let same_line_ultra = collections::arr_filter(t.words(), fn(w) { w.0 == "Ultra" && (w.2 - long_y).abs() <= 4.0 })
+        if same_line_ultra.length() != 1 {
+          sf::set_comma_look(false)
+          panic("plan tag Ultra disappeared beside truncated long email at \{at}")
+        }
+      }
+      // At default width & scale, also check English localization and manually-disabled pooled row expansion.
+      if laid_w == side_own + 8.0 && scale == 1.0 {
+        // Expand manually disabled section and verify pooled_manual also shows "Monoid 下发".
+        let manual_head = collections::opt_unwrap(t.find("手动停用"))
+        t.tap(manual_head.0, manual_head.1)
+        t.draw()
+        if !(t.audit() == []) {
+          sf::set_comma_look(false)
+          panic("pooled manual expanded audit failed at \{at}: " + t.audit().join("; "))
+        }
+        let expanded_pool_labels = collections::arr_filter(t.words(), fn(w) { w.0 == "Monoid 下发" })
+        if !(expanded_pool_labels.length() == 4) {
+          sf::set_comma_look(false)
+          panic("expected 4 Monoid 下发 labels after expanding manual section at \{at}, got \{expanded_pool_labels.length().to_string()}")
+        }
+        sf::set_language(Some("en"))
+        t.draw()
+        let en_labels = collections::arr_filter(t.words(), fn(w) { w.0 == "Provided by Monoid" })
+        sf::set_language(Option::None)
+        if !(en_labels.length() == 4) {
+          sf::set_comma_look(false)
+          panic("expected 4 English Provided by Monoid labels at \{at}, got \{en_labels.length().to_string()}")
+        }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+}

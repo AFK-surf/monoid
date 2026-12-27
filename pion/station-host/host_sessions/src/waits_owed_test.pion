@@ -207,19 +207,23 @@ test "waits owed: a turn that is over though the store did not take its end is n
 }
 
 test "waits owed: a turn the station begins by itself that could not start, its end not taken either, is over once the store takes it" (w : World) {
-  for kind in ["resume", "nudge"] {
+  for kind in ["resume", "nudge", "title"] {
     bpr_run(w, "owed-begun-" + kind, ["s1"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = ow_owner(base, engine, clock)
-      if kind == "nudge" {
+      if kind != "resume" {
         // (on an account of the station's own: nothing to wait for before it starts)
         rn_other_account(db, owner)
         jno_must_run(db, "UPDATE sessions SET profile='alt' WHERE key='s1'", [])
-        let _ = ow_at_work(w, s, engine, db, owner, clock, told)
+        let turn = ow_at_work(w, s, engine, db, owner, clock, told)
+        if kind == "title" { jno_must_run(db, "UPDATE threads SET title=NULL", []); jno_must_run(db, "UPDATE turns SET declared='all_done' WHERE id=?1", [base_codec::json_str(turn)]) }
       } else { rk_waits(db, owner, "network"); ow_now(db, clock); br_ready(owner); clock.advance(30000L) }
-      ow_untaken(s, db, ["UPDATE OF running ON sessions WHEN NEW.running=1", "UPDATE OF ended_at ON turns WHEN NEW.kind='" + kind + "'"], fn(s : Scope) -> Unit {
-        // (its wait is over; it ended with no state, and is asked for one)
-        if kind == "nudge" { ow_over(w, s, engine, db, owner, None, TurnFailKind::Other) } else { fire_due_waiting(w, s, engine, db, owner, clock.now_mono()) }
+      // (its folder gone, or no place on its account: known as it starts)
+      if kind != "resume" { owner.failover.launch_dirs.set("s1", LaunchDir::Looked("folder unavailable")) } else { owner.borrow.slot_ready.set("s1", (BPR_PROFILE, Err("no place there"))) }
+      let end = "UPDATE OF ended_at ON turns WHEN NEW.kind='" + kind + "'"
+      ow_untaken(s, db, if kind == "title" { [end] } else { ["UPDATE OF running ON sessions WHEN OLD.running=1 AND NEW.running=0", end] }, fn(s : Scope) -> Unit {
+        // (its wait is over; it ended with no state, and is asked for one; or in a chat nobody named, and is asked to)
+        if kind != "resume" { ow_over(w, s, engine, db, owner, None, TurnFailKind::Other) } else { fire_due_waiting(w, s, engine, db, owner, clock.now_mono()) }
       })
       let open = fn() -> String { text_column(ma_row(db, "SELECT COALESCE(GROUP_CONCAT(kind),'') AS kinds FROM turns WHERE session_key='s1' AND ended_at IS NULL"), "kinds") }
       debug_assert(open() == kind && !owner.active.contains("s1") && bpr_launched(told).length() == 0, kind + ": begun, and not under way: " + open())

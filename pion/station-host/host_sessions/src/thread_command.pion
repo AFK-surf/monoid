@@ -7,6 +7,7 @@ import "base_codec"
 import "host_upkeep"
 import "jscase"
 import "sql_db"
+import "station_jobs"
 import "station_store"
 
 pub enum ThreadCommand {
@@ -83,8 +84,9 @@ fn thread_command_id(id : String) -> Bool {
 // call marked it, so a command asked again (each round of `deliver_pending` asks while it waits) or by another
 // process is done once (store.ts `markDelivered`). Until then it waits as delivered to none, so a process ending
 // between asking and doing leaves it to the next (hub.ts `deliver` marks and does it in one step). Its session comes
-// up in the lists as for any message (hub.ts `deliver` `give`).
-fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, owner~ : Option[TurnOwner] = None) -> Bool {
+// up in the lists as for any message (hub.ts `deliver` `give`). `with_it`: what the store takes together with that, or
+// refuses with it.
+fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, owner~ : Option[TurnOwner] = None, with_it~ : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] = None) -> Bool {
   let k = base_codec::json_str(key)
   let taken = db.tx(fn(t : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
     let c = t.run_thread_entry(
@@ -93,6 +95,7 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
       thread,
     )?
     if c != 1 { return Ok(None) }
+    if let Some(write) = with_it { write(t)? }
     Ok(Some(station_store::count_pending_in_tx(t, key)?))
   })
   match taken {
@@ -102,21 +105,61 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
       match owner { Some(o) => told_session_pending(o, key, left); None => () }
       true
     }
-    Ok(None) => false
-    // (a `-stop` after it would let go of it too)
-    Err(_) => { match owner { Some(o) => { o.rooms.drop_thread_commands(key); look_failed(o) }; None => () }; false }
+    // (gone since it was asked for: what stood behind it is looked at)
+    Ok(None) => { match owner { Some(o) => o.inbox_changed = true; None => () }; false }
+    // (a `-stop` after it would let go of it too; what is due behind it is so with that look, no sooner)
+    Err(_) => {
+      if let Some(o) = owner {
+        o.rooms.drop_thread_commands(key)
+        look_failed(o)
+        let now = o.mono_ms()
+        if o.waiting.get(key) is Some(due) && due.due_mono_ms <= now { o.waiting.set(key, WaitingTimer::{ due_mono_ms: now + o.failover.look_again.delay(now), seconds: due.seconds }) }
+      }
+      false
+    }
   }
 }
 
 // What the actor does with a command asked of it (`rooms.schedule_thread_command`): taken as delivered, then done
-// (`act`, letting go only what waited as it came) and what waits given (`deliver`). Not taken (done by an ask before,
-// or the store not written), nothing: delivering again would only ask it again at once, a loop with nothing changed;
-// one the store did not take is asked again as the inbox is looked at again for it (look_again.pion).
-fn thread_command_asked(s : Scope, db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, act : (Scope) -> Unit, deliver : (Scope) -> Unit, owner~ : Option[TurnOwner] = None) -> Unit {
-  if take_thread_command(db, key, thread, n, at, owner=owner) {
+// (`act`, letting go only what waited as it came) and what waits given (`deliver`). Not taken, nothing is done here: behind
+// one gone since, the inbox is looked at in the actor's next round; one the store did not take is asked again with the look
+// that failure asks for (look_again.pion), each later than the one before, never at once: a loop with nothing changed.
+fn thread_command_asked(s : Scope, db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, act : (Scope) -> Unit, deliver : (Scope) -> Unit, owner~ : Option[TurnOwner] = None, with_it~ : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] = None) -> Unit {
+  if take_thread_command(db, key, thread, n, at, owner~, with_it~) {
     act(s)
     deliver(s)
   }
+}
+
+// What a `-stop` of a session ended in the store as it was taken: its wait; what had come by then and it had yet to take; or
+// neither, where that is left as it is for a person's 重试 (`keeps_failed`).
+struct StoppedInStore {
+  waited : Bool
+  dropped : Bool
+  kept : Bool
+}
+
+// What a `-stop`, message `(thread, n)`, ends of `key` in the store, written as it is taken: nobody asks it again, so a wait
+// that went on, or a message before it that began a turn, would do what was stopped, and nobody be told.
+fn stop_in_store(t : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, n : Int64, at : Int64) -> Result[StoppedInStore, sql_db::SqlError] {
+  let waited = stop_wait_in_db(t, key)?
+  let kept = !waited && rests_here(owner, key) && keeps_failed(t, owner, key)?
+  let dropped = if kept { false } else { drop_pending_in_tx(t, key, at, upto=Some(thread_command_came(t, thread, n)?))?.0 }
+  Ok(StoppedInStore::{ waited, dropped, kept })
+}
+
+// `cmd`, message `(thread, n)`, asked of session `key`, done now.
+fn run_thread_command(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, jobs : station_jobs::JobManager, key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
+  if !thread_command_ready(owner, key, cmd) { return }
+  let at = clock_now_ms(w)
+  let mut ended : Option[StoppedInStore] = None
+  let end = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { ended = Some(stop_in_store(t, owner, key, thread, n, at)?); Ok(()) }
+  thread_command_asked(s, db, key, thread, n, at, fn(s : Scope) -> Unit {
+    let upto = thread_command_bound(db, thread, n)
+    do_thread_command(w, s, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, key, jobs, upto~, ended~) }, fn(s : Scope) -> Result[Unit, CompactRefusal] { compact_chat(w, s, e, db, owner, key) })
+  }, fn(s : Scope) -> Unit {
+    match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () }
+  }, owner=Some(owner), with_it=if cmd is Stop { Some(end) } else { None })
 }
 
 // Does `cmd` for session `key` as the actor's `stop` / `compact(true)` / `clear(true)` do (mb-actor.ts): what cannot
@@ -162,12 +205,16 @@ fn thread_command_name(cmd : ThreadCommand) -> String {
   match cmd { Stop => "stop"; Compact => "compact"; Clear => "clear" }
 }
 
-// What a thread's `-stop` lets go of that waited: what came no later than its message `(thread, n)` (none read: none
-// at all, so nothing after it is let go).
-fn thread_command_bound(db : sql_db::Db, thread : Int64, n : Int64) -> Option[station_store::HandedBound] {
-  let at = match db.first("SELECT at FROM entries WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) {
-    Ok(Some(r)) => match station_store::json_i64(sql_db::row_val(r, "at")) { Some(v) => v; None => -1L }
-    _ => -1L
+// What a thread's `-stop` lets go of that waited: what came no later than its message `(thread, n)`. `thread_command_bound`:
+// none read is none at all, so nothing after it is let go.
+fn thread_command_came(db : sql_db::Db, thread : Int64, n : Int64) -> Result[station_store::HandedBound, sql_db::SqlError] {
+  let at = match db.first("SELECT at FROM entries WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)])? {
+    Some(r) => station_store::json_i64(sql_db::row_val(r, "at")).unwrap_or(-1L)
+    None => -1L
   }
-  Some(station_store::HandedBound::{ at: at, thread: thread, n: n })
+  Ok(station_store::HandedBound::{ at, thread, n })
+}
+
+fn thread_command_bound(db : sql_db::Db, thread : Int64, n : Int64) -> Option[station_store::HandedBound] {
+  Some(thread_command_came(db, thread, n).unwrap_or(station_store::HandedBound::{ at: -1L, thread, n }))
 }

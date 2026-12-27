@@ -527,6 +527,7 @@ fn live_commit_pass(
       t_seg = live_cs_lap(commit_stats, 0, t_seg); seg_kind = -1
       let reopened = rr?
       match reopened { Some((c, v, hs, sg, cur)) => { cat = c; view = v; heads = hs; single = sg; current = cur }; None => return Ok(Retry(true)) }
+      if plan.cat.drained_previous_pin != "" { cat.drained_previous_pin = plan.cat.drained_previous_pin }
       prev_set = Map::new()
       for p in plan.cat.previous { prev_set.set(p, true) }
       for p in cat.previous { prev_set.set(p, true) }
@@ -653,9 +654,8 @@ fn live_commit_pass(
             }
           }
           if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
-          if pub_res.is_err() { live_note_publish_err(cat, prewrite) }
+          if let Err(e) = pub_res { return live_settle_pub_err(cat, prewrite, e) }
           cat.unpublished = None
-          pub_res?
           live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
         }
         for hash in inv.present.keys() { proven.set(hash, true) }
@@ -775,9 +775,8 @@ fn live_commit_pass(
       }
     }
     if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
-    if pub_res.is_err() { live_note_publish_err(cat, prewrite) }
+    if let Err(e) = pub_res { return live_settle_pub_err(cat, prewrite, e) }
     cat.unpublished = None
-    pub_res?
     live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
     for hash in inv.present.keys() { proven.set(hash, true) }
     if stager.files_left || plan.partial || stager.stepped || wire_partial {

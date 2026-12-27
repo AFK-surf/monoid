@@ -1,0 +1,78 @@
+// Whether the station may begin something of its own in a chat now: a wait that is over, a try of its own, what waited for
+// room on its account, a turn cut off. Said here alone (`own_turn`), whoever asks. What people said there goes first, and a
+// command of the chat before all: a `-stop` ends what would go on, so nothing begins beside one the actor has yet to do.
+// What was not read is no answer: for it nothing is begun, let go of or left to a person, and it is asked again.
+//
+// What goes on by itself in a chat is what the store says (`goes_on_in_store`), and somebody here looks at it till then: its
+// timer (`owner.waiting`), or its place in its account's queue. One is let go of as it is taken up, before it is known
+// whether a turn begins: what was said there may be refused or taken back, its account full, its login gone. So each that had
+// one and has none now is asked for once more (`waits_looked_after`), whatever let go of it.
+
+import "base_codec"
+import "sql_db"
+
+enum OwnTurn {
+  // Its session's row, and whether something said to it waits (a message, a letter or a command, no notice of the station's).
+  May(Map[String, base_codec::Json], Bool)
+  // Why ("": a command of it goes first), and in how many ms it is asked again.
+  NotYet(String, Int64)
+  // Its station is out of its workspace, whose coming back takes it up (`waits_back`, `unbound_resumes_again`).
+  Away
+  // It is archived, gone, another station's or on its way here, or of a runtime this station does not know: nothing of it
+  // goes on here.
+  Gone
+}
+
+fn own_turn(db : sql_db::Db, owner : TurnOwner, key : String) -> OwnTurn {
+  if owner.rooms.thread_command_waits(key) { return OwnTurn::NotYet("", 0L) }
+  let row = match resumable_session(db, key) {
+    Ok(Some(r)) if runs_runtime(text_column(r, "runtime")) => r
+    Ok(_) => return OwnTurn::Gone
+    Err(err) => return OwnTurn::NotYet(err.message, ORPHAN_RETRY_MS)
+  }
+  match in_workspace_of(owner.data, optional(text_column(row, "ws"))) {
+    Some(true) => ()
+    Some(false) => return OwnTurn::Away
+    None => return OwnTurn::NotYet("the station's workspaces are not read", CAP_LOOK_MS)
+  }
+  match has_pending_delivery_checked(db, key) { Ok(said) => OwnTurn::May(row, said); Err(err) => OwnTurn::NotYet(err, ORPHAN_RETRY_MS) }
+}
+
+// Whether what is due for `key` stays due as it is: its room is held, a process may act on messages of its yet, it goes to
+// another station, or a command of it is yet to be done. Let go of, it is due at once.
+fn own_start_held(owner : TurnOwner, key : String) -> Bool { begins_held(owner, key) || moving_here(owner, key) || owner.rooms.thread_command_waits(key) }
+
+// Every chat that has its timer or its place now noted, by how long it waits (0: a place, or a wait not read).
+fn waits_noted(owner : TurnOwner) -> Unit {
+  let noted = owner.failover.looked_after
+  for key in owner.failover.cap_queue.order { if !noted.contains(key) { noted.set(key, 0L) } }
+  for key in owner.waiting.keys() { noted.set(key, owner.waiting[key].seconds) }
+}
+
+// Each chat noted that nothing looks at any more, nor a turn of it runs: its timer again where something goes on by itself
+// there yet. Let go of for good, it is noted no more (`wait_let_go`): a stop the store did not take is said to who asked.
+fn waits_looked_after(db : sql_db::Db, owner : TurnOwner) -> Unit {
+  // (as the station stops each is handed over as it stands, stop_window.pion)
+  if owner.leaving() { return }
+  waits_noted(owner)
+  let noted = owner.failover.looked_after
+  let left : Array[String] = []
+  for key in noted.keys() { if !goes_on_here(owner, key) && !has_suspended_turn(owner, key) && !own_start_held(owner, key) { left.push(key) } }
+  left.sort()
+  for key in left {
+    let seconds = noted[key]
+    let _ = noted.remove(key)
+    match own_turn(db, owner, key) {
+      OwnTurn::May(_, _) => {
+        keep_own_try(db, owner, key)
+        // (one that memory alone knows of, kept_ask.pion)
+        if seconds > 0L && !goes_on_here(owner, key) && standing_turn(db, key) is Ok(Some(last)) && owner.failover.turn_ends.kept_waits.get(key) == Some(text_column(last, "id")) {
+          owner.waiting.set(key, WaitingTimer::{ due_mono_ms: owner.mono_ms() + CAP_LOOK_MS, seconds })
+        }
+      }
+      OwnTurn::NotYet(_, _) => wait_not_read(owner, key, owner.mono_ms())
+      OwnTurn::Away | OwnTurn::Gone => ()
+    }
+  }
+  waits_noted(owner)
+}

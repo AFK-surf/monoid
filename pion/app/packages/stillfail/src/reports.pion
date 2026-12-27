@@ -1225,6 +1225,10 @@ fn reports_wake_hooks() -> Unit {
     }
   }))
   sfbase::set_on_network(Some(fn() { core::defer_wire_for(SHOWN_QUIET_MS) }))
+  sfbase::set_on_memory_warning(Some(fn() {
+    chat_images.trim_idle()
+    (pictures.trim_idle)()
+  }))
 }
 
 ///|

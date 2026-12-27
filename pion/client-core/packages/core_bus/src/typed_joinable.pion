@@ -28,6 +28,7 @@ pub struct TypedStationPairing {
   pub name : Option[String], pub station : Option[String]
   pub wrong : Option[Bool], pub error : Option[String]
   pub install_step : Option[String], pub install_why : Option[String], pub unsigned : Option[Bool]
+  pub full_capped : Option[Bool]
 }
 
 #derive(Eq, Json)

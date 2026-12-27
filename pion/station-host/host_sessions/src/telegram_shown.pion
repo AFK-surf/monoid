@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "host_mesh"
 import "host_upkeep"
 import "sql_db"
 
@@ -12,6 +13,8 @@ import "sql_db"
 struct TelegramShowJob {
   data : String
   connect_id : String
+  workspace : String
+  home_ws : String
   channel : String
   thread_ts : String
   // The status words of a "typing" ("" for a card's end).
@@ -25,9 +28,15 @@ struct TelegramShowJob {
   card : String
   ended : String
   by : String
+  end_by_ts : String
+  plane : Option[host_mesh::PlaneInbox]
 }
 
-fn TelegramShowJob::run(self : TelegramShowJob, w : World, stop0 : host_runtime::CancelToken) -> Unit {
+fn TelegramShowJob::run(self : TelegramShowJob, w : World, stop0 : host_runtime::CancelToken, forwards~ : Option[PeerForwards] = None) -> Unit {
+  if self.ended != "" && forward_remote_card_ended(
+    w, self.data, self.connect_id, self.workspace, self.home_ws, self.channel, self.thread_ts, self.ts,
+    self.text, self.card, "", self.ended, self.by, self.end_by_ts, self.plane, forwards, "telegram",
+  ) { return }
   let stop = telegram_call_stop(self.data, self.connect_id, stop0)
   let cfg = match telegram_config_of(self.data, self.connect_id) {
     Some(c) => c
@@ -60,7 +69,10 @@ fn TelegramShowJob::refuse(self : TelegramShowJob) -> Unit {
 fn telegram_working_submit(pool : WaitPool, waits : WaitPool, data : String, connect_id : String, channel : String, thread_ts : String, status : String, mts : Option[String]) -> Unit {
   let react = host_connects::telegram_react_want(connect_id, channel, thread_ts, mts.unwrap_or(""), status)
   if status.trim() == "" && !react { return }
-  let job = TelegramShowJob::{ data: data, connect_id: connect_id, channel: channel, thread_ts: thread_ts, status: status, react: react, ts: "", text: "", card: "", ended: "", by: "" }
+  let job = TelegramShowJob::{
+    data, connect_id, workspace: "", home_ws: "", channel, thread_ts, status, react,
+    ts: "", text: "", card: "", ended: "", by: "", end_by_ts: "", plane: None,
+  }
   match submit_routed_forward(pool, waits, Job::TelegramShow(job)) {
     Handled => ()
     _ => if react { host_connects::telegram_react_release(connect_id, channel, thread_ts) }
@@ -139,6 +151,8 @@ fn TelegramCardsShown::look_with_limit(
   now_ms~ : Int64 = -1L,
   tick~ : Option[CardShownTick] = None,
   limit~ : Int = 500,
+  w~ : Option[World] = None,
+  plane~ : Option[host_mesh::PlaneInbox] = None,
 ) -> Unit {
   if !self.looked {
     let committing0 = sql_db::pending_cards_committing()
@@ -301,11 +315,15 @@ fn TelegramCardsShown::look_with_limit(
     }
     if pending_ok {
       let gone : Array[Int64] = []
+      let mut home_ws = ""
       for id in self.open.keys() {
         let (thread, n) = self.open[id]
         if !waiting.contains(thread.to_string() + ":" + n.to_string()) {
+          if gone.length() == 0 {
+            home_ws = match w { Some(world) => home_workspace(world, data).unwrap_or(""); None => "" }
+          }
           gone.push(id)
-          match build_telegram_card_ended_job(db, data, thread, n) {
+          match build_telegram_card_ended_job(db, data, thread, n, home_ws=home_ws, plane=plane) {
             Some(job) => { let _ = submit_routed_forward(pool, waits, Job::TelegramShow(job)) }
             None => ()
           }
@@ -340,23 +358,29 @@ fn TelegramCardsShown::look_with_limit(
 
 /// The job that changes a card that stopped waiting, or none when it is not to be (its post is not a card of options or
 /// text, it was ended by a button pressed, which changed it already, or no connect holds its thread).
-fn build_telegram_card_ended_job(db : sql_db::Db, data : String, thread : Int64, n : Int64) -> Option[TelegramShowJob] {
-  let row = match db.first("SELECT e.ts AS ts, e.text AS text, e.card AS card, e.author AS author, th.channel AS channel, th.thread_ts AS thread_ts, m.connect AS connect FROM entries e JOIN threads th ON th.id=e.thread JOIN thread_sessions m ON m.thread=th.id WHERE e.thread=?1 AND e.n=?2 AND th.surface LIKE 'telegram:%' ORDER BY m.joined_at DESC LIMIT 1", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) { Ok(Some(r)) => r; _ => return None }
+fn build_telegram_card_ended_job(
+  db : sql_db::Db,
+  data : String,
+  thread : Int64,
+  n : Int64,
+  home_ws~ : String = "",
+  plane~ : Option[host_mesh::PlaneInbox] = None,
+) -> Option[TelegramShowJob] {
+  let row = match db.first("SELECT e.ts AS ts, e.text AS text, e.card AS card, e.author AS author, th.channel AS channel, th.thread_ts AS thread_ts, m.connect AS connect, COALESCE(s.ws, '') AS ws FROM entries e JOIN threads th ON th.id=e.thread JOIN thread_sessions m ON m.thread=th.id JOIN sessions s ON s.key=m.session WHERE e.thread=?1 AND e.n=?2 AND th.surface LIKE 'telegram:%' AND m.connect != 'chat' AND m.connect != '' ORDER BY m.joined_at DESC LIMIT 1", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) { Ok(Some(r)) => r; _ => return None }
   let card_text = text_column(row, "card")
   let card = match base_codec::json_parse(card_text) { Ok(c) => c; Err(_) => return None }
   let kind = sfield(card, "type")
   let ts = text_column(row, "ts")
   if (kind != "options" && kind != "text") || ts == "" { return None }
-  let (why, by) = match resolve_slack_card_ended_reason(db, thread, n, text_column(row, "author")) {
-    Some(pair) => pair
-    None => ("message", "")
+  let (why, by, by_ts) = match resolve_card_ended_reason_with_ts(db, thread, n, text_column(row, "author")) {
+    Some(triple) => triple
+    None => ("message", "", "")
   }
-  if why == "message" {
-    // (a button pressed is a message of its own, `cb-<id>`: the live loop changed the card as it was pressed)
-    match db.first("SELECT ts FROM entries WHERE thread=?1 AND n>?2 AND kind='message' AND author_kind='person' ORDER BY n LIMIT 1", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) {
-      Ok(Some(r)) if text_column(r, "ts").starts_with("cb-") => return None
-      _ => ()
-    }
-  }
-  Some(TelegramShowJob::{ data: data, connect_id: text_column(row, "connect"), channel: text_column(row, "channel"), thread_ts: text_column(row, "thread_ts"), status: "", react: false, ts: ts, text: text_column(row, "text"), card: card_text, ended: why, by: by })
+  // A button press has a message of its own. The live loop already changed the card.
+  if why == "message" && by_ts.starts_with("cb-") { return None }
+  Some(TelegramShowJob::{
+    data, connect_id: text_column(row, "connect"), workspace: text_column(row, "ws"), home_ws,
+    channel: text_column(row, "channel"), thread_ts: text_column(row, "thread_ts"), status: "", react: false,
+    ts, text: text_column(row, "text"), card: card_text, ended: why, by, end_by_ts: by_ts, plane,
+  })
 }

@@ -646,6 +646,9 @@ pub fn ActorsGen::local_store_with_db(
         arg_at(args, 1),
       )?
       let _ = job_runs::job_runs_inherit(job_runs::RunsDb::new(tx.all, tx.run), str_val(arg_at(args, 1)), str_val(arg_at(args, 0)), str_val(arg_at(args, 2)))?
+      // (its session at work from this write on, where asked: a turn that is here and that nothing ran, its process gone by
+      // then, is one cut off as the next sees it)
+      if arg_at(args, 6) is Bool(true) { let _ = (tx.run)("UPDATE sessions SET running = 1, last_active_at = ?1 WHERE key = ?2", [now, arg_at(args, 1)])? }
       Ok(base_codec::json_null())
     }) {
       Ok(_) => ()

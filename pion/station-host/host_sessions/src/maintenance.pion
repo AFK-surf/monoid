@@ -201,6 +201,8 @@ fn RoomUses::has_pending_publish_overview(self : RoomUses) -> Bool {
 
 fn RoomUses::schedule_thread_command(self : RoomUses, key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
   self.pending_thread_commands.with_lock(fn(q) {
+    // (asked for with each look at the inbox till it is taken there: done once)
+    for c in q { if c.0 == key && c.2 == thread && c.3 == n { return } }
     q.push((key, cmd, thread, n))
   })
   wake()
@@ -228,6 +230,16 @@ fn RoomUses::has_pending_thread_commands(self : RoomUses) -> Bool {
     h
   })
   has
+}
+
+// Whether a command of `key` asked for is yet to be done; `stop`: a `-stop`.
+fn RoomUses::thread_command_waits(self : RoomUses, key : String, stop~ : Bool = false) -> Bool {
+  let waits = self.pending_thread_commands.with_lock(fn(q) {
+    let mut any = false
+    for c in q { if c.0 == key && (!stop || c.1 is Stop) { any = true } }
+    any
+  })
+  waits
 }
 
 fn RoomUses::cancel_pack(self : RoomUses, key : String) -> Unit {

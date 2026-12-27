@@ -812,3 +812,77 @@ test("arrived and installSaid preserve expired un-notified installs until alarm 
   await h.heard(sock.ws);
   assert.deepEqual(sock.installs, []);
 });
+
+test("when full stations are at cap, rig pairing and enrollment still work without allowing mode-switch bypass", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const bob = h.as(await h.login("bob"));
+  const ws = ((await (await bob("POST", "/v1/workspaces", { name: "Free" })).json()) as any).id as string;
+  const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
+  const refused = async (response: { status: number; json(): Promise<unknown> }) => [response.status, ((await response.json()) as any).error];
+  const makeStation = async () => {
+    const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    const id = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+    const sign = async (message: string) => hex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(message)));
+    return { id, sign };
+  };
+  const enroll = async (station: { id: string; sign(m: string): Promise<string> }, token: string, rig = false) => {
+    const signature = await station.sign(`stillfail-station-enroll-v1:${h.origin}:${token}:${station.id}`);
+    const response = await h.fetch("/v1/stations/enroll", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token, station: station.id, signature, version: "0.5.0", ...(rig ? { rig: true } : {}) }),
+    });
+    return { status: response.status, body: (await response.json()) as any };
+  };
+
+  // Fill the free workspace's 3 full stations (rig cap is also 3, currently 0/3).
+  const fullStations: { id: string; sign(m: string): Promise<string> }[] = [];
+  for (let i = 0; i < 3; i++) {
+    const st = await makeStation();
+    const tok = ((await (await bob("POST", `/v1/workspaces/${ws}/enrollments`, { name: `full-${i + 1}` })).json()) as any).token as string;
+    assert.equal((await enroll(st, tok)).status, 200);
+    fullStations.push(st);
+  }
+
+  // 1. Full stations at cap, rigs have room: rig=false pairing/enrollment refused 429, rig=true succeeds.
+  assert.deepEqual(await refused(await bob("POST", `/v1/workspaces/${ws}/pairings`, { rig: false })), [429, "too_many_stations"]);
+  const rigPairingRes = await bob("POST", `/v1/workspaces/${ws}/pairings`, { rig: true });
+  assert.equal(rigPairingRes.status, 200);
+  const rigPairing = (await rigPairingRes.json()) as any;
+  assert.match(rigPairing.slot, /^[2-9A-HJ-NP-Z]{2}$/);
+  assert.equal((await bob("DELETE", `/v1/workspaces/${ws}/pairings/${rigPairing.slot}/${rigPairing.id}`)).status, 200);
+
+  assert.deepEqual(await refused(await bob("POST", `/v1/workspaces/${ws}/enrollments`, { name: "extra-full" })), [429, "too_many_stations"]);
+  const rigEnrollRes = await bob("POST", `/v1/workspaces/${ws}/rigs/enrollments`, { name: "rig-1" });
+  assert.equal(rigEnrollRes.status, 200);
+  const rigToken = ((await rigEnrollRes.json()) as any).token as string;
+
+  // 2. Redeeming a rig token with rig=false is rejected with 409 rig_enrollment.
+  const rig1 = await makeStation();
+  assert.deepEqual(await enroll(rig1, rigToken, false), { status: 409, body: { error: "rig_enrollment" } });
+
+  // 3. Normal rig enrollment succeeds, but promoting it to full is rejected with 429 too_many_stations.
+  assert.equal((await enroll(rig1, rigToken, true)).status, 200);
+  assert.deepEqual(
+    await refused(await bob("PATCH", `/v1/workspaces/${ws}/stations/${rig1.id}`, { mode: "full" })),
+    [429, "too_many_stations"],
+  );
+
+  // 4. Demoting an existing full station to tasks, filling the freed full slot, then trying to switch it back to full is rejected.
+  assert.equal((await bob("PATCH", `/v1/workspaces/${ws}/stations/${fullStations[0].id}`, { mode: "tasks" })).status, 200);
+  const replacementFull = await makeStation();
+  const replacementTok = ((await (await bob("POST", `/v1/workspaces/${ws}/enrollments`, { name: "full-4" })).json()) as any).token as string;
+  assert.equal((await enroll(replacementFull, replacementTok)).status, 200);
+  assert.deepEqual(
+    await refused(await bob("PATCH", `/v1/workspaces/${ws}/stations/${fullStations[0].id}`, { mode: "full" })),
+    [429, "too_many_stations"],
+  );
+
+  // 5. Fill the remaining rig slot (currently 2/3 rigs: rig1 + demoted fullStations[0]), then both full and rig pairings fail with their respective 429 errors.
+  const rig3 = await makeStation();
+  const rig3Tok = ((await (await bob("POST", `/v1/workspaces/${ws}/rigs/enrollments`, { name: "rig-3" })).json()) as any).token as string;
+  assert.equal((await enroll(rig3, rig3Tok, true)).status, 200);
+  assert.deepEqual(await refused(await bob("POST", `/v1/workspaces/${ws}/pairings`, { rig: false })), [429, "too_many_stations"]);
+  assert.deepEqual(await refused(await bob("POST", `/v1/workspaces/${ws}/pairings`, { rig: true })), [429, "too_many_rigs"]);
+});

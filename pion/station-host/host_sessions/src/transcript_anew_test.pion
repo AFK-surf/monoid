@@ -920,18 +920,166 @@ test "a transcript written anew: steady-state reads skip mark file fs.read while
   let r2 = AnReader::new()
   f.add(2)
   an_expect(an_reads(r1, f, marks, "r1 initial") == 0L, "r1 initial")
-  let reads_after_init = r1.cache.mark_disk_reads
-  // Unchanged steady-state reads must do 0 mark file fs.reads (cache hit on MARK_DISK_GEN + tr_meta).
+  // First read after write warms real `(size, mtime)` (no `-1.0` wildcard mtime); subsequent steady reads do 0 fs.reads.
+  an_expect(an_reads(r1, f, marks, "r1 warm real meta") == 0L, "r1 warm real meta")
+  let reads_after_warm = r1.cache.mark_disk_reads
   an_expect(an_reads(r1, f, marks, "r1 steady 1") == 0L, "r1 steady 1")
   an_expect(an_reads(r1, f, marks, "r1 steady 2") == 0L, "r1 steady 2")
-  an_expect(r1.cache.mark_disk_reads == reads_after_init, "steady-state reads must do 0 extra mark fs.reads, got " + (r1.cache.mark_disk_reads - reads_after_init).to_string())
+  an_expect(r1.cache.mark_disk_reads == reads_after_warm, "steady-state reads must do 0 extra mark fs.reads, got " + (r1.cache.mark_disk_reads - reads_after_warm).to_string())
   // Second reader advances and writes disk mark in the same clock tick; r1 must see it via MARK_DISK_GEN bump and catch a subsequent line-3 rewrite.
   f.add(1)
   an_expect(an_reads(r2, f, marks, "r2 appends line 3") == 0L, "r2 appends line 3")
   f.write_anew(keep=2, own=1)
   let at = an_reads(r1, f, marks, "r1 catches line-3 rewrite written after r2's same-tick mark")
   an_expect(at > 0L, "r1 must catch concurrent reader's mark update and detect rewrite, got " + at.to_string())
-  an_expect(r1.cache.mark_disk_reads > reads_after_init, "r1 re-read mark file after MARK_DISK_GEN bump")
+  an_expect(r1.cache.mark_disk_reads > reads_after_warm, "r1 re-read mark file after MARK_DISK_GEN bump")
+  uc_rm_rf(dir)
+}
+
+test "a transcript written anew: same-size cross-process mark write right after fs.write is never missed, mid-write race sees fresh disk, and mark_disk stays bounded" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-mark-p2bc")
+  let mdir = builders_search::marks_dir("/", dir)
+  let marks = Some(mdir)
+  let f = AnFile::new(dir + "/a.jsonl")
+  let r1 = AnReader::new()
+  // Simulate another process (without bumping this process's MARK_DISK_GEN) advancing f from 2 to 3 lines
+  // and overwriting the mark file right after r1's fs.write with an EXACT same-byte-size 3-line mark.
+  let mdir_xseed = builders_search::marks_dir("/", dir + "/xseed")
+  let marks_xseed = Some(mdir_xseed)
+  f.add(3)
+  an_expect(an_reads(AnReader::new(), f, marks_xseed, "seed xproc 3-line mark") == 0L, "seed xproc 3-line mark")
+  let xseed_files = station_sys::read_dir(mdir_xseed).unwrap_or([])
+  an_expect(xseed_files.length() == 1, "expected 1 xseed mark file")
+  let xm3_bytes = match station_sys::read_file_strict(mdir_xseed + "/" + xseed_files[0]) { Ok(b) => b; Err(_) => panic("read xm3 mark") }
+
+  f.lines = [1, 2]
+  f.next = 3
+  an_write(f.path, f.said().to_bytes())
+  an_expect(an_reads(r1, f, marks, "r1 initial write") == 0L, "r1 initial write")
+  let mark_files = station_sys::read_dir(mdir).unwrap_or([])
+  an_expect(mark_files.length() == 1, "expected 1 mark file, got " + mark_files.length().to_string())
+  let mpath = mdir + "/" + mark_files[0]
+  let orig_bytes = match station_sys::read_file_strict(mpath) { Ok(b) => b; Err(_) => panic("read mark: " + mpath) }
+  an_expect(xm3_bytes.length() == orig_bytes.length(), "same byte size cross-process mark: " + xm3_bytes.length().to_string() + " vs " + orig_bytes.length().to_string())
+  an_expect(station_sys::write_file_mode(mpath, xm3_bytes, mode=420, append=false), "write cross-process 3-line mark")
+  // Now line 3 is rewritten in place (different line 3 than what Process 2's 3-line mark recorded).
+  f.add(1)
+  f.write_anew(keep=2, own=1)
+  // Without the `-1.0` wildcard mtime cache, r1 reads Process 2's 3-line mark immediately and detects the line-3 rewrite.
+  let at = an_reads(r1, f, marks, "r1 sees same-size cross-process mark")
+  an_expect(at > 0L, "same-size cross-process mark right after fs.write must be detected, got " + at.to_string())
+
+  // P2-B race window: while reader A's write_mark_file is mid-flight (fs.write has written to disk
+  // with the exact same byte size as the prior mark, before write_mark_file returns and bumps the
+  // post-write generation), reader B (whose mark_disk cached the earlier mark) must see the in-flight
+  // write via pre-write MARK_DISK_WRITING / MARK_DISK_GEN and catch an in-place rewrite of line 3.
+  let mdir_dry = builders_search::marks_dir("/", dir + "/dry")
+  let marks_dry = Some(mdir_dry)
+  let f2_dry = AnFile::new(dir + "/race-dry.jsonl")
+  f2_dry.add(2)
+  an_expect(an_reads(AnReader::new(), f2_dry, marks_dry, "dry seed 2") == 0L, "dry seed 2")
+  f2_dry.add(1)
+  let mut dry_calls = 0
+  let dry_client = builders_core::ShellClient::new(
+    stops_sync=true,
+    stopped=fn() -> Bool {
+      dry_calls = dry_calls + 1
+      false
+    },
+  )
+  let _ = match builders_search::chain_of(builders_search::TranscriptCache::new(), dry_client, "/", [(f2_dry.path, "claude")], marks_dry) {
+    Ok(c) => c
+    Err(e) => panic("dry chain_of: " + e)
+  }
+  an_expect(dry_calls >= 2, "expected multiple stopped() calls in dry run, got " + dry_calls.to_string())
+
+  let mdir_seed = builders_search::marks_dir("/", dir + "/seed")
+  let marks_seed = Some(mdir_seed)
+  let mdir2 = builders_search::marks_dir("/", dir + "/race")
+  let marks2 = Some(mdir2)
+  let f2 = AnFile::new(dir + "/race.jsonl")
+  f2.add(3)
+  an_expect(an_reads(AnReader::new(), f2, marks_seed, "seed 3-line mark") == 0L, "seed 3-line mark")
+  let seed_files = station_sys::read_dir(mdir_seed).unwrap_or([])
+  an_expect(seed_files.length() == 1, "expected 1 seed mark file")
+  let m3_path = mdir_seed + "/" + seed_files[0]
+  let m3_bytes = match station_sys::read_file_strict(m3_path) { Ok(b) => b; Err(_) => panic("read m3 mark") }
+
+  // Reset f2 back to its exact first 2 lines, write the 2-line mark, and warm rb's real `(size, mtime)` cache.
+  f2.lines = [1, 2]
+  f2.next = 3
+  an_write(f2.path, f2.said().to_bytes())
+  let f_idle = AnFile::new(dir + "/race-idle.jsonl")
+  f_idle.add(2)
+  let rb = AnReader::new()
+  an_expect(an_reads(rb, f2, marks2, "rb initial 2-line") == 0L, "rb initial 2-line")
+  an_expect(an_reads(rb, f_idle, marks2, "rb initial idle") == 0L, "rb initial idle")
+  an_expect(an_reads(rb, f2, marks2, "rb warm real meta") == 0L, "rb warm real meta")
+  an_expect(an_reads(rb, f_idle, marks2, "rb warm idle meta") == 0L, "rb warm idle meta")
+  let m2_files = station_sys::read_dir(mdir2).unwrap_or([])
+  an_expect(m2_files.length() == 2, "expected 2 race mark files")
+  let mpath2 = mdir2 + "/" + seed_files[0]
+  let m2_bytes = match station_sys::read_file_strict(mpath2) { Ok(b) => b; Err(_) => panic("read m2 mark") }
+  an_expect(m2_bytes.length() == m3_bytes.length(), "2-line and 3-line marks must share byte size: " + m2_bytes.length().to_string() + " vs " + m3_bytes.length().to_string())
+
+  // Re-append exact line 3, then intercept ra right inside write_mark_file's fs.write call.
+  f2.add(1)
+  let mut call_i = 0
+  let mut intercepted = false
+  let mut mid_reads_delta_1 = 0
+  let mut mid_reads_delta_2 = 0
+  let mut mid_write_anew = 0L
+  let ra_cache = builders_search::TranscriptCache::new()
+  let ra_client = builders_core::ShellClient::new(
+    stops_sync=true,
+    stopped=fn() -> Bool {
+      call_i = call_i + 1
+      if call_i == dry_calls {
+        intercepted = true
+        // Even when a mark file's (size, mtime) is identical, pre-write MARK_DISK_GEN + MARK_DISK_WRITING
+        // must bypass rb's mark_disk cache and avoid caching mid-write state across repeated reads.
+        let r0 = rb.cache.mark_disk_reads
+        an_expect(an_reads(rb, f_idle, marks2, "rb mid-write bypass #1") == 0L, "rb mid-write bypass #1")
+        let r1 = rb.cache.mark_disk_reads
+        an_expect(an_reads(rb, f_idle, marks2, "rb mid-write bypass #2") == 0L, "rb mid-write bypass #2")
+        let r2 = rb.cache.mark_disk_reads
+        mid_reads_delta_1 = r1 - r0
+        mid_reads_delta_2 = r2 - r1
+        // Simulate ra's fs.write bytes landing on disk (exact same byte size) before write_mark_file returns.
+        an_expect(station_sys::write_file_mode(mpath2, m3_bytes, mode=420, append=false), "write mid-flight m3 mark")
+        f2.write_anew(keep=2, own=1)
+        mid_write_anew = an_reads(rb, f2, marks2, "rb reads during ra's in-flight write_mark_file")
+      }
+      false
+    },
+  )
+  let _ = match builders_search::chain_of(ra_cache, ra_client, "/", [(f2.path, "claude")], marks2) {
+    Ok(c) => c
+    Err(e) => panic("ra chain_of: " + e)
+  }
+  an_expect(intercepted, "intercepted ra inside write_mark_file")
+  an_expect(mid_reads_delta_1 >= 1, "rb must bypass mark_disk cache during in-flight write_mark_file, delta1=" + mid_reads_delta_1.to_string())
+  an_expect(mid_reads_delta_2 >= 1, "rb must not re-cache mid-write disk state while MARK_DISK_WRITING > 0, delta2=" + mid_reads_delta_2.to_string())
+  an_expect(mid_write_anew > 0L, "rb must detect line-3 rewrite during ra's in-flight fs.write window, got " + mid_write_anew.to_string())
+
+  // P2-C: TranscriptCache.mark_disk stays strictly bounded across both negative misses and tail_read entries.
+  let bounded = AnReader::new()
+  for i in 0..<50 {
+    let miss_path = dir + "/missing-" + i.to_string() + ".jsonl"
+    let req = base_codec::json_obj([("path", base_codec::json_str(miss_path)), ("runtime", base_codec::json_str("claude"))])
+    let _ = builders_search::tail_read(bounded.client, "claude", req, cache=Some(bounded.cache), sep="/", dir=marks)
+    an_expect(bounded.cache.mark_disk.length() <= 32, "mark_disk bounded during negative misses: " + bounded.cache.mark_disk.length().to_string())
+  }
+  for i in 0..<45 {
+    let p = dir + "/tail-" + i.to_string() + ".jsonl"
+    let tf = AnFile::new(p)
+    tf.add(1)
+    let _ = an_reads(AnReader::new(), tf, marks, "seed mark " + i.to_string())
+    let req = base_codec::json_obj([("path", base_codec::json_str(p)), ("runtime", base_codec::json_str("claude"))])
+    let _ = builders_search::tail_read(bounded.client, "claude", req, cache=Some(bounded.cache), sep="/", dir=marks)
+    an_expect(bounded.cache.mark_disk.length() <= 32, "mark_disk bounded during tail_read: " + bounded.cache.mark_disk.length().to_string())
+  }
   uc_rm_rf(dir)
 }
 
