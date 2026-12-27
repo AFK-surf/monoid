@@ -195,10 +195,26 @@ fn ProfileLogins::pool_recent_of(self : ProfileLogins, id : String) -> Option[ba
   None
 }
 
+fn sync_pool_browser_fields(e : PoolLoginEntry, engine : Option[String], version : Option[String]) -> Unit {
+  e.actual_browser_engine = engine
+  e.actual_browser_version = version
+}
+
+fn ProfileLogins::sync_pool_browser_info(self : ProfileLogins, e : PoolLoginEntry) -> Unit {
+  let live_browser = match self.pending.get(e.key) {
+    Some(p) if p.event_id == e.run => p.page.pool_browser()
+    _ => None
+  }
+  if let Some(b) = live_browser {
+    sync_pool_browser_fields(e, b.browser_engine(), b.browser_version())
+  }
+}
+
 // `e` ended as `s`: said as it is from now, and kept for its id asked again where `keep` (written beside pool.json, in
 // Node's format: its public fields, then `ended_at`; said as ended once written).
 fn ProfileLogins::pool_end(self : ProfileLogins, e : PoolLoginEntry, s : base_codec::Json, keep~ : Bool = true) -> Unit {
   let now = host_shim::wall_ms()
+  self.sync_pool_browser_info(e)
   let with_browser = host_upkeep::pool_with_browser(s,self.pool_browser_available(),false,engine=e.actual_browser_engine,version=e.actual_browser_version)
   e.ended = Some(with_browser)
   e.ended_at = now
@@ -313,14 +329,7 @@ fn ProfileLogins::pool_mask_unwritten(self : ProfileLogins, id : String, s : bas
 // (pool-login.ts `#snapshot`).
 fn ProfileLogins::pool_snapshot(self : ProfileLogins, e : PoolLoginEntry) -> base_codec::Json {
   match e.ended { Some(j) => return host_upkeep::pool_with_browser(pool_with_applied(j, e.applied),self.pool_browser_available(),false,engine=e.actual_browser_engine,version=e.actual_browser_version); None => () }
-  let live_browser = match self.pending.get(e.key) {
-    Some(p) if p.event_id == e.run => p.page.pool_browser()
-    _ => None
-  }
-  if let Some(b) = live_browser {
-    if let Some(eng) = b.browser_engine() { e.actual_browser_engine = Some(eng) }
-    if let Some(ver) = b.browser_version() { e.actual_browser_version = Some(ver) }
-  }
+  self.sync_pool_browser_info(e)
   let s = match self.pending.get(e.key) {
     None => pool_snapshot_json(e.id, e.runtime, e.profile, "failed", None, None, Some(host_upkeep::POOL_WORD_GONE), e.started_at, e.expires_at, e.applied)
     Some(p) if p.event_id != e.run => pool_snapshot_json(e.id, e.runtime, e.profile, "failed", None, None, Some(host_upkeep::POOL_WORD_REPLACED), e.started_at, e.expires_at, e.applied)
@@ -505,7 +514,15 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
   let logins = self.logins
   logins.pool_refresh_all()
   match logins.pool_logins.get(ask.id) {
-    Some(had) if had.ended.is_none() => return Ok(())
+    Some(had) if had.ended.is_none() => {
+      if let Some(req_eng) = ask.browser_engine {
+        let cur_eng = had.actual_browser_engine.unwrap_or(had.browser_engine.unwrap_or("chrome"))
+        if req_eng != cur_eng {
+          return Err(pool_refused(409, "pool login " + ask.id + " is already active with browser_engine " + cur_eng, Some(logins.pool_snapshot(had))))
+        }
+      }
+      return Ok(())
+    }
     Some(had) if had.kept => { let _ = logins.pool_again(ask.id); return Ok(()) }
     _ => ()
   }

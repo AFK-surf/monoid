@@ -11,6 +11,12 @@ test "pool firefox policy dir, binary lookup, capability matrix, and fail-closed
   debug_assert(pool_browser_policy_dir("/usr/bin/myfirefox").is_none())
   debug_assert(pool_browser_policy_dir("/usr/bin/microsoft-edge").is_none())
 
+  // Dedicated firefox_policy_dir rejects Chrome/Chromium and non-Firefox binaries.
+  debug_assert(firefox_policy_dir("/usr/bin/firefox") == Some("/etc/firefox/policies"))
+  debug_assert(firefox_policy_dir("/usr/bin/firefox-esr") == Some("/etc/firefox/policies"))
+  debug_assert(firefox_policy_dir("/usr/bin/google-chrome-stable").is_none())
+  debug_assert(firefox_policy_dir("/usr/bin/chromium").is_none())
+
   // Firefox binary discovery precedence.
   let no_env = fn(_ : String) -> Option[String] { None }
   debug_assert(
@@ -78,17 +84,33 @@ test "pool firefox policy dir, binary lookup, capability matrix, and fail-closed
     detect_pool_browser_engines_with(true, "linux", fn(k : String) -> Option[String] { if k == "STILLFAIL_POOL_BROWSER_BACKEND" { Some("cdp") } else { None } }, 1000L, 1000L, has_ff_and_helper, yes_sudo, yes_tool, has_ff_policy) == ["chrome"],
     "forced cdp backend excludes firefox",
   )
+  debug_assert(
+    detect_pool_browser_engines_with(true, "linux", no_env, 1000L, 1000L, has_ff_and_helper, yes_sudo, fn(t : String) -> Bool { t != "dbus-daemon" }, has_ff_policy) == ["chrome"],
+    "missing dbus-daemon excludes firefox",
+  )
 
-  // resolve_pool_firefox_launch_with fails closed when any prerequisite is missing.
+  // resolve_pool_firefox_launch_with fails closed when any prerequisite is missing,
+  // including when STILLFAIL_POOL_BROWSER_BACKEND=x11 is forced or passkeys are unreadable.
+  let force_x11_env = fn(k : String) -> Option[String] { if k == "STILLFAIL_POOL_BROWSER_BACKEND" { Some("x11") } else { None } }
+  let chrome_as_ff_env = fn(k : String) -> Option[String] { if k == "STILLFAIL_POOL_FIREFOX_BINARY" { Some("/usr/bin/google-chrome-stable") } else { None } }
+  let has_all_dirs = fn(p : String) -> Bool { p == "/etc/firefox/policies" || p == "/etc/opt/chrome/policies/managed" }
   debug_assert(resolve_pool_firefox_launch_with("linux", no_env, 1000L, 1000L, has_ff_and_helper, yes_sudo, yes_tool, has_ff_policy, Some(0)) == Ok("/usr/bin/firefox"))
   debug_assert(resolve_pool_firefox_launch_with("darwin", no_env, 1000L, 1000L, has_ff_and_helper, yes_sudo, yes_tool, has_ff_policy, Some(0)).is_err())
   debug_assert(resolve_pool_firefox_launch_with("linux", no_env, 1000L, 1000L, fn(p : String) -> Bool { p == DEFAULT_POOL_NETNS_HELPER }, yes_sudo, yes_tool, has_ff_policy, Some(0)).is_err(), "missing firefox binary")
+  debug_assert(resolve_pool_firefox_launch_with("linux", chrome_as_ff_env, 1000L, 1000L, fn(p : String) -> Bool { p == "/usr/bin/google-chrome-stable" || p == DEFAULT_POOL_NETNS_HELPER }, yes_sudo, yes_tool, has_all_dirs, Some(0)).is_err(), "chrome binary via STILLFAIL_POOL_FIREFOX_BINARY rejected")
   debug_assert(resolve_pool_firefox_launch_with("linux", no_env, 1000L, 1000L, has_ff_and_helper, yes_sudo, yes_tool, no_dir, Some(0)).is_err(), "missing policy dir")
   debug_assert(resolve_pool_firefox_launch_with("linux", no_env, 1000L, 1000L, fn(p : String) -> Bool { p == "/usr/bin/firefox" }, yes_sudo, yes_tool, has_ff_policy, Some(0)).is_err(), "missing pool-netns")
   debug_assert(resolve_pool_firefox_launch_with("linux", no_env, 0L, 1000L, has_ff_and_helper, yes_sudo, yes_tool, has_ff_policy, Some(0)).is_err(), "root uid refused")
   debug_assert(resolve_pool_firefox_launch_with("linux", no_env, 1000L, 1000L, has_ff_and_helper, fn() -> Bool { false }, yes_tool, has_ff_policy, Some(0)).is_err(), "sudo failure refused")
   debug_assert(resolve_pool_firefox_launch_with("linux", no_env, 1000L, 1000L, has_ff_and_helper, yes_sudo, fn(t : String) -> Bool { t != "openbox" }, has_ff_policy, Some(0)).is_err(), "missing openbox refused")
+  debug_assert(resolve_pool_firefox_launch_with("linux", no_env, 1000L, 1000L, has_ff_and_helper, yes_sudo, fn(t : String) -> Bool { t != "dbus-daemon" }, has_ff_policy, Some(0)).is_err(), "missing dbus-daemon refused")
   debug_assert(resolve_pool_firefox_launch_with("linux", no_env, 1000L, 1000L, has_ff_and_helper, yes_sudo, yes_tool, has_ff_policy, Some(1)).is_err(), "existing passkeys refused")
+  debug_assert(resolve_pool_firefox_launch_with("linux", no_env, 1000L, 1000L, has_ff_and_helper, yes_sudo, yes_tool, has_ff_policy, None).is_err(), "unreadable passkeys refused")
+  debug_assert(resolve_pool_firefox_launch_with("linux", force_x11_env, 1000L, 1000L, fn(p : String) -> Bool { p == "/usr/bin/firefox" }, yes_sudo, yes_tool, has_ff_policy, Some(0)).is_err(), "forced x11 still requires pool-netns")
+  debug_assert(resolve_pool_firefox_launch_with("linux", force_x11_env, 0L, 1000L, has_ff_and_helper, yes_sudo, yes_tool, has_ff_policy, Some(0)).is_err(), "forced x11 still refuses root uid")
+  debug_assert(resolve_pool_firefox_launch_with("linux", force_x11_env, 1000L, 1000L, has_ff_and_helper, fn() -> Bool { false }, yes_tool, has_ff_policy, Some(0)).is_err(), "forced x11 still requires sudo")
+  debug_assert(resolve_pool_firefox_launch_with("linux", force_x11_env, 1000L, 1000L, has_ff_and_helper, yes_sudo, fn(t : String) -> Bool { t != "dbus-daemon" }, has_ff_policy, Some(0)).is_err(), "forced x11 still requires dbus-daemon")
+  debug_assert(resolve_pool_firefox_launch_with("linux", force_x11_env, 1000L, 1000L, has_ff_and_helper, yes_sudo, yes_tool, has_ff_policy, None).is_err(), "forced x11 still refuses unreadable passkeys")
   debug_assert(resolve_pool_firefox_launch_with("linux", fn(k : String) -> Option[String] { if k == "STILLFAIL_POOL_BROWSER_BACKEND" { Some("cdp") } else { None } }, 1000L, 1000L, has_ff_and_helper, yes_sudo, yes_tool, has_ff_policy, Some(0)).is_err(), "cdp forced refused")
 
   // Version parsing.
@@ -150,6 +172,8 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
     "user_pref(\"browser.sessionstore.resume_from_crash\", false);",
     "user_pref(\"datareporting.policy.dataSubmissionEnabled\", false);",
     "user_pref(\"toolkit.telemetry.reportingpolicy.firstRun\", false);",
+    "user_pref(\"network.captive-portal-service.enabled\", false);",
+    "user_pref(\"network.connectivity-service.enabled\", false);",
     "user_pref(\"browser.download.folderList\", 2);",
     "user_pref(\"browser.download.dir\", \"" + dirs.downloads + "\");",
     "user_pref(\"intl.accept_languages\", \"vi-VN,vi,en-US,en\");",
@@ -170,8 +194,15 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
     }
   }
 
-  // Firefox launch args & isolated env.
+  // Helper env_list / env_map isolate HOME/XDG_*/TMPDIR to session_dirs.
+  let env_list = x11_pool_env_list(w, ":102", run_dir + "/xauth", session_dirs=Some(dirs))
+  let env_map = x11_pool_env_map(w, ":102", run_dir + "/xauth", session_dirs=Some(dirs))
+  debug_assert(env_list.contains("HOME=" + dirs.home) && env_list.contains("XDG_CONFIG_HOME=" + dirs.xdg_config) && env_list.contains("TMPDIR=" + dirs.tmp))
+  debug_assert(env_map.get("HOME") == Some(dirs.home) && env_map.get("XDG_CACHE_HOME") == Some(dirs.xdg_cache) && env_map.get("XDG_DATA_HOME") == Some(dirs.xdg_data) && env_map.get("TMPDIR") == Some(dirs.tmp))
+
+  // Firefox launch args & isolated env (per-session D-Bus).
   let initial_url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=test"
+  let dbus_addr = "unix:path=" + run_dir + "/dbus.sock"
   let (ff_prog, ff_argv) = x11_pool_launch_args(
     "/usr/lib/monoid/pool-netns",
     1000L,
@@ -193,6 +224,7 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
     xdg_data_home=dirs.xdg_data,
     xdg_download_dir=dirs.downloads,
     tmp_dir=dirs.tmp,
+    dbus_address=dbus_addr,
   )
   debug_assert(ff_prog == "sudo")
   debug_assert(ff_argv.contains("HOME=" + dirs.home))
@@ -201,7 +233,9 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
   debug_assert(ff_argv.contains("XDG_DATA_HOME=" + dirs.xdg_data))
   debug_assert(ff_argv.contains("XDG_DOWNLOAD_DIR=" + dirs.downloads))
   debug_assert(ff_argv.contains("TMPDIR=" + dirs.tmp))
-  debug_assert(ff_argv.contains("MOZ_DBUS_REMOTE=0"))
+  debug_assert(ff_argv.contains("DBUS_SESSION_BUS_ADDRESS=" + dbus_addr))
+  debug_assert(ff_argv.contains("MOZ_DBUS_REMOTE=1"))
+  debug_assert(!ff_argv.contains("MOZ_DBUS_REMOTE=0"))
   debug_assert(ff_argv.contains("/usr/bin/firefox"))
   debug_assert(ff_argv.contains("--profile") && ff_argv.contains(profile_dir))
   debug_assert(ff_argv.contains("--width") && ff_argv.contains("1280"))
@@ -216,7 +250,7 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
     debug_assert(!a.contains("MOZ_DISABLE_CONTENT_SANDBOX"), "must never disable Firefox content sandbox")
   }
 
-  // Firefox open-tab args.
+  // Firefox open-tab args (per-session D-Bus).
   let (op_prog, op_argv) = x11_pool_open_tab_args(
     "/usr/lib/monoid/pool-netns",
     1000L,
@@ -233,9 +267,11 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
     xdg_data_home=dirs.xdg_data,
     xdg_download_dir=dirs.downloads,
     tmp_dir=dirs.tmp,
+    dbus_address=dbus_addr,
   )
   debug_assert(op_prog == "sudo" && op_argv.contains("--no-policy"))
-  debug_assert(op_argv.contains("HOME=" + dirs.home) && op_argv.contains("MOZ_DBUS_REMOTE=0"))
+  debug_assert(op_argv.contains("HOME=" + dirs.home) && op_argv.contains("DBUS_SESSION_BUS_ADDRESS=" + dbus_addr) && op_argv.contains("MOZ_DBUS_REMOTE=1"))
+  debug_assert(!op_argv.contains("MOZ_DBUS_REMOTE=0"))
   debug_assert(op_argv.contains("--profile") && op_argv.contains("--new-tab"))
   debug_assert(op_argv[op_argv.length() - 1] == "https://mail.example.com/verify")
   for a in op_argv {
@@ -264,7 +300,7 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
   )
   debug_assert(ch_argv.contains("HOME=" + dirs.home) && ch_argv.contains("XDG_CONFIG_HOME=" + dirs.xdg_config) && ch_argv.contains("TMPDIR=" + dirs.tmp))
   debug_assert(ch_argv.contains("--proxy-server=@POOL_PROXY_URL@"))
-  debug_assert(!ch_argv.contains("MOZ_DBUS_REMOTE=0"))
+  debug_assert(!ch_argv.contains("MOZ_DBUS_REMOTE=1"))
 
   // Tabs summary JSON includes browser_engine and browser_version.
   let tabs = x11_pool_tabs_json("Sign in", engine=Some("firefox"), version=Some("136.0.1"))
