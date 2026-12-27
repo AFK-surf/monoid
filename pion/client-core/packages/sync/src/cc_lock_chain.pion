@@ -469,6 +469,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
         }
         self.lock_auth_moved(target_ws, prev_safe, next_safe, prev_trusted, next_trusted, sec_changed, newly, person_only=person_only, vault_roster=roster)
       }
+      self.sync_lock_obs_snapshot(target_ws)
       self.outbox.tell(CoreEvent::LockUpdated(
         target_ws,
         v.state.head,

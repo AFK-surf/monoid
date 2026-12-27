@@ -106,6 +106,10 @@ struct LockReadPart {
   mut moved_return : Option[WaitingReturn]
   // (the reads of a return as they begin, numbered before the cloud is asked: `WaitingReturn.gen`)
   mut moved_return_gen : Int
+  /// In-flight cloud `movedReturn` check coalesced by held moved genesis.
+  mut moved_return_checking : Option[String]
+  /// Workspace-level observation snapshot `(replacedGenesis, stationWaiting, notKeepingIds)`.
+  mut obs_snapshot : Option[(Option[String], Bool, String)]
 }
 
 /// Whether station `id` answered an ask of the lock (`unreachable`): an answer, or its refusal of this device or of
@@ -137,7 +141,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), probes: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), replayed: Map::new(), replay_of: Map::new(), signed_here: Map::new(), approved_root: None, unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None, upgrade_waits: false, notify_obs_pending: false, kept_bodies_memo: None, kept_logs_memo: None, body_hashes_computed: 0, unchanged_hold_hashes: 0, moved_return: None, moved_return_gen: 0 }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), probes: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), replayed: Map::new(), replay_of: Map::new(), signed_here: Map::new(), approved_root: None, unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None, upgrade_waits: false, notify_obs_pending: false, kept_bodies_memo: None, kept_logs_memo: None, body_hashes_computed: 0, unchanged_hold_hashes: 0, moved_return: None, moved_return_gen: 0, moved_return_checking: None, obs_snapshot: None }
       self.lock_writes.reads.set(ws, p)
       p
     }
@@ -351,10 +355,10 @@ fn ClientCore::workspace_lock_read_wanted(self : ClientCore, ws : String, statio
 /// The lock read of `stations` (`readLockOf`): where a lock is held and on, read of them at once; else (none held, or
 /// the one held turned off) every station of the workspace is read, since which lock to take is chosen among all their
 /// answers, one such read at a time, those asking meanwhile told as it ends.
-fn ClientCore::read_lock_of_k(self : ClientCore, ws : String, stations : Array[String], k : (LockReadOut) -> Unit, notify_obs : Bool = false) -> Unit {
+fn ClientCore::read_lock_of_k(self : ClientCore, ws : String, stations : Array[String], k : (LockReadOut) -> Unit, notify_obs : Bool = false, check_moved_return : Bool = true) -> Unit {
   let was = self.lock_was(ws)
   if was.head.is_some() && !was.off && !was.cloud_only {
-    self.read_lock_once_k(ws, stations, k, notify_obs=notify_obs)
+    self.read_lock_once_k(ws, stations, k, notify_obs=notify_obs, check_moved_return=check_moved_return)
     return
   }
   let p = self.lock_read_part(ws)
@@ -383,7 +387,7 @@ fn ClientCore::read_lock_of_k(self : ClientCore, ws : String, stations : Array[S
     for i in 0..<ks.length() {
       ks[i](out)
     }
-  }, notify_obs=notify_obs)
+  }, notify_obs=notify_obs, check_moved_return=check_moved_return)
 }
 
 /// Start an event-driven lock refresh if none is currently in flight, reusing `p.reading` and `p.waiting`
@@ -549,7 +553,57 @@ fn ClientCore::lock_probe_old(self : ClientCore, ws : String, id : String) -> Bo
   }
 }
 
+fn ClientCore::lock_obs_snapshot(self : ClientCore, ws : String) -> (Option[String], Bool, String) {
+  let rep = self.replaced_genesis(ws)
+  let wait = self.lock_station_waiting(ws)
+  let mut not_keeping = ""
+  match (self.held_lock_of(ws), self.lock_writes.reads.get(ws)) {
+    (Some((held_g, _, _, _)), Some(p)) => {
+      let ids : Array[String] = []
+      for id in p.heads.keys() {
+        match p.heads.get(id) {
+          Some(None) => ids.push(id)
+          Some(Some(h)) if h.genesis != held_g => ids.push(id)
+          _ => ()
+        }
+      }
+      ids.sort()
+      not_keeping = ids.join(",")
+    }
+    _ => ()
+  }
+  (rep, wait, not_keeping)
+}
+
+fn ClientCore::ensure_lock_obs_snapshot(self : ClientCore, ws : String) -> Unit {
+  let p = self.lock_read_part(ws)
+  if p.obs_snapshot.is_none() {
+    p.obs_snapshot = Some(self.lock_obs_snapshot(ws))
+  }
+}
+
+fn ClientCore::sync_lock_obs_snapshot(self : ClientCore, ws : String) -> Unit {
+  match self.lock_writes.reads.get(ws) {
+    Some(p) => {
+      p.obs_snapshot = Some(self.lock_obs_snapshot(ws))
+    }
+    None => ()
+  }
+}
+
+fn ClientCore::lock_obs_delta_changed(self : ClientCore, ws : String) -> Bool {
+  let p = self.lock_read_part(ws)
+  let now = self.lock_obs_snapshot(ws)
+  let changed = match p.obs_snapshot {
+    Some(prev) => prev.0 != now.0 || prev.1 != now.1 || prev.2 != now.2
+    None => false
+  }
+  p.obs_snapshot = Some(now)
+  changed
+}
+
 fn ClientCore::tell_lock_view_changed(self : ClientCore, ws : String) -> Unit {
+  self.sync_lock_obs_snapshot(ws)
   match self.lock_slot_state(ws) {
     Some(state) => self.outbox.tell(CoreEvent::LockUpdated(ws, state.head, state.seq, state.members.length()))
     None => self.outbox.tell(CoreEvent::LockUpdated(ws, "", 0.0, 0))
@@ -998,7 +1052,7 @@ fn ClientCore::lock_read_ask_k(
 
 /// The lock read of `stations` once (`readLockOnce`): each asked at once, their answers taken as all came, or
 /// `LOCK_OTHERS_MS` after the first came, `LOCK_TAKEN_MS` at most, then decided once (`lock_read_decide_k`).
-fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array[String], k : (LockReadOut) -> Unit, notify_obs : Bool = false) -> Unit {
+fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array[String], k : (LockReadOut) -> Unit, notify_obs : Bool = false, check_moved_return : Bool = true) -> Unit {
   if ws.length() == 0 || !self.can_read_workspace(ws) {
     k(LockReadOut::{ got: false, err: None, cloud: false })
     return
@@ -1018,19 +1072,7 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
   let ends = p.ends
   let refusal_rev = p.refusal_seq
   let off_before = self.lock_off_statement(ws)
-  let replaced_before = [self.replaced_genesis(ws)]
-  let waiting_before = [self.lock_station_waiting(ws)]
-  let obs_delta_changed = fn() -> Bool {
-    let rep = self.replaced_genesis(ws)
-    let wait = self.lock_station_waiting(ws)
-    if rep != replaced_before[0] || wait != waiting_before[0] {
-      replaced_before[0] = rep
-      waiting_before[0] = wait
-      true
-    } else {
-      false
-    }
-  }
+  self.ensure_lock_obs_snapshot(ws)
   // (what a station no longer the workspace's said of it let go of; nothing where who they are is not known)
   match self.try_lock_stations(ws) {
     Some(now_of) => {
@@ -1094,7 +1136,7 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
       }
     }
     if served.length() == 0 && failed[0] {
-      let delta = obs_delta_changed()
+      let delta = self.lock_obs_delta_changed(ws)
       if ((any_obs_changed[0] && emit_obs) || delta) && self.lock_read_stands(f) {
         self.tell_lock_view_changed(ws)
       }
@@ -1127,12 +1169,15 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
         self.own_lock_soon(ws)
         self.moved_by_self_soon(ws)
       }
-      let delta = obs_delta_changed()
+      let delta = self.lock_obs_delta_changed(ws)
       if ((any_obs_changed[0] && (obs_notify_on[0] || p_once.upgrade_waits)) || delta) && self.lock_read_stands(f) {
         self.tell_lock_view_changed(ws)
       }
       k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { given_failed[0] }, cloud: out.cloud })
-    }, given_failed=given_failed[0])
+      if check_moved_return && self.lock_read_stands(f) && p_once.ends == ends {
+        self.maybe_check_moved_return_cloud(f, ends)
+      }
+    }, given_failed=given_failed[0], notify_obs=obs_notify_on[0])
   }
   let timer = fn(ms : Int) -> Unit {
     timers.push(self.rt.fork_quiet_named("lock-read-wait:" + ws, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -1174,9 +1219,12 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
       }
     }, heard=fn(answered : Bool) -> Unit { let _ = self.lock_wait_came(wait, at, answered) }, obs_changed=fn() -> Unit {
       if done[0] {
-        let delta = obs_delta_changed()
+        let delta = self.lock_obs_delta_changed(ws)
         if ((obs_notify_on[0] || p_once.upgrade_waits) || delta) && self.lock_read_stands(f) {
           self.tell_lock_view_changed(ws)
+        }
+        if self.lock_read_stands(f) && p_once.ends == ends {
+          self.maybe_check_moved_return_cloud(f, ends)
         }
       } else {
         any_obs_changed[0] = true

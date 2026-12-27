@@ -117,6 +117,7 @@ fn ClientCore::lock_read_decide_k(
   off_before : Option[(String, String)],
   k : (LockReadOut) -> Unit,
   given_failed : Option[String] = None,
+  notify_obs : Bool = false,
 ) -> Unit {
   let ws = f.ws
   let p = self.lock_read_part(ws)
@@ -367,8 +368,19 @@ fn ClientCore::lock_read_decide_k(
       }
     }
     if some_named_none && some_unasked {
-      self.read_lock_of_k(ws, self.lock_stations(ws), k)
-      return
+      let next = self.lock_stations(ws)
+      let mut has_new = false
+      for i in 0..<next.length() {
+        if !stations.contains(next[i]) {
+          has_new = true
+          break
+        }
+      }
+      if has_new {
+        // Call `read_lock_once_k` directly so an outer `p.reading` queue owner finishes cleanly instead of deadlocking.
+        self.read_lock_once_k(ws, next, k, notify_obs=notify_obs, check_moved_return=false)
+        return
+      }
     }
   }
   // (stations seen keeping the lock taken: only one that showed its genesis whole confirms a lock the cloud alone kept)
@@ -411,7 +423,7 @@ fn ClientCore::lock_read_decide_k(
     Err(e) => (Some(e), false)
   }
   if switched_cloud_only && held_ok && self.held_genesis_of(ws) == Some(head_g) {
-    self.clear_lock_station_refusals(ws, None, p.refusal_seq)
+    self.clear_lock_station_refusals(ws, None, refusal_rev)
     p.carried.clear()
     p.forks.clear()
     p.kept_bodies_memo = None

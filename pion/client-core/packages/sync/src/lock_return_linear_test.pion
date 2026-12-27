@@ -599,6 +599,7 @@ fn rl_waiting_of(w : MwWorld) -> (WaitingReturn, Array[form::Json], base_codec::
     body: match base_codec::json_get(rm, "body") { Some(b) => Some(codec_to_form(b)); None => None },
     log: match base_codec::json_get(rm, "log") { Some(l) => Some(codec_to_form(l)); None => None },
     gen: w.core.moved_return_gen_next(LW_WS),
+    refusal_rev: w.core.lock_read_part(LW_WS).refusal_seq,
   }
   (waiting, entries, rm)
 }
@@ -638,6 +639,7 @@ test "return: a 429, and another owner's chain taken by a read while it waits: n
     sub: "u-alice", held: LockHeadSaid::{ seq: 1, hash: lw_hash(w.fx.chain[1]), genesis: from },
     head: LockHeadSaid::{ seq: 1, hash: lw_hash(b2), genesis: lw_hash(g2) }, entries: [g2, b2],
     body: Some(s2), log: Some(form::Json::Arr(log2)), gen: w.core.moved_return_gen_next(LW_WS),
+    refusal_rev: w.core.lock_read_part(LW_WS).refusal_seq,
   }
   match w.core.try_moved_return(LW_WS, other) {
     MovedTry::Applied(_) => ()
