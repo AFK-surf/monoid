@@ -68,7 +68,7 @@ const warm = splitCore || splitApp ? warmAfterView(() => {
   };
   request();
   cores.onReady(request); // A fresh worker after page restore needs its own table.
-}) : undefined;
+}, location) : undefined;
 
 /// The ids of this page's own `client.error` calls (reportClientError): past the app's and HANDOVER's, their answers
 /// not the app's.

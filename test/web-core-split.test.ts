@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { preloadApp } from "../web/src/app/boot.ts";
 import { pageEntries } from "../web/src/app/split-app.ts";
@@ -362,7 +362,7 @@ test("a bad idle response fails only the first real call, without downloading it
   assert.equal(loads, 1);
 });
 
-test("idle prefetch waits for the visible ground and the list's paint, even when the worker answers late", t => {
+function warmFrames(t: TestContext) {
   const frames: FrameRequestCallback[] = [], idle: (() => void)[] = [];
   t.mock.timers.enable({ apis: ["setTimeout"] });
   Object.assign(globalThis, {
@@ -373,9 +373,14 @@ test("idle prefetch waits for the visible ground and the list's paint, even when
     Reflect.deleteProperty(globalThis, "requestAnimationFrame");
     Reflect.deleteProperty(globalThis, "requestIdleCallback");
   });
+  return { frames, idle };
+}
+
+test("idle prefetch waits for the visible ground and the list's paint, even when the worker answers late", t => {
+  const { frames, idle } = warmFrames(t);
   let calls = 0;
   for (const order of ["reply first", "visible first", "no list"]) {
-    const view = warmAfterView(() => { calls++; });
+    const view = warmAfterView(() => { calls++; }, { pathname: "/", search: "" });
     if (order !== "no list") view.sent({ id: 8, subscribe: { topic: "chats" } });
     if (order === "reply first") view.received(8);
     assert.equal(frames.length, 0);
@@ -394,4 +399,54 @@ test("idle prefetch waits for the visible ground and the list's paint, even when
     assert.equal(frames.length + idle.length, 0);
   }
   assert.equal(calls, 3);
+});
+
+test("a direct chat waits for its drawn messages, even if the sidebar answers before the chat subscribes", t => {
+  const { frames, idle } = warmFrames(t);
+  const chat = { station: "ws/maple", session: "a/b" };
+  for (const [pathname, end] of [["/o/ws/maple/a%2Fb", false], ["/w/ws/s/maple/chats/a%2Fb/", true]] as const) {
+    let calls = 0;
+    const where = new URL(pathname + "?message=9&web=1", "https://example.com");
+    const view = warmAfterView(() => { calls++; }, where);
+    where.pathname = "/";
+    if (!end) view.visible();
+    t.mock.timers.runAll();
+    view.sent({ id: 13, subscribe: { topic: "chats" } });
+    view.received(13);
+    view.sent({ id: 35, subscribe: { topic: "chat", ...chat } });
+    view.sent({ id: 36, subscribe: { topic: "chats" } });
+    view.received(35);
+    view.received(36);
+    const focus = (chat: object) => view.sent({ call: "client.focus", params: { chat } });
+    focus(chat); // window handoff, no sight yet
+    focus({ ...chat, station: "other/maple", end });
+    focus({ ...chat, session: "other", end });
+    view.sent({ call: "client.metric", params: { kind: "chat_open" } });
+    t.mock.timers.runAll();
+    assert.equal(frames.length + idle.length, 0);
+    focus({ ...chat, end });
+    if (end) {
+      assert.equal(frames.length, 0);
+      view.visible();
+    }
+    focus({ ...chat, end: !end });
+    frames.shift()!(0);
+    assert.equal(idle.length, 0);
+    frames.shift()!(1);
+    assert.equal(calls, 0);
+    idle.shift()!();
+    assert.equal(calls, 1);
+    assert.equal(frames.length + idle.length, 0);
+  }
+});
+
+test("a page without a specific chat in front keeps its three-second fallback", t => {
+  const { frames } = warmFrames(t);
+  for (const url of ["/w/ws/s/maple/chats", "/o/ws/maple/profile%3Ap", "/o/ws/maple/key?service=x", "/o/ws/maple/key?history=h"]) {
+    warmAfterView(() => {}, new URL(url, "https://example.com")).visible();
+  }
+  t.mock.timers.tick(2999);
+  assert.equal(frames.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(frames.length, 4);
 });
