@@ -624,3 +624,58 @@ test "stt host: socket drop while flushing busy frame drains queued final transc
   sth_must(said.heard == ["0p:he", "0F:hello"], "both partial and queued final delivered: " + said.heard.join(","))
   sth_must(said.ends == ["commit"] && h.ended(), "committed after draining queue: " + said.ends.join(","))
 }
+
+test "stt host: socket drop while commit is queued behind busy op reports stt_unavailable" {
+  // Sub-case A: commit queued behind a busy OP_STT_AUDIO when the last socket drops unexpectedly.
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let host_ref : Array[SttHost] = []
+  let hooked = SttNet::{
+    ..net.net(),
+    ws_send: fn(conn, payload, bin) {
+      let r = (net.net().ws_send)(conn, payload, bin)
+      if bin && host_ref.length() > 0 {
+        host_ref[0].end("commit", "")
+        host_ref[0].ws_dropped(conn)
+      }
+      r
+    },
+  }
+  let h = sth_stream_open("stt-queued-commit-audio-drop", hooked, sth_events(said))
+  host_ref.push(h)
+  h.begin("pcm_s16le", 16000L, 1L, "en-US", [])
+  (net.opens[0])(Ok(9L))
+  h.audio("abc", 20L)
+  host_ref.clear()
+  sth_must(h.ended(), "session ended on socket drop while commit was queued behind audio")
+  sth_must(said.ends == ["error:stt_unavailable"], "queued commit behind busy audio reports stt_unavailable: " + said.ends.join(","))
+  let mut sent_finalize = false
+  for msg in net.sent {
+    if msg.1.contains("finalize") { sent_finalize = true }
+  }
+  sth_must(!sent_finalize, "finalize was never sent after socket dropped while commit was queued")
+
+  // Sub-case B: commit queued behind a busy OP_STT_WS_FRAME when the last socket drops unexpectedly.
+  let net2 = SthNet::new()
+  let said2 = SthSaid::{ heard: [], ends: [] }
+  let host_ref2 : Array[SttHost] = []
+  let ev_base = sth_events(said2)
+  let ev2 = SttHostEvents::{
+    ..ev_base,
+    on_transcript: fn(seg, text, fin) {
+      (ev_base.on_transcript)(seg, text, fin)
+      if !fin && text == "he" && host_ref2.length() > 0 {
+        host_ref2[0].end("commit", "")
+        host_ref2[0].ws_dropped(9L)
+      }
+    },
+  }
+  let h2 = sth_stream_open("stt-queued-commit-frame-drop", net2.net(), ev2)
+  host_ref2.push(h2)
+  h2.begin("pcm_s16le", 16000L, 1L, "en-US", [])
+  (net2.opens[0])(Ok(9L))
+  h2.ws_frame(9L, "{\"type\":\"partial\",\"segment\":0,\"text\":\"he\"}", false)
+  host_ref2.clear()
+  sth_must(h2.ended(), "session ended on socket drop while commit was queued behind frame")
+  sth_must(said2.ends == ["error:stt_unavailable"], "queued commit behind busy frame reports stt_unavailable: " + said2.ends.join(","))
+}
