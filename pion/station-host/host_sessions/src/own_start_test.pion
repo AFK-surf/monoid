@@ -69,9 +69,15 @@ fn os_keeps(dir : String, workspace : String) -> Unit {
 
 // One thing not read, till what this gives is called: what waits for its chats ("the inbox"), what stands by a pause at its
 // account's cap ("its place"), what was cut off where nothing was ("what was cut off"), its station's workspaces ("the
-// workspaces"), or a table.
+// workspaces") or its settings ("the settings"), or a table.
 fn os_unread(db : sql_db::Db, dir : String, what : String) -> () -> Unit {
   if what == "the workspaces" { os_keeps(dir, ""); return fn() -> Unit { os_keeps(dir, "W1") } }
+  if what == "the settings" {
+    let set = fn(said : Bytes) -> Unit { sched_must(station_sys::write_file_atomic(dir + "/config.json", said, 384), "config.json") }
+    let said = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b; Err(_) => panic("config.json") }
+    set("{".to_bytes())
+    return fn() -> Unit { set(said) }
+  }
   let index = if what == "the inbox" { "letter_deliveries_pending" } else if what == "its place" { "sessions_live" } else { "" }
   let (away, back) = if index != "" { ("DROP INDEX " + index, text_column(ma_row(db, "SELECT sql FROM sqlite_master WHERE name='" + index + "'"), "sql")) } else if what == "what was cut off" { ("CREATE TABLE crash_waits(away)", "DROP TABLE crash_waits") } else { ("ALTER TABLE " + what + " RENAME TO away", "ALTER TABLE away RENAME TO " + what) }
   sched_must(db.exec(away).is_ok(), "not read: " + what)
@@ -99,7 +105,7 @@ test "own start: whether one may begin is said in one place, where a command goe
     owner.rooms.schedule_thread_command("chat", Compact, 1L, 9L)
     says("in 0", "a command yet to be done")
     let _ = owner.rooms.take_pending_thread_command()
-    for of in [("the inbox", "500"), ("sessions", "500"), ("the workspaces", "30000")] {
+    for of in [("the inbox", "500"), ("sessions", "500"), ("the workspaces", "30000"), ("the settings", "30000")] {
       let read_again = os_unread(db, dir, of.0)
       says("in " + of.1 + ", not read", of.0)
       read_again()
@@ -107,6 +113,8 @@ test "own start: whether one may begin is said in one place, where a command goe
     os_keeps(dir, "W2")
     says("away", "out of its workspace")
     os_keeps(dir, "W1")
+    sched_must(station_sys::unlink(dir + "/config.json"), "config.json")
+    says("may, and something waits", "a station with no settings at all")
     does("UPDATE sessions SET runtime='gone'")
     says("gone", "a runtime not known")
     does("UPDATE sessions SET runtime='claude',archived_at=1")
@@ -117,7 +125,7 @@ test "own start: whether one may begin is said in one place, where a command goe
 
 test "own start: a chat nothing looks at any more is looked at again, whatever of it is not read then, and goes on once" (w : World) {
   station_sys::set_world(w)
-  for unread in ["", "the inbox", "the workspaces", "sessions", "turns", "what was cut off"] {
+  for unread in ["", "the inbox", "the workspaces", "the settings", "sessions", "turns", "what was cut off"] {
     let at = "not read: " + unread + ": "
     let (dir, engine, db) = cr_station("own-let-go-" + unread.replace(" ", "-"), true)
     let clock = ActorClock::new(HCR_NOW, 100L)

@@ -22,12 +22,13 @@ fn profile_entry_label(entry : base_codec::Json, id : String) -> String {
   if name != "" { name } else { id }
 }
 
-fn open_local_config(w : World, data : String) -> Result[base_codec::Json, String] {
+// config.json, or nothing where there is none. One not read now is an error: it says of no account that it is gone.
+fn open_local_config(w_opt : Option[World], data : String) -> Result[base_codec::Json, String] {
   let path = data + "/config.json"
   match station_sys::stat_raw_err(path) {
     Err(-2) => Ok(base_codec::json_obj([]))
     Err(_) => Err("cannot read station configuration")
-    Ok(_) => disk_json(w, path)
+    Ok(_) => failover_disk_json(w_opt, path)
   }
 }
 

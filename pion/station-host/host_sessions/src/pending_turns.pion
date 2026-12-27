@@ -1309,14 +1309,16 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
   let looked : Map[String, ClaudeLogin] = Map::new()
   // Lazily load config.json and home workspace once per pass, only when an idle session runs preturn_prepare_turn.
-  let cached_preturn : Array[(base_codec::Json, Option[String])] = []
-  let load_preturn_cfg = fn() -> (base_codec::Json, Option[String]) {
-    if cached_preturn.length() == 0 {
-      let cfg = match failover_disk_json(Some(w), owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-      let home = failover_home_ws(Some(w), owner.data)
-      cached_preturn.push((cfg, home))
+  let cached_preturn : Array[(Result[base_codec::Json, String], Option[String])] = []
+  let load_preturn_cfg = fn(key : String) -> Option[(base_codec::Json, Option[String])] {
+    if cached_preturn.length() == 0 { cached_preturn.push((open_local_config(Some(w), owner.data), failover_home_ws(Some(w), owner.data))) }
+    let (read, home) = cached_preturn[0]
+    match read {
+      Ok(cfg) => Some((cfg, home))
+      // (not read, it says nothing of the account `key` waits for room on: its place stands, asked for again with the next look)
+      Err(_) if owner.failover.cap_queue.is_queued(key) => { look_failed(owner); None }
+      Err(_) => Some((base_codec::json_obj([]), home))
     }
-    cached_preturn[0]
   }
   // (what is said to a chat of a workspace the station is not in waits: hub.ts `inAWorkspace`; cloud.json read once a pass)
   let members : Map[String, Bool] = Map::new()
@@ -1335,7 +1337,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     fn(s : Scope, db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit { start_legacy_edits_prep(w, s, db_path, stop, box) },
     fn(key : String) -> Bool { cmft_ready(db, owner, key, owner.mono_ms()) },
     fn(s : Scope, row : Map[String, base_codec::Json]) -> Option[String] { files_wait(w, s, owner, row) },
-    fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool { in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), preloaded=Some(load_preturn_cfg())) },
+    fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool { in_workspace(row) && load_preturn_cfg(key) is Some(cfg) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), preloaded=Some(cfg)) },
     fn(s : Scope, tids : Array[Int64]) -> Unit { start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box) },
     fn(s : Scope, batch : InputBatch, row : Map[String, base_codec::Json], key : String, keyarg : base_codec::Json, thawing : Option[String], prompt : String, pending : PendingInput, newest : String) -> Result[Bool, String] {
       let cmft_prep = match deliver_pending_cmft_prepare(db, owner, key, owner.mono_ms()) {
@@ -1433,7 +1435,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       owner.rooms.schedule_thread_command(key, cmd, at.0, at.1)
     }),
     on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
-      in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()), asked=key == pressed)
+      in_workspace(row) && load_preturn_cfg(key) is Some(cfg) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(cfg), asked=key == pressed)
     }),
     on_stopped=Some(fn(key : String, human_at : Int64) -> Unit { say_stopped(w, db, owner, key, human_at, owner.wall_ms(w)) }),
     on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {
