@@ -72,11 +72,11 @@ fn HandIns::save_shown(self : HandIns, w : World, id : String, meta : base_codec
 }
 
 // The chat is visible even if the file cannot be written yet. Only trim the undo lists after the write.
-fn HandIns::finish_show(self : HandIns, w : World, id : String, meta : base_codec::Json, keys : ImmArray[String]) -> Result[Unit,String] {
+fn HandIns::finish_show(self : HandIns, w : World, id : String, meta : base_codec::Json, keys : ImmArray[String]) -> Result[base_codec::Json,String] {
   self.note_shown(id,jstr(meta,"origin"),jstr(meta,"ws"),keys,false)
-  let _ = self.save_shown(w,id,meta)?
+  let shown = self.save_shown(w,id,meta)?
   self.keep_shown_now(w,id)
-  Ok(())
+  Ok(shown)
 }
 
 // Whether shown hand-over `meta` is done with: a chat of it not here any more (`here`: those of its keys in sight here),
@@ -293,7 +293,15 @@ fn HandIns::recycle_for_keys(self : HandIns, w : World, newer : Array[String]) -
     self.in_index.with_lock(fn(idx2) {
       idx2.disk_reads = idx2.disk_reads + 1
     })
-    let meta = match meta_of(w, self.data, id) { Ok(Some(m)) if jstr(m, "step") == "shown" => m; _ => continue }
+    let meta = match meta_of(w, self.data, id) {
+      Ok(Some(m)) if jstr(m, "step") == "shown" => m
+      // The index knows about a show even if its step could not be saved. Repair it before we forget the marker.
+      Ok(Some(m)) if jstr(m, "step") == "coming" && self.show_committed(id) is Ok(true) => match self.save_shown(w, id, m) {
+        Ok(s) => s
+        Err(e) => { io_eprintln(w, "handover: " + id + " not marked shown: " + e); continue }
+      }
+      _ => continue
+    }
     let _ = self.recycle_one_shown(w, id, meta, newer, slot)
   }
   match slot.db { Some(d) => d.close(); None => () }
@@ -316,13 +324,10 @@ fn HandIns::settle_and_index(self : HandIns, w : World) -> Unit {
         let step = jstr(m, "step")
         if step != "coming" && step != "shown" { continue }
         let shown = if step == "coming" {
-          match self.show_committed(id) {
+          match self.try_drop(w, id, m) {
             Err(e) => { io_eprintln(w, "handover: " + id + " not settled: " + e); continue }
-            Ok(false) => {
-              match self.drop(w, id, m) { Err(e) => io_eprintln(w, "handover: " + id + " not dropped: " + e); Ok(_) => () }
-              continue
-            }
-            Ok(true) => self.save_shown(w, id, m)
+            Ok(true) => continue
+            Ok(false) => self.save_shown(w, id, m)
           }
         } else { Ok(m) }
         // If the file still says coming, the database record is the only proof of the show. Keep it.
