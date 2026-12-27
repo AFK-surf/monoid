@@ -1,4 +1,4 @@
-// The hook a Claude Code session runs after each tool (assets/agents/repo-rules-hook.mjs): a repository's rules for agents
+// The hook a Claude Code session runs after each tool (`stillfail-station-pion repo-rules-hook`): a repository's rules for agents
 // (AGENTS.md, else CLAUDE.md, from its root down to the directory touched) told the first time a tool touches it, by
 // the shell too, once per session and per subagent, again when a file changed (not to the tool that changed it) and
 // after a compaction; nothing outside a repository.
@@ -8,10 +8,12 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { NO_STATION, mbStationBinary } from "./mb-harness.ts";
+import { givenElsewhere } from "./prereq.ts";
 import { agyPostInvocationCommand } from "./support/agents/agy-hooks.ts";
 
-const REPO_RULES_HOOK = fileURLToPath(new URL("../assets/agents/repo-rules-hook.mjs", import.meta.url));
+const STATION_BIN = mbStationBinary() ?? (process.env.STILLFAIL_STATION_PION || null);
+const skip = givenElsewhere(STATION_BIN, NO_STATION);
 
 const root = mkdtempSync(join(tmpdir(), "repo-rules-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -29,14 +31,15 @@ writeFileSync(join(workspace, "AGENTS.md"), "not a repository's");
 
 /// The context the hook adds after `tool` with `input`, "" when none.
 function told(input: object, session = "s1", agent?: string, event = "PostToolUse"): string {
-  const out = execFileSync(process.execPath, [REPO_RULES_HOOK], {
+  assert.ok(STATION_BIN, NO_STATION);
+  const out = execFileSync(STATION_BIN, ["repo-rules-hook"], {
     input: JSON.stringify({ session_id: session, ...(agent === undefined ? {} : { agent_id: agent }), cwd: workspace, hook_event_name: event, ...input }),
     env: { ...process.env, TMPDIR: root, TEMP: root, TMP: root },
   }).toString();
   return out === "" ? "" : JSON.parse(out).hookSpecificOutput.additionalContext;
 }
 
-test("a shell command into a repository tells its rules from the root down, once", () => {
+test("a shell command into a repository tells its rules from the root down, once", { skip }, () => {
   const first = told({ tool_name: "Bash", tool_input: { command: "cat wt/apps/x/src/a.txt | head -3" } });
   assert.match(first, /root rule HERON[\s\S]*x rule OSPREY/);
   assert.doesNotMatch(first, /not a repository's/);
@@ -45,7 +48,7 @@ test("a shell command into a repository tells its rules from the root down, once
   assert.equal(told({ tool_name: "Bash", tool_input: { command: "ls wt/other" } }), "");
 });
 
-test("a file tool's path, a subagent and a changed rule are told again; outside a repository nothing", () => {
+test("a file tool's path, a subagent and a changed rule are told again; outside a repository nothing", { skip }, () => {
   assert.match(told({ tool_name: "Read", tool_input: { file_path: join(repo, "apps", "x", "src", "a.txt") } }, "s2"), /OSPREY/);
   assert.match(told({ tool_name: "Grep", tool_input: { pattern: "x", path: join(repo, "apps", "x") } }, "s2", "agent-1"), /HERON[\s\S]*OSPREY/);
   const later = new Date(Date.now() + 10_000);
@@ -58,7 +61,7 @@ test("a file tool's path, a subagent and a changed rule are told again; outside 
   assert.equal(told({ tool_name: "Bash", tool_input: { command: "curl -s https://example.com/a/b" } }, "s3"), "");
 });
 
-test("a rules file the tool itself wrote is not told again; after a compaction every one is", () => {
+test("a rules file the tool itself wrote is not told again; after a compaction every one is", { skip }, () => {
   const rules = join(repo, "apps", "x", "CLAUDE.md");
   assert.match(told({ tool_name: "Read", tool_input: { file_path: join(repo, "apps", "x", "src", "a.txt") } }, "s4"), /HERON[\s\S]*rule/);
   const later = new Date(Date.now() + 20_000);
@@ -78,7 +81,7 @@ test("a rules file the tool itself wrote is not told again; after a compaction e
   assert.match(told({ tool_name: "Bash", tool_input: { command: "ls wt/apps/x" } }, "s4"), /HERON[\s\S]*MERLIN/);
 });
 
-test("what one call tells stays under what Claude Code takes whole; the rest follows on the next tools, in order, all of it", () => {
+test("what one call tells stays under what Claude Code takes whole; the rest follows on the next tools, in order, all of it", { skip }, () => {
   // As this repository's are: a root file near a call's room, one below it longer than a call, one below that short.
   const big = join(workspace, "big");
   mkdirSync(join(big, ".git"), { recursive: true });
@@ -121,7 +124,7 @@ test("what one call tells stays under what Claude Code takes whole; the rest fol
   assert.equal(told({ tool_name: "Bash", tool_input: { command: "ls notes/" } }, "s7"), "");
 });
 
-test("Antigravity CLI's protojson PostToolUse queues AGENTS.md and CLAUDE.md rules and PostInvocation injects them", () => {
+test("Antigravity CLI's protojson PostToolUse queues AGENTS.md and CLAUDE.md rules and PostInvocation injects them", { skip }, () => {
   const ccRepo = join(workspace, "cc-only");
   mkdirSync(join(ccRepo, ".git"), { recursive: true });
   mkdirSync(join(ccRepo, ".claude"), { recursive: true });
@@ -141,7 +144,8 @@ test("Antigravity CLI's protojson PostToolUse queues AGENTS.md and CLAUDE.md rul
     cwd: workspace,
   };
   const agyCall = (payload: object, extraEnv: Record<string, string> = {}) => {
-    const out = execFileSync(process.execPath, [REPO_RULES_HOOK], {
+    assert.ok(STATION_BIN, NO_STATION);
+    const out = execFileSync(STATION_BIN, ["repo-rules-hook"], {
       input: JSON.stringify({ ...common, ...payload }),
       env: { ...process.env, TMPDIR: root, TEMP: root, TMP: root, ...extraEnv },
     }).toString();
@@ -215,7 +219,8 @@ test("Antigravity CLI's protojson PostToolUse queues AGENTS.md and CLAUDE.md rul
   assert.deepEqual(agyCall({ hookEventName: "PostInvocation", invocationNum: 3, initialNumSteps: 11 }), {});
 });
 
-test("Antigravity CLI's PostInvocation starts the hook only while a conversation has rules queued", { skip: process.platform === "win32" && "cmd /c starts it every time" }, () => {
+test("Antigravity CLI's PostInvocation starts the hook only while a conversation has rules queued", { skip: skip || (process.platform === "win32" && "cmd /c starts it every time") }, () => {
+  assert.ok(STATION_BIN, NO_STATION);
   const gate = mkdtempSync(join(tmpdir(), "repo-rules-gate-"));
   const gateRepo = join(gate, "repo");
   mkdirSync(join(gateRepo, ".git"), { recursive: true });
@@ -225,12 +230,11 @@ test("Antigravity CLI's PostInvocation starts the hook only while a conversation
   const marks = join(gate, "stillfail-repo-rules", "agy-waiting");
   const payload = (conversationId: string, more: object) => JSON.stringify({ conversationId, cwd: gate, ...more });
   const postToolUse = (conversationId: string) =>
-    execFileSync(process.execPath, [REPO_RULES_HOOK], {
+    execFileSync(STATION_BIN, ["repo-rules-hook"], {
       input: payload(conversationId, { hookEventName: "PostToolUse", toolCall: { name: "read_file", args: { Path: join(gateRepo, "src") } } }),
       env,
     }).toString();
-  // As agy runs it: `sh -c`, with the station's Node (no native program beside a checkout's hook).
-  const command = agyPostInvocationCommand(REPO_RULES_HOOK);
+  const command = agyPostInvocationCommand(STATION_BIN, "repo-rules-hook");
   const postInvocation = (conversationId: string) =>
     JSON.parse(execFileSync("sh", ["-c", command], { input: payload(conversationId, { hookEventName: "PostInvocation" }), env }).toString());
 
@@ -255,9 +259,10 @@ test("Antigravity CLI's PostInvocation starts the hook only while a conversation
   rmSync(gate, { recursive: true, force: true });
 });
 
-test("Antigravity CLI's PostInvocation reads its input to the end with nothing queued", { skip: process.platform === "win32" && "cmd /c starts the hook every time" }, () => {
+test("Antigravity CLI's PostInvocation reads its input to the end with nothing queued", { skip: skip || (process.platform === "win32" && "cmd /c starts the hook every time") }, () => {
+  assert.ok(STATION_BIN, NO_STATION);
   const none = mkdtempSync(join(tmpdir(), "repo-rules-none-"));
-  const command = agyPostInvocationCommand(REPO_RULES_HOOK);
+  const command = agyPostInvocationCommand(STATION_BIN, "repo-rules-hook");
   // More than a pipe holds, with no newline at its end: a shell that leaves it unread always fails its writer (EPIPE).
   const input = JSON.stringify({ conversationId: "c-none", hookEventName: "PostInvocation", lastUserInput: "x".repeat(200_000) });
   const ran = spawnSync("sh", ["-c", command], { input, env: { ...process.env, TMPDIR: none, TEMP: none, TMP: none } });
@@ -267,7 +272,7 @@ test("Antigravity CLI's PostInvocation reads its input to the end with nothing q
   rmSync(none, { recursive: true, force: true });
 });
 
-test("the same rules in another worktree are told as one line naming the first; words a file is known to say not again", () => {
+test("the same rules in another worktree are told as one line naming the first; words a file is known to say not again", { skip }, () => {
   const words = "# One repository\n\nworktree rule GANNET\n";
   for (const name of ["wt-a", "wt-b", "wt-c", "wt-d"]) {
     mkdirSync(join(workspace, name, ".git"), { recursive: true });

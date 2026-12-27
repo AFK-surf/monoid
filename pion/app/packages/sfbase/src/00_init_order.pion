@@ -2308,6 +2308,9 @@ pub let open_titled : signals::Ref[String] = signals::ref_new("")
 // origin: rows.mbt:562:5:52:71
 pub let shown_days : collections::OrderedMap[String, Array[ChatDay]] = collections::ordered_map_new()
 
+// monoid-process-global: sidebar list panes whose DOM publishing is paused while 0px visible (cleared on reset/unmount)
+pub let paused_panes : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
 // origin: rows.mbt:566:1:47:66
 let held_from : collections::OrderedMap[String, Array[ChatDay]] = collections::ordered_map_new()
 

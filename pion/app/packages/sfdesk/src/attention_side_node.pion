@@ -534,14 +534,27 @@ fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspa
         att_side_head().then(ui::style(pl=sf::room_of(pl), pr=sf::room_of(pr), pt=sf::room_of(pt), pb=sf::room_of(4.0)))
       } else {
         // (its keys' last, 通知设置, in the floating drawer's top right corner: as far in from its top and side as makes
-        // it concentric with that corner (round 14, att_head_key_side's half), never nearer than the bar's filter_bar_in)
-        let key_in = if a.tape && !a.in_bar {
+        // it concentric with that corner (round 14, att_head_key_side's half), never nearer than the bar's filter_bar_in;
+        // in Comma's look on the tape, concentric with the 16pt panel corner at tape_line_now (10pt), accounting for the
+        // brand + band_new gap already placed above head so the 28pt keys sit on tape_keys_line)
+        let comma_tape = a.tape && !a.in_bar && sf::comma_look_now()
+        let key_in = if comma_tape {
+          sf::tape_line_now()
+        } else if a.tape && !a.in_bar {
           sf::dmax(filter_bar_in, sf::tape_side_corners()[1].radius(a.roots) - att_head_key_side / 2.0)
         } else {
           filter_bar_in
         }
-        let pt = band_between(8.0, key_in, at=a)
-        let pb = band_between(4.0, sf::dmax(0.0, 4.0 + (8.0 - key_in)), at=a)
+        let pt = if comma_tape {
+          sf::dmax(0.0, key_in - (a.brand + band_new_top + band_new_tape_over(at=a)))
+        } else {
+          band_between(8.0, key_in, at=a)
+        }
+        let pb = if comma_tape {
+          4.0
+        } else {
+          band_between(4.0, sf::dmax(0.0, 4.0 + (8.0 - key_in)), at=a)
+        }
         let pr = band_between(9.0, key_in, at=a)
         // (its words over the list's rows' words: as far in as theirs from the sidebar's edge, less the rail's 8 its margin
         // takes: sf::list_line_in, sf::band_pad_in)

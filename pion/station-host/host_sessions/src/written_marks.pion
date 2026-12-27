@@ -90,7 +90,7 @@ fn written_mark(turn : String, p : Option[PendingInput], first~ : Bool = false, 
 
 // What `marks` say `turn` was written, and whether it was no more than what the turn begins with.
 fn written_marked(marks : String, turn : String) -> (PendingInput, Bool) {
-  let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
   let mut first = false
   let read = marks_read(marks, turn)
   for mark in marks_of(marks, turn) {
@@ -347,7 +347,7 @@ fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : 
     for m in marks_of(marks, run.turn) { if prop(m, "read") is Bool(true) && field(m, "id") != "" { names.push(field(m, "id")) } }
   }
   if read.length() + names.length() == 0 { return Ok(()) }
-  let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
   // (one the process held unread, as the station before kept it, is in flight already: taken out of that)
   // What a leader is owed (owed_written.pion) goes by the name of its write: alone in it, it has no message to tell it by.
   let rest : Array[WrittenInput] = []
@@ -417,7 +417,7 @@ fn written_marks_taken(db : sql_db::Db, notices : InboxNotices, key : String, ru
   let waiting : Array[PendingInput] = []
   let seen : Map[String, Bool] = Map::new()
   for back in 1..=mine.length() {
-    let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+    let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
     for r in mark_refs(mine[mine.length() - back]) {
       let name = base_codec::json_stringify(base_codec::json_arr([base_codec::json_int(r.0), r.1, r.2]))
       if seen.contains(name) { continue }

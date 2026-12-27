@@ -340,8 +340,14 @@ fn rail_top_h(bar : Bool) -> Double {
   } else if comma_under_band() {
     comma_band_under()
   } else if comma_tape_row_on_bar() {
-    // (its first place's middle on the sidebar's first row's beside it: comma_tape_brand)
-    sf::dmax(0.0, comma_tape_brand() + band_new_top + sf::band_row_h() / 2.0 - rail_item_side / 2.0)
+    if ui::window_keys_left_now() {
+      // (its first place's middle on the sidebar's first row's beside it: comma_tape_brand)
+      sf::dmax(0.0, comma_tape_brand() + band_new_top + sf::band_row_h() / 2.0 - rail_item_side / 2.0)
+    } else {
+      // (without window buttons above it, keep the first place concentric with the top-left 16pt tape corner,
+      // symmetric with its left and bottom rail_in_tape insets)
+      sf::rail_in_tape()
+    }
   } else if ui::window_keys_left() && wide.tape.get() {
     // (its first place's middle on the line of the sidebar's first row beside it, under the window's buttons: worked
     // out as that row's is, not read back from the frame's)
@@ -419,9 +425,19 @@ fn comma_tape_row_on_bar() -> Bool {
 /// row under the band they stand in, as far under it as off the tape (comma_under_bar).
 fn comma_tape_brand() -> Double {
   if ui::window_keys_left_now() {
-    sf::tape_bar_over() + sf::wide_bar_h() + comma_under_bar - band_new_top
+    let base = sf::tape_bar_over() + sf::wide_bar_h() + comma_under_bar - band_new_top
+    // Keep both the rail's topmost button (rail_item_side tall) and the first sidebar row clear of macOS
+    // traffic-light buttons at every content zoom: the host places those buttons in unscaled window points
+    // (tape_view.pion's bar_in_now() + window_buttons_base_tape()), while the panel and its contents scale by zoom.
+    let buttons_bottom_win = (window_buttons_row + window_buttons_side) / 2.0 + bar_in_now() + window_buttons_base_tape()
+    let rail_top_need = ui::window_points_to_content_now(buttons_bottom_win) + comma_under_bar - bar_in_now()
+    let rail_extra = sf::dmax(0.0, (rail_item_side - sf::band_row_h()) / 2.0)
+    sf::dmax(base, rail_top_need + rail_extra - band_new_top)
   } else {
-    tape_keys_line() - band_new_top - sf::band_row_h() / 2.0
+    sf::dmax(
+      paint::concentric(sf::comma_card_corner, sf::comma_control_corner) - band_new_top,
+      tape_keys_line() - band_new_top - sf::band_row_h() / 2.0,
+    )
   }
 }
 

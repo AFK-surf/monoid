@@ -3,7 +3,7 @@
 // Zero imports from `client/core-ts/`: all SQLite, IndexedDB, collation, and network IO stay in `web/src/core/`.
 import { pionCrypto } from "./pion-crypto.ts";
 import { FocusWindowMux } from "./pion-focus-mux.ts";
-import { loadAsyncPionCore, type PionMemory } from "./pion-host.ts";
+import { loadAsyncPionCore } from "./pion-host.ts";
 import type { LoadIroh } from "./pion-iroh.ts";
 import { pionShell } from "./pion-shell.ts";
 import { WorkerSubMux } from "./pion-sub-mux.ts";
@@ -139,7 +139,6 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     onReport?.(error);
   };
   const takeCoreWords = prefetchCoreWords(urls.wasmUrl, options.locale, options.wordHashes ? { hashes: options.wordHashes } : {});
-  const [module, rtMod] = await loadPionCoreArtifacts(urls, { onProgress, splitReport });
 
   const storage = new WebStorage(key => IDB_MESSAGES[key] ?? key);
   const meter = WEB_METER;
@@ -245,7 +244,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   }
 
   const { coldUrl } = urls;
-  core = await loadAsyncPionCore(module, rtMod.createPionRuntime, handleEmit, (view, mem: PionMemory, pendingStorage) => {
+  const imports: Parameters<typeof loadAsyncPionCore>[3] = (view, mem, pendingStorage) => {
     const shell = pionShell(mem, dir, storage, name => owner.open(name), meter, runWake, pendingStorage, {
       ...(loadIroh ? { loadIroh } : {}),
       deleteDatabase: owner.deleteDatabase,
@@ -388,10 +387,18 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         pushSecure(secureGen, id, 0, "{}");
       },
     };
-  }, error => queueMicrotask(() => fatal(error)), coldUrl ? () => loadWasmPart(coldUrl) : undefined, splitReport);
+  };
 
-  owner.bind(() => core.stop(), () => shellShutdown?.());
-  const held = await owner.startHeld();
+  async function loadCore() {
+    const [module, rtMod] = await loadPionCoreArtifacts(urls, { onProgress, splitReport });
+    return loadAsyncPionCore(module, rtMod.createPionRuntime, handleEmit, imports,
+      error => queueMicrotask(() => fatal(error)), coldUrl ? () => loadWasmPart(coldUrl) : undefined, splitReport);
+  }
+
+  // The worker already holds CORE_LOCK. Join both tasks even on failure so a late pool or shell is closed.
+  const stopCore = async () => { await core?.stop(); };
+  owner.bind(stopCore, () => shellShutdown?.());
+  const [wasm, pool] = await Promise.allSettled([loadCore(), owner.startHeld()]);
 
   async function stop(): Promise<void> {
     if (closed) return;
@@ -403,13 +410,20 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     pickedBlobs.clear();
     clientPicked.clear();
     try {
-      await held.close();
+      if (pool.status === "fulfilled") await pool.value.close();
+      else {
+        // A failed startHeld releases its directory, but never owns the core or shell.
+        try { await stopCore(); } finally { shellShutdown?.(); }
+      }
     } finally {
       await storage.close().catch(() => {});
     }
   }
 
   try {
+    if (wasm.status === "rejected") throw wasm.reason;
+    core = wasm.value;
+    if (pool.status === "rejected") throw pool.reason;
     const started = await core.start(dir, origin, testChannel);
     if (!started) throw new Error("Pion core failed to start");
     const deviceParams: Record<string, unknown> = { app: "web" };

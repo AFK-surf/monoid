@@ -1,0 +1,643 @@
+// Round 14 regression tests:
+// 1. Hard-crash cold start exact-identity recovery via `<data>/run/pending_held_stamps.json` (ack, plain, keep).
+// 2. Healthy restart with 9 pending_held_stamps sessions enforces the 8-item flush budget without prematurely launching the 9th.
+// 3. Legacy DB without held_stamped or pending_held_stamps.json preserves `e.at > ended_at` compatibility.
+// 4. Standalone BorrowQueueKind::Redeliver session (not in owner.waiting) is prefetched into handover snapshots.
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn r14_wait_map(key : String, due_wall_ms : Int64, seconds : Int64) -> Map[String, (Int64, Int64)] {
+  let m : Map[String, (Int64, Int64)] = Map::new()
+  m.set(key, (due_wall_ms, seconds))
+  m
+}
+
+test "retry_wait_r14 1: hard-crash cold start uses pending_held_stamps.json for exact identity (ack, plain, keep)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for mode in ["ack", "plain", "keep"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let tag = "r14-crash-" + mode
+      let (dir, engine, db, owner) = rq_make_station(w, tag, r10_cfg(), clock, launches)
+      let key = "chat:" + tag
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      let reset = now + 120_000L
+      rwnp_ok_status(db, "p1", 100L, reset)
+      rwnp_add_person(db, key, 1L, 1L, "m1", "M1-BASE", now)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver M1")
+      let _ = rq_drain_launches(told)
+      let t1 = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), tag + ": written M1")
+      rwnp_add_person(db, key, 1L, 2L, "m2", "M2-MID", now + 100L)
+      if mode != "plain" {
+        // Deliver M2 as a mid-turn steer so M2 is part of t1's unacked batch.
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver M2 steer")
+        let _ = owner.active[key].input.try_recv()
+      }
+      jno_must_run(db, "CREATE TRIGGER trig_r14_hs BEFORE UPDATE OF held_stamped ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END", [])
+      rwnp_exhausted_status(db, "p1", now + 200L, reset)
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now + 200L, clock.now_mono() + 200L,
+        fail_kind=TurnFailKind::RateLimit,
+      )
+      debug_assert(station_sys::lstat_raw(dir + "/run/" + PENDING_HELD_STAMPS_FILE).is_some(), tag + ": sidecar file exists")
+      let cold = TurnOwner::{ ..wt_test_owner(dir), port: 39970, hooks: owner.hooks }
+      let none_handed = ClaimedHandover::{
+        ..ClaimedHandover::none(dir + "/run"),
+        waiting: r14_wait_map(key, now + 120_000L, 120L),
+      }
+      settle_and_restore_handed(db, cold, none_handed, now + 210L, clock.now_mono() + 210L)
+      debug_assert(cold.failover.pending_held_stamps.contains(key), tag + ": sidecar loaded")
+      if mode != "keep" {
+        jno_must_run(db, "DROP TRIGGER trig_r14_hs", [])
+      }
+      debug_assert(deliver_pending(w, s, engine, db, cold).is_ok(), tag + ": cold deliver")
+      let out = rq_drain_launches(told)
+      if mode == "plain" {
+        debug_assert(out.length() == 1 && out[0].prompt.contains("M2-MID"), tag + ": unsent M2 wakes once, got " + out.length().to_string())
+      } else {
+        debug_assert(out.length() == 0, tag + ": held M1+M2 stay waiting, got " + out.length().to_string())
+      }
+      if mode == "ack" {
+        debug_assert(cold.failover.pending_held_stamps.is_empty(), tag + ": drained after unlock")
+        debug_assert(station_sys::lstat_raw(dir + "/run/" + PENDING_HELD_STAMPS_FILE).is_none(), tag + ": sidecar unlinked")
+      } else if mode == "keep" {
+        debug_assert(cold.failover.pending_held_stamps.contains(key), tag + ": kept while trigger blocks")
+        debug_assert(station_sys::lstat_raw(dir + "/run/" + PENDING_HELD_STAMPS_FILE).is_some(), tag + ": sidecar preserved")
+        jno_must_run(db, "DROP TRIGGER trig_r14_hs", [])
+      }
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r14 2: 9-session pending_held_stamps restart holds the 9th under 8-item flush budget" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(32)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r14-nine", r10_cfg(), clock, launches)
+    let reset = now + 120_000L
+    rwnp_ok_status(db, "p1", 100L, reset)
+    let keys : Array[String] = []
+    for i in 1..<10 {
+      let tid = i.to_int64()
+      let key = "chat:r14-nine-" + i.to_string()
+      keys.push(key)
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, tid)
+      rwnp_add_person(db, key, tid, 1L, "m1-" + i.to_string(), "M1-" + i.to_string(), now)
+    }
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "nine: deliver M1")
+    let _ = rq_drain_launches(told)
+    for i in 0..<9 {
+      let tid = (i + 1).to_int64()
+      let key = keys[i]
+      debug_assert(handle_turn_written(db, owner, key, owner.active[key].turn, now) is Ok(_), "nine: written M1 " + i.to_string())
+      rwnp_add_person(db, key, tid, 2L, "m2-" + i.to_string(), "M2-" + i.to_string(), now + 100L)
+    }
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "nine: deliver M2 steers")
+    for i in 0..<9 {
+      let _ = owner.active[keys[i]].input.try_recv()
+    }
+    jno_must_run(db, "CREATE TRIGGER trig_r14_nine BEFORE UPDATE OF held_stamped ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END", [])
+    rwnp_exhausted_status(db, "p1", now + 200L, reset)
+    for i in 0..<9 {
+      let key = keys[i]
+      let t_id = owner.active[key].turn
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, t_id, Some("You've hit your 5-hour limit"), dir, now + 200L, clock.now_mono() + 200L,
+        fail_kind=TurnFailKind::RateLimit,
+      )
+    }
+    debug_assert(owner.failover.pending_held_stamps.length() == 9, "nine: all 9 queued")
+    let run_dir = dir + "/run"
+    let snaps = handover_sessions(db, dir, owner, Map::new(), Map::new(), now + 210L)
+    debug_assert(write_handover_file(run_dir, snaps).is_ok(), "nine: write handover")
+    let (claimed, err) = claim_handover_file(run_dir)
+    debug_assert(err.is_none() && claimed.pending_held_stamps.length() == 9, "nine: all 9 in snapshot")
+    let next = TurnOwner::{ ..wt_test_owner(dir), port: 39971, hooks: owner.hooks }
+    settle_and_restore_handed(db, next, claimed, now + 210L, clock.now_mono() + 210L)
+    jno_must_run(db, "DROP TRIGGER trig_r14_nine", [])
+    debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), "nine: first deliver_pending")
+    debug_assert(next.failover.pending_held_stamps.length() == 1, "nine: 8 flushed, 1 left by budget, got " + next.failover.pending_held_stamps.length().to_string())
+    debug_assert(rq_drain_launches(told).length() == 0, "nine: 9th still held on exact identity (0 launches)")
+    debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), "nine: second deliver_pending")
+    debug_assert(next.failover.pending_held_stamps.is_empty(), "nine: 9th drained")
+    debug_assert(station_sys::lstat_raw(dir + "/run/" + PENDING_HELD_STAMPS_FILE).is_none(), "nine: sidecar unlinked")
+    debug_assert(rq_drain_launches(told).length() == 0, "nine: still 0 launches")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r14 3: legacy DB without held_stamped or sidecar preserves e.at > ended_at compatibility" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r14-legacy", r10_cfg(), clock, launches)
+    let key = "chat:r14-legacy"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset = now + 120_000L
+    rwnp_ok_status(db, "p1", 100L, reset)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "M1-LEGACY", now)
+    rwnp_add_person(db, key, 1L, 2L, "m2", "M2-BEFORE-END", now + 100L)
+    jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,declared,wait_seconds,held_stamped) VALUES('t-leg',?1,1,'message',?2,?3,'failed','rate_limit: quota','waiting',120,NULL)", [base_codec::json_str(key), sql_db::int64_to_json(now), sql_db::int64_to_json(now + 220L)])
+    rwnp_exhausted_status(db, "p1", now + 220L, reset)
+    let cold = TurnOwner::{ ..wt_test_owner(dir), port: 39972, hooks: owner.hooks }
+    cold.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+    cold.failover.restored_retry_waits.set(key, true)
+    debug_assert(deliver_pending(w, s, engine, db, cold).is_ok(), "legacy: pre-end deliver")
+    debug_assert(rq_drain_launches(told).length() == 0, "legacy: M2 at 100 <= ended_at 220 stays held")
+    rwnp_add_person(db, key, 1L, 3L, "m3", "M3-AFTER-END", now + 230L)
+    debug_assert(deliver_pending(w, s, engine, db, cold).is_ok(), "legacy: after-end deliver")
+    let out = rq_drain_launches(told)
+    debug_assert(out.length() == 1 && out[0].prompt.contains("M3-AFTER-END"), "legacy: M3 at 230 > 220 wakes once, got " + out.length().to_string())
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r14 4: standalone BorrowQueueKind::Redeliver session is prefetched into handover snapshot" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r14-redeliver", r10_cfg(), clock, launches)
+    let key = "chat:r14-redeliver"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset = now + 120_000L
+    rwnp_ok_status(db, "p1", 100L, reset)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "M1-BR", now)
+    rwnp_add_person(db, key, 1L, 2L, "m2", "M2-BR", now + 20L)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "redeliver: deliver M1+M2")
+    let _ = rq_drain_launches(told)
+    let t1 = owner.active[key].turn
+    jno_must_run(db, "CREATE TRIGGER trig_r14_br BEFORE UPDATE OF held_stamped ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END", [])
+    let (next_pending, _rep) = requeue_zero_output_for_borrow(Some(w), db, owner, key, t1, "p1", br_outage(), None, failed=Some(owner.active[key]))
+    debug_assert(engine.end_turn(t1, "failed", base_codec::json_str("borrow_not_lent: not lent"), base_codec::json_str("waiting"), base_codec::json_num(120.0), stop_key=Some(key)).is_ok(), "redeliver: end_turn")
+    let _ = owner.active.remove(key)
+    stamp_pending_held_for_turn(db, key, t1, next_pending, owner=Some(owner))
+    // Keep session strictly in BorrowQueueKind::Redeliver (NOT in owner.waiting, NO notices).
+    owner.retries.borrow_queue_set(BorrowQueueKind::Redeliver, key, BorrowRetry::{ key, host: "host-a", cache: "host-a", turn: t1, tid: 1L, due_mono_ms: clock.now_mono() + 120_000L, scheduled_at: now })
+    debug_assert(!owner.waiting.contains(key), "redeliver: not in owner.waiting")
+    debug_assert(owner.failover.pending_held_stamps.contains(key) && owner.failover.pending_held_stamps[key].marks.length() == 2, "redeliver: 2 marks queued")
+    let run_dir = dir + "/run"
+    let snaps = handover_sessions(db, dir, owner, Map::new(), Map::new(), now + 30L)
+    debug_assert(write_handover_file(run_dir, snaps).is_ok(), "redeliver: write handover")
+    let (claimed, err) = claim_handover_file(run_dir)
+    debug_assert(err.is_none() && claimed.pending_held_stamps.contains(key), "redeliver: snapshot contains standalone session")
+    debug_assert(claimed.pending_held_stamps[key].marks.length() == 2, "redeliver: 2/2 marks preserved, got " + claimed.pending_held_stamps[key].marks.length().to_string())
+    let next = TurnOwner::{ ..wt_test_owner(dir), port: 39973, hooks: owner.hooks }
+    settle_and_restore_handed(db, next, claimed, now + 30L, clock.now_mono() + 30L)
+    next.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+    next.failover.restored_retry_waits.set(key, true)
+    rwnp_add_letter(db, key, 1L, 1L, "l-br", "CHILD-BR", now + 40L)
+    jno_must_run(db, "DROP TRIGGER trig_r14_br", [])
+    debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), "redeliver: cold deliver held")
+    debug_assert(rq_drain_launches(told).length() == 0, "redeliver: child letter does not wake early")
+    debug_assert(!next.borrow.slot_asking.contains(key), "redeliver: no early slot claim")
+    clock.advance(120_001L)
+    fire_due_waiting(w, s, engine, db, next, clock.now_mono())
+    let out = rq_drain_launches(told)
+    debug_assert(out.length() == 1 && out[0].prompt.contains("M1-BR") && out[0].prompt.contains("M2-BR"), "redeliver: delivers M1+M2 at due time, got " + out.length().to_string())
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+fn r15_make_two_profile_cfg() -> String {
+  "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+}
+
+fn r15_hand_over(w : World, dir_a : String, dir_b : String, id : String, key : String) -> Result[Unit, String] {
+  host_shim::set_world(w)
+  let hooks = host_upkeep::HandoverHooks::{ hold: fn(_) { true }, release: fn(_) { () }, release_stopped: fn(_) { () }, changed: fn(_) { () } }
+  let ins = host_upkeep::HandIns::{
+    data: dir_b, here: "station-b", home: "ws-1", lang: hhp_words(),
+    shown: fn(_, _) { () }, hold: fn(_) { true }, release: fn(_) { () },
+    machines: fn() { Map::new() }, update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(host_upkeep::HandInIndex::new()), stop: host_runtime::CancelToken::new(),
+  }
+  let out = host_upkeep::HandOut::{
+    data: dir_a, here: "station-a", home: "ws-1", id, to: "station-b", to_name: "station-b",
+    ws: "ws-1", keys: [key], lang: hhp_words(), stopped_for: "", no_history: false,
+  }
+  let res = host_upkeep::hand_over(
+    w, out, hooks,
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      ins.answer_from(w, "station-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
+    },
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      ins.answer_from(w, "station-a", "ws-1", base_codec::json_stringify(req), None, spool=hhp_spooled(dir_b, f), flushing=Some(hhp_noop_flush))
+    }),
+  )
+  ins.release_all_update_holds()
+  res
+}
+
+test "retry_wait_r15 1: cross-station move preserves pending_held_stamps (flush bypasses backoff, trigger-blocked projects outbound)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for mode in ["flush", "project"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches_a : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told_a : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches_a, told_a)
+      let tag = "r15-move-" + mode
+      let (dir_a, engine_a, db_a, owner_a) = rq_make_station(w, tag + "-a", r10_cfg(), clock, launches_a)
+      let dir_b = scratch("requeue-" + tag + "-b")
+      debug_assert(station_sys::mkdir_p(dir_b + "/mesh"), tag + ": mkdir mesh b")
+      debug_assert(station_sys::write_file_atomic(dir_b + "/config.json", r10_cfg().to_bytes()), tag + ": write config b")
+      debug_assert(station_sys::write_file_atomic(dir_b + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"ws-1\"}".to_bytes(), 384), tag + ": write cloud b")
+      match station_store::Store::open(dir_b + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
+      let key = "chat:" + tag
+      rq_seed_session(db_a, dir_a, key, "claude", "p1", "opus", 0, 1L)
+      let reset = now + 120_000L
+      rwnp_ok_status(db_a, "p1", 100L, reset)
+      rwnp_add_person(db_a, key, 1L, 1L, "m1", "M1-MV", now)
+      debug_assert(deliver_pending(w, s, engine_a, db_a, owner_a).is_ok(), tag + ": deliver M1")
+      let _ = rq_drain_launches(told_a)
+      let t1 = owner_a.active[key].turn
+      debug_assert(handle_turn_written(db_a, owner_a, key, t1, now) is Ok(_), tag + ": written M1")
+      rwnp_add_person(db_a, key, 1L, 2L, "m2", "M2-STEER", now + 100L)
+      debug_assert(deliver_pending(w, s, engine_a, db_a, owner_a).is_ok(), tag + ": deliver M2 steer")
+      let _ = owner_a.active[key].input.try_recv()
+      jno_must_run(db_a, "CREATE TRIGGER trig_r15_mv BEFORE UPDATE OF held_stamped ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END", [])
+      rwnp_exhausted_status(db_a, "p1", now + 200L, reset)
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine_a, db_a, owner_a, key, t1, Some("You've hit your 5-hour limit"), dir_a, now + 200L, clock.now_mono() + 200L,
+        fail_kind=TurnFailKind::RateLimit,
+      )
+      debug_assert(owner_a.failover.pending_held_stamps.contains(key), tag + ": queued on A")
+      debug_assert(station_sys::lstat_raw(dir_a + "/run/" + PENDING_HELD_STAMPS_FILE).is_some(), tag + ": sidecar exists on A")
+      if mode == "flush" {
+        // Trigger a backoff window while blocked, then lift the block inside the 1s window.
+        flush_pending_held_stamps(db_a, owner_a, only_keys=Some([key]), respect_backoff=true)
+        debug_assert(owner_a.failover.pending_held_stamp_due_ms > clock.now_mono(), tag + ": inside backoff")
+        jno_must_run(db_a, "DROP TRIGGER trig_r15_mv", [])
+      }
+      debug_assert(hold_for_move(db_a, waiting_jobs(dir_a), owner_a, key) is MoveHoldResult::Held, tag + ": hold_for_move Held")
+      if mode == "flush" {
+        debug_assert(!owner_a.failover.pending_held_stamps.contains(key), tag + ": flushed immediately")
+        debug_assert(station_sys::lstat_raw(dir_a + "/run/" + PENDING_HELD_STAMPS_FILE).is_none(), tag + ": sidecar cleared")
+        let hs = db_a.first("SELECT COALESCE(held_stamped,0) AS hs FROM turns WHERE id=?1", [base_codec::json_str(t1)])
+        debug_assert(hs is Ok(Some(r)) && int_column(r, "hs") == 1L, tag + ": A turns.held_stamped=1")
+      } else {
+        let hs = db_a.first("SELECT COALESCE(held_stamped,0) AS hs FROM turns WHERE id=?1", [base_codec::json_str(t1)])
+        debug_assert(hs is Ok(Some(r)) && int_column(r, "hs") == 0L, tag + ": A remains unstamped under trigger")
+      }
+      let prev_held = owner_a.failover.pending_held_stamps.get(key)
+      launches_a.close()
+      engine_a.close()
+      let mv = r15_hand_over(w, dir_a, dir_b, "h-" + tag, key)
+      debug_assert(mv.is_ok(), tag + ": hand_over ok: " + (match mv { Err(e) => e; Ok(_) => "" }))
+      let launches_a2 : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told_a2 : Channel[RequeueLaunch] = Channel::new(8)
+      rq_launcher(s, launches_a2, told_a2)
+      let admin_res_a2 : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+      let admin_a2 = match admin_res_a2 { Ok(m) => m; Err(e) => panic(e) }
+      let engine_a2 = match attach(dir_a, admin_a2) { Ok(e) => e; Err(e) => panic(e) }
+      let db_a2 = match engine_a2.app.gen().resources.db { Some(d) => d; None => panic("db_a2") }
+      let owner_a2 = TurnOwner::{
+        ..wt_test_owner(dir_a),
+        port: 39976,
+        hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches_a2), suppress_host_daemons: true }),
+      }
+      if let Some(ph) = prev_held { owner_a2.failover.pending_held_stamps.set(key, ph) }
+      let remote_a = rk_remote(w, engine_a2, db_a2, owner_a2)
+      handle_moved_keys(w, s, engine_a2, db_a2, dir_a, owner_a2, remote_a, None, None, key, fn(_) { false })
+      debug_assert(!owner_a2.failover.pending_held_stamps.contains(key), tag + ": cleared on A after move")
+      launches_a2.close()
+      engine_a2.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+
+      // Attach target station B (one shell engine active per scope) and verify received ownership & wake behavior.
+      let launches_b : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told_b : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches_b, told_b)
+      let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+      let admin_b = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+      let engine_b = match attach(dir_b, admin_b) { Ok(e) => e; Err(e) => panic(e) }
+      let db_b = match engine_b.app.gen().resources.db { Some(d) => d; None => panic("db_b") }
+      debug_assert(open_station_said(db_b).is_ok(), tag + ": open_station_said b")
+      debug_assert(cmft_ensure_tables(db_b).is_ok(), tag + ": cmft_ensure_tables b")
+      let owner_b = TurnOwner::{
+        ..wt_test_owner(dir_b),
+        port: 39975,
+        hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches_b), suppress_host_daemons: true }),
+      }
+      rwnp_exhausted_status(db_b, "p1", now + 200L, reset)
+      let b_turn = db_b.first("SELECT COALESCE(held_stamped,0) AS hs FROM turns WHERE id=?1", [base_codec::json_str(t1)])
+      debug_assert(b_turn is Ok(Some(r)) && int_column(r, "hs") == 1L, tag + ": B turns.held_stamped=1")
+      let b_dels = match db_b.all("SELECT n, COALESCE(held_turn,'') AS ht FROM deliveries WHERE session=?1 ORDER BY n", [base_codec::json_str(key)]) { Ok(xs) => xs; Err(e) => panic(e.message) }
+      debug_assert(b_dels.length() == 2 && text_column(b_dels[0], "ht") == t1 && text_column(b_dels[1], "ht") == t1, tag + ": B deliveries stamped with t1")
+      let b_tid = match db_b.first("SELECT thread FROM thread_sessions WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) { Ok(Some(r)) => int_column(r, "thread"); _ => panic(tag + ": B thread") }
+      let remote_b = rk_remote(w, engine_b, db_b, owner_b)
+      handle_moved_keys(w, s, engine_b, db_b, dir_b, owner_b, remote_b, None, None, key, fn(_) { false })
+      rwnp_add_letter(db_b, key, b_tid, 1L, "l-mv", "CHILD-MV", now + 200L)
+      debug_assert(deliver_pending(w, s, engine_b, db_b, owner_b).is_ok(), tag + ": B deliver child")
+      debug_assert(rq_drain_launches(told_b).length() == 0, tag + ": B child letter does not break wait")
+      rwnp_add_person(db_b, key, b_tid, 10L, "m3", "M3-SAME-MS", now + 200L)
+      debug_assert(deliver_pending(w, s, engine_b, db_b, owner_b).is_ok(), tag + ": B deliver same-ms M3")
+      let out_b = rq_drain_launches(told_b)
+      debug_assert(out_b.length() == 1 && out_b[0].prompt.contains("M3-SAME-MS"), tag + ": B same-ms M3 wakes once, got " + out_b.length().to_string())
+      launches_b.close()
+      engine_b.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+    })
+  }
+}
+
+test "retry_wait_r15 2: cold restore loads pending_held_stamps before cap queue and refreshes WaitingWake cache on flush" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r15-cache", r15_make_two_profile_cfg(), clock, launches)
+    let key = "chat:r15-cache"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset = now + 120_000L
+    rwnp_ok_status(db, "p1", 100L, reset)
+    rwnp_exhausted_status(db, "p2", 100L, reset)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "M1-CACHE", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "cache: deliver M1")
+    let _ = rq_drain_launches(told)
+    let t1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), "cache: written M1")
+    rwnp_add_person(db, key, 1L, 2L, "m2", "M2-CACHE-STEER", now + 100L)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "cache: deliver M2 steer")
+    let _ = owner.active[key].input.try_recv()
+    jno_must_run(db, "CREATE TRIGGER trig_r15_cache BEFORE UPDATE OF held_stamped ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END", [])
+    rwnp_exhausted_status(db, "p1", now + 200L, reset)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now + 200L, clock.now_mono() + 200L,
+      fail_kind=TurnFailKind::RateLimit,
+    )
+    // Add a session_cap pause turn right after t1 so restore_cap_waits queues WaitingWake(t1, 120).
+    jno_must_run(
+      db,
+      "INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,outcome,detail,declared,wait_seconds) VALUES('cap:r15',?1,1,'resume','p1',?2,?2,'failed','other: session_cap','waiting',120)",
+      [base_codec::json_str(key), sql_db::int64_to_json(now + 210L)],
+    )
+    debug_assert(station_sys::lstat_raw(dir + "/run/" + PENDING_HELD_STAMPS_FILE).is_some(), "cache: sidecar written")
+    let cold = TurnOwner::{ ..wt_test_owner(dir), port: 39974, hooks: owner.hooks }
+    let none_handed = ClaimedHandover::{ ..ClaimedHandover::none(dir + "/run"), waiting: r14_wait_map(key, now + 120_000L, 120L) }
+    settle_and_restore_handed(db, cold, none_handed, now + 220L, clock.now_mono() + 220L)
+    debug_assert(cold.failover.pending_held_stamps.contains(key), "cache: sidecar loaded before cap queue")
+    let queued_before = match cold.failover.cap_queue.get(key) {
+      Some(info) => match info.queued_auto {
+        Some(WaitingWake(row, _)) => (text_column(row, "id"), int_column(row, "held_stamped"))
+        _ => panic("cache: expected WaitingWake")
+      }
+      None => panic("cache: expected cap_queue entry")
+    }
+    debug_assert(queued_before.0 == t1 && queued_before.1 != 1L, "cache: queued_auto initially unstamped")
+    // Allow DB stamp write to succeed while entries reads fail twice (simulate transient read fault).
+    jno_must_run(db, "DROP TRIGGER trig_r15_cache", [])
+    jno_must_run(db, "ALTER TABLE entries RENAME TO entries_hide_r15", [])
+    flush_pending_held_stamps(db, cold, only_keys=Some([key]), respect_backoff=false)
+    debug_assert(!cold.failover.pending_held_stamps.contains(key), "cache: flushed while entries unreadable")
+    let queued_after = match cold.failover.cap_queue.get(key) {
+      Some(info) => match info.queued_auto {
+        Some(WaitingWake(row, _)) => (text_column(row, "id"), int_column(row, "held_stamped"))
+        _ => panic("cache: expected WaitingWake after flush")
+      }
+      None => panic("cache: expected cap_queue entry after flush")
+    }
+    debug_assert(queued_after.0 == t1 && queued_after.1 == 1L, "cache: WaitingWake row refreshed to held_stamped=1")
+    // Still unreadable once more, then restore entries and confirm held M1+M2 stay waiting while new M3 wakes.
+    let _ = deliver_pending(w, s, engine, db, cold)
+    debug_assert(rq_drain_launches(told).length() == 0, "cache: fail-closed while entries hidden")
+    jno_must_run(db, "ALTER TABLE entries_hide_r15 RENAME TO entries", [])
+    debug_assert(deliver_pending(w, s, engine, db, cold).is_ok(), "cache: deliver after entries restored")
+    debug_assert(rq_drain_launches(told).length() == 0, "cache: old M1+M2 stay waiting for p2/reset")
+    rwnp_add_person(db, key, 1L, 10L, "m3", "M3-CACHE-NEW", now + 200L)
+    debug_assert(deliver_pending(w, s, engine, db, cold).is_ok(), "cache: deliver new same-ms M3")
+    let out = rq_drain_launches(told)
+    debug_assert(out.length() == 1 && out[0].prompt.contains("M3-CACHE-NEW"), "cache: new same-ms M3 wakes once, got " + out.length().to_string())
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+fn r16_two_profile_cap_cfg() -> String {
+  "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}" +
+  "]}"
+}
+
+test "retry_wait_r16 1: legacy kind=input session_cap pause wakes on spare account when room opens, respects waiting/borrow backoff" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let four_hours : Int64 = 14_400_000L
+  let reset = now + four_hours
+  for mode in ["spare", "person"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let tag = "r16-leg-" + mode
+      let (dir, engine, db, owner) = rq_make_station(w, tag, r16_two_profile_cap_cfg(), clock, launches)
+      let key = "chat:" + tag
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      rwnp_ok_status(db, "p1", 100L, reset)
+      rwnp_exhausted_status(db, "p2", 100L, reset)
+      rwnp_add_person(db, key, 1L, 1L, "m1", "M1-R16", now)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver M1")
+      let _ = rq_drain_launches(told)
+      let t1 = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), tag + ": written M1")
+      rwnp_exhausted_status(db, "p1", now + 200L, reset)
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now + 200L, clock.now_mono() + 200L,
+        fail_kind=TurnFailKind::RateLimit,
+      )
+      jno_must_run(db, "UPDATE turns SET wait_seconds=14400 WHERE id=?1", [base_codec::json_str(t1)])
+      rwnp_ok_status(db, "p2", now + 215L, reset)
+      rwnp_add_letter(db, key, 1L, 1L, "l-r16", "CHILD-R16", now + 205L)
+      // Legacy pre-#17348 pause written by pause_for_alternative: kind='input', detail='other: session_cap'.
+      jno_must_run(
+        db,
+        "DELETE FROM turns WHERE session_key=?1 AND id LIKE 'cap:%'",
+        [base_codec::json_str(key)],
+      )
+      jno_must_run(
+        db,
+        "INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,outcome,detail) VALUES('cap:leg',?1,1,'input','p2',?2,?2,'failed','other: session_cap')",
+        [base_codec::json_str(key), sql_db::int64_to_json(now + 210L)],
+      )
+      let cold = TurnOwner::{ ..wt_test_owner(dir), port: 39972, hooks: owner.hooks }
+      let handed = ClaimedHandover::{ ..ClaimedHandover::none(dir + "/run"), waiting: r14_wait_map(key, reset, 14_400L) }
+      settle_and_restore_handed(db, cold, handed, now + 220L, clock.now_mono() + 220L)
+      debug_assert(cold.failover.cap_queue.is_queued(key), tag + ": cap_queue restored")
+      match cold.failover.cap_queue.get(key) {
+        Some(info) => debug_assert(info.queued_auto is Some(WaitingWake(_, _)), tag + ": WaitingWake queued immediately")
+        None => panic(tag + ": missing cap_queue entry")
+      }
+      debug_assert(cold.waiting.contains(key) && cold.waiting[key].due_mono_ms > clock.now_mono() + 14_000_000L, tag + ": 4h p1 timer retained")
+      // Simulate p2 full (1/1): no launch on p1 or p2.
+      cold.active.set("busy-p2", nac_fake_running("p2", "busy-p2", 99L))
+      debug_assert(deliver_pending(w, s, engine, db, cold).is_ok(), tag + ": deliver while p2 full")
+      debug_assert(rq_drain_launches(told).length() == 0, tag + ": stays queued while p2 full")
+      if mode == "person" {
+        rwnp_add_person(db, key, 1L, 10L, "m2-new", "M2-R16-NEW", now + 300L)
+      }
+      // Release p2 slot (0/1): wakes once on p2 with expected payload.
+      cold.active_drop("busy-p2")
+      debug_assert(deliver_pending(w, s, engine, db, cold).is_ok(), tag + ": deliver after p2 frees slot")
+      let out = rq_drain_launches(told)
+      debug_assert(out.length() == 1, tag + ": launches once when p2 has room, got " + out.length().to_string())
+      if mode == "spare" {
+        debug_assert(out[0].prompt.contains("M1-R16") && out[0].prompt.contains("CHILD-R16"), tag + ": delivers M1+child")
+      } else {
+        debug_assert(out[0].prompt.contains("M2-R16-NEW"), tag + ": delivers new person input")
+        debug_assert(!cold.failover.restored_retry_waits.contains(key), tag + ": restored_retry_waits cleared")
+      }
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+  // (c) Ordinary declared='waiting' and borrow_not_lent backoff with legacy kind='input' pause still honor remaining wait.
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(8)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r16-leg-wait", r16_two_profile_cap_cfg(), clock, launches)
+    for kind in ["declared", "borrow"] {
+      let key = "chat:r16-" + kind
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, if kind == "declared" { 1L } else { 2L })
+      let tid = if kind == "declared" { 1L } else { 2L }
+      if kind == "declared" {
+        jno_must_run(
+          db,
+          "INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,outcome,declared,wait_seconds) VALUES('t-wait',?1,?2,'message','p1',?3,?3,'completed','waiting',14400)",
+          [base_codec::json_str(key), sql_db::int64_to_json(tid), sql_db::int64_to_json(now)],
+        )
+      } else {
+        jno_must_run(
+          db,
+          "INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,outcome,detail,declared,wait_seconds) VALUES('t-borrow',?1,?2,'message','p1',?3,?3,'failed','borrow_not_lent:busy','waiting',14400)",
+          [base_codec::json_str(key), sql_db::int64_to_json(tid), sql_db::int64_to_json(now)],
+        )
+      }
+      jno_must_run(
+        db,
+        "INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,outcome,detail) VALUES(?1,?2,?3,'input','p2',?4,?4,'failed','other: session_cap')",
+        [base_codec::json_str("cap:" + kind), base_codec::json_str(key), sql_db::int64_to_json(tid), sql_db::int64_to_json(now + 10L)],
+      )
+      let pause = match standing_pause(db, key) { Ok(Some(p)) => p; _ => panic(kind + ": standing_pause") }
+      match cap_goes_on(db, owner, key, pause, now + 20L, handed=Some((four_hours, 14_400L))) {
+        Ok(Some((_, left))) => debug_assert(left > 14_000_000L, kind + ": keeps remaining wait, got " + left.to_string())
+        _ => panic(kind + ": expected WaitingWake with positive left")
+      }
+    }
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r16 3: hold_for_move verifies sidecar content (rewrites missing entry, refuses move if write fails)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(8)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r16-hold", r10_cfg(), clock, launches)
+    let key = "chat:r16-hold"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,outcome,detail) VALUES('t-h1',?1,1,'message','p1',?2,?2,'failed','rate_limit:quota')", [base_codec::json_str(key), sql_db::int64_to_json(now)])
+    jno_must_run(db, "CREATE TRIGGER trig_r16_hold BEFORE UPDATE OF held_stamped ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END", [])
+    let run_dir = dir + "/run"
+    debug_assert(station_sys::mkdir_p(run_dir), "mkdir run")
+    // Pre-populate sidecar with ANOTHER session only (missing `key`).
+    let other_json = "{\"sessions\":[{\"key\":\"chat:other\",\"turn\":\"t-other\",\"marks\":[[false,9,1]]}]}"
+    debug_assert(station_sys::write_file_atomic(run_dir + "/" + PENDING_HELD_STAMPS_FILE, other_json.to_bytes(), mode=384), "write other sidecar")
+    let mark = InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }
+    owner.failover.pending_held_stamps.set(key, PendingHeldStamp::{ turn: "t-h1", marks: [mark] })
+    // Case A: sidecar exists without `key`, filesystem writable -> rewrites and succeeds.
+    debug_assert(hold_for_move(db, waiting_jobs(dir), owner, key) is MoveHoldResult::Held, "rewrites missing entry and holds")
+    debug_assert(load_pending_held_stamps_file(dir).contains(key), "re-read sidecar now contains key")
+    owner.rooms.end(key)
+    // Case B: sidecar path replaced with non-empty directory (rename/unlink fails even as root) -> refuses move and releases lock.
+    let sidecar = run_dir + "/" + PENDING_HELD_STAMPS_FILE
+    let _ = station_sys::unlink_under_nofollow(run_dir, PENDING_HELD_STAMPS_FILE)
+    debug_assert(station_sys::mkdir_p(sidecar + "/blocker"), "make blocking dir")
+    debug_assert(hold_for_move(db, waiting_jobs(dir), owner, key) is MoveHoldResult::Failed(_), "refuses move when sidecar cannot persist")
+    debug_assert(!owner.rooms.held(key), "releases move lock on failure")
+    let _ = (station_jobs::sys_fs().remove_dir_all)(sidecar)
+    jno_must_run(db, "DROP TRIGGER trig_r16_hold", [])
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r16 4: hydrate_restored_retry_wait keeps WaitingWake eligibility when owner.waiting was popped" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(8)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r16-hyd", r10_cfg(), clock, launches)
+    let key = "chat:r16-hyd"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    rwnp_exhausted_status(db, "p1", now, now + 120_000L)
+    // Legacy DB: no held_stamped=1. M1 arrived before ended_at.
+    rwnp_add_person(db, key, 1L, 1L, "m1", "M1-LEGACY", now - 50L)
+    jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,outcome,detail,held_stamped) VALUES('t-leg',?1,1,'message','p1',?2,?3,'failed','rate_limit:quota',0)", [base_codec::json_str(key), sql_db::int64_to_json(now - 60L), sql_db::int64_to_json(now - 10L)])
+    let t_row = match before_pause(db, key) { Ok(Some(r)) => r; _ => panic("t_row") }
+    // Simulate fire_due_waiting having popped owner.waiting while cap_queue still holds WaitingWake.
+    owner.waiting.clear()
+    owner.failover.restored_retry_waits.set(key, true)
+    let _ = owner.failover.cap_queue.enqueue(key, CapPausedInfo::{
+      queued_auto: Some(WaitingWake(t_row, 120L)),
+      profile_id: "p1",
+      profile_name: "P1",
+      active: 1,
+      cap: 1,
+      protection: false,
+      newest: "",
+      turn: "t-leg",
+      offered: false,
+      choice: None,
+      switch_wanted: None,
+    })
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver under WaitingWake")
+    debug_assert(rq_drain_launches(told).length() == 0, "does not wake exhausted account")
+    debug_assert(owner.failed_input.contains(key), "failed_input hydrated")
+    debug_assert(!owner.failover.restored_retry_waits.contains(key), "restored_retry_waits consumed")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}

@@ -268,14 +268,21 @@ fn open_and_migrate_account_db(sh : shell::Shell, db_name : String, dir : String
 
 /// `open_and_migrate_account_db` with whether a newer core wrote it (`open_account_db`'s `read_only`): such a one is
 /// opened as it is, nothing migrated, made or indexed in it.
-fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::Sql, Bool), String] {
-  let acct = match store::open_account_db(sh, db_name, slack_read=Some(sync::slack_read_item)) {
+fn open_checked_account_db(sh : shell::Shell, db_name : String, rebuilding~ : Bool = false) -> Result[(sql::Sql, Bool), String] {
+  let acct = match store::open_account_db(sh, db_name, slack_read=Some(sync::slack_read_item), rebuilding~, on_create=Some(ensure_account_indexes)) {
     sql::SqlResult::Ok(a) => a
     sql::SqlResult::Err(e) => return Err("open_account_db failed: " + e.to_string())
   }
-  if acct.read_only {
-    return Ok((acct.db, true))
+  if !acct.read_only && !acct.created {
+    if ensure_account_indexes(acct) is sql::SqlResult::Err(e) {
+      acct.db.close()
+      return Err("ensure_md_kept failed: " + e.to_string())
+    }
   }
+  Ok((acct.db, acct.read_only))
+}
+
+fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit] {
   let objects : Map[String, String] = Map::new()
   match acct.db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('md_kept','md_kept_used','md_kept_of','chat_recent','chat_marks','chat_client','chat_marked')") {
     sql::SqlResult::Err(_) => () // Fall back to checking and making the objects separately.
@@ -285,20 +292,14 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
   }
   // Existing tables, including missing or short indexes, are upgraded after the first views.
   if !objects.get("md_kept").is_some() && !acct.db.tasks_later.contains("md.swap") {
-    match store::ensure_md_kept_counted(acct.db) {
-      sql::SqlResult::Err(e) => {
-        acct.db.close()
-        return Err("ensure_md_kept failed: " + e.to_string())
-      }
-      sql::SqlResult::Ok(_) => ()
-    }
+    if store::ensure_md_kept_counted(acct.db) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   let recent = objects.get("chat_recent").unwrap_or("")
   let marks_sql = objects.get("chat_marks").unwrap_or("")
   if recent.contains("WHERE archived = 0") && objects.get("chat_client").is_some() &&
   marks_sql.contains("coalesce(led, 0) = 0") && !objects.get("chat_marked").is_some() {
     acct.db.verified_tables.set("chat_marks", true)
-    return Ok((acct.db, false))
+    return sql::SqlResult::Ok(())
   }
   // Ensure derived `chat` columns (`hidden`, `led`, `watched`) and covering `chat_recent` index exist.
   match acct.db.all("PRAGMA table_info(chat)") {
@@ -333,19 +334,22 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
       if recent.contains("WHERE archived = 0") { known.set("chat_recent", true) }
       if objects.get("chat_client").is_some() { known.set("chat_client", true) }
       if marks_sql.contains("coalesce(led, 0) = 0") { known.set("chat_marks", true) }
-      let _ = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
+      let indexes = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
         name == "chat_recent" || name == "chat_client" || name == "chat_marks"
       }, known=Some(known))
+      if acct.created {
+        if indexes is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
       // Retire legacy `chat_marked` synchronously only when `chat_marks` is already current and not deferred in
       // `indexes_later` (`IF EXISTS` because on an empty `chat` table `ensure_chat_indexes_later` above may have
       // already replaced `chat_marks` and retired `chat_marked` in the same open; this path does not go through `exec_index`).
-      if !acct.db.indexes_later.contains("chat_marks") && objects.get("chat_marked").is_some() {
+      if !acct.created && !acct.db.indexes_later.contains("chat_marks") && objects.get("chat_marked").is_some() {
         let _ = acct.db.exec("DROP INDEX IF EXISTS chat_marked")
       }
     }
-    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Err(e) => if acct.created { return sql::SqlResult::Err(e) }
   }
-  Ok((acct.db, false))
+  sql::SqlResult::Ok(())
 }
 
 struct StagedAccountDb {

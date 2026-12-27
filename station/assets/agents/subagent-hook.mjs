@@ -1,3 +1,4 @@
+// 7-day upgrade compatibility shim; production callers use native `stillfail-station-pion subagent-hook`.
 // Best-effort UX guardrail (PreToolUse hook for Claude Code): nudges subagents away from tools by which a session
 // speaks or acts in chats as itself (tools/mcp.ts `SPEAKS`, and writing `slack_api` methods). Not a security or
 // isolation boundary: subagents share the session's `STILLFAIL_MCP_TOKEN` and OS account, and hook errors/timeouts

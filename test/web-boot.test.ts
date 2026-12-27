@@ -10,7 +10,9 @@ import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { isNoise, thrownText, WEB_FATAL } from "../web/src/app/client-error.ts";
+import { interLatin } from "../web/src/app/boot.ts";
 import { CoreWorker } from "../web/src/app/core-worker.ts";
+import { HANDOVER } from "../web/src/app/handover.ts";
 
 const APP_JS = readFileSync(new URL("../pion/app/web/app.js", import.meta.url), "utf8");
 const CORE_TS = readFileSync(new URL("../web/src/app/core.ts", import.meta.url), "utf8");
@@ -557,6 +559,7 @@ test("only the app path hints all critical boot files and never waits for a link
   assert.equal(preloadApp(doc as unknown as Document), undefined);
   assert.deepEqual(links, [
     { tag: "link", rel: "preload", as: "fetch", crossOrigin: "anonymous", href: appFile("stillfail_web.wasm") },
+    { tag: "link", rel: "preload", as: "fetch", crossOrigin: "anonymous", href: interLatin },
     { tag: "link", rel: "preload", as: "script", href: appFile("host.js") },
     { tag: "link", rel: "preload", as: "script", href: appFile("app.js") },
     { tag: "link", rel: "modulepreload", href: appFile("stillfail_web.mjs") },
@@ -567,34 +570,55 @@ test("only the app path hints all critical boot files and never waits for a link
     { tag: "link", rel: "modulepreload", href: appFile("pdf_provider.mjs") },
     { tag: "link", rel: "modulepreload", href: appFile("words.mjs") },
   ]);
+  assert.match(interLatin, /inter-latin-wght-normal\.woff2$/);
+  const page = startPage();
+  await page.boot;
+  assert.deepEqual(page.fonts, [interLatin], "one consumer, with exactly the anonymous fetch hint's URL");
+  assert.equal(page.calls.includes("redraw"), false);
   doc.head.appendChild = () => { throw new Error("no resource hints"); };
   assert.doesNotThrow(() => preloadApp(doc as unknown as Document));
 });
 
 // Run the page from its first font request through the app script, with a separate promise for each wait.
-function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: number) => Promise<boolean>, opts?: { terminal?: () => boolean; firstFrame?: () => boolean; pendingNavigate?: string }) {
+function startPage(standalone = false, opts?: { slowFont?: boolean; subscribe?: boolean; terminal?: () => boolean; firstFrame?: () => boolean; pendingNavigate?: string }) {
   const start = CORE_TS.indexOf("const starting = fetchCarried(");
   const end = CORE_TS.indexOf("void navigator.serviceWorker?.register", start);
-  const startWorker = CORE_TS.slice(CORE_TS.indexOf("function startWorker()"), CORE_TS.indexOf("function start():"));
+  const startWorker = CORE_TS.slice(CORE_TS.indexOf("function startWorker()"), CORE_TS.indexOf("interface MbHostFiles"));
   assert.ok(start > 0 && end > start && startWorker.length > 0);
-  const font = Promise.withResolvers<void>(), accounts = Promise.withResolvers<void>(), fade = Promise.withResolvers<void>();
+  const font = Promise.withResolvers<void>(), fade = Promise.withResolvers<void>();
+  const assets: Record<string, Uint8Array> = {};
+  const posted: unknown[] = [];
+  const sent: unknown[] = [];
+  const fonts: string[] = [];
   class Worker {
     onerror?: (event: { message: string }) => void;
-    postMessage() {}
+    postMessage(message: unknown) { posted.push(structuredClone(message)); }
     terminate() {}
   }
   const core = new CoreWorker<Worker>();
   const calls: string[] = [];
   const hooks: { __mbBeforeRun?: () => Promise<void>; __mbappBoot?: (p: Promise<unknown>) => void } = {};
   const reports: [string, string][] = [];
-  const control: { startWorker?: () => void; setFirstFrame?: (v: boolean) => void } = {};
-  const script = `${startWorker}\ncontrol.startWorker = startWorker;\ncontrol.setFirstFrame = (v) => { firstFrameDrawn = v; };\nstartWorker();\n(async () => { ${CORE_TS.slice(start, end)} })()`;
+  const control: { send?: (json: string, bytes: null) => void; startWorker?: () => void; setFirstFrame?: (v: boolean) => void } = {};
+  const script = `${startWorker}
+    control.send = send;
+    control.startWorker = startWorker;
+    control.setFirstFrame = (v) => { firstFrameDrawn = v; };
+    startWorker();
+    (async () => { ${CORE_TS.slice(start, end)} })()`;
   let receiveCore: ((data: unknown) => void) | undefined;
   let workerReady: (() => void) | undefined;
   let onFirstPresented: (() => void) | undefined;
   const boot = vm.runInNewContext(stripTypeScriptTypes(script), {
-    globalThis: hooks, preparing: undefined, interLatin: "font", fetchCarried: async () => { await font.promise; return true; }, appFile: (name: string) => name,
-    waitBounded: waitFont ?? (async (p: Promise<unknown>) => { await p; return true; }),
+    globalThis: hooks, preparing: undefined, assets, interLatin, appFile: (name: string) => name,
+    fetchCarried: async (name: string, url: string) => {
+      fonts.push(url);
+      if (opts?.slowFont) await font.promise;
+      assets[name] = Uint8Array.of(1);
+      return true;
+    },
+    peripherals: { fromApp() {} }, driveHeld: {}, prepareCoreMessage: (m: unknown) => m,
+    warm: { sent: (m: unknown) => sent.push(structuredClone(m)) },
     thrownText, isNoise, WEB_FATAL, reportClientError: (source: string, message: string) => reports.push([source, message]),
     host: () => ({ requestFrame: () => calls.push("redraw"), post() {} }),
     bootGoesWithFirstFrame: (_h: unknown, onP?: () => void) => { onFirstPresented = onP; },
@@ -613,17 +637,7 @@ function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: numb
       return worker;
     },
     bootChannelDone: (channel: string) => calls.push(`${channel} done`),
-    cores: {
-      start: (make: () => Worker) => core.start(make),
-      markReady: (worker: Worker) => core.markReady(worker),
-      ended: (worker: Worker) => core.ended(worker),
-      stop: () => core.stop(),
-      get current() { return core.current; },
-      get handOver() { calls.push("accounts"); return accounts.promise; },
-      get ready() { calls.push("ready"); return core.ready; },
-      get isReady() { return core.isReady; },
-      onReady: (cb: () => void) => core.onReady(cb),
-    },
+    cores: core,
     referral: { reset() {}, want() { calls.push("claim"); } },
     bootMarkOut: () => { calls.push("fade"); return fade.promise; },
     bootWaits: ({ showProgress }: { showProgress: boolean }) => { assert.equal(showProgress, false); calls.push("wait"); },
@@ -635,50 +649,71 @@ function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: numb
       hooks.__mbappBoot!(before.then(() => {
         calls.push("main");
         control.startWorker!();
+        if (opts?.subscribe) control.send!('{"id":1,"subscribe":{"topic":"accounts"}}', null);
       }));
     },
   }) as Promise<void>;
-  return { font, accounts, core, fade, calls, boot, hooks, reports,
+  return { font, fonts, core, fade, calls, boot, hooks, reports, posted, sent,
+    answer: (data: unknown) => receiveCore!(data),
     workerReady: () => workerReady!(),
     workerFatal: () => receiveCore!({ fatal: "core failed to start" }),
     firstFrame: () => { control.setFirstFrame?.(true); onFirstPresented?.(); },
   };
 }
 
-test("the app starts to load early, overlaps main with worker readiness, and runs fade/claim on live worker ready", async () => {
-  const settled = () => new Promise<void>((done) => setImmediate(done));
+test("main overlaps worker startup and a slow Inter request, then redraws once on arrival", async () => {
+  const settled = () => new Promise<void>(done => setImmediate(done));
   for (const standalone of [false, true]) {
-    const page = startPage(standalone);
+    const page = startPage(standalone, { slowFont: true });
     await settled();
-    assert.deepEqual(page.calls, ["host.js", "app.js"]);
-    page.font.resolve();
-    await settled();
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts"]);
-    page.accounts.resolve();
+    const early = ["host.js", "app.js", ...(standalone ? [] : ["main"])];
+    assert.deepEqual(page.calls, early);
+    assert.deepEqual(page.fonts, [interLatin]);
     await page.boot;
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", ...(standalone ? [] : ["main"])]);
     page.workerReady();
     await settled();
-    // await bootMarkOut() pauses before bootWaits({ showProgress: false }) so progress fades smoothly
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", ...(standalone ? [] : ["main"]), "core done", "claim", "fade"]);
+    assert.deepEqual(page.calls, [...early, "core done", "fade", "claim"]);
     page.fade.resolve();
     await settled();
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", ...(standalone ? [] : ["main"]), "core done", "claim", "fade", "wait"]);
+    assert.deepEqual(page.calls, [...early, "core done", "fade", "claim", "wait"]);
+    page.font.resolve();
+    await settled();
+    assert.deepEqual(page.calls.slice(-2), ["wait", "redraw"]);
     assert.deepEqual(page.hooks, {});
     assert.deepEqual(page.reports, []);
   }
 });
 
-test("a failed handover rejects boot and removes the hooks before main", async () => {
-  const page = startPage();
-  page.font.resolve();
-  await new Promise<void>((done) => setImmediate(done));
-  page.accounts.reject(new Error("handover failed"));
-  await assert.rejects(page.boot, /handover failed/);
-  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts"]);
-  // (the failed boot said as the app's end, as the page's error reports say it)
-  assert.deepEqual(page.reports, [["web_fatal", "Error: handover failed"]]);
-  assert.deepEqual(page.hooks, {});
+test("main starts while migrate waits, but accounts, warming and referral wait for its answer", async t => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  t.after(() => {
+    if (saved) Object.defineProperty(globalThis, "localStorage", saved);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  const account = { sub: "lin", refresh: "r1" };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: () => JSON.stringify([account]), removeItem() {},
+  } });
+  for (const answer of [{ id: HANDOVER, ok: null }, { id: HANDOVER, error: {} }]) {
+    const page = startPage(false, { subscribe: true });
+    await new Promise<void>(done => setImmediate(done));
+    assert.deepEqual(page.calls, ["host.js", "app.js", "main"]);
+    page.workerReady();
+    await new Promise<void>(done => setImmediate(done));
+    const migrate = { id: HANDOVER, call: "migrate", params: { accounts: [account] } };
+    assert.deepEqual(page.posted, [migrate]);
+    assert.deepEqual(page.sent, []);
+    assert.deepEqual(page.calls.slice(3), ["core done", "fade"]);
+    page.answer(answer);
+    await new Promise<void>(done => setImmediate(done));
+    const accounts = { id: 1, subscribe: { topic: "accounts" } };
+    assert.deepEqual(page.posted, [migrate, accounts]);
+    assert.deepEqual(page.sent, [accounts]);
+    assert.equal(page.calls.at(-1), "claim");
+    await page.boot;
+    assert.deepEqual(page.hooks, {});
+    assert.deepEqual(page.reports, []);
+  }
 });
 
 for (const failure of ["fatal", "ended"] as const) {
@@ -692,50 +727,25 @@ for (const failure of ["fatal", "ended"] as const) {
     assert.equal(page.core.current, null);
     assert.equal(page.core.isReady, false);
     assert.deepEqual(page.calls, ["host.js", "app.js"]);
-    page.font.resolve();
-    page.accounts.resolve();
     page.fade.resolve();
     await page.boot;
     // Worker #1 failed -> main starts Worker #2, but claim/fade/wait must NOT fire yet!
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "main"]);
+    assert.deepEqual(page.calls, ["host.js", "app.js", "main"]);
     assert.ok(page.core.current);
     assert.notEqual(page.core.current, failedWorker);
     // Only when Worker #2 actually becomes ready do claim/fade/wait run
     page.workerReady();
     await settled();
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "main", "core done", "claim", "fade", "wait"]);
+    assert.deepEqual(page.calls, ["host.js", "app.js", "main", "core done", "fade", "claim", "wait"]);
     assert.deepEqual(page.hooks, {});
   });
 }
-
-test("core.ts prepareMain does not block main when inter.woff2 exceeds 1500ms and redraws on late arrival", async () => {
-  const settled = () => new Promise<void>((done) => setImmediate(done));
-  let capturedMs = 0;
-  const page = startPage(false, async (_p, ms) => {
-    capturedMs = ms;
-    return false;
-  });
-  await settled();
-  assert.equal(capturedMs, 1500);
-  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts"]);
-  page.accounts.resolve();
-  page.fade.resolve();
-  await page.boot;
-  page.workerReady();
-  await settled();
-  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "main", "core done", "claim", "fade", "wait"]);
-  page.font.resolve();
-  await settled();
-  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "main", "core done", "claim", "fade", "wait", "redraw"]);
-});
 
 test("firstReady late arrival skips bootMarkOut/bootWaits when terminal, and skips bootWaits when firstFrameDrawn is already true (background tab)", async () => {
   const settled = () => new Promise<void>((done) => setImmediate(done));
   // Case 1: terminal state (bootFailed or bootGuideShown) already active before firstReady settles
   let terminal = false;
-  const p1 = startPage(false, undefined, { terminal: () => terminal });
-  p1.font.resolve();
-  p1.accounts.resolve();
+  const p1 = startPage(false, { terminal: () => terminal });
   p1.fade.resolve();
   await p1.boot;
   terminal = true;
@@ -747,8 +757,6 @@ test("firstReady late arrival skips bootMarkOut/bootWaits when terminal, and ski
 
   // Case 2: firstFrameDrawn already true (e.g. background tab where rAF is paused) before firstReady settles
   const p2 = startPage(false);
-  p2.font.resolve();
-  p2.accounts.resolve();
   p2.fade.resolve();
   await p2.boot;
   p2.firstFrame();
@@ -760,9 +768,7 @@ test("firstReady late arrival skips bootMarkOut/bootWaits when terminal, and ski
 });
 
 test("a notice tapped before the first frame opens once, with that frame", async () => {
-  const page = startPage(false, undefined, { pendingNavigate: "/o/w1/s1/c2" });
-  page.font.resolve();
-  page.accounts.resolve();
+  const page = startPage(false, { pendingNavigate: "/o/w1/s1/c2" });
   await page.boot;
   const opened = () => page.calls.filter((call) => call.startsWith("open "));
   assert.deepEqual(opened(), []);

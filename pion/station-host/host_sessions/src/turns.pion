@@ -1109,7 +1109,7 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   }
   // (its login's station did not lend it a moment ago: asked again, but by a press kept for the answer that came now)
   if !replayed { borrow_clear_error(owner, lend_key(text_column(srow, "profile"), text_column(srow, "ws"))) }
-  if !cap_paused && (owner.failed_input.contains(key) || was_left(last) || was_asked(last)) && !held_unanswered(owner, key) {
+  if !cap_paused && (owner.failed_input.contains(key) || was_left(last) || was_asked(last) || (is_rate_limit_refill(last) && owner.waiting.contains(key))) && !held_unanswered(owner, key) {
     match give_held_now(w, s, e, db, owner, key, asked) { Some(given) => return given; None => () }
   }
   if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {

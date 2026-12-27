@@ -585,7 +585,13 @@ fn side_bar_tape_in(corners : FixedArray[paint::CornerOf], roots : paint::Corner
   let side = bar_button_side()
   // (its keys on the tape's line; in Comma's look on the panels' bars' keys' line, as the page's bar beside it has them)
   let top = if sf::comma_look_now() { sf::tape_bar_over() + sf::bar_keys_top() + (sf::bar_key_side() - side) / 2.0 } else { paint::capsule_in(sf::tape_corner, side) }
-  ui::style(row=true, w=.Full, pt=sf::room_of(top), pb=.S1_5, pl=sf::room_of(sf::line_end_in(left, side_bar_start, side=sf::side_tab_side)), pr=sf::room_of(sf::tape_bar_end_of(corners, roots, side_bar_end, side=side)), gap=.S2, align=.ACenter)
+  // (in Comma's look keep the r=4 tab strip past the 16pt panel corner arc so it stands clear of the curve)
+  let pl = if sf::comma_look_now() {
+    sf::dmax(side_bar_start, left)
+  } else {
+    sf::line_end_in(left, side_bar_start, side=sf::side_tab_side)
+  }
+  ui::style(row=true, w=.Full, pt=sf::room_of(top), pb=.S1_5, pl=sf::room_of(pl), pr=sf::room_of(sf::tape_bar_end_of(corners, roots, side_bar_end, side=side)), gap=.S2, align=.ACenter)
 }
 
 ///|

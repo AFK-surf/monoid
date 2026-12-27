@@ -71,8 +71,7 @@ fn install_marks_sum() -> String {
 
 fn ensure_chat_marks_row(db : sql::Sql) -> Unit {
   let made = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(sql_ensure_chat_marks_row()) })
-  // `Burst::in_tx` runs `BEGIN IMMEDIATE ... COMMIT` when no deferred batch is open,
-  // so `Ok` already confirms a top-level commit without an extra `sql.inTransaction` ask.
+  // A new handle is visible only after its outer commit. Only a deferred batch can roll back after open.
   if made is sql::SqlResult::Ok(_) && !db.has_soon_open() { db.verified_tables.set(CHAT_MARKS_ROW, true) }
 }
 

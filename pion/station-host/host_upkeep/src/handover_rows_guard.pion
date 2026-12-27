@@ -2,6 +2,7 @@ import "base_codec"
 import "sql_db"
 import "station_common"
 import "station_store"
+import "station_sys"
 
 // Admission guards for `handover.rows` (`handover_in.pion`): verifies every incoming row belongs to
 // the sessions or threads of this hand-over, and admits platform threads (`home IS NULL`) only when
@@ -177,4 +178,134 @@ fn str_set_eq(a : Array[String], b : Array[String]) -> Bool {
     if !sb.contains(k) { return false }
   }
   true
+}
+
+fn ensure_letter_held_column_in_tx(t : sql_db::Db, rows : Array[Map[String, base_codec::Json]]) -> Result[Bool, sql_db::SqlError] {
+  if t.has_column("letter_deliveries", "held_turn")? { return Ok(true) }
+  let mut any_held = false
+  for r in rows {
+    if r.get("held_turn") is Some(Str(s)) && s != "" { any_held = true; break }
+  }
+  if !any_held { return Ok(false) }
+  match t.exec("ALTER TABLE letter_deliveries ADD COLUMN held_turn TEXT") {
+    Ok(_) => Ok(true)
+    Err(e) if e.message.contains("duplicate column name") => Ok(true)
+    Err(e) => Err(e)
+  }
+}
+
+struct OutboundPendingHeld {
+  turn : String
+  deliveries : Map[String, Bool]
+  letters : Map[String, Bool]
+}
+
+fn outbound_json_id_str(j : base_codec::Json) -> String {
+  match j {
+    Num(d, _) => d.to_int64().to_string()
+    Str(s) => "s:" + s
+    _ => base_codec::json_stringify(j)
+  }
+}
+
+fn outbound_mark_key(thread : base_codec::Json, n : base_codec::Json) -> String {
+  outbound_json_id_str(thread) + "\u{1f}" + outbound_json_id_str(n)
+}
+
+fn load_outbound_pending_held(db : sql_db::Db, data : String, keys : Array[String]) -> Result[Map[String, OutboundPendingHeld], String] {
+  let out : Map[String, OutboundPendingHeld] = Map::new()
+  if data == "" || keys.length() == 0 { return Ok(out) }
+  let run_dir = data + "/run"
+  if station_sys::lstat_raw(run_dir + "/pending_held_stamps.json").is_none() {
+    return Ok(out)
+  }
+  let raw = match station_sys::read_file_under_nofollow_capped(run_dir, "pending_held_stamps.json", 16L * 1024L * 1024L) {
+    Ok(bytes) => bytes.to_string()
+    Err(code) => return Err("cannot read pending_held_stamps.json: " + code.to_string())
+  }
+  let parsed = match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => return Err("invalid pending_held_stamps.json: " + e.to_string())
+  }
+  let sessions = match base_codec::json_get(parsed, "sessions") {
+    Some(Arr(xs)) => xs
+    _ => return Err("invalid pending_held_stamps.json: missing sessions array")
+  }
+  let key_set : Map[String, Bool] = Map::new()
+  for k in keys { key_set.set(k, true) }
+  let standing_sql = "SELECT id, COALESCE(outcome,'') AS outcome, COALESCE(detail,'') AS detail, COALESCE(declared,'') AS declared" +
+  " FROM turns WHERE session_key=?1" +
+  " AND (kind!='title' OR COALESCE(outcome,'')!='completed' OR declared='waiting')" +
+  " AND COALESCE(detail,'') NOT IN ('other: session_cap','other: rate_cap','other: rate_cap_unavailable')" +
+  " ORDER BY started_at DESC, rowid DESC LIMIT 1"
+  for snap in sessions {
+    let key = jstr(snap, "key")
+    let turn = jstr(snap, "turn")
+    if !key_set.contains(key) || turn == "" { continue }
+    let last = match db.first(standing_sql, [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      Ok(None) => continue
+      Err(e) => return Err(e.message)
+    }
+    let id = jstr_row(last, "id")
+    let outcome = jstr_row(last, "outcome")
+    let detail = jstr_row(last, "detail")
+    let declared = jstr_row(last, "declared")
+    if id != turn || outcome != "failed" || !(detail.starts_with("rate_limit:") || (declared == "waiting" && detail.starts_with("borrow_not_lent:"))) {
+      continue
+    }
+    let deliveries : Map[String, Bool] = Map::new()
+    let letters : Map[String, Bool] = Map::new()
+    match base_codec::json_get(snap, "marks") {
+      Some(Arr(xs)) => {
+        for entry in xs {
+          match entry {
+            Arr(parts) if parts.length() == 3 => {
+              let mk = outbound_mark_key(parts[1], parts[2])
+              if parts[0] is Bool(true) { letters.set(mk, true) } else { deliveries.set(mk, true) }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    out.set(key, OutboundPendingHeld::{ turn, deliveries, letters })
+  }
+  Ok(out)
+}
+
+fn clone_row_with(r : Map[String, base_codec::Json], field : String, value : base_codec::Json) -> Map[String, base_codec::Json] {
+  let c : Map[String, base_codec::Json] = Map::new()
+  for k in r.keys() { c.set(k, r[k]) }
+  c.set(field, value)
+  c
+}
+
+fn project_pending_held_row(table : String, r : Map[String, base_codec::Json], pending_held : Map[String, OutboundPendingHeld]) -> Map[String, base_codec::Json] {
+  if pending_held.is_empty() { return r }
+  if table == "turns" {
+    let key = jstr_row(r, "session_key")
+    match pending_held.get(key) {
+      Some(ph) if jstr_row(r, "id") == ph.turn => {
+        let already = match sql_db::row_val(r, "held_stamped") { Num(d, _) => d.to_int64() == 1L; _ => false }
+        if !already { return clone_row_with(r, "held_stamped", base_codec::json_int(1)) }
+      }
+      _ => ()
+    }
+    return r
+  }
+  if table == "deliveries" || table == "letter_deliveries" {
+    let key = jstr_row(r, "session")
+    match pending_held.get(key) {
+      Some(ph) if sql_db::is_json_null(sql_db::row_val(r, "delivered_at")) && jstr_row(r, "held_turn") != ph.turn => {
+        let mk = outbound_mark_key(sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"))
+        let owned = if table == "deliveries" { ph.deliveries.contains(mk) } else { ph.letters.contains(mk) }
+        if owned { return clone_row_with(r, "held_turn", base_codec::json_str(ph.turn)) }
+      }
+      _ => ()
+    }
+    return r
+  }
+  r
 }

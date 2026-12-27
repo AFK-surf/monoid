@@ -31,8 +31,16 @@ fn profiles_came(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner) -> A
   if base_codec::json_stringify(prop(before, "profiles")) == base_codec::json_stringify(prop(cfg, "profiles")) { return [] }
   let home = failover_home_ws(w_opt, owner.data)
   let starts : Map[String, String] = Map::new()
-  for key in owner.failed_input.keys() { starts.set(key, "") }
-  for key in owner.active.keys() { let run = owner.active[key]; if run.opening && run.pending.is_some() { starts.set(key, run.turn) } }
+  let failed_now : Map[String, Bool] = Map::new()
+  for key in owner.failed_input.keys() {
+    let tid = match db.first("SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => text_column(r, "id")
+      _ => ""
+    }
+    starts.set(key, tid)
+    failed_now.set(key, true)
+  }
+  for key in owner.active.keys() { let run = owner.active[key]; if run.opening && run.pending.is_some() { starts.set(key, run.turn); let _ = failed_now.remove(key) } }
   let came : Map[String, Bool] = Map::new()
   let woken : Array[String] = []
   for key in starts.keys() {
@@ -48,26 +56,38 @@ fn profiles_came(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner) -> A
     }
     if !came[place] { continue }
     seen.wake.set(key, starts[key])
-    if starts[key] == "" && has_pending_delivery(db, key, notices=Some(owner.notices)) { woken.push(key) }
+    if failed_now.contains(key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { woken.push(key) }
   }
   woken
+}
+
+// Checks whether the recorded `profiles_came` wake for `key` is still valid without mutating `seen.wake`.
+// Returns `None` when the store cannot be read now so callers keep the wake for the next look.
+fn profiles_wake_check(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Bool] {
+  let seen = owner.failover.turn_ends.profiles
+  let turn = match seen.wake.get(key) { Some(t) => t; None => return Some(false) }
+  let (left, last) = match (left_since(db, key), db.first("SELECT id,outcome,declared,detail FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)])) {
+    (Ok(at), Ok(row)) => (at.is_some(), row)
+    _ => return None
+  }
+  // (nor what is held with a turn given up on, perhaps at work still, or as 取消 left it: a person's word alone lets it go)
+  if held_unanswered(owner, key) || left { return Some(false) }
+  // (nor what is held until its model's wait is over: `model_held`)
+  Some(match last {
+    Some(r) => (turn == "" || turn == text_column(r, "id")) && !(owner.waiting.contains(key) && owner.failed_input.contains(key) && holds_input(r))
+    None => turn == ""
+  })
 }
 
 // Whether the failed start of `key` is made again for an account that came: true once.
 fn wakes_failed(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let seen = owner.failover.turn_ends.profiles
-  let turn = match seen.wake.get(key) { Some(t) => t; None => return false }
-  // (not read now: asked again with the next look)
-  let (left, last) = match (left_since(db, key), db.first("SELECT id,outcome,declared,detail FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)])) {
-    (Ok(at), Ok(row)) => (at.is_some(), row)
-    _ => return false
-  }
-  let _ = seen.wake.remove(key)
-  // (nor what is held with a turn given up on, perhaps at work still, or as 取消 left it: a person's word alone lets it go)
-  if held_unanswered(owner, key) || left { return false }
-  // (nor what is held until its model's wait is over: `model_held`)
-  match last {
-    Some(r) => (turn == "" || turn == text_column(r, "id")) && !(owner.waiting.contains(key) && owner.failed_input.contains(key) && holds_input(r))
-    None => turn == ""
+  if !seen.wake.contains(key) { return false }
+  match profiles_wake_check(db, owner, key) {
+    Some(valid) => {
+      let _ = seen.wake.remove(key)
+      valid
+    }
+    None => false
   }
 }

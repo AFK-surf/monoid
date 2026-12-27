@@ -149,6 +149,7 @@ fn make_opts(
     model_sees_images: None,
     git_identity: None,
     host_skills_off: [],
+    self_exe: None,
   }
 }
 
@@ -291,7 +292,7 @@ test "migrations: watermark and projects gate bitmask" {
 // 4. Rules folder & repo rules & Claude TUI argv compatibility
 // ---------------------------------------------------------------------------
 
-test "rules_folder and repo_rules: quoting, node resolution, and claude-tui.mjs argv" {
+test "rules_folder and repo_rules: quoting, native executable resolution, and hook commands" {
   let plan = plan_cursor_rules_folder("/homes/p1", "chat:c-1", "be concise", Some("/ws/skills"), "/")
   expect(station_common::str_has_suffix(plan.rule_file_path, "/.cursor/rules/stillfail.mdc"), "cursor rule file path")
   expect(station_common::str_contains(plan.rule_text, "alwaysApply: true"), "cursor rule frontmatter")
@@ -301,32 +302,66 @@ test "rules_folder and repo_rules: quoting, node resolution, and claude-tui.mjs 
   expect(station_common::str_has_suffix(devin_plan.rule_file_path, "/.devin/rules/stillfail.md"), "devin rule file path")
   expect(station_common::str_contains(devin_plan.rule_text, "trigger: always_on"), "devin rule frontmatter")
 
-  let resolved = hook_node("/opt/app/station/repo-rules-hook.mjs", fn(p : String) -> Bool { p == "/opt/app/node/bin/node" }, "/usr/bin/node", "/")
-  expect(resolved == "/opt/app/node/bin/node", "prefers release node beside hook")
-  let cmd = agy_hook_command("/opt/node", "/opt/hook.mjs", "windows")
-  expect(station_common::str_has_prefix(cmd, "call \"/opt/node\" \"/opt/hook.mjs\" 2>nul || echo {}"), "windows agy hook cmd")
-
-  // A release's own program runs the hooks it knows, Node only where it cannot start.
   let native_path = "/opt/app/station/stillfail-station-pion"
   let has_native = fn(p : String) -> Bool { p == native_path }
-  let native = hook_native("/opt/app/station/repo-rules-hook.mjs", has_native, "/")
-  expect(native == Some(native_path), "native program beside repo-rules-hook.mjs")
-  expect(hook_native("/opt/app/station/subagent-hook.mjs", has_native, "/") == Some(native_path), "native program beside subagent-hook.mjs")
-  expect(hook_native("/opt/app/station/agy-stop-hook.mjs", has_native, "/").is_none(), "a hook the native program does not run")
-  expect(hook_native("/opt/app/station/repo-rules-hook.mjs", fn(_ : String) -> Bool { false }, "/").is_none(), "no native program in a checkout")
+  expect(native_station_exe("/opt/app/station", has_native, "/") == Some(native_path), "native program in assets_dir")
+  expect(native_station_exe("/opt/app/station", fn(_ : String) -> Bool { false }, "/").is_none(), "no native program in checkout")
   expect(
-    hook_native("C:\\app\\station\\repo-rules-hook.mjs", fn(p : String) -> Bool { p == "C:\\app\\station\\stillfail-station-pion.exe" }, "\\") ==
+    native_station_exe("C:\\app\\station", fn(p : String) -> Bool { p == "C:\\app\\station\\stillfail-station-pion.exe" }, "\\") ==
     Some("C:\\app\\station\\stillfail-station-pion.exe"),
     "native program on Windows",
   )
-  let claude_cmd = hook_command("/opt/node", "/opt/h.mjs", ["a,b"], native=Some("/opt/pion"))
-  expect(claude_cmd == "'/opt/pion' '/opt/h.mjs' 'a,b' 2>/dev/null || '/opt/node' '/opt/h.mjs' 'a,b' 2>/dev/null || true", "native, then node: " + claude_cmd)
-  let agy_unix = agy_hook_command("/opt/node", "/opt/h.mjs", "linux", native=Some("/opt/pion"))
-  expect(agy_unix == "'/opt/pion' '/opt/h.mjs' 2>/dev/null || '/opt/node' '/opt/h.mjs' 2>/dev/null || printf '{}'", "agy native, then node: " + agy_unix)
-  let agy_win = agy_hook_command("C:\\node.exe", "C:\\h.mjs", "win32", native=Some("C:\\pion.exe"))
-  expect(agy_win == "call \"C:\\pion.exe\" \"C:\\h.mjs\" 2>nul || call \"C:\\node.exe\" \"C:\\h.mjs\" 2>nul || echo {}", "agy native on Windows: " + agy_win)
+  // Prefers assets_dir binary over self_exe; falls back to self_exe, then bare executable name.
+  expect(resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("/self/bin")) == native_path, "assets_dir wins over self_exe")
+  expect(
+    resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("/opt/my-pion-last-good-app/bin")) == native_path,
+    "assets_dir still wins when segment only shares prefix",
+  )
+  // Rollback copies under pion-last-good / pion-last-good-prev must keep invoking themselves.
+  expect(
+    resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("/data/run/pion-last-good/stillfail-station-pion")) ==
+    "/data/run/pion-last-good/stillfail-station-pion",
+    "posix pion-last-good wins over assets_dir",
+  )
+  expect(
+    resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("/data/run/pion-last-good-prev/stillfail-station-pion")) ==
+    "/data/run/pion-last-good-prev/stillfail-station-pion",
+    "posix pion-last-good-prev wins over assets_dir",
+  )
+  expect(
+    resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("pion-last-good/stillfail-station-pion")) ==
+    "pion-last-good/stillfail-station-pion",
+    "relative pion-last-good wins over assets_dir",
+  )
+  expect(
+    resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("pion-last-good-prev/stillfail-station-pion")) ==
+    "pion-last-good-prev/stillfail-station-pion",
+    "relative pion-last-good-prev wins over assets_dir",
+  )
+  let win_assets = "C:\\app\\station"
+  let has_win_native = fn(p : String) -> Bool { p == "C:\\app\\station\\stillfail-station-pion.exe" }
+  expect(
+    resolve_native_station_exe(win_assets, has_win_native, "\\", "win32", Some("C:\\data\\run\\pion-last-good\\stillfail-station-pion.exe")) ==
+    "C:\\data\\run\\pion-last-good\\stillfail-station-pion.exe",
+    "windows pion-last-good wins over assets_dir",
+  )
+  expect(
+    resolve_native_station_exe(win_assets, has_win_native, "\\", "win32", Some("C:\\data\\run\\pion-last-good-prev\\stillfail-station-pion.exe")) ==
+    "C:\\data\\run\\pion-last-good-prev\\stillfail-station-pion.exe",
+    "windows pion-last-good-prev wins over assets_dir",
+  )
+  expect(resolve_native_station_exe("/empty", fn(_ : String) -> Bool { false }, "/", "linux", Some("/self/bin")) == "/self/bin", "self_exe fallback")
+  expect(resolve_native_station_exe("/empty", fn(_ : String) -> Bool { false }, "/", "linux", None) == "stillfail-station-pion", "bare unix fallback")
+  expect(resolve_native_station_exe("C:\\empty", fn(_ : String) -> Bool { false }, "\\", "win32", None) == "stillfail-station-pion.exe", "bare win32 fallback")
+
+  let claude_cmd = hook_command("/opt/pion", "subagent-hook", ["a,b"])
+  expect(claude_cmd == "'/opt/pion' 'subagent-hook' 'a,b' 2>/dev/null || true", "native claude hook: " + claude_cmd)
+  let agy_unix = agy_hook_command("/opt/pion", "repo-rules-hook", "linux")
+  expect(agy_unix == "'/opt/pion' 'repo-rules-hook' 2>/dev/null || printf '{}'", "agy native unix: " + agy_unix)
+  let agy_win = agy_hook_command("C:\\pion.exe", "repo-rules-hook", "win32")
+  expect(agy_win == "call \"C:\\pion.exe\" \"repo-rules-hook\" 2>nul || echo {}", "agy native windows: " + agy_win)
   // PostInvocation, after every step of agy's model: the hook only while a conversation is marked with rules waiting.
-  let invocation_unix = agy_post_invocation_command("/opt/node", "/opt/h.mjs", "linux", native=Some("/opt/pion"))
+  let invocation_unix = agy_post_invocation_command("/opt/pion", "repo-rules-hook", "linux")
   expect(
     invocation_unix ==
     "set -- \"${TMPDIR:-${TMP:-${TEMP:-/tmp}}}\"/stillfail-repo-rules/agy-waiting/*; if [ -e \"$1\" ]; then " +
@@ -334,8 +369,7 @@ test "rules_folder and repo_rules: quoting, node resolution, and claude-tui.mjs 
     "; else cat >/dev/null; printf '{}'; fi",
     "agy PostInvocation gated on a mark: " + invocation_unix,
   )
-  expect(agy_post_invocation_command("C:\\node.exe", "C:\\h.mjs", "win32", native=Some("C:\\pion.exe")) == agy_win, "agy PostInvocation on Windows every time")
-
+  expect(agy_post_invocation_command("C:\\pion.exe", "repo-rules-hook", "win32") == agy_win, "agy PostInvocation on Windows every time")
 }
 
 // ---------------------------------------------------------------------------
@@ -449,7 +483,8 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Some(s) => s
     None => ""
   }
-  expect(station_common::str_contains(cl_settings, "subagent-hook.mjs"), "claude subagent-hook.mjs configured")
+  expect(station_common::str_contains(cl_settings, "'subagent-hook'"), "claude subagent-hook configured")
+  expect(!station_common::str_contains(cl_settings, "subagent-hook.mjs"), "claude omits subagent-hook.mjs")
   expect(!station_common::str_contains(cl_settings, "disableAllHooks"), "claude omits disableAllHooks")
   expect(station_common::str_contains(cl_settings, "\"autoCompactWindow\":128000"), "claude context cap")
   expect(station_common::str_contains(cl_settings, "\"fastMode\":true"), "claude fastMode")
@@ -676,14 +711,14 @@ test "review P0 & P1: Claude and Pi generate distinct valid RFC 4122 UUID v4 ses
   expect(!station_common::str_contains(file1, "/pi-"), "pi must not use deterministic pi-<hash> filename")
 }
 
-test "review P1: Claude, Claude TUI, and Codex hooks resolve node via hook_node()" {
-  let release_node = "/opt/stillfail/assets/node/bin/node"
+test "review P1: Claude, Claude TUI, and Codex hooks invoke native stillfail-station-pion subcommands" {
+  let native_exe = "/opt/stillfail/assets/agents/stillfail-station-pion"
   let p_cl = make_profile("p-cl", Some(RuntimeKind::Claude), "/homes/cl", true, false, None, AccessKind::Subscription, "", None, None, [], None)
   let opts = OpenOptions::{
     ..test_opts("chat:h1", p_cl, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"),
     instructions: "be helpful",
     effort: Some(""),
-    has_path: fn(p : String) -> Bool { p == release_node },
+    has_path: fn(p : String) -> Bool { p == native_exe },
   }
   let s_cl = match build_claude_launch(opts) {
     Ok(s) => s
@@ -693,8 +728,9 @@ test "review P1: Claude, Claude TUI, and Codex hooks resolve node via hook_node(
     Some(s) => s
     None => ""
   }
-  expect(station_common::str_contains(settings, "'" + release_node + "' '/opt/stillfail/assets/agents/subagent-hook.mjs'"), "subagent-hook uses hook_node()")
-  expect(station_common::str_contains(settings, "'" + release_node + "' '/opt/stillfail/assets/agents/repo-rules-hook.mjs'"), "repo-rules-hook uses hook_node()")
+  expect(station_common::str_contains(settings, "'" + native_exe + "' 'subagent-hook'"), "subagent-hook uses native executable")
+  expect(station_common::str_contains(settings, "'" + native_exe + "' 'repo-rules-hook'"), "repo-rules-hook uses native executable")
+  expect(!station_common::str_contains(settings, ".mjs"), "claude settings omit .mjs hook paths")
   expect(station_common::str_contains(settings, "\"skillOverrides\"") && station_common::str_contains(settings, "\"anthropic-skills:computer-use\":\"off\""), "claude skillOverrides included")
   expect(s_cl.args.to_array().contains("--effort"), "claude preserves explicit --effort even when empty string")
 
@@ -703,12 +739,15 @@ test "review P1: Claude, Claude TUI, and Codex hooks resolve node via hook_node(
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_tui.args[1] == release_node, "claude TUI bridge passes hook_node() as TUI_NODE")
+  expect(s_tui.program == native_exe, "claude TUI program is native executable")
+  expect(s_tui.args[0] == "claude-tui" && s_tui.args[1] == native_exe, "claude TUI args invoke native claude-tui subcommand")
+  expect(s_tui.bridge_script.is_none(), "claude TUI has no bridge_script")
 
   let p_cx = make_profile("p-cx", Some(RuntimeKind::Codex), "/homes/cx", true, false, None, AccessKind::Subscription, "", None, None, [], None)
   let cx_opts = OpenOptions::{ ..opts, profile: p_cx }
   let cx_params = codex_thread_start_params_json(cx_opts, ["/home/u/.agents/skills/x/SKILL.md"], [])
-  expect(station_common::str_contains(cx_params, "'" + release_node + "' '/opt/stillfail/assets/agents/repo-rules-hook.mjs'"), "codex hooks use hook_node()")
+  expect(station_common::str_contains(cx_params, "'" + native_exe + "' 'repo-rules-hook'"), "codex hooks use native executable")
+  expect(!station_common::str_contains(cx_params, ".mjs"), "codex hooks omit .mjs paths")
   expect(station_common::str_contains(cx_params, "\"skills.config\""), "codex skills.config included")
 }
 
@@ -1323,18 +1362,16 @@ test "wave17b3: Agy Stop hook" {
   let unopened = agy_unopened_lines(boot + "\n" + signed_out + "\n" + lookup + "\n")
   expect(unopened.length() == 2 && unopened[0] == signed_out && unopened[1] == lookup, "its last errors")
 
-  // 2. agy_stillfail_hooks_json matches Node JSON.stringify(next.stillfail) byte-for-byte (flat PostInvocation & Stop),
+  // 2. agy_stillfail_hooks_json emits native stillfail-station-pion subcommands (flat PostInvocation & Stop),
   //    and merge_agy_hooks_json preserves unrelated top-level keys in hooks.json.
   let got_stillfail = base_codec::json_stringify(
-    agy_stillfail_hooks_json("/opt/node", "/opt/repo-rules-hook.mjs", "/opt/agy-stop-hook.mjs", "linux"),
+    agy_stillfail_hooks_json("/opt/stillfail-station-pion", "linux"),
   )
-  let expected_stillfail = "{\"PostToolUse\":[{\"matcher\":\"run_command|read_file|write_file|edit_file|view_file|grep_search|find_by_name|list_dir\",\"hooks\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}],\"PostInvocation\":[{\"type\":\"command\",\"command\":\"set -- \\\"${TMPDIR:-${TMP:-${TEMP:-/tmp}}}\\\"/stillfail-repo-rules/agy-waiting/*; if [ -e \\\"$1\\\" ]; then '/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'; else cat >/dev/null; printf '{}'; fi\",\"timeout\":10}],\"Stop\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/agy-stop-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}"
-  expect(got_stillfail == expected_stillfail, "stillfail hooks JSON must match Node agy.ts:539-543 byte-for-byte, got: " + got_stillfail)
+  let expected_stillfail = "{\"PostToolUse\":[{\"matcher\":\"run_command|read_file|write_file|edit_file|view_file|grep_search|find_by_name|list_dir\",\"hooks\":[{\"type\":\"command\",\"command\":\"'/opt/stillfail-station-pion' 'repo-rules-hook' 2>/dev/null || printf '{}'\",\"timeout\":10}]}],\"PostInvocation\":[{\"type\":\"command\",\"command\":\"set -- \\\"${TMPDIR:-${TMP:-${TEMP:-/tmp}}}\\\"/stillfail-repo-rules/agy-waiting/*; if [ -e \\\"$1\\\" ]; then '/opt/stillfail-station-pion' 'repo-rules-hook' 2>/dev/null || printf '{}'; else cat >/dev/null; printf '{}'; fi\",\"timeout\":10}],\"Stop\":[{\"type\":\"command\",\"command\":\"'/opt/stillfail-station-pion' 'agy-stop-hook' 2>/dev/null || printf '{}'\",\"timeout\":10}]}"
+  expect(got_stillfail == expected_stillfail, "stillfail hooks JSON must emit native subcommands, got: " + got_stillfail)
   let merged_hooks = merge_agy_hooks_json(
     Some("{\"customHook\":{\"foo\":1},\"stillfail\":{\"old\":true}}"),
-    "/opt/node",
-    "/opt/repo-rules-hook.mjs",
-    "/opt/agy-stop-hook.mjs",
+    "/opt/stillfail-station-pion",
     "linux",
   )
   expect(base_codec::json_get(merged_hooks, "customHook").is_some(), "merge_agy_hooks_json preserves existing non-stillfail keys")
@@ -1343,7 +1380,7 @@ test "wave17b3: Agy Stop hook" {
       Some(sf) => base_codec::json_stringify(sf) == expected_stillfail
       None => false
     },
-    "merge_agy_hooks_json replaces stillfail key with exact Node structure",
+    "merge_agy_hooks_json replaces stillfail key with exact native structure",
   )
 }
 

@@ -100,12 +100,12 @@ let foot_sign_in_under : Double = 11.5
 ///|
 /// Nobody signed in: the way to, at the foot of the lists as a row of the band is (its mark, its words), what it is for
 /// in its tip. While the browser has the page, its words say so and a press opens it again.
-fn foot_sign_in_node(foot : view::View, src : sfbase::Source, at : () -> SideAt, scrim_active : () -> Bool, tips : sf::TipLayer) -> Unit {
+fn foot_sign_in_node(foot : view::View, src : sfbase::Source, at : () -> SideAt, scrim_active : () -> Bool, tips : sf::TipLayer, foot_bg : () -> Int64) -> Unit {
   let l = "src/sfdesk/lists.pion@stillfail"
   let words = fn() { sfpages::local_sign_in_words(src) }
   foot.box(fn(line) {
     sf::style_node(line, fn() { band_new_pane(at=side_band_at(at(), false)) }, loc=l)
-    line.width_share(.Is(1.0), loc=l).padding(.Is((ui::Space::S2.px(), 0.0, ui::Space::S2.px(), foot_sign_in_under)), loc=l).ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc=l) |> ignore
+    line.width_share(.Is(1.0), loc=l).padding(.Is((ui::Space::S2.px(), 0.0, ui::Space::S2.px(), foot_sign_in_under)), loc=l).ground(.By(fn() { if scrim_active() { foot_bg() } else { 0L } }), loc=l) |> ignore
     sf::band_row_node(line, fn() { false }, words, fn() { sfpages::local_sign_in(src) }, side_list_at(signals::untracked(at)), fn(b) {
       sf::icon_node(b, "user", signals::untracked(fn() { sf::theme().chat_list.band_icon }), .By(band_icon_ink(b, fn() { false })), loc=l) |> ignore
       sf::nav_words_node(b, words, loc=l)
@@ -121,8 +121,19 @@ fn foot_sign_in_node(foot : view::View, src : sfbase::Source, at : () -> SideAt,
 /// to them), and 运行中 N (OpenJobsChip: the services left up long, their panel over it, wide.jobs_open). Nothing when
 /// neither is, nor with the bell in the rail (they are in its panel). On the sidebar's own ground, whole, as the band
 /// over the lists (the closed bar's as it closes, where `at` says the block has it).
-fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool, tips : sf::TipLayer) -> Unit {
-  o.show(at_once=true, fn() { sfbase::local_space_alone(src) }, fn(foot) { foot_sign_in_node(foot, src, at, scrim_active, tips) }, loc="src/sfdesk/lists.pion@stillfail")
+fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool, tips : sf::TipLayer, ground? : () -> Int64) -> Unit {
+  let foot_bg = fn() {
+    let a = at()
+    if a.tape {
+      match ground {
+        Some(g) => g()
+        Option::None => a.ground
+      }
+    } else {
+      a.ground
+    }
+  }
+  o.show(at_once=true, fn() { sfbase::local_space_alone(src) }, fn(foot) { foot_sign_in_node(foot, src, at, scrim_active, tips, foot_bg) }, loc="src/sfdesk/lists.pion@stillfail")
   let trouble = fn() { foot_trouble_of(src, workspace) }
   let jobs = fn() { foot_jobs_of(src, workspace) }
   let live_shows = fn() { foot_remote_ok(workspace) && sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 }
@@ -140,7 +151,7 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
       line.box(fn(scrim) {
         scrim.over(.Is(true), loc="src/sfdesk/lists.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail") |> ignore
         signals::untracked(fn() { scrim.pointed() }) |> ignore
-        scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+        scrim.ground(.By(fn() { if scrim_active() { foot_bg() } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
       }, loc="src/sfdesk/lists.pion@stillfail")
       |> ignore
       foot_live_node(line, src)
@@ -155,7 +166,7 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
       line.box(fn(scrim) {
         scrim.over(.Is(true), loc="src/sfdesk/lists.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail") |> ignore
         signals::untracked(fn() { scrim.pointed() }) |> ignore
-        scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+        scrim.ground(.By(fn() { if scrim_active() { foot_bg() } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
       }, loc="src/sfdesk/lists.pion@stillfail")
       |> ignore
       foot_restart_node(line, src, workspace)
@@ -177,7 +188,7 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
         .height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
         |> ignore
         signals::untracked(fn() { scrim.pointed() }) |> ignore
-        scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+        scrim.ground(.By(fn() { if scrim_active() { foot_bg() } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
       }, loc="src/sfdesk/lists.pion@stillfail")
       |> ignore
       // 运行中 N always leads the foot band on the left so its position and popover anchor never jump when

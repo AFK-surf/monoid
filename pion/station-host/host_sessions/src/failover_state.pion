@@ -223,8 +223,14 @@ struct FailoverState {
   relay_session_claims : Map[String, Array[String]]
   // session_key -> inputs committed and activity observed on the active turn, for zero-output failure requeue.
   turn_deliveries : Map[String, TurnDeliveryLedger]
-  // session_key -> ended_at of a rate_limit/borrow waiting turn restored across restart, for lazy failed_input hold.
-  restored_retry_waits : Map[String, Int64]
+  // session_key -> true when a rate_limit/borrow waiting turn was restored across restart, for lazy failed_input hold.
+  restored_retry_waits : Map[String, Bool]
+  // True once `deliveries.held_turn`, `turns.held_stamped`, and optional `letter_deliveries`/`station_notices` held_turn exist.
+  mut held_columns_ready : Bool
+  // session_key -> held_turn/held_stamped writes deferred after a failed second-phase stamp tx.
+  pending_held_stamps : Map[String, PendingHeldStamp]
+  // Monotonic deadline before the next backoff-gated pending_held_stamps flush attempt (0 = ready).
+  mut pending_held_stamp_due_ms : Int64
   // Optional observer callback for structured zero-output rate_limit / borrow_not_lent failure logs.
   mut on_zero_output_failed : Option[(Array[(String, base_codec::Json)]) -> Unit]
 }
@@ -336,6 +342,9 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     relay_session_claims: Map::new(),
     turn_deliveries: Map::new(),
     restored_retry_waits: Map::new(),
+    held_columns_ready: false,
+    pending_held_stamps: Map::new(),
+    pending_held_stamp_due_ms: 0L,
     on_zero_output_failed: None,
   }
 }

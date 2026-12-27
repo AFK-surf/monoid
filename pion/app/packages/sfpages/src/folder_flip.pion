@@ -102,6 +102,17 @@ pub fn flip_disarm() -> Unit {
 }
 
 ///|
+/// Settle any armed folder flip owned by `v` silently (no motion) when waking from a paused pane.
+/// Preserves `on_land` so business state still completes, and never clears another pane or window's flip.
+pub fn flip_quiet_for(v : view::View) -> Unit {
+  guard fl().owner is Some(owner) && physical_equal(v, owner) else { return }
+  fl().quiet.v = false
+  fl().drop.set(false)
+  fl().going.set(false)
+  fl().from_at.clear()
+}
+
+///|
 /// An act told: each chat of `moves` (its row's name, the folder it goes in, "" none) waits to be shown there, every
 /// line shown now noted where it stands (`over`: a row's own place in its stead, where the hand has it), let go of
 /// after `within` ms (`v`'s timeline) if the core never shows it.

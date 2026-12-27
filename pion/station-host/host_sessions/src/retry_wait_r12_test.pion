@@ -1,0 +1,502 @@
+// Round 12 regression tests:
+// - P1 A: two-phase requeue survives SQLITE_FULL (`max_page_count=page_count`) without dropping deliveries.
+// - P1 B: unified `stamp_turn_and_marks`, all-column gate before `turns.held_stamped=1`, and `pending_held_stamps` flush.
+// - P1 C: `InboxNotices::keep_in` stays attached under startup busy lock and persists after unlock.
+// - P1 D: `import_rows_tx` auto-adds missing `held_turn`/`held_stamped` columns and preserves incoming values.
+// - P2 #1: single transient DB read error in `hydrate_restored_retry_wait` emits no `InputWork` and arms `look_again`.
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+
+fn r12_drop_held_cols(db : sql_db::Db) -> Unit {
+  jno_must_run(db, "ALTER TABLE deliveries DROP COLUMN held_turn", [])
+  jno_must_run(db, "ALTER TABLE turns DROP COLUMN held_stamped", [])
+  jno_must_run(db, "ALTER TABLE letter_deliveries DROP COLUMN held_turn", [])
+  jno_must_run(db, "ALTER TABLE station_notices DROP COLUMN held_turn", [])
+}
+
+fn r12_lock_reconcile(db : sql_db::Db, db_path : String, tag : String) -> Unit {
+  let lock = match sql_db::Db::attach(db_path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic(tag + ": attach lock: " + e.message)
+  }
+  debug_assert(lock.exec("BEGIN IMMEDIATE").is_ok(), tag + ": BEGIN IMMEDIATE")
+  let _ = db.set_busy_timeout_ms(20)
+  let _ = station_store::reconcile_core_schema(db)
+  let _ = station_store::add_letters_table(db)
+  let _ = lock.exec("ROLLBACK")
+  lock.close()
+  let _ = db.set_busy_timeout_ms(5000)
+}
+
+test "retry_wait_r12 1: two-phase requeue under max_page_count preserves all deliveries (P1 A)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for case_name in ["hist146_new2", "batch72"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let tag = "r12-full-" + case_name
+      let (dir, engine, db, owner) = rq_make_station(w, tag, r10_cfg(), clock, launches)
+      let key = "chat:" + tag
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      let reset = now + 120_000L
+      rwnp_ok_status(db, "p1", 100L, reset)
+      let pad = "payload-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-"
+      if case_name == "hist146_new2" {
+        for i in 1..<147 {
+          let n = i.to_int64()
+          rwnp_add_person(db, key, 1L, n, "h" + i.to_string(), pad + i.to_string(), now - 10_000L + n)
+        }
+        jno_must_run(db, "UPDATE deliveries SET delivered_at=?1 WHERE session=?2", [sql_db::int64_to_json(now - 5_000L), base_codec::json_str(key)])
+        rwnp_add_person(db, key, 1L, 147L, "n1", "FIRST-NEW-" + pad, now)
+        rwnp_add_person(db, key, 1L, 148L, "n2", "SECOND-NEW-" + pad, now + 1L)
+      } else {
+        for i in 1..<73 {
+          let n = i.to_int64()
+          rwnp_add_person(db, key, 1L, n, "b" + i.to_string(), "BATCH-" + i.to_string() + "-" + pad, now + n)
+        }
+      }
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver")
+      let _ = rq_drain_launches(told)
+      let t1 = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), tag + ": written")
+      debug_assert(db.exec("VACUUM").is_ok(), tag + ": VACUUM")
+      let pages = int_column(ma_row(db, "PRAGMA page_count"), "page_count")
+      debug_assert(db.exec("PRAGMA max_page_count=" + pages.to_string()).is_ok(), tag + ": max_page_count")
+      rwnp_exhausted_status(db, "p1", now + 100L, reset)
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now + 100L, clock.now_mono() + 100L,
+        fail_kind=TurnFailKind::RateLimit,
+      )
+      let positive = int_column(ma_row(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session='" + key + "' AND delivered_at > 0 AND n >= " + (if case_name == "hist146_new2" { "147" } else { "1" })), "c")
+      debug_assert(positive == 0L, tag + ": no requeued delivery may remain delivered_at > 0, got " + positive.to_string())
+      let expected_requeued = if case_name == "hist146_new2" { 2L } else { 72L }
+      let null_cnt = int_column(ma_row(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session='" + key + "' AND delivered_at IS NULL AND n >= " + (if case_name == "hist146_new2" { "147" } else { "1" })), "c")
+      debug_assert(null_cnt == expected_requeued, tag + ": all requeued deliveries must be NULL, got " + null_cnt.to_string())
+      // Restore page ceiling before due retry delivery.
+      let _ = db.exec("PRAGMA max_page_count=1000000")
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": early deliver")
+      debug_assert(rq_drain_launches(told).length() == 0, tag + ": early deliver must not launch")
+      let due = match owner.waiting.get(key) { Some(wt) => wt.due_mono_ms; None => panic(tag + ": waiting timer missing") }
+      clock.advance(due - clock.now_mono() + 1L)
+      rwnp_ok_status(db, "p1", clock.now_wall(), clock.now_wall() + 120_000L)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      let out = rq_drain_launches(told)
+      debug_assert(out.length() == 1, tag + ": due retry launches once, got " + out.length().to_string())
+      if case_name == "hist146_new2" {
+        debug_assert(out[0].prompt.contains("FIRST-NEW-") && out[0].prompt.contains("SECOND-NEW-"), tag + ": both new inputs delivered")
+      } else {
+        debug_assert(out[0].prompt.contains("BATCH-1-") && out[0].prompt.contains("BATCH-72-"), tag + ": full batch delivered")
+      }
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r12 2: unified stamp_turn_and_marks, partial-schema gate, and pending_held_stamps flush (P1 B)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  // (a) unacked M1 + undelivered M2, (b) tool output + undelivered M2
+  for mode in ["unacked", "tool_output"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let tag = "r12-p1b-" + mode
+      let (dir, engine, db, owner) = rq_make_station(w, tag, r10_cfg(), clock, launches)
+      let key = "chat:" + tag
+      debug_assert(owner.notices.keep_in(db).is_ok(), tag + ": keep_in")
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      let reset = now + 120_000L
+      rwnp_ok_status(db, "p1", 100L, reset)
+      rwnp_add_person(db, key, 1L, 1L, "m1", "M1", now)
+      r12_drop_held_cols(db)
+      r12_lock_reconcile(db, dir + "/stillfail.db", tag)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver M1")
+      let _ = rq_drain_launches(told)
+      let t1 = owner.active[key].turn
+      if mode == "tool_output" {
+        debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), tag + ": written")
+        ledger_note_tool_call(owner, key, t1)
+      }
+      rwnp_add_person(db, key, 1L, 2L, "m2", "NEW-M2", now + 10L)
+      rwnp_exhausted_status(db, "p1", now + 20L, reset)
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now + 20L, clock.now_mono() + 20L,
+        fail_kind=TurnFailKind::RateLimit,
+      )
+      debug_assert(int_column(ma_row(db, "SELECT COALESCE(held_stamped,0) AS hs FROM turns WHERE id='" + t1 + "'"), "hs") == 1L, tag + ": turns.held_stamped=1")
+      debug_assert(text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM deliveries WHERE session='" + key + "' AND n=2"), "ht") == "", tag + ": M2 stays unstamped")
+      let next = TurnOwner::{ ..wt_test_owner(dir), port: 39988, hooks: owner.hooks }
+      next.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+      next.failover.restored_retry_waits.set(key, true)
+      debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), tag + ": restart deliver")
+      let out = rq_drain_launches(told)
+      debug_assert(out.length() == 1 && out[0].prompt.contains("NEW-M2"), tag + ": M2 wakes once, got " + out.length().to_string())
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+  // (c) missing only deliveries.held_turn never writes turns.held_stamped=1 and does not replay M1
+  // (d) temporary trigger rejecting UPDATE OF held_stamped queues pending_held_stamps and flushes on deliver_pending
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r12-p1b-cd", r10_cfg(), clock, launches)
+    let key = "chat:r12-p1b-cd"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset = now + 120_000L
+    rwnp_ok_status(db, "p1", 100L, reset)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "M1", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "cd: deliver M1")
+    let _ = rq_drain_launches(told)
+    let t1 = owner.active[key].turn
+    // (c) Drop only deliveries.held_turn while keeping cached held_columns_ready=true.
+    jno_must_run(db, "ALTER TABLE deliveries DROP COLUMN held_turn", [])
+    owner.failover.held_columns_ready = true
+    let ok = stamp_turn_and_marks(db, Some(owner), key, t1, [InputMark::{ letter: false, thread: sql_db::int64_to_json(1L), n: sql_db::int64_to_json(1L) }])
+    debug_assert(!ok && !owner.failover.held_columns_ready && owner.failover.pending_held_stamps.contains(key), "c: partial schema rejected and queued")
+    debug_assert(ma_row(db, "SELECT held_stamped FROM turns WHERE id='" + t1 + "'").get("held_stamped") is Some(Null), "c: turns.held_stamped stays NULL")
+    // Reconcile column back, then test (d) trigger blocking held_stamped update.
+    debug_assert(station_store::ensure_held_columns(db) is Ok(true), "d: restore col")
+    clear_pending_held_stamp(owner, key)
+    owner.failover.held_columns_ready = true
+    jno_must_run(db, "CREATE TRIGGER trig_block_hs BEFORE UPDATE OF held_stamped ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END", [])
+    rwnp_add_person(db, key, 1L, 2L, "m2", "M2-AFTER", now + 10L)
+    rwnp_exhausted_status(db, "p1", now + 20L, reset)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now + 20L, clock.now_mono() + 20L,
+      fail_kind=TurnFailKind::RateLimit,
+    )
+    debug_assert(owner.failover.pending_held_stamps.contains(key), "d: failed stamp queued in pending_held_stamps")
+    debug_assert(ma_row(db, "SELECT held_stamped FROM turns WHERE id='" + t1 + "'").get("held_stamped") is Some(Null), "d: held_stamped remains NULL")
+    jno_must_run(db, "DROP TRIGGER trig_block_hs", [])
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "d: hot deliver_pending flushes stamp and wakes M2")
+    debug_assert(!owner.failover.pending_held_stamps.contains(key), "d: pending_held_stamps drained")
+    debug_assert(int_column(ma_row(db, "SELECT COALESCE(held_stamped,0) AS hs FROM turns WHERE id='" + t1 + "'"), "hs") == 1L, "d: held_stamped now 1")
+    let out = rq_drain_launches(told)
+    debug_assert(out.length() == 1 && out[0].prompt.contains("M2-AFTER"), "d: M2 wakes once")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r12 3: InboxNotices keep_in survives busy lock and persists after unlock (P1 C)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r12-p1c", r10_cfg(), clock, launches)
+    let key = "chat:r12-p1c"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    debug_assert(db.exec(station_store::STATION_NOTICES_DDL).is_ok(), "create station_notices")
+    jno_must_run(db, "ALTER TABLE station_notices DROP COLUMN held_turn", [])
+    jno_must_run(db, "INSERT INTO station_notices(session,at,text,run,pending_call,written,tries,again) VALUES(?1,?2,'old notice','',0,0,0,0)", [base_codec::json_str(key), sql_db::int64_to_json(now)])
+    let lock = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(lock.exec("BEGIN IMMEDIATE").is_ok(), "lock BEGIN IMMEDIATE")
+    let _ = db.set_busy_timeout_ms(20)
+    debug_assert(owner.notices.keep_in(db).is_ok(), "keep_in must succeed under busy lock")
+    debug_assert(owner.notices.store.is_some() && !owner.notices.held_col_ready, "store bound with held_col_ready=false")
+    debug_assert(owner.notices.pending.get(key).unwrap_or([]).length() == 1, "existing row read back")
+    let _ = lock.exec("ROLLBACK")
+    lock.close()
+    let _ = db.set_busy_timeout_ms(5000)
+    debug_assert(owner.notices.push(db, key, "new notice after unlock", now + 10L) is Ok(true), "push new notice")
+    owner.notices.save_kept(due=true)
+    debug_assert(owner.notices.held_col_ready, "save_kept reconciles held_turn column")
+    let fresh = InboxNotices::new()
+    debug_assert(fresh.keep_in(db).is_ok(), "cold keep_in")
+    let rows = fresh.pending.get(key).unwrap_or([])
+    debug_assert(rows.length() == 2 && rows[0].text == "old notice" && rows[1].text == "new notice after unlock", "cold read sees both notices, got " + rows.length().to_string())
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r12 4: import_rows_tx auto-adds missing held_turn/held_stamped columns (P1 D)" (w : World) {
+  let _ = w
+  let schema = fn() -> sql_db::Db {
+    let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+    db
+  }
+  let db = schema()
+  jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:s','chat','thread','claude','cc','/a','t',1,1,'w1')", [])
+  jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1',1,'chat:s')", [])
+  jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','p','hi',1)", [])
+  jno_must_run(db, "ALTER TABLE deliveries DROP COLUMN held_turn", [])
+  jno_must_run(db, "ALTER TABLE turns DROP COLUMN held_stamped", [])
+  let mut st = station_store::HandoverImportState::new("st-a", "/st-a", "/here", "coming:w1", here_station=Some("st-b"))
+  st.threads.push(station_store::HandoverThreadMap::{ remote_id: 1L, local_id: 1L, fresh: false, linear: true, letters_linear: true, ls: [], ns: [] })
+  let turn_row : Map[String, base_codec::Json] = Map::new()
+  turn_row.set("id", base_codec::json_str("t-imp-1"))
+  turn_row.set("session_key", base_codec::json_str("chat:s"))
+  turn_row.set("thread", sql_db::int64_to_json(1L))
+  turn_row.set("kind", base_codec::json_str("message"))
+  turn_row.set("started_at", sql_db::int64_to_json(1L))
+  turn_row.set("held_stamped", sql_db::int64_to_json(1L))
+  let del_row : Map[String, base_codec::Json] = Map::new()
+  del_row.set("thread", sql_db::int64_to_json(1L))
+  del_row.set("n", sql_db::int64_to_json(1L))
+  del_row.set("session", base_codec::json_str("chat:s"))
+  del_row.set("delivered_at", base_codec::json_null())
+  del_row.set("held_turn", base_codec::json_str("t-imp-1"))
+  st = match station_store::import_rows_tx(db, st, "turns", [turn_row]) { Ok(v) => v.1; Err(e) => panic("import turns: " + e.message) }
+  st = match station_store::import_rows_tx(db, st, "deliveries", [del_row]) { Ok(v) => v.1; Err(e) => panic("import deliveries: " + e.message) }
+  debug_assert(int_column(ma_row(db, "SELECT COALESCE(held_stamped,0) AS hs FROM turns WHERE id='t-imp-1'"), "hs") == 1L, "turns.held_stamped preserved")
+  debug_assert(text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM deliveries WHERE session='chat:s' AND n=1"), "ht") == "t-imp-1", "deliveries.held_turn preserved")
+  db.close()
+}
+
+test "retry_wait_r12 5: hydrate_restored_retry_wait transient DB read error yields no InputWork and arms look_again (P2 #1)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r12-p2", r10_cfg(), clock, launches)
+    let key = "chat:r12-p2"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    rwnp_add_letter(db, key, 1L, 1L, "l1", "child letter", now)
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+    owner.failover.restored_retry_waits.set(key, true)
+    let mut tripped = false
+    db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _n : Int) -> Unit {
+      if !tripped && sql.contains("FROM turns") && sql.contains("session_key") {
+        tripped = true
+        let _ = db.exec("ALTER TABLE turns RENAME TO turns_gone_r12")
+      }
+    }))
+    let res = deliver_pending(w, s, engine, db, owner)
+    db.set_query_observer(None)
+    if tripped { let _ = db.exec("ALTER TABLE turns_gone_r12 RENAME TO turns") }
+    debug_assert(tripped && res.is_ok(), "p2: fault tripped cleanly")
+    debug_assert(!owner.failed_input.contains(key), "p2: failed_input stays empty")
+    debug_assert(rq_drain_launches(told).length() == 0, "p2: zero InputWork launched on transient error")
+    debug_assert(owner.failover.look_again.delay(clock.now_mono()) >= 0L, "p2: look_again armed")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r13 1: same-turn stamp_turn_and_marks merges queued marks instead of publishing held_stamped with empty set (P1 1)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r13-p1-1", r10_cfg(), clock, launches)
+    let key = "chat:r13-p1-1"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset = now + 120_000L
+    rwnp_ok_status(db, "p1", 100L, reset)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "M1-BORROW", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "p1-1: deliver M1")
+    let _ = rq_drain_launches(told)
+    let t1 = owner.active[key].turn
+    // Block held_stamped update so phase 2 of requeue queues (t1, [M1]) in pending_held_stamps.
+    jno_must_run(db, "CREATE TRIGGER trig_r13_p1a_hs BEFORE UPDATE OF held_stamped ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END", [])
+    let (next_pending, _rep) = requeue_zero_output_for_borrow(Some(w), db, owner, key, t1, "p1", br_outage(), None, failed=Some(owner.active[key]))
+    debug_assert(owner.failover.pending_held_stamps.contains(key), "p1-1: M1 queued after requeue phase 2 failure")
+    debug_assert(ma_row(db, "SELECT held_stamped FROM turns WHERE id='" + t1 + "'").get("held_stamped") is Some(Null), "p1-1: held_stamped stays NULL")
+    // Simulate borrow_open_failed follow-up call with empty deliveries in next_pending.
+    debug_assert(next_pending is Some(np) && np.deliveries.length() == 0, "p1-1: next_pending has empty deliveries")
+    debug_assert(engine.end_turn(t1, "failed", base_codec::json_str("borrow_not_lent: not lent"), base_codec::json_str("waiting"), base_codec::json_num(120.0), stop_key=Some(key)).is_ok(), "p1-1: end_turn")
+    let _ = owner.active.remove(key)
+    stamp_pending_held_for_turn(db, key, t1, next_pending, owner=Some(owner))
+    debug_assert(owner.failover.pending_held_stamps.contains(key) && owner.failover.pending_held_stamps[key].marks.length() == 1, "p1-1: queued M1 preserved across empty follow-up")
+    debug_assert(ma_row(db, "SELECT held_stamped FROM turns WHERE id='" + t1 + "'").get("held_stamped") is Some(Null), "p1-1: empty follow-up did not publish held_stamped=1")
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+    match next_pending { Some(np) => fail_input(owner, key, np.newest); None => () }
+    // Child letter arriving while wait is active must not wake early on hot or cold path.
+    rwnp_add_letter(db, key, 1L, 1L, "l1", "CHILD-LETTER", now + 10L)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "p1-1: hot deliver")
+    debug_assert(rq_drain_launches(told).length() == 0, "p1-1: hot child letter must not wake")
+    let cold = TurnOwner::{ ..wt_test_owner(dir), port: 39987, hooks: owner.hooks }
+    cold.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+    cold.failover.restored_retry_waits.set(key, true)
+    debug_assert(deliver_pending(w, s, engine, db, cold).is_ok(), "p1-1: cold deliver")
+    debug_assert(rq_drain_launches(told).length() == 0, "p1-1: cold child letter must not wake")
+    // Drop trigger and call again with empty deliveries: must merge [M1] and atomically publish both.
+    jno_must_run(db, "DROP TRIGGER trig_r13_p1a_hs", [])
+    stamp_pending_held_for_turn(db, key, t1, next_pending, owner=Some(owner))
+    debug_assert(!owner.failover.pending_held_stamps.contains(key), "p1-1: pending_held_stamps cleared after atomic stamp")
+    debug_assert(int_column(ma_row(db, "SELECT COALESCE(held_stamped,0) AS hs FROM turns WHERE id='" + t1 + "'"), "hs") == 1L, "p1-1: held_stamped now 1")
+    debug_assert(text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM deliveries WHERE session='" + key + "' AND n=1"), "ht") == t1, "p1-1: M1 stamped with t1")
+    // Advance clock to due time: launches once with M1.
+    clock.advance(120_001L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    let out = rq_drain_launches(told)
+    debug_assert(out.length() == 1 && out[0].prompt.contains("M1-BORROW"), "p1-1: due retry delivers M1 once, got " + out.length().to_string())
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r13 2: handover snapshot preserves pending_held_stamps and pending_held_stamps.json survives hard crash (P1 2)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  // Part A: handover snapshot preserves pending_held_stamps across restart.
+  let clock_a = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r13-p1-2a", r10_cfg(), clock_a, launches)
+    let key = "chat:r13-p1-2a"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset = now + 120_000L
+    rwnp_ok_status(db, "p1", 100L, reset)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "M1-SNAP", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "p1-2a: deliver M1")
+    let _ = rq_drain_launches(told)
+    let t1 = owner.active[key].turn
+    jno_must_run(db, "CREATE TRIGGER trig_r13_p12_hs BEFORE UPDATE OF held_stamped ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END", [])
+    rwnp_exhausted_status(db, "p1", now + 20L, reset)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now + 20L, clock_a.now_mono() + 20L,
+      fail_kind=TurnFailKind::RateLimit,
+    )
+    debug_assert(owner.failover.pending_held_stamps.contains(key), "p1-2a: queued before handover")
+    let run_dir = dir + "/run"
+    debug_assert(station_sys::mkdir_p(run_dir), "p1-2a: mkdir run")
+    let snaps = handover_sessions(db, dir, owner, Map::new(), Map::new(), now + 30L)
+    debug_assert(write_handover_file(run_dir, snaps).is_ok(), "p1-2a: write handover")
+    let (claimed, err) = claim_handover_file(run_dir)
+    debug_assert(err.is_none() && claimed.pending_held_stamps.contains(key), "p1-2a: claimed pending_held_stamps")
+    debug_assert(claimed.pending_held_stamps[key].turn == t1 && claimed.pending_held_stamps[key].marks.length() == 1, "p1-2a: snapshot preserved turn and mark")
+    let next = TurnOwner::{ ..wt_test_owner(dir), port: 39986, hooks: owner.hooks }
+    settle_and_restore_handed(db, next, claimed, now + 30L, clock_a.now_mono() + 30L)
+    debug_assert(next.failover.pending_held_stamps.contains(key), "p1-2a: restored into next owner")
+    jno_must_run(db, "DROP TRIGGER trig_r13_p12_hs", [])
+    // First confirm flushing pending_held_stamps holds M1 against a child letter.
+    rwnp_add_letter(db, key, 1L, 1L, "l-snap", "CHILD-WHILE-HELD", now + 35L)
+    debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), "p1-2a: flush and hold against child letter")
+    debug_assert(!next.failover.pending_held_stamps.contains(key), "p1-2a: flushed and cleared")
+    debug_assert(int_column(ma_row(db, "SELECT COALESCE(held_stamped,0) AS hs FROM turns WHERE id='" + t1 + "'"), "hs") == 1L, "p1-2a: held_stamped=1")
+    debug_assert(text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM deliveries WHERE session='" + key + "' AND n=1"), "ht") == t1, "p1-2a: M1 stamped")
+    debug_assert(rq_drain_launches(told).length() == 0, "p1-2a: held M1 and child letter must not wake")
+    // Now a fresh human message breaks the hold and delivers both unacked M1 and new M2 once.
+    rwnp_add_person(db, key, 1L, 10L, "m2", "M2-AFTER-SNAP", now + 40L)
+    debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), "p1-2a: deliver after M2")
+    debug_assert(text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM deliveries WHERE session='" + key + "' AND n=10"), "ht") == "", "p1-2a: M2 unstamped")
+    let out = rq_drain_launches(told)
+    debug_assert(out.length() == 1 && out[0].prompt.contains("M1-SNAP") && out[0].prompt.contains("M2-AFTER-SNAP"), "p1-2a: M1+M2 wake once, got len=" + out.length().to_string() + (if out.length() > 0 { " prompt=" + out[0].prompt } else { "" }))
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+  // Part B: no-snapshot hard crash cold restart reads pending_held_stamps.json and enforces exact identity.
+  let clock_b = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let tag = "r13-p1-2b-file"
+    let (dir, engine, db, owner) = rq_make_station(w, tag, r10_cfg(), clock_b, launches)
+    let key = "chat:" + tag
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset = now + 120_000L
+    rwnp_ok_status(db, "p1", 100L, reset)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "M1-BASE", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver M1")
+    let _ = rq_drain_launches(told)
+    let t1 = owner.active[key].turn
+    // Block held_stamped so M1 is persisted to <data>/run/pending_held_stamps.json.
+    jno_must_run(db, "CREATE TRIGGER trig_r13_p12b_hs BEFORE UPDATE OF held_stamped ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END", [])
+    rwnp_exhausted_status(db, "p1", now + 20L, reset)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now + 20L, clock_b.now_mono() + 20L,
+      fail_kind=TurnFailKind::RateLimit,
+    )
+    debug_assert(station_sys::lstat_raw(dir + "/run/" + PENDING_HELD_STAMPS_FILE).is_some(), tag + ": sidecar file written")
+    let cold = TurnOwner::{ ..wt_test_owner(dir), port: 39985, hooks: owner.hooks }
+    let none_handed = ClaimedHandover::{ ..ClaimedHandover::none(dir + "/run"), waiting: { let m : Map[String, (Int64, Int64)] = Map::new(); m.set(key, (now + 120_000L, 120L)); m } }
+    settle_and_restore_handed(db, cold, none_handed, now + 30L, clock_b.now_mono() + 30L)
+    debug_assert(cold.failover.pending_held_stamps.contains(key), tag + ": sidecar restored without snapshot")
+    debug_assert(deliver_pending(w, s, engine, db, cold).is_ok(), tag + ": cold deliver stays held")
+    debug_assert(rq_drain_launches(told).length() == 0, tag + ": held M1 does not wake")
+    jno_must_run(db, "DROP TRIGGER trig_r13_p12b_hs", [])
+    flush_pending_held_stamps(db, cold)
+    debug_assert(cold.failover.pending_held_stamps.is_empty(), tag + ": drained after unlock")
+    debug_assert(station_sys::lstat_raw(dir + "/run/" + PENDING_HELD_STAMPS_FILE).is_none(), tag + ": sidecar unlinked when empty")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r13 3: flush_pending_held_stamps is non-blocking, honors only_keys, and backs off on first busy lock (P1 4)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r13-p1-4", r10_cfg(), clock, launches)
+    let k1 = "chat:r13-p1-4-a"
+    let k2 = "chat:r13-p1-4-b"
+    rq_seed_session(db, dir, k1, "claude", "p1", "opus", 0, 1L)
+    rq_seed_session(db, dir, k2, "claude", "p1", "opus", 0, 2L)
+    jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,declared,wait_seconds) VALUES('t-a',?1,1,'message',?3,?4,'failed','rate_limit: quota','waiting',120),('t-b',?2,2,'message',?3,?4,'failed','rate_limit: quota','waiting',120)", [base_codec::json_str(k1), base_codec::json_str(k2), sql_db::int64_to_json(now), sql_db::int64_to_json(now + 10L)])
+    owner.failover.pending_held_stamps.set(k1, PendingHeldStamp::{ turn: "t-a", marks: [] })
+    owner.failover.pending_held_stamps.set(k2, PendingHeldStamp::{ turn: "t-b", marks: [] })
+    owner.failover.held_columns_ready = true
+    let _ = db.set_busy_timeout_ms(5000)
+    let lock = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(lock.exec("BEGIN IMMEDIATE").is_ok(), "p1-4: lock BEGIN IMMEDIATE")
+    let mut writes = 0
+    db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _n : Int) -> Unit {
+      if sql.contains("BEGIN IMMEDIATE") || sql.contains("UPDATE turns SET held_stamped") {
+        writes += 1
+      }
+    }))
+    // 1) Unrelated only_keys does 0 write attempts and arms no backoff.
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some(["chat:unrelated"])).is_ok(), "p1-4: unrelated deliver")
+    debug_assert(writes == 0 && owner.failover.pending_held_stamp_due_ms == 0L, "p1-4: unrelated only_keys did 0 writes")
+    // 2) fire_due_waiting stops on first busy lock without blocking 5000ms.
+    let wall0 = clock_now_ms(w)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    let elapsed1 = clock_now_ms(w) - wall0
+    debug_assert(writes <= 1 && elapsed1 < 500L, "p1-4: fire_due_waiting non-blocking writes=" + writes.to_string() + " elapsed=" + elapsed1.to_string())
+    debug_assert(owner.failover.pending_held_stamp_due_ms > clock.now_mono(), "p1-4: backoff armed")
+    debug_assert(owner.failover.look_again.delay(clock.now_mono()) >= 0L, "p1-4: look_again armed")
+    // 3) Second immediate fire_due_waiting respects backoff (0 writes).
+    writes = 0
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(writes == 0, "p1-4: backoff suppressed immediate retry")
+    // 4) handover_sessions also stays non-blocking and <= 1 write attempt.
+    writes = 0
+    let wall1 = clock_now_ms(w)
+    let _ = handover_sessions(db, dir, owner, Map::new(), Map::new(), now + 20L)
+    let elapsed2 = clock_now_ms(w) - wall1
+    debug_assert(writes <= 1 && elapsed2 < 500L, "p1-4: handover_sessions non-blocking writes=" + writes.to_string() + " elapsed=" + elapsed2.to_string())
+    db.set_query_observer(None)
+    let _ = lock.exec("ROLLBACK")
+    lock.close()
+    // 5) After unlock and backoff expiry, both pending stamps flush cleanly.
+    clock.advance(1_001L)
+    flush_pending_held_stamps(db, owner, respect_backoff=true)
+    debug_assert(owner.failover.pending_held_stamps.is_empty() && owner.failover.pending_held_stamp_due_ms == 0L, "p1-4: both drained after unlock")
+    debug_assert(int_column(ma_row(db, "SELECT COALESCE(held_stamped,0) AS hs FROM turns WHERE id='t-a'"), "hs") == 1L, "p1-4: t-a stamped")
+    debug_assert(int_column(ma_row(db, "SELECT COALESCE(held_stamped,0) AS hs FROM turns WHERE id='t-b'"), "hs") == 1L, "p1-4: t-b stamped")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}

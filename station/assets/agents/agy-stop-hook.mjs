@@ -1,3 +1,4 @@
+// 7-day upgrade compatibility shim; production callers use native `stillfail-station-pion agy-stop-hook`.
 // A Stop hook of Antigravity CLI's: notes whether the session's conversation still has background work running
 // (subagents, background commands, schedules) when an execution loop stops (`fullyIdle: false` in agy's protojson
 // StopHookArgs), so the station does not evict the idle `agy acp` process while that work runs on.

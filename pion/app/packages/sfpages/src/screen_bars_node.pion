@@ -30,7 +30,7 @@ fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, 
 
   sf::action_box_node(parent, label, on?=if busy is Some(_) { Option::None } else { Some(lit) }, busy?=busy, disabled?=disabled, press, fn(v) {
     let pane = in_bar && pg.tab_pads is Some(_) && side == round_side
-    let side = if pane { round_bar_side } else { side }
+    let side = if pane { if sf::comma_look_now() { sf::bar_key_side() } else { round_bar_side } } else { side }
     v
     .width(.Is(Some(side)), loc="src/sfpages/screen_bars_node.pion@stillfail")
     .height(.Is(Some(side)), loc="src/sfpages/screen_bars_node.pion@stillfail")

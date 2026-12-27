@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { authHint, setAuthHint } from "../web/src/app/auth-hint.ts";
 import { hand, handedOn, kept, type Handed } from "../web/src/login/handed.ts";
 import { begin, complete, password, PENDING_TTL_MS, pendingReturn, SignInError } from "../web/src/login/signin.ts";
 
@@ -326,4 +327,116 @@ test("Login.tsx Callback retry action handles start() rejections instead of leav
   const loginSource = readFileSync(new URL("../web/src/login/Login.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(loginSource, /void\s+start\(/, "Callback retry must catch start(to) rejections");
   assert.match(loginSource, /start\(to\)\.catch\(/);
+});
+
+const hintKey = "stillfail.authHint";
+const handedAccount: Handed = { sub: "a", email: "lin@example.com", name: "Lin", picture: "", access: "a", refresh: "r", accessExpires: 1 };
+const report = (t: number, seq: number, present: boolean, signedOut = false) =>
+  setAuthHint({ accountsAt: [t, seq], value: present ? [{ sub: "a" }] : [], signedOut }, handedOn);
+
+test("a delayed empty list cannot undo another tab's handover after the core keeps it", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100 });
+  const local = new MemoryStorage();
+  t.after(mockBrowser({ local, session: new MemoryStorage() }).restore);
+  local.setItem(hintKey, "0");
+  assert.equal(authHint(), "0");
+  const delayed = () => report(99, 1, false);
+  assert.ok(hand(handedAccount));
+  assert.equal(authHint(), "1");
+  assert.equal(report(101, 0, false), true); // No empty list can race the pending migrate.
+  kept([handedAccount]);
+  assert.deepEqual(handedOn(), []);
+  const after = local.getItem(hintKey);
+  assert.equal(delayed(), true);
+  assert.equal(local.getItem(hintKey), after);
+  assert.equal(authHint(), "1");
+  assert.equal(report(102, 0, false), false);
+  assert.equal(authHint(), "0");
+});
+
+test("an empty list sent during migration cannot undo the completed handover", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100 });
+  t.after(mockBrowser({ local: new MemoryStorage(), session: new MemoryStorage() }).restore);
+  assert.ok(hand(handedAccount));
+  t.mock.timers.tick(5);
+  kept([handedAccount]);
+  assert.deepEqual(handedOn(), []);
+  assert.equal(report(101, 0, false), true);
+  assert.equal(authHint(), "1");
+  assert.equal(report(106, 0, false), false);
+  assert.equal(authHint(), "0");
+});
+
+test("a second confirmation of the same handover cannot undo a later sign-out", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100 });
+  const local = new MemoryStorage();
+  t.after(mockBrowser({ local, session: new MemoryStorage() }).restore);
+  assert.ok(hand(handedAccount));
+  kept([handedAccount]);
+  t.mock.timers.tick(10);
+  assert.equal(report(110, 0, false, true), true);
+  const exit = local.getItem(hintKey);
+  t.mock.timers.tick(1);
+  kept([handedAccount]);
+  assert.equal(authHint(), "0");
+  assert.equal(local.getItem(hintKey), exit);
+});
+
+test("a handover wins same-millisecond ties, including after a leader change", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100 });
+  const local = new MemoryStorage();
+  t.after(mockBrowser({ local, session: new MemoryStorage() }).restore);
+  local.setItem(hintKey, "1");
+  assert.equal(authHint(), "1");
+  report(100, 4, false, true);
+  assert.equal(authHint(), "0");
+  report(100, 0, true); // A new leader's sequence starts over.
+  assert.equal(authHint(), "1");
+  assert.ok(hand(handedAccount));
+  kept([handedAccount]);
+  report(100, 6, false);
+  assert.equal(authHint(), "1");
+  assert.equal(report(101, 0, false), false);
+  assert.equal(authHint(), "0");
+});
+
+test("an explicit exit survives a new worker's empty list until sign-in", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 110 });
+  const local = new MemoryStorage();
+  t.after(mockBrowser({ local, session: new MemoryStorage() }).restore);
+  assert.equal(report(100, 1, false, true), true);
+  assert.equal(report(101, 0, false), true);
+  assert.equal(authHint(), "0");
+  report(102, 0, true);
+  assert.equal(report(103, 0, false), false);
+  report(104, 0, false, true);
+  assert.ok(hand(handedAccount));
+  kept([handedAccount]);
+  assert.equal(report(111, 0, false), false);
+});
+
+test("a broken hint falls back to the probe, and a failed handover hint removes a stale zero", (t) => {
+  const local = new MemoryStorage();
+  t.after(mockBrowser({ local, session: new MemoryStorage() }).restore);
+  for (const raw of ["bad", "{}", '{"s":"0","t":null,"seq":0}', '{"s":"0","t":1,"seq":-1}']) {
+    local.setItem(hintKey, raw);
+    assert.equal(authHint(), null);
+    report(100, 0, false);
+    assert.equal(authHint(), "0");
+  }
+  const write = local.setItem.bind(local);
+  local.setItem = (k, v) => {
+    if (k === hintKey) throw new Error("storage full");
+    write(k, v);
+  };
+  assert.ok(hand(handedAccount));
+  assert.equal(local.getItem(hintKey), null);
+});
+
+test("a tab with no storage still follows the worker's exit decision", (t) => {
+  t.after(mockBrowser({ throwingLocalGetter: true, throwingSessionGetter: true }).restore);
+  assert.equal(authHint(), null);
+  assert.equal(report(100, 0, false, true), true);
+  assert.equal(report(100, 1, true), false);
+  assert.equal(report(100, 2, false), false);
 });

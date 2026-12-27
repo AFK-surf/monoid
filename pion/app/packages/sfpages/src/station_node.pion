@@ -163,7 +163,7 @@ fn station_unprotected_node(p : view::View, core : settings::Core, here : () -> 
     }, along_row=true, loc="src/sfpages/station_node.pion@stillfail")
   }
   match bar_actions {
-    Some(f) => f(make_actions, fn(_) { sf::icon_action_side() })
+    Some(f) => f(make_actions, fn(_) { if sf::comma_look_now() { sf::bar_key_side() } else { sf::icon_action_side() } })
     Option::None => ()
   }
   sf::page_node(p, title, fn() {

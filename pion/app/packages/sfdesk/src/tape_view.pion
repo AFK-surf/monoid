@@ -1541,7 +1541,7 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
     q
     .clips(.Is(true), loc="src/sfdesk/tape_view.pion@stillfail")
     .ground(.By(fn() { tape_ground(tape_behind_in(TapePane::Panel, q)) }), loc="src/sfdesk/tape_view.pion@stillfail")
-    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfdesk/tape_view.pion@stillfail")
+    .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfdesk/tape_view.pion@stillfail")
     .padding(.By(fn() { (0.0, 0.0, tape_room_now().under, 0.0) }), loc="src/sfdesk/tape_view.pion@stillfail")
     |> ignore
     ui::tree_corners_linked(q, fn() { Some(tape_pane_corners(TapePane::Panel, true)) })

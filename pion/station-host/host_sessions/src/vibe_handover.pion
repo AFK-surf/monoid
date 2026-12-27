@@ -237,7 +237,7 @@ fn vibe_pending_from_fields(vif : base_codec::Json, turn : String) -> PendingInp
   let moved = prop(vif, "moved") is Bool(true)
   let newest_raw = field(vif, "newest")
   let newest = if newest_raw != "" { newest_raw } else { turn }
-  let pi = PendingInput::{ deliveries: deliveries, notices_upto: notices_upto, choices: choices, widgets: widgets, moved: moved, newest: newest }
+  let pi = PendingInput::{ deliveries: deliveries, notices_upto: notices_upto, choices: choices, widgets: widgets, moved: moved, newest: newest, deferred_marks: [] }
   pi
 }
 

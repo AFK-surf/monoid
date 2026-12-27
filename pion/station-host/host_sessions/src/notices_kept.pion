@@ -74,7 +74,19 @@ fn InboxNotice::said(self : InboxNotice) -> String {
 /// whose end says what came of them (`kept_look`).
 fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   // (a store locked as it was opened may lack it yet)
-  if !db.has_schema("table", "station_notices")? { db.exec(station_store::STATION_NOTICES_DDL)? }
+  if !db.has_schema("table", "station_notices")? {
+    db.exec(station_store::STATION_NOTICES_DDL)?
+    self.held_col_ready = true
+  } else if db.has_column("station_notices", "held_turn")? {
+    self.held_col_ready = true
+  } else {
+    match db.exec("ALTER TABLE station_notices ADD COLUMN held_turn TEXT") {
+      Ok(_) => self.held_col_ready = true
+      Err(e) if e.message.contains("duplicate column name") => self.held_col_ready = true
+      Err(e) if sql_db::is_busy(e) => self.held_col_ready = false
+      Err(e) => return Err(e)
+    }
+  }
   let gone : Array[Int64] = []
   let rows = db.all("SELECT n.*,(s.key IS NULL OR s.archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=n.session)) AS gone FROM station_notices n LEFT JOIN sessions s ON s.key=n.session ORDER BY n.id", [])?
   self.store = Some(db)
@@ -90,7 +102,7 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, s
       turn, written: turn != "" && int_column(r, "written") != 0L, name: text_column(r, "name"), given_at: int_column(r, "given_at"),
     }
     self.serial += 1L
-    let note = InboxNotice::{ id: self.serial, at: int_column(r, "at"), text: text_column(r, "text"), run: text_column(r, "run"), owes: None, kept: Some(kept) }
+    let note = InboxNotice::{ id: self.serial, at: int_column(r, "at"), text: text_column(r, "text"), run: text_column(r, "run"), owes: None, kept: Some(kept), held_turn: text_column(r, "held_turn") }
     notes_of(if turn == "" { self.pending } else { self.given }, key).push(note)
   }
   self.taken_up = self.serial
@@ -105,18 +117,37 @@ fn notes_of(of : Map[String, Array[InboxNotice]], key : String) -> Array[InboxNo
 
 // `n` of session `key` as it stands now: its row.
 fn kept_put(t : sql_db::Db, key : String, n : InboxNotice, k : KeptNotice) -> Result[Int64, sql_db::SqlError] {
+  let has_held = t.has_column("station_notices", "held_turn")?
+  if !has_held {
+    if n.held_turn != "" {
+      return Err(sql_db::sql_error(5, "station_notices.held_turn missing"))
+    }
+    let args = [
+      base_codec::json_str(station_common::truncate_utf8(redact_password_notice_for_handover(n.text), KEPT_NOTICE_BYTES)), base_codec::json_int(if k.call { 1 } else { 0 }),
+      base_codec::json_str(k.turn), base_codec::json_str(k.name), sql_db::int64_to_json(k.given_at), base_codec::json_int(if k.written { 1 } else { 0 }),
+      base_codec::json_int(k.tries), base_codec::json_int(if k.again { 1 } else { 0 }),
+    ]
+    if k.row > 0L {
+      args.push(sql_db::int64_to_json(k.row))
+      let _ = t.run("UPDATE station_notices SET text=?1,pending_call=?2,turn=NULLIF(?3,''),name=NULLIF(?4,''),given_at=NULLIF(?5,0),written=?6,tries=?7,again=?8 WHERE id=?9", args)?
+      return Ok(k.row)
+    }
+    for v in [base_codec::json_str(key), sql_db::int64_to_json(n.at), base_codec::json_str(n.run)] { args.push(v) }
+    let rows = t.all("INSERT INTO station_notices(text,pending_call,turn,name,given_at,written,tries,again,session,at,run) VALUES(?1,?2,NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,0),?6,?7,?8,?9,?10,?11) RETURNING id", args)?
+    return Ok(if rows.length() > 0 { int_column(rows[0], "id") } else { 0L })
+  }
   let args = [
     base_codec::json_str(station_common::truncate_utf8(redact_password_notice_for_handover(n.text), KEPT_NOTICE_BYTES)), base_codec::json_int(if k.call { 1 } else { 0 }),
     base_codec::json_str(k.turn), base_codec::json_str(k.name), sql_db::int64_to_json(k.given_at), base_codec::json_int(if k.written { 1 } else { 0 }),
-    base_codec::json_int(k.tries), base_codec::json_int(if k.again { 1 } else { 0 }),
+    base_codec::json_int(k.tries), base_codec::json_int(if k.again { 1 } else { 0 }), base_codec::json_str(n.held_turn),
   ]
   if k.row > 0L {
     args.push(sql_db::int64_to_json(k.row))
-    let _ = t.run("UPDATE station_notices SET text=?1,pending_call=?2,turn=NULLIF(?3,''),name=NULLIF(?4,''),given_at=NULLIF(?5,0),written=?6,tries=?7,again=?8 WHERE id=?9", args)?
+    let _ = t.run("UPDATE station_notices SET text=?1,pending_call=?2,turn=NULLIF(?3,''),name=NULLIF(?4,''),given_at=NULLIF(?5,0),written=?6,tries=?7,again=?8,held_turn=NULLIF(?9,'') WHERE id=?10", args)?
     return Ok(k.row)
   }
   for v in [base_codec::json_str(key), sql_db::int64_to_json(n.at), base_codec::json_str(n.run)] { args.push(v) }
-  let rows = t.all("INSERT INTO station_notices(text,pending_call,turn,name,given_at,written,tries,again,session,at,run) VALUES(?1,?2,NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,0),?6,?7,?8,?9,?10,?11) RETURNING id", args)?
+  let rows = t.all("INSERT INTO station_notices(text,pending_call,turn,name,given_at,written,tries,again,held_turn,session,at,run) VALUES(?1,?2,NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,0),?6,?7,?8,NULLIF(?9,''),?10,?11,?12) RETURNING id", args)?
   Ok(if rows.length() > 0 { int_column(rows[0], "id") } else { 0L })
 }
 
@@ -126,7 +157,7 @@ fn InboxNotices::ahead_in_tx(self : InboxNotices, t : sql_db::Db, key : String, 
   self.ahead = None
   if self.store.is_none() || text == "" || !notices_live(t, key)? { return Ok(()) }
   let k = self.kept_new()
-  k.row = kept_put(t, key, InboxNotice::{ id: 0L, at, text, run, owes: None, kept: None }, k)?
+  k.row = kept_put(t, key, InboxNotice::{ id: 0L, at, text, run, owes: None, kept: None, held_turn: "" }, k)?
   self.ahead = Some((key, text, k))
   Ok(())
 }
@@ -160,6 +191,22 @@ fn InboxNotices::drop_kept(self : InboxNotices, k : KeptNotice) -> Unit {
 /// `due`: tried again after its wait (`save_delay`), which grows only then.
 fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : Int64 = 0L) -> Unit {
   let db = match self.store { Some(db) if self.unsaved.length() + self.dropped.length() > 0 => db; _ => return }
+  if !self.held_col_ready {
+    match db.has_column("station_notices", "held_turn") {
+      Ok(true) => self.held_col_ready = true
+      Ok(false) => {
+        let added = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+          match db.exec("ALTER TABLE station_notices ADD COLUMN held_turn TEXT") {
+            Ok(_) => Ok(())
+            Err(e) if e.message.contains("duplicate column name") => Ok(())
+            Err(e) => Err(e)
+          }
+        }, wait_ms=wait_ms.to_int())
+        if added.is_ok() { self.held_col_ready = true }
+      }
+      Err(_) => ()
+    }
+  }
   let rows : Array[Int64] = []
   let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -361,7 +408,7 @@ fn InboxNotices::forget_kept(self : InboxNotices, key : String) -> Unit {
 }
 
 /// The process before said that `text`, which `run` names, was not read: told as new. False: none here is that one.
-fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, text : String) -> Bool {
+fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, text : String, held_turn~ : String = "") -> Bool {
   if run == "" { return false }
   // (its turn, which goes on here, says it)
   for n in self.given.get(key).unwrap_or([]) { if n.run_said() == run { return true } }
@@ -371,7 +418,11 @@ fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, te
     if n.run_said() != run { continue }
     k.again = false
     // (a call's answer that came as the station stopped, in its row's place)
-    if n.run == "" { k.call = false; notes[i] = InboxNotice::{ ..n, text } }
+    let next_text = if n.run == "" { k.call = false; text } else { n.text }
+    let next_held = if held_turn != "" && n.held_turn == "" { held_turn } else { n.held_turn }
+    if n.run == "" || next_held != n.held_turn {
+      notes[i] = InboxNotice::{ ..n, text: next_text, held_turn: next_held }
+    }
     self.owe_save(key, notes[i])
     self.save_kept()
     return true
@@ -379,11 +430,26 @@ fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, te
   false
 }
 
+/// Stamps `held_turn = turn` on all pending notices for `key` with `0 < at <= ended_at` and persists kept rows.
+fn InboxNotices::stamp_held_until(self : InboxNotices, key : String, turn : String, ended_at : Int64) -> Unit {
+  if turn == "" || ended_at <= 0L { return }
+  let notes = match self.pending.get(key) { Some(ns) => ns; None => return }
+  let mut changed = false
+  for n in notes {
+    if n.at > 0L && n.at <= ended_at && n.held_turn != turn {
+      n.held_turn = turn
+      if n.kept.is_some() { self.owe_save(key, n) }
+      changed = true
+    }
+  }
+  if changed { self.save_kept() }
+}
+
 /// A call of session `key` went to the background: a station cut off before its answer leaves this in its place.
 fn InboxNotices::call_kept(self : InboxNotices, key : String, text : String, at : Int64) -> Option[KeptNotice] {
   if self.store.is_none() { return None }
   let k = self.kept_new(call=true)
-  self.owe_save(key, InboxNotice::{ id: 0L, at, text, run: "", owes: None, kept: Some(k) })
+  self.owe_save(key, InboxNotice::{ id: 0L, at, text, run: "", owes: None, kept: Some(k), held_turn: "" })
   self.save_kept()
   Some(k)
 }

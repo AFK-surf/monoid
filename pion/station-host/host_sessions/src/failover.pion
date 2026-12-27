@@ -1136,7 +1136,7 @@ fn handle_turn_ended_failover_with(
       requeue_steered_on_switch(db, owner, key, run.turn, error_msg, run.prompt.trim() != "")
       return true
     }
-    let (eff_pending, report) = requeue_zero_output_for_borrow(w_opt, db, owner, key, run.turn, run.profile, error_msg, run.relaunch_pending())
+    let (eff_pending, report) = requeue_zero_output_for_borrow(w_opt, db, owner, key, run.turn, run.profile, error_msg, run.relaunch_pending(), failed=Some(run))
     if borrow_open_failed(w_opt, engine, db, owner, key, run.turn, eff_pending, error_msg, now_ms, now_mono_ms) {
       emit_borrow_zero_output_log(w_opt, db, owner, key, run.turn, run.profile, error_msg, report)
       ledger_clear(owner, key, turn=run.turn)

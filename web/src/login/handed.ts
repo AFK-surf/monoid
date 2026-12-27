@@ -1,6 +1,8 @@
 // The accounts signed in on the web's sign-in page (signin.ts), left in this browser for the next page's core to take
 // in (its `migrate`: src/app/handover.ts, src/pages/core.ts) and kept here until it says it has.
 
+import { handedIn } from "../app/auth-hint.ts";
+
 /** The accounts signed in here, for the next page's core to take. */
 const HANDED = "stillfail.signedIn";
 
@@ -33,6 +35,8 @@ function clearFrom(storage: Storage | null, list: Handed[]): void {
     if (now.length === 0) return;
     const left = now.filter((a) => !list.some((k) => k.sub === a.sub && k.refresh === a.refresh));
     if (left.length === now.length) return;
+    // Cover empty lists sent during migration before removing the handover.
+    handedIn();
     if (left.length === 0) storage.removeItem(HANDED);
     else storage.setItem(HANDED, JSON.stringify(left));
   } catch {
@@ -42,8 +46,9 @@ function clearFrom(storage: Storage | null, list: Handed[]): void {
 
 /** `account` left for the next core (one of the same person before it replaced). Returns false if storage refused access. */
 export function hand(account: Handed): boolean {
-  if (writeHanded(safeLocal(), account)) return true;
-  return writeHanded(safeSession(), account);
+  if (!writeHanded(safeLocal(), account) && !writeHanded(safeSession(), account)) return false;
+  handedIn();
+  return true;
 }
 
 function taken(raw: string | null): Handed[] {

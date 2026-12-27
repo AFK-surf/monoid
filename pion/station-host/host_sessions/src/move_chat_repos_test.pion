@@ -75,7 +75,7 @@ fn mcr_mesh(s : Scope, plane : host_mesh::PlaneInbox, there : McrThere) -> Unit 
           if had && there.hold == "roster" { had = false; let _ = there.asked.send("roster"); let _ = there.held.recv() }
           to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
         }
-        Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
+        Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => {
           let method = field(mcr_json(raw), "method")
           if method.starts_with("move.repo.") || method.starts_with("move.vault.") || method.starts_with("handover.") { let _ = there.asked.send(method) }
           if method == there.hold { let _ = there.held.recv() }

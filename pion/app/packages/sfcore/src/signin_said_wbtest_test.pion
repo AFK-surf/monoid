@@ -25,13 +25,60 @@ test "how signing in stands, followed: told as a sign-in ends, failed, given up 
 }
 
 ///|
-test "the browser opens sign-in once only when the initial account list is empty" {
+test "the browser opens sign-in once for an empty list, including after expiry" {
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=4, loc="src/sfcore/signin_said_wbtest_test.pion:29@stillfail")
+  let empty = codec::Json::Array([])
+  let one = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("one"))]))])
   state.web_auto = true
-  if !(web_sign_in_needed(codec::Json::Array([]))) { panic("assertion failed at signin_said_wbtest.mbt:23: expected true") }
-  if web_sign_in_needed(codec::Json::Array([])) { panic("assertion failed at signin_said_wbtest.mbt:24: expected false") }
+  if !web_sign_in_needed(empty) || web_sign_in_needed(empty) { panic("initial sign-in must run once") }
   state.web_auto = true
-  if web_sign_in_needed(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("one"))]))])) { panic("assertion failed at signin_said_wbtest.mbt:26: expected false") }
-  if web_sign_in_needed(codec::Json::Array([])) { panic("assertion failed at signin_said_wbtest.mbt:27: expected false") }
+  if web_sign_in_needed(one) || !web_sign_in_needed(empty) || web_sign_in_needed(empty) { panic("expiry must open sign-in once") }
+  state.web_auto = true
+  t.set_app_said("stillfail.page.signOut", "1")
+  if web_sign_in_needed(one) || web_sign_in_needed(empty) { panic("explicit sign-out must leave the retry page open") }
+  t.set_app_said("stillfail.page.signOut", "")
+  if web_sign_in_needed(empty) { panic("another empty frame must not undo sign-out") }
+  state.web_auto = true
+  state.failed = "offline"
+  if web_sign_in_needed(empty) { panic("keep the sign-in error visible") }
+  state.failed = ""
+  if web_sign_in_needed(empty) { panic("do not retry without a press") }
+}
+
+///|
+test "a new web sign-in after explicit sign-out can expire once" {
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=4, loc="src/sfcore/signin_said_wbtest_test.pion:50@stillfail")
+  let empty = codec::Json::Array([])
+  let one = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("one"))]))])
+  state.web_auto = true
+  t.set_app_said("stillfail.page.signOut", "1")
+  accounts_told(empty)
+  if web_sign_in_needed(empty) { panic("another tab signed out") }
+  t.set_app_said("stillfail.page.signOut", "")
+  accounts_told(one)
+  if web_sign_in_needed(one) { panic("the new account is signed in") }
+  accounts_told(empty)
+  if !web_sign_in_needed(empty) || web_sign_in_needed(empty) { panic("the new session must open sign-in once on expiry") }
+  accounts_told(one)
+  accounts_told(empty)
+  if web_sign_in_needed(empty) { panic("a page must not open sign-in twice") }
+}
+
+///|
+test "a partial sign-out allows expiry and native pages stay manual" {
+  let _t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=4, loc="src/sfcore/signin_said_wbtest_test.pion:50@stillfail")
+  let a = codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("one"))]))
+  let b = codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("two"))]))
+  state.web_auto = true
+  accounts_told(codec::Json::Array([a, b]))
+  accounts_told(codec::Json::Array([a, b]))
+  accounts_told(codec::Json::Array([b]))
+  if web_sign_in_needed(codec::Json::Array([b])) { panic("one account remains") }
+  accounts_told(codec::Json::Array([]))
+  if !web_sign_in_needed(codec::Json::Array([])) { panic("the last account expired") }
+  let _native = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=2, loc="src/sfcore/signin_said_wbtest_test.pion:62@stillfail")
+  accounts_told(codec::Json::Array([a]))
+  if state.web_auto { panic("native hosts must stay manual") }
 }
 
 ///|
