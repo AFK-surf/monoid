@@ -198,13 +198,14 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
   let reads = ClaudeReads::new(names=snapshot_names(snap))
   let pending_resume_lost : Array[Bool] = [resume_lost]
   let tasks = ClaudeTasks::new(clock=fn() -> Double { clock_now_ms(w).to_double() }, snap=snap)
-  WarmAgent::{ idle: Some(ClaudeIdle::{ scanner, tasks, credential, io }),
+  let warm_model = WarmModelState::new()
+  WarmAgent::{ idle: Some(ClaudeIdle::{ scanner, tasks, credential, io, warm_model }),
     bg: None,
     turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] {
       if pending_resume_lost[0] && t.input.compact {
         return Err(CLAUDE_COMPACT_NO_TRANSCRIPT_ERR)
       }
-      match t.mar { Some(model) => (io.write)(set_model_request(t.input.turn,model))?; None => () }
+      match t.mar { Some(model) => { warm_model.reset_for(model); (io.write)(set_model_request(t.input.turn,model))? }; None => () }
       tasks.turn.busy = true
       if t.input.compact { tasks.turn.compacting = Some(true) }
       let injecting = pending_resume_lost[0] && !t.input.compact && t.prompt != ""
@@ -226,7 +227,7 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
       } else {
         io.write
       }
-      let result = stream_turn(w,prompt,t.input,credential,launched_id,write_fn,io.read,scanner,io.consumed,fail_kind=fk,tasks=Some(tasks),backgrounds=fn() -> Bool { message_first(w,t.input.data,profile_id) },names=names,reads=reads)
+      let result = stream_turn(w,prompt,t.input,credential,launched_id,write_fn,io.read,scanner,io.consumed,fail_kind=fk,tasks=Some(tasks),backgrounds=fn() -> Bool { message_first(w,t.input.data,profile_id) },names=names,reads=reads,warm_model=Some(warm_model))
       if result.is_ok() { tasks.turn.busy = false; tasks.turn.compacting = None }
       result
     },

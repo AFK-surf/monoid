@@ -89,6 +89,29 @@ fn pi_exchange(
   pi_exchange_on(BridgeProcess::new(io, false), spec, initial_text, false, stop, input, fail_kind=fail_kind)
 }
 
+fn pi_launched_model(spec : station_drivers::DriverLaunchSpec) -> String {
+  let mut i = 0
+  while i + 1 < spec.args.length() {
+    if spec.args[i] == "--model" {
+      let raw = spec.args[i + 1].trim()
+      return if raw.starts_with("stillfail/") { raw.slice(10, raw.length()) } else { raw }
+    }
+    i += 1
+  }
+  ""
+}
+
+fn pi_state_model(frame : base_codec::Json) -> String {
+  let data = prop(frame, "data")
+  let from_model = match prop(data, "model") {
+    Str(m) => m.trim()
+    Obj(_) => field(prop(data, "model"), "id").trim()
+    _ => ""
+  }
+  if from_model != "" { return from_model }
+  field(data, "modelId").trim()
+}
+
 // Its prompt given to Pi's open session, told as written.
 fn pi_prompt_on(p : BridgeProcess, session : parse_pi::Session, text : String, input : RunnerInput, redact : Array[String]) -> Result[Unit, String] {
   p.seq = p.seq + 1
@@ -122,6 +145,21 @@ fn pi_exchange_on(
     turn.prompted = true
   }
   let session = parse_pi::Session::new(turn, parse_pi::Live::new())
+  let launched_model = pi_launched_model(spec)
+  let initial_model = if launched_model != "" {
+    launched_model
+  } else if input.model.trim() != "" {
+    input.model
+  } else {
+    p.model
+  }
+  let downgrade = ModelDowngradeTracker::new(initial_model)
+  if downgrade.resolved_requested == "" && input.model.trim() != "" {
+    downgrade.resolve_requested(input.model, authoritative=true)
+  }
+  if downgrade.resolved_requested == "" && p.model != "" {
+    downgrade.resolve_requested(p.model, authoritative=true)
+  }
   if !followed { p.opening = true } else { p.busy = true }
   if !p.opened {
     (p.io.write)(station_drivers::encode_pi_open())?
@@ -175,6 +213,16 @@ fn pi_exchange_on(
           if !p.opened {
             match parse_direct_open_reply(station_drivers::RuntimeKind::Pi, line) {
               Some(Ok(_)) => {
+                match base_codec::json_parse(line) {
+                  Ok(open_frame) => {
+                    let st_model = pi_state_model(open_frame)
+                    if st_model != "" {
+                      p.model = st_model
+                      downgrade.resolve_requested(st_model, authoritative=true)
+                    }
+                  }
+                  Err(_) => ()
+                }
                 let words = bridge_first_words(input, session_id, initial_text)?
                 p.session = session_id
                 if session_id != "" {
@@ -192,12 +240,24 @@ fn pi_exchange_on(
             }
           }
           match base_codec::json_parse(line) {
-            Ok(frame) => match pi_dialog_cancel_frame(frame) {
-              Some(reply_frame) => {
-                (p.io.write)(reply_frame)?
-                continue
+            Ok(frame) => {
+              if p.opened {
+                match downgrade.observe_pi_frame(frame) {
+                  Some(ModelDowngradeEvent::Downgraded(req_model, act_model)) => { let _ = input.report(Request::ModelDowngraded(input.key, input.turn, req_model, act_model)) }
+                  Some(ModelDowngradeEvent::Recovered(req_model)) => { let _ = input.report(Request::ModelRecovered(input.key, input.turn, req_model)) }
+                  None => ()
+                }
+                if p.model == "" && downgrade.resolved_requested != "" {
+                  p.model = downgrade.resolved_requested
+                }
               }
-              None => ()
+              match pi_dialog_cancel_frame(frame) {
+                Some(reply_frame) => {
+                  (p.io.write)(reply_frame)?
+                  continue
+                }
+                None => ()
+              }
             }
             Err(_) => ()
           }

@@ -82,10 +82,12 @@ struct BridgeProcess {
   pending : Array[ScannedLine]
   // Whether a turn's prompt was given it and the turn has not ended (what a next station follows).
   mut busy : Bool
+  // Effective model reported by Pi `get_state` for warm turns when no explicit session model was configured.
+  mut model : String
 }
 
 fn BridgeProcess::new(io : AgentIo, opened : Bool) -> BridgeProcess {
-  BridgeProcess::{ io: io, scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), opened: opened, session: "", opening: false, pending: [], busy: false, seq: if opened { (clock_monotonic_us() / 1000L % 1000000000L).to_int() } else { 0 } }
+  BridgeProcess::{ io: io, scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), opened: opened, session: "", opening: false, pending: [], busy: false, model: "", seq: if opened { (clock_monotonic_us() / 1000L % 1000000000L).to_int() } else { 0 } }
 }
 
 // Node's snapshot of the process on runner `runner` as it is left for the next station (cursor.ts, copilot.ts, pi.ts

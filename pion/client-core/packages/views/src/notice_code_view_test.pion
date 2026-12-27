@@ -284,3 +284,18 @@ test "opened-chat notices are marked openedChat in both coded and legacy paths" 
   ncc_must(j_bool(ncc_notice(ms[3]), "openedChat"), "legacy zh opened chat sets openedChat")
   ncc_must(j_bool(ncc_notice(ms[4]), "openedChat"), "legacy en opened chat sets openedChat")
 }
+
+test "modelDowngraded coded notice renders as a non-failure external warning without account info" {
+  let ov = "{\"feedback\":true}"
+  let code = "{\"key\":\"station.notice.modelDowngraded\",\"args\":{\"requested\":\"Opus 5.6\",\"actual\":\"Opus 4.8\"}}"
+  let m = ncc_msg(1, "Opus 5.6 was routed to lower-tier model Opus 4.8. Switch accounts or models in chat settings if you do not want to continue on Opus 4.8", code=code)
+  let en = ncc_chat([m], "en", overview=ov)[0]
+  let n_en = ncc_notice(en)
+  ncc_must(!j_bool(n_en, "failed"), "non-failure warning style")
+  ncc_must(base_codec::json_get(en, "reportable").is_none(), "external upstream downgrade is not reportable as still.fail bug")
+  ncc_must(j_str(n_en, "words").contains("Opus 5.6") && j_str(n_en, "words").contains("Opus 4.8") && j_str(n_en, "words").contains("Switch accounts or models"), "en words keep models and guidance: " + j_str(n_en, "words"))
+  let zh = ncc_chat([m], "zh", overview=ov)[0]
+  let n_zh = ncc_notice(zh)
+  ncc_must(!j_bool(n_zh, "failed"), "zh non-failure warning style")
+  ncc_must(j_str(n_zh, "words").contains("Opus 5.6") && j_str(n_zh, "words").contains("Opus 4.8") && j_str(n_zh, "words").contains("更换账号或模型"), "zh words keep models and guidance: " + j_str(n_zh, "words")) // non-ui: expected zh catalog phrase
+}

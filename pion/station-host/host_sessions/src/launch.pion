@@ -205,20 +205,31 @@ pub fn prepare_runner_binary(_w : World, source : String) -> String {
 fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
 
 // The model a session's turn asks of its runtime: the chat's, else (Antigravity CLI: agy.ts `options.model ??
-// profileModel`) its profile's effective default after live check.models filtering.
+// profileModel`) its profile's effective default after live check.models filtering, or (Pi) its profile's default.
 fn asked_model_with_config(cfg : base_codec::Json, db : sql_db::Db, data : String, row : Map[String,base_codec::Json]) -> String {
   let own = text_column(row,"model")
-  if own != "" || text_column(row,"runtime") != "agy" { return own }
+  if own != "" { return own }
+  let rt = text_column(row,"runtime")
   let pid = text_column(row,"profile")
-  match parse_profile_config(cfg,data,pid,"agy") {
-    Ok(p) => live_catalog(db, p).model.unwrap_or("")
-    Err(_) => ""
+  if rt == "agy" {
+    return match parse_profile_config(cfg,data,pid,"agy") {
+      Ok(p) => live_catalog(db, p).model.unwrap_or("")
+      Err(_) => ""
+    }
   }
+  if rt == "pi" {
+    return match parse_profile_config(cfg,data,pid,"pi") {
+      Ok(p) => live_catalog(db, p).model.unwrap_or("")
+      Err(_) => ""
+    }
+  }
+  ""
 }
 
 fn asked_model(w : World, db : sql_db::Db, data : String, row : Map[String,base_codec::Json]) -> String {
   let own = text_column(row,"model")
-  if own != "" || text_column(row,"runtime") != "agy" { return own }
+  let rt = text_column(row,"runtime")
+  if own != "" || (rt != "agy" && rt != "pi") { return own }
   match disk_json(w,data + "/config.json") {
     Ok(cfg) => asked_model_with_config(cfg,db,data,row)
     Err(_) => ""

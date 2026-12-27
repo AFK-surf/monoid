@@ -406,6 +406,13 @@ fn after_session_configured_with(
   let _ = owner.failover.overloaded_retries.remove(key)
   let (was, now) = (eff.before, eff.after)
   let profile_changed = was.profile != now.profile
+  let account_changed = profile_changed && (
+    resolve_downgrade_account_key(w_opt, db, owner, was.profile, was.runtime) !=
+    resolve_downgrade_account_key(w_opt, db, owner, now.profile, now.runtime)
+  )
+  if account_changed || was.model != now.model || was.runtime != now.runtime {
+    clear_model_downgraded_notified(owner, key)
+  }
   // (the place the lender of the account it leaves was asked for, or gave: no turn begins there now, one kept for its
   // login neither)
   if profile_changed && (!owner.active.contains(key) || owner.failover.login_holds.contains(key)) && !has_suspended_turn(owner, key) { owner.release_slot(key) }

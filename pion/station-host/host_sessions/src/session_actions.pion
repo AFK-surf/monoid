@@ -202,6 +202,7 @@ fn stop_session_at(
     Err(e) => return Err((500, e.message))
   }
   owner.notices.forget_calls(key)
+  clear_model_downgraded_notified(owner, key)
   if stop_suspended_auth_turn(db, owner, key, now_ms) {
     cancel_model_switch(owner,key)
     let _ = stop_waiting_session(db, owner, key)
@@ -536,6 +537,7 @@ fn stop_remote_connect_sessions(
     for eff in effects {
       let (key, stopped_wait, _dropped, _stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
       owner.notices.forget_calls(key)
+      clear_model_downgraded_notified(owner, key)
       let _ = stop_put_off_resume(owner, key)
       match suspended_turn {
         Some(_) => {

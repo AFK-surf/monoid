@@ -25,6 +25,8 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
     if gives { clear_failed_input(owner,key) }
     owner.cmft.drop(key)
     let _ = owner.tags_told.remove(key)
+    clear_model_downgraded_notified(owner, key)
+    let _ = owner.failover.turn_account_keys.remove(key)
     end_archived_site_signins(w,db,owner,key)
     if let Some(browser) = connects { browser.archive_browser(key) }
     let _ = owner.device_tunnels.close(key, None)
@@ -43,6 +45,8 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
 
 /// Revokes source grants/approvals and cuts open tunnels after a chat move commits on this station.
 fn revoke_moved_session_grants(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], devices : Option[host_devices::DevicesService], key : String) -> Unit {
+  clear_model_downgraded_notified(owner, key)
+  let _ = owner.failover.turn_account_keys.remove(key)
   let _ = owner.device_tunnels.close(key, None)
   remoting.archived(key, db=Some(db))
   release_archived_passwords(passwords, key, clock_now_ms(w), db=Some(db))

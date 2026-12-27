@@ -162,6 +162,10 @@ pub enum Request {
   CodedNotice(String,String,String)
   // One-time deduplicated notice that the upstream model is overloaded and retrying (FB-192): (key, turn).
   OverloadNotice(String,String)
+  // Upstream provider or runtime silently routed a turn to a lower-tier model: (key, turn, requested, actual).
+  ModelDowngraded(String,String,String,String)
+  // Active turn confirmed recovery to the requested model tier, resetting downgrade dedup: (key, turn, requested).
+  ModelRecovered(String,String,String)
   // A turn's model said or did something of its own: what goes on with it is not given its message again.
   Worked(String,String)
   // Runtime compacted its context mid-turn or between turns (`long-chat.test.ts`): (key, turn).

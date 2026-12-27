@@ -276,7 +276,7 @@ test "claude_self_started_turn ignores bookkeeping and leaves the first work lin
   let bookkeeping = "{\"type\":\"rate_limit_event\"}\n{\"type\":\"system\",\"subtype\":\"task_started\"}\n{\"type\":\"system\",\"subtype\":\"task_updated\"}\n{\"type\":\"system\",\"subtype\":\"task_notification\"}\n"
   let offsets : Array[Int64] = []
   let io = frame_io([(bookkeeping + "{\"type\":\"assistant\",\"text\":\"" + ad_repeat("x",300) + "\"}\n").to_bytes()],offsets,[])
-  let idle = ClaudeIdle::{scanner:BoundedLineScanner::new(64),tasks:ClaudeTasks::new(),credential:ActiveCredential::{known:true,token:None},io:io}
+  let idle = ClaudeIdle::{scanner:BoundedLineScanner::new(64),tasks:ClaudeTasks::new(),credential:ActiveCredential::{known:true,token:None},io:io,warm_model:WarmModelState::new()}
   let admit = fn() -> Option[WarmTurn] { host_runtime::cancel(input.stop); None }
   for _ in 0..<4 { debug_assert(idle.follow(w,input,admit) is Ok(None)) }
   debug_assert(!host_runtime::cancelled(input.stop))

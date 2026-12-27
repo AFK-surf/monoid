@@ -108,6 +108,7 @@ struct ClaudeIdle {
   tasks : ClaudeTasks
   credential : ActiveCredential
   io : AgentIo
+  warm_model : WarmModelState
 }
 
 fn claude_starts(frame : base_codec::Json, whole : Bool) -> Bool {
@@ -169,6 +170,9 @@ fn ClaudeIdle::follow(self : ClaudeIdle, w : World, input : RunnerInput, admit :
           }
         }
         self.tasks.heard(raw,frame)
+        if kind == "system" && field(frame, "subtype") == "init" {
+          self.warm_model.note_init(field(frame, "model"))
+        }
         if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
           match claude_refresh(Some(w),input,self.credential,frame,self.io.write,None) {
             Ok(_) => ()
@@ -243,6 +247,7 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   slot.idle_at = -1L
   let stop = host_runtime::CancelToken::new()
   let profile = text_column(row,"profile")
+  record_turn_account_key(Some(w), db, owner, key, turn, profile, "claude")
   owner.active_put(key,Running::{queue: steer_queue("claude"),progress_post:false,progress_seq:0L,pending:None,tried:[profile],profile:profile,prompt:"",steerable:!claude_tui_row(row),stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:thread,trigger_ts:"",opening:false,direct_ack:0,compact:false})
   sync_owner_read_procs(owner)
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
