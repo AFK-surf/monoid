@@ -265,22 +265,20 @@ fn letter_pending_edit(
   let prev_total = letter_pending_bytes_raw(db)
   let delta : Int64 = match (prev, value) {
     (None, None) => 0L
-    (None, Some((_, raw))) => raw.to_bytes().length().to_int64()
-    (Some((_, old_raw)), None) => -old_raw.to_bytes().length().to_int64()
-    (Some((_, old_raw)), Some((_, raw))) => {
-      if old_raw == raw {
-        0L
-      } else {
-        raw.to_bytes().length().to_int64() - old_raw.to_bytes().length().to_int64()
-      }
-    }
+    (None, Some((_, raw))) => raw.length().to_int64()
+    (Some((_, old_raw)), None) => -old_raw.length().to_int64()
+    (Some((_, old_raw)), Some((_, raw))) => raw.length().to_int64() - old_raw.length().to_int64()
   }
   let next_total = if prev_total + delta < 0L { 0L } else { prev_total + delta }
   if db.in_savepoint() {
     db.on_savepoint_rollback(fn() -> Unit {
       match prev { Some(v) => m.set(key, v); None => m.remove(key) }
-      if db.has_soon_open() && !db.is_closed() && heard_batch_mark(db) == mark {
-        letter_pending_bytes_set(db, mark, prev_total)
+      match pending_map(db, LETTER_PENDING) {
+        Some(cur) =>
+        if physical_equal(cur, m) && db.has_soon_open() && !db.is_closed() && heard_batch_mark(db) == mark {
+          letter_pending_bytes_set(db, mark, prev_total)
+        }
+        None => ()
       }
     })
   }

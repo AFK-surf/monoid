@@ -644,3 +644,34 @@ test "w193 byte cap: exact UTF-8 accounting, savepoint rollback, and 512 KiB flu
   w193_must(!db.has_soon_open() && db.soon_commit_count() == c1 + 1L && letter_pending_bytes(db) == 0, "re-armed check committed")
   db.close()
 }
+
+test "w193 r2: UTF-8 length matches to_bytes length and invalidate_caches rebuild leaves no ghost bytes on savepoint rollback" {
+  let sim = W193LetterDb::new()
+  let db = w193_open_db(sim)
+  let st = "ws/r2"
+
+  // Verify String::length() equals UTF-8 byte count for Chinese + emoji JSON.
+  let p_utf8 = "{\"t\":\"你好😀\"}"
+  w193_must(p_utf8.length() == p_utf8.to_bytes().length() && p_utf8.length() == 18, "length() == to_bytes().length() == 18")
+
+  // Stage 512 KiB -> savepoint edits to 3 B -> invalidate_caches() -> insert new key rebuilding map -> rollback.
+  let c0 = db.soon_commit_count()
+  w193_ok(db.in_soon_tx(w193_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w193_ok(log_put_letters_soon(b, st, 1, [(1, w193_pad(LETTER_PENDING_FLUSH_BYTES))]), "stage 512k")
+    w193_must(letter_pending_bytes(db) == LETTER_PENDING_FLUSH_BYTES, "staged 512k")
+    let sp = sql::Burst::new(db)
+    w193_ok(sp.begin(), "sp begin")
+    let _ = w193_ok(log_put_letters_soon(sp, st, 1, [(1, "abc")]), "edit to 3 B")
+    w193_must(letter_pending_bytes(db) == 3, "edited to 3 B")
+    db.invalidate_caches()
+    let _ = w193_ok(log_put_letters_soon(sp, st, 1, [(2, "0123456789")]), "insert key 2 rebuilding map")
+    w193_must(letter_pending_count(db) == 1 && letter_pending_bytes(db) == 10, "rebuilt map has 10 B")
+    sp.rollback()
+    w193_must(letter_pending_count(db) == 0 && letter_pending_bytes(db) == 0, "no ghost bytes after rollback (count=0, bytes=0)")
+    sql::SqlResult::Ok(())
+  }), "r2 invalidate rollback outer")
+  w193_ok(db.flush_due_soon(), "flush_due after r2 rollback")
+  w193_must(db.has_soon_open() && db.soon_commit_count() == c0, "must not falsely trigger early commit")
+  db.rollback_soon()
+  db.close()
+}

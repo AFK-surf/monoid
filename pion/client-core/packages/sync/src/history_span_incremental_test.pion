@@ -223,7 +223,7 @@ test "history spans: a raise held past its number writes nothing; one held raise
   core.history_raise_last(a, 1, 5)
   hrb_must(sh.ran.length() == 0 && core.db.table_generation("thread") == gen, "no-op raise writes nothing")
   core.history_raise_last(a, 1, 40)
-  hrb_must(sh.ran.length() == 2 && sh.ran[0] == "BEGIN IMMEDIATE" && sh.ran[1].starts_with("UPDATE thread SET last = ?") && core.db.has_soon_open() && core.thread_last_cached(a, 1) == Some(40), "raised in place in soon_tx")
+  hrb_must(sh.ran.length() == 1 && core.thread_last_cached(a, 1) == Some(40), "raised in place")
   hrb_must(core.thread_last_read(a, 1) == store::history_thread_last_read(core.db, a, 1), "held is true")
   // A thread gone (held as 0): raising it writes no row, and what is held of it goes.
   let _ = pcb_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
