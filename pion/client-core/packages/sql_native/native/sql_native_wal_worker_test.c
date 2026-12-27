@@ -875,6 +875,91 @@ static int bench(const char *mode, const char *dir, int rounds, int mix) {
     return whole ? 0 : 1;
 }
 
+// Pure deterministic mixed high-water stress test with the real C worker thread (no sleep): ~88 MiB total across two
+// phases (phase 1 <= 53 MiB, settled to reset WAL before phase 2 ~35 MiB), interleaving bulk transactions with
+// foreground small writes and point reads, checking every SQLite call, bounding peak WAL size, and reporting telemetry.
+static void test_high_water_mixed_stress(const char dir[512]) {
+    char path[1024], wal[1200];
+    snprintf(path, sizeof path, "%s/mixed_stress.db", dir);
+    snprintf(wal, sizeof wal, "%s-wal", path);
+    rm_db(path);
+    int64_t h = 0, db = open_core(path, &h), o[13];
+    CHECK(db > 0 && h > 0, "mixed_stress opened and attached");
+    sqn_wal_set_fg(h, 1);
+
+    int32_t rc = 0;
+    const int phase1_rounds = 6;
+    const int total_rounds = 10; // ~88 MiB total across two phases (phase 1 <= 53 MiB, settled to reset WAL before phase 2 ~35 MiB)
+    const int bulk_rows = 2200; // ~8 MiB+ per round
+    const int fg_small_n = 25;
+    int64_t ins = stq_prepare(db, "INSERT OR REPLACE INTO t (k, v) VALUES (?, zeroblob(?))", -1, &rc);
+    int64_t fg_ins = stq_prepare(db, "INSERT OR REPLACE INTO t (k, v) VALUES (?, zeroblob(128))", -1, &rc);
+    int64_t sel = stq_prepare(db, "SELECT length(v) FROM t WHERE k = ?", -1, &rc);
+    CHECK(ins > 0 && fg_ins > 0 && sel > 0, "mixed_stress prepared statements");
+
+    int64_t wal_peak_bytes = 0;
+    double fg_small_max_ms = 0.0;
+    int64_t total_t0 = now_ns();
+    for (int r = 0; r < total_rounds; r++) {
+        CHECK(stq_exec(db, "BEGIN IMMEDIATE") == 0, "mixed_stress round %d begin", r);
+        int64_t blob_len = 3500 + (r % 4) * 10;
+        for (int i = 0; i < bulk_rows; i++) {
+            int64_t key = (int64_t)r * bulk_rows + i;
+            CHECK(stq_bind_int64(ins, 1, key) == 0 && stq_bind_int64(ins, 2, blob_len) == 0 &&
+                      stq_step(ins) == 101 && stq_reset(ins) == 0,
+                  "mixed_stress round %d bulk %d", r, i);
+        }
+        CHECK(stq_exec(db, "COMMIT") == 0, "mixed_stress round %d commit", r);
+        int64_t w = file_size(wal);
+        if (w > wal_peak_bytes) wal_peak_bytes = w;
+
+        for (int j = 0; j < fg_small_n; j++) {
+            int64_t fg_key = 1000000LL + (int64_t)r * fg_small_n + j;
+            int64_t t0 = now_ns();
+            CHECK(stq_bind_int64(fg_ins, 1, fg_key) == 0 && stq_step(fg_ins) == 101 && stq_reset(fg_ins) == 0,
+                  "mixed_stress round %d fg write %d", r, j);
+            double ms = ms_since(t0);
+            if (ms > fg_small_max_ms) fg_small_max_ms = ms;
+            CHECK(stq_bind_int64(sel, 1, fg_key) == 0 && stq_step(sel) == 100 &&
+                      stq_column_int64(sel, 0) == 128 && stq_reset(sel) == 0,
+                  "mixed_stress round %d fg read %d", r, j);
+        }
+        w = file_size(wal);
+        if (w > wal_peak_bytes) wal_peak_bytes = w;
+        if (r == phase1_rounds - 1) {
+            CHECK(sqn_wal_settle(h, 1) >= 0, "mixed_stress phase1 on_commit settle");
+            stats(h, o);
+            CHECK(o[4] >= 1 && o[5] >= 1, "mixed_stress on_commit woke worker runs=%lld wholes=%lld",
+                  (long long)o[4], (long long)o[5]);
+            int32_t f = 0, d = 0;
+            (void)sqn_wal_kick(h, &f, &d);
+            CHECK(sqn_wal_settle(h, 1) == 1, "mixed_stress phase1 worker settled");
+        }
+    }
+    double wall_ms = ms_since(total_t0);
+    stq_finalize(ins);
+    stq_finalize(fg_ins);
+    stq_finalize(sel);
+
+    int32_t f = 0, d = 0;
+    (void)sqn_wal_kick(h, &f, &d);
+    CHECK(sqn_wal_settle(h, 1) == 1, "mixed_stress worker settled");
+    stats(h, o);
+    int64_t want_rows = (int64_t)total_rounds * (bulk_rows + fg_small_n);
+    CHECK(one_int(db, "SELECT count(*) FROM t") == want_rows, "mixed_stress row count");
+    CHECK(text_is(db, "PRAGMA integrity_check", "ok"), "mixed_stress integrity_check");
+    CHECK(o[4] >= 2 && o[5] >= 2 && o[7] == 0 && o[11] >= 1,
+          "mixed_stress worker runs=%lld wholes=%lld fallback=%lld wal_gen=%lld",
+          (long long)o[4], (long long)o[5], (long long)o[7], (long long)o[11]);
+    CHECK(wal_peak_bytes > 0 && wal_peak_bytes <= 64LL * 1024LL * 1024LL,
+          "mixed_stress wal_peak_bytes=%lld out of bounds", (long long)wal_peak_bytes);
+    printf("high_water_mixed_stress: wal_peak_bytes=%lld runs=%lld wholes=%lld wal_gen=%lld hw_waits=%lld hw_wait_us=%lld fg_small_max_ms=%.3f wall_ms=%.3f\n",
+           (long long)wal_peak_bytes, (long long)o[4], (long long)o[5], (long long)o[11], (long long)o[10], (long long)o[12],
+           fg_small_max_ms, wall_ms);
+    close_core(db, h);
+    rm_db(path);
+}
+
 int main(int argc, char **argv) {
     g_self = argv[0];
     if (argc == 3 && strcmp(argv[1], "--child-read") == 0) return child_read(argv[2]);
@@ -906,6 +991,7 @@ int main(int argc, char **argv) {
     test_high_water_two(tdir);
     test_high_water_caps_and_owed(tdir);
     test_high_water_covered(tdir);
+    test_high_water_mixed_stress(tdir);
     sqn_wal_shutdown();
     CHECK(sqn_wal_settle(1, 0) == -1, "nothing attached after");
     rmdir(tdir);
