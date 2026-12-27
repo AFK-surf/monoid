@@ -1504,3 +1504,97 @@ test "first_station_steps_node with cloud places default way above L4ES on web, 
     panic("phone order mismatch: reuse=" + phone_reuse_y.to_string() + " cmd=" + phone_cmd_y.to_string() + " desk=" + phone_desk_y.to_string() + " cloud=" + phone_cloud_y.to_string())
   }
 }
+
+///|
+test "FB-287 full_capped: waiting shows code, note and other ways; asking locks to tasks-only; manual hides mode switch" {
+  bind_joinable_read()
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws-cap", name: "Cap WS", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let empty_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let ws_read = signals::computed(fn(_) { Read::{ value: Some(obj([("role", str("owner"))])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let pairing = signals::signal(obj([
+    ("stage", str("waiting")),
+    ("tasks", codec::Json::True),
+    ("fullCapped", codec::Json::True),
+    ("code", str("K7M-4X2")),
+    ("install", str("curl https://still.fail/i | sh -s K7M-4X2")),
+    ("installWindows", str("")),
+    ("installDocker", str("")),
+  ]))
+  let join_read = signals::computed(fn(_) {
+    Read::{
+      value: Some(obj([
+        ("offered", codec::Json::False),
+        ("loading", codec::Json::False),
+        ("items", codec::Json::Array([])),
+        ("pairing", pairing.get()),
+      ])),
+      error: Option::None,
+      version: 1,
+    }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let confirms : Array[codec::Json] = []
+  let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let core = Core::{
+    ..base,
+    topic: fn(name, _) {
+      match name {
+        "workspace" => ws_read
+        "joinable" => join_read
+        _ => empty_read
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "station.pairConfirm" { confirms.push(params) }
+      done(Ok(obj([("code", str("K7M-4X2")), ("tasks", codec::Json::True), ("fullCapped", codec::Json::True)])))
+    },
+  }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    sf::presented_nodes(root, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  open_add_station(core, here, ["st1", "st2"])
+  t.run_for(ui::move_most_ms)
+
+  // 1. Waiting stage shows pairing command, pairFullCappedNote, and 其他方式 (not stuck on error).
+  let capped_note = tr("android-settings.station.pairFullCappedNote")
+  let ways_label = tr("android-settings.station.ways")
+  if t.find("curl https://still.fail/i | sh -s K7M-4X2") is None { panic("full_capped waiting must show pairing command") }
+  if t.find(capped_note) is None { panic("full_capped waiting must show pairFullCappedNote") }
+  if t.find(ways_label) is None { panic("full_capped waiting must show ways link") }
+  if t.find(tr("android-settings.station.pairAgain")) is Some(_) { panic("full_capped waiting must not be stuck on error/over") }
+
+  // 2. Switching to 其他方式 -> 无人值守安装 passes full_capped=true and hides modeFull segmented switch.
+  t.tap_text(ways_label)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
+  if t.find(capped_note) is None { panic("manual step must show pairFullCappedNote when full_capped") }
+  if t.find(tr("android-settings.station.modeFull")) is Some(_) { panic("manual step must hide modeFull switch when full_capped") }
+
+  // 3. Re-open directly into asking stage with full_capped=true: static modeTasks, no modeFull button, confirm sends tasks=true.
+  sf::presenters_reset()
+  pairing.set(obj([
+    ("stage", str("asking")),
+    ("tasks", codec::Json::True),
+    ("fullCapped", codec::Json::True),
+    ("host", str("studio")),
+    ("os", str("macOS 26.1")),
+    ("about", str("Apple M4 Pro, 48 GB")),
+    ("user", str("lin")),
+    ("name", str("studio")),
+  ]))
+  let t2 = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    sf::presented_nodes(root, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  open_add_station(core, here, ["st1", "st2"])
+  t2.run_for(ui::move_most_ms)
+  if t2.find(tr("android-settings.station.modeTasks")) is None { panic("asking full_capped must show static modeTasks") }
+  if t2.find(capped_note) is None { panic("asking full_capped must show pairFullCappedNote") }
+  if t2.find(tr("android-settings.station.modeFull")) is Some(_) { panic("asking full_capped must not show modeFull option") }
+  t2.click(.Button, label=tr("android-settings.station.pairConfirm"))
+  t2.run_for(ui::move_most_ms)
+  if confirms.length() != 1 || field(Some(confirms[0]), "tasks") != Some(codec::Json::True) {
+    panic("confirming full_capped asking must send tasks=true, got " + confirms.length().to_string())
+  }
+}

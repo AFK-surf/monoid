@@ -633,6 +633,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["installStep", opt("String"), { doc: "What the installer there last said of itself, until the station is up: installing | waiting (for another\ninstaller there) | failed | done | over (no more is heard of it). A hint: `stage` alone says where the pairing is." }],
     ["installWhy", opt("String"), { doc: "Why it `failed`: network | unwritable | busy | other." }],
     ["unsigned", opt("bool"), { doc: "The workspace is in safe mode and this device signs no station into it: it joins, and an owner protects it." }],
+    ["fullCapped", opt("bool"), { doc: "Full stations reached the plan limit, so pairing fell back to tasks-only." }],
   ], { doc: "A station being added by a code of six characters (`joinable`'s `pairing`)." }),
   JoinableLockSource: struct([
     ["id", "String", { doc: "Workspace ID with security mode on that blocks adding this station." }],

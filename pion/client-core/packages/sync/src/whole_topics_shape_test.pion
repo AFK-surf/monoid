@@ -339,6 +339,7 @@ test "a workspace's joinable stations and pairing as sent are JoinableView: empt
     host: Some("studio"), os: Some("macOS"), about: Some("M4"), user: Some("lin"),
     name: Some("studio"), station: Some("st3"), wrong: Some(true), error: Some("e"),
     install_step: Some("failed"), install_why: Some("network"), unsigned: Some(true),
+    full_capped: Some(true),
   }
   sent(core_bus::TypedJoinableView::{ offered: true, loading: false, items: core_bus::Rows::of([item]), pairing: Some(pairing) }, "full", true)
   sent(core_bus::TypedJoinableView::{ offered: true, loading: false, items: core_bus::Rows::of([rig]), pairing: None }, "rig", false)

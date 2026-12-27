@@ -56,6 +56,7 @@ struct StationPairing {
   sub : String
   ws : String
   mut tasks : Bool
+  mut full_capped : Bool
   /// This machine's own, its code given to the installer run here.
   here : Bool
   secret : String
@@ -229,6 +230,7 @@ fn ClientCore::station_pair_value(self : ClientCore, ws : String) -> Option[core
     error: ne(p.error), install_step, install_why,
     // (in safe mode, on a device that signs for no station: said before a machine is asked to come)
     unsigned: if self.vault_safe(ws) && !self.station_pair_signs(p) { Some(true) } else { None },
+    full_capped: if p.full_capped { Some(true) } else { None },
   })
 }
 
@@ -266,9 +268,16 @@ fn ClientCore::call_station_pair(self : ClientCore, id : Int64, name : String, p
     "station.pair" => {
       let tasks = present::cj_true(params, "tasks")
       let here = present::cj_true(params, "here")
-      self.station_pair_begin(ws, tasks, here, rig_text(params, "name", true), rig_text(params, "holder", true), fn(r : Result[String, protocol::CoreError]) -> Unit {
+      self.station_pair_begin(ws, tasks, here, rig_text(params, "name", true), rig_text(params, "holder", true), fn(r : Result[(String, Bool, Bool), protocol::CoreError]) -> Unit {
         match r {
-          Ok(code) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("code", base_codec::json_str(code))]), None))
+          Ok((code, paired_tasks, full_capped)) => {
+            let fields : Array[(String, base_codec::Json)] = [
+              ("code", base_codec::json_str(code)),
+              ("tasks", base_codec::json_bool(paired_tasks)),
+              ("fullCapped", base_codec::json_bool(full_capped)),
+            ]
+            self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj(fields), None))
+          }
           Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
         }
       })
@@ -280,9 +289,18 @@ fn ClientCore::call_station_pair(self : ClientCore, id : Int64, name : String, p
         // (called what the person typed, where they changed it)
         let typed = rig_text(params, "name", true)
         if typed.length() > 0 && typed != p.name { p.name = station_pair_name(typed, self.station_pair_names(p)) }
-        // (what it is for, theirs to say as they see it: one that only runs tasks, or a whole station)
+        // (what it is for, theirs to say as they see it: one that only runs tasks, or a whole station;
+        // once full stations are capped, never switch back to full)
         match base_codec::json_get(params, "tasks") {
-          Some(base_codec::Json::Bool(t)) => p.tasks = t
+          Some(base_codec::Json::Bool(t)) => {
+            if p.full_capped && !t {
+              return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+                code: "too_many_stations",
+                message: i18n::tr(self.lang, "core-misc.cloud.too_many_stations"),
+              }))
+            }
+            p.tasks = t
+          }
           _ => ()
         }
         self.station_pair_confirm(p, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
@@ -310,20 +328,20 @@ fn ClientCore::call_station_pair(self : ClientCore, id : Int64, name : String, p
 
 /// A code asked for: the mailbox opened, the secret made here; answered with the code. One another window shows of the
 /// workspace is taken as it is; else one before it is ended.
-fn ClientCore::station_pair_begin(self : ClientCore, ws : String, tasks : Bool, here : Bool, name : String, holder : String, k : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::station_pair_begin(self : ClientCore, ws : String, tasks : Bool, here : Bool, name : String, holder : String, k : (Result[(String, Bool, Bool), protocol::CoreError]) -> Unit) -> Unit {
   let holders : Map[String, Bool] = Map::new()
   match if here { self.station_pair.local } else { self.station_pair.shown.get(ws) } {
     Some(p) => {
       if !here && self.station_pair_stands(p) {
         for h in p.holders.keys() { holders.set(h, true) }
         let goes_on = match p.stage {
-          StationPairStage::Waiting | StationPairStage::Arrived | StationPairStage::Asking => p.tasks == tasks
+          StationPairStage::Waiting | StationPairStage::Arrived | StationPairStage::Asking => p.tasks == tasks || (!tasks && p.full_capped)
           StationPairStage::Joining => true
           _ => false
         }
         if goes_on {
           p.holders.set(holder, true)
-          k(Ok(pair::station_code_shown(p.slot, p.secret)))
+          k(Ok((pair::station_code_shown(p.slot, p.secret), p.tasks, p.full_capped)))
           return
         }
       }
@@ -346,6 +364,7 @@ fn ClientCore::station_pair_begin(self : ClientCore, ws : String, tasks : Bool, 
     sub: self.membership.effective_sub(),
     ws,
     tasks,
+    full_capped: false,
     here,
     secret: pair::station_secret(random),
     stage: StationPairStage::Making,
@@ -395,9 +414,39 @@ fn ClientCore::station_pair_begin(self : ClientCore, ws : String, tasks : Bool, 
           p.install_docker = j_str(v, "installDocker")
           p.stage = StationPairStage::Waiting
           self.station_pair_touch(p)
-          k(Ok(pair::station_code_shown(p.slot, p.secret)))
+          k(Ok((pair::station_code_shown(p.slot, p.secret), p.tasks, p.full_capped)))
         }
         Err(e) => {
+          if !here && !tasks && e.code == "too_many_stations" {
+            let rig_body = base_codec::json_obj([("rig", base_codec::json_bool(true)), ("lang", base_codec::json_str(self.lang))])
+            self.station_pair_cloud_k(ws, "POST", "/v1/workspaces/" + present::encode_uri_component(ws) + "/pairings", Some(rig_body), fn(rr : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+              if !self.station_pair_stands(p) {
+                k(Err(gone))
+                return
+              }
+              match rr {
+                Ok(v) => {
+                  p.tasks = true
+                  p.full_capped = true
+                  p.id = j_str(v, "id")
+                  p.install_id = p.id
+                  p.slot = j_str(v, "slot")
+                  p.install = j_str(v, "install")
+                  p.install_windows = j_str(v, "installWindows")
+                  p.install_docker = j_str(v, "installDocker")
+                  p.stage = StationPairStage::Waiting
+                  self.station_pair_touch(p)
+                  k(Ok((pair::station_code_shown(p.slot, p.secret), true, true)))
+                }
+                Err(re) => {
+                  let shown_err = if re.code == "too_many_rigs" { e } else { re }
+                  self.station_pair_failed(p, if shown_err.code == "not_found" { "" } else { shown_err.message })
+                  k(Err(shown_err))
+                }
+              }
+            })
+            return
+          }
           // (a cloud from before codes: its "not found" says nothing to a person; the asker, told the code, has the words)
           self.station_pair_failed(p, if e.code == "not_found" { "" } else { e.message })
           k(Err(e))
