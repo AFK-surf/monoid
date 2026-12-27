@@ -87,6 +87,11 @@ pub fn GateSql::open(path : String) -> Result[GateSql, String] {
     Ok(d) => d
     Err(e) => return Err("open " + path + ": " + e.message)
   }
+  // (as every app's connection: a plan is chosen without the parameters' values, and a kept statement compiled once)
+  if !db.set_qpsg(true) {
+    let _ = db.close()
+    return Err("open " + path + ": no planner stability guarantee")
+  }
   Ok(GateSql::{
     db,
     stmts: Map::new(),

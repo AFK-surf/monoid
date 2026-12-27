@@ -1,0 +1,604 @@
+// v2 regression tests for `history_sidecar` addressing P0/P1/P2 review invariants:
+// 1. Seal fast-path does 0 full `PRAGMA integrity_check`; unsealed untrusted DB returns `not_verified`
+//    with baseline parity and wakes builder.
+// 2. Interrupted cold build: `fg_writes > 0` keeps writer open; low-disk/stop preserves unpublished
+//    generation; simulated restart resumes same generation with hottest session and 0 orphan gens.
+// 3. Empty urgent queue + deleted or suspect published gen auto-rotates to the next generation.
+// 4. Zero-write Writer open/close preserves `.seal` with `seal_count == 0` and `skip_seal_count == 1`.
+// 5. Reader holding read snapshot during `write_seal()` retries on busy without rotating and seals
+//    once released.
+// 6. Path separator consistency (`"/"`) between builder scan and search side.
+// 7. >4 MiB indexed file appended in-place (same inode) keeps 0-FN parity and enqueues >64 KiB tail.
+// 8. Live cancellation (`stop_fn`) and `Db::stop_on` (`opened` callback) interrupt cleanly.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "locate"
+import "nodepath"
+import "sql_db"
+import "station_sys"
+
+fn rhsv2_copy_new_inode(src : String, dst : String) -> Unit {
+  let data = match station_sys::read_file_strict(src) {
+    Ok(b) => b
+    Err(_) => panic("read_file_strict failed for " + src)
+  }
+  debug_assert(station_sys::write_file_atomic(dst, data), "write_file_atomic failed for " + dst)
+}
+
+fn rhsv2_count_gen_dbs(dir : String) -> Int {
+  let sdir = builders_search::history_sidecar_dir(dir)
+  let names = match station_sys::read_dir(sdir) {
+    Some(ns) => ns
+    None => return 0
+  }
+  let mut cnt = 0
+  for name in names {
+    if builders_search::parse_history_sidecar_gen_filename(name).is_some() {
+      cnt = cnt + 1
+    }
+  }
+  cnt
+}
+
+test "read_index_history_sidecar_v2: seal fast path does zero full verify; unsealed untrusted returns not_verified" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  builders_search::clear_history_prefilter_cache()
+  let dir = rhs_tmp("v2seal")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(prof + "/projects/-w-s/rs1.jsonl", rhs_make_line("2026-10-18T08:00:00Z", "seal_fast_needle_314"))
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'rs1','W');",
+    ).is_ok(),
+    "insert session",
+  )
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let wall = host_shim::wall_ms() + 10000L
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+  let seal_path = builders_search::history_sidecar_seal_path(dir, 1L)
+  let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
+  debug_assert(sql_db::file_stat_of(seal_path).is_some(), "seal exists")
+
+  // 1a. Sealed DB + fresh SearchReadConn: 0 full integrity_check calls.
+  let fv_before = builders_search::history_sidecar_full_verify_count()
+  let rc1 = host_upkeep::SearchReadConn::new()
+  let (base_raw, _, _) = rhs_run_search(db, dir, "seal_fast_needle_314", None, wall, w)
+  let (got_raw, status1, hs1) = rhs_run_search(db, dir, "seal_fast_needle_314", Some(rc1), wall, w)
+  let fv_after = builders_search::history_sidecar_full_verify_count()
+  rhs_assert_parity("v2_sealed_fast", got_raw, base_raw)
+  debug_assert(status1 == "ok", "sealed fast path status ok, got " + status1)
+  debug_assert(rhs_hs_num(hs1, "hsHandled") >= 1L, "sealed fast path handled")
+  debug_assert(fv_after == fv_before, "sealed fresh reader MUST run 0 full integrity checks")
+  rc1.close()
+
+  // 1a-bis. Reopen Writer on validly sealed gen 1 and close with zero writes: 0 full integrity checks (Point A).
+  let fv_open_before = builders_search::history_sidecar_full_verify_count()
+  let st_reopen = HistorySidecarWorkerState::new()
+  match b.prepare_history_writer(st_reopen, dir, db_path, host_shim::now_ms(), fn() -> Int64 { clock_monotonic_us() }, Some(w), None) {
+    Ok(Some(_)) => ()
+    _ => panic("prepare_history_writer failed on validly sealed gen 1")
+  }
+  match st_reopen.seal_and_close_writer(dir, false, wall, fn() -> Int64 { clock_monotonic_us() }, Some(w), None, "idle") {
+    Ok(()) => ()
+    Err(e) => panic("zero-write seal_and_close_writer failed: " + e)
+  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv_open_before, "valid .seal Writer reopen MUST run 0 full integrity checks")
+
+  // 1b. Replace gen 1 with a fresh inode (untrusted in-process) and delete `.seal`:
+  // fresh SearchReadConn must return `not_verified` with 0 full integrity checks, baseline parity, and wake builder.
+  let tmp_copy = dir + "/gen1_copy.db"
+  rhsv2_copy_new_inode(gen1_path, tmp_copy)
+  let _ = station_sys::unlink(seal_path)
+  let _ = station_sys::unlink(gen1_path + "-wal")
+  let _ = station_sys::unlink(gen1_path + "-shm")
+  rhsv2_copy_new_inode(tmp_copy, gen1_path)
+  let _ = station_sys::unlink(tmp_copy)
+
+  let fv_before2 = builders_search::history_sidecar_full_verify_count()
+  let rc2 = host_upkeep::SearchReadConn::new()
+  let (got_unverified, status2, _) = rhs_run_search(db, dir, "seal_fast_needle_314", Some(rc2), wall, w)
+  let fv_after2 = builders_search::history_sidecar_full_verify_count()
+  rhs_assert_parity("v2_unverified", got_unverified, base_raw)
+  debug_assert(status2 == "fallback:not_verified", "unsealed untrusted DB must report fallback:not_verified, got " + status2)
+  debug_assert(rc2.history_sidecar_needs_build, "not_verified must wake builder")
+  debug_assert(fv_after2 == fv_before2, "unverified search path MUST run 0 full integrity checks")
+  rc2.close()
+
+  // 1c. Steady-state `not_verified` self-heal (Point B): stepping ReadIndexBuilder to idle verifies
+  // and re-seals gen 1 in-place without rotating; next SearchReadConn returns `ok` with full parity.
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "not_verified healed in-place on gen 1")
+  debug_assert(sql_db::file_stat_of(seal_path).is_some(), "seal restored after not_verified self-heal")
+  let rc3 = host_upkeep::SearchReadConn::new()
+  let (got_healed, status3, hs3) = rhs_run_search(db, dir, "seal_fast_needle_314", Some(rc3), wall, w)
+  rhs_assert_parity("v2_healed", got_healed, base_raw)
+  debug_assert(status3 == "ok", "healed gen 1 must report ok, got " + status3)
+  debug_assert(rhs_hs_num(hs3, "hsHandled") >= 1L, "healed gen 1 handled by sidecar")
+  rc3.close()
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "read_index_history_sidecar_v2: interrupted cold build preserves gen, fg_writes keeps open, restart resumes with 0 orphans" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("v2cold")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(prof + "/projects/-w-s/hot.jsonl", rhs_make_line("2026-10-18T08:02:00Z", "cold_hot_needle_901"))
+  rhs_write(prof + "/projects/-w-s/mid.jsonl", rhs_make_line("2026-10-18T08:01:00Z", "cold_mid_needle_902"))
+  rhs_write(prof + "/projects/-w-s/old.jsonl", rhs_make_line("2026-10-18T08:00:00Z", "cold_old_needle_903"))
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s_hot','ember','t','claude','cc','/w/s','t1',1,30,'hot','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s_mid','ember','t','claude','cc','/w/s','t2',1,20,'mid','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s_old','ember','t','claude','cc','/w/s','t3',1,10,'old','W');",
+    ).is_ok(),
+    "seed 3 sessions",
+  )
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  b.enqueue_keys([KEY_HISTORY_SIDECAR])
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let log_fn = Some(fn(m : String) -> Unit { logs.push(m) })
+  let wall = host_shim::wall_ms() + 10000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+
+  // Step until the first (hottest) file is indexed and writer is open.
+  let mut stepped = false
+  for _ in 0..<10 {
+    match b.step_history_sidecar(Some(db), st, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn) {
+      Ok(false) => if st.cnt_indexed >= 1 { stepped = true; break }
+      _ => panic("unexpected step during cold start")
+    }
+  }
+  debug_assert(stepped && st.writer.is_some() && !st.scan_done, "cold build mid-flight")
+  debug_assert(st.active_gen == 1L && st.active_is_new, "gen 1 active and unpublished")
+  debug_assert(builders_search::read_history_sidecar_current(dir).is_none(), "not yet published")
+
+  // fg_writes > 0 keeps writer open and yields.
+  b.fg_writes.store(1)
+  debug_assert(b.history_sidecar_keep_open_on_idle(), "fg_writes must keep writer open while pending")
+  match b.step_history_sidecar(Some(db), st, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn) {
+    Ok(false) => ()
+    _ => panic("fg_writes should yield Ok(false)")
+  }
+  debug_assert(st.writer.is_some(), "writer remains open across fg_writes yield")
+  b.fg_writes.store(0)
+
+  // Low-disk interruption closes writer handle but preserves unpublished active_gen & scan cursor.
+  st.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w), log_fn=log_fn, reason="low_disk")
+  debug_assert(st.writer.is_none(), "writer closed on low_disk")
+  debug_assert(st.active_gen == 1L && st.active_is_new && !st.scan_done, "unpublished gen preserved on interruption")
+
+  // Simulated restart: fresh worker state picks up unpublished history-v1-1.db and completes scan with 0 orphans.
+  let st_restart = HistorySidecarWorkerState::new()
+  rhs_run_builder_to_idle(b, db, st_restart, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "restart resumed and published gen 1")
+  debug_assert(rhsv2_count_gen_dbs(dir) == 1, "zero orphan generations after restart")
+
+  let rc = host_upkeep::SearchReadConn::new()
+  for q in ["cold_hot_needle_901", "cold_mid_needle_902", "cold_old_needle_903"] {
+    let (base_raw, _, _) = rhs_run_search(db, dir, q, None, wall, w)
+    let (got_raw, status, _) = rhs_run_search(db, dir, q, Some(rc), wall, w)
+    rhs_assert_parity("v2_cold_" + q, got_raw, base_raw)
+    debug_assert(status == "ok", "resumed gen 1 serves " + q)
+  }
+  rc.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "read_index_history_sidecar_v2: empty urgent queue auto-rotates deleted or suspect gen; zero-write preserves seal" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("v2rot")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(prof + "/projects/-w-s/rs1.jsonl", rhs_make_line("2026-10-18T08:00:00Z", "rot_needle_505"))
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'rs1','W');",
+    ).is_ok(),
+    "insert session",
+  )
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let wall = host_shim::wall_ms() + 10000L
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+
+  // 4. Zero-write Writer open + close preserves `.seal` with seal_count == 0 and skip_seal_count == 1.
+  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  let stat_before = sql_db::file_stat_of(seal1)
+  debug_assert(stat_before.is_some(), "seal1 exists")
+  let st_noop = HistorySidecarWorkerState::new()
+  match st_noop.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }) {
+    Ok(_) => ()
+    Err(e) => panic("zero-write open failed: " + e)
+  }
+  match st_noop.seal_and_close_writer(dir, false, wall, fn() -> Int64 { clock_monotonic_us() }, Some(w), None, "idle") {
+    Ok(()) => ()
+    Err(e) => panic("zero-write close failed: " + e)
+  }
+  debug_assert(st_noop.seal_count == 0, "zero-write close must NOT rewrite seal")
+  debug_assert(st_noop.skip_seal_count == 1, "zero-write close must skip seal cleanly")
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "seal1 must still exist after zero-write close")
+
+  // 3a. Empty urgent queue + deleted gen 1 DB -> auto-rotates to gen 2.
+  builders_search::clear_history_sidecar_urgent_queue()
+  let _ = station_sys::unlink(builders_search::history_sidecar_db_path(dir, 1L))
+  let _ = station_sys::unlink(seal1)
+  rhs_run_builder_to_idle(b, db, st, w, wall + 5000L, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(2L), "deleted gen 1 auto-rotated to gen 2")
+
+  // 3b. Empty urgent queue + suspect gen 2 -> auto-rotates to gen 3.
+  builders_search::clear_history_sidecar_urgent_queue()
+  let gen2_path = builders_search::history_sidecar_db_path(dir, 2L)
+  let gen2_fid = sql_db::file_id_of(gen2_path).unwrap_or("")
+  builders_search::mark_sidecar_suspect(gen2_path, gen2_fid)
+  rhs_run_builder_to_idle(b, db, st, w, wall + 10000L, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(3L), "suspect gen 2 auto-rotated to gen 3")
+  debug_assert(rhsv2_count_gen_dbs(dir) == 1, "only gen 3 remains")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "read_index_history_sidecar_v2: reader snapshot makes write_seal busy retry without rotating" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("v2busy")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(prof + "/projects/-w-s/rs1.jsonl", rhs_make_line("2026-10-18T08:00:00Z", "busy_seal_a"))
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'rs1','W');",
+    ).is_ok(),
+    "insert session",
+  )
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let wall = host_shim::wall_ms() + 10000L
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
+
+  // Open a raw reader connection and hold an older WAL snapshot while writer commits rs2.
+  let holder = match sql_db::Db::attach_isolated(gen1_path, wait_ms=50) {
+    Ok(d) => d
+    Err(e) => panic("holder attach: " + e.message)
+  }
+  holder.set_no_ckpt_on_close(true)
+  debug_assert(holder.exec("BEGIN;").is_ok(), "holder begin")
+  let _ = holder.all("SELECT count(*) FROM sqlite_master;", [])
+
+  // Commit a second file through st so WAL has a frame newer than holder's snapshot.
+  let rs2 = prof + "/projects/-w-s/rs2.jsonl"
+  rhs_write(rs2, rhs_make_line("2026-10-18T08:01:00Z", "busy_seal_b"))
+  let wr = match st.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }) {
+    Ok(x) => x
+    Err(e) => panic("reopen writer: " + e)
+  }
+  match b.index_one_history_sidecar_file(wr, st, dir, rs2, "claude", host_shim::now_ms(), wall, Some(w), None, "urgent") {
+    Ok(true) => ()
+    _ => panic("index rs2 failed")
+  }
+
+  // Seal attempt while reader holds snapshot must return busy without closing writer or rotating.
+  match st.seal_and_close_writer(dir, false, wall, fn() -> Int64 { clock_monotonic_us() }, Some(w), None, "idle") {
+    Err(e) => debug_assert(is_history_seal_busy_msg(e), "expected seal busy error, got " + e)
+    Ok(()) => panic("expected seal busy while reader holds older WAL snapshot")
+  }
+  debug_assert(st.writer.is_some(), "writer must remain open on seal busy")
+  debug_assert(st.active_gen == 1L, "active_gen must remain 1 (no rotation)")
+
+  // Release snapshot and retry seal -> succeeds cleanly on gen 1.
+  let _ = holder.exec("COMMIT;")
+  holder.close()
+  match st.seal_and_close_writer(dir, false, wall, fn() -> Int64 { clock_monotonic_us() }, Some(w), None, "idle") {
+    Ok(()) => ()
+    Err(e) => panic("seal retry after release failed: " + e)
+  }
+  debug_assert(st.writer.is_none(), "writer closed after seal retry")
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "still on gen 1")
+  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_seal_path(dir, 1L)).is_some(), "seal exists")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "read_index_history_sidecar_v2: path separator matches search side, >4MiB in-place append parity, and live cancel/stop_on" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("v2misc")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let client = builders_core::ShellClient::new()
+
+  // 6. Path separator consistency (`"/"`).
+  let resolved_rel = history_resolve_profile_home(dir, "prof")
+  let expected_rel = nodepath::join("/", [dir, "prof"])
+  debug_assert(resolved_rel == expected_rel, "builder profile join must match nodepath '/' join")
+  let resolved_abs = history_resolve_profile_home(dir, prof)
+  debug_assert(resolved_abs == prof, "absolute '/' profile preserved")
+  let big_path = prof + "/projects/-w-s/big.jsonl"
+  let sb = StringBuilder::new()
+  let filler = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_fill_"
+  for _ in 0..<64000 { sb.write_string(filler) }
+  rhs_write(big_path, rhs_make_line("2026-10-18T08:00:00Z", sb.to_string()))
+  let big_size = match sql_db::file_stat_of(big_path) {
+    Some(s) => s.1
+    None => 0L
+  }
+  debug_assert(big_size > 4194304L, "big.jsonl > 4 MiB")
+  let search_finder = locate::Finder::new(client, "/", cache_dirs=true)
+  let scan_finder = make_history_scan_finder()
+  let src = locate::Source::{ id: "big", runtime: "claude", profile: Some("cc") }
+  let (sf2, _) = search_finder.sources(dir, [("cc", prof)], [src], ["/w/s"], anywhere=true)
+  let (cf2, _) = scan_finder.sources(dir, [("cc", prof)], [src], ["/w/s"], anywhere=true)
+  debug_assert(sf2.length() == 1 && cf2.length() == 1 && sf2[0].0 == cf2[0].0, "builder and search paths must match byte-for-byte")
+
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'big','W');",
+    ).is_ok(),
+    "insert session",
+  )
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let wall = host_shim::wall_ms() + 10000L
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+
+  // 7. >4 MiB file appended in-place (same inode!) with >64 KiB tail -> 0-FN parity & urgent enqueue.
+  let pad_tail = StringBuilder::new()
+  for _ in 0..<1100 { pad_tail.write_string(filler) }
+  pad_tail.write_string(" BIG_INPLACE_TAIL_777")
+  rhs_append_inplace(client, big_path, rhs_make_line("2026-10-18T08:05:00Z", pad_tail.to_string()))
+  builders_search::clear_history_sidecar_urgent_queue()
+  let rc = host_upkeep::SearchReadConn::new()
+  let (base_big, _, _) = rhs_run_search(db, dir, "BIG_INPLACE_TAIL_777", None, wall, w)
+  let (got_big, status_big, hs_big) = rhs_run_search(db, dir, "BIG_INPLACE_TAIL_777", Some(rc), wall, w)
+  rhs_assert_parity("v2_big_inplace_append", got_big, base_big)
+  debug_assert(status_big == "ok", "big in-place append keeps status ok, got " + status_big)
+  debug_assert(rhs_hs_num(hs_big, "hsZstFrames") == 0L, "no zst decompression")
+  debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, ">64 KiB append tail enqueued urgently")
+
+  // 8a. `open_fast` respects `opened` callback (`Db::stop_on`).
+  let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
+  match builders_search::HistorySidecarReader::open_fast(
+    gen1_path,
+    wall_ms=wall,
+    opened=Some(fn(_d : sql_db::Db) -> Bool { false }),
+  ) {
+    Ok(r) => { r.close(); panic("open_fast must fail when opened callback returns false") }
+    Err(_) => ()
+  }
+
+  // 8b. P1-B: Mid-step cancellation via `stop_fn` across QueryStage::History (step 1 runs with stop_fn=false,
+  // step 2+ flips stop_fn=true while reading a large unindexed file) aborts before reading the whole file.
+  let cancel_path = prof + "/projects/-w-s/huge_cancel.jsonl"
+  let big_sb = StringBuilder::new()
+  let big_line = rhs_make_line("2026-10-18T08:06:00Z", "cancel_filler_payload_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
+  for _ in 0..<24000 { big_sb.write_string(big_line) }
+  rhs_write(cancel_path, big_sb.to_string())
+  let cancel_file_size = match sql_db::file_stat_of(cancel_path) {
+    Some(s) => s.1
+    None => 0L
+  }
+  debug_assert(cancel_file_size > 2097152L, "huge_cancel.jsonl > 2 MiB")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s_cancel','ember','t','claude','cc','/w/s','tok_c',1,50,'huge_cancel','W_CANCEL');",
+    ).is_ok(),
+    "insert cancel session",
+  )
+  let q_told = match base_codec::json_parse("{\"query\":\"cancel_filler_payload\",\"kinds\":[\"history\"],\"limit\":20,\"asker\":{\"workspace\":\"W_CANCEL\",\"home\":false,\"scopes\":[\"write\"]}}") {
+    Ok(j) => j
+    Err(e) => panic("parse q_told: " + e)
+  }
+  let aq = builders_search::ActiveQuery::new(
+    base_codec::json_str("q_cancel"),
+    dir,
+    "/",
+    q_told,
+    ["cancel_filler_payload"],
+    Some(host_shim::now_ms() + 10000L),
+    world=Some(w),
+    wall_override=Some(fn() -> Int64 { wall }),
+  )
+  let cancel_finder = locate::Finder::new(client, "/", cache_dirs=true)
+  let cancel_map : Map[String, Bool] = Map::new()
+  let stop_calls = [0]
+  let cancel_active = [false]
+  let stop_cb = Some(fn() -> Bool {
+    stop_calls[0] = stop_calls[0] + 1
+    if cancel_active[0] && stop_calls[0] >= 3 {
+      return true
+    }
+    false
+  })
+  // Step 1 transitions Reading -> History (stop_fn returns false during step 1).
+  let mut step_count = 0
+  let mut stopped_early = false
+  for _ in 0..<64 {
+    step_count = step_count + 1
+    if step_count >= 2 {
+      cancel_active[0] = true
+    }
+    match aq.step(db, client, cancel_finder, cancel_map, stop_fn=stop_cb) {
+      builders_search::QueryStepResult::Yielded => ()
+      builders_search::QueryStepResult::Done(_) => {
+        stopped_early = true
+        break
+      }
+      builders_search::QueryStepResult::Failed(_) => {
+        stopped_early = true
+        break
+      }
+    }
+  }
+  aq.cleanup(client)
+  debug_assert(stopped_early && stop_calls[0] >= 3, "mid-step stop_fn must fire during step 2+ history scan")
+  let read_during_cancel = match aq.hist_stats() {
+    Some(hs) => hs.collect_bytes
+    None => -1L
+  }
+  debug_assert(read_during_cancel >= 0L && read_during_cancel < cancel_file_size, "mid-step cancel must abort before reading entire file: read=" + read_during_cancel.to_string() + " size=" + cancel_file_size.to_string())
+
+  rc.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "read_index_history_sidecar_v3: multi-file hbf Absent does not skip escaped tail (<1MiB and >1MiB), and empty station rescans" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+  let dir = rhs_tmp("v3p1a")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let (db_path, db) = rhs_open_db(dir)
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let wall = host_shim::wall_ms() + 10000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+
+  // P2-4: Empty station logs `empty` once, does NOT block rescan when a session appears later.
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir).is_none(), "empty station publishes no gen")
+
+  // Build indexed first file containing literal token `mcp__sf-garden__issue_get`.
+  let f_first = prof + "/projects/-w-s/first.jsonl"
+  rhs_write(f_first, rhs_make_line("2026-10-18T08:00:00Z", "prior hit mcp__sf-garden__issue_get"))
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s_mf','ember','t','claude','cc','/w/s','tok_mf',1,10,'first','W_MF');",
+    ).is_ok(),
+    "insert s_mf",
+  )
+  // After empty startup, builder must automatically rescan and publish gen 1 without manual reset_scan().
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "empty station must rescan after session insert")
+
+  // P1-A: Test unindexed trailing file with `\u0069` escaped token (raw bytes do NOT contain `mcp__sf-garden__issue_get`)
+  // in BOTH <1 MiB (no v3 block table) and >1 MiB (v3 block table) sizes, with fresh `.hbf` warmed.
+  let escaped_line = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:01:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"escaped tail mcp__sf-garden__\\u0069ssue_get\"}]}}\n"
+  let pad_line = rhs_make_line("2026-10-18T08:00:30Z", "ordinary padding line without target token 0123456789abcdef0123456789abcdef0123456789abcdef")
+
+  // Case A: <1 MiB unindexed trailing file.
+  let f_small = prof + "/projects/-w-s/tail_small.jsonl"
+  rhs_write(f_small, escaped_line)
+  let _ = builders_search::hist_prefilter_warm_file_prod_outcome(f_small, wall_override=wall_fn)
+  debug_assert(
+    db.exec(
+      "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s_mf','first','cc',10,'claude');" +
+      "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s_mf','tail_small','cc',20,'claude');" +
+      "UPDATE sessions SET runtime_session_id='tail_small' WHERE key='s_mf';",
+    ).is_ok(),
+    "switch to tail_small",
+  )
+  let rc = host_upkeep::SearchReadConn::new()
+  builders_search::clear_history_sidecar_urgent_queue()
+  let (base_sm, _, _) = rhs_run_search(db, dir, "mcp__sf-garden__issue_get", None, wall, w, workspace="W_MF")
+  let (got_sm, st_sm, _) = rhs_run_search(db, dir, "mcp__sf-garden__issue_get", Some(rc), wall, w, workspace="W_MF")
+  rhs_assert_parity("v3_p1a_small", got_sm, base_sm)
+  debug_assert(st_sm == "ok", "p1a small status ok, got " + st_sm)
+  debug_assert(rhs_extract_history_hits(got_sm).length() >= 2, "p1a small must find BOTH first.jsonl and escaped tail_small.jsonl")
+
+  // Case B: >1 MiB unindexed trailing file with v3 `.hbf` warmed.
+  let f_large = prof + "/projects/-w-s/tail_large.jsonl"
+  let lsb = StringBuilder::new()
+  for _ in 0..<8000 { lsb.write_string(pad_line) }
+  lsb.write_string(escaped_line)
+  rhs_write(f_large, lsb.to_string())
+  let large_sz = match sql_db::file_stat_of(f_large) {
+    Some(s) => s.1
+    None => 0L
+  }
+  debug_assert(large_sz > 1048576L, "tail_large.jsonl > 1 MiB")
+  let _ = builders_search::hist_prefilter_warm_file_prod_outcome(f_large, wall_override=wall_fn)
+  debug_assert(
+    db.exec(
+      "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s_mf','tail_large','cc',30,'claude');" +
+      "UPDATE sessions SET runtime_session_id='tail_large' WHERE key='s_mf';",
+    ).is_ok(),
+    "switch to tail_large",
+  )
+  builders_search::clear_history_sidecar_urgent_queue()
+  let (base_lg, _, _) = rhs_run_search(db, dir, "mcp__sf-garden__issue_get", None, wall, w, workspace="W_MF")
+  let (got_lg, st_lg, _) = rhs_run_search(db, dir, "mcp__sf-garden__issue_get", Some(rc), wall, w, workspace="W_MF")
+  rhs_assert_parity("v3_p1a_large", got_lg, base_lg)
+  debug_assert(st_lg == "ok", "p1a large status ok, got " + st_lg)
+  debug_assert(rhs_extract_history_hits(got_lg).length() >= 3, "p1a large must find first, tail_small, AND escaped >1MiB tail_large")
+
+  rc.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

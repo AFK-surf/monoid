@@ -72,19 +72,22 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     let start = sh.ran.length()
     let rows = cor_ok(store::chat_opened_summary_active(reader, group))
     let mut counted = false
-    let mut filtered = false
+    let mut probed = false
+    let main_q = sh.ran[sh.ran.length() - 1]
     for i in start..<sh.ran.length() {
       let q = sh.ran[i]
-      if q.contains("FROM chat_counts") { counted = true }
-      if !scan {
-        cor_must(!q.contains("INDEXED BY chat_listed_id"), "small batches use point reads")
-        if q.contains("INDEXED BY chat_named_id") && q.contains("INDEXED BY chat_session") && q.contains("json_each(s.value)") { filtered = true }
-      } else {
-        cor_must(!q.contains("INDEXED BY chat_session"), "large batches avoid archived sessions")
-        if q.contains("INDEXED BY chat_listed_id") && q.contains("c.session <> c.id") && q.contains("MATERIALIZED") { filtered = true }
-      }
+      if q.contains("chat_counts") { counted = true }
+      if q.contains("LIMIT 1 OFFSET") { probed = true }
+    }
+    let filtered = if !scan {
+      cor_must(!main_q.contains("INDEXED BY chat_listed_id"), "small batches use point reads")
+      main_q.contains("INDEXED BY chat_named_id") && main_q.contains("INDEXED BY chat_session") && main_q.contains("json_each(s.value)")
+    } else {
+      cor_must(!main_q.contains("INDEXED BY chat_session"), "large batches avoid archived sessions")
+      main_q.contains("INDEXED BY chat_listed_id") && main_q.contains("c.session <> c.id") && main_q.contains("MATERIALIZED")
     }
     cor_must(counted == (n >= 32), "small batches consult no counts")
+    cor_must(probed == (n >= 32), "dense batches run bounded probe")
     let ran_n = sh.ran.length() - start
     let want_n = if n >= 32 { 2 } else { 1 }
     cor_must(ran_n == want_n, "fused single SQL n=" + n.to_string() + " ran=" + ran_n.to_string())
@@ -100,8 +103,9 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
       }
     }
   }
-  for n in [5, 8, 16, 31, 32, 37, 38, 40, 80, 127, 128, 500] { check(n, n >= 38, false) }
-  for n in [80, 500] { check(n, true, true) }
+  // (1,200 active on ws/a, 500 on ws/b; cap = n * 8 flips at 149 vs 150 for ws/a and at 500 vs 80 for mixed)
+  for n in [5, 8, 16, 31, 32, 128, 149, 150, 500] { check(n, n >= 150, false) }
+  for n in [80, 500] { check(n, n == 500, true) }
   // Finish derived columns inserted on reader so cold_mixed opens with chat_creator verified
   // and measures the real listed MATERIALIZED scan on a fresh cold WAL connection.
   cor_must(!cor_ok(store::derive_chat_step_in(reader, 2000)), "all mixed rows derived")
@@ -149,8 +153,8 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     "json_object('id', 'other-'||i, 'session', 'other', 'title', 'more', 'thread', 1000+i) FROM r"
   ))
   cor_ok(reader.exec("COMMIT"))
-  // (4,105 chats listed: more than 32 a name for 128 names, fewer for 500)
-  for n in [16, 40, 80, 127, 128, 500] { check(n, n > 128, false) }
+  // (4,105 chats listed exceeds n * 8 even at n = 500 (4,000 < 4,105), so all batch sizes use point reads)
+  for n in [16, 40, 80, 127, 128, 500] { check(n, false, false) }
   cor_must(cor_ok(store::chat_listed_active_matches(reader, few)).length() == 5, "dense station point reads")
   cor_chat(reader, "ws/a", "earlier", "s-1", 0, -1.0, "earlier", 6000)
   for i in 8..<16 { few.push(targets[i]) }
@@ -241,4 +245,73 @@ test "chat_opened_summary avoids cold archive pages after listing active chats" 
   sh.dispose()
   let _ = unsafe { po_unlink(path.as_cstr()) }
   cor_must(unsafe { po_rmdir(dir.as_cstr()) } == 0, "removed WAL directory")
+}
+
+test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000 archived at K=600" {
+  let tmp = unsafe { po_getenv("TMPDIR".as_cstr()) }
+  let mut root = if ptr_is_null(tmp) || (unsafe { cstr_to_str(tmp) }) == "" { "/tmp" } else { unsafe { cstr_to_str(tmp) } }
+  while root.ends_with("/") {
+    root = root.slice(0, root.length() - 1)
+  }
+  let template = (root + "/opened-summary-led-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { po_mkdtemp(bytes_data_ptr(template)) }) { panic("mkdtemp") }
+  let dir = unsafe { bytes_from_ptr(bytes_data_ptr(template), template.length() - 1) }.to_string()
+  let path = dir + "/account"
+  let sh = SqliteShell::new(effect::Runtime::new())
+  seed_empty_account_file(path)
+  sh.keep_wal_file("summary-led", path)
+  let db = cor_ok(store::open_account_db(sh.sh, "summary-led")).db
+  let targets : Array[(String, String)] = []
+  cor_ok(db.exec("BEGIN IMMEDIATE"))
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM r WHERE i < 13499) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'chat-0123456789abcdef-'||i, " +
+    "CASE WHEN i%5=0 THEN 's-'||i ELSE 'chat-0123456789abcdef-'||i END, " +
+    "'讨论客户端会话列表的加载速度和历史消息归档策略', i+1, CASE WHEN i < 1500 THEN 0 ELSE 1 END, CAST(i AS REAL), 0, " +
+    "json_object('id', 'chat-0123456789abcdef-'||i, 'session', CASE WHEN i%5=0 THEN 's-'||i ELSE 'chat-0123456789abcdef-'||i END, 'title', '讨论客户端会话列表的加载速度和历史消息归档策略', 'thread', i+1) FROM r"
+  ))
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM r WHERE i < 548) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'led-'||i, 'ls-'||i, 'led', 50000+i, 0, CAST(50000+i AS REAL), 0, " +
+    "json_object('id', 'led-'||i, 'session', 'ls-'||i, 'opener', json_object('led', json('true'))) FROM r"
+  ))
+  for i in 0..<13500 {
+    let id = "chat-0123456789abcdef-" + i.to_string()
+    let session = if i % 5 == 0 { "s-" + i.to_string() } else { id }
+    if i < 10 || (i >= 1500 && i < 13300 && i % 20 == 0) { targets.push(("ws/a", session)) }
+  }
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 14100)), "all rows derived")
+  cor_ok(db.exec("COMMIT"))
+  cor_must(ur_count(db, "SELECT coalesce(sum(n), 0) FROM chat_counts") == 1500, "1500 non-led counted")
+  cor_must(ur_count(db, "SELECT count(*) FROM chat WHERE station='ws/a' AND archived=0") == 2049, "2049 active rows")
+  db.close()
+
+  // Warm listed index (matches the test above) and fully cold connection must both scan and stay <= 60 page misses.
+  let warm = cor_ok(store::open_account_db(sh.sh, "summary-led")).db
+  cor_must(ur_count(warm, "SELECT count(*) FROM chat INDEXED BY chat_listed_id WHERE station='ws/a' AND archived=0") == 2049, "warm listed index")
+  let warm_file = match sh.db_of(warm.id) { Some(d) => d; None => panic("missing warm reader") }
+  let w0 = sh.ran.length()
+  let wm0 = warm_file.cache_misses()
+  let warm_rows = cor_ok(store::chat_opened_summary_active(warm, targets))
+  let warm_misses = warm_file.cache_misses() - wm0
+  let warm_main = sh.ran[sh.ran.length() - 1]
+  warm.close()
+
+  let cold = cor_ok(store::open_account_db(sh.sh, "summary-led")).db
+  let cold_file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing cold reader") }
+  let c0 = sh.ran.length()
+  let cm0 = cold_file.cache_misses()
+  let cold_rows = cor_ok(store::chat_opened_summary_active(cold, targets))
+  let cold_misses = cold_file.cache_misses() - cm0
+  let cold_main = sh.ran[sh.ran.length() - 1]
+  let cold_ran = sh.ran.length() - c0
+  cold.close()
+  sh.dispose()
+  let _ = unsafe { po_unlink(path.as_cstr()) }
+  cor_must(unsafe { po_rmdir(dir.as_cstr()) } == 0, "removed WAL directory")
+  cor_must(targets.length() == 600 && warm_rows.length() == 10 && cold_rows.length() == 10, "ten active chats")
+  cor_must(sh.ran.length() - w0 >= 2 && warm_main.contains("INDEXED BY chat_listed_id") && warm_misses <= 60L, "warm scan misses=" + warm_misses.to_string() + " main=" + warm_main)
+  cor_must(cold_ran == 2 && cold_main.contains("INDEXED BY chat_listed_id") && cold_misses <= 60L, "cold scan misses=" + cold_misses.to_string() + " main=" + cold_main)
 }

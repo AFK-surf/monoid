@@ -70,7 +70,7 @@ Set the shared `World` once before filesystem access in each entry point and tes
 
 - `packages/station_vault`: the vault's store and routes, a grant's rules (`incoming`), an injecting proxy's reading and rewriting of a request (`proxy`), an SSH agent's keys, frames and signatures (`ssh_agent`) and `scrub` (output redactor). The proxy's and the agent's sockets are station-host's `host_vault`'s.
 - `packages/station_rig`: rig grant and revocation policy (`grants`, `role` checks, workspace-scoped authorization over `pion/rules/packages/{form,lock,role}`), the adds and requests a rig keeps, and its command log.
-- `packages/station_hooks_tui`: native replacements for the 3 station `.mjs` helpers: `mcp` stdio JSON-RPC bridge, `repo_rules_hook` AGENTS.md/CLAUDE.md injector, `subagent_hook` guard, `tui_session` interactive driver.
+- `packages/station_hooks_tui`: native replacements for the 4 station `.mjs` helpers: `mcp` stdio JSON-RPC bridge, `repo_rules_hook` AGENTS.md/CLAUDE.md injector, `subagent_hook` guard, `agy_stop_hook` idle-state reporter, `tui_session` interactive driver (`claude-tui.mjs` removed after `ff83056057`; the 3 hook `.mjs` stay as 7-day upgrade compatibility shims).
 - `packages/station_cli`: the 9 station CLI subcommands: `id`, `status`, `lock`, `channel`, `enroll`, `update` (Ed25519 `update_signed`, `SFDELTA1`), `heap`, `admin`, `worktree` (CoW `--detach`/`-b`/`-B`/checkout). Production wiring must supply:
   - a CSPRNG, verbatim-symlink `copy_dir`, and `run_git` (through `station_sys::proc_spawn`, stripping repo-pinning `GIT_*` env vars);
   - `same_cloneable_volume` / `clone_file` / `clone_tree`;

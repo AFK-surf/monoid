@@ -361,7 +361,7 @@ test "vibe_steer: rejected steer (-32601 and accepted=false) emits SteerRejected
   debug_assert(db.exec("INSERT INTO deliveries(thread,n,session) VALUES(1,201,'s-vibe-rej')").is_ok(), "seed delivery")
   let run = Running::{ ..r2_make_run("p1", "t-rej", ["p1"]), steerable: true }
   let mark = InputMark::{ thread: base_codec::json_int(1), n: base_codec::json_int(201), letter: false }
-  run.pending = Some(PendingInput::{ deliveries: [mark], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "t-rej" })
+  run.pending = Some(PendingInput::{ deliveries: [mark], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "t-rej", deferred_marks: [] })
   run.mark_unread_deliveries([mark])
   owner.active.set("s-vibe-rej", run)
   debug_assert(run.has_unread_in(1L) && run.steerable, "precondition: unread and steerable")
@@ -494,7 +494,7 @@ test "vibe_steer: handover preserves vibePendingReads FIFO, prevents old Read cl
   debug_assert(db_ho.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,301,'1700.301','message','person','lin@example.com','msg A',2001); INSERT INTO deliveries(thread,n,session) VALUES(1,301,'s-vibe-ab')").is_ok(), "seed delivery A")
   let run_old = r2_make_run("p1", "t-ab", ["p1"])
   let mark_a = InputMark::{ thread: base_codec::json_int(1), n: base_codec::json_int(301), letter: false }
-  run_old.pending = Some(PendingInput::{ deliveries: [mark_a], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "t-ab" })
+  run_old.pending = Some(PendingInput::{ deliveries: [mark_a], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "t-ab", deferred_marks: [] })
   run_old.mark_unread_deliveries([mark_a])
   owner_old.active.set("s-vibe-ab", run_old)
   let handed_ab : Map[String, String] = Map::new()

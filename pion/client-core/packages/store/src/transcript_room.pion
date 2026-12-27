@@ -200,12 +200,13 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
   if all_same {
     return sql::SqlResult::Ok(())
   }
-  match db.exec("BEGIN IMMEDIATE") {
+  let burst = sql::Burst::new(db)
+  match burst.begin() {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
   let fail = fn(e : shell::ShellError) -> sql::SqlResult[Unit] {
-    let _ = db.exec("ROLLBACK")
+    burst.rollback()
     sql::SqlResult::Err(e)
   }
   match db.exec(log_tables_ddl()) {
@@ -258,10 +259,7 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
       sql::SqlResult::Ok(_) => ()
     }
   }
-  match db.exec("COMMIT") {
-    sql::SqlResult::Err(e) => fail(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-  }
+  burst.commit()
 }
 
 /// The most rows of a log one step of `count_logs_step` reads: each step's work stays bounded (a few milliseconds of the

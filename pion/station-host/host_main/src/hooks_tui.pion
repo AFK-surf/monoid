@@ -1,5 +1,5 @@
-// Production OS I/O adapters for `repo-rules-hook`, `subagent-hook`, and `claude-tui` dispatch
-// over `station_hooks_tui` (1:1 with `station_main/src/hooks_tui_main.pion`).
+// Production OS I/O adapters for `repo-rules-hook`, `subagent-hook`, `agy-stop-hook`, and `claude-tui` dispatch
+// over `station_hooks_tui`.
 
 import "base_codec"
 import "host_shim"
@@ -10,6 +10,7 @@ import "station_sys"
 enum HooksTuiCommand {
   RepoRulesHook
   SubagentHook
+  AgyStopHook
   ClaudeTui
   McpStdio
 }
@@ -20,6 +21,9 @@ fn classify_hooks_tui_command(arg : String) -> Option[HooksTuiCommand] {
   }
   if arg == "subagent-hook" || station_hooks_tui::is_subagent_hook_arg(arg) {
     return Some(HooksTuiCommand::SubagentHook)
+  }
+  if station_hooks_tui::is_agy_stop_hook_arg(arg) {
+    return Some(HooksTuiCommand::AgyStopHook)
   }
   if arg == "claude-tui" || arg == "claude-tui.mjs" {
     return Some(HooksTuiCommand::ClaudeTui)
@@ -283,10 +287,33 @@ fn run_subagent_hook_os(argv : Array[String]) -> Int {
   station_hooks_tui::run_subagent_hook(io, argv)
 }
 
+fn run_agy_stop_hook_os() -> Int {
+  let state_dir = station_sys::env_get("STILLFAIL_AGY_STATE_DIR")
+  let is_win = station_sys::os_name() == "win32"
+  let sep = if is_win { "\\" } else { "/" }
+  if !host_shim::start("", true) {
+    let _ = host_shim::write_stdout("{}".to_bytes())
+    return 0
+  }
+  let io = station_hooks_tui::AgyStopHookIo::{
+    state_dir: state_dir,
+    sep: sep,
+    now_ms: host_shim::wall_ms,
+    read_stdin: hooks_read_stdin_all_started,
+    write_stdout: fn(s : String) -> Unit { let _ = host_shim::write_stdout(s.to_bytes()) },
+    mkdir_p: station_sys::mkdir_p,
+    write_file_atomic: fn(path : String, content : String) -> Bool {
+      station_sys::write_file_atomic(path, content.to_bytes(), sync=false)
+    },
+  }
+  station_hooks_tui::run_agy_stop_hook(io)
+}
+
 fn run_hooks_tui_command(cmd : HooksTuiCommand, argv : Array[String]) -> Int {
   match cmd {
     HooksTuiCommand::RepoRulesHook => run_repo_rules_hook_os()
     HooksTuiCommand::SubagentHook => run_subagent_hook_os(argv)
+    HooksTuiCommand::AgyStopHook => run_agy_stop_hook_os()
     HooksTuiCommand::ClaudeTui => run_claude_tui_os(argv)
     HooksTuiCommand::McpStdio => run_claude_tui_os(argv,mcp_stdio=true)
   }

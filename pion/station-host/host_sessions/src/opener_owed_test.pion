@@ -73,7 +73,7 @@ fn OoStation::heard(self : OoStation, key : String) -> Array[String] {
 }
 
 fn OoStation::reads(self : OoStation, key : String) -> Unit {
-  let pending = PendingInput::{ deliveries: [], notices_upto: self.owner.notices.serial, choices: [], widgets: [], moved: false, newest: "" }
+  let pending = PendingInput::{ deliveries: [], notices_upto: self.owner.notices.serial, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
   debug_assert(commit_pending_input(self.db, self.owner.notices, key, pending, 70000L).is_ok(), "taken")
 }
 

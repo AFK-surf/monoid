@@ -285,6 +285,9 @@ struct Presented {
   gone : () -> Unit
   mut ended : Bool
   mut steps_made : Int
+  // The level that made the choice, while it runs and while it waits for a reply.
+  mut push_from : Option[Int]
+  mut held_from : Option[Int]
   sheet_h : signals::Signal[Double]
   mut stands : Double
   mut stands_now : Option[() -> Double]
@@ -760,6 +763,8 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
     gone: gone,
     ended: false,
     steps_made: 0,
+    push_from: Option::None,
+    held_from: Option::None,
     sheet_h: signals::signal(0.0),
     stands: 0.0,
     stands_now: Option::None,
@@ -1631,18 +1636,43 @@ fn panel_pop(p : Presented) -> Bool {
 }
 
 ///|
-/// Pushes a submenu level onto an `AsPopover` menu `p` in place (same glass container, horizontal slide),
-/// reopening `p` from the `closed_now` state set by choosing the parent item.
-fn menu_push(p : Presented, items : () -> Array[Option[MenuItem]], title : String, gone : () -> Unit, extras? : (Int) -> MenuExtra) -> Unit {
-  let extras = match extras { Some(v2) => v2, None => fn(_) { menu_no_extra } }
+/// A cascade keeps the parent rows live. Replace everything below the row that made the
+/// choice in one change, so a sibling never appears as a child of the old branch.
+fn menu_change(p : Presented, depth : Int, next : Option[MenuLevel]) -> Unit {
+  let more = p.menu_more.untracked()
+  let keep = if depth < 0 { 0 } else { imin(depth, more.length()) }
+  p.steps_made += 1
+  p.held_from = Option::None
+  view::transition(fn() {
+    match collections::ordered_map_get_mapkey(steps_reshaping, p.serial) {
+      Some(f) => f()
+      Option::None => ()
+    }
+    let levels = collections::array_slice_clamp(more, 0, keep)
+    if next is Some(level) { levels.push(level) }
+    p.menu_more.set(levels)
+    if next is Some(_) { presented_told() }
+  })
+  // Callbacks can dismiss the presenter. It must already have let go of these levels.
+  for let mut i = more.length() - 1; i >= keep; i = i - 1 {
+    (more[i].gone)()
+  }
+}
 
+///|
+fn menu_push_level(p : Presented, level : MenuLevel) -> Unit {
   presented_last.v = p.serial
   p.open = true
   p.closed_now = false
   p.ended = false
   p.chosen = false
   p.confirm_said = false
-  p.steps_made += 1
+  menu_change(p, p.push_from.unwrap_or(p.menu_more.untracked().length()), Some(level))
+}
+
+///|
+fn menu_push(p : Presented, items : () -> Array[Option[MenuItem]], title : String, gone : () -> Unit, extras? : (Int) -> MenuExtra) -> Unit {
+  let extras = match extras { Some(v2) => v2, None => fn(_) { menu_no_extra } }
   // (its lines cleaned as menu_clean_items does, each row kept with where it was given: what `extras` says of the
   // k-th given is said of the row it came to)
   let cleaned = fn() -> (Array[Option[MenuItem]], Array[Int]) {
@@ -1671,14 +1701,7 @@ fn menu_push(p : Presented, items : () -> Array[Option[MenuItem]], title : Strin
       _ => menu_no_extra
     }
   }
-  view::transition(fn() {
-    match collections::ordered_map_get_mapkey(steps_reshaping, p.serial) {
-      Some(f) => f()
-      Option::None => ()
-    }
-    p.menu_more.set(({ let out : Array[MenuLevel] = []; let src : Array[MenuLevel] = p.menu_more.untracked(); for e in src { out.push(e) }; out.push(MenuLevel::{ n: p.steps_made, title: title, kind: .MenuItems(fn() { cleaned().0 }, kept_extras), gone: gone }); out }))
-    presented_told()
-  })
+  menu_push_level(p, MenuLevel::{ n: p.steps_made + 1, title: title, kind: .MenuItems(fn() { cleaned().0 }, kept_extras), gone: gone })
 }
 
 ///|
@@ -1686,15 +1709,8 @@ fn menu_push(p : Presented, items : () -> Array[Option[MenuItem]], title : Strin
 fn menu_push_confirm(p : Presented, title : String, words : String, warning : String, action : String, danger : Bool, run : () -> Unit, gone : () -> Unit, facts? : Array[(String, String)]) -> Unit {
   let facts = match facts { Some(x) => x, None => [] }
 
-  presented_last.v = p.serial
-  p.open = true
-  p.closed_now = false
-  p.ended = false
-  p.chosen = false
-  p.confirm_said = false
-  p.steps_made += 1
   let serial = p.serial
-  let level_n = p.steps_made
+  let level_n = p.steps_made + 1
   let confirm : MenuConfirm = MenuConfirm::{
     words: words,
     warning: warning,
@@ -1703,14 +1719,7 @@ fn menu_push_confirm(p : Presented, title : String, words : String, warning : St
     run: fn() { confirm_menu_run(serial, level_n, run) },
     facts: facts,
   }
-  view::transition(fn() {
-    match collections::ordered_map_get_mapkey(steps_reshaping, p.serial) {
-      Some(f) => f()
-      Option::None => ()
-    }
-    p.menu_more.set(({ let out : Array[MenuLevel] = []; let src : Array[MenuLevel] = p.menu_more.untracked(); for x in src { out.push(x) }; out.push(MenuLevel::{ n: level_n, title: title, kind: .MenuConfirmLevel(confirm), gone: gone }); out }))
-    presented_told()
-  })
+  menu_push_level(p, MenuLevel::{ n: level_n, title: title, kind: .MenuConfirmLevel(confirm), gone: gone })
 }
 
 ///|
@@ -1742,21 +1751,30 @@ fn confirm_menu_run(serial : Int, level_n : Int, run : () -> Unit) -> Unit {
 }
 
 ///|
-/// Pops the topmost submenu level from `p` if open and past its first level, running its `gone` callback.
-fn menu_pop(p : Presented) -> Bool {
-  let more = p.menu_more.untracked()
-  guard p.open && more.length() > 0 else { return false }
-  let last = more[more.length() - 1]
+/// Invalidate a pending choice without closing the branch that is still on screen.
+fn menu_cancel_held(p : Presented, depth : Int) -> Bool {
+  guard p.open && p.held_from == Some(depth) else { return false }
+  p.held_from = Option::None
   p.steps_made += 1
-  view::transition(fn() {
-    match collections::ordered_map_get_mapkey(steps_reshaping, p.serial) {
-      Some(f) => f()
-      Option::None => ()
-    }
-    p.menu_more.set(collections::array_slice_clamp(more, 0, more.length() - 1))
-  })
-  (last.gone)()
   true
+}
+
+///|
+/// Clear the descendants of the menu at `depth` (the root is 0).
+fn menu_clear_from(p : Presented, depth : Int) -> Bool {
+  let keep = if depth < 0 { 0 } else { depth }
+  guard p.open else { return false }
+  if keep >= p.menu_more.untracked().length() {
+    // An inline branch can take over before the held choice has opened its first panel.
+    return menu_cancel_held(p, depth)
+  }
+  menu_change(p, keep, Option::None)
+  true
+}
+
+///|
+fn menu_pop(p : Presented) -> Bool {
+  menu_clear_from(p, p.menu_more.untracked().length() - 1)
 }
 
 ///|
@@ -2183,11 +2201,22 @@ fn close_from_serial(serial : Int) -> Unit {
 ///|
 /// What was chosen in the menu presented as `serial` done (`f`), closed for it already: while `f` runs, what it waits
 /// for before it opens what it opens may hold that menu open (choice_held).
-fn chosen_in(serial : Int, f : () -> Unit) -> Unit {
+fn chosen_in(serial : Int, f : () -> Unit, depth? : Int) -> Unit {
   let was = choosing.v
+  // The callback can change the stack. Look up the same presenter again afterwards.
+  let source = fn() { collections::arr_iter(presented_now.v).find_first(fn(p) { p.serial == serial }) }
+  let previous = match source() {
+    Some(p) => {
+      let from = p.push_from
+      p.push_from = depth
+      from
+    }
+    Option::None => Option::None
+  }
   choosing.v = serial
   f()
   choosing.v = was
+  if source() is Some(p) { p.push_from = previous }
 }
 
 ///|
@@ -2196,6 +2225,7 @@ fn chosen_in(serial : Int, f : () -> Unit) -> Unit {
 pub struct ChoiceHeld {
   priv serial : Int
   priv steps_made : Int
+  priv push_depth : Option[Int]
   priv mut on : Bool
 }
 
@@ -2225,8 +2255,13 @@ pub fn choice_held() -> Option[ChoiceHeld] {
       p.closed_now = false
       p.ended = false
       p.chosen = false
+      // A sibling may itself wait. Make the previous reply stale before either one pushes.
+      if p.push_from is Some(_) {
+        p.steps_made += 1
+        p.held_from = p.push_from
+      }
       presented_told()
-      Some(ChoiceHeld::{ serial: p.serial, steps_made: p.steps_made, on: true })
+      Some(ChoiceHeld::{ serial: p.serial, steps_made: p.steps_made, push_depth: p.push_from, on: true })
     }
     _ => Option::None
   }
@@ -2244,7 +2279,7 @@ pub fn ChoiceHeld::answer(self : ChoiceHeld, still_pressed : () -> Bool, go : ()
     closing_together(fn() {
       if still_pressed() && self.still() {
         self.close(chosen=true)
-        chosen_in(self.serial, go)
+        chosen_in(self.serial, go, depth?=self.push_depth)
       } else {
         self.close(chosen=false)
         let_go()
@@ -2280,7 +2315,7 @@ pub fn ChoiceHeld::close_then(self : ChoiceHeld, go : () -> Unit) -> Unit {
   guard self.still() else { return }
   closing_together(fn() {
     self.close(chosen=true)
-    chosen_in(self.serial, go)
+    chosen_in(self.serial, go, depth?=self.push_depth)
   })
 }
 
@@ -2297,6 +2332,7 @@ pub fn ChoiceHeld::close(self : ChoiceHeld, chosen~ : Bool) -> Unit {
     match collections::arr_search_by(presented_now.v, fn(q) { q.serial == self.serial }) {
       Some(i) => {
         let p = presented_now.v[i]
+        p.held_from = Option::None
         p.ended = true
         p.chosen = true
         close_from(i)

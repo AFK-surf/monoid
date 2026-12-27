@@ -139,6 +139,7 @@ test("only the safe suffix can move past a barrier", async () => {
   const { core, log } = await fixture();
   const other = { subscribe: { topic: "other" } };
   for (const value of [
+    { id: 3, call: "migrate", params: { accounts: [] } },
     "", "{", '{"subscribe":', "null", "[]", [other], other, { ...other, id: -1 }, { ...other, id: 0.5 },
     { ...other, id: 2 ** 53 }, { ...other, id: "3" }, { ...other, id: 3, from: null }, { ...other, id: 3, from: -1 },
     { ...other, id: 3, cancel: false }, { ...other, id: 3, unsubscribe: null }, { ...other, id: 3, call: "inbox.keep" },

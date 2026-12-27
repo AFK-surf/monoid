@@ -57,8 +57,8 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
   // Handover 1 (station 1 -> station 2) with open turn, pending notice, and active waiting timer
   let handed1 : Map[String, String] = Map::new()
   handed1.set(key, "turn-orig")
-  let notices1 : Map[String, Array[String]] = Map::new()
-  notices1.set(key, ["steered-before-ho1"])
+  let notices1 : Map[String, Array[HandedNotice]] = Map::new()
+  notices1.set(key, [handed_notice("steered-before-ho1")])
   let waiting1 : Map[String, WaitingTimer] = Map::new()
   waiting1.set(wait_key, WaitingTimer::{ due_mono_ms: 15000L, seconds: 12L })
   let left1 = left_running(db, data, 5000L, [(key, rid, "")], handed1, now_mono=10000L, waiting=Some(waiting1), notices=notices1)
@@ -75,7 +75,7 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
   debug_assert(ho1_turn == "turn-orig", "ho1 snapshot turn id == turn-orig")
   debug_assert(turn_left_under_way(db, key, Some(ho1_turn)) == Some("turn-orig"), "ho1 turn_left_under_way matches turn-orig")
   let ho1_notices = claimed1.notices.get(key).unwrap_or([])
-  debug_assert(ho1_notices == ["steered-before-ho1"], "ho1 preserves notice")
+  debug_assert(handed_notice_texts(ho1_notices) == ["steered-before-ho1"], "ho1 preserves notice")
   let (ho1_wait_ms, ho1_wait_secs) = match claimed1.waiting.get(wait_key) {
     Some(pair) => pair
     None => panic("ho1 snapshot must preserve waiting timer")
@@ -87,10 +87,10 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
   // Handover 2 (station 2 -> station 3) built directly from claimed1's turn ID, notices, and remaining wait
   let handed2 : Map[String, String] = Map::new()
   handed2.set(key, ho1_turn)
-  let next_notices : Array[String] = []
+  let next_notices : Array[HandedNotice] = []
   for n in ho1_notices { next_notices.push(n) }
-  next_notices.push("steered-before-ho2")
-  let notices2 : Map[String, Array[String]] = Map::new()
+  next_notices.push(handed_notice("steered-before-ho2"))
+  let notices2 : Map[String, Array[HandedNotice]] = Map::new()
   notices2.set(key, next_notices)
   let waiting2 : Map[String, WaitingTimer] = Map::new()
   waiting2.set(wait_key, WaitingTimer::{ due_mono_ms: 10000L + ho1_wait_ms, seconds: ho1_wait_secs })
@@ -102,7 +102,7 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
   debug_assert(err2.is_none() && claimed2.has_snapshot, "claim ho2")
   debug_assert(claimed2.turns.get(key) == Some("turn-orig"), "ho2 snapshot preserves same turn-orig")
   debug_assert(turn_left_under_way(db, key, claimed2.turns.get(key)) == Some("turn-orig"), "ho2 turn_left_under_way matches turn-orig")
-  debug_assert(claimed2.notices.get(key).unwrap_or([]) == ["steered-before-ho1", "steered-before-ho2"], "ho2 preserves notices in order")
+  debug_assert(handed_notice_texts(claimed2.notices.get(key).unwrap_or([])) == ["steered-before-ho1", "steered-before-ho2"], "ho2 preserves notices in order")
   debug_assert(claimed2.waiting.get(wait_key) == Some((3000L, 12L)), "ho2 preserves remaining 3000ms of 12s wait")
   claimed2.settle()
 

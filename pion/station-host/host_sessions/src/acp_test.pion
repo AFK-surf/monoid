@@ -113,7 +113,7 @@ test "trailing declared-turn silent stall preserves declared state and handle_tu
   let steered = r2_make_run("ag", "t2", ["ag"])
   debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,101,'3.000001','message','person','lin@example.com','follow-up',3001); INSERT INTO deliveries(thread,n,session) VALUES(1,101,'s-decl')").is_ok())
   let mark = InputMark::{ thread: base_codec::json_int(1), n: base_codec::json_int(101), letter: false }
-  steered.pending = Some(PendingInput::{ deliveries: [mark], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "t2" })
+  steered.pending = Some(PendingInput::{ deliveries: [mark], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "t2", deferred_marks: [] })
   steered.mark_unread_deliveries([mark])
   owner.active.set("s-decl", steered)
   debug_assert(handle_turn_written(db, owner, "s-decl", "t2", 3100L) is Ok(false))

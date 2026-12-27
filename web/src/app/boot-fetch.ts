@@ -273,23 +273,3 @@ export async function fetchWithProgress(
     headers: response.headers,
   });
 }
-
-/** Wait up to `ms` for `promise` to settle; returns true if settled in time, false on timeout. */
-export function waitBounded(promise: Promise<unknown>, ms: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    let done = false;
-    // (timer: deadline so optional assets like fonts never block first frame)
-    const timer = setTimeout(() => {
-      if (done) return;
-      done = true;
-      resolve(false);
-    }, ms);
-    const settled = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve(true);
-    };
-    promise.then(settled, settled);
-  });
-}

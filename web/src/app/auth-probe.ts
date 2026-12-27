@@ -1,12 +1,11 @@
-// Whether this browser has an account signed in, read before anything of the app is fetched (boot-gate.ts): the
-// accounts the sign-in page handed on and no core took in yet (`stillfail.signedIn`, login/handed.ts), else the core's
-// own list where its host keeps it (client/core-ts/src/hosts/web.ts: IndexedDB `stillfail-core`, store `values`, key
-// `accounts`, read as client/core-ts/src/accounts.ts `readStored` reads it). Only read: a database not there is never
-// made, one opened is closed at once and let go of should another tab upgrade it.
+// Before the app loads, check for a new handover, then the last sign-in hint.
+// With neither, read the core's accounts in IndexedDB (web-idb.ts and pion-directory.ts).
+// Never create a database. Close it after the read or when another tab wants to upgrade it.
 //
 // It fails open: what cannot be read (storage refused, the database unopened or slow, a list not the core's) is
 // `unknown`, which the page takes as signed in and loads the app, never sending a signed-in person to sign in again.
 // Kept free of the DOM's globals (what it reads is handed in) so test/web-boot-gate.test.ts runs it in Node.
+import { authHint } from "./auth-hint.ts";
 import { handedOn } from "../login/handed.ts";
 
 export type AuthProbeState = "signed-in" | "signed-out" | "unknown";
@@ -55,6 +54,7 @@ export interface IdbFactory {
 }
 
 export interface ProbeDeps {
+  readHint?: () => "0" | "1" | null;
   /** The accounts handed on (login/handed.ts `handedOn`), or null where storage refused access. */
   readHanded?: () => readonly unknown[] | null;
   /** The browser's IndexedDB; undefined where it has none. */
@@ -136,7 +136,7 @@ function probeDatabase(idb: IdbFactory, timeoutMs: number): Promise<AuthProbeSta
   });
 }
 
-/** Whether an account is signed in here: the accounts handed on at once where there are any, else the core's own. */
+/** A new handover takes precedence over the last snapshot, even across tabs. */
 export async function probeAuth(deps: ProbeDeps = {}): Promise<AuthProbeState> {
   const readHanded = deps.readHanded ?? handedOn;
   try {
@@ -147,6 +147,11 @@ export async function probeAuth(deps: ProbeDeps = {}): Promise<AuthProbeState> {
     // (storage refused, a private window: nothing to tell by)
     return "unknown";
   }
+  try {
+    const hint = (deps.readHint ?? authHint)();
+    if (hint === "1") return "signed-in";
+    if (hint === "0") return "signed-out";
+  } catch { /* fall through to IndexedDB */ }
   const idb = "indexedDB" in deps ? deps.indexedDB : (globalThis as { indexedDB?: IdbFactory }).indexedDB;
   if (!idb) return "unknown";
   return probeDatabase(idb, deps.timeoutMs ?? PROBE_MS);

@@ -155,6 +155,12 @@ fn sql_marks(n : Int) -> String {
   marks.join(",")
 }
 
+fn install_optional_table(db : sql::Sql, key : String, ddl : String) -> sql::SqlResult[Unit] {
+  let made = db.install_optional(fn() -> sql::SqlResult[Unit] { db.exec(ddl) })
+  if made is sql::SqlResult::Ok(_) { db.verified_tables.set(key, true) }
+  made
+}
+
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
   let station_triggers : Map[String, String] = Map::new()
   let groups = SCHEMA_TOLD_GROUPS
@@ -308,7 +314,9 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
-  if missing(["entry_n", "transcript_n"]) { let _ = ensure_log_numbers_on_open(db, names) }
+  if missing(["entry_n", "transcript_n"]) {
+    let _ = db.install_optional(fn() -> sql::SqlResult[Unit] { ensure_log_numbers_on_open(db, names) })
+  }
   // (`thread_unread`, `thread_listed_id`, `session_listed_key` made now where their table is empty, else after the first views)
   let mut thread_empty_checked : Option[Bool] = None
   let is_thread_empty = fn() -> Bool {
@@ -407,19 +415,13 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   if db.verified_tables.contains(CHAT_OPENED_NAMED) {
     if missing([CHAT_OPENED_PACK, "chat_opened_pack_at", "chat_opened_edge", "chat_opened_edge_parent", "chat_opened_edge_dirty", "chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd", "chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"]) {
-      match db.exec(sql_ensure_chat_opened_pack()) {
-        sql::SqlResult::Ok(_) => db.verified_tables.set(CHAT_OPENED_PACK, true)
-        _ => ()
-      }
+      let _ = install_optional_table(db, CHAT_OPENED_PACK, sql_ensure_chat_opened_pack())
     } else {
       db.verified_tables.set(CHAT_OPENED_PACK, true)
     }
   }
   if !db.verified_tables.contains(WS_CHAT_REF_TABLE) {
-    match db.exec(WS_CHAT_REF_DDL) {
-      sql::SqlResult::Ok(_) => db.verified_tables.set(WS_CHAT_REF_TABLE, true)
-      _ => ()
-    }
+    let _ = install_optional_table(db, WS_CHAT_REF_TABLE, WS_CHAT_REF_DDL)
   }
   if marks_row_ready(names) { db.verified_tables.set(CHAT_MARKS_ROW, true) } else { ensure_chat_marks_row(db) }
   if station_triggers.get("chat_marks") == Some("match") { db.verified_tables.set("chat_marks", true) }

@@ -84,16 +84,15 @@ fn comma_corner_maker(f : String) -> String {
 ///|
 /// The corner faults of the sweep's `part` of `parts` (every parts-th screen from part), in Comma's look, each said
 /// with its screen once.
-fn comma_corner_sweep(part : Int, parts : Int, phone~ : Bool = false) -> Array[String] {
+fn comma_corner_sweep_win(part : Int, parts : Int, label : String, win : (String, Double, Double, Int, String)) -> Array[String] {
   let faults : Array[String] = []
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for i, mode in fixture_corner_modes() {
     if i % parts != part { continue }
-    let win = if phone { ("", 390.0, 844.0, 2, "") } else { ("", 1280.0, 800.0, 0, "") }
     let t = screen_in(mode, win, "zh", comma=true, moves_held=false, loc="src/sfapp/comma_corner_audit_wbtest_test.pion:1@stillfail")
     for f in t.corner_faults() {
       if comma_corner_kept(f, mode=mode) { continue }
-      let at = (if phone { "phone " } else { "" }) + mode + ": " + comma_corner_said(f)
+      let at = (if label != "" { label + " " } else { "" }) + mode + ": " + comma_corner_said(f)
       if seen.get(f) is Option::None {
         seen.set(f, true)
         faults.push(at)
@@ -108,7 +107,21 @@ fn comma_corner_sweep(part : Int, parts : Int, phone~ : Bool = false) -> Array[S
 
 ///|
 fn comma_corner_check(part : Int, parts : Int, phone~ : Bool = false) -> Unit {
-  let faults = comma_corner_sweep(part, parts, phone~)
+  let (label, win) = if phone { ("phone", ("", 390.0, 844.0, 2, "")) } else { ("", ("", 1280.0, 800.0, 0, "")) }
+  let faults = comma_corner_sweep_win(part, parts, label, win)
+  if faults.length() > 0 {
+    panic("\{faults.length()} corner faults in Comma's look:\n" + faults.join("\n"))
+  }
+}
+
+///|
+fn comma_corner_check_medium(part : Int, parts : Int, touch~ : Bool = false) -> Unit {
+  let (label, win) = if touch {
+    ("medium-touch", ("", 692.0, 763.0, 2, "medium"))
+  } else {
+    ("medium-desk", ("", 768.0, 1024.0, 0, ""))
+  }
+  let faults = comma_corner_sweep_win(part, parts, label, win)
   if faults.length() > 0 {
     panic("\{faults.length()} corner faults in Comma's look:\n" + faults.join("\n"))
   }
@@ -152,6 +165,46 @@ test "Comma's look: every screen on a phone keeps the corner rule, what stands i
 ///|
 test "Comma's look: every screen on a phone keeps the corner rule, what stands in a corner concentric with it (4/4)" {
   comma_corner_check(3, 4, phone=true)
+}
+
+///|
+test "Comma's look: every screen on a medium touch tape keeps the corner rule, what stands in a corner concentric with it (1/4)" {
+  comma_corner_check_medium(0, 4, touch=true)
+}
+
+///|
+test "Comma's look: every screen on a medium touch tape keeps the corner rule, what stands in a corner concentric with it (2/4)" {
+  comma_corner_check_medium(1, 4, touch=true)
+}
+
+///|
+test "Comma's look: every screen on a medium touch tape keeps the corner rule, what stands in a corner concentric with it (3/4)" {
+  comma_corner_check_medium(2, 4, touch=true)
+}
+
+///|
+test "Comma's look: every screen on a medium touch tape keeps the corner rule, what stands in a corner concentric with it (4/4)" {
+  comma_corner_check_medium(3, 4, touch=true)
+}
+
+///|
+test "Comma's look: every screen on a medium desk tape keeps the corner rule, what stands in a corner concentric with it (1/4)" {
+  comma_corner_check_medium(0, 4, touch=false)
+}
+
+///|
+test "Comma's look: every screen on a medium desk tape keeps the corner rule, what stands in a corner concentric with it (2/4)" {
+  comma_corner_check_medium(1, 4, touch=false)
+}
+
+///|
+test "Comma's look: every screen on a medium desk tape keeps the corner rule, what stands in a corner concentric with it (3/4)" {
+  comma_corner_check_medium(2, 4, touch=false)
+}
+
+///|
+test "Comma's look: every screen on a medium desk tape keeps the corner rule, what stands in a corner concentric with it (4/4)" {
+  comma_corner_check_medium(3, 4, touch=false)
 }
 
 ///|

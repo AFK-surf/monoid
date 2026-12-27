@@ -41,6 +41,7 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
   for row in rows {
     let key = text_column(row, "key")
     if owner.active.contains(key) || has_suspended_turn(owner, key) || resume_kept(owner, key) { continue }
+    if only.is_some() && queue.jumped_turns.get(key) == Some(text_column(row, "id")) { continue }
     let paused_on = text_column(row, "paused_on")
     let read = cap_restored_pause(db, key, paused_on, row)
     let info = read.unwrap_or(cap_told_pause(paused_on, row))
@@ -54,9 +55,19 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
       true
     }
     let wait = handed.get(key)
+    let mut retry_wait_prev : Option[Map[String, base_codec::Json]] = None
     let due = match cap_goes_on(db, owner, key, row, now_wall_ms, handed=wait) {
-      Ok(Some((auto, left))) if left > 0L => { cap_look_at(owner, key, Some(auto), now_mono_ms + left); None }
-      Ok(Some((auto, _))) => Some(auto)
+      Ok(Some((auto, left))) => {
+        if auto is WaitingWake(prev, _) && (is_rate_limit_refill(prev) || is_borrow_retry_wait(prev)) {
+          retry_wait_prev = Some(prev)
+        }
+        if left > 0L {
+          cap_look_at(owner, key, Some(auto), now_mono_ms + left)
+          None
+        } else {
+          Some(auto)
+        }
+      }
       Ok(None) => None
       Err(_) => { wait_not_read(owner, key, now_mono_ms); continue }
     }
@@ -67,12 +78,25 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
         Err(_) => wait_not_read(owner, key, now_mono_ms)
       }
     }
+    let retry_still_held = match retry_wait_prev {
+      Some(prev) if !owner.borrow.slot_asking.contains(key) && !owner.borrow.slot_ready.contains(key) && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) => {
+        let ref_ = turn_hold_ref_of(prev)
+        match person_input_arrived_after(db, key, ref_.ended_at, held_turn=ref_.turn_id, stamped=ref_.stamped, pending_held=owner.failover.pending_held_stamps.get(key)) {
+          Ok(arrived) => !arrived
+          Err(_) => true
+        }
+      }
+      _ => false
+    }
+    if retry_still_held && !owner.failed_input.contains(key) {
+      owner.failover.restored_retry_waits.set(key, true)
+    }
     // (not read now, there may be something: a chat told that it waits keeps its place, or it would be told so again)
     let (owed, said) = (leader_owed(db, key), has_pending_delivery_checked(db, key))
     // (the same while the store has yet to note what its agent has: `can_give` says no till then, owed_given.pion)
     let unread = owed is Err(_) || said is Err(_) || owner.failover.owed.owes_given(key)
     // (but for what is held for this very wait: that goes on by itself)
-    if (unread || owed is Ok(true) || can_give(db, owner, key)) && !held_for_retry_wait(db, owner, key) && cap_takes_place(due, said is Ok(true)) {
+    if (unread || owed is Ok(true) || can_give(db, owner, key)) && !held_for_retry_wait(db, owner, key) && !retry_still_held && cap_takes_place(due, said is Ok(true)) {
       // (let past that cap by a person: it waits for no room, only for its account's login)
       let let_in = kind == "" && cap_admitted(db, key) == text_column(row, "profile")
       if !let_in && !rate_cap_cut_short(row) { let _ = in_line() }
@@ -157,7 +181,14 @@ fn cap_goes_on(db : sql_db::Db, owner : TurnOwner, key : String, pause : Map[Str
   if waits_by_itself(prev) {
     let told = wait_left_ms(prev, now_ms).unwrap_or(0L)
     let (ms, seconds) = match handed { Some(wait) => wait; None => (told, wait_seconds_of(prev)) }
-    let left = if is_retrying_wait(prev) { if told < ms { told } else { ms } } else if says == "resume" { 0L } else { ms }
+    let legacy_alt_cap = says == "input" && is_rate_limit_refill(prev) && text_column(pause, "detail") == "other: session_cap"
+    let left = if is_retrying_wait(prev) {
+      if told < ms { told } else { ms }
+    } else if says == "resume" || legacy_alt_cap {
+      0L
+    } else {
+      ms
+    }
     return Ok(Some((WaitingWake(prev, if seconds > 0L { seconds } else { 1L }), if left > 0L { left } else { 0L })))
   }
   if text_column(prev, "detail") == "other: cut off by restart" {

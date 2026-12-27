@@ -1,0 +1,521 @@
+// End-to-end tests for `history_sidecar` integration into `ReadIndexBuilder`, `SearchReadConn`,
+// `local_search`, and `HistoriesStepper`:
+// 1. Priority ordering, strict filename/artifact parsers, 6-tuple wake, auto-build of
+//    `history-v1-1.db` + `history-current` + `.seal`, idle writer close, zero writes to `stillfail.db`.
+// 2. Real `run_local_search_with` + `SearchReadConn` + `HistoriesStepper` parity vs baseline
+//    (disabled sidecar) for exact `key`, `index`, `entry`, `tool`, `at`, `text`:
+//    - mixed multi-file session (indexed `.jsonl.zst` + unindexed/racy active `.jsonl` fallback)
+//      proving sibling `.zst` stays skipped without rescanning/decompressing
+//    - rare miss with 0 B source read
+//    - 1-char CJK, 3-char ASCII, 2-char ASCII `no_grams` fallback, append active tail, >4 MiB overflow line
+// 3. Corruption & generation rotation recovery: corrupt `history-v1-1.db` -> fail-open 0-FN search,
+//    resident reader invalidated, builder rotates to `history-v1-2.db` and atomically switches
+//    `history-current` -> subsequent search hits gen 2 with `histIdxStatus == "ok"`.
+// 4. Resident reader crossing `ReadIndexBuilder`'s `write_seal()` and subsequent commits with zero false errors.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn rhs_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-rhs-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn rhs_cleanup(dir : String) -> Unit {
+  builders_search::clear_history_sidecar_urgent_queue()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn rhs_write(path : String, body : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
+}
+
+fn rhs_append_inplace(client : builders_core::ShellClient, path : String, suffix : String) -> Unit {
+  let fid_before = sql_db::file_id_of(path)
+  debug_assert(fid_before.is_some(), "fid_before exists for " + path)
+  let put_args = base_codec::json_obj([
+    ("path", base_codec::json_str(path)),
+    ("sync", base_codec::json_bool(true)),
+  ])
+  match client.shell_call_wait("fs.put", put_args, Some(suffix.to_bytes())) {
+    Ok(_) => ()
+    Err(e) => panic("fs.put append failed: " + e.message)
+  }
+  debug_assert(sql_db::file_id_of(path) == fid_before, "in-place append must preserve inode for " + path)
+}
+
+fn rhs_make_line(ts : String, text : String) -> String {
+  "{\"type\":\"assistant\",\"timestamp\":" + base_codec::json_stringify(base_codec::json_str(ts)) +
+  ",\"message\":{\"content\":[{\"type\":\"text\",\"text\":" + base_codec::json_stringify(base_codec::json_str(text)) + "}]}}\n"
+}
+
+fn rhs_u32(hi : Int, lo : Int) -> Int64 {
+  ((hi.to_int64() & 0xFFFFL) << 16L) | (lo.to_int64() & 0xFFFFL)
+}
+
+fn rhs_put32(out : Bytes, at : Int, v : Int64) -> Unit {
+  for i in 0..<4 {
+    let shift = (i * 8).to_int64()
+    out[at + i] = ((v >> shift) & 0xFFL).to_int() as Byte
+  }
+}
+
+fn rhs_seek_table(frames : Array[(Int64, Int64)]) -> Bytes {
+  let length = 8 + frames.length() * 8 + 9
+  let out = Bytes::new(length)
+  rhs_put32(out, 0, rhs_u32(0x184d, 0x2a5e))
+  rhs_put32(out, 4, (length - 8).to_int64())
+  for i in 0..<frames.length() {
+    let (packed, size) = frames[i]
+    rhs_put32(out, 8 + i * 8, packed)
+    rhs_put32(out, 12 + i * 8, size)
+  }
+  let end = 8 + frames.length() * 8
+  rhs_put32(out, end, frames.length().to_int64())
+  out[end + 4] = 0 as Byte
+  rhs_put32(out, end + 5, rhs_u32(0x8f92, 0xeab1))
+  out
+}
+
+fn rhs_pack_seekable_zst(client : builders_core::ShellClient, src : String, out_zst : String) -> Unit {
+  let args = base_codec::json_obj([
+    ("path", base_codec::json_str(src)),
+    ("out", base_codec::json_str(out_zst)),
+    ("unzstd", base_codec::json_bool(false)),
+    ("segment", base_codec::json_int(256)),
+  ])
+  let made = match client.shell_call_wait("zstd.segments", args, None) {
+    Ok((Some(j), _)) => j
+    Ok((None, _)) => panic("zstd.segments returned no json")
+    Err(e) => panic("zstd.segments failed: " + e.message)
+  }
+  let sizes : Array[(Int64, Int64)] = []
+  match base_codec::json_get(made, "frames") {
+    Some(base_codec::Json::Arr(fs)) => {
+      for item in fs {
+        match item {
+          base_codec::Json::Arr(pair) if pair.length() == 2 => {
+            let packed = match pair[0] { base_codec::Json::Num(n, _) => n.to_int64(); _ => panic("bad frame packed") }
+            let raw_sz = match pair[1] { base_codec::Json::Num(n, _) => n.to_int64(); _ => panic("bad frame raw size") }
+            sizes.push((packed, raw_sz))
+          }
+          _ => panic("bad frame tuple")
+        }
+      }
+    }
+    _ => panic("zstd.segments returned no frames")
+  }
+  debug_assert(sizes.length() >= 2, "expected multi-frame seekable zst, got frames=" + sizes.length().to_string())
+  let put_args = base_codec::json_obj([
+    ("path", base_codec::json_str(out_zst)),
+    ("sync", base_codec::json_bool(true)),
+  ])
+  match client.shell_call_wait("fs.put", put_args, Some(rhs_seek_table(sizes))) {
+    Ok(_) => ()
+    Err(e) => panic("fs.put seek table failed: " + e.message)
+  }
+  debug_assert(station_sys::unlink(src), "unlink plain src after pack")
+}
+
+fn rhs_open_db(dir : String) -> (String, sql_db::Db) {
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  (db_path, db)
+}
+
+fn rhs_run_builder_to_idle(
+  b : ReadIndexBuilder,
+  db : sql_db::Db,
+  st : HistorySidecarWorkerState,
+  w : World,
+  wall_ms : Int64,
+  logs : Array[String],
+) -> Unit {
+  let log_fn = Some(fn(m : String) -> Unit { logs.push(m) })
+  let wall_fn = Some(fn() -> Int64 { wall_ms })
+  for _ in 0..<256 {
+    match b.step_history_sidecar(Some(db), st, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn) {
+      Ok(true) => return
+      Ok(false) => ()
+      Err(_) => panic("step_history_sidecar failed")
+    }
+  }
+  panic("step_history_sidecar did not reach idle")
+}
+
+fn rhs_extract_history_hits(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic("parse search json: " + e) }
+  match base_codec::json_get(j, "groups") {
+    Some(base_codec::Json::Arr(gs)) => {
+      for g in gs {
+        if base_codec::json_get(g, "kind") is Some(base_codec::Json::Str("history")) {
+          match base_codec::json_get(g, "hits") {
+            Some(base_codec::Json::Arr(hs)) => {
+              for h in hs {
+                let s = fn(k : String) -> String {
+                  match base_codec::json_get(h, k) {
+                    Some(v) => base_codec::json_stringify(v)
+                    None => "null"
+                  }
+                }
+                out.push(
+                  s("key") + "|" + s("index") + "|" + s("entry") + "|" + s("tool") + "|" + s("at") + "|" + s("text"),
+                )
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn rhs_field(fields : Array[(String, base_codec::Json)], name : String) -> Option[base_codec::Json] {
+  for kv in fields {
+    if kv.0 == name { return Some(kv.1) }
+  }
+  None
+}
+
+fn rhs_run_search(
+  db : sql_db::Db,
+  dir : String,
+  query : String,
+  rc : Option[host_upkeep::SearchReadConn],
+  wall_ms : Int64,
+  w : World,
+  workspace~ : String = "W",
+  limit~ : Int = 20,
+) -> (String, String, Option[base_codec::Json]) {
+  let viewer = host_upkeep::UpkeepViewer::{ workspace: workspace, home: workspace == "W", scopes: ["write"], email: "", lang: "", manage: false }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let noop_log = fn(_m : String) -> Unit { () }
+  let noop_files = fn(_v : host_upkeep::UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  let cap_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit { logs.push((msg, fields)) }
+  let stop = host_runtime::CancelToken::new()
+  let raw_q = "{\"query\":" + base_codec::json_stringify(base_codec::json_str(query)) +
+  ",\"kinds\":[\"history\"],\"limit\":" + limit.to_string() + "}"
+  let out = match host_upkeep::run_local_search_with(
+    db, dir, stop, viewer, raw_q, noop_read, noop_files, noop_log,
+    typing_state=host_upkeep::DbSearchTypingState::new(),
+    again_cache=host_upkeep::SearchAgainCache::new(),
+    source="admin_typing",
+    log_info=cap_log,
+    corpus_state=host_upkeep::SearchCorpusState::new(),
+    read_conn=rc,
+    world=Some(w),
+    wall_override=Some(fn() -> Int64 { wall_ms }),
+  ) {
+    Ok(s) => s
+    Err(e) => panic("run_local_search_with failed for '" + query + "': " + e)
+  }
+  let mut idx_status = ""
+  let mut hs_json : Option[base_codec::Json] = None
+  for entry in logs {
+    if entry.0 == "search summary" {
+      match rhs_field(entry.1, "histIdxStatus") {
+        Some(base_codec::Json::Str(s)) => idx_status = s
+        _ => ()
+      }
+      hs_json = rhs_field(entry.1, "histStats")
+    }
+  }
+  (out, idx_status, hs_json)
+}
+
+fn rhs_hs_num(hs_opt : Option[base_codec::Json], key : String) -> Int64 {
+  match hs_opt {
+    Some(hs) => match base_codec::json_get(hs, key) {
+      Some(base_codec::Json::Num(d, repr)) => {
+        if repr != "" { base_codec::parse_int64_str(repr).unwrap_or(d.to_int64()) } else { d.to_int64() }
+      }
+      _ => -1L
+    }
+    None => -1L
+  }
+}
+
+fn rhs_assert_parity(label : String, got_raw : String, base_raw : String) -> Unit {
+  let got = rhs_extract_history_hits(got_raw)
+  let base = rhs_extract_history_hits(base_raw)
+  if got.length() != base.length() {
+    panic(label + ": hit count mismatch got=" + got.length().to_string() + " base=" + base.length().to_string() + "\ngot=" + got_raw + "\nbase=" + base_raw)
+  }
+  for i in 0..<got.length() {
+    if got[i] != base[i] {
+      panic(label + ": hit[" + i.to_string() + "] mismatch\ngot =" + got[i] + "\nbase=" + base[i])
+    }
+  }
+}
+
+test "read_index_history_sidecar: priority, strict parsers, zero main-db write, and seal lifecycle" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+  let dir = rhs_tmp("prio")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(prof + "/projects/-w-s/rs1.jsonl", rhs_make_line("2026-10-18T08:00:00Z", "alpha build signal"))
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'rs1','W');",
+    ).is_ok(),
+    "insert session",
+  )
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+
+  // Priority order: KEY_JOBS_SEARCH_SIDECAR < KEY_HISTORY_SIDECAR < KEY_HISTORY_PREFILTER.
+  let keys = startup_preenqueue_keys()
+  let mut jsc_idx = -1
+  let mut hs_idx = -1
+  let mut pf_idx = -1
+  for i in 0..<keys.length() {
+    if keys[i] == KEY_JOBS_SEARCH_SIDECAR { jsc_idx = i }
+    if keys[i] == KEY_HISTORY_SIDECAR { hs_idx = i }
+    if keys[i] == KEY_HISTORY_PREFILTER { pf_idx = i }
+  }
+  debug_assert(jsc_idx >= 0 && hs_idx > jsc_idx && pf_idx > hs_idx, "priority order in startup_preenqueue_keys")
+  b.finish_work(ReadIndexWork::JobEnds)
+  b.enqueue_keys([KEY_HISTORY_PREFILTER, KEY_HISTORY_SIDECAR, KEY_JOBS_SEARCH_SIDECAR])
+  debug_assert(b.next_work() is ReadIndexWork::JobsSearchSidecar, "JobsSearchSidecar first")
+  b.finish_work(ReadIndexWork::JobsSearchSidecar)
+  debug_assert(b.next_work() is ReadIndexWork::HistorySidecar, "HistorySidecar second")
+  b.finish_work(ReadIndexWork::HistorySidecar)
+  debug_assert(b.next_work() is ReadIndexWork::HistoryPrefilter, "HistoryPrefilter third")
+
+  // Strict parsers reject traversal, gen=0, leading zero, and other sidecars.
+  debug_assert(builders_search::parse_history_sidecar_gen_filename("history-v1-1.db") == Some(1L), "valid gen 1")
+  debug_assert(builders_search::parse_history_sidecar_gen_filename("history-v1-0.db").is_none(), "reject gen 0")
+  debug_assert(builders_search::parse_history_sidecar_gen_filename("history-v1-01.db").is_none(), "reject leading 0")
+  debug_assert(builders_search::parse_history_sidecar_gen_filename("../history-v1-1.db").is_none(), "reject traversal")
+  debug_assert(builders_search::parse_history_sidecar_gen_filename("jobs-v1-1.db").is_none(), "reject jobs")
+  debug_assert(builders_search::parse_history_sidecar_gen_filename("v1-1.db").is_none(), "reject entries")
+  debug_assert(builders_search::parse_history_sidecar_gen_artifact("history-v1-3.seal") == Some(3L), "valid seal")
+  debug_assert(builders_search::parse_history_sidecar_gen_artifact("history-v1-3.db-wal") == Some(3L), "valid wal")
+  debug_assert(builders_search::parse_history_sidecar_gen_artifact("history-v1-3.seal.tmp.abc") == Some(3L), "valid seal tmp")
+  debug_assert(builders_search::parse_history_sidecar_gen_artifact("jobs-v1-3.seal").is_none(), "reject jobs seal")
+
+  // 6-tuple wake routes KEY_HISTORY_SIDECAR.
+  register_search_index_enqueuer_for(b)
+  debug_assert(b.search_asks.try_send((false, false, false, false, true, false)), "send history_sidecar ask")
+  b.take_search_asks()
+  debug_assert(b.next_work() is ReadIndexWork::HistorySidecar, "6-tuple wakes HistorySidecar")
+  unregister_search_index_enqueuer_for(db_path)
+
+  // Observe stillfail.db data_version across a full ReadIndexBuilder build via a second reader connection.
+  let ro = match sql_db::Db::attach(db_path, wait_ms=100) { Ok(d) => d; Err(e) => panic(e.message) }
+  let dv_before = match ro.data_version() { Ok(v) => v; Err(e) => panic(e.message) }
+  let wall = host_shim::wall_ms() + 10000L
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  let dv_after = match ro.data_version() { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(dv_after == dv_before, "stillfail.db data_version must not change")
+  debug_assert(st.writer.is_none(), "writer must be closed when idle")
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "history-current points to gen 1")
+  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 1L)).is_some(), "history-v1-1.db exists")
+  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_seal_path(dir, 1L)).is_some(), "history-v1-1.seal exists")
+  for l in logs {
+    debug_assert(!l.contains("rs1.jsonl") && !l.contains(dir) && !l.contains("alpha"), "log must be zero-PII: " + l)
+  }
+
+  ro.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0B, CJK/ASCII/NoGrams, append, overflow, corrupt rotation, resident seal crossing" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+  let dir = rhs_tmp("e2e")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let client = builders_core::ShellClient::new()
+
+  // Build >4 MiB overflow line payload.
+  let sb = StringBuilder::new()
+  let chunk = "padding0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef_"
+  for _ in 0..<52000 { sb.write_string(chunk) }
+  sb.write_string(" OVERFLOW_MARKER_991")
+  let big_text = sb.to_string()
+  debug_assert(big_text.length() > 4194304, "overflow line > 4 MiB")
+
+  // s1 (ws='W'): mixed multi-file session — multi-frame seekable .jsonl.zst (rs1a) + plain .jsonl (rs1b).
+  let rs1a_plain = prof + "/projects/-w-s/rs1a.jsonl"
+  let rs1a_body = StringBuilder::new()
+  rs1a_body.write_string(rhs_make_line("2026-10-18T08:00:00Z", "archived zst hit zstneedle42 with filler to ensure seekable multi-frame archive output"))
+  rs1a_body.write_string(rhs_make_line("2026-10-18T08:00:01Z", "中文测试 龙 字符检索 and additional padding text for second seekable frame boundary"))
+  rs1a_body.write_string(rhs_make_line("2026-10-18T08:00:02Z", "short ab token and xyz ascii plus more padding text for third seekable frame boundary"))
+  rhs_write(rs1a_plain, rs1a_body.to_string())
+  rhs_pack_seekable_zst(client, rs1a_plain, rs1a_plain + ".zst")
+  let rs1b_path = prof + "/projects/-w-s/rs1b.jsonl"
+  rhs_write(
+    rs1b_path,
+    rhs_make_line("2026-10-18T08:01:00Z", "plain sibling entry"),
+  )
+
+  // s_ovf (ws='W_OVF'): isolated session with >4 MiB overflow line so ws='W' rare miss stays 0 B.
+  let rs_ovf_path = prof + "/projects/-w-ovf/rs_ovf.jsonl"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-ovf"), "mkdir ovf projects")
+  rhs_write(rs_ovf_path, rhs_make_line("2026-10-18T08:01:01Z", big_text))
+
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,20,'rs1b','W');" +
+      "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s1','rs1a','cc',10,'claude');" +
+      "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s1','rs1b','cc',20,'claude');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s_ovf','ember','t','claude','cc','/w/ovf','tok2',1,15,'rs_ovf','W_OVF');",
+    ).is_ok(),
+    "seed sessions",
+  )
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let wall_stable = host_shim::wall_ms() + 10000L
+  rhs_run_builder_to_idle(b, db, st, w, wall_stable, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+  for l in logs {
+    debug_assert(!l.contains("skippedRacy=1"), "expected zero skippedRacy during build, got: " + l)
+  }
+
+  let rc = host_upkeep::SearchReadConn::new()
+  // Baseline vs sidecar parity across core query shapes on ws='W' (no overflow block).
+  let queries = [
+    ("zst", "zstneedle42"),
+    ("cjk1", "龙"),
+    ("ascii3", "xyz"),
+    ("ascii2_nograms", "ab"),
+    ("rare_miss", "impossible_rare_token_zzz_8842"),
+  ]
+  for pair in queries {
+    let (label, q) = pair
+    let (base_raw, _, _) = rhs_run_search(db, dir, q, None, wall_stable, w)
+    let (got_raw, status, hs_json) = rhs_run_search(db, dir, q, Some(rc), wall_stable, w)
+    rhs_assert_parity(label, got_raw, base_raw)
+    if label == "ascii2_nograms" {
+      debug_assert(status == "no_grams", "2-char ASCII should report no_grams, got " + status)
+    } else {
+      debug_assert(status == "ok", label + " expected histIdxStatus=ok, got " + status)
+      debug_assert(rhs_hs_num(hs_json, "hsHandled") >= 1L, label + " expected hsHandled>=1")
+      debug_assert(rhs_hs_num(hs_json, "hsFallback") == 0L, label + " expected hsFallback==0")
+    }
+    if label == "zst" {
+      debug_assert(rhs_hs_num(hs_json, "hsZstFrames") >= 1L, "zst query must decode >=1 zst frame")
+    }
+    if label == "rare_miss" {
+      debug_assert(rhs_hs_num(hs_json, "hsBlocks") == 0L, "rare miss must read 0 blocks")
+      debug_assert(rhs_hs_num(hs_json, "hsZstFrames") == 0L, "rare miss must decode 0 zst frames")
+      debug_assert(rhs_hs_num(hs_json, "hsSrcBytes") == 0L, "rare miss must read 0 source bytes")
+    }
+  }
+
+  // Overflow >4 MiB line parity on isolated ws='W_OVF'.
+  let (base_ovf, _, _) = rhs_run_search(db, dir, "OVERFLOW_MARKER_991", None, wall_stable, w, workspace="W_OVF")
+  let (got_ovf, status_ovf, hs_ovf) = rhs_run_search(db, dir, "OVERFLOW_MARKER_991", Some(rc), wall_stable, w, workspace="W_OVF")
+  rhs_assert_parity("overflow", got_ovf, base_ovf)
+  debug_assert(status_ovf == "ok" && rhs_hs_num(hs_ovf, "hsHandled") >= 1L && rhs_hs_num(hs_ovf, "hsFallback") == 0L, "overflow handled by sidecar")
+
+  // Append active tail to rs1b.jsonl in-place (preserving inode!) crossing resident reader
+  // without rescanning/decompressing sibling rs1a.zst.
+  rhs_append_inplace(client, rs1b_path, rhs_make_line("2026-10-18T08:02:00Z", "fresh_tail_append_771"))
+  let (base_app, _, _) = rhs_run_search(db, dir, "fresh_tail_append_771", None, wall_stable, w)
+  let (got_app, status_app, hs_app) = rhs_run_search(db, dir, "fresh_tail_append_771", Some(rc), wall_stable, w)
+  rhs_assert_parity("append_tail", got_app, base_app)
+  debug_assert(status_app == "ok", "append_tail status ok, got " + status_app)
+  debug_assert(rhs_hs_num(hs_app, "hsHandled") >= 1L, "append_tail must be handled by sidecar tail scan: " + match hs_app { Some(j) => base_codec::json_stringify(j); None => "none" })
+  debug_assert(rhs_hs_num(hs_app, "hsFallback") == 0L, "append_tail must not fall back to full file rescan: " + match hs_app { Some(j) => base_codec::json_stringify(j); None => "none" })
+  debug_assert(rhs_hs_num(hs_app, "hsZstFrames") == 0L, "append_tail must NOT decompress sibling rs1a.zst")
+  debug_assert(rhs_hs_num(hs_app, "hsSrcBytes") > 0L, "append_tail must read appended tail bytes")
+
+  // Resident reader survives ReadIndexBuilder urgent indexing + write_seal() with zero false errors.
+  rhs_run_builder_to_idle(b, db, st, w, wall_stable + 10000L, logs)
+  let (base_post, _, _) = rhs_run_search(db, dir, "fresh_tail_append_771", None, wall_stable + 10000L, w)
+  let (got_post, status_post, hs_post) = rhs_run_search(db, dir, "fresh_tail_append_771", Some(rc), wall_stable + 10000L, w)
+  rhs_assert_parity("post_seal", got_post, base_post)
+  debug_assert(status_post == "ok", "post_seal resident reader status ok, got " + status_post)
+  debug_assert(rhs_hs_num(hs_post, "hsHandled") >= 1L, "post_seal hsHandled >= 1")
+
+  // Unindexed sibling rs1b (simulate fresh active file by inserting rs1c without running builder yet):
+  // verify rs1a.zst is NOT decompressed when searching for a token in rs1c!
+  let rs1c_path = prof + "/projects/-w-s/rs1c.jsonl"
+  rhs_write(rs1c_path, rhs_make_line("2026-10-18T08:03:00Z", "unindexed_active_only_553"))
+  debug_assert(
+    db.exec(
+      "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s1','rs1c','cc',30,'claude');" +
+      "UPDATE sessions SET runtime_session_id='rs1c' WHERE key='s1';",
+    ).is_ok(),
+    "add rs1c",
+  )
+  builders_search::clear_history_sidecar_urgent_queue()
+  let (base_mix, _, _) = rhs_run_search(db, dir, "unindexed_active_only_553", None, wall_stable + 10000L, w)
+  let (got_mix, status_mix, hs_mix) = rhs_run_search(db, dir, "unindexed_active_only_553", Some(rc), wall_stable + 10000L, w)
+  rhs_assert_parity("mixed_unindexed", got_mix, base_mix)
+  debug_assert(status_mix == "ok", "mixed_unindexed keeps sidecar ok, got " + status_mix)
+  debug_assert(rhs_hs_num(hs_mix, "hsFallback") >= 1L, "mixed_unindexed falls back for single file")
+  debug_assert(rhs_hs_num(hs_mix, "hsSkipped") >= 1L, "mixed_unindexed skips indexed siblings")
+  debug_assert(rhs_hs_num(hs_mix, "hsZstFrames") == 0L, "mixed_unindexed must NOT decompress rs1a.zst")
+  debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, "unindexed active file enqueued urgently")
+
+  // Corruption & generation rotation recovery: corrupt history-v1-1.db -> live search fails open
+  // (0-FN), invalidates reader, builder rotates to history-v1-2.db -> subsequent search hits gen 2.
+  let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
+  rhs_write(gen1_path, "CORRUPTED_NOT_A_SQLITE_DATABASE_PAYLOAD")
+  let (got_corrupt, status_corrupt, _) = rhs_run_search(db, dir, "zstneedle42", Some(rc), wall_stable + 10000L, w)
+  let (base_zst, _, _) = rhs_run_search(db, dir, "zstneedle42", None, wall_stable + 10000L, w)
+  rhs_assert_parity("corrupt_failopen", got_corrupt, base_zst)
+  debug_assert(status_corrupt != "ok", "corrupt search must not report ok, got " + status_corrupt)
+
+  rhs_run_builder_to_idle(b, db, st, w, wall_stable + 20000L, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(2L), "rotated to gen 2")
+  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 1L)).is_none(), "old gen 1 cleaned up")
+  let (got_gen2, status_gen2, hs_gen2) = rhs_run_search(db, dir, "unindexed_active_only_553", Some(rc), wall_stable + 20000L, w)
+  rhs_assert_parity("gen2_hit", got_gen2, base_mix)
+  debug_assert(status_gen2 == "ok", "gen2 status ok, got " + status_gen2)
+  debug_assert(rhs_hs_num(hs_gen2, "hsHandled") >= 1L && rhs_hs_num(hs_gen2, "hsFallback") == 0L, "gen2 fully indexed")
+
+  rc.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

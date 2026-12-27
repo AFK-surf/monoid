@@ -420,6 +420,9 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
   }
   if stmt == "PRAGMA user_version" {
     rows.push(base_codec::json_arr([base_codec::json_int(self.user_version)]))
+  } else if stmt == EMPTY_WRITABLE_SCHEMA {
+    // This fixture starts with the base chat columns.
+    ()
   } else if stmt == "PRAGMA table_info(chat)" {
     let info = fake_table_info(self.chat_cols)
     for i in 0..<info.length() {

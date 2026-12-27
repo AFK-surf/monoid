@@ -15,10 +15,10 @@ pub struct SubagentHookIo {
   pub write_stdout : (String) -> Unit
 }
 
-/// Which hook script an argv targets, by its script path (`argv[1]`).
+/// Which hook script an argv targets, by its subcommand name or script path (`argv[1]`).
 pub fn is_subagent_hook_arg(arg : String) -> Bool {
   let norm = normalize_slashes(arg)
-  norm == "subagent-hook.mjs" || ends_with_str(norm, "/subagent-hook.mjs")
+  norm == "subagent-hook" || norm == "subagent-hook.mjs" || ends_with_str(norm, "/subagent-hook.mjs")
 }
 
 fn normalize_slashes(s : String) -> String { s.replace("\\", "/") }

@@ -61,6 +61,7 @@ fn holds_input(last : Map[String, base_codec::Json]) -> Bool { is_retrying_wait(
 fn overload_inputs_taken(db : sql_db::Db, owner : TurnOwner) -> Unit {
   let held : Map[String, Bool] = Map::new()
   for key in owner.waiting.keys() {
+    if owner.failover.restored_retry_waits.contains(key) { continue }
     let last = match db.first("SELECT outcome,declared,detail,ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
     if overload_waits(last) {
       let since = db.first(
@@ -69,9 +70,9 @@ fn overload_inputs_taken(db : sql_db::Db, owner : TurnOwner) -> Unit {
       )
       if since is Ok(None) { held.set(key, true) }
     } else if is_rate_limit_refill(last) || is_borrow_retry_wait(last) {
-      // Defer delivery inspection until `deliver_pending` runs so startup recovery (`restore_handed`)
-      // never queries `deliveries` for idle refill waits (`background-work-read` parity).
-      owner.failover.restored_retry_waits.set(key, int_column(last, "ended_at"))
+      // Defer delivery and turn-notice inspection until `deliver_pending` runs so startup recovery
+      // (`restore_handed`) never queries `deliveries`/`entries` for idle refill waits.
+      owner.failover.restored_retry_waits.set(key, true)
     }
   }
   if held.is_empty() { return }

@@ -1734,7 +1734,15 @@ fn import_other_row(
     return Ok(0)
   }
   if table == "turns" {
-    let cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
+    let mut cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
+    if !cols.contains("held_stamped") && (match r.get("held_stamped") { Some(v) => !(v is Null); None => false }) {
+      match db.exec("ALTER TABLE turns ADD COLUMN held_stamped INTEGER") {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
+      cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
+    }
     let copy = copy_known_columns(cols, r)
     match row_i64_opt(r, "thread") {
       Some(rt) => {
@@ -1779,7 +1787,15 @@ fn import_other_row(
     let tidx = find_mapped_thread_idx(next, row_i64(r, "thread", 0.to_int64()))
     if tidx < 0 { return Ok(0) }
     let tm = next.threads[tidx]
-    let cols = match table_columns(db, table) { Ok(c) => c, Err(e) => return Err(e) }
+    let mut cols = match table_columns(db, table) { Ok(c) => c, Err(e) => return Err(e) }
+    if table == "deliveries" && !cols.contains("held_turn") && (match r.get("held_turn") { Some(Str(s)) => s != ""; _ => false }) {
+      match db.exec("ALTER TABLE deliveries ADD COLUMN held_turn TEXT") {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
+      cols = match table_columns(db, table) { Ok(c) => c, Err(e) => return Err(e) }
+    }
     let copy = copy_known_columns(cols, r)
     let tid_j = sql_db::int64_to_json(tm.local_id)
     copy.set("thread", tid_j)
@@ -2047,6 +2063,9 @@ pub fn import_rows_tx(
   table : String,
   rows : Array[Map[String, base_codec::Json]],
 ) -> Result[(Int, HandoverImportState), sql_db::SqlError] {
+  if table == "turns" || table == "deliveries" || table == "letter_deliveries" {
+    let _ = ensure_held_columns(db)
+  }
   with_write_tx(db, "st_import_rows", fn(t : sql_db::Db) -> Result[(Int, HandoverImportState), sql_db::SqlError] {
     import_rows_in_tx(t, state, table, rows)
   })

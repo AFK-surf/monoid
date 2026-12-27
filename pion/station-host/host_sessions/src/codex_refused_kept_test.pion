@@ -53,7 +53,7 @@ test "codex too old: words its first Codex refused are given again on the update
   jno_must_run(db, "INSERT INTO deliveries(session,thread,n) VALUES(?1,1,1)", [k])
   let run = rig.owner.active["s"]
   run.opening = true
-  run.pending = Some(PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" })
+  run.pending = Some(PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] })
   let codex = fake_codex()
   let _ = codex.run([cx_make_turn(rig.owner.data, "s", "t", "", "{\"model\":\"m\"}", rdl_prompt_json("hello"), false, codex.state.sessions).0], fn(method, _params) {
     if method == "turn/start" { Some((fake_error(CXU_OLD), [])) } else { None }

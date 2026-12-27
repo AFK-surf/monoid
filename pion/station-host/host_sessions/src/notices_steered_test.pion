@@ -176,7 +176,7 @@ test "notices steered: one whose job's run could not be bound to the turn is han
   nk_push(db, n, NS_TOLD)
   n.waking = ""
   insert_turn(db, "t1", 1100L)
-  let pending = PendingInput::{ deliveries: [], choices: [], widgets: [], moved: false, notices_upto: 99L, newest: "" }
+  let pending = PendingInput::{ deliveries: [], choices: [], widgets: [], moved: false, notices_upto: 99L, newest: "", deferred_marks: [] }
   debug_assert(db.exec("CREATE TEMP TRIGGER refused BEFORE UPDATE ON job_runs BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
   debug_assert(commit_pending_input(db, n, "live", pending, 1200L, turn="t1") is Err(_), "refused")
   debug_assert(nk_waiting(n) == NS_TOLD && !n.given.contains("live"), "it waits, and no turn has it")

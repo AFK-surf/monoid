@@ -650,13 +650,42 @@ pub fn add_effort_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   })
 }
 
-fn add_letters_table(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+pub fn add_letters_table(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   let made = match db.has_schema("table", "letters") {
     Ok(v) => v
     Err(e) => return Err(e)
   }
   if made {
-    return Ok(())
+    let has_ld = db.has_schema("table", "letter_deliveries")?
+    if !has_ld {
+      return with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        t.exec(
+          "CREATE TABLE IF NOT EXISTS letter_deliveries (" +
+          "  thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, held_turn TEXT," +
+          "  PRIMARY KEY (thread, n, session)" +
+          ");" +
+          "CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;",
+        )
+      })
+    }
+    let need_col = !(db.has_column("letter_deliveries", "held_turn")?)
+    let need_idx = !(db.has_schema("index", "letter_deliveries_pending")?)
+    if !need_col && !need_idx {
+      return Ok(())
+    }
+    return with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      if need_col {
+        match t.exec("ALTER TABLE letter_deliveries ADD COLUMN held_turn TEXT") {
+          Ok(_) => ()
+          Err(e) if e.message.contains("duplicate column name") => ()
+          Err(e) => return Err(e)
+        }
+      }
+      if need_idx {
+        t.exec("CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL")?
+      }
+      Ok(())
+    })
   }
   with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     t.exec(
@@ -666,12 +695,69 @@ fn add_letters_table(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       "  letter TEXT NOT NULL, PRIMARY KEY (thread, n)" +
       ");" +
       "CREATE TABLE IF NOT EXISTS letter_deliveries (" +
-      "  thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER," +
+      "  thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, held_turn TEXT," +
       "  PRIMARY KEY (thread, n, session)" +
       ");" +
       "CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;",
-    )
+    )?
+    if !(t.has_column("letter_deliveries", "held_turn")?) {
+      match t.exec("ALTER TABLE letter_deliveries ADD COLUMN held_turn TEXT") {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(())
   })
+}
+
+/// Pure read-only fast path returning `Ok(true)` when all retry-wait ownership columns exist
+/// (`deliveries.held_turn`, `turns.held_stamped`, and when their tables exist,
+/// `letter_deliveries.held_turn` and `station_notices.held_turn`). Only writes when a column
+/// is missing (for instance after a startup write lock skipped reconciliation).
+pub fn ensure_held_columns(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let has_d = db.has_column("deliveries", "held_turn")?
+  let has_t = db.has_column("turns", "held_stamped")?
+  let has_lt = db.has_schema("table", "letter_deliveries")?
+  let has_l = if has_lt { db.has_column("letter_deliveries", "held_turn")? } else { true }
+  let has_nt = db.has_schema("table", "station_notices")?
+  let has_n = if has_nt { db.has_column("station_notices", "held_turn")? } else { true }
+  if has_d && has_t && has_l && has_n {
+    return Ok(true)
+  }
+  if !has_d || !has_t {
+    match reconcile_core_schema(db) {
+      Ok(_) => ()
+      Err(e) if sql_db::is_busy(e) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if has_lt && !has_l {
+    match add_letters_table(db) {
+      Ok(_) => ()
+      Err(e) if sql_db::is_busy(e) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if has_nt && !has_n {
+    match with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      if t.has_column("station_notices", "held_turn")? { return Ok(()) }
+      match t.exec("ALTER TABLE station_notices ADD COLUMN held_turn TEXT") {
+        Ok(_) => Ok(())
+        Err(e) if e.message.contains("duplicate column name") => Ok(())
+        Err(e) => Err(e)
+      }
+    }) {
+      Ok(_) => ()
+      Err(e) if sql_db::is_busy(e) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  let d2 = db.has_column("deliveries", "held_turn")?
+  let t2 = db.has_column("turns", "held_stamped")?
+  let l2 = if db.has_schema("table", "letter_deliveries")? { db.has_column("letter_deliveries", "held_turn")? } else { true }
+  let n2 = if db.has_schema("table", "station_notices")? { db.has_column("station_notices", "held_turn")? } else { true }
+  Ok(d2 && t2 && l2 && n2)
 }
 
 // Intentional divergence from Node `schema.ts:1655`: Pion seeds `thread_state` via `GROUP BY thread`

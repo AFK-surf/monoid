@@ -28,6 +28,11 @@ pub struct SearchReadConn {
   mut jobs_sidecar_file_id : Option[String]
   mut jobs_sidecar_status : String
   mut jobs_sidecar_needs_build : Bool
+  mut history_sidecar_reader : Option[builders_search::HistorySidecarReader]
+  mut history_sidecar_path : String
+  mut history_sidecar_file_id : Option[String]
+  mut history_sidecar_status : String
+  mut history_sidecar_needs_build : Bool
 }
 
 /// `opened`: told each connection opened here before anything runs on it, false where it may not be used (its owner's stop
@@ -51,6 +56,11 @@ pub fn SearchReadConn::new(opened~ : (sql_db::Db) -> Bool = fn(_d : sql_db::Db) 
     jobs_sidecar_file_id: None,
     jobs_sidecar_status: "disabled",
     jobs_sidecar_needs_build: false,
+    history_sidecar_reader: None,
+    history_sidecar_path: "",
+    history_sidecar_file_id: None,
+    history_sidecar_status: "disabled",
+    history_sidecar_needs_build: false,
   }
 }
 
@@ -89,6 +99,27 @@ pub fn SearchReadConn::jobs_sidecar_status(self : SearchReadConn) -> String {
 
 pub fn SearchReadConn::jobs_sidecar_needs_build(self : SearchReadConn) -> Bool {
   self.jobs_sidecar_needs_build
+}
+
+pub fn SearchReadConn::history_sidecar_status(self : SearchReadConn) -> String {
+  self.history_sidecar_status
+}
+
+pub fn SearchReadConn::history_sidecar_needs_build(self : SearchReadConn) -> Bool {
+  self.history_sidecar_needs_build
+}
+
+pub fn SearchReadConn::invalidate_history_sidecar(self : SearchReadConn, evict_verified~ : Bool = false) -> Unit {
+  if evict_verified && self.history_sidecar_path != "" {
+    builders_search::mark_sidecar_suspect(self.history_sidecar_path, self.history_sidecar_file_id.unwrap_or(""))
+  }
+  match self.history_sidecar_reader {
+    Some(r) => r.close()
+    None => ()
+  }
+  self.history_sidecar_reader = None
+  self.history_sidecar_path = ""
+  self.history_sidecar_file_id = None
 }
 
 pub fn SearchReadConn::invalidate_sidecar(self : SearchReadConn, evict_verified~ : Bool = false) -> Unit {
@@ -260,6 +291,84 @@ fn SearchReadConn::acquire_jobs_sidecar_with_fid(
   sdb
 }
 
+/// Acquires (or hot-reuses) the resident read-only `HistorySidecarReader` for
+/// `<data>/search-index/history-current`. Uses `open_fast` so search paths NEVER run full
+/// `PRAGMA integrity_check` inside the request deadline budget; unverified DBs return
+/// `status = "not_verified"` and wake the background builder.
+pub fn SearchReadConn::acquire_history_sidecar(self : SearchReadConn, data : String, wall_ms~ : Int64 = 0L) -> Option[builders_search::HistorySidecarReader] {
+  self.acquire_history_sidecar_with_fid(data, file_id_fn=sqlite_ffi::file_id, wall_ms=wall_ms)
+}
+
+fn SearchReadConn::acquire_history_sidecar_with_fid(
+  self : SearchReadConn,
+  data : String,
+  file_id_fn : (String) -> Option[String] = sqlite_ffi::file_id,
+  wall_ms~ : Int64 = 0L,
+) -> Option[builders_search::HistorySidecarReader] {
+  if data == "" {
+    self.invalidate_history_sidecar()
+    self.history_sidecar_status = "disabled"
+    self.history_sidecar_needs_build = false
+    return None
+  }
+  let gen = match builders_search::read_history_sidecar_current(data) {
+    Some(g) => g
+    None => {
+      self.invalidate_history_sidecar()
+      self.history_sidecar_status = "no_sidecar"
+      self.history_sidecar_needs_build = true
+      return None
+    }
+  }
+  let path = builders_search::history_sidecar_db_path(data, gen)
+  let cur_fid = file_id_fn(path)
+  match self.history_sidecar_reader {
+    Some(r) => {
+      let reuse_ok = self.history_sidecar_path == path &&
+      match cur_fid {
+        Some(fid) if fid != "" => r.can_reuse(fid) && self.history_sidecar_file_id == Some(fid)
+        _ => false
+      }
+      if reuse_ok {
+        self.history_sidecar_status = "ok"
+        self.history_sidecar_needs_build = false
+        return Some(r)
+      }
+      self.invalidate_history_sidecar()
+    }
+    None => ()
+  }
+  let fid_str = match cur_fid {
+    Some(f) if f != "" => f
+    _ => {
+      self.history_sidecar_status = "open_failed"
+      self.history_sidecar_needs_build = true
+      return None
+    }
+  }
+  let r = match builders_search::HistorySidecarReader::open_fast(path, wall_ms=wall_ms, opened=Some(self.opened)) {
+    Ok(x) => x
+    Err(e) => {
+      let code = builders_search::history_sidecar_reason_code(e)
+      self.history_sidecar_status = if code == "other" { "open_failed" } else { code }
+      self.history_sidecar_needs_build = true
+      return None
+    }
+  }
+  if file_id_fn(path) != Some(fid_str) || !r.can_reuse(fid_str) {
+    r.close()
+    self.history_sidecar_status = "sidecar_file_drifted"
+    self.history_sidecar_needs_build = true
+    return None
+  }
+  self.history_sidecar_reader = Some(r)
+  self.history_sidecar_path = path
+  self.history_sidecar_file_id = Some(fid_str)
+  self.history_sidecar_status = "ok"
+  self.history_sidecar_needs_build = false
+  Some(r)
+}
+
 pub fn SearchReadConn::close(self : SearchReadConn) -> Unit {
   self.invalidate_sidecar()
   self.sidecar_status = "disabled"
@@ -267,6 +376,9 @@ pub fn SearchReadConn::close(self : SearchReadConn) -> Unit {
   self.invalidate_jobs_sidecar()
   self.jobs_sidecar_status = "disabled"
   self.jobs_sidecar_needs_build = false
+  self.invalidate_history_sidecar()
+  self.history_sidecar_status = "disabled"
+  self.history_sidecar_needs_build = false
   match self.db {
     Some(d) => d.close()
     None => ()

@@ -1170,6 +1170,19 @@ fn scan_ord_sql(db : sql::Sql, index : String) -> String {
   } else { "c.ord" }
 }
 
+fn listed_scan_cap(req_count : Int) -> Int {
+  if req_count > 268435455 { 2147483647 } else { req_count * 8 }
+}
+
+fn listed_scan_probe_sql(index : String, with_counts : Bool) -> String {
+  let over = "EXISTS (SELECT 1 FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 LIMIT 1 OFFSET ?2)"
+  if with_counts {
+    "SELECT CASE WHEN (SELECT coalesce(sum(n), 0) FROM (SELECT cc.n FROM json_each(?1) AS s CROSS JOIN chat_counts AS cc ON cc.station = s.value WHERE cc.n > 0 LIMIT ?2 + 1)) > ?2 THEN 0 WHEN " + over + " THEN 0 ELSE 1 END"
+  } else {
+    "SELECT NOT " + over
+  }
+}
+
 fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool) -> sql::SqlResult[(String, Array[sql::SqlParam], Bool)] {
   let index = listed_scan_index(db)
   if unique.length() >= 32 && db.verified_tables.contains("chat_creator") && index != "" {
@@ -1194,14 +1207,17 @@ fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summa
       if req > max_req { max_req = req }
     }
     let dense = max_req >= 16
-    // Counts exclude led chats, so use them only to estimate the cost of a scan. A scan reads the stations' every
-    // listed chat, so it stands only where a station is dense and total rows stay within 32x the requested count.
-    let mut scan = dense && unique.length() >= 128
-    if dense && db.verified_tables.contains("chat_counts") {
-      let count = "SELECT coalesce(sum(n), 0) FROM chat_counts WHERE station IN (SELECT value FROM json_each(?1))"
-      scan = match db.all(count, params=[base_codec::json_str(station_keys)]) {
+    // `chat_counts` excludes `led = 1` rows while `chat_listed_id` / `chat_listed` index all active rows. Short-circuit
+    // via `chat_counts` when already over `cap`, then verify the real active count (incl. `led = 1`) with a bounded
+    // covering-index probe (`LIMIT 1 OFFSET ?2`) so dense led stations never trigger an O(N_led) full scan.
+    let has_counts = db.verified_tables.contains("chat_counts")
+    let mut scan = false
+    if dense && (has_counts || unique.length() >= 128) {
+      let cap = listed_scan_cap(unique.length())
+      let probe = listed_scan_probe_sql(index, has_counts)
+      scan = match db.all(probe, params=[base_codec::json_str(station_keys), base_codec::json_int(cap)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0) <= unique.length() * 32
+        sql::SqlResult::Ok(rows) => rows.length() > 0 && sql::col_int(rows[0], 0) != 0
       }
     }
     if scan {

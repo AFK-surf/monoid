@@ -65,9 +65,9 @@ fn files_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
           }
         }, fn() { update_pressed(src) }, loc="src/sfdesk/files_side_node.pion@stillfail")
       }, loc="src/sfdesk/files_side_node.pion@stillfail")
-      // (no update in the band: its room kept, as 新建对话's band keeps its filter's, so its row ends where it does,
-      // clear of the panel's corner)
-      band.show(fn() { !band_update() }, at_once=true, fn(k) {
+      // (no update in the band: its room kept in still.fail's look, as 新建对话's band keeps its filter's, so its row
+      // ends clear of the panel's 34pt corner; in Comma's look the 16pt card corner is concentric with the r=8 band row)
+      band.show(fn() { !band_update() && !sf::comma_look_now() }, at_once=true, fn(k) {
         k.width(.Is(Some(update_key_side)), loc="src/sfdesk/files_side_node.pion@stillfail").height(.Is(Some(update_key_side)), loc="src/sfdesk/files_side_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/files_side_node.pion@stillfail") |> ignore
       }, loc="src/sfdesk/files_side_node.pion@stillfail")
     }, loc="src/sfdesk/files_side_node.pion@stillfail")

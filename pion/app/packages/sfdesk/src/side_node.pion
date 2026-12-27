@@ -388,7 +388,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   s.box(fn(o) {
     o.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail").lies_along(.Is(.Between), loc="src/sfdesk/side_node.pion@stillfail").alpha(.By(fn() { 1.0 - away() }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     lists_band_node(o, src, tips, workspace, at, scrim_active, ground?=ground)
-    lists_foot_node(o, src, workspace, at, scrim_active, tips)
+    lists_foot_node(o, src, workspace, at, scrim_active, tips, ground?=ground)
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
   s.show(sfpages::search_on_lists, fn(k) {
@@ -565,7 +565,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           sf::icon_button_node(k, "search", fn() { sf::t("web-main.switcher.search") }, fn() {
             attention_set(false)
             if wide_at(k.window_w()) { switcher_summoned() } else { sfpages::search_pressed() }
-          }, tips=tips, size=sf::icon_button_side, icon_size=side_icon, radius=fn() { sf::comma_control_corner }, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+          }, tips=tips, size=signals::untracked(sf::band_row_h), icon_size=side_icon, radius=fn() { sf::comma_control_corner }, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
         }, loc="src/sfdesk/side_node.pion@stillfail")
       }
       // the filter: its menu (sfpages' filter_menu), a filter its list, 已归档 the archive's list; coming and going
@@ -625,12 +625,19 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           opener.mark()
         }, expanded=fn() { opener.open() }, fn(f) {
           let hot = motion::hover_fade(f, fn() { sf::lit_node(f) || sfpages::filter_menu_open() }, duration_ms=sf::dur_ms, loc="src/sfdesk/side_node.pion@stillfail")
-          sf::style_node(f, fn() { filter_box() }, loc="src/sfdesk/side_node.pion@stillfail")
+          let comma = signals::untracked(sf::comma_look_now)
+          sf::style_node(f, fn() {
+            if comma && !band_at().in_bar {
+              let h = sf::band_row_h()
+              filter_box().then(ui::style(w=.Fixed(h), h=.Fixed(h)))
+            } else {
+              filter_box()
+            }
+          }, loc="src/sfdesk/side_node.pion@stillfail")
           // (round as its ground is while it shows one, as an old view's is drawn: at rest nothing of it stands in the
           // panel's corner; in the closed bar's, its corner linked, below)
           // In Comma's look the band's control corner beside 新建对话 and 搜索 in an open sidebar or a tape; the menu
           // row's in the closed bar, concentric with its corner.
-          let comma = signals::untracked(sf::comma_look_now)
           f.radius(.By(fn() {
             if comma {
               if band_at().in_bar { sf::comma_menu_row_corner } else { sf::comma_control_corner }
@@ -656,7 +663,10 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             }
           }), loc="src/sfdesk/side_node.pion@stillfail")
           |> ignore
-          sfpages::filter_dot_bind(f, narrowed, 22.0, 4.0)
+          sfpages::filter_dot_bind_by(f, narrowed, fn() {
+            let s = if comma && !band_at().in_bar { sf::band_row_h() } else { filter_side }
+            (s / 2.0 + 6.0, s / 2.0 - 12.0)
+          })
           sf::tip_node(tips, f, tip_text) |> ignore
         }, loc="src/sfdesk/side_node.pion@stillfail")
         |> ignore

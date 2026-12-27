@@ -1,6 +1,7 @@
 import "base_codec"
 import "sessions_core"
 import "sql_db"
+import "station_ops"
 import "station_store"
 
 fn failure_notice_key(raw : String) -> String {
@@ -11,7 +12,7 @@ fn failure_notice_key(raw : String) -> String {
 fn rebind_failure_notice(db : sql_db::Db, key : String, turn : String, row : Map[String,base_codec::Json], text : String, code : station_store::EntryNotice) -> Result[Bool,sql_db::SqlError] {
   let tid = sql_db::row_val(row, "thread")
   let args = [base_codec::json_str(key),base_codec::json_str(turn),tid]
-  let prev = match db.first("SELECT e.n,e.ts,e.text,e.notice FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND id!=?2 AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?3 AND e.n>0 AND e.author_kind='station'", args)? {
+  let prev = match db.first("SELECT e.n,e.ts,e.text,e.notice FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND id!=?2 AND ended_at IS NOT NULL AND " + STANDS_SQL + " AND COALESCE(detail,'')!='other: session_cap' ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?3 AND e.n>0 AND e.author_kind='station'", args)? {
     Some(r) => r
     None => return Ok(false)
   }
@@ -20,7 +21,7 @@ fn rebind_failure_notice(db : sql_db::Db, key : String, turn : String, row : Map
   let old_key = failure_notice_key(text_column(prev,"notice"))
   if !sessions_core::same_failure_notice(text,current_key,before,old_key) { return Ok(false) }
   let n = sql_db::row_val(prev,"n")
-  if text_column(row,"kind") == "message" && db.first("SELECT 1 FROM entries WHERE thread=?1 AND n>?2 LIMIT 1",[tid,n])?.is_some() { return Ok(false) }
+  if text_column(row,"kind") == "message" && db.first("SELECT 1 FROM entries WHERE thread=?1 AND n>?2 AND author_kind!='station' LIMIT 1",[tid,n])?.is_some() { return Ok(false) }
   let _ = db.run_outflow_session("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[tid,n,sql_db::row_val(prev,"ts"),args[1],args[0]], key)?
   Ok(true)
 }
@@ -29,4 +30,48 @@ fn post_failure_notice_at(db : sql_db::Db, key : String, turn : String, row : Ma
   if rebind_failure_notice(db, key, turn, row, text, code)? { return Ok(()) }
   let _ = turn_notice_at(db, key, turn, text, now, notice=Some(code), owner=owner, w_opt=world, data=data)?
   Ok(())
+}
+
+// Finds an identical non-choice `other: session_cap` notice within the bounded contiguous failed
+// retry window on `thread` with no intervening non-station entries, so alternating retries do not
+// spam duplicate queue notices.
+fn find_reusable_cap_notice(
+  db : sql_db::Db,
+  key : String,
+  thread : Int64,
+  profile_id : String,
+  offered : Bool,
+  text : String,
+  code : base_codec::Json,
+) -> Option[(Int64, String)] {
+  if offered { return None }
+  let want_notice = station_store::notice_kept(text, base_codec::json_stringify(code))
+  if want_notice.is_none() { return None }
+  let mut found : Option[(Int64, String)] = None
+  match db.all(
+    "SELECT t.outcome, t.detail, t.profile, t.about_thread, t.about_n, t.about_ts, e.notice FROM turns t LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' WHERE t.session_key=?1 AND (t.kind!='title' OR COALESCE(t.outcome,'')!='completed' OR t.declared='waiting') ORDER BY t.started_at DESC, t.rowid DESC LIMIT 8",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(rows) => {
+      for r in rows {
+        if text_column(r, "outcome") != "failed" { break }
+        let detail = text_column(r, "detail")
+        if detail == "other: session_cap" {
+          let prev_raw = text_column(r, "notice")
+          let prev_notice = match base_codec::json_parse(prev_raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+          let about_n = int_column(r, "about_n")
+          if int_column(r, "about_thread") == thread && about_n > 0L && text_column(r, "profile") == profile_id && !cap_choice_code(station_ops::notice_key(prev_notice)) && Some(prev_raw) == want_notice {
+            match db.first("SELECT 1 FROM entries WHERE thread=?1 AND n>?2 AND author_kind!='station' LIMIT 1", [sql_db::int64_to_json(thread), sql_db::int64_to_json(about_n)]) {
+              Ok(None) => found = Some((about_n, text_column(r, "about_ts")))
+              _ => ()
+            }
+          }
+          break
+        }
+        if !detail.starts_with("rate_limit:") && !detail.starts_with("borrow_not_lent:") { break }
+      }
+    }
+    Err(_) => ()
+  }
+  found
 }

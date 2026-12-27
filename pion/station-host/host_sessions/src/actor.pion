@@ -2932,7 +2932,7 @@ fn actor_handle_ended_with(
   }
   let mut requeued_newest : Option[String] = None
   if !is_compact && error.is_some() {
-    match requeue_zero_output_failed_turn(w_opt, db, owner, key, run.turn, run.profile, error.unwrap_or(""), fail_kind) {
+    match requeue_zero_output_failed_turn(w_opt, db, owner, key, run.turn, run.profile, error.unwrap_or(""), fail_kind, failed=Some(run)) {
       Some(rep) if rep.requeued => requeued_newest = rep.newest
       _ => ()
     }

@@ -56,6 +56,7 @@ pub struct SearchQueryObs {
   pub hist_stats : Option[builders_search::HistStats]
   pub file_stats : Option[FileSearchStats]
   pub jobs_sidecar_telem : (String, Int, Int, Bool, Bool)
+  pub history_sidecar_telem : (String, Bool, Bool)
 }
 
 pub fn SearchQueryObs::empty() -> SearchQueryObs {
@@ -72,6 +73,7 @@ pub fn SearchQueryObs::empty() -> SearchQueryObs {
     hist_stats: None,
     file_stats: None,
     jobs_sidecar_telem: ("disabled", 0, 0, false, false),
+    history_sidecar_telem: ("disabled", false, false),
   }
 }
 
@@ -133,6 +135,7 @@ fn search_query_with_meta(
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
+  history_sidecar_reader~ : Option[builders_search::HistorySidecarReader] = None,
   expected_main_file_id~ : Option[String] = None,
   world~ : Option[World] = None,
   files_task~ : Option[SearchFilesTask] = None,
@@ -218,7 +221,7 @@ fn search_query_with_meta(
                   host_runtime::cancel(local_file_cancel)
                   db_res = Err("cannot start the installed search shell")
                 } else {
-                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~, wall_override~)
+                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, history_sidecar_reader~, world~, expected_main_file_id~, wall_override~)
                   unsafe { upkeep_search_close() }
                   match result {
                     Ok(scanned) => db_res = Ok(scanned)
@@ -346,7 +349,7 @@ fn search_query_with_meta(
                   host_runtime::cancel(local_file_cancel)
                   db_res = Err("cannot start the installed search shell")
                 } else {
-                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~, wall_override~)
+                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, history_sidecar_reader~, world~, expected_main_file_id~, wall_override~)
                   unsafe { upkeep_search_close() }
                   match result {
                     Ok(scanned) => db_res = Ok(scanned)
@@ -387,7 +390,7 @@ fn search_query_with_meta(
     }
     if !ran_files_parallel {
       if (unsafe { upkeep_search_open((data + "/shell").as_cstr()) }) != 1 { return Err("cannot start the installed search shell") }
-      let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~, wall_override~)
+      let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, history_sidecar_reader~, world~, expected_main_file_id~, wall_override~)
       unsafe { upkeep_search_close() }
       let (scanned_groups, t_threads, t_jobs, t_telem, t_obs) = result?
       trunc_threads = t_threads
@@ -478,6 +481,7 @@ fn search_query_with_meta(
     hist_stats: obs.hist_stats,
     file_stats: file_stats,
     jobs_sidecar_telem: obs.jobs_sidecar_telem,
+    history_sidecar_telem: obs.history_sidecar_telem,
   }
   if host_runtime::cancelled(t) { return Err("search cancelled") }
   for group in groups {
@@ -507,6 +511,8 @@ fn scan_index_val(
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
+  history_sidecar_reader~ : Option[builders_search::HistorySidecarReader] = None,
+  world~ : Option[World] = None,
   expected_main_file_id~ : Option[String] = None,
   wall_override~ : Option[() -> Int64] = None,
 ) -> Result[(Array[base_codec::Json], Bool, Bool, (String, Int, Int, Int, Bool, Bool), SearchQueryObs), String] {
@@ -523,12 +529,15 @@ fn scan_index_val(
     wall_override~,
     sidecar_db~,
     jobs_sidecar_db~,
+    history_sidecar_reader~,
+    world~,
     expected_main_file_id~,
   )
   let cancelled : Map[String,Bool] = Map::new()
+  let live_stop = Some(fn() -> Bool { host_runtime::cancelled(t) })
   let mut result : Result[Array[base_codec::Json],String] = Err("search cancelled")
   while !host_runtime::cancelled(t) {
-    let next = query.step(db,client,finder,cancelled)
+    let next = query.step(db,client,finder,cancelled,stop_fn=live_stop)
     let flags = unsafe { upkeep_search_signals() }
     if flags != 0 { (source.index_pending)((flags & 1) != 0,(flags & 2) != 0) }
     match next {
@@ -544,6 +553,7 @@ fn scan_index_val(
   let trunc_jobs = query.truncated_jobs()
   let telem = query.sidecar_telemetry()
   let jobs_telem = query.jobs_sidecar_telemetry()
+  let hist_telem = query.history_sidecar_telemetry()
   let (msg_ms, chat_ms, history_ms, job_ms, other_ms) = query.kind_ms()
   let hist_stats = query.hist_stats()
   let obs = SearchQueryObs::{
@@ -559,6 +569,7 @@ fn scan_index_val(
     hist_stats: hist_stats,
     file_stats: None,
     jobs_sidecar_telem: jobs_telem,
+    history_sidecar_telem: hist_telem,
   }
   query.cleanup(client)
   match result {

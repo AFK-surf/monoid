@@ -14,7 +14,7 @@ fn claude_tui_row(row : Map[String,base_codec::Json]) -> Bool {
 fn claude_tui_runner(runners : String, id : String) -> Bool {
   match left_agent_argv(runners, id) {
     Some(args) => {
-      for arg in args { if arg == "claude-tui" || arg.ends_with("/claude-tui.mjs") || arg.ends_with("\\claude-tui.mjs") { return true } }
+      for arg in args { if arg == "claude-tui" || arg == "claude-tui.mjs" || arg.ends_with("/claude-tui.mjs") || arg.ends_with("\\claude-tui.mjs") { return true } }
       false
     }
     None => false

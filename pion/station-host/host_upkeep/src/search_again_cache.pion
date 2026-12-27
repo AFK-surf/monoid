@@ -372,6 +372,7 @@ fn search_summary_fields(
   jobs_idx_status~ : String = "disabled",
   jobs_idx_cand_rows~ : Int = 0,
   jobs_idx_delta_rows~ : Int = 0,
+  hist_idx_status~ : String = "disabled",
   deadline_truncated~ : Bool = false,
   more_hits~ : Bool = false,
   idx_eligible~ : Bool = false,
@@ -416,6 +417,7 @@ fn search_summary_fields(
     ("jobsIdxStatus", base_codec::json_str(jobs_idx_status)),
     ("jobsIdxCandRows", base_codec::json_int(jobs_idx_cand_rows)),
     ("jobsIdxDeltaRows", base_codec::json_int(jobs_idx_delta_rows)),
+    ("histIdxStatus", base_codec::json_str(hist_idx_status)),
   ]
   match hist_stats {
     Some(hs) => {
@@ -449,6 +451,12 @@ fn search_summary_fields(
           ("dcFallbackHdr", base_codec::json_int(hs.dc_fallback_hdr)),
           ("dcFallbackOther", base_codec::json_int(hs.dc_fallback_other)),
           ("dcNoGrams", base_codec::json_int(hs.dc_no_grams)),
+          ("hsHandled", base_codec::json_int(hs.hs_handled)),
+          ("hsSkipped", base_codec::json_int(hs.hs_skipped)),
+          ("hsFallback", base_codec::json_int(hs.hs_fallback)),
+          ("hsBlocks", base_codec::json_int(hs.hs_blocks)),
+          ("hsZstFrames", base_codec::json_int(hs.hs_zst_frames)),
+          ("hsSrcBytes", base_codec::json_int64(hs.hs_src_bytes)),
         ]),
       ))
     }

@@ -12,6 +12,7 @@ export type SubEntry = {
   localId: number;
   isSub: boolean;
   keeping?: boolean;
+  accounts?: boolean;
   composerPickedIds?: number[];
 };
 
@@ -36,7 +37,61 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+// One leader sees all tabs' calls and accounts subscriptions in core order.
+// A tab can close before its reply, so these IDs live independently of routing.
+class AccountUpdates {
+  private readonly pending = new Map<number, string>();
+  private readonly subs = new Set<string>();
+  private signedOut = false;
+  private at = -1;
+  private seq = 0;
+
+  start(id: number, params: unknown): void {
+    const sub = isRecord(params) && typeof params.account === "string" ? params.account : "";
+    // The core also answers ok for an absent account, without a new list.
+    if (!sub || this.subs.size === 0 || this.subs.has(sub)) this.pending.set(id, sub);
+  }
+
+  finish(id: number, ok: boolean): void {
+    const sub = this.pending.get(id);
+    if (sub === undefined) return;
+    this.pending.delete(id);
+    if (ok && (this.subs.size === 0 || this.subs.has(sub))) this.signedOut = true;
+  }
+
+  snapshot(list: unknown[]): { accountsAt: [number, number]; signedOut: boolean } {
+    const now = Math.max(Date.now(), this.at);
+    this.seq = now === this.at ? this.seq + 1 : 0;
+    this.at = now;
+    this.subs.clear();
+    if (list.length === 0) {
+      this.signedOut ||= this.pending.size > 0;
+      this.pending.clear();
+    } else {
+      this.signedOut = false;
+      for (const item of list) {
+        if (!isRecord(item)) continue;
+        const sub = item.sub ?? (isRecord(item.account) ? item.account.sub : undefined);
+        if (typeof sub === "string") this.subs.add(sub);
+      }
+      // The list can drop a before its reply. A later expiry of b must
+      // still open sign-in, including while the reply for a is in flight.
+      for (const [id, sub] of this.pending) {
+        if (sub && !this.subs.has(sub)) this.pending.delete(id);
+      }
+    }
+    return { accountsAt: [now, this.seq], signedOut: this.signedOut };
+  }
+
+  clear(): void {
+    this.pending.clear();
+    this.subs.clear();
+    this.signedOut = false;
+  }
+}
+
 export class WorkerSubMux {
+  private readonly accounts = new AccountUpdates();
   private nextCoreId = 0;
   private readonly coreToClient = new Map<number, SubEntry>();
   private readonly orphanedComposer = new Map<number, number[]>();
@@ -94,7 +149,9 @@ export class WorkerSubMux {
       }
     }
     const coreId = ++this.nextCoreId;
-    this.coreToClient.set(coreId, { client, localId, isSub, ...(composerPickedIds ? { composerPickedIds } : {}) });
+    const accounts = isRecord(msg.subscribe) && msg.subscribe.topic === "accounts";
+    if (msg.call === "auth.signOut" || msg.call === "auth.deleteAccount") this.accounts.start(coreId, msg.params);
+    this.coreToClient.set(coreId, { client, localId, isSub, accounts, ...(composerPickedIds ? { composerPickedIds } : {}) });
     let rewritten: Record<string, unknown> = { ...msg, id: coreId };
     if (msg.call === "client.metric") rewritten = this.rewriteChatOpen(client, subs, rewritten);
     if (isSub && "from" in msg) {
@@ -137,6 +194,7 @@ export class WorkerSubMux {
   outbound(msg: Record<string, unknown>): Outbound | undefined {
     const id = msg.id;
     if (typeof id !== "number") return undefined;
+    if ("ok" in msg || "error" in msg) this.accounts.finish(id, "ok" in msg);
     const entry = this.coreToClient.get(id);
     if (!entry) {
       const orphan = this.orphanedComposer.get(id);
@@ -157,6 +215,7 @@ export class WorkerSubMux {
       this.coreToClient.delete(id);
     }
     let rewritten: Record<string, unknown> = { ...msg, id: entry.localId };
+    if (entry.accounts && Array.isArray(msg.value)) Object.assign(rewritten, this.accounts.snapshot(msg.value));
     if ("from" in msg) {
       const fromEntry = typeof msg.from === "number" ? this.coreToClient.get(msg.from) : undefined;
       const fromValid = fromEntry !== undefined
@@ -200,6 +259,7 @@ export class WorkerSubMux {
   clear(): void {
     this.coreToClient.clear();
     this.orphanedComposer.clear();
+    this.accounts.clear();
     this.clientSubs.clear();
     this.clientCalls.clear();
     this.recentSubs.clear();

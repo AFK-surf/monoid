@@ -39,6 +39,8 @@ struct CapQueue {
   rate_cap_kind : Map[String, String]
   // Each put in line as the station started with what came after its notice not read, by that notice's row (`cap_read_rest`).
   unread : Map[String, Map[String, base_codec::Json]]
+  // session_key -> paused `cap:*` turn id consumed by `force_jump`, preventing `keep_own_try` from re-queuing it.
+  jumped_turns : Map[String, String]
 }
 
 fn CapQueue::new() -> CapQueue {
@@ -49,6 +51,7 @@ fn CapQueue::new() -> CapQueue {
     forced: Map::new(),
     rate_cap_kind: Map::new(),
     unread: Map::new(),
+    jumped_turns: Map::new(),
   }
 }
 
@@ -195,9 +198,15 @@ fn CapQueue::enqueue(self : CapQueue, key : String, info : CapPausedInfo) -> Boo
   true
 }
 
+enum CapEnqueueOutcome {
+  AlreadyQueued
+  ReusedNotice
+  PostedNotice
+}
+
 /// Enqueues `key` in FIFO order and records ONE `other: session_cap` failed turn + bound station
-/// notice in SQLite. Repeated kicks or additional notices while already queued return `false` and
-/// emit zero duplicate notices (`station/test/new-account-cap.test.ts:171-196,355-392`).
+/// notice in SQLite. Repeated kicks or additional notices while already queued return
+/// `AlreadyQueued` and emit zero duplicate notices (`station/test/new-account-cap.test.ts:171-196,355-392`).
 fn CapQueue::enqueue_and_notice(
   self : CapQueue,
   db : sql_db::Db,
@@ -207,7 +216,7 @@ fn CapQueue::enqueue_and_notice(
   now_ms : Int64,
   info : CapPausedInfo,
   mirror~ : Bool = true,
-) -> Result[Bool, String] {
+) -> Result[CapEnqueueOutcome, String] {
   // A restart loses the in-memory FIFO, not the pause or its notice. Bind back to
   // that exact turn, including whether it offered a choice at the time.
   let told = match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) {
@@ -215,22 +224,32 @@ fn CapQueue::enqueue_and_notice(
     Ok(_) => None
     Err(e) => return Err(e.message)
   }
-  if !self.enqueue(key, told.unwrap_or(info)) || told.is_some() { return Ok(false) }
+  if !self.enqueue(key, told.unwrap_or(info)) || told.is_some() { return Ok(CapEnqueueOutcome::AlreadyQueued) }
   let turn_id = info.turn
   let (text, code) = cap_paused_notice_payload(words, info)
-  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let reusable = find_reusable_cap_notice(db, key, thread, info.profile_id, info.offered, text, code)
+  let res = db.tx(fn(t : sql_db::Db) -> Result[CapEnqueueOutcome, sql_db::SqlError] {
     let kind = cap_pause_kind(t, key, info.queued_auto)?
     let _ = t.run_outflow_session(
       "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, ?6, 'failed', 'other: session_cap', ?4, ?4, ?5)",
       [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread), sql_db::int64_to_json(now_ms), base_codec::json_str(info.profile_id), base_codec::json_str(kind)], key)?
-    let (next_n, ts) = station_says_in_tx(t, key, thread, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), mirror=mirror)?
+    let (about_n, about_ts, outcome) = match reusable {
+      Some((prev_n, prev_ts)) => (prev_n, prev_ts, CapEnqueueOutcome::ReusedNotice)
+      None => {
+        let (next_n, ts) = station_says_in_tx(t, key, thread, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), mirror=mirror)?
+        (next_n, ts, CapEnqueueOutcome::PostedNotice)
+      }
+    }
     let _ = t.run_outflow_session(
       "UPDATE turns SET about_thread=?1, about_n=?2, about_ts=?3 WHERE id=?4",
-      [sql_db::int64_to_json(thread), sql_db::int64_to_json(next_n), base_codec::json_str(ts), base_codec::json_str(turn_id)], key)?
-    Ok(())
+      [sql_db::int64_to_json(thread), sql_db::int64_to_json(about_n), base_codec::json_str(about_ts), base_codec::json_str(turn_id)], key)?
+    Ok(outcome)
   })
   match res {
-    Ok(_) => Ok(true)
+    Ok(outcome) => {
+      let _ = self.jumped_turns.remove(key)
+      Ok(outcome)
+    }
     Err(e) => {
       let _ = self.remove(key)
       Err(e.message)
@@ -474,7 +493,15 @@ fn cap_decide(
     _ => ()
   }
   let forced_once = queue.take_forced(key, prof_id)
-  if forced_once && !was_rate_cap && cap_admit_checked(db, key, prof_id, now_ms) is Err(_) { queue.forced.set(key, prof_id); return None }
+  if forced_once && !was_rate_cap {
+    if cap_admit_checked(db, key, prof_id, now_ms) is Err(_) { queue.forced.set(key, prof_id); return None }
+    match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) {
+      Ok(Some(r)) if text_column(r, "outcome") == "failed" && text_column(r, "detail") == "other: session_cap" => {
+        queue.jumped_turns.set(key, text_column(r, "id"))
+      }
+      _ => ()
+    }
+  }
   let ws_eff = optional(text_column(row, "ws")).unwrap_or(home.unwrap_or(""))
   let hourly_cap_res = sched_hourly_cap(db, ws_eff)
   if !forced_once {
@@ -663,14 +690,16 @@ fn cap_pause(
       profile_id: prof_id, profile_name: prof_name, active: used, cap: limit, protection: protected, newest,
       turn: "cap:" + key + ":" + now_ms.to_string(), offered, choice: None, switch_wanted: None,
     }
-    if queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info, mirror=mirror_external) is Ok(true) {
-      if mirror_external {
+    match queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info, mirror=mirror_external) {
+      Ok(CapEnqueueOutcome::PostedNotice) => if mirror_external {
         // (its notice's thread is told as the station's words are: `say_station_said`)
         told_rows(owner, [comma_session_row(key)])
       } else {
         // Not mirrored to external platforms, so `say_station_said` will not emit the thread row.
         told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
       }
+      Ok(CapEnqueueOutcome::ReusedNotice) => told_rows(owner, [comma_session_row(key)])
+      _ => ()
     }
   }
 }
@@ -746,17 +775,25 @@ fn cap_place_taken(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
 
 // With `keep_places`, a place its chat's message takes (`InputWork`'s true) is left in the queue until the message is reached
 // (`cap_place_taken`): a step that stops before it (catch_up.pion) leaves the chat where it stood.
-fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBatch], keep_places~ : Bool = false) -> Array[PendingWork] {
+fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBatch], keep_places~ : Bool = false, pressed~ : String = "", has_auto~ : Bool = false, drain_queue~ : Bool = true, skip_hydrate_failed~ : Bool = false) -> Array[PendingWork] {
   // A cancelled or transferred input may disappear before the launch runs.
   // Use the inbox snapshot already read by the actor to retire its hold.
   let f = owner.failover
   let queue = f.cap_queue
   let live : Map[String, InputBatch] = Map::new()
+  let retry_held : Map[String, Bool] = Map::new()
   // (one with nothing to give takes no automatic wake's place: `past_held_said` or a retry-held requeue would start nothing for it)
   for b in batches {
     let key = text_column(b.session, "key")
-    let newest = b.newest()
-    if hydrate_restored_retry_wait(db, owner, key, newest) && !only_held(owner, key, b) && !retry_wait_holds_input(db, owner, key, newest) { live.set(key, b) }
+    if !hydrate_restored_retry_wait(db, owner, key, b.newest(), batch=Some(b)) {
+      if skip_hydrate_failed { retry_held.set(key, true) }
+    } else if !only_held(owner, key, b) {
+      if retry_wait_holds_batch(db, owner, key, b, pressed~) {
+        retry_held.set(key, true)
+      } else {
+        live.set(key, b)
+      }
+    }
   }
   if f.in_flight_claims.length() > 0 {
     for k in f.in_flight_claims.keys() {
@@ -805,14 +842,20 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
       }
       if !takes() { goes_on = info.queued_auto }
     }
-    if let Some(intent) = goes_on { out.push(AutoWork(key, intent)) } else if let Some(b) = given {
+    if let Some(intent) = goes_on {
+      if drain_queue {
+        out.push(AutoWork(key, intent))
+        if has_auto { added.set(key, true) }
+      }
+    } else if let Some(b) = given {
       // (a command is given to nobody, and may be refused: it takes no place)
       if keep_places || b.commands.length() > 0 || cap_place_taken(db, owner, key) { out.push(InputWork(b, true)) }
     }
     if given is Some(_) { added.set(key, true) }
   }
   for b in batches {
-    if !added.contains(text_column(b.session, "key")) { out.push(InputWork(b, false)) }
+    let key = text_column(b.session, "key")
+    if !added.contains(key) && !retry_held.contains(key) { out.push(InputWork(b, false)) }
   }
   out
 }

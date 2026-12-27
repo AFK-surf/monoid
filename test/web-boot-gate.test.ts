@@ -197,6 +197,24 @@ class Kept {
   removeItem(k: string) { this.items.delete(k); }
 }
 
+test("the gate reads a handover before the hint, and a known hint skips IndexedDB", async () => {
+  const { idb, seen } = fakeIdb(withAccounts(bytes([ACCOUNT])));
+  const boot = async (hint: "0" | "1", path = "/", readHanded: () => readonly unknown[] = none) => {
+    const { ports } = page("https://app.still.fail" + path);
+    const probe = () => probeAuth({ readHanded, readHint: () => hint, indexedDB: idb });
+    return (await decideBootAction({ ...ports, probeAuth: probe })).kind;
+  };
+  assert.equal(await boot("0"), "login");
+  assert.equal(await boot("0", "/invite#token"), "offer-signed-out");
+  assert.equal(await boot("1"), "boot-app");
+  assert.equal(await boot("0", "/", () => [ACCOUNT]), "boot-app");
+  assert.equal(seen.opened, 0);
+  for (const readHint of [() => null, () => { throw new Error("storage refused"); }]) {
+    assert.equal(await probeAuth({ readHanded: none, readHint, indexedDB: idb }), "signed-in");
+  }
+  assert.equal(seen.opened, 2);
+});
+
 function page(url: string, o: { stayed?: string | null | undefined; ua?: string; maxTouchPoints?: number | undefined; auth?: "signed-in" | "signed-out" | "unknown"; gl?: boolean; gpu?: boolean; jspi?: boolean; local?: Kept; session?: Kept; webdriver?: boolean; state?: unknown; nav?: string } = {}) {
   const u = new URL(url);
   const calls = { probe: 0, gl: 0, gpu: 0, jspi: 0, replaced: [] as string[] };
