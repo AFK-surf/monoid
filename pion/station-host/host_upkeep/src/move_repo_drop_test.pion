@@ -6,7 +6,14 @@ import "station_sys"
 // A real clone and the smallest station database read by the drop guard. One new clone per
 // case so each check exercises the disk record, including retries after a clone was kept.
 fn mrd_try(w : World, which : String, remove : Bool) -> Unit {
-  let (parent, data) = cp3_tmp_dir("repo-drop")
+  let (parent, root) = cp3_tmp_dir("repo-drop")
+  let symlinked = which == "handed:ws:symlink" || which == "toctou:session-real"
+  let data = if symlinked {
+    let real_data = root + "/real-data"
+    let link_data = root + "/link-data"
+    debug_assert(station_sys::mkdir_p(real_data) && station_sys::symlink(real_data, link_data, is_dir=true), "symlink station data")
+    link_data
+  } else { root }
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let run = fn(sql : String, path : String) -> Unit {
     if let Err(e) = db.run(sql, [base_codec::json_str(path)]) { panic(e.message) }
@@ -15,7 +22,12 @@ fn mrd_try(w : World, which : String, remove : Bool) -> Unit {
   let url = data + "/upstream"
   let _ = rst_git(w, data, ["init", "-q", "-b", "main", url])
   mcw_write(url + "/notes", "published")
-  let _ = rst_git(w, url, ["add", "notes"])
+  if which == "ignored" || which == "handed:ignored" || which == "toctou:ignored" || which == "toctou:occupied" {
+    mcw_write(url + "/.gitignore", ".env\n")
+  }
+  let add : Array[String] = ["add", "notes"]
+  if which == "ignored" || which == "handed:ignored" || which == "toctou:ignored" || which == "toctou:occupied" { add.push(".gitignore") }
+  let _ = rst_git(w, url, add)
   let _ = rst_git(w, url, ["commit", "-q", "-m", "published"])
   match move_repo_clone(w, data, url, "proj") { Ok(_) => (); Err(e) => panic(e) }
   let dir = data + "/repos/proj"
@@ -35,6 +47,12 @@ fn mrd_try(w : World, which : String, remove : Bool) -> Unit {
   match which {
     "main submodule" => add_submodule(dir)
     "clean" | "old peer" | "bad has" => ()
+    "ignored" => mcw_write(dir + "/.env", "secret")
+    "excluded" => {
+      mcw_write(dir + "/.git/info/exclude", ".env\n")
+      mcw_write(dir + "/.env", "secret")
+    }
+    "toctou:ignored" | "toctou:commit" | "toctou:stash" | "toctou:session" | "toctou:session-real" | "toctou:occupied" | "toctou:cancel" | "toctou:clean" => ()
     "private" | "also at source" | "detached" | "reflog" => {
       if which == "detached" { let _ = rst_git(w, dir, ["checkout", "-q", "--detach"]) }
       let _ = rst_git(w, dir, ["commit", "-q", "--allow-empty", "-m", "unpublished"])
@@ -64,7 +82,7 @@ fn mrd_try(w : World, which : String, remove : Bool) -> Unit {
     "session" => run("INSERT INTO sessions VALUES('c','ws',NULL,?1,NULL)", dir)
     "bad db" => { let _ = db.exec("DROP TABLE jobs") }
     "bad git" => mcw_write(dir + "/.git/index", "not an index")
-    "ws" | "coming:ws" | "handed:ws" | "retired:ws" | "shared" | "personal" | "left dirty" | "left staged" | "left untracked" | "left submodule" | "left unreadable" => {
+    "ws" | "coming:ws" | "handed:ws" | "handed:ws:symlink" | "handed:ignored" | "retired:ws" | "shared" | "personal" | "left dirty" | "left staged" | "left untracked" | "left submodule" | "left unreadable" => {
       let _ = station_sys::mkdir_p(ws)
       let wd = ws + "/proj"
       let _ = rst_git(w, dir, ["worktree", "add", "-q", "--detach", wd])
@@ -75,6 +93,7 @@ fn mrd_try(w : World, which : String, remove : Bool) -> Unit {
           if which == "left staged" { let _ = rst_git(w, wd, ["add", "notes"]) }
         }
         "left untracked" => mcw_write(wd + "/draft", "only here")
+        "handed:ignored" => mcw_write(wd + "/.env", "secret")
         "left unreadable" => mcw_write(wd + "/.git", "not a gitdir")
         "left submodule" => add_submodule(wd)
         _ => ()
@@ -85,19 +104,85 @@ fn mrd_try(w : World, which : String, remove : Bool) -> Unit {
     _ => panic(which)
   }
   db.close()
+  let stop = host_runtime::CancelToken::new()
+  let before : Option[() -> Unit] = match which {
+    "toctou:ignored" | "toctou:occupied" => Some(fn() -> Unit {
+      mcw_write(dir + "/.env", "secret")
+    })
+    "toctou:commit" => Some(fn() -> Unit {
+      mcw_write(dir + "/race.txt", "committed")
+      let _ = rst_git(w, dir, ["add", "race.txt"])
+      let _ = rst_git(w, dir, ["commit", "-q", "-m", "race"])
+    })
+    "toctou:stash" => Some(fn() -> Unit {
+      mcw_write(dir + "/stash.txt", "stashed")
+      let _ = rst_git(w, dir, ["add", "stash.txt"])
+      let _ = rst_git(w, dir, ["stash", "push", "-q", "-m", "race"])
+    })
+    "toctou:session" => Some(fn() -> Unit {
+      let db2 = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      if let Err(e) = db2.run("INSERT INTO sessions VALUES('race','ws',NULL,?1,NULL)", [base_codec::json_str(dir)]) { panic(e.message) }
+      db2.close()
+    })
+    "toctou:session-real" => Some(fn() -> Unit {
+      let real_dir = match resolved_parent(dir) { Some(p) => p; None => panic("no resolved clone path") }
+      let db2 = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      if let Err(e) = db2.run("INSERT INTO sessions VALUES('race','ws',NULL,?1,NULL)", [base_codec::json_str(real_dir)]) { panic(e.message) }
+      db2.close()
+    })
+    _ => None
+  }
+  let after : Option[() -> Unit] = match which {
+    "toctou:occupied" => Some(fn() -> Unit {
+      let _ = station_sys::mkdir_p(dir)
+      mcw_write(dir + "/occupied.txt", "new clone")
+    })
+    "toctou:cancel" => Some(fn() -> Unit { host_runtime::cancel(stop) })
+    _ => None
+  }
   let ask = if which == "old peer" {
     move_repo_drop(w, data, url)
+  } else if which.starts_with("toctou:") {
+    move_repo_drop_impl(w, data, url, stop=stop, has=base_codec::json_arr(has), before_quarantine=before, after_quarantine=after)
   } else {
     move_repo_drop(w, data, url, has=if which == "bad has" { base_codec::json_str("unknown") } else { base_codec::json_arr(has) })
   }
   match ask {
-    Ok(ans) => debug_assert(jtrue(ans, "ok"), "ok for " + which)
-    Err(e) => panic(which + ": " + e)
+    Ok(ans) => debug_assert(which != "toctou:cancel" && jtrue(ans, "ok"), "unexpected ok for " + which)
+    Err(e) => debug_assert(which == "toctou:cancel" && e == REPO_GIT_STOPPED, "unexpected error for " + which + ": " + e)
   }
-  debug_assert(!repo_made_here(w, data, url), "released " + which)
-  debug_assert(move_repo_drop(w, data, url, has=base_codec::json_arr([])).is_ok(), "duplicate " + which)
-  debug_assert(rst_there(dir) == !remove, "clone after " + which + " (remove=" + remove.to_string() + ")")
-  let _ = remove_tree_under_root(parent, data)
+  let cancelled = which == "toctou:cancel"
+  debug_assert(repo_made_here(w, data, url) == cancelled, "made record after " + which)
+  let restored = if which == "toctou:occupied" { dir + "-2" } else { dir }
+  debug_assert(rst_there(restored) == (!remove || cancelled), "clone after " + which + " (remove=" + remove.to_string() + ")")
+  if which.starts_with("toctou:") {
+    if which == "toctou:ignored" || which == "toctou:occupied" { debug_assert(rst_there(restored + "/.env"), "ignored data restored") }
+    if which == "toctou:commit" { debug_assert(rst_git(w, restored, ["log", "--format=%s", "-1"]).trim() == "race", "private commit restored") }
+    if which == "toctou:stash" { debug_assert(rst_git(w, restored, ["stash", "list"]).trim() != "", "stash restored") }
+    if which == "toctou:occupied" {
+      match station_sys::read_file_strict(dir + "/occupied.txt") {
+        Ok(b) => debug_assert(b.to_string() == "new clone", "occupied directory kept")
+        Err(_) => debug_assert(false, "occupied directory kept")
+      }
+    }
+    if which == "toctou:session" || which == "toctou:session-real" {
+      let db2 = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      debug_assert(match db2.all("SELECT cwd FROM sessions WHERE key='race'", []) { Ok(rows) => rows.length() == 1; Err(_) => false }, "session reference kept")
+      db2.close()
+    }
+    if which == "toctou:cancel" {
+      debug_assert(rst_there(dir), "cancel restores original directory")
+      debug_assert(move_repo_drop(w, data, url, has=base_codec::json_arr([])).is_ok(), "cancelled drop retries")
+      debug_assert(!repo_made_here(w, data, url) && !rst_there(dir), "retry releases cancelled clone")
+    }
+    for name in station_sys::read_dir(data + "/repos").unwrap_or([]) {
+      debug_assert(!name.starts_with(".dropping-"), "no dropping directory")
+    }
+  } else {
+    debug_assert(!repo_made_here(w, data, url), "released " + which)
+    debug_assert(move_repo_drop(w, data, url, has=base_codec::json_arr([])).is_ok(), "duplicate " + which)
+  }
+  let _ = remove_tree_under_root(parent, root)
 }
 
 test "move repo drop: a peer from before, an invalid has and unreadable state leave the clone here" (w : World) {
@@ -108,13 +193,39 @@ test "move repo drop: a peer from before, an invalid has and unreadable state le
 test "move repo drop: only a pristine clone with no private history or stash may go" (w : World) {
   station_sys::set_world(w)
   for which in ["clean", "also at source"] { mrd_try(w, which, true) }
+  for which in ["ignored", "excluded"] { mrd_try(w, which, false) }
   for which in ["private", "detached", "reflog", "stash", "dirty", "staged"] { mrd_try(w, which, false) }
+  for which in ["toctou:clean", "toctou:ignored", "toctou:commit", "toctou:stash", "toctou:session", "toctou:session-real", "toctou:occupied", "toctou:cancel"] {
+    mrd_try(w, which, which == "toctou:clean")
+  }
 }
 
 test "move repo drop: a live or incoming chat, job or preset keeps its clone but a room left behind does not" (w : World) {
   station_sys::set_world(w)
   for which in ["ws", "coming:ws", "shared", "session", "preset", "job"] { mrd_try(w, which, false) }
-  for which in ["handed:ws", "retired:ws"] { mrd_try(w, which, true) }
+  for which in ["handed:ws", "handed:ws:symlink", "retired:ws"] { mrd_try(w, which, true) }
+  mrd_try(w, "handed:ignored", false)
+}
+
+test "move repo drop: crash quarantine is recovered without deleting private files" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("repo-drop-recover")
+  let repos = data + "/repos"
+  debug_assert(station_sys::mkdir_p(repos), "repos directory")
+  let first = repos + "/.dropping-01234567-proj"
+  debug_assert(station_sys::mkdir_p(first) && station_sys::write_file_atomic(first + "/.env", "secret".to_bytes()), "first orphan")
+  debug_assert(recover_dropping_repos(data) == 1, "first orphan restored")
+  debug_assert(station_sys::read_file_strict(repos + "/proj/.env").unwrap_or(Bytes::new(0)).to_string() == "secret", "first private file kept")
+
+  let second = repos + "/.dropping-89abcdef-proj"
+  debug_assert(station_sys::mkdir_p(second) && station_sys::write_file_atomic(second + "/.env", "secret-2".to_bytes()), "occupied orphan")
+  debug_assert(station_sys::mkdir_p(repos + "/proj") && station_sys::write_file_atomic(repos + "/proj/occupied.txt", "new clone".to_bytes()), "occupied target")
+  debug_assert(recover_dropping_repos(data) == 1, "occupied orphan restored")
+  debug_assert(station_sys::read_file_strict(repos + "/proj/.env").unwrap_or(Bytes::new(0)).to_string() == "secret", "occupied target kept")
+  debug_assert(station_sys::read_file_strict(repos + "/proj/occupied.txt").unwrap_or(Bytes::new(0)).to_string() == "new clone", "occupied target unchanged")
+  debug_assert(station_sys::read_file_strict(repos + "/proj-2/.env").unwrap_or(Bytes::new(0)).to_string() == "secret-2", "orphan moved to free sibling")
+  for name in station_sys::read_dir(repos).unwrap_or([]) { debug_assert(!name.starts_with(".dropping-"), "no dropping orphan remains") }
+  let _ = remove_tree_under_root(parent, data)
 }
 
 test "move repo drop: a clean main checkout with a private commit in a submodule reflog keeps its clone" (w : World) {

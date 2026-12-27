@@ -50,6 +50,19 @@ test "multi-call dispatch: argv0 and reader-only flags route to reader_cli witho
   debug_assert(!is_pion_reader_direct_args(["host", "run", "--data", "/d"]), "station run not hijacked")
 }
 
+test "is_mesh_builder_args: matches only the long-running --builder mesh front mode" {
+  debug_assert(is_mesh_builder_args(["stillfail-pion", "--builder", "mesh", "--socket", "/x"]), "standard mesh argv")
+  debug_assert(is_mesh_builder_args(["stillfail-pion", "--socket", "/x", "--builder", "mesh"]), "reordered mesh argv")
+  debug_assert(!is_mesh_builder_args(["stillfail-pion", "--builder", "replica-export", "--db", "/x"]), "replica worker")
+  debug_assert(!is_mesh_builder_args(["stillfail-pion", "--builder", "memory"]), "memory worker")
+  debug_assert(!is_mesh_builder_args(["stillfail-pion", "--builder"]), "missing value")
+  debug_assert(!is_mesh_builder_args(["stillfail-pion", "--smoke-stdio", "--builder", "mesh"]), "smoke overrides builder")
+  debug_assert(!is_mesh_builder_args(["stillfail-pion", "--version", "--builder", "mesh"]), "version overrides builder")
+  debug_assert(!is_mesh_builder_args(["stillfail-pion", "--watch-power", "--builder", "mesh"]), "watch-power overrides builder")
+  debug_assert(!is_mesh_builder_args(["stillfail-pion", "--builder", "other", "--builder", "mesh"]), "first --builder wins")
+  debug_assert(!is_mesh_builder_args(["stillfail-pion"]), "bare binary")
+}
+
 test "resolve_external_builder_reader: skips self symlink, honors cross-bundle symlink and standalone replaced reader" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }

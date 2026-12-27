@@ -1,7 +1,10 @@
 // What the station starts for its agents kept out of its own cgroup, as station/src/jobs/agent-scope.ts does it: each
 // start one exec chain `systemd-run --scope … -- /bin/sh -c AGENT_SCOPE_SCRIPT <marker> … <the command>` in
-// AGENTS_SLICE, the pid the caller spawned the target's. The arguments are Node's byte for byte; the probe
-// (`probe_agent_scope`) is its `probeScope` over what a host gives it to look and run with (`AgentScopeIo`).
+// AGENTS_SLICE, the pid the caller spawned the target's, with per-scope MemoryMax (and swap-gated MemoryHigh, reusing
+// job_fence.pion's alignment and swap gate) while keeping OOMPolicy=continue and leaving oom_score_adj unchanged.
+// Slice-level MemoryMax is intentionally not set here so rolling back to an older station binary never fails its probe.
+// Where the memory controller is missing or a memory-limited probe scope fails without an external tighter limit, the
+// probe falls back to starting agent scopes without MemoryMax.
 
 /// agent-scope.ts AGENTS_SLICE.
 pub let AGENTS_SLICE : String = "stillfail-agents.slice"
@@ -32,21 +35,68 @@ pub let AGENT_SCOPE_PROBE_SCRIPT : String = "printf 'word\\t%s\\n' \"$1\"\n" +
 /// agent-scope.ts BUS_VARIABLES.
 pub let AGENT_SCOPE_BUS_VARIABLES : ImmArray[String] = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
 
+/// Env override for one agent scope's memory ceiling (bytes; "" = default formula; "0" = no MemoryMax).
+pub let AGENT_SCOPE_MEMORY_ENV : String = "STILLFAIL_AGENT_MEMORY_LIMIT_BYTES"
+
 let LIMIT_FILES : ImmArray[String] = ["memory.max", "memory.high", "cpu.max", "pids.max"]
 
+/// One agent scope's memory limits: `clamp(total / 4, 2 GiB, 8 GiB)` capped at `machine_leaves(total)` in whole 64 KiB
+/// pages; MemoryHigh at 85% only where `swap_bytes` holds the rest (same swap gate as `job_memory_limits`). `asked`:
+/// STILLFAIL_AGENT_MEMORY_LIMIT_BYTES ("" when unset; "0": none), taken as it is. None when disabled or `total <= 0`.
+pub fn agent_memory_limits(total : Int64, asked : String, swap_bytes : Int64) -> Option[JobMemoryLimits] {
+  let max = match parse_bytes(asked) {
+    Some(n) => {
+      if n == 0L { return None }
+      n
+    }
+    None => {
+      if total <= 0L { return None }
+      let gib : Int64 = 1073741824L
+      let quarter = total / 4L
+      let clamped = if quarter < gib * 2L { gib * 2L } else if quarter > gib * 8L { gib * 8L } else { quarter }
+      let leaves = machine_leaves(total)
+      limit_aligned(if clamped < leaves { clamped } else { leaves })
+    }
+  }
+  let high = limit_aligned(max * 85L / 100L)
+  Some(JobMemoryLimits::{
+    max: max,
+    high: if high > 0L && swap_bytes >= max - high { Some(high) } else { None },
+  })
+}
+
 /// agent-scope.ts agentScopeArgv: systemd-run and its words up to and including `--`; `keep_words`: with
-/// `--expand-environment=no` (a scope's words otherwise expanded from systemd 258).
-pub fn agent_scope_argv(systemd_run : String, keep_words : Bool) -> Array[String] {
+/// `--expand-environment=no` (a scope's words otherwise expanded from systemd 258); `limits`: optional per-scope
+/// MemoryMax (and swap-gated MemoryHigh). OOMPolicy stays `continue`.
+pub fn agent_scope_argv(systemd_run : String, keep_words : Bool, limits : Option[JobMemoryLimits] = None) -> Array[String] {
   let out = [systemd_run, "--user", "--scope", "--quiet", "--collect"]
   if keep_words { out.push("--expand-environment=no") }
-  for a in ["--description=" + AGENT_SCOPE_DESCRIPTION, "--slice=" + AGENTS_SLICE, "-p", "OOMPolicy=continue", "--"] { out.push(a) }
+  out.push("--description=" + AGENT_SCOPE_DESCRIPTION)
+  out.push("--slice=" + AGENTS_SLICE)
+  match limits {
+    Some(l) => {
+      out.push("-p")
+      out.push("MemoryMax=" + l.max.to_string())
+      match l.high {
+        Some(h) => {
+          out.push("-p")
+          out.push("MemoryHigh=" + h.to_string())
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  out.push("-p")
+  out.push("OOMPolicy=continue")
+  out.push("--")
   out
 }
 
 /// agent-scope.ts scopedStart: the scope's argv, the scope's shell and its words, then `command`. `added`: the
 /// variables given for systemd-run alone; `invocation`: the target environment's INVOCATION_ID, none where it had none.
-pub fn agent_scoped_argv(systemd_run : String, keep_words : Bool, marker : String, added : Array[String], invocation : Option[String], command : Array[String]) -> Array[String] {
-  let out = agent_scope_argv(systemd_run, keep_words)
+pub fn agent_scoped_argv(systemd_run : String, keep_words : Bool, marker : String, added : Array[String], invocation : Option[String], command : Array[String], limits : Option[JobMemoryLimits] = None) -> Array[String] {
+  let out = agent_scope_argv(systemd_run, keep_words, limits=limits)
   out.push("/bin/sh")
   out.push("-c")
   out.push(AGENT_SCOPE_SCRIPT)
@@ -231,22 +281,29 @@ pub struct AgentScopeIo {
   pub run : (Array[String]) -> Result[String, String]
   /// A file's first line; Ok(None) where it is not there (ENOENT); Err where it cannot be read.
   pub read : (String) -> Result[Option[String], String]
+  /// MemTotal in bytes; 0 where unreadable.
+  pub total : () -> Int64
+  /// SwapTotal in bytes; 0 where unreadable or none.
+  pub swap_bytes : () -> Int64
 }
 
 /// What the probe found: systemd-run's path where starts are moved, else `why` not; `keep_words`: whether starts go
-/// with `--expand-environment=no`, as the probe went.
+/// with `--expand-environment=no`, as the probe went; `limits`: per-scope memory limits verified on the probe scope,
+/// else `memory_why`.
 pub struct AgentScopeProbe {
   pub systemd_run : Option[String]
   pub keep_words : Bool
+  pub limits : Option[JobMemoryLimits]
   pub why : String
+  pub memory_why : String
 }
 
 fn no_scope(why : String) -> AgentScopeProbe {
-  AgentScopeProbe::{ systemd_run: None, keep_words: false, why: why }
+  AgentScopeProbe::{ systemd_run: None, keep_words: false, limits: None, why: why, memory_why: "" }
 }
 
-fn probe_argv(systemd_run : String, keep_words : Bool) -> Array[String] {
-  let argv = agent_scope_argv(systemd_run, keep_words)
+fn probe_argv(systemd_run : String, keep_words : Bool, limits : Option[JobMemoryLimits]) -> Array[String] {
+  let argv = agent_scope_argv(systemd_run, keep_words, limits=limits)
   for a in ["/bin/sh", "-c", AGENT_SCOPE_PROBE_SCRIPT, "_", AGENT_SCOPE_PROBE_WORD] { argv.push(a) }
   argv
 }
@@ -257,7 +314,79 @@ fn first_words(e : String, most : Int) -> String {
   if line.length() > most { station_common::slice_bytes_str(line.to_bytes(), 0, most) } else { line }
 }
 
-/// agent-scope.ts probeScope.
+// Runs one probe scope (trying `--expand-environment=no` first, then without for systemd < 254).
+fn run_agent_scope_probe(io : AgentScopeIo, systemd_run : String, limits : Option[JobMemoryLimits]) -> Result[(Bool, String), String] {
+  match (io.run)(probe_argv(systemd_run, true, limits)) {
+    Ok(s) => Ok((true, s))
+    Err(_) => match (io.run)(probe_argv(systemd_run, false, limits)) {
+      Ok(s) => Ok((false, s))
+      Err(e) => Err(e)
+    }
+  }
+}
+
+// Checks one parsed probe output against the station branch, ancestors, and (when `limits` is Some) the probe scope's
+// own memory.max and memory.high.
+enum ProbeVerify {
+  Verified
+  Refuse(String)
+  MemoryFallback(String)
+}
+
+fn verify_agent_scope_said(io : AgentScopeIo, said : String, limits : Option[JobMemoryLimits]) -> ProbeVerify {
+  let probe = match agent_parse_probe(said) {
+    Some(p) => p
+    None => return Refuse("the probe scope said no cgroup")
+  }
+  if probe.word != Some(AGENT_SCOPE_PROBE_WORD) {
+    return Refuse("systemd-run changed the scope's words: " + AGENT_SCOPE_PROBE_WORD + " came as " + (match probe.word { Some(w) => base_codec::json_stringify(base_codec::Json::Str(first_words(w, 60))); None => "none" }))
+  }
+  let station = match (io.read)("/proc/self/cgroup") {
+    Ok(Some(text)) => match agent_cgroup_path_of(text) { Some(p) => p; None => return Refuse("the station's cgroup cannot be read") }
+    _ => return Refuse("the station's cgroup cannot be read")
+  }
+  match agent_user_manager_of(probe.path) {
+    Some(m) if under(station, m) => ()
+    _ => return Refuse("the station is not under this user manager (" + first_words(station, 120) + ")")
+  }
+  if under(probe.path, station) { return Refuse("the probe scope is under the station's cgroup") }
+  // A unit stopped whole (KillMode other than process) takes what is in its cgroup with it: moved out, they would
+  // outlive it. Only a station whose unit stops itself alone (the installed one's KillMode=process) is moved. The unit
+  // is named by the cgroup's last part, so it is that unit only where its ControlGroup is the station's cgroup.
+  let station_parts = station_common::split_by_byte(station, 0x2F)
+  let unit = station_parts[station_parts.length() - 1]
+  let systemctl = match (io.find)("systemctl") { Some(p) => p; None => return Refuse("no systemctl") }
+  let shown = match (io.run)([systemctl, "--user", "show", "-p", "KillMode", "-p", "ControlGroup", unit]) {
+    Ok(s) => agent_unit_properties(s)
+    Err(_) => return Refuse("the KillMode of " + unit + " does not read")
+  }
+  let group = without_trailing_slashes(shown.get("ControlGroup").unwrap_or(""))
+  if group != station {
+    return Refuse(unit + "'s ControlGroup " + (if group == "" { "?" } else { first_words(group, 120) }) + " is not the station's cgroup")
+  }
+  let kill_mode = shown.get("KillMode").unwrap_or("")
+  if kill_mode != "process" {
+    return Refuse(unit + " has KillMode=" + (if kill_mode == "" { "?" } else { first_words(kill_mode, 20) }) + ": what it holds stops with it")
+  }
+  let top = agent_common_ancestor(station, probe.path)
+  for path in chain_of(probe.path) {
+    if under(path, top) && !probe.at.contains(path) { return Refuse("the probe scope did not get to " + (if path == "" { "/" } else { path })) }
+  }
+  match agent_scope_check(io, station, top, probe, limits) {
+    Some(why) => Refuse(why)
+    None => match limits {
+      Some(l) => match agent_scope_check_own_memory(probe, l) {
+        Some(mem_why) => MemoryFallback(mem_why)
+        None => Verified
+      }
+      None => Verified
+    }
+  }
+}
+
+/// agent-scope.ts probeScope, extended with per-scope MemoryMax (and swap-gated MemoryHigh). When the memory
+/// controller is missing or a memory-limited scope fails without any external tighter limit, falls back to starting
+/// agent scopes without MemoryMax.
 pub fn probe_agent_scope(io : AgentScopeIo) -> AgentScopeProbe {
   if io.os != "linux" { return no_scope("not Linux") }
   if (io.env)("STILLFAIL_AGENT_CGROUP") == "0" { return no_scope("STILLFAIL_AGENT_CGROUP=0") }
@@ -265,64 +394,68 @@ pub fn probe_agent_scope(io : AgentScopeIo) -> AgentScopeProbe {
     Some(p) => p
     None => return no_scope("no systemd-run")
   }
-  // (a systemd-run before 254 refuses --expand-environment: it expands nothing, which the word said back shows)
-  let mut keep_words = true
-  let said = match (io.run)(probe_argv(systemd_run, true)) {
-    Ok(s) => s
-    Err(_) => {
-      keep_words = false
-      match (io.run)(probe_argv(systemd_run, false)) {
-        Ok(s) => s
-        Err(e) => return no_scope("no user scope: " + first_words(e, 200))
+  let asked = (io.env)(AGENT_SCOPE_MEMORY_ENV)
+  let desired = agent_memory_limits((io.total)(), asked, (io.swap_bytes)())
+  let mut memory_why = ""
+  match desired {
+    Some(l) => match run_agent_scope_probe(io, systemd_run, Some(l)) {
+      Ok((keep_words, said)) => match verify_agent_scope_said(io, said, Some(l)) {
+        Verified => return AgentScopeProbe::{ systemd_run: Some(systemd_run), keep_words: keep_words, limits: Some(l), why: "", memory_why: "" }
+        Refuse(why) => return no_scope(why)
+        MemoryFallback(why) => memory_why = why
       }
+      Err(e) => memory_why = "no memory-limited scope: " + first_words(e, 200)
+    }
+    None => {
+      memory_why = if parse_bytes(asked) == Some(0L) { AGENT_SCOPE_MEMORY_ENV + "=0" } else { "MemTotal not read" }
     }
   }
-  let probe = match agent_parse_probe(said) {
-    Some(p) => p
-    None => return no_scope("the probe scope said no cgroup")
+  let (keep_words, said) = match run_agent_scope_probe(io, systemd_run, None) {
+    Ok(pair) => pair
+    Err(e) => return no_scope("no user scope: " + first_words(e, 200))
   }
-  if probe.word != Some(AGENT_SCOPE_PROBE_WORD) {
-    return no_scope("systemd-run changed the scope's words: " + AGENT_SCOPE_PROBE_WORD + " came as " + (match probe.word { Some(w) => base_codec::json_stringify(base_codec::Json::Str(first_words(w, 60))); None => "none" }))
-  }
-  let station = match (io.read)("/proc/self/cgroup") {
-    Ok(Some(text)) => match agent_cgroup_path_of(text) { Some(p) => p; None => return no_scope("the station's cgroup cannot be read") }
-    _ => return no_scope("the station's cgroup cannot be read")
-  }
-  match agent_user_manager_of(probe.path) {
-    Some(m) if under(station, m) => ()
-    _ => return no_scope("the station is not under this user manager (" + first_words(station, 120) + ")")
-  }
-  if under(probe.path, station) { return no_scope("the probe scope is under the station's cgroup") }
-  // A unit stopped whole (KillMode other than process) takes what is in its cgroup with it: moved out, they would
-  // outlive it. Only a station whose unit stops itself alone (the installed one's KillMode=process) is moved. The unit
-  // is named by the cgroup's last part, so it is that unit only where its ControlGroup is the station's cgroup.
-  let station_parts = station_common::split_by_byte(station, 0x2F)
-  let unit = station_parts[station_parts.length() - 1]
-  let systemctl = match (io.find)("systemctl") { Some(p) => p; None => return no_scope("no systemctl") }
-  let shown = match (io.run)([systemctl, "--user", "show", "-p", "KillMode", "-p", "ControlGroup", unit]) {
-    Ok(s) => agent_unit_properties(s)
-    Err(_) => return no_scope("the KillMode of " + unit + " does not read")
-  }
-  let group = without_trailing_slashes(shown.get("ControlGroup").unwrap_or(""))
-  if group != station {
-    return no_scope(unit + "'s ControlGroup " + (if group == "" { "?" } else { first_words(group, 120) }) + " is not the station's cgroup")
-  }
-  let kill_mode = shown.get("KillMode").unwrap_or("")
-  if kill_mode != "process" {
-    return no_scope(unit + " has KillMode=" + (if kill_mode == "" { "?" } else { first_words(kill_mode, 20) }) + ": what it holds stops with it")
-  }
-  let top = agent_common_ancestor(station, probe.path)
-  for path in chain_of(probe.path) {
-    if under(path, top) && !probe.at.contains(path) { return no_scope("the probe scope did not get to " + (if path == "" { "/" } else { path })) }
-  }
-  match agent_scope_check(io, station, top, probe) {
-    Some(why) => no_scope(why)
-    None => AgentScopeProbe::{ systemd_run: Some(systemd_run), keep_words: keep_words, why: "" }
+  match verify_agent_scope_said(io, said, None) {
+    Verified => AgentScopeProbe::{ systemd_run: Some(systemd_run), keep_words: keep_words, limits: None, why: "", memory_why: memory_why }
+    Refuse(why) => no_scope(why)
+    MemoryFallback(why) => no_scope(why)
   }
 }
 
+// Verifies the probe scope's own memory.max and memory.high match the station's configured limits; None when they do,
+// else why per-scope memory capping must fall back.
+fn agent_scope_check_own_memory(probe : AgentScopeProbeSaid, limits : JobMemoryLimits) -> Option[String] {
+  let max_val = probe.files.get(file_key(probe.path, "memory.max"))
+  match max_val {
+    Some("?") => return Some("memory.max on " + probe.path + " does not read")
+    Some(v) => {
+      let t = station_common::trim_ascii(v)
+      if t == "max" { return Some("memory controller not delegated (memory.max max)") }
+      if !limit_kept(t, limits.max) { return Some("scope memory.max not as set (" + first_words(t, 40) + ")") }
+    }
+    None => return Some("memory controller not delegated (memory.max missing)")
+  }
+  let high_val = probe.files.get(file_key(probe.path, "memory.high"))
+  match limits.high {
+    Some(h) => match high_val {
+      Some("?") => return Some("memory.high on " + probe.path + " does not read")
+      Some(v) => {
+        let t = station_common::trim_ascii(v)
+        if !limit_kept(t, h) { return Some("scope memory.high not as set (" + first_words(t, 40) + ")") }
+      }
+      None => return Some("memory controller not delegated (memory.high missing)")
+    }
+    None => {
+      if high_val == Some("?") { return Some("memory.high on " + probe.path + " does not read") }
+      if !unlimited(high_val) { return Some("memory.high " + first_words(high_val.unwrap_or(""), 40) + " on " + probe.path) }
+    }
+  }
+  None
+}
+
 // The station's branch and the agents' compared (probeScope's second half): why not, none where they may be moved.
-fn agent_scope_check(io : AgentScopeIo, station : String, top : String, probe : AgentScopeProbeSaid) -> Option[String] {
+// When `limits` is Some, `probe.path`'s own memory.max and memory.high are validated by `agent_scope_check_own_memory`;
+// ancestors (stillfail.slice, stillfail-agents.slice) and station branch files remain strictly unlimited.
+fn agent_scope_check(io : AgentScopeIo, station : String, top : String, probe : AgentScopeProbeSaid, limits : Option[JobMemoryLimits]) -> Option[String] {
   let sys = fn(path : String, file : String) -> Result[Option[String], String] { (io.read)("/sys/fs/cgroup" + path + "/" + file) }
   let controllers = match sys(top, "cgroup.subtree_control") {
     Ok(Some(s)) => s
@@ -366,6 +499,9 @@ fn agent_scope_check(io : AgentScopeIo, station : String, top : String, probe : 
   for path in chain_of(probe.path) {
     if path == top || !under(path, top) { continue }
     for file in LIMIT_FILES {
+      if path == probe.path && limits is Some(_) && (file == "memory.max" || file == "memory.high") {
+        continue
+      }
       let value = probe.files.get(file_key(path, file))
       if value == Some("?") { return Some(file + " on " + path + " does not read") }
       if path == probe.path && file == "pids.max" {

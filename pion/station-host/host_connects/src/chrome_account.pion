@@ -209,13 +209,27 @@ fn ChromeHost::account_login_page(self : ChromeHost, w : World, s : Scope, ask :
     return self.account_tab(w,s,acct,ask.url)
   }
   if self.accounts.length() >= ACCOUNT_BROWSERS_MOST { return Err("too many accounts are signing in on this station at once: finish or cancel one, then try again") }
+  let engine = ask.browser_engine.unwrap_or("chrome")
+  if engine == "firefox" {
+    if !ask.pool {
+      return Err("firefox browser engine is only supported for pool sign-in")
+    }
+    let ff_binary = resolve_pool_firefox_launch(w, home)?
+    if let Some(refused) = pool_browser_egress_refusal(true, ask.egress_source_ip, egress_proxy_url=ask.egress_proxy_url, egress_strict=ask.egress_strict) {
+      return Err(refused)
+    }
+    return self.account_pool_x11(w,s,home,profile,ff_binary,ask,"firefox")
+  }
+  if engine != "chrome" {
+    return Err("unsupported browser engine: " + engine)
+  }
   let config = chrome_browser_setting(self.data)
   let binary = match chrome_binary(w,config) { Some(b) => b; None => return Err("No Chrome browser is available on this station") }
   if ask.pool && should_use_x11_pool_browser(w,home,binary) {
     if let Some(refused) = pool_browser_egress_refusal(true, ask.egress_source_ip, egress_proxy_url=ask.egress_proxy_url, egress_strict=ask.egress_strict) {
       return Err(refused)
     }
-    return self.account_pool_x11(w,s,home,profile,binary,ask)
+    return self.account_pool_x11(w,s,home,profile,binary,ask,"chrome")
   }
   if let Some(refused) = pool_browser_egress_refusal(false, ask.egress_source_ip, egress_proxy_url=ask.egress_proxy_url, egress_strict=ask.egress_strict) {
     return Err(refused)
@@ -302,6 +316,7 @@ fn ChromeHost::account_tab(self : ChromeHost, w : World, s : Scope, acct : Accou
 /// passkeys in the account's one map and says when it stopped; the account's end alone writes them.
 fn ChromeHost::account_pool(self : ChromeHost, w : World, s : Scope, acct : AccountChrome, ask : LoginPageAsk) -> Result[String,String] {
   let browser = PoolBrowserHandle::new()?
+  browser.set_browser_info("chrome", pool_probe_browser_version(w, ask.life.stop, acct.process.binary))
   if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
   self.pool_browsers.set(ask.id,browser)
   ask.life.pool.set(Some(browser))
@@ -331,7 +346,7 @@ fn ChromeHost::account_pool(self : ChromeHost, w : World, s : Scope, acct : Acco
 }
 
 /// Zero-CDP X11 + netns pool sign-in in `home`'s own profile (never launches CDP Chrome).
-fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : String, profile : String, binary : String, ask : LoginPageAsk) -> Result[String,String] {
+fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : String, profile : String, binary : String, ask : LoginPageAsk, engine : String) -> Result[String,String] {
   let browser = PoolBrowserHandle::new()?
   if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
   self.pool_browsers.set(ask.id,browser)
@@ -348,7 +363,7 @@ fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : 
   let ready : Channel[Result[String,String]] = Channel::new(1)
   let run_dir = self.data + "/browser/pool-x11-" + self.account_seq.to_string() + "-" + station_sys::random_hex(4).unwrap_or("0")
   let own = LoginPageAsk::{..ask,home}
-  spawn(s,fn() -> Unit { run_pool_x11(w,s,own,home,profile,binary,run_dir,browser,ready,done) })
+  spawn(s,fn() -> Unit { run_pool_x11(w,s,own,home,profile,binary,run_dir,browser,ready,done,engine=engine) })
   match ready.recv_timeout(30000L) {
     Ok(Some(Ok(screen))) => {
       acct.target = screen.slice(8,screen.length())

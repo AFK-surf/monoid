@@ -203,7 +203,7 @@ test "wave9k: pw_head=hit skips lock-time head_bytes and refs and matches full p
   let f_entries = live_ok(ro.entries("f:"))
   debug_assert(f_entries.length() == next_files.length(), "f: count matches next_head files: " + f_entries.length().to_string())
 
-  // 2b) Contended publish bumps mod_seq before lock -> falls back to full path (head_bytes_calls>=1, refs_calls>=2).
+  // 2b) Normal contended publish defers cold leaf read and retries into pw_head=hit (hb=0, refs=0).
   let (c_files, _) = w8b_bucket_chunks(rig, "pw-contend", 2)
   let c_head = w8b_make_head(3L, c_files, [S3_BATCH])
   let mut bumped = false
@@ -223,10 +223,36 @@ test "wave9k: pw_head=hit skips lock-time head_bytes and refs and matches full p
   }, fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
   debug_assert(got_c == Ok(0), "contended publish ok")
   let ccat = match contend_cat { Some(c) => c; None => panic("missing contend_cat") }
-  debug_assert(ccat.last_stats.head_bytes_calls >= 1 && ccat.last_stats.refs_calls >= 2,
-    "contended fallback must run head_bytes and refs: hb=" + ccat.last_stats.head_bytes_calls.to_string() +
-    " refs=" + ccat.last_stats.refs_calls.to_string())
+  debug_assert(ccat.last_stats.pw_head == "hit" && ccat.last_stats.head_bytes_calls == 0 && ccat.last_stats.refs_calls == 0,
+    "normal contended retry must converge via pw_head=hit: " + ccat.commit_detail())
   lpu_verify_all(level.client, c_head)
+
+  // 2c) Anti-starvation fallback (`allow_contended_retry=false`) under contention runs full `view.publish` (hb>=1, refs>=2).
+  let fb_plan_cat = lpu_open(level.client)
+  let fb_view = live_ok(LiveView::new(level.client, "w1", ORIGIN, fb_plan_cat))
+  let fb_stager = live_ok(LiveStagedPass::new(fb_view))
+  let fb_carry = LiveCarry::new()
+  let fb_plan = coa_empty_plan(fb_plan_cat, fb_view, rig.target)
+  let side_fb = lpu_open(level.client)
+  live_ok(side_fb.set("x:33333333333333333333333333333333", Some(crypto::sha256_hex("bump-fb".to_bytes()))))
+  live_ok(side_fb.commit([], 1700000000600L))
+  let fb_head = w8b_make_head(4L, Map::new(), [])
+  let mut fb_cat : Option[Catalog] = None
+  let fb_out = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, fb_head, false, Map::new(), Map::new(), false, fn(_) {},
+      fn() {
+        let c = lpu_open(level.client)
+        fb_cat = Some(c)
+        Ok(c)
+      }, fb_plan, fb_stager, fb_carry, Map::new(), fn(f) { f() },
+      prewrite=Some(live_empty_prewrite()), allow_contended_retry=false)
+  }, op="w9k_fb_contend"))
+  match fb_out { Committed(_) => (); _ => panic("anti-starvation contended fallback must commit") }
+  let fccat = match fb_cat { Some(c) => c; None => panic("missing fb_cat") }
+  debug_assert(fccat.last_stats.head_bytes_calls >= 1 && fccat.last_stats.refs_calls >= 2,
+    "contended fallback must run head_bytes and refs: hb=" + fccat.last_stats.head_bytes_calls.to_string() +
+    " refs=" + fccat.last_stats.refs_calls.to_string())
+  lpu_verify_all(level.client, fb_head)
   brd_rm_rf(rig.root)
 }
 
@@ -505,12 +531,17 @@ test "wave9k: locked fallback with allow_contended_retry=false rejects swept/exp
   let cat_cnt = lpu_open(lvl_cnt.client)
   let view_cnt = live_ok(LiveView::new(lvl_cnt.client, "w1", ORIGIN, cat_cnt))
   let plan_cnt = LivePlan::{ ..plan, cat: cat_cnt, view: view_cnt }
-  let _ = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+  let out_live = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(lvl_cnt, h2, false, Map::new(), Map::new(), false, fn(_) {},
       fn() { Ok(cat_cnt) }, plan_cnt, stager, carry, Map::new(), fn(f) { f() },
       allow_contended_retry=false)
   }, op="w9k_live_fb"))
-  debug_assert(locked_heads.load() >= 1, "allow_contended_retry=false must fall back to in-lock HEAD")
+  match out_live {
+    Retry(false) => ()
+    _ => panic("live_commit_pass must defer aged sweep check even when allow_contended_retry=false")
+  }
+  debug_assert(locked_heads.load() == 0, "allow_contended_retry=false must issue 0 in-lock HEADs, got " + locked_heads.load().to_string())
+  debug_assert(carry.verify_paths.contains(path) && carry.cas.contains(h), "deferred aged CAS retained in carry.verify_paths and carry.cas")
   brd_rm_rf(rig.root)
 
   // Seal locked fallback via seal_commit_pass(allow_contended_retry=false) rejects swept prewrites.

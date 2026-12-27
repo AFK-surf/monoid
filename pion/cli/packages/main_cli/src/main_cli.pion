@@ -716,6 +716,16 @@ fn env_of(w : World, key : String) -> String {
   }
 }
 
+/// Whether to switch the Windows console output code page to UTF-8 (65001) and which previous code page to restore on
+/// exit (`0` means no change needed or no attached console).
+pub fn console_cp_to_restore(has_console : Bool, current_cp : Int) -> Int {
+  if has_console && current_cp != 0 && current_cp != 65001 {
+    current_cp
+  } else {
+    0
+  }
+}
+
 /// `stillfail <args>` (`args` without the program's name), this program called as `argv0` and running from `exe`: its
 /// exit code, where it did not become another program. (`STILLFAIL_REPLACE_APP` is this call's alone too.)
 pub fn run(w : World, argv0 : String, exe : String, args : Array[String]) -> Int {

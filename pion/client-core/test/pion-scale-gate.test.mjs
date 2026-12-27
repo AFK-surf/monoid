@@ -295,6 +295,78 @@ test("what the Pion core runs answering each way the app asks follows what it se
   assert.ok(dropOneFails(violations, tables, WHY, new Set(Object.keys(one)), others), "a table less one entry passes: the gate would let it in");
 });
 
+for (const engine of ["wasm", "native"]) {
+  test(engine + " SQLite: chatGpus reads a filled workspace without visiting any profile slot", async () => {
+    const sql = engine === "wasm" ? wasmSql("") : nodeSql(path.join(dir, "chat-gpus.sqlite"));
+    const pion = new Pion(bin);
+    const ws = "ws-gpus", station = ws + "/maple", other = ws + "/oak";
+    const call = (op, args = {}) => pion.call(sql, op, args);
+    const count = () => sql.all("SELECT count(*) FROM chat_gpus_row")[0][0];
+    let id = 900;
+    const watch = async () => {
+      pion.log = [];
+      const subscribe = { topic: "chatGpus", station, session: "s1" };
+      const { ok } = await call("core.wire", { msg: { id: ++id, subscribe } });
+      assert.equal(ok.view, "chatGpus");
+      assert.equal(pion.log.filter(q => q.op !== "sql.all").length, 0, "no writes before the first view");
+      assert.equal(pion.log.filter(q => q.sql.includes("JOIN chat_gpus_row")).length, 1, "read through SQLite");
+      return ok.value;
+    };
+    try {
+      await call("budget.open", { workspace: ws, station, email: "lin@example.com", sub: "s1", openAccount: true });
+      const stations = ["maple", "oak"].map(id => ({ id, name: id, online: true, joined: true }));
+      sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [
+        ws, JSON.stringify({ id: ws, name: "W", rev: 1, role: "owner", members: [], stations }),
+      ]);
+      const machine = { id: "vm-last", gpu: "L4", rateHourly: 4.24, pool: { chat: { session: "s1" } } };
+      const last = '{"id":"p","name":"first","name":"\\u004cast","quota":{"checkedAt":123,"machines":[' + JSON.stringify(machine) + "]}}";
+      for (const address of [station, other]) {
+        const slots = address === station ? ['{"id":"p"}', last] : ['{"id":"p"}'];
+        const overview = JSON.stringify({ profiles: slots.length });
+        sql.run("INSERT INTO station(address,kind,json,confirmed,made) VALUES (?,'overview',?,1,2)", [address, overview]);
+        sql.run("INSERT INTO station_part_profiles(address,profiles,profiles_rev,profiled) VALUES (?,NULL,1,?)", [address, overview]);
+        slots.forEach((text, ord) => sql.run("INSERT INTO station_profile(address,ord,pid,json) VALUES(?,?,'p',?)", [address, ord, text]));
+      }
+      const miss = await watch();
+      assert.deepEqual(miss.items.map(m => [m.id, m.account]), [["vm-last", "Last"]]);
+      assert.equal(count(), 0);
+      await call("budget.flushKept");
+      assert.equal(count(), 2);
+      const q = pion.log.find(q => q.sql.includes("JOIN chat_gpus_row"));
+      const plan = sql.all("EXPLAIN QUERY PLAN " + q.sql, q.params).map(row => row[3]).join("\n");
+      assert.match(plan, /SEARCH cg USING INDEX sqlite_autoindex_chat_gpus_row_1 \(address=\?\)/);
+      // The miss branch is still in the plan. This view raises an error if SQLite actually visits a slot.
+      sql.exec("CREATE TEMP VIEW station_profile AS SELECT * FROM main.station_profile WHERE abs(-9223372036854775808 + ord - ord)");
+      assert.throws(() => sql.all("SELECT ord FROM station_profile"), /integer overflow/);
+      sql.exec("PRAGMA query_only=1");
+      assert.deepEqual(await watch(), miss);
+      sql.exec("PRAGMA query_only=0");
+      sql.exec("DROP VIEW temp.station_profile");
+      for (const change of [
+        "UPDATE station_profile SET json='{' WHERE address=? AND ord=0",
+        "DELETE FROM station_profile WHERE address=? AND ord=0",
+        "INSERT INTO station_profile(address,ord,pid,json) VALUES(?,2,NULL,'{}')",
+        "UPDATE station_part_profiles SET profiled='{\"profiles\":5}' WHERE address=?",
+        "UPDATE station SET made=1 WHERE address=?",
+        "UPDATE station SET made=NULL WHERE address=?",
+        "UPDATE station SET json='{\"profiles\":[]}' WHERE address=?",
+      ]) {
+        sql.exec("BEGIN");
+        sql.run(change, [station]);
+        const stale = await watch();
+        sql.run("DELETE FROM chat_gpus_row WHERE address=?", [station]);
+        assert.deepEqual(await watch(), stale, change);
+        sql.exec("ROLLBACK");
+        assert.equal(count(), 2);
+        assert.deepEqual(await watch(), miss);
+      }
+    } finally {
+      await pion.finished();
+      sql.close();
+    }
+  });
+}
+
 test("wasmSql external writes invalidate warm hot-table row_caches and list_caches", async () => {
   const sql = wasmSql("");
   const pion = new Pion(bin);

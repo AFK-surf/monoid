@@ -1,0 +1,94 @@
+// A page of a transcript shown before its record has an entry (a chat just begun, its execution history beside it): it is
+// answered with none, and a station's stream tells how far a record goes and no entry of it, so whatever says first that
+// there is one has it read. A record with none is not asked for again till then.
+import "base_codec"
+import "present"
+import "store"
+
+/// So many entries more, as one of what says how far a record goes says them.
+fn tnb_grows(r : TanRig, by : Int, how : String) -> Unit {
+  r.grows(by)
+  match how {
+    "its stream" => r.tells()
+    "its summary" => r.says()
+    _ => r.says(turns=2)
+  }
+}
+
+/// How long the summary written down says the record is.
+fn tnb_kept(r : TanRig) -> Int {
+  let summary = store::session_summary(r.core.db, tr_st(), "k1", written=true).unwrap_or(base_codec::Json::Null)
+  present::hw_num(summary, "transcriptLength").unwrap_or(0.0).to_int()
+}
+
+test "transcript not begun: shown before its record has an entry, it is read once something says there is one" {
+  for how in ["its stream", "its summary", "its summary, a turn begun"] {
+    for n in [1, 30] {
+      for overtaken in [false, true] {
+        let when = how + ", " + n.to_string() + " entries, " + (if overtaken { "its first page on its way" } else { "its first page come" })
+        let r = tan_rig(n=0)
+        r.says()
+        r.shows(1, topic="history")
+        let first = r.waits_one(when)
+        r.makes(first)
+        if !overtaken { r.comes(first) }
+        r.stands("", when + ", before")
+        tnb_grows(r, n, how)
+        // (a summary that says a longer record alone is held in memory; one that says more is written down)
+        tr_must(tnb_kept(r) == (if how == "its summary, a turn begun" { n } else { 0 }), when + ": kept " + tnb_kept(r).to_string())
+        if overtaken {
+          tr_must(r.waits_one(when) == first, when + ": one read at a time")
+          r.comes(first)
+        }
+        tr_must(r.answers() == 1, when + ": its latest page asked for: " + tr_asked(r.station))
+        r.stands(if n > 1 { "alder 0-" + (n - 1).to_string() } else { "alder 0" }, when)
+        r.says()
+        r.tells()
+        tr_must(r.reads() == 2, when + ": read once more, no oftener: " + tr_asked(r.station))
+        r.over()
+      }
+    }
+  }
+}
+
+test "transcript not begun: a record with no entry is not asked for again, nor one its page is left of" {
+  let r = tan_rig(n=0)
+  // (told before it is shown, as every session's stream line is)
+  r.tells()
+  r.says()
+  r.shows(1)
+  tr_must(r.answers() == 1, "as it is shown: " + tr_asked(r.station))
+  r.tells()
+  r.says()
+  r.says(turns=2)
+  tr_must(r.reads() == 1, "nothing in it: " + tr_asked(r.station))
+  r.leaves(1)
+  r.grows(3)
+  r.tells()
+  r.says()
+  r.says(turns=3)
+  tr_must(r.reads() == 1, "shown no more: " + tr_asked(r.station))
+  r.shows(2)
+  tr_must(r.answers() == 1, "shown again: " + tr_asked(r.station))
+  r.stands("alder 0-2", "shown again")
+  r.over()
+}
+
+test "transcript not begun: one said to have entries its page has none of is asked for once each time it is said" {
+  let r = tan_rig(n=0)
+  r.says()
+  r.shows(1)
+  tr_must(r.answers() == 1, "as it is shown")
+  r.said = 3
+  r.tells()
+  tr_must(r.answers() == 1, "told of three: " + tr_asked(r.station))
+  // (less than a stream may say nothing for: one opened anew asks for it)
+  r.rt.advance(10 * TRANSCRIPT_RETRY_MS)
+  r.settles()
+  tr_must(r.reads() == 2, "not asked for by itself: " + tr_asked(r.station))
+  r.n = 3
+  r.says(turns=2)
+  tr_must(r.answers() == 1, "said again")
+  r.stands("alder 0-2", "said again")
+  r.over()
+}

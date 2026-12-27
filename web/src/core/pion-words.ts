@@ -1,10 +1,51 @@
-// The worker asks for a language only when the core selects it. The Wasm instance keeps the decoded tables.
+// Prefetch the browser locale's catalog during worker boot; fall back to on-demand fetch if the core selects another language. The Wasm instance keeps the decoded tables.
 import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from "../app/boot-fetch.ts";
 
 interface WordOptions {
   fetch?: typeof globalThis.fetch;
   retry?: RetryBootOptions;
   hashes?: Record<string, string>;
+}
+
+/** Map a browser locale tag to a core catalog language, matching `prefs.pion` `from_locale_lang` (empty skips prefetch). */
+export function coreWordLang(locale: string): string {
+  const l = locale.trim().toLowerCase().replaceAll("_", "-");
+  if (!l) return "";
+  if (l.startsWith("zh-hans")) return "zh";
+  if (
+    l.startsWith("zh-hant")
+    || l === "zh-tw" || l === "zh-hk" || l === "zh-mo"
+    || l.startsWith("zh-tw-") || l.startsWith("zh-hk-") || l.startsWith("zh-mo-")
+  ) return "zh-TW";
+  if (l.startsWith("zh")) return "zh";
+  if (l === "ja" || l.startsWith("ja-")) return "ja";
+  if (l === "ko" || l.startsWith("ko-")) return "ko";
+  return "en";
+}
+
+/** Start fetching the locale's catalog in parallel with Wasm load; return a single-use consumer with on-demand fallback. */
+export function prefetchCoreWords(
+  wasmUrl: string,
+  locale: string | undefined,
+  options: WordOptions = {},
+): (lang: string) => Promise<Uint8Array> {
+  const prefetched = new Map<string, Promise<Uint8Array>>();
+  const lang = locale ? coreWordLang(locale) : "";
+  if (lang && (!options.hashes || Boolean(options.hashes[`core-words-${lang}.txt`]))) {
+    const p = loadCoreWords(wasmUrl, lang, options);
+    prefetched.set(lang, p);
+    void p.catch(() => {
+      if (prefetched.get(lang) === p) prefetched.delete(lang);
+    });
+  }
+  return (requested: string) => {
+    const hit = prefetched.get(requested);
+    if (hit) {
+      prefetched.delete(requested);
+      return hit;
+    }
+    return loadCoreWords(wasmUrl, requested, options);
+  };
 }
 
 /** Strip the language and row count. Check the record boundaries before Pion reads the packed fields. */

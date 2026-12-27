@@ -320,7 +320,7 @@ test "cache.clearAll: the room is given back after by the register: rewritten ag
   cca_must(!core.maint_has("room.vacuum"), "let go of once interrupted")
   cca_must(store::freelist_pages(db) > 0L, "nothing rewritten")
   tries = 0
-  while core.maint_has("room.trim") && tries < 400 {
+  while core.maint_has("room.trim") && tries < 1000 {
     let _ = core.maint_turn(now, Some(q), false)
     tries += 1
   }

@@ -31,7 +31,7 @@ const reach = (ty) => {
   else if (shape.kind === "tagged") for (const v of Object.values(shape.variants)) reach(v);
 };
 reach("Overview");
-const fitKey = createHash("sha256").update(JSON.stringify([...reached])).digest("hex");
+const overviewNames = [...reached.keys()].sort();
 for (const r of ROOTS) reach(r);
 for (const ty of Object.values(TOPIC_SHAPES)) reach(ty);
 reach("UsagePricesView");
@@ -91,6 +91,7 @@ const line = (n, s) => {
   return [`${n} T${variants.map(([, t]) => ` :${ty(t)}`).join("")}`, s.tag, s.content, ...variants.map(([w]) => w)];
 };
 
+const fitKey = createHash("sha256").update(JSON.stringify(overviewNames.map((n) => line(n, reached.get(n))))).digest("hex");
 const names = [...reached.keys()].sort();
 const ids = new Map();
 for (const n of names) {

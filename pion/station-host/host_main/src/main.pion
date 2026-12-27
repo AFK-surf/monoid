@@ -157,12 +157,14 @@ fn run_main(w : World) -> Int {
   // reader-only flags (`--smoke-*`, `--data/--sessions/--serve` with no station subcommand),
   // run the embedded Pion reader/builder CLI (using `host_shim::args()` for UTF-8 argv on Windows).
   if reader_args.length() >= 1 && is_pion_reader_argv0(reader_args[0]) {
+    if is_mesh_builder_args(reader_args) { host_sessions::protect_self_oom_score(w) }
     reader_cli::run_reader_cli(w, reader_args)
     return 0
   }
   if reader_args.length() >= 2 && reader_args[1] == "--pion-reader" {
     let shifted : Array[String] = [reader_args[0]]
     for i in 2..<reader_args.length() { shifted.push(reader_args[i]) }
+    if is_mesh_builder_args(shifted) { host_sessions::protect_self_oom_score(w) }
     reader_cli::run_reader_cli(w, shifted)
     return 0
   }

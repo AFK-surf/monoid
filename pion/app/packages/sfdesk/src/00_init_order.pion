@@ -266,6 +266,11 @@ let wide_subchats_count : ui::TextStyle = ui::text_style(size=.Meta, weight=.Med
 // origin: chat_bar_wide_node.mbt:498:1:47:47
 let wide_subchats_count_hot : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false, tabular=true)
 
+// origin: chat_bar_wide_node.pion (led sub-chat sibling position counter: current index + total)
+let wide_subchat_step_cur : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, tabular=true)
+
+let wide_subchat_step_total : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false, tabular=true)
+
 // origin: chat_bar_wide_node.mbt:579:1:32:32
 let wide_doing_mark : Double = 14.0
 

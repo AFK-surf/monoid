@@ -27,6 +27,7 @@ VALID_WORKER_JS = (
     "export class DirectoryDO extends DurableObject {}\n"
     "export class WsConnDO extends DurableObject {}\n"
     "export class RelayRoomDO extends DurableObject {}\n"
+    "export class AccountDO extends DurableObject {}\n"
     "export default { async fetch() { return Response.json({ ok: true }); } };\n"
 )
 
@@ -230,6 +231,7 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
                 "export class DirectoryDO {}\n"
                 "export class WsConnDO {}\n"
                 "export class RelayRoomDO {}\n"
+                "export class AccountDO {}\n"
                 "export default {\n"
                 "  async fetch(req) {\n"
                 "    const u = new URL(req.url);\n"
@@ -242,7 +244,7 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
             js_check = (
                 "import assert from 'node:assert/strict';\n"
                 "import * as mod from './drill_entry.js';\n"
-                "for (const cls of ['UserDO','ChannelDO','DirectoryDO','WsConnDO','RelayRoomDO']) {\n"
+                "for (const cls of ['UserDO','ChannelDO','DirectoryDO','WsConnDO','RelayRoomDO','AccountDO']) {\n"
                 "  assert.equal(typeof mod[cls], 'function', cls);\n"
                 "}\n"
                 "const env = { DRILL_GATE_TOKEN: 'g'.repeat(64) };\n"

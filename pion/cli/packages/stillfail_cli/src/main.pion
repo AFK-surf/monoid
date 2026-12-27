@@ -32,7 +32,7 @@ pub fn role_of(name : String) -> String {
   }
 }
 
-pub fn main(w : World) -> Int {
+fn run_cli(w : World) -> Int {
   let args = world_args(w)
   // (by argv[0] first, so a link named `ember-job` is the job command; then by the file run, for a caller that gave
   // `stillfail-job.exe` an argv[0] of its own, as CreateProcessW lets it)
@@ -65,4 +65,11 @@ pub fn main(w : World) -> Int {
     }
   }
   main_cli::run(w, if role == "cli" { main_cli::parent(argv0, os::is_windows()) + "/stillfail" } else { argv0 }, exe, main_cli::tail(args, 1))
+}
+
+pub fn main(w : World) -> Int {
+  let prev_cp = main_cli::console_utf8_enter()
+  let code = run_cli(w)
+  main_cli::console_utf8_leave(prev_cp)
+  code
 }

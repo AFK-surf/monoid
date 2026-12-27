@@ -69,6 +69,60 @@ test "权限 on a Mac: the app's grants and the Helper's apart, those not given 
 }
 
 ///|
+test "权限 on a Mac: Helper controlChosen shows the remove-first note while keeping state default and missing" {
+  let chosen_note = "此前仅授权部分应用；点「允许」后先选中 still.fail Helper 点「−」移除，再重新添加并选「覆盖系统保护」"
+  let plain_note = "Quick control computer 和远程控制此屏幕"
+  for w in [390.0, 1280.0] {
+    let at = dmath::format_double_shortest(w)
+    let host = fn(t : ui::Tester) {
+      t.set_app_said("permissions", "{\"app\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"granted\"},{\"grant\":\"microphone\",\"state\":\"granted\"}]},\"helper\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"default\",\"controlChosen\":true},{\"grant\":\"microphone\",\"state\":\"granted\"}]}}")
+      settings::grants_posted()
+    }
+    let t = setting_tester(.Permissions, w, h=2400.0, host=host)
+    if settings::grant_state("helper", "control") != "default" { panic("state stays default: " + at) }
+    if !settings::grant_control_chosen("helper", "control") { panic("controlChosen must be true: " + at) }
+    if settings::grant_control_chosen("helper", "capture") { panic("capture is not controlChosen: " + at) }
+    if settings::grants_missing() != 1 { panic("controlChosen still counts as missing: " + at) }
+    if !(t.find(chosen_note) is Some(_)) { panic("missing chosen note at " + at) }
+    if t.find(plain_note) is Some(_) { panic("unexpected plain note at " + at) }
+    // Plain default (removed from list, not yet re-added).
+    t.set_app_said("permissions", "{\"app\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"granted\"},{\"grant\":\"microphone\",\"state\":\"granted\"}]},\"helper\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"default\"},{\"grant\":\"microphone\",\"state\":\"granted\"}]}}")
+    settings::grants_posted()
+    t.draw()
+    if settings::grant_control_chosen("helper", "control") { panic("plain default must be false: " + at) }
+    if settings::grants_missing() != 1 { panic("plain default still counts as missing: " + at) }
+    if t.find(chosen_note) is Some(_) { panic("chosen note stayed on plain default at " + at) }
+    if !(t.find(plain_note) is Some(_)) { panic("missing plain note on default at " + at) }
+    // Granted ignores a stale controlChosen flag.
+    t.set_app_said("permissions", "{\"app\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"granted\"},{\"grant\":\"microphone\",\"state\":\"granted\"}]},\"helper\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"granted\",\"controlChosen\":true},{\"grant\":\"microphone\",\"state\":\"granted\"}]}}")
+    settings::grants_posted()
+    t.draw()
+    if settings::grant_control_chosen("helper", "control") { panic("granted must never be controlChosen: " + at) }
+    if settings::grants_missing() != 0 { panic("granted counts zero missing: " + at) }
+    if t.find(chosen_note) is Some(_) { panic("chosen note stayed on granted at " + at) }
+    if !(t.find(plain_note) is Some(_)) { panic("missing plain note on granted at " + at) }
+    // Strict boolean and scope checks: non-booleans, wrong owner/grant, denied, unknown, or missing state must be false.
+    let rejected = [
+      "{\"app\":{\"grants\":[{\"grant\":\"control\",\"state\":\"default\",\"controlChosen\":true}]},\"helper\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"default\",\"controlChosen\":true},{\"grant\":\"control\",\"state\":\"default\",\"controlChosen\":1}]}}",
+      "{\"app\":{\"grants\":[]},\"helper\":{\"grants\":[{\"grant\":\"control\",\"state\":\"default\",\"controlChosen\":1.0}]}}",
+      "{\"app\":{\"grants\":[]},\"helper\":{\"grants\":[{\"grant\":\"control\",\"state\":\"default\",\"controlChosen\":\"true\"}]}}",
+      "{\"app\":{\"grants\":[]},\"helper\":{\"grants\":[{\"grant\":\"control\",\"state\":\"denied\",\"controlChosen\":true}]}}",
+      "{\"app\":{\"grants\":[]},\"helper\":{\"grants\":[{\"grant\":\"control\",\"state\":\"unknown\",\"controlChosen\":true}]}}",
+      "{\"app\":{\"grants\":[]},\"helper\":{\"grants\":[{\"grant\":\"control\",\"controlChosen\":true}]}}",
+    ]
+    for raw in rejected {
+      t.set_app_said("permissions", raw)
+      settings::grants_posted()
+      t.draw()
+      if settings::grant_control_chosen("helper", "control") { panic("must reject controlChosen for " + raw) }
+      if settings::grant_control_chosen("app", "control") { panic("must reject app owner for " + raw) }
+      if settings::grant_control_chosen("helper", "capture") { panic("must reject capture grant for " + raw) }
+      if t.find(chosen_note) is Some(_) { panic("chosen note shown for rejected " + raw) }
+    }
+  }
+}
+
+///|
 test "权限 is found once by its name: a row of its own where the host says its grants, else under 通知" {
   for mac in [true, false] {
     let source : Array[sfbase::Source] = []

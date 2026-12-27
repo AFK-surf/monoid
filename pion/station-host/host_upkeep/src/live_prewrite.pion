@@ -44,17 +44,22 @@ struct LivePrewrite {
   mut plan : Option[PrewrittenPublishPlan]
   mut root : Option[PrewrittenRoot]
   mut flush_now_ms : Int64
+  adopt_present : Map[String, String]
+  adopt_broken : Map[String, String]
   all_paths : Array[String]
   adopted_paths : Array[String]
   unpublished_paths : Array[String]
   mut commit_uncertain : Bool
   mut aborted : Bool
+  mut stale_read_err : Option[String]
 }
 
 fn live_empty_prewrite() -> LivePrewrite {
   LivePrewrite::{
     snap: None, leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
+    adopt_present: Map::new(), adopt_broken: Map::new(),
     all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
+    stale_read_err: None,
   }
 }
 
@@ -123,9 +128,16 @@ fn live_precheck_adopt_small_priors(
   bundles : Array[LiveStagedBundle],
   contended : Bool,
   prev_set : Map[String, Bool],
+  defer_remote_prior : Bool = false,
+  deferred : Option[Array[Bool]] = None,
+  verified_present : Option[Map[String, String]] = None,
+  verified_broken : Option[Map[String, String]] = None,
+  prewrite_present : Option[Map[String, String]] = None,
+  prewrite_broken : Option[Map[String, String]] = None,
 ) -> Result[Map[String, Bool], String] {
   let seen : Map[String, Bool] = Map::new()
   let by_loc : Map[String, Array[String]] = Map::new()
+  let checked_broken : Map[String, Bool] = Map::new()
   for b in bundles {
     if prev_set.contains(b.path) { continue }
     for stored in b.entries {
@@ -136,6 +148,18 @@ fn live_precheck_adopt_small_priors(
         Some(prior) if prior == "b:s:" + stored => match cat.get(prior)? {
           Some(loc) => match live_bundle_path(cat, loc) {
             Ok(bp) if !prev_set.contains(bp) => {
+              let pw_bad = match prewrite_broken { Some(m) => m.get(stored) == Some(loc); None => false }
+              if pw_bad {
+                seen.set(stored, true)
+                checked_broken.set(stored, true)
+                continue
+              }
+              let pw_ok = match prewrite_present { Some(m) => m.get(stored) == Some(loc); None => false }
+              if pw_ok {
+                seen.set(stored, true)
+                inv.present.set(stored, true)
+                continue
+              }
               seen.set(stored, true)
               let group = by_loc.get(loc).unwrap_or([])
               group.push(stored)
@@ -149,20 +173,31 @@ fn live_precheck_adopt_small_priors(
       }
     }
   }
-  let checked_broken : Map[String, Bool] = Map::new()
   for loc in by_loc.keys() {
+    if defer_remote_prior && !cat.opened.contains(loc) {
+      if let Some(d) = deferred { d[0] = true }
+      return Ok(checked_broken)
+    }
     let group = by_loc[loc]
     match cat.open_pack(loc) {
       Ok(pack) => {
         let have : Map[String, Bool] = Map::new()
         for e in pack.dir.entries { have.set(catalog_logical(e.hash, e.stored), true) }
         for stored in group {
-          if have.contains("b:s:" + stored) { inv.present.set(stored, true) }
-          else { checked_broken.set(stored, true) }
+          if have.contains("b:s:" + stored) {
+            inv.present.set(stored, true)
+            live_note_verified_present(verified_present, verified_broken, None, stored, loc)
+          } else {
+            checked_broken.set(stored, true)
+            if let Some(vb) = verified_broken { vb.set(stored, loc) }
+          }
         }
       }
       Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => {
-        for stored in group { checked_broken.set(stored, true) }
+        for stored in group {
+          checked_broken.set(stored, true)
+          if let Some(vb) = verified_broken { vb.set(stored, loc) }
+        }
       }
       Err(e) => return Err(e)
     }
@@ -192,7 +227,9 @@ fn live_prewrite_pass(
   let snap = plan.cat.clone_readonly_snapshot()
   let pw = LivePrewrite::{
     snap: Some(snap), leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
+    adopt_present: Map::new(), adopt_broken: Map::new(),
     all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
+    stale_read_err: None,
   }
   let mut adopt_precheck_err : Option[String] = None
   let step_res = fn() -> Result[Unit, String] {
@@ -200,20 +237,35 @@ fn live_prewrite_pass(
     let inv_copy = LiveInventory::{ present: plan.inv.present.copy(), broken: plan.inv.broken.copy() }
     let meta_copy = plan.meta.copy()
     let dummy_carry = LiveCarry::new()
+    let snap_adopted_new : Map[String, Bool] = Map::new()
     let prev_set : Map[String, Bool] = Map::new()
     for p in snap.previous { prev_set.set(p, true) }
     let now_ms = snap.client.catalog_time()
     for c in stager.cas_order {
       if stop() { return Err(S3_STOPPED) }
-      if !live_adopt_cas(snap, inv_copy, c, false, false, now_ms, dummy_carry, prev_set, verified_sweep=Some(stager.verified_sweep_paths))? { pw.aborted = true; return Ok(()) }
+      match live_adopt_cas(snap, inv_copy, c, false, false, now_ms, dummy_carry, prev_set,
+        adopted_new=Some(snap_adopted_new), verified_sweep=Some(stager.verified_sweep_paths),
+        verified_present=Some(pw.adopt_present), verified_broken=Some(pw.adopt_broken)) {
+        Ok(true) => ()
+        Ok(false) => { pw.aborted = true; return Ok(()) }
+        Err(e) => { adopt_precheck_err = Some(e); return Err(e) }
+      }
     }
-    let pre_broken = match live_precheck_adopt_small_priors(snap, inv_copy, stager.bundles, false, prev_set) {
+    let pre_broken = match live_precheck_adopt_small_priors(snap, inv_copy, stager.bundles, false, prev_set,
+      verified_present=Some(pw.adopt_present), verified_broken=Some(pw.adopt_broken)) {
       Ok(b) => b
       Err(e) => { adopt_precheck_err = Some(e); return Err(e) }
     }
     for b in stager.bundles {
       if stop() { return Err(S3_STOPPED) }
-      if !live_adopt_bundle(snap, inv_copy, b, false, false, now_ms, dummy_carry, prev_set, checked_broken=Some(pre_broken), verified_sweep=Some(stager.verified_sweep_paths))? { pw.aborted = true; return Ok(()) }
+      match live_adopt_bundle(snap, inv_copy, b, false, false, now_ms, dummy_carry, prev_set,
+        checked_broken=Some(pre_broken), adopted_new=Some(snap_adopted_new),
+        verified_sweep=Some(stager.verified_sweep_paths),
+        verified_present=Some(pw.adopt_present), verified_broken=Some(pw.adopt_broken)) {
+        Ok(true) => ()
+        Ok(false) => { pw.aborted = true; return Ok(()) }
+        Err(e) => { adopt_precheck_err = Some(e); return Err(e) }
+      }
     }
     for hash in stager.meta.keys() {
       let m = stager.meta[hash]
@@ -378,12 +430,13 @@ fn live_prewrite_pass(
       snap.release_caches()
       Err(S3_STOPPED)
     }
-    Err(e) if adopt_precheck_err.is_some() => {
+    Err(e) if adopt_precheck_err.is_some() && !live_is_stale_read_error(e) => {
       live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
       snap.release_caches()
       Err(e)
     }
-    Err(_) => {
+    Err(e) => {
+      if live_is_stale_read_error(e) { pw.stale_read_err = Some(e) }
       pw.aborted = true
       Ok(pw)
     }

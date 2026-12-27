@@ -41,6 +41,9 @@ struct PoolLoginEntry {
   egress_timezone : Option[String]
   egress_lang : Option[String]
   egress_expected_ip : Option[String]
+  browser_engine : Option[String]
+  mut actual_browser_engine : Option[String]
+  mut actual_browser_version : Option[String]
 }
 
 fn pool_login_terminal(state : String) -> Bool { state == "done" || state == "failed" || state == "cancelled" }
@@ -184,17 +187,36 @@ fn ProfileLogins::pool_recent_of(self : ProfileLogins, id : String) -> Option[ba
   for r in self.pool_recent_now() {
     if field(r, "id") == id {
       let err = host_upkeep::pool_login_word(match prop(r, "error") { Str(e) => Some(e); _ => None })
-      return Some(host_upkeep::pool_with_browser(pool_snapshot_json(id, field(r, "runtime"), field(r, "profile_id"), field(r, "state"), None, None, err, pool_num(r, "started_at"), pool_num(r, "expires_at"), pool_num(r, "code_seq_applied")),self.pool_browser_available(),false))
+      let eng = match prop(r, "browser_engine") { Str(x) if x != "" => Some(x); _ => None }
+      let ver = match prop(r, "browser_version") { Str(x) if x != "" => Some(x); _ => None }
+      return Some(host_upkeep::pool_with_browser(pool_snapshot_json(id, field(r, "runtime"), field(r, "profile_id"), field(r, "state"), None, None, err, pool_num(r, "started_at"), pool_num(r, "expires_at"), pool_num(r, "code_seq_applied")),self.pool_browser_available(),false,engine=eng,version=ver))
     }
   }
   None
+}
+
+fn sync_pool_browser_fields(e : PoolLoginEntry, engine : Option[String], version : Option[String]) -> Unit {
+  e.actual_browser_engine = engine
+  e.actual_browser_version = version
+}
+
+fn ProfileLogins::sync_pool_browser_info(self : ProfileLogins, e : PoolLoginEntry) -> Unit {
+  let live_browser = match self.pending.get(e.key) {
+    Some(p) if p.event_id == e.run => p.page.pool_browser()
+    _ => None
+  }
+  if let Some(b) = live_browser {
+    sync_pool_browser_fields(e, b.browser_engine(), b.browser_version())
+  }
 }
 
 // `e` ended as `s`: said as it is from now, and kept for its id asked again where `keep` (written beside pool.json, in
 // Node's format: its public fields, then `ended_at`; said as ended once written).
 fn ProfileLogins::pool_end(self : ProfileLogins, e : PoolLoginEntry, s : base_codec::Json, keep~ : Bool = true) -> Unit {
   let now = host_shim::wall_ms()
-  e.ended = Some(host_upkeep::pool_with_browser(s,self.pool_browser_available(),false))
+  self.sync_pool_browser_info(e)
+  let with_browser = host_upkeep::pool_with_browser(s,self.pool_browser_available(),false,engine=e.actual_browser_engine,version=e.actual_browser_version)
+  e.ended = Some(with_browser)
   e.ended_at = now
   self.pool_note_order(e.id, now)
   self.sync_update_hold()
@@ -214,6 +236,8 @@ fn ProfileLogins::pool_end(self : ProfileLogins, e : PoolLoginEntry, s : base_co
   if !keep { return }
   let rec : Array[(String, base_codec::Json)] = []
   match s { Obj(xs) => { for kv in xs { if kv.0 != "url" && kv.0 != "user_code" { rec.push(kv) } } }; _ => () }
+  if let Some(eng) = e.actual_browser_engine { if eng != "" { base_codec::json_obj_set(rec, "browser_engine", base_codec::json_str(eng)) } }
+  if let Some(ver) = e.actual_browser_version { if ver != "" { base_codec::json_obj_set(rec, "browser_version", base_codec::json_str(ver)) } }
   rec.push(("ended_at", base_codec::json_int64(now)))
   let kept : Array[base_codec::Json] = []
   for r in self.pool_recent_now() { if field(r, "id") != e.id { kept.push(r) } }
@@ -304,7 +328,8 @@ fn ProfileLogins::pool_mask_unwritten(self : ProfileLogins, id : String, s : bas
 // failed where it could not be (its home removed); one whose profile a person signed in again here is replaced
 // (pool-login.ts `#snapshot`).
 fn ProfileLogins::pool_snapshot(self : ProfileLogins, e : PoolLoginEntry) -> base_codec::Json {
-  match e.ended { Some(j) => return host_upkeep::pool_with_browser(pool_with_applied(j, e.applied),self.pool_browser_available(),false); None => () }
+  match e.ended { Some(j) => return host_upkeep::pool_with_browser(pool_with_applied(j, e.applied),self.pool_browser_available(),false,engine=e.actual_browser_engine,version=e.actual_browser_version); None => () }
+  self.sync_pool_browser_info(e)
   let s = match self.pending.get(e.key) {
     None => pool_snapshot_json(e.id, e.runtime, e.profile, "failed", None, None, Some(host_upkeep::POOL_WORD_GONE), e.started_at, e.expires_at, e.applied)
     Some(p) if p.event_id != e.run => pool_snapshot_json(e.id, e.runtime, e.profile, "failed", None, None, Some(host_upkeep::POOL_WORD_REPLACED), e.started_at, e.expires_at, e.applied)
@@ -336,7 +361,7 @@ fn ProfileLogins::pool_snapshot(self : ProfileLogins, e : PoolLoginEntry) -> bas
     Some(p) if p.event_id == e.run => p.page.pool_browser().is_some()
     _ => false
   }
-  host_upkeep::pool_with_browser(s,self.pool_browser_available(),open)
+  host_upkeep::pool_with_browser(s,self.pool_browser_available(),open,engine=e.actual_browser_engine,version=e.actual_browser_version)
 }
 
 // All active and recently ended sign-ins (`GET /v1/pool/state`'s `logins`), sorted deterministically:
@@ -363,7 +388,9 @@ fn ProfileLogins::pool_said_entries(self : ProfileLogins) -> Array[(base_codec::
     if seen_ended.contains(id) || self.pool_logins.contains(id) { continue }
     seen_ended.set(id, true)
     let err = host_upkeep::pool_login_word(match prop(r, "error") { Str(e) => Some(e); _ => None })
-    let s0 = host_upkeep::pool_with_browser(pool_snapshot_json(id, field(r, "runtime"), field(r, "profile_id"), field(r, "state"), None, None, err, pool_num(r, "started_at"), pool_num(r, "expires_at"), pool_num(r, "code_seq_applied")), self.pool_browser_available(), false)
+    let eng = match prop(r, "browser_engine") { Str(x) if x != "" => Some(x); _ => None }
+    let ver = match prop(r, "browser_version") { Str(x) if x != "" => Some(x); _ => None }
+    let s0 = host_upkeep::pool_with_browser(pool_snapshot_json(id, field(r, "runtime"), field(r, "profile_id"), field(r, "state"), None, None, err, pool_num(r, "started_at"), pool_num(r, "expires_at"), pool_num(r, "code_seq_applied")), self.pool_browser_available(), false, engine=eng, version=ver)
     let real_ended = pool_num(r, "ended_at")
     let (ord_at, ord_seq) = self.pool_order_of.get(id).unwrap_or((real_ended, 0L))
     ended.push((ord_at, ord_seq, id, self.pool_mask_unwritten(id, s0), real_ended))
@@ -487,7 +514,15 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
   let logins = self.logins
   logins.pool_refresh_all()
   match logins.pool_logins.get(ask.id) {
-    Some(had) if had.ended.is_none() => return Ok(())
+    Some(had) if had.ended.is_none() => {
+      if let Some(req_eng) = ask.browser_engine {
+        let cur_eng = had.actual_browser_engine.unwrap_or(had.browser_engine.unwrap_or("chrome"))
+        if req_eng != cur_eng {
+          return Err(pool_refused(409, "pool login " + ask.id + " is already active with browser_engine " + cur_eng, Some(logins.pool_snapshot(had))))
+        }
+      }
+      return Ok(())
+    }
     Some(had) if had.kept => { let _ = logins.pool_again(ask.id); return Ok(()) }
     _ => ()
   }
@@ -556,7 +591,7 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
       return Err(pool_refused(r.status, host_upkeep::POOL_WORD_NOT_STARTED, None))
     }
     let (run, started, expires) = match logins.pending.get(ask.profile_id) { Some(x) => (x.event_id, x.started_at, x.expires_at); None => (-1L, host_shim::wall_ms(), host_shim::wall_ms()) }
-    let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: ask.profile_id, run: run, profile: ask.profile_id, fresh: false, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns, egress_proxy_url: ask.egress_proxy_url, egress_timezone: ask.egress_timezone, egress_lang: ask.egress_lang, egress_expected_ip: ask.egress_expected_ip }
+    let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: ask.profile_id, run: run, profile: ask.profile_id, fresh: false, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns, egress_proxy_url: ask.egress_proxy_url, egress_timezone: ask.egress_timezone, egress_lang: ask.egress_lang, egress_expected_ip: ask.egress_expected_ip, browser_engine: ask.browser_engine, actual_browser_engine: None, actual_browser_version: None }
     logins.pool_logins.set(ask.id, entry)
     logins.sync_update_hold()
     let _ = logins.pool_snapshot(entry)
@@ -566,7 +601,7 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
     if r.status != 200 { return Err(pool_refused(r.status, host_upkeep::POOL_WORD_NOT_STARTED, None)) }
     let key = match base_codec::json_parse(r.body) { Ok(j) => field(j, "id"); Err(_) => "" }
     let (run, started, expires) = match logins.pending.get(key) { Some(x) => (x.event_id, x.started_at, x.expires_at); None => (-1L, host_shim::wall_ms(), host_shim::wall_ms()) }
-    let entry = PoolLoginEntry::{ id: ask.id, runtime: ask.runtime, key: key, run: run, profile: "", fresh: true, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns, egress_proxy_url: ask.egress_proxy_url, egress_timezone: ask.egress_timezone, egress_lang: ask.egress_lang, egress_expected_ip: ask.egress_expected_ip }
+    let entry = PoolLoginEntry::{ id: ask.id, runtime: ask.runtime, key: key, run: run, profile: "", fresh: true, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns, egress_proxy_url: ask.egress_proxy_url, egress_timezone: ask.egress_timezone, egress_lang: ask.egress_lang, egress_expected_ip: ask.egress_expected_ip, browser_engine: ask.browser_engine, actual_browser_engine: None, actual_browser_version: None }
     logins.pool_logins.set(ask.id, entry)
     logins.sync_update_hold()
     let _ = logins.pool_snapshot(entry)
@@ -645,7 +680,7 @@ fn ProfileDoor::pool_refused_login(self : ProfileDoor, ask : host_upkeep::PoolLo
   // (a profile of no runtime lent here said as Claude's: the field is never empty, the failure says why)
   let had = match config_profile_local(self.data, ask.profile_id) { Some(p) if ask.profile_id != "" => field(p, "runtime"); _ => "" }
   let runtime = if ask.runtime != "" { ask.runtime } else if host_upkeep::pool_login_runtime(had) { had } else { "claude" }
-  let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: "", run: now, profile: ask.profile_id, fresh: false, started_at: now, expires_at: now, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: false, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None }
+  let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: "", run: now, profile: ask.profile_id, fresh: false, started_at: now, expires_at: now, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: false, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None, browser_engine: None, actual_browser_engine: None, actual_browser_version: None }
   logins.pool_logins.set(ask.id, entry)
   let word = host_upkeep::pool_login_word(Some(why), fallback=host_upkeep::POOL_WORD_NOT_STARTED)
   // (said, never kept with the sign-ins that ended: a refusal takes no room of theirs)

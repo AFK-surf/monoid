@@ -486,13 +486,20 @@ pub fn item_field_set_shown(instance_id : Int, field_key : String, shown : Bool)
 // moved to 00_init_order.pion: vault_serial
 
 ///|
+/// Words typed for an item without the spaces and line breaks around them, a carriage return too: what is saved of them
+/// and what is asked of them (vault_problem) alike, so none is let through that would be saved empty.
+fn vault_bare(typed : String) -> String {
+  utf16::trim(typed, chars=" \r\n")
+}
+
+///|
 /// What an item keeps as its field `f`, "" none: words not changed since the item was opened (`was`) as they were, to
 /// the last character; a private key or a file as pasted (its last line break is part of it); the rest without the
 /// spaces and line breaks around them, a carriage return too.
 fn vault_kept_words(was : Option[codec::Json], words : collections::OrderedMap[String, String], f : String) -> String {
   let typed = collections::ordered_map_get_mapkey(words, f).unwrap_or("")
   if typed == text(field(was, "fields"), f) { return typed }
-  let bare = utf16::trim(typed, chars=" \r\n")
+  let bare = vault_bare(typed)
   if bare != "" && (f == "private_key" || f == "content") { typed } else { bare }
 }
 
@@ -501,19 +508,27 @@ fn vault_kept_words(was : Option[codec::Json], words : collections::OrderedMap[S
 /// it holds (`words`: its fields' words by name, as typed; `about`, what it is for, its notes), and, where agents may
 /// ask for it, how (`mode`, its hosts, its variable), its longest grant (`lasts`: "default" its vault's), its about, and
 /// whether one approval is shared by the chats its owner starts on a station (`mine`, where the viewer may change it: said
-/// each time there, false clearing it, so an edit of any of the rest never drops it; none elsewhere).
-pub fn vault_put_params(vault : String, id : Option[String], was : Option[codec::Json], k : String, words : collections::OrderedMap[String, String], agent : Bool, mode : String, lasts : String, mine? : Bool) -> Array[(String, codec::Json)] {
-  let got = fn(f : String) { utf16::trim(collections::ordered_map_get_mapkey(words, f).unwrap_or(""), chars=" \n") }
-  let name = utf16::trim(collections::ordered_map_get_mapkey(words, "name").unwrap_or(""), chars=" ")
+/// each time there, false clearing it, so an edit of any of the rest never drops it; none elsewhere). `given`: the ways it
+/// is given already, where none was picked instead of them: they stay as they are, all of them, with their hosts.
+pub fn vault_put_params(vault : String, id : Option[String], was : Option[codec::Json], k : String, words : collections::OrderedMap[String, String], agent : Bool, mode : String, lasts : String, mine? : Bool, given? : Array[String]) -> Array[(String, codec::Json)] {
+  let got = fn(f : String) { vault_bare(collections::ordered_map_get_mapkey(words, f).unwrap_or("")) }
+  // (its name and its notes not changed: as they were, as its fields are)
+  let bare = fn(typed : String, f : String) { if typed == text(was, f) { typed } else { vault_bare(typed) } }
+  let name = bare(collections::ordered_map_get_mapkey(words, "name").unwrap_or(""), "name")
   // (an editor without the field keeps the notes it had)
   let about = match collections::ordered_map_get_mapkey(words, "about") {
-    Some(a) => utf16::trim(a, chars=" \n")
+    Some(a) => bare(a, "notes")
     Option::None => text(was, "notes")
   }
   let fields : Array[(String, codec::Json)] = []
   for f in vault_fields(k) {
     let v = vault_kept_words(was, words, f)
-    if v != "" {
+    // (one kept as "" stays so while nothing is typed in it)
+    let empty_before = match field(field(was, "fields"), f) {
+      Some(codec::Json::String(s)) => s == "" && collections::ordered_map_get_mapkey(words, f).unwrap_or("") == ""
+      _ => false
+    }
+    if v != "" || empty_before {
       fields.push((f, str(v)))
     }
   }
@@ -524,20 +539,25 @@ pub fn vault_put_params(vault : String, id : Option[String], was : Option[codec:
     Option::None => ()
   }
   if agent {
-    let modes = match k {
-      "ssh_key" => ["ssh"]
-      "file" => ["file"]
-      "browser" => ["browser"]
-      _ => [mode]
+    let kept = given.unwrap_or([])
+    let modes = if kept.length() > 0 {
+      kept
+    } else {
+      match k {
+        "ssh_key" => ["ssh"]
+        "file" => ["file"]
+        "browser" => ["browser"]
+        _ => [mode]
+      }
     }
     let listing = [
       ("name", str(name)),
       ("kind", str(k)),
       ("modes", codec::Json::Array(collections::arr_map(modes, str))),
-      ("hosts", codec::Json::Array(collections::arr_map((if modes == ["proxy"] || modes == ["browser"] { vault_hosts(words) } else { [] }), str))),
+      ("hosts", codec::Json::Array(collections::arr_map((if kept.length() > 0 || modes == ["proxy"] || modes == ["browser"] { vault_hosts(words) } else { [] }), str))),
     ]
     let env = got("env")
-    if env != "" && k != "ssh_key" && k != "browser" {
+    if env != "" && (kept.length() > 0 || (k != "ssh_key" && k != "browser")) {
       listing.push(("env", str(env)))
     }
     // its own longest grant (none: its vault's)
@@ -572,7 +592,7 @@ pub fn vault_hosts(words : collections::OrderedMap[String, String]) -> Array[Str
 /// Whether an item's words can be saved (`was`: the item opened, none for a new one): its name, what its kind needs, and
 /// the hosts where a proxy gives it; the problem's name, or "" none.
 pub fn vault_problem(was : Option[codec::Json], k : String, words : collections::OrderedMap[String, String], agent : Bool, mode : String) -> String {
-  let got = fn(f : String) { utf16::trim(collections::ordered_map_get_mapkey(words, f).unwrap_or(""), chars=" \n") }
+  let got = fn(f : String) { vault_bare(collections::ordered_map_get_mapkey(words, f).unwrap_or("")) }
   let holds = fn(f : String) { vault_kept_words(was, words, f) != "" }
   let filled_in = match k {
     "token" => holds("value")

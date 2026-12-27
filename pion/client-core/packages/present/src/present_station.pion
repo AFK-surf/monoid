@@ -233,7 +233,7 @@ pub fn sort_raw_overview_profiles(xs : Array[base_codec::Json]) -> Array[base_co
 /// `overview`: a station's overview with what the clients show of its parts put in (`station`: its address, which a
 /// Mac's grants name).
 pub fn present_overview(value : base_codec::Json, c : PresentClock, station : Option[String]) -> base_codec::Json {
-  present_overview_inner(value, c, station, false)
+  present_overview_inner(value, c, station)
 }
 
 /// Conformed `Overview` JSON plus typed parts built alongside it in one pass.
@@ -369,33 +369,32 @@ pub fn station_part_view(overview : Option[base_codec::Json], station : String, 
   }
 }
 
-fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : Option[String], fit_only : Bool) -> base_codec::Json {
-  present_overview_with_parts(value, c, station, fit_only).shown
+fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : Option[String]) -> base_codec::Json {
+  present_overview_with_parts(value, c, station).shown
 }
 
 fn present_overview_with_parts(
   value : base_codec::Json,
   c : PresentClock,
   station : Option[String],
-  fit_only : Bool,
 ) -> OverviewShownTyped {
   let mut v = value
-  let known = if fit_only { [] } else { runtime_words() }
+  let known = runtime_words()
   // (the core's own words, always of their shape: whether an overview fits never turns on them)
   let permissions = match station {
-    Some(st) if !fit_only => po_permissions_shown(cj_at(v, "permissions"), st, c)
+    Some(st) => po_permissions_shown(cj_at(v, "permissions"), st, c)
     _ => None
   }
   v = match permissions {
     Some(p) => cj_with(v, "permissions", po_permissions_json(p))
     None => cj_without(v, "permissions")
   }
-  let elevation = if fit_only { None } else { po_elevation_shown(cj_at(v, "elevation"), c.lang) }
+  let elevation = po_elevation_shown(cj_at(v, "elevation"), c.lang)
   v = match elevation {
     Some(e) => cj_with(v, "elevation", po_service_json(e.on, e.busy, e.line, e.failed, e.can_change))
     None => cj_without(v, "elevation")
   }
-  let screen_service = if fit_only { None } else { po_screen_service_shown(cj_at(v, "screenService"), c.lang) }
+  let screen_service = po_screen_service_shown(cj_at(v, "screenService"), c.lang)
   v = match screen_service {
     Some(s) => cj_with(v, "screenService", po_service_json(s.on, s.busy, s.line, s.failed, s.can_change))
     None => cj_without(v, "screenService")
@@ -420,21 +419,19 @@ fn present_overview_with_parts(
   let processes_typed = match cj_get(v, "processes") {
     Some(base_codec::Json::Arr(ps)) => {
       let mut mb = 0.0
-      let typed : Array[core_bus::TypedAgentProcess] = if fit_only { [] } else { Array::with_capacity(ps.length()) }
+      let typed : Array[core_bus::TypedAgentProcess] = Array::with_capacity(ps.length())
       for row in ps {
         let rss = cj_num(row, "rssMb")
         match rss { Some(n) => mb = mb + n; None => () }
-        if !fit_only {
-          match known_runtime(known, cj_string(row, "runtime")) {
-            Some(rt) => typed.push(core_bus::TypedAgentProcess::{
-              pgid: po_finite_num(row, "pgid").unwrap_or(0.0).to_int64(),
-              started_at: po_finite_num(row, "startedAt").unwrap_or(0.0).to_int64(),
-              runtime: rt,
-              label: cj_string(row, "label").unwrap_or(""),
-              rss_mb: match rss { Some(n) if n - n == 0.0 => Some(if n == 0.0 { 0.0 } else { n }); _ => None },
-            })
-            None => ()
-          }
+        match known_runtime(known, cj_string(row, "runtime")) {
+          Some(rt) => typed.push(core_bus::TypedAgentProcess::{
+            pgid: po_finite_num(row, "pgid").unwrap_or(0.0).to_int64(),
+            started_at: po_finite_num(row, "startedAt").unwrap_or(0.0).to_int64(),
+            runtime: rt,
+            label: cj_string(row, "label").unwrap_or(""),
+            rss_mb: match rss { Some(n) if n - n == 0.0 => Some(if n == 0.0 { 0.0 } else { n }); _ => None },
+          })
+          None => ()
         }
       }
       let size = if mb >= 1024.0 { pcp_fixed_any(mb / 1024.0) + " GB" } else { ch_num_text(mb) + " MB" }
@@ -451,13 +448,13 @@ fn present_overview_with_parts(
   let connects_typed = match cj_get(v, "connects") {
     Some(base_codec::Json::Arr(cs)) => {
       let out : Array[base_codec::Json] = Array::with_capacity(cs.length())
-      let typed : Array[core_bus::TypedStationConnect] = if fit_only { [] } else { Array::with_capacity(cs.length()) }
+      let typed : Array[core_bus::TypedStationConnect] = Array::with_capacity(cs.length())
       for i in 0..<cs.length() {
         if cj_is_obj(cs[i]) {
           let ct = connect_shown(cs[i], c.lang)
           out.push(connect_json_of(cs[i], ct))
           // (one on a runtime this core does not know is left out, as its shape leaves it out of `shown`)
-          if !fit_only && known_runtime(known, cj_string(cj_at(cs[i], "bind"), "runtime")).is_some() { typed.push(station_connect_of(ct)) }
+          if known_runtime(known, cj_string(cj_at(cs[i], "bind"), "runtime")).is_some() { typed.push(station_connect_of(ct)) }
         } else {
           // (no connect: its shape refuses the overview whole)
           out.push(cs[i])
@@ -483,14 +480,14 @@ fn present_overview_with_parts(
   }
   let profiles = match cj_get(v, "profiles") {
     Some(base_codec::Json::Arr(ps)) => {
-      let catalogs = if !fit_only && ps.length() >= 2 {
+      let catalogs = if ps.length() >= 2 {
         Some(ProfileCatalogs::{ entries: Map::new(), makers: Map::new(), names: Map::new() })
       } else { None }
       let shown : Array[base_codec::Json] = Array::with_capacity(ps.length())
       for i in 0..<ps.length() {
-        shown.push(if fit_only { present_profile_for_fit(ps[i], c.lang) } else { present_profile_overlay(ps[i], c.lang, true, catalogs~).0 })
+        shown.push(present_profile_overlay(ps[i], c.lang, true, catalogs~).0)
       }
-      let final_ps = if fit_only { shown } else { ps_stable_sort(shown, ps_profile_order) }
+      let final_ps = ps_stable_sort(shown, ps_profile_order)
       v = cj_with(v, "profiles", base_codec::json_arr(final_ps))
       final_ps
     }
@@ -498,7 +495,7 @@ fn present_overview_with_parts(
   }
   match cj_get(v, "machineLogins") {
     Some(base_codec::Json::Arr(ls)) => {
-      let shown = if fit_only { logins_offered_for_fit(ls) } else { logins_offered(ls, profiles) }
+      let shown = logins_offered(ls, profiles)
       v = cj_with(v, "machineLogins", base_codec::json_arr(shown))
     }
     _ => ()
@@ -559,7 +556,7 @@ pub fn overview_shown_with_typed(value : base_codec::Json, c : PresentClock, sta
   }
   let empty = base_codec::json_arr([])
   let shell_in = cj_with(cj_with(value, "profiles", empty), "machineLogins", empty)
-  let dec = present_overview_with_parts(shell_in, c, Some(station), false)
+  let dec = present_overview_with_parts(shell_in, c, Some(station))
   let shell = present_times(dec.shown, c)
   let (ps_json, ps_typed) = match cj_get(value, "profiles") {
     Some(base_codec::Json::Arr(ps)) => {
@@ -703,7 +700,7 @@ fn fit_update_overlay(u : base_codec::Json) -> base_codec::Json {
   }
 }
 
-/// Single-pass fit-only overlay equivalent to `present_overview_inner(value, c, Some(station), true)` for
+/// Single-pass fit-only overlay used by `overview_fits` for
 /// `conforms_shape("Overview", ...)`, avoiding `copies_json_of` / `archiving_json_of` JSON round-trips,
 /// `i18n::tr` prose formatting, and repeated `cj_with` / `cj_without` copies of the top-level object.
 fn present_overview_for_fit(value : base_codec::Json, c : PresentClock) -> base_codec::Json {

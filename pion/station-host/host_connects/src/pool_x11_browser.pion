@@ -43,8 +43,25 @@ fn resolve_pool_netns_helper(get_env : (String) -> Option[String]) -> String {
   }
 }
 
-/// Returns the managed policy directory for supported Chrome/Chromium binaries, or `None` for unsupported browsers.
+/// Returns the managed policy directory for Firefox binaries only (`firefox` / `firefox-*`).
+fn firefox_policy_dir(binary : String) -> Option[String] {
+  let trimmed = binary.trim()
+  if trimmed == "" { return None }
+  let mut slash = -1
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i)
+    if c == 47 || c == 92 { slash = i }
+  }
+  let base = station_common::ascii_lower(trimmed.slice(slash + 1, trimmed.length()))
+  if base == "firefox" || base.starts_with("firefox-") {
+    return Some("/etc/firefox/policies")
+  }
+  None
+}
+
+/// Returns the managed policy directory for supported Chrome/Chromium/Firefox binaries, or `None` for unsupported browsers.
 fn pool_browser_policy_dir(binary : String) -> Option[String] {
+  if let Some(ff) = firefox_policy_dir(binary) { return Some(ff) }
   let trimmed = binary.trim()
   if trimmed == "" { return None }
   let mut slash = -1
@@ -60,6 +77,220 @@ fn pool_browser_policy_dir(binary : String) -> Option[String] {
     return Some("/etc/chromium/policies/managed")
   }
   None
+}
+
+/// Resolves a Firefox executable in order: `STILLFAIL_POOL_FIREFOX_BINARY`, `/usr/bin/firefox`,
+/// `firefox` on `PATH`, `/usr/bin/firefox-esr`, `firefox-esr` on `PATH`.
+fn firefox_binary_with(
+  get_env : (String) -> Option[String],
+  is_exec : (String) -> Bool,
+) -> Option[String] {
+  match get_env("STILLFAIL_POOL_FIREFOX_BINARY") {
+    Some(v) if v.trim() != "" => {
+      let p = v.trim()
+      return if is_exec(p) { Some(p) } else { None }
+    }
+    _ => ()
+  }
+  if is_exec("/usr/bin/firefox") { return Some("/usr/bin/firefox") }
+  let path_env = get_env("PATH").unwrap_or("/usr/local/bin:/usr/bin:/bin")
+  for dir in path_env.split(":") {
+    if dir == "" { continue }
+    let cand = dir + "/firefox"
+    if is_exec(cand) { return Some(cand) }
+  }
+  if is_exec("/usr/bin/firefox-esr") { return Some("/usr/bin/firefox-esr") }
+  for dir in path_env.split(":") {
+    if dir == "" { continue }
+    let cand = dir + "/firefox-esr"
+    if is_exec(cand) { return Some(cand) }
+  }
+  None
+}
+
+fn firefox_binary(w : World) -> Option[String] {
+  firefox_binary_with(
+    fn(k : String) -> Option[String] { env_get(w, k) },
+    fn(p : String) -> Bool { unsafe { hc_is_executable(p.as_cstr()) } == 1 },
+  )
+}
+
+/// Checks all Linux X11 + `pool-netns` prerequisites independently of `STILLFAIL_POOL_BROWSER_BACKEND=x11`.
+fn x11_pool_prerequisites_met(
+  os_name : String,
+  get_env : (String) -> Option[String],
+  uid : Int64,
+  gid : Int64,
+  policy_dir : Option[String],
+  is_exec : (String) -> Bool,
+  sudo_ok : () -> Bool,
+  find_tool : (String) -> Bool,
+  dir_exists : (String) -> Bool,
+  passkeys : Option[Int],
+  extra_tools~ : Array[String] = [],
+) -> Bool {
+  if os_name != "linux" { return false }
+  let helper = resolve_pool_netns_helper(get_env)
+  if !is_exec(helper) { return false }
+  // pool-netns strictly refuses --uid 0 / --gid 0; requires non-root uid/gid + sudo -n.
+  if uid <= 0L || gid <= 0L { return false }
+  if !sudo_ok() { return false }
+  for tool in ["Xvfb", "openbox", "ffmpeg", "xdotool", "xclip"] {
+    if !find_tool(tool) { return false }
+  }
+  for tool in extra_tools {
+    if !find_tool(tool) { return false }
+  }
+  match policy_dir {
+    Some(dir) => if !dir_exists(dir) { return false }
+    None => return false
+  }
+  match passkeys {
+    Some(0) => true
+    _ => false
+  }
+}
+
+/// Fail-closed check for launching Firefox in the Linux X11 + `pool-netns` backend.
+/// Always enforces every X11 + `pool-netns` prerequisite (including `dbus-daemon` and `/etc/firefox/policies`),
+/// even when `STILLFAIL_POOL_BROWSER_BACKEND=x11`.
+fn resolve_pool_firefox_launch_with(
+  os_name : String,
+  get_env : (String) -> Option[String],
+  uid : Int64,
+  gid : Int64,
+  is_exec : (String) -> Bool,
+  sudo_ok : () -> Bool,
+  find_tool : (String) -> Bool,
+  dir_exists : (String) -> Bool,
+  passkeys : Option[Int],
+) -> Result[String, String] {
+  if os_name != "linux" {
+    return Err("firefox pool browser requires Linux X11 pool-netns backend")
+  }
+  if parse_pool_browser_backend(get_env("STILLFAIL_POOL_BROWSER_BACKEND").unwrap_or("")) == "cdp" {
+    return Err("firefox pool browser is unavailable when CDP backend is forced")
+  }
+  let ff_bin = match firefox_binary_with(get_env, is_exec) {
+    Some(b) => b
+    None => return Err("No Firefox browser is available on this station")
+  }
+  let policy_dir = match firefox_policy_dir(ff_bin) {
+    Some(d) => d
+    None => return Err("configured Firefox binary is not a Firefox executable")
+  }
+  if !dir_exists(policy_dir) {
+    return Err("Firefox policy directory /etc/firefox/policies is missing")
+  }
+  if !find_tool("dbus-daemon") {
+    return Err("firefox pool browser requires dbus-daemon for per-session remote tab delivery")
+  }
+  if !x11_pool_prerequisites_met(os_name, get_env, uid, gid, Some(policy_dir), is_exec, sudo_ok, find_tool, dir_exists, passkeys, extra_tools=["dbus-daemon"]) {
+    return Err("firefox pool browser requires the Linux X11 pool-netns backend")
+  }
+  Ok(ff_bin)
+}
+
+fn x11_pool_dir_exists(p : String) -> Bool {
+  let sz_p = unsafe { ptr_alloc(8L) }
+  let mt_p = unsafe { ptr_alloc(8L) }
+  let rc = unsafe { hc_path_stat(p.as_cstr(), 1, sz_p, mt_p) }
+  unsafe { ptr_free(sz_p) }
+  unsafe { ptr_free(mt_p) }
+  rc == 2
+}
+
+fn resolve_pool_firefox_launch(w : World, home : String) -> Result[String, String] {
+  let passkey_count = match account_passkeys(home) {
+    Some(m) => Some(m.length())
+    None => None
+  }
+  resolve_pool_firefox_launch_with(
+    station_sys::os_name(),
+    fn(k : String) -> Option[String] { env_get(w, k) },
+    unsafe { hc_uid() },
+    unsafe { hc_gid() },
+    fn(p : String) -> Bool { unsafe { hc_is_executable(p.as_cstr()) } == 1 },
+    fn() -> Bool {
+      let stop = host_runtime::CancelToken::new()
+      linux_run_group_command(w, stop, ["sudo", "-n", "true"], Map::new(), 3000, 1024).is_ok()
+    },
+    fn(tool : String) -> Bool { x11_pool_find_on_path(w, tool) },
+    x11_pool_dir_exists,
+    passkey_count,
+  )
+}
+
+/// Detects the subset of pool sign-in browser engines (`"chrome"`, `"firefox"`) usable on this station.
+fn detect_pool_browser_engines_with(
+  chrome_available : Bool,
+  os_name : String,
+  get_env : (String) -> Option[String],
+  uid : Int64,
+  gid : Int64,
+  is_exec : (String) -> Bool,
+  sudo_ok : () -> Bool,
+  find_tool : (String) -> Bool,
+  dir_exists : (String) -> Bool,
+) -> Array[String] {
+  let engines : Array[String] = []
+  if chrome_available { engines.push("chrome") }
+  if resolve_pool_firefox_launch_with(os_name, get_env, uid, gid, is_exec, sudo_ok, find_tool, dir_exists, Some(0)).is_ok() {
+    engines.push("firefox")
+  }
+  engines
+}
+
+fn detect_pool_browser_engines(w : World, data_dir : String) -> Array[String] {
+  let chrome_ok = chrome_binary(w, chrome_browser_setting(data_dir)).is_some()
+  detect_pool_browser_engines_with(
+    chrome_ok,
+    station_sys::os_name(),
+    fn(k : String) -> Option[String] { env_get(w, k) },
+    unsafe { hc_uid() },
+    unsafe { hc_gid() },
+    fn(p : String) -> Bool { unsafe { hc_is_executable(p.as_cstr()) } == 1 },
+    fn() -> Bool {
+      let stop = host_runtime::CancelToken::new()
+      linux_run_group_command(w, stop, ["sudo", "-n", "true"], Map::new(), 3000, 1024).is_ok()
+    },
+    fn(tool : String) -> Bool { x11_pool_find_on_path(w, tool) },
+    x11_pool_dir_exists,
+  )
+}
+
+/// Parses a compact browser version string from `<binary> --version` output (capped at 64 chars).
+fn pool_parse_browser_version(raw : String) -> Option[String] {
+  for raw_line in raw.split("\n") {
+    let line = raw_line.trim()
+    if line == "" { continue }
+    for tok in line.split(" ") {
+      let t = tok.trim()
+      if t.length() < 3 || !t.contains(".") { continue }
+      let c0 = t.code_unit_at(0)
+      if c0 < 48 || c0 > 57 { continue }
+      let mut ok = true
+      for i in 0..<t.length() {
+        let c = t.code_unit_at(i)
+        let valid = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 43 || c == 45
+        if !valid { ok = false; break }
+      }
+      if ok {
+        return Some(if t.length() > 64 { t.slice(0, 64) } else { t })
+      }
+    }
+    break
+  }
+  None
+}
+
+fn pool_probe_browser_version(w : World, stop : host_runtime::CancelToken, binary : String, env~ : Option[Map[String, String]] = None) -> Option[String] {
+  if binary.trim() == "" { return None }
+  let cmd_env = env.unwrap_or(Map::new())
+  match linux_run_group_command(w, stop, [binary, "--version"], cmd_env, 2000, 1024) {
+    Ok(out) => pool_parse_browser_version(out)
+    Err(_) => None
+  }
 }
 
 /// Decides whether a pool login should use the zero-CDP X11 + netns backend.
@@ -81,25 +312,9 @@ fn should_use_x11_pool_browser_with(
   let mode = parse_pool_browser_backend(get_env("STILLFAIL_POOL_BROWSER_BACKEND").unwrap_or(""))
   if mode == "cdp" { return false }
   if mode == "x11" { return true }
-  if os_name != "linux" { return false }
-  let helper = resolve_pool_netns_helper(get_env)
-  if !is_exec(helper) { return false }
-  // pool-netns strictly refuses --uid 0 / --gid 0; auto mode requires non-root uid/gid + sudo -n.
-  if uid <= 0L || gid <= 0L { return false }
-  if !sudo_ok() { return false }
-  for tool in ["Xvfb", "openbox", "ffmpeg", "xdotool", "xclip"] {
-    if !find_tool(tool) { return false }
-  }
-  if binary != "" {
-    match pool_browser_policy_dir(binary) {
-      Some(policy_dir) => if !dir_exists(policy_dir) { return false }
-      None => return false
-    }
-  }
-  match passkeys {
-    Some(0) => true
-    _ => false
-  }
+  let policy_dir = if binary != "" { pool_browser_policy_dir(binary) } else { Some("") }
+  let check_dir = fn(p : String) -> Bool { if p == "" { true } else { dir_exists(p) } }
+  x11_pool_prerequisites_met(os_name, get_env, uid, gid, policy_dir, is_exec, sudo_ok, find_tool, check_dir, passkeys)
 }
 
 fn x11_pool_find_on_path(w : World, tool : String) -> Bool {
@@ -325,6 +540,101 @@ fn x11_pool_write_preferences(profile_dir : String, egress_lang : String = "") -
   let payload = (base_codec::json_stringify(merged) + "\n").to_bytes()
   if !station_sys::write_file_mode(prefs_path, payload, 384) {
     return Err("could not write pool browser Preferences")
+  }
+  let _ = station_sys::chmod(prefs_path, 384)
+  Ok(())
+}
+
+/// Isolated `0700` session directories created under `run_dir` for X11 pool browsers (`HOME`, `XDG_*`, `TMPDIR`).
+struct X11PoolSessionDirs {
+  home : String
+  xdg_config : String
+  xdg_cache : String
+  xdg_data : String
+  downloads : String
+  tmp : String
+}
+
+fn x11_pool_prepare_session_dirs(run_dir : String) -> Result[X11PoolSessionDirs, String] {
+  let home = run_dir + "/home"
+  let xdg_config = home + "/.config"
+  let xdg_cache = home + "/.cache"
+  let local_dir = home + "/.local"
+  let xdg_data = local_dir + "/share"
+  let downloads = run_dir + "/downloads"
+  let tmp = run_dir + "/tmp"
+  for dir in [home, xdg_config, xdg_cache, local_dir, xdg_data, downloads, tmp] {
+    if !station_sys::mkdir_p(dir) {
+      return Err("could not create pool browser session directory: " + dir)
+    }
+    let _ = station_sys::chmod(dir, 448)
+  }
+  Ok(X11PoolSessionDirs::{ home, xdg_config, xdg_cache, xdg_data, downloads, tmp })
+}
+
+/// Writes a minimal `0600` Openbox config inside `run_dir` so browser windows open borderless and maximized.
+fn x11_pool_write_openbox_rc(run_dir : String) -> Result[String, String] {
+  let rc_path = run_dir + "/openbox-rc.xml"
+  let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+  "<openbox_config xmlns=\"http://openbox.org/3.4/rc\">\n" +
+  "  <applications>\n" +
+  "    <application type=\"normal\">\n" +
+  "      <decor>no</decor>\n" +
+  "      <maximized>yes</maximized>\n" +
+  "      <position force=\"yes\">\n" +
+  "        <x>0</x>\n" +
+  "        <y>0</y>\n" +
+  "      </position>\n" +
+  "    </application>\n" +
+  "  </applications>\n" +
+  "</openbox_config>\n"
+  if !station_sys::write_file_mode(rc_path, xml.to_bytes(), 384) {
+    return Err("could not write pool browser openbox-rc.xml")
+  }
+  let _ = station_sys::chmod(rc_path, 384)
+  Ok(rc_path)
+}
+
+/// Pre-writes `<profile_dir>/user.js` (`0600`) for Firefox X11 pool sign-in.
+/// Configures proxy localhost hijacking, disables DoH/IPv6/HTTP3/non-proxied WebRTC/telemetry,
+/// isolates downloads, and sets optional locale preferences.
+fn x11_pool_write_firefox_prefs(
+  profile_dir : String,
+  egress_lang : String = "",
+  download_dir : String = "",
+) -> Result[Unit, String] {
+  if !station_sys::mkdir_p(profile_dir) {
+    return Err("could not create pool Firefox profile directory")
+  }
+  let _ = station_sys::chmod(profile_dir, 448)
+  let sb = StringBuilder::new()
+  sb.write_string("user_pref(\"network.proxy.allow_hijacking_localhost\", true);\n")
+  sb.write_string("user_pref(\"network.trr.mode\", 5);\n")
+  sb.write_string("user_pref(\"network.dns.disableIPv6\", true);\n")
+  sb.write_string("user_pref(\"network.http.http3.enable\", false);\n")
+  sb.write_string("user_pref(\"media.peerconnection.ice.proxy_only\", true);\n")
+  sb.write_string("user_pref(\"media.peerconnection.ice.default_address_only\", true);\n")
+  sb.write_string("user_pref(\"browser.shell.checkDefaultBrowser\", false);\n")
+  sb.write_string("user_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");\n")
+  sb.write_string("user_pref(\"browser.sessionstore.resume_from_crash\", false);\n")
+  sb.write_string("user_pref(\"datareporting.policy.dataSubmissionEnabled\", false);\n")
+  sb.write_string("user_pref(\"toolkit.telemetry.reportingpolicy.firstRun\", false);\n")
+  sb.write_string("user_pref(\"network.captive-portal-service.enabled\", false);\n")
+  sb.write_string("user_pref(\"network.connectivity-service.enabled\", false);\n")
+  let dl = download_dir.trim()
+  if dl != "" {
+    sb.write_string("user_pref(\"browser.download.folderList\", 2);\n")
+    sb.write_string("user_pref(\"browser.download.dir\", " + base_codec::json_stringify(base_codec::json_str(dl)) + ");\n")
+  }
+  let lang = egress_lang.trim()
+  if lang != "" {
+    let accept = x11_pool_accept_languages(lang)
+    sb.write_string("user_pref(\"intl.accept_languages\", " + base_codec::json_stringify(base_codec::json_str(accept)) + ");\n")
+    sb.write_string("user_pref(\"intl.locale.requested\", " + base_codec::json_stringify(base_codec::json_str(lang)) + ");\n")
+  }
+  let prefs_path = profile_dir + "/user.js"
+  if !station_sys::write_file_mode(prefs_path, sb.to_string().to_bytes(), 384) {
+    return Err("could not write pool Firefox user.js")
   }
   let _ = station_sys::chmod(prefs_path, 384)
   Ok(())
@@ -602,15 +912,26 @@ fn x11_pool_chromium_args(
   args
 }
 
-/// Builds the full `sudo -n <helper> ... --env DISPLAY=... -- <chromium> ...` argv for launching isolated Chromium.
+/// Builds Firefox arguments for X11 pool sign-in (never includes remote debugging, marionette, `--no-remote`, or `--headless`).
+fn x11_pool_firefox_args(
+  profile : String,
+  initial_url : String,
+  width : Int = 1280,
+  height : Int = 900,
+) -> Array[String] {
+  ["--profile", profile, "--width", width.to_string(), "--height", height.to_string(), initial_url]
+}
+
+/// Builds the full `sudo -n <helper> ... --env DISPLAY=... -- <browser> ...` argv for launching an isolated pool browser.
 /// When `egress_source_ip` is non-empty, passes `--egress-source-ip` (and optional `--egress-dns`) to `pool-netns`
 /// and launches Chromium without `--proxy-server` (transparent veth+SNAT mode).
+/// For Firefox, proxy configuration is supplied via `/etc/firefox/policies/policies.json` mounted by `pool-netns`.
 fn x11_pool_launch_args(
   helper : String,
   uid : Int64,
   gid : Int64,
   proxy_sock : String,
-  chromium : String,
+  binary : String,
   profile : String,
   initial_url : String,
   display : String,
@@ -625,6 +946,13 @@ fn x11_pool_launch_args(
   egress_timezone : String = "",
   egress_lang : String = "",
   available_locales : Option[Array[String]] = None,
+  engine : String = "chrome",
+  xdg_config_home : String = "",
+  xdg_cache_home : String = "",
+  xdg_data_home : String = "",
+  xdg_download_dir : String = "",
+  tmp_dir : String = "",
+  dbus_address : String = "",
 ) -> (String, Array[String]) {
   let src_ip = egress_source_ip.trim()
   let dns_ip = egress_dns.trim()
@@ -638,9 +966,11 @@ fn x11_pool_launch_args(
     uid.to_string(),
     "--gid",
     gid.to_string(),
-    "--proxy-sock",
-    proxy_sock,
   ]
+  if !(transparent_egress && engine == "firefox") {
+    args.push("--proxy-sock")
+    args.push(proxy_sock)
+  }
   if transparent_egress {
     args.push("--egress-source-ip")
     args.push(src_ip)
@@ -662,6 +992,34 @@ fn x11_pool_launch_args(
     args.push("--env")
     args.push("HOME=" + home)
   }
+  if xdg_config_home != "" {
+    args.push("--env")
+    args.push("XDG_CONFIG_HOME=" + xdg_config_home)
+  }
+  if xdg_cache_home != "" {
+    args.push("--env")
+    args.push("XDG_CACHE_HOME=" + xdg_cache_home)
+  }
+  if xdg_data_home != "" {
+    args.push("--env")
+    args.push("XDG_DATA_HOME=" + xdg_data_home)
+  }
+  if xdg_download_dir != "" {
+    args.push("--env")
+    args.push("XDG_DOWNLOAD_DIR=" + xdg_download_dir)
+  }
+  if tmp_dir != "" {
+    args.push("--env")
+    args.push("TMPDIR=" + tmp_dir)
+  }
+  if engine == "firefox" {
+    if dbus_address != "" {
+      args.push("--env")
+      args.push("DBUS_SESSION_BUS_ADDRESS=" + dbus_address)
+    }
+    args.push("--env")
+    args.push("MOZ_DBUS_REMOTE=1")
+  }
   if elang != "" {
     let (posix, language) = x11_pool_resolve_posix_locale(elang, available_locales=available_locales)
     args.push("--env")
@@ -679,17 +1037,21 @@ fn x11_pool_launch_args(
     args.push("TZ=" + tz_val)
   }
   args.push("--")
-  args.push(chromium)
-  for arg in x11_pool_chromium_args(profile, initial_url, width, height, transparent_egress, egress_lang=elang) { args.push(arg) }
+  args.push(binary)
+  if engine == "firefox" {
+    for arg in x11_pool_firefox_args(profile, initial_url, width, height) { args.push(arg) }
+  } else {
+    for arg in x11_pool_chromium_args(profile, initial_url, width, height, transparent_egress, egress_lang=elang) { args.push(arg) }
+  }
   ("sudo", args)
 }
 
-/// Builds `sudo -n <helper> --no-policy --env ... -- <chromium> --user-data-dir=<profile> <url>` for opening a new tab.
+/// Builds `sudo -n <helper> --no-policy --env ... -- <browser> ...` for opening a new tab inside the isolated session.
 fn x11_pool_open_tab_args(
   helper : String,
   uid : Int64,
   gid : Int64,
-  chromium : String,
+  binary : String,
   profile : String,
   url : String,
   display : String,
@@ -699,6 +1061,13 @@ fn x11_pool_open_tab_args(
   egress_timezone : String = "",
   egress_lang : String = "",
   available_locales : Option[Array[String]] = None,
+  engine : String = "chrome",
+  xdg_config_home : String = "",
+  xdg_cache_home : String = "",
+  xdg_data_home : String = "",
+  xdg_download_dir : String = "",
+  tmp_dir : String = "",
+  dbus_address : String = "",
 ) -> (String, Array[String]) {
   let tz_val = egress_timezone.trim()
   let elang = egress_lang.trim()
@@ -719,6 +1088,34 @@ fn x11_pool_open_tab_args(
     args.push("--env")
     args.push("HOME=" + home)
   }
+  if xdg_config_home != "" {
+    args.push("--env")
+    args.push("XDG_CONFIG_HOME=" + xdg_config_home)
+  }
+  if xdg_cache_home != "" {
+    args.push("--env")
+    args.push("XDG_CACHE_HOME=" + xdg_cache_home)
+  }
+  if xdg_data_home != "" {
+    args.push("--env")
+    args.push("XDG_DATA_HOME=" + xdg_data_home)
+  }
+  if xdg_download_dir != "" {
+    args.push("--env")
+    args.push("XDG_DOWNLOAD_DIR=" + xdg_download_dir)
+  }
+  if tmp_dir != "" {
+    args.push("--env")
+    args.push("TMPDIR=" + tmp_dir)
+  }
+  if engine == "firefox" {
+    if dbus_address != "" {
+      args.push("--env")
+      args.push("DBUS_SESSION_BUS_ADDRESS=" + dbus_address)
+    }
+    args.push("--env")
+    args.push("MOZ_DBUS_REMOTE=1")
+  }
   if elang != "" {
     let (posix, language) = x11_pool_resolve_posix_locale(elang, available_locales=available_locales)
     args.push("--env")
@@ -736,9 +1133,16 @@ fn x11_pool_open_tab_args(
     args.push("TZ=" + tz_val)
   }
   args.push("--")
-  args.push(chromium)
-  args.push("--user-data-dir=" + profile)
-  args.push(url)
+  args.push(binary)
+  if engine == "firefox" {
+    args.push("--profile")
+    args.push(profile)
+    args.push("--new-tab")
+    args.push(url)
+  } else {
+    args.push("--user-data-dir=" + profile)
+    args.push(url)
+  }
   ("sudo", args)
 }
 
@@ -804,23 +1208,47 @@ fn x11_pool_stop_child(w : World, child : Option[station_sys::ChildProcess], gra
   let _ = c.close()
 }
 
-fn x11_pool_env_list(w : World, display : String, xauth : String) -> Array[String] {
+fn x11_pool_env_list(w : World, display : String, xauth : String, session_dirs~ : Option[X11PoolSessionDirs] = None) -> Array[String] {
   let out : Array[String] = []
-  for key in ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR"] {
+  let keys = match session_dirs {
+    Some(_) => ["PATH", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR"]
+    None => ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR"]
+  }
+  for key in keys {
     if let Some(v) = env_get(w, key) { out.push(key + "=" + v) }
   }
-  out.push("DISPLAY=" + display)
-  out.push("XAUTHORITY=" + xauth)
+  if let Some(d) = session_dirs {
+    out.push("HOME=" + d.home)
+    out.push("XDG_CONFIG_HOME=" + d.xdg_config)
+    out.push("XDG_CACHE_HOME=" + d.xdg_cache)
+    out.push("XDG_DATA_HOME=" + d.xdg_data)
+    out.push("XDG_DOWNLOAD_DIR=" + d.downloads)
+    out.push("TMPDIR=" + d.tmp)
+  }
+  if display != "" { out.push("DISPLAY=" + display) }
+  if xauth != "" { out.push("XAUTHORITY=" + xauth) }
   out
 }
 
-fn x11_pool_env_map(w : World, display : String, xauth : String) -> Map[String, String] {
+fn x11_pool_env_map(w : World, display : String, xauth : String, session_dirs~ : Option[X11PoolSessionDirs] = None) -> Map[String, String] {
   let m : Map[String, String] = Map::new()
-  for key in ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR"] {
+  let keys = match session_dirs {
+    Some(_) => ["PATH", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR"]
+    None => ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR"]
+  }
+  for key in keys {
     if let Some(v) = env_get(w, key) { m.set(key, v) }
   }
-  m.set("DISPLAY", display)
-  m.set("XAUTHORITY", xauth)
+  if let Some(d) = session_dirs {
+    m.set("HOME", d.home)
+    m.set("XDG_CONFIG_HOME", d.xdg_config)
+    m.set("XDG_CACHE_HOME", d.xdg_cache)
+    m.set("XDG_DATA_HOME", d.xdg_data)
+    m.set("XDG_DOWNLOAD_DIR", d.downloads)
+    m.set("TMPDIR", d.tmp)
+  }
+  if display != "" { m.set("DISPLAY", display) }
+  if xauth != "" { m.set("XAUTHORITY", xauth) }
   m
 }
 
@@ -1578,6 +2006,34 @@ fn x11_pool_read_clipboard(w : World, env : Map[String, String]) -> Option[Strin
   }
 }
 
+fn x11_pool_browser_window_class_pattern(engine : String) -> String {
+  if engine == "firefox" { "[Ff]irefox|[Nn]avigator" } else { "[Cc]hrome|[Cc]hromium" }
+}
+
+fn x11_pool_has_browser_window(w : World, stop : host_runtime::CancelToken, env : Map[String, String], engine : String) -> Bool {
+  let pattern = x11_pool_browser_window_class_pattern(engine)
+  match linux_run_group_command(w, stop, ["xdotool", "search", "--onlyvisible", "--class", pattern], env, 500, 1024) {
+    Ok(out) if out.trim() != "" => true
+    _ => false
+  }
+}
+
+/// Evaluates startup readiness for the isolated X11 browser.
+/// Fails closed on cancellation, early process exit, or timeout without a visible browser window.
+fn x11_pool_wait_startup_result(
+  cancelled : Bool,
+  alive : Bool,
+  window_ready : Bool,
+  timed_out : Bool,
+  engine : String,
+) -> Option[String] {
+  if cancelled { return Some("pool browser launch cancelled") }
+  if !alive { return Some("isolated " + engine + " exited before becoming ready") }
+  if window_ready { return None }
+  if timed_out { return Some("isolated " + engine + " did not open a visible window") }
+  None
+}
+
 fn x11_pool_window_title(w : World, env : Map[String, String]) -> String {
   let stop = host_runtime::CancelToken::new()
   match linux_run_group_command(w, stop, ["xdotool", "getactivewindow", "getwindowname"], env, 1500, 2048) {
@@ -1586,17 +2042,24 @@ fn x11_pool_window_title(w : World, env : Map[String, String]) -> String {
   }
 }
 
-fn x11_pool_tabs_json(title : String) -> String {
+fn x11_pool_tabs_json(title : String, engine~ : Option[String] = None, version~ : Option[String] = None) -> String {
   let tab = base_codec::json_obj([
     input_word("id", X11_POOL_PRIMARY_TAB),
     input_word("host", ""),
     input_word("title", title),
     ("primary", base_codec::json_bool(true)),
   ])
-  base_codec::json_stringify(base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     input_word("active", X11_POOL_PRIMARY_TAB),
     ("tabs", base_codec::json_arr([tab])),
-  ]))
+  ]
+  if let Some(eng) = engine {
+    if eng != "" { fields.push(input_word("browser_engine", eng)) }
+  }
+  if let Some(ver) = version {
+    if ver != "" { fields.push(input_word("browser_version", ver)) }
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
 fn x11_pool_state_json(title : String) -> String {
@@ -1617,14 +2080,15 @@ fn run_pool_x11(
   ask : LoginPageAsk,
   home : String,
   profile : String,
-  chromium : String,
+  binary : String,
   run_dir : String,
   browser : PoolBrowserHandle,
   ready : Channel[Result[String, String]],
   done : Channel[Bool],
+  engine~ : String = "chrome",
 ) -> Unit {
   let _ = home
-  run_pool_x11_in(w, s, ask, profile, chromium, run_dir, browser, ready)
+  run_pool_x11_in(w, s, ask, profile, binary, run_dir, browser, ready, engine)
   done.close()
 }
 
@@ -1633,10 +2097,11 @@ fn run_pool_x11_in(
   s : Scope,
   ask : LoginPageAsk,
   profile : String,
-  chromium : String,
+  binary : String,
   run_dir : String,
   browser : PoolBrowserHandle,
   ready : Channel[Result[String, String]],
+  engine : String,
 ) -> Unit {
   if !pool_request_allowed(ask.url, ask.pool_port) {
     browser.end("error")
@@ -1659,23 +2124,53 @@ fn run_pool_x11_in(
   }
   let _ = station_sys::mkdir_p(run_dir)
   let _ = station_sys::chmod(run_dir, 448)
-  // Ephemeral profile inside run_dir so it is always destroyed on browser exit (no residual cookies/history).
+  // Ephemeral profile and isolated session home/XDG/tmp inside run_dir so all state is destroyed on browser exit.
   let _ = profile
   let ephemeral_profile = run_dir + "/profile"
   let _ = station_sys::mkdir_p(ephemeral_profile)
   let _ = station_sys::chmod(ephemeral_profile, 448)
+  let session_dirs = match x11_pool_prepare_session_dirs(run_dir) {
+    Ok(d) => d
+    Err(e) => {
+      x11_pool_remove_tree(w, run_dir)
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err(e))
+      return
+    }
+  }
+  let openbox_rc = match x11_pool_write_openbox_rc(run_dir) {
+    Ok(p) => p
+    Err(e) => {
+      x11_pool_remove_tree(w, run_dir)
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err(e))
+      return
+    }
+  }
   let egress_tz = ask.egress_timezone.unwrap_or("")
   let egress_lg = ask.egress_lang.unwrap_or("")
-  if let Err(pref_err) = x11_pool_write_preferences(ephemeral_profile, egress_lang=egress_lg) {
+  let prefs_res = if engine == "firefox" {
+    x11_pool_write_firefox_prefs(ephemeral_profile, egress_lang=egress_lg, download_dir=session_dirs.downloads)
+  } else {
+    x11_pool_write_preferences(ephemeral_profile, egress_lang=egress_lg)
+  }
+  if let Err(pref_err) = prefs_res {
     x11_pool_remove_tree(w, run_dir)
     browser.end("error")
     browser.commands.release(w)
     let _ = ready.send(Err(pref_err))
     return
   }
+  let base_env_list = x11_pool_env_list(w, "", "", session_dirs=Some(session_dirs))
+  let base_env_map = x11_pool_env_map(w, "", "", session_dirs=Some(session_dirs))
+  let browser_ver = pool_probe_browser_version(w, ask.life.stop, binary, env=Some(base_env_map))
+  browser.set_browser_info(engine, browser_ver)
   let display_num = match x11_pool_reserve_display(w) {
     Some(n) => n
     None => {
+      x11_pool_remove_tree(w, run_dir)
       browser.end("error")
       browser.commands.release(w)
       let _ = ready.send(Err("no free X11 display available for pool sign-in"))
@@ -1690,6 +2185,7 @@ fn run_pool_x11_in(
   let xauth_bytes = x11_pool_build_xauth("localhost", display_num, cookie)
   if station_sys::write_atomic_under_nofollow(run_dir, "xauth", xauth_bytes).is_err() {
     x11_pool_release_display(display_num)
+    x11_pool_remove_tree(w, run_dir)
     browser.end("error")
     browser.commands.release(w)
     let _ = ready.send(Err("could not write pool Xauthority file"))
@@ -1701,7 +2197,7 @@ fn run_pool_x11_in(
     program: "Xvfb",
     args: [display, "-screen", "0", width.to_string() + "x" + height.to_string() + "x24", "-nolisten", "tcp", "-auth", xauth_path, "+extension", "RANDR"],
     cwd: run_dir,
-    env: None,
+    env: Some(base_env_list),
     new_pgid: true,
     strip_malloc_space_efficient: false,
     pipe_stdin: false,
@@ -1712,6 +2208,7 @@ fn run_pool_x11_in(
     Ok(c) => Some(c)
     Err(e) => {
       x11_pool_release_display(display_num)
+      x11_pool_remove_tree(w, run_dir)
       browser.end("error")
       browser.commands.release(w)
       let _ = ready.send(Err("could not start Xvfb: " + e))
@@ -1725,25 +2222,76 @@ fn run_pool_x11_in(
   if !fs_exists(w, unix_sock) {
     x11_pool_stop_child(w, xvfb, 500L)
     x11_pool_release_display(display_num)
+    x11_pool_remove_tree(w, run_dir)
     browser.end("error")
     browser.commands.release(w)
     let _ = ready.send(Err("Xvfb did not create X11 display socket"))
     return
   }
-  let env_list = x11_pool_env_list(w, display, xauth_path)
-  let env_map = x11_pool_env_map(w, display, xauth_path)
+  let env_list = x11_pool_env_list(w, display, xauth_path, session_dirs=Some(session_dirs))
+  let env_map = x11_pool_env_map(w, display, xauth_path, session_dirs=Some(session_dirs))
   let openbox = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
-    program: "openbox", args: [], cwd: run_dir, env: Some(env_list),
+    program: "openbox", args: ["--config-file", openbox_rc], cwd: run_dir, env: Some(env_list),
     new_pgid: true, strip_malloc_space_efficient: false, pipe_stdin: false, pipe_stdout: false, pipe_stderr: false,
   }) { Ok(c) => Some(c); Err(_) => None }
+
+  // Per-session D-Bus daemon for Firefox remote tab delivery (`--new-tab` via DBUS_SESSION_BUS_ADDRESS).
+  let mut dbus_daemon : Option[station_sys::ChildProcess] = None
+  let mut dbus_addr = ""
+  if engine == "firefox" {
+    let dbus_sock = run_dir + "/dbus.sock"
+    dbus_addr = "unix:path=" + dbus_sock
+    let started = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
+      program: "dbus-daemon",
+      args: ["--session", "--nofork", "--address=" + dbus_addr],
+      cwd: run_dir,
+      env: Some(env_list),
+      new_pgid: true,
+      strip_malloc_space_efficient: false,
+      pipe_stdin: false,
+      pipe_stdout: false,
+      pipe_stderr: false,
+    }) {
+      Ok(c) => Some(c)
+      Err(e) => {
+        x11_pool_stop_child(w, openbox, 1000L)
+        x11_pool_stop_child(w, xvfb, 1000L)
+        x11_pool_release_display(display_num)
+        x11_pool_remove_tree(w, run_dir)
+        browser.end("error")
+        browser.commands.release(w)
+        let _ = ready.send(Err("could not start per-session dbus-daemon: " + e))
+        return
+      }
+    }
+    dbus_daemon = started
+    let dbus_until = clock_monotonic_us() + 3000000L
+    // timer: waiting for per-session dbus-daemon socket readiness.
+    while !fs_exists(w, dbus_sock) && clock_monotonic_us() < dbus_until && !host_runtime::cancelled(ask.life.stop) {
+      let _ = sleep_ms(w, 25)
+    }
+    if !fs_exists(w, dbus_sock) {
+      x11_pool_stop_child(w, dbus_daemon, 1000L)
+      x11_pool_stop_child(w, openbox, 1000L)
+      x11_pool_stop_child(w, xvfb, 1000L)
+      x11_pool_release_display(display_num)
+      x11_pool_remove_tree(w, run_dir)
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err("per-session dbus-daemon did not create socket"))
+      return
+    }
+  }
 
   let life = ask.life
   let proxy = match PoolEgressProxy::start(w, s, egress_sock, ask.pool_port, Some(life), None, upstream_proxy_url=ask.egress_proxy_url) {
     Ok(p) => p
     Err(e) => {
+      x11_pool_stop_child(w, dbus_daemon, 1000L)
       x11_pool_stop_child(w, openbox, 1000L)
       x11_pool_stop_child(w, xvfb, 1000L)
       x11_pool_release_display(display_num)
+      x11_pool_remove_tree(w, run_dir)
       browser.end("error")
       browser.commands.release(w)
       let _ = ready.send(Err(e))
@@ -1754,43 +2302,88 @@ fn run_pool_x11_in(
   let helper = resolve_pool_netns_helper(fn(k : String) -> Option[String] { env_get(w, k) })
   let uid = unsafe { hc_uid() }
   let gid = unsafe { hc_gid() }
-  let host_home = env_get(w, "HOME").unwrap_or("")
   let host_lang = env_get(w, "LANG").unwrap_or("en_US.UTF-8")
   let use_upstream_proxy = ask.egress_proxy_url.is_some()
   let launch_src_ip = if use_upstream_proxy { "" } else { ask.egress_source_ip.unwrap_or("") }
   let launch_dns = if use_upstream_proxy { "" } else { ask.egress_dns.unwrap_or("") }
   let avail_locales : Option[Array[String]] = if egress_lg.trim() != "" { Some(x11_pool_list_system_locales(w, env_map)) } else { None }
-  let (launch_prog, launch_argv) = x11_pool_launch_args(helper, uid, gid, egress_sock, chromium, ephemeral_profile, ask.url, display, xauth_path, home=host_home, lang=host_lang, width=width, height=height, egress_source_ip=launch_src_ip, egress_dns=launch_dns, callback_port=ask.pool_port.unwrap_or(0), egress_timezone=egress_tz, egress_lang=egress_lg, available_locales=avail_locales)
+  let (launch_prog, launch_argv) = x11_pool_launch_args(
+    helper, uid, gid, egress_sock, binary, ephemeral_profile, ask.url, display, xauth_path,
+    home=session_dirs.home, lang=host_lang, width=width, height=height,
+    egress_source_ip=launch_src_ip, egress_dns=launch_dns, callback_port=ask.pool_port.unwrap_or(0),
+    egress_timezone=egress_tz, egress_lang=egress_lg, available_locales=avail_locales,
+    engine=engine, xdg_config_home=session_dirs.xdg_config, xdg_cache_home=session_dirs.xdg_cache,
+    xdg_data_home=session_dirs.xdg_data, xdg_download_dir=session_dirs.downloads, tmp_dir=session_dirs.tmp,
+    dbus_address=dbus_addr,
+  )
   // Keep pipe_stderr: false because Pion has no background stderr drain thread here (piping without a reader risks a 64 KiB pipe deadlock).
-  let chromium_child = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
+  let browser_child = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
     program: launch_prog, args: launch_argv, cwd: run_dir, env: Some(env_list),
     new_pgid: true, strip_malloc_space_efficient: false, pipe_stdin: true, pipe_stdout: false, pipe_stderr: false,
   }) {
     Ok(c) => c
     Err(e) => {
       proxy.close(w)
+      x11_pool_stop_child(w, dbus_daemon, 1000L)
       x11_pool_stop_child(w, openbox, 1000L)
       x11_pool_stop_child(w, xvfb, 1000L)
       x11_pool_release_display(display_num)
+      x11_pool_remove_tree(w, run_dir)
       browser.end("error")
       browser.commands.release(w)
-      let _ = ready.send(Err("could not launch isolated Chromium: " + e))
+      let _ = ready.send(Err("could not launch isolated " + engine + ": " + e))
       return
     }
+  }
+
+  // Wait up to 10s for the target browser to map a visible X11 window, failing closed on early exit or timeout.
+  let startup_until = clock_monotonic_us() + 10000000L
+  let mut window_ready = false
+  let mut startup_err : Option[String] = None
+  // timer: bounded startup liveness and window-mapping readiness check.
+  while clock_monotonic_us() < startup_until {
+    let is_cancelled = host_runtime::cancelled(ask.life.stop)
+    let is_alive = (unsafe { host_proc_is_live(browser_child.pid) }) == 1
+    if is_cancelled || !is_alive {
+      startup_err = x11_pool_wait_startup_result(is_cancelled, is_alive, false, false, engine)
+      break
+    }
+    if x11_pool_has_browser_window(w, ask.life.stop, env_map, engine) {
+      window_ready = true
+      break
+    }
+    let _ = sleep_ms(w, 50)
+  }
+  if startup_err.is_none() && !window_ready {
+    let is_cancelled = host_runtime::cancelled(ask.life.stop)
+    let is_alive = (unsafe { host_proc_is_live(browser_child.pid) }) == 1
+    startup_err = x11_pool_wait_startup_result(is_cancelled, is_alive, window_ready, true, engine)
+  }
+  if let Some(err_msg) = startup_err {
+    x11_pool_stop_child(w, Some(browser_child), 2000L, close_stdin_first=true)
+    proxy.close(w)
+    x11_pool_stop_child(w, dbus_daemon, 1000L)
+    x11_pool_stop_child(w, openbox, 1000L)
+    x11_pool_stop_child(w, xvfb, 1000L)
+    x11_pool_release_display(display_num)
+    x11_pool_remove_tree(w, run_dir)
+    browser.end("error")
+    browser.commands.release(w)
+    let _ = ready.send(Err(err_msg))
+    return
   }
 
   let cap_wake_opened : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(4)
   let cap_wake = match cap_wake_opened {
     Ok(b) => b
     Err(e) => {
-      x11_pool_stop_child(w, Some(chromium_child), 5000L, close_stdin_first=true)
+      x11_pool_stop_child(w, Some(browser_child), 5000L, close_stdin_first=true)
+      x11_pool_stop_child(w, dbus_daemon, 1000L)
       x11_pool_stop_child(w, openbox, 1500L)
       x11_pool_stop_child(w, xvfb, 1500L)
       proxy.close(w)
       x11_pool_release_display(display_num)
-      let _ = fs_remove(w, xauth_path)
-      let _ = fs_remove(w, egress_sock)
-      let _ = fs_remove(w, run_dir)
+      x11_pool_remove_tree(w, run_dir)
       browser.end("error")
       browser.commands.release(w)
       let _ = ready.send(Err("could not open pool capture wake mailbox: " + e))
@@ -1807,7 +2400,7 @@ fn run_pool_x11_in(
     Err(_) => None
   }
 
-  let init_tabs = x11_pool_tabs_json("")
+  let init_tabs = x11_pool_tabs_json("", engine=Some(engine), version=browser_ver)
   browser.tabs.set(init_tabs)
   ask.life.notify_pool_browser()
   let _ = ready.send(Ok("browser:" + X11_POOL_PRIMARY_TAB))
@@ -1871,7 +2464,7 @@ fn run_pool_x11_in(
         "-vf", cap_vf,
         "-c:v", "mjpeg", "-q:v", cap_q, "-threads", "1", "-f", "image2pipe", "pipe:1",
       ]
-      let cap_env = x11_pool_env_map(w, cap_display, cap_xauth)
+      let cap_env = x11_pool_env_map(w, cap_display, cap_xauth, session_dirs=Some(session_dirs))
       let opts = linux_desktop_options(cap_env)
       let child = match proc::child_spawn(w, args, opts) { Ok(c) => c; Err(_) => return }
       let scanner = LinuxMjpegScanner::new()
@@ -2150,7 +2743,7 @@ fn run_pool_x11_in(
     clip_due = 0L
   }
 
-  while browser.reason() == "" && !host_runtime::cancelled(ask.life.stop) && (unsafe { host_proc_is_live(chromium_child.pid) }) == 1 {
+  while browser.reason() == "" && !host_runtime::cancelled(ask.life.stop) && (unsafe { host_proc_is_live(browser_child.pid) }) == 1 {
     // Bounded command drain + move coalescing: never `continue` past frame delivery below.
     let cmds = x11_pool_drain_commands(browser.commands, 32)
     for cmd in cmds {
@@ -2169,7 +2762,7 @@ fn run_pool_x11_in(
           last_cursor = "default"
           clip_due = 0L
           let title = x11_pool_window_title(w, env_map)
-          let _ = send_frame(viewer, 6, x11_pool_tabs_json(title))
+          let _ = send_frame(viewer, 6, x11_pool_tabs_json(title, engine=Some(engine), version=browser_ver))
           let _ = send_frame(viewer, 3, x11_pool_state_json(title))
           if !want_h264 {
             let _ = send_frame(viewer, 1, pool_browser_config_json(out_w, out_h, 1.0))
@@ -2271,7 +2864,14 @@ fn run_pool_x11_in(
               }
               Some(PoolBrowserAction::Open(raw_url)) => {
                 if let Some(u) = pool_resolve_tab_url(raw_url) {
-                  let (op_prog, op_argv) = x11_pool_open_tab_args(helper, uid, gid, chromium, ephemeral_profile, u, display, xauth_path, home=host_home, lang=host_lang, egress_timezone=egress_tz, egress_lang=egress_lg, available_locales=avail_locales)
+                  let (op_prog, op_argv) = x11_pool_open_tab_args(
+                    helper, uid, gid, binary, ephemeral_profile, u, display, xauth_path,
+                    home=session_dirs.home, lang=host_lang, egress_timezone=egress_tz, egress_lang=egress_lg,
+                    available_locales=avail_locales, engine=engine,
+                    xdg_config_home=session_dirs.xdg_config, xdg_cache_home=session_dirs.xdg_cache,
+                    xdg_data_home=session_dirs.xdg_data, xdg_download_dir=session_dirs.downloads, tmp_dir=session_dirs.tmp,
+                    dbus_address=dbus_addr,
+                  )
                   let cmd_all = [op_prog]
                   for a in op_argv { cmd_all.push(a) }
                   let _ = linux_run_group_command(w, ask.life.stop, cmd_all, env_map, 10000, 4096)
@@ -2486,9 +3086,10 @@ fn run_pool_x11_in(
   if let Some(r) = reactor { r.close(w) }
   cap_wake.stop()
   cap_wake.release(w)
-  browser.end(if host_runtime::cancelled(ask.life.stop) { "cancelled" } else if (unsafe { host_proc_is_live(chromium_child.pid) }) != 1 { "tab_closed" } else { "error" })
+  browser.end(if host_runtime::cancelled(ask.life.stop) { "cancelled" } else if (unsafe { host_proc_is_live(browser_child.pid) }) != 1 { "tab_closed" } else { "error" })
   if let Some(cur) = viewer { cur.end(browser.reason()) }
-  x11_pool_stop_child(w, Some(chromium_child), 5000L, close_stdin_first=true)
+  x11_pool_stop_child(w, Some(browser_child), 5000L, close_stdin_first=true)
+  x11_pool_stop_child(w, dbus_daemon, 1000L)
   x11_pool_stop_child(w, openbox, 1500L)
   x11_pool_stop_child(w, xvfb, 1500L)
   proxy.close(w)

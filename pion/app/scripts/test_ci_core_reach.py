@@ -424,6 +424,231 @@ class CoreReachTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 ci_core_reach.main(["check", *flags, str(self.dest)])
 
+    def test_check_accepts_recovered_isolated_reruns_omitted_from_snapshot(self):
+        out = self.dest.with_name("said")
+
+        def run_check(snap, text, *flags):
+            self.dest.write_text(json.dumps(snap))
+            out.write_text(text)
+            printed = io.StringIO()
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(printed):
+                return ci_core_reach.main(["check", *flags, str(self.dest), str(out)]), printed.getvalue()
+
+        def make_snap(*packages):
+            return {"format": "reach-snap-v1", "verified": True, "packages": list(packages)}
+
+        def make_result(tests, *, reruns=None, deps_skipped=0, reach_snapshot={"written": True}, **extra):
+            body = {
+                "ok": True,
+                "total": len(tests),
+                "passed": len(tests),
+                "failed": 0,
+                "deps_skipped": deps_skipped,
+                "packages": sorted({t["pkg"] for t in tests if isinstance(t.get("pkg"), str)}),
+                "tests": tests,
+                **extra,
+            }
+            if reruns is not None:
+                body["isolated_reruns"] = reruns
+            if reach_snapshot is not None:
+                body["reach_snapshot"] = reach_snapshot
+            return json.dumps(body, separators=(",", ":"))
+
+        clean_a = {"pkg": "host_sessions", "name": "clean_a", "ok": True, "duration_us": 100, "duration_ms": 0}
+        clean_b = {"pkg": "host_sessions", "name": "clean_b", "ok": True, "isolated_rerun": False, "duration_us": 200, "duration_ms": 0}
+        rec_full = {
+            "pkg": "host_sessions",
+            "name": "flaky_a",
+            "ok": True,
+            "isolated_rerun": True,
+            "batch_fail": "failed",
+            "batch_prior_tests": 2,
+            "batch_prior": ["clean_a", "clean_b"],
+            "batch_error": "pion panic at a.pion:1: boom",
+            "isolated_rerun_ms": 42,
+            "duration_us": 42000,
+            "duration_ms": 42,
+        }
+        snap_omitted = make_snap({"package": "host_sessions", "stable_id": "hs", "tests": [{"name": "clean_a"}, {"name": "clean_b"}]})
+
+        # Positive: all three batch_fail kinds and full/minimal isolated metadata.
+        for kind in ("failed", "early_exit", "exit"):
+            with self.subTest(batch_fail=kind):
+                rec = {**rec_full, "batch_fail": kind}
+                self.assertEqual(run_check(snap_omitted, make_result([clean_a, clean_b, rec], reruns=1)), (0, ""))
+        rec_minimal = {"pkg": "host_sessions", "name": "flaky_a", "ok": True, "isolated_rerun": True}
+        self.assertEqual(run_check(snap_omitted, make_result([clean_a, rec_minimal], reruns=1)), (0, ""))
+
+        # Positive: multiple recovered tests, including a package whose sole test was omitted (`tests: []`).
+        rec_sole = {
+            "pkg": "solo",
+            "name": "only_test",
+            "ok": True,
+            "isolated_rerun": True,
+            "batch_fail": "early_exit",
+            "isolated_rerun_ms": 5,
+        }
+        snap_multi = make_snap(
+            {"package": "host_sessions", "stable_id": "hs", "tests": [{"name": "clean_a"}]},
+            {"package": "solo", "stable_id": "solo", "tests": []},
+        )
+        self.assertEqual(run_check(snap_multi, make_result([clean_a, rec_full, rec_sole], reruns=2)), (0, ""))
+
+        # Positive: duplicate package names both omit the recovered test.
+        snap_dup_omitted = make_snap(
+            {"package": "host_sessions", "stable_id": "hs-1", "tests": [{"name": "clean_a"}]},
+            {"package": "host_sessions", "stable_id": "hs-2", "tests": [{"name": "other"}]},
+        )
+        self.assertEqual(run_check(snap_dup_omitted, make_result([clean_a, rec_full], reruns=1)), (0, ""))
+
+        # Positive: `--deps-untested` with recovered test omitted.
+        self.assertEqual(
+            run_check(snap_omitted, make_result([clean_a, rec_full], reruns=1, deps_skipped=105), "--deps-untested"),
+            (0, ""),
+        )
+
+        # Positive: `join` allows recovered tests when each part omits its own (including `tests: []` and duplicate package names).
+        part1_snap = json.dumps(make_snap(
+            {"package": "solo", "stable_id": "solo", "tests": []},
+            {"package": "dup", "stable_id": "dup-1", "tests": [{"name": "ok_1"}]},
+            {"package": "dup", "stable_id": "dup-2", "tests": [{"name": "ok_2"}]},
+        )).encode()
+        part1_said = make_result([
+            rec_sole,
+            {"pkg": "dup", "name": "flaky_dup", "ok": True, "isolated_rerun": True, "batch_fail": "failed"},
+            {"pkg": "dup", "name": "ok_1", "ok": True},
+        ], reruns=2)
+        part2_snap = json.dumps(make_snap(
+            {"package": "sync", "stable_id": "sync", "tests": [{"name": "s1"}]},
+        )).encode()
+        part2_said = make_result([{"pkg": "sync", "name": "s1", "ok": True}], reruns=0)
+        joined = json.loads(ci_core_reach.join([(part1_snap, part1_said), (part2_snap, part2_said)]))
+        self.assertEqual([p["stable_id"] for p in joined["packages"]], ["solo", "dup-1", "dup-2", "sync"])
+
+        # Negative 1: snapshot still contains recovered (pkg, name), including duplicate-package case where only one omitted it.
+        snap_still_has = make_snap({"package": "host_sessions", "stable_id": "hs", "tests": [{"name": "clean_a"}, {"name": "flaky_a"}]})
+        snap_dup_one_has = make_snap(
+            {"package": "host_sessions", "stable_id": "hs-1", "tests": [{"name": "clean_a"}]},
+            {"package": "host_sessions", "stable_id": "hs-2", "tests": [{"name": "flaky_a"}]},
+        )
+        for bad_snap in (snap_still_has, snap_dup_one_has):
+            with self.subTest(still_has=bad_snap):
+                self.assertEqual(run_check(bad_snap, make_result([clean_a, rec_full], reruns=1)), (1, ""))
+
+        # Negative 2: reach_snapshot missing (`None`) or not `{"written": True}`.
+        for bad_rs in (None, {"written": False}, {"written": False, "error": "disk full"}, {"written": 1}, {"written": True, "extra": 1}):
+            with self.subTest(reach_snapshot=bad_rs):
+                self.assertEqual(run_check(snap_omitted, make_result([clean_a, rec_full], reruns=1, reach_snapshot=bad_rs)), (1, ""))
+
+        # Negative 3: isolated_reruns count mismatch or non-int/non-bool values.
+        for bad_text in (
+            make_result([clean_a, rec_full], reruns=2),
+            make_result([clean_a, rec_full], reruns=0),
+            make_result([clean_a, rec_full], reruns=None),
+            make_result([clean_a], reruns=1),
+            make_result([clean_a, rec_full], reruns=-1),
+            make_result([clean_a, rec_full], reruns=True),
+            make_result([clean_a, {**clean_a, "name": "flaky_a", "isolated_rerun": 1}], reruns=1),
+            make_result([clean_a, {**clean_a, "name": "flaky_a", "isolated_rerun": 0}], reruns=0),
+            make_result([clean_a, {**clean_a, "name": "flaky_a", "isolated_rerun": None}], reruns=0),
+            make_result([clean_a, {**clean_a, "name": "flaky_a", "isolated_rerun": "true"}], reruns=1),
+        ):
+            with self.subTest(bad_count=bad_text):
+                self.assertEqual(run_check(snap_omitted, bad_text), (1, ""))
+
+        # Negative 4: recovered test lacks pkg/name, has non-str/empty pkg/name, or pkg is absent from snap["packages"].
+        for bad_rec in (
+            {k: v for k, v in rec_full.items() if k != "pkg"},
+            {**rec_full, "pkg": ""},
+            {**rec_full, "pkg": 123},
+            {**rec_full, "pkg": None},
+            {**rec_full, "pkg": "missing_pkg"},
+            {k: v for k, v in rec_full.items() if k != "name"},
+            {**rec_full, "name": ""},
+            {**rec_full, "name": 123},
+            {**rec_full, "name": None},
+        ):
+            with self.subTest(bad_rec=bad_rec):
+                self.assertEqual(run_check(snap_omitted, make_result([clean_a, bad_rec], reruns=1)), (1, ""))
+
+        # Negative 5: snap["packages"] entries malformed when reruns > 0.
+        for bad_pkgs in (
+            [{"package": "host_sessions"}],
+            [{"package": "host_sessions", "tests": {}}],
+            [{"package": "host_sessions", "tests": None}],
+            [{"package": "host_sessions", "tests": ["clean_a"]}],
+            [{"package": "host_sessions", "tests": [{"other": "clean_a"}]}],
+            [{"package": "host_sessions", "tests": [{"name": 123}]}],
+            [{"tests": []}],
+            [{"package": 123, "tests": []}],
+            ["not-a-dict"],
+        ):
+            with self.subTest(bad_pkgs=bad_pkgs):
+                self.assertEqual(run_check(make_snap(*bad_pkgs), make_result([clean_a, rec_full], reruns=1)), (1, ""))
+        for bad_direct_snap in ({}, {"packages": []}, "not-a-dict"):
+            with self.subTest(bad_direct_snap=bad_direct_snap), self.assertRaises(ValueError):
+                ci_core_reach.check_said(make_result([clean_a, rec_full], reruns=1), snap=bad_direct_snap)
+
+        # Negative 6: `--filtered` refuses isolated reruns even when snapshot omits the test.
+        self.assertEqual(
+            run_check(snap_omitted, make_result([clean_a, rec_full], reruns=1, filtered_out=5), "--filtered"),
+            (1, ""),
+        )
+        self.assertEqual(
+            run_check(snap_omitted, make_result([clean_a, rec_full], reruns=0, filtered_out=5), "--filtered"),
+            (1, ""),
+        )
+
+        # Negative 7: direct `check_said(said)` without `snap` refuses isolated reruns.
+        with self.assertRaises(ValueError):
+            ci_core_reach.check_said(make_result([clean_a, rec_full], reruns=1))
+        with self.assertRaises(ValueError):
+            ci_core_reach.check_said(make_result([clean_a, rec_full], reruns=0))
+
+        # Negative 8: plain text `; 1 isolated rerun` is still refused even with `snap`.
+        self.assertEqual(run_check(snap_omitted, "test result: ok. 1 passed; 0 failed; 1 isolated rerun\n"), (1, ""))
+        with self.assertRaises(ValueError):
+            ci_core_reach.check_said("test result: ok. 1 passed; 0 failed; 1 isolated rerun\n", snap=snap_omitted)
+
+        # Negative 9: `join` refuses when either part's snapshot still holds that part's recovered test.
+        part1_bad_snap = json.dumps(make_snap(
+            {"package": "solo", "stable_id": "solo", "tests": [{"name": "only_test"}]},
+            {"package": "dup", "stable_id": "dup-1", "tests": [{"name": "ok_1"}]},
+        )).encode()
+        part2_bad_snap = json.dumps(make_snap(
+            {"package": "sync", "stable_id": "sync", "tests": [{"name": "s_flaky"}]},
+        )).encode()
+        part2_rec_said = make_result([{"pkg": "sync", "name": "s_flaky", "ok": True, "isolated_rerun": True}], reruns=1)
+        for bad_parts in ([(part1_bad_snap, part1_said), (part2_snap, part2_said)], [(part2_snap, part2_said), (part2_bad_snap, part2_rec_said)]):
+            with self.subTest(bad_join=len(bad_parts)), self.assertRaises(ValueError):
+                ci_core_reach.join(bad_parts)
+
+        # UnknownWords 1: non-recovered test carrying any isolated-only key fails with warning.
+        for key, val in (("batch_fail", "failed"), ("batch_prior_tests", 1), ("batch_prior", ["x"]),
+                         ("batch_error", "err"), ("isolated_rerun_ms", 1)):
+            for base_t in (clean_a, clean_b):
+                with self.subTest(normal_key=key, has_flag="isolated_rerun" in base_t):
+                    code, printed = run_check(snap_omitted, make_result([{**base_t, key: val}], reruns=0))
+                    self.assertEqual(code, 1)
+                    self.assertRegex(printed, r"^::warning title=No test snapshot is kept until ci_core_reach\.py knows what pionc says::.*tests\[\]\." + re.escape(key))
+                    code, printed = run_check(snap_omitted, make_result([{**base_t, key: val}, rec_full], reruns=1))
+                    self.assertEqual(code, 1)
+                    self.assertRegex(printed, r"^::warning title=No test snapshot is kept until ci_core_reach\.py knows what pionc says::.*tests\[\]\." + re.escape(key))
+                    code, printed = run_check(snap_omitted, make_result([{**base_t, key: val}], reruns=0, filtered_out=3), "--filtered")
+                    self.assertEqual(code, 1)
+                    self.assertRegex(printed, r"^::warning title=No test snapshot is kept until ci_core_reach\.py knows what pionc says::.*tests\[\]\." + re.escape(key))
+
+        # UnknownWords 2: recovered test carrying unknown key or unknown batch_fail value fails with warning
+        # even when snapshot still contains the recovered test (UnknownWords precedes snapshot inspection).
+        code, printed = run_check(snap_still_has, make_result([clean_a, {**rec_full, "attempts": 2}], reruns=1))
+        self.assertEqual(code, 1)
+        self.assertRegex(printed, r"^::warning title=No test snapshot is kept until ci_core_reach\.py knows what pionc says::.*tests\[\]\.attempts")
+        for bad_bf in ("timeout", "", 123, None, []):
+            with self.subTest(bad_batch_fail=bad_bf):
+                code, printed = run_check(snap_still_has, make_result([clean_a, {**rec_full, "batch_fail": bad_bf}], reruns=1))
+                self.assertEqual(code, 1)
+                self.assertRegex(printed, r"^::warning title=No test snapshot is kept until ci_core_reach\.py knows what pionc says::.*tests\[\]\.batch_fail=")
+
     def test_picks_the_nearer_snapshot(self):
         queue, main = self.dest.with_name("queue.json"), self.dest
         commits, at = queue.with_suffix(".commits"), main.with_name("commit")

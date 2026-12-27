@@ -14,14 +14,14 @@ fn ts_seed(b : Int) -> Bytes {
 fn ts_sign(seed : Bytes, msg : Bytes) -> String {
   match crypto::ed25519_sign(seed, msg) {
     Ok(s) => hex_of(s)
-    Err(e) => panic(e)
+    Err(e) => panic(crypto::crypto_error_message(e))
   }
 }
 
 fn ts_pub(seed : Bytes) -> String {
   match crypto::ed25519_public_key(seed) {
     Ok(p) => hex_of(p)
-    Err(e) => panic(e)
+    Err(e) => panic(crypto::crypto_error_message(e))
   }
 }
 
@@ -39,7 +39,7 @@ fn ts_made(label : String, at : Int64) -> base_codec::Json {
   let body = tofu_box_cert_body(p0)
   let cert = match record_signed_bytes(body, tag_box) {
     Ok(b) =>
-    match record_signed_by(body, tag_box, sign_key, match crypto::ed25519_sign(ss, b) { Ok(s) => s; Err(e) => panic(e) }) {
+    match record_signed_by(body, tag_box, sign_key, match crypto::ed25519_sign(ss, b) { Ok(s) => s; Err(e) => panic(crypto::crypto_error_message(e)) }) {
       Some(c) => c
       None => panic("box cert")
     }

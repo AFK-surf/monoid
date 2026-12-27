@@ -1,0 +1,72 @@
+import "base_codec"
+import "host_upkeep"
+import "station_jobs"
+import "station_ops"
+import "station_sys"
+
+test "pool logins: browser_engine is preserved on entry, rejects same-id conflict, and syncs engine/version on snapshot and end" (w : World) {
+  station_sys::set_world(w)
+  let root = plt_root("browser-engine")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w_words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+
+  // Invalid browser_engine is rejected with 400.
+  let bad = door.pool_login_route(w_words, q, "start", "", "{\"id\":\"plg_bad\",\"runtime\":\"claude\",\"browser_engine\":\"safari\"}", false)
+  debug_assert(bad.status == 400, "invalid browser_engine rejected: " + bad.body)
+
+  // Entry stores requested browser_engine; snapshot omits browser_engine/browser_version until browser opens.
+  let p = plt_login("login-ff", true, root + "/homes/login-ff", "needs_code", 9101L)
+  door.logins.pending.set("login-ff", p)
+  let e = PoolLoginEntry::{ ..plt_entry("plg_ff", p), browser_engine: Some("firefox") }
+  door.logins.pool_logins.set("plg_ff", e)
+
+  let got = door.pool_login_route(w_words, q, "get", "plg_ff", "", false)
+  debug_assert(got.status == 200, "get ok: " + got.body)
+  let snap = plt_body(got)
+  debug_assert(prop(snap, "browser_engine") is Null, "omitted before browser opens: " + got.body)
+  debug_assert(prop(snap, "browser_version") is Null, "version omitted before browser opens: " + got.body)
+
+  // Same-id active reuse: omitted or matching browser_engine succeeds (200); conflicting browser_engine returns 409.
+  let reuse_none = door.pool_login_route(w_words, q, "start", "", "{\"id\":\"plg_ff\",\"runtime\":\"claude\"}", false)
+  debug_assert(reuse_none.status == 200, "reuse without browser_engine ok: " + reuse_none.body)
+  let reuse_same = door.pool_login_route(w_words, q, "start", "", "{\"id\":\"plg_ff\",\"runtime\":\"claude\",\"browser_engine\":\"firefox\"}", false)
+  debug_assert(reuse_same.status == 200, "reuse with matching browser_engine ok: " + reuse_same.body)
+  let reuse_conflict = door.pool_login_route(w_words, q, "start", "", "{\"id\":\"plg_ff\",\"runtime\":\"claude\",\"browser_engine\":\"chrome\"}", false)
+  debug_assert(reuse_conflict.status == 409, "reuse with conflicting browser_engine returns 409: " + reuse_conflict.body)
+
+  // Default (chrome) active entry also rejects explicit firefox on same id.
+  let p_ch = plt_login("login-ch", true, root + "/homes/login-ch", "needs_code", 9102L)
+  door.logins.pending.set("login-ch", p_ch)
+  let e_ch = plt_entry("plg_ch", p_ch)
+  door.logins.pool_logins.set("plg_ch", e_ch)
+  let ch_conflict = door.pool_login_route(w_words, q, "start", "", "{\"id\":\"plg_ch\",\"runtime\":\"claude\",\"browser_engine\":\"firefox\"}", false)
+  debug_assert(ch_conflict.status == 409, "default chrome active rejects firefox on same id: " + ch_conflict.body)
+
+  // sync_pool_browser_fields overwrites stale version (including clearing to None).
+  sync_pool_browser_fields(e, Some("firefox"), Some("162.0.2"))
+  let got2 = door.pool_login_route(w_words, q, "get", "plg_ff", "", false)
+  debug_assert(got2.status == 200, "get2 ok: " + got2.body)
+  let snap2 = plt_body(got2)
+  debug_assert(field(snap2, "browser_engine") == "firefox", "snapshot reports actual engine: " + got2.body)
+  debug_assert(field(snap2, "browser_version") == "162.0.2", "snapshot reports actual version: " + got2.body)
+
+  sync_pool_browser_fields(e, Some("firefox"), None)
+  let got3 = door.pool_login_route(w_words, q, "get", "plg_ff", "", false)
+  let snap3 = plt_body(got3)
+  debug_assert(field(snap3, "browser_engine") == "firefox", "engine preserved: " + got3.body)
+  debug_assert(prop(snap3, "browser_version") is Null, "stale version cleared when reopened browser has None: " + got3.body)
+
+  // pool_end preserves actual browser engine/version on ended login snapshot.
+  sync_pool_browser_fields(e_ch, Some("chrome"), Some("135.0.7049.84"))
+  let ended_ch = door.pool_login_route(w_words, q, "cancel", "plg_ch", "", false)
+  debug_assert(ended_ch.status == 200, "cancel ch ok: " + ended_ch.body)
+  let ch_snap = prop(plt_body(ended_ch), "login")
+  debug_assert(field(ch_snap, "browser_engine") == "chrome", "pool_end reports engine: " + ended_ch.body)
+  debug_assert(field(ch_snap, "browser_version") == "135.0.7049.84", "pool_end reports version: " + ended_ch.body)
+
+  // Clean up remaining stub login process.
+  let _ = door.pool_login_route(w_words, q, "cancel", "plg_ff", "", false)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

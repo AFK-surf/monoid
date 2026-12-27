@@ -36,7 +36,7 @@ fn fb_concat(a : Bytes, b : Bytes) -> Bytes {
 }
 
 fn fb_pub(tag : Int) -> String {
-  match crypto::ed25519_public_key(fb_seed(tag)) { Ok(b) => crypto::bytes_to_hex(b); Err(e) => panic(e) }
+  match crypto::ed25519_public_key(fb_seed(tag)) { Ok(b) => crypto::bytes_to_hex(b); Err(e) => panic(crypto::crypto_error_message(e)) }
 }
 
 fn fb_sign_reset_form(ws : String, sub : String, gen : Int64, prev : String, from_r : String, to_r : String, dev : String, at : Int64, sign_seed_tag : Int) -> VaultResetParsed {
@@ -45,7 +45,7 @@ fn fb_sign_reset_form(ws : String, sub : String, gen : Int64, prev : String, fro
 }
 
 fn fb_sign_reset_bytes(ws : String, sub : String, gen : Int64, prev : String, from_r : String, to_r : String, dev : String, at : Int64, sign_seed : Bytes) -> VaultResetParsed {
-  let pub_b = match crypto::ed25519_public_key(sign_seed) { Ok(b) => b; Err(e) => panic(e) }
+  let pub_b = match crypto::ed25519_public_key(sign_seed) { Ok(b) => b; Err(e) => panic(crypto::crypto_error_message(e)) }
   let pk = "ed25519:" + crypto::bytes_to_hex(pub_b)
   let without_sig = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
@@ -61,7 +61,7 @@ fn fb_sign_reset_bytes(ws : String, sub : String, gen : Int64, prev : String, fr
   ])
   let canon = match form::canonical(without_sig) { Ok(s) => s; Err(e) => panic(e) }
   let digest = crypto::sha256(canon.to_bytes())
-  let sig_b = match crypto::ed25519_sign(sign_seed, fb_concat("stillfail-vault-reset/1\x00".to_bytes(), digest)) { Ok(s) => s; Err(e) => panic(e) }
+  let sig_b = match crypto::ed25519_sign(sign_seed, fb_concat("stillfail-vault-reset/1\x00".to_bytes(), digest)) { Ok(s) => s; Err(e) => panic(crypto::crypto_error_message(e)) }
   let raw = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
     ("kind", form::Json::Str("vault.reset")),
@@ -640,13 +640,13 @@ test "FB-241 R3 Client Core P0-A/P0-B/P1-4/P1-5/P1-6/P1-7/P2: winnerHash race, W
   let (b1_r, b1_d, _, b1_ch_0) = fb_genesis_distinct(W2_SUB, 207, 307, 1000.0)
   let (a0_r, _, _, _) = fb_genesis_distinct(W2_SUB, 208, 308, 900.0)
   let rec_s_seed = fb_seed(407)
-  let rec_s_pub = "ed25519:" + crypto::bytes_to_hex(match crypto::ed25519_public_key(rec_s_seed) { Ok(b) => b; Err(e) => panic(e) })
+  let rec_s_pub = "ed25519:" + crypto::bytes_to_hex(match crypto::ed25519_public_key(rec_s_seed) { Ok(b) => b; Err(e) => panic(crypto::crypto_error_message(e)) })
   let tag_b2 = vault_core::recovery_ws_tag(W2_SUB, LW_WS)
   let b1_pub_dig = crypto::sha256(match form::canonical(form::Json::Obj([
     ("genesis", form::Json::Str(b1_r)), ("pub", form::Json::Str(rec_s_pub)), ("sub", form::Json::Str(W2_SUB)),
     ("t", form::Json::Str(tag_b2)), ("v", form::Json::Num(1.0)),
   ])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
-  let b1_pub_sig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s_seed, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), b1_pub_dig)) { Ok(b) => b; Err(e) => panic(e) })
+  let b1_pub_sig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s_seed, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), b1_pub_dig)) { Ok(b) => b; Err(e) => panic(crypto::crypto_error_message(e)) })
   let b1_rec_e = lw_entry(fb_seed(207), lock::person_ws(W2_SUB), 1, Some(b1_r), 1001.0, "device", form::Json::Obj([
     ("key", form::Json::Str("ed25519:" + b1_d)),
     ("id", form::Json::Str(b1_d)),
@@ -659,12 +659,12 @@ test "FB-241 R3 Client Core P0-A/P0-B/P1-4/P1-5/P1-6/P1-7/P2: winnerHash race, W
     ("genesis", form::Json::Str(b2_root)), ("pub", form::Json::Str(rec_s_pub)), ("sub", form::Json::Str(W2_SUB)),
     ("t", form::Json::Str(tag_b2)), ("v", form::Json::Num(1.0)),
   ])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
-  let b2_pub_sig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s_seed, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), b2_pub_dig)) { Ok(b) => b; Err(e) => panic(e) })
+  let b2_pub_sig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s_seed, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), b2_pub_dig)) { Ok(b) => b; Err(e) => panic(crypto::crypto_error_message(e)) })
   let b2_suc_dig = crypto::sha256(match form::canonical(form::Json::Obj([
     ("genesis", form::Json::Str(b2_root)), ("root", form::Json::Str(b1_r)), ("sub", form::Json::Str(W2_SUB)),
     ("t", form::Json::Str(tag_b2)), ("v", form::Json::Num(1.0)),
   ])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
-  let b2_suc_sig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s_seed, fb_concat("stillfail-person-succeed/1\x00".to_bytes(), b2_suc_dig)) { Ok(b) => b; Err(e) => panic(e) })
+  let b2_suc_sig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s_seed, fb_concat("stillfail-person-succeed/1\x00".to_bytes(), b2_suc_dig)) { Ok(b) => b; Err(e) => panic(crypto::crypto_error_message(e)) })
   let b2_base_hex = lw_pub_hex(w_b2.ph.seed)
   let b2_rec_e = lw_entry(w_b2.ph.seed, lock::person_ws(W2_SUB), 1, Some(b2_root), 1011.0, "device", form::Json::Obj([
     ("key", form::Json::Str("ed25519:" + b2_base_hex)),
@@ -788,19 +788,19 @@ test "FB-241 R4 Client Core P1-1/P1-2/P1-3/P1-5/Astra P1-1/P1-3/P1-4/P2-4: teamm
   let (a0_r, a0_d, _, a0_ch0) = fb_genesis_distinct(W2_SUB, 321, 421, 1000.0)
   let (a2_r, a2_d, _, a2_ch0) = fb_genesis_distinct(W2_SUB, 322, 422, 1010.0)
   let rec_s = fb_seed(522)
-  let rec_sp = "ed25519:" + crypto::bytes_to_hex(match crypto::ed25519_public_key(rec_s) { Ok(b) => b; Err(e) => panic(e) })
+  let rec_sp = "ed25519:" + crypto::bytes_to_hex(match crypto::ed25519_public_key(rec_s) { Ok(b) => b; Err(e) => panic(crypto::crypto_error_message(e)) })
   let tag_suc = vault_core::recovery_ws_tag(W2_SUB, LW_WS)
   let a0_pdig = crypto::sha256(match form::canonical(form::Json::Obj([("genesis", form::Json::Str(a0_r)), ("pub", form::Json::Str(rec_sp)), ("sub", form::Json::Str(W2_SUB)), ("t", form::Json::Str(tag_suc)), ("v", form::Json::Num(1.0))])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
-  let a0_psig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), a0_pdig)) { Ok(b) => b; Err(e) => panic(e) })
+  let a0_psig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), a0_pdig)) { Ok(b) => b; Err(e) => panic(crypto::crypto_error_message(e)) })
   let a0_ch = [a0_ch0[0], lw_entry(fb_seed(321), lock::person_ws(W2_SUB), 1, Some(a0_r), 1001.0, "device", form::Json::Obj([
     ("key", form::Json::Str("ed25519:" + a0_d)), ("id", form::Json::Str(a0_d)), ("label", form::Json::Str("A0")),
     ("sign_key", form::Json::Str("ed25519:" + fb_pub(421))),
     ("recovery_pub", form::Json::Obj([("t", form::Json::Str(tag_suc)), ("pub", form::Json::Str(rec_sp)), ("sig", form::Json::Str(a0_psig))])),
   ]))]
   let a2_pdig = crypto::sha256(match form::canonical(form::Json::Obj([("genesis", form::Json::Str(a2_r)), ("pub", form::Json::Str(rec_sp)), ("sub", form::Json::Str(W2_SUB)), ("t", form::Json::Str(tag_suc)), ("v", form::Json::Num(1.0))])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
-  let a2_psig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), a2_pdig)) { Ok(b) => b; Err(e) => panic(e) })
+  let a2_psig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), a2_pdig)) { Ok(b) => b; Err(e) => panic(crypto::crypto_error_message(e)) })
   let a2_sdig = crypto::sha256(match form::canonical(form::Json::Obj([("genesis", form::Json::Str(a2_r)), ("root", form::Json::Str(a0_r)), ("sub", form::Json::Str(W2_SUB)), ("t", form::Json::Str(tag_suc)), ("v", form::Json::Num(1.0))])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
-  let a2_ssig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-succeed/1\x00".to_bytes(), a2_sdig)) { Ok(b) => b; Err(e) => panic(e) })
+  let a2_ssig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-succeed/1\x00".to_bytes(), a2_sdig)) { Ok(b) => b; Err(e) => panic(crypto::crypto_error_message(e)) })
   let a2_ch = [a2_ch0[0], lw_entry(fb_seed(322), lock::person_ws(W2_SUB), 1, Some(a2_r), 1011.0, "device", form::Json::Obj([
     ("key", form::Json::Str("ed25519:" + a2_d)), ("id", form::Json::Str(a2_d)), ("label", form::Json::Str("A2")),
     ("sign_key", form::Json::Str("ed25519:" + fb_pub(422))),
@@ -1508,7 +1508,7 @@ test "FB-241 R6 Client Core: zero-ack stays put_reset, old device revert on A->Y
   let (b_r, b_dev_h, _, b_g0) = fb_genesis_distinct(W2_SUB, 821, 921, 1000.0)
   let (b2_r, _, _, b2_g0) = fb_genesis_distinct(W2_SUB, 822, 922, 1100.0)
   let rec_s = fb_seed(955)
-  let rec_pk = "ed25519:" + crypto::bytes_to_hex(match crypto::ed25519_public_key(rec_s) { Ok(x) => x; Err(e) => panic(e) })
+  let rec_pk = "ed25519:" + crypto::bytes_to_hex(match crypto::ed25519_public_key(rec_s) { Ok(x) => x; Err(e) => panic(crypto::crypto_error_message(e)) })
   let tag_ws = vault_core::recovery_ws_tag(W2_SUB, LW_WS)
   let p_b = fb_pub(821)
   let p_b_s = fb_pub(921)
@@ -1519,7 +1519,7 @@ test "FB-241 R6 Client Core: zero-ack stays put_reset, old device revert on A->Y
       ("genesis", form::Json::Str(gen_r)), ("pub", form::Json::Str(rec_pk)),
       ("sub", form::Json::Str(W2_SUB)), ("t", form::Json::Str(tag_ws)), ("v", form::Json::Num(1.0)),
     ])) { Ok(x) => x; Err(e) => panic(e) }
-    let sg = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), crypto::sha256(c.to_bytes()))) { Ok(x) => x; Err(e) => panic(e) })
+    let sg = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), crypto::sha256(c.to_bytes()))) { Ok(x) => x; Err(e) => panic(crypto::crypto_error_message(e)) })
     form::Json::Obj([("t", form::Json::Str(tag_ws)), ("pub", form::Json::Str(rec_pk)), ("sig", form::Json::Str(sg))])
   }
   let b_e1 = lw_entry(fb_seed(821), lock::person_ws(W2_SUB), 1, Some(b_r), 1010.0, "device", form::Json::Obj([
@@ -1530,7 +1530,7 @@ test "FB-241 R6 Client Core: zero-ack stays put_reset, old device revert on A->Y
     ("genesis", form::Json::Str(b2_r)), ("root", form::Json::Str(b_r)),
     ("sub", form::Json::Str(W2_SUB)), ("t", form::Json::Str(tag_ws)), ("v", form::Json::Num(1.0)),
   ])) { Ok(x) => x; Err(e) => panic(e) }
-  let suc_sg = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-succeed/1\x00".to_bytes(), crypto::sha256(suc_c.to_bytes()))) { Ok(x) => x; Err(e) => panic(e) })
+  let suc_sg = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-succeed/1\x00".to_bytes(), crypto::sha256(suc_c.to_bytes()))) { Ok(x) => x; Err(e) => panic(crypto::crypto_error_message(e)) })
   let b2_e1 = lw_entry(fb_seed(822), lock::person_ws(W2_SUB), 1, Some(b2_r), 1110.0, "device", form::Json::Obj([
     ("key", form::Json::Str("ed25519:" + p_b2)), ("id", form::Json::Str(p_b2)), ("label", form::Json::Str("B2")),
     ("sign_key", form::Json::Str("ed25519:" + p_b2_s)), ("recovery_pub", mk_rp(b2_r)),

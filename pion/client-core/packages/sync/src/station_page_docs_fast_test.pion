@@ -716,3 +716,63 @@ test "station_page_docs: SQLite clean-only backfill mask matrix, depth boundarie
   sh.dispose()
   sto_cleanup_disk_db(path)
 }
+
+fn spd_old_profiles_sql() -> String {
+  "SELECT s.address,s.confirmed,json_object(" +
+  "'id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online'," +
+  "'profiles',s.json->'$.profiles','sharing',s.json->'$.sharing'," +
+  "'shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats'," +
+  "'mesh',s.json->'$.mesh','profileMode',s.json->'$.profileMode'," +
+  "'overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END" +
+  ") FROM station s WHERE s.kind='overview' AND json_valid(s.json) " +
+  "AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY s.address"
+}
+
+fn spd_query_old_profiles(db : sql::Sql, ws : String) -> Array[store::StationDocRow] {
+  sto_ok(store::rows_typed(
+    db,
+    spd_old_profiles_sql(),
+    [sql::SqlParam::Text(ws)],
+    fn(r : sql::SqlRow) -> store::StationDocRow {
+      store::StationDocRow::{ address: r.col_text(0), kind: "overview", json: r.col_text(2), confirmed: r.col_opt_int64(1) }
+    },
+  ))
+}
+
+test "station_page_docs: profiles page parity with baseline read, zero writes, and read-only handle" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/spd-prof-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "spd-prof", path)
+  let put_raw = fn(addr : String, json : String, conf : Int64) -> Unit {
+    let _ = sto_ok(db.run_typed(
+      "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)",
+      params=[sql::SqlParam::Text(addr), sql::SqlParam::Text(json), sql::SqlParam::Int64(conf)],
+    ))
+  }
+  put_raw("ws-p/01-normal", "{\"id\":\"p1\",\"name\":\"One\",\"online\":true,\"profiles\":[{\"id\":\"a1\"}],\"sharing\":true,\"shareAllowAuto\":false,\"autoChats\":true,\"mesh\":{\"ok\":true},\"profileMode\":\"all\"}", 1L)
+  put_raw("ws-p/02-nested", "{\"id\":\"p2\",\"name\":\"Two\",\"online\":false,\"overview\":{\"profiles\":[{\"id\":\"a2\"}],\"sharing\":false}}", 2L)
+  put_raw("ws-p/03-invalid", "{broken-json", 3L)
+  put_raw("ws-p/04-array", "[1,2,3]", 4L)
+  put_raw("ws-other/o1", "{\"id\":\"o1\",\"name\":\"Other\",\"online\":true,\"profiles\":[]}", 5L)
+
+  for ws in ["", "ws-p", "ws-other"] {
+    db.invalidate_caches()
+    let from = sh.ran.length()
+    let got = sto_ok(store::station_page_documents(db, ws, "profiles"))
+    let writes = sto_count_sql(sh, from, spd_is_write_sql)
+    spd_must(writes == 0, "profiles must perform 0 SQLite writes on ws=" + ws + ", got " + writes.to_string())
+    sto_assert_rows_equal(got, spd_query_old_profiles(cold, ws), "profiles parity ws=" + ws)
+  }
+
+  db.set_read_only(true)
+  for ws in ["", "ws-p", "ws-other"] {
+    sto_assert_rows_equal(sto_ok(store::station_page_documents(db, ws, "profiles")), spd_query_old_profiles(cold, ws), "ro profiles parity ws=" + ws)
+  }
+  db.set_read_only(false)
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}

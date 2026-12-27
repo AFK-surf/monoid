@@ -198,7 +198,7 @@ fn own_grant_row_node(row : view::View, owner : String, id : String) -> Unit {
       ("app", "control") => "web-pages.permissions.app.control"
       ("app", _) => if settings::helper_grants_here() { "web-pages.permissions.app.microphone" } else { "web-pages.permissions.app.microphoneQcc" }
       (_, "capture") => "web-pages.permissions.helper.capture"
-      (_, "control") => "web-pages.permissions.helper.control"
+      (_, "control") => if owner == "helper" && settings::grant_control_chosen(owner, id) { "web-pages.permissions.helper.controlChosen" } else { "web-pages.permissions.helper.control" }
       _ => "web-pages.permissions.helper.microphone"
     }, args=[("name", sf::product())])
   }

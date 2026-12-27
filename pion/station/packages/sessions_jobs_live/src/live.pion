@@ -563,12 +563,37 @@ fn LOne::length(self : LOne) -> Int {
   }
 }
 
+fn live_anew_of_json(v : Option[base_codec::Json]) -> Int64 {
+  match v {
+    Some(base_codec::Json::Num(n, _)) if n == n.floor() && n > 0.0 => n.to_int64()
+    _ => 0L
+  }
+}
+
+fn LOne::anew(self : LOne) -> Int64 {
+  match self.state {
+    Some(s) => live_anew_of_json(sessions_core::jget(s, "anewAt"))
+    None => 0L
+  }
+}
+
 fn LTail::length(self : LTail) -> Int {
   let mut n = 0
   for i in 0..<self.tails.length() {
     n = n + self.tails[i].length()
   }
   n
+}
+
+fn LTail::anew(self : LTail) -> Int64 {
+  let mut best = 0L
+  for i in 0..<self.tails.length() {
+    let a = self.tails[i].anew()
+    if a > best {
+      best = a
+    }
+  }
+  best
 }
 
 fn LTail::read_bytes(self : LTail) -> Int {
@@ -1059,13 +1084,17 @@ fn LiveCtx::lemit(self : LiveCtx, key : String, message : base_codec::Json) -> U
   self.ltell(key, now, message, false)
 }
 
-fn timeline(start : Int, entries : Array[base_codec::Json]) -> base_codec::Json {
-  base_codec::json_obj([
+fn timeline(start : Int, entries : Array[base_codec::Json], anew~ : Int64 = 0L) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
     ("type", sessions_core::jstr("timeline")),
     ("start", sessions_core::jnum(start.to_double())),
     ("entries", base_codec::json_arr(entries)),
     ("usage", base_codec::json_null()),
-  ])
+  ]
+  if anew > 0L {
+    fields.push(("anew", base_codec::json_int64(anew)))
+  }
+  base_codec::json_obj(fields)
 }
 
 fn LiveCtx::work_now(self : LiveCtx, key : String) -> base_codec::Json {
@@ -1138,7 +1167,7 @@ pub fn LiveCtx::live_now(self : LiveCtx, key : String) -> base_codec::Json {
   match self.state.watched.get(key) {
     Some(w) => {
       match w.tail {
-        Some(tail) => out.push(timeline(tail.length(), []))
+        Some(tail) => out.push(timeline(tail.length(), [], anew=tail.anew()))
         None => ()
       }
     }
@@ -1793,28 +1822,33 @@ fn LiveCtx::join(
     }
   }
   let len = tail.length()
+  let tail_anew = tail.anew()
   let from_i = if from > len.to_double() { len } else { from.to_int() }
   let start = match last {
     Some(n) => max_int(from_i, max_int(len - n, 0))
     None => max_int(from_i, 0)
   }
   if start >= len {
-    self.joined(key, seq, [timeline(start, []), self.steps_now(key), self.work_now(key)], false)
+    self.joined(key, seq, [timeline(start, [], anew=tail_anew), self.steps_now(key), self.work_now(key)], false)
     return
   }
   let brief = sub.brief
   self.lspawn(fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sessions_core::catch_k(
       fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
-        self.past_k(key, start, len, brief, fn(ex : effect::Exit[Array[base_codec::Json]]) -> Unit {
+        self.past_k(key, start, len, brief, fn(ex : effect::Exit[Option[(Array[base_codec::Json], Int64)]]) -> Unit {
           match ex {
-            effect::Exit::Succeeded(entries) => {
+            effect::Exit::Succeeded(Some((entries, page_anew))) => {
               self.joined(
                 key,
                 seq,
-                [timeline(start, entries), self.steps_now(key), self.work_now(key)],
+                [timeline(start, entries, anew=page_anew), self.steps_now(key), self.work_now(key)],
                 true,
               )
+              bk(effect::Exit::Succeeded(()))
+            }
+            effect::Exit::Succeeded(None) => {
+              self.joined(key, seq, [timeline(len, [], anew=tail_anew), self.steps_now(key), self.work_now(key)], false)
               bk(effect::Exit::Succeeded(()))
             }
             effect::Exit::Failed(e) => bk(effect::Exit::Failed(e))
@@ -1823,7 +1857,7 @@ fn LiveCtx::join(
         })
       },
       fn(_e : effect::EffectError, rk : (effect::Exit[Unit]) -> Unit) -> Unit {
-        self.joined(key, seq, [timeline(len, []), self.steps_now(key), self.work_now(key)], false)
+        self.joined(key, seq, [timeline(len, [], anew=tail_anew), self.steps_now(key), self.work_now(key)], false)
         rk(effect::Exit::Succeeded(()))
       },
       wk,
@@ -1837,10 +1871,12 @@ fn LiveCtx::past_k(
   from : Int,
   to : Int,
   brief : Bool,
-  k : (effect::Exit[Array[base_codec::Json]]) -> Unit,
+  k : (effect::Exit[Option[(Array[base_codec::Json], Int64)]]) -> Unit,
 ) -> Unit {
   let pages : Array[Array[base_codec::Json]] = []
   let mut upto = to
+  let mut page_anew : Option[Int64] = None
+  let mut mixed = false
   sessions_core::iter_sync_k(
     fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
       if upto <= from {
@@ -1859,6 +1895,15 @@ fn LiveCtx::past_k(
         fn(ex : effect::Exit[base_codec::Json]) -> Unit {
           match ex {
             effect::Exit::Succeeded(page) => {
+              let p_anew = live_anew_of_json(sessions_core::jget(page, "anew"))
+              match page_anew {
+                Some(prev) if prev != p_anew => {
+                  mixed = true
+                  sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
+                  return
+                }
+                _ => page_anew = Some(p_anew)
+              }
               let start = sessions_core::int_of(sessions_core::jget(page, "start"))
               let entries : Array[base_codec::Json] = match sessions_core::jget(page, "entries") {
                 Some(base_codec::Json::Arr(e)) => e
@@ -1886,6 +1931,10 @@ fn LiveCtx::past_k(
     fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
         effect::Exit::Succeeded(_) => {
+          if mixed {
+            k(effect::Exit::Succeeded(None))
+            return
+          }
           // `pages` was pushed in reverse order (from newest to oldest); flatten oldest-first.
           let out : Array[base_codec::Json] = []
           let mut pi = pages.length() - 1
@@ -1896,7 +1945,7 @@ fn LiveCtx::past_k(
             }
             pi = pi - 1
           }
-          k(effect::Exit::Succeeded(out))
+          k(effect::Exit::Succeeded(Some((out, page_anew.unwrap_or(0L)))))
         }
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -2242,6 +2291,7 @@ fn LiveCtx::gained(
   start : Int,
   entries : Array[base_codec::Json],
   grew : Bool,
+  anew~ : Int64 = 0L,
 ) -> Unit {
   if entries.length() == 0 {
     if grew {
@@ -2249,7 +2299,7 @@ fn LiveCtx::gained(
     }
     return
   }
-  self.lemit(key, timeline(start, entries))
+  self.lemit(key, timeline(start, entries, anew~))
   self.tell(live_key, "count", [sessions_core::jstr(key)])
   self.read_for_plan(key, start, entries)
 }
@@ -3262,10 +3312,11 @@ fn LiveCtx::run_soon_read(self : LiveCtx, key : String) -> Unit {
                 rk(effect::Exit::Succeeded(()))
                 return
               }
+              let tail_anew = tail.anew()
               self.note_length(key, tail)
-              self.gained(key, start, entries, tail.read_bytes() != before)
+              self.gained(key, start, entries, tail.read_bytes() != before, anew=tail_anew)
               if entries.length() == 0 && announce {
-                self.lemit(key, timeline(start, entries))
+                self.lemit(key, timeline(start, entries, anew=tail_anew))
               }
               rk(effect::Exit::Succeeded(()))
             }
@@ -3283,7 +3334,7 @@ fn LiveCtx::live_usage(self : LiveCtx, key : String) -> Unit {
   match self.state.watched.get(key) {
     Some(w) => {
       match w.tail {
-        Some(tail) => self.lemit(key, timeline(tail.length(), []))
+        Some(tail) => self.lemit(key, timeline(tail.length(), [], anew=tail.anew()))
         None => ()
       }
     }

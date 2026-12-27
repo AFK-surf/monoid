@@ -193,11 +193,11 @@ test "wave8b: contended live_publish reuses unchanged prewritten leaves and dele
   lpu_verify_all(level.client, next_head)
   let cat = match last_cat { Some(c) => c; None => panic("no cat") }
   let detail = cat.commit_detail()
-  // Exactly 15 unchanged leaves adopted and only the mutated B0 leaf fell back.
-  debug_assert(cat.last_stats.pw_hit == 15 && cat.last_stats.pw_miss == 1,
-    "expected pw_hit=15 pw_miss=1 on contended publish, got " + detail)
-  debug_assert(locked_contended_leaf_gets <= 1,
-    "expected <= 1 re-read leaf GET on single-bucket contention, got " + locked_contended_leaf_gets.to_string() + " | " + detail)
+  // Single mutated B0 leaf triggers zero-locked-read defer (Retry(false)) and converges on the next unlocked pass.
+  debug_assert(cat.last_stats.pw_hit == 16 && cat.last_stats.pw_miss == 0,
+    "expected pw_hit=16 pw_miss=0 after deferred retry on contended B0 leaf, got " + detail)
+  debug_assert(locked_contended_leaf_gets == 0,
+    "expected 0 re-read leaf GETs on contended B0 defer, got " + locked_contended_leaf_gets.to_string() + " | " + detail)
   debug_assert(locked_native_head_gets == 0,
     "expected 0 native LiveHead GETs on contended reopen, got " + locked_native_head_gets.to_string())
   // Verify concurrent `x:` write survived and unadopted prewritten leaf was deleted from `rig.target.bucket`.
@@ -206,6 +206,9 @@ test "wave8b: contended live_publish reuses unchanged prewritten leaves and dele
     "concurrently written B0 key must survive contended publish")
   let held_idx : Map[String, Bool] = Map::new()
   for p in verify_cat.pages.keys() { held_idx.set(verify_cat.path(verify_cat.pages[p]), true) }
+  if let Some(s) = verify_cat.state {
+    if let Some(r) = s.root { held_idx.set(verify_cat.path(r), true) }
+  }
   let objs = rig.bucket.objects_in(rig.target.bucket)
   let mut discarded = 0
   for p in unlocked_idx_puts {

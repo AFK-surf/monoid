@@ -212,8 +212,8 @@ test "overview_fits with its stamps' words unsaid matches overview_shown: times,
   }
   // (each stamp unsaid where `present_times` says one, the same everywhere else)
   let clock = PresentClock::{ now: 1791280000000L, offset_min: 0, lang: "zh", origin: "" }
-  let said = present_times(present_overview_inner(base, clock, Some("ws/st"), true), clock)
-  let unsaid = present_times_fit(present_overview_inner(base, clock, Some("ws/st"), true), clock)
+  let said = present_times(present_overview_for_fit(base, clock), clock)
+  let unsaid = present_times_fit(present_overview_for_fit(base, clock), clock)
   ofp_must(base_codec::json_stringify(unsaid).contains("\"ago\":\"\",\"full\":\"\",\"until\":\"\""), "stamps unsaid")
   ofp_must(base_codec::json_stringify(said).length() > base_codec::json_stringify(unsaid).length(), "stamps said in words")
   ofp_must(conforms_shape("Overview", said) == conforms_shape("Overview", unsaid), "the same verdict")

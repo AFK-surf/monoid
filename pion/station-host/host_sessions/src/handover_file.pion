@@ -1191,8 +1191,8 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         _ => ()
       }
       Some(WarmClosed(_, _, _)) => ()
-      Some(TranscriptLengthRead(key, ver, n)) => match lengths {
-        Some(l) => { let _ = l.apply_read(db, key, ver, n, owner.mono_ms()) }
+      Some(TranscriptLengthRead(key, ver, n, anew)) => match lengths {
+        Some(l) => { let _ = l.apply_read(db, key, ver, n, owner.mono_ms(), anew=anew) }
         None => ()
       }
       // Apply committed off-actor state writes before `hand_over()` snapshots `owner.retries.mid_waits`

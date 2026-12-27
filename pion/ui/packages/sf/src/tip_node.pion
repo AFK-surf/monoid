@@ -78,8 +78,12 @@ fn tip_hand_tag(side : view::Side, at_pointer : Bool, in_place : Bool) -> Int {
 /// tip): its press shuts it as one on `anchor` does. `in_place`: expands the truncated text right over its anchor
 /// without sliding from a prior tip, extending past any parent clip up to the window's right edge while keeping line 1
 /// pinned to the anchor. `text_style`: matches the expanded text's font metrics to the anchor's. `optical_ink`: turns
-/// on `words_optical_ink` for the expanded text.
-pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side? : view::Side, delay? : Double, skip? : Bool, gap? : Double, at_pointer? : Bool, within? : Bool, repeats? : Bool, shortcut? : String, pressed? : () -> Bool, in_place? : Bool, text_style? : () -> ui::TextStyle, optical_ink? : Bool) -> TipHand {
+/// on `words_optical_ink` for the expanded text. `in_place_ground` and `in_place_radius` give the seamless row-extension
+/// fill and right-edge corner radius when `in_place` is true (defaulting to hovered sidebar ground and compact corner).
+/// `in_place_cover_to` sets a minimum width reaching that view's right edge (clamped to the window margin) so medium
+/// truncated titles cover the full row instead of half-covering trailing icons. `on_open` is notified when the tip
+/// opens/becomes visible or closes/becomes clipped out (and called with `false` on teardown).
+pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side? : view::Side, delay? : Double, skip? : Bool, gap? : Double, at_pointer? : Bool, within? : Bool, repeats? : Bool, shortcut? : String, pressed? : () -> Bool, in_place? : Bool, text_style? : () -> ui::TextStyle, optical_ink? : Bool, in_place_ground? : () -> Int64, in_place_radius? : () -> Double, in_place_cover_to? : view::View, on_open? : (Bool) -> Unit) -> TipHand {
   let side = match side { Some(x) => x, None => .Bottom }
   let delay = match delay { Some(x) => x, None => tip_delay_ms }
   let skip = match skip { Some(x) => x, None => true }
@@ -99,7 +103,7 @@ pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
   let over_now = fn() { ui::pointing() is .Mouse && (if within { anchor.pointed_in() } else { anchor.pointed() }) }
   let arm = fn(from_hover : Bool) {
     if armed.v is Option::None && anchor.alive() {
-      armed.v = Some(arm_tip_node(tips, anchor, label, side, delay, skip, gap, at_pointer, within, repeats, shortcut, pressed, in_place, text_style, optical_ink, over_now, armed, from_hover))
+      armed.v = Some(arm_tip_node(tips, anchor, label, side, delay, skip, gap, at_pointer, within, repeats, shortcut, pressed, in_place, text_style, optical_ink, in_place_ground, in_place_radius, in_place_cover_to, on_open, over_now, armed, from_hover))
     }
   }
   anchor.reacts(fn() {
@@ -122,7 +126,7 @@ pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
 
 ///|
 fn tip_in_place_pad_l() -> Double {
-  ui::Space::px(.S1_5)
+  ui::Space::px(.S0_5)
 }
 
 ///|
@@ -139,7 +143,7 @@ fn tip_in_place_pad_y() -> Double {
 let tip_in_place_right_margin : Double = 12.0
 
 ///|
-fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side : view::Side, delay : Double, skip : Bool, gap : Double, at_pointer : Bool, within : Bool, repeats : Bool, shortcut : String, pressed : Option[() -> Bool], in_place : Bool, text_style : Option[() -> ui::TextStyle], optical_ink : Bool, over_now : () -> Bool, armed : signals::Ref[Option[TipHand]], from_hover : Bool) -> TipHand {
+fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side : view::Side, delay : Double, skip : Bool, gap : Double, at_pointer : Bool, within : Bool, repeats : Bool, shortcut : String, pressed : Option[() -> Bool], in_place : Bool, text_style : Option[() -> ui::TextStyle], optical_ink : Bool, in_place_ground : Option[() -> Int64], in_place_radius : Option[() -> Double], in_place_cover_to : Option[view::View], on_open : Option[(Bool) -> Unit], over_now : () -> Bool, armed : signals::Ref[Option[TipHand]], from_hover : Bool) -> TipHand {
   let in_place_fits = fn() -> Bool {
     guard in_place else { return true }
     guard anchor.alive() else { return false }
@@ -241,7 +245,7 @@ fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
     holder.show(fn() { open.get() }, leave=if in_place { 0.0 } else { motion::pop_out_ms }, fn(t) {
       t.over(.Is(true), loc="src/controls/tip_node.mbt:183:7-183:23@ui") |> ignore
       headless::tooltip_bubble(t, label, fn(b) {
-        tip_look_node(b, anchor, side, label, shortcut, fade, glide, gap, at_pointer, owner, in_place, in_place_fits, text_style, optical_ink, loc="src/controls/tip_node.mbt:185:9-185:96@ui")
+        tip_look_node(b, anchor, side, label, shortcut, fade, glide, gap, at_pointer, owner, in_place, in_place_fits, text_style, optical_ink, in_place_ground, in_place_radius, in_place_cover_to, on_open, loc="src/controls/tip_node.mbt:185:9-185:96@ui")
       }, loc="src/controls/tip_node.mbt:184:7-186:9@ui")
       |> ignore
     }, loc="src/controls/tip_node.mbt:182:5-188:7@ui")
@@ -304,6 +308,12 @@ fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
     match holder_v.v {
       Some(h) if h.alive() => view::transition(within=h, fn() { open.set(on) })
       _ => open.set(on)
+    }
+    if !in_place {
+      match on_open {
+        Some(f) => f(on)
+        Option::None => ()
+      }
     }
   }
   // (opened on its control (TipHand::open): the window's taps then, shut by the one after it)
@@ -410,6 +420,10 @@ fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
   // (its control let go: nothing of it left pending; escaped/close_tip let go of last, as they name themselves through
   // set_open's make, a ring native's counting never frees)
   anchor.owns(fn() {
+    match on_open {
+      Some(f) => f(false)
+      Option::None => ()
+    }
     armed.v = Option::None
     fade.stop()
     glide.gone()
@@ -555,7 +569,7 @@ fn TipFade::shown(self : TipFade, t : view::View) -> Double {
 /// over and under it), as a single-line capsule (`tip_r`) with each cap `side / 2` round and concentric at `tip_key_in`
 /// inset, its words as far from its start as a tip of words alone has them.
 
-fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label : () -> String, shortcut : String, fade : TipFade, glide : motion::HandPart, gap : Double, at_pointer : Bool, owner : headless::TipOwner, in_place : Bool, in_place_fits : () -> Bool, text_style : Option[() -> ui::TextStyle], optical_ink : Bool, loc~ : String = "") -> Unit {
+fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label : () -> String, shortcut : String, fade : TipFade, glide : motion::HandPart, gap : Double, at_pointer : Bool, owner : headless::TipOwner, in_place : Bool, in_place_fits : () -> Bool, text_style : Option[() -> ui::TextStyle], optical_ink : Bool, in_place_ground : Option[() -> Int64], in_place_radius : Option[() -> Double], in_place_cover_to : Option[view::View], on_open : Option[(Bool) -> Unit], loc~ : String = "") -> Unit {
   let theme = fn() { ui::tree_theme() }
   let anchor_id = anchor.id()
   let pad_l = if in_place { tip_in_place_pad_l() } else { ui::Space::px(.S3) }
@@ -603,7 +617,20 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
             let bw = tlw * hs
             if bw > 0.0 {
               let max_outer = vw - (ax - pad_l * ascale) - tip_in_place_right_margin
-              let min_outer = (alw + pad_l + pad_r) * ascale
+              let mut min_outer = (alw + pad_l + pad_r) * ascale
+              match in_place_cover_to {
+                Some(cover_to) if cover_to.alive() => {
+                  match cover_to.tree.beside_place_of(cover_to.id()) {
+                    Some((rx, _, rlw, _, rscale)) => {
+                      let cover_outer = (rx + rlw * rscale) - (ax - pad_l * ascale)
+                      let req_cover = dmin(cover_outer, max_outer)
+                      min_outer = dmax(min_outer, req_cover)
+                    }
+                    Option::None => ()
+                  }
+                }
+                _ => ()
+              }
               if bw > max_outer + 0.5 || bw < min_outer - 0.5 {
                 return Option::None
               }
@@ -627,31 +654,93 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
   } else {
     (pad_l, tip_key_in, tip_key_in, tip_key_in)
   }
-  let expansion_max_w = fn() -> Option[Double] {
-    let vw = t.window_w()
-    let (ax, _, _, _) = anchor.placed_window_base_now()
-    let room = vw - (ax - pad_l) - tip_in_place_right_margin
-    Some(if room > 0.0 { room } else { 0.0 })
-  }
   // (in Comma's look its tooltip: rounded-md, a surface's half-point line, shadow-xs; read as it is made, as Comma's
   // other looks are)
   let comma = comma_look_set.untracked()
-  let surface = if comma {
-    let s = comma_ui::tooltip_surface_node(t, in_node=true, padding=pad, max_width=tip_widest, radius=comma_control_corner, ground=panel_ground, level=.Xs, points_off=false, fn(_) { () })
-    if in_place {
-      t.max_width(.By(expansion_max_w), loc="src/controls/tip_node.pion@ui") |> ignore
+  let surface = if in_place {
+    let read_geom = fn() -> (Double, Double) {
+      let ax = anchor.placed_window_base_now().0
+      let cover_right = match in_place_cover_to {
+        Some(c) if c.alive() => {
+          let (rx, _, rw, _) = c.placed_window_base_now()
+          rx + rw
+        }
+        _ => 0.0
+      }
+      (ax, cover_right)
     }
-    s
+    let geom = signals::signal(read_geom(), same=fn(a, b) { (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01 })
+    let expansion_max_w = fn() -> Option[Double] {
+      let vw = t.window_w()
+      let (ax, _) = geom.get()
+      let room = vw - (ax - pad_l) - tip_in_place_right_margin
+      Some(if room > 0.0 { room } else { 0.0 })
+    }
+    let stop_anchor = anchor.on_layout(fn(_, _, _, _) { geom.set(read_geom()) })
+    let stop_cover = match in_place_cover_to {
+      Some(c) if c.alive() => c.on_layout(fn(_, _, _, _) { geom.set(read_geom()) })
+      _ => fn() { }
+    }
+    let stop_vis = match on_open {
+      Some(f) => {
+        t.on_visibility(fn(visible, _) {
+          f(visible && signals::untracked(fn() { headless::tip_owns(owner) }))
+        })
+      }
+      Option::None => fn() { }
+    }
+    t.owns(fn() {
+      stop_anchor()
+      stop_cover()
+      stop_vis()
+      match on_open {
+        Some(f) => f(false)
+        Option::None => ()
+      }
+    }) |> ignore
+    let bg_fn = match in_place_ground {
+      Some(g) => g
+      Option::None => fn() { over(library_theme().p.sidebar, library_theme().p.hover) }
+    }
+    let radius_fn = match in_place_radius {
+      Some(r) => r
+      Option::None => side_compact_corner
+    }
+    t
+    .padding(.Is(pad), loc="src/controls/tip_node.pion@ui")
+    .max_width(.By(expansion_max_w), loc="src/controls/tip_node.pion@ui")
+    .ground(.By(bg_fn), loc="src/controls/tip_node.pion@ui")
+    .corners(.By(fn() {
+      let r = radius_fn()
+      Some((0.0, r, r, 0.0))
+    }), loc="src/controls/tip_node.pion@ui")
+    |> ignore
+    match in_place_cover_to {
+      Some(_) => {
+        t.min_width(.By(fn() {
+          let vw = t.window_w()
+          let (ax, row_right) = geom.get()
+          let room = vw - (ax - pad_l) - tip_in_place_right_margin
+          if room <= 0.0 {
+            return Some(0.0)
+          }
+          let span = row_right - (ax - pad_l)
+          if span > 0.0 {
+            Some(dmin(span, room))
+          } else {
+            Option::None
+          }
+        }), loc="src/controls/tip_node.pion@ui") |> ignore
+      }
+      Option::None => ()
+    }
+    t
+  } else if comma {
+    comma_ui::tooltip_surface_node(t, in_node=true, padding=pad, max_width=tip_widest, radius=comma_control_corner, ground=panel_ground, level=.Xs, points_off=false, fn(_) { () })
   } else {
-    if in_place {
-      t.padding(.Is(pad), loc="src/controls/tip_node.mbt:496:3-510:4@ui")
-      .max_width(.By(expansion_max_w), loc="src/controls/tip_node.pion@ui")
-      |> ignore
-    } else {
-      t.padding(.Is(pad), loc="src/controls/tip_node.mbt:496:3-510:4@ui")
-      .max_width(.Is(Some(tip_widest)), loc="src/controls/tip_node.mbt:496:3-511:35@ui")
-      |> ignore
-    }
+    t.padding(.Is(pad), loc="src/controls/tip_node.mbt:496:3-510:4@ui")
+    .max_width(.Is(Some(tip_widest)), loc="src/controls/tip_node.mbt:496:3-511:35@ui")
+    |> ignore
     glass::liquid_tooltip_surface_decorate(t, active=fn() { headless::tip_owns(owner) }, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, panel=true).radius(.By(tip_r))
   }
   surface

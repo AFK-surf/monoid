@@ -137,9 +137,6 @@ core_of_bundle() {
   local app=$1 f progs=()
   # (every program it carries, its name whole: the bundle's own has a space in it)
   while IFS= read -r f; do progs+=("$f"); done < <(find "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Frameworks" -type f -perm -u+x 2>/dev/null)
-  if [ -f "$app/Contents/Helpers/libskydive_rtc.dylib" ]; then
-    case " ${progs[*]} " in *" $app/Contents/Helpers/libskydive_rtc.dylib "*) ;; *) progs+=("$app/Contents/Helpers/libskydive_rtc.dylib") ;; esac
-  fi
   [ "${#progs[@]}" -gt 0 ] || { echo "mac-app.sh: $app carries no program" >&2; return 1; }
   sh "$D/check-zero-hermes.sh" macos "$app" "${progs[@]}" || return 1
 }
@@ -169,9 +166,7 @@ sign() {
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Frameworks/Squirrel.framework"
   [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Helpers/stillfail-updater"
-  # Sign Skydive's companion dylib before SkydiveHost (audio-input entitlement on Developer ID).
-  [ ! -f "$APPDIR/Contents/Helpers/libskydive_rtc.dylib" ] ||
-    codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Helpers/libskydive_rtc.dylib"
+  # Sign standalone SkydiveHost (audio-input entitlement on Developer ID).
   [ ! -x "$APPDIR/Contents/Helpers/SkydiveHost" ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${skydive_sign[@]}" "$APPDIR/Contents/Helpers/SkydiveHost"
   # still.fail Helper as the station's release signs its own (.github/sign-station.sh): one identity, so what macOS
@@ -407,11 +402,24 @@ else
     (cd "$SF_SRC" && node scripts/app-station.ts "$APPDIR/Contents/Resources/station" darwin-arm64 "$channel") || exit 1
   fi
   chmod 0755 "$APPDIR/Contents/Helpers/stillfail-updater"
-  # Bundle pinned Skydive helper (v0.1.0) anonymously into Contents/Helpers unless opted out.
+  # Bundle pinned Skydive helper (v0.2.4) anonymously into Contents/Helpers unless opted out.
   if [ "${STILLFAIL_NO_SKYDIVE:-}" != 1 ]; then
-    bash "$D/fetch-skydive.sh" darwin-arm64 "$APPDIR/Contents/Helpers" || exit 1
-    # (its release keeps their local symbols, 2.2 MB; both are signed again below)
-    strip -S -x "$APPDIR/Contents/Helpers/libskydive_rtc.dylib" "$APPDIR/Contents/Helpers/SkydiveHost"
+    skydive_stage=$(mktemp -d "$OUT/.skydive.XXXXXX")
+    if ! bash "$D/fetch-skydive.sh" darwin-arm64 "$skydive_stage"; then
+      rm -rf "$skydive_stage"
+      exit 1
+    fi
+    mv "$skydive_stage/SkydiveHost" "$APPDIR/Contents/Helpers/SkydiveHost"
+    chmod 0755 "$APPDIR/Contents/Helpers/SkydiveHost"
+    # Keep non-code notices in Contents/Resources/ so Contents/Helpers/ passes `codesign --verify --strict`.
+    if [ -f "$skydive_stage/THIRD_PARTY_NOTICES" ]; then
+      mkdir -p "$APPDIR/Contents/Resources/skydive"
+      mv "$skydive_stage/THIRD_PARTY_NOTICES" "$APPDIR/Contents/Resources/skydive/THIRD_PARTY_NOTICES"
+      chmod 0644 "$APPDIR/Contents/Resources/skydive/THIRD_PARTY_NOTICES"
+    fi
+    rm -rf "$skydive_stage"
+    # (its release keeps local symbols; signed again below)
+    strip -S -x "$APPDIR/Contents/Helpers/SkydiveHost"
   fi
   # still.fail Helper (station/native/helper), which runs QCC with what macOS grants it: the app puts this copy where a
   # person's programs share one (its Install.swift) and never runs it here, inside itself. None beside no Skydive.
@@ -460,8 +468,6 @@ if [ "${STILLFAIL_SIGN_AFTER_BUILD:-}" != 1 ]; then
   [ -z "$OWN" ] || codesign --force --sign - --timestamp=none "$SQUIRREL"
   [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
     codesign --force --sign - --timestamp=none "$APPDIR/Contents/Helpers/stillfail-updater"
-  [ ! -f "$APPDIR/Contents/Helpers/libskydive_rtc.dylib" ] ||
-    codesign --force --sign - --timestamp=none "$APPDIR/Contents/Helpers/libskydive_rtc.dylib"
   [ ! -x "$APPDIR/Contents/Helpers/SkydiveHost" ] ||
     codesign --force --sign - --timestamp=none "$APPDIR/Contents/Helpers/SkydiveHost"
   codesign --force --sign - --timestamp=none "$APPDIR"

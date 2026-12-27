@@ -55,9 +55,17 @@ fn LookRig::asked(self : LookRig) -> Array[String] {
 
 fn LookRig::version(self : LookRig) -> Int64 { self.lengths.versions.get("home").unwrap_or(0L) }
 
-// What the reader found, for what it was asked last.
-fn LookRig::answer(self : LookRig, n : Int64, now : Int64) -> Unit {
-  ds_must(self.lengths.apply_read(self.ev.db, "home", self.version(), n, now), "the read still stands")
+// What is kept of its record, which its summary says: how long it is, and when it was last written anew.
+fn LookRig::kept(self : LookRig) -> (Int64, Int64) {
+  match self.ev.db.first("SELECT n, anew FROM transcript_lengths WHERE session = 'home'", []) {
+    Ok(Some(r)) => (int_column(r, "n"), int_column(r, "anew"))
+    _ => (-1L, 0L)
+  }
+}
+
+// What the reader found, for what it was asked last. `anew`: when the record was last written anew.
+fn LookRig::answer(self : LookRig, n : Int64, now : Int64, anew~ : Int64 = 0L) -> Unit {
+  ds_must(self.lengths.apply_read(self.ev.db, "home", self.version(), n, now, anew=anew), "the read still stands")
 }
 
 // The turn's end, as the actor takes it whatever ended it.
@@ -67,7 +75,7 @@ fn LookRig::end_turn(self : LookRig) -> Unit {
   let _ = self.lengths.request_refresh("home")
 }
 
-// The lengths told since: "<streams>:<length>", a stream once for each time it was told.
+// The lengths told since: "<streams>:<length>" (for both `timeline` and `timeline_anew`), a stream once for each time it was told.
 fn LookRig::told(self : LookRig) -> Array[String] {
   let out : Array[String] = []
   while true {
@@ -78,10 +86,31 @@ fn LookRig::told(self : LookRig) -> Array[String] {
       _ => break
     }
     for j in lc_parse_sse_data(text) {
-      if field(j, "type") == "timeline" {
+      let ty = field(j, "type")
+      if ty == "timeline" {
         ds_must(field(j, "key") == "home" && text.contains("\"entries\":[]"), "where the record ends, no more: " + text)
         out.push(streams + ":" + num_of_j(j, "start").to_string())
+      } else if ty == "timeline_anew" {
+        ds_must(field(j, "key") == "home" && num_of_j(j, "anew") > 0L, "timeline_anew carries anew: " + text)
+        out.push(streams + ":" + num_of_j(j, "start").to_string())
       }
+    }
+  }
+  out
+}
+
+fn LookRig::told_raw(self : LookRig) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  while true {
+    let text = match self.inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(_, text, false))) => text
+      Ok(Some(host_mesh::PlaneMessage::MoreMany(_, text))) => text
+      Ok(Some(_)) => continue
+      _ => break
+    }
+    for j in lc_parse_sse_data(text) {
+      let ty = field(j, "type")
+      if ty == "timeline" || ty == "timeline_anew" { out.push(j) }
     }
   }
   out
@@ -312,7 +341,8 @@ test "transcript looks: nobody is told less than they may have, and a look someo
   let _ = r.round(0L)
   r.answer(9L, 1L)
   ds_must(r.told() == ["1:9"], "its length")
-  // Written anew: what is shown is not dropped for it, nor is it told piece by piece, until it is longer than before.
+  // Shorter, and nobody says it was written anew (one of its files is not there, say): what is shown is not dropped for
+  // it, nor is it told piece by piece, until it is longer than before.
   for n in [0L, 4L, 5L, 9L] {
     r.answer(n, 300L + n)
     ds_must(r.told() == [], n.to_string() + " of the 9 they have")
@@ -339,7 +369,42 @@ test "transcript looks: nobody is told less than they may have, and a look someo
   r.close()
 }
 
-test "transcript looks: one who opens a chat while its record is written anew has nobody told less than they have" (w : World) {
+test "transcript looks: one written anew is said by its summary, and its length told from the next look, shorter or not" (w : World) {
+  station_sys::set_world(w)
+  for n in [1L, 4L, 9L, 12L] {
+    let r = lk_rig("anew-" + n.to_string())
+    r.open(1L)
+    r.open(2L)
+    let _ = r.round(0L)
+    r.answer(9L, 1L)
+    ds_must(r.told() == ["1,2:9"], "its length")
+    r.answer(n, 300L, anew=500L)
+    ds_must(r.told() == [] && r.kept() == (n, 500L), "its summary alone, at once")
+    r.answer(n, 301L, anew=500L)
+    let next = r.told()
+    ds_must(next == ["1,2:" + n.to_string()], n.to_string() + " of another writing than the 9 they had: " + next.join("|"))
+    r.answer(n, 302L, anew=500L)
+    ds_must(r.told() == [], "once")
+    r.answer(n - 1L, 303L, anew=500L)
+    ds_must(r.told() == [], "then none is told less of it")
+    r.answer(n + 1L, 304L, anew=500L)
+    ds_must(r.told() == ["1,2:" + (n + 1L).to_string()], "and more as it grows")
+    // One of them finds the next one by its own read.
+    r.lengths.note(r.ev.db, "home", 2L, 400L, anew=600L)
+    ds_must(r.told() == [] && r.kept() == (2L, 600L) && r.round(1000L) == ["home"], "its summary, and a look")
+    r.answer(2L, 1001L, anew=600L)
+    ds_must(r.told() == ["1,2:2"], "told with that")
+    // One left empty is nothing to read yet.
+    r.answer(0L, 1002L, anew=700L)
+    r.answer(0L, 1003L, anew=700L)
+    ds_must(r.told() == [] && r.kept() == (0L, 700L), "emptied")
+    r.answer(1L, 1004L, anew=700L)
+    ds_must(r.told() == ["1,2:1"], "its first line")
+    r.close()
+  }
+}
+
+test "transcript looks: one who opens a chat while its record is shorter has nobody told less than they have" (w : World) {
   station_sys::set_world(w)
   for at_work in [true, false] {
     let r = lk_rig("two-" + at_work.to_string())
@@ -404,7 +469,7 @@ enum LkCmd {
   LkStep
   // The runtime writes a line.
   LkWrite
-  // It writes the record anew, so many lines shorter.
+  // It writes the record anew, so many lines shorter (0: as long, -1: longer).
   LkAnew(Int)
   LkOpen(Int)
   LkClose(Int)
@@ -437,7 +502,7 @@ fn lk_gen(rng : prop::Rng) -> Array[LkCmd] {
   for _ in 0..<(8 + rng.below(40)) {
     let p = rng.below(20)
     out.push(
-      if p < 5 { LkStep } else if p < 8 { if rng.below(8) == 0 { LkAnew(1 + rng.below(4)) } else { LkWrite } } else if p == 8 { LkOpen(1 + rng.below(3)) } else if p == 9 { LkClose(1 + rng.below(3)) } else if p == 10 { LkRead(1 + rng.below(3)) } else if p == 11 { LkEnd } else if p == 12 { LkStart } else { LkWait(waits[rng.below(9)], slows[rng.below(4)]) },
+      if p < 5 { LkStep } else if p < 8 { if rng.below(5) == 0 { LkAnew(rng.below(6) - 1) } else { LkWrite } } else if p == 8 { LkOpen(1 + rng.below(3)) } else if p == 9 { LkClose(1 + rng.below(3)) } else if p == 10 { LkRead(1 + rng.below(3)) } else if p == 11 { LkEnd } else if p == 12 { LkStart } else { LkWait(waits[rng.below(9)], slows[rng.below(4)]) },
     )
   }
   out
@@ -448,7 +513,7 @@ fn lk_simplify(c : LkCmd) -> Array[LkCmd] {
     LkWait(ms, slow) if slow > 0 => [LkWait(ms, 0)]
     LkWait(ms, _) if ms > 1 => [LkWait(ms / 2, 0)]
     LkOpen(v) if v > 1 => [LkOpen(1)]
-    LkAnew(by) if by > 1 => [LkAnew(1)]
+    LkAnew(by) if by != 1 => [LkAnew(1)]
     _ => []
   }
 }
@@ -458,27 +523,31 @@ fn lk_simplify(c : LkCmd) -> Array[LkCmd] {
 // - `for_someone`: a look is taken only with a turn under way and a stream that has the chat open, within the last of
 //   `LOOKS_AFTER_MS` of a step or of such an opening (or again after one that was overtaken), and once a round is over
 //   nothing is owed to a chat without them;
-// - `told`: a stream is never told more than was ever written nor less than it knows (an app drops what is past what it is
-//   told), and with a turn under way it knows all that is written once the looks after the last step are over;
+// - `told`: a stream is never told more than was ever written, nor less than it knows of the same writing (an app drops
+//   what is past what it is told), and with a turn under way it knows all that is written, and of the last writing, once
+//   the looks after the last step are over;
 // - `told_at_end`: as a turn ends, whoever has the chat open is told all of it with the read that follows.
-// A record written anew is told by neither until it is as long as whoever had the chat open meanwhile knew it to be.
+// The read that finds one written anew tells it by the chat's summary, on which an app reads the record whole. One left
+// empty is told with its first line.
 struct LkModel {
   r : LookRig
   mut now : Int64
   mut step : Int
   mut slow : Int
   mut written : Int64
-  // The longest it ever was, and the longest any stream knew it to be since someone has it open.
+  // How often it was written anew: what a read says of it as when it was.
+  mut writing : Int64
+  // The longest it ever was.
   mut longest : Int64
-  mut most : Int64
   mut looked : Int64
   // The last step or opening, and the last look overtaken.
   mut since : Int64
   mut again : Int64
-  // By stream: how long it knows the record to be, -1 with the chat not open.
+  // By stream: how long it knows the record to be, -1 with the chat not open, and of which writing.
   knows : Array[Int64]
-  // The reads under way: when each is answered, the version it was asked for, what it saw.
-  reads : Array[(Int64, Int64, Int64)]
+  of : Array[Int64]
+  // The reads under way: when each is answered, the version it was asked for, how long the record was and of which writing.
+  reads : Array[(Int64, Int64, Int64, Int64)]
   mut failed : Option[prop::PropFailure]
 }
 
@@ -491,37 +560,55 @@ fn LkModel::at_work(self : LkModel) -> Bool { self.r.owner.active.contains("home
 fn LkModel::is_open(self : LkModel) -> Bool { self.knows[1] >= 0L || self.knows[2] >= 0L || self.knows[3] >= 0L }
 
 fn LkModel::all_know(self : LkModel, id : String) -> Unit {
-  if self.written < self.most { return }
-  for v in 1..=3 { self.must(self.knows[v] < 0L || self.knows[v] == self.written, id, "stream " + v.to_string() + " knows " + self.knows[v].to_string() + " of " + self.written.to_string()) }
+  if self.written == 0L { return }
+  for v in 1..=3 {
+    self.must(self.knows[v] < 0L || (self.knows[v] == self.written && self.of[v] == self.writing), id, "stream " + v.to_string() + " knows " + self.knows[v].to_string() + " of writing " + self.of[v].to_string() + ", not " + self.written.to_string() + " of " + self.writing.to_string())
+  }
 }
 
-fn LkModel::knows_now(self : LkModel, v : Int, n : Int64) -> Unit {
+fn LkModel::knows_now(self : LkModel, v : Int, n : Int64, writing : Int64) -> Unit {
   self.knows[v] = n
-  if n > self.most { self.most = n }
+  self.of[v] = writing
 }
 
 fn LkModel::hear(self : LkModel) -> Unit {
+  let writing = self.r.lengths.anew.get("home").unwrap_or(0L)
   for line in self.r.told() {
     let at = line.split(":")
     let n = base_codec::parse_int64_str(at[1]).unwrap_or(-1L)
     for token in at[0].split(",") {
       let v = base_codec::parse_int64_str(token).unwrap_or(0L).to_int()
       self.must(self.knows[v] >= 0L, "told", "closed, stream " + token + " is told")
-      self.must(n <= self.longest && n >= self.knows[v], "told", "stream " + token + " is told " + n.to_string() + ", knows " + self.knows[v].to_string() + " of " + self.written.to_string())
-      if self.knows[v] >= 0L { self.knows_now(v, n) }
+      self.must(n <= self.longest && (n >= self.knows[v] || writing > self.of[v]), "told", "stream " + token + " is told " + n.to_string() + ", knows " + self.knows[v].to_string() + " of " + self.written.to_string())
+      if self.knows[v] >= 0L { self.knows_now(v, n, writing) }
     }
   }
 }
 
+// The station heard of another writing than `before`: the chat's summary says it, and how long that one is.
+fn LkModel::said_anew(self : LkModel, before : Int64) -> Unit {
+  let writing = self.r.lengths.anew.get("home").unwrap_or(0L)
+  if writing <= before { return }
+  let (n, said) = self.r.kept()
+  self.must(said == writing, "told", "the summary says writing " + said.to_string() + ", not " + writing.to_string())
+  for v in 1..=3 {
+    if self.knows[v] >= 0L { self.knows_now(v, n, writing) }
+  }
+}
+
 fn LkModel::read_asked(self : LkModel) -> Unit {
-  self.reads.push((self.now + self.slow.to_int64(), self.r.version(), self.written))
+  self.reads.push((self.now + self.slow.to_int64(), self.r.version(), self.written, self.writing))
 }
 
 fn LkModel::read_answered(self : LkModel) -> Unit {
   while self.reads.length() > 0 && self.reads[0].0 <= self.now {
-    let (_, version, n) = self.reads.remove(0)
-    if !self.r.lengths.apply_read(self.r.ev.db, "home", version, n, self.now) { self.again = self.now }
+    let (_, version, n, writing) = self.reads.remove(0)
+    let before = self.r.lengths.anew.get("home").unwrap_or(0L)
+    if !self.r.lengths.apply_read(self.r.ev.db, "home", version, n, self.now, anew=writing) { self.again = self.now }
     self.hear()
+    self.said_anew(before)
+    // (one too late to count that is the first to say it was written anew: read once more, no look)
+    if self.r.asked().length() > 0 { self.read_asked() }
   }
 }
 
@@ -544,7 +631,6 @@ fn LkModel::round(self : LkModel) -> Unit {
   }
   if !self.is_open() {
     self.must(lengths.looks.chats.length() == 0, "for_someone", "kept for nobody")
-    self.most = 0L
   }
 }
 
@@ -575,10 +661,14 @@ fn LkModel::take(self : LkModel, c : LkCmd) -> Unit {
       self.written = self.written + 1L
       if self.written > self.longest { self.longest = self.written }
     }
-    LkAnew(by) => if self.at_work() { self.written = if self.written > by.to_int64() { self.written - by.to_int64() } else { 0L } }
+    LkAnew(by) => if self.at_work() {
+      self.writing = self.writing + 1L
+      self.written = if self.written > by.to_int64() { self.written - by.to_int64() } else { 0L }
+      if self.written > self.longest { self.longest = self.written }
+    }
     LkOpen(v) => if self.knows[v] < 0L {
       r.open(v.to_int64())
-      self.knows[v] = 0L
+      self.knows_now(v, 0L, 0L)
       self.since = self.now
     }
     LkClose(v) => if self.knows[v] >= 0L {
@@ -586,8 +676,10 @@ fn LkModel::take(self : LkModel, c : LkCmd) -> Unit {
       self.knows[v] = -1L
     }
     LkRead(v) => if self.knows[v] >= 0L {
-      r.lengths.note(r.ev.db, "home", self.written, self.now)
-      self.knows_now(v, self.written)
+      let before = r.lengths.anew.get("home").unwrap_or(0L)
+      r.lengths.note(r.ev.db, "home", self.written, self.now, anew=self.writing)
+      self.said_anew(before)
+      self.knows_now(v, self.written, self.writing)
     }
     LkStart => if !self.at_work() { r.owner.active_put("home", r2_make_run("cc1", "turn" + self.step.to_string(), ["cc1"])) }
     LkEnd => if self.at_work() {
@@ -608,7 +700,7 @@ fn LkModel::take(self : LkModel, c : LkCmd) -> Unit {
 
 fn lk_run(cmds : Array[LkCmd], counted : Bool) -> Option[prop::PropFailure] {
   let r = lk_rig("any", counted~)
-  let m = LkModel::{ r, now: 1000L, step: 0, slow: 0, written: 3L, longest: 3L, most: 0L, looked: -1000L, since: -100000L, again: -100000L, knows: [-1L, -1L, -1L, -1L], reads: [], failed: None }
+  let m = LkModel::{ r, now: 1000L, step: 0, slow: 0, written: 3L, writing: 0L, longest: 3L, looked: -1000L, since: -100000L, again: -100000L, knows: [-1L, -1L, -1L, -1L], of: [0L, 0L, 0L, 0L], reads: [], failed: None }
   for i in 0..<cmds.length() {
     m.step = i
     m.take(cmds[i])
@@ -630,4 +722,81 @@ test "transcript looks: whatever happens to a chat in whatever order, looks stay
   for counted in [true, false] {
     prop::check_commands("transcript_looks", prop::config(20), lk_gen, fn(cmds) { lk_run(cmds, counted) }, lk_cmd_show, simplify=Some(lk_simplify))
   }
+}
+
+test "transcript looks: shorter post-rewrite updates emit timeline_anew so older apps never truncate, and >= old high-water emits timeline with anew" (w : World) {
+  station_sys::set_world(w)
+  let r = lk_rig("anew-compat")
+  r.open(1L)
+  let _ = r.round(1000L)
+  r.answer(9L, 1001L)
+  let ev0 = r.told_raw()
+  ds_must(ev0.length() == 1 && field(ev0[0], "type") == "timeline" && num_of_j(ev0[0], "start") == 9L && base_codec::json_get(ev0[0], "anew") is None, "initial legacy timeline: " + ev0.length().to_string())
+  // Rewrite shorter (9 -> 2): first answer notifies summary, no live event.
+  r.answer(2L, 1200L, anew=500L)
+  ds_must(r.told_raw().length() == 0, "first rewrite read uses summary alone")
+  // Growth below old high-water 9 (2 -> 3) emits `timeline_anew` with `anew: 500`.
+  r.answer(3L, 1500L, anew=500L)
+  let ev1 = r.told_raw()
+  ds_must(ev1.length() == 1 && field(ev1[0], "type") == "timeline_anew" && num_of_j(ev1[0], "start") == 3L && num_of_j(ev1[0], "anew") == 500L, "shorter post-rewrite uses timeline_anew")
+  // Reaching/passing old high-water 9 (3 -> 10) resumes `timeline` with `anew: 500`.
+  r.answer(10L, 1800L, anew=500L)
+  let ev2 = r.told_raw()
+  ds_must(ev2.length() == 1 && field(ev2[0], "type") == "timeline" && num_of_j(ev2[0], "start") == 10L && num_of_j(ev2[0], "anew") == 500L, "past old high-water uses timeline with anew")
+  r.close()
+}
+
+test "transcript looks: high-water floor survives full disconnect/reconnect and stays bounded" (w : World) {
+  station_sys::set_world(w)
+  // 1. 9 -> 2 (anew=500) -> all subscribers disconnect -> reconnect must still emit timeline_anew, never legacy timeline start=2.
+  let r = lk_rig("anew-reconnect")
+  r.open(1L)
+  let _ = r.round(1000L)
+  r.answer(9L, 1001L)
+  let _ = r.told_raw()
+  r.answer(2L, 1200L, anew=500L)
+  let _ = r.told_raw()
+  // Last subscriber disconnects; active chats map clears, floor survives.
+  r.ev.gone(1L)
+  let _ = r.round(1300L)
+  ds_must(r.lengths.looks.chats.length() == 0, "closed chat removed from active chats")
+  // Reconnect at length 2 (still below old high-water 9).
+  r.open(2L)
+  let _ = r.round(1400L)
+  r.answer(2L, 1401L, anew=500L)
+  let ev = r.told_raw()
+  ds_must(ev.length() == 1 && field(ev[0], "type") == "timeline_anew" && num_of_j(ev[0], "start") == 2L && num_of_j(ev[0], "anew") == 500L, "reconnect after 9->2 must emit timeline_anew, not legacy timeline")
+  r.close()
+
+  // 2. 9 -> all disconnect -> rewrite 9->2 while closed -> reconnect also emits timeline_anew.
+  let r2 = lk_rig("anew-while-closed")
+  r2.open(1L)
+  let _ = r2.round(1000L)
+  r2.answer(9L, 1001L)
+  let _ = r2.told_raw()
+  r2.ev.gone(1L)
+  let _ = r2.round(1100L)
+  ds_must(r2.lengths.looks.chats.length() == 0, "closed before rewrite")
+  r2.answer(2L, 1200L, anew=600L)
+  ds_must(r2.lengths.looks.chats.length() == 0, "rewrite while closed does not recreate active chat")
+  r2.open(2L)
+  let _ = r2.round(1300L)
+  r2.answer(2L, 1301L, anew=600L)
+  let ev2 = r2.told_raw()
+  ds_must(ev2.length() == 1 && field(ev2[0], "type") == "timeline_anew" && num_of_j(ev2[0], "start") == 2L && num_of_j(ev2[0], "anew") == 600L, "rewrite while closed preserves floor across reconnect")
+  r2.close()
+
+  // 3. Floor map stays strictly bounded at LOOKS_FLOOR_CAP and retains short-anew entries ahead of ordinary chats.
+  let looks = TranscriptLooks::new()
+  let _ = looks.grew_for("short-chat", 9L, 0L)
+  looks.written_anew("short-chat", 500L)
+  let _ = looks.grew_for("short-chat", 2L, 500L)
+  let _ = looks.take(1000L, fn(_) { false }, fn(_) { false })
+  for i in 0..<(LOOKS_FLOOR_CAP + 40) {
+    let k = "ordinary-" + i.to_string()
+    let _ = looks.grew_for(k, 5L, 0L)
+    let _ = looks.take(2000L + i.to_int64(), fn(_) { false }, fn(_) { false })
+  }
+  ds_must(looks.floors.length() == LOOKS_FLOOR_CAP, "floors strictly capped at " + LOOKS_FLOOR_CAP.to_string() + ", got " + looks.floors.length().to_string())
+  ds_must(looks.floors.contains("short-chat"), "short-anew entry prioritized over ordinary closed chats")
 }

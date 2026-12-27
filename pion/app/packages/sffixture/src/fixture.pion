@@ -748,6 +748,44 @@ fn with_lineage_long(v : Option[codec::Json]) -> Option[codec::Json] {
 }
 
 ///|
+/// Led child chat with direct parent `s-c6` (chat-subchat-siblings): paired with `with_subchat_siblings_parent`
+/// so `s-c1` sits at position 2 / 4 among unarchived led siblings (`s-c2`, `s-c1`, `s-c3`, `s-c4`).
+fn with_subchat_siblings_child(v : Option[codec::Json]) -> Option[codec::Json] {
+  match v {
+    Some(codec::Json::Object(m)) => {
+      let m = m.copy()
+      let parent : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c6")), ("title", codec::Json::String("根规划")), ("text", codec::Json::String("由「根规划」创建")), ("led", codec::Json::True)]))
+      m.set("opener", parent)
+      m.set("openers", codec::Json::Array([parent]))
+      Some(codec::Json::Object(m))
+    }
+    other => other
+  }
+}
+
+///|
+/// Direct parent `s-c6` for `chat-subchat-siblings`: 4 unarchived led sub-chats (`s-c2`, `s-c1`, `s-c3`, `s-c4`),
+/// 1 archived led sub-chat (`s-c12`), and 1 non-led chat (`s-c9`).
+fn with_subchat_siblings_parent(v : Option[codec::Json]) -> Option[codec::Json] {
+  match v {
+    Some(codec::Json::Object(m)) => {
+      let m = m.copy()
+      m.set("opened", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c2")), ("title", codec::Json::String("安卓构建与冒烟测试")), ("mark", codec::Json::String("run")), ("stateText", codec::Json::String("正在运行端到端用例")), ("led", codec::Json::True)])),
+        codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c1")), ("title", codec::Json::String("整理发布清单")), ("mark", codec::Json::String("run")), ("stateText", codec::Json::String("正在整理变更日志")), ("led", codec::Json::True)])),
+        codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c3")), ("title", codec::Json::String("夜里的构建又失败了")), ("mark", codec::Json::String("block")), ("stateLead", codec::Json::String("need")), ("stateText", codec::Json::String("要你帮忙：测试机的磁盘满了")), ("led", codec::Json::True)])),
+        codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c4")), ("title", codec::Json::String("给设置页加一个深色模式开关")), ("stateLead", codec::Json::String("done")), ("stateText", codec::Json::String("已完成")), ("led", codec::Json::True)])),
+        codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c12")), ("title", codec::Json::String("旧版引导页的截图")), ("archived", codec::Json::True), ("led", codec::Json::True)])),
+        codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c9")), ("title", codec::Json::String("给产品评审建的独立讨论")), ("led", codec::Json::False)])),
+      ]))
+      m.set("openedText", codec::Json::String("创建了 6 个对话"))
+      Some(codec::Json::Object(m))
+    }
+    other => other
+  }
+}
+
+///|
 /// 3-level led ancestor chain plus 2 led sub-chats (chat-lineage): exercises multi-level breadcrumb + sub-chats entry.
 fn with_lineage(v : Option[codec::Json]) -> Option[codec::Json] {
   match v {
@@ -1541,6 +1579,10 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
       Some(j) => Some(with_chat_screens(j, true))
       Option::None => Option::None
     })
+    "chat" if f.mode == "chat-subchat-siblings" && params.get("session") is Some(codec::Json::String("s-c6")) =>
+    fixture_with_tabs(f, params, with_subchat_siblings_parent(value))
+    "chat" if f.mode == "chat-subchat-siblings" && (match params.get("session") { Some(codec::Json::String(s)) => s == "s-c1" || s == "s-c2" || s == "s-c3" || s == "s-c4" || s == "s-c12", _ => false }) =>
+    fixture_with_tabs(f, params, with_subchat_siblings_child(value))
     "chat" if f.mode == "chat-lineage-long" && params.get("session") is Some(codec::Json::String("s-c1")) =>
     fixture_with_tabs(f, params, with_lineage_long(value))
     "chat" if f.mode == "chat-lineage" && params.get("session") is Some(codec::Json::String("s-c1")) =>

@@ -224,8 +224,8 @@ pub enum Request {
   LetterFiled(LetterFiled)
   // A local chat_create's files copied off-actor (letter_files.pion), its chat to commit.
   ChatCreateFiled(ChatCreateFiled)
-  // Off-actor transcript chain length read completed (transcript_lengths.pion): (session, version, length).
-  TranscriptLengthRead(String, Int64, Int64)
+  // Off-actor transcript chain length read completed (transcript_lengths.pion): (session, version, length, written anew at).
+  TranscriptLengthRead(String, Int64, Int64, Int64)
   // A new session's tier asked of a decision model (model_tiers.pion): put on it, and let go.
   TierDecided(TierDecided)
   // A runner that holds a session's messages unread asked to end (written_held.pion): (session, runner, whether it is over).
@@ -343,8 +343,9 @@ pub enum Request {
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)
   SharedOfRead(SharedOfDone)
-  // A session's timeline read on the members' read lane: its end, for the transcript lengths (`LaneAfter::Timeline`).
-  TimelineEnd(String, Int64)
+  // A session's timeline read on the members' read lane: its end and when it was last written anew (0: never), for the
+  // transcript lengths (`LaneAfter::Timeline`).
+  TimelineEnd(String, Int64, Int64)
   SessionsOfRead(SessionsOfDone)
   LiveEvent(String, String)
   // Pieces of one text of a live step put together while they waited (live_line.pion).

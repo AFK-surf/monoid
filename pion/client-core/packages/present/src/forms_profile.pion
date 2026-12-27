@@ -765,11 +765,10 @@ pub fn fm_profile_view(d : FormProfile, overview : base_codec::Json, manages : B
         let args_err = if show_cmd && cmd_trimmed == "" && fm_acp_split_args(draft.acp_args).length() > 0 {
           Some(i18n::tr(lang, "core-views.flow.runtime_plugin_args_without_command"))
         } else { None }
-        let cmd_ok = if need_cmd {
+        // (one that may be left out is left out by nothing in its field: breaks alone are no command and no absence)
+        let cmd_ok = if need_cmd || (show_cmd && cmd_trimmed != "") {
           fm_acp_cmd_valid(draft.acp_command)
-        } else if show_cmd && cmd_trimmed != "" {
-          fm_acp_cmd_valid(draft.acp_command)
-        } else { true }
+        } else { !show_cmd || core_bus::acp_command_one_line(draft.acp_command) }
         let err = match draft.error {
           Some(e) => Some(e)
           None => match args_err {
@@ -826,7 +825,7 @@ pub fn fm_profile_view(d : FormProfile, overview : base_codec::Json, manages : B
         }
       }
       let cmd_ok = if cmd_trimmed == "" {
-        has_http_ep && args.length() == 0
+        has_http_ep && args.length() == 0 && core_bus::acp_command_one_line(draft.acp_command)
       } else {
         fm_acp_cmd_valid(draft.acp_command)
       }

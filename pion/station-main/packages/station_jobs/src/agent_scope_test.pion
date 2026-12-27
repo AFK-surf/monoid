@@ -26,6 +26,13 @@ struct ScopeWorld {
   run_kind : Array[Bool]
   // the cgroups the probe's shell does not say it got to
   not_at : Array[String]
+  // simulated MemTotal and SwapTotal (bytes)
+  total : Array[Int64]
+  swap : Array[Int64]
+  // whether the simulated host rejects -p MemoryMax= or omits memory delegation
+  mem_run_fails : Array[Bool]
+  mem_undelegated : Array[Bool]
+  mem_mismatch : Array[String]
 }
 
 fn scope_world() -> ScopeWorld {
@@ -63,7 +70,21 @@ fn scope_world() -> ScopeWorld {
     asked: [],
     run_kind: [false, false],
     not_at: [],
+    total: [30226628608L],
+    swap: [0L],
+    mem_run_fails: [false],
+    mem_undelegated: [false],
+    mem_mismatch: [""],
   }
+}
+
+fn prop_value_of(argv : Array[String], prefix : String) -> Option[String] {
+  for a in argv {
+    if station_common::str_has_prefix(a, prefix) {
+      return Some(station_common::slice_bytes_str(a.to_bytes(), prefix.length(), a.to_bytes().length()))
+    }
+  }
+  None
 }
 
 fn probe_said_of(w : ScopeWorld, argv : Array[String]) -> String {
@@ -74,8 +95,25 @@ fn probe_said_of(w : ScopeWorld, argv : Array[String]) -> String {
   for p in chain_of(w.probe_path[0]) {
     if !w.not_at.contains(p) { sb.write_string("at\t" + p + "\n") }
   }
+  let own_max_key = w.probe_path[0] + "\tmemory.max"
+  let own_high_key = w.probe_path[0] + "\tmemory.high"
+  let asked_max = prop_value_of(argv, "MemoryMax=")
+  let asked_high = prop_value_of(argv, "MemoryHigh=")
   for k in w.probe.keys() {
-    sb.write_string(k + "\t" + w.probe[k] + "\n")
+    let mut cell = w.probe[k]
+    if cell != "?" && k == own_max_key && !w.mem_undelegated[0] {
+      match asked_max {
+        Some(m) => cell = if w.mem_mismatch[0] != "" { w.mem_mismatch[0] } else { m }
+        None => ()
+      }
+    }
+    if cell != "?" && k == own_high_key && !w.mem_undelegated[0] {
+      match asked_high {
+        Some(h) => cell = h
+        None => ()
+      }
+    }
+    sb.write_string(k + "\t" + cell + "\n")
   }
   sb.to_string()
 }
@@ -90,6 +128,7 @@ fn scope_world_io(w : ScopeWorld) -> AgentScopeIo {
       if argv[0] == w.run_fails[0] { return Err("Failed to connect to user scope bus via local transport\nmore") }
       if argv[0] == "/usr/bin/systemd-run" {
         if w.run_kind[0] && argv.contains("--expand-environment=no") { return Err("systemd-run: unrecognized option '--expand-environment=no'") }
+        if w.mem_run_fails[0] && prop_value_of(argv, "MemoryMax=") is Some(_) { return Err("Unknown assignment: MemoryMax=7556628480") }
         return Ok(probe_said_of(w, argv))
       }
       if argv.contains("DefaultTasksMax") { return Ok(w.default_tasks[0] + "\n") }
@@ -111,6 +150,8 @@ fn scope_world_io(w : ScopeWorld) -> AgentScopeIo {
         None => Ok(None)
       }
     },
+    total: fn() -> Int64 { w.total[0] },
+    swap_bytes: fn() -> Int64 { w.swap[0] },
   }
 }
 
@@ -128,12 +169,16 @@ fn expect_why(w : ScopeWorld, starts : String) -> Unit {
   if !station_common::str_has_prefix(said, starts) { panic("want \"" + starts + "\", got \"" + said + "\"") }
 }
 
-test "agent scope: a pool machine's layout is moved, its station's pids.max the manager's default" {
+test "agent scope: a pool machine's layout is moved with per-scope MemoryMax, no MemoryHigh without swap" {
   let w = scope_world()
   let p = probe_agent_scope(scope_world_io(w))
-  if p.systemd_run != Some("/usr/bin/systemd-run") || p.why != "" || !p.keep_words { panic("not moved: " + p.why) }
+  if p.systemd_run != Some("/usr/bin/systemd-run") || p.why != "" || !p.keep_words || p.memory_why != "" { panic("not moved: " + p.why + " / " + p.memory_why) }
+  match p.limits {
+    Some(l) => if l.max != 7556628480L || l.high is Some(_) { panic("want 7556628480 without high, got " + l.max.to_string()) }
+    None => panic("want per-scope MemoryMax")
+  }
   let probe = w.asked[0]
-  if probe[probe.length() - 3] != AGENT_SCOPE_PROBE_SCRIPT || probe[probe.length() - 2] != "_" || probe[probe.length() - 1] != AGENT_SCOPE_PROBE_WORD || !probe.contains("--expand-environment=no") || !probe.contains("--slice=stillfail-agents.slice") || !probe.contains("OOMPolicy=continue") {
+  if probe[probe.length() - 3] != AGENT_SCOPE_PROBE_SCRIPT || probe[probe.length() - 2] != "_" || probe[probe.length() - 1] != AGENT_SCOPE_PROBE_WORD || !probe.contains("--expand-environment=no") || !probe.contains("--slice=stillfail-agents.slice") || !probe.contains("MemoryMax=7556628480") || probe.join(" ").contains("MemoryHigh=") || !probe.contains("OOMPolicy=continue") {
     panic(probe.join(" "))
   }
   if w.asked[1].join(" ") != "/usr/bin/systemctl --user show -p KillMode -p ControlGroup stillfail-station.service" { panic(w.asked[1].join(" ")) }
@@ -328,4 +373,114 @@ test "agent scope: a unit named as the station's cgroup but holding another cgro
   let w3 = scope_world()
   w3.control_group[0] = um_station() + "/"
   if why(w3) != "" { panic("a trailing slash is the same cgroup: " + why(w3)) }
+}
+
+test "agent scope: memory limit formula, swap-gated MemoryHigh, and env overrides" {
+  let gib : Int64 = 1073741824L
+  // 2, 4, 6, 8, 16, 26.182 (eqk7e8), 28.151 (m8vtd9), 32, 64 GiB
+  let cases : Array[(Int64, Int64)] = [
+    (gib * 2L, gib),
+    (gib * 4L, gib),
+    (gib * 6L, gib * 2L),
+    (gib * 8L, gib * 2L),
+    (gib * 16L, gib * 4L),
+    (28112695296L, 7028146176L),
+    (30226628608L, 7556628480L),
+    (gib * 32L, gib * 8L),
+    (gib * 64L, gib * 8L),
+  ]
+  for c in cases {
+    match agent_memory_limits(c.0, "", 0L) {
+      Some(l) => if l.max != c.1 || l.high is Some(_) { panic("total=" + c.0.to_string() + " got " + l.max.to_string()) }
+      None => panic("none for total=" + c.0.to_string())
+    }
+  }
+  if agent_memory_limits(0L, "", 0L) is Some(_) { panic("total=0 must disable default") }
+  if agent_memory_limits(gib * 16L, "0", gib * 8L) is Some(_) { panic("0 disables") }
+  if agent_memory_limits(gib * 16L, " 0\n", 0L) is Some(_) { panic("trimmed 0 disables") }
+  match agent_memory_limits(gib * 16L, "268435456", gib * 8L) {
+    Some(l) => if l.max != 268435456L || l.high != Some(limit_aligned(268435456L * 85L / 100L)) { panic("override with swap") }
+    None => panic("override")
+  }
+  match agent_memory_limits(gib * 16L, "268435456", 0L) {
+    Some(l) => if l.max != 268435456L || l.high is Some(_) { panic("override without swap") }
+    None => panic("override no swap")
+  }
+  match agent_memory_limits(gib * 16L, "bad", 0L) {
+    Some(l) => if l.max != gib * 4L { panic("invalid falls back to formula") }
+    None => panic("invalid")
+  }
+  // With swap covering max - high, MemoryHigh is emitted and verified in argv.
+  let ws = scope_world()
+  ws.swap[0] = gib * 8L
+  let ps = probe_agent_scope(scope_world_io(ws))
+  let want_high = limit_aligned(7556628480L * 85L / 100L)
+  match ps.limits {
+    Some(l) => if l.max != 7556628480L || l.high != Some(want_high) { panic("swap high") }
+    None => panic("swap limits")
+  }
+  if !ws.asked[0].contains("MemoryHigh=" + want_high.to_string()) { panic(ws.asked[0].join(" ")) }
+}
+
+test "agent scope: graceful fallback without MemoryMax on env=0, missing MemTotal, undelegated memory, or mismatch" {
+  let off = scope_world()
+  off.env.set(AGENT_SCOPE_MEMORY_ENV, "0")
+  let p_off = probe_agent_scope(scope_world_io(off))
+  if p_off.systemd_run is None || p_off.limits is Some(_) || p_off.memory_why != "STILLFAIL_AGENT_MEMORY_LIMIT_BYTES=0" { panic("env=0: " + p_off.why + " / " + p_off.memory_why) }
+  if off.asked[0].join(" ").contains("MemoryMax=") { panic("env=0 must not pass MemoryMax") }
+
+  let zero = scope_world()
+  zero.total[0] = 0L
+  let p_zero = probe_agent_scope(scope_world_io(zero))
+  if p_zero.systemd_run is None || p_zero.limits is Some(_) || p_zero.memory_why != "MemTotal not read" { panic("total=0: " + p_zero.memory_why) }
+
+  let und = scope_world()
+  und.mem_undelegated[0] = true
+  let p_und = probe_agent_scope(scope_world_io(und))
+  if p_und.systemd_run is None || p_und.limits is Some(_) || p_und.memory_why != "memory controller not delegated (memory.max max)" { panic("undelegated: " + p_und.why + " / " + p_und.memory_why) }
+
+  let mis = scope_world()
+  mis.mem_mismatch[0] = "1073741824"
+  let p_mis = probe_agent_scope(scope_world_io(mis))
+  if p_mis.systemd_run is None || p_mis.limits is Some(_) || p_mis.memory_why != "scope memory.max not as set (1073741824)" { panic("mismatch: " + p_mis.why + " / " + p_mis.memory_why) }
+
+  let rej = scope_world()
+  rej.mem_run_fails[0] = true
+  let p_rej = probe_agent_scope(scope_world_io(rej))
+  if p_rej.systemd_run is None || p_rej.limits is Some(_) || !station_common::str_has_prefix(p_rej.memory_why, "no memory-limited scope:") { panic("run fails: " + p_rej.why + " / " + p_rej.memory_why) }
+
+  // External unreadable memory.max still refuses agentCgroup (does not degrade silently).
+  let unread = scope_world()
+  unread.probe.set(um_scope() + "\tmemory.max", "?")
+  expect_why(unread, "memory.max on " + um_scope() + " does not read")
+
+  // External memory.high without swap still refuses agentCgroup (does not degrade silently).
+  let ext_high = scope_world()
+  ext_high.probe.set(um_scope() + "\tmemory.high", "1073741824")
+  expect_why(ext_high, "memory.high 1073741824 on " + um_scope())
+
+  // systemd < 254 (no --expand-environment=no) keeps per-scope MemoryMax when words are intact.
+  let old_mem = scope_world()
+  old_mem.run_kind[0] = true
+  let p_old = probe_agent_scope(scope_world_io(old_mem))
+  if p_old.systemd_run != Some("/usr/bin/systemd-run") || p_old.keep_words || p_old.limits is None {
+    panic("old systemd with memory: " + p_old.why + " / " + p_old.memory_why)
+  }
+
+  // Agent scoped argv with explicit limits keeps OOMPolicy=continue and omits MemoryHigh when None.
+  let lim = JobMemoryLimits::{ max: 268435456L, high: None }
+  let argv = agent_scoped_argv("/usr/bin/systemd-run", true, "/m", [], None, ["/bin/x"], limits=Some(lim))
+  if !argv.contains("MemoryMax=268435456") || argv.join(" ").contains("MemoryHigh=") || !argv.contains("OOMPolicy=continue") {
+    panic(argv.join(" "))
+  }
+  let argv_h = agent_scoped_argv("/usr/bin/systemd-run", true, "/m", [], None, ["/bin/x"], limits=Some(JobMemoryLimits::{ max: 268435456L, high: Some(228065280L) }))
+  if !argv_h.contains("MemoryMax=268435456") || !argv_h.contains("MemoryHigh=228065280") || !argv_h.contains("OOMPolicy=continue") {
+    panic(argv_h.join(" "))
+  }
+  // Tiny non-zero override (< 64 KiB) rejected by limit_kept degrades cleanly.
+  let tiny = scope_world()
+  tiny.env.set(AGENT_SCOPE_MEMORY_ENV, "1024")
+  tiny.mem_mismatch[0] = "0"
+  let p_tiny = probe_agent_scope(scope_world_io(tiny))
+  if p_tiny.systemd_run is None || p_tiny.limits is Some(_) || p_tiny.memory_why != "scope memory.max not as set (0)" { panic("tiny: " + p_tiny.memory_why) }
 }

@@ -1635,8 +1635,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(SharedOfRead(done)) => remoting.shared_events_done(done,fn(v : host_mesh::Viewer) -> Option[String] { match overview_for(Some(v)) { Ready(ov) => Some(base_codec::json_stringify(ov)); NotReady | Err(_) => None } })
               Some(SessionsOfRead(done)) => remoting.events.sessions_read_done(done)
-              Some(TimelineEnd(key, n)) => {
-                lengths.note(db, key, n, owner.mono_ms(), w=Some(w))
+              Some(TimelineEnd(key, n, anew)) => {
+                lengths.note(db, key, n, owner.mono_ms(), w=Some(w), anew=anew)
                 note_timeline_end_taken(owner.data)
               }
               Some(live) if is_live_step(live) => take_live_steps(box, live, fn(session : String, payload : String) -> Unit {
@@ -2329,7 +2329,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(LetterFiled(filed)) => { letter_filed(w,db,filed,data=owner.data,on_rows=owner_rows_sink(owner)); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               Some(ChatCreateFiled(filed)) => { if chat_create_filed(w,db,owner,filed) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
-              Some(TranscriptLengthRead(session, ver, n)) => { let _ = lengths.apply_read(db, session, ver, n, owner.mono_ms(), w=Some(w)) }
+              Some(TranscriptLengthRead(session, ver, n, anew)) => { let _ = lengths.apply_read(db, session, ver, n, owner.mono_ms(), w=Some(w), anew=anew) }
               Some(RuntimeId(key,turn,id)) => match owner.active.get(key) { Some(r) if r.turn==turn => { runtime_session_opened(db, engine, owner, key, id, r.profile, owner.wall_ms(w)); garden_mark_session(garden_chat, key) }; _ => () }
               Some(RuntimeMode(key,turn,has_mcp)) => match owner.active.get(key) { Some(r) if r.turn==turn => note_runtime_mode(owner, key, turn, has_mcp); _ => () }
               Some(RuntimeAnswer(key,turn,text)) => match owner.active.get(key) { Some(r) if r.turn==turn => note_runtime_answer(owner, key, turn, text); _ => () }
