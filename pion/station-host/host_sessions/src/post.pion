@@ -35,7 +35,6 @@ fn apply_state_write_post_commit(
   // by it, and any other state is told as the turn ends)
   // A post saying no state (`kind` "") leaves `turns.declared` as it was, and the wait kept with it.
   if kind != "" {
-    owner.failover.owed_acks.said(key, turn_id)
     let left = match owner.waited.get(key) { Some(t) => t == turn_id; None => false }
     if kind == "waiting" { owner.waited.set(key, turn_id) } else { let _ = owner.waited.remove(key) }
     if kind == "waiting" || left { told_session(owner, key) }

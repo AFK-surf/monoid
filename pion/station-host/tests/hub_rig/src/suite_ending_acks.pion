@@ -1,0 +1,45 @@
+import "base_codec"
+import "host_sessions"
+import "sql_db"
+
+// The actor's own loop takes an end it kept (host_sessions owed_acks.pion `kept_ends_due`): its store was locked as the
+// agent was heard to have a message and as its turn ended. Let go of, the turn is over and the message is given once.
+fn suite_ending_acks(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    let (key, tid) = rig.open_chat(runtime="claude", title="ending acks")
+    rig_assert(rig.send_message(tid, "first <<T0>>").status == 200, "send first")
+    let t = rig.wait_turn()
+    t.set_runtime_id("ending-acks-1")
+    t.mark_written()
+    rig_assert(rig.send_message(tid, "more <<A>>").status == 200, "send A")
+    steer_one(rig, t, "<<A>>", "A is given")
+    let _ = rig.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("checked"))]))
+    t.mark_written()
+    rig_assert(rig.is_running(key), "written")
+    let other = rig.db()
+    let locked = other.tx(fn(_ : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.mark_read()
+      t.complete()
+      // (the actor waits for the lock first, as long as it ever does)
+      let running : Channel[Bool] = Channel::new(1)
+      rig_assert(rig.box.send(host_sessions::Request::IsSessionRunning(key, running)), "asked")
+      host_sessions::wake()
+      rig_assert(running.recv_timeout(30000L) is Ok(Some(true)), "kept while the store is locked")
+      Ok(())
+    })
+    rig_assert(locked.is_ok(), "locked")
+    other.close()
+    rig_assert(!steer_delivered_at(rig, tid, "<<A>>"), "not noted yet")
+    rig.advance_ms(1000L)
+    // (what it said before it read more is no state it ends in: asked for one, in a turn of its own)
+    let next = rig.wait_turn()
+    rig_assert(next.turn != t.turn && !next.prompt.contains("<<A>>"), "given once: " + next.prompt)
+    rig_assert(steer_delivered_at(rig, tid, "<<A>>"), "noted with the end")
+    next.mark_written()
+    let _ = rig.mcp_ok(next.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("checked"))]))
+    next.complete()
+    rig.wait_idle(key)
+    rig.close()
+  })
+}

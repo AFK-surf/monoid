@@ -2718,9 +2718,10 @@ fn actor_handle_ended_with(
   fail_kind~ : TurnFailKind = TurnFailKind::Other, slack_live~ : Option[(String, String, String, String, SlackLiveAction) -> Unit] = None,
 ) -> Bool {
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return false }
+  // (first: what the turn said before what its agent read is no state it ends in, and an end kept stands as it came)
+  if kept_for_acks(w_opt, db, owner, key, turn, error, fail_kind, now_ms, now_mono_ms) { return false }
   // (as the station stops, an agent gone with the machine is no crash: left to the settling, stop_window.pion)
   if kept_for_settling(db, owner, key, turn, error, fail_kind) { return false }
-  if kept_for_acks(w_opt, db, owner, key, turn, error, fail_kind, now_ms, now_mono_ms) { return false }
   // (a turn that said it waits and a person's afresh stopped keeps what was left of its wait: `afresh_after_end`)
   let mid_left = mid_turn_wait_left(owner, key, turn, now_mono_ms)
   cancel_mid_turn_wait(owner, key)
