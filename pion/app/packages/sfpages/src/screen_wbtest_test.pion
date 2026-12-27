@@ -4689,21 +4689,26 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     r.live()
     let d = r.ui().logs
     let log_calls : Array[(Double, (Result[codec::Json, codec::Json]) -> Unit)] = []
+    let apps_calls : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let kept_call = r.sess().src.call
     let src_with_logs : sfbase::Source = sfbase::Source::{ ..r.sess().src, call: fn(name, params, done) {
       if name == "screen.logs" {
         log_calls.push((settings::number(Some(params), "after"), done))
+      } else if name == "screen.apps" {
+        apps_calls.push(done)
       } else {
         kept_call(name, params, done)
       }
     } }
     let s_logs = ScreenSess::{ ..r.sess(), src: src_with_logs }
-    // Populate old boot state on DebugLogs (plus what a person chose or typed for the device, its apps and existing lines)
+    // Populate old boot state on DebugLogs (plus what a person chose or typed for the device and existing lines)
     d.after = 450.0
     let old_line = DebugLine::{ at: "10:00:00", level: "Default", app: "App", words: "old boot" }
     d.lines.set([old_line])
     d.last_app.set(Some(rs_app("Demo")))
     d.apps.set(Some([rs_app("Demo")]))
+    debug_apps_ask(s_logs, d)
+    d.apps_failed.set("old failure")
     d.link.v = "https://a"
     d.place.v = "31.2, 121.5"
     d.push.v = "到点了"
@@ -4739,8 +4744,10 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     if !(d.buttons_held.is_empty()) { panic(case_ + ": buttons_held cleared") }
     if d.failed.untracked() != "" { panic(case_ + ": why the log failed let go of") }
     if !d.sets.is_empty() || d.sets_doubt { panic(case_ + ": what was asked of how it is set still counted") }
-    // What a person chose or typed, the apps and existing lines preserved
-    if d.last_app.untracked() != Some(rs_app("Demo")) || d.apps.untracked() != Some([rs_app("Demo")]) || (d.link.v, d.place.v, d.push.v) != ("https://a", "31.2, 121.5", "到点了") { panic(case_ + ": its apps, or what was typed for it, gone") }
+    (apps_calls[0])(rs_apps())
+    if d.apps.untracked() is Some(_) || d.apps_failed.untracked() != "" || d.apps_asked.untracked() { panic(case_ + ": the apps on it before, that they are read or why it did not say them, let go of, one said late not taken") }
+    // What a person chose or typed and existing lines preserved
+    if d.last_app.untracked() != Some(rs_app("Demo")) || (d.link.v, d.place.v, d.push.v) != ("https://a", "31.2, 121.5", "到点了") { panic(case_ + ": the app last started again, or what was typed for it, gone") }
     if !(d.shown.untracked() && d.lines.untracked().length() == 1 && d.lines.untracked()[0] == old_line) { panic(case_ + ": user choices and lines kept") }
     // Next log ask starts from after=0
     debug_logs_ask(s_logs, d, fn() { () })

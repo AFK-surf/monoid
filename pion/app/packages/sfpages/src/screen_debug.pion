@@ -851,31 +851,40 @@ fn debug_relaunch(s : ScreenSess, d : DebugLogs, app : DebugApp) -> Unit {
 }
 
 ///|
-/// `app` taken off the device: none of its apps as that is done, and those it has asked for again, whatever came of it.
+/// `app` taken off the device: none of its apps as that is done, nor the one the next 重启 App is for, and those it has
+/// asked for again, whatever came of it.
 fn debug_uninstall(s : ScreenSess, d : DebugLogs, app : DebugApp) -> Unit {
   debug_act(s, d, "screen.uninstall", [("app", codec::Json::String(app.id))], sf::t("web-pages.screen.debug.uninstalled", args=[("name", app.name)]), took=fn(ok) {
-    if ok && d.apps.untracked() is Some(all) { d.has_apps(collections::arr_filter(all, fn(a) { a.id != app.id })) }
+    if ok {
+      if d.apps.untracked() is Some(all) { d.apps.set(Some(collections::arr_filter(all, fn(a) { a.id != app.id }))) }
+      if d.last_app.untracked() is Some(last) && last.id == app.id { d.last_app.set(None) }
+    }
     debug_apps_ask(s, d)
   })
 }
 
 ///|
 /// The device asked for the apps on it (`screen.apps`): the last ask's answer is what it has, whatever comes of one
-/// before it after that. Refused, those known stay.
+/// before it after that. Refused, what it has is not known.
 fn debug_apps_ask(s : ScreenSess, d : DebugLogs) -> Unit {
   if !s.is_active_principal() {
     return
   }
   d.apps_asks += 1
   let at = d.apps_asks
+  d.apps_asked.set(true)
   d.apps_failed.set("")
   debug_ask(s, "screen.apps", debug_params(s, []), fn(r) {
     if at != d.apps_asks { return }
     // (as many rows in the place of a line: the list goes to its height)
     view::transition(fn() {
+      d.apps_asked.set(false)
       match r {
         Ok(v) => d.has_apps(collections::arr_map(settings::items(Some(v), "apps"), fn(a) { DebugApp::{ id: settings::text(Some(a), "id"), name: settings::text(Some(a), "name"), running: settings::flag(Some(a), "running") } }))
-        Err(e) => d.apps_failed.set(settings::text(Some(e), "message"))
+        Err(e) => {
+          d.apps.set(None)
+          d.apps_failed.set(settings::text(Some(e), "message"))
+        }
       }
     })
   })
@@ -956,8 +965,9 @@ struct DebugApp {
 /// answered, whether 录屏 is going with it, and whether its status bar was made tidy here, which it says nothing of;
 /// `sets`: the asks of it or to set it on their way, `sets_doubt` where the device is to be asked again after them
 /// (debug_set_ask); `settings_at`: the windows 调试 shows it in now, one for each. `apps`: the apps on the device as it last
-/// said them (None: not yet), `apps_failed` why it did not, `apps_asks` how often it was asked; `last_app`: the one last
-/// started again here, None while it is not known to be there. `link`, `place`, `push`: what was typed last to be opened,
+/// said them (None: not said since it started), `apps_failed` why it did not, `apps_asks` how often it was asked,
+/// `apps_asked` whether the last of them is on its way; `last_app`: the one last started again here, None while it is not
+/// known to be there. `link`, `place`, `push`: what was typed last to be opened,
 /// to move the device to, to be sent. `said`: what is to be said of what was done (tell); `pages`: the windows with a page
 /// of the device, one for each page.
 struct DebugLogs {
@@ -979,6 +989,7 @@ struct DebugLogs {
   apps : signals::Signal[Option[Array[DebugApp]]]
   apps_failed : signals::Signal[String]
   mut apps_asks : Int
+  apps_asked : signals::Signal[Bool]
   last_app : signals::Signal[Option[DebugApp]]
   link : signals::Ref[String]
   place : signals::Ref[String]
@@ -1043,9 +1054,9 @@ fn DebugLogs::took(self : DebugLogs, answer : codec::Json) -> Unit {
 }
 
 ///|
-/// Drops per-boot device state when a device disconnects and comes back, keeping its apps, what was typed for it and
-/// already displayed log lines. Bumps `device_gen` so in-flight replies from before the reboot cannot restore stale
-/// cursors or settings.
+/// Drops per-boot device state when a device disconnects and comes back, keeping the app last started again, what was
+/// typed for it and already displayed log lines. Bumps `device_gen` and `apps_asks` so in-flight replies from before the
+/// reboot cannot restore stale cursors, settings or apps.
 fn DebugLogs::reset_device(self : DebugLogs) -> Unit {
   self.device_gen += 1
   self.after = 0.0
@@ -1055,6 +1066,10 @@ fn DebugLogs::reset_device(self : DebugLogs) -> Unit {
   self.settings_asked = false
   self.sets.clear()
   self.sets_doubt = false
+  self.apps.set(Option::None)
+  self.apps_failed.set("")
+  self.apps_asks += 1
+  self.apps_asked.set(false)
   self.half_open = false
   self.pose_asked.set(-1)
   self.buttons_held.clear()
@@ -1122,6 +1137,7 @@ fn debug_logs_new() -> DebugLogs {
     apps: signals::signal(Option::None, same=fn(a, b) { a == b }),
     apps_failed: signals::signal("", same=fn(a, b) { a == b }),
     apps_asks: 0,
+    apps_asked: signals::signal(false, same=fn(a, b) { a == b }),
     last_app: signals::signal(Option::None, same=fn(a, b) { a == b }),
     link: signals::ref_new(""),
     place: signals::ref_new(""),

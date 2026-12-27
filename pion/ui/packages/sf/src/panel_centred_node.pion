@@ -117,6 +117,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
         d.reacts(f, fn(next) { view::transition(within=d, fn() { sig.set(next, loc="src/controls/panel_centred_node.pion@ui") }) }, at_start=false)
         _ => ()
       }
+      d.lends(panel_card_lent, d) |> ignore
       d.lends(panel_opens_lent, opens_on) |> ignore
       d.lends(panel_field_lent, field) |> ignore
       let r = look_corner(dialog_r)

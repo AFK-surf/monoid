@@ -1031,6 +1031,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     gate.collect(fn() {
       layer.box(fn(sheet) {
         sheet_box.v = Some(sheet)
+        sheet.lends(panel_card_lent, sheet) |> ignore
         // (how tall it stands, asked as it closes: where it was last placed)
         // (as tall as it is seen at that moment, on its way and rising, where it was drawn: its rise over from then)
         // (bare: no glass for what comes in its place to rise from, so none comes in its place: it rises as ever)

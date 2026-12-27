@@ -41,6 +41,7 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
     // (in a column of its own in the window's middle: its height's way down that column, View::resizes)
     across.box(fn(column) {
       column.box(fn(d) {
+        d.lends(panel_card_lent, d) |> ignore
         d
         .width(.By(fn() { Some(w()) }), loc="src/controls/panel_steps_node.pion@ui")
         .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - panel_centred_room(layer, w()))) }), loc="src/controls/panel_steps_node.pion@ui")

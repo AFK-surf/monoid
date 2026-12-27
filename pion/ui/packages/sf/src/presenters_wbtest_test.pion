@@ -1409,6 +1409,48 @@ test "Small sheet_node: last_presented returns the reused sheet serial after pan
 }
 
 ///|
+test "the card of the panel something is made in, its title on it: a sheet's, or that of one in the middle of the window that goes in steps, one for all its pages; else, beside what opened it or in the middle, each its own; in no panel, itself" {
+  for how in [("a sheet", phone, true, false), ("beside what opened it", desk, true, false), ("in the middle", desk, false, false), ("in the middle, in steps", desk, false, true)] {
+    let (tag, at, beside, steps) = how
+    let cards : Array[view::View] = []
+    let further = fn(v : view::View, _ : () -> Unit) {
+      cards.push(panel_card_of(v))
+      panel_note_node(v, fn() { "What it holds" }, loc="src/controls/presenters_wbtest_test.pion@ui")
+    }
+    let t = presenting_tester(at, fn(opener) {
+      let from = if beside { opener } else { Anchor::Unanchored }
+      panel_nodes("First", from=from, steps=steps, fn(v, close) {
+        cards.push(panel_card_of(v))
+        panel_row_node(v, fn() { "Further in" }, fn() {
+          if steps {
+            panel_go_nodes("Second", further)
+          } else {
+            close()
+            panel_nodes("Second", from=from, further)
+          }
+        }, loc="src/controls/presenters_wbtest_test.pion@ui")
+      })
+    })
+    open_it(t)
+    for title in ["First", "Second"] {
+      if title == "Second" { t.click(.Button, label="Further in") }
+      t.run_for(ui::move_most_ms)
+      // (one in steps read out by its first's title)
+      let (x, y, w, h) = t.get(.Dialog, label=if steps { "First" } else { title }).rect
+      let (cx, cy, cw, ch) = cards[cards.length() - 1].rect()
+      if (cy - y).abs() > 0.5 || cx > x + 0.5 || cx + cw < x + w - 0.5 || cy + ch < y + h - 0.5 {
+        panic("\{tag}, \{title}: \{cw}x\{ch} at \{cx},\{cy}, the panel \{w}x\{h} at \{x},\{y}")
+      }
+    }
+    if cards.length() != 2 || cards[0].same(cards[1]) != (tag == "a sheet" || steps) { panic("\{tag}: \{cards.length()} made, one card \{cards[0].same(cards[1])}") }
+  }
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    root.box(fn(v) { if !panel_card_of(v).same(v) { panic("in no panel: not itself") } }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+  }, loc="src/controls/presenters_wbtest_test.pion:1@ui")
+  t.draw()
+}
+
+///|
 test "Large Menu -> Confirm: inline popover slide, no AsDialog/scrim, Dialog a11y, danger vs non-danger keyboard, Back/Esc/Cmd+., and single-shot execution" {
   let back_label = "common.back"
   let cancel_label = "common.cancel"

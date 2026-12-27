@@ -131,6 +131,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
     gate.collect(fn() {
       layer.box(fn(p) {
         presented_popovers.untracked().set(keyed.serial, p)
+        p.lends(panel_card_lent, p) |> ignore
         anchored_popover_shell_by(p, at.id(), look, side=x.side, along=x.along, offset=p_offset, holds_side=true, concentric_inset=panel_pad, solid_panel=x.solid_panel, host?=p_host)
         // (`fits`: as wide as what it holds is laid out, `w` at most, clamped to window room on narrow screens)
         .width(if x.fits { .Is(Option::None) } else { .By(fn() { Some(dmin(x.w, dmax(0.0, over_room(layer).0 - 16.0))) }) }, loc="src/controls/panel_node.pion@ui")

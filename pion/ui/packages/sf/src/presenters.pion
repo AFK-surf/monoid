@@ -1438,6 +1438,17 @@ pub fn presenting_over_of(v : view::View) -> () -> Bool {
 }
 
 ///|
+/// What a presented panel lends what is made in it: its card.
+let panel_card_lent : view::Lent[view::View] = view::Lent::new()
+
+///|
+/// The card of the panel `v` is made in, its title and its foot on it too: a sheet's (one for all its pages), that of a
+/// panel beside what opened it, a dialog's; `v` itself where it is in none.
+pub fn panel_card_of(v : view::View) -> view::View {
+  v.lent(panel_card_lent).unwrap_or(v)
+}
+
+///|
 /// Whether a presenter still occupies the screen, including its declared exit transition.
 pub fn presenter_visible() -> Bool {
   presented_read(false, fn() {

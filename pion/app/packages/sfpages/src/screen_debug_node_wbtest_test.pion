@@ -155,6 +155,58 @@ fn rs_tap(r : ScreenRig, at : (Double, Double, Double, Double)) -> Unit {
 }
 
 ///|
+/// The middle of `at` pressed in the window of `r` as a hand does it, down for a moment and let go, `after` gone by then.
+fn rs_hand(r : ScreenRig, at : (Double, Double, Double, Double), after : Double) -> Unit {
+  let (x, y) = (at.0 + at.2 / 2.0, at.1 + at.3 / 2.0)
+  r.t.press_at(x, y)
+  r.t.run_for(40.0)
+  r.t.release(x, y)
+  r.t.run_for(after)
+}
+
+///|
+/// One more key about to be pressed in the window of `r`, as a system with a keyboard counts them.
+fn rs_counted(r : ScreenRig) -> Unit {
+  r.t.set_non_mod_key_down_seq(ui::non_mod_key_down_seq() + 1)
+}
+
+///|
+/// Enter, or `key`, pressed in the window of `r` as a hand does it, `after` gone by then.
+fn rs_enter(r : ScreenRig, after : Double, key? : Int) -> Unit {
+  let key = key.unwrap_or(ui::key_enter)
+  rs_counted(r)
+  r.t.key(key)
+  r.t.run_for(40.0)
+  r.t.key_release(key)
+  r.t.run_for(after)
+}
+
+///|
+/// The focus of `r` on the key or row read out as `name`, what it says at its end after it.
+fn rs_focus(r : ScreenRig, name : String) -> Unit {
+  r.t.act_on(rs_key(r, name), .Focus)
+}
+
+///|
+/// The focus of `r` brought by Tab to the key or row read out as `name`, what it says at its end after it: by how many.
+fn rs_tab_to(r : ScreenRig, name : String) -> Int {
+  let on : Array[String] = []
+  for tabs in 0..<60 {
+    match r.t.focused() {
+      Some(o) => {
+        if o.label == name || o.label.starts_with(name + " ") { return tabs }
+        on.push(o.label)
+      }
+      None => ()
+    }
+    rs_counted(r)
+    r.t.tab()
+    r.t.key_release(ui::key_tab)
+  }
+  panic("\{name}: the focus never on it, but on " + on.join("|"))
+}
+
+///|
 /// The words of 调试's `key`.
 fn rs_word(key : String) -> String {
   tr("web-pages.screen.debug." + key)
@@ -193,6 +245,15 @@ fn rs_panel(r : ScreenRig, title : String) -> (Double, Double, Double, Double) {
     Some(s) => s.rect
     None => panic("no panel \{title}, but " + rs_panels(r).join("|"))
   }
+}
+
+///|
+/// Said where the row `last` that ends the sheet `title` of `r` is not as far from its foot as from its sides.
+fn rs_ends(r : ScreenRig, title : String, last : String, tag : String) -> Unit {
+  let (px, py, _, ph) = rs_panel(r, title)
+  let (x, y, _, high) = rs_key(r, last).rect
+  let (side, foot) = (x - px, py + ph - y - high)
+  if (side - foot).abs() > 1.0 { panic("\{tag}, \{title}: \{last} \{foot} over its foot, \{side} in from its side") }
 }
 
 ///|
@@ -353,12 +414,7 @@ test "what 调试 holds, from its top, and no more: first what is used over and 
       let true_ = fn(title : String, last : String) {
         let faults = r.t.lit_all_faults()
         if faults != [] { panic("\{tag}, \{title}: " + faults.join("; ")) }
-        if !beside {
-          let (px, py, _, ph) = rs_panel(r, title)
-          let (x, y, _, high) = rs_key(r, last).rect
-          let (side, foot) = (x - px, py + ph - y - high)
-          if (side - foot).abs() > 1.0 { panic("\{tag}, \{title}: \{last} \{foot} over its foot, \{side} in from its side") }
-        }
+        if !beside { rs_ends(r, title, last, tag) }
       }
       true_(rs_word("pane"), tr("common.more"))
       is_so("its first page", rs_holds(r, if beside { (w - debug_pane_w, 0.0, debug_pane_w, h) } else { rs_panel(r, rs_word("pane")) }, rs_word("relaunch")), collections::arr_flatten(first))
@@ -707,7 +763,7 @@ test "重启 App: none started again before, its key opens the device's apps, as
 }
 
 ///|
-test "an app taken off the device: in no list of its apps from then on, nor the one 重启 App is for, another of its name there still, whichever of the two is asked or answered first, till the device says it is there; one it would not take off is there as it was; so too where the device started again between" {
+test "an app taken off the device: in no list of its apps from then on, nor the one 重启 App is for, another of its name there still, whichever of the two is asked or answered first, till the device says it is there; one it would not take off is there as it was; where the device started again between, none known to be on it till it says them" {
   for order in [(true, true), (true, false), (false, true), (false, false)] {
     for off in [true, false] {
       for away in [false, true] {
@@ -738,7 +794,7 @@ test "an app taken off the device: in no list of its apps from then on, nor the 
         let last = fn() { match d.last_app.untracked() { Some(a) => a.id, None => "" } }
         let is_so = fn(when : String, on : Array[String], one : String) { if apps() != on || last() != one { panic("\{tag}, \{when}: on it " + apps().join("|") + ", 重启 App for \{last()}; not " + on.join("|") + ", \{one}") } }
         let still = if off { "" } else { "app.Demo" }
-        is_so("both answered", if off { ["app.Demo.beta", "app.Other"] } else { ["app.Demo", "app.Demo.beta", "app.Other"] }, still)
+        is_so("both answered", if away { [] } else if off { ["app.Demo.beta", "app.Other"] } else { ["app.Demo", "app.Demo.beta", "app.Other"] }, still)
         // (asked for again as it was taken off, or not: once)
         if r.told("screen.apps").length() != 2 { panic("\{tag}: its apps asked for \{r.told("screen.apps").length() - 1} times more") }
         rs_answer(r, ways, rs_apps())
@@ -750,7 +806,42 @@ test "an app taken off the device: in no list of its apps from then on, nor the 
 }
 
 ///|
-test "the app last started again as the device says its apps: by the name it has there now, for none once it is not among them; of two asks for them the later's answer counts, whichever comes first" {
+test "an app taken off while what is on its device is not known, that asked again and not answered, or not said: 重启 App is for none from then on, whatever comes of that; for another started again meanwhile still" {
+  for known in ["never asked", "being read", "not said"] {
+    for other in [false, true] {
+      let tag = "its apps \{known}, another started again meanwhile \{other}"
+      let (r, ways) = rs_rig(1280.0, 800.0, 0)
+      let (s, d) = (r.sess(), r.ui().logs)
+      rs_pane(r, true)
+      r.holds.v.push("screen.apps")
+      d.last_app.set(Some(rs_app("Demo")))
+      debug_uninstall(s, d, rs_app("Demo"))
+      if known != "never asked" { debug_apps_ask(s, d) }
+      if known == "not said" { rs_answer(r, ways, rs_no("它没有回应")) }
+      if other { debug_relaunch(s, d, rs_app("Other")) }
+      let row = fn(when : String, app : String) {
+        let says = rs_key(r, rs_word("relaunch")).label
+        if says != rs_word("relaunch") + app { panic("\{tag}, \{when}: its row says \{says}") }
+      }
+      row("asked", if other { " Other" } else { " Demo" })
+      rs_answer(r, ways, rs_yes(), nth=0)
+      let left = if other { " Other" } else { "" }
+      row("taken off", left)
+      // (its apps opened by then: being read)
+      rs_more(r)
+      rs_press(r, rs_word("uninstall"))
+      if r.t.rect_of(rs_word("appsLoading")) is None { panic(tag + ", taken off: not said that they are being read") }
+      rs_answer(r, ways, rs_no("它没有回应"))
+      rs_shut(r)
+      row("what is on it not said after", left)
+      rs_pane(r, false)
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "the app last started again as the device says its apps: by the name it has there now, for none once it is not among them, for it still where the device does not say; of two asks for them the later's answer counts, whichever comes first" {
   let (r, ways) = rs_rig(1280.0, 800.0, 0)
   let (s, d) = (r.sess(), r.ui().logs)
   rs_pane(r, true)
@@ -768,7 +859,7 @@ test "the app last started again as the device says its apps: by the name it has
   if rs_key(r, rs_word("relaunch")).label != rs_word("relaunch") + " Demo 3" { panic("the ask before answered last: its row says " + rs_key(r, rs_word("relaunch")).label) }
   debug_apps_ask(s, d)
   rs_answer(r, ways, rs_no("它没有回应"))
-  if d.last_app.untracked() is Option::None || collections::arr_map(d.apps.untracked().unwrap_or([]), fn(a) { a.name }) != ["Demo 3"] { panic("not said: those known gone") }
+  if rs_key(r, rs_word("relaunch")).label != rs_word("relaunch") + " Demo 3" || d.apps.untracked() is Some(_) { panic("not said: its row says \{rs_key(r, rs_word("relaunch")).label}, those said before there still \{d.apps.untracked() is Some(_)}") }
   debug_apps_ask(s, d)
   rs_answer(r, ways, says([("Other", "Other")]))
   if rs_key(r, rs_word("relaunch")).label != rs_word("relaunch") { panic("not on it: its row says " + rs_key(r, rs_word("relaunch")).label) }
@@ -777,7 +868,8 @@ test "the app last started again as the device says its apps: by the name it has
 }
 
 ///|
-test "the device's apps as they are asked for: that they are being read, in its place that there are none or why it did not say, 重试 under that, the panel to its height without a jump; else as many rows as it says, the one that runs said so, on a phone's sheet and beside its key; those known there at once as it is opened again, but where it does not say, why; asked again by 重试" {
+test "the device's apps as they are asked for: that they are being read, in its place that there are none or why it did not say, 重试 under that, the panel to its height without a jump; else as many rows as it says, the one that runs said so, on a phone's sheet and beside its key; those known there at once as it is opened again, but where it does not say, why; asked again by 重试, being read then" {
+  aw_words()
   for how in [("a phone", 390.0, 844.0, 2), ("a window", 1280.0, 800.0, 0)] {
     let (tag, w, h, platform) = how
     let title = "web-pages.screen.debug.relaunch"
@@ -812,6 +904,7 @@ test "the device's apps as they are asked for: that they are being read, in its 
         rs_answer(r, ways, rs_no(why))
         if at(why) < 0.0 || !rs_under(r, "Other").is_empty() { panic(tag + ": not said, those it said last there still") }
         rs_press(r, retry)
+        if at(rs_word("appsLoading")) < 0.0 || !rs_under(r, "Other").is_empty() { panic("\{tag}, \{retry}: not that they are being read, or those said before there again") }
         rs_answer(r, ways, one.0)
         rs_press(r, "Other")
         if r.told("screen.relaunch").length() != 1 { panic(tag + ": Other pressed by nothing") }
@@ -819,6 +912,7 @@ test "the device's apps as they are asked for: that they are being read, in its 
         // (asked for again as it is opened again, and by 重试: read again where it did not say)
         if words == why {
           rs_goes(talls, tag)
+          if platform == 2 { rs_ends(r, tr(title), retry, tag) }
           let asks = r.told("screen.apps").length()
           let (x, y, wide, high) = rs_key(r, retry).rect
           let back = [tall()]
@@ -1200,30 +1294,32 @@ test "an app being started again, taken off or told by another's hand, its page 
 }
 
 ///|
-test "卸载 App: of what the device has now alone, none of what it said before there to be pressed till it says it anew, nor where it does not, why and 重试 there; one installed over another by the name it has now; of two of one name each by its id; the one chosen asked about on a page of its own, taken off by its key there, by nothing before, nor by Enter" {
+test "卸载 App: those the device said last there at once, then as it says them now, two of one name each with its id; the one chosen asked about on a page of its own, by its name, and its id where another has that; its key turning till the device said its apps anew, then taking it off; nothing else does, nor Enter" {
   for how in [("a phone", 390.0, 844.0, 2), ("beside the device", 1280.0, 800.0, 0)] {
     let (tag, w, h, platform) = how
     let (r, ways) = rs_rig(w, h, platform)
     let d = r.ui().logs
     if platform == 0 { rs_pane(r, true) }
-    debug_apps_ask(r.sess(), d)
+    d.has_apps([rs_app("Demo"), rs_app("Other")])
     r.holds.v.push("screen.apps")
-    rs_more(r)
-    rs_press(r, rs_word("uninstall"))
-    let none = fn(line : String, when : String) {
-      if r.t.rect_of(line) is Option::None || collections::arr_any(["Demo", "Other"], fn(app) { !rs_under(r, app).is_empty() }) { panic("\{tag}, \{when}: \{line} not said, or an app there: " + collections::arr_map(r.t.all(.Button), fn(b) { b.label }).join("|")) }
-    }
-    none(rs_word("appsLoading"), "asked")
-    rs_answer(r, ways, rs_no("它没有回应"))
-    none("它没有回应", "not said")
-    rs_press(r, tr("common.retry"))
-    none(rs_word("appsLoading"), "asked again")
     let app = fn(id : String, name : String) { settings::obj([("id", settings::str(id)), ("name", settings::str(name)), ("running", codec::Json::True)]) }
-    rs_answer(r, ways, rs_yes(parts=[("apps", codec::Json::Array([app("app.Demo", "New"), app("app.Demo.beta", "New"), app("app.Other", "Other")]))]))
-    let rows = collections::arr_map(rs_under(r, "New"), fn(b) { b.label })
-    if rows != ["New app.Demo", "New app.Demo.beta"] || rs_key(r, "Other").label != "Other " + rs_word("appRunning") { panic("\{tag}: read out " + rows.join("|") + ", " + rs_key(r, "Other").label) }
+    let has = rs_yes(parts=[("apps", codec::Json::Array([app("app.Demo", "New"), app("app.Demo.beta", "New"), app("app.Other", "Other")]))])
+    let runs = " " + rs_word("appRunning")
+    let rows = fn(when : String, want : Array[String]) {
+      let there = collections::arr_filter(collections::arr_map(r.t.all(.Button), fn(b) { b.label }), fn(l) { collections::arr_any(["Demo", "New", "Other"], fn(name) { l.starts_with(name) }) })
+      if there != want { panic("\{tag}, \{when}: there " + there.join("|") + ", not " + want.join("|")) }
+    }
+    let list = fn() {
+      rs_more(r)
+      rs_press(r, rs_word("uninstall"))
+    }
+    list()
+    rows("asked", ["Demo", "Other"])
+    rs_answer(r, ways, has)
+    let (one, beta, other) = ("New app.Demo" + runs, "New app.Demo.beta" + runs, "Other" + runs)
+    rows("said", [one, beta, other])
     let sent = fn() { collections::arr_map(r.told("screen.uninstall"), fn(p) { settings::text(Some(p), "app") }) }
-    // (asked about: which it is by its name, and by its id where that is not its alone; let be, none taken off)
+    // (asked about: which it is by its name, and by its id where that is not its alone; none taken off by that)
     let asks = fn(row : String, name : String) {
       rs_press(r, row)
       if !rs_whole(r, sf::t("web-pages.screen.debug.uninstallText", args=[("name", name)])) || rs_panels(r) != [rs_word("uninstall")] || !sent().is_empty() {
@@ -1234,36 +1330,234 @@ test "卸载 App: of what the device has now alone, none of what it said before 
       let key = rs_key(r, rs_off()).rect
       if key.0 + key.2 / 2.0 < x + 0.6 * wide || key.1 < y + high / 2.0 { panic("\{tag}, \{row}: its key \{key.2} wide at \{key.0},\{key.1}, its panel \{wide}x\{high} at \{x},\{y}") }
     }
-    asks("Other", "Other")
+    asks(other, "Other")
     rs_press(r, tr("common.back"))
-    asks(rows[1], "New (app.Demo.beta)")
+    rows("back", [one, beta, other])
+    // (another chosen while they are asked for once more: held till they are said)
+    debug_apps_ask(r.sess(), d)
+    logs_rest(r)
+    asks(beta, "New (app.Demo.beta)")
+    rs_rings(r, [rs_key(r, rs_off())], tag + ", its apps asked for")
+    rs_press(r, rs_off())
+    if !sent().is_empty() || rs_panels(r) != [rs_word("uninstall")] { panic("\{tag}, pressed at work: taken off " + sent().join("|") + ", the panels there " + rs_panels(r).join("|")) }
+    rs_answer(r, ways, has)
+    rs_rings(r, [], tag + ", its apps said")
     r.t.key(ui::key_enter)
     r.t.key_release(ui::key_enter)
     logs_rest(r)
     rs_shut(r)
     if !sent().is_empty() { panic("\{tag}, by Enter, or closed: taken off " + sent().join("|")) }
-    rs_more(r)
-    rs_press(r, rs_word("uninstall"))
-    rs_answer(r, ways, rs_yes(parts=[("apps", codec::Json::Array([app("app.Demo", "New"), app("app.Demo.beta", "New"), app("app.Other", "Other")]))]))
-    asks(rows[1], "New (app.Demo.beta)")
+    list()
+    rs_answer(r, ways, has)
+    asks(beta, "New (app.Demo.beta)")
     rs_press(r, rs_off())
     if sent() != ["app.Demo.beta"] || !rs_panels(r).is_empty() { panic("\{tag}: taken off " + sent().join("|") + ", the panels there " + rs_panels(r).join("|")) }
-    // (that answered as the list is asked for anew, by another window of the device's: being read still)
+    // (that answered as the list is asked for anew, by another window of the device's: gone from it at once)
     let off = r.held.length() - 1
     debug_uninstall_open(r.sess(), r.ui(), debug_at(.Unanchored))
     logs_rest(r)
+    rows("one being taken off", [one, beta, other])
     rs_answer(r, ways, rs_yes(), nth=off)
-    none(rs_word("appsLoading"), "one taken off meanwhile")
+    rows("taken off", ["New" + runs, other])
     rs_answer(r, ways, rs_yes(parts=[("apps", codec::Json::Array([app("app.Demo", "New"), app("app.Other", "Other")]))]))
-    let left = collections::arr_map(collections::arr_concat(rs_under(r, "New"), rs_under(r, "Other")), fn(b) { b.label })
-    if left != ["New " + rs_word("appRunning"), "Other " + rs_word("appRunning")] { panic("\{tag}, taken off: there " + left.join("|")) }
+    rows("said after", ["New" + runs, other])
     if platform == 0 { rs_pane(r, false) }
     screen_done(r.t)
   }
 }
 
 ///|
-test "two presses in 调试's panels as quick as a double tap's, or two Enters, and each as quick after them: the first's alone. What a panel is closed for is asked once, nothing of the page under it pressed and the device given none of it; in one opened by the first nothing is pressed, but another key does what it does; over, both take what is pressed there again" {
+test "the app 卸载 App asks about, its device's apps said anew meanwhile: there by that name still, its key takes it off; gone, by another name, not said, or the device started again: back among the apps, one to be chosen again, none taken off" {
+  for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
+    for one in [("the same", true), ("another gone", true), ("gone", false), ("another by its name", false), ("by another name", false), ("not said", false), ("started again", false)] {
+      let (where_, w, h, platform) = how
+      let (what, there) = one
+      let tag = "\{where_}, \{what}"
+      let (r, ways) = rs_rig(w, h, platform)
+      let (s, d) = (r.sess(), r.ui().logs)
+      if w > 1000.0 { rs_pane(r, true) }
+      rs_more(r)
+      rs_press(r, rs_word("uninstall"))
+      rs_press(r, "Demo")
+      if rs_key(r, rs_off()).disabled { panic(tag + ": its key not to be pressed") }
+      let says = fn(on : Array[(String, String)]) { rs_yes(parts=[("apps", codec::Json::Array(collections::arr_map(on, fn(a) { settings::obj([("id", settings::str(a.0)), ("name", settings::str(a.1))]) })))]) }
+      let now = match what {
+        "the same" | "started again" => rs_apps()
+        "another gone" => rs_apps(on=["Demo"])
+        "gone" => rs_apps(on=["Other"])
+        "another by its name" => says([("app.Demo.2", "Demo"), ("app.Other", "Other")])
+        "by another name" => says([("app.Demo", "New"), ("app.Other", "Other")])
+        _ => rs_no("它没有回应")
+      }
+      r.holds.v.push("screen.apps")
+      if what == "started again" {
+        r.state("away", others=[], message=away_sim_why)
+        back_state(r)
+        simulator_live(r)
+        logs_rest(r)
+      } else {
+        debug_apps_ask(s, d)
+        logs_rest(r)
+        rs_rings(r, [rs_key(r, rs_off())], tag + ", asked")
+        rs_answer(r, ways, now)
+      }
+      let asked = !r.t.all(.Button, label=rs_off()).is_empty()
+      if asked != there || rs_panels(r) != [rs_word("uninstall")] { panic("\{tag}: asked about still \{asked}, the panels there " + rs_panels(r).join("|")) }
+      if there {
+        rs_press(r, rs_off())
+        if collections::arr_map(r.told("screen.uninstall"), fn(p) { settings::text(Some(p), "app") }) != ["app.Demo"] { panic("\{tag}: its key pressed, asked \{r.told("screen.uninstall").length()} times") }
+      } else {
+        // (the list asks as it shows)
+        rs_answer(r, ways, now)
+        let rows = collections::arr_filter(collections::arr_map(r.t.all(.Button), fn(b) { b.label }), fn(l) { ["Demo", "New", "Other", tr("common.retry")].contains(l) })
+        let want = match what {
+          "gone" => ["Other"]
+          "by another name" => ["New", "Other"]
+          "not said" => [tr("common.retry")]
+          _ => ["Demo", "Other"]
+        }
+        if rows != want || !r.told("screen.uninstall").is_empty() { panic("\{tag}: there " + rows.join("|") + ", not " + want.join("|") + "; \{r.told("screen.uninstall").length()} taken off") }
+      }
+      rs_shut(r)
+      if w > 1000.0 { rs_pane(r, false) }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "the app 卸载 App asks about, taken off from another window meanwhile: its key turns and is pressed by nothing till that is answered; done, back among the apps, it none of them; refused, to be taken off here, once its device said it has it; another one taken off, nothing to it" {
+  for off in [true, false] {
+    let (r, ways) = rs_rig(480.0, 800.0, 0)
+    let (s, d) = (r.sess(), r.ui().logs)
+    let tag = "taken off \{off}"
+    rs_more(r)
+    rs_press(r, rs_word("uninstall"))
+    rs_press(r, "Demo")
+    debug_uninstall(s, d, rs_app("Other"))
+    logs_rest(r)
+    if rs_key(r, rs_off()).disabled { panic(tag + ": another taken off, its key held") }
+    rs_answer(r, ways, rs_no("它没有回应"))
+    r.holds.v.push("screen.apps")
+    let sent = fn() { collections::arr_filter(r.told("screen.uninstall"), fn(p) { settings::text(Some(p), "app") == "app.Demo" }).length() }
+    debug_uninstall(s, d, rs_app("Demo"))
+    logs_rest(r)
+    let key = rs_key(r, rs_off())
+    rs_press(r, rs_off())
+    if !key.disabled || sent() != 1 { panic("\{tag}: under way, its key held \{key.disabled}, \{sent()} asked") }
+    rs_answer(r, ways, if off { rs_yes() } else { rs_no("它没有回应") }, nth=r.held.length() - 1)
+    let asked = !r.t.all(.Button, label=rs_off()).is_empty()
+    if asked == off { panic("\{tag}: asked about still \{asked}") }
+    if off {
+      if rs_panels(r) != [rs_word("uninstall")] || !rs_under(r, "Demo").is_empty() || rs_under(r, "Other").is_empty() { panic("\{tag}: the panels there " + rs_panels(r).join("|") + ", Demo there \{!rs_under(r, "Demo").is_empty()}") }
+    } else {
+      rs_rings(r, [rs_key(r, rs_off())], tag + ", its apps asked for")
+      rs_answer(r, ways, rs_apps())
+      rs_press(r, rs_off())
+      if sent() != 2 { panic("\{tag}: its key pressed after, \{sent()} asked") }
+    }
+    rs_shut(r)
+    screen_done(r.t)
+  }
+}
+
+///|
+test "an app taken off, that answered as the panel that asked goes: another of 调试's panels there by then as it is" {
+  let (r, ways) = rs_rig(1280.0, 800.0, 0)
+  rs_pane(r, true)
+  rs_more(r)
+  let at = rs_key(r, rs_word("location")).rect
+  rs_press(r, rs_word("uninstall"))
+  rs_press(r, "Demo")
+  for to in [rs_key(r, rs_off()).rect, rs_under(r, tr("common.more"))[0].rect, at] { r.t.tap(to.0 + to.2 / 2.0, to.1 + to.3 / 2.0) }
+  if rs_panels(r) != [rs_word("location")] { panic("there " + rs_panels(r).join("|")) }
+  rs_answer(r, ways, rs_yes())
+  if rs_panels(r) != [rs_word("location")] || r.told("screen.uninstall").length() != 1 { panic("answered: there " + rs_panels(r).join("|") + ", \{r.told("screen.uninstall").length()} taken off") }
+  rs_shut(r)
+  rs_pane(r, false)
+  screen_done(r.t)
+}
+
+///|
+test "the device's apps shown as it stops and as it is back: none of those it had to be pressed meanwhile, asked for again once as it is back; on a phone and beside the device" {
+  for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
+    for page in ["relaunch", "push", "uninstall"] {
+      let (where_, w, h, platform) = how
+      let tag = "\{where_}, \{rs_word(page)}"
+      let (r, ways) = rs_rig(w, h, platform)
+      if w > 1000.0 { rs_pane(r, true) }
+      if page != "relaunch" {
+        rs_more(r)
+      } else if w < 1000.0 {
+        rs_press(r, rs_word("pane"))
+      }
+      rs_press(r, rs_word(page))
+      if rs_under(r, "Demo").is_empty() { panic(tag + ": none there") }
+      let asks = r.told("screen.apps").length()
+      r.holds.v.push("screen.apps")
+      r.state("away", others=[], message=away_sim_why)
+      back_state(r)
+      simulator_live(r)
+      logs_rest(r)
+      if !rs_panels(r).is_empty() {
+        if !rs_under(r, "Demo").is_empty() || r.told("screen.apps").length() != asks + 1 { panic("\{tag}: there again before it said them \{!rs_under(r, "Demo").is_empty()}, asked for \{r.told("screen.apps").length() - asks} times") }
+        rs_answer(r, ways, rs_apps(on=["Other"]))
+        if !rs_under(r, "Demo").is_empty() || rs_under(r, "Other").is_empty() { panic(tag + ": not as it said them") }
+        rs_shut(r)
+      } else {
+        panic(tag + ": its panel gone")
+      }
+      if w > 1000.0 { rs_pane(r, false) }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "two apps of one name, by ids of any length that differ at their end: each row says its name and its id whole, on lines of its own, in every list of them, the words large too, on the narrowest phone and beside the device" {
+  let ids = ["app.example.calendar.company.mobile.development2", "app.example.calendar.company.mobile.development3"]
+  for how in [("the narrowest phone", 320.0, 568.0, 2), ("a phone", 390.0, 844.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
+    for scale in [1.0, 1.3] {
+      let (where_, w, h, platform) = how
+      let (r, _) = rs_rig(w, h, platform)
+      r.t.set_font_scale(scale)
+      logs_rest(r)
+      if w > 1000.0 { rs_pane(r, true) }
+      let says = rs_yes(parts=[("apps", codec::Json::Array(collections::arr_map(ids, fn(id) { settings::obj([("id", settings::str(id)), ("name", settings::str("Demo")), ("running", codec::Json::True)]) })))])
+      let old = r.answer.v
+      r.answer.v = fn(name, params) { if name == "screen.apps" { Some(says) } else { old(name, params) } }
+      for page in ["relaunch", "push", "uninstall"] {
+        let tag = "\{where_}, \{scale}, \{rs_word(page)}"
+        if page == "relaunch" {
+          if w <= 1000.0 { rs_press(r, rs_word("pane")) }
+        } else {
+          rs_more(r)
+        }
+        rs_press(r, rs_word(page))
+        let rows = rs_under(r, "Demo")
+        if rows.length() != 2 { panic("\{tag}: \{rows.length()} rows") }
+        for i, id in ids {
+          if rows[i].label != "Demo " + id + " " + rs_word("appRunning") { panic("\{tag}: read out " + rows[i].label) }
+          let (x, y, wide, high) = rows[i].rect
+          // (its name, its id under it, and that it runs, each whole in the row)
+          let within = fn(words : String) {
+            collections::arr_filter(r.t.words(), fn(o) { o.0 == words && o.5 > 0.0 && o.1 > x - 0.5 && o.1 + o.3 < x + wide + 0.5 && o.2 > y - 0.5 && o.2 + o.4 < y + high + 0.5 })
+          }
+          let (name, under, runs) = (within("Demo"), within(id), within(rs_word("appRunning")))
+          if name.length() != 1 || under.length() != 1 || runs.length() != 1 || !rs_whole(r, id) || under[0].2 < name[0].2 + name[0].4 - 0.5 {
+            panic("\{tag}, \{id}: in its row its name \{name.length()} times, its id \{under.length()}, that it runs \{runs.length()}; its id read whole \{rs_whole(r, id)}")
+          }
+        }
+        rs_shut(r)
+      }
+      if w > 1000.0 { rs_pane(r, false) }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "two presses in 调试's panels as quick as a double click's or a double tap's, the second a little off the first too, or two by Enter or Space, and each as quick after them: the first's alone. What a panel is closed for is asked once, nothing of the page under it pressed and the device given none of it; one opened by the first is there still, nothing in it pressed; that time over, both take what is pressed there again" {
   for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
     let (where_, w, h, platform) = how
     let (r, ways) = rs_rig(w, h, platform)
@@ -1276,14 +1570,6 @@ test "two presses in 调试's panels as quick as a double tap's, or two Enters, 
     d.link.v = "https://example.com"
     d.place.v = "31.2, 121.5"
     logs_rest(r)
-    // (pressed as a hand does: down for a moment, then let go)
-    let press = fn(at : (Double, Double, Double, Double), after : Double) {
-      let (x, y) = (at.0 + at.2 / 2.0, at.1 + at.3 / 2.0)
-      r.t.press_at(x, y)
-      r.t.run_for(40.0)
-      r.t.release(x, y)
-      r.t.run_for(after)
-    }
     let first = fn(row : String) {
       rs_press(r, rs_word("pane"))
       rs_key(r, row).rect
@@ -1298,18 +1584,22 @@ test "two presses in 调试's panels as quick as a double tap's, or two Enters, 
         rs_key(r, name).rect
       }
     }
-    // (the panels there; whether an app is to be taken off is asked under the title of the apps')
+    // (the panels there; whether an app is to be taken off is asked under the title of the apps', a menu has none)
     let asked = rs_word("uninstall") + "？"
-    let there = fn() { collections::arr_map(rs_panels(r), fn(title) { if title == rs_word("uninstall") && !r.t.all(.Button, label=rs_off()).is_empty() { asked } else { title } }) }
-    // (each: what is pressed, where it is, the panel that opens by it, closed again where the second falls beside it, as
-    // any is; none where its own is closed for it, the device asked or given something once)
+    let menu = "匹配？"
+    let there = fn() {
+      if r.t.find_last(rs_word("bioMatch")) is Some(_) { return [menu] }
+      collections::arr_map(rs_panels(r), fn(title) { if title == rs_word("uninstall") && !r.t.all(.Button, label=rs_off()).is_empty() { asked } else { title } })
+    }
+    // (each: what is pressed, where it is, the panel that opens by it; none where its own is closed for it, the device
+    // asked or given something once)
     let presses : Array[(String, () -> (Double, Double, Double, Double), Array[String])] = [
       ("a link", fn() { more("openUrl", rs_word("openUrlGo")) }, []),
       ("a place", fn() { more("location", rs_word("locationSet")) }, []),
       ("no place", fn() { more("location", rs_word("locationClear")) }, []),
       ("a notification", fn() { more("push", "Other") }, []),
       ("an app to be taken off", fn() { more("uninstall", "Demo") }, [asked]),
-      // (the last of them, where the key that takes it off comes on a phone)
+      // (the last of them, where the key that takes it off comes where it is one over the other)
       ("the last app, at its end", fn() {
         let (x, y, wide, high) = more("uninstall", "Other")
         (x + wide * 0.5, y, wide * 0.5, high)
@@ -1323,6 +1613,7 @@ test "two presses in 调试's panels as quick as a double tap's, or two Enters, 
       ("打开链接", fn() { more("", rs_word("openUrl")) }, [rs_word("openUrl")]),
       ("推送通知", fn() { more("", rs_word("push")) }, [rs_word("push")]),
       ("定位", fn() { more("", rs_word("location")) }, [rs_word("location")]),
+      ("面容 / 指纹", fn() { more("", rs_word("biometrics")) }, [menu]),
       ("卸载 App", fn() { more("", rs_word("uninstall")) }, [rs_word("uninstall")]),
     ]
     if !beside {
@@ -1337,53 +1628,232 @@ test "two presses in 调试's panels as quick as a double tap's, or two Enters, 
     let given = fn() { r.held.length() + r.inputs().length() }
     let once = fn(tag : String, opens : Array[String], had : Int) {
       logs_rest(r)
-      if given() != had + (if opens.is_empty() { 1 } else { 0 }) || !there().is_empty() && there() != opens {
+      if given() != had + (if opens.is_empty() { 1 } else { 0 }) || there() != opens {
         panic("\{tag}: the device asked or given \{given() - had} things: " + collections::arr_map(ways.rows, fn(row) { settings::text(row, "call") }).join("|") + ", " + collections::arr_map(r.inputs(), fn(j) { j.stringify() }).join("|") + "; the panels there " + there().join("|") + ", not " + opens.join("|"))
       }
+      if opens == [menu] { shut(r) }
       rs_shut(r)
       for i, row in ways.rows { if row is Some(_) { rs_answered(r, ways, rs_yes(), nth=i) } }
       r.t.run_for(sf::toast_ms + ui::move_most_ms)
     }
-    for gap in [65.0, 160.0, 240.0] {
+    let gaps = [65.0, 160.0, 240.0]
+    // (a mouse's second click may come later than a finger's second tap)
+    if platform == 0 { gaps.extend([350.0, 440.0]) }
+    let opens = if beside { tr("common.more") } else { rs_word("pane") }
+    for gap in gaps {
       for one in presses {
         let (what, to, opens) = one
         let at = to()
         let had = given()
-        for _ in 0..<(if opens.is_empty() { 3 } else { 2 }) { press(at, gap) }
+        for _ in 0..<3 { rs_hand(r, at, gap) }
         once("\{where_}, \{what}, \{gap} ms apart", opens, had)
       }
       for page in ["openUrl", "location"] {
         rs_more(r)
         rs_press(r, rs_word(page))
         let had = given()
-        for _ in 0..<3 {
-          r.t.key(ui::key_enter)
-          r.t.run_for(40.0)
-          r.t.key_release(ui::key_enter)
-          r.t.run_for(gap)
-        }
+        for _ in 0..<3 { rs_enter(r, gap) }
         once("\{where_}, \{rs_word(page)}, Enter, \{gap} ms apart", [], had)
       }
+      for by in [("Enter", ui::key_enter), ("Space", ui::key_space)] {
+        for one in [(opens, [opens]), (rs_word("openUrl"), [rs_word("openUrl")]), (rs_word("memoryWarning"), [])] {
+          let (row, then) = one
+          if row != opens { rs_more(r) }
+          rs_focus(r, row)
+          let had = given()
+          for _ in 0..<3 { rs_enter(r, gap, key=by.1) }
+          once("\{where_}, \{row}, by \{by.0}, \{gap} ms apart", then, had)
+        }
+      }
+    }
+    let off = if platform == 2 { 30.0 } else { 12.0 }
+    for one in presses {
+      let (what, to, then) = one
+      let at = to()
+      let had = given()
+      rs_hand(r, at, 65.0)
+      rs_hand(r, (at.0, at.1 - off, at.2, at.3), 65.0)
+      once("\{where_}, \{what}, its second \{off} over it", then, had)
     }
     // (Escape as quick: shut by it)
-    let opens = if beside { tr("common.more") } else { rs_word("pane") }
-    press(rs_key(r, opens).rect, 65.0)
+    rs_hand(r, rs_key(r, opens).rect, 65.0)
     r.t.key(ui::key_escape)
     logs_rest(r)
     if !rs_panels(r).is_empty() { panic(where_ + ", Escape 65 ms after it was opened: there still " + rs_panels(r).join("|")) }
-    // (that time over, by a hair: Enter to what opened the panel, which has the focus again, and a press)
-    let sent = fn() { press(more("openUrl", rs_word("openUrlGo")), ui::double_tap_ms + 20.0) }
-    sent()
+    // (that time over, by a hair: Enter to what opened the panel, which has the focus again, and a press at the place)
     r.t.key(ui::key_enter)
-    r.t.key_release(ui::key_enter)
-    logs_rest(r)
-    if rs_panels(r) != [opens] { panic(where_ + ": Enter after that time opens " + rs_panels(r).join("|") + ", not " + opens) }
+    r.t.run_for(ui::double_click_ms + 20.0)
+    if rs_panels(r) != [opens] { panic(where_ + ": by Enter opened " + rs_panels(r).join("|") + ", not " + opens) }
     rs_shut(r)
-    sent()
-    let again = r.told("screen.relaunch").length()
-    press(r.t.all(.Button, label=rs_word("relaunch"))[0].rect, 0.0)
-    if r.told("screen.relaunch").length() != again + 1 { panic(where_ + ": 重启 App after that time pressed by nothing") }
-    if beside { rs_pane(r, false) }
+    let over = (if platform == 2 { ui::double_tap_ms } else { ui::double_click_ms }) + 20.0
+    if beside {
+      let row = rs_key(r, opens).rect
+      rs_hand(r, row, over)
+      if rs_panels(r) != [opens] { panic(where_ + ": opened " + rs_panels(r).join("|") + ", not " + opens) }
+      rs_hand(r, row, 0.0)
+      logs_rest(r)
+      if !rs_panels(r).is_empty() { panic(where_ + ": the row that opened it pressed after that time, there still " + rs_panels(r).join("|")) }
+      rs_pane(r, false)
+    } else {
+      let key = more("openUrl", rs_word("openUrlGo"))
+      rs_hand(r, key, over)
+      let had = given()
+      rs_hand(r, key, 0.0)
+      logs_rest(r)
+      if given() == had && rs_panels(r).is_empty() { panic(where_ + ": what is at the place of the key that sent a link, pressed after that time, by nothing") }
+    }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "as quick after a press that opened or closed one of 调试's panels, what is not its second does what it does: a press elsewhere, Enter once something was typed or pasted, once Tab went on, or after a press by the hand; the field it opened has its focus still after its second" {
+  for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
+    let (where_, w, h, platform) = how
+    let (r, ways) = rs_rig(w, h, platform)
+    let d = r.ui().logs
+    if w > 1000.0 { rs_pane(r, true) }
+    d.has_apps([rs_app("Demo"), rs_app("Other")])
+    d.last_app.set(Some(rs_app("Demo")))
+    let sent = fn() { collections::arr_map(r.told("screen.openUrl"), fn(p) { settings::text(Some(p), "url") }) }
+    let done = fn() {
+      logs_rest(r)
+      for i, row in ways.rows { if row is Some(_) { rs_answered(r, ways, rs_yes(), nth=i) } }
+      r.t.run_for(sf::toast_ms + ui::move_most_ms)
+    }
+    let want : Array[String] = []
+    for by in ["typed", "pasted", "as it was left", "typed on, its row by Enter"] {
+      rs_more(r)
+      if by == "typed on, its row by Enter" {
+        rs_focus(r, rs_word("openUrl"))
+        rs_enter(r, 25.0)
+        rs_counted(r)
+        r.t.type_text("/")
+      } else {
+        let row = rs_key(r, rs_word("openUrl")).rect
+        rs_hand(r, row, 65.0)
+        // (its second, where it is: taken, the field's focus with it no less)
+        if by != "as it was left" { rs_hand(r, row, 65.0) }
+      }
+      if by == "typed" { r.t.type_text("https://a") }
+      if by == "pasted" {
+        // (over what is there)
+        for _ in 0..<d.link.v.length() { r.t.key(ui::key_code_backspace) }
+        r.t.paste("https://b")
+      }
+      rs_enter(r, 0.0)
+      want.push(match by {
+        "typed" => "https://a"
+        "typed on, its row by Enter" => "https://b/"
+        _ => "https://b"
+      })
+      if sent() != want { panic("\{where_}, a link \{by}, Enter: opened " + sent().join("|") + ", not " + want.join("|")) }
+      done()
+    }
+    // (one of the tools pressed as soon as the panel is closed by another press)
+    let again = fn() { r.told("screen.relaunch").length() }
+    rs_more(r)
+    rs_press(r, rs_word("openUrl"))
+    rs_hand(r, rs_key(r, rs_word("openUrlGo")).rect, 65.0)
+    let had = again()
+    rs_hand(r, r.t.all(.Button, label=rs_word("relaunch"))[0].rect, 0.0)
+    if again() != had + 1 { panic(where_ + ": 重启 App among the tools, as soon as a link was sent, pressed by nothing") }
+    done()
+    // (and a key of the panel as soon as that opened)
+    rs_more(r)
+    rs_hand(r, rs_key(r, rs_word("location")).rect, 65.0)
+    r.t.run_for(sf::later_ms)
+    rs_shut(r)
+    // (opened by Enter, the focus brought on by Tab: Enter there, as soon as slowly)
+    let (opens, row) = if w > 1000.0 { (tr("common.more"), rs_word("location")) } else { (rs_word("pane"), rs_word("logs")) }
+    let by_tab = fn(after : Double) {
+      rs_focus(r, opens)
+      rs_enter(r, after)
+      let tabs = rs_tab_to(r, row)
+      rs_enter(r, 0.0)
+      logs_rest(r)
+      let there = rs_panels(r)
+      rs_shut(r)
+      (tabs, there.join("|"))
+    }
+    let (slowly, soon) = (by_tab(ui::double_click_ms), by_tab(0.0))
+    if slowly.1 != row || soon != slowly { panic("\{where_}: \{row} by Enter, Tab and Enter, slowly \{slowly.1} after \{slowly.0} Tabs, as quick \{soon.1} after \{soon.0}") }
+    if w > 1000.0 { rs_pane(r, false) }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "重试 pressed twice as quick as a double click or tap, the device saying its apps at once by then: read again and nothing more, though one of them is in its place; that time over, that one" {
+  aw_words()
+  for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
+    for page in ["relaunch", "push"] {
+      let (where_, w, h, platform) = how
+      let tag = "\{where_}, \{rs_word(page)}"
+      let (r, _) = rs_rig(w, h, platform)
+      let (before, says) = (r.answer.v, signals::ref_new(false))
+      r.answer.v = fn(name, params) { if name == "screen.apps" { Some(if says.v { rs_apps() } else { rs_no("它没有回应") }) } else { before(name, params) } }
+      if w > 1000.0 { rs_pane(r, true) }
+      if page == "push" {
+        rs_more(r)
+      } else if w < 1000.0 {
+        rs_press(r, rs_word("pane"))
+      }
+      rs_press(r, rs_word(page))
+      let at = rs_key(r, tr("common.retry")).rect
+      says.v = true
+      rs_hand(r, at, 65.0)
+      rs_hand(r, at, 0.0)
+      let sent = fn() { collections::arr_map(r.told("screen." + page), fn(p) { settings::text(Some(p), "app") }) }
+      let had = sent()
+      logs_rest(r)
+      if !had.is_empty() || !sent().is_empty() || rs_panels(r) != [rs_word(page)] { panic("\{tag}: sent " + sent().join("|") + ", the panels there " + rs_panels(r).join("|")) }
+      rs_hand(r, at, 0.0)
+      if sent().length() != 1 { panic("\{tag}, once more: sent " + sent().join("|") + ", not to the one in its place") }
+      logs_rest(r)
+      if w > 1000.0 { rs_pane(r, false) }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "what came of a device's tools, said while 调试's sheet is there, 日志 opened from it and left again: over the sheet whichever page it is at, never down to the window's foot and up again" {
+  for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 480.0, 800.0, 0)] {
+    let (tag, w, h, platform) = how
+    let (r, _) = rs_rig(w, h, platform)
+    rs_sets(r.ui().logs, "recording", codec::Json::True)
+    rs_press(r, rs_word("pane"))
+    let words = rs_word("recordSaving")
+    // (each frame of what `at` pressed brings: where the toast is, and the top of the sheet)
+    let goes = fn(at : (Double, Double, Double, Double), page : String) {
+      let top = fn() {
+        let all = collections::arr_filter(r.t.semantics(), fn(o) { !o.hidden && o.role == view::Role::Dialog })
+        if all.is_empty() { panic("\{tag}, \{page}: no sheet") }
+        all[all.length() - 1].rect.1
+      }
+      let foot = fn() { match r.t.rect_of(words) { Some(b) => b.1 + b.3, None => panic("\{tag}, \{page}: not said") } }
+      let way = [(foot(), top())]
+      r.t.tap(at.0 + at.2 / 2.0, at.1 + at.3 / 2.0)
+      let end = r.t.time() + ui::move_most_ms
+      while r.t.time() < end {
+        r.t.frame()
+        way.push((foot(), top()))
+      }
+      if !(r.t.rect_of(tr(page)) is Some(_)) { panic("\{tag}: \{page} not there") }
+      let (from, to) = (way[0], way[way.length() - 1])
+      let (low, high) = (sf::dmin(from.0, to.0) - 0.5, sf::dmax(from.0, to.0) + 0.5)
+      if (from.0 - from.1 - (to.0 - to.1)).abs() > 1.0 || !collections::arr_all(way, fn(p) { p.0 >= low && p.0 <= high }) {
+        panic("\{tag}, \{page}: its foot, the sheet's top on every frame: " + collections::arr_map(way, fn(p) { "\{p.0},\{p.1}" }).join(" "))
+      }
+    }
+    let (x, y, wide, tall) = r.t.get(.Switch, label=rs_word("recordStart")).rect
+    r.t.tap(x + wide / 2.0, y + tall / 2.0)
+    r.t.run_for(ui::move_most_ms)
+    goes(rs_key(r, rs_word("logs")).rect, "web-pages.screen.debug.logs")
+    goes(rs_key(r, tr("common.back")).rect, "web-pages.screen.debug.darkMode")
+    logs_rest(r)
+    shut(r)
     screen_done(r.t)
   }
 }
@@ -1477,13 +1947,15 @@ test "日志 longer than its room, on a phone, in a window, beside a chat and be
     }
     is_so("opened", 99, 0)
     if under() > 18.0 { panic("\{tag}, opened: its lines end \{under()} over its foot") }
-    // (what is said meanwhile: over the lines, on none of its keys)
+    // (what is said meanwhile: over its panel, on none of its keys beside the device)
     let words = "没能打开链接：这台设备一直没有回应"
     sfbase::toast_later(words)
     logs_rest(r)
     let said = collections::opt_unwrap(r.t.query(.Status, label=words)).rect
     let copy = r.t.get(.Button, label=rs_word("logsCopy")).rect
     if said.0 < copy.0 + copy.2 && said.0 + said.2 > copy.0 && said.1 < copy.1 + copy.3 && said.1 + said.3 > copy.1 { panic("\{tag}: a toast at \{said.1} on its key at \{copy.1}") }
+    let its = room()
+    if !beside && said.0 < its.0 + its.2 && said.0 + said.2 > its.0 && said.1 < its.1 + its.3 && said.1 + said.3 > its.1 { panic("\{tag}: a toast at \{said.1}, \{said.3} tall, on its panel from \{its.1}") }
     r.t.run_for(sf::toast_ms)
     if platform == 2 && !beside {
       let at = room()
@@ -2074,7 +2546,7 @@ test "a link that could not be opened as 录屏 is being saved, both asked in a 
 }
 
 ///|
-test "two settings of the device refused in one go, 调试 there: why of each said over its rows, in view whole, each thing where it was on every frame" {
+test "two settings of the device refused in one go, 调试 there: why of each said over all of it, in view whole, each thing where it was on every frame" {
   for how in [("a small phone", 320.0, 568.0, 2), ("a phone 667 tall", 375.0, 667.0, 2), ("a phone", 390.0, 844.0, 2), ("a large phone", 430.0, 932.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
     let (tag, w, h, platform) = how
     let (r, ways) = rs_rig(w, h, platform)
@@ -2094,6 +2566,7 @@ test "two settings of the device refused in one go, 调试 there: why of each sa
       if x < 0.0 || y < 0.0 || x + lw > w || y + lh > h || rs_words_clear(r, line) < 200L { panic("\{tag}: \{line} at \{x},\{y}, \{rs_words_clear(r, line)} clear, not in view") }
       let over = collections::arr_filter(collections::arr_concat(r.t.all(.Button), r.t.all(.Switch)), fn(b) { b.rect.2 > w / 2.0 && y < b.rect.1 + b.rect.3 && y + lh > b.rect.1 && x < b.rect.0 + b.rect.2 && x + lw > b.rect.0 })
       if !over.is_empty() { panic("\{tag}: \{line} over " + collections::arr_map(over, fn(b) { b.label }).join("|")) }
+      if w < 1000.0 && y + lh > rs_panel(r, rs_word("pane")).1 { panic("\{tag}: \{line} at \{y}, over its panel from \{rs_panel(r, rs_word("pane")).1}") }
     }
     if w > 1000.0 { rs_pane(r, false) } else { shut(r) }
     screen_done(r.t)
