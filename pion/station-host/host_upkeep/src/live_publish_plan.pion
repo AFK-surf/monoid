@@ -766,10 +766,14 @@ fn live_reopen_contended(
   Ok(Some((cat, view, heads, single, current)))
 }
 
-fn live_small_ok(cat : Catalog, inv : LiveInventory, stored : String, prior : String, contended : Bool) -> Bool {
-  if !contended && inv.present.contains(stored) { return true }
-  if !contended && inv.broken.contains(stored) { return false }
-  cat.verify_small([prior]).is_ok()
+fn live_small_ok(cat : Catalog, inv : LiveInventory, stored : String, prior : String, contended : Bool) -> Result[Bool, String] {
+  if !contended && inv.present.contains(stored) { return Ok(true) }
+  if !contended && inv.broken.contains(stored) { return Ok(false) }
+  match cat.verify_small([prior]) {
+    Ok(()) => Ok(true)
+    Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => Ok(false)
+    Err(e) => Err(e)
+  }
 }
 
 fn live_cas_ok(cat : Catalog, inv : LiveInventory, stored : String, prior : String, contended : Bool) -> Result[Bool, String] {
@@ -793,5 +797,5 @@ fn live_small_prior_ok(
     }
     None => return Ok(false)
   }
-  Ok(inv.present.contains(stored) || live_small_ok(cat, inv, stored, prior, contended))
+  Ok(inv.present.contains(stored) || live_small_ok(cat, inv, stored, prior, contended)?)
 }

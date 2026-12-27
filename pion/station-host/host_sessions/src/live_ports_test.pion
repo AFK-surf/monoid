@@ -199,3 +199,112 @@ test "live_ports_for: usage_of refreshes model-catalog.json prices without recre
   db.close()
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
+
+test "live_ports_for: state inherits db anew after wiped marks, LiveHost preserves timeline anew with usage without stamping unmarked messages, and on_length respects post-rewrite DB" (w : World) {
+  host_shim::set_world(w)
+  let root = station_sys::tmpdir() + "/live-ports-anew-" + station_sys::random_hex(6).unwrap_or("000003")
+  let data = root + "/data"
+  let ws = data + "/sessions/chat/c-anew/workspace"
+  let claude_dir = data + "/transcripts/claude/" + locate::claude_project(ws).unwrap_or("")
+  debug_assert(station_sys::mkdir_p(ws) && station_sys::mkdir_p(claude_dir), "mkdir fixture")
+  let shell_dir = root + "/shell"
+  debug_assert(station_sys::mkdir_p(shell_dir) && host_native::acquire_shell(shell_dir), "acquire_shell")
+
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  let rid = "rt-live-anew"
+  let claude_path = claude_dir + "/" + rid + ".jsonl"
+  let line1 = "{\"type\":\"user\",\"timestamp\":\"2026-12-08T10:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hello anew\"}}\n"
+  let line2 = "{\"type\":\"assistant\",\"timestamp\":\"2026-12-08T10:00:01.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"world anew\"}]}}\n"
+  debug_assert(station_sys::write_file_atomic(claude_path, (line1 + line2).to_bytes(), 384), "write transcript")
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,model,effort,workspace,token,runtime_session_id,created_at,last_active_at) VALUES('s-anew','chat','s-anew','claude','cc','claude-opus-5-5','high',?1,'tok-anew',?2,1000,1000)",
+    [base_codec::json_str(ws), base_codec::json_str(rid)],
+  ).is_ok(), "insert session")
+  debug_assert(db.run(
+    "INSERT INTO transcript_lengths(session, n, anew) VALUES('s-anew', 2, 77777)",
+    [],
+  ).is_ok(), "seed transcript_lengths with anew=77777")
+  debug_assert(db.run(
+    "INSERT INTO usage_totals(session,runtime,model,fast,calls,input,cache_read,cache_write,cache_write_long,output) VALUES('s-anew','claude','claude-opus-5-5',0,1,300,0,0,0,50)",
+    [],
+  ).is_ok(), "seed usage_totals")
+
+  let delivered : Array[String] = []
+  let ports = live_ports_for(
+    db,
+    data,
+    fn(_k : String, msg : String) -> Unit { delivered.push(msg) },
+    fn(_ : String) -> Unit { () },
+  )
+  let tr = station_sessions_host::WorkerTransport::{
+    post_actor: fn(_j : base_codec::Json) -> Bool { true },
+    post_agent: fn(_j : base_codec::Json) -> Bool { true },
+    set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors = station_sessions_host::ActorsHost::new(tr, fn() -> Int64 { 1000L })
+  let hub = station_sessions_host::LiveFsWatchHub::new_with(
+    LIVE_WATCH_BASE,
+    fn(_p : String) -> Bool { false },
+    fn(_ev_id : Int64, _p : String) -> Option[Int64] { None },
+    fn(_h : Int64) -> Bool { true },
+  )
+  let host = station_sessions_host::LiveHost::new(actors, ports, hub.as_port())
+  let _ = host.register()
+
+  // 1) state RPC elevates state.anewAt from DB transcript_lengths.anew even when marks dir is cold/empty.
+  let st_out : Array[base_codec::Json] = []
+  host.handle_rpc("state", [base_codec::json_str("s-anew")], fn(r) {
+    match r { Ok(v) => st_out.push(v); Err(e) => panic("state err: " + e.message) }
+  })
+  let states_arr = match st_out[0] { Arr(xs) => xs; _ => panic("expected array") }
+  debug_assert(json_num_opt(states_arr[0], "anewAt") == Some(77777.0), "state inherited db anewAt=77777: " + base_codec::json_stringify(states_arr[0]))
+
+  // 2) tailRead preserves anewAt on append.
+  let line3 = "{\"type\":\"assistant\",\"timestamp\":\"2026-12-08T10:00:02.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"third anew\"}]}}\n"
+  debug_assert(station_sys::write_file_atomic(claude_path, (line1 + line2 + line3).to_bytes(), 384), "append line3")
+  let tail_out : Array[base_codec::Json] = []
+  host.handle_rpc("tailRead", [base_codec::json_str("claude"), states_arr[0]], fn(r) {
+    match r { Ok(v) => tail_out.push(v); Err(e) => panic("tailRead err: " + e.message) }
+  })
+  let next_st = match base_codec::json_get(tail_out[0], "state") { Some(s) => s; None => panic("missing state") }
+  debug_assert(json_num_opt(next_st, "anewAt") == Some(77777.0), "tailRead preserved anewAt=77777: " + base_codec::json_stringify(next_st))
+
+  // 3) LiveHost::handle_tell("told", ...) preserves `anew` alongside enriched `usage` on tagged timeline,
+  //    and NEVER stamps DB `anew` onto an unmarked older timeline message.
+  let subs = base_codec::json_arr([base_codec::json_arr([base_codec::json_int(0), base_codec::json_bool(false), base_codec::json_bool(true)])])
+  let tagged = base_codec::json_obj([
+    ("type", base_codec::json_str("timeline")),
+    ("start", base_codec::json_int(2)),
+    ("entries", base_codec::json_arr([base_codec::json_obj([("kind", base_codec::json_str("assistant")), ("text", base_codec::json_str("third anew"))])])),
+    ("anew", base_codec::json_int64(77777L)),
+  ])
+  host.handle_tell("told", [base_codec::json_str("s-anew"), subs, tagged, base_codec::json_bool(false)])
+  let unmarked = base_codec::json_obj([
+    ("type", base_codec::json_str("timeline")),
+    ("start", base_codec::json_int(1)),
+    ("entries", base_codec::json_arr([base_codec::json_obj([("kind", base_codec::json_str("assistant")), ("text", base_codec::json_str("older writing"))])])),
+  ])
+  host.handle_tell("told", [base_codec::json_str("s-anew"), subs, unmarked, base_codec::json_bool(false)])
+  debug_assert(delivered.length() == 2, "two messages delivered")
+  debug_assert(delivered[0].contains("\"anew\":77777") && delivered[0].contains("\"inputTokens\":300"), "tagged keeps anew + enriched usage: " + delivered[0])
+  debug_assert(!delivered[1].contains("\"anew\"") && delivered[1].contains("\"inputTokens\":300"), "unmarked never stamped with DB anew: " + delivered[1])
+
+  // 4) Stale LiveHost on_length(99) must NEVER clobber post-rewrite transcript_lengths.n=2 (where DB anew > 0).
+  host.handle_tell("length", [base_codec::json_str("s-anew"), base_codec::json_int(99)])
+  let row = match db.first("SELECT n, anew FROM transcript_lengths WHERE session='s-anew'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing transcript_lengths row")
+  }
+  debug_assert(match sql_db::row_val(row, "n") { Num(v, _) => v == 2.0; _ => false }, "on_length did not clobber post-rewrite n=2")
+  debug_assert(match sql_db::row_val(row, "anew") { Num(v, _) => v == 77777.0; _ => false }, "anew stayed 77777")
+
+  host.close()
+  db.close()
+  host_native::release_shell()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}

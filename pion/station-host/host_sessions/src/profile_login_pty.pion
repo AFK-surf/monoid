@@ -176,10 +176,15 @@ fn KiroLoginSteps::new(method : String, data_dir : String) -> KiroLoginSteps {
 }
 
 // Wraps `prog` and `args` in a pseudo-terminal (`station/src/platform/unix.ts` `inTerminal`).
-fn pty_wrap_command(prog : String, args : Array[String], cols : Int, rows : Int) -> Option[(String, Array[String])] {
-  if station_sys::env_get("STILLFAIL_NO_TERMINAL").unwrap_or("") == "1" { return None }
-  let os = station_sys::os_name()
-  if os == "darwin" {
+fn pty_wrap_command(prog : String, args : Array[String], cols : Int, rows : Int, os_name~ : String = station_sys::os_name(), runner_bin~ : Option[String] = None, no_terminal~ : Bool = station_sys::env_get("STILLFAIL_NO_TERMINAL").unwrap_or("") == "1") -> Option[(String, Array[String])] {
+  if no_terminal { return None }
+  if os_name == "win32" {
+    let bin = match runner_bin { Some(b) if b != "" => b; _ => return None }
+    let wrapped : Array[String] = ["--relay-pty", "--size", cols.to_string() + "x" + rows.to_string(), prog]
+    for a in args { wrapped.push(a) }
+    return Some((bin, wrapped))
+  }
+  if os_name == "darwin" {
     if !station_sys::is_executable("/usr/bin/script") { return None }
     let run_cmd = "stty cols " + cols.to_string() + " rows " + rows.to_string() + " 2>/dev/null; exec \"$@\""
     let feed = "exec 3<&0; cat <&3 | { /usr/bin/script -q /dev/null /bin/sh -c '" + run_cmd + "' sh \"$@\" 3<&-; s=$?; /usr/bin/pkill -P $$ -x cat; exit $s; }"
@@ -456,6 +461,7 @@ fn prepare_cli_login_spec(
   words : host_upkeep::Words,
   os_name~ : String = station_sys::os_name(),
   plan~ : String = "",
+  runner_bin~ : Option[String] = None,
 ) -> Result[(String, Array[String], String, Option[KiroLoginSteps], Option[AgyLoginSteps]), (Int, String)] {
   if runtime == "codex" { env.push("CODEX_HOME=" + home); return Ok(("codex", ["login", "--device-auth"], home, None, None)) }
   if runtime == "grok" {
@@ -475,13 +481,13 @@ fn prepare_cli_login_spec(
     let ddata = home + "/devin/data"
     if !station_sys::mkdir_p(ddata) { return Err((500, words.tr("station.login.homeFailed", [("error", "cannot prepare devin data dir")]))) }
     env.push("XDG_DATA_HOME=" + ddata)
-    return match pty_wrap_command("devin", ["auth", "login", "--force-manual-token-flow"], PTY_LOGIN_COLS, PTY_LOGIN_ROWS) {
+    return match pty_wrap_command("devin", ["auth", "login", "--force-manual-token-flow"], PTY_LOGIN_COLS, PTY_LOGIN_ROWS, os_name=os_name, runner_bin=runner_bin) {
       Some((prog, args)) => Ok((prog, args, home, None, None))
       None => Err((400, words.tr("station.login.devinNoTerminal", [])))
     }
   }
   match station_drivers::ultra_plan_of(runtime, "subscription", plan) {
-    Some(h) => return ultra_login_spec(h, home, env, words)
+    Some(h) => return ultra_login_spec(h, home, env, words, os_name=os_name, runner_bin=runner_bin)
     None => ()
   }
   if runtime == "kiro" {
@@ -500,7 +506,7 @@ fn prepare_cli_login_spec(
     }
     env.push("KIRO_HOME=" + khome); env.push("XDG_DATA_HOME=" + xdg); env.push("KIRO_DATA_DIR=" + kdata)
     env.push("KIRO_NO_AUTO_UPDATE=1"); env.push("KIRO_DISABLE_TELEMETRY=1")
-    let (prog, args) = match pty_wrap_command("kiro-cli", ["login", "--use-device-flow"], PTY_LOGIN_COLS, PTY_LOGIN_ROWS) {
+    let (prog, args) = match pty_wrap_command("kiro-cli", ["login", "--use-device-flow"], PTY_LOGIN_COLS, PTY_LOGIN_ROWS, os_name=os_name, runner_bin=runner_bin) {
       Some(pa) => pa
       None => {
         if created_mac_home != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(created_mac_home) }
@@ -527,7 +533,7 @@ fn prepare_cli_login_spec(
     env_set_kv(env, "AGY_UNIFIED_LOGIN", "0")
     env_set_kv(env, "HOME", stage); env_set_kv(env, "USERPROFILE", stage); env.push("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1")
     env.push("SSH_CLIENT=127.0.0.1 0 0"); env.push(station_drivers::AGY_NO_UPDATES_VAR + "=" + station_drivers::AGY_NO_UPDATES_VALUE)
-    return match pty_wrap_command("agy", [], PTY_LOGIN_COLS, PTY_LOGIN_ROWS) {
+    return match pty_wrap_command("agy", [], PTY_LOGIN_COLS, PTY_LOGIN_ROWS, os_name=os_name, runner_bin=runner_bin) {
       Some((prog, args)) => Ok((prog, args, stage, None, Some(AgyLoginSteps::new(agy_enterprise, stage))))
       None => { let _ = (station_jobs::sys_fs().remove_dir_all)(stage); Err((400, words.tr("station.login.agyNoTerminal", []))) }
     }

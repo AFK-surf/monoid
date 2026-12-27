@@ -944,6 +944,90 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
     slot.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").gap(.Is(6.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     let scope_ = fn() { sfbase::chat_workspace(src, r) }
     let chat = fn() { sfbase::chat_head_raw(src, r) }
+    let triage_qpos = fn() {
+      if standalone is None && sfbase::inbox_on(src) && side_place() == "attention" {
+        match sfbase::workspace_in_view(src).0 {
+          Some(w) => attention_queue_pos(src, w, r)
+          Option::None => Option::None
+        }
+      } else {
+        Option::None
+      }
+    }
+    // Led sub-chat sibling stepper (main window only, placed left of archive; hidden while attention triage is active so two steppers never appear together)
+    let subchat_place = signals::computed(fn(_) {
+      if standalone is Some(_) || triage_qpos() is Some(_) {
+        Option::None
+      } else {
+        sfpages::subchat_sibling_place(src, r, view)
+      }
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    slot.show(at_once=true, fn() { subchat_place.get() is Some(_) }, fn(holder) {
+      holder
+      .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      .gap(.Is(4.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      |> ignore
+      holder.box(fn(cnt) {
+        cnt
+        .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .says(.By(fn() {
+          match subchat_place.get() {
+            Some((idx, total)) => Some(view::said(.Status, label=sf::t("web-pages.chat.subchatStepAt", args=[("i", (idx + 1).to_string()), ("n", total.to_string())])))
+            Option::None => Option::None
+          }
+        }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+        sf::words_node(cnt, fn() {
+          match subchat_place.get() {
+            Some((idx, _)) => (idx + 1).to_string()
+            Option::None => ""
+          }
+        }, fn() { wide_subchat_step_cur }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+        sf::words_node(cnt, fn() {
+          match subchat_place.get() {
+            Some((_, total)) => " / " + total.to_string()
+            Option::None => ""
+          }
+        }, fn() { wide_subchat_step_total }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      |> ignore
+      sf::bar_pill_group_node(holder, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(p) {
+        sf::icon_button_node(p, "arrow-down", fn() { sf::t("web-pages.chat.subchatNext") }, fn() {
+          sfpages::subchat_sibling_step(src, r, view, 1) |> ignore
+        }, icon_size=14.0, tips=tips, disabled=fn() {
+          match subchat_place.get() {
+            Some((idx, total)) => idx + 1 >= total
+            Option::None => true
+          }
+        }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+        p.box(fn(div) {
+          div
+          .width(.Is(Some(1.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .height(.Is(Some(14.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .ground(.By(fn() { sf::theme().p.line }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+        sf::icon_button_node(p, "arrow-up", fn() { sf::t("web-pages.chat.subchatPrev") }, fn() {
+          sfpages::subchat_sibling_step(src, r, view, -1) |> ignore
+        }, icon_size=14.0, tips=tips, disabled=fn() {
+          match subchat_place.get() {
+            Some((idx, _)) => idx <= 0
+            Option::None => true
+          }
+        }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     // nothing left in it (the core's `archivable`): standalone 36×36 liquid glass circle so dynamic show/hide
     // outside a transition never steps the width of the persistent action pill (main window only; standalone uses "…")
     slot.show(fn() {
@@ -966,13 +1050,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
     // Linear-style attention triage workbench pill (only mounted while side_place == "attention" in the main window)
     // (not in a chat's window of its own: there the keys are the window's, window_center_keys)
     slot.show(at_once=true, fn() { standalone is None && sfbase::inbox_on(src) && side_place() == "attention" }, fn(triage) {
-      let qpos = fn() {
-        match sfbase::workspace_in_view(src).0 {
-          Some(w) => attention_queue_pos(src, w, r)
-          Option::None => Option::None
-        }
-      }
-      triage.show(at_once=true, fn() { qpos() is Some(_) }, fn(holder) {
+      triage.show(at_once=true, fn() { triage_qpos() is Some(_) }, fn(holder) {
         sf::bar_pill_group_node(holder, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(p) {
           p.box(fn(cnt) {
             cnt
@@ -980,7 +1058,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
             .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
             |> ignore
             sf::words_node(cnt, fn() {
-              match qpos() {
+              match triage_qpos() {
                 Some((idx, total, _, _)) => (idx + 1).to_string() + " / " + total.to_string()
                 Option::None => ""
               }
@@ -993,7 +1071,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
               attention_neighbour(src, w, -1) |> ignore
             }
           }, tips=tips, disabled=fn() {
-            match qpos() {
+            match triage_qpos() {
               Some((idx, _, _, _)) => idx <= 0
               Option::None => true
             }
@@ -1004,14 +1082,14 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
               attention_neighbour(src, w, 1) |> ignore
             }
           }, tips=tips, disabled=fn() {
-            match qpos() {
+            match triage_qpos() {
               Some((idx, total, _, _)) => idx + 1 >= total
               Option::None => true
             }
           }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           |> ignore
           let row_kind = fn() {
-            match qpos() {
+            match triage_qpos() {
               Some((_, _, _, it)) => {
                 let k = settings::text(Some(it), "kind")
                 if k == "done" && attention_remove(src, it) is Some(_) {

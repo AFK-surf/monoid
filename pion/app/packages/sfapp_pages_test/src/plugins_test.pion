@@ -136,7 +136,9 @@ test "plugins: a password card without Bitwarden set up offers typing it in, app
   t.run_for(ui::move_most_ms)
   if !(t.query(.Button, label="使用") is Some(_)) { panic("assertion failed at plugins_test.mbt:154: typed-in foot, got: " + said()) }
   t.tap_text("密码或令牌，仅本次使用")
-  t.type_text("ghp_typed")
+  // (a private key, made up, pasted: given with its line breaks, never spaces)
+  let pem = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1GT1ItVEVTVFM=\nTk9ULUEtS0VZ\n-----END PRIVATE KEY-----\n"
+  t.paste(pem)
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="使用")
   t.run_for(ui::move_most_ms)
@@ -145,7 +147,7 @@ test "plugins: a password card without Bitwarden set up offers typing it in, app
   match approved[0].1 {
     codec::Json::Object(o) => {
       if !(collections::ordered_map_get_mapkey(o, "provider") == Some(codec::Json::String("typed"))) { panic("assert_eq failed at plugins_test.mbt:164") }
-      if !(collections::ordered_map_get_mapkey(o, "value") == Some(codec::Json::String("ghp_typed"))) { panic("assert_eq failed at plugins_test.mbt:165") }
+      if !(collections::ordered_map_get_mapkey(o, "value") == Some(codec::Json::String(pem))) { panic("assert_eq failed at plugins_test.mbt:165") }
     }
     _ => { panic("abort: fail at plugins_test.mbt:167: approve params") }
   }

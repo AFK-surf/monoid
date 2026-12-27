@@ -1,0 +1,203 @@
+// The stored projection must give the same bytes and source flag as the part reader with no projection table.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn cgr_row(db : sql::Sql, address : String) -> Option[String] {
+  let rows = mt_rows_p(db, "SELECT json FROM chat_gpus_row WHERE address = ?", [base_codec::json_str(address)])
+  if rows.length() == 0 { None } else { Some(sql::col_text(rows[0], 0)) }
+}
+
+fn cgr_compare(db : sql::Sql, addresses : Array[String], step : String) -> Unit {
+  let batch = pcb_ok(store::station_chat_gpus_batch(db, addresses))
+  let single : Array[(Option[String], Bool)] = []
+  for a in addresses { single.push(pcb_ok(store::station_chat_gpus_source(db, a))) }
+  db.verified_tables.remove("chat_gpus_row")
+  let before = pcb_ok(store::station_chat_gpus_batch(db, addresses))
+  for i in 0..<addresses.length() {
+    let a = addresses[i]
+    let one = pcb_ok(store::station_chat_gpus_source(db, a))
+    cgk_must(batch.get(a) == before.get(a) && single[i] == one, step + " differs at " + a)
+    cgk_must(batch.get(a) == Some(one), step + " single and batch differ at " + a)
+  }
+  db.verified_tables.set("chat_gpus_row", true)
+}
+
+fn cgr_write(db : sql::Sql, address : String, profiles : Array[String], split : Bool) -> Unit {
+  let whole = "{\"profiles\":[" + profiles.join(",") + "]}"
+  let text = if split { "{\"profiles\":" + profiles.length().to_string() + "}" } else { whole }
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::upsert_overview_with_parts(b, address, pc_parse(whole), text, Map::new(), None, None, sql_station_overview_upsert(), split~)
+  }))
+}
+
+test "chat_gpus_row: write-through, single and batch hits do not visit any slot" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "cgr-hits")
+  let db = core.db
+  let plain = "{\"id\":\"p\"}"
+  let pool = w186_machine_json("p", "u@example.com", "Pool", 10, "vm-first", "s1")
+  let last = pool.replace("vm-first", "vm-last")
+  let addrs : Array[String] = []
+  for i in 0..<100 {
+    let st = "ws/s" + i.to_string()
+    addrs.push(st)
+    cgr_write(db, st, if i == 3 { [plain, pool, last] } else { [plain] }, true)
+    let row = cgr_row(db, st).unwrap_or("")
+    cgk_must(if i == 3 { row.contains("vm-last") && !row.contains("vm-first") } else { row == "{}" }, "writer " + st)
+  }
+  let v1 = "{\"p\":{\"id\":\"p\",\"email\":\"u@example.com\",\"name\":\"Pool\",\"quota\":{\"checkedAt\":10,\"machines\":[{\"id\":\"vm-last\",\"pool\":{\"chat\":{\"session\":\"s1\"}}}]}}}"
+  cgk_must(cgr_row(db, "ws/s3") == Some(v1), "chat_gpus_row version 1")
+  cgr_write(db, "ws/empty", [], true)
+  cgk_must(cgr_row(db, "ws/empty") == Some("{}") && pcb_ok(store::station_chat_gpus_source(db, "ws/empty")) == (Some("{}"), true), "empty profiles")
+  addrs.push("ws/empty")
+  cgr_write(db, "ws/whole", [plain, pool], false)
+  cgk_must(cgr_row(db, "ws/whole").unwrap_or("").contains("vm-first"), "whole last duplicate wins")
+  addrs.push("ws/whole")
+  cgr_compare(db, addrs, "writer")
+  let at = sh.ran.length()
+  let expected = pcb_ok(store::station_chat_gpus_batch(db, addrs))
+  cgk_must(sh.ran.length() == at + 1, "a hit needs no slot batch")
+  let q = sh.ran[at]
+  let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + q, [base_codec::json_str(w186_addrs_json(addrs))])
+  let mut by_key = false
+  for r in plan {
+    let d = sql::col_text(r, 3)
+    if d.contains("SEARCH cg USING INDEX sqlite_autoindex_chat_gpus_row_1 (address=?)") { by_key = true }
+    cgk_must(!d.starts_with("SCAN c ") && !d.contains("TEMP B-TREE"), d)
+  }
+  cgk_must(by_key, "projection read by primary key")
+  // EQP shows the miss branch too. Make visiting even one row of that branch fail, then check the trap.
+  mt_run(db, "CREATE TEMP VIEW station_profile AS SELECT * FROM main.station_profile WHERE abs(-9223372036854775808 + ord - ord)")
+  let hits = pcb_ok(store::station_chat_gpus_batch(db, addrs))
+  for st in addrs {
+    cgk_must(hits.get(st) == expected.get(st) && hits.get(st) == Some(pcb_ok(store::station_chat_gpus_source(db, st))), "no slot read " + st)
+  }
+  cgk_must(db.all("SELECT ord FROM station_profile WHERE address = 'ws/s3'") is sql::SqlResult::Err(_), "trap fires when a slot is read")
+  core.stop()
+  sh.dispose()
+}
+
+test "chat_gpus_row: aged parts fill after the frame, stay read only, and follow deferred rollback" {
+  let r = cgk_rig(3, 1)
+  let db = r.core.db
+  let topic = cgk_topic(r.addrs[0], "s-0")
+  let n = fn() -> Int { pcs_int(r.core, "SELECT count(*) FROM chat_gpus_row") }
+  let read = fn() -> String {
+    r.core.chat_gpus_kept.stale("")
+    let gen = db.write_generation()
+    let said = cgk_said(r.core.evaluate_chat_gpus_topic(1L, topic))
+    cgk_must(db.write_generation() == gen, "no SQL writes while building the first view")
+    said
+  }
+  let cold = read()
+  cgk_must(cold.contains("vm-1-0-0") && n() == 0, "old writer left no projections")
+  let _ = r.core.flush_md_stores_turn()
+  cgk_must(db.has_soon_open() && n() == 3, "one workspace filled in the next turn")
+  db.rollback_soon()
+  cgk_must(n() == 0 && read() == cold, "rollback restores the miss")
+  let _ = pcb_ok(db.exec("PRAGMA query_only=1"))
+  db.set_read_only(true)
+  cgk_must(read() == cold, "read-only old database")
+  let gen = db.write_generation()
+  let _ = r.core.flush_md_stores_turn()
+  cgk_must(n() == 0 && db.write_generation() == gen, "no read-only flush")
+  db.set_read_only(false)
+  let _ = pcb_ok(db.exec("PRAGMA query_only=0"))
+  cgk_must(read() == cold, "read again after read-only")
+  cgk_raw(r, "UPDATE station_part_profiles SET profiles = '{}' WHERE address = ?1", r.addrs[0])
+  let _ = r.core.flush_md_stores_turn()
+  cgk_must(cgr_row(db, r.addrs[0]).is_none(), "a late fill cannot replace a newer part")
+  let fresh = read()
+  cgk_must(!fresh.contains("vm-1-0-0"), "newer part read")
+  let _ = r.core.flush_md_stores_turn()
+  let _ = pcb_ok(db.flush_soon())
+  cgk_must(n() == 3 && read() == fresh, "all asked stations filled")
+  cgr_compare(db, r.addrs, "after fill")
+  r.core.stop()
+}
+
+test "chat_gpus_row: ordinary overview and readings-only patch" {
+  let r = cgk_rig(2, 1)
+  let db = r.core.db
+  let st = r.addrs[0]
+  cgk_tell(r, st, cgk_overview(1, 3, "1797107500001"))
+  let saved = cgr_row(db, st)
+  cgk_must(saved.unwrap_or("").contains("vm-1-0-0"), "overview wrote its projection")
+  let gen = db.table_generation("chat_gpus_row")
+  cgk_tell(r, st, "{\"set\":{\"counts\":{\"running\":1},\"processes\":[]}}", name="overview-patch")
+  cgk_must(db.table_generation("chat_gpus_row") == gen && cgr_row(db, st) == saved, "no rewrite of unchanged profiles")
+  cgk_tell(r, st, "{\"profilesPatch\":{\"set\":[" + cgk_colab_profile(1, 0, 1, "1797107510000") + "]}}", name="overview-patch")
+  cgk_must(cgr_row(db, st).is_some() && cgr_row(db, st) != saved, "changed slots replaced the projection")
+  cgr_compare(db, r.addrs, "patched")
+  r.core.stop()
+}
+
+test "chat_gpus_row: direct SQL mutations invalidate both sources and malformed slots never fill" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "cgr-raw")
+  let db = core.db
+  let st = "w/slim"
+  let old = w186_machine_json("p", "u@example.com", "Name", 10, "vm-old", "s1")
+  let last = old.replace("vm-old", "vm-last").replace("\"Name\"", "\"First\",\"name\":\"\\u004cast\"")
+  let whole = "{\"p\":" + old + ",\"p\":" + last + "}"
+  let overview = "{\"profiles\":[" + old + "]}"
+  let addresses = [st, "w/whole", "w/plain"]
+  let fills = Some(core.chat_gpus_kept.fills)
+  w186_seed_slim(db, st, [(Some("p"), old), (Some("p"), last)], overview_json=overview)
+  w186_seed_whole(db, "w/whole", whole)
+  w186_seed_slim(db, "w/plain", [(Some("u"), "{\"id\":\"u\"}")])
+  cgr_compare(db, addresses, "without stored rows")
+  let one = pcb_ok(store::station_chat_gpus_source(db, st, fills~))
+  let _ = core.chat_gpus_kept.fills.flush_turn(db)
+  cgk_must(cgr_row(db, st) == one.0 && one.0.unwrap_or("").contains("vm-last"), "single fill with duplicate ids and keys")
+  let _ = pcb_ok(store::station_chat_gpus_batch(db, addresses, fills~))
+  let _ = core.chat_gpus_kept.fills.flush_turn(db)
+  cgk_must(pcs_int(core, "SELECT count(*) FROM chat_gpus_row") == 3, "all three filled")
+  cgr_compare(db, addresses, "duplicate keys, escaped name")
+  mt_run(db, "UPDATE station_part_profiles SET profiled=json_set(profiled, '$.mesh.reached', 1) WHERE address='w/slim'")
+  cgk_must(cgr_row(db, st) == one.0 && pcb_ok(store::station_chat_gpus_source(db, st)) == one, "mesh change keeps the projection")
+  for stmt in [
+    "UPDATE station_profile SET json='{' WHERE address='w/slim' AND ord=0",
+    "DELETE FROM station_profile WHERE address='w/slim' AND ord=1",
+    "INSERT INTO station_profile(address,ord,pid,json) VALUES('w/slim',2,NULL,'{}')",
+    "UPDATE station_part_profiles SET profiled='{\"profiles\":4}' WHERE address='w/slim'",
+    "UPDATE station_part_profiles SET profiled='{' WHERE address='w/slim'",
+    "UPDATE station_part_profiles SET profiles_rev=NULL WHERE address='w/slim'",
+    "DELETE FROM station_part_profiles WHERE address='w/slim'",
+    "UPDATE station SET made=1 WHERE address='w/slim' AND kind='overview'",
+    "UPDATE station SET made=NULL WHERE address='w/slim' AND kind='overview'",
+  ] {
+    let _ = pcb_ok(db.exec("BEGIN"))
+    mt_run(db, stmt)
+    // The reader checks made and profiles_rev even if the projection remains.
+    if stmt.starts_with("UPDATE station SET") || stmt.contains("SET profiles_rev") {
+      cgk_must(cgr_row(db, st) == one.0, "read guard " + stmt)
+    } else { cgk_must(cgr_row(db, st).is_none(), "trigger missed " + stmt) }
+    let result = pcb_ok(store::station_chat_gpus_batch(db, addresses, fills~))
+    cgk_must(!result.get(st).unwrap_or((None, true)).1, "fallback " + stmt)
+    cgr_compare(db, addresses, stmt)
+    let before = db.write_generation()
+    let _ = core.chat_gpus_kept.fills.flush_turn(db)
+    cgk_must(before == db.write_generation(), "fallback staged a fill " + stmt)
+    let _ = pcb_ok(db.exec("ROLLBACK"))
+    cgk_must(cgr_row(db, st) == one.0, "lost projection on rollback " + stmt)
+  }
+  for stmt in [
+    "UPDATE station_profile SET json='{}' WHERE address='w/slim' AND ord=1",
+    "INSERT OR REPLACE INTO station_part_profiles(address,profiles,profiles_rev,profiled) VALUES('w/slim','{}',2,'{}')",
+    "UPDATE station SET json='{\"profiles\":[]}' WHERE address='w/slim' AND kind='overview'",
+  ] {
+    let _ = pcb_ok(db.exec("BEGIN"))
+    mt_run(db, stmt)
+    cgk_must(cgr_row(db, st).is_none() && cgr_row(db, "w/plain") == Some("{}"), "invalidate just one " + stmt)
+    cgr_compare(db, addresses, stmt)
+    let _ = pcb_ok(db.exec("ROLLBACK"))
+  }
+  core.stop()
+  sh.dispose()
+}

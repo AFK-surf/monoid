@@ -10,9 +10,10 @@ import "station_sys"
 import "transcript_io"
 
 /// What Node kept, its path apart: four marks, scripts with no answer yet in each, a line cut within a character.
-let NM_KEPT : (String, String) = (
+let NM_KEPT : (String, String, String) = (
   "{\"reading\":4,\"state\":{\"path\":\"",
-  "\",\"runtime\":\"codex\",\"offset\":85938,\"partial\":\"eyJ0eXBlIjoicmVzcG9uc2VfaXRlbSIsInRpbWVzdGFtcCI6IjIwMjYtMTAtMjRUMDA6MDA6MDBaIiwicGF5bG9hZCI6eyJ0eXBlIjoibWVzc2FnZSIsInJvbGUiOiJhc3Npc3RhbnQiLCJjb250ZW50IjpbeyJ0eXBlIjoib3V0cHV0X3RleHQiLCJ0ZXh0IjoicHJpY2Ug4oI=\",\"count\":1041,\"inner\":[[\"s2\",2],[\"s52\",2],[\"s102\",2]],\"packedStamp\":null},\"marks\":[{\"offset\":21109,\"index\":256,\"inner\":[[\"s2\",2]]},{\"offset\":42173,\"index\":512,\"inner\":[[\"s2\",2],[\"s52\",2]]},{\"offset\":63280,\"index\":768,\"inner\":[[\"s2\",2],[\"s52\",2],[\"s102\",2]]},{\"offset\":84491,\"index\":1024,\"inner\":[[\"s2\",2],[\"s52\",2],[\"s102\",2],[\"s147\",2]]}]}",
+  "\",\"runtime\":\"codex\",\"offset\":85938,\"partial\":\"eyJ0eXBlIjoicmVzcG9uc2VfaXRlbSIsInRpbWVzdGFtcCI6IjIwMjYtMTAtMjRUMDA6MDA6MDBaIiwicGF5bG9hZCI6eyJ0eXBlIjoibWVzc2FnZSIsInJvbGUiOiJhc3Npc3RhbnQiLCJjb250ZW50IjpbeyJ0eXBlIjoib3V0cHV0X3RleHQiLCJ0ZXh0IjoicHJpY2Ug4oI=\",\"count\":1041,\"inner\":[[\"s2\",2],[\"s52\",2],[\"s102\",2]],\"packedStamp\":null",
+  "},\"marks\":[{\"offset\":21109,\"index\":256,\"inner\":[[\"s2\",2]]},{\"offset\":42173,\"index\":512,\"inner\":[[\"s2\",2],[\"s52\",2]]},{\"offset\":63280,\"index\":768,\"inner\":[[\"s2\",2],[\"s52\",2],[\"s102\",2]]},{\"offset\":84491,\"index\":1024,\"inner\":[[\"s2\",2],[\"s52\",2],[\"s102\",2],[\"s147\",2]]}]}",
 )
 
 fn nm_item(payload : String) -> String {
@@ -61,18 +62,21 @@ test "a transcript's marks kept by the Node station are read on from, and kept i
   debug_assert(host_native::acquire_shell(tmp), "acquire_shell")
   let client = builders_core::ShellClient::new()
   let path = tmp + "/rollout.jsonl"
-  let node = NM_KEPT.0 + path + NM_KEPT.1
+  let node = NM_KEPT.0 + path + NM_KEPT.1 + NM_KEPT.2
   let file_in = fn(marks : String) -> String { marks + "/" + transcript_io::sha1_utf8_hex(path) + ".json" }
   let read = nm_transcript().to_bytes()
   let whole = (nm_transcript() + nm_said("price €100")).to_bytes()
   let cut = 85938
   debug_assert(cut > read.length() && (whole[cut - 2].to_int() & 0xFF) == 0xE2 && (whole[cut].to_int() & 0xFF) == 0xAC, "cut within the euro sign")
+  let seen = Bytes::new(64)
+  for i in 0..<64 { seen[i] = whole[cut - 64 + i] }
+  let kept = NM_KEPT.0 + path + NM_KEPT.1 + ",\"seen\":\"" + base_codec::base64_encode(seen) + "\"" + NM_KEPT.2
 
-  // Read from its start: the same file as Node's.
+  // Read from its start: the same file as Node's, plus the last 64 bytes kept to spot a rewrite.
   w4_up_write_bytes(path, nm_bytes(whole, 0, cut))
   let (count, page) = nm_read(client, path, tmp + "/own", 250, 262)
   debug_assert(count == 1041, "entries: " + count.to_string())
-  debug_assert(nm_text(file_in(tmp + "/own")) == node, "kept as Node kept it: " + nm_text(file_in(tmp + "/own")))
+  debug_assert(nm_text(file_in(tmp + "/own")) == kept, "kept as Node kept it (plus seen): " + nm_text(file_in(tmp + "/own")))
 
   // Node's file, and a transcript whose start can no longer be read: only its marks say what was there.
   let left = tmp + "/left"

@@ -41,6 +41,12 @@ extern "C" fn c_wait(h : Int64, ms : Int) -> Int = "WaitForSingleObject"
 
 extern "C" fn c_std_handle(which : Int) -> Int64 = "GetStdHandle"
 
+extern "C" fn c_console_mode(h : Int64, mode : Ptr) -> Int = "GetConsoleMode"
+
+extern "C" fn c_console_output_cp() -> Int = "GetConsoleOutputCP"
+
+extern "C" fn c_set_console_output_cp(cp : Int) -> Int = "SetConsoleOutputCP"
+
 extern "C" fn c_narrow(page : Int, flags : Int, src : Ptr, len : Int, dst : Ptr, cap : Int, fallback : Ptr, used : Ptr) -> Int = "WideCharToMultiByte"
 
 // (INVALID_HANDLE_VALUE; GENERIC_READ | GENERIC_WRITE; GENERIC_WRITE)
@@ -288,6 +294,34 @@ fn capture(w : World, argv : Array[String]) -> (Int, String) {
   let _ = unsafe { c_delete(wfile) }
   unsafe { ptr_free(wfile) }
   (code, text)
+}
+
+fn is_console(h : Int64) -> Bool {
+  if h == 0L || h == INVALID {
+    return false
+  }
+  let mode = zeroed(4)
+  let ok = unsafe { c_console_mode(h, mode) } != 0
+  unsafe { ptr_free(mode) }
+  ok
+}
+
+/// Switches an attached Windows console's output code page to UTF-8 (65001), returning the previous code page to
+/// restore on exit (`0` if untouched).
+pub fn console_utf8_enter() -> Int {
+  let has_console = is_console(unsafe { c_std_handle(-11) }) || is_console(unsafe { c_std_handle(-12) })
+  let prev = console_cp_to_restore(has_console, unsafe { c_console_output_cp() })
+  if prev != 0 && (unsafe { c_set_console_output_cp(65001) }) != 0 {
+    return prev
+  }
+  0
+}
+
+/// Restores the Windows console output code page previously saved by `console_utf8_enter`.
+pub fn console_utf8_leave(prev : Int) -> Unit {
+  if prev != 0 {
+    let _ = unsafe { c_set_console_output_cp(prev) }
+  }
 }
 
 fn real_sys(w : World) -> Sys {

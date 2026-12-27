@@ -90,7 +90,7 @@ test "each length is said as soon as it is read, before the next record" (w : Wo
   let said = fn() -> Unit {
     while true {
       match box.receive() {
-        Some(Request::TranscriptLengthRead(key, version, n)) => went.push(key + " said " + n.to_string() + " for " + version.to_string())
+        Some(Request::TranscriptLengthRead(key, version, n, _)) => went.push(key + " said " + n.to_string() + " for " + version.to_string())
         _ => break
       }
     }

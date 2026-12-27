@@ -70,6 +70,7 @@ function makeSwEnv(opts: {
   fetchImpl: (input: Request | string, init?: RequestInit) => Promise<Response>;
   initialCache?: Map<string, Response>;
   broadcasts?: unknown[];
+  cold?: unknown[];
   timers?: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
 }) {
   const handlers = new Map<string, (e: unknown) => void>();
@@ -112,8 +113,12 @@ function makeSwEnv(opts: {
 
   const FakeBroadcastChannel = opts.broadcasts
     ? class {
-        constructor(_name: string) {}
-        postMessage(msg: unknown) { opts.broadcasts!.push(msg); }
+        name: string;
+        constructor(name: string) { this.name = name; }
+        postMessage(msg: unknown) {
+          if (this.name === "stillfail-boot-progress") opts.broadcasts!.push(msg);
+          if (this.name === "stillfail-cold-progress") opts.cold?.push(msg);
+        }
         close() {}
       }
     : undefined;
@@ -455,8 +460,9 @@ for (const part of ["core.hot", "core.cold", "stillfail_web.hot", "stillfail_web
     ]);
     const requests: string[] = [];
     const broadcasts: { url: string; channel: string; deltaReady?: boolean; loaded: number }[] = [];
+    const cold: unknown[] = [];
     const sw = makeSwEnv({
-      initialCache: cache, broadcasts,
+      initialCache: cache, broadcasts, cold,
       fetchImpl: async input => {
         requests.push(typeof input === "string" ? input : input.url);
         return makeBasicResponse(delta);
@@ -469,8 +475,11 @@ for (const part of ["core.hot", "core.cold", "stillfail_web.hot", "stillfail_web
     assert.equal(cache.has(old), false);
     assert.ok(cache.has(key));
     assert.deepEqual(requests, [`https://app.example/releases/web-deltas/${part}-${sha256(before).slice(0, 16)}-to-${sha256(next).slice(0, 16)}.delta`]);
-    if (part.endsWith(".cold")) assert.deepEqual(broadcasts, []);
-    else {
+    if (part.endsWith(".cold")) {
+      assert.deepEqual(broadcasts, [], "an old page listening on the boot channel sees no cold progress or deltaReady");
+      assert.deepEqual(structuredClone(cold), [{ url: key, loaded: delta.length }]);
+    } else {
+      assert.deepEqual(cold, []);
       assert.ok(broadcasts.every(m => m.url === key && m.channel === (part === "core.hot" ? "core" : "app")));
       assert.deepEqual(broadcasts.map(m => [m.loaded, !!m.deltaReady]), [[delta.length, false], [next.length, true]]);
     }

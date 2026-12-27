@@ -265,7 +265,7 @@ test "hourly cap restart: a chat with only a word of the station's to be given k
     let after = oo_open(w, "a", dir, db)
     if owed {
       after.opened("", "b", "", "chat")
-      sched_must(job_runs::opener_owe(owed_rows(db, "b"), "", "b", job_runs::opener_owed_json("wait:all_done", "all_done", "", HCR_NOW)) is Ok(true), "owed")
+      sched_must(job_runs::opener_owe(job_runs::RunsDb::of(db), "b", job_runs::opener_owed_json("wait:all_done", "all_done", "", HCR_NOW)) is Ok(true), "owed")
     } else { notices.set("chat", ["The job is done."]) }
     restore_handed(db, after.owner, ClaimedHandover::{ ..ClaimedHandover::none(dir + "/run"), notices }, HCR_NOW, 100L)
     after.remote.tell_owed()

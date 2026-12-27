@@ -1,0 +1,547 @@
+// When a chat's record was last written anew, from the read that finds it to what those who have the chat are told: kept
+// beside its length at once, said in the chat's summary and with a page of the record, never taken back, and lost by no
+// restart, busy store or read that came too late. (How a read finds it: transcript_anew_test.pion.)
+
+import "base_codec"
+import "builders_core"
+import "builders_usage"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "readops_core"
+import "readops_local"
+import "sql_db"
+import "station_sys"
+
+fn tla_expect(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("transcript_lengths_anew_test: " + msg) }
+}
+
+fn tla_path(dir : String, i : Int) -> String {
+  dir + "/transcripts/claude/" + builders_usage::claude_project(dir + "/ws-" + i.to_string()) + "/r" + i.to_string() + ".jsonl"
+}
+
+/// Session `i`'s record: `n` entries that say `word`. With another word it is another record, as long where the word is.
+fn tla_write(dir : String, i : Int, n : Int, word : String) -> Unit {
+  let sb = StringBuilder::new()
+  for c in 0..<n {
+    sb.write_string("{\"type\":\"user\",\"uuid\":\"" + word + c.to_string() + "\",\"timestamp\":\"2025-11-24T10:30:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"" + word + "\"}}\n")
+  }
+  tla_expect(station_sys::write_file_mode(tla_path(dir, i), sb.to_string().to_bytes(), mode=420, append=false), "write the record")
+}
+
+/// A store of `UCX_SESSIONS` chats, each with a record of 3 entries that say "first" and a turn that ended.
+fn tla_dir(tag : String) -> String {
+  let dir = tlo_store("anew-" + tag)
+  let db = tlo_open(dir)
+  match read_indexes(db) { Ok(_) => (); Err(e) => panic("read_indexes: " + e) }
+  for i in 0..<UCX_SESSIONS {
+    // (each of a name of its own, as they are: one that is gone is looked for by its name in every project)
+    let (id, key) = ("r" + i.to_string(), ucx_key(i))
+    bc_exec(db, "UPDATE sessions SET runtime_session_id = '" + id + "' WHERE key = '" + key + "'; UPDATE runtime_sessions SET id = '" + id + "' WHERE session_key = '" + key + "'", "a name of its own")
+    tla_write(dir, i, 3, "first")
+  }
+  db.close()
+  dir
+}
+
+/// What one process of the station has for the lengths: what its actor keeps, what its reader remembers, and the chats
+/// whose summaries were said to have changed.
+struct TlaProcess {
+  dir : String
+  db : sql_db::Db
+  g : TranscriptLengthsGatherer
+  state : readops_core::ReaderState
+  told : Array[String]
+}
+
+fn TlaProcess::new(dir : String) -> TlaProcess {
+  let told : Array[String] = []
+  let g = TranscriptLengthsGatherer::new(sep="/", on_written=fn(keys : Array[String]) -> Unit {
+    for k in keys { told.push(k) }
+  })
+  TlaProcess::{ dir, db: tlo_open(dir), g, state: readops_core::ReaderState::new(builders_core::ShellClient::new(), "/"), told }
+}
+
+/// As it begins to serve: what the process before did not come to say.
+fn TlaProcess::begin(self : TlaProcess) -> Unit {
+  let owed = owed_lengths(self.db)
+  while owed.length() > 0 { self.g.reader.make_up(self.db, self.state, self.dir, owed) }
+  self.g.reader.drain_undelivered_into(self.g, self.db, 0L)
+}
+
+/// The reader reads what it was asked, and says it as it would to the actor.
+fn TlaProcess::answers(self : TlaProcess, w : World) -> Array[Request] {
+  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(16) { Ok(b) => b; Err(e) => panic(e) }
+  let _ = self.g.reader.wake.try_recv()
+  self.g.reader.read_asked(self.db, self.state, self.dir, self.g.reader.drain_pending(clear_wake=true), host_runtime::CancelToken::new(), box)
+  let out : Array[Request] = []
+  while true {
+    match box.receive() {
+      Some(r) => out.push(r)
+      None => break
+    }
+  }
+  box.release(w)
+  out
+}
+
+/// The actor takes the reader's answers.
+fn TlaProcess::take(self : TlaProcess, answers : Array[Request], now : Int64) -> Unit {
+  for a in answers {
+    match a {
+      Request::TranscriptLengthRead(key, ver, n, anew) => { let _ = self.g.apply_read(self.db, key, ver, n, now, anew=anew) }
+      _ => panic("another answer")
+    }
+  }
+}
+
+/// A turn of the chat ends: its record is read once more.
+fn TlaProcess::turn_ends(self : TlaProcess, w : World, i : Int, now~ : Int64 = 0L) -> Unit {
+  let _ = self.g.request_refresh(ucx_key(i))
+  self.take(self.answers(w), now)
+}
+
+/// What waits to be written with the others' is written, as its time comes.
+fn TlaProcess::later(self : TlaProcess) -> Unit { self.g.tick(self.db, LENGTHS_GATHER_MS) }
+
+/// What is kept of the chat's record: how long it is, and when it was last written anew (0: never).
+fn TlaProcess::kept(self : TlaProcess, i : Int) -> (Int64, Int64) {
+  match self.db.all("SELECT * FROM transcript_lengths WHERE session = ?1", [base_codec::json_str(ucx_key(i))]) {
+    Ok(rows) if rows.length() == 1 => (int_column(rows[0], "n"), max_i64(int_column(rows[0], "anew"), 0L))
+    Ok(_) => (-1L, 0L)
+    Err(e) => panic(e.message)
+  }
+}
+
+/// Which chats were told since this was last asked, by their numbers.
+fn TlaProcess::told_now(self : TlaProcess) -> String {
+  let out : Array[String] = []
+  for i in 0..<UCX_SESSIONS {
+    for k in self.told {
+      if k == ucx_key(i) { out.push(i.to_string()) }
+    }
+  }
+  self.told.clear()
+  out.join(",")
+}
+
+/// The chat's summary as an app is given it: `transcriptLength`, and `transcriptAnew` where it says one.
+fn TlaProcess::summary(self : TlaProcess, i : Int) -> (Int64, Option[Int64]) {
+  let text = mb_c_read_ok(self.db, self.dir, "summary", base_codec::json_obj([("key", base_codec::json_str(ucx_key(i)))]), "en")
+  match base_codec::json_parse(text) {
+    Ok(j) => (tla_int(j, "transcriptLength").unwrap_or(-1L), tla_int(j, "transcriptAnew"))
+    Err(_) => panic("summary: " + text)
+  }
+}
+
+fn tla_int(j : base_codec::Json, name : String) -> Option[Int64] {
+  match base_codec::json_get(j, name) {
+    Some(Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+fn tla_shown(kept : (Int64, Int64)) -> String { kept.0.to_string() + " entries, anew " + kept.1.to_string() }
+
+fn TlaProcess::close(self : TlaProcess) -> Unit { self.db.close() }
+
+fn tla_gone(dir : String) -> Unit {
+  host_native::release_shell()
+  uc_rm_rf(dir)
+}
+
+test "transcript-lengths-anew: a record written anew while no process ran is said as the next begins" (w : World) {
+  host_shim::set_world(w)
+  let dir = tla_dir("owed")
+  let first = TlaProcess::new(dir)
+  first.begin()
+  for i in 0..<UCX_SESSIONS { tla_expect(first.kept(i) == (3L, 0L), "at first: " + tla_shown(first.kept(i))) }
+  first.close()
+  // As long, shorter, longer, only added to, gone, and as it was.
+  tla_write(dir, 0, 3, "other")
+  tla_write(dir, 1, 2, "other")
+  tla_write(dir, 2, 5, "other")
+  tla_write(dir, 3, 5, "first")
+  tla_expect(station_sys::unlink(tla_path(dir, 4)), "remove the record")
+  let next = TlaProcess::new(dir)
+  next.begin()
+  let said = next.told_now()
+  for want in [(0, 3L), (1, 2L), (2, 5L)] {
+    let (i, n) = want
+    let (kept, anew) = next.kept(i)
+    tla_expect(kept == n && anew > 0L, "written anew, " + i.to_string() + ": " + tla_shown((kept, anew)))
+    tla_expect(next.summary(i) == (n, Some(anew)), "its summary says both, " + i.to_string())
+  }
+  for want in [(3, 5L), (4, 3L), (5, 3L)] {
+    let (i, n) = want
+    tla_expect(next.kept(i) == (n, 0L), "never written anew, " + i.to_string() + ": " + tla_shown(next.kept(i)))
+    tla_expect(next.summary(i) == (n, None), "its summary says the length alone, " + i.to_string())
+  }
+  tla_expect(said == "0,1,2,3", "told: " + said)
+  let was = next.kept(1)
+  next.close()
+  // The one after it finds nothing new.
+  let last = TlaProcess::new(dir)
+  last.begin()
+  tla_expect(last.told_now() == "" && last.kept(1) == was, "said once")
+  last.close()
+  tla_gone(dir)
+}
+
+test "transcript-lengths-anew: a turn's end says it once, and each writing anew after it again" (w : World) {
+  host_shim::set_world(w)
+  let dir = tla_dir("turn")
+  let s = TlaProcess::new(dir)
+  s.turn_ends(w, 0)
+  tla_expect(s.kept(0) == (3L, 0L) && s.told_now() == "0", "at first: " + tla_shown(s.kept(0)))
+  tla_write(dir, 0, 2, "other")
+  s.turn_ends(w, 0)
+  let (n, at) = s.kept(0)
+  tla_expect(n == 2L && at > 0L && s.told_now() == "0", "shorter: " + tla_shown((n, at)))
+  s.turn_ends(w, 0)
+  tla_expect(s.kept(0) == (2L, at) && s.told_now() == "", "nothing new")
+  // (one only added to waits for the others)
+  tla_write(dir, 0, 4, "other")
+  s.turn_ends(w, 0)
+  tla_expect(s.kept(0) == (2L, at) && s.told_now() == "", "added to, not yet: " + tla_shown(s.kept(0)))
+  s.later()
+  tla_expect(s.kept(0) == (4L, at) && s.told_now() == "0", "added to: " + tla_shown(s.kept(0)))
+  // As long as it was: the length alone would tell nobody.
+  tla_write(dir, 0, 4, "third")
+  s.turn_ends(w, 0)
+  let (again, later) = s.kept(0)
+  tla_expect(again == 4L && later > at && s.told_now() == "0", "as long: " + tla_shown((again, later)))
+  tla_expect(s.summary(0) == (4L, Some(later)), "its summary")
+  s.close()
+  tla_gone(dir)
+}
+
+test "transcript-lengths-anew: a store another one is writing keeps it with the length, a little later" (w : World) {
+  host_shim::set_world(w)
+  // Written with the next try, or with what the turn's end writes, whichever comes first.
+  for by_turn_end in [false, true] {
+    let dir = tla_dir("busy")
+    let s = TlaProcess::new(dir)
+    s.turn_ends(w, 0)
+    let _ = s.told_now()
+    let other = tlo_open(dir)
+    tla_expect(other.run("BEGIN IMMEDIATE", []).is_ok(), "hold the store")
+    tla_write(dir, 0, 2, "other")
+    s.turn_ends(w, 0, now=1000L)
+    tla_expect(s.kept(0) == (3L, 0L) && s.told_now() == "" && s.g.delay(1000L) == Some(LENGTHS_BUSY_RETRY_MS), "not yet: " + tla_shown(s.kept(0)))
+    tla_expect(other.run("ROLLBACK", []).is_ok(), "let the store go")
+    other.close()
+    if by_turn_end {
+      let mut found = (0L, 0L)
+      let done = finish_with_length(Some(s.g), s.db, ucx_key(0), 1100L, None, fn() -> Result[Unit, String] { found = s.kept(0); Ok(()) })
+      tla_expect(done.is_ok() && found.0 == 2L && found.1 > 0L, "in the store as the turn's end is said: " + tla_shown(found))
+    } else {
+      s.g.tick(s.db, 1000L + LENGTHS_BUSY_RETRY_MS)
+      tla_expect(s.told_now() == "0", "said with the next try")
+    }
+    let (n, at) = s.kept(0)
+    tla_expect(n == 2L && at > 0L, "kept: " + tla_shown((n, at)))
+    s.close()
+    tla_gone(dir)
+  }
+}
+
+test "transcript-lengths-anew: what the reader said as the station stops is kept, not left to the next one" (w : World) {
+  host_shim::set_world(w)
+  let dir = tla_dir("stop")
+  let s = TlaProcess::new(dir)
+  s.turn_ends(w, 0)
+  let _ = s.told_now()
+  tla_write(dir, 0, 2, "other")
+  let _ = s.g.request_refresh(ucx_key(0))
+  let owner = wt_test_owner(dir)
+  let said = s.answers(w)
+  tla_expect(said.length() == 1 && owner.box.send(said[0]), "said, and not taken yet")
+  let engine = r2_test_engine(dir, owner.events)
+  let _ = settle_for_handover_at(None, engine, s.db, owner, owner.box, fn() -> Int64 { 2000L }, wait_ms=0L, lengths=Some(s.g))
+  engine.close()
+  let (n, at) = s.kept(0)
+  tla_expect(n == 2L && at > 0L, "kept: " + tla_shown((n, at)))
+  s.close()
+  tla_gone(dir)
+}
+
+test "transcript-lengths-anew: an answer that comes too late to count is asked for again where it knows of one" (w : World) {
+  host_shim::set_world(w)
+  let dir = tla_dir("late")
+  let s = TlaProcess::new(dir)
+  s.turn_ends(w, 0)
+  let _ = s.told_now()
+  // Someone's page of the record before is taken while the reader reads the one written anew.
+  tla_write(dir, 0, 2, "other")
+  let _ = s.g.request_refresh(ucx_key(0))
+  let late = s.answers(w)
+  s.g.note(s.db, ucx_key(0), 3L, 0L)
+  s.take(late, 0L)
+  tla_expect(s.kept(0) == (3L, 0L), "it does not count: " + tla_shown(s.kept(0)))
+  let next = s.answers(w)
+  tla_expect(next.length() == 1, "asked for again")
+  s.take(next, 0L)
+  let (n, at) = s.kept(0)
+  tla_expect(n == 2L && at > 0L && s.told_now() == "0", "then said: " + tla_shown((n, at)))
+  // One that knows of nothing new is left at that.
+  let _ = s.g.request_refresh(ucx_key(0))
+  let late = s.answers(w)
+  s.g.note(s.db, ucx_key(0), 2L, 0L, anew=at)
+  s.take(late, 0L)
+  tla_expect(s.answers(w).length() == 0 && s.told_now() == "", "not asked for again")
+  s.close()
+  tla_gone(dir)
+}
+
+test "transcript-lengths-anew: a store that lacks the column says lengths as before, and has it with the first one" (w : World) {
+  host_shim::set_world(w)
+  let dir = tla_dir("column")
+  let s = TlaProcess::new(dir)
+  bc_exec(s.db, "ALTER TABLE transcript_lengths DROP COLUMN anew", "a store it could not be added to as it was opened")
+  s.begin()
+  tla_expect(s.told_now() == "0,1,2,3,4,5" && s.summary(0) == (3L, None), "lengths alone: " + tla_shown(s.kept(0)))
+  tla_write(dir, 1, 4, "first")
+  s.turn_ends(w, 1)
+  s.later()
+  tla_expect(s.summary(1) == (4L, None) && s.told_now() == "1", "a length more: " + tla_shown(s.kept(1)))
+  s.close()
+  tla_write(dir, 0, 2, "other")
+  let next = TlaProcess::new(dir)
+  next.begin()
+  let (n, at) = next.kept(0)
+  tla_expect(n == 2L && at > 0L && next.told_now() == "0", "the first one: " + tla_shown((n, at)))
+  tla_expect(next.summary(0) == (2L, Some(at)) && next.summary(1) == (4L, None), "their summaries")
+  next.close()
+  tla_gone(dir)
+}
+
+test "transcript-lengths-anew: what is kept is never taken back, and the length beside it still is what it is" (w : World) {
+  host_shim::set_world(w)
+  let dir = tla_dir("kept")
+  let s = TlaProcess::new(dir)
+  s.begin()
+  let _ = s.told_now()
+  // (as by a process whose clock was ahead)
+  let ahead = 9000000000000L
+  s.g.note(s.db, ucx_key(0), 3L, 0L, anew=ahead)
+  tla_expect(s.kept(0) == (3L, ahead) && s.told_now() == "0", "kept: " + tla_shown(s.kept(0)))
+  s.close()
+  let next = TlaProcess::new(dir)
+  tla_write(dir, 0, 2, "other")
+  next.turn_ends(w, 0)
+  tla_expect(next.kept(0) == (2L, ahead + 1L) && next.told_now() == "0", "a genuine rewrite after clock rollback advances above ahead: " + tla_shown(next.kept(0)))
+  // A subsequent read with no rewrite keeps the stored anew unchanged.
+  next.turn_ends(w, 0)
+  tla_expect(next.kept(0) == (2L, ahead + 1L) && next.told_now() == "", "no further bump without rewrite: " + tla_shown(next.kept(0)))
+  next.close()
+  tla_gone(dir)
+}
+
+test "transcript-lengths-anew: a page of the record says it, and the read it came from is taken as any other" (w : World) {
+  host_shim::set_world(w)
+  let dir = tla_dir("page")
+  let s = TlaProcess::new(dir)
+  s.begin()
+  let _ = s.told_now()
+  // A member's page as the read lane answers it: what the member gets, and what the actor is told.
+  let page = fn(i : Int) -> (base_codec::Json, Int64, Int64) {
+    let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
+    let inbox = host_mesh::PlaneInbox::new()
+    let viewer = host_mesh::Viewer::{ ..s1a_viewer("u1", "lin@example.com", role="owner"), workspace: "mine", home: true }
+    let path = "/sessions/" + ucx_key(i).replace(":", "%3A") + "/timeline"
+    LaneRead::{
+      what: LaneAsked::Route(path, "", None),
+      to: LaneTo::Member(host_mesh::MemberAsk::new(viewer, "GET", path, "{\"stillfail-lang\":\"en\"}", "", 1L, inbox), LaneAfter::Timeline(ucx_key(i), box)),
+      data: dir,
+      names: ImmArray::new(),
+      wait: ReadWait::WaitShown,
+      cancel: host_runtime::CancelToken::new(),
+    }.run(w, ReadConn::of(s.db), 0L)
+    let body = match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Told(_, 200, _, text))) => match base_codec::json_parse(text) { Ok(j) => j; Err(_) => panic(text) }
+      Ok(Some(host_mesh::PlaneMessage::Told(_, status, _, text))) => panic("the page: " + status.to_string() + " " + text)
+      _ => panic("no page")
+    }
+    let end = match box.receive() {
+      Some(Request::TimelineEnd(key, n, anew)) if key == ucx_key(i) => (body, n, anew)
+      _ => panic("the actor is told nothing of it")
+    }
+    box.release(w)
+    end
+  }
+  let (body, n, anew) = page(0)
+  tla_expect(n == 3L && anew == 0L && base_codec::json_get(body, "anew") is None, "never written anew: " + base_codec::json_stringify(body))
+  tla_write(dir, 0, 2, "other")
+  let (body, n, anew) = page(0)
+  tla_expect(n == 2L && anew > 0L && tla_int(body, "anew") == Some(anew), "written anew: " + base_codec::json_stringify(body))
+  s.g.note(s.db, ucx_key(0), n, 0L, anew=anew)
+  tla_expect(s.kept(0) == (2L, anew) && s.told_now() == "0", "kept at once: " + tla_shown(s.kept(0)))
+  let (_, n, still) = page(0)
+  s.g.note(s.db, ucx_key(0), n, 0L, anew=still)
+  tla_expect(still == anew && s.told_now() == "", "the next page is no news")
+  // The lengths' reader, which had not looked since, says the same one.
+  s.turn_ends(w, 0)
+  tla_expect(s.kept(0) == (2L, anew) && s.told_now() == "", "nor is the reader's own finding: " + tla_shown(s.kept(0)))
+  s.close()
+  tla_gone(dir)
+}
+
+/// A turn of the chat ends in `s`, or in the process after it: that one, and what is kept then.
+fn tla_look(w : World, s : TlaProcess, restarted : Bool, what : String, want : (Int64, Int64)) -> TlaProcess {
+  if restarted { s.close() }
+  let now = if restarted { TlaProcess::new(s.dir) } else { s }
+  now.turn_ends(w, 0)
+  now.later()
+  tla_expect(now.kept(0) == want, what + ": " + tla_shown(now.kept(0)))
+  now
+}
+
+test "transcript-lengths-anew: put away and taken out again it is the same record" (w : World) {
+  host_shim::set_world(w)
+  for kept in [UcqKept::Segments, UcqKept::Frames] {
+    // By one process that remembers it, and by one that has its marks alone.
+    for restarted in [false, true] {
+      let dir = tla_dir("away")
+      let away = tla_path(dir, 0) + ".zst"
+      let mut s = tla_look(w, TlaProcess::new(dir), restarted, "as written", (3L, 0L))
+      kept.put(dir, tla_path(dir, 0), 400)
+      tla_expect(station_sys::lstat_raw(away).is_some() && station_sys::lstat_raw(tla_path(dir, 0)) is None, "put away")
+      s = tla_look(w, s, restarted, "put away", (3L, 0L))
+      tla_expect(station_sys::unlink(away), "taken out")
+      tla_write(dir, 0, 3, "first")
+      s = tla_look(w, s, restarted, "taken out again", (3L, 0L))
+      tla_write(dir, 0, 4, "first")
+      s = tla_look(w, s, restarted, "added to", (4L, 0L))
+      s.close()
+      tla_gone(dir)
+    }
+  }
+}
+
+test "transcript-lengths-anew: 3 -> 4 short append, restart, replace 4th line alone is detected" (w : World) {
+  host_shim::set_world(w)
+  let dir = tla_dir("short-append-restart")
+  let s1 = TlaProcess::new(dir)
+  s1.begin()
+  let _ = s1.told_now()
+  tla_write(dir, 0, 4, "first")
+  s1.turn_ends(w, 0)
+  s1.later()
+  tla_expect(s1.kept(0) == (4L, 0L), "appended to 4: " + tla_shown(s1.kept(0)))
+  s1.close()
+  // Keep lines 0-2 identical, replace only line 3 with same length.
+  let sb = StringBuilder::new()
+  for c in 0..<3 {
+    sb.write_string("{\"type\":\"user\",\"uuid\":\"first" + c.to_string() + "\",\"timestamp\":\"2025-11-24T10:30:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"first\"}}\n")
+  }
+  sb.write_string("{\"type\":\"user\",\"uuid\":\"other3\",\"timestamp\":\"2025-11-24T10:30:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"other\"}}\n")
+  tla_expect(station_sys::write_file_mode(tla_path(dir, 0), sb.to_string().to_bytes(), mode=420, append=false), "rewrite 4th line")
+  let s2 = TlaProcess::new(dir)
+  s2.begin()
+  let (n, at) = s2.kept(0)
+  tla_expect(n == 4L && at > 0L && s2.told_now() == "0", "detected on restart: " + tla_shown((n, at)))
+  s2.close()
+  tla_gone(dir)
+}
+
+test "transcript-lengths-anew: SQLITE_BUSY never emits shorter live before anew commits, and stale TimelineEnd/reads are rejected" (w : World) {
+  host_shim::set_world(w)
+  let dir = tla_dir("busy-and-stale")
+  let live_sent : Array[String] = []
+  let written_keys : Array[String] = []
+  let db = tlo_open(dir)
+  let locker = tlo_open(dir)
+  let g = TranscriptLengthsGatherer::new(
+    sep="/",
+    on_written=fn(keys : Array[String]) -> Unit { for k in keys { written_keys.push(k) } },
+    is_open=fn(k : String) -> Bool { k == ucx_key(0) },
+    on_longer=fn(k : String, say : LiveLonger) -> Unit { live_sent.push(live_longer_event(k, say)) },
+  )
+  let k0 = ucx_key(0)
+  g.note(db, k0, 9L, 0L)
+  written_keys.clear()
+  // Hold a SQLite write lock from another connection.
+  bc_exec(locker, "BEGIN IMMEDIATE", "lock db")
+  let v = g.versions.get(k0).unwrap_or(0L)
+  tla_expect(g.apply_read(db, k0, v, 2L, 100L, anew=500L), "first rewrite read under lock")
+  tla_expect(live_sent.length() == 0, "no live on first rewrite read")
+  tla_expect(g.apply_read(db, k0, v, 2L, 800L, anew=500L), "second read still under lock")
+  tla_expect(live_sent.length() == 0, "still no live while SQLite has not committed anew=500")
+  // Unlock and let flush commit (2, 500).
+  bc_exec(locker, "COMMIT", "unlock db")
+  g.flush(db, 1100L)
+  tla_expect(written_keys == [k0], "committed and notified summary")
+  let kept_after = match db.first("SELECT n, anew FROM transcript_lengths WHERE session = ?1", [base_codec::json_str(k0)]) {
+    Ok(Some(r)) => (int_column(r, "n"), int_column(r, "anew"))
+    _ => (-1L, -1L)
+  }
+  tla_expect(kept_after == (2L, 500L), "DB holds (2, 500): " + tla_shown(kept_after))
+  // Late stale TimelineEnd / apply_read / note_live_payload from earlier writings must not clobber (2, 500).
+  g.note(db, k0, 9L, 1200L, anew=0L)
+  g.note(db, k0, 9L, 1200L, anew=300L)
+  let _ = g.apply_read(db, k0, g.versions.get(k0).unwrap_or(0L), 9L, 1200L, anew=0L)
+  let _ = g.apply_read(db, k0, g.versions.get(k0).unwrap_or(0L), 9L, 1200L, anew=300L)
+  let _ = g.note_live_payload(db, k0, "{\"type\":\"length\",\"n\":9}", 1200L)
+  g.flush(db, 1300L)
+  let kept_still = match db.first("SELECT n, anew FROM transcript_lengths WHERE session = ?1", [base_codec::json_str(k0)]) {
+    Ok(Some(r)) => (int_column(r, "n"), int_column(r, "anew"))
+    _ => (-1L, -1L)
+  }
+  tla_expect(kept_still == (2L, 500L), "stale reads did not clobber (2, 500): " + tla_shown(kept_still))
+  // Growing to 3 emits `timeline_anew` (not `timeline`) so old apps holding 9 never truncate.
+  let v2 = g.versions.get(k0).unwrap_or(0L)
+  tla_expect(g.apply_read(db, k0, v2, 3L, 1500L, anew=500L), "growth to 3")
+  tla_expect(live_sent.length() == 1 && live_sent[0].contains("\"type\":\"timeline_anew\"") && live_sent[0].contains("\"start\":3") && live_sent[0].contains("\"anew\":500"), "emits timeline_anew: " + live_sent.join("|"))
+  locker.close()
+  db.close()
+  tla_gone(dir)
+}
+
+test "transcript-lengths-anew: timeline retries when transcript is rewritten between chain_of and entries_of" (w : World) {
+  host_shim::set_world(w)
+  let dir = tla_dir("timeline-mid-rewrite")
+  let db = tlo_open(dir)
+  let k0 = ucx_key(0)
+  // Seed initial reading of 3 entries so a mark file exists on disk, then rewrite to B (2 entries).
+  let s0 = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
+  let _ = readops_local::session_transcript_length(db, s0, dir, k0)
+  let mdir = builders_search::marks_dir("/", dir)
+  let mark_name = match s0.client.fs_readdir_fast(mdir) {
+    Ok(Some(names)) if names.length() > 0 => names[0]
+    _ => panic("missing mark file in " + mdir)
+  }
+  let mark_path = mdir + "/" + mark_name
+  tla_write(dir, 0, 2, "birch")
+  // Intercept right after chain_of writes B's mark (`"count":2`) and before entries_of_checked finishes,
+  // rewriting the file to C (1 entry).
+  let rewritten = [false]
+  let client = builders_core::ShellClient::new(
+    stopped=fn() -> Bool {
+      if !rewritten[0] {
+        let txt = host_native::station_text(w, mark_path).unwrap_or("")
+        if txt.contains("\"count\":2") {
+          rewritten[0] = true
+          tla_write(dir, 0, 1, "cedar")
+        }
+      }
+      false
+    },
+    stops_sync=true,
+  )
+  let state = readops_core::ReaderState::new(client, "/")
+  let ask = base_codec::json_obj([("args", base_codec::json_obj([("key", base_codec::json_str(k0)), ("before", base_codec::json_str("100"))]))])
+  let page = match readops_local::timeline(db, state, dir, ask) {
+    Ok(j) => j
+    Err(_) => panic("timeline failed")
+  }
+  tla_expect(rewritten[0], "mid-read rewrite actually triggered")
+  let end = tla_int(page, "end").unwrap_or(-1L)
+  let entries = match base_codec::json_get(page, "entries") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  let page_text = base_codec::json_stringify(page)
+  tla_expect(end == 1L && entries.length() == 1 && page_text.contains("cedar") && !page_text.contains("birch"), "coherent retried page: " + page_text)
+  db.close()
+  tla_gone(dir)
+}

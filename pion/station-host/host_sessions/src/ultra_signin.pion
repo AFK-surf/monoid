@@ -15,13 +15,15 @@ fn ultra_login_spec(
   home : String,
   env : Array[String],
   words : host_upkeep::Words,
+  os_name~ : String = station_sys::os_name(),
+  runner_bin~ : Option[String] = None,
 ) -> Result[(String, Array[String], String, Option[KiroLoginSteps], Option[AgyLoginSteps]), (Int, String)] {
   for kv in fx_env_abs((h.home_env)(home)) {
     if !station_sys::mkdir_p(kv.1) { return Err((500, words.tr("station.login.homeFailed", [("error", "cannot prepare " + kv.1)]))) }
   }
   for kv in fx_env_abs(station_drivers::ultra_env(h, home)) { env.push(kv.0 + "=" + kv.1) }
   if !h.terminal { return Ok((h.program, h.login_args, home, None, None)) }
-  match pty_wrap_command(h.program, h.login_args, PTY_LOGIN_COLS, PTY_LOGIN_ROWS) {
+  match pty_wrap_command(h.program, h.login_args, PTY_LOGIN_COLS, PTY_LOGIN_ROWS, os_name=os_name, runner_bin=runner_bin) {
     Some((prog, args)) => Ok((prog, args, home, None, None))
     None => Err((400, words.tr("station.login.ultraNoTerminal", [("runtime", station_drivers::ultra_label(h))])))
   }

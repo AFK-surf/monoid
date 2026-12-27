@@ -85,10 +85,9 @@ const rules = {
 type Rule = keyof typeof rules;
 type Pair = readonly [path: string, rule: Rule];
 const ALLOWLIST: Pair[] = [
-  // Linux desktop, Unix trash, X11 and Apple simulator homes.
+  // Linux desktop, Unix trash and Apple simulator homes.
   [HOST + "host_connects/src/desktop_linux_session.pion", "env"],
   [HOST + "host_connects/src/drive_trash.pion", "env"],
-  [HOST + "host_connects/src/pool_x11_browser.pion", "env"],
   [HOST + "host_connects/src/simulator_screens.pion", "env"],
   // Existing ADB and terminal home lookups.
   [HOST + "host_devices/src/phone_adb_proto.pion", "env"],

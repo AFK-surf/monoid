@@ -729,7 +729,16 @@ pub fn upsert_overview_with_parts(
   let exact = cold_proven && edits.is_some() && prev_cold.is_some()
   match write_parts(b, station, value, true, edits, texts, prev=prev_cold, cold_proven=exact, reordered=order_changed, slim~).0 {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    _ => {
+    sql::SqlResult::Ok(changed) => {
+      // Both the slot writes and the cold part's triggers have now dropped the old projection.
+      if !unchanged && b.db.verified_tables.contains("chat_gpus_row") &&
+      (companion > 0 || (changed > 0 && (match edits { Some(ed) => ed.contains("profiles"); None => true }))) &&
+      chat_gpus_written(b.db, value, texts, split) is Some(text) {
+        match b.run_typed(CHAT_GPUS_PUT, params=[sql::SqlParam::Text(station), sql::SqlParam::Text(text)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
       // (its part still slim, `made` the split writer's, its slots as many as its `profiled` names, as they were)
       match part_get(value, "profiles") {
         base_codec::Json::Arr(xs) if slim_held == Some(xs.length().to_int64()) => part_slim_keep(b.db, station, xs.length().to_int64())

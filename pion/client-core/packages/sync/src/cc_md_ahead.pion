@@ -167,10 +167,10 @@ pub fn ClientCore::md_fresh_chars(self : ClientCore) -> Int64 {
   self.md_stores.default_store.fresh_chars()
 }
 
-/// Flush all pending `md_kept` and `log_use` writes across every station's `MdStore`.
-/// First the opened lists' targets `chat_opened_named` did not keep, read since `chat` was last written, in one
-/// transaction of their own: before the trees' flush, whose statements may move every table's generation.
+/// Flush the station projections and opened lists' targets before the trees. Flushing Markdown can move
+/// every table's generation and discard work made since the last change to the source.
 pub fn ClientCore::flush_all_md_stores(self : ClientCore, allow_evict : Bool = true) -> Unit {
+  while self.chat_gpus_kept.fills.flush_turn(self.db) {}
   let _ = self.opened_meta.flush(self.db)
   self.opened_pack.flush(self.db, ws_ok=Some(fn(e : OpenedKeptEntry) -> Bool { self.opened_places_still_match(e) }))
   let _ = self.workspace_marks.flush_marks_rows(self.db)
@@ -199,6 +199,8 @@ pub fn ClientCore::flush_md_stores_turn(self : ClientCore, allow_evict : Bool = 
     let _ = self.workspace_marks.flush_marks_rows(self.db, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
     if yield_now() { return true }
   }
+  let fills = self.chat_gpus_kept.fills
+  if fills.held() && (fills.flush_turn(self.db, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) })) || yield_now()) { return true }
   if self.opened_meta.held() > 0 {
     let _ = self.opened_meta.flush_turn(self.db, limit=store::OPENED_META_FLUSH_BATCH, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
     return true

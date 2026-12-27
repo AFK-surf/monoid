@@ -1,4 +1,5 @@
 import "collections"
+import "motion"
 import "sf"
 import "sfbase"
 import "signals"
@@ -173,7 +174,7 @@ fn assert_full_normal_bubble(t : ui::Tester, tip : (Double, Double, Double, Doub
 ///|
 /// Verifies an in-place expansion inside a 340pt desktop popover at x=[490, 830] aligns with row 1, clears x=830, stays single-line, and does not overlap row 2's title.
 fn assert_popover_in_place(t : ui::Tester, label1 : String, label2 : String, ctx : String) -> Unit {
-  let pad_l = ui::Space::px(.S1_5)
+  let pad_l = ui::Space::px(.S0_5)
   let pad_y = ui::Space::px(.S1)
   let r1 = t.get(.Button, label=label1).rect
   let r2 = t.get(.Button, label=label2).rect
@@ -340,4 +341,265 @@ test "desktop sub-chats popover expands truncated titles in place across main li
   t.run_for(ui::move_most_ms)
   assert_popover_in_place(t, arch1, arch2, "popover-search-hits")
   t.dispose()
+}
+
+///|
+test "desktop sub-chats popover matches live row wash RGB at 20ms and settled across Comma and Glass, keeping left status icon and corner parity" {
+  let run1 = "子会话实时色差验证第一条非常长的标题用于跨行切换对比行底色与展开条"
+  let run2 = "子会话实时色差验证第二条非常长的标题用于验证二十毫秒与稳态颜色一致"
+  let arch1 = "子会话已归档圆角验证第一条非常长的标题确保右端圆角与行裁剪圆角相等"
+  for comma in [true, false] {
+    for dark in [false, true] {
+      sfbase::reset()
+      sf::presenters_reset()
+      sf::set_words(sfbase::fill)
+      sf::set_comma_look(comma)
+      sf::set_dark(Some(dark))
+      let opened = signals::signal([
+        subchat_titled("r1", run1),
+        subchat_titled("r2", run2),
+        sfbase::OpenedChat::{ ..subchat_of("a1", archived=true), chat: sfbase::ChatRef::{ ..subchat_of("a1", archived=true).chat, title: arch1 } },
+      ])
+      let t = ui::Tester::new(fn(_c) { }, w=1200.0, h=630.0, dark=dark, platform=0, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfpages/subchats_title_tip_wbtest_test.pion@stillfail")
+      t.check_looks(false)
+      ui::set_view_app(fn(root) {
+        sf::set_comma_look(comma)
+        ui::set_tree_theme(sf::ui_theme_now)
+        root.row(.Is(true)).fill() |> ignore
+        root.box(fn(left) { left.width(.Is(Some(490.0))).height(.Is(Some(630.0))) |> ignore }) |> ignore
+        let anchor = root.box(fn(a) { a.width(.Is(Some(40.0))).height(.Is(Some(28.0))) |> ignore })
+        root.box(fn(layer) {
+          layer.over(.Is(true)) |> ignore
+          let pop = sf::anchored_popover_shell(layer, anchor.id(), fn() { (if comma { motion::pop_out } else { motion::glass_pop_out }).at(1.0, 1.0) }, side=.Top, along=.End, offset=sf::panel_offset, holds_side=true, concentric_inset=sf::panel_pad)
+          pop.width(.Is(Some(340.0))).height(.Is(Some(500.0))) |> ignore
+          subchats_list_node(pop, fn() { opened.get() }, scroll_most=fn() { 420.0 }, in_place=true)
+        })
+        |> ignore
+        root.box(fn(right) { right.grow(.Is(1.0)).shrink(.Is(1.0)) |> ignore }) |> ignore
+        sf::presented_nodes(root)
+      })
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      let r1 = t.get(.Button, label=run1).rect
+      let aw1 = word_in_rect(t, r1, run1)
+      let r2 = t.get(.Button, label=run2).rect
+      let aw2 = word_in_rect(t, r2, run2)
+      subchat_title_rest(t, (aw1.1 + 10.0, aw1.2 + aw1.4 / 2.0))
+      if subchat_title_tips(t, run1) != 1 {
+        panic("comma=\{comma} dark=\{dark}: row 1 tip did not open")
+      }
+      // Switch immediately to row 2 (shared TipLayer skips delay) and check at t=20ms and settled.
+      t.move_to(aw2.1 + 10.0, aw2.2 + aw2.4 / 2.0)
+      t.run_for_exact(20.0)
+      for step in ["20ms", "settled"] {
+        if step == "settled" {
+          t.run_for(ui::move_most_ms)
+        }
+        let tip = t.get(.Tooltip, label=run2).rect
+        let tree = collections::opt_unwrap(ui::view_tree())
+        let mut tip_rgb : Int64 = -1L
+        let mut tip_r : Double = -1.0
+        for d in tree.drawn() {
+          if (d.x - tip.0).abs() < 1.0 && (d.y - tip.1).abs() < 1.0 && (d.w - tip.2).abs() < 1.0 && (d.h - tip.3).abs() < 1.0 && d.ground != 0L {
+            tip_rgb = (d.ground >> 8) & 0xFFFFFFL
+            match tree.view_of(d.id) {
+              Some(v) => {
+                let cs = v.corners_said()
+                if cs.0 != 0.0 || cs.3 != 0.0 || (cs.1 - cs.2).abs() > 0.01 {
+                  panic("comma=\{comma} dark=\{dark} \{step}: invalid tip corners (\{cs.0}, \{cs.1}, \{cs.2}, \{cs.3})")
+                }
+                tip_r = cs.1
+              }
+              Option::None => ()
+            }
+          }
+        }
+        if tip_rgb < 0L {
+          panic("comma=\{comma} dark=\{dark} \{step}: missing row 2 tip surface")
+        }
+        let want_r = sf::side_item_corner()
+        if (tip_r - want_r).abs() > 0.01 {
+          panic("comma=\{comma} dark=\{dark} \{step}: tip corner \{tip_r} != row corner \{want_r}")
+        }
+        // Check row 2's live wash / opaque ground composites to exact same RGB as tip.
+        let mut row_rgb : Int64 = -1L
+        if !comma {
+          let mut row_a : Int64 = -1L
+          for d in tree.drawn() {
+            if (d.x - r2.0).abs() < 1.0 && (d.y - r2.1).abs() < 1.0 && (d.w - r2.2).abs() < 1.0 && (d.h - r2.3).abs() < 1.0 && d.ground != 0L {
+              row_rgb = (d.ground >> 8) & 0xFFFFFFL
+              row_a = d.ground & 0xFFL
+            }
+          }
+          if row_a != 255L {
+            panic("comma=false dark=\{dark} \{step}: Glass row ground alpha=\{row_a} != 255")
+          }
+          // `t.drawn_rects()` reports both `ground` and `ground_over`; under Glass while open only the single opaque `ground` should draw.
+          let mut match_rects = 0
+          for rc in t.drawn_rects() {
+            if (rc.0 - r2.0).abs() < 1.0 && (rc.1 - r2.1).abs() < 1.0 && (rc.2 - r2.2).abs() < 1.0 && (rc.3 - r2.3).abs() < 1.0 && rc.4 != 0L {
+              match_rects = match_rects + 1
+              if (rc.4 & 0xFFL) != 255L {
+                panic("comma=false dark=\{dark} \{step}: Glass row unexpectedly drew semi-transparent ground_over wash rgba=\{rc.4}")
+              }
+            }
+          }
+          if match_rects != 1 {
+            panic("comma=false dark=\{dark} \{step}: expected exactly 1 opaque rect on Glass row, got \{match_rects}")
+          }
+        } else {
+          for rc in t.drawn_rects() {
+            if (rc.0 - r2.0).abs() < 1.0 && (rc.1 - r2.1).abs() < 1.0 && (rc.2 - r2.2).abs() < 1.0 && (rc.3 - r2.3).abs() < 1.0 && rc.4 != 0L {
+              row_rgb = (sf::over(sf::panel_ground(), rc.4) >> 8) & 0xFFFFFFL
+            }
+          }
+        }
+        if row_rgb < 0L || row_rgb != tip_rgb {
+          panic("comma=\{comma} dark=\{dark} \{step}: row_rgb=\{row_rgb} != tip_rgb=\{tip_rgb}")
+        }
+        // Left status mark sits strictly left of the expansion bar and actually has a drawn record.
+        if tip.0 < r2.0 + 18.0 {
+          panic("comma=\{comma} dark=\{dark} \{step}: tip.x=\{tip.0} covered left status mark on row r2.x=\{r2.0}")
+        }
+        let mut saw_mark = false
+        for a in t.drawn_instances() {
+          if a[1] >= r2.1 - 1.0 && a[1] + a[3] <= r2.1 + r2.3 + 1.0 && a[0] >= r2.0 - 1.0 && a[0] + a[2] <= tip.0 + 1.0 && a[2] >= 2.0 && a[2] <= 24.0 && a[11] > 0.01 {
+            saw_mark = true
+          }
+        }
+        if !saw_mark {
+          panic("comma=\{comma} dark=\{dark} \{step}: missing drawn left status mark on row 2")
+        }
+      }
+      // Expand archived group and verify archived row corner matches side_compact_corner.
+      t.move_to(10.0, 10.0)
+      t.frame()
+      t.click(.Button, label=sf::t("web-pages.chat.subchatsArchived"))
+      t.run_for(ui::move_most_ms)
+      let ra = t.get(.Button, label=arch1).rect
+      let awa = word_in_rect(t, ra, arch1)
+      subchat_title_rest(t, (awa.1 + 10.0, awa.2 + awa.4 / 2.0))
+      let tipa = t.get(.Tooltip, label=arch1).rect
+      let tree = collections::opt_unwrap(ui::view_tree())
+      let want_arch_r = sf::side_compact_corner()
+      let mut saw_arch = false
+      for d in tree.drawn() {
+        if (d.x - tipa.0).abs() < 1.0 && (d.y - tipa.1).abs() < 1.0 && (d.w - tipa.2).abs() < 1.0 && (d.h - tipa.3).abs() < 1.0 && d.ground != 0L {
+          match tree.view_of(d.id) {
+            Some(v) => {
+              let cs = v.corners_said()
+              if (cs.1 - want_arch_r).abs() > 0.01 || (cs.2 - want_arch_r).abs() > 0.01 || cs.0 != 0.0 || cs.3 != 0.0 {
+                panic("comma=\{comma} dark=\{dark}: archived tip corners (\{cs.0}, \{cs.1}, \{cs.2}, \{cs.3}) != \{want_arch_r}")
+              }
+              saw_arch = true
+            }
+            Option::None => ()
+          }
+        }
+      }
+      if !saw_arch {
+        panic("comma=\{comma} dark=\{dark}: missing archived tip surface")
+      }
+      t.dispose()
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Glass sub-chats popover scroll clips expansion bar and restores semi-transparent row wash" {
+  let items : Array[sfbase::OpenedChat] = []
+  let target_title = "子会话滚动裁切验证标题二用于确认触顶隐藏时行底色立即退出实色并回滚恢复"
+  for i in 0..<10 {
+    let title = if i == 1 { target_title } else { "子会话滚动裁切验证项 \{i} 用于撑出可滚动列表并触发触顶裁切边界" }
+    items.push(subchat_titled("sc-\{i}", title))
+  }
+  sfbase::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(false)
+  sf::set_dark(Some(false))
+  let opened = signals::signal(items)
+  let t = ui::Tester::new(fn(_c) { }, w=1200.0, h=630.0, dark=false, platform=0, loc="src/sfpages/subchats_title_tip_wbtest_test.pion@stillfail")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(false)
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.row(.Is(true)).fill() |> ignore
+    root.box(fn(left) { left.width(.Is(Some(490.0))).height(.Is(Some(630.0))) |> ignore }) |> ignore
+    let anchor = root.box(fn(a) { a.width(.Is(Some(40.0))).height(.Is(Some(28.0))) |> ignore })
+    root.box(fn(layer) {
+      layer.over(.Is(true)) |> ignore
+      let pop = sf::anchored_popover_shell(layer, anchor.id(), fn() { motion::glass_pop_out.at(1.0, 1.0) }, side=.Top, along=.End, offset=sf::panel_offset, holds_side=true, concentric_inset=sf::panel_pad)
+      pop.width(.Is(Some(340.0))) |> ignore
+      subchats_list_node(pop, fn() { opened.get() }, scroll_most=fn() { 110.0 }, in_place=true)
+    })
+    |> ignore
+    root.box(fn(right) { right.grow(.Is(1.0)).shrink(.Is(1.0)) |> ignore }) |> ignore
+    sf::presented_nodes(root)
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let r0 = t.get(.Button, label=target_title).rect
+  let first_r = t.get(.Button, label="子会话滚动裁切验证项 0 用于撑出可滚动列表并触发触顶裁切边界").rect
+  // Scroll so row 1's expansion bar sits flush at the scroll viewport's top edge (row has ~4pt top padding above the words).
+  let delta_flush = r0.1 - first_r.1
+  t.wheel(r0.0 + r0.2 / 2.0, r0.1 + 10.0, delta_flush)
+  t.run_for(ui::move_most_ms)
+  let rf0 = t.get(.Button, label=target_title).rect
+  let aw0 = word_in_rect(t, rf0, target_title)
+  let pad_above_tip = aw0.2 - ui::Space::px(.S1) - rf0.1
+  if pad_above_tip > 0.5 {
+    t.wheel(rf0.0 + rf0.2 / 2.0, rf0.1 + 10.0, pad_above_tip)
+    t.run_for(ui::move_most_ms)
+  }
+  let rf = t.get(.Button, label=target_title).rect
+  let aw = word_in_rect(t, rf, target_title)
+  let ptr = (aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+  subchat_title_rest(t, ptr)
+  if subchat_title_tips(t, target_title) != 1 {
+    panic("scroll clip test: tip did not open when row is flush at top")
+  }
+  let tip_open = t.get(.Tooltip, label=target_title).rect
+  let row_opaque = fn(rect : (Double, Double, Double, Double)) -> (Bool, Int64) {
+    let tree = collections::opt_unwrap(ui::view_tree())
+    for d in tree.drawn() {
+      if (d.x - rect.0).abs() < 1.0 && (d.y - rect.1).abs() < 1.0 && (d.w - rect.2).abs() < 1.0 && (d.h - rect.3).abs() < 1.0 && d.ground != 0L {
+        return ((d.ground & 0xFFL) == 255L, d.ground)
+      }
+    }
+    (false, 0L)
+  }
+  let (op0, rgba0) = row_opaque(rf)
+  if !op0 {
+    panic("scroll clip test: expected opaque Glass row while tip is visible (rgba=\{rgba0})")
+  }
+  // Scroll 3pt down so the expansion bar clips out at the top edge while pointer stays on the same title.
+  t.wheel(ptr.0, ptr.1, 3.0)
+  t.run_for(ui::move_most_ms)
+  let rc = t.get(.Button, label=target_title).rect
+  if subchat_title_tips(t, target_title) != 0 {
+    let tip_after = match t.query(.Tooltip, label=target_title) {
+      Some(s) => "(\{s.rect.0},\{s.rect.1},\{s.rect.2},\{s.rect.3}) hidden=\{s.hidden}"
+      Option::None => "none"
+    }
+    panic("scroll clip test: expected tip clipped/hidden after 3pt scroll (rf.y=\{rf.1} rc.y=\{rc.1} tip_open.y=\{tip_open.1} tip_after=\{tip_after})")
+  }
+  let (op1, rgba1) = row_opaque(rc)
+  if op1 {
+    panic("scroll clip test: Glass row stayed opaque after tip clipped out by 3pt scroll (rgba=\{rgba1})")
+  }
+  // Scroll 3pt back up so tip reveals again and row returns opaque matching tip RGB.
+  t.wheel(ptr.0, ptr.1, -3.0)
+  t.run_for(ui::move_most_ms)
+  let rr = t.get(.Button, label=target_title).rect
+  if subchat_title_tips(t, target_title) != 1 {
+    panic("scroll clip test: expected tip to reappear after scrolling back 3pt")
+  }
+  let (op2, rgba2) = row_opaque(rr)
+  if !op2 {
+    panic("scroll clip test: expected Glass row to return opaque after scrolling back 3pt (rgba=\{rgba2})")
+  }
+  t.dispose()
+  sf::set_comma_look(false)
 }

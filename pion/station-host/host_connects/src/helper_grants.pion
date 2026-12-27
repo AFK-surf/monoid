@@ -178,7 +178,7 @@ fn permission_words(words : host_upkeep::Words) -> base_codec::Json {
   let prefix = "station.helper.window."
   let translated = fn(key : String) -> base_codec::Json { base_codec::json_str(words.tr(prefix + key, [])) }
   let keys = [
-    "capture", "captureWhy", "control", "controlWhy", "documents", "documentsWhy", "desktop", "desktopWhy",
+    "capture", "captureWhy", "control", "controlWhy", "controlChosenWhy", "documents", "documentsWhy", "desktop", "desktopWhy",
     "downloads", "downloadsWhy", "removable", "removableWhy", "network", "networkWhy", "deniedWhy", "allow", "done",
   ]
   let fields : Array[(String, base_codec::Json)] = [("title", translated("askTitle")), ("subtitle", translated("askSubtitle"))]

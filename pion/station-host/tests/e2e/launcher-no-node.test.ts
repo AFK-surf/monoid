@@ -19,6 +19,11 @@ const skip = process.platform !== "linux" ? "reads Linux's /proc before it signa
   : !existsSync(program) ? "no Pion station given (STILLFAIL_MB_STATION_BIN)"
   : false;
 
+const baseTimes = "backoff=10,backoff_max=20,stable=1500,heal_backoff=200,heal_backoff_max=400,heal_retry=1000,heal_retry_max=4000,stall_retry=1000";
+// Production defaults `stable` to 60000L (pion/launcher/launcher/src/times.pion:60);
+// under 16-suite CPU contention, 1500 ms can mark a station stable before SIGKILL arrives.
+const crashTryTimes = baseTimes.replace("stable=1500", "stable=15000");
+
 const read = (path: string) => {
   try { return readFileSync(path, "utf8").trim(); } catch { return ""; }
 };
@@ -61,7 +66,7 @@ class Machine {
     // (nothing of this shell's: no Node on PATH, none named)
     return {
       HOME: this.data, TMPDIR: this.root, PATH: join(this.root, "bin"), STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_RESCUE: "1",
-      STILLFAIL_LAUNCHER_TIMES: "backoff=10,backoff_max=20,stable=1500,heal_backoff=200,heal_backoff_max=400,heal_retry=1000,heal_retry_max=4000,stall_retry=1000",
+      STILLFAIL_LAUNCHER_TIMES: baseTimes,
       ...more,
     };
   }
@@ -171,7 +176,7 @@ machine("no Node: the release's Pion crashes three times, the one before it serv
   await m.updated();
   m.install(9701);
   const before = m.pids().length;
-  m.start();
+  m.start({ STILLFAIL_LAUNCHER_TIMES: crashTryTimes });
   await m.crashes(3);
   await m.serving(before + 3, "0.1.9700");
   assert.equal(json(m.latch).fallbackEngine, "pion-prev", m.tail());
@@ -189,7 +194,7 @@ machine("no Node: both Pions crash, the launcher waits, tries again and the stat
   await m.updated();
   m.install(9701);
   const before = m.pids().length;
-  m.start();
+  m.start({ STILLFAIL_LAUNCHER_TIMES: crashTryTimes });
   await m.crashes(6);
   await m.when("waiting to heal", () => m.events("engine_self_heal_waiting").length > 0);
   assert.equal(json(m.latch).fallbackEngine, "none", m.tail());
@@ -203,7 +208,7 @@ machine("no Node: both Pions crash, the launcher waits, tries again and the stat
 
 machine("no Node: a new installation, no release before it, serves again by itself after its first starts fail", async (m) => {
   m.install(9700);
-  m.start();
+  m.start({ STILLFAIL_LAUNCHER_TIMES: crashTryTimes });
   await m.crashes(3);
   // (read as it is written: a station that starts takes the events with it)
   const down = await m.when("waiting to heal", () => m.events("engine_self_heal_waiting")[0]?.at);

@@ -16,14 +16,19 @@ fn repo_peer_commits(has : base_codec::Json) -> Option[Map[String, Bool]] {
   Some(ids)
 }
 
-fn repo_checkout_clean(w : World, dir : String, stop : host_runtime::CancelToken) -> Bool {
-  repo_git(w, dir, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], stop=stop, inspect=true) == Ok("")
+fn repo_checkout_clean(w : World, dir : String, stop : host_runtime::CancelToken, git_dir~ : String = "") -> Bool {
+  let args = if git_dir == "" {
+    ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"]
+  } else {
+    ["--git-dir", git_dir, "--work-tree", dir, "status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"]
+  }
+  repo_git(w, dir, args, stop=stop, inspect=true) == Ok("")
 }
 
 // Linked worktrees keep the clone even with a clean checkout. The one exception is a clean room
 // left on disk by a chat that already moved away. A live or arriving chat using the same
 // path, a preset or a running job takes precedence, also across workspace boundaries.
-fn repo_worktrees_free(w : World, data : String, url : String, dir : String, stop : host_runtime::CancelToken) -> Bool {
+fn repo_worktrees_free(w : World, data : String, url : String, orig_dir : String, check_dir : String, stop : host_runtime::CancelToken) -> Bool {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return false }
   let away : Array[String] = []
   let refs = shared_repo_refs(stop, db, data,
@@ -32,9 +37,16 @@ fn repo_worktrees_free(w : World, data : String, url : String, dir : String, sto
     dropping=url, away=away)
   db.close()
   let used = match refs { Ok(Some(paths)) => paths; _ => return false }
-  let root = match real(dir) { Some(p) => p; None => return false }
-  for p in used { if within(p, dir) || within(p, root) { return false } }
-  let admin = dir + "/.git/worktrees"
+  let check_real = match real(check_dir) { Some(p) => p; None => return false }
+  // `orig_dir` may already have been renamed into quarantine. Resolve its deepest
+  // existing ancestor so a symlinked data root keeps its physical spelling after that.
+  let orig_real = match resolved_parent(orig_dir) { Some(p) => p; None => return false }
+  for p in used {
+    if within(p, orig_dir) || within(p, orig_real) || within(p, check_dir) || within(p, check_real) {
+      return false
+    }
+  }
+  let admin = check_dir + "/.git/worktrees"
   if stat(admin).kind == 0 { return true }
   if stat(admin).kind != 1 { return false }
   let names = match station_sys::read_dir(admin) { Some(xs) => xs; None => return false }
@@ -51,20 +63,32 @@ fn repo_worktrees_free(w : World, data : String, url : String, dir : String, sto
     if !gone || stat(admin + "/" + name + "/modules").kind != 0 { return false }
     match stat(wd).kind {
       0 => ()
-      1 => if !repo_checkout_clean(w, wd, stop) { return false }
+      1 => {
+        let dot = match fs_read(w, wd + "/.git") { Ok(s) => s.trim(); Err(_) => return false }
+        let dot_target = if dot.starts_with("gitdir:") { dot.slice(7, dot.length()).trim() } else { "" }
+        let expected = orig_dir + "/.git/worktrees/" + name
+        let expected_real = orig_real + "/.git/worktrees/" + name
+        let same_path = fn(a : String, b : String) -> Bool {
+          let aa = slashed_on(a, windows())
+          let bb = slashed_on(b, windows())
+          if windows() { station_common::ascii_lower(aa) == station_common::ascii_lower(bb) } else { aa == bb }
+        }
+        if !safe_absolute(dot_target) || (!same_path(dot_target, expected) && !same_path(dot_target, expected_real)) { return false }
+        if !repo_checkout_clean(w, wd, stop, git_dir=admin + "/" + name) { return false }
+      }
       _ => return false
     }
   }
   true
 }
 
-fn repo_can_drop(w : World, data : String, url : String, dir : String, has : base_codec::Json, stop : host_runtime::CancelToken) -> Bool {
+fn repo_can_drop_at(w : World, data : String, url : String, orig_dir : String, check_dir : String, has : base_codec::Json, stop : host_runtime::CancelToken) -> Bool {
   let kept = match repo_peer_commits(has) { Some(m) => m; None => return false }
-  if path_parent(dir) != move_repos_dir(data) || !safe_absolute(dir) || !is_real_dir(move_repos_dir(data)) { return false }
-  if !is_real_dir(dir) || !is_real_dir(dir + "/.git") { return false }
-  if stat(dir + "/.git/modules").kind != 0 { return false }
+  if !safe_absolute(orig_dir) || path_parent(check_dir) != move_repos_dir(data) || !safe_absolute(check_dir) || !is_real_dir(move_repos_dir(data)) { return false }
+  if !is_real_dir(check_dir) || !is_real_dir(check_dir + "/.git") { return false }
+  if stat(check_dir + "/.git/modules").kind != 0 { return false }
   let read = fn(args : Array[String]) -> Result[String, String] {
-    repo_git(w, dir, args, stop=stop, inspect=true)
+    repo_git(w, check_dir, args, stop=stop, inspect=true)
   }
   match read(["remote", "get-url", "origin"]) { Ok(s) if s.trim() == url => (); _ => return false }
   if read(["for-each-ref", "refs/stash"]) != Ok("") { return false }
@@ -75,7 +99,11 @@ fn repo_can_drop(w : World, data : String, url : String, dir : String, has : bas
   for id in ids.split("\n") {
     if id != "" && !kept.contains(id) { return false }
   }
-  if !repo_checkout_clean(w, dir, stop) { return false }
+  if !repo_checkout_clean(w, check_dir, stop) { return false }
   // Check live use last. A new worktree can arrive while history is being walked.
-  repo_worktrees_free(w, data, url, dir, stop)
+  repo_worktrees_free(w, data, url, orig_dir, check_dir, stop)
+}
+
+fn repo_can_drop(w : World, data : String, url : String, dir : String, has : base_codec::Json, stop : host_runtime::CancelToken) -> Bool {
+  repo_can_drop_at(w, data, url, dir, dir, has, stop)
 }

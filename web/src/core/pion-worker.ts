@@ -8,7 +8,7 @@ import type { LoadIroh } from "./pion-iroh.ts";
 import { pionShell } from "./pion-shell.ts";
 import { WorkerSubMux } from "./pion-sub-mux.ts";
 import { pionSqliteOwner } from "./pion-sqlite.ts";
-import { loadCoreWords } from "./pion-words.ts";
+import { prefetchCoreWords } from "./pion-words.ts";
 import { pionZstd } from "./pion-zstd.ts";
 import { WEB_METER } from "./wasm-sql.ts";
 import { WebStorage } from "./web-idb.ts";
@@ -138,6 +138,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     delete error.stack;
     onReport?.(error);
   };
+  const takeCoreWords = prefetchCoreWords(urls.wasmUrl, options.locale, options.wordHashes ? { hashes: options.wordHashes } : {});
   const [module, rtMod] = await loadPionCoreArtifacts(urls, { onProgress, splitReport });
 
   const storage = new WebStorage(key => IDB_MESSAGES[key] ?? key);
@@ -284,7 +285,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       ...directoryImports,
       async pion_core_words(ptr: bigint, len: bigint, out: bigint) {
         const lang = decode.decode(view(ptr, len));
-        const rows = await loadCoreWords(urls.wasmUrl, lang, options.wordHashes ? { hashes: options.wordHashes } : {});
+        const rows = await takeCoreWords(lang);
         return mem.answer(rows, out);
       },
       pion_core_e2e_device_mode: () => 2,

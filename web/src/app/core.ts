@@ -59,16 +59,16 @@ const cores = new CoreWorker<PageWorker>();
 const splitCore = bootCore() === "core.hot.wasm";
 declare const __APP_SPLIT__: boolean;
 const splitApp = bootApp() === "stillfail_web.hot.wasm";
-let warmApp: (() => void) | undefined;
+let splitPage: ReturnType<typeof import("./split-app.ts").prepareSplitApp> | undefined;
 const warm = splitCore || splitApp ? warmAfterView(() => {
-  if (!bootIsTerminal()) warmApp?.();
+  if (!bootIsTerminal()) splitPage?.warm();
   if (!splitCore) return;
   const request = () => {
     if (!bootIsTerminal() && cores.isReady) cores.current?.warmCore();
   };
   request();
   cores.onReady(request); // A fresh worker after page restore needs its own table.
-}) : undefined;
+}, location, retry => splitPage?.deferIfBusy(retry)) : undefined;
 
 /// The ids of this page's own `client.error` calls (reportClientError): past the app's and HANDOVER's, their answers
 /// not the app's.
@@ -190,7 +190,7 @@ function toApp(data: unknown, from: PageWorker): void {
     const { bytes, ...rest } = message;
     postCore(JSON.stringify(rest), bytes as Uint8Array);
   } else postCore(JSON.stringify(message));
-  warm?.received(id);
+  warm?.received(data);
 }
 
 /// What a screen's view takes of this browser's devices while the app drives it (its microphone, controllers, the
@@ -474,9 +474,8 @@ bootGlobal.__mbappBoot = (p) => { appBoot = p; };
 bootGlobal.__mbBeforeRun = beforeRun;
 try {
   if (preparing) {
-    const app = await preparing;
-    bootGlobal.__mbSplitApp = app.load;
-    warmApp = app.warm;
+    splitPage = await preparing;
+    bootGlobal.__mbSplitApp = splitPage.load;
   }
   await load(appFile("app.js"));
   // A failed boot must reach start.ts before this page answers the service worker.

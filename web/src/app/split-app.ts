@@ -97,6 +97,10 @@ export function pageEntries(rt: Runtime, bridge: Bridge, host: Host, split: Awai
 
   return {
     instance, exports,
+    deferIfBusy(callback: () => void) {
+      if (busy) queue.push(callback);
+      return busy;
+    },
     start: (main: () => unknown) => run(() => bridge.enter(js.promising(main), 0, 0n)),
     warm: () => split.warm().then(() => {
       prewarm = installed();
@@ -122,6 +126,7 @@ export function prepareSplitApp(fail: () => void, report: SplitReport) {
         throw error;
       }
     },
+    deferIfBusy(callback: () => void) { return page?.deferIfBusy(callback); },
     warm() { void page?.warm(); },
   };
 }

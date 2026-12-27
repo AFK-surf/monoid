@@ -5,6 +5,7 @@ import "station_common"
 import "station_replica"
 
 let catalog_bad : String = "Invalid backup catalog"
+let CATALOG_COLD_LEAF_DEFERRED : String = "__catalog_cold_leaf_deferred__"
 let catalog_max : Int = 75497472
 
 struct Catalog {
@@ -57,6 +58,7 @@ struct Catalog {
   mut plain : Bytes
   mut deferred_delete : Option[CatalogDeferredDelete]
   mut deferred_superseded : Bool
+  mut forbid_remote_leaf_reads : Bool
   last_stats : CatalogCommitStats
 }
 
@@ -109,6 +111,7 @@ fn Catalog::load(self : Catalog, magic : String, id : String) -> Result[Map[Stri
   let blob = match (match round { Some(r) => r.blobs.get(place); None => None }) {
     Some(kept) => kept
     None => {
+      if magic == "P1" && self.forbid_remote_leaf_reads { return Err(CATALOG_COLD_LEAF_DEFERRED) }
       if magic == "P1" { self.last_stats.leaf_gets += 1 }
       let read = match self.sink.kind {
         station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(self.sink,self.path(id),catalog_max+1024)?
@@ -234,7 +237,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
     committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false,
     allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, snapshot:false, snap_base:Map::new(), attachment_budget:8388608,
     pending:Map::new(), opened:Map::new(), opened_used:Map::new(), opened_tick:0L, opened_seeded:false, opened_replay_slot:"",
-    frame:"", plain:Bytes::new(0), deferred_delete:None, deferred_superseded:false,
+    frame:"", plain:Bytes::new(0), deferred_delete:None, deferred_superseded:false, forbid_remote_leaf_reads:false,
     last_stats:CatalogCommitStats::new(),
   }
   let root = match state { Some(s) => s.root; None => None }
@@ -381,6 +384,12 @@ fn Catalog::page(self : Catalog, prefix : String) -> Result[Map[String,String],S
   }
   self.loaded.set(prefix,page)
   Ok(page)
+}
+
+fn Catalog::key_loaded(self : Catalog, k : String) -> Bool {
+  if catalog_root_key(k) { return true }
+  let prefix = self.bucket(k)
+  !self.pages.contains(prefix) || self.loaded.contains(prefix)
 }
 
 fn Catalog::get(self : Catalog, k : String) -> Result[Option[String],String] {

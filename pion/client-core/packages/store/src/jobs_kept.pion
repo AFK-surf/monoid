@@ -135,6 +135,7 @@ pub struct JobPruneState {
   mut db_ref : Option[sql::Sql]
   mut watch : Option[sql::WatchLease]
   pub mut out_shrank : Bool
+  pub mut last_wrote : Bool
   pub mut edge : Option[Int64]
   pub mut edge_fallback : Bool
   pub mut edge_before : Option[Int64]
@@ -153,6 +154,7 @@ pub fn JobPruneState::new() -> JobPruneState {
     db_ref: None,
     watch: None,
     out_shrank: false,
+    last_wrote: false,
     edge: None,
     edge_fallback: false,
     edge_before: None,
@@ -336,9 +338,9 @@ pub fn closed_past_within(db : sql::Sql, b : Option[sql::Budget], after : Int64,
 }
 
 /// `pruneClosed`: those `closed_past` found let go of, sparing those `spared` (shown), in a step of the caller's own
-/// (`maint_prune_step`): the `rowid` it reached. One statement lets go of them all (a step's 200 rows by one `DELETE`
-/// each took 199 statements on a phone), one row by its key, none none.
-pub fn prune_found(db : sql::Sql, found : Array[ClosedFound], spared : (String, String) -> Bool) -> sql::SqlResult[Int64] {
+/// (`maint_prune_step`): the `rowid` it reached and how many rows SQLite actually deleted. One statement lets go of
+/// them all (a step's 200 rows by one `DELETE` each took 199 statements on a phone), one row by its key, none none.
+fn prune_found_counted(db : sql::Sql, found : Array[ClosedFound], spared : (String, String) -> Bool) -> sql::SqlResult[(Int64, Int)] {
   let gone : Array[Int64] = []
   for r in found {
     if !spared(r.station, r.id) {
@@ -362,11 +364,21 @@ pub fn prune_found(db : sql::Sql, found : Array[ClosedFound], spared : (String, 
   }
   match res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
+    sql::SqlResult::Ok(deleted) => {
       // (jobs over alone: no session's jobs are read of them)
       g.wrote(db, "", "", if gone.length() > 0 { 1L } else { 0L })
-      sql::SqlResult::Ok(found[found.length() - 1].rowid)
+      sql::SqlResult::Ok((found[found.length() - 1].rowid, deleted))
     }
+  }
+}
+
+/// `pruneClosed`: those `closed_past` found let go of, sparing those `spared` (shown), in a step of the caller's own
+/// (`maint_prune_step`): the `rowid` it reached. One statement lets go of them all (a step's 200 rows by one `DELETE`
+/// each took 199 statements on a phone), one row by its key, none none.
+pub fn prune_found(db : sql::Sql, found : Array[ClosedFound], spared : (String, String) -> Bool) -> sql::SqlResult[Int64] {
+  match prune_found_counted(db, found, spared) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((at, _)) => sql::SqlResult::Ok(at)
   }
 }
 

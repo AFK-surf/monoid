@@ -4,7 +4,7 @@ import "base_codec"
 import "form"
 import "host_upkeep"
 import "rig_use_proto"
-import "sqlite_ffi"
+import "sql_db"
 import "station_ops"
 import "station_rig"
 
@@ -51,44 +51,48 @@ fn host_pad6(n : Int64) -> String {
   sb.to_string()
 }
 
-fn query_one_text(db : sqlite_ffi::Db, sql : String, p1 : String) -> Option[String] {
-  let stmt = match db.prepare(sql) { Ok(s) => s; Err(_) => return None }
-  let _ = stmt.bind_text(1, p1)
+fn query_one_text(db : sql_db::Db, sql : String, p1 : String) -> Option[String] {
   let mut out : Option[String] = None
-  if stmt.step() == sqlite_ffi::SQLITE_ROW && stmt.column_type(0) != 5 {
-    let v = stmt.column_text(0)
-    if v != "" { out = Some(v) }
-  }
-  stmt.finalize()
+  let _ = db.each_row_while(
+    sql,
+    [base_codec::json_str(p1)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      if !row.is_null(0) {
+        let v = row.str(0)
+        if v != "" { out = Some(v) }
+      }
+      false
+    },
+  )
   out
 }
 
-fn query_session_archived(db : sqlite_ffi::Db, sess : String) -> Bool {
-  let stmt = match db.prepare("SELECT archived_at, ws FROM sessions WHERE key = ?1 LIMIT 1") {
-    Ok(s) => s
-    Err(_) => return false
-  }
-  let _ = stmt.bind_text(1, sess)
+fn query_session_archived(db : sql_db::Db, sess : String) -> Bool {
   let mut ended = false
-  if stmt.step() == sqlite_ffi::SQLITE_ROW {
-    let archived = stmt.column_type(0) != sqlite_ffi::COL_NULL
-    let ws = if stmt.column_type(1) == sqlite_ffi::COL_NULL { None } else { Some(stmt.column_text(1)) }
-    ended = !station_store::session_row_live_here(archived, ws)
-  }
-  stmt.finalize()
+  let _ = db.each_row_while(
+    "SELECT archived_at, ws FROM sessions WHERE key = ?1 LIMIT 1",
+    [base_codec::json_str(sess)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      let archived = !row.is_null(0)
+      let ws = if row.is_null(1) { None } else { Some(row.str(1)) }
+      ended = !station_store::session_row_live_here(archived, ws)
+      false
+    },
+  )
   if ended { return true }
-  match db.prepare("SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1") {
-    Ok(hs) => {
-      let _ = hs.bind_text(1, sess)
-      let handed = hs.step() == sqlite_ffi::SQLITE_ROW
-      hs.finalize()
-      handed
-    }
-    Err(_) => false
-  }
+  let mut handed = false
+  let _ = db.each_row_while(
+    "SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1",
+    [base_codec::json_str(sess)],
+    fn(_row : sql_db::RowCursor) -> Bool {
+      handed = true
+      false
+    },
+  )
+  handed
 }
 
-fn query_session_thread_chat(db : sqlite_ffi::Db, sess : String) -> Option[(Int64, String, String)] {
+fn query_session_thread_chat(db : sql_db::Db, sess : String) -> Option[(Int64, String, String)] {
   match query_session_thread_info(db, sess) {
     Some((tid, chat, title, _)) => Some((tid, chat, title))
     None => None
@@ -208,14 +212,17 @@ fn update_and_close_rig_card_host(
     persist_rig_req_host_sql(store, r, card_opt)?
     if !table_exists_in_tx(store.db, "entries") { return Ok(()) }
     // A child can post in its parent's chat. Restate must match the actual post author.
-    let sel = match store.db.prepare("SELECT author FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1") {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
+    let mut author = ""
+    if let Err(e) = store.db.each_row_while(
+      "SELECT author FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
+      [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)],
+      fn(row : sql_db::RowCursor) -> Bool {
+        author = row.str(0)
+        false
+      },
+    ) {
+      return Err(sql_err(e))
     }
-    let _ = sel.bind_int64(1, thread)
-    let _ = sel.bind_int64(2, n)
-    let author = if sel.step() == sqlite_ffi::SQLITE_ROW { sel.column_text(0) } else { "" }
-    sel.finalize()
     insert_closed_card_in_tx(store.db, ClosedCard::{ thread, n, viewer, at: now_ms })?
     let _ = enqueue_card_outcome_in_tx(store.db, thread, ts, if author == "" { r.session } else { author }, true, outcome, field="rig")?
     queued = true
@@ -297,22 +304,21 @@ fn persist_rig_req_host_sql(
   card_opt : Option[(Int64, Int64, String)],
 ) -> Result[Unit, String] {
   let body_str = base_codec::json_stringify(rig_req_host_json(r, card_opt, store.station_id, include_signed=true))
-  let stmt = match store.db.prepare(
+  match store.db.run(
     "INSERT OR REPLACE INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    [
+      base_codec::json_str(r.id),
+      base_codec::json_str(r.ws),
+      base_codec::json_str(r.session),
+      base_codec::json_str(r.rig),
+      base_codec::json_str(r.owner),
+      base_codec::json_str(station_rig::request_status_str(r.status)),
+      base_codec::json_str(body_str),
+    ],
   ) {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_err(e))
   }
-  let _ = stmt.bind_text(1, r.id)
-  let _ = stmt.bind_text(2, r.ws)
-  let _ = stmt.bind_text(3, r.session)
-  let _ = stmt.bind_text(4, r.rig)
-  let _ = stmt.bind_text(5, r.owner)
-  let _ = stmt.bind_text(6, station_rig::request_status_str(r.status))
-  let _ = stmt.bind_text(7, body_str)
-  let rc = stmt.step()
-  stmt.finalize()
-  if rc == sqlite_ffi::SQLITE_DONE { Ok(()) } else { Err(store.db.errmsg()) }
 }
 
 fn parse_status_str(s : String) -> station_rig::RequestStatus {
@@ -331,27 +337,30 @@ fn parse_timeout_from_json(j : base_codec::Json) -> station_rig::Timeout {
   station_rig::Timeout::{ kind: tk, seconds: secs }
 }
 
-fn lookup_entry_n_by_ts(db : sqlite_ffi::Db, thread_id : Int64, ts : String) -> Int64 {
-  let stmt = match db.prepare("SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 LIMIT 1") {
-    Ok(s) => s
-    Err(_) => return 0L
-  }
-  let _ = stmt.bind_int64(1, thread_id)
-  let _ = stmt.bind_text(2, ts)
+fn lookup_entry_n_by_ts(db : sql_db::Db, thread_id : Int64, ts : String) -> Int64 {
   let mut n = 0L
-  if stmt.step() == sqlite_ffi::SQLITE_ROW { n = stmt.column_int64(0) }
-  stmt.finalize()
+  let _ = db.each_row_while(
+    "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 LIMIT 1",
+    [sql_db::int64_to_json(thread_id), base_codec::json_str(ts)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      n = row.raw_i64(0)
+      false
+    },
+  )
   n
 }
 
 // Hydrate all persisted `rig_requests` rows on station startup (supports Pion restarts & Node->Pion handover).
 fn hydrate_rig_requests_from_sql(store : DevicesStore, state : RigReqHostState, now_ms : Int64) -> Unit {
-  let stmt = match store.db.prepare("SELECT body FROM rig_requests ORDER BY rowid ASC") {
-    Ok(s) => s
-    Err(_) => return
+  let rows : Array[String] = []
+  if store.db.each_row(
+    "SELECT body FROM rig_requests ORDER BY rowid ASC",
+    [],
+    fn(row : sql_db::RowCursor) -> Unit { rows.push(row.str(0)) },
+  ).is_err() {
+    return
   }
-  while stmt.step() == sqlite_ffi::SQLITE_ROW {
-    let raw = stmt.column_text(0)
+  for raw in rows {
     let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => continue }
     let sget = fn(k : String) -> String { match base_codec::json_get(j, k) { Some(Str(s)) => s; _ => "" } }
     let id = sget("id")
@@ -441,7 +450,6 @@ fn hydrate_rig_requests_from_sql(store : DevicesStore, state : RigReqHostState, 
       _ => ()
     }
   }
-  stmt.finalize()
 }
 
 // Where a granted request's signed grant is brought and with what: the rig's own `rig.grant`, or for a child chat on

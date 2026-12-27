@@ -254,6 +254,20 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   |> ignore
   let lists_top = fn() { lists_top_c.get_detached() }
   let foot = fn() { foot_c.get_detached() }
+  let list_ground = fn() -> Int64 {
+    if wide.tape.get() {
+      match ground {
+        Some(g) => g()
+        Option::None => at().ground
+      }
+    } else if !scrim_active() {
+      drawer_glass_ground()
+    } else if side_folded() {
+      apart_ground()
+    } else {
+      sf::theme().p.sidebar
+    }
+  }
   let frame : sfpages::ListsNodeFrame = sfpages::ListsNodeFrame::{
     top: lists_top,
     under: fn() {
@@ -264,20 +278,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     // (on the tape the block's, a step darker behind the panel in use: tape_side_ground; on the translucent peeking
     // glass drawer, the drawer's effective surface tone so the list's headings, caps and avatar rings never paint
     // opaque warm-beige `p.bg` over glass)
-    ground: fn() {
-      if wide.tape.get() {
-        match ground {
-          Some(g) => g()
-          Option::None => at().ground
-        }
-      } else if !scrim_active() {
-        drawer_glass_ground()
-      } else if side_folded() {
-        apart_ground()
-      } else {
-        sf::theme().p.sidebar
-      }
-    },
+    ground: list_ground,
     before: fn(_, _) {
       // (chats a restart cut off are the foot's line here, lists_foot_node's: never a card over the lists)
       let parts : Array[sfpages::NodePart] = []
@@ -304,7 +305,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       // (已归档, all of its lane, as a list is: under all of the band (band_h: its top row's room too, as the old lane
       // had it, its search field where it stood beside a folded sidebar's way), over the foot's band, of the workspace
       // in view as it changes)
-      archive_pane_node(p, src, fn() { collections::opt_map(workspace(), fn(w) { w.id }).unwrap_or("") }, fn() { full_top(false, true) }, foot, list_at, tips, fn() { 0 })
+      archive_pane_node(p, src, fn() { collections::opt_map(workspace(), fn(w) { w.id }).unwrap_or("") }, fn() { full_top(false, true) }, foot, list_at, tips, fn() { 0 }, ground=list_ground)
     }],
     shown: mode,
     at: list_at,

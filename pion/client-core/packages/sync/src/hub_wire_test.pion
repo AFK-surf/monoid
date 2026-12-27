@@ -2854,7 +2854,7 @@ test "review R19 a first WIN never acknowledged within the writer's stall lets t
   review_r19_windowed_response(61)
 }
 
-test "hub wire routes station_upload_k parts and >=512KiB whole uploads to P2P while keeping 0-byte sha256 probe and <512KiB whole uploads on Hub" {
+test "hub wire routes station_upload_k >=256KiB parts and >=512KiB whole uploads to P2P while keeping 0-byte sha256 probe, <256KiB parts and <512KiB whole uploads on Hub" {
   let h = FakeHub::new()
   let mesh_reqs : Array[(String, Bool, Int)] = []
   let mesh_status = [200]
@@ -2915,7 +2915,7 @@ test "hub wire routes station_upload_k parts and >=512KiB whole uploads to P2P w
 
   // 2) Fallback to POST /uploads when /uploads/parts returns 404:
   //    - >= 512 KiB (mesh::speed_min_bytes, 1:1 with TS SPEED_MIN_BYTES) routes directly to P2P with BULK_HEADER
-  //    - < 512 KiB (e.g. 64 KiB) stays on Hub WS without BULK_HEADER
+  //    - < 256 KiB (e.g. 64 KiB) sends /uploads/parts on Hub first, then its < 512 KiB POST /uploads fallback stays on Hub WS
   mesh_status[0] = 404
   let hub_before_whole = h.sent.length()
   let out2 : Array[UploadOut] = []
@@ -2930,11 +2930,347 @@ test "hub wire routes station_upload_k parts and >=512KiB whole uploads to P2P w
   let out3 : Array[UploadOut] = []
   station_upload_k(h.rt, station.transport(), "small", "u-small-whole", "mid.bin", upload_source_of(Bytes::new(small_len)), fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out3.push(res) })
   h.drain()
-  hub_must(h.sent.length() > hub_before_whole && h.sent[hub_before_whole].kind == HUB_OPEN && j_str(h.meta(hub_before_whole), "path").starts_with("/admin/api/uploads?name="),
+  hub_must(h.sent.length() > hub_before_whole && h.sent[hub_before_whole].kind == HUB_OPEN && j_str(h.meta(hub_before_whole), "path").starts_with("/admin/api/uploads/parts?"),
+    "64 KiB /uploads/parts (<256 KiB) now goes through Hub WS without P2P dial")
+  hub_must(mesh_reqs.length() == 3, "64 KiB /uploads/parts must not touch P2P")
+  let small_parts_sid = h.sent[hub_before_whole].sid
+  let hub_before_small_whole = h.sent.length()
+  h.frame(hub_test_res(small_parts_sid, HUB_FIN, "{\"status\":404,\"headers\":[]}", "{}".to_bytes()))
+  hub_must(h.sent.length() > hub_before_small_whole && h.sent[hub_before_small_whole].kind == HUB_OPEN && j_str(h.meta(hub_before_small_whole), "path").starts_with("/admin/api/uploads?name="),
     "<512 KiB POST /uploads fallback matches TS SPEED_MIN_BYTES and stays on Hub WS")
-  let small_sid = h.sent[hub_before_whole].sid
+  hub_must(mesh_reqs.length() == 3, "64 KiB POST /uploads fallback must not touch P2P")
+  let small_sid = h.sent[hub_before_small_whole].sid
   h.frame(hub_test_res(small_sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"file\":{\"path\":\"/up/mid.bin\",\"size\":65536}}".to_bytes()))
   hub_must(out3.length() == 1 && out3[0] is UploadOut::Up(_), "<512 KiB whole upload succeeded via Hub")
+  h.stop()
+}
+
+fn hub_meta_has_header(meta : base_codec::Json, name : String) -> Bool {
+  let want = se_ascii_lower(name)
+  match base_codec::json_get(meta, "headers") {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        match item {
+          base_codec::Json::Arr(pair) if pair.length() >= 1 =>
+          match pair[0] {
+            base_codec::Json::Str(k) if se_ascii_lower(k) == want => return true
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn hub_open_body(h : FakeHub, n : Int) -> Bytes {
+  match hub_open_payload(h.sent[n].payload) {
+    Some(opened) => opened.meta.body
+    None => panic("missing OPEN")
+  }
+}
+
+fn hub_fill_bytes(len : Int, fill : Int) -> Bytes {
+  let b = Bytes::new(len)
+  let byte = fill.to_byte()
+  for i in 0..<len {
+    b[i] = byte
+  }
+  b
+}
+
+test "hub wire: small <256KiB upload parts reuse Hub without BULK_HEADER while >=256KiB and large-file tails stay P2P" {
+  hub_must(HUB_SMALL_UPLOAD_BYTES == HUB_WINDOW && HUB_SMALL_UPLOAD_BYTES == 262144,
+    "HUB_SMALL_UPLOAD_BYTES must match HUB_WINDOW (262144)")
+  let h = FakeHub::new()
+  let mesh_reqs : Array[(String, Bool, Int)] = []
+  let mesh_tr = StationTransport::{
+    request_k: fn(_method : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let bulk = header_said(headers, BULK_HEADER) == Some("1")
+      mesh_reqs.push((path, bulk, body.length()))
+      let reply_body = if body.length() == 4194304 {
+        "{\"have\":4194304}"
+      } else if path.contains("size=4296704") {
+        "{\"file\":{\"path\":\"/up/file.bin\",\"size\":4296704}}"
+      } else {
+        "{\"file\":{\"path\":\"/up/file.bin\",\"size\":" + body.length().to_string() + "}}"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: reply_body.to_bytes() }))
+    },
+    stream_k: fn(_path : String, _headers : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let station = Transport::new(
+    h.pool, "a", "station", fn() -> Bool { true },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+    mesh_tr, streams_over(mesh_tr), h.station.mesh_events,
+  )
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+
+  // 1a) 32 KiB part: single HUB_OPEN|HUB_FIN frame with exact body bytes, no BULK_HEADER, 0 P2P calls.
+  let base_32k = h.sent.length()
+  let payload_32k = hub_fill_bytes(32768, 0x5a)
+  let out_32k : Array[UploadOut] = []
+  station_upload_k(h.rt, station.transport(), "u32k", "k-32k", "note.txt", upload_source_of(payload_32k), fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out_32k.push(res) })
+  h.drain()
+  hub_must(mesh_reqs.length() == 0, "32 KiB part must not touch P2P")
+  hub_must(h.sent.length() == base_32k + 1, "32 KiB part must fit in one HUB_OPEN|HUB_FIN frame")
+  let f32 = h.sent[base_32k]
+  hub_must(f32.kind == HUB_OPEN && (f32.flags & HUB_FIN) != 0, "32 KiB part sends HUB_OPEN|HUB_FIN")
+  let m32 = h.meta(base_32k)
+  hub_must(j_str(m32, "path").starts_with("/admin/api/uploads/parts?") && !hub_meta_has_header(m32, BULK_HEADER),
+    "32 KiB part goes to /uploads/parts without BULK_HEADER")
+  let b32 = hub_open_body(h, base_32k)
+  hub_must(b32.length() == 32768 && b32 == payload_32k, "32 KiB HUB_OPEN body matches exact payload bytes")
+  h.frame(hub_test_res(f32.sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"file\":{\"path\":\"/up/note.txt\",\"size\":32768}}".to_bytes()))
+  hub_must(out_32k.length() == 1 && out_32k[0] is UploadOut::Up(_), "32 KiB part succeeded via Hub")
+
+  // 1b) 262143 B (literal boundary - 1): empty HUB_OPEN + HUB_DATA chunks within initial HUB_WINDOW (0 WIN needed).
+  let base_max = h.sent.length()
+  let out_max : Array[UploadOut] = []
+  let max_len = 262143
+  station_upload_k(h.rt, station.transport(), "umax", "k-max", "shot.png", upload_source_of(Bytes::new(max_len)), fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out_max.push(res) })
+  h.drain()
+  hub_must(mesh_reqs.length() == 0, "262143 B part must not touch P2P")
+  hub_must(h.sent.length() > base_max + 1, "262143 B part streams as OPEN + DATA frames")
+  let fmax = h.sent[base_max]
+  hub_must(fmax.kind == HUB_OPEN && fmax.flags == 0, "262143 B OPEN has flags=0")
+  let mmax = h.meta(base_max)
+  hub_must(j_str(mmax, "path").starts_with("/admin/api/uploads/parts?") && !hub_meta_has_header(mmax, BULK_HEADER),
+    "262143 B part omits BULK_HEADER")
+  let mut sent_data = 0
+  let mut saw_fin = false
+  for i in (base_max + 1)..<h.sent.length() {
+    let f = h.sent[i]
+    hub_must(f.sid == fmax.sid && f.kind == HUB_DATA, "262143 B body frames are HUB_DATA on same stream")
+    sent_data += f.payload.length()
+    if (f.flags & HUB_FIN) != 0 {
+      hub_must(!saw_fin && i == h.sent.length() - 1, "HUB_FIN only on final DATA frame")
+      saw_fin = true
+    }
+  }
+  hub_must(sent_data == max_len && saw_fin, "all 262143 B flushed without waiting for HUB_WIN: " + sent_data.to_string())
+  h.frame(hub_test_res(fmax.sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"file\":{\"path\":\"/up/shot.png\",\"size\":262143}}".to_bytes()))
+  hub_must(out_max.length() == 1 && out_max[0] is UploadOut::Up(_), "262143 B part succeeded via Hub")
+
+  // 2) 262144 B (literal exact boundary): carries BULK_HEADER and routes to P2P.
+  let base_eq = h.sent.length()
+  let out_eq : Array[UploadOut] = []
+  station_upload_k(h.rt, station.transport(), "ueq", "k-eq", "boundary.bin", upload_source_of(Bytes::new(262144)), fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out_eq.push(res) })
+  h.drain()
+  hub_must(h.sent.length() == base_eq, "262144 B part must not open a Hub stream")
+  hub_must(mesh_reqs.length() == 1 && mesh_reqs[0].0.starts_with("/uploads/parts?") && mesh_reqs[0].1 && mesh_reqs[0].2 == 262144,
+    "262144 B part must carry BULK_HEADER and go to P2P")
+  hub_must(out_eq.length() == 1 && out_eq[0] is UploadOut::Up(_), "262144 B part succeeded via P2P")
+
+  // 3) Multi-part large file (4 MiB + 100 KiB = 4296704 B): trailing 100 KiB tail chunk still carries BULK_HEADER and stays on P2P.
+  let base_tail = h.sent.length()
+  let tail_len = 102400
+  let total_len = 4194304 + tail_len // views::UPLOAD_PART + 100 KiB = 4296704
+  let big_tail_src = UploadSource::{
+    size: total_len,
+    beside: false,
+    read_k: fn(start : Int, end : Int, k : (Result[Bytes, String]) -> Unit) -> Unit {
+      k(Ok(Bytes::new(end - start)))
+    },
+    hash_k: None,
+    release: fn() -> Unit {},
+  }
+  let out_tail : Array[UploadOut] = []
+  station_upload_k(h.rt, station.transport(), "utail", "k-tail", "archive.bin", big_tail_src, fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out_tail.push(res) })
+  h.drain()
+  hub_must(h.sent.length() == base_tail, "4 MiB + 100 KiB file and its tail must never open a Hub stream")
+  hub_must(mesh_reqs.length() == 3, "both part 0 and trailing 100 KiB tail hit P2P")
+  hub_must(mesh_reqs[1].1 && mesh_reqs[1].2 == 4194304 && mesh_reqs[1].0.contains("offset=0") && mesh_reqs[1].0.contains("size=4296704"),
+    "part 0 carries BULK_HEADER with offset=0 and size=4296704")
+  hub_must(mesh_reqs[2].1 && mesh_reqs[2].2 == tail_len && mesh_reqs[2].0.contains("offset=4194304") && mesh_reqs[2].0.contains("size=4296704"),
+    "100 KiB trailing tail of large file keeps BULK_HEADER with offset=4194304 and size=4296704 on P2P")
+  hub_must(out_tail.length() == 1, "multi-part large file completed once")
+  match out_tail[0] {
+    UploadOut::Up(file) => hub_must(j_int(file, "size") == 4296704, "multi-part large file Up reports full size 4296704")
+    _ => hub_must(false, "multi-part large file succeeded via P2P")
+  }
+  h.stop()
+}
+
+test "hub wire: inlineUpload <256KiB reuses Hub without BULK_HEADER and advances to POST messages" {
+  let rt = effect::Runtime::new()
+  let (core, _, _) = marks_flow(rt)
+  let h = FakeHub::new(workspace=CH_WS, rt=rt)
+  let box = core.local_outbox
+  let st = ch_st("st1")
+  box.register_station_transport(st, h.station.transport())
+  box.station_down = fn(_s : String) -> Bool { false }
+  let inline_len = 16384
+  let inline_bytes = hub_fill_bytes(inline_len, 65)
+  let text = inline_bytes.to_string()
+  let uploads = b6e1a_ct_parse("[{\"id\":\"file\",\"name\":\"paste.txt\"}]")
+  hub_must(box.send_message(rt, 7, "inline-k", "me", text, 1L, station=Some(st), extra=[("uploads", uploads), ("inlineUpload", base_codec::json_str("file"))]) is sql::SqlResult::Ok(_),
+    "queued inlineUpload message")
+  h.handshake()
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + CH_WS + "\",\"workspace\":\"" + CH_WS + "\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  hub_must(h.fallback.length() == 0, "16 KiB inlineUpload must not fall back to P2P")
+  hub_must(h.sent.length() == 1 && h.sent[0].kind == HUB_OPEN && (h.sent[0].flags & HUB_FIN) != 0,
+    "16 KiB inlineUpload goes in one HUB_OPEN|HUB_FIN frame")
+  let um = h.meta(0)
+  hub_must(j_str(um, "path").starts_with("/admin/api/uploads/parts?") && !hub_meta_has_header(um, BULK_HEADER),
+    "16 KiB inlineUpload omits BULK_HEADER")
+  let ub = hub_open_body(h, 0)
+  hub_must(ub.length() == inline_len && ub == inline_bytes, "16 KiB inlineUpload HUB_OPEN body matches exact payload bytes")
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"have\":16384,\"file\":{\"path\":\"/up/paste.txt\",\"size\":16384}}".to_bytes()))
+  hub_must(h.fallback.length() == 0 && h.sent.length() == 2 && h.sent[1].kind == HUB_OPEN,
+    "message POST follows on Hub after inlineUpload completes")
+  hub_must(j_str(h.meta(1), "path") == "/admin/api/threads/7/messages", "second Hub OPEN is POST /threads/7/messages")
+  h.frame(hub_test_res(h.sent[1].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"n\":1}".to_bytes()))
+  core.stop()
+  h.stop()
+}
+
+test "hub wire: <256KiB upload falls back to P2P before HUB_OPEN and returns Unreached without replay after HUB_OPEN (except idempotent RST 4/6)" {
+  // 5a) Pre-OPEN station_offline on Hub falls back directly to P2P (no BULK_HEADER).
+  let h1 = FakeHub::new()
+  let mesh1 : Array[(String, Bool, Int)] = []
+  let tr1 = StationTransport::{
+    request_k: fn(_m : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      mesh1.push((path, header_said(headers, BULK_HEADER) == Some("1"), body.length()))
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"file\":{\"path\":\"/up/fb.bin\",\"size\":32768}}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let st1 = Transport::new(
+    h1.pool, "a", "station", fn() -> Bool { true },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+    tr1, streams_over(tr1), h1.station.mesh_events,
+  )
+  let out1 : Array[UploadOut] = []
+  station_upload_k(h1.rt, st1.transport(), "pre", "k-pre", "fb.bin", upload_source_of(Bytes::new(32768)), fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out1.push(res) })
+  h1.handshake()
+  h1.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[]}")
+  h1.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  hub_must(h1.sent.length() == 0, "station offline before OPEN emits no Hub stream frame")
+  hub_must(mesh1.length() == 1 && mesh1[0].0.starts_with("/uploads/parts?") && !mesh1[0].1 && mesh1[0].2 == 32768,
+    "pre-OPEN failure falls back to P2P without BULK_HEADER")
+  hub_must(out1.length() == 1 && out1[0] is UploadOut::Up(_), "pre-OPEN fallback succeeded on P2P")
+  h1.stop()
+
+  // 5b) Post-OPEN HUB_RST(station_offline) never replays to P2P and yields UploadOut::Unreached.
+  let h2 = FakeHub::new()
+  let mesh2 : Array[(String, Bool, Int)] = []
+  let tr2 = StationTransport::{
+    request_k: fn(_m : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      mesh2.push((path, header_said(headers, BULK_HEADER) == Some("1"), body.length()))
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"file\":{\"path\":\"/up/no.bin\",\"size\":32768}}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let st2 = Transport::new(
+    h2.pool, "a", "station", fn() -> Bool { true },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+    tr2, streams_over(tr2), h2.station.mesh_events,
+  )
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h2.get("/warm", warm)
+  h2.welcome()
+  h2.frame(hub_test_res(h2.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let base = h2.sent.length()
+  let out2 : Array[UploadOut] = []
+  station_upload_k(h2.rt, st2.transport(), "post", "k-post", "no.bin", upload_source_of(Bytes::new(32768)), fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out2.push(res) })
+  h2.drain()
+  hub_must(h2.sent.length() == base + 1 && h2.sent[base].kind == HUB_OPEN, "32 KiB OPEN sent before disconnect")
+  h2.frame(hub_test_frame(HUB_RST, h2.sent[base].sid, 0, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+  hub_must(mesh2.length() == 0, "post-OPEN Hub disconnect must not blindly replay non-idempotent POST to P2P")
+  hub_must(out2.length() == 1 && out2[0] is UploadOut::Unreached, "post-OPEN Hub disconnect yields UploadOut::Unreached")
+  h2.stop()
+
+  // 5c) Post-OPEN HUB_RST(4: HUB_WORKSPACE_LOCKED) and HUB_RST(6: HUB_UNSUPPORTED) fall back to P2P per
+  //     hub_routing.pion while preserving identical id, offset=0, size=32768, no BULK_HEADER, and body bytes.
+  let payload_32k = hub_fill_bytes(32768, 0x5a)
+  for pair in [(HUB_WORKSPACE_LOCKED, "k-lock"), (HUB_UNSUPPORTED, "k-unsup")] {
+    let code = pair.0
+    let key = pair.1
+    let h3 = FakeHub::new()
+    let mesh3 : Array[(String, Bool, Bytes)] = []
+    let tr3 = StationTransport::{
+      request_k: fn(_m : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+        mesh3.push((path, header_said(headers, BULK_HEADER) == Some("1"), body))
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"file\":{\"path\":\"/up/fb.bin\",\"size\":32768}}".to_bytes() }))
+      },
+      stream_k: fn(_p : String, _h : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        k(effect::Exit::Succeeded(()))
+      },
+    }
+    let st3 = Transport::new(
+      h3.pool, "a", "station", fn() -> Bool { true },
+      fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+      tr3, streams_over(tr3), h3.station.mesh_events,
+    )
+    let warm3 : Array[effect::Exit[HttpReply]] = []
+    h3.get("/warm", warm3)
+    h3.welcome()
+    h3.frame(hub_test_res(h3.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+    let base3 = h3.sent.length()
+    let out3 : Array[UploadOut] = []
+    station_upload_k(h3.rt, st3.transport(), "rst", key, "fb.bin", upload_source_of(payload_32k), fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out3.push(res) })
+    h3.drain()
+    hub_must(h3.sent.length() == base3 + 1 && h3.sent[base3].kind == HUB_OPEN && mesh3.length() == 0,
+      "32 KiB OPEN sent before HUB_RST(" + code.to_string() + ")")
+    let hub_path = j_str(h3.meta(base3), "path")
+    hub_must(hub_path.contains("id=" + key) && hub_path.contains("offset=0") && hub_path.contains("size=32768"),
+      "HUB_OPEN carries id, offset=0, and size=32768 before HUB_RST(" + code.to_string() + ")")
+    hub_must(hub_open_body(h3, base3) == payload_32k,
+      "HUB_OPEN body matches exact payload before HUB_RST(" + code.to_string() + ")")
+    h3.frame(hub_test_frame(HUB_RST, h3.sent[base3].sid, 0, hub_number(code.to_int64(), 2)))
+    hub_must(mesh3.length() == 1, "HUB_RST(" + code.to_string() + ") falls back to P2P once")
+    hub_must(hub_path == "/admin/api" + mesh3[0].0 && mesh3[0].0.contains("id=" + key) && mesh3[0].0.contains("offset=0") && mesh3[0].0.contains("size=32768"),
+      "HUB_RST(" + code.to_string() + ") fallback preserves identical id, offset=0, and size=32768")
+    hub_must(!mesh3[0].1, "HUB_RST(" + code.to_string() + ") fallback omits BULK_HEADER")
+    hub_must(mesh3[0].2.length() == 32768 && mesh3[0].2 == payload_32k,
+      "HUB_RST(" + code.to_string() + ") fallback preserves exact payload bytes")
+    hub_must(out3.length() == 1 && out3[0] is UploadOut::Up(_), "HUB_RST(" + code.to_string() + ") fallback succeeded")
+    h3.stop()
+  }
+}
+
+test "hub wire: EnterpriseHubOnly routes both <256KiB and >=256KiB uploads via Hub with zero P2P fallback" {
+  let h = FakeHub::new(workspace="ent")
+  let direct_calls : Array[String] = []
+  let ep = w4_endpoint(h, [TrustMode::EnterpriseHubOnly], ["ent"], [1L], [true], direct_calls, [], [])
+  w4_bring_hub_up(h, "ent", "st-ent")
+  let base = h.sent.length()
+
+  let out_small : Array[UploadOut] = []
+  station_upload_k(h.rt, ep.transport(), "ent-s", "k-ent-s", "s.bin", upload_source_of(Bytes::new(32768)), fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out_small.push(res) })
+  h.drain()
+  hub_must(direct_calls.length() == 0 && h.sent.length() == base + 1, "EnterpriseHubOnly <256 KiB uses single Hub frame")
+  let sid_small = h.sent[base].sid
+  hub_must(h.sent[base].kind == HUB_OPEN && (h.sent[base].flags & HUB_FIN) != 0 && !hub_meta_has_header(h.meta(base), BULK_HEADER),
+    "EnterpriseHubOnly <256 KiB omits BULK_HEADER")
+
+  let base_big = h.sent.length()
+  let out_big : Array[UploadOut] = []
+  station_upload_k(h.rt, ep.transport(), "ent-b", "k-ent-b", "b.bin", upload_source_of(Bytes::new(262144)), fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out_big.push(res) })
+  h.drain()
+  hub_must(direct_calls.length() == 0 && h.sent.length() > base_big + 1, "EnterpriseHubOnly >=256 KiB still routes over Hub")
+  let sid_big = h.sent[base_big].sid
+  hub_must(h.sent[base_big].kind == HUB_OPEN && !hub_meta_has_header(h.meta(base_big), BULK_HEADER),
+    "EnterpriseHubOnly >=256 KiB routes over Hub with wire-only BULK_HEADER stripped before the station")
+
+  h.frame(hub_test_frame(HUB_RST, sid_small, 0, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+  h.frame(hub_test_frame(HUB_RST, sid_big, 0, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+  hub_must(direct_calls.length() == 0, "EnterpriseHubOnly forbids P2P fallback on Hub RST for both sizes")
+  hub_must(out_small.length() == 1 && out_small[0] is UploadOut::Unreached, "EnterpriseHubOnly <256 KiB ends Unreached")
+  hub_must(out_big.length() == 1 && out_big[0] is UploadOut::Unreached, "EnterpriseHubOnly >=256 KiB ends Unreached")
   h.stop()
 }
 

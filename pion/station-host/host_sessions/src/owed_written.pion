@@ -1,5 +1,5 @@
 // What a leader is owed (opener_owed.pion), or any of the station's notices (notices_kept.pion), written into a turn of its under way, whose agent has yet to say that it
-// read it: `written` in its row says so till that does, noted as it went out, so the station that wrote it and one
+// read it: `written` in what is kept of it says so till that does, noted as it went out, so the station that wrote it and one
 // that takes the turn up do the same with it. It is struck off only for its agent having said so, or its file having it
 // (written_ids.pion):
 // - the turn goes on after an update: the station that takes it up waits for each name again (`owed_unread_names`), but
@@ -16,13 +16,10 @@ import "sql_db"
 // turn's.)
 fn owed_written_in(owed : base_codec::Json) -> String { if prop(owed, "given") is Obj(_) { "" } else { field(prop(owed, "written"), "turn") } }
 
-// The rows that owe leader `parent` something it was written and has not said it read: (station, child, owed).
-fn owed_unread_of(db : sql_db::Db, parent : String) -> Result[Array[(String, String, base_codec::Json)], sql_db::SqlError] {
-  let out : Array[(String, String, base_codec::Json)] = []
-  if !db.has_column("opened_chats", "owed")? { return Ok(out) }
-  for r in db.all("SELECT child_station,child,owed FROM opened_chats WHERE parent_station='' AND parent=?1 AND owed IS NOT NULL", [base_codec::json_str(parent)])? {
-    for o in job_runs::opener_owed_list(sql_db::row_val(r, "owed")) { if owed_written_in(o) != "" { out.push((text_column(r, "child_station"), text_column(r, "child"), o)) } }
-  }
+// What leader `parent` is owed that it was written and has not said it read, each with the chat it is of.
+fn owed_unread_of(db : sql_db::Db, parent : String) -> Result[Array[(String, base_codec::Json)], sql_db::SqlError] {
+  let out : Array[(String, base_codec::Json)] = []
+  for r in job_runs::opener_owed_to(job_runs::RunsDb::of(db), parent)? { if owed_written_in(r.1) != "" { out.push(r) } }
   Ok(out)
 }
 
@@ -34,7 +31,7 @@ fn InboxNotices::written_into(self : InboxNotices, db : sql_db::Db, key : String
   self.save_kept()
   if owes.length() == 0 { return Ok(()) }
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for o in owes { let _ = job_runs::opener_owed_written(owed_rows(t, o.child), o.station_now(t)?, o.child, o.id(), turn, name, at)? }
+    for o in owes { let _ = job_runs::opener_owed_written(job_runs::RunsDb::of(t), o.parent, o.child, o.id(), turn, name, at)? }
     Ok(())
   })
 }
@@ -51,8 +48,8 @@ fn owed_unread_names(db : sql_db::Db, notices : InboxNotices, key : String, turn
     ats.insert(i, at)
   }
   for r in owed_unread_of(db, key)? {
-    let written = prop(r.2, "written")
-    if owed_written_in(r.2) == turn { add(field(written, "name"), match prop(written, "at") { Num(n, _) => n; _ => 0.0 }) }
+    let written = prop(r.1, "written")
+    if owed_written_in(r.1) == turn { add(field(written, "name"), match prop(written, "at") { Num(n, _) => n; _ => 0.0 }) }
   }
   for n in notices.given.get(key).unwrap_or([]) { if n.kept is Some(k) && k.written && k.turn == turn { add(k.name, k.given_at.to_double()) } }
   Ok(out)
@@ -64,8 +61,8 @@ fn owed_unread_names(db : sql_db::Db, notices : InboxNotices, key : String, turn
 fn owed_read_named(db : sql_db::Db, notices : InboxNotices, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
   if name == "" { return Ok(()) }
   for r in owed_unread_of(db, key)? {
-    if field(prop(r.2, "written"), "name") != name || (numbered && owed_written_in(r.2) != turn) { continue }
-    let _ = job_runs::opener_owed_given(owed_rows(db, r.1), r.0, r.1, job_runs::opener_owed_id_of(r.2), turn, if numbered { "" } else { name }, at)?
+    if field(prop(r.1, "written"), "name") != name || (numbered && owed_written_in(r.1) != turn) { continue }
+    let _ = job_runs::opener_owed_given(job_runs::RunsDb::of(db), key, r.0, job_runs::opener_owed_id_of(r.1), turn, if numbered { "" } else { name }, at)?
   }
   notices.kept_read_named(db, key, turn, name, at, numbered~)
 }
@@ -100,15 +97,15 @@ fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String,
   for r in owed_unread_of(db, key)? {
     // (looked at again whatever comes of it, a write that fails too)
     self.look = true
-    let (station, child, owed) = r
+    let (child, owed) = r
     if owed_written_in(owed) != turn { continue }
     let id = job_runs::opener_owed_id_of(owed)
     let again = match unread_went(how, field(prop(owed, "written"), "name"), self.holds(key, id)) {
-      GivenRead => { let _ = job_runs::opener_owed_strike(owed_rows(db, child), station, child, id)?; self.drop_owed(key, id); continue }
+      GivenRead => { let _ = job_runs::opener_owed_read(job_runs::RunsDb::of(db), key, child, id)?; self.drop_owed(key, id); continue }
       GivenUnread(again) => again
       _ => continue
     }
-    let _ = job_runs::opener_owed_unread(owed_rows(db, child), station, child, id, again)?
+    let _ = job_runs::opener_owed_unread(job_runs::RunsDb::of(db), key, child, id, again)?
     if !again { self.unread.set(id, true) }
     if self.holds(key, id) { if again { self.mark_again(key, id) } } else if unread_failed(how) { self.failed.set(key, true) }
   }

@@ -158,6 +158,8 @@ let TR_PUT_CHUNKS : Array[(Int, String)] = [(64, tr_put_rows(64)), (16, tr_put_r
 /// `slack`: given in the same transaction what was written (and the cut), as `putLog` keeps `slack_said` with it.
 /// `added`: given the numbers it held none of before, and `cut`: how many rows the cut took, once the write succeeds
 /// (`putLog`'s `added`; what is held grew by their difference).
+/// `anew`: the items take the place of everything held, which is let go of first, and are kept as read of the writing its
+/// station says is of that time (`transcript_anew_held`).
 pub fn transcript_put(
   db : sql::Sql,
   st : String,
@@ -168,16 +170,27 @@ pub fn transcript_put(
   added : Array[Int] = [],
   cut : Array[Int] = [],
   soon : Option[(Option[Int64], (() -> Unit) -> (() -> Unit))] = None,
+  anew : Option[Int64] = None,
 ) -> sql::SqlResult[Bool] {
   let fresh : Array[Int] = []
   let fresh_seen : Map[Int, Bool] = Map::new()
   let mut cut_n = 0
-  if items.length() == 0 && cut_after.is_none() {
+  let past = if anew.is_some() { Some(-1) } else { cut_after }
+  if items.length() == 0 && past.is_none() {
     return sql::SqlResult::Ok(false)
   }
   let put = fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let mut changed = false
     let written : Array[(Int, base_codec::Json)] = []
+    if let Some(at) = anew {
+      match transcript_let_go_for(b, st, key, at) {
+        sql::SqlResult::Ok(n) => {
+          changed = n > 0
+          cut_n = n
+        }
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
     if items.length() > 0 {
       let mut lo = items[0].0
       let mut hi = items[0].0
@@ -261,7 +274,7 @@ pub fn transcript_put(
     }
     match slack {
       Some(f) =>
-      match f(b, written, cut_after) {
+      match f(b, written, past) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -283,9 +296,10 @@ pub fn transcript_put(
   result
 }
 
-/// A session's summary as its station's list said it (`summary`).
-pub fn session_summary(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
-  if session_volatile_get(db, st, key) is Some(v) { return parsed_opt(Some(v)) }
+/// A session's summary as its station's list said it (`summary`). `written`: as its row says, whatever later one is held
+/// over it in memory.
+pub fn session_summary(db : sql::Sql, st : String, key : String, written : Bool = false) -> Option[base_codec::Json] {
+  if !written && session_volatile_get(db, st, key) is Some(v) { return parsed_opt(Some(v)) }
   match first_opt_text(db, "SELECT summary FROM session WHERE station = ? AND key = ?", tr_params_typed(st, key)) {
     sql::SqlResult::Ok(Some(t)) => parsed_opt(t)
     _ => None

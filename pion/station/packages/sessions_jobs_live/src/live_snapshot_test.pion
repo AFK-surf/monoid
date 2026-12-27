@@ -174,3 +174,114 @@ test "live take-up: a reading handed over while the readers are asked is gone on
   debug_assert(must(must(ctx.state.watched.get("s")).tail).length() == 7, "the late answer changes nothing")
   debug_assert(begun() == 1 && lf_count_watching(n, "s", true) == 1, "nor begins again")
 }
+
+fn ls_state_anew(path : String, rt : String, offset : Int, count : Int, anew_at : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("path", sessions_core::jstr(path)),
+    ("runtime", sessions_core::jstr(rt)),
+    ("offset", sessions_core::jint(offset)),
+    ("partial", sessions_core::jstr("")),
+    ("count", sessions_core::jint(count)),
+    ("anewAt", base_codec::json_int64(anew_at)),
+  ])
+}
+
+test "live anew: timeline carries exact tail or page anew across gained, usage, now, and subscribe replay (and omits 0)" {
+  let n = FakeNode::new()
+  let ctx = ls_ctx(n)
+  // 1. Initial subscribe with anewAt=12345 and page anew=12345.
+  ls_subscribe(ctx, "s", 1)
+  n.drive_rpcs(fn(_a, f, _args) {
+    if f == "locate" { return Ok(lf_located("claude", ["/t/a.jsonl"], true)) }
+    if f == "state" { return Ok(base_codec::json_arr([ls_state_anew("/t/a.jsonl", "claude", 10, 3, 12345L)])) }
+    if f == "page" {
+      return Ok(base_codec::json_obj([
+        ("start", sessions_core::jint(0)),
+        ("anew", base_codec::json_int64(12345L)),
+        ("entries", base_codec::json_arr([lf_entry("a"), lf_entry("b"), lf_entry("c")])),
+      ]))
+    }
+    if f == "tailRead" { return Ok(lf_tail_reply(ls_state_anew("/t/a.jsonl", "claude", 10, 3, 12345L), 3, [])) }
+    Err("unexpected: " + f)
+  })
+  let sub1_msgs = lf_delivered(n, 1)
+  debug_assert(sub1_msgs.length() >= 1, "sub1 delivered")
+  debug_assert(base_codec::json_stringify(sub1_msgs[0]).contains("\"anew\":12345"), "subscribe past_k carries page anew: " + base_codec::json_stringify(sub1_msgs[0]))
+
+  // 2. live now carries tail anew=12345.
+  let now_got = ls_now(n, ctx, ["s"])
+  let mine = sessions_core::field_of(now_got, "s")
+  debug_assert(base_codec::json_stringify(mine).contains("\"anew\":12345"), "live now carries tail anew: " + base_codec::json_stringify(mine))
+
+  // 3. live usage carries tail anew=12345.
+  let before_u = lf_delivered(n, 1).length()
+  ctx.live_called(4.0, "usage", [sessions_core::jstr("s")])
+  n.pump()
+  let after_u = lf_delivered(n, 1)
+  debug_assert(after_u.length() == before_u + 1, "usage emitted")
+  debug_assert(
+    base_codec::json_stringify(after_u[before_u]) == "{\"type\":\"timeline\",\"start\":3,\"entries\":[],\"usage\":null,\"anew\":12345}",
+    "live usage carries anew: " + base_codec::json_stringify(after_u[before_u]),
+  )
+
+  // 4. live gained (soon -> debounce -> tailRead returning 1 new entry with anewAt=12345) carries anew=12345.
+  let before_g = lf_delivered(n, 1).length()
+  let mut tail_reads = 0
+  ctx.live_called(5.0, "soon", [sessions_core::jstr("s")])
+  let _ = n.advance_and_fire_due(40.0, None, Some(ctx))
+  n.drive_rpcs(fn(_a, f, _args) {
+    if f == "tailRead" {
+      tail_reads = tail_reads + 1
+      return Ok(lf_tail_reply(ls_state_anew("/t/a.jsonl", "claude", 20, 4, 12345L), 3, ["d"]))
+    }
+    if f == "locate" { return Ok(lf_located("claude", ["/t/a.jsonl"], true)) }
+    Err("unexpected: " + f)
+  })
+  debug_assert(tail_reads == 1, "soon fired tailRead once: " + tail_reads.to_string())
+  let after_g = lf_delivered(n, 1)
+  debug_assert(after_g.length() > before_g, "gained delivered timeline")
+  let gained_s = base_codec::json_stringify(after_g[before_g])
+  debug_assert(gained_s.contains("\"anew\":12345") && gained_s.contains("\"d\""), "gained carries tail anew and entry: " + gained_s)
+
+  // 5. Multi-page past_k observing mixed page anew (12345 then 12346) falls back to empty timeline(len, [], anew=tail_anew).
+  ctx.live_called(6.0, "subscribe", [
+    sessions_core::jstr("s"), sessions_core::jnum(0.0), base_codec::json_null(), sessions_core::jint(2), sessions_core::jbool(false),
+  ])
+  let mut page_calls = 0
+  n.drive_rpcs(fn(_a, f, _args) {
+    if f == "page" {
+      page_calls = page_calls + 1
+      if page_calls == 1 {
+        return Ok(base_codec::json_obj([
+          ("start", sessions_core::jint(2)),
+          ("anew", base_codec::json_int64(12345L)),
+          ("entries", base_codec::json_arr([lf_entry("c"), lf_entry("d")])),
+        ]))
+      }
+      return Ok(base_codec::json_obj([
+        ("start", sessions_core::jint(0)),
+        ("anew", base_codec::json_int64(12346L)),
+        ("entries", base_codec::json_arr([lf_entry("x"), lf_entry("y")])),
+      ]))
+    }
+    Err("unexpected: " + f)
+  })
+  let sub2_msgs = lf_delivered(n, 2)
+  debug_assert(sub2_msgs.length() >= 1, "sub2 delivered")
+  debug_assert(
+    base_codec::json_stringify(sub2_msgs[0]) == "{\"type\":\"timeline\",\"start\":4,\"entries\":[],\"usage\":null,\"anew\":12345}",
+    "mixed-anew past_k falls back to empty timeline: " + base_codec::json_stringify(sub2_msgs[0]),
+  )
+
+  // 6. Subscribe with from >= len carries tail anew=12345.
+  ctx.live_called(7.0, "subscribe", [
+    sessions_core::jstr("s"), sessions_core::jnum(4.0), base_codec::json_null(), sessions_core::jint(3), sessions_core::jbool(false),
+  ])
+  n.pump()
+  let sub3_msgs = lf_delivered(n, 3)
+  debug_assert(sub3_msgs.length() >= 1, "sub3 delivered")
+  debug_assert(
+    base_codec::json_stringify(sub3_msgs[0]) == "{\"type\":\"timeline\",\"start\":4,\"entries\":[],\"usage\":null,\"anew\":12345}",
+    "subscribe start>=len carries tail anew: " + base_codec::json_stringify(sub3_msgs[0]),
+  )
+}

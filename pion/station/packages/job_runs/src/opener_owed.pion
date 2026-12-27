@@ -1,24 +1,30 @@
-// What the leader of a chat is still owed: how a turn of that chat ended, not read by the leader yet. Kept in the
-// chat's `opened_chats` row (`owed`, a JSON array, the oldest first) from the write that ends the turn until the write
-// that takes the notice as delivered, so a stop, a kill or a power loss between them loses none.
+// What the leader of a chat is owed: how a turn of that chat ended, not read by the leader yet. Kept in `opener_owed`, one
+// row for each (leader, chat, end), from the write that ends the turn until the write that takes the notice as delivered,
+// so a stop, a kill or a power loss between them loses none. Never by the rows of `opened_chats`: those say where a chat
+// and its leader are, several of one chat, and are renamed, put aside and put back as either moves.
 //
 // One text for both writers of a turn's end: sessions_actors `endTurn`/`startTurnFor` and host_sessions'.
 //
-// Each: `{id, parent, state, words, at}` and, on one that stands for others left out, `more`. `given` (`{turn, name, at}`)
-// is on one handed to a turn of its leader, which has yet to be over; `written` (the same), on one written into a turn whose agent has yet to say
-// that it read it; `tries`, how many it was handed to; `again`, that
-// one before may have read it; `over`, how many stations took it over from another. `id` is `<turn>:<state>`,
-// the same however often and from whichever station it is told. `parent` is who led the chat then: another leader since
-// is owed nothing of it.
+// `stage`, the one thing that says whose it is:
+// - `owed`: this station tells the leader, or has another take it over;
+// - `passed`: another took it over (or refused it for good). It is owed here again only where it comes back from there,
+//   which `over` says: how many stations took it over from another, one more each time;
+// - `read`: read, or never to be told. Never owed again.
+// The last two stay, without their words, and are what one asked twice is known by. No clean-up of them is made yet: a
+// `passed` one may not go while the same may still come back.
+//
+// One owed is handed on in JSON: `{id, parent, state, words, at}` and, on one that stands for others left out, `more`.
+// `given` (`{turn, name, at}`) is on one handed to a turn of its leader, which has yet to be over; `written` (the same),
+// on one written into a turn whose agent has yet to say that it read it; `tries`, how many it was handed to; `again`, that
+// one before may have read it; `over`. `id` is `<turn>:<state>`, the same however often and from whichever station it is
+// told. Who leads the chat changes: the one before is owed nothing more of it (`OPENER_OWED_LET_GO_DDL`).
 
 import "base_codec"
 import "sql_db"
 
-/// How many a chat's row keeps. Past it the oldest is left out and counted in the next (`more`): never the newest, which
-/// says where the chat stands.
+/// How many of a chat's its leader is owed at most. Past it the oldest is left out and counted in the next (`more`): never
+/// the newest, which says where the chat stands.
 pub let OPENER_OWED_MOST : Int = 8
-
-let KEPT : String = "(CASE WHEN json_valid(owed) THEN owed ELSE '[]' END)"
 
 pub fn opener_owed_id(turn : String, state : String) -> String { turn + ":" + state }
 
@@ -31,114 +37,186 @@ pub fn opener_owed_json(id : String, state : String, words : String, at : Int64)
   ])
 }
 
-pub fn opener_owed_id_of(owed : base_codec::Json) -> String {
-  match base_codec::json_get(owed, "id") { Some(Str(s)) => s; _ => "" }
+pub fn opener_owed_id_of(owed : base_codec::Json) -> String { said(owed, "id") }
+
+fn said(owed : base_codec::Json, name : String) -> String { match base_codec::json_get(owed, name) { Some(Str(s)) => s; _ => "" } }
+
+fn counted(owed : base_codec::Json, name : String) -> base_codec::Json {
+  match base_codec::json_get(owed, name) { Some(v) if v is Num(n, _) && n > 0.0 => v; _ => base_codec::json_int(0) }
 }
 
-/// Keeps `owed` for the leader of chat `child` (`child_station` "": a chat here), in the caller's transaction. One that
-/// says whose it is (`parent`) is kept for that leader alone. False where nobody leads it, or it is owed already.
-pub fn opener_owe(on : RunsDb, child_station : String, child : String, owed : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
-  let id = opener_owed_id_of(owed)
-  if id == "" || child == "" { return Ok(false) }
-  let sql = "UPDATE opened_chats SET owed=json_insert(CASE WHEN json_array_length" + KEPT + ">=?5 THEN" +
-  " json_set(json_remove(owed,'$[0]'),'$[0].more',COALESCE(json_extract(owed,'$[0].more'),0)+COALESCE(json_extract(owed,'$[1].more'),0)+1)" +
-  " ELSE " + KEPT + " END,'$[#]',json_set(json(?3),'$.parent',parent))" +
-  " WHERE child_station=?1 AND child=?2 AND (led IS NULL OR led!=0)" +
-  " AND parent=COALESCE(json_extract(?3,'$.parent'),parent)" +
-  " AND NOT EXISTS (SELECT 1 FROM json_each" + KEPT + " j WHERE json_extract(j.value,'$.id')=?4)"
-  let n = unless_old((on.run)(sql, [
-    base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(base_codec::json_stringify(owed)),
-    base_codec::json_str(id), base_codec::json_int(OPENER_OWED_MOST),
-  ]))?
-  Ok(n > 0)
-}
-
-// A store locked as this station opened it may lack the column until its next start: a turn ends there all the same, its
+// A store locked as this station opened it may lack the table until its next start: a turn ends there all the same, its
 // leader told from memory alone.
-fn unless_old(done : Result[Int, sql_db::SqlError]) -> Result[Int, sql_db::SqlError] {
+fn unless_old[T](done : Result[T, sql_db::SqlError], none : T) -> Result[T, sql_db::SqlError] {
   match done {
-    Err(e) if e.message.contains("no such column: owed") => Ok(0)
+    Err(e) if e.message.contains("no such table: opener_owed") => Ok(none)
     _ => done
   }
 }
 
-/// Strikes `id` off what the leader of `child` is owed: read, or never to be told.
-pub fn opener_owed_strike(on : RunsDb, child_station : String, child : String, id : String) -> Result[Int, sql_db::SqlError] {
-  unless_old((on.run)(
-    "UPDATE opened_chats SET owed=(SELECT NULLIF(json_group_array(json(j.value)),'[]') FROM json_each(owed) j WHERE json_extract(j.value,'$.id')!=?3)" +
-    " WHERE child_station=?1 AND child=?2 AND json_valid(owed)",
-    [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id)],
-  ))
+fn asked(on : RunsDb, sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  unless_old((on.all)(sql, args), [])
 }
 
-let ITS_OWN : String = " WHERE child_station=?1 AND child=?2 AND json_valid(owed)"
+fn done(on : RunsDb, sql : String, args : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { unless_old((on.run)(sql, args), 0) }
 
-fn each_owed(value : String) -> String { "UPDATE opened_chats SET owed=(SELECT json_group_array(" + value + ") FROM json_each(owed) j)" + ITS_OWN }
+fn text(row : Map[String, base_codec::Json], name : String) -> String { match sql_db::row_val(row, name) { Str(s) => s; _ => "" } }
 
-fn opener_owed_named(turn : String, name : String, at : Int64) -> base_codec::Json {
-  base_codec::json_obj([("turn", base_codec::json_str(turn)), ("name", base_codec::json_str(name)), ("at", sql_db::int64_to_json(at))])
+fn number(row : Map[String, base_codec::Json], name : String) -> Int64 { match sql_db::row_val(row, name) { Num(n, _) => n.to_int64(); _ => 0L } }
+
+fn named(parent : String, child : String, id : String) -> Array[base_codec::Json] {
+  [base_codec::json_str(parent), base_codec::json_str(child), base_codec::json_str(id)]
+}
+
+let ITS : String = " WHERE parent=?1 AND child=?2 AND id=?3"
+let ITS_OWED : String = ITS + " AND stage='owed'"
+
+fn row_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  for name in ["id", "parent", "state", "words", "at"] { out.push((name, sql_db::row_val(r, name))) }
+  for name in ["more", "tries", "over", "again"] { if number(r, name) > 0L { out.push((name, sql_db::row_val(r, name))) } }
+  if text(r, "turn") != "" {
+    let to = base_codec::json_obj([("turn", sql_db::row_val(r, "turn")), ("name", sql_db::row_val(r, "name")), ("at", sql_db::row_val(r, "given_at"))])
+    out.push((if number(r, "written") > 0L { "written" } else { "given" }, to))
+  }
+  base_codec::json_obj(out)
+}
+
+/// Who leads chat `child`, a chat here: "" nobody.
+pub fn opener_owed_leader(on : RunsDb, child : String) -> Result[String, sql_db::SqlError] {
+  let rows = (on.all)("SELECT parent FROM opened_chats WHERE child_station='' AND child=?1 AND (led IS NULL OR led!=0)", [base_codec::json_str(child)])?
+  Ok(if rows.length() > 0 { text(rows[0], "parent") } else { "" })
+}
+
+/// Owes `owed` to the leader of chat `child` here, in the caller's transaction. One that says whose it is (`parent`) is
+/// that leader's alone. False where nobody leads it, or it is known here already.
+pub fn opener_owe(on : RunsDb, child : String, owed : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+  let id = opener_owed_id_of(owed)
+  if id == "" || child == "" { return Ok(false) }
+  let parent = opener_owed_leader(on, child)?
+  if parent == "" || (said(owed, "parent") != "" && said(owed, "parent") != parent) || opener_owed_stage(on, parent, child, id)? is Some(_) { return Ok(false) }
+  opener_owed_put(on, parent, child, owed)
+}
+
+/// `owed` of `child` is owed to `parent` from now on, whatever is known of it here, as handed to no turn.
+pub fn opener_owed_put(on : RunsDb, parent : String, child : String, owed : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+  let (p, c) = (base_codec::json_str(parent), base_codec::json_str(child))
+  let waits = asked(on, "SELECT id,more FROM opener_owed WHERE parent=?1 AND child=?2 AND stage='owed' ORDER BY at,rowid", [p, c])?
+  let mut left_out = 0L
+  for i in 0..<waits.length() - OPENER_OWED_MOST + 1 {
+    left_out += number(waits[i], "more") + 1L
+    let _ = opener_owed_read(on, parent, child, text(waits[i], "id"))?
+  }
+  if left_out > 0L {
+    let next = text(waits[waits.length() - OPENER_OWED_MOST + 1], "id")
+    let _ = done(on, "UPDATE opener_owed SET more=more+?4" + ITS_OWED, [p, c, base_codec::json_str(next), sql_db::int64_to_json(left_out)])?
+  }
+  let n = done(on, "INSERT OR REPLACE INTO opener_owed(parent,child,id,stage,state,words,at,more,over,tries,again) VALUES(?1,?2,?3,'owed',?4,?5,?6,?7,?8,?9,?10)", [
+    p, c, base_codec::json_str(opener_owed_id_of(owed)), base_codec::json_str(said(owed, "state")), base_codec::json_str(said(owed, "words")),
+    counted(owed, "at"), counted(owed, "more"), counted(owed, "over"), counted(owed, "tries"), counted(owed, "again"),
+  ])?
+  Ok(n > 0)
+}
+
+/// What is known here of `id`: its stage, and how many stations had it before this one.
+pub fn opener_owed_stage(on : RunsDb, parent : String, child : String, id : String) -> Result[Option[(String, Int)], sql_db::SqlError] {
+  let rows = asked(on, "SELECT stage,over FROM opener_owed" + ITS, named(parent, child, id))?
+  Ok(if rows.length() > 0 { Some((text(rows[0], "stage"), number(rows[0], "over").to_int())) } else { None })
+}
+
+/// What `parent` is owed of `child` here, the oldest first.
+pub fn opener_owed_list(on : RunsDb, parent : String, child : String) -> Result[Array[base_codec::Json], sql_db::SqlError] {
+  let out : Array[base_codec::Json] = []
+  for r in asked(on, "SELECT * FROM opener_owed WHERE parent=?1 AND child=?2 AND stage='owed' ORDER BY at,rowid", [base_codec::json_str(parent), base_codec::json_str(child)])? { out.push(row_json(r)) }
+  Ok(out)
+}
+
+/// What `parent` is owed here of every chat, by chat, the oldest first.
+pub fn opener_owed_to(on : RunsDb, parent : String) -> Result[Array[(String, base_codec::Json)], sql_db::SqlError] {
+  let out : Array[(String, base_codec::Json)] = []
+  for r in asked(on, "SELECT * FROM opener_owed WHERE parent=?1 AND stage='owed' ORDER BY child,at,rowid", [base_codec::json_str(parent)])? { out.push((text(r, "child"), row_json(r))) }
+  Ok(out)
+}
+
+/// The leaders owed something here, each with the chat it is of.
+pub fn opener_owed_waiting(on : RunsDb) -> Result[Array[(String, String)], sql_db::SqlError] {
+  let out : Array[(String, String)] = []
+  for r in asked(on, "SELECT DISTINCT parent,child FROM opener_owed WHERE stage='owed' ORDER BY parent,child", [])? { out.push((text(r, "parent"), text(r, "child"))) }
+  Ok(out)
+}
+
+/// `id` was read, or is never to be told.
+pub fn opener_owed_read(on : RunsDb, parent : String, child : String, id : String) -> Result[Int, sql_db::SqlError] {
+  done(on, "UPDATE opener_owed SET stage='read',words='',turn='',name='',written=0" + ITS_OWED, named(parent, child, id))
+}
+
+/// Another station answered for `id`, which `over` had as it was asked: owed here no more. Not one that a turn here has
+/// since, nor one that came back meanwhile (`over` is another then): 0.
+pub fn opener_owed_passed(on : RunsDb, parent : String, child : String, id : String, over : Int) -> Result[Int, sql_db::SqlError] {
+  let args = named(parent, child, id)
+  args.push(base_codec::json_int(over))
+  done(on, "UPDATE opener_owed SET stage='passed',words=''" + ITS_OWED + " AND turn='' AND over=?4", args)
+}
+
+/// `id`, owed here already, came back from a station it was handed on to: `owed` says how many had it and what became of it
+/// there. A turn here that has it goes on with it.
+pub fn opener_owed_raised(on : RunsDb, parent : String, child : String, owed : base_codec::Json) -> Result[Int, sql_db::SqlError] {
+  let args = named(parent, child, opener_owed_id_of(owed))
+  for name in ["over", "tries", "again"] { args.push(counted(owed, name)) }
+  done(on, "UPDATE opener_owed SET over=?4,tries=MAX(tries,?5),again=MAX(again,?6)" + ITS_OWED, args)
 }
 
 /// `id` is written into `turn` of its leader, under way, under `name` ("" none), whose agent has yet to say that it read
-/// it: not handed to that turn before it does. (A station from before knows none of this and tells it again.)
-pub fn opener_owed_written(on : RunsDb, child_station : String, child : String, id : String, turn : String, name : String, at : Int64) -> Result[Int, sql_db::SqlError] {
-  unless_old((on.run)(
-    each_owed("json(CASE WHEN json_extract(j.value,'$.id')=?3 AND json_type(j.value,'$.given') IS NULL THEN json_set(j.value,'$.written',json(?4)) ELSE j.value END)"),
-    [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(opener_owed_named(turn, name, at)))],
-  ))
+/// it: not handed to that turn before it does.
+pub fn opener_owed_written(on : RunsDb, parent : String, child : String, id : String, turn : String, name : String, at : Int64) -> Result[Int, sql_db::SqlError] {
+  let args = named(parent, child, id)
+  args.push(base_codec::json_str(turn)); args.push(base_codec::json_str(name)); args.push(sql_db::int64_to_json(at))
+  done(on, "UPDATE opener_owed SET turn=?4,name=?5,given_at=?6,written=1" + ITS_OWED + " AND (turn='' OR written=1)", args)
 }
 
 /// `id` was handed to `turn` of its leader under `name` ("" none): owed until that turn is over. Said of a turn twice (as
 /// it begins with it, and as that has read it), it was handed to it once.
-pub fn opener_owed_given(on : RunsDb, child_station : String, child : String, id : String, turn : String, name : String, at : Int64) -> Result[Int, sql_db::SqlError] {
-  let given = opener_owed_named(turn, name, at)
-  unless_old((on.run)(
-    each_owed("json(CASE WHEN json_extract(j.value,'$.id')=?3 THEN json_set(json_remove(j.value,'$.written'),'$.given',json(?4),'$.tries',COALESCE(json_extract(j.value,'$.tries'),0)+(COALESCE(json_extract(j.value,'$.given.turn'),'')<>?5)) ELSE j.value END)"),
-    [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(given)), base_codec::json_str(turn)],
-  ))
+pub fn opener_owed_given(on : RunsDb, parent : String, child : String, id : String, turn : String, name : String, at : Int64) -> Result[Int, sql_db::SqlError] {
+  let args = named(parent, child, id)
+  args.push(base_codec::json_str(turn)); args.push(base_codec::json_str(name)); args.push(sql_db::int64_to_json(at))
+  done(on, "UPDATE opener_owed SET tries=tries+(written=1 OR turn<>?4),turn=?4,name=?5,given_at=?6,written=0" + ITS_OWED, args)
 }
 
 /// The turn `id` was handed to is over and its leader did not read it, or may not have (`again`): to be told once more.
 /// `counted` false: that turn failed before it was read, and is none of those it was handed to.
-pub fn opener_owed_unread(on : RunsDb, child_station : String, child : String, id : String, again : Bool, counted~ : Bool = true) -> Result[Int, sql_db::SqlError] {
-  let left = if counted { "j.value" } else { "json_set(j.value,'$.tries',COALESCE(json_extract(j.value,'$.tries'),0)-(json_type(j.value,'$.given') IS NOT NULL))" }
-  let value = if again { "json_set(json_remove(" + left + ",'$.given','$.written'),'$.again',1)" } else { "json_remove(" + left + ",'$.given','$.written')" }
-  unless_old((on.run)(
-    each_owed("json(CASE WHEN json_extract(j.value,'$.id')=?3 THEN " + value + " ELSE j.value END)"),
-    [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id)],
-  ))
+pub fn opener_owed_unread(on : RunsDb, parent : String, child : String, id : String, again : Bool, counted~ : Bool = true) -> Result[Int, sql_db::SqlError] {
+  let less = if counted { "" } else { "tries=MAX(tries-(turn<>'' AND written=0),0)," }
+  done(on, "UPDATE opener_owed SET " + less + (if again { "again=1," } else { "" }) + "turn='',name='',written=0" + ITS_OWED, named(parent, child, id))
 }
 
-/// Puts back `owed` of leader `parent`, struck off before its leader's turn failed with nothing done: where it was, by when
-/// it ended. Not where the row is full of later ones, nor of another leader's since.
-pub fn opener_owed_back(on : RunsDb, child_station : String, child : String, parent : String, owed : base_codec::Json) -> Result[Int, sql_db::SqlError] {
-  let kept = "(SELECT value,CAST(key AS REAL) AS k FROM json_each" + KEPT + " UNION ALL SELECT json(?4)," +
-  "COALESCE((SELECT MIN(key)-0.5 FROM json_each" + KEPT + " j WHERE json_extract(j.value,'$.at')>json_extract(?4,'$.at')),1e9))"
-  unless_old((on.run)(
-    "UPDATE opened_chats SET owed=(SELECT json_group_array(json(value)) FROM (SELECT value FROM " + kept + " ORDER BY k))" +
-    " WHERE child_station=?1 AND child=?2 AND parent=?3 AND (led IS NULL OR led!=0) AND json_array_length" + KEPT + "<?6" +
-    " AND NOT EXISTS (SELECT 1 FROM json_each" + KEPT + " j WHERE json_extract(j.value,'$.id')=?5)",
-    [
-      base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent),
-      base_codec::json_str(base_codec::json_stringify(owed)), base_codec::json_str(opener_owed_id_of(owed)), base_codec::json_int(OPENER_OWED_MOST),
-    ],
-  ))
+/// `owed`, taken as read before its leader's turn failed with nothing done, is owed again, where it was. Not where as many
+/// are owed as may be, nor one another station has.
+pub fn opener_owed_back(on : RunsDb, parent : String, child : String, owed : base_codec::Json) -> Result[Int, sql_db::SqlError] {
+  let args = named(parent, child, opener_owed_id_of(owed))
+  args.push(base_codec::json_str(said(owed, "words")))
+  args.push(base_codec::json_int(OPENER_OWED_MOST))
+  done(on, "UPDATE opener_owed SET stage='owed',words=?4" + ITS + " AND stage='read' AND (SELECT COUNT(*) FROM opener_owed WHERE parent=?1 AND child=?2 AND stage='owed')<?5", args)
 }
 
-/// Nothing is owed by the row of `child` any more.
-pub fn opener_owed_clear(on : RunsDb, child_station : String, child : String) -> Result[Int, sql_db::SqlError] {
-  unless_old((on.run)("UPDATE opened_chats SET owed=NULL WHERE child_station=?1 AND child=?2 AND owed IS NOT NULL", [base_codec::json_str(child_station), base_codec::json_str(child)]))
-}
-
-/// Nothing is owed leader `parent` here any more: its chat is archived or deleted.
+/// Nothing is owed leader `parent` here any more: its chat is archived or deleted. One that leads from another station by
+/// the row of its chat is owed on.
 pub fn opener_owed_gone(on : RunsDb, parent : String) -> Result[Int, sql_db::SqlError] {
-  unless_old((on.run)("UPDATE opened_chats SET owed=NULL WHERE parent_station='' AND parent=?1 AND owed IS NOT NULL", [base_codec::json_str(parent)]))
+  done(on, "UPDATE opener_owed SET stage='read',words='',turn='',name='',written=0 WHERE parent=?1 AND stage='owed' AND NOT EXISTS (SELECT 1 FROM opened_chats o WHERE o.parent=?1 AND o.child=opener_owed.child AND o.parent_station<>'')", [base_codec::json_str(parent)])
 }
 
-/// What a row's `owed` holds, the oldest first.
-pub fn opener_owed_list(kept : base_codec::Json) -> Array[base_codec::Json] {
-  match kept {
-    Str(text) if text != "" => match base_codec::json_parse(text) { Ok(Arr(xs)) => xs; _ => [] }
-    _ => []
-  }
+/// Chat `key` is here now, as one led or as a leader: who leads none of a chat by any row of it here is owed nothing more of
+/// it. (Rows put in as a chat came change no leader by themselves: `OPENER_OWED_LET_GO_DDL`.)
+pub fn opener_owed_led_since(on : RunsDb, key : String) -> Result[Int, sql_db::SqlError] {
+  done(on, "UPDATE opener_owed SET stage='read',words='',turn='',name='',written=0 WHERE stage='owed' AND (child=?1 OR parent=?1) AND EXISTS (SELECT 1 FROM opened_chats o WHERE o.child=opener_owed.child) AND NOT EXISTS (SELECT 1 FROM opened_chats o WHERE o.child=opener_owed.child AND o.parent=opener_owed.parent AND (o.led IS NULL OR o.led!=0))", [base_codec::json_str(key)])
+}
+
+/// Of several rows `o` of `opened_chats` that name one leader of one chat, the one that says most of whether it leads: led,
+/// then opened by it and never said, then let go of.
+pub let OPENED_LED_FIRST : String = "(o.led IS 1) DESC,(o.led IS NULL) DESC"
+
+/// Whether `parent` leads chat `child` still, by any row of it here. A chat no row here is of went on: it does.
+pub fn opener_owed_leads(on : RunsDb, parent : String, child : String) -> Result[Bool, sql_db::SqlError] {
+  let rows = (on.all)("SELECT parent=?1 AND (led IS NULL OR led!=0) AS leads FROM opened_chats WHERE child=?2", [base_codec::json_str(parent), base_codec::json_str(child)])?
+  for r in rows { if number(r, "leads") > 0L { return Ok(true) } }
+  Ok(rows.length() == 0)
 }

@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "host_runtime"
+import "sql_db"
 import "sqlite_ffi"
 import "station_ops"
 import "station_sys"
@@ -30,13 +31,18 @@ fn plps_adb_grant_events(q : DeviceEventsQueue) -> Array[DeviceEvent] {
 }
 
 fn plps_card_outcome_link(store : DevicesStore, thread : Int64) -> Option[String] {
-  let stmt = match store.db.prepare("SELECT card FROM entries WHERE thread = ?1 AND kind = 'edit' ORDER BY n DESC LIMIT 1") {
-    Ok(s) => s
+  let mut raw = ""
+  match store.db.each_row_while(
+    "SELECT card FROM entries WHERE thread = ?1 AND kind = 'edit' ORDER BY n DESC LIMIT 1",
+    [sql_db::int64_to_json(thread)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      raw = row.str(0)
+      false
+    },
+  ) {
+    Ok(_) => ()
     Err(e) => panic(sql_err(e))
   }
-  let _ = stmt.bind_int64(1, thread)
-  let raw = if stmt.step() == sqlite_ffi::SQLITE_ROW { stmt.column_text(0) } else { "" }
-  let _ = stmt.finalize()
   if raw == "" { return None }
   let card = match base_codec::json_parse(raw) {
     Ok(j) => j

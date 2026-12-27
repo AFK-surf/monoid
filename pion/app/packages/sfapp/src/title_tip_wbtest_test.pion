@@ -52,8 +52,9 @@ fn title_tip_home() -> ui::Tester {
 ///|
 /// The fixture's compact Comma sidebar on 大屏 with a mouse: row 1 running/unread with a long title, row 2 short,
 /// optionally followed by `extra_rows` extra chats so the list scrolls under its top bar.
-fn title_tip_compact_home(extra_rows? : Int, calls? : Array[String]) -> ui::Tester {
+fn title_tip_compact_home(extra_rows? : Int, calls? : Array[String], dark? : Bool) -> ui::Tester {
   let extra_rows = extra_rows.unwrap_or(0)
+  let dark = dark.unwrap_or(false)
   new_run()
   let source : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
   let made = fn() {
@@ -84,7 +85,7 @@ fn title_tip_compact_home(extra_rows? : Int, calls? : Array[String]) -> ui::Test
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=0, scale=2.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/title_tip_wbtest_test.pion:65@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, dark=dark, platform=0, scale=2.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/title_tip_wbtest_test.pion:65@stillfail")
   t.run_for(first_page_ms + ui::move_most_ms)
   t
 }
@@ -547,5 +548,216 @@ test "大屏: compact sidebar top_covered keeps flush rows aligned and hides hal
     panic("half-covered sidebar row kept expansion visible")
   }
   t.dispose()
+  sf::set_comma_look(false)
+}
+
+///|
+/// Verifies the seamless in-place expansion bar matches the composited row ground RGB with no border or shadow.
+fn assert_seamless_row_tip(t : ui::Tester, label : String, ctx : String) -> Unit {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let row1 = t.get(.Link, label=label).rect
+  let tip = t.get(.Tooltip, label=label).rect
+  // Locate the row's composited ground and outer clip corner radius from its drawn box / parent slot.
+  let mut row_bg : Int64 = 0L
+  let mut row_r : Double = -1.0
+  for d in tree.drawn() {
+    if (d.x - row1.0).abs() < 1.0 && (d.y - row1.1).abs() < 1.0 && (d.w - row1.2).abs() < 1.0 && (d.h - row1.3).abs() < 1.0 && d.ground != 0L {
+      row_bg = d.ground
+      let mut r = d.radius
+      let mut cur = tree.view_of(d.id)
+      for _ in 0..<4 {
+        if r > 0.0 { break }
+        match cur {
+          Some(v) => {
+            let cs = v.corners_said()
+            if cs.1 > 0.0 { r = cs.1 }
+            cur = v.parent()
+          }
+          Option::None => break
+        }
+      }
+      row_r = r
+    }
+  }
+  if row_bg == 0L {
+    panic("\{ctx}: missing row background draw")
+  }
+  if row_r <= 0.0 {
+    panic("\{ctx}: missing positive row clip corner radius")
+  }
+  let want_ground = sf::over(sf::theme().p.sidebar, row_bg)
+  let want_rgb = (want_ground >> 8) & 0xFFFFFFL
+  let mut saw_tip = false
+  for d in tree.drawn() {
+    if (d.x - tip.0).abs() < 1.0 && (d.y - tip.1).abs() < 1.0 && (d.w - tip.2).abs() < 1.0 && (d.h - tip.3).abs() < 1.0 && d.ground != 0L {
+      saw_tip = true
+      let got_rgb = (d.ground >> 8) & 0xFFFFFFL
+      let got_a = d.ground & 0xFFL
+      if got_a != 255L || got_rgb != want_rgb {
+        panic("\{ctx}: tip ground rgba=\{d.ground} (rgb=\{got_rgb} a=\{got_a}) != expected rgb=\{want_rgb}")
+      }
+      if d.edge.0 != 0.0 || d.shadow.0 != 0.0 {
+        panic("\{ctx}: tip unexpectedly drew border=\{d.edge.0} or shadow=\{d.shadow.0}")
+      }
+      match tree.view_of(d.id) {
+        Some(v) => {
+          let cs = v.corners_said()
+          if row_r >= 0.0 && ((cs.1 - row_r).abs() > 0.01 || (cs.2 - row_r).abs() > 0.01 || cs.0 != 0.0 || cs.3 != 0.0) {
+            panic("\{ctx}: tip corners (\{cs.0}, \{cs.1}, \{cs.2}, \{cs.3}) != row radius \{row_r}")
+          }
+        }
+        Option::None => panic("\{ctx}: missing view for tip surface")
+      }
+    }
+  }
+  if !saw_tip {
+    panic("\{ctx}: missing drawn expansion surface")
+  }
+  if !t.corner_faults().is_empty() {
+    panic("\{ctx}: corner faults: \{t.corner_faults().join(", ")}")
+  }
+  if !t.words_over_now().is_empty() {
+    panic("\{ctx}: words_over faults: \{t.words_over_now().length()}")
+  }
+  if tip.0 + tip.2 < row1.0 + row1.2 - 0.5 {
+    panic("\{ctx}: tip right \{tip.0 + tip.2} did not cover row right \{row1.0 + row1.2}")
+  }
+  if tip.0 + tip.2 > 1280.0 - 12.0 + 0.5 {
+    panic("\{ctx}: tip right \{tip.0 + tip.2} exceeded window margin")
+  }
+}
+
+///|
+test "大屏: Comma compact in-place expansion covers row right edge for medium truncated title" {
+  let label = "和 Ana 一起看新版的引导页"
+  new_run()
+  // Make the fixture lazily inside Tester::new so STILLFAIL_LOOK=comma is active when comma_look is read.
+  let source : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  let made = fn() {
+    match source.v {
+      Some(s) => s
+      Option::None => {
+        let s = fixture_app("projects-arc-compact")
+        source.v = Some(s)
+        s
+      }
+    }
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, dark=false, platform=0, scale=2.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/title_tip_wbtest_test.pion@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let row = t.get(.Link, label=label).rect
+  let bw = title_tip_word_in(t, row, "和 Ana")
+  let at = (bw.1 + 10.0, bw.2 + bw.4 / 2.0)
+  title_tip_rest(t, at)
+  let tip = t.get(.Tooltip, label=label).rect
+  if tip.0 + tip.2 < row.0 + row.2 - 0.5 {
+    panic("medium truncated title tip right \{tip.0 + tip.2} < row right \{row.0 + row.2}")
+  }
+  if tip.0 + tip.2 > 1280.0 - 12.0 + 0.5 {
+    panic("medium truncated title tip right \{tip.0 + tip.2} exceeded window margin")
+  }
+  assert_seamless_row_tip(t, label, "medium-title")
+  t.dispose()
+  sf::set_comma_look(false)
+}
+
+///|
+test "大屏: Comma compact in-place expansion matches hovered and selected row ground without border or shadow" {
+  let label = title_tip_long()
+  for dark in [false, true] {
+    let t = title_tip_compact_home(dark=dark)
+    let row1 = t.get(.Link, label=label).rect
+    let bw = title_tip_word_in(t, row1, "整理发布清单")
+    let at = (bw.1 + 12.0, bw.2 + bw.4 / 2.0)
+    // 1. Hovered (unselected) row.
+    title_tip_rest(t, at)
+    assert_seamless_row_tip(t, label, "hover dark=\{dark}")
+    // 2. Click to select row 1, then leave and re-hover while selected.
+    t.tap(at.0, at.1)
+    t.run_for(ui::move_most_ms)
+    t.move_to(900.0, 500.0)
+    t.frame()
+    title_tip_rest(t, at)
+    assert_seamless_row_tip(t, label, "selected-hover dark=\{dark}")
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "大屏: two-line row status mark cleared while open shifts tip left and keeps covering row right edge, with matching corners" {
+  let label = "普通双行标题用于验证悬停展开后行首状态消失仍覆盖行右缘"
+  for comma in [true, false] {
+    for compact in [false, true] {
+      sfbase::reset()
+      sf::presenters_reset()
+      sf::set_words(sfbase::fill)
+      sf::set_comma_look(comma)
+      sf::set_dark(Some(false))
+      let tone = signals::signal("done")
+      let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=640.0, h=240.0, dark=false, platform=0, scale=2.0, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/title_tip_wbtest_test.pion@stillfail")
+      ui::set_view_app(fn(root) {
+        sf::set_comma_look(comma)
+        ui::set_tree_theme(sf::ui_theme_now)
+        let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+        let tips = sf::TipLayer::new(fn() { Some(popup) })
+        root.box(fn(side) {
+          side.width(.Is(Some(280.0))).height(.Is(Some(200.0))) |> ignore
+          let item = fn() {
+            sfbase::ChatItem::{ ..sfpages::sample_chat(0), title: label, tone: tone.get(), state_text: Some("Done"), state_lead: "done" }
+          }
+          sfpages::chat_row_node(side, sfbase::sample_source, tips, item, "agents", fn() { false }, .Side, fn() { 0 }, compact=fn() { compact }) |> ignore
+        })
+        |> ignore
+      })
+      t.draw()
+      let row = t.get(.Link, label=label).rect
+      let bw0 = title_tip_word_in(t, row, "普通双行")
+      let at = (bw0.1 + 16.0, bw0.2 + bw0.4 / 2.0)
+      title_tip_rest(t, at)
+      let tip0 = t.get(.Tooltip, label=label).rect
+      if tip0.0 + tip0.2 < row.0 + row.2 - 0.5 {
+        panic("comma=\{comma} compact=\{compact}: initial tip right \{tip0.0 + tip0.2} < row right \{row.0 + row.2}")
+      }
+      // Verify tip TR/BR corner matches actual row clip corner.
+      let tree = collections::opt_unwrap(ui::view_tree())
+      let want_r = if compact {
+        if comma { sf::comma_control_corner } else { sf::small_corner }
+      } else {
+        sf::side_item_corner()
+      }
+      let mut saw_tip_r = false
+      for d in tree.drawn() {
+        if (d.x - tip0.0).abs() < 1.0 && (d.y - tip0.1).abs() < 1.0 && (d.w - tip0.2).abs() < 1.0 && (d.h - tip0.3).abs() < 1.0 && d.ground != 0L {
+          match tree.view_of(d.id) {
+            Some(v) => {
+              let cs = v.corners_said()
+              if (cs.1 - want_r).abs() > 0.01 || (cs.2 - want_r).abs() > 0.01 || cs.0 != 0.0 || cs.3 != 0.0 {
+                panic("comma=\{comma} compact=\{compact}: tip corners (\{cs.0}, \{cs.1}, \{cs.2}, \{cs.3}) != want_r \{want_r}")
+              }
+              saw_tip_r = true
+            }
+            Option::None => ()
+          }
+        }
+      }
+      if !saw_tip_r {
+        panic("comma=\{comma} compact=\{compact}: missing tip surface")
+      }
+      if !compact {
+        // Clear status mark (done -> "") while open: anchor shifts left, tip must shift left AND still cover row.right.
+        tone.set("")
+        t.run_for(ui::move_most_ms)
+        let tip1 = t.get(.Tooltip, label=label).rect
+        if tip1.0 >= tip0.0 - 8.0 {
+          panic("comma=\{comma}: tip did not shift left when done mark cleared: x0=\{tip0.0} x1=\{tip1.0}")
+        }
+        if tip1.0 + tip1.2 < row.0 + row.2 - 0.5 {
+          panic("comma=\{comma}: after done->'' tip right \{tip1.0 + tip1.2} < row right \{row.0 + row.2}")
+        }
+      }
+      t.dispose()
+    }
+  }
   sf::set_comma_look(false)
 }

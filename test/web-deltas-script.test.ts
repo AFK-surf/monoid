@@ -439,6 +439,9 @@ test("split web releases use only the matching file, even after a release withou
   t.after(() => rmSync(appDir, { recursive: true, force: true }));
   const store = createLocalStore(join(appDir, "store"));
   const names = ["stillfail_web.hot", "core.hot", "stillfail_web", "core", "stillfail_web.cold", "core.cold"] as const;
+  for (const file of ["pdf-worker.wasm", "sqlite3.wasm", "core-words-en.txt", "core.warm.wasm"]) {
+    writeFileSync(join(appDir, file), "unrelated");
+  }
   const versions = names.map((name, i) => {
     const bytes = makePseudoWasm(i, 32 * 1024), next = makePseudoWasm(i + 10, 32 * 1024);
     return { name, file: name + ".wasm", bytes, next, from: sha256(bytes).slice(0, 16), to: sha256(next).slice(0, 16) };

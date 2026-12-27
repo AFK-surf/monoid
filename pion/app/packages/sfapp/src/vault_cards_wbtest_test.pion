@@ -1547,3 +1547,35 @@ test "chat-bitwarden-approve keeps receipt fields and command details inside nar
   }
   sf::set_comma_look(false)
 }
+
+///|
+/// A private key's lines, made up (no key: its body says what it is).
+let vt_made_up_pem : String = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1GT1ItVEVTVFM=\nTk9ULUEtS0VZ\n-----END PRIVATE KEY-----\n"
+
+///|
+test "a PEM key pasted where a request asks for a token, or for a sign-in's password: approved with its line breaks, never spaces" {
+  for ask in [("token", "粘贴 Token"), ("login", "密码")] {
+    let (kind, hint) = ask
+    new_run()
+    let calls = []
+    let t = ask_card(vault_src(["r1"], true, calls, save=true), typed=kind)
+    t.draw()
+    // (no account named by the agent: a sign-in is not approved without one)
+    if kind == "login" {
+      t.tap_text("用户名")
+      t.type_text("admin")
+    }
+    // (the field's: the last words with these in them, the title may say them too)
+    let (x, y) = collections::opt_unwrap(t.find_last(hint))
+    t.tap(x, y)
+    t.paste(vt_made_up_pem)
+    t.draw()
+    if !(t.find("BEGIN") is Option::None) { panic(kind + ": drawn as written") }
+    let (x, y) = collections::opt_unwrap(t.find_last("存入"))
+    t.tap(x, y)
+    t.draw()
+    if !(calls.length() == 1) { panic(kind + ": approved \{calls.length()} times") }
+    let want = codec::Json::String(vt_made_up_pem).stringify()
+    if !(calls[0].contains("\"secret\":" + want)) { panic(kind + ": another key approved: " + calls[0]) }
+  }
+}

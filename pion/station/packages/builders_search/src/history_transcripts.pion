@@ -14,8 +14,6 @@ let READING_VERSION : Int = 4
 
 let KEPT_MOST : Int = 16
 
-let KEPT_BYTES : Int64 = 262144.to_int64() // 256 << 10
-
 let PIECE_SIZE : Int64 = 4194304.to_int64() // 4 << 20
 
 let MARK_EVERY : Int = 256
@@ -23,6 +21,9 @@ let MARK_EVERY : Int = 256
 let MARK_BYTES : Int64 = 1048576.to_int64() // 1 << 20
 
 let PIECE_READ : Int64 = 1048576.to_int64() // 1 << 20
+
+// How many of the last bytes read are kept, to tell a file that goes on from another in its place.
+let SEEN_BYTES : Int = 64
 
 pub struct Mark {
   pub offset : Int64
@@ -38,6 +39,10 @@ pub struct TailState {
   pub count : Int
   pub inner : Array[(String, Int)]
   pub packed_stamp : Option[String]
+  // The last bytes read before `offset`: none where they are not known (marks an earlier build kept).
+  pub seen : Bytes
+  // When the file was last found written anew, what was read of it before being of another one; 0 where it never was.
+  pub anew_at : Int64
 }
 
 pub struct Marked {
@@ -45,10 +50,16 @@ pub struct Marked {
   pub marks : Array[Mark]
 }
 
+// Process-wide generation bumped on every successful mark-file write so readers can skip
+// steady-state `fs.read` + JSON parse via `(gen, tr_meta)` while still catching same-tick writes.
+let MARK_DISK_GEN : AtomicInt = AtomicInt::new(0)
+
 pub struct TranscriptCache {
   kept : Map[String, Marked]
   kept_order : Array[String]
   on_disk : Map[String, Int64]
+  mark_disk : Map[String, (String, Int, Option[(Int64, Double)], Option[Marked])]
+  pub mut mark_disk_reads : Int
   mut unpacked : Option[(String, String, Bytes)]
 }
 
@@ -57,6 +68,8 @@ pub fn TranscriptCache::new() -> TranscriptCache {
     kept: Map::new(),
     kept_order: [],
     on_disk: Map::new(),
+    mark_disk: Map::new(),
+    mark_disk_reads: 0,
     unpacked: None,
   }
 }
@@ -88,6 +101,7 @@ fn TranscriptCache::touch_kept(self : TranscriptCache, path : String, m : Marked
   if self.kept_order.length() > KEPT_MOST {
     let oldest = self.kept_order[0]
     self.kept.remove(oldest)
+    self.mark_disk.remove(oldest)
     self.remove_kept_order(oldest)
   }
 }
@@ -980,6 +994,9 @@ struct Tail {
   mut state : ReadState
   mut count : Int
   mut marks : Array[Mark]
+  mut seen : Bytes
+  mut anew_at : Int64
+  // Set by a read that finds the file does not go on from what was read: all this tail holds is of another one.
   mut anew : Bool
   mut collect : Option[Array[Entry]]
   mut began : Option[Int]
@@ -996,6 +1013,8 @@ fn Tail::new(runtime : String, path : String) -> Tail {
     state: ReadState::new(),
     count: 0,
     marks: [],
+    seen: Bytes::new(0),
+    anew_at: 0L,
     anew: false,
     collect: None,
     began: None,
@@ -1026,6 +1045,8 @@ fn Tail::from(runtime : String, state : TailState, marks : Array[Mark]) -> Tail 
   tail.count = state.count
   tail.state = ReadState::of(state.inner)
   tail.packed_stamp = state.packed_stamp
+  tail.seen = state.seen
+  tail.anew_at = state.anew_at
   tail
 }
 
@@ -1042,7 +1063,27 @@ fn Tail::snapshot(self : Tail) -> TailState {
     count: self.count,
     inner: self.state.pairs(),
     packed_stamp: self.packed_stamp,
+    seen: self.seen,
+    anew_at: self.anew_at,
   }
+}
+
+/// The last bytes read once `piece` followed those `seen`.
+fn seen_after(seen : Bytes, piece : Bytes) -> Bytes {
+  let all = if piece.length() < SEEN_BYTES && seen.length() > 0 { bytes_concat([seen, piece]) } else { piece }
+  host_shim::slice_bytes_range(all, all.length() - SEEN_BYTES, all.length())
+}
+
+fn goes_on(seen : Bytes, now : Bytes) -> Bool {
+  if now.length() < seen.length() {
+    return false
+  }
+  for i in 0..<seen.length() {
+    if now[i] != seen[i] {
+      return false
+    }
+  }
+  true
 }
 
 struct TailRun {
@@ -1055,6 +1096,7 @@ struct TailRun {
 
 fn TailRun::take(self : TailRun, piece : Bytes) -> Result[Unit, String] {
   let tail = self.tail
+  tail.seen = seen_after(tail.seen, piece)
   let last = last_newline(piece)
   if last < 0 {
     tail.parts.push(piece)
@@ -1124,29 +1166,45 @@ fn TailRun::take(self : TailRun, piece : Bytes) -> Result[Unit, String] {
 fn TailRun::back(self : TailRun) -> Unit {
   self.tail.offset = self.unread_at
   self.tail.hold(Bytes::new(0))
+  self.tail.seen = Bytes::new(0)
 }
 
 fn TailRun::end(self : TailRun) -> Unit {
   self.tail.count = self.tail.count + self.read
 }
 
-/// A read's start, `None` where all of `size` was read before. The stamp says that all of the file it names was read, so
-/// there is none from here till the read is known to have come to the end: kept by one that broke off, no later one would
-/// go on from there.
+/// A read's start, `None` where all of `size` was read before, or more: such a file was written anew. The stamp says that
+/// all of the file it names was read, so there is none from here till the read is known to have come to the end: kept by
+/// one that broke off, no later one would go on from there.
 fn Tail::begin(self : Tail, size : Int64) -> Option[TailRun] {
   self.packed_stamp = None
   if size < self.offset {
     self.anew = true
-    self.offset = 0.to_int64()
-    self.hold(Bytes::new(0))
-    self.count = 0
-    self.marks = []
   }
-  if size == self.offset {
+  if size <= self.offset {
     return None
   }
   self.began = Some(self.count)
   Some(TailRun::{ tail: self, had: self.count, read: 0, unread_at: 0.to_int64() })
+}
+
+/// Looks whether a file with nothing more to read still ends as it did: one written anew can be as long.
+fn Tail::look_again(self : Tail, client : builders_core::ShellClient) -> Unit {
+  let known = self.seen.length()
+  let n = if known > 0 { known } else if self.offset < SEEN_BYTES.to_int64() { self.offset.to_int() } else { SEEN_BYTES }
+  if n == 0 {
+    return
+  }
+  match tr_bytes_of(client, self.path, from=self.offset - n.to_int64(), length=Some(n.to_int64())) {
+    Ok(Some(b)) if b.length() == n => {
+      if known == 0 {
+        self.seen = b
+      } else if !goes_on(self.seen, b) {
+        self.anew = true
+      }
+    }
+    _ => ()
+  }
 }
 
 /// Reads on from where it is to the transcript's end. An error once `client` is told to stop (`ShellClient::going`),
@@ -1188,7 +1246,6 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
   }
   let mut whole : Option[Bytes] = None
   let mut size = disk_size
-  let mut read_as = if compressed { Some(stamp) } else { None }
   if compressed {
     match transcript_io::packed_written_size(client, disk) {
       Ok(Some(w)) => size = w
@@ -1198,13 +1255,8 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
             whole = Some(b)
             size = b.length().to_int64()
           }
-          Ok(None) => {
-            client.note_unread()
-            read_as = None
-            whole = Some(Bytes::new(0))
-            size = 0.to_int64()
-          }
-          Err(_) => { client.note_unread(); return Ok(()) }
+          // (gone since it was looked at: nothing is known of it, which is no file of no bytes)
+          Ok(None) | Err(_) => { client.note_unread(); return Ok(()) }
         }
       }
       Err(_) => { client.note_unread(); return Ok(()) }
@@ -1212,12 +1264,63 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
   }
   let all = match self.begin(size) {
     Some(run) => self.read_on(client, run, disk, compressed, whole, size)?
-    None => true
+    None => {
+      if !compressed && !self.anew {
+        self.look_again(client)
+      }
+      true
+    }
   }
   if all {
-    self.packed_stamp = read_as
+    self.packed_stamp = if compressed { Some(stamp) } else { None }
   }
   Ok(())
+}
+
+/// `tail` read to its file's end; a file written anew is read from its start, by a tail that says when this was found.
+/// `kept` is what another reader of the file keeps of it now, which has found it so perhaps: then this one goes on from
+/// there, and both say the same. A put-away file and MAR's are looked at for their length alone: the station puts away
+/// what is no longer written, and MAR only adds to its own.
+fn read_through(
+  client : builders_core::ShellClient,
+  tail : Tail,
+  kept : () -> Option[Marked],
+  floor~ : Int64 = 0L,
+) -> Result[Tail, String] {
+  tail.read(client)?
+  if !tail.anew {
+    return Ok(tail)
+  }
+  let mut found = if tail.anew_at > floor { tail.anew_at } else { floor }
+  match kept() {
+    Some(m) if m.state.anew_at > tail.anew_at => {
+      if m.state.anew_at >= floor {
+        let other = Tail::from(tail.runtime, m.state, m.marks)
+        if tail.collect.is_some() {
+          other.collect = Some([])
+        }
+        other.read(client)?
+        if !other.anew {
+          return Ok(other)
+        }
+      }
+      if m.state.anew_at > found {
+        found = m.state.anew_at
+      }
+    }
+    _ => ()
+  }
+  let fresh = Tail::new(tail.runtime, tail.path)
+  let now = host_shim::wall_ms()
+  fresh.anew_at = if now > found { now } else { found + 1L }
+  if tail.collect.is_some() {
+    fresh.collect = Some([])
+  }
+  fresh.read(client)?
+  if fresh.anew {
+    client.note_unread()
+  }
+  Ok(fresh)
 }
 
 /// Takes in what `run` has to read, of a put-away file from `whole` where it had to be unpacked at once; whether it came
@@ -1273,12 +1376,22 @@ fn Tail::read_on(
           all = false
         }
       } else {
+        if self.seen.length() == 0 && self.offset > 0L {
+          self.look_again(client)
+        }
         while self.offset < size {
           client.going()?
           let rem = size - self.offset
           let n = if PIECE_SIZE < rem { PIECE_SIZE } else { rem }
-          match tr_bytes_of(client, self.path, from=self.offset, length=Some(n)) {
-            Ok(Some(piece)) => {
+          let seen = self.seen.length()
+          match tr_bytes_of(client, self.path, from=self.offset - seen.to_int64(), length=Some(n + seen.to_int64())) {
+            Ok(Some(b)) => {
+              if !goes_on(self.seen, b) {
+                self.anew = true
+                all = false
+                break
+              }
+              let piece = host_shim::slice_bytes_range(b, seen, b.length())
               if piece.length() == 0 {
                 break
               }
@@ -1339,6 +1452,17 @@ fn pairs_of(v : Option[base_codec::Json]) -> Result[Array[(String, Int)], String
   Ok(out)
 }
 
+/// What tells a file that goes on from one written anew, as both the marks and a tail's state keep it: said only where
+/// there is something to say, and passed over by a build that knows neither.
+fn push_goes_on(fields : Array[(String, base_codec::Json)], s : TailState) -> Unit {
+  if s.seen.length() > 0 {
+    fields.push(("seen", base_codec::json_str(base_codec::base64_encode(s.seen))))
+  }
+  if s.anew_at > 0L {
+    fields.push(("anewAt", base_codec::json_int64(s.anew_at)))
+  }
+}
+
 fn marked_json(m : Marked) -> base_codec::Json {
   let s = m.state
   let marks_arr : Array[base_codec::Json] = []
@@ -1352,32 +1476,31 @@ fn marked_json(m : Marked) -> base_codec::Json {
       ]),
     )
   }
+  let state : Array[(String, base_codec::Json)] = [
+    ("path", base_codec::json_str(s.path)),
+    (
+      "runtime",
+      match s.runtime {
+        Some(r) => base_codec::json_str(r)
+        None => base_codec::json_null()
+      },
+    ),
+    ("offset", base_codec::json_num(s.offset.to_double())),
+    ("partial", base_codec::json_str(base_codec::base64_encode(s.partial))),
+    ("count", base_codec::json_int(s.count)),
+    ("inner", pairs_json(s.inner)),
+    (
+      "packedStamp",
+      match s.packed_stamp {
+        Some(p) => base_codec::json_str(p)
+        None => base_codec::json_null()
+      },
+    ),
+  ]
+  push_goes_on(state, s)
   base_codec::json_obj([
     ("reading", base_codec::json_int(READING_VERSION)),
-    (
-      "state",
-      base_codec::json_obj([
-        ("path", base_codec::json_str(s.path)),
-        (
-          "runtime",
-          match s.runtime {
-            Some(r) => base_codec::json_str(r)
-            None => base_codec::json_null()
-          },
-        ),
-        ("offset", base_codec::json_num(s.offset.to_double())),
-        ("partial", base_codec::json_str(base_codec::base64_encode(s.partial))),
-        ("count", base_codec::json_int(s.count)),
-        ("inner", pairs_json(s.inner)),
-        (
-          "packedStamp",
-          match s.packed_stamp {
-            Some(p) => base_codec::json_str(p)
-            None => base_codec::json_null()
-          },
-        ),
-      ]),
-    ),
+    ("state", base_codec::json_obj(state)),
     ("marks", base_codec::json_arr(marks_arr)),
   ])
 }
@@ -1415,6 +1538,14 @@ fn state_of_json(v : base_codec::Json) -> Result[TailState, String] {
     Some(base_codec::Json::Str(p)) => Some(p)
     _ => None
   }
+  let seen = match builders_core::json_get_last(v, "seen") {
+    Some(base_codec::Json::Str(b)) => base_codec::base64_decode(b).unwrap_or(Bytes::new(0))
+    _ => Bytes::new(0)
+  }
+  let anew_at = match builders_core::json_get_last(v, "anewAt") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
   Ok(
     TailState::{
       path: path,
@@ -1424,6 +1555,8 @@ fn state_of_json(v : base_codec::Json) -> Result[TailState, String] {
       count: count,
       inner: inner,
       packed_stamp: packed_stamp,
+      seen: seen,
+      anew_at: anew_at,
     },
   )
 }
@@ -1465,6 +1598,86 @@ fn marked_of_json(v : base_codec::Json) -> Result[(Int, Marked), String] {
   Ok((r, Marked::{ state: state, marks: marks }))
 }
 
+fn opt_meta_hit(cached : Option[(Int64, Double)], actual : Option[(Int64, Double)]) -> Bool {
+  match (cached, actual) {
+    (Some((sa, ma)), Some((sb, mb))) => sa == sb && (ma == mb || ma < 0.0)
+    (None, None) => true
+    _ => false
+  }
+}
+
+/// What the readers of `path` keep of it together, on the disk.
+fn marked_on_disk(
+  cache : TranscriptCache,
+  client : builders_core::ShellClient,
+  sep : String,
+  runtime : String,
+  path : String,
+  dir : Option[String],
+) -> Option[Marked] {
+  let fpath = mark_file_of(sep, match dir { Some(d) => d; None => return None }, path)
+  let gen = MARK_DISK_GEN.load()
+  let meta = tr_meta(client, fpath)
+  match cache.mark_disk.get(path) {
+    Some((cf, cg, cm, cv)) if cf == fpath && cg == gen && opt_meta_hit(cm, meta) => {
+      if let Some((_, ma)) = cm {
+        if ma < 0.0 {
+          cache.mark_disk.set(path, (fpath, gen, meta, cv))
+        }
+      }
+      match cv {
+        Some(v) if v.state.path == path && v.state.runtime.unwrap_or(runtime) == runtime => return Some(v)
+        None => return None
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  if meta.is_none() {
+    cache.mark_disk.set(path, (fpath, gen, None, None))
+    return None
+  }
+  cache.mark_disk_reads = cache.mark_disk_reads + 1
+  let text = match client.shell_sync_json("fs.read", base_codec::json_obj([("path", base_codec::json_str(fpath)), ("strict", base_codec::json_bool(false))])) {
+    Ok(base_codec::Json::Str(t)) => t
+    _ => return None
+  }
+  let read = match sql_db::parse_json(text) {
+    base_codec::JsonParseResult::Ok(j) => marked_of_json(j)
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  match read {
+    Ok((r, v)) if r == READING_VERSION && v.state.path == path && v.state.runtime.unwrap_or(runtime) == runtime => {
+      cache.on_disk.set(path, v.state.offset)
+      cache.mark_disk.set(path, (fpath, gen, meta, Some(v)))
+      Some(v)
+    }
+    _ => None
+  }
+}
+
+fn marked_ahead(a : Marked, b : Marked) -> Bool {
+  if a.state.anew_at != b.state.anew_at {
+    return a.state.anew_at > b.state.anew_at
+  }
+  if a.state.offset != b.state.offset {
+    return a.state.offset > b.state.offset
+  }
+  a.state.seen.length() > b.state.seen.length()
+}
+
+fn seen_eq(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
 fn marked_of(
   cache : TranscriptCache,
   client : builders_core::ShellClient,
@@ -1472,91 +1685,87 @@ fn marked_of(
   runtime : String,
   path : String,
   dir : Option[String],
+  floor~ : Int64 = 0L,
 ) -> Result[Marked, String] {
-  let mut had = cache.kept.get(path)
+  let kept = cache.kept.get(path)
   cache.kept.remove(path)
   cache.remove_kept_order(path)
-  match (had, dir) {
-    (None, Some(d)) => {
-      let fpath = mark_file_of(sep, d, path)
-      match client.shell_sync_json("fs.read", base_codec::json_obj([("path", base_codec::json_str(fpath)), ("strict", base_codec::json_bool(false))])) {
-        Ok(base_codec::Json::Str(text)) => {
-          match sql_db::parse_json(text) {
-            base_codec::JsonParseResult::Ok(j) => {
-              match marked_of_json(j) {
-                Ok((r, v)) => {
-                  let rt = match v.state.runtime {
-                    Some(x) => x
-                    None => runtime
-                  }
-                  if r == READING_VERSION && v.state.path == path && rt == runtime {
-                    had = Some(v)
-                    cache.on_disk.set(path, v.state.offset)
-                  }
-                }
-                Err(_) => ()
-              }
-            }
-            base_codec::JsonParseResult::Err(_) => ()
-          }
-        }
-        _ => ()
-      }
-    }
-    _ => ()
+  let on_disk = fn() -> Option[Marked] { marked_on_disk(cache, client, sep, runtime, path, dir) }
+  let kept_ok = match kept {
+    Some(h) if h.state.runtime.unwrap_or(runtime) == runtime => Some(h)
+    _ => None
   }
-  match had {
-    Some(h) => {
-      let rt = match h.state.runtime {
-        Some(x) => x
-        None => runtime
-      }
-      if rt != runtime {
-        had = None
-      }
-    }
-    None => ()
+  let gen_before = MARK_DISK_GEN.load()
+  let disk = if dir.is_some() { on_disk() } else { None }
+  let had = match (kept_ok, disk) {
+    (Some(h), Some(d)) => if marked_ahead(d, h) { Some(d) } else { Some(h) }
+    (Some(h), None) => Some(h)
+    (None, Some(d)) => Some(d)
+    (None, None) => None
   }
-  let tail = match had {
+  let begun = match had {
     None => Tail::new(runtime, path)
     Some(h) => Tail::from(runtime, h.state, h.marks)
   }
-  match tail.read(client) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  let now = Marked::{ state: tail.snapshot(), marks: tail.marks }
-  cache.touch_kept(path, now)
-  let behind = match cache.on_disk.get(path) {
-    Some(o) => now.state.offset - o >= KEPT_BYTES
-    None => true
-  }
-  let changed = match had {
-    None => true
-    Some(h) => {
-      tail.anew ||
-      now.marks.length() != h.marks.length() ||
-      !host_shim::opt_str_eq(now.state.packed_stamp, h.state.packed_stamp) ||
-      behind
-    }
-  }
+  let mut tail = read_through(client, begun, on_disk, floor=floor)?
+  let mut now = Marked::{ state: tail.snapshot(), marks: tail.marks }
   match dir {
     Some(d) => {
+      let disk_after = if MARK_DISK_GEN.load() == gen_before { disk } else { on_disk() }
+      // If another reader advanced the shared on-disk cursor past where we started, re-verify from that
+      // fresher cursor so a stale in-memory reader never misses a prefix-preserving rewrite or clobbers disk.
+      let disk_raced_ahead = match (disk_after, had) {
+        (Some(k), Some(h)) => marked_ahead(k, h) && k.state.anew_at >= now.state.anew_at
+        (Some(k), None) => k.state.anew_at >= now.state.anew_at && (k.state.offset > 0L || k.state.anew_at > 0L)
+        _ => false
+      }
+      if disk_raced_ahead {
+        if let Some(k) = disk_after {
+          let retried = read_through(client, Tail::from(runtime, k.state, k.marks), on_disk, floor=floor)?
+          tail = retried
+          now = Marked::{ state: tail.snapshot(), marks: tail.marks }
+        }
+      }
+      cache.touch_kept(path, now)
+      let latest_disk = if disk_raced_ahead { on_disk() } else { disk_after }
+      let changed = match latest_disk {
+        None => true
+        Some(k) =>
+        now.state.anew_at != k.state.anew_at ||
+        now.state.offset != k.state.offset ||
+        now.marks.length() != k.marks.length() ||
+        !host_shim::opt_str_eq(now.state.packed_stamp, k.state.packed_stamp) ||
+        !seen_eq(now.state.seen, k.state.seen)
+      }
       if changed {
-        let fpath = mark_file_of(sep, d, path)
-        match client.shell_sync_json(
-          "fs.write",
-          base_codec::json_obj([
-            ("path", base_codec::json_str(fpath)),
-            ("text", base_codec::json_str(sql_db::stringify_json(marked_json(now)))),
-          ]),
-        ) {
-          Ok(_) => cache.on_disk.set(path, now.state.offset)
-          Err(_) => ()
+        let fresher = match latest_disk {
+          Some(k) =>
+          k.state.anew_at > now.state.anew_at ||
+          (k.state.anew_at == now.state.anew_at && k.state.offset > now.state.offset) ||
+          (k.state.anew_at == now.state.anew_at && k.state.offset == now.state.offset && k.state.seen.length() > 0 && !seen_eq(k.state.seen, now.state.seen))
+          None => false
+        }
+        if !fresher {
+          let fpath = mark_file_of(sep, d, path)
+          let text = sql_db::stringify_json(marked_json(now))
+          match client.shell_sync_json(
+            "fs.write",
+            base_codec::json_obj([
+              ("path", base_codec::json_str(fpath)),
+              ("text", base_codec::json_str(text)),
+            ]),
+          ) {
+            Ok(_) => {
+              let next_gen = MARK_DISK_GEN.fetch_add(1) + 1
+              cache.on_disk.set(path, now.state.offset)
+              cache.mark_disk.set(path, (fpath, next_gen, Some((text.to_bytes().length().to_int64(), -1.0)), Some(now)))
+            }
+            Err(_) => ()
+          }
         }
       }
     }
-    None => ()
+    None => cache.touch_kept(path, now)
   }
   Ok(now)
 }
@@ -1568,6 +1777,7 @@ pub fn chain_of(
   sep : String,
   paths : Array[(String, String)],
   dir : Option[String],
+  floor~ : Int64 = 0L,
 ) -> Result[Array[Marked], String] {
   match cache.unpacked {
     Some((p, _, _)) => {
@@ -1585,11 +1795,32 @@ pub fn chain_of(
     }
     None => ()
   }
+  let mut chain_floor = floor
+  if paths.length() > 1 {
+    for i in 0..<paths.length() {
+      let (path, runtime) = paths[i]
+      match cache.kept.get(path) {
+        Some(h) if h.state.runtime.unwrap_or(runtime) == runtime && h.state.anew_at > chain_floor => chain_floor = h.state.anew_at
+        _ => ()
+      }
+      if dir.is_some() {
+        match marked_on_disk(cache, client, sep, runtime, path, dir) {
+          Some(d) if d.state.anew_at > chain_floor => chain_floor = d.state.anew_at
+          _ => ()
+        }
+      }
+    }
+  }
   let out : Array[Marked] = []
   for i in 0..<paths.length() {
     let (path, runtime) = paths[i]
-    match marked_of(cache, client, sep, runtime, path, dir) {
-      Ok(m) => out.push(m)
+    match marked_of(cache, client, sep, runtime, path, dir, floor=chain_floor) {
+      Ok(m) => {
+        if m.state.anew_at > chain_floor {
+          chain_floor = m.state.anew_at
+        }
+        out.push(m)
+      }
       Err(e) => return Err(e)
     }
   }
@@ -1603,6 +1834,17 @@ pub fn length_of(chain : Array[Marked]) -> Int {
     n = n + chain[i].state.count
   }
   n
+}
+
+/// When any file of the chain was last found written anew, 0 where none was: entries read of it before may be others now.
+pub fn anew_of(chain : Array[Marked]) -> Int64 {
+  let mut at = 0L
+  for m in chain {
+    if m.state.anew_at > at {
+      at = m.state.anew_at
+    }
+  }
+  at
 }
 
 /// test/reference/tail.ts `TailState` as JSON.
@@ -1623,6 +1865,7 @@ pub fn state_json(s : TailState) -> base_codec::Json {
       None => base_codec::json_null()
     },
   ))
+  push_goes_on(fields, s)
   base_codec::json_obj(fields)
 }
 
@@ -1750,8 +1993,8 @@ fn read_between(
   out
 }
 
-/// read/transcripts.ts `entriesOf`.
-pub fn entries_of(
+/// Like `entries_of`, and whether every file read still matched `chain` when reading finished.
+pub fn entries_of_checked(
   cache : TranscriptCache,
   client : builders_core::ShellClient,
   runtime : String,
@@ -1759,8 +2002,9 @@ pub fn entries_of(
   from : Double,
   to : Double,
   in_brief : Bool,
-) -> Array[base_codec::Json] {
+) -> (Array[base_codec::Json], Bool) {
   let out : Array[base_codec::Json] = []
+  let mut consistent = true
   let mut first = 0.0
   for i in 0..<chain.length() {
     let m = chain[i]
@@ -1783,12 +2027,52 @@ pub fn entries_of(
         }
       }
       if got.length().to_double() < b - a {
+        consistent = false
         break
+      }
+      if rt != "mar" && m.state.packed_stamp.is_none() && m.state.offset > 0L {
+        match tr_meta(client, m.state.path) {
+          Some((size, _)) => {
+            if size < m.state.offset {
+              consistent = false
+              break
+            }
+            let seen_len = m.state.seen.length()
+            if seen_len > 0 {
+              match tr_bytes_of(client, m.state.path, from=m.state.offset - seen_len.to_int64(), length=Some(seen_len.to_int64())) {
+                Ok(Some(bytes)) if bytes.length() == seen_len && goes_on(m.state.seen, bytes) => ()
+                _ => {
+                  consistent = false
+                  break
+                }
+              }
+            }
+          }
+          None => {
+            if tr_meta(client, m.state.path + ".zst").is_none() {
+              consistent = false
+              break
+            }
+          }
+        }
       }
     }
     first = first + m.state.count.to_double()
   }
-  out
+  (out, consistent)
+}
+
+/// read/transcripts.ts `entriesOf`.
+pub fn entries_of(
+  cache : TranscriptCache,
+  client : builders_core::ShellClient,
+  runtime : String,
+  chain : Array[Marked],
+  from : Double,
+  to : Double,
+  in_brief : Bool,
+) -> Array[base_codec::Json] {
+  entries_of_checked(cache, client, runtime, chain, from, to, in_brief).0
 }
 
 /// test/reference/tail.ts `TranscriptTail.from(...).readSoon()`.
@@ -1796,6 +2080,9 @@ pub fn tail_read(
   client : builders_core::ShellClient,
   runtime : String,
   state : base_codec::Json,
+  cache~ : Option[TranscriptCache] = None,
+  sep~ : String = "/",
+  dir~ : Option[String] = None,
 ) -> Result[base_codec::Json, String] {
   let st = match builders_core::json_get_last(state, "offset") {
     Some(base_codec::Json::Num(_, _)) => {
@@ -1819,25 +2106,75 @@ pub fn tail_read(
             count: 0,
             inner: [],
             packed_stamp: None,
+            seen: Bytes::new(0),
+            anew_at: 0L,
           }
         }
         _ => return Err("no state")
       }
     }
   }
-  let tail = Tail::from(runtime, st, [])
-  let out : Array[Entry] = []
+  let on_disk = fn() -> Option[Marked] {
+    match dir {
+      Some(_) => {
+        let c = match cache { Some(existing) => existing; None => TranscriptCache::new() }
+        marked_on_disk(c, client, sep, runtime, st.path, dir)
+      }
+      None => None
+    }
+  }
+  let disk = if dir.is_some() { on_disk() } else { None }
+  let begun = match disk {
+    Some(m) if m.state.anew_at > st.anew_at => {
+      if st.offset == 0L {
+        let t = Tail::from(runtime, st, [])
+        t.anew_at = m.state.anew_at
+        t
+      } else {
+        Tail::from(runtime, m.state, m.marks)
+      }
+    }
+    _ => Tail::from(runtime, st, [])
+  }
   let skip_entries = match builders_core::json_get_last(state, "entries") {
     Some(base_codec::Json::Bool(false)) => true
     _ => false
   }
   if !skip_entries {
-    tail.collect = Some(out)
+    begun.collect = Some([])
   }
-  match tail.read(client) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
+  let begun_anew = begun.anew_at
+  let tail = read_through(client, begun, on_disk)?
+  if tail.anew_at > begun_anew {
+    if let Some(d) = dir {
+      let now_m = Marked::{ state: tail.snapshot(), marks: tail.marks }
+      let disk_ahead = match on_disk() {
+        Some(k) => k.state.anew_at >= now_m.state.anew_at
+        None => false
+      }
+      if !disk_ahead {
+        let fpath = mark_file_of(sep, d, st.path)
+        let text = sql_db::stringify_json(marked_json(now_m))
+        match client.shell_sync_json(
+          "fs.write",
+          base_codec::json_obj([
+            ("path", base_codec::json_str(fpath)),
+            ("text", base_codec::json_str(text)),
+          ]),
+        ) {
+          Ok(_) => {
+            let next_gen = MARK_DISK_GEN.fetch_add(1) + 1
+            if let Some(c) = cache {
+              c.on_disk.set(st.path, now_m.state.offset)
+              c.mark_disk.set(st.path, (fpath, next_gen, Some((text.to_bytes().length().to_int64(), -1.0)), Some(now_m)))
+            }
+          }
+          Err(_) => ()
+        }
+      }
+    }
   }
+  let out = tail.collect.unwrap_or([])
   let start = match tail.began {
     Some(at) => at
     None => tail.count

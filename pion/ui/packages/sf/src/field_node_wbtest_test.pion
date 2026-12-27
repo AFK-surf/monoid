@@ -1,6 +1,7 @@
 import "collections"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // The library's lines to type in as nodes of the window's tree (input_node, textarea_node) as their old ones do
@@ -265,4 +266,146 @@ test "input_node with room for more lines (`most`): empty and of one line it is 
     if said != ["甲\n乙\n丙\n丁"] { panic("platform \{platform}: Enter: " + said.join("|")) }
     if !(t.audit() == []) { panic("platform \{platform}: " + t.audit().join("; ")) }
   }
+}
+
+///|
+/// A private key's lines, made up (no key: its body says what it is).
+let made_up_pem : String = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1GT1ItVEVTVFM=\nTk9ULUEtS0VZ\n-----END PRIVATE KEY-----\n"
+
+///|
+test "input_node, secret: a PEM key pasted keeps its line breaks, told once, undone at once, put in at the caret" {
+  for platform in [0, 2] {
+    for pem in [made_up_pem, made_up_pem.split("\n").join("\r\n")] {
+      let f = ui::Field::new()
+      let told : Array[String] = []
+      let t = field_node_case(platform=platform, fn(b) {
+        input_node(b, f, label="密钥", secret=true, edited=fn(w) { told.push(w) }) |> ignore
+      })
+      let (x, y) = field_middle(t, "密钥")
+      let high = t.get(.TextField, label="密钥").rect.3
+      t.tap(x, y)
+      t.paste(pem)
+      t.draw()
+      if !(f.text() == pem) { panic("platform \{platform}: the key pasted is another") }
+      if !(told == [pem]) { panic("platform \{platform}: told \{told.length()} times") }
+      if !(t.get(.TextField, label="密钥").rect.3 == high) { panic("platform \{platform}: a field of one line grown") }
+      if !(t.find("BEGIN") is None) { panic("platform \{platform}: a secret drawn as written") }
+      // (typed on after it, its line breaks as they were)
+      t.type_text("x")
+      if !(f.text() == pem + "x") { panic("platform \{platform}: what was typed after it changed it") }
+      if platform == 0 {
+        t.key(ui::key_of_char('z'), mods=ui::mod_cmd)
+        t.key(ui::key_of_char('z'), mods=ui::mod_cmd)
+        if !(f.text() == "") { panic("the paste is not undone: \{utf16::len(f.text())} left") }
+      }
+    }
+  }
+}
+
+///|
+test "input_node, secret: several lines pasted over what is picked, in its place alone" {
+  let f = ui::Field::new(text="ab")
+  let t = field_node_case(fn(b) { input_node(b, f, label="密钥", secret=true) |> ignore })
+  let (x, y) = field_middle(t, "密钥")
+  t.tap(x, y)
+  f.pick(1, 2)
+  t.paste("1\n2")
+  if !(f.text() == "a1\n2" && f.selection() == (4, 4)) { panic("put elsewhere") }
+}
+
+///|
+test "input_node, secret: several lines pasted over what is picked leave what was typed before to undo, told once" {
+  for platform in [0, 1, 2, 3] {
+    for lines in ["1 2", "1\n2", "1\r\n2\n"] {
+      let f = ui::Field::new()
+      let told : Array[String] = []
+      let edits : Array[ui::FieldEdit] = []
+      let t = field_node_case(platform=platform, fn(b) {
+        input_node(b, f, label="密钥", secret=true, edited=fn(w) { told.push(w) }, edit=fn(e) { edits.push(e) }) |> ignore
+      })
+      let (x, y) = field_middle(t, "密钥")
+      let high = t.get(.TextField, label="密钥").rect.3
+      t.tap(x, y)
+      t.paste("Q😀好T")
+      // (picked from its end back to its start: undone, the caret stands at the start again)
+      f.pick(4, 1)
+      t.draw()
+      told.clear()
+      edits.clear()
+      t.paste(lines)
+      let whole = "Q" + lines + "T"
+      if !(f.text() == whole && told == [whole]) { panic("platform \{platform}: put in otherwise, or told \{told.length()} times") }
+      if !(edits.length() == 1 && edits[0].by == ui::FieldEditBy::Pasted && edits[0].was_selection == (4, 1)) {
+        panic("platform \{platform}: \{edits.length()} edits told, or not as a paste")
+      }
+      for _ in 0..<2 {
+        t.draw()
+        if !(t.get(.TextField, label="密钥").rect.3 == high) { panic("platform \{platform}: a field of one line grown") }
+      }
+      let held = if platform <= 1 { ui::mod_cmd } else { ui::mod_ctrl }
+      let z = ui::key_of_char('z')
+      t.key(z, mods=held)
+      if !(f.text() == "Q😀好T" && f.selection() == (4, 1)) { panic("platform \{platform}: the paste undone is not what was") }
+      t.key(z, mods=held)
+      if !(f.text() == "") { panic("platform \{platform}: what was before the paste is not undone") }
+      t.key(z, mods=held + ui::mod_shift_key)
+      t.key(z, mods=held + ui::mod_shift_key)
+      if !(f.text() == whole) { panic("platform \{platform}: the paste is not done again") }
+    }
+  }
+}
+
+///|
+test "input_node: one line pasted with a break after it goes in without it, a secret or not; several in a field shown are one line" {
+  for secret in [true, false] {
+    let f = ui::Field::new()
+    let t = field_node_case(fn(b) { input_node(b, f, label="令牌", secret=secret) |> ignore })
+    let (x, y) = field_middle(t, "令牌")
+    t.tap(x, y)
+    t.paste("made-up-token\n")
+    if !(f.text() == "made-up-token") { panic("secret \{secret}: the break after it kept") }
+  }
+  let f = ui::Field::new()
+  let t = field_node_case(fn(b) { input_node(b, f, label="名字") |> ignore })
+  let (x, y) = field_middle(t, "名字")
+  t.tap(x, y)
+  t.paste("a\nb")
+  if !(f.text() == "a b") { panic("a field shown on one line holds a break") }
+}
+
+///|
+/// Several lines put in a secret field by an Android keyboard itself (its clipboard's row, a voice): `way` 0 the edit
+/// told and what the field holds then, 1 what it holds then alone, 2 the words committed.
+fn keyboard_lines(way : Int) -> Unit {
+  let f = ui::Field::new(text="Q😀好T")
+  let told : Array[String] = []
+  let said : Array[String] = []
+  let t = field_node_case(platform=2, fn(b) {
+    input_node(b, f, label="密钥", secret=true, edited=fn(w) { told.push(w) }, submitted=fn(w) { said.push(w) }) |> ignore
+  })
+  f.focus()
+  t.draw()
+  f.pick(4, 1)
+  t.draw()
+  let lines = "上\r\n下😀\n尾\n"
+  let whole = "Q" + lines + "T"
+  let at = 1 + utf16::len(lines)
+  match way {
+    0 => t.ime_state_op(whole, at, at, 1, 4, lines)
+    1 => t.ime_state(whole, at, at)
+    _ => t.type_text(lines)
+  }
+  t.draw()
+  if !(f.text() == whole && f.selection() == (at, at)) { panic("way \{way}: put in as " + utf16::debug_quote(f.text())) }
+  if !(told == [whole]) { panic("way \{way}: told \{told.length()} times") }
+  t.key(ui::key_of_char('z'), mods=ui::mod_ctrl)
+  if !(f.text() == "Q😀好T" && f.selection() == (4, 1)) { panic("way \{way}: undone to " + utf16::debug_quote(f.text())) }
+  t.key(ui::key_of_char('z'), mods=ui::mod_ctrl + ui::mod_shift_key)
+  t.key(ui::key_enter)
+  if !(said == [whole]) { panic("way \{way}: Enter gave " + utf16::debug_quote(said.join("|"))) }
+}
+
+///|
+test "input_node, secret: several lines an Android keyboard puts in itself keep their line breaks, however it tells them" {
+  for way in [0, 1, 2] { keyboard_lines(way) }
 }

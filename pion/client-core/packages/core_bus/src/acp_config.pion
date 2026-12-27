@@ -268,6 +268,15 @@ pub fn acp_config_summary(entries : Array[TypedAcpConfigEntry], sep : String) ->
   parts.join(sep)
 }
 
+/// Whether an ACP command can be run as it is written: one line, with no NUL. Every character a text field starts a new
+/// line at counts, so no command is shown in two lines and saved as one.
+pub fn acp_command_one_line(cmd : String) -> Bool {
+  for c in ["\u{0}", "\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}"] {
+    if cmd.contains(c) { return false }
+  }
+  true
+}
+
 /// Parses `key=value` lines into validated `TypedAcpConfigEntry` items using UTF-8 byte offsets only.
 pub fn acp_config_parse(raw : String) -> Result[Array[TypedAcpConfigEntry], Unit] {
   if raw.length() > 4096 { return Err(()) }

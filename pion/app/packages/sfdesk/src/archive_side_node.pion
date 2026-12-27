@@ -74,7 +74,7 @@ fn archive_side_filter(src : sfbase::Source, ws : String) -> sfpages::ArchiveFil
 ///|
 /// 已归档 (ArchiveRows) of workspace `ws` in lane `l` of the sidebar's track, standing `at`: under the room `top` says
 /// (the band's), over the room `foot` says, on `ground` (a row's face's), tips in `tips`, pictures asked on `stint`.
-fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, top : () -> Double, foot : () -> Double, at : sf::ListAt, tips : sf::TipLayer, stint : () -> Int) -> Unit {
+fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, top : () -> Double, foot : () -> Double, at : sf::ListAt, tips : sf::TipLayer, stint : () -> Int, ground? : () -> Int64) -> Unit {
   // (another workspace's filter and page size are none of this one's; returning to the same workspace keeps them)
   let sync_ws = fn(cur : String) -> Bool {
     guard cur != "" else { return false }
@@ -215,7 +215,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
       sf::style_node(line, fn() { sf::list_line(at) }, loc="src/sfdesk/archive_side_node.pion@stillfail")
       match b.reused_kind() {
         Some(1) => archive_day_side_node(line, at, now)
-        Some(0) => archive_row_line_node(line, src, tips, at, stint, sfbase::archive_empty_item(), now, key)
+        Some(0) => archive_row_line_node(line, src, tips, at, stint, sfbase::archive_empty_item(), now, key, ground?=ground)
         _ => ()
       }
     }, loc="src/sfdesk/archive_side_node.pion@stillfail")
@@ -254,7 +254,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
         })
         Some(ArchiveLine::Waiting) => sf::waiting_node(line, fn(s) { archive_sample_node(s, at, tips, stint) }, loc="src/sfdesk/archive_side_node.pion@stillfail")
         Some(.Day(_)) => archive_day_side_node(line, at, now)
-        Some(ArchiveLine::Row(first, _)) => archive_row_line_node(line, src, tips, at, stint, first, now, fn() { k })
+        Some(ArchiveLine::Row(first, _)) => archive_row_line_node(line, src, tips, at, stint, first, now, fn() { k }, ground?=ground)
         Option::None => ()
       }
     }, loc="src/sfdesk/archive_side_node.pion@stillfail")
@@ -277,7 +277,7 @@ fn archive_day_side_node(line : view::View, at : sf::ListAt, now : () -> Option[
 ///|
 /// An archived chat's line of the archive (archive_pane_node's) in `line`, its line as it is now (`now`; `first` as it
 /// was made) under its key as it is now (`key`: another's as a line put by is taken for another).
-fn archive_row_line_node(line : view::View, src : sfbase::Source, tips : sf::TipLayer, at : sf::ListAt, stint : () -> Int, first : core_bus::TypedArchiveItem, now : () -> Option[ArchiveLine], key : () -> String) -> Unit {
+fn archive_row_line_node(line : view::View, src : sfbase::Source, tips : sf::TipLayer, at : sf::ListAt, stint : () -> Int, first : core_bus::TypedArchiveItem, now : () -> Option[ArchiveLine], key : () -> String, ground? : () -> Int64) -> Unit {
   let it = fn() {
     match now() {
       Some(ArchiveLine::Row(i, _)) => i
@@ -290,7 +290,7 @@ fn archive_row_line_node(line : view::View, src : sfbase::Source, tips : sf::Tip
       _ => false
     }
   }
-  archive_row_side_node(line, src, tips, it, more, at, stint, key=key)
+  archive_row_side_node(line, src, tips, it, more, at, stint, key=key, ground?=ground)
 }
 
 ///|
@@ -329,10 +329,13 @@ fn archive_search_side_node(line : view::View, at : sf::ListAt, gap : () -> Bool
 /// tip; always to a finger); over its first line's end then, putting it back and deleting it (one under way: turning),
 /// where the native input is a pointer (a finger's are in its menu: @sf.more_held). Pressed, its chat beside the list;
 /// right clicked, or held by a finger, its menu (恢复 and 删除). `more`: another row under it.
-fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, it : () -> core_bus::TypedArchiveItem, more : () -> Bool, at : sf::ListAt, stint : () -> Int, key? : () -> String) -> Unit {
+fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, it : () -> core_bus::TypedArchiveItem, more : () -> Bool, at : sf::ListAt, stint : () -> Int, key? : () -> String, ground? : () -> Int64) -> Unit {
   let key = match key { Some(v2) => v2, None => fn() { "" } }
-
   let t = fn() { sf::theme() }
+  let list_ground = match ground {
+    Some(g) => g
+    Option::None => fn() { if at == .Whole { t().p.bg } else { t().p.sidebar } }
+  }
   let station = fn() { it().station }
   let session = fn() { it().session }
   let title = fn() { it().title }
@@ -365,13 +368,15 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
         sf::over(sf::alpha(p.hover, h * (1.0 - o)), sf::alpha(p.selected, o))
       }
     }
+    let face_ground = fn() { sf::over(list_ground(), ground()) }
+    let tip_shown = signals::signal(false, same=fn(a, b) { a == b })
     let keys_n = fn() { if it().deletable { 2 } else { 1 } }
-    sf::list_row_node(row, at, ground=ground, high=true, end_room=fn() { if over() { sf::row_keys_room(keys_n()) } else { 0.0 } }, end_slot=ui::Space::S4.px(), fn(h) {
+    sf::list_row_node(row, at, ground=fn() { if !sf::comma_look_now() && tip_shown.get() { face_ground() } else { ground() } }, high=true, end_room=fn() { if over() { sf::row_keys_room(keys_n()) } else { 0.0 } }, end_slot=ui::Space::S4.px(), fn(h) {
       h.box(fn(n) {
         n.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
         let words = sf::words_node(n, title, fn() { t().chat_list.title }, loc="src/sfdesk/archive_side_node.pion@stillfail")
         if signals::untracked(sf::pointer_rests) {
-          sf::tip_node(tips, words, title, within=true, repeats=true, in_place=at != .Whole, text_style=fn() { t().chat_list.title }, pressed=fn() { row.pressed() }) |> ignore
+          sf::tip_node(tips, words, title, within=true, repeats=true, in_place=at != .Whole, text_style=fn() { t().chat_list.title }, in_place_ground=face_ground, in_place_radius=sf::side_item_corner, in_place_cover_to=row, on_open=fn(on) { tip_shown.set(on) }, pressed=fn() { row.pressed() }) |> ignore
           words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
         }
       }, loc="src/sfdesk/archive_side_node.pion@stillfail")

@@ -43,18 +43,20 @@ let CHAT_GPUS_RAW_BUDGET : Int = 2 * 1024 * 1024
 /// it was made.
 pub struct ChatGpusKept {
   stations : Map[String, ChatGpusStation]
+  fills : store::ChatGpusFills
   mut raw_bytes : Int
   mut parsed : Int
   mut read : Int
 }
 
 pub fn ChatGpusKept::new() -> ChatGpusKept {
-  ChatGpusKept::{ stations: Map::new(), raw_bytes: 0, parsed: 0, read: 0 }
+  ChatGpusKept::{ stations: Map::new(), fills: store::ChatGpusFills::new(), raw_bytes: 0, parsed: 0, read: 0 }
 }
 
 /// Lets go of every station's (the account gone, the core stopped).
 pub fn ChatGpusKept::clear(self : ChatGpusKept) -> Unit {
   self.stations.clear()
+  self.fills.clear()
   self.raw_bytes = 0
 }
 
@@ -91,6 +93,7 @@ pub fn ChatGpusKept::stale(self : ChatGpusKept, station : String) -> Unit {
 
 /// Lets go of a station's, or every station's of workspace `ws` and `stations` (the station or workspace dropped).
 pub fn ChatGpusKept::forget(self : ChatGpusKept, ws : String, stations : Array[String] = []) -> Unit {
+  self.fills.clear()
   let prefix = if ws.length() > 0 { ws + "/" } else { "" }
   for k in self.stations.keys() {
     if stations.contains(k) || (prefix.length() > 0 && k.starts_with(prefix)) { self.remove(k) }
@@ -232,9 +235,9 @@ fn ClientCore::chat_gpus_station(self : ClientCore, station : String, preloaded 
   }
   kept.read += 1
   let source = match preloaded {
-    None => store::station_chat_gpus_source(self.db, station)
+    None => store::station_chat_gpus_source(self.db, station, fills=Some(kept.fills))
     Some(sql::SqlResult::Err(_)) => return None
-    Some(sql::SqlResult::Ok(parts)) => match parts.get(station) { Some(v) => sql::SqlResult::Ok(v); None => store::station_chat_gpus_source(self.db, station) }
+    Some(sql::SqlResult::Ok(parts)) => match parts.get(station) { Some(v) => sql::SqlResult::Ok(v); None => store::station_chat_gpus_source(self.db, station, fills=Some(kept.fills)) }
   }
   let (raw, from_part) = match source {
     sql::SqlResult::Ok((Some(text), from_part)) => (text, from_part)
@@ -379,7 +382,7 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
     let hit = match self.chat_gpus_kept.stations.get(addr) { Some(e) => stamp.length() > 0 && e.stamp == stamp; None => false }
     if !hit && (stamp.length() == 0 || self.warm_overview_profiles_fields(addr).is_none()) { missing.set(addr, true) }
   }
-  let preloaded = if missing.length() >= 2 { Some(store::station_chat_gpus_batch(self.db, missing.keys())) } else { None }
+  let preloaded = if missing.length() >= 2 { Some(store::station_chat_gpus_batch(self.db, missing.keys(), fills=Some(self.chat_gpus_kept.fills))) } else { None }
   for st_info in stations {
     let (s_addr, s_name) = st_info
     if !self.can_read_station(s_addr) { continue }

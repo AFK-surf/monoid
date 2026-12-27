@@ -1,7 +1,7 @@
 // Rig bootstrap admission outbox recovery & `RIG_ADD_NEEDS_PIN` pin-less drop helpers
 // (1:1 with Node `station/src/rigs/carry.ts` & `station/src/rigs/module.ts:319-332`).
 import "base_codec"
-import "sqlite_ffi"
+import "sql_db"
 import "station_rig"
 
 pub fn is_transient_rig_rpc_err(msg : String) -> Bool {
@@ -37,7 +37,7 @@ pub fn is_permanent_rig_rpc_refusal(err : RigRpcError) -> Bool {
 }
 
 fn rig_outbox_queue(
-  db : sqlite_ffi::Db,
+  db : sql_db::Db,
   ws : String,
   rig : String,
   kind : String,
@@ -46,16 +46,10 @@ fn rig_outbox_queue(
 ) -> Bool {
   ensure_rig_outbox_schema(db)
   if kind == "settings" || kind == "added" {
-    match db.prepare("DELETE FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = ?3") {
-      Ok(del) => {
-        let _ = del.bind_text(1, ws)
-        let _ = del.bind_text(2, rig)
-        let _ = del.bind_text(3, kind)
-        let _ = del.step()
-        let _ = del.finalize()
-      }
-      Err(_) => ()
-    }
+    let _ = db.run(
+      "DELETE FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = ?3",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(kind)],
+    )
   } else if kind == "revoke" || kind == "revoke.carry" {
     let (req_id, has_chain) = match base_codec::json_parse(body_json) {
       Ok(j) => {
@@ -75,88 +69,64 @@ fn rig_outbox_queue(
       Err(_) => ("", false)
     }
     if req_id != "" {
-      match db.prepare("SELECT n, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = ?3 AND json_extract(body, '$.signed.body.request') = ?4 LIMIT 1") {
-        Ok(sel) => {
-          let _ = sel.bind_text(1, ws)
-          let _ = sel.bind_text(2, rig)
-          let _ = sel.bind_text(3, kind)
-          let _ = sel.bind_text(4, req_id)
-          if sel.step() == sqlite_ffi::SQLITE_ROW {
-            let existing_n = sel.column_int64(0)
-            let existing_body = sel.column_text(1)
-            let _ = sel.finalize()
-            if has_chain && existing_body != body_json {
-              match db.prepare("UPDATE rig_outbox SET body = ?1 WHERE n = ?2") {
-                Ok(upd) => {
-                  let _ = upd.bind_text(1, body_json)
-                  let _ = upd.bind_int64(2, existing_n)
-                  let ok = upd.step() == sqlite_ffi::SQLITE_DONE
-                  let _ = upd.finalize()
-                  if ok {
-                    match carry_first_failed_ms {
-                      Some(m) => { let _ = m.remove(existing_n) }
-                      None => ()
-                    }
-                  }
-                  return ok
-                }
-                Err(_) => return false
+      let mut found : Option[(Int64, String)] = None
+      let _ = db.each_row_while(
+        "SELECT n, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = ?3 AND json_extract(body, '$.signed.body.request') = ?4 LIMIT 1",
+        [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(kind), base_codec::json_str(req_id)],
+        fn(row : sql_db::RowCursor) -> Bool {
+          found = Some((row.raw_i64(0), row.str(1)))
+          false
+        },
+      )
+      match found {
+        Some((existing_n, existing_body)) => {
+          if has_chain && existing_body != body_json {
+            let ok = db.run(
+              "UPDATE rig_outbox SET body = ?1 WHERE n = ?2",
+              [base_codec::json_str(body_json), sql_db::int64_to_json(existing_n)],
+            ).is_ok()
+            if ok {
+              match carry_first_failed_ms {
+                Some(m) => { let _ = m.remove(existing_n) }
+                None => ()
               }
             }
-            return true
+            return ok
           }
-          let _ = sel.finalize()
+          return true
         }
-        Err(_) => ()
+        None => ()
       }
     }
   }
-  let ins = match db.prepare("INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?1, ?2, ?3, ?4)") {
-    Ok(s) => s
-    Err(_) => return false
-  }
-  let _ = ins.bind_text(1, ws)
-  let _ = ins.bind_text(2, rig)
-  let _ = ins.bind_text(3, kind)
-  let _ = ins.bind_text(4, body_json)
-  let ok = ins.step() == sqlite_ffi::SQLITE_DONE
-  ins.finalize()
-  ok
+  db.run(
+    "INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?1, ?2, ?3, ?4)",
+    [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(kind), base_codec::json_str(body_json)],
+  ).is_ok()
 }
 
-fn rig_outbox_delete(db : sqlite_ffi::Db, n : Int64) -> Unit {
-  match db.prepare("DELETE FROM rig_outbox WHERE n = ?1") {
-    Ok(s) => {
-      let _ = s.bind_int64(1, n)
-      let _ = s.step()
-      s.finalize()
-    }
-    Err(_) => ()
-  }
+fn rig_outbox_delete(db : sql_db::Db, n : Int64) -> Unit {
+  let _ = db.run("DELETE FROM rig_outbox WHERE n = ?1", [sql_db::int64_to_json(n)])
 }
 
-fn rig_outbox_delete_if_body(db : sqlite_ffi::Db, n : Int64, expected_body : String) -> Unit {
-  match db.prepare("DELETE FROM rig_outbox WHERE n = ?1 AND body = ?2") {
-    Ok(s) => {
-      let _ = s.bind_int64(1, n)
-      let _ = s.bind_text(2, expected_body)
-      let _ = s.step()
-      s.finalize()
-    }
-    Err(_) => ()
-  }
+fn rig_outbox_delete_if_body(db : sql_db::Db, n : Int64, expected_body : String) -> Unit {
+  let _ = db.run(
+    "DELETE FROM rig_outbox WHERE n = ?1 AND body = ?2",
+    [sql_db::int64_to_json(n), base_codec::json_str(expected_body)],
+  )
 }
 
-fn rig_outbox_has_added(db : sqlite_ffi::Db, ws : String, rig : String) -> Bool {
+fn rig_outbox_has_added(db : sql_db::Db, ws : String, rig : String) -> Bool {
   ensure_rig_outbox_schema(db)
-  let stmt = match db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = 'added' LIMIT 1") {
-    Ok(s) => s
-    Err(_) => return false
-  }
-  let _ = stmt.bind_text(1, ws)
-  let _ = stmt.bind_text(2, rig)
-  let has = stmt.step() == sqlite_ffi::SQLITE_ROW
-  stmt.finalize()
+  let mut has = false
+  let _ = db.each_row_while(
+    "SELECT 1 FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = 'added' LIMIT 1",
+    [base_codec::json_str(ws), base_codec::json_str(rig)],
+    fn(_row : sql_db::RowCursor) -> Bool {
+      has = true
+      false
+    },
+  )
   has
 }
 

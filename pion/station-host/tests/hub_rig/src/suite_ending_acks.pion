@@ -32,8 +32,19 @@ fn suite_ending_acks(w : World) -> Unit {
     other.close()
     rig_assert(!steer_delivered_at(rig, tid, "<<A>>"), "not noted yet")
     rig.advance_ms(1000L)
+    // (a background writer may briefly hold the store during the zero-wait retry after `other.close()`,
+    // putting the owed ack off exponentially on the virtual clock; advance past those deadlines to converge)
+    let mut next_opt = rig.try_wait_turn(timeout_ms=250L)
+    for _ in 0..<8 {
+      if next_opt.is_some() { break }
+      rig.advance_ms(5000L)
+      next_opt = rig.try_wait_turn(timeout_ms=250L)
+    }
     // (what it said before it read more is no state it ends in: asked for one, in a turn of its own)
-    let next = rig.wait_turn()
+    let next = match next_opt {
+      Some(nt) => nt
+      None => rig.wait_turn(timeout_ms=1000L)
+    }
     rig_assert(next.turn != t.turn && !next.prompt.contains("<<A>>"), "given once: " + next.prompt)
     rig_assert(steer_delivered_at(rig, tid, "<<A>>"), "noted with the end")
     next.mark_written()

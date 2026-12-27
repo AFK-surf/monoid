@@ -142,6 +142,7 @@ fn bpr_run(w : World, name : String, sessions : Array[String], body : (Scope, Se
     share.stop()
   })
   engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
 test "borrowed retry: kept with its place held while lent, gone on with once lent" (w : World) {

@@ -37,6 +37,112 @@ int sf_apple(void) {
 #endif
 }
 
+#ifdef __linux__
+static int is_ascii_ws(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+static int parse_oom_adj(const char *buf, int *out) {
+    const char *p = buf;
+    while (is_ascii_ws(*p))
+        p++;
+    int neg = 0;
+    if (*p == '-') {
+        neg = 1;
+        p++;
+    }
+    int digits = 0;
+    long long n = 0;
+    while (*p >= '0' && *p <= '9') {
+        digits++;
+        if (digits > 15)
+            return -1;
+        n = n * 10 + (*p - '0');
+        p++;
+    }
+    if (digits == 0 || n > 1000)
+        return -1;
+    while (is_ascii_ws(*p))
+        p++;
+    if (*p != '\0')
+        return -1;
+    *out = neg ? -(int)n : (int)n;
+    return 0;
+}
+
+static int write_oom_adj(const char *path, int val) {
+    char text[16];
+    int len = snprintf(text, sizeof text, "%d", val);
+    if (len <= 0 || len >= (int)sizeof text)
+        return -1;
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    int sent = 0;
+    while (sent < len) {
+        ssize_t k = write(fd, text + sent, (size_t)(len - sent));
+        if (k < 0 && errno == EINTR)
+            continue;
+        if (k <= 0)
+            break;
+        sent += (int)k;
+    }
+    int err = close(fd);
+    return (sent == len && err == 0) ? 0 : -1;
+}
+
+// Lower oom_score_adj from >0 to 0, else 100 (unprivileged user-manager floor), matching job_fence.pion lower_oom_score.
+// Never raises negative values; fails open silently. Returns the resulting score, or -1 if unreadable/invalid.
+static int sf_lower_oom_score_at(const char *path, int *was_out) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    char buf[32];
+    ssize_t n;
+    for (;;) {
+        n = read(fd, buf, sizeof(buf) - 1);
+        if (n < 0 && errno == EINTR)
+            continue;
+        break;
+    }
+    close(fd);
+    if (n <= 0)
+        return -1;
+    buf[n] = '\0';
+    int now = 0;
+    if (parse_oom_adj(buf, &now) != 0)
+        return -1;
+    if (was_out)
+        *was_out = now;
+    if (now <= 0)
+        return now;
+    static const int targets[2] = {0, 100};
+    for (int i = 0; i < 2; i++) {
+        int to = targets[i];
+        if (to >= now)
+            continue;
+        if (write_oom_adj(path, to) == 0)
+            return to;
+    }
+    return now;
+}
+#endif
+
+void sf_log(const char *level, const char *msg);
+
+int sf_lower_oom_score(void) {
+#ifdef __linux__
+    int was = 0;
+    int now = sf_lower_oom_score_at("/proc/self/oom_score_adj", &was);
+    if (now >= 0 && was > 0 && now < was) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "oom_score_adj lowered from %d to %d", was, now);
+        sf_log("INFO", msg);
+    }
+    return now;
+#else
+    return 0;
+#endif
+}
+
 int64_t sf_now(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);

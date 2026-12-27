@@ -2868,3 +2868,36 @@ test "vault_find_node updates its search placeholder reactively on language chan
     panic("vault search placeholder did not update on language switch to en: " + en_ph)
   }
 }
+
+///|
+test "vault editor: a PEM key pasted as a token's value is kept with its line breaks" {
+  let pem = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1GT1ItVEVTVFM=\nTk9ULUEtS0VZ\n-----END PRIVATE KEY-----"
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.VaultItems, 1100.0, platform=0, mode="settings-vault-workspace", over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  let (x, y, bw, bh) = collections::opt_unwrap(page_add(t)).rect
+  t.tap(x + bw / 2.0, y + bh / 2.0)
+  t.frame()
+  presented_in(t)
+  (match tap_words(t, "Token") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.frame()
+  presented_in(t)
+  t.click(.TextField, label="名称")
+  t.frame()
+  t.type_text("Made-up key")
+  t.click(.TextField, label="值")
+  t.frame()
+  t.paste(pem)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  let put = collections::arr_filter(calls, fn(c) { c.0 == "vault.putItem" })
+  if !(put.length() == 1) { panic("kept \{put.length()} times") }
+  let fields = settings::field(settings::field(Some(put[0].1), "plain"), "fields")
+  if !(settings::text(fields, "value") == pem) { panic("another key kept: " + settings::text(fields, "value")) }
+}

@@ -258,3 +258,12 @@ test "Windows standalone ~/.local/bin/<product>.exe resolves release, custom sid
   let m_missing = machine_with_contents(true, [("USERPROFILE", user)], [], [])
   expect(said(plan(m_missing, sf_app, sf_exe, ["uninstall"])), "1: stillfail uninstall: " + sf_app + "\\bin\\stillfail.ps1 not found")
 }
+
+test "console_cp_to_restore: only switches attached consoles away from non-UTF-8 code pages" {
+  expect(console_cp_to_restore(false, 437).to_string(), "0")
+  expect(console_cp_to_restore(false, 936).to_string(), "0")
+  expect(console_cp_to_restore(true, 65001).to_string(), "0")
+  expect(console_cp_to_restore(true, 0).to_string(), "0")
+  expect(console_cp_to_restore(true, 437).to_string(), "437")
+  expect(console_cp_to_restore(true, 936).to_string(), "936")
+}

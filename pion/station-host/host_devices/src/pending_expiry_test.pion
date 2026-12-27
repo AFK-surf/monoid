@@ -1,13 +1,18 @@
 import "grant_proto"
+import "sql_db"
 
 // pending_expiry.pion beside station/src/adb/grants.ts `#letGo`: a phone request nobody decided within a day is let
 // go (refused, `unattended`), its card closed and its outcome queued with it.
 
 fn pe_count(store : DevicesStore, sql : String) -> Int64 {
-  let stmt = match store.db.prepare(sql) { Ok(s) => s; Err(e) => panic(sql_err(e)) }
-  let n = if stmt.step() == sqlite_ffi::SQLITE_ROW { stmt.column_int64(0) } else { -1L }
-  let _ = stmt.finalize()
-  n
+  let mut n = -1L
+  match store.db.each_row_while(sql, [], fn(row : sql_db::RowCursor) -> Bool {
+    n = row.raw_i64(0)
+    false
+  }) {
+    Ok(_) => n
+    Err(e) => panic(sql_err(e))
+  }
 }
 
 test "a phone request past its day is let go: refused, its card closed and its outcome queued" {

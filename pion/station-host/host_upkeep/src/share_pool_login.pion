@@ -133,6 +133,9 @@ pub fn pool_is_lang(s : String) -> Bool {
   true
 }
 
+/// Validates a pool sign-in browser engine selection (`"chrome"` or `"firefox"`).
+pub fn pool_is_browser_engine(s : String) -> Bool { s == "chrome" || s == "firefox" }
+
 fn pl_is_ipv4(s : String) -> Bool {
   let parts = s.split(".")
   if parts.length() != 4 { return false }
@@ -375,6 +378,7 @@ pub struct PoolLoginAsk {
   pub egress_timezone : Option[String]
   pub egress_lang : Option[String]
   pub egress_expected_ip : Option[String]
+  pub browser_engine : Option[String]
 }
 
 fn pl_only(j : base_codec::Json, keys : Array[String], what : String) -> Result[Unit, String] {
@@ -478,13 +482,18 @@ fn pl_start_of(o : base_codec::Json, what : String, need_seq : Bool) -> Result[P
     Str(ip) if pool_is_ip_literal(ip) => Some(ip)
     _ => return Err(what + ": egress_expected_ip must be a valid IPv4 or IPv6 literal")
   }
-  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq, egress_source_ip: egress_source_ip, egress_dns: egress_dns, egress_proxy_url: egress_proxy_url, egress_timezone: egress_timezone, egress_lang: egress_lang, egress_expected_ip: egress_expected_ip })
+  let browser_engine = match pl_get(o, "browser_engine") {
+    Null => None
+    Str(eng) if pool_is_browser_engine(eng) => Some(eng)
+    _ => return Err(what + ": browser_engine must be chrome or firefox")
+  }
+  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq, egress_source_ip: egress_source_ip, egress_dns: egress_dns, egress_proxy_url: egress_proxy_url, egress_timezone: egress_timezone, egress_lang: egress_lang, egress_expected_ip: egress_expected_ip, browser_engine: browser_engine })
 }
 
 // `POST /v1/pool/logins`'s body (pool-login.ts `parsePoolLoginStart`).
 pub fn parse_pool_login_start(body : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match body { Obj(_) => (); _ => return Err("a pool login is a JSON object") }
-  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip"], "pool login")?
+  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip", "browser_engine"], "pool login")?
   pl_start_of(body, "pool login", false)
 }
 
@@ -502,11 +511,14 @@ pub fn parse_pool_login_code(body : base_codec::Json) -> Result[(String, Option[
 // A config's `login` (pool-login.ts `parsePoolLoginDirective`).
 pub fn parse_pool_login_directive(v : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match v { Obj(_) => (); _ => return Err("login must be an object") }
-  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip"], "login")?
+  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip", "browser_engine"], "login")?
   match pl_get(v, "action") {
-    Str("cancel") => match pl_get(v, "id") {
-      Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None })
-      _ => Err("login: id must be an id of at most 128 characters")
+    Str("cancel") => {
+      pl_only(v, ["id", "action"], "login")?
+      match pl_get(v, "id") {
+        Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None, browser_engine: None })
+        _ => Err("login: id must be an id of at most 128 characters")
+      }
     }
     Str("run") => pl_start_of(v, "login", true)
     _ => Err("login: action must be run or cancel")
@@ -527,6 +539,7 @@ pub fn pool_login_ask_json(a : PoolLoginAsk) -> base_codec::Json {
   match a.egress_timezone { Some(tz) => f.push(("egress_timezone", base_codec::json_str(tz))); None => () }
   match a.egress_lang { Some(lg) => f.push(("egress_lang", base_codec::json_str(lg))); None => () }
   match a.egress_expected_ip { Some(ip) => f.push(("egress_expected_ip", base_codec::json_str(ip))); None => () }
+  match a.browser_engine { Some(eng) => f.push(("browser_engine", base_codec::json_str(eng))); None => () }
   base_codec::json_obj(f)
 }
 
@@ -809,13 +822,27 @@ pub fn ShareEventQueue::say_pool_logins(self : ShareEventQueue, entries : ImmArr
 }
 
 // Browser capability fields are live. A kept terminal snapshot never includes an open browser.
-pub fn pool_with_browser(j : base_codec::Json, available : Bool, open : Bool) -> base_codec::Json {
+pub fn pool_with_browser(
+  j : base_codec::Json,
+  available : Bool,
+  open : Bool,
+  engine~ : Option[String] = None,
+  version~ : Option[String] = None,
+) -> base_codec::Json {
   let f : Array[(String,base_codec::Json)] = []
   match j { Obj(xs) => { for kv in xs { f.push(kv) } }; _ => return j }
   let state = match base_codec::json_get(j,"state") { Some(Str(s)) => s; _ => "" }
   let terminal = state == "done" || state == "failed" || state == "cancelled"
   base_codec::json_obj_set(f,"browser_available",base_codec::json_bool(available))
   base_codec::json_obj_set(f,"browser_open",base_codec::json_bool(open && !terminal))
+  match engine {
+    Some(e) if e != "" => base_codec::json_obj_set(f,"browser_engine",base_codec::json_str(e))
+    _ => ()
+  }
+  match version {
+    Some(v) if v != "" => base_codec::json_obj_set(f,"browser_version",base_codec::json_str(v))
+    _ => ()
+  }
   base_codec::json_obj(f)
 }
 

@@ -23,6 +23,7 @@ VALID_WORKER_JS = (
     "export class DirectoryDO extends DurableObject {}\n"
     "export class WsConnDO extends DurableObject {}\n"
     "export class RelayRoomDO extends DurableObject {}\n"
+    "export class AccountDO extends DurableObject {}\n"
     "export default {\n"
     "  async fetch(req, env) {\n"
     "    const url = new URL(req.url);\n"

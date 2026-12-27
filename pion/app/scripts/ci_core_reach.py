@@ -15,10 +15,13 @@ the snapshot does not hold, which is nothing, and `--affected-from` neither comp
 run: the same sources compiled in the run that left it. In doubt it tests as without it.
 
   ci_core_reach.py check [--filtered | --deps-untested] FILE [OUT]   exit 1 unless FILE is a verified snapshot and OUT, what the `pionc test`
-                                that wrote it said, tells of no test that passed only when run again by itself. With
-                                `--filtered`, OUT is of a run beside it that a `--filter` narrowed: the one that wrote a
-                                snapshot leaves no test out. With `--deps-untested`, OUT may count packages the tested
-                                ones depend on and it did not test (`deps_skipped`): of those the snapshot says nothing
+                                that wrote it said, tells of no unrecovered failure and (for JSON output with
+                                `isolated_reruns > 0`, where `pionc` reports `reach_snapshot.written == true`) FILE
+                                keeps each recovered test's package while omitting the recovered test itself. With
+                                `--filtered`, OUT is of a run beside it that a `--filter` narrowed (it writes no
+                                snapshot and refuses any isolated rerun). Plain-text output also refuses any isolated
+                                rerun. With `--deps-untested`, OUT may count packages the tested ones depend on and it
+                                did not test (`deps_skipped`): of those the snapshot says nothing
   ci_core_reach.py take FILE [NAME]   put the queue's snapshot of the nearest commit at FILE, and the commits from this one to
                                 that at FILE's name with `.commits` for its suffix; without one, or on any error, make no
                                 FILE (the tests then take main's cached one). NAME is a station job's snapshot's
@@ -86,7 +89,7 @@ SOURCES = (".github/actions/linux-linker", ".github/actions/node", ".github/work
 RUN_ENV = re.compile(r"(?:GITHUB|RUNNER|ACTIONS|JOB)_.*|INVOCATION_ID|JOURNAL_STREAM|SYSTEMD_EXEC_PID|SHLVL|_")
 
 
-def check(raw: bytes) -> None:
+def _parse_snap(raw: bytes) -> dict:
     snap = json.loads(raw)
     if not isinstance(snap, dict) or snap.get("format") != "reach-snap-v1":
         raise ValueError("not a reach-snap-v1 snapshot")
@@ -94,25 +97,63 @@ def check(raw: bytes) -> None:
         raise ValueError("the snapshot is not verified")
     if not isinstance(snap.get("packages"), list) or not snap["packages"]:
         raise ValueError("the snapshot has no packages")
+    return snap
 
 
-# All that `pionc test --json --timings` says of a run whose every test passed the first time (`isolated_reruns` only
-# where it is none; `reach_snapshot` from the pionc after 3ce68b25c3 on).
+def check(raw: bytes) -> None:
+    _parse_snap(raw)
+
+
+# All that `pionc test --json --timings` says of a run (`isolated_reruns` only where > 0; `reach_snapshot` from the
+# pionc after 3ce68b25c3 on; `ISOLATED_TEST_KEYS` only on a test with `isolated_rerun: true`).
 RESULT_KEYS = {"ok", "total", "passed", "failed", "isolated_reruns", "deps_skipped", "packages", "tests", "selection",
                "timings", "reach_snapshot"}
 TEST_KEYS = {"pkg", "name", "ok", "isolated_rerun", "duration_us", "duration_ms"}
+ISOLATED_TEST_KEYS = {"batch_fail", "batch_prior_tests", "batch_prior", "batch_error", "isolated_rerun_ms"}
+BATCH_FAIL_KINDS = {"failed", "early_exit", "exit"}
 
 
 class UnknownWords(ValueError):
     """pionc says what this script does not know: until it does, no snapshot is kept, and every run is slower."""
 
 
-def _check_json(result: dict, filtered: bool, deps_untested: bool) -> None:
+def _check_recovered_omitted(snap: dict, recovered: list[dict]) -> None:
+    """Verify `snap` follows pion's `reach_snap_without` contract: every recovered test's package stays in
+    `snap["packages"]` (even with `tests: []`), and no entry for that package still contains the test name."""
+    pkgs = snap.get("packages") if isinstance(snap, dict) else None
+    if not isinstance(pkgs, list) or not pkgs:
+        raise ValueError("the snapshot has no packages")
+    recovered_pairs: set[tuple[str, str]] = set()
+    for t in recovered:
+        pkg, name = t.get("pkg"), t.get("name")
+        if not isinstance(pkg, str) or not pkg or not isinstance(name, str) or not name:
+            raise ValueError(f"isolated rerun test lacks pkg/name: pkg={pkg!r}, name={name!r}")
+        recovered_pairs.add((pkg, name))
+    snap_pkgs: set[str] = set()
+    for p in pkgs:
+        if not isinstance(p, dict) or not isinstance(p.get("package"), str) or not isinstance(p.get("tests"), list):
+            raise ValueError("snapshot package entry is malformed")
+        pkg = p["package"]
+        snap_pkgs.add(pkg)
+        for st in p["tests"]:
+            if not isinstance(st, dict) or not isinstance(st.get("name"), str):
+                raise ValueError(f"snapshot test entry in {pkg!r} is malformed")
+            if (pkg, st["name"]) in recovered_pairs:
+                raise ValueError(f"snapshot still holds isolated rerun test {pkg}::{st['name']}")
+    if missing := sorted({pkg for pkg, _ in recovered_pairs} - snap_pkgs):
+        raise ValueError(f"snapshot lacks package(s) of isolated rerun tests: {', '.join(missing)}")
+
+
+def _check_json(result: dict, filtered: bool, deps_untested: bool, snap: dict | None) -> None:
     tests = result.get("tests")
     if not isinstance(tests, list) or not all(isinstance(t, dict) for t in tests):
         raise UnknownWords("`tests` is not a list of tests")
     reruns = result.get("isolated_reruns", 0)
-    if type(reruns) is not int or reruns != 0 or any(t.get("isolated_rerun", False) is not False for t in tests):
+    if type(reruns) is not int or reruns < 0 or any(type(t.get("isolated_rerun", False)) is not bool for t in tests):
+        raise ValueError("a test passed only when run again by itself")
+    recovered = [t for t in tests if t.get("isolated_rerun") is True]
+    allow_recovered = not filtered and snap is not None
+    if reruns != len(recovered) or (reruns > 0 and not allow_recovered):
         raise ValueError("a test passed only when run again by itself")
     counts = [result.get(k) for k in ("total", "passed", "failed", "deps_skipped")]
     # (`deps_skipped` counts packages, not tests: each is beside the ones asked for, and in no snapshot of theirs)
@@ -121,7 +162,10 @@ def _check_json(result: dict, filtered: bool, deps_untested: bool) -> None:
             or any(t.get("ok") is not True for t in tests)):
         raise ValueError(f"not every test passed: ok, total, passed, failed, deps_skipped = {result.get('ok')}, {counts}")
     rs = result.get("reach_snapshot")
-    if rs is not None and (not isinstance(rs, dict) or set(rs) != {"written"} or rs.get("written") is not True):
+    if reruns > 0:
+        if rs is None or not isinstance(rs, dict) or set(rs) != {"written"} or rs.get("written") is not True:
+            raise ValueError("pionc did not write the snapshot")
+    elif rs is not None and (not isinstance(rs, dict) or set(rs) != {"written"} or rs.get("written") is not True):
         raise ValueError("pionc did not write the snapshot")
     known = RESULT_KEYS
     if filtered:
@@ -129,18 +173,34 @@ def _check_json(result: dict, filtered: bool, deps_untested: bool) -> None:
         if type(left_out) is not int or left_out < 0:
             raise ValueError(f"not a run narrowed by a filter: filtered_out = {left_out!r}")
         known = RESULT_KEYS | {"filtered_out"}
-    # (a word this script does not know may tell of a test run again, under another name)
-    if unknown := sorted(set(result) - known | {f"tests[].{k}" for t in tests for k in set(t) - TEST_KEYS}):
+    # (a word this script does not know may tell of a test run again, under another name;
+    # keep this before snapshot inspection so newer pionc fields still emit the UnknownWords warning)
+    unknown_tests: set[str] = set()
+    for t in tests:
+        is_rec = allow_recovered and t.get("isolated_rerun") is True
+        allowed_test = TEST_KEYS | ISOLATED_TEST_KEYS if is_rec else TEST_KEYS
+        unknown_tests.update(f"tests[].{k}" for k in set(t) - allowed_test)
+        if is_rec and "batch_fail" in t:
+            bf = t["batch_fail"]
+            if not isinstance(bf, str) or bf not in BATCH_FAIL_KINDS:
+                unknown_tests.add(f"tests[].batch_fail={bf!r}")
+    if unknown := sorted(set(result) - known | unknown_tests):
         raise UnknownWords(f"unknown keys: {', '.join(unknown)}")
+    if reruns > 0:
+        assert snap is not None
+        _check_recovered_omitted(snap, recovered)
 
 
-def check_said(said: str, *, filtered: bool = False, deps_untested: bool = False) -> None:
-    """pionc runs a test that failed among others once more by itself, and passes it if it passes then. Its snapshot
-    holds that test as passed and says nothing of it: only the last line does (`; 1 isolated rerun`), or with `--json`
-    that line's `isolated_reruns`."""
+def check_said(said: str, *, filtered: bool = False, deps_untested: bool = False, snap: dict | None = None) -> None:
+    """Since pion f78ae264, `pionc test --write-reach` leaves any test that passed only in an isolated rerun out of
+    the snapshot while keeping its package entry, so later `--affected-from` runs re-run it as `added`. For `--json`
+    output with `isolated_reruns > 0`, allow keeping the snapshot only when `not filtered`, `snap` is provided,
+    `reach_snapshot` is `{"written": true}`, all isolated-rerun fields are known, and `_check_recovered_omitted`
+    proves every recovered `(pkg, name)` is absent from `snap` while its package stays present. Filtered runs, calls
+    without `snap`, and plain-text output (`; 1 isolated rerun`) still refuse any isolated rerun."""
     results = [line for line in said.splitlines() if line.startswith(("test result: ", '{"ok":'))]
     if len(results) == 1 and results[0].startswith("{"):
-        _check_json(json.loads(results[0]), filtered, deps_untested)
+        _check_json(json.loads(results[0]), filtered, deps_untested, snap)
         return
     if filtered or deps_untested or len(results) != 1 or not re.fullmatch(r"test result: ok\. [0-9]+ passed; 0 failed", results[0]):
         raise ValueError(f"not one result with every test passed the first time: {results}")
@@ -151,9 +211,9 @@ def join(parts: list[tuple[bytes, str]]) -> bytes:
     snapshot and what it said. It holds what one run of all the packages would have written."""
     snaps = []
     for raw, said in parts:
-        check(raw)
-        check_said(said)
-        snaps.append(json.loads(raw))
+        snap = _parse_snap(raw)
+        check_said(said, snap=snap)
+        snaps.append(snap)
     whole = {k: v for k, v in snaps[0].items() if k != "packages"}
     packages: dict[str, dict] = {}
     for snap in snaps:
@@ -408,9 +468,9 @@ def main(argv: list[str]) -> int:
         raise SystemExit(__doc__)
     if command == "check" and len(said) < 2:
         try:
-            check(Path(path).read_bytes())
+            snap = _parse_snap(Path(path).read_bytes())
             for out in said:
-                check_said(Path(out).read_text(errors="replace"), **how)
+                check_said(Path(out).read_text(errors="replace"), **how, snap=snap)
         except UnknownWords as e:
             print(f"::warning title=No test snapshot is kept until ci_core_reach.py knows what pionc says::{e}")
             return 1

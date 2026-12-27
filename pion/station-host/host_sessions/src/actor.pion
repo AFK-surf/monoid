@@ -190,6 +190,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     Err(e) => { signal_ready(false); return Err(e) }
   }
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); signal_ready(false); return Err("sessions database closed") } }
+  // (from when the station is told to stop, not from when this actor begins to: a store another process holds may stay
+  // locked throughout, and each write met on the way there would wait its whole time, until the watch ends this process
+  // before what it could not write is handed to the next, stop_budget.pion)
+  if let Some(cell) = shutdown_began_us { db.lock_waits_most(STOP_LOCKS_MS, fn() -> Int64 {
+    // (asked at every statement: no lock taken until the stop began)
+    if !(host_runtime::cancelled(stop) || (match shutdown_started { Some(t) => host_runtime::cancelled(t); None => false })) { return 0L }
+    let at = cell.lock()
+    cell.unlock()
+    at
+  }) }
   // Interrupt startup SQLite write-lock waits within 2 ms if SIGTERM arrives before the actor enters its main loop;
   // disarmed before `scope(w, fn(s) ...)` (`settle_owed_ends` / normal run / handover), but for the steps `till_stopped`
   // does.
@@ -219,7 +229,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   if let Some(h) = upkeep { remoting.clones.active = h.pass.clones }
   match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
   // (a store locked as it was opened may lack it yet)
-  match station_store::ensure_opener_owed(db) { Ok(_) => (); Err(e) => io_eprintln(w,"what leaders are owed is not kept until the next start: " + e.message) }
+  match station_store::opener_owed_ready(db) { Ok(_) => (); Err(e) => io_eprintln(w,"what leaders were owed before is not told yet: " + e.message) }
   // (connect threads' first stations not yet taken, as the store says them now, tidied)
   route_intents_tidy_logged(w,db,data,plane)
   // (the store is ready here: the asks' table made and what no pending ask stages swept, before any agent can ask)
@@ -397,7 +407,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     remoting.passwords = passwords; remoting.decisions = Some(decisions)
     remoting.install_waits(waits); remoting.on_usage_count = fn(k : String) -> Unit { counter.changed(k) }
     let awake = AwakeHolder::new()
-    let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop))
+    let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop), assets=assets)
     let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
     let machine = MachineDoor::new()
     let machine_said : Map[String,String] = Map::new()
@@ -1617,8 +1627,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(SharedOfRead(done)) => remoting.shared_events_done(done,fn(v : host_mesh::Viewer) -> Option[String] { match overview_for(Some(v)) { Ready(ov) => Some(base_codec::json_stringify(ov)); NotReady | Err(_) => None } })
               Some(SessionsOfRead(done)) => remoting.events.sessions_read_done(done)
-              Some(TimelineEnd(key, n)) => {
-                lengths.note(db, key, n, owner.mono_ms(), w=Some(w))
+              Some(TimelineEnd(key, n, anew)) => {
+                lengths.note(db, key, n, owner.mono_ms(), w=Some(w), anew=anew)
                 note_timeline_end_taken(owner.data)
               }
               Some(live) if is_live_step(live) => take_live_steps(box, live, fn(session : String, payload : String) -> Unit {
@@ -2311,7 +2321,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(LetterFiled(filed)) => { letter_filed(w,db,filed,data=owner.data,on_rows=owner_rows_sink(owner)); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               Some(ChatCreateFiled(filed)) => { if chat_create_filed(w,db,owner,filed) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
-              Some(TranscriptLengthRead(session, ver, n)) => { let _ = lengths.apply_read(db, session, ver, n, owner.mono_ms(), w=Some(w)) }
+              Some(TranscriptLengthRead(session, ver, n, anew)) => { let _ = lengths.apply_read(db, session, ver, n, owner.mono_ms(), w=Some(w), anew=anew) }
               Some(RuntimeId(key,turn,id)) => match owner.active.get(key) { Some(r) if r.turn==turn => { runtime_session_opened(db, engine, owner, key, id, r.profile, owner.wall_ms(w)); garden_mark_session(garden_chat, key) }; _ => () }
               Some(RuntimeMode(key,turn,has_mcp)) => match owner.active.get(key) { Some(r) if r.turn==turn => note_runtime_mode(owner, key, turn, has_mcp); _ => () }
               Some(RuntimeAnswer(key,turn,text)) => match owner.active.get(key) { Some(r) if r.turn==turn => note_runtime_answer(owner, key, turn, text); _ => () }
