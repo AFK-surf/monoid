@@ -73,23 +73,23 @@ test("the package records the exact uncompressed size of each boot Wasm", async 
   assert.deepEqual(appPackage(dir)?.wasmSizes, { "stillfail_web.wasm": 513, "core.wasm": 1216 });
 });
 
-test("a split core requires both parts and the fallback, and each has its own digest and size", async t => {
+for (const stem of ["core", "stillfail_web"]) test(`a split ${stem} requires both parts and the fallback, each with its own digest and size`, async t => {
   const { appPackage } = await import("../web/build-assets.ts");
   const dir = mkdtempSync(join(tmpdir(), "web-split-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const name of ["core.cold.wasm", "core.hot.wasm"]) {
+  for (const name of [stem + ".cold.wasm", stem + ".hot.wasm"]) {
     writeFileSync(join(dir, name), name);
     assert.throws(() => appPackage(dir), /both parts and the original/);
   }
-  writeFileSync(join(dir, "core.wasm"), "core.wasm");
+  writeFileSync(join(dir, stem + ".wasm"), stem + ".wasm");
   const app = appPackage(dir)!;
-  for (const name of ["core.wasm", "core.hot.wasm", "core.cold.wasm"]) {
+  for (const name of [stem + ".wasm", stem + ".hot.wasm", stem + ".cold.wasm"]) {
     assert.equal(app.wasmHashes[name], createHash("sha256").update(name).digest("hex"));
     assert.equal(app.wasmSizes[name], name.length);
   }
-  writeFileSync(join(dir, "core.cold.wasm"), "next");
+  writeFileSync(join(dir, stem + ".cold.wasm"), "next");
   assert.notEqual(appPackage(dir)?.version, app.version);
-  writeFileSync(join(dir, "core.hot.wasm"), "");
+  writeFileSync(join(dir, stem + ".hot.wasm"), "");
   assert.throws(() => appPackage(dir), /both parts and the original/);
 });
 

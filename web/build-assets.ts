@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
-const WASM_ASSETS = new Set(["stillfail_web.wasm", "core.wasm", "core.hot.wasm", "core.cold.wasm"]);
+const WASM_ASSETS = new Set(["stillfail_web.wasm", "stillfail_web.hot.wasm", "stillfail_web.cold.wasm", "core.wasm", "core.hot.wasm", "core.cold.wasm"]);
 
 export type AppPackage = { version: string; imports: Record<string, string>; wasmHashes: Record<string, string>; wasmSizes: Record<string, number>; coreWordHashes: Record<string, string> };
 
@@ -30,9 +30,11 @@ export function appPackage(dir: string): AppPackage | undefined {
       wasmSizes[name] = bytes.length;
     }
   }
-  if (("core.hot.wasm" in wasmSizes || "core.cold.wasm" in wasmSizes) &&
-      !(wasmSizes["core.hot.wasm"] && wasmSizes["core.cold.wasm"] && wasmSizes["core.wasm"])) {
-    throw new Error("A split core needs both parts and the original core.wasm");
+  for (const name of ["core", "stillfail_web"]) {
+    const hot = name + ".hot.wasm", cold = name + ".cold.wasm";
+    if ((hot in wasmSizes || cold in wasmSizes) && !(wasmSizes[hot] && wasmSizes[cold] && wasmSizes[name + ".wasm"])) {
+      throw new Error(`A split ${name} needs both parts and the original ${name}.wasm`);
+    }
   }
   const version = hash.digest("hex").slice(0, 32);
   // Relative imports do not inherit the query of the module that imports them.

@@ -442,9 +442,9 @@ test("sw.js broadcasts delta progress, aborts on 15s body stall to fail open, an
   assert.equal(deltaAborted, true, "aborting page request must abort in-flight delta fetch");
 });
 
-test("sw.js verifies each core part on cache write and never requests a monolithic delta for it", async () => {
+test("sw.js verifies each split Wasm part on cache write and never requests a monolithic delta for it", async () => {
   const before = Uint8Array.of(1), next = Uint8Array.of(2);
-  for (const name of ["core.hot.wasm", "core.cold.wasm"]) {
+  for (const name of ["core.hot.wasm", "core.cold.wasm", "stillfail_web.hot.wasm", "stillfail_web.cold.wasm"]) {
     const path = "/mbui/" + name;
     const url = "https://app.example" + path;
     const response = (bytes: Uint8Array) => makeBasicResponse(bytes, { headers: { "content-type": "application/wasm" } });

@@ -4,9 +4,10 @@
 // page again, as an app on the home screen has no reload of its own.
 import { productOf } from "../../../client/i18n/brand.ts";
 import { bootText, hasWasmJspi, langFor, type Lang } from "./gpu.ts";
-import { appFile, appWasmHash, coreWasmName } from "../core/wasm-assets.ts";
+import { appFile, appWasmHash, appWasmName, coreWasmName } from "../core/wasm-assets.ts";
 export { appFile, appWasmHash };
 
+export const bootApp = () => appWasmName(hasWasmJspi());
 export const bootCore = () => coreWasmName(hasWasmJspi());
 
 /** How long a load may stall with no progress before the page offers to load it again (index.html's splash waits as long). */
@@ -151,7 +152,7 @@ function offerReload(failed: boolean): void {
 }
 
 function computeProgress(): { ratio: number | null; sumLoaded: number; anyActivity: boolean } {
-  const appSize = appWasmSize("stillfail_web.wasm");
+  const appSize = appWasmSize(bootApp());
   const coreSize = appWasmSize(bootCore());
   const anyActivity = channels.app !== undefined || channels.core !== undefined;
   let sumLoaded = 0;
@@ -333,7 +334,7 @@ export function bootProgress(
       ? total
       : undefined;
   if (effectiveTotal === undefined && source === "stream") {
-    const known = appWasmSize(channel === "core" ? bootCore() : "stillfail_web.wasm");
+    const known = appWasmSize(channel === "core" ? bootCore() : bootApp());
     if (known !== null && known >= loaded) effectiveTotal = known;
   }
   if (prev?.completedDelta && source === "stream") {
@@ -366,7 +367,7 @@ export function bootChannelDone(channel: BootChannel): void {
   const b = boot();
   if (!b || b.hidden) return;
   const prev = channels[channel];
-  const known = appWasmSize(channel === "core" ? bootCore() : "stillfail_web.wasm");
+  const known = appWasmSize(channel === "core" ? bootCore() : bootApp());
   const total = prev?.total ?? known ?? prev?.loaded;
   channels[channel] = {
     loaded: total ?? prev?.loaded ?? 0,
@@ -529,7 +530,8 @@ export function preloadApp(doc = document): void {
     doc.head.appendChild(link);
   }
   try {
-    hint("stillfail_web.wasm", "fetch");
+    // Split downloads own the request, including a cache bypass after a failed digest.
+    if (bootApp() === "stillfail_web.wasm") hint("stillfail_web.wasm", "fetch");
     hint("host.js", "script");
     hint("app.js", "script");
     hint("stillfail_web.mjs");

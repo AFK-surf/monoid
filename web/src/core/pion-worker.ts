@@ -12,8 +12,8 @@ import { loadCoreWords } from "./pion-words.ts";
 import { pionZstd } from "./pion-zstd.ts";
 import { WEB_METER } from "./wasm-sql.ts";
 import { WebStorage } from "./web-idb.ts";
-import { fetchWithProgress, isRetryableBootError, retryBoot, retryUrl, type FetchWithProgressOptions, type RetryBootOptions } from "../app/boot-fetch.ts";
-import { CoreDownloadError, CoreWasmError } from "./core-split.ts";
+import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from "../app/boot-fetch.ts";
+import { loadWasmPart } from "./split-fetch.ts";
 
 export type PickedFileEntry = readonly [number, Blob];
 
@@ -74,40 +74,6 @@ export type LoadPionCoreArtifactsOptions = {
 const CORE_PROGRESS_BYTES = 64 * 1024;
 const CORE_PROGRESS_MS = 150;
 
-// Even a rejected response can live in the HTTP cache for a year. Remember just the
-// failed part across a manual reload. The two keys never grow with the number of builds.
-const CORE_RELOAD = "stillfail-core-reload";
-export async function loadCorePart(url: string, options: FetchWithProgressOptions = {}, retry?: RetryBootOptions) {
-  const part = new URL(url, globalThis.location?.href);
-  const key = part.origin + part.pathname;
-  let reload = true;
-  try {
-    reload = !!await caches.match(key, { cacheName: CORE_RELOAD });
-  } catch { /* No persistent retry marker available. Use the network. */ }
-  if (reload) options = { ...options, init: { ...options.init, cache: "reload" } };
-  const bytes = await retryBoot(async attempt => {
-    const response = await fetchWithProgress(retryUrl(url, attempt), options);
-    return response.arrayBuffer();
-  }, retry).catch(cause => {
-    if (isRetryableBootError(cause)) throw new CoreDownloadError("Core download interrupted", { cause });
-    throw new CoreWasmError("Could not fetch a core module", { cause });
-  });
-  try {
-    // A new build may serve unchanged bytes with no-store. The digest identifies the part.
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
-    if (hash !== part.searchParams.get("h")) throw new Error("Core digest mismatch");
-    const module = await WebAssembly.compile(bytes);
-    if (reload) {
-      try { await (await caches.open(CORE_RELOAD)).delete(key); } catch { /* Optional cache. */ }
-    }
-    return module;
-  } catch (cause) {
-    try { await (await caches.open(CORE_RELOAD)).put(key, new Response(null)); } catch { /* Optional cache. */ }
-    throw new CoreWasmError("Could not load a core module", { cause });
-  }
-}
-
 /** Fetch and compile `core.wasm` plus the Pion runtime module with stall timeouts and transient retries. */
 export async function loadPionCoreArtifacts(
   urls: PionCoreUrls,
@@ -139,7 +105,7 @@ export async function loadPionCoreArtifacts(
   };
 
   return Promise.all([
-    urls.coldUrl ? loadCorePart(urls.wasmUrl, fetchOpts, opts.retry) : retryBoot(async (attempt) => {
+    urls.coldUrl ? loadWasmPart(urls.wasmUrl, fetchOpts, opts.retry) : retryBoot(async (attempt) => {
       const response = await fetchWithProgress(retryUrl(urls.wasmUrl, attempt), fetchOpts);
       const mime = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       const canStream = typeof compileStreaming === "function" && response.body !== null && mime === "application/wasm";
@@ -412,7 +378,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         pushSecure(secureGen, id, 0, "{}");
       },
     };
-  }, error => queueMicrotask(() => fatal(error)), coldUrl ? () => loadCorePart(coldUrl) : undefined);
+  }, error => queueMicrotask(() => fatal(error)), coldUrl ? () => loadWasmPart(coldUrl) : undefined);
 
   owner.bind(() => core.stop(), () => shellShutdown?.());
   const held = await owner.startHeld();

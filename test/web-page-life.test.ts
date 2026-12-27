@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 import { createContext, runInContext } from "node:vm";
-import { bootCore } from "../web/src/app/boot.ts";
+import { bootApp, bootCore } from "../web/src/app/boot.ts";
 import { ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL } from "../web/src/app/client-error.ts";
 import { CoreWorker } from "../web/src/app/core-worker.ts";
 import { DriveHeld, prepareCoreMessage } from "../web/src/app/drive-held.ts";
@@ -45,7 +45,7 @@ function page(heldFile: (id: number) => Blob | null = () => null, beforeStart?: 
   const context = createContext({
     BUILT_AT: 1, BETA: false, Error, URL, navigator: {}, document, Worker, CoreWorker, pageLife,
     addEventListener: window.addEventListener.bind(window), installWebReports() {}, handedOn: () => [],
-    ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL, createHostBackendTracker, bootCore, bootFailed() {},
+    ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL, createHostBackendTracker, bootApp, bootCore, bootFailed() {},
     prepareCoreMessage, queueMicrotask, AbortController, Uint8Array, bootChannelDone: () => events.push("ready"),
     DriveHeld: class extends DriveHeld { override clear() { super.clear(); events.push("clear"); } },
     ScreenPeripherals: class { stop() { events.push("stop"); } fromCore() {} fromApp() {} },

@@ -593,7 +593,7 @@ function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: numb
   let workerReady: (() => void) | undefined;
   let onFirstPresented: (() => void) | undefined;
   const boot = vm.runInNewContext(stripTypeScriptTypes(script), {
-    globalThis: hooks, interLatin: "font", fetchCarried: async () => { await font.promise; return true; }, appFile: (name: string) => name,
+    globalThis: hooks, preparing: undefined, interLatin: "font", fetchCarried: async () => { await font.promise; return true; }, appFile: (name: string) => name,
     waitBounded: waitFont ?? (async (p: Promise<unknown>) => { await p; return true; }),
     thrownText, isNoise, WEB_FATAL, reportClientError: (source: string, message: string) => reports.push([source, message]),
     host: () => ({ requestFrame: () => calls.push("redraw"), post() {} }),
@@ -2150,7 +2150,7 @@ test("WASM SHA-256 hashes flow from appFile/preloadApp into app.js wasmUrl and c
   assert.ok(opts.pdfWorkerUrl.href.endsWith("/pdf_worker.mjs?b=ver42"), opts.pdfWorkerUrl.href);
 
   // core.ts posts warmUrls alongside stillfailBuild to seed first-visit Cache Storage
-  assert.match(CORE_TS, /warmUrls:\s*\[appFile\("stillfail_web\.wasm"\),\s*appFile\(bootCore\(\)\)\]/);
+  assert.match(CORE_TS, /warmUrls:\s*\[appFile\(bootApp\(\)\),\s*appFile\(bootCore\(\)\)\]/);
 
   // First-visit SW registration when controller and reg.active are initially null waits for serviceWorker.ready
   const swStart = CORE_TS.indexOf("void navigator.serviceWorker?.register");
@@ -2160,6 +2160,7 @@ test("WASM SHA-256 hashes flow from appFile/preloadApp into app.js wasmUrl and c
   const ready = Promise.withResolvers<{ active: { postMessage: (m: unknown) => void } }>();
   vm.runInNewContext(stripTypeScriptTypes(CORE_TS.slice(swStart, swEnd)), {
     appVersion: () => "ver42",
+    bootApp: () => "stillfail_web.wasm",
     bootCore: () => "core.wasm",
     appFile: (n: string) => `/mbui/${n}?b=ver42`,
     navigator: {

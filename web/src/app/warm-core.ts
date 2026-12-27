@@ -1,5 +1,5 @@
 // The first frame can just be the shell. Let the app draw its first chat list (or an
-// open chat) before asking the worker to spend bandwidth on the rest of the core.
+// open chat) before spending bandwidth on the deferred modules.
 export function warmAfterView(warm: () => void) {
   let wanted: number | undefined;
   let visible = false, answered = false, scheduled = false;

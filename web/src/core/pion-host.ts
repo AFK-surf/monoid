@@ -2,7 +2,7 @@
 // messages stay in worker.ts. Nothing in this adapter is shared by two owners.
 import { checkShutdown } from "./pion-directory.ts";
 import { pionCapabilities } from "./pion-capabilities.ts";
-import { instantiateSplitCore } from "./core-split.ts";
+import { instantiateSplitWasm } from "./core-split.ts";
 
 type PionRuntime = {
   imports: {
@@ -186,7 +186,7 @@ async function instantiatePionCore(
     }
   }
   const { instance, warm } = loadCold && jspi
-    ? await instantiateSplitCore(module, rt.imports, jspi, loadCold)
+    ? await instantiateSplitWasm(module, rt.imports, jspi, loadCold)
     : { instance: await WebAssembly.instantiate(module, rt.imports), warm: undefined };
   const core = instance.exports as CoreExports;
   rt.bindExports(core);

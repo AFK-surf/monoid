@@ -16,7 +16,7 @@ test("the production packer compresses the app, core and HTML preview assets", a
   const dir = mkdtempSync(join(tmpdir(), "web-brotli-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const core = ["assets/worker-Dh_7sT-2.js", "assets/sqlite3-DAa12a34.wasm", "assets/stillfail_iroh_wasm_bg-Bj3Ezp_1.wasm"];
-  const app = ["mbui/app.js", "mbui/host.js", "mbui/host_webgpu.js", "mbui/stillfail_web.wasm", "mbui/core.wasm", "mbui/core.hot.wasm", "mbui/core.cold.wasm", "mbui/stillfail_web.mjs", "mbui/preview-viz.txt"];
+  const app = ["mbui/app.js", "mbui/host.js", "mbui/host_webgpu.js", "mbui/stillfail_web.wasm", "mbui/stillfail_web.hot.wasm", "mbui/stillfail_web.cold.wasm", "mbui/core.wasm", "mbui/core.hot.wasm", "mbui/core.cold.wasm", "mbui/stillfail_web.mjs", "mbui/preview-viz.txt"];
   const sample = Array.from({ length: 128 }, (_, i) => `export const chunk${i}=${i * i};`).join("\n");
   const write = (name: string) => writeFileSync(join(dir, name), Buffer.from(name + "\n" + sample));
   mkdirSync(join(dir, "assets"));

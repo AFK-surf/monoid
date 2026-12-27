@@ -16,3 +16,8 @@ export function appFile(name: string, version = __APP_VERSION__): string {
 export function coreWasmName(jspi: boolean): "core.hot.wasm" | "core.wasm" {
   return jspi && appWasmHash("core.hot.wasm") && appWasmHash("core.cold.wasm") ? "core.hot.wasm" : "core.wasm";
 }
+
+export function appWasmName(jspi: boolean): "stillfail_web.hot.wasm" | "stillfail_web.wasm" {
+  return jspi && appWasmHash("stillfail_web.hot.wasm") && appWasmHash("stillfail_web.cold.wasm")
+    ? "stillfail_web.hot.wasm" : "stillfail_web.wasm";
+}
