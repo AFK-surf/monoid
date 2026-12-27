@@ -5006,6 +5006,9 @@ test "viewer on the tree, marking: a pinch during spring back stays on the pictu
     (0, 0, 100.0, 422.0, 8.0), (1, 0, 175.0, 422.0, 48.0),
     (1, 0, 250.0, 422.0, 88.0), (2, 0, 250.0, 422.0, 248.0)
   ], Frames::At(every_8(256.0)))
+  let strip = sfbase::pv_strip.way
+  let s = strip.value_at(t.time())
+  if !strip.goes_at(t.time()) || s <= 20.0 || s >= 60.0 { panic("setup: missed the spring") }
   pressed(t, .Button, sf::t("web-main.annotate.image"))
   if !sfbase::marking.on || collections::opt_unwrap(sfbase::viewer.get()).serial != a.serial {
     panic("setup: not marking the original picture")
@@ -5015,8 +5018,8 @@ test "viewer on the tree, marking: a pinch during spring back stays on the pictu
     (1, 1, 95.0, 422.0, 48.0), (1, 0, 295.0, 422.0, 72.0),
     (2, 1, 95.0, 422.0, 88.0), (1, 0, 290.0, 422.0, 104.0)
   ], Frames::At(every_8(112.0)))
-  if !a.pinched || !a.held || !a.at_right || a.strip_down <= 20.0 || a.strip_down >= 60.0 {
-    panic("setup: missed the spring or the remaining finger")
+  if !a.pinched || !a.held || !a.at_right || a.strip_down != 0.0 {
+    panic("expected the remaining finger on the settled picture")
   }
   let (x, _, w, _) = collections::opt_unwrap(a.zoom.rect_at(t.time()))
   if !a.zoom.zoomed_at(t.time()) || x + w < a.zoom.bw + 60.0 {
@@ -5035,4 +5038,81 @@ test "viewer on the tree, marking: a pinch during spring back stays on the pictu
   if end_view.serial != a.serial || end_view.file.name != a.file.name || !sfbase::marking.on {
     panic("start=\{a.serial} " + a.file.name + " end=\{end_view.serial} " + end_view.file.name + " marking=\{sfbase::marking.on}")
   }
+}
+
+///|
+/// Start marking while the second picture slides in. Pan past its left edge after a pinch.
+/// Pinch again, then lift both fingers or cancel both touches.
+fn mark_sliding_picture(end_phase : Int) -> Unit {
+  let t = preview_tester("step", platform=1)
+  let first = collections::opt_unwrap(sfbase::viewer.get())
+  let strip = sfbase::pv_strip.way
+  told_by(t, t.time(), [
+    (0, 0, 300.0, 422.0, 8.0), (1, 0, 245.0, 422.0, 48.0),
+    (1, 0, 190.0, 422.0, 96.0), (2, 0, 190.0, 422.0, 240.0)
+  ], Frames::At(every_8(272.0)))
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let slide = strip.value_at(t.time())
+  if first.file.name != "界面草图.png" || v.file.name != "第二版.png" || !strip.goes_at(t.time()) || slide <= v.zoom.bw / 2.0 {
+    panic("setup: expected the second picture to be sliding in, offset=\{slide}")
+  }
+  pressed(t, .Button, sf::t("web-main.annotate.image"))
+  let m = sfbase::marking
+  if !m.on { panic("setup: not marking") }
+  told_by(t, t.time(), [
+    (0, 0, 60.0, 422.0, 8.0), (0, 1, 180.0, 422.0, 24.0),
+    (1, 1, 252.0, 422.0, 64.0), (2, 1, 252.0, 422.0, 80.0),
+    (1, 0, 70.0, 422.0, 96.0), (1, 0, 170.0, 422.0, 136.0),
+    (1, 0, 270.0, 422.0, 176.0)
+  ], Frames::At(every_8(184.0)))
+  if !v.pinched || !v.held || !v.at_left || !v.zoom.zoomed_at(t.time()) || (!v.swiping && v.past_x <= 0.0) {
+    panic("setup: missed the edge after the pinch")
+  }
+  told_by(t, t.time(), [
+    (0, 1, 150.0, 422.0, 8.0), (1, 1, 140.0, 422.0, 32.0),
+    (end_phase, 1, 140.0, 422.0, 48.0), (end_phase, 0, 270.0, 422.0, 64.0)
+  ], Frames::At(every_8(72.0)))
+  t.run_for(strip_rest(t) + ui::move_most_ms)
+  let offset = strip.value_at(t.time())
+  pressed(t, .Button, sfbase::pv("android-chat.marks.tool.pen"))
+  told_by(t, t.time(), [
+    (0, 0, 160.0, 402.0, 8.0), (1, 0, 200.0, 422.0, 24.0),
+    (2, 0, 240.0, 442.0, 40.0)
+  ], Frames::At(every_8(48.0)))
+  // Compare the first point of the stroke with its position on the picture that the viewer drew.
+  let aligned = fn() {
+    t.draw()
+    let pics = drawn_of(t, "mem:preview/" + v.id())
+    if pics.length() != 1 || m.shapes.length() != 1 { panic("expected one picture and one stroke") }
+    let (x, y, w, _) = pics[0]
+    let pts = m.shapes[0].pts
+    let k = w / v.zoom.nw
+    let lines = collections::arr_filter(t.drawn_lines(), fn(l) { l.5 == m.color })
+    if lines.is_empty() { panic("no ink drawn") }
+    let line = lines[0]
+    (line.0 - (x + pts[0] * k)).abs() < 0.5 && (line.1 - (y + pts[1] * k)).abs() < 0.5
+  }
+  let drawn = aligned()
+  pressed(t, .Button, sfbase::pv("android-chat.marks.undo"))
+  if marked_lines(t) != 0 || !m.shapes.is_empty() { panic("undo left a stroke") }
+  pressed(t, .Button, sfbase::pv("android-chat.marks.redo"))
+  let redone = aligned()
+  pressed(t, .Button, sfbase::pv("common.cancel"))
+  if m.on || collections::opt_unwrap(sfbase::viewer.get()).file.name != v.file.name { panic("expected the second picture after cancel") }
+  t.tap(190.0, 422.0)
+  t.run_for(strip_rest(t) + ui::move_most_ms)
+  let last = collections::opt_unwrap(sfbase::viewer.get())
+  if offset != 0.0 || !drawn || !redone || last.file.name != v.file.name || last.serial != v.serial {
+    panic("offset=\{offset} drawn=\{drawn} redone=\{redone} " + first.file.name + " -> " + v.file.name + " -> " + last.file.name)
+  }
+}
+
+///|
+test "viewer on the tree, marking: ink stays on the sliding picture after a second pinch" {
+  mark_sliding_picture(2)
+}
+
+///|
+test "viewer on the tree, marking: ink stays on the sliding picture after cancelling a second pinch" {
+  mark_sliding_picture(3)
 }

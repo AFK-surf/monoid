@@ -329,7 +329,15 @@ pub fn marks_start() -> Unit {
   marks_leave()
   marking.on = true
   match viewer.untracked() {
-    Some(v) => v.request_whole()
+    Some(v) => {
+      // A swipe can still be in motion. The marks use the picture's position without the strip offset.
+      pv_strip.way.put(0.0, loc="src/sfbase/viewer_marks.pion@stillfail")
+      pv_strip.leaving = Option::None
+      pv_strip.wheel.reset()
+      v.swiping = false
+      v.strip_down = 0.0
+      v.request_whole()
+    }
     Option::None => ()
   }
   marks_changed()
