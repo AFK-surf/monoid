@@ -141,6 +141,35 @@ fn check_heartbeat_timeout(
   false
 }
 
+fn front_missed(
+  w : World,
+  s : State,
+  read_clocks : (World) -> Clocks,
+  diagnose_fn : (World, Int) -> String,
+  reap_fn : (Int) -> Int,
+  on_exit : (World, State, Int64) -> Unit,
+  on_hung : (World, State, String) -> Unit
+) -> Unit {
+  let f = s.front
+  f.misses = f.misses + 1
+  if f.misses < 3 { return }
+  let before = read_clocks(w)
+  let diag = diagnose_fn(w, f.id)
+  let status = reap_fn(f.id)
+  let after = read_clocks(w)
+  if status >= 0 {
+    on_exit(w, s, after.mono)
+    return
+  }
+  if sleep_wake(after.wall - before.wall, after.up - before.up) {
+    f.misses = 0
+    f.due = next_probe_at(s, after.mono)
+    return
+  }
+  on_hung(w, s, diag)
+  f.due = never
+}
+
 fn tick(w : World, s : State, a : Child, t : Int64, buf : ReadBuf) -> Unit {
   if a.id <= 1 { return }
   let status = unsafe { reap(a.id) }
@@ -209,12 +238,12 @@ fn catch_up(s : State, at : Clocks, late : Int64) -> Unit {
 fn apply_poll_wake(s : State, t : Int64, wall_delta : Int64, up_delta : Int64, mono_delta : Int64, planned : Int64) -> Unit {
   put_off(s, t - mono_delta, mono_delta - up_delta)
   if sleep_wake(wall_delta, up_delta) {
-    s.mesh_since = never
     extend_sleep(s.current, t, s.times.heartbeat)
   } else if wake(wall_delta, mono_delta, planned) {
-    s.mesh_since = never
     extend(s.current, t, s.times.heartbeat)
-  }
+  } else { return }
+  s.mesh_since = never
+  extend_front_wake(s, t)
 }
 
 fn poll_until(w : World, s : State) -> Unit {

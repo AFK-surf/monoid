@@ -154,9 +154,7 @@ fn start_front(w : World, s : State) -> Unit {
   }
 }
 
-fn next_probe(s : State) -> Int64 {
-  if s.times.front_probe == 0L { never } else { unsafe { now() } + s.times.front_probe }
-}
+fn next_probe(s : State) -> Int64 { next_probe_at(s, unsafe { now() }) }
 
 fn close_front(s : State, ended : Bool) -> Unit {
   let f = s.front
@@ -166,6 +164,16 @@ fn close_front(s : State, ended : Bool) -> Unit {
     forget(s.c.run + "front.pid")
   }
   s.front = absent(never)
+}
+
+fn front_ended(w : World, s : State, t : Int64) -> Unit {
+  let f = s.front
+  close_front(s, true)
+  if f.started == never || t >= f.started + s.times.front { start_front(w, s) } else {
+    io_eprintln(w, "the front ended as it started, not started again")
+    if s.times.front_retry > 0L { s.front.due = t + s.times.front_retry }
+  }
+  if s.front.id == 0 && s.current.linked { s.switch = true }
 }
 
 fn front_tick(w : World, s : State, t : Int64) -> Unit {
@@ -182,12 +190,7 @@ fn front_tick(w : World, s : State, t : Int64) -> Unit {
     return
   }
   if (unsafe { reap(f.id) }) >= 0 {
-    close_front(s, true)
-    if f.started == never || t >= f.started + s.times.front { start_front(w, s) } else {
-      io_eprintln(w, "the front ended as it started, not started again")
-      if s.times.front_retry > 0L { s.front.due = t + s.times.front_retry }
-    }
-    if s.front.id == 0 && s.current.linked { s.switch = true }
+    front_ended(w, s, t)
     return
   }
   let mut ok = false
@@ -208,7 +211,7 @@ fn front_tick(w : World, s : State, t : Int64) -> Unit {
       f.connection = child(0, fd, empty_engine(), 0L, never)
       f.connection.outgoing = "{\"id\":1,\"op\":\"relayStatus\"}\n"
       flush(f.connection)
-      f.due = t + 5000L
+      f.due = t + front_reply_ms
       return
     }
   } else { return }
@@ -217,13 +220,19 @@ fn front_tick(w : World, s : State, t : Int64) -> Unit {
     f.misses = 0
     s.retries = 0
   } else {
-    f.misses = f.misses + 1
-    if f.misses >= 3 {
-      io_eprintln(w, "the front did not answer three times, killed as hung")
-      event(w, s, "front_hung_killed", diagnosis(w, f.id))
-      let _ = unsafe { terminate(f.id, 0) }
-      f.due = never
-    }
+    front_missed(
+      w,
+      s,
+      clocks,
+      diagnosis,
+      fn(id : Int) -> Int { unsafe { reap(id) } },
+      front_ended,
+      fn(w2 : World, s2 : State, diag : String) -> Unit {
+        io_eprintln(w2, "the front did not answer three times, killed as hung")
+        event(w2, s2, "front_hung_killed", diag)
+        let _ = unsafe { terminate(s2.front.id, 0) }
+      }
+    )
   }
 }
 
