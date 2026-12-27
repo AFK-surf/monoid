@@ -8,9 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { NO_STATION, mbStationBinary } from "./mb-harness.ts";
+import { givenElsewhere } from "./prereq.ts";
 
 const bin = mbStationBinary();
-const skip = bin === null ? NO_STATION : false;
+const skip = givenElsewhere(bin, NO_STATION);
 
 let root = "";
 let pool = "";
