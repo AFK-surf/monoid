@@ -1187,7 +1187,7 @@ fn Viewer::one_finger_at(self : Viewer, d : view::Drag, has_before : Bool, has_a
       (has_before || has_after) &&
       !v.pinched {
         v.swiping = true
-        pv_strip.leaving = Option::None
+        clear_strip_leaving()
         dx = x - v.down_x
       }
       if v.swiping {
@@ -1544,7 +1544,7 @@ fn Viewer::wheel_page(self : Viewer, canvas : view::View, src : Source, w : view
     sw.strip_down = pv_strip.way.value_at(w.at)
     sw.speed.reset()
     sw.speed.add(w.at, 0.0, 0.0)
-    pv_strip.leaving = Option::None
+    clear_strip_leaving()
   }
   sw.last_at = w.at
   sw.last_momentum = is_mom

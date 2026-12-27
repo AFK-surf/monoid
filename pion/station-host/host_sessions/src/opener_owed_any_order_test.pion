@@ -1,0 +1,290 @@
+// What a chat's leader is owed (opener_owed.pion) as both move from station to station in any order, each by the hand-over's own
+// steps: the rows of the chat that a station gathers say who leads it and where, and an old one of them costs nothing.
+import "base_codec"
+import "host_mesh"
+import "job_runs"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let OV_ROUNDS : Int = 41
+
+// Chat `c` on the first of three, its leader `p` on the second.
+fn ov_three(w : World) -> (OoStation, OoStation, OoStation) {
+  let (st0, st1, st2) = om_three(w)
+  jno_must_run(st2.db, "DELETE FROM sessions WHERE key='p'", [])
+  (st0, st1, st2)
+}
+
+fn ov_shown(at : OoStation, key : String) -> Unit {
+  jno_must_run(at.db, "DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(key)])
+  jno_must_run(at.db, "UPDATE sessions SET ws=?2,running=0,archived_at=NULL WHERE key=?1", [base_codec::json_str(key), base_codec::json_str(OO_WS)])
+  debug_assert(at.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::opened_chats_here(t, key) }).is_ok(), "shown " + key)
+  at.owner.notices.look = true
+}
+
+// Chat `key`, `c` or its leader, goes from `from` to `to`.
+fn ov_move(from : OoStation, to : OoStation, key : String) -> Unit {
+  if to.db.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(key)]) is Ok(None) { to.chat(key) }
+  let rows = match from.db.all("SELECT * FROM opened_chats WHERE (child_station='' AND child=?1) OR (parent_station='' AND parent=?1)", [base_codec::json_str(key)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  debug_assert(to.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for r in rows { let _ = handoff_chat_put_opened(t, key, handoff_row_to_json(r), from.name, to.name, "")? }
+    Ok(())
+  }).is_ok(), "goes " + key)
+  ov_shown(to, key)
+  jno_must_run(from.db, "DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(key)])
+  from.went(key, to.name)
+}
+
+// The next ask of `from` is taken by whom it is for, its answer yet to come. False: none.
+fn ov_ask(from : OoStation, all : Array[OoStation]) -> Bool {
+  while from.plane.input.try_recv() is Ok(Some(msg)) {
+    if msg is host_mesh::PlaneMessage::Ask(_, peer, raw, _, _, reply) {
+      let ask = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+      for to in all {
+        if to.name != peer { continue }
+        let said = if field(ask, "method") == "session.notice" { peer_notice(to.remote, to.remote.cloud_state(), OO_WS, from.name, ask) } else {
+          peer_owed_at(to.db, to.remote.cloud_state(), OO_WS, ask, fn(p : String, t : String, o : OwedToOpener) -> Unit { to.remote.notify_owed(p, t, o, false) })
+        }
+        match said { Ok(j) => reply.tell(Ok(host_mesh::PeerAnswer::of(j, None))); Err(e) => oo_refused(from, reply.token, e.message) }
+        return true
+      }
+      panic("asked " + peer)
+    }
+  }
+  false
+}
+
+// The rows of `c` at `at`: where it is, its leader, and where that is.
+fn ov_rows(at : OoStation) -> String {
+  ot_said(at.db, "SELECT group_concat(child_station||':'||parent||'@'||parent_station) AS said FROM (SELECT * FROM opened_chats WHERE child='c' ORDER BY child_station)")
+}
+
+test "opener_owed: of a leader's rows of a chat the one that says it leads counts, wherever it stands" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  jno_must_run(a.db, "UPDATE opened_chats SET led=0, created_at=100 WHERE child_station='st-a'", [])
+  a.opened("st-x", "c", "", "p")
+  jno_must_run(a.db, "UPDATE opened_chats SET led=NULL, created_at=200 WHERE child_station='st-x'", [])
+  a.opened("st-y", "c", "", "p")
+  jno_must_run(a.db, "UPDATE opened_chats SET led=1, created_at=300 WHERE child_station='st-y'", [])
+  let ask_cf = base_codec::json_obj([
+    ("session", base_codec::json_str("c")), ("to", base_codec::json_str("p")),
+    ("id", base_codec::json_str("cf1:compact_failed")),
+    ("state", base_codec::json_str(OPENER_COMPACT_FAILED)), ("words", base_codec::json_str("oom")),
+  ])
+  let ans_cf = match peer_notice(a.remote, a.remote.cloud_state(), OO_WS, c.name, ask_cf) { Ok(j) => j; Err(e) => panic(e.message) }
+  debug_assert(prop(ans_cf, "told") is Bool(true) && a.heard("p").length() == 1, "a compaction that failed: " + base_codec::json_stringify(ans_cf))
+  let ask_done = base_codec::json_obj([
+    ("session", base_codec::json_str("c")), ("to", base_codec::json_str("p")),
+    ("id", base_codec::json_str("t9:all_done")),
+    ("state", base_codec::json_str("all_done")), ("words", base_codec::json_str("done")),
+  ])
+  let ans_done = match peer_notice(a.remote, a.remote.cloud_state(), OO_WS, c.name, ask_done) { Ok(j) => j; Err(e) => panic(e.message) }
+  debug_assert(prop(ans_done, "told") is Bool(true) && a.heard("p").length() == 2 && !a.heard("p")[1].contains("The chat you opened"), "as one it leads: " + a.heard("p").join("|"))
+  let ask_owed_cf = base_codec::json_obj([
+    ("session", base_codec::json_str("c")), ("to", base_codec::json_str("p")),
+    ("id", base_codec::json_str("cf2:compact_failed")),
+    ("state", base_codec::json_str(OPENER_COMPACT_FAILED)), ("words", base_codec::json_str("oom2")),
+  ])
+  let ans_owed_cf = a.asked(ask_owed_cf)
+  debug_assert(prop(ans_owed_cf, "told") is Bool(true) && a.heard("p").length() == 3, "told on: " + base_codec::json_stringify(ans_owed_cf))
+  for s in [a, c, g] { s.close() }
+}
+
+test "opener_owed: a leader that let go of a chat elsewhere is owed nothing of it as it comes back" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a) == 1 && a.stage("t1:all_done") == "owed", "taken")
+  ov_move(a, g, "p")
+  while a.plane.input.try_recv() is Ok(Some(_)) {}
+  a.remote.opener_asks.clear()
+  jno_must_run(g.db, "UPDATE opened_chats SET led=0 WHERE parent='p' AND child='c'", [])
+  ov_move(g, a, "p")
+  debug_assert(a.stage("t1:all_done") == "read", "let go of: " + a.stage("t1:all_done"))
+  a.looks()
+  debug_assert(a.heard("p").length() == 0, "told all the same: " + a.heard("p").join("|"))
+  for s in [a, c, g] { s.close() }
+}
+
+test "opener_owed: a chat that another leads since comes to the station of the leader before, which is owed no more of it" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a) == 1 && a.stage("t1:all_done") == "owed", "taken")
+  a.owner.notices.pending.clear()
+  c.chat("q")
+  jno_must_run(c.db, "UPDATE opened_chats SET parent='q', parent_station='', led=1 WHERE child_station='' AND child='c'", [])
+  ov_move(c, a, "c")
+  debug_assert(a.stage("t1:all_done") == "read" && ov_rows(a) == ":q@st-a", "led by another: " + a.stage("t1:all_done") + ov_rows(a))
+  a.looks()
+  debug_assert(a.heard("p").length() == 0, "told all the same: " + a.heard("p").join("|"))
+  for s in [a, c, g] { s.close() }
+}
+
+test "opener_owed: a leader that comes to a chat another leads since brings no old row of it" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  ov_move(a, g, "p")
+  c.chat("q")
+  jno_must_run(c.db, "UPDATE opened_chats SET parent='q', parent_station='', led=1 WHERE child_station='' AND child='c'", [])
+  ov_move(c, a, "c")
+  // (`g` was not told that the chat went on, so what the leader has of it names the station before)
+  ov_move(g, a, "p")
+  debug_assert(ov_rows(a) == ":q@st-a", "its own row alone: " + ov_rows(a))
+  for s in [a, c, g] { s.close() }
+}
+
+test "opener_owed: a leader is asked for where it went from here, not where its chat last knew it" (w : World) {
+  station_sys::set_world(w)
+  let (st0, st1, st2) = ov_three(w)
+  st0.ends("c", "t1", told=false)
+  ov_move(st1, st0, "p")
+  ov_move(st0, st1, "c")
+  ov_move(st0, st2, "p")
+  while st0.plane.input.try_recv() is Ok(Some(_)) {}
+  st0.remote.opener_asks.clear()
+  // (the row as a station from before left it)
+  jno_must_run(st0.db, "UPDATE opened_chats SET parent_station='st-b'", [])
+  st0.looks()
+  let asked = oo_carry_any(st0, [st1, st2])
+  debug_assert(asked == 1 && st0.stage("t1:all_done") == "passed" && st2.heard("p").length() == 1, "asked " + asked.to_string() + ": " + st0.stage("t1:all_done") + st2.owes())
+  for s in [st0, st1, st2] { s.close() }
+}
+
+test "opener_owed: a chat that comes to where its leader is by now names it here, and what others owe it is told" (w : World) {
+  station_sys::set_world(w)
+  // (`before`: the row that came is as a station from before left it)
+  for before in [false, true] {
+    let (st0, st1, st2) = ov_three(w)
+    ov_move(st1, st2, "p")
+    st0.ends("c", "t1")
+    debug_assert(oo_carry_any(st0, [st1, st2]) == 2 && st2.stage("t1:all_done") == "owed", "at the leader")
+    ov_move(st0, st1, "c")
+    ov_move(st2, st0, "p")
+    ov_move(st1, st0, "c")
+    debug_assert(ov_rows(st0) == ":p@", "one row, all here: " + ov_rows(st0))
+    if before { jno_must_run(st0.db, "UPDATE opened_chats SET parent_station='st-b'", []) }
+    st2.looks()
+    debug_assert(oo_carry_any(st2, [st0, st1]) == 1 && st0.owes() == "c:t1:all_done" && st0.heard("p").length() == 1, before.to_string() + ", told: " + st0.owes())
+    st0.turn_reads("p1")
+    on_none([st0, st1, st2], before.to_string())
+  }
+}
+
+test "opener_owed: a leader said to have come here that is archived here, or went on, is not asked for without end" (w : World) {
+  station_sys::set_world(w)
+  for gone in ["archived", "went on", "on its way"] {
+    let (st0, st1, st2) = ov_three(w)
+    st0.ends("c", "t1", told=false)
+    ov_move(st0, st2, "c")
+    st0.looks()
+    // `st1` is asked as the leader leaves it for here.
+    st0.chat("p")
+    jno_must_run(st0.db, "UPDATE sessions SET running=0" + (if gone == "archived" { ",archived_at=5" } else { ",ws='coming:ws-1'" }) + " WHERE key='p'", [])
+    if gone == "went on" { st0.went("p", "st-d") }
+    st1.went("p", "st-a")
+    if gone == "went on" {
+      st2.chat("p")
+      jno_must_run(st2.db, "UPDATE sessions SET running=0 WHERE key='p'", [])
+    }
+    let asked = oo_carry_any(st0, [st1, st2])
+    let want = match gone { "archived" => "read"; "went on" => "passed"; _ => "owed" }
+    debug_assert(st0.stage("t1:all_done") == want && asked == (if gone == "went on" { 2 } else { 1 }), gone + ": " + st0.stage("t1:all_done") + " " + asked.to_string())
+    debug_assert(st2.heard("p").length() == (if gone == "went on" { 1 } else { 0 }), gone)
+    if gone == "on its way" {
+      debug_assert(st0.remote.opener_asks.get("p\nc") is Some(k) && k.tries == 1, "asked again later")
+      ov_shown(st0, "p")
+      st0.remote.opener_asks_tick(0L, peer="st-b")
+      debug_assert(oo_carry_any(st0, [st1, st2]) == 0 && st0.heard("p").length() == 1, "told here")
+    }
+    for s in [st0, st1, st2] { s.close() }
+  }
+}
+
+test "opener_owed: a chat here whose leader is said to have come, and went on since, is told where it went" (w : World) {
+  station_sys::set_world(w)
+  let (st0, st1, st2) = ov_three(w)
+  st0.ends("c", "t1")
+  ov_move(st1, st0, "p")
+  ov_move(st0, st2, "p")
+  jno_must_run(st0.db, "UPDATE opened_chats SET parent_station='st-b'", [])
+  let _ = oo_carry_any(st0, [st1, st2])
+  debug_assert(st0.stage("t1:all_done") == "owed", "not given up: " + st0.stage("t1:all_done"))
+  st0.remote.opener_asks_tick(0L, peer="st-b")
+  debug_assert(oo_carry_any(st0, [st1, st2]) == 1 && st0.stage("t1:all_done") == "passed" && st2.heard("p").length() == 1, "told there: " + st0.stage("t1:all_done"))
+  st2.turn_reads("p1")
+  on_none([st0, st1, st2], "once")
+}
+
+test "opener_owed: one that comes for a leader gone from here meanwhile stays owed" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  let owes = OwedToOpener::{ child: "c", parent: "p", owed: job_runs::opener_owed_json("t1:all_done", "all_done", "words of t1", 1L) }
+  debug_assert(job_runs::opener_owed_put(job_runs::RunsDb::of(a.db), "p", "c", owes.owed) is Ok(true), "taken")
+  a.went("p", g.name)
+  a.remote.notify_owed("p", "said", owes, false)
+  debug_assert(a.stage("t1:all_done") == "owed", "let go of: " + a.stage("t1:all_done"))
+  for s in [a, c, g] { s.close() }
+}
+
+test "opener_owed: a leader told of no chat it let go of, nor of a compaction in one it only opened, once that is elsewhere" (w : World) {
+  station_sys::set_world(w)
+  for led in ["1", "NULL", "0"] {
+    let (c, a, g) = on_three(w)
+    debug_assert(oo_carry(c, a) == 1, "taken")
+    a.owner.notices.pending.clear()
+    let on = job_runs::RunsDb::of(a.db)
+    debug_assert(job_runs::opener_owed_put(on, "p", "c", job_runs::opener_owed_json("t2:compact_failed", OPENER_COMPACT_FAILED, "full", 2L)) is Ok(true), "one more")
+    // (put as rows that come are, which no trigger sees)
+    jno_must_run(a.db, "INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES('st-a','c','','p','c','Led chat','',500," + led + ")", [])
+    a.looks()
+    let want = match led { "1" => "owed,owed"; "NULL" => "owed,read"; _ => "read,read" }
+    debug_assert(a.stage("t1:all_done") + "," + a.stage("t2:compact_failed") == want, led + ": " + a.stage("t1:all_done") + "," + a.stage("t2:compact_failed"))
+    for s in [a, c, g] { s.close() }
+  }
+}
+
+// Whatever order the chat and its leader move in, asks and answers come in and the leader reads in, on three stations.
+test "opener_owed: moves in any order lose nothing and say nothing twice" (w : World) {
+  station_sys::set_world(w)
+  for seed in 1..<OV_ROUNDS {
+    let mut dice = seed.to_int64() * 2654435761L % 2147483647L
+    let next = fn(n : Int) -> Int { dice = dice * 48271L % 2147483647L; (dice / 7L % n.to_int64()).to_int() }
+    let (st0, st1, st2) = ov_three(w)
+    let all = [st0, st1, st2]
+    let mut c = 0
+    let mut p = 1
+    let mut read = 0
+    let mut turn = 0
+    let trace : Array[String] = []
+    let reads = fn() -> Unit {
+      let n = all[p].heard("p").length()
+      if n > 0 { read += n; turn += 1; all[p].turn_reads("r" + turn.to_string()); all[p].owner.notices.pending.clear() }
+    }
+    st0.ends("c", "t1", told=false)
+    for _ in 0..<26 {
+      let at = next(3)
+      match next(8) {
+        0 | 1 => { let to = (p + 1 + next(2)) % 3; trace.push("p" + to.to_string()); ov_move(all[p], all[to], "p"); p = to }
+        2 | 3 => { let to = (c + 1 + next(2)) % 3; trace.push("c" + to.to_string()); ov_move(all[c], all[to], "c"); c = to }
+        4 => { trace.push("look" + at.to_string()); all[at].looks() }
+        5 => { trace.push("ask" + at.to_string()); let _ = ov_ask(all[at], all) }
+        6 => { trace.push("answer" + at.to_string()); oo_answers(all[at]) }
+        _ => { trace.push("read"); reads() }
+      }
+    }
+    for _ in 0..<12 {
+      for s in all {
+        for key in s.remote.opener_asks.keys() { let a = s.remote.opener_asks[key]; if a.due >= 0L { a.due = 0L } }
+        s.remote.opener_asks_tick(0L)
+        s.looks()
+        while ov_ask(s, all) { () }
+        oo_answers(s)
+      }
+      reads()
+    }
+    let owed = st0.owes() + st1.owes() + st2.owes()
+    debug_assert(read == 1 && owed == "", "seed " + seed.to_string() + ": read " + read.to_string() + ", owed " + owed + ": " + trace.join(" "))
+    for s in all { s.close() }
+  }
+}

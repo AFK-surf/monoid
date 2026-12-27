@@ -285,6 +285,7 @@ test "a copy serves its host's model on the first POST /sessions before or after
     if !request_first { open() }
     unwire_failover_profile_hooks(owner, door)
     engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
 }
 

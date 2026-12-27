@@ -131,7 +131,7 @@ test "parity(handover-recovery): settle_for_handover preserves aborted non-input
     true,
     3000L,
     fn(key : String, _turn : String, _tid : Int64) -> Unit {
-      let (words, _) = auto_resume_prompt_for(db, next_owner, key)
+      let (words, _) = match auto_resume_prompt_for(db, next_owner, key) { Some(p) => p; None => panic("not now") }
       resumed.push((key, words))
     },
     fn(key : String, _turn : String) -> Unit { ended_manual.push(key) },
@@ -335,7 +335,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
     true,
     3000L,
     fn(key : String, turn : String, _tid : Int64) -> Unit {
-      let (words, _) = auto_resume_prompt_for(db, next_owner, key)
+      let (words, _) = match auto_resume_prompt_for(db, next_owner, key) { Some(p) => p; None => panic("not now") }
       resumed.push((key, turn, words))
     },
     fn(key : String, _turn : String) -> Unit { ended_manual.push(key) },

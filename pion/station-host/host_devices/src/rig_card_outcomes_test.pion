@@ -1,5 +1,5 @@
 import "rig_use_proto"
-import "sqlite_ffi"
+import "sql_db"
 import "station_rig"
 import "station_sys"
 
@@ -26,8 +26,12 @@ let RCO_DDL : String =
 "CREATE TRIGGER refuse_card BEFORE INSERT ON entries WHEN NEW.card IS NOT NULL AND EXISTS (SELECT 1 FROM refusals) BEGIN DELETE FROM refusals WHERE rowid = (SELECT MIN(rowid) FROM refusals); SELECT RAISE(FAIL, 'the card refused'); END;"
 
 fn rco_count(store : DevicesStore, sql : String) -> Int64 {
-  match store.db.prepare(sql) {
-    Ok(s) => { let n = if s.step() == sqlite_ffi::SQLITE_ROW { s.column_int64(0) } else { -1L }; let _ = s.finalize(); n }
+  let mut n = -1L
+  match store.db.each_row_while(sql, [], fn(row : sql_db::RowCursor) -> Bool {
+    n = row.raw_i64(0)
+    false
+  }) {
+    Ok(_) => n
     Err(e) => panic(e.message)
   }
 }

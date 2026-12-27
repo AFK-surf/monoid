@@ -597,3 +597,35 @@ test "monoid-runtime-v1 direct protocol: pp_acp, fm_profile_view, and fm_profile
     Err(_) => panic("fm_profile_begin failed for stdio direct v1")
   }
 }
+
+test "an ACP command that may be left out is left out by nothing alone: line breaks in its field are refused, never submitted as none" {
+  let rt = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.dual-runtime")),
+    ("name", base_codec::json_str("Dual Runtime")),
+    ("transports", ch_str_arr(["stdio", "http_sse"])),
+    ("framing", base_codec::json_str("sse")),
+    ("capabilities", ch_str_arr(["cancel", "steer"])),
+  ])
+  let ov = base_codec::json_obj([
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
+    ("canManageAcp", base_codec::json_bool(true)),
+    ("runtimePlugins", base_codec::json_arr([rt])),
+  ])
+  for direct in [false, true] {
+    for cmd in ["", "sample", "\n", "\r\n", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}", "\u{0}"] {
+      let d = fm_profile_new()
+      let provider = if direct { "acp-custom" } else { "runtime-plugin:dev.example.dual-runtime" }
+      let _ = fm_profile_edit(d, ov, base_codec::json_obj([("provider", base_codec::json_str(provider))]), "en")
+      if direct {
+        let _ = fm_profile_edit(d, ov, base_codec::json_obj([
+          ("protocol", base_codec::json_str("monoid-runtime-v1")),
+          ("acpConfig", base_codec::json_str("endpoint=https://direct.example.com/v1/stream")),
+        ]), "en")
+      }
+      let _ = fm_profile_edit(d, ov, base_codec::json_obj([("acpCommand", base_codec::json_str(cmd))]), "en")
+      let taken = cmd == "" || cmd == "sample"
+      acp_must(fm_profile_view(d, ov, true, "en").can_submit == taken, "an optional command: can_submit")
+      acp_must((fm_profile_begin(d, ov, "en") is Ok(_)) == taken, "an optional command: begin")
+    }
+  }
+}

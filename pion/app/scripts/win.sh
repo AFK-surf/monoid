@@ -74,7 +74,7 @@ app_dlls() {
   echo stillfail_shell.dll
   echo ghostty-vt.dll
 }
-# bundled pinned Skydive helper (v0.1.0, win32-x64 only) placed anonymously beside the app exe
+# bundled pinned Skydive helper (v0.2.4, win32-x64 only) placed anonymously beside the app exe
 skydive_fetch_into() {
   local dest=$1
   [ "${STILLFAIL_NO_SKYDIVE:-}" != 1 ] || return 0
@@ -232,7 +232,6 @@ put() {
   skydive_fetch_into "$dir" || return 1
   local check_files=("$dir/stillfail.exe" "$dir/stillfail_shell.dll" "$dir/ghostty-vt.dll")
   [ ! -f "$dir/SkydiveHost.exe" ] || check_files+=("$dir/SkydiveHost.exe")
-  [ ! -f "$dir/skydive_rtc.dll" ] || check_files+=("$dir/skydive_rtc.dll")
   sh "$AD/check-zero-hermes.sh" windows "$dir" "${check_files[@]}" || return 1
   ls -la "$dir"
 }
@@ -513,8 +512,9 @@ RC
   cp "$bare" "$out/setup-bare.exe"
   cp "$built/stillfail.exe" "$out/files/$exe.exe"
   cp "${dlls[@]}" "$out/files/"
-  if [ -f "$built/SkydiveHost.exe" ] && [ -f "$built/skydive_rtc.dll" ]; then
-    cp "$built/SkydiveHost.exe" "$built/skydive_rtc.dll" "$out/files/"
+  if [ -f "$built/SkydiveHost.exe" ]; then
+    cp "$built/SkydiveHost.exe" "$out/files/"
+    [ ! -f "$built/THIRD_PARTY_NOTICES" ] || cp "$built/THIRD_PARTY_NOTICES" "$out/files/"
   fi
   # (every program and library it packs: the app, its launcher, its updater, the shell, ghostty-vt.dll, and optional Skydive helper)
   sh "$AD/check-zero-hermes.sh" windows "$out/files" "$out/files/"*.exe "$out/files/"*.dll || return 1
@@ -522,7 +522,6 @@ RC
   win_sign_pe "$out/files/_launcher_stub.exe" || return 1
   win_sign_pe "$out/files/stillfail-updater.exe" || return 1
   [ ! -f "$out/files/SkydiveHost.exe" ] || win_sign_pe "$out/files/SkydiveHost.exe" || return 1
-  [ ! -f "$out/files/skydive_rtc.dll" ] || win_sign_pe "$out/files/skydive_rtc.dll" || return 1
   printf 'APP_NAME=%s\nAPP_ID=%s\nEXE=%s\nDIR=%s\nSCHEMES=%s\nVERSION=0.1.%s\n' "$name" "$id" "$exe" "$dir" "$schemes" "$n" > "$out/setup.env"
   local to=$out/${STILLFAIL_SETUP_NAME:-stillfail-setup-0.1.$n.exe}
   local w=(); for f in "$out/files/"*; do w+=("$(cygpath -w "$f")"); done
@@ -576,7 +575,6 @@ case ${1:-build} in
     skydive_fetch_into "$dir" || exit 1
     build_checks=("$dir/stillfail.exe" "$dir/stillfail_shell.dll" "$dir/ghostty-vt.dll")
     [ ! -f "$dir/SkydiveHost.exe" ] || build_checks+=("$dir/SkydiveHost.exe")
-    [ ! -f "$dir/skydive_rtc.dll" ] || build_checks+=("$dir/skydive_rtc.dll")
     sh "$AD/check-zero-hermes.sh" windows "$dir" "${build_checks[@]}" || exit 1
     ls -la "$dir" ;;
   run) cd "$dir" && exec ./stillfail.exe ;;

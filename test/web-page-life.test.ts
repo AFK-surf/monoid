@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { createContext, runInContext } from "node:vm";
 import { bootApp, bootCore } from "../web/src/app/boot.ts";
 import { ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL } from "../web/src/app/client-error.ts";
@@ -9,6 +9,7 @@ import { CoreWorker } from "../web/src/app/core-worker.ts";
 import { DriveHeld, prepareCoreMessage } from "../web/src/app/drive-held.ts";
 import { createHostBackendTracker } from "../web/src/app/host-backend.ts";
 import { pageLife } from "../web/src/app/page-life.ts";
+import { connectCore } from "../web/src/core/client.ts";
 
 // Run the app's worker setup through its first start, before the host loads.
 const core = readFileSync(new URL("../web/src/app/core.ts", import.meta.url), "utf8");
@@ -94,6 +95,78 @@ test("a failed import, pagehide or freeze releases a worker that core.ts has not
   boot.preloadWorker();
   document.dispatchEvent(new Event("freeze"));
   assert.equal(stopped, 3);
+});
+
+function browserValue(t: TestContext, name: string, value: unknown) {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, { configurable: true, value });
+  t.after(() => {
+    if (prior) Object.defineProperty(globalThis, name, prior);
+    else Reflect.deleteProperty(globalThis, name);
+  });
+}
+
+function tabStorage(t: TestContext) {
+  const entries = new Map<string, string>();
+  browserValue(t, "sessionStorage", {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  });
+  return entries;
+}
+
+test("only a healthy worker gets the last terminal split fault, once, after ready", t => {
+  const entries = tabStorage(t);
+  const p = page();
+  const first = p.workers[0]!;
+  const fault = (message: string) => ({ fault: { name: "WasmSplit", message, stack: "private" } });
+  const call = (message: string, id: number) => ({ id, call: "client.error", params: { source: "wasm_split", message } });
+  first.ready();
+  first.onmessage(fault("core.cold.idle.digest"));
+  first.onmessage(fault("core.cold.idle.digest https://app.example/private"));
+  first.onmessage(fault("core.cold.demand.digest"));
+  assert.deepEqual(p.events, ["ready", call("core.cold.idle.digest", 2 ** 31 + 1)]);
+  assert.deepEqual([...entries.values()], ["core.cold.demand.digest"]);
+  first.onmessage({ fatal: "failed" });
+  p.app.start();
+  first.onmessage(fault("core.hot.demand.link"));
+  first.ready();
+  assert.deepEqual([...entries.values()], ["core.cold.demand.digest"]);
+  p.events.length = 0;
+  p.workers[1]!.ready();
+  p.workers[1]!.ready();
+  assert.deepEqual(p.events, ["ready", call("core.cold.demand.digest", 2 ** 31 + 2), "ready"]);
+  assert.equal(entries.size, 0);
+});
+
+test("a lightweight page also waits for the replacement worker before reporting a hot failure", t => {
+  const entries = tabStorage(t);
+  const events = new EventTarget();
+  const reports: unknown[] = [];
+  let worker: TabWorker;
+  class TabWorker {
+    constructor() { worker = this; }
+    onmessage!: (event: { data: unknown }) => void;
+    postMessage({ withBytes }: { withBytes?: { call?: string; params?: unknown } }) {
+      if (withBytes?.call === "client.error") reports.push(withBytes.params);
+    }
+    terminate() {}
+  }
+  browserValue(t, "document", Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => true }));
+  browserValue(t, "addEventListener", events.addEventListener.bind(events));
+  browserValue(t, "Worker", TabWorker);
+  const failed = connectCore();
+  worker!.onmessage({ data: { fault: { name: "WasmSplit", message: "core.hot.demand.compile" } } });
+  failed.close();
+  const healthy = connectCore();
+  assert.deepEqual([...entries.values()], ["core.hot.demand.compile"]);
+  assert.deepEqual(reports, []);
+  worker!.onmessage({ data: { coreReady: true } });
+  worker!.onmessage({ data: { coreReady: true } });
+  assert.deepEqual(reports, [{ source: "wasm_split", message: "core.hot.demand.compile" }]);
+  assert.equal(entries.size, 0);
+  healthy.close();
 });
 
 test("the same worker delivers early auth, readiness and bytes before live messages reach the host", async () => {

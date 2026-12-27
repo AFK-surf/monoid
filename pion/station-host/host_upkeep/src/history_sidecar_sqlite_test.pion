@@ -1,0 +1,722 @@
+// Real-SQLite + real `builders_search::timeline_of` + real seekable Zstd tests for `history_sidecar`:
+// - Full 0-FN differential parity across runtimes (`claude`, `codex`, `agy`, `dsh`), `\uXXXX`/`\/` escapes,
+//   lone surrogates (`text_units` preserved verbatim), 1-char CJK (`锁`), 3-char ASCII (`sql`),
+//   multi-word intersections, short <3-byte fallback (`go`), and 20-file mixed session (`>16` files).
+// - Append-only delta indexing + active tail collection (including unclosed trailing half-line).
+// - Rewrite/truncation/`ino` replacement anchor invalidation (`Stale`) and clean rebuild recovery.
+// - Real multi-frame seekable `.jsonl.zst` indexing, cross-frame line stitching, and selective frame decode.
+// - Overflow block (`>16384` unique 3-grams) recall via `unindexed = 1`.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_shim"
+import "ioerr"
+import "js_json"
+import "jscase"
+import "sql_db"
+import "station_sys"
+import "transcript_io"
+
+fn hssc_stable_wall() -> Int64 {
+  host_shim::wall_ms() + 10000L
+}
+
+fn hssc_file_stable_wall(w : World, fpath : String) -> Int64 {
+  match fs::stat(w, fpath) {
+    Ok(m) => m.mtime_ms + 5000L
+    Err(_) => hssc_stable_wall()
+  }
+}
+
+fn hssc_ok_str[T](r : Result[T, String], ctx : String) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic("history_sidecar_sqlite_test: " + ctx + ": " + e)
+  }
+}
+
+fn hssc_ok_db[T](r : Result[T, sql_db::SqlError], ctx : String) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic("history_sidecar_sqlite_test: " + ctx + ": " + e.message)
+  }
+}
+
+fn hssc_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_sidecar_sqlite_test: " + msg)
+  }
+}
+
+fn hssc_tmp_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-hssc-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + host_shim::now_ms().to_string()
+  hssc_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn hssc_sh(args : Array[String], label : String) -> Unit {
+  let jargs : Array[base_codec::Json] = []
+  for a in args { jargs.push(base_codec::json_str(a)) }
+  let client = builders_core::ShellClient::new()
+  match client.shell_sync_json("proc.run", base_codec::json_obj([
+    ("command", base_codec::json_str("sh")),
+    ("args", base_codec::json_arr(jargs)),
+    ("timeoutMs", base_codec::json_num(10000.0)),
+  ])) {
+    Ok(Str(_)) => ()
+    Ok(other) => panic("history_sidecar_sqlite_test: " + label + ": unexpected result: " + base_codec::json_stringify(other))
+    Err(e) => panic("history_sidecar_sqlite_test: " + label + ": " + e.message)
+  }
+}
+
+fn hssc_write_bytes(path : String, data : Bytes) -> Unit {
+  hssc_assert(station_sys::write_file_atomic(path, data), "write " + path)
+}
+
+fn hssc_write_text(path : String, s : String) -> Unit {
+  hssc_write_bytes(path, s.to_bytes())
+}
+
+fn hssc_put_u32_le(b : Bytes, off : Int, v : Int64) -> Unit {
+  b[off] = ((v & 0xFFL).to_int() as Byte)
+  b[off + 1] = (((v >> 8L) & 0xFFL).to_int() as Byte)
+  b[off + 2] = (((v >> 16L) & 0xFFL).to_int() as Byte)
+  b[off + 3] = (((v >> 24L) & 0xFFL).to_int() as Byte)
+}
+
+/// Real Zstd multi-frame seekable archive builder using `libstillfail_shell.a` via `ca_zstd_all`.
+fn hssc_make_seekable_zst(frames : Array[String]) -> Bytes {
+  let compressed : Array[Bytes] = []
+  let raw_lens : Array[Int] = []
+  let mut data_len = 0
+  for t in frames {
+    let raw = t.to_bytes()
+    let c = hssc_ok_str(ca_zstd_all(raw), "ca_zstd_all")
+    compressed.push(c)
+    raw_lens.push(raw.length())
+    data_len = data_len + c.length()
+  }
+  let n = frames.length()
+  let tbl_len = 8 + n * 8 + 9
+  let out = Bytes::new(data_len + tbl_len)
+  let mut at = 0
+  for i in 0..<n {
+    let c = compressed[i]
+    c.blit_to(out, 0, at, c.length())
+    at = at + c.length()
+  }
+  let toff = data_len
+  hssc_put_u32_le(out, toff, 0x184D2A5EL)
+  hssc_put_u32_le(out, toff + 4, (tbl_len - 8).to_int64())
+  for i in 0..<n {
+    hssc_put_u32_le(out, toff + 8 + i * 8, compressed[i].length().to_int64())
+    hssc_put_u32_le(out, toff + 12 + i * 8, raw_lens[i].to_int64())
+  }
+  let foff = toff + 8 + n * 8
+  hssc_put_u32_le(out, foff, n.to_int64())
+  out[foff + 4] = 0 as Byte
+  hssc_put_u32_le(out, foff + 5, 0x8F92EAB1L)
+  out
+}
+
+/// Real Zstd frame decoder matching `HistDriver.zstd_unpack` / `fs_local.pion`.
+fn hssc_zstd_unpack(packed : Bytes, max_bytes : Int64) -> Result[Bytes, String] {
+  let id = zstd_dec_open()?
+  let res = zstd_dec_push(id, packed, max_bytes.to_int())
+  zstd_close(id)
+  match res {
+    Ok((plain, true)) => Ok(plain)
+    Ok((_, false)) => Err("truncated zstd frame")
+    Err(e) => Err(e)
+  }
+}
+
+fn hssc_history_text(e : builders_search::Entry) -> Option[String] {
+  if e.kind == "assistant" || e.kind == "thinking" {
+    return Some(e.text)
+  }
+  if e.kind == "tool_call" {
+    let raw_tool = match e.tool { Some(t) => t; None => "" }
+    let tool = if raw_tool.starts_with("mcp__stillfail__") {
+      host_shim::str_slice_bytes(raw_tool, 16, raw_tool.to_bytes().length())
+    } else if raw_tool.starts_with("mcp__ember__") {
+      host_shim::str_slice_bytes(raw_tool, 12, raw_tool.to_bytes().length())
+    } else {
+      raw_tool
+    }
+    if tool == "chat_post" || tool == "chat_state" {
+      return None
+    }
+    return Some(tool + "\n" + e.text)
+  }
+  if e.kind == "tool_result" {
+    if jscase::trim(e.text) == "" {
+      return None
+    }
+    return Some(e.text)
+  }
+  None
+}
+
+fn hssc_read_all_file(w : World, fpath : String) -> Option[Bytes] {
+  match fs::open_read(w, fpath) {
+    Ok(f) => {
+      let meta = match fs::file_metadata(w, f) { Ok(m) => m; Err(_) => { let _ = fs::close(w, f); return None } }
+      let len = meta.size.to_int()
+      let buf = Bytes::new(len)
+      let mut pos = 0
+      while pos < len {
+        let want = if len - pos < 262144 { len - pos } else { 262144 }
+        let tmp = Bytes::new(want)
+        match fs::read_at(w, f, pos.to_int64(), tmp) {
+          Ok(n) if n > 0 => { tmp.blit_to(buf, 0, pos, n); pos = pos + n }
+          _ => { let _ = fs::close(w, f); return None }
+        }
+      }
+      let _ = fs::close(w, f)
+      Some(buf)
+    }
+    Err(_) => None
+  }
+}
+
+fn hssc_read_logical_text(w : World, fpath : String) -> String {
+  match hssc_read_all_file(w, fpath) {
+    Some(b) => return b.to_string()
+    None => ()
+  }
+  match hssc_read_all_file(w, fpath + ".zst") {
+    Some(z) => {
+      let sz = z.length().to_int64()
+      let foot = Bytes::new(transcript_io::FOOTER_SIZE.to_int())
+      z.blit_to(foot, (sz - transcript_io::FOOTER_SIZE).to_int(), 0, transcript_io::FOOTER_SIZE.to_int())
+      let (tlen, esz) = match transcript_io::parse_footer(sz, foot) { Some(p) => p; None => panic("bad zst footer") }
+      let tbl = Bytes::new(tlen.to_int())
+      z.blit_to(tbl, (sz - tlen).to_int(), 0, tlen.to_int())
+      let frames = match transcript_io::parse_frames(sz, tbl, esz) { Some(fs_) => fs_; None => panic("bad zst frames") }
+      let parts : Array[Bytes] = []
+      let mut total = 0
+      for fr in frames {
+        let pb = Bytes::new(fr.packed.to_int())
+        z.blit_to(pb, fr.at.to_int(), 0, fr.packed.to_int())
+        let dec = hssc_ok_str(hssc_zstd_unpack(pb, fr.size), "oracle unpack")
+        parts.push(dec)
+        total = total + dec.length()
+      }
+      let out = Bytes::new(total)
+      let mut off = 0
+      for p in parts {
+        p.blit_to(out, 0, off, p.length())
+        off = off + p.length()
+      }
+      out.to_string()
+    }
+    None => ""
+  }
+}
+
+/// Exact brute-force oracle matching `HistoriesStepper::collect_session_entries_with` using real `timeline_of`.
+fn hssc_brute_collect(
+  w : World,
+  paths : Array[(String, String)],
+  words : Array[String],
+  room : Int,
+) -> Array[builders_search::HistStep] {
+  let all : Array[builders_search::HistStep] = []
+  let mut cur_idx = 0
+  for pi in 0..<paths.length() {
+    let (fpath, rt) = paths[pi]
+    let text = hssc_read_logical_text(w, fpath)
+    if text == "" { continue }
+    let state = builders_search::ReadState::new()
+    let out : Array[builders_search::Entry] = []
+    let tlen = text.length()
+    let mut ls = 0
+    while true {
+      let mut lf = ls
+      while lf < tlen && text.code_unit_at(lf) != 0x0A { lf = lf + 1 }
+      // Match production `lines=true` EOF behavior: discard any trailing segment without `\n`.
+      if lf >= tlen { break }
+      let le = if lf > ls && text.code_unit_at(lf - 1) == 0x0D { lf - 1 } else { lf }
+      if le > ls {
+        let line = text.slice(ls, le)
+        match js_json::parse(line) {
+          Ok(rec) => {
+            hssc_ok_str(builders_search::timeline_of(rt, rec, state, out), "oracle timeline_of")
+            for ei in 0..<out.length() {
+              let e = out[ei]
+              match hssc_history_text(e) {
+                Some(ht) => if builders_search::has(ht, words) {
+                  let at_ms = match e.at { Some(a) => builders_search::date_parse(a); None => None }
+                  let ex = match e.text_units {
+                    Some(u) => if e.kind == "assistant" || e.kind == "thinking" {
+                      builders_search::excerpt_units_from_utf16(u, words)
+                    } else {
+                      builders_search::excerpt_units(ht, words)
+                    }
+                    None => builders_search::excerpt_units(ht, words)
+                  }
+                  all.push(builders_search::HistStep::{
+                    index: cur_idx,
+                    entry: e.kind,
+                    tool: e.tool,
+                    at: at_ms,
+                    text_units: ex,
+                  })
+                }
+                None => ()
+              }
+              cur_idx = cur_idx + 1
+            }
+            out.clear()
+          }
+          Err(_) => ()
+        }
+      }
+      ls = lf + 1
+    }
+  }
+  let rev : Array[builders_search::HistStep] = []
+  let mut i = all.length() - 1
+  while i >= 0 && rev.length() < room {
+    rev.push(all[i])
+    i = i - 1
+  }
+  rev
+}
+
+fn hssc_assert_steps_eq(
+  got : Array[builders_search::HistStep],
+  exp : Array[builders_search::HistStep],
+  label : String,
+) -> Unit {
+  hssc_assert(
+    got.length() == exp.length(),
+    label + ": length got=" + got.length().to_string() + " exp=" + exp.length().to_string(),
+  )
+  for i in 0..<got.length() {
+    let g = got[i]
+    let e = exp[i]
+    hssc_assert(g.index == e.index, label + "[" + i.to_string() + "].index got=" + g.index.to_string() + " exp=" + e.index.to_string())
+    hssc_assert(g.entry == e.entry, label + "[" + i.to_string() + "].entry got=" + g.entry + " exp=" + e.entry)
+    hssc_assert(g.tool == e.tool, label + "[" + i.to_string() + "].tool mismatch")
+    hssc_assert(g.at == e.at, label + "[" + i.to_string() + "].at mismatch")
+    hssc_assert(g.text_units.length() == e.text_units.length(), label + "[" + i.to_string() + "].text_units len mismatch")
+    for k in 0..<g.text_units.length() {
+      hssc_assert(g.text_units[k] == e.text_units[k], label + "[" + i.to_string() + "].text_units[" + k.to_string() + "] mismatch")
+    }
+  }
+}
+
+fn hssc_claude_asst(raw_json_str : String, ts : String) -> String {
+  "{\"type\":\"assistant\",\"timestamp\":\"" + ts + "\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":" + raw_json_str + "}]}}\n"
+}
+
+fn hssc_claude_noise(tag : String) -> String {
+  "{\"type\":\"attachment\",\"attachment\":{\"type\":\"file\",\"content\":\"" + tag + "\"}}\n"
+}
+
+fn hssc_repeat_str(unit : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(unit) }
+  sb.to_string()
+}
+
+test "history_sidecar_sqlite: 0-FN parity across runtimes, escapes, lone surrogates, CJK, and 20 mixed files" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("parity")
+  let db_path = dir + "/history-v1-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let stable_wall = hssc_stable_wall()
+
+  let paths : Array[(String, String)] = []
+
+  // File 0: claude with escapes (`\u003c`, `\/`), lone surrogate `\ud83d`, 1-char CJK `锁`, 3-char ASCII `sql`, noise
+  let f0 = dir + "/f0-claude.jsonl"
+  let s0 = StringBuilder::new()
+  s0.write_string(hssc_claude_noise("noise-blob-0"))
+  s0.write_string("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"ignore user message sql 锁\"}}\n")
+  s0.write_string(hssc_claude_asst("\"hello \\u003ctag\\u003e https:\\/\\/example.com\\/sql path\"", "2026-12-01T00:00:01Z"))
+  s0.write_string(hssc_claude_asst("\"lone surrogate \\ud83d before 锁 omega\"", "2026-12-01T00:00:02Z"))
+  s0.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T00:00:03Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"mcp__stillfail__chat_post\",\"id\":\"t1\",\"input\":{\"text\":\"skip chat_post sql\"}}]}}\n")
+  hssc_write_text(f0, s0.to_string())
+  paths.push((f0, "claude"))
+
+  // File 1: codex with ReadState spanning >32 entries and noise lines
+  let f1 = dir + "/f1-codex.jsonl"
+  let s1 = StringBuilder::new()
+  s1.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-12-01T00:01:00Z\",\"payload\":{\"type\":\"custom_tool_call\",\"call_id\":\"c_rs_1\",\"name\":\"exec\",\"input\":\"alpha sql\"}}\n")
+  for i in 0..<35 {
+    s1.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-12-01T00:01:01Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"filler " + i.to_string() + "\"}]}}\n")
+  }
+  s1.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-12-01T00:01:50Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"c_rs_1\",\"output\":\"codex_res alpha 锁 omega\"}}\n")
+  hssc_write_text(f1, s1.to_string())
+  paths.push((f1, "codex"))
+
+  // File 2: agy (ACP) runtime
+  let f2 = dir + "/f2-agy.jsonl"
+  let s2 = "{\"type\":\"assistant\",\"text\":\"agy note with SQL and 锁\"}\n"
+  hssc_write_text(f2, s2)
+  paths.push((f2, "agy"))
+
+  // File 3: dsh runtime (real `assistant/message` envelope)
+  let f3 = dir + "/f3-dsh.jsonl"
+  let s3 = "{\"type\":\"assistant/message\",\"time\":\"2026-12-01T00:03:00Z\",\"data\":{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"dsh alpha omega sql\"}]}}}\n"
+  hssc_write_text(f3, s3)
+  paths.push((f3, "dsh"))
+
+  // Files 4..18: 15 small `<1 MiB` plain files plus one `>= 1 MiB` plain file (total 20 files > 16!)
+  for fi in 4..<18 {
+    let fp = dir + "/f" + fi.to_string() + ".jsonl"
+    let sb = StringBuilder::new()
+    sb.write_string(hssc_claude_noise("noise-" + fi.to_string()))
+    if fi == 12 {
+      sb.write_string(hssc_claude_asst("\"mid file hit sql 锁 alpha omega\"", "2026-12-01T00:12:00Z"))
+    } else {
+      sb.write_string(hssc_claude_asst("\"regular entry " + fi.to_string() + " monoid\"", "2026-12-01T00:" + (if fi < 10 { "0" } else { "" }) + fi.to_string() + ":00Z"))
+    }
+    hssc_write_text(fp, sb.to_string())
+    paths.push((fp, "claude"))
+  }
+
+  // File 18: `>= 1 MiB` plain file with ~90% noise
+  let f18 = dir + "/f18-big.jsonl"
+  let big_pad = hssc_repeat_str("N", 8000)
+  let s18 = StringBuilder::new()
+  for i in 0..<135 {
+    s18.write_string(hssc_claude_noise(big_pad))
+    if i == 64 {
+      s18.write_string(hssc_claude_asst("\"bigfile needle sql 锁\"", "2026-12-01T00:18:00Z"))
+    }
+  }
+  let f18_bytes = s18.to_string().to_bytes()
+  hssc_assert(f18_bytes.length() >= 1048576, "f18-big.jsonl must be >= 1 MiB got=" + f18_bytes.length().to_string())
+  hssc_write_bytes(f18, f18_bytes)
+  paths.push((f18, "claude"))
+
+  // File 19: real multi-frame seekable `.jsonl.zst` with cross-frame line stitching.
+  // Include `"monoid"` in frame 0 too so `early_stop_want_3` proves older `.zst` frames were truly skipped.
+  // Fill 32 searchable entries across frames 0..2 so frame 3 starts its own independent block (1-frame selective decode).
+  let f19 = dir + "/f19-packed.jsonl"
+  let fr0 = hssc_claude_noise("z0") + hssc_claude_asst("\"zst frame0 sql monoid\"", "2026-12-01T00:19:00Z")
+  let split_line = hssc_claude_asst("\"cross_frame_bridge alpha omega 锁\"", "2026-12-01T00:19:01Z")
+  let mid_cut = split_line.length() / 2
+  let fr1 = split_line.slice(0, mid_cut)
+  let fr2_sb = StringBuilder::new()
+  fr2_sb.write_string(split_line.slice(mid_cut, split_line.length()))
+  fr2_sb.write_string(hssc_claude_noise("z2"))
+  for fi2 in 0..<30 {
+    fr2_sb.write_string(hssc_claude_asst("\"zst filler " + fi2.to_string() + "\"", "2026-12-01T00:19:02Z"))
+  }
+  let fr2 = fr2_sb.to_string()
+  let fr3 = hssc_claude_asst("\"zst frame3 latest\"", "2026-12-01T00:19:03Z")
+  hssc_write_bytes(f19 + ".zst", hssc_make_seekable_zst([fr0, fr1, fr2, fr3]))
+  paths.push((f19, "claude"))
+
+  hssc_assert(paths.length() == 20, "expected 20 mixed files")
+
+  for p in paths {
+    let _ = hssc_ok_str(
+      writer.index_file(p.0, p.1, zstd_unpack=Some(hssc_zstd_unpack), now_ms=1000L, world=Some(w), skip_noise_lines=true, wall_ms=stable_wall),
+      "index " + p.0,
+    )
+  }
+  hssc_assert(hssc_ok_str(writer.verify_integrity(), "verify integrity"), "integrity ok after 20 files")
+
+  // Verify parity across diverse queries (including lone surrogate preservation, 1-char CJK, 3-char ASCII, multi-word, early stop, dsh)
+  let queries = [
+    (["锁"], 20, "single_cjk"),
+    (["sql"], 20, "three_ascii"),
+    (["alpha", "omega"], 20, "multi_word"),
+    (["dsh", "alpha"], 5, "dsh_real"),
+    (["cross_frame_bridge"], 5, "zst_cross_frame"),
+    (["monoid"], 3, "early_stop_want_3"),
+    (["<tag>"], 10, "u003c_escape"),
+    (["https://example.com/sql"], 10, "slash_escape"),
+    (["nonexistent_zzz_miss"], 10, "miss"),
+    (["bigfile", "needle"], 5, "big_plain"),
+  ]
+  for q in queries {
+    // For `early_stop_want_3`, place the `.zst` archive (which also contains `"monoid"` in frame 0)
+    // before the 3 newer plain files so reverse traversal hits 3 plain blocks and skips `.zst` completely.
+    let q_paths = if q.2 == "early_stop_want_3" {
+      let xs : Array[(String, String)] = []
+      xs.push(paths[paths.length() - 1])
+      for i in 0..<(paths.length() - 1) {
+        xs.push(paths[i])
+      }
+      xs
+    } else {
+      paths
+    }
+    let exp = hssc_brute_collect(w, q_paths, q.0, q.1)
+    if q.2 != "miss" {
+      hssc_assert(exp.length() > 0, q.2 + ": expected positive oracle hits")
+    }
+    match writer.collect_session(
+      w, q_paths, q.0, q.1,
+      zstd_unpack=Some(hssc_zstd_unpack), wall_ms=stable_wall,
+    ) {
+      builders_search::HistorySidecarCollectResult::Collected(got, st) => {
+        hssc_assert_steps_eq(got, exp, q.2)
+        hssc_assert(st.sql_queries > 0, q.2 + ": sql_queries > 0")
+        if q.2 == "single_cjk" {
+          // Confirm at least one hit kept lone high surrogate 0xD83D in text_units!
+          let mut saw_lone = false
+          for step in got {
+            for cu in step.text_units {
+              if cu == 0xD83D { saw_lone = true }
+            }
+          }
+          hssc_assert(saw_lone, "lone surrogate 0xD83D preserved in excerpt text_units")
+        }
+        if q.2 == "early_stop_want_3" {
+          hssc_assert(st.stopped_early && st.blocks_read == 3 && st.zst_frames_decoded == 0, "early stop read exactly 3 plain blocks and 0 zst frames got stopped=" + st.stopped_early.to_string() + " blocks=" + st.blocks_read.to_string() + " zst=" + st.zst_frames_decoded.to_string())
+        }
+      }
+      builders_search::HistorySidecarCollectResult::Fallback(r) => panic(q.2 + " unexpected fallback: " + r)
+    }
+  }
+
+  // Short <3-byte ASCII word returns NoGrams -> Fallback("no_grams")
+  match writer.query(["go"]) {
+    Ok(builders_search::HistorySidecarLookup::NoGrams) => ()
+    _ => panic("expected NoGrams for 2-byte word")
+  }
+  match writer.collect_session(w, paths, ["go"], 5, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Fallback("no_grams") => ()
+    _ => panic("expected Fallback(no_grams)")
+  }
+
+  // Selective Zstd frame decoding check: hitting only frame 3 decodes 1 of 4 frames and skips older frames!
+  let dec_cnt = [0]
+  let counting_unpack = fn(pb : Bytes, mx : Int64) -> Result[Bytes, String] {
+    dec_cnt[0] = dec_cnt[0] + 1
+    hssc_zstd_unpack(pb, mx)
+  }
+  match writer.collect_file(
+    w, f19, "claude", ["zst", "frame3"], 5,
+    zstd_unpack=Some(counting_unpack), wall_ms=stable_wall,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(got, st) => {
+      hssc_assert(got.length() == 1 && st.zst_frames_decoded == 1 && dec_cnt[0] == 1 && st.blocks_read == 1, "decoded only 1 of 4 zst frames and 1 block")
+      hssc_assert(st.source_bytes_read > 0L && st.logical_bytes_scanned > 0L && st.zst_decompressed_bytes > 0L, "honest non-zero byte stats")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("zst single frame fallback: " + r)
+  }
+
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_sqlite: append-only delta, unclosed half-line, rewrite/truncation/ino rebuild" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("append")
+  let db_path = dir + "/history-v1-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let fp = dir + "/live.jsonl"
+  let stable_wall = hssc_stable_wall()
+
+  let base = StringBuilder::new()
+  for i in 0..<40 {
+    base.write_string(hssc_claude_asst("\"base line " + i.to_string() + " target_kw\"", "2026-12-02T00:00:0" + (i % 10).to_string() + "Z"))
+  }
+  let base_bytes = base.to_string().to_bytes()
+  hssc_write_bytes(fp, base_bytes)
+
+  let fid1 = match hssc_ok_str(writer.index_file(fp, "claude", now_ms=100L, world=Some(w), wall_ms=stable_wall), "initial index") {
+    builders_search::HistoryIndexFileOutcome::IndexedFull(fid, blks, sz) => {
+      hssc_assert(blks == 2 && sz == base_bytes.length().to_int64(), "40 entries -> 2 blocks")
+      fid
+    }
+    _ => panic("expected IndexedFull")
+  }
+
+  // UpToDate when unchanged (outside 2s racy window)
+  match hssc_ok_str(writer.index_file(fp, "claude", now_ms=101L, world=Some(w), wall_ms=stable_wall), "re-index unchanged") {
+    builders_search::HistoryIndexFileOutcome::UpToDate => ()
+    _ => panic("expected UpToDate")
+  }
+
+  // Append 2 complete lines + 1 unclosed half-line (without trailing \n)
+  let tail_complete = hssc_claude_asst("\"appended hit target_kw one\"", "2026-12-02T00:01:01Z") +
+  hssc_claude_asst("\"appended hit target_kw two\"", "2026-12-02T00:01:02Z")
+  let half_line = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"half target_kw"
+  let grown = base.to_string() + tail_complete + half_line
+  hssc_sh(["-c", "printf '%s' \"$1\" >> \"$2\"", "_", tail_complete + half_line, fp], "in-place append")
+
+  // Query sees BOTH old indexed blocks and new appended tail with exact continuous indices!
+  let exp_app = hssc_brute_collect(w, [(fp, "claude")], ["target_kw"], 50)
+  match writer.collect_file(
+    w, fp, "claude", ["target_kw"], 50, wall_ms=stable_wall,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(got, st) => {
+      hssc_assert(st.files_appended == 1 && st.tail_bytes_read > 0L, "used Appended tail path")
+      hssc_assert_steps_eq(got, exp_app, "append_tail_query")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("append query fallback: " + r)
+  }
+
+  // Incremental index_file indexes only complete lines, keeping half-line out of indexed_size
+  match hssc_ok_str(writer.index_file(fp, "claude", now_ms=200L, world=Some(w), wall_ms=stable_wall), "delta index") {
+    builders_search::HistoryIndexFileOutcome::IndexedDelta(fid_d, _, sz_d) => {
+      hssc_assert(fid_d == fid1, "delta preserves fid")
+      hssc_assert(sz_d == (base_bytes.length() + tail_complete.to_bytes().length()).to_int64(), "half-line excluded from indexed_size")
+    }
+    _ => panic("expected IndexedDelta")
+  }
+
+  // Finish the half-line with closing JSON + \n
+  let rest = " finished\"}]}}\n"
+  hssc_sh(["-c", "printf '%s' \"$1\" >> \"$2\"", "_", rest, fp], "finish half-line")
+  match hssc_ok_str(writer.index_file(fp, "claude", now_ms=201L, world=Some(w), wall_ms=stable_wall), "delta finish") {
+    builders_search::HistoryIndexFileOutcome::IndexedDelta(fid_d2, _, sz_d2) => {
+      hssc_assert(fid_d2 == fid1 && sz_d2 == (grown + rest).to_bytes().length().to_int64(), "delta advanced through completed half-line")
+    }
+    _ => panic("expected second IndexedDelta")
+  }
+  match writer.collect_file(w, fp, "claude", ["finished"], 5, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(got, st) => {
+      hssc_assert(got.length() == 1 && st.files_exact == 1 && st.tail_bytes_read == 0L, "Exact after completing half-line")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("post-delta fallback: " + r)
+  }
+
+  // In-place head anchor mismatch (same inode, larger size, byte 0 modified) -> Stale -> Rebuilt
+  let tampered_head = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"HEAD_SWAP\"}]}}\n"
+  hssc_sh(["-c", "printf '%s' \"$1\" | dd of=\"$2\" bs=1 conv=notrunc 2>/dev/null", "_", tampered_head, fp], "tamper head anchor")
+  hssc_sh(["-c", "printf '%s' \"$1\" >> \"$2\"", "_", hssc_claude_asst("\"tail_after_head_swap\"", "2026-12-02T00:02:00Z"), fp], "grow after head tamper")
+  match writer.collect_file(w, fp, "claude", ["tail_after_head_swap"], 5, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_stale") => ()
+    other => match other {
+      builders_search::HistorySidecarCollectResult::Fallback(r) => hssc_assert(r == "file_stale", "head mismatch expected file_stale got " + r)
+      _ => panic("expected Fallback(file_stale) on head anchor mismatch")
+    }
+  }
+  let fid_h = match hssc_ok_str(writer.index_file(fp, "claude", now_ms=250L, world=Some(w), wall_ms=stable_wall), "rebuild after head mismatch") {
+    builders_search::HistoryIndexFileOutcome::Rebuilt(fid, _, _) => fid
+    _ => panic("expected Rebuilt after head mismatch")
+  }
+  hssc_assert(fid_h > fid1, "head mismatch rebuild allocates new fid")
+  hssc_assert(hssc_ok_str(writer.verify_integrity(), "verify after head rebuild"), "integrity ok after head rebuild")
+
+  // In-place truncation (same inode, smaller size) -> Stale -> Rebuilt
+  hssc_sh(["-c", "truncate -s 120 \"$1\"", "_", fp], "truncate in-place")
+  match writer.collect_file(w, fp, "claude", ["tail_after_head_swap"], 5, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_stale") => ()
+    other => match other {
+      builders_search::HistorySidecarCollectResult::Fallback(r) => hssc_assert(r == "file_stale", "truncate expected file_stale got " + r)
+      _ => panic("expected Fallback(file_stale) after truncate")
+    }
+  }
+  let fid_t = match hssc_ok_str(writer.index_file(fp, "claude", now_ms=260L, world=Some(w), wall_ms=stable_wall), "rebuild after truncate") {
+    builders_search::HistoryIndexFileOutcome::Rebuilt(fid, _, _) => fid
+    _ => panic("expected Rebuilt after truncate")
+  }
+  hssc_assert(fid_t > fid_h, "truncate rebuild allocates new fid")
+  hssc_assert(hssc_ok_str(writer.verify_integrity(), "verify after truncate rebuild"), "integrity ok after truncate rebuild")
+
+  // Atomic overwrite (new inode + rewritten content) -> Stale -> Rebuilt with new fid
+  hssc_write_text(fp, hssc_claude_asst("\"completely rewritten brand_new_tok\"", "2026-12-03T00:00:00Z"))
+  match writer.collect_file(w, fp, "claude", ["brand_new_tok"], 5, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_stale") => ()
+    builders_search::HistorySidecarCollectResult::Fallback("file_not_indexed") => ()
+    other => match other {
+      builders_search::HistorySidecarCollectResult::Fallback(r) => hssc_assert(r == "file_stale", "unexpected fallback " + r)
+      _ => panic("expected Fallback(file_stale) after rewrite")
+    }
+  }
+  let fid2 = match hssc_ok_str(writer.index_file(fp, "claude", now_ms=300L, world=Some(w), wall_ms=stable_wall), "rebuild after rewrite") {
+    builders_search::HistoryIndexFileOutcome::Rebuilt(fid, _, _) => fid
+    _ => panic("expected Rebuilt")
+  }
+  hssc_assert(fid2 > fid_t, "rebuild allocates new fid")
+  let snap_r = hssc_ok_str(writer.meta_snapshot(), "meta after rebuilds")
+  hssc_assert(snap_r.files_count == 1L && snap_r.blocks_count == 1L, "single file single block after rebuilds")
+  hssc_assert(hssc_ok_str(writer.verify_integrity(), "verify after rebuild"), "integrity ok after rebuild")
+  match writer.collect_file(w, fp, "claude", ["target_kw"], 10, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => hssc_assert(got.length() == 0, "stale old hits gone after rebuild")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("post-rebuild old query fallback: " + r)
+  }
+  match writer.collect_file(w, fp, "claude", ["brand_new_tok"], 10, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(got, st) => hssc_assert(got.length() == 1 && st.files_exact == 1, "new hit found Exact after rebuild")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("post-rebuild new query fallback: " + r)
+  }
+
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_sqlite: overflow >16384 grams block keeps 100% recall" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("overflow")
+  let db_path = dir + "/history-v1-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let fp = dir + "/ov.jsonl"
+  let stable_wall = hssc_stable_wall()
+
+  // Split 17,000+ unique 3-letter tokens across 20 entries (< MAX_TEXT = 4000 chars each, <= 32 entries / 256 KiB block)
+  // so every token survives `timeline_of` clipping and the single block exceeds HISTORY_MAX_GRAMS_PER_BLOCK (16384).
+  let file_sb = StringBuilder::new()
+  let mut line_sb = StringBuilder::new()
+  let alpha = "abcdefghijklmnopqrstuvwxyz"
+  let mut cnt = 0
+  let mut in_line = 0
+  let mut i = 0
+  while i < 26 && cnt < 17000 {
+    let mut j = 0
+    while j < 26 && cnt < 17000 {
+      let mut k = 0
+      while k < 26 && cnt < 17000 {
+        line_sb.write_byte(alpha.code_unit_at(i) as Byte)
+        line_sb.write_byte(alpha.code_unit_at(j) as Byte)
+        line_sb.write_byte(alpha.code_unit_at(k) as Byte)
+        line_sb.write_byte(0x20 as Byte)
+        cnt = cnt + 1
+        in_line = in_line + 1
+        if in_line >= 850 {
+          file_sb.write_string(hssc_claude_asst("\"" + line_sb.to_string() + "\"", "2026-12-04T00:00:00Z"))
+          line_sb = StringBuilder::new()
+          in_line = 0
+        }
+        k = k + 1
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  if in_line > 0 {
+    file_sb.write_string(hssc_claude_asst("\"" + line_sb.to_string() + "\"", "2026-12-04T00:00:00Z"))
+  }
+  file_sb.write_string(hssc_claude_asst("\"zyxwvut_needle\"", "2026-12-04T00:00:01Z"))
+  hssc_write_text(fp, file_sb.to_string())
+
+  let _ = hssc_ok_str(writer.index_file(fp, "claude", now_ms=100L, world=Some(w), wall_ms=stable_wall), "index overflow")
+  let raw_chk = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "raw chk ov")
+  let mut unidx = 0
+  hssc_ok_db(raw_chk.each_row_args("SELECT COUNT(*) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    unidx = c.raw_i64(0).to_int()
+  }), "count unindexed")
+  let _ = raw_chk.close()
+  hssc_assert(unidx == 1, "overflow block marked unindexed=1")
+
+  match writer.query(["zyxwvut_needle"]) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => {
+      hssc_assert(h.unindexed_blocks() == 1 && h.candidate_blocks() == 1, "unindexed block always unioned")
+    }
+    _ => panic("expected Hits including unindexed block")
+  }
+  match writer.collect_file(w, fp, "claude", ["zyxwvut_needle"], 5, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => {
+      hssc_assert(got.length() == 1, "100% recall for needle inside overflow block")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("overflow collect fallback: " + r)
+  }
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}

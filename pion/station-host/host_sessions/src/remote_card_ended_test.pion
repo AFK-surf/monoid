@@ -1,0 +1,321 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "station_mesh"
+import "station_sys"
+
+// Let the real worker drain the jobs. Closing the input keeps the worker from waiting for another job.
+fn run_card_jobs(w : World, pool : WaitPool) -> Unit {
+  pool.queue.close()
+  scope(w, fn(s : Scope) -> Unit { pool.run_worker(w, s, None, None, false, pool.idle_ms()) })
+  debug_assert(pool.held.load() == 0, "the worker ran every job")
+}
+
+// A chat here uses a connect held by the Hub or by a peer other than its station of origin.
+fn check_card_end_route(
+  w : World,
+  kind : String,
+  station : String,
+  why : String,
+  route_ws~ : String = "ws1",
+  session_ws~ : String = "ws1",
+  refused~ : Bool = false,
+) -> Unit {
+  station_sys::set_world(w)
+  let data = ccpf_tmp_dir("remote-end-" + kind)
+  let db = ccpf_open_db()
+  let hub = station == station_mesh::HUB_PEER
+  let id = if hub { "notify@hub.ws1" } else { "notify@origin" }
+  let desc = base_codec::json_obj([("workspace", sj(route_ws)), ("kind", sj(kind))])
+  debug_assert(remote_connect_learn(data, id, station, desc, wire_id=if hub { "wire-id" } else { "" }).is_ok(), "keep route")
+  ds_write(data + "/mesh/cloud.json", "{\"station\":\"here\",\"workspace\":\"home\"}")
+  let (channel, thread_ts, asked) = match kind {
+    "telegram" => ("tg_5", "tg_5.t7", "17")
+    "feishu" => ("oc_room", "om_root", "om_17")
+    _ => ("C1", "1.0", "1.7")
+  }
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}"
+  let asking = "Send it?"
+  let text = if hub { utf8_repeat("x", 10500) + asking } else { asking }
+  jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s',?1,'thread','claude','p','/w','t',1,1,NULLIF(?2,''))", [sj(id), sj(session_ws)])
+  jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,?1,?2,?3,1)", [sj(kind + ":bot"), sj(channel), sj(thread_ts)])
+  jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s',?1,1)", [sj(id)])
+  if kind == "telegram" && why == "message" {
+    jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('other','chat','thread','claude','p','/w','u',2,2,'home')", [])
+    jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'other','chat',2)", [])
+  }
+  jno_must_run(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,1,?1,'message','agent','s',?2,?3,1)", [sj(asked), sj(text), sj(card)])
+
+  let plane = host_mesh::PlaneInbox::new()
+  let pool = WaitPool::new(1, 4)
+  pool.forwards.open()
+  let slack = SlackCardsShown::new()
+  let telegram = TelegramCardsShown::new()
+  let answered = SlackAnswered::new()
+  let look = fn(now : Int64) -> Unit {
+    look_cards_shown(Some(w), db, data, pool, answered, pool, slack, telegram, 1L, now, plane=Some(plane))
+  }
+  look(1000L)
+  debug_assert(slack.open.length() + telegram.open.length() == 1, "one pending card")
+  if why == "message" {
+    jno_must_run(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,2,'1.8','message','person','U1','Wait',2)", [])
+    jno_must_run(db, "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,2,'s',2)", [])
+  } else {
+    let thread : Map[String, base_codec::Json] = Map::new()
+    thread.set("id", base_codec::json_int(1))
+    let result = withdraw_card(db, host_connects::CommaBridge::new(), "s", thread, asked)
+    debug_assert(base_codec::json_stringify(result).contains("Card withdrawn."), "withdraw the agent's card")
+  }
+  look(1001L)
+  look(1002L)
+  debug_assert(pool.held.load() == 1, "queue one card end across both looks")
+  if kind == "telegram" {
+    telegram_working_submit(pool, pool, data, id, channel, thread_ts, "Working", None)
+    debug_assert(pool.held.load() == 2, "also run the typing job")
+  }
+  run_card_jobs(w, pool)
+  db.close()
+  ds_rm_rf(data)
+  if refused {
+    debug_assert(plane.input.try_recv().is_err() && pool.forwards.waiting() == 0, "no RPC outside the chat's workspace")
+    pool.stop()
+    return
+  }
+  let args = match plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::ConnectorAsk(ws, method, raw, _))) => {
+      debug_assert(hub && ws == route_ws && method == "connect.call", "Hub connector call")
+      let request = jp(raw)
+      debug_assert(field(request, "connectId") == "wire-id" && field(request, "method") == "cardEnded", "Hub wire id and method")
+      values(prop(request, "params"))
+    }
+    Ok(Some(host_mesh::PlaneMessage::Ask(ws, peer, raw, None, false, _))) => {
+      debug_assert(!hub && ws == Some(route_ws) && peer == station, "call the station that holds the connect")
+      let request = jp(raw)
+      debug_assert(field(request, "method") == "connect.call" && field(request, "op") == "cardEnded" && field(request, "workspace") == route_ws, "peer call")
+      let connect = prop(request, "connect")
+      debug_assert(field(connect, "id") == "notify" && field(connect, "origin") == "origin", "keep the original connect")
+      values(prop(request, "args"))
+    }
+    _ => panic(kind + " " + why + " did not reach " + station)
+  }
+  debug_assert(plane.input.try_recv().is_err() && pool.forwards.waiting() == 1, "only the card end went out")
+  pool.stop()
+  debug_assert(args.length() == 5 && field(args[0], "channel") == channel && field(args[0], "threadTs") == thread_ts, "the card's thread")
+  debug_assert(field_or_str(args[1]) == asked && field_or_str(args[2]) == asking, "the card's message and its own part of the text")
+  debug_assert(base_codec::json_stringify(args[3]) == card, "keep the full card")
+  let end = args[4]
+  debug_assert(field(end, "why") == why, "the reason the card ended")
+  if why == "message" {
+    debug_assert(field(end, "by") == "U1" && field(end, "byTs") == "1.8", "the reply's author and timestamp")
+  } else {
+    debug_assert(base_codec::json_stringify(end) == "{\"why\":\"withdrawn\"}", "a withdrawal names no reply")
+  }
+}
+
+test "remote card end: a Slack withdrawal reaches the Hub with only the question's part of a long post" (w : World) {
+  check_card_end_route(w, "slack", station_mesh::HUB_PEER, "withdrawn")
+}
+
+test "remote card end: refuse a missing or different workspace, including the home of an older chat" (w : World) {
+  check_card_end_route(w, "slack", station_mesh::HUB_PEER, "withdrawn", route_ws="other", refused=true)
+  check_card_end_route(w, "slack", "holder", "withdrawn", route_ws="", refused=true)
+  check_card_end_route(w, "telegram", "holder", "withdrawn", session_ws="", refused=true)
+}
+
+test "remote card end: the Slack peer gets withdrawals" (w : World) {
+  check_card_end_route(w, "slack", "holder", "withdrawn")
+}
+
+test "remote card end: the Slack peer gets who replied and when" (w : World) {
+  check_card_end_route(w, "slack", "holder", "message")
+}
+
+test "remote card end: the Telegram peer gets the withdrawal alone" (w : World) {
+  check_card_end_route(w, "telegram", "holder", "withdrawn", session_ws="", route_ws="home")
+}
+
+test "remote card end: the Telegram peer gets a reply even when a local chat joined later" (w : World) {
+  check_card_end_route(w, "telegram", "holder", "message")
+}
+
+test "remote card end: an unavailable route never falls through to the local connect" (w : World) {
+  station_sys::set_world(w)
+  let data = ccpf_tmp_dir("card-route")
+  let plane = host_mesh::PlaneInbox::new()
+  let forwards = PeerForwards::new()
+  forwards.open()
+  let send = fn(p : Option[host_mesh::PlaneInbox], f : Option[PeerForwards]) -> Bool {
+    forward_remote_card_ended(w, data, "notify@origin", "ws1", "home", "C1", "1.0", "1.7", "Send it?", "", "options", "closed", "", "", p, f, "slack")
+  }
+  debug_assert(!send(None, None), "a local connect still edits its own message")
+  debug_assert(remote_connect_learn(data, "notify@origin", "holder", jp("{\"workspace\":\"ws1\",\"kind\":\"slack\"}")).is_ok(), "keep route")
+  debug_assert(send(None, Some(forwards)) && send(Some(plane), None), "both missing transports stop here")
+  debug_assert(plane.input.try_recv().is_err() && forwards.waiting() == 0, "no request was sent")
+  debug_assert(forward_remote_card_ended(
+    w, data, "notify@origin", "other", "home", "C1", "1.0", "1.7", "Send it?", "", "options",
+    "closed", "", "", Some(plane), Some(forwards), "slack",
+  ), "a workspace mismatch must not fall back to a local edit")
+  debug_assert(plane.input.try_recv().is_err() && forwards.waiting() == 0, "no request on a mismatched route")
+  debug_assert(send(Some(plane), Some(forwards)), "the holder gets the request once the route is ready")
+  match plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, _))) => {
+      let args = values(prop(jp(raw), "args"))
+      debug_assert(base_codec::json_stringify(args[3]) == "{\"type\":\"options\"}", "keep the kind when the original card is absent")
+    }
+    _ => panic("missing card end")
+  }
+  forwards.close()
+  ds_rm_rf(data)
+}
+
+test "remote card end: Feishu keeps its reply metadata" (w : World) {
+  check_card_end_route(w, "feishu", "holder", "message")
+}
+
+// Check the actual form sent to Slack, after the connect owner's workspace and thread checks.
+fn check_slack_end_update(w : World, why : String, kind : String, context : String, local~ : Bool = false) -> Unit {
+  let f = app_fixture(w, "card-end")
+  let seen : Channel[String] = Channel::new(8)
+  let said = if why == "message" { utf8_repeat("x", 3001) } else { "Send it?" }
+  let card = base_codec::json_obj([("type", sj(kind))])
+  app_with_slack(w, seen, fn() {
+    if local {
+      jno_must_run(f.db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(2,1,'message','1700.7','agent',?1,?2,?3,1)", [sj(f.key), sj(said), sj(base_codec::json_stringify(card))])
+      jno_must_run(f.db, "INSERT INTO closed_cards(thread,n,viewer,at) VALUES(2,1,?1,2)", [sj(f.key)])
+      let pool = WaitPool::new(1, 1)
+      debug_assert(slack_card_ended_opt(Some(w), f.db, f.dir, pool, SlackAnswered::new(), 2L, 1L), "local Slack closure")
+      run_card_jobs(w, pool)
+      pool.stop()
+    } else {
+      jno_must_run(f.db, "INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES('sl1','C777','1700.1','peer')", [])
+      let args = [jp("{\"channel\":\"C777\",\"threadTs\":\"1700.1\"}"), sj("1700.7"), sj(said), card]
+      if why != "" { args.push(base_codec::json_obj([("why", sj(why)), ("by", sj("U1")), ("byTs", sj("1700.8"))])) }
+      let request = base_codec::json_obj([
+        ("method", sj("connect.call")), ("workspace", sj("ws1")), ("op", sj("cardEnded")),
+        ("connect", jp("{\"id\":\"sl1\",\"origin\":\"st1\"}")), ("args", base_codec::json_arr(args)),
+      ])
+      match execute_connect_call(Some(w), f.dir, "st1", Some("ws1"), "peer", "ws1", None, None, Mutex::new(Map::new()), request) {
+        Ok(_) => ()
+        Err(e) => panic(e)
+      }
+    }
+  })
+  f.end()
+  if why == "message" {
+    let info = match seen.try_recv() { Ok(Some(raw)) => raw; _ => panic("missing name lookup") }
+    debug_assert(info.starts_with("/users.info\n") && info.contains("user=U1"), "look up the person who replied")
+  }
+  let update = match seen.try_recv() { Ok(Some(raw)) => raw; _ => panic("missing Slack update") }
+  debug_assert(update.starts_with("/chat.update\n") && seen.try_recv().is_err(), "edit the original message once")
+  let form = il_stub_form(update.split("\n")[1])
+  debug_assert(form["channel"] == "C777" && form["ts"] == "1700.7" && form["text"] == slack_cut(said, 3000), "retain the card's text and address")
+  let blocks = values(jp(form["blocks"]))
+  let body = slack_markdown_of([said])
+  for b in blocks { debug_assert(field(b, "type") != "actions" && field(b, "type") != "input", "nothing to press") }
+  debug_assert(blocks.length() == body.length() + (if context == "" { 0 } else { 1 }), "only a reason adds a context block")
+  for i in 0..<body.length() { debug_assert(base_codec::json_stringify(blocks[i]) == base_codec::json_stringify(body[i]), "keep the question's Markdown") }
+  if context != "" {
+    let last = blocks[body.length()]
+    debug_assert(field(last, "type") == "context" && field(values(prop(last, "elements"))[0], "text") == context, "show why the card ended")
+  }
+}
+
+test "remote card end: the Slack host removes controls and says the card was withdrawn" (w : World) {
+  check_slack_end_update(w, "withdrawn", "options", "Withdrawn")
+}
+
+test "remote card end: the Slack host names the person who replied to a text card" (w : World) {
+  check_slack_end_update(w, "message", "text", "Lin &amp; &lt;Kai&gt; replied")
+}
+
+test "remote card end: an older Slack peer with no reason keeps just the original Markdown" (w : World) {
+  check_slack_end_update(w, "", "options", "")
+}
+
+test "remote card end: a local Slack withdrawal still edits the original message" (w : World) {
+  check_slack_end_update(w, "withdrawn", "options", "Withdrawn", local=true)
+}
+
+// Deliver each notice through a fresh worker on the same station that handled the button.
+fn check_slack_end_claim(w : World, kind : String, why : String, pressed~ : Bool = false, fail_first~ : Bool = false) -> Unit {
+  let f = app_fixture(w, "end-claim")
+  let engine = r2_test_engine(f.dir, publication_slot())
+  let remoting = rk_remote(w, engine, f.db, f.owner)
+  let answered = remoting.slack_answered
+  let ts = "1700.7"
+  if pressed { answered.add(ts) }
+  jno_must_run(f.db, "INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES('sl1','C777','1700.1','peer')", [])
+  let request = build_remote_card_ended_request(f.dir, "sl1@st1", "ws1", "C777", "1700.1", ts, "Send it?", base_codec::json_obj([("type", sj(kind))]), why, "U1", "1700.8")
+  let send = fn() -> Result[String, String] {
+    let plane = host_mesh::PlaneInbox::new()
+    let req = host_mesh::PeerRequest::local("ws1", "peer", base_codec::json_stringify(request), plane)
+    let pool = WaitPool::new(1, 1)
+    remoting.connect_call(w, f.owner, pool, req, request)
+    run_card_jobs(w, pool)
+    pool.stop()
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(ans), _))) => Ok(ans.result)
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => Err(e)
+      _ => Err("no peer answer")
+    }
+  }
+  let seen : Channel[String] = Channel::new(8)
+  let results : Array[Result[String, String]] = []
+  let mut marked = false
+  app_with_slack(w, seen, fn() {
+    results.push(send())
+    marked = answered.has(ts)
+    if !pressed { results.push(send()) }
+  }, fail_first_update=fail_first)
+  remoting.close()
+  engine.close()
+  f.end()
+  let ok = "{\"result\":null}"
+  if pressed {
+    debug_assert(results[0] == Ok(ok), "acknowledge a card answered here")
+    debug_assert(seen.try_recv().is_err(), "no name lookup or edit after a button or login answer")
+    return
+  }
+  let mut updates = 0
+  while true {
+    match seen.try_recv() {
+      Ok(Some(call)) => if call.starts_with("/chat.update\n") { updates += 1 }
+      _ => break
+    }
+  }
+  if fail_first {
+    debug_assert(results[0] == Err("Slack chat.update failed: internal_error") && !marked, "a failed edit releases the card")
+    debug_assert(updates == 2 && results[1] == Ok(ok), "the same card can be edited again")
+  } else {
+    debug_assert(results[0] == Ok(ok) && results[1] == Ok(ok), "acknowledge both notices")
+    debug_assert(updates == 1, "edit only once across workers")
+  }
+  debug_assert(answered.has(ts), "a successful edit stays marked on the holder")
+}
+
+test "remote card end: a peer cannot overwrite a Slack answer or login code" (w : World) {
+  check_slack_end_claim(w, "options", "message", pressed=true)
+  check_slack_end_claim(w, "login", "closed", pressed=true)
+}
+
+test "remote card end: two deliveries to the Slack holder edit the message once" (w : World) {
+  check_slack_end_claim(w, "options", "withdrawn")
+}
+
+test "remote card end: a failed Slack edit lets the next delivery retry" (w : World) {
+  check_slack_end_claim(w, "options", "withdrawn", fail_first=true)
+}
+
+test "remote card end: a cancelled Slack name lookup sends no request" (w : World) {
+  let f = app_fixture(w, "end-stop")
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let seen : Channel[String] = Channel::new(2)
+  let mut name = ""
+  app_with_slack(w, seen, fn() {
+    name = slack_card_user_name(w, f.dir, "sl1", "ws1", "ws1", "U1", stop=Some(stop))
+  })
+  f.end()
+  debug_assert(name == "" && seen.try_recv().is_err(), "the holder's stop reaches users.info")
+}

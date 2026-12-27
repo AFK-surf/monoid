@@ -171,6 +171,7 @@ pub fn with_connects_with_sink(
     })
     start_browser(s, BrowserWorker::{ app, w, data_dir, farview_bin, browser, browser_archives, stop, browser_ready, users, running_browsers, views, vault, handover })
     start_pool_egress_tcp_hub(w, s, stop)
+    host_upkeep::pool_browser_engines_set(detect_pool_browser_engines(w, data_dir).to_imm())
     if let Some(screens) = android_screens { spawn(s,fn() -> Unit { screens.run(w,stop) }) }
     spawn(s,fn() -> Unit { simulators.run(w,stop) })
     if let Some(logs) = simulator_debug { spawn(s,fn() -> Unit { logs.run(w,stop,screen_home_dir(w)) }) }
@@ -198,6 +199,7 @@ pub fn with_connects_with_sink(
       run(ConnectsHandle::{ links: Mutex::new(Map::new()), browser, browser_archives, running_browsers, data_dir: data_dir, hub_cmds: hub_cmds, drive: drive, screen_views:views, simulator_debug, simulator_types, simulator_chrome_cache:Mutex::new(Map::new()), simulators, android_screens, user_screens:users, open_terminals, screen_service, desktop_clipboard, permission_watch:Mutex::new(None), stops:Mutex::new(None), watches, people:PeopleNames::new() })
     }
     host_runtime::cancel(stop)
+    host_upkeep::pool_browser_engines_set([])
     if let Some(service) = screen_service { service.close() }
     close_linux_screen_tools(data_dir)
     desktop_seen_end(data_dir)

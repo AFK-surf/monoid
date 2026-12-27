@@ -160,31 +160,139 @@ fn set_repo_aside(w : World, data : String, dir : String) -> Option[String] {
   set_aside(root, at, clock_now_ms(w))
 }
 
+// Restore a quarantined clone without allowing cancellation to strand it. A new clone may have
+// occupied the original name while the old clone was being checked, so choose the first free sibling.
+fn restore_repo_drop(staged : String, dir : String, data : String) -> Result[String, String] {
+  let repos = move_repos_dir(data)
+  let base = path_base(dir)
+  let mut target = dir
+  let mut n = 2
+  while station_sys::lstat_raw(target).is_some() {
+    target = repos + "/" + base + "-" + n.to_string()
+    n = n + 1
+  }
+  if station_sys::rename(staged, target) { Ok(target) } else { Err("could not restore moved repository") }
+}
+
+fn dropping_repo_name(name : String) -> String {
+  let prefix = ".dropping-"
+  if !name.starts_with(prefix) { return "" }
+  let rest = name.slice(prefix.length(), name.length())
+  if rest.length() < 10 || rest.code_unit_at(8) != 45 { return "repo" }
+  let hex = rest.slice(0, 8)
+  for i in 0..<hex.length() { if !is_hex(hex.code_unit_at(i)) { return "repo" } }
+  let base = rest.slice(9, rest.length())
+  if base == "" || base == "." || base == ".." || base.contains("/") || base.contains("\\") { return "repo" }
+  base
+}
+
+// A process can die after quarantine and before the second check. The next startup or upkeep
+// pass makes such a directory visible again, without inspecting or deleting its contents.
+pub fn recover_dropping_repos(data : String) -> Int {
+  let repos = move_repos_dir(data)
+  MOVE_REPOS_LOCK.with_lock(fn(active) -> Int {
+    let mut restored = 0
+    for name in station_sys::read_dir(repos).unwrap_or([]) {
+      if !name.starts_with(".dropping-") { continue }
+      let staged = repos + "/" + name
+      if active.contains(staged) || !station_sys::lstat_raw(staged).unwrap_or("").starts_with("dir|") { continue }
+      let target = repos + "/" + dropping_repo_name(name)
+      if restore_repo_drop(staged, target, data).is_ok() { restored += 1 }
+    }
+    restored
+  })
+}
+
 // Only a clone still ours to give up, with nothing left in it that depends on this station, may
 // leave the cache. A peer from before has no `has`. In doubt the clone becomes an ordinary local
 // clone, with the same answer to the peer. Upkeep owns what becomes of it from then on.
-pub fn move_repo_drop(
+fn move_repo_drop_impl(
   w : World, data : String, url : String,
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
   has~ : base_codec::Json = base_codec::json_null(),
+  before_quarantine~ : Option[() -> Unit] = None,
+  after_quarantine~ : Option[() -> Unit] = None,
 ) -> Result[base_codec::Json, String] {
   if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
   let ok = base_codec::json_obj([("ok", base_codec::json_bool(true))])
   let entry = match base_codec::json_obj_get(repos_made(w, data), url) { Some(m) => m; None => return Ok(ok) }
   let dir = jstr(entry, "dir")
+  // Git and DB inspection is deliberately outside MOVE_REPOS_LOCK. The lock is only the
+  // metadata commit and the filesystem quarantine, followed by a second check below.
   let drop = jtrue(entry, "made") && dir != "" && repo_can_drop(w, data, url, dir, has, stop)
-  // Re-read under the writers' lock. No git or database access while a clone waits to be put in place.
-  let aside = MOVE_REPOS_LOCK.with_lock(fn(_) -> Result[Option[String], String] {
+  if let Some(hook) = before_quarantine { hook() }
+  let staged = MOVE_REPOS_LOCK.with_lock(fn(active) -> Result[Option[String], String] {
     if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
-    let mut aside : Option[String] = None
+    let mut matched = false
+    let mut removed = false
     repos_made_write(w, data, fn(made : Array[(String, base_codec::Json)]) -> Unit {
+      if host_runtime::cancelled(stop) { return }
       let latest = match base_codec::json_obj_get(made, url) { Some(m) => m; None => return }
       if base_codec::json_stringify(latest) != base_codec::json_stringify(entry) { return }
-      if drop { aside = set_repo_aside(w, data, dir) }
+      matched = true
       let _ = obj_without(made, url)
+      removed = true
     })?
-    Ok(aside)
+    if host_runtime::cancelled(stop) {
+      if removed {
+        repos_made_write(w, data, fn(made : Array[(String, base_codec::Json)]) -> Unit {
+          if base_codec::json_obj_get(made, url) is None { base_codec::json_obj_set(made, url, entry) }
+        })?
+      }
+      return Err(REPO_GIT_STOPPED)
+    }
+    if !matched || !drop { return Ok(None) }
+    let repos = move_repos_dir(data)
+    let mut staged = repos + "/.dropping-" + random_hex(8) + "-" + path_base(dir)
+    while station_sys::lstat_raw(staged).is_some() {
+      staged = repos + "/.dropping-" + random_hex(8) + "-" + path_base(dir)
+    }
+    if station_sys::rename(dir, staged) {
+      active.set(staged, true)
+      Ok(Some(staged))
+    } else { Ok(None) }
   })?
-  if let Some(a) = aside { let _ = remove_tree_under_root_until(stop, station_sys::realpath(data).unwrap_or(data), a) }
+  let staged = match staged { Some(p) => p; None => return Ok(ok) }
+  if let Some(hook) = after_quarantine { hook() }
+
+  // Re-check the isolated directory after the metadata commit. Any new local data, history,
+  // worktree, or DB reference keeps the clone. Cancellation follows the same restoration path.
+  let checked = repo_can_drop_at(w, data, url, dir, staged, has, stop)
+  let safe = checked && !host_runtime::cancelled(stop)
+  if safe {
+    if let Some(aside) = set_repo_aside(w, data, staged) {
+      let _ = remove_tree_under_root_until(stop, station_sys::realpath(data).unwrap_or(data), aside)
+      MOVE_REPOS_LOCK.with_lock(fn(active) -> Unit { let _ = active.remove(staged) })
+    } else {
+      MOVE_REPOS_LOCK.with_lock(fn(active) -> Result[Unit, String] {
+        let restored = restore_repo_drop(staged, dir, data)
+        let _ = active.remove(staged)
+        match restored { Ok(_) => Ok(()); Err(e) => Err(e) }
+      })?
+    }
+  } else {
+    let stopped = MOVE_REPOS_LOCK.with_lock(fn(active) -> Result[Bool, String] {
+      let restored = restore_repo_drop(staged, dir, data)?
+      let stopped = host_runtime::cancelled(stop)
+      if stopped && restored == dir {
+        repos_made_write(w, data, fn(made : Array[(String, base_codec::Json)]) -> Unit {
+          if base_codec::json_obj_get(made, url) is None { base_codec::json_obj_set(made, url, entry) }
+        })?
+      }
+      let _ = active.remove(staged)
+      Ok(stopped)
+    })?
+    if stopped { return Err(REPO_GIT_STOPPED) }
+  }
   Ok(ok)
+}
+
+// Keep the production entry point's ABI stable. Tests use the package-private implementation
+// to place deterministic writes between the two safety checks.
+pub fn move_repo_drop(
+  w : World, data : String, url : String,
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+  has~ : base_codec::Json = base_codec::json_null(),
+) -> Result[base_codec::Json, String] {
+  move_repo_drop_impl(w, data, url, stop=stop, has=has)
 }

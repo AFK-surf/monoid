@@ -88,6 +88,7 @@ fn run_screen_stream_case(
 
 fn test_screen_stream_release_parity(w : World) -> Result[Unit, String] {
   let shift_down = "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"Shift\",\"code\":\"ShiftLeft\",\"mods\":8}"
+  let tab_down = "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"Tab\",\"code\":\"Tab\",\"mods\":0}"
   let key_c_down = "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"c\",\"code\":\"KeyC\",\"mods\":0}"
   let ctrl_c_down = "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"c\",\"code\":\"KeyC\",\"mods\":2}"
   let ptr_down = "{\"t\":\"pointer\",\"kind\":\"down\",\"x\":0.25,\"y\":0.5,\"buttons\":1}"
@@ -120,19 +121,25 @@ fn test_screen_stream_release_parity(w : World) -> Result[Unit, String] {
     return Err("watch-only release[1] mismatch: portal=" + base_codec::json_stringify(w_portals[3]) + " mac=" + base_codec::json_stringify(w_macs[3]))
   }
 
-  // (2) Desktop stream close (`screen_stream_loop` -> `release_helper`): bare KeyC down -> 0 up ops emitted.
+  // (2) Desktop stream close (`screen_stream_loop` -> `release_helper`): bare KeyC down -> KeyC up emitted (flags=0).
   let (c_macs, c_portals) = run_screen_stream_case(
     w,
     "desktop",
     host_connects::screen_packet(16, key_c_down),
     false,
   )?
-  if c_macs.length() != 1 || c_portals.length() != 1 {
-    return Err("desktop close bare KeyC expected 1 total op (0 up ops), got " + c_macs.length().to_string())
+  if c_macs.length() != 2 || c_portals.length() != 2 {
+    return Err("desktop close bare KeyC expected 2 total ops (down + up), got " + c_macs.length().to_string())
+  }
+  if ss_j_str(c_macs[1], "op") != "key" ||
+  ss_j_int(c_macs[1], "keycode") != 8 ||
+  ss_j_bool(c_macs[1], "down") != Some(false) ||
+  ss_j_int(c_macs[1], "flags") != 0 {
+    return Err("desktop close bare KeyC release expected KeyC up with flags=0, got " + base_codec::json_stringify(c_macs[1]))
   }
 
   // (3) Desktop stream close with KeyC + ShiftLeft + pointer down -> mouse up (flags=shift) first,
-  // then ShiftLeft up (flags=0), and NO KeyC up.
+  // then KeyC up (flags=shift), then ShiftLeft up (flags=0).
   let (m_macs, _) = run_screen_stream_case(
     w,
     "desktop",
@@ -141,8 +148,8 @@ fn test_screen_stream_release_parity(w : World) -> Result[Unit, String] {
     host_connects::screen_packet(16, ptr_down),
     false,
   )?
-  if m_macs.length() != 5 {
-    return Err("desktop close KeyC+Shift+mouse expected 5 ops (3 down + mouse up + Shift up), got " + m_macs.length().to_string())
+  if m_macs.length() != 6 {
+    return Err("desktop close KeyC+Shift+mouse expected 6 ops (3 down + mouse up + KeyC up + Shift up), got " + m_macs.length().to_string())
   }
   if ss_j_str(m_macs[3], "op") != "mouse" ||
   ss_j_str(m_macs[3], "type") != "up" ||
@@ -150,10 +157,16 @@ fn test_screen_stream_release_parity(w : World) -> Result[Unit, String] {
     return Err("desktop close release[0] expected mouse up with shift flag, got " + base_codec::json_stringify(m_macs[3]))
   }
   if ss_j_str(m_macs[4], "op") != "key" ||
-  ss_j_int(m_macs[4], "keycode") != 56 ||
+  ss_j_int(m_macs[4], "keycode") != 8 ||
   ss_j_bool(m_macs[4], "down") != Some(false) ||
-  ss_j_int(m_macs[4], "flags") != 0 {
-    return Err("desktop close release[1] expected ShiftLeft up with flags=0, got " + base_codec::json_stringify(m_macs[4]))
+  ss_j_int(m_macs[4], "flags") != 131072 {
+    return Err("desktop close release[1] expected KeyC up with shift flag, got " + base_codec::json_stringify(m_macs[4]))
+  }
+  if ss_j_str(m_macs[5], "op") != "key" ||
+  ss_j_int(m_macs[5], "keycode") != 56 ||
+  ss_j_bool(m_macs[5], "down") != Some(false) ||
+  ss_j_int(m_macs[5], "flags") != 0 {
+    return Err("desktop close release[2] expected ShiftLeft up with flags=0, got " + base_codec::json_stringify(m_macs[5]))
   }
 
   // (4) Non-desktop (simulator) stream close (`screen_stream_loop` -> `release`): Ctrl+C down -> emits KeyC up (mods=2).
@@ -173,8 +186,8 @@ fn test_screen_stream_release_parity(w : World) -> Result[Unit, String] {
   }
 
   // (5) Live peer EOF on desktop socketpair (`screen_frames_loop` -> `link.eof` -> `screen_exit_release`):
-  // peer reads the initial frame, sends ShiftLeft + pointer down over peer fd, then closes peer fd;
-  // stream exits and releases mouse first then ShiftLeft.
+  // peer reads the initial frame, sends ShiftLeft + Tab + pointer down over peer fd, then closes peer fd;
+  // stream exits and releases mouse first, then Tab (keycode 48, shift flag), then ShiftLeft (flags=0).
   let (eof_fd, eof_peer) = host_runtime::socketpair(true)?
   let eof_stop = host_runtime::CancelToken::new()
   let eof_reactor : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, eof_stop)?
@@ -203,7 +216,7 @@ fn test_screen_stream_release_parity(w : World) -> Result[Unit, String] {
     fn(_first : Bool, _force : Bool) -> Result[Option[host_connects::ScreenVideo], String] { Ok(None) },
     fn(mac : base_codec::Json, _linux : base_codec::Json, _portal : base_codec::Json) -> Result[Unit, String] {
       eof_macs.push(mac)
-      if eof_macs.length() == 2 { let _ = seen_input.send(true) }
+      if eof_macs.length() == 3 { let _ = seen_input.send(true) }
       Ok(())
     },
   )
@@ -212,7 +225,7 @@ fn test_screen_stream_release_parity(w : World) -> Result[Unit, String] {
     spawn(s, fn() -> Unit {
       let _ = tcp_set_nonblock(w, eof_peer, false)
       let _ = tcp_read(w, eof_peer, 4096)
-      let _ = tcp_write(w, eof_peer, host_connects::screen_packet(16, shift_down) + host_connects::screen_packet(16, ptr_down))
+      let _ = tcp_write(w, eof_peer, host_connects::screen_packet(16, shift_down) + host_connects::screen_packet(16, tab_down) + host_connects::screen_packet(16, ptr_down))
       let _ = seen_input.recv()
       let _ = unsafe { shutdown(eof_peer, 1) }
     })
@@ -232,14 +245,17 @@ fn test_screen_stream_release_parity(w : World) -> Result[Unit, String] {
   tcp_close(w, eof_fd)
   tcp_close(w, eof_peer)
   eof_res?
-  if eof_macs.length() != 4 {
-    return Err("peer EOF desktop close expected 4 ops (2 down + mouse up + Shift up), got " + eof_macs.length().to_string())
+  if eof_macs.length() != 6 {
+    return Err("peer EOF desktop close expected 6 ops (3 down + mouse up + Tab up + Shift up), got " + eof_macs.length().to_string())
   }
-  if ss_j_str(eof_macs[2], "op") != "mouse" || ss_j_str(eof_macs[2], "type") != "up" || ss_j_int(eof_macs[2], "flags") != 131072 {
-    return Err("peer EOF release[0] expected mouse up with shift flag, got " + base_codec::json_stringify(eof_macs[2]))
+  if ss_j_str(eof_macs[3], "op") != "mouse" || ss_j_str(eof_macs[3], "type") != "up" || ss_j_int(eof_macs[3], "flags") != 131072 {
+    return Err("peer EOF release[0] expected mouse up with shift flag, got " + base_codec::json_stringify(eof_macs[3]))
   }
-  if ss_j_str(eof_macs[3], "op") != "key" || ss_j_int(eof_macs[3], "keycode") != 56 || ss_j_bool(eof_macs[3], "down") != Some(false) {
-    return Err("peer EOF release[1] expected ShiftLeft up, got " + base_codec::json_stringify(eof_macs[3]))
+  if ss_j_str(eof_macs[4], "op") != "key" || ss_j_int(eof_macs[4], "keycode") != 48 || ss_j_bool(eof_macs[4], "down") != Some(false) || ss_j_int(eof_macs[4], "flags") != 131072 {
+    return Err("peer EOF release[1] expected Tab up with shift flag, got " + base_codec::json_stringify(eof_macs[4]))
+  }
+  if ss_j_str(eof_macs[5], "op") != "key" || ss_j_int(eof_macs[5], "keycode") != 56 || ss_j_bool(eof_macs[5], "down") != Some(false) || ss_j_int(eof_macs[5], "flags") != 0 {
+    return Err("peer EOF release[2] expected ShiftLeft up with flags=0, got " + base_codec::json_stringify(eof_macs[5]))
   }
   Ok(())
 }

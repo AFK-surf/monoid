@@ -107,7 +107,7 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
   let out : Array[String] = []
   let pressed_roles = fn(r : view::Role) {
     match r {
-      .Button | .Link | .Tab | .MenuItem | .MenuItemCheckbox | .MenuItemRadio | .Option => true
+      .Button | .Link | .Tab | .MenuItem | .MenuItemCheckbox | .MenuItemRadio | .Option | .Radio => true
       _ => false
     }
   }
@@ -174,15 +174,18 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
     // nodes such as settings-general and chat-flash-notice. Unknown kinds keep full hover/press/release waits and
     // check_looks intact.)
     let known = done.get(kind) is Some(_)
-    if known {
+    let at_rest_hand = !phone && collections::arr_iter(at_rest).any(fn(d) { tree.cursor_of(d.id) == view::Cursor::Hand })
+    let mut cursor_needed = !phone && (!known || at_rest_hand)
+    if known && !cursor_needed {
       if !phone && s.label != "" && hover_reveals is Some(hr) && hr.get(kind) is Option::None {
         continue
       }
       t.check_looks(false)
       // (the pointer on it: what it shows only then, a row's keys, looked at too; move_to draws synchronously and
       // hover-revealed keys switch on lit_in_node without delay, so a known kind skips the settle waits while looks
-      // checking is off)
+      // checking is off. If it reports Hand here, fall through to the full hover-bg check below.)
       t.move_to(x + w / 2.0, y + h / 2.0)
+      let hit_hand = !phone && t.cursor() == view::Cursor::Hand
       for k in keys_in(s.rect) {
         if queued.get(here(k)) is Option::None {
           queued.set(here(k), true)
@@ -192,7 +195,10 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
       }
       pointer_dirty = true
       t.check_looks(true)
-      continue
+      if !hit_hand {
+        continue
+      }
+      cursor_needed = true
     }
     if pointer_dirty {
       t.check_looks(false)
@@ -209,7 +215,35 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
         if hover_reveals is Some(hr) && pre_shapes.get("\{k.label}|\{k.rect.2}x\{k.rect.3}") is Option::None { hr.set(kind, true) }
       }
     }
-    for d in cpa_on(tree, s.rect) { shapes.push(d) }
+    let hovered = cpa_on(tree, s.rect)
+    for d in hovered { shapes.push(d) }
+    if cursor_needed {
+      if t.cursor() == view::Cursor::Hand {
+        let mut hit_src : Option[(String, String)] = Option::None
+        for hd in hovered {
+          if hd.ground == 0L { continue }
+          let matched = collections::arr_iter(at_rest).any(fn(rd) {
+            rd.id == hd.id && rd.ground == hd.ground && rd.alpha == hd.alpha
+          })
+          if !matched {
+            hit_src = Some(if maker != "" || caller != "" { (maker, caller) } else { tree.source_of(hd.id) })
+            break
+          }
+        }
+        if hit_src is Some((hm, hc)) {
+          let f = "\{at}: hover-bg hand cursor: \{s.label} by \{hm} for \{hc}"
+          if seen.get(f) is Option::None { seen.set(f, true); out.push(f) }
+        }
+      }
+    }
+    if known {
+      t.check_looks(false)
+      t.move_to(1.0, wh - 1.0)
+      t.check_looks(true)
+      pointer_dirty = false
+      cached_drawn = Option::None
+      continue
+    }
     done.set(kind, true)
     // (held down)
     t.touch_at(0, x + w / 2.0, y + h / 2.0, t.time())

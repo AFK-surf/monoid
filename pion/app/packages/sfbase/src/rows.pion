@@ -47,6 +47,14 @@ pub fn chats_live_query(src : Source, scope_ : String, q : ListQuery) -> Bool {
 }
 
 ///|
+/// Read the raw topic version for list `q` of workspace `scope` without deriving `ChatsView`,
+/// keeping the underlying `chats` topic subscription alive while a hidden list pauses diffing.
+pub fn chats_topic_version_query(src : Source, scope_ : String, q : ListQuery) -> Int {
+  let (params, said) = chats_asked_said_query(scope_, q)
+  src.topic_said("chats", params, said).get().version
+}
+
+///|
 /// List `filter` of workspace `scope` as it is asked of the core (chats_params): what a replay of a run from before the
 /// list's rows were what they draw reads a chat's whole row out of (sfreplay's source.mbt).
 pub fn chats_asked(scope_ : String, filter : String) -> collections::OrderedMap[String, codec::Json] {
@@ -646,6 +654,30 @@ pub fn open_listed(view : ChatsView) -> Unit {
 ///|
 // monoid-process-global: how many times shown_days changed, for what follows them (days_shown)
 let shown_told : signals::Signal[Int] = signals::signal(0)
+
+///|
+// monoid-process-global: how many times paused_panes changed, for what follows them (pane_paused)
+let paused_told : signals::Signal[Int] = signals::signal(0)
+
+///|
+/// Whether list `key`'s DOM publishing is paused while 0px visible. Followed.
+pub fn pane_paused(key : String) -> Bool {
+  paused_told.get() |> ignore
+  collections::ordered_map_get_mapkey(paused_panes, key).unwrap_or(false)
+}
+
+///|
+/// Record whether list `key`'s DOM publishing is paused while 0px visible.
+pub fn set_pane_paused(key : String, paused : Bool) -> Unit {
+  let was = collections::ordered_map_get_mapkey(paused_panes, key).unwrap_or(false)
+  if was == paused { return }
+  if paused {
+    paused_panes.set(key, true)
+  } else {
+    paused_panes.remove(key)
+  }
+  paused_told.set(paused_told.untracked() + 1)
+}
 
 ///|
 /// List `key`'s days as last shown (held_order). Followed.

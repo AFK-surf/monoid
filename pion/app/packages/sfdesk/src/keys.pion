@@ -249,7 +249,18 @@ fn neighbour_of(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Optio
   guard ["chats", "mine", "watching", "hidden"].contains(place) else { return None }
   let rows : Array[sfbase::ChatItem] = []
   // (the Arc list: a collapsed folder steps only through the chat open in it)
-  let ds = sfbase::days_shown(sfbase::pane_scroll_key(src, w.id, sfbase::filter_of(src, w.id)))
+  // When the sidebar pane is paused (0px visible on Medium Panel or collapsed desktop), read live core days so
+  // keyboard navigation and archive fallback never target stale rows; when visible or peeking, keep screen order.
+  let filter = sfbase::filter_of(src, w.id)
+  let key = sfbase::pane_scroll_key(src, w.id, filter)
+  let ds = if sfbase::pane_paused(key) {
+    match sfbase::chats_of_query(src, w.id, sfbase::pane_list_query(src, w.id, filter)).0 {
+      Some(vw) => vw.days
+      Option::None => []
+    }
+  } else {
+    sfbase::days_shown(key)
+  }
   for d in ds {
     let lone_bare = d.key == "unclassified" && ds.length() == 1 && d.label == ""
     if lone_bare || !sfbase::group_collapsed(src, w.id, d.key) {

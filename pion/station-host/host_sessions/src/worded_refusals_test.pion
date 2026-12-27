@@ -72,7 +72,7 @@ test "refusals: a login's code sent from Slack that the login does not take is t
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','sl-1',?1)", [now]).is_ok(), "member")
   debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','1.5','agent','s1','login','{\"type\":\"login\",\"login\":\"login-42\"}',?1)", [now]).is_ok(), "card")
   let pool = WaitPool::new(1, 8)
-  let job = SlackPressJob::{ data: "", connect_id: "sl-1", workspace: "ws1", home_ws: "ws1", channel: "C1", user: "U1", thread: "1.1", asked: "1.5", tell: "Sent", payload: "{}", said: "", words: host_upkeep::words_for("en"), ended: "", card_type: "", text: "" }
+  let job = SlackPressJob::{ data: "", connect_id: "sl-1", workspace: "ws1", home_ws: "ws1", channel: "C1", user: "U1", thread: "1.1", asked: "1.5", tell: "Sent", payload: "{}", said: "", words: host_upkeep::words_for("en"), ended: "", card_type: "", card_raw: "", end_by_ts: "", plane: None, text: "" }
   let ev = host_connects::ConnectInboundEvent::{
     kind: "slack-login-code", connect_id: "sl-1", workspace: "ws1", surface: "slack:T1", channel: "C1", thread_ts: "1.1", message_ts: "1.5", author: "U1", text: "998877",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",

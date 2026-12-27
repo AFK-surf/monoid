@@ -483,6 +483,7 @@ fn ClientCore::choose_auto_source(self : ClientCore, ws : String, row : base_cod
 
 fn ClientCore::choose_auto_pool_options(self : ClientCore, ws : String, pool : Array[base_codec::Json], choice : base_codec::Json) -> AutoOptions {
   let stations = self.choose_station_metas(ws)
+  self.prewarm_auto_model_overviews(ws, pool)
   let live : Array[ChooseAutoPoolLive] = []
   for row in pool {
     let addr = row_text(row, "station")
@@ -750,6 +751,7 @@ fn auto_binding(choice : base_codec::Json) -> base_codec::Json {
 
 fn ClientCore::choose_auto_matches(self : ClientCore, pool : Array[base_codec::Json], choice : base_codec::Json, exact_runtime : Bool = false) -> Array[base_codec::Json] {
   if present::cj_text(choice, "model").is_none() { return [] }
+  self.prewarm_auto_model_overviews("", pool, check_ws=false)
   let binding = auto_binding(choice)
   let bindings = if exact_runtime { [binding] } else { [binding, present::cj_without(binding, "runtime")] }
   for pm in bindings {

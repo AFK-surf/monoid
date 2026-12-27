@@ -407,7 +407,6 @@ fn overview_node(page : view::View, all : Array[Story], chosen : signals::Signal
         .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/shell.mbt:474:9-479:54@stillfail")
         .radius(.Is(12.0), loc="src/sfstorybook/shell.mbt:474:9-480:26@stillfail")
         .clips(.Is(true), loc="src/sfstorybook/shell.mbt:474:9-481:25@stillfail")
-        .cursor(.Is(Some(.Hand)), loc="src/sfstorybook/shell.mbt:474:9-482:32@stillfail")
         .says(.Is(Some(view::said(.Button, label=s.name))), loc="src/sfstorybook/shell.mbt:474:9-483:58@stillfail")
         .on_press(fn() { chosen.set(i) })
         |> ignore

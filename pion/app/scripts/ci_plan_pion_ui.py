@@ -2510,13 +2510,13 @@ def probe_win_cold_cas(
     """Probe main's Windows host CAS caches over REST (OS-independent).
 
     Returns `cold_win_x64_pin` / `cold_win_arm64_pin`. Fails open to `False`
-    on non-`merge_group`, disabled `host_win`, invalid inputs, or API errors
-    so transient failures never launch extra Windows VMs.
+    on events other than `merge_group` or `push`, disabled `host_win`, invalid
+    inputs, or API errors so transient failures never launch extra Windows VMs.
     """
     warn_fn = warn or (lambda msg: print(f"::warning::{msg}", flush=True))
     log_fn = log or (lambda msg: print(msg, flush=True))
     out = {"cold_win_x64_pin": False, "cold_win_arm64_pin": False}
-    if event_name != "merge_group" or host_win != "true":
+    if event_name not in ("merge_group", "push") or host_win != "true":
         log_fn(f"Windows CAS probe: skipped (host_win={host_win or 'false'}, event={event_name or 'unknown'})")
         return out
     if not repo or not re.fullmatch(r"[0-9a-f]{40}", pion_sha) or not re.fullmatch(r"[0-9a-f]+", lock_hash):
@@ -2585,7 +2585,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--main", action="store_true", help="Plan a push to main against merge_group tree evidence and main baseline")
     ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes motion and contract jobs)")
     ap.add_argument("--shadow", action="store_true", help="With --main: log the plan, run everything")
-    ap.add_argument("--probe-win-cas", action="store_true", help="Probe main's Windows host CAS caches for merge_group")
+    ap.add_argument("--probe-win-cas", action="store_true", help="Probe main's Windows host CAS caches for merge_group or main push")
     ap.add_argument("--github-output", default=None, help="File path to append key=value outputs to (defaults to stdout)")
     ap.add_argument("--event", choices=("pull_request", "merge_group", "push"), default=None,
                     help="GitHub event for tiering (pull_request defers heavy host/host_win/web_build/ui_suites/client_core_contract/fullstack unless directly touched)")

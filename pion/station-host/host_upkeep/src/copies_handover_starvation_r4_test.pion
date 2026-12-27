@@ -1,0 +1,348 @@
+// R4 regression tests for HandoverSlice state-fingerprint rescans, write sequence tracking,
+// and unreadable workspace backoff handling (preventing 1 ms spinlocks and stale-set masking).
+
+import "base_codec"
+import "host_mesh"
+import "station_common"
+import "station_replica"
+import "station_sys"
+
+fn hsr4_put_via_serve(
+  data : String,
+  root : String,
+  h : CopiesHandle,
+  ws : String,
+  origin : String,
+  gen : String,
+  batch : String,
+  made : Int64,
+  now : Int64,
+) -> Unit {
+  let batch_str = "batch-" + gen
+  let req_b = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.put")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(origin)),
+    ("gen", base_codec::json_str(gen)),
+    ("kind", base_codec::json_str("batch")),
+    ("name", base_codec::json_str(batch)),
+  ])
+  let inbox1 = host_mesh::PlaneInbox::new()
+  serve_replica(data, root, host_mesh::PeerRequest::{ ..host_mesh::PeerRequest::local(ws, origin, base_codec::json_stringify(req_b), inbox1), raw: Some(batch_str) }, h, fn() -> Int64 { now })
+  match inbox1.input.recv_timeout(0L) { Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(_), _))) => (); _ => panic("serve_replica batch put failed") }
+  let head = station_replica::Head::{
+    light_files: None,
+    v: 1, origin: origin, workspace: ws, gen: gen, name: "a", data_dir: "/d",
+    made: made, to: made, batches: [batch], files: Map::new(), transcript_files: None,
+    transcript_manifest: None, partial: false, chats: 1, messages: made.to_int(), bytes: batch_str.to_bytes().length().to_int64(), runs: [],
+  }
+  let head_str = station_replica::head_to_bytes(head).to_string()
+  let req_h = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.put")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(origin)),
+    ("gen", base_codec::json_str(gen)),
+    ("kind", base_codec::json_str("head")),
+    ("name", base_codec::json_str("head.json")),
+  ])
+  let inbox2 = host_mesh::PlaneInbox::new()
+  serve_replica(data, root, host_mesh::PeerRequest::{ ..host_mesh::PeerRequest::local(ws, origin, base_codec::json_stringify(req_h), inbox2), raw: Some(head_str) }, h, fn() -> Int64 { now })
+  match inbox2.input.recv_timeout(0L) { Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(_), _))) => (); _ => panic("serve_replica head put failed") }
+}
+
+test "handover starvation r4: persistent unreadable ws_dir retries every 10s without spinning healthy ws" (w : World) {
+  station_sys::set_world(w)
+  let ws_bad = "wsbad"
+  let ws_ok = "wsok"
+  let here = hlt_id(0)
+  let old_p = hlt_id(1)
+  let q = hlt_id(2)
+  let a = hlt_id(10)
+  let b = hlt_id(11)
+  let ka = ws_bad + "\n" + a
+  let (parent, base) = hlt_dir("r4-spin")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/q"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  let q_root = kept_root(base + "/q")
+  hlt_keep(c_root, ws_bad, a)
+  hlt_keep(c_root, ws_ok, b)
+  hlt_keep(q_root, ws_ok, b)
+  let t0 = 100000L
+  let clock = AtomicInt::new(t0.to_int())
+  let cp = hst_make_copies(base + "/c", here, ws_bad, [here, old_p, q], clock)
+  cp.workspaces.push(ws_ok)
+  cp.of.set(ws_ok, [here, old_p, q])
+  cp.old.set(old_p, true)
+  // Expired backoff on unreadable ws_bad must not spin at 1 ms.
+  cp.hand_backoff.set(ka, (3, t0 - 5000L, cp.hand_keepers(ws_bad, a, [here, old_p, q], t0).join(",")))
+  cp.note_hand_backoff_set(ka, cp.hand_keepers(ws_bad, a, [here, old_p, q], t0).join(","), 3, t0 - 5000L)
+  let ws_bad_dir = c_root + "/" + ws_bad
+  let aside = base + "/wsbad-aside"
+  debug_assert(station_sys::rename(ws_bad_dir, aside), "rename ws_bad aside")
+  debug_assert(station_sys::write_file_atomic(ws_bad_dir, "not-a-dir".to_bytes()), "replace ws_bad with file")
+  let roots : Map[String, String] = Map::new()
+  roots.set(q, q_root)
+  let online : Map[String, Bool] = Map::new()
+  online.set(q, true)
+  let base_ask = rsc_mesh_ask(roots, online, [0])
+  let ok_calls : Array[Int] = [0]
+  let ask = fn(w2 : String, p2 : String, r : base_codec::Json, by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if w2 == ws_ok && jstr(r, "method") == "replica.held" { ok_calls[0] = ok_calls[0] + 1 }
+    base_ask(w2, p2, r, by)
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  for _ in 0..<10 {
+    let before = now_fn()
+    let left = cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+    let delay = cp.hand_at - before
+    debug_assert(left && delay == HAND_STEP_BUDGET_MS, "expected 10000ms retry on unreadable ws_dir, got left=" + left.to_string() + " delay=" + delay.to_string())
+    let _ = clock.fetch_add(delay.to_int())
+  }
+  debug_assert(cp.hand_backoff.contains(ka) && cp.hand_backoff_sets.contains(ka), "unreadable backoff retained")
+  debug_assert(ok_calls[0] == 10, "healthy ws queried once per 10s step, got " + ok_calls[0].to_string())
+  let _ = station_sys::unlink(ws_bad_dir)
+  let _ = station_sys::rename(aside, ws_bad_dir)
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation r4: transient unreadable ws_dir honors current backoff set instead of stale set" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let a = hlt_id(10)
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool {
+    let k = keepers_for_origin(ws, a, [here, xs[0], xs[1]])
+    k.length() == 2 && !station_common::str_array_contains(k, here)
+  })
+  let p1 = ids[0]
+  let p2 = ids[1]
+  let stale_p = hlt_id(9)
+  let ka = ws + "\n" + a
+  let (parent, base) = hlt_dir("r4-stale-set")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/p1") && station_sys::mkdir_p(base + "/p2"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, a)
+  let t0 = 100000L
+  let clock = AtomicInt::new(t0.to_int())
+  let cp = hst_make_copies(base + "/c", here, ws, [here, p1, p2], clock)
+  let cur_key = cp.hand_keepers(ws, a, [here, p1, p2], t0).join(",")
+  // Old set X is 540s away; current set Y expires at t0 + 5000ms.
+  cp.hand_backoff.set(ka, (8, t0 + 540000L, stale_p))
+  cp.note_hand_backoff_set(ka, cur_key, 1, t0 + 5000L)
+  let ws_dir = c_root + "/" + ws
+  let aside = base + "/ws-aside"
+  debug_assert(station_sys::rename(ws_dir, aside), "rename ws_dir aside")
+  debug_assert(station_sys::write_file_atomic(ws_dir, "not-a-dir".to_bytes()), "replace ws_dir with file")
+  let roots : Map[String, String] = Map::new()
+  roots.set(p1, kept_root(base + "/p1"))
+  roots.set(p2, kept_root(base + "/p2"))
+  let online : Map[String, Bool] = Map::new()
+  online.set(p1, true)
+  online.set(p2, true)
+  let ask = rsc_mesh_ask(roots, online, [0])
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  let left = cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(left && cp.hand_at == t0 + 5000L, "expected hand_at=105000, got left=" + left.to_string() + " hand_at=" + cp.hand_at.to_string())
+  debug_assert(cp.hand_backoff.contains(ka) && cp.hand_backoff_sets.contains(ka), "both backoff maps preserved")
+  debug_assert(station_sys::unlink(ws_dir) && station_sys::rename(aside, ws_dir), "restore ws_dir")
+  clock.store((t0 + 5000L).to_int())
+  let left2 = cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(!left2 && !hlt_kept(c_root, ws, a), "handed over immediately once restored at 105000")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation r4: read_backup disabling acceptOthers between slices triggers rescan and handover" (w : World) {
+  station_sys::set_world(w)
+  let ws1 = "ws1"
+  let ws2 = "ws2"
+  let here = hlt_id(0)
+  let a = hlt_id(10)
+  let sorted2 = hst_sorted_origins([hlt_id(11), hlt_id(12)])
+  let b = sorted2[0]
+  let c = sorted2[1]
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool {
+    let ka = keepers_for_origin(ws1, a, [here, a, xs[0], xs[1]])
+    let kb = keepers_for_origin(ws2, b, [here, xs[0], xs[1]])
+    let kc = keepers_for_origin(ws2, c, [here, xs[0], xs[1]])
+    ka.length() == 2 && !station_common::str_array_contains(ka, here) && !station_common::str_array_contains(ka, a) && !station_common::str_array_contains(kb, here) && !station_common::str_array_contains(kc, here)
+  })
+  let p1 = ids[0]
+  let p2 = ids[1]
+  let (parent, base) = hlt_dir("r4-backup")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/p1") && station_sys::mkdir_p(base + "/p2"), "mkdir")
+  let cfg_path = base + "/c/config.json"
+  debug_assert(station_sys::write_file_atomic(cfg_path, "{\"backup\":{\"acceptOthers\":true}}".to_bytes()), "write config true")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws1, a)
+  hlt_keep(c_root, ws2, b)
+  hlt_keep(c_root, ws2, c)
+  let clock = AtomicInt::new(100000)
+  let cp = Copies::{ ..rsc_make_copies(base + "/c", here, ws1, [here, a, p1, p2]), clock_ms: Some(clock) }
+  cp.workspaces.push(ws2)
+  cp.of.set(ws2, [here, p1, p2])
+  cp.placed = "placed"
+  cp.backup = station_replica::NormalizedBackupConfig::{ ..cp.backup, accept_others: true, accept_others_set: true }
+  let roots : Map[String, String] = Map::new()
+  roots.set(p1, kept_root(base + "/p1"))
+  roots.set(p2, kept_root(base + "/p2"))
+  let online : Map[String, Bool] = Map::new()
+  online.set(p1, true)
+  online.set(p2, true)
+  let base_ask = rsc_mesh_ask(roots, online, [0])
+  let bumped : Array[Bool] = [false]
+  let ask = fn(w2 : String, p : String, r : base_codec::Json, by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if !bumped[0] && jstr(r, "origin") == b && jstr(r, "method") == "replica.held" {
+      bumped[0] = true
+      let _ = clock.fetch_add(10001)
+    }
+    base_ask(w2, p, r, by)
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  debug_assert(cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS), "slice 1 yields after B")
+  debug_assert(hlt_kept(c_root, ws1, a), "A still kept while acceptOthers=true")
+  // Disable acceptOthers through real config.json + said("c") -> read_backup path.
+  debug_assert(station_sys::write_file_atomic(cfg_path, "{\"backup\":{\"acceptOthers\":false}}".to_bytes()), "write config false")
+  cp.said(w, "c", now_fn())
+  let left2 = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(left2 && cp.hand_at == now_fn() + 1L, "slice 2 schedules immediate rescan for A")
+  let _ = clock.fetch_add(1)
+  let left3 = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(!left3 && !hlt_kept(c_root, ws1, a), "A handed over after read_backup disabled acceptOthers")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation r4: not_lan_over between slices triggers rescan and dials restored peer" (w : World) {
+  station_sys::set_world(w)
+  let ws1 = "ws1"
+  let ws2 = "ws2"
+  let here = hlt_id(0)
+  let a = hlt_id(10)
+  let sorted2 = hst_sorted_origins([hlt_id(11), hlt_id(12)])
+  let b = sorted2[0]
+  let c = sorted2[1]
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool {
+    let ka = keepers_for_origin(ws1, a, [here, xs[0], xs[1]])
+    ka.length() == 2 && !station_common::str_array_contains(ka, here)
+  })
+  let p1 = ids[0]
+  let p2 = ids[1]
+  // hlt_pick starts at hlt_id(2), so hlt_id(1) stays disjoint from p1 and p2.
+  let p3 = hlt_id(1)
+  let (parent, base) = hlt_dir("r4-notlan")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/p1") && station_sys::mkdir_p(base + "/p2") && station_sys::mkdir_p(base + "/p3"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  let p2_root = kept_root(base + "/p2")
+  hlt_keep(c_root, ws1, a)
+  hlt_keep(p2_root, ws1, a)
+  hlt_keep(c_root, ws2, b)
+  hlt_keep(c_root, ws2, c)
+  let t0 = 100000L
+  let clock = AtomicInt::new(t0.to_int())
+  let cp = hst_make_copies(base + "/c", here, ws1, [here, p1, p2], clock)
+  cp.workspaces.push(ws2)
+  cp.of.set(ws2, [here, p3])
+  cp.not_lan.set(p1, t0 + 60000L)
+  cp.old.set(p2, true)
+  let roots : Map[String, String] = Map::new()
+  roots.set(p1, kept_root(base + "/p1"))
+  roots.set(p2, p2_root)
+  roots.set(p3, kept_root(base + "/p3"))
+  let online : Map[String, Bool] = Map::new()
+  online.set(p1, true)
+  online.set(p2, true)
+  online.set(p3, true)
+  let base_ask = rsc_mesh_ask(roots, online, [0])
+  let p1_a_calls : Array[Int] = [0]
+  let bumped : Array[Bool] = [false]
+  let ask = fn(w2 : String, p : String, r : base_codec::Json, by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if p == p1 && w2 == ws1 && jstr(r, "origin") == a { p1_a_calls[0] = p1_a_calls[0] + 1 }
+    if !bumped[0] && jstr(r, "origin") == b && jstr(r, "method") == "replica.held" {
+      bumped[0] = true
+      let _ = clock.fetch_add(10001)
+    }
+    base_ask(w2, p, r, by)
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  debug_assert(cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS), "slice 1 yields after B")
+  debug_assert(p1_a_calls[0] == 0, "p1 excluded during slice 1")
+  clock.store((t0 + 60000L).to_int())
+  let _ = cp.not_lan_over(now_fn())
+  let left2 = cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(left2 && cp.hand_at == now_fn() + 1L, "slice 2 schedules immediate rescan after not_lan_over")
+  let _ = clock.fetch_add(1)
+  let _ = cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(p1_a_calls[0] >= 1, "restored peer p1 dialed for A after rescan")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation r4: same-key recreate and kept write via serve_replica trigger rescan" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let sorted = hst_sorted_origins([hlt_id(10), hlt_id(11), hlt_id(12)])
+  let a = sorted[0]
+  let b = sorted[1]
+  let c = sorted[2]
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool {
+    let ka = keepers_for_origin(ws, a, [here, xs[0], xs[1]])
+    let kb = keepers_for_origin(ws, b, [here, xs[0], xs[1]])
+    ka.length() == 2 && !station_common::str_array_contains(ka, here) && !station_common::str_array_contains(kb, here)
+  })
+  let p1 = ids[0]
+  let p2 = ids[1]
+  let (parent, base) = hlt_dir("r4-recreate")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/p1") && station_sys::mkdir_p(base + "/p2"), "mkdir")
+  let cfg_path = base + "/c/config.json"
+  debug_assert(station_sys::write_file_atomic(cfg_path, "{\"backup\":{\"acceptOthers\":true}}".to_bytes()), "write config true")
+  let c_root = kept_root(base + "/c")
+  let p1_root = kept_root(base + "/p1")
+  let p2_root = kept_root(base + "/p2")
+  for o in sorted { hlt_keep(c_root, ws, o) }
+  let clock = AtomicInt::new(100000)
+  let cp = Copies::{ ..rsc_make_copies(base + "/c", here, ws, [here, p1, p2]), clock_ms: Some(clock) }
+  cp.backup = station_replica::NormalizedBackupConfig::{ ..cp.backup, accept_others: true, accept_others_set: true }
+  let roots : Map[String, String] = Map::new()
+  roots.set(p1, p1_root)
+  roots.set(p2, p2_root)
+  let online : Map[String, Bool] = Map::new()
+  online.set(p1, true)
+  online.set(p2, true)
+  let base_ask = rsc_mesh_ask(roots, online, [0])
+  let bumped : Array[Bool] = [false]
+  let ask = fn(w2 : String, p : String, r : base_codec::Json, by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if !bumped[0] && jstr(r, "origin") == b && jstr(r, "method") == "replica.held" {
+      bumped[0] = true
+      let _ = clock.fetch_add(10001)
+    }
+    base_ask(w2, p, r, by)
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  debug_assert(cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS), "slice 1 hands over A and yields after B")
+  debug_assert(!hlt_kept(c_root, ws, a), "A dropped in slice 1")
+  // Recreate A with a new generation via real serve_replica replica.put between slices.
+  let gen2 = "2000-aabbccdd"
+  let batch2 = "0000000001-0000000030-aabbccdd.ndjson.zst"
+  hsr4_put_via_serve(base + "/c", c_root, cp.handle, ws, a, gen2, batch2, 30L, now_fn())
+  debug_assert(hlt_kept(c_root, ws, a), "A recreated on disk via serve_replica")
+  let left2 = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(left2 && cp.hand_at == now_fn() + 1L, "slice 2 detects recreated A and schedules immediate rescan")
+  // Advance past HANDOVER_QUIET_MS so the new generation is handed over and dropped.
+  let _ = clock.fetch_add(HANDOVER_QUIET_MS.to_int() + 1)
+  let _ = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(!hlt_kept(c_root, ws, a), "recreated A handed over")
+  let p1_held = kept_held(p1_root, ws, a)
+  let mut has_gen2 = false
+  for g in p1_held.gens { if g.gen == gen2 { has_gen2 = true } }
+  debug_assert(has_gen2, "new generation gen2 arrived at target p1")
+  // Also verify kept-state write_seq bump triggers rescan (legally kept A with old peer).
+  hlt_keep(c_root, ws, a)
+  hlt_keep(c_root, ws, b)
+  hlt_keep(c_root, ws, c)
+  cp.old.set(p2, true)
+  bumped[0] = false
+  debug_assert(cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS), "kept slice 1 yields after B")
+  hsr4_put_via_serve(base + "/c", c_root, cp.handle, ws, a, "3000-deadbeef", "0000000001-0000000040-deadbeef.ndjson.zst", 40L, now_fn())
+  let left_kept = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(left_kept && cp.hand_at == now_fn() + 1L, "kept A write_seq bump triggers rescan")
+  let _ = remove_tree_under_root(parent, base)
+}

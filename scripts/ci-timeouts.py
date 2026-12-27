@@ -87,6 +87,8 @@ LONGER = {
     ("side.yml", "side"): 10,
     # The scale gate at ten times (daily schedule and manual dispatch only; blocks no PR or push).
     ("scale-daily.yml", "daily"): 10,
+    # Every screen of the app pressed through, once a day (blocks no PR or merge).
+    ("switches-daily.yml", "screens"): 10,
     ("stable.yml", "desktop-win"): 10,
     ("stable.yml", "desktop-win-arm64"): 10,
     ("stable.yml", "android"): 10,
@@ -126,6 +128,8 @@ LONGER = {
     # The same schedule's rounds of the client core's tests, which run them all: one on x86_64 compiles what changed in the
     # 8 hours since the last (43-53 s from nothing, 2026-12-26), then takes 135-163 s for the tests.
     ("pion-ui.yml", "pion-client-core-test"): 5,
+    # On PRs, the Linux and Android host builds reached the last symbol check after 175 and 178 seconds.
+    ("pion-ui.yml", "pion-app-host-build"): 5,
 }
 
 

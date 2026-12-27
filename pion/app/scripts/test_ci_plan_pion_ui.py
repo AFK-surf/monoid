@@ -3133,10 +3133,10 @@ class WorkflowConditionsTest(unittest.TestCase):
                 self.assertIn("github.event_name == 'merge_group' && needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true' && needs.plan.outputs.cold_client_core_pin == 'true'", cond)
                 continue
             if name == "pion-app-host-windows-cold-cas":
-                self.assertIn("github.event_name == 'merge_group' && needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true' && needs.plan.outputs.cold_win_x64_pin == 'true'", cond)
+                self.assertIn("(github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true' && needs.plan.outputs.cold_win_x64_pin == 'true'", cond)
                 continue
             if name == "pion-app-host-windows-arm64-cold-cas":
-                self.assertIn("github.event_name == 'merge_group' && needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true' && needs.plan.outputs.cold_win_arm64_pin == 'true'", cond)
+                self.assertIn("(github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true' && needs.plan.outputs.cold_win_arm64_pin == 'true'", cond)
                 continue
             self.assertIn(guard, cond, name)
             if name == "pion-ui-cold-cas":
@@ -6662,6 +6662,11 @@ class PlanLaneGatesTest(unittest.TestCase):
         self.assertNotIn("cold_win_x64_pin", validate_block)
         self.assertNotIn("cold_win_arm64_pin", validate_block)
         self.assertNotIn("pion-ui-cas-host-win", plan)
+        self.assertIn(
+            "id: cold-win-pin\n"
+            "        if: github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')",
+            plan,
+        )
         self.assertIn("ci_plan_pion_ui.py --probe-win-cas --github-output \"$GITHUB_OUTPUT\"", plan)
 
         pion_sha = "e" * 40
@@ -6700,13 +6705,14 @@ class PlanLaneGatesTest(unittest.TestCase):
             x64_base,
         ))
 
-        # Non-merge_group or host_win != true performs zero API calls.
+        # Non-(merge_group|push) or host_win != true performs zero API calls.
         for event, host_win in (
             ("pull_request", "true"),
-            ("push", "true"),
             ("schedule", "true"),
+            ("workflow_dispatch", "true"),
             ("merge_group", "false"),
             ("merge_group", ""),
+            ("push", "false"),
         ):
             calls: list[str] = []
             res = probe_win_cold_cas(
@@ -6722,37 +6728,38 @@ class PlanLaneGatesTest(unittest.TestCase):
             self.assertEqual(res, {"cold_win_x64_pin": False, "cold_win_arm64_pin": False}, (event, host_win))
             self.assertEqual(calls, [], (event, host_win))
 
-        # Warm hit on x64 (page 2), cold miss on arm64 (partial + PR ref only).
-        def fake_api_mixed(path: str) -> tuple[int, str, str]:
-            if f"key={x64_base}&" in path:
-                if "&page=1" in path:
-                    page1 = [{"ref": "refs/heads/main", "key": f"{x64_base}111-1"} for _ in range(100)]
-                    return 0, json.dumps({"total_count": 101, "actions_caches": page1}), ""
-                self.assertIn("&page=2", path)
+        # push + host_win=true probes main's caches (warm returns False, cold returns True).
+        for event in ("merge_group", "push"):
+            def fake_api_mixed(path: str) -> tuple[int, str, str]:
+                if f"key={x64_base}&" in path:
+                    if "&page=1" in path:
+                        page1 = [{"ref": "refs/heads/main", "key": f"{x64_base}111-1"} for _ in range(100)]
+                        return 0, json.dumps({"total_count": 101, "actions_caches": page1}), ""
+                    self.assertIn("&page=2", path)
+                    return 0, json.dumps({
+                        "total_count": 101,
+                        "actions_caches": [{"ref": "refs/heads/main", "key": f"{x64_base}deadbeef01234567"}],
+                    }), ""
+                self.assertIn(f"key={arm64_base}&", path)
                 return 0, json.dumps({
-                    "total_count": 101,
-                    "actions_caches": [{"ref": "refs/heads/main", "key": f"{x64_base}deadbeef01234567"}],
+                    "total_count": 2,
+                    "actions_caches": [
+                        {"ref": "refs/heads/main", "key": f"{arm64_base}51966589781-1"},
+                        {"ref": "refs/pull/17714/merge", "key": f"{arm64_base}deadbeef01234567"},
+                    ],
                 }), ""
-            self.assertIn(f"key={arm64_base}&", path)
-            return 0, json.dumps({
-                "total_count": 2,
-                "actions_caches": [
-                    {"ref": "refs/heads/main", "key": f"{arm64_base}51966589781-1"},
-                    {"ref": "refs/pull/17714/merge", "key": f"{arm64_base}deadbeef01234567"},
-                ],
-            }), ""
 
-        res = probe_win_cold_cas(
-            "AFK-surf/monoid",
-            pion_sha,
-            lock_hash,
-            event_name="merge_group",
-            host_win="true",
-            run_gh_api=fake_api_mixed,
-            warn=lambda m: self.fail(f"unexpected warning: {m}"),
-            log=lambda _m: None,
-        )
-        self.assertEqual(res, {"cold_win_x64_pin": False, "cold_win_arm64_pin": True})
+            res = probe_win_cold_cas(
+                "AFK-surf/monoid",
+                pion_sha,
+                lock_hash,
+                event_name=event,
+                host_win="true",
+                run_gh_api=fake_api_mixed,
+                warn=lambda m: self.fail(f"unexpected warning: {m}"),
+                log=lambda _m: None,
+            )
+            self.assertEqual(res, {"cold_win_x64_pin": False, "cold_win_arm64_pin": True}, event)
 
         # API error / invalid JSON fails open to False with a warning.
         for bad_resp in (

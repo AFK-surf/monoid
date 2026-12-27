@@ -34,10 +34,19 @@ fn finish_verified_auth_complete_k(
   mount_refresh : Bool = false,
   reply_sess : Option[RuntimeSession] = None,
   on_ok : Option[() -> Unit] = None,
+  origin_login_gen : Option[Int64] = None,
 ) -> Unit {
   let reply_to = reply_sess.unwrap_or(sess)
-  if sess.login_gen != req_login_gen {
-    emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+  let orig_gen = match origin_login_gen {
+    Some(g) => g
+    None => if physical_equal(reply_to, sess) { req_login_gen } else { reply_to.login_gen }
+  }
+  if slot_dev(reply_to).stopped {
+    done()
+    return
+  }
+  if sess.stopped || reply_to.stopped || sess.login_gen != req_login_gen || (!physical_equal(reply_to, sess) && reply_to.login_gen != orig_gen) {
+    emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
     done()
     return
   }
@@ -46,14 +55,28 @@ fn finish_verified_auth_complete_k(
       // (another account signed in beside the one mounted: finished on its own slot, the others running on,
       // `account_slots.pion`; one signed in again, on the slot it runs in — always replying on the initiating slot)
       match slot_of(sess, new_stored.sub) {
-        Some(s) => finish_verified_auth_complete_k(s, id, s.login_gen, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, mount_refresh=mount_refresh, reply_sess=Some(reply_to))
+        Some(s) => finish_verified_auth_complete_k(s, id, s.login_gen, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, mount_refresh=mount_refresh, reply_sess=Some(reply_to), origin_login_gen=Some(orig_gen))
         // (its slot still opening, from a sign-in of it before this one: that one waited for and signed in again,
         // never a second slot of the same account beside it)
         None => if slot_dev(sess).slots.opening.get(new_stored.sub).is_some() {
+          let waited : effect::Deferred[Option[RuntimeSession]] = effect::Deferred::new()
           slot_wait_opening(slot_dev(sess), new_stored.sub, fn(opened : Option[RuntimeSession]) -> Unit {
-            match opened {
-              Some(s) => finish_verified_auth_complete_k(s, id, s.login_gen, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, mount_refresh=mount_refresh, reply_sess=Some(reply_to))
-              None => add_account_slot_k(slot_dev(sess), id, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, reply_sess=Some(reply_to))
+            let _ = waited.succeed(opened)
+          })
+          waited.wait_k(fn(ex : effect::Exit[Option[RuntimeSession]]) -> Unit {
+            if slot_dev(reply_to).stopped {
+              done()
+              return
+            }
+            if sess.stopped || reply_to.stopped || reply_to.login_gen != orig_gen || sess.login_gen != req_login_gen {
+              emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
+              done()
+              return
+            }
+            match ex {
+              effect::Exit::Succeeded(Some(s)) => finish_verified_auth_complete_k(s, id, s.login_gen, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, mount_refresh=mount_refresh, reply_sess=Some(reply_to), origin_login_gen=Some(orig_gen))
+              effect::Exit::Succeeded(None) => add_account_slot_k(slot_dev(sess), id, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, reply_sess=Some(reply_to))
+              _ => done()
             }
           })
         } else {
@@ -75,9 +98,14 @@ fn finish_verified_auth_complete_k(
       }
       Ok(s) => s
     }
-    if sess.login_gen != req_login_gen {
+    if slot_dev(reply_to).stopped {
       release_staged_db(sess, staged_opt)
-      emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+      done()
+      return
+    }
+    if sess.stopped || reply_to.stopped || sess.login_gen != req_login_gen || (!physical_equal(reply_to, sess) && reply_to.login_gen != orig_gen) {
+      release_staged_db(sess, staged_opt)
+      emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
       done()
       return
     }
@@ -118,14 +146,15 @@ fn finish_verified_auth_complete_k(
       },
       fn(doc : base_codec::Json, wk : (Result[Unit, String]) -> Unit) -> Unit {
         let filtered = filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, doc, exempt_sub=new_stored.sub)
+        let sync_gen = accounts_dir_sync_gen(sess)
         let rc = write_accounts_file_raw(sess.dir, filtered)
         if rc == 0 {
-          sess.accounts_dir_sync_needed = false
+          clear_accounts_dir_sync_needed(sess, sync_gen)
           wk(Ok(()))
         } else if rc == -2 {
           // Rename succeeded visibly, only dir fsync failed: retry `sync_dir` once!
           if sync_accounts_dir(sess.dir) == 0 {
-            sess.accounts_dir_sync_needed = false
+            clear_accounts_dir_sync_needed(sess, sync_gen)
             wk(Ok(()))
           } else {
             // Try rolling back `<dir>/accounts` to the filtered pre-login snapshot (never re-writing
@@ -149,14 +178,14 @@ fn finish_verified_auth_complete_k(
               _ => -1
             }
             if rb_rc == 0 {
-              sess.accounts_dir_sync_needed = false
+              clear_accounts_dir_sync_needed(sess, sync_gen)
               wk(Err("dir_fsync_uncertain"))
             } else if rb_rc == -2 {
-              sess.accounts_dir_sync_needed = true
+              mark_accounts_dir_sync_needed(sess)
               wk(Err("dir_fsync_uncertain"))
             } else {
               log_runtime_warn("auth.complete dir fsync & rollback failed; keeping verified login active with pending dir sync")
-              sess.accounts_dir_sync_needed = true
+              mark_accounts_dir_sync_needed(sess)
               wk(Ok(()))
             }
           }
@@ -167,11 +196,14 @@ fn finish_verified_auth_complete_k(
       new_stored,
       session_id,
       fn(ures : Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit {
-        if sess.stopped {
+        if slot_dev(reply_to).stopped {
           release_staged_db(sess, staged_opt)
-          if !physical_equal(reply_to, sess) && !reply_to.stopped {
-            emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
-          }
+          done()
+          return
+        }
+        if sess.stopped || reply_to.stopped {
+          release_staged_db(sess, staged_opt)
+          emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
           done()
           return
         }
@@ -283,7 +315,7 @@ fn finish_verified_auth_complete_k(
               emit_reply(reply_to, ok_ev)
               done()
             }, fn() -> Unit {
-              if !physical_equal(reply_to, sess) && !reply_to.stopped {
+              if !slot_dev(reply_to).stopped && (sess.stopped || reply_to.stopped) {
                 emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
               }
               done()
@@ -292,8 +324,8 @@ fn finish_verified_auth_complete_k(
         }
       },
       pre_write_check=Some(fn() -> Result[Unit, String] {
-        if sess.stopped { return Err("interrupted") }
-        if sess.login_gen != req_login_gen {
+        if slot_dev(reply_to).stopped { return Err("interrupted") }
+        if sess.stopped || reply_to.stopped || sess.login_gen != req_login_gen || (!physical_equal(reply_to, sess) && reply_to.login_gen != orig_gen) {
           return Err("login_expired")
         }
         match sess.core.db_account_sub {

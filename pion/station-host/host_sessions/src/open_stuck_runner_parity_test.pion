@@ -234,7 +234,7 @@ test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck 
   //     (not `b.trigger_ts`), so when an auto-resume start fails and writes `failed_input`, a subsequent
   //     `stop_session_at` preserves the pending message (`== 1`) instead of mistaking it for newer input!
   osr_insert_pending(db, 7, "auto-resume-msg")
-  let (_, auto_pending) = auto_resume_prompt_for(db, owner, "s-open")
+  let (_, auto_pending) = match auto_resume_prompt_for(db, owner, "s-open") { Some(p) => p; None => panic("not now") }
   let auto_mark = match auto_pending {
     Some(p) => p.newest
     None => panic("expected auto_resume_prompt_for PendingInput")

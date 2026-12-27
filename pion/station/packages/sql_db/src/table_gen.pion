@@ -1061,7 +1061,7 @@ fn is_job_insert_sql(sql : String) -> Bool {
 // column of SEARCH_CORPUS_SESSIONS_ALL_SQL and thread_members_sql's `s.runtime`
 // must be in OPENED_VIEW_SESSIONS_COLUMNS.
 // The opened view also reads opened_chats. No trigger writes `opened_chats` nor those columns
-// (`sessions_original_runtime` writes `original_runtime` alone). A commit of this process that may change the view
+// (`opener_owed_let_go`, on `opened_chats`, writes `opener_owed` alone, which no view reads; `sessions_original_runtime` writes `original_runtime` alone). A commit of this process that may change the view
 // moves the generation twice: once before SQLite commits it (`SHARED_OPENED_VIEW_COMMITTING` held up while it
 // commits) and once after, so a reader that saw the generation still with nothing committing read no part of it.
 // Alongside the generation, `SHARED_OPENED_VIEW_RING` keeps the last `OPENED_VIEW_RING_MOST` touches so whitelisted
@@ -2185,7 +2185,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "session_turns_guard" | "session_up_job_meta" | "session_up_job_replaced" | "session_up_job_rows" => true
     "session_up_job_scopes" | "session_usage" | "session_work" | "session_work_from" => true
     "signin_asks" | "signin_save_lookup" | "signin_save_pending" | "signin_save_progress" => true
-    "station_notices" => true
+    "opener_owed" | "station_notices" => true
     "turn_sync_seq" | "turn_sync_seq_meta" => true
     "turn_workload_by_id" | "turn_workload_ended" | "turn_workload_meta" => true
     "usage" | "usage_15m" | "usage_15m_meta" | "usage_15m_replace" | "usage_cache_15m" | "usage_cache_dirty" => true

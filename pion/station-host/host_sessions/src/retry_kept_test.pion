@@ -480,17 +480,23 @@ test "retry kept: a try that comes due while the store cannot be read is made on
       if let Some(run) = other { run.input.release(w) }
     })
   } }
-  // (nor can the station's workspaces: its chat is told, never left waiting for nothing)
+  // (nor can the station's workspaces: its chat is told nothing, it says neither that the station is in its own nor that it is not)
   bpr_run(w, "kept-unread-workspaces", ["s1"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)
     let owner = br_clock_owner(base, clock)
     rk_waits(db, owner, "agent")
-    debug_assert(station_sys::write_file_atomic(owner.data + "/mesh/cloud.json", "{".to_bytes(), 384), "cloud.json")
+    la_places(owner, "{")
+    for looks in [1, 2] {
+      br_ready(owner)
+      clock.advance(30000L)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      debug_assert(bpr_launched(told).length() == 0 && ma_rows(db, "SELECT id FROM turns WHERE session_key='s1'").length() == 1 && rn_own_try(owner), "workspaces: asked for again: " + looks.to_string())
+    }
+    la_places(owner, LA_PLACES)
     br_ready(owner)
     clock.advance(30000L)
     fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-    let last = ma_row(db, "SELECT outcome,detail FROM turns WHERE session_key='s1' ORDER BY started_at DESC,rowid DESC LIMIT 1")
-    debug_assert(bpr_launched(told).length() == 0 && text_column(last, "outcome") == "failed" && text_column(last, "detail").contains("not a member"), "workspaces: " + text_column(last, "detail"))
+    rk_begun(w, owner, told, "workspaces")
   })
 }
 

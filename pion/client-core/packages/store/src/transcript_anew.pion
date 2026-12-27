@@ -1,0 +1,32 @@
+// Which writing of its record what is held of a transcript was read of. An agent's own program can write a session's
+// record anew (a compaction, a rewind), even as long as before: what was read of the one before shares only its numbers
+// with it, so it is replaced whole (`transcript_put`'s `anew`), never added to. A station says when it found that
+// (`transcriptAnew` in the session's summary, a time that only grows), and that time is kept here with the items read,
+// in their transaction. It is a row of `log_use` under a kind of its own, which an older app neither reads nor writes,
+// so the schema stays. One left after its items were let go of still holds: what is read next is read later.
+
+import "sql"
+
+/// The kind these rows of `log_use` have, the time in `opened`.
+let TRANSCRIPT_ANEW : String = "transcript-anew"
+
+/// The time of the writing that what is held was read of, 0 where its station said none as it was read.
+pub fn transcript_anew_held(db : sql::Sql, st : String, key : String) -> sql::SqlResult[Int64] {
+  match row_typed(db, sql_opened(), [sql::SqlParam::Text(TRANSCRIPT_ANEW), sql::SqlParam::Text(st), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> Int64 { r.col_opt_int64(0).unwrap_or(0L) }) {
+    sql::SqlResult::Ok(at) => sql::SqlResult::Ok(at.unwrap_or(0L))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Every item held of a transcript let go of, for those read of the writing of `at` to take their place in the same
+/// transaction: how many went.
+fn transcript_let_go_for(b : sql::Burst, st : String, key : String, at : Int64) -> sql::SqlResult[Int] {
+  let gone = match b.run_typed("DELETE FROM transcript WHERE station = ? AND session = ?", params=tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match b.run_typed(sql_note_opened(), params=[sql::SqlParam::Text(TRANSCRIPT_ANEW), sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(at)]) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(gone)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}

@@ -408,7 +408,7 @@ test "a code not taken is told to who entered it with why, where another station
 
   // The station of the Slack says it to them, and what it heard nothing of as not known.
   let pool = WaitPool::new(1, 4)
-  let job = SlackPressJob::{ data: "", connect_id: "sl-1", workspace: "ws1", home_ws: "ws1", channel: "C1", user: "U1", thread: "1.1", asked: "1.5", tell: "", payload: "{}", said: "", words: host_upkeep::words_for("en"), ended: "login_ok", card_type: "", text: "" }
+  let job = SlackPressJob::{ data: "", connect_id: "sl-1", workspace: "ws1", home_ws: "ws1", channel: "C1", user: "U1", thread: "1.1", asked: "1.5", tell: "", payload: "{}", said: "", words: host_upkeep::words_for("en"), ended: "login_ok", card_type: "", card_raw: "", end_by_ts: "", plane: None, text: "" }
   let sent = PeerConnectForward::{ plane: here.plane, stop: host_runtime::CancelToken::new(), workspace: "ws1", target: LCE_HERE, request: "{}", on_done: Some(ForwardDone::Press(pool, job, SlackPressJob::{ ..job, tell: "Unconfirmed", ended: "" }, None)), on_status: None }
   let told = fn(got : Result[host_mesh::PeerAnswer, String]) -> String {
     sent.told(w, got)

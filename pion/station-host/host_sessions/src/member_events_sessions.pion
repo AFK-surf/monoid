@@ -201,7 +201,7 @@ fn MemberEvents::transcript_lengths(self : MemberEvents, sep~ : String = transcr
     on_written=fn(keys : Array[String]) -> Unit { self.tell_sessions(keys) },
     looks=self.samples.looks,
     is_open=fn(key : String) -> Bool { self.samples.followers.has_open(key) },
-    on_longer=fn(key : String, n : Int64) -> Unit { self.tell_live(key, live_longer(key, n)) },
+    on_longer=fn(key : String, say : LiveLonger) -> Unit { self.tell_live(key, live_longer_event(key, say)) },
   )
 }
 

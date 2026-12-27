@@ -156,11 +156,17 @@ test "大屏 远程: a folder made in its panel (个人 first, 团队 chosen), r
   t.type_text("发布前检查")
   t.click(.Radio, label="团队")
   t.run_for(ui::move_most_ms)
+  // (what it says in two lines, as they may be pasted: kept as they are)
+  let (nx, ny) = fat(t, "一句话说明这个文件夹")
+  t.tap(nx, ny)
+  t.frame()
+  t.paste("先看清单\n再发布")
+  t.run_for(ui::move_most_ms)
   fcreate(t)
   t.run_for(ui::move_most_ms)
   let made = collections::arr_find_first(frecords(src).0, fn(f) { f.name == "发布前检查" })
   match made {
-    Some(f) => if f.realm != "team" { panic("the team's") }
+    Some(f) => if f.realm != "team" || f.note != "先看清单\n再发布" { panic("the team's, with its note: \{f.realm} \{f.note}") }
     Option::None => panic("made")
   }
   if t.find("发布前检查") is Option::None { panic("listed") }

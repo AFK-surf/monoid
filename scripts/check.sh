@@ -572,7 +572,7 @@ record_root_tests() {
 # pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
 # client/i18n/catalog/zh/core-views.json is loaded dynamically via cloud/test/admin-scale.test.ts -> test/admin-words.ts
 # -> web/src/admin/views/admin.ts & web/src/admin/pages.ts.
-cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json shared/legal.ts web/public/privacy.html web/public/en/privacy.html"
+cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/build-assets.ts web/src/core/wasm-split-beta web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json shared/legal.ts web/public/privacy.html web/public/en/privacy.html"
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
@@ -1241,6 +1241,13 @@ if part ts; then
   # The web's words, a file a language of those tables, and the page's side that fetches them.
   if [ $tests_ran = 0 ] && touches '^pion/app/(scripts/(web-words|word-tables)|web/words)\.mjs$|^pion/app/packages/(sfbase|settings)/src/words_tables\.pion$|^test/web-words\.test\.ts$'; then
     step "the web's words: a file a language, and how the page fetches them" node --test test/web-words.test.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^pion/app/scripts/profile-web-.*\.mjs$|^test/web-profile-split\.test\.ts$'; then
+    prep root deps .
+    step "web split profiler" after root node --test test/web-profile-split.test.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^(web/src/Sidebar\.css\.ts|cloud/src/page\.ts|website/(css/(00-base|10-page)\.css|stillfail/styles\.css)|test/web-cursor-hygiene\.test\.ts)$'; then
+    step "hover-bg controls keep default cursor across web, cloud and website" node --test test/web-cursor-hygiene.test.ts
   fi
   # core-alloc-gate's budgets file is one sorted line a budget, as pion/client-core/scripts/alloc-budget.mjs writes it,
   # and the script takes no argument it does not know (neither needs pionc).

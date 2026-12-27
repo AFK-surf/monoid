@@ -276,6 +276,21 @@ fn extend_sleep(a : Child, t : Int64, interval : Int64) -> Unit {
   }
 }
 
+let front_reply_ms : Int64 = 5000L
+
+fn next_probe_at(s : State, t : Int64) -> Int64 {
+  if s.times.front_probe > 0L { t + s.times.front_probe } else { never }
+}
+
+// A probe in flight gets a full reply timeout. Otherwise wait one interval before the next probe.
+fn extend_front_wake(s : State, t : Int64) -> Unit {
+  let f = s.front
+  if f.id <= 1 { return }
+  f.misses = 0
+  let due = if f.connection.fd > 2 { t + front_reply_ms } else { next_probe_at(s, t) }
+  if due != never && f.due != never && f.due < due { f.due = due }
+}
+
 // `mono` (`now`) goes on while a Mac sleeps, `up` never does; on Linux and Windows both stand still.
 struct Clocks {
   wall : Int64
@@ -292,7 +307,7 @@ fn later(at : Int64, since : Int64, slept : Int64) -> Int64 {
 
 // Nothing the launcher waits for could go on while the machine slept, for `slept` ms of `now` since `since`. Waits
 // before a next try (restart, relink, heal, a front's next probe) go on asleep, so that a try is not held back longer,
-// and so does the wait after a kill: nothing more is asked of that process. The heartbeat is `extend_sleep`'s.
+// and so does the wait after a kill. The heartbeat and front probes get separate grace on wake.
 fn put_off(s : State, since : Int64, slept : Int64) -> Unit {
   // (less is the clocks read one after the other, not a sleep)
   if slept < 1000L { return }

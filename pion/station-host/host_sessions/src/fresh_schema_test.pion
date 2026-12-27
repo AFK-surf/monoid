@@ -1,15 +1,20 @@
 // station_store `fresh_schema.pion`: this package's test processes give a fresh store a copy of what the steps made in
-// a private `:memory:` template (the `let` below, run as each test binary starts). The store given must be the store
+// a private `:memory:` template (the first `let` below, run as each test binary starts). The store given must be the store
 // the steps make, read here as a whole: every non-`sqlite_%` object of `sqlite_master` with SQL in order, each table's
 // columns (`table_xinfo`: type, NOT NULL, default, key), every row with its rowid, `user_version` and the file's own
 // settings (`page_size`, `auto_vacuum`, `encoding`, `journal_mode`, `application_id`).
 
 import "base_codec"
 import "sql_db"
+import "sqlite_ffi"
 import "station_store"
 import "station_sys"
 
 let FRESH_SCHEMAS_KEPT : Bool = station_store::keep_fresh_schemas_in_tests()
+
+// As host_main before its first open, no count of the memory SQLite holds: it takes one lock of the whole process and
+// asks the allocator the size of the block at every allocation, and no test here reads it.
+let SQLITE_UNCOUNTED : Bool = sqlite_ffi::disable_memstatus() == 0
 
 fn fsp_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -41,6 +46,14 @@ fn fsp_row(row : Array[base_codec::Json]) -> String {
     parts.push(sql_db::stringify_json(row[i]))
   }
   parts.join("|")
+}
+
+fn fsp_pragma(db : sql_db::Db, pragma : String) -> String {
+  match db.all_rows("PRAGMA " + pragma, []) {
+    Ok(rows) if rows.length() > 0 => fsp_row(rows[0])
+    Ok(_) => ""
+    Err(e) => panic(pragma + ": " + e.message)
+  }
 }
 
 fn fsp_ident(name : String) -> String {
@@ -178,7 +191,7 @@ test "fresh schema: core tables have cloud eviction columns and usage defaults b
 
 test "fresh schema: a store given what the steps made is the store the steps make, for each now_ms" (w : World) {
   station_sys::set_world(w)
-  // (now_ms no other test opens a store with)
+  fsp_assert(FRESH_SCHEMAS_KEPT && SQLITE_UNCOUNTED, "set before the first store of this process was opened")
   let first_ms = 1796955000001L
   let second_ms = 1796955000002L
   // Reference store built directly by the migration steps (empty DB stamped 5 skips the backup cache and ends at v13).
@@ -189,6 +202,7 @@ test "fresh schema: a store given what the steps made is the store the steps mak
   let dump_ref_a = fsp_dump(ref_a)
 
   // Cold miss builds a private `:memory:` template and copies it into `a`; warm hit copies the template into `b`.
+  station_store::fresh_schemas_let_go()
   let (a, a_path) = fsp_open("cold-a")
   let a_given = fsp_init(a, first_ms)
   let (b, b_path) = fsp_open("warm-b")
@@ -198,20 +212,18 @@ test "fresh schema: a store given what the steps made is the store the steps mak
   fsp_assert(dump_ref_a == fsp_dump(b), "warm store given from private template reads as one the steps made")
   fsp_assert(dump_ref_a.contains("table usage_15m_meta") && dump_ref_a.contains(first_ms.to_string()), "the steps seed rows with now_ms")
 
-  // Another now_ms in the same process gets its own private template.
+  // The same template serves another now_ms, whose rows hold their own.
   let (ref_c, ref_c_path) = fsp_open("ref-c")
   fsp_assert(ref_c.exec("PRAGMA user_version = 5").is_ok(), "stamp ref_c")
   let ref_c_steps = fsp_init(ref_c, second_ms)
   fsp_assert(fsp_by_steps(ref_c_steps), "reference store for second_ms ran the steps")
   let dump_ref_c = fsp_dump(ref_c)
 
-  let (c, c_path) = fsp_open("cold-c")
+  let (c, c_path) = fsp_open("warm-c")
   let c_given = fsp_init(c, second_ms)
-  let (d, d_path) = fsp_open("warm-d")
-  let d_given = fsp_init(d, second_ms)
-  fsp_assert(fsp_given(c_given) && fsp_given(d_given), "second_ms stores were given from the private template")
-  fsp_assert(dump_ref_c == fsp_dump(c), "cold store for second_ms reads as its steps made it")
-  fsp_assert(dump_ref_c == fsp_dump(d), "warm store for second_ms reads as its steps made it")
+  fsp_assert(fsp_given(c_given), "the second_ms store was given from the private template")
+  fsp_assert(station_store::fresh_schema_kept_count() == 1, "one template for both now_ms")
+  fsp_assert(dump_ref_c == fsp_dump(c), "the store given for second_ms reads as its steps made it")
   fsp_assert(dump_ref_c != dump_ref_a, "the two now_ms seed different rows")
 
   fsp_close(ref_a, ref_a_path)
@@ -219,7 +231,6 @@ test "fresh schema: a store given what the steps made is the store the steps mak
   fsp_close(b, b_path)
   fsp_close(ref_c, ref_c_path)
   fsp_close(c, c_path)
-  fsp_close(d, d_path)
 }
 
 test "fresh schema: the comparison sees each kind of difference a store given could have" (w : World) {
@@ -240,6 +251,7 @@ test "fresh schema: the comparison sees each kind of difference a store given co
     ("another default_cache_size", "PRAGMA default_cache_size = 1234"),
     ("a seeded row left out", "DELETE FROM usage_15m_meta"),
     ("a seeded row changed", "UPDATE session_work_from SET at = at + 1"),
+    ("another seeded row changed", "UPDATE usage_cache_fill SET until = until + 1"),
   ]
   for i in 0..<changes.length() {
     let (what, change) = changes[i]
@@ -296,12 +308,14 @@ test "fresh schema: a store that is not empty, stamped 1..12, application_id != 
   fsp_assert(fsp_dump(app).contains("application_id 42\n"), "and keeps its application_id")
   fsp_close(app, app_path)
 
-  // `PRAGMA query_only = ON` must fail with SQLITE_READONLY (8) on both warm and cold keys, leaving the DB empty.
-  for qo_ms in [now_ms, 1796955000009L] {
+  // `PRAGMA query_only = ON` must fail with SQLITE_READONLY (8) with the template kept and with none, leaving the DB
+  // empty.
+  for kept in [true, false] {
+    if !kept { station_store::fresh_schemas_let_go() }
     let (qo, qo_path) = fsp_open("query-only")
     fsp_assert(qo.exec("PRAGMA query_only = ON").is_ok(), "query_only ON")
-    match station_store::init_schema(qo, now_ms=qo_ms) {
-      Ok(_) => panic("query_only=ON must fail init_schema for now_ms=" + qo_ms.to_string())
+    match station_store::init_schema(qo, now_ms=now_ms) {
+      Ok(_) => panic("query_only=ON must fail init_schema, the template kept: " + kept.to_string())
       Err(e) => fsp_assert(e.code == 8, "query_only=ON expected SQLITE_READONLY (8), got " + e.code.to_string() + ": " + e.message)
     }
     fsp_assert(qo.schema_statements().unwrap_or([]).length() == 0, "query_only=ON left DB empty")
@@ -385,9 +399,12 @@ test "fresh schema: backup_from clears cached prepared statements and refuses st
 test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-committed objects and releases cleanly" (w : World) {
   station_sys::set_world(w)
   let now_ms = 1796955000010L
-  // 0. Direct bundled-SQLite WAL exclusive lock probe: after EXCLUSIVE + BEGIN IMMEDIATE + COMMIT on p0a, a second
-  //    connection is blocked both while WAL EXCLUSIVE is held and after DELETE -> NORMAL (no intervening SELECT 1);
-  //    running PRAGMA journal_mode = WAL directly atomically restores WAL + normal and releases the lock.
+  // 0. What `fresh_schema_given` does on a file with a log, step by step on the bundled SQLite: from the checks'
+  //    transaction on a second connection is refused, while the copy is written with the journal in memory too, until the
+  //    journal is a log again. (The copy forgot the schema, and `PRAGMA journal_mode` reads it: a read ended under
+  //    `NORMAL` lets go of the lock, so it is read before that.)
+  let (src, src_path) = fsp_open("excl-probe-src")
+  fsp_assert(src.exec("CREATE TABLE copied (x INT); INSERT INTO copied VALUES (7);").is_ok(), "src")
   let (p0a, p0_path) = fsp_open("wal-excl-probe")
   fsp_assert(p0a.exec("PRAGMA journal_mode = WAL").is_ok(), "p0a WAL")
   fsp_assert(p0a.all_rows("PRAGMA locking_mode = EXCLUSIVE", []).is_ok(), "p0a EXCLUSIVE")
@@ -395,35 +412,24 @@ test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-c
     let _ = t.all_rows("SELECT count(*) FROM sqlite_master", [])?
     Ok(0)
   }).is_ok(), "p0a tx")
-  // While p0a holds the WAL exclusive lock, another sql_db connection is blocked.
-  fsp_assert(sql_db::Db::create(p0_path, wait_ms=50).is_err(), "second connection blocked while p0a holds WAL exclusive lock")
-  let _ = p0a.all_rows("PRAGMA journal_mode = DELETE", [])
-  let _ = p0a.all_rows("PRAGMA locking_mode = NORMAL", [])
-  // Even after DELETE -> NORMAL (without an intervening SELECT 1), p0a still holds the exclusive lock so no second
-  // connection can slip in and block PRAGMA journal_mode = WAL.
-  fsp_assert(sql_db::Db::create(p0_path, wait_ms=50).is_err(), "second connection still blocked between NORMAL and WAL")
-  let wal_back = p0a.all_rows("PRAGMA journal_mode = WAL", []).unwrap_or([])
-  fsp_assert(
-    wal_back.length() > 0 && sql_db::stringify_json(wal_back[0][0]) == "\"wal\"",
-    "PRAGMA journal_mode = WAL directly restored WAL mode",
-  )
-  let p0a_lm = p0a.all_rows("PRAGMA locking_mode", []).unwrap_or([])
-  fsp_assert(
-    p0a_lm.length() > 0 && sql_db::stringify_json(p0a_lm[0][0]) == "\"normal\"",
-    "p0a returned to normal locking mode atomically",
-  )
+  let refused = fn(when : String) -> Unit { fsp_assert(sql_db::Db::create(p0_path, wait_ms=50).is_err(), "second connection refused " + when) }
+  refused("while p0a holds the log's exclusive lock")
+  fsp_assert(fsp_pragma(p0a, "journal_mode = MEMORY") == "\"memory\"", "p0a's journal in memory")
+  refused("with the journal in memory")
+  fsp_assert(p0a.backup_from(src).is_ok(), "copied")
+  refused("after the copy")
+  fsp_assert(fsp_pragma(p0a, "journal_mode") == "\"memory\"" && fsp_pragma(p0a, "locking_mode = NORMAL") == "\"normal\"", "p0a NORMAL")
+  refused("between NORMAL and WAL")
+  fsp_assert(fsp_pragma(p0a, "journal_mode = WAL") == "\"wal\"" && fsp_pragma(p0a, "locking_mode") == "\"normal\"", "p0a has its log and normal locks again")
   let p0b = match sql_db::Db::create(p0_path, wait_ms=50) {
     Ok(db) => db
     Err(e) => panic("open p0b after release: " + e.message)
   }
-  let p0b_jm = p0b.all_rows("PRAGMA journal_mode", []).unwrap_or([])
-  fsp_assert(
-    p0b_jm.length() > 0 && sql_db::stringify_json(p0b_jm[0][0]) == "\"wal\"",
-    "p0b observes journal_mode == wal immediately after release",
-  )
-  fsp_assert(p0b.exec("CREATE TABLE allowed_after_release (x INT)").is_ok(), "p0b write succeeds after WAL exclusive release")
+  fsp_assert(fsp_pragma(p0b, "journal_mode") == "\"wal\"", "p0b finds a log at once")
+  fsp_assert(p0b.exec("INSERT INTO copied VALUES (8)").is_ok(), "p0b reads what was copied and writes")
   p0b.close()
   fsp_close(p0a, p0_path)
+  fsp_close(src, src_path)
 
   // 1a. Fresh WAL DB (single connection): c1 takes backup fast path, releases EXCLUSIVE, stays WAL/normal, and c2 opened
   //     afterwards can read and write immediately.
@@ -431,16 +437,13 @@ test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-c
   fsp_assert(c1.exec("PRAGMA journal_mode = WAL").is_ok(), "c1 WAL")
   let c1_ran = fsp_init(c1, now_ms)
   fsp_assert(fsp_given(c1_ran), "fresh WAL DB took backup fast path (" + c1_ran.to_string() + " statements)")
-  let jm_after = c1.all_rows("PRAGMA journal_mode", []).unwrap_or([])
-  let lm_after = c1.all_rows("PRAGMA locking_mode", []).unwrap_or([])
-  fsp_assert(
-    jm_after.length() > 0 && sql_db::stringify_json(jm_after[0][0]) == "\"wal\"",
-    "c1 stayed in WAL mode after releasing exclusive lock",
-  )
-  fsp_assert(
-    lm_after.length() > 0 && sql_db::stringify_json(lm_after[0][0]) == "\"normal\"",
-    "c1 returned to normal locking mode",
-  )
+  fsp_assert(fsp_pragma(c1, "journal_mode") == "\"wal\"", "c1 stayed in WAL mode after releasing exclusive lock")
+  fsp_assert(fsp_pragma(c1, "locking_mode") == "\"normal\"", "c1 returned to normal locking mode")
+  fsp_assert(fsp_pragma(c1, "synchronous") == "1", "c1 syncs as init_schema set it")
+  fsp_assert(c1.external_write_token() is Some(_), "other connections' writes to c1's file can be told")
+  // (busy, frames in the log, frames written back)
+  let log = c1.all_rows("PRAGMA wal_checkpoint(PASSIVE)", []).unwrap_or([])
+  fsp_assert(log.length() == 1 && fsp_row(log[0]) == "0|1|1", "the copy went to the file, one page alone through the log")
   let c2 = match sql_db::Db::create(p1, wait_ms=50) {
     Ok(db) => db
     Err(e) => panic("open c2 after init: " + e.message)
@@ -500,19 +503,35 @@ test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-c
   fsp_close(d1, dp)
 }
 
-test "fresh schema: template pool is bounded at 16 entries and closes evicted handles" (w : World) {
+/// The two times a store is given as it is made.
+fn fsp_times(db : sql_db::Db) -> String {
+  fsp_row(db.all_rows("SELECT (SELECT at FROM session_work_from), (SELECT until FROM usage_cache_fill)", []).unwrap_or([[]])[0])
+}
+
+test "fresh schema: another connection finds the store's own times in it, or no store yet" (w : World) {
   station_sys::set_world(w)
-  let base_ms = 1796955100000L
-  for i in 0..<20 {
-    let db = match sql_db::Db::create(":memory:") {
-      Ok(d) => d
-      Err(e) => panic("open cap-" + i.to_string() + ": " + e.message)
+  let now_ms = 1796955000012L
+  let (db, path) = fsp_open("times")
+  fsp_assert(db.exec("PRAGMA journal_mode = WAL").is_ok(), "WAL")
+  // (opened at each statement `init_schema` runs, and closed before the next)
+  let found : Array[String] = []
+  db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    match sql_db::Db::create(path, wait_ms=1) {
+      Ok(other) => {
+        if station_store::user_version(other).unwrap_or(0) == station_store::SCHEMA_VERSION { found.push(fsp_times(other)) }
+        other.close()
+      }
+      Err(_) => ()
     }
-    let _ = fsp_init(db, base_ms + i.to_int64())
-    db.close()
-  }
-  let kept = station_store::fresh_schema_kept_count()
-  fsp_assert(kept > 0 && kept <= 16, "template pool bounded at 16, got " + kept.to_string())
+  }))
+  let made = station_store::init_schema(db, now_ms=now_ms)
+  db.set_query_observer(None)
+  fsp_assert(made is Ok(_), "made with another connection looking")
+  let own = now_ms.to_string() + "|" + now_ms.to_string()
+  fsp_assert(fsp_times(db) == own, "its own times: " + fsp_times(db))
+  fsp_assert(found.length() > 0, "found made before `init_schema` was through")
+  for times in found { fsp_assert(times == own, "another connection found " + times) }
+  fsp_close(db, path)
 }
 
 test "fresh schema: anonymous temp db (empty path) takes fast path without locking_mode error" {

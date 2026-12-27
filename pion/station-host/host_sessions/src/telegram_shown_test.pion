@@ -383,10 +383,10 @@ test "telegram(working): the 👀's wanted state is set before its job is queued
   telegram_working_submit(none, none2, "/none", "ts2", "tg_5", "tg_5", "Working", Some("42"))
   debug_assert(host_connects::telegram_react_want("ts2", "tg_5", "tg_5", "42", "Working"), "refused by both pools: released")
   // a job a stopping pool never ran, and a job whose connect is gone
-  let job = TelegramShowJob::{ data: "/none", connect_id: "ts3", channel: "tg_5", thread_ts: "tg_5", status: "", react: true, ts: "", text: "", card: "", ended: "", by: "" }
+  let job = TelegramShowJob::{ data: "/none", connect_id: "ts3", channel: "tg_5", thread_ts: "tg_5", status: "", react: true, ts: "", text: "", card: "", ended: "", by: "", workspace: "", home_ws: "", end_by_ts: "", plane: None }
   debug_assert(host_connects::telegram_react_want("ts3", "tg_5", "tg_5", "42", "Working"), "begun")
   job.refuse()
   debug_assert(host_connects::telegram_react_want("ts3", "tg_5", "tg_5", "42", "Working"), "refused: released")
-  let card = TelegramShowJob::{ data: "/none", connect_id: "ts4", channel: "tg_5", thread_ts: "tg_5", status: "", react: false, ts: "", text: "", card: "", ended: "", by: "" }
+  let card = TelegramShowJob::{ data: "/none", connect_id: "ts4", channel: "tg_5", thread_ts: "tg_5", status: "", react: false, ts: "", text: "", card: "", ended: "", by: "", workspace: "", home_ws: "", end_by_ts: "", plane: None }
   card.refuse()
 }

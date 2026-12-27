@@ -38,6 +38,11 @@ fn tlu_spoil(b : Bytes, n : Int, spoiled : AtomicInt) -> Unit {
   }
 }
 
+/// How long what was read is.
+fn tlu_length(read : Option[readops_local::TranscriptLength]) -> Option[Int64] {
+  match read { Some(r) => Some(r.n); None => None }
+}
+
 /// One reader's length of the session's transcript, with the reader's own state (what is on disk alone is told on),
 /// broken off at its `at`-th place (0: never), and how many places it came to. `tells`: as `TranscriptLengthsReader`'s
 /// client does, else as every other reader's.
@@ -45,7 +50,7 @@ fn tlu_read(dir : String, packed : String, tells : Bool, how : TluBreak, at : In
   let db = match attach_lengths_reader(dir) { Ok(d) => d; Err(e) => panic(e) }
   let places = AtomicInt::new(0)
   let client = tlu_client(packed, tells, how, at, places, AtomicInt::new(0))
-  let said = readops_local::session_transcript_length(db, readops_core::ReaderState::new(client, "/"), dir, ucx_key(0))
+  let said = tlu_length(readops_local::session_transcript_length(db, readops_core::ReaderState::new(client, "/"), dir, ucx_key(0)))
   db.close()
   let away = packed + ".away"
   if station_sys::lstat_raw(away).is_some() { debug_assert(station_sys::rename(away, packed), "put back") }
@@ -190,7 +195,7 @@ fn tlu_never_read(w : World, kept : UcqKept, at : Int) -> Unit {
     readops_core::ReaderState::new(tlu_client(packed, tells, TluBreak::TluTimeSpoiled(at), 0, AtomicInt::new(0), spoiled), "/")
   }
   let (lengths, other) = (state(true), state(false))
-  let length = fn(session : Int) -> Option[Int64] { readops_local::session_transcript_length(db, lengths, dir, ucx_key(session)) }
+  let length = fn(session : Int) -> Option[Int64] { tlu_length(readops_local::session_transcript_length(db, lengths, dir, ucx_key(session))) }
   // (the chain itself, as the timeline and the search take it)
   let chain = fn(session : Int) -> Option[Int64] {
     let path = dir + "/transcripts/cursor/c" + session.to_string() + ".jsonl"

@@ -215,6 +215,27 @@ fn tab_viewer_id(chat : String, tab : String) -> String {
 // moved to 00_init_order.pion: tab_viewer_revokes
 
 ///|
+/// Let go of all pre-read neighbor viewers while the tab's primary viewer is still registered.
+fn TabViewer::release_near(self : TabViewer) -> Unit {
+  if self.near.is_empty() {
+    return
+  }
+  let near = self.near.values()
+  self.near.clear()
+  for n in near {
+    n.let_go()
+  }
+}
+
+///|
+/// Remove tab viewer `id` after releasing neighbors so shared keys stay live for `t.viewer`.
+fn tab_viewer_drop(id : String, t : TabViewer) -> Unit {
+  t.release_near()
+  tab_viewers.remove(id)
+  t.viewer.let_go()
+}
+
+///|
 fn tab_viewers_revoke_matching(pred : (TabViewer) -> Bool) -> Unit {
   let drop : Array[String] = []
   { let it = collections::ordered_map_iter_lazy(tab_viewers); while true { match (it.next)() { Some((id, t)) => {
@@ -230,8 +251,7 @@ fn tab_viewers_revoke_matching(pred : (TabViewer) -> Bool) -> Unit {
       Some(t) => {
         t.goes_on = false
         t.viewer.pause_player()
-        t.viewer.let_go()
-        tab_viewers.remove(id)
+        tab_viewer_drop(id, t)
       }
       Option::None => ()
     }
@@ -354,10 +374,7 @@ pub fn tab_viewer_let_go(chat : String, tab : String) -> Unit {
   let id = tab_viewer_id(chat, tab)
   tab_gone.set(id, true)
   match collections::ordered_map_get_mapkey(tab_viewers, id) {
-    Some(t) if t.drawn <= 0 => {
-      t.viewer.let_go()
-      tab_viewers.remove(id)
-    }
+    Some(t) if t.drawn <= 0 => tab_viewer_drop(id, t)
     Some(t) => t.closing = true
     Option::None => ()
   }
@@ -376,8 +393,12 @@ pub fn tab_viewer_kept(chat : String, tab : String) -> Unit {
 ///|
 /// Every tab's viewer let go (the app begun again).
 fn tab_viewers_reset() -> Unit {
-  tab_viewers.each(fn(_, t) { t.viewer.let_go() })
+  let all = tab_viewers.values()
   tab_viewers.clear()
+  for t in all {
+    t.release_near()
+    t.viewer.let_go()
+  }
   tab_gone.clear()
   tab_asked.clear()
   tab_moved.each(fn(_, m) { m.release() })
@@ -646,8 +667,7 @@ pub fn viewer_tab_node(q : view::View, src : Source, chat : String, tab : String
             }
           }
           if t.drawn <= 0 && t.closing {
-            t.viewer.let_go()
-            tab_viewers.remove(id)
+            tab_viewer_drop(id, t)
           }
         }
         Option::None => vw.pause_player()
@@ -677,10 +697,7 @@ pub fn viewer_tab_node(q : view::View, src : Source, chat : String, tab : String
     q.owns(fn() {
       // (if disposed while already parked, release a closing viewer once no active node draws it)
       match collections::ordered_map_get_mapkey(tab_viewers, id) {
-        Some(t) if t.drawn <= 0 && t.closing => {
-          t.viewer.let_go()
-          tab_viewers.remove(id)
-        }
+        Some(t) if t.drawn <= 0 && t.closing => tab_viewer_drop(id, t)
         _ => ()
       }
     })
@@ -1605,6 +1622,8 @@ fn Viewer::hand_to(self : Viewer, to : Viewer) -> Unit {
   to.preview_image = self.preview_image
   self.image = ""
   self.preview_image = ""
+  pv_previews_retain(to.image)
+  pv_previews_retain(to.preview_image)
   to.text = self.text
   to.colored = self.colored
   to.colored_dark = self.colored_dark
@@ -1671,6 +1690,7 @@ fn viewer_from_tab(f : TabFull, to : Int) -> Bool {
   let chat = f.chat.station + ":" + f.chat.session
   let id = tab_viewer_id(chat, f.tab)
   guard collections::ordered_map_get_mapkey(tab_viewers, id) is Some(t) else { return false }
+  t.release_near()
   let was = t.viewer
   let steps = collections::ordered_map_get_mapkey(viewer_window_steps, f.tab).unwrap_or(was.steps)
   viewer_window_steps.remove(f.tab)

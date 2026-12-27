@@ -1,9 +1,10 @@
 // Home-chat routing for external-thread rig approval cards (1:1 with `station/src/rigs/requests.ts` `#appCardThread` / `#post`).
-import "sqlite_ffi"
+import "base_codec"
+import "sql_db"
 import "station_rig"
 import "station_store"
 
-fn query_session_thread_info(db : sqlite_ffi::Db, sess : String) -> Option[(Int64, String, String, String)] {
+fn query_session_thread_info(db : sql_db::Db, sess : String) -> Option[(Int64, String, String, String)] {
   // Prefer delivery-ordered latest thread (matching Node `Store.latestThread`) so creating a home chat
   // without deliveries does not displace an external thread (Comma, Feishu, Slack, group).
   let delivery_sql =
@@ -12,102 +13,95 @@ fn query_session_thread_info(db : sqlite_ffi::Db, sess : String) -> Option[(Int6
   "WHERE ts.session = ?1 AND ts.left_at IS NULL " +
   "ORDER BY (SELECT d.rowid FROM deliveries d WHERE d.session = ts.session AND d.thread = ts.thread ORDER BY d.rowid DESC LIMIT 1) DESC, " +
   "ts.joined_at DESC, ts.rowid DESC LIMIT 1"
-  match db.prepare(delivery_sql) {
-    Ok(stmt) => {
-      let _ = stmt.bind_text(1, sess)
-      let mut out : Option[(Int64, String, String, String)] = None
-      if stmt.step() == sqlite_ffi::SQLITE_ROW {
-        let tid = stmt.column_int64(0)
-        let ch = if stmt.column_type(1) != 5 { stmt.column_text(1) } else { "CHAT" }
-        let ts = if stmt.column_type(2) != 5 { stmt.column_text(2) } else { sess }
-        let title = if stmt.column_type(3) != 5 { stmt.column_text(3) } else { "" }
-        let surface = if stmt.column_type(4) != 5 { stmt.column_text(4) } else { "chat" }
-        out = Some((tid, ch + "/" + ts, title, surface))
-      }
-      stmt.finalize()
-      return out
-    }
-    Err(_) => ()
+  let mut out : Option[(Int64, String, String, String)] = None
+  if db.each_row_while(
+    delivery_sql,
+    [base_codec::json_str(sess)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      let tid = row.raw_i64(0)
+      let ch = if !row.is_null(1) { row.str(1) } else { "CHAT" }
+      let ts = if !row.is_null(2) { row.str(2) } else { sess }
+      let title = if !row.is_null(3) { row.str(3) } else { "" }
+      let surface = if !row.is_null(4) { row.str(4) } else { "chat" }
+      out = Some((tid, ch + "/" + ts, title, surface))
+      false
+    },
+  ).is_ok() {
+    return out
   }
   let surface_sql =
   "SELECT t.id, t.channel, t.thread_ts, COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), ''), COALESCE(t.surface, 'chat') " +
   "FROM thread_sessions ts JOIN threads t ON t.id = ts.thread " +
   "WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY t.id DESC LIMIT 1"
-  match db.prepare(surface_sql) {
-    Ok(stmt) => {
-      let _ = stmt.bind_text(1, sess)
-      let mut out : Option[(Int64, String, String, String)] = None
-      if stmt.step() == sqlite_ffi::SQLITE_ROW {
-        let tid = stmt.column_int64(0)
-        let ch = if stmt.column_type(1) != 5 { stmt.column_text(1) } else { "CHAT" }
-        let ts = if stmt.column_type(2) != 5 { stmt.column_text(2) } else { sess }
-        let title = if stmt.column_type(3) != 5 { stmt.column_text(3) } else { "" }
-        let surface = if stmt.column_type(4) != 5 { stmt.column_text(4) } else { "chat" }
-        out = Some((tid, ch + "/" + ts, title, surface))
-      }
-      stmt.finalize()
-      return out
-    }
-    Err(_) => ()
+  if db.each_row_while(
+    surface_sql,
+    [base_codec::json_str(sess)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      let tid = row.raw_i64(0)
+      let ch = if !row.is_null(1) { row.str(1) } else { "CHAT" }
+      let ts = if !row.is_null(2) { row.str(2) } else { sess }
+      let title = if !row.is_null(3) { row.str(3) } else { "" }
+      let surface = if !row.is_null(4) { row.str(4) } else { "chat" }
+      out = Some((tid, ch + "/" + ts, title, surface))
+      false
+    },
+  ).is_ok() {
+    return out
   }
   let fallback_sql =
   "SELECT t.id, t.channel, t.thread_ts, COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), '') " +
   "FROM thread_sessions ts JOIN threads t ON t.id = ts.thread " +
   "WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY t.id DESC LIMIT 1"
-  let stmt = match db.prepare(fallback_sql) {
-    Ok(s) => s
-    Err(_) => return None
-  }
-  let _ = stmt.bind_text(1, sess)
-  let mut out : Option[(Int64, String, String, String)] = None
-  if stmt.step() == sqlite_ffi::SQLITE_ROW {
-    let tid = stmt.column_int64(0)
-    let ch = if stmt.column_type(1) != 5 { stmt.column_text(1) } else { "CHAT" }
-    let ts = if stmt.column_type(2) != 5 { stmt.column_text(2) } else { sess }
-    let title = if stmt.column_type(3) != 5 { stmt.column_text(3) } else { "" }
-    out = Some((tid, ch + "/" + ts, title, "chat"))
-  }
-  stmt.finalize()
+  let _ = db.each_row_while(
+    fallback_sql,
+    [base_codec::json_str(sess)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      let tid = row.raw_i64(0)
+      let ch = if !row.is_null(1) { row.str(1) } else { "CHAT" }
+      let ts = if !row.is_null(2) { row.str(2) } else { sess }
+      let title = if !row.is_null(3) { row.str(3) } else { "" }
+      out = Some((tid, ch + "/" + ts, title, "chat"))
+      false
+    },
+  )
   out
 }
 
-fn home_chat_manually_archived(db : sqlite_ffi::Db, thread_id : Int64) -> Bool {
-  match db.prepare("SELECT 1 FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1 AND s.archived_by = 'manual' LIMIT 1") {
-    Ok(stmt) => {
-      let _ = stmt.bind_int64(1, thread_id)
-      let hit = stmt.step() == sqlite_ffi::SQLITE_ROW
-      stmt.finalize()
-      hit
-    }
-    Err(_) => false
-  }
+fn home_chat_manually_archived(db : sql_db::Db, thread_id : Int64) -> Bool {
+  let mut hit = false
+  let _ = db.each_row_while(
+    "SELECT 1 FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1 AND s.archived_by = 'manual' LIMIT 1",
+    [sql_db::int64_to_json(thread_id)],
+    fn(_row : sql_db::RowCursor) -> Bool {
+      hit = true
+      false
+    },
+  )
+  hit
 }
 
 // Session `sess` in its still.fail chat `thread_id`, back in it where it had left; or why not.
-fn join_home_chat_session(db : sqlite_ffi::Db, thread_id : Int64, sess : String, now_ms : Int64) -> Result[Unit, String] {
+fn join_home_chat_session(db : sql_db::Db, thread_id : Int64, sess : String, now_ms : Int64) -> Result[Unit, String] {
   // (a store from before thread_sessions had `connect`)
-  let ins = match db.prepare("INSERT OR IGNORE INTO thread_sessions(thread, session, connect, joined_at) VALUES(?1, ?2, 'chat', ?3)") {
-    Ok(s) => s
-    Err(_) => match db.prepare("INSERT OR IGNORE INTO thread_sessions(thread, session, joined_at) VALUES(?1, ?2, ?3)") {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
-    }
+  let sql = if db.has_column("thread_sessions", "connect").unwrap_or(false) {
+    "INSERT OR IGNORE INTO thread_sessions(thread, session, connect, joined_at) VALUES(?1, ?2, 'chat', ?3)"
+  } else {
+    "INSERT OR IGNORE INTO thread_sessions(thread, session, joined_at) VALUES(?1, ?2, ?3)"
   }
-  let _ = ins.bind_int64(1, thread_id)
-  let _ = ins.bind_text(2, sess)
-  let _ = ins.bind_int64(3, now_ms)
-  let joined = ins.step()
-  let _ = ins.finalize()
-  if joined != sqlite_ffi::SQLITE_DONE { return Err(db.errmsg()) }
-  let upd = match db.prepare("UPDATE thread_sessions SET left_at = NULL WHERE thread = ?1 AND session = ?2 AND left_at IS NOT NULL") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  if let Err(e) = db.run_projects_live_thread(
+    sql,
+    [sql_db::int64_to_json(thread_id), base_codec::json_str(sess), sql_db::int64_to_json(now_ms)],
+    thread_id,
+  ) {
+    return Err(sql_err(e))
   }
-  let _ = upd.bind_int64(1, thread_id)
-  let _ = upd.bind_text(2, sess)
-  let back = upd.step()
-  let _ = upd.finalize()
-  if back != sqlite_ffi::SQLITE_DONE { return Err(db.errmsg()) }
+  if let Err(e) = db.run_projects_live_thread(
+    "UPDATE thread_sessions SET left_at = NULL WHERE thread = ?1 AND session = ?2 AND left_at IS NOT NULL",
+    [sql_db::int64_to_json(thread_id), base_codec::json_str(sess)],
+    thread_id,
+  ) {
+    return Err(sql_err(e))
+  }
   Ok(())
 }
 
@@ -118,23 +112,30 @@ fn ensure_rig_home_chat_host(store : DevicesStore, sess : String, decider : Stri
   if query_session_archived(store.db, sess) { return Ok(None) }
   let anchor = query_one_text(store.db, "SELECT COALESCE(NULLIF(conv, ''), key) FROM sessions WHERE key = ?1 LIMIT 1", sess).unwrap_or(sess)
   // (the session's own still.fail chat: a platform's thread whose home it is too, as a Comma task's, is not one)
-  let existing_stmt = match store.db.prepare("SELECT id, hidden_at, COALESCE(hidden_by, '') FROM threads WHERE home = ?1 AND surface = 'chat' ORDER BY id LIMIT 1") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  let mut existing : Option[(Int64, Bool, String)] = None
+  if let Err(e) = store.db.each_row_while(
+    "SELECT id, hidden_at, COALESCE(hidden_by, '') FROM threads WHERE home = ?1 AND surface = 'chat' ORDER BY id LIMIT 1",
+    [base_codec::json_str(anchor)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      let tid = row.raw_i64(0)
+      let hidden = !row.is_null(1)
+      let hidden_by = if !row.is_null(2) { row.str(2) } else { "" }
+      existing = Some((tid, hidden, hidden_by))
+      false
+    },
+  ) {
+    return Err(sql_err(e))
   }
-  let _ = existing_stmt.bind_text(1, anchor)
-  if existing_stmt.step() == sqlite_ffi::SQLITE_ROW {
-    let tid = existing_stmt.column_int64(0)
-    let hidden = existing_stmt.column_type(1) != 5
-    let hidden_by = if existing_stmt.column_type(2) != 5 { existing_stmt.column_text(2) } else { "" }
-    existing_stmt.finalize()
-    if hidden || hidden_by == "manual" || home_chat_manually_archived(store.db, tid) {
-      return Ok(None)
+  match existing {
+    Some((tid, hidden, hidden_by)) => {
+      if hidden || hidden_by == "manual" || home_chat_manually_archived(store.db, tid) {
+        return Ok(None)
+      }
+      join_home_chat_session(store.db, tid, sess, now_ms)?
+      return Ok(Some(tid))
     }
-    join_home_chat_session(store.db, tid, sess, now_ms)?
-    return Ok(Some(tid))
+    None => ()
   }
-  existing_stmt.finalize()
 
   let title = query_one_text(store.db, "SELECT title FROM sessions WHERE key = ?1 LIMIT 1", anchor)
   let creator = match query_one_text(store.db, "SELECT created_by FROM sessions WHERE key = ?1 LIMIT 1", sess) {
@@ -142,18 +143,22 @@ fn ensure_rig_home_chat_host(store : DevicesStore, sess : String, decider : Stri
     None => ascii_lower(decider.trim())
   }
   let mut next_seq = 1L
-  match store.db.prepare("SELECT COALESCE(MAX(id), 0) + 1 FROM threads") {
-    Ok(s) => {
-      if s.step() == sqlite_ffi::SQLITE_ROW { next_seq = s.column_int64(0) }
-      let _ = s.finalize()
-    }
-    Err(_) => ()
-  }
+  let _ = store.db.each_row_while(
+    "SELECT COALESCE(MAX(id), 0) + 1 FROM threads",
+    [],
+    fn(row : sql_db::RowCursor) -> Bool {
+      next_seq = row.raw_i64(0)
+      false
+    },
+  )
   let thread_ts = (now_ms / 1000L).to_string() + "." + host_pad6(((now_ms % 1000L) * 1000L + (next_seq % 1000L)) % 1000000L)
   let created : Array[Int64] = []
   let tx_res = store.with_immediate_tx(fn() -> Result[Unit, String] {
     // (lifecycle.ts `homeChat`: store.ts `openThreadOf`)
-    let tid = station_store::open_thread_of_raw(store.db, "CHAT", thread_ts, title, Some(creator), now_ms, anchor)?
+    let tid = match station_store::open_thread_of(store.db, "CHAT", thread_ts, title, Some(creator), now_ms, anchor) {
+      Ok(id) => id
+      Err(e) => return Err(sql_err(e))
+    }
     if tid <= 0L { return Err("failed to create home chat") }
     // (in the same transaction: a chat no session of it could join is not made)
     if anchor != sess && !query_session_archived(store.db, anchor) {
@@ -168,56 +173,46 @@ fn ensure_rig_home_chat_host(store : DevicesStore, sess : String, decider : Stri
   Ok(Some(created[0]))
 }
 
-// The first column of the one row an `… RETURNING` statement gives, once the statement ran to its end, or why not.
-// Its row comes before it is done: a write refused as it ends (SQLITE_BUSY in rollback journal mode while another
-// connection reads) comes as the step after it or as its finalize, and nothing was written.
-fn step_returning_int64(db : sqlite_ffi::Db, stmt : sqlite_ffi::Stmt) -> Result[Int64, String] {
-  if stmt.step() != sqlite_ffi::SQLITE_ROW {
-    let why = db.errmsg()
-    let _ = stmt.finalize()
-    return Err(why)
-  }
-  let v = stmt.column_int64(0)
-  if stmt.step() != sqlite_ffi::SQLITE_DONE {
-    let why = db.errmsg()
-    let _ = stmt.finalize()
-    return Err(why)
-  }
-  if stmt.finalize() != sqlite_ffi::SQLITE_OK { return Err(db.errmsg()) }
-  Ok(v)
-}
-
 // An entry of session `session` appended to `thread_id`, at the number after its last in the same statement: another
 // writer of the thread (the sessions actor writing a card's outcome, a notice) can never take that number between a
 // read of it and the insert, which lost the card (the insert refused, nothing told). Its `(thread, n, ts)`, or why not.
 fn insert_rig_entry_host(
-  db : sqlite_ffi::Db,
+  db : sql_db::Db,
   thread_id : Int64,
   session : String,
   text : String,
   card_json : Option[String],
   now_ms : Int64,
-  // (run between the statement made and run: where a writer reading the number before writing it would have read it)
+  // (run before the write transaction starts: where a writer reading the number before writing it would have read it)
   numbered~ : () -> Unit = fn() {},
 ) -> Result[(Int64, Int64, String), String] {
   let card_ts = (now_ms / 1000L).to_string() + "." + host_pad6((now_ms % 1000L) * 1000L)
-  let ins = match db.prepare(
-    "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at, card) SELECT ?1, COALESCE(MAX(n), 0) + 1, 'message', ?2, 'agent', ?3, ?4, ?5, ?6 FROM entries WHERE thread = ?1 RETURNING n",
-  ) {
-    Ok(s) => s
-    Err(e) => return Err(e.message)
-  }
-  let _ = ins.bind_int64(1, thread_id)
-  let _ = ins.bind_text(2, card_ts)
-  let _ = ins.bind_text(3, session)
-  let _ = ins.bind_text(4, text)
-  let _ = ins.bind_int64(5, now_ms)
-  match card_json {
-    Some(c) => { let _ = ins.bind_text(6, c) }
-    None => { let _ = ins.bind_null(6) }
+  let card_val = match card_json {
+    Some(c) => base_codec::json_str(c)
+    None => base_codec::json_null()
   }
   numbered()
-  let n = step_returning_int64(db, ins)?
-  give_card_to_others(db, thread_id, session, n)
-  Ok((thread_id, n, card_ts))
+  let mut inserted_n = -1L
+  if let Err(e) = db.each_row_thread_entry(
+    "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at, card) SELECT ?1, COALESCE(MAX(n), 0) + 1, 'message', ?2, 'agent', ?3, ?4, ?5, ?6 FROM entries WHERE thread = ?1 RETURNING n",
+    [
+      sql_db::int64_to_json(thread_id),
+      base_codec::json_str(card_ts),
+      base_codec::json_str(session),
+      base_codec::json_str(text),
+      sql_db::int64_to_json(now_ms),
+      card_val,
+    ],
+    thread_id,
+    fn(row : sql_db::RowCursor) -> Unit {
+      inserted_n = row.raw_i64(0)
+    },
+  ) {
+    return Err(e.message)
+  }
+  if inserted_n <= 0L {
+    return Err("failed to read inserted entry number")
+  }
+  give_card_to_others(db, thread_id, session, inserted_n)
+  Ok((thread_id, inserted_n, card_ts))
 }

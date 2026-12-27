@@ -193,7 +193,7 @@ test "opened_view_surgical: activating a handed chat drops its remote-opener chi
   let watched = ["c-home", "c-kid-1", "c-kid-2", "p-orig"]
   ovx_agrees(db, watched, OVC_NOW, "cold")
   let seq = sql_db::opened_view_told_seq()
-  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { handoff_chat_home_opened(t, "c-home", "st-from") }) {
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::opened_chats_here(t, "c-home") }) {
     Ok(_) => ()
     Err(e) => panic(e.message)
   }

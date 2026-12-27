@@ -170,7 +170,7 @@ test "eight read caches keep handle unexposed and avoid spurious mWave on close"
   }
 }
 
-test "opened_chats owed lifecycle causes zero opened_view_write_gen bump or cache invalidation" (w : World) {
+test "what a leader is owed causes zero opened_view_write_gen bump or cache invalidation" (w : World) {
   station_sys::set_world(w)
   let (path, db) = scc_db(w, "icm-owed")
   let dir = path.slice(0, path.length() - "/stillfail.db".length())
@@ -190,31 +190,16 @@ test "opened_chats owed lifecycle causes zero opened_view_write_gen bump or cach
   let (_, sf0, _) = readops_chats::search_chats_cache_counts()
   let (_, ovf0, ovh0) = readops_chats::opened_view_cache_counts()
 
-  let rows = owed_rows(db, "s-2")
-  match job_runs::opener_owe(rows, "", "s-2", job_runs::opener_owed_json("t1:all_done", "all_done", "done", 100L)) {
-    Ok(true) => ()
-    _ => panic("icm: opener_owe failed")
-  }
-  match job_runs::opener_owed_given(rows, "", "s-2", "t1:all_done", "t-lead", "lead", 110L) {
-    Ok(1) => ()
-    _ => panic("icm: opener_owed_given failed")
-  }
-  match job_runs::opener_owed_unread(rows, "", "s-2", "t1:all_done", true) {
-    Ok(1) => ()
-    _ => panic("icm: opener_owed_unread failed")
-  }
-  match job_runs::opener_owed_strike(rows, "", "s-2", "t1:all_done") {
-    Ok(1) => ()
-    _ => panic("icm: opener_owed_strike failed")
-  }
-  match job_runs::opener_owe(rows, "", "s-2", job_runs::opener_owed_json("t2:all_done", "all_done", "done2", 120L)) {
-    Ok(true) => ()
-    _ => panic("icm: second opener_owe failed")
-  }
-  match job_runs::opener_owed_clear(rows, "", "s-2") {
-    Ok(1) => ()
-    _ => panic("icm: opener_owed_clear failed")
-  }
+  let rows = job_runs::RunsDb::of(db)
+  let owes = fn(id : String) -> Unit { icm_check(job_runs::opener_owe(rows, "s-2", job_runs::opener_owed_json(id, "all_done", "done", 100L)) is Ok(true), "owed") }
+  owes("t1:all_done")
+  icm_check(job_runs::opener_owed_given(rows, "s-1", "s-2", "t1:all_done", "t-lead", "lead", 110L) is Ok(1), "given")
+  icm_check(job_runs::opener_owed_unread(rows, "s-1", "s-2", "t1:all_done", true) is Ok(1), "unread")
+  icm_check(job_runs::opener_owed_read(rows, "s-1", "s-2", "t1:all_done") is Ok(1), "read")
+  owes("t2:all_done")
+  icm_check(job_runs::opener_owed_passed(rows, "s-1", "s-2", "t2:all_done", 0) is Ok(1), "passed")
+  owes("t3:all_done")
+  icm_check(job_runs::opener_owed_gone(rows, "s-1") is Ok(1), "gone")
 
   icm_check(sql_db::opened_view_write_gen() == ovg0, "owed lifecycle keeps opened_view_write_gen unchanged")
   let (full_s, thread_r, sess_r, _) = icm_search_query_counts(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 1L)

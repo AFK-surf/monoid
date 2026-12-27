@@ -1,0 +1,681 @@
+// Deterministic regression tests proving live_publish_commit executes zero remote S3 HEAD,
+// Range GET, and DELETE calls while holding with_catalog_write_lock across CAS priors,
+// small b:s: priors (valid and broken), hot rollback (plan.hot && stager.missing > 0),
+// and exhausted-retry sweep checks.
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn zlio_big_pdf_parts(rig : LpuRig, prefix : String) -> (String, String, Bytes, Map[String, Int64]) {
+  let files = rig.parts("%PDF-1.4\n%" + prefix + "-", 1)
+  let mut orig_h = ""
+  for h in files.keys() { orig_h = h }
+  let raw = match s3_try_read_chunk(rig.paths[orig_h], orig_h) {
+    Ok((Some(b), _)) => b
+    _ => panic("missing generated pdf part")
+  }
+  let (meta, packed) = cas_pack(raw)
+  debug_assert(meta.codec != "raw" && meta.stored_sha256 != orig_h, "pdf must compress")
+  debug_assert(!station_replica::bundle_eligible(raw.length()), "pdf must take CAS path")
+  (orig_h, meta.stored_sha256, packed, files)
+}
+
+test "zero locked io: uncontended compressed CAS prior triggers 0 locked HEAD and Range GET" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-cas")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, packed, files) = zlio_big_pdf_parts(rig, "cas-prior")
+
+  // Seed c:<stored> pointing at an existing S3 CAS object with no live head referencing it,
+  // so stored_sha256 is absent from initial plan.inv.present.
+  let seed = lpu_open(plain.client)
+  let prior_key = seed.allocate("cas")
+  let sealed = live_ok(station_replica::sfb1_seal(seed.key, seed.ctx("cas/" + stored), packed, live_ok(ca_nonce())))
+  live_ok(seed.upload(prior_key, sealed))
+  live_ok(seed.set("c:" + stored, Some(prior_key)))
+  live_ok(seed.commit([], 1700000000000L))
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(prior_key), "seeded CAS prior exists")
+
+  let mut locked_head = 0
+  let mut locked_range_get = 0
+  let mut locked_delete = 0
+  let mut unlocked_head = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if method == "HEAD" && key == prior_key {
+      if locked { locked_head += 1 } else { unlocked_head += 1 }
+    }
+    if locked && coc_is_range_get(method, h) { locked_range_get += 1 }
+    if locked && clm_is_delete(method, url) { locked_delete += 1 }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let head = lps_head(2L, files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0, "publish with existing CAS prior succeeded")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  debug_assert(unlocked_head >= 1, "expected unlocked HEAD on prior CAS, got " + unlocked_head.to_string())
+  debug_assert(locked_head == 0, "expected 0 locked HEADs on prior CAS, got " + locked_head.to_string())
+  debug_assert(locked_range_get == 0, "expected 0 locked Range GETs, got " + locked_range_get.to_string())
+  debug_assert(locked_delete == 0, "expected 0 locked DELETEs, got " + locked_delete.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get("c:" + stored)) == Some(prior_key), "existing CAS prior preserved")
+  lpu_verify_all(plain.client, head)
+  brd_rm_rf(rig.root)
+}
+
+test "zero locked io: uncontended small b:s: priors (valid and broken) trigger 0 locked Range GET and HEAD" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-bs")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let writer = lpu_open(plain.client)
+
+  // Valid b:s: prior with no live head referencing it.
+  let valid_files : Map[String, Int64] = Map::new()
+  let (valid_loc, valid_pack_path, valid_stored, _) = coa_pack_group(writer, "zlio-vp", 1, rig, valid_files)
+  // Broken b:s: prior whose pack object is deleted after commit.
+  let broken_files : Map[String, Int64] = Map::new()
+  let (_, broken_pack_path, broken_stored, _) = coa_pack_group(writer, "zlio-bp", 1, rig, broken_files)
+  live_ok(writer.commit([], 1700000000000L))
+  let objs = rig.bucket.objects_in(rig.target.bucket)
+  debug_assert(objs.contains(valid_pack_path), "valid pack seeded")
+  let _ = objs.remove(broken_pack_path)
+  debug_assert(!objs.contains(broken_pack_path), "broken pack removed")
+
+  let mut locked_range_get = 0
+  let mut locked_head = 0
+  let mut unlocked_range_get = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if coc_is_range_get(method, h) && key.contains("/objects/bundle/") {
+      if locked { locked_range_get += 1 } else { unlocked_range_get += 1 }
+    }
+    if locked && method == "HEAD" { locked_head += 1 }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let all_files = valid_files.copy()
+  for h in broken_files.keys() { all_files.set(h, broken_files[h]) }
+  let head = lps_head(2L, all_files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0, "publish with valid and broken b:s: priors succeeded")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  debug_assert(unlocked_range_get >= 2, "expected unlocked Range GETs for valid and broken packs, got " + unlocked_range_get.to_string())
+  debug_assert(locked_range_get == 0, "expected 0 locked Range GETs on b:s: priors, got " + locked_range_get.to_string())
+  debug_assert(locked_head == 0, "expected 0 locked HEADs, got " + locked_head.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get("b:s:" + valid_stored[0])) == Some(valid_loc), "valid b:s: prior preserved")
+  let new_broken_loc = live_ok(after.get("b:s:" + broken_stored[0])).unwrap_or("")
+  let new_broken_path = live_ok(live_bundle_path(after, new_broken_loc))
+  debug_assert(new_broken_path != broken_pack_path && objs.contains(new_broken_path), "broken b:s: prior replaced with live pack")
+  lpu_verify_all(plain.client, head)
+  brd_rm_rf(rig.root)
+}
+
+test "zero locked io: hot rollback issues 0 locked DELETE, deletes unlocked, and clears retained_logs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-rb")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let seed_files = rig.parts("zlio-seed", 1)
+  let h1 = lps_head(2L, seed_files, Map::new())
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let open_pinned = fn(client : station_replica::S3Client) -> Result[Catalog, String] {
+    let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: pin_ref[0], check: fn() { Ok(()) }, save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(client, "w1", ORIGIN, Some(access))
+  }
+  let _ = live_ok(open_pinned(plain.client))
+  let mut receipt : Option[LiveReceipt] = None
+  let seed_got = live_publish(plain, rig.root, h1, fn() { open_pinned(plain.client) }, fn(hashes) {
+    let found : Map[String, String] = Map::new()
+    for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+    Ok(found)
+  }, fn(_) {}, false, fn(_) {}, None, "stamp-1", fn(r) { receipt = Some(r) })
+  debug_assert(live_ok(seed_got) == 0 && receipt.is_some(), "seed whole head h1 with receipt")
+
+  let batch2 = "0000000002-0000000003-8da28525.ndjson.zst"
+  debug_assert(station_sys::write_file_atomic(rig.root + "/replica/own/w1/" + GEN + "/log/" + batch2, "log2".to_bytes()), "write batch2")
+  let present_new = rig.parts("zlio-new-ok", 1)
+  let missing_payload = "zlio-missing-attachment".to_bytes()
+  let missing_hash = crypto::sha256_hex(missing_payload)
+  let h2_files = seed_files.copy()
+  for h in present_new.keys() { h2_files.set(h, present_new[h]) }
+  h2_files.set(missing_hash, missing_payload.length().to_int64())
+  let h2 = station_replica::Head::{ ..lps_head(3L, h2_files, Map::new()), batches: [S3_BATCH, batch2] }
+
+  let mut locked_delete = 0
+  let mut unlocked_delete = 0
+  let uploaded : Array[String] = []
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if method == "PUT" && (key.contains("/objects/cas/") || key.contains("/objects/log/")) {
+      uploaded.push(key)
+    }
+    if clm_is_delete(method, url) {
+      if catalog_write_locks_held() > 0 { locked_delete += 1 } else { unlocked_delete += 1 }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let retained : Map[String, LiveStagedLog] = Map::new()
+  let got = live_publish(level, rig.root, h2, fn() { open_pinned(level.client) }, fn(hashes) {
+    let found : Map[String, String] = Map::new()
+    for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+    Ok(found)
+  }, fn(_) {}, false, fn(_) {}, receipt, "stamp-1", fn(_) {}, retained_logs=Some(retained), has_newer_head=fn() { true })
+  let got_desc = match got { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(got == Err(LIVE_STEP_YIELDED), "expected LIVE_STEP_YIELDED after hot rollback, got " + got_desc)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  debug_assert(uploaded.length() >= 2, "expected uploaded log and CAS before rollback, got " + uploaded.length().to_string())
+  debug_assert(locked_delete == 0, "expected 0 locked DELETEs during hot rollback, got " + locked_delete.to_string())
+  debug_assert(unlocked_delete >= 1, "expected unlocked DELETE during hot rollback, got " + unlocked_delete.to_string())
+  let objs = rig.bucket.objects_in(rig.target.bucket)
+  for p in uploaded {
+    debug_assert(!objs.contains(p), "rolled-back object must be deleted outside lock: " + p)
+  }
+  debug_assert(retained.length() == 0, "retained_logs must be cleared after hot rollback, got " + retained.length().to_string())
+  lpu_verify_all(plain.client, h1)
+  brd_rm_rf(rig.root)
+}
+
+test "zero locked io: direct hot rollback invalidates carry and defers delete; contended priors defer with 0 locked I/O" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-direct")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, cas_stored, cas_packed, _) = zlio_big_pdf_parts(rig, "cnt-cas")
+  let writer = lpu_open(plain.client)
+  let cas_prior_key = writer.allocate("cas")
+  let cas_sealed = live_ok(station_replica::sfb1_seal(writer.key, writer.ctx("cas/" + cas_stored), cas_packed, live_ok(ca_nonce())))
+  live_ok(writer.upload(cas_prior_key, cas_sealed))
+  live_ok(writer.set("c:" + cas_stored, Some(cas_prior_key)))
+  let bs_files : Map[String, Int64] = Map::new()
+  let (_, _, bs_stored, bs_items) = coa_pack_group(writer, "zlio-cnt-bs", 1, rig, bs_files)
+  live_ok(writer.commit([], 1700000000000L))
+
+  let mut locked_head = 0
+  let mut locked_range_get = 0
+  let mut locked_delete = 0
+  let mut unlocked_delete = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let locked = catalog_write_locks_held() > 0
+    if locked && method == "HEAD" { locked_head += 1 }
+    if locked && coc_is_range_get(method, h) { locked_range_get += 1 }
+    if clm_is_delete(method, url) {
+      if locked { locked_delete += 1 } else { unlocked_delete += 1 }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let cat = lpu_open(level.client)
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
+  let stager_rb = live_ok(LiveStagedPass::new(view))
+  let carry_rb = LiveCarry::new()
+  let rb_cas_key = stager_rb.allocate("cas")
+  let rb_cas_w = w9k_put_dummy_obj(level, rb_cas_key, "rb-cas".to_bytes())
+  let rb_cas_h = crypto::sha256_hex("rb-cas".to_bytes())
+  let sc_rb = LiveStagedCas::{ stored: rb_cas_h, path: rb_cas_key, proof: rb_cas_w, uploaded_at_ms: level.client.catalog_time() }
+  stager_rb.cas_order.push(sc_rb)
+  carry_rb.cas.set(rb_cas_h, sc_rb)
+  let rb_log_key = stager_rb.allocate("log")
+  let _ = w9k_put_dummy_obj(level, rb_log_key, "rb-log".to_bytes())
+  let sl_rb = LiveStagedLog::{ batch: S3_BATCH, path: rb_log_key, uploaded_at_ms: level.client.catalog_time() }
+  stager_rb.logs_by_batch.set(S3_BATCH, sl_rb)
+  carry_rb.logs.set(S3_BATCH, sl_rb)
+  stager_rb.uploaded_paths.push(rb_cas_key)
+  stager_rb.uploaded_paths.push(rb_log_key)
+  stager_rb.missing = 1
+  let retained_rb : Map[String, LiveStagedLog] = Map::new()
+  retained_rb.set(GEN + "\n" + S3_BATCH, sl_rb)
+  let plan_rb = LivePlan::{ ..coa_empty_plan(cat, view, rig.target), hot: true }
+  let rb_paths : Array[String] = []
+  let h_rb = w8b_make_head(2L, Map::new(), [S3_BATCH])
+  let rb_out = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, h_rb, false, Map::new(), Map::new(), false, fn(_) {},
+      fn() { Ok(cat) }, plan_rb, stager_rb, carry_rb, Map::new(), fn(f) { f() },
+      retained_logs=Some(retained_rb), rollback_paths=Some(rb_paths))
+  }, op="zlio_rb_direct"))
+  match rb_out { Stepped => (); _ => panic("expected Stepped for direct hot rollback") }
+  debug_assert(locked_delete == 0, "direct hot rollback must issue 0 locked DELETEs")
+  debug_assert(carry_rb.cas.length() == 0 && carry_rb.logs.length() == 0 && retained_rb.length() == 0,
+    "carry and retained_logs must be invalidated before releasing lock")
+  debug_assert(rb_paths.length() == 2, "rollback_paths must capture both uploaded objects")
+  let objs = rig.bucket.objects_in(rig.target.bucket)
+  debug_assert(objs.contains(rb_cas_key) && objs.contains(rb_log_key), "objects not deleted inside lock")
+  live_ok(live_delete_rollback_strict(Some(cat), rb_paths))
+  debug_assert(unlocked_delete >= 1 && !objs.contains(rb_cas_key) && !objs.contains(rb_log_key),
+    "unlocked live_delete_rollback_strict must delete all rolled-back objects")
+
+  // Contended uncached CAS prior and b:s: prior must defer with 0 locked HEADs / Range GETs.
+  let cat_c = lpu_open(level.client)
+  let view_c = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat_c))
+  let stager_c = live_ok(LiveStagedPass::new(view_c))
+  let carry_c = LiveCarry::new()
+  let cas_new_key = stager_c.allocate("cas")
+  let cas_new_w = w9k_put_dummy_obj(level, cas_new_key, cas_packed)
+  let sc_c = LiveStagedCas::{ stored: cas_stored, path: cas_new_key, proof: cas_new_w, uploaded_at_ms: level.client.catalog_time() }
+  stager_c.cas_order.push(sc_c)
+  carry_c.cas.set(cas_stored, sc_c)
+  let plan_c = LivePlan::{ ..coa_empty_plan(cat_c, view_c, rig.target), mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN) - 1 }
+  let pw_c = live_empty_prewrite()
+  let out_c = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
+      fn() { Ok(lpu_open(level.client)) }, plan_c, stager_c, carry_c, Map::new(), fn(f) { f() },
+      prewrite=Some(pw_c), allow_contended_retry=true)
+  }, op="zlio_cnt_cas"))
+  match out_c { Retry(false) => (); _ => panic("contended uncached CAS prior must defer with Retry(false)") }
+  debug_assert(carry_c.cas.contains(cas_stored), "deferred contended CAS retained in carry")
+
+  let stager_b = live_ok(LiveStagedPass::new(view_c))
+  let carry_b = LiveCarry::new()
+  let mut b_key = ""
+  let mut b_loc = ""
+  let mut b_proof : Option[station_replica::S3Write] = None
+  live_ok(station_replica::pack_bundles(cat_c.key, cat_c.ctx("bundles/v1"), bs_items, fn(b) {
+    let path = stager_b.allocate("bundle")
+    let wp = live_ok(stager_b.upload_tracked(path, b.bytes))
+    let d = b.directory.descriptor
+    b_loc = path.slice(path.length() - 68, path.length() - 4) + " " + d.id + " " + d.size.to_string() + " " + d.toc_bytes.unwrap_or(0).to_string()
+    b_key = path
+    b_proof = Some(wp)
+    Ok(())
+  }, ca_nonce, ca_zstd_all))
+  let sb_b = LiveStagedBundle::{
+    path: b_key, locator: b_loc,
+    proof: match b_proof { Some(p) => p; None => panic("missing bundle proof") },
+    entries: bs_stored, uploaded_at_ms: level.client.catalog_time(),
+  }
+  stager_b.bundles.push(sb_b)
+  carry_b.bundles.set(b_key, sb_b)
+  let pw_b = live_empty_prewrite()
+  let out_b = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
+      fn() { Ok(lpu_open(level.client)) }, plan_c, stager_b, carry_b, Map::new(), fn(f) { f() },
+      prewrite=Some(pw_b), allow_contended_retry=true)
+  }, op="zlio_cnt_bs"))
+  match out_b { Retry(false) => (); _ => panic("contended uncached b:s: prior must defer with Retry(false)") }
+  debug_assert(carry_b.bundles.contains(b_key), "deferred contended bundle retained in carry")
+  debug_assert(locked_head == 0 && locked_range_get == 0 && locked_delete == 0,
+    "expected 0 locked S3 I/O across contended/rollback paths, got head=" + locked_head.to_string() +
+    " range=" + locked_range_get.to_string() + " del=" + locked_delete.to_string())
+  brd_rm_rf(rig.root)
+}
+
+test "zero locked io: carry.swept from earlier round without new sweep reuses adopt results with 0 locked HEADs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-carry-swept")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, cas_stored, cas_packed, _) = zlio_big_pdf_parts(rig, "carry-swept")
+  let writer = lpu_open(plain.client)
+  let cas_prior_key = writer.allocate("cas")
+  let cas_sealed = live_ok(station_replica::sfb1_seal(writer.key, writer.ctx("cas/" + cas_stored), cas_packed, live_ok(ca_nonce())))
+  live_ok(writer.upload(cas_prior_key, cas_sealed))
+  live_ok(writer.set("c:" + cas_stored, Some(cas_prior_key)))
+  live_ok(writer.commit([], 1700000000000L))
+
+  let mut locked_head = 0
+  let mut locked_range_get = 0
+  let mut locked_idx_get = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if catalog_write_locks_held() > 0 {
+      if method == "HEAD" { locked_head += 1 }
+      if coc_is_range_get(method, h) { locked_range_get += 1 }
+      if method == "GET" && dcu_url_key(rig.target.bucket, url).contains("/idx/") { locked_idx_get += 1 }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let cat = lpu_open(level.client)
+  // Simulate prewrite leaf warming (in production, `seed_unchanged_leaves` populates `cat.loaded`).
+  debug_assert(live_ok(cat.get("c:" + cas_stored)) == Some(cas_prior_key), "warm c: leaf before lock")
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
+  let stager = live_ok(LiveStagedPass::new(view))
+  let carry = LiveCarry::new()
+  // Simulate an earlier round's sweep (carry.swept stays true, while plan.sweep_seq already reflects it).
+  carry.swept = true
+  let now_ms = level.client.catalog_time()
+  let cas_new_key = stager.allocate("cas")
+  let cas_new_w = w9k_put_dummy_obj(level, cas_new_key, cas_packed)
+  let sc = LiveStagedCas::{ stored: cas_stored, path: cas_new_key, proof: cas_new_w, uploaded_at_ms: now_ms }
+  stager.cas_order.push(sc)
+  carry.cas.set(cas_stored, sc)
+  stager.verified_sweep_paths.set(cas_new_key, now_ms)
+  let plan = coa_empty_plan(cat, view, rig.target)
+  let pw = live_empty_prewrite()
+  pw.adopt_present.set(cas_stored, cas_prior_key)
+  let out = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
+      fn() { Ok(cat) }, plan, stager, carry, Map::new(), fn(f) { f() },
+      prewrite=Some(pw), allow_contended_retry=true)
+  }, op="zlio_carry_swept"))
+  match out {
+    Committed(_) => ()
+    Retry(c) => panic("carry.swept without new sweep must not livelock with Retry(" + c.to_string() + ")")
+    Stepped => panic("unexpected Stepped")
+  }
+  debug_assert(locked_head == 0 && locked_range_get == 0 && locked_idx_get == 0,
+    "expected 0 locked HEADs/Range GETs/idx GETs with stale carry.swept, got head=" + locked_head.to_string() + " range=" + locked_range_get.to_string() + " idx=" + locked_idx_get.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get("c:" + cas_stored)) == Some(cas_prior_key), "existing CAS prior preserved")
+  brd_rm_rf(rig.root)
+}
+
+test "zero locked io: compressed CAS prior HEAD 503 propagates error without entering lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-cas-503")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, packed, files) = zlio_big_pdf_parts(rig, "cas-503")
+  let seed = lpu_open(plain.client)
+  let prior_key = seed.allocate("cas")
+  let sealed = live_ok(station_replica::sfb1_seal(seed.key, seed.ctx("cas/" + stored), packed, live_ok(ca_nonce())))
+  live_ok(seed.upload(prior_key, sealed))
+  live_ok(seed.set("c:" + stored, Some(prior_key)))
+  live_ok(seed.commit([], 1700000000000L))
+
+  let mut unlocked_head = 0
+  let mut locked_head = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if method == "HEAD" && key == prior_key {
+      if catalog_write_locks_held() > 0 {
+        locked_head += 1
+      } else {
+        unlocked_head += 1
+        return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "SlowDown".to_bytes() })
+      }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let head = lps_head(2L, files, Map::new())
+  match lpu_publish(level, rig, head) {
+    Err(e) => {
+      debug_assert(e.contains("S3 503:"), "expected S3 503 error to propagate, got " + e)
+      debug_assert(!e.contains("changed repeatedly"), "must not misreport 503 as repeated catalog change: " + e)
+    }
+    Ok(n) => panic("expected S3 503 error, got Ok(" + n.to_string() + ")")
+  }
+  debug_assert(unlocked_head >= 1 && locked_head == 0,
+    "expected unlocked 503 with 0 locked HEADs, got unlocked=" + unlocked_head.to_string() + " locked=" + locked_head.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get("c:" + stored)) == Some(prior_key), "existing CAS prior untouched on 503")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "zero locked io: new CAS hitting healthy b:s: prior with open_pack 503 propagates error without retiring pack" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-cas-bs-503")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, packed, files) = zlio_big_pdf_parts(rig, "cas-bs-503")
+
+  let writer = lpu_open(plain.client)
+  let item = station_replica::BundleItem::{
+    hash: stored, stored: true, raw_size: packed.length(),
+    tier: "T1", expiry: "", session: "", load: fn() { Ok(packed) },
+  }
+  live_ok(writer.pack([item]))
+  let p_loc = live_ok(writer.get("b:s:" + stored)).unwrap_or("")
+  let pack_p_path = live_ok(live_bundle_path(writer, p_loc))
+  live_ok(writer.set("c:" + stored, Some("b:s:" + stored)))
+  live_ok(writer.commit([], 1700000000000L))
+  let objs = rig.bucket.objects_in(rig.target.bucket)
+  debug_assert(objs.contains(pack_p_path), "healthy pack P seeded")
+
+  let mut allow_503 = true
+  let mut unlocked_503 = 0
+  let mut locked_range_get = 0
+  let mut locked_head = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && coc_is_range_get(method, h) { locked_range_get += 1 }
+    if locked && method == "HEAD" { locked_head += 1 }
+    if !locked && allow_503 && key == pack_p_path && coc_is_range_get(method, h) {
+      unlocked_503 += 1
+      return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "SlowDown".to_bytes() })
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let head = lps_head(2L, files, Map::new())
+  match lpu_publish(level, rig, head) {
+    Err(e) => {
+      debug_assert(e.contains("S3 503:"), "expected S3 503 error to propagate, got " + e)
+      debug_assert(!e.contains("changed repeatedly"), "must not misreport 503 as repeated catalog change: " + e)
+    }
+    Ok(n) => panic("expected S3 503 error from healthy b:s: prior, got Ok(" + n.to_string() + ")")
+  }
+  debug_assert(unlocked_503 >= 1 && locked_range_get == 0 && locked_head == 0,
+    "expected unlocked 503 with 0 locked I/O, got u503=" + unlocked_503.to_string() +
+    " lrange=" + locked_range_get.to_string() + " lhead=" + locked_head.to_string())
+  let mid = lpu_open(plain.client)
+  debug_assert(objs.contains(pack_p_path), "healthy pack P object must remain in bucket")
+  debug_assert(!mid.previous.contains(pack_p_path), "healthy pack P must not be retired")
+  debug_assert(live_ok(mid.get("c:" + stored)) == Some("b:s:" + stored), "healthy c: pointer preserved")
+  debug_assert(live_ok(mid.get("b:s:" + stored)) == Some(p_loc), "healthy b:s: locator preserved")
+
+  allow_503 = false
+  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0, "retry succeeds after 503 clears")
+  debug_assert(locked_range_get == 0 && locked_head == 0, "retry keeps 0 locked Range GETs/HEADs")
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get("c:" + stored)) == Some("b:s:" + stored), "c: still points to b:s:")
+  debug_assert(live_ok(after.get("b:s:" + stored)) == Some(p_loc), "original healthy pack P preserved after recovery")
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "zero locked io: contended uncached prior defers with Retry(false), retries unlocked, and converges" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-cnt-converge")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, packed, files) = zlio_big_pdf_parts(rig, "cnt-conv")
+  let seed = lpu_open(plain.client)
+  let prior_key = seed.allocate("cas")
+  let sealed = live_ok(station_replica::sfb1_seal(seed.key, seed.ctx("cas/" + stored), packed, live_ok(ca_nonce())))
+  live_ok(seed.upload(prior_key, sealed))
+  live_ok(seed.set("c:" + stored, Some(prior_key)))
+  live_ok(seed.commit([], 1700000000000L))
+
+  let marker_id = "0123456789abcdef0123456789abcdef"
+  let marker_val = crypto::sha256_hex("concurrent-marker".to_bytes())
+  let mut committed_side = false
+  let mut side_ok = false
+  let mut saw_contended_reopen = 0
+  let mut unlocked_head = 0
+  let mut locked_head = 0
+  let mut locked_range_get = 0
+  let target = rig.target
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && method == "HEAD" { locked_head += 1 }
+    if locked && coc_is_range_get(method, h) { locked_range_get += 1 }
+    if !locked && method == "HEAD" && key == prior_key { unlocked_head += 1 }
+    if committed_side && locked && method == "GET" && key.ends_with("/fence.enc") {
+      saw_contended_reopen += 1
+    }
+    if method == "PUT" && key.contains("/objects/cas/") && !committed_side {
+      committed_side = true
+      let side_client = station_replica::S3Client::new(target, fn() { 1700000001000L }, base_send)
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = lpu_open(side_client)
+        sc.set("x:" + marker_id, Some(marker_val))?
+        sc.commit([], 1700000001000L)
+      }, try_only=true, op="zlio_side_commit")
+      side_ok = side.is_ok()
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(target, send)
+  let head = lps_head(2L, files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0, "contended publish retries unlocked and converges")
+  debug_assert(committed_side && side_ok, "concurrent commit ran during Phase 1B")
+  debug_assert(saw_contended_reopen >= 1, "expected contended reopen before unlocked retry, got " + saw_contended_reopen.to_string())
+  debug_assert(unlocked_head >= 2, "expected unlocked HEAD on both initial and retry passes, got " + unlocked_head.to_string())
+  debug_assert(locked_head == 0 && locked_range_get == 0,
+    "expected 0 locked HEADs/Range GETs across contended retry, got head=" + locked_head.to_string() + " range=" + locked_range_get.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get("x:" + marker_id)) == Some(marker_val), "concurrent marker preserved")
+  debug_assert(live_ok(after.get("c:" + stored)) == Some(prior_key), "existing CAS prior preserved")
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "zero locked io: uncontended prewrite stale leaf 404 retries unlocked with 0 locked idx GET and HEAD" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-stale-404")
+  let _ = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, packed, files) = zlio_big_pdf_parts(rig, "stale-404")
+  let seed = lpu_open(plain.client)
+  let prior_key = seed.allocate("cas")
+  let sealed = live_ok(station_replica::sfb1_seal(seed.key, seed.ctx("cas/" + stored), packed, live_ok(ca_nonce())))
+  live_ok(seed.upload(prior_key, sealed))
+  live_ok(seed.set("c:" + stored, Some(prior_key)))
+  live_ok(seed.commit([], 1700000000000L))
+  let seed_ro = lpu_open(plain.client)
+  let c_bucket = seed_ro.bucket("c:" + stored)
+  let c_page_id = seed_ro.pages[c_bucket]
+  debug_assert(c_page_id != "", "c:<stored> lives on a split leaf page")
+
+  let mut armed = false
+  let mut injected_404 = false
+  let mut locked_c_idx_get = 0
+  let mut locked_head = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && method == "HEAD" { locked_head += 1 }
+    if locked && method == "GET" && key.contains("/idx/") && dcu_idx_id(key) == c_page_id {
+      locked_c_idx_get += 1
+    }
+    if armed && !injected_404 && !locked && method == "GET" && key.contains("/idx/") && dcu_idx_id(key) == c_page_id {
+      injected_404 = true
+      return hf4_not_found()
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let head = lps_head(2L, files, Map::new())
+  let mut opens = 0
+  let got = live_publish(level, rig.root, head, fn() {
+    opens += 1
+    let c = lpu_open(level.client)
+    if opens == 1 {
+      // Force live_prewrite_pass to fetch c:<stored>'s leaf page from S3 (uncontended 404).
+      let _ = c.loaded.remove(c_bucket)
+      armed = true
+    }
+    Ok(c)
+  }, fn(hashes) {
+    let found : Map[String, String] = Map::new()
+    for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+    Ok(found)
+  }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {})
+  debug_assert(injected_404, "unlocked prewrite hit injected 404 on c:<stored> leaf")
+  debug_assert(live_ok(got) == 0, "publish recovered after unlocked retry")
+  debug_assert(opens >= 2, "expected unlocked retry after stale leaf 404, got opens=" + opens.to_string())
+  debug_assert(locked_c_idx_get == 0 && locked_head == 0,
+    "expected 0 locked c-leaf GETs and 0 locked HEADs, got idx=" + locked_c_idx_get.to_string() + " head=" + locked_head.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get("c:" + stored)) == Some(prior_key), "existing CAS prior preserved")
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "zero locked io: contended leaf page rotation defers cold adopt lookup with 0 locked idx GET and HEAD" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-cnt-cold-leaf")
+  let _ = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, packed, files) = zlio_big_pdf_parts(rig, "cnt-cold-leaf")
+  let seed = lpu_open(plain.client)
+  let prior_key = seed.allocate("cas")
+  let sealed = live_ok(station_replica::sfb1_seal(seed.key, seed.ctx("cas/" + stored), packed, live_ok(ca_nonce())))
+  live_ok(seed.upload(prior_key, sealed))
+  live_ok(seed.set("c:" + stored, Some(prior_key)))
+  live_ok(seed.commit([], 1700000000000L))
+  let seed_ro = lpu_open(plain.client)
+  let c_bucket = seed_ro.bucket("c:" + stored)
+  let old_c_page = seed_ro.pages[c_bucket]
+  let mut same_bucket_x = ""
+  let mut probe_i = 0
+  while same_bucket_x == "" && probe_i < 2000 {
+    let cand = "x:" + crypto::sha256_hex(("zlio-same-leaf-" + probe_i.to_string()).to_bytes()).slice(0, 32)
+    if seed_ro.bucket(cand) == c_bucket { same_bucket_x = cand }
+    probe_i += 1
+  }
+  debug_assert(same_bucket_x != "", "found x: key in same leaf bucket " + c_bucket)
+  let marker_val = crypto::sha256_hex("same-leaf-concurrent".to_bytes())
+
+  // Rotate c:<stored>'s leaf page ID to simulate a concurrent same-leaf commit.
+  let side = lpu_open(plain.client)
+  live_ok(side.set(same_bucket_x, Some(marker_val)))
+  live_ok(side.commit([], 1700000001000L))
+  let after_side = lpu_open(plain.client)
+  let new_c_page = after_side.pages[c_bucket]
+  debug_assert(new_c_page != "" && new_c_page != old_c_page, "rotated c:<stored> leaf page")
+
+  let mut locked_new_c_get = 0
+  let mut locked_head = 0
+  let target = rig.target
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    if catalog_write_locks_held() > 0 {
+      if method == "HEAD" { locked_head += 1 }
+      if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) == new_c_page {
+        locked_new_c_get += 1
+      }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(target, send)
+  let plan_cat = lpu_open(level.client)
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, plan_cat))
+  let stager = live_ok(LiveStagedPass::new(view))
+  let carry = LiveCarry::new()
+  let cas_new_key = stager.allocate("cas")
+  let cas_new_w = w9k_put_dummy_obj(level, cas_new_key, packed)
+  let sc = LiveStagedCas::{ stored: stored, path: cas_new_key, proof: cas_new_w, uploaded_at_ms: level.client.catalog_time() }
+  stager.cas_order.push(sc)
+  carry.cas.set(stored, sc)
+  let plan = LivePlan::{ ..coa_empty_plan(plan_cat, view, target), mod_seq: catalog_mod_seq(target, "w1", ORIGIN) - 1 }
+  let pw = live_empty_prewrite()
+  let out = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
+      fn() {
+        let fresh = lpu_open(level.client)
+        let _ = fresh.loaded.remove(c_bucket)
+        Ok(fresh)
+      }, plan, stager, carry, Map::new(), fn(f) { f() },
+      prewrite=Some(pw), allow_contended_retry=true)
+  }, op="zlio_cnt_cold_leaf"))
+  match out { Retry(false) => (); _ => panic("contended cold c-leaf must defer with Retry(false)") }
+  debug_assert(locked_new_c_get == 0 && locked_head == 0,
+    "expected 0 locked GETs on rotated c-leaf and 0 locked HEADs, got idx=" + locked_new_c_get.to_string() + " head=" + locked_head.to_string())
+  debug_assert(carry.cas.contains(stored), "deferred CAS retained in carry")
+
+  // Next unlocked pass converges cleanly and preserves both the concurrent marker and prior CAS.
+  let head = lps_head(2L, files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0, "unlocked retry converges cleanly")
+  debug_assert(locked_new_c_get == 0 && locked_head == 0,
+    "retry kept 0 locked GETs/HEADs, got idx=" + locked_new_c_get.to_string() + " head=" + locked_head.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get(same_bucket_x)) == Some(marker_val), "concurrent same-leaf marker preserved")
+  debug_assert(live_ok(after.get("c:" + stored)) == Some(prior_key), "existing CAS prior preserved")
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}

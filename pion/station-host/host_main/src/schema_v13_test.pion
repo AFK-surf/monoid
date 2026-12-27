@@ -959,191 +959,38 @@ fn v13_plan_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) 
   parts.join(" | ")
 }
 
-test "open_schema_db and ensure_opener_owed keep opened_chats_owed and use it for owed queries" (w : World) {
+test "opener_owed: a v13 store that lacks it gains it as it opens, once, and what waits is found by its index" (w : World) {
   station_sys::set_world(w)
-  let base = station_sys::tmpdir() + "/v13-owed-idx-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
-  let path_idx = base + "-idx.db"
-  let path_col = base + "-col.db"
-  v13_cleanup_db(path_idx)
-  v13_cleanup_db(path_col)
-
-  // (a) Fresh v13 store includes opened_chats_owed.
-  debug_assert(open_schema_db_detail(path_idx, 1000L).is_ok(), "create baseline v13 db")
-  let seed = match sql_db::Db::attach(path_idx, wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => panic("attach seed db: " + e.message)
+  let path = station_sys::tmpdir() + "/v13-owed-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  v13_cleanup_db(path)
+  let attach = fn() -> sql_db::Db { match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) } }
+  let has = fn(db : sql_db::Db) -> Bool {
+    db.has_schema("table", "opener_owed") is Ok(true) && db.has_schema("index", "opener_owed_waits") is Ok(true) && db.has_schema("trigger", "opener_owed_let_go") is Ok(true)
   }
-  debug_assert(seed.has_schema("index", "opened_chats_owed") is Ok(true), "fresh v13 has opened_chats_owed")
-
-  // (b1) Legacy v13 missing only opened_chats_owed, seeded with >= 64 rows (mostly owed IS NULL).
-  debug_assert(seed.exec("DROP INDEX opened_chats_owed").is_ok(), "drop opened_chats_owed")
-  debug_assert(seed.has_schema("index", "opened_chats_owed") is Ok(false), "opened_chats_owed dropped")
-  debug_assert(
-    seed.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 0..<68 {
-        let parent = if i < 20 { "p-1" } else { "p-2" }
-        let _ = t.run(
-          "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,owed) VALUES('',?1,'',?2,?3,?4,NULL)",
-          [
-            base_codec::json_str("c-" + i.to_string()),
-            base_codec::json_str(parent),
-            base_codec::json_str("k-" + i.to_string()),
-            base_codec::json_int(1000 + i),
-          ],
-        )?
-      }
-      let owed_json = "[{\"id\":\"t1:all_done\",\"parent\":\"p-1\",\"state\":\"all_done\",\"words\":\"\",\"at\":1}]"
-      let _ = t.run(
-        "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,owed) VALUES('','c-owed-1','','p-1','k-o1',2001,?1)",
-        [base_codec::json_str(owed_json)],
-      )?
-      let _ = t.run(
-        "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,owed) VALUES('','c-owed-2','','p-1','k-o2',2002,?1)",
-        [base_codec::json_str(owed_json)],
-      )?
-      let _ = t.run(
-        "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,owed) VALUES('','c-owed-3','','p-2','k-o3',2003,?1)",
-        [base_codec::json_str(owed_json)],
-      )?
-      let _ = t.run(
-        "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,owed) VALUES('st-b','c-owed-4','st-b','p-1','k-o4',2004,?1)",
-        [base_codec::json_str(owed_json)],
-      )?
-      Ok(())
-    }).is_ok(),
-    "seed 72 opened_chats rows",
-  )
-  seed.close()
-
-  match open_schema_db_detail(path_idx, 2000L) {
-    Ok((None, false)) => ()
-    Ok((warn, fresh)) => panic("unexpected reopen result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
-    Err(e) => panic("reopen failed: " + e)
+  let opens = fn() -> Unit { match open_schema_db_detail(path, 2000L) { Ok((None, _)) => (); Ok((Some(why), _)) => panic(why); Err(e) => panic(e) } }
+  opens()
+  let old = attach()
+  debug_assert(has(old), "a new store has it")
+  debug_assert(old.exec("DROP TRIGGER opener_owed_let_go").is_ok() && old.exec("DROP TABLE opener_owed").is_ok())
+  old.close()
+  opens()
+  let db = attach()
+  debug_assert(has(db), "made as it opens")
+  for i in 0..<70 {
+    debug_assert(db.run("INSERT INTO opener_owed(parent,child,id,stage,state,words,at) VALUES('p'||?1%5,'c'||?1,'t:all_done',CASE WHEN ?1<66 THEN 'read' ELSE 'owed' END,'all_done','',1)", [base_codec::json_int(i)]).is_ok())
   }
-
-  let check = match sql_db::Db::attach(path_idx, wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => panic("attach check db: " + e.message)
-  }
-  debug_assert(check.has_schema("index", "opened_chats_owed") is Ok(true), "legacy v13 reopen restored opened_chats_owed")
-
-  // (c) Verify EXPLAIN QUERY PLAN for all three owed statements (plus results).
-  let q_all = "SELECT child_station,child FROM opened_chats WHERE owed IS NOT NULL"
-  let q_parent = "SELECT child_station,child,owed FROM opened_chats WHERE parent_station='' AND parent=?1 AND owed IS NOT NULL"
-  let q_clear = "UPDATE opened_chats SET owed=NULL WHERE parent_station='' AND parent=?1 AND owed IS NOT NULL"
-
-  let p_all = v13_plan_text(check, q_all, [])
-  debug_assert(
-    p_all.contains("SCAN opened_chats USING INDEX opened_chats_owed") && !p_all.contains("opened_chats_by_key"),
-    "q_all plan must use opened_chats_owed without full table scan: " + p_all,
-  )
-  let p_parent = v13_plan_text(check, q_parent, [base_codec::json_str("p-1")])
-  debug_assert(
-    p_parent.contains("SEARCH opened_chats USING INDEX opened_chats_owed (parent_station=? AND parent=?)") &&
-    !p_parent.contains("opened_chats_by_key") &&
-    !p_parent.contains("SCAN opened_chats"),
-    "q_parent plan must seek opened_chats_owed: " + p_parent,
-  )
-  let p_clear = v13_plan_text(check, q_clear, [base_codec::json_str("p-1")])
-  debug_assert(
-    p_clear.contains("SEARCH opened_chats USING INDEX opened_chats_owed (parent_station=? AND parent=?)") &&
-    !p_clear.contains("opened_chats_by_key") &&
-    !p_clear.contains("SCAN opened_chats"),
-    "q_clear plan must seek opened_chats_owed: " + p_clear,
-  )
-  match check.all(q_all, []) {
-    Ok(rows) => debug_assert(rows.length() == 4, "q_all expected 4 rows, got " + rows.length().to_string())
-    Err(e) => panic("q_all failed: " + e.message)
-  }
-  match check.all(q_parent, [base_codec::json_str("p-1")]) {
-    Ok(rows) => debug_assert(rows.length() == 2, "q_parent expected 2 rows, got " + rows.length().to_string())
-    Err(e) => panic("q_parent failed: " + e.message)
-  }
-
-  // (d) Subsequent reopen with opened_chats_owed present runs no opened_chats_owed DDL and preserves data_version.
-  let dv_before = v13_data_version(check)
-  debug_assert(dv_before >= 0L, "read data_version before")
-  let _ = sql_db::take_meter_top(most=128)
-  match open_schema_db_detail(path_idx, 3000L) {
-    Ok((None, false)) => ()
-    Ok((warn, fresh)) => panic("unexpected idempotent reopen result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
-    Err(e) => panic("idempotent reopen failed: " + e)
-  }
-  let ran_sql = sql_db::take_meter_top(most=128)
-  let dv_after = v13_data_version(check)
-  let mut ran_owed_ddl = false
-  for line in ran_sql {
-    if line.contains("opened_chats_owed") {
-      ran_owed_ddl = true
-    }
-  }
-  debug_assert(!ran_owed_ddl, "idempotent reopen re-ran opened_chats_owed DDL")
-  debug_assert(dv_after == dv_before, "idempotent reopen changed data_version: " + dv_before.to_string() + " -> " + dv_after.to_string())
-
-  // (e) ensure_opener_owed restores missing opened_chats_owed and is write-free once present.
-  let repair = match sql_db::Db::attach(path_idx, wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => panic("attach repair db: " + e.message)
-  }
-  debug_assert(repair.exec("DROP INDEX opened_chats_owed").is_ok(), "drop opened_chats_owed for ensure_opener_owed")
-  debug_assert(repair.has_schema("index", "opened_chats_owed") is Ok(false), "index absent before ensure_opener_owed")
-  debug_assert(station_store::ensure_opener_owed(repair).is_ok(), "ensure_opener_owed restores missing index")
-  debug_assert(check.has_schema("index", "opened_chats_owed") is Ok(true), "ensure_opener_owed created opened_chats_owed")
-
-  let dv_ensure_before = v13_data_version(check)
-  let _ = sql_db::take_meter_top(most=128)
-  debug_assert(station_store::ensure_opener_owed(repair).is_ok(), "idempotent ensure_opener_owed")
-  let ran_ensure_sql = sql_db::take_meter_top(most=128)
-  let dv_ensure_after = v13_data_version(check)
-  let mut ran_ensure_ddl = false
-  for line in ran_ensure_sql {
-    if line.contains("CREATE INDEX") && line.contains("opened_chats_owed") {
-      ran_ensure_ddl = true
-    }
-  }
-  debug_assert(!ran_ensure_ddl, "idempotent ensure_opener_owed re-ran opened_chats_owed DDL")
-  debug_assert(dv_ensure_after == dv_ensure_before, "idempotent ensure_opener_owed changed data_version: " + dv_ensure_before.to_string() + " -> " + dv_ensure_after.to_string())
-
-  match repair.run(q_clear, [base_codec::json_str("p-1")]) {
-    Ok(n) => debug_assert(n == 2, "q_clear expected 2 rows updated, got " + n.to_string())
-    Err(e) => panic("q_clear failed: " + e.message)
-  }
-  match check.all(q_all, []) {
-    Ok(rows) => debug_assert(rows.length() == 2, "q_all after clear expected 2 rows, got " + rows.length().to_string())
-    Err(e) => panic("q_all after clear failed: " + e.message)
-  }
-  repair.close()
-  check.close()
-  v13_cleanup_db(path_idx)
-
-  // (b2) Legacy v13 missing both owed column and opened_chats_owed index.
-  debug_assert(open_schema_db_detail(path_col, 1000L).is_ok(), "create baseline v13 db for col test")
-  let old_col = match sql_db::Db::attach(path_col, wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => panic("attach old_col db: " + e.message)
-  }
-  debug_assert(old_col.exec("DROP INDEX opened_chats_owed").is_ok(), "drop opened_chats_owed before drop column")
-  debug_assert(old_col.exec("ALTER TABLE opened_chats DROP COLUMN owed").is_ok(), "drop owed column")
-  debug_assert(old_col.has_column("opened_chats", "owed") is Ok(false), "owed column dropped")
-  debug_assert(old_col.has_schema("index", "opened_chats_owed") is Ok(false), "opened_chats_owed dropped")
-  old_col.close()
-
-  match open_schema_db_detail(path_col, 2500L) {
-    Ok((None, false)) => ()
-    Ok((warn, fresh)) => panic("unexpected col reopen result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
-    Err(e) => panic("col reopen failed: " + e)
-  }
-  let check_col = match sql_db::Db::attach(path_col, wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => panic("attach check_col db: " + e.message)
-  }
-  debug_assert(check_col.has_column("opened_chats", "owed") is Ok(true), "legacy v13 reopen restored owed column")
-  debug_assert(check_col.has_schema("index", "opened_chats_owed") is Ok(true), "legacy v13 reopen restored opened_chats_owed index")
-  check_col.close()
-  v13_cleanup_db(path_col)
+  let all = v13_plan_text(db, "SELECT DISTINCT parent,child FROM opener_owed WHERE stage='owed' ORDER BY parent,child", [])
+  debug_assert(all.contains("opener_owed_waits") && !all.contains("TEMP B-TREE"), all)
+  let one = v13_plan_text(db, "SELECT * FROM opener_owed WHERE parent=?1 AND child=?2 AND stage='owed' ORDER BY at,rowid", [base_codec::json_str("p1"), base_codec::json_str("c1")])
+  debug_assert(one.contains("SEARCH opener_owed USING INDEX") && one.contains("(parent=? AND child=?)"), one)
+  let before = v13_data_version(db)
+  opens()
+  debug_assert(v13_data_version(db) == before, "opened again, it is not written")
+  db.close()
+  v13_cleanup_db(path)
 }
 
-test "v12 legacy opened_chats without owed upgrades to v13 with opened_chats_owed and keeps rows" (w : World) {
+test "v12 legacy opened_chats upgrades to v13 with opener_owed and keeps rows" (w : World) {
   station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/v12-owed-upgrade-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   v13_cleanup_db(path)
@@ -1188,8 +1035,8 @@ test "v12 legacy opened_chats without owed upgrades to v13 with opened_chats_owe
     _ => -1L
   }
   debug_assert(ver == 13L, "expected user_version 13 after upgrade, got " + ver.to_string())
-  debug_assert(check.has_column("opened_chats", "owed") is Ok(true), "upgraded opened_chats has owed column")
-  debug_assert(check.has_schema("index", "opened_chats_owed") is Ok(true), "upgraded db has opened_chats_owed index")
+  debug_assert(check.has_schema("table", "opener_owed") is Ok(true), "upgraded db has opener_owed")
+  debug_assert(check.has_schema("trigger", "opener_owed_let_go") is Ok(true), "upgraded db has its trigger")
   match check.all(
     "SELECT child_station, child, parent_station, parent, key, title, state, created_at FROM opened_chats ORDER BY child_station, child",
     [],
@@ -1223,27 +1070,15 @@ test "v12 legacy opened_chats without owed upgrades to v13 with opened_chats_owe
   v13_cleanup_db(path)
 }
 
-test "ensure_opener_owed adds owed column and returns Ok when opened_chats_owed index creation fails" (w : World) {
+test "opener_owed: its index not made keeps no store from opening" (w : World) {
   station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/v13-owed-idx-fail-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   v13_cleanup_db(path)
-
   debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create baseline v13 db")
-  let db = match sql_db::Db::attach(path, wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => panic("attach db: " + e.message)
-  }
-  debug_assert(db.exec("DROP INDEX opened_chats_owed").is_ok(), "drop opened_chats_owed index")
-  debug_assert(db.exec("ALTER TABLE opened_chats DROP COLUMN owed").is_ok(), "drop owed column")
-  debug_assert(db.exec("CREATE TABLE opened_chats_owed(x INTEGER)").is_ok(), "create conflicting table named opened_chats_owed")
-  debug_assert(db.has_column("opened_chats", "owed") is Ok(false), "owed absent before ensure_opener_owed")
-  debug_assert(db.has_schema("index", "opened_chats_owed") is Ok(false), "index absent before ensure_opener_owed")
-
-  debug_assert(station_store::ensure_opener_owed(db).is_ok(), "ensure_opener_owed returns Ok even when index creation fails")
-  debug_assert(db.has_column("opened_chats", "owed") is Ok(true), "owed column added despite index failure")
-  debug_assert(db.has_schema("index", "opened_chats_owed") is Ok(false), "index remains absent due to conflicting table")
-  debug_assert(station_store::ensure_opener_owed(db).is_ok(), "repeated ensure_opener_owed remains Ok")
-
+  let db = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic("attach db: " + e.message) }
+  debug_assert(db.exec("DROP INDEX opener_owed_waits").is_ok() && db.exec("CREATE TABLE opener_owed_waits(x INTEGER)").is_ok(), "its name taken")
+  debug_assert(station_store::ensure_opener_owed(db).is_ok(), "ensured all the same")
+  debug_assert(db.has_schema("index", "opener_owed_waits") is Ok(false), "without the index")
   db.close()
   v13_cleanup_db(path)
 }

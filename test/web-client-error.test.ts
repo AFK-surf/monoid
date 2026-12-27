@@ -90,6 +90,55 @@ test("an end before the core's worker runs is kept, the latest alone, and sent o
   assert.equal(sent.length, 1);
 });
 
+test("split faults keep one terminal category per tab and use the same error gate after ready", t => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  t.after(() => {
+    if (prior) Object.defineProperty(globalThis, "sessionStorage", prior);
+    else Reflect.deleteProperty(globalThis, "sessionStorage");
+  });
+  const entries = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  };
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: storage });
+  const errors = new ClientErrors(new ErrorGate(), () => 1);
+  const sent: string[][] = [];
+  const post = (source: string, message: string) => { sent.push([source, message]); };
+  const idle = "core.cold.idle.http", terminal = "app.cold.demand.slot";
+  errors.split(post, idle);
+  errors.split(post, idle);
+  assert.equal(entries.size, 0);
+  errors.split(post, "core.hot.demand.compile");
+  errors.split(null, terminal);
+  errors.flush(post);
+  errors.flushSplit(null);
+  assert.deepEqual(sent, [["wasm_split", idle]]);
+  const key = [...entries.keys()][0]!;
+  assert.deepEqual([...entries.values()], [terminal]);
+  for (const invalid of ["core.hot.idle.http", terminal + ".11", terminal + "\nprivate", "core.cold.demand.https://example.com", "user", ""]) {
+    errors.split(post, invalid);
+    assert.equal(storage.getItem(key), terminal);
+  }
+  errors.flushSplit(post);
+  errors.flushSplit(post);
+  errors.split(null, terminal);
+  errors.flushSplit(post);
+  for (const invalid of [terminal + ".11", terminal + "\nprivate", idle, "app.hot.demand.404", ""]) {
+    storage.setItem(key, invalid);
+    errors.flushSplit(post);
+    assert.equal(entries.size, 0);
+  }
+  assert.deepEqual(sent, [["wasm_split", idle], ["wasm_split", terminal]]);
+  const warn = t.mock.method(console, "warn", () => {});
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, get() { throw new Error("private"); } });
+  errors.split(post, "app.hot.demand.digest");
+  errors.flushSplit(post);
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [["still.fail Wasm:", "app.hot.demand.digest"]]);
+  assert.equal(sent.length, 2);
+});
+
 test("a mail and a person's paths leave no entry, a source file under them said from its package", () => {
   assert.equal(
     errorSummary("Error: no access for lin@example.com to /Users/lin/Documents/a.txt or C:\\Users\\lin\\b.txt"),

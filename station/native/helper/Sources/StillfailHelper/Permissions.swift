@@ -81,6 +81,7 @@ final class Permissions {
     if let panel = words["panel"] as? [String: String] { PermissionFlowLocalizer.words = panel }
     let flow = self.flow ?? PermissionFlow.makeController(configuration: .init(promptForAccessibilityTrust: false))
     self.flow = flow
+    flow.hasChosenAppsOnly = model.controlChosen
     Self.guide(flow, by: model)
     model.onRowsChanged = { [weak daemon] _ in
       // The station hears of it (the drive's folders readable now).
@@ -226,6 +227,8 @@ final class PermissionsModel: ObservableObject {
   var paths: [String: String] = [:]
   /// A folder's grant refused before: its Allow opens System Settings.
   @Published var denied: Set<Grant> = []
+  /// Whether macOS allows control for chosen apps alone (macOS 27.3+): not granted, and must be removed before re-adding.
+  @Published var controlChosen = false
   var onAuthorize: (@MainActor (Grant) -> Void)?
   /// The rows as they are now and each time they are set.
   var onRowsShown: (([Row]) -> Void)? {
@@ -278,10 +281,29 @@ final class PermissionsModel: ObservableObject {
 
   func isGranted(_ grant: Grant) -> Bool { rows.contains { $0.grant == grant && $0.granted } }
 
+  func note(for row: Row) -> String {
+    if denied.contains(row.grant) { return word(row.grant.deniedWord.key, row.grant.deniedWord.otherwise) }
+    if row.grant == .accessibility && !row.granted && controlChosen {
+      return word(
+        "controlChosenWhy",
+        "Only chosen apps were allowed before. In System Settings, select this app and click − to remove it, then add it again and choose Override System Protections"
+      )
+    }
+    return word("\(row.grant.rawValue)Why", "")
+  }
+
+  static func isTrueBool(_ value: Any?) -> Bool {
+    guard let value else { return false }
+    let object = value as AnyObject
+    return CFGetTypeID(object) == CFBooleanGetTypeID() && (object as? Bool == true)
+  }
+
   /// For a window opened anew: what an earlier one saw granted may have been taken back since.
   func reset() {
     asked = []
     denied = []
+    controlChosen = false
+    onChosenApps?(false)
   }
 
   func authorize(_ grant: Grant) {
@@ -329,12 +351,14 @@ final class PermissionsModel: ObservableObject {
   private func take(_ fresh: [String: Any], ago: TimeInterval) {
     let next = asked.map { Row(grant: $0, granted: $0.state(in: fresh).granted) }
     denied = Set(asked.filter { $0.state(in: fresh).denied })
+    let chosen = !Grant.accessibility.state(in: fresh).granted && Self.isTrueBool(fresh["controlChosen"])
+    let rowsChanged = next != rows
+    let chosenChanged = chosen != controlChosen
     let first = next.contains { $0.granted && !isGranted($0.grant) }
-    if next != rows {
-      rows = next
-      onRowsChanged?(next)
-    }
-    onChosenApps?(fresh["controlChosen"] as? Bool == true)
+    if chosenChanged { controlChosen = chosen }
+    if rowsChanged { rows = next }
+    if rowsChanged || chosenChanged { onRowsChanged?(next) }
+    onChosenApps?(chosen)
     onLooked?(next, ago)
     if isAnswering(first) { return stopClosing() }
     // The one being granted is: on to the next missing one (a folder's prompt is a person's own click).
@@ -421,7 +445,7 @@ private struct PermissionRow: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(model.word(row.grant.rawValue, row.grant.rawValue.capitalized))
           .font(.system(size: 14, weight: .semibold))
-        Text(model.denied.contains(row.grant) ? model.word(row.grant.deniedWord.key, row.grant.deniedWord.otherwise) : model.word("\(row.grant.rawValue)Why", ""))
+        Text(model.note(for: row))
           .font(.system(size: 11.5))
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)

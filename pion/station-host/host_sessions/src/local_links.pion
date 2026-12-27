@@ -701,19 +701,21 @@ fn ll_is_relative(destination : String) -> Bool {
   true
 }
 
-fn ll_in_workspace(destination : String, paths : Array[String], workspace : String) -> Result[Option[String], String] {
+fn ll_in_workspace(destination : String, explicit : Array[String], attached : Array[String], workspace : String) -> Result[Option[String], String] {
   let sep = peer_path_sep()
   let decoded = readops_core::percent_decode_lossy(destination, plus_space=false)
-  let slash = ll_last_index_byte(decoded, 47)
-  let name = if slash >= 0 { decoded.slice(slash + 1, decoded.length()) } else { decoded }
-  for p in paths { if nodepath::basename(sep, p) == name { return Ok(None) } }
-  if workspace != "" {
-    let path = nodepath::join(sep, [workspace, decoded])
-    if ll_is_file(path) {
-      let ws_real = match station_sys::realpath(workspace) { Some(r) => r; None => workspace }
-      let file_real = match station_sys::realpath(path) { Some(r) => r; None => "" }
-      if file_real != "" && within_or_at(file_real, ws_real) { return Ok(Some(path)) }
-    }
+  let bare = nodepath::basename(sep, decoded) == decoded
+  if bare {
+    for p in explicit { if nodepath::basename(sep, p) == decoded { return Ok(None) } }
+  }
+  let path = nodepath::join(sep, [workspace, decoded])
+  if workspace != "" && ll_is_file(path) {
+    let ws_real = match station_sys::realpath(workspace) { Some(r) => r; None => workspace }
+    let file_real = match station_sys::realpath(path) { Some(r) => r; None => "" }
+    if file_real != "" && within_or_at(file_real, ws_real) { return Ok(Some(path)) }
+  } else if bare {
+    // Only a missing file can take its name from an earlier attachment.
+    for p in attached { if nodepath::basename(sep, p) == decoded { return Ok(None) } }
   }
   Err("local file link " + destination + " names no file in the workspace (" + workspace + ") nor one of the message's files; give its absolute path or attach it with files, use a full URL (https://…), or write it as code")
 }
@@ -731,20 +733,24 @@ pub fn prepare_local_links(text : String, paths : Array[String], workspace : Str
     let path = match ll_local_path(link.destination)? {
       Some(p) => p
       None => if ll_is_relative(link.destination) {
-        match ll_in_workspace(link.destination, out_paths, workspace)? { Some(p) => p; None => continue }
+        match ll_in_workspace(link.destination, paths, out_paths, workspace)? { Some(p) => p; None => continue }
       } else { continue }
     }
     if !link.inline { return Err("local file link " + link.destination + " must use inline Markdown: [label](path); it will be attached automatically") }
     let raw_dest = ll_slice_bytes(bs, link.dest_start, link.dest_end)
     if raw_dest != link.destination { return Err("write local file link " + link.destination + " without Markdown escapes (use <…> around paths with spaces)") }
     let canonical = match station_sys::realpath(path) { Some(c) => c; None => return Err("no such file: " + path) }
-    let mut already = false
+    // If another link or an explicit attachment supplied this file, use the name it will be uploaded under.
+    let mut existing : Option[String] = Option::None
     for p in out_paths {
       let full = if nodepath::is_absolute(sep, p) || workspace == "" { p } else { nodepath::join(sep, [workspace, p]) }
-      if station_sys::realpath(full) == Some(canonical) { already = true; break }
+      if station_sys::realpath(full) == Some(canonical) { existing = Some(p); break }
     }
-    if !already { out_paths.push(path) }
-    let fname = nodepath::basename(sep, path)
+    let kept = match existing {
+      Some(p) => p
+      None => { out_paths.push(path); path }
+    }
+    let fname = nodepath::basename(sep, kept)
     if fname == "" { return Err("not a file: " + path) }
     replacements.push((link.dest_start, link.dest_end, ll_percent_encode_non_alnum(fname)))
   }

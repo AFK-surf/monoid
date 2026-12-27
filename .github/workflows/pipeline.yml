@@ -66,6 +66,9 @@ jobs:
       bundle: ${{ steps.plan.outputs.bundle }}
       static: ${{ steps.plan.outputs.static }}
       web_beta: ${{ steps.plan.outputs.web_beta }}
+      web_split_changed: ${{ steps.plan.outputs.web_split_changed }}
+      # Check a switch change on its own PR, without starting the Mac release smoke.
+      web_split_pr: ${{ github.event_name == 'pull_request' && steps.plan.outputs.web_split_changed == 'true' }}
       relay: ${{ steps.plan.outputs.relay }}
       station: ${{ steps.plan.outputs.station }}
       tui: ${{ steps.plan.outputs.tui }}
@@ -195,6 +198,17 @@ jobs:
             base=$(git rev-parse -q --verify HEAD^1 || git merge-base origin/main HEAD || true)
           else base=$(git merge-base origin/main HEAD || true); fi
           if [ -n "$base" ]; then range="$base..$GITHUB_SHA"; changed=$(git diff --name-only "$base" "$GITHUB_SHA"); else range=all; changed=$(git ls-files); fi
+          # Static may have shipped before another job failed and left deployed/beta behind.
+          # A rollback then has identical endpoints, but must still rebuild and publish the originals.
+          switch=web/src/core/wasm-split-beta
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ -n "$base" ] && [ "$base" != "$GITHUB_SHA" ] &&
+             ! grep -Fxq "$switch" <<< "$changed"; then
+            flipped=$(git rev-list -1 --first-parent "$range" -- "$switch")
+            if [ -n "$flipped" ]; then changed=${changed:+"$changed"$'\n'}$switch; fi
+          fi
+          if [ "$range" = all ] || grep -Fxq "$switch" <<< "$changed"; then
+            echo "web_split_changed=true" >> "$GITHUB_OUTPUT"
+          fi
           # Part by part: scripts/plan.sh.
           printf '%s\n' "$changed" | range=$range bash scripts/plan.sh > "$RUNNER_TEMP/plan"
           cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
@@ -345,6 +359,15 @@ jobs:
       # The reader's and updater's inputs are already in sparse checkouts. Keep other combinations on a full checkout.
       - uses: actions/checkout@v7
         if: matrix.checkout != 'station-pion' && matrix.checkout != 'updater'
+        id: checkout-full
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: matrix.checkout != 'station-pion' && matrix.checkout != 'updater' && steps.checkout-full.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        if: matrix.checkout != 'station-pion' && matrix.checkout != 'updater' && steps.checkout-full.outcome != 'success'
+        timeout-minutes: 1
       - uses: actions/checkout@v7
         with:
           sparse-checkout-cone-mode: ${{ matrix.target != 'linux-x64' && matrix.checkout != 'updater' }}
@@ -2331,7 +2354,17 @@ jobs:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      # (about 18 s; one fetch that never heard back from github.com took the whole 5 minutes, saying nothing)
       - uses: actions/checkout@v7
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { allow-preinstalled-node: 'true' }
       - uses: ./.github/actions/natives
@@ -3919,6 +3952,67 @@ jobs:
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - name: Mount HFS+ RAM disk in background
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          pid_file="$RUNNER_TEMP/hfs-ram.pid"
+          dir_file="$RUNNER_TEMP/hfs-ram.dir"
+          name_file="$RUNNER_TEMP/hfs-ram.name"
+          dev_file="$RUNNER_TEMP/hfs-ram.dev"
+          rc_file="$RUNNER_TEMP/hfs-ram.rc"
+          elapsed_file="$RUNNER_TEMP/hfs-ram.elapsed"
+          log_file="$RUNNER_TEMP/hfs-ram.log"
+          rm -f "$pid_file" "$dir_file" "$name_file" "$dev_file" "$rc_file" "$rc_file.tmp" "$dev_file.tmp" "$elapsed_file" "$elapsed_file.tmp" "$log_file"
+          # Mount a 2.0 GiB non-journaled HFS+ RAM disk outside /Volumes so SQLite/fsync bursts avoid
+          # APFS metadata lock contention without triggering TCC checks on /Volumes/<disk>.
+          if [ "$(uname -s)" != "Darwin" ] || ! command -v hdiutil >/dev/null 2>&1 || ! command -v diskutil >/dev/null 2>&1; then
+            exit 0
+          fi
+          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          ram_name="sfci_${job_tmp##*-}"
+          printf '%s\n' "$job_tmp" > "$dir_file"
+          printf '%s\n' "$ram_name" > "$name_file"
+          perl -MPOSIX -e 'setsid(); exec @ARGV' -- \
+            env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+            bash -c '
+              set -uo pipefail
+              job_tmp="$1" ram_name="$2" dev_file="$3" rc_file="$4" elapsed_file="$5"
+              t0=$(date +%s)
+              rc=1
+              ram_dev=
+              cleanup_bg() {
+                trap "" INT TERM
+                if [ "$rc" -ne 0 ]; then
+                  diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true
+                  diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true
+                  if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; fi
+                fi
+                printf "%s\n" "$(( $(date +%s) - t0 ))" > "$elapsed_file.tmp" && mv -f "$elapsed_file.tmp" "$elapsed_file" || true
+                printf "%s\n" "$rc" > "$rc_file.tmp" && mv -f "$rc_file.tmp" "$rc_file" || true
+              }
+              trap cleanup_bg EXIT
+              trap "exit 143" TERM INT
+              raw_dev=$(hdiutil attach -nomount ram://4194304 | awk "{print \$1}") || raw_dev=""
+              if [ -z "$raw_dev" ]; then
+                echo "station-host-macos-sessions: hdiutil attach failed" >&2
+                exit 1
+              fi
+              ram_dev="$raw_dev"
+              printf "%s\n" "$ram_dev" > "$dev_file.tmp" && mv -f "$dev_file.tmp" "$dev_file"
+              if diskutil erasevolume HFS+ "$ram_name" "$ram_dev" >/dev/null && diskutil unmount "/Volumes/$ram_name" >/dev/null && diskutil mount -mountPoint "$job_tmp" "$ram_dev" >/dev/null; then
+                touch "$job_tmp/.metadata_never_index" 2>/dev/null || true
+                mdutil -i off "$job_tmp" >/dev/null 2>&1 || true
+                echo "station-host-macos-sessions: HFS+ RAM disk $ram_dev at $job_tmp (cpus=$(sysctl -n hw.ncpu 2>/dev/null || echo ?) mem=$(sysctl -n hw.memsize 2>/dev/null || echo ?))"
+                df -h "$job_tmp" || true
+                rc=0
+              else
+                echo "station-host-macos-sessions: HFS+ RAM disk setup failed; falling back to $job_tmp" >&2
+                exit 1
+              fi
+            ' _ "$job_tmp" "$ram_name" "$dev_file" "$rc_file" "$elapsed_file" \
+            </dev/null >"$log_file" 2>&1 &
+          echo "$!" > "$pid_file"
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
@@ -4237,25 +4331,110 @@ jobs:
             reach_args+=(--write-reach "$reach_out")
           fi
           source scripts/station-host-macos-cleanup.sh
-          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          ram_pid_file="$RUNNER_TEMP/hfs-ram.pid"
+          ram_dir_file="$RUNNER_TEMP/hfs-ram.dir"
+          ram_name_file="$RUNNER_TEMP/hfs-ram.name"
+          ram_dev_file="$RUNNER_TEMP/hfs-ram.dev"
+          ram_rc_file="$RUNNER_TEMP/hfs-ram.rc"
+          ram_elapsed_file="$RUNNER_TEMP/hfs-ram.elapsed"
+          ram_log_file="$RUNNER_TEMP/hfs-ram.log"
+          job_tmp=
           hs_out="$RUNNER_TEMP/host-sessions-test.out"
           rm -f "$hs_out"
           test_pid=
+          t_run0=
+          ram_dev=
+          ram_name=
+          ram_mounted=0
           cleanup() {
             trap '' INT TERM
+            if [ -n "$test_pid" ] && [ -n "$t_run0" ]; then
+              echo "[macos-sessions] interrupted after $(( $(date +%s) - t_run0 ))s (hs_out=$(wc -c < "$hs_out" 2>/dev/null || echo 0)B)" >&2
+            fi
             stop_tree "$test_pid" || return 1
-            find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
-            rm -rf "$job_tmp"
+            if [ -s "$ram_pid_file" ] && [ ! -f "$ram_rc_file" ]; then
+              stop_tree "$(cat "$ram_pid_file")" || true
+            fi
+            if [ -z "$ram_dev" ] && [ -s "$ram_dev_file" ]; then ram_dev="$(cat "$ram_dev_file")"; fi
+            if [ -z "$ram_name" ] && [ -s "$ram_name_file" ]; then ram_name="$(cat "$ram_name_file")"; fi
+            if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then
+              diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true
+            fi
+            if [ -n "$job_tmp" ] && { [ "$ram_mounted" -eq 1 ] || mount | grep -qF " on $job_tmp "; }; then
+              diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true
+              ram_mounted=0
+            fi
+            if [ -n "$ram_dev" ]; then
+              hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true
+              if ! diskutil info "$ram_dev" >/dev/null 2>&1; then
+                rm -f "$ram_dev_file"
+              fi
+              ram_dev=
+            fi
+            if [ -n "$job_tmp" ]; then
+              if mount | grep -qF " on $job_tmp "; then
+                echo "station-host-macos-sessions: $job_tmp is still mounted; skipping rm -rf" >&2
+              else
+                find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+                rm -rf "$job_tmp"
+                rm -f "$ram_dir_file"
+              fi
+            fi
           }
           trap cleanup EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
+          if [ -s "$ram_pid_file" ]; then
+            ram_pid="$(cat "$ram_pid_file")"
+            if [ -s "$ram_dir_file" ]; then job_tmp="$(cat "$ram_dir_file")"; fi
+            if [ -s "$ram_name_file" ]; then ram_name="$(cat "$ram_name_file")"; fi
+            t_wait0=$(date +%s)
+            ram_tick=0
+            while kill -0 "$ram_pid" 2>/dev/null && [ "$ram_tick" -lt 125 ]; do
+              sleep 0.2
+              ram_tick=$((ram_tick + 1))
+            done
+            ram_wait_s=$(( $(date +%s) - t_wait0 ))
+            if [ ! -f "$ram_rc_file" ] && kill -0 "$ram_pid" 2>/dev/null; then
+              echo "station-host-macos-sessions: HFS+ RAM disk mount timed out after ${ram_wait_s}s; stopping it" >&2
+              stop_tree "$ram_pid" || true
+            fi
+            if [ -s "$ram_log_file" ]; then cat "$ram_log_file"; fi
+            if [ -s "$ram_dev_file" ]; then ram_dev="$(cat "$ram_dev_file")"; fi
+            ram_elapsed_s="$(cat "$ram_elapsed_file" 2>/dev/null || echo '?')"
+            if [ "$(cat "$ram_rc_file" 2>/dev/null || echo 1)" = "0" ] && [ -n "$job_tmp" ] && mount | grep -qF " on $job_tmp "; then
+              ram_mounted=1
+              echo "station-host-macos-sessions: HFS+ RAM disk ready (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s)"
+            else
+              echo "station-host-macos-sessions: HFS+ RAM disk unavailable (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s); falling back to APFS" >&2
+              if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true; fi
+              if [ -n "$job_tmp" ] && mount | grep -qF " on $job_tmp "; then diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true; fi
+              if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; ram_dev=; fi
+              if [ -z "$job_tmp" ] || [ ! -d "$job_tmp" ]; then job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX); fi
+            fi
+          fi
+          if [ -z "$job_tmp" ]; then job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX); fi
           export TMPDIR="$job_tmp"
+          t_run0=$(date +%s)
+          last_hb=$t_run0
           ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
+          while kill -0 "$test_pid" 2>/dev/null; do
+            sleep 1
+            now_s=$(date +%s)
+            if [ $(( now_s - last_hb )) -ge 30 ]; then
+              echo "[macos-sessions] running elapsed=$(( now_s - t_run0 ))s left=$(( JOB_END - now_s ))s"
+              last_hb=$now_s
+            fi
+          done
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          if [ "$rc" -ne 0 ]; then
+            echo "[macos-sessions] test exited rc=$rc after $(( $(date +%s) - t_run0 ))s" >&2
+            if [ -s "$hs_out" ]; then tail -c 2000 "$hs_out" >&2 || true; fi
+            exit "$rc"
+          fi
+          echo "[macos-sessions] test completed in $(( $(date +%s) - t_run0 ))s (left=$(( JOB_END - $(date +%s) ))s)"
           guards_out="$RUNNER_TEMP/host-sessions-guards.out"
           rm -f "$guards_out"
           if [ "$use_aff" -eq 1 ]; then
@@ -4347,6 +4526,43 @@ jobs:
         with:
           path: ~/.cache/pion-reach/host-sessions-darwin-arm64
           key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Stop and unmount HFS+ RAM disk
+        if: always() && runner.os == 'macOS'
+        run: |
+          pid_file="$RUNNER_TEMP/hfs-ram.pid"
+          dir_file="$RUNNER_TEMP/hfs-ram.dir"
+          name_file="$RUNNER_TEMP/hfs-ram.name"
+          dev_file="$RUNNER_TEMP/hfs-ram.dev"
+          rc_file="$RUNNER_TEMP/hfs-ram.rc"
+          if [ -s "$pid_file" ] && [ ! -f "$rc_file" ] && [ -f scripts/station-host-macos-cleanup.sh ]; then
+            pid="$(cat "$pid_file")"
+            source scripts/station-host-macos-cleanup.sh
+            stop_tree "$pid" || true
+          fi
+          ram_name="$(cat "$name_file" 2>/dev/null || true)"
+          ram_dir="$(cat "$dir_file" 2>/dev/null || true)"
+          ram_dev="$(cat "$dev_file" 2>/dev/null || true)"
+          if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then
+            diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true
+          fi
+          if [ -n "$ram_dir" ] && mount | grep -qF " on $ram_dir "; then
+            diskutil unmount force "$ram_dir" >/dev/null 2>&1 || true
+          fi
+          if [ -n "$ram_dev" ]; then
+            hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true
+            if ! diskutil info "$ram_dev" >/dev/null 2>&1; then
+              rm -f "$dev_file"
+            fi
+          fi
+          if [ -n "$ram_dir" ] && [ -d "$ram_dir" ]; then
+            if mount | grep -qF " on $ram_dir "; then
+              echo "station-host-macos-sessions: $ram_dir is still mounted; skipping rm -rf" >&2
+            else
+              find "$ram_dir" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+              rm -rf "$ram_dir"
+            fi
+          fi
+          rm -f "$pid_file" "$dir_file" "$name_file" "$dev_file" "$rc_file" "$rc_file.tmp" "$dev_file.tmp" "$RUNNER_TEMP/hfs-ram.elapsed" "$RUNNER_TEMP/hfs-ram.elapsed.tmp" "$RUNNER_TEMP/hfs-ram.log"
 
   # macOS arm64 station-host build and contract/integration shard (parallel with unit test shards).
   station-host-macos-build:
@@ -4834,7 +5050,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives, natives-mac, natives-mac-reader, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-installer, check-base, check-rust, check-mac, helper-tests, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, static, desktop-updater-mac, desktop-build, desktop]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives, natives-mac, natives-mac-reader, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-installer, check-base, check-rust, check-mac, helper-tests, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, web-split, static, desktop-updater-mac, desktop-build, desktop]
     if: always() && github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -4844,6 +5060,7 @@ jobs:
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
+          STATIC_REQUIRED: ${{ needs.plan.outputs.release_smoke == 'true' || needs.plan.outputs.web_split_pr == 'true' }}
           STATION_HOST_MACOS_UNIT_REQUIRED: ${{ needs.plan.outputs.station_host_macos_unit }}
           STATION_HOST_MACOS_SESSIONS_REQUIRED: ${{ needs.plan.outputs.station_host_macos_sessions }}
           STATION_HOST_MACOS_BUILD_REQUIRED: ${{ needs.plan.outputs.station_host_macos_build }}
@@ -4860,11 +5077,12 @@ jobs:
             if [ "$flag" = "true" ]; then
               res=$(echo "$RESULTS" | jq -r --arg k "$job" '.[$k].result // ""')
               if [ "$res" != "success" ]; then
-                echo "::error::planned station-host job $job ended with result '$res' (must be success)"
+                echo "::error::planned job $job ended with result '$res' (must be success)"
                 exit 1
               fi
             fi
           }
+          check_required "$STATIC_REQUIRED" static
           check_required "$STATION_HOST_SESSIONS_REQUIRED" station-host-sessions
           check_required "$STATION_HOST_MACOS_UNIT_REQUIRED" station-host-macos
           check_required "$STATION_HOST_MACOS_SESSIONS_REQUIRED" station-host-macos-sessions
@@ -4956,15 +5174,20 @@ jobs:
 
   # The app for the browser (each of the web's pages: pion/app/scripts/web-app.sh), handed to the static job: the
   # pure-Pion one, built as pion-ui.yml's pion-app-web-build builds it (sparse checkout, actions/node, pionc of
-  # pion/app/TOOLCHAIN, binaryen's wasm-opt and esbuild, the web CAS pion-ui.yml keeps, and scripts/assets reading the
-  # Pion asset packages; zero MoonBit/pnpm).
+  # pion/app/TOOLCHAIN, Binaryen's wasm-opt and wasm-split, esbuild, the web CAS pion-ui.yml keeps, and scripts/assets
+  # reading the Pion asset packages; zero MoonBit/pnpm).
   app-web:
     needs: [plan]
-    if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      ((github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true') ||
+       needs.plan.outputs.release_smoke == 'true' || needs.plan.outputs.web_split_pr == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       PION_CACHE_MAX_MB: "1024"
+    outputs:
+      split_mode: ${{ steps.split-mode.outputs.mode }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
@@ -5012,8 +5235,17 @@ jobs:
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
+      - id: split-mode
+        run: |
+          flag=web/src/core/wasm-split-beta
+          mode=$(cat "$flag")
+          case "$mode" in on|off) ;; *) echo "::error::Expected on or off in $flag"; exit 1 ;; esac
+          printf '%s\n' "$mode" | cmp - "$flag"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+      # Rebuild both originals on rollback. Normal unsplit releases can still reuse the queue build.
       - name: Try reuse merge_group Web build artifact
         id: mq-web
+        if: steps.split-mode.outputs.mode != 'off' || needs.plan.outputs.web_split_changed != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -5026,38 +5258,47 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
       - id: web-tools
         uses: actions/cache/restore@v6
-        with:
+        with: &web-tools-cache
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
-      - name: Ensure wasm-opt and esbuild
-        run: |
+          key: pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2
+      - name: Ensure wasm-opt, wasm-split and esbuild
+        run: &install-web-tools |
           set -eu
           T="$HOME/.cache/pion-web-tools"
-          if [ ! -x "$T/wasm-opt" ] || [ ! -x "$T/esbuild" ]; then
+          web_tools_ready() {
+            [ -x "$T/wasm-opt" ] && [ "$("$T/wasm-opt" --version)" = "wasm-opt version 134" ] &&
+            [ -x "$T/wasm-split" ] && [ "$("$T/wasm-split" --version)" = "wasm-split version 134" ] &&
+            [ -x "$T/esbuild" ] && [ "$("$T/esbuild" --version)" = "0.24.2" ]
+          }
+          if ! web_tools_ready; then
             mkdir -p "$T"
             D="$RUNNER_TEMP/web-tools"
             mkdir -p "$D"
             curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
               https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz
             echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  $D/binaryen.tar.gz" | sha256sum -c -
-            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_134.a/bin/wasm-opt
+            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_134.a/bin/wasm-opt binaryen-version_134.a/bin/wasm-split
             curl -fsSL --retry 3 -o "$D/esbuild.tgz" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.24.2.tgz
             echo "aa469e907204bade7c37df6376f7ce3562574e937a61984ba8b89db63e03883a  $D/esbuild.tgz" | sha256sum -c -
             tar -xzf "$D/esbuild.tgz" -C "$D" package/bin/esbuild
-            install -m 755 "$D/binaryen-version_134.a/bin/wasm-opt" "$T/wasm-opt"
+            install -m 755 "$D/binaryen-version_134.a/bin/"{wasm-opt,wasm-split} "$T/"
             install -m 755 "$D/package/bin/esbuild" "$T/esbuild"
             rm -rf "$D"
+            web_tools_ready || { echo "::error::Unexpected web build tool version"; exit 1; }
           fi
-          "$T/wasm-opt" --version
-          "$T/esbuild" --version
-          { echo "PION_WASM_OPT=$T/wasm-opt"; echo "ESBUILD=$T/esbuild"; echo "STILLFAIL_WEB_JS_MINIFY=1"; } >> "$GITHUB_ENV"
+          {
+            echo "PION_WASM_OPT=$T/wasm-opt"
+            echo "WASM_SPLIT=$T/wasm-split"
+            echo "ESBUILD=$T/esbuild"
+            echo "STILLFAIL_WEB_JS_MINIFY=1"
+          } >> "$GITHUB_ENV"
       - if: github.ref == 'refs/heads/main' && steps.web-tools.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
+          key: pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2
       # (pdf-worker.wasm is folio's worker at the revision pion.lock pins, as build-stillfail.sh looks it up, built by
       # this pionc and this wasm-opt alone: a new pin, pionc or wasm-opt is a new key, never an old module)
       - id: pdf-key
@@ -5151,6 +5392,7 @@ jobs:
       - name: Build web bundle locally (fallback)
         if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
         run: |
+          unset STILLFAIL_WEB_{APP,CORE}_{PROFILE,KEEP}
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app > /dev/null
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/client-core > /dev/null
           PDF_DIR="$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}"
@@ -5163,6 +5405,10 @@ jobs:
       # Test the served core in Node and with the worker host under both names it reads.
       - run: |
           set -eu
+          # The shared artifact also goes to Monoid. Only the still.fail static job may add split files.
+          for part in web/public/mbui/{core,stillfail_web}.{hot,cold}.wasm{,.br}; do
+            [ ! -e "$part" ] || { echo "::error::Unexpected $part in app-web"; exit 1; }
+          done
           node pion/app/scripts/test-stillfail-web.mjs web/public/mbui
           core_dir=$(mktemp -d)
           cp web/public/mbui/pion_wasm_rt.mjs web/public/mbui/core.wasm "$core_dir/"
@@ -5195,11 +5441,96 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: "app-web-${{ github.sha }}", path: web/public/mbui, retention-days: 7 }
 
+  # Profile the two optimized originals without deployment credentials. Keep the profiles and browser data here.
+  web-split:
+    needs: [app-web]
+    if: needs.app-web.result == 'success' && needs.app-web.outputs.split_mode == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      hashes: ${{ steps.pack.outputs.hashes }}
+    steps:
+      - run: |
+          echo "SPLIT_START=$(date +%s)" >> "$GITHUB_ENV"
+          sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with: &web-split-checkout
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            pion/app/scripts
+            pion/app/packages/sfapp_assets_native/src
+            pion/ui/packages/sf_assets_data/src
+            pion/client-core/test/fixtures/view-work
+            web
+            client
+            shared
+            scripts
+            cloud/pnpm-lock.yaml
+            station/pnpm-lock.yaml
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with: *web-split-checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
+      - id: web-tools
+        uses: actions/cache/restore@v6
+        with: *web-tools-cache
+      - name: Ensure wasm-opt, wasm-split and esbuild
+        run: *install-web-tools
+      - uses: actions/download-artifact@v8
+        with: { name: "app-web-${{ github.sha }}", path: "${{ runner.temp }}/app-web" }
+      - name: Profile and replay with both cold modules blocked
+        id: profile
+        run: |
+          set -eu
+          pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+          CHROMIUM_PATH=$(command -v google-chrome)
+          export CHROMIUM_PATH
+          "$CHROMIUM_PATH" --version
+          echo "[timing] tools cache hit=${{ steps.web-tools.outputs.cache-hit }} cpus=$(nproc) setup=$(( $(date +%s) - SPLIT_START ))s"
+          (cd "$RUNNER_TEMP/app-web" && sha256sum core.wasm stillfail_web.wasm) > "$RUNNER_TEMP/originals.sha256"
+          time node pion/app/scripts/profile-web-split.mjs "$RUNNER_TEMP/app-web" "$RUNNER_TEMP/profile"
+      # The pack step needs only the original checksums, app-web and the completed profile directory.
+      - name: Verify the profiled originals and stage only the four split files
+        id: pack
+        run: |
+          set -eu
+          (cd "$RUNNER_TEMP/app-web" && sha256sum -c "$RUNNER_TEMP/originals.sha256")
+          node web/split-artifact.ts pack "$RUNNER_TEMP/app-web" "$RUNNER_TEMP/profile" "$RUNNER_TEMP/web-split" >> "$GITHUB_OUTPUT"
+          elapsed=$(( $(date +%s) - SPLIT_START ))
+          echo "[timing] web-split before upload=${elapsed}s"
+          if [ "$elapsed" -gt 240 ]; then echo "::warning::Web split exceeded 240 seconds before upload"; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: "web-split-${{ github.sha }}"
+          path: ${{ runner.temp }}/web-split
+          if-no-files-found: error
+          retention-days: 7
+
   static:
-    needs: [plan, api, app-web]
-    # After the API (a page may need what it adds), or without it when it did not change. The app's page (app-web) only
-    # when the web app goes out (web_beta, or a branch's release smoke): planned, it must have succeeded.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && (needs.app-web.result == 'success' || (needs.plan.outputs.web_beta != 'true' && needs.plan.outputs.release_smoke != 'true')) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
+    needs: [plan, api, app-web, web-split]
+    # An admin-only release skips both Web jobs. A skipped split is safe for the app only when explicitly off.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' &&
+        contains(fromJSON('["success","skipped"]'), needs.api.result)) ||
+       needs.plan.outputs.release_smoke == 'true' || needs.plan.outputs.web_split_pr == 'true') &&
+      ((needs.plan.outputs.web_beta != 'true' && needs.plan.outputs.release_smoke != 'true' &&
+        needs.app-web.result == 'skipped' && needs.web-split.result == 'skipped') ||
+       ((needs.plan.outputs.web_beta == 'true' || needs.plan.outputs.release_smoke == 'true') && needs.app-web.result == 'success' &&
+        ((needs.app-web.outputs.split_mode == 'on' && needs.web-split.result == 'success') ||
+         (needs.app-web.outputs.split_mode == 'off' && needs.web-split.result == 'skipped'))))
     runs-on: ubuntu-24.04
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
@@ -5241,6 +5572,18 @@ jobs:
       - if: (needs.plan.outputs.web_beta == 'true' || needs.plan.outputs.release_smoke == 'true') && steps.page.outcome == 'failure'
         uses: actions/download-artifact@v8
         with: { name: "app-web-${{ github.sha }}", path: web/public/mbui }
+      - if: needs.web-split.result == 'success'
+        uses: actions/download-artifact@v8
+        with: { name: "web-split-${{ github.sha }}", path: "${{ runner.temp }}/web-split" }
+      - if: needs.plan.outputs.web_beta == 'true' || needs.plan.outputs.release_smoke == 'true'
+        env:
+          MODE: ${{ needs.app-web.outputs.split_mode }}
+          SPLIT_HASHES: ${{ needs.web-split.outputs.hashes }}
+        run: |
+          if [ "$MODE" = on ]; then
+            node web/split-artifact.ts install web/public/mbui "$RUNNER_TEMP/web-split"
+          fi
+          echo "STILLFAIL_WEB_SPLIT_BETA=$MODE" >> "$GITHUB_ENV"
       - if: needs.plan.outputs.web_beta == 'true' || needs.plan.outputs.release_smoke == 'true'
         id: web-br-cache
         uses: actions/cache/restore@v6
@@ -5281,6 +5624,7 @@ jobs:
       - name: Build the web deployment without publishing
         if: github.ref != 'refs/heads/main'
         env:
+          GH_TOKEN: ""
           STILLFAIL_BROTLI_CACHE_DIR: ${{ runner.temp }}/stillfail-web-br
         run: sh .github/deploy.sh --dry-run web-beta
       - if: github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true'
@@ -7781,7 +8125,7 @@ jobs:
 
   deltas-web:
     needs: [plan, app-web, static]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && needs.app-web.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.static.result) }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && needs.app-web.result == 'success' && needs.static.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -7813,18 +8157,11 @@ jobs:
         timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v8
-        with: { name: "app-web-${{ github.sha }}", path: "${{ runner.temp }}/app" }
-      - uses: actions/cache/restore@v6
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/stillfail-web-br
-          key: web-br-q11-v1-${{ github.sha }}
-          restore-keys: web-br-q11-v1-
+        with: { name: "cloud-web-pion-${{ github.sha }}", path: "${{ runner.temp }}/cloud-web" }
       - name: Web WASM deltas
         env:
-          STILLFAIL_BROTLI_CACHE_DIR: ${{ runner.temp }}/stillfail-web-br
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node scripts/web-deltas.ts "$RUNNER_TEMP/app" --deadline 180
+        run: node scripts/web-deltas.ts "$RUNNER_TEMP/cloud-web/mbui" --deadline 180
 
   changelog-build:
     needs: [plan]
@@ -8069,7 +8406,7 @@ jobs:
   # Move deployed/beta only after every planned release and any checks run by a manual dispatch pass.
   done:
     needs: [plan, changelog-build, natives-build-linux, natives-readers-linux, natives-build, natives-mac, natives-mac-reader, natives-mac-station-pion, publish-mac-station-pion-mq, check-base, check-rust, check-mac, helper-tests, check-linux, check-station, api, static, monoid-api, monoid-static, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-android, put-mac, put-win, put-win-arm64, tui-put]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && (needs.plan.outputs.natives_mac_station_pion != 'needed' || needs.natives-mac-station-pion.result == 'success' || (needs.publish-mac-station-pion-mq.result == 'success' && needs.publish-mac-station-pion-mq.outputs.published == 'true')) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.helper-tests.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && (needs.plan.outputs.natives_mac_station_pion != 'needed' || needs.natives-mac-station-pion.result == 'success' || (needs.publish-mac-station-pion-mq.result == 'success' && needs.publish-mac-station-pion-mq.outputs.published == 'true')) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.helper-tests.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && (needs.plan.outputs.web_beta != 'true' || needs.static.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

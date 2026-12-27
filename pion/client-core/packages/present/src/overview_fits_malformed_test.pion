@@ -66,6 +66,7 @@ test "overview_fits: a malformed field the overlay makes anew does not hide an o
     ("connect modelName", ofm_connect(cj_with(c0, "modelName", ofm_n(5)))),
     ("connect modeWords", ofm_connect(cj_with(c0, "modeWords", ofm_n(5)))),
     ("permissions", cj_with(base, "permissions", ofm_n(5))),
+    ("profile id", ofm_profile(cj_with(p0, "id", ofm_n(5)))),
     ("profile name", ofm_profile(cj_with(p0, "name", ofm_n(5)))),
     ("profile without id", ofm_profile(cj_without(p0, "id"))),
     ("profile without name", ofm_profile(cj_without(p0, "name"))),

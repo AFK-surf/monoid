@@ -4,7 +4,7 @@ import "grant_proto"
 import "host_devices"
 import "host_runtime"
 import "proc"
-import "sqlite_ffi"
+import "sql_db"
 import "station_sys"
 
 extern "C" fn setenv(name : Ptr, v : Ptr, overwrite : Int) -> Int
@@ -468,13 +468,17 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     // Verify production outbox replay already edited & closed the card in `entries` + `closed_cards`!
     let chk_card = match host_devices::DevicesStore::open(db, "ws-1") { Ok(st) => st; Err(e) => { debug_assert(false, e); return } }
     debug_assert(chk_card.card_outcome_heads_count() == Ok(0), "production decide drained card_outbox_head")
-    let edit_stmt = match chk_card.db.prepare("SELECT card FROM entries WHERE thread=101 AND kind='edit' ORDER BY n DESC LIMIT 1") {
-      Ok(st) => st
-      Err(_) => { debug_assert(false, "prepare edit check"); return }
-    }
-    debug_assert(edit_stmt.step() == sqlite_ffi::SQLITE_ROW, "production decide wrote edit entry for card")
-    let dec_edit_card = edit_stmt.column_text(0)
-    let _ = edit_stmt.finalize()
+    let mut has_dec_edit = false
+    let mut dec_edit_card = ""
+    debug_assert(chk_card.db.each_row_while(
+      "SELECT card FROM entries WHERE thread=101 AND kind='edit' ORDER BY n DESC LIMIT 1",
+      [],
+      fn(row : sql_db::RowCursor) -> Bool {
+        has_dec_edit = true
+        dec_edit_card = row.str(0)
+        false
+      },
+    ).is_ok() && has_dec_edit, "production decide wrote edit entry for card")
     debug_assert(dec_edit_card.contains("\"status\":\"granted\"") && dec_edit_card.contains("\"scope\":\"idle\""), "card edit carries granted/idle outcome: " + dec_edit_card)
     chk_card.close()
 
@@ -627,13 +631,17 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     debug_assert(tcp_read(w, live_fd, 16) == "", "production ADB stream cut IMMEDIATELY on revoke")
     tcp_close(w, live_fd)
     let chk_rev = match host_devices::DevicesStore::open(db, "ws-1") { Ok(st) => st; Err(e) => { debug_assert(false, e); return } }
-    let rev_edit_st = match chk_rev.db.prepare("SELECT card FROM entries WHERE thread=101 AND kind='edit' ORDER BY n DESC LIMIT 1") {
-      Ok(st) => st
-      Err(_) => { debug_assert(false, "prepare rev edit"); return }
-    }
-    debug_assert(rev_edit_st.step() == sqlite_ffi::SQLITE_ROW, "production revoke wrote edit entry")
-    let rev_card_json = rev_edit_st.column_text(0)
-    let _ = rev_edit_st.finalize()
+    let mut has_rev_edit = false
+    let mut rev_card_json = ""
+    debug_assert(chk_rev.db.each_row_while(
+      "SELECT card FROM entries WHERE thread=101 AND kind='edit' ORDER BY n DESC LIMIT 1",
+      [],
+      fn(row : sql_db::RowCursor) -> Bool {
+        has_rev_edit = true
+        rev_card_json = row.str(0)
+        false
+      },
+    ).is_ok() && has_rev_edit, "production revoke wrote edit entry")
     debug_assert(rev_card_json.contains("\"status\":\"ended\"") && rev_card_json.contains("\"why\":\"已收回\""), "revoke card edit: " + rev_card_json)
     chk_rev.close()
 

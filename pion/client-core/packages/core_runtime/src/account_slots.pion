@@ -124,6 +124,12 @@ struct SlotSet {
   self_heal_busy : Array[Bool]
   /// A read again of `device/choice` that could not be read at start is on its way (`try_hydrate_device_choice`).
   mut choice_hydrating : Bool
+  /// Whether `<dir>/accounts` has an unconfirmed directory fsync (`-2`), shared across all account slots.
+  mut accounts_dir_sync_needed : Bool
+  mut accounts_dir_sync_gen : Int64
+  /// Pending native async `<dir>/accounts` I/O calls, shared across all account slots.
+  accounts_io_waiting : Map[Int64, AccountsIoCall]
+  mut accounts_io_next : Int64
 }
 
 let CALLS_KEPT : Int = 256
@@ -165,6 +171,10 @@ fn SlotSet::new() -> SlotSet {
     auth_epoch_checked_subs: Map::new(),
     self_heal_busy: [false],
     choice_hydrating: false,
+    accounts_dir_sync_needed: false,
+    accounts_dir_sync_gen: 0L,
+    accounts_io_waiting: Map::new(),
+    accounts_io_next: 0L,
   }
 }
 
@@ -1036,6 +1046,18 @@ fn stop_other_slots(sess : RuntimeSession) -> Unit {
   dev.slots.deferred.clear()
   dev.slots.deferred_first = None
   dev.slots.deferred_next = false
+  let opening_ws : Array[(Option[RuntimeSession]) -> Unit] = []
+  for sub in dev.slots.opening_waiters.keys() {
+    match dev.slots.opening_waiters.get(sub) {
+      Some(ws) => { for w in ws { opening_ws.push(w) } }
+      None => ()
+    }
+  }
+  dev.slots.opening_waiters.clear()
+  dev.slots.opening.clear()
+  for w in opening_ws {
+    w(None)
+  }
   let others : Array[RuntimeSession] = []
   for s in dev.slots.others {
     others.push(s)

@@ -1,0 +1,762 @@
+// Regression tests for Gate 2 P0 #2 (`pvg-office-1 L185783`):
+// `Catalog::commit(..., defer_delete=true)` must perform zero synchronous `delete_retired(unconfirmed_previous)`
+// under `with_catalog_write_lock`, and unlocked `drain_unconfirmed_previous_unlocked()` must fail closed
+// before entering the write lock.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn czld_seed_unconfirmed_prev(
+  open_fn : () -> Catalog,
+  bucket : CaBucket,
+  bucket_name : String,
+  tag : String,
+  count : Int,
+) -> Array[String] {
+  let c = open_fn()
+  let objs = bucket.objects_in(bucket_name)
+  let paths : Array[String] = []
+  let dummy = ("czld-" + tag).to_bytes()
+  for i in 0..<count {
+    let h = crypto::sha256_hex((tag + ":" + i.to_string()).to_bytes())
+    let p = c.base + "/objects/cas/" + h + ".enc"
+    objs.set(p, dummy)
+    c.retired.set(p, true)
+    paths.push(p)
+  }
+  live_ok(c.set("x:" + crypto::sha256_hex(("czld-x-" + tag).to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v".to_bytes()))))
+  live_ok(c.commit([], 1700000000500L, defer_delete=true))
+  cdr_clear_confirmed_cache()
+  paths
+}
+
+fn czld_w8h_level(
+  rig : W8hRig,
+  send_fn : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String],
+) -> S3Level {
+  let client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send_fn)
+  let raw_key = live_ok(ca_key_bytes(rig.target))
+  S3Level::{
+    client: client, key: raw_key,
+    base: station_replica::s3_known_base(rig.target.prefix, raw_key, "w1", ORIGIN),
+    stop: host_runtime::CancelToken::new(), sink: None,
+  }
+}
+
+fn czld_w8h_open(rig : W8hRig, lvl : S3Level) -> Catalog {
+  let access = live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target)))
+  live_ok(Catalog::open(lvl.client, "w1", ORIGIN, Some(access)))
+}
+
+fn czld_has_all_prev(cat : Catalog, paths : Array[String]) -> Bool {
+  let set : Map[String, Bool] = Map::new()
+  for p in cat.previous { set.set(p, true) }
+  for p in paths { if !set.contains(p) { return false } }
+  true
+}
+
+// Case 1 (`pvg-office-1 L185783` exact reproduction): unconfirmed previous + DELETE 503 fails unlocked
+// before entering the commit write lock; once 200 resumes, commits with 0 locked deletes and delete_ms=0.
+test "czld case 1: drain 503 aborts live_publish, delete_batch, and compact before write lock" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let lrig = LpuRig::new("czld-c1-live")
+  let (f1, _) = w8b_bucket_chunks(lrig, "c1-1", 1)
+  let lbase = lrig.bucket.send(lrig.target.bucket)
+  let lplain = lpu_level(lrig.target, lbase)
+  debug_assert(live_ok(lpu_publish(lplain, lrig, w8b_make_head(1L, f1, [S3_BATCH]))) == 0, "seed l1")
+  let prev_paths = czld_seed_unconfirmed_prev(fn() { lpu_open(lplain.client) }, lrig.bucket, lrig.target.bucket, "c1-live", 2)
+
+  let mut fail_del = true
+  let unlocked_dels = AtomicInt::new(0)
+  let locked_dels = AtomicInt::new(0)
+  let locked_s3 = AtomicInt::new(0)
+  let fence_puts = AtomicInt::new(0)
+  let head_puts = AtomicInt::new(0)
+  let sources_calls = AtomicInt::new(0)
+  let open_calls = AtomicInt::new(0)
+  let lsend = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(lrig.target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if locked { let _ = locked_s3.fetch_add(1) }
+    if method == "PUT" && key.ends_with("/fence.enc") { let _ = fence_puts.fetch_add(1) }
+    if method == "PUT" && key.contains("/objects/head/") { let _ = head_puts.fetch_add(1) }
+    if clm_is_delete(method, url) {
+      if locked { let _ = locked_dels.fetch_add(1) } else { let _ = unlocked_dels.fetch_add(1) }
+      if fail_del {
+        return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "busy".to_bytes() })
+      }
+    }
+    lbase(method, url, h, body)
+  }
+  let lvl = lpu_level(lrig.target, lsend)
+  let (f2, _) = w8b_bucket_chunks(lrig, "c1-2", 1)
+  let src_fn = fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    let _ = sources_calls.fetch_add(1)
+    rhp_sources(lrig)(hs)
+  }
+  let open_unlocked = fn() -> Result[LiveInit, String] {
+    let _ = open_calls.fetch_add(1)
+    let c = lpu_open(lvl.client)
+    let v = LiveView::new(lvl.client, "w1", ORIGIN, c)?
+    Ok(LiveInit::{
+      cat: c, view: v,
+      mod_seq: catalog_mod_seq(lrig.target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(lrig.target, "w1", ORIGIN),
+    })
+  }
+  let r1 = live_publish(lvl, lrig.root, w8b_make_head(2L, f2, [S3_BATCH]), fn() {
+    let _ = open_calls.fetch_add(1)
+    Ok(lpu_open(lvl.client))
+  }, src_fn, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, open_plan=Some(open_unlocked))
+  debug_assert(r1.is_err(), "live_publish must fail when unlocked drain returns 503")
+  debug_assert(sources_calls.load() == 0 && open_calls.load() == 1,
+    "live_publish must stop before Phase 1B/2: sources=" + sources_calls.load().to_string() + " opens=" + open_calls.load().to_string())
+  debug_assert(locked_s3.load() == 0 && fence_puts.load() == 0 && head_puts.load() == 0 && locked_dels.load() == 0,
+    "live_publish drain 503 must have 0 locked S3/fence/head/delete")
+  debug_assert(unlocked_dels.load() >= 1, "drain attempted unlocked delete")
+  for p in prev_paths { debug_assert(lrig.bucket.objects_in(lrig.target.bucket).contains(p), "prev kept on 503") }
+
+  fail_del = false
+  unlocked_dels.store(0)
+  let mut last_cat : Option[Catalog] = None
+  let r2 = live_publish(lvl, lrig.root, w8b_make_head(2L, f2, [S3_BATCH]), fn() {
+    let c = lpu_open(lvl.client)
+    last_cat = Some(c)
+    Ok(c)
+  }, rhp_sources(lrig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {})
+  debug_assert(r2 == Ok(0), "live_publish succeeds once S3 DELETE returns 200")
+  let lcat = match last_cat { Some(c) => c; None => panic("missing last_cat") }
+  debug_assert(locked_dels.load() == 0 && lcat.last_stats.delete_ms == 0L && unlocked_dels.load() >= 1,
+    "expected 0 locked deletes and delete_ms=0 after recovery: " + lcat.commit_detail())
+  for p in prev_paths { debug_assert(!lrig.bucket.objects_in(lrig.target.bucket).contains(p), "prev deleted unlocked") }
+  brd_rm_rf(lrig.root)
+
+  // Also verify delete_batch and compact(force=true) fail closed on drain 503 with 0 locked S3 / fence PUTs.
+  cdr_clear_confirmed_cache()
+  let crig = CaRig::new()
+  let ct = crig.cloud().targets(false)[0]
+  let c0 = old_catalog(crig)
+  let _ = czld_seed_unconfirmed_prev(fn() { old_catalog(crig) }, crig.bucket, "kept", "c1-ca", 2)
+  let a = old_fixture(crig, c0, "c1-a", ["c1-pic"])
+  old_enqueue(crig, a)
+  let ca_locked_s3 = AtomicInt::new(0)
+  let ca_fence_puts = AtomicInt::new(0)
+  let ca_unlocked_503 = AtomicInt::new(0)
+  let cbase = crig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(crig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() > 0 { let _ = ca_locked_s3.fetch_add(1) }
+    if method == "PUT" && key.ends_with("/fence.enc") { let _ = ca_fence_puts.fetch_add(1) }
+    if clm_is_delete(method, url) && catalog_write_locks_held() == 0 {
+      let _ = ca_unlocked_503.fetch_add(1)
+      return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "busy".to_bytes() })
+    }
+    cbase(method, url, headers, body)
+  }, fn() {})
+  let drained = live_ok(cloud.drain_delete_queue(crig.db))
+  debug_assert(drained == 0 && ca_unlocked_503.load() >= 1 && ca_locked_s3.load() == 0 && ca_fence_puts.load() == 0,
+    "delete_batch drain 503 must abort before write lock: locked_s3=" + ca_locked_s3.load().to_string())
+  let queued = live_ok(catalog_sql(station_store::cloud_delete_queue_list(crig.db)))
+  debug_assert(queued.length() == 1, "delete queue row preserved")
+  let cmp_err = cloud.compact(crig.db, 100L, true, workspace="ws")
+  debug_assert(cmp_err.is_err() && ca_locked_s3.load() == 0 && ca_fence_puts.load() == 0,
+    "compact drain 503 must abort before write lock: locked_s3=" + ca_locked_s3.load().to_string())
+  let _ = ct
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  crig.db.close()
+  ca_cleanup(crig.root)
+  cdr_clear_confirmed_cache()
+}
+
+// Case 2: contended commit with small unconfirmed previous (<= 256) carries rows into `self.retired`
+// with 0 locked deletes and delete_ms=0; unlocked flush 503 leaves all `"-"+k` rows persisted in C1.
+test "czld case 2: contended small unconfirmed previous carries into retired with zero locked delete" (w : World) {
+  station_sys::set_world(w)
+  // 2a + 2b) live_publish with W8hRig (real SQLite upkeep tracking).
+  cdr_clear_confirmed_cache()
+  let rig = W8hRig::new("czld-c2-live")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = czld_w8h_level(rig, base_send)
+  let b1 = rig.write_batch(0L, 1L, "c2-b1", 128)
+  let b2 = rig.write_batch(1L, 2L, "c2-b2", 128)
+  let b3 = rig.write_batch(2L, 3L, "c2-b3", 128)
+  let h1 = test_head(1L, [b1], Map::new())
+  debug_assert(live_ok(live_publish(plain, rig.root, h1, fn() { Ok(czld_w8h_open(rig, plain)) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed h1")
+
+  let injected = [false]
+  let side_prev : Array[String] = []
+  let locked_dels = AtomicInt::new(0)
+  let unlocked_dels = AtomicInt::new(0)
+  let opens = AtomicInt::new(0)
+  let mut fail_flush = false
+  let mut crash_tag = "c2-side"
+  let send_hook = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if clm_is_delete(method, url) {
+      if catalog_write_locks_held() > 0 { let _ = locked_dels.fetch_add(1) }
+      else {
+        let _ = unlocked_dels.fetch_add(1)
+        if fail_flush {
+          return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "flush-503".to_bytes() })
+        }
+      }
+    }
+    let resp = base_send(method, url, h, body)
+    if !injected[0] && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/log/") {
+      injected[0] = true
+      let ps = czld_seed_unconfirmed_prev(fn() { czld_w8h_open(rig, plain) }, rig.bucket, rig.target.bucket, crash_tag, 3)
+      for p in ps { side_prev.push(p) }
+    }
+    resp
+  }
+  let lvl = czld_w8h_level(rig, send_hook)
+  let mut last_cat : Option[Catalog] = None
+  let h2 = test_head(2L, [b1, b2], Map::new())
+  let r2 = live_publish(lvl, rig.root, h2, fn() {
+    let _ = opens.fetch_add(1)
+    let c = czld_w8h_open(rig, lvl)
+    last_cat = Some(c)
+    Ok(c)
+  }, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {})
+  debug_assert(r2 == Ok(0) && injected[0] && opens.load() == 2,
+    "contended live_publish with small unconf_prev must commit directly without Retry loop: injected=" + injected[0].to_string() + " opens=" + opens.load().to_string())
+  let c2 = match last_cat { Some(c) => c; None => panic("missing c2") }
+  debug_assert(locked_dels.load() == 0 && c2.last_stats.delete_ms == 0L && unlocked_dels.load() >= 1,
+    "expected 0 locked deletes, delete_ms=0, unlocked flush: " + c2.commit_detail())
+  for p in side_prev {
+    debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(p), "carried side_prev deleted unlocked: " + p)
+  }
+
+  // 2b) Fail post-commit flush_deferred_delete with 503: new C1 root must carry every side_prev row and keep pending_compaction=1.
+  injected[0] = false
+  side_prev.clear()
+  crash_tag = "c2-crash"
+  fail_flush = true
+  locked_dels.store(0)
+  unlocked_dels.store(0)
+  opens.store(0)
+  let h3 = test_head(3L, [b1, b2, b3], Map::new())
+  let r3 = live_publish(lvl, rig.root, h3, fn() {
+    let _ = opens.fetch_add(1)
+    let c = czld_w8h_open(rig, lvl)
+    last_cat = Some(c)
+    Ok(c)
+  }, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {})
+  debug_assert(r3.is_err() && injected[0] && opens.load() == 2,
+    "flush 503 must surface error after direct contended commit: opens=" + opens.load().to_string())
+  let c3 = match last_cat { Some(c) => c; None => panic("missing c3") }
+  debug_assert(locked_dels.load() == 0 && c3.last_stats.delete_ms == 0L && unlocked_dels.load() >= 1,
+    "crash subcase must have 0 locked deletes and delete_ms=0: " + c3.commit_detail())
+  // Verify SQLite reservation BEFORE reopening any Catalog (Catalog::open would otherwise mask a missing reservation).
+  let (_, pc_after, _) = cdr_upkeep_row(rig.db, rig.target, "w1", ORIGIN)
+  debug_assert(pc_after == 1L, "pending_compaction must remain 1 after flush 503 before reopen, got " + pc_after.to_string())
+  let reopened = czld_w8h_open(rig, plain)
+  debug_assert(czld_has_all_prev(reopened, side_prev), "new C1 root must persist every carried -k row")
+  for p in side_prev {
+    debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(p), "carried object stays in bucket until confirmed delete")
+  }
+  rig.close()
+
+  // 2c) compact(force=true) contended with small unconfirmed previous.
+  cdr_clear_confirmed_cache()
+  let crig = CaRig::new()
+  let (ct, _, _, _, old_pack, _, _) = dcu_seed_split_fixture(crig, true, false)
+  let c_injected = [false]
+  let c_side_prev : Array[String] = []
+  let c_locked = AtomicInt::new(0)
+  let c_unlocked = AtomicInt::new(0)
+  let cbase = crig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(crig, fn(method, url, headers, body) {
+    if clm_is_delete(method, url) {
+      if catalog_write_locks_held() > 0 { let _ = c_locked.fetch_add(1) }
+      else { let _ = c_unlocked.fetch_add(1) }
+    }
+    cbase(method, url, headers, body)
+  }, fn() {
+    if !c_injected[0] && catalog_write_locks_held() == 0 {
+      c_injected[0] = true
+      let ps = czld_seed_unconfirmed_prev(fn() { live_ok(crig.cloud().catalog(crig.db, ct, "ws", CA_ORIGIN)) }, crig.bucket, "kept", "c2-cmp", 3)
+      for p in ps { c_side_prev.push(p) }
+    }
+  })
+  live_ok(cloud.compact(crig.db, crig.now_ref[0], true, workspace="ws"))
+  debug_assert(c_injected[0], "side writer injected during compact warmup")
+  debug_assert(c_locked.load() == 0 && c_unlocked.load() >= 1,
+    "compact contended must have 0 locked deletes and unlocked flush, got locked=" + c_locked.load().to_string())
+  for p in c_side_prev { debug_assert(!crig.bucket.objects.contains(p), "compact carried side_prev deleted unlocked") }
+  debug_assert(!crig.bucket.objects.contains(old_pack), "compact old pack deleted unlocked")
+  crig.db.close()
+  ca_cleanup(crig.root)
+  cdr_clear_confirmed_cache()
+}
+
+// Case 3: contended commit with large unconfirmed previous (> 256) never bloats C1 and never deletes
+// inside the write lock; retries unlocked, drains all rows, and commits cleanly.
+test "czld case 3: large unconfirmed previous (>256) defers out of lock without bloating C1" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let lrig = LpuRig::new("czld-c3-live")
+  let (f1, _) = w8b_bucket_chunks(lrig, "c3-1", 1)
+  let lbase = lrig.bucket.send(lrig.target.bucket)
+  let lplain = lpu_level(lrig.target, lbase)
+  debug_assert(live_ok(lpu_publish(lplain, lrig, w8b_make_head(1L, f1, [S3_BATCH]))) == 0, "seed l1")
+  let big_prev = czld_seed_unconfirmed_prev(fn() { lpu_open(lplain.client) }, lrig.bucket, lrig.target.bucket, "c3-direct", 260)
+
+  // 3a) Direct Catalog::commit(defer_delete=true) fails fast with 0 locked deletes and leaves closed=false.
+  let locked_dels = AtomicInt::new(0)
+  let unlocked_dels = AtomicInt::new(0)
+  let lsend = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if clm_is_delete(method, url) {
+      if catalog_write_locks_held() > 0 { let _ = locked_dels.fetch_add(1) }
+      else { let _ = unlocked_dels.fetch_add(1) }
+    }
+    lbase(method, url, h, body)
+  }
+  let lvl = lpu_level(lrig.target, lsend)
+  let c_dir = lpu_open(lvl.client)
+  let pin_before = match c_dir.state { Some(s) => s.pin.hash; None => "" }
+  live_ok(c_dir.set("x:" + crypto::sha256_hex("c3-dir-x".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v".to_bytes()))))
+  let dir_res = with_catalog_write_lock(lrig.target, "w1", ORIGIN, fn() { false }, fn() {
+    c_dir.commit([], 1700000000600L, defer_delete=true)
+  }, op="czld_c3_direct")
+  debug_assert(dir_res == Err(CATALOG_UNCONFIRMED_PREVIOUS_DEFERRED) && !c_dir.closed && c_dir.committed_hash == "",
+    "direct defer_delete commit with >256 unconf_prev must return sentinel without closing")
+  debug_assert(locked_dels.load() == 0 && c_dir.last_stats.delete_ms == 0L,
+    "direct defer_delete commit must perform 0 locked deletes and delete_ms=0")
+  let pin_after = match lpu_open(lplain.client).state { Some(s) => s.pin.hash; None => "" }
+  debug_assert(pin_after == pin_before, "fence pin unchanged (no bloated C1 written)")
+  // Drain the 260 rows so 3b can start clean.
+  live_ok(lpu_open(lplain.client).set("x:" + crypto::sha256_hex("c3-drain".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v".to_bytes()))))
+  let c_cln = lpu_open(lplain.client)
+  live_ok(c_cln.commit([], 1700000000650L))
+  for p in big_prev { debug_assert(!lrig.bucket.objects_in(lrig.target.bucket).contains(p), "cleaned") }
+
+  // 3b) End-to-end live_publish with 260 unconfirmed previous injected on unlocked log PUT between Phase 1A and Phase 2.
+  let wrig = W8hRig::new("czld-c3-w8h")
+  let wbase = wrig.bucket.send(wrig.target.bucket)
+  let wplain = czld_w8h_level(wrig, wbase)
+  let b1 = wrig.write_batch(0L, 1L, "c3-b1", 128)
+  let b2 = wrig.write_batch(1L, 2L, "c3-b2", 128)
+  debug_assert(live_ok(live_publish(wplain, wrig.root, test_head(1L, [b1], Map::new()), fn() { Ok(czld_w8h_open(wrig, wplain)) },
+    fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed w1")
+  let injected = [false]
+  let side_260 : Array[String] = []
+  let w_locked_dels = AtomicInt::new(0)
+  let w_unlocked_dels = AtomicInt::new(0)
+  let opens = AtomicInt::new(0)
+  let mut last_cat : Option[Catalog] = None
+  let wsend = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(wrig.target.bucket, url)
+    if clm_is_delete(method, url) {
+      if catalog_write_locks_held() > 0 { let _ = w_locked_dels.fetch_add(1) }
+      else { let _ = w_unlocked_dels.fetch_add(1) }
+    }
+    let resp = wbase(method, url, h, body)
+    if !injected[0] && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/log/") {
+      injected[0] = true
+      let ps = czld_seed_unconfirmed_prev(fn() { czld_w8h_open(wrig, wplain) }, wrig.bucket, wrig.target.bucket, "c3-live", 260)
+      for p in ps { side_260.push(p) }
+    }
+    resp
+  }
+  let wlvl = czld_w8h_level(wrig, wsend)
+  let r_live = live_publish(wlvl, wrig.root, test_head(2L, [b1, b2], Map::new()), fn() {
+    let _ = opens.fetch_add(1)
+    let c = czld_w8h_open(wrig, wlvl)
+    last_cat = Some(c)
+    Ok(c)
+  }, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {})
+  debug_assert(r_live == Ok(0) && injected[0], "live_publish must retry, drain 260 unlocked, and commit")
+  let lcat = match last_cat { Some(c) => c; None => panic("missing last_cat") }
+  debug_assert(opens.load() >= 3 && w_locked_dels.load() == 0 && lcat.last_stats.delete_ms == 0L && w_unlocked_dels.load() >= 1,
+    "live_publish 260 retry expected opens>=3 locked=0 delete_ms=0: opens=" + opens.load().to_string() + " " + lcat.commit_detail())
+  for p in side_260 { debug_assert(!wrig.bucket.objects_in(wrig.target.bucket).contains(p), "all 260 deleted unlocked") }
+  wrig.close()
+  brd_rm_rf(lrig.root)
+
+  // 3c) End-to-end compact(force=true) with 260 unconfirmed previous injected during warmup.
+  cdr_clear_confirmed_cache()
+  let crig = CaRig::new()
+  let (ct, _, _, _, old_pack, _, _) = dcu_seed_split_fixture(crig, true, false)
+  let c_injected = [false]
+  let c_260 : Array[String] = []
+  let c_locked = AtomicInt::new(0)
+  let c_unlocked = AtomicInt::new(0)
+  let cbase = crig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(crig, fn(method, url, headers, body) {
+    if clm_is_delete(method, url) {
+      if catalog_write_locks_held() > 0 { let _ = c_locked.fetch_add(1) }
+      else { let _ = c_unlocked.fetch_add(1) }
+    }
+    cbase(method, url, headers, body)
+  }, fn() {
+    if !c_injected[0] && catalog_write_locks_held() == 0 {
+      c_injected[0] = true
+      let ps = czld_seed_unconfirmed_prev(fn() { live_ok(crig.cloud().catalog(crig.db, ct, "ws", CA_ORIGIN)) }, crig.bucket, "kept", "c3-cmp", 260)
+      for p in ps { c_260.push(p) }
+    }
+  })
+  live_ok(cloud.compact(crig.db, crig.now_ref[0], true, workspace="ws"))
+  debug_assert(c_injected[0] && c_locked.load() == 0 && c_unlocked.load() >= 1,
+    "compact 260 retry expected 0 locked deletes and unlocked drain: locked=" + c_locked.load().to_string())
+  for p in c_260 { debug_assert(!crig.bucket.objects.contains(p), "compact drained all 260 unlocked") }
+  debug_assert(!crig.bucket.objects.contains(old_pack), "compact old pack deleted unlocked")
+  crig.db.close()
+  ca_cleanup(crig.root)
+  cdr_clear_confirmed_cache()
+}
+
+// Case 4: batch > CATALOG_CONFIRMED_MAX_BATCH_KEYS (4096) uses `drained_previous_pin` to skip locked
+// re-delete while preserving cache cap; `valid_legacy` paths enter the confirmation cache after delete.
+test "czld case 4: >4096 batch avoids locked re-delete via drained pin and valid_legacy caches" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let lrig = LpuRig::new("czld-c4-big")
+  let (f1, _) = w8b_bucket_chunks(lrig, "c4-1", 1)
+  let lbase = lrig.bucket.send(lrig.target.bucket)
+  let lplain = lpu_level(lrig.target, lbase)
+  debug_assert(live_ok(lpu_publish(lplain, lrig, w8b_make_head(1L, f1, [S3_BATCH]))) == 0, "seed l1")
+  let huge_count = CATALOG_CONFIRMED_MAX_BATCH_KEYS + 1
+  let huge_prev = czld_seed_unconfirmed_prev(fn() { lpu_open(lplain.client) }, lrig.bucket, lrig.target.bucket, "c4-huge", huge_count)
+
+  let locked_dels = AtomicInt::new(0)
+  let unlocked_dels = AtomicInt::new(0)
+  let lsend = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if clm_is_delete(method, url) {
+      if catalog_write_locks_held() > 0 { let _ = locked_dels.fetch_add(1) }
+      else { let _ = unlocked_dels.fetch_add(1) }
+    }
+    lbase(method, url, h, body)
+  }
+  let lvl = lpu_level(lrig.target, lsend)
+  let c_big = lpu_open(lvl.client)
+  let st_big = match c_big.state { Some(s) => s; None => panic("missing state") }
+  debug_assert(c_big.pending_work().compaction, "unconfirmed 4097 previous marks pending compaction")
+  live_ok(c_big.drain_unconfirmed_previous_unlocked())
+  debug_assert(c_big.drained_previous_pin == st_big.pin.hash, "drained_previous_pin set after drain")
+  // Cache cap remains enforced (previous includes 4097 retired objects plus prior root > 4096).
+  debug_assert(c_big.previous.length() >= huge_count &&
+    catalog_unconfirmed_previous(lrig.target, "w1", ORIGIN, st_big.pin.hash, c_big.previous).length() == c_big.previous.length(),
+    "4097+ batch must still skip confirmation cache")
+  debug_assert(!c_big.pending_work().compaction, "drained_previous_pin clears pending_work().compaction")
+  live_ok(c_big.set("x:" + crypto::sha256_hex("c4-big-x".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v".to_bytes()))))
+  live_ok(with_catalog_write_lock(lrig.target, "w1", ORIGIN, fn() { false }, fn() {
+    c_big.commit([], 1700000000700L, defer_delete=true)
+  }, op="czld_c4_commit"))
+  debug_assert(locked_dels.load() == 0 && c_big.last_stats.delete_ms == 0L && unlocked_dels.load() >= 1,
+    "4097 drained commit must have 0 locked deletes and delete_ms=0: " + c_big.commit_detail())
+  for p in huge_prev { debug_assert(!lrig.bucket.objects_in(lrig.target.bucket).contains(p), "huge prev deleted unlocked") }
+  brd_rm_rf(lrig.root)
+
+  // 4b) valid_legacy confirmation cache in both flush_deferred_delete and drain_unconfirmed_previous_unlocked.
+  cdr_clear_confirmed_cache()
+  let crig = CaRig::new()
+  let c0 = old_catalog(crig)
+  let leg_path = c0.base + "/chunks/" + crypto::sha256_hex("czld-legacy-obj".to_bytes()) + ".enc"
+  debug_assert(c0.valid_legacy(leg_path) && !c0.valid_object(leg_path), "fixture path must be legacy-only")
+  crig.bucket.objects.set(leg_path, "leg".to_bytes())
+  live_ok(c0.retire_legacy(leg_path))
+  live_ok(c0.commit([], 1L, defer_delete=true))
+  let pin1 = c0.committed_hash
+  live_ok(c0.flush_deferred_delete())
+  debug_assert(catalog_unconfirmed_previous(c0.client.target, "ws", CA_ORIGIN, pin1, [leg_path]).length() == 0,
+    "flush_deferred_delete must confirm valid_legacy path")
+  cdr_clear_confirmed_cache()
+  let c1 = old_catalog(crig)
+  debug_assert(c1.previous.contains(leg_path), "leg_path persisted in previous")
+  debug_assert(catalog_unconfirmed_previous(c1.client.target, "ws", CA_ORIGIN, pin1, [leg_path]) == [leg_path],
+    "cleared cache reports leg_path unconfirmed")
+  live_ok(c1.drain_unconfirmed_previous_unlocked())
+  debug_assert(catalog_unconfirmed_previous(c1.client.target, "ws", CA_ORIGIN, pin1, [leg_path]).length() == 0,
+    "drain_unconfirmed_previous_unlocked must confirm valid_legacy path")
+  crig.db.close()
+  ca_cleanup(crig.root)
+  cdr_clear_confirmed_cache()
+}
+
+// R2 P1-1: after unlocked drain of >4096 previous keys, no-commit compact must clear SQLite
+// pending_compaction when base_pending_work() is clean and preserve it when real d:/v:pending remain.
+test "czld r2 p1-1: compact clears pending_compaction after unlocked >4096 drain" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(false)[0]
+  let huge_count = CATALOG_CONFIRMED_MAX_BATCH_KEYS + 1
+  let huge_prev = czld_seed_unconfirmed_prev(fn() { live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)) }, rig.bucket, "kept", "r2-p1-1", huge_count)
+  let (pl0, pc0, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pl0 == 0L && pc0 == 1L, "seed leaves pending_compaction=1")
+
+  let base_send = rig.bucket.send("kept")
+  let locked_dels = AtomicInt::new(0)
+  let unlocked_dels = AtomicInt::new(0)
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if clm_is_delete(method, url) {
+      if catalog_write_locks_held() > 0 { let _ = locked_dels.fetch_add(1) }
+      else { let _ = unlocked_dels.fetch_add(1) }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  live_ok(cloud.compact(rig.db, 100L, true, workspace="ws"))
+  // Assert BEFORE any Catalog::open so we prove compact itself cleared SQLite pending_compaction.
+  let (pl1, pc1, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pl1 == 0L && pc1 == 0L,
+    "compact must clear pending_compaction after unlocked >4096 drain: legacy=" + pl1.to_string() + " compaction=" + pc1.to_string())
+  let cfg = ca_backup_cfg(true, true, 15, "kept")
+  let empty_cfg = station_replica::NormalizedBackupConfig::{ ..cfg, s3: [] }
+  match check_removal(rig.db, cfg, empty_cfg, "ws", false, "") {
+    Err(BackupRefusal::CleanupPending(_, pending, _)) => panic("check_removal must not report CleanupPending, got " + pending.compaction.to_string())
+    _ => ()
+  }
+  debug_assert(locked_dels.load() == 0 && unlocked_dels.load() >= 1, "drained >4096 unlocked with 0 locked deletes")
+  for p in huge_prev { debug_assert(!rig.bucket.objects.contains(p), "huge prev removed") }
+
+  // Subcase: real non-due d: row must remain marked pending_compaction=1 after unlocked >4096 drain.
+  let now_ms = 1700000000500L
+  let c_d = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  live_ok(c_d.drain_unconfirmed_previous_unlocked())
+  let d_hash = crypto::sha256_hex("r2-p1-1-bundle".to_bytes())
+  let d_obj = crypto::sha256_hex("r2-p1-1-obj".to_bytes())
+  let d_val = now_ms.to_string() + " 0 " + d_obj + " " + d_hash + " 4096 512"
+  live_ok(c_d.set("d:" + d_hash, Some(d_val)))
+  for i in 0..<huge_count {
+    let h = crypto::sha256_hex(("r2-p1-1-keep:" + i.to_string()).to_bytes())
+    let p = c_d.base + "/objects/cas/" + h + ".enc"
+    rig.bucket.objects.set(p, "k".to_bytes())
+    c_d.retired.set(p, true)
+  }
+  live_ok(c_d.commit([], now_ms, defer_delete=true))
+  cdr_clear_confirmed_cache()
+  live_ok(cloud.compact(rig.db, now_ms + 1000L, false, workspace="ws"))
+  let (pl2, pc2, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pl2 == 0L && pc2 == 1L, "non-due d: row must keep pending_compaction=1 after >4096 drain")
+  // Empty clear_on_empty flush must clear pending without wiping an existing confirmation cache entry.
+  catalog_note_confirmed_deleted(t, "ws", CA_ORIGIN, "pin-keep", ["keep-key"])
+  let c_keep = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  if let Some(st_keep) = c_keep.state {
+    c_keep.arm_deferred_delete(st_keep, [], CatalogPending::{ legacy: false, compaction: false }, clear_on_empty=true)
+    live_ok(c_keep.flush_deferred_delete())
+  }
+  debug_assert(catalog_unconfirmed_previous(t, "ws", CA_ORIGIN, "pin-keep", ["keep-key"]).length() == 0,
+    "empty clear_on_empty flush must preserve existing confirmation cache entry")
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
+
+// R2 P1-2: Broker prewrite cleanup must never hold `with_catalog_write_lock` on 412, 503, >256 keys, or None cat.
+test "czld r2 p1-2: broker cleanup never takes catalog write lock on 412, 503, or None cat" (w : World) {
+  station_sys::set_world(w)
+  let domain = "brk-r2.example.test"
+  let token = "brk-r2-token"
+  let enc_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  let target = station_replica::NormalizedS3Target::{
+    ws: "ws", legacy: true, include_attachments: true, id: "brk-r2", name: "Broker",
+    kind: "broker", endpoint: "https://broker-r2.example.test", region: "auto", bucket: "",
+    broker_domain: domain, broker_token: token, prefix: "stillfail-r2",
+    force_path_style: true, access_key_id: "", secret_access_key: "",
+    encryption_key: enc_key, include_transcripts: true,
+  }
+  let objects : Map[String, Bytes] = Map::new()
+  let etags : Map[String, String] = Map::new()
+  let fences : Map[String, CbBrokerFence] = Map::new()
+  let mut seq = 0
+  let next_tag = fn() -> String { seq += 1; "\"r2b" + seq.to_string() + "\"" }
+  let counts = ClmCounts::new()
+  let fail_gc_status = [0]
+  let broker_send = fn(method_name : String, url : String, hdrs : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    clm_record(counts, domain, method_name, url)
+    let path = clm_url_path(url)
+    if cb_kv_get(hdrs, "authorization") != Some("Bearer " + token) { return Ok(cb_res(401, "unauth".to_bytes())) }
+    if method_name == "GET" && path == "/v1/replica/object" {
+      let key = cb_query_param(url, "key").unwrap_or("")
+      return match objects.get(key) {
+        None => Ok(cb_res(404, "missing".to_bytes()))
+        Some(b) => Ok(cb_res(200, b, etag=etags.get(key).unwrap_or("")))
+      }
+    }
+    if method_name == "PUT" && (path == "/v1/replica/probe" || path == "/v1/replica/fence/tombstone" || path == "/v1/replica/fence/origin") {
+      let key = cb_query_param(url, "key").unwrap_or("")
+      let existing = etags.get(key)
+      if cb_kv_get(hdrs, "if-none-match") == Some("*") && existing.is_some() { return Ok(cb_res(412, "exists".to_bytes())) }
+      match cb_kv_get(hdrs, "if-match") { Some(im) if existing != Some(im) => return Ok(cb_res(412, "etag".to_bytes())); _ => () }
+      let tag = next_tag()
+      objects.set(key, body)
+      etags.set(key, tag)
+      return Ok(cb_res(200, Bytes::new(0), etag=tag))
+    }
+    if method_name == "POST" && path == "/v1/replica/fence/publish" {
+      let src = cb_kv_get(hdrs, "x-sf-source").unwrap_or("")
+      let key = cb_kv_get(hdrs, "x-sf-key").unwrap_or("")
+      let next_pin = match station_replica::parse_fence_pin_header(cb_kv_get(hdrs, "x-sf-next-pin").unwrap_or("")) {
+        Ok(p) => p; Err(_) => return Ok(cb_res(400, "pin".to_bytes()))
+      }
+      let next_root = match cb_hash_opt(cb_kv_get(hdrs, "x-sf-next-root").unwrap_or("-")) {
+        Ok(r) => r; Err(e) => return Ok(cb_res(400, e.to_bytes()))
+      }
+      match fences.get(key) {
+        None => if cb_kv_get(hdrs, "if-none-match") != Some("*") { return Ok(cb_res(412, "inm".to_bytes())) }
+        Some(old) => if cb_kv_get(hdrs, "if-match") != Some(old.etag) { return Ok(cb_res(412, "im".to_bytes())) }
+      }
+      let tag = next_tag()
+      objects.set(key, body)
+      etags.set(key, tag)
+      fences.set(key, CbBrokerFence::{ pin: next_pin, root: next_root, etag: tag, domain: src })
+      return Ok(cb_res(200, Bytes::new(0), etag=tag, extra=[("x-sf-fence-hash", crypto::sha256_hex(body))]))
+    }
+    if method_name == "POST" && path == "/v1/replica/gc/delete" {
+      if fail_gc_status[0] != 0 {
+        let code = fail_gc_status[0]
+        fail_gc_status[0] = 0
+        return Ok(cb_res(code, "retry-me".to_bytes()))
+      }
+      let base = cb_kv_get(hdrs, "x-sf-base").unwrap_or("")
+      let fkey = base + "/fence.enc"
+      let cur = match fences.get(fkey) { Some(v) => v; None => return Ok(cb_res(412, "no fence".to_bytes())) }
+      if cur.etag != cb_kv_get(hdrs, "if-match").unwrap_or("") { return Ok(cb_res(412, "stale".to_bytes())) }
+      let deleted : Array[String] = []
+      if let Ok(j) = base_codec::json_parse(body.to_string()) {
+        if let Some(base_codec::Json::Arr(items)) = base_codec::json_get(j, "keys") {
+          for item in items {
+            if let base_codec::Json::Str(k) = item {
+              let _ = objects.remove(k)
+              let _ = etags.remove(k)
+              deleted.push(k)
+            }
+          }
+        }
+      }
+      let resp = base_codec::json_stringify(base_codec::json_obj([("deleted", station_common::json_str_arr(deleted)), ("errors", base_codec::json_arr([]))]))
+      return Ok(cb_res(200, resp.to_bytes(), extra=[("content-type", "application/json")]))
+    }
+    Ok(cb_res(404, "unexpected route".to_bytes()))
+  }
+  let rig = CaRig::new()
+  let cloud = bpw_cloud(rig, [target], broker_send)
+  let cat = live_ok(cloud.catalog(rig.db, target, "ws", CA_ORIGIN))
+
+  // 1) dcu_delete_paths_best_effort: Some(cat) with 412 retries unlocked.
+  let k1 = cat.base + "/objects/cas/" + crypto::sha256_hex("brk-k1".to_bytes()) + ".enc"
+  objects.set(k1, "1".to_bytes())
+  counts.reset()
+  fail_gc_status[0] = 412
+  dcu_delete_paths_best_effort(cloud, rig.db, target, "ws", CA_ORIGIN, Some(cat), [k1])
+  debug_assert(counts.locked_broker_gc_delete == 0 && counts.unlocked_broker_gc_delete == 2 && !objects.contains(k1),
+    "dcu 412 must retry unlocked: locked=" + counts.locked_broker_gc_delete.to_string() + " unlocked=" + counts.unlocked_broker_gc_delete.to_string())
+
+  // 2) seal_delete_paths_best_effort: Some(cat) with 503 retries unlocked.
+  let k2 = cat.base + "/objects/cas/" + crypto::sha256_hex("brk-k2".to_bytes()) + ".enc"
+  objects.set(k2, "2".to_bytes())
+  counts.reset()
+  fail_gc_status[0] = 503
+  debug_assert(seal_delete_paths_best_effort(cloud, rig.db, target, "ws", Some(cat), [k2]), "seal 503 recovered unlocked")
+  debug_assert(counts.locked_broker_gc_delete == 0 && counts.unlocked_broker_gc_delete == 2 && !objects.contains(k2),
+    "seal 503 must retry unlocked: locked=" + counts.locked_broker_gc_delete.to_string() + " unlocked=" + counts.unlocked_broker_gc_delete.to_string())
+
+  // 3) Both helpers with last_cat=None and >256 keys run unlocked with 0 locked broker GC deletes.
+  let big_keys : Array[String] = []
+  for i in 0..<260 {
+    let ki = cat.base + "/objects/cas/" + crypto::sha256_hex(("brk-big-" + i.to_string()).to_bytes()) + ".enc"
+    objects.set(ki, "b".to_bytes())
+    big_keys.push(ki)
+  }
+  counts.reset()
+  dcu_delete_paths_best_effort(cloud, rig.db, target, "ws", CA_ORIGIN, None, big_keys)
+  debug_assert(counts.locked_broker_gc_delete == 0 && counts.unlocked_broker_gc_delete >= 1,
+    "dcu None broker cleanup must run unlocked: locked=" + counts.locked_broker_gc_delete.to_string())
+  for ki in big_keys { debug_assert(!objects.contains(ki), "dcu None deleted big key") }
+
+  let k4 = cat.base + "/objects/cas/" + crypto::sha256_hex("brk-k4".to_bytes()) + ".enc"
+  objects.set(k4, "4".to_bytes())
+  counts.reset()
+  debug_assert(seal_delete_paths_best_effort(cloud, rig.db, target, "ws", None, [k4]), "seal None deleted unlocked")
+  debug_assert(counts.locked_broker_gc_delete == 0 && counts.unlocked_broker_gc_delete == 1 && !objects.contains(k4),
+    "seal None broker cleanup must run unlocked: locked=" + counts.locked_broker_gc_delete.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+
+  // 4) Persistent 503 (>256 keys, retries exhausted) still takes 0 locked broker GC deletes.
+  let fail_always = [true]
+  let exhaust_send = fn(method_name : String, url : String, hdrs : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if fail_always[0] && method_name == "POST" && clm_url_path(url) == "/v1/replica/gc/delete" {
+      clm_record(counts, domain, method_name, url)
+      return Ok(cb_res(503, "down".to_bytes()))
+    }
+    broker_send(method_name, url, hdrs, body)
+  }
+  let exhaust_cloud = bpw_cloud(rig, [target], exhaust_send)
+  let exhaust_cat = live_ok(exhaust_cloud.catalog(rig.db, target, "ws", CA_ORIGIN))
+  counts.reset()
+  debug_assert(!seal_delete_paths_best_effort(exhaust_cloud, rig.db, target, "ws", Some(exhaust_cat), big_keys),
+    "persistent 503 must exhaust cleanly")
+  debug_assert(counts.locked_broker_gc_delete == 0 && counts.unlocked_broker_gc_delete == 2,
+    "exhausted >256 broker cleanup must stay unlocked: locked=" + counts.locked_broker_gc_delete.to_string() + " unlocked=" + counts.unlocked_broker_gc_delete.to_string())
+  counts.reset()
+  dcu_delete_paths_best_effort(exhaust_cloud, rig.db, target, "ws", CA_ORIGIN, Some(exhaust_cat), big_keys)
+  debug_assert(counts.locked_broker_gc_delete == 0 && counts.unlocked_broker_gc_delete == 2,
+    "dcu exhausted >256 broker cleanup must stay unlocked: locked=" + counts.locked_broker_gc_delete.to_string() + " unlocked=" + counts.unlocked_broker_gc_delete.to_string())
+  fail_always[0] = false
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+// R2 P2-3 + R3 P2: immutable legacy paths (`chunks/`, `files/`) enter `CATALOG_CONFIRMED_DELETED`,
+// while mutable legacy v1 `head/<gen>.enc` and `log/<gen>/<batch>.enc` never do and are re-deleted
+// unlocked on the next round and subsequent commit.
+test "czld r2 p2-3: mutable v1 head and log stay outside cross-round confirmation cache" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new()
+  let c0 = old_catalog(rig)
+  let h = crypto::sha256_hex("r2-p2-3-obj".to_bytes())
+  let v1_base = station_replica::s3_known_base(c0.sink.prefix, c0.key, c0.ws, c0.origin)
+  let chunks_path = c0.base + "/chunks/" + h + ".enc"
+  let files_path = v1_base + "files/" + h + ".enc"
+  let log_path = v1_base + "log/" + GEN + "/" + S3_BATCH + ".enc"
+  let head_path = v1_base + "head/" + GEN + ".enc"
+  debug_assert(c0.confirmable_retired(chunks_path) && c0.confirmable_retired(files_path),
+    "immutable legacy paths must be confirmable")
+  debug_assert(c0.valid_legacy(head_path) && !c0.confirmable_retired(head_path),
+    "mutable v1 head must be valid_legacy but not confirmable")
+  debug_assert(c0.valid_legacy(log_path) && !c0.confirmable_retired(log_path),
+    "mutable v1 log must be valid_legacy but not confirmable")
+  for p in [chunks_path, files_path, log_path, head_path] {
+    rig.bucket.objects.set(p, "leg".to_bytes())
+    live_ok(c0.retire_legacy(p))
+  }
+  live_ok(c0.commit([], 1L, defer_delete=true))
+  let pin1 = c0.committed_hash
+  live_ok(c0.flush_deferred_delete())
+  debug_assert(catalog_unconfirmed_previous(c0.client.target, "ws", CA_ORIGIN, pin1, [chunks_path, files_path]).length() == 0,
+    "chunks/ and files/ must enter confirmation cache after flush")
+  let unconf1 = catalog_unconfirmed_previous(c0.client.target, "ws", CA_ORIGIN, pin1, [log_path, head_path])
+  debug_assert(unconf1.length() == 2 && unconf1.contains(log_path) && unconf1.contains(head_path),
+    "mutable v1 log and head must not enter confirmation cache after flush")
+
+  // Rewrite v1 head and log in place without advancing the fence; next unlocked drain must delete both again.
+  rig.bucket.objects.set(head_path, "rewritten-head-1".to_bytes())
+  rig.bucket.objects.set(log_path, "rewritten-log-1".to_bytes())
+  let c1 = old_catalog(rig)
+  live_ok(c1.drain_unconfirmed_previous_unlocked())
+  debug_assert(!rig.bucket.objects.contains(head_path) && !rig.bucket.objects.contains(log_path),
+    "drain deleted rewritten v1 head and log")
+  let unconf2 = catalog_unconfirmed_previous(c1.client.target, "ws", CA_ORIGIN, pin1, [log_path, head_path])
+  debug_assert(unconf2.length() == 2 && unconf2.contains(log_path) && unconf2.contains(head_path),
+    "mutable v1 log and head must remain uncached after drain")
+
+  rig.bucket.objects.set(head_path, "rewritten-head-2".to_bytes())
+  rig.bucket.objects.set(log_path, "rewritten-log-2".to_bytes())
+  let c2 = old_catalog(rig)
+  live_ok(c2.drain_unconfirmed_previous_unlocked())
+  live_ok(c2.set("x:" + crypto::sha256_hex("r3-p2-follow".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v".to_bytes()))))
+  live_ok(c2.commit([], 2L, defer_delete=true))
+  debug_assert(!rig.bucket.objects.contains(head_path) && !rig.bucket.objects.contains(log_path),
+    "second round drain and follow-up commit re-deleted rewritten v1 head and log")
+  debug_assert(catalog_unconfirmed_previous(c2.client.target, "ws", CA_ORIGIN, pin1, [chunks_path, files_path]).length() == 0,
+    "chunks/ and files/ remain cached across rounds")
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}

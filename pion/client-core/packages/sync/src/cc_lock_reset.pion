@@ -176,6 +176,73 @@ fn ClientCore::keep_serves(self : ClientCore, ws : String, id : String, ready : 
   }
 }
 
+/// Prepare deduplicated `lockServes.retiredRoots` JSON and cache map (capped at 16) for atomic commit with the new chain.
+fn ClientCore::prepare_retired_genesis(self : ClientCore, ws : String, genesis : String) -> Result[(String, Map[String, Bool]), String] {
+  if !is_hex64(genesis) {
+    return Err("invalid retired genesis")
+  }
+  let j = match self.lock_serves(ws) {
+    Ok(x) => x
+    Err(e) => return Err(e)
+  }
+  let cur = serves_list(j, "retiredRoots")
+  let next_list : Array[String] = []
+  for i in 0..<cur.length() {
+    if cur[i] != genesis && is_hex64(cur[i]) {
+      next_list.push(cur[i])
+    }
+  }
+  next_list.push(genesis)
+  let start = if next_list.length() > 16 { next_list.length() - 16 } else { 0 }
+  let arr : Array[base_codec::Json] = []
+  let cache : Map[String, Bool] = Map::new()
+  for i in start..<next_list.length() {
+    arr.push(base_codec::json_str(next_list[i]))
+    cache.set(next_list[i], true)
+  }
+  Ok((base_codec::json_stringify(with_field(j, "retiredRoots", Some(base_codec::json_arr(arr)))), cache))
+}
+
+/// Persist a retired predecessor workspace lock root in `lockServes.retiredRoots` (deduplicated, capped at 16).
+fn ClientCore::keep_retired_genesis(self : ClientCore, ws : String, genesis : String) -> Unit {
+  let (raw, cache) = match self.prepare_retired_genesis(ws, genesis) {
+    Ok(x) => x
+    Err(_) => return
+  }
+  match store::put_workspace_pref(self.db, ws, "lockServes", raw) {
+    sql::SqlResult::Ok(_) => {
+      self.lock_read_part(ws).retired_roots = Some(cache)
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+}
+
+/// Whether `genesis` is a persisted retired predecessor root of `ws` (fail-closed on storage read error).
+fn ClientCore::is_retired_genesis(self : ClientCore, ws : String, genesis : String) -> Bool {
+  if !is_hex64(genesis) {
+    return false
+  }
+  let p = self.lock_read_part(ws)
+  match p.retired_roots {
+    Some(cache) => cache.get(genesis).is_some()
+    None => {
+      let cache : Map[String, Bool] = Map::new()
+      match self.lock_serves(ws) {
+        Ok(j) => {
+          for g in serves_list(j, "retiredRoots") {
+            if is_hex64(g) {
+              cache.set(g, true)
+            }
+          }
+        }
+        Err(_) => return true
+      }
+      p.retired_roots = Some(cache)
+      cache.get(genesis).is_some()
+    }
+  }
+}
+
 /// Which stations of `ws` said `moved-return` (`movedReturnHeld`): they take a whole linear chain an owner said follows
 /// the moved one. What is kept not read: none.
 fn ClientCore::moved_return_held(self : ClientCore, ws : String) -> Array[String] {

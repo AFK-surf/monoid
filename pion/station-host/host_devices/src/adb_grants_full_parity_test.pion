@@ -12,14 +12,15 @@
 // - 1h idle expiry ("idle" -> "闲置超时") and 8h fixed expiry
 
 import "base_codec"
+import "base_codec"
 import "grant_proto"
-import "sqlite_ffi"
+import "sql_db"
 import "station_sys"
 
-fn agf_stmt(db : sqlite_ffi::Db, sql : String) -> sqlite_ffi::Stmt {
-  match db.prepare(sql) {
-    Ok(s) => s
-    Err(e) => panic("prepare failed: " + sql_err(e))
+fn agf_exec_params(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(sql, params) {
+    Ok(_) => ()
+    Err(e) => panic("run failed: " + sql_err(e))
   }
 }
 
@@ -68,17 +69,16 @@ fn agf_setup_store(tag : String) -> (DevicesStore, String) {
 
 fn agf_seed_session_thread(store : DevicesStore, session : String, ws : String, tid : Int64, title : String, archived_at : Option[Int64] = None) -> Unit {
   debug_assert(devices_seed_session(store, session, "/tmp/" + session, Some(ws), archived_at).is_ok(), "upsert session " + session)
-  let s1 = agf_stmt(store.db, "INSERT OR REPLACE INTO threads(id, surface, channel, thread_ts, title) VALUES (?1, 'web', 'CHAT', ?2, ?3)")
-  let _ = s1.bind_int64(1, tid)
-  let _ = s1.bind_text(2, tid.to_string() + ".0")
-  let _ = s1.bind_text(3, title)
-  debug_assert(s1.step() == sqlite_ffi::SQLITE_DONE, "insert thread")
-  let _ = s1.finalize()
-  let s2 = agf_stmt(store.db, "INSERT OR REPLACE INTO thread_sessions(session, thread, left_at) VALUES (?1, ?2, NULL)")
-  let _ = s2.bind_text(1, session)
-  let _ = s2.bind_int64(2, tid)
-  debug_assert(s2.step() == sqlite_ffi::SQLITE_DONE, "insert session_threads")
-  let _ = s2.finalize()
+  agf_exec_params(
+    store.db,
+    "INSERT OR REPLACE INTO threads(id, surface, channel, thread_ts, title) VALUES (?1, 'web', 'CHAT', ?2, ?3)",
+    [sql_db::int64_to_json(tid), base_codec::json_str(tid.to_string() + ".0"), base_codec::json_str(title)],
+  )
+  agf_exec_params(
+    store.db,
+    "INSERT OR REPLACE INTO thread_sessions(session, thread, left_at) VALUES (?1, ?2, NULL)",
+    [base_codec::json_str(session), sql_db::int64_to_json(tid)],
+  )
 }
 
 fn agf_make_req(id : String, session : String, owner : String, reason : String, at_ms : Int64) -> grant_proto::PhoneRequestRecord {
@@ -148,13 +148,11 @@ test "parity(adb-grants): internal owner grant read expires stale grants in own 
     grant_scope: Some(grant_proto::GrantScope::Hour),
     exp: Some(s0 + 3600L),
   }
-  let s_ins = agf_stmt(store2.db, "INSERT INTO adb_requests(id, session, owner, status, body) VALUES (?1, ?2, ?3, 'granted', ?4)")
-  let _ = s_ins.bind_text(1, unseen.id)
-  let _ = s_ins.bind_text(2, unseen.session)
-  let _ = s_ins.bind_text(3, unseen.owner)
-  let _ = s_ins.bind_text(4, unseen.to_json())
-  debug_assert(s_ins.step() == sqlite_ffi::SQLITE_DONE, "seed unseen granted")
-  let _ = s_ins.finalize()
+  agf_exec_params(
+    store2.db,
+    "INSERT INTO adb_requests(id, session, owner, status, body) VALUES (?1, ?2, ?3, 'granted', ?4)",
+    [base_codec::json_str(unseen.id), base_codec::json_str(unseen.session), base_codec::json_str(unseen.owner), base_codec::json_str(unseen.to_json())],
+  )
   let q2 = DeviceEventsQueue::new()
   let live2 = match expire_owner_grants(store2, "pat@example.com", t0, [q2]) {
     Ok(xs) => xs
@@ -181,10 +179,17 @@ test "parity(adb-grants): workspace isolation, chatTitle + lastUsedAt lifecycle,
 
   let r1 = agf_create_card(store, agf_make_req("p1", "s1", "pat@example.com", "look at keyboard", t0), t0)
   // Verify pending card carries 5 options with idle recommended and adb.lasts == "chat".
-  let card_stmt = agf_stmt(store.db, "SELECT card FROM entries WHERE thread = 1 ORDER BY n DESC LIMIT 1")
-  debug_assert(card_stmt.step() == sqlite_ffi::SQLITE_ROW, "card row exists")
-  let card_raw = card_stmt.column_text(0)
-  let _ = card_stmt.finalize()
+  let mut card_raw = ""
+  let mut card_found = false
+  debug_assert(store.db.each_row_while(
+    "SELECT card FROM entries WHERE thread = 1 ORDER BY n DESC LIMIT 1",
+    [],
+    fn(row : sql_db::RowCursor) -> Bool {
+      card_found = true
+      card_raw = row.str(0)
+      false
+    },
+  ).is_ok() && card_found, "card row exists")
   let card_j = match base_codec::json_parse(card_raw) {
     Ok(j) => j
     Err(e) => panic("parse card: " + e)
@@ -394,12 +399,8 @@ test "parity(adb-grants): pending request reuse avoids latest scan, joined-chat 
   // 1. Create pending request in thread 1 (card n=1), then join a second thread 2.
   let first = agf_create_card(store, agf_make_req("p1", "s1", "pat@example.com", "debug screen", t0), t0)
   debug_assert(first.thread == Some(1L), "posted in thread 1")
-  let s_t2 = agf_stmt(store.db, "INSERT INTO threads(id, surface, channel, thread_ts, title) VALUES (2, 'web', 'CHAT', '2.0', 'Other chat')")
-  debug_assert(s_t2.step() == sqlite_ffi::SQLITE_DONE, "insert thread 2")
-  let _ = s_t2.finalize()
-  let s_ts2 = agf_stmt(store.db, "INSERT INTO thread_sessions(session, thread, left_at) VALUES ('s1', 2, NULL)")
-  debug_assert(s_ts2.step() == sqlite_ffi::SQLITE_DONE, "join thread 2")
-  let _ = s_ts2.finalize()
+  agf_exec_params(store.db, "INSERT INTO threads(id, surface, channel, thread_ts, title) VALUES (2, 'web', 'CHAT', '2.0', 'Other chat')", [])
+  agf_exec_params(store.db, "INSERT INTO thread_sessions(session, thread, left_at) VALUES ('s1', 2, NULL)", [])
   // Reuse check passes on original joined thread without scanning deliveries.
   debug_assert(store.can_reuse_pending_phone_request(first, false) == Ok(true), "reuse ok while original joined")
 
@@ -409,12 +410,8 @@ test "parity(adb-grants): pending request reuse avoids latest scan, joined-chat 
     Err(e) => panic("reask with only own card open must succeed: " + e)
   }
   debug_assert(reask_own.id == first.id && reask_own.card_ts == first.card_ts, "reask reuses still-open own card 1 -> 1")
-  let cnt_s = agf_stmt(store.db, "SELECT COUNT(*) FROM entries WHERE thread = 1 AND card IS NOT NULL")
-  debug_assert(cnt_s.step() == sqlite_ffi::SQLITE_ROW && cnt_s.column_int64(0) == 1L, "card count stays 1 -> 1")
-  let _ = cnt_s.finalize()
-  let cls_s = agf_stmt(store.db, "SELECT COUNT(*) FROM closed_cards WHERE thread = 1")
-  debug_assert(cls_s.step() == sqlite_ffi::SQLITE_ROW && cls_s.column_int64(0) == 0L, "0 cards closed when reusing own open card")
-  let _ = cls_s.finalize()
+  debug_assert(rn_count(store, "SELECT COUNT(*) FROM entries WHERE thread = 1 AND card IS NOT NULL") == 1L, "card count stays 1 -> 1")
+  debug_assert(rn_count(store, "SELECT COUNT(*) FROM closed_cards WHERE thread = 1") == 0L, "0 cards closed when reusing own open card")
 
   // 3. Close card n=1, insert ANOTHER open card n=2 -> reask refuses ("Another card is pending"); close n=2 -> reask posts fresh n=3.
   debug_assert(store.db.exec("INSERT INTO closed_cards(thread, n, viewer, at) VALUES (1, 1, 'pat@example.com', 1800000001000)").is_ok(), "close card 1")
@@ -431,16 +428,17 @@ test "parity(adb-grants): pending request reuse avoids latest scan, joined-chat 
   debug_assert(reasked.id == first.id && reasked.card_ts != first.card_ts, "reask posts fresh card_ts after previous card closed")
 
   // 3b. EXPLAIN QUERY PLAN directly on production OWNER_GRANTED_PHONE_REQUESTS_SQL must use adb_requests_by_owner index (no SCAN).
-  let eqp = agf_stmt(store.db, "EXPLAIN QUERY PLAN " + OWNER_GRANTED_PHONE_REQUESTS_SQL)
-  let _ = eqp.bind_text(1, "pat@example.com")
   let mut used_owner_idx = false
-  while eqp.step() == sqlite_ffi::SQLITE_ROW {
-    let detail = eqp.column_text(3)
-    if detail.contains("adb_requests_by_owner") && !detail.contains("SCAN") {
-      used_owner_idx = true
-    }
-  }
-  let _ = eqp.finalize()
+  debug_assert(store.db.each_row(
+    "EXPLAIN QUERY PLAN " + OWNER_GRANTED_PHONE_REQUESTS_SQL,
+    [base_codec::json_str("pat@example.com")],
+    fn(row : sql_db::RowCursor) -> Unit {
+      let detail = row.str(3)
+      if detail.contains("adb_requests_by_owner") && !detail.contains("SCAN") {
+        used_owner_idx = true
+      }
+    },
+  ).is_ok(), "explain owner granted")
   debug_assert(used_owner_idx, "OWNER_GRANTED_PHONE_REQUESTS_SQL must use adb_requests_by_owner index")
 
   // 4. Original chat (thread 1) left: another joined chat (thread 2) still permits reuse,
@@ -502,9 +500,7 @@ test "parity(adb-grants): CMFT channel-connect session posts phone card atomical
   debug_assert(created.thread == Some(7L), "cmft phone request records home thread id")
   debug_assert(created.card_ts is Some(_), "cmft phone request records card_ts")
 
-  let s_cnt = agf_stmt(store.db, "SELECT COUNT(*) FROM entries WHERE thread = 7 AND card IS NOT NULL")
-  debug_assert(s_cnt.step() == sqlite_ffi::SQLITE_ROW && s_cnt.column_int64(0) == 1L, "exactly 1 approval card in CMFT thread")
-  let _ = s_cnt.finalize()
+  debug_assert(rn_count(store, "SELECT COUNT(*) FROM entries WHERE thread = 7 AND card IS NOT NULL") == 1L, "exactly 1 approval card in CMFT thread")
 
   let _ = store.db.close()
   let _ = station_sys::unlink(path)

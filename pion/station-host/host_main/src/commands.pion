@@ -76,6 +76,18 @@ fn resolve_external_builder_reader(w : World, args : Array[String]) -> Option[St
   )
 }
 
+// True when `argv` invokes the long-running `--builder mesh` front (matching reader_cli's `flag_value` and dispatch order).
+fn is_mesh_builder_args(argv : Array[String]) -> Bool {
+  if argv.length() < 2 { return false }
+  if argv[1] == "--watch-power" || argv[1] == "--version" || argv[1].starts_with("--smoke-") { return false }
+  for i in 1..<argv.length() {
+    if argv[i] == "--builder" && i + 1 < argv.length() {
+      return argv[i + 1] == "mesh"
+    }
+  }
+  false
+}
+
 fn run_builder(w : World, args : Array[String]) -> Int {
   // (the agents' memory's worker, this program's own: memory_sync.pion asks it as share/memory-mb.ts asks the reader's)
   if args.length() >= 3 && args[2] == "memory" {
@@ -83,6 +95,7 @@ fn run_builder(w : World, args : Array[String]) -> Int {
     return 0
   }
   match run_replica_builder(w, args) { Some(code) => return code; None => () }
+  if is_mesh_builder_args(args) { host_sessions::protect_self_oom_score(w) }
   // Respect explicit STILLFAIL_PION_READER / STILLFAIL_MB_READER overrides and standalone replaced
   // readers (`update replace --reader`); otherwise run the embedded reader_cli in-process.
   match resolve_external_builder_reader(w, args) {

@@ -112,7 +112,7 @@ test "FB-246 CC: local signer checks and replay_displaced_lock_acts refuse unjoi
   // Point client-core identity at unjoined device B while old device A still holds shared_key in the lock.
   let _ = w.core.set_device_identity(dev_b, Some(shared_key))
   let pairing = StationPairing::{
-    uid: 1, epoch: w.core.account_epoch, sub: "u-alice", ws: LW_WS, tasks: false, here: false,
+    uid: 1, epoch: w.core.account_epoch, sub: "u-alice", ws: LW_WS, tasks: false, full_capped: false, here: false,
     secret: "123456", stage: StationPairStage::Asking, id: "p1", slot: "", install: "",
     install_windows: "", install_docker: "", host: "", os: "", about: "", user: "",
     heard: 0, reading: false, tries: 0, wrong: false, machine: None, name: "Box",

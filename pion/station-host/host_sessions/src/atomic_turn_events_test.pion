@@ -86,7 +86,7 @@ fn atomic_turn_snapshots(w : World, combined : Bool, split : Bool) -> Array[(Str
     let by = base_codec::json_obj([("profile", base_codec::json_str("api1")), ("thread", base_codec::json_int(1))])
     hk_ck(engine.start_turn_for(now, id, key, "message", by, quiet=combined).is_ok(), "start")
     if split { drain(if combined { 0 } else { 1 }, now) }
-    hk_ck(engine.store("setRunning", [key, base_codec::json_bool(true)]).is_ok(), "running")
+    hk_ck((if combined { marks_running(engine, "s1", false) } else { engine.store("setRunning", [key, base_codec::json_bool(true)]) }).is_ok(), "running")
     drain(if combined || split { 1 } else { 2 }, now)
     snapshots.push((latest_summary, latest_shared))
     engine.app.gen().counters.now = (now + 1L).to_double()
@@ -143,7 +143,7 @@ test "atomic turn lifecycle stopped, overloaded, network wait and nudge notifica
   let by = base_codec::json_obj([("profile", base_codec::json_str("api1")), ("thread", base_codec::json_int(1))])
   for name in ["stopped", "overloaded", "network", "nudge"] {
     hk_ck(engine.start_turn_for(10L, name, k, "message", by, quiet=true).is_ok(), "start " + name)
-    hk_ck(engine.store("setRunning", [k, base_codec::json_bool(true)]).is_ok() && count() == 1, "start notification")
+    hk_ck(marks_running(engine, "s1", false).is_ok() && count() == 1 && hr_running_flag(db, "s1") == 1, "start notification")
     if name == "stopped" {
       hk_ck(finish_stopped_with(None, engine, db, dir, "s1", name, 20L, say=false).is_ok(), "stop")
     } else if name == "overloaded" {
@@ -157,7 +157,7 @@ test "atomic turn lifecycle stopped, overloaded, network wait and nudge notifica
     } else {
       hk_ck(finish_with(None, engine, db, "s1", name, None, 20L, keep_running=true, quiet=true).is_ok() && count() == 0, "quiet preceding end")
       hk_ck(engine.start_turn_for(21L, "next", k, "nudge", by).is_ok(), "nudge opened")
-      hk_ck(engine.store("setRunning", [k, base_codec::json_bool(true)]).is_ok() && count() == 2, "two nudge notifications")
+      hk_ck(marks_running(engine, "s1", false).is_ok() && count() == 2, "two nudge notifications")
       continue
     }
     hk_ck(count() == 1 && hr_running_flag(db, "s1") == 0, name + " ends idle with one notification")

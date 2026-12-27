@@ -112,7 +112,7 @@ fn rn_fill(owner : TurnOwner) -> Running {
 fn rn_placed(db : sql_db::Db, owner : TurnOwner) -> Unit {
   let _ = owner.waiting.remove("s1")
   owner.borrow.slot_asking.set("s1", (BPR_PROFILE, host_runtime::WaitChan::new(1)))
-  keep_auto(owner, "s1", BPR_PROFILE, WaitingWake(ma_row(db, "SELECT * FROM turns WHERE id='t-s1'"), 30L))
+  keep_auto(db, owner, "s1", BPR_PROFILE, WaitingWake(ma_row(db, "SELECT * FROM turns WHERE id='t-s1'"), 30L))
 }
 
 // Whether s1 has, or asks for, a place with its account's lender.
@@ -313,11 +313,12 @@ test "retry now: at a full account the press queues what is held, and the queue'
     debug_assert(bpr_said(db, 1L).length() == before + 1 && text_column(ma_row(db, "SELECT detail FROM turns WHERE session_key='s1' ORDER BY started_at DESC,rowid DESC LIMIT 1"), "detail") == "other: session_cap", why + ": told so in its chat")
     br_ready(owner)
     let past = rn_press(w, s, engine, db, owner, rn_notice(db))
-    debug_assert(past == "" && !owner.failover.cap_queue.is_queued("s1") && !owner.waiting.contains("s1"), why + ": let past the cap: " + past)
+    debug_assert(past == "" && !owner.failover.cap_queue.is_queued("s1"), why + ": let past the cap: " + past)
     // (its place was let go of as it was queued: its login is asked for once more, and it starts as that comes)
     br_ready(owner)
     debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), why + ": its login came")
     br_received(w, db, owner, told)
+    debug_assert(!owner.waiting.contains("s1"), why + ": nothing of it to come any more")
     other.input.release(w)
   }) }
   // (its own try asks its lender for a place: the press begins in its stead, with that place, and leaves none to begin after

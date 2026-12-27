@@ -488,9 +488,10 @@ static inline int station_own_can(const char *data, const char *carried) {
   return can;
 }
 
-// Once the app uses the station here, its door is watched for as long as the app runs: a station that took over from
-// another (an update, a crash) says a door anew, and one another app left running ends by itself; neither is this
-// process's to be told of. One stat a second and a look at the pid it was last said by; `changed` told on this thread.
+// Once a station is seen up here (station_own_door_watched) or the app has one run (`open`), its door is watched for as
+// long as the app runs: a station that took over from another (an update, a crash) says a door anew, and one another app
+// left running ends by itself; neither is this process's to be told of. One stat a second and a look at the pid it was
+// last said by; `changed` told on this thread.
 typedef struct {
   char *data;
   char *door;
@@ -572,6 +573,17 @@ fail:
   pthread_mutex_lock(&lock);
   watching = 0;
   pthread_mutex_unlock(&lock);
+}
+
+// The door of a station up here, `pid` its launcher's (malloc'd; NULL where it says none), watched from before it is
+// read: one still closing after the app was quit keeps its door a moment, and the app that took it for one that runs is
+// told as it goes.
+static inline char *station_own_door_watched(const char *data, pid_t pid, void (*changed)(void)) {
+  if (pid <= 0) return NULL;
+  station_own_watch(data, changed);
+  // (ended before the watch began: a door it left is nobody's)
+  if (kill(pid, 0) != 0 && errno == ESRCH) return NULL;
+  return station_own_door(data);
 }
 
 // `open` where neither runs nor has a service: the release found, started and its door waited for. NULL when it is

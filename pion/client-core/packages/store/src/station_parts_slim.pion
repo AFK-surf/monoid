@@ -276,6 +276,7 @@ fn chat_gpus_slim_checked(t : String, addr : String, machines : String) -> Strin
 
 /// Project one profile object to the five fields `chatGpus` reads (`id`, `email`, `name`, `quota.checkedAt`,
 /// `quota.machines`); non-objects or profiles without non-empty `quota.machines` project to `{}`.
+/// If this format changes, bump the version of `chat_gpus_row` in `kept_rows.pion`.
 fn project_chat_gpus_profile_value(v : base_codec::Json) -> base_codec::Json {
   match v {
     base_codec::Json::Obj(fields) => match base_codec::json_obj_get(fields, "quota") {
@@ -405,43 +406,17 @@ fn project_chat_gpus_slim_array_json(db : sql::Sql, slim_json : String) -> sql::
   project_chat_gpus_slim_slots(db, slots)
 }
 
+let GPU_FROM : String = " FROM json_each(?1) AS j CROSS JOIN station_part_profiles p ON p.address = j.value"
+let GPU_SLOTS : String =
+"(SELECT json_group_array(json_array(g.pid, g.json)) FROM (SELECT pid, json FROM station_profile " +
+"WHERE address = ?1 AND pid IN (SELECT pid FROM station_profile WHERE address = ?1 AND pid IS NOT NULL AND instr(json, '\"machines\"') > 0) ORDER BY ord) AS g)"
+
+// Leave the two-column queries intact for databases without the projection. A third column on a verified
+// database distinguishes a projected object from a raw whole part or the slim batch's 'M' marker.
 let STATION_CHAT_GPUS_SLIM_SQL : String =
-"SELECT " + chat_gpus_whole_expr("p") + ", " +
-chat_gpus_slim_checked("p", "?1",
-  "(SELECT json_group_array(json_array(g.pid, g.json)) FROM (SELECT pid, json FROM station_profile " +
-  "WHERE address = ?1 AND pid IN (SELECT pid FROM station_profile WHERE address = ?1 AND pid IS NOT NULL AND instr(json, '\"machines\"') > 0) ORDER BY ord) AS g)") +
+"SELECT " + chat_gpus_whole_expr("p") + ", " + chat_gpus_slim_checked("p", "?1", GPU_SLOTS) +
 " FROM (SELECT profiles, profiles_rev, " + chat_gpus_slim_count_expr("station_part_profiles") +
 " AS n FROM station_part_profiles WHERE address = ?1 LIMIT 1 OFFSET 0) AS p"
-
-/// A station's `profiles` part as `chatGpus` reads it (`STATION_CHAT_GPUS_SQL`), and whether it came of the kept part,
-/// as `station_part_source` answers: where the part is not made (no row, or one not filled yet) or the database is not
-/// real SQLite (`verified_tables` `station_part`: `SimAccountDb` knows no `json_each`), `station_part_source`'s own
-/// answer. A part naming no `"machines"` reads `{}`: its text, often hundreds of KB, is never handed over.
-pub fn station_chat_gpus_source(db : sql::Sql, address : String) -> sql::SqlResult[(Option[String], Bool)] {
-  if !db.verified_tables.contains("station_part") { return station_part_source(db, address, "profiles") }
-  let stmt = if db.verified_tables.contains("station_profile") { STATION_CHAT_GPUS_SLIM_SQL } else { STATION_CHAT_GPUS_SQL }
-  // (two columns eliminate any in-band sentinel collision; failed slim checks or parses fall back to the overview)
-  match row_typed(db, stmt, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> (Option[String], Option[String]) { (r.col_opt_text(0), r.col_opt_text(1)) }) {
-    sql::SqlResult::Ok(Some((Some(raw), _))) => match project_chat_gpus_whole_fast(raw) {
-      Some(text) => sql::SqlResult::Ok((Some(text), true))
-      None => match fallback_project_whole_sql(db, raw) {
-        sql::SqlResult::Ok(text) => sql::SqlResult::Ok((Some(text), true))
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      }
-    }
-    sql::SqlResult::Ok(Some((None, Some("{}")))) => sql::SqlResult::Ok((Some("{}"), true))
-    sql::SqlResult::Ok(Some((None, Some(slim_json)))) => match project_chat_gpus_slim_array_json(db, slim_json) {
-      sql::SqlResult::Ok(Some(text)) => sql::SqlResult::Ok((Some(text), true))
-      sql::SqlResult::Ok(None) => station_part_source(db, address, "profiles")
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    }
-    sql::SqlResult::Ok(_) => station_part_source(db, address, "profiles")
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
-}
-
-// Separate whole/slim columns avoid sentinel collisions. `'M'` marks slim stations for the single follow-up slot batch.
-let GPU_FROM : String = " FROM json_each(?1) AS j CROSS JOIN station_part_profiles p ON p.address = j.value"
 let STATION_CHAT_GPUS_BATCH_SQL : String = "SELECT p.address, " + chat_gpus_whole_expr("p") + ", NULL" + GPU_FROM
 // Fold `whole` inside `q` and force `CO-ROUTINE q` (`LIMIT -1 OFFSET 0`) with no `OpenEphemeral`:
 // whole docs without `"machines"` shrink to `'{}'` before leaving `q`, `chat_gpus_slim_count_expr(p)` runs once per
@@ -450,6 +425,170 @@ let STATION_CHAT_GPUS_SLIM_BATCH_SQL : String =
 "SELECT q.address, q.whole, " + chat_gpus_slim_checked_n("q.n", "q.address", "'M'") +
 " FROM (SELECT p.address, " + chat_gpus_whole_expr("p") + " AS whole, " + chat_gpus_slim_count_expr("p") +
 " AS n" + GPU_FROM + " LIMIT -1 OFFSET 0) AS q"
+
+// One coroutine keeps each expression single-use. A kept row replaces both profiles and the slot check. An
+// old writer can move made alone: even with a row still there, the slim part must then give way to the overview.
+fn chat_gpus_kept_sql(batch : Bool, slim : Bool) -> String {
+  let from = if batch { GPU_FROM } else { " FROM station_part_profiles p" }
+  let by_key = if batch { " LIMIT -1 OFFSET 0" } else { " WHERE p.address = ?1 LIMIT 1 OFFSET 0" }
+  let join = " LEFT JOIN chat_gpus_row cg ON cg.address = p.address"
+  let ready = if slim { " OR (p.profiles_rev IS NOT NULL AND " + cold_slim_ok("p") + ")" } else { "" }
+  let hit = "CASE WHEN cg.json IS NOT NULL AND (p.profiles IS NOT NULL" + ready + ") THEN cg.json END"
+  let miss = fn(expr : String) -> String { "CASE WHEN cg.json IS NULL THEN " + expr + " END" }
+  let n = if slim { miss(chat_gpus_slim_count_expr("p")) } else { "NULL" }
+  let checked = if slim {
+    chat_gpus_slim_checked_n("q.n", if batch { "q.address" } else { "?1" }, if batch { "'M'" } else { GPU_SLOTS })
+  } else { "NULL" }
+  "SELECT " + (if batch { "q.address, " } else { "" }) + "q.whole, CASE WHEN q.kept IS NULL THEN " + checked +
+  " END, q.kept FROM (SELECT p.address, " + hit + " AS kept, " + miss(chat_gpus_whole_expr("p")) + " AS whole, " +
+  n + " AS n" + from + join + by_key + ") AS q"
+}
+
+let CHAT_GPUS_KEPT_SQL : String = chat_gpus_kept_sql(false, true)
+let CHAT_GPUS_KEPT_BATCH_SQL : String = chat_gpus_kept_sql(true, true)
+let CHAT_GPUS_KEPT_WHOLE_SQL : String = chat_gpus_kept_sql(false, false)
+let CHAT_GPUS_KEPT_WHOLE_BATCH_SQL : String = chat_gpus_kept_sql(true, false)
+
+fn chat_gpus_stmt(db : sql::Sql, batch : Bool) -> String {
+  let slim = db.verified_tables.contains("station_profile")
+  if db.verified_tables.contains("chat_gpus_row") {
+    if slim { if batch { CHAT_GPUS_KEPT_BATCH_SQL } else { CHAT_GPUS_KEPT_SQL } }
+    else { if batch { CHAT_GPUS_KEPT_WHOLE_BATCH_SQL } else { CHAT_GPUS_KEPT_WHOLE_SQL } }
+  } else if slim {
+    if batch { STATION_CHAT_GPUS_SLIM_BATCH_SQL } else { STATION_CHAT_GPUS_SLIM_SQL }
+  } else { if batch { STATION_CHAT_GPUS_BATCH_SQL } else { STATION_CHAT_GPUS_SQL } }
+}
+
+// Match the literal marker and the exact pid set of the slot query, including every occurrence of a
+// matching pid in order. Reuse the slot texts already made by the overview writer.
+fn chat_gpus_written(db : sql::Sql, value : base_codec::Json, texts : Option[OverviewTexts], split : Bool) -> Option[String] {
+  if !split {
+    let raw = match texts { Some(t) => part_text("profiles", value, t); None => None }
+    let text = match raw { Some(t) => t; None => base_codec::json_stringify(project_part("profiles", value)) }
+    return if text.contains("\"machines\"") { project_chat_gpus_whole_fast(text) } else { Some("{}") }
+  }
+  guard part_get(value, "profiles") is base_codec::Json::Arr(ps) else { return None }
+  if !db.verified_tables.contains("station_profile") { return None }
+  // In the common case the writer has already serialized the whole list. Do not allocate per-profile
+  // pairs or parse a slot when none can have matched SQLite's marker.
+  if texts is Some(t) {
+    for f in t.fields {
+      if f.key == "profiles" {
+        if f.text.starts_with("[") && !f.text.contains("\"machines\"") { return Some("{}") }
+        break
+      }
+    }
+  }
+  let items = match texts { Some(t) => texts_profiles(t); None => None }
+  let ids : Map[String, Bool] = Map::new()
+  let all : Array[(String, String)] = []
+  for i in 0..<ps.length() {
+    let (pid, text) = match items {
+      Some(xs) => (xs[i].id, xs[i].text)
+      None => {
+        guard part_get(ps[i], "id") is base_codec::Json::Str(id) else { continue }
+        (Some(id), base_codec::json_stringify(ps[i]))
+      }
+    }
+    if pid is Some(id) {
+      if text.contains("\"machines\"") { ids.set(id, true) }
+      all.push((id, text))
+    }
+  }
+  if ids.length() == 0 { return Some("{}") }
+  let slots : Array[(String, String)] = []
+  for slot in all { if ids.contains(slot.0) { slots.push(slot) } }
+  match project_chat_gpus_slim_slots(db, slots) {
+    sql::SqlResult::Ok(text) => text
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+let CHAT_GPUS_PUT : String = sql_guarded_upsert("chat_gpus_row", ["address"], ["json"])
+
+// Only projections a view just made, written after its first frame. The handle, all three sources (including
+// station for old writers' triggers) and any rollback must still agree when the deferred burst takes them.
+pub struct ChatGpusFills {
+  rows : DbKeyedCache[String]
+}
+
+pub fn ChatGpusFills::new() -> ChatGpusFills {
+  ChatGpusFills::{ rows: DbKeyedCache::new(["station", "station_part_profiles", "station_profile"], require_trusted=false) }
+}
+
+pub fn ChatGpusFills::held(self : ChatGpusFills) -> Bool {
+  self.rows.length() > 0
+}
+
+pub fn ChatGpusFills::clear(self : ChatGpusFills) -> Unit {
+  self.rows.clear()
+}
+
+fn chat_gpus_projected(db : sql::Sql, fills : Option[ChatGpusFills], gen : Int64, address : String, text : String) -> (Option[String], Bool) {
+  if fills is Some(f) && db.write_generation() == gen && db.verified_tables.contains("chat_gpus_row") &&
+  text.starts_with("{") && f.rows.settle(db) {
+    f.rows.put(address, text)
+  }
+  (Some(text), true)
+}
+
+pub fn ChatGpusFills::flush_turn(
+  self : ChatGpusFills, db : sql::Sql,
+  in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None,
+) -> Bool {
+  let rows = self.rows
+  if rows.length() == 0 { return false }
+  if !db.verified_tables.contains("chat_gpus_row") || !rows.is_current(db) { rows.clear(); return false }
+  let args : Array[sql::SqlParam] = []
+  for st in rows.entries.keys() {
+    if args.length() >= 2 * sql::chunk_most() { break }
+    if rows.get(st) is Some(text) {
+      args.push(sql::SqlParam::Text(st))
+      args.push(sql::SqlParam::Text(text))
+      rows.remove(st)
+    }
+  }
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    // Opening the burst may have settled a deferred transaction.
+    if !rows.is_current(b.db) { return sql::SqlResult::Ok(0) }
+    b.run_typed(sql_guarded_upsert("chat_gpus_row", ["address"], ["json"], rows=args.length() / 2), params=args)
+  }
+  let _ = match in_soon {
+    Some(defer_write) => defer_write(write)
+    None => sql::Burst::new(db).in_tx(write)
+  }
+  rows.length() > 0
+}
+
+/// A station's `profiles` part as `chatGpus` reads it (`STATION_CHAT_GPUS_SQL`), and whether it came of the kept part,
+/// as `station_part_source` answers: where the part is not made (no row, or one not filled yet) or the database is not
+/// real SQLite (`verified_tables` `station_part`: `SimAccountDb` knows no `json_each`), `station_part_source`'s own
+/// answer. A part naming no `"machines"` reads `{}`: its text, often hundreds of KB, is never handed over.
+pub fn station_chat_gpus_source(db : sql::Sql, address : String, fills : Option[ChatGpusFills] = None) -> sql::SqlResult[(Option[String], Bool)] {
+  if !db.verified_tables.contains("station_part") { return station_part_source(db, address, "profiles") }
+  let gen = db.write_generation()
+  match row_typed(db, chat_gpus_stmt(db, false), [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> (Option[String], Option[String], Option[String]) {
+    (r.col_opt_text(0), r.col_opt_text(1), if r.col_count() > 2 { r.col_opt_text(2) } else { None })
+  }) {
+    sql::SqlResult::Ok(Some((_, _, Some(text)))) => sql::SqlResult::Ok((Some(text), true))
+    sql::SqlResult::Ok(Some((Some(raw), _, _))) => match project_chat_gpus_whole_fast(raw) {
+      Some(text) => sql::SqlResult::Ok(chat_gpus_projected(db, fills, gen, address, text))
+      None => match fallback_project_whole_sql(db, raw) {
+        sql::SqlResult::Ok(text) => sql::SqlResult::Ok((Some(text), true))
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(Some((None, Some("{}"), _))) => sql::SqlResult::Ok(chat_gpus_projected(db, fills, gen, address, "{}"))
+    sql::SqlResult::Ok(Some((None, Some(slim_json), _))) => match project_chat_gpus_slim_array_json(db, slim_json) {
+      sql::SqlResult::Ok(Some(text)) => sql::SqlResult::Ok(chat_gpus_projected(db, fills, gen, address, text))
+      sql::SqlResult::Ok(None) => station_part_source(db, address, "profiles")
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok(_) => station_part_source(db, address, "profiles")
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
 // Flat PK + station_profile_pid join avoids TEMP B-TREE and CORRELATED LIST SUBQUERY; first-slot guard prevents N^2 fanout on duplicate machine pids.
 let STATION_CHAT_GPUS_SLIM_SLOTS_SQL : String =
 "SELECT c.address, c.ord, c.pid, c.json FROM json_each(?1) AS a " +
@@ -459,7 +598,7 @@ let STATION_CHAT_GPUS_SLIM_SLOTS_SQL : String =
 "AND NOT EXISTS (SELECT 1 FROM station_profile prev INDEXED BY station_profile_pid " +
 "WHERE prev.address = h.address AND prev.pid = h.pid AND prev.ord < h.ord AND instr(prev.json, '\"machines\"') > 0)"
 
-pub fn station_chat_gpus_batch(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, (Option[String], Bool)]] {
+pub fn station_chat_gpus_batch(db : sql::Sql, addresses : Array[String], fills : Option[ChatGpusFills] = None) -> sql::SqlResult[Map[String, (Option[String], Bool)]] {
   let out : Map[String, (Option[String], Bool)] = Map::new()
   let seen : Map[String, Bool] = Map::new()
   for st in addresses { seen.set(st, true) }
@@ -471,16 +610,17 @@ pub fn station_chat_gpus_batch(db : sql::Sql, addresses : Array[String]) -> sql:
   // Guard the entire batch (Q1 + any fallback projections + Q2) with db.write_generation() across station/part/slot writes and rollbacks.
   let gen_before = if batch { db.write_generation() } else { 0L }
   if batch {
-    let stmt = if has_slim { STATION_CHAT_GPUS_SLIM_BATCH_SQL } else { STATION_CHAT_GPUS_BATCH_SQL }
-    match db.query_each(stmt, [sql::SqlParam::Text(json_str_array(uniq))], fn(r : sql::SqlRow) -> Bool {
-      match (r.col_opt_text(1), r.col_opt_text(2)) {
-        (Some(raw), _) => match project_chat_gpus_whole_fast(raw) {
-          Some(text) => out.set(r.col_text(0), (Some(text), true))
-          None => whole_err.push((r.col_text(0), raw))
+    match db.query_each(chat_gpus_stmt(db, true), [sql::SqlParam::Text(json_str_array(uniq))], fn(r : sql::SqlRow) -> Bool {
+      let st = r.col_text(0)
+      match (r.col_opt_text(1), r.col_opt_text(2), if r.col_count() > 3 { r.col_opt_text(3) } else { None }) {
+        (_, _, Some(text)) => out.set(st, (Some(text), true))
+        (Some(raw), _, _) => match project_chat_gpus_whole_fast(raw) {
+          Some(text) => out.set(st, chat_gpus_projected(db, fills, gen_before, st, text))
+          None => whole_err.push((st, raw))
         }
-        (None, Some("M")) => m_addrs.push(r.col_text(0))
-        (None, Some(t)) => out.set(r.col_text(0), (Some(t), true))
-        (None, None) => ()
+        (None, Some("M"), _) => m_addrs.push(st)
+        (None, Some(t), _) => out.set(st, chat_gpus_projected(db, fills, gen_before, st, t))
+        _ => ()
       }
       true
     }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
@@ -520,7 +660,7 @@ pub fn station_chat_gpus_batch(db : sql::Sql, addresses : Array[String]) -> sql:
             match by_ord.get(ord) { Some(pair) => slots.push(pair); None => () }
           }
           match project_chat_gpus_slim_slots(db, slots) {
-            sql::SqlResult::Ok(Some(text)) => out.set(st, (Some(text), true))
+            sql::SqlResult::Ok(Some(text)) => out.set(st, chat_gpus_projected(db, fills, gen_before, st, text))
             sql::SqlResult::Ok(None) => m_fallback.set(st, true)
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           }
@@ -533,7 +673,7 @@ pub fn station_chat_gpus_batch(db : sql::Sql, addresses : Array[String]) -> sql:
   if fallback_all { out.clear() }
   for st in uniq {
     if !fallback_all && out.contains(st) { continue }
-    let got = if !batch || fallback_all || m_fallback.get(st).unwrap_or(false) { station_chat_gpus_source(db, st) } else { station_part_source(db, st, "profiles") }
+    let got = if !batch || fallback_all || m_fallback.get(st).unwrap_or(false) { station_chat_gpus_source(db, st, fills~) } else { station_part_source(db, st, "profiles") }
     match got { sql::SqlResult::Ok(v) => out.set(st, v); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
   }
   sql::SqlResult::Ok(out)

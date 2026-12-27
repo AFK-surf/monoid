@@ -861,6 +861,9 @@ fn replay_pending_hub_inbox_actions(
       ) {
         io_eprintln(w, "hub inbox action replay cleanup failed: " + e)
         left_pending = true
+      } else {
+        // (the wait its chat stood by goes on: no turn began)
+        goes_on_later(db, owner, act.session_key)
       }
       continue
     }

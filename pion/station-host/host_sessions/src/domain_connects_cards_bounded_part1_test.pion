@@ -138,18 +138,18 @@ test "domain(close-and-closed-card-bounded): 5000-row SQLite VM/fullscan step bo
   debug_assert(fs_cc == 0 && vm_cc <= 120, "CLOSED_CARD_AFTER_SQL bounded across 5000 entries: fs=" + fs_cc.to_string() + " vm=" + vm_cc.to_string())
 
   // closed_card_in_db returns full (n, card, viewer) tuple for closed post 1 and None for unclosed post 2,
-  // and resolve_slack_card_ended_reason routes through closed_card_in_db ("closed" vs "withdrawn").
+  // and resolve_card_ended_reason_with_ts routes through closed_card_in_db ("closed" vs "withdrawn").
   match closed_card_in_db(db, 1L, 1L) {
     Ok(Some((n, c, viewer))) => debug_assert(n == 1L && c == card && viewer == "person", "closed_card_in_db tuple")
     _ => panic("expected Some closed card")
   }
-  debug_assert(resolve_slack_card_ended_reason(db, 1L, 1L, "a") == Some(("closed", "")), "slack ended reason closed via closed_card_in_db")
-  debug_assert(resolve_slack_card_ended_reason(db, 1L, 1L, "person") == Some(("withdrawn", "")), "slack ended reason withdrawn via closed_card_in_db")
+  debug_assert(resolve_card_ended_reason_with_ts(db, 1L, 1L, "a") == Some(("closed", "", "")), "slack ended reason closed via closed_card_in_db")
+  debug_assert(resolve_card_ended_reason_with_ts(db, 1L, 1L, "person") == Some(("withdrawn", "", "")), "slack ended reason withdrawn via closed_card_in_db")
   match closed_card_in_db(db, 1L, 2L) {
     Ok(None) => ()
     _ => panic("expected None for unclosed post 2")
   }
-  debug_assert(resolve_slack_card_ended_reason(db, 1L, 2L, "a").is_none(), "unclosed post returns None")
+  debug_assert(resolve_card_ended_reason_with_ts(db, 1L, 2L, "a").is_none(), "unclosed post returns None")
 
   // All 6 after-card cases for closed_card_in_db.
   let cases : Array[(String, String, Option[String], Option[String], Bool)] = [

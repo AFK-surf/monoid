@@ -5,7 +5,7 @@ import "adb_proto"
 import "base_codec"
 import "grant_proto"
 import "host_runtime"
-import "sqlite_ffi"
+import "sql_db"
 import "station_ops"
 import "station_sys"
 
@@ -25,23 +25,14 @@ fn pnt_setup_store(tag : String) -> (DevicesStore, String) {
 
 fn pnt_seed_session(store : DevicesStore, session : String, ws : String, tid : Int64, title : String, archived_at : Option[Int64] = None) -> Unit {
   debug_assert(devices_seed_session(store, session, "/tmp/" + session, Some(ws), archived_at).is_ok(), "seed session")
-  let s1 = match store.db.prepare("INSERT OR REPLACE INTO threads(id, surface, channel, thread_ts, title) VALUES (?1, 'chat', 'CHAT', ?2, ?3)") {
-    Ok(s) => s
-    Err(e) => panic(sql_err(e))
-  }
-  let _ = s1.bind_int64(1, tid)
-  let _ = s1.bind_text(2, tid.to_string() + ".0")
-  let _ = s1.bind_text(3, title)
-  debug_assert(s1.step() == sqlite_ffi::SQLITE_DONE, "insert thread")
-  let _ = s1.finalize()
-  let s2 = match store.db.prepare("INSERT OR REPLACE INTO thread_sessions(session, thread, left_at) VALUES (?1, ?2, NULL)") {
-    Ok(s) => s
-    Err(e) => panic(sql_err(e))
-  }
-  let _ = s2.bind_text(1, session)
-  let _ = s2.bind_int64(2, tid)
-  debug_assert(s2.step() == sqlite_ffi::SQLITE_DONE, "insert thread_sessions")
-  let _ = s2.finalize()
+  debug_assert(store.db.run(
+    "INSERT OR REPLACE INTO threads(id, surface, channel, thread_ts, title) VALUES (?1, 'chat', 'CHAT', ?2, ?3)",
+    [sql_db::int64_to_json(tid), base_codec::json_str(tid.to_string() + ".0"), base_codec::json_str(title)],
+  ).is_ok(), "insert thread")
+  debug_assert(store.db.run(
+    "INSERT OR REPLACE INTO thread_sessions(session, thread, left_at) VALUES (?1, ?2, NULL)",
+    [base_codec::json_str(session), sql_db::int64_to_json(tid)],
+  ).is_ok(), "insert thread_sessions")
 }
 
 fn pnt_make_req(id : String, session : String, owner : String, at_secs : Int64) -> grant_proto::PhoneRequestRecord {

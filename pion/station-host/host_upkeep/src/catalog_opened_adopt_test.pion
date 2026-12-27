@@ -170,7 +170,8 @@ test "hotfix6: alternating P/Q compressed priors across full 2048 cache open eac
   debug_assert(live_ok(snap.get("b:s:" + broken_h)) == Some(new_locator), "snap adopted broken prior")
   debug_assert(live_ok(snap.get("b:s:" + prev_h)) == Some(new_locator), "snap adopted previous prior")
 
-  // 2) Real `live_commit_pass` under write lock with prioritized seed replay slot active opens P and Q once each.
+  // 2) Cold live_commit_pass defers with 0 locked Range GETs; unlocked precheck with prioritized seed
+  //    replay slot opens P and Q once each, then live_commit_pass commits with 0 locked Range GETs.
   let empty_seed = lpu_open(plain_level.client)
   empty_seed.opened_limit = CATALOG_WARM_OPENED_MAX
   let _ = coc_fill_synthetic(empty_seed, 90000, CATALOG_WARM_OPENED_MAX)
@@ -179,10 +180,30 @@ test "hotfix6: alternating P/Q compressed priors across full 2048 cache open eac
   plan_cat.opened_tick = 0L
   let pw = LivePrewrite::{
     snap: Some(empty_seed), leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
+    adopt_present: Map::new(), adopt_broken: Map::new(),
     all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
+    stale_read_err: None,
   }
   let plan = coa_empty_plan(plan_cat, view, rig.target)
   let h_commit = w8b_make_head(2L, Map::new(), [])
+  locked_p_gets = 0
+  locked_q_gets = 0
+  let deferred_out = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, h_commit, false, Map::new(), Map::new(), false, fn(_) {},
+      fn() { Ok(plan_cat) }, plan, stager, carry, Map::new(), fn(f) { f() }, prewrite=Some(pw))
+  }, op="hf6_pq_alt_defer"))
+  match deferred_out { Retry(false) => (); _ => panic("expected Retry(false) for cold uncached priors under lock") }
+  debug_assert(locked_p_gets == 0 && locked_q_gets == 0,
+    "cold live_commit_pass must issue 0 locked Range GETs, got P=" + locked_p_gets.to_string() + " Q=" + locked_q_gets.to_string())
+  plan_cat.seed_packs(empty_seed, prioritize=true)
+  unlocked_p_gets = 0
+  unlocked_q_gets = 0
+  let pw_inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
+  let _ = live_ok(live_precheck_adopt_small_priors(plan_cat, pw_inv, stager.bundles, false, prev_set,
+    verified_present=Some(pw.adopt_present), verified_broken=Some(pw.adopt_broken)))
+  debug_assert(unlocked_p_gets == 1 && unlocked_q_gets == 1,
+    "prioritized seed replay slot must open P and Q once each, got P=" + unlocked_p_gets.to_string() +
+    " Q=" + unlocked_q_gets.to_string())
   locked_p_gets = 0
   locked_q_gets = 0
   let outcome = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
@@ -190,8 +211,8 @@ test "hotfix6: alternating P/Q compressed priors across full 2048 cache open eac
       fn() { Ok(plan_cat) }, plan, stager, carry, Map::new(), fn(f) { f() }, prewrite=Some(pw))
   }, op="hf6_pq_alt"))
   match outcome { Committed(_) => (); _ => panic("expected Committed outcome") }
-  debug_assert(locked_p_gets == 1 && locked_q_gets == 1,
-    "locked alternating P/Q must open each pack once, got P=" + locked_p_gets.to_string() +
+  debug_assert(locked_p_gets == 0 && locked_q_gets == 0,
+    "live_commit_pass after unlocked precheck must issue 0 locked Range GETs, got P=" + locked_p_gets.to_string() +
     " Q=" + locked_q_gets.to_string())
   let after = lpu_open(plain_level.client)
   debug_assert(live_ok(after.get("b:s:" + broken_h)) == Some(new_locator), "committed broken prior adopted")
@@ -268,29 +289,29 @@ test "hotfix6: transient 503 on prior open_pack propagates error and preserves h
     Ok(_) => panic("transient 503 must propagate from unlocked live_precheck_adopt_small_priors")
   }
 
-  // 2) Locked `live_commit_pass` propagates 503 and preserves healthy pack P completely untouched.
+  // 2) Cold locked `live_commit_pass` defers without opening pack P and preserves it untouched.
   let c2 = lpu_open(level.client)
   let v2 = live_ok(LiveView::new(level.client, "w1", ORIGIN, c2))
-  let r2 = with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+  let r2 = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(level, h_commit, false, Map::new(), Map::new(), false, fn(_) {},
       fn() { Ok(c2) }, coa_empty_plan(c2, v2, rig.target), stager, carry, Map::new(), fn(f) { f() })
-  }, op="hf6_503_fail")
-  match r2 {
-    Err(e) => debug_assert(e.contains("S3 503:"), "expected S3 503 in locked commit, got " + e)
-    Ok(_) => panic("transient 503 must propagate from locked live_commit_pass")
-  }
+  }, op="hf6_503_defer"))
+  match r2 { Retry(false) => (); _ => panic("expected Retry(false) for cold uncached prior under lock") }
   let mid = lpu_open(plain_level.client)
   debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(pack_p_path), "healthy pack P object must stay in S3")
   debug_assert(!mid.previous.contains(pack_p_path), "healthy pack P must not be retired")
-  for s in p_stored { debug_assert(live_ok(mid.get("b:s:" + s)) == Some(p_loc), "healthy P locator untouched after 503") }
+  for s in p_stored { debug_assert(live_ok(mid.get("b:s:" + s)) == Some(p_loc), "healthy P locator untouched after defer") }
 
-  // 3) Once 503 clears, locked commit succeeds, keeping healthy P intact and adopting only the 404 prior.
+  // 3) Once 503 clears, unlocked precheck populates adopt results and locked commit succeeds with 0 Range GETs.
   fail_503 = false
   let c3 = lpu_open(level.client)
   let v3 = live_ok(LiveView::new(level.client, "w1", ORIGIN, c3))
+  let pw3 = live_empty_prewrite()
+  let _ = live_ok(live_precheck_adopt_small_priors(c3, LiveInventory::{ present: Map::new(), broken: Map::new() }, stager.bundles, false, Map::new(),
+    verified_present=Some(pw3.adopt_present), verified_broken=Some(pw3.adopt_broken)))
   let r3 = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(level, h_commit, false, Map::new(), Map::new(), false, fn(_) {},
-      fn() { Ok(c3) }, coa_empty_plan(c3, v3, rig.target), stager, carry, Map::new(), fn(f) { f() })
+      fn() { Ok(c3) }, coa_empty_plan(c3, v3, rig.target), stager, carry, Map::new(), fn(f) { f() }, prewrite=Some(pw3))
   }, op="hf6_503_recover"))
   match r3 { Committed(_) => (); _ => panic("expected Committed after 503 recovers") }
   let after = lpu_open(plain_level.client)

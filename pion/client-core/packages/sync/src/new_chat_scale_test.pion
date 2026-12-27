@@ -173,9 +173,16 @@ fn ns_page(core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : protocol:
   (us, reads, parsed, runs)
 }
 
-/// One page made: its time, its whole overview reads, its cut ones (`store::STATION_MODEL_OVERVIEW_SQL`), the
+/// One page made: its time, its whole overview reads, its cut ones (`STATION_MODEL_OVERVIEW[_BATCH]_SQL`), the
 /// overviews parsed whole, the model lists made, and the text read cut.
 fn ns_page_all(core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : protocol::Topic, expect_pool : Int = 13) -> (Int64, Int, Int, Int, Int, Int) {
+  let (us, full, _, _, slice_batch, slice_one, parsed, runs, bytes) = ns_page_counts(core, dbs, topic, expect_pool=expect_pool)
+  let slim = slice_batch + slice_one
+  (us, full + slim, slim, parsed, runs, bytes)
+}
+
+/// Detailed SQL counters for one `subscribe:newChat` evaluation: `(us, full, head_batch, head_one, slice_batch, slice_one, overviews_read, models_runs, slim_bytes)`.
+fn ns_page_counts(core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : protocol::Topic, expect_pool : Int = 13) -> (Int64, Int, Int, Int, Int, Int, Int, Int, Int) {
   let start = dbs.ran.length()
   let parsed = core.overview_cache.overviews_read
   let runs = core.choose.models_runs
@@ -186,9 +193,13 @@ fn ns_page_all(core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : proto
   ch_must(present::cj_true(page, "autoStation") && ch_s(page, "presetModel") == "true", "the bound page: " + ch_s(page, "autoStation"))
   ch_must(ch_s(page, "autoPoolCount") == expect_pool.to_string(), "every station in the pool: " + ch_s(page, "autoPoolCount"))
   ch_must(ch_text(page, ["model", "model"]) == "gpt-6-sol", "its model: " + base_codec::json_stringify(ch_at(page, ["model"])))
+  let end = dbs.ran.length()
   let full = overview_reads(dbs, start)
-  let slim = pcs_asked(dbs, start, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL)
-  (us, full + slim, slim, core.overview_cache.overviews_read - parsed, core.choose.models_runs - runs, core.overview_cache.model_slim_bytes - slim_bytes)
+  let head_batch = pcs_asked(dbs, start, end, store::STATION_MODEL_HEAD_BATCH_SQL)
+  let head_one = pcs_asked(dbs, start, end, store::STATION_MODEL_HEAD_ONE_SQL)
+  let slice_batch = pcs_asked(dbs, start, end, store::STATION_MODEL_OVERVIEW_BATCH_SQL)
+  let slice_one = pcs_asked(dbs, start, end, store::STATION_MODEL_OVERVIEW_SQL)
+  (us, full, head_batch, head_one, slice_batch, slice_one, core.overview_cache.overviews_read - parsed, core.choose.models_runs - runs, core.overview_cache.model_slim_bytes - slim_bytes)
 }
 
 fn ns_ms(xs : Array[Int64], q : Int) -> String {
@@ -226,9 +237,9 @@ test "newchat scale: thirteen stations bound to a model, cold, asked again, and 
   let warm_sse = ns_measure("warm-sse", rounds, core, dbs, topic, fn(_r : Int) -> Unit { ns_cold(core, db_caches=false) })
   ch_must(warm_sse.0 == 0 && warm_sse.1 == 0 && warm_sse.2 == 1, "warm-sse reads no station and makes 1 model list: " + warm_sse.0.to_string() + "/" + warm_sse.1.to_string() + "/" + warm_sse.2.to_string())
   let warm_page = ce_page(core, topic)
-  // (no stream holding it, as at a start: each station's row read cut to the model's fields, none parsed whole)
+  // (no stream holding it, as at a start: batch-read cut to the model's fields, none parsed whole)
   let cold = ns_measure("cold", rounds, core, dbs, topic, fn(_r : Int) -> Unit { ns_true_cold(core) })
-  ch_must(cold.0 == 13 && cold.1 == 0 && cold.2 == 1, "cold reads all 13 stations cut, parses none whole and makes 1 model list: " + cold.0.to_string() + "/" + cold.1.to_string() + "/" + cold.2.to_string())
+  ch_must(cold.0 == 1 && cold.1 == 0 && cold.2 == 1, "cold batch-reads all 13 stations cut in 1 query, parses none whole and makes 1 model list: " + cold.0.to_string() + "/" + cold.1.to_string() + "/" + cold.2.to_string())
   ch_must(present::cj_eq(ce_page(core, topic), warm_page), "the same page cold as of the streams")
   let warm = ns_measure("warm", rounds, core, dbs, topic, fn(_r : Int) -> Unit { () })
   ch_must(warm.0 == 0 && warm.1 == 0 && warm.2 == 0, "warm must do 0 station reads, 0 overviews_read, 0 models_runs: " + warm.0.to_string() + "/" + warm.1.to_string() + "/" + warm.2.to_string())
@@ -248,6 +259,15 @@ test "newchat scale: thirteen stations bound to a model, cold, asked again, and 
   core.invalidate_overview_cache(pcs_address(7))
   let (_, one_reads, one_slim, one_parsed, one_runs, _) = ns_page_all(core, dbs, topic)
   ch_must(one_reads == 1 && one_slim == 1 && one_parsed == 0 && one_runs == 0, "one station let go of, no stream: 1 cut read: " + one_reads.to_string() + "/" + one_slim.to_string() + "/" + one_parsed.to_string() + "/" + one_runs.to_string())
+  // After deferred backfill flushes station_model_head, a cold open hits the kept head table in 1 batch query (0 slice/full SQL).
+  core.flush_all_md_stores()
+  let _ = core.db.flush_soon()
+  let cold_kept = ns_measure("cold-kept", rounds, core, dbs, topic, fn(_r : Int) -> Unit { ns_true_cold(core) })
+  ch_must(cold_kept.0 == 0 && cold_kept.1 == 0 && cold_kept.2 == 1, "cold-kept hits station_model_head with 0 cut/full SQL and makes 1 model list: " + cold_kept.0.to_string() + "/" + cold_kept.1.to_string() + "/" + cold_kept.2.to_string())
+  ns_true_cold(core)
+  let (_, c_full, c_hb, c_ho, c_sb, c_so, c_ov, c_runs, _) = ns_page_counts(core, dbs, topic)
+  ch_must(c_full == 0 && c_hb == 1 && c_ho == 0 && c_sb == 0 && c_so == 0 && c_ov == 0 && c_runs == 1, "cold-kept exact 4-SQL counts: " + c_hb.to_string() + "/" + c_ho.to_string() + "/" + c_sb.to_string() + "/" + c_so.to_string())
+  ch_must(present::cj_eq(ce_page(core, topic), moved_page), "the same page cold-kept as of the streams")
   dbs.dispose()
 }
 
@@ -269,10 +289,12 @@ test "newchat: a station is decided once a page whether it runs the bound model,
   dbs.dispose()
 }
 
-/// The overview reads asked from `start` on, whole or cut (`store::STATION_MODEL_OVERVIEW_SQL`).
+/// The `station`-table overview reads asked from `start` on, whole or cut (`STATION_MODEL_OVERVIEW[_BATCH]_SQL`).
 fn ns_station_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
+  let end = dbs.ran.length()
   overview_reads(dbs, start) +
-  pcs_asked(dbs, start, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL)
+  pcs_asked(dbs, start, end, store::STATION_MODEL_OVERVIEW_SQL) +
+  pcs_asked(dbs, start, end, store::STATION_MODEL_OVERVIEW_BATCH_SQL)
 }
 
 fn ns_profile_by_id(ov : base_codec::Json, id : String) -> base_codec::Json {

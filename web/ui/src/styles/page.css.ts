@@ -6,7 +6,7 @@ import { litOver } from "./lit.ts";
 
 export const iconBtn = style({
   display: "inline-grid", placeItems: "center", width: "32px", height: "32px", padding: "0", border: "0",
-  borderRadius: `calc(12px * ${vars.cornerScale})`, background: "transparent", color: vars.muted, cursor: "pointer",
+  borderRadius: `calc(12px * ${vars.cornerScale})`, background: "transparent", color: vars.muted, cursor: "default", // own corner: existing iconBtn radius
   flex: "none", transition: `background ${vars.dur} ${vars.easeOut}, color ${vars.dur} ${vars.easeOut}`,
   cornerShape: vars.cornerShape,
   selectors: {

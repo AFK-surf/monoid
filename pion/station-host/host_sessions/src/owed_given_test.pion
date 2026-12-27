@@ -1,0 +1,264 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+// What a turn's agent was given, not noted before the station stopped on a locked store: the next one notes it, and
+// gives it to no turn again.
+
+// Where the turn stands as the station stops.
+let OG_STANDS : Array[String] = ["over before the stop", "over in the stop", "cut by the stop", "going on"]
+
+// The station of `WS_KEY` stops with its store locked, turn "t" standing as `stands`: what it hands on, as the next reads it.
+// `of`: its engine, with what it was handed.
+fn og_stop(dir : String, db : sql_db::Db, owner : TurnOwner, stands : String, of~ : Option[SessionEngine] = None) -> Array[base_codec::Json] {
+  let engine = match of { Some(e) => e; None => r2_test_engine(dir, owner.events) }
+  if stands == OG_STANDS[0] { ea_end(engine, db, owner, dir) }
+  if stands == OG_STANDS[1] { debug_assert(owner.box.send(Request::Ended(WS_KEY, "t", None, TurnFailKind::Other)), "told") }
+  if stands == OG_STANDS[3] {
+    let slot = osr_make_warm(WS_KEY, "t")
+    owner.warm.set(WS_KEY, slot)
+    let _ = slot.joined.send(false)
+  }
+  let (left, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
+  debug_assert(left.contains(WS_KEY) == (stands == OG_STANDS[3]), stands + ": left running or not")
+  let handed = engine.owed.hand_on()
+  engine.close()
+  match base_codec::json_parse(base_codec::json_stringify(base_codec::json_arr(handed))) { Ok(Arr(xs)) => xs; _ => panic("handed on") }
+}
+
+test "owed given: a message given as the store was locked till the station was gone is given to no turn again" (w : World) {
+  station_sys::set_world(w)
+  for letter in [false, true] {
+    for stands in OG_STANDS {
+      let dir = fo_temp("given")
+      let db = hr_open_db(dir)
+      debug_assert(db.set_busy_timeout_ms(0).is_ok())
+      dreg_seed_base(db, WS_KEY, "t")
+      dreg_insert_incoming(db, WS_KEY, letter, 100, "the words", 2010L)
+      let owner = wt_test_owner(dir)
+      let batch = match pending_batches(db, owner.notices) { Ok(bs) => bs[0]; Err(e) => panic(e.message) }
+      let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), opening: true, pending: Some(PendingInput::{ ..no_input(), deliveries: batch.deliveries, notices_upto: 7L }) }
+      owner.active.set(WS_KEY, run)
+      let next = wt_test_owner(dir)
+      let after = r2_test_engine(dir, next.events)
+      next.failover.owed = after.owed
+      let look = fn(at : Int64) -> Array[String] {
+        let started : Array[String] = []
+        let _ = pt_deliver(w, db, next, WS_KEY, [], started, at)
+        started
+      }
+      owe_locked(db, fn() -> Unit {
+        debug_assert(handle_turn_written(db, owner, WS_KEY, "t", 2100L).is_err(), "refused")
+        note_owed_turn_ack(owner, WS_KEY, "t", OwedAckKind::Written, 2100L, 2100L)
+        let handed = og_stop(dir, db, owner, stands)
+        debug_assert(handed.length() == 1, stands + ": one of the turn: " + handed.length().to_string())
+        after.owed.take_up(handed)
+        debug_assert(after.owed.by.length() == (if stands == OG_STANDS[3] { 0 } else { 1 }), stands + ": its end too, if it is over")
+        settle_owed_ends(None, after, db, next, 4000L, all=true)
+        debug_assert(after.owed.given.length() == 1 && after.owed.delay(4000L) == OWED_END_FIRST_MS, stands + ": locked still, tried again")
+        debug_assert(look(4010L).length() == 0, stands + ": no turn has it meanwhile")
+        debug_assert(match pending_batches(db, next.notices, given=after.owed.given_refs()) { Ok(bs) => bs.length() == 0; Err(e) => panic(e.message) }, stands + ": in no batch")
+      })
+      debug_assert(dreg_stamp_of(db, WS_KEY, letter, "the words") == -1L, "the store was locked")
+      // (the look at the inbox itself notes it, before what was said since begins a turn)
+      dreg_insert_incoming(db, WS_KEY, false, 200, "said since", 4100L)
+      let started = look(4200L)
+      debug_assert(started.length() == 1 && started[0].contains("said since") && !started[0].contains("the words"), stands + ": " + started.join("|"))
+      debug_assert(dreg_stamp_of(db, WS_KEY, letter, "the words") > 0L && after.owed.given.length() == 0, stands + ": noted")
+      debug_assert(next.notices.pending.length() == 0, "no notice of the next station's is taken for one of these")
+      after.close()
+      ws_close(dir, db)
+    }
+  }
+}
+
+// Turn "t" going on as its store is locked, one message written to its process and not kept: what is handed on.
+fn og_unread(w : World) -> (String, sql_db::Db, Array[base_codec::Json]) {
+  let (dir, db, owner, _) = ws_written(w, "given-unread", told=false)
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  let handed : Array[base_codec::Json] = []
+  owe_locked(db, fn() -> Unit {
+    debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L).is_err(), "refused")
+    note_owed_steer_receipt(owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L, 2100L)
+    for j in og_stop(dir, db, owner, OG_STANDS[3]) { handed.push(j) }
+  })
+  debug_assert(ws_rows(db) == 0L && handed.length() == 1, "not kept, handed on")
+  (dir, db, handed)
+}
+
+test "owed given: what a running agent has yet to read is in flight in its turn on the next station, locked still or not" (w : World) {
+  station_sys::set_world(w)
+  for locked in [false, true] {
+    let (dir, db, handed) = og_unread(w)
+    let followed : Array[(SessionEngine, TurnOwner, Running)] = []
+    let start = fn() -> Unit { followed.push(og_follow(dir, db, handed)) }
+    if locked { owe_locked(db, start) } else { start() }
+    let (engine, next, run) = followed[0]
+    debug_assert(engine.owed.given.length() == (if locked { 1 } else { 0 }) && ws_rows(db) == (if locked { 0L } else { 1L }), "kept once the store takes it")
+    debug_assert(wm_named(wm_taken(run)) && run.queue.written.length() == 1, "its runner told to wait for the read, by its name")
+    settle_owed_ends(None, engine, db, next, 9000L)
+    debug_assert(engine.owed.given.length() == 0 && ws_rows(db) == 1L && next.inbox_changed == true, "kept")
+    debug_assert(pt_deliver(w, db, next, WS_KEY, [], [], 9100L).is_ok() && wm_taken(run) == "", "never written a second time")
+    debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, BatchReceipt::Echo, 9200L).is_ok(), "read")
+    debug_assert(dreg_stamp_of(db, WS_KEY, false, "unread words") > 0L && ws_rows(db) == 0L, "delivered as it is read, no row left behind")
+    engine.close()
+    ws_close(dir, db)
+  }
+}
+
+test "owed given: what a turn over by now had yet to read is not kept for its process" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, handed) = og_unread(w)
+  let next = wt_test_owner(dir)
+  next.failover.owed.take_up(handed)
+  jno_must_run(db, "UPDATE turns SET ended_at=3500,outcome='completed' WHERE id='t'", [])
+  debug_assert(settle_owed_given(db, next, next.failover.owed, 4000L) && ws_rows(db) == 0L, "no row nothing would let go of")
+  let started : Array[String] = []
+  debug_assert(pt_deliver(w, db, next, WS_KEY, [], started, 4100L).is_ok() && started.length() == 1 && started[0].contains("unread words"), "given again")
+  ws_close(dir, db)
+}
+
+test "owed given: a chat still owed a note is given nothing, whatever waits for it, however soon the store is free" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = ws_written(w, "given-choice")
+  owner.active_drop(WS_KEY)
+  let key = base_codec::json_str(WS_KEY)
+  jno_must_run(db, "DELETE FROM written_steers", [])
+  jno_must_run(db, "INSERT INTO card_choices(thread,n,session,viewer,option,at) VALUES(1,1,?1,'lin@example.com','Left',2010)", [key])
+  jno_must_run(db, "INSERT INTO widget_states(session,path,state,model,updated_at) VALUES(?1,'/w/a.mbui','{}','picked blue',1)", [key])
+  debug_assert(station_store::set_moved_note(db, WS_KEY, "<chat-moved>moved note</chat-moved>").is_ok())
+  let choice : Map[String, base_codec::Json] = Map::new()
+  choice.set("thread", base_codec::json_int(1))
+  choice.set("n", base_codec::json_int(1))
+  let owed = owner.failover.owed
+  owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at: 2200L, unread: no_input(), given: PendingInput::{ ..no_input(), choices: [choice], widgets: [("/w/a.mbui", "picked blue")], moved: true } })
+  let started : Array[String] = []
+  // (refused as the look begins, the store free by the time the look goes on)
+  let other = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("open") }
+  debug_assert(db.set_busy_timeout_ms(0).is_ok() && other.exec("BEGIN IMMEDIATE").is_ok(), "locked")
+  let freed = [false]
+  db.set_query_observer(Some(fn(sql : String, _ : Array[base_codec::Json], _ : Int, _ : Int) {
+    if !freed[0] && sql.contains("FROM deliveries d JOIN sessions s") { freed[0] = true; debug_assert(other.exec("ROLLBACK").is_ok(), "let go") }
+  }))
+  let _ = pt_deliver(w, db, owner, WS_KEY, [], started, 4000L)
+  db.set_query_observer(None)
+  debug_assert(freed[0] && started.length() == 0 && owed.owes_given(WS_KEY), "passed over: " + started.join("|"))
+  let _ = other.close()
+  let tries = owed.given_tries
+  debug_assert(tries == 1, "one try")
+  owe_locked(db, fn() -> Unit { debug_assert(!settle_owed_given(db, owner, owed, owed.given_due - 1L) && owed.given_tries == tries, "asked before it is due, no try") })
+  debug_assert(pt_deliver(w, db, owner, WS_KEY, [], started, 4100L).is_ok() && started.length() == 1, "then a turn begins")
+  for told in ["Left", "picked blue", "moved note"] { debug_assert(!started[0].contains(told), told + " again: " + started[0]) }
+  debug_assert(started[0].contains("unread words"), "with what still waits")
+  ws_close(dir, db)
+}
+
+test "owed given: a note refused for good is let go of, and nothing owed is handed on as nothing" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, run) = ws_written(w, "given-refused")
+  let owed = owner.failover.owed
+  owed.owe_given(given_unnoted(owner, WS_KEY, run, 2200L))
+  debug_assert(owed.hand_on().length() == 0, "nothing of a turn whose acks are not owed")
+  let pending = run.queue.written[0].pending
+  owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at: 2200L, given: pending, unread: no_input() })
+  ea_unnoted(db, false, fn() -> Unit { debug_assert(settle_owed_given(db, owner, owed, 4000L), "not tried for ever") })
+  debug_assert(owed.given.length() == 0 && owed.delay(4000L) == -1L && dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, "let go of")
+  ws_close(dir, db)
+}
+
+// The station after, following turn "t" on the process left (as the actor starts: what is handed on taken up and tried,
+// then the turn followed).
+fn og_follow(dir : String, db : sql_db::Db, handed : Array[base_codec::Json]) -> (SessionEngine, TurnOwner, Running) {
+  let next = wt_test_owner(dir)
+  let engine = r2_test_engine(dir, next.events)
+  next.failover.owed = engine.owed
+  let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
+  engine.owed.take_up(handed)
+  settle_owed_ends(None, engine, db, next, 4000L, all=true)
+  let _ = unread_taken_up(db, next.notices, WS_KEY, run, wm_log, owed=Some(engine.owed))
+  next.active.set(WS_KEY, run)
+  (engine, next, run)
+}
+
+test "owed given: what is read on a second station that stops locked too is given to no turn of the third" (w : World) {
+  station_sys::set_world(w)
+  for stands in OG_STANDS {
+    let (dir, db, handed) = og_unread(w)
+    let again : Array[base_codec::Json] = []
+    dreg_insert_incoming(db, WS_KEY, false, 200, "said since", 3900L)
+    owe_locked(db, fn() -> Unit {
+      let (engine, next, _) = og_follow(dir, db, handed)
+      debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, BatchReceipt::Through, 4100L).is_err(), "refused")
+      note_owed_steer_receipt(next, WS_KEY, "t", 1, BatchReceipt::Through, 4100L, 4100L)
+      debug_assert(pt_deliver(w, db, next, WS_KEY, [], [], 4200L).is_ok(), "looked at")
+      for j in og_stop(dir, db, next, stands, of=Some(engine)) { again.push(j) }
+    })
+    debug_assert(dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L && ws_rows(db) == 0L, stands + ": nothing noted by either")
+    if stands == OG_STANDS[3] { jno_must_run(db, "UPDATE turns SET ended_at=4500,outcome='completed' WHERE id='t'", []) }
+    let last = wt_test_owner(dir)
+    let engine = r2_test_engine(dir, last.events)
+    last.failover.owed = engine.owed
+    engine.owed.take_up(again)
+    settle_owed_ends(None, engine, db, last, 5000L, all=true)
+    debug_assert(engine.owed.given.length() == 0 && ws_rows(db) == 0L && dreg_stamp_of(db, WS_KEY, false, "unread words") > 0L, stands + ": noted")
+    let started : Array[String] = []
+    debug_assert(pt_deliver(w, db, last, WS_KEY, [], started, 5100L).is_ok() && started.length() == 1, stands + ": a turn begins")
+    debug_assert(started[0].contains("said since") && !started[0].contains("unread words"), stands + ": " + started[0])
+    engine.close()
+    ws_close(dir, db)
+  }
+}
+
+test "owed given: what is owed of one turn twice is owed together, each thing once, and what was read since is unread no more" {
+  let mark = fn(n : Int, letter : Bool) -> InputMark { InputMark::{ thread: base_codec::json_int(1), n: base_codec::json_int(n), letter } }
+  let choice : Map[String, base_codec::Json] = Map::new()
+  choice.set("thread", base_codec::json_int(1))
+  choice.set("n", base_codec::json_int(3))
+  let owed = OwedEnds::new()
+  let owe = fn(at : Int64, given : PendingInput, unread : PendingInput) -> Unit { owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at, given, unread }) }
+  owe(3000L, PendingInput::{ ..no_input(), widgets: [("/w/a", "x")], moved: true }, PendingInput::{ ..no_input(), deliveries: [mark(1, false), mark(2, false)], choices: [choice] })
+  owe(2000L, PendingInput::{ ..no_input(), deliveries: [mark(1, false), mark(1, true)], choices: [choice], widgets: [("/w/a", "x"), ("/w/a", "y")] }, PendingInput::{ ..no_input(), deliveries: [mark(2, false)] })
+  // (what was read is not made unread by a later word)
+  owe(2500L, no_input(), PendingInput::{ ..no_input(), deliveries: [mark(1, false)] })
+  let g = owed.given["t"]
+  debug_assert(owed.given.length() == 1 && g.at == 3000L && g.given.moved, "one, at the latest")
+  debug_assert(g.given.deliveries.length() == 2 && g.given.choices.length() == 1 && g.given.widgets.length() == 2, "given")
+  debug_assert(g.unread.deliveries.length() == 1 && base_codec::json_stringify(g.unread.deliveries[0].n) == "2" && g.unread.choices.length() == 0, "unread")
+}
+
+test "owed given: what the store kept as unread before it was shut again is in flight once, its runner told once" (w : World) {
+  station_sys::set_world(w)
+  for named in [true, false] {
+    let (dir, db, handed) = og_unread(w)
+    if !named { jno_must_run(db, "DELETE FROM written_ids", []) }
+    let owed = OwedEnds::new()
+    owed.take_up(handed)
+    debug_assert(written_steers_keep(db, WS_KEY, "t", owed.given["t"].unread).is_ok() && ws_rows(db) == 1L, "the first half made")
+    let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
+    let _ = unread_taken_up(db, InboxNotices::new(), WS_KEY, run, wm_log, owed=Some(owed))
+    debug_assert(match taken_of(wm_taken(run)) { Some(ts) => ts.length() == 1; None => false }, "told of one write")
+    debug_assert(run.queue.written.length() == 1 && run.queue.written[0].pending.deliveries.length() == 1, "in flight once")
+    ws_close(dir, db)
+  }
+}
+
+test "owed given: what a turn whose end is owed had yet to read is not kept for its process" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, handed) = og_unread(w)
+  let next = wt_test_owner(dir)
+  let engine = r2_test_engine(dir, next.events)
+  next.failover.owed = engine.owed
+  engine.owed.take_up(handed)
+  // (it ended here, the store locked still)
+  engine.owed.owe_quiet(WS_KEY, "t", "completed", base_codec::json_null(), 3500L)
+  debug_assert(engine.owed.by.length() == 1 && engine.owed.unread_of("t").length() == 1, "both owed")
+  settle_owed_ends(None, engine, db, next, 4000L, all=true)
+  debug_assert(engine.owed.by.length() == 0 && engine.owed.given.length() == 0 && ws_rows(db) == 0L, "no row nothing would let go of")
+  let started : Array[String] = []
+  debug_assert(pt_deliver(w, db, next, WS_KEY, [], started, 4100L).is_ok() && started.length() == 1 && started[0].contains("unread words"), "given again")
+  engine.close()
+  ws_close(dir, db)
+}

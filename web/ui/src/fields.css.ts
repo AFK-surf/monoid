@@ -13,7 +13,7 @@ export const input = style({
 export const choices = style({ display: "grid", gap: "6px", margin: 0, padding: 0, border: 0, minWidth: 0 });
 export const choice = style({
   display: "flex", alignItems: "flex-start", gap: "10px", padding: "10px 12px", borderRadius: vars.rCard,
-  border: `1px solid ${vars.line}`, background: vars.canvas, cursor: "pointer", textAlign: "left",
+  border: `1px solid ${vars.line}`, background: vars.canvas, cursor: "default", textAlign: "left",
   selectors: {
     "&:hover": { background: vars.hover },
     "&:has(input:checked)": { borderColor: vars.accent, background: vars.accentBg },

@@ -745,11 +745,11 @@ test "left: a turn cut off goes on without what was said since while the store d
     clock.advance(1000L)
     rk_said_since(db, clock)
     jno_must_run(db, "CREATE TRIGGER ln_full BEFORE UPDATE ON deliveries WHEN OLD.delivered_at<0 BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
-    let (alone, none) = auto_resume_prompt_for(db, owner, "s1")
+    let (alone, none) = match auto_resume_prompt_for(db, owner, "s1") { Some(p) => p; None => panic("not now") }
     debug_assert(none is None && !alone.contains("add this too") && !alone.contains("the first ask"), "not given back: neither goes: " + alone)
     jno_must_run(db, "DROP TRIGGER ln_full", [])
     debug_assert(waiting_delay_ms(owner, clock.now_mono()) == LOOK_AGAIN_FIRST_MS, "looked at again")
-    let (both, given) = auto_resume_prompt_for(db, owner, "s1")
+    let (both, given) = match auto_resume_prompt_for(db, owner, "s1") { Some(p) => p; None => panic("not now") }
     debug_assert(given is Some(_) && both.contains("the first ask") && both.contains("add this too"), "given back: both go: " + both)
   })
 }

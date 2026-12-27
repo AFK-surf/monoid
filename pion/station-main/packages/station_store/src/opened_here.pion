@@ -1,0 +1,36 @@
+// The rows of `opened_chats` of a chat, once it is on this station. As chats and their leaders move, a station gathers
+// several of one chat: its own (`child_station` ''), which goes with it from station to station and is changed where the chat
+// is, and those a leader kept of it here while it was elsewhere. Of a chat that is here only its own says who leads it.
+import "base_codec"
+import "job_runs"
+import "sql_db"
+
+let IS_HERE : String = " s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)"
+
+// Chat `child` is here: any row but its own is of when it was not.
+fn own_row_alone(t : sql_db::Db, child : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run_opened_view_child("DELETE FROM opened_chats WHERE child_station<>'' AND child=?1 AND EXISTS (SELECT 1 FROM opened_chats o WHERE o.child_station='' AND o.child=?1)", [base_codec::json_str(child)], child, true)?
+  Ok(())
+}
+
+/// Chat `key` came to this station and is shown here, by whichever way it came: in the transaction that shows it. The rows
+/// of it, and of the chats it leads, say where each is now; who leads one no more is owed nothing of it.
+pub fn opened_chats_here(t : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlError] {
+  let k = base_codec::json_str(key)
+  // (its leader may have come here before it: the row that came names the station that was on)
+  match t.first("SELECT o.parent FROM opened_chats o JOIN sessions s ON s.key=o.parent WHERE o.child_station='' AND o.child=?1 AND o.parent_station<>'' AND" + IS_HERE, [k])? {
+    Some(r) => match sql_db::row_val(r, "parent") {
+      Str(parent) => { let _ = t.run_opened_view_link("UPDATE opened_chats SET parent_station='' WHERE child_station='' AND child=?1", [k], parent, key, true)? }
+      _ => ()
+    }
+    None => ()
+  }
+  own_row_alone(t, key)?
+  // (left every entry at once: these children were kept as a remote parent's, so no touch of `key` finds them)
+  let _ = t.run("UPDATE opened_chats SET parent_station='' WHERE child_station='' AND parent=?1 AND parent_station<>''", [k])?
+  for r in t.all("SELECT DISTINCT o.child FROM opened_chats o JOIN sessions s ON s.key=o.child WHERE o.child_station<>'' AND o.parent=?1 AND" + IS_HERE, [k])? {
+    if sql_db::row_val(r, "child") is Str(child) { own_row_alone(t, child)? }
+  }
+  let _ = job_runs::opener_owed_led_since(job_runs::RunsDb::of(t), key)?
+  Ok(())
+}

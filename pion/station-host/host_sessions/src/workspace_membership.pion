@@ -313,10 +313,13 @@ fn suspend_sessions(owner : TurnOwner, matched : Array[String]) -> Unit {
 fn waits_back(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
   for row in waits_in_store(db) {
     let key = text_column(row, "key")
-    if goes_on_here(owner, key) || !session_in_a_workspace(w, db, owner.data, key) { continue }
+    if goes_on_here(owner, key) || session_out(db, owner.data, key) { continue }
     hold_now(db, owner, key)
     restore_wait_row(owner, row, owner.wall_ms(w), owner.mono_ms())
   }
+  // (those whose last turn is a pause at their account's cap, or one cut off that has not gone on yet)
+  restore_cap_waits(db, owner, Map::new(), owner.wall_ms(w), owner.mono_ms())
+  crash_waits_later(db, owner)
   net_waits_taken(db, owner)
 }
 

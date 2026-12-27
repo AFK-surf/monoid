@@ -595,3 +595,64 @@ pub fn RunnerCopies::prune(self : RunnerCopies, remove~ : (String) -> Bool = sta
   }
   self.prune_lock.unlock()
 }
+
+fn raw_win_runner_binary(
+  assets : String,
+  env_runner~ : Option[String] = station_sys::env_get("STILLFAIL_RUNNER"),
+) -> Option[String] {
+  match env_runner {
+    Some(path) if path != "" && rc_is_file(path) => return Some(path)
+    _ => ()
+  }
+  if assets != "" {
+    let cand = rc_join(assets, "stillfail-runner.exe")
+    if rc_is_file(cand) { return Some(cand) }
+  }
+  match host_self_executable() {
+    Some(exe) if exe != "" => {
+      let dir = runner_parent_dir(exe)
+      let beside = rc_join(dir, "stillfail-runner.exe")
+      if rc_is_file(beside) { return Some(beside) }
+      let sibling = rc_join(dir, "../station/stillfail-runner.exe")
+      if rc_is_file(sibling) { return Some(sibling) }
+      None
+    }
+    _ => None
+  }
+}
+
+fn resolve_win_pty_runner_with(
+  data : String,
+  assets : String,
+  os_name : String,
+  rc_opt : Option[RunnerCopies],
+  env_runner~ : Option[String] = station_sys::env_get("STILLFAIL_RUNNER"),
+) -> Option[String] {
+  if os_name != "win32" { return None }
+  match rc_opt {
+    Some(rc) => match rc.get_source_state() {
+      RunnerSourceState::RunnerFound(src) if src != "" => return Some(rc.copy_of(src))
+      RunnerSourceState::RunnerMissing => return None
+      _ => ()
+    }
+    None => ()
+  }
+  let src = match raw_win_runner_binary(assets, env_runner=env_runner) {
+    Some(p) if p != "" => p
+    _ => return None
+  }
+  if data != "" {
+    match keep_runner_in(runner_cache_dir(data), src) {
+      Ok(staged) => Some(staged)
+      Err(_) => None
+    }
+  } else {
+    Some(src)
+  }
+}
+
+fn win_pty_runner_binary(data : String, assets : String) -> Option[String] {
+  let kept = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.unlock()
+  resolve_win_pty_runner_with(data, assets, station_sys::os_name(), kept)
+}

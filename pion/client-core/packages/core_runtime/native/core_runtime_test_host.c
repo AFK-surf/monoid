@@ -417,8 +417,11 @@ int64_t pion_core_dir_owner_lock_acquire(const char *dir, int64_t dir_len) {
     return ++g_lock_next;
 }
 
+static void accounts_test_async_clear(void);
+
 void pion_core_dir_owner_lock_release(int64_t handle) {
     (void)handle;
+    accounts_test_async_clear();
     g_lock_release_seq = ++g_log_seq;
 }
 
@@ -426,6 +429,11 @@ static char *g_accounts = NULL;
 static size_t g_accounts_len = 0;
 static int g_accounts_there = 0;
 static int32_t g_accounts_writes = 0;
+static int32_t g_accounts_write_rc = 0;
+
+void pion_rt_test_accounts_write_rc(int32_t rc) {
+    g_accounts_write_rc = rc;
+}
 
 void pion_rt_test_accounts_set(const char *p, int64_t len) {
     free(g_accounts);
@@ -456,9 +464,12 @@ int64_t pion_core_accounts_len(void) {
 int32_t pion_core_accounts_write_atomic(const char *dir, int64_t dir_len, const uint8_t *bytes, int64_t len) {
     (void)dir;
     (void)dir_len;
+    if (g_accounts_write_rc == -1) {
+        return -1;
+    }
     pion_rt_test_accounts_set((const char *)bytes, len);
     g_accounts_writes++;
-    return 0;
+    return g_accounts_write_rc;
 }
 
 int32_t pion_core_accounts_remove_atomic(const char *dir, int64_t dir_len) {
@@ -477,6 +488,118 @@ int32_t pion_core_accounts_sync_dir(const char *dir, int64_t dir_len) {
     (void)dir_len;
     return 0;
 }
+
+typedef struct test_accts_op {
+    int64_t id;
+    int is_read;
+    int flag;
+    char *bytes;
+    int64_t len;
+    struct test_accts_op *next;
+} test_accts_op_t;
+
+static int32_t g_accounts_async_enabled = 0;
+static int32_t g_accounts_async_fail_dir_sync = 0;
+static test_accts_op_t *g_accounts_async_head = NULL;
+static test_accts_op_t *g_accounts_async_tail = NULL;
+
+static void accounts_test_async_clear(void) {
+    test_accts_op_t *cur = g_accounts_async_head;
+    g_accounts_async_head = NULL;
+    g_accounts_async_tail = NULL;
+    while (cur != NULL) {
+        test_accts_op_t *next = cur->next;
+        free(cur->bytes);
+        free(cur);
+        cur = next;
+    }
+}
+
+void pion_rt_test_accounts_async(int32_t enable) {
+    accounts_test_async_clear();
+    g_accounts_async_enabled = enable != 0 ? 1 : 0;
+    if (!g_accounts_async_enabled) {
+        g_accounts_async_fail_dir_sync = 0;
+    }
+}
+
+void pion_rt_test_accounts_async_fail_dir_sync(int32_t enable) {
+    g_accounts_async_fail_dir_sync = enable != 0 ? 1 : 0;
+}
+
+int32_t pion_core_accounts_async_write(
+    int64_t id,
+    const char *dir,
+    int64_t dir_len,
+    const uint8_t *bytes,
+    int64_t len,
+    int32_t remove_if_empty) {
+    (void)dir;
+    (void)dir_len;
+    if (!g_accounts_async_enabled || id <= 0) {
+        return 0;
+    }
+    test_accts_op_t *op = (test_accts_op_t *)calloc(1, sizeof(*op));
+    if (op == NULL) abort();
+    op->id = id;
+    op->is_read = 0;
+    op->flag = remove_if_empty;
+    op->len = len;
+    if (len > 0 && bytes != NULL) {
+        op->bytes = (char *)malloc((size_t)len);
+        if (op->bytes == NULL) abort();
+        memcpy(op->bytes, bytes, (size_t)len);
+    }
+    if (g_accounts_async_tail != NULL) g_accounts_async_tail->next = op;
+    else g_accounts_async_head = op;
+    g_accounts_async_tail = op;
+    return 1;
+}
+
+int32_t pion_core_accounts_async_read(int64_t id, const char *dir, int64_t dir_len, int32_t sync_dir_first) {
+    (void)dir;
+    (void)dir_len;
+    if (!g_accounts_async_enabled || id <= 0) {
+        return 0;
+    }
+    test_accts_op_t *op = (test_accts_op_t *)calloc(1, sizeof(*op));
+    if (op == NULL) abort();
+    op->id = id;
+    op->is_read = 1;
+    op->flag = sync_dir_first;
+    if (g_accounts_async_tail != NULL) g_accounts_async_tail->next = op;
+    else g_accounts_async_head = op;
+    g_accounts_async_tail = op;
+    return 1;
+}
+
+int32_t pion_core_accounts_async_take(int64_t *out_id, int32_t *out_rc) {
+    test_accts_op_t *op = g_accounts_async_head;
+    if (op == NULL) {
+        return 0;
+    }
+    g_accounts_async_head = op->next;
+    if (g_accounts_async_head == NULL) {
+        g_accounts_async_tail = NULL;
+    }
+    *out_id = op->id;
+    if (op->is_read) {
+        if (op->flag != 0 && g_accounts_async_fail_dir_sync) {
+            *out_rc = -2;
+        } else {
+            *out_rc = g_accounts_there ? 1 : 0;
+        }
+    } else {
+        pion_rt_test_accounts_set(op->bytes != NULL ? op->bytes : "", op->len);
+        g_accounts_writes++;
+        *out_rc = g_accounts_async_fail_dir_sync ? -2 : 0;
+    }
+    free(op->bytes);
+    free(op);
+    return 1;
+}
+
+void pion_core_accounts_async_wait_idle(void) {}
 
 // ── `secure.*`: one value kept ──
 

@@ -296,7 +296,7 @@ fn HandIns::recycle_for_keys(self : HandIns, w : World, newer : Array[String]) -
     let meta = match meta_of(w, self.data, id) {
       Ok(Some(m)) if jstr(m, "step") == "shown" => m
       // The index knows about a show even if its step could not be saved. Repair it before we forget the marker.
-      Ok(Some(m)) if jstr(m, "step") == "coming" && self.show_committed(id) is Ok(true) => match self.save_shown(w, id, m) {
+      Ok(Some(m)) if jstr(m, "step") == "coming" && self.committed_step(id) is Ok(Shown) => match self.save_shown(w, id, m) {
         Ok(s) => s
         Err(e) => { io_eprintln(w, "handover: " + id + " not marked shown: " + e); continue }
       }
@@ -311,6 +311,7 @@ fn HandIns::recycle_for_keys(self : HandIns, w : World, newer : Array[String]) -
 fn HandIns::settle_and_index(self : HandIns, w : World) -> Unit {
   let dir = handover_dir(self.data) + "/in"
   if !fs_mkdir_p(w, dir) { return }
+  let kept_coming : Array[(String, String, String, ImmArray[String])] = []
   let kept_shown : Array[(String, String, String, ImmArray[String])] = []
   let mut reads = 0
   let slot = RecycleDb::{ db: None }
@@ -325,7 +326,12 @@ fn HandIns::settle_and_index(self : HandIns, w : World) -> Unit {
         if step != "coming" && step != "shown" { continue }
         let shown = if step == "coming" {
           match self.try_drop(w, id, m) {
-            Err(e) => { io_eprintln(w, "handover: " + id + " not settled: " + e); continue }
+            Err(e) => {
+              // A later retry may still undo files. Reserve the keys until that finishes.
+              io_eprintln(w, "handover: " + id + " not settled: " + e)
+              kept_coming.push((id, jstr(m, "origin"), jstr(m, "ws"), strs(jget(m, "keys")).take_imm()))
+              continue
+            }
             Ok(true) => continue
             Ok(false) => self.save_shown(w, id, m)
           }
@@ -346,6 +352,11 @@ fn HandIns::settle_and_index(self : HandIns, w : World) -> Unit {
     idx.shown_by_key.clear()
     idx.taking.clear()
     idx.gate_deltas.clear()
+    for entry in kept_coming {
+      let (id, origin, ws, keys) = entry
+      idx.coming.set(id, keys)
+      idx.taking.set(id, (origin, ws))
+    }
     for entry in kept_shown {
       let (id, origin, ws, keys) = entry
       hand_in_index_add_shown(idx.shown_by_key, id, keys)

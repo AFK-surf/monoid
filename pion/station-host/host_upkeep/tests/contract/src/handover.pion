@@ -423,7 +423,11 @@ fn handover_case_held(w : World, root : String, a : String, b : String, case : S
     fs_write(w,b + "/replica/handover/in/h-d/made.txt","not a record\n")?
     debug_assert(ins.answer_from(w,"A","w1",ask_b("h-d","\"method\":\"handover.drop\""),None).is_err(),"a drop it cannot finish is not answered done")
     debug_assert(fs_exists(w,b + "/replica/handover/in/h-d/made.txt"),"its records kept for the drop asked again")
-    debug_assert(said(ins.answer_from(w,"A","w1",ask_b("h-d","\"method\":\"handover.held\""),None).unwrap_or(base_codec::json_null())) .contains("\"held\":true"),"not said dropped")
+    debug_assert(said(ins.answer_from(w,"A","w1",ask_b("h-d","\"method\":\"handover.held\""),None).unwrap_or(base_codec::json_null())) == "{\"held\":false}","the receiver no longer holds the chat")
+    debug_assert(ins.answer_from(w,"A","w1",ask_b("h-d","\"method\":\"handover.show\""),None).is_err(),"a show cannot finish an incomplete drop")
+    fs_write(w,b + "/replica/handover/in/h-d/made.txt","")?
+    debug_assert(ins.answer_from(w,"A","w1",ask_b("h-d","\"method\":\"handover.drop\""),None).is_ok(),"the sender can retry the drop")
+    debug_assert(!fs_exists(w,b + "/replica/handover/in/h-d"),"the retry cleared the inbox")
     return Ok(())
   }
   if case == "settle-held" {

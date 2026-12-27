@@ -718,8 +718,8 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
     Ok(r) => r
     Err(ev) => return Some(ev)
   }
-  let state = self.pc_standing(ws, roster)
-  if state == "notReady" {
+  let (state, part) = self.pc_standing_part(ws, roster)
+  if state == "notReady" || part {
     return Some(protocol::CoreEvent::Value(id, pd_value(state, []), None))
   }
   let (key, asked) = match self.pd_locate(topic) {
@@ -868,8 +868,8 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
     }
     _ => return pd_refused(id, "cursor")
   }
-  let state = self.pc_standing(ws, roster)
-  if state == "notReady" {
+  let (state, part) = self.pc_standing_part(ws, roster)
+  if state == "notReady" || part {
     return Some(protocol::CoreEvent::Value(id, pd_value(state, []), None))
   }
   let (key, asked) = match self.pd_locate(topic) {

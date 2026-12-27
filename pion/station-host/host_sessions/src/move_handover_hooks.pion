@@ -216,7 +216,7 @@ fn handle_moved_keys(
   settle_moved_cards(db, remoting.system_cards(passwords, vault), keys, owner.wall_ms(w))
   // (what a connect moved here kept for chats on their way, given in order once the last of them is here: workspace.ts
   // `arrived` as handover.ts shows them)
-  let _ = arrived_awaited(db, data, keys.split("\n"), take)
+  let _ = arrived_awaited(db, data, awaited_live_keys(db, keys.split("\n")), take)
   if any {
     let _ = return_moved_sessions_to_pool(Some(w), db, owner, owner.wall_ms(w), keys)
   }

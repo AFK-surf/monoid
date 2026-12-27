@@ -16,6 +16,7 @@ import {
   parseDeleteErrors,
   parseMaxSeconds,
   parseWebDeltaBases,
+  parseWebDeltaBasesManifest,
   parseWebFeedWasmBases,
   s3DeleteObjectsXml,
   signS3DeleteObjects,
@@ -305,6 +306,35 @@ test("web-deltas: pruned after 14 days, bases.json never deleted, active bases p
   assert.ok(stableSet !== null);
   assert.deepEqual([...stableSet].sort(), [`core-${h3}`, `stillfail_web-${h1}`]);
   assert.deepEqual(doomedOf(keys, {}, null, NOW, putAt, stableSet), [oldDelta], "stable base from web.json stays protected");
+});
+
+test("web delta pruning keeps each part by its own history and stable hash", () => {
+  const names = ["core", "stillfail_web", "core.hot", "stillfail_web.hot", "core.cold", "stillfail_web.cold"];
+  const history = "a".repeat(16), stable = "b".repeat(16), old = "c".repeat(16);
+  const base = (name: string, hash: string) => `web-deltas/bases/${name}-${hash}.wasm.zst`;
+  const delta = (name: string) => `web-deltas/${name}-${old}-to-${stable}.delta`;
+  const manifest = Object.fromEntries(names.map(name => [name, [history, history]]));
+  const hashes = Object.fromEntries(names.map(name => [`${name}.wasm`, stable.repeat(4)]));
+  const kept = parseWebDeltaBases(JSON.stringify(manifest));
+  const pinned = parseWebFeedWasmBases(JSON.stringify({ wasmHashes: hashes }));
+  assert.deepEqual(kept, new Set(names.map(n => `${n}-${history}`)));
+  assert.deepEqual(pinned, new Set(names.map(n => `${n}-${stable}`)));
+  assert.deepEqual(parseWebDeltaBasesManifest(JSON.stringify(manifest))?.["core.hot"], [history]);
+  const deltas = names.map(delta);
+  const stale = names.map(n => base(n, old));
+  const keys = [...deltas, ...stale, ...names.flatMap(n => [base(n, history), base(n, stable)]),
+    base("coreXhot", old), delta("stillfail_web.warm")];
+  const putAt = new Map(keys.map(k => [k, NOW - 15 * 86400]));
+  assert.deepEqual(doomedOf(keys, {}, null, NOW, putAt, new Set([...kept!, ...pinned!])), [...deltas, ...stale]);
+  for (const value of [null, history, [123], [history.toUpperCase()], [history + "0"]]) {
+    const broken = parseWebDeltaBases(JSON.stringify({ ...manifest, "core.hot": value }));
+    assert.equal(broken, null);
+    assert.deepEqual(doomedOf(keys, {}, null, NOW, putAt, broken), deltas);
+  }
+  assert.deepEqual(parseWebFeedWasmBases(JSON.stringify({ core: stable })), new Set([`core-${stable}`]));
+  for (const bad of ["broken", stable + "a", stable.repeat(4) + "a"]) {
+    assert.equal(parseWebFeedWasmBases(JSON.stringify({ wasmHashes: { ...hashes, "core.cold.wasm": bad } })), null);
+  }
 });
 
 // Asking Cloudflare's API: a fetch that answers from a script, and a sleep that only writes down how long it was asked.

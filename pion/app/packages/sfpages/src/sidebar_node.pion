@@ -46,7 +46,7 @@ pub struct NodePart {
 /// The chats' lists of the workspace in view (`workspace`) in node `v`, as `frame` says: the track the filter slides,
 /// a list's width a step (the theme's slide), the lists on it each its whole width. Tips in `tips`, pictures asked for
 /// on `stint`.
-pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], frame : ListsNodeFrame, tips : sf::TipLayer, stint : () -> Int, hovered~ : () -> Bool = fn() { false }, list_width? : () -> Double, keep_rows? : () -> Bool, clip_inset? : () -> (Double, Double)) -> Unit {
+pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], frame : ListsNodeFrame, tips : sf::TipLayer, stint : () -> Int, hovered~ : () -> Bool = fn() { false }, paused~ : () -> Bool = fn() { false }, list_width? : () -> Double, keep_rows? : () -> Bool, clip_inset? : () -> (Double, Double)) -> Unit {
   let keep_rows = match keep_rows { Some(x) => x, None => fn() { false } }
 
   // (as large as what holds it gives it: over all of it, its frame's)
@@ -208,7 +208,7 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
       lane.show(fn() { shown_once[i].get() }, at_once=true, fn(l) {
         l.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:227:9-227:24@stillfail").shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:227:9-227:50@stillfail") |> ignore
         if i < list_filters.length() {
-          chats_pane_node(l, lane, src, id, list_filters[i], key, frame, fn() { (frame.shown)() == i }, tips, stint, keep_rows, hovered, list_width?=list_width)
+          chats_pane_node(l, lane, src, id, list_filters[i], key, frame, fn() { (frame.shown)() == i }, tips, stint, keep_rows, hovered, paused, list_width?=list_width)
         } else {
           (frame.others[i - list_filters.length()])(l)
         }
@@ -298,7 +298,7 @@ fn loose_bare_alone(ds : Array[sfbase::ChatDay], gk : String) -> Bool {
 }
 
 ///|
-fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id : String, filter : String, key : String, frame : ListsNodeFrame, current : () -> Bool, tips : sf::TipLayer, stint : () -> Int, keep_rows : () -> Bool, hovered : () -> Bool, list_width? : () -> Double) -> Unit {
+fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id : String, filter : String, key : String, frame : ListsNodeFrame, current : () -> Bool, tips : sf::TipLayer, stint : () -> Int, keep_rows : () -> Bool, hovered : () -> Bool, paused : () -> Bool, list_width? : () -> Double) -> Unit {
   // (the Arc sidebar's list: its pinned chats and folders mixed at its top, what is not sorted yet below them)
   let query = fn() { sfbase::pane_list_query(src, id, filter) }
   // Use the same input as the column itself. The row contents must never set their own width budget.
@@ -410,8 +410,38 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   // place quietly, RowsMotion::said)
   let said_stamp = signals::ref_new(-1)
   let said_hold = signals::ref_new(false)
+  let initialized = signals::ref_new(false)
+  let was_paused = signals::ref_new(false)
+  let just_woke = signals::ref_new(false)
+  let idle_at : signals::Ref[Option[(Int, Bool, Int, Bool, Bool, Bool)]] = signals::ref_new(Option::None)
+  // Keep an inline archive round-trip unpaused while `archived_here` awaits its deleting snapshot (<= 5s),
+  // so last-row undo toasts still fire even if the user immediately folds the desktop sidebar.
+  // Release the hold immediately once `undone` is set so an unmounted lane cannot pin `is_paused` false.
+  let is_paused = fn() {
+    paused() && !(match archived_here.get() {
+      Some(a) => !a.undone
+      Option::None => false
+    })
+  }
+  v.owns(fn() { sfbase::set_pane_paused(key, false) }) |> ignore
   let mut lead = "agents"
   v.reacts(fn() {
+    let pane_is_paused = is_paused()
+    if initialized.v && pane_is_paused {
+      was_paused.v = true
+      just_woke.v = false
+      sfbase::set_pane_paused(key, true)
+      // Keep the core `chats` subscription alive without deriving `ChatsView` or running list diff/layout.
+      sfbase::chats_topic_version_query(src, id, query()) |> ignore
+      return match idle_at.v {
+        Some(prev) => prev
+        Option::None => (stamp.v, false, stint(), false, false, false)
+      }
+    }
+    if was_paused.v && !pane_is_paused {
+      was_paused.v = false
+      just_woke.v = true
+    }
     // (the core's days, a new array each time they change: told by a number as they do)
     // (and whether what changed since the app was last with the stations is still coming in: ChatsView's syncing)
     let (days, syncing) = match read().0 {
@@ -429,22 +459,39 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     let released = released_stamp.get() == stamp.v
     let hover = !released && current() && hovered()
     let held = !released && (hover || v.pointed_in() || scroll.in_hand() || scroll.goes_on())
-    (stamp.v, held, stint(), sfbase::chats_live_query(src, id, query()), syncing, hover)
+    let res = (stamp.v, held, stint(), sfbase::chats_live_query(src, id, query()), syncing, hover)
+    initialized.v = true
+    // If waking back up produced no change (body will not run), clear `just_woke` and paused flag now so the next
+    // live update animates and navigation reads `days_shown`.
+    if just_woke.v && (idle_at.v is Some(prev) && prev == res) {
+      just_woke.v = false
+      sfbase::set_pane_paused(key, false)
+    }
+    idle_at.v = Some(res)
+    res
   }, fn(at) {
+    let woke = just_woke.v
+    just_woke.v = false
+    if woke {
+      pending.clear()
+      flip_quiet_for(v)
+    }
     let days = seen.v
     // (a group's 还有 N 个对话 pressed: what the core says of the list next is put in at once, the hand on it or not, so
     // the group shows the rows asked for in place of waiting for the hand to leave)
     let pressed = at.0 != said_stamp.v && sfbase::take_group_expanded(id, signals::untracked(query), days)
-    let hover = at.5 && !pressed
+    // On the first frame waking from pause, align any hidden backlog before honoring pointer hover hold.
+    let hover = at.5 && !pressed && !woke
     // (a folder act told: what the core shows of it laid out at once, never held back for the hand: folder_flip's)
     // (a chat held over it too: the list as the core has it, a folder opened for it there at once)
     let acted = flip_acting() || fdrag_active()
-    let hold = !acted && (hover || (at.1 && !pressed && !sfbase::viewer_moved(key, days)))
+    let hold = !woke && !acted && (hover || (at.1 && !pressed && !sfbase::viewer_moved(key, days)))
     // A hold only affects incoming changes. On release, restore the order only if we published while held.
     if at.0 == said_stamp.v &&
     (hold || !said_hold.v) &&
     at.2 == motion.stint &&
     (!at.3 || motion.had) {
+      if woke { sfbase::set_pane_paused(key, false) }
       motion.syncing = at.4
       return
     }
@@ -454,6 +501,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     // A new pane starts with its current query, even if the mouse never left the sidebar.
     let undo = if hover { motion.undo_slot() } else { None }
     let shown = sfbase::held_order(key, days, hold && said_stamp.v >= 0, hover=hover, undo?=undo, current=signals::untracked(current))
+    if woke { sfbase::set_pane_paused(key, false) }
     said_stamp.v = at.0
     said_hold.v = hold
     let by_name : collections::OrderedMap[String, sfbase::ChatItem] = collections::ordered_map_new()
@@ -482,7 +530,8 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     }
     curtain_plan.v = Option::None
     // A date heading replaced in place must not animate out and push its rows down.
-    let quiet = let_go || flip_armed() || (hover && physical_equal(shown, days))
+    // A list waking from `watched=false` syncs its backlog immediately with no bogus FLIP animation.
+    let quiet = woke || let_go || flip_armed() || (hover && physical_equal(shown, days))
     let pins : collections::OrderedSet[String] = collections::ordered_set_from_array([])
     for d in shown {
       if d.group_kind == "pin" {
@@ -590,7 +639,10 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   // its lines' keys before its days (its room under the bar, what the frame puts at its top, its states) and whether
   // its days follow: worked out anew as what is read changes, what follows it told only where these do, not as a row's
   // words or state do
-  let lead_lines = signals::computed(fn(_) {
+  let lead_lines = signals::computed_by(fn(was : Option[(Array[String], Bool)]) {
+    if initialized.v && is_paused() {
+      if was is Some(prev) { return prev }
+    }
     let (view, _) = read()
     let out = ["top"]
     if search_tucked(view) {
@@ -632,15 +684,28 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
         (out, true)
       }
     }
-  }, loc="src/sfpages/sidebar_node.mbt:474:20-503:5@stillfail")
-  let more = signals::computed(fn(_) { sfbase::chats_more_query(src, id, query()) }, loc="src/sfpages/sidebar_node.mbt:504:14-504:85@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/sidebar_node.mbt:474:20-503:5@stillfail")
+  let more = signals::computed_by(fn(was : Option[Int]) {
+    if initialized.v && is_paused() {
+      if was is Some(prev) { return prev }
+    }
+    sfbase::chats_more_query(src, id, query())
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/sidebar_node.mbt:504:14-504:85@stillfail")
   // (a window made taller: the list told the first window of it, where it holds fewer and the core has more; it never
   // shrinks)
-  let held_rows = signals::computed(fn(_) { sfbase::chats_held(read().0) }, loc="src/sfpages/sidebar_node.mbt:507:19-507:76@stillfail")
+  let held_rows = signals::computed_by(fn(was : Option[Int]) {
+    if initialized.v && is_paused() {
+      if was is Some(prev) { return prev }
+    }
+    sfbase::chats_held(read().0)
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/sidebar_node.mbt:507:19-507:76@stillfail")
   v.reacts(fn() { (v.window_h(), more.get(), held_rows.get()) }, fn(at) {
     sfbase::chats_window_for_query(src, id, signals::untracked(query), at.0, at.2, at.1)
   })
-  let is_grouped = signals::computed(fn(_) {
+  let is_grouped = signals::computed_by(fn(was : Option[Bool]) {
+    if initialized.v && is_paused() {
+      if was is Some(prev) { return prev }
+    }
     match read().0 {
       Some(vw) => vw.grouped
       Option::None => false
@@ -927,7 +992,10 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   let est_kept = sidebar_est_kept(v, fn() { is_grouped.get() }, frame.at)
   // During a hover, a page can replace unloaded rows with rows that the held order hides.
   // Keep the old count within that range until the pointer leaves.
-  let bar_rows = signals::computed(fn(was : Option[(sfbase::ListQuery, Int)]) -> (sfbase::ListQuery, Int) {
+  let bar_rows = signals::computed_by(fn(was : Option[(sfbase::ListQuery, Int)]) -> (sfbase::ListQuery, Int) {
+    if initialized.v && is_paused() {
+      if was is Some(prev) { return prev }
+    }
     let q = query()
     let shown = column.get().1
     let left = collections::int_max(0, more.get())
@@ -944,7 +1012,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       _ => rows
     }
     (q, count)
-  }, loc="src/sfpages/sidebar_node.pion@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/sidebar_node.pion@stillfail")
   let bar_items : view::BarItems[String] = view::BarItems::{
     counts: fn(k) { k.starts_with("r/") },
     total: fn() { (bar_rows.get().1.to_double(), step()) },
@@ -1200,15 +1268,33 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   }
   let list_fade = motion::NodeWay::new(1.0)
   let saw_wait = signals::ref_new(signals::untracked(fn() { list_is_waiting() && !sfbase::first_page_waits.get() }))
-  v.reacts(fn() { (list_is_waiting(), list_has_days(), sfbase::first_page_waits.get()) }, fn(st) {
+  let fade_was_paused = signals::ref_new(false)
+  let last_wait : signals::Ref[Option[(Bool, Bool, Bool)]] = signals::ref_new(Option::None)
+  v.reacts(fn() {
+    let p = initialized.v && is_paused()
+    if p {
+      fade_was_paused.v = true
+      if last_wait.v is Some(prev) { return prev }
+    }
+    let st = (list_is_waiting(), list_has_days(), sfbase::first_page_waits.get())
+    if fade_was_paused.v && !p && (last_wait.v is Some(prev) && prev == st) {
+      fade_was_paused.v = false
+    }
+    last_wait.v = Some(st)
+    st
+  }, fn(st) {
     let (waiting, has_days, first_waits) = st
+    let woke_fade = fade_was_paused.v
+    fade_was_paused.v = false
     if first_waits {
       saw_wait.v = false
     } else if waiting {
       saw_wait.v = true
     } else if saw_wait.v && has_days {
       saw_wait.v = false
-      list_fade.go_from(v, 0.05, 1.0, motion::tween(motion::presence_in_ms, ease=.Out), loc="src/sfpages/sidebar_node.mbt:964:9-964:89@stillfail")
+      if !woke_fade {
+        list_fade.go_from(v, 0.05, 1.0, motion::tween(motion::presence_in_ms, ease=.Out), loc="src/sfpages/sidebar_node.mbt:964:9-964:89@stillfail")
+      }
     }
   }, at_start=false)
   v.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:969:3-969:18@stillfail").shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:969:3-969:44@stillfail").alpha(.By(fn() { list_fade.shown(v) }), loc="src/sfpages/sidebar_node.mbt:969:3-969:83@stillfail") |> ignore
@@ -1376,7 +1462,12 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
           // was a reader no page put by at rest let go of, the chats' list held under every page pushed over Home and
           // told each station's change: sfapp_realsize's scroll_scale_test. The line's reaction rests with the page.)
           let tucked = signals::signal(signals::untracked(fn() { search_tucked(read().0) }), same=fn(a, b) { a == b })
-          line.reacts(fn() { search_tucked(read().0) }, fn(t) { tucked.set(t) })
+          line.reacts(fn() {
+            if initialized.v && is_paused() {
+              return tucked.untracked()
+            }
+            search_tucked(read().0)
+          }, fn(t) { tucked.set(t) })
           let reveal_at = fn(cover : () -> Double) {
             if !tucked.get() {
               1.0

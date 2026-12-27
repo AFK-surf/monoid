@@ -31,7 +31,8 @@ pub let SESSION_STATS_OF_SQL : String = SESSION_STATS_HEAD_SQL +
 pub let SESSION_THREADS_OF_SQL : String = "SELECT ts.session, ts.connect, t.id, t.surface FROM json_each(?1) j\n" +
 "  CROSS JOIN thread_sessions ts ON ts.session = j.value JOIN threads t ON t.id = ts.thread"
 
-pub let TRANSCRIPT_LENGTHS_OF_SQL : String = "SELECT tl.session, tl.n FROM json_each(?1) j CROSS JOIN transcript_lengths tl ON tl.session = j.value"
+// (`tl.*`: a store locked as its station opened it may not have `anew` yet, and its lengths are said all the same)
+pub let TRANSCRIPT_LENGTHS_OF_SQL : String = "SELECT tl.* FROM json_each(?1) j CROSS JOIN transcript_lengths tl ON tl.session = j.value"
 
 pub let SESSION_USAGE_OF_SQL : String = "SELECT u.session, u.usage FROM json_each(?1) j CROSS JOIN session_usage u ON u.session = j.value"
 

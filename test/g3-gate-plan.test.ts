@@ -1271,6 +1271,7 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
       env: {
         ...process.env,
         RESULTS: JSON.stringify(results),
+        STATIC_REQUIRED: "false",
         STATION_HOST_MACOS_UNIT_REQUIRED: flags.unit,
         STATION_HOST_MACOS_SESSIONS_REQUIRED: flags.sessions,
         STATION_HOST_MACOS_BUILD_REQUIRED: flags.build,

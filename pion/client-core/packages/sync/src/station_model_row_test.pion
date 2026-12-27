@@ -1,0 +1,404 @@
+// Kept `station_model_head` table (5 non-profile fields + `profiles_n`, 0 duplicate `profiles` on disk):
+// byte/semantic equivalence, joint-migration triggers (0 heartbeat / 0 profile-slot invalidation),
+// zero-write first view + write-lock deferred backfill (dual-connection & raw-SQL safe), and 20-station cold newChat.
+import "base_codec"
+import "present"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn smh_row(db : sql::Sql, address : String) -> Option[(String, Int)] {
+  let rows = mt_rows_p(db, "SELECT json, profiles_n FROM station_model_head WHERE address = ?", [base_codec::json_str(address)])
+  if rows.length() == 0 { None } else { Some((sql::col_text(rows[0], 0), sql::col_int(rows[0], 1))) }
+}
+
+fn smh_count(core : ClientCore) -> Int {
+  pcs_int(core, "SELECT count(*) FROM station_model_head")
+}
+
+fn smh_all_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
+  let end = dbs.ran.length()
+  ns_station_reads(dbs, start) +
+  pcs_asked(dbs, start, end, store::STATION_MODEL_HEAD_ONE_SQL) +
+  pcs_asked(dbs, start, end, store::STATION_MODEL_HEAD_BATCH_SQL)
+}
+
+fn smh_compare(db : sql::Sql, addrs : Array[String], label : String) -> Unit {
+  let batch_hit = pcb_ok(store::get_station_model_overviews_batch(db, addrs))
+  let singles_hit : Array[Option[String]] = []
+  for a in addrs { singles_hit.push(pcb_ok(store::get_station_model_overview(db, a))) }
+  db.verified_tables.remove("station_model_head")
+  let batch_miss = pcb_ok(store::get_station_model_overviews_batch(db, addrs))
+  for i in 0..<addrs.length() {
+    let a = addrs[i]
+    let one_miss = pcb_ok(store::get_station_model_overview(db, a))
+    ch_must(batch_hit.get(a) == batch_miss.get(a), label + " batch hit vs miss byte-equal at " + a)
+    ch_must(singles_hit[i] == one_miss, label + " single hit vs miss byte-equal at " + a)
+    ch_must(batch_hit.get(a) == Some(one_miss), label + " batch vs single byte-equal at " + a)
+  }
+  db.verified_tables.set("station_model_head", true)
+}
+
+test "station_model_head: equivalence, zero duplicate profiles, sentinels/inline/corrupted-slot fallback, and PK plan" {
+  let (core, dbs, _) = ns_open(5)
+  let db = core.db
+  let s1 = pcs_address(1)
+  let s2 = pcs_address(2)
+  let s3 = pcs_address(3)
+  let s4 = pcs_address(4)
+  let s5 = pcs_address(5)
+  // s1: normal 15-profile split; s2: empty object {}; s3: updates present=1; s4: updates present=0;
+  // s5: only profiles (head_json == "{}", profiles_n == 15).
+  mc_set_row(core, s2, "{\"notes\":\"only-non-model\"}")
+  mt_run(db, "DELETE FROM station_profile WHERE address = ?", params=[base_codec::json_str(s2)])
+  mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'updates', 1, '[{\"id\":\"ov-1\"}]')", params=[base_codec::json_str(s3)])
+  mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'updates', 0, '')", params=[base_codec::json_str(s4)])
+  ce_send(core, s5, "overview", "{\"profiles\":[{\"id\":\"p0\",\"runtime\":\"codex\",\"models\":[\"gpt-6-sol\"]}]}")
+  // Spaced profile slot JSON on s5 must compact identically to STATION_MODEL_OVERVIEW_SQL's `json(...)`.
+  mt_run(db, "UPDATE station_profile SET json = '{ \"id\" : \"p0\" , \"runtime\" : \"codex\" , \"models\" : [ \"gpt-6-sol\" ] }' WHERE address = ? AND ord = 0", params=[base_codec::json_str(s5)])
+  // NUL key `profiles\u0000x` alone (made=2) stores profiles_n=-1; coexisting `profiles` + `profiles\u0000x` (both orders, 1-slot & 0-slot) must skip head table.
+  let s_nul = "ws:nul/st"
+  let s_co1 = "ws:co1/st"
+  let s_co2 = "ws:co2/st"
+  let s_co3 = "ws:co3/st"
+  let s_co4 = "ws:co4/st"
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\\u0000x\":0,\"sharing\":true}', 2)", params=[base_codec::json_str(s_nul)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\\u0000x\":0,\"profiles\":1,\"sharing\":true}', 2)", params=[base_codec::json_str(s_co1)])
+  mt_run(db, "INSERT OR REPLACE INTO station_profile(address, ord, pid, json) VALUES(?, 0, 'p0', '{\"id\":\"p0\"}')", params=[base_codec::json_str(s_co1)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\":1,\"profiles\\u0000x\":0,\"sharing\":true}', 2)", params=[base_codec::json_str(s_co2)])
+  mt_run(db, "INSERT OR REPLACE INTO station_profile(address, ord, pid, json) VALUES(?, 0, 'p0', '{\"id\":\"p0\"}')", params=[base_codec::json_str(s_co2)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\\u0000x\":1,\"profiles\":0,\"sharing\":true}', 2)", params=[base_codec::json_str(s_co3)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\":0,\"profiles\\u0000x\":1,\"sharing\":true}', 2)", params=[base_codec::json_str(s_co4)])
+  // Non-persistable cases: dup sharing, dup profiles, inline profiles (made=0), invalid JSON, non-object JSON.
+  let s_dup = "ws:dup/st"
+  let s_dupp = "ws:dupp/st"
+  let s_inl = "ws:inl/st"
+  let s_bad = "ws:bad/st"
+  let s_arr = "ws:arr/st"
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"sharing\":false,\"sharing\":true,\"profiles\":0}', 2)", params=[base_codec::json_str(s_dup)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\":0,\"profiles\":0,\"sharing\":true}', 2)", params=[base_codec::json_str(s_dupp)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"sharing\":true,\"profiles\":[{\"id\":\"p0\"}]}', 0)", params=[base_codec::json_str(s_inl)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\":[', 0)", params=[base_codec::json_str(s_bad)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '[1,2,3]', 0)", params=[base_codec::json_str(s_arr)])
+  let addrs = [s1, s2, s3, s4, s5, s_nul, s_co1, s_co2, s_co3, s_co4, s_dup, s_dupp, s_inl, s_bad, s_arr]
+  smh_compare(db, addrs, "pre-flush byte-exact")
+  let fills = Some(core.overview_cache.model_row_fills)
+  let gen0 = db.write_generation()
+  let res = pcb_ok(store::get_station_model_overviews_batch(db, addrs, fills~))
+  ch_must(db.write_generation() == gen0 && smh_count(core) == 0, "batch read stages without SQL writes")
+  ch_must(res.get(s2) == Some(Some("{}")), "empty object sliced to {}")
+  ch_must(res.get(s3).unwrap_or(None).unwrap_or("").contains("ov-1"), "updates present=1 overlay applied")
+  ch_must(!res.get(s4).unwrap_or(None).unwrap_or("").contains("\"updates\""), "updates present=0 tombstone removed")
+  ch_must(res.get(s_nul) == Some(Some("{\"sharing\":true}")), "NUL key excludes profiles\\u0000x")
+  ch_must(res.get(s_dup) == Some(Some("")) && res.get(s_dupp) == Some(Some("")), "duplicate keys return empty sentinel")
+  ch_must(res.get(s_bad) == Some(None) && res.get(s_arr) == Some(None), "invalid/non-object returns None")
+  // Flush staged addresses: only s1..s5 + s_nul persist; NONE store profile object content (only integer placeholder).
+  let _ = core.overview_cache.model_row_fills.flush_turn(db)
+  ch_must(smh_count(core) == 6, "only 6 split/no-profile stations persisted: " + smh_count(core).to_string())
+  for a in [s1, s2, s3, s4, s5, s_nul] {
+    let (hjson, pn) = smh_row(db, a).unwrap_or(("", -99))
+    ch_must(!hjson.contains("\"email\"") && !hjson.contains("\"quota\"") && !hjson.contains("\"loginCommand\""), "zero duplicate profile content in head json for " + a)
+    if a == s2 { ch_must(hjson == "{}" && pn == -1, "s2 empty head + profiles_n=-1") }
+    if a == s5 { ch_must(hjson == "{\"profiles\":1}" && pn == 1, "s5 only-profiles placeholder + profiles_n=1") }
+    if a == s_nul { ch_must(hjson == "{\"sharing\":true}" && pn == -1, "s_nul stores profiles_n=-1 without profiles key") }
+  }
+  for a in [s_co1, s_co2, s_co3, s_co4, s_dup, s_dupp, s_inl, s_bad, s_arr] {
+    ch_must(smh_row(db, a).is_none(), "non-cacheable row never persisted: " + a)
+  }
+  smh_compare(db, addrs, "mixed hit/miss byte-exact")
+  // Corrupted station_profile slot (invalid JSON) must fall back to model_overview_stmt without re-staging.
+  mt_run(db, "UPDATE station_profile SET json = '{bad' WHERE address = ? AND ord = 0", params=[base_codec::json_str(s1)])
+  core.overview_cache.model_row_fills.clear()
+  let at_bad = dbs.ran.length()
+  let _ = pcb_ok(store::get_station_model_overview(db, s1, fills~))
+  ch_must(pcs_asked(dbs, at_bad, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL) == 1, "corrupted profile slot falls back to model_overview_stmt")
+  ch_must(!core.overview_cache.model_row_fills.held(), "corrupted profile slot does not re-stage")
+  // Verify PK index plan on batch hit, 0 temp B-trees, and 1 SQL statement on full hit (0 touch on `station`).
+  let kept_addrs = [s2, s3, s4, s5]
+  let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + store::STATION_MODEL_HEAD_BATCH_SQL, [base_codec::json_str(w186_addrs_json(kept_addrs))])
+  let mut by_pk = false
+  for r in plan {
+    let d = sql::col_text(r, 3)
+    if d.contains("SEARCH h USING INDEX sqlite_autoindex_station_model_head_1 (address=?)") { by_pk = true }
+    ch_must(!d.contains("TEMP B-TREE"), "no temp b-tree: " + d)
+  }
+  ch_must(by_pk, "batch read uses station_model_head primary key")
+  let at = dbs.ran.length()
+  let hit_batch = pcb_ok(store::get_station_model_overviews_batch(db, kept_addrs))
+  let extra = if dbs.ran.length() > at + 1 { base_codec::json_stringify(base_codec::json_arr(dbs.ran_params[at + 1])) } else { "" }
+  ch_must(dbs.ran.length() == at + 1 && hit_batch.length() == 4, "full hit executes 1 SQL: ran=" + (dbs.ran.length() - at).to_string() + " params=" + extra)
+  // Legacy DB / unverified table guards: bypass station_model_head cleanly.
+  db.verified_tables.remove("station_model_head")
+  let s_unv = dbs.ran.length()
+  let _ = pcb_ok(store::get_station_model_overview(db, s3, fills~))
+  ch_must(pcs_asked(dbs, s_unv, dbs.ran.length(), store::STATION_MODEL_HEAD_ONE_SQL) == 0, "unverified station_model_head bypasses kept table")
+  db.verified_tables.set("station_model_head", true)
+  // Standalone legacy DB (only station_overview_profiles, no station_profile): bypasses head and returns legacy profiles!
+  mt_run(db, "CREATE TABLE station_overview_profiles(address TEXT PRIMARY KEY, json TEXT NOT NULL)")
+  mt_run(db, "INSERT INTO station_overview_profiles(address, json) VALUES(?, '[{\"id\":\"legacy-p0\"}]')", params=[base_codec::json_str(s3)])
+  db.verified_tables.set("station_overview_profiles", true)
+  db.verified_tables.remove("station_profile")
+  let s_legacy = dbs.ran.length()
+  let leg_res = pcb_ok(store::get_station_model_overview(db, s3, fills~))
+  ch_must(pcs_asked(dbs, s_legacy, dbs.ran.length(), store::STATION_MODEL_HEAD_ONE_SQL) == 0, "legacy table bypasses station_model_head")
+  ch_must(leg_res.unwrap_or("").contains("legacy-p0"), "standalone legacy DB returns station_overview_profiles content")
+  db.verified_tables.set("station_profile", true)
+  db.verified_tables.remove("station_overview_profiles")
+  mt_run(db, "DROP TABLE station_overview_profiles")
+  dbs.dispose()
+}
+
+test "station_model_head: triggers cover 4 joint migrations with 0 false invalidation; confirmed and station_profile cause 0 head drops" {
+  let (core, dbs, _) = ns_open(4)
+  let db = core.db
+  let s1 = pcs_address(1)
+  let s2 = pcs_address(2)
+  let s3 = pcs_address(3)
+  let s4 = pcs_address(4)
+  let fills = Some(core.overview_cache.model_row_fills)
+  let _ = pcb_ok(store::get_station_model_overviews_batch(db, [s1, s2, s3, s4], fills~))
+  let _ = core.overview_cache.model_row_fills.flush_turn(db)
+  ch_must(smh_count(core) == 4, "all 4 seeded")
+  let saved1 = smh_row(db, s1)
+  let saved2 = smh_row(db, s2)
+  let saved3 = smh_row(db, s3)
+  let saved4 = smh_row(db, s4)
+  // 1) Heartbeat confirmed + same-value UPDATEs + non-updates field: 0 invalidation.
+  mt_run(db, "UPDATE station SET confirmed = 999999 WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s1)])
+  mt_run(db, "UPDATE station SET made = made, confirmed = 1 WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s1)])
+  let _ = pcb_ok(db.exec("BEGIN"))
+  mt_run(db, "UPDATE station SET json = json WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s1)])
+  ch_must(smh_row(db, s1) == saved1, "same-value station json=json causes 0 head invalidation")
+  let _ = pcb_ok(db.exec("ROLLBACK"))
+  mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'disk', 1, '{\"free\":42}')", params=[base_codec::json_str(s1)])
+  mt_run(db, "UPDATE station_overview_field SET json = '{\"free\":99}' WHERE address = ? AND field = 'disk'", params=[base_codec::json_str(s1)])
+  mt_run(db, "DELETE FROM station_overview_field WHERE address = ? AND field = 'disk'", params=[base_codec::json_str(s1)])
+  ch_must(smh_row(db, s1) == saved1 && smh_count(core) == 4, "confirmed, same-value updates, and non-updates fields cause 0 invalidation")
+  // Same-value UPDATE on station_overview_field(field='updates') also causes 0 invalidation.
+  mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'updates', 1, '[]')", params=[base_codec::json_str(s1)])
+  let _ = pcb_ok(store::get_station_model_overview(db, s1, fills~))
+  let _ = core.overview_cache.model_row_fills.flush_turn(db)
+  let saved1_u = smh_row(db, s1)
+  ch_must(saved1_u.is_some(), "s1 re-seeded with updates")
+  mt_run(db, "UPDATE station_overview_field SET json = json, present = present WHERE address = ? AND field = 'updates'", params=[base_codec::json_str(s1)])
+  ch_must(smh_row(db, s1) == saved1_u, "same-value updates field UPDATE causes 0 invalidation")
+  mt_run(db, "DELETE FROM station_overview_field WHERE address = ? AND field = 'updates'", params=[base_codec::json_str(s1)])
+  let _ = pcb_ok(store::get_station_model_overview(db, s1, fills~))
+  let _ = core.overview_cache.model_row_fills.flush_turn(db)
+  ch_must(smh_row(db, s1) == saved1, "s1 restored to saved1")
+  // 2) Single station_profile slot update: 0 station_model_head deletion AND immediate fresh read!
+  mt_run(db, "UPDATE station_profile SET json = json_set(json, '$.name', 'FreshSlot0') WHERE address = ? AND ord = 0", params=[base_codec::json_str(s1)])
+  ch_must(smh_row(db, s1) == saved1 && smh_count(core) == 4, "station_profile slot update causes 0 head invalidation")
+  let at_p = dbs.ran.length()
+  let fresh_ov = pcb_ok(store::get_station_model_overview(db, s1)).unwrap_or("")
+  ch_must(pcs_asked(dbs, at_p, dbs.ran.length(), store::STATION_MODEL_HEAD_ONE_SQL) == 1 && pcs_asked(dbs, at_p, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL) == 0, "fresh profile read still hits station_model_head")
+  ch_must(fresh_ov.contains("FreshSlot0"), "fresh profile slot immediately visible through head+profile join")
+  // 3) All 4 joint-migration UPDATEs: only the side whose kind='overview' / field='updates' is deleted.
+  // 3a) A/usage -> D/overview: A's head stays, D's head is deleted.
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'usage', '{}', 0)", params=[base_codec::json_str(s1)])
+  let _ = pcb_ok(db.exec("BEGIN"))
+  mt_run(db, "DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s4)])
+  // Restore s4 head so we isolate the UPDATE trigger itself.
+  mt_run(db, "INSERT OR REPLACE INTO station_model_head(address, json, profiles_n) VALUES(?, '{}', -1)", params=[base_codec::json_str(s4)])
+  mt_run(db, "UPDATE station SET address = ?, kind = 'overview' WHERE address = ? AND kind = 'usage'", params=[base_codec::json_str(s4), base_codec::json_str(s1)])
+  ch_must(smh_row(db, s1) == saved1 && smh_row(db, s4).is_none(), "A/usage -> D/overview deletes D only, keeps A")
+  let _ = pcb_ok(db.exec("ROLLBACK"))
+  ch_must(smh_row(db, s1) == saved1 && smh_row(db, s4) == saved4, "rollback restores A & D after 3a")
+  // 3b) A/overview -> B/other: A's head is deleted, B's head stays.
+  let _ = pcb_ok(db.exec("BEGIN"))
+  mt_run(db, "UPDATE station SET address = ?, kind = 'other' WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s2), base_codec::json_str(s1)])
+  ch_must(smh_row(db, s1).is_none() && smh_row(db, s2) == saved2, "A/overview -> B/other deletes A only, keeps B")
+  let _ = pcb_ok(db.exec("ROLLBACK"))
+  ch_must(smh_row(db, s1) == saved1 && smh_row(db, s2) == saved2, "rollback restores A & B after 3b")
+  // 3c) A/disk -> C/updates: A's head stays, C's head is deleted.
+  mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'disk', 1, '{}')", params=[base_codec::json_str(s1)])
+  let _ = pcb_ok(db.exec("BEGIN"))
+  mt_run(db, "UPDATE station_overview_field SET address = ?, field = 'updates' WHERE address = ? AND field = 'disk'", params=[base_codec::json_str(s3), base_codec::json_str(s1)])
+  ch_must(smh_row(db, s1) == saved1 && smh_row(db, s3).is_none(), "A/disk -> C/updates deletes C only, keeps A")
+  let _ = pcb_ok(db.exec("ROLLBACK"))
+  ch_must(smh_row(db, s1) == saved1 && smh_row(db, s3) == saved3, "rollback restores A & C after 3c")
+  // 3d) B/updates -> C/disk: B's head is deleted, C's head stays.
+  mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'updates', 1, '[]')", params=[base_codec::json_str(s2)])
+  let _ = pcb_ok(store::get_station_model_overview(db, s2, fills~))
+  let _ = core.overview_cache.model_row_fills.flush_turn(db)
+  let saved2_u = smh_row(db, s2)
+  ch_must(saved2_u.is_some(), "s2 head re-seeded with updates")
+  let _ = pcb_ok(db.exec("BEGIN"))
+  mt_run(db, "UPDATE station_overview_field SET address = ?, field = 'disk' WHERE address = ? AND field = 'updates'", params=[base_codec::json_str(s3), base_codec::json_str(s2)])
+  ch_must(smh_row(db, s2).is_none() && smh_row(db, s3) == saved3, "B/updates -> C/disk deletes B only, keeps C")
+  let _ = pcb_ok(db.exec("ROLLBACK"))
+  ch_must(smh_row(db, s2) == saved2_u && smh_row(db, s3) == saved3, "rollback restores B & C after 3d")
+  // 4) Direct source-table mutations invalidate s1 only and rollback restores exact before value.
+  let muts : Array[String] = [
+    "UPDATE station SET json = json_set(json, '$.sharing', json('false')) WHERE address = '" + s1 + "' AND kind = 'overview'",
+    "UPDATE station SET made = 0 WHERE address = '" + s1 + "' AND kind = 'overview'",
+    "UPDATE station SET kind = 'other' WHERE address = '" + s1 + "' AND kind = 'overview'",
+    "DELETE FROM station WHERE address = '" + s1 + "' AND kind = 'overview'",
+    "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES('" + s1 + "', 'updates', 1, '[]')",
+    "UPDATE station_overview_field SET present = 0 WHERE address = '" + s1 + "' AND field = 'updates'",
+    "DELETE FROM station_overview_field WHERE address = '" + s1 + "' AND field = 'updates'",
+  ]
+  for stmt in muts {
+    if stmt.starts_with("UPDATE station_overview_field") || stmt.starts_with("DELETE FROM station_overview_field") {
+      mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'updates', 1, '[]')", params=[base_codec::json_str(s1)])
+      let _ = pcb_ok(store::get_station_model_overview(db, s1, fills~))
+      let _ = core.overview_cache.model_row_fills.flush_turn(db)
+    }
+    let before1 = smh_row(db, s1)
+    let before3 = smh_row(db, s3)
+    ch_must(before1.is_some(), "before1 present for: " + stmt)
+    let _ = pcb_ok(db.exec("BEGIN"))
+    mt_run(db, stmt)
+    ch_must(smh_row(db, s1).is_none() && smh_row(db, s3) == before3, "invalidated s1 only for: " + stmt)
+    let _ = pcb_ok(db.exec("ROLLBACK"))
+    ch_must(smh_row(db, s1) == before1 && smh_row(db, s3) == before3, "rollback restored exact before value for: " + stmt)
+  }
+  dbs.dispose()
+}
+
+test "station_model_head: zero-write first view, dual-connection & raw-SQL safe backfill, read-only switch, and no cache eviction" {
+  let (core, dbs, topic) = ns_open(5)
+  let db = core.db
+  let s1 = pcs_address(1)
+  let s2 = pcs_address(2)
+  let s3 = pcs_address(3)
+  let s4 = pcs_address(4)
+  let s5 = pcs_address(5)
+  let _ = pcb_ok(db.flush_soon())
+  ns_true_cold(core)
+  let gen0 = db.write_generation()
+  let _ = ce_page(core, topic)
+  ch_must(db.write_generation() == gen0 && smh_count(core) == 0, "zero SQL writes before first view")
+  ch_must(core.overview_cache.model_row_fills.held(), "addresses staged in memory")
+  // Single-tx deferred soon flush + rollback_soon.
+  let _ = core.flush_md_stores_turn()
+  ch_must(db.has_soon_open() && smh_count(core) == 5, "5 stations filled in deferred soon tx")
+  db.rollback_soon()
+  ch_must(smh_count(core) == 0, "rollback_soon restores empty station_model_head")
+  // Real dual-connection external write + same-handle raw-SQL bypass BEFORE conn A flushes!
+  ns_true_cold(core)
+  let _ = ce_page(core, topic)
+  ch_must(core.overview_cache.model_row_fills.held(), "re-staged after cold view")
+  let h2 = match store::open_account_db(dbs.sh, DK_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("second conn open: " + e.message)
+  }
+  // Conn B (external connection) mutates s1 (UPDATE), s2 (DELETE), s3 (pre-fill custom head row).
+  mt_run(h2.db, "UPDATE station SET json = json_set(json, '$.sharing', json('false')) WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s1)])
+  mt_run(h2.db, "DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s2)])
+  mt_run(h2.db, "INSERT OR REPLACE INTO station_model_head(address, json, profiles_n) VALUES(?, '{\"sharing\":false}', -1)", params=[base_codec::json_str(s3)])
+  // Same-handle raw sql.exec bypass (no write_generation bump) mutates s4 (UPDATE) and s5 (DELETE).
+  let raw_upd = base_codec::json_obj([("id", base_codec::json_int(db.id)), ("sql", base_codec::json_str("UPDATE station SET json = json_set(json, '$.sharing', json('false')) WHERE address = '" + s4 + "' AND kind = 'overview'"))])
+  let raw_del = base_codec::json_obj([("id", base_codec::json_int(db.id)), ("sql", base_codec::json_str("DELETE FROM station WHERE address = '" + s5 + "' AND kind = 'overview'"))])
+  ch_must(dbs.sh.ask("sql.exec", raw_upd) is shell::AskResult::Ok(_) && dbs.sh.ask("sql.exec", raw_del) is shell::AskResult::Ok(_), "same-handle raw sql.exec bypass")
+  // Conn A now flushes under write lock via INSERT OR IGNORE ... SELECT.
+  let _ = core.flush_md_stores_turn()
+  let _ = pcb_ok(db.flush_soon())
+  ch_must(smh_row(db, s1).unwrap_or(("", -99)).0.contains("\"sharing\":false"), "conn B UPDATE reflected fresh (never stale)")
+  ch_must(smh_row(db, s2).is_none(), "conn B DELETE never resurrected")
+  ch_must(smh_row(db, s3) == Some(("{\"sharing\":false}", -1)), "conn B pre-fill never overwritten by INSERT OR IGNORE")
+  ch_must(smh_row(db, s4).unwrap_or(("", -99)).0.contains("\"sharing\":false"), "raw-SQL UPDATE reflected fresh")
+  ch_must(smh_row(db, s5).is_none(), "raw-SQL DELETE never resurrected")
+  // Flushing station_model_head does NOT evict already-warm model_overviews (pre-read BEFORE flush!).
+  mt_run(db, "DELETE FROM station_model_head WHERE address = ?", params=[base_codec::json_str(s1)])
+  ns_true_cold(core)
+  let _ = core.choose_model_overview_or_null(s1)
+  ch_must(core.overview_cache.model_row_fills.held(), "s1 staged for flush while warm in model_overviews")
+  let _ = core.flush_md_stores_turn()
+  let _ = pcb_ok(db.flush_soon())
+  ch_must(smh_row(db, s1).is_some(), "s1 backfilled")
+  let s_after = dbs.ran.length()
+  let _ = core.choose_model_overview_or_null(s1)
+  ch_must(smh_all_reads(dbs, s_after) == 0, "flushing station_model_head did not evict pre-warmed model_overviews")
+  // Existing-row switch-to-read-only: reads still succeed, external updates still observed, zero writes/staging.
+  db.set_read_only(true)
+  let ro_gen = db.write_generation()
+  let ro_ov = core.choose_model_overview_or_null(s1)
+  ch_must(present::cj_false(ro_ov, "sharing"), "read-only reads existing station_model_head cleanly")
+  mt_run(h2.db, "UPDATE station SET json = json_set(json, '$.sharing', json('true')) WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s1)])
+  let ro_ov2 = core.choose_model_overview_or_null(s1)
+  ch_must(present::cj_true(ro_ov2, "sharing"), "read-only observes external update after trigger drop")
+  let _ = core.flush_md_stores_turn()
+  ch_must(db.write_generation() == ro_gen && smh_row(db, s1).is_none(), "read-only never stages or writes station_model_head")
+  db.set_read_only(false)
+  let _ = h2.db.close()
+  dbs.dispose()
+}
+
+test "station_model_head: 20-station cold newChat 4-SQL counters, unbound early-stop, and dedup/budget-eviction reuse" {
+  let (core, dbs, topic) = ns_open(20)
+  let db = core.db
+  // 1) Bound preset path (20 stations): cold miss -> 1 head_batch + 1 slice_batch, 0 serial SQL, 0 writes, 0 overviews_read.
+  ns_true_cold(core)
+  let gen_miss = db.write_generation()
+  let (_, m_full, m_hb, m_ho, m_sb, m_so, m_ov, _, _) = ns_page_counts(core, dbs, topic, expect_pool=20)
+  let page_miss = ce_page(core, topic)
+  ch_must(db.write_generation() == gen_miss, "20-station cold subscribe:newChat writes 0 SQL")
+  ch_must(m_full == 0 && m_hb == 1 && m_ho == 0 && m_sb == 1 && m_so == 0 && m_ov == 0, "miss 4-SQL counts: " + m_hb.to_string() + "/" + m_ho.to_string() + "/" + m_sb.to_string() + "/" + m_so.to_string())
+  // Flush 20 heads in one tx, then cold open again: 1 head_batch, 0 head_one, 0 slice_batch, 0 slice_one, 0 overviews_read.
+  core.flush_all_md_stores()
+  let _ = pcb_ok(db.flush_soon())
+  ch_must(smh_count(core) == 20, "all 20 station heads backfilled")
+  ns_true_cold(core)
+  let (_, h_full, h_hb, h_ho, h_sb, h_so, h_ov, _, _) = ns_page_counts(core, dbs, topic, expect_pool=20)
+  let page_hit = ce_page(core, topic)
+  ch_must(present::cj_eq(page_hit, page_miss), "20-station hit page identical to miss page")
+  ch_must(h_full == 0 && h_hb == 1 && h_ho == 0 && h_sb == 0 && h_so == 0 && h_ov == 0, "hit 4-SQL counts: " + h_hb.to_string() + "/" + h_ho.to_string() + "/" + h_sb.to_string() + "/" + h_so.to_string())
+  // 2) Unbound 20-station with no saved model: choose_auto_page early-stops without batch-prewarming the pool (P2-2).
+  core.choose_put("ws:" + OPS_WS + ":preset", None)
+  ns_true_cold(core)
+  let ov_u0 = core.overview_cache.overviews_read
+  let start_u = dbs.ran.length()
+  let auto_page = ce_page(core, topic)
+  let end_u = dbs.ran.length()
+  ch_must(present::cj_true(auto_page, "autoStation") && ch_s(auto_page, "autoPoolCount") == "20", "unbound 20-station auto page")
+  ch_must(pcs_asked(dbs, start_u, end_u, store::STATION_MODEL_OVERVIEW_BATCH_SQL) == 0 && pcs_asked(dbs, start_u, end_u, store::STATION_MODEL_OVERVIEW_SQL) == 0 && core.overview_cache.overviews_read == ov_u0, "unbound 0 slice SQL & 0 overviews_read")
+  // 3) P2-2: choose_auto_page with no saved model early-stops on the first station with 0 batch prewarm.
+  let pool_rows : Array[base_codec::Json] = []
+  for i in 1..<21 { pool_rows.push(base_codec::json_obj([("station", base_codec::json_str(pcs_address(i))), ("joined", base_codec::json_bool(true))])) }
+  ns_true_cold(core)
+  let start_e = dbs.ran.length()
+  let _ = core.choose_auto_page(OPS_WS, pool_rows)
+  ch_must(pcs_asked(dbs, start_e, dbs.ran.length(), store::STATION_MODEL_HEAD_BATCH_SQL) == 0 && pcs_asked(dbs, start_e, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_BATCH_SQL) == 0, "choose_auto_page early-stop does 0 batch prewarm")
+  let h1 = pcs_asked(dbs, start_e, dbs.ran.length(), store::STATION_MODEL_HEAD_ONE_SQL)
+  ch_must(h1 < 20, "choose_auto_page early-stop does not scan all 20 stations, got " + h1.to_string())
+  // 4) P2-3: duplicate pool entries, tiny kept_budget, and mixed warm/cold eviction still reuse scoped model (0 extra SQL).
+  let dup_pool : Array[base_codec::Json] = [
+    base_codec::json_obj([("station", base_codec::json_str(pcs_address(1)))]),
+    base_codec::json_obj([("station", base_codec::json_str(pcs_address(1)))]),
+    base_codec::json_obj([("station", base_codec::json_str(pcs_address(2)))]),
+    base_codec::json_obj([("station", base_codec::json_str(pcs_address(3)))]),
+  ]
+  core.overview_cache.kept_budget = 1
+  ns_true_cold(core)
+  core.with_overview_read_scope(fn() -> Unit {
+    let s_pre = dbs.ran.length()
+    core.prewarm_auto_model_overviews(OPS_WS, dup_pool)
+    ch_must(pcs_asked(dbs, s_pre, dbs.ran.length(), store::STATION_MODEL_HEAD_BATCH_SQL) == 1, "deduped batch prewarm runs once")
+    let s_use = dbs.ran.length()
+    let _ = core.choose_model_overview_or_null(pcs_address(1))
+    let _ = core.choose_model_overview_or_null(pcs_address(2))
+    let _ = core.choose_model_overview_or_null(pcs_address(3))
+    ch_must(smh_all_reads(dbs, s_use) == 0, "scoped model reuses prewarmed batch even when kept_budget evicts model_overviews")
+  })
+  // Mixed warm/cold: s1 warm in model_overviews; budget fits 1 station; prewarming [s1, s2, s3] mirrors s1 into scoped model before s2/s3 evict s1!
+  core.overview_cache.kept_budget = KEPT_TEXT_BUDGET
+  ns_true_cold(core)
+  let _ = core.choose_model_overview_or_null(pcs_address(1))
+  let one_sz = core.overview_cache.model_text
+  ch_must(one_sz > 0, "s1 warm in model_overviews")
+  core.overview_cache.kept_budget = one_sz + one_sz / 2
+  core.with_overview_read_scope(fn() -> Unit {
+    core.prewarm_auto_model_overviews(OPS_WS, dup_pool)
+    ch_must(!core.overview_cache.model_overviews.contains(pcs_address(1)), "s2/s3 evicted warm s1 from long-lived model_overviews")
+    let s_mix = dbs.ran.length()
+    let _ = core.choose_model_overview_or_null(pcs_address(1))
+    let _ = core.choose_model_overview_or_null(pcs_address(2))
+    let _ = core.choose_model_overview_or_null(pcs_address(3))
+    ch_must(smh_all_reads(dbs, s_mix) == 0, "mixed warm/cold prewarm mirrored s1 into scoped model before eviction (0 extra SQL)")
+  })
+  core.overview_cache.kept_budget = KEPT_TEXT_BUDGET
+  dbs.dispose()
+}

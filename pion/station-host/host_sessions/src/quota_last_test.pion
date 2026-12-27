@@ -94,6 +94,7 @@ fn ql_after(w : World, waiting : Bool, failed_first : Bool, change : (ProfileDoo
   ql_must(status_of(db, "other").1 is Some(q) && field(q, "state") == "ok", "another account's reading stands")
   unwire_failover_profile_hooks(owner, door)
   engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   shown
 }
 

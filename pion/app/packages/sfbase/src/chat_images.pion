@@ -26,6 +26,8 @@ pub struct ChatImages {
   priv used : collections::OrderedMap[String, Int]
   priv tick : signals::Ref[Int]
   priv total : signals::Ref[Int]
+  priv req_seq : signals::Ref[Int]
+  priv active_req : collections::OrderedMap[String, Int]
   priv mut budget : Int
 }
 
@@ -46,6 +48,8 @@ pub fn ChatImages::new(budget? : Int) -> ChatImages {
     used: collections::ordered_map_new(),
     tick: signals::ref_new(0),
     total: signals::ref_new(0),
+    req_seq: signals::ref_new(0),
+    active_req: collections::ordered_map_new(),
     budget: budget,
   }
 }
@@ -103,35 +107,73 @@ fn ChatImages::touch(self : ChatImages, id : String) -> Unit {
 }
 
 ///|
+/// Whether cached picture `id` may be evicted right now: never `kept`, in-flight/failed entries,
+/// watched signals, or non-preview thumbnails still shown by a viewer/strip transition.
+fn ChatImages::can_evict(self : ChatImages, id : String, kept : String, shown : PreviewShownKeys) -> Bool {
+  guard id != kept && collections::ordered_map_get_mapkey(self.keys, id) is Some(k) && k != "" && k != "!" else {
+    return false
+  }
+  if collections::ordered_map_get_mapkey(self.told, id) is Some(s) && s.watched() {
+    return false
+  }
+  if collections::ordered_map_get_mapkey(self.coming_sigs, id) is Some(s) && s.watched() {
+    return false
+  }
+  if !is_preview_image_key(k) && shown.contains(k) {
+    return false
+  }
+  true
+}
+
+///|
 /// The pictures here beyond chat_images_budget let go of, the least lately asked for first: of those here, that nothing
 /// reading them as nodes shows (an old view's reads track nothing: it asks for what it shows each frame it is built, so
 /// that is the latest asked for), never `kept` (the one just come). Let go of, its image too (a viewer's whole picture
 /// only once no viewer shows it): asked for again, it is asked of the core anew.
 fn ChatImages::trim(self : ChatImages, kept : String) -> Unit {
+  if self.total.v <= self.budget {
+    return
+  }
+  let shown = preview_shown_keys()
   while self.total.v > self.budget {
     let mut oldest = ""
     let mut when = 0
     { let it = collections::ordered_map_iter_lazy(self.used); while true { match (it.next)() { Some((id, t)) => {
-      guard id != kept && collections::ordered_map_get_mapkey(self.keys, id) is Some(k) && k != "" && k != "!" else { continue }
-      if collections::ordered_map_get_mapkey(self.told, id) is Some(s) && s.watched() {
-        continue
-      }
-      if collections::ordered_map_get_mapkey(self.coming_sigs, id) is Some(s) && s.watched() {
-        continue
-      }
+      guard self.can_evict(id, kept, shown) else { continue }
       if oldest == "" || t < when {
         oldest = id
         when = t
       }
     }, None => break } } }
     guard oldest != "" else { break }
-    self.let_go(oldest)
+    self.let_go_with(oldest, Some(shown))
+  }
+}
+
+///|
+/// Immediately evicts all unwatched cached images in a single pass without changing `self.budget`.
+pub fn ChatImages::trim_idle(self : ChatImages) -> Unit {
+  if self.used.is_empty() {
+    return
+  }
+  let shown = preview_shown_keys()
+  let ids = collections::ordered_map_keys_iter(self.used).to_array()
+  for id in ids {
+    if self.can_evict(id, "", shown) {
+      self.let_go_with(id, Some(shown))
+    }
   }
 }
 
 ///|
 /// Picture `id` let go of (ChatImages::trim): its image, and all that is kept of it, as if never asked for.
 fn ChatImages::let_go(self : ChatImages, id : String, keep_readers? : Bool) -> Unit {
+  self.let_go_with(id, Option::None, keep_readers?=keep_readers)
+}
+
+///|
+/// Picture `id` let go of, reusing `shown` when the caller already snapshotted live viewer keys.
+fn ChatImages::let_go_with(self : ChatImages, id : String, shown : Option[PreviewShownKeys], keep_readers? : Bool) -> Unit {
   match collections::ordered_map_get_mapkey(self.keys, id) {
     Some(k) if is_preview_image_key(k) => {
       let n = collections::ordered_map_get_mapkey(whole_given, k).unwrap_or(0) - 1
@@ -139,7 +181,17 @@ fn ChatImages::let_go(self : ChatImages, id : String, keep_readers? : Bool) -> U
         whole_given.set(k, n)
       } else {
         whole_given.remove(k)
-        if !preview_shown(k) {
+        let s = match shown {
+          Some(s) => s
+          Option::None => preview_shown_keys()
+        }
+        if s.owned_by_viewer(k) {
+          ()
+        } else if s.only_transient(k) {
+          if !pv_previews_gone.contains(k) {
+            pv_previews_gone.push(k)
+          }
+        } else {
           ui::forget_image(k)
         }
       }
@@ -147,6 +199,7 @@ fn ChatImages::let_go(self : ChatImages, id : String, keep_readers? : Bool) -> U
     Some(k) if k != "" && k != "!" => ui::forget_image(k)
     _ => ()
   }
+  self.active_req.remove(id)
   self.keys.remove(id)
   self.held.remove(id)
   self.unreached.remove(id)
@@ -177,6 +230,7 @@ pub fn ChatImages::clear(self : ChatImages) -> Unit {
       }
     }
   }, None => break } } }
+  self.active_req.clear()
   self.keys.clear()
   self.bytes.clear()
   self.used.clear()
@@ -267,7 +321,11 @@ pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : 
     }
     _ => {
       self.keys.set(id, "")
+      self.req_seq.v += 1
+      let tok = self.req_seq.v
+      self.active_req.set(id, tok)
       ask(fn(v) {
+        guard collections::ordered_map_get_mapkey(self.active_req, id) == Some(tok) else { return }
         match settings::field(Some(v), "loaded") {
           Some(codec::Json::Number(n, _)) if collections::ordered_map_get_mapkey(self.keys, id) == Some("") =>
           {
@@ -285,6 +343,8 @@ pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : 
           _ => ()
         }
       }, fn(r) {
+        guard collections::ordered_map_get_mapkey(self.active_req, id) == Some(tok) else { return }
+        self.active_req.remove(id)
         self.coming.remove(id)
         self.since.remove(id)
         match r {
@@ -342,6 +402,7 @@ pub fn ChatImages::whole(self : ChatImages, id : String, key : String, size? : I
         }
         _ => ()
       }
+      self.active_req.remove(id)
       self.keys.set(id, key)
       if is_preview_image_key(key) {
         whole_given.set(key, whole_given.get(key).unwrap_or(0) + 1)

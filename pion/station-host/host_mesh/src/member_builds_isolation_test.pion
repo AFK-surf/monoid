@@ -69,3 +69,40 @@ test "isolated writes T7 builds T8 rig and T9 records" (w : World) {
   wsr_must(isolation_state(db) == ready, "rig invalidated unrelated caches")
   db.close()
 }
+
+test "isolated writes stay silent across path spelling aliases" (w : World) {
+  station_sys::set_world(w)
+  let dir = wsr_dir("isolation-alias")
+  mb_init_db(dir)
+  let alias_store = station_cloud::CloudStore::open(dir + "/.", disk_fs(), sep="//")
+  let db = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  wsr_must(db.set_journal_wal().is_ok(), "wal")
+  wsr_must(db.exec("CREATE TABLE seed(k INTEGER)").is_ok(), "seed WAL")
+  let builds = DeviceBuilds::new()
+  wsr_must(builds.ensure_loaded_checked(alias_store, 10L) == Ok(10L), "builds cold alias")
+  wsr_must(db.has_schema("table", "device_builds").unwrap_or(false), "missing builds installed")
+  let before = isolation_state(db)
+  let c0 = sql_db::ext_gen_bump_counts()
+  let hot = DeviceBuilds::new()
+  wsr_must(hot.ensure_loaded_checked(alias_store, 20L) == Ok(10L), "builds reload alias")
+  wsr_must(hot.sync_db(alias_store, 20L) && hot.save_row(alias_store, "dev-alias", 77L, 20L), "builds write alias")
+  wsr_must(db.first("SELECT 1 FROM device_builds WHERE build=77", []).unwrap_or(None).is_some(), "build persisted")
+  wsr_must(isolation_state(db) == before, "builds alias invalidated main")
+  wsr_must(write_persisted_rig_add(alias_store, "w", "r", "owner", form::Json::Obj([]), None).is_ok(), "rig cold alias")
+  let ready = isolation_state(db)
+  let c1 = sql_db::ext_gen_bump_counts()
+  let g = sql_db::rig_adds_write_gen()
+  wsr_must(write_persisted_rig_add(alias_store, "w", "r2", "owner", form::Json::Obj([]), None).is_ok() && sql_db::rig_adds_write_gen() > g, "rig alias write")
+  wsr_must(isolation_state(db) == ready, "rig alias invalidated main")
+  let c2 = sql_db::ext_gen_bump_counts()
+  wsr_must(
+    c2.mismatch_token == c0.mismatch_token &&
+    c2.mismatch_wave_pre == c0.mismatch_wave_pre &&
+    c2.mismatch_delta_commit == c0.mismatch_delta_commit &&
+    c2.mismatch_token == c1.mismatch_token &&
+    c2.mismatch_wave_pre == c1.mismatch_wave_pre &&
+    c2.mismatch_delta_commit == c1.mismatch_delta_commit,
+    "alias writes bumped ext_gen mismatch counters",
+  )
+  db.close()
+}

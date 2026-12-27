@@ -1395,7 +1395,7 @@ fn startup_dir_sync_retry_step(
       }
       sess.startup_sync_pending = false
       sess.startup_sync_fiber = None
-      sess.accounts_dir_sync_needed = false
+      clear_accounts_dir_sync_needed(sess, accounts_dir_sync_gen(sess))
       sess.active_account_gen += 1L
       let _ = bump_runtime_session_gen(sess)
       sess.bearer_gen += 1L

@@ -1,4 +1,6 @@
 import "collections"
+import "dmath"
+import "motion"
 import "sf"
 import "sfbase"
 import "signals"
@@ -13,6 +15,68 @@ import "view"
 /// Only the chats this chat's agent leads (`led == true`): chats opened for a person (`for: "person"`) are excluded.
 pub fn led_subchats(opened : Array[sfbase::OpenedChat]) -> Array[sfbase::OpenedChat] {
   collections::arr_filter(opened, fn(o) { o.led })
+}
+
+///|
+/// Position of led sub-chat `r` among its same-archived-state led siblings under its direct parent, preserving the
+/// parent's `chatSubchats` order. Returns `None` without subscribing to `chatSubchats` when `r` has no led opener,
+/// when `r` is not among the parent's led sub-chats, or when there is at most one sibling in its group.
+pub fn subchat_sibling_pos(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView]) -> Option[(Int, Array[sfbase::OpenedChat])] {
+  match view() {
+    Some(v) if v.openers.length() > 0 => {
+      let parent = v.openers[v.openers.length() - 1].chat
+      let led = led_subchats(sfbase::opened_list_now(src, parent, []))
+      match collections::arr_search_by(led, fn(o) { o.chat.station == r.station && o.chat.session == r.session }) {
+        Some(found) => {
+          let cur = led[found]
+          let siblings = collections::arr_filter(led, fn(o) { o.archived == cur.archived })
+          if siblings.length() <= 1 {
+            return Option::None
+          }
+          match collections::arr_search_by(siblings, fn(o) { o.chat.station == r.station && o.chat.session == r.session }) {
+            Some(idx) => Some((idx, siblings))
+            Option::None => Option::None
+          }
+        }
+        Option::None => Option::None
+      }
+    }
+    _ => Option::None
+  }
+}
+
+///|
+/// Cached `(index, total)` position of led sub-chat `r` among its same-archived-state led siblings.
+/// Equal by value (`Option[(Int, Int)]`) so top bars can memoize it and avoid recomputing when sibling messages change.
+pub fn subchat_sibling_place(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView]) -> Option[(Int, Int)] {
+  match subchat_sibling_pos(src, r, view) {
+    Some((idx, siblings)) => Some((idx, siblings.length()))
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Steps from led sub-chat `r` to the sibling at `idx + delta`. Desktop pushes/opens the target page; mobile
+/// (`replace_nav=true`) replaces the stack top in place without pushing a history entry so both in-app Back and
+/// mobile browser Back still return straight to the parent chat.
+pub fn subchat_sibling_step(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], delta : Int, replace_nav? : Bool) -> Bool {
+  let replace_nav = replace_nav.unwrap_or(false)
+  match signals::untracked(fn() { subchat_sibling_pos(src, r, view) }) {
+    Some((idx, siblings)) => {
+      let next = idx + delta
+      if next < 0 || next >= siblings.length() {
+        return false
+      }
+      let target = siblings[next].chat
+      if replace_nav {
+        sfbase::app.nav.replace(sfbase::Page::Chat(target))
+      } else {
+        sfbase::open_page(sfbase::Page::Chat(target))
+      }
+      true
+    }
+    Option::None => false
+  }
 }
 
 ///|
@@ -340,10 +404,11 @@ pub fn subchats_counts_node(parent : view::View, opened : () -> Array[sfbase::Op
 /// (已完成, 已归档: folded until pressed), and optional footer action to open
 /// the right side-panel `subchats` tab (`in_panel`). When `scroll_most` is given (Medium/Large popover), the header and
 /// footer stay pinned while only the middle list scrolls within `scroll_most()`.
-pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedChat], src? : sfbase::Source, chat? : sfbase::ChatRef, close? : () -> Unit, in_panel? : () -> Unit, show_head? : Bool, scroll_most? : () -> Double, fills? : Bool, include_opened? : Bool) -> Unit {
+pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedChat], src? : sfbase::Source, chat? : sfbase::ChatRef, close? : () -> Unit, in_panel? : () -> Unit, show_head? : Bool, scroll_most? : () -> Double, fills? : Bool, include_opened? : Bool, in_place? : Bool) -> Unit {
   let show_head = match show_head { Some(x) => x, None => true }
   let fills = match fills { Some(x) => x, None => false }
   let include_opened = match include_opened { Some(x) => x, None => false }
+  let in_place = match in_place { Some(x) => x, None => false }
 
   let led = signals::computed(fn(_) { led_subchats(opened()) }, loc="src/sfpages/subchats_node.pion@stillfail")
   // (the station this chat runs on: a sub-chat on it shows no station mark)
@@ -382,6 +447,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
   let search_focused : signals::Signal[Bool] = signals::signal(false)
   let query_trimmed = fn() { query.get().trim() }
   let search_active = fn() { query_trimmed() != "" || search_focused.get() }
+  let tips = sf::panel_tips_of(v).unwrap_or(sf::window_tips())
   if show_head {
     v.box(fn(head) {
       sf::style_node(head, fn() { subchats_head() }, loc="src/sfpages/subchats_node.pion@stillfail")
@@ -445,7 +511,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
             sf::style_node(g, fn() { subchats_group() }, loc="src/sfpages/subchats_node.pion@stillfail")
             g.each(fn() { collections::arr_map(hits(), hit_key) }, fn(k) { k }, at_once=true, fn(row, k) {
               let id = k.untracked()
-              subchat_hit_row_node(row, fn() { by_hit.get(id) }, here, now?=now, close?=close)
+              subchat_hit_row_node(row, fn() { by_hit.get(id) }, here, tips=tips, in_place=in_place, now?=now, close?=close)
             }, loc="src/sfpages/subchats_node.pion@stillfail")
           }, loc="src/sfpages/subchats_node.pion@stillfail")
           |> ignore
@@ -469,7 +535,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
             sf::style_node(g, fn() { subchats_group() }, loc="src/sfpages/subchats_node.pion@stillfail")
             g.each(fn() { collections::arr_map(lead.get().0, key_of) }, fn(k) { k }, fn(row, k) {
               let id = k.untracked()
-              subchat_row_node(row, fn() { by_key.get(id) }, here=here, now?=now, close?=close)
+              subchat_row_node(row, fn() { by_key.get(id) }, here=here, tips=tips, in_place=in_place, now?=now, close?=close)
             }, loc="src/sfpages/subchats_node.pion@stillfail")
             // (the finished ones past the latest, shown or folded back in place)
             g.show(at_once=true, fn() { lead.get().1 > 0 }, fn(m) {
@@ -496,13 +562,13 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
             sec.box(fn(l) { sf::style_node(l, fn() { subchats_sec_line() }, loc="src/sfpages/subchats_node.pion@stillfail") }, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
             sec.box(fn(heads) {
               sf::style_node(heads, fn() { subchats_group() }, loc="src/sfpages/subchats_node.pion@stillfail")
-              subchats_collapsible_group_node(heads, fn() { sf::t("web-pages.chat.subchatsDone") }, "check", folds_done, done_open, fn() { false }, key_of, by_key, here, now?=now, close?=close)
+              subchats_collapsible_group_node(heads, fn() { sf::t("web-pages.chat.subchatsDone") }, "check", folds_done, done_open, fn() { false }, key_of, by_key, here, tips=tips, in_place=in_place, now?=now, close?=close)
               subchats_collapsible_group_node(heads, fn() { sf::t("web-pages.chat.subchatsArchived") }, "archive", folds_archived, archived_open, // (spaced only from an open 已完成 above it: under a folded one the two heads stand as rows of one list)
-                fn() { folds_done().length() > 0 && done_open.get() }, key_of, by_key, here, now?=now, close?=close)
+                fn() { folds_done().length() > 0 && done_open.get() }, key_of, by_key, here, tips=tips, in_place=in_place, now?=now, close?=close)
               subchats_collapsible_group_node(heads, fn() { sf::t("web-pages.chat.subchatsOther") }, "spawned", fn() { extra_other.get() }, other_open, fn() {
                 (folds_done().length() > 0 && done_open.get()) ||
                 (folds_archived().length() > 0 && archived_open.get())
-              }, key_of, by_key, here, now?=now, close?=close)
+              }, key_of, by_key, here, tips=tips, in_place=in_place, now?=now, close?=close)
             }, loc="src/sfpages/subchats_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/subchats_node.pion@stillfail")
@@ -560,7 +626,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
 /// A folding group of the list (已完成, 已归档) under what it leads with: a quiet row (its words and count in Meta,
 /// muted till pointed at or open), its chevron down to open it in place and up to fold it, in the rows' chevron column;
 /// as tall as a row at least (row_least); spaced from what shows above it only while `spaced_above`.
-fn subchats_collapsible_group_node(list : view::View, label : () -> String, icon : String, items : () -> Array[sfbase::OpenedChat], folded_open : signals::Signal[Bool], spaced_above : () -> Bool, key_of : (sfbase::OpenedChat) -> String, by_key : signals::KeyedList[String, sfbase::OpenedChat], here : String, now? : () -> Double, close? : () -> Unit) -> Unit {
+fn subchats_collapsible_group_node(list : view::View, label : () -> String, icon : String, items : () -> Array[sfbase::OpenedChat], folded_open : signals::Signal[Bool], spaced_above : () -> Bool, key_of : (sfbase::OpenedChat) -> String, by_key : signals::KeyedList[String, sfbase::OpenedChat], here : String, tips? : sf::TipLayer, in_place? : Bool, now? : () -> Double, close? : () -> Unit) -> Unit {
   let open = fn() { folded_open.get() }
   list.show(at_once=true, fn() { items().length() > 0 }, fn(g) {
     sf::style_node(g, fn() {
@@ -590,7 +656,7 @@ fn subchats_collapsible_group_node(list : view::View, label : () -> String, icon
       sf::style_node(ag, fn() { subchats_group() }, loc="src/sfpages/subchats_node.pion@stillfail")
       ag.each(fn() { collections::arr_map(items(), key_of) }, fn(k) { k }, fn(row, k) {
         let id = k.untracked()
-        subchat_row_node(row, fn() { by_key.get(id) }, here=here, now?=now, close?=close)
+        subchat_row_node(row, fn() { by_key.get(id) }, here=here, tips?=tips, in_place?=in_place, now?=now, close?=close)
       }, loc="src/sfpages/subchats_node.pion@stillfail")
     }, loc="src/sfpages/subchats_node.pion@stillfail")
   }, loc="src/sfpages/subchats_node.pion@stillfail")
@@ -653,7 +719,7 @@ fn subchats_more_node(m : view::View, past : () -> Int, open : () -> Bool, press
 ///|
 /// A single sub-chat search hit row: its line the message's words that matched (`found_text`) where it has them, else a
 /// row's own (subchat_row_node).
-fn subchat_hit_row_node(row : view::View, hit : () -> Option[sfbase::SubchatHit], here : String, now? : () -> Double, close? : () -> Unit) -> Unit {
+fn subchat_hit_row_node(row : view::View, hit : () -> Option[sfbase::SubchatHit], here : String, tips? : sf::TipLayer, in_place? : Bool, now? : () -> Double, close? : () -> Unit) -> Unit {
   subchat_row_node(row, fn() {
     match hit() {
       Some(h) => Some(h.opened)
@@ -664,13 +730,13 @@ fn subchat_hit_row_node(row : view::View, hit : () -> Option[sfbase::SubchatHit]
       Some(h) => h.found_text
       Option::None => ""
     }
-  }, here=here, now?=now, close?=close)
+  }, here=here, tips?=tips, in_place?=in_place, now?=now, close?=close)
 }
 
 ///|
 /// A single sub-chat row, pressed its chat (`close` first): a chat list's row (subchat_row_body_node) on a ground lit
 /// under the hand, its corners a side column's row's.
-fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], found? : () -> String, here? : String, now? : () -> Double, close? : () -> Unit) -> Unit {
+fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], found? : () -> String, here? : String, tips? : sf::TipLayer, in_place? : Bool, now? : () -> Double, close? : () -> Unit) -> Unit {
   let found = match found { Some(v) => v, None => fn() { "" } }
 
   let title = fn() {
@@ -702,9 +768,47 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
       if sf::comma_look_now() && !made_archived { base.then(ui::style(radius=.Exact(sf::comma_float_corner))) } else { base }
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     b.box(fn(inner) {
-      // (the title, station and agents with tips take the pointer themselves: lit by any of what the row holds)
-      sf::hover_ground_node(inner, by=b, lit=Some(fn() { sf::lit_in_node(b) }))
-      subchat_row_body_node(inner, item, .Side, found=found, here?=here, now?=now, pressed=fn() { b.pressed() })
+      // (the title, station and agents with tips take the pointer themselves: lit by any of what the row holds; share the
+      // live 140ms hover wash between row and expansion bar, and paint opaque row ground under Glass while expanded)
+      let tip_open = signals::signal(false, same=fn(a, b) { a == b })
+      b.cursor(.By(fn() { Some(b.tree.pressed_shape()) }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
+      let active = fn() { b.opener_active() || sf::lit_in_node(b) }
+      let fade = motion::hover_fade(inner, active, duration_ms=sf::dur_ms, instant_off=fn() { ui::pointing() is .Finger }, loc="src/sfpages/subchats_node.pion@stillfail")
+      let wash = fn() -> Int64 {
+        let p = fade()
+        if p <= 0.0 {
+          0L
+        } else {
+          let c = ui::tree_theme().color(.Hover)
+          if p >= 1.0 || c == 0L {
+            c
+          } else {
+            let a = dmath::round_half_up(((c & 0xFFL).to_double() * p)).to_int64()
+            (c & 0xFFFFFF00L) | a
+          }
+        }
+      }
+      let solid_ground = fn() { sf::over(sf::panel_ground(), wash()) }
+      inner.ground_over(.By(fn() {
+        signals::untracked(active) |> ignore
+        if !sf::comma_look_now() && tip_open.get() { 0L } else { wash() }
+      }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
+      let in_place_radius = fn() { if made_archived { sf::side_compact_corner() } else { sf::side_item_corner() } }
+      subchat_row_body_node(
+        inner,
+        item,
+        .Side,
+        found=found,
+        here?=here,
+        tips?=tips,
+        in_place?=in_place,
+        in_place_ground=solid_ground,
+        in_place_radius=in_place_radius,
+        ground=fn() { if !sf::comma_look_now() && tip_open.get() { solid_ground() } else { 0L } },
+        on_open=fn(on) { tip_open.set(on) },
+        now?=now,
+        pressed=fn() { b.pressed() },
+      )
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/subchats_node.pion@stillfail")
@@ -721,12 +825,13 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
 /// row unless it was archived as it was made (nothing under its title but what a search matched). Tips in the panel's
 /// tip layer, else the window's: its title, cut short, whole in one as a mouse rests on it, gone as what holds the row
 /// is pressed (`pressed`, none: the title itself).
-pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::OpenedChat], at : sf::ListAt, found? : () -> String, here? : String, now? : () -> Double, pressed? : () -> Bool) -> Unit {
+pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::OpenedChat], at : sf::ListAt, found? : () -> String, here? : String, tips? : sf::TipLayer, in_place? : Bool, in_place_ground? : () -> Int64, in_place_radius? : () -> Double, ground? : () -> Int64, on_open? : (Bool) -> Unit, now? : () -> Double, pressed? : () -> Bool) -> Unit {
   let found = match found { Some(v) => v, None => fn() { "" } }
   let here = match here { Some(v) => v, None => "" }
+  let in_place = match in_place { Some(x) => x, None => false }
   let now = match now { Some(f) => f, None => fn() { (sfbase::src_now.v)() } }
 
-  let tips = sf::panel_tips_of(row).unwrap_or(sf::window_tips())
+  let tips = match tips { Some(t) => t, None => sf::panel_tips_of(row).unwrap_or(sf::window_tips()) }
   let none : sfbase::OpenedChat = sfbase::OpenedChat::{
     chat: sfbase::ChatRef::{ station: "", session: "", title: "", station_name: "" },
     mark: "",
@@ -772,7 +877,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
   let t = fn() { sf::theme() }
   // (archived as it is made: it stays so, its row made again under another group's head as that changes)
   let made_archived = signals::untracked(fn() { o().archived })
-  sf::list_row_node(row, at, high=!made_archived, one_line=made_archived, corner?=if at != .Whole && !made_archived {
+  sf::list_row_node(row, at, ground?=ground, high=!made_archived, one_line=made_archived, corner?=if at != .Whole && !made_archived {
     Some(fn(k : view::View) { row_agents_node(k, tips, agents) })
   } else {
     Option::None
@@ -783,17 +888,22 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     h.box(fn(n) {
       n.grow(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/subchats_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
-      let words = sf::words_node(n, fn() { o().chat.title }, fn() {
+      let title_style = fn() {
         let title = t().chat_list.title
         if o().archived {
           title.then(title_dim)
         } else {
           title
         }
-      }, loc="src/sfpages/subchats_node.pion@stillfail")
+      }
+      let words = sf::words_node(n, fn() { o().chat.title }, title_style, loc="src/sfpages/subchats_node.pion@stillfail")
       // (as chat_row_node's title: whole in a tip, the pointer over it the row's)
       if signals::untracked(sf::pointer_rests) {
-        sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, pressed?=pressed) |> ignore
+        if in_place {
+          sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, in_place=true, text_style=title_style, in_place_ground?=in_place_ground, in_place_radius?=in_place_radius, in_place_cover_to=row, on_open?=on_open, pressed?=pressed) |> ignore
+        } else {
+          sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, pressed?=pressed) |> ignore
+        }
         words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
       }
     }, loc="src/sfpages/subchats_node.pion@stillfail")

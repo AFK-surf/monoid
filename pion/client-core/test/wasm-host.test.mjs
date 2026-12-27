@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { SqlMeter } from "../../../web/src/core/sql-meter.ts";
 import { shellAsk, shellAskRaw, heavyRead } from "./wasm-budget.mjs";
 import { pionShell } from "../../../web/src/core/pion-shell.ts";
+import { pionDirectory } from "../../../web/src/core/pion-directory.ts";
 import { loadPionCore, PendingStorage } from "../../../web/src/core/pion-host.ts";
 
 const dir = process.env.PION_CORE_WASM_DIR;
@@ -20,9 +21,11 @@ const { createPionRuntime } = await import(pathToFileURL(join(dir, "pion_wasm_rt
 // the calling instance, and the first nonempty startup has an instance of its own.
 const pending = [
   "bsh_ask", "bsh_call", "bsh_free", "bsh_now", "bsh_random", "bsh_set_waiting", "bsh_start", "bsh_stop",
-  "bsh_wait", "mb_core_queued", "pion_core_words", "pion_core_accounts_data", "pion_core_accounts_len",
-  "pion_core_accounts_read", "pion_core_accounts_remove_atomic", "pion_core_accounts_sync_dir",
-  "pion_core_accounts_write_atomic", "pion_core_dir_owner_lock_acquire",
+  "bsh_wait", "mb_core_queued", "pion_core_words", "pion_core_accounts_async_read",
+  "pion_core_accounts_async_take", "pion_core_accounts_async_wait_idle", "pion_core_accounts_async_write",
+  "pion_core_accounts_data",
+  "pion_core_accounts_len", "pion_core_accounts_read", "pion_core_accounts_remove_atomic",
+  "pion_core_accounts_sync_dir", "pion_core_accounts_write_atomic", "pion_core_dir_owner_lock_acquire",
   "pion_core_dir_owner_lock_release", "pion_core_e2e_device_mode", "pion_core_former_file",
   "pion_core_kept_read", "pion_core_kept_stage", "pion_core_listen_close", "pion_core_listen_next",
   "pion_core_listen_open", "pion_core_listen_respond", "pion_core_picked_hash", "pion_core_picked_read",
@@ -85,6 +88,16 @@ test("shutdown retains a failure during flush and waits for later work", async (
   assert.equal(await failed, cause);
   assert.deepEqual(events, ["flush", "stop"]);
   await storage.stop(fn => fn(), async () => {});
+});
+
+test("pionDirectory async account hooks return 0 synchronously without JSPI", () => {
+  const dirHost = pionDirectory("dir-test");
+  const mem = { alloc: () => 0n, free: () => {}, view: () => new Uint8Array() };
+  const imports = dirHost.imports(mem, { read: () => undefined, write: () => {}, remove: () => {}, sync: () => {} });
+  assert.equal(imports.pion_core_accounts_async_write(), 0);
+  assert.equal(imports.pion_core_accounts_async_read(), 0);
+  assert.equal(imports.pion_core_accounts_async_take(), 0);
+  assert.equal(imports.pion_core_accounts_async_wait_idle(), undefined);
 });
 
 for (const file of ["core.wasm", "core.opt.wasm"]) {
