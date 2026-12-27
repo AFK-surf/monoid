@@ -290,13 +290,13 @@ test "invalidation-fixes: steady-state DDL guards, isolated memory template, sco
     _ => panic("missing station_home_ws row")
   }
 
-  // Private `:memory:` template uses isolated shared writes (zero outflowAll.shared), using an unused
-  // `now_ms` so `fresh_schema.pion`'s cache-miss template creation path actually executes.
-  let kept0 = station_store::fresh_schema_kept_count()
+  // Private `:memory:` template uses isolated shared writes (zero outflowAll.shared): the one kept is let go of first,
+  // so `fresh_schema.pion` builds it here.
+  station_store::fresh_schemas_let_go()
   let tpl = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   inv_run_ok(station_store::init_schema(tpl, 1, now_ms=9991234567890L), "isolated init_schema miss")
   tpl.close()
-  inv_check(station_store::fresh_schema_kept_count() > kept0 || kept0 >= 16, "fresh template created on unique now_ms")
+  inv_check(station_store::fresh_schema_kept_count() == 1, "the template was built")
   inv_check(sql_db::outflow_all_counts().shared == o1.shared, "isolated :memory: init_schema emits zero outflowAll.shared")
 
   // Scoped deliveries writes (`commit_pending_input`, `written_ids_settle` both branches, `requeue_committed_batches`).
