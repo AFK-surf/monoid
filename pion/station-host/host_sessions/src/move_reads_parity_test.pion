@@ -34,14 +34,14 @@ fn assert_eqp_exact(
   required : Array[String],
   allowed_scans : Array[String],
   label : String,
-  allow_union_temp : Bool = false,
+  allowed_temp : Array[String] = [],
 ) -> Unit {
   let joined = details.join(" | ")
   for d in details {
     if d.contains("AUTOMATIC ") {
       panic(label + ": forbidden automatic index: " + joined)
     }
-    if d.contains("TEMP B-TREE") && !(allow_union_temp && d == "UNION USING TEMP B-TREE") {
+    if d.contains("TEMP B-TREE") && !allowed_temp.contains(d) {
       panic(label + ": forbidden temp b-tree: " + joined)
     }
     if d.starts_with("SCAN ") {
@@ -243,7 +243,8 @@ test "move-reads-bounded parity: chat_page limit<=2 across seeded tables and str
     ],
     ["SCAN sessions USING INDEX sessions_live", "SCAN sessions USING INDEX sessions_running"],
     "IN_USE_SESSION_PATHS_SQL",
-    allow_union_temp=true,
+    // (its two sides are each sorted, then merged with no key twice: the cache compares them by place)
+    allowed_temp=["USE TEMP B-TREE FOR ORDER BY", "USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY"],
   )
 
   db.close()
