@@ -576,18 +576,18 @@ fn x11_pool_prepare_session_dirs(run_dir : String) -> Result[X11PoolSessionDirs,
 fn x11_pool_write_openbox_rc(run_dir : String) -> Result[String, String] {
   let rc_path = run_dir + "/openbox-rc.xml"
   let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
-    "<openbox_config xmlns=\"http://openbox.org/3.4/rc\">\n" +
-    "  <applications>\n" +
-    "    <application type=\"normal\">\n" +
-    "      <decor>no</decor>\n" +
-    "      <maximized>yes</maximized>\n" +
-    "      <position force=\"yes\">\n" +
-    "        <x>0</x>\n" +
-    "        <y>0</y>\n" +
-    "      </position>\n" +
-    "    </application>\n" +
-    "  </applications>\n" +
-    "</openbox_config>\n"
+  "<openbox_config xmlns=\"http://openbox.org/3.4/rc\">\n" +
+  "  <applications>\n" +
+  "    <application type=\"normal\">\n" +
+  "      <decor>no</decor>\n" +
+  "      <maximized>yes</maximized>\n" +
+  "      <position force=\"yes\">\n" +
+  "        <x>0</x>\n" +
+  "        <y>0</y>\n" +
+  "      </position>\n" +
+  "    </application>\n" +
+  "  </applications>\n" +
+  "</openbox_config>\n"
   if !station_sys::write_file_mode(rc_path, xml.to_bytes(), 384) {
     return Err("could not write pool browser openbox-rc.xml")
   }
