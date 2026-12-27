@@ -176,14 +176,14 @@ fn ClientCore::keep_serves(self : ClientCore, ws : String, id : String, ready : 
   }
 }
 
-/// Persist a retired predecessor workspace lock root in `lockServes.retiredRoots` (deduplicated, capped at 16).
-fn ClientCore::keep_retired_genesis(self : ClientCore, ws : String, genesis : String) -> Unit {
+/// Prepare deduplicated `lockServes.retiredRoots` JSON and cache map (capped at 16) for atomic commit with the new chain.
+fn ClientCore::prepare_retired_genesis(self : ClientCore, ws : String, genesis : String) -> Result[(String, Map[String, Bool]), String] {
   if !is_hex64(genesis) {
-    return
+    return Err("invalid retired genesis")
   }
   let j = match self.lock_serves(ws) {
     Ok(x) => x
-    Err(_) => return
+    Err(e) => return Err(e)
   }
   let cur = serves_list(j, "retiredRoots")
   let next_list : Array[String] = []
@@ -200,15 +200,24 @@ fn ClientCore::keep_retired_genesis(self : ClientCore, ws : String, genesis : St
     arr.push(base_codec::json_str(next_list[i]))
     cache.set(next_list[i], true)
   }
-  match self.put_lock_serves(ws, with_field(j, "retiredRoots", Some(base_codec::json_arr(arr)))) {
-    Ok(_) => {
+  Ok((base_codec::json_stringify(with_field(j, "retiredRoots", Some(base_codec::json_arr(arr)))), cache))
+}
+
+/// Persist a retired predecessor workspace lock root in `lockServes.retiredRoots` (deduplicated, capped at 16).
+fn ClientCore::keep_retired_genesis(self : ClientCore, ws : String, genesis : String) -> Unit {
+  let (raw, cache) = match self.prepare_retired_genesis(ws, genesis) {
+    Ok(x) => x
+    Err(_) => return
+  }
+  match store::put_workspace_pref(self.db, ws, "lockServes", raw) {
+    sql::SqlResult::Ok(_) => {
       self.lock_read_part(ws).retired_roots = Some(cache)
     }
-    Err(_) => ()
+    sql::SqlResult::Err(_) => ()
   }
 }
 
-/// Whether `genesis` is a persisted retired predecessor root of `ws`.
+/// Whether `genesis` is a persisted retired predecessor root of `ws` (fail-closed on storage read error).
 fn ClientCore::is_retired_genesis(self : ClientCore, ws : String, genesis : String) -> Bool {
   if !is_hex64(genesis) {
     return false
@@ -226,7 +235,7 @@ fn ClientCore::is_retired_genesis(self : ClientCore, ws : String, genesis : Stri
             }
           }
         }
-        Err(_) => return false
+        Err(_) => return true
       }
       p.retired_roots = Some(cache)
       cache.get(genesis).is_some()

@@ -125,6 +125,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   kept : Option[MovedKept] = None,
   clear_pending : Bool = false,
   tx_auth_epoch : Int64 = 0L,
+  retire_genesis : Option[String] = None,
 ) -> Result[Unit, String] {
   let raw0 = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
     Some(s) => s
@@ -140,11 +141,29 @@ fn ClientCore::persist_lock_state_for_workspace(
   } else {
     raw0
   }
-  let wrote = if drop_safe || kept.is_some() || clear_pending || tx_auth_epoch > 0L {
+  let retired_write : Option[(String, Map[String, Bool])] = match retire_genesis {
+    Some(g) => match self.prepare_retired_genesis(target_ws, g) {
+      Ok(pair) => Some(pair)
+      Err(e) => {
+        let msg = "failed to persist retired lock root: " + e
+        self.outbox.tell(CoreEvent::LockRejected(target_ws, msg))
+        return Err(msg)
+      }
+    }
+    None => None
+  }
+  let wrote = if drop_safe || kept.is_some() || clear_pending || tx_auth_epoch > 0L || retired_write.is_some() {
     sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       match store::put_workspace_pref_in_burst(b, target_ws, "lock", raw) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
+      }
+      match retired_write {
+        Some((retired_json, _)) => match store::put_workspace_pref_in_burst(b, target_ws, "lockServes", retired_json) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+        None => ()
       }
       // (the person logs and bodies a root swapped in goes by, in the same write: none of either let go of)
       match kept {
@@ -197,6 +216,12 @@ fn ClientCore::persist_lock_state_for_workspace(
     sql::SqlResult::Ok(_) => {
       if tx_auth_epoch > 0L {
         self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+      }
+      match retired_write {
+        Some((_, cache)) => {
+          self.lock_read_part(target_ws).retired_roots = Some(cache)
+        }
+        None => ()
       }
       self.lock_writes.cloud_only.set(target_ws, keep_mark)
       // (a database only read takes the write as done and keeps nothing: the disk still says what it said)

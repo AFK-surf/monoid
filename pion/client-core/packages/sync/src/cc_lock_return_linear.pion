@@ -439,6 +439,8 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
     k(Err(invalid))
     return
   }
+  self.lock_read_part(ws).signed_here.set(successor, true)
+  self.note_signed_here_lock_entry(ws, successor)
   if !return_fits(entries) {
     k(Err(lock_err("lock_too_large", i18n::tr(self.lang, "core-misc.lock.upgrade.returnTooLarge"))))
     return

@@ -382,7 +382,15 @@ fn ClientCore::apply_lock_chain_for_workspace(
       // If SQLite fails, memory stays at the prior committed state so retrying the same head succeeds cleanly.
       // (a root put in place of another: what the TypeScript core keeps of the old one's safe mode let go of in the same
       // transaction, made again by it of the new, `keepSafe`; neither written where the other is not)
-      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only, drop_safe=swapping || moved_now || moved_before, kept=kept, clear_pending=swapping, tx_auth_epoch=tx_auth_epoch) {
+      let retire_target : Option[String] = if replacing && retire_old {
+        match cur_root {
+          Some(old_g) if old_g != v.state.genesis => Some(old_g)
+          _ => None
+        }
+      } else {
+        None
+      }
+      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only, drop_safe=swapping || moved_now || moved_before, kept=kept, clear_pending=swapping, tx_auth_epoch=tx_auth_epoch, retire_genesis=retire_target) {
         Ok(_) => ()
         Err(msg) => return Err(msg)
       }
@@ -416,9 +424,6 @@ fn ClientCore::apply_lock_chain_for_workspace(
       if replacing {
         match cur_root {
           Some(old_g) if old_g != v.state.genesis => {
-            if retire_old {
-              self.keep_retired_genesis(target_ws, old_g)
-            }
             self.isolate_read_obs_on_root_swap(target_ws, old_g, swap_refusal_rev)
           }
           _ => ()

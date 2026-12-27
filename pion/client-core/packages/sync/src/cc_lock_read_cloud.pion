@@ -135,18 +135,22 @@ fn ClientCore::read_lock_cloud_shared_k(
   let was = self.lock_was(ws)
   let key_g = match was.head { Some(h) => h.genesis; None => "" }
   let held_h = match was.head { Some(h) => h.hash; None => "" }
+  let start_sig = if foreign_only { self.lock_foreign_heads_sig(ws, key_g) } else { "" }
+  let cloud_says_h = if foreign_only { self.lock_view_cloud_says(ws).unwrap_or("") } else { "" }
   if foreign_only {
     if self.lock_limited_closed() {
-      self.lock_limited_later("lock/" + ws)
+      self.lock_limited_later("lock-return/" + ws)
       k(nothing)
       return
     }
-    let foreign_sig = self.lock_foreign_heads_sig(ws, key_g)
-    let cloud_says_h = self.lock_view_cloud_says(ws).unwrap_or("")
-    let p_chk = self.lock_read_part(ws)
-    if p_chk.moved_return_unproven == Some((held_h, foreign_sig, cloud_says_h)) {
-      k(nothing)
-      return
+    match self.lock_read_part(ws).moved_return_unproven {
+      Some((uh, usays, usig, until_ms)) if uh == held_h && usays == cloud_says_h => {
+        if start_sig == usig || self.rt.now() < until_ms {
+          k(nothing)
+          return
+        }
+      }
+      _ => ()
     }
   }
   let p = self.lock_read_part(ws)
@@ -158,7 +162,6 @@ fn ClientCore::read_lock_cloud_shared_k(
     }
     _ => ()
   }
-  let cloud_says_h = if foreign_only { self.lock_view_cloud_says(ws).unwrap_or("") } else { "" }
   p.cloud_read_seq += 1
   let tok = p.cloud_read_seq
   let waiters : Array[(LockReadOut) -> Unit] = [k]
@@ -166,15 +169,14 @@ fn ClientCore::read_lock_cloud_shared_k(
   self.read_lock_cloud_k(f, ends, fn(out : LockReadOut) -> Unit {
     if out.err == Some("rate_limited") && self.lock_read_stands(f) {
       self.lock_limited()
-      self.lock_limited_later("lock/" + ws)
+      self.lock_limited_later(if foreign_only { "lock-return/" + ws } else { "lock/" + ws })
     }
     if foreign_only && self.lock_read_stands(f) && out.err.is_none() {
       let now_h = match self.lock_was(ws).head { Some(h) => h.hash; None => "" }
       if now_h == held_h {
-        let now_sig = self.lock_foreign_heads_sig(ws, key_g)
         let now_says = self.lock_view_cloud_says(ws).unwrap_or("")
         if now_says == cloud_says_h {
-          self.lock_read_part(ws).moved_return_unproven = Some((held_h, now_sig, cloud_says_h))
+          self.lock_read_part(ws).moved_return_unproven = Some((held_h, cloud_says_h, start_sig, self.rt.now() + 60000L))
         }
       }
     }

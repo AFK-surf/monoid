@@ -151,6 +151,17 @@ fn ClientCore::lock_resets_for_decide(self : ClientCore, ws : String, was_g : St
   (resets, forged_reset)
 }
 
+/// Whether `g` was signed locally on this device (fail-closed on storage read error).
+fn ClientCore::is_genesis_signed_here(self : ClientCore, ws : String, g : String) -> Bool {
+  if self.lock_read_part(ws).signed_here.get(g).is_some() {
+    return true
+  }
+  match self.signed_here_lock_entries(ws) {
+    Ok(xs) => xs.contains(g)
+    Err(_) => true
+  }
+}
+
 /// Zero-trust guard for replacing a `cloud_only` root automatically without a face-to-face adoption prompt.
 fn ClientCore::can_replace_cloud_only_root(
   self : ClientCore,
@@ -163,12 +174,8 @@ fn ClientCore::can_replace_cloud_only_root(
 ) -> Bool {
   let p = self.lock_read_part(ws)
   // 1) Never auto-replace a genesis this device signed locally.
-  if p.signed_here.get(was_g).is_some() {
+  if self.is_genesis_signed_here(ws, was_g) {
     return false
-  }
-  match self.signed_here_lock_entries(ws) {
-    Ok(xs) => if xs.contains(was_g) { return false }
-    Err(_) => return false
   }
   // 2) No station in `served` or reachable `p.heads` may report `was_g`.
   for i in 0..<served.length() {
@@ -186,13 +193,30 @@ fn ClientCore::can_replace_cloud_only_root(
       _ => ()
     }
   }
-  // 3) Every required station must have spoken (verified reset receipt or candidate root) with no disagreement.
+  // 3) Required roster must come from the signed chain (never cloud-only) and every station must have spoken with no disagreement.
   let required : Array[String] = match self.held_effective_lock(ws) {
-    Some(e) if e.on != "waiting" && named.length() > 0 => named
-    _ => self.lock_stations(ws)
-  }
-  if required.length() == 0 {
-    return false
+    Some(e) if e.on != "waiting" => {
+      if named.length() == 0 {
+        return false
+      }
+      named
+    }
+    _ => {
+      let chain_stations : Array[String] = match self.lock_slot_state(ws) {
+        Some(s) if s.genesis == was_g => s.stations.keys()
+        _ => []
+      }
+      if chain_stations.length() == 0 {
+        return false
+      }
+      let out : Array[String] = chain_stations.copy()
+      for id in self.lock_stations(ws) {
+        if !out.contains(id) {
+          out.push(id)
+        }
+      }
+      out
+    }
   }
   for i in 0..<required.length() {
     let id = required[i]

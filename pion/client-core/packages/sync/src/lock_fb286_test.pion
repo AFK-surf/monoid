@@ -9,6 +9,7 @@ import "form"
 import "i18n"
 import "lock"
 import "protocol"
+import "sql"
 import "store"
 
 fn fb286_must(cond : Bool, msg : String) -> Unit {
@@ -670,10 +671,9 @@ fn fb286_pump_lock_sub(core : ClientCore, sub_id : Int64, frames : Array[base_co
         for pair in core.router.refresh_names_matching([name], pred) {
           match pair.1 {
             protocol::CoreEvent::Value(id, j, _) if id == sub_id => frames.push(j)
-            protocol::CoreEvent::Delta(id, _, _, _) if id == sub_id => {
-              match core.evaluate_lock_topic(id, pair.0) {
-                Some(protocol::CoreEvent::Value(_, j, _)) => frames.push(j)
-                _ => ()
+            protocol::CoreEvent::Delta(id, ops, _, _) if id == sub_id => {
+              if frames.length() > 0 {
+                frames.push(protocol::apply(frames[frames.length() - 1], ops))
               }
             }
             _ => ()
@@ -911,9 +911,10 @@ test "fb286 r3 cloud-coalesce: concurrent late foreign head shares one cloud GET
   let _ = x.w.rt.run_ready()
   let mut after_seq = 0
   let mut whole_gets = 0
+  let ws_path = workspace_lock_path(LW_WS)
   for a in x.w.cloud.asked {
-    if a.1 == "GET" && a.2.contains("?after=") { after_seq += 1 }
-    if a.1 == "GET" && !a.2.contains("?") { whole_gets += 1 }
+    if a.1 == "GET" && a.2.starts_with(ws_path + "?after=") { after_seq += 1 }
+    if a.1 == "GET" && a.2 == ws_path { whole_gets += 1 }
   }
   fb286_must(after_seq == 1 && whole_gets <= 1, "shared single-flight cloud GET: after=" + after_seq.to_string() + ", whole=" + whole_gets.to_string())
   // Return an unproven answer (missing `sb` body) so `moved_return_unproven` suppresses repeat checks.
@@ -922,6 +923,14 @@ test "fb286 r3 cloud-coalesce: concurrent late foreign head shares one cloud GET
     x.w.cloud.reply(200, unproven)
   }
   let _ = x.w.rt.run_ready()
+  fb286_must(x.w.core.lock_read_part(LW_WS).cloud_read_inflight.is_none(), "cloud_read_inflight cleared after waiters drain")
+  let mut after_final = 0
+  let mut whole_final = 0
+  for a in x.w.cloud.asked {
+    if a.1 == "GET" && a.2.starts_with(ws_path + "?after=") { after_final += 1 }
+    if a.1 == "GET" && a.2 == ws_path { whole_final += 1 }
+  }
+  fb286_must(after_final == 1 && whole_final == 1, "exact two-step cloud GET counts: after=" + after_final.to_string() + ", whole=" + whole_final.to_string())
   let before_repeat = x.w.cloud.asked.length()
   let f = x.w.core.lock_read_fence(LW_WS)
   let ends = x.w.core.lock_read_part(LW_WS).ends
@@ -952,6 +961,7 @@ test "fb286 r3 cloud-coalesce: concurrent late foreign head shares one cloud GET
 
 test "fb286 r3 retired-roots: real lock Subscribe sees no G_old flash, stale station_keeps=false without RootReset, persists across restart, and adoptNewRoot refuses G_old" {
   let x = mr_case("fb286-r3-retired", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  let _ = x.w.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(fb286_ws_doc([mv_st(), mv_st2()], None)), base_codec::json_int64(2000L)])
   let frames : Array[base_codec::Json] = []
   fb286_subscribe(x.w.core, 201L, "lock", LW_WS, frames)
   let p = x.w.core.lock_read_part(LW_WS)
@@ -970,6 +980,7 @@ test "fb286 r3 retired-roots: real lock Subscribe sees no G_old flash, stale sta
   let _ = x.w.rt.run_ready()
   let _ = fb286_pump_lock_sub(x.w.core, 201L, frames)
   fb286_must(mr_held(x) == x.to, "switched to G_new")
+  fb286_must(x.w.st1.count("GET /lock?after=0") >= 1, "targeted re-read hit st1")
   fb286_must(frames.length() >= 2, "lock subscription received swap frame")
   for i in 0..<frames.length() {
     fb286_must(proto_str(frames[i], "replacedGenesis") != Some(x.from), "no replacedGenesis=G_old flash on frame " + i.to_string())
@@ -977,6 +988,15 @@ test "fb286 r3 retired-roots: real lock Subscribe sees no G_old flash, stale sta
   fb286_must(x.w.core.replaced_genesis(LW_WS).is_none(), "retired G_old never projected as RootReset")
   let final_view = frames[frames.length() - 1]
   fb286_must(base_codec::json_get(final_view, "protected") is Some(base_codec::Json::Num(n, _)) && n.to_int() == 0, "st1 reporting retired G_old is not counted protected")
+  let st_rows = mv_arr(base_codec::json_get(final_view, "stations"))
+  let mut found_st1 = false
+  for row in st_rows {
+    if proto_str(row, "id") == Some(mv_st()) {
+      found_st1 = true
+      fb286_must(base_codec::json_get(row, "protected") is Some(base_codec::Json::Bool(false)), "st1 row marked unprotected after returning retired G_old")
+    }
+  }
+  fb286_must(found_st1, "st1 row present in final lock view")
   // Persists across restart and lock.adoptNewRoot(G_old) is refused.
   let c2 = mh_core(x.w.rt, x.w.db, lw_keys(), x.w.st1, LW_WS, [])
   fb286_must(c2.is_retired_genesis(LW_WS, x.from), "retired root persisted across restart")
@@ -1091,10 +1111,13 @@ test "fb286 r3 stale-obs-guard: stale read after workspace drop and rejoin does 
     Err(e) => panic(e)
   }
   let _ = fb286_count_lock_updated(core)
+  // Seed an unpublished foreign head in the rejoined workspace before the stale read finishes.
+  core.lock_read_part(LW_WS).heads.set(mv_st2(), Some(LockHeadSaid::{ seq: 0, hash: to, genesis: to }))
   // Finish the stale read from before drop_workspace.
   st1.release("GET /lock?after=0", rd_chain_answer([gen]))
   let _ = rt.run_ready()
-  fb286_must(core.lock_read_part(LW_WS).obs_snapshot.is_none(), "stale read did not write new workspace obs_snapshot")
+  fb286_must(core.lock_read_part(LW_WS).obs_snapshot.is_none(), "stale read did not write or consume new workspace obs_snapshot")
+  core.lock_read_part(LW_WS).heads.remove(mv_st2())
   // Rejoin with a new station request: check `replacedGenesis` and `LockUpdated`.
   core.sync.set_transport(st1.transport())
   let _ = core.can_read_workspace(LW_WS)
@@ -1106,4 +1129,228 @@ test "fb286 r3 stale-obs-guard: stale read after workspace drop and rejoin does 
   let diag = "can_ws=" + core.can_read_workspace(LW_WS).to_string() + ",can_st=" + core.can_read_station(LW_WS + "/" + mv_st()).to_string() + ",rep=" + rep_now + ",seen=" + st1.seen.length().to_string() + ",heads=" + core.lock_read_part(LW_WS).heads.length().to_string()
   fb286_must(core.replaced_genesis(LW_WS) == Some(to), "new workspace exposed replacedGenesis: " + diag)
   fb286_must(fb286_count_lock_updated(core) >= 1, "new workspace emitted LockUpdated")
+}
+
+test "fb286 r4 signed-here: real lock.open persists signed_here, blocks auto-swap & replacedGenesis, rejects cloud-only roster, and blocks cloud_only vouch" {
+  // A) Real `lock.open` with 0 stations -> station later shows another valid chain -> no swap & replaced_genesis is None.
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st_open = LoStation::new(lo_station_ok("{\"devices\":[]}"))
+  let c0 = lo_core(rt, "fb286-r4-open-0", k, Some(k.a1_sign), st_open, "[]")
+  let cloud0 = LwCloud::new(rt)
+  cloud0.wire(c0)
+  lo_open(c0, 1)
+  cloud0.reply(200, base_codec::json_obj([("devices", base_codec::json_arr([]))]))
+  cloud0.reply(200, lo_keys_answer())
+  let g0 = lo_genesis_of(cloud0, 2)
+  cloud0.reply(200, base_codec::json_obj([]))
+  let _ = lo_frame_ok(c0, 1)
+  let opened_g = lw_hash(g0)
+  fb286_must(c0.lock_cloud_only_marked(LW_WS), "opened with 0 stations is cloud_only")
+  fb286_must(c0.is_genesis_signed_here(LW_WS, opened_g), "real lock.open recorded signed_here")
+  let st_a = MhStation::new(rt)
+  let other = r7_other_root()
+  fb286_set_foreign_root(st_a, 0, [other], "[\"told\"]")
+  c0.attach_station_transport(LW_WS + "/" + mv_st(), st_a.transport())
+  let _ = c0.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(fb286_ws_doc([mv_st()], None)), base_codec::json_int64(2000L)])
+  c0.read_lock_of_k(LW_WS, [mv_st()], fn(_o : LockReadOut) -> Unit { () })
+  let _ = rt.run_ready()
+  fb286_must(c0.held_genesis_of(LW_WS) == Some(opened_g), "0-station self-signed cloud_only lock never auto-replaced")
+  fb286_must(c0.replaced_genesis(LW_WS).is_none(), "self-signed cloud_only lock hides replacedGenesis so disable stays visible")
+  let ask_hello = base_codec::json_obj([("adoptRoot", base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("genesis", base_codec::json_str(opened_g))]))])
+  fb286_must(c0.adopt_root_asked(ask_hello, lw_pub_hex(k.a1_base)).is_none(), "cloud_only device cannot vouch via adopt_root_asked")
+
+  // B) Real `lock.open` with 1 station -> reload cloud_only copy without in-memory signed_here -> lockSignedHere still blocks auto-swap.
+  LW_NOW.clear()
+  let rt1 = effect::Runtime::new()
+  let sim1 = SimAccountDb::new(rt1)
+  let db1 = match sql::Sql::open(sim1.sh, "fb286-r4-open-1") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let st_open1 = LoStation::new(lo_station_ok("{\"devices\":[]}"))
+  let c1 = lo_core_on(rt1, db1, k, st_open1, LO_VIEW_STATIONS)
+  let cloud1 = LwCloud::new(rt1)
+  cloud1.wire(c1)
+  lo_open(c1, 2)
+  cloud1.reply(200, lo_keys_answer())
+  let g1 = lo_genesis_of(cloud1, 1)
+  cloud1.reply(200, base_codec::json_obj([]))
+  let _ = lo_frame_ok(c1, 2)
+  let g1_h = lw_hash(g1)
+  // Mark cloud_only on disk and reload a fresh core so only persisted `lockSignedHere` remains.
+  let c1_reload = mh_core(rt1, db1, k, MhStation::new(rt1), LW_WS, [])
+  match c1_reload.persist_lock_state_for_workspace(LW_WS, c1_reload.current_lock(), Some(g1_h), [g1], [], None, cloud_only=true) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let st1_b = MhStation::new(rt1)
+  fb286_set_foreign_root(st1_b, 0, [other], "[\"told\"]")
+  c1_reload.attach_station_transport(LW_WS + "/" + LW_ST, st1_b.transport())
+  c1_reload.read_lock_of_k(LW_WS, [LW_ST], fn(_o : LockReadOut) -> Unit { () })
+  let _ = rt1.run_ready()
+  fb286_must(c1_reload.held_genesis_of(LW_WS) == Some(g1_h), "persisted lockSignedHere blocked auto-swap after restart")
+  fb286_must(c1_reload.replaced_genesis(LW_WS).is_none(), "persisted self-signed cloud_only suppresses replacedGenesis")
+
+  // C) Malicious cloud deletes honest station leaving only attacker station in workspace_doc -> signed chain roster still blocks swap.
+  let wc = fb286_cloud_only_world("fb286-r4-cloud-roster")
+  let from_c = wc.genesis()
+  let atk_seed = lw_seed(144)
+  let atk_id = lw_pub_hex(atk_seed)
+  let atk_host = MhStation::new(wc.rt)
+  wc.core.attach_station_transport(LW_WS + "/" + atk_id, atk_host.transport())
+  let _ = wc.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(fb286_ws_doc([atk_id], None)), base_codec::json_int64(2000L)])
+  fb286_set_foreign_root(atk_host, 1, [other], "[\"told\"]")
+  wc.st1.routes.set("GET /lock?after=1", (503, "{}"))
+  wc.st2.routes.set("GET /lock?after=1", (503, "{}"))
+  wc.core.read_lock_of_k(LW_WS, [atk_id], fn(_o : LockReadOut) -> Unit { () })
+  let _ = wc.rt.run_ready()
+  fb286_must(wc.core.held_genesis_of(LW_WS) == Some(from_c), "cloud dropping honest stations cannot bypass signed chain roster")
+  LW_NOW.clear()
+}
+
+test "fb286 r4 late-receipt: late 2.5s reset receipt on cloud_only moved lock auto-switches with cloud 503 and single callback" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st(), mv_st2()])
+  let from = lw_hash(fx.chain[0])
+  let g2 = r7_other_root()
+  let to = lw_hash(g2)
+  let db = mv_db(rt, "fb286-r4-late-receipt")
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(fb286_ws_doc([mv_st(), mv_st2()], None)), base_codec::json_int64(2000L)])
+  let st1 = MhStation::new(rt)
+  let st2 = MhStation::new(rt)
+  // st1 replies immediately with full foreign chain; st2 holds until 2.5s then replies valid reset receipt.
+  fb286_set_foreign_root(st1, 1, [g2], "[\"told\"]")
+  st1.routes.set("GET /lock/devices", (200, "{\"devices\":[]}"))
+  st2.holds.set("GET /lock?after=1", true)
+  st2.routes.set("GET /lock/devices", (200, "{\"devices\":[]}"))
+  let c1 = mh_core(rt, db, k, st1, LW_WS, [])
+  match c1.apply_lock_chain_for_workspace(LW_WS, fx.chain, from, cloud_only=true, from_station=false) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let c2 = mh_core(rt, db, k, st1, LW_WS, [])
+  c2.attach_station_transport(LW_WS + "/" + mv_st2(), st2.transport())
+  let cloud = LwCloud::new(rt)
+  cloud.wire(c2)
+  let frames : Array[base_codec::Json] = []
+  fb286_subscribe(c2, 411L, "lock", LW_WS, frames)
+  let cb = [0]
+  c2.read_lock_of_k(LW_WS, [mv_st(), mv_st2()], fn(_o : LockReadOut) -> Unit { cb[0] += 1 })
+  let _ = rt.run_ready()
+  rt.advance(2100)
+  let _ = rt.run_ready()
+  while cloud.held.length() > cloud.next {
+    cloud.reply(503, base_codec::json_obj([("error", base_codec::json_str("unavailable"))]))
+  }
+  let _ = rt.run_ready()
+  fb286_must(cb[0] == 1, "original callback invoked once at 2.1s")
+  fb286_must(c2.held_genesis_of(LW_WS) == Some(from), "stays on old cloud_only root before late reset receipt")
+  rt.advance(400)
+  st2.release("GET /lock?after=1", rd_none(Some(rd_receipt(mv_st2_seed(), from, 100L)), true))
+  let _ = rt.run_ready()
+  let _ = fb286_pump_lock_sub(c2, 411L, frames)
+  fb286_must(cb[0] == 1, "original callback still invoked only once after late reset receipt")
+  fb286_must(c2.held_genesis_of(LW_WS) == Some(to), "late 2.5s reset receipt auto-switched root")
+  fb286_must(!c2.lock_cloud_only_marked(LW_WS), "cloud_only cleared after late receipt switch")
+  fb286_must(frames.length() >= 2, "real lock subscription received updated frame")
+  let c3 = mh_core(rt, db, k, st1, LW_WS, [])
+  fb286_must(c3.held_genesis_of(LW_WS) == Some(to), "new root persisted after restart")
+}
+
+test "fb286 r4 rate-limit-cooldown: 429 retries lock-return after LIMITED_MS, 60s cooldown blocks hash rotation, and in-flight start_sig stays exact" {
+  // 1) 429 retries via `lock-return/<ws>` after LIMITED_MS (10s) and succeeds once.
+  let y = mr_case("fb286-r4-429-retry", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  let old_head = base_codec::json_obj([
+    ("seq", base_codec::json_int(y.fx.chain.length() - 1)),
+    ("hash", base_codec::json_str(lw_hash(y.fx.chain[y.fx.chain.length() - 1]))),
+    ("genesis", base_codec::json_str(y.from)),
+  ])
+  let _ = y.w.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(fb286_ws_doc([mv_st(), mv_st2()], Some(old_head))), base_codec::json_int64(2000L)])
+  fb286_set_foreign_root(y.w.st1, 1, [y.g2], "[\"told\"]")
+  y.w.st2.routes.set("GET /lock?after=1", (503, "{}"))
+  y.w.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  let _ = y.w.rt.run_ready()
+  while y.w.cloud.held.length() > y.w.cloud.next {
+    y.w.cloud.reply(429, base_codec::json_obj([("error", base_codec::json_str("rate_limited"))]))
+  }
+  let _ = y.w.rt.run_ready()
+  fb286_must(y.w.core.lock_limited_closed(), "429 closed lock gate")
+  let before_wait = y.w.cloud.asked.length()
+  y.w.rt.advance(LIMITED_MS + 100)
+  let _ = y.w.rt.run_ready()
+  fb286_must(y.w.cloud.asked.length() > before_wait, "lock-return retried after LIMITED_MS")
+  let ok_answer = mr_cloud(y.g2, y.from, Some(y.sb), None)
+  while y.w.cloud.held.length() > y.w.cloud.next {
+    y.w.cloud.reply(200, ok_answer)
+  }
+  let _ = y.w.rt.run_ready()
+  fb286_must(mr_held(y) == y.to, "retry after 429 completed movedReturn")
+  let after_swap = y.w.cloud.asked.length()
+  y.w.rt.advance(LIMITED_MS + 100)
+  let _ = y.w.rt.run_ready()
+  fb286_must(y.w.cloud.asked.length() == after_swap, "no further retry after swap succeeded")
+
+  // 2) 60s hash-rotation cooldown + in-flight `start_sig` preservation.
+  let z = mr_case("fb286-r4-cooldown", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  let _ = z.w.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(fb286_ws_doc([mv_st(), mv_st2()], Some(old_head))), base_codec::json_int64(2000L)])
+  let h1 = z.to
+  let g3 = fb286_third_root(lw_keys())
+  let h2 = lw_hash(g3)
+  let pz = z.w.core.lock_read_part(LW_WS)
+  pz.heads.set(mv_st(), Some(LockHeadSaid::{ seq: 0, hash: h1, genesis: h1 }))
+  let fz = z.w.core.lock_read_fence(LW_WS)
+  z.w.core.maybe_check_moved_return_cloud(fz, pz.ends)
+  let _ = z.w.rt.run_ready()
+  // While H1 cloud check is in flight, malicious station rotates head to H2.
+  pz.heads.set(mv_st(), Some(LockHeadSaid::{ seq: 0, hash: h2, genesis: h2 }))
+  let unproven = mr_cloud(z.g2, z.from, None, None)
+  while z.w.cloud.held.length() > z.w.cloud.next {
+    z.w.cloud.reply(200, unproven)
+  }
+  let _ = z.w.rt.run_ready()
+  match pz.moved_return_unproven {
+    Some((_, _, usig, _)) => fb286_must(usig == mv_st() + ":" + h1, "recorded start_sig H1, not in-flight H2: " + usig)
+    None => panic("expected moved_return_unproven")
+  }
+  let before_cd = z.w.cloud.asked.length()
+  // Inside 60s cooldown: rotated hash H2 is suppressed.
+  z.w.core.maybe_check_moved_return_cloud(fz, pz.ends)
+  let _ = z.w.rt.run_ready()
+  fb286_must(z.w.cloud.asked.length() == before_cd, "60s cooldown suppressed hash rotation")
+  // After 60s: different target H2 is allowed one check.
+  z.w.rt.advance(60000)
+  z.w.core.maybe_check_moved_return_cloud(fz, pz.ends)
+  let _ = z.w.rt.run_ready()
+  fb286_must(z.w.cloud.asked.length() > before_cd, "after 60s rotated hash H2 allowed once")
+}
+
+test "fb286 r4 atomic-retire-rollback: SQLite write failure rolls back new chain and retiredRoots together without mutating cache" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fail_flag = [false]
+  let db = lo_failing_db(rt, "fb286-r4-atomic-retire", fail_flag)
+  let gen1 = mv_genesis(k, [mv_st()])
+  let g1 = lw_hash(gen1)
+  let gen2 = r7_other_root()
+  let g2 = lw_hash(gen2)
+  let core = mh_core(rt, db, k, MhStation::new(rt), LW_WS, [gen1])
+  fb286_must(!core.is_retired_genesis(LW_WS, g1), "old root not retired initially")
+  fail_flag[0] = true
+  let res = core.apply_lock_chain_for_workspace(
+    LW_WS, [gen2], g2,
+    from_station=true,
+    swap_from=Some((g1, g1)),
+    retire_old=true,
+  )
+  fb286_must(res.is_err(), "failing DB aborted swap")
+  fail_flag[0] = false
+  fb286_must(core.held_genesis_of(LW_WS) == Some(g1), "old root remains held after rollback")
+  fb286_must(!core.is_retired_genesis(LW_WS, g1), "in-memory retired_roots cache unchanged on rollback")
+  match core.lock_serves(LW_WS) {
+    Ok(j) => fb286_must(serves_list(j, "retiredRoots").length() == 0, "lockServes.retiredRoots not written on rollback")
+    Err(e) => panic(e)
+  }
 }

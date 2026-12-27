@@ -72,11 +72,14 @@ fn ClientCore::adopt_was(self : ClientCore, ws : String) -> Option[(String, Stri
 }
 
 /// `replacedGenesis` (`replacedWorkspaceLock`): the one other 64-hex genesis the stations reached last said, where none
-/// said the root held; advisory only.
+/// said the root held; advisory only. Locally self-signed `cloud_only` roots stay quiet so the owner's disable control stays visible.
 pub fn ClientCore::replaced_genesis(self : ClientCore, ws : String) -> Option[String] {
   let (old, _) = match self.adopt_was(ws) {
     Some(x) => x
     None => return None
+  }
+  if self.lock_cloud_only_marked(ws) && self.is_genesis_signed_here(ws, old) {
+    return None
   }
   let p = self.lock_read_part(ws)
   if p.heads.length() == 0 {
@@ -558,6 +561,10 @@ fn ClientCore::adopt_root_asked(self : ClientCore, hello : base_codec::Json, me 
   match self.adopt_was(ws) {
     Some((g, _)) => if g != genesis { return None }
     None => return None
+  }
+  // Only station-confirmed devices may vouch for a root replacement; requester-side adopt stays open for cloud_only.
+  if self.lock_cloud_only_marked(ws) {
+    return None
   }
   let st = match self.held_lock_state(ws) {
     Some(s) => s

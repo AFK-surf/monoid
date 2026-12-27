@@ -110,8 +110,8 @@ struct LockReadPart {
   mut cloud_read_seq : Int
   /// Coalesced in-flight cloud lock read `(token, key_genesis, waiters)`.
   mut cloud_read_inflight : Option[(Int, String, Array[(LockReadOut) -> Unit])]
-  /// Last unproven foreign-head combination `(held_head_hash, foreign_heads_sig, cloud_says_hash)`.
-  mut moved_return_unproven : Option[(String, String, String)]
+  /// Last unproven foreign-head check `(held_head_hash, cloud_says_hash, checked_sig, cooldown_until_ms)`.
+  mut moved_return_unproven : Option[(String, String, String, Int64)]
   /// Cached retired predecessor roots loaded from `lockServes.retiredRoots`.
   mut retired_roots : Option[Map[String, Bool]]
   /// Workspace-level observation snapshot `(replacedGenesis, stationWaiting, notKeepingIds)`.
@@ -1279,16 +1279,25 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
               match was_now.head {
                 Some(hw) if !was_now.off && was_now.cloud_only && hw.genesis == was_g => {
                   got[at] = Some(served_late)
-                  match (served_late.head, served_late.entries) {
-                    (Some(hl), Some(es)) if hl.genesis != was_g && es.length() == hl.seq + 1 && late_redecide_count[0] < stations.length() => {
-                      late_redecide_count[0] += 1
-                      let merged_served : Array[LockServed] = []
-                      for j in 0..<got.length() {
-                        match got[j] {
-                          Some(x) if p_once.read_nos.get(x.id) == Some(x.read_no) => merged_served.push(x)
-                          _ => ()
+                  if late_redecide_count[0] < stations.length() {
+                    let merged_served : Array[LockServed] = []
+                    let mut has_full_foreign = false
+                    for j in 0..<got.length() {
+                      match got[j] {
+                        Some(x) if p_once.read_nos.get(x.id) == Some(x.read_no) => {
+                          match (x.head, x.entries) {
+                            (Some(hl), Some(es)) if hl.genesis != was_g && es.length() == hl.seq + 1 => {
+                              has_full_foreign = true
+                            }
+                            _ => ()
+                          }
+                          merged_served.push(x)
                         }
+                        _ => ()
                       }
+                    }
+                    if has_full_foreign {
+                      late_redecide_count[0] += 1
                       self.lock_read_decide_k(f, was_now, ends, stations, merged_served, refusal_rev, off_before, fn(out2 : LockReadOut) -> Unit {
                         if !self.lock_read_stands(f) {
                           return
@@ -1313,7 +1322,6 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
                         }
                       }, given_failed=given_failed[0], notify_obs=obs_notify_on[0])
                     }
-                    _ => ()
                   }
                 }
                 _ => ()

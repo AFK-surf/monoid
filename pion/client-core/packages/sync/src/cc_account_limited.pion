@@ -212,6 +212,12 @@ fn ClientCore::limited_again(self : ClientCore, key : String) -> Unit {
       Some(now) => self.read_lock_said(ws, now)
       None => ()
     }
+  } else if key.starts_with("lock-return/") {
+    let ws = key.slice(12, key.length())
+    let f = self.lock_read_fence(ws)
+    if self.lock_read_stands(f) {
+      self.maybe_check_moved_return_cloud(f, self.lock_read_part(ws).ends)
+    }
   }
 }
 
