@@ -88,6 +88,10 @@ fn ClientCore::workspace_lock_head_told(self : ClientCore, sub : String, ws : St
     _ => return
   }
   if told_genesis != genesis {
+    match self.lock_writes.reads.get(ws) {
+      Some(p_u) => { p_u.moved_return_unproven = None }
+      None => ()
+    }
     // (a moved chain held and the cloud's another: the linear one an owner said follows it, maybe, read of the cloud
     // with its return, in this workspace whether in view or not, one read at a time, the newest head told meanwhile
     // read after it)
@@ -109,6 +113,7 @@ fn ClientCore::workspace_lock_head_told(self : ClientCore, sub : String, ws : St
         let f = self.lock_read_fence(ws)
         let ends = self.lock_read_part(ws).ends
         let gen = self.moved_return_gen_next(ws)
+        let refusal_rev = self.lock_read_part(ws).refusal_seq
         self.read_lock_moved_return_k(f, ends, gen, h, was.entries, fn(_ : LockReadOut) -> Unit {
           // (an answer of a read since let go of, or of an account before, touches nothing)
           if self.account_epoch != epoch || self.lock_writes.ws_pull_no.get(ws) != Some(no) {
@@ -122,7 +127,7 @@ fn ClientCore::workspace_lock_head_told(self : ClientCore, sub : String, ws : St
             }
             None => ()
           }
-        })
+        }, refusal_rev=refusal_rev)
       }
       _ => ()
     }
