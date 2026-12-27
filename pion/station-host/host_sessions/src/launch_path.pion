@@ -3,6 +3,45 @@ import "host_upkeep"
 import "station_drivers"
 import "station_sys"
 
+/// Resolves the `node` executable for JS bridges (`copilot`, `cursor`):
+/// 1. Explicit `STILLFAIL_NODE` (trimmed, non-empty);
+/// 2. `node` on `path` (system PATH);
+/// 3. Latest station-owned `<data>/node/node-v*` executable (`own_node_exec_in`, no `npm` required);
+/// 4. `"node"` fallback.
+fn resolve_node_exec_for(
+  env_node : Option[String],
+  path : String,
+  data : String,
+  os : String,
+  arch : String,
+) -> String {
+  match env_node {
+    Some(p) if p.trim() != "" => return p.trim()
+    _ => ()
+  }
+  match host_upkeep::resolve_program_on_path_for_os(path, "node", os) {
+    Some(p) => return p
+    None => ()
+  }
+  match host_upkeep::own_node_exec_in(data, os, arch) {
+    Some(p) => return p
+    None => ()
+  }
+  "node"
+}
+
+fn resolve_node_exec(w : World, data : String) -> String {
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  resolve_node_exec_for(
+    session_env_get(w, "STILLFAIL_NODE"),
+    session_env_get(w, "PATH").unwrap_or(""),
+    data,
+    os,
+    arch,
+  )
+}
+
 fn saved_windows_dirs() -> Option[Array[String]] {
   host_runtime::windows_saved_path_with(clock_monotonic_us() / 1000L, host_runtime::windows_saved_path_raw)
 }

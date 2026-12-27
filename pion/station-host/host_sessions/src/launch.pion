@@ -578,7 +578,11 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
       return Err("cannot write claude instructions file")
     }
   }
-  let node_exec = match session_env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
+  let node_exec = if runtime == "cursor" || runtime == "copilot" {
+    resolve_node_exec(w, data)
+  } else {
+    match session_env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
+  }
   let share_id = field(prop(raw_profile, "share"), "id")
   let pool_borrowed = match raw_profile {
     Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))

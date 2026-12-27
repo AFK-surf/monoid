@@ -1,5 +1,6 @@
 import "base_codec"
 import "browser_proto"
+import "host_upkeep"
 import "station_common"
 import "station_sys"
 
@@ -50,14 +51,47 @@ fn shell_quote_cmd(s : String, win : Bool) -> String {
   out + "'"
 }
 
-fn browser_run_cmd_for(app : String, win : Bool) -> String {
+fn browser_node_cmd_for(
+  bundled_app : String,
+  data : String,
+  os : String,
+  arch : String,
+) -> String {
+  let win = os == "win32"
+  match host_upkeep::own_node_exec_in(data, os, arch) {
+    Some(p) => return shell_quote_cmd(p, win)
+    None => ()
+  }
+  if bundled_app != "" {
+    let bundled_node = if win { bundled_app + "\\node\\node.exe" } else { bundled_app + "/node/bin/node" }
+    match station_sys::stat_raw(bundled_node) {
+      Some(st) if st.starts_with("file|") => return shell_quote_cmd(bundled_node, win)
+      _ => ()
+    }
+  }
+  "node"
+}
+
+fn browser_run_cmd_for(
+  app : String,
+  data : String,
+  os : String,
+  arch : String,
+  assets_dir~ : Option[String] = None,
+) -> String {
+  let win = os == "win32"
   let sep = if win { "\\" } else { "/" }
   let is_rel = app == "" || app == "."
   let base_app = if is_rel {
-    match station_sys::env_get("STILLFAIL_ASSETS_DIR") {
+    let assets_ov = match assets_dir {
+      Some(d) => Some(d)
+      None => station_sys::env_get("STILLFAIL_ASSETS_DIR")
+    }
+    match assets_ov {
       Some(dir) if dir != "" => {
         let script = dir + sep + "browser-run.mjs"
-        return "node " + shell_quote_cmd(script, win)
+        let node_cmd = browser_node_cmd_for("", data, os, arch)
+        return node_cmd + " " + shell_quote_cmd(script, win)
       }
       _ => station_sys::realpath(".").unwrap_or(station_sys::getcwd().unwrap_or("/"))
     }
@@ -71,17 +105,12 @@ fn browser_run_cmd_for(app : String, win : Bool) -> String {
   } else {
     release_script
   }
-  let bundled_node = if win { base_app + "\\node\\node.exe" } else { base_app + "/node/bin/node" }
-  let node_cmd = if station_sys::stat_raw(bundled_node).is_some() {
-    shell_quote_cmd(bundled_node, win)
-  } else {
-    "node"
-  }
+  let node_cmd = browser_node_cmd_for(base_app, data, os, arch)
   node_cmd + " " + shell_quote_cmd(script, win)
 }
 
-fn browser_run_cmd(app : String) -> String {
-  browser_run_cmd_for(app, station_sys::os_name() == "win32")
+fn browser_run_cmd(app : String, data : String) -> String {
+  browser_run_cmd_for(app, data, station_sys::os_name(), station_sys::arch_name())
 }
 
 fn ChromeHost::tool(self : ChromeHost, w : World, s : Scope, session : String, action : String, views : ScreenViews) -> Result[browser_proto::BrowserToolResponse,String] {
@@ -96,7 +125,7 @@ fn ChromeHost::tool(self : ChromeHost, w : World, s : Scope, session : String, a
       "DevTools for this chat: "+at+"\n"+
       (if proxy == "" { "" } else { "Its pages go through the proxy "+proxy+" (this machine's own addresses go direct).\n" })+"\n"+
       "Connect with your own client at this address:\n"+
-      "- Fast Code-Act CLI (recommended, zero deps, batch steps in one shell call): `"+browser_run_cmd(self.app)+" --ws "+at+" <<'JS' ... JS`\n"+
+      "- Fast Code-Act CLI (recommended, zero deps, batch steps in one shell call): `"+browser_run_cmd(self.app, self.data)+" --ws "+at+" <<'JS' ... JS`\n"+
       "- chrome-devtools-mcp: `npx -y chrome-devtools-mcp@latest --wsEndpoint "+at+"`\n"+
       "- Playwright: `const browser = await chromium.connectOverCDP(\""+at+"\"); const page = await browser.contexts()[0].newPage();`\n\n"+
       "This chat's tabs and sign-ins are isolated. Close tabs you are done with. If the connection drops, reconnect to the same address."
