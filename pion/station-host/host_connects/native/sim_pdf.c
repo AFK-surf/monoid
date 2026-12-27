@@ -173,8 +173,13 @@ unsigned char *hc_sim_pdf_pixels(const char *path, int width, int height) {
                                                         kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
         if (color) CGColorSpaceRelease(color);
         if (ctx) {
-            CGRect rect = CGRectMake(0, 0, width, height);
-            CGContextConcatCTM(ctx, CGPDFPageGetDrawingTransform(page, kCGPDFCropBox, rect, 0, false));
+            CGRect box = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
+            bool rotated = CGPDFPageGetRotationAngle(page) % 180 != 0;
+            CGRect own = CGRectMake(0, 0, rotated ? box.size.height : box.size.width, rotated ? box.size.width : box.size.height);
+            if (own.size.width > 0 && own.size.height > 0) {
+                CGContextScaleCTM(ctx, (CGFloat)width / own.size.width, (CGFloat)height / own.size.height);
+            }
+            CGContextConcatCTM(ctx, CGPDFPageGetDrawingTransform(page, kCGPDFCropBox, own, 0, false));
             CGContextDrawPDFPage(ctx, page);
             CGContextRelease(ctx);
         } else {
