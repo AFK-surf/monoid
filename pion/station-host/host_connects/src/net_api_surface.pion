@@ -465,7 +465,7 @@ pub fn feishu_user_of(
 pub enum FeishuBeginError {
   FeishuBeginBeforePost(String)
   FeishuBeginUnknown(String)
-  FeishuBeginAfterPost(String, String, String, String)
+  FeishuBeginAfterPost(String, String, String, Bool, String)
 }
 
 pub fn feishu_begin_message(
@@ -484,7 +484,7 @@ pub fn feishu_begin_message(
     Ok(v) => Ok(v)
     Err(FeishuBeginBeforePost(e)) => Err(e)
     Err(FeishuBeginUnknown(e)) => Err(e)
-    Err(FeishuBeginAfterPost(_, _, _, e)) => Err(e)
+    Err(FeishuBeginAfterPost(_, _, _, _, e)) => Err(e)
   }
 }
 
@@ -665,11 +665,11 @@ pub fn feishu_begin_message_checked_meta(
   if direct && chat_id == "" {
     let (gst, gresp, _) = match http_request("GET", base + "/open-apis/im/v1/messages/" + msg_id, [("Authorization", "Bearer " + tok)], "", 15000) {
       Ok(r) => r
-      Err(_) => return Err(FeishuBeginAfterPost(chat_id, msg_id, msg_id, "Feishu message lookup failed"))
+      Err(_) => return Err(FeishuBeginAfterPost(chat_id, msg_id, msg_id, false, "Feishu message lookup failed"))
     }
     let gj = match feishu_check_json_response(gst, gresp, "Feishu message lookup") {
       Ok(j) => j
-      Err(e) => return Err(FeishuBeginAfterPost(chat_id, msg_id, msg_id, e))
+      Err(e) => return Err(FeishuBeginAfterPost(chat_id, msg_id, msg_id, false, e))
     }
     let items = base_codec::json_get(base_codec::json_get(gj, "data").unwrap_or(base_codec::json_null()), "items").unwrap_or(base_codec::json_arr([]))
     match items {
@@ -681,14 +681,14 @@ pub fn feishu_begin_message_checked_meta(
       _ => ()
     }
   }
-  if chat_id == "" { return Err(FeishuBeginAfterPost("", msg_id, msg_id, "feishu gave no chat_id")) }
+  if chat_id == "" { return Err(FeishuBeginAfterPost("", msg_id, msg_id, false, "feishu gave no chat_id")) }
   let mut is_topic_session = false
   let (thread_ts, joined) = if direct {
     is_topic_session = cfg.feishu_direct_threads
     if cfg.feishu_direct_threads {
       match feishu_threads_heard_topic(data, connect_id, msg_id, msg_id) {
         Ok(()) => (msg_id, true)
-        Err(e) => return Err(FeishuBeginAfterPost(chat_id, msg_id, msg_id, e))
+        Err(e) => return Err(FeishuBeginAfterPost(chat_id, msg_id, msg_id, true, e))
       }
     } else {
       let cur = feishu_threads_current(data, connect_id, chat_id)
@@ -696,7 +696,7 @@ pub fn feishu_begin_message_checked_meta(
         Some(c) if c != "" => c
         _ => match feishu_threads_begin(data, connect_id, chat_id, msg_id) {
           Ok(()) => msg_id
-          Err(e) => return Err(FeishuBeginAfterPost(chat_id, msg_id, msg_id, e))
+          Err(e) => return Err(FeishuBeginAfterPost(chat_id, msg_id, msg_id, false, e))
         }
       }
       (root, false)
@@ -709,11 +709,11 @@ pub fn feishu_begin_message_checked_meta(
     if chat_kind is FeishuChatKind::Topic && topic == "" {
       let (gst, gresp, _) = match http_request("GET", base + "/open-apis/im/v1/messages/" + url_encode_form_part(msg_id), [("Authorization", "Bearer " + tok)], "", 15000) {
         Ok(r) => r
-        Err(_) => return Err(FeishuBeginAfterPost(chat_id, "", msg_id, "Feishu message lookup failed"))
+        Err(_) => return Err(FeishuBeginAfterPost(chat_id, "", msg_id, false, "Feishu message lookup failed"))
       }
       let gj = match feishu_check_json_response(gst, gresp, "Feishu message lookup") {
         Ok(j) => j
-        Err(e) => return Err(FeishuBeginAfterPost(chat_id, "", msg_id, e))
+        Err(e) => return Err(FeishuBeginAfterPost(chat_id, "", msg_id, false, e))
       }
       let items = base_codec::json_get(base_codec::json_get(gj, "data").unwrap_or(base_codec::json_null()), "items").unwrap_or(base_codec::json_arr([]))
       match items {
@@ -726,13 +726,13 @@ pub fn feishu_begin_message_checked_meta(
       }
     }
     if chat_kind is FeishuChatKind::Topic && topic == "" {
-      return Err(FeishuBeginAfterPost(chat_id, "", msg_id, "feishu topic post returned no thread_id"))
+      return Err(FeishuBeginAfterPost(chat_id, "", msg_id, false, "feishu topic post returned no thread_id"))
     }
     if topic != "" {
       is_topic_session = true
       match feishu_threads_heard_topic(data, connect_id, topic, msg_id) {
         Ok(()) => (topic, true)
-        Err(e) => return Err(FeishuBeginAfterPost(chat_id, topic, msg_id, e))
+        Err(e) => return Err(FeishuBeginAfterPost(chat_id, topic, msg_id, true, e))
       }
     } else {
       let use_threads = if chat_is_p2p { cfg.feishu_direct_threads } else { cfg.feishu_threads }
@@ -744,7 +744,7 @@ pub fn feishu_begin_message_checked_meta(
       }
       match saved {
         Ok(()) => (msg_id, true)
-        Err(e) => return Err(FeishuBeginAfterPost(chat_id, msg_id, msg_id, e))
+        Err(e) => return Err(FeishuBeginAfterPost(chat_id, msg_id, msg_id, true, e))
       }
     }
   }
@@ -759,11 +759,11 @@ pub fn feishu_begin_message_checked_meta(
       let patch_body = base_codec::json_stringify(base_codec::json_obj([("content", base_codec::json_str(updated_card))]))
       let (pst, presp, _) = match http_request("PATCH", base + "/open-apis/im/v1/messages/" + msg_id, hdrs, patch_body, 15000) {
         Ok(r) => r
-        Err(_) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, "Feishu card patch failed"))
+        Err(_) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, joined, "Feishu card patch failed"))
       }
       match feishu_check_json_response(pst, presp, "Feishu card patch") {
         Ok(_) => ()
-        Err(e) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, e))
+        Err(e) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, joined, e))
       }
     }
     _ => ()
@@ -783,7 +783,7 @@ pub fn feishu_begin_message_checked_meta(
     if follow_root != "" { ffields.push(("reply_in_thread", base_codec::json_bool(true))) } else { ffields.push(("receive_id", base_codec::json_str(chat_id))) }
     let (fst, fresp, _) = match http_request("POST", follow_url, hdrs, base_codec::json_stringify(base_codec::json_obj(ffields)), 15000) {
       Ok(r) => r
-      Err(_) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, "Feishu post failed"))
+      Err(_) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, joined, "Feishu post failed"))
     }
     match feishu_check_json_response(fst, fresp, "Feishu post") {
       Ok(fj) => if is_topic_session {
@@ -797,7 +797,7 @@ pub fn feishu_begin_message_checked_meta(
           message_position = fpos
         }
       }
-      Err(e) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, e))
+      Err(e) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, joined, e))
     }
   }
   for i in rest_upload_start..<remaining.length() {
@@ -810,7 +810,7 @@ pub fn feishu_begin_message_checked_meta(
     if follow_root != "" { ffields.push(("reply_in_thread", base_codec::json_bool(true))) } else { ffields.push(("receive_id", base_codec::json_str(chat_id))) }
     let (fst, fresp, _) = match http_request("POST", follow_url, hdrs, base_codec::json_stringify(base_codec::json_obj(ffields)), 15000) {
       Ok(r) => r
-      Err(_) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, "Feishu file message failed"))
+      Err(_) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, joined, "Feishu file message failed"))
     }
     match feishu_check_json_response(fst, fresp, "Feishu file message") {
       Ok(fj) => if is_topic_session {
@@ -824,7 +824,7 @@ pub fn feishu_begin_message_checked_meta(
           message_position = fpos
         }
       }
-      Err(e) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, e))
+      Err(e) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, joined, e))
     }
   }
   Ok(FeishuBeginMeta::{ channel: chat_id, thread_ts, message_id: msg_id, joined, open_thread_id, message_position })
