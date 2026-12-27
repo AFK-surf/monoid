@@ -510,24 +510,21 @@ fn live_commit_pass(
     let round_swept = catalog_sweep_seq(target, ws, head.origin) != plan.sweep_seq
     let obj_swept = round_swept || carry.swept
     if round_swept { carry.swept = true }
-    let mut cat = plan.cat
-    let mut view = plan.view
-    let mut heads = plan.heads
-    let mut current = plan.current
-    let mut single = plan.single
+    let mut cat = plan.cat; let mut view = plan.view; let mut heads = plan.heads
+    let mut current = plan.current; let mut single = plan.single
     let mut inv = plan.inv; let mut meta = plan.meta
     if let Some(cs) = commit_stats { cs.contended = contended; cs.cat = Some(cat) }
-    cat.last_stats.leaf_gets = 0
-    cat.last_stats.head_gets = 0
-    cat.last_stats.head_bytes_calls = 0
-    cat.last_stats.refs_calls = 0
+    cat.last_stats.leaf_gets = 0; cat.last_stats.head_gets = 0
+    cat.last_stats.head_bytes_calls = 0; cat.last_stats.refs_calls = 0
     let has_legacy_reuse = match legacy_reuse_check { Some(c) => c.entries.length() > 0; None => false }
     if round_swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || stager.verified_logs.length() > 0 || has_legacy_reuse) {
       return Ok(Retry(true))
     }
     let mut prev_set : Map[String, Bool] = Map::new()
     if contended {
-      if allow_contended_retry && (carry.broken_locs.length() > 0 || plan.confirmed_broken_locators.length() > 0) { return Ok(Retry(false)) }
+      if carry.broken_locs.length() > 0 || plan.confirmed_broken_locators.length() > 0 {
+        return if allow_contended_retry { Ok(Retry(false)) } else { Err("S3 catalog changed repeatedly during upload") }
+      }
       seg_kind = 0
       let rr = live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats, allow_contended_retry=allow_contended_retry)
       t_seg = live_cs_lap(commit_stats, 0, t_seg); seg_kind = -1
@@ -543,11 +540,16 @@ fn live_commit_pass(
       let deps = dr?
       match deps { Some((checked_inv, checked_meta)) => { inv = checked_inv; meta = checked_meta }; None => return Ok(Retry(true)) }
     } else {
+      let has_broken = carry.broken_locs.length() > 0 || plan.confirmed_broken_locators.length() > 0
+      let mut pw_flushed = false
       if let Some(pw) = prewrite {
-        if let Some(err) = pw.stale_read_err {
-          return if allow_contended_retry { Ok(Retry(true)) } else { Err(err) }
-        }
+        if let Some(err) = pw.stale_read_err { return if allow_contended_retry { Ok(Retry(true)) } else { Err(err) } }
+        pw_flushed = pw.bundles_flushed
         if let Some(sp) = pw.snap { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }
+      }
+      let noop_step = match current { Some(old) => stager.stepped && !old.head.partial && stager.sent == 0 && stager.cas_order.length() == 0 && stager.bundles.length() == 0; None => false }
+      if has_broken && !pw_flushed && !(plan.hot && stager.missing > 0) && !noop_step {
+        return if allow_contended_retry { Ok(Retry(true)) } else { Err("S3 catalog prewrite incomplete") }
       }
       for p in cat.previous { prev_set.set(p, true) }
       t_seg = live_cs_lap(commit_stats, 1, t_seg)
@@ -666,9 +668,7 @@ fn live_commit_pass(
         }
         for hash in inv.present.keys() { proven.set(hash, true) }
         on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
-        carry.cas.clear()
-        carry.bundle_entries.clear()
-        carry.bundles.clear()
+        carry.cas.clear(); carry.bundle_entries.clear(); carry.bundles.clear()
         return Ok(Stepped)
       }
       _ => ()

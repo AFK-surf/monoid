@@ -341,7 +341,8 @@ fn Catalog::precheck_archive_releases(self : Catalog, refs : Map[String, Bool],
 
 fn Catalog::flush_bundles(self : Catalog, at : Int64,
   archive_releases : Option[ArchiveReleaseCheck] = None,
-  broken_locators : Map[String, String] = Map::new()) -> Result[Unit,String] {
+  broken_locators : Map[String, String] = Map::new(),
+  discover_broken : Option[Map[String, Bool]] = None) -> Result[Unit,String] {
   let t_fb0 = clock_monotonic_us() / 1000L
   let res = fn() -> Result[Unit,String] {
     let was_unmutated = !self.archive_mutated
@@ -407,7 +408,7 @@ fn Catalog::flush_bundles(self : Catalog, at : Int64,
             self.set(id,None)?
           }
           if id.starts_with("b:") {
-            if ref.starts_with("c:") && value != "" && (broken_locators.get(ref.slice(2, ref.length())) == Some(value) || broken_locators.get("loc:" + value) == Some(value)) {
+            if value != "" && (broken_locators.get("loc:" + value) == Some(value) || (ref.starts_with("c:") && broken_locators.get(ref.slice(2, ref.length())) == Some(value))) {
               confirmed_missing_packs.set(value, true)
             }
             packs.set(value,true)
@@ -418,29 +419,38 @@ fn Catalog::flush_bundles(self : Catalog, at : Int64,
         self.ensure_warm_opened_capacity(packs.length())
       }
       for locator in packs.keys() {
-        let mut missing_or_corrupt = confirmed_missing_packs.contains(locator)
-        if !missing_or_corrupt {
+        if confirmed_missing_packs.contains(locator) {
+          let parts = locator.split(" ")
+          if parts.length() != 4 || !station_replica::is_hash(parts[0]) || !station_replica::is_hash(parts[1]) { return Err(catalog_bad) }
+          let phys_prefix = parts[0] + " "
+          let mut held_same = false
+          let mut held_conflict = false
+          self.scan("b:", fn(_, v) {
+            if v == locator { held_same = true }
+            else if v.starts_with(phys_prefix) { held_conflict = true }
+            Ok(())
+          })?
+          if held_conflict { return Err(catalog_bad) }
+          if !held_same {
+            self.set("d:" + parts[1], None)?
+            self.retire(self.base + "/objects/bundle/" + parts[0] + ".enc")?
+          }
+        } else {
           let t_open = clock_monotonic_us() / 1000L
           let opened = self.open_pack(locator)
           if !self.snapshot { self.last_stats.mark_pack_ms += clock_monotonic_us() / 1000L - t_open }
-          match opened {
-            Ok(pack) => self.mark_pack(locator, at, opened=Some(pack))?
-            Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) || e == "Invalid backup bundle" || e == "SFB1 frame truncated" || e == "Invalid S3 object size" => {
-              broken_locators.set("loc:" + locator, locator)
-              missing_or_corrupt = true
+          let pack = match discover_broken {
+            Some(found) => match opened {
+              Ok(p) => p
+              Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) || e == "Invalid backup bundle" || e == "SFB1 frame truncated" || e == "Invalid S3 object size" => {
+                found.set(locator, true)
+                continue
+              }
+              Err(e) => return Err(e)
             }
-            Err(e) => return Err(e)
+            None => opened?
           }
-        }
-        if missing_or_corrupt {
-          let mut held = false
-          self.scan("b:",fn(_,v) { if v == locator { held = true }; Ok(()) })?
-          if !held {
-            let parts = locator.split(" ")
-            if parts.length()!=4 || !station_replica::is_hash(parts[0]) || !station_replica::is_hash(parts[1]) { return Err(catalog_bad) }
-            self.set("d:"+parts[1],None)?
-            self.retire(self.base+"/objects/bundle/"+parts[0]+".enc")?
-          }
+          self.mark_pack(locator, at, opened=Some(pack))?
         }
       }
       // `a:` refs were removed above, so releasing remaining unreferenced `c:`/`b:s:` (and writing `d:` or

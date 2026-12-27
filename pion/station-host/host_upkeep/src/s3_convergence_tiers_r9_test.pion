@@ -1,0 +1,399 @@
+// Deterministic RED->GREEN regressions for Wave 10A R9:
+// - P1-1: flush_bundles discovering corrupt shared pack L aborts prewrite, retries, re-uploads surviving B, and retires L.
+// - P1-2a: non-live Catalog::commit propagates 404 on released pack without swallowing errors or skipping d: marker.
+// - P1-2b: conflicting locator metadata for the same physical bundle fails closed without deleting live .enc.
+// - P1-3a: cold f:B leaf 503 before flush_bundles aborts without entering write lock or reading U.
+// - P1-3b: persistent contention through round 9 with broken pack never reopens or reads U under lock.
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn r9_isolated_rig(prefix : String, bucket_name : String, gen : String) -> W8hRig {
+  let base_rig = W8hRig::new(prefix, gen=gen)
+  let t = station_replica::NormalizedS3Target::{ ..base_rig.target, bucket: bucket_name }
+  let c = station_replica::S3Client::new(t, fn() { 1700000000000L }, base_rig.bucket.send(t.bucket))
+  let k = live_ok(ca_key_bytes(t))
+  let lvl = S3Level::{ ..base_rig.level, client: c, key: k, base: station_replica::s3_known_base(t.prefix, k, "w1", ORIGIN), sink: None }
+  W8hRig::{ ..base_rig, target: t, client: c, level: lvl }
+}
+
+fn r9_split_by_route(rig : W8hRig, prefix_len : Int = 2) -> Map[String, String] {
+  let cat_split = rig.open()
+  let orig_page = live_ok(cat_split.page(""))
+  let groups : Map[String, Map[String, String]] = Map::new()
+  for k in orig_page.keys() {
+    let r = catalog_route(k)
+    let p = if r.starts_with("A") { "A" } else { r.slice(0, prefix_len) }
+    let m = groups.get(p).unwrap_or(Map::new())
+    m.set(k, orig_page[k])
+    groups.set(p, m)
+  }
+  cat_split.remove_page("")
+  cat_split.loaded.clear()
+  let pids : Map[String, String] = Map::new()
+  for p in groups.keys() {
+    let pid = live_ok(cat_split.write_page("P1", live_ok(catalog_pack_page(catalog_encode("P1", groups[p])))))
+    cat_split.set_page(p, pid)
+    pids.set(p, pid)
+  }
+  cat_split.root_dirty = true
+  live_ok(cat_split.commit([], 1700000000000L))
+  pids
+}
+
+test "R9 P1-1: flush_bundles discovers corrupt shared pack L, retries, re-uploads surviving B, and retires L" (w : World) {
+  station_sys::set_world(w)
+  let old_gen = "aa000000-00000091"
+  let new_gen = "bb000000-00000092"
+  let rig = r9_isolated_rig("w10a-r9-p11", "r9-p11", old_gen)
+  let b0 = rig.write_batch(1L, 1L, "r9p11-b0", 128)
+  let new_log_dir = rig.root + "/replica/own/w1/" + new_gen + "/log"
+  debug_assert(station_sys::mkdir_p(new_log_dir), "mkdir new_gen log dir")
+  debug_assert(station_sys::write_file_atomic(new_log_dir + "/" + b0, rw3_read_bytes(rig.log_dir + "/" + b0)), "seed new_gen log")
+  let b_bytes = w8h_bytes("r9-p11-surviving-b", 400)
+  let b_hash = crypto::sha256_hex(b_bytes)
+  let d_bytes = w8h_bytes("r9-p11-dropped-d", 420)
+  let d_hash = crypto::sha256_hex(d_bytes)
+  let b_path = rig.root + "/" + b_hash
+  debug_assert(station_sys::write_file_atomic(b_path, b_bytes), "write local B")
+  let loc_l = r7_seed_bundle_pack(rig, [b_hash, d_hash], [b_bytes, d_bytes])
+  let bad_id = loc_l.split(" ")[0]
+  let w1 = rig.open()
+  live_ok(w1.set("f:" + b_hash, Some("1")))
+  live_ok(w1.set("f:" + d_hash, Some("1")))
+  let old_files : Map[String, Int64] = Map::new()
+  old_files.set(b_hash, b_bytes.length().to_int64())
+  old_files.set(d_hash, d_bytes.length().to_int64())
+  let old_meta : Map[String, station_replica::FileMeta] = Map::new()
+  old_meta.set(b_hash, station_replica::FileMeta::{ orig_sha256: b_hash, orig_size: b_bytes.length().to_int64(), stored_size: b_bytes.length().to_int64(), stored_sha256: b_hash, codec: "raw" })
+  old_meta.set(d_hash, station_replica::FileMeta::{ orig_sha256: d_hash, orig_size: d_bytes.length().to_int64(), stored_size: d_bytes.length().to_int64(), stored_sha256: d_hash, codec: "raw" })
+  let old_head = station_replica::Head::{ ..test_head(1L, [], old_files), gen: old_gen, made: 1L }
+  live_ok(live_ok(LiveView::new(rig.client, "w1", ORIGIN, w1)).publish(Map::new(), old_head, old_meta, false, logs=Map::new()))
+  let cat0 = rig.open()
+  let bad_path = live_ok(live_bundle_path(cat0, loc_l))
+  let mut saved_pin : Option[station_replica::FencePin] = match cat0.state { Some(s) => Some(s.pin); None => None }
+  let vp = LiveVerifiedPacks::new()
+  vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+  let vp_entries : Map[String, Bool] = Map::new()
+  vp_entries.set("b:s:" + b_hash, true)
+  vp_entries.set("b:s:" + d_hash, true)
+  debug_assert(vp.record(loc_l, vp_entries, 100L), "warm vp with pack L")
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let mut bad_gets = 0
+  let send = fn(m : String, u : String, hs : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    r7_corrupt_wrap(raw_send, bad_id, m, u, hs, body, fn() { bad_gets += 1 })
+  }
+  let client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
+  let level = S3Level::{ ..rig.level, client: client, sink: Some(client.to_sink()) }
+  let open_fn = fn() -> Result[Catalog, String] {
+    let acc = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: saved_pin, check: fn() { Ok(()) }, save: fn(p, _) { saved_pin = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(level.client, "w1", ORIGIN, Some(acc), sink=level.sink)
+  }
+  let new_files : Map[String, Int64] = Map::new()
+  new_files.set(b_hash, b_bytes.length().to_int64())
+  let paths : Map[String, String] = Map::new()
+  paths.set(b_hash, b_path)
+  let new_head = station_replica::Head::{ ..test_head(2L, [b0], new_files), gen: new_gen, made: 2L }
+  let res = live_publish(level, rig.root, new_head, open_fn, lpv_sources(paths), fn(_) {}, true, fn(_) {}, None, "r9-p11", fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 100L })
+  let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(res == Ok(0), "must converge after flush_bundles finds corrupt L, got " + res_s)
+  debug_assert(bad_gets >= 1, "corrupt L was opened in flush_bundles")
+  let after = rig.open()
+  let b_loc_after = live_ok(after.get("b:s:" + b_hash)).unwrap_or("")
+  debug_assert(b_loc_after != "" && b_loc_after != loc_l, "surviving B moved off corrupt pack L, got " + b_loc_after)
+  debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(bad_path) || after.previous.contains(bad_path), "corrupt pack L retired")
+  let (view, restored) = live_ok(live_restore(client, "w1", ORIGIN, new_gen))
+  debug_assert(live_ok(view.read(restored, "", b_hash)) == Some(b_bytes), "restored B matches byte-for-byte")
+  rig.close()
+}
+
+test "R9 P1-2a: non-live Catalog::commit propagates 404 on released pack without skipping d: marker" (w : World) {
+  station_sys::set_world(w)
+  let bucket = CaBucket::new()
+  let base_target = ca_backup_cfg(true, true, 15, "r9-p12a").s3[0]
+  let target = station_replica::NormalizedS3Target::{ ..base_target, bucket: "r9-p12a" }
+  let mut fail_bundle_404 = false
+  let raw_send = bucket.send("r9-p12a")
+  let client = station_replica::S3Client::new(target, fn() -> Int64 { 1700000000000L }, fn(m, u, hs, body) {
+    if fail_bundle_404 && m == "GET" && u.contains("/objects/bundle/") {
+      return test_s3_reply(404, Bytes::new(0))
+    }
+    raw_send(m, u, hs, body)
+  })
+  let access = CatalogAccess::{
+    owner: ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) },
+    save: fn(_pin, _clear) { Ok(()) }, replay: empty_catalog_replay,
+  }
+  let open = fn() { live_ok(Catalog::open(client, "w1", ORIGIN, Some(access))) }
+  let writer = open()
+  let mut first = ""
+  for i in 0..<64 {
+    let b = ("r9p12a-" + i.to_string()).to_bytes()
+    let item = station_replica::BundleItem::{ hash: crypto::sha256_hex(b), stored: false, raw_size: b.length(),
+      tier: "T1", expiry: "", session: "", load: fn() { Ok(b) } }
+    let key = live_ok(writer.stage(item))
+    if i == 0 { first = key }
+  }
+  live_ok(writer.commit([], 1700000000000L))
+  let packs = archive_bundle_keys(bucket.objects_in("r9-p12a"))
+  debug_assert(packs.length() == 1, "one bundle pack seeded")
+  let before_len = bucket.objects_in("r9-p12a").length()
+  fail_bundle_404 = true
+  let bad = open()
+  bad.released.set(first, true)
+  let bad_res = bad.commit([], 1700000000001L)
+  debug_assert(bad_res.is_err(), "non-live commit must propagate 404 from open_pack")
+  debug_assert(bucket.objects_in("r9-p12a").length() == before_len && bucket.objects_in("r9-p12a").contains(packs[0]), "no objects added or deleted on 404")
+  fail_bundle_404 = false
+  let ok_cat = open()
+  ok_cat.released.set(first, true)
+  live_ok(ok_cat.commit([], 1700000000002L))
+  let verify = open()
+  let rows = live_ok(verify.entries("d:"))
+  debug_assert(rows.length() == 1 && rows[0].1.split(" ")[1] == "0", "d: marker recorded after recovery")
+  debug_assert(bucket.objects_in("r9-p12a").contains(packs[0]), "live pack retained")
+}
+
+test "R9 P1-2b: conflicting locator metadata for same physical bundle fails closed without deleting live .enc" (w : World) {
+  station_sys::set_world(w)
+  let rig = r9_isolated_rig("w10a-r9-p12b", "r9-p12b", "aa000000-00000093")
+  let b_bytes = w8h_bytes("r9-p12b-live-b", 400)
+  let b_hash = crypto::sha256_hex(b_bytes)
+  let d_bytes = w8h_bytes("r9-p12b-rel-d", 420)
+  let d_hash = crypto::sha256_hex(d_bytes)
+  let loc_real = r7_seed_bundle_pack(rig, [b_hash, d_hash], [b_bytes, d_bytes])
+  let parts = loc_real.split(" ")
+  debug_assert(parts.length() == 4, "valid 4-part locator")
+  let loc_bad = parts[0] + " " + parts[1] + " " + parts[2] + " 1"
+  let setup = rig.open()
+  let phys_path = live_ok(live_bundle_path(setup, loc_real))
+  live_ok(setup.set("f:" + b_hash, Some("1")))
+  live_ok(setup.set("f:" + d_hash, Some("1")))
+  live_ok(setup.set("b:s:" + d_hash, Some(loc_bad)))
+  live_ok(setup.commit([], 1700000000000L))
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(phys_path), "physical bundle exists")
+  let non_live = rig.open()
+  live_ok(non_live.set("f:" + d_hash, None))
+  live_ok(non_live.release_cas(d_hash))
+  let nl_res = non_live.commit([], 1700000000001L)
+  debug_assert(nl_res.is_err(), "non-live release of conflicting locator must fail")
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(phys_path), "physical .enc preserved after non-live failure")
+  let broken_map : Map[String, String] = Map::new()
+  broken_map.set(d_hash, loc_bad)
+  broken_map.set("loc:" + loc_bad, loc_bad)
+  let live_cat = rig.open()
+  live_ok(live_cat.set("f:" + d_hash, None))
+  live_ok(live_cat.release_cas(d_hash))
+  let fb_res = live_cat.flush_bundles(1700000000002L, broken_locators=broken_map)
+  debug_assert(fb_res == Err(catalog_bad), "conflicting physical bundle must fail closed with catalog_bad")
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(phys_path) && !live_cat.retired.contains(phys_path), "physical .enc never retired on conflict")
+  rig.close()
+}
+
+test "R9 P1-3a: cold f:B leaf 503 before flush_bundles aborts without entering write lock" (w : World) {
+  station_sys::set_world(w)
+  let old_gen = "aa000000-00000094"
+  let new_gen = "bb000000-00000095"
+  let rig = r9_isolated_rig("w10a-r9-p13a", "r9-p13a", old_gen)
+  let b0 = rig.write_batch(1L, 1L, "r9p13a-b0", 128)
+  let new_log_dir = rig.root + "/replica/own/w1/" + new_gen + "/log"
+  debug_assert(station_sys::mkdir_p(new_log_dir), "mkdir new_gen log dir")
+  debug_assert(station_sys::write_file_atomic(new_log_dir + "/" + b0, rw3_read_bytes(rig.log_dir + "/" + b0)), "seed new_gen log")
+  let a_payload = llu_distinct_compressible_payload(60, 32768)
+  let (a_meta, a_packed) = cas_pack(a_payload)
+  let a_hash = a_meta.orig_sha256
+  let c_route = catalog_route("b:s:" + a_meta.stored_sha256).slice(0, 10)
+  let mut b_bytes = w8h_bytes("r9-p13a-b-0", 400)
+  let mut b_hash = crypto::sha256_hex(b_bytes)
+  let mut b_route = catalog_route("b:s:" + b_hash).slice(0, 10)
+  let mut fb_route = catalog_route("f:" + b_hash).slice(0, 10)
+  let mut b_idx = 1
+  while b_route == c_route || fb_route == c_route || fb_route == b_route {
+    b_bytes = w8h_bytes("r9-p13a-b-" + b_idx.to_string(), 400)
+    b_hash = crypto::sha256_hex(b_bytes)
+    b_route = catalog_route("b:s:" + b_hash).slice(0, 10)
+    fb_route = catalog_route("f:" + b_hash).slice(0, 10)
+    b_idx += 1
+  }
+  let mut u_bytes = w8h_bytes("r9-p13a-u-0", 300)
+  let mut u_hash = crypto::sha256_hex(u_bytes)
+  let mut u_route = catalog_route("b:s:" + u_hash).slice(0, 10)
+  let mut u_idx = 1
+  while u_route == b_route || u_route == c_route || u_route == fb_route {
+    u_bytes = w8h_bytes("r9-p13a-u-" + u_idx.to_string(), 300)
+    u_hash = crypto::sha256_hex(u_bytes)
+    u_route = catalog_route("b:s:" + u_hash).slice(0, 10)
+    u_idx += 1
+  }
+  let x_bytes = w8h_bytes("r9-p13a-x", 360)
+  let x_hash = crypto::sha256_hex(x_bytes)
+  let a_path = rig.root + "/" + a_hash
+  let x_path = rig.root + "/" + x_hash
+  debug_assert(station_sys::write_file_atomic(a_path, a_payload) && station_sys::write_file_atomic(x_path, x_bytes), "write A and X")
+  let loc_l = r7_seed_bundle_pack(rig, [b_hash, a_meta.stored_sha256], [b_bytes, a_packed])
+  let bad_id = loc_l.split(" ")[0]
+  let _ = r7_seed_bundle_pack(rig, [u_hash], [u_bytes])
+  let w1 = rig.open()
+  live_ok(w1.set("f:" + b_hash, Some("1")))
+  live_ok(w1.set("f:" + u_hash, Some("1")))
+  let old_files : Map[String, Int64] = Map::new(); old_files.set(b_hash, b_bytes.length().to_int64())
+  let old_meta : Map[String, station_replica::FileMeta] = Map::new()
+  old_meta.set(b_hash, station_replica::FileMeta::{ orig_sha256: b_hash, orig_size: b_bytes.length().to_int64(), stored_size: b_bytes.length().to_int64(), stored_sha256: b_hash, codec: "raw" })
+  let old_head = station_replica::Head::{ ..test_head(1L, [], old_files), gen: old_gen, made: 1L }
+  live_ok(live_ok(LiveView::new(rig.client, "w1", ORIGIN, w1)).publish(Map::new(), old_head, old_meta, false, logs=Map::new()))
+  let pids = r9_split_by_route(rig, prefix_len=10)
+  let fb_pid = pids.get(fb_route).unwrap_or("")
+  let u_pid = pids.get(u_route).unwrap_or("")
+  debug_assert(fb_pid != "" && u_pid != "" && fb_pid != u_pid, "distinct cold f:B and U leaves")
+  let cat0 = rig.open()
+  let mut saved_pin : Option[station_replica::FencePin] = match cat0.state { Some(s) => Some(s.pin); None => None }
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let mut partial_seen = 0
+  let mut injected_fb_503 = false
+  let mut locked_p1_gets = 0
+  let mut locked_commit_idx_gets = 0
+  let mut locked_after_inj_idx_gets = 0
+  let mut locked_u_gets = 0
+  let send = fn(m : String, u : String, hs : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(u.split("?")[0])
+    let locked = catalog_is_write_locked(rig.target, "w1", ORIGIN)
+    if locked && m == "GET" && clean.contains("/idx/") {
+      let h_op = CATALOG_HOLDERS.with_lock(fn(hm) { match hm.get(catalog_fence_key(rig.target, "w1", ORIGIN)) { Some(p) => p.0; None => "-" } })
+      if h_op == "live_publish_commit" { locked_commit_idx_gets += 1 }
+      if injected_fb_503 { locked_after_inj_idx_gets += 1 }
+      for pk in pids.keys() { if clean.contains(pids[pk]) { locked_p1_gets += 1 } }
+      if clean.contains(u_pid) { locked_u_gets += 1 }
+    }
+    if !locked && m == "GET" && clean.contains("/idx/") && clean.contains(fb_pid) && partial_seen >= 1 {
+      injected_fb_503 = true
+      return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "SlowDown".to_bytes() })
+    }
+    r7_corrupt_wrap(raw_send, bad_id, m, u, hs, body, fn() {})
+  }
+  let client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
+  let level = S3Level::{ ..rig.level, client: client, sink: Some(client.to_sink()) }
+  let open_fn = fn() -> Result[Catalog, String] {
+    let acc = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: saved_pin, check: fn() { Ok(()) }, save: fn(p, _) { saved_pin = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(level.client, "w1", ORIGIN, Some(acc), sink=level.sink)
+  }
+  let new_files : Map[String, Int64] = Map::new(); new_files.set(a_hash, a_payload.length().to_int64())
+  let tmap : Map[String, Int64] = Map::new(); tmap.set(x_hash, x_bytes.length().to_int64())
+  let paths : Map[String, String] = Map::new(); paths.set(a_hash, a_path); paths.set(x_hash, x_path)
+  let new_head = station_replica::Head::{ ..test_head(2L, [b0], new_files), gen: new_gen, made: 2L, transcript_files: Some(tmap) }
+  let res = live_publish(level, rig.root, new_head, open_fn, lpv_sources(paths), fn(_) {}, true, fn(_) {}, None, "r9-p13a", fn(_) {},
+    published_partial=Some(fn(_) { partial_seen += 1 }))
+  debug_assert(partial_seen >= 1, "first pass committed partial head")
+  debug_assert(injected_fb_503, "503 fired on unlocked f:B leaf GET before flush_bundles")
+  debug_assert(res.is_err(), "pre-flush_bundles 503 with broken pack must return Err")
+  debug_assert(locked_p1_gets == 0 && locked_commit_idx_gets == 0 && locked_after_inj_idx_gets == 0 && locked_u_gets == 0,
+    "expected 0 locked P1/commit/after-503/U idx GETs, got p1=" + locked_p1_gets.to_string() + " commit=" + locked_commit_idx_gets.to_string() + " after_inj=" + locked_after_inj_idx_gets.to_string() + " u=" + locked_u_gets.to_string())
+  rig.close()
+}
+
+test "R9 P1-3b: persistent contention through round 9 with broken pack never reopens or reads U under lock" (w : World) {
+  station_sys::set_world(w)
+  let old_gen = "aa000000-00000096"
+  let new_gen = "bb000000-00000097"
+  let rig = r9_isolated_rig("w10a-r9-p13b", "r9-p13b", old_gen)
+  let b0 = rig.write_batch(1L, 1L, "r9p13b-b0", 128)
+  let new_log_dir = rig.root + "/replica/own/w1/" + new_gen + "/log"
+  debug_assert(station_sys::mkdir_p(new_log_dir), "mkdir new_gen log dir")
+  debug_assert(station_sys::write_file_atomic(new_log_dir + "/" + b0, rw3_read_bytes(rig.log_dir + "/" + b0)), "seed new_gen log")
+  let a_payload = llu_distinct_compressible_payload(70, 32768)
+  let (a_meta, a_packed) = cas_pack(a_payload)
+  let a_hash = a_meta.orig_sha256
+  let b_bytes = w8h_bytes("r9-p13b-b", 400)
+  let b_hash = crypto::sha256_hex(b_bytes)
+  let b_route = catalog_route("b:s:" + b_hash).slice(0, 2)
+  let c_route = catalog_route("b:s:" + a_meta.stored_sha256).slice(0, 2)
+  let mut u_bytes = w8h_bytes("r9-p13b-u-0", 300)
+  let mut u_hash = crypto::sha256_hex(u_bytes)
+  let mut u_route = catalog_route("b:s:" + u_hash).slice(0, 2)
+  let mut u_idx = 1
+  while u_route == b_route || u_route == c_route {
+    u_bytes = w8h_bytes("r9-p13b-u-" + u_idx.to_string(), 300)
+    u_hash = crypto::sha256_hex(u_bytes)
+    u_route = catalog_route("b:s:" + u_hash).slice(0, 2)
+    u_idx += 1
+  }
+  let x_bytes = w8h_bytes("r9-p13b-x", 360)
+  let x_hash = crypto::sha256_hex(x_bytes)
+  let a_path = rig.root + "/" + a_hash
+  let x_path = rig.root + "/" + x_hash
+  debug_assert(station_sys::write_file_atomic(a_path, a_payload) && station_sys::write_file_atomic(x_path, x_bytes), "write A and X")
+  let loc_l = r7_seed_bundle_pack(rig, [b_hash, a_meta.stored_sha256], [b_bytes, a_packed])
+  let bad_id = loc_l.split(" ")[0]
+  let _ = r7_seed_bundle_pack(rig, [u_hash], [u_bytes])
+  let w1 = rig.open()
+  live_ok(w1.set("f:" + b_hash, Some("1")))
+  live_ok(w1.set("f:" + u_hash, Some("1")))
+  let old_files : Map[String, Int64] = Map::new(); old_files.set(b_hash, b_bytes.length().to_int64())
+  let old_meta : Map[String, station_replica::FileMeta] = Map::new()
+  old_meta.set(b_hash, station_replica::FileMeta::{ orig_sha256: b_hash, orig_size: b_bytes.length().to_int64(), stored_size: b_bytes.length().to_int64(), stored_sha256: b_hash, codec: "raw" })
+  let old_head = station_replica::Head::{ ..test_head(1L, [], old_files), gen: old_gen, made: 1L }
+  live_ok(live_ok(LiveView::new(rig.client, "w1", ORIGIN, w1)).publish(Map::new(), old_head, old_meta, false, logs=Map::new()))
+  let pids = r9_split_by_route(rig)
+  let u_pid = pids.get(u_route).unwrap_or("")
+  debug_assert(u_pid != "", "found cold b: leaf pid for U")
+  let cat0 = rig.open()
+  let mut saved_pin : Option[station_replica::FencePin] = match cat0.state { Some(s) => Some(s.pin); None => None }
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let mut partial_seen = 0
+  let mut side_bumped = 0
+  let mut locked_p1_gets = 0
+  let mut locked_commit_idx_gets = 0
+  let mut locked_u_gets = 0
+  let mut locked_range_gets = 0
+  let mut u_pid_after_side = ""
+  let send = fn(m : String, u : String, hs : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(u.split("?")[0])
+    let locked = catalog_is_write_locked(rig.target, "w1", ORIGIN)
+    if locked && coc_is_range_get(m, hs) { locked_range_gets += 1 }
+    if locked && m == "GET" && clean.contains("/idx/") {
+      let h_op = CATALOG_HOLDERS.with_lock(fn(hm) { match hm.get(catalog_fence_key(rig.target, "w1", ORIGIN)) { Some(p) => p.0; None => "-" } })
+      if h_op == "live_publish_commit" { locked_commit_idx_gets += 1 }
+      for pk in pids.keys() { if clean.contains(pids[pk]) { locked_p1_gets += 1 } }
+      if clean.contains(u_pid) || (u_pid_after_side != "" && clean.contains(u_pid_after_side)) { locked_u_gets += 1 }
+    }
+    if !locked && partial_seen >= 1 && m == "GET" && clean.contains("/idx/") {
+      if side_bumped == 0 {
+        let side_acc = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: saved_pin, check: fn() { Ok(()) }, save: fn(p, _) { saved_pin = Some(p); Ok(()) }, replay: empty_catalog_replay }
+        let side = live_ok(Catalog::open(rig.client, "w1", ORIGIN, Some(side_acc)))
+        let mut alt_bytes = w8h_bytes("r9-p13b-u-side-0", 120)
+        let mut alt_hash = crypto::sha256_hex(alt_bytes)
+        let mut alt_i = 1
+        while catalog_route("b:s:" + alt_hash).slice(0, 2) != u_route {
+          alt_bytes = w8h_bytes("r9-p13b-u-side-" + alt_i.to_string(), 120)
+          alt_hash = crypto::sha256_hex(alt_bytes)
+          alt_i += 1
+        }
+        live_ok(side.set("b:s:" + alt_hash, Some("side-marker")))
+        live_ok(side.commit([], 1700000000001L))
+        u_pid_after_side = side.pages.get(u_route).unwrap_or("")
+        side_bumped += 1
+      } else {
+        catalog_note_mod(rig.target, "w1", ORIGIN)
+        side_bumped += 1
+      }
+    }
+    r7_corrupt_wrap(raw_send, bad_id, m, u, hs, body, fn() {})
+  }
+  let client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
+  let level = S3Level::{ ..rig.level, client: client, sink: Some(client.to_sink()) }
+  let open_fn = fn() -> Result[Catalog, String] {
+    let acc = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: saved_pin, check: fn() { Ok(()) }, save: fn(p, _) { saved_pin = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(level.client, "w1", ORIGIN, Some(acc), sink=level.sink)
+  }
+  let new_files : Map[String, Int64] = Map::new(); new_files.set(a_hash, a_payload.length().to_int64())
+  let tmap : Map[String, Int64] = Map::new(); tmap.set(x_hash, x_bytes.length().to_int64())
+  let paths : Map[String, String] = Map::new(); paths.set(a_hash, a_path); paths.set(x_hash, x_path)
+  let new_head = station_replica::Head::{ ..test_head(2L, [b0], new_files), gen: new_gen, made: 2L, transcript_files: Some(tmap) }
+  let res = live_publish(level, rig.root, new_head, open_fn, lpv_sources(paths), fn(_) {}, true, fn(_) {}, None, "r9-p13b", fn(_) {},
+    published_partial=Some(fn(_) { partial_seen += 1 }))
+  debug_assert(partial_seen >= 1 && side_bumped >= 1, "contention triggered with broken pack")
+  debug_assert(res == Err("S3 catalog changed repeatedly during upload"), "round 9 contention with broken pack must fail closed, got " + match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" })
+  debug_assert(locked_p1_gets == 0 && locked_commit_idx_gets == 0 && locked_u_gets == 0 && locked_range_gets == 0,
+    "expected 0 locked P1/commit/U/Range GETs across retries, got p1=" + locked_p1_gets.to_string() + " commit=" + locked_commit_idx_gets.to_string() + " u=" + locked_u_gets.to_string() + " range=" + locked_range_gets.to_string())
+  rig.close()
+}
