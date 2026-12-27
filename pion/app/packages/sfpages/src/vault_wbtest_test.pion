@@ -552,6 +552,42 @@ test "vault editor dialog switches target to workspace vault and emits vault.put
 }
 
 ///|
+test "vault editor: an about of two lines is kept with its line break" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.VaultItems, 1100.0, platform=0, mode="settings-vault-workspace", over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  let (x, y, bw, bh) = collections::opt_unwrap(page_add(t)).rect
+  t.tap(x + bw / 2.0, y + bh / 2.0)
+  t.frame()
+  presented_in(t)
+  (match tap_words(t, "Token") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.frame()
+  presented_in(t)
+  t.click(.TextField, label="名称")
+  t.frame()
+  t.type_text("Made-up key")
+  // (what it is for, in two lines)
+  t.click(.TextField, label="说明")
+  t.frame()
+  t.paste("签名用\n每季度换一次\n")
+  t.click(.TextField, label="值")
+  t.frame()
+  t.type_text("made-up-token")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  let put = collections::arr_filter(calls, fn(c) { c.0 == "vault.putItem" })
+  if !(put.length() == 1) { panic("kept \{put.length()} times") }
+  let about = settings::text(settings::field(Some(put[0].1), "plain"), "notes")
+  if about != "签名用\n每季度换一次" { panic("its about kept as: " + about) }
+}
+
+///|
 test "vault page save card defaults to personal vault and switches to workspace vault on chooser pick" {
   let calls : Array[(String, codec::Json)] = []
   let t = setting_tester(settings::Route::Vault, 1100.0, platform=0, mode="settings-vault-workspace", over=fn(base) {

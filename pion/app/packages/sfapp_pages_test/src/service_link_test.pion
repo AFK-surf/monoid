@@ -517,6 +517,16 @@ test "marking's bubbles, on either theme: a mark's note open and what is said of
     if casts(sf::bubble_raised.sigma) { panic("assertion failed at service_link_test.mbt:437: \{at}: no legacy bubble_raised shadow") }
     if !(casts(sf::pin_raised.sigma)) { panic("assertion failed at service_link_test.mbt:438: \{at}: the pin's shadow") }
     if !(glass_or_corner_faults() == []) { panic("assert_eq failed at service_link_test.mbt:439: \{at}: note glass/contrast/corner audit") }
+    // two lines pasted in it: kept so for the agent, its bubble as much taller, whole and as one line's drawn
+    let one = t.get(.TextField, label=sfbase::svc("android-chat.preview.mark.comment", args=[("kind", "按钮")])).rect.3
+    p.marks.note.focus()
+    t.frame()
+    t.paste("把按钮换成主色\n字号加大")
+    t.run_for(ui::move_most_ms)
+    if p.marks.marks[0].comment != "把按钮换成主色\n字号加大" { panic("\{at}: two lines of a mark's note: " + p.marks.marks[0].comment) }
+    let two = t.get(.TextField, label=sfbase::svc("android-chat.preview.mark.comment", args=[("kind", "按钮")])).rect.3
+    if two < one * 1.8 { panic("\{at}: the note's field from \{one} to \{two} tall") }
+    if !(glass_or_corner_faults() == []) { panic("\{at}: note of two lines: " + glass_or_corner_faults().join("; ")) }
     // said, its note closed: what is said beside the pin, also on liquid glass
     p.marks.marks[0].comment = "把按钮换成主色"
     p.marks.editing = Option::None
@@ -527,5 +537,37 @@ test "marking's bubbles, on either theme: a mark's note open and what is said of
     if casts(sf::bubble_raised.sigma) { panic("assertion failed at service_link_test.mbt:447: \{at}: no legacy bubble_raised shadow") }
     if !(casts(sf::pin_raised.sigma)) { panic("assertion failed at service_link_test.mbt:448: \{at}: the pin's shadow") }
     if !(glass_or_corner_faults() == []) { panic("assert_eq failed at service_link_test.mbt:449: \{at}: said glass/contrast/corner audit") }
+  }
+}
+
+///|
+test "a mark's note of two lines, pasted or by Shift+Enter, is told to the chat with its break; Enter closes it" {
+  for pasted in [true, false] {
+    let (t, _) = link_tester()
+    t.frame()
+    t.frame()
+    let site = site_id(t)
+    let p = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::service_pages, sfbase::service_key("ws1/st1", "j-web")))
+    sfbase::page_marks_toggle(p, collections::opt_unwrap(p.site))
+    t.frame()
+    t.frame()
+    t.view_says(site, "{\"p\":\"marked\",\"json\":\"{\\\"event\\\":\\\"picked\\\",\\\"mark\\\":{\\\"n\\\":1,\\\"path\\\":\\\"/\\\",\\\"viewport\\\":{\\\"width\\\":390,\\\"height\\\":600},\\\"label\\\":\\\"button.go\\\",\\\"kind\\\":\\\"按钮\\\",\\\"selector\\\":\\\"main > button\\\",\\\"text\\\":\\\"构建\\\",\\\"rect\\\":{\\\"x\\\":20,\\\"y\\\":120,\\\"width\\\":100,\\\"height\\\":30},\\\"page\\\":{\\\"x\\\":20,\\\"y\\\":120,\\\"width\\\":100,\\\"height\\\":30}}}\"}")
+    t.run_for(ui::move_most_ms)
+    if p.marks.editing != Some(1) { panic("pasted=\{pasted}: no note open") }
+    if !p.marks.note.focused() { t.click(.TextField, label=sfbase::svc("android-chat.preview.mark.comment", args=[("kind", "按钮")])) }
+    let words = "第一条😀\n第二条"
+    if pasted {
+      t.paste(words)
+    } else {
+      t.type_text("第一条😀")
+      t.key(ui::key_enter, mods=ui::mod_shift_key)
+      t.type_text("第二条")
+    }
+    t.draw()
+    if p.marks.note.text() != words || p.marks.editing != Some(1) { panic("pasted=\{pasted}: in the note: " + p.marks.note.text()) }
+    t.enter()
+    t.run_for(ui::move_most_ms)
+    if !(p.marks.editing is Option::None) || p.marks.marks[0].comment != words { panic("pasted=\{pasted}: after Enter: " + p.marks.marks[0].comment) }
+    t.dispose()
   }
 }

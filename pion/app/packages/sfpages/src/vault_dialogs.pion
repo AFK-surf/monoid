@@ -472,7 +472,7 @@ fn vd_input_node(b : view::View, field : ui::Field, part : String, label : () ->
     if area {
       sf::textarea_node(f, field, rows=if part == "about" { 3 } else { 5 }, placeholder_by=placeholder, label=signals::untracked(label)) |> ignore
     } else {
-      sf::input_node(f, field, placeholder_by=placeholder, secret=secret, label=signals::untracked(label)) |> ignore
+      sf::input_node(f, field, placeholder_by=placeholder, secret=secret, label=signals::untracked(label), most=if part == "about" { 3 } else { 1 }) |> ignore
     }
   }, loc="src/sfpages/vault_dialogs.pion@stillfail")
 }

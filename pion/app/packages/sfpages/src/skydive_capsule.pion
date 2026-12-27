@@ -896,7 +896,8 @@ pub fn skydive_capsule_node(
       }
       false
     }) |> ignore
-    // 42pt inline follow-up composer bar 8pt above the pill (flat borderless input + 28×28 ArrowUp send)
+    // 42pt inline follow-up composer bar 8pt above the pill (flat borderless input + 28×28 ArrowUp send), as much taller
+    // as the lines written in it come to
     stage.show(fn() { composer.get() }, fn(slot : view::View) -> Unit {
       slot.padding(.Is((0.0, 0.0, 0.0, comma_tokens::space_md)), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
       slot.on_layout(fn(_, _, _, h) { composer_h.v = h; report() }) |> ignore
@@ -904,10 +905,10 @@ pub fn skydive_capsule_node(
         hit(well)
         well
         .width(.Is(Some(cua_composer_w)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-        .height(.Is(Some(cua_pill_h)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .min_height(.Is(Some(cua_pill_h)), loc="src/sfpages/skydive_capsule.pion@stillfail")
         .row(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-        .padding(.Is((0.0, 0.0, cua_button_in, 0.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .lines_up(.Is(Some(.End)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .padding(.Is((0.0, (cua_pill_h - cua_button) / 2.0, cua_button_in, (cua_pill_h - cua_button) / 2.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
         |> ignore
         cua_dress(well, cua_pill_h)
         let disabled = fn() {
@@ -926,12 +927,12 @@ pub fn skydive_capsule_node(
           input_wrap
           .row(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-          .height(.Is(Some(cua_pill_h)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+          .min_height(.Is(Some(cua_button)), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .grow(.Is(1.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .shrink(.Is(1.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .basis(.Is(Some(0.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-          .padding(.Is((14.0, 0.0, 8.0, 0.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+          .padding(.Is((14.0, (cua_button - comma_tokens::type_small.line) / 2.0, 8.0, (cua_button - comma_tokens::type_small.line) / 2.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
           |> ignore
           let t = ui::field(
             input_wrap,
@@ -939,7 +940,7 @@ pub fn skydive_capsule_node(
             placeholder=signals::untracked(fn() { sf::t("web-pages.skydive.capsule.type") }),
             label=signals::untracked(fn() { sf::t("web-pages.skydive.capsule.type") }),
             min_lines=1,
-            max_lines=1,
+            max_lines=4,
             enter_sends=true,
             submitted=fn(_) { send() },
             size_by=fn() { comma_tokens::type_small.size },

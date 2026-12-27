@@ -313,6 +313,8 @@ test "接力到频道 on each screen: a Slack message's link typed offers its th
     if !(relay_go_ready(t, "接力")) { panic("assertion failed at relay_panel_wbtest.mbt:349: " + at) }
     t.tap_text("例如：@某人 帮看下这个方案")
     t.type_text("看下")
+    // (a note of two lines, as it may be pasted: sent with its line break)
+    t.paste("\n第二行")
     t.frame()
     // (how tall it stands as it is relayed: its title to its foot)
     let y = fn(w : String) { collections::opt_unwrap(t.rect_of(w)).1 }
@@ -337,7 +339,7 @@ test "接力到频道 on each screen: a Slack message's link typed offers its th
     if !(relayed.length() == 1) { panic("assert_eq failed at relay_panel_wbtest.mbt:373: " + at) }
     if !(settings::text(Some(relayed[0].params), "link") == link) { panic("assert_eq failed at relay_panel_wbtest.mbt:374: " + at) }
     if !(settings::text(Some(relayed[0].params), "connect") == "slack-1") { panic("assert_eq failed at relay_panel_wbtest.mbt:375: " + at) }
-    if !(settings::text(Some(relayed[0].params), "note") == "看下") { panic("assert_eq failed at relay_panel_wbtest.mbt:376: " + at) }
+    if !(settings::text(Some(relayed[0].params), "note") == "看下\n第二行") { panic("assert_eq failed at relay_panel_wbtest.mbt:376: " + at) }
     t.run_for(ui::move_most_ms)
     presented_rested(t)
     if !(relay_dialog(t) is Option::None) { panic("assertion failed at relay_panel_wbtest.mbt:379: \{at}: still up once relayed") }

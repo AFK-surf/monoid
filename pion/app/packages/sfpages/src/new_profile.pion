@@ -697,7 +697,8 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
             base
           }
         }, error=error, fn(c) {
-          sf::input_node(c, acp_command, placeholder=sf::t("core-views.flow.acp_command_placeholder"), disabled=pending, submitted=fn(_) { submit() })
+          // (shown as it is pasted, as acp_editor_node's: two lines made one here would be taken for a command)
+          sf::input_node(c, acp_command, placeholder=sf::t("core-views.flow.acp_command_placeholder"), disabled=pending, most=3, submitted=fn(_) { submit() })
           |> ignore
         }, loc="src/sfpages/new_profile.pion@stillfail")
         sf::field_node(cmd_box, fn() { sf::t("core-views.flow.acp_args") }, fn(c) {
