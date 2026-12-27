@@ -354,8 +354,12 @@ fn update_file_name(v : codec::Json) -> String {
 ///|
 /// The newer build `v` handed to the host to be downloaded and made ready (@ui.update_fetch): `now`, the person's word,
 /// at once on any network. Found by itself it waits out the host's hold (`update_held`), shown as left out meanwhile
-/// (`UpdateNow::LeftOut`); each later check asks again.
+/// (`UpdateNow::LeftOut`); each later check asks again. One this app's place could not take is not fetched by itself
+/// again in this run: it would come, be said ready, and be refused at the next press.
 fn update_fetch_found(v : codec::Json, now : Bool) -> Unit {
+  if !now && update_place_refuses(v) {
+    return
+  }
   if !now && update_held.v is Some(held) && held(settings::number(Some(v), "versionCode").to_int(), this_version()) {
     hostapi::log("update: \{settings::text(Some(v), "versionName")} did not open here; waiting before it is fetched again")
     return
@@ -610,10 +614,19 @@ pub fn update_download_url() -> String {
 
 ///|
 /// Whether a failure as a Mac's host says it is one that trying again here does not mend: the updater could not take the
-/// quarantine mark off the build, or the app has no updater in it. Every other one may pass (an update under way, a lock
-/// held, a slow disk), so it stays a failure to try again.
+/// quarantine mark off the build, the app has no updater in it, or this account may not write the folder the app is in
+/// (Finder asks for an administrator's password there, the updater cannot). Every other one may pass (an update under
+/// way, a lock held, a slow disk), so it stays a failure to try again.
 fn update_left_out_error(e : String, code : Int) -> Bool {
-  ui::platform() == 0 && (match update_put_kind(e, code) { "refused_3" | "updater_missing" => true, _ => false })
+  ui::platform() == 0 && (match update_put_kind(e, code) { "refused_3" | "updater_missing" | "place_not_writable" => true, _ => false })
+}
+
+///|
+/// Whether the build `v` came and could not be put in this app's place for the place itself. (Not one kept for its
+/// quarantine mark: the host holds that one, and tries it again after a day.)
+fn update_place_refuses(v : codec::Json) -> Bool {
+  let how = update_how.get()
+  how.phase == "failed" && how.file == update_file_name(v) && update_left_out_error(how.error, how.code) && update_put_kind(how.error, how.code) != "refused_3"
 }
 
 ///|
@@ -631,7 +644,7 @@ pub fn update_put_why() -> String {
 /// whose words say nothing of the kind.
 fn update_put_kind(e : String, code : Int) -> String {
   let says = fn(start : String) { e.starts_with(start) }
-  if ui::platform() == 0 && (code == 3 || e == "updater helper rejected handoff (status 3)") {
+  if ui::platform() == 0 && code == 3 {
     "refused_3"
   } else if e == "updater helper rejected handoff (status 1)" {
     "refused_1"
@@ -651,11 +664,11 @@ fn update_put_kind(e : String, code : Int) -> String {
     "updater_not_copied"
   } else if says("cannot write to ") || says("can't replace ") {
     "place_not_writable"
-  } else if e == "installer changed before apply (SHA-256)" || e == "archive changed before apply (SHA-256)" || e == "missing expected SHA-256" {
+  } else if e == "installer changed before apply (SHA-256)" || e == "archive changed before apply (SHA-256)" {
     "package_changed"
   } else if e == "staged update bundle missing" {
     "package_missing"
-  } else if e == "update archive missing valid newer build number" || says("not this app (no ") || e == "not this app" || (e == "not newer" && ui::platform() == 5) {
+  } else if e == "update archive missing valid newer build number" || e == "not this app" || (e == "not newer" && ui::platform() == 5) {
     "package_not_newer"
   } else if says("updater helper ") || e == "updater state path too long" || e == "update command too long" || e == "system is shutting down" || e == "out of memory" {
     "other"
@@ -704,7 +717,7 @@ pub fn update_error(e : String) -> String {
 /// How the update goes as the host tells it (@ui.update_state's JSON): its phase (idle, waiting, downloading,
 /// retrying, ready, allow, installing, failed), how far (-1 not known), what went wrong, the build it is about (its
 /// file's name), whether one ready is put in place by itself while the app is out of sight, and the status a Mac's
-/// updater ended with where it refused the build (0 none, or a host that does not say it).
+/// updater ended with where it refused the build (0 none).
 
 #derive(Eq)
 struct UpdateHow {
