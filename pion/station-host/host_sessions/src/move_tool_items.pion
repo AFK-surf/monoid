@@ -52,6 +52,8 @@ fn MoveHandle::move_repo_at(self : MoveHandle, w : World, data : String, plane :
   let there = match station_of(plane, ws, to) { Some(p) => p.1; None => to }
   let asks = StepPlane::of(plane)
   let waited = clone_waited(waiter, stop, stopping, clone_late(lang, url, there, CLONE_WAIT_MS), fn() -> Result[base_codec::Json, (String, Bool)] {
+    // (one said since, as `to` was looked up or between two asks, lets no more of them go)
+    if let Err(e) = self.going(lang) { return Err((e, false)) }
     asks.ask(fn(plane : host_mesh::PlaneInbox) -> Result[base_codec::Json, (String, Bool)] { ask_station_said(lang, plane, ws, to, made, stop=stop) })
   })
   repo_made_unregister(url)
@@ -59,10 +61,10 @@ fn MoveHandle::move_repo_at(self : MoveHandle, w : World, data : String, plane :
   let _ = station_sys::mkdir_p(data + "/move")
   let bundle = data + "/move/" + host_upkeep::random_hex(4) + ".bundle"
   let bundled = host_upkeep::repo_git(w, repo_dir, ["bundle", "create", "-q", bundle, "--branches", "--tags", "--not", "--remotes"], stop=stop)
-  if host_runtime::cancelled(stop) {
+  if let Err(e) = self.going(lang) {
     let _ = station_sys::unlink(bundle)
     let _ = station_sys::unlink(bundle + ".lock")
-    return failed_item("repos", item, stopping)
+    return failed_item("repos", item, e)
   }
   // (none made: nothing there that no remote has)
   let has_bytes = bundled.is_ok() && match station_sys::file_open_ro(bundle) { Ok(f) => { let n = f.size; let _ = f.close(); n > 0L }; Err(_) => false }

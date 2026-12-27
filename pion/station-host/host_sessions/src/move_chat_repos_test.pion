@@ -46,14 +46,14 @@ struct McrThere {
   // How `move.repo.make` ends: "" there, "cloning" begun, else refused in these words.
   make : String
   asked : Channel[String]
-  // `move.repo.have` is answered once this is closed.
+  // What is answered only once `held` is closed: an ask, or "roster", the next look for where st-b is after
+  // `move.repo.have`; "" for none.
+  hold : String
   held : Channel[Unit]
 }
 
-fn mcr_there(have : String, make : String, hold~ : Bool = false) -> McrThere {
-  let held : Channel[Unit] = Channel::new(1)
-  if !hold { held.close() }
-  McrThere::{ have: have, make: make, asked: Channel::new(64), held: held }
+fn mcr_there(have : String, make : String, hold~ : String = "") -> McrThere {
+  McrThere::{ have: have, make: make, asked: Channel::new(64), hold: hold, held: Channel::new(1) }
 }
 
 fn McrThere::asks(self : McrThere) -> String {
@@ -66,14 +66,19 @@ fn McrThere::asks(self : McrThere) -> String {
 fn mcr_mesh(s : Scope, plane : host_mesh::PlaneInbox, there : McrThere) -> Unit {
   spawn(s, fn() -> Unit {
     let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(mcr_json(raw), None)) }
+    let mut had = false
     while true {
       match plane.input.recv() {
         None => break
         Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
-        Some(host_mesh::PlaneMessage::Roster(_, to)) => to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
+        Some(host_mesh::PlaneMessage::Roster(_, to)) => {
+          if had && there.hold == "roster" { had = false; let _ = there.asked.send("roster"); let _ = there.held.recv() }
+          to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
+        }
         Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
           let method = field(mcr_json(raw), "method")
           if method.starts_with("move.repo.") || method.starts_with("move.vault.") || method.starts_with("handover.") { let _ = there.asked.send(method) }
+          if method == there.hold { let _ = there.held.recv() }
           match method {
             "move.open" => to.tell(ok("{\"on\":true}"))
             "move.accounts" => {
@@ -82,7 +87,7 @@ fn mcr_mesh(s : Scope, plane : host_mesh::PlaneInbox, there : McrThere) -> Unit 
               to.tell(ok(base_codec::json_stringify(base_codec::json_obj([("here", base_codec::json_obj(here))]))))
             }
             "move.repo.have" => {
-              let _ = there.held.recv()
+              had = true
               if there.have == "" { to.tell_refused("not now") } else { to.tell(ok(there.have)) }
             }
             "move.repo.make" => match there.make {
@@ -271,16 +276,17 @@ test "a stop naming the chat while its repository is cloned there ends its move,
   debug_assert(handover_left_session_here(dir, "chat:c1"), "the chat is here")
 }
 
-// The chat c1 stopped while st-b is asked which repositories it has, which then answers `have` (never, where this station
-// `leaves`): nothing more is asked of it, and the chat stays.
-fn mcr_stopped_asking(w : World, tag : String, have : String, leaves~ : Bool = false) -> Unit {
+// The chat c1 stopped while `hold` waits for its answer, which then comes (never, where this station `leaves`), st-b's of
+// which repositories it has being `have`: nothing more is asked of it, and the chat stays.
+fn mcr_stopped_asking(w : World, tag : String, have : String, hold~ : String = "move.repo.have", leaves~ : Bool = false) -> Unit {
   station_sys::set_world(w)
   let dir = mcr_station(tag, ["c1:one"])
   mcr_grant(dir)
   let lang = host_upkeep::config_lang(w, dir)
-  let there = mcr_there(have, "", hold=true)
+  let there = mcr_there(have, "", hold=hold)
   let last = mcr_moved(w, dir, there, "chats", "chat:c1", true, meanwhile=fn(h : MoveHandle) -> Unit {
     debug_assert(there.asked.recv() == Some("move.repo.have"), "asked for it")
+    if hold != "move.repo.have" { debug_assert(there.asked.recv() == Some(hold), "then " + hold) }
     if leaves { h.stop(); return }
     let r = h.stop_reply(lang, "ws1", "lin@example.com", item="chat:c1")
     debug_assert(r.status == 200, "it stops: " + r.body)
@@ -299,6 +305,14 @@ test "a stop while the other station is asked for the chat's repository: not the
 
 test "a stop while the other station is asked for the chat's repository: there already, nothing goes after it" (w : World) {
   mcr_stopped_asking(w, "chat-repos-asked-one", MCR_ONE)
+}
+
+test "a stop as the other station, without the chat's repository, is looked up again: it is not asked to clone it" (w : World) {
+  mcr_stopped_asking(w, "chat-repos-asked-roster", MCR_NONE, hold="roster")
+}
+
+test "a stop while the other station is asked to clone the chat's repository: there at once, nothing goes after it" (w : World) {
+  mcr_stopped_asking(w, "chat-repos-asked-make", MCR_NONE, hold="move.repo.make")
 }
 
 test "this station stopping while the other is asked for the chat's repository does not wait for its answer" (w : World) {
