@@ -991,7 +991,8 @@ fn Viewer::finger_on(self : Viewer, canvas : view::View, src : Source, d : view:
   // (the canvas's own terms for a point of the window's, as it is drawn at this moment)
   let (ox, oy) = (d.x - d.wx, d.y - d.wy)
   let strip = pv_strip.way
-  let (before, after) = v.near(src)
+  // After a pinch the remaining finger may pan the picture being marked, but not move on to another.
+  let (before, after) = if marking.on { (Option::None, Option::None) } else { v.near(src) }
   let (has_before, has_after) = (before is Some(_), after is Some(_))
   match d.kind {
     view::DragIs::Down => {
@@ -1291,7 +1292,8 @@ fn Viewer::image_let_go(self : Viewer, c : ui::Ctx, canvas : view::View, src : S
     let dx = s - v.strip_down
     let from_edge = !zoomed || (if dx > 0.0 { v.at_left } else { v.at_right })
     let step = strip_step(dx, vx, z.bw, from_edge)
-    let to = base + step
+    // The strip can still be springing back from a swipe when marking starts.
+    let to = if marking.on { 0 } else { base + step }
     if to < 0 {
       v.go(c, src, -1, vx * 1000.0)
     } else if to > 0 {

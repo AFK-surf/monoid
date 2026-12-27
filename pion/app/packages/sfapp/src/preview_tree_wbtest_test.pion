@@ -4958,3 +4958,81 @@ test "viewer download: an APK reopened during fade installs once" {
   h.finish()
   if current.bytes.get() is Some(_) || h.t.installs() != ["测试版.apk"] { panic("install once without caching the APK in the viewer") }
 }
+
+///|
+test "viewer on the tree, marking: panning with the last finger of a pinch keeps redo on the same picture" {
+  let t = preview_tester("step", platform=1)
+  let a = collections::opt_unwrap(sfbase::viewer.get())
+  let fit = shown_scale(t, a.zoom)
+  pressed(t, .Button, sf::t("web-main.annotate.image"))
+  pressed(t, .Button, sfbase::pv("android-chat.marks.tool.pen"))
+  pen_stroke(t, false)
+  let m = sfbase::marking
+  if m.shapes.length() != 1 { panic("expected one stroke") }
+  let points = m.shapes[0].pts.copy()
+  // Pinch to zoom at the right edge. Undo the stroke there.
+  told_by(t, t.time(), [
+    (0, 0, 320.0, 422.0, 10.0), (0, 1, 200.0, 422.0, 30.0),
+    (1, 1, 100.0, 422.0, 90.0), (1, 0, 260.0, 422.0, 150.0),
+    (2, 1, 100.0, 422.0, 170.0), (2, 0, 260.0, 422.0, 190.0)
+  ], Frames::At(every_8(200.0)))
+  t.run_for(ui::move_most_ms)
+  let (x, _, w, _) = collections::opt_unwrap(a.zoom.rect_at(t.time()))
+  if shown_scale(t, a.zoom) <= fit || x + w > a.zoom.bw + 0.5 { panic("expected the zoomed right edge") }
+  pressed(t, .Button, sfbase::pv("android-chat.marks.undo"))
+  if !m.shapes.is_empty() || m.future.length() != 1 { panic("expected an undone stroke") }
+  // Pinch again, lift the left finger and drag past the edge with the right.
+  told_by(t, t.time(), [
+    (0, 0, 315.0, 422.0, 10.0), (0, 1, 190.0, 422.0, 30.0),
+    (1, 1, 168.0, 422.0, 70.0), (2, 1, 168.0, 422.0, 90.0),
+    (1, 0, 305.0, 422.0, 110.0), (1, 0, 245.0, 422.0, 150.0),
+    (1, 0, 175.0, 422.0, 190.0), (1, 0, 105.0, 422.0, 230.0),
+    (1, 0, 45.0, 422.0, 270.0), (2, 0, 45.0, 422.0, 290.0)
+  ], Frames::At(every_8(304.0)))
+  t.run_for(strip_rest(t) + ui::move_most_ms)
+  let b = collections::opt_unwrap(sfbase::viewer.get())
+  if !m.on || b.file.name != a.file.name { panic("left the picture being marked for " + b.file.name) }
+  pressed(t, .Button, sfbase::pv("android-chat.marks.redo"))
+  t.draw()
+  if m.shapes.length() != 1 || m.shapes[0].pts != points || marked_lines(t) == 0 { panic("redo lost the stroke") }
+}
+
+///|
+test "viewer on the tree, marking: a pinch during spring back stays on the picture being marked" {
+  let t = preview_tester("step", platform=1)
+  let a = collections::opt_unwrap(sfbase::viewer.get())
+  // Start marking before the strip has settled after dragging past the first picture.
+  told_by(t, t.time(), [
+    (0, 0, 100.0, 422.0, 8.0), (1, 0, 175.0, 422.0, 48.0),
+    (1, 0, 250.0, 422.0, 88.0), (2, 0, 250.0, 422.0, 248.0)
+  ], Frames::At(every_8(256.0)))
+  pressed(t, .Button, sf::t("web-main.annotate.image"))
+  if !sfbase::marking.on || collections::opt_unwrap(sfbase::viewer.get()).serial != a.serial {
+    panic("setup: not marking the original picture")
+  }
+  told_by(t, t.time(), [
+    (0, 0, 245.0, 422.0, 8.0), (0, 1, 145.0, 422.0, 24.0),
+    (1, 1, 95.0, 422.0, 48.0), (1, 0, 295.0, 422.0, 72.0),
+    (2, 1, 95.0, 422.0, 88.0), (1, 0, 290.0, 422.0, 104.0)
+  ], Frames::At(every_8(112.0)))
+  if !a.pinched || !a.held || !a.at_right || a.strip_down <= 20.0 || a.strip_down >= 60.0 {
+    panic("setup: missed the spring or the remaining finger")
+  }
+  let (x, _, w, _) = collections::opt_unwrap(a.zoom.rect_at(t.time()))
+  if !a.zoom.zoomed_at(t.time()) || x + w < a.zoom.bw + 60.0 {
+    panic("setup: need room to pan left")
+  }
+  // Fling left with the last finger while there is still room to pan.
+  let start = t.time()
+  told_by(t, start, [
+    (1, 0, 260.0, 422.0, 16.0), (1, 0, 230.0, 422.0, 40.0),
+    (2, 0, 230.0, 422.0, 48.0)
+  ], Frames::At(every_8(56.0)))
+  let (vx, _) = a.speed.get_at(start + 48.0)
+  if vx >= -0.3 { panic("setup: slow release") }
+  t.run_for(strip_rest(t) + ui::move_most_ms)
+  let end_view = collections::opt_unwrap(sfbase::viewer.get())
+  if end_view.serial != a.serial || end_view.file.name != a.file.name || !sfbase::marking.on {
+    panic("start=\{a.serial} " + a.file.name + " end=\{end_view.serial} " + end_view.file.name + " marking=\{sfbase::marking.on}")
+  }
+}
