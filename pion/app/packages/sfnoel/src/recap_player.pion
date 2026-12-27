@@ -39,6 +39,7 @@ pub struct Recap3dDirectPlayer {
   pub create : (Bool) -> Int
   pub step : (Int, ui::ShaderTarget, Int, Int, Double, Double, Recap3dFrame) -> Recap3dStep
   pub target_rev_sum : (Int, ui::ShaderTarget) -> Int
+  pub pause_wait : (Int, Double) -> Unit
   pub dispose : (Int) -> Unit
 }
 

@@ -104,6 +104,12 @@ fn DirectRecap::pending_or_timeout(self : DirectRecap, at : Double) -> sfnoel::R
   }
 }
 
+fn DirectRecap::pause_wait(self : DirectRecap, at : Double) -> Unit {
+  if self.no_progress_at >= 0.0 {
+    self.no_progress_at = at
+  }
+}
+
 fn DirectRecap::mark_progress(self : DirectRecap) -> Unit {
   self.no_progress_ms = 0.0
   self.no_progress_at = -1.0
@@ -343,16 +349,21 @@ fn DirectRecap::step(
       }
       self.stage = DirectRecapStage::Playing
       let lid = target.layer_id()
-      let rev_before = target.rev()
       match scene.draw(t, frame_options(t, f)) {
         Ok(_) =>
-        if target.rev() != rev_before {
+        if self.state.step_ext_drew_sync && self.state.step_ext_lid == lid {
           self.mark_progress()
           .DirectDrawn(bw, bh)
         } else {
-          // Accepted into Invar's `gpu_owed` queue (`WAITS`); do not resubmit or report drawn
-          // until a subsequent synchronous draw succeeds.
-          self.queued = Some(QueuedDirectFrame::{ lid, rev_before })
+          // Accepted into Invar's `gpu_owed` queue (`WAITS`): capture the rev immediately after
+          // the external target's own `draw_3d` so an earlier drain by an intermediate pass never
+          // masquerades as this frame completing synchronously.
+          let q_rev = if self.state.step_ext_queued_rev >= 0 && self.state.step_ext_lid == lid {
+            self.state.step_ext_queued_rev
+          } else {
+            target.rev()
+          }
+          self.queued = Some(QueuedDirectFrame::{ lid, rev_before: q_rev })
           self.pending_or_timeout(at)
         }
         Err(_) => self.handle_error(cur_ep, at)
@@ -407,6 +418,11 @@ pub fn recap_threep_direct_player() -> sfnoel::Recap3dDirectPlayer {
           }
         }
         None => target.rev()
+      }
+    },
+    pause_wait: fn(handle, at) {
+      if sessions.get(handle) is Some(r) {
+        r.pause_wait(at)
       }
     },
     dispose: fn(handle) {

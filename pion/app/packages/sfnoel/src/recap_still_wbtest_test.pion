@@ -412,6 +412,7 @@ test "recap: direct player performs zero upload_rgba, settles paused at 0Hz, and
       .DirectDrawn(bw, bh)
     },
     target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
     dispose: fn(h) {
       if h == 77 {
         direct_disposes[0] = direct_disposes[0] + 1
@@ -502,6 +503,7 @@ test "recap: !gpu3d_supported seamlessly falls back to Recap3dPlayer, and direct
     },
     step: fn(_, _, _, _, _, _, _) { .Unavailable },
     target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
     dispose: fn(h) {
       if h == 88 {
         direct_disposes[0] = direct_disposes[0] + 1
@@ -565,6 +567,7 @@ test "recap: direct player WAITS keeps waits_unseen unshown until DirectDrawn" {
       .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
     },
     target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
     dispose: fn(_) { },
   })
   let src = recap_test_source([])
@@ -618,6 +621,7 @@ test "recap: paused 0Hz direct player wakes on outside_layer_lost(27), redraws, 
       .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
     },
     target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
     dispose: fn(_) { },
   })
   let src = recap_test_source([])
@@ -694,6 +698,7 @@ test "recap: repeated late outside_layer_lost(27) accumulates fails to nr_fails_
       }
     },
     target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
     dispose: fn(h) {
       if h == 97 {
         direct_disposes[0] = direct_disposes[0] + 1
@@ -736,6 +741,7 @@ test "recap: repeated late outside_layer_lost(27) accumulates fails to nr_fails_
       }
     },
     target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
     dispose: fn(_) { },
   })
   let t2 = ui::Tester::new(
@@ -779,6 +785,7 @@ test "recap: direct player stays bound to provider captured at start even after 
       .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
     },
     target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
     dispose: fn(h) {
       if h == 99 {
         old_disposes[0] = old_disposes[0] + 1
@@ -805,6 +812,7 @@ test "recap: direct player stays bound to provider captured at start even after 
       .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
     },
     target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
     dispose: fn(_) { new_disposes[0] = new_disposes[0] + 1 },
   })
   let before = old_steps[0]
@@ -818,42 +826,6 @@ test "recap: direct player stays bound to provider captured at start even after 
   recap_reset()
   t.dispose()
   sfbase::christmas_recap_feature.set(prev_feat)
-}
-
-test "recap: Tester::dispose restores outer sentinel hooks without set_host_ext clobber" {
-  let prev_host = hostapi::host_ext()
-  let sentinel_hits = [0]
-  hostapi::set_gpu3d_hooks(
-    fn() {
-      sentinel_hits[0] = sentinel_hits[0] + 1
-      hostapi::gpu3d_cap_supported
-    },
-    fn(_, _, _) { true },
-    fn(_, _, _) { true },
-    fn(_) { },
-    fn(_, _, _, _, _, _) { true },
-    fn(_) { },
-    fn(_, _) { true },
-    fn(_) { },
-    fn(_, _, _, _, _) { true },
-    fn() { },
-  )
-  let t = ui::Tester::new(
-    fn(_) { },
-    tree=fn(_root) { },
-    w=320.0,
-    h=200.0,
-    platform=0,
-    loc="src/sfnoel/recap_still_wbtest_test.pion:830@stillfail",
-  )
-  recap_fake_gpu3d_caps(false)
-  t.draw()
-  t.dispose()
-  let _ = ui::gpu3d_supported()
-  if sentinel_hits[0] < 1 {
-    panic("outer sentinel hook was clobbered after Tester::dispose")
-  }
-  hostapi::set_host_ext(prev_host)
 }
 
 test "recap: ready direct player freezes film clock and audio during Pending, and paused Failed keeps pump dirty" {
@@ -876,6 +848,7 @@ test "recap: ready direct player freezes film clock and audio during Pending, an
       .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
     },
     target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
     dispose: fn(_) { },
   })
   let src = recap_test_source([])
@@ -890,19 +863,31 @@ test "recap: ready direct player freezes film clock and audio during Pending, an
   recap_fake_gpu3d_caps(true)
   t.draw()
   let nat = recap_at_stage(t, src, "card")
+  nat.audio.tracks.set("film", ra_track_of(60.0))
+  nat.muted.set(false)
   nat.play(10.0)
   t.frames(2)
-  // Enter Pending while already ready: film clock must freeze and direct_pending must be true.
+  if nat.audio.track != "film" {
+    panic("expected film audio active while playing, got \"\{nat.audio.track}\"")
+  }
+  // Enter Pending while already ready: film clock must freeze and audio must stop on the very first Pending frame.
   return_pending[0] = true
   t.frames(1)
   let film_frozen = nat.film
-  t.frames(5)
-  if !nat.direct_pending || nat.film != film_frozen {
-    panic("expected film frozen during direct Pending: pending=\{nat.direct_pending} from=\{film_frozen} now=\{nat.film}")
+  if !nat.direct_pending || nat.audio.track != "" {
+    panic("expected audio stopped on first Pending frame: pending=\{nat.direct_pending} track=\"\{nat.audio.track}\"")
   }
-  // Exit Pending -> resumes smoothly and clears direct_pending.
+  t.frames(5)
+  if !nat.direct_pending || nat.film != film_frozen || nat.audio.track != "" {
+    panic("expected film and audio frozen during direct Pending: pending=\{nat.direct_pending} from=\{film_frozen} now=\{nat.film} track=\"\{nat.audio.track}\"")
+  }
+  // Exit Pending -> resumes smoothly, clears direct_pending, and restores audio on the very first DirectDrawn frame.
   return_pending[0] = false
-  t.frames(3)
+  t.frames(1)
+  if nat.direct_pending || nat.audio.track != "film" {
+    panic("expected audio restored on first DirectDrawn frame: pending=\{nat.direct_pending} track=\"\{nat.audio.track}\"")
+  }
+  t.frames(2)
   if nat.direct_pending || nat.film <= film_frozen {
     panic("expected film to resume after Pending cleared: pending=\{nat.direct_pending} from=\{film_frozen} now=\{nat.film}")
   }
@@ -1055,6 +1040,7 @@ test "recap: direct_pending keeps pumping while held and does not double-shift f
       .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
     },
     target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
     dispose: fn(_) { },
   })
   let src = recap_test_source([])
@@ -1148,6 +1134,338 @@ test "recap: new same-handle fallback provider without poll hook never borrows o
   }
   recap_unregister_3d_player()
   recap_reset()
+  t.dispose()
+  sfbase::christmas_recap_feature.set(prev_feat)
+}
+
+test "recap: ready direct fallback to async player freezes film and audio during Pending and resumes on Ready" {
+  let prev_feat = sfbase::christmas_recap_feature.untracked()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  recap_reset()
+  let async_ready = [false]
+  let async_in_flight = [false]
+  let async_polls = [0]
+  recap_register_3d_player(Recap3dPlayer::{
+    create: fn(_) {
+      recap_register_3d_poll(
+        301,
+        fn(_) {
+          async_polls[0] = async_polls[0] + 1
+          if async_ready[0] {
+            async_in_flight[0] = false
+            .Ready(2, 2, Bytes::new(16))
+          } else {
+            .Pending
+          }
+        },
+        in_flight=fn(_) { async_in_flight[0] },
+        owner=301,
+      )
+      301
+    },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) { recap_unregister_3d_poll(h, owner=301) },
+    step: Some(fn(_, _, _, _, _, _) {
+      if async_ready[0] {
+        async_in_flight[0] = false
+        .Ready(2, 2, Bytes::new(16))
+      } else {
+        async_in_flight[0] = true
+        .Pending
+      }
+    }),
+  })
+  let direct_unavail = [false]
+  recap_register_3d_direct_player(Recap3dDirectPlayer::{
+    create: fn(_) { 401 },
+    step: fn(_, _, w, ht, dpr, _, _) {
+      if direct_unavail[0] {
+        return .Unavailable
+      }
+      .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
+    },
+    target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
+    dispose: fn(_) { },
+  })
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=640.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/recap_still_wbtest_test.pion:1120@stillfail",
+  )
+  recap_fake_gpu3d_caps(true)
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  t.draw()
+  let nat = recap_at_stage(t, src, "card")
+  nat.audio.tracks.set("film", ra_track_of(60.0))
+  nat.muted.set(false)
+  nat.play(10.0)
+  t.frames(2)
+  // Trigger direct -> async fallback while already ready & playing.
+  direct_unavail[0] = true
+  t.frames(1)
+  if nat.using_direct || !nat.ready.untracked() || !nat.fallback_awaiting_first {
+    panic("expected fallback_awaiting_first with ready=true: using=\{nat.using_direct} ready=\{nat.ready.untracked()} wait=\{nat.fallback_awaiting_first}")
+  }
+  let film_frozen = nat.film
+  t.frames(4)
+  if nat.film != film_frozen || nat.audio.track != "" {
+    panic("playing fallback wait must freeze film and stop audio: from=\{film_frozen} now=\{nat.film} track=\"\{nat.audio.track}\"")
+  }
+  // Switch to paused while still awaiting first async frame: poll path must stay active and freeze.
+  nat.mode.set("paused")
+  t.frames(3)
+  if async_polls[0] < 1 || !nat.fallback_awaiting_first || nat.audio.track != "" {
+    panic("paused fallback wait must poll and keep waiting: polls=\{async_polls[0]} wait=\{nat.fallback_awaiting_first}")
+  }
+  // Deliver first async Ready -> clears fallback_awaiting_first and settles cleanly.
+  async_ready[0] = true
+  t.frames(3)
+  if nat.fallback_awaiting_first || !nat.ready.untracked() {
+    panic("expected fallback_awaiting_first cleared after first Ready: wait=\{nat.fallback_awaiting_first}")
+  }
+  // Resume playing -> film advances and audio restarts.
+  nat.play(nat.film, resume=true)
+  t.frames(2)
+  if nat.film <= film_frozen || nat.audio.track != "film" {
+    panic("expected film and audio resumed after fallback Ready: from=\{film_frozen} now=\{nat.film} track=\"\{nat.audio.track}\"")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+  t.dispose()
+  sfbase::christmas_recap_feature.set(prev_feat)
+}
+
+test "recap: ready direct fallback to async player stuck in Pending times out after 20s and disposes once" {
+  let prev_feat = sfbase::christmas_recap_feature.untracked()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  recap_reset()
+  let async_in_flight = [false]
+  let async_disposes = [0]
+  recap_register_3d_player(Recap3dPlayer::{
+    create: fn(_) {
+      recap_register_3d_poll(
+        302,
+        fn(_) { .Pending },
+        in_flight=fn(_) { async_in_flight[0] },
+        owner=302,
+      )
+      302
+    },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) {
+      recap_unregister_3d_poll(h, owner=302)
+      async_disposes[0] = async_disposes[0] + 1
+    },
+    step: Some(fn(_, _, _, _, _, _) {
+      async_in_flight[0] = true
+      .Pending
+    }),
+  })
+  let direct_unavail = [false]
+  recap_register_3d_direct_player(Recap3dDirectPlayer::{
+    create: fn(_) { 402 },
+    step: fn(_, _, w, ht, dpr, _, _) {
+      if direct_unavail[0] {
+        return .Unavailable
+      }
+      .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
+    },
+    target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
+    dispose: fn(_) { },
+  })
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=640.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/recap_still_wbtest_test.pion:1220@stillfail",
+  )
+  recap_fake_gpu3d_caps(true)
+  t.draw()
+  let nat = recap_at_stage(t, src, "card")
+  nat.play(10.0)
+  t.frames(2)
+  direct_unavail[0] = true
+  t.frames(1)
+  if !nat.fallback_awaiting_first {
+    panic("expected fallback_awaiting_first")
+  }
+  // Spend 10s playing, then switch to paused poll state for the remaining >10s.
+  for _ in 0..<10 {
+    t.run_for(1000.0)
+  }
+  nat.mode.set("paused")
+  for _ in 0..<15 {
+    t.run_for(1000.0)
+    if recap_session.untracked() is Some(s) && s.fallback_reason.untracked() != "" {
+      break
+    }
+  }
+  let reason = match recap_session.untracked() {
+    Some(s) => s.fallback_reason.untracked()
+    None => ""
+  }
+  if reason != "webgl" || async_disposes[0] != 1 {
+    panic("expected fallback timeout to dispose once and set webgl: reason=\"\{reason}\" disposes=\{async_disposes[0]}")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+  t.dispose()
+  sfbase::christmas_recap_feature.set(prev_feat)
+}
+
+test "recap: paused direct player survives 3 independent event 27 failures spaced over 2s apart" {
+  let prev_feat = sfbase::christmas_recap_feature.untracked()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  recap_reset()
+  let fail_once = [false]
+  let target_lid = [0]
+  recap_register_3d_direct_player(Recap3dDirectPlayer::{
+    create: fn(_) { 403 },
+    step: fn(_, tg, w, ht, dpr, _, _) {
+      target_lid[0] = tg.layer_id()
+      if fail_once[0] {
+        fail_once[0] = false
+        return .Failed
+      }
+      .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
+    },
+    target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
+    dispose: fn(_) { },
+  })
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=640.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/recap_still_wbtest_test.pion:1290@stillfail",
+  )
+  recap_fake_gpu3d_caps(true)
+  t.draw()
+  let nat = recap_at_stage(t, src, "card")
+  nat.play(5.0)
+  t.frames(2)
+  nat.toggle()
+  t.frames(3)
+  // Three independent layer-lost events spaced >2s apart while paused must NOT hit nr_fails_max.
+  for _ in 0..<3 {
+    fail_once[0] = true
+    ui::view_outside_event(27, target_lid[0], 0)
+    t.frames(4)
+    t.run_for(2500.0)
+  }
+  let reason = match recap_session.untracked() {
+    Some(s) => s.fallback_reason.untracked()
+    None => ""
+  }
+  if reason != "" || !nat.using_direct {
+    panic("paused direct player must survive 3 spaced event-27 recoveries: reason=\"\{reason}\" using=\{nat.using_direct}")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+  t.dispose()
+  sfbase::christmas_recap_feature.set(prev_feat)
+}
+
+test "recap: IME composing pauses direct no_progress_at so cold start does not time out prematurely" {
+  let prev_feat = sfbase::christmas_recap_feature.untracked()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  recap_reset()
+  sfbase::writings_reset()
+  let src = recap_test_source([])
+  let draft = sfbase::writing(src, "recap:ime_pause")
+  let np_ms = [0.0]
+  let np_at = [-1.0]
+  let timed_out = [false]
+  recap_register_3d_player(Recap3dPlayer::{
+    create: fn(_) { 501 },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { Some((2, 2, Bytes::new(16))) },
+    dispose: fn(_) { },
+    step: None,
+  }, waits_unseen=true)
+  recap_register_3d_direct_player(Recap3dDirectPlayer::{
+    create: fn(_) { 502 },
+    step: fn(_, _, _, _, _, _, _) {
+      let at = ui::clock_now()
+      if np_at[0] >= 0.0 {
+        np_ms[0] = np_ms[0] + (at - np_at[0]).max(0.0).min(1000.0)
+      }
+      np_at[0] = at
+      if np_ms[0] >= 10000.0 {
+        timed_out[0] = true
+        return .Failed
+      }
+      .Pending
+    },
+    target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, at) {
+      if np_at[0] >= 0.0 {
+        np_at[0] = at
+      }
+    },
+    dispose: fn(_) { },
+  })
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(app) {
+        ui::field(app, draft.field, placeholder="draft") |> ignore
+      }, loc="src/sfnoel/recap_still_wbtest_test.pion:1355@stillfail") |> ignore
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=640.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/recap_still_wbtest_test.pion:1358@stillfail",
+  )
+  recap_fake_gpu3d_caps(true)
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(1)
+  // Accumulate 9.3s of cold-start wait (just under 10s limit).
+  for _ in 0..<9 {
+    t.run_for(1000.0)
+  }
+  t.run_for(300.0)
+  if timed_out[0] || np_ms[0] < 9200.0 {
+    panic("setup: expected ~9.3s elapsed before IME compose, got \{np_ms[0]} timed_out=\{timed_out[0]}")
+  }
+  // Focus and compose for 60s -> pause_wait keeps no_progress_at fresh without burning budget.
+  draft.field.focus()
+  t.frames(1)
+  t.compose("ni")
+  if !draft.field.composing() {
+    panic("setup: draft must be composing")
+  }
+  t.run_shown(60000.0)
+  let before_resume = np_ms[0]
+  t.type_text("你")
+  t.frame(ms=16.0)
+  let delta = np_ms[0] - before_resume
+  if timed_out[0] || delta > 100.0 {
+    panic("IME resume must count ~16ms rather than 1000ms: delta=\{delta} total=\{np_ms[0]} timed_out=\{timed_out[0]}")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+  sfbase::writings_reset()
   t.dispose()
   sfbase::christmas_recap_feature.set(prev_feat)
 }

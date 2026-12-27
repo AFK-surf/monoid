@@ -36,6 +36,9 @@ struct InvarGpuState {
   mut step_hard_error : Bool
   mut step_unsupported : Bool
   mut step_failed_rt_id : Int64
+  mut step_ext_drew_sync : Bool
+  mut step_ext_queued_rev : Int
+  mut step_ext_lid : Int
   mut read_rgba8_calls : Int
   mut closed : Bool
 }
@@ -55,6 +58,9 @@ fn InvarGpuState::new() -> InvarGpuState {
     step_hard_error: false,
     step_unsupported: false,
     step_failed_rt_id: 0L,
+    step_ext_drew_sync: false,
+    step_ext_queued_rev: -1,
+    step_ext_lid: 0,
     read_rgba8_calls: 0,
     closed: false,
   }
@@ -75,6 +81,9 @@ fn InvarGpuState::reset_step_errors(self : InvarGpuState) -> Unit {
   self.step_hard_error = false
   self.step_unsupported = false
   self.step_failed_rt_id = 0L
+  self.step_ext_drew_sync = false
+  self.step_ext_queued_rev = -1
+  self.step_ext_lid = 0
 }
 
 ///| Whether any `ui::Gpu3d*` call during this step failed with a transient retryable error.
@@ -150,8 +159,14 @@ fn InvarGpuState::validate_external_target(
   if sample_count != 1 && sample_count != 4 {
     return Err(self.record_gpu_err(gpu::GpuError::InvalidArgument("sample_count must be 1 or 4")))
   }
+  let caps = ui::gpu3d_caps()
+  if !caps.supported {
+    return Err(self.record_gpu_err(gpu::GpuError::Unsupported("gpu3d not supported")))
+  }
+  if target.is_float16() && !caps.float_targets {
+    return Err(self.record_gpu_err(gpu::GpuError::Unsupported("float16 ShaderTarget not supported")))
+  }
   if sample_count == 4 {
-    let caps = ui::gpu3d_caps()
     if !caps.msaa_4x {
       return Err(self.record_gpu_err(gpu::GpuError::Unsupported("4x MSAA not supported")))
     }
@@ -584,6 +599,12 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
       if state.closed {
         return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
       }
+      if usage is .Index16 && data.length() % 2 != 0 {
+        return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("Index16 buffer length must be a multiple of 2")))
+      }
+      if usage is .Index32 && data.length() % 4 != 0 {
+        return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("Index32 buffer length must be a multiple of 4")))
+      }
       match ui::Gpu3dBuffer::new(map_buffer_usage(usage), data) {
         Some(b) => {
           let id = state.alloc_id()
@@ -602,8 +623,11 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
           if offset < 0 || data.length() > size || offset > size - data.length() {
             return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("buffer update out of bounds")))
           }
-          if (usage is .Index16 || usage is .Index32) && (offset != 0 || data.length() != size) {
-            return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("index buffer requires whole-buffer update")))
+          if usage is .Index16 && (offset % 2 != 0 || data.length() % 2 != 0) {
+            return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("Index16 buffer update must be 2-byte aligned")))
+          }
+          if usage is .Index32 && (offset % 4 != 0 || data.length() % 4 != 0) {
+            return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("Index32 buffer update must be 4-byte aligned")))
           }
           if b.update(offset, data) { Ok(()) } else { Err(state.record_last_error()) }
         }
@@ -830,9 +854,7 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
         return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
       }
       let viewport : Option[(Int, Int, Int, Int)] =
-      if pass.viewport_x == 0 && pass.viewport_y == 0 && pass.viewport_w == 0 && pass.viewport_h == 0 {
-        None
-      } else if pass.viewport_x >= 0 && pass.viewport_y >= 0 && pass.viewport_w > 0 && pass.viewport_h > 0 {
+      if pass.viewport_x >= 0 && pass.viewport_y >= 0 && pass.viewport_w > 0 && pass.viewport_h > 0 {
         Some((pass.viewport_x, pass.viewport_y, pass.viewport_w, pass.viewport_h))
       } else {
         return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("invalid viewport dimensions")))
@@ -911,7 +933,19 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
         viewport,
         draws: ui_draws,
       }
+      let ext_rev_before = if entry.external { entry.target.rev() } else { 0 }
       if entry.target.draw_3d(pass_desc) {
+        if entry.external {
+          let ext_rev_after = entry.target.rev()
+          state.step_ext_lid = entry.target.layer_id()
+          if ext_rev_after != ext_rev_before {
+            state.step_ext_drew_sync = true
+            state.step_ext_queued_rev = -1
+          } else {
+            state.step_ext_drew_sync = false
+            state.step_ext_queued_rev = ext_rev_after
+          }
+        }
         Ok(())
       } else {
         let err = state.record_last_error()

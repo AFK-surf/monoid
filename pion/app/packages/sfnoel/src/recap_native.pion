@@ -132,8 +132,14 @@ struct RecapNative {
   mut direct_clean_streak : Int
   ///| Freezes playback/audio clock while an already-ready direct player waits in `.Pending`.
   mut direct_pending : Bool
+  ///| Independent cold-start wait when an already-ready session falls back from direct to async/sync player.
+  mut fallback_awaiting_first : Bool
+  mut fallback_wait_ms : Double
+  mut fallback_wait_at : Double
   ///| Frame clock (ms) of the last direct `.Failed` (`-1.0` when none).
   mut last_direct_fail_ms : Double
+  ///| Frame clock (ms) when a paused direct frame settled cleanly and stopped the pump (`-1.0` when none).
+  mut paused_settled_ok_ms : Double
   mut target : Option[ui::ShaderTarget]
   ///| card / opening / playing / paused / finished / year
   mode : signals::Signal[String]
@@ -625,6 +631,58 @@ fn RecapNative::waited_out(self : RecapNative, at : Double) -> Bool {
   self.waited_ms >= nr_wait_most_ms
 }
 
+fn RecapNative::begin_fallback_wait(self : RecapNative) -> Unit {
+  self.fallback_awaiting_first = true
+  self.fallback_wait_ms = 0.0
+  self.fallback_wait_at = -1.0
+  self.audio.pump("", 0.0, self.muted.untracked())
+}
+
+fn RecapNative::clear_fallback_wait(self : RecapNative) -> Unit {
+  self.fallback_awaiting_first = false
+  self.fallback_wait_ms = 0.0
+  self.fallback_wait_at = -1.0
+}
+
+fn RecapNative::freeze_clock_frame(self : RecapNative, at : Double, is_held : Bool) -> (Double, Bool, Double) {
+  if !is_held && self.last_ms >= 0.0 {
+    let freeze_dt = ((at - self.last_ms) / 1000.0).max(0.0)
+    let cur_mode = self.mode.untracked()
+    if cur_mode == "playing" || cur_mode == "opening" {
+      self.play_at = self.play_at + freeze_dt
+    } else if cur_mode == "year" {
+      self.year_at = self.year_at + freeze_dt
+    }
+  }
+  self.last_ms = at
+  let cur_mode = self.mode.untracked()
+  if cur_mode == "opening" && self.current() < 0.0 {
+    (self.idle, true, nr_ss(0.0, self.opening, -self.current()))
+  } else {
+    let cover_now = cur_mode == "card" || ((cur_mode == "year" || self.leaving_year) && self.year_from_card)
+    let t_now = if cover_now {
+      self.idle
+    } else if cur_mode == "finished" || cur_mode == "year" || self.leaving_year {
+      self.after
+    } else {
+      self.film
+    }
+    (t_now, cover_now, 1.0)
+  }
+}
+
+fn RecapNative::maybe_clear_paused_fails(self : RecapNative, at : Double) -> Unit {
+  if self.fails > 0 &&
+  self.paused_settled_ok_ms >= 0.0 &&
+  self.last_direct_fail_ms >= 0.0 &&
+  self.paused_settled_ok_ms >= self.last_direct_fail_ms &&
+  at - self.paused_settled_ok_ms >= 1000.0 {
+    self.fails = 0
+    self.last_direct_fail_ms = -1.0
+    self.paused_settled_ok_ms = -1.0
+  }
+}
+
 ///| Makes the player's scene on the first frame of its mount: false where neither direct nor fallback can start.
 fn RecapNative::start_any(self : RecapNative, fallback : Option[Recap3dPlayer]) -> Bool {
   if self.disposed {
@@ -633,6 +691,7 @@ fn RecapNative::start_any(self : RecapNative, fallback : Option[Recap3dPlayer]) 
   if self.handle > 0 {
     return true
   }
+  self.clear_fallback_wait()
   if !self.direct_fell_back && ui::gpu3d_supported() {
     match recap_3d_direct_player() {
       Some(dp) => {
@@ -647,6 +706,7 @@ fn RecapNative::start_any(self : RecapNative, fallback : Option[Recap3dPlayer]) 
           self.direct_clean_streak = 0
           self.direct_pending = false
           self.last_direct_fail_ms = -1.0
+          self.paused_settled_ok_ms = -1.0
           return true
         }
         self.direct_fell_back = true
@@ -670,6 +730,7 @@ fn RecapNative::start_any(self : RecapNative, fallback : Option[Recap3dPlayer]) 
       self.direct_clean_streak = 0
       self.direct_pending = false
       self.last_direct_fail_ms = -1.0
+      self.paused_settled_ok_ms = -1.0
       true
     }
     None => false
@@ -685,6 +746,7 @@ fn RecapNative::dispose_with(self : RecapNative, _fallback : Option[Recap3dPlaye
     self.disposed = true
     self.async_in_flight = false
     self.paused_dirty = false
+    self.clear_fallback_wait()
     self.pump_active.set(false)
     self.audio.close()
     if self.handle > 0 {
@@ -708,6 +770,7 @@ fn RecapNative::dispose_with(self : RecapNative, _fallback : Option[Recap3dPlaye
       self.direct_clean_streak = 0
       self.direct_pending = false
       self.last_direct_fail_ms = -1.0
+      self.paused_settled_ok_ms = -1.0
     }
     match self.target {
       Some(tg) => tg.destroy()
@@ -729,6 +792,7 @@ fn RecapNative::release_direct_handle(self : RecapNative, dp : Recap3dDirectPlay
   self.direct_clean_streak = 0
   self.direct_pending = false
   self.last_direct_fail_ms = -1.0
+  self.paused_settled_ok_ms = -1.0
   self.drawn_target_rev = -1
 }
 
@@ -758,7 +822,11 @@ fn recap_native_new(dark : Bool) -> Option[RecapNative] {
     drawn_target_rev: -1,
     direct_clean_streak: 0,
     direct_pending: false,
+    fallback_awaiting_first: false,
+    fallback_wait_ms: 0.0,
+    fallback_wait_at: -1.0,
     last_direct_fail_ms: -1.0,
+    paused_settled_ok_ms: -1.0,
     target: None,
     mode: signals::signal("card", same=fn(a, b) { a == b }),
     shown_t: signals::signal(0.0, same=fn(a, b) { a == b }),
@@ -976,7 +1044,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
         nat.pump_active.set(true)
       }
     }
-    if is_paused && is_ready && !leaving() && !nat.paused_dirty && !nat.async_in_flight && !nat.direct_pending && nat.paused_sig.matches(cur_sig) {
+    if is_paused && is_ready && !leaving() && !nat.paused_dirty && !nat.async_in_flight && !nat.direct_pending && !nat.fallback_awaiting_first && nat.paused_sig.matches(cur_sig) {
       if sess.backdrop_pending {
         if !nat.pump_active.untracked() {
           nat.pump_active.set(true)
@@ -996,6 +1064,11 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       if recap_composing() {
         // (it covers the app only between two words: what an input method composes is lost as a layer comes over it)
         nat.wait_at = at
+        if nat.using_direct && nat.handle > 0 {
+          if nat.bound_direct is Some(dp) {
+            (dp.pause_wait)(nat.handle, at)
+          }
+        }
         return
       }
       if nat.waited_out(at) {
@@ -1017,54 +1090,26 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           let was_leaving = leaving()
           let f = if now_ready {
             if nat.direct_pending {
-              // Freeze film/year clocks and silence audio progression while recovering in `.Pending`.
-              if !is_held && nat.last_ms >= 0.0 {
-                let freeze_dt = ((at - nat.last_ms) / 1000.0).max(0.0)
-                let cur_mode = nat.mode.untracked()
-                if cur_mode == "playing" || cur_mode == "opening" {
-                  nat.play_at = nat.play_at + freeze_dt
-                } else if cur_mode == "year" {
-                  nat.year_at = nat.year_at + freeze_dt
-                }
-              }
-              nat.last_ms = at
-              nat.audio.pump("", 0.0, nat.muted.untracked())
-              let cur_mode = nat.mode.untracked()
-              if cur_mode == "opening" && nat.current() < 0.0 {
-                (nat.idle, true, nr_ss(0.0, nat.opening, -nat.current()))
-              } else {
-                let cover_now = cur_mode == "card" || ((cur_mode == "year" || nat.leaving_year) && nat.year_from_card)
-                let t_now = if cover_now {
-                  nat.idle
-                } else if cur_mode == "finished" || cur_mode == "year" || nat.leaving_year {
-                  nat.after
-                } else {
-                  nat.film
-                }
-                (t_now, cover_now, 1.0)
-              }
+              nat.freeze_clock_frame(at, is_held)
             } else {
               let dt = if nat.last_ms < 0.0 || is_held { 0.0 } else { (at - nat.last_ms) / 1000.0 }
               nat.last_ms = at
               nat.sync_audio(dt)
-              let stepped = nat.step(dt)
-              nat.pump_audio()
-              stepped
+              nat.step(dt)
             }
           } else {
-            if is_paused {
-              nat.pump_audio()
-            }
             nat.step(0.0)
           }
           let is_paused_target = is_paused && !was_leaving && !leaving() && nat.stands_at(f)
           match nat.draw_direct_step(dp, w, h, dpr, f) {
             .DirectDrawn(_, _) | .Ready(_, _, _) => {
               nat.direct_pending = false
+              nat.maybe_clear_paused_fails(at)
               nat.direct_clean_streak = nat.direct_clean_streak + 1
               if nat.direct_clean_streak >= 30 && (nat.last_direct_fail_ms < 0.0 || at - nat.last_direct_fail_ms >= 1000.0) {
                 nat.fails = 0
                 nat.last_direct_fail_ms = -1.0
+                nat.paused_settled_ok_ms = -1.0
               }
               nat.async_in_flight = false
               nat.drawn_target_rev = (dp.target_rev_sum)(nat.handle, target)
@@ -1073,6 +1118,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
                 nat.ready.set(true)
                 sess.ready.set(true)
               }
+              nat.pump_audio()
               if is_paused && !leaving() && nat.ready.untracked() {
                 if is_paused_target {
                   nat.paused_sig = cur_sig
@@ -1080,6 +1126,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
                   if sess.backdrop_pending {
                     nat.pump_active.set(true)
                   } else {
+                    nat.paused_settled_ok_ms = at
                     nat.pump_active.set(false)
                   }
                 } else {
@@ -1091,12 +1138,19 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
             .Pending => {
               if now_ready {
                 nat.direct_pending = true
+                nat.audio.pump("", 0.0, nat.muted.untracked())
+              } else if is_paused {
+                nat.pump_audio()
               }
               nat.pump_active.set(true)
             }
             .Unavailable => {
+              let was_ready = now_ready
               nat.release_direct_handle(dp)
               if p_opt is Some(_) && nat.start_any(p_opt) {
+                if was_ready {
+                  nat.begin_fallback_wait()
+                }
                 nat.pump_active.set(true)
               } else {
                 nat.dispose_with(p_opt)
@@ -1104,13 +1158,22 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
               }
             }
             .Failed => {
+              nat.maybe_clear_paused_fails(at)
               nat.direct_pending = false
               nat.direct_clean_streak = 0
+              nat.paused_settled_ok_ms = -1.0
               nat.last_direct_fail_ms = at
               nat.fails = nat.fails + 1
+              if now_ready {
+                nat.audio.pump("", 0.0, nat.muted.untracked())
+              }
               if !now_ready || nat.fails >= nr_fails_max {
+                let was_ready = now_ready
                 nat.release_direct_handle(dp)
                 if p_opt is Some(_) && nat.start_any(p_opt) {
+                  if was_ready {
+                    nat.begin_fallback_wait()
+                  }
                   nat.pump_active.set(true)
                 } else {
                   nat.dispose_with(p_opt)
@@ -1127,6 +1190,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           return
         }
         None => {
+          let was_ready = nat.ready.untracked()
           nat.handle = 0
           nat.using_direct = false
           nat.direct_fell_back = true
@@ -1135,6 +1199,9 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
             nat.dispose_with(p_opt)
             sess.fallback_reason.set("native")
             return
+          }
+          if was_ready {
+            nat.begin_fallback_wait()
           }
         }
       }
@@ -1151,12 +1218,33 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
         }
       }
     }
+    if nat.fallback_awaiting_first {
+      if recap_composing() {
+        nat.fallback_wait_at = at
+      } else {
+        if nat.fallback_wait_at >= 0.0 {
+          nat.fallback_wait_ms = nat.fallback_wait_ms + (at - nat.fallback_wait_at).max(0.0).min(nr_wait_frame_ms)
+        }
+        nat.fallback_wait_at = at
+        if nat.fallback_wait_ms >= nr_wait_most_ms {
+          nat.clear_fallback_wait()
+          nat.dispose(p)
+          sess.fallback_reason.set("webgl")
+          return
+        }
+      }
+    }
     match p.step {
       Some(step_fn) => {
         let hooks_opt = nat.bound_fallback_hooks
         let mut need_dispatch = true
         if is_paused && nat.async_in_flight {
-          nat.pump_audio()
+          if nat.fallback_awaiting_first {
+            nat.freeze_clock_frame(at, is_held) |> ignore
+            nat.audio.pump("", 0.0, nat.muted.untracked())
+          } else {
+            nat.pump_audio()
+          }
           match hooks_opt {
             Some((poll_fn, in_flight_fn)) =>
             match poll_fn(nat.handle) {
@@ -1168,7 +1256,8 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
                 nat.async_in_flight = in_flight_fn(nat.handle)
                 if !uploaded {
                   nat.fails = nat.fails + 1
-                  if !is_ready || nat.fails >= nr_fails_max {
+                  if !is_ready || nat.fallback_awaiting_first || nat.fails >= nr_fails_max {
+                    nat.clear_fallback_wait()
                     nat.dispose(p)
                     sess.fallback_reason.set("webgl")
                   }
@@ -1176,6 +1265,10 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
                 }
                 nat.fails = 0
                 nat.drawn_target_rev = target.rev()
+                if nat.fallback_awaiting_first {
+                  nat.clear_fallback_wait()
+                  nat.pump_audio()
+                }
                 nat.shown_t.set(nat.dispatched_t)
                 nat.shown_cover.set(nat.dispatched_cover)
                 nat.year_shown.set(nat.dispatched_year)
@@ -1202,6 +1295,10 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
                 nat.async_in_flight = in_flight_fn(nat.handle)
                 nat.fails = 0
                 nat.drawn_target_rev = target.rev()
+                if nat.fallback_awaiting_first {
+                  nat.clear_fallback_wait()
+                  nat.pump_audio()
+                }
                 nat.shown_t.set(nat.dispatched_t)
                 nat.shown_cover.set(nat.dispatched_cover)
                 nat.year_shown.set(nat.dispatched_year)
@@ -1226,6 +1323,9 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
               }
               .Pending =>
               if in_flight_fn(nat.handle) {
+                if nat.fallback_awaiting_first {
+                  nat.pump_active.set(true)
+                }
                 return
               } else {
                 // No buffered frame and no in-flight worker job: clear stale flag and dispatch now.
@@ -1233,6 +1333,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
               }
               .Unavailable => {
                 nat.async_in_flight = false
+                nat.clear_fallback_wait()
                 nat.dispose(p)
                 sess.fallback_reason.set("native")
                 return
@@ -1240,7 +1341,8 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
               .Failed => {
                 nat.async_in_flight = in_flight_fn(nat.handle)
                 nat.fails = nat.fails + 1
-                if !is_ready || nat.fails >= nr_fails_max {
+                if !is_ready || nat.fallback_awaiting_first || nat.fails >= nr_fails_max {
+                  nat.clear_fallback_wait()
                   nat.dispose(p)
                   sess.fallback_reason.set("webgl")
                 }
@@ -1256,12 +1358,16 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
         let now_ready = nat.ready.untracked()
         let was_leaving = leaving()
         let f = if now_ready {
-          let dt = if nat.last_ms < 0.0 || is_held { 0.0 } else { (at - nat.last_ms) / 1000.0 }
-          nat.last_ms = at
-          nat.sync_audio(dt)
-          let stepped = nat.step(dt)
-          nat.pump_audio()
-          stepped
+          if nat.fallback_awaiting_first {
+            nat.freeze_clock_frame(at, is_held)
+          } else {
+            let dt = if nat.last_ms < 0.0 || is_held { 0.0 } else { (at - nat.last_ms) / 1000.0 }
+            nat.last_ms = at
+            nat.sync_audio(dt)
+            let stepped = nat.step(dt)
+            nat.pump_audio()
+            stepped
+          }
         } else {
           if is_paused {
             nat.pump_audio()
@@ -1284,6 +1390,10 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           .Ready(_, _, _) | .DirectDrawn(_, _) => {
             nat.fails = 0
             nat.drawn_target_rev = target.rev()
+            if nat.fallback_awaiting_first {
+              nat.clear_fallback_wait()
+              nat.pump_audio()
+            }
             nat.async_in_flight = now_in_flight
             if !now_ready {
               nat.last_ms = at
@@ -1317,6 +1427,10 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
             }
           }
           .Pending => {
+            if nat.fallback_awaiting_first {
+              nat.audio.pump("", 0.0, nat.muted.untracked())
+              nat.pump_active.set(true)
+            }
             nat.async_in_flight = now_in_flight
             if !was_in_flight && now_in_flight {
               nat.dispatched_is_paused = is_paused_target
@@ -1329,6 +1443,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           .Unavailable => {
             // (no 3D backend on this host: the summary card, as a sync `create() <= 0` leaves it)
             nat.async_in_flight = false
+            nat.clear_fallback_wait()
             nat.dispose(p)
             sess.fallback_reason.set("native")
           }
@@ -1338,7 +1453,8 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
               nat.dispatched_is_paused = false
             }
             nat.fails = nat.fails + 1
-            if !now_ready || nat.fails >= nr_fails_max {
+            if !now_ready || nat.fallback_awaiting_first || nat.fails >= nr_fails_max {
+              nat.clear_fallback_wait()
               nat.dispose(p)
               sess.fallback_reason.set("webgl")
             }
@@ -1346,15 +1462,24 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
         }
       }
       None => {
-        let dt = if nat.last_ms < 0.0 || is_held { 0.0 } else { (at - nat.last_ms) / 1000.0 }
-        nat.last_ms = at
-        nat.sync_audio(dt)
         let was_leaving = leaving()
-        let f = nat.step(dt)
-        nat.pump_audio()
+        let f = if nat.fallback_awaiting_first {
+          nat.freeze_clock_frame(at, is_held)
+        } else {
+          let dt = if nat.last_ms < 0.0 || is_held { 0.0 } else { (at - nat.last_ms) / 1000.0 }
+          nat.last_ms = at
+          nat.sync_audio(dt)
+          let stepped = nat.step(dt)
+          nat.pump_audio()
+          stepped
+        }
         if nat.draw(p, w, h, dpr, f) {
           nat.fails = 0
           nat.drawn_target_rev = target.rev()
+          if nat.fallback_awaiting_first {
+            nat.clear_fallback_wait()
+            nat.pump_audio()
+          }
           if !nat.ready.untracked() {
             nat.ready.set(true)
             sess.ready.set(true)
@@ -1377,7 +1502,8 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           // (before its first frame a failure falls back at once; after it, a few in a row do: never a picture frozen
           // while its sound plays on)
           nat.fails = nat.fails + 1
-          if !nat.ready.untracked() || nat.fails >= nr_fails_max {
+          if !nat.ready.untracked() || nat.fallback_awaiting_first || nat.fails >= nr_fails_max {
+            nat.clear_fallback_wait()
             nat.dispose(p)
             sess.fallback_reason.set("webgl")
           }
