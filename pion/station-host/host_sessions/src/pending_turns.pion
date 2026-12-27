@@ -549,7 +549,8 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
   let notes = if read { held } else { [] }
   let owes = owes_through(notes)
   let rows = kept_rows(notes)
-  let left = if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 || rows.length()>0 { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
+  let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0
+  let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
     for item in pending.deliveries {
       if item.letter {
         let _ = t.run("UPDATE letter_deliveries SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
@@ -570,7 +571,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     }
     if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }
   })? } else { None }
-  if read { notices.handed(key,notes,turn,name,at) } else { notices.left_with(key,held) }
+  if read { notices.handed(key,notes,turn,name,at,saved=writes) } else { notices.left_with(key,held) }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
   job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db),notices.runs_through(key,pending.notices_upto,after~),turn,at)?
   notices.ack(key,pending.notices_upto,after~)

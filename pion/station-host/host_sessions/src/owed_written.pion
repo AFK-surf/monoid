@@ -30,15 +30,13 @@ fn owed_unread_of(db : sql_db::Db, parent : String) -> Result[Array[(String, Str
 fn InboxNotices::written_into(self : InboxNotices, db : sql_db::Db, key : String, upto : Int64, after : Int64, turn : String, name : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
   let notes = self.snapshot_through(key, upto, after~)
   let owes = owes_through(notes)
-  let rows = kept_rows(notes)
-  if owes.length() + rows.length() == 0 { return Ok(()) }
+  for n in notes { if n.kept is Some(k) { k.to(turn, name, at, written=true); self.owe_save(key, n) } }
+  self.save_kept()
+  if owes.length() == 0 { return Ok(()) }
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    if rows.length() > 0 { kept_given_in_tx(t, rows, turn, name, at, written=true)? }
     for o in owes { let _ = job_runs::opener_owed_written(owed_rows(t, o.child), o.station_now(t)?, o.child, o.id(), turn, name, at)? }
     Ok(())
-  })?
-  for n in notes { if n.kept is Some(k) { k.to(turn, name, at, written=true) } }
-  Ok(())
+  })
 }
 
 /// The names under which `key`'s agent holds some unread of `turn`, as they were written.

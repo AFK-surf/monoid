@@ -16,7 +16,7 @@ fn cte_said(from : String, bot : Bool, words : String) -> String {
 
 fn cte_moved(failed : Bool, answer : String) -> String {
   let ch : Channel[host_http::Reply] = Channel::new(1)
-  cte_note(moved_call_said(MovedCall::{ n: 7, key: "k", turn: "t", name: "station_task", done: host_http::Pending::waiting(ch), row: 0L }, answer, failed))
+  cte_note(moved_call_said(MovedCall::{ n: 7, key: "k", turn: "t", name: "station_task", done: host_http::Pending::waiting(ch), kept: None }, answer, failed))
 }
 
 fn cte_remote(state : String, log : String) -> String {

@@ -977,6 +977,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         owed_look(remoting, db, owner)
         if tell_moved_calls(w, db, owner) { remoting.notified = true }
         if settle_owed_acks(Some(w), db, owner, owner.mono_ms()) { remoting.notified = true }
+        if notices.save_delay(owner.mono_ms()) == 0L { notices.save_kept(due=true) }
         if remoting.notified {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -1206,6 +1207,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // timer: a retry with a backoff (owed_ends.pion)
         let owed_ms = engine.owed.delay(owner.mono_ms())
         if owed_ms >= 0L && (wait_ms < 0L || owed_ms < wait_ms) { wait_ms = owed_ms }
+        // timer: a retry with a backoff (notices_kept.pion)
+        let notices_ms = notices.save_delay(owner.mono_ms())
+        if notices_ms >= 0L && (wait_ms < 0L || notices_ms < wait_ms) { wait_ms = notices_ms }
         // timer: a retry with a backoff (owed_acks.pion)
         let owed_acks_ms = owner.failover.owed_acks.delay(owner.mono_ms())
         if owed_acks_ms >= 0L && (wait_ms < 0L || owed_acks_ms < wait_ms) { wait_ms = owed_acks_ms }

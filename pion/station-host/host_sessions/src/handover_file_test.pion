@@ -62,9 +62,9 @@ test "the handover names each session whose runner is left running, in Node's sh
   debug_assert(prop(s, "agent") is Null && prop(s, "turn") is Null, "no agent, no turn: taken up as found after a crash")
   debug_assert(base_codec::json_stringify(prop(s, "idleMs")) == "3000", "idle since last active")
   debug_assert(base_codec::json_stringify(prop(s, "workingFor")) == "[]" && base_codec::json_stringify(prop(s, "notices")) == "[]", "nothing pending")
-  // Nothing left running: an empty handover, still Node's shape.
+  // Nothing left running: an empty handover, still Node's shape, and that this station keeps its notices.
   debug_assert(write_handover_file(data + "/run", []).is_ok(), "written empty")
-  debug_assert(handover_text(path) == "{\"sessions\":[]}", "empty: " + handover_text(path))
+  debug_assert(handover_text(path) == "{\"sessions\":[],\"noticesKept\":true}", "empty: " + handover_text(path))
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 

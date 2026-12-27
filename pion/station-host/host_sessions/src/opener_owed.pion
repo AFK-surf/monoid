@@ -97,7 +97,7 @@ fn owes_through(notes : Array[InboxNotice]) -> Array[OwedToOpener] {
 // tells it from the store. One from before gives the words as they are.
 let OWED_RUN : String = "owed:"
 
-fn InboxNotice::run_said(self : InboxNotice) -> String { match (self.owes, self.kept) { (Some(o), _) => OWED_RUN + o.id(); (_, Some(k)) if self.run == "" => KEPT_RUN + k.row.to_string(); _ => self.run } }
+fn InboxNotice::run_said(self : InboxNotice) -> String { match (self.owes, self.kept) { (Some(o), _) => OWED_RUN + o.id(); (_, Some(k)) if self.run == "" => k.named(); _ => self.run } }
 
 fn InboxNotices::owed_unread(self : InboxNotices, run : String) -> Bool {
   if !run.starts_with(OWED_RUN) { return false }
