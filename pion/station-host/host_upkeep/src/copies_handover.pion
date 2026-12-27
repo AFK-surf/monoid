@@ -508,6 +508,8 @@ fn Copies::hand_over_origin(
   roster : Array[String],
   origin : String,
   seen : Map[String, Bool],
+  unreached_peers~ : Map[String, Bool] = Map::new(),
+  attempts~ : Array[Int] = [0],
 ) -> Option[Int64] {
   let ws_dir = root + "/" + ws
   let key = ws + "\n" + origin
@@ -576,6 +578,7 @@ fn Copies::hand_over_origin(
     let mine = match mine_opt {
       Some(m) => m
       None => {
+        attempts[0] = attempts[0] + 1
         let h = match copies_step("kept", fn() { kept_held_strict(root, ws, origin, stopped=stopped) }) {
           Ok(h) if !h.has_unverified_head => h
           _ => return Some(self.hand_defer_fail(key, prev_tries, should_key, now_ms()))
@@ -604,6 +607,7 @@ fn Copies::hand_over_origin(
     for peer in ordered {
       if self.old.contains(peer) || verified_at.contains(peer) { continue }
       if stopped() { return None }
+      if unreached_peers.contains(peer) { all = false; broke = true; continue }
       step += 1
       let peer_ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
         self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
@@ -648,6 +652,10 @@ fn Copies::hand_over_origin(
         if out {
           left = true
           break
+        }
+        match failed {
+          Some(f) if f.unreached || f.why == "peer request timed out" => unreached_peers.set(peer, true)
+          _ => ()
         }
       }
     }
@@ -714,56 +722,13 @@ fn Copies::hand_over_origin(
   Some(self.hand_defer_fail(key, prev_tries, should_key, now_ms()))
 }
 
-// Hands over any kept copies this station is no longer designated to hold (`hand_over_origin`). Returns the earliest
-// wait until any is due again, or None when none is.
-fn Copies::hand_over_kept_wait_on(
-  self : Copies,
-  ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
-  now_ms : () -> Int64,
-) -> Option[Int64] {
-  // (the workspaces' stations not known now, from the cloud or as last kept on disk: one missing may be there)
-  if self.here == "" || !self.known_rosters { return None }
-  let root = kept_root(self.real)
-  let mut min_wait : Option[Int64] = None
-  let seen : Map[String, Bool] = Map::new()
-  // (the copies kept here, whoever should keep them: their retries by set of keepers kept while they are)
-  let kept : Map[String, Bool] = Map::new()
-  for ws in self.workspaces {
-    let roster = match self.of.get(ws) { Some(r) => r; None => continue }
-    let ws_dir = root + "/" + ws
-    let origins = match station_sys::read_dir(ws_dir) { Some(xs) => xs; None => [] }
-    for origin in origins {
-      if self.stop.load() != 0 || host_runtime::cancelled(self.handle.stop_token) { return None }
-      if origin.starts_with(DROPPING) {
-        let _ = copies_step("drop", fn() { remove_tree_under_root_until(self.handle.stop_token, ws_dir, ws_dir + "/" + origin) })
-        continue
-      }
-      if !station_replica::is_hex64(origin) || origin == self.here { continue }
-      kept.set(ws + "\n" + origin, true)
-      match self.hand_over_origin(ask, now_ms, root, ws, roster, origin, seen) {
-        Some(w) => {
-          let w1 = if w > 0L { w } else { 1L }
-          min_wait = match min_wait { Some(cur) if cur < w1 => Some(cur); _ => Some(w1) }
-        }
-        None => ()
-      }
-    }
-  }
-  let stale : Array[String] = []
-  for k in self.hand_backoff.keys() { if !seen.contains(k) { stale.push(k) } }
-  for k in stale { let _ = self.hand_backoff.remove(k) }
-  let gone : Array[String] = []
-  for k in self.hand_backoff_sets.keys() { if !kept.contains(k) { gone.push(k) } }
-  for k in gone { let _ = self.hand_backoff_sets.remove(k) }
-  min_wait
-}
-
 fn Copies::run_hand_over_on(
   self : Copies,
   ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
   now_ms : () -> Int64,
+  budget_ms~ : Int64 = -1L,
 ) -> Bool {
-  match copies_step("handover", fn() { self.hand_over_kept_wait_on(ask, now_ms) }) {
+  match copies_step("handover", fn() { self.hand_over_kept_wait_on(ask, now_ms, budget_ms=budget_ms) }) {
     Some(wait) => {
       let mut max_tries = 0
       for k in self.hand_backoff.keys() {
@@ -790,5 +755,6 @@ fn Copies::run_hand_over(self : Copies, w : World) -> Unit {
       self.ask_counted(w, "handover", ws, peer, r, b)
     },
     fn() -> Int64 { self.now_ms(w) },
+    budget_ms=HAND_STEP_BUDGET_MS,
   )
 }
