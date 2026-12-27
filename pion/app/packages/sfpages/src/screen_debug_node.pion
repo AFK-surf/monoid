@@ -230,7 +230,8 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool, 
   let (turns, waits) = debug_restarting(s, d, .AppRow, keyless?=keyless)
   let known = fn() { d.last_app.get() is Some(_) }
   sf::panel_group_node(t, fn() { "" }, fn(g) {
-    // (one row whether an app was started again yet or not: the one pressed, that turns, stays as its app comes to it)
+    // (one row whether an app was started again yet or not: the one pressed, that turns, stays as its app comes to it,
+    // a long name of that giving way to what the row does)
     sf::panel_row_opens_node(g, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(from) {
       debug_restart_pressed(s, u, from, .AppRow)
     }, icon=fn() { "refresh" }, note=fn() {
@@ -238,7 +239,7 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool, 
         Some((_, name)) => name
         None => ""
       }
-    }, opens=fn() { !known() }, busy=turns, disabled=waits, loc="src/sfpages/screen_debug_node.pion@stillfail")
+    }, opens=fn() { !known() }, note_cut=true, busy=turns, disabled=waits, loc="src/sfpages/screen_debug_node.pion@stillfail")
     g.show(known, fn(k) {
       // (another to be chosen once the one on its way is over: its list would hold them all)
       sf::panel_row_opens_node(k, fn() { sf::t("web-pages.screen.debug.relaunchOther") }, fn(from) {

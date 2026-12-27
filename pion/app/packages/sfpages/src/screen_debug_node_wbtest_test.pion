@@ -505,6 +505,48 @@ test "重启 App pressed at the key over the device or at App's row beside it: t
 }
 
 ///|
+test "App's row of 重启 App for an app of a long name, in a sheet on the narrowest phone and beside the device, in every language: what it does reads whole, where it did before an app was chosen, at work and after; that name cut short beside it" {
+  let long = "Example Calendar Internal Preview"
+  for how in [("the narrowest phone", 320.0, 568.0, 2), ("beside the device", 1280.0, 800.0, 0)] {
+    for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+      let (r, doing) = rs_rig(how.1, how.2, how.3)
+      sf::set_language(Some(lang))
+      logs_rest(r)
+      if how.3 == 2 { r.tap_label(sf::t("web-pages.screen.debug.logs")) } else { rs_pane(r, true) }
+      r.ui().logs.tab.set(0)
+      logs_rest(r)
+      let name = sf::t("web-pages.screen.debug.relaunch")
+      let tag = "\{how.0}, \{lang}"
+      // (`words` in the row, the last button of its name: where they start, how wide, how many glyphs of them are seen)
+      let read = fn(words : String) {
+        let all = collections::arr_filter(r.t.all(.Button), fn(b) { b.label.starts_with(name) })
+        let (x, y, w, h) = all[all.length() - 1].rect
+        let those = collections::arr_filter(r.t.words(), fn(o) { o.0 == words && o.1 >= x && o.1 < x + w && o.2 >= y && o.2 < y + h })
+        if those.length() != 1 { panic("\{tag}: \{words} \{those.length()} times in its row") }
+        let (_, wx, wy, ww, wh, _) = those[0]
+        (wx, ww, collections::arr_filter(r.t.glyphs_seen(), fn(g) {
+          let (cx, cy) = ((g.0 + g.2) / 2.0, (g.1 + g.3) / 2.0)
+          cx > wx && cx < wx + ww && cx < x + w && cy > wy && cy < wy + wh
+        }).length())
+      }
+      let was = read(name)
+      if was.2 == 0 { panic(tag + ": what it does not seen") }
+      for _ in 0..<2 {
+        debug_relaunch(r.sess(), r.ui().logs, "app.Long", long, .AppRow)
+        logs_rest(r)
+        let work = read(name)
+        rs_answer(r, doing, Ok(codec::Json::Null))
+        for now in [work, read(name)] { if now != was { panic("\{tag}: what it does from \{now.0}, \{now.1} wide, \{now.2} glyphs of it seen, not from \{was.0}, \{was.1} wide, \{was.2}") } }
+        if read(long).2 == 0 { panic(tag + ": no name of its app") }
+      }
+      if how.3 == 2 { shut(r) } else { rs_pane(r, false) }
+      screen_done(r.t)
+    }
+  }
+  sf::set_language(Option::None)
+}
+
+///|
 test "another app started again from elsewhere after one here: the tools' key turns, not App's row of the last one here nor the list that one was chosen in, both held" {
   let (r, doing) = rs_rig(1280.0, 800.0, 0)
   let key = tr("web-pages.screen.debug.relaunch")
@@ -661,10 +703,12 @@ test "截图 and 重启 App answered in one go: both said, in one toast, App bes
       rs_answer(r, doing, answer)
       if sfbase::toast_words() != words || r.t.find(again) is Some(_) != words.contains(again) || r.t.find(no) is Some(_) != words.contains(no) { panic("beside it \{beside}, a picture asked for \{shot}: said \{sfbase::toast_words()}, not \{words}") }
     }
-    // (a picture asked for before the device itself started again, there only after: not of this start)
+    // (a picture asked for before the device itself started again, there only after: not of this start; what was said of
+    // an app then still there to be read)
     debug_shot(s, d)
+    if !(r.t.find(again) is Some(_)) { panic("beside it \{beside}, its device started again: what was said before over by then") }
     d.reset_device()
-    d.tell("screen.relaunch", "之后的")
+    d.tell("screen.record", "之后的")
     logs_rest(r)
     let toasts = sfbase::app.toast.untracked().n
     if sfbase::toast_words() != "之后的" { panic("beside it \{beside}, its device started again: said \{sfbase::toast_words()}") }
@@ -908,6 +952,7 @@ test "录屏 at its key among the tools, over the device and by it: at work till
     }
     let saved = r.told("download.start")
     if saved.length() != 1 || (settings::text(Some(saved[0]), "root"), settings::text(Some(saved[0]), "path")) != ("shots", "a/b.mp4") { panic("\{tag}: its movie downloaded \{saved.length()} times") }
+    if settings::text(r.ui().logs.settings.untracked(), "path") != "" { panic("\{tag}: where its movie is taken for how the device is set") }
     // (one ended as the device itself starts again: its movie all the same, nothing said of it)
     press()
     rs_answer(r, doing, Ok(codec::Json::Null))
@@ -1329,7 +1374,7 @@ test "状态栏, which the device says nothing of: neither chosen once one faile
 }
 
 ///|
-test "how the device is set, more than one ask of it on its way, answered in turn or the last first: each choice as the device took it, put back by no answer from before it; the device asked again, once, after the last of them, and what it says then holds" {
+test "how the device is set, more than one ask of it on its way, answered in turn or the last first: each choice as the device says it, not as it was asked for, put back by no answer from before it, of two of one choice's the later; the device asked again, once, after the last of them, and what it says then holds" {
   let (r, _) = rs_rig(1280.0, 800.0, 0)
   r.holds.v.extend(["screen.settings", "screen.setSetting"])
   let (s, d) = (r.sess(), r.ui().logs)
@@ -1348,10 +1393,14 @@ test "how the device is set, more than one ask of it on its way, answered in tur
   // (each: what is asked in turn, each with its answer; then what is so once all are answered in turn, or the last first,
   // and whether it is asked again)
   let ask = ("", "")
-  let (dark, big) = (("appearance", "dark"), ("textSize", "extra-extra-large"))
+  let (dark, light, big) = (("appearance", "dark"), ("appearance", "light"), ("textSize", "extra-extra-large"))
   let (light_big, dark_big) = (("light", "extra-extra-large", true), ("dark", "extra-extra-large", false))
   let stories : Array[(String, Array[((String, String), Result[codec::Json, codec::Json])], (String, String, Bool), (String, String, Bool), Bool)] = [
     ("深色 alone", [(dark, Ok(set("dark", "large", true)))], ("dark", "large", true), ("dark", "large", true), false),
+    ("深色, set back by another before the device said", [(dark, Ok(set("light", "large", true)))], ("light", "large", true), ("light", "large", true), false),
+    ("大, then 深色 and 浅色", [(big, Ok(set("light", "extra-extra-large", true))), (dark, Ok(set("dark", "extra-extra-large", true))), (light, Ok(set("light", "extra-extra-large", true)))], light_big, light_big, true),
+    ("深色, then 浅色", [(dark, Ok(set("dark", "large", false))), (light, Ok(set("light", "large", false)))], ("light", "large", false), ("light", "large", false), true),
+    ("浅色, then 深色", [(light, Ok(set("light", "large", false))), (dark, Ok(set("dark", "large", false)))], ("dark", "large", false), ("dark", "large", false), true),
     ("深色 as the device is asked how it is set", [(ask, Ok(set("light", "large", false))), (dark, Ok(set("dark", "large", true)))], ("dark", "large", false), ("dark", "large", true), true),
     ("深色, then 大", [(dark, Ok(set("dark", "large", false))), (big, Ok(set("light", "extra-extra-large", false)))], dark_big, dark_big, true),
     ("深色, refused, and 大", [(dark, no), (big, Ok(set("light", "extra-extra-large", true)))], light_big, light_big, true),
@@ -1429,6 +1478,35 @@ test "an app taken off the device, its list opened again meanwhile: gone from th
     logs_rest(r)
     if !r.told("screen.relaunch").is_empty() { panic("said late \{late}: started again, though it is taken off") }
     there(["Demo", "Other"], "both put on again")
+    screen_done(r.t)
+  }
+}
+
+///|
+test "an app taken off as its device goes and comes back, that answered only then: gone from the list it was asked in, there all along; not from one asked for since, on whose device it may be again, there to be pressed" {
+  for since in [false, true] {
+    let (r, doing) = rs_rig(1280.0, 800.0, 0)
+    let open = fn() {
+      debug_apps_open(r.sess(), r.ui(), .Unanchored, uninstall=true)
+      logs_rest(r)
+    }
+    open()
+    rs_tap(r, occ_row(r.t, "Other").0)
+    let taken = r.held[r.held.length() - 1]
+    if since { shut(r) }
+    r.state("away", others=[], message=away_sim_why)
+    back_state(r)
+    simulator_live(r)
+    if since { open() }
+    doing.set(Option::None)
+    taken(Ok(codec::Json::Null))
+    logs_rest(r)
+    let there = collections::arr_filter(["Demo", "Other"], fn(a) { !r.t.all(.Button, label=a).is_empty() })
+    if there != (if since { ["Demo", "Other"] } else { ["Demo"] }) { panic("asked for since \{since}: " + there.join("|")) }
+    if since {
+      rs_tap(r, occ_row(r.t, "Other").0)
+      if r.told("screen.uninstall").length() != 2 { panic("asked for since: not to be pressed") }
+    }
     screen_done(r.t)
   }
 }
@@ -1693,6 +1771,39 @@ test "日志 and 设备 longer than the panel they are in, a phone's sheet and t
     shut(r)
     screen_done(r.t)
   }
+}
+
+///|
+test "App, 日志 and 设备 beside the device, each longer than the room there: each from its top as it is chosen, wherever the one before was scrolled to" {
+  let (r, _) = rs_rig(1280.0, 360.0, 0)
+  let d = r.ui().logs
+  d.lines.set(collections::arr_makei(100, fn(i) { DebugLine::{ at: "10:00:00", level: "Default", app: "Demo", words: "line-\{i}" } }))
+  rs_pane(r, true)
+  // (each with the words at its top)
+  let parts = [(0, tr("web-pages.screen.debug.openUrl")), (debug_tab_logs, "10:00:00 Demo  line-99"), (debug_tab_device, tr("web-pages.screen.debug.appearance"))]
+  let top = fn(words : String) { collections::opt_unwrap(r.t.rect_of(words)).1 }
+  let choose = fn(tab : Int) {
+    r.t.tap_text(debug_tab_labels()[tab])
+    logs_rest(r)
+  }
+  let tops = collections::arr_map(parts, fn(p) {
+    choose(p.0)
+    top(p.1)
+  })
+  for from in 0..<parts.length() {
+    for to in 0..<parts.length() {
+      if from == to { continue }
+      choose(parts[from].0)
+      if top(parts[from].1) != tops[from] { panic("\{parts[from].1} from \{top(parts[from].1)}, not its top \{tops[from]}") }
+      r.t.wheel(1280.0 - debug_pane_w / 2.0, 240.0, 9000.0)
+      logs_rest(r)
+      if top(parts[from].1) >= tops[from] { panic("\{parts[from].1}: not scrolled") }
+      choose(parts[to].0)
+      if top(parts[to].1) != tops[to] { panic("\{parts[to].1} from \{top(parts[to].1)} after \{parts[from].1} was scrolled to its last, not its top \{tops[to]}") }
+    }
+  }
+  rs_pane(r, false)
+  screen_done(r.t)
 }
 
 ///|
