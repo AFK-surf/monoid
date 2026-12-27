@@ -166,6 +166,8 @@ interface Notice {
   at: number;
   /** The message it is about (its number in the chat), which a notification opens the chat at; older stations give none. */
   seq?: number;
+  /** Per-session monotonic turn creation order from newer stations; older stations omit it. */
+  turnOrder?: number;
 }
 
 /**
@@ -187,6 +189,9 @@ function withCode(said: Record<string, string>, n: Notice, device: PushRegistrat
   return bytes(JSON.stringify(out)) <= CODE_BUDGET[device.kind] ? out : said;
 }
 
+const turnOrderOf = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : undefined;
+
 /** A notice as a station sends it, or null for one that is not (it is skipped). Kinds it does not know read as `done`. */
 function notice(value: unknown): Notice | null {
   if (!value || typeof value !== "object") return null;
@@ -199,10 +204,11 @@ function notice(value: unknown): Notice | null {
   if (typeof n.text !== "string" || (n.title !== undefined && typeof n.title !== "string") || (n.by !== undefined && n.by !== null && typeof n.by !== "string")) return null;
   const at = typeof n.at === "number" && Number.isFinite(n.at) ? Math.floor(n.at) : clock.now();
   const seq = typeof n.seq === "number" && Number.isSafeInteger(n.seq) && n.seq >= 0 ? n.seq : undefined;
+  const turnOrder = turnOrderOf(n.turnOrder);
   const requestKind = n.requestKind === "approval" || n.requestKind === "reply" ? n.requestKind : undefined;
   // (a code not of the shape a push carries is none: the notice goes on with its text, as one from before codes did)
   const noticeCode = n.kind === "block" || n.kind === "failed" ? pushNoticeCode(n.noticeCode) : undefined;
-  return { to, ...(audience ? { audience } : {}), requestKind, kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, ...(noticeCode === undefined ? {} : { noticeCode }), at, seq };
+  return { to, ...(audience ? { audience } : {}), requestKind, kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, ...(noticeCode === undefined ? {} : { noticeCode }), at, seq, ...(turnOrder === undefined ? {} : { turnOrder }) };
 }
 
 /** A chat read, archived or put aside on one device: its notifications taken off the others (`dismiss`). */
@@ -211,6 +217,7 @@ interface Dismiss {
   to: string[];
   session: string;
   at: number;
+  turnOrder?: number;
 }
 
 function dismissal(value: unknown): Dismiss | null {
@@ -219,7 +226,8 @@ function dismissal(value: unknown): Dismiss | null {
   const to = Array.isArray(d.to) ? d.to.filter((e): e is string => typeof e === "string" && e.includes("@") && e.length <= 320).slice(0, MAX_TO) : [];
   if (!to.length || typeof d.session !== "string" || !d.session || d.session.length > 512) return null;
   const at = typeof d.at === "number" && Number.isFinite(d.at) ? Math.floor(d.at) : clock.now();
-  return { to, session: d.session, at, resumed: d.resumed === true };
+  const turnOrder = turnOrderOf(d.turnOrder);
+  return { to, session: d.session, at, resumed: d.resumed === true, ...(turnOrder === undefined ? {} : { turnOrder }) };
 }
 
 /**
@@ -502,11 +510,11 @@ async function updateActivities(env: Env, station: string, workspace: string, no
     const phase = n.kind === "approve" ? "approval"
       : n.kind === "wait" || n.kind === "block" ? n.requestKind ?? "attention"
       : n.kind === "done" || n.kind === "failed" ? n.kind : null;
-    if (phase) changes.push({ phase, tag: await activityTag(workspace, station, n.session), to: n.to, at: n.at });
+    if (phase) changes.push({ phase, tag: await activityTag(workspace, station, n.session), to: n.to, at: n.at, ...(n.turnOrder === undefined ? {} : { turnOrder: n.turnOrder }) });
   }
   for (const d of dismiss) {
     // Seeing a request on another device doesn't mean it was answered. A new turn does.
-    if (d.resumed) changes.push({ phase: "running", tag: await activityTag(workspace, station, d.session), to: d.to, at: d.at });
+    if (d.resumed) changes.push({ phase: "running", tag: await activityTag(workspace, station, d.session), to: d.to, at: d.at, ...(d.turnOrder === undefined ? {} : { turnOrder: d.turnOrder }) });
   }
   if (!changes.length) return;
   const dir = env.DIRECTORY.getByName("primary");
