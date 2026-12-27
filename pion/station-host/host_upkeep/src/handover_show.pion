@@ -39,6 +39,7 @@ fn import_kept_sends_for_keys(data : String, ws : String, keys : Array[String], 
 // Read this hand-over's record first. A newer hand-over can have rows with the same keys and workspace.
 fn HandIns::show_once(self : HandIns, w : World, db : sql_db::Db, id : String, meta : base_codec::Json, keys : Array[String]) -> Result[Array[String],String] {
   let note = match import_note(db,id) { Ok(j) => j; Err(e) => return Err(e.message) }
+  if jtrue(note,"dropped") { return Err(why_in(self.lang,"droppedThere",[])) }
   if jstr(meta,"step") == "shown" || jtrue(note,"shown") { return Ok(strs(jget(note,"back"))) }
   let ws = jstr(meta,"ws")
   // (a chat whose room had nothing in it brings no file: its room made here before any hold or start)
@@ -83,9 +84,13 @@ fn HandIns::show_once(self : HandIns, w : World, db : sql_db::Db, id : String, m
   let origin = jstr(meta,"origin")
   let from = peer_name_in(w,self.data,ws,origin,short=12)
   let allow_unseeded_null = !cloud_has_promote_move(w,self.data)
-  let runs = if any_coming { keep_runs_unrecorded(db,id) } else { Ok(()) }
-  let r = match runs { Err(e) => Err(e); Ok(_) => show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,id=id,origin=origin,bindings=jget(meta,"bindings"),allow_unseeded_null=allow_unseeded_null) }
-  match r {
+  // The file must never say shown if a power loss can still undo the visibility change.
+  let commit = fn() -> Result[Array[String],sql_db::SqlError] {
+    if any_coming { keep_runs_unrecorded(db,id)? }
+    db.set_synchronous_full()?
+    show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,id=id,origin=origin,bindings=jget(meta,"bindings"),allow_unseeded_null=allow_unseeded_null)
+  }
+  match commit() {
     Err(e) => {
       for hk in held_stopped { (self.release)(hk) }
       if noted_stopped { forget_arrived(self.data,keys) }
@@ -117,14 +122,11 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
   // The chat can take input as soon as the transaction commits, even if the file write fails.
   (self.shown)(keys,back)
   let shown = saved?
-  // Only a durable shown step lets us discard the marker, including when the first show says done.
+  // Late pages still need the mapping if the sender has to retry the last show.
   if done {
-    let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-    let r = forget_import(db,id)
-    db.close()
-    match r { Err(e) => return Err(e.message); Ok(_) => () }
     save_meta(self.data,id,with_step(shown,"done"))?
     self.note_shown(id,jstr(meta,"origin"),ws,keys.to_imm(),true)
+    self.forget_ended(w,id)
   } else if on_disk { self.keep_shown_now(w,id) }
   Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
 }

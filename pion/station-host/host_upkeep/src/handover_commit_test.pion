@@ -1,0 +1,126 @@
+// An old outgoing hand-over can still owe a show when the chat is on its way back.
+import "base_codec"
+import "host_shim"
+import "station_sys"
+
+fn hct_return(w : World, done : Bool, during_reply~ : Bool = false) -> Unit {
+  station_sys::set_world(w)
+  let dir = hsa_station("gone-return")
+  let ins = hsa_ins(dir, [])
+  hsa_not_kept(dir)
+  hsa_rows(w, ins)
+  hsa_ask(w, ins, "handover.show")
+  hsa_next(w, ins)
+  // The second key is coming back. Do not change either key, or mark their messages as delivered.
+  hsa_sql(dir, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('other','chat','other','claude','cc','/other','u',1,2,'w1'); INSERT INTO handed_over(session,station,ws,at) VALUES('other','st-c','w1',3000); INSERT INTO deliveries(thread,n,session) VALUES(1,1,'chat:c1'),(2,1,'other')")
+  let out = HandOut::{
+    data: dir, here: ins.here, home: ins.home, id: "old", to: "st-c", to_name: "C", ws: "w1",
+    keys: ["other", "chat:c1"], lang: ins.lang, stopped_for: "", no_history: false,
+  }
+  hsa_check(fs_mkdir_p(w, handover_dir(dir) + "/out") && note_out(w, out, "gone", []).is_ok(), "old hand-over")
+  let requests : Array[String] = []
+  let hooks = HandoverHooks::{
+    hold: fn(_) { true }, release: fn(_) { () }, release_stopped: fn(_) { requests.push("release") }, changed: fn(_) { requests.push("changed") },
+  }
+  let ask_for = fn(_to : String, _ws : String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String]) {
+    fn(req, _) {
+      requests.push(jstr(req, "method"))
+      // The incoming worker can finish the return while the outgoing worker waits for the peer.
+      if during_reply && jstr(req, "method") == (if done { "handover.held" } else { "handover.show" }) {
+        hsa_ask(w, ins, "handover.show", id="h-2")
+      }
+      Ok(base_codec::json_obj([("held", base_codec::json_bool(true)), ("done", base_codec::json_bool(done))]))
+    }
+  }
+  let step = fn() -> String {
+    let raw = fs_read(w, out_meta(dir, out.id)).unwrap_or("")
+    match base_codec::json_parse(raw) { Ok(j) => jstr(j, "step"); Err(e) => panic(e) }
+  }
+  settle_outs(w, dir, ins.here, out.to, hooks, ask_for)
+  let expected_ws = if during_reply { "null" } else { "\"coming:w1\"" }
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == expected_ws, "old retry hid the returning chat")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='other'") == "\"w1\"", "old retry modified an earlier key")
+  hsa_check(hsa_one(dir, "SELECT COUNT(*) AS v FROM deliveries WHERE delivered_at IS NULL") == "2", "old retry consumed pending input")
+  let expected = if done { ["handover.held"] } else { ["handover.held", "handover.show"] }
+  hsa_check(step() == "gone" && requests == expected, "retry must stop at the write: " + requests.join(","))
+  if !during_reply { hsa_ask(w, ins, "handover.show", id="h-2") }
+  settle_outs(w, dir, ins.here, out.to, hooks, ask_for)
+  hsa_check(step() == "done" && requests == expected, "old hand-over closed without asking again")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "null", "return visible here")
+  hsa_check(hsa_one(dir, "SELECT COUNT(*) AS v FROM deliveries WHERE delivered_at IS NULL") == "2", "both messages remain pending")
+  hsa_cleanup(dir)
+}
+
+test "handover recovery stops an old gone retry before it hides a returning chat" (w : World) {
+  hct_return(w, false)
+}
+
+test "handover recovery stops an old done reply before it consumes new input" (w : World) {
+  hct_return(w, true)
+}
+
+test "handover recovery rechecks the route if a chat returns during the old show" (w : World) {
+  hct_return(w, false, during_reply=true)
+}
+
+test "handover recovery rechecks the route if a chat returns during the old held request" (w : World) {
+  hct_return(w, true, during_reply=true)
+}
+
+// Read the connection's own pragma at the writes that change ownership, and at its next write.
+test "handover recovery syncs both ownership commits and restores normal on the sender" (w : World) {
+  host_shim::set_world(w)
+  let (a, b) = htr_stations("commit-sync")
+  let samples = "CREATE TABLE samples(step TEXT, level INTEGER); "
+  hsa_sql(a, samples +
+    "CREATE TRIGGER sample_gone AFTER INSERT ON handed_over BEGIN INSERT INTO samples SELECT 'gone', synchronous FROM pragma_synchronous; END; " +
+    "CREATE TRIGGER sample_after AFTER UPDATE OF ws ON sessions WHEN NEW.ws LIKE 'handed:%' BEGIN INSERT INTO samples SELECT 'after', synchronous FROM pragma_synchronous; END")
+  hsa_sql(b, samples +
+    "CREATE TRIGGER sample_show AFTER UPDATE OF ws ON sessions WHEN OLD.ws LIKE 'coming:%' BEGIN INSERT INTO samples SELECT 'show', synchronous FROM pragma_synchronous; END")
+  let _ = htr_move(w, a, b, "h-sync")
+  let gone = hsa_one(a, "SELECT level AS v FROM samples WHERE step='gone'")
+  let after = hsa_one(a, "SELECT level AS v FROM samples WHERE step='after'")
+  let show = hsa_one(b, "SELECT level AS v FROM samples WHERE step='show'")
+  hpt_cleanup(a)
+  hpt_cleanup(b)
+  hsa_check(gone == "2" && show == "2" && after == "1", "synchronous gone=" + gone + " show=" + show + " after=" + after)
+}
+
+test "handover recovery keeps late pages usable if saving done fails after shown" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("done-step")
+  let ins = hsa_ins(dir, [])
+  hsa_not_kept(dir)
+  hsa_rows(w, ins)
+  hsa_ask(w, ins, "handover.rows", more=",\"tables\":[{\"table\":\"threads\",\"rows\":[{\"id\":9,\"surface\":\"chat\",\"channel\":\"CHAT\",\"thread_ts\":\"c1\",\"created_at\":1,\"home\":\"chat:c1\"}]},{\"table\":\"thread_sessions\",\"rows\":[{\"thread\":9,\"session\":\"chat:c1\",\"connect\":\"chat\",\"joined_at\":1}]}]")
+  hsa_ask(w, ins, "handover.show")
+  let m = hsa_meta(w, dir)
+  hdr_block_step(dir)
+  let r = ins.show(w, "h-1", m, true, [], None)
+  hdr_restore_step(dir)
+  hsa_check(r.is_err() && jstr(hsa_meta(w, dir), "step") == "shown", "done write failed")
+  hsa_check(hsa_one(dir, "SELECT COUNT(*) AS v FROM handover_in") == "1", "kept the mapping until done")
+  hsa_ask(w, ins, "handover.rows", more=HSA_LATE)
+  hsa_check(hsa_one(dir, "SELECT COUNT(*) AS v FROM entries WHERE text='late'") == "1", "accepted the late page")
+  hsa_ask(w, ins, "handover.show", more=",\"done\":true")
+  hsa_check(jstr(hsa_meta(w, dir), "step") == "done" && hsa_one(dir, "SELECT COUNT(*) AS v FROM handover_in") == "0", "retry released the mapping")
+  hsa_cleanup(dir)
+}
+
+test "handover recovery accepts a durable terminal step when the marker cannot be deleted" (w : World) {
+  station_sys::set_world(w)
+  for step in ["done", "dropped"] {
+    let dir = hsa_station("cleanup-" + step)
+    let ins = hsa_ins(dir, [])
+    hsa_ask(w, ins, "handover.begin", more=",\"keys\":[\"chat:c1\"],\"dataDir\":\"/a\"")
+    hsa_rows(w, ins)
+    hsa_sql(dir, "CREATE TRIGGER keep_marker BEFORE DELETE ON handover_in BEGIN SELECT RAISE(ABORT,'cannot delete marker'); END")
+    if step == "done" { hsa_ask(w, ins, "handover.show", more=",\"done\":true") }
+    else { hsa_ask(w, ins, "handover.drop") }
+    hsa_check(jstr(hsa_meta(w, dir), "step") == step && ins.taking_snapshot().length() == 0, "ended before cleanup")
+    hsa_check(hsa_one(dir, "SELECT COUNT(*) AS v FROM handover_in") == "1", "cleanup failed")
+    let held = match hsa_reply(w, ins, "handover.held") { Ok(j) => j; Err(e) => panic(e) }
+    hsa_check(jtrue(held, "held") == (step == "done") && jtrue(held, "done") == (step == "done"), "terminal answer")
+    hsa_cleanup(dir)
+  }
+}

@@ -276,7 +276,10 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
   if method == "handover.held" {
     let answer = match meta {
       Some(m) if m.origin == req.peer && m.ws == req.workspace => match m.step {
-        Coming => [("held",true),("shown",self.show_committed(id)?)]
+        Coming => match self.committed_step(id)? {
+          Dropped => [("held",false)]
+          step => [("held",true),("shown",step is Shown)]
+        }
         Shown | Recycled => [("held",true),("shown",true)]
         Done => [("held",true),("shown",true),("done",true)]
         Dropped => [("held",false)]
@@ -302,7 +305,9 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
   }
   let im = match meta { Some(m) if m.origin == req.peer && m.ws == req.workspace => m; _ => return Err(not_begun) }
   let m = im.raw
-  match im.step {
+  // Rows check the record in their transaction. Do not decode the growing undo list twice per page.
+  let step = if im.step is Coming && method != "handover.rows" { self.committed_step(id)? } else { im.step }
+  match step {
     Dropped => return Err(why_in(self.lang,"droppedThere",[]))
     // (all of it came and was let go: a show asked again is the same, nothing else is taken)
     Done => return if method == "handover.show" { Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) } else { Err(why_in(self.lang,"shownAlready",[])) }
@@ -318,7 +323,7 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
     "handover.lacking" => self.lacking(w,id,request)
     "handover.put" => self.put(id,request,req.raw,req.spool)
     // Only the inbox is safe to write after the show. The chat can already have new files.
-    "handover.place" | "handover.prune" if im.step is Shown || self.show_committed(id)? => Err(why_in(self.lang,"shownAlready",[]))
+    "handover.place" | "handover.prune" if step is Shown => Err(why_in(self.lang,"shownAlready",[]))
     "handover.place" => self.place(w,id,m,request,flushing=flushing)
     // (one pass of its files, its chat held: nothing there that this one's lists no longer name)
     "handover.prune" => prune_carried(w,self.data,id,jstr(m,"carry"),strs(jget(m,"keys")),jget(m,"runtimeSessions"))
@@ -334,6 +339,8 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
     // (this station's own disk failing what it is sent: nothing of the chat kept here, dropped by this station itself;
     // a file that changed as it was read is only refused, left for its sender's next pass)
     Err(e) if method != "handover.show" && jstr(m,"step") == "coming" && !e.starts_with(CHANGED_THERE) => {
+      // Even a malformed page must not restart the file undo.
+      if method == "handover.rows" && self.committed_step(id)? is Dropped { return Err(why_in(self.lang,"droppedThere",[])) }
       let _ = self.drop(w,id,m)
       Err(e)
     }
@@ -441,6 +448,7 @@ pub fn HandIns::check_begin_repeat(self : HandIns, w : World, peer : String, wor
     || !str_set_eq(strs(jget(m,"platformKinds")),platform_kinds)
     || !str_set_eq(strs(jget(m,"describedIdentities")),described_identities)
     || base_codec::json_stringify(jget(m,"stoppedFor")) != base_codec::json_stringify(stopped_for) => Err(why_in(self.lang,"badRequest",[("detail","another hand-over of that id")]))
+    Some(_) if self.committed_step(id)? is Dropped => Err(why_in(self.lang,"droppedThere",[]))
     _ => Ok(())
   }
 }
@@ -600,6 +608,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
   let ws = jstr(meta,"ws")
   let r = db.tx_err(fn(t : sql_db::Db) -> Result[Unit,String] {
     let note = match import_note(t,id) { Ok(j) => j; Err(e) => return Err(e.message) }
+    if jtrue(note,"dropped") { return Err(why_in(self.lang,"droppedThere",[])) }
     // A late page needs the mappings from the original import. The file can still say coming after the show.
     let shown = jstr(meta,"step") == "shown" || jtrue(note,"shown")
     let saved = base_codec::json_get(note,"state")
@@ -754,6 +763,7 @@ fn HandIns::try_drop(self : HandIns, w : World, id : String, meta : base_codec::
     unplace_carried(w,self.data,id,stop=Some(self.stop))?
     save_meta(self.data,id,with_step(meta,"dropped"))?
     self.note_ended(id,jstr(meta,"origin"),jstr(meta,"ws"),keys.to_imm())
+    self.forget_ended(w,id)
     Ok(true)
   }
   let res = run_drop()

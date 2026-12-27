@@ -1,0 +1,66 @@
+// A late page first consumes the Node import, then the next one reads the Pion record it wrote.
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn hnm_shown(w : World, ins : HandIns) -> Unit {
+  let dir = ins.data
+  hsa_not_kept(dir)
+  hsa_rows(w, ins)
+  hsa_sql(dir,
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(77,'chat','CHAT','c1',1,'chat:c1'),(78,'slack:T1','C1','1.1',1,NULL); " +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(77,'chat:c1','chat',1),(78,'chat:c1','local',1); " +
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(77,12,'1.1','message','person','lin@example.com','first',1)")
+  let raw = "{\"from\":\"st-a\",\"here\":\"st-here\",\"fromData\":\"/a\",\"toData\":" + rrs_q(dir) +
+  ",\"ws\":\"coming:w1\",\"connects\":{\"remote\":\"local\"},\"profiles\":{\"old\":\"cc\"}," +
+  "\"threads\":{\"9\":{\"id\":77,\"fresh\":false,\"linear\":false,\"lettersLinear\":false,\"ns\":{\"4\":12},\"ls\":{\"2\":8}}," +
+  "\"10\":{\"id\":78,\"fresh\":true,\"linear\":true,\"lettersLinear\":false,\"ns\":{},\"ls\":{}}," +
+  "\"11\":{\"id\":79,\"fresh\":false,\"linear\":false,\"lettersLinear\":true,\"ns\":{},\"ls\":{}}}," +
+  "\"made\":{\"sessions\":[{\"key\":\"chat:c1\",\"before\":null}],\"entries\":[],\"letters\":[],\"members\":[],\"rows\":{}},\"counts\":{}}"
+  hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::save_handover_in(db, "h-1", raw) })
+  hsa_ask(w, ins, "handover.show")
+}
+
+test "handover recovery maps a late entry and read after the Node import changes format" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("node-log")
+  let ins = hsa_ins(dir, [])
+  hnm_shown(w, ins)
+  hsa_ask(w, ins, "handover.rows", more=",\"page\":\"p2\",\"table\":\"entries\",\"rows\":[{\"thread\":9,\"n\":5,\"target\":4,\"kind\":\"edit\",\"author_kind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"edit\",\"at\":2}]")
+  hsa_ask(w, ins, "handover.rows", more=",\"page\":\"p3\",\"table\":\"reads\",\"rows\":[{\"thread\":9,\"viewer\":\"lin@example.com\",\"n\":4,\"at\":3}]")
+  let target = hsa_one(dir, "SELECT target AS v FROM entries WHERE thread=77 AND n=13")
+  let read = hsa_one(dir, "SELECT n AS v FROM reads WHERE thread=77 AND viewer='lin@example.com'")
+  hsa_check(target == "12" && read == "12", "local target=" + target + " read=" + read)
+  hsa_cleanup(dir)
+}
+
+test "handover recovery maps late letter deliveries and usage through the Node record" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("node-letters")
+  let ins = hsa_ins(dir, [])
+  hnm_shown(w, ins)
+  hsa_ask(w, ins, "handover.rows", more=",\"page\":\"p2\",\"table\":\"letter_deliveries\",\"rows\":[{\"thread\":9,\"n\":2,\"session\":\"chat:c1\"}]")
+  hsa_ask(w, ins, "handover.rows", more=",\"page\":\"p3\",\"table\":\"usage\",\"rows\":[{\"id\":\"late\",\"at\":3,\"session\":\"chat:c1\",\"runtime\":\"claude\",\"thread\":9,\"profile\":\"old\",\"input\":1,\"cache_read\":0,\"cache_write\":0,\"cache_write_long\":0,\"output\":2}]")
+  let letter = hsa_one(dir, "SELECT n AS v FROM letter_deliveries WHERE thread=77 AND session='chat:c1'")
+  let profile = hsa_one(dir, "SELECT profile AS v FROM usage WHERE thread=77 AND id='late'")
+  hsa_check(letter == "8" && profile == "\"cc\"", "local letter=" + letter + " profile=" + profile)
+  hsa_cleanup(dir)
+}
+
+test "handover recovery preserves Node connect names and both linear flags across a late page" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("node-linear")
+  let ins = hsa_ins(dir, [])
+  hnm_shown(w, ins)
+  hsa_ask(w, ins, "handover.rows", more=",\"page\":\"p2\",\"table\":\"reads\",\"rows\":[]")
+  let state = hsa_db(dir, fn(db : sql_db::Db) -> Result[station_store::HandoverImportState, sql_db::SqlError] {
+    Ok(import_state_of(jget(import_note(db, "h-1")?, "state")))
+  })
+  hsa_check(state.threads.length() == 3, "all three threads")
+  for t in state.threads {
+    hsa_check(t.linear == (t.remote_id == 10L) && t.letters_linear == (t.remote_id == 11L), "linear flags for thread " + t.remote_id.to_string())
+  }
+  hsa_check(state.connects.get("remote") == Some("local") && state.here_station == Some("st-here"), "kept the local names")
+  hsa_cleanup(dir)
+}
