@@ -1,5 +1,6 @@
-// What 取消 put aside in a thread of a platform is none of what its hand-over gives the new session to run, and a hand-over
-// begun by itself with nothing else to give does not go. (Its helpers are cross_station_handoff_subscription_test.pion's.)
+// What 取消 put aside in a thread of a platform is none of what its hand-over gives the new session to run, however late it was
+// pressed and however often the thread goes, and a hand-over begun by itself with nothing else to give does not go. Each reads
+// what the other station is really asked. (Its helpers are cross_station_handoff_subscription_test.pion's.)
 import "base_codec"
 import "host_runtime"
 import "sql_db"
@@ -7,74 +8,126 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
-let HPA_KEY : String = "s-1"
-
-/// Message `n` is said in the thread, and waits for the chat's agent.
-fn hpa_said(db : sql_db::Db, n : Int) -> Unit {
-  let at = [base_codec::json_int(n)]
-  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT id,?1,'message','m-'||?1,'person','lin@example.com','said '||?1,8000+?1 FROM threads WHERE thread_ts='om_1'", at).is_ok(), "said")
-  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) SELECT id,?1,'s-1' FROM threads WHERE thread_ts='om_1'", at).is_ok(), "waits")
+/// A thread with an agent's session of its own in it; message 1 was said there before that came.
+struct HpaChat {
+  db : sql_db::Db
+  key : String
+  thread : base_codec::Json
 }
 
-fn hpa_run(db : sql_db::Db, sql : String) -> Unit { debug_assert(db.run(sql, []).is_ok(), sql) }
-
-fn hpa_put_aside(db : sql_db::Db) -> Unit {
-  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::put_aside_in_tx(t, HPA_KEY, 7000L) }).is_ok(), "put aside")
+fn hpa_chat(db : sql_db::Db) -> HpaChat {
+  let made = match db.first("SELECT COUNT(*) AS n FROM sessions", []) { Ok(Some(r)) => int_column(r, "n"); _ => panic("sessions") }
+  let key = "s-" + made.to_string()
+  hs_seed_connect(db, key, "a", "om-" + key)
+  jno_must_run(db, "DELETE FROM deliveries WHERE session=?1", [base_codec::json_str(key)])
+  let thread = match db.first("SELECT thread FROM thread_sessions WHERE session=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => sql_db::row_val(r, "thread"); _ => panic("thread") }
+  HpaChat::{ db, key, thread }
 }
 
-fn hpa_ts(triggers : ImmArray[HandoffTriggerMsg]) -> String {
-  let out : Array[String] = []
-  for m in triggers { out.push(m.ts) }
-  out.join(" ")
+/// Its person says message `n`, which waits for its agent.
+fn hpa_says(c : HpaChat, n : Int) -> Unit {
+  let ts = base_codec::json_str("m-" + n.to_string())
+  jno_must_run(c.db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','lin@example.com','said',8000+?2)", [c.thread, base_codec::json_int(n), ts])
+  jno_must_run(c.db, "INSERT INTO deliveries(thread,n,session) VALUES(?1,?2,?3)", [c.thread, base_codec::json_int(n), base_codec::json_str(c.key)])
 }
 
-/// Asks for the thread's hand-over for `reason`: what it gives there, "" nothing, or "stays: " and why. `meanwhile` happens
-/// while it is under way: what it gives then.
-fn hpa_goes(w : World, db : sql_db::Db, owner : TurnOwner, reason : String, meanwhile~ : Option[() -> Unit] = None) -> String {
+/// Its agent was given message `n` at `at`.
+fn hpa_given(c : HpaChat, n : Int, at : Int) -> Unit {
+  jno_must_run(c.db, "INSERT OR REPLACE INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)", [c.thread, base_codec::json_int(n), base_codec::json_str(c.key), base_codec::json_int(at)])
+}
+
+fn hpa_put_aside(c : HpaChat) -> Unit {
+  debug_assert(c.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::put_aside_in_tx(t, c.key, 7000L) }).is_ok(), "put aside")
+}
+
+/// The record of its hand-over for `reason`, its thread the other station's.
+fn hpa_went(c : HpaChat, reason : String) -> base_codec::Json {
+  with_key(csh_went(c.key, "h-" + c.key, "there-" + c.key, "om-" + c.key, reason~), "workspace", base_codec::json_str("ws1"))
+}
+
+/// What the recovery of `dir`'s station finds of what is on its way, and what it asks the other station to go on with.
+fn hpa_recovered(dir : String) -> (HandoffsRecovered, String) {
+  let asked : Array[String] = []
+  let found = handoff_recover_outgoing_core(
+    dir, "st1", [],
+    fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-b") },
+    fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+    fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      asked.push(field(req, "method") + " " + csh_given(req))
+      Ok(base_codec::json_obj([]))
+    },
+  )
+  (found, asked.join("|"))
+}
+
+/// What the other station is asked to go on with once `c` went, by its first request and by the one a restart makes of the record.
+fn hpa_sent(owner : TurnOwner, c : HpaChat) -> String {
   let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
-  let gives = match try_submit_cross_station_handoff(Some(w), db, owner, HPA_KEY, reason, "", 9000L, "", "", TurnFailKind::Other, None) {
-    Err(e) => { debug_assert(!owner.failover.handoff_in_flight.contains(HPA_KEY), "held by nothing: " + e); return "stays: " + e }
-    Ok(_) => match pool.queue.try_recv() {
-      Ok(Some(Job::HandoffWork(HandoffPoolJob::Start(j)))) => match meanwhile {
-        None => hpa_ts(j.triggers)
-        Some(f) => { f(); hpa_ts(handoff_collect_window_triggers(db, HPA_KEY, j.threads, j.triggers, 9100L)) }
-      }
-      _ => panic("no hand-over asked")
+  let sent = match model_pool_take(pool) {
+    Some(Job::HandoffWork(HandoffPoolJob::Activate(j))) => match base_codec::json_parse(j.messages_json) {
+      Ok(messages) => csh_given(base_codec::json_obj([("triggeringMessages", messages)]))
+      Err(_) => panic("no messages: " + j.messages_json)
     }
+    _ => panic("nobody is asked to go on")
   }
-  let _ = owner.failover.handoff_in_flight.remove(HPA_KEY)
-  let _ = owner.failover.handoff_cancels.remove(HPA_KEY)
-  let _ = owner.failover.handoff_active_jobs.remove(HPA_KEY)
-  gives
+  let (_, again) = hpa_recovered(owner.data)
+  debug_assert(again == HANDOFF_ACTIVATE + " " + sent, "asked again: " + again + ", first: " + sent)
+  debug_assert(c.db.first("SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [base_codec::json_str(c.key)]) is Ok(None), "nothing waits here once it went")
+  let _ = station_sys::unlink(handoff_out_path(owner.data, c.key))
+  sent
 }
+
+/// The hand-over of a thread for `reason`, asked for as `said` left it, and what the other station is asked to go on with: ""
+/// nothing, or "stays: " and why. `meanwhile` happens while it is under way.
+fn hpa_goes(w : World, db : sql_db::Db, owner : TurnOwner, reason : String, said : (HpaChat) -> Unit, meanwhile~ : Option[(HpaChat) -> Unit] = None) -> String {
+  let c = hpa_chat(db)
+  said(c)
+  let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
+  match try_submit_cross_station_handoff(Some(w), db, owner, c.key, reason, "", 9000L, "", "", TurnFailKind::Other, None) {
+    Err(e) => {
+      debug_assert(!owner.failover.handoff_in_flight.contains(c.key), "held by nothing: " + e)
+      return "stays: " + e
+    }
+    Ok(_) => debug_assert(model_pool_take(pool) is Some(Job::HandoffWork(HandoffPoolJob::Start(_))), "asked for")
+  }
+  match meanwhile { Some(f) => f(c); None => () }
+  match handoff_connect_go(db, owner, c.key, hpa_went(c, reason), 9100L) { Ok(_) => hpa_sent(owner, c); Err(e) => panic(e) }
+}
+
+let HPA_STAYS : String = "stays: no message here for another station to go on with"
 
 test "handoff_put_aside: the thread's new session is not given what its person cancelled, nor an older message in its place" (w : World) {
   station_sys::set_world(w)
   let dir = hs_dir("aside")
   hs_config(dir, true, false)
   let store = hs_store(dir)
-  let db = store.db
   let owner = hs_owner(dir)
-  hs_seed_connect(db, HPA_KEY, "a", "om_1")
-  let stays = "stays: no message here for another station to go on with"
-
-  hpa_said(db, 2)
-  debug_assert(hpa_goes(w, db, owner, "manual") == "m-2" && hpa_goes(w, db, owner, "pre_turn_exhausted") == "m-2", "what waits goes along")
-  hpa_put_aside(db)
-  let moved = hpa_goes(w, db, owner, "manual")
-  debug_assert(moved == "", "moved by a person, it waits there for their next word: " + moved)
-  for reason in ["pre_turn_exhausted", "rate_limit", "auth"] {
-    let by_itself = hpa_goes(w, db, owner, reason)
-    debug_assert(by_itself == stays, reason + ": " + by_itself)
+  let check = fn(reason : String, what : String, want : String, said : (HpaChat) -> Unit) -> Unit {
+    let got = hpa_goes(w, store.db, owner, reason, said)
+    debug_assert(got == want, what + ", " + reason + ": " + got)
   }
-
-  hpa_said(db, 3)
-  let since = hpa_goes(w, db, owner, "pre_turn_exhausted")
-  debug_assert(since == "m-3", "what was said since goes alone: " + since)
-  hpa_run(db, "UPDATE deliveries SET delivered_at=8500 WHERE n=3")
-  let given = hpa_goes(w, db, owner, "rate_limit")
-  debug_assert(given == "m-3", "one given is gone on with there: " + given)
-
+  for reason in ["manual", "pre_turn_exhausted"] {
+    check(reason, "what waits", "m-2", fn(c : HpaChat) -> Unit { hpa_given(c, 1, 100); hpa_says(c, 2) })
+    check(reason, "said since", "m-3", fn(c : HpaChat) -> Unit { hpa_says(c, 2); hpa_put_aside(c); hpa_says(c, 3) })
+    // (moved by a person, it waits there for their next word)
+    check(reason, "cancelled", if reason == "manual" { "" } else { HPA_STAYS }, fn(c : HpaChat) -> Unit { hpa_given(c, 1, 100); hpa_says(c, 2); hpa_put_aside(c) })
+  }
+  for reason in ["rate_limit", "auth"] {
+    check(reason, "cancelled, none given", HPA_STAYS, fn(c : HpaChat) -> Unit { hpa_says(c, 2); hpa_put_aside(c) })
+    check(reason, "the one its turn failed on, and what was said meanwhile", "m-3 m-4", fn(c : HpaChat) -> Unit {
+      hpa_says(c, 2)
+      hpa_put_aside(c)
+      hpa_says(c, 3)
+      hpa_given(c, 3, 8500)
+      hpa_says(c, 4)
+    })
+  }
+  // (given to another agent of the thread, not to this one)
+  check("manual", "another's", "m-1", fn(c : HpaChat) -> Unit {
+    hpa_given(c, 1, 100)
+    hpa_says(c, 2)
+    jno_must_run(c.db, "UPDATE deliveries SET session='other', delivered_at=8500 WHERE session=?1 AND n=2", [base_codec::json_str(c.key)])
+  })
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -84,21 +137,73 @@ test "handoff_put_aside: one cancelled while the thread is handed over is not gi
   let dir = hs_dir("aside-mean")
   hs_config(dir, true, false)
   let store = hs_store(dir)
-  let db = store.db
   let owner = hs_owner(dir)
-  hs_seed_connect(db, HPA_KEY, "a", "om_1")
-
-  hpa_said(db, 2)
-  let taken_back = hpa_goes(w, db, owner, "manual", meanwhile=Some(fn() -> Unit { hpa_put_aside(db) }))
+  let waits = fn(c : HpaChat) -> Unit { hpa_says(c, 2) }
+  let taken_back = hpa_goes(w, store.db, owner, "manual", waits, meanwhile=Some(hpa_put_aside))
   debug_assert(taken_back == "", "the one it began with: " + taken_back)
-  let both = hpa_goes(w, db, owner, "manual", meanwhile=Some(fn() -> Unit {
-    hpa_said(db, 3)
-    hpa_put_aside(db)
-    hpa_said(db, 4)
+  let both = hpa_goes(w, store.db, owner, "manual", waits, meanwhile=Some(fn(c : HpaChat) -> Unit {
+    hpa_says(c, 3)
+    hpa_put_aside(c)
+    hpa_says(c, 4)
   }))
   debug_assert(both == "m-4", "one said meanwhile and cancelled, and one that waits: " + both)
-  debug_assert(!station_store::has_pending_db(db, HPA_KEY).unwrap_or(true), "nothing waits here once it went")
-
+  let stopped = hpa_goes(w, store.db, owner, "rate_limit", fn(c : HpaChat) -> Unit { hpa_given(c, 1, 8500) }, meanwhile=Some(fn(c : HpaChat) -> Unit {
+    jno_must_run(c.db, "INSERT INTO turns(id,session_key,kind,outcome,detail,started_at,ended_at) VALUES('t-'||?1,?1,'message','aborted','other: stopped',8500,8600)", [base_codec::json_str(c.key)])
+  }))
+  debug_assert(stopped == "", "its turn stopped by its person: " + stopped)
   store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_put_aside: one cancelled once its thread is the other station's is not given there after a restart either" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("aside-restart")
+  hs_config(dir, true, false)
+  let store = hs_store(dir)
+  let engine = r2_test_engine(dir, hs_owner(dir).events)
+  for cancelled in [false, true] {
+    let c = hpa_chat(store.db)
+    hpa_says(c, 2)
+    // (the station went down right after it switched the thread's route)
+    debug_assert(handoff_write_json(handoff_out_path(dir, c.key), hpa_went(c, "manual")), "its record")
+    let owner = hs_owner(dir)
+    handoff_load_outgoing_on_start(store.db, dir, owner)
+    let (found, asked) = hpa_recovered(dir)
+    debug_assert(moving_here(owner, c.key) && csh_found(found) == "went " + c.key + " h-" + c.key && asked == "", "held till it is let go of here: " + csh_found(found) + ", " + asked)
+    if cancelled { hpa_put_aside(c) }
+    scope(w, fn(s : Scope) -> Unit {
+      handle_cross_station_handoff_recovered(w, s, engine, store.db, owner, ImmArray::from_array(found.completed), ImmArray::from_array(found.aborted), ImmArray::from_array(found.went), found.remaining)
+    })
+    let sent = hpa_sent(owner, c)
+    debug_assert(sent == (if cancelled { "" } else { "m-2" }), "cancelled " + cancelled.to_string() + ": " + sent)
+  }
+  engine.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_put_aside: a thread that comes back and goes again with no new word takes nothing its person cancelled along" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("aside-hops")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let owner = hs_owner(dir)
+  csh_seed_session(db, "s-first", "feishu-1", "feishu:feishu-1", "oc_1", "om_hops", 0, 1)
+  let first = HpaChat::{ db, key: "s-first", thread: sql_db::int64_to_json(chr_tid(db, "om_hops")) }
+  hpa_says(first, 2)
+  hpa_put_aside(first)
+  chr_go(db, owner, first.key, "om_hops", 9000L)
+  debug_assert(hpa_sent(owner, first) == "", "it waits there for its person's next word")
+  let back = HpaChat::{ ..first, key: chr_prepare(db, owner, dir, chr_prepare_req("ho-back", "om_hops", "", ""), 10000L) }
+  let act = base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-back")), ("session", base_codec::json_str(back.key)), ("triggeringMessages", base_codec::json_arr([]))])
+  debug_assert(handoff_handle_activate(db, owner, dir, "station-a", "ws-1", act, 10001L).is_ok(), "back here")
+  let owes = fn(reason : String) -> String {
+    match handoff_connect_owed(db, back.key, reason) { Ok(m) => csh_given(base_codec::json_obj([("triggeringMessages", base_codec::json_arr(m))])); Err(e) => panic(e) }
+  }
+  for reason in ["manual", "rate_limit", "pre_turn_exhausted"] { debug_assert(owes(reason) == "", reason + ": " + owes(reason)) }
+  hpa_says(back, 3)
+  debug_assert(owes("manual") == "m-3" && owes("rate_limit") == "m-3", "what is said now goes: " + owes("rate_limit"))
+  db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

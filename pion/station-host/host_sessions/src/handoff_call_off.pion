@@ -1,17 +1,43 @@
 // A chat moved without its files is the other station's only once this one wrote so (`handed_over`,
-// cross_station_handoff_chat_commit.pion): that row is all the other asks for before it takes the chat. So a move that ends
-// with none is called off here at once, whatever the other station answers or whether it answers at all: the chat goes on.
-// What the other was given is no one's then: it is asked once to let go of it, and one that did not hear that asks here by
-// itself (`session.handoff.chat.status`, HANDOFF_PREPARED_TTL_MS after it was given the last of it).
+// cross_station_handoff_chat_commit.pion), and that row names the move it went by: it is all the other asks for before it
+// takes the chat. So a move that ends with none is called off here at once, whatever the other station answers or whether
+// it answers at all: the chat goes on. What the other was given is no one's then: it is asked once to let go of it. One
+// that did not hear that asks here by itself (`session.handoff.chat.status`), and names what it still has to the next
+// move of the chat, which lets go of it first.
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_sys"
 
-/// When the move began, by the clock of the station it goes from: in its record, its prepare and what the target keeps.
-let HANDOFF_STARTED : String = "startedAt"
-let HANDOFF_WENT : String = "SELECT 1 FROM handed_over WHERE session=?1 AND station=?2 LIMIT 1"
+/// Chat ?1 is station ?2's by hand-over ?3 ("": by any). A row from before names none, and stands for whichever is asked for.
+let HANDOFF_WENT : String = "SELECT 1 FROM handed_over WHERE session=?1 AND station=?2 AND (?3='' OR COALESCE(handoff,?3)=?3)"
+
+fn handoff_went(db : sql_db::Db, key : String, to : String, handoff_id : String) -> Result[Bool, String] {
+  match db.first(HANDOFF_WENT + " LIMIT 1", [base_codec::json_str(key), base_codec::json_str(to), base_codec::json_str(handoff_id)]) {
+    Ok(row) => Ok(row.is_some())
+    Err(e) => Err(e.message)
+  }
+}
+
+/// The name of one hand-over of session `key`, no two alike: each answer, clean-up and commit says which one it is about.
+fn handoff_new_id(here : String, key : String, token : Int64, now_ms : Int64) -> String {
+  handoff_hash([here, key, token.to_string(), now_ms.to_string(), station_sys::random_hex(16).unwrap_or("")].join("\u{0000}"))
+}
+
+/// Keeps that hand-over `handoff_id` is over: its origin commits it no more, and its target takes no prepare of it that comes late.
+fn handoff_keep_abandoned(data : String, handoff_id : String, session : String, now_ms : Int64) -> Result[Unit, String] {
+  let kept = handoff_write_json(handoff_abandoned_path(data, handoff_id), base_codec::json_obj([
+    ("handoffId", base_codec::json_str(handoff_id)),
+    ("session", base_codec::json_str(session)),
+    ("at", sql_db::int64_to_json(now_ms)),
+  ]))
+  if kept { Ok(()) } else { Err("that the handoff is over could not be written") }
+}
+
+fn handoff_is_abandoned(data : String, handoff_id : String) -> Result[Bool, String] {
+  Ok(handoff_record(handoff_abandoned_path(data, handoff_id))?.is_some())
+}
 
 /// What `to` was given for hand-over `handoff_id`, asked back: once, and nobody waits for the answer.
 pub struct HandoffAbortJob {
@@ -36,36 +62,25 @@ fn handoff_abort_request(ws : String, handoff_id : String, session : String) -> 
   ])
 }
 
-/// Calls the move of chat `key` off. False where it may have gone, or cannot be told: its record stays, for the recovery.
-/// On the sessions actor alone, where a move commits: what another thread read of it may be from before that.
-fn handoff_call_off(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
-  let path = handoff_out_path(owner.data, key)
-  let rec = match handoff_read_json(path) { Some(j) => j; None => return true }
-  // (a platform's thread goes with its route, which its connect's station keeps)
-  if field(rec, "kind") != "chat" { return false }
-  let to = field(rec, "to")
-  if !(db.first(HANDOFF_WENT, [base_codec::json_str(key), base_codec::json_str(to)]) is Ok(None)) { return false }
-  let _ = station_sys::unlink(path)
+/// Calls hand-over `handoff_id` of chat `key` to `to` off, which did not commit ("": nothing of it was given yet).
+fn handoff_call_off(owner : TurnOwner, key : String, ws : String, to : String, handoff_id : String) -> Unit {
+  let _ = station_sys::unlink(handoff_out_path(owner.data, key))
+  if to == "" || handoff_id == "" { return }
   match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
     (Some(pool), Some(plane)) => {
-      let _ = pool.submit(Job::HandoffWork(HandoffPoolJob::AbortChat(HandoffAbortJob::{
-        ws: field(rec, "workspace"), to, handoff_id: field(rec, "handoffId"), session: key, stop: owner.stop, plane,
-      })))
+      let _ = pool.submit(Job::HandoffWork(HandoffPoolJob::AbortChat(HandoffAbortJob::{ ws, to, handoff_id, session: key, stop: owner.stop, plane })))
     }
     _ => ()
   }
-  true
 }
 
-/// At the target: what is staged here of chat `key` makes way for the prepare `request` of station `peer`. That is of the
-/// station it came from, which began this move later: it called the one before off, and that did not get here. One begun
-/// earlier that comes late takes no place, nor does one that does not say when it began (a station from before). True once
-/// nothing of the one before is kept.
-fn handoff_makes_way(db : sql_db::Db, owner : TurnOwner, data : String, key : String, peer : String, request : base_codec::Json) -> Bool {
-  let path = handoff_in_path(data, key)
-  let staged = match handoff_read_json(path) { Some(m) => m; None => return false }
-  if field(staged, "state") != "prepared" || field(prop(staged, "origin"), "station") != peer { return false }
-  if handoff_json_i64(request, HANDOFF_STARTED, 0L) <= handoff_json_i64(staged, HANDOFF_STARTED, 0L) { return false }
-  handoff_chat_cleanup_prepared(db, owner, data, key, staged)
-  handoff_read_json(path).is_none()
+/// Calls off the move of a chat that its record `rec` is about. False where it went, or cannot be told, and for a platform's
+/// thread (it goes with its route, which its connect's station keeps): those are the recovery's. On the sessions actor
+/// alone, where a move commits: what another thread read of it may be from before that.
+fn handoff_call_off_uncommitted(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json) -> Bool {
+  if field(rec, "kind") != "chat" { return false }
+  let (key, to, handoff_id) = (field(rec, "session"), field(rec, "to"), field(rec, "handoffId"))
+  if !(handoff_went(db, key, to, handoff_id) is Ok(false)) { return false }
+  handoff_call_off(owner, key, field(rec, "workspace"), to, handoff_id)
+  true
 }

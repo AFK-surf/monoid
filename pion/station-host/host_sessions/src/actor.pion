@@ -1032,7 +1032,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if cloud_here_tick != "" { maybe_submit_handoff_recover(data, cloud_here_tick, owner, now_mono) }
         }
         // timer: deadline/backoff sweep for expired prepared handoffs
-        if owner.failover.handoff_prepared.length() > 0 && owner.failover.handoff_sweep_next_mono > 0L && now_mono >= owner.failover.handoff_sweep_next_mono {
+        if owner.failover.handoff_sweep_next_mono > 0L && now_mono >= owner.failover.handoff_sweep_next_mono {
           owner.failover.handoff_sweep_next_mono = 0L
           let _ = handoff_sweep_stale_files(db, owner, data, now_tick)
         }
@@ -1760,8 +1760,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let here = field(remoting.cloud_state(), "station")
                 let _ = reply_ch.send(handoff_local_route_cas_db(db, here, cid, ch, tts, station, expected))
               }
-              Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, remoting=Some(remoting), passwords=passwords, devices=devices)
-              Some(HandoffPreparedVerified(session_key, all_on_here, none_on_here)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, all_on_here, none_on_here, remoting=Some(remoting))
+              Some(CrossStationHandoffRecovered(completed, aborted, went, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, went, remaining, remoting=Some(remoting), passwords=passwords, devices=devices)
+              Some(HandoffPreparedVerified(session_key, handoff_id, all_on_here, none_on_here)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, handoff_id, all_on_here, none_on_here, remoting=Some(remoting))
               Some(HandoffActivateDone(sk, ok)) => {
                 let _ = owner.failover.handoff_active_jobs.remove(sk)
                 if !ok { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }

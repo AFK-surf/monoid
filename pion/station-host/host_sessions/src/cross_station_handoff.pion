@@ -33,16 +33,6 @@ pub struct HandoffThreadSpec {
   pub title : String
   pub auto_title : String
   pub connect : String
-  pub captured_max_n : Int64
-}
-
-pub struct HandoffTriggerMsg {
-  pub channel : String
-  pub thread_ts : String
-  pub ts : String
-  pub author : String
-  pub text : String
-  pub attachments : String
 }
 
 pub struct CrossStationHandoffJob {
@@ -79,7 +69,6 @@ pub struct CrossStationHandoffJob {
   pub origin_link : String
   pub origin_message_count : Int64
   pub threads : ImmArray[HandoffThreadSpec]
-  pub triggers : ImmArray[HandoffTriggerMsg]
   pub candidates : ImmArray[(String, String)]
   pub now_ms : Int64
   pub stop : host_runtime::CancelToken
@@ -113,12 +102,13 @@ pub struct CrossStationHandoffOutcome {
   pub resolved_runtime : String
   pub error : String
   pub threads : ImmArray[HandoffThreadSpec]
-  pub triggers : ImmArray[HandoffTriggerMsg]
   pub turn : String
   pub error_msg : String
   pub fail_kind : TurnFailKind
   pub pending_reply : Option[HandoffReply]
   pub subscription_only : Bool
+  // Its record once its threads were switched ("": they were not), for `handoff_connect_go`.
+  pub record_json : String
 }
 
 pub struct HandoffActivateJob {
@@ -129,7 +119,8 @@ pub struct HandoffActivateJob {
   pub source_session : String
   pub session : String
   pub out_file : String
-  pub triggers : ImmArray[HandoffTriggerMsg]
+  // What the source owes of it (`handoff_connect_owed`), as its record keeps it.
+  pub messages_json : String
   pub stop : host_runtime::CancelToken
   pub plane : host_mesh::PlaneInbox
   pub box : host_runtime::Mailbox[Request]
@@ -149,6 +140,7 @@ pub struct HandoffVerifyPreparedJob {
   pub here : String
   pub ws : String
   pub session_key : String
+  pub handoff_id : String
   pub connect : String
   pub threads : ImmArray[(String, String)]
   pub stop : host_runtime::CancelToken
@@ -178,11 +170,25 @@ fn handoff_in_path(data : String, key : String) -> String { handoff_dir(data) + 
 fn handoff_id_path(data : String, handoff_id : String) -> String { handoff_dir(data) + "/id-" + handoff_hash(handoff_id) + ".json" }
 fn handoff_abandoned_path(data : String, handoff_id : String) -> String { handoff_dir(data) + "/abandoned-" + handoff_hash(handoff_id) + ".json" }
 
-fn handoff_read_json(path : String) -> Option[base_codec::Json] {
+/// The record at `path`: none where there is none, or what is there is no JSON. One that is there and cannot be read is
+/// an error, never none: what it says may still hold.
+fn handoff_record(path : String) -> Result[Option[base_codec::Json], String] {
   match station_sys::read_file_strict(path) {
-    Ok(bs) => match base_codec::json_parse(bs.to_string()) { Ok(j) => Some(j); Err(_) => None }
-    Err(_) => None
+    Ok(bs) => match base_codec::json_parse(bs.to_string()) { Ok(j) => Ok(Some(j)); Err(_) => Ok(None) }
+    Err(station_sys::StrictReadErr::NotFound) => Ok(None)
+    Err(_) => Err("a record of the handoff could not be read")
   }
+}
+
+fn handoff_read_json(path : String) -> Option[base_codec::Json] { handoff_record(path).unwrap_or(None) }
+
+/// Reads the store off the sessions actor, on a connection of its own that writes nothing.
+fn handoff_read_store[T](data : String, read : (sql_db::Db) -> Result[T, String]) -> Result[T, String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let _ = db.set_query_only(true)
+  let res = read(db)
+  db.close()
+  res
 }
 
 fn handoff_write_json(path : String, v : base_codec::Json) -> Bool {
@@ -205,19 +211,6 @@ fn handoff_session_link(cloud : base_codec::Json, ws : String, station : String,
 /// Builds the 3-segment session workspace directory path (`sessions/<connect>/<session>/workspace`).
 fn handoff_workspace_dir(data : String, local_connect : String, session_key : String) -> String {
   data + "/sessions/" + sanitize_path_segment(local_connect) + "/" + sanitize_path_segment(session_key) + "/workspace"
-}
-
-fn handoff_trigger_to_json(tr : HandoffTriggerMsg) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = [
-    ("channel", base_codec::json_str(tr.channel)),
-    ("threadTs", base_codec::json_str(tr.thread_ts)),
-    ("ts", base_codec::json_str(tr.ts)),
-    ("author", base_codec::json_str(tr.author)),
-    ("authorKind", base_codec::json_str("person")),
-    ("text", base_codec::json_str(tr.text)),
-  ]
-  if tr.attachments != "" { fs.push(("attachments", base_codec::json_str(tr.attachments))) }
-  base_codec::json_obj(fs)
 }
 
 /// Formats the first-turn 0-LLM Pull handoff note (with `LONG_CHAT` > 20 anti-drift guidance).
@@ -273,6 +266,7 @@ fn may_have_run_handoff_error(err : String) -> Bool {
   low.contains("invalid handoff") ||
   low.contains("origin station mismatch") ||
   low.contains("session limit") ||
+  low.contains("already staging in another handoff") ||
   low.contains("the station is busy") ||
   low.contains("station is busy") ||
   low.contains("station stopping") ||
@@ -460,7 +454,7 @@ fn handoff_check_eligibility(
     }
     threads.push(HandoffThreadSpec::{
       thread_id: tid, surface: surf, channel: text_column(r, "channel"), thread_ts: text_column(r, "thread_ts"),
-      title: text_column(r, "title"), auto_title: text_column(r, "auto_title"), connect: cid, captured_max_n: 0L,
+      title: text_column(r, "title"), auto_title: text_column(r, "auto_title"), connect: cid,
     })
   }
   if threads.length() == 0 {
@@ -680,43 +674,43 @@ fn handoff_local_route_cas_db(
   }, fn(e : sql_db::SqlError) -> String { e.message })
 }
 
+/// Takes up a session staged here, as its record `meta` says it: silent until its hand-over is settled.
+fn handoff_hold_prepared(owner : TurnOwner, session_key : String, meta : base_codec::Json) -> Unit {
+  let refused = refused_of_json(prop(meta, "refused"), handoff_json_i64(meta, "receivedAt", 0L))
+  if refused.length() > 0 { owner.failover.handoff_refused.set(session_key, refused) }
+  if field(meta, "state") == "prepared" { owner.failover.handoff_prepared.set(session_key, true) }
+}
+
 fn handoff_load_prepared_on_start(data : String, owner : TurnOwner) -> Unit {
   let dir = handoff_dir(data)
   let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return }
-  let mut loaded = false
+  let mut look = false
   for name in names {
     if !name.starts_with("in-") || !name.ends_with(".json") { continue }
-    match handoff_read_json(dir + "/" + name) {
-      Some(m) => {
-        let sk = field(m, "session")
-        if sk == "" { continue }
-        let refused = refused_of_json(prop(m, "refused"), handoff_json_i64(m, "receivedAt", 0L))
-        if refused.length() > 0 { owner.failover.handoff_refused.set(sk, refused) }
-        if field(m, "state") == "prepared" {
-          owner.failover.handoff_prepared.set(sk, true)
-          loaded = true
-        }
+    match handoff_record(dir + "/" + name) {
+      Ok(Some(m)) if field(m, "session") != "" => {
+        handoff_hold_prepared(owner, field(m, "session"), m)
+        if field(m, "state") == "prepared" { look = true }
       }
-      None => ()
+      Ok(_) => ()
+      // (the sweep takes up what this one says, once it can be read)
+      Err(_) => look = true
     }
   }
-  if loaded { owner.failover.handoff_sweep_next_mono = 1L }
+  if look { owner.failover.handoff_sweep_next_mono = 1L }
 }
 
+/// What a restart cut short on its way from here. A chat whose move did not commit is called off at once; any other is
+/// held for the recovery. (A record that cannot be read names no session: the recovery looks at it again.)
 fn handoff_load_outgoing_on_start(db : sql_db::Db, data : String, owner : TurnOwner) -> Unit {
   let dir = handoff_dir(data)
   let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return }
   for name in names {
     if !name.starts_with("out-") || !name.ends_with(".json") { continue }
-    match handoff_read_json(dir + "/" + name) {
-      Some(rec) => {
-        let sk = field(rec, "session")
-        if sk != "" && !owner.failover.handoff_in_flight.contains(sk) && !handoff_call_off(db, owner, sk) {
-          owner.failover.handoff_in_flight.set(sk, -1L)
-        }
-      }
-      None => ()
-    }
+    let rec = match handoff_record(dir + "/" + name) { Ok(Some(r)) => r; _ => continue }
+    let sk = field(rec, "session")
+    if sk == "" || owner.failover.handoff_in_flight.contains(sk) { continue }
+    if !handoff_call_off_uncommitted(db, owner, rec) { owner.failover.handoff_in_flight.set(sk, -1L) }
   }
 }
 
@@ -727,8 +721,17 @@ fn handoff_has_outgoing_records(data : String) -> Bool {
   false
 }
 
+/// What the recovery found of the moves on their way from here, each by its session and hand-over. None is settled yet: each
+/// keeps its record until the sessions actor did that (`handle_cross_station_handoff_recovered`).
+struct HandoffsRecovered {
+  completed : Array[(String, String)]
+  aborted : Array[(String, String)]
+  // Threads that are the target's by now, whose session here still owes it its messages (`handoff_connect_go`).
+  went : Array[(String, String)]
+  mut remaining : Int
+}
+
 /// Unified Fence 5 recovery core (shared by `run_handoff_recover_job` and unit tests; never writes SQLite directly).
-/// Returns `(completed_sessions, aborted_sessions, remaining_out_files)`; a chat among the aborted is the actor's to call off.
 fn handoff_recover_outgoing_core(
   data : String,
   here : String,
@@ -736,37 +739,36 @@ fn handoff_recover_outgoing_core(
   read_route_fn : (String, String, String, String) -> Result[String, String],
   rollback_route_fn : (String, String, String, String, String, String) -> Result[Unit, String],
   ask_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
-  is_chat_committed_fn~ : Option[(String, String) -> Result[Bool, String]] = None,
-) -> (Array[String], Array[String], Int) {
-  let completed : Array[String] = []
-  let aborted : Array[String] = []
-  let mut remaining = 0
+) -> HandoffsRecovered {
+  let found = HandoffsRecovered::{ completed: [], aborted: [], went: [], remaining: 0 }
   let dir = handoff_dir(data)
-  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return (completed, aborted, 0) }
+  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return found }
   for name in names {
     if !name.starts_with("out-") || !name.ends_with(".json") { continue }
     let fpath = dir + "/" + name
-    let rec = match handoff_read_json(fpath) { Some(j) => j; None => { let _ = station_sys::unlink(fpath); continue } }
+    let rec = match handoff_record(fpath) {
+      Ok(Some(j)) => j
+      Ok(None) => { let _ = station_sys::unlink(fpath); continue }
+      Err(_) => { found.remaining += 1; continue }
+    }
     let sk = field(rec, "session")
+    let handoff_id = field(rec, "handoffId")
+    // (one that names no session is no one's)
+    if sk == "" { let _ = station_sys::unlink(fpath); continue }
     // P0-A: never touch sessions whose `Start` or `Activate` job is currently active in `connect_pool`.
     let mut skipped = false
     for s in skip_sessions { if s == sk { skipped = true; break } }
     if skipped { continue }
     if field(rec, "kind") == "chat" {
-      let check_fn = match is_chat_committed_fn {
-        Some(f) => f
-        None => fn(k : String, to_id : String) -> Result[Bool, String] { handoff_chat_is_committed_ro(data, k, to_id) }
-      }
-      let r = handoff_recover_chat_out_record(data, fpath, rec, check_fn, ask_fn)
-      if r == 1 { completed.push(sk) } else if r == 2 { aborted.push(sk) } else { remaining = remaining + 1 }
+      let r = handoff_recover_chat_out_record(data, rec, ask_fn)
+      if r == 1 { found.completed.push((sk, handoff_id)) } else if r == 2 { found.aborted.push((sk, handoff_id)) } else { found.remaining += 1 }
       continue
     }
     let threads = values(prop(rec, "threads"))
-    if threads.length() == 0 { let _ = station_sys::unlink(fpath); continue }
+    if threads.length() == 0 { found.aborted.push((sk, handoff_id)); continue }
     let ws = field(rec, "workspace")
     let to_id = field(rec, "to")
     let target_session = field(rec, "targetSession")
-    let handoff_id = field(rec, "handoffId")
     let cid = field(rec, "connect")
     let rec_state = field(rec, "state")
     let on_target : Array[(String, String)] = []
@@ -783,9 +785,15 @@ fn handoff_recover_outgoing_core(
         Err(_) => { read_failed = true; break }
       }
     }
-    if read_failed { remaining = remaining + 1; continue }
+    if read_failed { found.remaining += 1; continue }
     // P2-C: once past commit point (`state == "activating"`), NEVER roll back to already-left S_A; only retry `activate`.
     if (rec_state == "activating" || all_on_target) && target_session != "" {
+      // (what it owes is in its record only once it is retired here)
+      match handoff_read_store(data, fn(db : sql_db::Db) -> Result[Bool, String] { handoff_is_gone(db, sk) }) {
+        Ok(true) => ()
+        Ok(false) => { found.went.push((sk, handoff_id)); continue }
+        Err(_) => { found.remaining += 1; continue }
+      }
       match ask_fn(ws, to_id, base_codec::json_obj([
         ("method", base_codec::json_str(HANDOFF_ACTIVATE)),
         ("workspace", base_codec::json_str(ws)),
@@ -793,12 +801,11 @@ fn handoff_recover_outgoing_core(
         ("session", base_codec::json_str(target_session)),
         ("triggeringMessages", prop(rec, "triggeringMessages")),
       ])) {
-        Ok(_) => { let _ = station_sys::unlink(fpath); completed.push(sk) }
+        Ok(_) => found.completed.push((sk, handoff_id))
         Err(e) if rec_state == "activating" && any_not_target && (e.contains("unknown handoff session") || e.contains("handoff metadata mismatch")) => {
-          let _ = station_sys::unlink(fpath)
-          completed.push(sk)
+          found.completed.push((sk, handoff_id))
         }
-        Err(_) => { remaining = remaining + 1 }
+        Err(_) => { found.remaining += 1 }
       }
     } else if any_not_target {
       // Partial multi-thread switch: CAS-rollback any thread currently owned by `to_id` back to `here` first!
@@ -809,16 +816,16 @@ fn handoff_recover_outgoing_core(
           break
         }
       }
-      if !rollback_ok { remaining = remaining + 1; continue }
+      if !rollback_ok { found.remaining += 1; continue }
       match ask_fn(ws, to_id, handoff_abort_request(ws, handoff_id, target_session)) {
-        Ok(_) => { let _ = station_sys::unlink(fpath); aborted.push(sk) }
-        Err(_) => { remaining = remaining + 1 }
+        Ok(_) => found.aborted.push((sk, handoff_id))
+        Err(_) => { found.remaining += 1 }
       }
     } else {
-      remaining = remaining + 1
+      found.remaining += 1
     }
   }
-  (completed, aborted, remaining)
+  found
 }
 
 /// Checks whether a remote Station connect host advertises `connectRouteCas: true` (P1-1 mixed-version guard).
@@ -886,30 +893,23 @@ fn handoff_read_route_owner_off_actor(
       let rep = plane.ask_cancel_reply(stop, Some(ws), st, read_req, None)
       match rep.result { Ok(ans) => Ok(field(ans.json(), "station")); Err(e) => Err(e) }
     }
-    None => {
-      match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-        Ok(db) => {
-          let _ = db.set_query_only(true)
-          let cur = match db.first(
-            "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
-            [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts)],
-          ) {
-            Ok(Some(r)) => { let s = text_column(r, "station"); if s == "" { here } else { s } }
-            _ => here
-          }
-          db.close()
-          Ok(cur)
-        }
+    None => handoff_read_store(data, fn(db : sql_db::Db) -> Result[String, String] {
+      match db.first(
+        "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+        [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts)],
+      ) {
+        Ok(Some(r)) => { let s = text_column(r, "station"); Ok(if s == "" { here } else { s }) }
+        Ok(None) => Ok(here)
         Err(e) => Err(e.message)
       }
-    }
+    })
   }
 }
 
 /// Off-actor startup/backoff recovery job (Fence 5).
 fn run_handoff_recover_job(job : HandoffRecoverJob) -> Unit {
   let cas_checked : Map[String, Bool] = Map::new()
-  let (completed, aborted, remaining) = handoff_recover_outgoing_core(
+  let found = handoff_recover_outgoing_core(
     job.data,
     job.here,
     job.skip_sessions,
@@ -956,7 +956,7 @@ fn run_handoff_recover_job(job : HandoffRecoverJob) -> Unit {
       match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     },
   )
-  if job.box.send(Request::CrossStationHandoffRecovered(ImmArray::from_array(completed), ImmArray::from_array(aborted), remaining)) { wake() }
+  if job.box.send(Request::CrossStationHandoffRecovered(ImmArray::from_array(found.completed), ImmArray::from_array(found.aborted), ImmArray::from_array(found.went), found.remaining)) { wake() }
 }
 
 /// Off-actor route-truth verifier for `prepared` S_B (Fence 4): verifies ALL threads belong to `here` before activating,
@@ -975,5 +975,5 @@ fn run_handoff_verify_prepared_job(job : HandoffVerifyPreparedJob) -> Unit {
     }
   }
   let (eff_all, eff_none) = if read_failed { (false, false) } else { (all_on_here, none_on_here) }
-  if job.box.send(Request::HandoffPreparedVerified(job.session_key, eff_all, eff_none)) { wake() }
+  if job.box.send(Request::HandoffPreparedVerified(job.session_key, job.handoff_id, eff_all, eff_none)) { wake() }
 }

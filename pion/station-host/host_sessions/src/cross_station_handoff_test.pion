@@ -130,8 +130,7 @@ fn csh_make_job(dir : String, key : String, reason : String, cands : Array[(Stri
     workspace_path: "/data/ws-a",
     origin_link: "https://still.fail/o/ws-1/station-a/" + key,
     origin_message_count: 25L,
-    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 1L, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_1", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
-    triggers: ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_1", ts: "m-25", author: "lin@example.com", text: "go on", attachments: "" }]),
+    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 1L, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_1", title: "Test", auto_title: "", connect: "feishu-1" }]),
     candidates: ImmArray::from_array(cands),
     now_ms: now_ms,
     stop: host_runtime::CancelToken::new(),
@@ -143,6 +142,34 @@ fn csh_make_job(dir : String, key : String, reason : String, cands : Array[(Stri
     pending_reply: None,
     subscription_only: false, refused: "",
   }
+}
+
+/// The record of the hand-over `handoff_id` of session `key` to station-b, its one thread `thread_ts` routed there.
+fn csh_went(key : String, handoff_id : String, target_session : String, thread_ts : String, reason~ : String = "rate_limit") -> base_codec::Json {
+  base_codec::json_obj([
+    ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(key)),
+    ("workspace", base_codec::json_str("ws-1")), ("to", base_codec::json_str("station-b")),
+    ("targetSession", base_codec::json_str(target_session)), ("connect", base_codec::json_str("feishu-1")),
+    ("threads", base_codec::json_arr([base_codec::json_obj([("surface", base_codec::json_str("feishu:feishu-1")), ("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str(thread_ts))])])),
+    ("state", base_codec::json_str("routing")), ("reason", base_codec::json_str(reason)),
+  ])
+}
+
+/// The messages an activation gives, or its record keeps, by their ts.
+fn csh_given(request : base_codec::Json) -> String {
+  let out : Array[String] = []
+  for m in values(prop(request, "triggeringMessages")) { out.push(field(m, "ts")) }
+  out.join(" ")
+}
+
+/// What a recovery found: "completed s-1 h-1; went s-2 h-2; aborted s-3 h-3; 1 left", as far as there is any.
+fn csh_found(found : HandoffsRecovered) -> String {
+  let out : Array[String] = []
+  for kind in [("completed ", found.completed), ("went ", found.went), ("aborted ", found.aborted)] {
+    for one in kind.1 { out.push(kind.0 + one.0 + " " + one.1) }
+  }
+  if found.remaining > 0 { out.push(found.remaining.to_string() + " left") }
+  out.join("; ")
 }
 
 test "cross_station_handoff: Fence 2 connect.route CAS + read + Fence 3 connect.call ownership check" (w : World) {
@@ -302,15 +329,14 @@ test "cross_station_handoff: prepare/idempotency/TOCTOU/prepared silence/TTL swe
   debug_assert(!owner_b.failover.handoff_prepared.contains(sb), "activate must unfreeze S_B")
 
   // Abort must NOT delete an already active session.
-  let ab_active = match handoff_handle_abort(db_b, owner_b, dir_b, "station-a", "ws-1", base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-1")), ("session", base_codec::json_str(sb))])) { Ok(v) => v; Err(e) => panic(e) }
+  let ab_active = match handoff_handle_abort(db_b, owner_b, dir_b, "station-a", "ws-1", base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-1")), ("session", base_codec::json_str(sb))]), now + 20L) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(prop(ab_active, "aborted") is Bool(false), "active session must not be aborted")
 
   // Orphan prepared session is cleaned cleanly via `handoff_cleanup_prepared` after route-truth confirms not here.
   let req2 = with_key(req, "handoffId", base_codec::json_str("ho-orphan"))
   let p_orph = match handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-a", "ws-1", req2, now) { Ok(v) => v; Err(e) => panic(e) }
   let s_orph = field(p_orph, "session")
-  handoff_cleanup_prepared(db_b, owner_b, dir_b, s_orph, "ho-orphan")
-  debug_assert(!owner_b.failover.handoff_prepared.contains(s_orph), "cleanup must remove prepared session")
+  debug_assert(handoff_cleanup_prepared(db_b, owner_b, dir_b, s_orph, "ho-orphan") && !owner_b.failover.handoff_prepared.contains(s_orph), "cleanup must remove prepared session")
 
   // TOCTOU refusal: station with no usable account refuses without writing DB!
   let dir_empty = csh_test_dir("empty-b")
@@ -385,32 +411,29 @@ test "cross_station_handoff: Fence 4 mayHaveRun stops failover to C + Fence 5 cr
   debug_assert(b_aborted, "A must send abort(handoffId) to B")
   debug_assert(!c_prepared, "A must NEVER blindly fail over to C on mayHaveRun")
 
-  // Fence 5: crash recovery resolves out-*.json against route truth!
-  let _ = handoff_write_json(
-    handoff_out_path(dir_a, "s-ok"),
-    base_codec::json_obj([
-      ("handoffId", base_codec::json_str("ho-rec-1")),
-      ("session", base_codec::json_str("s-ok")),
-      ("workspace", base_codec::json_str("ws-1")),
-      ("to", base_codec::json_str("station-b")),
-      ("targetSession", base_codec::json_str("sb-1")),
-      ("connect", base_codec::json_str("feishu-1")),
-      ("threads", base_codec::json_arr([base_codec::json_obj([("surface", base_codec::json_str("feishu:feishu-1")), ("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_ok"))])])),
-      ("triggeringMessages", base_codec::json_arr([])),
-    ]),
-  )
-  let mut activated_on_rec = false
-  let (comp, ab, rem) = handoff_recover_outgoing_core(
-    dir_a, "station-a", ImmArray::from_array([]),
-    fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-b") },
-    fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
-    fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      if field(req, "method") == HANDOFF_ACTIVATE { activated_on_rec = true }
-      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-    },
-  )
-  debug_assert(comp.length() == 1 && comp[0] == "s-ok" && ab.length() == 0 && rem == 0, "recovery must complete when route is on B")
-  debug_assert(activated_on_rec, "recovery must idempotently re-send activate")
+  // Fence 5: crash recovery resolves out-*.json against route truth: the thread is B's, so it went. The session is let go of
+  // here first, what it owes kept in that record, and only then is B asked to go on with it.
+  let rec = csh_went("s-ok", "ho-rec-1", "sb-1", "om_ok")
+  let _ = handoff_write_json(handoff_out_path(dir_a, "s-ok"), rec)
+  debug_assert(db_a.run("INSERT INTO deliveries(thread,n,session) SELECT id,25,'s-ok' FROM threads WHERE thread_ts='om_ok'", []).is_ok(), "a message waits")
+  let asked : Array[base_codec::Json] = []
+  let recover = fn() -> String {
+    csh_found(handoff_recover_outgoing_core(
+      dir_a, "station-a", ImmArray::from_array([]),
+      fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-b") },
+      fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+      fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        asked.push(req)
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      },
+    ))
+  }
+  let first = recover()
+  debug_assert(first == "went s-ok ho-rec-1" && asked.length() == 0, "its session is still here: " + first)
+  debug_assert(handoff_connect_go(db_a, owner_a, "s-ok", rec, now) is Ok(_), "let go of here")
+  let second = recover()
+  debug_assert(second == "completed s-ok ho-rec-1", "recovery must complete when route is on B: " + second)
+  debug_assert(asked.length() == 1 && field(asked[0], "method") == HANDOFF_ACTIVATE && csh_given(asked[0]) == "m-25", "recovery must idempotently re-send activate, with what the session owes")
 
   db_a.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
@@ -599,7 +622,7 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
     ]),
   )
   let mut aborted_on_rec = false
-  let (comp_a, ab_a, rem_a) = handoff_recover_outgoing_core(
+  let found = handoff_recover_outgoing_core(
     dir_a, "station-a", ImmArray::from_array([]),
     fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-a") },
     fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
@@ -608,7 +631,7 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     },
   )
-  debug_assert(comp_a.length() == 0 && ab_a.length() == 1 && rem_a == 0 && aborted_on_rec, "recovery on A must abort B")
+  debug_assert(csh_found(found) == "aborted s-pre ho-rec-a" && aborted_on_rec, "recovery on A must abort B: " + csh_found(found))
 
   // Explicit manual handoff targeting specific station + peer_summary_capacity checks.
   let job_m = CrossStationHandoffJob::{
@@ -718,20 +741,10 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
   }
   let _ = owner.active.remove("s-mem")
 
-  // P0-2: window-period caughtMessages merged without duplicates & A's deliveries marked delivered!
+  // P0-2: the message its turn failed on (m-2) and the one said while it was handed over (m-3) are what it owes.
   let tid = match db.first("SELECT id FROM threads WHERE channel='oc_1' AND thread_ts='om_mem' LIMIT 1", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid") }
   let _ = db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1, 3, 'message', 'm-3', 'person', 'lin@example.com', 'window msg', 1003)", [sql_db::int64_to_json(tid)])
-  let _ = db.run("INSERT INTO deliveries(session, thread, n, delivered_at) VALUES('s-mem', ?1, 3, NULL)", [sql_db::int64_to_json(tid)])
-  let merged = handoff_collect_window_triggers(
-    db,
-    "s-mem",
-    ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 2L }]),
-    ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_mem", ts: "m-2", author: "lin@example.com", text: "msg 2", attachments: "" }]),
-    now + 50L,
-  )
-  debug_assert(merged.length() == 2 && merged[0].ts == "m-2" && merged[1].ts == "m-3", "window message m-3 must be merged without duplicates")
-  let undeliv = match db.first("SELECT COUNT(*) AS c FROM deliveries WHERE session='s-mem' AND delivered_at IS NULL", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
-  debug_assert(undeliv == 0L, "A deliveries must be marked delivered")
+  let _ = db.run("INSERT INTO deliveries(session, thread, n, delivered_at) VALUES('s-mem', ?1, 2, 500), ('s-mem', ?1, 3, NULL)", [sql_db::int64_to_json(tid)])
 
   // P0-3: handle_cross_station_handoff_done on ok closes `turns.ended_at`!
   engine.app.gen().counters.now = 1000.0
@@ -752,15 +765,19 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
       CrossStationHandoffOutcome::{
         deferred:false, resolved_runtime:"", choice: None, token: 77L, key: "s-mem", ws: "ws-1", reason: "rate_limit", ok: true, retain_in_flight: false,
         to: "station-b", to_name: "Station B", target_session: "sb-1", target_link: "https://app.example.test/o/ws-1/station-b/sb-1",
-        handoff_id: "ho-rl-1", error: "",
-        threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 3L }]),
-        triggers: merged,
+        handoff_id: "ho-rl-1", error: "", record_json: base_codec::json_stringify(csh_went("s-mem", "ho-rl-1", "sb-1", "om_mem")),
+        threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", auto_title: "", connect: "feishu-1" }]),
         turn: "turn-rl-1", error_msg: "rate limited", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: false,
       },
     )
   })
   let ended_cnt = match db.first("SELECT COUNT(*) AS c FROM turns WHERE id='turn-rl-1' AND ended_at IS NOT NULL", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
   debug_assert(ended_cnt == 1L, "handed-off turn must have ended_at set in turns table")
+  let kept = match handoff_read_json(handoff_out_path(dir, "s-mem")) { Some(r) => r; None => panic("the record is kept until station-b went on") }
+  debug_assert(csh_given(kept) == "m-2 m-3" && field(kept, "state") == "activating", "each of them once, the one said meanwhile last: " + csh_given(kept))
+  let undeliv = match db.first("SELECT COUNT(*) AS c FROM deliveries WHERE session='s-mem' AND delivered_at IS NULL", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  debug_assert(undeliv == 0L, "A deliveries must be marked delivered")
+  let _ = station_sys::unlink(handoff_out_path(dir, "s-mem"))
 
   // P0-3: pre_turn_exhausted failure sets skip flag and immediately triggers deliver_pending (consuming or leaving no stall)!
   csh_seed_session(db, "s-pre-fb", "feishu-1", "feishu:feishu-1", "oc_1", "om_prefb", 0, 1)
@@ -771,8 +788,8 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
       CrossStationHandoffOutcome::{
         deferred:false, resolved_runtime:"", choice: None, token: 88L, key: "s-pre-fb", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
         to: "", to_name: "", target_session: "", target_link: "",
-        handoff_id: "", error: "no eligible peer",
-        threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+        handoff_id: "", error: "no eligible peer", record_json: "",
+        threads: ImmArray::from_array([]),
         turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
       },
     )
@@ -803,13 +820,13 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
   )
   handoff_load_outgoing_on_start(db, dir, owner)
   debug_assert(owner.failover.handoff_in_flight.contains("s-rec-fail"), "startup must load out-*.json into handoff_in_flight")
-  let (c_fail, a_fail, rem_fail) = handoff_recover_outgoing_core(
+  let failed = handoff_recover_outgoing_core(
     dir, "station-a", ImmArray::from_array([]),
     fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-b") },
     fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
     fn(_ws : String, _to : String, _req : base_codec::Json) -> Result[base_codec::Json, String] { Err("peer temporarily offline") },
   )
-  debug_assert(c_fail.length() == 0 && a_fail.length() == 0 && rem_fail == 1, "failed RPC must not mark recovery complete")
+  debug_assert(csh_found(failed) == "1 left", "failed RPC must not mark recovery complete: " + csh_found(failed))
   debug_assert(handoff_read_json(out_f).is_some(), "failed RPC must preserve out-*.json on disk for retry")
 
   engine.close()

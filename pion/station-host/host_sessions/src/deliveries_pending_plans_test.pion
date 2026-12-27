@@ -143,12 +143,10 @@ test "retention, pending counts and handoff seek only pending input before and a
     (HANDOFF_CHAT_MARK_LETTERS, [base_codec::json_int(5), key]),
     (HANDOFF_CONNECT_MARK_MESSAGES, [base_codec::json_int(5), key]),
     (HANDOFF_CONNECT_MARK_LETTERS, [base_codec::json_int(5), key]),
-    (HANDOFF_RUN_MARK_MESSAGES, [base_codec::json_int(5), key]),
     (HANDOFF_DELETE_MESSAGES, [key]),
     (HANDOFF_DELETE_LETTERS, [key]),
-    (HANDOFF_PERSON_MESSAGES, [key]),
-    (HANDOFF_THREAD_MESSAGES, [key, thread]),
-    (HANDOFF_ASIDE_MESSAGES, [key]),
+    (HANDOFF_CONNECT_WAITING, [key]),
+    (HANDOFF_CONNECT_ASIDE_SINCE, [key, thread, base_codec::json_int(0)]),
     (HANDOFF_DELETE_ASIDE, [key]),
     (station_store::PUT_ASIDE_SQL, [key, base_codec::json_int(-5)]),
     (station_store::ASIDE_SQL, [key]),
@@ -163,6 +161,13 @@ test "retention, pending counts and handoff seek only pending input before and a
       let rows = match station_store::chat_page(db, "deliveries", key) { Ok(r) => r; Err(e) => panic(e.message) }
       debug_assert(rows.length() == 1, "one pending message")
     }))
+    // (the last it was given is looked for from the newest back, none of the rest read)
+    let mut given = ""
+    match db.all("EXPLAIN QUERY PLAN " + HANDOFF_CONNECT_GIVEN, [key]) {
+      Ok(rows) => { for r in rows { given += text_column(r, "detail") + " | " } }
+      Err(e) => panic(e.message)
+    }
+    debug_assert(given.contains("deliveries_taken (session=? AND delivered_at>?)") && !given.contains("B-TREE FOR ORDER BY"), "the last given: " + given)
   }
   db.close()
   clone_rm_rf(dir)

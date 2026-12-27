@@ -69,7 +69,7 @@ test "handoff_aside: a chat moved back brings what is aside still, not what was 
     if how == "called off" {
       let out = lr_stage(w, b, a, 20000L)
       let req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(out.handoff_id)), ("session", base_codec::json_str(LR_KEY))])
-      debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req).is_ok(), "called off")
+      debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req, 21000L).is_ok(), "called off")
       debug_assert(!ha_state(a).contains("aside") && !ha_state(a).contains("waits") && ha_state(b) == "4 aside", how + ": " + ha_state(a) + "; there: " + ha_state(b))
     }
     lr_move(w, b, a, 30000L)

@@ -244,8 +244,8 @@ test "cross_station_handoff_chat: moving_here blocks concurrent writes, and wher
   })
   debug_assert(!outcome.ok, "uncertain prepare must fail")
   debug_assert(asked_b == 0 && !tried_c, "must NOT blindly try station C after mayHaveRun on B")
-  debug_assert(handoff_read_json(handoff_out_path(dir_a, key)).is_some(), "its record says where it may be")
-  debug_assert(handoff_call_off(db_a, owner_a, key) && handoff_read_json(handoff_out_path(dir_a, key)).is_none(), "called off")
+  let rec = match handoff_read_json(handoff_out_path(dir_a, key)) { Some(r) => r; None => panic("its record says where it may be") }
+  debug_assert(handoff_call_off_uncommitted(db_a, owner_a, rec) && handoff_read_json(handoff_out_path(dir_a, key)).is_none(), "called off")
   db_a.close()
 }
 
@@ -320,10 +320,10 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   debug_assert(ws_told == "coming:ws-1", "on its way back still: " + ws_told)
   // (nor does a start that finds that hand-over let go of what it waits by)
   owner_a.waiting.set(key, WaitingTimer::{ due_mono_ms: 30_000L, seconds: 30L })
-  debug_assert(!handoff_finalize_recovered_chat_in_actor(db_a, owner_a, None, "ws-1", key, 35001L) && owner_a.waiting.contains(key), "on its way back: it waits on")
+  debug_assert(handoff_finalize_recovered_chat_in_actor(db_a, owner_a, None, "ws-1", key, 35001L) is Ok(false) && owner_a.waiting.contains(key), "on its way back: it waits on")
   let _ = owner_a.waiting.remove(key)
   let abort_req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-back-1")), ("session", base_codec::json_str(key))])
-  debug_assert(handoff_handle_abort(db_a, owner_a, dir_a, "station-b", "ws-1", abort_req).is_ok(), "bounce-back abort ok")
+  debug_assert(handoff_handle_abort(db_a, owner_a, dir_a, "station-b", "ws-1", abort_req, 35002L).is_ok(), "bounce-back abort ok")
   let ws_restored = match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
   let a_count_after = match db_a.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid_a)]) { Ok(Some(r)) => int_column(r, "c"); _ => 0L }
   debug_assert(ws_restored == "handed:ws-1", "bounce-back abort restored handed:ws-1, got " + ws_restored)
@@ -366,7 +366,7 @@ test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitt
   ]))
   let mut sent_activate = false
   let mut sent_abort = false
-  let (completed, aborted, remaining) = handoff_recover_outgoing_core(
+  let found = handoff_recover_outgoing_core(
     dir_a, "station-a", ImmArray::from_array([]),
     fn(_ws, _cid, _ch, _tts) { Ok("") },
     fn(_ws, _cid, _ch, _tts, _st, _exp) { Ok(()) },
@@ -378,9 +378,8 @@ test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitt
     },
   )
   debug_assert(sent_activate && !sent_abort, "recovery activates the committed, and asks nothing of the other")
-  debug_assert(completed.length() == 1 && completed[0] == "chat:c-committed", "completed list matches")
-  debug_assert(aborted.length() == 1 && aborted[0] == "chat:c-uncommitted" && handoff_read_json(handoff_out_path(dir_a, "chat:c-uncommitted")).is_some(), "left to the actor")
-  debug_assert(remaining == 0, "no remaining out files")
+  debug_assert(csh_found(found) == "completed chat:c-committed h-c; aborted chat:c-uncommitted h-u", csh_found(found))
+  debug_assert(handoff_read_json(handoff_out_path(dir_a, "chat:c-uncommitted")).is_some(), "left to the actor")
   db_a.close()
 }
 
@@ -698,8 +697,8 @@ test "cross_station_handoff_chat: Phase 1 P2 sweep re-arms to future prepared de
   let dir = csh_chat_dir("p2-sweep")
   let db = csh_chat_db(dir)
   let owner = csh_chat_owner(dir)
-  let _ = csh_chat_seed_native(db, dir, "chat:c-future", "ws-1", 1)
-  let _ = csh_chat_seed_native(db, dir, "chat:c-expired", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:c-future", "coming:ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:c-expired", "coming:ws-1", 1)
   // 1. Only future `prepared` session: sweep must re-arm `handoff_sweep_next_mono > 0L` (not leave it 0L!).
   owner.failover.handoff_prepared.set("chat:c-future", true)
   let _ = handoff_write_json(handoff_in_path(dir, "chat:c-future"), base_codec::json_obj([
@@ -837,7 +836,7 @@ test "cross_station_handoff_chat: R1 P1-1 late activate preserves B->C handed_ov
   // P1-2: abort with mismatched handoffId against active `in-*.json` returns Ok({ ok: true, aborted: false }).
   let ab_mis = match handoff_handle_abort(db_b, owner_b, dir_b, "station-a", "ws-1", base_codec::json_obj([
     ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-other-new")), ("session", base_codec::json_str(key)),
-  ])) { Ok(v) => v; Err(e) => panic("P1-2 abort mismatch should not Err: " + e) }
+  ]), 26000L) { Ok(v) => v; Err(e) => panic("P1-2 abort mismatch should not Err: " + e) }
   debug_assert(prop(ab_mis, "aborted") is Bool(false), "P1-2 abort mismatch returns aborted:false")
   db_b.close()
 }
@@ -934,7 +933,7 @@ test "cross_station_handoff_chat: R1 P1-3 byte paging under a peer request head 
   debug_assert(read_n == 12L, "P2-4: reads merge must take MAX(n)=12, got " + read_n.to_string())
   debug_assert(handoff_handle_abort(db_bb, owner_bb, dir_bb, "station-b", "ws-1", base_codec::json_obj([
     ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-bb-r")), ("session", base_codec::json_str(key_bb)),
-  ])).is_ok(), "bb abort ok")
+  ]), 10002L).is_ok(), "bb abort ok")
   let (r_ws, r_title) = match db_bb.first("SELECT ws, title FROM sessions WHERE key=?1", [base_codec::json_str(key_bb)]) { Ok(Some(r)) => (text_column(r, "ws"), text_column(r, "title")); _ => ("", "") }
   let r_del = match db_bb.first("SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [base_codec::json_str(key_bb)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
   debug_assert(r_ws == "handed:ws-1" && r_title == "Orig Title", "P2-4: abort must restore ws & title")
@@ -953,7 +952,7 @@ test "p4c: handoff_chat_cleanup_prepared uses indexed letter_deliveries, pins, a
   let owner = csh_chat_owner(dir)
   let key_a = "chat:c-p4c-a"
   let key_b = "chat:c-p4c-b"
-  let tid_a = csh_chat_seed_native(db, dir, key_a, "ws-1", 2)
+  let tid_a = csh_chat_seed_native(db, dir, key_a, "coming:ws-1", 2)
   let tid_b = csh_chat_seed_native(db, dir, key_b, "ws-1", 1)
   let seed = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     // >= 512 rows in letter_deliveries, pins, reads, hidden_chats, shown_chats, muted_chats, thread_mentions, kept_chats, dismissed.
@@ -1003,7 +1002,7 @@ test "p4c: handoff_chat_cleanup_prepared uses indexed letter_deliveries, pins, a
     ("thread", sql_db::int64_to_json(tid_a)),
     ("wasHanded", base_codec::json_bool(false)),
   ])
-  handoff_chat_cleanup_prepared(db, owner, dir, key_a, meta)
+  debug_assert(handoff_chat_cleanup_prepared(db, owner, dir, key_a, meta), "let go of")
   db.set_query_observer(None)
   debug_assert(bad_sqls.length() == 0, "handoff cleanup must never run full-table-scan DELETE: " + bad_sqls.join("; "))
 

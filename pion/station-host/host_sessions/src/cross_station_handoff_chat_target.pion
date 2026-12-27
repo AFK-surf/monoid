@@ -4,7 +4,6 @@
 import "base_codec"
 import "jscase"
 import "sql_db"
-import "station_jobs"
 import "station_store"
 import "station_sys"
 
@@ -14,9 +13,6 @@ let HANDOFF_HAS_LETTER : String = "SELECT 1 FROM letter_deliveries INDEXED BY le
 // was marked told as the chat left, and nobody was told it since.
 let HANDOFF_PUT_MESSAGE : String = "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4) ON CONFLICT(thread,n,session) DO UPDATE SET delivered_at=excluded.delivered_at WHERE excluded.delivered_at IS NULL OR excluded.delivered_at<0"
 let HANDOFF_PUT_LETTER : String = "INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4) ON CONFLICT(thread,n,session) DO UPDATE SET delivered_at=NULL WHERE excluded.delivered_at IS NULL"
-let HANDOFF_DELETE_MESSAGES : String = "DELETE FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL"
-let HANDOFF_DELETE_LETTERS : String = "DELETE FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL"
-let HANDOFF_DELETE_ASIDE : String = "DELETE FROM deliveries WHERE session=?1 AND delivered_at<0"
 
 fn handoff_json_opt_val(obj : base_codec::Json, key : String) -> base_codec::Json {
   match base_codec::json_get(obj, key) { Some(v) => v; None => base_codec::json_null() }
@@ -189,26 +185,9 @@ fn handoff_handle_chat_prepare(
   if !(prop(request, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)) {
     return Err("refused: origin station does not support " + HANDOFF_CHAT_OPENED_FLAG)
   }
-  // Idempotent retry check.
-  match handoff_read_json(handoff_id_path(data, handoff_id)) {
-    Some(idx) if field(idx, "session") == session_key => {
-      let existing_tid = handoff_json_i64(idx, "thread", 0L)
-      if existing_tid > 0L {
-        match db.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
-          Ok(Some(_)) => {
-            return Ok(base_codec::json_obj([
-              ("ok", base_codec::json_bool(true)),
-              ("session", base_codec::json_str(session_key)),
-              ("thread", sql_db::int64_to_json(existing_tid)),
-              ("link", base_codec::json_str(field(idx, "link"))),
-            ]))
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
+  // (one called off is no one's: a word of it that comes late stages nothing)
+  if handoff_is_abandoned(data, handoff_id)? { return Err("refused: the handoff was called off") }
+  let before = handoff_record(handoff_in_path(data, session_key))?
   // Conflict check + bounce-back (`handed:<ws>`) detection.
   let mut was_handed = false
   let mut prev_session = base_codec::json_null()
@@ -237,7 +216,7 @@ fn handoff_handle_chat_prepare(
           ("afresh", sql_db::row_val(existing, "afresh")),
         ])
       } else if ex_ws == "coming:" + ws {
-        match handoff_read_json(handoff_in_path(data, session_key)) {
+        match before {
           Some(m) if field(m, "handoffId") == handoff_id => {
             let tid = handoff_json_i64(m, "thread", 0L)
             let link = handoff_session_link(cloud, ws, here, session_key)
@@ -248,8 +227,9 @@ fn handoff_handle_chat_prepare(
               ("link", base_codec::json_str(link)),
             ]))
           }
-          _ if handoff_makes_way(db, owner, data, session_key, peer, request) => {
-            return handoff_handle_chat_prepare(w_opt, db, owner, data, cloud, here, here_name, peer, ws, request, now_ms)
+          // (its origin alone knows whether that one is over: it is told which, calls it off by name and asks again)
+          Some(m) if field(m, "state") == "prepared" && field(m, "handoffId") != "" && field(prop(m, "origin"), "station") == peer => {
+            return Ok(base_codec::json_obj([("staged", prop(m, "handoffId"))]))
           }
           _ => return Err("session is already staging in another handoff")
         }
@@ -341,6 +321,7 @@ fn handoff_handle_chat_prepare(
     )
   }
   let coming_ws = "coming:" + ws
+  let link = handoff_session_link(cloud, ws, here, session_key)
   let mut tid_out = 0L
   let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     if was_handed {
@@ -438,61 +419,63 @@ fn handoff_handle_chat_prepare(
       "INSERT OR REPLACE INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL)",
       [sql_db::int64_to_json(tid_out), base_codec::json_str(session_key), base_codec::json_str(eff_conn), sql_db::int64_to_json(created_at)],
     ) {
-      Ok(_) => Ok(())
-      Err(e) => Err(e.message)
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
     }
+    let in_meta = base_codec::json_obj([
+      ("kind", base_codec::json_str("chat")),
+      ("handoffId", base_codec::json_str(handoff_id)),
+      ("session", base_codec::json_str(session_key)),
+      ("thread", sql_db::int64_to_json(tid_out)),
+      ("workspace", base_codec::json_str(ws)),
+      ("state", base_codec::json_str("prepared")),
+      ("activatedByOrigin", base_codec::json_bool(false)),
+      ("wasHanded", base_codec::json_bool(was_handed)),
+      ("here", base_codec::json_str(here)),
+      ("link", base_codec::json_str(link)),
+      ("prevSession", prev_session),
+      ("lastPage", base_codec::json_str("")),
+      ("receivedAt", sql_db::int64_to_json(now_ms)),
+      ("expiresAt", sql_db::int64_to_json(now_ms + HANDOFF_PREPARED_TTL_MS)),
+      ("reason", base_codec::json_str(reason)),
+      ("resumeUnanswered", base_codec::json_bool(prop(request, "resumeUnanswered") is Bool(true))),
+      ("note", base_codec::json_str(note)),
+      ("origin", base_codec::json_obj([
+        ("station", base_codec::json_str(peer)),
+        ("stationName", base_codec::json_str(origin_name)),
+        ("session", base_codec::json_str(session_key)),
+        ("link", base_codec::json_str(origin_link)),
+        ("workspace", base_codec::json_str(ws)),
+      ])),
+      ("workspaceAnchor", base_codec::json_obj([
+        ("station", base_codec::json_str(anchor_station)),
+        ("stationName", base_codec::json_str(anchor_name)),
+        ("path", base_codec::json_str(anchor_path)),
+      ])),
+      ("chain", base_codec::json_arr(chain)),
+      ("originMessageCount", sql_db::int64_to_json(origin_msg_count)),
+      (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
+    ])
+    handoff_keep_staged(
+      data, session_key, handoff_id,
+      if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta },
+      base_codec::json_obj([
+        ("handoffId", base_codec::json_str(handoff_id)),
+        ("session", base_codec::json_str(session_key)),
+        ("thread", sql_db::int64_to_json(tid_out)),
+        ("link", base_codec::json_str(link)),
+        ("createdAt", sql_db::int64_to_json(now_ms)),
+      ]),
+    )
   }, fn(e : sql_db::SqlError) -> String { e.message })
-  write_res?
+  match write_res {
+    Ok(_) => ()
+    Err(e) => { handoff_unkeep_staged(data, session_key, handoff_id, before); return Err(e) }
+  }
   enqueue_usage_maintenance()
-
   owner.failover.handoff_prepared.set(session_key, true)
   handoff_arm_prepared_sweep(owner, owner.mono_ms() + HANDOFF_PREPARED_TTL_MS)
-  let link = handoff_session_link(cloud, ws, here, session_key)
-  let in_meta = base_codec::json_obj([
-    ("kind", base_codec::json_str("chat")),
-    ("handoffId", base_codec::json_str(handoff_id)),
-    ("session", base_codec::json_str(session_key)),
-    ("thread", sql_db::int64_to_json(tid_out)),
-    ("workspace", base_codec::json_str(ws)),
-    ("state", base_codec::json_str("prepared")),
-    ("activatedByOrigin", base_codec::json_bool(false)),
-    ("wasHanded", base_codec::json_bool(was_handed)),
-    ("here", base_codec::json_str(here)),
-    ("link", base_codec::json_str(link)),
-    ("prevSession", prev_session),
-    ("lastPage", base_codec::json_str("")),
-    ("receivedAt", sql_db::int64_to_json(now_ms)),
-    ("expiresAt", sql_db::int64_to_json(now_ms + HANDOFF_PREPARED_TTL_MS)),
-    ("reason", base_codec::json_str(reason)),
-    ("resumeUnanswered", base_codec::json_bool(prop(request, "resumeUnanswered") is Bool(true))),
-    ("note", base_codec::json_str(note)),
-    ("origin", base_codec::json_obj([
-      ("station", base_codec::json_str(peer)),
-      ("stationName", base_codec::json_str(origin_name)),
-      ("session", base_codec::json_str(session_key)),
-      ("link", base_codec::json_str(origin_link)),
-      ("workspace", base_codec::json_str(ws)),
-    ])),
-    ("workspaceAnchor", base_codec::json_obj([
-      ("station", base_codec::json_str(anchor_station)),
-      ("stationName", base_codec::json_str(anchor_name)),
-      ("path", base_codec::json_str(anchor_path)),
-    ])),
-    ("chain", base_codec::json_arr(chain)),
-    ("originMessageCount", sql_db::int64_to_json(origin_msg_count)),
-    (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
-    (HANDOFF_STARTED, sql_db::int64_to_json(handoff_json_i64(request, HANDOFF_STARTED, 0L))),
-  ])
   refused_keep(owner, session_key, refused, now_ms)
-  let in_meta = if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta }
-  let _ = handoff_write_json(handoff_in_path(data, session_key), in_meta)
-  let _ = handoff_write_json(handoff_id_path(data, handoff_id), base_codec::json_obj([
-    ("handoffId", base_codec::json_str(handoff_id)),
-    ("session", base_codec::json_str(session_key)),
-    ("thread", sql_db::int64_to_json(tid_out)),
-    ("link", base_codec::json_str(link)),
-    ("createdAt", sql_db::int64_to_json(now_ms)),
-  ]))
   Ok(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
     ("session", base_codec::json_str(session_key)),
@@ -517,7 +500,7 @@ fn handoff_handle_chat_rows(
   let handoff_id = field(request, "handoffId").trim()
   let session_key = field(request, "session").trim()
   if session_key == "" || handoff_id == "" { return Err("invalid handoff rows request") }
-  let meta = match handoff_read_json(handoff_in_path(data, session_key)) {
+  let meta = match handoff_record(handoff_in_path(data, session_key))? {
     Some(m) => m
     None => return Err("unknown handoff session")
   }
@@ -560,7 +543,8 @@ fn handoff_handle_chat_rows(
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
-/// Shared DB activation helper for both origin `session.handoff.chat.activate` and orphan self-activation.
+/// Shared DB activation helper for both origin `session.handoff.chat.activate` and orphan self-activation: of the chat
+/// staged here alone (`coming:<ws>`). One live here already, or handed on since, stays as it is.
 fn handoff_chat_activate_db(
   db : sql_db::Db,
   session_key : String,
@@ -582,16 +566,15 @@ fn handoff_chat_activate_db(
   if ws_dir != "" { let _ = station_sys::mkdir_p(ws_dir) }
   let mut cleared_moved = false
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    if handoff_ws_of(t, session_key)? != Some("coming:" + ws) { return Ok(()) }
     for r in delta_entries { handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, r)? }
     for r in delta_deliveries { handoff_chat_insert_row_in_tx(t, "deliveries", tid, session_key, r)? }
     for r in delta_letters { handoff_chat_insert_row_in_tx(t, "letters", tid, session_key, r)? }
     for r in delta_letter_deliveries { handoff_chat_insert_row_in_tx(t, "letter_deliveries", tid, session_key, r)? }
-    let _ = t.run_opened_view_session(
-      "UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",
-      [ws_col, base_codec::json_str(session_key), base_codec::json_str("coming:" + ws)],
-      session_key,
-      false,
-    )
+    match t.run_opened_view_session("UPDATE sessions SET ws=?1 WHERE key=?2", [ws_col, base_codec::json_str(session_key)], session_key, false) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
     match t.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(session_key)]) {
       Ok(n) => { if n > 0 { cleared_moved = true } }
       Err(e) => return Err(e.message)
@@ -682,8 +665,9 @@ fn handoff_chat_activate_db(
   Ok(cleared_moved)
 }
 
-/// Target-side Fence 3 activation (`session.handoff.chat.activate`): idempotent via `activatedByOrigin`;
-/// P1-1: never clobbers B->C re-handoff (`handed_over`) or resets `moved_notes` on late activate after self-activation.
+/// Target-side Fence 3 activation (`session.handoff.chat.activate`): idempotent via `activatedByOrigin`. The chat's own row
+/// says what is left to do, whatever its record says (that is written after it): one handed on since is no longer this
+/// one's (P1-1), and one live here already takes only what its origin still had to say, its `moved_notes` as they are.
 fn handoff_handle_chat_activate(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -698,7 +682,7 @@ fn handoff_handle_chat_activate(
   let handoff_id = field(request, "handoffId").trim()
   let session_key = field(request, "session").trim()
   if session_key == "" { return Err("unknown handoff session") }
-  let meta = match handoff_read_json(handoff_in_path(data, session_key)) {
+  let meta = match handoff_record(handoff_in_path(data, session_key))? {
     Some(m) => m
     None => return Err("handoff metadata mismatch")
   }
@@ -717,27 +701,22 @@ fn handoff_handle_chat_activate(
     ])
   }
   if prop(meta, "activatedByOrigin") is Bool(true) {
-    let _ = owner.failover.handoff_prepared.remove(session_key)
+    handoff_settle_prepared(owner, session_key)
     return Ok(ok_reply(false, false))
   }
-  let b_already_handed = match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
-    Ok(Some(r)) => text_column(r, "ws") == "handed:" + ws
-    _ => false
-  } || match db.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(session_key)]) {
-    Ok(Some(_)) => true
-    _ => false
-  }
-  if b_already_handed && field(meta, "state") == "active" {
-    let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "activatedByOrigin", base_codec::json_bool(true)))
-    let _ = owner.failover.handoff_prepared.remove(session_key)
-    let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
+  let settled = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true))
+  let row_ws = match handoff_ws_of(db, session_key)? { Some(at) => at; None => return Err("unknown handoff session") }
+  let staged = row_ws == "coming:" + ws
+  if !staged && handoff_ws_is_inactive(row_ws) {
+    let _ = handoff_write_json(handoff_in_path(data, session_key), settled)
+    handoff_settle_prepared(owner, session_key)
     return Ok(ok_reply(false, false))
   }
   let delta_entries = values(prop(request, "deltaEntries"))
   let delta_deliveries = values(prop(request, "deltaDeliveries"))
   let delta_letters = values(prop(request, "deltaLetters"))
   let delta_letter_deliveries = values(prop(request, "deltaLetterDeliveries"))
-  if field(meta, "state") == "active" {
+  if !staged {
     // P1-1: already self-activated; only insert delta rows, never touch `sessions.ws`, `handed_over`, or `moved_notes`!
     let mut added_deliveries = 0
     let tx_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
@@ -768,16 +747,13 @@ fn handoff_handle_chat_activate(
       Ok(())
     }, fn(e : sql_db::SqlError) -> String { e.message })
     tx_res?
-    let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "activatedByOrigin", base_codec::json_bool(true)))
-    let _ = owner.failover.handoff_prepared.remove(session_key)
-    let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
+    let _ = handoff_write_json(handoff_in_path(data, session_key), settled)
+    handoff_settle_prepared(owner, session_key)
     return Ok(ok_reply(added_deliveries > 0, false))
   }
   let cleared_moved = handoff_chat_activate_db(db, session_key, tid, ws, meta, delta_entries, delta_deliveries, delta_letters~, delta_letter_deliveries~)?
-  let updated = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true))
-  let _ = handoff_write_json(handoff_in_path(data, session_key), updated)
-  let _ = owner.failover.handoff_prepared.remove(session_key)
-  let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
+  let _ = handoff_write_json(handoff_in_path(data, session_key), settled)
+  handoff_settle_prepared(owner, session_key)
   Ok(ok_reply(true, cleared_moved))
 }
 
@@ -798,11 +774,7 @@ fn handoff_chat_self_activate(
   let tid = handoff_json_i64(meta, "thread", 0L)
   let cleared_moved = handoff_chat_activate_db(db, session_key, tid, ws, meta, [], [])?
   let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "state", base_codec::json_str("active")))
-  let _ = owner.failover.handoff_prepared.remove(session_key)
-  if owner.failover.handoff_prepared.length() == 0 {
-    owner.failover.handoff_sweep_next_mono = 0L
-    owner.failover.handoff_sweep_backoff_ms = 0L
-  }
+  handoff_settle_prepared(owner, session_key)
   match remoting {
     Some(r) => {
       settle_moved_cards(db, r.system_cards(r.passwords, r.vault_door()), session_key, owner.wall_ms(w))
@@ -826,130 +798,6 @@ fn handoff_chat_self_activate(
   Ok(())
 }
 
-let HANDOFF_ROW_OWES_NONE : String = "NOT EXISTS (SELECT 1 FROM opener_owed w WHERE w.parent=opened_chats.parent AND w.child=opened_chats.child AND w.stage='owed')"
-
-/// Cleans up an unactivated native chat `prepared` staging on B; if `wasHanded == true` (bounce-back), restores `handed:<ws>`!
-fn handoff_chat_cleanup_prepared(
-  db : sql_db::Db,
-  owner : TurnOwner,
-  data : String,
-  session_key : String,
-  meta : base_codec::Json,
-) -> Unit {
-  let _ = owner.failover.handoff_prepared.remove(session_key)
-  let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
-  let _ = owner.failover.handoff_refused.remove(session_key)
-  let handoff_id = field(meta, "handoffId")
-  let ws = field(meta, "workspace")
-  let k = base_codec::json_str(session_key)
-  if prop(meta, "wasHanded") is Bool(true) {
-    let prev = prop(meta, "prevSession")
-    let prev_ws = { let s = field(prev, "ws"); if s != "" { s } else { "handed:" + ws } }
-    let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
-      let prev_rt = field(prev, "runtime")
-      let prev_prof = field(prev, "profile")
-      if prev_rt != "" && prev_prof != "" {
-        let prev_list = match handoff_kept_list(t, session_key, prev) { Ok(v) => v; Err(e) => return Err(e.message) }
-        let prev_fast = match base_codec::json_get(prev, "fast") { Some(Num(n, _)) => Some(n != 0.0); _ => None }
-        let prev_ctx = match base_codec::json_get(prev, "context") { Some(Num(n, _)) => Some(n.to_int()); _ => None }
-        let _ = station_store::set_session_runtime(
-          t, session_key, prev_rt, prev_prof, handoff_was_pinned(prev), optional(field(prev, "model")),
-          optional(field(prev, "effort")), prev_fast, prev_ctx, profiles=prev_list, allow_pinned=true,
-        )
-      }
-      let _ = t.run_opened_view_session(
-        "UPDATE sessions SET ws=?1, came_from=?2, archived_at=?3, title=?4, model=?5, effort=?6, speed=?7, tui=?8, context=?9 WHERE key=?10",
-        [
-          base_codec::json_str(prev_ws),
-          handoff_json_opt_val(prev, "came_from"),
-          handoff_json_opt_val(prev, "archived_at"),
-          handoff_json_opt_val(prev, "title"),
-          handoff_json_opt_val(prev, "model"),
-          handoff_json_opt_val(prev, "effort"),
-          handoff_json_opt_val(prev, "speed"),
-          handoff_json_opt_val(prev, "tui"),
-          handoff_json_opt_val(prev, "context"),
-          k,
-        ],
-        session_key,
-        true,
-      )
-      // (the session it had here, taken away as it was staged: a record from before does not say it)
-      if base_codec::json_get(prev, "runtime_session_id").is_some() {
-        let _ = t.run(
-          "UPDATE sessions SET runtime_session_id=?1, afresh=?2 WHERE key=?3",
-          [handoff_json_opt_val(prev, "runtime_session_id"), handoff_json_opt_val(prev, "afresh"), k],
-        )
-      }
-      let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
-      let _ = t.run(HANDOFF_DELETE_MESSAGES, [k])
-      let _ = t.run(HANDOFF_DELETE_LETTERS, [k])
-      let _ = t.run(HANDOFF_DELETE_ASIDE, [k])
-      Ok(())
-    }, fn(e : sql_db::SqlError) -> String { e.message })
-    if cleanup.is_ok() { host_upkeep::invalidate_archive_watermark(); enqueue_usage_maintenance() }
-    let _ = station_sys::unlink(handoff_in_path(data, session_key))
-    if handoff_id != "" { let _ = station_sys::unlink(handoff_id_path(data, handoff_id)) }
-    return
-  }
-  let _ = station_store::ensure_opener_owed(db)
-  let origin = field(prop(meta, "origin"), "station")
-  let tid = handoff_json_i64(meta, "thread", 0L)
-  let ws_dir = match db.first("SELECT workspace FROM sessions WHERE key=?1", [k]) {
-    Ok(Some(r)) => text_column(r, "workspace")
-    _ => ""
-  }
-  let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
-    let cleanup_threads : Array[Int64] = []
-    if tid > 0L { cleanup_threads.push(tid) }
-    match t.all("SELECT thread FROM thread_sessions WHERE session=?1", [k]) {
-      Ok(rows) => {
-        for r in rows {
-          let mtid = int_column(r, "thread")
-          if mtid > 0L && !cleanup_threads.contains(mtid) { cleanup_threads.push(mtid) }
-        }
-      }
-      Err(_) => ()
-    }
-    let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
-    let _ = t.run("DELETE FROM deliveries WHERE session=?1", [k])
-    let _ = station_store::delete_session_letter_deliveries_in_tx(t, k, cleanup_threads)
-    let _ = station_store::delete_session_pins_in_tx(t, k)
-    // (what was staged of it alone: nothing here named it before it came)
-    let _ = t.run("DELETE FROM session_creators WHERE session_key=?1", [k])
-    // (but for those that say where a leader still owed something here is: this station had the chat or the leader before,
-    // and tells it there. The leader given up is where it came from.)
-    let _ = t.run_opened_view_child("DELETE FROM opened_chats WHERE child_station='' AND child=?1 AND (parent_station='' OR " + HANDOFF_ROW_OWES_NONE + ")", [k], session_key, true)
-    if origin != "" { let _ = t.run("UPDATE opened_chats SET parent_station=?2 WHERE parent_station='' AND parent=?1 AND NOT " + HANDOFF_ROW_OWES_NONE, [k, base_codec::json_str(origin)]) }
-    let _ = t.run_opened_view_parent("DELETE FROM opened_chats WHERE parent_station='' AND parent=?1", [k], session_key, true)
-    let _ = t.run("DELETE FROM thread_sessions WHERE session=?1", [k])
-    let _ = t.run("DELETE FROM session_stations WHERE session=?1", [k])
-    let _ = t.run_opened_view_session("DELETE FROM sessions WHERE key=?1", [k], session_key, true)
-    if tid > 0L {
-      let tid_j = sql_db::int64_to_json(tid)
-      let still_used = match t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 LIMIT 1", [tid_j]) {
-        Ok(Some(_)) => true
-        _ => false
-      }
-      if !still_used {
-        for tbl in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes"] {
-          let _ = t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j])
-        }
-        let _ = station_store::delete_thread_viewer_marks_in_tx(t, tid_j)
-        let _ = t.run_outflow_thread("DELETE FROM threads WHERE id=?1", [tid_j], tid)
-      }
-    }
-    Ok(())
-  }, fn(e : sql_db::SqlError) -> String { e.message })
-  if cleanup.is_ok() { enqueue_usage_maintenance() }
-  let _ = station_sys::unlink(handoff_in_path(data, session_key))
-  if handoff_id != "" { let _ = station_sys::unlink(handoff_id_path(data, handoff_id)) }
-  if ws_dir != "" {
-    let is_empty = match station_sys::read_dir(ws_dir) { Some(xs) => xs.length() == 0; None => false }
-    if is_empty { let _ = (station_jobs::sys_fs().remove_dir_all)(ws_dir) }
-  }
-}
-
 /// Off-actor verification of expired native chat `prepared` S_B against origin A (`session.handoff.chat.status`).
 fn run_handoff_verify_prepared_chat_job(job : HandoffVerifyPreparedChatJob) -> Unit {
   let req = base_codec::json_obj([
@@ -966,5 +814,5 @@ fn run_handoff_verify_prepared_chat_job(job : HandoffVerifyPreparedChatJob) -> U
     }
     Err(_) => (false, false)
   }
-  if job.box.send(Request::HandoffPreparedVerified(job.session_key, all_on_here, none_on_here)) { wake() }
+  if job.box.send(Request::HandoffPreparedVerified(job.session_key, job.handoff_id, all_on_here, none_on_here)) { wake() }
 }

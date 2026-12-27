@@ -469,7 +469,7 @@ test "handoff_bugs: Bug 4 handoff_outcome_log_err sanitizes and truncates, and a
       reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
       to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
       error: "connect host station-b\ndescribe failed for lin@example.com",
-      threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+      threads: ImmArray::from_array([]), record_json: "",
       turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
     })
   })
