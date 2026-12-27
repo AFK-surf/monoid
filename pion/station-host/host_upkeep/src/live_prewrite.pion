@@ -413,7 +413,7 @@ fn live_prewrite_pass(
       snap.release_caches()
       Err(S3_STOPPED)
     }
-    Err(e) if adopt_precheck_err.is_some() => {
+    Err(e) if adopt_precheck_err.is_some() && !live_is_stale_read_error(e) => {
       live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
       snap.release_caches()
       Err(e)
