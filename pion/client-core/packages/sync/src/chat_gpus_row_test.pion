@@ -49,6 +49,11 @@ test "chat_gpus_row: write-through, single and batch hits do not visit any slot"
     let row = cgr_row(db, st).unwrap_or("")
     cgk_must(if i == 3 { row.contains("vm-last") && !row.contains("vm-first") } else { row == "{}" }, "writer " + st)
   }
+  let v1 = "{\"p\":{\"id\":\"p\",\"email\":\"u@example.com\",\"name\":\"Pool\",\"quota\":{\"checkedAt\":10,\"machines\":[{\"id\":\"vm-last\",\"pool\":{\"chat\":{\"session\":\"s1\"}}}]}}}"
+  cgk_must(cgr_row(db, "ws/s3") == Some(v1), "chat_gpus_row version 1")
+  cgr_write(db, "ws/empty", [], true)
+  cgk_must(cgr_row(db, "ws/empty") == Some("{}") && pcb_ok(store::station_chat_gpus_source(db, "ws/empty")) == (Some("{}"), true), "empty profiles")
+  addrs.push("ws/empty")
   cgr_write(db, "ws/whole", [plain, pool], false)
   cgk_must(cgr_row(db, "ws/whole").unwrap_or("").contains("vm-first"), "whole last duplicate wins")
   addrs.push("ws/whole")
@@ -154,6 +159,8 @@ test "chat_gpus_row: direct SQL mutations invalidate both sources and malformed 
   let _ = core.chat_gpus_kept.fills.flush_turn(db)
   cgk_must(pcs_int(core, "SELECT count(*) FROM chat_gpus_row") == 3, "all three filled")
   cgr_compare(db, addresses, "duplicate keys, escaped name")
+  mt_run(db, "UPDATE station_part_profiles SET profiled=json_set(profiled, '$.mesh.reached', 1) WHERE address='w/slim'")
+  cgk_must(cgr_row(db, st) == one.0 && pcb_ok(store::station_chat_gpus_source(db, st)) == one, "mesh change keeps the projection")
   for stmt in [
     "UPDATE station_profile SET json='{' WHERE address='w/slim' AND ord=0",
     "DELETE FROM station_profile WHERE address='w/slim' AND ord=1",
@@ -167,8 +174,10 @@ test "chat_gpus_row: direct SQL mutations invalidate both sources and malformed 
   ] {
     let _ = pcb_ok(db.exec("BEGIN"))
     mt_run(db, stmt)
-    if !stmt.starts_with("UPDATE station SET") { cgk_must(cgr_row(db, st).is_none(), "trigger missed " + stmt) }
-    // Changing made alone can leave a kept row. It must not cover a part the old reader would reject.
+    // The reader checks made and profiles_rev even if the projection remains.
+    if stmt.starts_with("UPDATE station SET") || stmt.contains("SET profiles_rev") {
+      cgk_must(cgr_row(db, st) == one.0, "read guard " + stmt)
+    } else { cgk_must(cgr_row(db, st).is_none(), "trigger missed " + stmt) }
     let result = pcb_ok(store::station_chat_gpus_batch(db, addresses, fills~))
     cgk_must(!result.get(st).unwrap_or((None, true)).1, "fallback " + stmt)
     cgr_compare(db, addresses, stmt)

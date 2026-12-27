@@ -276,6 +276,7 @@ fn chat_gpus_slim_checked(t : String, addr : String, machines : String) -> Strin
 
 /// Project one profile object to the five fields `chatGpus` reads (`id`, `email`, `name`, `quota.checkedAt`,
 /// `quota.machines`); non-objects or profiles without non-empty `quota.machines` project to `{}`.
+/// If this format changes, bump the version of `chat_gpus_row` in `kept_rows.pion`.
 fn project_chat_gpus_profile_value(v : base_codec::Json) -> base_codec::Json {
   match v {
     base_codec::Json::Obj(fields) => match base_codec::json_obj_get(fields, "quota") {
