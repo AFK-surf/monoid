@@ -689,10 +689,21 @@ test "folders: archiving takes the last model slot without moving a long title o
     })
     t.run_for(ui::move_most_ms)
     let (x, y, _, h) = t.get(.Link, label=title).rect
-    let words = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(v) { v.5 > 0.5 && v.2 >= y - 0.5 && v.2 + v.4 <= y + h + 0.5 }), fn(v) { (v.0, v.1, v.3) }) }
+    let words_raw = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(v) { v.5 > 0.5 && v.2 >= y - 0.5 && v.2 + v.4 <= y + h + 0.5 }), fn(v) { (v.0, v.1, v.3) }) }
+    let before = words_raw()
+    let initial_title_w = match collections::arr_find_first(before, fn(v) { v.0 == title }) {
+      Some(v) => v.2
+      Option::None => panic("missing initial title word")
+    }
+    let words = fn() {
+      let tip_open = t.query(.Tooltip, label=title) is Some(_)
+      collections::arr_map(collections::arr_filter(t.words(), fn(v) {
+        let is_tip = tip_open && v.0 == title && v.3 > initial_title_w + 0.5
+        !is_tip && v.5 > 0.5 && v.2 >= y - 0.5 && v.2 + v.4 <= y + h + 0.5
+      }), fn(v) { (v.0, v.1, v.3) })
+    }
     let describe = fn() { collections::arr_map(words(), fn(v) { "\{v.0} @\{v.1} w\{v.2}" }).join("|") }
     let initial = describe()
-    let before = words()
     if !collections::arr_iter(before).any(fn(v) { v.0.starts_with("设计") }) || before.length() < 2 { panic("missing title or participants") }
     t.move_to(x + 50.0, y + h / 2.0)
     t.run_for(ui::move_most_ms)

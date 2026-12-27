@@ -238,7 +238,7 @@ fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
       }
     })
     |> ignore
-    holder.show(fn() { open.get() }, leave=motion::pop_out_ms, fn(t) {
+    holder.show(fn() { open.get() }, leave=if in_place { 0.0 } else { motion::pop_out_ms }, fn(t) {
       t.over(.Is(true), loc="src/controls/tip_node.mbt:183:7-183:23@ui") |> ignore
       headless::tooltip_bubble(t, label, fn(b) {
         tip_look_node(b, anchor, side, label, shortcut, fade, glide, gap, at_pointer, owner, in_place, in_place_fits, text_style, optical_ink, loc="src/controls/tip_node.mbt:185:9-185:96@ui")
@@ -278,18 +278,26 @@ fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
         }
         transient_tip_register(tip_id.v, anchor, fn() { (close_tip.v)() })
       }
-      match taken {
-        // (in whole at once, its ground going from where the other's was to its own place, its words with it)
-        // (in whole at once, its ground going from where the other's was to its own place, its words with it)
-        Some(_) => fade.put(1.0)
-        // (in, as kit's tip_in: from where it is at this moment, eased out)
-        // (in, as kit's tip_in: from where it is at this moment, eased out)
-        Option::None => fade.go(anchor, 1.0, at, tip_in_ms, ui::Ease::Out)
+      if in_place {
+        fade.put(1.0)
+      } else {
+        match taken {
+          // (in whole at once, its ground going from where the other's was to its own place, its words with it)
+          // (in whole at once, its ground going from where the other's was to its own place, its words with it)
+          Some(_) => fade.put(1.0)
+          // (in, as kit's tip_in: from where it is at this moment, eased out)
+          // (in, as kit's tip_in: from where it is at this moment, eased out)
+          Option::None => fade.go(anchor, 1.0, at, tip_in_ms, ui::Ease::Out)
+        }
       }
     } else {
       transient_tip_release(tip_id.v)
       // (out, as pop_out: from where it is at this moment, eased to leave, over as long as it is kept going)
-      fade.go(anchor, 0.0, at, motion::pop_out_ms, .Leave)
+      if in_place {
+        fade.put(0.0)
+      } else {
+        fade.go(anchor, 0.0, at, motion::pop_out_ms, .Leave)
+      }
       tips.went_at = at
       glide.left(at)
     }
@@ -648,8 +656,8 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
   }
   surface
   // (its ground in first, its words after, as kit's tip_in and pop_out have them (ground_first): the ground the first
-  // half of the way in, the words the second; going, the other way round. In-place expansions fade ground and text
-  // together so the underlying title never flashes blank.)
+  // half of the way in, the words the second; going, the other way round. In-place expansions show and dismiss at full
+  // opacity so the underlying title never flashes blank or trips words_over.)
   .alpha(.By(fn() {
     let a = if headless::tip_owns(owner) { fade.shown(t) } else { 0.0 }
     if in_place {

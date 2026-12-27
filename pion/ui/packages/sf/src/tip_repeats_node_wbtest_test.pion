@@ -514,31 +514,47 @@ test "in_place tip aligns flush below top_covered and hides on half-row or full 
 }
 
 ///|
-test "in_place tip fades ground and text together without a blank ground frame" {
-  let words = "淡入同步测试标题确保底色和文字同步出现不闪白不闪暗"
-  let (t, _, _) = in_place_tip_scene(words, true, pad_top=24.0)
-  let r1 = t.get(.Button, label="row-1").rect
-  let before_words = t.words()
-  t.move_to(r1.0 + 34.0, r1.1 + r1.3 / 2.0)
-  t.frame()
-  t.run_for_exact(tip_delay_ms + 20.0)
-  let tip = t.get(.Tooltip, label=words).rect
-  let tw = new_word_in(before_words, t.words(), tip, "淡入同步")
-  let mut ground_alpha = -1.0
-  let mut matched_rects : Array[String] = []
-  for d in t.drawn_order() {
-    if (d.0 == 0 || d.0 == 16) && (d.1 - tip.0).abs() < 2.0 && (d.2 - tip.1).abs() < 2.0 && (d.3 - tip.2).abs() < 2.0 && (d.4 - tip.3).abs() < 2.0 {
-      matched_rects.push("k=\{d.0}:a=\{d.5}")
-      if d.5 > ground_alpha { ground_alpha = d.5 }
+test "in_place tip shows and dismisses at full opacity without words_over faults" {
+  let words = "即显即隐测试标题确保零半透明帧零空白帧且通过叠字门禁"
+  for comma in [true, false] {
+    let (t, _, _) = in_place_tip_scene(words, comma, pad_top=24.0)
+    t.check_looks(true)
+    let r1 = t.get(.Button, label="row-1").rect
+    let before_words = t.words()
+    t.move_to(r1.0 + 34.0, r1.1 + r1.3 / 2.0)
+    t.frame()
+    t.run_for_exact(tip_delay_ms + 20.0)
+    let tip = t.get(.Tooltip, label=words).rect
+    let tw = new_word_in(before_words, t.words(), tip, "即显即隐")
+    let max_ground_at = fn(rect : (Double, Double, Double, Double)) -> (Double, Array[String]) {
+      let mut best = -1.0
+      let matched : Array[String] = []
+      for d in t.drawn_order() {
+        if d.0 != 1 && d.0 != 7 && (d.1 - rect.0).abs() < 2.0 && (d.2 - rect.1).abs() < 2.0 && (d.3 - rect.2).abs() < 2.0 && (d.4 - rect.3).abs() < 2.0 {
+          matched.push("k=\{d.0}:a=\{d.5}")
+          if d.5 > best { best = d.5 }
+        }
+      }
+      (best, matched)
     }
+    let (ground_open, matched_open) = max_ground_at(tip)
+    if tw.5 <= 0.99 || (comma && ground_open <= 0.99) || (!comma && ground_open <= 0.45) {
+      panic("expected instant opacity for in_place tip, got ground=\{ground_open} text=\{tw.5} comma=\{comma} matched=[\{matched_open.join(", ")}]")
+    }
+    // Glass draws a translucent surface (alpha ~128/255) at rest; verify open alpha already equals settled alpha (zero fade-in).
+    t.run_for(tip_settled_ms)
+    let (ground_settled, matched_settled) = max_ground_at(tip)
+    if (ground_open - ground_settled).abs() > 0.01 {
+      panic("in_place tip surface faded instead of showing at settled opacity: open=\{ground_open} settled=\{ground_settled} comma=\{comma} open=[\{matched_open.join(", ")}] settled=[\{matched_settled.join(", ")}]")
+    }
+    // Leave dismisses immediately with zero leave fade frames.
+    t.move_to(10.0, 220.0)
+    t.frame()
+    if !(t.query(.Tooltip, label=words) is Option::None) {
+      panic("in_place tip stayed open after pointer left comma=\{comma}")
+    }
+    t.dispose()
   }
-  if ground_alpha <= 0.05 || ground_alpha >= 0.99 {
-    panic("expected mid-fade ground alpha, got \{ground_alpha} rects=[\{matched_rects.join(", ")}] tw.a=\{tw.5}")
-  }
-  if (ground_alpha - tw.5).abs() > 0.05 || (ground_alpha > 0.9 && tw.5 < 0.2) {
-    panic("in_place fade desynced: ground=\{ground_alpha} text=\{tw.5}")
-  }
-  t.dispose()
   set_comma_look(false)
 }
 
