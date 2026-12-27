@@ -460,6 +460,9 @@ fn call_before(a : js_json::JValue, b : js_json::JValue) -> Bool {
   }
 }
 
+/// Whether a conversation of session ?1 was first put on record after ?2.
+let BEGAN_SINCE_SQL : String = "SELECT 1 AS began FROM runtime_sessions WHERE session_key = ?1 AND at > ?2 LIMIT 1"
+
 pub fn note_contexts(
   db : sql_db::Db,
   session : String,
@@ -605,9 +608,20 @@ pub fn note_contexts(
                 }
                 let lo = (if prev_at_ms <= call_at_ms { prev_at_ms } else { call_at_ms }) - builders_core::COMPACTION_DEDUP_WINDOW_MS
                 let hi = (if prev_at_ms >= call_at_ms { prev_at_ms } else { call_at_ms }) + builders_core::COMPACTION_DEDUP_WINDOW_MS
-                let _ = match builders_core::record_session_compaction_in_db(db, session, call_at_ms, Some((lo, hi))) {
-                  Ok(_) => ()
+                // (`sessions.compactions` is how often the conversation the session is in now was compacted. With one
+                // begun since the call before, this fall is none of its own: its first call is small because it is new,
+                // and an earlier one is of the conversation before it. A call does not say its conversation, so one put
+                // on record only after its first call, and compacted before its second, is counted one short. The turn
+                // stays marked all the same: a session is as cheap to leave as it begins anew)
+                let began = match db_one(db, BEGAN_SINCE_SQL, [base_codec::json_str(session), sql_db::int64_to_json(prev_at_ms)]) {
+                  Ok(r) => r is Some(_)
                   Err(e) => return Err(e)
+                }
+                if !began {
+                  match builders_core::record_session_compaction_in_db(db, session, call_at_ms, Some((lo, hi))) {
+                    Ok(_) => ()
+                    Err(e) => return Err(e)
+                  }
                 }
               }
             }

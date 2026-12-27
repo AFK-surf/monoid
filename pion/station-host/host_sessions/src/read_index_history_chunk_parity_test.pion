@@ -759,7 +759,7 @@ test "read_index_history_chunk parity: v3 literal U+FFFD vs invalid UTF-8, HTML 
   rhcp_expect(rip_num(hs_def, "dcDefer") == 1L && rip_num(hs_def, "dcHandled") == 0L && rip_num(hs_def, "collectBytes") == 0L, "multi-path dcDefer==1: " + base_codec::json_stringify(hs_def))
   rhcp_expect(db.exec("DELETE FROM runtime_sessions; DELETE FROM sessions WHERE key='s-defmp';").is_ok(), "drop defmp")
 
-  // F. Seekable .zst >= 1 MiB transcript reports dcFallbackZst == 1 with parity.
+  // F. Seekable .zst >= 1 MiB transcript executes frame-level Level 2 direct collect with parity.
   let p_zst_src = dir + "/prof/projects/-w-s/rs-zst-dc.jsonl"
   rhcp_expect(station_sys::write_file_atomic(p_zst_src, body_fffd.to_bytes()), "write zst src")
   rhcp_expect(rdb_pack_seekable_zst(builders_core::ShellClient::new(), p_zst_src, p_zst_src + ".zst") > 1, "pack seekable zst")
@@ -769,8 +769,22 @@ test "read_index_history_chunk parity: v3 literal U+FFFD vs invalid UTF-8, HTML 
   let base_zst = rhcp_search(db, dir, "tail_fffd_needle", 9).0
   rhcp_warm_v2(dir, p_zst_src, "claude")
   rhcp_bump_budget(dir, pad)
-  let hs_zst = rhcp_assert_same_hit(db, dir, "tail_fffd_needle", base_zst, "zst fallback parity")
-  rhcp_expect(rip_num(hs_zst, "dcFallbackZst") == 1L && rip_num(hs_zst, "dcFallbackHdr") == 0L && rip_num(hs_zst, "dcHandled") == 0L, "dcFallbackZst==1: " + base_codec::json_stringify(hs_zst))
+  let hs_zst = rhcp_assert_same_hit(db, dir, "tail_fffd_needle", base_zst, "zst direct collect parity")
+  rhcp_expect(rip_num(hs_zst, "dcHandled") == 1L && rip_num(hs_zst, "dcFallbackZst") == 0L && rip_num(hs_zst, "dcFallbackHdr") == 0L, "zst dcHandled==1: " + base_codec::json_stringify(hs_zst))
+  rhcp_expect(db.exec("DELETE FROM sessions WHERE key='s-zst-dc';").is_ok(), "drop zst-dc")
+
+  // G. Mixed [seekable .zst, plain .jsonl] runs Level 2 direct collect end-to-end with parity.
+  let p_mix_new = dir + "/prof/projects/-w-s/rs-mix-new.jsonl"
+  let body_mix_new = rhc_repeat(rhcp_claude_line("mix_plain_pad_0123456789"), 15000) + rhcp_claude_line("mix_newest_needle")
+  rhcp_expect(station_sys::write_file_atomic(p_mix_new, body_mix_new.to_bytes()), "write mix new")
+  rhcp_seed_multi(db, "s-mix-zst", "claude", "cc", ["rs-zst-dc", "rs-mix-new"], 50)
+  rfl_forget()
+  let base_mix = rhcp_search(db, dir, "mix_newest_needle", 9).0
+  rhcp_warm_v2(dir, p_zst_src, "claude")
+  rhcp_warm_v2(dir, p_mix_new, "claude")
+  rhcp_bump_budget(dir, pad)
+  let hs_mix = rhcp_assert_same_hit(db, dir, "mix_newest_needle", base_mix, "mixed zst+plain parity")
+  rhcp_expect(rip_num(hs_mix, "dcHandled") == 1L && rip_num(hs_mix, "dcFallbackZst") == 0L, "mixed zst dcHandled==1: " + base_codec::json_stringify(hs_mix))
 
   rhcp_teardown(dir, db)
 }
