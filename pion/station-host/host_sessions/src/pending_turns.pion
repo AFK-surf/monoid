@@ -588,7 +588,7 @@ fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
   }
 }
 
-let PENDING_SAID_SQL : String = "SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,COALESCE(m.from_bot,0) AS incoming_from_bot,COALESCE(m.client,'') AS incoming_client,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.quotes,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY +d.rowid"
+let PENDING_SAID_SQL : String = "SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,COALESCE(m.from_bot,0) AS incoming_from_bot,COALESCE(m.client,'') AS incoming_client,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.quotes,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL AND (?1='' OR d.session=?1) ORDER BY +d.rowid"
 
 // What waits, a batch a chat, and whether some waits for an index yet. What 取消 put aside in a chat waits again with the
 // next thing a person says there (retry_now.pion): from the look that finds that on. `apart`: the chats where the store did
@@ -618,8 +618,8 @@ fn pending_batches_read(
   if back { inbox_batches(db, notices, None, active, bots, data, people, held, given~) } else { Ok(found) }
 }
 
-// `asked`: the chat a person acts on, whose messages are read with no wait for the index of older edits (`last_edit_in`, which
-// fills `walked`). `given`: messages an agent has, the store yet to note it (owed_given.pion), in no batch.
+// `asked`: the one chat read (`waiting_batch`), with no wait for the index of older edits (`last_edit_in`, which fills
+// `walked`). `given`: messages an agent has, the store yet to note it (owed_given.pion), in no batch.
 fn inbox_batches(
   db : sql_db::Db,
   notices : InboxNotices,
@@ -643,7 +643,8 @@ fn inbox_batches(
       }
       // One look at what waits, in this snapshot, guards both reads: nothing waiting reads neither table.
       let has_pending = station_store::has_any_pending_db(sp_db)?
-      let said = if has_pending { sp_db.all(PENDING_SAID_SQL, [])? } else { [] }
+      let whose = [base_codec::json_str(asked)]
+      let said = if has_pending { sp_db.all(PENDING_SAID_SQL, whose)? } else { [] }
       match on_said { Some(f) => f(); None => () }
       let unprepared_keys : Map[String, Bool] = Map::new()
       for row in said {
@@ -674,10 +675,10 @@ fn inbox_batches(
       }
       let letters_head = "SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,COALESCE(l.ts,'') AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,l.author_kind AS letter_kind,l.author AS letter_author,COALESCE(l.letter,'') AS letter_json,"
       let letters_legacy_head = "SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,'' AS letter_kind,'' AS letter_author,'' AS letter_json,"
-      let letters_tail = ",'' AS incoming_quotes,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL ORDER BY +d.rowid"
-      let letters = if !has_pending { [] } else { match sp_db.all(letters_head + "COALESCE(l.attachments,'') AS incoming_attachments" + letters_tail, []) {
+      let letters_tail = ",'' AS incoming_quotes,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL AND (?1='' OR d.session=?1) ORDER BY +d.rowid"
+      let letters = if !has_pending { [] } else { match sp_db.all(letters_head + "COALESCE(l.attachments,'') AS incoming_attachments" + letters_tail, whose) {
         Ok(rows) => rows
-        Err(e) if e.message.contains("no such column: l.attachments") || e.message.contains("no such column: l.ts") => sp_db.all(letters_legacy_head + "'' AS incoming_attachments" + letters_tail, [])?
+        Err(e) if e.message.contains("no such column: l.attachments") || e.message.contains("no such column: l.ts") => sp_db.all(letters_legacy_head + "'' AS incoming_attachments" + letters_tail, whose)?
         Err(e) => return Err(e)
       } }
       let keys : Array[String] = []
@@ -789,7 +790,7 @@ fn inbox_batches(
         }
       }
       for key in notices.pending.keys() {
-        if unprepared_keys.contains(key) { continue }
+        if unprepared_keys.contains(key) || (asked != "" && key != asked) { continue }
         let fresh = fresh_notices(active.get(key), notices.pending[key])
         if fresh.length() == 0 { continue }
         let row = match by_key.get(key) {

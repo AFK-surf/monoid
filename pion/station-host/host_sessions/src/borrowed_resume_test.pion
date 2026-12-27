@@ -126,9 +126,9 @@ test "borrowed_resume: a failed resume closes the new turn" (w : World) {
   let (st, owner, engine) = borrowed_fixture("tools-failed")
   let db = st.db
   let _ = owner.active.remove("s")
-  let ok = start_tools_resume_turn(None, None, engine, db, owner, "s", "t", base_codec::json_int(1), 1L, "1.2", 100L, true,
+  let went = start_tools_resume_turn(None, None, engine, db, owner, "s", "t", base_codec::json_int(1), 1L, "1.2", 100L, true,
     on_start=Some(fn(_, _, _, _) { Err("cannot open runner") }))
-  debug_assert(!ok && db.first("SELECT 1 FROM turns WHERE kind='resume' AND outcome='failed' AND ended_at IS NOT NULL", []) is Ok(Some(_)), "failed resume ended")
+  debug_assert(went is Ok(false) && db.first("SELECT 1 FROM turns WHERE kind='resume' AND outcome='failed' AND ended_at IS NOT NULL", []) is Ok(Some(_)), "failed resume ended")
   debug_assert(db.first("SELECT 1 FROM turns WHERE ended_at IS NULL", []) is Ok(None), "no open turns")
   engine.close()
   st.close()

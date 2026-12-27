@@ -56,6 +56,16 @@ fn silent_retries_of(owner : TurnOwner, key : String) -> Int {
   owner.retries.count_of(RetryCountKind::SilentRetries, key)
 }
 
+// How many turns of `key` in a row the station ended for silence, `last` the latest: those its chat has one notice of
+// (`rebind_failure_notice`). 0: `last` failed another way.
+fn silent_tries_told(db : sql_db::Db, key : String, last : Map[String, base_codec::Json]) -> Int {
+  let args = [base_codec::json_str(key), sql_db::row_val(last, "about_thread"), sql_db::row_val(last, "about_n")]
+  match db.first("SELECT notice,(SELECT COUNT(*) FROM turns WHERE session_key=?1 AND about_thread=?2 AND about_n=?3) AS tries FROM entries WHERE thread=?2 AND n=?3", args) {
+    Ok(Some(e)) if failure_notice_key(text_column(e, "notice")) == "station.notice.silentRetrying" => int_column(e, "tries").to_int()
+    _ => 0
+  }
+}
+
 fn is_silent_wait(owner : TurnOwner, key : String) -> Bool {
   owner.retries.is_silent_waiting(key)
 }
@@ -406,15 +416,20 @@ fn retry_wait_now(owner : TurnOwner, key : String, srow : Map[String, base_codec
   }
 }
 
-// Waits on a model not reached taken up again, all of them or that of `only` (a restart, a move, a compaction over): each
-// is counted as tried once where no count is kept, and brought forward as any other.
-fn net_waits_taken(db : sql_db::Db, owner : TurnOwner, only~ : Option[String] = None) -> Unit {
-  for key in owner.waiting.keys() {
-    if only is Some(k) && k != key { continue }
+// The waits of `keys` on a model not reached, armed again just now (a restart, a move, a compaction over, their workspace
+// back): each is brought forward as any other. Where no count is kept, one silent was tried as often as its chat was told,
+// any other once.
+fn net_waits_taken(db : sql_db::Db, owner : TurnOwner, keys : Array[String]) -> Unit {
+  for key in keys {
+    if !owner.waiting.contains(key) { continue }
     let last = match before_pause(db, key) { Ok(Some(r)) if is_retrying_wait(r) => r; _ => continue }
     if is_borrow_retry_wait(last) { borrow_wait_taken(owner, key) }
     if !is_net_wait(last) { continue }
-    if !is_silent_wait(owner, key) && net_failures_of(owner, key) == 0 && owner.retries.count_of(RetryCountKind::NetStarts, key) == 0 { owner.retries.set_count(RetryCountKind::NetRetries, key, 1) }
+    if !is_silent_wait(owner, key) && net_failures_of(owner, key) == 0 && owner.retries.count_of(RetryCountKind::NetStarts, key) == 0 {
+      let silent = silent_tries_told(db, key, last)
+      owner.retries.set_silent_waiting(key, silent > 0)
+      if silent > 0 { owner.retries.set_count(RetryCountKind::SilentRetries, key, silent) } else { owner.retries.set_count(RetryCountKind::NetRetries, key, 1) }
+    }
     owner.retries.set_net_wait(key, Some(net_runtime(db, owner, key)))
   }
 }

@@ -553,6 +553,21 @@ test "a try its Gemini Team account's limit holds is told when that is over, and
   })
 }
 
+test "a try put off for its account is brought forward as that takes it, another workspace back meanwhile or not" (w : World) {
+  wpo_run(w, "wpo-back", ["s1", "s2"], fn(s, r) {
+    wpo_refused(r)
+    wpo_begins(r, "s1", "silent")
+    // (silent: no model that is reached brings it forward)
+    debug_assert(actor_handle_ended_with(None, None, r.engine, r.db, r.owner, "s1", "silent", Some("silent"), r.owner.data, r.clock.now_wall(), r.clock.now_mono(), fail_kind=TurnFailKind::Silent), "waits")
+    wpo_is((r.after)(s, 30_000L), "", "its account takes none yet")
+    waits_back(w, r.db, r.owner)
+    wpo_begins(r, "s2", "pressed")
+    r.clock.advance(20_000L)
+    wpo_ends(r, "s2", well=true)
+    wpo_is(wpo_left(r, ["s1"]) + (r.after)(s, 0L), "0s1", "its account is well")
+  })
+}
+
 test "a person's 立即重试 is made at once on an account that takes no try, whatever waits for its chat" (w : World) {
   for what in ["nothing", "a job's end", "a job's end held"] {
     wpo_run(w, "wpo-pressed", ["s1"], fn(s, r) {
@@ -567,18 +582,22 @@ test "a person's 立即重试 is made at once on an account that takes no try, w
       debug_assert(!r.owner.waiting.contains("s1") && !r.owner.failed_input.contains("s1") && !r.owner.retries.take_asked_now("s1"), what + ": nothing left to try")
     })
   }
-  // (one whose turn the store does not take yet is made once it does, nor is it held then)
-  wpo_run(w, "wpo-pressed-full", ["s1"], fn(s, r) {
-    wpo_refused(r)
-    wpo_waits(r, ["s1"], 30L)
-    debug_assert(r.owner.notices.push(r.db, "s1", "a job ended", r.clock.now_wall()).is_ok(), "a job's end")
-    wpo_is((r.after)(s, 30_000L), "", "not taken by itself")
-    wpo_presses(w, s, r, "s1")
-    rn_store_full(r.db)
-    wpo_is((r.after)(s, 0L) + wpo_left(r, ["s1"]), "30000", "told when it is made")
-    rn_store_mended(r.db)
-    wpo_is((r.after)(s, 30_000L), "s1", "then")
-  })
+  // (one whose turn the store does not take yet is made once it does, nor is it held then, a round of deliveries before it
+  // or not)
+  for round in [false, true] {
+    wpo_run(w, "wpo-pressed-full", ["s1"], fn(s, r) {
+      wpo_refused(r)
+      wpo_waits(r, ["s1"], 30L)
+      debug_assert(r.owner.notices.push(r.db, "s1", "a job ended", r.clock.now_wall()).is_ok(), "a job's end")
+      wpo_is((r.after)(s, 30_000L), "", "not taken by itself")
+      wpo_presses(w, s, r, "s1")
+      if round { debug_assert(deliver_pending(w, s, r.engine, r.db, r.owner).is_ok(), "a round") }
+      rn_store_full(r.db)
+      wpo_is((r.after)(s, 0L) + wpo_left(r, ["s1"]), "30000", "told when it is made")
+      rn_store_mended(r.db)
+      wpo_is((r.after)(s, 30_000L), "s1", "then")
+    })
+  }
 }
 
 test "what its computer slept through is time gone by for what waits, not for what waits since it woke" (w : World) {

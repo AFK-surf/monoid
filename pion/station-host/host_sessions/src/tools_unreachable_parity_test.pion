@@ -96,6 +96,7 @@ fn fb66_misses_thrice(
     let _ = prompt
     Ok(())
   })
+  debug_assert(station_sys::mkdir_p(owner.data + "/mesh") && station_sys::write_file_atomic(owner.data + "/mesh/cloud.json", "{\"station\":\"st-1\",\"workspace\":\"ws1\"}".to_bytes(), 384), "its station is in a workspace")
   // Miss 1: immediate restart
   let before = launches.length()
   let h1 = actor_handle_ended_with(None, None, engine, db, owner, key, initial_turn, None, owner.data, t_wall, t_mono, on_start=on_start)
@@ -393,10 +394,12 @@ test "parity(fb66-tools-unreachable): warm process reuse, pre-warm, adopted proc
   debug_assert(owner_b.rooms.take_pending_thread_command() is Some(_), "taken")
 
   // P1-2: stopping during backoff cancels retry, clears running=0, posts stopped notice.
+  debug_assert(db_b.exec("UPDATE sessions SET running=1").is_ok(), "at work")
   let mut stopped_notice = 0
   let jobs = station_jobs::JobManager::new(dir_b, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   debug_assert(stop_session_at(db_b, owner_b, "s1", jobs, 2200L, fn() { stopped_notice += 1; Ok(()) }).is_ok(), "stopped during backoff")
   debug_assert(stopped_notice == 1, "stopped notice posted")
+  debug_assert(int_column(ma_row(db_b, "SELECT running FROM sessions WHERE key='s1'"), "running") == 0L, "running=0")
   let n_after = fire_due_tools_retry_with(None, None, engine_b, db_b, owner_b, 9000L, 9000L, on_start=on_start_b)
   debug_assert(n_after == 0, "P1-2: stopped session does not restart after backoff")
   store_b.close()

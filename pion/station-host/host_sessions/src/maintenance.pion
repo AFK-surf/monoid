@@ -232,11 +232,11 @@ fn RoomUses::has_pending_thread_commands(self : RoomUses) -> Bool {
   has
 }
 
-// Whether a command of `key` asked for is yet to be done; `stop`: a `-stop`.
-fn RoomUses::thread_command_waits(self : RoomUses, key : String, stop~ : Bool = false) -> Bool {
+// Whether a command of `key` asked for is yet to be done.
+fn RoomUses::thread_command_waits(self : RoomUses, key : String) -> Bool {
   let waits = self.pending_thread_commands.with_lock(fn(q) {
     let mut any = false
-    for c in q { if c.0 == key && (!stop || c.1 is Stop) { any = true } }
+    for c in q { if c.0 == key { any = true } }
     any
   })
   waits

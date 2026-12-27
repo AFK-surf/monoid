@@ -95,7 +95,7 @@ test "own start: whether one may begin is said in one place, where a command goe
     }
     says("may", "nothing said")
     hcr_says(db, "-compact")
-    says("may, and something waits", "a command not looked at yet")
+    says("in " + LOOK_AGAIN_FIRST_MS.to_string(), "a command only the store has")
     owner.rooms.schedule_thread_command("chat", Compact, 1L, 9L)
     says("in 0", "a command yet to be done")
     let _ = owner.rooms.take_pending_thread_command()

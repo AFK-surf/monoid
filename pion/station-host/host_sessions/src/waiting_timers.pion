@@ -581,7 +581,7 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
   for row in waits_in_store(db) {
     restore_wait_row(owner, row, now_wall_ms, now_mono_ms)
   }
-  net_waits_taken(db, owner)
+  net_waits_taken(db, owner, owner.waiting.keys())
 }
 
 // The last turn of every chat here that waits by it, as the store has it.
@@ -922,12 +922,12 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
       }
     }
     ResumeWake(tid, words, strict, pending, _) => {
-      match resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=strict, pending~) {
-        Err((_, err)) => io_eprintln(w, err)
-        Ok(_) => ()
-      }
+      let went = resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=strict, pending~)
+      if let Err((_, err)) = went { io_eprintln(w, err) }
       // (a turn that waits, queued as its settings changed: `after_session_configured`)
       keep_own_try(db, owner, key)
+      // (refused, and nothing but its place says that it goes on)
+      if went is Err(_) && !goes_on_here(owner, key) { own_start_put_off(db, owner, key, "", intent) }
     }
   }
 }

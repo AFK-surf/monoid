@@ -720,13 +720,8 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
       // (the auto-resume's own entry, as at the start: its checks, what waits for the session now, its failure left
       // to be resumed by hand)
       ParkedResume(key, ResumeAfterRestart(turn, tid)) => launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid)
-      // (as those callers ask it, on the session as it is now: one archived, handed or moved away, running, held or
-      // awaiting its account's recheck here meanwhile is not resumed; one put on another account resumes on that
-      // account's login; a failure told in its thread as a retry's is)
-      ParkedResume(key, ResumeInThread(thread, words)) => match parked_session_row(db, owner, key, Map::new()) {
-        Some(now_row) if !has_suspended_turn(owner, key) => match resume_turn(w, s, e, db, owner, now_row, key, thread, words) { Err((_, why)) => io_eprintln(w, "resume " + key + ": " + why); _ => () }
-        _ => ()
-      }
+      // (on the session as it is now: one put on another account meanwhile resumes on that account's login)
+      ParkedResume(key, ResumeInThread(thread, words)) => go_on_with(w, s, e, db, owner, key, thread, words)
     }
     // (the station's own try came due and was let go of while this waited)
     keep_own_try(db, owner, parked_key(p))
@@ -767,22 +762,4 @@ fn replay_parked_with(s : Scope, owner : TurnOwner, profile : String, release : 
     // what was said meanwhile looked at)
     if !owner.active.contains(key) { wake_turn_waiters(owner, key); owner.inbox_changed = true }
   }
-}
-
-// A kept resume's session as it is now over the row kept (the account it is on now among it), while it is still here as
-// the auto-resume's entry asks (adopt_turn.pion `launch_auto_resume_turn`: not archived, handed, coming, retired or
-// handed over) and runs nothing and is held by nothing here; None when it is not.
-fn parked_session_row(db : sql_db::Db, owner : TurnOwner, key : String, kept : Map[String,base_codec::Json]) -> Option[Map[String,base_codec::Json]] {
-  if owner.active.contains(key) || owner.rooms.held(key) { return None }
-  let fresh = match db.first(
-    "SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=sessions.key)",
-    [base_codec::json_str(key)],
-  ) {
-    Ok(Some(r)) => r
-    _ => return None
-  }
-  let row : Map[String,base_codec::Json] = Map::new()
-  for c in kept.keys() { row.set(c, kept[c]) }
-  for c in fresh.keys() { row.set(c, fresh[c]) }
-  Some(row)
 }

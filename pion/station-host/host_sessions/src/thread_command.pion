@@ -107,16 +107,8 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
     }
     // (gone since it was asked for: what stood behind it is looked at)
     Ok(None) => { match owner { Some(o) => o.inbox_changed = true; None => () }; false }
-    // (a `-stop` after it would let go of it too; what is due behind it is so with that look, no sooner)
-    Err(_) => {
-      if let Some(o) = owner {
-        o.rooms.drop_thread_commands(key)
-        look_failed(o)
-        let now = o.mono_ms()
-        if o.waiting.get(key) is Some(due) && due.due_mono_ms <= now { o.waiting.set(key, WaitingTimer::{ due_mono_ms: now + o.failover.look_again.delay(now), seconds: due.seconds }) }
-      }
-      false
-    }
+    // (and those after it, each asked again with that look: a `-stop` among them lets go of it too)
+    Err(_) => { if let Some(o) = owner { o.rooms.drop_thread_commands(key); look_failed(o) }; false }
   }
 }
 
@@ -143,6 +135,8 @@ struct StoppedInStore {
 // that went on, or a message before it that began a turn, would do what was stopped, and nobody be told.
 fn stop_in_store(t : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, n : Int64, at : Int64) -> Result[StoppedInStore, sql_db::SqlError] {
   let waited = stop_wait_in_db(t, key)?
+  // (one between two tries of its own is at work till the next: there is none now)
+  if owner.failover.tools.retry_due.contains(key) && !owner.active.contains(key) { let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])? }
   let kept = !waited && rests_here(owner, key) && keeps_failed(t, owner, key)?
   let dropped = if kept { false } else { drop_pending_in_tx(t, key, at, upto=Some(thread_command_came(t, thread, n)?))?.0 }
   Ok(StoppedInStore::{ waited, dropped, kept })
