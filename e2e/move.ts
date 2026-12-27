@@ -708,26 +708,19 @@ let looks = 0;
 /// half a second before, and a turn can be shorter).
 const pageNow = (module: string): Promise<J> => a.until(moveT(bId, module, 1000 + looks++), (v) => v?.modules && v, 60_000);
 
-/// Each fault from a clean state: whatever of A is on B (the page counts it done) brought back first, all of it, each
-/// item by its row's 迁回: the chats, their jobs coming with them, then what they used. An error where one did not come.
-// (for now one item at a time: the station refuses `move.back` with `all` or a module alone, a 400. A P1 fix of its own
-// brings both back; this and part 2's end then ask for all at once again, as the page's 全部迁回 does)
+/// Each fault from a clean state: bring everything back in one turn, as the page's 全部迁回 does.
 async function reset(label: string): Promise<void> {
   await atRest(label);
-  let v = await pageNow("chats");
-  for (const module of ["chats", "jobs", "connects", "accounts", "repos", "vault", "settings"]) {
-    const { done } = tallyOf(v, module);
-    if (done === 0) continue;
-    log(`  ${label}: bringing back first ${module} ${done}`);
-    const there = (((await pageNow(module)).modules.find((m: J) => m.id === module)?.items ?? []) as J[]).filter((r) => r.state === "there");
-    for (const row of there) {
-      const l = await moveBack(row.id, "B", module);
-      log(`  ${module} ${row.id}: ${outcome(l)}`);
-      if (failuresOf(l).length > 0 || (l.refused ?? []).length > 0) throw new Error(`${module} ${row.id} did not come back: ${outcome(l)}`);
-    }
-    v = await pageNow("chats");
-  }
-  if (v.modules.some((m: J) => tally(m).done > 0)) throw new Error(`still on B: ${talliesText(v)}`);
+  const before = await pageNow("chats");
+  if (!before.modules.some((m: J) => tally(m).done > 0)) return;
+  log(`  ${label}: bringing back ${talliesText(before)}`);
+  const t0 = Date.now();
+  await a.call("move.back", { station: A, from: bId, all: true });
+  const l = await turnEnds("A", t0);
+  log(`  ${label}: ${outcome(l)}`);
+  if (failuresOf(l).length > 0 || (l.refused ?? []).length > 0) throw new Error(`not all came back: ${outcome(l)}`);
+  const after = await pageNow("chats");
+  if (after.modules.some((m: J) => tally(m).done > 0)) throw new Error(`still on B: ${talliesText(after)}`);
 }
 
 /// Station `n` started again after a fault, until alice's device sees it online.
@@ -1112,7 +1105,7 @@ try {
           const lc = await moveBack(k2, "B");
           log(`  the chat's 迁回 again: ${outcome(lc)}; ${standings(k2)}`);
         }
-        // (what is left, its repository, by `reset`: for now an item at a time, as it says)
+        // Bring back what remains, including the repository, in one turn.
         await reset("2");
         backed = true;
         const ra = roomOn("A", k2)!;
@@ -1848,8 +1841,7 @@ try {
       if (cId !== "") {
         const t0 = Date.now();
         await a.call("move.back", { station: A, from: cId, all: true }).then(() => turnEnds("A", t0, 120_000)).then((l) => log(`  what moved to C brought back: ${outcome(l)}`), (e) => log(`  what moved to C not brought back: ${String(e).slice(0, 300)}`));
-        // (全部迁回 stops at its first item that fails, a chat whose move to C failed among them (move/scheduler.ts
-        // `#back`): each login brought back alone then, or it is lost with C, drill 10)
+        // A failed chat can leave a login it needs on C. Retry each remaining login before taking C down.
         // (a login shared as it moved is named `share:…` after its move, accounts.ts: what A's page to C says is there)
         const thereOnC = await a.until({ topic: "stationMove", station: A, to: cId, module: "accounts" }, (v) => v?.modules && v, 30_000)
           .then((v) => (v.modules.find((m: J) => m.id === "accounts")?.items ?? []).filter((x: J) => x.state === "there" || x.state === "failed").map((x: J) => x.id as string), () => [] as string[]);

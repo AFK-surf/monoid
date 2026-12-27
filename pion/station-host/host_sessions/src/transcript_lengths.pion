@@ -17,6 +17,7 @@ import "station_sys"
 // non-blocking multi-row `json_each` upsert every `LENGTHS_GATHER_MS` (exact 4 SQLite statements via `try_now_db`).
 // When another connection holds the SQLite write lock (`SQLITE_BUSY`), deferred entries not superseded by newer
 // updates are re-queued and retried on the next gather tick.
+// Whoever has a chat at work open is told its length as it grows, apart from the store (transcript_looks.pion).
 
 let LENGTHS_GATHER_MS : Int64 = 30000L
 let LENGTHS_BUSY_RETRY_MS : Int64 = 250L
@@ -38,11 +39,21 @@ struct TranscriptLengthsGatherer {
   versions : Map[String, Int64]
   reader : TranscriptLengthsReader
   on_written : (Array[String]) -> Unit
+  // The chats someone has open: when their records are looked at besides, and how those who have them open are told.
+  looks : TranscriptLooks
+  is_open : (String) -> Bool
+  on_longer : (String, Int64) -> Unit
   mut due_at : Option[Int64]
   mut last_error : Option[String]
 }
 
-fn TranscriptLengthsGatherer::new(sep~ : String = transcript_path_sep(), on_written~ : (Array[String]) -> Unit = fn(_ : Array[String]) -> Unit { () }) -> TranscriptLengthsGatherer {
+fn TranscriptLengthsGatherer::new(
+  sep~ : String = transcript_path_sep(),
+  on_written~ : (Array[String]) -> Unit = fn(_ : Array[String]) -> Unit { () },
+  looks~ : TranscriptLooks = TranscriptLooks::new(),
+  is_open~ : (String) -> Bool = fn(_ : String) -> Bool { false },
+  on_longer~ : (String, Int64) -> Unit = fn(_ : String, _ : Int64) -> Unit { () },
+) -> TranscriptLengthsGatherer {
   TranscriptLengthsGatherer::{
     pending: Map::new(),
     written_value: Map::new(),
@@ -52,19 +63,30 @@ fn TranscriptLengthsGatherer::new(sep~ : String = transcript_path_sep(), on_writ
     versions: Map::new(),
     reader: TranscriptLengthsReader::new(sep=sep),
     on_written: on_written,
+    looks,
+    is_open,
+    on_longer,
     due_at: None,
     last_error: None,
   }
 }
 
 fn TranscriptLengthsGatherer::request_live_step_refresh(self : TranscriptLengthsGatherer, session : String, now_mono : Int64) -> Unit {
+  if (self.is_open)(session) { self.looks.stepped(session, now_mono) }
+  // Its first length is asked for at each step until one is written.
   if !self.written_value.contains(session) {
-    let _ = self.request_refresh(session)
+    self.read_again(session)
     return
   }
   // Keep the current read valid. A step that arrives during that read starts the next window.
   self.deferred_refreshes.set(session, true)
   self.schedule(now_mono)
+}
+
+// Reads it once more for the version asked last, which leaves a read under way right: were that one stale by it, a reader
+// slower than the steps come (many chats begun at once on a busy machine) would never bring a length that counts.
+fn TranscriptLengthsGatherer::read_again(self : TranscriptLengthsGatherer, session : String) -> Unit {
+  self.reader.ask(session, self.versions.get(session).unwrap_or(0L))
 }
 
 fn TranscriptLengthsGatherer::cancel_deferred(self : TranscriptLengthsGatherer, key : String) -> Unit {
@@ -173,6 +195,7 @@ fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : 
 }
 
 fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Unit {
+  if (self.is_open)(key) { self.looks.read_by_one(key, n) }
   self.cancel_deferred(key)
   let _ = self.bump_version(key)
   self.note_inner(db, key, n, now_mono, w=w)
@@ -182,7 +205,11 @@ fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db
 /// (drops stale reads superseded by newer refreshes, `note()`, or `clear`).
 fn TranscriptLengthsGatherer::apply_read(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, version : Int64, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Bool {
   // (0: a length made up for as the station began, still right while nothing was asked of the session here)
-  if self.versions.get(key).unwrap_or(0L) != version { return false }
+  if self.versions.get(key).unwrap_or(0L) != version {
+    self.looks.overtaken(key, now_mono)
+    return false
+  }
+  if (self.is_open)(key) && self.looks.grew(key, n) { (self.on_longer)(key, n) }
   let immediate = self.flush_on_read.contains(key)
   if immediate { let _ = self.flush_on_read.remove(key) }
   if immediate || self.counts.get(key) != Some(n) || !self.written_value.contains(key) {
@@ -215,7 +242,8 @@ fn TranscriptLengthsGatherer::flush(self : TranscriptLengthsGatherer, db : sql_d
   }
 }
 
-fn TranscriptLengthsGatherer::tick(self : TranscriptLengthsGatherer, db : sql_db::Db, now_mono : Int64, w~ : Option[World] = None) -> Unit {
+// `at_work` says which sessions have a turn under way.
+fn TranscriptLengthsGatherer::tick(self : TranscriptLengthsGatherer, db : sql_db::Db, now_mono : Int64, w~ : Option[World] = None, at_work~ : (String) -> Bool = fn(_ : String) -> Bool { true }) -> Unit {
   match self.due_at {
     Some(at) if now_mono >= at => {
       self.flush(db, now_mono, blocking=false, w=w)
@@ -228,13 +256,17 @@ fn TranscriptLengthsGatherer::tick(self : TranscriptLengthsGatherer, db : sql_db
     }
     _ => ()
   }
+  for session in self.looks.take(now_mono, at_work, self.is_open) { self.read_again(session) }
 }
 
 fn TranscriptLengthsGatherer::delay(self : TranscriptLengthsGatherer, now_mono : Int64) -> Option[Int64] {
-  match self.due_at {
-    Some(at) => Some(if at > now_mono { at - now_mono } else { 0L })
-    None => None
+  let at = match (self.due_at, self.looks.due()) {
+    (Some(flush), Some(look)) => if look < flush { look } else { flush }
+    (Some(flush), None) => flush
+    (None, Some(look)) => look
+    (None, None) => return None
   }
+  Some(if at > now_mono { at - now_mono } else { 0L })
 }
 
 fn TranscriptLengthsGatherer::note_live_payload(self : TranscriptLengthsGatherer, db : sql_db::Db, session : String, payload : String, now_mono : Int64, w~ : Option[World] = None) -> Bool {
@@ -297,6 +329,11 @@ fn TranscriptLengthsReader::new(sep~ : String = transcript_path_sep()) -> Transc
 
 fn TranscriptLengthsReader::request(self : TranscriptLengthsReader, lengths : TranscriptLengthsGatherer, session : String) -> Int64 {
   let ver = lengths.bump_version(session)
+  self.ask(session, ver)
+  ver
+}
+
+fn TranscriptLengthsReader::ask(self : TranscriptLengthsReader, session : String, ver : Int64) -> Unit {
   let notify = self.pending.with_lock(fn(p) {
     let notify = !p.wake_pending
     if notify { p.wake_pending = true }
@@ -304,7 +341,6 @@ fn TranscriptLengthsReader::request(self : TranscriptLengthsReader, lengths : Tr
     notify
   })
   if notify { let _ = self.wake.send(true) }
-  ver
 }
 
 fn TranscriptLengthsReader::drain_pending(self : TranscriptLengthsReader, clear_wake~ : Bool = false) -> Array[(String, Int64)] {
@@ -461,6 +497,28 @@ fn TranscriptLengthsReader::make_up(self : TranscriptLengthsReader, db : sql_db:
   }
 }
 
+// Reads the lengths asked for together, each said as soon as it is read: on a busy machine the last of many chats is read
+// seconds after the first, and whoever has one of them open waits for that one alone.
+fn TranscriptLengthsReader::read_asked(
+  self : TranscriptLengthsReader,
+  db : sql_db::Db,
+  state : readops_core::ReaderState,
+  data : String,
+  asked : Array[(String, Int64)],
+  stop : host_runtime::CancelToken,
+  box : host_runtime::Mailbox[Request],
+) -> Unit {
+  for item in asked {
+    if self.told_to_stop(stop) { return }
+    let (session, ver) = item
+    match readops_local::session_transcript_length(db, state, data, session) {
+      Some(n) => self.record_undelivered(session, ver, n)
+      None => ()
+    }
+    self.flush_undelivered(box)
+  }
+}
+
 fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
   if data == "" { return }
   // Attach SQLite lazily on the first transcript-length batch so cold startup
@@ -513,14 +571,7 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
       if let Some(db) = db_opt {
         if held.length() == 0 { held.push(readops_core::ReaderState::new(self.routed_client(stop), self.sep)) }
         let state = held[0]
-        for item in batch {
-          if self.told_to_stop(stop) { break }
-          let (session, ver) = item
-          match readops_local::session_transcript_length(db, state, data, session) {
-            Some(n) => self.record_undelivered(session, ver, n)
-            None => ()
-          }
-        }
+        self.read_asked(db, state, data, batch, stop, box)
         if begin { owed = owed_lengths(db) }
         // (one a round, so what is asked meanwhile goes first)
         if batch.length() == 0 && !self.told_to_stop(stop) { self.make_up(db, state, data, owed) }

@@ -330,6 +330,7 @@ fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Optio
   self.local_clients.set(token,LocalEventClient::{out:out,lang:lang,noping:noping,live:live})
   if !noping { self.samples.followers.local_ping.add(token) }
   follow_keys(self.samples.followers.local_live, token, live)
+  self.samples.looks.open(live)
   if resumes { self.samples.followers.resumed = true }
   self.listened = events_now()
   self.local_listened = true

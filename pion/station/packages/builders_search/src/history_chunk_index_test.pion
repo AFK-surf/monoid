@@ -721,3 +721,605 @@ test "v3 literal U+FFFD, HTML punct escapes, entry1_deferred dedup, and dc* Hist
 
   bf_done(w, dir)
 }
+
+fn hc_make_driver_with_parser(
+  w : World,
+  paths : Array[(String, String)],
+  wall : Int64,
+  parse_fn : (String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String],
+) -> HistDriver {
+  HistDriver::{ ..hc_make_driver(w, paths, wall), parse_line: parse_fn }
+}
+
+fn hc_run_search_with_parser(
+  w : World,
+  paths : Array[(String, String)],
+  words : Array[String],
+  wall : Int64,
+  limit : Int,
+  use_filter : Bool,
+  parse_fn : (String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String],
+) -> (Option[String], HistStats) {
+  let d0 = hc_make_driver_with_parser(w, paths, wall, parse_fn)
+  let driver = if use_filter { d0 } else { HistDriver::{ ..d0, text_stat: None, standard_parse_line: false } }
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stepper = HistoriesStepper::new("/d", "/", words, asker, limit, 0, wall)
+  stepper.open_read_us = 20000L
+  stepper.bytes = 2000000L
+  while true {
+    match stepper.step_with(driver, false) {
+      HistStepResult::Yielded => ()
+      HistStepResult::Finished(res) => return (res, stepper.stats())
+      other => panic("unexpected step result: " + (match other { HistStepResult::Failed(e) => e; _ => "other" }))
+    }
+  }
+  (None, stepper.stats())
+}
+
+fn hc_write_v3_with_parser(
+  w : World,
+  fpath : String,
+  body : String,
+  idx_dir : String,
+  rt : String,
+  wall : Int64,
+  parse_fn : (String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String],
+  exact_valid_utf8~ : Bool = true,
+) -> HistFileStamp {
+  bf_write(w, fpath, body.to_bytes())
+  let st = match hc_stat_plain(w, fpath) {
+    Some(st) => st
+    None => panic("stat failed for " + fpath)
+  }
+  let b = BlockFilterBuilder::new(runtime=rt, parse_line=Some(parse_fn))
+  b.feed(body, st.size)
+  let built = b.finalize(st.is_zst, st.size, exact_valid_utf8~)
+  hc_expect(write_block_filter_v2(idx_dir, fpath, rt, st, built, wall).is_some(), "write v3 failed")
+  st
+}
+
+fn hc_bmh_test_parse_line(
+  runtime : String,
+  record : js_json::JValue,
+  state : ReadState,
+  out : Array[Entry],
+) -> Result[Unit, String] {
+  if runtime == "cursor" || runtime == "grok" {
+    match jv_get(Some(record), "name") {
+      Some(js_json::JValue::Str(nu)) if js_json::sanitize_str(nu) == "mcp" => {
+        let args = jv_get(Some(record), "args")
+        let prov = match jv_get(args, "providerIdentifier") {
+          Some(js_json::JValue::Str(u)) => js_json::sanitize_str(u)
+          _ => ""
+        }
+        let tname = match jv_get(args, "toolName") {
+          Some(js_json::JValue::Str(u)) => js_json::sanitize_str(u)
+          _ => ""
+        }
+        let note = match jv_get(args, "note") {
+          Some(js_json::JValue::Str(u)) => js_json::sanitize_str(u)
+          _ => "run"
+        }
+        out.push(make_entry(None, "tool_call", note, tool=Some("mcp__" + prov + "__" + tname)))
+        return Ok(())
+      }
+      _ => ()
+    }
+    match jv_get(Some(record), "tool_calls") {
+      Some(js_json::JValue::Arr(arr)) if arr.length() > 0 => {
+        match jv_get(Some(arr[0]), "name") {
+          Some(js_json::JValue::Str(u)) => {
+            let note = match jv_get(Some(record), "note") {
+              Some(js_json::JValue::Str(nu)) => js_json::sanitize_str(nu)
+              _ => "run"
+            }
+            let tool_name = if runtime == "grok" { "_" + js_json::sanitize_str(u) } else { js_json::sanitize_str(u) }
+            out.push(make_entry(None, "tool_call", note, tool=Some(tool_name)))
+            return Ok(())
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  hc_mock_parse_line(runtime, record, state, out)
+}
+
+fn hc_assert_isolated_flag_chunk(
+  w : World,
+  fpath : String,
+  expected_flag : Int,
+  absent_raw_words : Array[String],
+  label : String,
+) -> Unit {
+  let place = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> BlockFilterPlace {
+    match x.meta.get(fpath) {
+      Some(m) => m.place
+      None => panic("history_chunk_index_test: missing block filter meta for " + label)
+    }
+  })
+  let tbl = match block_filter_read_chunk_table(w, fpath, place, true) {
+    ChunkTableRead::Loaded(t) => t
+    _ => panic("history_chunk_index_test: chunk table load failed for " + label)
+  }
+  let cmetas = match block_filter_parse_chunk_metas(tbl, place) {
+    Some(ms) => ms
+    None => panic("history_chunk_index_test: chunk metas parse failed for " + label)
+  }
+  let raw = match hc_read_all_bytes(w, fpath) {
+    Some(b) => b
+    None => panic("history_chunk_index_test: read raw file failed for " + label)
+  }
+  let mut matched_idx = -1
+  let mut flagged_count = 0
+  for ci in 0..<cmetas.length() {
+    let f = cmetas[ci].flags
+    if f != 0 {
+      flagged_count = flagged_count + 1
+      hc_expect(f == expected_flag, label + " chunk " + ci.to_string() + " flags=" + f.to_string() + " want=" + expected_flag.to_string())
+      matched_idx = ci
+    }
+  }
+  hc_expect(flagged_count == 1, label + " expected exactly 1 flagged chunk, got " + flagged_count.to_string())
+  hc_expect(matched_idx >= 1, label + " target chunk must be non-first, got " + matched_idx.to_string())
+  let cm = cmetas[matched_idx]
+  hc_expect(cm.byte_offset > 0L && cm.byte_len > 0L, label + " target chunk byte_offset must be > 0")
+  hc_expect(cmetas[0].flags == 0, label + " decoy chunk 0 must stay unflagged")
+  let chunk_raw = Bytes::new(cm.byte_len.to_int())
+  for i in 0..<cm.byte_len.to_int() {
+    chunk_raw[i] = raw[cm.byte_offset.to_int() + i]
+  }
+  for aw in absent_raw_words {
+    hc_expect(
+      !contains_ascii_ci_bmh_bytes(chunk_raw, 0, chunk_raw.length(), compile_ascii_ci_pattern(aw)),
+      label + " target chunk must not contain literal raw word: " + aw,
+    )
+  }
+}
+
+test "contains_ascii_ci_bmh_bytes matches contains_ascii_ci_bmh_range across boundaries and encodings" {
+  let hay = "PREFIX|Alpha_BETA_gamma|部署Café|ÀÉ|SUFFIX"
+  let hay_b = hay.to_bytes()
+  let needles = [
+    "",
+    "a",
+    "z",
+    "ab",
+    "BE",
+    "alp",
+    "部",
+    "é",
+    "fÉ",
+    "beta",
+    "BETA",
+    "alpha_beta",
+    "prefix",
+    "suffix",
+    "部署",
+    "café",
+    "CAFÉ",
+    "àé",
+    "Àé",
+    "alpha_beta_gamma|部署café",
+  ]
+  let bounds = [
+    (-5, 999),
+    (0, hay_b.length()),
+    (0, 0),
+    (7, 23),
+    (7, 17),
+    (7, 18),
+    (20, 7),
+    (24, 34),
+    (35, 39),
+    (hay_b.length(), hay_b.length() + 10),
+  ]
+  for nd in needles {
+    let pat = compile_ascii_ci_pattern(nd)
+    for bd in bounds {
+      let got = contains_ascii_ci_bmh_bytes(hay_b, bd.0, bd.1, pat)
+      let want = contains_ascii_ci_bmh_range(hay, bd.0, bd.1, pat)
+      hc_expect(got == want, "mismatch needle=" + nd + " start=" + bd.0.to_string() + " end=" + bd.1.to_string())
+    }
+  }
+  // Confirm non-ASCII Latin-1 uppercase À does not fold to lowercase à.
+  let upper_latin = "À".to_bytes()
+  hc_expect(!contains_ascii_ci_bmh_bytes(upper_latin, 0, upper_latin.length(), compile_ascii_ci_pattern("à")), "non-ASCII must stay exact")
+  // Single-byte and adversarial BMH shift table case.
+  let only_a = hc_repeat("A", 127)
+  let path_pat = compile_ascii_ci_pattern("b" + hc_repeat("a", 127))
+  let only_a_b = only_a.to_bytes()
+  let hit_b = (only_a + "B" + only_a).to_bytes()
+  hc_expect(!contains_ascii_ci_bmh_bytes(only_a_b, 0, only_a_b.length(), path_pat), "b+127a miss")
+  hc_expect(contains_ascii_ci_bmh_bytes(hit_b, 0, hit_b.length(), path_pat), "b+127a hit")
+  hc_expect(contains_ascii_ci_bmh_bytes(Bytes::new(0), 0, 0, compile_ascii_ci_pattern("")), "empty hay empty pat")
+  hc_expect(!contains_ascii_ci_bmh_bytes(Bytes::new(0), 0, 0, compile_ascii_ci_pattern("a")), "empty hay non-empty pat")
+}
+
+test "whole-chunk Bytes BMH prefilter handles common hits, >50% FP misses, and cross-chunk misses" (w : World) {
+  let dir = bf_dir(w)
+  let wall = 9000000000000L
+  let pad = hc_repeat("p", 120)
+  let fill_line = hc_claude_line("ordinary filler row " + pad)
+
+  // 1. Common raw_ok word present in >50% chunks including the last chunk.
+  let p_common = dir + "/common_bmh.jsonl"
+  let sb_c = StringBuilder::new()
+  for ci in 0..<12 {
+    if ci >= 2 {
+      sb_c.write_string(hc_claude_line("common_bmh_tok " + pad))
+    } else {
+      sb_c.write_string(fill_line)
+    }
+    sb_c.write_string(hc_repeat(fill_line, 600))
+  }
+  let body_c = sb_c.to_string()
+  hc_expect(body_c.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "common_bmh > 1 MiB")
+  let _ = hc_write_v2_file(w, p_common, body_c, dir, "claude", wall, exact_valid_utf8=true)
+  let (got_c, hs_c) = hc_run_search(w, [(p_common, "claude")], ["common_bmh_tok"], wall, 2, true)
+  let (ref_c, _) = hc_run_search(w, [(p_common, "claude")], ["common_bmh_tok"], wall, 2, false)
+  hc_expect(got_c == ref_c && got_c.is_some(), "common hit parity")
+  hc_expect(hs_c.dc_defer == 0 && hs_c.dc_handled == 1, "common hit zero defer")
+  hc_expect(hs_c.collect_bytes < body_c.length().to_int64() / 2L, "common hit early-stopped I/O")
+
+  // 2. >50% FP candidate chunks Miss (all 11 contiguous 4-grams of "zxqv_wmpk_jflt" split apart).
+  let p_fp = dir + "/fp_bmh.jsonl"
+  let fp_toks = "zxqv xqv_ qv_w v_wm _wmp wmpk mpk_ pk_j k_jf _jfl jflt"
+  let sb_fp = StringBuilder::new()
+  for _ in 0..<10 {
+    sb_fp.write_string(hc_claude_line(fp_toks + " " + pad))
+    sb_fp.write_string(hc_repeat(fill_line, 600))
+  }
+  let body_fp = sb_fp.to_string()
+  hc_expect(body_fp.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "fp_bmh > 1 MiB")
+  let _ = hc_write_v2_file(w, p_fp, body_fp, dir, "claude", wall, exact_valid_utf8=true)
+  let (got_fp, hs_fp) = hc_run_search(w, [(p_fp, "claude")], ["zxqv_wmpk_jflt"], wall, 9, true)
+  hc_expect(got_fp.is_none(), "FP miss none")
+  hc_expect(
+    hs_fp.dc_defer == 0 && hs_fp.dc_handled == 1 && hs_fp.prefilter_skips == 0 &&
+    hs_fp.collect_fallback_lines == 0 && hs_fp.collect_fast_lines == 0,
+    "FP miss skipped via whole-chunk Bytes BMH with zero line parsing",
+  )
+
+  // 3. Two-word cross-chunk Miss (A in 0..5 + FP in 6..8, B in 6..11 + FP in 3..5, 50% overlap, 0 co-occurrence).
+  let p_cross = dir + "/cross_bmh.jsonl"
+  let a_fp = "alph lpha pha_ ha_h a_ha _hal half alf_ lf_t f_to _tok"
+  let b_fp = "beta eta_ ta_h a_ha _hal half alf_ lf_t f_to _tok"
+  let sb_x = StringBuilder::new()
+  for ci in 0..<12 {
+    if ci < 6 {
+      sb_x.write_string(hc_claude_line("alpha_half_tok " + pad))
+      if ci >= 3 {
+        sb_x.write_string(hc_claude_line(b_fp + " " + pad))
+      }
+    } else {
+      sb_x.write_string(hc_claude_line("beta_half_tok " + pad))
+      if ci < 9 {
+        sb_x.write_string(hc_claude_line(a_fp + " " + pad))
+      }
+    }
+    sb_x.write_string(hc_repeat(fill_line, 600))
+  }
+  let body_x = sb_x.to_string()
+  hc_expect(body_x.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "cross_bmh > 1 MiB")
+  let _ = hc_write_v2_file(w, p_cross, body_x, dir, "claude", wall, exact_valid_utf8=true)
+  let (got_x, hs_x) = hc_run_search(w, [(p_cross, "claude")], ["alpha_half_tok", "beta_half_tok"], wall, 9, true)
+  hc_expect(got_x.is_none(), "cross-chunk miss none")
+  hc_expect(
+    hs_x.dc_defer == 0 && hs_x.dc_handled == 1 && hs_x.prefilter_skips == 0 &&
+    hs_x.collect_fallback_lines == 0 && hs_x.collect_fast_lines == 0,
+    "cross-chunk miss skipped via whole-chunk Bytes BMH with zero line parsing",
+  )
+
+  // 4. Multi-word query including a 3-byte short word ("zqx") absent across >50% candidate chunks.
+  let (got_sw, hs_sw) = hc_run_search(w, [(p_common, "claude")], ["zqx", "common_bmh_tok"], wall, 9, true)
+  hc_expect(got_sw.is_none(), "3-byte short word miss none")
+  hc_expect(
+    hs_sw.dc_defer == 0 && hs_sw.dc_handled == 1 && hs_sw.prefilter_skips == 0 &&
+    hs_sw.collect_fallback_lines == 0 && hs_sw.collect_fast_lines == 0 &&
+    hs_sw.collect_bytes > body_c.length().to_int64() / 2L,
+    "3-byte short word pair pruned via whole-chunk Bytes BMH with zero line parsing",
+  )
+
+  // 5. Mixed ASCII+CJK word ("abc中文"): `make_word_matcher("abc中文")` returns AlwaysTrue because
+  //    ASCII letters have case, so pair it with "common_bmh_tok" (present in every chunk) to enter
+  //    Level 2 direct collect across >50% candidate chunks; whole-chunk Bytes BMH rejects every chunk
+  //    with zero line parsing while "abc中 中文" ensures no literal "abc中文" appears in raw bytes.
+  let p_mix = dir + "/mix_bmh.jsonl"
+  let sb_m = StringBuilder::new()
+  for _ in 0..<10 {
+    sb_m.write_string(hc_claude_line("abc中 中文 common_bmh_tok " + pad))
+    sb_m.write_string(hc_repeat(fill_line, 600))
+  }
+  let body_m = sb_m.to_string()
+  hc_expect(body_m.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "mix_bmh > 1 MiB")
+  let _ = hc_write_v2_file(w, p_mix, body_m, dir, "claude", wall, exact_valid_utf8=true)
+  let (got_m, hs_m) = hc_run_search(w, [(p_mix, "claude")], ["abc中文", "common_bmh_tok"], wall, 9, true)
+  hc_expect(got_m.is_none(), "mixed ASCII+CJK miss none")
+  hc_expect(
+    hs_m.dc_defer == 0 && hs_m.dc_handled == 1 && hs_m.prefilter_skips == 0 &&
+    hs_m.collect_fallback_lines == 0 && hs_m.collect_fast_lines == 0 &&
+    hs_m.collect_bytes > body_m.length().to_int64() / 2L,
+    "mixed ASCII+CJK word pruned via whole-chunk Bytes BMH with zero line parsing",
+  )
+
+  bf_done(w, dir)
+}
+
+test "whole-chunk Bytes BMH conflict guards prevent false negatives and retain >25% defer guards" (w : World) {
+  let dir = bf_dir(w)
+  let wall = 9000000000000L
+  let pad = hc_repeat("q", 120)
+  let clean_fill = hc_claude_line("clean_row_data " + pad)
+
+  // 1. Heavy U_HTML_PUNCT (>50% chunks):
+  //    - single word with <, >, & conflicts on bit 32 -> retains dc_defer == 1 and zero miss;
+  //    - two-word [hw, "plain_tok"] also retains dc_defer == 1 because Entry-1 requires every
+  //      eligible word to be conflict-free on the chunk.
+  let p_html_heavy = dir + "/html_heavy.jsonl"
+  let html_fill = hc_claude_line("plain_tok escaped \\u003cdiv\\u003e \\u0026amp; " + pad)
+  let sb_hh = StringBuilder::new()
+  sb_hh.write_string(hc_claude_line("lit_decoy <tag> ax>yb ax&yb"))
+  for _ in 0..<3000 {
+    sb_hh.write_string(html_fill)
+  }
+  sb_hh.write_string(hc_claude_line("plain_tok \\u003ctag\\u003e ax\\u003eyb ax\\u0026yb"))
+  for _ in 0..<3000 {
+    sb_hh.write_string(html_fill)
+  }
+  let body_hh = sb_hh.to_string()
+  hc_expect(body_hh.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "html_heavy > 1 MiB")
+  let _ = hc_write_v2_file(w, p_html_heavy, body_hh, dir, "claude", wall, exact_valid_utf8=true)
+  for hw in ["<tag>", "ax>yb", "ax&yb"] {
+    let (got_hw, hs_hw) = hc_run_search(w, [(p_html_heavy, "claude")], [hw], wall, 9, true)
+    let (ref_hw, _) = hc_run_search(w, [(p_html_heavy, "claude")], [hw], wall, 9, false)
+    hc_expect(got_hw == ref_hw && got_hw.is_some(), "heavy html parity for " + hw)
+    hc_expect(hs_hw.dc_defer == 1 && hs_hw.dc_handled == 0, "bit 32 defers >25% U_HTML_PUNCT for " + hw)
+    let (got_pair, hs_pair) = hc_run_search(w, [(p_html_heavy, "claude")], [hw, "plain_tok"], wall, 9, true)
+    let (ref_pair, _) = hc_run_search(w, [(p_html_heavy, "claude")], [hw, "plain_tok"], wall, 9, false)
+    hc_expect(got_pair == ref_pair && got_pair.is_some(), "heavy html pair parity for " + hw)
+    hc_expect(hs_pair.dc_defer == 1 && hs_pair.dc_handled == 0, "heavy html pair defers when any word conflicts for " + hw)
+  }
+
+  // 2. Strictly isolated single-flag non-first chunks (<=25% each):
+  //    Each file places literal decoys in chunk 0 (flags == 0), >145 KiB of clean filler before the
+  //    target chunk (>= 1, byte_offset > 0), exactly one conflict flag bit on the target chunk,
+  //    and zero literal query bytes inside that target chunk.
+  let p_hp = dir + "/iso_html_punct.jsonl"
+  let sb_hp = StringBuilder::new()
+  sb_hp.write_string(hc_claude_line("decoy <tag> ax>yb ax&yb"))
+  sb_hp.write_string(hc_repeat(clean_fill, 750))
+  sb_hp.write_string(hc_claude_line("pair_hp \\u003ctag\\u003e ax\\u003eyb ax\\u0026yb"))
+  sb_hp.write_string(hc_repeat(clean_fill, 5500))
+  let body_hp = sb_hp.to_string()
+  hc_expect(body_hp.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "iso_html_punct > 1 MiB")
+  let _ = hc_write_v2_file(w, p_hp, body_hp, dir, "claude", wall, exact_valid_utf8=true)
+  hc_assert_isolated_flag_chunk(w, p_hp, CHUNK_FLAG_U_HTML_PUNCT, ["<tag>", "ax>yb", "ax&yb"], "iso_html_punct")
+  for hw in ["<tag>", "ax>yb", "ax&yb"] {
+    let (got_hw, hs_hw) = hc_run_search(w, [(p_hp, "claude")], [hw, "pair_hp"], wall, 9, true)
+    let (ref_hw, _) = hc_run_search(w, [(p_hp, "claude")], [hw, "pair_hp"], wall, 9, false)
+    hc_expect(got_hw == ref_hw && got_hw.is_some(), "isolated U_HTML_PUNCT parity for " + hw)
+    hc_expect(hs_hw.dc_defer == 0 && hs_hw.dc_handled == 1, "isolated <=25% U_HTML_PUNCT pair handled directly for " + hw)
+  }
+
+  let p_ua = dir + "/iso_u_ascii.jsonl"
+  let sb_u = StringBuilder::new()
+  sb_u.write_string(hc_claude_line("decoy alpha_u"))
+  sb_u.write_string(hc_repeat(clean_fill, 750))
+  sb_u.write_string(hc_claude_line("pair_ua \\u0041lpha_u"))
+  sb_u.write_string(hc_repeat(clean_fill, 5500))
+  let body_u = sb_u.to_string()
+  hc_expect(body_u.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "iso_u_ascii > 1 MiB")
+  let _ = hc_write_v2_file(w, p_ua, body_u, dir, "claude", wall, exact_valid_utf8=true)
+  hc_assert_isolated_flag_chunk(w, p_ua, CHUNK_FLAG_U_ASCII, ["alpha_u"], "iso_u_ascii")
+  let (got_u, hs_u) = hc_run_search(w, [(p_ua, "claude")], ["alpha_u", "pair_ua"], wall, 9, true)
+  let (ref_u, _) = hc_run_search(w, [(p_ua, "claude")], ["alpha_u", "pair_ua"], wall, 9, false)
+  hc_expect(got_u == ref_u && got_u.is_some(), "isolated U_ASCII parity")
+  hc_expect(hs_u.dc_defer == 0 && hs_u.dc_handled == 1, "isolated U_ASCII handled directly")
+
+  let p_sl = dir + "/iso_slash.jsonl"
+  let sb_sl = StringBuilder::new()
+  sb_sl.write_string(hc_claude_line("decoy foo/bar"))
+  sb_sl.write_string(hc_repeat(clean_fill, 750))
+  sb_sl.write_string(hc_claude_line("pair_sl foo\\/bar"))
+  sb_sl.write_string(hc_repeat(clean_fill, 5500))
+  let body_sl = sb_sl.to_string()
+  hc_expect(body_sl.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "iso_slash > 1 MiB")
+  let _ = hc_write_v2_file(w, p_sl, body_sl, dir, "claude", wall, exact_valid_utf8=true)
+  hc_assert_isolated_flag_chunk(w, p_sl, CHUNK_FLAG_SLASH_ESC, ["foo/bar"], "iso_slash")
+  let (got_sl, hs_sl) = hc_run_search(w, [(p_sl, "claude")], ["foo/bar", "pair_sl"], wall, 9, true)
+  let (ref_sl, _) = hc_run_search(w, [(p_sl, "claude")], ["foo/bar", "pair_sl"], wall, 9, false)
+  hc_expect(got_sl == ref_sl && got_sl.is_some(), "isolated SLASH_ESC parity")
+  hc_expect(hs_sl.dc_defer == 0 && hs_sl.dc_handled == 1, "isolated SLASH_ESC handled directly")
+
+  let p_ki = dir + "/iso_kelvin_i.jsonl"
+  let sb_ki = StringBuilder::new()
+  sb_ki.write_string(hc_claude_line("decoy key_kelvin dot_i"))
+  sb_ki.write_string(hc_repeat(clean_fill, 750))
+  sb_ki.write_string(hc_claude_line("pair_ki \u{212A}ey_kelvin dot_\u{0130}"))
+  sb_ki.write_string(hc_repeat(clean_fill, 5500))
+  let body_ki = sb_ki.to_string()
+  hc_expect(body_ki.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "iso_kelvin_i > 1 MiB")
+  let _ = hc_write_v2_file(w, p_ki, body_ki, dir, "claude", wall, exact_valid_utf8=true)
+  hc_assert_isolated_flag_chunk(w, p_ki, CHUNK_FLAG_KELVIN_OR_DOTTED_I, ["key_kelvin", "dot_i"], "iso_kelvin_i")
+  for kw in ["key_kelvin", "dot_i"] {
+    let (got_ki, hs_ki) = hc_run_search(w, [(p_ki, "claude")], [kw, "pair_ki"], wall, 9, true)
+    let (ref_ki, _) = hc_run_search(w, [(p_ki, "claude")], [kw, "pair_ki"], wall, 9, false)
+    hc_expect(got_ki == ref_ki && got_ki.is_some(), "isolated KELVIN_OR_DOTTED_I parity for " + kw)
+    hc_expect(hs_ki.dc_defer == 0 && hs_ki.dc_handled == 1, "isolated KELVIN_OR_DOTTED_I handled directly for " + kw)
+  }
+
+  let p_na = dir + "/iso_u_non_ascii.jsonl"
+  let sb_na = StringBuilder::new()
+  sb_na.write_string(hc_claude_line("decoy 中文"))
+  sb_na.write_string(hc_repeat(clean_fill, 750))
+  sb_na.write_string(hc_claude_line("pair_na \\u4e2d\\u6587"))
+  sb_na.write_string(hc_repeat(clean_fill, 5500))
+  let body_na = sb_na.to_string()
+  hc_expect(body_na.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "iso_u_non_ascii > 1 MiB")
+  let _ = hc_write_v2_file(w, p_na, body_na, dir, "claude", wall, exact_valid_utf8=true)
+  hc_assert_isolated_flag_chunk(w, p_na, CHUNK_FLAG_U_NON_ASCII, ["中文"], "iso_u_non_ascii")
+  let (got_na, hs_na) = hc_run_search(w, [(p_na, "claude")], ["中文", "pair_na"], wall, 9, true)
+  let (ref_na, _) = hc_run_search(w, [(p_na, "claude")], ["中文", "pair_na"], wall, 9, false)
+  hc_expect(got_na == ref_na && got_na.is_some(), "isolated U_NON_ASCII parity")
+  hc_expect(hs_na.dc_defer == 0 && hs_na.dc_handled == 1, "isolated U_NON_ASCII handled directly")
+
+  // 3. Edge underscore synthesis via cursor ("mcp") and grok ("tool_calls") with CHUNK_FLAG_EDGE_US.
+  //    Decoy line in chunk 0 carries literal edge-underscore tokens; >145 KiB filler pushes the target
+  //    into a non-first chunk whose raw bytes never contain the literal edge-underscore words.
+  let p_cur = dir + "/cursor_edge.jsonl"
+  let cur_fill = "{\"type\":\"status\",\"time\":1766527800123,\"text\":\"cursor filler " + pad + "\"}\n"
+  let sb_cur = StringBuilder::new()
+  sb_cur.write_string("{\"type\":\"status\",\"time\":1766527800123,\"text\":\"decoy _toolx srv_\"}\n")
+  sb_cur.write_string(hc_repeat(cur_fill, 800))
+  sb_cur.write_string("{\"type\":\"tool\",\"time\":1766527800123,\"name\":\"mcp\",\"args\":{\"providerIdentifier\":\"srv\",\"toolName\":\"toolx\",\"note\":\"pair_cur\"}}\n")
+  sb_cur.write_string(hc_repeat(cur_fill, 6300))
+  let body_cur = sb_cur.to_string()
+  hc_expect(body_cur.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "cursor_edge > 1 MiB")
+  let _ = hc_write_v3_with_parser(w, p_cur, body_cur, dir, "cursor", wall, hc_bmh_test_parse_line)
+  hc_assert_isolated_flag_chunk(w, p_cur, CHUNK_FLAG_EDGE_US, ["_toolx", "srv_"], "cursor_edge")
+  for ew in ["_toolx", "srv_"] {
+    let (got_ew, hs_ew) = hc_run_search_with_parser(w, [(p_cur, "cursor")], [ew, "pair_cur"], wall, 9, true, hc_bmh_test_parse_line)
+    let (ref_ew, _) = hc_run_search_with_parser(w, [(p_cur, "cursor")], [ew, "pair_cur"], wall, 9, false, hc_bmh_test_parse_line)
+    hc_expect(got_ew == ref_ew && got_ew.is_some(), "cursor edge_us parity for " + ew + " got=" + got_ew.unwrap_or("NONE") + " ref=" + ref_ew.unwrap_or("NONE"))
+    hc_expect(hs_ew.dc_defer == 0 && hs_ew.dc_handled == 1, "cursor edge_us handled directly for " + ew)
+  }
+  let p_grok = dir + "/grok_edge.jsonl"
+  let grok_fill = "{\"type\":\"status\",\"text\":\"grok filler " + pad + "\"}\n"
+  let sb_grok = StringBuilder::new()
+  sb_grok.write_string("{\"type\":\"status\",\"text\":\"decoy _synthtool\"}\n")
+  sb_grok.write_string(hc_repeat(grok_fill, 850))
+  sb_grok.write_string("{\"type\":\"assistant\",\"tool_calls\":[{\"name\":\"synthtool\"}],\"note\":\"pair_gk\"}\n")
+  sb_grok.write_string(hc_repeat(grok_fill, 6300))
+  let body_grok = sb_grok.to_string()
+  hc_expect(body_grok.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "grok_edge > 1 MiB")
+  let _ = hc_write_v3_with_parser(w, p_grok, body_grok, dir, "grok", wall, hc_bmh_test_parse_line)
+  hc_assert_isolated_flag_chunk(w, p_grok, CHUNK_FLAG_EDGE_US, ["_synthtool"], "grok_edge")
+  let (got_gk, hs_gk) = hc_run_search_with_parser(w, [(p_grok, "grok")], ["_synthtool", "pair_gk"], wall, 9, true, hc_bmh_test_parse_line)
+  let (ref_gk, _) = hc_run_search_with_parser(w, [(p_grok, "grok")], ["_synthtool", "pair_gk"], wall, 9, false, hc_bmh_test_parse_line)
+  hc_expect(got_gk == ref_gk && got_gk.is_some(), "grok edge_us parity")
+  hc_expect(hs_gk.dc_defer == 0 && hs_gk.dc_handled == 1, "grok edge_us handled directly")
+
+  // 4. Heavy U_ASCII (>50% chunks) with raw_ok word retains dc_defer == 1 and zero miss.
+  let p_uasc = dir + "/u_ascii_heavy.jsonl"
+  let uasc_fill = hc_claude_line("esc \\u0041 " + pad)
+  let sb_ua = StringBuilder::new()
+  sb_ua.write_string(hc_claude_line("lit_decoy alpha_u_heavy"))
+  for _ in 0..<3500 {
+    sb_ua.write_string(uasc_fill)
+  }
+  sb_ua.write_string(hc_claude_line("pair_ua \\u0041lpha_u_heavy"))
+  for _ in 0..<3500 {
+    sb_ua.write_string(uasc_fill)
+  }
+  let body_ua = sb_ua.to_string()
+  hc_expect(body_ua.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "u_ascii_heavy > 1 MiB")
+  let _ = hc_write_v2_file(w, p_uasc, body_ua, dir, "claude", wall, exact_valid_utf8=true)
+  let (got_ua, hs_ua) = hc_run_search(w, [(p_uasc, "claude")], ["alpha_u_heavy"], wall, 9, true)
+  let (ref_ua, _) = hc_run_search(w, [(p_uasc, "claude")], ["alpha_u_heavy"], wall, 9, false)
+  hc_expect(got_ua == ref_ua && got_ua.is_some(), "heavy U_ASCII parity")
+  hc_expect(hs_ua.dc_defer == 1 && hs_ua.dc_handled == 0, "heavy U_ASCII retains dc_defer == 1")
+
+  // 5. Non-raw_ok numeric word (single and paired with raw_ok word) >25% candidates retains dc_defer == 1.
+  let p_num = dir + "/num_defer.jsonl"
+  let num_fill = hc_claude_line("common_def_tok 123456 " + pad)
+  let body_num = hc_repeat(num_fill, 7500)
+  hc_expect(body_num.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "num_defer > 1 MiB")
+  let _ = hc_write_v2_file(w, p_num, body_num, dir, "claude", wall, exact_valid_utf8=true)
+  let (got_n1, hs_n1) = hc_run_search(w, [(p_num, "claude")], ["123456"], wall, 9, true)
+  hc_expect(got_n1.is_some() && hs_n1.dc_defer == 1 && hs_n1.dc_handled == 0, "numeric single retains dc_defer == 1")
+  let (got_n2, hs_n2) = hc_run_search(w, [(p_num, "claude")], ["common_def_tok", "123456"], wall, 9, true)
+  hc_expect(got_n2.is_some() && hs_n2.dc_defer == 1 && hs_n2.dc_handled == 0, "numeric pair retains dc_defer == 1")
+
+  bf_done(w, dir)
+}
+
+test "whole-chunk Bytes BMH respects TOCTOU post_ok check before skipping" (w : World) {
+  let dir = bf_dir(w)
+  let wall = 9000000000000L
+  let pad = hc_repeat("t", 120)
+  let fill_line = hc_claude_line("ordinary filler row " + pad)
+  let fp_toks = "toct octo ctou tou_ ou_b u_bm _bmh bmh_ mh_t h_to _tok"
+  let sb = StringBuilder::new()
+  for _ in 0..<8 {
+    sb.write_string(hc_claude_line(fp_toks + " " + pad))
+    sb.write_string(hc_repeat(fill_line, 600))
+  }
+  let base_body = sb.to_string()
+  hc_expect(base_body.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "toctou_bmh > 1 MiB")
+
+  // Subtest A: append fresh hit inside Step 4 (after Step 2 metadata check passes, before read_at).
+  // post_ok must fail and fall back so Pass-1 finds the fresh hit instead of returning Handled(None).
+  let p_append = dir + "/toctou_bmh_append.jsonl"
+  let stale_a = hc_write_v2_file(w, p_append, base_body, dir, "claude", wall, exact_valid_utf8=true)
+  let wall_calls_a = [0]
+  let mutated_a = [false]
+  let d_a = HistDriver::{
+    ..hc_make_driver(w, [(p_append, "claude")], wall),
+    text_stat: Some(fn(_fp : String) -> Option[HistFileStamp] { Some(stale_a) }),
+    wall_ms: Some(fn() -> Int64 {
+      wall_calls_a[0] = wall_calls_a[0] + 1
+      wall
+    }),
+    now_ms: fn() -> Int64 {
+      if wall_calls_a[0] >= 2 && !mutated_a[0] {
+        mutated_a[0] = true
+        bf_write(w, p_append, (base_body + hc_claude_line("toctou_bmh_tok")).to_bytes())
+      }
+      wall
+    },
+  }
+  let stp_a = HistoriesStepper::new("/d", "/", ["toctou_bmh_tok"], Asker::{ workspace: "W1", home: true, scopes: [] }, 9, 0, wall)
+  stp_a.open_read_us = 20000L
+  stp_a.bytes = 2000000L
+  let mut got_a : Option[String] = None
+  while true {
+    match stp_a.step_with(d_a, false) {
+      HistStepResult::Yielded => ()
+      HistStepResult::Finished(r) => { got_a = r; break }
+      HistStepResult::Failed(e) => panic("toctou append failed: " + e)
+    }
+  }
+  let hs_a = stp_a.stats()
+  hc_expect(mutated_a[0], "append mutation fired inside Step 4")
+  hc_expect(hs_a.dc_handled == 0 && hs_a.dc_fallback_other == 1, "post_ok failure fell back instead of Handled(None)")
+  hc_expect(got_a.is_some(), "fallback Pass-1 found appended hit")
+
+  // Subtest B: truncate file inside Step 4 so read_at returns short read -> Fallback, never Handled(None).
+  let p_trunc = dir + "/toctou_bmh_trunc.jsonl"
+  let stale_b = hc_write_v2_file(w, p_trunc, base_body, dir, "claude", wall, exact_valid_utf8=true)
+  let wall_calls_b = [0]
+  let mutated_b = [false]
+  let d_b = HistDriver::{
+    ..hc_make_driver(w, [(p_trunc, "claude")], wall),
+    text_stat: Some(fn(_fp : String) -> Option[HistFileStamp] { Some(stale_b) }),
+    wall_ms: Some(fn() -> Int64 {
+      wall_calls_b[0] = wall_calls_b[0] + 1
+      wall
+    }),
+    now_ms: fn() -> Int64 {
+      if wall_calls_b[0] >= 2 && !mutated_b[0] {
+        mutated_b[0] = true
+        bf_write(w, p_trunc, hc_claude_line("truncated_only").to_bytes())
+      }
+      wall
+    },
+  }
+  let stp_b = HistoriesStepper::new("/d", "/", ["toctou_bmh_tok"], Asker::{ workspace: "W1", home: true, scopes: [] }, 9, 0, wall)
+  stp_b.open_read_us = 20000L
+  stp_b.bytes = 2000000L
+  let mut got_b : Option[String] = None
+  while true {
+    match stp_b.step_with(d_b, false) {
+      HistStepResult::Yielded => ()
+      HistStepResult::Finished(r) => { got_b = r; break }
+      HistStepResult::Failed(e) => panic("toctou trunc failed: " + e)
+    }
+  }
+  let hs_b = stp_b.stats()
+  hc_expect(mutated_b[0], "truncation fired inside Step 4")
+  hc_expect(hs_b.dc_handled == 0 && hs_b.dc_fallback_other == 1 && got_b.is_none(), "short read fell back cleanly")
+
+  bf_done(w, dir)
+}

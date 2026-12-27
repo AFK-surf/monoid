@@ -975,6 +975,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if starter_email_waits_due(owner.mono_ms()) { remoting.notified = true }
         owed_look(remoting, db, owner)
         if tell_moved_calls(w, db, owner) { remoting.notified = true }
+        for item in kept_ends_due(owner, owner.mono_ms()) { settle_ended(s, item.0, item.1, item.2, item.3) }
         if settle_owed_acks(Some(w), db, owner, owner.mono_ms()) { remoting.notified = true }
         if remoting.notified {
           remoting.notified = false
@@ -1036,7 +1037,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if owner.failover.cap_queue.len() > 0 { let _ = deliver_pending(w, s, engine, db, owner) }
         }
         watch.at_sub(SUB_PROFILES_LENGTHS)
-        lengths.tick(db, now_mono, w=Some(w))
+        lengths.tick(db, now_mono, w=Some(w), at_work=fn(key : String) -> Bool { owner.active.contains(key) })
         watch.at_sub(SUB_PROFILES_COUNTS)
         let _ = consume_undelivered_session_counts(db_path, profiles.pending_overviews, overview_for, publish)
         profiles.pending_overviews.expire_local(now_mono)
@@ -2717,6 +2718,8 @@ fn actor_handle_ended_with(
   fail_kind~ : TurnFailKind = TurnFailKind::Other, slack_live~ : Option[(String, String, String, String, SlackLiveAction) -> Unit] = None,
 ) -> Bool {
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return false }
+  // (first: what the turn said before what its agent read is no state it ends in, and an end kept stands as it came)
+  if kept_for_acks(w_opt, db, owner, key, turn, error, fail_kind, now_ms, now_mono_ms) { return false }
   // (as the station stops, an agent gone with the machine is no crash: left to the settling, stop_window.pion)
   if kept_for_settling(db, owner, key, turn, error, fail_kind) { return false }
   // (a turn that said it waits and a person's afresh stopped keeps what was left of its wait: `afresh_after_end`)

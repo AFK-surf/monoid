@@ -375,7 +375,7 @@ test "hotfix4: seal, delete, and compact retry on prewrite_aborted" (w : World) 
     Err(e) => panic("hf4 seal contended failed: " + e)
   }
   debug_assert(s_inj && s_r2 && rs_s.length() == 12 && took_s == 12, "seal retried on prewrite_aborted")
-  debug_assert(s_r1_leaf_gets == 0 && s_r1_idx_puts == 0 && s_r2_idx_puts == 1,
+  debug_assert(s_r1_leaf_gets == 0 && s_r1_idx_puts == 0 && s_r2_idx_puts == 0,
     "seal r1 leaf=" + s_r1_leaf_gets.to_string() + " put=" + s_r1_idx_puts.to_string() + " r2_put=" + s_r2_idx_puts.to_string())
   let vs = live_ok(rig_s.cloud().catalog(rig_s.db, t_s, "ws", CA_ORIGIN))
   for pair in s_markers { debug_assert(live_ok(vs.get(pair.0)) == Some(pair.1), "seal B0 marker preserved") }

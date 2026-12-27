@@ -55,7 +55,8 @@ test "move-accounts parity: account_items matrix (third-station host, unanswered
   let chats_by_p : Map[String, Array[String]] = Map::new()
   chats_by_p.set("km-1", ["chat-k1"])
   let used = ["cc-own", "km-1", "from-b", "c-both", "c-only", "sh-all", "mach", "km-gone", "deleted-unmapped"]
-  let items = account_items(lang, st_a, st_b, profiles, used, lent, mapped, chats_by_p, name_of, peer_accounts=Some(peer_ans))
+  let gone = gone_accounts(Map::new(), st_a, profiles, mapped, Some(peer_ans), "")
+  let items = account_items(lang, st_a, st_b, profiles, used, lent, gone, chats_by_p, name_of, peer_accounts=Some(peer_ans))
 
   let find_item = fn(id : String) -> Option[base_codec::Json] {
     for it in items { if jstr(it, "id") == id { return Some(it) } }
@@ -85,7 +86,7 @@ test "move-accounts parity: account_items matrix (third-station host, unanswered
   }
 
   // 3) Unanswered peer (`peer_accounts_err != ""`): NEVER guesses `there`, marks every non-machine account `cannot` + `again=true`.
-  let items_err = account_items(lang, st_a, st_b, profiles, ["from-b", "km-gone"], lent, mapped, chats_by_p, name_of, peer_accounts=None, peer_accounts_err="timed out")
+  let items_err = account_items(lang, st_a, st_b, profiles, ["from-b", "km-gone"], lent, gone, chats_by_p, name_of, peer_accounts=None, peer_accounts_err="timed out")
   debug_assert(items_err.length() == 2, "both items present when peer unanswered")
   for it in items_err {
     debug_assert(jstr(it, "state") == "here" && jstr(it, "cannot") != "" && jtrue(it, "again"), "unanswered peer marks state=here, cannot, again=true")

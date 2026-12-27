@@ -555,13 +555,18 @@ fn ref_row_adopt_title(keys : Array[String], title : String) -> Unit {
 }
 
 ///|
+fn ref_shown_title(title : String) -> String {
+  words::ref_title(title, fn() { tr("core-logic.refs.untitled") })
+}
+
+///|
 /// Whether `cur_title` matches any former title recorded under `keys` (either raw or folded by `words::ref_title`).
-fn ref_title_is_former(keys : Array[String], cur_title : String, lang : String) -> Bool {
+fn ref_title_is_former(keys : Array[String], cur_title : String) -> Bool {
   for k in keys {
     match collections::ordered_map_get_mapkey(ref_titles_former, k) {
       Some(list) => {
         for prev in list {
-          if prev == cur_title || words::ref_title(lang, prev) == cur_title {
+          if prev == cur_title || ref_shown_title(prev) == cur_title {
             return true
           }
         }
@@ -754,9 +759,8 @@ fn refs_chat_mention_state(f : RefField, s : String, sp : ui::AtomicSpan, link :
       Some((agents, title, keys)) => {
         let sync = if title != "" && sp.end > sp.start + 1 {
           let cur_title = utf16::exact_view(s, start=sp.start + 1, end=sp.end)
-          let lang = sf::language()
-          let shown_new = words::ref_title(lang, title)
-          cur_title != shown_new && ref_title_is_former(keys, cur_title, lang)
+          let shown_new = ref_shown_title(title)
+          cur_title != shown_new && ref_title_is_former(keys, cur_title)
         } else {
           false
         }
@@ -841,7 +845,6 @@ fn refs_sync_titles_now(key : String) -> Unit {
       return
     }
     let len = utf16::len(text)
-    let lang = sf::language()
     let updates : collections::OrderedMap[Int, String] = collections::ordered_map_new()
     let mut first_idx = -1
     let mut last_idx = -1
@@ -856,9 +859,9 @@ fn refs_sync_titles_now(key : String) -> Unit {
       guard words::chat_link_id(link, origin=cloud_origin()) is Some(cid) else { continue }
       let k = ref_agents_key(cid.station, cid.id)
       guard collections::ordered_map_get_mapkey(ref_titles_known, k) is Some(live_title) && live_title != "" else { continue }
-      let shown_new = words::ref_title(lang, live_title)
+      let shown_new = ref_shown_title(live_title)
       let cur_title = utf16::exact_view(text, start=sp.start + 1, end=sp.end)
-      if cur_title != shown_new && ref_title_is_former([k], cur_title, lang) {
+      if cur_title != shown_new && ref_title_is_former([k], cur_title) {
         updates.set(i, "@" + shown_new)
         if first_idx < 0 {
           first_idx = i
@@ -996,7 +999,6 @@ pub fn refs_sync_serialized(src : Source, serialized : String) -> String {
   if shown.mentions.is_empty() {
     return serialized
   }
-  let lang = sf::language()
   let len = utf16::len(shown.text)
   let replacements : collections::OrderedMap[Int, String] = collections::ordered_map_new()
   let mut changed = false
@@ -1018,9 +1020,9 @@ pub fn refs_sync_serialized(src : Source, serialized : String) -> String {
     if live_title == "" {
       continue
     }
-    let shown_new = words::ref_title(lang, live_title)
+    let shown_new = ref_shown_title(live_title)
     let cur_title = utf16::exact_view(shown.text, start=sp.start + 1, end=sp.end)
-    if cur_title != shown_new && ref_title_is_former(keys, cur_title, lang) {
+    if cur_title != shown_new && ref_title_is_former(keys, cur_title) {
       replacements.set(i, "@" + shown_new)
       changed = true
     }
@@ -1342,7 +1344,7 @@ fn refs_lookup_bare_links(src : Source, f : RefField, key : String, input : ui::
               if cur != pasted_now && !collections::arr_iter(words::bare_chat_links_in(cur, origin=cloud_origin())).any(fn(link) {
                 link.0 == p && link.1 == p + url_len
               }) { return }
-              let shown_title = words::ref_title(sf::language(), title)
+              let shown_title = ref_shown_title(title)
               let display = "@" + shown_title
               let span = refs_alloc_span(f, 0, utf16::len(display), full_url)
               let (_, caret) = input.selection()
@@ -1711,7 +1713,7 @@ fn refs_insert(key : String, input : ui::Field, start : Int, prefix : String, ti
   }
   f.closed.set(start)
   f.at.set(Option::None)
-  let shown_title = words::ref_title(sf::language(), title)
+  let shown_title = ref_shown_title(title)
   // Use the picked chat's agents immediately, before its row has loaded.
   if agents is Some(xs) && ref_agents_key_of(link) is Some(k) {
     ref_agents_keep(k, xs)
@@ -1725,7 +1727,7 @@ fn refs_insert(key : String, input : ui::Field, start : Int, prefix : String, ti
 ///|
 /// Locally constructs the serialized `[title](href)` mention link for `(station, id, title)` (0 `chat.ref` RPCs).
 pub fn refs_make_mark(_src : Source, _into : String, station : String, id : String, title : String, done : (String) -> Unit, _failed : (String) -> Unit) -> Unit {
-  let shown_title = words::ref_title(sf::language(), title)
+  let shown_title = ref_shown_title(title)
   let link = words::ref_link(link_origin(), station, id)
   let mark = "[" + shown_title + "](" + words::encode_link_parens(link) + ")"
   done(mark)

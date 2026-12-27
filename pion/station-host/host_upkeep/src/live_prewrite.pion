@@ -12,10 +12,36 @@ struct PrewrittenHead {
   uploaded_at_ms : Int64
 }
 
+struct PrewrittenPublishPlan {
+  mod_seq : Int
+  stepped : Bool
+  gen : String
+  head_key : String
+  bytes_sha256 : String
+  head_to : Int64
+  head_partial : Bool
+  retire : Bool
+  keep_ledger : Bool
+  cas_len : Int
+  bundles_len : Int
+  stager_meta_len : Int
+  batches : Array[String]
+  logs : Map[String, String]
+  prior_objects : Map[String, Bool]
+  kept : Map[String, LiveHead]
+  kept_objects : Map[String, Bool]
+  retired_objects : Array[String]
+  retired_gens : Array[String]
+  retired_legacy : Array[String]
+  released_hashes : Array[String]
+  added_hashes : Array[String]
+}
+
 struct LivePrewrite {
   snap : Option[Catalog]
   mut leaves : Map[String, PrewrittenLeaf]
   mut head : Option[PrewrittenHead]
+  mut plan : Option[PrewrittenPublishPlan]
   mut root : Option[PrewrittenRoot]
   mut flush_now_ms : Int64
   all_paths : Array[String]
@@ -27,7 +53,7 @@ struct LivePrewrite {
 
 fn live_empty_prewrite() -> LivePrewrite {
   LivePrewrite::{
-    snap: None, leaves: Map::new(), head: None, root: None, flush_now_ms: -1L,
+    snap: None, leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
     all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
   }
 }
@@ -165,7 +191,7 @@ fn live_prewrite_pass(
   if stop() { return Err(S3_STOPPED) }
   let snap = plan.cat.clone_readonly_snapshot()
   let pw = LivePrewrite::{
-    snap: Some(snap), leaves: Map::new(), head: None, root: None, flush_now_ms: -1L,
+    snap: Some(snap), leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
     all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
   }
   let mut adopt_precheck_err : Option[String] = None
@@ -179,7 +205,7 @@ fn live_prewrite_pass(
     let now_ms = snap.client.catalog_time()
     for c in stager.cas_order {
       if stop() { return Err(S3_STOPPED) }
-      if !live_adopt_cas(snap, inv_copy, c, false, false, now_ms, dummy_carry, prev_set)? { pw.aborted = true; return Ok(()) }
+      if !live_adopt_cas(snap, inv_copy, c, false, false, now_ms, dummy_carry, prev_set, verified_sweep=Some(stager.verified_sweep_paths))? { pw.aborted = true; return Ok(()) }
     }
     let pre_broken = match live_precheck_adopt_small_priors(snap, inv_copy, stager.bundles, false, prev_set) {
       Ok(b) => b
@@ -187,14 +213,16 @@ fn live_prewrite_pass(
     }
     for b in stager.bundles {
       if stop() { return Err(S3_STOPPED) }
-      if !live_adopt_bundle(snap, inv_copy, b, false, false, now_ms, dummy_carry, prev_set, checked_broken=Some(pre_broken))? { pw.aborted = true; return Ok(()) }
+      if !live_adopt_bundle(snap, inv_copy, b, false, false, now_ms, dummy_carry, prev_set, checked_broken=Some(pre_broken), verified_sweep=Some(stager.verified_sweep_paths))? { pw.aborted = true; return Ok(()) }
     }
     for hash in stager.meta.keys() {
       let m = stager.meta[hash]
       if inv_copy.present.contains(m.stored_sha256) { meta_copy.set(hash, m) }
     }
+    let mut is_stepped_claim = false
     let (pub_head, pub_meta, retire_arg, chk_arg, pub_logs, keep_ledger) = match plan.current {
       Some(old) if stager.stepped && !old.head.partial => {
+        is_stepped_claim = true
         let (claimed, claims) = live_claimed(old, head, tf, meta_copy, inv_copy.present)
         (claimed, claims, false, None, Some(old.logs), true)
       }
@@ -223,6 +251,11 @@ fn live_prewrite_pass(
     let prior_objects = live_head_objects(plan.heads)?
     let mut head_ok = false
     let mut head_key = ""
+    let mut head_bytes_sha = ""
+    let mut plan_logs : Option[Map[String, String]] = None
+    let mut plan_kept_objects : Option[Map[String, Bool]] = None
+    let retired_objects : Array[String] = []
+    let retired_gens : Array[String] = []
     let mut kept : Map[String, LiveHead] = Map::new()
     for g in plan.heads.keys() {
       if !live_replaces(g, gen, retire_arg) { kept.set(g, plan.heads[g]) }
@@ -255,17 +288,20 @@ fn live_prewrite_pass(
           Ok(()) => {
             head_ok = true
             head_key = cand_key
+            head_bytes_sha = crypto::sha256_hex(head_bytes)
+            plan_logs = Some(logs)
+            plan_kept_objects = Some(kept_objects)
             pw.head = Some(PrewrittenHead::{
               key: head_key,
               gen: gen,
-              bytes_sha256: crypto::sha256_hex(head_bytes),
+              bytes_sha256: head_bytes_sha,
               uploaded_at_ms: head_put_ms,
             })
             for path in prior_objects.keys() {
-              if !kept_objects.contains(path) { snap.retire(path)? }
+              if !kept_objects.contains(path) { retired_objects.push(path); snap.retire(path)? }
             }
             for g in plan.heads.keys() {
-              if g != gen && !kept.contains(g) { snap.set("h:" + g, Some("-"))?; snap.set("g:" + g, None)? }
+              if g != gen && !kept.contains(g) { retired_gens.push(g); snap.set("h:" + g, Some("-"))?; snap.set("g:" + g, None)? }
             }
             snap.set("h:" + gen, Some(head_key))?
             if !keep_ledger {
@@ -285,9 +321,10 @@ fn live_prewrite_pass(
       })
     }
     let after = snap_view.refs(kept)
+    let retired_legacy : Array[String] = []
     if head_ok {
       for old in before.legacy.keys() {
-        if old.starts_with(snap_view.base) && !after.legacy.contains(old) { snap.retire_legacy(old)? }
+        if old.starts_with(snap_view.base) && !after.legacy.contains(old) { retired_legacy.push(old); snap.retire_legacy(old)? }
       }
     }
     let released_hashes : Array[String] = []
@@ -304,6 +341,32 @@ fn live_prewrite_pass(
     let leaves = snap.prewrite_dirty_leaves(fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED, on_abort=fn() { pw.aborted = true })?
     pw.leaves = leaves
     if !pw.aborted && head_ok && catalog_mod_seq(level.client.target, head.workspace, head.origin) == plan.mod_seq {
+      if let (Some(plogs), Some(pkobjs)) = (plan_logs, plan_kept_objects) {
+        pw.plan = Some(PrewrittenPublishPlan::{
+          mod_seq: plan.mod_seq,
+          stepped: is_stepped_claim,
+          gen: gen,
+          head_key: head_key,
+          bytes_sha256: head_bytes_sha,
+          head_to: pub_head.to,
+          head_partial: pub_head.partial,
+          retire: retire_arg,
+          keep_ledger: keep_ledger,
+          cas_len: stager.cas_order.length(),
+          bundles_len: stager.bundles.length(),
+          stager_meta_len: stager.meta.length(),
+          batches: pub_head.batches,
+          logs: plogs,
+          prior_objects: prior_objects,
+          kept: kept,
+          kept_objects: pkobjs,
+          retired_objects: retired_objects,
+          retired_gens: retired_gens,
+          retired_legacy: retired_legacy,
+          released_hashes: released_hashes,
+          added_hashes: added_hashes,
+        })
+      }
       pw.root = snap.prewrite_root(leaves, fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED, on_abort=fn() { pw.aborted = true })?
     }
     Ok(())

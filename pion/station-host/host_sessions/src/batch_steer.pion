@@ -32,6 +32,9 @@ struct SteerQueue {
   mut read : Int
   echoes : Map[Int, Bool]
   mut untold : Bool
+  // Of a read the store did not take: the turn's `state_seq` as it was heard. What the turn says after that stands once it
+  // is noted, whoever wrote it (-1, which could not be known: all it said does). None: heard now, all it said is before it.
+  mut read_seq : Option[Int64]
   mut text : String
   // What the turn's `pending` was written under, as `WrittenInput::id`: the turn's beginning too.
   mut id : String
@@ -47,13 +50,15 @@ struct SteerQueue {
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "" }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, read_seq: None, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "" }
 }
 
 // The name what a leader is owed in `b` went under. (A number of a Codex or MAR is given again by its next process.)
 fn SteerQueue::owed_name(self : SteerQueue, b : WrittenInput) -> String { if self.exact { b.id } else { "" } }
 
 fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
+
+fn SteerQueue::heard_read(self : SteerQueue) -> Unit { self.untold = true; self.read_seq = None }
 
 fn Running::refresh_unread(self : Running) -> Unit {
   self.clear_unread()
@@ -231,8 +236,8 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
       r.refresh_unread()
       return Ok(false)
     }
-    Through => if seq > q.read { q.read = seq; q.untold = true }
-    Echo => if !q.was_read(seq) { q.echoes.set(seq, true); q.untold = true }
+    Through => if seq > q.read { q.read = seq; q.heard_read() }
+    Echo => if !q.was_read(seq) { q.echoes.set(seq, true); q.heard_read() }
   }
   steers_read(db, owner, key, r, at)?
   Ok(should_deliver_after_turn_ack(db, owner, key, r))
@@ -240,21 +245,35 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
 
 // What the agent read delivered, and what the turn declared before it did let go of.
 fn steers_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at : Int64) -> Result[Unit, sql_db::SqlError] {
-  commit_read_steers(db, owner, key, r, at)?
+  match commit_read_steers(db, owner, key, r, at) { Err(e) => { read_not_taken(db, key, r); return Err(e) }; Ok(_) => () }
   if r.queue.untold {
     r.queue.untold = false
     r.refresh_unread()
-    undeclare_read(db, owner, key, r.turn)
+    undeclare_read(db, owner, key, r)
   }
   Ok(())
 }
 
-fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
-  cancel_mid_turn_wait(owner, key)
-  let updated = db.run_outflow_session(
-    "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
-    [base_codec::json_str(turn), base_codec::json_str(key)],
-    key,
-  )
-  if updated is Ok(n) && n > 0 { told_rows(owner, [comma_session_row(key)]) }
+// The store did not take what was read: how far the turn had said its state by then is kept, once, for when it does.
+fn read_not_taken(db : sql_db::Db, key : String, r : Running) -> Unit {
+  if r.queue.read_seq.is_some() { return }
+  r.queue.read_seq = Some(match db.first("SELECT COALESCE(state_seq,0) AS n FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(r.turn), base_codec::json_str(key)]) {
+    Ok(Some(row)) => int_column(row, "n")
+    _ => -1L
+  })
+}
+
+fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running) -> Unit {
+  let upto = r.queue.read_seq
+  if !r.queue.untold { r.queue.read_seq = None }
+  let sql = "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL"
+  let args = [base_codec::json_str(r.turn), base_codec::json_str(key)]
+  let updated = match upto {
+    None => { cancel_mid_turn_wait(owner, key); db.run_outflow_session(sql, args, key) }
+    Some(n) => { args.push(sql_db::int64_to_json(n)); db.run_outflow_session(sql + " AND COALESCE(state_seq,0)<=?3", args, key) }
+  }
+  if updated is Ok(n) && n > 0 {
+    if upto.is_some() { cancel_mid_turn_wait(owner, key) }
+    told_rows(owner, [comma_session_row(key)])
+  }
 }

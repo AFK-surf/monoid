@@ -34,7 +34,7 @@ fn w205v_wal_probed(tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, W205v
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       let q = j_str(args, "sql")
       if q.length() > 0 { probe.sqls.push(q) }
-      if probe.fail_said_many && q.contains("json_each(?1)") && q.contains("authorKind") {
+      if probe.fail_said_many && q.contains("json_each(?1)") && (q.contains("FROM entry_person_row") || q.contains("authorKind")) {
         return shell::AskResult::Err(shell::ShellError::{ message: "w205 injected said_after failure" })
       }
       if probe.fail_moved_any && q.contains(store::sql_moved_has_any()) {

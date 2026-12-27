@@ -210,6 +210,25 @@ fn catalog_unconfirmed_previous(
   }
 }
 
+/// Best-effort unlocked drain of `self.previous` entries not yet confirmed deleted in this process
+/// (e.g. after a restart). Allocates `seq` before deleting so a slow response cannot overwrite a
+/// newer commit's confirmation entry, and keeps `Catalog::commit`'s in-lock delete as safety net.
+fn Catalog::drain_unconfirmed_previous_unlocked(self : Catalog) -> Unit {
+  if self.closed || self.snapshot || self.previous.length() == 0 { return }
+  let st = match self.state { Some(s) => s; None => return }
+  let unconf = catalog_unconfirmed_previous(self.client.target, self.ws, self.origin, st.pin.hash, self.previous)
+  if unconf.length() == 0 { return }
+  let seq = catalog_alloc_confirm_seq()
+  if self.fence.ensure_conditions_probed().is_err() { return }
+  if self.delete_retired(st, unconf).is_ok() {
+    let confirmed : Array[String] = []
+    for k in self.previous {
+      if self.valid_object(k) { confirmed.push(k) }
+    }
+    catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, st.pin.hash, confirmed, seq=seq)
+  }
+}
+
 fn Catalog::base_pending_work(self : Catalog) -> CatalogPending {
   let mut compact = false
   for key in self.root_rows.keys() { if key.starts_with("d:") { compact = true; break } }

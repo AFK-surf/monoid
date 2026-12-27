@@ -201,8 +201,8 @@ fn ClientCore::live_fields(self : ClientCore, st : String, key : String, cached 
   let view = self.transcript_view(st, key)
   let stations = if include_activity { self.station_names(present::choose_scope_of(st)) } else { [] }
   let activity_base = match view {
-    Some(_) if include_activity => {
-      let (base, scanned) = cached.log.activity(stations, self.lang)
+    Some(v) if include_activity => {
+      let (base, scanned) = cached.log.activity(stations, self.lang, calls=v.calls_shown(cached.end))
       if scanned { self.transcripts.activity_scans += 1 }
       Some(base)
     }
@@ -225,7 +225,7 @@ fn ClientCore::evaluate_live_topic(self : ClientCore, id : Int64, topic : protoc
   }
   let cached = self.live_timeline_of(st, key)
   let stations = self.station_names(present::choose_scope_of(st))
-  let (base, scanned) = cached.log.activity(stations, self.lang)
+  let (base, scanned) = cached.log.activity(stations, self.lang, calls=view.calls_shown(cached.end))
   if scanned { self.transcripts.activity_scans += 1 }
   let act = present::live_activity_value(cached.end, view, base, self.lang, offset_min=self.utc_offset_min)
   Some(protocol::CoreEvent::Value(id, present::as_shaped("Live", base_codec::json_obj([("activity", act)])), None))

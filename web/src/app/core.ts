@@ -3,8 +3,7 @@
 // as `globalThis.__mbcore` (core/js.mbt). What the app says is a message's JSON and maybe bytes beside it, as
 // on the native hosts (src/core/core_native.c there); what the worker says back goes to Invar's queue on the channel
 // "core" (the host's `post`), its bytes beside its JSON.
-import { BUILT_AT } from "../core/built.ts";
-import { workerPage } from "../core/worker-page.ts";
+import { type PageWorker, takeWorker } from "./boot-worker.ts";
 import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
@@ -18,7 +17,7 @@ import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, prepareCoreMessage } from "./drive-held.ts";
-import { appFile, appVersion, appWasmHash, bootChannelDone, bootFailed, bootGoesWithFirstFrame, bootGone, bootGuidePending, bootGuideShown, bootIsTerminal, bootMarkOut, bootProgress, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { appFile, appVersion, appWasmHash, bootChannelDone, bootFailed, bootGoesWithFirstFrame, bootGone, bootGuidePending, bootGuideShown, bootIsTerminal, bootMarkOut, bootWaits, fetchOptionalAsset } from "./boot.ts";
 import { hasWebgl2 } from "./gpu.ts";
 import { createHostBackendTracker, type HostBackendLike } from "./host-backend.ts";
 import { retryBoot, retryUrl, waitBounded } from "./boot-fetch.ts";
@@ -34,17 +33,27 @@ declare const __BUILD__: string | null;
 import { SpeechInput } from "./speech.ts";
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 
-/// The worker's name, as the web's pages name theirs (src/core/client.ts): one build's pages share its core.
-const workerName = `stillfail-core-${BUILT_AT}${BETA ? "-test" : ""}`;
-
 interface MbHost {
   post(channel: string, json: string, bytes?: Uint8Array): void;
 }
 
 const host = (): MbHost | undefined => (globalThis as { __mbhost?: MbHost }).__mbhost;
 
+// The worker can send auth or fail before host.js installs its message queue.
+const earlyPosts: [string, Uint8Array | undefined][] = [];
+function postCore(json: string, bytes?: Uint8Array): void {
+  const h = host();
+  if (h && earlyPosts.length === 0) h.post("core", json, bytes);
+  else earlyPosts.push([json, bytes]);
+}
+
+function flushCorePosts(): void {
+  const h = host()!;
+  for (const [json, bytes] of earlyPosts) h.post("core", json, bytes);
+  earlyPosts.length = 0;
+}
+
 /// The core's worker, one at a time, each handed the accounts signed in on the sign-in page since (core-worker.ts).
-type PageWorker = ReturnType<typeof workerPage>;
 const cores = new CoreWorker<PageWorker>();
 
 /// The ids of this page's own `client.error` calls (reportClientError): past the app's and HANDOVER's, their answers
@@ -161,8 +170,8 @@ function toApp(data: unknown, from: PageWorker): void {
   // (`rejoin`: another tab's worker runs the core now; the app asks it again, core/core.mbt)
   if (message.bytes instanceof Uint8Array) {
     const { bytes, ...rest } = message;
-    host()?.post("core", JSON.stringify(rest), bytes as Uint8Array);
-  } else host()?.post("core", JSON.stringify(message));
+    postCore(JSON.stringify(rest), bytes as Uint8Array);
+  } else postCore(JSON.stringify(message));
 }
 
 /// What a screen's view takes of this browser's devices while the app drives it (its microphone, controllers, the
@@ -177,25 +186,15 @@ const peripherals = new ScreenPeripherals({
 function startWorker(): void {
   cores.start(() => {
     void navigator.storage?.persist?.().catch(() => false);
-    // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
-    const worker = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
-    // (a core another than before: its authorization heard anew)
-    referral.reset();
-    const started = workerPage(
-      worker,
-      (data) => toApp(data, started),
-      (loaded, total) => bootProgress(loaded, total, "core"),
-      () => {
+    const started = takeWorker({
+      message: (data) => toApp(data, started),
+      ready: () => {
+        if (cores.current !== started) return;
         bootChannelDone("core");
         cores.markReady(started);
       },
-    );
-    worker.onerror = (event) => {
-      if (cores.current !== started) return;
-      const reason = event.message || "the core's worker failed";
-      cores.ended(started);
-      host()?.post("core", JSON.stringify({ fatal: reason }));
-    };
+    });
+    referral.reset();
     return started;
   });
   errors.flush(errorPost());
@@ -266,10 +265,10 @@ const pageSuspended = pageLife(globalThis, document, {
   resume: () => {
     try {
       // Let the app wait for auth before the new worker can answer join.
-      cores.resume((rejoinId) => host()?.post("core", JSON.stringify({ rejoin: true, rejoinId })));
+      cores.resume((rejoinId) => postCore(JSON.stringify({ rejoin: true, rejoinId })));
       errors.flush(errorPost());
     } catch (error) {
-      host()?.post("core", JSON.stringify({ fatal: error instanceof Error ? error.message : String(error) }));
+      postCore(JSON.stringify({ fatal: error instanceof Error ? error.message : String(error) }));
     }
   },
 });
@@ -317,6 +316,7 @@ const fetchCarried = async (name: string, url = appFile(`assets/${name}`), timeo
 };
 const starting = fetchCarried("inter.woff2", interLatin);
 await load(appFile("host.js"));
+flushCorePosts();
 backendTracker.seedFromHost(host() as HostBackendLike | undefined);
 const DEFERRED_CARRIED = ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"] as const;
 const DEFERRED_RETRY_COOLDOWN_MS = 2000;

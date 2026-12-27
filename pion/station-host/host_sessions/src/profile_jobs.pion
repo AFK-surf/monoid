@@ -170,7 +170,7 @@ fn run_move_profile_job(share : Option[host_upkeep::ShareHandle], id : String, t
   match share {
     Some(sh) => {
       let reply : host_runtime::WaitChan[Result[(String,String),String]] = host_runtime::WaitChan::new(1)
-      if host_runtime::cancelled(stop) || !sh.send(host_upkeep::ShareMsg::MoveHost(id,to,ws,reply,"")) { return Err((409, "station is stopping")) }
+      if host_runtime::cancelled(stop) || !sh.send(host_upkeep::ShareMsg::MoveHost(id,to,ws,reply,None)) { return Err((409, "station is stopping")) }
       match reply.recv_unless(stop) {
         Got(Ok((there,_))) => Ok(there)
         Got(Err(e)) => Err((409, e))

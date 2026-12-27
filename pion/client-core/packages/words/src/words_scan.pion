@@ -1,13 +1,12 @@
 // What is written, read as every client reads it, 1:1 with `client/core-ts/src/words.ts` `wordsAnswer` and what it
 // reads of `client/core-ts/src/refLinks.ts` (`refAt`, `skillAt`, `markBefore`, `marksIn`, `itemAfter`, `pastedRefs`,
-// `chatOfLink`), `client/core-ts/src/pasted.ts` (`PASTE_THRESHOLD`, `pasted`) and `client/core-ts/src/drive.ts`
-// (`nameProblem`). Everything is read in UTF-16 units as JavaScript reads a string: where each thing starts and ends,
+// `chatOfLink`), `client/core-ts/src/pasted.ts` (`PASTE_THRESHOLD`, `pasted`).
+// Everything is read in UTF-16 units as JavaScript reads a string: where each thing starts and ends,
 // how long a run of letters may be, and where a slice cuts. The words' runs and how a field sets them are
 // `words_runs.pion`'s. A slice that cuts a surrogate pair in two keeps U+FFFD for the half (a UTF-8 string holds no lone
 // surrogate; the app reads JavaScript's lone half as the same).
 
 import "base_codec"
-import "i18n"
 import "regex"
 
 /// Pasted at once, this many characters or more go as a file (`PASTE_THRESHOLD`).
@@ -480,27 +479,13 @@ fn wd_paste_info(u : Array[Int]) -> base_codec::Json {
   base_codec::json_obj([("file", base_codec::json_bool(n >= PASTE_THRESHOLD)), ("info", info), ("threshold", base_codec::json_int(PASTE_THRESHOLD))])
 }
 
-/// What is wrong with a name a file or folder is given (`nameProblem`), in words; None when nothing is.
-pub fn name_problem(name : String, lang : String) -> Option[String] {
-  let u = words_units(name)
-  let (a, b) = wd_trimmed(u, 0, u.length())
-  if a == b {
-    return Some(i18n::tr(lang, "core-logic.drive.name.empty"))
-  }
-  let n = words_str(u, a, b)
-  if n.contains("/") || n.contains("\\") || n == "." || n == ".." {
-    return Some(i18n::tr(lang, "core-logic.drive.name.bad"))
-  }
-  None
-}
-
 /// Which of `words.ts`' questions a call asks.
 pub fn is_words_call(name : String) -> Bool {
-  name == "ref.at" || name == "skill.at" || name == "ref.before" || name == "ref.marks" || name == "ref.words" || name == "ref.styles" || name == "ref.enter" || name == "ref.pasted" || name == "paste.info" || name == "drive.check"
+  name == "ref.at" || name == "skill.at" || name == "ref.before" || name == "ref.marks" || name == "ref.words" || name == "ref.styles" || name == "ref.enter" || name == "ref.pasted" || name == "paste.info"
 }
 
 /// The answer to a question of `words.ts` (`wordsAnswer`): `caret` in UTF-16 units, already within the text.
-pub fn words_answer(what : String, text : String, caret : Int, here : String, lang : String, origin~ : String = "") -> base_codec::Json {
+pub fn words_answer(what : String, text : String, caret : Int, here : String, origin~ : String = "") -> base_codec::Json {
   let u = words_units(text)
   match what {
     "ref.at" => base_codec::json_obj([("at", wd_null_or(wd_at(u, caret, 64)))])
@@ -517,13 +502,6 @@ pub fn words_answer(what : String, text : String, caret : Int, here : String, la
     "ref.styles" => base_codec::json_obj([("styles", draft_styles(u))])
     "ref.enter" => base_codec::json_obj([("put", wd_null_or(wd_item_after(u, caret)))])
     "ref.pasted" => base_codec::json_obj([("refs", wd_pasted_refs(u, here))])
-    "drive.check" =>
-    base_codec::json_obj([
-      ("problem", match name_problem(text, lang) {
-        Some(p) => base_codec::json_str(p)
-        None => base_codec::json_null()
-      }),
-    ])
     _ => wd_paste_info(u)
   }
 }

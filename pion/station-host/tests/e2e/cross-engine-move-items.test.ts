@@ -17,31 +17,40 @@ const git = (dir: string, ...args: string[]) =>
 const configOf = (s: Station) => JSON.parse(readFileSync(join(s.data, "config.json"), "utf8"));
 const setConfig = (s: Station, more: Record<string, unknown>) => writeFileSync(join(s.data, "config.json"), JSON.stringify({ ...configOf(s), ...more }));
 
+const state = (p: any, module: string, id: string) => p?.modules?.find((m: any) => m.id === module)?.items?.find((x: any) => x.id === id)?.state;
+
+async function startItems(twins: Twins) {
+  twins.plane = await controlPlane();
+  twins.client = await addon!.bind({ secretKey: randomBytes(32), alpns: [Buffer.from("client/1")], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  closers.push(() => void twins.client.close().catch(() => undefined));
+  twins.scripts = fresh("scripts-items");
+  writeFileSync(join(twins.scripts, "nudge.sh"), script([["nudge", mcp(1, "chat_post", { to: "$TO", text: "named it", title: "Items chat", kind: "all_done", done: "named the chat" })]]));
+  twins.stations = [await twins.station("pion", { name: "one", peer: true, later: true }), await twins.station("pion", { name: "two", peer: true, later: true })];
+  const [one, two] = twins.stations as [Station, Station];
+  setConfig(one, { agentEnv: { FOO: "from one", BAR: "only one has it" } });
+  setConfig(two, { agentEnv: { FOO: "two's" } });
+  // (each station's git, as a station's machine has it: its stations run on the fake's bin alone)
+  const gitAt = ["/usr/bin/git", "/bin/git", "/usr/local/bin/git"].find((g) => existsSync(g))!;
+  for (const s of twins.stations) if (!existsSync(join(s.bin, "git"))) symlinkSync(gitAt, join(s.bin, "git"));
+  for (const s of twins.stations) await twins.launch(s);
+  await twins.wirePeers(twins.stations);
+  const page = async () => (await one.ask("GET", `/move?to=${two.id}`)).json;
+  const settledPage = (label: string, ready: (p: any) => boolean) => {
+    let last: any = null;
+    return until(label, async () => {
+      last = await page();
+      return last?.moving === null && ready(last) ? last : null;
+    }, () => `${JSON.stringify({ moving: last?.moving, last: last?.last })}\n${(one.said + "\n--- two ---\n" + two.said).split("\n").filter((l) => !l.includes("chats are live") && /move|repo|clone|git/i.test(l)).slice(-40).join("\n")}`, 60_000);
+  };
+  return { one, two, page, settledPage };
+}
+
 test("a station's repository, setting and a chat's job moved to another and back: the clone made there with what no remote has, the setting there taking only what it lacked, the job started in its chat's directory there and stopped by name, both as they were after", { skip, timeout: 240_000 }, async () => {
   const twins = new Twins();
   try {
-    twins.plane = await controlPlane();
-    twins.client = await addon!.bind({ secretKey: randomBytes(32), alpns: [Buffer.from("client/1")], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
-    closers.push(() => void twins.client.close().catch(() => undefined));
-    twins.scripts = fresh("scripts-items");
-    writeFileSync(join(twins.scripts, "nudge.sh"), script([["nudge", mcp(1, "chat_post", { to: "$TO", text: "named it", title: "Items chat", kind: "all_done", done: "named the chat" })]]));
-    twins.stations = [await twins.station("pion", { name: "one", peer: true, later: true }), await twins.station("pion", { name: "two", peer: true, later: true })];
-    const [one, two] = twins.stations as [Station, Station];
-    setConfig(one, { agentEnv: { FOO: "from one", BAR: "only one has it" } });
-    setConfig(two, { agentEnv: { FOO: "two's" } });
-    // (each station's git, as a station's machine has it: its stations run on the fake's bin alone)
-    const gitAt = ["/usr/bin/git", "/bin/git", "/usr/local/bin/git"].find((g) => existsSync(g))!;
-    for (const s of twins.stations) if (!existsSync(join(s.bin, "git"))) symlinkSync(gitAt, join(s.bin, "git"));
-    for (const s of twins.stations) await twins.launch(s);
-    await twins.wirePeers(twins.stations);
-    const both = () => `${one.tail()}\n--- two ---\n${two.tail()}`;
-    const page = async () => (await one.ask("GET", `/move?to=${two.id}`)).json;
-    const itemOf = (p: any, module: string, id: string) => p?.modules?.find((m: any) => m.id === module)?.items?.find((x: any) => x.id === id);
-    let last: any = null;
-    const settled = (module: string, id: string, state: string) => until(`${module} ${id} ${state}`, async () => {
-      const p = (last = await page());
-      return p?.moving === null && itemOf(p, module, id)?.state === state ? p : null;
-    }, () => `${JSON.stringify({ moving: last?.moving, last: last?.last, item: itemOf(last, module, id) })}\n${(one.said + "\n--- two ---\n" + two.said).split("\n").filter((l) => !l.includes("chats are live") && /move|repo|clone|git/i.test(l)).slice(-40).join("\n")}`, 60_000);
+    const { one, two, settledPage } = await startItems(twins);
+    const settled = (module: string, id: string, want: string) =>
+      settledPage(`${module} ${id} ${want}`, (p) => state(p, module, id) === want);
 
     // ── a setting: what two lacked of it taken, its own kept; back, two as it was ──
     await settled("settings", "setting:agentEnv", "here");
@@ -171,6 +180,89 @@ test("a station's repository, setting and a chat's job moved to another and back
     await settled("jobs", job, "there");
     assert.deepEqual(jobsOf(two, "svc").map((j) => j.id), [mine.id], "the one up there left as it is, none started beside it");
     assert.equal(jobsOf(one, "svc").length, 0, "a job runs on one station at a time");
+  } finally {
+    await twins.stop();
+  }
+});
+
+test("bring back a module, then the whole station: keep the other station's work and release the clean clone", { skip, timeout: 240_000 }, async () => {
+  const twins = new Twins();
+  try {
+    const { one, two, page, settledPage } = await startItems(twins);
+    const run = async (how: "move" | "back", pick: Record<string, unknown>) => {
+      const after = (await page()).last?.at ?? 0;
+      const reply = how === "back"
+        ? await one.ask("POST", "/move/back", { from: two.id, ...pick })
+        : await one.ask("POST", "/move", { to: two.id, ...pick });
+      assert.equal(reply.status, 202, reply.text);
+      const p = await settledPage(`${how} ${JSON.stringify(pick)}`, (v) => v.last?.how === how && v.last.at > after);
+      assert.equal(p.last.failed, null, JSON.stringify(p.last));
+      assert.deepEqual(p.last.refused ?? [], [], JSON.stringify(p.last));
+      return p;
+    };
+    const chat = async (station: Station) => {
+      const r = await station.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
+      assert.equal(r.status, 200, r.text);
+      const db = station.db();
+      try {
+        const { workspace } = db.prepare("SELECT workspace FROM sessions WHERE key=?").get(r.json.key) as { workspace: string };
+        mkdirSync(workspace, { recursive: true });
+        return { key: r.json.key as string, workspace };
+      } finally {
+        db.close();
+      }
+    };
+
+    // The module picks all its chats and leaves the setting alone. The two stations each
+    // had their own login before this move. The one on two must never be taken from it.
+    for (const invalid of [{}, { item: "missing" }, { all: true, skipModules: [] }]) {
+      assert.equal((await one.ask("POST", "/move/back", { from: two.id, ...invalid })).status, 400);
+    }
+    await run("move", { module: "settings", item: "setting:agentEnv" });
+    const chats = [await chat(one), await chat(one)];
+    for (const c of chats) await run("move", { module: "chats", item: c.key, withNeeds: true });
+    const part = await run("back", { module: "chats" });
+    for (const c of chats) assert.equal(state(part, "chats", c.key), "here", JSON.stringify(part.last));
+    assert.equal(state(part, "settings", "setting:agentEnv"), "there");
+    assert.equal(configOf(two).agentEnv.BAR, "only one has it");
+
+    // Five independent clones, made only for this move. Make a new chat on two
+    // with a linked worktree and give three more clones local work of their own.
+    const room = (await chat(one)).workspace;
+    const peer = (await chat(two)).workspace;
+    const scenarios = ["clean", "linked", "local", "stash", "dirty"] as const;
+    const repos = new Map<string, { url: string; dir: string }>();
+    for (const name of scenarios) {
+      const url = join(fresh("upstream"), name + ".git");
+      execFileSync("git", ["init", "-q", "--bare", "-b", "main", url]);
+      const src = join(one.data, "repos", name);
+      execFileSync("git", ["clone", "-q", url, src], { stdio: "ignore" });
+      git(src, "commit", "-q", "--allow-empty", "-m", "base");
+      git(src, "push", "-q", "origin", "HEAD:main");
+      git(src, "worktree", "add", "-q", "--detach", join(room, name));
+      const there = await run("move", { module: "repos", item: "repo:" + url });
+      assert.equal(state(there, "repos", "repo:" + url), "there", JSON.stringify(there.last));
+      const dir = JSON.parse(readFileSync(join(two.data, "move", "repos.json"), "utf8"))[url].dir;
+      repos.set(name, { url, dir });
+      if (name === "linked") git(dir, "worktree", "add", "-q", "--detach", join(peer, "proj"));
+      if (name === "local") git(dir, "commit", "-q", "--allow-empty", "-m", "only on two");
+      if (name === "stash" || name === "dirty") writeFileSync(join(dir, "mine.txt"), name);
+      if (name === "stash") git(dir, "stash", "push", "-u");
+    }
+    const whole = await run("back", { all: true });
+    assert.equal(state(whole, "settings", "setting:agentEnv"), "here");
+    assert.deepEqual(configOf(two).agentEnv, { FOO: "two's" });
+    assert.ok(configOf(two).profiles.some((p: any) => p.id === "cc"));
+    const records = JSON.parse(readFileSync(join(two.data, "move", "repos.json"), "utf8"));
+    for (const [name, { url, dir }] of repos) {
+      assert.equal(state(whole, "repos", "repo:" + url), "here", JSON.stringify(whole.last));
+      assert.equal(records[url], undefined, "two released " + name);
+      assert.equal(existsSync(dir), name !== "clean", name);
+    }
+    assert.equal(git(join(peer, "proj"), "log", "-1", "--format=%s"), "base");
+    assert.equal(git(repos.get("local")!.dir, "log", "-1", "--format=%s"), "only on two");
+    assert.match(git(repos.get("stash")!.dir, "stash", "list"), /stash@/);
+    assert.equal(readFileSync(join(repos.get("dirty")!.dir, "mine.txt"), "utf8"), "dirty");
   } finally {
     await twins.stop();
   }

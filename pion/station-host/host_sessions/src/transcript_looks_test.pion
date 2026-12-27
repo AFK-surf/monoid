@@ -1,0 +1,633 @@
+// The looks at a chat's record for whoever has it open (transcript_looks.pion), through the station's own streams, turns
+// and lengths (`MemberEvents::transcript_lengths`). Played here: the clock, the actor's rounds (`LookRig::round`) and the
+// reader's thread (what it was asked, and `answer` for what it read). A turn leaves `owner.active` by `active_drop`
+// alone, however it ended (procs_writes_test.pion holds that): ended, failed, stopped, moved, archived or its runtime
+// changed, it is that one call.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "prop"
+import "station_sys"
+
+struct LookRig {
+  ev : MemberEvents
+  owner : TurnOwner
+  lengths : TranscriptLengthsGatherer
+  inbox : host_mesh::PlaneInbox
+}
+
+// A station with "home" at work, its record 3 long (not `counted`: the chat is new, and nobody knows that yet), and nobody
+// looking.
+fn lk_rig(name : String, counted~ : Bool = true) -> LookRig {
+  let ev = lr_events("looks-" + name)
+  let owner = wt_test_owner(ev.data)
+  owner.active_put("home", r2_make_run("cc1", "turn1", ["cc1"]))
+  let r = LookRig::{ ev, owner, lengths: ev.transcript_lengths(), inbox: host_mesh::PlaneInbox::new() }
+  if counted {
+    ds_must(ev.db.run("INSERT INTO transcript_lengths(session,n) VALUES('home',3)", []).is_ok(), "seed the length")
+    r.lengths.note(ev.db, "home", 3L, 0L)
+  }
+  r
+}
+
+fn LookRig::open(self : LookRig, token : Int64, query~ : String = "running=1&spare=1&open=home") -> Unit {
+  ds_must(follower_open(self.ev, self.inbox, token, query + "&noping=1"), "stream " + token.to_string())
+}
+
+// A step of "home", as the actor takes one.
+fn LookRig::step(self : LookRig, now : Int64, key~ : String = "home") -> Unit {
+  self.lengths.request_live_step_refresh(key, now)
+}
+
+// A round of the actor: whose records the reader was asked for.
+fn LookRig::round(self : LookRig, now : Int64) -> Array[String] {
+  self.lengths.tick(self.ev.db, now, at_work=fn(key : String) -> Bool { self.owner.active.contains(key) })
+  self.asked()
+}
+
+fn LookRig::asked(self : LookRig) -> Array[String] {
+  let _ = self.lengths.reader.wake.try_recv()
+  let out : Array[String] = []
+  for asked in self.lengths.reader.drain_pending(clear_wake=true) { out.push(asked.0) }
+  out
+}
+
+fn LookRig::version(self : LookRig) -> Int64 { self.lengths.versions.get("home").unwrap_or(0L) }
+
+// What the reader found, for what it was asked last.
+fn LookRig::answer(self : LookRig, n : Int64, now : Int64) -> Unit {
+  ds_must(self.lengths.apply_read(self.ev.db, "home", self.version(), n, now), "the read still stands")
+}
+
+// The turn's end, as the actor takes it whatever ended it.
+fn LookRig::end_turn(self : LookRig) -> Unit {
+  self.owner.active_drop("home")
+  self.ev.end_live("home")
+  let _ = self.lengths.request_refresh("home")
+}
+
+// The lengths told since: "<streams>:<length>", a stream once for each time it was told.
+fn LookRig::told(self : LookRig) -> Array[String] {
+  let out : Array[String] = []
+  while true {
+    let (streams, text) = match self.inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(token, text, false))) => (token.to_string(), text)
+      Ok(Some(host_mesh::PlaneMessage::MoreMany(tokens, text))) => (tokens, text)
+      Ok(Some(_)) => continue
+      _ => break
+    }
+    for j in lc_parse_sse_data(text) {
+      if field(j, "type") == "timeline" {
+        ds_must(field(j, "key") == "home" && text.contains("\"entries\":[]"), "where the record ends, no more: " + text)
+        out.push(streams + ":" + num_of_j(j, "start").to_string())
+      }
+    }
+  }
+  out
+}
+
+// The actor's rounds from one look owed to the next, up to `until`: when each look was taken.
+fn LookRig::looks_until(self : LookRig, until : Int64) -> Array[Int64] {
+  let out : Array[Int64] = []
+  while true {
+    match self.lengths.looks.due() {
+      Some(at) if at <= until => {
+        ds_must(self.round(at) == ["home"], "a look owed is taken, at " + at.to_string())
+        out.push(at)
+      }
+      _ => break
+    }
+  }
+  out
+}
+
+// From the next round on nothing is owed, and no read asked however the time goes (short of the store's own gathering).
+// What was told of a chat is kept only while someone has it open.
+fn LookRig::must_rest(self : LookRig, now : Int64, what : String) -> Unit {
+  ds_must(self.round(now) == [], what + ": no look")
+  ds_must(self.lengths.looks.due().is_none(), what + ": nothing owed")
+  ds_must(self.lengths.looks.chats.length() == (if self.ev.samples.followers.has_open("home") { 1 } else { 0 }), what + ": nothing kept for nobody")
+  for wait in [200L, 800L, 3000L, 10000L] { ds_must(self.round(now + wait) == [], what + ": looked at " + wait.to_string() + " ms after") }
+}
+
+fn LookRig::close(self : LookRig) -> Unit { self.ev.db.close() }
+
+fn lk_show(xs : Array[Int64]) -> String {
+  let out : Array[String] = []
+  for x in xs { out.push(x.to_string()) }
+  out.join(",")
+}
+
+test "transcript looks: a chat someone opens is looked at at once, and whoever opened it is told its length" (w : World) {
+  station_sys::set_world(w)
+  let r = lk_rig("open")
+  r.step(1000L)
+  ds_must(r.round(1200L) == [] && r.lengths.delay(1200L) == Some(29800L), "with nobody looking, the store's gathering alone")
+  r.open(1L)
+  ds_must(r.lengths.delay(5000L) == Some(0L), "the actor's next round is at once")
+  ds_must(r.round(5000L) == ["home"], "looked at as it opens")
+  r.answer(3L, 5001L)
+  let first = r.told()
+  ds_must(first == ["1:3"], "told, though it did not grow: " + first.join("|"))
+  // Another one opens it: what the first was told says nothing of what the second has.
+  r.open(2L)
+  ds_must(r.round(5100L) == [], "not twice within a quarter of a second")
+  ds_must(r.round(5250L) == ["home"], "then")
+  r.answer(3L, 5251L)
+  let second = r.told()
+  ds_must(second == ["1,2:3"], "told again: " + second.join("|"))
+  let looks = r.looks_until(60000L)
+  ds_must(looks == [5500L, 5900L, 8100L, 15100L, 35100L], "and after it as after a step: " + lk_show(looks))
+  // One with no turn under way is read by the app as it opens it, and does not grow.
+  r.owner.active_drop("home")
+  r.open(3L)
+  r.must_rest(70000L, "at rest")
+  r.close()
+}
+
+test "transcript looks: a phone, a browser, one through another station and the station's own door all count, and share each look" (w : World) {
+  station_sys::set_world(w)
+  let r = lk_rig("who")
+  // (a member's stream is one kind whatever it came over, the station beside included; an older app names it `live`)
+  r.open(1L, query="running=1&spare=1&rates=1&open=home")
+  r.open(2L)
+  r.open(3L, query="live=home")
+  let door = follower_box(64)
+  let local = r.ev.open_local("live=home&noping=1", None, door)
+  ds_must(local > 0L && r.ev.samples.followers.live["home"].tokens.length() == 3, "four have it open")
+  let _ = r.told()
+  let _ = lc_drain_local(door)
+  ds_must(r.round(0L) == ["home"], "one look for all")
+  r.answer(4L, 1L)
+  let members = r.told()
+  ds_must(members == ["1,2,3:4"], "each member's stream told once: " + members.join("|"))
+  let heard = lc_drain_local(door)
+  ds_must(heard == ["event: live\ndata: {\"type\":\"timeline\",\"start\":4,\"entries\":[],\"key\":\"home\"}\n\n"], "the local one too: " + heard.join("|"))
+  // A chat at work that none of them has open is left to the store.
+  r.owner.active_put("there", r2_make_run("cc1", "turn2", ["cc1"]))
+  r.lengths.note(r.ev.db, "there", 1L, 0L)
+  r.step(1000L, key="there")
+  r.step(1000L)
+  ds_must(r.round(1200L) == ["home"], "only the one open")
+  // They go one after the other: the looks go on for the last.
+  r.ev.gone(1L)
+  r.ev.gone(3L)
+  r.ev.gone_local(local)
+  ds_must(r.round(1800L) == ["home"], "still open somewhere")
+  r.ev.gone(2L)
+  r.must_rest(1801L, "nobody has it open")
+  // An app from before says it follows whatever runs, never which chat it shows: as before for it.
+  let _ = r.round(40000L)
+  r.open(4L, query="running=1")
+  r.step(50000L)
+  r.must_rest(50000L, "an app that names no chat")
+  r.close()
+}
+
+test "transcript looks: a line written late is told at the look after it, 10 or 30 s after its step at the latest" (w : World) {
+  station_sys::set_world(w)
+  let r = lk_rig("late")
+  r.open(1L)
+  let _ = r.looks_until(60000L)
+  r.answer(3L, 60000L)
+  let _ = r.told()
+  let t = 100000L
+  // (the store's own gathering, begun by a step 5 s before, comes between the looks)
+  r.step(t - 5000L)
+  let _ = r.looks_until(t - 1L)
+  r.step(t)
+  for wait in [200L, 800L, 3000L] {
+    ds_must(r.round(t + wait - 1L) == [] && r.round(t + wait) == ["home"], "looked at after " + wait.to_string())
+    r.answer(3L, t + wait)
+  }
+  ds_must(r.told() == [], "not written yet, nothing to tell")
+  // Written 3.5 s after its step.
+  ds_must(r.round(t + 9999L) == [] && r.round(t + 10000L) == ["home"], "after 10 s")
+  r.answer(4L, t + 10001L)
+  ds_must(r.told() == ["1:4"], "told then")
+  ds_must(r.round(t + 25000L) == ["home"], "the store's gathering")
+  r.answer(4L, t + 25001L)
+  ds_must(r.told() == [], "nothing new in it")
+  // And one more, 26 s after it.
+  ds_must(r.round(t + 29999L) == [] && r.round(t + 30000L) == ["home"], "after 30 s")
+  r.answer(5L, t + 30001L)
+  ds_must(r.told() == ["1:5"], "told then")
+  ds_must(r.lengths.looks.due().is_none(), "no look with no step")
+  // Later than that: with the next step.
+  r.step(t + 50000L)
+  ds_must(r.round(t + 50199L) == [] && r.round(t + 50200L) == ["home"], "the next step begins them again")
+  r.answer(6L, t + 50201L)
+  ds_must(r.told() == ["1:6"], "told with it")
+  r.close()
+}
+
+test "transcript looks: steps that come fast share looks a quarter of a second apart, and the last one gets all of its own" (w : World) {
+  station_sys::set_world(w)
+  for every in [1L, 20L, 90L, 249L, 251L, 400L] {
+    let r = lk_rig("fast-" + every.to_string())
+    r.open(1L)
+    let _ = r.looks_until(60000L)
+    let looks : Array[Int64] = []
+    let mut at = 100000L
+    let mut last = at
+    while at < 103000L {
+      r.step(at)
+      last = at
+      // (the actor goes round once after what it took, and as a look is owed)
+      if r.round(at) == ["home"] { looks.push(at) }
+      at = at + every
+      for t in r.looks_until(at - 1L) { looks.push(t) }
+    }
+    let during = looks.length()
+    for t in r.looks_until(last + 60000L) { looks.push(t) }
+    let said = "steps " + every.to_string() + " ms apart: " + lk_show(looks)
+    ds_must(during >= 6 && looks[0] <= 100250L, "looked at while they come, " + said)
+    for i in 1..<looks.length() { ds_must(looks[i] - looks[i - 1] >= LOOKS_APART_MS, "four a second at most, " + said) }
+    for wait in LOOKS_AFTER_MS {
+      let mut kept = false
+      for t in looks { kept = kept || (t >= last + wait && t < last + wait + LOOKS_APART_MS) }
+      ds_must(kept, "none " + wait.to_string() + " ms after the last step, " + said)
+    }
+    r.close()
+  }
+}
+
+test "transcript looks: a new chat is counted and told though each step comes before the read of the one before is answered" (w : World) {
+  station_sys::set_world(w)
+  let r = lk_rig("new", counted=false)
+  r.open(1L)
+  let reads : Array[Int64] = []
+  for now in [1000L, 2000L, 3000L] {
+    r.step(now)
+    ds_must(r.round(now) == ["home"], "asked for at each step, at " + now.to_string())
+    reads.push(r.version())
+  }
+  ds_must(r.lengths.apply_read(r.ev.db, "home", reads[0], 1L, 3001L), "what the first read found counts")
+  ds_must(r.told() == ["1:1"] && mtw_read_lengths(r.ev.db).get("home") == Some(1L), "told and written")
+  ds_must(r.lengths.apply_read(r.ev.db, "home", reads[1], 3L, 3002L) && r.told() == ["1:3"], "and the next one")
+  r.step(4000L)
+  ds_must(r.asked() == [], "with one written a step asks for no read by itself")
+  ds_must(r.round(4200L) == ["home"], "a look does")
+  r.answer(4L, 4201L)
+  ds_must(r.told() == ["1:4"], "told")
+  r.close()
+}
+
+test "transcript looks: what is owed is let go of as the chat is closed or its turn is over, and the turn's end is told" (w : World) {
+  station_sys::set_world(w)
+  for way in ["closed", "over", "handed over"] {
+    let r = lk_rig("end-" + way)
+    r.open(1L)
+    ds_must(r.round(0L) == ["home"], "open")
+    r.answer(3L, 1L)
+    r.step(1000L)
+    let _ = r.told()
+    match way {
+      "closed" => r.ev.gone(1L)
+      "handed over" => r.ev.clear_streams()
+      _ => {
+        r.end_turn()
+        ds_must(r.round(1001L) == ["home"], "read as it ends")
+        r.answer(5L, 1002L)
+        ds_must(r.told() == ["1:5"], "the last lines told at once")
+      }
+    }
+    r.must_rest(1003L, way)
+    if way == "over" {
+      ds_must(r.lengths.due_at == Some(1000L + LENGTHS_GATHER_MS), "the store's gathering alone is left")
+      let _ = r.round(100000L)
+      r.owner.active_put("home", r2_make_run("cc1", "turn2", ["cc1"]))
+      r.step(200000L)
+      ds_must(r.round(200199L) == [] && r.round(200200L) == ["home"], "its next turn is looked at again")
+    }
+    r.close()
+  }
+}
+
+test "transcript looks: nobody is told less than they may have, and a look someone's own read overtook is taken again" (w : World) {
+  station_sys::set_world(w)
+  let r = lk_rig("less")
+  r.open(1L)
+  let _ = r.round(0L)
+  r.answer(9L, 1L)
+  ds_must(r.told() == ["1:9"], "its length")
+  // Written anew: what is shown is not dropped for it, nor is it told piece by piece, until it is longer than before.
+  for n in [0L, 4L, 5L, 9L] {
+    r.answer(n, 300L + n)
+    ds_must(r.told() == [], n.to_string() + " of the 9 they have")
+  }
+  r.answer(10L, 310L)
+  ds_must(r.told() == ["1:10"], "longer than ever")
+  // One that reads the chat hears how long it is. Whoever else has it open is told by the next look, not by that read.
+  r.lengths.note(r.ev.db, "home", 12L, 400L)
+  ds_must(r.told() == [], "a read tells nobody")
+  ds_must(r.round(800L) == ["home"], "a look")
+  let asked = r.version()
+  // It reads again before that look is answered, and has more by then than the look saw.
+  r.lengths.note(r.ev.db, "home", 14L, 810L)
+  ds_must(!r.lengths.apply_read(r.ev.db, "home", asked, 13L, 820L) && r.told() == [], "too late, and not told")
+  ds_must(r.round(820L) == [] && r.round(1049L) == [] && r.round(1050L) == ["home"], "looked at again, a quarter of a second after")
+  r.answer(14L, 1051L)
+  ds_must(r.told() == ["1:14"], "told now")
+  // What it read by itself is known to it as what it was told is, though nobody was told of it yet.
+  r.lengths.note(r.ev.db, "home", 20L, 1100L)
+  r.answer(16L, 1101L)
+  ds_must(r.told() == [], "16 of the 20 it has")
+  r.answer(20L, 1102L)
+  ds_must(r.told() == ["1:20"], "all of it, for the others")
+  r.close()
+}
+
+test "transcript looks: one who opens a chat while its record is written anew has nobody told less than they have" (w : World) {
+  station_sys::set_world(w)
+  for at_work in [true, false] {
+    let r = lk_rig("two-" + at_work.to_string())
+    r.open(1L)
+    let _ = r.round(0L)
+    r.answer(9L, 1L)
+    ds_must(r.told() == ["1:9"], "the first one has 9")
+    if !at_work { r.owner.active_drop("home") }
+    // Shorter now, and the other one opens it: that one reads what there is by itself, and is not told apart.
+    r.open(2L)
+    let _ = r.round(1000L)
+    for n in [4L, 5L, 8L] {
+      r.answer(n, 1000L + n)
+      ds_must(r.told() == [], n.to_string() + " of the 9 the first one has")
+    }
+    r.answer(9L, 1010L)
+    ds_must(r.told() == ["1,2:9"], "as long as the first one has it: what the other one may not know")
+    r.answer(10L, 1011L)
+    ds_must(r.told() == ["1,2:10"], "longer than either has it")
+    // The first one goes: what it had stands for as long as someone has the chat open, and no longer.
+    r.ev.gone(1L)
+    let _ = r.round(2000L)
+    r.answer(6L, 2001L)
+    ds_must(r.told() == [], "6 of the 10 the other one has")
+    r.ev.gone(2L)
+    let _ = r.round(3000L)
+    r.open(3L)
+    let _ = r.round(4000L)
+    r.answer(6L, 4001L)
+    ds_must(r.told() == ["3:6"], "nobody left who had more")
+    r.close()
+  }
+}
+
+test "transcript looks: a record that is shorter as its turn is over is not told, and its next turn is" (w : World) {
+  station_sys::set_world(w)
+  let r = lk_rig("shorter")
+  r.open(1L)
+  let _ = r.round(0L)
+  r.answer(9L, 1L)
+  let _ = r.told()
+  r.end_turn()
+  ds_must(r.round(1000L) == ["home"], "read as it ends")
+  r.answer(4L, 1001L)
+  ds_must(r.told() == [], "4 of the 9 it has")
+  // (whatever else has it read while no turn is under way)
+  let _ = r.lengths.request_refresh("home")
+  r.answer(5L, 2000L)
+  ds_must(r.told() == [], "nor 5")
+  r.owner.active_put("home", r2_make_run("cc1", "turn2", ["cc1"]))
+  r.step(5000L)
+  ds_must(r.round(5200L) == ["home"], "its next turn is looked at")
+  r.answer(8L, 5201L)
+  ds_must(r.told() == [], "nor 8")
+  r.answer(10L, 5202L)
+  ds_must(r.told() == ["1:10"], "longer than ever")
+  r.close()
+}
+
+// Any order of what happens to one chat, each step carrying the choice it makes.
+enum LkCmd {
+  LkStep
+  // The runtime writes a line.
+  LkWrite
+  // It writes the record anew, so many lines shorter.
+  LkAnew(Int)
+  LkOpen(Int)
+  LkClose(Int)
+  // An app reads all the chat has by itself.
+  LkRead(Int)
+  LkStart
+  LkEnd
+  // Time goes on, the actor going round whenever something is owed. From now on the reader takes so long to answer.
+  LkWait(Int, Int)
+}
+
+fn lk_cmd_show(c : LkCmd) -> String {
+  match c {
+    LkStep => "LkStep"
+    LkWrite => "LkWrite"
+    LkAnew(by) => "LkAnew(" + by.to_string() + ")"
+    LkOpen(v) => "LkOpen(" + v.to_string() + ")"
+    LkClose(v) => "LkClose(" + v.to_string() + ")"
+    LkRead(v) => "LkRead(" + v.to_string() + ")"
+    LkStart => "LkStart"
+    LkEnd => "LkEnd"
+    LkWait(ms, slow) => "LkWait(" + ms.to_string() + ", " + slow.to_string() + ")"
+  }
+}
+
+fn lk_gen(rng : prop::Rng) -> Array[LkCmd] {
+  let waits = [1, 40, 199, 200, 260, 700, 2500, 9000, 31000]
+  let slows = [0, 1, 30, 400]
+  let out : Array[LkCmd] = [LkOpen(1)]
+  for _ in 0..<(8 + rng.below(40)) {
+    let p = rng.below(20)
+    out.push(
+      if p < 5 { LkStep } else if p < 8 { if rng.below(8) == 0 { LkAnew(1 + rng.below(4)) } else { LkWrite } } else if p == 8 { LkOpen(1 + rng.below(3)) } else if p == 9 { LkClose(1 + rng.below(3)) } else if p == 10 { LkRead(1 + rng.below(3)) } else if p == 11 { LkEnd } else if p == 12 { LkStart } else { LkWait(waits[rng.below(9)], slows[rng.below(4)]) },
+    )
+  }
+  out
+}
+
+fn lk_simplify(c : LkCmd) -> Array[LkCmd] {
+  match c {
+    LkWait(ms, slow) if slow > 0 => [LkWait(ms, 0)]
+    LkWait(ms, _) if ms > 1 => [LkWait(ms / 2, 0)]
+    LkOpen(v) if v > 1 => [LkOpen(1)]
+    LkAnew(by) if by > 1 => [LkAnew(1)]
+    _ => []
+  }
+}
+
+// What the test counts of what happened to the chat, by itself, and the first thing that was not as it must be:
+// - `apart`: two looks at the chat are never less than `LOOKS_APART_MS` apart while it stays open and at work;
+// - `for_someone`: a look is taken only with a turn under way and a stream that has the chat open, within the last of
+//   `LOOKS_AFTER_MS` of a step or of such an opening (or again after one that was overtaken), and once a round is over
+//   nothing is owed to a chat without them;
+// - `told`: a stream is never told more than was ever written nor less than it knows (an app drops what is past what it is
+//   told), and with a turn under way it knows all that is written once the looks after the last step are over;
+// - `told_at_end`: as a turn ends, whoever has the chat open is told all of it with the read that follows.
+// A record written anew is told by neither until it is as long as whoever had the chat open meanwhile knew it to be.
+struct LkModel {
+  r : LookRig
+  mut now : Int64
+  mut step : Int
+  mut slow : Int
+  mut written : Int64
+  // The longest it ever was, and the longest any stream knew it to be since someone has it open.
+  mut longest : Int64
+  mut most : Int64
+  mut looked : Int64
+  // The last step or opening, and the last look overtaken.
+  mut since : Int64
+  mut again : Int64
+  // By stream: how long it knows the record to be, -1 with the chat not open.
+  knows : Array[Int64]
+  // The reads under way: when each is answered, the version it was asked for, what it saw.
+  reads : Array[(Int64, Int64, Int64)]
+  mut failed : Option[prop::PropFailure]
+}
+
+fn LkModel::must(self : LkModel, ok : Bool, id : String, detail : String) -> Unit {
+  if !ok && self.failed.is_none() { self.failed = Some(prop::failure(id, detail + ", at " + self.now.to_string(), step_index=self.step)) }
+}
+
+fn LkModel::at_work(self : LkModel) -> Bool { self.r.owner.active.contains("home") }
+
+fn LkModel::is_open(self : LkModel) -> Bool { self.knows[1] >= 0L || self.knows[2] >= 0L || self.knows[3] >= 0L }
+
+fn LkModel::all_know(self : LkModel, id : String) -> Unit {
+  if self.written < self.most { return }
+  for v in 1..=3 { self.must(self.knows[v] < 0L || self.knows[v] == self.written, id, "stream " + v.to_string() + " knows " + self.knows[v].to_string() + " of " + self.written.to_string()) }
+}
+
+fn LkModel::knows_now(self : LkModel, v : Int, n : Int64) -> Unit {
+  self.knows[v] = n
+  if n > self.most { self.most = n }
+}
+
+fn LkModel::hear(self : LkModel) -> Unit {
+  for line in self.r.told() {
+    let at = line.split(":")
+    let n = base_codec::parse_int64_str(at[1]).unwrap_or(-1L)
+    for token in at[0].split(",") {
+      let v = base_codec::parse_int64_str(token).unwrap_or(0L).to_int()
+      self.must(self.knows[v] >= 0L, "told", "closed, stream " + token + " is told")
+      self.must(n <= self.longest && n >= self.knows[v], "told", "stream " + token + " is told " + n.to_string() + ", knows " + self.knows[v].to_string() + " of " + self.written.to_string())
+      if self.knows[v] >= 0L { self.knows_now(v, n) }
+    }
+  }
+}
+
+fn LkModel::read_asked(self : LkModel) -> Unit {
+  self.reads.push((self.now + self.slow.to_int64(), self.r.version(), self.written))
+}
+
+fn LkModel::read_answered(self : LkModel) -> Unit {
+  while self.reads.length() > 0 && self.reads[0].0 <= self.now {
+    let (_, version, n) = self.reads.remove(0)
+    if !self.r.lengths.apply_read(self.r.ev.db, "home", version, n, self.now) { self.again = self.now }
+    self.hear()
+  }
+}
+
+fn LkModel::round(self : LkModel) -> Unit {
+  let lengths = self.r.lengths
+  // (the store's own gathering asks for a read too, that is no look)
+  let gathers = lengths.deferred_refreshes.length() > 0 && (match lengths.due_at { Some(at) => at <= self.now; None => false })
+  if self.r.round(self.now).length() > 0 {
+    if !gathers {
+      self.must(self.now - self.looked >= LOOKS_APART_MS, "apart", "looked at " + self.looked.to_string() + " and again")
+      self.must(self.is_open() && self.at_work(), "for_someone", "looked at for nobody")
+      self.must(self.now - self.since < 30000L + LOOKS_APART_MS || self.now - self.again <= LOOKS_APART_MS, "for_someone", "looked at, the last step at " + self.since.to_string())
+      self.looked = self.now
+    }
+    self.read_asked()
+  }
+  if !self.is_open() || !self.at_work() {
+    self.must(lengths.looks.due().is_none(), "for_someone", "owed to nobody")
+    self.looked = -1000L
+  }
+  if !self.is_open() {
+    self.must(lengths.looks.chats.length() == 0, "for_someone", "kept for nobody")
+    self.most = 0L
+  }
+}
+
+fn LkModel::wait(self : LkModel, ms : Int64) -> Unit {
+  let until = self.now + ms
+  while self.failed.is_none() {
+    self.read_answered()
+    self.round()
+    self.read_answered()
+    if self.now >= until { break }
+    let mut next = until
+    match self.r.lengths.delay(self.now) { Some(d) if self.now + d < next => next = self.now + d; _ => () }
+    if self.reads.length() > 0 && self.reads[0].0 < next { next = self.reads[0].0 }
+    self.now = next
+  }
+}
+
+fn LkModel::take(self : LkModel, c : LkCmd) -> Unit {
+  let r = self.r
+  match c {
+    LkStep => if self.at_work() {
+      r.step(self.now)
+      if self.is_open() { self.since = self.now }
+      // (its first length is asked for by the step itself, no look)
+      if r.asked().length() > 0 { self.read_asked() }
+    }
+    LkWrite => if self.at_work() {
+      self.written = self.written + 1L
+      if self.written > self.longest { self.longest = self.written }
+    }
+    LkAnew(by) => if self.at_work() { self.written = if self.written > by.to_int64() { self.written - by.to_int64() } else { 0L } }
+    LkOpen(v) => if self.knows[v] < 0L {
+      r.open(v.to_int64())
+      self.knows[v] = 0L
+      self.since = self.now
+    }
+    LkClose(v) => if self.knows[v] >= 0L {
+      r.ev.gone(v.to_int64())
+      self.knows[v] = -1L
+    }
+    LkRead(v) => if self.knows[v] >= 0L {
+      r.lengths.note(r.ev.db, "home", self.written, self.now)
+      self.knows_now(v, self.written)
+    }
+    LkStart => if !self.at_work() { r.owner.active_put("home", r2_make_run("cc1", "turn" + self.step.to_string(), ["cc1"])) }
+    LkEnd => if self.at_work() {
+      r.end_turn()
+      let _ = r.asked()
+      self.read_asked()
+      while self.reads.length() > 0 && self.failed.is_none() { self.wait(self.reads[0].0 - self.now) }
+      self.all_know("told_at_end")
+    }
+    LkWait(ms, slow) => {
+      self.slow = slow
+      self.wait(ms.to_int64())
+    }
+  }
+  // (the actor goes round after each thing it takes)
+  self.round()
+}
+
+fn lk_run(cmds : Array[LkCmd], counted : Bool) -> Option[prop::PropFailure] {
+  let r = lk_rig("any", counted~)
+  let m = LkModel::{ r, now: 1000L, step: 0, slow: 0, written: 3L, longest: 3L, most: 0L, looked: -1000L, since: -100000L, again: -100000L, knows: [-1L, -1L, -1L, -1L], reads: [], failed: None }
+  for i in 0..<cmds.length() {
+    m.step = i
+    m.take(cmds[i])
+    if m.failed.is_some() { break }
+  }
+  if m.failed.is_none() && m.at_work() {
+    m.step = cmds.length()
+    m.take(LkStep)
+    m.take(LkWait(31000, 0))
+    m.all_know("told")
+    m.must(r.lengths.looks.due().is_none(), "for_someone", "a look owed after all of them")
+  }
+  r.close()
+  m.failed
+}
+
+test "transcript looks: whatever happens to a chat in whatever order, looks stay apart, are for someone, and tell all that is written" (w : World) {
+  station_sys::set_world(w)
+  for counted in [true, false] {
+    prop::check_commands("transcript_looks", prop::config(20), lk_gen, fn(cmds) { lk_run(cmds, counted) }, lk_cmd_show, simplify=Some(lk_simplify))
+  }
+}

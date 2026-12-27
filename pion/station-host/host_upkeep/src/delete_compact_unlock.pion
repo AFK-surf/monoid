@@ -207,6 +207,7 @@ fn dcu_warm_delete_batch(
     Some(c) => c
     None => return Ok(DeleteWarmup::{ ..empty(), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: "open", abort_err: open_err })
   }
+  if !arch.is_stopping() { cat.drain_unconfirmed_previous_unlocked() }
   let (cached_heads, warm_aborted, warm_reason, warm_err) = match dcu_warm_roots_and_leaves(arch, cat, false) {
     Ok(h) => h
     Err(e) => { cat.release_caches(); return Err(e) }
@@ -567,6 +568,7 @@ fn dcu_warm_compact(
       return Ok(CompactWarmup::{ ..dcu_empty_compact(), skip_attempted: true })
     }
   }
+  if !arch.is_stopping() { cat.drain_unconfirmed_previous_unlocked() }
   let mut prewrite_aborted = false
   let mut abort_reason = "none"
   let sweep = if force { false } else {

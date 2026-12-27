@@ -1,0 +1,355 @@
+// Unlocked batch sweep verification and lock-time defer-or-check adoption helpers for `live_publish`.
+// Also hosts `LiveView::publish_prewritten`, which reuses `PrewrittenPublishPlan` on `!contended && pw_head=hit`.
+import "station_replica"
+
+fn live_sweep_check_or_defer(
+  cat : Catalog, path : String, uploaded_at_ms : Int64, swept : Bool, now_ms : Int64,
+  carry : LiveCarry, contended : Bool = false, round_swept : Bool = false,
+  defer_sweep_head : Bool = false, verified_sweep : Option[Map[String, Int64]] = None,
+) -> Result[Bool, String] {
+  let age = now_ms - uploaded_at_ms
+  let aged = swept || age < 0L || age >= LIVE_SWEEP_VERIFY_MS
+  let verified_ok = !contended && !round_swept && match verified_sweep {
+    Some(vp) => match vp.get(path) {
+      Some(at) => now_ms >= at && now_ms - at < LIVE_SWEEP_VERIFY_MS
+      None => false
+    }
+    None => false
+  }
+  if aged {
+    if verified_ok { return Ok(true) }
+    if defer_sweep_head {
+      carry.verify_paths.set(path, true)
+      return Ok(false)
+    }
+    let _ = carry.verify_paths.remove(path)
+    return live_exists_sink(cat.sink, path)
+  }
+  if !cat.get("z:" + path)?.is_some() { return Ok(true) }
+  if verified_ok { return Ok(true) }
+  if defer_sweep_head {
+    carry.verify_paths.set(path, true)
+    return Ok(false)
+  }
+  let _ = carry.verify_paths.remove(path)
+  live_exists_sink(cat.sink, path)
+}
+
+fn live_drop_carry_bundle(carry : LiveCarry, b : LiveStagedBundle) -> Unit {
+  let _ = carry.bundles.remove(b.path)
+  for h in b.entries {
+    if let Some(cur) = carry.bundle_entries.get(h) {
+      if cur.path == b.path { let _ = carry.bundle_entries.remove(h) }
+    }
+  }
+}
+
+fn LiveCarry::clear(self : LiveCarry) -> Unit {
+  self.cas.clear()
+  self.bundle_entries.clear()
+  self.bundles.clear()
+  self.logs.clear()
+  self.verify_paths.clear()
+  self.swept = false
+}
+
+fn LiveCarry::drop_paths(self : LiveCarry, paths : Array[String]) -> Unit {
+  let dropped : Map[String, Bool] = Map::new()
+  for p in paths { dropped.set(p, true); let _ = self.verify_paths.remove(p) }
+  let drop_cas : Array[String] = []
+  for k in self.cas.keys() { if dropped.contains(self.cas[k].path) { drop_cas.push(k) } }
+  for k in drop_cas { let _ = self.cas.remove(k) }
+  let drop_bundles : Array[LiveStagedBundle] = []
+  for k in self.bundles.keys() { if dropped.contains(self.bundles[k].path) { drop_bundles.push(self.bundles[k]) } }
+  for b in drop_bundles { live_drop_carry_bundle(self, b) }
+  let drop_logs : Array[String] = []
+  for k in self.logs.keys() { if dropped.contains(self.logs[k].path) { drop_logs.push(k) } }
+  for k in drop_logs { let _ = self.logs.remove(k) }
+}
+
+fn live_check_prefix_batch(
+  sink : station_replica::ReplicaSink,
+  prefix : String,
+  paths : Array[String],
+) -> Result[Map[String, Bool], String] {
+  let present : Map[String, Bool] = Map::new()
+  if paths.length() == 0 { return Ok(present) }
+  if paths.length() == 1 {
+    if live_exists_sink(sink, paths[0])? { present.set(paths[0], true) }
+    return Ok(present)
+  }
+  let wanted : Map[String, Bool] = Map::new()
+  for p in paths { wanted.set(p, true) }
+  for key in live_list(sink, prefix)? {
+    if wanted.contains(key) { present.set(key, true) }
+  }
+  Ok(present)
+}
+
+/// Unlocked batch existence check for staged live objects needing sweep/age/`z:` verification.
+/// Uses one `live_list` per prefix when >1 object needs checking, or one HEAD when exactly 1.
+/// Drops missing entries from `carry` and returns `Ok(false)` so `live_publish` retries cleanly.
+fn live_verify_staged_unlocked(
+  plan : LivePlan,
+  stager : LiveStagedPass,
+  carry : LiveCarry,
+  now_ms : Int64,
+) -> Result[Bool, String] {
+  let cat = plan.cat
+  let check_start_ms = cat.client.catalog_time()
+  let check_sweep_seq = catalog_sweep_seq(cat.client.target, cat.ws, cat.origin)
+  let round_swept = check_sweep_seq != plan.sweep_seq
+  let sweep_changed = carry.swept || round_swept
+  let need_check = fn(path : String, uploaded_at_ms : Int64) -> Bool {
+    sweep_changed || carry.verify_paths.contains(path) ||
+    now_ms < uploaded_at_ms || now_ms - uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS
+  }
+  let cas_need : Array[LiveStagedCas] = []
+  let cas_paths : Array[String] = []
+  for c in stager.cas_order {
+    if need_check(c.path, c.uploaded_at_ms) { cas_need.push(c); cas_paths.push(c.path) }
+  }
+  let b_need : Array[LiveStagedBundle] = []
+  let b_paths : Array[String] = []
+  for b in stager.bundles {
+    if need_check(b.path, b.uploaded_at_ms) { b_need.push(b); b_paths.push(b.path) }
+  }
+  let log_need : Array[LiveStagedLog] = []
+  let log_paths : Array[String] = []
+  for batch in stager.logs_by_batch.keys() {
+    let l = stager.logs_by_batch[batch]
+    if need_check(l.path, l.uploaded_at_ms) { log_need.push(l); log_paths.push(l.path) }
+  }
+  if cas_paths.length() == 0 && b_paths.length() == 0 && log_paths.length() == 0 {
+    return Ok(true)
+  }
+  let cas_ok = live_check_prefix_batch(cat.sink, cat.base + "/objects/cas/", cas_paths)?
+  let b_ok = live_check_prefix_batch(cat.sink, cat.base + "/objects/bundle/", b_paths)?
+  let log_ok = live_check_prefix_batch(cat.sink, cat.base + "/objects/log/", log_paths)?
+  let mut missing = false
+  for c in cas_need {
+    let _ = carry.verify_paths.remove(c.path)
+    if cas_ok.contains(c.path) {
+      stager.verified_sweep_paths.set(c.path, check_start_ms)
+    } else {
+      let _ = carry.cas.remove(c.stored)
+      missing = true
+    }
+  }
+  for b in b_need {
+    let _ = carry.verify_paths.remove(b.path)
+    if b_ok.contains(b.path) {
+      stager.verified_sweep_paths.set(b.path, check_start_ms)
+    } else {
+      live_drop_carry_bundle(carry, b)
+      missing = true
+    }
+  }
+  for l in log_need {
+    let _ = carry.verify_paths.remove(l.path)
+    if log_ok.contains(l.path) {
+      stager.verified_sweep_paths.set(l.path, check_start_ms)
+    } else {
+      let _ = carry.logs.remove(l.batch)
+      missing = true
+    }
+  }
+  if missing { return Ok(false) }
+  if carry.swept && !round_swept && catalog_sweep_seq(cat.client.target, cat.ws, cat.origin) == check_sweep_seq {
+    let mut all_checked = true
+    for k in carry.cas.keys() { if !stager.cas_by_stored.contains(k) { all_checked = false; break } }
+    if all_checked { for p in carry.bundles.keys() { if !stager.bundles_seen.contains(p) { all_checked = false; break } } }
+    if all_checked { for b in carry.logs.keys() { if !stager.logs_by_batch.contains(b) { all_checked = false; break } } }
+    if all_checked { carry.swept = false }
+  }
+  Ok(true)
+}
+
+fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contended : Bool,
+  swept : Bool, now_ms : Int64, carry : LiveCarry, prev_set : Map[String, Bool],
+  adopted_new : Option[Map[String, Bool]] = None,
+  defer_sweep_head : Bool = false, round_swept : Bool = false,
+  verified_sweep : Option[Map[String, Int64]] = None) -> Result[Bool, String] {
+  if prev_set.contains(c.path) {
+    let _ = carry.cas.remove(c.stored)
+    return Ok(false)
+  }
+  if contended || swept || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < c.uploaded_at_ms {
+    if !live_sweep_check_or_defer(cat, c.path, c.uploaded_at_ms, swept, now_ms, carry,
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      if !carry.verify_paths.contains(c.path) { let _ = carry.cas.remove(c.stored) }
+      return Ok(false)
+    }
+  }
+  match cat.get("c:" + c.stored)? {
+    Some(prior) if prior == "b:s:" + c.stored => {
+      if live_small_prior_ok(cat, inv, c.stored, prior, contended, prev_set)? {
+        inv.present.set(c.stored, true)
+        return Ok(true)
+      }
+      cat.forget_small(c.stored)?
+    }
+    Some(prior) => {
+      if !prev_set.contains(prior) && (inv.present.contains(c.stored) || live_cas_ok(cat, inv, c.stored, prior, contended)?) {
+        inv.present.set(c.stored, true)
+        return Ok(true)
+      }
+      cat.retire(prior)?
+      cat.set("c:" + c.stored, None)?
+    }
+    None => ()
+  }
+  cat.allocated.set(c.path, true)
+  cat.uploaded(c.path, c.proof)?
+  cat.set("c:" + c.stored, Some(c.path))?
+  if let Some(m) = adopted_new { m.set(c.stored, true) }
+  inv.present.set(c.stored, true)
+  Ok(true)
+}
+
+fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, contended : Bool,
+  swept : Bool, now_ms : Int64, carry : LiveCarry, prev_set : Map[String, Bool],
+  checked_broken : Option[Map[String, Bool]] = None,
+  adopted_new : Option[Map[String, Bool]] = None,
+  adopted_bundles : Option[Array[(LiveStagedBundle, Array[String])]] = None,
+  defer_sweep_head : Bool = false, round_swept : Bool = false,
+  verified_sweep : Option[Map[String, Int64]] = None) -> Result[Bool, String] {
+  if prev_set.contains(b.path) {
+    live_drop_carry_bundle(carry, b)
+    return Ok(false)
+  }
+  if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
+    if !live_sweep_check_or_defer(cat, b.path, b.uploaded_at_ms, swept, now_ms, carry,
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      if !carry.verify_paths.contains(b.path) { live_drop_carry_bundle(carry, b) }
+      return Ok(false)
+    }
+  }
+  let adopt : Array[String] = []
+  for stored in b.entries {
+    match cat.get("c:" + stored)? {
+      Some(prior) if prior == "b:s:" + stored => {
+        let pre_broken = !inv.present.contains(stored) && match checked_broken { Some(m) => m.contains(stored); None => false }
+        if !pre_broken && live_small_prior_ok(cat, inv, stored, prior, contended, prev_set)? { inv.present.set(stored, true); continue }
+        cat.forget_small(stored)?
+        adopt.push(stored)
+      }
+      Some(prior) => {
+        if !prev_set.contains(prior) && (inv.present.contains(stored) || live_cas_ok(cat, inv, stored, prior, contended)?) { inv.present.set(stored, true); continue }
+        cat.retire(prior)?
+        cat.set("c:" + stored, None)?
+        adopt.push(stored)
+      }
+      None => adopt.push(stored)
+    }
+  }
+  if adopt.length() > 0 {
+    cat.allocated.set(b.path, true)
+    cat.uploaded(b.path, b.proof)?
+    for stored in adopt {
+      cat.set("b:s:" + stored, Some(b.locator))?
+      cat.set("c:" + stored, Some("b:s:" + stored))?
+      if let Some(m) = adopted_new { m.set(stored, true) }
+      inv.present.set(stored, true)
+    }
+    if let Some(ab) = adopted_bundles { ab.push((b, adopt)) }
+  }
+  Ok(true)
+}
+
+fn live_logs_equal(a : Map[String, String], b : Map[String, String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for k in a.keys() {
+    if b.get(k) != Some(a[k]) { return false }
+  }
+  true
+}
+
+fn live_plan_safety_ok(cat : Catalog, pp : PrewrittenPublishPlan) -> Bool {
+  if !pp.head_key.starts_with(cat.base + "/objects/head/") || !cat.valid_object(pp.head_key) { return false }
+  if pp.prior_objects.contains(pp.head_key) || cat.previous.contains(pp.head_key) || cat.retired.contains(pp.head_key) {
+    return false
+  }
+  for path in cat.previous {
+    if pp.prior_objects.contains(path) || pp.kept_objects.contains(path) { return false }
+  }
+  for path in cat.retired.keys() {
+    if pp.kept_objects.contains(path) { return false }
+  }
+  true
+}
+
+fn live_match_prewritten_plan(
+  cat : Catalog,
+  prewrite : Option[LivePrewrite],
+  pw_head_valid : Option[PrewrittenHead],
+  mod_seq : Int,
+  stepped : Bool,
+  gen : String,
+  head_to : Int64,
+  head_partial : Bool,
+  retire : Bool,
+  keep_ledger : Bool,
+  batches : Array[String],
+  logs : Map[String, String],
+  stager : LiveStagedPass,
+) -> Option[PrewrittenPublishPlan] {
+  let pw = match prewrite { Some(v) if !v.aborted => v; _ => return None }
+  let pwh = match pw_head_valid { Some(v) => v; None => return None }
+  let pp = match pw.plan { Some(v) => v; None => return None }
+  if pp.mod_seq != mod_seq || pp.stepped != stepped { return None }
+  if pp.head_key != pwh.key || pp.bytes_sha256 != pwh.bytes_sha256 || pp.gen != pwh.gen { return None }
+  if pp.gen != gen || pp.head_to != head_to || pp.head_partial != head_partial { return None }
+  if pp.retire != retire || pp.keep_ledger != keep_ledger { return None }
+  if pp.cas_len != stager.cas_order.length() || pp.bundles_len != stager.bundles.length() || pp.stager_meta_len != stager.meta.length() {
+    return None
+  }
+  if pp.batches != batches || !live_logs_equal(pp.logs, logs) { return None }
+  if !live_plan_safety_ok(cat, pp) { return None }
+  Some(pp)
+}
+
+/// Fast path for `LiveView::publish` when `!contended && pw_head=hit`: reuses precomputed
+/// `refs`, `head_bytes` digest, and `f:` diff sets with zero lock-time JSON serialization,
+/// SHA-256, or `refs()` scans.
+fn LiveView::publish_prewritten(
+  self : LiveView,
+  heads : Map[String, LiveHead],
+  pp : PrewrittenPublishPlan,
+  settled~ : (() -> Result[Unit, String]) -> Result[Unit, String] = fn(f) { f() },
+  archive_releases : Option[ArchiveReleaseCheck] = None,
+  prewritten : Option[Map[String, PrewrittenLeaf]] = None,
+  on_adopt_prewritten : (String) -> Unit = fn(_ : String) -> Unit {},
+  defer_delete : Bool = false,
+  prewritten_root : Option[PrewrittenRoot] = None,
+  commit_now : Int64 = -1L,
+) -> Result[Unit, String] {
+  let cat = self.cat
+  if !live_plan_safety_ok(cat, pp) { return Err(catalog_bad) }
+  cat.allocated.set(pp.head_key, true)
+  cat.last_stats.pw_head = "hit"
+  on_adopt_prewritten(pp.head_key)
+  self.ensure_origin_hint()?
+  for path in pp.retired_objects { cat.retire(path)? }
+  for g in pp.retired_gens { cat.set("h:" + g, Some("-"))?; cat.set("g:" + g, None)? }
+  cat.set("h:" + pp.gen, Some(pp.head_key))?
+  if !pp.keep_ledger {
+    let ledger = live_ledger(cat)
+    cat.set("g:" + pp.gen, if ledger == "" { None } else { Some(ledger) })?
+  }
+  for old in pp.retired_legacy { cat.retire_legacy(old)? }
+  for hash in live_by_page(cat, "f:", pp.released_hashes) {
+    cat.set("f:" + hash, None)?
+    cat.release_cas(hash)?
+  }
+  for hash in live_by_page(cat, "f:", pp.added_hashes) {
+    cat.set("f:" + hash, Some("1"))?
+  }
+  s3_step("commit", fn() {
+    cat.commit([], now=commit_now, publish=settled, archive_releases=archive_releases,
+      prewritten=prewritten, on_adopt_prewritten=on_adopt_prewritten, defer_delete=defer_delete, prewritten_root=prewritten_root)
+  })?
+  heads.clear()
+  for g in pp.kept.keys() { heads.set(g, pp.kept[g]) }
+  Ok(())
+}

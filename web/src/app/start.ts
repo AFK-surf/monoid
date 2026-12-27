@@ -7,6 +7,7 @@ import { BETA } from "../channel.ts";
 import { probeAuth } from "./auth-probe.ts";
 import { bootFailed, bootGone, bootHide, bootShow, bootWaits, preloadApp } from "./boot.ts";
 import { retryBoot } from "./boot-fetch.ts";
+import { cancelWorkerPreload, preloadWorker } from "./boot-worker.ts";
 import { type BootAction, type BootPorts, decideBootAction, forgetDesktop, stayedRoute, stayInWeb, webStep, type Where } from "./boot-gate.ts";
 import { hasSupportedGraphics, hasWasmJspi, hasWebgl2, hasWebgl2Api, hasWebgpu } from "./gpu.ts";
 import { handoffTarget, LINK_OPENS_APP, LINK_OPENS_KEY } from "./link-handoff.ts";
@@ -52,9 +53,13 @@ function app(): void {
   bootShow();
   bootWaits();
   preloadApp();
-  retryBoot(() => import("./core.ts"), {
+  retryBoot(() => {
+    preloadWorker();
+    return import("./core.ts");
+  }, {
     shouldRetry: () => !("__mbcore" in globalThis),
   }).catch((e: unknown) => {
+    cancelWorkerPreload();
     console.error("still.fail:", e);
     bootFailed();
   });

@@ -41,6 +41,8 @@ fn SealStagedPass::prewrite_dirty_leaves(
 ) -> Result[Unit, String] {
   let sim_pages : Map[String, Map[String, String]] = Map::new()
   let sim_dirty : Map[String, Bool] = Map::new()
+  let sim_retired : Map[String, Bool] = Map::new()
+  let mut saw_broken_pack = false
   let skipped : Map[String, Bool] = Map::new()
   let snap = self.cat_snapshot
 
@@ -80,11 +82,13 @@ fn SealStagedPass::prewrite_dirty_leaves(
       Some(prior) => match self.broken_priors.get(id) {
         Some(bp) if bp.expected_val == prior => {
           if bp.is_small_cas && prior == "b:s:" + c.stored {
+            saw_broken_pack = true
             sim_set(id, None)
             sim_set("b:s:" + c.stored, None)
           } else if !bp.is_small_cas && !bp.is_pack_item {
             sim_set("p:" + prior, None)
             sim_set(id, None)
+            sim_retired.set(prior, true)
           } else {
             continue
           }
@@ -116,14 +120,17 @@ fn SealStagedPass::prewrite_dirty_leaves(
         Some(prior) => match self.broken_priors.get(id) {
           Some(bp) if bp.expected_val == prior => {
             if e.stored && bp.is_small_cas && prior == "b:s:" + e.hash {
+              saw_broken_pack = true
               sim_set(id, None)
               sim_set("b:s:" + e.hash, None)
               adopt.push(e)
             } else if e.stored && !bp.is_small_cas && !bp.is_pack_item {
               sim_set("p:" + prior, None)
               sim_set(id, None)
+              sim_retired.set(prior, true)
               adopt.push(e)
             } else if !e.stored && bp.is_pack_item {
+              saw_broken_pack = true
               sim_set(id, None)
               adopt.push(e)
             }
@@ -167,7 +174,7 @@ fn SealStagedPass::prewrite_dirty_leaves(
     let children : Array[(String, String)] = []
     let paths : Array[String] = []
     let split_res = catalog_prewrite_split_page(
-      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, rows, false,
+      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, catalog_copy_row_map(rows), false,
       fn(path) { carry.track_path(path); self.prewrite_paths.push(path) },
       fn() { arch.is_stopping() },
       "Archive cancelled",
@@ -193,5 +200,160 @@ fn SealStagedPass::prewrite_dirty_leaves(
       }
     }
   }
+  if !self.prewrite_aborted && !saw_broken_pack &&
+  catalog_mod_seq(self.t, self.ws, self.origin) == self.snapshot_mod_seq {
+    let root_snap = snap.clone_readonly_snapshot()
+    for p in dirty_prefixes {
+      root_snap.dirty.set(p, true)
+      root_snap.loaded.set(p, sim_pages[p])
+    }
+    for k in sim_retired.keys() { root_snap.retired.set(k, true) }
+    let root_res = root_snap.prewrite_root(
+      self.prewritten_leaves,
+      fn(path : String) { carry.track_path(path); self.prewrite_paths.push(path) },
+      fn() { arch.is_stopping() },
+      stopped_err="Archive cancelled",
+      before_put=arch.cfg.yield_asks,
+      on_abort=fn() { self.prewrite_aborted = true },
+    )
+    root_snap.release_caches()
+    self.prewritten_root = root_res?
+  }
   Ok(())
+}
+
+fn seal_sweep_check_or_defer(
+  cat : Catalog,
+  path : String,
+  uploaded_at_ms : Int64,
+  swept : Bool,
+  now_ms : Int64,
+  carry : SealCarry,
+  contended : Bool = false,
+  round_swept : Bool = false,
+  defer_sweep_head : Bool = false,
+  verified_sweep : Option[Map[String, Int64]] = None,
+) -> Result[Bool, String] {
+  let age = now_ms - uploaded_at_ms
+  let aged = swept || age < 0L || age >= LIVE_SWEEP_VERIFY_MS
+  let verified_ok = !contended && !round_swept && match verified_sweep {
+    Some(vp) => match vp.get(path) {
+      Some(at) => now_ms >= at && now_ms - at < LIVE_SWEEP_VERIFY_MS
+      None => false
+    }
+    None => false
+  }
+  if aged {
+    if verified_ok { return Ok(true) }
+    if defer_sweep_head {
+      carry.verify_paths.set(path, true)
+      return Ok(false)
+    }
+    let _ = carry.verify_paths.remove(path)
+    return seal_exists_sink(cat.sink, cat.client, path)
+  }
+  if !cat.get("z:" + path)?.is_some() { return Ok(true) }
+  if verified_ok { return Ok(true) }
+  if defer_sweep_head {
+    carry.verify_paths.set(path, true)
+    return Ok(false)
+  }
+  let _ = carry.verify_paths.remove(path)
+  seal_exists_sink(cat.sink, cat.client, path)
+}
+
+fn seal_check_prefix_batch(
+  sink : station_replica::ReplicaSink,
+  client : station_replica::S3Client,
+  prefix : String,
+  paths : Array[String],
+) -> Result[Map[String, Bool], String] {
+  let present : Map[String, Bool] = Map::new()
+  if paths.length() == 0 { return Ok(present) }
+  if paths.length() == 1 {
+    if seal_exists_sink(sink, client, paths[0])? { present.set(paths[0], true) }
+    return Ok(present)
+  }
+  let wanted : Map[String, Bool] = Map::new()
+  for p in paths { wanted.set(p, true) }
+  for key in live_list(sink, prefix)? {
+    if wanted.contains(key) { present.set(key, true) }
+  }
+  Ok(present)
+}
+
+/// Unlocked batch existence check for staged seal objects needing sweep/age/`z:` verification.
+/// Uses one `live_list` per prefix when >1 object needs checking, or one HEAD when exactly 1.
+/// Drops missing entries from `carry` and returns `Ok(false)` so the caller retries cleanly.
+fn seal_verify_staged_unlocked(
+  stager : SealStagedPass,
+  carry : SealCarry,
+  round_swept : Bool,
+  now_ms : Int64,
+) -> Result[Bool, String] {
+  let check_start_ms = stager.client.catalog_time()
+  let check_sweep_seq = catalog_sweep_seq(stager.t, stager.ws, stager.origin)
+  let sweep_changed = carry.swept || round_swept
+  let need_check = fn(path : String, uploaded_at_ms : Int64) -> Bool {
+    sweep_changed || carry.verify_paths.contains(path) ||
+    now_ms < uploaded_at_ms || now_ms - uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS
+  }
+  let cas_need : Array[SealStagedCas] = []
+  let cas_paths : Array[String] = []
+  for c in stager.cas_order {
+    if need_check(c.path, c.uploaded_at_ms) { cas_need.push(c); cas_paths.push(c.path) }
+  }
+  let b_need : Array[SealStagedBundle] = []
+  let b_paths : Array[String] = []
+  for b in stager.bundles {
+    if need_check(b.path, b.uploaded_at_ms) { b_need.push(b); b_paths.push(b.path) }
+  }
+  let ch_need : Array[SealStagedChat] = []
+  let ch_paths : Array[String] = []
+  for ch in stager.chats {
+    if need_check(ch.path, ch.uploaded_at_ms) { ch_need.push(ch); ch_paths.push(ch.path) }
+  }
+  if cas_paths.length() == 0 && b_paths.length() == 0 && ch_paths.length() == 0 {
+    return Ok(true)
+  }
+  let cas_ok = seal_check_prefix_batch(stager.sink, stager.client, stager.base + "/objects/cas/", cas_paths)?
+  let b_ok = seal_check_prefix_batch(stager.sink, stager.client, stager.base + "/objects/bundle/", b_paths)?
+  let ch_ok = seal_check_prefix_batch(stager.sink, stager.client, stager.base + "/objects/chat/", ch_paths)?
+  let mut missing = false
+  for c in cas_need {
+    let _ = carry.verify_paths.remove(c.path)
+    if cas_ok.contains(c.path) {
+      stager.verified_sweep_paths.set(c.path, check_start_ms)
+    } else {
+      carry.drop_cas(c.stored)
+      missing = true
+    }
+  }
+  for b in b_need {
+    let _ = carry.verify_paths.remove(b.path)
+    if b_ok.contains(b.path) {
+      stager.verified_sweep_paths.set(b.path, check_start_ms)
+    } else {
+      let _ = carry.bundles.remove(b.path)
+      missing = true
+    }
+  }
+  for ch in ch_need {
+    let _ = carry.verify_paths.remove(ch.path)
+    if ch_ok.contains(ch.path) {
+      stager.verified_sweep_paths.set(ch.path, check_start_ms)
+    } else {
+      carry.drop_chat(ch.anchor)
+      missing = true
+    }
+  }
+  if missing { return Ok(false) }
+  if carry.swept && !round_swept && catalog_sweep_seq(stager.t, stager.ws, stager.origin) == check_sweep_seq {
+    let mut all_checked = true
+    for k in carry.cas.keys() { if !stager.cas_by_stored.contains(k) { all_checked = false; break } }
+    if all_checked { for p in carry.bundles.keys() { if !stager.bundles_seen.contains(p) { all_checked = false; break } } }
+    if all_checked { for a in carry.chats.keys() { if !stager.chats_seen.contains(carry.chats[a].path) { all_checked = false; break } } }
+    if all_checked { carry.swept = false }
+  }
+  Ok(true)
 }

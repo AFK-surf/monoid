@@ -396,7 +396,9 @@ test "chat.refs: links kept by workspace, the latest of a title, at most 200; a 
 }
 
 test "ref_title, ref_linked_chat and decodeURIComponent as refs.ts has them" {
-  xs_must(ref_title("zh", "  ") == i18n::tr("zh", "core-logic.refs.untitled"), "untitled")
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    xs_must(ref_title(lang, "  ") == i18n::tr(lang, "core-logic.refs.untitled"), lang + " untitled")
+  }
   xs_must(ref_title("en", "a\u{3000}b  c") == "a b c", "any space one space")
   xs_must(ref_title("en", "123456789012345678901234") == "123456789012345678901234", "24 kept whole")
   xs_must(ref_title("en", "12345678901234567890123 5") == "12345678901234567890123…", "cut at a space: no space before …")

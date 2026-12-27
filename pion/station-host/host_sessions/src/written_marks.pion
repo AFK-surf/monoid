@@ -376,7 +376,7 @@ fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : 
   }
   q.written = rest
   if p.deliveries.length() > 0 { q.said = true }
-  q.untold = true
+  q.heard_read()
   let done = steers_read(db, owner, key, run, at)
   if done is Err(_) { note_owed_steer_receipt(owner, key, run.turn, q.seq, BatchReceipt::Echo, at, owner.mono_ms()) }
   done
