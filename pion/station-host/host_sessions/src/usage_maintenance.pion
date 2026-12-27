@@ -34,18 +34,6 @@ struct UsageMaintDiag {
   db_present : AtomicInt
 }
 
-fn UsageMaintDiag::new() -> UsageMaintDiag {
-  UsageMaintDiag::{
-    phase: AtomicInt::new(0),
-    iter: AtomicInt::new(0),
-    last_ch: AtomicInt::new(0),
-    stop_seen: AtomicInt::new(0),
-    token_seen: AtomicInt::new(0),
-    woken_seen: AtomicInt::new(0),
-    db_present: AtomicInt::new(0),
-  }
-}
-
 let USAGE_MAINT_IDLE_MS : Int64 = 30000L
 
 let USAGE_MAINT_SLOT : Mutex[Array[UsageMaintSlot]] = Mutex::new([])

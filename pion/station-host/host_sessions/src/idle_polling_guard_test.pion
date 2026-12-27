@@ -127,7 +127,15 @@ test "idle_polling_guard: usage waits for a commit and stops on close" (w : Worl
   let ready : Channel[Bool] = Channel::new(8)
   let done : Channel[Bool] = Channel::new(1)
   let active = AtomicInt::new(0)
-  let diag = UsageMaintDiag::new()
+  let diag = UsageMaintDiag::{
+    phase: AtomicInt::new(0),
+    iter: AtomicInt::new(0),
+    last_ch: AtomicInt::new(0),
+    stop_seen: AtomicInt::new(0),
+    token_seen: AtomicInt::new(0),
+    woken_seen: AtomicInt::new(0),
+    db_present: AtomicInt::new(0),
+  }
   let queries_n = AtomicInt::new(0)
   let ready_n = AtomicInt::new(0)
   let worker_done = AtomicInt::new(0)
