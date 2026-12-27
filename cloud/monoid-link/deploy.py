@@ -46,7 +46,8 @@ CUSTOM_DOMAIN = "link.monoid.build"
 COMPATIBILITY_DATE = "2026-09-08"
 # `global_fetch_strictly_public`: the Worker reads the sign-in keys of `app.monoid.build`, a host of its own zone. Without
 # the flag Cloudflare sends such a fetch past the Worker that serves them, and nobody can sign in.
-COMPATIBILITY_FLAGS = ["nodejs_compat", "global_fetch_strictly_public"]
+# `webcrypto_modern_algorithms`: ML-DSA-87, which AFK ID (`auth.afk.surf`) signs with.
+COMPATIBILITY_FLAGS = ["nodejs_compat", "global_fetch_strictly_public", "webcrypto_modern_algorithms"]
 
 EXPECTED_DO_BINDINGS = [
     {"name": "USERS", "class_name": "UserDO"},
@@ -54,12 +55,17 @@ EXPECTED_DO_BINDINGS = [
     {"name": "DIRECTORY", "class_name": "DirectoryDO"},
     {"name": "WS_CONNS", "class_name": "WsConnDO"},
     {"name": "RELAY_ROOMS", "class_name": "RelayRoomDO"},
+    {"name": "ACCOUNTS", "class_name": "AccountDO"},
 ]
 
 EXPECTED_MIGRATIONS = [
     {
         "tag": "monoid-link-v1",
         "new_sqlite_classes": ["UserDO", "ChannelDO", "DirectoryDO", "WsConnDO", "RelayRoomDO"],
+    },
+    {
+        "tag": "monoid-link-v2",
+        "new_sqlite_classes": ["AccountDO"],
     },
 ]
 
