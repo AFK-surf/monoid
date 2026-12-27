@@ -629,6 +629,9 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
           if usage is .Index32 && (offset % 4 != 0 || data.length() % 4 != 0) {
             return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("Index32 buffer update must be 4-byte aligned")))
           }
+          if data.length() == 0 {
+            return Ok(())
+          }
           if b.update(offset, data) { Ok(()) } else { Err(state.record_last_error()) }
         }
         None => Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))

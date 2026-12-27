@@ -1050,9 +1050,16 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           nat.pump_active.set(true)
         }
       } else if nat.pump_active.untracked() {
+        if nat.using_direct && nat.paused_settled_ok_ms < 0.0 {
+          nat.paused_settled_ok_ms = at
+        }
         nat.pump_active.set(false)
       }
       return
+    }
+    if nat.using_direct && nat.paused_settled_ok_ms >= 0.0 {
+      nat.maybe_clear_paused_fails(at)
+      nat.paused_settled_ok_ms = -1.0
     }
     if is_paused && is_ready && !leaving() && !nat.paused_sig.matches(cur_sig) {
       nat.paused_dirty = true
@@ -1104,7 +1111,6 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           match nat.draw_direct_step(dp, w, h, dpr, f) {
             .DirectDrawn(_, _) | .Ready(_, _, _) => {
               nat.direct_pending = false
-              nat.maybe_clear_paused_fails(at)
               nat.direct_clean_streak = nat.direct_clean_streak + 1
               if nat.direct_clean_streak >= 30 && (nat.last_direct_fail_ms < 0.0 || at - nat.last_direct_fail_ms >= 1000.0) {
                 nat.fails = 0
@@ -1158,7 +1164,6 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
               }
             }
             .Failed => {
-              nat.maybe_clear_paused_fails(at)
               nat.direct_pending = false
               nat.direct_clean_streak = 0
               nat.paused_settled_ok_ms = -1.0

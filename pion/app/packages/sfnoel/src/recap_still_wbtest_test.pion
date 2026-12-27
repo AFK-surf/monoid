@@ -1469,3 +1469,140 @@ test "recap: IME composing pauses direct no_progress_at so cold start does not t
   t.dispose()
   sfbase::christmas_recap_feature.set(prev_feat)
 }
+
+test "recap: ready paused no-poll fallback settles on 13.5 pixels after 13.5 -> 14.5 -> 13.5" {
+  let prev_feat = sfbase::christmas_recap_feature.untracked()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  recap_reset()
+  let uploaded_t = [-1]
+  let drawn_ready = [false]
+  let drawn_t = [-1.0]
+  let last_req_t = [-1.0]
+  let step_n = [0]
+  // Simulate `stillfail_web` fallback (no `recap_register_3d_poll`).
+  recap_register_3d_player(Recap3dPlayer::{
+    create: fn(_) { 601 },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(_) { },
+    step: Some(fn(_, _, _, _, at, _) {
+      step_n[0] = step_n[0] + 1
+      if step_n[0] == 1 {
+        return .Ready(1, 1, Bytes::new(4))
+      }
+      if drawn_t[0] != at {
+        drawn_t[0] = at
+        drawn_ready[0] = false
+      }
+      last_req_t[0] = at
+      if !drawn_ready[0] {
+        drawn_ready[0] = true
+        return .Pending
+      }
+      let px = Bytes::new(4)
+      px.write_u8(0, (drawn_t[0] * 2.0).to_int())
+      .Ready(1, 1, px)
+    }),
+  })
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=640.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/recap_still_wbtest_test.pion:1495@stillfail",
+  )
+  hostapi::set_layer_upload_hook(fn(_, _, _, px) {
+    uploaded_t[0] = px[0].to_int() & 255
+    true
+  })
+  t.draw()
+  let nat = recap_at_stage(t, src, "card")
+  nat.play(13.5)
+  t.frames(1)
+  nat.toggle()
+  nat.film = 13.5
+  nat.paused_dirty = true
+  nat.pump_active.set(true)
+  // 13.5 starts Pending -> switch paused target to 14.5 -> switch back to 13.5 before Ready.
+  t.frames(1)
+  nat.film = 14.5
+  t.frames(1)
+  nat.film = 13.5
+  t.frames(4)
+  if uploaded_t[0] != 27 || nat.shown_t.untracked() != 13.5 || !t.at_rest() {
+    panic("expected settled 13.5 (byte 27): uploaded=\{uploaded_t[0]} shown_t=\{nat.shown_t.untracked()} rest=\{t.at_rest()}")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+  t.dispose()
+  sfbase::christmas_recap_feature.set(prev_feat)
+}
+
+test "recap: paused settle timestamp is consumed on resume and does not clear prior fails during Pending" {
+  let prev_feat = sfbase::christmas_recap_feature.untracked()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  recap_reset()
+  let mode_step = [0] // 0 = Draw, 1 = Fail, 2 = Pending
+  recap_register_3d_direct_player(Recap3dDirectPlayer::{
+    create: fn(_) { 602 },
+    step: fn(_, _, w, ht, dpr, _, _) {
+      if mode_step[0] == 1 {
+        return .Failed
+      }
+      if mode_step[0] == 2 {
+        return .Pending
+      }
+      .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
+    },
+    target_rev_sum: fn(_, tg) { tg.rev() },
+    pause_wait: fn(_, _) { },
+    dispose: fn(_) { },
+  })
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=640.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/recap_still_wbtest_test.pion:1555@stillfail",
+  )
+  recap_fake_gpu3d_caps(true)
+  t.draw()
+  let nat = recap_at_stage(t, src, "card")
+  nat.play(5.0)
+  t.frames(2)
+  // Accumulate 2 direct failures (nr_fails_max = 3).
+  mode_step[0] = 1
+  t.frames(2)
+  if nat.fails != 2 || !nat.using_direct {
+    panic("setup: expected fails=2 still direct, got fails=\{nat.fails} using=\{nat.using_direct}")
+  }
+  // Settle cleanly in pause for only 100ms, then resume playback.
+  mode_step[0] = 0
+  nat.toggle()
+  t.frames(3)
+  t.run_for(100.0)
+  nat.toggle()
+  // Spend 1.5s in Pending (must NOT count as paused stability!).
+  mode_step[0] = 2
+  t.run_for(1500.0)
+  // 3rd failure must immediately leave direct (fails was NOT cleared).
+  mode_step[0] = 1
+  t.frames(1)
+  let reason = match recap_session.untracked() {
+    Some(s) => s.fallback_reason.untracked()
+    None => ""
+  }
+  if nat.using_direct || reason != "webgl" {
+    panic("expected 3rd failure after brief 100ms pause + 1.5s Pending to fall back: using=\{nat.using_direct} reason=\"\{reason}\"")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+  t.dispose()
+  sfbase::christmas_recap_feature.set(prev_feat)
+}

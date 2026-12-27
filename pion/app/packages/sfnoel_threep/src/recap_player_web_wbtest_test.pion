@@ -236,3 +236,61 @@ test "web player: the first frame is the one the scene draws whole, byte for byt
   }
   (p.dispose)(h)
 }
+
+test "web player: Drawing redraws when (t, f) changes (13.5 -> 14.5 -> 13.5) and never returns stale pixels" {
+  let parts = [0]
+  let compiled = [false]
+  let drawn_ready = [false]
+  let drawn_t = [-1.0]
+  let draws = [0]
+  let p = recap_web_player_on(fn(_) {
+    Some(WebRecapScene::{
+      make: fn() {
+        parts[0] = parts[0] + 1
+        Ok(parts[0] >= 1)
+      },
+      send: fn(_, _, _) { Ok(()) },
+      compiled: fn() { Ok(compiled[0]) },
+      draw: fn(t, _) {
+        draws[0] = draws[0] + 1
+        drawn_t[0] = t
+        drawn_ready[0] = false
+        Ok(())
+      },
+      drawn: fn() {
+        let was_ready = drawn_ready[0]
+        if !was_ready {
+          drawn_ready[0] = true
+        }
+        Ok(was_ready)
+      },
+      read: fn() {
+        let px = Bytes::new(4)
+        px.write_u8(0, (drawn_t[0] * 2.0).to_int())
+        Ok(.Ready(1, 1, px))
+      },
+      dispose: fn() { },
+    })
+  })
+  let h = (p.create)(true)
+  let step = match p.step {
+    Some(s) => s
+    None => panic("expected async step")
+  }
+  let f = web_recap_frame_at()
+  // Making requests 13.5.
+  recap_check(step(h, 320, 200, 1.0, 13.5, f) is .Pending, "Making at 13.5")
+  // Compiling switches to 14.5 -> draws 14.5, enters Drawing, drawn() false -> Pending.
+  compiled[0] = true
+  recap_check(step(h, 320, 200, 1.0, 14.5, f) is .Pending, "Compiling draws 14.5 then Pending")
+  recap_check(draws[0] == 1 && drawn_t[0] == 14.5, "expected draw(14.5)")
+  // Drawing switches back to 13.5 -> MUST NOT return 14.5 pixels; redraws 13.5 and returns Pending.
+  recap_check(step(h, 320, 200, 1.0, 13.5, f) is .Pending, "Drawing at 13.5 redraws and waits")
+  recap_check(draws[0] == 2 && drawn_t[0] == 13.5, "expected redraw at 13.5")
+  // Next frame drawn() returns true -> delivers 13.5 pixels (13.5 * 2 = 27), never 14.5 (29).
+  match step(h, 320, 200, 1.0, 13.5, f) {
+    .Ready(1, 1, px) => recap_check((px[0].to_int() & 255) == 27, "expected pixel byte 27 (13.5), got \{px[0].to_int() & 255}")
+    _ => panic("expected Ready(1, 1, px) with 13.5 pixels")
+  }
+  (p.dispose)(h)
+}

@@ -387,6 +387,9 @@ test "invar_backend: closed backend, external target, buffer/index, depth, and v
   recap_check((backend.update_buffer)(ib16, 0, Bytes::new(6)) is Ok(_), "aligned partial Index16 update accepted")
   recap_check((backend.update_buffer)(ib16, 0, Bytes::new(3)) is Err(gpu::GpuError::InvalidArgument(_)), "unaligned length Index16 update rejected")
   recap_check((backend.update_buffer)(ib16, 1, Bytes::new(4)) is Err(gpu::GpuError::InvalidArgument(_)), "unaligned offset Index16 update rejected")
+  recap_check((backend.update_buffer)(ib16, 12, Bytes::new(0)) is Ok(_), "aligned in-bounds zero-length Index16 update returns Ok")
+  recap_check((backend.update_buffer)(ib16, 1, Bytes::new(0)) is Err(gpu::GpuError::InvalidArgument(_)), "unaligned zero-length Index16 update rejected")
+  recap_check((backend.update_buffer)(ib16, 14, Bytes::new(0)) is Err(gpu::GpuError::InvalidArgument(_)), "out-of-bounds zero-length Index16 update rejected")
   let (pd, po) = sample_pipeline_desc()
   let pipe = match (backend.create_pipeline_with)(pd, po) {
     Ok(p) => p
@@ -818,15 +821,21 @@ test "invar_backend: intermediate pass draining old frame A never masquerades as
     }
   }
   recap_check(r.has_drawn_once, "initial frame drawn")
-  // Queue frame A in WAITS.
+  // Queue frame A in WAITS, then advance 5s of no-progress time before event 27 arrives.
   fake.waits_on_pass[0] = true
   page.frame(ms=16.0)
   recap_check(r.queued is Some(_) && last_step[0] is .Pending, "frame A queued in WAITS")
+  for _ in 0..<5 {
+    page.run_for(1000.0)
+  }
   // Fire event 27 while A's pipeline is still Pending; next frame B sees rev bump and consumes pass_failed.
   ui::view_outside_event(27, target.layer_id(), 0)
   page.frame(ms=16.0)
   recap_check(last_step[0] is .Failed && r.queued is None, "frame B consumed pass_failed returning Failed")
   let np_before_c = r.no_progress_ms
+  recap_check(np_before_c >= 4500.0, "expected >=4.5s accumulated before frame C, got \{np_before_c}")
+  let rev_before_c = target.rev()
+  let ext_before_c = fake.ext_pass_calls[0]
   // Release A's pipeline to Ready, let 1st external pass_run (A drained while C writes r) succeed,
   // and return WAITS on 2nd external pass_run (C's own final composite).
   fake.pipe_status[0] = hostapi::gpu3d_pipeline_ready
@@ -834,21 +843,26 @@ test "invar_backend: intermediate pass draining old frame A never masquerades as
   fake.waits_on_pass[0] = true
   page.frame(ms=16.0)
   recap_check(last_step[0] is .Pending, "frame C must stay Pending, not masquerade as DirectDrawn via A's drain")
+  // Expect +3 ext pass calls: (1) A drained when C writes `r` (bumps rev), (2) C's own final
+  // composite returning WAITS, and (3) `gpu_owed_draw()` running later in the same frame after
+  // `on_before_frame` while the pipeline's cached signal is still Ready (still WAITS, rev unchanged).
+  recap_check(fake.ext_pass_calls[0] == ext_before_c + 3, "expected +3 ext pass calls (A drain + C submit + same-frame gpu_owed_draw), got \{fake.ext_pass_calls[0] - ext_before_c} (rev_delta=\{target.rev() - rev_before_c})")
+  recap_check(target.rev() > rev_before_c, "expected target.rev() bumped by drained frame A")
   match r.queued {
     Some(q) => recap_check(q.rev_before == target.rev(), "queued rev_before must equal post-drain target.rev()")
     None => panic("expected frame C queued")
   }
   recap_check(r.no_progress_ms >= np_before_c, "no_progress_ms must not reset when A drained")
-  // Keep WAITS active past 20s -> times out cleanly.
+  // Only 17 more 1s ticks remain from the original 20s budget starting at frame A.
   let mut timed = false
-  for _ in 0..<25 {
+  for _ in 0..<17 {
     page.run_for(1000.0)
     if last_step[0] is .Failed {
       timed = true
       break
     }
   }
-  recap_check(timed && r.timed_out, "frame C WAITS timed out after 20s")
+  recap_check(timed && r.timed_out, "frame C WAITS timed out within remaining 20s budget")
   ui::remove_before_frame(hook)
   r.dispose()
   target.destroy()
