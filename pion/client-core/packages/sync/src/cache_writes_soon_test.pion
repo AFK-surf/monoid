@@ -151,7 +151,7 @@ test "real SQLite: keep_file batching, eviction, single-DDL caching, DROP TABLE 
   }
   cws_must(sbs_count(sh, start, "COMMIT") == 0, "20 keep_file writes + eviction must emit 0 immediate COMMITs")
   let ddl_count = cws_count_prefix(sh, start, "CREATE TABLE IF NOT EXISTS file_kept")
-  cws_must(ddl_count == 1, "FILE_KEPT_DDL must run at most once across 20 keep_file calls, got " + ddl_count.to_string())
+  cws_must(ddl_count == 0, "existing populated file_kept must emit 0 DDL across 20 keep_file calls, got " + ddl_count.to_string())
 
   // Advance clock past FILE_SHOWN_EVERY and touch kept_file + drop_kept_file in the same soon tx.
   now[0] = now[0] + FILE_SHOWN_EVERY + 1000L
@@ -175,6 +175,8 @@ test "real SQLite: keep_file batching, eviction, single-DDL caching, DROP TABLE 
   prb_exec(core.db, "DROP TABLE file_kept")
   let rec_start = sh.ran.length()
   core.keep_file(OR_ST, "s2", "recovered.png", "thumb", "image/png", body)
+  let rec_ddl_count = cws_count_prefix(sh, rec_start, "CREATE TABLE IF NOT EXISTS file_kept")
+  cws_must(rec_ddl_count == 1, "DROP TABLE recovery must recreate file_kept in 1 DDL call, got " + rec_ddl_count.to_string())
   cws_must(sbs_count(sh, rec_start, "COMMIT") == 0, "recovered keep_file emits 0 immediate COMMITs")
   match core.db.flush_soon() {
     sql::SqlResult::Ok(_) => ()

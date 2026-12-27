@@ -368,6 +368,11 @@ pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) ->
   s
 }
 
+/// The narrow covering index over `file_kept` that keeps `sum(size)` off the inline blob pages while leaving the
+/// historical `file_kept_used (used)` index untouched for O(LIMIT) oldest-row eviction.
+pub let FILE_KEPT_SIZE_INDEX_NAME : String = "file_kept_size"
+pub let FILE_KEPT_SIZE_INDEX_DDL : String = "CREATE INDEX file_kept_size ON file_kept (size)"
+
 fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
   for l in log_numbers() {
     if l.0 == name {
@@ -455,6 +460,25 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
       return db.exec_index(k.2)
     }
   }
+  if name == FILE_KEPT_SIZE_INDEX_NAME {
+    let was = match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'file_kept_size'") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_text(rows[0], 0)) } else { None }
+    }
+    match was {
+      Some(ddl) if spaced(ddl) == FILE_KEPT_SIZE_INDEX_DDL => return sql::SqlResult::Ok(())
+      Some(_) =>
+      match db.exec_index("DROP INDEX file_kept_size") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      None => ()
+    }
+    return db.exec_index(FILE_KEPT_SIZE_INDEX_DDL)
+  }
+  if name == "file_kept_used" {
+    return db.exec_index("CREATE INDEX IF NOT EXISTS file_kept_used ON file_kept (used)")
+  }
   sql::SqlResult::Ok(())
 }
 
@@ -486,7 +510,7 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   let mut entry_edit_sql : Option[String] = None
   let mut entry_person_sql : Option[String] = None
   let kept_sql : Map[String, String] = Map::new()
-  match db.all("SELECT type, name, CASE WHEN type = 'index' AND name IN ('entry_edit', 'entry_person', 'chat_row_key', 'profile_row_key', 'profile_item_key', 'pc_profile_share', 'pc_profile_host') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index')") {
+  match db.all("SELECT type, name, CASE WHEN type = 'index' AND name IN ('entry_edit', 'entry_person', 'chat_row_key', 'profile_row_key', 'profile_item_key', 'pc_profile_share', 'pc_profile_host', 'file_kept_size') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index')") {
     sql::SqlResult::Err(_) => return out
     sql::SqlResult::Ok(rows) => {
       for r in rows {
@@ -552,6 +576,12 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   // (a kept table's key index an open left: its table held rows, `ensure_kept_rows`)
   for k in kept_key_indexes() {
     if tables.contains(k.1) && spaced(kept_sql.get(k.0).unwrap_or("")) != k.2 { out.push(k.0) }
+  }
+  if tables.contains("file_kept") {
+    if !indexes.contains("file_kept_used") { out.push("file_kept_used") }
+    if spaced(kept_sql.get(FILE_KEPT_SIZE_INDEX_NAME).unwrap_or("")) != FILE_KEPT_SIZE_INDEX_DDL {
+      out.push(FILE_KEPT_SIZE_INDEX_NAME)
+    }
   }
   out
 }
