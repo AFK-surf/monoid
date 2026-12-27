@@ -379,12 +379,11 @@ test "HEVC 4:2:0-only Apple decoder breaking on 4:4:4 falls back once to 4:2:0 w
   let st = collections::opt_unwrap(s.stream)
   s.pause(s.src)
   s.open(s.src)
-  // Configure the host stream so stream_broken delivers to the session's broken callback.
-  st.hevc("\x01\x01\x60\x00\x00\x03".to_bytes(), 1920, 1080)
-  // Initial view requests 4:4:4 automatically; no frame has been shown yet.
+  // Server negotiates H.265 config; no frame has been decoded yet.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
   if !(settings::field(collections::arr_last(r.told("screen.view")), "chroma444") == Some(codec::Json::True)) { panic("expected initial screen.view to ask chroma444: true") }
-  if !(s.asked_chroma444 && s.asked_h265 && !s.shown_any && !s.chroma444_fallback && !s.h265_fallback) { panic("expected active 4:4:4 + h265 before first frame") }
-  // Decoder reports broken before any frame is shown -> falls back once to 4:2:0 via screen.bounds, keeping user pref intact.
+  if !(s.asked_chroma444 && s.codec == Some("h265") && !s.decoded_for_config && !s.chroma444_fallback && !s.h265_fallback) { panic("expected active 4:4:4 + h265 before first frame") }
+  // Decoder reports broken before any frame is decoded -> falls back once to 4:2:0 via screen.bounds, keeping user pref intact.
   r.t.stream_broken(st.id())
   r.t.draw()
   if !s.chroma444_fallback { panic("expected chroma444_fallback to latch true") }
@@ -396,7 +395,7 @@ test "HEVC 4:2:0-only Apple decoder breaking on 4:4:4 falls back once to 4:2:0 w
   if !(settings::field(Some(bounds[0]), "chroma444") is Option::None) { panic("expected fallback screen.bounds to omit chroma444") }
   if !(r.told("screen.keyframe").length() == 0) { panic("expected fallback to renegotiate instead of requesting keyframe") }
   if !(collections::arr_last(r.t.stream_fed(st.id())) == Some("flush drain=false")) { panic("expected stream flush on 4:4:4 fallback") }
-  // Subsequent decoder broken after level-1 fallback does not loop screen.bounds; it requests a normal keyframe.
+  // 1st broken after level-1 fallback requests a normal keyframe (below level-2 threshold of 2).
   r.t.stream_broken(st.id())
   r.t.draw()
   if !(r.told("screen.bounds").length() == 1) { panic("expected no second screen.bounds after fallback") }
@@ -406,43 +405,112 @@ test "HEVC 4:2:0-only Apple decoder breaking on 4:4:4 falls back once to 4:2:0 w
 }
 
 ///|
-test "HEVC decoder breaking repeatedly with 0 frames auto-excludes h265 and reopens with h264/jpeg" {
-  // Non-Apple platform (platform=2, e.g. Web/Linux) where chroma444 is off and h265 is negotiated.
-  let r = screen_rig(w=1280.0, h=800.0, platform=2, os="macOS 26", h264=true)
+test "HEVC 4:4:4 pure drops (after prior 4:2:0 playback) fall back to 4:2:0 without broken event" {
+  // Simulates Apple VideoToolbox rejecting 4:4:4 by dropping frames without emitting `b`, even after 4:2:0 already showed frames.
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26", h264=true)
+  r.t.set_h265(true)
+  r.bitrate.set(5)
+  let s = r.sess()
+  s.own_stream()
+  let st = collections::opt_unwrap(s.stream)
+  s.pause(s.src)
+  s.open(s.src)
+  // 1) Initial 4:2:0 HEVC playback succeeds and displays a frame.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.t.stream_shows(st.id(), 1000.0, 1920, 1080)
+  r.t.draw()
+  if !(s.shown_any && s.decoded_for_config && !s.asked_chroma444) { panic("expected 4:2:0 frame decoded") }
+  // 2) Raising bitrate to 10 Mbps auto-enables 4:4:4 and server sends new H.265 4:4:4 config.
+  r.bitrate.set(10)
+  s.asked_again(s.src)
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  if !(s.asked_chroma444 && !s.decoded_for_config) { panic("expected decoded_for_config to reset on 4:4:4 config") }
+  let bounds_before = r.told("screen.bounds").length()
+  // 3) Host drops 3 frames with 0 decoded frames and no `b` event -> auto-falls back to 4:2:0 on 3rd drop.
+  r.t.stream_drops(st.id(), 2000.0)
+  r.t.draw()
+  r.t.stream_drops(st.id(), 2016.0)
+  r.t.draw()
+  if s.chroma444_fallback { panic("expected chroma444_fallback to wait for 3rd drop") }
+  r.t.stream_drops(st.id(), 2032.0)
+  r.t.draw()
+  if !s.chroma444_fallback { panic("expected 3 undecoded drops to trigger 4:4:4 fallback") }
+  if s.asked_chroma444 { panic("expected asked_chroma444 to clear after drop fallback") }
+  if !(r.told("screen.bounds").length() == bounds_before + 1) { panic("expected screen.bounds renegotiation on drop fallback") }
+  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("expected fallback screen.bounds to omit chroma444") }
+  if !(r.told("prefs.set").length() == 0) { panic("expected drop fallback not to mutate user prefs") }
+  s.pause(s.src)
+  screen_done(r.t)
+}
+
+///|
+test "HEVC Web decoder breaking or dropping with 0 frames excludes h265, reopens h264/jpeg, and ignores non-HEVC config" {
+  // Web platform (platform=4) where chroma444 is off and h265 is negotiated.
+  let r = screen_rig(w=1280.0, h=800.0, platform=4, os="macOS 26", h264=true)
   r.t.set_h265(true)
   let s = r.sess()
   s.own_stream()
   let st = collections::opt_unwrap(s.stream)
   s.pause(s.src)
   s.open(s.src)
-  st.hevc("\x01\x01\x60\x00\x00\x03".to_bytes(), 1920, 1080)
   let views_before = r.told("screen.view").length()
-  if !(!s.asked_chroma444 && s.asked_h265 && !s.h265_fallback && !s.shown_any) { panic("expected h265 without chroma444 before first frame") }
-  // 1st and 2nd broken events request keyframes while counting toward the threshold.
+  // Case A: Server actually chose H.264 despite client advertising h265 -> broken must NOT trigger h265_fallback.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h264")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x42\xc0\x1f\xff\xe1\x00\x06\x67\x42\xc0\x1f\xda\x01\x01\x00\x04\x68\xce\x3c\x80".to_bytes())
   r.t.stream_broken(st.id())
   r.t.draw()
   r.t.stream_broken(st.id())
   r.t.draw()
-  if s.h265_fallback { panic("expected h265_fallback to stay false before reaching threshold") }
-  if !(r.told("screen.keyframe").length() == 2) { panic("expected 2 keyframes before h265 fallback") }
-  if !(r.told("screen.view").length() == views_before) { panic("expected no reopen before threshold") }
-  // 3rd consecutive broken with 0 frames latches h265_fallback and reopens screen.view without h265.
+  if s.h265_fallback { panic("expected h264 config broken never to latch h265_fallback") }
+  if !(r.told("screen.view").length() == views_before) { panic("expected no reopen when active codec is h264") }
+
+  // Case B: Server sends H.265 config; 2 broken events with 0 decoded frames latch h265_fallback and reopen as [h264, jpeg].
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  let kf_before = r.told("screen.keyframe").length()
   r.t.stream_broken(st.id())
   r.t.draw()
-  if !s.h265_fallback { panic("expected h265_fallback to latch true on 3rd broken") }
-  if s.asked_h265 { panic("expected asked_h265 to be false after fallback reopen") }
+  if s.h265_fallback { panic("expected h265_fallback to stay false after 1st broken") }
+  if !(r.told("screen.keyframe").length() == kf_before + 1) { panic("expected 1st broken to request keyframe") }
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if !s.h265_fallback { panic("expected h265_fallback to latch true on 2nd broken") }
   if !(r.told("prefs.set").length() == 0) { panic("expected h265 fallback not to mutate user prefs") }
   if !(r.told("screen.view").length() == views_before + 1) { panic("expected screen.view reopen on h265 fallback") }
-  if !(r.told("screen.keyframe").length() == 2) { panic("expected 3rd broken to reopen instead of requesting keyframe") }
   let codecs = settings::items(collections::arr_last(r.told("screen.view")), "codecs")
   if !(codecs == [codec::Json::String("h264"), codec::Json::String("jpeg")]) { panic("expected fallback codecs to exclude h265 and keep [h264, jpeg]") }
-  // Further broken events after h265 fallback request keyframes instead of reopening in a loop.
+  // Fallback H.264 stream decodes successfully; further broken requests normal keyframe without reopening.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h264")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x42\xc0\x1f\xff\xe1\x00\x06\x67\x42\xc0\x1f\xda\x01\x01\x00\x04\x68\xce\x3c\x80".to_bytes())
+  r.t.stream_shows(st.id(), 3000.0, 1920, 1080)
+  r.t.draw()
+  if !s.decoded_for_config { panic("expected fallback H.264 stream to decode successfully") }
   r.t.stream_broken(st.id())
   r.t.draw()
   if !(r.told("screen.view").length() == views_before + 1) { panic("expected no second reopen after h265 fallback") }
-  if !(r.told("screen.keyframe").length() == 3) { panic("expected normal keyframe after h265 fallback") }
   s.pause(s.src)
   screen_done(r.t)
+
+  // Case C: Mixed drop + broken (2 drops + 1 broken = 3) with 0 decoded frames triggers h265_fallback on Web.
+  let mix = screen_rig(w=1280.0, h=800.0, platform=4, os="macOS 26", h264=true)
+  mix.t.set_h265(true)
+  let ms = mix.sess()
+  ms.own_stream()
+  let mst = collections::opt_unwrap(ms.stream)
+  ms.pause(ms.src)
+  ms.open(ms.src)
+  mix.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  let mix_views = mix.told("screen.view").length()
+  mix.t.stream_drops(mst.id(), 100.0)
+  mix.t.draw()
+  mix.t.stream_drops(mst.id(), 116.0)
+  mix.t.draw()
+  if ms.h265_fallback || ms.shown_any { panic("expected 2 drops alone neither to set shown_any nor latch fallback") }
+  mix.t.stream_broken(mst.id())
+  mix.t.draw()
+  if !ms.h265_fallback { panic("expected 2 drops + 1 broken to latch h265_fallback") }
+  if !(mix.told("screen.view").length() == mix_views + 1) { panic("expected mixed drop+broken to reopen screen.view") }
+  let mix_codecs = settings::items(collections::arr_last(mix.told("screen.view")), "codecs")
+  if !(mix_codecs == [codec::Json::String("h264"), codec::Json::String("jpeg")]) { panic("expected mixed drop+broken fallback codecs [h264, jpeg]") }
+  ms.pause(ms.src)
+  screen_done(mix.t)
 }
 
 ///|

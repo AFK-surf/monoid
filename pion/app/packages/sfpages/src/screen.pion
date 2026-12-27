@@ -161,7 +161,9 @@ struct ScreenSess {
   mut asked_bitrate : Int
   mut asked_chroma444 : Bool
   mut chroma444_fallback : Bool
-  mut asked_h265 : Bool
+  mut decoded_for_config : Bool
+  mut config_shown_at : Option[Double]
+  mut undecoded_drops : Int
   mut h265_broken : Int
   mut h265_fallback : Bool
   mut asked_bounds : (Int, Int)
@@ -338,7 +340,9 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         asked_bitrate: 0,
         asked_chroma444: false,
         chroma444_fallback: false,
-        asked_h265: false,
+        decoded_for_config: false,
+        config_shown_at: Option::None,
+        undecoded_drops: 0,
         h265_broken: 0,
         h265_fallback: false,
         asked_bounds: (0, 0),
@@ -475,51 +479,120 @@ fn ScreenSess::own_stream(self : ScreenSess) -> Unit {
     return
   }
   self.stream = Some(ui::Stream::new(shown=fn(ts) {
-    let first = !self.shown_any
-    self.shown_any = true
-    self.h265_broken = 0
+    let st_at = collections::opt_bind(self.stream, fn(s) { s.shown_at() })
+    let decoded = self.decoded_for_config || (st_at == Some(ts) && st_at != self.config_shown_at)
     let wait_us = collections::opt_map(self.stream, fn(s) { s.wait_us() }).unwrap_or(0.0)
     screen_ack(self.src, self, ts, wait_us=wait_us)
-    if first {
-      self.part_told.set(self.part_told.untracked() + 1)
+    if decoded {
+      self.mark_decoded()
+    } else {
+      self.on_stream_drop()
     }
     self.shown_told()
   }, broken=fn() {
     self.on_stream_broken()
-  }, layer=true, quiet=Some(fn(_) { self.part_shown() is Option::None }), latched=Some(fn(_) { self.shown_told() })),)
+  }, layer=true, quiet=Some(fn(_) { self.part_shown() is Option::None }), latched=Some(fn(_) {
+    self.mark_decoded()
+    self.shown_told()
+  })),)
   self.streams_told.set(self.streams_told.untracked() + 1)
 }
 
 ///|
-/// Consecutive decoder `broken` callbacks with 0 frames shown before excluding H.265 for this session.
-let screen_h265_broken_limit : Int = 3
+/// Consecutive decoder `broken` callbacks with 0 decoded frames for the active H.265 config before excluding H.265.
+let screen_h265_broken_limit : Int = 2
+
+///|
+/// Combined undecoded drops + `broken` callbacks for the active H.265 config before triggering session-only fallback
+/// (covers Apple VideoToolbox rejecting 4:4:4 by dropping frames without emitting `b`, as well as WebCodecs failures).
+let screen_undecoded_drop_limit : Int = 3
+
+///|
+/// Resets per-config decode tracking when opening a view, toggling 4:4:4, or taking a new stream config.
+fn ScreenSess::reset_decode_watch(self : ScreenSess) -> Unit {
+  self.decoded_for_config = false
+  self.config_shown_at = collections::opt_bind(self.stream, fn(st) { st.shown_at() })
+  self.h265_broken = 0
+  self.undecoded_drops = 0
+}
+
+///|
+/// Records that the current stream config actually decoded and displayed a frame (as opposed to an ACK-only drop).
+fn ScreenSess::mark_decoded(self : ScreenSess) -> Unit {
+  let first = !self.shown_any
+  self.shown_any = true
+  self.decoded_for_config = true
+  self.h265_broken = 0
+  self.undecoded_drops = 0
+  if first {
+    self.part_told.set(self.part_told.untracked() + 1)
+  }
+}
+
+///|
+/// Whether the active negotiated stream config is H.265 (based on the server's `config` codec, not merely requested codecs).
+fn ScreenSess::is_active_hevc(self : ScreenSess) -> Bool {
+  self.codec == Some("h265") || (self.parting && self.part_codec == Some("h265"))
+}
+
+///|
+/// Executes one step of two-level session-only HEVC fallback (never mutating persisted user prefs):
+/// 1. If 4:4:4 was requested, latch `chroma444_fallback` and renegotiate 4:2:0 via `screen.bounds` (keeping H.265).
+/// 2. If 4:4:4 is already off, latch `h265_fallback` and reopen `screen.view` excluding `h265` (H.264/JPEG).
+fn ScreenSess::trigger_hevc_fallback(self : ScreenSess) -> Bool {
+  if self.asked_chroma444 && !self.chroma444_fallback {
+    self.chroma444_fallback = true
+    self.reset_decode_watch()
+    match self.stream { Some(st) => st.flush(drain=false); Option::None => () }
+    match self.part { Some(st) => st.flush(drain=false); Option::None => () }
+    self.asked_again(self.src)
+    return true
+  }
+  if !self.asked_chroma444 && !self.h265_fallback {
+    self.h265_fallback = true
+    self.pause(self.src)
+    self.open(self.src)
+    return true
+  }
+  false
+}
+
+///|
+/// Handles an undecoded frame drop (`d`) reported via `shown(ts)` before the current config has displayed any frame.
+fn ScreenSess::on_stream_drop(self : ScreenSess) -> Unit {
+  if !self.is_active_principal() || self.call == 0 {
+    return
+  }
+  if !self.decoded_for_config && self.is_active_hevc() {
+    self.undecoded_drops += 1
+    if self.h265_broken + self.undecoded_drops >= screen_undecoded_drop_limit {
+      let _ = self.trigger_hevc_fallback()
+    }
+  }
+}
 
 ///|
 /// Handles a host video decoder failure (`broken`) with two-level session-only fallback (never mutating prefs):
-/// 1. If 4:4:4 was requested and no frame has displayed yet, fall back once to 4:2:0 (keeping H.265) via `screen.bounds`.
-/// 2. If 4:4:4 is already off, H.265 was negotiated, and `broken` fires `screen_h265_broken_limit` times with 0 frames
-///    displayed, exclude `h265` for this session and reopen `screen.view` to fall back to H.264/JPEG.
+/// 1. If the active config is H.265 with 4:4:4 and no frame has displayed for it yet, fall back immediately to 4:2:0.
+/// 2. If 4:4:4 is already off and the active config is H.265 with 0 decoded frames, fall back to H.264/JPEG once
+///    `h265_broken >= screen_h265_broken_limit` or `h265_broken + undecoded_drops >= screen_undecoded_drop_limit`.
 /// Otherwise request a normal keyframe.
 fn ScreenSess::on_stream_broken(self : ScreenSess) -> Unit {
   if !self.is_active_principal() || self.call == 0 {
     return
   }
-  if !self.shown_any {
+  if !self.decoded_for_config && self.is_active_hevc() {
     if self.asked_chroma444 && !self.chroma444_fallback {
-      self.chroma444_fallback = true
-      self.h265_broken = 0
-      match self.stream { Some(st) => st.flush(drain=false); Option::None => () }
-      match self.part { Some(st) => st.flush(drain=false); Option::None => () }
-      self.asked_again(self.src)
-      return
-    }
-    if !self.asked_chroma444 && self.asked_h265 && !self.h265_fallback {
-      self.h265_broken += 1
-      if self.h265_broken >= screen_h265_broken_limit {
-        self.h265_fallback = true
-        self.pause(self.src)
-        self.open(self.src)
+      if self.trigger_hevc_fallback() {
         return
+      }
+    } else if !self.asked_chroma444 && !self.h265_fallback {
+      self.h265_broken += 1
+      if self.h265_broken >= screen_h265_broken_limit ||
+      self.h265_broken + self.undecoded_drops >= screen_undecoded_drop_limit {
+        if self.trigger_hevc_fallback() {
+          return
+        }
       }
     }
   }
@@ -1146,8 +1219,7 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   let (mw, mh) = self.bounds(quality)
   self.asked_bounds = (mw, mh)
   let use_h265 = ui::h265_here() && !self.h265_fallback
-  self.asked_h265 = use_h265
-  self.h265_broken = 0
+  self.reset_decode_watch()
   let codecs = if ui::h264_here() {
     [codec::Json::String("h264"), codec::Json::String("jpeg")]
   } else {
@@ -1248,11 +1320,15 @@ fn ScreenSess::asked_again(self : ScreenSess, src : sfbase::Source) -> Unit {
     !fit_changed) {
     return
   }
+  let chroma_changed = self.asked_chroma444 != chroma444
   self.asked = quality
   self.asked_fps = fps
   self.asked_bitrate = bitrate
   self.asked_chroma444 = chroma444
   self.asked_bounds = (mw, mh)
+  if chroma_changed {
+    self.reset_decode_watch()
+  }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::String(self.view)), ("maxWidth", codec::Json::Number(mw.to_double(), Option::None)), ("maxHeight", codec::Json::Number(mh.to_double(), Option::None))])
   asks_into(params, quality, fps, bitrate, chroma444)
   if fit_changed {
@@ -1278,6 +1354,7 @@ fn ScreenSess::forget_device(self : ScreenSess) -> Unit {
   self.part_next = Option::None
   self.parts.clear()
   self.shown_any = false
+  self.reset_decode_watch()
   self.acked = -1.0
   self.looked = ""
   self.fit_held = false
@@ -1745,6 +1822,7 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
           self.part_codec = Some(kind)
         } else {
           self.codec = Some(kind)
+          self.reset_decode_watch()
           if w > 0 && h > 0 {
             self.size = Some((w, h))
           }

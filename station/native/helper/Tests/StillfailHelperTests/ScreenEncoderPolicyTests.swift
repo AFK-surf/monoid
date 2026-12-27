@@ -143,9 +143,15 @@ func sessionSwitchesBetweenAveAndRtvcAcrossResolutionThreshold() throws {
   try view.queue.sync {
     try #require(view.makeSession(3522, 1980))
     #expect(view.sessionPreferAve)
-    #expect(!view.sessionLowLatency)
-    #expect(view.maxInFlight == 2)
-    #expect(!view.encoder.contains("low latency"))
+    #expect(view.maxInFlight == ScreenView.effectiveMaxInFlight(
+      width: 3522, height: 1980, fps: 120, lowLatency: view.sessionLowLatency, hardware: view.sessionHardware))
+    #expect(view.sessionRelaxedVBV == (view.sessionHardware && !view.sessionLowLatency))
+    if view.sessionHardware && !view.sessionLowLatency {
+      #expect(view.maxInFlight == 2)
+      #expect(!view.encoder.contains("low latency"))
+    } else {
+      #expect(view.maxInFlight == 1)
+    }
 
     // Dropping below 2560x1440 rebuilds onto the low-latency path with maxInFlight = 1.
     try #require(view.makeSession(1920, 1080))

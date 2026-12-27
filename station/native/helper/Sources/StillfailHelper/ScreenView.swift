@@ -970,8 +970,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       _ = set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 3600)
       // The pictures' colours in the stream's VUI (as each picture is tagged: `colors`).
       for (key, value) in colors { _ = set(key, value) }
-      let prepared = VTCompressionSessionPrepareToEncodeFrames(made)
-      if sourceAttributes != nil && prepared != noErr {
+      if VTCompressionSessionPrepareToEncodeFrames(made) != noErr {
         VTCompressionSessionInvalidate(made)
         continue
       }
@@ -990,14 +989,30 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     return false
   }
 
+  private func failEncoder(_ reason: String) {
+    ended = true
+    channel.sendJSON(4, ["stopped": reason])
+    channel.end()
+  }
+
   /// Encodes the latest picture when one is wanted and it is new (or a key frame was asked for).
   func pump() {
     if jpeg { return pumpJPEG() }
-    guard !ended, wanted > 0, inFlight < maxInFlight, fresh, let source = latest, var current = session else { return }
+    guard !ended, wanted > 0, inFlight < maxInFlight, fresh, let source = latest else { return }
+    guard var current = session else {
+      if inFlight == 0 && !encoder.isEmpty {
+        failEncoder("encoder session unavailable for \(codec)")
+      }
+      return
+    }
     let frame = framing(source)
     if frame.size != size || ScreenView.prefersAvePath(width: frame.size.0, height: frame.size.1, fps: fps) != sessionPreferAve {
       // Drain the old encoder before copying pixels. Its replacement selects the format and encoder path for the frame.
-      guard inFlight == 0, makeSession(frame.size.0, frame.size.1), let replacement = session else { return }
+      guard inFlight == 0 else { return }
+      guard makeSession(frame.size.0, frame.size.1), let replacement = session else {
+        failEncoder("failed to recreate \(codec) encoder for \(frame.size.0)x\(frame.size.1)")
+        return
+      }
       current = replacement
       forceKey = true
     }
