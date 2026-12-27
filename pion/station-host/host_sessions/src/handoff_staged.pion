@@ -16,9 +16,9 @@ let HANDOFF_DELETE_LETTERS : String = "DELETE FROM letter_deliveries INDEXED BY 
 let HANDOFF_DELETE_ASIDE : String = "DELETE FROM deliveries WHERE session=?1 AND delivered_at<0"
 let HANDOFF_ROW_OWES_NONE : String = "NOT EXISTS (SELECT 1 FROM opener_owed w WHERE w.parent=opened_chats.parent AND w.child=opened_chats.child AND w.stage='owed')"
 
-// What waits here of chat ?1 in thread ?2, or was put aside, and is none of the messages (letters) ?3: given at ?4.
-let HANDOFF_LET_GO : String = "UPDATE deliveries SET delivered_at=?4 WHERE session=?1 AND thread=?2 AND n IN (SELECT n FROM (" + station_store::NOT_GIVEN_SQL + ") WHERE +thread=?2) AND n NOT IN (SELECT value FROM json_each(?3))"
-let HANDOFF_LET_GO_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?4 WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n NOT IN (SELECT value FROM json_each(?3))"
+// The messages (letters) ?3 of chat ?1 in thread ?2 that wait here, or were put aside: given at ?4.
+let HANDOFF_LET_GO : String = "UPDATE deliveries SET delivered_at=?4 WHERE session=?1 AND thread=?2 AND n IN (SELECT value FROM json_each(?3)) AND (delivered_at IS NULL OR delivered_at<0)"
+let HANDOFF_LET_GO_LETTERS : String = "UPDATE letter_deliveries SET delivered_at=?4 WHERE session=?1 AND thread=?2 AND n IN (SELECT value FROM json_each(?3)) AND delivered_at IS NULL"
 
 /// The workspace column of session `key` (`coming:<ws>` while a chat is staged here); none where there is no such session.
 fn handoff_ws_of(db : sql_db::Db, key : String) -> Result[Option[String], String] {
@@ -215,14 +215,14 @@ fn handoff_chat_unstage_in_tx(t : sql_db::Db, session_key : String, ws : String,
   Ok(())
 }
 
-/// What waits of chat `key`, staged here with its thread `tid`, that its last station gave or let go of since it sent it: that
-/// one names the messages and letters it had not given as the chat went, `left` (a station from before names none).
-fn handoff_let_go_since(t : sql_db::Db, key : String, tid : Int64, left : base_codec::Json, at : Int64) -> Result[Unit, String] {
-  if left is Null { return Ok(()) }
+/// What waits of chat `key`, staged here with its thread `tid`, though its last station gave it or let go of it since it sent
+/// it: that one names those messages and letters, `gone`, by their numbers (a station from before names none). What was said
+/// here meanwhile is none of them.
+fn handoff_let_go_since(t : sql_db::Db, key : String, tid : Int64, gone : base_codec::Json, at : Int64) -> Result[Unit, String] {
   for kv in [(HANDOFF_LET_GO, "messages"), (HANDOFF_LET_GO_LETTERS, "letters")] {
-    let sql = match station_store::pending_read_sql(t, kv.0) { Ok(q) => q; Err(e) => return Err(e.message) }
-    let still = base_codec::json_stringify(base_codec::json_arr(values(prop(left, kv.1))))
-    handoff_cleared(t.run(sql, [base_codec::json_str(key), sql_db::int64_to_json(tid), base_codec::json_str(still), sql_db::int64_to_json(at)]))?
+    let numbers = values(prop(gone, kv.1))
+    if numbers.length() == 0 { continue }
+    handoff_cleared(t.run(kv.0, [base_codec::json_str(key), sql_db::int64_to_json(tid), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(numbers))), sql_db::int64_to_json(at)]))?
   }
   Ok(())
 }

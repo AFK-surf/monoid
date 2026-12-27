@@ -6,6 +6,7 @@ import "host_http"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "station_mesh"
 import "station_store"
 import "station_sys"
 
@@ -16,24 +17,43 @@ let HANDOFF_CHAT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY le
 let HANDOFF_PENDING_MESSAGES : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n DESC LIMIT 500"
 let HANDOFF_PENDING_LETTERS : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n DESC LIMIT 500"
 
-/// The most rows of a table, and bytes of all of them, that one activation carries. It is one peer request, 1 MiB whole
-/// (`mesh_wire::MAX_PEER_MESSAGE`): 16 KiB are left for what goes around them.
+/// The most rows of a table, and bytes of all of them, that one activation carries, and the answer to who asks whether the
+/// chat went. Each is one frame of the Hub's, where two stations have no other way to each other: 16 KiB are left for what
+/// goes around them.
 let HANDOFF_CHAT_DELTA_ROWS : Int = 500
-let HANDOFF_CHAT_DELTA_MAX_BYTES : Int = 1024 * 1024 - 16 * 1024
+let HANDOFF_CHAT_DELTA_MAX_BYTES : Int = station_mesh::HUB_MSG_MAX_BYTES - 16 * 1024
 let HANDOFF_CHAT_DELTA_OVER : String = "too much was added to this chat while it was being moved, so it was not moved: move it again"
 
 /// What an activation carries of the chat beside its pages, by its names there and in the move's record: what came since they
-/// went, what waits for its agent, the numbers of all that it was not given, and whether its person stopped it since the move
-/// was asked for. A station from before says no more than the first two of those.
-let HANDOFF_DELTAS : ImmArray[String] = ["deltaEntries", "deltaDeliveries", "deltaLetters", "deltaLetterDeliveries", "notGiven", "stopped"]
+/// went, what waits for its agent, the numbers of what they carried as not given and was given or let go of since, and whether
+/// its person stopped it since the move was asked for. A station from before says no more than the first two of those.
+let HANDOFF_DELTAS : ImmArray[String] = ["deltaEntries", "deltaDeliveries", "deltaLetters", "deltaLetterDeliveries", "letGo", "stopped"]
 let HANDOFF_NEW_ENTRIES : String = "SELECT * FROM entries WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT ?3"
 let HANDOFF_NEW_LETTERS : String = "SELECT * FROM letters WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT ?3"
-let HANDOFF_NOT_GIVEN : String = "SELECT n FROM (" + station_store::NOT_GIVEN_SQL + ") WHERE +thread=?2"
-let HANDOFF_NOT_GIVEN_LETTERS : String = "SELECT n FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL"
+
+// Which of the messages (letters) ?3 of chat ?1 in thread ?2 wait here no more, nor are put aside.
+let HANDOFF_SETTLED : String = "SELECT value AS n FROM json_each(?3) WHERE value NOT IN (SELECT n FROM (" + station_store::NOT_GIVEN_SQL + ") WHERE +thread=?2)"
+let HANDOFF_SETTLED_LETTERS : String = "SELECT value AS n FROM json_each(?3) WHERE value NOT IN (SELECT n FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL)"
+
+/// The numbers of the messages and letters that `pages` carry as not given, kept in the move's record as `HANDOFF_SENT`: the
+/// other station is told of these alone what became of them, as it has messages of its own maybe.
+let HANDOFF_SENT : String = "sent"
+
+fn handoff_chat_sent(pages : Array[base_codec::Json]) -> base_codec::Json {
+  let numbers = fn(table : String) -> base_codec::Json {
+    let out : Array[base_codec::Json] = []
+    for p in pages {
+      if field(p, "table") == table { for r in values(prop(p, "rows")) { out.push(prop(r, "n")) } }
+    }
+    base_codec::json_arr(out)
+  }
+  base_codec::json_obj([("messages", numbers("deliveries")), ("letters", numbers("letter_deliveries"))])
+}
 
 /// `HANDOFF_DELTAS` of chat `key`, as the store says them now: its thread here is `thread`, and its pages carried that up to
-/// entry `max_n` and letter `max_letter_n`. What cannot be read is an error: sent without it, it would be lost.
-fn handoff_chat_deltas(t : sql_db::Db, key : String, thread : Int64, max_n : Int64, max_letter_n : Int64, stopped~ : Bool = false) -> Result[base_codec::Json, String] {
+/// entry `max_n` and letter `max_letter_n`, `sent` of it as not given (a station from before kept none of that). What cannot be
+/// read is an error: sent without it, it would be lost.
+fn handoff_chat_deltas(t : sql_db::Db, key : String, thread : Int64, max_n : Int64, max_letter_n : Int64, sent : base_codec::Json, stopped~ : Bool = false) -> Result[base_codec::Json, String] {
   let (tid, most) = (sql_db::int64_to_json(thread), base_codec::json_int(HANDOFF_CHAT_DELTA_ROWS + 1))
   let of_chat = [base_codec::json_str(key), tid]
   let rows = fn(sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], String] {
@@ -49,9 +69,10 @@ fn handoff_chat_deltas(t : sql_db::Db, key : String, thread : Int64, max_n : Int
     for r in rows(sql, args)? { out.push(handoff_row_to_json(r)) }
     Ok(base_codec::json_arr(out))
   }
-  let numbers = fn(sql : String) -> Result[base_codec::Json, String] {
+  let settled = fn(sql : String, kind : String) -> Result[base_codec::Json, String] {
     let out : Array[base_codec::Json] = []
-    for r in rows(sql, of_chat)? { out.push(sql_db::row_val(r, "n")) }
+    let sent = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(values(prop(sent, kind)))))
+    for r in rows(sql, [of_chat[0], tid, sent])? { out.push(sql_db::row_val(r, "n")) }
     Ok(base_codec::json_arr(out))
   }
   Ok(base_codec::json_obj([
@@ -59,7 +80,7 @@ fn handoff_chat_deltas(t : sql_db::Db, key : String, thread : Int64, max_n : Int
     (HANDOFF_DELTAS[1], whole(HANDOFF_PENDING_MESSAGES, of_chat)?),
     (HANDOFF_DELTAS[2], whole(HANDOFF_NEW_LETTERS, [tid, sql_db::int64_to_json(max_letter_n), most])?),
     (HANDOFF_DELTAS[3], whole(HANDOFF_PENDING_LETTERS, of_chat)?),
-    (HANDOFF_DELTAS[4], base_codec::json_obj([("messages", numbers(HANDOFF_NOT_GIVEN)?), ("letters", numbers(HANDOFF_NOT_GIVEN_LETTERS)?)])),
+    (HANDOFF_DELTAS[4], base_codec::json_obj([("messages", settled(HANDOFF_SETTLED, "messages")?), ("letters", settled(HANDOFF_SETTLED_LETTERS, "letters")?)])),
     (HANDOFF_DELTAS[5], base_codec::json_bool(stopped)),
   ]))
 }
@@ -75,7 +96,7 @@ fn handoff_with_deltas(onto : base_codec::Json, said : base_codec::Json) -> base
 /// A station from before kept them only after it, so a crash between the two left them to what the store says still.
 fn handoff_chat_with_deltas(db : sql_db::Db, rec : base_codec::Json, onto : base_codec::Json) -> Result[base_codec::Json, String] {
   if !(prop(rec, HANDOFF_DELTAS[0]) is Null) { return Ok(handoff_with_deltas(onto, rec)) }
-  Ok(handoff_with_deltas(onto, handoff_chat_deltas(db, field(rec, "session"), handoff_json_i64(rec, "threadA", 0L), handoff_json_i64(rec, "exportedMaxN", 0L), handoff_json_i64(rec, "exportedMaxLetterN", 0L))?))
+  Ok(handoff_with_deltas(onto, handoff_chat_deltas(db, field(rec, "session"), handoff_json_i64(rec, "threadA", 0L), handoff_json_i64(rec, "exportedMaxN", 0L), handoff_json_i64(rec, "exportedMaxLetterN", 0L), prop(rec, HANDOFF_SENT))?))
 }
 
 /// Asks the station that has chat `session` by hand-over `handoff_id` to go on with it, given the `HANDOFF_DELTAS` that `said` says.
@@ -90,6 +111,7 @@ fn handoff_chat_activate_request(ws : String, handoff_id : String, session : Str
 /// limit would be lost, or the activation refused each time it is sent. The next move exports them in pages.
 fn handoff_chat_delta_fits(deltas : base_codec::Json) -> Result[Unit, String] {
   let mut bytes = base_codec::json_stringify(prop(deltas, HANDOFF_DELTAS[4])).to_bytes().length()
+  if bytes > HANDOFF_CHAT_DELTA_MAX_BYTES { return Err(HANDOFF_CHAT_DELTA_OVER) }
   for k in HANDOFF_DELTAS {
     let rows = values(prop(deltas, k))
     if rows.length() > HANDOFF_CHAT_DELTA_ROWS { return Err(HANDOFF_CHAT_DELTA_OVER) }
@@ -101,16 +123,10 @@ fn handoff_chat_delta_fits(deltas : base_codec::Json) -> Result[Unit, String] {
   Ok(())
 }
 
-/// Keeps in the record of chat `key`'s move that it commits, and what its activation carries.
-fn handoff_chat_keep_commit(data : String, handoff_id : String, key : String, thread_a : Int64, thread_b : Int64, deltas : base_codec::Json) -> Result[Unit, String] {
-  let path = handoff_out_path(data, key)
-  match handoff_record(path)? {
-    Some(rec) if field(rec, "handoffId") == handoff_id => {
-      let kept = handoff_with_deltas(with_key(with_key(with_key(rec, "state", base_codec::json_str("activating")), "threadA", sql_db::int64_to_json(thread_a)), "threadB", sql_db::int64_to_json(thread_b)), deltas)
-      if handoff_write_json(path, kept) { Ok(()) } else { Err("that the chat goes could not be written") }
-    }
-    _ => Ok(())
-  }
+/// Keeps in the move's record at `path`, `rec` till now, that it commits, and what its activation carries.
+fn handoff_chat_keep_commit(path : String, rec : base_codec::Json, thread_a : Int64, thread_b : Int64, deltas : base_codec::Json) -> Result[Unit, String] {
+  let kept = handoff_with_deltas(with_key(with_key(with_key(rec, "state", base_codec::json_str("activating")), "threadA", sql_db::int64_to_json(thread_a)), "threadB", sql_db::int64_to_json(thread_b)), deltas)
+  if handoff_write_json(path, kept) { Ok(()) } else { Err("that the chat goes could not be written") }
 }
 
 // Scrubs secrets/emails/URLs and strips ASCII control bytes (`\r`, `\n`, tabs, etc.) so
@@ -240,9 +256,11 @@ fn handoff_chat_commit_source_db_deltas(
     if in_link_room {
       match link_tell_in_tx(t, data, key, "station.link.told.moving", now_ms) { Ok(_) => (); Err(e) => return Err(e.message) }
     }
-    let deltas = handoff_chat_deltas(t, key, thread_a, exported_max_n, exported_max_letter_n, stopped~)?
+    let path = handoff_out_path(data, key)
+    let rec = match handoff_record(path)? { Some(r) if field(r, "handoffId") == handoff_id => r; _ => base_codec::json_null() }
+    let deltas = handoff_chat_deltas(t, key, thread_a, exported_max_n, exported_max_letter_n, prop(rec, HANDOFF_SENT), stopped~)?
     handoff_chat_delta_fits(deltas)?
-    handoff_chat_keep_commit(data, handoff_id, key, thread_a, thread_b, deltas)?
+    if !(rec is Null) { handoff_chat_keep_commit(path, rec, thread_a, thread_b, deltas)? }
     Ok(deltas)
   }, fn(e : sql_db::SqlError) -> String { e.message })
 }
@@ -416,7 +434,8 @@ fn handle_native_chat_handoff_prepared(
     return
   }
   // (a turn a person stopped while its chat was staged, or what one was to begin with: nothing is committed, the turn ended as
-  // stopped. A move they asked for goes on)
+  // stopped. A move they asked for goes on, but where the stop ended what the chat waited for: that one was cancelled,
+  // `wait_stopped`)
   if stopped && (outcome.turn != "" || outcome.reason == "pre_turn_exhausted") {
     fail_cleanup(s, "the turn was stopped before the handoff was committed")
     return
@@ -605,7 +624,11 @@ fn handoff_handle_chat_status(
   if committed {
     let answer = base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str("committed"))])
     return match rec {
-      Some(r) if req_hid != "" && field(r, "handoffId") == req_hid => handoff_chat_with_deltas(db, r, answer)
+      Some(r) if req_hid != "" && field(r, "handoffId") == req_hid => {
+        let whole = handoff_chat_with_deltas(db, r, answer)?
+        // (one committed by a station from before may have more to say than an answer holds: its activation says it)
+        Ok(if handoff_chat_delta_fits(whole).is_ok() { whole } else { answer })
+      }
       _ => Ok(answer)
     }
   }

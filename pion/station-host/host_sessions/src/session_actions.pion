@@ -65,13 +65,11 @@ fn drop_pending(db : sql_db::Db, key : String, at : Int64, upto~ : Option[statio
 }
 
 // `drop_pending`, in the transaction of what lets go of it, and what it has yet to take then (None: nothing was captured).
-// Only what a person's stop does: the store says when they last stopped the chat by it (`let_be_in_tx`).
 fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None) -> Result[(Bool, Option[Int64]), sql_db::SqlError] {
   if t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)])? is None { return Ok((false, None)) }
   let handed = station_store::pending_handed_db(t, key, limit=DROPPED_MOST, upto=upto)?
   let (marked, left) = station_store::mark_handed_delivered_with_pending_db(t, key, handed, at)?
   written_steers_let_go(t, key, upto=upto)?
-  let_be_in_tx(t, key, at)?
   Ok((marked > 0, left))
 }
 

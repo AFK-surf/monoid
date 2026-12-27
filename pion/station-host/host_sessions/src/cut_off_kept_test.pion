@@ -3,7 +3,6 @@
 // by the time it was cut off (a chat several agents share has others' words too).
 
 import "base_codec"
-import "host_runtime"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -204,42 +203,4 @@ test "cut_off_kept: the latest of turns started at once by rowid, let be until c
   debug_assert(cut_off_kept(db, now) == ["tie-cut", "running"], "a later cut off offered again")
   db.close()
   ds_rm_rf(dir)
-}
-
-test "cut_off_kept: each stop of its person's is said by the turn it came after, and nothing else that ends a turn or a wait is" (w : World) {
-  // (chat s1 has one turn, t-s1, and so on, which waits for its account where it is not at work)
-  bpr_run(w, "let-be-said", ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"], fn(s, engine, db, base, told) {
-    let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
-    let (jobs, now) = (waiting_jobs(owner.data), owner.wall_ms(w))
-    let page = fn(key : String) -> Result[Unit, (Int, String)] { stop_session_at(db, owner, key, jobs, now, fn() -> Result[Unit, (Int, String)] { Ok(()) }) }
-    let thread = fn(key : String, seq : Int64) -> Bool {
-      let inbox = station_store::HubInboxScope::{ hub_id: "hub", station_id: "station-b", workspace_id: BPR_WS, seq, msg_id: "stop-" + key }
-      stop_remote_connect_sessions(db, owner, jobs, "ember", "CHAT", key + ".1", BPR_WS, now, fn(_ : String) -> Result[Unit, (Int, String)] { Ok(()) }, hub_inbox_key=Some(inbox)).is_ok()
-    }
-    for key in ["s1", "s6", "s7"] {
-      jno_must_run(db, "UPDATE turns SET ended_at=NULL,outcome=NULL,detail=NULL WHERE session_key=?1", [base_codec::json_str(key)])
-      owner.active.set(key, waiting_run("t-" + key, host_runtime::CancelToken::new()))
-    }
-    jno_must_run(db, "DELETE FROM turns WHERE session_key='s3'", [])
-    // (a stop the store does not take is told to who asks for it, who can again)
-    jno_must_run(db, "CREATE TRIGGER no_way BEFORE INSERT ON cut_off_let_be BEGIN SELECT RAISE(ABORT, 'no way'); END", [])
-    debug_assert(page("s2") is Err((500, _)), "not taken by the store")
-    jno_must_run(db, "DROP TRIGGER no_way", [])
-    debug_assert(page("s1").is_ok() && page("s2").is_ok() && page("s3").is_ok(), "stopped from its page: at work, waiting, with no turn yet")
-    jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(4,2,'message','4.2','person','lin@example.com','-stop',2)", [])
-    jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(4,2,'s4')", [])
-    run_thread_command(w, s, engine, db, owner, jobs, "s4", ThreadCommand::Stop, 4L, 2L)
-    debug_assert(thread("s5", 1L) && thread("s6", 2L), "stopped with its thread: waiting, at work")
-    debug_assert(stop_for_switch_now(db, owner, "s7"), "its turn stopped for another model")
-    debug_assert(stop_waits(db, owner, "s8", held=true) is Ok(true), "its wait cancelled")
-    // (what its last turn failed on is left for a person's 重试)
-    jno_must_run(db, "UPDATE turns SET outcome='completed',detail=NULL,declared='all_done' WHERE session_key='s9'", [])
-    jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(9,1,'s9')", [])
-    match pending_newest_for(db, owner, "s9") { Ok(Some(newest)) => fail_input(owner, "s9", newest); _ => panic("nothing waits") }
-    debug_assert(page("s9").is_ok() && has_pending_delivery(db, "s9"), "nothing to stop")
-    let said = text_column(ma_row(db, "SELECT group_concat(v,', ') AS v FROM (SELECT session || ' by ' || turn AS v FROM cut_off_let_be ORDER BY session)"), "v")
-    debug_assert(said == "s1 by t-s1, s2 by t-s2, s3 by , s4 by t-s4, s5 by t-s5, s6 by t-s6", "said: " + said)
-    let late = text_column(ma_row(db, "SELECT COALESCE(group_concat(l.session),'') AS v FROM cut_off_let_be l WHERE l.at!=" + now.to_string() + " AND l.at!=(SELECT delivered_at FROM deliveries WHERE session='s4' AND n=2)"), "v")
-    debug_assert(late == "", "each when it was stopped: " + late)
-  })
 }

@@ -42,7 +42,7 @@ fn handoff_outgoing(data : String) -> (Array[base_codec::Json], Bool) {
 /// is told on the sessions actor alone, where a move commits: what another thread read of it may be from before.
 fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json) -> Result[Option[base_codec::Json], String] {
   let (key, to, handoff_id) = (field(rec, "session"), field(rec, "to"), field(rec, "handoffId"))
-  if field(rec, "kind") != "chat" { return Ok(Some(handoff_still_owed(db, key, rec)?)) }
+  if field(rec, "kind") != "chat" { return Ok(Some(rec)) }
   if !handoff_went(db, key, to, handoff_id)? {
     handoff_call_off(owner, key, field(rec, "workspace"), to, handoff_id)
     return Ok(None)

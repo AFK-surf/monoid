@@ -214,9 +214,12 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
     let row_ws = match handoff_ws_of(db, sk) {
       Ok(Some(at)) => at
       Ok(None) => {
+        // (a crash kept it from being staged: its hand-over, asked for again, is not answered as though it was. A chat's is over:
+        // it may have begun here, with that not written, and be another station's by now. A platform's may be tried again.)
+        let id = field(meta, "handoffId")
+        if prepared && field(meta, "kind") == "chat" && handoff_keep_abandoned(data, id, sk, now_ms).is_err() { look_again = true; continue }
+        if prepared { let _ = station_sys::unlink(handoff_id_path(data, id)) }
         handoff_settle_prepared(owner, sk)
-        // (a crash kept it from being staged: its hand-over, asked for again, is not answered as though it was)
-        if prepared { let _ = station_sys::unlink(handoff_id_path(data, field(meta, "handoffId"))) }
         let _ = station_sys::unlink(fpath)
         verified_or_cleaned.push(sk)
         continue

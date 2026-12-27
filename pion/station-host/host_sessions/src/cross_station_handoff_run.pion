@@ -717,24 +717,20 @@ fn run_handoff_activate_job(job : HandoffActivateJob) -> Unit {
 }
 
 /// Collects window-period user messages (including `attachments`) that arrived on A during Phase 1–2 and marks A's pending deliveries as handled.
-/// `stopped`: its person stopped it meanwhile. What they took back goes no more; where that cannot be read all of it goes, for
-/// the threads went already.
 fn handoff_collect_window_triggers(
   db : sql_db::Db,
   key : String,
   threads : ImmArray[HandoffThreadSpec],
   base_triggers : ImmArray[HandoffTriggerMsg],
   now_ms : Int64,
-  stopped~ : Bool = false,
 ) -> ImmArray[HandoffTriggerMsg] {
   let merged : Array[HandoffTriggerMsg] = []
   let seen : Map[String, Bool] = Map::new()
-  let until = if stopped { I64_MAX } else { handoff_over_until(db, key).unwrap_or(0L) }
   let add_msg = fn(m : HandoffTriggerMsg) -> Unit {
     let sig = m.channel + "\u{0000}" + m.thread_ts + "\u{0000}" + m.ts
     if m.ts != "" && !seen.contains(sig) {
       seen.set(sig, true)
-      if !handoff_taken_back(db, key, until, m.channel, m.thread_ts, m.ts).unwrap_or(false) { merged.push(m) }
+      merged.push(m)
     }
   }
   for m in base_triggers { add_msg(m) }
@@ -821,7 +817,6 @@ fn try_submit_cross_station_handoff(
     Ok(p) => match p.enforced() { Some(ep) => base_codec::json_stringify(ep); None => "" }
     Err(e) => return Err("scheduling policy unavailable: " + e)
   }
-  let until = handoff_over_until(db, key)?
   let triggers : Array[HandoffTriggerMsg] = []
   let threads_with_n : Array[HandoffThreadSpec] = []
   for t in elig.threads {
@@ -846,18 +841,9 @@ fn try_submit_cross_station_handoff(
       }
     }
     for r in rows {
-      if handoff_taken_back(db, key, until, t.channel, t.thread_ts, text_column(r, "ts"))? { continue }
       triggers.push(HandoffTriggerMsg::{ channel: t.channel, thread_ts: t.thread_ts, ts: text_column(r, "ts"), author: text_column(r, "author"), text: text_column(r, "text"), attachments: text_column(r, "attachments") })
     }
     threads_with_n.push(HandoffThreadSpec::{ ..t, captured_max_n: max_n })
-  }
-  // (there it would begin nothing, and what woke the chat would be lost with this session: it waits here for its account)
-  if reason != "manual" && reason != "model_change" && triggers.length() == 0 {
-    match db.first(HANDOFF_PERSON_MESSAGES, [base_codec::json_str(key)]) {
-      Ok(Some(_)) => ()
-      Ok(None) => return Err("no message here for another station to go on with")
-      Err(e) => return Err(e.message)
-    }
   }
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
   owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L
@@ -932,7 +918,7 @@ fn handle_cross_station_handoff_done(
   let now_ms = owner.wall_ms(w)
   if outcome.ok {
     // (a turn a person stopped meanwhile is not taken up on the target: only what came after its messages goes there)
-    let all_triggers = handoff_collect_window_triggers(db, outcome.key, outcome.threads, if stopped { ImmArray::from_array([]) } else { outcome.triggers }, now_ms, stopped~)
+    let all_triggers = handoff_collect_window_triggers(db, outcome.key, outcome.threads, if stopped { ImmArray::from_array([]) } else { outcome.triggers }, now_ms)
     // Persist merged window triggers into `out_file` so crash/retry recovery never drops window messages.
     let out_file = handoff_out_path(data, outcome.key)
     match handoff_read_json(out_file) {

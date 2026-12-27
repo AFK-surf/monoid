@@ -956,6 +956,7 @@ fn execute_native_chat_handoff_with(
         }
       }
     }
+    let sent = handoff_chat_sent(pages)
     // (each station asked is given a hand-over of its own)
     let handoff_id = handoff_new_id(job.here, job.key, job.token, job.now_ms)
     let write_out = fn(state : String, tb : Int64, t_link : String) -> Bool {
@@ -971,6 +972,7 @@ fn execute_native_chat_handoff_with(
         ("threadB", sql_db::int64_to_json(tb)),
         ("exportedMaxN", sql_db::int64_to_json(exported_max_n)),
         ("exportedMaxLetterN", sql_db::int64_to_json(exported_max_letter_n)),
+        (HANDOFF_SENT, sent),
         ("targetLink", if t_link != "" { base_codec::json_str(t_link) } else { base_codec::json_null() }),
         ("state", base_codec::json_str(state)),
         ("workspaceAnchor", anchor),

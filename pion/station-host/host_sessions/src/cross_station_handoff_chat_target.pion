@@ -527,6 +527,8 @@ fn handoff_handle_chat_rows(
   for tb in tables { total = total + values(prop(tb, "rows")).length() }
   if total > HANDOFF_CHAT_PAGE_LIMIT { return Err("too many rows in single page") }
   let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    // (its own row says so too: its record says that the chat began here only after that)
+    if handoff_ws_of(t, session_key)? != Some("coming:" + ws) { return Err("handoff is no longer in prepared state") }
     for tb in tables {
       let tname = field(tb, "table")
       for r in values(prop(tb, "rows")) {
@@ -566,7 +568,7 @@ fn handoff_chat_activate_db(
     for kv in [("entries", 0), ("deliveries", 1), ("letters", 2), ("letter_deliveries", 3)] {
       for r in values(prop(said, HANDOFF_DELTAS[kv.1])) { handoff_chat_insert_row_in_tx(t, kv.0, tid, session_key, r)? }
     }
-    // (what its person let go of there since its pages went waits here no more)
+    // (what was given there since its pages went, or its person let go of, waits here no more)
     handoff_let_go_since(t, session_key, tid, prop(said, HANDOFF_DELTAS[4]), handoff_json_i64(meta, "receivedAt", 1L))?
     match t.run_opened_view_session("UPDATE sessions SET ws=?1 WHERE key=?2", [ws_col, base_codec::json_str(session_key)], session_key, false) {
       Ok(_) => ()

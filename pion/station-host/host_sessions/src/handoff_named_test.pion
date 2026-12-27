@@ -92,6 +92,41 @@ test "handoff_named: a move called off is taken by nobody that hears of it late,
   for s in [a, b, c] { s.db.close() }
 }
 
+test "handoff_named: a word of a move that comes again once the chat began there changes nothing, though its record says yet that it is staged" (w : World) {
+  station_sys::set_world(w)
+  // (where the chat is by then: there, at a third station, or deleted there)
+  for since in ["here", "gone on", "deleted", "gone on, deleted"] {
+    let a = lr_first("named-again")
+    let b = lr_station("named-again", "station-b")
+    let c = lr_station("named-again", "station-c")
+    ha_said(a, 4)
+    let mut staged = base_codec::json_null()
+    lr_move(w, a, b, 10000L, meanwhile=Some(fn() -> Unit {
+      staged = match handoff_read_json(handoff_in_path(b.dir, LR_KEY)) { Some(m) => m; None => panic("not staged") }
+    }))
+    let id = field(staged, "handoffId")
+    // (message 4 was given there, and that the chat began could not be written)
+    lr_run(b, "UPDATE deliveries SET delivered_at=10500 WHERE session=?1")
+    if since.starts_with("gone on") { lr_move(w, b, c, 20000L) }
+    if since.ends_with("deleted") { lr_run(b, "DELETE FROM sessions WHERE key=?1") }
+    debug_assert(handoff_write_json(handoff_in_path(b.dir, LR_KEY), staged), "its record as it was")
+    let at = lr_one(b, "SELECT ws AS v FROM sessions WHERE key=?1")
+    let still = fn(what : String, said : String, want : String) -> Unit {
+      let has = lr_one(b, "SELECT ws AS v FROM sessions WHERE key=?1") + ", " + ha_state(b)
+      debug_assert(said == want && has == at + ", 4 given" && !b.owner.failover.handoff_prepared.contains(LR_KEY), since + ", " + what + ": " + said + ", there: " + has)
+    }
+    let row = [("n", base_codec::json_int(4)), ("delivered_at", base_codec::json_null())]
+    let page = base_codec::json_obj([
+      ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(id)), ("session", base_codec::json_str(LR_KEY)), ("page", base_codec::json_str("again")),
+      ("tables", base_codec::json_arr([base_codec::json_obj([("table", base_codec::json_str("deliveries")), ("rows", base_codec::json_arr([base_codec::json_obj(row)]))])])),
+    ])
+    still("a page", match handoff_handle_chat_rows(b.db, b.owner, b.dir, "station-a", "ws-1", page, 21000L) { Ok(_) => "taken"; Err(e) => e }, "handoff is no longer in prepared state")
+    // (staged anew, its first station would say of it that it went, and the third has it)
+    still("its prepare", hco_prepared(w, b, "station-a", id), if at == "none" { "refused: the handoff was called off" } else { "taken" })
+    for s in [a, b, c] { s.db.close() }
+  }
+}
+
 test "handoff_named: a platform thread's prepare that comes once it was called off makes no session" (w : World) {
   station_sys::set_world(w)
   let dir = csh_test_dir("named-thread")
