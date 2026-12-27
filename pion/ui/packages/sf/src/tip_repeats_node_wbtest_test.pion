@@ -73,3 +73,188 @@ test "a file's card's name cut short is reported in a column too narrow for it; 
     if !((w, collections::opt_unwrap(card.v).words_cut_now()) == (w, w < 200.0)) { panic("assert_eq failed at tip_repeats_node_wbtest.mbt:70") }
   }
 }
+
+///|
+/// A clipped 180pt sidebar with two 32pt rows inside a scrolling column and a full-window TipLayer.
+fn in_place_tip_scene(words : String, comma : Bool, vw? : Double, pad_top? : Double) -> (ui::Tester, signals::Ref[Int], signals::Ref[Int]) {
+  let vw = vw.unwrap_or(640.0)
+  let pad_top = pad_top.unwrap_or(0.0)
+  let row_clicks = signals::ref_new(0)
+  let bg_clicks = signals::ref_new(0)
+  let t = ui::Tester::new(fn(_c) { }, w=vw, h=240.0, platform=0, loc="src/controls/tip_repeats_node_wbtest.mbt:76:11-76:69@ui")
+  t.check_looks(false)
+  set_comma_look(comma)
+  set_dark(Some(false))
+  ui::set_tree_theme(ui_theme_now)
+  let ts = fn() { ui::text_style(size=.Ui, color=.Fg, leading=.L6, wrap=false, w=.Full, tabular=false) }
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    let layer : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let tips = TipLayer::new(fn() { layer.v })
+    // Full-window background target to verify overhang clicks pass through the expanded tooltip.
+    root.box(fn(bg) {
+      bg.over(.Is(true)).row(.Is(true)).padding(.Is((200.0, pad_top, 0.0, 0.0))) |> ignore
+      bg.box(fn(hit) {
+        hit.width(.Is(Some(vw - 200.0))).height(.Is(Some(32.0))).says(.Is(Some(view::said(.Button, label="bg-hit")))) |> ignore
+        presses_node(hit, fn() { bg_clicks.v = bg_clicks.v + 1 })
+      })
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(col) {
+      col.width(.Is(Some(180.0))).height(.Is(Some(120.0))).clips(.Is(true)) |> ignore
+      col.scrolls(view::Scroll::list(), fn(side) {
+        if pad_top > 0.0 {
+          side.padding(.Is((0.0, pad_top, 0.0, 0.0))) |> ignore
+        }
+        side.box(fn(r1) {
+          r1.row(.Is(true)).width(.Is(Some(180.0))).height(.Is(Some(32.0))).padding(.Is((24.0, 6.0, 8.0, 6.0))).lines_up(.Is(Some(.Middle))).says(.Is(Some(view::said(.Button, label="row-1")))) |> ignore
+          presses_node(r1, fn() { row_clicks.v = row_clicks.v + 1 })
+          r1.box(fn(n) {
+            n.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+            let w = styled_words(n, fn() { words }, ts)
+            tip_node(tips, w, fn() { words }, within=true, repeats=true, in_place=true, text_style=ts, optical_ink=comma, pressed=fn() { r1.pressed() }) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        side.box(fn(r2) {
+          r2.row(.Is(true)).width(.Is(Some(180.0))).height(.Is(Some(32.0))).padding(.Is((24.0, 6.0, 8.0, 6.0))).lines_up(.Is(Some(.Middle))).says(.Is(Some(view::said(.Button, label="row-2")))) |> ignore
+          presses_node(r2, fn() { })
+          r2.box(fn(n) {
+            n.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+            let w = styled_words(n, fn() { words + " 第二行" }, ts)
+            tip_node(tips, w, fn() { words + " 第二行" }, within=true, repeats=true, in_place=true, text_style=ts, pressed=fn() { r2.pressed() }) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        // Spacer so the column can scroll row 1 out of view.
+        side.box(fn(sp) { sp.height(.Is(Some(300.0))) }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    layer.v = Some(root.box(fn(l) { l.over(.Is(true)) |> ignore }))
+  })
+  t.draw()
+  (t, row_clicks, bg_clicks)
+}
+
+///|
+test "in_place tip aligns with anchor, escapes parent clip, clears row 2, wraps without left drift, passes clicks through, and hides on scroll out" {
+  let words = "一段足够长用于测试侧边栏截断标题原位向右展开且不会遮挡下一行的标题文案"
+  for comma in [true, false] {
+    let (t, row_clicks, bg_clicks) = in_place_tip_scene(words, comma, pad_top=24.0)
+    let r1 = t.get(.Button, label="row-1").rect
+    let r2 = t.get(.Button, label="row-2").rect
+    let mut anchor_word : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+    for w in t.words() {
+      if w.0.starts_with("一段足够长") && w.2 >= r1.1 - 1.0 && w.2 <= r1.1 + r1.3 {
+        anchor_word = Some(w)
+        break
+      }
+    }
+    let aw = match anchor_word { Some(w) => w, Option::None => panic("missing anchor word") }
+    t.move_to(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    let tip = t.get(.Tooltip, label=words).rect
+    let pad_l = ui::Space::px(.S1_5)
+    let pad_y = ui::Space::px(.S1)
+    if (tip.0 - (aw.1 - pad_l)).abs() > 0.5 || (tip.1 - (aw.2 - pad_y)).abs() > 0.5 {
+      panic("tip origin (\{tip.0}, \{tip.1}) != expected (\{aw.1 - pad_l}, \{aw.2 - pad_y}) comma=\{comma}")
+    }
+    if tip.0 + tip.2 <= 180.0 + 10.0 {
+      panic("tip right \{tip.0 + tip.2} stayed clipped inside 180pt sidebar comma=\{comma}")
+    }
+    if tip.1 + tip.3 > r2.1 + 0.1 {
+      panic("tip bottom \{tip.1 + tip.3} overlapped row 2 top \{r2.1} comma=\{comma}")
+    }
+    let mut tip_word : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+    for w in t.words() {
+      if w.0.starts_with("一段足够长") && w.1 >= tip.0 - 0.5 && w.2 >= tip.1 - 0.5 && w.2 <= tip.1 + tip.3 {
+        tip_word = Some(w)
+        break
+      }
+    }
+    let tw = match tip_word { Some(w) => w, Option::None => panic("missing tip word") }
+    if (tw.1 - aw.1).abs() > 0.5 || (tw.2 - aw.2).abs() > 0.5 {
+      panic("tip text (\{tw.1}, \{tw.2}) != anchor text (\{aw.1}, \{aw.2}) comma=\{comma}")
+    }
+    // Warmup handoff to row 2 must open immediately with no vertical slide from row 1.
+    let r2_y = r2.1 + 6.0
+    t.move_to(aw.1 + 10.0, r2_y + 10.0)
+    t.run_for_exact(20.0)
+    let tip2 = t.get(.Tooltip, label=words + " 第二行").rect
+    if (tip2.1 - (r2_y - pad_y)).abs() > 0.5 {
+      panic("tip2 y \{tip2.1} slid instead of pinning to \{r2_y - pad_y} comma=\{comma}")
+    }
+    // Clicks through the open tip reach row 1 and the background control under the overhang.
+    t.move_to(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+    t.run_for(tip_settled_ms)
+    let tip_reopen = t.get(.Tooltip, label=words).rect
+    let overhang_x = tip_reopen.0 + tip_reopen.2 - 20.0
+    t.tap(overhang_x, aw.2 + aw.4 / 2.0)
+    t.frame()
+    if bg_clicks.v != 1 {
+      panic("click on tip overhang did not pass through to bg-hit comma=\{comma}")
+    }
+    t.move_to(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    t.tap(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+    t.frame()
+    if row_clicks.v != 1 {
+      panic("click on tip over row 1 did not reach row 1 comma=\{comma}")
+    }
+    // Leave row 1 so the press-shut latch clears, reopen the tip, then scroll row 1 out of view.
+    t.move_to(10.0, 220.0)
+    t.frame()
+    t.move_to(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    if t.query(.Tooltip, label=words) is Option::None {
+      panic("tip did not open before scroll comma=\{comma}")
+    }
+    t.wheel(90.0, 60.0, 200.0)
+    t.frame()
+    if !(t.query(.Tooltip, label=words) is Option::None) {
+      panic("tip stayed visible after anchor scrolled out of viewport comma=\{comma}")
+    }
+    t.dispose()
+  }
+  set_comma_look(false)
+}
+
+///|
+test "in_place tip wraps ultra-long text inside window without drifting left of anchor" {
+  let words = "超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试"
+  let vw = 420.0
+  let (t, _, _) = in_place_tip_scene(words, true, vw=vw, pad_top=24.0)
+  let r1 = t.get(.Button, label="row-1").rect
+  let mut anchor_word : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0.starts_with("超长标题") && w.2 >= r1.1 - 1.0 && w.2 <= r1.1 + r1.3 {
+      anchor_word = Some(w)
+      break
+    }
+  }
+  let aw = match anchor_word { Some(w) => w, Option::None => panic("missing anchor word") }
+  t.move_to(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  let tip = t.get(.Tooltip, label=words).rect
+  let pad_l = ui::Space::px(.S1_5)
+  let pad_y = ui::Space::px(.S1)
+  if (tip.0 - (aw.1 - pad_l)).abs() > 0.5 {
+    panic("ultra-long tip drifted left: tip.x=\{tip.0}, expected=\{aw.1 - pad_l}")
+  }
+  if (tip.1 - (aw.2 - pad_y)).abs() > 0.5 {
+    panic("ultra-long tip line 1 drifted vertically: tip.y=\{tip.1}, expected=\{aw.2 - pad_y}")
+  }
+  if tip.0 + tip.2 > vw - 8.0 + 0.5 {
+    panic("ultra-long tip overflowed window: right=\{tip.0 + tip.2}, vw=\{vw}")
+  }
+  if tip.3 <= 36.0 {
+    panic("ultra-long tip did not wrap onto multiple lines: h=\{tip.3}")
+  }
+  t.dispose()
+  set_comma_look(false)
+}
