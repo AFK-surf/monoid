@@ -69,6 +69,49 @@ test "notices steered: one read after any number of clean updates is not told ag
   }
 }
 
+// The runner's marks of turn "t" as the station went: what the agent was written under "42" named `read`.
+fn ns_marks(mark : String, read : Bool) -> String { wm_marks([if read { mark_read(mark) } else { mark }]) }
+
+test "notices steered: one read while no station followed its turn is not told again, one unread is waited for, and told again if it never is" (w : World) {
+  station_sys::set_world(w)
+  for runtime in WO_RUNTIMES {
+    for alone in [true, false] {
+      for killed in [true, false] {
+        // (Vibe's goes with the batches it was written: vibe_handover.pion)
+        if runtime == "vibe" && !killed { continue }
+        for when in ["before", "after", "never"] {
+          let read = when == "before"
+          let what = runtime + (if alone { ", alone" } else { ", with a letter" }) + (if killed { ", killed" } else { ", updated" }) + ", read " + when + ": "
+          let (dir, db, owner, _) = hu_written(w, "notice-away", runtime)
+          ns_keeps(owner, db)
+          if !alone { dreg_insert_incoming(db, WS_KEY, true, 101, "a letter", 2110L) }
+          debug_assert(owner.notices.push(db, WS_KEY, NS_TOLD, 2110L) is Ok(true) && pt_deliver(w, db, owner, WS_KEY, [], [], 2120L).is_ok(), what + "written")
+          let raw = wm_taken(owner.active[WS_KEY])
+          debug_assert(steer_mark(raw) != "", what + "its runner names it")
+          let mark = mark_known(steer_mark(raw), "42", text=if runtime == "codex" { codex_text_name(wo_text(raw)) } else { "" })
+          debug_assert(batch_receipt(db, owner, WS_KEY, "t", 2, BatchReceipt::Took("42"), 2130L).is_ok(), what + "taken")
+          if !killed { reconcile_claimed_handover(db, hu_over(w, dir, db, owner, runtime)) }
+          let (next, run) = wo_next(w, dir, db, runtime)
+          ns_keeps(next, db)
+          let _ = unread_taken_up(db, next.notices, WS_KEY, run, wm_log)
+          let _ = written_marks_told(db, next, WS_KEY, "t", ns_marks(mark, read), 2350L, wm_log)
+          let _ = next.notices.kept_look(db)
+          debug_assert(ns_waiting(next.notices) == "" && !wm_taken(run).contains(NS_TOLD), what + "not told beside the turn that has it")
+          if !read { debug_assert(run.queue.in_flight_as("42") > 0, what + "waited for") }
+          if when == "after" {
+            debug_assert(batch_receipt(db, next, WS_KEY, "t", run.queue.in_flight_as("42"), wo_read(runtime), 2400L).is_ok(), what + "read later")
+          }
+          ns_over(db, next, UnreadEnded)
+          let left = ns_waiting(next.notices)
+          debug_assert(if when == "never" { left.ends_with(NS_TOLD) && !left.contains("|") && nk_rows(db) == 1 } else { left == "" && nk_rows(db) == 0 }, what + left)
+          if !alone { debug_assert((dreg_stamp_of(db, WS_KEY, true, "a letter") == -1L) == (when == "never"), what + "the letter goes with it") }
+          ws_close(dir, db)
+        }
+      }
+    }
+  }
+}
+
 test "notices steered: of two after an update, the one read alone is not told again" (w : World) {
   station_sys::set_world(w)
   for runtime in ["codex", "mar"] {

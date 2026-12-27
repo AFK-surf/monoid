@@ -342,17 +342,27 @@ fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : 
   let q = run.queue
   let read = marks_read(marks, run.turn)
   let names : Array[String] = []
-  for t in marks_settled(marks, run.turn) { names.push(t.id) }
+  // (Claude Code's by its uuid, another's by the number its process gave it)
+  if q.exact { for t in marks_settled(marks, run.turn) { names.push(t.id) } } else {
+    for m in marks_of(marks, run.turn) { if prop(m, "read") is Bool(true) && field(m, "id") != "" { names.push(field(m, "id")) } }
+  }
   if read.length() + names.length() == 0 { return Ok(()) }
   let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
   // (one the process held unread, as the station before kept it, is in flight already: taken out of that)
   // What a leader is owed (owed_written.pion) goes by the name of its write: alone in it, it has no message to tell it by.
   let rest : Array[WrittenInput] = []
   let mut named = false
+  let known : Map[String, Bool] = Map::new()
   for b in q.written {
     if names.contains(b.id) {
       q.echoes.set(b.seq, true)
       named = true
+      known.set(b.id, true)
+      if !q.exact {
+        // (delivered with it, not once more by itself)
+        for r in written_refs(b.pending) { let _ = read.remove(ref_name(r)) }
+        if b.pending.deliveries.length() > 0 { q.said = true }
+      }
       rest.push(b)
       continue
     }
@@ -367,8 +377,13 @@ fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : 
     for h in written_refs(p) { if ref_name(h) == name { held = true } }
     if !held && mark_waits(db, key, r)? { p.hold(r) }
   }
+  // (the station before was killed, and handed nothing over: the store alone knows what notices went under it)
+  let unheld = fn() -> Result[Unit, sql_db::SqlError] {
+    if !q.exact { for name in names { if !known.contains(name) { owed_read_named(db, owner.notices, key, run.turn, name, at, numbered=true)? } } }
+    Ok(())
+  }
   let some = p.deliveries.length() + p.choices.length() > 0
-  if !some && !named { return Ok(()) }
+  if !some && !named { return unheld() }
   if some {
     q.seq += 1
     rest.push(WrittenInput::{ seq: q.seq, notices_after: 0L, pending: p, text: "", id: "" })
@@ -379,7 +394,9 @@ fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : 
   q.untold = true
   let done = steers_read(db, owner, key, run, at)
   if done is Err(_) { note_owed_steer_receipt(owner, key, run.turn, q.seq, BatchReceipt::Echo, at, owner.mono_ms()) }
-  done
+  let noted = unheld()
+  done?
+  noted
 }
 
 // The write in flight that its agent knows by `id`, 0 for none.

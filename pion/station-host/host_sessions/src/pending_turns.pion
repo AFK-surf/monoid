@@ -1136,7 +1136,7 @@ fn deliver_pending_with(
         cancel_waiting(owner, key)
         let uuid = if r.queue.exact { written_id_for(db, key, r.turn, pending, now_ms) } else { "" }
         let after = r.queue.notices_given()
-        if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending), uuid~) } else { "" }, id=uuid) {
+        if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending), uuid~, noted=pending.notices_upto > after) } else { "" }, id=uuid) {
           owner.failover.spans.sends.given(key, r.turn, running_runtime(owner, key, rt), batch.deliveries, true)
           // (noted once it went out: the next station knows that the agent may have it. Were this one gone in between, it
           // is told once more, never lost. A store that is busy now is told as it was written)
