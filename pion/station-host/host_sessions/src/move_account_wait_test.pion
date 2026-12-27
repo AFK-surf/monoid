@@ -28,7 +28,8 @@ test "account wait: shutdown starts nothing, leaves no false progress, and still
     if when == "before" { host_runtime::cancel(h.leaving) }
     let send = fn(msg : host_upkeep::ShareMsg) -> Bool {
       match msg {
-        MoveHost(pid, _, _, ch, _) => {
+        MoveHost(pid, _, _, ch, back) => {
+          debug_assert(back is None)
           sent.push(pid)
           if when == "answered" { debug_assert(ch.send(Ok(("there", "")))) }
           if when == "refused" { debug_assert(ch.send(Err("refused"))) }
@@ -72,7 +73,7 @@ test "account wait: a late answer leaves dependent chats for startup to check ag
   let send = fn(msg : host_upkeep::ShareMsg) -> Bool {
     match msg {
       MoveHost(_, _, _, ch, restore_id) => {
-        debug_assert(restore_id == "old")
+        debug_assert(restore_id == Some("old"))
         late.push(ch)
         host_runtime::cancel(h.leaving)
         true
@@ -80,7 +81,7 @@ test "account wait: a late answer leaves dependent chats for startup to check ag
       _ => panic("expected a host move")
     }
   }
-  let failure = h.move_single_account(w, dir, plane, box, "there", "ws", "own:p@", done, stopped, restore_id="old", share_send=Some(send))
+  let failure = h.move_single_account(w, dir, plane, box, "there", "ws", "own:p@", done, stopped, returning=true, restore_id="old", share_send=Some(send))
   debug_assert(field(failure, "error") != "" && done.length() == 0 && stopped.length() == 0 && late.length() == 1)
   debug_assert(late[0].send(Ok(("there", ""))) && box.receive() is None)
   let cfg = station_sys::read_file_strict(dir + "/config.json")

@@ -128,12 +128,12 @@ fn own_file(home : String, name : String) -> Option[String] {
 // Profile `profile` handed to station `to` to host (index.ts `moveProfile` with `shareFirst`); told on `reply` its id
 // there and the share it went as ("": none). Refused in words.
 // `ws`: the workspace the move is of, the one it is asked in and kept by, never another both stations are in.
-fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : String, ws : String, reply : host_runtime::WaitChan[Result[(String,String),String]], restore_id : String, policy_checked~ : Bool = false) -> Unit {
+fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : String, ws : String, reply : host_runtime::WaitChan[Result[(String,String),String]], restore_id : String, returning~ : Bool = false, policy_checked~ : Bool = false) -> Unit {
   let fail = fn(e : String) -> Unit { let _ = reply.send(Err(e)) }
   let refuse = fn(key : String) -> Unit { fail(station_ops::tr_with_product(said_lang(w,self.data),station_ops::stillfail_product(),key,[])) }
   let check_policy = fn() {
     let request = base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(ws)),("caps",model_policy_caps())])
-    self.ask(to,Some(ws),request,TakePolicyDescribed(profile,to,ws,reply,restore_id))
+    self.ask(to,Some(ws),request,TakePolicyDescribed(profile,to,ws,reply,if returning { Some(restore_id) } else { None }))
   }
   // (one under way already: asked again as it was, to that station alone)
   match hosts_moving(w,self.data) {
@@ -187,7 +187,7 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   let send_pid = if restore_id != "" { restore_id } else { profile }
   let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str(if jstr(p,"modelPolicy") == "allowlist" { if selector is Null { "share.takeModelPolicy" } else { "share.takeSelectorModelPolicy" } } else if selector is Null { "share.take" } else { TAKE_SELECTOR })),("profileId",base_codec::json_str(send_pid)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(if said_lang(w,self.data) is station_ops::Lang::En { "en" } else { "zh" })),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
   let moving = fn(share : String, made : Bool, allow : base_codec::Json, auto : Bool) -> HostMove {
-    HostMove::{to:to,profile:profile,share:share,made:made,returning:restore_id != "",allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,home:home,reply:reply,said:[]}
+    HostMove::{to:to,profile:profile,share:share,made:made,returning:returning,allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,home:home,reply:reply,said:[]}
   }
   if jstr(share,"id") == "" && !sharing {
     request.push(("own",base_codec::json_bool(true)))

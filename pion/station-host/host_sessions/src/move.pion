@@ -1288,7 +1288,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         else if mod_name == "accounts" {
           let done_a : Array[base_codec::Json] = []
           let stopped_a : Array[base_codec::Json] = []
-          match self.move_single_account(w,data,plane,box,req.peer,req.workspace,key,done_a,stopped_a,restore_id=field(request,"restoreId"),resumed_out=Some(back_resumed)) {
+          match self.move_single_account(w,data,plane,box,req.peer,req.workspace,key,done_a,stopped_a,returning=true,restore_id=field(request,"restoreId"),resumed_out=Some(back_resumed)) {
             Null => {
               self.clear_account_back_pending(req.workspace,req.peer,key)
               Ok(())

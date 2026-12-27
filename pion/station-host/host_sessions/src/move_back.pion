@@ -166,6 +166,7 @@ fn back_scheduler(
   take : (station_replica::MoveItem) -> Result[Unit, String],
 ) -> Result[station_replica::MoveScheduler, String] {
   let modules : Array[station_replica::MoveModule] = []
+  let dependents : Array[station_replica::MoveModule] = []
   let initial : Map[String, station_replica::MoveItemStateKind] = Map::new()
   let mut started = false
   let state = fn(it : station_replica::MoveItem) -> station_replica::MoveItemStateKind {
@@ -187,7 +188,12 @@ fn back_scheduler(
       let id = field(entry, "id")
       let key = m.id + " " + id
       let needs : Array[station_replica::MoveNeed] = []
-      for n in json_arr_or_empty(prop(entry, "needs")) { needs.push(back_need(n)) }
+      // A routed connect follows its chats on the way out. On return the chat
+      // can wait here for its login even if the connect is still on the peer.
+      for n in json_arr_or_empty(prop(entry, "needs")) {
+        let need = back_need(n)
+        if m.id != "connects" || need.module_id != "chats" { needs.push(need) }
+      }
       if field(entry, "state") == "there" && field(entry, "at") == "" {
         // The same login can exist independently at both stations. The page shows
         // it there, but only a local move record entitles us to bring it back.
@@ -202,12 +208,21 @@ fn back_scheduler(
         module_id: m.id, id: id, label: field(entry, "label"), needs: needs, cannot: None, again: false, size: None, leaves: None,
       })
     }
-    modules.push(noop_move_module(m.id, m.needs,
+    let module = noop_move_module(m.id, if m.id == "connects" { [] } else { m.needs },
       fn(_ws : String, _peer : String) -> Result[Array[station_replica::MoveItem], String] { Ok(items) },
       fn(_it : station_replica::MoveItem, _peer : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] { Err("back only") },
       back, state,
-    ))
+    )
+    // move_back walks this order backwards. Jobs and chats can arrive stopped.
+    // A bound connect cannot, so the login must already be home when it arrives.
+    match m.id {
+      "connects" => modules.insert(0, module)
+      "chats" => dependents.insert(0, module)
+      "jobs" => dependents.push(module)
+      _ => modules.push(module)
+    }
   }
+  for m in dependents { modules.push(m) }
   station_replica::MoveScheduler::new(modules)
 }
 

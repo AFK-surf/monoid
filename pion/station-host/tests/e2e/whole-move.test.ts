@@ -201,14 +201,70 @@ const loginRecords = (data: string, file: "given" | "mapped") => {
   return existsSync(path) ? Object.values(JSON.parse(readFileSync(path, "utf8"))) : [];
 };
 
-async function bringBack(door: number, from: string, previous: number, item?: string) {
-  const pick = item ? { module: "accounts", item } : { all: true };
+async function bringBack(door: number, from: string, previous: number, pick: { module: string; item: string } | { all: true } = { all: true }) {
   const res = await http(door, "/admin-api/move/back", { body: { from, ...pick } });
   assert.equal(res.status, 202, res.text);
   return given("the return ended", async () => {
     const last = await ended(door, from)();
     return last && last.how === "back" && last.at !== previous && last;
   }, () => "", 30_000);
+}
+
+for (const single of [false, true]) {
+  test("a routed Feishu chat comes back " + (single ? "alone while its connect stays there" : "with its unshared login before its connect"), { skip, timeout: 90_000 }, async () => {
+    const { a, b, store, stations: [source, dest] } = await pair(["source", "dest"], [
+      { language: "en", profiles: [r5Login("source")], connects: [{ ...r5Connect, mode: "multi-session" }] },
+      { language: "en", profiles: [] },
+    ]);
+    try {
+      // The session belongs to f1 but has only its own chat thread. An external
+      // Feishu thread would have to stay here under the forward move rules.
+      const key = "chat:c1";
+      const db = store(a.data);
+      const room = join(a.data, "sessions/chat/c1/workspace");
+      mkdirSync(room, { recursive: true });
+      db.insertSession({ key, connect: "f1", profile: "p", workspace: room, token: "fixture", ws: "w1" });
+      db.joinThread(db.openThread("CHAT", "1.1", { home: key }), key);
+      const cfg = (data: string) => readJson(join(data, "config.json"));
+      const chat = "chats " + key;
+      const login = "own:p@" + a.id;
+      const account = "accounts " + login;
+      const connect = "connects f1@" + a.id;
+      const live = (data: string) => rows<{ profile: string }>(data,
+        "SELECT profile FROM sessions WHERE key = ? AND COALESCE(ws, 'w1') = 'w1'", key).map((r) => r.profile);
+      const first = await wholeMove(source.door, b.id);
+      assert.equal(first.failed, null, JSON.stringify(first));
+      assert.deepEqual(first.refused, [], JSON.stringify(first));
+      assert.ok(first.done.includes(chat) && first.done.indexOf(chat) < first.done.indexOf(connect), JSON.stringify(first));
+      assert.deepEqual(live(b.data), ["p"]);
+      assert.deepEqual(cfg(a.data).profiles, []);
+      const page = await movePage(source.door, b.id);
+      const item = (module: string, id: string) => page.modules.find((m: any) => m.id === module).items.find((x: any) => x.id === id);
+      assert.ok(item("connects", "f1@" + a.id).needs.includes(chat), JSON.stringify(page.modules));
+      assert.ok(item("chats", key).needs.includes(account), JSON.stringify(page.modules));
+
+      const back = await bringBack(source.door, b.id, first.at, single ? { module: "chats", item: key } : undefined);
+      assert.equal(back.failed, null, JSON.stringify(back));
+      assert.deepEqual(back.refused, [], JSON.stringify(back));
+      assert.deepEqual(live(b.data), []);
+      assert.deepEqual(back.stopped, [{ item: { module: "chats", id: key }, waitsFor: { module: "accounts", id: login } }], JSON.stringify(back));
+      if (single) {
+        assert.deepEqual(back.resumed, []);
+        assert.deepEqual(back.done, [chat]);
+        assert.equal(live(a.data).length, 1);
+        assert.equal(cfg(b.data).connects[0].id, "f1@" + a.id);
+        assert.equal(cfg(b.data).profiles[0].id, "p");
+      } else {
+        assert.deepEqual(back.done.filter((s: string) => [chat, account, connect].includes(s)), [chat, account, connect], JSON.stringify(back));
+        assert.deepEqual(back.resumed, [chat], JSON.stringify(back));
+        assert.deepEqual(live(a.data), ["p"]);
+        assert.equal(cfg(a.data).profiles[0].access.key, "source-fixture");
+        assert.deepEqual(cfg(a.data).connects.map((c: any) => [c.id, c.bind.profile]), [["f1", "p"]]);
+        assert.deepEqual(cfg(b.data).connects ?? [], []);
+        assert.deepEqual(cfg(b.data).profiles, []);
+      }
+    } finally { await Promise.all([source.stop(), dest.stop()]); }
+  });
 }
 
 test("bringing everything back leaves an independently signed-in Codex account on the destination", { skip, timeout: 90_000 }, async () => {
@@ -296,7 +352,7 @@ for (const how of ["all", "one", "legacy"] as const) {
       assert.deepEqual(loginRecords(a.data, "given"), [hosted.id]);
       // Before the upgrade only the completed forward turn identified this handover.
       if (how === "legacy") unlinkSync(join(a.data, "move", "accounts-given.json"));
-      const back = await bringBack(source.door, b.id, first.at, how === "all" ? undefined : "share:" + sid);
+      const back = await bringBack(source.door, b.id, first.at, how === "all" ? undefined : { module: "accounts", item: "share:" + sid });
       assert.equal(back.failed, null, JSON.stringify(back));
       assert.ok(back.done.includes("accounts share:" + sid), JSON.stringify(back));
       if (how === "all") {

@@ -115,7 +115,7 @@ pub fn hub_iroh_only(station : String, request : base_codec::Json, has_bytes : B
 /// preserves rolling-upgrade compatibility with older stations that still send JSON-only `replica.hello` and
 /// `replica.drop` via the Hub, while continuing to reject `peers`, `whole: true`, stream-only methods, and
 /// byte-bearing `replica.*` RPCs (`replica.put`, `replica.get`, `replica.held`, `replica.list`, `replica.chat`).
-/// `session.handoff.file` is heard too: a station from before asks it by the hub.
+/// Older peers also send `session.handoff.file` and `move.repo.drop` by hub.
 pub fn hub_inbound_iroh_only(station : String, request : base_codec::Json) -> Bool {
   if station == "" {
     return true
@@ -125,8 +125,8 @@ pub fn hub_inbound_iroh_only(station : String, request : base_codec::Json) -> Bo
     _ => return true
   }
   let method = station_common::json_str_field(request, "method").unwrap_or("")
-  // (a station from before asks this by the hub: heard, its bytes answered `too_large`, it asks again by iroh)
-  if method == "session.handoff.file" {
+  // File bytes retry over iroh on too_large. A drop without has keeps the clone.
+  if method == "session.handoff.file" || method == "move.repo.drop" {
     return false
   }
   if method == "peers" || station_common::json_bool_field(request, "whole").unwrap_or(false) ||

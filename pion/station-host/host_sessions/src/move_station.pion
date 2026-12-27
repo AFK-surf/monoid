@@ -210,7 +210,7 @@ fn MoveHandle::move_whole_accounts(
       if self.stopping() { return (accounts_moved, base_codec::json_null()) }
       let (pid, label, item) = p
       self.set("moving", base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(label)), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-      match move_account_host(lang, stop, do_send, pid, to, ws, "") {
+      match move_account_host(lang, stop, do_send, pid, to, ws, None) {
         Err(e) => return (accounts_moved, failed_item("accounts", item, e))
         Ok(_) => ()
       }

@@ -21,7 +21,19 @@ fn mrd_try(w : World, which : String, remove : Bool) -> Unit {
   let dir = data + "/repos/proj"
   let ws = data + (if which == "personal" { "/projects" } else { "/sessions/chat/c/workspace" })
   let has : Array[base_codec::Json] = []
+  let add_submodule = fn(wd : String) -> Unit {
+    let _ = rst_git(w, wd, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", url, "lib"])
+    let _ = rst_git(w, wd, ["commit", "-q", "-m", "uses lib"])
+    has.push(base_codec::json_str(rst_git(w, wd, ["rev-parse", "HEAD"])))
+    // The private commit remains in the submodule's reflog, invisible to both parent checkouts.
+    let _ = rst_git(w, wd + "/lib", ["commit", "-q", "--allow-empty", "-m", "private"])
+    let private_id = rst_git(w, wd + "/lib", ["rev-parse", "HEAD"])
+    let _ = rst_git(w, wd + "/lib", ["reset", "--hard", "HEAD^"])
+    debug_assert(rst_git(w, wd + "/lib", ["rev-list", "--reflog", "--not", "--all"]) == private_id, "unpublished submodule history")
+    debug_assert(rst_git(w, wd, ["status", "--porcelain", "--ignore-submodules=none"]) == "", "clean parent")
+  }
   match which {
+    "main submodule" => add_submodule(dir)
     "clean" | "old peer" | "bad has" => ()
     "private" | "also at source" | "detached" | "reflog" => {
       if which == "detached" { let _ = rst_git(w, dir, ["checkout", "-q", "--detach"]) }
@@ -64,15 +76,7 @@ fn mrd_try(w : World, which : String, remove : Bool) -> Unit {
         }
         "left untracked" => mcw_write(wd + "/draft", "only here")
         "left unreadable" => mcw_write(wd + "/.git", "not a gitdir")
-        "left submodule" => {
-          let _ = rst_git(w, wd, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", url, "lib"])
-          let _ = rst_git(w, wd, ["commit", "-q", "-m", "uses lib"])
-          has.push(base_codec::json_str(rst_git(w, wd, ["rev-parse", "HEAD"])))
-          // The private commit remains in the submodule's reflog, invisible to both parent checkouts.
-          let _ = rst_git(w, wd + "/lib", ["commit", "-q", "--allow-empty", "-m", "private"])
-          let _ = rst_git(w, wd + "/lib", ["reset", "--hard", "HEAD^"])
-          debug_assert(rst_git(w, wd, ["status", "--porcelain", "--ignore-submodules=none"]) == "", "clean parent")
-        }
+        "left submodule" => add_submodule(wd)
         _ => ()
       }
       run("INSERT INTO sessions VALUES('c','" + owner + "',?1,NULL,NULL)", ws)
@@ -111,6 +115,11 @@ test "move repo drop: a live or incoming chat, job or preset keeps its clone but
   station_sys::set_world(w)
   for which in ["ws", "coming:ws", "shared", "session", "preset", "job"] { mrd_try(w, which, false) }
   for which in ["handed:ws", "retired:ws"] { mrd_try(w, which, true) }
+}
+
+test "move repo drop: a clean main checkout with a private commit in a submodule reflog keeps its clone" (w : World) {
+  station_sys::set_world(w)
+  mrd_try(w, "main submodule", false)
 }
 
 test "move repo drop: protect changes and submodules in a handed room and any worktree in a personal directory" (w : World) {

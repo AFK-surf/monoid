@@ -56,6 +56,18 @@ fn ch_answer_held(mesh : ShareMesh, a : ShareNode, b : ShareNode, there : String
   (ch, reply, taken)
 }
 
+test "move back: a shared login returned to an older station without restoreId is not a new handover" (w : World) {
+  let (mesh, a, b, there, sid) = ch_lent(w, "home-legacy")
+  let ch : host_runtime::WaitChan[Result[(String, String), String]] = host_runtime::WaitChan::new(1)
+  b.sharing.move_host(mesh.w, there, CH_A, "w", ch, "", returning=true)
+  mesh.pump()
+  let (here, _) = ch_there(ch)
+  ch_home(a, b, sid)
+  debug_assert(mapped_of(w, b.data, "w", CH_A).unwrap_or(Map::new()).get(there) == Some(here), "keep the connect binding")
+  debug_assert(match given_of(w, b.data, "w", CH_A) { Ok(m) => m.length() == 0; Err(_) => false }, "no right to take the login back")
+  mesh.cleanup()
+}
+
 test "a login come home leaves no copy where it was, told the share ended after its hand-over was answered" (w : World) {
   let (mesh, a, b, there, sid) = ch_lent(w, "home-after")
   let _ = ch_there(ch_moved(mesh, b, there, CH_A))

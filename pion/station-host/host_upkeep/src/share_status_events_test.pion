@@ -615,7 +615,7 @@ fn sr_run_reachability_tests(root : String) -> Result[Unit, String] {
   let before_tpd = s_r9.slots.host_reach_seq
   s_r9.ask(h_tpd, Some("w1"), req, Get("sh-p", h_tpd, 0))
   let tpd_old = sr_pop_reply(s_r9.plane)?
-  s_r9.ask(h_tpd, Some("w1"), req, TakePolicyDescribed("p-1", h_tpd, "w1", tpd_ch, ""))
+  s_r9.ask(h_tpd, Some("w1"), req, TakePolicyDescribed("p-1", h_tpd, "w1", tpd_ch, None))
   let tpd_req = sr_pop_reply(s_r9.plane)?
   tpd_req.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
   s_r9.handle_heard(None, sr_pop_heard(s_r9)?)

@@ -2,7 +2,7 @@ import "base_codec"
 import "sql_db"
 import "station_sys"
 
-test "move back plan: routed connects come before their chats; only the plugin claim we moved is ours to take back" (w : World) {
+test "move back plan: the page keeps forward chat needs for routed connects and shows only the plugin claim we moved" (w : World) {
   station_sys::set_world(w)
   let dir = mcb_tmpdir("back-plan")
   mcb_seed_db(dir, [

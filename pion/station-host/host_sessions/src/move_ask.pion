@@ -212,11 +212,11 @@ fn move_account_host(
   pid : String,
   to : String,
   ws : String,
-  restore_id : String,
+  returning : Option[String],
   uncertain~ : () -> Unit = fn() { () },
 ) -> Result[Unit, String] {
   let ch : host_runtime::WaitChan[Result[(String, String), String]] = host_runtime::WaitChan::new(1)
-  if host_runtime::cancelled(stop) || !send(host_upkeep::ShareMsg::MoveHost(pid, to, ws, ch, restore_id)) {
+  if host_runtime::cancelled(stop) || !send(host_upkeep::ShareMsg::MoveHost(pid, to, ws, ch, returning)) {
     return Err(move_words(lang, "station.move.why.stopping", []))
   }
   match ch.recv_until(stop, 120000L) {

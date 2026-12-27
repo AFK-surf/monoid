@@ -62,6 +62,7 @@ fn repo_can_drop(w : World, data : String, url : String, dir : String, has : bas
   let kept = match repo_peer_commits(has) { Some(m) => m; None => return false }
   if path_parent(dir) != move_repos_dir(data) || !safe_absolute(dir) || !is_real_dir(move_repos_dir(data)) { return false }
   if !is_real_dir(dir) || !is_real_dir(dir + "/.git") { return false }
+  if stat(dir + "/.git/modules").kind != 0 { return false }
   let read = fn(args : Array[String]) -> Result[String, String] {
     repo_git(w, dir, args, stop=stop, inspect=true)
   }

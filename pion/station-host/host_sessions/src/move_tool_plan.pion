@@ -437,7 +437,7 @@ fn live_chats_on_profile(data : String, home : String, ws : String, pid : String
 // Single-item move of an `accounts` item (strictly matched by exact full account identity, Node `station.ts:923`).
 // When the login cannot stay usable here (e.g. non-shareable Kimi), dependent live chats are stopped and held until
 // the account returns (matching Node `move-accounts.test.ts:1021`).
-fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, ws : String, item : String, done : Array[base_codec::Json], stopped : Array[base_codec::Json], restore_id : String = "", resumed_out~ : Option[Array[String]] = None, share_send~ : Option[(host_upkeep::ShareMsg) -> Bool] = None) -> base_codec::Json {
+fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, ws : String, item : String, done : Array[base_codec::Json], stopped : Array[base_codec::Json], returning~ : Bool = false, restore_id~ : String = "", resumed_out~ : Option[Array[String]] = None, share_send~ : Option[(host_upkeep::ShareMsg) -> Bool] = None) -> base_codec::Json {
   let (here, home) = here_of(plane)
   let lang = host_upkeep::config_lang(w, data)
   let share = match self.account_mover(share_send) {
@@ -481,7 +481,7 @@ fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, 
     let waits = base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(wait_label)), ("at", base_codec::json_str(to))])
     if let Err(e) = host_upkeep::note_arrived_stopped(data, dep_chats, ws, waits) { io_eprintln(w, "move: " + e) }
   }
-  match move_account_host(lang, stop, share, matched_pid, to, ws, restore_id, uncertain=keep_waits) {
+  match move_account_host(lang, stop, share, matched_pid, to, ws, if returning { Some(restore_id) } else { None }, uncertain=keep_waits) {
     Err(e) => return failed_item("accounts", item, e)
     Ok(_) => ()
   }

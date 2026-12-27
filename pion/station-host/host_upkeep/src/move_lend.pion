@@ -754,7 +754,7 @@ pub fn return_shared_binding(w : World, data : String, pid : String, there : Map
   let req = base_codec::json_obj([("method",base_codec::json_str("move.accounts")),("accounts",base_codec::json_obj([(pid,account)]))])
   let reply = match ask(req) { Ok(a) => a; Err(e) => return Err(e.words()) }
   let copy = jstr(jget(reply,"here"),pid)
-  if copy == "" || jtrue(reply,"consoleOnly") { return Err("this connect's shared login is missing on the other station") }
+  if copy == "" || jtrue(reply,"consoleOnly") { return Err("the other station has no copy of this login. Bring the login back or share it there, then retry the connect") }
   there.set(pid,copy)
   Ok(())
 }
