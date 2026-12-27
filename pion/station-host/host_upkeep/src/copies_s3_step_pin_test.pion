@@ -166,7 +166,7 @@ test "4 consecutive stepped yields keep one pin scope with zero gap and unpin on
   let b3 = rig.write_batch(4L, 4L, "s-b3", 128)
   let b4 = rig.write_batch(5L, 5L, "s-b4", 128)
   // Keep 5 batches on every head so rounds 0..3 deterministically yield at `stager.logs_left` with zero chunk-order
-  // dependence, while round 4 reaches `S3_STEP_YIELD_LIMIT` (4) and commits `b4` plus the transcript chunks.
+  // dependence, while round 4 has no newer head pending and commits `b4` plus the transcript chunks.
   let all_b = [b0, b1, b2, b3, b4]
   let heads : Array[station_replica::Head] = [
     station_replica::Head::{ ..test_head(1L, all_b, Map::new()), transcript_files: Some(wsp_tf([shared, c1])) },
@@ -205,7 +205,7 @@ test "4 consecutive stepped yields keep one pin scope with zero gap and unpin on
     }
     // Check shared chunk never dropped out of active pins across all 4 stepped transitions.
     debug_assert(shared_gap.load() == 0, "shared chunk stayed continuously pinned across all 4 stepped rounds")
-    // Round 5 reaches `S3_STEP_YIELD_LIMIT` (4), commits Ok, and emits strictly 1 unpinChunks on the shared scope.
+    // Round 5 sees no newer head pending, commits Ok, and emits strictly 1 unpinChunks on the shared scope.
     let mut yielded5 = false
     s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), heads[4], target, state, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send), on_yield=fn() { yielded5 = true }, step_ms=0L, step_staged=16777216L)
     w9a_barrier(exports)

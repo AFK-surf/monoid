@@ -134,7 +134,13 @@ fn live_list(sink : station_replica::ReplicaSink, prefix : String) -> Result[Arr
     true
   }) {
     Ok(true) => Ok(keys)
-    _ => Err("Incomplete S3 copy listing")
+    Ok(false) => Err("Incomplete S3 copy listing")
+    Err(Cancelled) => Err("S3 request cancelled")
+    Err(Offline) => Err("Incomplete S3 copy listing: S3 request failed or timed out")
+    Err(Auth) => Err("Incomplete S3 copy listing: auth failed")
+    Err(NotFound) => Err("Incomplete S3 copy listing: HTTP 404")
+    Err(HttpError(status, _)) => Err("Incomplete S3 copy listing: HTTP " + status.to_string())
+    Err(ProtocolError(_)) => Err("Incomplete S3 copy listing: invalid response")
   }
 }
 

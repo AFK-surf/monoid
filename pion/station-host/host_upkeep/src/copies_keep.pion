@@ -57,6 +57,7 @@ fn export_sources_with_misses(
   stopped : () -> Bool,
   hashes : Array[String],
   until_us : Int64 = 0L,
+  on_hard_evicts : (Int) -> Unit = fn(_) {},
 ) -> Result[(Map[String, String], Map[String, (String, String)]), String] {
   let list : Array[base_codec::Json] = []
   for h in hashes { list.push(base_codec::json_str(h)) }
@@ -100,6 +101,8 @@ fn export_sources_with_misses(
     }
     _ => ()
   }
+  let he = match jget(jget(got, "diag"), "hardEvicts") { Num(n, _) => n.to_int(); _ => 0 }
+  if he > 0 { on_hard_evicts(he) }
   Ok((out, misses))
 }
 

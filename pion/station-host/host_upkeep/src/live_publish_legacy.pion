@@ -93,7 +93,8 @@ fn live_recover_attachment_unlocked(
     if h.head.files.get(hash) == Some(size) { sources.push(h) }
   }
   if sources.length() == 0 { return Ok(None) }
-  if size < 0L || size > PLACE_MOST.to_int64() { return Err("Invalid S3 attachment size") }
+  if size < 0L { return Err("Invalid S3 attachment size") }
+  if size > PLACE_MOST.to_int64() { return Ok(None) }
   if stager.present.contains(hash) { return Ok(Some(live_raw_meta(hash, size))) }
   for gen in plan.heads.keys() {
     let h = plan.heads[gen]
@@ -134,6 +135,58 @@ fn live_stage_missing_attachment(
     None => stager.missing += 1
   }
   Ok(())
+}
+
+/// Orders pending non-attachment transcript chunks so mutable/hot chunks upload ahead of rebuildable/cold chunks.
+fn live_order_pending(
+  tf : Map[String, Int64],
+  files : Map[String, Int64],
+  present : Map[String, Bool],
+  hot : Option[Map[String, Bool]],
+) -> Array[String] {
+  let pending : Array[String] = []
+  let cold : Array[String] = []
+  for hash in tf.keys() {
+    if files.contains(hash) || present.contains(hash) { continue }
+    match hot {
+      Some(m) if m.contains(hash) => pending.push(hash)
+      Some(_) => cold.push(hash)
+      None => pending.push(hash)
+    }
+  }
+  for hash in cold { pending.push(hash) }
+  pending
+}
+
+fn live_note_step_remaining(
+  plan : LivePlan,
+  stager : LiveStagedPass,
+  head : station_replica::Head,
+  tf : Map[String, Int64],
+  stats : Option[S3StepStats],
+) -> Unit {
+  let ss = match stats { Some(s) => s; None => return }
+  let mut rem_n = 0
+  let mut rem_b = 0L
+  for h in plan.need {
+    if stager.present.contains(h) || stager.newly_written.contains(h) { continue }
+    rem_n += 1
+    rem_b += tf.get(h).unwrap_or(head.files.get(h).unwrap_or(0L))
+  }
+  ss.remaining_chunks = rem_n
+  ss.remaining_bytes = rem_b
+}
+
+fn live_step_landed_chunks(
+  tf : Map[String, Int64],
+  present : Map[String, Bool],
+  newly : Map[String, Bool],
+) -> Array[String] {
+  let out : Array[String] = []
+  for h in tf.keys() {
+    if present.contains(h) || newly.contains(h) { out.push(h) }
+  }
+  out
 }
 
 fn live_legacy_read_row(snap : LiveSnapshot, seq_before : Int, key : String) -> Result[Option[String], String] {
