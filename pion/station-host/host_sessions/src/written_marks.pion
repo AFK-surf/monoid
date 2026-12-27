@@ -11,7 +11,7 @@ import "sql_db"
 // no station reads them again: the next one settles that first. (An ack that waited till the store had it would need no
 // runner's word, but what the agent said meanwhile would be read again, and a kept transcript has no way to tell.) Where
 // anything is unsure (a runner from before, one that does not answer, a mark let go of) nothing is held back, and the
-// messages are given again, but for those the station before named itself as it handed over (handed_unread.pion).
+// messages are given again, but for those a station named itself as it went (handed_unread.pion).
 
 // How long a runner taken up is waited on to say what it took, and then the sessions actor to note it.
 let MARKS_TOLD_MS : Int64 = 5000L

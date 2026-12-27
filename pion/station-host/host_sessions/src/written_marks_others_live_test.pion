@@ -1,7 +1,7 @@
 // A station writes "unread words" to a busy Codex or MAR through the real runner (`STILLFAIL_RUNNER`) and is gone before
 // it noted that: the next takes the turn up by what the runner says it was written (written_marks.pion). Or it had noted
-// it, and its runner says nothing of it: by what the station says of it as it hands over (handed_unread.pion). Its
-// process then reads on.
+// it, and its runner says nothing of it: the next, and the one after that was killed, take the turn up by what the station
+// named as it went (handed_unread.pion). Its process then reads on.
 
 import "base_codec"
 import "host_mesh"
@@ -12,8 +12,9 @@ import "station_drivers"
 import "station_sys"
 
 // The next station's actor till the turn ended: what is wrong. Its process reads on once the actor was told and gave
-// what it had to give. `named`: whether the runner names what the turn was written.
-fn wol_actor(w : World, s : Stuck, db : sql_db::Db, owner : TurnOwner, ended : (Request) -> Option[Option[String]], named~ : Bool = true) -> String {
+// what it had to give. `named`: whether the runner names what the turn was written. `killed`: it is killed before its
+// process reads on.
+fn wol_actor(w : World, s : Stuck, db : sql_db::Db, owner : TurnOwner, ended : (Request) -> Option[Option[String]], named~ : Bool = true, killed~ : Bool = false) -> String {
   while true {
     let req = match owner.box.recv_timeout(10000L) { Ok(Some(r)) => r; _ => return "nothing told" }
     match req {
@@ -22,6 +23,7 @@ fn wol_actor(w : World, s : Stuck, db : sql_db::Db, owner : TurnOwner, ended : (
         let _ = written_marks_told(db, owner, key, turn, marks, 2350L, wm_log, noted=Some(noted))
         noted.close()
         if !pt_deliver(w, db, owner, WS_KEY, [], [], 2350L).is_ok() { return "not given" }
+        if killed { return if dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L { "" } else { "delivered unread" } }
         wl_opens(w, s)
       }
       SteerReceipt(key, turn, seq, receipt) => if batch_receipt(db, owner, key, turn, seq, receipt, 2400L).is_err() { return "receipt" }
@@ -31,39 +33,34 @@ fn wol_actor(w : World, s : Stuck, db : sql_db::Db, owner : TurnOwner, ended : (
   if dreg_stamp_of(db, WS_KEY, false, "unread words") == 2400L { "" } else { "read, and not delivered" }
 }
 
-// `owner` had noted its `seq`th write, known to the agent by `id`, and goes: what it hands over of it, by session. The
-// next has begun.
-fn wol_handed(db : sql_db::Db, owner : TurnOwner, run : Running, seq : Int, id : String) -> Map[String, String] {
-  debug_assert(batch_receipt(db, owner, WS_KEY, "t", seq, BatchReceipt::Took(id), 2130L).is_ok() && unread_left(db, owner, WS_KEY, run, 2140L).is_ok(), "noted")
-  let said = with_handed_unread(db, owner, [ws_left()])
-  handed_unread_marked(db, said, 2200L, wm_log)
-  debug_assert(unread_stamped(db, handed_unread(said), handed_turns(said), base_codec::json_null()).is_ok(), "waits")
-  handed_unread(said)
+// `owner` had noted its `seq`th write, known to the agent by `id`, and goes.
+fn wol_goes(db : sql_db::Db, owner : TurnOwner, run : Running, seq : Int, id : String) -> Unit {
+  debug_assert(batch_receipt(db, owner, WS_KEY, "t", seq, BatchReceipt::Took(id), 2130L).is_ok() && unread_left(db, owner, WS_KEY, run, 2140L).is_ok() && handed_unread_keep(db, owner).is_ok(), "noted")
 }
 
 // The next station finds the runner `left`: the chat it is of, "" several's, and what its agent said. It takes up the
-// turn there.
-fn wol_taken_up(w : World, sc : Scope, s : Stuck, db : sql_db::Db, owner : TurnOwner, left : (String, String), unread : Map[String, String]) -> Unit {
+// turn there. `said`: it was handed over.
+fn wol_taken_up(w : World, sc : Scope, s : Stuck, db : sql_db::Db, owner : TurnOwner, left : (String, String), said~ : Bool = true) -> Unit {
   owner.leave_runner(s.id, left.0, owner.mono_ms() + 60000L, agent=left.1)
   let handed : Map[String, String] = Map::new()
-  handed.set(WS_KEY, "t")
+  if said { handed.set(WS_KEY, "t") }
   let engine = r2_test_engine(s.data, owner.events)
-  adopt_left_turns(w, sc, engine, db, owner, handed, auto_resume_cut_off=true, has_snapshot=true, unread~)
+  adopt_left_turns(w, sc, engine, db, owner, handed, auto_resume_cut_off=true, has_snapshot=said)
   engine.close()
   debug_assert(owner.active.contains(WS_KEY), "taken up")
 }
 
-// The chat is a Codex's, its turn left on its account's app-server.
-fn wol_codex(db : sql_db::Db) -> (String, String) {
+// The chat is a Codex's, its turn left on its account's app-server (`said`: as `wol_taken_up`'s).
+fn wol_codex(db : sql_db::Db, said~ : Bool = true) -> (String, String) {
   debug_assert(db.exec("UPDATE sessions SET runtime='codex',runtime_session_id='thr' WHERE key='" + WS_KEY + "'").is_ok())
-  ("", "{\"profile\":\"cc1\",\"sessions\":[\"" + WS_KEY + "\"],\"turnIds\":{\"" + WS_KEY + "\":\"remote\"}}")
+  ("", "{\"profile\":\"cc1\",\"sessions\":[\"" + WS_KEY + "\"]" + (if said { ",\"turnIds\":{\"" + WS_KEY + "\":\"remote\"}" } else { "" }) + "}")
 }
 
 // `does`: what the process does with what it was written, given its text. `old`: the station that writes it and goes,
-// which had noted it as `noted` ("" not). `left`: what the one after it finds.
+// which had noted it as `noted` ("" not). `left`: what one after it finds, the turn handed over or not.
 fn wol_live(
   w : World, runtime : String, id : String, does : (Stuck, String) -> String, old : (RunnerSocket, String, String) -> Unit,
-  left : (Stuck, sql_db::Db) -> (String, String), ended : (Request) -> Option[Option[String]], noted~ : String = "",
+  left : (Stuck, sql_db::Db, Bool) -> (String, String), ended : (Request) -> Option[Option[String]], noted~ : String = "",
 ) -> Unit {
   station_sys::set_world(w)
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
@@ -75,17 +72,26 @@ fn wol_live(
   let link = wl_start_on(w, s, id, does(s, text))
   let pid = link.pid
   old(link, steer_mark(line), text)
-  let unread = if noted == "" { Map::new() } else { wol_handed(db, before, run, 1, noted) }
+  if noted != "" { wol_goes(db, before, run, 1, noted) }
   link.leave(w)
   rs_wait("its socket is let go", fn() -> Bool { host_upkeep::runner_connected(pid) == Some(false) })
-  let owner = TurnOwner::{ ..wt_test_owner(dir), port: 8080 }
   let mut wrong = ""
-  scope(w, fn(sc : Scope) -> Unit {
-    wol_taken_up(w, sc, s, db, owner, left(s, db), unread)
-    wrong = wol_actor(w, s, db, owner, ended, named=noted == "")
-    host_runtime::cancel(owner.runners_stop)
-    owner.box.stop()
-  })
+  for killed in (if noted == "" { [false] } else { [true, false] }) {
+    if wrong != "" { break }
+    let said = killed || noted == ""
+    let owner = TurnOwner::{ ..wt_test_owner(dir), port: 8080 }
+    scope(w, fn(sc : Scope) -> Unit {
+      wol_taken_up(w, sc, s, db, owner, left(s, db, said), said~)
+      wrong = wol_actor(w, s, db, owner, ended, named=noted == "", killed~)
+      if killed {
+        for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].leave) }
+        for profile in owner.accounts.keys() { host_runtime::cancel(owner.accounts[profile].leave) }
+      }
+      host_runtime::cancel(owner.runners_stop)
+      owner.box.stop()
+    })
+    if killed { rs_wait("the next one's is let go", fn() -> Bool { host_upkeep::runner_connected(pid) == Some(false) }) }
+  }
   let got = wl_got(s)
   rs_wait("ended", fn() -> Bool { s.end_hard().is_ok() })
   db.close()
@@ -113,7 +119,7 @@ test "written marks others live: a Codex left with a message its station never n
         // (its other chats' writes since: a runner keeps the last names of them all)
         if noted != "" { for n in 0..<NAMES_KEPT { (link.names().write)("{\"turn\":\"t2\",\"first\":false,\"refs\":[[0,2," + n.to_string() + "]],\"id\":\"" + (100 + n).to_string() + "\"}"); debug_assert((link_io(w, link).write)("{}\n").is_ok()) } }
       },
-      fn(_s : Stuck, db : sql_db::Db) -> (String, String) { wol_codex(db) },
+      fn(_s : Stuck, db : sql_db::Db, said : Bool) -> (String, String) { wol_codex(db, said~) },
       fn(req : Request) -> Option[Option[String]] { match req { Ended(_, "t", why, _) => Some(why); _ => None } }, noted~,
     )
   }
@@ -133,7 +139,7 @@ test "written marks others live: a MAR left with a message its station never not
       fn(link : RunnerSocket, mark : String, text : String) -> Unit {
         debug_assert(wo_mar(link_io(w, link), fn(m : String) -> Unit { link.mark = m }).send_input("steer", text, mark=if noted == "" { mark } else { "" }).is_ok())
       },
-      fn(s : Stuck, db : sql_db::Db) -> (String, String) {
+      fn(s : Stuck, db : sql_db::Db, _said : Bool) -> (String, String) {
         let profiles = "{\"profiles\":[{\"id\":\"cc1\",\"name\":\"DeepSeek\",\"home\":\"homes/cc1\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-test\"}}]}"
         debug_assert(station_sys::write_file_atomic(s.data + "/config.json", profiles.to_bytes(), 384))
         debug_assert(db.run("UPDATE sessions SET runtime='mar',runtime_session_id=?1,model='deepseek-flash',cwd=?2,ws=?3,token='tok' WHERE key=?4", [base_codec::json_str(sid), base_codec::json_str(s.data), base_codec::json_str(host_mesh::LOCAL_WORKSPACE), base_codec::json_str(WS_KEY)]).is_ok())
@@ -190,13 +196,13 @@ test "written marks others live: the same words said twice reach Codex once each
     let second = wm_taken(run)
     debug_assert(wo_text(second).contains("unread words"), text)
     writes(second, 2)
-    let unread = if killed { Map::new() } else { wol_handed(db, before, run, 2, "42") }
+    if !killed { wol_goes(db, before, run, 2, "42") }
     link.leave(w)
     rs_wait("its socket is let go", fn() -> Bool { host_upkeep::runner_connected(pid) == Some(false) })
     let owner = wt_test_owner(dir)
     let mut wrong = ""
     scope(w, fn(sc : Scope) -> Unit {
-      wol_taken_up(w, sc, s, db, owner, wol_codex(db), unread)
+      wol_taken_up(w, sc, s, db, owner, wol_codex(db))
       wrong = wol_actor(w, s, db, owner, fn(req : Request) -> Option[Option[String]] { match req { Ended(_, "t", why, _) => Some(why); _ => None } })
       host_runtime::cancel(owner.runners_stop)
       owner.box.stop()

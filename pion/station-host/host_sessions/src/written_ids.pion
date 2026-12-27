@@ -55,11 +55,13 @@ fn line_named(line : String, name : String) -> String {
 // `turn` of `key` begins, with a message or none, on whatever runtime: the names of those before it go, or they would keep
 // a message it is given again from being judged by its own.
 fn written_ids_begin(db : sql_db::Db, key : String, turn : String) -> Result[Unit, sql_db::SqlError] {
+  handed_unread_forget(db, key)?
   if written_ids_kept(db)? { let _ = db.run("DELETE FROM written_ids WHERE session=?1 AND turn<>?2", [base_codec::json_str(key), base_codec::json_str(turn)])? }
   Ok(())
 }
 
 fn written_ids_forget(t : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlError] {
+  handed_unread_forget(t, key)?
   if written_ids_kept(t)? { let _ = t.run("DELETE FROM written_ids WHERE session=?1", [base_codec::json_str(key)])? }
   Ok(())
 }

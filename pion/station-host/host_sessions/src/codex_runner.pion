@@ -340,7 +340,7 @@ fn codex_host_row(db : sql_db::Db, row : Map[String,base_codec::Json], profile :
 // beside another of its profile's taken up first, is taken up as being replaced (`codex_drain_key`): no turn goes to it,
 // and it ends after its own. On failed adoption, stop the shared server once before upgrade or crash recovery.
 // Without recovery or confirmed exit, end the affected turns as cut off. Stops and switches keep their own rules.
-fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String,String], recover_cut_off~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), unread~ : Map[String, String] = Map::new()) -> Unit {
+fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String,String], recover_cut_off~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new()) -> Unit {
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
   // (one whose sessions were not read is kept for its time, whoever's: trim_left_runners)
@@ -366,7 +366,7 @@ fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
       let _ = owner.end_left_one(id)
       continue
     }
-    match follow_codex_host(w, s, db, owner, runners, id, profile, turns, prop(said, "turnIds"), stop_requested, switching, interrupt_pending, unread~) {
+    match follow_codex_host(w, s, db, owner, runners, id, profile, turns, prop(said, "turnIds"), stop_requested, switching, interrupt_pending) {
       Ok(_) => ()
       Err(why) => {
         io_eprintln(w, "handover: a Codex app-server left with turns under way not taken up (" + why + ")")
@@ -421,7 +421,7 @@ fn codex_taken_up_put(owner : TurnOwner, profile : String, id : String, account 
   key
 }
 
-fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, profile : String, turns : Array[(String,String,Map[String,base_codec::Json])], remote_ids : base_codec::Json, stop_requested : Map[String, String], switching : Map[String, String], interrupt_pending : Map[String, String], unread~ : Map[String, String] = Map::new()) -> Result[Unit,String] {
+fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, profile : String, turns : Array[(String,String,Map[String,base_codec::Json])], remote_ids : base_codec::Json, stop_requested : Map[String, String], switching : Map[String, String], interrupt_pending : Map[String, String]) -> Result[Unit,String] {
   let (_, _, first_row) = turns[0]
   // Only a matching launch may serve new turns. A change to the launch settings does not
   // invalidate the work already accepted by this runner. Finish it on the draining path.
@@ -476,7 +476,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     interrupted.push((turn, turn_stop, stopping, switching.get(key) == Some(turn), pending))
     let input = RunnerInput::{ mark: "", compact: false, data: owner.data, mid_turn_waits: Some(owner.retries.mid_waits), profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: "", skills_dir: None, ws: text_column(row, "ws"), share: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
     owner.active_put(key, Running::{ queue: SteerQueue::{ ..steer_queue("codex"), asking: true }, progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
-    let mark = unread_taken_up(db, owner, key, owner.active[key], unread.get(key).unwrap_or(""), fn(why : String) -> Unit { io_eprintln(w, "handover: " + why) })
+    let mark = unread_taken_up(db, key, owner.active[key], fn(why : String) -> Unit { io_eprintln(w, "handover: " + why) })
     followed.push((CodexTurn::{ input: RunnerInput::{ ..input, mark }, options: "", prompt: "", stop: turn_stop, service_tier: "" }, field(remote_ids, key)))
     cmft_adopt_running_turn(w, db, owner, key, row, turn_id=turn)
     owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))

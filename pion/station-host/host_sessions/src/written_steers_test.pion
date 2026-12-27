@@ -28,7 +28,7 @@ fn ws_written(w : World, tag : String, letter~ : Bool = false, told~ : Bool = tr
   (dir, db, owner, run)
 }
 
-// `owner` goes at 2200, what its process has yet to read marked delivered: what a station from before left, naming none of it.
+// `owner` goes at 2200, what its process has yet to read marked delivered: as a station from before left it.
 fn ws_hand_over(dir : String, db : sql_db::Db, owner : TurnOwner) -> Unit {
   let slot = osr_make_warm(WS_KEY, "t")
   owner.warm.set(WS_KEY, slot)
@@ -36,12 +36,12 @@ fn ws_hand_over(dir : String, db : sql_db::Db, owner : TurnOwner) -> Unit {
   let engine = r2_test_engine(dir, owner.events)
   let (handed, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2200L }, wait_ms=0L)
   debug_assert(handed.get(WS_KEY) == Some("t"), "handed over with its process")
-  handed_unread_marked(db, with_handed_unread(db, owner, [ws_left()]), 2200L, fn(why : String) -> Unit { panic(why) })
+  for kind in 0..<WRITTEN_KINDS.length() {
+    let (table, mark) = WRITTEN_KINDS[kind]
+    debug_assert(db.run("UPDATE " + table + " SET " + mark + "=2200 WHERE session=?1 AND " + mark + " IS NULL AND (thread,n) IN (SELECT thread,n FROM written_steers WHERE session=?1 AND kind=?2)", [base_codec::json_str(WS_KEY), base_codec::json_int(kind)]).is_ok(), "marked")
+  }
   engine.close()
 }
-
-// The turn as what is handed over says it.
-fn ws_left() -> base_codec::Json { sched_j("{\"key\":\"" + WS_KEY + "\",\"turn\":{\"id\":\"t\"}}") }
 
 // The next station, following the turn on the process left.
 fn ws_follow(w : World, dir : String, db : sql_db::Db) -> (TurnOwner, Running) {

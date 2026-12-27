@@ -1,6 +1,6 @@
-// What an agent was written and has yet to read, over a hand-over: named in what is handed over, it is in flight again as
-// the next station takes the turn up, is delivered as it is read, and is given again where the turn ends first. A station
-// from before finds it marked delivered (handed_unread.pion).
+// What an agent was written and has yet to read, as its station goes: it waits as it did, is in flight again under
+// whichever station takes the turn up, is delivered as it is read, and is given again where the turn ends first
+// (handed_unread.pion).
 
 import "base_codec"
 import "host_runtime"
@@ -15,6 +15,10 @@ let HU_RUNTIMES : Array[String] = ["claude", "codex", "mar"]
 // name of the agent's (another from before), other turns' alone (a Codex app-server's last 64 are of all its chats), or
 // the write.
 let HU_SAID : Array[String] = ["", "unknown", "others", "named"]
+
+// How the next station comes to have the turn: it was handed over; another had it in between, heard its runner, and was
+// killed; or the one before was killed as it went, what it hands over not written.
+let HU_WAYS : Array[String] = ["handed over", "the next killed", "killed as it went"]
 
 fn hu_marks(said : String, mark : String) -> String {
   match said {
@@ -85,38 +89,50 @@ fn hu_over(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, runtime 
   claimed
 }
 
-fn hu_begins(db : sql_db::Db, over : ClaimedHandover) -> Unit {
-  reconcile_claimed_handover(db, over)
-  handed_unread_waits(db, over, wm_log)
-}
-
 // The next process, the turn taken up on the same runner, which has yet to say what it took; and what the thread that
 // follows it is told first.
 fn hu_next(w : World, dir : String, db : sql_db::Db, runtime : String, over : ClaimedHandover, told~ : Array[String] = []) -> (TurnOwner, Running, String) {
-  hu_begins(db, over)
+  reconcile_claimed_handover(db, over)
   let (owner, run) = if runtime == "claude" { wm_next(w, dir, db) } else { wo_next(w, dir, db, runtime) }
   let next = hu_heard(owner, told)
-  let first = unread_taken_up(db, next, WS_KEY, run, over.unread.get(WS_KEY).unwrap_or(""), wm_log)
+  let first = unread_taken_up(db, WS_KEY, run, wm_log)
   (next, run, first)
 }
+
+// `owner` goes and the next begins, `way`: what that finds of the turn. `marks`: what its runner says.
+fn hu_goes(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, runtime : String, way : String, marks : String) -> ClaimedHandover {
+  if way == "killed as it went" {
+    // (a directory in the file's place)
+    debug_assert(station_sys::mkdir_p(dir + "/run/handover.json/in-the-way") && !hu_stops(w, dir, db, owner, runtime), "nothing written for the next")
+    return ClaimedHandover::none(dir + "/run")
+  }
+  let over = hu_over(w, dir, db, owner, runtime)
+  if way == "handed over" { return over }
+  let (next, _, _) = hu_next(w, dir, db, runtime, over)
+  let _ = written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log)
+  ClaimedHandover::none(dir + "/run")
+}
+
+fn hu_named(db : sql_db::Db) -> String { match handed_unread(db, WS_KEY) { Ok(marks) => marks; Err(e) => panic(e.message) } }
 
 test "handed unread: what an agent has yet to read is in flight again under the next station, whatever its runner says, and is delivered as it is read" (w : World) {
   station_sys::set_world(w)
   for runtime in HU_RUNTIMES {
-    for said in HU_SAID {
-      let what = runtime + ", its runner says " + said + ": "
-      let (dir, db, owner, mark) = hu_written(w, "read", runtime)
-      let told : Array[String] = []
-      let over = hu_over(w, dir, db, hu_heard(owner, told), runtime)
-      debug_assert(hu_stamp(db) == 2200L && told.length() == 0, what + "marked for a station from before, and nobody told")
-      let (next, run, _) = hu_next(w, dir, db, runtime, over, told~)
-      debug_assert(hu_stamp(db) == -1L && told == [dpe_running_pending(WS_KEY, 1)], what + "waits again, and the apps know: " + told.join(" "))
-      let _ = written_marks_told(db, next, WS_KEY, "t", hu_marks(said, mark), 2350L, wm_log)
-      debug_assert(!wm_taken(run).contains("unread words") && pt_deliver(w, db, next, WS_KEY, [], [], 2360L).is_ok() && wm_taken(run) == "" && hu_stamp(db) == -1L && told.length() == 1, what + "neither written again nor taken as read")
-      debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, hu_read(runtime), 2400L).is_ok(), "read")
-      debug_assert(hu_stamp(db) == 2400L && told.length() == 2 && told[1] == dpe_running_pending(WS_KEY, 0), what + "delivered as it is read")
-      debug_assert(ws_ends(w, dir, db, next).length() == 0, what + "never given again")
-      ws_close(dir, db)
+    for way in HU_WAYS {
+      for said in HU_SAID {
+        let what = runtime + ", " + way + ", its runner says " + said + ": "
+        let (dir, db, owner, mark) = hu_written(w, "read", runtime)
+        let told : Array[String] = []
+        let over = hu_goes(w, dir, db, hu_heard(owner, told), runtime, way, hu_marks(said, mark))
+        let (next, run, _) = hu_next(w, dir, db, runtime, over, told~)
+        let _ = written_marks_told(db, next, WS_KEY, "t", hu_marks(said, mark), 2350L, wm_log)
+        debug_assert(!wm_taken(run).contains("unread words") && pt_deliver(w, db, next, WS_KEY, [], [], 2360L).is_ok() && wm_taken(run) == "", what + "not written again")
+        debug_assert(hu_stamp(db) == -1L && told.length() == 0, what + "it waits, and the apps are told nothing else")
+        debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, hu_read(runtime), 2400L).is_ok(), "read")
+        debug_assert(hu_stamp(db) == 2400L && told == [dpe_running_pending(WS_KEY, 0)], what + "delivered as it is read")
+        debug_assert(ws_ends(w, dir, db, next).length() == 0, what + "never given again")
+        ws_close(dir, db)
+      }
     }
   }
 }
@@ -124,14 +140,16 @@ test "handed unread: what an agent has yet to read is in flight again under the 
 test "handed unread: one its agent never reads is given to the next turn, once" (w : World) {
   station_sys::set_world(w)
   for runtime in HU_RUNTIMES {
-    for said in HU_SAID {
-      let (dir, db, owner, mark) = hu_written(w, "lost", runtime)
-      let (next, _, _) = hu_next(w, dir, db, runtime, hu_over(w, dir, db, owner, runtime))
-      let _ = written_marks_told(db, next, WS_KEY, "t", hu_marks(said, mark), 2350L, wm_log)
-      debug_assert(db.exec("UPDATE turns SET declared='final' WHERE id='t'").is_ok())
-      let started = ws_ends(w, dir, db, next)
-      debug_assert(pt_deliver(w, db, next, WS_KEY, [], started, 2700L).is_ok() && started.length() == 1 && started[0].contains("unread words"), runtime + ", its runner says " + said + ": turns begun " + started.length().to_string())
-      ws_close(dir, db)
+    for way in HU_WAYS {
+      for said in HU_SAID {
+        let (dir, db, owner, mark) = hu_written(w, "lost", runtime)
+        let (next, _, _) = hu_next(w, dir, db, runtime, hu_goes(w, dir, db, owner, runtime, way, hu_marks(said, mark)))
+        let _ = written_marks_told(db, next, WS_KEY, "t", hu_marks(said, mark), 2350L, wm_log)
+        debug_assert(db.exec("UPDATE turns SET declared='final' WHERE id='t'").is_ok())
+        let started = ws_ends(w, dir, db, next)
+        debug_assert(pt_deliver(w, db, next, WS_KEY, [], started, 2700L).is_ok() && started.length() == 1 && started[0].contains("unread words"), runtime + ", " + way + ", its runner says " + said + ": turns begun " + started.length().to_string())
+        ws_close(dir, db)
+      }
     }
   }
 }
@@ -161,45 +179,52 @@ test "handed unread: a Codex's or MAR's thread is told first of all that is in f
   }
 }
 
-test "handed unread: each station hands on what is unread yet, its runner heard or not" (w : World) {
+test "handed unread: each station names what is unread as it goes, as the runner does, and nothing once it was read" (w : World) {
   station_sys::set_world(w)
   for runtime in HU_RUNTIMES {
     for heard in [false, true] {
       let what = runtime + ", heard " + heard.to_string() + ": "
       let (dir, db, owner, mark) = hu_written(w, "twice", runtime)
-      let before = hu_over(w, dir, db, owner, runtime)
-      let (second, _, _) = hu_next(w, dir, db, runtime, before)
-      if heard { let _ = written_marks_told(db, second, WS_KEY, "t", wm_marks([mark]), 2350L, wm_log) }
-      let over = hu_over(w, dir, db, second, runtime)
-      debug_assert(hu_stamp(db) == 2200L && over.unread.get(WS_KEY) == before.unread.get(WS_KEY), what + "marked again for a station from before, and named as it was")
-      let (third, run, _) = hu_next(w, dir, db, runtime, over)
-      if heard { let _ = written_marks_told(db, third, WS_KEY, "t", wm_marks([mark]), 2360L, wm_log) }
-      debug_assert(hu_stamp(db) == -1L && !wm_taken(run).contains("unread words"), what + "waits")
-      debug_assert(batch_receipt(db, third, WS_KEY, "t", 1, hu_read(runtime), 2400L).is_ok() && hu_stamp(db) == 2400L, what + "delivered as it is read")
-      debug_assert(ws_ends(w, dir, db, third).length() == 0, what + "never given again")
+      // (Claude Code's is kept from when it was written: written_steers.pion)
+      let named = if runtime == "claude" { "" } else { wm_marks([mark]) }
+      let mut last = owner
+      for n in 1..=2 {
+        let over = hu_over(w, dir, db, last, runtime)
+        debug_assert(hu_stamp(db) == -1L && hu_named(db) == named, what + "named by the " + n.to_string() + ". as it goes: " + hu_named(db))
+        let (next, run, _) = hu_next(w, dir, db, runtime, over)
+        if heard { let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), 2350L, wm_log) }
+        debug_assert(!wm_taken(run).contains("unread words"), what + "not written again")
+        last = next
+      }
+      debug_assert(batch_receipt(db, last, WS_KEY, "t", 1, hu_read(runtime), 2400L).is_ok() && hu_stamp(db) == 2400L, what + "delivered as it is read")
+      let _ = hu_over(w, dir, db, last, runtime)
+      debug_assert(hu_named(db) == "" && ws_ends(w, dir, db, last).length() == 0, what + "never given again")
       ws_close(dir, db)
     }
   }
 }
 
-test "handed unread: a letter and a choice on a card wait again as a message does, and what the station told with them is not told again" (w : World) {
+test "handed unread: a letter and a choice on a card wait as a message does, and what the station told with them is not told again" (w : World) {
   station_sys::set_world(w)
-  let (dir, db, owner, run) = ws_written(w, "handed-kinds", letter=true)
-  // (a choice made while a turn runs goes with the next message)
-  debug_assert(db.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(1,1,?1,NULL,'lin@example.com','Left',2110)", [base_codec::json_str(WS_KEY)]).is_ok(), "chosen")
-  debug_assert(owner.notices.push(db, WS_KEY, "a job is over", 2110L) is Ok(true), "told")
-  dreg_insert_incoming(db, WS_KEY, false, 101, "later words", 2110L)
-  debug_assert(pt_deliver(w, db, owner, WS_KEY, [], [], 2120L).is_ok(), "written")
-  let line = wm_taken(run)
-  debug_assert(line.contains("Left") && line.contains("a job is over"), line)
-  debug_assert(batch_receipt(db, owner, WS_KEY, "t", 2, BatchReceipt::Wrote, 2130L).is_ok())
-  let chosen = fn() -> Int64 { match db.first("SELECT told_at FROM card_choices", []) { Ok(Some(r)) => int_column(r, "told_at"); _ => panic("no choice") } }
-  let over = hu_over(w, dir, db, owner, "claude")
-  debug_assert(dreg_stamp_of(db, WS_KEY, true, "unread words") == 2200L && chosen() == 2200L, "marked for a station from before")
-  debug_assert(over.notices.get(WS_KEY).unwrap_or([]).length() == 0, "its process has the station's words")
-  hu_begins(db, over)
-  debug_assert(dreg_stamp_of(db, WS_KEY, true, "unread words") == -1L && chosen() == -1L, "both wait")
-  ws_close(dir, db)
+  for runtime in HU_RUNTIMES {
+    let (dir, db, owner, _) = hu_written(w, "kinds", runtime)
+    dreg_insert_incoming(db, WS_KEY, true, 101, "a letter", 2110L)
+    // (a choice made while a turn runs goes with the next message)
+    debug_assert(db.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(1,1,?1,NULL,'lin@example.com','Left',2110)", [base_codec::json_str(WS_KEY)]).is_ok(), "chosen")
+    debug_assert(owner.notices.push(db, WS_KEY, "a job is over", 2110L) is Ok(true), "told")
+    debug_assert(pt_deliver(w, db, owner, WS_KEY, [], [], 2120L).is_ok(), "written")
+    let line = wm_taken(owner.active[WS_KEY])
+    debug_assert(line.contains("a letter") && line.contains("Left") && line.contains("a job is over"), line)
+    debug_assert(batch_receipt(db, owner, WS_KEY, "t", 2, if runtime == "claude" { BatchReceipt::Wrote } else { BatchReceipt::Took("42") }, 2130L).is_ok())
+    let stamps = fn() -> (Int64, Int64) { (dreg_stamp_of(db, WS_KEY, true, "a letter"), match db.first("SELECT told_at FROM card_choices", []) { Ok(Some(r)) => int_column(r, "told_at"); _ => panic("no choice") }) }
+    let over = hu_over(w, dir, db, owner, runtime)
+    debug_assert(over.notices.get(WS_KEY).unwrap_or([]).length() == 0, runtime + ": its process has the station's words")
+    let (next, run, _) = hu_next(w, dir, db, runtime, over)
+    let _ = written_marks_told(db, next, WS_KEY, "t", "", 2350L, wm_log)
+    debug_assert(!wm_taken(run).contains("a letter") && pt_deliver(w, db, next, WS_KEY, [], [], 2360L).is_ok() && wm_taken(run) == "" && stamps() == (-1L, -1L), runtime + ": both wait, and are not written again")
+    debug_assert(batch_receipt(db, next, WS_KEY, "t", 2, hu_read(runtime), 2400L).is_ok() && stamps() == (2400L, 2400L), runtime + ": both delivered as they are read")
+    ws_close(dir, db)
+  }
 }
 
 test "handed unread: what a person's stop let go of is given to no turn, whichever station heard it" (w : World) {
@@ -214,7 +239,7 @@ test "handed unread: what a person's stop let go of is given to no turn, whichev
         if n == heard { ws_stop(dir, db, owner) }
         if n == 3 { break }
         let over = hu_over(w, dir, db, owner, runtime, stopping=n >= heard)
-        debug_assert(hu_stamp(db) == (if n >= heard { 2350L } else { 2200L }) && over.unread.contains(WS_KEY) == (n < heard), what + "handed over by " + n.to_string())
+        debug_assert(hu_stamp(db) == (if n >= heard { 2350L } else { -1L }), what + "handed over by " + n.to_string())
         owner = hu_next(w, dir, db, runtime, over).0
         if n >= heard { owner.stopping.set(WS_KEY, "t") }
       }
@@ -225,31 +250,23 @@ test "handed unread: what a person's stop let go of is given to no turn, whichev
   }
 }
 
-test "handed unread: what could not be handed over, or was by a station killed before it marked it, waits as it did" (w : World) {
+test "handed unread: the names go with the process they were given to" (w : World) {
   station_sys::set_world(w)
-  for runtime in HU_RUNTIMES {
-    let (dir, db, owner, _) = hu_written(w, "unmarked", runtime)
-    // (a directory in the file's place)
-    let at = dir + "/run/handover.json"
-    debug_assert(station_sys::mkdir_p(at + "/in-the-way"))
-    debug_assert(!hu_stops(w, dir, db, owner, runtime) && hu_stamp(db) == -1L, runtime + ": nothing says it is unread, so it is not marked")
-    debug_assert(station_sys::rmdir(at + "/in-the-way") && station_sys::rmdir(at))
-    let over = hu_over(w, dir, db, owner, runtime)
-    debug_assert(db.exec("UPDATE deliveries SET delivered_at=NULL").is_ok(), "killed as the file was written")
-    let (next, run, _) = hu_next(w, dir, db, runtime, over)
-    let _ = written_marks_told(db, next, WS_KEY, "t", "", 2350L, wm_log)
-    debug_assert(!wm_taken(run).contains("unread words") && pt_deliver(w, db, next, WS_KEY, [], [], 2360L).is_ok() && wm_taken(run) == "", runtime + ": not written again")
-    debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, hu_read(runtime), 2400L).is_ok() && hu_stamp(db) == 2400L, runtime + ": delivered as it is read")
+  for runtime in ["codex", "mar"] {
+    let (dir, db, owner, mark) = hu_written(w, "again", runtime)
+    let _ = hu_next(w, dir, db, runtime, hu_over(w, dir, db, owner, runtime))
+    // (its account spent, the turn begins again on another's process, which knows the message by a name of its own)
+    debug_assert(written_ids_begin(db, WS_KEY, "t").is_ok())
+    let (next, run, first) = hu_next(w, dir, db, runtime, ClaimedHandover::none(dir + "/run"))
+    let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark_known(mark, "7")]), 2350L, wm_log)
+    let taken = wo_told(run)
+    debug_assert(first == "" && taken.length() == 1 && taken[0].seq == 1 && taken[0].id == "7", runtime + ": in flight by that name alone")
+    debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, wo_read(runtime), 2400L).is_ok() && hu_stamp(db) == 2400L && ws_ends(w, dir, db, next).length() == 0, runtime + ": delivered as it is read, never given again")
+    ws_close(dir, db)
+
+    let (dir, db, owner, _) = hu_written(w, "deleted", runtime)
+    let _ = hu_over(w, dir, db, owner, runtime)
+    debug_assert(hu_named(db) != "" && db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { written_steers_forget(t, WS_KEY) }).is_ok() && hu_named(db) == "", runtime + ": nor is any kept of a chat deleted")
     ws_close(dir, db)
   }
-}
-
-test "handed unread: in a turn another station saw to its end they stay as it left them" (w : World) {
-  station_sys::set_world(w)
-  let (dir, db, owner, _) = hu_written(w, "over", "codex")
-  let over = hu_over(w, dir, db, owner, "codex")
-  debug_assert(over.unread.contains(WS_KEY) && db.exec("UPDATE turns SET ended_at=2300, outcome='completed' WHERE id='t'").is_ok())
-  hu_begins(db, over)
-  debug_assert(hu_stamp(db) == 2200L)
-  ws_close(dir, db)
 }
