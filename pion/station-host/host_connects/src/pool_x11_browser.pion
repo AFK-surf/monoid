@@ -966,9 +966,11 @@ fn x11_pool_launch_args(
     uid.to_string(),
     "--gid",
     gid.to_string(),
-    "--proxy-sock",
-    proxy_sock,
   ]
+  if !(transparent_egress && engine == "firefox") {
+    args.push("--proxy-sock")
+    args.push(proxy_sock)
+  }
   if transparent_egress {
     args.push("--egress-source-ip")
     args.push(src_ip)
@@ -2004,15 +2006,32 @@ fn x11_pool_read_clipboard(w : World, env : Map[String, String]) -> Option[Strin
   }
 }
 
-fn x11_pool_has_visible_window(w : World, stop : host_runtime::CancelToken, env : Map[String, String]) -> Bool {
-  match linux_run_group_command(w, stop, ["xdotool", "search", "--onlyvisible", "--name", "."], env, 500, 1024) {
-    Ok(out) if out.trim() != "" => return true
-    _ => ()
-  }
-  match linux_run_group_command(w, stop, ["xdotool", "getactivewindow"], env, 500, 256) {
+fn x11_pool_browser_window_class_pattern(engine : String) -> String {
+  if engine == "firefox" { "[Ff]irefox|[Nn]avigator" } else { "[Cc]hrome|[Cc]hromium" }
+}
+
+fn x11_pool_has_browser_window(w : World, stop : host_runtime::CancelToken, env : Map[String, String], engine : String) -> Bool {
+  let pattern = x11_pool_browser_window_class_pattern(engine)
+  match linux_run_group_command(w, stop, ["xdotool", "search", "--onlyvisible", "--class", pattern], env, 500, 1024) {
     Ok(out) if out.trim() != "" => true
     _ => false
   }
+}
+
+/// Evaluates startup readiness for the isolated X11 browser.
+/// Fails closed on cancellation, early process exit, or timeout without a visible browser window.
+fn x11_pool_wait_startup_result(
+  cancelled : Bool,
+  alive : Bool,
+  window_ready : Bool,
+  timed_out : Bool,
+  engine : String,
+) -> Option[String] {
+  if cancelled { return Some("pool browser launch cancelled") }
+  if !alive { return Some("isolated " + engine + " exited before becoming ready") }
+  if window_ready { return None }
+  if timed_out { return Some("isolated " + engine + " did not open a visible window") }
+  None
 }
 
 fn x11_pool_window_title(w : World, env : Map[String, String]) -> String {
@@ -2317,26 +2336,28 @@ fn run_pool_x11_in(
     }
   }
 
-  // Wait up to 5s for the browser to map a visible X11 window, failing closed immediately if it exits early.
-  let startup_until = clock_monotonic_us() + 5000000L
+  // Wait up to 10s for the target browser to map a visible X11 window, failing closed on early exit or timeout.
+  let startup_until = clock_monotonic_us() + 10000000L
+  let mut window_ready = false
   let mut startup_err : Option[String] = None
   // timer: bounded startup liveness and window-mapping readiness check.
   while clock_monotonic_us() < startup_until {
-    if host_runtime::cancelled(ask.life.stop) {
-      startup_err = Some("pool browser launch cancelled")
+    let is_cancelled = host_runtime::cancelled(ask.life.stop)
+    let is_alive = (unsafe { host_proc_is_live(browser_child.pid) }) == 1
+    if is_cancelled || !is_alive {
+      startup_err = x11_pool_wait_startup_result(is_cancelled, is_alive, false, false, engine)
       break
     }
-    if (unsafe { host_proc_is_live(browser_child.pid) }) != 1 {
-      startup_err = Some("isolated " + engine + " exited before becoming ready")
-      break
-    }
-    if x11_pool_has_visible_window(w, ask.life.stop, env_map) {
+    if x11_pool_has_browser_window(w, ask.life.stop, env_map, engine) {
+      window_ready = true
       break
     }
     let _ = sleep_ms(w, 50)
   }
-  if startup_err.is_none() && (unsafe { host_proc_is_live(browser_child.pid) }) != 1 {
-    startup_err = Some("isolated " + engine + " exited before becoming ready")
+  if startup_err.is_none() && !window_ready {
+    let is_cancelled = host_runtime::cancelled(ask.life.stop)
+    let is_alive = (unsafe { host_proc_is_live(browser_child.pid) }) == 1
+    startup_err = x11_pool_wait_startup_result(is_cancelled, is_alive, window_ready, true, engine)
   }
   if let Some(err_msg) = startup_err {
     x11_pool_stop_child(w, Some(browser_child), 2000L, close_stdin_first=true)
@@ -2443,7 +2464,7 @@ fn run_pool_x11_in(
         "-vf", cap_vf,
         "-c:v", "mjpeg", "-q:v", cap_q, "-threads", "1", "-f", "image2pipe", "pipe:1",
       ]
-      let cap_env = x11_pool_env_map(w, cap_display, cap_xauth)
+      let cap_env = x11_pool_env_map(w, cap_display, cap_xauth, session_dirs=Some(session_dirs))
       let opts = linux_desktop_options(cap_env)
       let child = match proc::child_spawn(w, args, opts) { Ok(c) => c; Err(_) => return }
       let scanner = LinuxMjpegScanner::new()

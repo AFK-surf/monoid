@@ -302,6 +302,44 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
   debug_assert(ch_argv.contains("--proxy-server=@POOL_PROXY_URL@"))
   debug_assert(!ch_argv.contains("MOZ_DBUS_REMOTE=1"))
 
+  // Firefox proxy mode includes --proxy-sock; transparent egress mode omits --proxy-sock.
+  debug_assert(ff_argv.contains("--proxy-sock"), "proxy-mode firefox must pass --proxy-sock")
+  let (_, ff_trans_argv) = x11_pool_launch_args(
+    "/usr/lib/monoid/pool-netns",
+    1000L,
+    1000L,
+    run_dir + "/egress.sock",
+    "/usr/bin/firefox",
+    profile_dir,
+    initial_url,
+    ":102",
+    run_dir + "/xauth",
+    home=dirs.home,
+    egress_source_ip="203.0.113.10",
+    egress_dns="1.1.1.1",
+    callback_port=1455,
+    engine="firefox",
+    xdg_config_home=dirs.xdg_config,
+    xdg_cache_home=dirs.xdg_cache,
+    xdg_data_home=dirs.xdg_data,
+    xdg_download_dir=dirs.downloads,
+    tmp_dir=dirs.tmp,
+    dbus_address=dbus_addr,
+  )
+  debug_assert(!ff_trans_argv.contains("--proxy-sock"), "transparent-egress firefox must omit --proxy-sock")
+  debug_assert(ff_trans_argv.contains("--egress-source-ip") && ff_trans_argv.contains("203.0.113.10"))
+  debug_assert(ff_trans_argv.contains("--egress-dns") && ff_trans_argv.contains("1.1.1.1"))
+  debug_assert(ff_trans_argv.contains("--callback-port") && ff_trans_argv.contains("1455"))
+
+  // Startup readiness fail-closed logic and browser window class pattern.
+  debug_assert(x11_pool_browser_window_class_pattern("firefox") == "[Ff]irefox|[Nn]avigator")
+  debug_assert(x11_pool_browser_window_class_pattern("chrome") == "[Cc]hrome|[Cc]hromium")
+  debug_assert(x11_pool_wait_startup_result(false, true, true, false, "firefox").is_none(), "ready browser window passes")
+  debug_assert(x11_pool_wait_startup_result(false, true, true, true, "firefox").is_none(), "ready window at deadline passes")
+  debug_assert(x11_pool_wait_startup_result(false, true, false, true, "firefox") == Some("isolated firefox did not open a visible window"), "alive without browser window fails closed on timeout")
+  debug_assert(x11_pool_wait_startup_result(false, false, false, false, "firefox") == Some("isolated firefox exited before becoming ready"), "early exit fails closed")
+  debug_assert(x11_pool_wait_startup_result(true, true, false, false, "firefox") == Some("pool browser launch cancelled"), "cancelled fails closed")
+
   // Tabs summary JSON includes browser_engine and browser_version.
   let tabs = x11_pool_tabs_json("Sign in", engine=Some("firefox"), version=Some("136.0.1"))
   let doc = match base_codec::json_parse(tabs) { Ok(j) => j; Err(e) => panic(e) }
