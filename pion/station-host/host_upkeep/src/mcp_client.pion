@@ -184,8 +184,8 @@ fn Stdio::list_page(self : Stdio, w : World, cursor : Option[String], now : Int6
 // One line of the server's: a reply to what was asked, or its tools changed. Some(why) once it must end.
 fn Stdio::heard(self : Stdio, w : World, line : String, told : Channel[McpTold], now : Int64, stop : host_runtime::CancelToken) -> Option[String] {
   let msg = match base_codec::json_parse(line) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return None }
-  if station_common::json_str_field(msg, "method") == Some("notifications/tools/list_changed") {
-    if self.ready && self.listing_id == 0 { self.listing.clear(); if !self.list_page(w, None, now) { return Some(self.write_failed(w, stop)) } }
+  if let Some(m) = station_common::json_str_field(msg, "method") {
+    if m == "notifications/tools/list_changed" && self.ready && self.listing_id == 0 { self.listing.clear(); if !self.list_page(w, None, now) { return Some(self.write_failed(w, stop)) } }
     return None
   }
   let id = match base_codec::json_get(msg, "id") { Some(Num(d, _)) if d == d.floor() => d.to_int(); _ => return None }
@@ -741,7 +741,7 @@ fn HttpMcp::request_with(self : HttpMcp, method : String, params : base_codec::J
     for ev in sse_events(a.body) {
       let (_, data) = ev
       let msg = match base_codec::json_parse(data) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => continue }
-      if station_common::json_str_field(msg, "method") == Some("notifications/tools/list_changed") { changed(); continue }
+      if let Some(m) = station_common::json_str_field(msg, "method") { if m == "notifications/tools/list_changed" { changed() }; continue }
       match base_codec::json_get(msg, "id") { Some(Num(d, _)) if d == id.to_double() => found = Some(msg); _ => () }
     }
     match found { Some(m) => Some(m); None => return Err("no JSON-RPC response for id " + id.to_string() + " in SSE stream") }

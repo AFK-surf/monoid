@@ -1,0 +1,130 @@
+import "base_codec"
+import "host_runtime"
+import "pieces"
+import "proc"
+import "station_sys"
+
+test "mcp stdio: server requests sharing a pending client id do not resolve tools or calls" (w : World) {
+  let argv : Array[String] = if station_sys::os_name() == "win32" { ["cmd", "/c", "exit 0"] } else { ["/bin/sh", "-c", "exit 0"] }
+  let child = match proc::child_spawn(w, argv, proc::spawn_options()) {
+    Ok(c) => c
+    Err(e) => panic("child_spawn failed: " + e.to_string())
+  }
+  let pid = proc::child_pid(child)
+  let _ = proc::child_wait(w, child)
+  let reply : host_runtime::WaitChan[McpCallReply] = host_runtime::WaitChan::new(2)
+  let told : Channel[McpTold] = Channel::new(2)
+  let pending : Map[Int, Waiting] = Map::new()
+  pending.set(2, Waiting::Outer(reply, 900000L))
+  pending.set(3, Waiting::Inner("tools"))
+  let s = Stdio::{
+    name: "srv",
+    gen: 1,
+    child,
+    pid,
+    next: 4,
+    pending,
+    out: pieces::Pieces::new(),
+    err: Bytes::new(0),
+    listing: [],
+    listing_id: 3,
+    pages: 1,
+    ready: false,
+    reaped: true,
+    deadline: 10000L,
+  }
+  let stop = host_runtime::CancelToken::new()
+
+  let r_ping = s.heard(w, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}", told, 1000L, stop)
+  let pending_call_after_ping = s.pending.contains(2)
+  let reply_after_ping = reply.try_recv()
+  let r_call = s.heard(w, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"real-stdio\"}]}}", told, 1001L, stop)
+  let reply_after_real = reply.try_recv()
+
+  let r_roots = s.heard(w, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"roots/list\"}", told, 1002L, stop)
+  let pending_tools_after_roots = s.pending.contains(3)
+  let told_after_roots = told.try_recv()
+  let r_tools = s.heard(w, "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"tools\":[{\"name\":\"echo\",\"description\":\"E\"}]}}", told, 1003L, stop)
+  let told_after_real = told.try_recv()
+  proc::child_close(w, child)
+
+  at_must(r_ping.is_none(), "stdio ping request returns None")
+  at_must(pending_call_after_ping, "stdio ping request keeps pending call id 2")
+  at_must(reply_after_ping.is_err(), "stdio ping request does not resolve call waiter")
+  at_must(r_call.is_none(), "stdio real call reply returns None")
+  match reply_after_real {
+    Ok(Some(res)) => at_must(res.ok && res.body.contains("real-stdio"), "stdio real call reply delivered: " + res.body)
+    _ => panic("expected stdio real call reply")
+  }
+
+  at_must(r_roots.is_none(), "stdio roots/list request returns None")
+  at_must(pending_tools_after_roots, "stdio roots/list keeps pending tools/list id 3")
+  at_must(told_after_roots.is_err(), "stdio roots/list does not emit Ready")
+  at_must(r_tools.is_none(), "stdio real tools/list reply returns None")
+  match told_after_real {
+    Ok(Some(McpTold::Ready(n, g, raw, trunc))) => at_must(n == "srv" && g == 1 && raw.contains("echo") && !trunc, "stdio real tools delivered: " + raw)
+    _ => panic("expected stdio McpTold::Ready with real tools")
+  }
+}
+
+test "mcp http sse: server requests sharing the client id do not overwrite or satisfy the response" {
+  let client = HttpMcp::new("http-srv", "{\"type\":\"http\",\"url\":\"http://127.0.0.1:1/mcp\"}")
+  let changed = AtomicInt::new(0)
+  let on_changed = fn() -> Unit { let _ = changed.fetch_add(1) }
+
+  // 1. Real response followed by a server-initiated request with the same id keeps the real response.
+  let sse_after = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tag\":\"real-http\"}}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n\n"
+  let send_after = fn(_m : String, _b : String, _t : Int64, _sid : Option[(String, Int64)]) -> Result[HttpAnswer, String] {
+    Ok(HttpAnswer::{ status: 200, head: "content-type: text/event-stream", body: sse_after, sent_sid: "", sent_gen: 0L })
+  }
+  match client.request_with("tools/call", base_codec::json_obj([]), MCP_CALL_MS, send_after, on_changed, false) {
+    Ok(Some(v)) => at_must(base_codec::json_stringify(v).contains("real-http"), "real HTTP SSE reply preserved: " + base_codec::json_stringify(v))
+    Ok(None) => panic("server request overwrote real HTTP SSE reply with None")
+    Err(e) => panic("unexpected error: " + e)
+  }
+
+  // 2. Server request before real response plus tools/list_changed notification delivers the real response and fires callback.
+  let sse_before = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"roots/list\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tag\":\"after-req\"}}\n\n"
+  let send_before = fn(_m : String, _b : String, _t : Int64, _sid : Option[(String, Int64)]) -> Result[HttpAnswer, String] {
+    Ok(HttpAnswer::{ status: 200, head: "content-type: text/event-stream", body: sse_before, sent_sid: "", sent_gen: 0L })
+  }
+  match client.request_with("tools/call", base_codec::json_obj([]), MCP_CALL_MS, send_before, on_changed, false) {
+    Ok(Some(v)) => at_must(base_codec::json_stringify(v).contains("after-req"), "HTTP SSE reply after request delivered: " + base_codec::json_stringify(v))
+    Ok(None) => panic("expected real HTTP SSE reply after server request")
+    Err(e) => panic("unexpected error: " + e)
+  }
+  at_must(changed.load() == 1, "notifications/tools/list_changed fired once")
+
+  // 3. Stream containing only a server request with the same id must fail as missing response.
+  let sse_only_req = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n\n"
+  let send_only_req = fn(_m : String, _b : String, _t : Int64, _sid : Option[(String, Int64)]) -> Result[HttpAnswer, String] {
+    Ok(HttpAnswer::{ status: 200, head: "content-type: text/event-stream", body: sse_only_req, sent_sid: "", sent_gen: 0L })
+  }
+  match client.request_with("tools/call", base_codec::json_obj([]), MCP_CALL_MS, send_only_req, on_changed, false) {
+    Err(e) => at_must(e.contains("no JSON-RPC response"), "missing response error: " + e)
+    Ok(_) => panic("server request alone must not satisfy HTTP SSE response")
+  }
+}
+
+test "mcp legacy sse: server requests sharing a pending client id do not consume the waiter" {
+  let client = SseMcp::new("sse-srv", "http://127.0.0.1:8080/sse", [], host_runtime::CancelToken::new())
+  let ep_tx : Channel[Result[String, String]] = Channel::new(1)
+  let flag = SseEndpointFlag::{ seen: false }
+  let ch : Channel[(Bool, Bool, String)] = Channel::new(2)
+  let changed = AtomicInt::new(0)
+  let on_changed = fn() -> Unit { let _ = changed.fetch_add(1) }
+  client.pending.with_lock(fn(pm) { pm.set(5, ch) })
+
+  at_must(client.handle_event("message", "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}", ep_tx, flag, on_changed).is_none(), "legacy SSE ping returns None")
+  at_must(ch.try_recv().is_err(), "legacy SSE ping does not resolve pending id 5")
+  at_must(client.pending.with_lock(fn(pm) { pm.contains(5) }), "legacy SSE pending id 5 stays registered")
+
+  at_must(client.handle_event("message", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}", ep_tx, flag, on_changed).is_none(), "tools/list_changed returns None")
+  at_must(changed.load() == 1, "legacy SSE tools/list_changed fired once")
+
+  at_must(client.handle_event("message", "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"ok\":true}}", ep_tx, flag, on_changed).is_none(), "legacy SSE real reply returns None")
+  match ch.try_recv() {
+    Ok(Some((ok, has_res, body))) => at_must(ok && has_res && body == "{\"ok\":true}", "legacy SSE real reply delivered: " + body)
+    _ => panic("expected legacy SSE real reply for id 5")
+  }
+}
