@@ -5,6 +5,7 @@
 // that is another now (`rejoin`: another tab's worker took it over, or the page came back from the back/forward cache)
 // is handed the accounts still waiting again. A frozen page ends its worker but keeps the handover until it returns.
 import { HANDOVER, Handover } from "./handover.ts";
+import { bootFailed } from "./boot.ts";
 
 /** What of a Worker this keeps to. */
 export interface WorkerLike {
@@ -16,6 +17,7 @@ export class CoreWorker<W extends WorkerLike> {
   #current: W | null = null;
   #make: (() => W) | null = null;
   #suspended = false;
+  #loadFailed = false;
   #handover = new Handover();
   #readyResolve: (() => void) | null = null;
   #isReady = false;
@@ -45,7 +47,7 @@ export class CoreWorker<W extends WorkerLike> {
 
   /** Start once while the page can run and hand the worker the accounts. */
   start(make: () => W): W | null {
-    if (this.#current || this.#suspended) return null;
+    if (this.#current || this.#suspended || this.#loadFailed) return null;
     const w = make();
     this.#make = make;
     this.#current = w;
@@ -103,7 +105,14 @@ export class CoreWorker<W extends WorkerLike> {
       this.#handover.answered(d.error !== undefined);
       return true;
     }
-    if (d.fatal !== undefined) this.ended(from);
+    if (d.fatal !== undefined) {
+      this.ended(from);
+      if (d.fatal === "core-wasm") {
+        this.#loadFailed = true;
+        bootFailed();
+        return true;
+      }
+    }
     if (d.rejoin === true && from === this.#current) {
       this.#markLiveReady();
       this.#resolveReady();

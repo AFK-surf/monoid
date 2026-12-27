@@ -92,6 +92,8 @@ test("core.wasm and the app's bridge .mjs files serve precompressed Brotli copie
   const cases: [string, string, Uint8Array][] = [
     ["/mbui/host_webgpu.js?b=abc", "text/javascript", new TextEncoder().encode("export const webgpu = 1;")],
     ["/mbui/core.wasm?b=abc", "application/wasm", Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)],
+    ["/mbui/core.hot.wasm?b=abc&h=" + "1".repeat(64), "application/wasm", Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)],
+    ["/mbui/core.cold.wasm?b=abc&h=" + "2".repeat(64), "application/wasm", Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)],
     ["/mbui/stillfail_web.mjs?b=abc", "text/javascript", new TextEncoder().encode("export function bootStillfail() {}")],
     ["/mbui/pion_wasm_rt.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const rt = 1;")],
     ["/mbui/pion_wasm_rt_web.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const webRt = 1;")],

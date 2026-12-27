@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,6 +66,26 @@ test("the package records the exact uncompressed size of each boot Wasm", async 
     ["app.js", 51], ["assets/core.wasm", 800], ["other.wasm", 42],
   ] as const) writeFileSync(join(dir, name), Buffer.alloc(size));
   assert.deepEqual(appPackage(dir)?.wasmSizes, { "stillfail_web.wasm": 513, "core.wasm": 1216 });
+});
+
+test("a split core requires both parts and the fallback, and each has its own digest and size", async t => {
+  const { appPackage } = await import("../web/build-assets.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-split-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["core.cold.wasm", "core.hot.wasm"]) {
+    writeFileSync(join(dir, name), name);
+    assert.throws(() => appPackage(dir), /both parts and the original/);
+  }
+  writeFileSync(join(dir, "core.wasm"), "core.wasm");
+  const app = appPackage(dir)!;
+  for (const name of ["core.wasm", "core.hot.wasm", "core.cold.wasm"]) {
+    assert.equal(app.wasmHashes[name], createHash("sha256").update(name).digest("hex"));
+    assert.equal(app.wasmSizes[name], name.length);
+  }
+  writeFileSync(join(dir, "core.cold.wasm"), "next");
+  assert.notEqual(appPackage(dir)?.version, app.version);
+  writeFileSync(join(dir, "core.hot.wasm"), "");
+  assert.throws(() => appPackage(dir), /both parts and the original/);
 });
 
 test("buildJson emits appVersion alongside version, build, revision and wasmHashes when app is present", async () => {

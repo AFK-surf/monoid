@@ -5,6 +5,7 @@
 import { BUILT_AT } from "./built.ts";
 import { workerPage } from "./worker-page.ts";
 import { pageLife } from "../app/page-life.ts";
+import { bootFailed } from "../app/boot.ts";
 import { BETA } from "../channel.ts";
 import { applyDelta, type DeltaOp } from "./delta.ts";
 import { t } from "../i18n.ts";
@@ -888,6 +889,13 @@ export class CoreClient {
       return;
     }
     if (message.fatal !== undefined) {
+      if (message.fatal === "core-wasm") {
+        this.close();
+        bootFailed();
+        // These pages use index.html's full-screen splash, without app.html's #boot rules.
+        document.getElementById("boot")?.classList.add("splash");
+        return;
+      }
       this.#restart(message.fatal);
       return;
     }

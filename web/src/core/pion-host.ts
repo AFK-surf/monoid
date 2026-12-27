@@ -2,6 +2,7 @@
 // messages stay in worker.ts. Nothing in this adapter is shared by two owners.
 import { checkShutdown } from "./pion-directory.ts";
 import { pionCapabilities } from "./pion-capabilities.ts";
+import { instantiateSplitCore } from "./core-split.ts";
 
 type PionRuntime = {
   imports: {
@@ -45,6 +46,7 @@ async function instantiatePionCore(
   host: (view: View, memory: PionMemory, storage?: PendingStorage) => WebAssembly.ModuleImports,
   jspi?: JSPI,
   storage?: PendingStorage,
+  loadCold?: () => Promise<WebAssembly.Module>,
 ) {
   const rt = createPionRuntime();
   const api = rt.imports.pion_rt;
@@ -172,7 +174,7 @@ async function instantiatePionCore(
     }
   }
   const missing = WebAssembly.Module.imports(module).filter(({ module, name, kind }) =>
-    module !== "pion_rt" || kind !== "function" || !Object.hasOwn(api, name) || typeof api[name] !== "function");
+    module === "pion_rt" ? kind !== "function" || !Object.hasOwn(api, name) || typeof api[name] !== "function" : !loadCold);
   if (missing.length) throw new Error(`Missing Pion core imports: ${missing.map(i => i.module + "." + i.name).join(", ")}`);
 
   // Validate the actual functions first. A Suspending wrapper is an object.
@@ -183,15 +185,17 @@ async function instantiatePionCore(
       api[name] = new jspi.Suspending(api[name] as Function);
     }
   }
-  const instance = await WebAssembly.instantiate(module, rt.imports);
+  const { instance, warm } = loadCold && jspi
+    ? await instantiateSplitCore(module, rt.imports, jspi, loadCold)
+    : { instance: await WebAssembly.instantiate(module, rt.imports), warm: undefined };
   const core = instance.exports as CoreExports;
   rt.bindExports(core);
   memory = core.memory;
 
-  return { core, mem, enqueueSend };
+  return { core, mem, enqueueSend, warm };
 }
 
-type JSPI = {
+export type JSPI = {
   Suspending: new (fn: Function) => WebAssembly.ImportValue;
   promising<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => Promise<R>;
 };
@@ -353,12 +357,12 @@ function insertSend(tasks: Task[], node: Send) {
 // entry at a storage or SQL import. Queue even timer and microtask wakes behind that suspended stack.
 // Any throw out of a live entry (a trap, or a host import's own Error unwinding the Wasm stack) leaves the instance
 // unusable: onTrap is told once, so the worker can give up the Web Lock rather than hold it with a dead core.
-export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: unknown) => void]) {
+export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: unknown) => void, loadCold?: () => Promise<WebAssembly.Module>]) {
   if (!hasPionJSPI()) throw new Error("Asynchronous Pion storage requires WebAssembly JSPI");
   const js = WebAssembly as unknown as JSPI;
   const storage = new PendingStorage();
-  const [module, createPionRuntime, emit, host, onTrap] = args;
-  const { core, mem, enqueueSend } = await instantiatePionCore(module, createPionRuntime, emit, host, js, storage);
+  const [module, createPionRuntime, emit, host, onTrap, loadCold] = args;
+  const { core, mem, enqueueSend, warm } = await instantiatePionCore(module, createPionRuntime, emit, host, js, storage, loadCold);
   const start = js.promising(core.pion_core_runtime_start);
   const send = js.promising(core.pion_core_runtime_send);
   const wake = js.promising(core.pion_core_runtime_on_wake);
@@ -420,6 +424,7 @@ export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: un
     return task.promise;
   }
   return {
+    warm,
     isTrapped: () => trap !== undefined,
     start(dir: string, origin: string, beta: boolean) {
       if (trap) return Promise.reject(trap.error);

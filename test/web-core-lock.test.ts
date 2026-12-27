@@ -4,6 +4,8 @@ import { stripTypeScriptTypes } from "node:module";
 import test, { type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createRetryableLoader } from "../web/src/app/boot-fetch.ts";
+import { appFile, coreWasmName } from "../web/src/core/wasm-assets.ts";
+import { CoreDownloadError, CoreWasmError } from "../web/src/core/core-split.ts";
 
 // Run the worker in a separate realm per tab. Supply its imports and Vite's build flags here.
 const source = (name: string) => readFileSync(new URL(`../web/src/core/${name}.ts`, import.meta.url), "utf8");
@@ -39,7 +41,7 @@ function origin(t: TestContext) {
     const start = Promise.withResolvers<void>(), lifetime = Promise.withResolvers<void>();
     const tab = Promise.withResolvers<void>(), disconnected: number[] = [];
     const tabWatches = new Map<string, PromiseWithResolvers<void>[]>();
-    let connectCalls = 0, stopCalls = 0, scopeClosed = false;
+    let connectCalls = 0, stopCalls = 0, warmCalls = 0, scopeClosed = false;
     let stopGate: PromiseWithResolvers<void> | null = null;
     let grant!: () => void, grantTab!: () => void, emit!: (client: number, message: unknown) => void;
     const channels = new Map<string, Channel>();
@@ -61,12 +63,14 @@ function origin(t: TestContext) {
       close() { this.closed = true; }
     }
     const scope = {
+      appFile, coreWasmName, CoreDownloadError, CoreWasmError, hasPionJSPI: () => true,
       BUILT_AT: 1, CORE_LOCK: coreLock, createRetryableLoader, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, Error, setTimeout, clearTimeout, queueMicrotask, WebAssembly,
       addEventListener() {}, close() { scopeClosed = true; }, onmessage: (_event: { data: unknown }) => {},
       postMessage(message: unknown) { page.push(structuredClone(message)); },
       startPionWeb({ emit: send }: { emit: typeof emit }) {
         emit = send;
         return start.promise.then(() => ({
+          warm: () => warmCalls++,
           connect: () => ++connectCalls, receive: (_client: number, message: unknown) => received.push(message),
           disconnect: (client: number) => disconnected.push(client),
           stop: async () => {
@@ -138,6 +142,7 @@ function origin(t: TestContext) {
     };
     return {
       id, sent, page, received, send, grant: () => grant(), ready: start.resolve, failStart: start.reject, disconnected, closedPostErrors,
+      get warmCalls() { return warmCalls; },
       get connectCalls() { return connectCalls; }, get stopCalls() { return stopCalls; }, get scopeClosed() { return scopeClosed; },
       grantTab, failTab: () => tab.reject(new Error("tab lock denied")), exit: tab.resolve,
       rejectWatch: (remoteId: string, error: Error, index = 0) => {
@@ -267,12 +272,16 @@ test("hellos before the grant and a late hello keep one slow core and preserve m
   assert.deepEqual(b.sent.slice(before), [{ from: "b", to: "a", up: "first" }, { from: "b", to: "a", up: "second" }]);
   c.send(a.sent.at(-1));
   const sent = [a.sent.slice(), b.sent.slice(), c.sent.slice()];
+  a.post({ warmCore: true });
+  b.post({ warmCore: true });
+  assert.deepEqual([a.warmCalls, b.warmCalls], [1, 0]);
   await tick();
   assert.deepEqual([a.sent, b.sent, c.sent], sent);
   b.grant();
   b.ready();
   await settled();
   c.send(b.sent.at(-1));
+  assert.equal(b.warmCalls, 1, "the newly promoted worker must also fill its table");
   assert.deepEqual(b.page, [{ coreReady: true }, { coreHolder: "b" }, { rejoin: true }]);
   assert.deepEqual(c.page, [{ coreReady: true }, { rejoin: true }]);
   assert.deepEqual(c.sent.at(-1), { from: "c", to: "b", up: { join: true } });
@@ -768,6 +777,21 @@ test("a failed core start reports fatal once without a duplicate fault from lost
   ]);
   assert.equal(a.scopeClosed, true);
 });
+
+for (const [error, fatal] of [
+  [new CoreDownloadError("offline"), "core failed to start: Error: offline"],
+  [new CoreWasmError("bad module"), "core-wasm"],
+] as const) {
+  test(`a failed core part reports ${fatal} to the page`, async t => {
+    const a = origin(t).open("a");
+    a.grant();
+    await settled();
+    a.failStart(error);
+    await settled();
+    assert.deepEqual(a.page, [{ coreHolder: "a" }, { fatal }]);
+    assert.equal(a.scopeClosed, true);
+  });
+}
 
 test("a retired worker ignores a same-tick core lock error instead of posting fault", async (t) => {
   const { open } = origin(t);

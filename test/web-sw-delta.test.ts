@@ -442,6 +442,33 @@ test("sw.js broadcasts delta progress, aborts on 15s body stall to fail open, an
   assert.equal(deltaAborted, true, "aborting page request must abort in-flight delta fetch");
 });
 
+test("sw.js verifies each core part on cache write and never requests a monolithic delta for it", async () => {
+  const before = Uint8Array.of(1), next = Uint8Array.of(2);
+  for (const name of ["core.hot.wasm", "core.cold.wasm"]) {
+    const path = "/mbui/" + name;
+    const url = "https://app.example" + path;
+    const response = (bytes: Uint8Array) => makeBasicResponse(bytes, { headers: { "content-type": "application/wasm" } });
+    const requests: string[] = [];
+    const sw = makeSwEnv({
+      initialCache: new Map([[url + "?b=v1&h=" + sha256(before), response(before)]]),
+      fetchImpl: async input => {
+        requests.push(new URL(typeof input === "string" ? input : input.url).pathname);
+        return response(requests.length === 1 ? before : next);
+      },
+    });
+    const key = url + "?b=v2&h=" + sha256(next);
+    await sw.dispatchFetch(new Request(key));
+    assert.equal(sw.store.get("stillfail-assets-v1")?.has(key), false);
+    await sw.dispatchFetch(new Request(key));
+    assert.equal(sw.store.get("stillfail-assets-v1")?.has(key), true);
+    await sw.dispatchFetch(new Request(key));
+    assert.deepEqual(requests, [path, path]);
+    await sw.dispatchFetch(new Request(key, { cache: "reload" }));
+    await sw.dispatchFetch(new Request(key));
+    assert.deepEqual(requests, [path, path, path], "a manual retry bypasses the hit and replaces it at the same URL");
+  }
+});
+
 test("sw.js refuses to cache full WASM with mismatched SHA-256 and retains 2 WASM versions across slow-tab stillfailBuild", async () => {
   const goodBytes = makePseudoWasm(50, 16 * 1024);
   const badBytes = makePseudoWasm(51, 16 * 1024);

@@ -539,6 +539,7 @@ const ASSET_CACHE_PREFIX = "stillfail-assets-";
 const ASSET_CACHE = "stillfail-assets-v1";
 const VITE_ASSET = /^(\/assets\/[\w.-]+)-[\w-]{8}(\.(?:m?js|css|wasm|woff2?|ttf|png|svg|webp))$/;
 const WASM_DELTA_PATHS = new Set(["/mbui/stillfail_web.wasm", "/mbui/core.wasm"]);
+const SPLIT_CORE_PATHS = new Set(["/mbui/core.hot.wasm", "/mbui/core.cold.wasm"]);
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const PROGRESS_CHANNEL = "stillfail-boot-progress";
 const PROGRESS_MIN_BYTES = 32 * 1024;
@@ -908,7 +909,7 @@ function makeWasmResponse(bytes) {
 }
 
 async function verifyWasmForCache(response, url) {
-  if (!WASM_DELTA_PATHS.has(url.pathname)) return true;
+  if (!WASM_DELTA_PATHS.has(url.pathname) && !SPLIT_CORE_PATHS.has(url.pathname)) return true;
   const expected = url.searchParams.get("h");
   if (typeof expected !== "string" || !SHA256_HEX.test(expected)) return true;
   if (typeof crypto === "undefined" || !crypto.subtle) return true;
@@ -1084,7 +1085,7 @@ async function tryWasmDelta(event, cache, url, key) {
 
 async function assetAnswer(event, url) {
   const key = assetCacheKey(url);
-  const isRetry = url.searchParams.has("r");
+  const isRetry = url.searchParams.has("r") || (SPLIT_CORE_PATHS.has(url.pathname) && event.request.cache === "reload");
   let cache = null;
   try {
     if (typeof caches !== "undefined") {

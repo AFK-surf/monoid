@@ -1711,6 +1711,22 @@ test("CoreWorker resolves on current-worker readiness, rejoin or stop and preser
   await stopped;
 });
 
+test("a current core package failure offers Reload once and does not restart the worker", async t => {
+  const page = await bootOverlay(t);
+  page.bootWaits();
+  const core = new CoreWorker<{ postMessage(data: unknown): void; terminate(): void }>();
+  const make = () => ({ postMessage() {}, terminate() {} });
+  const worker = core.start(make)!;
+  assert.equal(core.heard({ fatal: "core-wasm" }, make()), true);
+  assert.equal(page.root.querySelector(".again"), null);
+  assert.equal(core.heard({ fatal: "core-wasm" }, worker), true);
+  await core.ready;
+  assert.equal(core.current, null);
+  assert.equal(core.start(make), null);
+  assert.equal(page.root.querySelector(".again")?.textContent, "Reload");
+  assert.doesNotMatch(page.root.querySelector(".said")!.textContent, /core-wasm|Error|digest/);
+});
+
 test("CoreWorker releases its readiness wait when a worker fails before ready", async () => {
   const core = new CoreWorker<{ postMessage(data: unknown): void; terminate(): void }>();
   const make = () => ({ postMessage() {}, terminate() {} });
@@ -2124,7 +2140,7 @@ test("WASM SHA-256 hashes flow from appFile/preloadApp into app.js wasmUrl and c
   assert.ok(opts.pdfWorkerUrl.href.endsWith("/pdf_worker.mjs?b=ver42"), opts.pdfWorkerUrl.href);
 
   // core.ts posts warmUrls alongside stillfailBuild to seed first-visit Cache Storage
-  assert.match(CORE_TS, /warmUrls:\s*\[appFile\("stillfail_web\.wasm"\),\s*appFile\("core\.wasm"\)\]/);
+  assert.match(CORE_TS, /warmUrls:\s*\[appFile\("stillfail_web\.wasm"\),\s*appFile\(bootCore\(\)\)\]/);
 
   // First-visit SW registration when controller and reg.active are initially null waits for serviceWorker.ready
   const swStart = CORE_TS.indexOf("void navigator.serviceWorker?.register");
@@ -2134,6 +2150,7 @@ test("WASM SHA-256 hashes flow from appFile/preloadApp into app.js wasmUrl and c
   const ready = Promise.withResolvers<{ active: { postMessage: (m: unknown) => void } }>();
   vm.runInNewContext(stripTypeScriptTypes(CORE_TS.slice(swStart, swEnd)), {
     appVersion: () => "ver42",
+    bootCore: () => "core.wasm",
     appFile: (n: string) => `/mbui/${n}?b=ver42`,
     navigator: {
       serviceWorker: {
