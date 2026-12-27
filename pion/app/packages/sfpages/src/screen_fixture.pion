@@ -38,8 +38,8 @@ import "utf16"
 //   screen-deck, -shift, -pad (-dark)   the same, 全键盘 up: its keys; ⇧ locked (the marks over the digits shown) and ⌃
 //                                       held for the next key; its trackpad chosen
 //   screen-deck-mac (-dark)             全键盘 up driving a Mac (⌃ ⌥ ⌘, delete, return)
-//   screen-simulator, -center, -logs,   driving an iOS Simulator: its page, what debugs an app beside the picture; 控制中心
-//     -apps, -device (-dark)            open; its 日志 open; its 重启 App open; 设备 showing
+//   screen-simulator, -center, -debug,  driving an iOS Simulator: its page, what debugs an app beside the picture; 控制中心
+//     -more, -logs, -apps (-dark)       open; 调试 open; its 更多 open; its 日志 open; its 重启 App open
 //   screen-pages, -user-pages (-dark)   a tab of the station's browser as a browser shows it: an agent's (its address,
 //                                       ← → ⟳); a person's own (their tabs over it too)
 //   screen-user-tabs                    a person's own, the tabs' panel open (where the page is narrow)
@@ -197,12 +197,10 @@ pub fn open_screen_fixture(mode : String) -> Unit {
     }
     "screen-stats" => u.asked_panel.set("net")
     "screen-simulator-center" => u.asked_panel.set("center")
+    "screen-simulator-debug" => u.asked_panel.set("debug")
+    "screen-simulator-more" => u.asked_panel.set("more")
     "screen-simulator-logs" => u.asked_panel.set("logs")
     "screen-simulator-apps" => u.asked_panel.set("apps")
-    "screen-simulator-device" => {
-      u.logs.tab.set(1)
-      u.asked_panel.set("logs")
-    }
     _ => ()
   }
 }
@@ -380,7 +378,7 @@ pub fn screen_fixture_stream(params : codec::Json, on_value : (codec::Json, Opti
       screen_fix_mac_state.v = Some(st)
       on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
-    "screen-simulator" | "screen-simulator-center" | "screen-simulator-logs" | "screen-simulator-apps" | "screen-simulator-device" => {
+    "screen-simulator" | "screen-simulator-center" | "screen-simulator-debug" | "screen-simulator-more" | "screen-simulator-logs" | "screen-simulator-apps" => {
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
       let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Option::None, Option::None) {
         codec::Json::Object(m) => m.copy()
@@ -391,6 +389,7 @@ pub fn screen_fixture_stream(params : codec::Json, on_value : (codec::Json, Opti
       st.set("model", codec::Json::String(if asked == "sim:iphone" { "iPhone 17 Pro" } else { "iPhone Duo" }))
       st.set("kind", codec::Json::String("simulator"))
       st.set("debug", codec::Json::True)
+      st.set("install", codec::Json::String("installs"))
       st.set("poses", codec::Json::True)
       st.set("panels", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(466.0, Option::None)), ("height", codec::Json::Number(678.0, Option::None)), ("corners", codec::Json::Array([codec::Json::Number(0.022, Option::None), codec::Json::Number(0.1622, Option::None), codec::Json::Number(0.1622, Option::None), codec::Json::Number(0.022, Option::None)]))])), codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(1252.0, Option::None)), ("height", codec::Json::Number(1780.0, Option::None)), ("corners", codec::Json::Array([codec::Json::Number(0.1024, Option::None), codec::Json::Number(0.1024, Option::None), codec::Json::Number(0.1024, Option::None), codec::Json::Number(0.1024, Option::None)]))]))]))
       on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)

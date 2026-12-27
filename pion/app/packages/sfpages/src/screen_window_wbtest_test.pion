@@ -432,7 +432,7 @@ test "a device in two windows, one wide and one narrow: what is done with it bes
     let wid = window_rested(r)
     let (wide, narrow) = if first_wide { (0, wid) } else { (wid, 0) }
     rs_pane(r, true)
-    let row = tr("web-pages.screen.debug.openUrlGo")
+    let row = rs_word("darkMode")
     let beside = match window_at(r, wide, row) { Some(p) => p, None => panic("\{tag}: nothing beside the device in the wide one") }
     if window_at(r, narrow, row) is Some(_) { panic("\{tag}: beside the device in the narrow one") }
     let s = r.sess()
@@ -494,7 +494,7 @@ test "a device on two pages by touch, one wide and one narrow, whichever was mad
 }
 
 ///|
-test "how a device in two windows is set could not be read: why said in each window that shows App or 设备, in no other" {
+test "how a device in two windows is set could not be read: why said in each window that shows 调试, in no other" {
   aw_words()
   for wide in [true, false] {
     let r = window_rig()
@@ -512,48 +512,40 @@ test "how a device in two windows is set could not be read: why said in each win
 }
 
 ///|
-test "重启 App asked in the list of a device's apps in one window, a list of them open in another shut meanwhile, for something else or for one asked there before, answered since: it turns still where it was pressed, that alone; its own list shut, at what opened it" {
+test "a device in two windows, asked for something in one: the panel that was asked in shut, one open in the other there still, 重启 App turning in both till it is answered, what came of it said where it was asked" {
   aw_words()
-  let relaunch = tr("web-pages.screen.debug.relaunch")
-  for before in ["", "Demo", "Other"] {
-    let doing : signals::Signal[Option[codec::Json]] = signals::signal(None)
-    let r = window_rig(doing=doing)
+  let relaunch = rs_word("relaunch")
+  for at_first in [true, false] {
+    let ways = rs_ways()
+    let r = window_rig(doing=ways.told)
     simulator_live(r)
     window_twice(r)
     let wid = window_rested(r)
-    r.holds.v = ["screen.relaunch"]
-    r.answer.v = fn(name, _) { if name == "screen.apps" { Some(rs_apps()) } else { None } }
-    let asks = fn(at : Int, app : String) {
-      r.t.in_window(at, fn() { rs_tap(r, occ_row(r.t, app).0) })
-      doing.set(aw_doing("screen.relaunch", settings::obj([("station", settings::str("ws-1/st-1")), ("screen", settings::str("browser:tab-1")), ("app", settings::str("app." + app))])))
+    rs_kept(r, ways, ["screen.relaunch"])
+    let (here, there) = if at_first { (0, wid) } else { (wid, 0) }
+    let turning = fn() { collections::arr_map([here, there], fn(w) {
+      let n = signals::ref_new(0)
+      r.t.in_window(w, fn() { n.v = if collections::arr_all(rs_under(r, relaunch), fn(b) { b.disabled }) { occ_rings(r.t).length() } else { 0 } })
+      n.v
+    }) }
+    r.t.in_window(there, fn() {
+      debug_link_open(r.sess(), r.ui(), debug_at(.Unanchored))
       logs_rest(r)
-    }
-    r.t.in_window(0, fn() {
-      if before == "" { debug_apps_open(r.sess(), r.ui(), .Unanchored, uninstall=true) } else { r.tap_label(relaunch) }
-      logs_rest(r)
+      r.t.type_text("https://a")
     })
-    if before != "" {
-      asks(0, before)
-      rs_answer(r, doing, Ok(codec::Json::Null))
-    }
-    // (as from 控制中心: the tools' key starts the last one again once there is one)
-    r.t.in_window(wid, fn() {
-      debug_apps_open(r.sess(), r.ui(), .Unanchored)
-      logs_rest(r)
+    r.t.in_window(here, fn() {
+      rs_press(r, relaunch)
+      rs_press(r, "Other")
+      if !rs_panels(r).is_empty() { panic("asked in the first \{at_first}: the panels there still " + rs_panels(r).join("|")) }
     })
-    asks(wid, "Other")
-    let turns = fn(when : String, at : () -> (Double, Double, Double, Double)) {
-      r.t.in_window(wid, fn() { rs_one_ring(r, at(), "\{before} asked in the first window before, \{when}") })
-    }
-    let row = fn() { occ_row(r.t, "Other").0 }
-    turns("pressed", row)
-    r.t.in_window(0, fn() {
-      if r.t.all(.Button, label="Demo").length() != 1 { panic("no list in the first window") }
+    if turning() != [1, 1] { panic("asked in the first \{at_first}: \{turning()[0]} rings there, \{turning()[1]} in the other") }
+    rs_answer(r, ways, rs_yes())
+    let said = [window_said(r, here), window_said(r, there)]
+    if turning() != [0, 0] || said != [sf::t("web-pages.screen.debug.relaunched", args=[("name", "Other")]), ""] { panic("asked in the first \{at_first}, answered: \{turning()[0]} and \{turning()[1]} rings; said " + said.join("|")) }
+    r.t.in_window(there, fn() {
+      if rs_panels(r) != [rs_word("openUrl")] || r.t.get(.TextField, label="https://").value != "https://a" { panic("asked in the first \{at_first}: the panel of the other window gone, or what was typed in it") }
       shut(r)
     })
-    turns("its list there shut", row)
-    r.t.in_window(wid, fn() { shut(r) })
-    turns("its own list shut", fn() { r.t.get(.Button, label=relaunch).rect })
   }
 }
 

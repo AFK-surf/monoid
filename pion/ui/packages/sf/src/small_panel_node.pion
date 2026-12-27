@@ -42,14 +42,21 @@ pub fn ground_node(v : view::View) -> view::View {
 /// and its words go together to where they are laid out (button_reshape, as panel_button's). `busy`: while what it does
 /// is under way, a spinner where its words were (words_at_work_node), a press on it its own and doing nothing, no hand
 /// on it answered. `in_turn`: all it comes to say while it stands there, as button_node's: one width through them all.
-/// The node.
+/// Beside keys (bar_keys_lent: a head's `<`), as high as they are. The node.
 
 pub fn panel_button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : PanelTone, busy? : () -> Bool, in_turn? : () -> Array[String], loc~ : String = "") -> view::View {
   let tone = match tone { Some(x) => x, None => .Plainly }
   let rests = at_rest(busy)
+  let beside = parent.lent(bar_keys_lent)
 
   let made = headless::button(made_for=loc, parent, label, fn(_) { press() }, disabled?=busy, fn(v, _) {
-    style_node(v, fn() { if tone == .Filled { panel_button_filled() } else { panel_button_box() } }, loc="src/controls/small_panel_node.pion@ui")
+    style_node(v, fn() {
+      let box = if tone == .Filled { panel_button_filled() } else { panel_button_box() }
+      match beside {
+        Some(side) => box.then(ui::style(h=.Fixed(side)))
+        None => box
+      }
+    }, loc="src/controls/small_panel_node.pion@ui")
     v.focus_ring_theme(loc="src/controls/small_panel_node.pion@ui") |> ignore
     let hot = fn() { rests() && lit_node(v) }
     // (its hovered{bg=Hover}: the hover's ground where the hand is on it; Filled's own ground kept)

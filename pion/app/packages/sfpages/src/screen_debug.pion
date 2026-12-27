@@ -10,14 +10,14 @@ import "ui"
 import "utf16"
 import "view"
 
-// An app being debugged on an iOS Simulator: what its page is about is the device
-// and the app, not the link, so these are beside the picture and not in 控制中心: its device's buttons (Simulator.app's
-// shortcuts, as the station takes them: sim-input.ts), 截图, 重启 App (the apps installed on it), 日志 (the apps' log, asked
-// again every moment while it shows, the newest first) and 设备 (how it is set). What is done with it comes round what a
-// person debugging an app does over and over: put it on, look at it, read what it says, start it again. A wide page has
-// what the device has itself by the device (its buttons, its hinge, and its picture or a movie kept) and App, 日志 and 设备
-// beside that, what the last of them came to at their foot; a narrow one has the buttons under the picture, in reach,
-// and those in a panel. A device has what it says it has: an Android one (`android:`) has no panel, and a back button.
+// An app being debugged on an iOS Simulator: what its page is about is the device and the app, not the link, so these are
+// beside the picture and not in 控制中心: its device's buttons (Simulator.app's shortcuts, as the station takes them:
+// sim-input.ts), 截图, 录屏, 重启 App (the apps installed on it), and 调试 (screen_debug_node.pion): how it is set, the
+// apps' log (asked again every moment while it shows, the newest first), and what is asked of it now and then. What is
+// done with it comes round what a person debugging an app does over and over: put it on, look at it, read what it says,
+// start it again. A wide page has what the device has itself by the device (its buttons, its hinge, and its picture or a
+// movie kept) and 调试 beside that; a narrow one has the buttons under the picture, in reach, and 调试 a panel from one of
+// them. A device has what it says it has: an Android one (`android:`) has no 调试, and a back button.
 
 ///|
 /// How often an open 日志 asks for what came since.
@@ -47,14 +47,6 @@ import "view"
 // moved to 00_init_order.pion: debug_rail_gap
 
 ///|
-/// 日志's place among App, 日志 and 设备.
-// moved to 00_init_order.pion: debug_tab_logs
-
-///|
-/// 设备's place among them.
-// moved to 00_init_order.pion: debug_tab_device
-
-///|
 /// An iPhone Duo's picture narrower than this (width by height) is its cover's, 1398×2034, not its inner panel's, 2007×2853.
 // moved to 00_init_order.pion: duo_cover_shape
 
@@ -68,8 +60,8 @@ import "view"
 
 ///|
 /// What the page shows in the picture's place in `fill`: a simulator's with what debugs an app beside it (a wide page:
-/// what the device has itself by the device, App, 日志 and 设备 beside that) or under it (a narrow one: its buttons
-/// under the picture, in reach, and those in a panel), any other's the picture alone.
+/// what the device has itself by the device, 调试 beside that) or under it (a narrow one: its buttons under the picture,
+/// in reach, 调试 a panel from one of them), any other's the picture alone.
 fn screen_content_node(fill : view::View, pg : ScreenPage, pair? : () -> Bool) -> Unit {
   let pair = match pair { Some(v) => v, None => fn() { false } }
 
@@ -90,7 +82,7 @@ fn screen_content_node(fill : view::View, pg : ScreenPage, pair? : () -> Bool) -
     // (beside a chat, in its tab, as narrow whatever the window; in 远程's workbench, by its pane's width)
     sf::by_look_node(c, fn() { pg.sim_width(c) }, fn(w) {
       // Proposal C on mouse/keyboard wide panes (远程's workbench & standalone Viewer): pure full-bleed canvas with
-      // all device & quick-debug tools in the unified top bar and the right App / 日志 / 设备 drawer collapsed by
+      // all device & quick-debug tools in the unified top bar and the right 调试 drawer collapsed by
       // default; touch tablets (Sideways/Native, no top bar) keep device controls beside/under the device.
       let top_bar = !sf::soft_keyboard() && !(!pg.in_tab && sf::native_on())
       pg.by_device.set(!top_bar)
@@ -191,8 +183,8 @@ fn debug_by_device_node(f : view::View, pg : ScreenPage, size : () -> Option[(In
 
 ///|
 /// What the device has itself as round buttons in `parent`, their names when pressed or pointed at: a row under a
-/// device wider than tall, a column by one taller than wide; what debugs an app (its picture, 录屏, what is done with
-/// it put away or brought back) where it may be.
+/// device wider than tall, a column by one taller than wide; what debugs an app (its picture, 录屏, 调试 put away or
+/// brought back) where it may be.
 fn debug_row_node(parent : view::View, pg : ScreenPage, column : Bool) -> Unit {
   let s = pg.s
   let u = pg.u
@@ -208,9 +200,9 @@ fn debug_row_node(parent : view::View, pg : ScreenPage, column : Bool) -> Unit {
       k.row(.Is(!column), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
       screen_round_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
       let going = fn() { debug_recording(d) }
-      screen_round_node(k, pg, fn() { if going() { "stop" } else { "play" } }, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn(_) { debug_record_pressed(s, d) }, lit=going, busy=debug_doing(s, ["screen.recordStart", "screen.recordStop"]))
+      screen_round_node(k, pg, fn() { if going() { "stop" } else { "play" } }, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn(_) { debug_record(s, d, !going()) }, lit=going, busy=debug_doing(s, ["screen.recordStart", "screen.recordStop"]))
       |> ignore
-      // what is done with the device put away for it to have all the room, or brought back (全屏 has none of it)
+      // 调试 put away for the device to have all the room, or brought back (全屏 has none of it)
       k.show(at_once=true, fn() { !u.full.get() }, fn(p) {
         screen_round_node(p, pg, fn() { if d.shown.get() { "shrink" } else { "expand" } }, fn() { sf::t(if d.shown.get() { "web-pages.screen.debug.paneHide" } else { "web-pages.screen.debug.paneShow" }) }, fn(_) {
           d.shown_set = true
@@ -435,12 +427,12 @@ fn sim_device_shadow(u : ScreenUi) -> (Double, Double, Int64) {
 
 ///|
 /// A 32×32 round icon button inside a 36pt liquid glass pill (wide simulator top bar or narrow mouse bottom pill).
-/// `busy`, `disabled`: as screen_round_node's.
-fn sim_pill_icon_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, danger? : Bool, busy? : () -> Bool, disabled? : () -> Bool) -> view::View {
+/// `busy`: as screen_round_node's.
+fn sim_pill_icon_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, danger? : Bool, busy? : () -> Bool) -> view::View {
   let lit = match lit { Some(x) => x, None => fn() { false } }
   let danger = match danger { Some(x) => x, None => false }
 
-  sf::action_box_node(parent, label, on?=if busy is Some(_) { Option::None } else { Some(lit) }, busy?=busy, disabled?=disabled, press, fn(v) {
+  sf::action_box_node(parent, label, on?=if busy is Some(_) { Option::None } else { Some(lit) }, busy?=busy, press, fn(v) {
     sf::style_node(v, fn() { sim_pill_btn() }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
     v.ground(.By(fn() {
       if !lit() {
@@ -452,7 +444,6 @@ fn sim_pill_icon_node(parent : view::View, pg : ScreenPage, icon : () -> String,
       }
     }), loc="src/sfpages/screen_debug.pion@stillfail")
     |> ignore
-    key_held_node(v, disabled)
     sf::bar_pill_key_press_node(v, on=sf::at_rest(busy))
     let ink = fn() { if danger && lit() { sf::theme().p.red } else { ui::tree_theme().color(.Fg) } }
     let mark = sf::icon_node(v, "", round_bar_icon, .By(ink), name_now=icon, loc="src/sfpages/screen_debug.pion@stillfail")
@@ -524,10 +515,9 @@ fn sim_bar_tools_node(parent : view::View, pg : ScreenPage) -> Unit {
         k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
         sim_pill_icon_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
         let going = fn() { debug_recording(d) }
-        sim_pill_icon_node(k, pg, fn() { if going() { "stop" } else { "play" } }, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn(_) { debug_record_pressed(s, d) }, lit=going, danger=true, busy=debug_doing(s, ["screen.recordStart", "screen.recordStop"]))
+        sim_pill_icon_node(k, pg, fn() { if going() { "stop" } else { "play" } }, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn(_) { debug_record(s, d, !going()) }, lit=going, danger=true, busy=debug_doing(s, ["screen.recordStart", "screen.recordStop"]))
         |> ignore
-        let (turns, waits) = debug_restarting(s, d, .ToolKey)
-        sim_pill_icon_node(k, pg, fn() { "refresh" }, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(b) { debug_restart_pressed(s, u, .Node(b), .ToolKey) }, busy=turns, disabled=waits)
+        sim_pill_icon_node(k, pg, fn() { "refresh" }, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(b) { debug_restart_pressed(s, u, .Node(b)) }, busy=debug_doing(s, ["screen.relaunch"]))
         |> ignore
       }, loc="src/sfpages/screen_debug.pion@stillfail")
     }, loc="src/sfpages/screen_debug.pion@stillfail")
@@ -543,7 +533,7 @@ fn sim_bar_tools_node(parent : view::View, pg : ScreenPage) -> Unit {
 
 ///|
 /// 调试 drawer toggle button in the wide simulator top bar (32pt tall to match sibling bar controls):
-/// toggles the right-hand App / 日志 / 设备 pane. `corner`: when inside viewer_bar_node's right tools pill, follows its
+/// toggles the right-hand 调试 pane. `corner`: when inside viewer_bar_node's right tools pill, follows its
 /// concentric corner radius with no extra inactive ground.
 fn sim_debug_toggle_node(parent : view::View, pg : ScreenPage, corner? : view::Live[Double]) -> Unit {
   let d = pg.u.logs
@@ -586,8 +576,9 @@ let debug_keys_narrow : Double = 344.0
 ///|
 /// Under the picture on a narrow page, in `bar`: the device's buttons while it is driven, and what debugs an app for
 /// one who may: its picture, 重启 App (the app last started again, at one press: what is restarted over and over while
-/// debugging; another: App), and the panel of the rest. On a mouse pointer (narrow workbench or side panel), grouped
-/// cleanly inside a single liquid glass pill; on touch, full 40pt finger targets.
+/// debugging; another: 调试's), and 调试, the panel of the rest: turning while what was asked in it is on its way, lit while
+/// it is open or 录屏 is going. On a mouse pointer (narrow workbench or side panel), grouped cleanly inside a single
+/// liquid glass pill; on touch, full 40pt finger targets.
 fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
@@ -610,13 +601,8 @@ fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
         pill.show(at_once=true, fn() { settings::flag(s.state_now(), "debug") }, fn(k) {
           k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
           sim_pill_icon_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
-          let (turns, waits) = debug_restarting(s, d, .ToolKey)
-          sim_pill_icon_node(k, pg, fn() { "refresh" }, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(b) { debug_restart_pressed(s, u, .Node(b), .ToolKey) }, busy=turns, disabled=waits)
-          |> ignore
-          sim_pill_icon_node(k, pg, fn() { "file-text" }, fn() { sf::t("web-pages.screen.debug.logs") }, fn(b) {
-            debug_logs_open(s, u, .Node(b))
-          })
-          |> ignore
+          sim_pill_icon_node(k, pg, fn() { "refresh" }, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(b) { debug_restart_pressed(s, u, .Node(b)) }, busy=debug_doing(s, ["screen.relaunch"])) |> ignore
+          sim_pill_icon_node(k, pg, fn() { "bug" }, fn() { sf::t("web-pages.screen.debug.pane") }, fn(b) { debug_open(s, u, .Node(b)) }, lit=fn() { debug_recording(d) }, busy=debug_sent(s)) |> ignore
         }, loc="src/sfpages/screen_debug.pion@stillfail")
       }, loc="src/sfpages/screen_debug.pion@stillfail")
       |> ignore
@@ -630,13 +616,8 @@ fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
   bar.show(at_once=true, fn() { settings::flag(s.state_now(), "debug") }, fn(k) {
     k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
     screen_round_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
-    let (turns, waits) = debug_restarting(s, d, .ToolKey)
-    screen_round_node(k, pg, fn() { "refresh" }, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(b) { debug_restart_pressed(s, u, .Node(b), .ToolKey) }, busy=turns, disabled=waits)
-    |> ignore
-    screen_round_node(k, pg, fn() { "file-text" }, fn() { sf::t("web-pages.screen.debug.logs") }, fn(b) {
-      debug_logs_open(s, u, .Node(b))
-    })
-    |> ignore
+    screen_round_node(k, pg, fn() { "refresh" }, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(b) { debug_restart_pressed(s, u, .Node(b)) }, busy=debug_doing(s, ["screen.relaunch"])) |> ignore
+    screen_round_node(k, pg, fn() { "bug" }, fn() { sf::t("web-pages.screen.debug.pane") }, fn(b) { debug_open(s, u, .Node(b)) }, lit=fn() { debug_recording(d) }, busy=debug_sent(s)) |> ignore
   }, loc="src/sfpages/screen_debug.pion@stillfail")
 }
 
@@ -847,58 +828,53 @@ fn panel_corners(panels : Option[codec::Json], w : Double, h : Double) -> (Doubl
 }
 
 ///|
-/// 重启 App at `by` pressed (`from`): the app it is for started again (next_app), or the list of them beside it.
-fn debug_restart_pressed(s : ScreenSess, u : ScreenUi, from : sf::Anchor, by : RestartFrom) -> Unit {
-  match signals::untracked(fn() { u.logs.next_app() }) {
-    Some((id, name)) => debug_relaunch(s, u.logs, id, name, by)
-    None => debug_apps_open(s, u, from, by=by)
+/// 重启 App among the tools pressed, at `from`: the app last started again here started again, or, with none, the apps on
+/// the device to choose from beside it.
+fn debug_restart_pressed(s : ScreenSess, u : ScreenUi, from : sf::Anchor) -> Unit {
+  match u.logs.last_app.untracked() {
+    Some(app) => debug_relaunch(s, u.logs, app)
+    None => debug_restart_open(s, u, debug_at(from))
   }
 }
 
 ///|
-/// One of a few that ask the device the same, one at a time: whether it turns (`doing`, one of them on its way, asked
-/// `here`), and whether it only waits for the one that does.
-fn debug_turns(doing : () -> Bool, here : () -> Bool) -> (() -> Bool, () -> Bool) {
-  (fn() { doing() && here() }, fn() { doing() && !here() })
-}
-
-///|
-/// 重启 App at `at` with a restart under way: debug_turns'; `keyless`: on a page whose tools have none.
-fn debug_restarting(s : ScreenSess, d : DebugLogs, at : RestartFrom, keyless? : () -> Bool) -> (() -> Bool, () -> Bool) {
-  debug_turns(debug_doing(s, ["screen.relaunch"]), debug_restart_here(s, d, at, keyless?=keyless))
-}
-
-///|
-/// Whether a restart under way is shown at `at` (DebugLogs::restart_is_at): one of another app than the last started
-/// again here is one asked elsewhere.
-fn debug_restart_here(s : ScreenSess, d : DebugLogs, at : RestartFrom, keyless? : () -> Bool) -> () -> Bool {
-  fn() {
-    let ours = match d.last_app.get() {
-      Some((id, _)) => debug_doing(s, ["screen.relaunch"], app=id)()
-      None => false
-    }
-    d.restart_is_at(at, ours, match keyless { Some(f) => f(), None => false })
-  }
-}
-
-///|
-/// `id` started again, asked at `by`, said when it was.
-fn debug_relaunch(s : ScreenSess, d : DebugLogs, id : String, name : String, by : RestartFrom) -> Unit {
+/// `app` started again, the one the next 重启 App is for. One the device would not start may not be on it any more: its
+/// apps asked for again.
+fn debug_relaunch(s : ScreenSess, d : DebugLogs, app : DebugApp) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  d.restart_asked(id, name, by)
-  let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("app", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })
-  let my_gen = d.device_gen
-  debug_ask(s, "screen.relaunch", codec::Json::Object(params), fn(r) {
-    // (App's row for another app closes under it where it is gone: what is below goes up to its place)
-    view::transition(fn() { d.restart_answered(id, r is Ok(_)) })
-    if my_gen != d.device_gen {
-      return
-    }
-    d.tell("screen.relaunch", match r {
-      Ok(_) => sf::t("web-pages.screen.debug.relaunched", args=[("name", name)])
-      Err(e) => settings::text(Some(e), "message")
+  d.last_app.set(Some(app))
+  debug_act(s, d, "screen.relaunch", [("app", codec::Json::String(app.id))], sf::t("web-pages.screen.debug.relaunched", args=[("name", app.name)]), took=fn(ok) { if !ok { debug_apps_ask(s, d) } })
+}
+
+///|
+/// `app` taken off the device: none of its apps as that is done, and those it has asked for again, whatever came of it.
+fn debug_uninstall(s : ScreenSess, d : DebugLogs, app : DebugApp) -> Unit {
+  debug_act(s, d, "screen.uninstall", [("app", codec::Json::String(app.id))], sf::t("web-pages.screen.debug.uninstalled", args=[("name", app.name)]), took=fn(ok) {
+    if ok { d.has_apps(collections::arr_filter(d.apps.untracked().unwrap_or([]), fn(a) { a.id != app.id })) }
+    debug_apps_ask(s, d)
+  })
+}
+
+///|
+/// The device asked for the apps on it (`screen.apps`): the last ask's answer is what it has, whatever comes of one
+/// before it after that. Refused, those known stay.
+fn debug_apps_ask(s : ScreenSess, d : DebugLogs) -> Unit {
+  if !s.is_active_principal() {
+    return
+  }
+  d.apps_asks += 1
+  let at = d.apps_asks
+  d.apps_failed.set("")
+  debug_ask(s, "screen.apps", debug_params(s, []), fn(r) {
+    if at != d.apps_asks { return }
+    // (as many rows in the place of a line: the list goes to its height)
+    view::transition(fn() {
+      match r {
+        Ok(v) => d.has_apps(collections::arr_map(settings::items(Some(v), "apps"), fn(a) { DebugApp::{ id: settings::text(Some(a), "id"), name: settings::text(Some(a), "name"), running: settings::flag(Some(a), "running") } }))
+        Err(e) => d.apps_failed.set(settings::text(Some(e), "message"))
+      }
     })
   })
 }
@@ -964,27 +940,24 @@ struct DebugLine {
 }
 
 ///|
-/// Where 重启 App is pressed: among the tools, at its row in App, in the list of the device's apps.
+/// An app on the device, as `screen.apps` says it.
 #derive(Eq)
-enum RestartFrom {
-  ToolKey
-  AppRow
-  AppsList
+struct DebugApp {
+  id : String
+  name : String
+  running : Bool
 }
 
 ///|
-/// What debugs an app holds, the pane beside the device's and the 日志 panel's alike: what the panel's nodes read of it
-/// told as it changes (a signal each). `failed`: why the log could not be read. `settings`: how the device is set, as
-/// it last answered, whether 录屏 is going with it; `sets`: the asks of it or to set it on their way, `sets_doubt` where
-/// the device is to be asked again after them (debug_set_ask); `settings_at`: the windows App or 设备 shows it in now,
-/// one for each. `last_app`: the app last started again here, its id and name (next_app). `restart_at`: where that was
-/// asked (restart_is_at), of the `restarts` asked here, `restarting` of them not answered yet; `app_rows`: how many
-/// App's are there now, each with its row of it. `apps_asks`: how often the device was asked here for its apps; `gone`:
-/// the apps taken off it here and not known to be there since, each with how often it had been asked by that press and
-/// by its answer. `place_asked`, `face_asked`: which of what asks the device's place here, and of what asks its face or
-/// finger, was pressed last, "" once that is answered, with how many were by then. `tidy_bar`: whether its status bar
-/// is tidy, None where that is not known. `said`: what is to be said of what was done (tell); `pages`: the windows with
-/// a page of the device, one for each page.
+/// What debugs an app holds, 调试's pane beside the device's and its panels' alike: what their nodes read of it told as it
+/// changes (a signal each). `failed`: why the log could not be read. `settings`: how the device is set, as it last
+/// answered, whether 录屏 is going with it, and whether its status bar was made tidy here, which it says nothing of;
+/// `sets`: the asks of it or to set it on their way, `sets_doubt` where the device is to be asked again after them
+/// (debug_set_ask); `settings_at`: the windows 调试 shows it in now, one for each. `apps`: the apps on the device as it last
+/// said them (None: not yet), `apps_failed` why it did not, `apps_asks` how often it was asked; `last_app`: the one last
+/// started again here, None while it is not known to be there. `link`, `place`, `push`: what was typed last to be opened,
+/// to move the device to, to be sent. `said`: what is to be said of what was done (tell); `pages`: the windows with a page
+/// of the device, one for each page.
 struct DebugLogs {
   mut after : Double
   lines : signals::Signal[Array[DebugLine]]
@@ -993,7 +966,6 @@ struct DebugLogs {
   mut asking : Bool
   mut device_gen : Int
   failed : signals::Signal[String]
-  tab : signals::Signal[Int]
   settings : signals::Signal[Option[codec::Json]]
   mut settings_asked : Bool
   sets : Array[SetAsk]
@@ -1002,20 +974,17 @@ struct DebugLogs {
   told : signals::Signal[Int]
   shown : signals::Signal[Bool]
   mut shown_set : Bool
-  last_app : signals::Signal[Option[(String, String)]]
-  restart_at : signals::Signal[RestartFrom]
-  mut restarts : Int
-  restarting : signals::Signal[Int]
-  app_rows : signals::Signal[Int]
+  apps : signals::Signal[Option[Array[DebugApp]]]
+  apps_failed : signals::Signal[String]
   mut apps_asks : Int
-  gone : signals::Signal[Array[(String, Int, Int)]]
+  last_app : signals::Signal[Option[DebugApp]]
+  link : signals::Ref[String]
+  place : signals::Ref[String]
+  push : signals::Ref[String]
   said : Array[DebugSaid]
   pages : Array[Int]
   mut half_open : Bool
   pose_asked : signals::Signal[Int]
-  tidy_bar : signals::Signal[Option[Bool]]
-  place_asked : signals::Signal[(String, Int)]
-  face_asked : signals::Signal[(String, Int)]
   buttons_held : collections::OrderedMap[String, Bool]
 }
 
@@ -1072,7 +1041,7 @@ fn DebugLogs::took(self : DebugLogs, answer : codec::Json) -> Unit {
 }
 
 ///|
-/// Drops per-boot device state when a device disconnects and comes back, keeping user-chosen panel/tab state and
+/// Drops per-boot device state when a device disconnects and comes back, keeping its apps, what was typed for it and
 /// already displayed log lines. Bumps `device_gen` so in-flight replies from before the reboot cannot restore stale
 /// cursors or settings.
 fn DebugLogs::reset_device(self : DebugLogs) -> Unit {
@@ -1086,54 +1055,15 @@ fn DebugLogs::reset_device(self : DebugLogs) -> Unit {
   self.sets_doubt = false
   self.half_open = false
   self.pose_asked.set(-1)
-  self.tidy_bar.set(Some(false))
-  for asked in [self.place_asked, self.face_asked] { asked.set(("", asked.untracked().1 + 1)) }
   self.buttons_held.clear()
 }
 
 ///|
-/// Whether a restart under way is shown at `at`, so one thing alone turns for it, where it was asked: in the list till
-/// that is shut, then at what opened it (debug_apps_node); at App's row while that is there; else, and where it was not
-/// asked here (`ours`), at the tools' key, or on a page whose tools have no such key (`keyless`), at App's row.
-fn DebugLogs::restart_is_at(self : DebugLogs, at : RestartFrom, ours : Bool, keyless : Bool) -> Bool {
-  let shown = match self.restart_at.get() {
-    .AppsList if ours => RestartFrom::AppsList
-    .AppRow if ours && self.app_rows.get() > 0 => RestartFrom::AppRow
-    _ => if keyless { RestartFrom::AppRow } else { RestartFrom::ToolKey }
-  }
-  shown == at
-}
-
-///|
-/// The app the next 重启 App is for, its id and name: the one last started again here; None, one to be chosen, with none
-/// or one gone since. One still being started stays till that is answered, whatever is said of it meanwhile.
-fn DebugLogs::next_app(self : DebugLogs) -> Option[(String, String)] {
-  match self.last_app.get() {
-    Some((id, name)) if self.restarting.get() > 0 || !self.is_gone(id) => Some((id, name))
-    _ => None
-  }
-}
-
-///|
-/// Whether `id` was taken off the device here and is not known to be there since.
-fn DebugLogs::is_gone(self : DebugLogs, id : String) -> Bool {
-  collections::arr_any(self.gone.get(), fn(g) { g.0 == id })
-}
-
-///|
-/// `id` asked to be started again, at `by`.
-fn DebugLogs::restart_asked(self : DebugLogs, id : String, name : String, by : RestartFrom) -> Unit {
-  self.last_app.set(Some((id, name)))
-  self.restart_at.set(by)
-  self.restarts += 1
-  self.restarting.set(self.restarting.untracked() + 1)
-}
-
-///|
-/// What came of that: once done, it is there.
-fn DebugLogs::restart_answered(self : DebugLogs, id : String, done : Bool) -> Unit {
-  if done { self.gone.set(collections::arr_filter(self.gone.untracked(), fn(g) { g.0 != id })) }
-  self.restarting.set(self.restarting.untracked() - 1)
+/// The apps on the device are `apps`: the one last started again here as it is among them now, or none.
+fn DebugLogs::has_apps(self : DebugLogs, apps : Array[DebugApp]) -> Unit {
+  self.apps.set(Some(apps))
+  let last = self.last_app.untracked()
+  self.last_app.set(collections::arr_iter(apps).find_first(fn(a) { last is Some(l) && l.id == a.id }))
 }
 
 ///|
@@ -1170,19 +1100,6 @@ fn DebugLogs::copied_text(self : DebugLogs) -> String {
 }
 
 ///|
-/// 日志 from 控制中心 or the tools under the device, its body nodes (screen_debug_node.mbt).
-fn debug_logs_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor) -> Unit {
-  let open = fn() {
-    sf::panel_nodes(sf::t("web-pages.screen.debug.logs"), fn(v, _) { debug_logs_node(v, s, u) }, from=from, side=screen_panel_side(), w=debug_panel_w, tall=0.82, grows=true, focus=false)
-  }
-  if sf::native_on() && !u.in_tab {
-    screen_panel_toggle(u, "logs", open)
-  } else {
-    open()
-  }
-}
-
-///|
 fn debug_logs_new() -> DebugLogs {
   DebugLogs::{
     after: 0.0,
@@ -1192,7 +1109,6 @@ fn debug_logs_new() -> DebugLogs {
     asking: false,
     device_gen: 0,
     failed: signals::signal("", same=fn(a, b) { a == b }),
-    tab: signals::signal(0, same=fn(a, b) { a == b }),
     settings: signals::signal(Option::None),
     settings_asked: false,
     sets: [],
@@ -1201,20 +1117,17 @@ fn debug_logs_new() -> DebugLogs {
     shown: signals::signal(false, same=fn(a, b) { a == b }),
     shown_set: false,
     told: signals::signal(0),
-    last_app: signals::signal(Option::None, same=fn(a, b) { a == b }),
-    restart_at: signals::signal(RestartFrom::ToolKey, same=fn(a, b) { a == b }),
-    restarts: 0,
-    restarting: signals::signal(0, same=fn(a, b) { a == b }),
-    app_rows: signals::signal(0, same=fn(a, b) { a == b }),
+    apps: signals::signal(Option::None, same=fn(a, b) { a == b }),
+    apps_failed: signals::signal("", same=fn(a, b) { a == b }),
     apps_asks: 0,
-    gone: signals::signal([], same=fn(a, b) { a == b }),
+    last_app: signals::signal(Option::None, same=fn(a, b) { a == b }),
+    link: signals::ref_new(""),
+    place: signals::ref_new(""),
+    push: signals::ref_new(""),
     said: [],
     pages: [],
     half_open: false,
     pose_asked: signals::signal(-1, same=fn(a, b) { a == b }),
-    tidy_bar: signals::signal(Some(false), same=fn(a, b) { a == b }),
-    place_asked: signals::signal(("", 0), same=fn(a, b) { a == b }),
-    face_asked: signals::signal(("", 0), same=fn(a, b) { a == b }),
     buttons_held: collections::ordered_map_new(),
   }
 }
@@ -1246,22 +1159,10 @@ fn debug_logs_ask(s : ScreenSess, d : DebugLogs, answered : () -> Unit) -> Unit 
 }
 
 ///|
-/// App, 日志 and 设备, in the words of the language now.
-fn debug_tab_labels() -> Array[String] {
-  [sf::t("web-pages.screen.debug.app"), sf::t("web-pages.screen.debug.logs"), sf::t("web-pages.screen.debug.device")]
-}
-
-///|
-/// Setting `name` of the device set to `value`: its choice says it is, words only why it is not.
+/// Setting `name` of the device set to `value`: its row says it is, words only why it is not.
 fn debug_setting_chosen(s : ScreenSess, d : DebugLogs, name : String, value : String) -> Unit {
-  let pairs : Array[(String, codec::Json)] = [("name", codec::Json::String(name)), ("value", codec::Json::String(value))]
-  debug_act(s, d, "screen.setSetting", collections::ordered_map_from_array(pairs), "", sets=(name, codec::Json::String(value)))
+  debug_act(s, d, "screen.setSetting", [("name", codec::Json::String(name)), ("value", codec::Json::String(value))], "", sets=(name, codec::Json::String(value)))
 }
-
-///|
-/// 外观's choices: the value set, its words' key.
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: debug_appearances
 
 ///|
 /// 文字大小's choices: the value set, its words' key.
@@ -1269,15 +1170,15 @@ fn debug_setting_chosen(s : ScreenSess, d : DebugLogs, name : String, value : St
 // moved to 00_init_order.pion: debug_text_sizes
 
 ///|
-/// How the device is set, asked (`screen.settings`); why it could not be read said where App or 设备 is there to show it,
-/// but of one asked again after another act (`quiet`), which said its own.
+/// How the device is set, asked (`screen.settings`); why it could not be read said where 调试 is there to show it, but of
+/// one asked again after another act (`quiet`), which said its own.
 fn debug_settings_ask(s : ScreenSess, d : DebugLogs, quiet? : Bool) -> Unit {
   if !s.is_active_principal() {
     return
   }
   d.settings_asked = true
   let my_gen = d.device_gen
-  debug_set_ask(s, d, "screen.settings", collections::ordered_map_new(), fn(r) {
+  debug_set_ask(s, d, "screen.settings", [], fn(r) {
     if r is Err(e) && my_gen == d.device_gen {
       // (a device still starting refuses: asked again as they show next)
       d.settings_asked = false
@@ -1298,7 +1199,7 @@ fn debug_settings_ask(s : ScreenSess, d : DebugLogs, quiet? : Bool) -> Unit {
 /// taken part by part (DebugLogs::set_as): of two on their way at once, each may say of what the other set how it was
 /// before that. Where one says so and is not taken, or two set the same part, whichever the device did last, or one that
 /// sets a part failed, which may have been done all the same, the device is asked again after the last of them.
-fn debug_set_ask(s : ScreenSess, d : DebugLogs, op : String, more : collections::OrderedMap[String, codec::Json], answered : (Result[codec::Json, codec::Json]) -> Unit, sets? : (String, codec::Json)) -> Unit {
+fn debug_set_ask(s : ScreenSess, d : DebugLogs, op : String, more : Array[(String, codec::Json)], answered : (Result[codec::Json, codec::Json]) -> Unit, sets? : (String, codec::Json)) -> Unit {
   let my_gen = d.device_gen
   let part = match sets { Some((name, _)) => name, None => "" }
   if part != "" && collections::arr_any(d.sets, fn(a) { a.part == part }) { d.sets_doubt = true }
@@ -1329,22 +1230,10 @@ fn debug_set_ask(s : ScreenSess, d : DebugLogs, op : String, more : collections:
 }
 
 ///|
-/// 状态栏's choices: as it is, made tidy (9:41).
-fn debug_status_labels() -> Array[String] {
-  [sf::t("web-pages.screen.debug.statusReal"), sf::t("web-pages.screen.debug.statusTidy")]
-}
-
-///|
-/// Its status bar made tidy (9:41), or as it is again. Not known which once one failed: that may have been done all the
-/// same, and the device says nothing of it.
-fn debug_tidy_chosen(s : ScreenSess, d : DebugLogs, tidy : Bool) -> Unit {
-  debug_act(s, d, "screen.statusBar", ({ let pairs : Array[(String, codec::Json)] = [("tidy", (if tidy { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }), "", took=fn(ok) { d.tidy_bar.set(if ok { Some(tidy) } else { Option::None }) })
-}
-
-///|
-/// 面容 / 指纹's choices: not enrolled, enrolled.
-fn debug_enrolled_labels() -> Array[String] {
-  [sf::t("web-pages.screen.debug.notEnrolled"), sf::t("web-pages.screen.debug.enrolled")]
+/// Its status bar made tidy (9:41), or as it is again.
+fn debug_tidy(s : ScreenSess, d : DebugLogs, on : Bool) -> Unit {
+  let tidy = if on { codec::Json::True } else { codec::Json::False }
+  debug_act(s, d, "screen.statusBar", [("tidy", tidy)], "", sets=("tidy", tidy))
 }
 
 ///|
@@ -1361,29 +1250,28 @@ fn debug_recording(d : DebugLogs) -> Bool {
 
 ///|
 /// A face or a finger enrolled, or not.
-fn debug_enrolled_chosen(s : ScreenSess, d : DebugLogs, on : Bool) -> Unit {
-  debug_act(s, d, "screen.biometrics", ({ let pairs : Array[(String, codec::Json)] = [("what", codec::Json::String(if on { "enrol" } else { "unenrol" }))]; collections::ordered_map_from_array(pairs) }), "", sets=("enrolled", if on { codec::Json::True } else { codec::Json::False }), by=(d.face_asked, "enrol"))
+fn debug_enrol(s : ScreenSess, d : DebugLogs, on : Bool) -> Unit {
+  debug_act(s, d, "screen.biometrics", [("what", codec::Json::String(if on { "enrol" } else { "unenrol" }))], "", sets=("enrolled", if on { codec::Json::True } else { codec::Json::False }))
 }
 
 ///|
-/// 录屏 started, of the panel in use where the device has two, or ended: its movie downloaded, whatever shows by then.
-/// It is going once the device says so and till it says not.
-fn debug_record_pressed(s : ScreenSess, d : DebugLogs) -> Unit {
+/// 录屏 started (`on`), of the panel in use where the device has two, or ended: its movie downloaded, whatever shows by
+/// then. It is going once the device says so and till it says not.
+fn debug_record(s : ScreenSess, d : DebugLogs, on : Bool) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let going = debug_recording(d)
   let my_gen = d.device_gen
-  let more : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  if !going && settings::flag(s.state, "poses") {
+  let more : Array[(String, codec::Json)] = []
+  if on && settings::flag(s.state, "poses") {
     let cover = match s.frame_size() {
       Some((w, h)) => w.to_double() / h.to_double() < duo_cover_shape
       Option::None => true
     }
-    more.set("panel", codec::Json::String(if cover { "cover" } else { "inner" }))
+    more.push(("panel", codec::Json::String(if cover { "cover" } else { "inner" })))
   }
-  if going { d.tell("screen.record", sf::t("web-pages.screen.debug.recordSaving")) }
-  debug_set_ask(s, d, if going { "screen.recordStop" } else { "screen.recordStart" }, more, fn(r) {
+  if !on { d.tell("screen.record", sf::t("web-pages.screen.debug.recordSaving")) }
+  debug_set_ask(s, d, if on { "screen.recordStart" } else { "screen.recordStop" }, more, fn(r) {
     // (its page left meanwhile, its movie is theirs all the same; whoever signed in since has none of it)
     if s.principal != screen_principal_for(s.station) {
       return
@@ -1392,40 +1280,29 @@ fn debug_record_pressed(s : ScreenSess, d : DebugLogs) -> Unit {
     if my_gen == d.device_gen {
       d.tell("screen.record", match r {
         // (ended already with no movie here: by another device, or as its station began again)
-        Ok(_) => if movie != "" { sf::t("web-pages.screen.debug.recordSaved") } else if going { sf::t("web-pages.screen.debug.recordNone") } else { "" }
+        Ok(_) => if movie != "" { sf::t("web-pages.screen.debug.recordSaved") } else if on { "" } else { sf::t("web-pages.screen.debug.recordNone") }
         Err(e) => settings::text(Some(e), "message")
       })
     }
     if r is Ok(v) && movie != "" {
       sfbase::download_start_drive(s.src, s.station, settings::text(Some(v), "root"), movie, "recording.mp4", 0.0, 0.0)
     }
-  }, sets=("recording", if going { codec::Json::False } else { codec::Json::True }))
+  }, sets=("recording", if on { codec::Json::True } else { codec::Json::False }))
 }
 
 ///|
 /// `op` of the device told, what comes back said (`done`, "" where that shows by itself; why not); `took`: told whether
-/// the device took it; `sets`: what of how the device is set it sets, and to what (debug_set_ask); `by`:
-/// which of a few that ask the same this is, and where the one pressed last is kept till it is answered.
-fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : collections::OrderedMap[String, codec::Json], done : String, took? : (Bool) -> Unit, sets? : (String, codec::Json), by? : (signals::Signal[(String, Int)], String)) -> Unit {
+/// the device took it; `sets`: what of how the device is set it sets, and to what (debug_set_ask).
+fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : Array[(String, codec::Json)], done : String, took? : (Bool) -> Unit, sets? : (String, codec::Json)) -> Unit {
   if !s.is_active_principal() {
     return
   }
   let my_gen = d.device_gen
-  let mark = match by {
-    Some((asked, who)) => {
-      let m = (who, asked.untracked().1 + 1)
-      asked.set(m)
-      m
-    }
-    None => ("", 0)
-  }
   let answered = fn(r : Result[codec::Json, codec::Json]) {
-    // (one of them pressed since: turning till its own answer)
-    if by is Some((asked, _)) && asked.untracked() == mark { asked.set(("", mark.1)) }
+    if took is Some(f) { f(r is Ok(_)) }
     if my_gen != d.device_gen {
       return
     }
-    if took is Some(f) { f(r is Ok(_)) }
     // (each setting is one of its own)
     d.tell(match sets { Some((name, _)) => name, None => op }, match r {
       Ok(_) => done
@@ -1441,10 +1318,9 @@ fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : collections::Ord
 
 ///|
 /// What is asked of the device `s` shows, `more` with it.
-fn debug_params(s : ScreenSess, more : collections::OrderedMap[String, codec::Json]) -> codec::Json {
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))])
-  more.each(fn(k, v) { params.set(k, v) })
-  codec::Json::Object(params)
+fn debug_params(s : ScreenSess, more : Array[(String, codec::Json)]) -> codec::Json {
+  let on : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))]
+  codec::Json::Object(collections::ordered_map_from_array(collections::arr_concat(on, more)))
 }
 
 ///|
@@ -1454,229 +1330,28 @@ fn debug_ask(s : ScreenSess, op : String, params : codec::Json, answered : (Resu
 }
 
 ///|
-/// Whether one of `ops` asked of the device `s` shows is on its way (a debug panel's row turning meanwhile), of its
-/// `app` where one is named.
-fn debug_doing(s : ScreenSess, ops : Array[String], app? : String) -> () -> Bool {
+/// What the core's `doing` says of a call about the device `s` shows, and `of` (one of its params, as it was said).
+fn debug_about(s : ScreenSess, of? : (String, String)) -> Array[(String, String)] {
   let on = [("station", s.station), ("screen", s.screen)]
-  if app is Some(id) { on.push(("app", id)) }
+  if of is Some(one) { on.push(one) }
+  on
+}
+
+///|
+/// Whether one of `ops` asked of the device `s` shows is on its way (what asked it turning meanwhile), about `of` where
+/// that is said (debug_about).
+fn debug_doing(s : ScreenSess, ops : Array[String], of? : (String, String)) -> () -> Bool {
+  let on = debug_about(s, of?=of)
   fn() { sfbase::core_doing(s.src, ops, on) }
 }
 
 ///|
-/// Beside the device, in `k` (a wide page's, 320 wide, the page's height): App, 日志 and 设备 to choose between and 复制日志
-/// over the log, what is over it staying as it scrolls; the files sent to the device staying under it.
-fn debug_pane_node(k : view::View, pg : ScreenPage) -> Unit {
-  let s = pg.s
-  let u = pg.u
-  let d = u.logs
-  // (its slot in the row beside the device, a 1px vertical hairline separating the pane from the canvas)
-  k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-  k.box(fn(rule) {
-    sf::style_node(rule, fn() { debug_pane_rule() }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
-    rule.shrink(.Is(0.0), loc="src/sfpages/screen_debug.pion@stillfail").ground(.By(sf::rule_color), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-  }, loc="src/sfpages/screen_debug.pion@stillfail")
-  |> ignore
-  k.box(fn(pane) {
-    sf::style_node(pane, fn() { debug_pane_box().then(ui::css("h=Full")) }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
-    pane.width(.Is(Some(debug_pane_w)), loc="src/sfpages/screen_debug.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-    pane.box(fn(head) {
-      sf::style_node(head, fn() { debug_pane_head() }, loc="src/sfpages/screen_debug.pion@stillfail")
-      // (as wide as its options, 复制日志 at the head's other end on 日志: the old pane's)
-      sf::seg_node(head, debug_tab_labels, fn() { d.tab.get() }, fn(i) { d.tab.set(i) }, loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-      head.show(at_once=true, fn() { d.tab.get() == debug_tab_logs && !d.lines.get().is_empty() }, fn(k) {
-        debug_logs_copy_node(k, d)
-      }, loc="src/sfpages/screen_debug.pion@stillfail")
-    }, loc="src/sfpages/screen_debug.pion@stillfail")
-    |> ignore
-    // (each of them from its top as it is chosen, wherever the one before was scrolled to)
-    pane.pick(at_once=true, fn() { d.tab.get() }, fn(body, tab) {
-      body.grow(.Is(1.0), loc="src/sfpages/screen_debug.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-      body.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(c) {
-        c.box(fn(t) {
-          if tab == debug_tab_logs {
-            // (its lines one under another, nothing between them: the old pane's list)
-            t.grow(.Is(1.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-            debug_lines_node(t, s, d, copy=false)
-          } else {
-            sf::style_node(t, fn() { debug_device_box() }, loc="src/sfpages/screen_debug.pion@stillfail")
-            if tab == debug_tab_device {
-              debug_device_node(t, s, u, beside=true)
-            } else {
-              debug_app_node(t, s, u, beside=true, keyless=fn() { pg.by_device.get() })
-            }
-          }
-        }, loc="src/sfpages/screen_debug.pion@stillfail")
-        |> ignore
-      })
-      |> ignore
-    }, loc="src/sfpages/screen_debug.pion@stillfail")
-    drops_node(pane, s)
-  }, loc="src/sfpages/screen_debug.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// What 重启 App's panel holds (its sending a notification and taking an app off alike): the apps as the device last said
-/// them, each its id, its name and whether it runs (None: still asked), why it did not (`failed`), each told as it
-/// changes; `held`: the rows as one of them was pressed, till that is answered. `asked`: which of the restarts asked
-/// here (DebugLogs' `restarts`) was its last, -1 for none; `by`: where it was opened, a restart's; `at`: which of the
-/// asks for the apps (DebugLogs' `apps_asks`) was its last, `said_at`: which they came of.
-struct DebugApps {
-  apps : signals::Signal[Option[Array[(String, String, Bool)]]]
-  failed : signals::Signal[String]
-  held : signals::Signal[Option[Array[(String, String, Bool)]]]
-  mut asked : Int
-  push : Option[String]
-  uninstall : Bool
-  by : RestartFrom
-  mut at : Int
-  mut said_at : Int
-}
-
-///|
-/// 重启 App from 控制中心, 日志's App, or the tools under the device, beside what opened it (`from`); `push`: the
-/// notification sent to the one chosen; `uninstall`: the one chosen taken off; `by`: which 重启 App opened it.
-fn debug_apps_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor, push? : String, uninstall? : Bool, by? : RestartFrom) -> Unit {
-  let uninstall = match uninstall { Some(x) => x, None => false }
-
-  if !s.is_active_principal() {
-    return
+/// Whether something 调试's panel was closed for is on its way: a link to be opened, a notification, a place, an app to
+/// be taken off, a face or a finger held to the device. What opened the panel turns meanwhile; 重启 App has its own key.
+fn debug_sent(s : ScreenSess) -> () -> Bool {
+  let on = debug_about(s)
+  let held = [debug_about(s, of=("what", "match")), debug_about(s, of=("what", "nomatch"))]
+  fn() {
+    sfbase::core_doing(s.src, ["screen.openUrl", "screen.push", "screen.location", "screen.uninstall"], on) || collections::arr_any(held, fn(h) { sfbase::core_doing(s.src, ["screen.biometrics"], h) })
   }
-  let d : DebugApps = DebugApps::{ apps: signals::signal(Option::None), failed: signals::signal(""), held: signals::signal(Option::None), asked: -1, push: push, uninstall: uninstall, by: by.unwrap_or(RestartFrom::ToolKey), at: 0, said_at: 0 }
-  debug_apps_ask(s, u.logs, d)
-  let open = fn() {
-    // (what is chosen in it is what it is said to be for)
-    let title = sf::t(if push is Some(_) { "web-pages.screen.debug.pushGo" } else if uninstall { "web-pages.screen.debug.uninstall" } else { "web-pages.screen.debug.relaunch" })
-    sf::panel_nodes(title, fn(v, _) { debug_apps_node(v, s, u, d) }, from=from, side=screen_panel_side(), w=net_panel_w, focus=false)
-  }
-  if sf::native_on() && !u.in_tab {
-    screen_panel_toggle(u, "apps", open)
-  } else {
-    open()
-  }
-}
-
-///|
-/// The device asked for the apps of `d`'s list, which stays as it is where that is a no. One of them that was taken off
-/// here before this was asked is there again.
-fn debug_apps_ask(s : ScreenSess, logs : DebugLogs, d : DebugApps) -> Unit {
-  if !s.is_active_principal() {
-    return
-  }
-  logs.apps_asks += 1
-  let at = logs.apps_asks
-  d.at = at
-  let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))]; collections::ordered_map_from_array(pairs) })
-  (s.src.call)("screen.apps", codec::Json::Object(params), fn(r) {
-    // (it said them since in answer to a later ask)
-    if at < d.said_at { return }
-    // (as many rows in the place of a line: the list goes to its height)
-    view::transition(fn() {
-      match r {
-        Ok(v) => {
-          let apps = collections::arr_map(settings::items(Some(v), "apps"), fn(a) { (settings::text(Some(a), "id"), settings::text(Some(a), "name"), settings::flag(Some(a), "running")) })
-          d.said_at = at
-          d.failed.set("")
-          d.apps.set(Some(apps))
-          logs.gone.set(collections::arr_filter(logs.gone.untracked(), fn(g) { g.2 >= at || !collections::arr_any(apps, fn(a) { a.0 == g.0 }) }))
-        }
-        // (another on its way: still being read)
-        Err(e) => if at == d.at && d.apps.untracked() is Option::None {
-          d.failed.set(settings::text(Some(e), "message"))
-          d.apps.set(Some([]))
-        }
-      }
-    })
-  })
-}
-
-///|
-/// The apps `d`'s list offers: as the device said them, but those gone since; with something asked in it on its way, as
-/// they were at that press, whatever is said meanwhile.
-fn debug_apps_there(logs : DebugLogs, d : DebugApps) -> Array[(String, String, Bool)] {
-  match d.held.get() {
-    Some(rows) => rows
-    None => collections::arr_filter(d.apps.get().unwrap_or([]), fn(a) { !logs.is_gone(a.0) })
-  }
-}
-
-///|
-/// The apps on the device in `v` (debug_apps_open's), each pressed what the panel is for: started again (the next
-/// 重启 App's), sent the notification, or taken off (offered nowhere till it is there again). One app at a time: its row
-/// turns till it is answered, the others held.
-fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) -> Unit {
-  let logs = u.logs
-  let (op, doing) = match d.push {
-    Some(_) => ("screen.push", fn(app : Option[String]) { debug_doing(s, ["screen.push"], app?=app) })
-    None if d.uninstall => ("screen.uninstall", fn(app : Option[String]) { debug_doing(s, ["screen.uninstall"], app?=app) })
-    None => ("screen.relaunch", fn(app : Option[String]) { debug_doing(s, ["screen.relaunch"], app?=app) })
-  }
-  let any = doing(Option::None)
-  // (a restart asked elsewhere turns there: every one of them held then)
-  let in_list = debug_restart_here(s, logs, .AppsList)
-  let here = fn() { op != "screen.relaunch" || in_list() }
-  // (shut: what it asked last turns at what opened it, one asked elsewhere since where that was)
-  v.on_leaving(fn() { if d.asked == logs.restarts { logs.restart_at.set(d.by) } }) |> ignore
-  // (one was being taken off as these were asked for: asked for again, as it may be on the device anew by then)
-  v.reacts(fn() { logs.gone.get() }, fn(gone) { if collections::arr_any(gone, fn(g) { g.1 < d.at && g.2 >= d.at }) { debug_apps_ask(s, logs, d) } })
-  let there = fn() { debug_apps_there(logs, d) }
-  let none = fn() { there().is_empty() }
-  sf::panel_group_node(v, fn() { "" }, fn(g) {
-    // (none to press: being read, none on it, or why not, each where the one before it was)
-    g.show(none, fn(n) {
-      sf::panel_note_node(n, fn() {
-        if d.apps.get() is Option::None {
-          sf::t("web-pages.screen.debug.appsLoading")
-        } else if d.failed.get() == "" {
-          sf::t("web-pages.screen.debug.appsNone")
-        } else {
-          d.failed.get()
-        }
-      }, loc="src/sfpages/screen_debug.pion@stillfail")
-    }, loc="src/sfpages/screen_debug.pion@stillfail")
-    g.each(there, fn(a) { a.0 }, fn(row, a) {
-      let its = doing(Some(a.untracked().0))
-      let (turns, waits) = debug_turns(any, fn() { its() && here() })
-      sf::panel_row_node(row, fn() { a.get().1 }, fn() {
-        if d.held.untracked() is Some(_) || !s.is_active_principal() {
-          return
-        }
-        let (id, name, _) = a.untracked()
-        d.held.set(Some(signals::untracked(there)))
-        let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("app", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })
-        let done = match d.push {
-          Some(words) => {
-            params.set("text", codec::Json::String(words))
-            sf::t("web-pages.screen.debug.pushed", args=[("name", name)])
-          }
-          Option::None if d.uninstall => sf::t("web-pages.screen.debug.uninstalled", args=[("name", name)])
-          Option::None => {
-            // (App's row for another app opens under this one's: what is below goes down to its place)
-            view::transition(fn() { logs.restart_asked(id, name, .AppsList) })
-            d.asked = logs.restarts
-            sf::t("web-pages.screen.debug.relaunched", args=[("name", name)])
-          }
-        }
-        let my_gen = logs.device_gen
-        let asked = logs.apps_asks
-        debug_ask(s, op, codec::Json::Object(params), fn(r) {
-          // (one taken off: its row closes, here and in any list of them, and the next 重启 App is not for it)
-          view::transition(fn() {
-            if d.uninstall && r is Ok(_) { logs.gone.set(collections::arr_concat(logs.gone.untracked(), [(id, asked, logs.apps_asks)])) }
-            if op == "screen.relaunch" { logs.restart_answered(id, r is Ok(_)) }
-            d.held.set(Option::None)
-          })
-          if my_gen == logs.device_gen {
-            logs.tell(op, match r {
-              Ok(_) => done
-              Err(e) => settings::text(Some(e), "message")
-            })
-          }
-        })
-      }, icon=fn() { "phone" }, note=fn() { if a.get().2 { sf::t("web-pages.screen.debug.appRunning") } else { "" } }, last=fn() {
-        let all = there()
-        all.length() > 0 && all[all.length() - 1].0 == a.get().0
-      }, busy=turns, disabled=waits, loc="src/sfpages/screen_debug.pion@stillfail")
-    }, loc="src/sfpages/screen_debug.pion@stillfail")
-  }, loc="src/sfpages/screen_debug.pion@stillfail")
 }

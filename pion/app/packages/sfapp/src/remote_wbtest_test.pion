@@ -346,7 +346,7 @@ test "大屏切换会话时远程红点不闪烁：新会话 chat topic 未返�
 
 ///|
 test "remote page and simulator keep zero new layout, corner, contrast, room and squeeze faults across all 7 windows in zh and en" {
-  let modes = ["place-remote", "place-remote-tabs", "place-remote-ws", "place-remote-live", "screen-live", "screen-simulator"]
+  let modes = ["place-remote", "place-remote-tabs", "place-remote-ws", "place-remote-live", "screen-live", "screen-simulator", "screen-simulator-debug", "screen-simulator-more", "screen-simulator-logs", "screen-simulator-apps"]
   let wrong : Array[String] = []
   let check = fn(tag : String, faults : Array[String]) {
     if !faults.is_empty() {
@@ -375,7 +375,7 @@ test "remote page and simulator keep zero new layout, corner, contrast, room and
         check("first_line \{at}", t.first_line_faults())
         check("line_start \{at}", t.line_start_faults())
         check("outgrown \{at}", t.fixed_outgrown())
-        if squeeze_windows.contains(win.0) && !(mode == "screen-simulator" && (win.0 == "phone" || win.0 == "tablet")) {
+        if squeeze_windows.contains(win.0) && !(mode.starts_with("screen-simulator") && (win.0 == "phone" || win.0 == "tablet")) {
           check("squeeze \{at}", t.squeeze_faults())
         }
         if lang == "zh" {
