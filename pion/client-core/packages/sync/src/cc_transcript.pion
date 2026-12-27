@@ -676,7 +676,7 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
           AnewReadPlan::StaleLocal => { k(Err(terr("stale", ""))); return }
           AnewReadPlan::StaleRemote => {
             if !filter { self.transcript_stale_remote(st, key) }
-            k(Err(terr("stale_anew", "")))
+            k(Err(terr("stale_anew", i18n::tr(self.lang, "station.core.incompleteReply"))))
             return
           }
           AnewReadPlan::Defer => { self.defer_after_anew(st, key, read, fence, k); return }

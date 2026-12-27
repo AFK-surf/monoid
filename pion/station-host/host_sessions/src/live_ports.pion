@@ -125,10 +125,7 @@ fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key :
 }
 
 fn live_write_transcript_length(db : sql_db::Db, key : String, n : Int) -> Unit {
-  let _ = db.run(
-    "INSERT INTO transcript_lengths(session, n) VALUES(?1, ?2) ON CONFLICT(session) DO UPDATE SET n = excluded.n",
-    [base_codec::json_str(key), sql_db::int64_to_json(n.to_int64())],
-  )
+  let _ = write_transcript_lengths(db, [(key, n.to_int64())], false)
 }
 
 fn live_ports_for(
@@ -185,7 +182,7 @@ fn live_ports_for(
     },
     tail_read: fn(runtime : String, st : base_codec::Json, reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
       let args = base_codec::json_obj([("runtime", base_codec::json_str(runtime)), ("state", st)])
-      match readops_local::tail_read(reader, args) {
+      match readops_local::tail_read(reader, args, data=Some(data)) {
         Ok(res) => reply(Ok(res))
         Err(e) => reply(Err(rpc_err(readops_core::read_error_message(e))))
       }

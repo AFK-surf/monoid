@@ -672,7 +672,7 @@ fn AnRig::look(self : AnRig, who : Int, said : AnSaid, raced : Bool) -> Unit {
       match (self.known[who], self.marked) {
         (Some(k), Some(m)) =>
         Some(if m.anew > k.anew || (m.anew == k.anew && m.bytes.length() > k.bytes.length()) { m } else { k })
-        (Some(_), None) => None
+        (Some(k), None) => if self.on_disk == "" { Some(k) } else { None }
         (None, Some(m)) => Some(m)
         (None, None) => None
       }
@@ -698,7 +698,7 @@ fn AnRig::look(self : AnRig, who : Int, said : AnSaid, raced : Bool) -> Unit {
       match (self.known[who], self.marked) {
         (Some(k), Some(m)) =>
         Some(if m.anew > k.anew || (m.anew == k.anew && m.bytes.length() > k.bytes.length()) { m } else { k })
-        (Some(_), None) => None
+        (Some(k), None) => if self.on_disk == "" { Some(k) } else { None }
         (None, Some(m)) => Some(m)
         (None, None) => None
       }
@@ -909,4 +909,79 @@ test "a transcript written anew: stale length reader never misses rewrite or clo
     an_expect(at_cold == at_len && at_cold > 0L, tag + ": cold restart must see anew=" + at_len.to_string() + ", got " + at_cold.to_string())
     uc_rm_rf(dir)
   }
+}
+
+test "a transcript written anew: steady-state reads skip mark file fs.read while still catching concurrent reader writes" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-mark-cache")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  let f = AnFile::new(dir + "/a.jsonl")
+  let r1 = AnReader::new()
+  let r2 = AnReader::new()
+  f.add(2)
+  an_expect(an_reads(r1, f, marks, "r1 initial") == 0L, "r1 initial")
+  let reads_after_init = r1.cache.mark_disk_reads
+  // Unchanged steady-state reads must do 0 mark file fs.reads (cache hit on MARK_DISK_GEN + tr_meta).
+  an_expect(an_reads(r1, f, marks, "r1 steady 1") == 0L, "r1 steady 1")
+  an_expect(an_reads(r1, f, marks, "r1 steady 2") == 0L, "r1 steady 2")
+  an_expect(r1.cache.mark_disk_reads == reads_after_init, "steady-state reads must do 0 extra mark fs.reads, got " + (r1.cache.mark_disk_reads - reads_after_init).to_string())
+  // Second reader advances and writes disk mark in the same clock tick; r1 must see it via MARK_DISK_GEN bump and catch a subsequent line-3 rewrite.
+  f.add(1)
+  an_expect(an_reads(r2, f, marks, "r2 appends line 3") == 0L, "r2 appends line 3")
+  f.write_anew(keep=2, own=1)
+  let at = an_reads(r1, f, marks, "r1 catches line-3 rewrite written after r2's same-tick mark")
+  an_expect(at > 0L, "r1 must catch concurrent reader's mark update and detect rewrite, got " + at.to_string())
+  an_expect(r1.cache.mark_disk_reads > reads_after_init, "r1 re-read mark file after MARK_DISK_GEN bump")
+  uc_rm_rf(dir)
+}
+
+test "a transcript written anew: builders_search::tail_read propagates and persists anew across live tail and page readers" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-tail-read")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  let f = AnFile::new(dir + "/a.jsonl")
+  f.add(3)
+  let r_tail = AnReader::new()
+  // 1. Initial tail_read from offset 0 (no prior mark on disk) reads 3 entries with anewAt omitted / 0.
+  let init_req = base_codec::json_obj([("path", base_codec::json_str(f.path)), ("runtime", base_codec::json_str("claude"))])
+  let rep0 = match builders_search::tail_read(r_tail.client, "claude", init_req, cache=Some(r_tail.cache), sep="/", dir=marks) {
+    Ok(v) => v
+    Err(e) => panic("tail_read init: " + e)
+  }
+  let st0 = match base_codec::json_get(rep0, "state") { Some(s) => s; None => panic("missing state") }
+  an_expect(base_codec::json_get(st0, "anewAt").is_none(), "initial tail_read has no anewAt")
+  // 2. Rewrite file before any marked_of runs; tail_read detects rewrite, emits anewAt > 0, and persists disk mark so a cold page reader agrees.
+  f.write_anew(keep=0, own=2)
+  let rep1 = match builders_search::tail_read(r_tail.client, "claude", st0, cache=Some(r_tail.cache), sep="/", dir=marks) {
+    Ok(v) => v
+    Err(e) => panic("tail_read rewrite: " + e)
+  }
+  let st1 = match base_codec::json_get(rep1, "state") { Some(s) => s; None => panic("missing state1") }
+  let anew1 = match base_codec::json_get(st1, "anewAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+  an_expect(anew1 > 0L, "tail_read detected rewrite with anewAt > 0")
+  let cold_page = AnReader::new()
+  an_expect(an_reads(cold_page, f, marks, "cold page after tail_read rewrite") == anew1, "cold page reader immediately sees tail_read's persisted anewAt")
+  // 3. Normal append preserves anewAt on tail_read.
+  f.add(1)
+  let rep2 = match builders_search::tail_read(r_tail.client, "claude", st1, cache=Some(r_tail.cache), sep="/", dir=marks) {
+    Ok(v) => v
+    Err(e) => panic("tail_read append: " + e)
+  }
+  let st2 = match base_codec::json_get(rep2, "state") { Some(s) => s; None => panic("missing state2") }
+  let anew2 = match base_codec::json_get(st2, "anewAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+  an_expect(anew2 == anew1, "tail_read append keeps anewAt=" + anew1.to_string() + ", got " + anew2.to_string())
+  // 4. Stale pre-rewrite TailState catches up to fresher disk mark's anewAt.
+  let r_other = AnReader::new()
+  f.write_anew(keep=0, own=2)
+  let anew3 = an_reads(r_other, f, marks, "page reader sees second rewrite")
+  an_expect(anew3 > anew1, "second rewrite bumped anew")
+  f.add(1)
+  let rep3 = match builders_search::tail_read(r_tail.client, "claude", st2, cache=Some(r_tail.cache), sep="/", dir=marks) {
+    Ok(v) => v
+    Err(e) => panic("tail_read catchup: " + e)
+  }
+  let st3 = match base_codec::json_get(rep3, "state") { Some(s) => s; None => panic("missing state3") }
+  let anew3_tail = match base_codec::json_get(st3, "anewAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+  an_expect(anew3_tail == anew3, "stale tail_read caught up to disk anewAt=" + anew3.to_string() + ", got " + anew3_tail.to_string())
+  uc_rm_rf(dir)
 }

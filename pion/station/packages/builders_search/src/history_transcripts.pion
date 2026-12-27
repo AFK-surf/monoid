@@ -50,10 +50,16 @@ pub struct Marked {
   pub marks : Array[Mark]
 }
 
+// Process-wide generation bumped on every successful mark-file write so readers can skip
+// steady-state `fs.read` + JSON parse via `(gen, tr_meta)` while still catching same-tick writes.
+let MARK_DISK_GEN : AtomicInt = AtomicInt::new(0)
+
 pub struct TranscriptCache {
   kept : Map[String, Marked]
   kept_order : Array[String]
   on_disk : Map[String, Int64]
+  mark_disk : Map[String, (String, Int, Option[(Int64, Double)], Option[Marked])]
+  pub mut mark_disk_reads : Int
   mut unpacked : Option[(String, String, Bytes)]
 }
 
@@ -62,6 +68,8 @@ pub fn TranscriptCache::new() -> TranscriptCache {
     kept: Map::new(),
     kept_order: [],
     on_disk: Map::new(),
+    mark_disk: Map::new(),
+    mark_disk_reads: 0,
     unpacked: None,
   }
 }
@@ -93,6 +101,7 @@ fn TranscriptCache::touch_kept(self : TranscriptCache, path : String, m : Marked
   if self.kept_order.length() > KEPT_MOST {
     let oldest = self.kept_order[0]
     self.kept.remove(oldest)
+    self.mark_disk.remove(oldest)
     self.remove_kept_order(oldest)
   }
 }
@@ -1287,6 +1296,9 @@ fn read_through(
     Some(m) if m.state.anew_at > tail.anew_at => {
       if m.state.anew_at >= floor {
         let other = Tail::from(tail.runtime, m.state, m.marks)
+        if tail.collect.is_some() {
+          other.collect = Some([])
+        }
         other.read(client)?
         if !other.anew {
           return Ok(other)
@@ -1586,6 +1598,14 @@ fn marked_of_json(v : base_codec::Json) -> Result[(Int, Marked), String] {
   Ok((r, Marked::{ state: state, marks: marks }))
 }
 
+fn opt_meta_hit(cached : Option[(Int64, Double)], actual : Option[(Int64, Double)]) -> Bool {
+  match (cached, actual) {
+    (Some((sa, ma)), Some((sb, mb))) => sa == sb && (ma == mb || ma < 0.0)
+    (None, None) => true
+    _ => false
+  }
+}
+
 /// What the readers of `path` keep of it together, on the disk.
 fn marked_on_disk(
   cache : TranscriptCache,
@@ -1596,6 +1616,28 @@ fn marked_on_disk(
   dir : Option[String],
 ) -> Option[Marked] {
   let fpath = mark_file_of(sep, match dir { Some(d) => d; None => return None }, path)
+  let gen = MARK_DISK_GEN.load()
+  let meta = tr_meta(client, fpath)
+  match cache.mark_disk.get(path) {
+    Some((cf, cg, cm, cv)) if cf == fpath && cg == gen && opt_meta_hit(cm, meta) => {
+      if let Some((_, ma)) = cm {
+        if ma < 0.0 {
+          cache.mark_disk.set(path, (fpath, gen, meta, cv))
+        }
+      }
+      match cv {
+        Some(v) if v.state.path == path && v.state.runtime.unwrap_or(runtime) == runtime => return Some(v)
+        None => return None
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  if meta.is_none() {
+    cache.mark_disk.set(path, (fpath, gen, None, None))
+    return None
+  }
+  cache.mark_disk_reads = cache.mark_disk_reads + 1
   let text = match client.shell_sync_json("fs.read", base_codec::json_obj([("path", base_codec::json_str(fpath)), ("strict", base_codec::json_bool(false))])) {
     Ok(base_codec::Json::Str(t)) => t
     _ => return None
@@ -1607,6 +1649,7 @@ fn marked_on_disk(
   match read {
     Ok((r, v)) if r == READING_VERSION && v.state.path == path && v.state.runtime.unwrap_or(runtime) == runtime => {
       cache.on_disk.set(path, v.state.offset)
+      cache.mark_disk.set(path, (fpath, gen, meta, Some(v)))
       Some(v)
     }
     _ => None
@@ -1652,6 +1695,7 @@ fn marked_of(
     Some(h) if h.state.runtime.unwrap_or(runtime) == runtime => Some(h)
     _ => None
   }
+  let gen_before = MARK_DISK_GEN.load()
   let disk = if dir.is_some() { on_disk() } else { None }
   let had = match (kept_ok, disk) {
     (Some(h), Some(d)) => if marked_ahead(d, h) { Some(d) } else { Some(h) }
@@ -1667,7 +1711,7 @@ fn marked_of(
   let mut now = Marked::{ state: tail.snapshot(), marks: tail.marks }
   match dir {
     Some(d) => {
-      let disk_after = on_disk()
+      let disk_after = if MARK_DISK_GEN.load() == gen_before { disk } else { on_disk() }
       // If another reader advanced the shared on-disk cursor past where we started, re-verify from that
       // fresher cursor so a stale in-memory reader never misses a prefix-preserving rewrite or clobbers disk.
       let disk_raced_ahead = match (disk_after, had) {
@@ -1703,14 +1747,19 @@ fn marked_of(
         }
         if !fresher {
           let fpath = mark_file_of(sep, d, path)
+          let text = sql_db::stringify_json(marked_json(now))
           match client.shell_sync_json(
             "fs.write",
             base_codec::json_obj([
               ("path", base_codec::json_str(fpath)),
-              ("text", base_codec::json_str(sql_db::stringify_json(marked_json(now)))),
+              ("text", base_codec::json_str(text)),
             ]),
           ) {
-            Ok(_) => cache.on_disk.set(path, now.state.offset)
+            Ok(_) => {
+              let next_gen = MARK_DISK_GEN.fetch_add(1) + 1
+              cache.on_disk.set(path, now.state.offset)
+              cache.mark_disk.set(path, (fpath, next_gen, Some((text.to_bytes().length().to_int64(), -1.0)), Some(now)))
+            }
             Err(_) => ()
           }
         }
@@ -2031,6 +2080,9 @@ pub fn tail_read(
   client : builders_core::ShellClient,
   runtime : String,
   state : base_codec::Json,
+  cache~ : Option[TranscriptCache] = None,
+  sep~ : String = "/",
+  dir~ : Option[String] = None,
 ) -> Result[base_codec::Json, String] {
   let st = match builders_core::json_get_last(state, "offset") {
     Some(base_codec::Json::Num(_, _)) => {
@@ -2062,7 +2114,28 @@ pub fn tail_read(
       }
     }
   }
-  let begun = Tail::from(runtime, st, [])
+  let on_disk = fn() -> Option[Marked] {
+    match dir {
+      Some(_) => {
+        let c = match cache { Some(existing) => existing; None => TranscriptCache::new() }
+        marked_on_disk(c, client, sep, runtime, st.path, dir)
+      }
+      None => None
+    }
+  }
+  let disk = if dir.is_some() { on_disk() } else { None }
+  let begun = match disk {
+    Some(m) if m.state.anew_at > st.anew_at => {
+      if st.offset == 0L {
+        let t = Tail::from(runtime, st, [])
+        t.anew_at = m.state.anew_at
+        t
+      } else {
+        Tail::from(runtime, m.state, m.marks)
+      }
+    }
+    _ => Tail::from(runtime, st, [])
+  }
   let skip_entries = match builders_core::json_get_last(state, "entries") {
     Some(base_codec::Json::Bool(false)) => true
     _ => false
@@ -2070,7 +2143,37 @@ pub fn tail_read(
   if !skip_entries {
     begun.collect = Some([])
   }
-  let tail = read_through(client, begun, fn() -> Option[Marked] { None })?
+  let begun_anew = begun.anew_at
+  let tail = read_through(client, begun, on_disk)?
+  if tail.anew_at > begun_anew {
+    if let Some(d) = dir {
+      let now_m = Marked::{ state: tail.snapshot(), marks: tail.marks }
+      let disk_ahead = match on_disk() {
+        Some(k) => k.state.anew_at >= now_m.state.anew_at
+        None => false
+      }
+      if !disk_ahead {
+        let fpath = mark_file_of(sep, d, st.path)
+        let text = sql_db::stringify_json(marked_json(now_m))
+        match client.shell_sync_json(
+          "fs.write",
+          base_codec::json_obj([
+            ("path", base_codec::json_str(fpath)),
+            ("text", base_codec::json_str(text)),
+          ]),
+        ) {
+          Ok(_) => {
+            let next_gen = MARK_DISK_GEN.fetch_add(1) + 1
+            if let Some(c) = cache {
+              c.on_disk.set(st.path, now_m.state.offset)
+              c.mark_disk.set(st.path, (fpath, next_gen, Some((text.to_bytes().length().to_int64(), -1.0)), Some(now_m)))
+            }
+          }
+          Err(_) => ()
+        }
+      }
+    }
+  }
   let out = tail.collect.unwrap_or([])
   let start = match tail.began {
     Some(at) => at

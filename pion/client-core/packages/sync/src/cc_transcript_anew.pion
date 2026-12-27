@@ -120,7 +120,10 @@ fn ClientCore::transcript_read_anew_plan(
     sql::SqlResult::Ok(h) => h
     _ => -1L
   }
-  let owed : Option[Int64] = if said > 0L && held_anew >= 0L && held_anew < said { Some(said) } else { None }
+  if held_anew < 0L {
+    return AnewReadPlan::StaleRemote
+  }
+  let owed : Option[Int64] = if said > 0L && held_anew < said { Some(said) } else { None }
   match anew {
     Some(want) => {
       if page_anew < want && (page_anew > 0L || item_count > 0) {
@@ -131,11 +134,11 @@ fn ClientCore::transcript_read_anew_plan(
     }
     None => {
       let stale_old = held_anew > 0L && page_anew < held_anew && (page_anew > 0L || item_count > 0)
-      let cross = stale_old || owed.is_some() || (page_anew > 0L && (held_anew < 0L || page_anew > held_anew))
+      let cross = stale_old || owed.is_some() || (page_anew > 0L && page_anew > held_anew)
       if !cross {
         return AnewReadPlan::Write(None, false)
       }
-      let can_replace = !filter && read is TRead::Latest && item_count > 0 && page_anew > 0L && held_anew >= 0L &&
+      let can_replace = !filter && read is TRead::Latest && item_count > 0 && page_anew > 0L &&
       page_anew > held_anew && (match owed { Some(w) => page_anew >= w; None => true })
       if can_replace {
         return AnewReadPlan::Write(Some(page_anew), false)
@@ -338,8 +341,17 @@ fn ClientCore::transcript_live_timeline_told(
   let told = start + entries.length()
   let effective_floor = if live_anew > floor { live_anew } else { floor }
   if self.transcript_let_go(st, key) {
-    if effective_floor > 0L && (live_anew == 0L || self.transcript_anew_owed(st, key, summary).is_some()) {
-      return false
+    if effective_floor > 0L {
+      if live_anew == 0L || self.transcript_anew_owed(st, key, summary).is_some() {
+        return false
+      }
+      let top = match self.transcript_ends_cached(st, key) { Some((_, max)) => max + 1; None => 0 }
+      if start < top {
+        return false
+      }
+      if told > view.told.unwrap_or(0) { view.goes_to(told) }
+      if told > top { self.transcript_raise(st, key, told - 1) }
+      return true
     }
     view.goes_to(told)
     if kind == "timeline" {
@@ -358,15 +370,15 @@ fn ClientCore::transcript_live_timeline_told(
     // Once a writing with `anew` is confirmed, live events never truncate `top`: a smaller `start` is a late
     // event from earlier in the same (or a prior) writing, and unmarked entries cannot be verified against `floor`.
     if live_anew == 0L {
-      if entries.length() > 0 {
-        if told > top { self.transcript_goes_to(st, key, told - 1) }
+      if start < top {
         return false
       }
-      if start <= top {
-        return false
+      if told > view.told.unwrap_or(0) { view.goes_to(told) }
+      if told > top { self.transcript_goes_to(st, key, told - 1) }
+      match base_codec::json_get(data, "usage") {
+        Some(u) if !(u is Null) => view.usage = u
+        _ => ()
       }
-      view.goes_to(told)
-      self.transcript_goes_to(st, key, start - 1)
       return true
     }
     if kind == "timeline_anew" {
@@ -386,7 +398,10 @@ fn ClientCore::transcript_live_timeline_told(
     } else if start > top {
       self.transcript_goes_to(st, key, start - 1)
     }
-    view.usage = match base_codec::json_get(data, "usage") { Some(u) => u; None => base_codec::Json::Null }
+    match base_codec::json_get(data, "usage") {
+      Some(u) if !(u is Null) => view.usage = u
+      _ => ()
+    }
     return true
   }
   view.goes_to(told)
@@ -403,7 +418,10 @@ fn ClientCore::transcript_live_timeline_told(
   } else if start > 0 {
     self.transcript_goes_to(st, key, start - 1)
   }
-  view.usage = match base_codec::json_get(data, "usage") { Some(u) => u; None => base_codec::Json::Null }
+  match base_codec::json_get(data, "usage") {
+    Some(u) if !(u is Null) => view.usage = u
+    _ => ()
+  }
   true
 }
 

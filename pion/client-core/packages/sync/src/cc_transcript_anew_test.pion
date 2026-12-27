@@ -4,6 +4,7 @@
 // and across a stop of the app. A station that says no writing is asked for no more than before.
 import "base_codec"
 import "effect"
+import "i18n"
 import "present"
 import "prop"
 import "protocol"
@@ -1055,5 +1056,121 @@ test "transcript anew: persistent low-version responses never tight-loop on Late
     tr_must(r2.reply(cid).contains("\"stale_anew\""), "caller gets stale_anew error (#" + i.to_string() + "): " + r2.reply(cid))
   }
   r2.stands("cedar 250-449", "cedar untouched by stale after/detail/older")
+  // P2-2: stale_anew carries localized readable message.
+  let want_msg = i18n::tr(r2.core.lang, "station.core.incompleteReply")
+  tr_must(want_msg.length() > 0 && r2.reply(48).contains(want_msg), "stale_anew includes readable message: " + r2.reply(48))
+  tr_must(r2.reply(50).contains(want_msg), "detail stale_anew includes readable message: " + r2.reply(50))
   r2.over()
+}
+
+fn tan_view_usage(r : TanRig) -> String {
+  match r.core.transcript_view(tr_st(), "k1") {
+    Some(v) => base_codec::json_stringify(v.usage)
+    None => "noview"
+  }
+}
+
+test "transcript anew: tagged live tail append and usage tick update inline with zero extra reads, and legacy unmarked fallback keeps usage without mixing" {
+  // 1. New station: live tail carries matching `anew` after a rewrite -> inline append (0 extra reads) and live usage updates.
+  for rewritten in [false, true] {
+    let tag = if rewritten { "tagged-rewritten" } else { "tagged-initial" }
+    let r = tan_shown(n=5)
+    if rewritten {
+      r.written("birch", 5)
+      r.says()
+      let _ = r.answers()
+    }
+    let word = if rewritten { "birch" } else { "alder" }
+    let anew_field = if r.anew > 0L { ",\"anew\":" + r.anew.to_string() } else { "" }
+    let reads0 = r.reads()
+    r.n = 6
+    r.said = 6
+    r.station.push(
+      "live",
+      "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":5,\"entries\":[{\"kind\":\"assistant\",\"text\":\"" +
+      word +
+      " 5\",\"at\":\"2026-11-30T23:50:00.000Z\"}],\"usage\":{\"input\":111}" +
+      anew_field +
+      "}",
+    )
+    r.settles()
+    r.stands(word + " 0-5", tag + ": inline append landed")
+    tr_must(r.reads() == reads0, tag + ": zero extra reads on inline append")
+    tr_must(tan_view_usage(r) == "{\"input\":111}", tag + ": usage after append: " + tan_view_usage(r))
+    // Pure usage tick at start == top updates usage with zero extra reads.
+    r.station.push(
+      "live",
+      "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":6,\"entries\":[],\"usage\":{\"input\":222}" + anew_field + "}",
+    )
+    r.settles()
+    tr_must(tan_view_usage(r) == "{\"input\":222}", tag + ": usage after tick: " + tan_view_usage(r))
+    tr_must(r.reads() == reads0, tag + ": zero extra reads on usage tick")
+    // Subsequent TranscriptLooks empty timeline without `usage` field preserves existing view.usage.
+    r.station.push("live", "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":6,\"entries\":[]" + anew_field + "}")
+    r.settles()
+    tr_must(tan_view_usage(r) == "{\"input\":222}", tag + ": empty timeline without usage keeps view.usage: " + tan_view_usage(r))
+    r.over()
+  }
+
+  // 2. Legacy unmarked station after a rewrite: start == top keeps usage & triggers HTTP fetch without writing unverified inline entries;
+  //    start == top usage tick updates usage with 0 extra reads; start < top is rejected completely.
+  let rl = tan_shown(n=5)
+  rl.written("birch", 5)
+  rl.says()
+  let _ = rl.answers()
+  let reads0 = rl.reads()
+  rl.n = 6
+  rl.said = 6
+  rl.station.push(
+    "live",
+    "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":5,\"entries\":[{\"kind\":\"assistant\",\"text\":\"unverified 5\",\"at\":\"2026-11-30T23:50:00.000Z\"}],\"usage\":{\"input\":111}}",
+  )
+  rl.settles()
+  rl.stands("birch 0-4", "legacy unmarked append does not write unverified inline entry")
+  tr_must(tan_view_usage(rl) == "{\"input\":111}", "legacy unmarked append still updates usage: " + tan_view_usage(rl))
+  tr_must(rl.reads() == reads0 + 1, "legacy unmarked append asks HTTP once")
+  let _ = rl.answers()
+  rl.stands("birch 0-5", "HTTP fetch landed verified birch 5")
+  let reads1 = rl.reads()
+  rl.station.push("live", "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":6,\"entries\":[],\"usage\":{\"input\":222}}")
+  rl.settles()
+  tr_must(tan_view_usage(rl) == "{\"input\":222}", "legacy unmarked usage tick updates usage: " + tan_view_usage(rl))
+  tr_must(rl.reads() == reads1, "legacy unmarked usage tick sends 0 extra reads")
+  rl.station.push(
+    "live",
+    "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":2,\"entries\":[{\"kind\":\"assistant\",\"text\":\"stale 2\",\"at\":\"2026-11-30T23:50:00.000Z\"}],\"usage\":{\"input\":999}}",
+  )
+  rl.settles()
+  rl.stands("birch 0-5", "legacy unmarked start < top rejected")
+  tr_must(tan_view_usage(rl) == "{\"input\":222}", "legacy unmarked start < top leaves usage intact: " + tan_view_usage(rl))
+  tr_must(rl.reads() == reads1, "legacy unmarked start < top triggers 0 reads")
+  rl.over()
+}
+
+test "transcript anew: unreadable held_anew backs off without tight loop, and closed let-go chat never truncates on delayed same-writing live" {
+  // 1. P2-1: DB error reading transcript_anew_held (held_anew < 0) maps to StaleRemote (0 immediate retries at t=0).
+  let r = tan_shown(n=5)
+  r.written("birch", 6)
+  r.says()
+  let at = r.waits_one("birch latest")
+  let _ = r.core.db.run("DROP TABLE transcripts", [])
+  let reads0 = r.reads()
+  r.comes(at)
+  tr_must(r.waits().length() == 0 && r.reads() == reads0, "unreadable held_anew never tight-loops at t=0: " + tr_asked(r.station))
+  r.over()
+
+  // 2. P2-5: Closed (let-go) chat ignores delayed same-writing live with start < top without truncating cache or bumping revision.
+  let rc = tan_shown(n=9)
+  rc.written("birch", 9)
+  let b_anew = rc.anew
+  rc.says()
+  let _ = rc.answers()
+  rc.stands("birch 0-8", "holding birch 0-8")
+  rc.leaves(1)
+  let rev0 = rc.core.transcript_revision(tr_st(), "k1")
+  rc.station.push("live", "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":3,\"entries\":[],\"anew\":" + b_anew.to_string() + "}")
+  rc.settles()
+  tr_must(tan_words(rc.held()) == "birch 0-8", "let-go delayed same-writing live never truncates cache: " + tan_words(rc.held()))
+  tr_must(rc.core.transcript_revision(tr_st(), "k1") == rev0, "let-go delayed same-writing live never bumps revision")
+  rc.over()
 }
