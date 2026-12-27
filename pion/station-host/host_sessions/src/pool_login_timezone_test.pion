@@ -1,0 +1,409 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "station_common"
+import "station_jobs"
+import "station_ops"
+import "station_sys"
+
+fn pltz_count_tz(env : Array[String], win32~ : Bool = false) -> Int {
+  let mut n = 0
+  for entry in env {
+    let hit = if win32 { station_common::ascii_lower(entry).starts_with("tz=") } else { entry.starts_with("TZ=") }
+    if hit { n = n + 1 }
+  }
+  n
+}
+
+fn pltz_wait_file(w : World, door : ProfileDoor, path : String, timeout_ms : Int64) -> String {
+  let deadline = host_shim::now_ms() + timeout_ms
+  while host_shim::now_ms() < deadline {
+    match station_sys::read_file_strict(path) {
+      Ok(b) => return b.to_string()
+      Err(_) => ()
+    }
+    match host_shim::wait(20L) {
+      Some(host_shim::HostEvent::Sys(ev_id, payload)) => {
+        let _ = door.logins.on_sys(w, ev_id, payload)
+      }
+      _ => ()
+    }
+  }
+  match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("timed out waiting for fake claude output file: " + path)
+  }
+}
+
+fn pltz_drain_login(w : World, door : ProfileDoor, login_id : String, timeout_ms : Int64) -> Unit {
+  let deadline = host_shim::now_ms() + timeout_ms
+  while host_shim::now_ms() < deadline {
+    let done = match door.logins.pending.get(login_id) {
+      Some(p) => p.exited && p.out_eof && p.err_eof && !is_active_login_state(p.state)
+      None => true
+    }
+    if done { return }
+    match host_shim::wait(20L) {
+      Some(host_shim::HostEvent::Sys(ev_id, payload)) => {
+        let _ = door.logins.on_sys(w, ev_id, payload)
+      }
+      _ => ()
+    }
+  }
+  panic("timed out draining login child: " + login_id)
+}
+
+fn pltz_make_root(tag : String, pool_json : String, fake_script : String) -> String {
+  let root = station_sys::tmpdir() + "/sf-pool-login-tz-" + tag + "-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(root + "/bin"), "mkdir bin")
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir share")
+  debug_assert(station_sys::mkdir_p(root + "/homes/lin-example-com"), "mkdir profile home")
+  let orig_path = station_sys::env_get("PATH").unwrap_or("/usr/bin:/bin")
+  let cfg_json = base_codec::json_stringify(base_codec::json_obj([
+    ("agentEnv", base_codec::json_obj([
+      ("PATH", base_codec::json_str(root + "/bin:" + orig_path)),
+      ("TZ", base_codec::json_str("Etc/UTC")),
+    ])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("lin-example-com")),
+        ("name", base_codec::json_str("lin@example.com")),
+        ("runtime", base_codec::json_str("claude")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ("home", base_codec::json_str("homes/lin-example-com")),
+      ]),
+    ])),
+  ])) + "\n"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg_json.to_bytes()), "write config.json")
+  if pool_json != "" {
+    debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", pool_json.to_bytes()), "write pool.json")
+  }
+  debug_assert(station_sys::write_file_mode(root + "/bin/claude", fake_script.to_bytes(), 493, false), "write fake claude")
+  root
+}
+
+fn pltz_atomic_writer_script(out_path : String) -> String {
+  "#!/bin/sh\nprintf '%s' \"$TZ\" > '" + out_path + ".tmp' && mv '" + out_path + ".tmp' '" + out_path + "'\nexit 0\n"
+}
+
+test "apply_login_egress_timezone sets, deduplicates, handles win32 case-insensitively, trims, and rejects invalid values" {
+  let env1 : Array[String] = ["PATH=/usr/bin", "HOME=/tmp/h"]
+  debug_assert(apply_login_egress_timezone(env1, Some("Asia/Jakarta"), os_name="linux") == Some("Asia/Jakarta"), "adds TZ when absent")
+  debug_assert(env1.contains("TZ=Asia/Jakarta") && pltz_count_tz(env1) == 1, "single TZ entry added")
+
+  let env2 : Array[String] = ["PATH=/usr/bin", "TZ=Etc/UTC", "HOME=/tmp/h"]
+  debug_assert(apply_login_egress_timezone(env2, Some("Asia/Ho_Chi_Minh"), os_name="linux") == Some("Asia/Ho_Chi_Minh"), "replaces existing TZ")
+  debug_assert(env2.contains("TZ=Asia/Ho_Chi_Minh") && !env2.contains("TZ=Etc/UTC") && pltz_count_tz(env2) == 1, "in-place TZ replacement without duplicates")
+
+  let env_dup : Array[String] = ["TZ=Etc/UTC", "PATH=/usr/bin", "TZ=America/Chicago"]
+  debug_assert(apply_login_egress_timezone(env_dup, Some("Asia/Jakarta"), os_name="linux") == Some("Asia/Jakarta"), "deduplicates multiple TZ entries")
+  debug_assert(env_dup.contains("TZ=Asia/Jakarta") && pltz_count_tz(env_dup) == 1 && env_dup.contains("PATH=/usr/bin"), "all duplicate TZ entries removed")
+
+  let env_win : Array[String] = ["Tz=Etc/UTC", "PATH=C:\\bin", "tz=America/Chicago", "TZ=Europe/London"]
+  debug_assert(apply_login_egress_timezone(env_win, Some("Asia/Tokyo"), os_name="win32") == Some("Asia/Tokyo"), "deduplicates TZ case-insensitively on win32")
+  debug_assert(env_win.contains("TZ=Asia/Tokyo") && pltz_count_tz(env_win, win32=true) == 1 && env_win.contains("PATH=C:\\bin"), "all mixed-case Tz entries removed on win32")
+
+  let env3 : Array[String] = ["TZ=Etc/UTC"]
+  debug_assert(apply_login_egress_timezone(env3, Some("  Asia/Tokyo \t "), os_name="linux") == Some("Asia/Tokyo"), "trims whitespace")
+  debug_assert(env3.contains("TZ=Asia/Tokyo") && pltz_count_tz(env3) == 1, "trimmed TZ written")
+
+  for bad in ["../etc/passwd", "bad tz", "", "   "] {
+    let env_bad : Array[String] = ["TZ=Etc/UTC"]
+    debug_assert(apply_login_egress_timezone(env_bad, Some(bad), os_name="linux").is_none(), "rejects invalid tz: " + bad)
+    debug_assert(env_bad == ["TZ=Etc/UTC"], "env unchanged on invalid tz: " + bad)
+  }
+  let env_none : Array[String] = ["TZ=Etc/UTC"]
+  debug_assert(apply_login_egress_timezone(env_none, None, os_name="linux").is_none(), "None leaves env unchanged")
+  debug_assert(env_none == ["TZ=Etc/UTC"], "env unchanged on None")
+}
+
+test "deferred account browser exit preserves login egress override until settle completes and cleans up on error" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-pool-login-tz-defer-" + station_sys::random_hex(6).unwrap_or("0")
+  let home = root + "/homes/login-defer"
+  debug_assert(station_sys::mkdir_p(home), "mkdir defer home")
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir share")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}\n".to_bytes()), "write config.json")
+  debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{}}\n".to_bytes()), "write pool.json")
+
+  let proxy_url = "http://u:p@10.77.1.2:12360"
+  let logins = open_profile_logins(root)
+  let page = host_connects::LoginPageLife::new()
+  page.own.store(1)
+  page.epoch.store(1)
+  let p = account_settle_login(root, "login-defer", home, page)
+  logins.pending.set(p.id, p)
+  logins.login_egress_proxy_url.set(p.id, proxy_url)
+  logins.login_egress_timezone.set(p.id, "Asia/Jakarta")
+
+  // First settle defers while the account's own Chrome is still exiting; URL and TZ stay kept
+  logins.settle_done(w, p)
+  logins.finish_login_egress_after_settle(p)
+  debug_assert(page.waiting() == 1 && p.created.is_none(), "deferred while browser still exiting")
+  debug_assert(logins.login_egress_proxy_url.get(p.id) == Some(proxy_url), "proxy_url kept across deferred settle")
+  debug_assert(logins.login_egress_timezone.get(p.id) == Some("Asia/Jakarta"), "timezone kept across deferred settle")
+
+  // Once the browser exits, tick_with completes settle_done, installs the override, and clears login maps
+  page.settle_gone(Ok(()))
+  let (changed, signed_in) = logins.tick_with(fn(q : ProfileLogin) -> Unit { logins.settle_done(w, q) }, 3000L)
+  debug_assert(changed && signed_in.length() == 1, "deferred settle created profile")
+  let pid = signed_in[0]
+  match host_upkeep::pool_egress_for(Some(w), root, pid) {
+    host_upkeep::PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == proxy_url, "deferred profile override proxy_url installed")
+    _ => panic("expected EgressProxy override for deferred profile " + pid)
+  }
+  debug_assert(host_upkeep::pool_egress_timezone_for(Some(w), root, pid) == Some("Asia/Jakarta"), "deferred profile override timezone installed")
+  debug_assert(logins.login_egress_proxy_url.get(p.id).is_none(), "login_egress_proxy_url cleared after deferred settle")
+  debug_assert(logins.login_egress_timezone.get(p.id).is_none(), "login_egress_timezone cleared after deferred settle")
+
+  // Failure path: browser exit error clears login maps with no leak
+  let err_home = root + "/homes/login-defer-err"
+  debug_assert(station_sys::mkdir_p(err_home), "mkdir err home")
+  let err_page = host_connects::LoginPageLife::new()
+  err_page.own.store(1)
+  err_page.epoch.store(1)
+  let q = account_settle_login(root, "login-defer-err", err_home, err_page)
+  logins.pending.set(q.id, q)
+  logins.login_egress_proxy_url.set(q.id, proxy_url)
+  logins.login_egress_timezone.set(q.id, "Asia/Ho_Chi_Minh")
+  logins.settle_done(w, q)
+  logins.finish_login_egress_after_settle(q)
+  debug_assert(err_page.waiting() == 1, "err login waiting on browser exit")
+  err_page.settle_gone(Err("the sign-in browser did not end"))
+  let (err_changed, err_signed) = logins.tick_with(fn(x : ProfileLogin) -> Unit { logins.settle_done(w, x) }, 4000L)
+  debug_assert(err_changed && err_signed.length() == 0 && q.create_error.is_some(), "deferred settle recorded browser exit error")
+  debug_assert(logins.login_egress_proxy_url.get(q.id).is_none(), "login_egress_proxy_url cleared on deferred error")
+  debug_assert(logins.login_egress_timezone.get(q.id).is_none(), "login_egress_timezone cleared on deferred error")
+
+  host_upkeep::pool_login_egress_override_clear_all(root)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "interactive pool login timeout after commit gate acquired stays verifying until finish settles and marks override done" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-pool-login-tz-copilot-" + station_sys::random_hex(6).unwrap_or("0")
+  let home = root + "/homes/login-cp-tz"
+  debug_assert(station_sys::mkdir_p(home), "mkdir copilot home")
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir share")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}\n".to_bytes()), "write config.json")
+  debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{}}\n".to_bytes()), "write pool.json")
+
+  let proxy_url = "http://u:p@10.77.1.2:12360"
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let now = host_shim::wall_ms()
+  let cancel = host_runtime::CancelToken::new()
+  let gate = LoginCommitGate::new()
+  let cp = ProfileLogin::{
+    id: "login-cp-tz",
+    runtime: "copilot",
+    service: "",
+    home: home,
+    fresh: true,
+    workspace: "",
+    state: "verifying",
+    url: None,
+    user_code: None,
+    error: None,
+    callback_error: None,
+    cli_missing: false,
+    started_at: now,
+    expires_at: now + 90000L,
+    created: None,
+    create_error: None,
+    child: None,
+    event_id: 9401L,
+    out_eof: true,
+    err_eof: true,
+    exited: true,
+    exit_code: None,
+    raw_output: "",
+    output: "",
+    opened: "",
+    page: host_connects::LoginPageLife::new(),
+    browser: false,
+    screen: None,
+    kiro: None,
+    agy: None,
+    words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() },
+    plan: "",
+  }
+  let st = InteractiveLoginState::{
+    kind: InteractiveLoginKind::Copilot,
+    provider: "copilot",
+    run_id: 1L,
+    cancel: cancel,
+    gate: gate,
+    device_code: "",
+    device_id: "",
+    auth_base: "",
+    cursor_uuid: "",
+    cursor_verifier: "",
+    poll_interval_ms: 5000L,
+    next_poll_at: 0L,
+    in_flight: true,
+    words: None,
+    egress_proxy_url: Some(proxy_url),
+    egress_timezone: Some("Asia/Jakarta"),
+  }
+  door.logins.pending.set(cp.id, cp)
+  door.logins.interactive.set(cp.id, st)
+  door.logins.login_egress_proxy_url.set(cp.id, proxy_url)
+  door.logins.login_egress_timezone.set(cp.id, "Asia/Jakarta")
+  let entry = PoolLoginEntry::{
+    ..plt_entry("plg_cp_to", cp),
+    runtime: "copilot",
+    egress_proxy_url: Some(proxy_url),
+    egress_timezone: Some("Asia/Jakarta"),
+  }
+  door.logins.pool_logins.set("plg_cp_to", entry)
+
+  // Worker wins commit gate and finishes persisting the new profile while LoginFinished is still queued
+  let finish_res = run_interactive_finish_and_settle_with(
+    cancel,
+    gate,
+    root,
+    cp.id,
+    InteractiveLoginKind::Copilot,
+    "copilot",
+    home,
+    true,
+    "",
+    "gho_made_up_token",
+    "",
+    0L,
+    None,
+    now,
+    "",
+    cursor_urls_env(),
+    "",
+    None,
+    fn(_m, _u, _h, _b) { Ok((200, "{\"login\":\"lin-dev\"}")) },
+    fn(f) { host_upkeep::update_config(w, root, f) },
+  )
+  let pid = match finish_res {
+    Ok(LoginSettled::Created(made)) => made
+    Ok(LoginSettled::Updated(u)) => panic("expected Created, got Updated(" + u + ")")
+    Err((k, d)) => panic("finish failed: " + k + ": " + d)
+  }
+  debug_assert(gate.is_committed(), "worker acquired commit gate")
+
+  // Timeout fires BEFORE LoginFinished is drained; pool_login_publish must keep the pool login verifying
+  let _ = door.logins.tick_with(fn(_) { () }, cp.expires_at + 1L)
+  debug_assert(cp.state == "failed", "tick_with marked ProfileLogin timed out")
+  door.pool_login_publish(q)
+  debug_assert(entry.ended.is_none(), "pool login must NOT freeze as ended while interactive commit is in flight")
+  let mid = plt_body(door.logins.pool_get("plg_cp_to"))
+  debug_assert(field(mid, "state") == "verifying", "pool login stays verifying while committing: " + base_codec::json_stringify(mid))
+
+  // Now late LoginFinished arrives and pool_login_publish settles done + mark_done
+  let (fin_changed, settled_opt) = door.logins.on_interactive_finished(cp.id, st.run_id, finish_res)
+  debug_assert(fin_changed && settled_opt == Some((pid, true)), "late LoginFinished accepted after commit")
+  door.pool_login_publish(q)
+  let done = plt_body(door.logins.pool_get("plg_cp_to"))
+  debug_assert(field(done, "state") == "done" && field(done, "profile_id") == pid, "pool login settled done with profile_id: " + base_codec::json_stringify(done))
+  debug_assert(host_upkeep::pool_egress_timezone_for(Some(w), root, pid) == Some("Asia/Jakarta"), "override timezone active right after done")
+  let after_ttl = host_shim::wall_ms() + host_upkeep::POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS + 1000L
+  debug_assert(host_upkeep::pool_egress_timezone_for(Some(w), root, pid, now_ms=after_ttl).is_none(), "override marked done and expires after TTL")
+
+  door.logins.close()
+  host_upkeep::pool_login_egress_override_clear_all(root)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "CLI login child receives TZ for fresh pool login, re-login, profile inheritance, and cleans up on drop" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+
+  // a) Fresh pool login passes egress_timezone as TZ to the spawned CLI child
+  let out_a = station_sys::tmpdir() + "/sf-pool-login-tz-out-a-" + station_sys::random_hex(6).unwrap_or("0")
+  let root_a = pltz_make_root(
+    "fresh",
+    "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{}}\n",
+    pltz_atomic_writer_script(out_a),
+  )
+  let door_a = plt_door(root_a)
+  let q_a = host_upkeep::ShareEventQueue::new()
+  q_a.set_pool(true)
+  let rep_a = door_a.pool_login_route(
+    words,
+    q_a,
+    "start",
+    "",
+    "{\"id\":\"plg_tz_fresh\",\"runtime\":\"claude\",\"egress_timezone\":\"Asia/Jakarta\"}",
+    false,
+  )
+  debug_assert(rep_a.status == 200, "fresh pool login started: " + rep_a.body)
+  let got_a = pltz_wait_file(w, door_a, out_a, 5000L)
+  debug_assert(got_a == "Asia/Jakarta", "fresh login child received TZ=Asia/Jakarta, got: " + got_a)
+  let key_a = match door_a.logins.pool_logins.get("plg_tz_fresh") { Some(e) => e.key; None => "" }
+  if key_a != "" { pltz_drain_login(w, door_a, key_a, 5000L) }
+  door_a.logins.close()
+  let _ = station_sys::unlink(out_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root_a)
+
+  // b) Re-login of existing profile via pool_login_route passes egress_timezone as TZ
+  let out_b = station_sys::tmpdir() + "/sf-pool-login-tz-out-b-" + station_sys::random_hex(6).unwrap_or("0")
+  let root_b = pltz_make_root(
+    "relogin",
+    "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"lin-example-com\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"America/Chicago\"}}}\n",
+    pltz_atomic_writer_script(out_b),
+  )
+  let door_b = plt_door(root_b)
+  let q_b = host_upkeep::ShareEventQueue::new()
+  q_b.set_pool(true)
+  let rep_b = door_b.pool_login_route(
+    words,
+    q_b,
+    "start",
+    "",
+    "{\"id\":\"plg_tz_relogin\",\"profile_id\":\"lin-example-com\",\"egress_timezone\":\"Asia/Ho_Chi_Minh\"}",
+    false,
+  )
+  debug_assert(rep_b.status == 200, "relogin started: " + rep_b.body)
+  let got_b = pltz_wait_file(w, door_b, out_b, 5000L)
+  debug_assert(got_b == "Asia/Ho_Chi_Minh", "relogin child received TZ=Asia/Ho_Chi_Minh, got: " + got_b)
+  pltz_drain_login(w, door_b, "lin-example-com", 5000L)
+  door_b.logins.close()
+  let _ = station_sys::unlink(out_b)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root_b)
+
+  // c) ProfileDoor::login_profile without explicit egress_timezone inherits TZ from pool.json account_egress
+  let out_c = station_sys::tmpdir() + "/sf-pool-login-tz-out-c-" + station_sys::random_hex(6).unwrap_or("0")
+  let root_c = pltz_make_root(
+    "inherit",
+    "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"lin-example-com\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Tokyo\"}}}\n",
+    pltz_atomic_writer_script(out_c),
+  )
+  let door_c = plt_door(root_c)
+  let rep_c = door_c.login_profile("lin-example-com", words)
+  debug_assert(rep_c.status == 200, "login_profile started: " + rep_c.body)
+  let got_c = pltz_wait_file(w, door_c, out_c, 5000L)
+  debug_assert(got_c == "Asia/Tokyo", "login_profile inherited TZ=Asia/Tokyo from pool.json, got: " + got_c)
+  pltz_drain_login(w, door_c, "lin-example-com", 5000L)
+  door_c.logins.close()
+  let _ = station_sys::unlink(out_c)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root_c)
+
+  // d) drop_login removes login_egress_timezone with no leaked entries
+  let root_d = pltz_make_root(
+    "drop",
+    "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{}}\n",
+    "#!/bin/sh\ncat >/dev/null\n",
+  )
+  let door_d = plt_door(root_d)
+  let rep_d = door_d.login_profile("lin-example-com", words, egress_timezone=Some("Asia/Singapore"))
+  debug_assert(rep_d.status == 200, "drop test login started: " + rep_d.body)
+  debug_assert(door_d.logins.login_egress_timezone.get("lin-example-com") == Some("Asia/Singapore"), "timezone tracked while login active")
+  let dropped = door_d.logins.drop_login("lin-example-com")
+  debug_assert(dropped.status == 200, "drop_login succeeded: " + dropped.body)
+  debug_assert(door_d.logins.login_egress_timezone.get("lin-example-com").is_none(), "login_egress_timezone entry removed on drop_login")
+  debug_assert(door_d.logins.login_egress_timezone.length() == 0, "no leaked login_egress_timezone entries")
+  door_d.logins.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root_d)
+}
