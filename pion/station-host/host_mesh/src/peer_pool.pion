@@ -694,6 +694,24 @@ fn Plane::pool_evict_conn(self : Plane, conn : Int64, reason : String, now : Int
       self.pool_evict_maps(pc)
       let _ = self.net.pool.closing_by_conn.remove(conn)
       self.pool_clear_calls(pc)
+      let hard_fail = reason == "peer membership changed" || reason == "station stopping" || reason == "mesh endpoint ended"
+      let recoverable = reason == "no stream" || reason == "its relay turned off" || reason == POOL_CLOSED_REASON
+      let act = self.pool_active_on_conn(pc.conn)
+      for q in act {
+        self.remove_active(q)
+        let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
+        q.connection = -1L
+        if hard_fail {
+          self.end_exchange(q, Err(reason), now)
+        } else if recoverable {
+          if reason == POOL_CLOSED_REASON && self.pool_redial_closed(q, false, now, secs) { continue }
+          let why = if reason == "its relay turned off" { "relay disabled" } else { PEER_GONE_ERR }
+          self.end_unreached(q, why, now, stopped=!pre_write)
+        } else {
+          self.end_unreached(q, reason, now, stopped=!pre_write)
+        }
+      }
+      pc.in_flight = 0
       let waiting = pc.waiting_close.to_imm()
       pc.waiting_close.clear()
       for w in waiting {
@@ -705,8 +723,6 @@ fn Plane::pool_evict_conn(self : Plane, conn : Int64, reason : String, now : Int
       if !pc.closed_heard {
         let _ = self.issue(mesh_door::direct_conn_close(conn, 0, reason))
       }
-      let hard_fail = reason == "peer membership changed" || reason == "station stopping" || reason == "mesh endpoint ended"
-      let recoverable = reason == "no stream" || reason == "its relay turned off" || reason == POOL_CLOSED_REASON
       if recoverable {
         self.pool_redial_pending_probe(pending, now, secs)
       } else {
