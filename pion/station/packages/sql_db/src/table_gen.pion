@@ -1058,7 +1058,8 @@ fn is_job_insert_sql(sql : String) -> Bool {
 
 // The opened chats view and chat search share this ring for session metadata.
 // Search ignores outflow's session touches (including every turn), so every
-// column of SEARCH_CORPUS_SESSIONS_ALL_SQL must be in OPENED_VIEW_SESSIONS_COLUMNS.
+// column of SEARCH_CORPUS_SESSIONS_ALL_SQL and thread_members_sql's `s.runtime`
+// must be in OPENED_VIEW_SESSIONS_COLUMNS.
 // The opened view also reads opened_chats. No trigger writes `opened_chats` nor those columns
 // (`sessions_original_runtime` writes `original_runtime` alone). A commit of this process that may change the view
 // moves the generation twice: once before SQLite commits it (`SHARED_OPENED_VIEW_COMMITTING` held up while it
@@ -1285,7 +1286,7 @@ fn capture_opened_view_gen() -> Option[Int] {
   }
 }
 
-let OPENED_VIEW_SESSIONS_COLUMNS : ImmArray[String] = ["key", "title", "archived_at", "ws", "model", "created_by", "rowid", "_rowid_", "oid"]
+let OPENED_VIEW_SESSIONS_COLUMNS : ImmArray[String] = ["key", "title", "archived_at", "ws", "model", "created_by", "runtime", "rowid", "_rowid_", "oid"]
 let OPENED_VIEW_CHILD_WAITING_COLUMNS : ImmArray[String] = [
   "state", "led", "parent", "parent_station", "child", "child_station", "rowid", "_rowid_", "oid",
 ]

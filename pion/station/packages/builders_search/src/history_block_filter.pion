@@ -7,8 +7,11 @@
 //   (no query word contains `\n` and JSON escapes `\n` as `\\n`). Forms containing `\n` are left unsaid.
 // - Chunks are split strictly on `\n` boundaries; oversized single lines occupy their own chunk; lines
 //   past chunk 255 merge into chunk 255.
-// - Per-chunk 7-bit escape/folding flags mirror `history_collect_fast.pion` 1:1 so multi-word chunk
-//   intersections and reverse chunk collection never prune a chunk that could match via escaping/folding.
+// - Per-chunk 7-bit escape/folding flags mirror `history_collect_fast.pion` with targeted format-v3
+//   relaxations for HTML punctuation (`\u003c`/`\u003e`/`\u0026` via `CHUNK_FLAG_U_HTML_PUNCT`),
+//   double-escaped non-hex `\u` (only single backslash sets `CHUNK_FLAG_U_ASCII`), control/space/DEL
+//   `\u00xx` (<= U+0020, U+007F) other than `\b\t\n\f\r`, and literal valid `U+FFFD` (cleared when `BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8`
+//   proves raw UTF-8 validity), keeping zero false negatives on chunk intersections and reverse collection.
 // - A block or chunk table not read says nothing (fail-open to all-1s mask).
 
 /// Text a transcript has before it gets one of these; under it, `history_prefilter.pion`'s keep serving.

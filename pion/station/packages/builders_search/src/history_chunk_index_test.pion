@@ -1,4 +1,4 @@
-// Unit, parity, and adversarial tests for format-v2 bit-sliced chunk filters and Level 1 / Level 2 query paths.
+// Unit, parity, and adversarial tests for format-v3 bit-sliced chunk filters and Level 1 / Level 2 query paths.
 
 import "base_codec"
 import "fs"
@@ -573,6 +573,8 @@ test "v2 Level 1 escape guard, Level 2 multi-path parity, parse_error, TOCTOU, C
   // 5. Chunk table CRC corruption spoils filter and returns Missing (fail-closed).
   let file_esc = block_filter_dir(dir) + "/" + block_filter_file_name(p_esc)
   let raw_esc = bf_read(w, file_esc)
+  let v3_valid = Bytes::new(raw_esc.length())
+  raw_esc.blit_to(v3_valid, 0, 0, raw_esc.length())
   raw_esc[raw_esc.length() - 1] = ((raw_esc[raw_esc.length() - 1].to_int() ^ 0x55) as Byte)
   bf_write(w, file_esc, raw_esc)
   bf_forget_blocks()
@@ -582,17 +584,37 @@ test "v2 Level 1 escape guard, Level 2 multi-path parity, parse_error, TOCTOU, C
   hc_expect(block_filter_read_chunk_table(w, p_esc, place_esc, true) is ChunkTableRead::Spoiled, "corrupted chunk table spoiled")
   hc_expect(!block_filter_matches(p_esc, st_esc) && !bf_exists(w, file_esc), "spoiled filter removed")
 
-  // 6. BlockFilterLoad auto-deletes synthetic old format=1L and format=2L .hbf files.
+  // 6. BlockFilterLoad rejects and deletes old format=1L and format=2L .hbf files.
+  // For format=2L, clone a real valid format=3L file, flip only offset 8 to 2L, and recompute the header CRC
+  // at head_len - 8 so rejection is proven to come from the format version (not a zero-length path header).
+  hc_expect(
+    block_filter_head_of(
+      fn() -> Option[(Int64, Int64)] { Some((v3_valid.length().to_int64(), wall)) },
+      fn(b : Bytes) -> Option[Int] {
+        let n = if b.length() < v3_valid.length() { b.length() } else { v3_valid.length() }
+        v3_valid.blit_to(b, 0, 0, n)
+        Some(n)
+      },
+      Bytes::new(256),
+    ) is BlockFilterHeadRead::Whole(_),
+    "source v3 header validates as Whole",
+  )
   let v1_file = block_filter_dir(dir) + "/11111111111111111111111111111111.hbf"
   let v1 = Bytes::new(200)
   v1.write_i64_le(0, BLOCK_FILTER_MAGIC)
   v1.write_i64_le(8, 1L)
   bf_write(w, v1_file, v1)
   let v2_file = block_filter_dir(dir) + "/22222222222222222222222222222222.hbf"
-  let v2 = Bytes::new(200)
-  v2.write_i64_le(0, BLOCK_FILTER_MAGIC)
+  let v2 = Bytes::new(v3_valid.length())
+  v3_valid.blit_to(v2, 0, 0, v3_valid.length())
+  let v2_path_len = v2.read_i64_le(128).to_int()
+  let v2_rt_len = v2.read_i64_le(136).to_int()
+  hc_expect(v2_path_len > 0, "v2 clone has non-zero path_len")
+  let v2_head_end = BLOCK_FILTER_FIXED + (v2_path_len + v2_rt_len + 7) / 8 * 8
   v2.write_i64_le(8, 2L)
+  v2.write_i64_le(v2_head_end, block_crc(0L, 0, v2, v2_head_end))
   bf_write(w, v2_file, v2)
+  hc_expect(read_block_filter_head(w, v2_file, Bytes::new(256)) is BlockFilterHeadRead::Wrong, "format=2 clone rejected as Wrong")
   let (_, dropped) = bf_load(dir, Map::new())
   hc_expect(dropped >= 2 && !bf_exists(w, v1_file) && !bf_exists(w, v2_file), "format=1 and format=2 files deleted on load")
   hc_expect(BLOCK_FILTER_FORMAT == 3L, "current format is 3")
@@ -685,7 +707,8 @@ test "v3 literal U+FFFD, HTML punct escapes, entry1_deferred dedup, and dc* Hist
   let hs_z = stp_z.stats()
   hc_expect(hs_z.dc_fallback_zst == 1 && hs_z.dc_fallback_hdr == 0, "zst index dcFallbackZst == 1")
 
-  // 5. Multi-path DeferToPass1 increments dcDefer == 1 (entry1_deferred skips re-entry on path 1).
+  // 5. Multi-path DeferToPass1 increments dcDefer == 1 (entry1_deferred skips re-entry on path 1),
+  //    and multi-path short word (<4B) counts dcNoGrams == 1 per session.
   let p_d0 = dir + "/def0.jsonl"
   let p_d1 = dir + "/def1.jsonl"
   let b_def = hc_repeat(hc_claude_line("ref 16339 and 26330 pad_def_row " + hc_repeat("q", 60)), 8000)
@@ -693,6 +716,8 @@ test "v3 literal U+FFFD, HTML punct escapes, entry1_deferred dedup, and dc* Hist
   let _ = hc_write_v2_file(w, p_d1, b_def, dir, "claude", wall, exact_valid_utf8=true)
   let (got_def, hs_def) = hc_run_search(w, [(p_d0, "claude"), (p_d1, "claude")], ["16330"], wall, 9, true)
   hc_expect(got_def.is_none() && hs_def.dc_defer == 1 && hs_def.dc_handled == 0, "multi-path DeferToPass1 counted once")
+  let (got_ng_mp, hs_ng_mp) = hc_run_search(w, [(p_d0, "claude"), (p_d1, "claude")], ["zz"], wall, 9, true)
+  hc_expect(got_ng_mp.is_none() && hs_ng_mp.files == 2 && hs_ng_mp.dc_no_grams == 1 && hs_ng_mp.dc_handled == 0, "multi-path short word dcNoGrams == 1")
 
   bf_done(w, dir)
 }

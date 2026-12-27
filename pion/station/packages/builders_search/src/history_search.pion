@@ -50,8 +50,8 @@ struct MentionsState {
   mut packed_bytes : Int64
   /// Set once Level 2 direct collection falls back on this session so subsequent paths skip retrying it.
   mut direct_collect_failed : Bool
-  /// Set once Entry 1 defers to Pass-1 on this session so subsequent paths skip re-evaluating Entry 1
-  /// while keeping `direct_collect_failed == false` for Entry 2 after Pass-1 matches.
+  /// Set once Entry 1 defers to Pass-1 (or finds no usable 4-grams, `dcNoGrams`) on this session so
+  /// subsequent paths skip re-evaluating Entry 1 while keeping `direct_collect_failed == false` for Entry 2 after Pass-1 matches.
   mut entry1_deferred : Bool
 }
 
@@ -915,6 +915,7 @@ fn HistoriesStepper::step_mentions_with(
           }
         } else {
           self.dc_no_grams = self.dc_no_grams + 1
+          ms.entry1_deferred = true
         }
       }
       // Open file for chunked reading (`lines: false`)

@@ -533,6 +533,23 @@ fn rhcp_read_i64_le(b : Bytes, off : Int) -> Int64 {
   v
 }
 
+/// IEEE CRC-32 matching `builders_search::block_crc(0L, 0, b, n)` (16 zero salt/block bytes prefix).
+fn rhcp_block_crc_zero(b : Bytes, n : Int) -> Int64 {
+  let mut c = 0xFFFFFFFFL
+  for _ in 0..<16 {
+    for _ in 0..<8 {
+      c = if (c & 1L) == 1L { (c >> 1) ^ 0xEDB88320L } else { c >> 1 }
+    }
+  }
+  for i in 0..<n {
+    c = c ^ (b[i].to_int() & 0xFF).to_int64()
+    for _ in 0..<8 {
+      c = if (c & 1L) == 1L { (c >> 1) ^ 0xEDB88320L } else { c >> 1 }
+    }
+  }
+  (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
 fn rhcp_find_hbf_for_path(dir : String, target_path : String) -> (String, Bytes) {
   let hbf_dir = builders_search::history_bloom_dir_for_db(dir + "/stillfail.db") + "/history-filter-v2"
   let names = match station_sys::read_dir(hbf_dir) {
@@ -624,7 +641,7 @@ test "read_index_history_chunk parity: v3 literal U+FFFD vs invalid UTF-8, HTML 
 
   // B. True invalid UTF-8 byte (0x80) clears PLAIN_EXACT_UTF8, keeps CHUNK_FLAG_INVALID_UTF8, falls back to Pass-1.
   let p_bad = dir + "/prof/projects/-w-s/rs-bad-utf8.jsonl"
-  let body_bad_bytes = (rhc_repeat(rhcp_claude_line("pad_bad_row_data_0123456789"), 16000) + rhcp_claude_line("tail_bad_needle X_bad")).to_bytes()
+  let body_bad_bytes = (rhcp_claude_line("head_only_tok") + rhc_repeat(rhcp_claude_line("pad_bad_row_data_0123456789"), 16000) + rhcp_claude_line("tail_bad_needle X_after_inv")).to_bytes()
   let mut marked_bad = false
   for i in 0..<(body_bad_bytes.length() - 5) {
     if body_bad_bytes[i] == (0x58 as Byte) && body_bad_bytes[i + 1] == (0x5F as Byte) {
@@ -638,6 +655,9 @@ test "read_index_history_chunk parity: v3 literal U+FFFD vs invalid UTF-8, HTML 
   rhcp_seed_session(db, "s-bad", "claude", "cc", "rs-bad-utf8", 50)
   rfl_forget()
   let base_bad = rhcp_search(db, dir, "tail_bad_needle", 9).0
+  let base_bad_2w = rhcp_search(db, dir, "tail_bad_needle after_inv", 9).0
+  let base_bad_miss = rhcp_search(db, dir, "head_only_tok tail_bad_needle", 9).0
+  rhcp_expect(!base_bad_miss.contains("\"kind\":\"history\""), "invalid 0x80 cross-block baseline miss")
   rhcp_warm_v2(dir, p_bad, "claude")
   let (_, hbf_bad) = rhcp_find_hbf_for_path(dir, p_bad)
   rhcp_expect(rhcp_read_i64_le(hbf_bad, 8) == 3L && (rhcp_read_i64_le(hbf_bad, 104) & 4L) == 0L, "invalid 0x80 clears PLAIN_EXACT_UTF8")
@@ -649,6 +669,9 @@ test "read_index_history_chunk parity: v3 literal U+FFFD vs invalid UTF-8, HTML 
   rhcp_bump_budget(dir, pad)
   let hs_bad = rhcp_assert_same_hit(db, dir, "tail_bad_needle", base_bad, "invalid 0x80")
   rhcp_expect(rip_num(hs_bad, "dcHandled") == 0L && rip_num(hs_bad, "dcFallbackHdr") == 1L, "invalid 0x80 dcFallbackHdr==1: " + base_codec::json_stringify(hs_bad))
+  let _ = rhcp_assert_same_hit(db, dir, "tail_bad_needle after_inv", base_bad_2w, "invalid 0x80 two-word")
+  let (got_bad_miss, _) = rhcp_search(db, dir, "head_only_tok tail_bad_needle", 9)
+  rhcp_expect(!got_bad_miss.contains("\"kind\":\"history\"") && got_bad_miss == base_bad_miss, "invalid 0x80 cross-block miss parity\n  got=" + got_bad_miss + "\n  want=" + base_bad_miss)
   rhcp_expect(db.exec("DELETE FROM sessions WHERE key='s-bad';").is_ok(), "drop bad")
 
   // C. Heavy \\u003c/\\u003e/\\u0026/\\u001b/\\u2005/\\u00zz (>50% chunks):
@@ -694,10 +717,17 @@ test "read_index_history_chunk parity: v3 literal U+FFFD vs invalid UTF-8, HTML 
   }
   rhcp_expect(db.exec("DELETE FROM sessions WHERE key='s-html';").is_ok(), "drop html")
 
-  // D. Old format=2 .hbf is smoothly retired on BlockFilterLoad and rebuilt as format=3.
-  let v2_raw = Bytes::new(200)
-  v2_raw.write_i64_le(0, 0x3246424853494C46L)
+  // D. Real format=3 .hbf downgraded only at format offset 8 (2L) with recomputed header CRC at head_len - 8
+  //    is retired as Wrong on BlockFilterLoad and rebuilt as format=3.
+  let v2_raw = Bytes::new(hbf_fffd.length())
+  hbf_fffd.blit_to(v2_raw, 0, 0, hbf_fffd.length())
+  let v2_path_len = rhcp_read_i64_le(v2_raw, 128).to_int()
+  let v2_rt_len = rhcp_read_i64_le(v2_raw, 136).to_int()
+  rhcp_expect(v2_path_len > 0, "format=2 clone has non-zero path_len")
+  let v2_head_end = 144 + (v2_path_len + v2_rt_len + 7) / 8 * 8
+  rhcp_expect(rhcp_block_crc_zero(v2_raw, v2_head_end) == rhcp_read_i64_le(v2_raw, v2_head_end), "original v3 header CRC matches")
   v2_raw.write_i64_le(8, 2L)
+  v2_raw.write_i64_le(v2_head_end, rhcp_block_crc_zero(v2_raw, v2_head_end))
   rhcp_expect(station_sys::write_file_atomic(hbf_fffd_path, v2_raw), "overwrite with format=2")
   rfl_forget()
   match builders_search::BlockFilterLoad::begin(idx_dir) {

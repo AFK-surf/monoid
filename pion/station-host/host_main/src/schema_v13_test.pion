@@ -1222,3 +1222,28 @@ test "v12 legacy opened_chats without owed upgrades to v13 with opened_chats_owe
   check.close()
   v13_cleanup_db(path)
 }
+
+test "ensure_opener_owed adds owed column and returns Ok when opened_chats_owed index creation fails" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v13-owed-idx-fail-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  v13_cleanup_db(path)
+
+  debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create baseline v13 db")
+  let db = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach db: " + e.message)
+  }
+  debug_assert(db.exec("DROP INDEX opened_chats_owed").is_ok(), "drop opened_chats_owed index")
+  debug_assert(db.exec("ALTER TABLE opened_chats DROP COLUMN owed").is_ok(), "drop owed column")
+  debug_assert(db.exec("CREATE TABLE opened_chats_owed(x INTEGER)").is_ok(), "create conflicting table named opened_chats_owed")
+  debug_assert(db.has_column("opened_chats", "owed") is Ok(false), "owed absent before ensure_opener_owed")
+  debug_assert(db.has_schema("index", "opened_chats_owed") is Ok(false), "index absent before ensure_opener_owed")
+
+  debug_assert(station_store::ensure_opener_owed(db).is_ok(), "ensure_opener_owed returns Ok even when index creation fails")
+  debug_assert(db.has_column("opened_chats", "owed") is Ok(true), "owed column added despite index failure")
+  debug_assert(db.has_schema("index", "opened_chats_owed") is Ok(false), "index remains absent due to conflicting table")
+  debug_assert(station_store::ensure_opener_owed(db).is_ok(), "repeated ensure_opener_owed remains Ok")
+
+  db.close()
+  v13_cleanup_db(path)
+}

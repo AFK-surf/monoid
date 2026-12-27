@@ -4,7 +4,7 @@
 - A connection of one short job on the station's store opens with `Db::attach_brief`, not `Db::attach` (`reuse.pion`): it
   takes over the idle one an earlier job closed, its schema read already, only while that is on the file at the path
   before and after. One given settings, a temporary table or a stop word through its raw handle opens with `Db::attach`:
-  it would never be kept. Know it by `Db::conn_token` and never `Db::id`/`handle_id` (it is closed then), and never open
+  it would never be kept. Know it by `Db::conn_token` and never `Db::handle_id` (it is closed then), and never open
   one that outlives its job: a kept one is closed only as another rests, the checkpoint worker looks, its file is
   removed, made again or written whole through this package, or the process stops. No `Db` crosses a thread: each job
   has a handle of its own.
@@ -34,7 +34,7 @@
   may change the schema is kept: a rolled-back change's cookie is handed again to the next one. Only a single
   `INSERT`/`REPLACE`/`UPDATE`/`DELETE` naming one table plainly, not `sqlite_master` (`is_pure_dml_sql`), is taken as
   leaving the schema alone, besides the reserved numbered history snapshots on clean connections.
-  Keep connections that rely on this snapshot fast path away from `Db::handle_id()` (including `Db::id()`):
+  Keep connections that rely on this snapshot fast path away from `Db::handle_id()`:
   exposing the handle conservatively sets `conn_has_untrusted_temp` for the rest of the connection.
   Never reuse these names for main tables. After unknown DDL or ATTACH keep the full barrier even after rollback:
   dropping a temporary parent may cascade through a temporary trigger to main. When a temporary or attached
@@ -86,7 +86,7 @@
 - Name only the thread or session every row and trigger changes. Outflow and card answers accept single-thread
   writes and the actual unmodified `id` or `thread` of every row from `all_outflow_threads`. A thread insert or
   deletion so named also refreshes search's project field. Never alias an expression to those names. Session
-  creation, deletion and changes to key, title, archived_at, model, ws or created_by also notify the opened view for search. Outflow must remember even dangling
+  creation, deletion and changes to key, title, archived_at, model, ws, created_by or runtime also notify the opened view for search. Outflow must remember even dangling
   memberships. A turn names its session alone, which search ignores, so never treat a model or workspace change
   as a turn write. Other processes' commits are checked by the reader.
 - What is kept of the opened chats view (`opened_view_touched_since`) is told every write that moves

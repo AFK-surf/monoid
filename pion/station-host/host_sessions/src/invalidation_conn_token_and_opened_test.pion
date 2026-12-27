@@ -370,3 +370,80 @@ test "mWave sub-cause counters and telemetry JSON bucket DMS, PRE, and STEP accu
   db_step.close()
   let _ = ext_step.close()
 }
+
+fn icm_outflow_ask_ws(ws : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("ws", base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(false))])),
+      ("words", base_codec::json_obj([("untitled", base_codec::json_str("Untitled")), ("directMessage", base_codec::json_str("DM"))])),
+      ("pages", base_codec::json_obj([("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str(ws)), ("station", base_codec::json_str("st"))])),
+      ("since", base_codec::json_int(0)),
+    ])),
+  ])
+}
+
+test "outflow cache matches direct read across session ws migration coming -> ws -> handed" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("icm-ws-mig")
+  let db = ot_store(dir)
+  let tid = OT_CHATS + 1
+  let sk = "s-mig"
+  let tstr = tid.to_string()
+  let at = tid * 50
+  ot_run(
+    db,
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,created_by,model) VALUES('" +
+    sk + "','ember','" + sk + "','claude','cc','/w','" + sk + "',1,1,'coming:w1','p1@x.com','m1')",
+  )
+  ot_run(
+    db,
+    "INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at,created_by) VALUES(" +
+    tstr + ",'chat','CHAT','" + tstr + ".1','Migrating Chat','" + sk + "'," + tstr + ",'p1@x.com')",
+  )
+  ot_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + tstr + ",'" + sk + "','ember',1)")
+  ot_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(" + tstr + ",1,'message','" + tstr + ".1','person','p1@x.com','mig hi'," + at.to_string() + ")")
+  ot_run(db, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('t-mig','" + sk + "','input'," + (at + 5).to_string() + "," + (at + 20).to_string() + ",'completed','final')")
+  ot_order(db)
+
+  let w1_ask = icm_outflow_ask_ws("w1")
+  let w2_ask = icm_outflow_ask_ws("w2")
+
+  // Stage 1: coming:w1 is invisible in both w1 and w2, cached matches direct byte-for-byte.
+  let (_, _, _, s1_w1) = ot_agrees(db, dir, w1_ask, "coming:w1 on w1")
+  let (_, _, _, s1_w2) = ot_agrees(db, dir, w2_ask, "coming:w1 on w2")
+  icm_check(ot_chat(s1_w1, tid) == "" && ot_chat(s1_w2, tid) == "", "coming:w1 hidden from w1 and w2")
+
+  // Stage 2: coming:w1 -> w1 (matching handover_in.pion arrival update).
+  scc_ok(
+    db.run_opened_view_session(
+      "UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",
+      [base_codec::json_str("w1"), base_codec::json_str(sk), base_codec::json_str("coming:w1")],
+      sk,
+      false,
+    ),
+    "arrive coming:w1 -> w1",
+  )
+  ot_order(db)
+  let (h2_w1, _, _, s2_w1) = ot_agrees(db, dir, w1_ask, "arrived w1")
+  let (_, _, _, s2_w2) = ot_agrees(db, dir, w2_ask, "arrived w2")
+  icm_check(h2_w1 > 0, "outflow cache reused unaffected chats on arrival")
+  icm_check(ot_chat(s2_w1, tid) != "" && ot_chat(s2_w2, tid) == "", "arrived w1 visible in w1 only")
+
+  // Stage 3: w1 -> handed:w1 (matching handover_out.pion handoff update).
+  scc_ok(
+    db.run_opened_view_session(
+      "UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",
+      [base_codec::json_str("handed:w1"), base_codec::json_str(sk)],
+      sk,
+      false,
+    ),
+    "handoff w1 -> handed:w1",
+  )
+  ot_order(db)
+  let (h3_w1, _, _, s3_w1) = ot_agrees(db, dir, w1_ask, "handed:w1 on w1")
+  let (_, _, _, s3_w2) = ot_agrees(db, dir, w2_ask, "handed:w1 on w2")
+  icm_check(h3_w1 > 0 && ot_chat(s3_w1, tid) == "" && ot_chat(s3_w2, tid) == "", "handed:w1 reused cache and stayed hidden from w1 and w2")
+
+  db.close()
+  ot_rm(dir)
+}

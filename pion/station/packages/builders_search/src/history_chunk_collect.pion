@@ -186,7 +186,7 @@ fn HistoriesStepper::direct_plan_of(self : HistoriesStepper) -> BlockFilterPlan 
   }
 }
 
-/// Attempts direct reverse chunk collection across ALL paths `0..<paths.length()` using format-v2 chunk tables.
+/// Attempts direct reverse chunk collection across ALL paths `0..<paths.length()` using format-v3 chunk tables.
 /// Verifies every path's live `fs::file_metadata` against its header stamp before opening and after each `read_at`,
 /// evaluates conflict-aware `candidate_mask` even when a path's raw 4-gram answer is `Absent`, and restores all
 /// stepper counters before returning `Fallback`.

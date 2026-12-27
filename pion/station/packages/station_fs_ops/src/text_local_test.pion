@@ -617,5 +617,72 @@ test "lossy_range_checked and text_had_invalid_utf8 distinguish literal U+FFFD f
   check(tl_concat_parts(parts) == split_bytes.to_string(), "split literal U+FFFD exact content")
   text_close(w, c, id_split)
 
+  // 4. Invalid byte sequence straddling TEXT_PART (8 MiB) boundary.
+  let split_bad_bytes = tl_fill_ascii_lines(TEXT_PART + 64)
+  split_bad_bytes[TEXT_PART - 1] = 0xE4 as Byte
+  split_bad_bytes[TEXT_PART] = 0xB8 as Byte
+  split_bad_bytes[TEXT_PART + 1] = 0x20 as Byte
+  let p_split_bad = p(dir, "split_bad.jsonl")
+  put_file(w, p_split_bad, split_bad_bytes)
+  let id_split_bad = match text_open(w, c, p_split_bad, false) { Ok(Some(v)) => v; _ => panic("open split bad") }
+  let split_bad_parts : Array[String] = []
+  while true {
+    match text_next(w, c, id_split_bad) {
+      Ok(Some(s)) => split_bad_parts.push(s)
+      Ok(None) => break
+      Err(e) => panic("split bad next: " + e)
+    }
+  }
+  check(split_bad_parts.length() >= 2, "split bad spans >= 2 parts")
+  check(text_had_invalid_utf8(id_split_bad) == Some(true), "split invalid utf8 -> Some(true)")
+  check(tl_concat_parts(split_bad_parts) == lossy_range_checked(split_bad_bytes, 0, split_bad_bytes.length()).0, "split invalid utf8 exact lossy content")
+  text_close(w, c, id_split_bad)
+
+  // 5. Truncated multi-byte UTF-8 sequence at EOF (bare 0xE4 0xB8).
+  let trunc_bytes = Bytes::new(5)
+  trunc_bytes[0] = 111 as Byte // o
+  trunc_bytes[1] = 107 as Byte // k
+  trunc_bytes[2] = 32 as Byte // ' '
+  trunc_bytes[3] = 0xE4 as Byte
+  trunc_bytes[4] = 0xB8 as Byte
+  let p_trunc = p(dir, "trunc_utf8.jsonl")
+  put_file(w, p_trunc, trunc_bytes)
+  let id_trunc = match text_open(w, c, p_trunc, false) { Ok(Some(v)) => v; _ => panic("open trunc utf8") }
+  check(text_next(w, c, id_trunc) is Ok(Some(s)) && s == "ok \u{FFFD}", "read trunc utf8")
+  check(text_next(w, c, id_trunc) is Ok(None), "eof trunc utf8")
+  check(text_had_invalid_utf8(id_trunc) == Some(true), "trunc utf8 at EOF -> Some(true)")
+  text_close(w, c, id_trunc)
+
+  // 6. Invalid UTF-8 bytes under lines=true mode.
+  let lines_bad = "first X line\nsecond valid line\n".to_bytes()
+  lines_bad[6] = 0x80 as Byte
+  let p_lines_bad = p(dir, "lines_bad.jsonl")
+  put_file(w, p_lines_bad, lines_bad)
+  let id_lines_bad = match text_open(w, c, p_lines_bad, true) { Ok(Some(v)) => v; _ => panic("open lines bad") }
+  check(text_next(w, c, id_lines_bad) is Ok(Some(s)) && s == "first \u{FFFD} line\nsecond valid line\n", "read lines bad")
+  check(text_next(w, c, id_lines_bad) is Ok(None), "eof lines bad")
+  check(text_had_invalid_utf8(id_lines_bad) == Some(true), "lines=true invalid utf8 -> Some(true)")
+  text_close(w, c, id_lines_bad)
+
+  // 7. Sticky had_invalid_utf8: invalid prefix part followed by purely valid tail part keeps Some(true).
+  let sticky_bytes = tl_fill_ascii_lines(TEXT_PART + 128)
+  sticky_bytes[10] = 0x80 as Byte
+  let p_sticky = p(dir, "sticky_bad.jsonl")
+  put_file(w, p_sticky, sticky_bytes)
+  let id_sticky = match text_open(w, c, p_sticky, false) { Ok(Some(v)) => v; _ => panic("open sticky bad") }
+  check(text_next(w, c, id_sticky) is Ok(Some(_)), "sticky first part")
+  check(text_had_invalid_utf8(id_sticky) == Some(true), "sticky true after invalid first part")
+  let mut sticky_parts = 1
+  while true {
+    match text_next(w, c, id_sticky) {
+      Ok(Some(_)) => sticky_parts = sticky_parts + 1
+      Ok(None) => break
+      Err(e) => panic("sticky next: " + e)
+    }
+  }
+  check(sticky_parts >= 2, "sticky spans >= 2 parts")
+  check(text_had_invalid_utf8(id_sticky) == Some(true), "sticky stays Some(true) after valid tail")
+  text_close(w, c, id_sticky)
+
   let _ = fs::remove_all(w, dir)
 }
