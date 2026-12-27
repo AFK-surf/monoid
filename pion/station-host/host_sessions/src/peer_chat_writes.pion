@@ -413,7 +413,7 @@ fn owed_from_peer(db : sql_db::Db, ws : String, station : String, ask : base_cod
   let owed = if owed_again_said(ask) { with_key(owed,"again",base_codec::json_int(1)) } else { owed }
   // (one the row has already is told from there)
   let first = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-    Ok(station_store::opener_told_first(t,station_store::opener_told_key(ws,parent,child,id),over,now)? && job_runs::opener_owe(owed_rows(t,child),station,child,owed)?)
+    station_store::opener_owed_accept(t,station_store::opener_told_key(ws,parent,child,id),station,child,owed,over,now)
   })?
   Ok(Some(if first { Some(OwedToOpener::{station,child,parent,owed:with_key(owed,"parent",base_codec::json_str(parent))}) } else { None }))
 }

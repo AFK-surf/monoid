@@ -2189,6 +2189,8 @@ pub fn drop_import_in_tx(
     let (tid, n_val) = state.added_letters[i]
     let _ = db.run("DELETE FROM letters WHERE thread = ?1 AND n = ?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n_val)])?
   }
+  let backs : Array[Map[String, base_codec::Json]] = []
+  for b in state.before_rows { backs.push(if b.0 == "opened_chats" { opener_owed_still(db, b.1)? } else { b.1 }) }
   let has_turn_sync_seq = db.has_schema("table", "turn_sync_seq")?
   for i in 0..<state.added_rows.length() {
     let (tbl, kvs) = state.added_rows[i]
@@ -2206,11 +2208,11 @@ pub fn drop_import_in_tx(
     let _ = db.run_projects_live_thread("DELETE FROM thread_sessions WHERE thread = ?1 AND session = ?2", [sql_db::int64_to_json(tid), base_codec::json_str(sess)], tid)?
   }
   for i in 0..<state.before_rows.length() {
-    let (tbl, old_row) = state.before_rows[i]
+    let (tbl, old_row) = (state.before_rows[i].0, backs[i])
     if tbl == "threads" {
       let _ = restore_thread_if_untouched(db, state, old_row)?
     } else {
-      let _ = replace_row_tolerant(db, tbl, if tbl == "opened_chats" { opener_owed_still(db, old_row)? } else { old_row })?
+      let _ = replace_row_tolerant(db, tbl, old_row)?
     }
   }
   if state.session_befores.length() > 0 {

@@ -5,7 +5,8 @@
 //   where that cannot be told, it was read if the leader said anything since, else it is told again;
 // - a leader on another station: this one, until that one answers. It answers once it has written it in its own row of
 //   the chat, and owes it to its leader from then on. One it was told before (`hub_relay_dedup`, never let go of by
-//   time) it does not tell its leader again, but where it handed that on since and it comes back unread (`over`).
+//   time) it does not tell its leader again, but where the last it did with it was to hand it on, and it comes back unread
+//   (`over`, station_store `opener_owed_accept`). An answer that comes late says nothing of one that is back since.
 // A chat or a leader that moves takes none of it along: the station that owes it tells the leader where it is now
 // (`tell_on`), whoever has the chat by then.
 // Told again from the store as a station starts, and as a chat came or went (`InboxNotices::look`). One read just
@@ -397,6 +398,20 @@ fn Remoting::notify_owed(self : Remoting, parent : String, text : String, owes :
   }
 }
 
+// Another station took `owed` over. False: it is owed here still.
+fn Remoting::owed_handed_on(self : Remoting, station : String, child : String, ws : String, owed : base_codec::Json) -> Bool {
+  let id = job_runs::opener_owed_id_of(owed)
+  let key = station_store::opener_told_key(ws,field(owed,"parent"),child,id)
+  let done = match station_store::hub_inbox_ensure(self.db) {
+    Err(e) => Err(e)
+    Ok(_) => self.db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] { station_store::opener_owed_handed_on(t,key,station,child,id,owed_count(owed,"over"),remote_now()) })
+  }
+  match done {
+    Err(e) => { io_eprintln(self.world(),"what the leader of " + child + " was told is not struck off, and is told again: " + e.message); false }
+    Ok(_) => true
+  }
+}
+
 // Asks station `station` to take `owed` of row `key` (`on`, `child`). `moved`: where to ask next, its leader gone on from
 // there (Err: asked again later for that reason, or with none: seen to). `next`: what is owed after it. `not_told`: it is refused, and owed no more. True while an
 // answer is awaited, or it is to be asked again.
@@ -404,7 +419,8 @@ fn Remoting::ask_owed(self : Remoting, key : String, on : String, child : String
   let id = job_runs::opener_owed_id_of(owed)
   let refused = fn(why : String) -> Unit {
     let _ = self.opener_asks.remove(key)
-    let _ = self.owed_struck(on,child,id)
+    // (one that came back meanwhile is told here)
+    let _ = job_runs::opener_owed_strike(owed_rows(self.db,child),on,child,id,sent=owed_count(owed,"over"))
     not_told(why)
   }
   let ask = match self.opener_asks.get(key) {
@@ -439,7 +455,7 @@ fn Remoting::ask_owed(self : Remoting, key : String, on : String, child : String
           }
         }
         // (one that cannot be struck off now is not asked again at once)
-        else if self.owed_struck(on,child,id) { let _ = self.opener_asks.remove(key); false } else { put_off("it is taken, and not struck off") }
+        else if self.owed_handed_on(on,child,ws,owed) { let _ = self.opener_asks.remove(key); false } else { put_off("it is taken, and not struck off") }
       }
       Err(why) => if r.refused && !opener_asked_later(why) { refused(why); false } else { put_off(why) }
     }
