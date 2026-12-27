@@ -18,14 +18,14 @@ import "view"
 ///|
 /// A tab's service, `service:<job>` (None: none).
 pub fn tab_service(tab : String) -> Option[String] {
-  sfpages::tab_service(tab)
+  sfbase::tab_service(tab)
 }
 
 ///|
 /// A tab's visualization, `file:["<session>","<path>","<name>"]` (chat-tabs.ts): its session,
 /// its path and its name (None: none, or one that does not read).
 pub fn tab_file(tab : String) -> Option[(String, String, String)] {
-  sfpages::tab_file(tab)
+  sfbase::tab_file(tab)
 }
 
 ///|

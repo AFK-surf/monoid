@@ -20,25 +20,9 @@ import "view"
 // way back (service_page_node, preview_file_page_node), a chat's side panel its tab (service_tab_node, file_tab_node).
 
 ///|
-/// The side panel and the window's reload handler must agree on which tabs show a site.
-pub fn tab_service(tab : String) -> Option[String] {
-  guard tab.starts_with("service:") else { return Option::None }
-  Some(utf16::exact_view(tab, start=utf16::len("service:")))
-}
-
-///|
-pub fn tab_file(tab : String) -> Option[(String, String, String)] {
-  guard tab.starts_with("file:") else { return Option::None }
-  guard codec::parse_json(utf16::exact_view(tab, start=utf16::len("file:"))) is Ok(.Array(xs)) && xs.length() == 3 else { return Option::None }
-  match (xs[0], xs[1], xs[2]) {
-    (.String(session), .String(path), .String(name)) if !sfbase::is_widget_viz(name) && !sfbase::is_widget_viz(path) => Some((session, path, name))
-    _ => Option::None
-  }
-}
-
-///|
+/// A chat's tab's page among the service pages (sfbase's service_page_for): its service's job, or its visualization's.
 pub fn tab_job(tab : String) -> Option[String] {
-  match (tab_service(tab), tab_file(tab)) {
+  match (sfbase::tab_service(tab), sfbase::tab_file(tab)) {
     (Some(job), _) => Some(job)
     (_, Some((session, path, _))) => Some("file:" + session + "\n" + path)
     _ => Option::None

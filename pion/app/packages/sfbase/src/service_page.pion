@@ -342,6 +342,24 @@ fn service_opens_at(station : String, job : String, path : String, by : Int) -> 
 }
 
 ///|
+/// The window that shows web service page `p` now, one that is not the app whole (beside its chat in the chat's own; a
+/// tab's of its own whose chat went on to another station), brought to the front, so that it is never drawn twice at
+/// once: whether there is one. One with `p` alone in it is window_front's.
+fn service_shown_front(p : Page) -> Bool {
+  guard p is .Service(station, job) && service_pages.get(service_key(station, job)) is Some(s) && s.held > 0 && !s.leaving else { return false }
+  collections::arr_iter(s.shown_in).any(fn(w) { window_shell_of(w) != w && ui::window_front_here(w) })
+}
+
+///|
+/// The window beside the app's own that shows the web service `job` of `station` already, whichever way it was opened
+/// (window_front, service_shown_front), brought to the front: whether there is one, asked by what leads to the service
+/// before it changes anything of the app's window (its overlays put down, a chat on its stack).
+pub fn service_window_front(station : String, job : String) -> Bool {
+  let p : Page = .Service(station, job)
+  window_front(p) || service_shown_front(p)
+}
+
+///|
 /// Whether a window that shows the page of `station`'s `job` asks something, to be answered before a link pressed in
 /// window `by` sends that page to `path` (service_opens_at): that window to the front then (window_asks_first).
 fn service_asks_first(station : String, job : String, path : String, by : Int) -> Bool {

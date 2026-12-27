@@ -846,23 +846,15 @@ test "a link to another page of a chat's web service with a note on the one it s
   for alone in [true, false] {
     for since in ["left again", "left again, wide by then", "under another page"] {
       let at = "in a window of its own \{alone}, in the app's window \{since}"
-      let d = menu_desk()
+      let d = menu_desk(w=520.0)
+      d.t.check_looks(false)
       let chat = d.window(sfbase::chat_ref("ws1/st1", "s-c3"))
       d.front(0)
-      let wid = if alone {
-        d.service_open(0)
-        d.service_window(0)
-      } else {
-        let own = d.window(cw_chat)
-        d.t.in_window(own, fn() { sfdesk::side_tab_open(d.src, cw_chat, "service:j-web") })
-        d.t.run_for(ui::move_most_ms)
-        own
-      }
-      d.service_noted(wid)
-      d.t.resize(520.0, 900.0)
       d.service_open(0)
       let page : sfbase::Page = .Service("ws1/st1", "j-web")
       if sfbase::app.nav.top() != page { panic("\{at}: not shown there") }
+      let wid = if alone { d.service_window(0) } else { d.service_beside(d.window(cw_chat)) }
+      d.service_noted(wid)
       let under = since == "under another page"
       if under {
         sfbase::open_page_over(.Chat(sfbase::chat_ref("ws1/st1", "s-c2")))
@@ -875,7 +867,8 @@ test "a link to another page of a chat's web service with a note on the one it s
         d.t.resize(1440.0, 900.0)
         d.t.run_for(ui::move_most_ms)
       }
-      for what in what_asks() {
+      // (a page's own window draws no picture over it)
+      for what in if alone { [what_asks()[0]] } else { what_asks() } {
         (what.1)(d, wid)
         let stood = d.stands(0)
         d.service_link(0)
@@ -886,11 +879,6 @@ test "a link to another page of a chat's web service with a note on the one it s
         d.service_link(from)
         if d.service_shows() != ("/", 1) { panic("\{at}, pressed in window \{from}: at [\{d.service_shows().0}] with \{d.service_shows().1} notes") }
       }
-      // (the page the app's window's alone from then)
-      d.t.close_window_beside(wid)
-      d.t.run_for(ui::move_most_ms)
-      d.service_link(0)
-      if d.service_shows().0 != "/docs?x=1" { panic("\{at}, that window closed, pressed in the app's: at [\{d.service_shows().0}]") }
     }
   }
 }

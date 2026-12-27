@@ -230,6 +230,8 @@ pub fn open_found(it : core_bus::TypedFoundItem, src? : Source) -> Unit {
     _ =>
     match chat {
       Some(r) => {
+        // (a web service a window beside the app's shows already: that one, no chat opened here for it)
+        if o.to == "service" && o.job is Some(job) && service_window_front(o.station, job) { return }
         open_page(.Chat(r))
         match o.job {
           Some(job) if o.to == "service" => open_page(.Service(o.station, job))

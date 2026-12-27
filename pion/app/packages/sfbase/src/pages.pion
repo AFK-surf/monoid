@@ -1672,7 +1672,7 @@ fn open_page_inner(p : Page, note_full : Bool) -> Unit {
     monoid_link_visit()
     return
   }
-  if window_front(p) {
+  if window_front(p) || service_shown_front(p) {
     return
   }
   // (a sign-in's screen a window of its own; a station's screen or terminal a tab of 远程's (the wide frame's, put in
@@ -1758,7 +1758,7 @@ pub fn open_page_over(p : Page) -> Unit {
     monoid_link_visit()
     return
   }
-  if window_front(p) {
+  if window_front(p) || service_shown_front(p) {
     return
   }
   if (shell.v.window)(p) {

@@ -340,9 +340,28 @@ fn target_chat(t : LinkTarget) -> Option[ChatRef] {
 }
 
 ///|
+/// The window beside the app's own that shows what a link pressed in window `by` names already (a web service, a
+/// station's screen, a terminal; a chat's is chat_window_front_at's), brought to the front, the service gone on to the
+/// page it names (service_opens_at): whether there is one. The app's windows are left as they are.
+fn target_window_front(t : LinkTarget, address : String, by : Int) -> Bool {
+  if t.service != "" {
+    guard t.history == "" && service_window_front(address, t.service) else { return false }
+    service_opens_at(address, t.service, t.path, by)
+    return true
+  }
+  guard t.screen != "" else { return false }
+  match t.opens {
+    "screen" => window_front(.Screen(ScreenAt::{ station: address, screen: t.screen, title: "", until_gone: false }))
+    "terminal" => window_front(.Terminal(TerminalAt::{ station: address, terminal: t.screen, watch: false, cwd: "" }))
+    _ => false
+  }
+}
+
+///|
 /// What a link opens, opened in the window that shows its workspace, else in this shell's: false when it opens nothing
 /// here. Pressed in window `by` (window_asks_first's): what the window it opens in asks, or the one that shows the web
-/// service's page it names, is answered before anything of it is done.
+/// service's page it names, is answered before anything of it is done; what a window beside the app's shows already
+/// brings that one to the front, alone (target_window_front).
 fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice : Bool, claimed : Bool, by : Int) -> Bool {
   let ws = t.workspace
   let address = ws + "/" + t.station
@@ -351,6 +370,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   if target_chat(t) is Some(r) && chat_window_front_at(r, at) { return true }
   // (before its workspace's window comes to the front: a page in a window of its own is asked alone)
   if t.service != "" && service_asks_first(address, t.service, t.path, by) { return true }
+  if target_window_front(t, address, by) { return true }
   if ws != "" && t.opens != "history" && t.opens != "invite" {
     if in_workspace_window(ws, fn() {
       let route = fn() { history_act(fn() { open_target_now(src, t, outside, at, notice, false, by) |> ignore }) }

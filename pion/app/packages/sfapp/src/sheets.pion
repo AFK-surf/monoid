@@ -1653,6 +1653,7 @@ fn job_press(src : sfbase::Source, r : sfbase::ChatRef, j : Option[codec::Json],
   if settings::flag(j, "service") && (tone == "up" || tone == "restart") {
     let st = sfbase::chat_live_station(src, r)
     close()
+    if sfbase::service_window_front(st, id) { return }
     sfbase::history_act(fn() {
       promote_notice_sheet_if_open(sfbase::Page::Service(st, id))
       sfbase::app.nav.push(sfbase::Page::Service(st, id))
