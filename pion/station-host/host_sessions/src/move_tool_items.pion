@@ -629,7 +629,7 @@ fn fetch_peer_accounts(w : World, data : String, plane : host_mesh::PlaneInbox, 
     Ok(db) => { let ok = has_owned_sessions_in_ws(db, home, ws); db.close(); ok }
     Err(_) => false
   }
-  let mapped = match host_upkeep::mapped_of(w, data, ws, to) { Ok(m) => m; Err(e) => return (None, e) }
+  let mapped = host_upkeep::mapped_of(w, data, ws, to).unwrap_or(Map::new())
   fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, to, req, None) }, probe_empty=has_owned || host_upkeep::config_has_bound_connect_in_ws(cfg, home, ws), mapped=mapped)
 }
 
