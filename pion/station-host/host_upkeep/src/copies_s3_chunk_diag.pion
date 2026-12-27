@@ -94,7 +94,7 @@ fn S3StepStats::new() -> S3StepStats {
 }
 
 fn S3StepStats::made_progress(self : S3StepStats) -> Bool {
-  !self.rolled_back && (self.uploaded_chunks > 0 || self.uploaded_bytes > 0L || self.uploaded_logs > 0 || self.packs_added > 0)
+  !self.rolled_back && (self.uploaded_chunks > 0 || self.uploaded_bytes > 0L || self.uploaded_logs > 0)
 }
 
 fn s3_oversized_attachment_line(target_id : String, hash : String) -> String {
@@ -106,8 +106,17 @@ fn s3_hard_evicts_line(target_id : String, delta : Int) -> String {
 }
 
 fn s3_note_hard_evicts(state : S3Keeping, log_err : (String) -> Unit, target_id : String, total : Int, stats : Option[S3StepStats] = None) -> Unit {
-  if total <= state.hard_evicts_seen { return }
-  let delta = total - state.hard_evicts_seen
+  if total <= 0 {
+    state.hard_evicts_seen = 0
+    return
+  }
+  let delta = if total < state.hard_evicts_seen {
+    total
+  } else if total == state.hard_evicts_seen {
+    return
+  } else {
+    total - state.hard_evicts_seen
+  }
   state.hard_evicts_seen = total
   if let Some(ss) = stats { ss.hard_evicts += delta }
   log_err(s3_hard_evicts_line(target_id, delta))
@@ -419,7 +428,9 @@ fn s3_finish_stepped(
   elapsed_ms : Int64,
   stats : S3StepStats,
   on_yield : () -> Unit,
+  now_mono_ms : Int64 = -1L,
 ) -> Unit {
+  if state.step_window_start_mono_ms < 0L && now_mono_ms >= 0L { state.step_window_start_mono_ms = now_mono_ms }
   state.step_yields += 1
   if stats.made_progress() { state.zero_progress_yields = 0 } else { state.zero_progress_yields += 1 }
   s3_log_stepped(log_err, target_id, state.step_yields, elapsed_ms, stats=Some(stats))
@@ -435,6 +446,7 @@ fn s3_finish_stepped(
 fn s3_reset_step_state(state : S3Keeping) -> Unit {
   state.step_yields = 0
   state.zero_progress_yields = 0
+  state.step_window_start_mono_ms = -1L
   state.landed_chunks.clear()
   state.landed_gen = ""
 }
@@ -492,6 +504,7 @@ fn s3_run_live_sync_pinned(
   step_stats : Option[S3StepStats] = None,
   on_hard_evicts : (Int) -> Unit = fn(_) {},
   published_partial : Option[(Int64) -> Unit] = None,
+  allow_inv_yield : Bool = true,
 ) -> Result[Int, S3Failure] {
   let hot_chunks : Map[String, Bool] = Map::new()
   let ticket = s3_pin_head_chunks(real, exports, closed, level.stop, pending_unpins, head, level.client.target, prior_ticket=prior_ticket, exclude=landed_chunks, out_hot=Some(hot_chunks), on_hard_evicts=on_hard_evicts)
@@ -515,7 +528,7 @@ fn s3_run_live_sync_pinned(
   let r = if host_runtime::cancelled(level.stop) {
     Err(s3_failed(S3_STOPPED))
   } else {
-    live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err), hot_chunks=(if hot_chunks.length() > 0 { Some(hot_chunks) } else { None }), step_stats=step_stats, on_landed=on_landed, on_hard_evicts=on_hard_evicts, published_partial=published_partial)
+    live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err), hot_chunks=(if hot_chunks.length() > 0 { Some(hot_chunks) } else { None }), step_stats=step_stats, on_landed=on_landed, on_hard_evicts=on_hard_evicts, published_partial=published_partial, allow_inv_yield=allow_inv_yield)
   }
   let keep = match r {
     Err(e) => e.reason == "stepped" && !host_runtime::cancelled(level.stop) && closed.load() == 0

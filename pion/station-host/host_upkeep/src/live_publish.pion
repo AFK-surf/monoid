@@ -539,10 +539,9 @@ fn live_publish(
   now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
   on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {},
   hot_chunks : Option[Map[String, Bool]] = None,
-  step_stats : Option[S3StepStats] = None,
-  on_landed : (Array[String]) -> Unit = fn(_) {},
-  on_oversized : (String) -> Unit = fn(_) {},
-  published_partial : Option[(Int64) -> Unit] = None,
+  step_stats : Option[S3StepStats] = None, on_landed : (Array[String]) -> Unit = fn(_) {},
+  on_oversized : (String) -> Unit = fn(_) {}, published_partial : Option[(Int64) -> Unit] = None,
+  allow_inv_yield : Bool = true, on_transient_missing : (Int) -> Unit = fn(_) {},
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
@@ -583,7 +582,7 @@ fn live_publish(
       if init.cat.replayed { vp.clear() } else { vp.prepare(init.sweep_seq) }
     }
     // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
-    let planned = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats)?
+    let planned = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield)?
     let passed = match planned {
       PlanRetry(clear_proven) => {
         if clear_proven {
@@ -623,7 +622,7 @@ fn live_publish(
             Some(old) => stager.stepped && !old.head.partial
             None => false
           }
-          let legacy_reuse_check : Option[LegacyReuseCheck] = if plan.legacy.length() > 0 && !(plan.hot && stager.missing > 0) && !stepped_on_whole {
+          let legacy_reuse_check : Option[LegacyReuseCheck] = if plan.legacy.length() > 0 && !(plan.hot && stager.missing > stager.oversized) && !stepped_on_whole {
             match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager) {
               Ok(LegacyReuseOutcome::Verified(chk)) => Some(chk)
               Ok(LegacyReuseOutcome::Retry) => {
@@ -652,7 +651,7 @@ fn live_publish(
           let outcome = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
             fn() -> Result[LiveCommitOutcome,String] {
               if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
-              s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=retries < LIVE_MAX_COMMIT_RETRIES,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed) })
+              s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=retries < LIVE_MAX_COMMIT_RETRIES,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,verified_packs=verified_packs,now_mono_ms=now_mono_ms) })
             },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           live_finish_prewrite(level, prewrite, outcome.is_ok(), cstats.cat)
@@ -699,7 +698,7 @@ fn live_publish(
     let done = match passed { Some(d) => d; None => continue }
     let cat = done.cat
     let missing = done.missing
-    if done.single && !retire && !done.wire_partial && missing == 0 && !cat.replayed &&
+    if done.single && !retire && !done.wire_partial && done.transient_missing == 0 && !cat.replayed &&
     stamp != "" && cat.committed_hash != "" && cat.owner == head.origin {
       remember(LiveReceipt::{pin:cat.committed_hash,key:done.heads[gen].key,gen:gen,stamp:stamp})
     }
@@ -708,7 +707,8 @@ fn live_publish(
     } else { published(head.to) }
     if !done.partial {
       if let Some(rl) = retained_logs { rl.clear() }
-      if !done.wire_partial && missing == 0 { complete() }
+      if !done.wire_partial && done.transient_missing == 0 { complete() }
+      on_transient_missing(done.transient_missing)
       return Ok(missing)
     }
     if has_newer_head() { return Err(LIVE_STEP_YIELDED) }
@@ -721,6 +721,7 @@ struct LivePass {
   cat : Catalog
   heads : Map[String,LiveHead]
   missing : Int
+  transient_missing : Int
   partial : Bool
   single : Bool
   wire_partial : Bool

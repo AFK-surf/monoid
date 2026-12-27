@@ -202,6 +202,31 @@ fn live_verify_pack_cached(
   Ok(0)
 }
 
+fn live_record_committed_packs(
+  verified_packs : Option[LiveVerifiedPacks],
+  adopted_packs : Array[(LiveStagedBundle, Array[String])],
+  target : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  init_sweep_seq : Int,
+  skip : Bool,
+  now_mono_ms : () -> Int64,
+) -> Unit {
+  if skip || adopted_packs.length() == 0 { return }
+  if catalog_sweep_seq(target, ws, origin) != init_sweep_seq { return }
+  if let Some(vp) = verified_packs {
+    let ts = now_mono_ms()
+    for pair in adopted_packs {
+      let b = pair.0
+      let adopted = pair.1
+      if adopted.length() == 0 { continue }
+      let entries : Map[String, Bool] = Map::new()
+      for h in adopted { entries.set("b:s:" + h, true) }
+      let _ = vp.record(b.locator, entries, ts)
+    }
+  }
+}
+
 fn is_local_copy_change(e : String) -> Bool {
   e == "The local copy changed before it could be sent" || e == "Attachment changed before packing" ||
   e == "Missing local transcript chunk"
@@ -435,6 +460,7 @@ fn live_sync(
   on_landed : (Array[String]) -> Unit = fn(_) {},
   on_hard_evicts : (Int) -> Unit = fn(_) {},
   published_partial : Option[(Int64) -> Unit] = None,
+  allow_inv_yield : Bool = true,
 ) -> Result[Int,S3Failure] {
   let emit = match log_err { Some(f) => f; None => fn(why) { io_eprintln(w, why) } }
   let db = match s3_step("store",fn() { sql_db::Db::attach(real+"/stillfail.db",wait_ms=5000) }) { Ok(d) => d; Err(e) => return Err(s3_failed(e.message)) }
@@ -462,7 +488,7 @@ fn live_sync(
     })
   },published,refresh,prior,remember,log_warn=emit,settled=fn(f) {
     match store.held(f) { Some(r) => r; None => Err(S3_STOPPED) }
-  },retained_logs=retained_logs,has_newer_head=has_newer_head,step_ms=step_ms,step_staged=step_staged,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_oversized=fn(h) { emit(s3_oversized_attachment_line(level.client.target.id, h)) },published_partial=published_partial)
+  },retained_logs=retained_logs,has_newer_head=has_newer_head,step_ms=step_ms,step_staged=step_staged,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_oversized=fn(h) { emit(s3_oversized_attachment_line(level.client.target.id, h)) },published_partial=published_partial,allow_inv_yield=allow_inv_yield)
   db.close()
   result
 }
@@ -485,6 +511,7 @@ fn live_sync_with(
   on_landed : (Array[String]) -> Unit = fn(_) {},
   on_oversized : (String) -> Unit = fn(_) {},
   published_partial : Option[(Int64) -> Unit] = None,
+  allow_inv_yield : Bool = true,
 ) -> Result[Int,S3Failure] {
   let ws = head.workspace
   let target = level.client.target
@@ -523,6 +550,7 @@ fn live_sync_with(
     let watermark = match s3_step("store",fn() { station_store::retire_old_gens_needed(db,ws,target.id) }) { Ok(n) => n; Err(e) => return Err(e.message) }
     let clean = watermark == 0L && stamp != "" &&
     s3_step("store",fn() { station_store::cloud_delete_pending(db,[target.id],domains=[base_codec::json_str(delete_target_scope(target))]) }).unwrap_or(-1) == 0
+    let mut transient_missing = 0
     let missing = live_publish(level,real,head,open_catalog,sources,published,watermark > 0L,fn(gen : String) -> Unit { if gen_made(gen) > after { after = gen_made(gen) } },
       if clean { prior } else { None },if clean { stamp } else { "" },remember,complete=fn() {
         if host_runtime::cancelled(level.stop) { return }
@@ -531,8 +559,8 @@ fn live_sync_with(
           Err(_) if host_runtime::cancelled(level.stop) => ()
           Err(e) => log_warn("copies: former Live backup cleanup deferred: "+e)
         }
-      },settled=settled,step_ms=step_ms,step_staged=step_staged,retained_logs=retained_logs,has_newer_head=has_newer_head,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_oversized=on_oversized,published_partial=published_partial)?
-    if watermark > 0L && !head.partial && missing == 0 {
+      },settled=settled,step_ms=step_ms,step_staged=step_staged,retained_logs=retained_logs,has_newer_head=has_newer_head,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_oversized=on_oversized,published_partial=published_partial,allow_inv_yield=allow_inv_yield,on_transient_missing=fn(n : Int) { transient_missing = n })?
+    if watermark > 0L && !head.partial && transient_missing == 0 {
       match s3_step("store",fn() { station_store::clear_retire_old_gens(db,ws,target.id,watermark) }) { Ok(_) => wake_manual_compaction(); Err(e) => return Err(e.message) }
     }
     Ok(missing)
@@ -548,7 +576,7 @@ fn live_sync_with(
       refresh(if e == live_stale && keep_generation { -1L } else { after })
       Err(S3Failure::{why:e,reason:"refresh"})
     }
-    Err(e) if e == "S3 request failed or timed out" => Err(S3Failure::{why:e,reason:"offline"})
+    Err(e) if e == "S3 request failed or timed out" || e.ends_with(": S3 request failed or timed out") => Err(S3Failure::{why:e,reason:"offline"})
     Err(e) => Err(s3_failed(e))
   }
 }

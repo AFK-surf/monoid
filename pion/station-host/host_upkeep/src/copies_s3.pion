@@ -27,6 +27,8 @@ pub struct S3Backup {
 let S3_LOCAL_CHANGE_REFRESH_LIMIT : Int = 3
 let S3_LOCAL_CHANGE_STREAK_LIMIT : Int = 6
 let S3_STEP_YIELD_LIMIT : Int = 4
+let S3_INV_YIELD_ZERO_PROGRESS_LIMIT : Int = 2
+let S3_STEP_YIELD_MAX_WINDOW_MS : Int64 = 600000L
 
 struct S3Keeping {
   identity : String
@@ -46,6 +48,7 @@ struct S3Keeping {
   // Consecutive step-boundary yields awaiting a newer pending head, and consecutive zero-progress yields.
   mut step_yields : Int
   mut zero_progress_yields : Int
+  mut step_window_start_mono_ms : Int64
   mut hard_evicts_seen : Int
   landed_chunks : Map[String, Bool]
   mut landed_gen : String
@@ -171,7 +174,7 @@ fn S3Backup::leave_sampler(self : S3Backup) -> Unit {
 // the target as it is set now goes on where it was, turned from the wall clock it is kept by to the monotonic one the
 // worker waits by (at once where it is due).
 fn s3_keeping_new(gate : RetryGate, ws : String, target : station_replica::NormalizedS3Target, identity : String, wall_ms : Int64, mono_ms : Int64) -> S3Keeping {
-  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,step_yields:0,zero_progress_yields:0,hard_evicts_seen:0,landed_chunks:Map::new(),landed_gen:"",pin_ticket:S3PinTicket::NotSent,retained_logs:Map::new(),verified_packs:LiveVerifiedPacks::new(),conditions_checked:Map::new()}
+  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,step_yields:0,zero_progress_yields:0,step_window_start_mono_ms:-1L,hard_evicts_seen:0,landed_chunks:Map::new(),landed_gen:"",pin_ticket:S3PinTicket::NotSent,retained_logs:Map::new(),verified_packs:LiveVerifiedPacks::new(),conditions_checked:Map::new()}
   match gate.get(ws + "\ns3:" + target.id, s3_retry_fingerprint(target), wall_ms) {
     Some((tries, next)) => {
       let left = next - wall_ms
@@ -570,11 +573,9 @@ fn S3Backup::sync(
   send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None,
   on_trace : Option[(base_codec::Json) -> Unit] = None,
   overview~ : Option[CopiesOverviewBus] = None,
-  on_yield : () -> Unit = fn() {},
-  step_ms : Int64 = LIVE_STEP_MS,
-  step_staged : Int64 = LIVE_STEP_STAGED,
-  now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
-  on_log : Option[(String) -> Unit] = None,
+  on_yield : () -> Unit = fn() {}, step_ms : Int64 = LIVE_STEP_MS, step_staged : Int64 = LIVE_STEP_STAGED,
+  now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L }, on_log : Option[(String) -> Unit] = None,
+  step_yield_window_ms : Int64 = S3_STEP_YIELD_MAX_WINDOW_MS,
 ) -> Unit {
   let said = head_said(head)
   s3_flush_pending_unpins(exports, self.closed, self.pending_unpins)
@@ -603,7 +604,10 @@ fn S3Backup::sync(
           state.to = to
           state.at = Some(now_ms())
           self.record(slot,state,None,overview=overview)
-        },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) },store,Some(state.retained_logs),fn() -> Bool { state.zero_progress_yields < S3_STEP_YIELD_LIMIT && self.has_newer_head_for(head.workspace, target, slot, said) },step_ms,step_staged,Some(state.verified_packs),now_mono_ms,log_err,prior_ticket=state.pin_ticket,keep_ticket=fn(t : S3PinTicket) -> Unit { state.pin_ticket = t; kept_step_pin = !(t is S3PinTicket::NotSent) },landed_chunks=Some(state.landed_chunks),step_stats=Some(step_stats),on_hard_evicts=on_he,published_partial=Some(fn(_) {}))
+        },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) },store,Some(state.retained_logs),fn() -> Bool {
+          let window_open = state.step_window_start_mono_ms < 0L || now_mono_ms() - state.step_window_start_mono_ms < step_yield_window_ms
+          window_open && state.zero_progress_yields < S3_STEP_YIELD_LIMIT && self.has_newer_head_for(head.workspace, target, slot, said)
+        },step_ms,step_staged,Some(state.verified_packs),now_mono_ms,log_err,prior_ticket=state.pin_ticket,keep_ticket=fn(t : S3PinTicket) -> Unit { state.pin_ticket = t; kept_step_pin = !(t is S3PinTicket::NotSent) },landed_chunks=Some(state.landed_chunks),step_stats=Some(step_stats),on_hard_evicts=on_he,published_partial=Some(fn(_) {}),allow_inv_yield=state.zero_progress_yields < S3_INV_YIELD_ZERO_PROGRESS_LIMIT)
       }
       _ => if target.kind == "broker" {
         return Err(s3_failed("Cloud Broker targets require live catalog sync"))
@@ -743,7 +747,7 @@ fn S3Backup::sync(
       s3_step("record", fn() { self.retry_gate.note_success(head.workspace + "\ns3:" + target.id, now_ms()) })
       replica_level_s3_ok(on_trace, start_ms, now_ms(), missing)
     }
-    Err(e) if e.reason == "stepped" => s3_finish_stepped(self, state, log_err, target.id, now_ms() - start_ms, step_stats, on_yield)
+    Err(e) if e.reason == "stepped" => s3_finish_stepped(self, state, log_err, target.id, now_ms() - start_ms, step_stats, on_yield, now_mono_ms=now_mono_ms())
     Err(e) if e.reason == "refresh" => {
       s3_reset_step_state(state)
       s3_log_refresh(log_err, self.refresh_log_state, target.id, e.why, state.local_change_tries, state.local_change_streak, now_ms() - start_ms, now_mono_ms())

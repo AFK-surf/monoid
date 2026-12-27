@@ -124,6 +124,7 @@ fn live_stage_missing_attachment(
   carry : LiveCarry,
   hash : String,
   size : Int64,
+  oversized~ : Bool = false,
 ) -> Result[Unit, String] {
   let recovered = if plan.legacy.length() > 0 {
     live_recover_attachment_unlocked(plan, stager, carry, hash, size)?
@@ -132,7 +133,10 @@ fn live_stage_missing_attachment(
   }
   match recovered {
     Some(m) => stager.meta.set(hash, m)
-    None => stager.missing += 1
+    None => {
+      stager.missing += 1
+      if oversized { stager.oversized += 1 }
+    }
   }
   Ok(())
 }

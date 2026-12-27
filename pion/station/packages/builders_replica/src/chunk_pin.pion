@@ -43,12 +43,13 @@ pub fn chunk_ext_class(path : String) -> String {
   }
 }
 
-/// True when `ext` (from `chunk_ext_class`) represents an in-place mutable source file.
+/// True when `ext` (from `chunk_ext_class`) should be protected as potentially mutable.
+/// Only `.jsonl` and `.zst` are allowlisted as rebuildable cold chunks; everything else defaults to mutable.
 pub fn is_mutable_chunk_ext(ext : String) -> Bool {
-  ext == ".db" || ext == ".db-wal" || ext == ".json" || ext == ".log"
+  ext != ".jsonl" && ext != ".zst"
 }
 
-/// True when `path` belongs to an in-place mutable source file (`.db`, `.db-wal`, `.sqlite*`, `.json`, `.log`).
+/// True when `path` is treated as mutable/high-risk (only `.jsonl` and `.zst` are allowlisted as rebuildable).
 pub fn is_mutable_chunk_path(path : String) -> Bool {
   is_mutable_chunk_ext(chunk_ext_class(path))
 }

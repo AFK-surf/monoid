@@ -207,9 +207,11 @@ test "is_mutable_chunk_path classifies mutable and rebuildable transcript source
   debug_assert(is_mutable_chunk_path("/tmp/data/state.db"), ".db mutable")
   debug_assert(is_mutable_chunk_path("/tmp/data/state.sqlite3"), ".sqlite3 mutable")
   debug_assert(is_mutable_chunk_path("/tmp/data/state.db-wal"), ".db-wal mutable")
+  debug_assert(is_mutable_chunk_path("/tmp/data/state.db-shm"), ".db-shm mutable")
   debug_assert(is_mutable_chunk_path("/tmp/data/meta.JSON"), ".JSON mutable")
   debug_assert(is_mutable_chunk_path("/tmp/data/agent.log"), ".log mutable")
+  debug_assert(is_mutable_chunk_path("/tmp/data/note.md"), ".md defaults to mutable")
+  debug_assert(is_mutable_chunk_path("/tmp/data/blob.bin"), "unknown extension defaults to mutable")
   debug_assert(!is_mutable_chunk_path("/tmp/data/session.jsonl"), ".jsonl rebuildable")
   debug_assert(!is_mutable_chunk_path("/tmp/data/session.zst"), ".zst rebuildable")
-  debug_assert(!is_mutable_chunk_path("/tmp/data/note.md"), ".md rebuildable")
 }

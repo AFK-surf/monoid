@@ -105,6 +105,34 @@ test "oversized non-chunk attachment skips with non-PII diagnostic while transcr
   let (view, held) = live_ok(live_restore(rig.client, "w1", ORIGIN, GEN))
   debug_assert(!held.head.partial && live_ok(view.read(held, "", ok_hash)) == Some(ok_bytes), "healthy attachment backed up and head complete")
 
+  // P2-1: permanent oversized (> PLACE_MOST) attachment still saves LiveReceipt, calls complete(),
+  // reports missing=1 / transient_missing=0, and lets the next append-only (plan.hot) round succeed.
+  let mut saved_receipt : Option[LiveReceipt] = None
+  let mut completed = false
+  let mut last_transient = -1
+  let open_cat = fn() -> Result[Catalog, String] {
+    let acc = catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target))?
+    Catalog::open(rig.client, "w1", ORIGIN, Some(acc), sink=rig.level.sink)
+  }
+  let p21_miss = live_ok(live_publish(
+    rig.level, rig.root, h1, open_cat, fn(_) { Ok(paths) }, fn(_) {}, false, fn(_) {},
+    None, rig.stamp(), fn(r) { saved_receipt = Some(r) }, complete=fn() { completed = true },
+    on_transient_missing=fn(n) { last_transient = n },
+  ))
+  debug_assert(p21_miss == 1 && last_transient == 0, "oversized skip keeps missing=1 and transient_missing=0")
+  debug_assert(saved_receipt.is_some() && completed, "permanent oversized skip preserves LiveReceipt and complete()")
+  let b1 = rig.write_batch(2L, 2L, "ov-b1", 128)
+  let h1b = test_head(2L, [b0, b1], files)
+  let mut saved_receipt2 : Option[LiveReceipt] = None
+  let mut completed2 = false
+  let mut last_transient2 = -1
+  let p21_miss2 = live_ok(live_publish(
+    rig.level, rig.root, h1b, open_cat, fn(_) { Ok(paths) }, fn(_) {}, false, fn(_) {},
+    saved_receipt, rig.stamp(), fn(r) { saved_receipt2 = Some(r) }, complete=fn() { completed2 = true },
+    on_transient_missing=fn(n) { last_transient2 = n },
+  ))
+  debug_assert(p21_miss2 == 1 && last_transient2 == 0 && saved_receipt2.is_some() && completed2, "hot append-only round with permanent oversized attachment commits without rollback loop")
+
   // Legacy `level_s3` also skips oversized non-chunk attachments without aborting.
   let leg_ov : Array[String] = []
   let leg_known = S3Holding::{ meta: Map::new(), files: Map::new(), batches: Map::new(), heads: Map::new(), capped: false, head: None }
@@ -280,6 +308,21 @@ test "convergence testbench: hot mutations, cache eviction, 503 retries, oversiz
           Some(ask) => {
             let parsed = match js_json::parse(ask.line) { Ok(v) => v; Err(e) => { let _ = ask.reply.send(Err(e)); continue } }
             let kind = rw3_jstr(parsed, "type")
+            if kind == "reexport" {
+              let next_pass = rw7_drain_bounded(owned_exp, rcc_told())
+              let next_tf = match rw3_jget(rw7_head(next_pass, RW3_HOME), "transcriptFiles") { Some(v) => v; None => panic("no transcriptFiles on reexport") }
+              match next_tf {
+                js_json::JValue::Obj(fields) => {
+                  for pair in fields {
+                    let h = js_json::sanitize_str(pair.0)
+                    if !owned_hashes.contains(h) { owned_hashes.push(h) }
+                  }
+                }
+                _ => panic("transcriptFiles not obj on reexport")
+              }
+              let _ = ask.reply.send(Ok(js_json::stringify(next_tf)))
+              continue
+            }
             if kind == "unpinChunkHashes" {
               let _ = unpin_hashes_seen.fetch_add(1)
             }
@@ -335,8 +378,30 @@ test "convergence testbench: hot mutations, cache eviction, 503 retries, oversiz
     }
     debug_assert(tf_map.length() >= 4, "exporter produced multiple chunks, got " + tf_map.length().to_string())
 
-    // Drive 6 stepped rounds (> S3_STEP_YIELD_LIMIT = 4) with transient 503 + drop + oversized attachment + mid-way restart.
+    // Drive 6 stepped rounds (> S3_STEP_YIELD_LIMIT = 4) with live state.db/WAL mutations, transient 503 + drop,
+    // oversized attachment, and mid-way restart.
+    let mut max_step_yields = 0
     for round in 0..<6 {
+      if round == 2 {
+        // Real in-place mutation of state.db and state.db-wal mid-convergence.
+        debug_assert(station_sys::write_file_mode(db_file, rcc_noise(111, 2048).to_bytes()), "mutate db")
+        debug_assert(station_sys::write_file_mode(wal_file, rcc_noise(112, 2048).to_bytes()), "mutate wal")
+        let rr : Channel[Result[String, String]] = Channel::new(1)
+        debug_assert(exp_chan.try_send(ExportAsk::{ line: "{\"type\":\"reexport\"}", reply: rr }), "send reexport")
+        let new_tf_raw = match rr.recv_timeout(5000L) { Ok(Some(Ok(v))) => v; _ => panic("reexport failed") }
+        tf_map.clear()
+        match js_json::parse(new_tf_raw) {
+          Ok(js_json::JValue::Obj(fields)) => {
+            for pair in fields {
+              match pair.1 {
+                js_json::JValue::Num(n) => tf_map.set(js_json::sanitize_str(pair.0), n.to_int64())
+                _ => ()
+              }
+            }
+          }
+          _ => panic("invalid reexport tf")
+        }
+      }
       if round == 3 {
         // Simulate mid-way restart: old exporter/worker scopes drop and in-memory receipt/cache/ticket reset; bucket state stays.
         s3_release_state_pin(exp_chan, s3.closed, s3.pending_unpins, state)
@@ -370,9 +435,11 @@ test "convergence testbench: hot mutations, cache eviction, 503 retries, oversiz
         step_ms=0L, step_staged=16777216L, on_log=Some(fn(l) { logs.push(l) }),
       )
       w9a_barrier(exp_chan)
-      debug_assert(state.reason == "" || state.reason == "error", "no fatal error stalling round " + round.to_string() + ": " + state.reason)
+      if state.step_yields > max_step_yields { max_step_yields = state.step_yields }
+      debug_assert(state.reason == "", "no error stalling round " + round.to_string() + ": " + state.reason)
       let _ = yielded
     }
+    debug_assert(max_step_yields >= 2, "expected consecutive stepped yields, got " + max_step_yields.to_string())
 
     // Final converging round with no newer head pending.
     let final_head = station_replica::Head::{ ..test_head(7L, batches, ov_files), transcript_files: Some(tf_map) }
@@ -400,6 +467,7 @@ test "convergence testbench: hot mutations, cache eviction, 503 retries, oversiz
     if l.contains("stepped yields=") && l.contains("uploaded_chunks=") && l.contains("remaining_chunks=") { saw_step = true }
   }
   debug_assert(saw_ov, "oversized attachment skip logged")
+  debug_assert(final_hard_evicts.load() > 0, "expected hard evictions under constrained cache, got " + final_hard_evicts.load().to_string())
   debug_assert(saw_step && unpin_hashes_seen.load() > 0, "expected stepped commit and incremental unpinChunkHashes; saw_step=" + saw_step.to_string() + " unpin_hashes_seen=" + unpin_hashes_seen.load().to_string() + " hard_evicts=" + final_hard_evicts.load().to_string())
   let (_, restored) = live_ok(live_restore(station_replica::S3Client::new(target, fn() { 1700000000000L }, raw_send), "w1", ORIGIN, GEN))
   debug_assert(!restored.head.partial && restored.head.to == 7L && restored.head.batches == batches, "restored final head complete")
@@ -454,5 +522,153 @@ test "S3Backup::reach never retries S3 requests while holding a catalog write lo
   debug_assert(calls == 1, "cloud_archive must not spin-retry 503, got " + calls.to_string())
   crig.db.close()
   ca_cleanup(crig.root)
+  rig.close()
+}
+
+test "P0-1: inventory pack verification never counts as upload progress and forces upload within 3 rounds" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("s3-conv-p01-inv")
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let slot = "w1\ntest"
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-p01", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let b0 = rig.write_batch(1L, 1L, "p01-b0", 128)
+  let a1_bytes = w8h_bytes("p01-a1", 512)
+  let a2_bytes = w8h_bytes("p01-a2", 512)
+  let a1_h = crypto::sha256_hex(a1_bytes)
+  let a2_h = crypto::sha256_hex(a2_bytes)
+  let a1_p = rig.root + "/" + a1_h
+  let a2_p = rig.root + "/" + a2_h
+  debug_assert(station_sys::write_file_atomic(a1_p, a1_bytes) && station_sys::write_file_atomic(a2_p, a2_bytes), "write attachments")
+  let files : Map[String, Int64] = Map::new()
+  files.set(a1_h, a1_bytes.length().to_int64())
+  files.set(a2_h, a2_bytes.length().to_int64())
+  let srcs : Map[String, String] = Map::new()
+  srcs.set(a1_h, a1_p)
+  srcs.set(a2_h, a2_p)
+  let h0 = test_head(1L, [b0], files)
+  let stamp = rig.stamp()
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports, srcs, Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+    // Commit h0 so the two small attachments land in a bundle pack; verify live_record_committed_packs populates verified_packs.
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h0, rig.target, state, slot, 0.0,
+      UploadPace::new(), stamp=stamp, send=Some(raw_send), step_ms=LIVE_STEP_MS, step_staged=16777216L,
+    )
+    debug_assert(state.done == head_said(h0) && state.verified_packs.packs.length() >= 1, "committed bundle pack recorded in verified_packs")
+
+    let b1 = rig.write_batch(2L, 2L, "p01-b1", 128)
+    let h1 = test_head(2L, [b0, b1], files)
+    let h2 = test_head(3L, [b0, b1], files)
+    let next_stamps = base_codec::json_obj([(slot, base_codec::json_str(stamp))])
+    let mut log_puts = 0
+    let mut uploaded_round = -1
+    for round in 0..<3 {
+      // Simulate every round seeing an unverified pack + a newer head arriving immediately.
+      state.verified_packs.clear()
+      state.live = None
+      s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h2))]), stamps=next_stamps)
+      let before_logs = log_puts
+      let send_r = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+        let clean = ca_unquote(u.split("?")[0])
+        if m == "PUT" && clean.contains("/objects/log/") { log_puts += 1 }
+        raw_send(m, u, hs, b)
+      }
+      s3.sync(
+        Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state, slot, 0.0,
+        UploadPace::new(), stamp=stamp, send=Some(send_r), step_ms=0L, step_staged=16777216L,
+      )
+      if log_puts > before_logs && uploaded_round < 0 {
+        uploaded_round = round
+      }
+      if round < 2 {
+        debug_assert(state.zero_progress_yields == round + 1, "packs_added must not reset zero_progress_yields on round " + round.to_string() + ", got " + state.zero_progress_yields.to_string())
+      }
+    }
+    debug_assert(uploaded_round == 2 && state.zero_progress_yields == 0 && log_puts >= 1, "round 3 forced upload past inventory yield; uploaded_round=" + uploaded_round.to_string() + " zero_progress=" + state.zero_progress_yields.to_string() + " log_puts=" + log_puts.to_string())
+    exports.close()
+  })
+  rig.close()
+}
+
+test "P1-1: step_yield_window_ms caps total yield duration so cold chunks cannot starve" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("s3-conv-p11-window")
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let slot = "w1\ntest"
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-p11", clock_now_ms(w), 0L)
+  let batches : Array[String] = []
+  for i in 0..<5 { batches.push(rig.write_batch((i + 1).to_int64(), (i + 1).to_int64(), "p11-b" + i.to_string(), 128)) }
+  let cold_bytes = w8h_bytes("p11-cold", 1024)
+  let cold_h = crypto::sha256_hex(cold_bytes)
+  let cold_p = rig.root + "/" + cold_h
+  debug_assert(station_sys::write_file_atomic(cold_p, cold_bytes), "write cold chunk")
+  let tf : Map[String, Int64] = Map::new()
+  tf.set(cold_h, cold_bytes.length().to_int64())
+  let h1 = station_replica::Head::{ ..test_head(1L, batches, Map::new()), transcript_files: Some(tf) }
+  let h2 = station_replica::Head::{ ..test_head(2L, batches, Map::new()), transcript_files: Some(tf) }
+  let stamp = rig.stamp()
+  let h2_stamps = base_codec::json_obj([(slot, base_codec::json_str(stamp))])
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let srcs : Map[String, String] = Map::new()
+  srcs.set(cold_h, cold_p)
+  let mono_ms = AtomicInt::new(0)
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports, srcs, Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+    let mut push_newer = true
+    let send_w = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      if push_newer && m == "PUT" && clean.contains("/objects/log/") {
+        s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h2))]), stamps=h2_stamps)
+      }
+      raw_send(m, u, hs, b)
+    }
+    let mut yielded = false
+    // Round 0 at t=0: uploads 1 log and yields; records step_window_start_mono_ms=0.
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state, slot, 0.0,
+      UploadPace::new(), stamp=stamp, send=Some(send_w), on_yield=fn() { yielded = true },
+      step_ms=0L, step_staged=16777216L, now_mono_ms=fn() { mono_ms.load().to_int64() }, step_yield_window_ms=1000L,
+    )
+    debug_assert(yielded && state.step_window_start_mono_ms == 0L && state.zero_progress_yields == 0, "round 0 yields and starts window at 0")
+    // Round 1 at t=500: still inside 1000ms window, yields again.
+    mono_ms.store(500)
+    yielded = false
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state, slot, 0.0,
+      UploadPace::new(), stamp=stamp, send=Some(send_w), on_yield=fn() { yielded = true },
+      step_ms=0L, step_staged=16777216L, now_mono_ms=fn() { mono_ms.load().to_int64() }, step_yield_window_ms=1000L,
+    )
+    debug_assert(yielded && state.step_yields == 2 && state.step_window_start_mono_ms == 0L, "round 1 yields inside window")
+    // Round 2 at t=1000: window elapsed -> has_newer_head returns false -> completes full commit including cold chunk.
+    mono_ms.store(1000)
+    yielded = false
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state, slot, 0.0,
+      UploadPace::new(), stamp=stamp, send=Some(send_w), on_yield=fn() { yielded = true },
+      step_ms=0L, step_staged=16777216L, now_mono_ms=fn() { mono_ms.load().to_int64() }, step_yield_window_ms=1000L,
+    )
+    debug_assert(!yielded && state.done == head_said(h1) && state.step_window_start_mono_ms < 0L, "window expiry forces full commit and resets window")
+    let (_, restored) = live_ok(live_restore(rig.client, "w1", ORIGIN, GEN))
+    debug_assert(!restored.head.partial && restored.head.transcript_files.unwrap_or(Map::new()).contains(cold_h), "cold chunk committed in restored head")
+    // P2-8: exporter restart dropping hardEvicts below seen baseline resets baseline and reports new delta.
+    let he_logs : Array[String] = []
+    let emit_he = fn(l : String) { he_logs.push(l) }
+    s3_note_hard_evicts(state, emit_he, rig.target.id, 10)
+    s3_note_hard_evicts(state, emit_he, rig.target.id, 0)
+    s3_note_hard_evicts(state, emit_he, rig.target.id, 2)
+    debug_assert(he_logs.length() == 2 && he_logs[0].contains("chunk_cache_hard_evicts=10") && he_logs[1].contains("chunk_cache_hard_evicts=2"), "hard_evicts restart reset reports new delta")
+    s3_note_hard_evicts(state, emit_he, rig.target.id, 1)
+    debug_assert(he_logs.length() == 3 && he_logs[2].contains("chunk_cache_hard_evicts=1"), "hard_evicts drop straight to non-zero reports delta")
+    exports.close()
+  })
   rig.close()
 }
