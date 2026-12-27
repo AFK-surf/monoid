@@ -41,29 +41,6 @@ fn comma_clear_completed_signout_k(sess : RuntimeSession, k : (Result[Unit, Stri
   })
 }
 
-fn comma_session_matches(doc : base_codec::Json, sub : String, sid : String) -> Bool {
-  opt_str_param(doc, "sub") == Some(sub) && opt_str_param(doc, "session").unwrap_or("") == sid
-}
-
-fn comma_drop_kept_session_k(sess : RuntimeSession, sub : String, sid : String, k : (Result[Unit, String]) -> Unit) -> Unit {
-  if sess.stopped { return }
-  storage_get_json_k(sess.sh, COMMA_SESSION_KEY, fn(saved : Result[Option[base_codec::Json], String]) -> Unit {
-    if sess.stopped { return }
-    match saved {
-      Err(e) => k(Err(e))
-      Ok(Some(doc)) if comma_session_matches(doc, sub, sid) =>
-      storage_put_json_k(sess.sh, COMMA_SESSION_KEY, None, fn(cleared : Result[Unit, String]) -> Unit {
-        if sess.stopped { return }
-        match cleared {
-          Err(e) => k(Err(e))
-          Ok(_) => comma_clear_completed_signout_k(sess, k)
-        }
-      })
-      Ok(_) => comma_clear_completed_signout_k(sess, k)
-    }
-  })
-}
-
 fn comma_drop_kept_k(sess : RuntimeSession, sub : String, sid : String, k : (Result[Unit, String]) -> Unit) -> Unit {
   if sess.stopped { return }
   comma_read_account_k(sess, fn(result : Result[Option[AccountInfo], String]) -> Unit {
@@ -84,7 +61,14 @@ fn comma_drop_kept_k(sess : RuntimeSession, sub : String, sid : String, k : (Res
           })
         }
       })
-      Ok(_) => comma_drop_kept_session_k(sess, sub, sid, k)
+      Ok(Some(_)) => comma_clear_completed_signout_k(sess, k)
+      Ok(None) => storage_put_json_k(sess.sh, COMMA_SESSION_KEY, None, fn(cleared : Result[Unit, String]) -> Unit {
+        if sess.stopped { return }
+        match cleared {
+          Err(e) => k(Err(e))
+          Ok(_) => comma_clear_completed_signout_k(sess, k)
+        }
+      })
     }
   })
 }
@@ -210,6 +194,19 @@ fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : A
       done()
     }
   }
+  let rollback_account_then_session = fn() -> Unit {
+    if !keep_session_on_fail {
+      storage_put_json_k(sess.sh, COMMA_ACCOUNT_KEY, None, fn(r : Result[Unit, String]) -> Unit {
+        if sess.stopped { return }
+        match r {
+          Err(e) => { comma_log(Err(e)); done() }
+          Ok(_) => rollback_session()
+        }
+      })
+    } else {
+      done()
+    }
+  }
   storage_put_json_k(sess.sh, COMMA_SESSION_KEY, sid, fn(session_write : Result[Unit, String]) -> Unit {
     if sess.stopped { return }
     match session_write {
@@ -220,7 +217,7 @@ fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : A
     storage_put_json_k(sess.sh, COMMA_ACCOUNT_KEY, Some(account), fn(account_write : Result[Unit, String]) -> Unit {
       if sess.stopped { return }
       match account_write {
-        Err(e) => { comma_log(Err(e)); rollback_session(); return }
+        Err(e) => { comma_log(Err(e)); rollback_account_then_session(); return }
         Ok(_) => ()
       }
       if comma.identify_again { done(); return }
