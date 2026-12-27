@@ -7825,7 +7825,7 @@ jobs:
 
   deltas-web:
     needs: [plan, app-web, static]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && needs.app-web.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.static.result) }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && needs.app-web.result == 'success' && needs.static.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -7857,18 +7857,11 @@ jobs:
         timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v8
-        with: { name: "app-web-${{ github.sha }}", path: "${{ runner.temp }}/app" }
-      - uses: actions/cache/restore@v6
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/stillfail-web-br
-          key: web-br-q11-v1-${{ github.sha }}
-          restore-keys: web-br-q11-v1-
+        with: { name: "cloud-web-pion-${{ github.sha }}", path: "${{ runner.temp }}/cloud-web" }
       - name: Web WASM deltas
         env:
-          STILLFAIL_BROTLI_CACHE_DIR: ${{ runner.temp }}/stillfail-web-br
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node scripts/web-deltas.ts "$RUNNER_TEMP/app" --deadline 180
+        run: node scripts/web-deltas.ts "$RUNNER_TEMP/cloud-web/mbui" --deadline 180
 
   changelog-build:
     needs: [plan]

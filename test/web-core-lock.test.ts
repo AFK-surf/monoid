@@ -75,6 +75,7 @@ function origin(t: TestContext, splitHashes: Record<string, string> = {}) {
     const scope = {
       CoreDownloadError, CoreWasmError, hasPionJSPI: () => true,
       __APP_VERSION__: "app-version", __BUILD__: "0.1.42",
+      __WASM_SPLIT__: "local", location: new URL("http://127.0.0.1:8080"),
       __APP_WASM_HASHES__: { "core.wasm": "a".repeat(64), ...splitHashes },
       __APP_CORE_WORD_HASHES__: { "core-words-en.txt": catalogHash },
       BUILT_AT: 1, CORE_LOCK: coreLock, CoreWordsError, createRetryableLoader, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, Error, setTimeout, clearTimeout, queueMicrotask, WebAssembly,

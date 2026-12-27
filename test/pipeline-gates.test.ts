@@ -2598,7 +2598,7 @@ test("web builds share a checked wasm-split cache with the VM's wasm-opt", t => 
   }
 });
 
-test("deltas-web runs on main when web_beta=true and app-web succeeded, and never blocks done or static", () => {
+test("deltas-web reads the deployed web package on main and never blocks done or static", () => {
   const block = jobBlock(pipeline, "deltas-web");
   assert.deepEqual(needsOf(block), ["plan", "app-web", "static"]);
   assert.match(block, /^    continue-on-error: true$/m);
@@ -2606,8 +2606,10 @@ test("deltas-web runs on main when web_beta=true and app-web succeeded, and neve
   assert.ok(!needsOf(jobBlock(pipeline, "done")).includes("deltas-web"), "done must never wait for deltas-web");
   assert.ok(!needsOf(jobBlock(pipeline, "static")).includes("deltas-web"), "static must never wait for deltas-web");
   assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "true" } }), true);
-  assert.equal(evalJob("deltas-web", { static: "skipped" }, { outputs: { web_beta: "true" } }), true);
-  for (const result of ["failure", "cancelled"]) {
+  assert.ok(block.includes('with: { name: "cloud-web-pion-${{ github.sha }}", path: "${{ runner.temp }}/cloud-web" }'));
+  assert.ok(block.includes('node scripts/web-deltas.ts "$RUNNER_TEMP/cloud-web/mbui" --deadline 180'));
+  assert.doesNotMatch(block, /app-web-\$|stillfail-web-br/);
+  for (const result of ["skipped", "failure", "cancelled"]) {
     assert.equal(evalJob("deltas-web", { static: result }, { outputs: { web_beta: "true" } }), false);
   }
   assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "false" } }), false);
@@ -3516,7 +3518,7 @@ test("only the prebuild workflow builds Rust native parts: no other job restores
 });
 
 test("only main's static web deployment saves the shared Brotli cache", () => {
-  for (const [workflow, job] of [["pipeline", "static"], ["pipeline", "monoid-static"], ["pipeline", "deltas-web"], ["stable", "deltas-web"]] as const) {
+  for (const [workflow, job] of [["pipeline", "static"], ["pipeline", "monoid-static"], ["stable", "deltas-web"]] as const) {
     const steps = docs[`.github/workflows/${workflow}.yml`]!.jobs![job]!.steps!;
     const caches = steps.filter(step => step.with?.path === "${{ runner.temp }}/stillfail-web-br");
     const [restore, save] = caches;

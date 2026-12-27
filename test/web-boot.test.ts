@@ -2267,3 +2267,73 @@ test("fetchWithProgress extends header stall timer on stillfail-boot-progress br
   await assert.rejects(retryStalled, /stalled after 20000ms/);
   assert.equal(retryAborted, true, "retry request must not extend timeout via SW broadcasts");
 });
+
+test("only matching cold delta heartbeats keep the header wait alive, without boot progress", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { fetchWithProgress } = await import("../web/src/app/boot-fetch.ts");
+  const open = new Set<Channel>();
+  class Channel {
+    name: string;
+    onmessage?: (event: { data: unknown }) => void;
+    constructor(name: string) { this.name = name; open.add(this); }
+    close() { open.delete(this); }
+  }
+  const prev = globalThis.BroadcastChannel;
+  Object.assign(globalThis, { BroadcastChannel: Channel });
+  t.after(() => { globalThis.BroadcastChannel = prev; });
+  const cold = "stillfail-cold-progress", boot = "stillfail-boot-progress";
+  const send = (name: string, url: string, loaded: number) => {
+    for (const bc of open) if (bc.name === name) bc.onmessage?.({ data: { url, loaded } });
+  };
+  const pending = (url: string, init: RequestInit = {}) => {
+    const headers = Promise.withResolvers<Response>();
+    const result = fetchWithProgress(url, {
+      stallMs: 20_000, init,
+      fetch: (_, opts) => {
+        opts!.signal!.addEventListener("abort", () => headers.reject(opts!.signal!.reason));
+        return headers.promise;
+      },
+    });
+    return { headers, result };
+  };
+  const url = "https://local.invalid/mbui/core.cold.wasm?b=v2&h=" + "a".repeat(64);
+  for (const target of [url, url.replace("core", "stillfail_web"), url.replace("cold", "hot")]) {
+    const channel = target.includes(".cold.") ? cold : boot;
+    const { headers, result } = pending(target);
+    assert.deepEqual(Array.from(open, bc => bc.name), [channel]);
+    for (const n of [1, 2, 3]) {
+      t.mock.timers.tick(10_000);
+      send(channel, target, n);
+    }
+    t.mock.timers.tick(5_000);
+    headers.resolve(new Response("done"));
+    assert.equal(await (await result).text(), "done");
+    assert.equal(open.size, 0);
+  }
+  const stalled = pending(url);
+  t.mock.timers.tick(10_000);
+  send(cold, url, 8);
+  t.mock.timers.tick(10_000);
+  send(cold, url, 8);
+  send(cold, url, 7);
+  send(cold, url, Infinity);
+  send(cold, url.replace("a".repeat(64), "b".repeat(64)), 9);
+  send(cold, url.replace("v2", "v1"), 10);
+  send(cold, url.replace("core", "stillfail_web"), 11);
+  send(boot, url, 12);
+  t.mock.timers.tick(10_000);
+  await assert.rejects(stalled.result, /stalled after 20000ms/);
+  assert.equal(open.size, 0);
+  for (const retry of [pending(url + "&r=1"), pending(url, { cache: "reload" }),
+    pending(url.replace("cold", "hot"), { cache: "reload" }), pending(url.replace("local.invalid", "other.example")),
+    pending(url.split("&h=")[0]!)]) {
+    assert.equal(open.size, 0);
+    retry.headers.resolve(new Response(null));
+    await retry.result;
+  }
+  const caller = new AbortController();
+  const cancelled = pending(url, { signal: caller.signal });
+  caller.abort(new Error("cancel"));
+  await assert.rejects(cancelled.result, /cancel/);
+  assert.equal(open.size, 0);
+});

@@ -545,6 +545,8 @@ const WASM_DELTAS = new Map([
 ].map(([name, channel]) => [`/mbui/${name}.wasm`, { name, channel }]));
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const PROGRESS_CHANNEL = "stillfail-boot-progress";
+// Older pages show every message on the boot channel. Cold transfers only reset the header timeout.
+const COLD_CHANNEL = "stillfail-cold-progress";
 const PROGRESS_MIN_BYTES = 32 * 1024;
 const PROGRESS_MIN_MS = 200;
 // (not named as the assets' caches are: activate lets go of those it does not know)
@@ -956,7 +958,7 @@ async function readDeltaBytesWithStall(deltaRes, progressMeta, arm, disarm, sign
   const total = rawLen !== null && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
   let bc = null;
   try {
-    if (progressMeta && typeof BroadcastChannel === "function") bc = new BroadcastChannel(PROGRESS_CHANNEL);
+    if (typeof BroadcastChannel === "function") bc = new BroadcastChannel(progressMeta.channel ? PROGRESS_CHANNEL : COLD_CHANNEL);
   } catch {
     bc = null;
   }
@@ -974,7 +976,8 @@ async function readDeltaBytesWithStall(deltaRes, progressMeta, arm, disarm, sign
     lastSentBytes = loaded;
     lastSentAt = now;
     try {
-      bc.postMessage(total !== undefined ? { ...progressMeta, loaded, total } : { ...progressMeta, loaded });
+      if (progressMeta.channel) bc.postMessage(total !== undefined ? { ...progressMeta, loaded, total } : { ...progressMeta, loaded });
+      else bc.postMessage({ url: progressMeta.url, loaded });
     } catch {
       // Ignore closed/unavailable channel.
     }
@@ -1054,7 +1057,7 @@ async function tryWasmDelta(event, cache, url, key) {
     }
     // Path B: fetch SFDELTA1 patch from /releases/web-deltas/ with a per-chunk stall timeout and reconstruct + verify SHA-256.
     if (typeof DecompressionStream !== "function") return null;
-    const progressMeta = part.channel && { channel: part.channel, url: key, build: url.searchParams.get("b") || "", delta: true };
+    const progressMeta = { channel: part.channel, url: key, build: url.searchParams.get("b") || "", delta: true };
     const deltaUrl = `${url.origin}/releases/web-deltas/${part.name}-${fromSha.slice(0, 16)}-to-${toSha.slice(0, 16)}.delta`;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     let stallTimer = 0;
@@ -1094,7 +1097,7 @@ async function tryWasmDelta(event, cache, url, key) {
     const store = putWasm(cache, url, key, copy).catch(() => {});
     if (typeof event.waitUntil === "function") event.waitUntil(store);
     else void store;
-    if (!progressMeta) return wasmRes;
+    if (!part.channel) return wasmRes;
     try {
       const bc = new BroadcastChannel(PROGRESS_CHANNEL);
       try {

@@ -5,7 +5,7 @@ import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { adminPlugins, LANGS } from "./admin-build.ts";
-import { appPackage, buildJson } from "./build-assets.ts";
+import { appPackage, betaSplit, buildJson } from "./build-assets.ts";
 import { pushWords, pushWordsLang } from "./push-words.ts";
 import { uiAlias } from "./ui/alias.ts";
 import { defineConfig } from "vite";
@@ -32,6 +32,7 @@ export default defineConfig(({ command, mode }) => {
   const consoleBuild = mode === "cloud-admin";
   const builtAt = Date.now();
   const app = command === "build" && !consoleBuild ? appPackage(here("public/mbui")) : undefined;
+  const split = mode === "split-test" ? "local" : mode === "cloud" && betaSplit() ? "beta" : "off";
   const build = buildNumber();
   const revision = build ? execFileSync("git", ["rev-parse", "HEAD"], { cwd: here("."), encoding: "utf8" }).trim() : null;
   return {
@@ -50,7 +51,7 @@ export default defineConfig(({ command, mode }) => {
         apply: "build",
         generateBundle() {
           if (!consoleBuild && build) {
-            this.emitFile({ type: "asset", fileName: "build.json", source: buildJson(build, revision, app) });
+            this.emitFile({ type: "asset", fileName: "build.json", source: buildJson(build, revision, app, split === "beta") });
           }
         },
       },
@@ -97,8 +98,9 @@ export default defineConfig(({ command, mode }) => {
       __APP_VERSION__: JSON.stringify(app?.version ?? String(builtAt)),
       __APP_CORE_WORD_HASHES__: JSON.stringify(app?.coreWordHashes ?? {}),
       __APP_WASM_HASHES__: JSON.stringify(app?.wasmHashes ?? {}),
+      __WASM_SPLIT__: JSON.stringify(split),
       // Keep the page's JSPI adapter out of builds that ship only the original page.
-      __APP_SPLIT__: JSON.stringify(!!app?.wasmHashes["stillfail_web.hot.wasm"]),
+      __APP_SPLIT__: JSON.stringify(split !== "off" && !!app?.wasmHashes["stillfail_web.hot.wasm"]),
       __APP_WASM_SIZES__: JSON.stringify(app?.wasmSizes ?? {}),
       // Which build it is, as the app a message was sent from (src/app/core.ts, src/core/worker.ts).
       __BUILD__: JSON.stringify(build),

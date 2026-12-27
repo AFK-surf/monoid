@@ -59,11 +59,51 @@ test("the split script accepts Binaryen 134 with or without its release tag", { 
   for (const version of ["125", "1340", "134beta"]) assert.equal(run(version).status, 1);
 });
 
-test("only a complete split package and JSPI select the hot core", t => {
+test("one release selects both hot modules only at the Beta origin with JSPI and all six digests", t => {
+  const globals = globalThis as Record<string, unknown>;
+  const beta = "https://app.youdid.wtf";
+  const hashes: Record<string, string> = {};
+  for (const stem of ["core", "stillfail_web"]) {
+    for (const part of ["", ".hot", ".cold"]) hashes[stem + part + ".wasm"] = "a".repeat(64);
+  }
+  Object.assign(globals, { __WASM_SPLIT__: "beta", __APP_WASM_HASHES__: hashes });
+  t.after(() => {
+    for (const key of ["__WASM_SPLIT__", "__APP_WASM_HASHES__", "location"]) delete globals[key];
+  });
+  const files = (jspi = true) => [appWasmName(jspi), coreWasmName(jspi)];
+  const whole = ["stillfail_web.wasm", "core.wasm"];
+  const hot = ["stillfail_web.hot.wasm", "core.hot.wasm"];
+  assert.deepEqual(files(), whole);
+  for (const origin of ["https://app.still.fail", "https://app.monoid.build", "https://app.monoid.zone",
+    "https://alias.youdid.wtf", beta + ".example", beta + ":444", "http://app.youdid.wtf", "http://localhost:3000"]) {
+    globals.location = new URL(origin + "/?beta=on");
+    assert.deepEqual(files(), whole, origin);
+  }
+  globals.location = new URL(beta);
+  assert.deepEqual(files(false), whole);
+  assert.deepEqual(files(), hot);
+  for (const name of Object.keys(hashes)) {
+    hashes[name] = "g".repeat(64);
+    assert.deepEqual(files(), whole, name);
+    delete hashes[name];
+    assert.deepEqual(files(), whole, name);
+    hashes[name] = "a".repeat(64);
+  }
+  globals.__WASM_SPLIT__ = "off";
+  assert.deepEqual(files(), whole);
+  globals.__WASM_SPLIT__ = "local";
+  assert.deepEqual(files(), whole);
+  for (const host of ["localhost", "127.0.0.1", "[::1]", "localhost.example", "127.0.0.10"]) {
+    globals.location = new URL("http://" + host + ":8100");
+    assert.deepEqual(files(), host.endsWith("example") || host.endsWith(".10") ? whole : hot, host);
+  }
+});
+
+test("only a complete split package and JSPI select the hot core on loopback", t => {
   const globals = globalThis as Record<string, unknown>;
   const hashes: Record<string, string> = { "core.wasm": "a".repeat(64) };
-  globals.__APP_WASM_HASHES__ = hashes;
-  t.after(() => { delete globals.__APP_WASM_HASHES__; });
+  Object.assign(globals, { __APP_WASM_HASHES__: hashes, __WASM_SPLIT__: "local", location: new URL("http://localhost") });
+  t.after(() => { delete globals.__APP_WASM_HASHES__; delete globals.__WASM_SPLIT__; delete globals.location; });
   assert.equal(coreWasmName(true), "core.wasm");
   hashes["core.hot.wasm"] = "b".repeat(64);
   hashes["core.cold.wasm"] = "short";
@@ -76,9 +116,9 @@ test("only a complete split package and JSPI select the hot core", t => {
 
 test("the page selects both hashed parts only with JSPI and never preloads a second Wasm", t => {
   const hashes: Record<string, string> = { "stillfail_web.wasm": "a".repeat(64) };
-  Object.assign(globalThis, { __APP_WASM_HASHES__: hashes, __APP_VERSION__: "v1" });
+  Object.assign(globalThis, { __APP_WASM_HASHES__: hashes, __APP_VERSION__: "v1", __WASM_SPLIT__: "local", location: new URL("http://localhost") });
   t.after(() => {
-    for (const key of ["__APP_WASM_HASHES__", "__APP_VERSION__", "__mbWasmHash"]) Reflect.deleteProperty(globalThis, key);
+    for (const key of ["__APP_WASM_HASHES__", "__APP_VERSION__", "__mbWasmHash", "__WASM_SPLIT__", "location"]) Reflect.deleteProperty(globalThis, key);
   });
   assert.equal(appWasmName(true), "stillfail_web.wasm");
   hashes["stillfail_web.hot.wasm"] = "b".repeat(64);
