@@ -561,11 +561,21 @@ static void test_high_water_two(const char dir[512]) {
 
 static double ms_since(int64_t t0) { return (double)(now_ns() - t0) / 1e6; }
 
-static void *release_hold_after_600ms(void *arg) {
-    (void)arg;
-    struct timespec ts = {0, 600000000L};
-    nanosleep(&ts, NULL);
-    sqn_wal_test_hold(0);
+struct hard_wait_ctx {
+    int64_t h;
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    int mono;
+    int done;
+};
+
+static void *hard_water_on_thread(void *arg) {
+    struct hard_wait_ctx *ctx = arg;
+    on_commit((void *)(uintptr_t)ctx->h, NULL, "main", SQN_HARD_WATER_FRAMES);
+    pthread_mutex_lock(&ctx->lock);
+    ctx->done = 1;
+    pthread_cond_broadcast(&ctx->cond);
+    pthread_mutex_unlock(&ctx->lock);
     return NULL;
 }
 
@@ -608,14 +618,32 @@ static void test_high_water_caps_and_owed(const char dir[512]) {
     CHECK(o[10] == 2 && o[12] >= 40000, "hw_waits=%lld hw_wait_us=%lld", (long long)o[10], (long long)o[12]);
 
     // Hard-water (>= 48000 frames) keeps waiting until the worker finishes its held round.
+    // Wait on the thread's completion event with a 600ms deadline so an early cap regression fails immediately.
+    struct hard_wait_ctx ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.h = h;
+    CHECK(pthread_mutex_init(&ctx.lock, NULL) == 0, "hard-wait mutex");
+    init_cond(&ctx.cond, &ctx.mono);
     pthread_t rt;
-    CHECK(pthread_create(&rt, NULL, release_hold_after_600ms, NULL) == 0, "release thread");
+    CHECK(pthread_create(&rt, NULL, hard_water_on_thread, &ctx) == 0, "hard-wait thread");
+    for (long i = 0; slot_field(h, 3) < 3 && i < 20000000; i++) sched_yield();
+    CHECK(slot_field(h, 3) == 3, "hard-water commit entered wait");
     t0 = now_ns();
-    on_commit((void *)(uintptr_t)h, NULL, "main", SQN_HARD_WATER_FRAMES);
-    double hard_ms = ms_since(t0);
+    pthread_mutex_lock(&ctx.lock);
+    struct timespec until = deadline_after(ctx.mono, t0, 600000000LL);
+    while (!ctx.done) {
+        if (pthread_cond_timedwait(&ctx.cond, &ctx.lock, &until) == ETIMEDOUT) break;
+    }
+    int still_blocked = !ctx.done;
+    pthread_mutex_unlock(&ctx.lock);
+    CHECK(still_blocked, "hard-water commit must stay blocked past fg/bg caps while worker is held");
+    sqn_wal_test_hold(0);
     pthread_join(rt, NULL);
+    double hard_ms = ms_since(t0);
+    pthread_cond_destroy(&ctx.cond);
+    pthread_mutex_destroy(&ctx.lock);
     printf("high_water_hard: hard=%.2fms\n", hard_ms);
-    CHECK(hard_ms >= 500.0, "hard-water commit must block until release (got %.2fms)", hard_ms);
+    CHECK(hard_ms >= 500.0 && ctx.done == 1, "hard-water commit must block until release (got %.2fms)", hard_ms);
     CHECK(sqn_wal_settle(h, 0) == 1, "worker drained after hold release");
     CHECK(sqn_wal_owed_frames(h) == 0, "owed returns to 0 after drain");
     stats(h, o);
