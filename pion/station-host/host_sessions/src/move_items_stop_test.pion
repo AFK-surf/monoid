@@ -21,7 +21,7 @@ test "move items: a step the stop cuts short has no end, told or kept" (w : Worl
   let plane = host_mesh::PlaneInbox::new()
   items.stop()
   scope(w, fn(s : Scope) -> Unit {
-    let (answer, started) = items.run_step(w, s, data, w18s_en_words(), plane, "b", "ws", "k", StepWork::Drop("https://example.com/one.git"))
+    let (answer, started) = items.run_step(w, s, data, w18s_en_words(), plane, "b", "ws", "k", StepWork::Drop("https://example.com/one.git", "null"))
     debug_assert(started && match answer { Ok(a) => base_codec::json_get(a, "under") is Some(Bool(true)); Err(_) => false }, "taken up")
   })
   debug_assert(!mis_told(plane), "nothing told")

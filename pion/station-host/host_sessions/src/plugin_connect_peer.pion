@@ -298,11 +298,12 @@ fn hand_plugin_connect(data : String, here : String, home : String, ws : String,
 
 /// The plugins' connects of `ws` this station holds handed to `to`: which went and which did not (one no station can run
 /// any more, its plugin gone, is passed over).
-fn MoveHandle::move_plugin_connects(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, to : String) -> (Array[String], Array[(String, String)]) {
+fn MoveHandle::move_plugin_connects(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, to : String, only~ : String = "") -> (Array[String], Array[(String, String)]) {
   let (here, home) = here_of(plane)
   let went : Array[String] = []
   let stayed : Array[(String, String)] = []
   for id in host_upkeep::plugin_connects_held(w, data, here, ws) {
+    if only != "" && id != only { continue }
     if !host_plugins::connect_runs(w, data, ws, id) { continue }
     let hand = PluginHand::{
       ask: fn(rq) { ask_within(plane, ws, to, rq, PROBE_MS) },

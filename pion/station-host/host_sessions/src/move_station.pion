@@ -358,10 +358,13 @@ fn MoveHandle::move_rest(
   }
   // (and the plugins' connects this station holds)
   let (went,stayed) = self.move_plugin_connects(w,data,plane,box,ws,to)
-  for id in went { done.push(base_codec::json_str("connects " + id)) }
+  for id in went {
+    done.push(base_codec::json_str("connects " + id))
+    if let Err(e) = host_upkeep::move_plugin_moved_set(data,ws,id,true) { return failed_item("connects",id,e) }
+  }
   if stayed.length() > 0 { return failed_item("connects",stayed[0].0,stayed[0].1) }
   if accounts_moved && refused.length() == 0 {
-    match host_upkeep::mapped_clear(w,data,ws,to) { Err(e) => io_eprintln(w,"move: what a move kept of its logins' ids there not let go: " + e); Ok(_) => () }
+    match host_upkeep::mapped_done(w,data,ws,to) { Err(e) => io_eprintln(w,"move: what a move kept of its logins' ids there not let go: " + e); Ok(_) => () }
   }
   base_codec::json_null()
 }
