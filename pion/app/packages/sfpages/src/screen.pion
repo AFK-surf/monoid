@@ -386,24 +386,24 @@ fn ScreenSess::part_stream(self : ScreenSess) -> ui::Stream {
     Option::None => {
       let st = ui::Stream::new(shown=fn(ts) {
         let st_at = collections::opt_bind(self.part, fn(s) { s.shown_at() })
-        let decoded = self.decoded_for_config || (st_at == Some(ts) && st_at != self.part_config_shown_at)
+        let decoded = (self.decoded_for_config && self.parting) || (st_at == Some(ts) && st_at != self.part_config_shown_at)
         let wait_us = collections::opt_map(self.part, fn(s) { s.wait_us() }).unwrap_or(0.0)
         screen_ack(self.src, self, ts, wait_us=wait_us)
         if decoded {
-          self.mark_decoded()
+          self.mark_decoded(true)
         } else {
-          self.on_stream_drop()
+          self.on_stream_drop(true)
         }
         self.shown_told()
       }, broken=fn() {
-        self.on_stream_broken()
+        self.on_stream_broken(true)
       }, layer=true, quiet=Some(fn(ts) {
         match self.part_shown() {
           Some(now) => self.part_at(ts) == Some(now)
           Option::None => false
         }
       }), latched=Some(fn(_) {
-        self.mark_decoded()
+        self.mark_decoded(true)
         self.shown_told()
       }))
       self.part = Some(st)
@@ -494,19 +494,19 @@ fn ScreenSess::own_stream(self : ScreenSess) -> Unit {
   }
   self.stream = Some(ui::Stream::new(shown=fn(ts) {
     let st_at = collections::opt_bind(self.stream, fn(s) { s.shown_at() })
-    let decoded = self.decoded_for_config || (st_at == Some(ts) && st_at != self.config_shown_at)
+    let decoded = (self.decoded_for_config && !self.parting) || (st_at == Some(ts) && st_at != self.config_shown_at)
     let wait_us = collections::opt_map(self.stream, fn(s) { s.wait_us() }).unwrap_or(0.0)
     screen_ack(self.src, self, ts, wait_us=wait_us)
     if decoded {
-      self.mark_decoded()
+      self.mark_decoded(false)
     } else {
-      self.on_stream_drop()
+      self.on_stream_drop(false)
     }
     self.shown_told()
   }, broken=fn() {
-    self.on_stream_broken()
+    self.on_stream_broken(false)
   }, layer=true, quiet=Some(fn(_) { self.part_shown() is Option::None }), latched=Some(fn(_) {
-    self.mark_decoded()
+    self.mark_decoded(false)
     self.shown_told()
   })),)
   self.streams_told.set(self.streams_told.untracked() + 1)
@@ -536,27 +536,37 @@ fn ScreenSess::reset_decode_watch(self : ScreenSess) -> Unit {
 }
 
 ///|
-/// Records that the current stream config actually decoded and displayed a frame (as opposed to an ACK-only drop).
-fn ScreenSess::mark_decoded(self : ScreenSess) -> Unit {
-  let first = !self.shown_any
+/// Records that a stream actually decoded and displayed a frame (as opposed to an ACK-only drop).
+/// Only updates per-config decode state and restores direct routing when `for_part == self.parting`
+/// and no fallback config is pending, so late callbacks from an inactive stream cannot mask failures.
+fn ScreenSess::mark_decoded(self : ScreenSess, for_part : Bool) -> Unit {
+  if !for_part {
+    let first = !self.shown_any
+    self.shown_any = true
+    if first {
+      self.part_told.set(self.part_told.untracked() + 1)
+    }
+  }
+  if for_part != self.parting || self.waiting_fallback_config {
+    return
+  }
   let newly_decoded = !self.decoded_for_config
-  self.shown_any = true
   self.decoded_for_config = true
-  self.waiting_fallback_config = false
   self.h265_broken = 0
   self.undecoded_drops = 0
-  if first {
-    self.part_told.set(self.part_told.untracked() + 1)
-  }
   if newly_decoded && self.call != 0 {
     self.route(self.route_seq)
   }
 }
 
 ///|
-/// Whether the active negotiated stream config is H.265 (based on the server's `config` codec, not merely requested codecs).
+/// Whether the active negotiated stream config is H.265 (selected by `self.parting`, matching frame dispatch).
 fn ScreenSess::is_active_hevc(self : ScreenSess) -> Bool {
-  self.codec == Some("h265") || (self.parting && self.part_codec == Some("h265"))
+  if self.parting {
+    self.part_codec == Some("h265")
+  } else {
+    self.codec == Some("h265")
+  }
 }
 
 ///|
@@ -583,9 +593,9 @@ fn ScreenSess::trigger_hevc_fallback(self : ScreenSess) -> Bool {
 }
 
 ///|
-/// Handles an undecoded frame drop (`d`) reported via `shown(ts)` before the current config has displayed any frame.
-fn ScreenSess::on_stream_drop(self : ScreenSess) -> Unit {
-  if !self.is_active_principal() || self.call == 0 || self.waiting_fallback_config {
+/// Handles an undecoded frame drop (`d`) reported via `shown(ts)` before the active stream config has displayed any frame.
+fn ScreenSess::on_stream_drop(self : ScreenSess, for_part : Bool) -> Unit {
+  if !self.is_active_principal() || self.call == 0 || self.waiting_fallback_config || for_part != self.parting {
     return
   }
   if !self.decoded_for_config && self.is_active_hevc() {
@@ -606,11 +616,11 @@ fn ScreenSess::on_stream_drop(self : ScreenSess) -> Unit {
 /// 2. If 4:4:4 is already off and the active config is H.265 with 0 decoded frames, fall back to H.264/JPEG once
 ///    `h265_broken >= screen_h265_broken_limit` or `h265_broken + undecoded_drops >= screen_undecoded_drop_limit`.
 /// Otherwise request a normal keyframe.
-fn ScreenSess::on_stream_broken(self : ScreenSess) -> Unit {
+fn ScreenSess::on_stream_broken(self : ScreenSess, for_part : Bool) -> Unit {
   if !self.is_active_principal() || self.call == 0 {
     return
   }
-  if !self.waiting_fallback_config && !self.decoded_for_config && self.is_active_hevc() {
+  if for_part == self.parting && !self.waiting_fallback_config && !self.decoded_for_config && self.is_active_hevc() {
     if self.asked_chroma444 && !self.chroma444_fallback {
       if self.trigger_hevc_fallback() {
         return

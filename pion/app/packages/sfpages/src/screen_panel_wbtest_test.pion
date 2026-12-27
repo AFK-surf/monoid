@@ -429,9 +429,12 @@ test "HEVC 4:4:4 pure drops (after prior 4:2:0 playback) request keyframes, paus
   let st = collections::opt_unwrap(s.stream)
   s.pause(s.src)
   s.open(s.src)
-  // 1) Initial 4:2:0 HEVC playback succeeds and displays a frame.
+  r.state("live")
+  // 1) Initial 4:2:0 HEVC playback succeeds, mounts on the video layer, and enables direct video routing.
   r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None)), ("n", codec::Json::Number(41.0, Option::None))])))] )), bytes="\x00\x00\x00\x01".to_bytes())
   r.t.stream_shows(st.id(), 1000.0, 1920, 1080)
+  r.t.draw()
   r.t.draw()
   if !(s.shown_any && s.decoded_for_config && !s.asked_chroma444) { panic("expected 4:2:0 frame decoded") }
   // 2) Raising bitrate to 10 Mbps auto-enables 4:4:4 and server sends same-size H.265 4:4:4 config + keyframe.
@@ -471,14 +474,56 @@ test "HEVC 4:4:4 pure drops (after prior 4:2:0 playback) request keyframes, paus
   r.t.stream_broken(st.id())
   r.t.draw()
   if s.h265_fallback { panic("expected stale callbacks during waiting_fallback_config not to latch h265_fallback") }
-  // 5) Once the new 4:2:0 config arrives, waiting_fallback_config clears and decoding a frame restores normal state.
+  // 5) Once the new 4:2:0 config arrives, waiting_fallback_config clears and decoding a frame restores direct video routing.
   r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(3000.0, Option::None)), ("n", codec::Json::Number(43.0, Option::None))])))] )), bytes="\x00\x00\x00\x01".to_bytes())
   if s.waiting_fallback_config { panic("expected new config to clear waiting_fallback_config") }
+  if !(routed_video_true.v == 0) { panic("expected direct video routing still paused before fallback frame decodes") }
   r.t.stream_shows(st.id(), 3000.0, 1920, 1080)
   r.t.draw()
   if !s.decoded_for_config { panic("expected 4:2:0 fallback stream to decode successfully") }
+  if !(routed_video_true.v >= 1) { panic("expected direct video routing to resume once fallback frame decodes") }
   h.st_layers = orig_layers
   h.st_direct = orig_direct
+  s.pause(s.src)
+  screen_done(r.t)
+}
+
+///|
+test "HEVC part stream isolates stale whole-stream callbacks and falls back on part drops" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26", h264=true)
+  r.t.set_h265(true)
+  let s = r.sess()
+  s.own_stream()
+  let st = collections::opt_unwrap(s.stream)
+  s.pause(s.src)
+  s.open(s.src)
+  // 1) Whole stream decodes a frame first.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.t.stream_shows(st.id(), 1000.0, 1920, 1080)
+  r.t.draw()
+  if !s.decoded_for_config { panic("expected whole stream frame decoded") }
+  // 2) Server switches to a zoomed part stream with HEVC 4:4:4 config.
+  let region = codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(0.0, Option::None)), ("y", codec::Json::Number(0.0, Option::None)), ("w", codec::Json::Number(0.5, Option::None)), ("h", codec::Json::Number(0.5, Option::None))]))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(960.0, Option::None)), ("height", codec::Json::Number(540.0, Option::None)), ("region", region)])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  let pst = collections::opt_unwrap(s.part)
+  if !(s.parting && !s.decoded_for_config) { panic("expected parting active and decoded_for_config reset") }
+  // 3) A late decoded frame from the inactive whole stream must NOT mark the active part config as decoded.
+  r.t.stream_shows(st.id(), 1016.0, 1920, 1080)
+  r.t.draw()
+  if s.decoded_for_config { panic("expected late whole-stream show not to set part decoded_for_config") }
+  // 4) Part stream drops 3 frames -> requests keyframes on drops 1-2 and falls back 4:4:4 -> 4:2:0 on drop 3.
+  let kf_before = r.told("screen.keyframe").length()
+  let bounds_before = r.told("screen.bounds").length()
+  r.t.stream_drops(pst.id(), 2000.0)
+  r.t.draw()
+  r.t.stream_drops(pst.id(), 2016.0)
+  r.t.draw()
+  if !(r.told("screen.keyframe").length() == kf_before + 2) { panic("expected part drops 1-2 to request keyframes") }
+  r.t.stream_drops(pst.id(), 2032.0)
+  r.t.draw()
+  if !s.chroma444_fallback { panic("expected 3 part drops to trigger 4:4:4 fallback") }
+  if !(r.told("screen.bounds").length() == bounds_before + 1) { panic("expected part fallback to send screen.bounds") }
   s.pause(s.src)
   screen_done(r.t)
 }
