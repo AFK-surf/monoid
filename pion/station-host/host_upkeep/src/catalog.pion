@@ -183,12 +183,14 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
   let mut batch_sync : (station_replica::FencePin,CatalogPending,Bool) -> Result[Unit,String] = fn(_,_,_){ Ok(()) }
   let mut stage_pending : (CatalogPending) -> Unit = fn(_){ () }
   let mut clear_deferred : (String,Int64,CatalogPending) -> Result[Bool,String] = fn(_,_,_){ Ok(true) }
+  let mut note_replayed : () -> Unit = fn() {}
   let mut state = match access {
     Some(a) => {
       let batch = (a.replay)(client.target,ws,origin)
       batch_sync = batch.sync
       stage_pending = batch.stage
       clear_deferred = batch.clear_deferred
+      note_replayed = batch.note_replayed
       let verified = catalog_s3(fence.read(pin,batch.observe))?
       (a.check)()?
       if let Some(s) = verified {
@@ -220,7 +222,10 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
         _ if a.owner != origin && a.formerly => catalog_s3(fence.claim_formerly(state,a.owner,origin))?
         _ => catalog_s3(fence.claim(a.owner))?
       }
-      if next.pin.hash != old { (a.save)(next.pin,true)? }
+      if next.pin.hash != old {
+        if replayed || state.is_some() { note_replayed() }
+        (a.save)(next.pin,true)?
+      }
       state = Some(next)
     }
     None => ()

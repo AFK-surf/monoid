@@ -689,6 +689,7 @@ fn live_sync_with(
   }
   let mut after = gen_made(head.gen)
   let mut keep_generation = false
+  let stamp_wm = if stamp == "" { -1L } else { let at = stamp.index_of(":"); base_codec::parse_int64_str(if at >= 0 { stamp.slice(0, at) } else { stamp }).unwrap_or(-1L) }
   // (the catalog keeps `check`: it holds the origin alone, never the whole head)
   let origin = head.origin
   let open_catalog = fn() -> Result[Catalog,String] {
@@ -705,7 +706,7 @@ fn live_sync_with(
     }
     let cat = Catalog::open(level.client,ws,origin,Some(CatalogAccess::{..access,check:check}),sink=eff_sink)?
     opened = true
-    let pending_replay = catalog_take_live_replay(db, level.client.target, ws, origin)
+    let pending_replay = catalog_live_replay_after(db, level.client.target, ws, origin, stamp_wm)
     if cat.replayed || pending_replay {
       keep_generation = false
       if let Some(vp) = verified_packs { vp.clear() }
@@ -721,7 +722,7 @@ fn live_sync_with(
       level.client, eff_sink, db, target, ws, origin, origin, [], backup, stop_now, stop_now, open_catalog,
       op="live_publish_plan", claim_op="live_publish_claim",
       after_open_locked=fn(ro_cat, access) {
-        let pending_replay = catalog_take_live_replay(db, level.client.target, ws, origin)
+        let pending_replay = catalog_live_replay_after(db, level.client.target, ws, origin, stamp_wm)
         if ro_cat.replayed || pending_replay {
           keep_generation = false
           if let Some(vp) = verified_packs { vp.clear() }

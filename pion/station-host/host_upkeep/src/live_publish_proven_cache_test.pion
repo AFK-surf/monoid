@@ -466,7 +466,8 @@ test "LiveVerifiedPacks fail-closed invalidation matrix, partial-cache sweep, an
     // (a) same-sweep live_stale refresh retains verified_packs and emits stale_export trace.
     warm(exports, 4L)
     traces.clear()
-    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(5L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp="999999999:", send=Some(send), on_trace=Some(fn(p) { traces.push(p) }))
+    let stale_stamp = (export_watermark(rig.db, "w1").unwrap_or(0L) + 1L).to_string() + ":"
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(5L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stale_stamp, send=Some(send), on_trace=Some(fn(p) { traces.push(p) }))
     debug_assert(state.verified_packs.packs.length() == 3 && traces.length() == 1 && ct_str(traces[0], "stillfail.reason") == "stale_export", "same-sweep live_stale retained cache with stale_export trace")
 
     // (b) transient offline error retains verified_packs with reason == "offline".

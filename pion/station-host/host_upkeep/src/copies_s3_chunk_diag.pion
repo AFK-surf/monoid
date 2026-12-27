@@ -579,6 +579,17 @@ fn s3_run_live_sync_pinned(
   r
 }
 
+fn s3_error_clears_verified_packs(why : String) -> Bool {
+  live_adopt_prior_pack_missing_or_corrupt(why) ||
+  why == "Invalid S3 object size" ||
+  why.starts_with("S3 412") ||
+  why == "Backup owner changed" ||
+  why == "The backup pin changed. Open the catalog again." ||
+  why == "The backup configuration or replay changed. Open the catalog again." ||
+  why == "S3 catalog changed repeatedly during upload" ||
+  why == "Missing backup fence or deletion log"
+}
+
 fn s3_status(to : Int64, at : Option[Int64], failure : Option[S3Failure]) -> station_replica::S3TargetStatus {
   let (error, reason) = match failure { Some(e) => (Some(e.why), Some(e.reason)); None => (None, None) }
   station_replica::S3TargetStatus::{ to:to, at:at, error:error, reason:reason }

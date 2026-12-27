@@ -123,6 +123,7 @@ test "s3_wave10a_same_gen: direct and external remote replay rotate and clear ve
   // Path B: external writer replays and clears local pin (`save(pin, true)` with `had_local == true`) before `live_sync_with` runs.
   let prev_b = w10a_advance_remote_pin(rig, "rep-ext")
   w10a_restore_pin(rig, prev_b)
+  let stamp_b = live_ok(live_stamp(rig.db, "w1", rig.target, ORIGIN, w8h_backup_fn(rig.target)))
   let ext_access = live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target)))
   debug_assert(ext_access.pin.is_some(), "external writer starts with local pin")
   let ext_cat = live_ok(Catalog::open(rig.client, "w1", ORIGIN, Some(ext_access)))
@@ -130,15 +131,15 @@ test "s3_wave10a_same_gen: direct and external remote replay rotate and clear ve
   let vp_b = LiveVerifiedPacks::new()
   w10a_seed_warm_vp(vp_b, rig)
   let ref_b : Array[Int64] = []
-  let stamp_b = live_ok(live_stamp(rig.db, "w1", rig.target, ORIGIN, w8h_backup_fn(rig.target)))
   match live_sync_with(rig.db, rig.root, rig.level, h3, stamp_b, w8h_backup_fn(rig.target), fn(_) { Ok(Map::new()) }, fn(_) {}, fn(a) { ref_b.push(a) }, None, fn(_) {}, verified_packs=Some(vp_b), now_mono_ms=fn() { 1000L }) {
     Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "external replay expected live_stale, got " + f.why)
     Ok(_) => panic("external replay must fail with live_stale")
   }
   debug_assert(ref_b == [gen_made(h3.gen)], "external replay must rotate with refresh(after)")
   debug_assert(vp_b.packs.length() == 0, "external replay must clear verified_packs")
-  // Follow-up sync succeeds because the pending replay flag was consumed.
-  debug_assert(lpv_ok(live_sync_with(rig.db, rig.root, rig.level, h3, stamp_b, w8h_backup_fn(rig.target), fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}, verified_packs=Some(vp_b), now_mono_ms=fn() { 1000L })) == 0, "post-replay sync succeeds")
+  // Follow-up sync with fresh post-replay stamp succeeds without spurious rotation.
+  let stamp_after_b = live_ok(live_stamp(rig.db, "w1", rig.target, ORIGIN, w8h_backup_fn(rig.target)))
+  debug_assert(lpv_ok(live_sync_with(rig.db, rig.root, rig.level, h3, stamp_after_b, w8h_backup_fn(rig.target), fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}, verified_packs=Some(vp_b), now_mono_ms=fn() { 1000L })) == 0, "post-replay sync succeeds")
   rig.close()
 }
 
@@ -199,7 +200,8 @@ test "s3_wave10a_same_gen: verified_packs retained on transient errors and evict
     debug_assert(state.verified_packs.packs.length() == 3, "502 must retain verified_packs")
 
     warm(exports, 8L)
-    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(9L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp="999999999:", send=Some(send))
+    let stale_stamp = (export_watermark(rig.db, "w1").unwrap_or(0L) + 1L).to_string() + ":"
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(9L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stale_stamp, send=Some(send))
     debug_assert(state.verified_packs.packs.length() == 3, "non-replay live_stale must retain verified_packs")
 
     // Integrity / conflict errors clear verified_packs.
@@ -320,5 +322,176 @@ test "s3_wave10a_same_gen: skipped_attachments breakdown and stepped phase/scope
     }
   }
   debug_assert(saw_step, "expected stepped phase/scope/gen diagnostics in: " + step_logs.join(" | "))
+  rig.close()
+}
+
+test "s3_wave10a_same_gen: release precheck propagates live_stale and replay watermark is non-destructive" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10a-p11")
+  lpv_write_config(rig)
+  let b0 = rig.write_batch(1L, 1L, "w10a-p11-b0", 128)
+  let files_a : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes_a : Array[String] = []
+  let _ = lpv_add_file(rig, "w10a-p11-fa", 512, files_a, paths, hashes_a)
+  let h1 = test_head(1L, [b0], files_a)
+  let stamp0 = rig.stamp()
+  debug_assert(lpv_ok(live_sync_with(rig.db, rig.root, rig.level, h1, stamp0, w8h_backup_fn(rig.target), lpv_sources(paths), fn(_) {}, fn(_) {}, None, fn(_) {})) == 0, "seed h1 with attachment A")
+
+  // h2 drops A and adds B so `live_precheck_releases` runs for `c:A` (non-stepped).
+  let files_b : Map[String, Int64] = Map::new()
+  let hashes_b : Array[String] = []
+  let _ = lpv_add_file(rig, "w10a-p11-fb", 512, files_b, paths, hashes_b)
+  let h2 = test_head(2L, [b0], files_b.copy())
+  let stamp1 = live_ok(live_stamp(rig.db, "w1", rig.target, ORIGIN, w8h_backup_fn(rig.target)))
+  let vp1 = LiveVerifiedPacks::new()
+  w10a_seed_warm_vp(vp1, rig)
+  let ref1 : Array[Int64] = []
+  let mut replayed_once = false
+  let sources_replay = fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    if !replayed_once && hs.contains(hashes_b[0]) {
+      replayed_once = true
+      let prev = w10a_advance_remote_pin(rig, "p11-rep")
+      w10a_restore_pin(rig, prev)
+      let ext_access = live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target)))
+      debug_assert(ext_access.pin.is_some(), "ext writer starts with local pin")
+      let ext_cat = live_ok(Catalog::open(rig.client, "w1", ORIGIN, Some(ext_access)))
+      debug_assert(ext_cat.replayed, "ext writer replayed remote fence")
+    }
+    lpv_sources(paths)(hs)
+  }
+  match live_sync_with(rig.db, rig.root, rig.level, h2, stamp1, w8h_backup_fn(rig.target), sources_replay, fn(_) {}, fn(a) { ref1.push(a) }, None, fn(_) {}, verified_packs=Some(vp1), now_mono_ms=fn() { 1000L }) {
+    Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "precheck replay expected live_stale, got " + f.reason + ": " + f.why)
+    Ok(_) => panic("precheck replay must fail with live_stale")
+  }
+  debug_assert(replayed_once && ref1 == [gen_made(h2.gen)], "precheck must propagate live_stale and rotate with refresh(after), got " + (if ref1.length() > 0 { ref1[0].to_string() } else { "none" }))
+  debug_assert(vp1.packs.length() == 0, "precheck replay must clear verified_packs")
+
+  // Calling again with the exact same stale stamp must still rotate (non-destructive watermark).
+  let vp2 = LiveVerifiedPacks::new()
+  w10a_seed_warm_vp(vp2, rig)
+  let ref2 : Array[Int64] = []
+  match live_sync_with(rig.db, rig.root, rig.level, h2, stamp1, w8h_backup_fn(rig.target), lpv_sources(paths), fn(_) {}, fn(a) { ref2.push(a) }, None, fn(_) {}, verified_packs=Some(vp2), now_mono_ms=fn() { 1000L }) {
+    Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "second stale call expected live_stale, got " + f.why)
+    Ok(_) => panic("second stale call must fail with live_stale")
+  }
+  debug_assert(ref2 == [gen_made(h2.gen)], "second stale call must still rotate with refresh(after), got " + (if ref2.length() > 0 { ref2[0].to_string() } else { "none" }))
+  debug_assert(vp2.packs.length() == 0, "second stale call must clear verified_packs")
+
+  // With the fresh stamp, a subsequent local delete watermark bump keeps generation and retains verified_packs.
+  let stamp2 = live_ok(live_stamp(rig.db, "w1", rig.target, ORIGIN, w8h_backup_fn(rig.target)))
+  let _ = lpv_add_file(rig, "w10a-p11-fc", 512, files_b, paths, hashes_b)
+  let h3 = test_head(3L, [b0], files_b)
+  let vp3 = LiveVerifiedPacks::new()
+  w10a_seed_warm_vp(vp3, rig)
+  let ref3 : Array[Int64] = []
+  let mut bumped = false
+  let sources_bump = fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    if !bumped {
+      bumped = true
+      live_ok(catalog_sql(station_store::mark_retire_old_gens_in_tx(rig.db, "w1", host_shim::wall_ms() + 10L, invalidate_only=true)))
+    }
+    lpv_sources(paths)(hs)
+  }
+  match live_sync_with(rig.db, rig.root, rig.level, h3, stamp2, w8h_backup_fn(rig.target), sources_bump, fn(_) {}, fn(a) { ref3.push(a) }, None, fn(_) {}, verified_packs=Some(vp3), now_mono_ms=fn() { 1000L }) {
+    Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "local delete expected live_stale, got " + f.why)
+    Ok(_) => panic("local delete must fail with live_stale")
+  }
+  debug_assert(bumped && ref3 == [-1L], "fresh stamp + local delete must keep gen with refresh(-1L), got " + (if ref3.length() > 0 { ref3[0].to_string() } else { "none" }))
+  debug_assert(vp3.packs.contains("warm-loc-0") && vp3.packs.contains("warm-loc-1") && vp3.packs.contains("warm-loc-2"), "local delete retains verified_packs")
+  rig.close()
+}
+
+test "s3_wave10a_same_gen: first replay with no local pin rotates while empty bucket claim keeps gen" (w : World) {
+  station_sys::set_world(w)
+  // (a) Existing remote fence + no local pin (`expected == None && state.is_some()`).
+  let rig_a = W8hRig::new("w10a-first")
+  lpv_write_config(rig_a)
+  let b0 = rig_a.write_batch(1L, 1L, "w10a-first-b0", 128)
+  let h1 = test_head(1L, [b0], Map::new())
+  let h2 = test_head(2L, [b0], Map::new())
+  debug_assert(lpv_ok(live_sync_with(rig_a.db, rig_a.root, rig_a.level, h1, rig_a.stamp(), w8h_backup_fn(rig_a.target), fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {})) == 0, "seed remote fence")
+  let _ = live_ok(catalog_sql(rig_a.db.run("DELETE FROM cloud_fence_pins WHERE ws='w1' AND origin=?1", [base_codec::json_str(ORIGIN)])))
+  let ext_access = live_ok(catalog_access(rig_a.db, rig_a.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig_a.target)))
+  debug_assert(ext_access.pin.is_none(), "local pin must be absent before first replay")
+  let ext_cat = live_ok(Catalog::open(rig_a.client, "w1", ORIGIN, Some(ext_access)))
+  debug_assert(ext_cat.replayed, "first replay with remote fence must report replayed")
+  let vp_a = LiveVerifiedPacks::new()
+  w10a_seed_warm_vp(vp_a, rig_a)
+  let ref_a : Array[Int64] = []
+  match live_sync_with(rig_a.db, rig_a.root, rig_a.level, h2, "0:", w8h_backup_fn(rig_a.target), fn(_) { Ok(Map::new()) }, fn(_) {}, fn(a) { ref_a.push(a) }, None, fn(_) {}, verified_packs=Some(vp_a), now_mono_ms=fn() { 1000L }) {
+    Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "first replay expected live_stale, got " + f.why)
+    Ok(_) => panic("first replay must fail with live_stale")
+  }
+  debug_assert(ref_a == [gen_made(h2.gen)], "first replay must rotate with refresh(after), got " + (if ref_a.length() > 0 { ref_a[0].to_string() } else { "none" }))
+  debug_assert(vp_a.packs.length() == 0, "first replay must clear verified_packs")
+  rig_a.close()
+
+  // (b) Fresh empty bucket + no local pin (`expected == None && state.is_none()`).
+  let rig_b = W8hRig::new("w10a-empty")
+  lpv_write_config(rig_b)
+  let b1 = rig_b.write_batch(1L, 1L, "w10a-empty-b0", 128)
+  let hb = test_head(1L, [b1], Map::new())
+  let vp_b = LiveVerifiedPacks::new()
+  w10a_seed_warm_vp(vp_b, rig_b)
+  let ref_b : Array[Int64] = []
+  match live_sync_with(rig_b.db, rig_b.root, rig_b.level, hb, "0:", w8h_backup_fn(rig_b.target), fn(_) { Ok(Map::new()) }, fn(_) {}, fn(a) { ref_b.push(a) }, None, fn(_) {}, verified_packs=Some(vp_b), now_mono_ms=fn() { 1000L }) {
+    Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "empty bucket claim expected live_stale, got " + f.why)
+    Ok(_) => panic("empty bucket claim with stamp 0: must trigger live_stale")
+  }
+  debug_assert(ref_b == [-1L], "empty bucket first claim must keep gen with refresh(-1L), got " + (if ref_b.length() > 0 { ref_b[0].to_string() } else { "none" }))
+  debug_assert(vp_b.packs.contains("warm-loc-0") && vp_b.packs.contains("warm-loc-1") && vp_b.packs.contains("warm-loc-2"), "empty bucket first claim retains verified_packs")
+  rig_b.close()
+}
+
+test "s3_wave10a_same_gen: verified_packs error matrix and owner change clear cache" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10a-err")
+  lpv_write_config(rig)
+  let b0 = rig.write_batch(1L, 1L, "w10a-err-b0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "w10aerr")
+  let stamp = rig.stamp()
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w10a-err", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let other_owner = crypto::sha256_hex("w10a-other-owner".to_bytes())
+  let base_send = rig.bucket.send(rig.target.bucket)
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(4L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(base_send))
+    debug_assert(state.verified_packs.packs.length() == 3, "warmed 3 packs")
+    let rf = live_ok(catalog_s3(station_replica::S3Fence::from_sink(rig.client.to_sink(), "w1", ORIGIN, ca_nonce)))
+    let cur = live_ok(catalog_s3(rf.read(None, fn(_) { Ok(()) })))
+    let _ = live_ok(catalog_s3(rf.claim_formerly(cur, other_owner, ORIGIN)))
+    state.live = None
+    let logs : Array[String] = []
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(5L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(base_send), on_log=Some(fn(l) { logs.push(l) }))
+    debug_assert(logs.join(" | ").contains("Backup owner changed"), "expected Backup owner changed error, got: " + logs.join(" | "))
+    debug_assert(state.verified_packs.packs.length() == 0, "Backup owner changed must clear verified_packs")
+    exports.close()
+  })
+  let clear_cases = [
+    "Backup owner changed",
+    "The backup pin changed. Open the catalog again.",
+    "The backup configuration or replay changed. Open the catalog again.",
+    "S3 catalog changed repeatedly during upload",
+    "Missing backup fence or deletion log",
+    "S3 412: Precondition Failed",
+    "Invalid S3 object size",
+    "the cloud archive is not in the S3/R2 target",
+    "SFB1 frame truncated",
+  ]
+  for why in clear_cases {
+    debug_assert(s3_error_clears_verified_packs(why), "expected clear for: " + why)
+  }
+  let keep_cases = [
+    "S3 request failed or timed out",
+    "S3 503: Service Unavailable",
+    "S3 429: Too Many Requests",
+    "offline",
+  ]
+  for why in keep_cases {
+    debug_assert(!s3_error_clears_verified_packs(why), "expected keep for: " + why)
+  }
   rig.close()
 }

@@ -761,7 +761,7 @@ fn S3Backup::sync(
       state.again = -1L
     }
     Err(e) => {
-      if live_adopt_prior_pack_missing_or_corrupt(e.why) || e.why == "the cloud archive is not in the S3/R2 target" || e.why == "Invalid S3 object size" || e.why.starts_with("S3 412") { state.verified_packs.clear() }
+      if s3_error_clears_verified_packs(e.why) { state.verified_packs.clear() }
       s3_reset_step_state(state, reset_window=window_expired)
       replica_level_s3_failed(on_trace, start_ms, now_ms(), e.why, e.reason)
       if !is_local_copy_change(e.why) {

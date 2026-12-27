@@ -511,6 +511,7 @@ fn live_precheck_releases(
     match refresh() {
       Ok((c, seq)) => { check_cat = c; check_seq = seq }
       Err(re) if re == S3_STOPPED || stop() => return Err(S3_STOPPED)
+      Err(re) if re == live_stale => return Err(live_stale)
       Err(_) => return Ok(None)
     }
   }
@@ -521,6 +522,7 @@ fn live_precheck_releases(
       let (cat, _) = match refresh() {
         Ok(pair) => pair
         Err(re) if re == S3_STOPPED || stop() => return Err(S3_STOPPED)
+        Err(re) if re == live_stale => return Err(live_stale)
         Err(_) => return Ok(None)
       }
       match cat.precheck_archive_releases(candidates,stop=stop) {
