@@ -382,10 +382,37 @@ test "ModelDowngradeTracker ignores bare message_stop drops, truncated attempts,
     "successful result after bare message_stop commits pending 4.8 downgrade",
   )
   let t_abandoned = ModelDowngradeTracker::new("claude-opus-5-6")
-  debug_assert(t_abandoned.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"ab1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":null}}")).is_none())
-  debug_assert(t_abandoned.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"}}")).is_none())
-  debug_assert(t_abandoned.observe_claude_frame(md_parse("{\"type\":\"abandoned_blocks\"}")).is_none(), "abandoned_blocks clears pending")
-  debug_assert(t_abandoned.observe_claude_frame(md_parse("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"\"}")).is_none(), "result after abandoned_blocks emits nothing")
+  debug_assert(t_abandoned.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"msg_test_1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":null}}")).is_none())
+  debug_assert(
+    t_abandoned.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"},\"parent_tool_use_id\":null,\"api_message_id\":\"msg_test_1\",\"abandoned_blocks\":{\"api_message_id\":\"msg_test_1\",\"from_block_index\":1}}")).is_none(),
+    "real stream_event with top-level abandoned_blocks clears pending 4.8",
+  )
+  debug_assert(
+    t_abandoned.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}}")).is_none(),
+    "stray message_delta after abandoned_blocks does not emit dropped 4.8",
+  )
+  debug_assert(
+    md_is_recovered(
+      t_abandoned.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"msg_test_2\",\"model\":\"claude-opus-5-6\",\"stop_reason\":\"end_turn\"}}")),
+      "claude-opus-5-6",
+      "claude-opus-5-6",
+    ),
+    "retry landing on 5.6 after abandoned_blocks does not emit false 4.8 downgrade",
+  )
+  let t_abandoned_55 = ModelDowngradeTracker::new("claude-opus-5-6")
+  debug_assert(t_abandoned_55.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"msg_a1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":null}}")).is_none())
+  debug_assert(
+    t_abandoned_55.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"},\"parent_tool_use_id\":null,\"api_message_id\":\"msg_a1\",\"abandoned_blocks\":{\"api_message_id\":\"msg_a1\",\"from_block_index\":1}}")).is_none(),
+  )
+  debug_assert(t_abandoned_55.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"msg_a2\",\"model\":\"claude-opus-5-5\",\"stop_reason\":null}}")).is_none())
+  debug_assert(
+    md_is_downgraded(
+      t_abandoned_55.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}}")),
+      "claude-opus-5-6",
+      "claude-opus-5-5",
+    ),
+    "retry landing on 5.5 after abandoned_blocks reports 5.5 rather than dropped 4.8",
+  )
 
   // 8. Pre-content api_retry with error="overloaded" clears targetless legacy fallback so healthy 5.6 reply does not warn.
   let t_retry_pre = ModelDowngradeTracker::new("opus")

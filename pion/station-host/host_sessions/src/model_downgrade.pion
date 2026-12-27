@@ -286,6 +286,15 @@ fn is_main_claude_fallback(frame : base_codec::Json) -> Bool {
   base_codec::mn_lower(field(frame, "scope").trim()) != "local"
 }
 
+fn has_abandoned_blocks(obj : base_codec::Json) -> Bool {
+  match prop(obj, "abandoned_blocks") {
+    Null | Bool(false) => false
+    Arr(xs) => xs.length() > 0
+    Str(s) => s.trim() != ""
+    _ => true
+  }
+}
+
 fn is_authoritative_claude_stop_reason(stop : String) -> Bool {
   stop == "end_turn" || stop == "stop_sequence" || stop == "tool_use"
 }
@@ -420,7 +429,7 @@ fn ModelDowngradeTracker::observe_authoritative_reply(self : ModelDowngradeTrack
 fn ModelDowngradeTracker::observe_claude_frame(self : ModelDowngradeTracker, frame : base_codec::Json) -> Option[ModelDowngradeEvent] {
   if is_sidechain_or_subagent(frame) { return None }
   let kind = field(frame, "type")
-  if kind == "abandoned_blocks" {
+  if kind == "abandoned_blocks" || has_abandoned_blocks(frame) {
     let prev = self.clear_pending_message()
     self.on_failed_attempt(prev)
     return None
@@ -455,6 +464,11 @@ fn ModelDowngradeTracker::observe_claude_frame(self : ModelDowngradeTracker, fra
   }
   if kind == "stream_event" {
     let ev = prop(frame, "event")
+    if has_abandoned_blocks(ev) {
+      let prev = self.clear_pending_message()
+      self.on_failed_attempt(prev)
+      return None
+    }
     let ev_type = field(ev, "type")
     if ev_type == "message_start" {
       let prev = self.clear_pending_message()
