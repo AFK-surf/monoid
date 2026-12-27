@@ -166,6 +166,28 @@ fn get_job_store_row(
   }
 }
 
+enum PersistJobOutcome {
+  Updated
+  AlreadyMatch
+  NoStoreRow
+}
+
+/// Distinguishes a harmless 0-row `update_job_state` (`Ok(None)` absent row or already in the target
+/// terminal state with `queued=0`) from a real persistence failure (SQLite error or an existing row
+/// left in another state, e.g. token mismatch or `RAISE(IGNORE)`), failing closed on the latter.
+fn verify_zero_row_update(
+  db : sql_db::Db,
+  id : String,
+  want_state : String,
+) -> Result[PersistJobOutcome, String] {
+  match station_store::get_job(db, id) {
+    Ok(None) => Ok(NoStoreRow)
+    Ok(Some(r)) if r.state == want_state && r.queued.unwrap_or(0L) == 0L => Ok(AlreadyMatch)
+    Ok(Some(r)) => Err("job " + id + " update matched 0 rows while store state is " + r.state)
+    Err(e) => Err(e.message)
+  }
+}
+
 fn jobs_store_dispatch_op(
   op : String,
   db : sql_db::Db,
@@ -201,42 +223,116 @@ fn jobs_store_dispatch_op(
       let id = arg_str(args, 0)
       let _ = jobs.unfollow(id)
       let next_state = match arg_str(args, 1) { "" => "exited"; s => s }
-      let exit_code = match arg(args, 2) { Num(n, _) => Some(n.to_int()); _ => None }
+      let raw_exit_code = match arg(args, 2) { Num(n, _) => Some(n.to_int()); _ => None }
       let ended_at = remote_now()
       match jobs.get(id) {
         Some(j) => {
-          if j.state is Stopped && next_state == "failed" {
+          if j.state is Stopped && next_state != "stopped" {
             return Some(Ok(base_codec::json_null()))
           }
-          jobs.set_state(j, state_of(next_state))
-          j.pgid = None
-          j.exit_code = exit_code
-          j.ended_at = Some(ended_at)
-          j.queued = false
-          (jobs.on_job_changed)(j)
-          Some(Ok(base_codec::json_null()))
+          // Preserve natural exit codes (`!= -1`) and avoid overwriting with sentinel `-1` or `None`.
+          let final_code = match raw_exit_code {
+            Some(c) if c != -1 => Some(c)
+            _ => match j.exit_code {
+              Some(c) if c != -1 => Some(c)
+              _ => jobs.read_exit_file(j.id)
+            }
+          }
+          let exit_i64 = match final_code { Some(c) => Some(c.to_int64()); None => None }
+          let was_running = job_store_state(db, j.id) == "running"
+          // Persist terminal state to SQLite BEFORE mutating memory or notifying hooks/SSE so a DB
+          // failure never leaves memory `Stopped` while SQLite stays `running, queued=1`.
+          let persist_res : Result[PersistJobOutcome, String] = match station_store::update_job_state(
+            db,
+            j.id,
+            next_state,
+            None,
+            exit_i64,
+            Some(ended_at),
+            j.ran_at,
+            Some(j.restarts.to_int64()),
+            Some(j.token),
+            queued=Some(0L),
+            started_at=Some(j.started_at),
+          ) {
+            Ok(true) => Ok(Updated)
+            Ok(false) => verify_zero_row_update(db, j.id, next_state)
+            Err(e) => Err(e.message)
+          }
+          match persist_res {
+            Ok(outcome) => {
+              jobs.set_state(j, state_of(next_state))
+              j.pgid = None
+              j.exit_code = final_code
+              j.ended_at = Some(ended_at)
+              j.queued = false
+              match outcome {
+                Updated => {
+                  match hooks {
+                    Some(h) => h.job_kept(j)
+                    None => ()
+                  }
+                  note_job_committed(jobs, j.id, prev_running=Some(was_running))
+                }
+                NoStoreRow => {
+                  match hooks {
+                    Some(h) => h.job_kept(j)
+                    None => ()
+                  }
+                }
+                AlreadyMatch => ()
+              }
+              Some(Ok(base_codec::json_null()))
+            }
+            Err(msg) => Some(Err(msg))
+          }
         }
         None => {
-          let was_running = job_store_state(db, id) == "running"
+          let cur_row = match station_store::get_job(db, id) {
+            Ok(Some(r)) => Some(r)
+            Ok(None) => None
+            Err(e) => return Some(Err(e.message))
+          }
+          let row = match cur_row {
+            Some(r) => r
+            None => return Some(Ok(base_codec::json_null()))
+          }
+          let cur_state = row.state
+          if cur_state == "stopped" && next_state != "stopped" {
+            return Some(Ok(base_codec::json_null()))
+          }
+          if cur_state == next_state && row.queued.unwrap_or(0L) == 0L {
+            return Some(Ok(base_codec::json_null()))
+          }
+          let final_i64 = match raw_exit_code {
+            Some(c) if c != -1 => Some(c.to_int64())
+            _ => match row.exit_code {
+              Some(c) if c != -1L => Some(c)
+              _ => match jobs.read_exit_file(id) { Some(c) => Some(c.to_int64()); None => None }
+            }
+          }
+          let was_running = cur_state == "running"
           match station_store::update_job_state(
             db,
             id,
             next_state,
             None,
-            match exit_code { Some(c) => Some(c.to_int64()); None => None },
+            final_i64,
             Some(ended_at),
             queued=Some(0L),
           ) {
-            Ok(written) => {
+            Ok(true) => {
               // (the manager holds it no more: its end, kept in the store alone, told from there)
               match hooks {
-                Some(h) if written => h.job_stored(id, next_state, match exit_code { Some(c) => Some(c.to_int64()); None => None }, ended_at)
-                _ => ()
+                Some(h) => h.job_stored(id, next_state, final_i64, ended_at)
+                None => ()
               }
-              if written {
-                note_job_committed(jobs, id, prev_running=Some(was_running))
-              }
+              note_job_committed(jobs, id, prev_running=Some(was_running))
               Some(Ok(base_codec::json_null()))
+            }
+            Ok(false) => match verify_zero_row_update(db, id, next_state) {
+              Ok(_) => Some(Ok(base_codec::json_null()))
+              Err(msg) => Some(Err(msg))
             }
             Err(e) => Some(Err(e.message))
           }
@@ -331,18 +427,64 @@ fn abs_i64(v : Int64) -> Int64 { if v < 0L { -v } else { v } }
 
 struct PendingLeftBehind {
   pgid : Int
+  job_id : String
+  is_in_process : Bool
   deadline_ms : Int64
+  mut kill_sent : Bool
+  mut kill_deadline_ms : Int64
   mut next_poll_ms : Int64
-  on_done : Array[() -> Unit]
+  mut finishing : Bool
+  on_done : Array[(Result[Unit, String]) -> Unit]
+}
+
+fn group_outlives_leader_os() -> Bool {
+  !(station_ops::detect_os() is station_ops::PlatformOs::Windows)
+}
+
+enum JobPgidOwnership {
+  Owned
+  StaleJobRow
+  OtherRuntime
+  NotOwned
+}
+
+/// Shared PGID ownership check used by single-stop (`start_end_left_behind_job`), `job_has_live_process`,
+/// and batch-stop (`stop_all_live_jobs`):
+/// - Rejects any explicit non-job `processes` row (`OtherRuntime`) without consulting `job_still_ours` or forgetting the row.
+/// - Fails closed (`Err`) on SQLite read errors without consulting `job_still_ours`.
+/// - On `Ok(None)` (no `processes` row), falls back to `job_still_ours` when the leader is alive,
+///   or `group_outlives_leader && group_alive(pgid)` on POSIX when the leader has exited while group workers remain.
+fn verify_job_pgid_ownership(
+  db : sql_db::Db,
+  pgid : Int,
+  id : String,
+  group_outlives_leader : Bool,
+  proc_start_ms : (Int) -> Option[Int64],
+  group_alive : (Int) -> Bool,
+  job_still_ours : (String, Int) -> Bool,
+) -> Result[JobPgidOwnership, String] {
+  if pgid <= 0 {
+    return Ok(NotOwned)
+  }
+  match station_store::process_by_group(db, pgid.to_int64()) {
+    Ok(Some(p)) if p.runtime == "job" => Ok(match proc_start_ms(pgid) {
+      Some(actual_ms) => if abs_i64(actual_ms - p.started_at) < 5000L { Owned } else { StaleJobRow }
+      None => if group_outlives_leader && group_alive(pgid) { Owned } else { StaleJobRow }
+    })
+    Ok(Some(_)) => Ok(OtherRuntime)
+    Ok(None) => Ok(match proc_start_ms(pgid) {
+      Some(_) => if job_still_ours(id, pgid) { Owned } else { NotOwned }
+      None => if group_outlives_leader && group_alive(pgid) { Owned } else { NotOwned }
+    })
+    Err(e) => Err(e.message)
+  }
 }
 
 /// Non-blocking start of left-behind job cleanup, aligning with Node `jobs.ts:446-451,857` & `ops/group.ts:27-50`
-/// (`leftBehind` + `stillOurs` + `endGroup` + `forgetProcess`): verifies `processes.runtime == "job"` and
-/// `stillOurs` (leader start time within 5000 ms, or on POSIX where a process group outlives its leader,
-/// leader exited while `group_alive(pgid)` is true). Sends `SIGTERM` immediately and queues a non-blocking
-/// grace tracker (`PendingLeftBehind`) so the sessions actor never blocks; `on_done` fires only once the
-/// process group has actually exited or the 5 s grace expires and `SIGKILL` is sent (or immediately when
-/// no signal is needed).
+/// (`leftBehind` + `stillOurs` + `endGroup` + `forgetProcess`): verifies ownership via `verify_job_pgid_ownership`
+/// (rejecting non-job `processes` rows and DB errors), sends `SIGTERM` immediately, and queues a non-blocking
+/// grace tracker (`PendingLeftBehind`). The timer only escalates `SIGKILL` at `grace_ms` and completes waiters
+/// only once the process group has actually exited (or fails with a timeout error if it survives `SIGKILL`).
 fn start_end_left_behind_job(
   db : sql_db::Db,
   pending : Array[PendingLeftBehind],
@@ -357,50 +499,76 @@ fn start_end_left_behind_job(
   group_alive : (Int) -> Bool,
   signal_group : (Int, Int) -> Unit,
   on_done : () -> Unit,
+  job_still_ours~ : (String, Int) -> Bool = fn(_ : String, _ : Int) -> Bool { false },
+  on_result~ : Option[(Result[Unit, String]) -> Unit] = None,
 ) -> Bool {
+  let cb : (Result[Unit, String]) -> Unit = match on_result {
+    Some(f) => f
+    None => fn(_ : Result[Unit, String]) -> Unit { on_done() }
+  }
   if pgid <= 0 {
-    on_done()
+    cb(Ok(()))
     return false
   }
   for r in running {
     if r.pgid == pgid {
-      on_done()
+      cb(Ok(()))
       return false
     }
   }
-  let rec = match station_store::process_by_group(db, pgid.to_int64()) {
-    Ok(Some(p)) if p.runtime == "job" => p
-    _ => {
-      on_done()
+  let ownership = match verify_job_pgid_ownership(db, pgid, id, group_outlives_leader, proc_start_ms, group_alive, job_still_ours) {
+    Ok(v) => v
+    Err(e) => {
+      cb(Err(e))
       return false
     }
   }
-  let ours = match proc_start_ms(pgid) {
-    Some(actual_ms) => abs_i64(actual_ms - rec.started_at) < 5000L
-    None => group_outlives_leader && group_alive(pgid)
-  }
-  if ours && group_alive(pgid) {
-    unfollow(id)
-    signal_group(pgid, station_sys::SIG_TERM)
-    for p in pending {
-      if p.pgid == pgid {
-        p.on_done.push(on_done)
+  match ownership {
+    Owned => {
+      if group_alive(pgid) {
+        unfollow(id)
+        signal_group(pgid, station_sys::SIG_TERM)
+        for p in pending {
+          if p.pgid == pgid {
+            p.on_done.push(cb)
+            return true
+          }
+        }
+        let grace = if grace_ms > 0L { grace_ms } else { 100L }
+        let poll = if grace < 100L { grace } else { 100L }
+        // timer: poll left-behind job group exit during SIGTERM->SIGKILL grace without blocking actor
+        pending.push(PendingLeftBehind::{
+          pgid,
+          job_id: id,
+          is_in_process: false,
+          deadline_ms: now_ms + grace,
+          kill_sent: false,
+          kill_deadline_ms: 0L,
+          next_poll_ms: now_ms + poll,
+          finishing: false,
+          on_done: [cb],
+        })
         return true
       }
+      let _ = station_store::forget_process(db, pgid)
+      cb(Ok(()))
+      false
     }
-    let grace = if grace_ms > 0L { grace_ms } else { 100L }
-    let poll = if grace < 100L { grace } else { 100L }
-    // timer: poll left-behind job group exit during SIGTERM->SIGKILL grace without blocking actor
-    pending.push(PendingLeftBehind::{ pgid, deadline_ms: now_ms + grace, next_poll_ms: now_ms + poll, on_done: [on_done] })
-    return true
+    StaleJobRow => {
+      let _ = station_store::forget_process(db, pgid)
+      cb(Ok(()))
+      false
+    }
+    OtherRuntime | NotOwned => {
+      cb(Ok(()))
+      false
+    }
   }
-  let _ = station_store::forget_process(db, pgid)
-  on_done()
-  false
 }
 
-/// A stop's wait for the end of job `id`'s group, already asked to end (jobs.ts `grace`): `on_done` once the group is
-/// gone, or killed after `grace_ms`. A group another job runs in is let be.
+/// A stop's wait for the end of job `id`'s group, already asked to end (jobs.ts `grace`): `on_done` / `on_result`
+/// fires only once the whole group is gone AND any in-process `ProcExit` + `stopped` persistence has completed.
+/// A group another job runs in is let be.
 fn start_stop_grace(
   pending : Array[PendingLeftBehind],
   id : String,
@@ -410,34 +578,62 @@ fn start_stop_grace(
   grace_ms : Int64,
   group_alive : (Int) -> Bool,
   on_done : () -> Unit,
+  on_result~ : Option[(Result[Unit, String]) -> Unit] = None,
+  wait_for_exit~ : Bool = false,
+  finishing~ : Bool = false,
 ) -> Unit {
+  let cb : (Result[Unit, String]) -> Unit = match on_result {
+    Some(f) => f
+    None => fn(_ : Result[Unit, String]) -> Unit { on_done() }
+  }
   for r in running {
-    if r.pgid == pgid && r.id != id { on_done(); return }
+    if r.pgid == pgid && r.id != id { cb(Ok(())); return }
   }
-  if !group_alive(pgid) { on_done(); return }
   for p in pending {
-    if p.pgid == pgid { p.on_done.push(on_done); return }
-  }
-  // timer: looked at while a stopped job's group has its grace, then killed
-  pending.push(PendingLeftBehind::{ pgid, deadline_ms: now_ms + grace_ms, next_poll_ms: now_ms + 100L, on_done: [on_done] })
-}
-
-/// A job's leader ended and its end is taken in: whoever waits for its group is answered now where nothing of it is left.
-fn settle_ended_group(pending : Array[PendingLeftBehind], pgid : Int, group_alive : (Int) -> Bool) -> Unit {
-  for i in 0..<pending.length() {
-    if pending[i].pgid == pgid {
-      if group_alive(pgid) { return }
-      let p = pending.remove(i)
-      for cb in p.on_done { cb() }
+    if p.pgid == pgid {
+      p.on_done.push(cb)
       return
     }
   }
+  if !group_alive(pgid) && !wait_for_exit && !finishing { cb(Ok(())); return }
+  // timer: looked at while a stopped job's group has its grace, then killed
+  pending.push(PendingLeftBehind::{
+    pgid,
+    job_id: id,
+    is_in_process: true,
+    deadline_ms: now_ms + grace_ms,
+    kill_sent: false,
+    kill_deadline_ms: 0L,
+    next_poll_ms: now_ms + (if wait_for_exit && !group_alive(pgid) { 25L } else { 100L }),
+    finishing: finishing,
+    on_done: [cb],
+  })
+}
+
+/// A job's leader ended and its end is taken in: whoever waits for its group is answered now where nothing of it is left.
+fn settle_ended_group(
+  pending : Array[PendingLeftBehind],
+  pgid : Int,
+  group_alive : (Int) -> Bool,
+  res~ : Result[Unit, String] = Ok(()),
+) -> Bool {
+  for i in 0..<pending.length() {
+    if pending[i].pgid == pgid {
+      if res is Ok(_) && group_alive(pgid) { return false }
+      let p = pending.remove(i)
+      for cb in p.on_done { cb(res) }
+      return true
+    }
+  }
+  false
 }
 
 fn left_behind_delay(pending : Array[PendingLeftBehind], now : Int64) -> Int64 {
   let mut best = -1L
   for p in pending {
-    let target = if p.next_poll_ms < p.deadline_ms { p.next_poll_ms } else { p.deadline_ms }
+    if p.finishing { continue }
+    let limit = if p.kill_sent { p.kill_deadline_ms } else { p.deadline_ms }
+    let target = if p.next_poll_ms < limit { p.next_poll_ms } else { limit }
     let left = target - now
     let wait = if left < 0L { 0L } else { left }
     if best < 0L || wait < best { best = wait }
@@ -451,44 +647,79 @@ fn tick_left_behind_jobs(
   now : Int64,
   group_alive : (Int) -> Bool,
   signal_group : (Int, Int) -> Unit,
+  has_in_process_proc~ : (Int) -> Bool = fn(_ : Int) -> Bool { false },
+  on_group_gone~ : Option[(Int) -> Bool] = None,
 ) -> Unit {
   if pending.length() == 0 { return }
   let keep : Array[PendingLeftBehind] = []
-  let finished : Array[Array[() -> Unit]] = []
+  let finished : Array[(Array[(Result[Unit, String]) -> Unit], Result[Unit, String])] = []
   for p in pending {
-    if now < p.next_poll_ms && now < p.deadline_ms {
+    if p.finishing {
+      keep.push(p)
+      continue
+    }
+    let limit = if p.kill_sent { p.kill_deadline_ms } else { p.deadline_ms }
+    if now < p.next_poll_ms && now < limit {
       keep.push(p)
       continue
     }
     if !group_alive(p.pgid) {
+      if p.is_in_process && has_in_process_proc(p.pgid) {
+        let exit_limit = if p.kill_sent { p.kill_deadline_ms } else { p.deadline_ms + 2000L }
+        if now >= exit_limit {
+          finished.push((p.on_done, Err("timed out waiting for job process exit")))
+          continue
+        }
+        // timer: wait for station_sys ProcExit delivery before resolving stop waiters
+        p.next_poll_ms = now + 25L
+        keep.push(p)
+        continue
+      }
+      let deferred_started = match on_group_gone {
+        Some(f) => f(p.pgid)
+        None => false
+      }
+      if deferred_started {
+        p.finishing = true
+        keep.push(p)
+        continue
+      }
       let _ = station_store::forget_process(db, p.pgid)
-      finished.push(p.on_done)
+      finished.push((p.on_done, Ok(())))
       continue
     }
-    if now >= p.deadline_ms {
+    if !p.kill_sent && now >= p.deadline_ms {
       signal_group(p.pgid, station_sys::SIG_KILL)
-      let _ = station_store::forget_process(db, p.pgid)
-      finished.push(p.on_done)
+      p.kill_sent = true
+      p.kill_deadline_ms = now + 2000L
+      // timer: poll swiftly after SIGKILL until the group is confirmed gone
+      p.next_poll_ms = now + 25L
+      keep.push(p)
+      continue
+    }
+    if p.kill_sent && now >= p.kill_deadline_ms {
+      finished.push((p.on_done, Err("timed out waiting for job process group to exit")))
       continue
     }
     // timer: next non-blocking poll during SIGTERM->SIGKILL grace
-    p.next_poll_ms = now + 100L
+    p.next_poll_ms = now + (if p.kill_sent { 25L } else { 100L })
     keep.push(p)
   }
   pending.clear()
   for p in keep { pending.push(p) }
-  for callbacks in finished {
-    for cb in callbacks { cb() }
+  for item in finished {
+    let (callbacks, res) = item
+    for cb in callbacks { cb(res) }
   }
 }
 
 fn flush_left_behind_jobs(pending : Array[PendingLeftBehind]) -> Unit {
   if pending.length() == 0 { return }
-  let finished : Array[Array[() -> Unit]] = []
+  let finished : Array[Array[(Result[Unit, String]) -> Unit]] = []
   for p in pending { finished.push(p.on_done) }
   pending.clear()
   for callbacks in finished {
-    for cb in callbacks { cb() }
+    for cb in callbacks { cb(Err("station shutting down")) }
   }
 }
 
@@ -502,6 +733,7 @@ fn make_end_left_behind_port(
   proc_start_ms : (Int) -> Option[Int64],
   group_alive : (Int) -> Bool,
   signal_group : (Int, Int) -> Unit,
+  job_still_ours~ : (String, Int) -> Bool = fn(_ : String, _ : Int) -> Bool { false },
 ) -> (Int, String, Array[station_sessions_host::RunningJob], (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
   fn(
     pgid : Int,
@@ -522,7 +754,14 @@ fn make_end_left_behind_port(
       proc_start_ms,
       group_alive,
       signal_group,
-      fn() { reply(Ok(base_codec::json_null())) },
+      fn() { () },
+      job_still_ours=job_still_ours,
+      on_result=Some(fn(res : Result[Unit, String]) -> Unit {
+        match res {
+          Ok(_) => reply(Ok(base_codec::json_null()))
+          Err(e) => reply(Err(rpc_err(e)))
+        }
+      }),
     )
   }
 }
@@ -543,12 +782,48 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
       station_sys::proc_start_time_ms,
       fn(g : Int) -> Bool { alive(g, true) },
       fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) },
+      job_still_ours=fn(jid : String, g : Int) -> Bool {
+        match self.jobs.get(jid) {
+          Some(j) => self.jobs.still_ours(j, g)
+          None => false
+        }
+      },
     ),
     follow:fn(id : String, pgid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_bool(alive(pgid,true) && self.jobs.get(id).is_some())))
     },
     grace:fn(id : String, pgid : Option[Int], running : Array[station_sessions_host::RunningJob], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      start_stop_grace(self.left_behind,id,pgid.unwrap_or(0),running,(self.now_fn)(),5000L,fn(g : Int) -> Bool { alive(g,true) },fn() { reply(Ok(base_codec::json_null())) })
+      let g = pgid.unwrap_or(0)
+      if g > 0 {
+        match self.failed_exits.get(g) {
+          Some(err) => {
+            let _ = self.failed_exits.remove(g)
+            reply(Err(rpc_err(err)))
+            return
+          }
+          None => ()
+        }
+      }
+      let is_finishing = g > 0 && self.finishing_exits.contains(g)
+      let wait_exit = g > 0 && (self.has_live_proc_pgid(g) || self.deferred_exits.contains(g) || is_finishing)
+      start_stop_grace(
+        self.left_behind,
+        id,
+        g,
+        running,
+        remote_now(),
+        5000L,
+        fn(pg : Int) -> Bool { alive(pg, true) },
+        fn() { () },
+        on_result=Some(fn(res : Result[Unit, String]) -> Unit {
+          match res {
+            Ok(_) => reply(Ok(base_codec::json_null()))
+            Err(e) => reply(Err(rpc_err(e)))
+          }
+        }),
+        wait_for_exit=wait_exit,
+        finishing=is_finishing,
+      )
     },
     input_idle:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_null())) },
     is_dir:fn(path : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
@@ -578,7 +853,12 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
       reply(Ok(base_codec::json_arr(out)))
     },
     signal:fn(pgid : Int, name : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      if pgid>0 { let _ = station_sys::proc_kill(pgid,signal_number(name),true) }
+      if pgid > 0 {
+        if self.has_live_proc_pgid(pgid) {
+          self.stopping_pgids.set(pgid, true)
+        }
+        let _ = station_sys::proc_kill(pgid, signal_number(name), true)
+      }
       reply(Ok(base_codec::json_null()))
     },
     spawn_job:fn(id : String, restarted : Bool, extra : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { self.spawn_job(id,restarted,extra,reply) },
@@ -719,6 +999,72 @@ fn Remoting::cancel_immediate_pending_job_spawns(self : Remoting) -> Unit {
   let queued = self.pending_job_spawns
   self.pending_job_spawns = []
   self.pending_job_spawns = cancel_immediate_pending_spawns(self.jobs, queued)
+}
+
+fn Remoting::has_live_proc(self : Remoting, id : String) -> Bool {
+  for ev in self.procs.keys() {
+    if self.procs[ev].id == id {
+      return true
+    }
+  }
+  for pg in self.deferred_exits.keys() {
+    if self.deferred_exits[pg].id == id {
+      return true
+    }
+  }
+  for pg in self.finishing_exits.keys() {
+    if self.finishing_exits[pg] == id {
+      return true
+    }
+  }
+  for p in self.left_behind {
+    if p.job_id == id {
+      return true
+    }
+  }
+  false
+}
+
+fn Remoting::has_live_proc_pgid(self : Remoting, pgid : Int) -> Bool {
+  if pgid <= 0 { return false }
+  for ev in self.procs.keys() {
+    if self.procs[ev].pgid == pgid {
+      return true
+    }
+  }
+  false
+}
+
+fn Remoting::has_left_behind_pgid(self : Remoting, pgid : Int) -> Bool {
+  if pgid <= 0 { return false }
+  for p in self.left_behind {
+    if p.pgid == pgid {
+      return true
+    }
+  }
+  false
+}
+
+fn Remoting::cancel_pending_job_spawn(self : Remoting, id : String) -> Bool {
+  if self.pending_job_spawns.length() == 0 {
+    return false
+  }
+  let queued = self.pending_job_spawns
+  self.pending_job_spawns = []
+  let kept : Array[PendingJobSpawn] = []
+  let cancelled : Array[PendingJobSpawn] = []
+  for q in queued {
+    if q.id == id {
+      cancelled.push(q)
+    } else {
+      kept.push(q)
+    }
+  }
+  self.pending_job_spawns = kept
+  for q in cancelled {
+    (q.reply)(Err(rpc_err("job is no longer runnable: " + id)))
+  }
+  cancelled.length() > 0
 }
 
 // `node.spawn(id, restarted, extra)`: the job's command under its shell, which appends to its log and writes

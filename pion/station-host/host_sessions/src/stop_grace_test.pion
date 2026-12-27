@@ -25,19 +25,22 @@ test "a stop waits for its group: answered at once where it is gone, as its end 
   debug_assert(done == 2 && pending.length() == 0, "another job's group let be")
   // Its end taken in while a child of its is left: still waited for, then answered with no kill.
   stop(42, [])
-  settle_ended_group(pending, 42, alive_fn)
+  let _ = settle_ended_group(pending, 42, alive_fn)
   debug_assert(done == 2 && pending.length() == 1, "a child left is waited for")
   live.remove(42)
-  settle_ended_group(pending, 42, alive_fn)
+  let _ = settle_ended_group(pending, 42, alive_fn)
   debug_assert(done == 3 && pending.length() == 0 && killed.length() == 0, "ended by itself")
-  // One that never ends: let be through its grace, then killed, both who asked answered.
+  // One that never ends: let be through its grace, then killed, and answered once gone.
   live.set(43, true)
   stop(43, [])
   stop(43, [])
   tick_left_behind_jobs(db, pending, 5999L, alive_fn, signal)
   debug_assert(done == 3 && killed.length() == 0 && pending.length() == 1, "its grace")
   tick_left_behind_jobs(db, pending, 6000L, alive_fn, signal)
-  debug_assert(done == 5 && killed.length() == 1 && killed[0] == 43 && pending.length() == 0, "killed after it")
+  debug_assert(done == 3 && killed.length() == 1 && killed[0] == 43 && pending.length() == 1, "SIGKILL sent, still waiting for exit")
+  live.remove(43)
+  tick_left_behind_jobs(db, pending, 6025L, alive_fn, signal)
+  debug_assert(done == 5 && killed.length() == 1 && pending.length() == 0, "answered once gone after SIGKILL")
   db.close()
 }
 

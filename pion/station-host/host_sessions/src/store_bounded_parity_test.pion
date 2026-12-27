@@ -430,13 +430,17 @@ test "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, and non-bl
   // Mid-grace tick: still alive, no SIGKILL and no premature reply.
   tick_left_behind_jobs(db, pending, 1100L, fn(_) { true }, rec_sig)
   debug_assert(signals.length() == 1 && pending.length() == 1 && done2 == 0, "no SIGKILL and done==0 before 5000ms grace expires")
-  // Deadline reached: escalates to SIGKILL, forgets process record, and fires reply once.
+  // Deadline reached: escalates to SIGKILL without firing reply yet while group is still alive.
   tick_left_behind_jobs(db, pending, 6000L, fn(_) { true }, rec_sig)
   debug_assert(
-    signals.length() == 2 && signals[1].0 == 20004 && signals[1].1 == station_sys::SIG_KILL && pending.length() == 0 && done2 == 1,
-    "SIGKILL escalation at grace deadline fires reply once",
+    signals.length() == 2 && signals[1].0 == 20004 && signals[1].1 == station_sys::SIG_KILL && pending.length() == 1 && done2 == 0,
+    "SIGKILL escalation at grace deadline holds reply while group is still alive",
   )
-  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20004", []) is Ok(None), "20004 forgotten after SIGKILL")
+  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20004", []) is Ok(Some(_)), "20004 kept while group still alive")
+  // Next poll after SIGKILL finishes the group: forgets process record and fires reply once.
+  tick_left_behind_jobs(db, pending, 6025L, fn(_) { false }, rec_sig)
+  debug_assert(signals.length() == 2 && pending.length() == 0 && done2 == 1, "reply fires once after SIGKILL exit")
+  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20004", []) is Ok(None), "20004 forgotten after exit")
 
   // 3) Leader exited (None) on POSIX while group still alive -> immediate SIGTERM (done==0); exits on next poll -> no SIGKILL, done==1.
   debug_assert(db.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(20005,1000,'job','orphan-live')", []).is_ok(), "seed 20005")

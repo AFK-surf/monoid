@@ -1889,7 +1889,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
                 let due_ws : Array[String] = []
                 for part in due_csv.split(",") { if part != "" { due_ws.push(part) } }
-                let res = apply_rig_downgrade_in_actor(db, jobs, owner, data, due_ws, home_ws, rig_only, persons_json)
+                let res = apply_rig_downgrade_in_actor(db, jobs, owner, data, due_ws, home_ws, rig_only, persons_json, remoting=Some(remoting))
                 cancel_waiting_for_downgrade(db, owner, due_ws, home_ws, rig_only)
                 remoting.events.invalidate_all_session_ws()
                 let _ = reply_ch.send(res)
@@ -1924,7 +1924,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                         Some(r) => r
                         None => continue
                       }
-                      Ok(false) => admin_stop_job(w,db,jobs,id)
+                      Ok(false) => match admin_stop_job_async(w, db, jobs, remoting, id, done) {
+                        Some(r) => r
+                        None => continue
+                      }
                       Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
                     }
                   }
@@ -1967,7 +1970,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     reply(200, "{\"ok\":true}")
                   }
                   StopAllJobs(why) => {
-                    match stop_all_live_jobs(db, jobs, why) {
+                    match stop_all_live_jobs(db, jobs, why, remoting=Some(remoting)) {
                       Ok(ids) => reply(200, base_codec::json_stringify(base_codec::json_arr(ids)))
                       Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
                     }

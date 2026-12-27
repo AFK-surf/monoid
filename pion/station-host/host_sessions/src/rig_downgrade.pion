@@ -507,48 +507,89 @@ fn clear_rig_grants_workspace(data : String, ws : String, person_override : Stri
   Ok(())
 }
 
-// Kills all live jobs and waits (up to 5s) until every stopped job's process group has actually exited.
-fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : String, only~ : Option[(String) -> Bool] = None) -> Result[Array[base_codec::Json], String] {
+// Kills all verified live jobs and waits (up to 5s) until every stopped job's process group has actually exited
+// before persisting terminal `stopped` state and notifying peers. Ownership is verified via `verify_job_pgid_ownership`
+// (rejecting non-job `processes` rows and failing closed on DB errors) before signalling any `pgid`, and
+// `host_reap_nohang` is never called on `station_sys`-managed children (`active_by_job` / `Remoting.procs`) so
+// `waitid(..., WNOWAIT)` never drops `ProcExit`.
+fn stop_all_live_jobs(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  why : String,
+  only~ : Option[(String) -> Bool] = None,
+  remoting~ : Option[Remoting] = None,
+) -> Result[Array[base_codec::Json], String] {
   let now = host_shim::wall_ms()
   let theirs = fn(session : String) -> Bool { match only { Some(f) => f(session); None => true } }
   let ids : Array[base_codec::Json] = []
-  let pgids : Array[Int] = []
+  let targets : Array[(station_jobs::JobRecord, Option[Int], Bool)] = []
   let note = "\n" + jobs.note("stopped: " + (if why == "" { "station stopped" } else { why }) + "\n")
+  let group_outlives = group_outlives_leader_os()
+
+  // Pass 1: verify ownership via `verify_job_pgid_ownership` and signal live process groups without
+  // persisting `stopped`, cancelling pending spawns, or notifying peers yet.
   for j in jobs.list(None) {
     if (station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some()) && theirs(j.session) {
-      match jobs.stop(j.id, now, true) {
-        Ok(stopped_j) => {
-          match j.pgid { Some(pg) if pg > 0 => pgids.push(pg); _ => () }
-          if !job_stop_already_persisted(db, stopped_j) {
-            let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
-            let was_running = job_store_state(db, j.id) == "running"
-            match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
-              Ok(true) => note_job_committed(jobs, j.id, prev_running=Some(was_running))
-              _ => ()
+      let active_proc = jobs.has_active_proc(j.id)
+      let in_remoting = match remoting { Some(r) => r.has_live_proc(j.id); None => false }
+      let sys_managed = active_proc || in_remoting || is_remote_job(j.id, j)
+      let verified_pg : Option[Int] = match j.pgid {
+        Some(pg) if pg > 0 && !host_upkeep::process_over(pg, group=true) => {
+          if active_proc || in_remoting {
+            Some(pg)
+          } else {
+            match verify_job_pgid_ownership(
+              db,
+              pg,
+              j.id,
+              group_outlives,
+              station_sys::proc_start_time_ms,
+              fn(g : Int) -> Bool { alive(g, true) },
+              fn(_jid : String, g : Int) -> Bool { jobs.still_ours(j, g) },
+            ) {
+              Ok(JobPgidOwnership::Owned) => Some(pg)
+              Ok(_) => None
+              Err(e) => return Err("failed to verify process ownership for job " + j.id + ": " + e)
             }
           }
-          let _ = station_sys::write_file_mode(j.log_path, note.to_bytes(), 384, true)
-          ids.push(base_codec::json_str(j.id))
         }
-        Err(e) => return Err("failed to stop job " + j.id + ": " + e)
+        _ => None
       }
+      let _ = jobs.unfollow(j.id)
+      if active_proc {
+        match jobs.stop(j.id, now, true) {
+          Ok(_) => ()
+          Err(e) => return Err("failed to stop job " + j.id + ": " + e)
+        }
+      } else if let Some(pg) = verified_pg {
+        let _ = station_sys::proc_kill(pg, station_sys::SIG_KILL, true)
+      }
+      targets.push((j, verified_pg, sys_managed))
     }
   }
-  // (every schedule, paused ones too: no process of their own, their command's run ended)
-  match db.all("SELECT DISTINCT session_key FROM jobs WHERE kind = 'schedule' AND state IN ('running', 'paused') LIMIT 1000", []) {
-    Ok(rows) => { for r in rows { if theirs(text_column(r, "session_key")) { for id in schedules_stop_of(db, jobs, text_column(r, "session_key"), now) { ids.push(base_codec::json_str(id)) } } } }
-    Err(_) => ()
+
+  // Pass 2: wait up to 5s until every verified live process group has exited before persisting `stopped`.
+  let mut has_live = false
+  for t in targets {
+    if t.1.is_some() { has_live = true; break }
   }
-  if pgids.length() > 0 {
+  if has_live {
     let deadline = clock_monotonic_us() / 1000L + 5000L
     while true {
       let mut any_alive = false
-      for pg in pgids {
-        let _ = unsafe { host_reap_nohang(-pg) } // reap zombie members of process group
-        let _ = unsafe { host_reap_nohang(pg) }
-        if !host_upkeep::process_over(pg, group=true) {
-          any_alive = true
-          let _ = station_sys::proc_kill(pg, station_sys::SIG_KILL, true)
+      for t in targets {
+        match t.1 {
+          Some(pg) => {
+            if !t.2 {
+              let _ = unsafe { host_reap_nohang(-pg) } // reap non-station_sys zombie group members
+              let _ = unsafe { host_reap_nohang(pg) }
+            }
+            if !host_upkeep::process_over(pg, group=true) {
+              any_alive = true
+              let _ = station_sys::proc_kill(pg, station_sys::SIG_KILL, true)
+            }
+          }
+          None => ()
         }
       }
       let _ = jobs.poll_followed(host_shim::wall_ms())
@@ -559,6 +600,73 @@ fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : St
       }
       let _ = unsafe { usleep(20000) }
     }
+  }
+
+  // Pass 3: every live group has exited; persist `stopped` in SQLite BEFORE updating memory, cancelling
+  // pending spawns, appending log notes, or notifying peers. Fail closed if any persistence fails.
+  let end_now = host_shim::wall_ms()
+  let persist_errs : Array[String] = []
+  let mut any_remote_stopped = false
+  for t in targets {
+    let j = t.0
+    let final_code = match j.exit_code {
+      Some(c) if c != -1 => Some(c)
+      _ => jobs.read_exit_file(j.id)
+    }
+    let exit_i64 = match final_code { Some(c) => Some(c.to_int64()); None => None }
+    let mut persisted = job_stop_already_persisted(db, j)
+    let mut updated_store = false
+    let mut was_running = false
+    if !persisted {
+      was_running = job_store_state(db, j.id) == "running"
+      match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(end_now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token), queued=Some(0L)) {
+        Ok(true) => {
+          updated_store = true
+          persisted = true
+        }
+        Ok(false) => match verify_zero_row_update(db, j.id, "stopped") {
+          Ok(_) => persisted = true
+          Err(msg) => persist_errs.push(msg)
+        }
+        Err(e) => persist_errs.push("job " + j.id + ": " + e.message)
+      }
+    }
+    if !persisted {
+      continue
+    }
+    jobs.mark_stopped_in_mem(j, end_now, exit_code=final_code)
+    if updated_store {
+      note_job_committed(jobs, j.id, prev_running=Some(was_running))
+    }
+    match t.1 {
+      Some(pg) => { let _ = station_store::forget_process(db, pg) }
+      None => ()
+    }
+    match remoting {
+      Some(r) => { let _ = r.cancel_pending_job_spawn(j.id) }
+      None => ()
+    }
+    let _ = station_sys::write_file_mode(j.log_path, note.to_bytes(), 384, true)
+    if is_remote_job(j.id, j) {
+      any_remote_stopped = true
+      (jobs.on_remote_changed)(j)
+    }
+    ids.push(base_codec::json_str(j.id))
+  }
+  if any_remote_stopped {
+    match remoting {
+      Some(r) => r.resume_jobs_queue()
+      None => ()
+    }
+  }
+  if persist_errs.length() > 0 {
+    return Err("failed to persist stopped jobs: " + persist_errs.join("; "))
+  }
+
+  // (every schedule, paused ones too: no process of their own, their command's run ended)
+  match db.all("SELECT DISTINCT session_key FROM jobs WHERE kind = 'schedule' AND state IN ('running', 'paused') LIMIT 1000", []) {
+    Ok(rows) => { for r in rows { if theirs(text_column(r, "session_key")) { for id in schedules_stop_of(db, jobs, text_column(r, "session_key"), end_now) { ids.push(base_codec::json_str(id)) } } } }
+    Err(_) => ()
   }
   Ok(ids)
 }
@@ -620,6 +728,7 @@ fn apply_rig_downgrade_in_actor(
   rig_only : Bool,
   persons_json : String,
   warm_wait_ms : Int64 = 5000L,
+  remoting~ : Option[Remoting] = None,
 ) -> Result[Unit, String] {
   let persons = match base_codec::json_parse(persons_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let wait_chs : Array[(String, Channel[Bool])] = []
@@ -648,7 +757,7 @@ fn apply_rig_downgrade_in_actor(
     for id in all_left {
       end_left_for_downgrade(owner, runners, id)?
     }
-    let _ = stop_all_live_jobs(db, jobs, "this station only runs tasks now")?
+    let _ = stop_all_live_jobs(db, jobs, "this station only runs tasks now", remoting=remoting)?
     let sql_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let _ = t.run("UPDATE sessions SET running=0 WHERE running<>0", [])?
       Ok(())

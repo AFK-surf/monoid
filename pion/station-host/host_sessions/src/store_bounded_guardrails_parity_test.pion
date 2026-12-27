@@ -504,6 +504,12 @@ test "parity(left-behind-job-bounded): production sessions_jobs_live::JobsCtx st
                   )
                   sbg_must(!queued && done, "non-job left-behind process finishes without signaling")
                   gen.handle_answer(host, rid, base_codec::json_obj([("answer", sessions_core::jint(rid)), ("value", base_codec::json_null())]))
+                } else if f == "store.remoteQueueJobs" {
+                  gen.handle_answer(host, rid, base_codec::json_obj([("answer", sessions_core::jint(rid)), ("value", base_codec::json_arr([]))]))
+                } else if f == "store.now" {
+                  gen.handle_answer(host, rid, base_codec::json_obj([("answer", sessions_core::jint(rid)), ("value", sessions_core::jnum(1000.0))]))
+                } else if f == "node.pressure" {
+                  gen.handle_answer(host, rid, base_codec::json_obj([("answer", sessions_core::jint(rid)), ("value", base_codec::json_null())]))
                 } else {
                   panic("unexpected rpc in left-behind stop: " + f)
                 }
@@ -607,6 +613,12 @@ test "parity(left-behind-job-bounded): production sessions_jobs_live::JobsCtx st
                     fn(_p : Int, _sig : Int) -> Unit {},
                     fn() -> Unit {},
                   )
+                  gen.handle_answer(host, rid, base_codec::json_obj([("answer", sessions_core::jint(rid)), ("value", base_codec::json_null())]))
+                } else if f == "store.remoteQueueJobs" {
+                  gen.handle_answer(host, rid, base_codec::json_obj([("answer", sessions_core::jint(rid)), ("value", base_codec::json_arr([]))]))
+                } else if f == "store.now" {
+                  gen.handle_answer(host, rid, base_codec::json_obj([("answer", sessions_core::jint(rid)), ("value", sessions_core::jnum(1000.0))]))
+                } else if f == "node.pressure" {
                   gen.handle_answer(host, rid, base_codec::json_obj([("answer", sessions_core::jint(rid)), ("value", base_codec::json_null())]))
                 } else {
                   panic("unexpected rpc in fault test: " + f)

@@ -1401,11 +1401,43 @@ pub fn JobManager::stop(
   if job_state_is_up(job.state) {
     self.set_state(job, JobState::Stopped)
     job.pgid = None
+    job.queued = false
     job.ended_at = Some(now_ms)
     self.set_stop_deadline(job, None)
     self.persist_job(job)
   }
   Ok(job)
+}
+
+pub fn JobManager::has_active_proc(self : JobManager, id : String) -> Bool {
+  self.active_by_job.contains(id)
+}
+
+/// Updates in-memory job state to terminal `Stopped` after SQLite persistence has already succeeded,
+/// preserving any non-sentinel natural exit code (`!= -1`) and reading the exit file when still unknown.
+pub fn JobManager::mark_stopped_in_mem(
+  self : JobManager,
+  job : JobRecord,
+  now_ms : Int64,
+  exit_code~ : Option[Int] = None,
+) -> Unit {
+  self.set_restart(job, None)
+  let _ = self.followed_jobs.remove(job.id)
+  let resolved_code = match exit_code {
+    Some(c) if c != -1 => Some(c)
+    _ => match job.exit_code {
+      Some(c) if c != -1 => Some(c)
+      _ => self.read_exit_file(job.id)
+    }
+  }
+  if !(job.state is JobState::Stopped) {
+    self.set_state(job, JobState::Stopped)
+  }
+  job.pgid = None
+  job.queued = false
+  job.exit_code = resolved_code
+  job.ended_at = Some(now_ms)
+  self.set_stop_deadline(job, None)
 }
 
 pub fn JobManager::get(self : JobManager, id : String) -> Option[JobRecord] {

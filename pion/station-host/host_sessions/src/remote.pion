@@ -40,6 +40,15 @@ struct TaskProc {
   ran_at : Int64
 }
 
+// Held when an in-process job's group leader exits during a stop while same-group child workers are still alive;
+// flushed into `#jobs.exited` once `tick_left_behind` confirms the whole process group has exited.
+struct DeferredJobExit {
+  id : String
+  pgid : Int
+  code : Option[Int]
+  ran_ms : Int64
+}
+
 struct Hosts {
   actors : station_sessions_host::ActorsHost
   jobs : station_sessions_host::JobsHost
@@ -84,6 +93,14 @@ struct Remoting {
   seen_written : Map[String,Int64]
   // Non-blocking SIGTERM -> SIGKILL grace trackers for left-behind job process groups (`jobs_ports.pion`).
   left_behind : Array[PendingLeftBehind]
+  // Leader exit deferred until surviving same-group workers exit during a stop (`on_sys` -> `tick_left_behind`).
+  deferred_exits : Map[Int, DeferredJobExit]
+  // PGIDs whose `h.jobs.exited` callback is currently in flight so `grace` waits for terminal persistence.
+  finishing_exits : Map[Int, String]
+  // PGIDs of in-process jobs that received a stop `signal` before `ProcExit` / `grace`.
+  stopping_pgids : Map[Int, Bool]
+  // Terminal persistence error from an in-flight stop `exited` that finished before `grace` registered.
+  failed_exits : Map[Int, String]
   mut landed : Int
   // A notice was told to a session: deliver what waits.
   mut notified : Bool
@@ -213,7 +230,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
   let exe = match w { Some(ww) => { let argv = world_args(ww); if argv.length() > 0 { argv[0] } else { "" } }; None => "" }
   let probe_disk = match disk_fn { Some(f) => f; None => fn() -> Option[station_ops::DiskSpace] { station_ops::disk_space(data) } }
   let dhelper = match w { Some(ww) => host_connects::DesktopHelper::new(ww,data,assets); None => None }
-  let r = Remoting::{phones:Map::new(),w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.length() > 0,notices:notices,hosts:None,vault:None,passwords:None,jobs_ends:RemoteJobsEndsDesk::new(),place_waiters:Map::new(),place_done:Mutex::new([]),workspace_sizes:host_upkeep::WorkspaceReader::new(),trees:TreeWaiters::new(),disk_low_waiters:Map::new(),disk_low_done:Mutex::new([]),disk_low_below:NODE_DISK_LOW_BYTES,next_place:1L,moved_words:Map::new(),opener_asks:Map::new(),owed_looked:false,place_waits:None,decisions:None,suggests:None,offers:SuggestOffers::new(),place_flight:match connects { Some(c) => c.drive.places_flight; None => host_connects::PlaceFlight::new() },connects_drive:match connects { Some(c) => Some(c.drive); None => None },back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects,now_fn=now_fn),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:dhelper,computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),lbl_queue:Map::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),revoke_retry_wait:0L,revoke_retry_at:-1L,pending_cleanup:Map::new(),close_retry_at:-1L,close_retry_wait:0L,sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),peer_calls:PeerToolCalls::new(),memory_watch_pressure:None,relieve_below:None,upkeep_walk:None,upkeep_gen:0L,upkeep_active_since:0L,upkeep_progress_at:0L,upkeep_active:None,upkeep_next:None,stop_tok:host_runtime::CancelToken::new(),now_fn:now_fn,disk_fn:probe_disk,on_usage_count:fn(_ : String) -> Unit { () },transport_changes_seq:AtomicInt::new(0),task_traces:None,summary_status:KeptProfileStatus::new()}
+  let r = Remoting::{phones:Map::new(),w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],deferred_exits:Map::new(),finishing_exits:Map::new(),stopping_pgids:Map::new(),failed_exits:Map::new(),landed:0,notified:notices.pending.length() > 0,notices:notices,hosts:None,vault:None,passwords:None,jobs_ends:RemoteJobsEndsDesk::new(),place_waiters:Map::new(),place_done:Mutex::new([]),workspace_sizes:host_upkeep::WorkspaceReader::new(),trees:TreeWaiters::new(),disk_low_waiters:Map::new(),disk_low_done:Mutex::new([]),disk_low_below:NODE_DISK_LOW_BYTES,next_place:1L,moved_words:Map::new(),opener_asks:Map::new(),owed_looked:false,place_waits:None,decisions:None,suggests:None,offers:SuggestOffers::new(),place_flight:match connects { Some(c) => c.drive.places_flight; None => host_connects::PlaceFlight::new() },connects_drive:match connects { Some(c) => Some(c.drive); None => None },back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects,now_fn=now_fn),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:dhelper,computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),lbl_queue:Map::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),revoke_retry_wait:0L,revoke_retry_at:-1L,pending_cleanup:Map::new(),close_retry_at:-1L,close_retry_wait:0L,sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),peer_calls:PeerToolCalls::new(),memory_watch_pressure:None,relieve_below:None,upkeep_walk:None,upkeep_gen:0L,upkeep_active_since:0L,upkeep_progress_at:0L,upkeep_active:None,upkeep_next:None,stop_tok:host_runtime::CancelToken::new(),now_fn:now_fn,disk_fn:probe_disk,on_usage_count:fn(_ : String) -> Unit { () },transport_changes_seq:AtomicInt::new(0),task_traces:None,summary_status:KeptProfileStatus::new()}
   hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,now_fn)
@@ -368,6 +385,44 @@ fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
   best
 }
 
+fn Remoting::tick_left_behind(self : Remoting, now : Int64) -> Unit {
+  tick_left_behind_jobs(
+    self.db,
+    self.left_behind,
+    now,
+    fn(g : Int) -> Bool { alive(g, true) },
+    fn(g : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(g, sig, true) },
+    has_in_process_proc=fn(g : Int) -> Bool { self.has_live_proc_pgid(g) },
+    on_group_gone=Some(fn(g : Int) -> Bool {
+      match self.deferred_exits.get(g) {
+        Some(d) => {
+          let _ = self.deferred_exits.remove(g)
+          let _ = self.stopping_pgids.remove(g)
+          match self.hosts {
+            Some(h) => {
+              self.finishing_exits.set(g, d.id)
+              let _ = h.jobs.exited(d.id, Some(d.pgid), d.code, d.ran_ms, fn(res : Result[base_codec::Json, String]) -> Unit {
+                let _ = self.finishing_exits.remove(g)
+                let settle_res = match res { Ok(_) => Ok(()); Err(e) => Err(e) }
+                let settled = settle_ended_group(self.left_behind, g, fn(pg : Int) -> Bool { alive(pg, true) }, res=settle_res)
+                if !settled {
+                  match settle_res { Err(e) => self.failed_exits.set(g, e); Ok(_) => () }
+                }
+              })
+              true
+            }
+            None => false
+          }
+        }
+        None => {
+          let _ = self.stopping_pgids.remove(g)
+          false
+        }
+      }
+    }),
+  )
+}
+
 fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
   self.drain_place_checks()
   self.logins.tick(now)
@@ -377,7 +432,7 @@ fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
   self.events.tick(now)
   self.event_samples_tick(now)
   let _ = self.computer_views.sweep_idle(now)
-  tick_left_behind_jobs(self.db, self.left_behind, now, fn(g : Int) -> Bool { alive(g, true) }, fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) })
+  self.tick_left_behind(now)
   if self.revoke_retry_at >= 0L && self.revoke_retry_at <= now {
     self.revoke_retry_at = -1L
     self.revoke_from_rosters()
@@ -985,9 +1040,31 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
       let _ = self.procs.remove(id)
       p.child.close()
       let code = match self.jobs.read_exit_file(p.id) { Some(c) => Some(c); None => Some(status.code) }
-      match self.hosts {
-        Some(h) => { let _ = h.jobs.exited(p.id,Some(p.pgid),code,remote_now()-p.ran_at,fn(_ : Result[base_codec::Json,String]) -> Unit { settle_ended_group(self.left_behind,p.pgid,fn(g : Int) -> Bool { alive(g,true) }) }) }
-        None => ()
+      let ran_ms = remote_now() - p.ran_at
+      let was_stopping = self.stopping_pgids.contains(p.pgid) || self.has_left_behind_pgid(p.pgid)
+      if was_stopping && alive(p.pgid, true) {
+        self.deferred_exits.set(p.pgid, DeferredJobExit::{ id: p.id, pgid: p.pgid, code: code, ran_ms: ran_ms })
+      } else {
+        let _ = self.stopping_pgids.remove(p.pgid)
+        match self.hosts {
+          Some(h) => {
+            for lb in self.left_behind {
+              if lb.pgid == p.pgid { lb.finishing = true }
+            }
+            self.finishing_exits.set(p.pgid, p.id)
+            let _ = h.jobs.exited(p.id, Some(p.pgid), code, ran_ms, fn(res : Result[base_codec::Json, String]) -> Unit {
+              let _ = self.finishing_exits.remove(p.pgid)
+              let settle_res = match res { Ok(_) => Ok(()); Err(e) => Err(e) }
+              let settled = settle_ended_group(self.left_behind, p.pgid, fn(g : Int) -> Bool { alive(g, true) }, res=settle_res)
+              if !settled && was_stopping {
+                match settle_res { Err(e) => self.failed_exits.set(p.pgid, e); Ok(_) => () }
+              }
+            })
+          }
+          None => {
+            let _ = settle_ended_group(self.left_behind, p.pgid, fn(g : Int) -> Bool { alive(g, true) })
+          }
+        }
       }
     }
     _ => ()
@@ -1015,6 +1092,10 @@ fn Remoting::close(self : Remoting, watch~ : Option[ActorWatch] = None) -> Unit 
   }
   self.hosts = None
   self.pending_job_spawns = []
+  self.deferred_exits.clear()
+  self.finishing_exits.clear()
+  self.stopping_pgids.clear()
+  self.failed_exits.clear()
   flush_left_behind_jobs(self.left_behind)
   for token in self.asks.keys() {
     match self.asks.get(token) {
