@@ -1,0 +1,96 @@
+// Dual-path backfill for missing `OVERVIEW_FIT_KEY` and `PAGE_CLEAN_KEY` rows in `station_fit`:
+// - Rows that already have `OVERVIEW_FIT_KEY` and only lack `PAGE_CLEAN_KEY` compute the 2-bit mask inside SQLite
+//   (`store::station_page_clean_masks_by_addrs`) with zero companion JOINs, zero `s.json` FFI copies, and zero
+//   `overview_fits` re-evaluation.
+// - Rows missing `OVERVIEW_FIT_KEY` stream one overview at a time through `query_each` without buffering every
+//   merged overview string in memory at once.
+import "base_codec"
+import "present"
+import "sql"
+import "store"
+
+pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
+  if !self.db.verified_tables.contains("station_fit") { return true }
+  if self.db.is_read_only() { return false }
+  // Read only covering-index keys until a missing row actually needs its mask or overview.
+  let miss = " AND (NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1) OR NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes="
+  let has_fit = "EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)"
+  let (stmt, params) = if workspace.length() > 0 {
+    (
+      "SELECT s.address," + has_fit + " FROM station s WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview'" + miss + "?4))",
+      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0"), sql::SqlParam::Text(store::PAGE_CLEAN_KEY)],
+    )
+  } else {
+    (
+      "SELECT s.address," + has_fit + " FROM station s WHERE s.kind='overview'" + miss + "?2))",
+      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(store::PAGE_CLEAN_KEY)],
+    )
+  }
+  let need_fit : Array[base_codec::Json] = []
+  let need_clean_only : Array[base_codec::Json] = []
+  if self.db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    let addr = base_codec::json_str(r.col_text(0))
+    if r.col_int(1) == 0 {
+      need_fit.push(addr)
+    } else {
+      need_clean_only.push(addr)
+    }
+    true
+  }) is sql::SqlResult::Err(_) {
+    return false
+  }
+  if need_fit.length() == 0 && need_clean_only.length() == 0 { return true }
+  let clean_only : Array[(String, Int64)] = if need_clean_only.length() > 0 {
+    match store::station_page_clean_masks_by_addrs(self.db, need_clean_only) {
+      sql::SqlResult::Ok(rows) => rows
+      sql::SqlResult::Err(_) => return false
+    }
+  } else {
+    []
+  }
+  let fits : Array[(String, Bool, Int64)] = []
+  if need_fit.length() > 0 {
+    let split = store::has_overview_profiles(self.db)
+    let has_fields = store::has_overview_fields(self.db)
+    let fill = "SELECT s.address,s.json," + store::overview_fields_json_sql(self.db) +
+    "," + (if split { store::overview_profiles_sql(self.db) } else { "NULL" }) +
+    " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+    let keys = base_codec::json_stringify(base_codec::json_arr(need_fit))
+    let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+    // Stream one overview at a time so merged JSON strings are freed before reading the next row.
+    if self.db.query_each(fill, [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> Bool {
+      let addr = r.col_text(0)
+      let raw = store::merge_overview_fields_and_profiles_json(
+        r.col_text(1),
+        if has_fields { r.col_opt_text(2) } else { None },
+        if split { r.col_opt_text(3) } else { None },
+      )
+      match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(v) => fits.push((addr, present::overview_fits(v, clock, addr), store::station_page_clean_mask(v)))
+        _ => ()
+      }
+      true
+    }) is sql::SqlResult::Err(_) {
+      return false
+    }
+  }
+  if clean_only.length() == 0 && fits.length() == 0 { return true }
+  match self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    let mut all_ok = true
+    for pair in clean_only {
+      if store::write_station_page_clean_in_burst(b, pair.0, pair.1) is sql::SqlResult::Err(_) {
+        all_ok = false
+      }
+    }
+    for triple in fits {
+      let (st, fit, mask) = triple
+      if keep_overview_fit_value_in_burst(b, st, fit) is sql::SqlResult::Err(_) || store::write_station_page_clean_in_burst(b, st, mask) is sql::SqlResult::Err(_) {
+        all_ok = false
+      }
+    }
+    sql::SqlResult::Ok(all_ok)
+  }) {
+    sql::SqlResult::Ok(ok) => ok
+    sql::SqlResult::Err(_) => false
+  }
+}

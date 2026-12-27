@@ -38,6 +38,7 @@ pub struct NoticesRun {
   hydrated : Map[String, Bool]
   mut hydrated_all : Bool
   seen_system : Map[String, Bool]
+  backup_stopped_clean : Map[String, (Int, Int64)]
   dirty_ws : Map[String, Bool]
   staged_ws : Map[String, Bool]
   mut staged_batch : Int64
@@ -58,6 +59,7 @@ pub fn NoticesRun::new() -> NoticesRun {
     hydrated: Map::new(),
     hydrated_all: false,
     seen_system: Map::new(),
+    backup_stopped_clean: Map::new(),
     dirty_ws: Map::new(),
     staged_ws: Map::new(),
     staged_batch: 0L,
@@ -406,6 +408,12 @@ pub fn ClientCore::notices_drop_workspace(self : ClientCore, ws : String) -> Uni
   self.notices.heard.drop_workspace(ws)
   self.notices.hydrated.remove(ws)
   self.notices.hydrated_all = false
+  let prefix = ws + "/"
+  let drop_clean : Array[String] = []
+  for st in self.notices.backup_stopped_clean.keys() {
+    if st.starts_with(prefix) { drop_clean.push(st) }
+  }
+  for st in drop_clean { self.notices.backup_stopped_clean.remove(st) }
   self.notices.dirty_ws.remove(ws)
   self.notices.staged_ws.remove(ws)
   match self.notices.ws_gen.get(ws) {
@@ -433,6 +441,7 @@ pub fn ClientCore::notices_clear_account(self : ClientCore) -> Unit {
   self.notices.show.clear()
   self.notices.hydrated.clear()
   self.notices.hydrated_all = false
+  self.notices.backup_stopped_clean.clear()
   self.notices.dirty_ws.clear()
   self.notices.staged_ws.clear()
   self.notices.rows_held.clear()
