@@ -5116,3 +5116,66 @@ test "viewer on the tree, marking: ink stays on the sliding picture after a seco
 test "viewer on the tree, marking: ink stays on the sliding picture after cancelling a second pinch" {
   mark_sliding_picture(3)
 }
+
+///|
+/// A web trackpad reports the sweep and its momentum without a phase. Switch
+/// marking on and off before the sweep ends, then let the tail run out.
+fn mark_during_sweep(down : Bool) -> Unit {
+  let t = desk_viewer_three()
+  let wheel = sfbase::pv_strip.wheel
+  if viewed_name() != "对照草图.png" { panic("expected the first picture") }
+  for dx in [22.0, 22.0, 22.0, 22.0, 22.0, 22.0, 21.0, 20.0] {
+    t.advance(ui::input_step_ms)
+    t.wheel_with(640.0, 400.0, dx, 0.0, 0)
+  }
+  if viewed_name() != "界面草图.png" || wheel.state != .Spent {
+    panic("expected the sweep to have turned one page")
+  }
+  let next = t.time() + 7.0 * ui::input_step_ms
+  t.draw()
+  t.click(.Button, label=sf::t("web-main.annotate.image"))
+  if !sfbase::marking.on { panic("did not enter marking") }
+  t.run_for(3.0 * ui::input_step_ms)
+  t.key(ui::key_escape)
+  if !sf::pointer_rests() || sfbase::marking.on || viewed_name() != "界面草图.png" || t.time() > next {
+    panic("expected Escape to end marking during the same sweep")
+  }
+  t.move_to(640.0, 400.0)
+  t.run_for(next - t.time())
+  for d in [19.0, 18.0, 17.0, 16.0, 15.0, 14.0] {
+    if down {
+      t.wheel_with(640.0, 400.0, 0.0, -d - 1.0, 0)
+    } else {
+      t.wheel_with(640.0, 400.0, d, 0.0, 0)
+    }
+    t.advance(ui::input_step_ms)
+  }
+  t.run_for(sfbase::wheel_rest_ms + ui::move_most_ms)
+  if viewed_name() == "" { panic("the tail closed the viewer") }
+  if viewed_name() != "界面草图.png" { panic("expected the second picture, got '\{viewed_name()}'") }
+}
+
+///|
+test "viewer on the tree, marking: a trackpad sweep cannot turn a second page after Escape" {
+  mark_during_sweep(false)
+}
+
+///|
+test "viewer on the tree, marking: a trackpad sweep cannot close the picture after Escape" {
+  mark_during_sweep(true)
+}
+
+///|
+test "viewer on the tree, marking: a trackpad sweep stops at once if it has not turned a page" {
+  let t = desk_viewer_three()
+  t.advance(ui::input_step_ms)
+  t.wheel_with(640.0, 400.0, 22.0, 0.0, 0)
+  t.draw()
+  let strip = sfbase::pv_strip
+  if strip.wheel.state != .Paging || strip.way.value_at(t.time()) == 0.0 { panic("expected a partial sweep") }
+  t.click(.Button, label=sf::t("web-main.annotate.image"))
+  if !sfbase::marking.on { panic("did not enter marking") }
+  if strip.wheel.state != .Idle || strip.way.value_at(t.time()) != 0.0 || viewed_name() != "对照草图.png" {
+    panic("expected the first picture at rest when marking starts")
+  }
+}

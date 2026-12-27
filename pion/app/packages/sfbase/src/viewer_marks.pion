@@ -333,7 +333,10 @@ pub fn marks_start() -> Unit {
       // A swipe can still be in motion. The marks use the picture's position without the strip offset.
       pv_strip.way.put(0.0, loc="src/sfbase/viewer_marks.pion@stillfail")
       pv_strip.leaving = Option::None
-      pv_strip.wheel.reset()
+      // Keep a completed sweep spent so its momentum cannot turn another page or close the picture.
+      if pv_strip.wheel.state == .Paging {
+        pv_strip.wheel.reset()
+      }
       v.swiping = false
       v.strip_down = 0.0
       v.request_whole()
