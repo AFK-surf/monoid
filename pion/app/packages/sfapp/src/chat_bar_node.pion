@@ -1019,7 +1019,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
     let sk = station_key()
     let ags = agents()
     if ags.length() > 0 {
-      collections::arr_map(sfpages::group_agents_by_station(ags, collections::opt_map(station_now(), fn(s) { s.address }).unwrap_or(r.station)), fn(g) { (Some(g), sk, g.agents.length() == 1 && sfbase::agent_click_model_feature.get()) })
+      collections::arr_map(sfpages::group_agents_by_station(ags, collections::opt_map(station_now(), fn(s) { s.address }).unwrap_or(r.station)), fn(g) { (Some(g), sk, g.agents.length() == 1 && sfbase::classic_on_station(r.station, "agentClickModel")) })
     } else if view() is Some(_) && station_now() is Some(_) {
       [(None, sk, false)]
     } else {

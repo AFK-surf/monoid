@@ -374,6 +374,17 @@ fn ClientCore::on_classic_push_result(
   }
 }
 
+fn classic_maps_equal(a : Map[String, Bool], b : Map[String, Bool]) -> Bool {
+  for id in store::classic_keys() {
+    let av = match a.get(id) { Some(true) => true; _ => false }
+    let bv = match b.get(id) { Some(true) => true; _ => false }
+    if av != bv {
+      return false
+    }
+  }
+  true
+}
+
 /// Apply an incoming account-level classic snapshot from `/v1/events` or `/v1/me`.
 pub fn ClientCore::absorb_cloud_classic(self : ClientCore, sub : String, payload : base_codec::Json) -> Unit {
   if sub.length() == 0 || sub != self.membership.effective_sub() {
@@ -392,7 +403,7 @@ pub fn ClientCore::absorb_cloud_classic(self : ClientCore, sub : String, payload
     None => return
   }
   let cur = self.load_classic_sync_doc()
-  if rev <= cur.rev {
+  if rev < cur.rev || (rev == cur.rev && classic_maps_equal(cur.classic, incoming)) {
     return
   }
   let before_eff = classic_effective_key(cur)

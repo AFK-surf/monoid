@@ -740,7 +740,7 @@ fn wide_people(parent : view::View, src : sfbase::Source, people : Array[sfbase:
 /// - Right segment(s) (Agent): pointer hover opens the pure Agent card (`sfpages::agent_card_node`); click / tap and
 ///   touch hold open it held, as the Station's is. Its execution history opens beside the chat from the card's own row
 ///   (`side_tab_open`), which closes the card first.
-/// - With 实验性功能's `agentClickModel` on (`sfbase::agent_click_model_feature`): no rest opens an Agent's card, and
+/// - With 经典模式's `agentClickModel` on (`sfbase::classic_on_station`): no rest opens an Agent's card, and
 ///   click / tap and touch hold open its model picker above it (`sfpages::open_session_model_picker`); while it works,
 ///   a stop segment follows it in the same capsule behind a hairline (`wide_agent_stop_segment`), gone as it rests.
 fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool) -> Unit {
@@ -752,7 +752,7 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
   t.fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   // (the segments by their places: the station 0, each agent 1..n; a hairline hides while an adjacent segment is lit)
   let segs = sf::Segments::new()
-  let click_model = fn() { sfbase::agent_click_model_feature.get() }
+  let click_model = fn() { sfbase::classic_on_station(r.station, "agentClickModel") }
   t.show(at_once=true, fn() { station_now() is Some(_) }, fn(p) {
     p.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fills_across(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     p.box(fn(sp) {
