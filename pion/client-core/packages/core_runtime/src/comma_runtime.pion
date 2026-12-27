@@ -17,12 +17,14 @@ struct CommaProvider {
   mut initializing : Bool
   mut identifying : Bool
   mut reading_me : Bool
+  mut signing_out : Bool
   mut account_loaded : Bool
   mut identify_again : Bool
   mut generation : Int64
   mut me_seq : Int64
   mut me : Option[sync::CloudMe]
   mut reread : Option[effect::Fiber[Unit]]
+  mut reread_at : Option[Int64]
   mut retry : Int
   stations_401 : Map[String, (Int, Int64)]
   events_401 : Map[String, (Int, Int64)]
@@ -36,16 +38,21 @@ struct CommaProvider {
 }
 
 fn CommaProvider::new(options : CommaOptions) -> CommaProvider {
-  CommaProvider::{ options: options, initializing: true, identifying: false, reading_me: false, account_loaded: false, identify_again: false, generation: 1L, me_seq: 0L, me: None, reread: None, retry: 0, stations_401: Map::new(), events_401: Map::new(), signouts: [], streams: Map::new(), opening: Map::new(), credentials: Map::new(), owed: Map::new() }
+  CommaProvider::{ options: options, initializing: true, identifying: false, reading_me: false, signing_out: false, account_loaded: false, identify_again: false, generation: 1L, me_seq: 0L, me: None, reread: None, reread_at: None, retry: 0, stations_401: Map::new(), events_401: Map::new(), signouts: [], streams: Map::new(), opening: Map::new(), credentials: Map::new(), owed: Map::new() }
+}
+
+fn CommaProvider::cancel_reread(self : CommaProvider) -> Unit {
+  self.reread_at = None
+  match self.reread {
+    Some(timer) => { self.reread = None; timer.interrupt() }
+    None => ()
+  }
 }
 
 fn CommaProvider::stop(self : CommaProvider) -> Unit {
   self.generation += 1L
   self.reading_me = false
-  match self.reread {
-    Some(timer) => { self.reread = None; timer.interrupt() }
-    None => ()
-  }
+  self.cancel_reread()
   for ws in self.streams.keys() {
     match self.streams.get(ws) {
       Some(stream) => { self.streams.remove(ws); stream.close() }
@@ -176,6 +183,18 @@ fn comma_counted_account(sess : RuntimeSession, comma : CommaProvider, me : sync
   if me.workspaces.length() == 0 { comma_reopen_later(sess, comma, 300000) }
 }
 
+fn comma_missing_stream(comma : CommaProvider) -> Bool {
+  match comma.me {
+    Some(me) => {
+      for ws in me.workspaces {
+        if !comma.streams.contains(ws.id) && !comma.opening.contains(ws.id) { return true }
+      }
+      false
+    }
+    None => false
+  }
+}
+
 /// Run the provider's identify step after startup and on reconnect. A host-side bearer error can serve the cache.
 fn comma_identify(sess : RuntimeSession, comma : CommaProvider) -> Unit {
   if sess.stopped { return }
@@ -183,13 +202,11 @@ fn comma_identify(sess : RuntimeSession, comma : CommaProvider) -> Unit {
     comma.identify_again = true
     return
   }
-  match comma.reread {
-    Some(timer) => { comma.reread = None; timer.interrupt() }
-    None => ()
-  }
+  comma.cancel_reread()
   comma.identifying = true
   comma.reading_me = true
   let gen = comma.generation
+  let before_me_seq = comma.me_seq
   let valid = fn() -> Bool { !sess.stopped && comma.generation == gen }
   comma_fetch_k(sess, comma, "GET", "/v1/comma/stations/me", None, valid, fn(result : Result[base_codec::Json, (Int, protocol::CoreError)]) -> Unit {
     if !valid() { return }
@@ -199,6 +216,12 @@ fn comma_identify(sess : RuntimeSession, comma : CommaProvider) -> Unit {
       comma_continue(sess, comma)
       let _ = drain_and_emit(sess)
     }
+    let done_ok = fn() -> Unit {
+      if !comma.identify_again && !comma.signing_out && comma.me_seq == before_me_seq && comma_account_now(sess).is_some() && comma_missing_stream(comma) {
+        comma_retry(sess, comma)
+      }
+      done()
+    }
     if comma.identify_again {
       done()
       return
@@ -207,8 +230,8 @@ fn comma_identify(sess : RuntimeSession, comma : CommaProvider) -> Unit {
       Err((401, _)) => comma_forget_k(sess, comma, fn(result : Result[Unit, String]) -> Unit { comma_log(result); done() })
       Err(_) => { comma_retry(sess, comma); done() }
       Ok(answer) => match sync::comma_cloud_me(answer) {
-        None => done()
-        Some(me) => comma_adopt_k(sess, comma, me, done)
+        None => done_ok()
+        Some(me) => comma_adopt_k(sess, comma, me, done_ok)
       }
     }
   })
@@ -267,6 +290,7 @@ pub fn refresh_comma_runtime() -> Unit {
 
 fn comma_signout_finished(sess : RuntimeSession, comma : CommaProvider, waiting : Array[Int64], result : Result[Unit, String]) -> Unit {
   if sess.stopped { return }
+  comma.signing_out = false
   comma.identifying = false
   if result.is_ok() { comma_account_loaded(sess, comma) }
   for id in waiting {
@@ -295,6 +319,7 @@ fn comma_signout_unloaded_k(sess : RuntimeSession, comma : CommaProvider, pendin
       Err(e) => {
         let waiting : Array[Int64] = []
         for call in pending { let (id, _) = call; waiting.push(id) }
+        comma.signing_out = false
         comma_retry(sess, comma)
         comma_signout_finished(sess, comma, waiting, Err(e))
       }
@@ -329,6 +354,7 @@ fn comma_continue(sess : RuntimeSession, comma : CommaProvider) -> Unit {
     let active = sess.core.db_account_sub
     if active.is_none() && !comma.account_loaded {
       comma.stop()
+      comma.signing_out = true
       comma.identifying = true
       comma.identify_again = false
       comma_signout_unloaded_k(sess, comma, pending)
@@ -336,8 +362,9 @@ fn comma_continue(sess : RuntimeSession, comma : CommaProvider) -> Unit {
     }
     let waiting = comma_signout_targets(sess, pending, active)
     if waiting.length() > 0 {
-      // Fence a pending identify before waiting for the sign-out marker write.
-      if comma.reading_me { comma.stop() }
+      // Fence a pending identify and any backoff timer before waiting for the sign-out marker write.
+      if comma.reading_me { comma.stop() } else { comma.cancel_reread() }
+      comma.signing_out = true
       comma.identifying = true
       comma.identify_again = false
       comma_forget_k(sess, comma, fn(result : Result[Unit, String]) -> Unit {

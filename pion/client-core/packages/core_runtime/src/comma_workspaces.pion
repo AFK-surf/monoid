@@ -16,22 +16,24 @@ fn comma_workspace_stands(sess : RuntimeSession, comma : CommaProvider, ws : Str
   !sess.stopped && comma.generation == gen && sess.core.can_read_workspace(ws) && sess.core.membership.cred_epoch_of(ws) == epoch
 }
 
-fn comma_workspace_commit(sess : RuntimeSession, view : sync::CloudWorkspace, seq : Int64, epoch : Int64, full : Bool) -> Unit {
+fn comma_workspace_commit(sess : RuntimeSession, view : sync::CloudWorkspace, seq : Int64, epoch : Int64, full : Bool) -> Bool {
   match sess.core.commit_cloud_workspace(view, req_seq=seq, now_ms=sess.sh.rt.now(), captured_cred_epoch=epoch, full_read=full) {
     Ok(true) => {
       sess.core.memberships_workspace_committed(view.id)
       emit_refresh_for(sess, sync::RefreshCause::WorkspaceView, workspace=Some(view.id))
       let _ = reconcile_station_autodial(sess)
+      true
     }
-    _ => ()
+    _ => false
   }
 }
 
-fn comma_workspace_401(sess : RuntimeSession, comma : CommaProvider, streaks : Map[String, (Int, Int64)], ws : String) -> Unit {
+fn comma_workspace_401(sess : RuntimeSession, comma : CommaProvider, streaks : Map[String, (Int, Int64)], ws : String, req_me_seq : Int64) -> Unit {
+  if comma.signing_out || comma.me_seq != req_me_seq { return }
   let (count, seen) = streaks.get(ws).unwrap_or((0, 0L))
-  if seen == comma.me_seq { return }
+  if seen == req_me_seq { return }
   let next = if count < 7 { count + 1 } else { 7 }
-  streaks.set(ws, (next, comma.me_seq))
+  streaks.set(ws, (next, req_me_seq))
   if count == 0 {
     if !(comma.identifying && comma.reading_me) { comma_identify(sess, comma) }
     return
@@ -44,6 +46,7 @@ fn comma_workspace_401(sess : RuntimeSession, comma : CommaProvider, streaks : M
 fn comma_workspace_read_k(sess : RuntimeSession, comma : CommaProvider, ws : String, done : () -> Unit) -> Unit {
   let me = match comma.me { Some(me) => me; None => { done(); return } }
   let gen = comma.generation
+  let req_me_seq = comma.me_seq
   let epoch = sess.core.membership.cred_epoch_of(ws)
   let seq = sess.core.membership.next_cloud_seq()
   let still = fn() -> Bool { comma_workspace_stands(sess, comma, ws, gen, epoch) }
@@ -51,10 +54,10 @@ fn comma_workspace_read_k(sess : RuntimeSession, comma : CommaProvider, ws : Str
     if still() {
       match res {
         Ok(raw) => {
-          comma.stations_401.remove(ws)
-          comma_workspace_commit(sess, sync::comma_cloud_workspace(ws, raw, me.raw), seq, epoch, true)
+          let committed = comma_workspace_commit(sess, sync::comma_cloud_workspace(ws, raw, me.raw), seq, epoch, true)
+          if committed && comma.me_seq == req_me_seq { comma.stations_401.remove(ws) }
         }
-        Err((401, _)) => comma_workspace_401(sess, comma, comma.stations_401, ws)
+        Err((401, _)) => comma_workspace_401(sess, comma, comma.stations_401, ws, req_me_seq)
         _ => ()
       }
     }
@@ -64,18 +67,35 @@ fn comma_workspace_read_k(sess : RuntimeSession, comma : CommaProvider, ws : Str
 }
 
 fn comma_retry(sess : RuntimeSession, comma : CommaProvider) -> Unit {
-  if sess.stopped || comma.reread.is_some() { return }
+  if sess.stopped || comma.signing_out { return }
   let wait = sync::cloud_ws_backoff_ms(comma.retry)
+  let due = sess.sh.rt.now() + wait.to_int64()
+  match comma.reread_at {
+    Some(existing) if existing <= due => return
+    _ => ()
+  }
   if comma.retry < 6 { comma.retry += 1 }
   comma_reopen_later(sess, comma, wait)
 }
 
 fn comma_reopen_later(sess : RuntimeSession, comma : CommaProvider, delay : Int) -> Unit {
-  if sess.stopped || comma.reread.is_some() { return }
+  if sess.stopped || comma.signing_out { return }
+  let due = sess.sh.rt.now() + delay.to_int64()
+  match comma.reread_at {
+    Some(existing) if existing <= due => return
+    _ => ()
+  }
+  comma.cancel_reread()
+  let gen = comma.generation
+  comma.reread_at = Some(due)
   comma.reread = Some(sess.sh.rt.fork_quiet_named("comma:reopen", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
-        effect::Exit::Succeeded(_) if !sess.stopped => { comma.reread = None; comma_identify(sess, comma) }
+        effect::Exit::Succeeded(_) if !sess.stopped && comma.generation == gen && !comma.signing_out => {
+          comma.reread = None
+          comma.reread_at = None
+          comma_identify(sess, comma)
+        }
         _ => ()
       }
       fk(effect::Exit::Succeeded(()))
@@ -103,7 +123,7 @@ fn comma_workspace_event(sess : RuntimeSession, comma : CommaProvider, ws : Stri
   match store::get_workspace(sess.db, ws) {
     sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
       base_codec::JsonParseResult::Ok(doc) => match sync::comma_station_online(ws, doc, id, online, sess.sh.rt.now() / 1000L) {
-        Some(view) => comma_workspace_commit(sess, view, 0L, 0L, false)
+        Some(view) => { let _ = comma_workspace_commit(sess, view, 0L, 0L, false) }
         None => ()
       }
       _ => ()
@@ -196,6 +216,7 @@ fn comma_watch_workspace(sess : RuntimeSession, comma : CommaProvider, ws : Stri
   if comma.streams.contains(ws) || comma.opening.contains(ws) { return }
   comma.opening.set(ws, true)
   let gen = comma.generation
+  let req_me_seq = comma.me_seq
   let current = fn() -> Bool { !sess.stopped && comma.generation == gen && sess.core.can_read_workspace(ws) }
   let _ = sess.sh.rt.fork_quiet_named("comma:open:" + ws, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     comma_headers_k(comma, sess_lang(sess), [("accept", "text/event-stream")], fn(headers : Result[Array[(String, String)], protocol::CoreError]) -> Unit {
@@ -223,8 +244,8 @@ fn comma_watch_workspace(sess : RuntimeSession, comma : CommaProvider, ws : Stri
               }
               effect::Exit::Succeeded(stream) => {
                 (stream.close)()
-                if current() && stream.status == 401 {
-                  comma_workspace_401(sess, comma, comma.events_401, ws)
+                if current() && stream.status == 401 && comma.me_seq == req_me_seq {
+                  comma_workspace_401(sess, comma, comma.events_401, ws, req_me_seq)
                   fk(effect::Exit::Succeeded(()))
                   return
                 }
