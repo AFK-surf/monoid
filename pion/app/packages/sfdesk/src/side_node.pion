@@ -268,6 +268,36 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       sf::theme().p.sidebar
     }
   }
+  // Memoize visibility separately from `at()` so window resizes that move `at()` wake zero list reactions.
+  // `watched`: animation eligibility only. On the tape, false while resting on Page or Panel so covered peeking
+  // strips never trigger 250ms FLIP transitions; off the tape, true while open or peeking (`shown && seen > 0`).
+  // `paused`: pause DOM row publishing strictly when 0px visible (tape resting on Panel, or folded desktop).
+  let watched_c = signals::computed(fn(_) {
+    if wide.tape.get() {
+      wide.tape_at.get() == TapePane::Side ||
+      !tape_goes.rest.get() ||
+      wide.tape_pull.get() == Some(TapePane::Side) ||
+      wide.tape_ask.get() == Some(TapePane::Side)
+    } else {
+      let a = at()
+      a.shown && a.seen > 0.0
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
+  let paused_c = signals::computed(fn(_) {
+    if wide.tape.get() {
+      wide.tape_at.get() == TapePane::Panel &&
+      tape_goes.rest.get() &&
+      wide.tape_pull.get() is None &&
+      wide.tape_ask.get() is None
+    } else {
+      let a = at()
+      !(a.shown && a.seen > 0.0)
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
+  s.owns(fn() {
+    watched_c.dispose()
+    paused_c.dispose()
+  }) |> ignore
   let frame : sfpages::ListsNodeFrame = sfpages::ListsNodeFrame::{
     top: lists_top,
     under: fn() {
@@ -309,7 +339,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     }],
     shown: mode,
     at: list_at,
-    watched: fn() { true },
+    watched: fn() { watched_c.get_detached() },
   }
   // (while the app's first page waits for what it shows: drawn at none, the splash in its place, as the old views are)
   s
@@ -347,7 +377,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       }
     }), loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
-    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, hovered=hovered, list_width=fn() { at().laid_w }, clip_inset=fn() {
+    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, hovered=hovered, paused=fn() { paused_c.get_detached() }, list_width=fn() { at().laid_w }, clip_inset=fn() {
       let (ti, fi, _, _) = clip_c.get()
       (ti, fi)
     })

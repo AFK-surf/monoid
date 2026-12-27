@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
@@ -8,6 +9,7 @@ import "sfbase"
 import "sfdesk"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 import "utf16"
 import "view"
@@ -1880,5 +1882,1361 @@ test "unfolding from Stacked to Taped on a sidebar place keeps the sidebar in fr
   if !sfdesk::wide.tape.get() { panic("expected Taped shell at 673x841 for chat") }
   if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
     panic("expected tape_at to slide to Page for .Chat(...)")
+  }
+}
+
+///|
+struct TapeChatsProbe {
+  src : sfbase::Source
+  subs : collections::OrderedMap[String, Int]
+  rels : collections::OrderedMap[String, Int]
+  sigs : collections::OrderedMap[String, signals::Signal[sfbase::TopicState]]
+  bases : collections::OrderedMap[String, codec::Json]
+  ver : signals::Ref[Int]
+}
+
+///|
+fn tape_map_inc(m : collections::OrderedMap[String, Int], k : String) -> Unit {
+  let prev = m.get(k).unwrap_or(0)
+  m.set(k, prev + 1)
+}
+
+///|
+fn tape_map_sum(m : collections::OrderedMap[String, Int]) -> Int {
+  let mut total = 0
+  let it = collections::ordered_map_iter_lazy(m)
+  while true {
+    match (it.next)() {
+      Some((_, v)) => total += v
+      None => break
+    }
+  }
+  total
+}
+
+///|
+fn tape_chats_probe() -> TapeChatsProbe {
+  tape_chats_probe_mode("chat")
+}
+
+///|
+fn tape_chats_probe_mode(mode : String) -> TapeChatsProbe {
+  let base = sffixture::fixture(mode)
+  let subs : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let rels : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let sigs : collections::OrderedMap[String, signals::Signal[sfbase::TopicState]] = collections::ordered_map_new()
+  let bases : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let ver = signals::ref_new(10)
+  let wrapped : sfbase::Source = sfbase::Source::{
+    ..base,
+    release: fn(name, params) {
+      if name == "chats" {
+        let key = codec::Json::Object(params).stringify()
+        tape_map_inc(rels, key)
+        // Remove released signal so broadcasts never reach a released subscription.
+        sigs.remove(key)
+        bases.remove(key)
+      }
+      (base.release)(name, params)
+    },
+    topic_read: fn(name, params) {
+      if name == "chats" {
+        let key = codec::Json::Object(params).stringify()
+        match sigs.get(key) {
+          Some(sig) => return sig.get().snapshot()
+          Option::None => {
+            tape_map_inc(subs, key)
+            let init = (base.topic_read)(name, params)
+            match init.value {
+              Some(v) => bases.set(key, v)
+              Option::None => ()
+            }
+            let sig = signals::signal(sfbase::TopicState::{ value: init.value, error: init.error, version: init.version, waiting: false })
+            sigs.set(key, sig)
+            return sig.get().snapshot()
+          }
+        }
+      }
+      (base.topic_read)(name, params)
+    },
+  }
+  TapeChatsProbe::{ src: wrapped, subs, rels, sigs, bases, ver }
+}
+
+///|
+fn tape_chats_other_session(p : TapeChatsProbe, exclude : String) -> String {
+  let it = collections::ordered_map_iter_lazy(p.bases)
+  while true {
+    match (it.next)() {
+      Some((_, j)) =>
+      match j {
+        codec::Json::Object(m) =>
+        match m.get("days") {
+          Some(codec::Json::Array(days)) => {
+            for d in days {
+              match d {
+                codec::Json::Object(dm) =>
+                match dm.get("items") {
+                  Some(codec::Json::Array(items)) => {
+                    for it_j in items {
+                      match it_j {
+                        codec::Json::Object(im) => {
+                          let sess = match im.get("session") {
+                            Some(codec::Json::String(s)) => s
+                            _ => ""
+                          }
+                          if sess != "" && sess != exclude {
+                            return sess
+                          }
+                        }
+                        _ => ()
+                      }
+                    }
+                  }
+                  _ => ()
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+      None => break
+    }
+  }
+  ""
+}
+
+///|
+fn tape_chats_replace_last(j : codec::Json, target_session : String, new_text : String, new_ago : String) -> (codec::Json, Bool) {
+  let mut hit = false
+  let out = match j {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      match m.get("days") {
+        Some(codec::Json::Array(days)) => {
+          let new_days : Array[codec::Json] = []
+          for d in days {
+            match d {
+              codec::Json::Object(dm) => {
+                let dmo = dm.copy()
+                match dm.get("items") {
+                  Some(codec::Json::Array(items)) => {
+                    let new_items : Array[codec::Json] = []
+                    for it in items {
+                      match it {
+                        codec::Json::Object(im) => {
+                          let sess = match im.get("session") {
+                            Some(codec::Json::String(s)) => s
+                            _ => ""
+                          }
+                          let id = match im.get("id") {
+                            Some(codec::Json::String(s)) => s
+                            _ => ""
+                          }
+                          if sess == target_session || id == target_session || id.ends_with("/" + target_session) {
+                            let imo = im.copy()
+                            imo.set("last", sffixture::last(new_text))
+                            if imo.get("stateText") is Some(_) {
+                              imo.set("stateText", codec::Json::String(new_text))
+                            }
+                            if imo.get("stateRest") is Some(_) {
+                              imo.set("stateRest", codec::Json::String(" · " + new_text))
+                            }
+                            imo.set("ago", codec::Json::String(new_ago))
+                            new_items.push(codec::Json::Object(imo))
+                            hit = true
+                          } else {
+                            new_items.push(it)
+                          }
+                        }
+                        _ => new_items.push(it)
+                      }
+                    }
+                    dmo.set("items", codec::Json::Array(new_items))
+                  }
+                  _ => ()
+                }
+                new_days.push(codec::Json::Object(dmo))
+              }
+              _ => new_days.push(d)
+            }
+          }
+          o.set("days", codec::Json::Array(new_days))
+        }
+        _ => ()
+      }
+      codec::Json::Object(o)
+    }
+    _ => j
+  }
+  (out, hit)
+}
+
+///|
+fn tape_chats_remove_row(j : codec::Json, target : String) -> (codec::Json, Bool) {
+  let mut removed = false
+  let out = match j {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      match m.get("days") {
+        Some(codec::Json::Array(days)) => {
+          let new_days : Array[codec::Json] = []
+          for d in days {
+            match d {
+              codec::Json::Object(dm) => {
+                let dmo = dm.copy()
+                match dm.get("items") {
+                  Some(codec::Json::Array(items)) => {
+                    let new_items : Array[codec::Json] = []
+                    for it in items {
+                      match it {
+                        codec::Json::Object(im) => {
+                          let sess = match im.get("session") {
+                            Some(codec::Json::String(s)) => s
+                            _ => ""
+                          }
+                          let id = match im.get("id") {
+                            Some(codec::Json::String(s)) => s
+                            _ => ""
+                          }
+                          if sess == target || id == target || id.ends_with("/" + target) {
+                            removed = true
+                          } else {
+                            new_items.push(it)
+                          }
+                        }
+                        _ => new_items.push(it)
+                      }
+                    }
+                    dmo.set("items", codec::Json::Array(new_items))
+                  }
+                  _ => ()
+                }
+                new_days.push(codec::Json::Object(dmo))
+              }
+              _ => new_days.push(d)
+            }
+          }
+          o.set("days", codec::Json::Array(new_days))
+        }
+        _ => ()
+      }
+      codec::Json::Object(o)
+    }
+    _ => j
+  }
+  (out, removed)
+}
+
+///|
+fn tape_chats_move_to_top(j : codec::Json, target : String) -> (codec::Json, Bool) {
+  let mut moved = false
+  let out = match j {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      match m.get("days") {
+        Some(codec::Json::Array(days)) if !days.is_empty() => {
+          let mut found : Option[codec::Json] = Option::None
+          let stripped : Array[codec::Json] = []
+          for d in days {
+            match d {
+              codec::Json::Object(dm) => {
+                let dmo = dm.copy()
+                match dm.get("items") {
+                  Some(codec::Json::Array(items)) => {
+                    let new_items : Array[codec::Json] = []
+                    for it in items {
+                      match it {
+                        codec::Json::Object(im) => {
+                          let sess = match im.get("session") {
+                            Some(codec::Json::String(s)) => s
+                            _ => ""
+                          }
+                          let id = match im.get("id") {
+                            Some(codec::Json::String(s)) => s
+                            _ => ""
+                          }
+                          if found is Option::None && (sess == target || id == target || id.ends_with("/" + target)) {
+                            found = Some(it)
+                            moved = true
+                          } else {
+                            new_items.push(it)
+                          }
+                        }
+                        _ => new_items.push(it)
+                      }
+                    }
+                    dmo.set("items", codec::Json::Array(new_items))
+                  }
+                  _ => ()
+                }
+                stripped.push(codec::Json::Object(dmo))
+              }
+              _ => stripped.push(d)
+            }
+          }
+          if found is Some(row) && !stripped.is_empty() {
+            match stripped[0] {
+              codec::Json::Object(dm0) => {
+                let d0 = dm0.copy()
+                let items0 : Array[codec::Json] = [row]
+                match dm0.get("items") {
+                  Some(codec::Json::Array(rest)) => {
+                    for it in rest { items0.push(it) }
+                  }
+                  _ => ()
+                }
+                d0.set("items", codec::Json::Array(items0))
+                stripped[0] = codec::Json::Object(d0)
+              }
+              _ => ()
+            }
+          }
+          o.set("days", codec::Json::Array(stripped))
+        }
+        _ => ()
+      }
+      codec::Json::Object(o)
+    }
+    _ => j
+  }
+  (out, moved)
+}
+
+///|
+fn tape_chats_set_empty(j : codec::Json) -> codec::Json {
+  match j {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      o.set("days", codec::Json::Array([]))
+      o.set("note", codec::Json::Object(collections::ordered_map_from_array([
+        ("empty", codec::Json::True),
+        ("reading", codec::Json::False),
+        ("failing", codec::Json::Array([])),
+      ])))
+      codec::Json::Object(o)
+    }
+    _ => j
+  }
+}
+
+///|
+fn tape_chats_prepend_new_row(j : codec::Json, session : String, title : String, text : String) -> (codec::Json, Bool) {
+  let mut added = false
+  let out = match j {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      match m.get("days") {
+        Some(codec::Json::Array(days)) if !days.is_empty() => {
+          let new_days : Array[codec::Json] = []
+          for idx in 0..<days.length() {
+            let d = days[idx]
+            if idx == 0 {
+              match d {
+                codec::Json::Object(dm) => {
+                  let dmo = dm.copy()
+                  match dm.get("items") {
+                    Some(codec::Json::Array(items)) => {
+                      let new_items : Array[codec::Json] = []
+                      if !items.is_empty() {
+                        match items[0] {
+                          codec::Json::Object(first) => {
+                            let row = first.copy()
+                            row.set("id", codec::Json::String(session))
+                            row.set("session", codec::Json::String(session))
+                            row.set("title", codec::Json::String(title))
+                            row.set("last", sffixture::last(text))
+                            row.set("ago", codec::Json::String("刚刚"))
+                            new_items.push(codec::Json::Object(row))
+                            added = true
+                          }
+                          _ => ()
+                        }
+                      }
+                      for it in items { new_items.push(it) }
+                      dmo.set("items", codec::Json::Array(new_items))
+                    }
+                    _ => ()
+                  }
+                  new_days.push(codec::Json::Object(dmo))
+                }
+                _ => new_days.push(d)
+              }
+            } else {
+              new_days.push(d)
+            }
+          }
+          o.set("days", codec::Json::Array(new_days))
+        }
+        _ => ()
+      }
+      codec::Json::Object(o)
+    }
+    _ => j
+  }
+  (out, added)
+}
+
+///|
+fn tape_chats_apply_all(p : TapeChatsProbe, f : (codec::Json) -> (codec::Json, Bool)) -> Int {
+  p.ver.v += 1
+  let v = p.ver.v
+  let mut updated = 0
+  let it = collections::ordered_map_iter_lazy(p.sigs)
+  while true {
+    match (it.next)() {
+      Some((key, sig)) =>
+      match p.bases.get(key) {
+        Some(j) => {
+          let (next_j, hit) = f(j)
+          if hit {
+            p.bases.set(key, next_j)
+            sig.set(sfbase::TopicState::{ value: Some(next_j), error: Option::None, version: v, waiting: false })
+            updated += 1
+          }
+        }
+        Option::None => ()
+      }
+      None => break
+    }
+  }
+  updated
+}
+
+///|
+fn tape_chats_push_delta(p : TapeChatsProbe, target_session : String, text : String, ago : String) -> Int {
+  tape_chats_apply_all(p, fn(j) { tape_chats_replace_last(j, target_session, text, ago) })
+}
+
+///|
+fn tape_chats_push_new_row(p : TapeChatsProbe, session : String, title : String, text : String) -> Int {
+  tape_chats_apply_all(p, fn(j) { tape_chats_prepend_new_row(j, session, title, text) })
+}
+
+///|
+fn tape_chats_push_remove(p : TapeChatsProbe, target : String) -> Int {
+  tape_chats_apply_all(p, fn(j) { tape_chats_remove_row(j, target) })
+}
+
+///|
+fn tape_chats_push_move_top(p : TapeChatsProbe, target : String) -> Int {
+  tape_chats_apply_all(p, fn(j) { tape_chats_move_to_top(j, target) })
+}
+
+///|
+fn tape_chats_push_empty(p : TapeChatsProbe) -> Int {
+  tape_chats_apply_all(p, fn(j) { (tape_chats_set_empty(j), true) })
+}
+
+///|
+fn tape_chats_assert_same_subs(p : TapeChatsProbe, subs_base : Int, rels_base : Int, keys_base : Array[String], label : String) -> Unit {
+  let subs_now = tape_map_sum(p.subs)
+  let rels_now = tape_map_sum(p.rels)
+  if rels_now != rels_base {
+    panic("\{label}: expected 0 chats releases, got \{rels_now - rels_base}")
+  }
+  if subs_now != subs_base {
+    panic("\{label}: expected 0 chats resubscriptions/extra keys, got \{subs_now - subs_base}")
+  }
+  let keys_now = collections::ordered_map_keys_iter(p.sigs).collect()
+  if keys_now != keys_base {
+    panic("\{label}: active chats subscription keys changed")
+  }
+}
+
+///|
+test "medium tape Page keeps peeking sidebar live without view::transition" {
+  new_run()
+  let p = tape_chats_probe()
+  let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=692.0, h=763.0, platform=2, scale=3.0, loc="src/sfapp/tape_wbtest.mbt:1900@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0 + 300.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
+    page_over(t, 692.0)
+    t.run_for(ui::move_most_ms)
+  }
+  if !sfdesk::wide.tape.get() || sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
+    panic("expected Medium tape resting on Page")
+  }
+  let subs_base = tape_map_sum(p.subs)
+  let rels_base = tape_map_sum(p.rels)
+  let keys_base = collections::ordered_map_keys_iter(p.sigs).collect()
+
+  // Prepend new row while resting on Page: visible immediately on next frame, 0 FLIP transition.
+  let saw_tx = signals::ref_new(false)
+  let checked = signals::ref_new(false)
+  signals::start_batch()
+  let upd1 = tape_chats_push_new_row(p, "s-page-top", "新顶部会话", "刚刚")
+  signals::after_flush(fn() {
+    if !checked.v {
+      checked.v = true
+      saw_tx.v = view::transition_now()
+    }
+  })
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  if upd1 == 0 || !checked.v { panic("expected update and after_flush sample on Page prepend") }
+  if saw_tx.v { panic("expected 0 view::transition on Medium Page peeking sidebar prepend") }
+  if t.find("新顶部会话") is None { panic("expected prepended row immediately in peeking sidebar on Page") }
+  tape_chats_assert_same_subs(p, subs_base, rels_base, keys_base, "Page prepend")
+
+  // Reorder existing row to top while resting on Page: live update, 0 FLIP transition.
+  saw_tx.v = false
+  checked.v = false
+  signals::start_batch()
+  let upd2 = tape_chats_push_move_top(p, "c3")
+  signals::after_flush(fn() {
+    if !checked.v {
+      checked.v = true
+      saw_tx.v = view::transition_now()
+    }
+  })
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  if upd2 == 0 || !checked.v { panic("expected update and after_flush sample on Page reorder") }
+  if saw_tx.v { panic("expected 0 view::transition on Medium Page peeking sidebar reorder") }
+  let c3_pos = t.find("夜里的构建又失败了")
+  let top_pos = t.find("新顶部会话")
+  match (c3_pos, top_pos) {
+    (Some(p3), Some(pt)) if p3.1 < pt.1 => ()
+    _ => panic("expected reordered c3 above previous top row on Page")
+  }
+
+  // Remove row while resting on Page: removed immediately, 0 FLIP transition.
+  saw_tx.v = false
+  checked.v = false
+  signals::start_batch()
+  let upd3 = tape_chats_push_remove(p, "s-page-top")
+  signals::after_flush(fn() {
+    if !checked.v {
+      checked.v = true
+      saw_tx.v = view::transition_now()
+    }
+  })
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  if upd3 == 0 || !checked.v { panic("expected update and after_flush sample on Page remove") }
+  if saw_tx.v { panic("expected 0 view::transition on Medium Page peeking sidebar remove") }
+  if t.find("新顶部会话") is Some(_) { panic("expected removed row gone immediately on Page") }
+  tape_chats_assert_same_subs(p, subs_base, rels_base, keys_base, "Page remove")
+}
+
+///|
+test "medium tape Panel pauses hidden sidebar without unsubscribing chats" {
+  new_run()
+  let p = tape_chats_probe()
+  let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=692.0, h=763.0, platform=2, scale=3.0, loc="src/sfapp/tape_wbtest.mbt:1901@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0 + 300.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
+    page_over(t, 692.0)
+    t.run_for(ui::move_most_ms)
+  }
+  let other = tape_chats_other_session(p, "s-c1")
+  if other == "" { panic("expected another chat session in fixture") }
+  // Capture baseline BEFORE entering Panel (`paused=true`).
+  let subs_base = tape_map_sum(p.subs)
+  let rels_base = tape_map_sum(p.rels)
+  let keys_base = collections::ordered_map_keys_iter(p.sigs).collect()
+  let pane_key = sfbase::pane_scroll_key(p.src, "ws1", sfbase::filter_of(p.src, "ws1"))
+
+  tap_said(t, "打开侧栏")
+  t.leave()
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
+    panic("expected Medium tape resting on Panel")
+  }
+  if !sfbase::pane_paused(pane_key) {
+    panic("expected sidebar pane marked paused while resting on Panel")
+  }
+  tape_chats_assert_same_subs(p, subs_base, rels_base, keys_base, "Panel entry")
+
+  // Other chat and current chat deltas while paused on Panel: 0 tree_laid, 0 laid, not painted, 0 releases/resubs.
+  signals::start_batch()
+  let upd1 = tape_chats_push_delta(p, other, "后台新消息摘要测试 #1", "刚刚")
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  let fp1 = t.frame_perf()
+  if upd1 == 0 { panic("expected other chat delta to update at least one chats topic") }
+  if fp1.tree_laid != 0 || fp1.laid != 0 || fp1.painted {
+    panic("expected Panel paused sidebar idle on other chat delta, got tree_laid=\{fp1.tree_laid} laid=\{fp1.laid} painted=\{fp1.painted}")
+  }
+  tape_chats_assert_same_subs(p, subs_base, rels_base, keys_base, "Panel other delta")
+
+  signals::start_batch()
+  let upd2 = tape_chats_push_delta(p, "s-c1", "当前会话列表摘要更新 #2", "刚刚")
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  let fp2 = t.frame_perf()
+  if upd2 == 0 { panic("expected current chat delta to update at least one chats topic") }
+  if fp2.tree_laid != 0 || fp2.laid != 0 || fp2.painted {
+    panic("expected Panel paused sidebar idle on current chat delta, got tree_laid=\{fp2.tree_laid} laid=\{fp2.laid} painted=\{fp2.painted}")
+  }
+  tape_chats_assert_same_subs(p, subs_base, rels_base, keys_base, "Panel current delta")
+  if t.find("后台新消息摘要测试 #1") is Some(_) || t.find("当前会话列表摘要更新 #2") is Some(_) {
+    panic("expected paused sidebar not to publish snippets while resting on Panel")
+  }
+
+  // Wake silently back to Side via tape_pull: first frame aligns backlog with 0 view::transition.
+  let saw_tx = signals::ref_new(false)
+  let checked = signals::ref_new(false)
+  signals::start_batch()
+  sfdesk::wide.tape_pull.set(Some(sfdesk::TapePane::Side))
+  signals::after_flush(fn() {
+    if !checked.v {
+      checked.v = true
+      saw_tx.v = view::transition_now()
+    }
+  })
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  if !checked.v { panic("expected after_flush callback on Panel wake") }
+  if saw_tx.v { panic("expected silent sync (no view::transition) waking from Panel") }
+  if sfbase::pane_paused(pane_key) { panic("expected pane_paused cleared on wake") }
+  if t.find("后台新消息摘要测试 #1") is None || t.find("当前会话列表摘要更新 #2") is None {
+    panic("expected backlog snippets immediately on wake frame from Panel")
+  }
+  tape_chats_assert_same_subs(p, subs_base, rels_base, keys_base, "Panel wake")
+}
+
+///|
+test "folded desktop pauses sidebar and wakes first-frame even under hover" {
+  new_run()
+  let p = tape_chats_probe()
+  let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=1280.0, h=800.0, platform=0, scale=2.0, loc="src/sfapp/tape_wbtest.mbt:1902@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let subs_base = tape_map_sum(p.subs)
+  let rels_base = tape_map_sum(p.rels)
+  let keys_base = collections::ordered_map_keys_iter(p.sigs).collect()
+  let pane_key = sfbase::pane_scroll_key(p.src, "ws1", sfbase::filter_of(p.src, "ws1"))
+
+  // Fold desktop sidebar completely (0px visible -> paused=true).
+  sfdesk::wide.folded.set(true)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sfbase::pane_paused(pane_key) {
+    panic("expected folded desktop sidebar marked paused")
+  }
+  tape_chats_assert_same_subs(p, subs_base, rels_base, keys_base, "desktop fold")
+
+  // Insert a new top row X while paused; assert 0 tree_laid, 0 releases/resubs, not published.
+  signals::start_batch()
+  let upd = tape_chats_push_new_row(p, "s-hover-wake", "悬停唤醒首帧", "刚刚到达")
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  let fp = t.frame_perf()
+  if upd == 0 { panic("expected new row delta while folded") }
+  if fp.tree_laid != 0 || fp.laid != 0 || fp.painted {
+    panic("expected folded desktop sidebar idle, got tree_laid=\{fp.tree_laid} laid=\{fp.laid} painted=\{fp.painted}")
+  }
+  if t.find("悬停唤醒首帧") is Some(_) {
+    panic("expected folded desktop sidebar not to publish while paused")
+  }
+  tape_chats_assert_same_subs(p, subs_base, rels_base, keys_base, "desktop folded delta")
+
+  // Place pointer over sidebar area BEFORE unfolding, then unfold and check the VERY FIRST frame.
+  // Compare `sfpages::rows_rest()` (RowsMotion FLIP schedule) and row Y coordinates against settled state,
+  // since desktop sidebar unfolding itself runs an unrelated shell `view::transition`.
+  t.move_to(120.0, 260.0)
+  let rest_before = sfpages::rows_rest()
+  sfdesk::wide.folded.set(false)
+  t.frame_at(t.next_frame_time())
+  if sfpages::rows_rest() != rest_before {
+    panic("expected no RowsMotion FLIP animation scheduled when waking folded desktop sidebar")
+  }
+  if sfbase::pane_paused(pane_key) {
+    panic("expected pane_paused cleared on desktop unfold")
+  }
+  let (ny0, oy0) = (t.get(.Link, label="悬停唤醒首帧").rect.1, t.get(.Link, label="整理发布清单").rect.1)
+  if !(ny0 < oy0) {
+    panic("expected hovered unfold first frame to show new top row X above previous first row (new_y=\{ny0}, old_y=\{oy0})")
+  }
+  t.run_for(ui::move_most_ms)
+  let (ny1, oy1) = (t.get(.Link, label="悬停唤醒首帧").rect.1, t.get(.Link, label="整理发布清单").rect.1)
+  if (ny1 - ny0).abs() >= 0.5 || (oy1 - oy0).abs() >= 0.5 {
+    panic("expected rows already at final Y on wake frame without vertical FLIP (wake=\{ny0},\{oy0} settled=\{ny1},\{oy1})")
+  }
+  tape_chats_assert_same_subs(p, subs_base, rels_base, keys_base, "desktop wake")
+}
+
+///|
+test "paused sidebar navigation and archive fallback read live core order" {
+  // Verify both folded desktop and Medium Panel.
+  for is_panel in [false, true] {
+    new_run()
+    let p = tape_chats_probe()
+    let w = if is_panel { 692.0 } else { 1280.0 }
+    let h = if is_panel { 763.0 } else { 800.0 }
+    let plat = if is_panel { 2 } else { 0 }
+    let open_sess = if is_panel { "s-c1" } else { "c1" }
+    let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=w, h=h, platform=plat, scale=2.0, loc="src/sfapp/tape_wbtest.mbt:1904@stillfail")
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: open_sess, title: "整理发布清单", station_name: "Willow" })
+    t.draw()
+    t.run_for(ui::move_most_ms * 2.0 + 300.0)
+    if is_panel {
+      // Align c1 row's session key with s-c1 so chat_fixture's side panel and chats list match the same open chat.
+      tape_chats_apply_all(p, fn(j) {
+        match j {
+          codec::Json::Object(m) => {
+            let o = m.copy()
+            match m.get("days") {
+              Some(codec::Json::Array(days)) => {
+                let nd : Array[codec::Json] = []
+                for d in days {
+                  match d {
+                    codec::Json::Object(dm) => {
+                      let dmo = dm.copy()
+                      match dm.get("items") {
+                        Some(codec::Json::Array(items)) => {
+                          let ni : Array[codec::Json] = []
+                          for it in items {
+                            match it {
+                              codec::Json::Object(im) if im.get("id") == Some(codec::Json::String("c1")) => {
+                                let imo = im.copy()
+                                imo.set("session", codec::Json::String("s-c1"))
+                                ni.push(codec::Json::Object(imo))
+                              }
+                              _ => ni.push(it)
+                            }
+                          }
+                          dmo.set("items", codec::Json::Array(ni))
+                        }
+                        _ => ()
+                      }
+                      nd.push(codec::Json::Object(dmo))
+                    }
+                    _ => nd.push(d)
+                  }
+                }
+                o.set("days", codec::Json::Array(nd))
+              }
+              _ => ()
+            }
+            (codec::Json::Object(o), true)
+          }
+          _ => (j, false)
+        }
+      }) |> ignore
+      t.frame_at(t.next_frame_time())
+      if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
+        page_over(t, w)
+        t.run_for(ui::move_most_ms)
+      }
+      tap_said(t, "打开侧栏")
+      t.leave()
+    } else {
+      sfdesk::wide.folded.set(true)
+    }
+    t.run_for(ui::move_most_ms * 2.0)
+    let pane_key = sfbase::pane_scroll_key(p.src, "ws1", sfbase::filter_of(p.src, "ws1"))
+    if !sfbase::pane_paused(pane_key) {
+      panic("expected pane paused (panel=\{is_panel} tape_at=\{sfdesk::wide.tape_at.get() == sfdesk::TapePane::Panel} pane_key=\{pane_key} all_paused=\{collections::ordered_map_keys_iter(sfbase::paused_panes).collect().join(",")})")
+    }
+
+    // Remote removes B (c2) while A (c1) is open and sidebar is paused; next chat must be C (c3), not B.
+    signals::start_batch()
+    let rem = tape_chats_push_remove(p, "c2")
+    signals::end_batch()
+    t.frame_at(t.next_frame_time())
+    if rem == 0 { panic("expected c2 removal to update chats topic") }
+    let ws = sfbase::Workspace::{ id: "ws1", name: "", emoji: "", icon: "", email: "" }
+    sfdesk::neighbour(p.src, ws, 1)
+    t.frame_at(t.next_frame_time())
+    if open_title() != "夜里的构建又失败了" {
+      panic("expected next chat C after removing B while paused (panel=\{is_panel}), got \{open_title()}")
+    }
+    if is_panel {
+      // Navigate back to s-c1 (which has a side panel in the fixture) and re-enter Panel so D is inserted while paused.
+      sfdesk::neighbour(p.src, ws, -1)
+      t.run_for(ui::move_most_ms * 2.0 + 300.0)
+      if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
+        if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
+          page_over(t, w)
+          t.run_for(ui::move_most_ms)
+        }
+        tap_said(t, "打开侧栏")
+        t.leave()
+        t.run_for(ui::move_most_ms * 2.0)
+      }
+      if !sfbase::pane_paused(pane_key) {
+        panic("expected Medium Panel sidebar paused before inserting D")
+      }
+    } else if !sfbase::pane_paused(pane_key) {
+      panic("expected folded desktop sidebar still paused after neighbour jump")
+    }
+
+    // Creating/opening new chat D while paused must also navigate to its live neighbor.
+    signals::start_batch()
+    let add_d = tape_chats_push_new_row(p, "c-new-d", "新建会话 D", "刚刚")
+    signals::end_batch()
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "c-new-d", title: "新建会话 D", station_name: "Willow" })
+    t.frame_at(t.next_frame_time())
+    if add_d == 0 { panic("expected D prepend to update chats topic") }
+    sfdesk::neighbour(p.src, ws, 1)
+    t.frame_at(t.next_frame_time())
+    if open_title() != "整理发布清单" {
+      panic("expected next chat A after opening D while paused (panel=\{is_panel}), got \{open_title()}")
+    }
+  }
+}
+
+///|
+test "medium tape Panel drag back to Page unpauses before release, cancels back to paused, and commits" {
+  new_run()
+  let p = tape_chats_probe()
+  let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=692.0, h=763.0, platform=2, scale=3.0, loc="src/sfapp/tape_wbtest.mbt:1910@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0 + 300.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
+    page_over(t, 692.0)
+    t.run_for(ui::move_most_ms)
+  }
+  tap_said(t, "打开侧栏")
+  t.leave()
+  t.run_for(ui::move_most_ms * 2.0)
+  let pane_key = sfbase::pane_scroll_key(p.src, "ws1", sfbase::filter_of(p.src, "ws1"))
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel || !sfbase::pane_paused(pane_key) {
+    panic("expected Medium tape resting on Panel with paused sidebar")
+  }
+
+  // Push new top row while paused on Panel: stays unpublished until gesture starts.
+  signals::start_batch()
+  let upd = tape_chats_push_new_row(p, "s-panel-drag", "Panel拖回首帧", "刚刚")
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  if upd == 0 || t.find("Panel拖回首帧") is Some(_) {
+    panic("expected new row unpublished while resting on Panel")
+  }
+
+  // Begin real Panel -> Page back gesture and hold mid-drag BEFORE releasing.
+  let mut at = t.time()
+  t.back_raw(0, 0.0, at)
+  for step in 1..<9 {
+    at = at + 16.0
+    t.back_raw(1, step.to_double() * 70.0, at)
+    t.frame_at(at)
+  }
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
+    panic("expected tape_at still Panel before release")
+  }
+  if sfdesk::wide.tape_pull.get() != Some(sfdesk::TapePane::Page) {
+    panic("expected tape_pull == Some(Page) during Panel drag")
+  }
+  if sfbase::pane_paused(pane_key) {
+    panic("expected sidebar unpaused immediately when dragging Panel back toward Page")
+  }
+  if t.find("Panel拖回首帧") is None {
+    panic("expected new row published mid-drag before releasing Panel -> Page gesture")
+  }
+
+  // Cancel gesture back to Panel: sidebar re-enters paused state once settled.
+  t.back_raw(3, 0.0, at + 16.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel || !sfbase::pane_paused(pane_key) {
+    panic("expected cancelled Panel drag to settle back to paused on Panel")
+  }
+
+  // Retry gesture and commit to Page: stays unpaused on Page.
+  at = t.time()
+  t.back_raw(0, 0.0, at)
+  for step in 1..<9 {
+    at = at + 16.0
+    t.back_raw(1, step.to_double() * 70.0, at)
+    t.frame_at(at)
+  }
+  t.back_raw(2, 580.0, at + 16.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page || sfbase::pane_paused(pane_key) {
+    panic("expected committed Panel -> Page gesture to leave sidebar unpaused on Page")
+  }
+}
+
+///|
+test "desktop inline archive last row then fold before empty snapshot keeps undo toast" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let empty_sig = signals::signal(false)
+  let archive_calls : Array[codec::Json] = []
+  let row_json = sffixture::row("c1", "整理发布清单", "ws1/st1", "2 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("last", sffixture::last("最后一条"))]; collections::ordered_map_from_array(pairs) }))
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "chat.archive" {
+        archive_calls.push(params)
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        return
+      }
+      (base.call)(name, params, done)
+    },
+    topic_read: fn(name, params) {
+      guard name == "chats" else { return (base.topic_read)(name, params) }
+      let is_empty = empty_sig.get()
+      let days : Array[codec::Json] = if is_empty {
+        []
+      } else {
+        [codec::Json::Object(collections::ordered_map_from_array([("daysAgo", codec::Json::Number(0.0, Option::None)), ("items", codec::Json::Array([row_json]))]))]
+      }
+      let obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+        ("days", codec::Json::Array(days)),
+        ("note", codec::Json::Object(collections::ordered_map_from_array([
+          ("empty", if is_empty { codec::Json::True } else { codec::Json::False }),
+          ("reading", codec::Json::False),
+          ("failing", codec::Json::Array([])),
+        ]))),
+      ])
+      sfbase::Topic::{ value: Some(codec::Json::Object(obj)), error: Option::None, version: if is_empty { 2 } else { 1 } }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, scale=2.0, loc="src/sfapp/tape_wbtest.mbt:1911@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let row_link = t.get(.Link, label="整理发布清单")
+  t.right_click(row_link.rect.0 + row_link.rect.2 / 2.0, row_link.rect.1 + row_link.rect.3 / 2.0)
+  t.frame()
+  let (lx, ly) = collections::opt_unwrap(collections::arr_last(t.reachable("=归档")))
+  t.tap(lx, ly)
+  if archive_calls.length() != 1 { panic("expected 1 chat.archive call") }
+
+  // Fold desktop sidebar BEFORE the empty snapshot arrives.
+  sfdesk::wide.folded.set(true)
+  t.run_for(ui::move_most_ms * 2.0)
+  let n_before = sfbase::app.toast.get().n
+  empty_sig.set(true)
+  t.frame_at(t.next_frame_time())
+  let toast = sfbase::app.toast.get()
+  if toast.n == n_before || !toast.words.contains("整理发布清单") || !toast.words.contains("已归档") || toast.action != "撤销" {
+    panic("expected undo toast while folded after last-row archive empty snapshot, got words='\{toast.words}' action='\{toast.action}'")
+  }
+  let pane_key = sfbase::pane_scroll_key(src, "ws1", sfbase::filter_of(src, "ws1"))
+  // Once the empty snapshot arrives and the toast fires (5s timer later clears `archived_here`), confirm folding pauses.
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="撤销")).rect
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  if archive_calls.length() != 2 || settings::field(Some(archive_calls[1]), "archived") != Some(codec::Json::False) {
+    panic("expected undo button to send chat.archive archived=false")
+  }
+  // Tapping 撤销 updates/clears the toast once; advancing past 5s and unfolding must not re-fire an archive toast.
+  let toast_n_after_undo = sfbase::app.toast.get().n
+  t.run_for(sf::toast_action_ms + ui::move_most_ms)
+  if !sfbase::pane_paused(pane_key) {
+    panic("expected folded desktop sidebar paused after toast/archive window elapsed")
+  }
+  sfdesk::wide.folded.set(false)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.toast.get().n != toast_n_after_undo || sfbase::app.toast.get().words.contains("已归档") {
+    panic("expected no duplicate undo toast after unfolding past 5s window (words='\{sfbase::app.toast.get().words}')")
+  }
+}
+
+///|
+test "desktop inline undo followed by clearing unread filter still allows pause" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let subs : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let rels : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let sigs : collections::OrderedMap[String, signals::Signal[sfbase::TopicState]] = collections::ordered_map_new()
+  let ver = signals::ref_new(10)
+  let row_a = sffixture::row("c1", "未读会话甲", "ws1/st1", "2 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("last", sffixture::last("甲摘要"))]; collections::ordered_map_from_array(pairs) }))
+  let row_b = sffixture::row("c2", "未读会话乙", "ws1/st1", "3 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("last", sffixture::last("乙摘要"))]; collections::ordered_map_from_array(pairs) }))
+  let row_new = sffixture::row("c-after-undo", "撤销后新行", "ws1/st1", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("last", sffixture::last("新行摘要"))]; collections::ordered_map_from_array(pairs) }))
+  let wrap_days = fn(items : Array[codec::Json]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("daysAgo", codec::Json::Number(0.0, Option::None)), ("items", codec::Json::Array(items))]))])),
+    ]))
+  }
+  let archive_calls : Array[codec::Json] = []
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "chat.archive" {
+        archive_calls.push(params)
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        return
+      }
+      (base.call)(name, params, done)
+    },
+    release: fn(name, params) {
+      if name == "chats" {
+        let key = codec::Json::Object(params).stringify()
+        tape_map_inc(rels, key)
+        sigs.remove(key)
+      }
+      (base.release)(name, params)
+    },
+    topic_read: fn(name, params) {
+      guard name == "chats" else { return (base.topic_read)(name, params) }
+      let key = codec::Json::Object(params).stringify()
+      match sigs.get(key) {
+        Some(sig) => sig.get().snapshot()
+        Option::None => {
+          tape_map_inc(subs, key)
+          let init = wrap_days([row_a, row_b])
+          let sig = signals::signal(sfbase::TopicState::{ value: Some(init), error: Option::None, version: 1, waiting: false })
+          sigs.set(key, sig)
+          sig.get().snapshot()
+        }
+      }
+    },
+  }
+  sfbase::set_unread_filter("ws1", true)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, scale=2.0, loc="src/sfapp/tape_wbtest.mbt:1912@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let row_link = t.get(.Link, label="未读会话甲")
+  t.right_click(row_link.rect.0 + row_link.rect.2 / 2.0, row_link.rect.1 + row_link.rect.3 / 2.0)
+  t.frame()
+  let (lx, ly) = collections::opt_unwrap(collections::arr_last(t.reachable("=归档")))
+  t.tap(lx, ly)
+  if archive_calls.length() != 1 { panic("expected 1 chat.archive call") }
+
+  // Deliver deleting snapshot to active unread key so inline undo tray renders.
+  ver.v += 1
+  let v_del = ver.v
+  let it_d = collections::ordered_map_iter_lazy(sigs)
+  while true {
+    match (it_d.next)() {
+      Some((_, sig)) => sig.set(sfbase::TopicState::{ value: Some(wrap_days([row_b])), error: Option::None, version: v_del, waiting: false })
+      None => break
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  let (ux, uy, uw, uh) = collections::opt_unwrap(t.query(.Button, label="撤销")).rect
+  t.tap(ux + uw / 2.0, uy + uh / 2.0)
+  if archive_calls.length() != 2 || settings::field(Some(archive_calls[1]), "archived") != Some(codec::Json::False) {
+    panic("expected inline undo to send chat.archive archived=false, got calls=\{archive_calls.length()}")
+  }
+
+  // Immediately clear unread filter on the next frame (unmounting old lane before ~453ms restore completes).
+  t.frame_at(t.next_frame_time())
+  sfbase::set_unread_filter("ws1", false)
+  t.frame_at(t.next_frame_time())
+  let new_key = sfbase::pane_scroll_key(src, "ws1", sfbase::filter_of(src, "ws1"))
+  let target_topic_key = codec::Json::Object(sfbase::chats_params_query("ws1", sfbase::pane_list_query(src, "ws1", sfbase::filter_of(src, "ws1")))).stringify()
+  if !sigs.contains(target_topic_key) {
+    panic("expected target topic key subscribed: \{target_topic_key}")
+  }
+  let rels_base = rels.get(target_topic_key).unwrap_or(0)
+  let subs_base = subs.get(target_topic_key).unwrap_or(0)
+
+  // Fold desktop sidebar and advance past 5s: new lane MUST be paused (not pinned by undone `archived_here`).
+  sfdesk::wide.folded.set(true)
+  t.run_for(sf::toast_action_ms + ui::move_most_ms)
+  if !sfbase::pane_paused(new_key) {
+    panic("expected new lane paused after inline undo + filter clear + fold + >5s")
+  }
+  let shown_before = sfbase::days_shown(new_key)
+  ver.v += 1
+  let v_new = ver.v
+  signals::start_batch()
+  match sigs.get(target_topic_key) {
+    Some(sig) => sig.set(sfbase::TopicState::{ value: Some(wrap_days([row_new, row_a, row_b])), error: Option::None, version: v_new, waiting: false })
+    Option::None => panic("expected target topic signal still live while paused")
+  }
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  let fp = t.frame_perf()
+  if fp.tree_laid != 0 || fp.laid != 0 {
+    panic("expected 0 layout on paused new lane after undo+filter clear, got tree_laid=\{fp.tree_laid} laid=\{fp.laid}")
+  }
+  if !physical_equal(sfbase::days_shown(new_key), shown_before) {
+    panic("expected days_shown unchanged while new lane is paused")
+  }
+  if rels.get(target_topic_key).unwrap_or(0) != rels_base || subs.get(target_topic_key).unwrap_or(0) != subs_base {
+    panic("expected target topic subscription continuously alive while paused")
+  }
+  if t.find("撤销后新行") is Some(_) {
+    panic("expected new row unpublished while paused")
+  }
+
+  // Unfold: new row appears on the very first frame.
+  sfdesk::wide.folded.set(false)
+  t.frame_at(t.next_frame_time())
+  if t.query(.Link, label="撤销后新行") is None {
+    panic("expected new row visible on first frame after unfolding")
+  }
+}
+
+///|
+test "paused sidebar empty and non-empty transitions stay consistent" {
+  new_run()
+  let p = tape_chats_probe()
+  let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=1280.0, h=800.0, platform=0, scale=2.0, loc="src/sfapp/tape_wbtest.mbt:1905@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  // Save per-key non-empty snapshots before emptying only the target keys while paused.
+  let saved_by_key : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let it = collections::ordered_map_iter_lazy(p.bases)
+  while true {
+    match (it.next)() {
+      Some((k, j)) => saved_by_key.set(k, j)
+      None => break
+    }
+  }
+  if saved_by_key.is_empty() { panic("expected saved non-empty chats JSON") }
+  let empty_text = sf::t("web-main.sidebar.none")
+
+  sfdesk::wide.folded.set(true)
+  t.run_for(ui::move_most_ms * 2.0)
+  // Non-empty -> empty while paused: must not mix empty banner with old rows.
+  signals::start_batch()
+  tape_chats_push_empty(p) |> ignore
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  if t.find(empty_text) is Some(_) {
+    panic("expected paused sidebar not to mix empty banner ('\{empty_text}') with old cached rows")
+  }
+  // Wake shows empty state cleanly with zero leftover row links.
+  sfdesk::wide.folded.set(false)
+  t.run_for(ui::move_most_ms)
+  if t.find(empty_text) is None {
+    panic("expected empty state text '\{empty_text}' visible after wake")
+  }
+  if t.query(.Link, label="整理发布清单") is Some(_) {
+    panic("expected old row c1 cleared on wake")
+  }
+  if t.query(.Link, label="夜里的构建又失败了") is Some(_) {
+    panic("expected old row c3 cleared on wake")
+  }
+  // Empty -> non-empty while paused (restoring each key's own JSON), then wake restores rows cleanly.
+  sfdesk::wide.folded.set(true)
+  t.run_for(ui::move_most_ms * 2.0)
+  signals::start_batch()
+  p.ver.v += 1
+  let v_restore = p.ver.v
+  let it_r = collections::ordered_map_iter_lazy(saved_by_key)
+  while true {
+    match (it_r.next)() {
+      Some((k, orig)) =>
+      match p.sigs.get(k) {
+        Some(sig) => {
+          p.bases.set(k, orig)
+          sig.set(sfbase::TopicState::{ value: Some(orig), error: Option::None, version: v_restore, waiting: false })
+        }
+        Option::None => ()
+      }
+      None => break
+    }
+  }
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  sfdesk::wide.folded.set(false)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Link, label="夜里的构建又失败了") is None {
+    panic("expected rows restored cleanly on wake from empty")
+  }
+  if t.find(empty_text) is Some(_) {
+    panic("expected empty banner cleared on wake from empty")
+  }
+}
+
+///|
+test "small phone interactive swipe-back shows fresh Home rows before release" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let updated = signals::signal(false)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    guard name == "chats" else { return (base.topic_read)(name, params) }
+    let fresh = updated.get()
+    let rows : Array[codec::Json] = []
+    if fresh {
+      rows.push(sffixture::row("c-swipe-new", "手势新会话", "ws1/st1", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("last", sffixture::last("新会话摘要"))]; collections::ordered_map_from_array(pairs) })))
+    }
+    rows.push(sffixture::row("c1", "整理发布清单", "ws1/st1", "2 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("last", sffixture::last(if fresh { "手势返回实时摘要" } else { "离开时的列表摘要" }))]; collections::ordered_map_from_array(pairs) })))
+    sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("daysAgo", codec::Json::Number(0.0, Option::None)), ("items", codec::Json::Array(rows))]))]))]))), error: Option::None, version: if fresh { 2 } else { 1 } }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/tape_wbtest.mbt:1906@stillfail")
+  t.draw()
+  if t.find("离开时的列表摘要") is None { panic("expected initial Home row") }
+  t.tap_text("整理发布清单")
+  t.run_for(ui::move_most_ms * 2.0)
+  if !(sfbase::app.nav.top() is .Chat(_)) { panic("expected Chat on top") }
+  updated.set(true)
+  t.draw()
+
+  // Begin interactive predictive-back gesture and hold halfway without releasing.
+  let mut at = t.time()
+  t.back_raw(0, 0.0, at)
+  for step in 1..<9 {
+    at = at + 16.0
+    t.back_raw(1, step.to_double() * 22.0, at)
+    t.frame_at(at)
+  }
+  if !(sfbase::app.nav.top() is .Chat(_)) { panic("expected Chat still on top during mid-swipe") }
+  if t.find("手势返回实时摘要") is None || t.find("手势新会话") is None {
+    panic("expected fresh Home rows visible mid-swipe before finger release (root_shows=\{sfbase::app.nav.root_shows()} old=\{t.find("离开时的列表摘要") is Some(_)} fresh=\{t.find("手势返回实时摘要") is Some(_)} new_row=\{t.find("手势新会话") is Some(_)})")
+  }
+
+  // Cancel swipe back left and release: Chat stays on top.
+  for step in 1..<9 {
+    at = at + 16.0
+    t.back_raw(1, 176.0 - step.to_double() * 22.0, at)
+    t.frame_at(at)
+  }
+  t.back_raw(3, 0.0, at + 16.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Chat(_)) { panic("expected Chat still on top after cancelled swipe") }
+
+  // Retry swipe back and confirm fresh rows stay visible before commit too.
+  at = t.time()
+  t.back_raw(0, 0.0, at)
+  for step in 1..<9 {
+    at = at + 16.0
+    t.back_raw(1, step.to_double() * 22.0, at)
+    t.frame_at(at)
+  }
+  if t.find("手势返回实时摘要") is None || t.find("手势新会话") is None {
+    panic("expected fresh Home rows visible on second mid-swipe")
+  }
+  t.back_raw(2, 260.0, at + 16.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Home) { panic("expected Home on top after committed swipe-back") }
+}
+
+///|
+test "medium tape wake without backlog keeps subsequent live updates normal" {
+  new_run()
+  let p = tape_chats_probe()
+  let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=692.0, h=763.0, platform=2, scale=3.0, loc="src/sfapp/tape_wbtest.mbt:1907@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0 + 300.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
+    page_over(t, 692.0)
+    t.run_for(ui::move_most_ms)
+  }
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
+    panic("expected tape_at == Page before Panel wake test")
+  }
+  let subs_base = tape_map_sum(p.subs)
+  let rels_base = tape_map_sum(p.rels)
+  let keys_base = collections::ordered_map_keys_iter(p.sigs).collect()
+  // Enter Panel (paused=true) then wake back to Side with ZERO backlog delta while paused.
+  tap_said(t, "打开侧栏")
+  t.leave()
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
+    panic("expected tape_at == Panel")
+  }
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Side {
+    panic("expected tape_at == Side after waking from Panel")
+  }
+  tape_chats_assert_same_subs(p, subs_base, rels_base, keys_base, "wake without backlog")
+  // Next structural delta while viewing Side must run normally (with transition).
+  let saw_transition = signals::ref_new(false)
+  let checked = signals::ref_new(false)
+  signals::start_batch()
+  let upd = tape_chats_push_new_row(p, "s-new-live", "新到达会话", "刚刚到达")
+  signals::after_flush(fn() {
+    if !checked.v {
+      checked.v = true
+      saw_transition.v = view::transition_now()
+    }
+  })
+  signals::end_batch()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if upd == 0 || !checked.v || !(t.find("新到达会话") is Some(_)) {
+    panic("expected new live chat row to appear on Side")
+  }
+  if !saw_transition.v {
+    panic("expected view::transition for live new chat row after wake with no backlog")
+  }
+}
+
+///|
+test "desktop non-tape sidebar still updates immediately on chats delta" {
+  new_run()
+  let p = tape_chats_probe()
+  let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=1280.0, h=800.0, platform=0, scale=2.0, loc="src/sfapp/tape_wbtest.mbt:1908@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfdesk::wide.tape.get() {
+    panic("expected non-tape desktop mode at 1280x800")
+  }
+  signals::start_batch()
+  let upd = tape_chats_push_delta(p, "s-c1", "桌面侧栏实时摘要", "刚刚")
+  signals::end_batch()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if upd == 0 || !(t.find("桌面侧栏实时摘要") is Some(_)) {
+    panic("expected desktop sidebar to update immediately on chats delta")
+  }
+}
+
+///|
+test "medium 692x763 chat glass and capture guard in Liquid and Comma looks" {
+  for comma in [false, true] {
+    new_run()
+    // Build the fixture lazily once `Tester::new`'s `env` is installed so `STILLFAIL_LOOK` is read.
+    let kept : Array[sfbase::Source] = []
+    let made = fn() -> sfbase::Source {
+      if kept.is_empty() {
+        kept.push(sffixture::fixture("chat"))
+      }
+      kept[0]
+    }
+    let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=692.0, h=763.0, platform=2, scale=3.0, corners_held=false, env=env, loc="src/sfapp/tape_wbtest.mbt:1909@stillfail")
+    t.set_groups(true)
+    ui::set_glass_edge_blurs(comma)
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    t.draw()
+    t.run_for(ui::move_most_ms * 2.0 + 300.0)
+    if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
+      page_over(t, 692.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let glass = t.drawn_glass()
+    let tids : Array[Int] = []
+    let mut chrome_n = 0
+    let mut k5_n = 0
+    let mut page_x0 = 64.0
+    for a in t.drawn_instances() {
+      let k = (a[5] + 0.5).to_int()
+      if k == 0 && a[2] > 692.0 * 0.7 && a[3] > 763.0 * 0.8 && a[0] > 10.0 && a[0] < 160.0 {
+        page_x0 = a[0]
+        break
+      }
+    }
+    for g in glass {
+      if g.0 < page_x0 - 0.5 {
+        sf::set_comma_look(false)
+        ui::set_glass_material(.Liquid)
+        ui::set_glass_edge_blurs(false)
+        panic("unexpected glass inside peeking sidebar at x=\{g.0} (page_x0=\{page_x0}, comma=\{comma})")
+      }
+      if g.4 == 5 {
+        k5_n += 1
+      }
+      // Restrict capture count guard to page chrome (top bar / composer) so fixture message cards do not skew it.
+      if g.1 < 90.0 || g.1 > 640.0 {
+        chrome_n += 1
+        if !tids.contains(g.5) {
+          tids.push(g.5)
+        }
+      }
+    }
+    let want_n = if comma { 1 } else { 6 }
+    let want_tids = if comma { 1 } else { 3 }
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    ui::set_glass_edge_blurs(false)
+    if chrome_n != want_n || tids.length() != want_tids || k5_n != 1 {
+      let mut desc = ""
+      for g in glass {
+        desc = desc + " (\{g.0.round().to_int()},\{g.1.round().to_int()},\{g.2.round().to_int()},\{g.3.round().to_int()},k=\{g.4},tid=\{g.5})"
+      }
+      panic("Medium 692x763 glass guard failed (comma=\{comma}): got chrome=\{chrome_n} tids=\{tids.length()} k5=\{k5_n}, want chrome=\{want_n} tids=\{want_tids} k5=1:" + desc)
+    }
   }
 }
