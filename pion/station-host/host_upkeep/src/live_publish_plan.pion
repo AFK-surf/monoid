@@ -512,12 +512,14 @@ fn live_build_plan(
     }
     match picked {
       Some(m) => meta.set(hash, m)
+      None if legacy.length() > 0 && live_matches_legacy(legacy, hash, head.files[hash]) && inv.present.contains(hash) => meta.set(hash, live_raw_meta(hash, head.files[hash]))
       None if legacy.length() > 0 && live_matches_legacy(legacy, hash, head.files[hash]) && !wanted.contains(hash) && !existing.contains(hash) => {
         probed_raw_fallback = true
         match live_probe_legacy_raw_fallback(snap, hash, inv_state, verified_packs, carry) {
           Ok(true) => meta.set(hash, live_raw_meta(hash, head.files[hash]))
           Ok(false) => need.push(hash)
           Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false))
+          Err(e) if e == LIVE_PLAN_SWEEP_RETRY_SENTINEL => return Ok(PlanRetry(true))
           Err(e) => return Err(e)
         }
       }

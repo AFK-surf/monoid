@@ -434,8 +434,8 @@ fn r16_seed_v1_compressed(seed_id : Int, size : Int, shared_tf : Bool) -> (
   (rig, payload, b_meta, b_packed, b_hash, c_hash, files)
 }
 
-fn r16_run_stepped_proof_case(recover_c : Bool) -> Unit {
-  let (rig, payload, b_meta, _, b_hash, c_hash, files) = r16_seed_v1_compressed(101, 1048576, false)
+fn r16_run_stepped_proof_case(tamper_raw : Bool) -> Unit {
+  let (rig, payload, _, _, b_hash, c_hash, files) = r16_seed_v1_compressed(101, 1048576, false)
   let g1 = "abd-01234567"
   let b_path = rig.root + "/" + b_hash
   debug_assert(station_sys::write_file_atomic(b_path, payload), "write local B")
@@ -450,8 +450,14 @@ fn r16_run_stepped_proof_case(recover_c : Bool) -> Unit {
   let wraw = live_ok(rig.open_writer())
   let raw_path = live_ok(wraw.get("c:" + b_hash)).unwrap_or("")
   debug_assert(raw_path.contains("/objects/cas/"), "raw c:B exists")
-  live_ok(wraw.set("p:" + raw_path, None))
-  live_ok(wraw.commit([]))
+  if tamper_raw {
+    let bad = slice_bytes(rig.bucket.objects[raw_path], 0, rig.bucket.objects[raw_path].length())
+    bad[0] = (bad[0].to_int() ^ 1).to_byte()
+    rig.bucket.objects.set(raw_path, bad)
+  } else {
+    live_ok(wraw.set("p:" + raw_path, None))
+    live_ok(wraw.commit([]))
+  }
   let _ = station_sys::unlink(b_path)
   let x_bytes = w8h_bytes("r16-p11-x", 400); let x_hash = crypto::sha256_hex(x_bytes)
   let y_bytes = w8h_bytes("r16-p11-y", 400); let y_hash = crypto::sha256_hex(y_bytes)
@@ -461,58 +467,39 @@ fn r16_run_stepped_proof_case(recover_c : Bool) -> Unit {
   let h2 = station_replica::Head::{ ..h1, made: h1.made + 1L, to: h1.to + 1L, transcript_files: Some(tf2), partial: false }
   let old_cas_key = rig.legacy.old_cas(c_hash)
   let base_send = rig.bucket.send(rig.legacy.client.target.bucket)
-  let mut c_heads = 0
-  let mut step1_checked = false
-  let mut step1_err = ""
-  let client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+  let c_404_client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
     let clean = ca_unquote(u.split("?")[0])
     if (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_cas_key) { return test_s3_reply(404, Bytes::new(0)) }
-    if m == "HEAD" && clean.ends_with("/" + c_path) {
-      c_heads += 1
-      if !step1_checked && c_heads == 2 {
-        let (_, mid) = rig.restore(g1)
-        step1_checked = true
-        match mid.meta.get(b_hash) {
-          Some(mm) if mm.stored_sha256 == b_meta.stored_sha256 => ()
-          _ => step1_err = "step 1 overwrote G1 meta[B] before proof check"
-        }
-        if !rig.bucket.objects.contains(c_path) { step1_err = "step 1 deleted c:C" }
-      }
-      if !recover_c || c_heads == 1 { return test_s3_reply(404, Bytes::new(0)) }
-    }
+    if m == "HEAD" && clean.ends_with("/" + c_path) { return test_s3_reply(404, Bytes::new(0)) }
     base_send(m, u, hs, body)
   })
-  let lvl = S3Level::{ client: client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
-  let res = live_publish(lvl, rig.root, h2, fn() { llu_open_with(rig, client) }, lpv_sources(paths2), fn(_) {}, true, fn(_) {}, None, "r16-p11", fn(_) {}, step_ms=3600000L, step_staged=1L)
-  let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
-  if !step1_checked {
-    let (_, mid) = rig.restore(g1)
-    match mid.meta.get(b_hash) {
-      Some(mm) if mm.stored_sha256 == b_meta.stored_sha256 => ()
-      _ => step1_err = "step 1 overwrote G1 meta[B] before proof check"
-    }
-    if !rig.bucket.objects.contains(c_path) { step1_err = "step 1 deleted c:C" }
-  }
-  debug_assert(step1_checked && step1_err == "", "recover_c=" + recover_c.to_string() + ": checked=" + step1_checked.to_string() + " err=" + step1_err + ", res=" + res_s)
-  if recover_c {
-    debug_assert(res == Ok(0), "step 2 converges when C recovers, got " + res_s)
-    debug_assert(!rig.bucket.objects.contains(rig.old.key), "G0 retired")
-    let (v, r) = rig.restore(g1)
-    debug_assert(live_ok(v.read(r, "", b_hash)) == Some(payload), "restored B byte-for-byte")
-  } else {
-    debug_assert(res == Err(catalog_bad), "persistent 404 C must fail closed at proof check, got " + res_s)
-    debug_assert(rig.bucket.objects.contains(rig.old.key) && rig.bucket.objects.contains(c_path), "G0 and C intact")
-    let (v, r) = rig.restore(g1)
-    debug_assert(match r.meta.get(b_hash) { Some(m) => m.stored_sha256 == c_hash; None => false }, "G1 still points to C")
-    debug_assert(live_ok(v.read(r, "", b_hash)) == Some(payload), "G1 still restores B from C")
-  }
+  let lvl1 = S3Level::{ client: c_404_client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+  let res1 = live_publish(lvl1, rig.root, h2, fn() { llu_open_with(rig, c_404_client) }, lpv_sources(paths2), fn(_) {}, true, fn(_) {}, None, "r16-p11-s1", fn(_) {}, step_ms=3600000L, step_staged=1L)
+  let res1_s = match res1 { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(res1 == Err(catalog_bad), "tamper=" + tamper_raw.to_string() + ": step 1 must fail closed before stepped commit, got " + res1_s)
+  debug_assert(rig.bucket.objects.contains(rig.old.key) && rig.bucket.objects.contains(c_path), "G0 and C intact")
+  let (v1, r1) = rig.restore(g1)
+  debug_assert(match r1.meta.get(b_hash) { Some(m) => m.stored_sha256 == c_hash; None => false }, "G1 still points to C")
+  debug_assert(live_ok(v1.read(r1, "", b_hash)) == Some(payload), "G1 still restores B from C")
+  let c_ok_client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+    let clean = ca_unquote(u.split("?")[0])
+    if (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_cas_key) { return test_s3_reply(404, Bytes::new(0)) }
+    base_send(m, u, hs, body)
+  })
+  let lvl2 = S3Level::{ client: c_ok_client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+  let res2 = live_publish(lvl2, rig.root, h2, fn() { llu_open_with(rig, c_ok_client) }, lpv_sources(paths2), fn(_) {}, true, fn(_) {}, None, "r16-p11-s2", fn(_) {}, step_ms=3600000L, step_staged=1L)
+  let res2_s = match res2 { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(res2 == Ok(0), "tamper=" + tamper_raw.to_string() + ": recovery publish must converge when C returns 200, got " + res2_s)
+  debug_assert(!rig.bucket.objects.contains(rig.old.key), "G0 retired")
+  let (v2, r2) = rig.restore(g1)
+  debug_assert(live_ok(v2.read(r2, "", b_hash)) == Some(payload), "restored B byte-for-byte")
   brd_rm_rf(rig.root)
 }
 
-test "R16 P1-1: stepped legacy commit keeps old meta C and protects proof until unlock verify" (w : World) {
+test "R16 P1-1: stepped legacy commit fails closed before overwriting G1 meta C and recovers" (w : World) {
   station_sys::set_world(w)
-  r16_run_stepped_proof_case(true)
   r16_run_stepped_proof_case(false)
+  r16_run_stepped_proof_case(true)
 }
 
 test "R16 P1-2: unreferenced corrupt raw c:B does not block healthy native C" (w : World) {

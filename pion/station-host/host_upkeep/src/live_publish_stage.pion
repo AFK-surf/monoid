@@ -641,6 +641,17 @@ fn live_commit_pass(
     let on_adopt = fn(path : String) -> Unit {
       if let Some(pw) = prewrite { pw.adopted_paths.push(path) }
     }
+    if plan.legacy.length() > 0 {
+      cat.forbid_remote_leaf_reads = allow_contended_retry
+      let legacy_res = live_verify_contended_legacy_reuse(cat, plan, adopted_new, meta, tf, inv, legacy_reuse_check, contended, prev_set)
+      cat.forbid_remote_leaf_reads = false
+      match legacy_res {
+        Ok(true) => ()
+        Ok(false) => return Ok(Retry(true))
+        Err(e) if e == CATALOG_COLD_LEAF_DEFERRED => return Ok(Retry(false))
+        Err(e) => return Err(e)
+      }
+    }
     match current {
       Some(old) if stager.stepped && (!old.head.partial || live_has_unreplaced_broken(plan, meta, inv.present)) => {
         if stager.sent > 0 || stager.cas_order.length() > 0 || stager.bundles.length() > 0 {
@@ -657,7 +668,7 @@ fn live_commit_pass(
           let pub_res = match step_plan {
             Some(pp) => s3_step("head", fn() { view.publish_prewritten(heads, pp, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_root=pw_root_valid, commit_now=commit_now) })
             None => {
-              let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present, legacy=plan.legacy, adopted_new=adopted_new)
+              let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
               s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now, broken_locators=live_broken_locators_arg(plan.confirmed_broken_locators, Some(carry.broken_locs))) })
             }
           }
@@ -666,23 +677,12 @@ fn live_commit_pass(
           cat.unpublished = None
           live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
         }
-        for hash in inv.present.keys() { if plan.legacy.length() == 0 || adopted_new.contains(hash) { proven.set(hash, true) } }
+        for hash in inv.present.keys() { proven.set(hash, true) }
         on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
         carry.cas.clear(); carry.bundle_entries.clear(); carry.bundles.clear()
         return Ok(Stepped)
       }
       _ => ()
-    }
-    if plan.legacy.length() > 0 {
-      cat.forbid_remote_leaf_reads = allow_contended_retry
-      let legacy_res = live_verify_contended_legacy_reuse(cat, plan, adopted_new, meta, legacy_reuse_check, contended, prev_set)
-      cat.forbid_remote_leaf_reads = false
-      match legacy_res {
-        Ok(true) => ()
-        Ok(false) => return Ok(Retry(true))
-        Err(e) if e == CATALOG_COLD_LEAF_DEFERRED => return Ok(Retry(false))
-        Err(e) => return Err(e)
-      }
     }
     t_seg = live_cs_lap(commit_stats, 2, t_seg)
     seg_kind = 3

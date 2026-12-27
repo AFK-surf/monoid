@@ -368,7 +368,7 @@ fn live_prewrite_pass(
     let (pub_head, pub_meta, retire_arg, chk_arg, pub_logs, keep_ledger) = match plan.current {
       Some(old) if stager.stepped && (!old.head.partial || live_has_unreplaced_broken(plan, meta_copy, inv_copy.present)) => {
         is_stepped_claim = true
-        let (claimed, claims) = live_claimed(old, head, tf, meta_copy, inv_copy.present, legacy=plan.legacy, adopted_new=snap_adopted_new)
+        let (claimed, claims) = live_claimed(old, head, tf, meta_copy, inv_copy.present)
         (claimed, claims, false, None, Some(old.logs), true)
       }
       _ => {

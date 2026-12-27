@@ -54,35 +54,22 @@ fn live_probe_legacy_raw_fallback(
   }
   let tmp_st = LiveInvState::new()
   live_recheck_entry(snap, hash, tmp_st, verified_packs=verified_packs)?
+  if let Some(bad_loc) = tmp_st.confirmed_broken_locators.get(hash) {
+    let bad_map : Map[String, Bool] = Map::new()
+    bad_map.set(bad_loc, true)
+    let grew = live_note_new_broken_locs(bad_map, carry, verified_packs)
+    let mut hit_small = false
+    for h in inv_state.verified_small.keys() {
+      if inv_state.verified_small[h] == bad_loc { hit_small = true; break }
+    }
+    if grew || hit_small { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+    return Ok(false)
+  }
   if tmp_st.inv.present.contains(hash) {
     live_sync_rechecked_entry(inv_state, tmp_st, hash)
     return Ok(true)
   }
   Ok(false)
-}
-
-fn live_claimed_allows_meta(
-  old : LiveHead,
-  legacy : Array[LiveHead],
-  hash : String,
-  m : station_replica::FileMeta,
-  adopted_new : Map[String, Bool],
-) -> Bool {
-  if legacy.length() == 0 || !live_matches_legacy(legacy, hash, m.orig_size) || adopted_new.contains(m.stored_sha256) { return true }
-  match old.meta.get(hash) {
-    Some(prev) => prev.stored_sha256 == m.stored_sha256 && prev.orig_size == m.orig_size
-    None => false
-  }
-}
-
-fn live_claimed_allows_chunk(
-  old : LiveHead,
-  legacy : Array[LiveHead],
-  hash : String,
-  size : Int64,
-  adopted_new : Map[String, Bool],
-) -> Bool {
-  legacy.length() == 0 || !live_matches_legacy(legacy, hash, size) || adopted_new.contains(hash) || old.chunks.contains(hash)
 }
 
 // Pre-include native cross-generation `stored_sha256` candidates for attachments that
@@ -397,6 +384,7 @@ fn live_keeps_prior(
 fn live_verify_legacy_reuse_unlocked(
   level : S3Level,
   head : station_replica::Head,
+  tf : Map[String, Int64],
   open_catalog : () -> Result[Catalog, String],
   plan : LivePlan,
   stager : LiveStagedPass,
@@ -415,27 +403,33 @@ fn live_verify_legacy_reuse_unlocked(
   }
   let items : Array[station_replica::FileMeta] = []
   let seen_stored : Map[String, Bool] = Map::new()
-  let mut broken_retry = false
-  for hash in expected_meta.keys() {
-    let m = expected_meta[hash]
+  let broken_retry = [false]
+  let consider = fn(hash : String, m : station_replica::FileMeta) -> Result[Bool, String] {
     let stored = m.stored_sha256
-    if seen_stored.contains(stored) || !live_matches_legacy(plan.legacy, hash, m.orig_size) { continue }
+    if seen_stored.contains(stored) || !live_matches_legacy(plan.legacy, hash, m.orig_size) { return Ok(true) }
     if stager.newly_written.contains(stored) {
       let prev_broken = match carry { Some(c) => c.broken_locs.length(); None => 0 }
       match live_keeps_prior(plan, snap, stored, verified_packs=verified_packs, replaced=Some(stager.newly_written), carry=carry)? {
         Some(true) => ()
-        Some(false) => continue
+        Some(false) => return Ok(true)
         None => {
           let grew = match carry { Some(c) => c.broken_locs.length() > prev_broken; None => false }
-          if grew { broken_retry = true; continue }
-          return Ok(LegacyReuseOutcome::Retry)
+          if grew { broken_retry[0] = true; return Ok(true) }
+          return Ok(false)
         }
       }
     }
     seen_stored.set(stored, true)
     items.push(m)
+    Ok(true)
   }
-  if broken_retry { return Ok(LegacyReuseOutcome::Retry) }
+  for hash in expected_meta.keys() { if !consider(hash, expected_meta[hash])? { return Ok(LegacyReuseOutcome::Retry) } }
+  for hash in tf.keys() {
+    if !expected_meta.contains(hash) && (plan.inv.present.contains(hash) || stager.present.contains(hash)) {
+      if !consider(hash, live_raw_meta(hash, tf[hash]))? { return Ok(LegacyReuseOutcome::Retry) }
+    }
+  }
+  if broken_retry[0] { return Ok(LegacyReuseOutcome::Retry) }
   if items.length() == 0 {
     return Ok(LegacyReuseOutcome::Verified(LegacyReuseCheck::{ entries: Map::new() }))
   }
@@ -575,6 +569,23 @@ fn live_same_page_id(cat : Catalog, key : String, pid : String) -> Bool {
   pid != "" && cat.pages.get(cat.bucket(key)) == Some(pid)
 }
 
+fn live_verify_contended_legacy_entry(
+  cat : Catalog,
+  entries : Map[String, LegacyReuseEntry],
+  stored : String,
+  contended : Bool,
+  prev_set : Map[String, Bool],
+) -> Result[Bool, String] {
+  let entry = match entries.get(stored) { Some(e) => e; None => return Ok(false) }
+  if prev_set.contains(entry.obj_path) { return Ok(false) }
+  if contended {
+    if !live_same_page_id(cat, "c:" + stored, entry.c_page) && cat.get("c:" + stored)? != Some(entry.c_val) { return Ok(false) }
+    if entry.b_loc != "" && !live_same_page_id(cat, "b:s:" + stored, entry.b_page) && cat.get("b:s:" + stored)? != Some(entry.b_loc) { return Ok(false) }
+    if !live_same_page_id(cat, "p:" + entry.obj_path, entry.p_page) && cat.get("p:" + entry.obj_path)? != Some(entry.p_val) { return Ok(false) }
+  }
+  Ok(true)
+}
+
 // Phase 2 zero-S3-I/O check guaranteeing every legacy-matching reused object still holds
 // the exact `c:`/`b:s:`/`p:` bindings verified unlocked in `live_verify_legacy_reuse_unlocked`.
 fn live_verify_contended_legacy_reuse(
@@ -582,35 +593,22 @@ fn live_verify_contended_legacy_reuse(
   plan : LivePlan,
   adopted_new : Map[String, Bool],
   meta : Map[String, station_replica::FileMeta],
+  tf : Map[String, Int64],
+  inv : LiveInventory,
   chk : Option[LegacyReuseCheck],
   contended : Bool,
   prev_set : Map[String, Bool],
 ) -> Result[Bool, String] {
   if plan.legacy.length() == 0 { return Ok(true) }
-  let entries = match chk {
-    Some(c) => c.entries
-    None => return Ok(false)
-  }
+  let entries = match chk { Some(c) => c.entries; None => return Ok(false) }
   for hash in meta.keys() {
     let m = meta[hash]
-    let stored = m.stored_sha256
-    if adopted_new.contains(stored) || !live_matches_legacy(plan.legacy, hash, m.orig_size) { continue }
-    let entry = match entries.get(stored) {
-      Some(e) => e
-      None => return Ok(false)
-    }
-    if prev_set.contains(entry.obj_path) { return Ok(false) }
-    if contended {
-      if !live_same_page_id(cat, "c:" + stored, entry.c_page) {
-        if cat.get("c:" + stored)? != Some(entry.c_val) { return Ok(false) }
-      }
-      if entry.b_loc != "" && !live_same_page_id(cat, "b:s:" + stored, entry.b_page) {
-        if cat.get("b:s:" + stored)? != Some(entry.b_loc) { return Ok(false) }
-      }
-      if !live_same_page_id(cat, "p:" + entry.obj_path, entry.p_page) {
-        if cat.get("p:" + entry.obj_path)? != Some(entry.p_val) { return Ok(false) }
-      }
-    }
+    if adopted_new.contains(m.stored_sha256) || !live_matches_legacy(plan.legacy, hash, m.orig_size) { continue }
+    if !live_verify_contended_legacy_entry(cat, entries, m.stored_sha256, contended, prev_set)? { return Ok(false) }
+  }
+  for hash in tf.keys() {
+    if meta.contains(hash) || !inv.present.contains(hash) || adopted_new.contains(hash) || !live_matches_legacy(plan.legacy, hash, tf[hash]) { continue }
+    if !live_verify_contended_legacy_entry(cat, entries, hash, contended, prev_set)? { return Ok(false) }
   }
   Ok(true)
 }

@@ -429,21 +429,19 @@ let LIVE_STEP_STAGED : Int64 = 16777216L
 /// finds it there. The head says nothing new of the chats, and the whole publication that follows drops any claim not its
 /// own.
 fn live_claimed(old : LiveHead, head : station_replica::Head, tf : Map[String,Int64],
-  sent : Map[String,station_replica::FileMeta], present : Map[String,Bool],
-  legacy : Array[LiveHead] = [], adopted_new : Map[String,Bool] = Map::new()) -> (station_replica::Head,Map[String,station_replica::FileMeta]) {
+  sent : Map[String,station_replica::FileMeta], present : Map[String,Bool]) -> (station_replica::Head,Map[String,station_replica::FileMeta]) {
   let files = old.head.files.copy()
   let meta = old.meta.copy()
   for hash in sent.keys() {
-    if !live_claimed_allows_meta(old, legacy, hash, sent[hash], adopted_new) { continue }
     files.set(hash,sent[hash].orig_size)
     meta.set(hash,sent[hash])
   }
   let chunks : Map[String,Int64] = match old.head.transcript_files { Some(m) => m.copy(); None => Map::new() }
-  for hash in tf.keys() { if present.contains(hash) && live_claimed_allows_chunk(old, legacy, hash, tf[hash], adopted_new) { chunks.set(hash,tf[hash]) } }
+  for hash in tf.keys() { if present.contains(hash) { chunks.set(hash,tf[hash]) } }
   let light = match (old.head.light_files,head.light_files) {
     (Some(had),Some(now)) => {
       let all = had.copy()
-      for hash in sent.keys() { if now.contains(hash) && live_claimed_allows_meta(old, legacy, hash, sent[hash], adopted_new) { all.set(hash,sent[hash].orig_size) } }
+      for hash in sent.keys() { if now.contains(hash) { all.set(hash,sent[hash].orig_size) } }
       Some(all)
     }
     (had,_) => had
@@ -636,13 +634,9 @@ fn live_publish(
           let note_commit = fn() -> Unit {
             if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_com0; ss.commit_ms += if dt > 0L { dt } else { 0L } }
           }
-          // Phase 1B (cont.): unlocked `p:` reuse verification before retiring any v1 legacy head.
-          let stepped_on_whole = match plan.current {
-            Some(old) => stager.stepped && !old.head.partial
-            None => false
-          }
-          let legacy_reuse_check : Option[LegacyReuseCheck] = if plan.legacy.length() > 0 && !(plan.hot && stager.missing > 0) && !stepped_on_whole {
-            match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager, verified_packs=verified_packs, carry=Some(carry)) {
+          // Phase 1B (cont.): unlocked `p:` reuse verification before retiring or stepping over any v1 legacy head.
+          let legacy_reuse_check : Option[LegacyReuseCheck] = if plan.legacy.length() > 0 && !(plan.hot && stager.missing > 0) {
+            match live_verify_legacy_reuse_unlocked(level, head, tf, open_catalog, plan, stager, verified_packs=verified_packs, carry=Some(carry)) {
               Ok(LegacyReuseOutcome::Verified(chk)) => Some(chk)
               Ok(LegacyReuseOutcome::Retry) => {
                 note_commit()
