@@ -708,16 +708,13 @@ fn ll_in_workspace(destination : String, explicit : Array[String], attached : Ar
   if bare {
     for p in explicit { if nodepath::basename(sep, p) == decoded { return Ok(None) } }
   }
-  if workspace != "" {
-    let path = nodepath::join(sep, [workspace, decoded])
-    if ll_is_file(path) {
-      let ws_real = match station_sys::realpath(workspace) { Some(r) => r; None => workspace }
-      let file_real = match station_sys::realpath(path) { Some(r) => r; None => "" }
-      if file_real != "" && within_or_at(file_real, ws_real) { return Ok(Some(path)) }
-    }
-  }
-  // An earlier link can supply a bare name only if there is no such file in the workspace.
-  if bare {
+  let path = nodepath::join(sep, [workspace, decoded])
+  if workspace != "" && ll_is_file(path) {
+    let ws_real = match station_sys::realpath(workspace) { Some(r) => r; None => workspace }
+    let file_real = match station_sys::realpath(path) { Some(r) => r; None => "" }
+    if file_real != "" && within_or_at(file_real, ws_real) { return Ok(Some(path)) }
+  } else if bare {
+    // Only a missing file can take its name from an earlier attachment.
     for p in attached { if nodepath::basename(sep, p) == decoded { return Ok(None) } }
   }
   Err("local file link " + destination + " names no file in the workspace (" + workspace + ") nor one of the message's files; give its absolute path or attach it with files, use a full URL (https://…), or write it as code")

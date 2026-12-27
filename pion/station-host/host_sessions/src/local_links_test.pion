@@ -108,9 +108,17 @@ test "parity(native-extras): local links are read as pulldown-cmark reads them (
     Ok(_) => panic("relative path escaping workspace must be refused")
     Err(e) => debug_assert(e.contains("names no file in the workspace"), "expected workspace refusal: " + e)
   }
-  let _ = station_sys::unlink(parent_file)
-
   let _ = station_sys::unlink(file)
+  if station_sys::os_name() != "win32" {
+    debug_assert(station_sys::symlink(parent_file, file), "create link to the file outside the workspace")
+    let result = prepare_local_links("[a](sub/report.pdf) [b](report.pdf)", [], dir)
+    let _ = station_sys::unlink(file)
+    match result {
+      Ok(_) => panic("an earlier attachment must not hide a link outside the workspace")
+      Err(e) => debug_assert(e.contains("names no file in the workspace"), e)
+    }
+  }
+  let _ = station_sys::unlink(parent_file)
   // With no report.pdf at the root, the bare name refers to the earlier attachment.
   match prepare_local_links("[a](sub/report.pdf) [again](report.pdf)", [], dir) {
     Ok((_, files)) => debug_assert(files == [dup], "expected one copy of sub/report.pdf")
