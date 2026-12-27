@@ -4,6 +4,7 @@ import "base_codec"
 import "builders_core"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 test "host_sessions: session_compactions side table, 5-minute range dedup, and non-widened sessions table" {
   let db = match sql_db::Db::attach(":memory:") {
@@ -62,5 +63,69 @@ test "host_sessions: session_compactions side table, 5-minute range dedup, and n
     }
     _ => panic("failed to read compactions")
   }
+  db.close()
+}
+
+test "host_sessions: the first call of a conversation begun anew is no compaction of it, and its own later ones are" (w : World) {
+  station_sys::set_world(w)
+  let db = ucp_open(":memory:")
+  uc_ins_session(db, "s", Some("A"))
+  if station_store::install_compact_usage(db) is Err(_) { panic("install_compact_usage failed") }
+  ucp_retire_all(db)
+  let run = fn(sql : String, args : Array[base_codec::Json]) -> Unit {
+    match db.run(sql, args) { Ok(_) => (); Err(e) => panic(e.message + " :: " + sql) }
+  }
+  // (as a station sees them, in seconds: a conversation put on record, and a call that ended with so much context)
+  let ms = fn(at : Int) -> Int64 { 1_000_000_000L + at.to_int64() * 1000L }
+  let begins = fn(id : String, at : Int, chat : String) -> Unit {
+    run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'cc',?3,'claude')", [base_codec::json_str(chat), base_codec::json_str(id), sql_db::int64_to_json(ms(at))])
+  }
+  let call = fn(at : Int, context : Double) -> Int64 {
+    let t = ms(at).to_double()
+    let _ = ucp_record(db, "s", t, "m", [(ucp_call("c" + at.to_string(), t, "m", Some(context)), ucp_for(turn=Some("t" + at.to_string())))])
+    uc_i64(db, "SELECT COALESCE(compactions,0) AS n FROM sessions WHERE key = 's'")
+  }
+  // (the session goes on in a new conversation: its number and its record begin from nothing, as `clear_context_in_tx`
+  // leaves them. A record left standing would hide a fall counted within a minute of an earlier one)
+  let begins_anew = fn(id : String, at : Int) -> Unit {
+    run("UPDATE sessions SET compactions = NULL WHERE key = 's'", [])
+    run("DELETE FROM session_compactions WHERE session = 's'", [])
+    begins(id, at, "s")
+  }
+  let left_cheap = fn() -> Bool { uc_ok_bool(station_store::compact_recently_compacted(db, "s")) }
+  let want = fn(got : Int64, n : Int64, what : String) -> Unit { if got != n { panic(what + ": " + got.to_string() + " counted, not " + n.to_string()) } }
+
+  begins("first", 0, "s")
+  want(call(100, 160000.0), 0L, "its first call")
+  begins("another's", 150, "another chat")
+  want(call(200, 40000.0), 1L, "compacted in the conversation it is in")
+  want(call(300, 150000.0), 1L, "grown again")
+
+  // Gone on in a new one: its first call is small, and not for a compaction.
+  begins_anew("second", 400)
+  want(call(405, 30000.0), 0L, "the first call of a new conversation")
+  if !left_cheap() { panic("a session that began anew is as cheap to leave as one compacted") }
+  want(call(500, 150000.0), 0L, "grown")
+  want(call(600, 50000.0), 1L, "compacted for the first time in the new one")
+
+  // One put on record only after its first call, as Claude Code's can be.
+  want(call(700, 150000.0), 1L, "grown again")
+  begins_anew("third", 811)
+  want(call(800, 30000.0), 0L, "the first call of one put on record after it")
+  want(call(900, 150000.0), 0L, "grown")
+  want(call(1000, 50000.0), 1L, "compacted for the first time in that one")
+
+  // The one that cannot be told apart by time: put on record late too, and compacted before its second call.
+  begins_anew("full at once", 1061)
+  want(call(1050, 150000.0), 0L, "a first call as large as an old conversation's")
+  want(call(1070, 50000.0), 0L, "compacted before its second: one short")
+  want(call(1080, 150000.0), 0L, "grown")
+  want(call(1090, 50000.0), 1L, "and the next one counted")
+
+  // The last compaction of a conversation, recorded only once the next one began.
+  want(call(1100, 150000.0), 1L, "grown again")
+  begins_anew("fourth", 1500)
+  want(call(1200, 50000.0), 0L, "a compaction of the conversation before")
+  want(call(1510, 20000.0), 0L, "the first call of the one after it")
   db.close()
 }
