@@ -122,15 +122,13 @@ fn live_note_broken_prev_chunks(
   head : station_replica::Head,
   tf : Map[String, Int64],
   present : Map[String, Bool],
-  inv_state : LiveInvState,
   broken_prev_hashes : Map[String, Bool],
 ) -> Unit {
   for hash in tf.keys() {
     if head.files.contains(hash) || present.contains(hash) { continue }
-    if !inv_state.confirmed_broken_locators.contains(hash) && !inv_state.confirmed_broken_paths.contains(hash) { continue }
     for g in heads.keys() {
       let h = heads[g]
-      if !h.legacy && h.chunks.contains(hash) { broken_prev_hashes.set(hash, true); break }
+      if !h.legacy && (h.chunks.contains(hash) || h.meta.contains(hash)) { broken_prev_hashes.set(hash, true); break }
     }
   }
 }
@@ -601,20 +599,81 @@ fn live_push_meta_candidate(
   out.set(hash, list)
 }
 
+fn live_push_head_candidates(
+  out : Map[String, Array[station_replica::FileMeta]],
+  p : LiveHead,
+  head_files : Map[String, Int64],
+) -> Unit {
+  for hash in p.meta.keys() { live_push_meta_candidate(out, hash, p.meta[hash], head_files) }
+  for hash in p.chunks.keys() {
+    if p.meta.contains(hash) { continue }
+    let sz_opt = match p.head.transcript_files {
+      Some(ptf) => ptf.get(hash)
+      None => head_files.get(hash)
+    }
+    if let Some(sz) = sz_opt { live_push_meta_candidate(out, hash, live_raw_meta(hash, sz), head_files) }
+  }
+}
+
 fn live_collect_previous_candidates(
   heads : Map[String, LiveHead],
   head : station_replica::Head,
 ) -> Map[String, Array[station_replica::FileMeta]] {
   let out : Map[String, Array[station_replica::FileMeta]] = Map::new()
   if let Some(cur) = heads.get(head.gen) {
-    for hash in cur.meta.keys() { live_push_meta_candidate(out, hash, cur.meta[hash], head.files) }
+    if !cur.legacy { live_push_head_candidates(out, cur, head.files) }
   }
   for g in heads.keys() {
     let p = heads[g]
     if p.legacy || g == head.gen { continue }
-    for hash in p.meta.keys() { live_push_meta_candidate(out, hash, p.meta[hash], head.files) }
+    live_push_head_candidates(out, p, head.files)
   }
   out
+}
+
+fn live_has_fresh_prev_gap(
+  cat : Catalog,
+  plan : LivePlan,
+  heads : Map[String, LiveHead],
+  head : station_replica::Head,
+  tf : Map[String, Int64],
+  originals : Bool,
+  light : Map[String, Int64],
+  inv : LiveInventory,
+  meta : Map[String, station_replica::FileMeta],
+  stager_meta : Map[String, station_replica::FileMeta],
+) -> Result[Bool, String] {
+  let fresh_previous = live_collect_previous_candidates(heads, head)
+  for hash in head.files.keys() {
+    if !meta.contains(hash) && !stager_meta.contains(hash) {
+      if let Some(list) = fresh_previous.get(hash) {
+        for m in list {
+          let s = m.stored_sha256
+          let req = originals || light.contains(hash) || tf.contains(hash)
+          let confirmed_broken = plan.confirmed_broken_locators.contains(s) || (req && plan.confirmed_broken_paths.contains(s))
+          if confirmed_broken && !plan.broken_prev_hashes.contains(hash) { return Ok(true) }
+          match cat.get("c:" + s)? {
+            Some(v) if v == "b:s:" + s => {
+              match cat.get("b:s:" + s)? {
+                Some(loc) if plan.confirmed_broken_locators.get(s) != Some(loc) => return Ok(true)
+                _ => ()
+              }
+            }
+            Some(v) if plan.confirmed_broken_paths.get(s) != Some(v) => return Ok(true)
+            _ => ()
+          }
+        }
+      }
+    }
+  }
+  for hash in tf.keys() {
+    if head.files.contains(hash) || inv.present.contains(hash) || plan.broken_prev_hashes.contains(hash) { continue }
+    for g in heads.keys() {
+      let h = heads[g]
+      if !h.legacy && (h.chunks.contains(hash) || h.meta.contains(hash)) { return Ok(true) }
+    }
+  }
+  Ok(false)
 }
 
 fn live_pick_present_meta(

@@ -318,6 +318,7 @@ fn live_prewrite_pass(
     bundles_flushed: false, stale_read_err: None,
   }
   let mut adopt_precheck_err : Option[String] = None
+  let mut in_puts = false
   let has_broken_locators = plan.confirmed_broken_locators.length() > 0 || (match known_broken_locs { Some(m) => m.length() > 0; None => false })
   let step_res = fn() -> Result[Unit, String] {
     let snap_view = LiveView::new(level.client, head.workspace, head.origin, snap)?
@@ -492,6 +493,7 @@ fn live_prewrite_pass(
       }
       Err(e) => { adopt_precheck_err = Some(e); return Err(e) }
     }
+    in_puts = true
     let leaves = snap.prewrite_dirty_leaves(fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED, on_abort=fn() { pw.aborted = true })?
     pw.leaves = leaves
     if !pw.aborted && head_ok && catalog_mod_seq(level.client.target, head.workspace, head.origin) == plan.mod_seq {
@@ -533,7 +535,7 @@ fn live_prewrite_pass(
       snap.release_caches()
       Err(S3_STOPPED)
     }
-    Err(e) if (adopt_precheck_err.is_some() || has_broken_locators || pw.adopt_broken_locs.length() > 0) && !live_is_stale_read_error(e) => {
+    Err(e) if (!in_puts || adopt_precheck_err.is_some() || has_broken_locators || pw.adopt_broken_locs.length() > 0) && !live_is_stale_read_error(e) => {
       if pw.adopt_broken_locs.length() > 0 { if let Some(vp) = verified_packs { vp.clear() } }
       live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
       snap.release_caches()

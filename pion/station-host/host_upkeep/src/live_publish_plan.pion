@@ -511,7 +511,7 @@ fn live_build_plan(
     }
     match picked { Some(m) => meta.set(hash, m); None => need.push(hash) }
   }
-  live_note_broken_prev_chunks(heads, head, tf, inv.present, inv_state, broken_prev_hashes)
+  live_note_broken_prev_chunks(heads, head, tf, inv.present, broken_prev_hashes)
   let pending = live_order_pending(tf, head.files, inv.present, hot_chunks)
   let partial = pass == 0 && pending.length() > 0 && current.is_none()
   let attachments = need.length()
@@ -673,27 +673,9 @@ fn live_verify_contended_deps(
     }
   }
   // P0-2 safety net: retry if fresh heads reference an attachment omitted by Phase 1B whose catalog
-  // entry now points to a live path/locator different from the one Phase 1B confirmed missing.
-  let fresh_previous = live_collect_previous_candidates(heads, head)
-  for hash in head.files.keys() {
-    if !meta.contains(hash) && !stager_meta.contains(hash) {
-      if let Some(list) = fresh_previous.get(hash) {
-        for m in list {
-          let s = m.stored_sha256
-          match cat.get("c:" + s)? {
-            Some(v) if v == "b:s:" + s => {
-              match cat.get("b:s:" + s)? {
-                Some(loc) if plan.confirmed_broken_locators.get(s) != Some(loc) => return Ok(None)
-                _ => ()
-              }
-            }
-            Some(v) if plan.confirmed_broken_paths.get(s) != Some(v) => return Ok(None)
-            _ => ()
-          }
-        }
-      }
-    }
-  }
+  // entry now points to a live path/locator different from the one Phase 1B confirmed missing, or
+  // if a fresh head introduced a broken attachment or pure transcript chunk untracked by the plan.
+  if live_has_fresh_prev_gap(cat, plan, heads, head, tf, originals, light, inv, meta, stager_meta)? { return Ok(None) }
   Ok(Some((inv, meta)))
 }
 
