@@ -1,6 +1,6 @@
 // What a database keeps up waits for the first views through the runtime itself (`maint_wake`, store.ts `firstViews`):
-// an account mounted with nothing subscribed runs no step however often it is woken, though a whole task is due to be
-// forced (its third open); a page's subscription is answered, its first value out, before the first step.
+// an account mounted with nothing subscribed runs no step however often it is woken, though a whole task is at its
+// third open; a page's subscription is answered, its first value out, before the first step.
 
 import "base_codec"
 import "store"
@@ -13,7 +13,7 @@ fn mg_must(cond : Bool, msg : String) -> Unit {
 }
 
 /// A session with `index:thread_unread` (a small table's, what the lists wait on) alone pending, the database saying it
-/// was left at two opens before: forced now.
+/// was left at two opens before: eligible after the 5 s short quiet natively (under a give_way budget).
 fn mg_session(h : Harness) -> RuntimeSession {
   let sess = signed_in_session(h)
   h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
@@ -63,7 +63,13 @@ test "runtime: a page's first value goes out before the first step of the upkeep
     let _ = unsafe { pion_core_runtime_on_wake() }
     let _ = h.rt.run_ready()
   }
-  mg_must(mg_built(h) == 1, "the index made after it, forced at its third open")
+  mg_must(mg_built(h) == 0, "native third open waits for the 5 s short quiet instead of forcing at 0 ms")
+  let _ = h.rt.advance(store::MAINT_IDLE_HIDDEN_MS.to_int())
+  for _ in 0..<5 {
+    let _ = unsafe { pion_core_runtime_on_wake() }
+    let _ = h.rt.run_ready()
+  }
+  mg_must(mg_built(h) == 1, "the index made after the 5 s short quiet under a give_way budget")
   mg_must(!sess.core.maint_has("index:thread_unread"), "and done")
 }
 
@@ -119,7 +125,7 @@ test "runtime: what no frame takes holds the upkeep 30 s at most, and never spin
     let _ = maint_wake(sess)
     turns += 1
   }
-  mg_must(mg_built(h) == 1, "past them: the upkeep goes on, forced at its third open")
+  mg_must(mg_built(h) == 1, "past them: the upkeep goes on after the short quiet under a give_way budget")
 }
 
 test "runtime: room.trim waits after a foreground request and releases the quiet checkpoint" {
