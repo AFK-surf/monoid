@@ -462,20 +462,39 @@ func aGrantTakenBackIsShownSoAndKeepsTheWindowOpen() async {
 @MainActor
 @Test
 func controlOfChosenAppsAloneIsNoGrant() {
-  let looks = Looks([.accessibility])
+  let looks = Looks([.screenRecording, .accessibility])
+  looks.model.words = [
+    "captureWhy": "capture note",
+    "controlWhy": "control note",
+    "controlChosenWhy": "remove first",
+  ]
   var chosen: [Bool] = []
   looks.model.onChosenApps = { chosen.append($0) }
   func look(_ fresh: [String: Any]) {
     looks.model.refresh()
     looks.answer(fresh)
   }
-  look(["control": false, "controlChosen": true])
+  look(["capture": false, "control": false, "controlChosen": true])
   #expect(!looks.model.allGranted && looks.closed == 0)
+  #expect(looks.model.controlChosen == true)
+  #expect(looks.model.note(for: looks.model.rows[0]) == "capture note")
+  #expect(looks.model.note(for: looks.model.rows[1]) == "remove first")
   // Taken out of the list, then added for every app.
-  look(["control": false, "controlChosen": false])
-  look(["control": true, "controlChosen": false])
+  look(["capture": false, "control": false, "controlChosen": false])
+  #expect(looks.model.controlChosen == false)
+  #expect(looks.model.note(for: looks.model.rows[1]) == "control note")
+  look(["capture": true, "control": true, "controlChosen": false])
   #expect(looks.model.allGranted)
+  #expect(looks.model.controlChosen == false)
+  #expect(looks.model.note(for: looks.model.rows[1]) == "control note")
   #expect(chosen == [true, false, false])
+  // A window opened anew clears controlChosen.
+  looks.model.asked = [.accessibility]
+  look(["control": false, "controlChosen": true])
+  #expect(looks.model.controlChosen == true)
+  looks.model.reset()
+  #expect(looks.model.controlChosen == false)
+  #expect(looks.model.note(for: .init(grant: .accessibility, granted: false)) == "control note")
 }
 
 @MainActor
