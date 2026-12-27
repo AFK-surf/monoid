@@ -4105,12 +4105,13 @@ jobs:
 
       # (after the save: its tests' objects stay out of the realsize slot; pack-ci drops SSA, test binaries and links,
       # keeping the native objects this job used within PION_CACHE_MAX_MB, so the app packages sfapp_realsize built are reused here)
-      - name: Run sfreplay_flows motion judge at 60 and 120 fps (1/4)
+      - name: Run sfreplay_flows motion judge at 60 and 120 fps
         if: github.event_name != 'schedule'
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
-        # (nothing is saved after it: build only, there is nothing for it to do)
-        run: '[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/ci_run_replay_motion.sh 1/4'
+          # Only realsize runs on ordinary UI pull requests. Keep its previous half there.
+          MOTION_SHARD: ${{ needs.plan.outputs.ui_realsize == 'true' && needs.plan.outputs.ui_suites != 'true' && '2/2' || '1/4' }}
+        run: '[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/ci_run_replay_motion.sh "$MOTION_SHARD"'
 
       - name: Warn if job exceeded 60s budget
         if: always()

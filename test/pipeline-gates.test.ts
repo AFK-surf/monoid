@@ -3846,26 +3846,44 @@ test("pion-ui: all four replay motion shards run once after their host saves its
   assert.match(replay, /if \[ "\$GITHUB_EVENT_NAME" = "schedule" \]; then\s+sh pion\/app\/scripts\/ci_run_replay_motion\.sh --fused 1,2,3,4\/4 1\/2 \$BUILD_ONLY\s+else\s+python3 .*sfreplay_flows \$BUILD_ONLY \\\s+--shard 1,2,3,4\/4/);
   assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-test"), /sfreplay_flows/);
   const jobs = docs[".github/workflows/pion-ui.yml"]!.jobs!;
-  const shards: string[] = [];
-  for (const job of ["pion-app-realsize", "pion-app-pages-motion", "pion-app-ui-motion"]) {
-    const steps = jobs[job]!.steps!;
-    const save = steps.findIndex(s => s.uses?.startsWith("actions/cache/save@"));
-    const motion = steps.findIndex(s => s.run?.includes("ci_run_replay_motion.sh "));
-    assert.ok(save >= 0 && motion > save, job);
-    const step = steps[motion]!;
-    assert.equal(step.if, "github.event_name != 'schedule'");
-    const arg = step.run!.split("ci_run_replay_motion.sh ")[1]!.trim();
-    if (job !== "pion-app-ui-motion") {
-      shards.push(arg);
-      continue;
+  const assigned = (event: string, ui_suites: string, ui_realsize = "") => {
+    const outputs = { ui_suites, ui_realsize };
+    const runs = (name: string) => evalWorkflowJob(pionUi, name, { "pion-ui-cold-cas": "skipped" }, { event, outputs });
+    assert.equal(runs("pion-app-replay-flows"), ui_suites === "true");
+    const shards: string[] = [];
+    for (const job of ["pion-app-realsize", "pion-app-pages-motion", "pion-app-ui-motion"]) {
+      if (!runs(job)) continue;
+      const steps = jobs[job]!.steps!;
+      const save = steps.findIndex(s => s.uses?.startsWith("actions/cache/save@"));
+      const motion = steps.findIndex(s => s.run?.includes("ci_run_replay_motion.sh "));
+      assert.ok(save >= 0 && motion > save, job);
+      const step = steps[motion]!;
+      assert.equal(step.if, "github.event_name != 'schedule'");
+      if (event === "schedule") continue;
+      const arg = step.run!.split("ci_run_replay_motion.sh ")[1]!.trim();
+      if (job === "pion-app-pages-motion") {
+        shards.push(arg);
+        continue;
+      }
+      assert.equal(arg, '"$MOTION_SHARD"');
+      for (const row of job === "pion-app-ui-motion" ? ["1/2", "2/2"] : [""]) {
+        const lookup = (path: string) => {
+          if (path === "matrix.shard") return row;
+          if (path === "needs.plan.outputs.ui_suites") return ui_suites;
+          assert.equal(path, "needs.plan.outputs.ui_realsize");
+          return ui_realsize;
+        };
+        shards.push(String(evaluate(step.env!.MOTION_SHARD!, { lookup, cancelled: false, needs: [] }).value));
+      }
     }
-    assert.equal(arg, '"$MOTION_SHARD"');
-    for (const row of ["1/2", "2/2"]) {
-      const lookup = (path: string) => { assert.equal(path, "matrix.shard"); return row; };
-      shards.push(String(evaluate(step.env!.MOTION_SHARD!, { lookup, cancelled: false, needs: [] }).value));
-    }
-  }
-  assert.deepEqual(shards, ["1/4", "2/4", "3/4", "4/4"]);
+    return shards;
+  };
+  const full = ["1/4", "2/4", "3/4", "4/4"];
+  assert.deepEqual(assigned("pull_request", "true", "true"), full);
+  assert.deepEqual(assigned("pull_request", "false", "true"), ["2/2"]);
+  assert.deepEqual(assigned("pull_request", "false", "false"), []);
+  for (const event of ["merge_group", "push", "workflow_dispatch"]) assert.deepEqual(assigned(event, "true"), full);
+  assert.deepEqual(assigned("schedule", "true"), []); // Only the fused replay step above runs motion on schedule.
 });
 
 test("pion-ui-check: with no CAS of its own for the pin it takes pion-app-host-build's, and a run on main then saves its own", () => {

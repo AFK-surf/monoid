@@ -2232,13 +2232,15 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertNotIn("min_left=25", pages_test)
         motion = self.blocks["pion-app-ui-motion"]
         self.assertEqual(self.text.count(run), 4)  # schedule, realsize, pages and both rows of the UI matrix
-        for job, shard in (("pion-app-realsize", "1/4"), ("pion-app-pages-motion", "2/4"), ("pion-app-ui-motion", '"$MOTION_SHARD"')):
+        for job, shard in (("pion-app-realsize", '"$MOTION_SHARD"'), ("pion-app-pages-motion", "2/4"), ("pion-app-ui-motion", '"$MOTION_SHARD"')):
             block = self.blocks[job]
             self.assertIn("/pion/app/packages/sfreplay_flows/**/*_test.pion", block, job)
             self.assertLess(block.rindex("uses: actions/cache/save@"), block.index(run), job)
             step, = [step for step in _steps_text(block) if run in step]
             self.assertIn("if: github.event_name != 'schedule'", step)
             self.assertIn('[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/' + run + shard, step)
+        self.assertIn("MOTION_SHARD: ${{ needs.plan.outputs.ui_realsize == 'true' && needs.plan.outputs.ui_suites != 'true' && '2/2' || '1/4' }}",
+                      self.blocks["pion-app-realsize"])
         self.assertIn("MOTION_SHARD: ${{ matrix.shard == '1/2' && '3/4' || '4/4' }}", motion)
         self.assertIn('if [ "$left" -ge 10 ]; then', motion)
         sfpages = self.blocks["pion-app-sfpages"].split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
