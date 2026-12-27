@@ -284,8 +284,9 @@ pub enum Request {
   HoldStopped(String,Channel[Bool])
   // Release only the arrived-stopped hold (never clears an active Hold/maintenance lease).
   ReleaseStopped(String)
-  // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
-  Moved(String)
+  // Chats handed away, shown here or back (\n-joined keys): their turns and devices told; those of them that were said
+  // to be somewhere else until now: their devices told where they are (`chat_is_at`).
+  Moved(String, String)
   // The chats handing over from here changed (stage, progress, held, end): the overview told (move_shown.pion).
   MoveShown
   // Hand-overs coming in here ended, one given up maybe: what leaders are owed looked through (opener_owed.pion).

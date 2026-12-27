@@ -1550,9 +1550,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HoldAllOrWait(keys,ch)) => handle_hold_all_or_wait(db,jobs,owner,keys.split("\n"),ch)
               Some(PruneTurnWaiter(key,wid)) => prune_turn_waiter(owner,key,wid)
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
-              Some(Moved(keys)) => {
+              Some(Moved(keys,elsewhere)) => {
                 garden_mark_moved_keys(garden_chat, keys)
-                handle_moved_keys(w,s,engine,db,data,owner,remoting,passwords,vault,keys,take_inbound,devices=devices)
+                handle_moved_keys(w,s,engine,db,data,owner,remoting,passwords,vault,keys,take_inbound,devices=devices,elsewhere=elsewhere)
               }
               Some(MoveShown) => {
                 let keys = actor_handle_move_shown(match owner.moves { Some(m) => Some(m.shown); None => None }, remoting.events, publish)

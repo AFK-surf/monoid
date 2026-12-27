@@ -239,16 +239,8 @@ fn handoff_chat_emit_moved_event(
   home_ws : String,
 ) -> Unit {
   remoting.notices.look = true
-  let ws_json = if ws != "" && ws != home_ws { base_codec::json_str(ws) } else { base_codec::json_null() }
   remoting.events.changed([
-    base_codec::json_obj([
-      ("type", base_codec::json_str("moved")),
-      ("key", base_codec::json_str(key)),
-      ("station", base_codec::json_str(to)),
-      ("thread", sql_db::int64_to_json(thread_a)),
-      ("there", sql_db::int64_to_json(thread_b)),
-      ("ws", ws_json),
-    ]),
+    moved_row(key, if ws == home_ws { "" } else { ws }, station=base_codec::json_str(to), thread=sql_db::int64_to_json(thread_a), there=sql_db::int64_to_json(thread_b)),
   ])
 }
 

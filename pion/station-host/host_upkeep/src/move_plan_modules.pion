@@ -206,7 +206,10 @@ pub fn workspace_repo_entries(wd : String) -> Array[(String, String, String)] {
     }
   }
   add(wd)
-  for e in station_sys::read_dir(wd).unwrap_or([]) {
+  // (by name, as Node's readdir gave them: the same order, and words, whatever the filesystem lists first)
+  let names = station_sys::read_dir(wd).unwrap_or([])
+  names.sort()
+  for e in names {
     if e == "" || e.starts_with(".") { continue }
     let sub = path_join_child(wd, e)
     match station_sys::lstat_raw(sub) {

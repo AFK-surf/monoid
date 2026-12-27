@@ -759,6 +759,6 @@ fn hooks_for(data : String, box : host_runtime::Mailbox[Request]) -> host_upkeep
     },
     release: fn(key : String) -> Unit { if box.send(Request::Release(key)) { wake() } },
     release_stopped: release_stopped_for(box),
-    changed: fn(keys : Array[String]) -> Unit { if box.send(Request::Moved(keys.join("\n"))) { wake() } },
+    changed: fn(keys : Array[String]) -> Unit { let told = keys.join("\n"); if box.send(Request::Moved(told, told)) { wake() } },
   }
 }

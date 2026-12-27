@@ -37,7 +37,7 @@ fn mco_hand_ins(dir : String, here : String, home : String, lang : Words, machin
     here,
     home,
     lang,
-    shown: fn(_keys) { () },
+    shown: fn(_keys, _back) { () },
     hold: fn(_k) { true },
     release: fn(_k) { () },
     machines: fn() {

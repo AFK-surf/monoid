@@ -46,7 +46,7 @@ fn ha_ins(data : String, here : String) -> HandIns {
     here: here,
     home: "w1",
     lang: ha_words(),
-    shown: fn(_ : Array[String]) -> Unit { () },
+    shown: fn(_ : Array[String], _ : Array[String]) -> Unit { () },
     hold: fn(_ : String) -> Bool { true },
     release: fn(_ : String) -> Unit { () },
     machines: fn() -> Map[String, Bool] { Map::new() },
