@@ -603,9 +603,11 @@ fn handoff_chat_activate_db(
     for r in delta_deliveries { handoff_chat_insert_row_in_tx(t, "deliveries", tid, session_key, r)? }
     for r in delta_letters { handoff_chat_insert_row_in_tx(t, "letters", tid, session_key, r)? }
     for r in delta_letter_deliveries { handoff_chat_insert_row_in_tx(t, "letter_deliveries", tid, session_key, r)? }
-    let _ = t.run(
+    let _ = t.run_opened_view_session(
       "UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",
       [ws_col, base_codec::json_str(session_key), base_codec::json_str("coming:" + ws)],
+      session_key,
+      false,
     )
     match t.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(session_key)]) {
       Ok(n) => { if n > 0 { cleared_moved = true } }

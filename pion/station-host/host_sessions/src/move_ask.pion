@@ -197,3 +197,47 @@ fn ask_peer(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : Strin
     Gone(name, _) => Err(host_upkeep::PeerFail::Unreached(gone_words(lang, name)))
   }
 }
+
+fn MoveHandle::account_mover(self : MoveHandle, send : Option[(host_upkeep::ShareMsg) -> Bool]) -> Option[(host_upkeep::ShareMsg) -> Bool] {
+  if send.is_some() { return send }
+  match self.share { Some(sh) => Some(fn(m : host_upkeep::ShareMsg) -> Bool { sh.send(move m) }); None => None }
+}
+
+// A person's stop lets this step finish. A station stop ends the wait, but a queued answer still counts.
+// The share actor keeps the move on disk until it has written the account's new id (share_take.pion).
+fn move_account_host(
+  lang : host_upkeep::Words,
+  stop : host_runtime::CancelToken,
+  send : (host_upkeep::ShareMsg) -> Bool,
+  pid : String,
+  to : String,
+  ws : String,
+  restore_id : String,
+  uncertain~ : () -> Unit = fn() { () },
+) -> Result[Unit, String] {
+  let ch : host_runtime::WaitChan[Result[(String, String), String]] = host_runtime::WaitChan::new(1)
+  if host_runtime::cancelled(stop) || !send(host_upkeep::ShareMsg::MoveHost(pid, to, ws, ch, restore_id)) {
+    return Err(move_words(lang, "station.move.why.stopping", []))
+  }
+  match ch.recv_until(stop, 120000L) {
+    Got(Ok(_)) => Ok(())
+    Got(Err(e)) => Err(e)
+    Closed | Stopped => {
+      uncertain()
+      Err(move_words(lang, "station.refused.station.stoppingUnsure", []))
+    }
+    Late => Err(move_words(lang, "station.move.why.unanswered", []))
+  }
+}
+
+// A missing notification is also reconciled at reconnect (settle_arrived).
+fn account_arrived(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, to : String, item : String, stop : host_runtime::CancelToken) -> Result[base_codec::Json, String] {
+  let account = base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str(item))])
+  let request = base_codec::json_obj([("method", base_codec::json_str("move.arrived")), ("workspace", base_codec::json_str(ws)), ("item", account)])
+  if host_runtime::cancelled(stop) {
+    let reply = host_mesh::Reply::{ queue: host_mesh::ReplyQueue::new(1), token: 0L, wake: 0L }
+    let _ = plane.try_enqueue_ask_to(Some(ws), to, request, None, reply)
+    return Err(move_words(lang, "station.move.why.stopping", []))
+  }
+  ask_station(lang, plane, ws, to, request, None, stop~)
+}

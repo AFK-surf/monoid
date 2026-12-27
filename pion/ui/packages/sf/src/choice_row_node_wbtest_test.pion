@@ -410,3 +410,46 @@ test "a compact choice row, a note under its label or none, in both looks, narro
   }
   bw_over()
 }
+
+///|
+test "a choice row's long label on so many lines at most, the last ending in an ellipsis, all of them where none is said; the row's end on the first, a note under them or none, words on its baseline and a mark across its middle: both looks, narrow and wide, at large words" {
+  let long = "把上个季度每个项目的发布清单逐条核对一遍，缺负责人和截止日期的都补齐，再按优先级排好写进文档里发给大家看"
+  let fails : Array[String] = []
+  for comma in [false, true] {
+    for c in [(Look::Wide, 0, 1.0), (Look::Wide, 0, 1.3), (Look::Narrow, 2, 1.0), (Look::Narrow, 1, 2.0)] {
+      let (look, platform, fs) = c
+      for said in [(Some(2), "Fleet"), (Some(2), ""), (Option::None, "Fleet")] {
+        let (most, note) = said
+        for words in [true, false] {
+          let at = "\{look.repr()} on \{platform}, words \{fs} times, Comma \{comma}, \{if most is Some(_) { "two at most" } else { "all" }}, \{if note == "" { "no note" } else { "a note" }}"
+          let mark : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+          let t = bw_case(comma, platform, fs, 360.0, fn(col) {
+            look_lent(col, look)
+            choice_row_node(col, fn() { long }, fn() { false }, label_lines?=most, note=fn() { note }, trail=fn(e) {
+              if words {
+                words_node(e, fn() { "Now" }, fn() { ui::text_style(size=.Caption, wrap=false) }) |> ignore
+              } else {
+                mark.v = Some(e.box(fn(b) { b.width(.Is(Some(12.0)), loc="src/controls/choice_row_node_wbtest.pion@ui").height(.Is(Some(12.0)), loc="src/controls/choice_row_node_wbtest.pion@ui") |> ignore }, loc="src/controls/choice_row_node_wbtest.pion@ui"))
+              }
+            }, trail_baseline=words, loc="src/controls/choice_row_node_wbtest.pion@ui")
+          })
+          let lines = t.lines_of(long)
+          cc_fail(fails, if most is Some(_) { lines.length() == 2 && lines[1].ends_with("…") } else { lines.length() > 2 && lines.join("") == long }, "\{at}: \{lines.join(" | ")}")
+          if words {
+            // (as they are drawn: the label's first line, however many are under it, and the words at the row's end)
+            let base_of = fn(s : String) { collections::arr_filter(t.text_runs(), fn(r) { r.text == s })[0].base }
+            let (first, end) = (base_of(lines[0]), base_of("Now"))
+            cc_fail(fails, (first - end).abs() < 0.01, "\{at}: its end's words stand on \{end}, its label's first line on \{first}")
+          } else {
+            let (_, y, _, h) = collections::opt_unwrap(t.rect_of(long))
+            let (_, end_y, _, end_h) = collections::opt_unwrap(mark.v).placed_window_now()
+            let (first, end) = (y + h / lines.length().to_double() / 2.0, end_y + end_h / 2.0)
+            cc_fail(fails, (first - end).abs() < 0.5, "\{at}: its end's mark across \{end}, its label's first line across \{first}")
+          }
+        }
+      }
+    }
+  }
+  bw_over()
+  cc_end(fails)
+}

@@ -204,6 +204,10 @@ test "agent numbers: a chat that moves and comes back goes by those it had" {
   // (and there again, it would be one more than a hundred deleted)
   let _ = an_moves(here, there, ["home", "c", "d", "e"])
   an_is(there, all, "there again", kept=true)
+  // (and as it comes to a station for the first time, with one left behind: deleted, as far as that one knows)
+  let fresh = an_store()
+  let _ = an_moves(there, fresh, ["home", "d", "e"])
+  an_is(fresh, all.replace("c#3 ", ""), "come there first", kept=true)
 }
 
 test "agent numbers: a chat handed to another station takes them along, and back" (w : World) {

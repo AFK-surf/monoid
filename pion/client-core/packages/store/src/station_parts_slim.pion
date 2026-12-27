@@ -259,14 +259,19 @@ fn chat_gpus_slim_count_expr(t : String) -> String {
   "CASE WHEN json_type(" + t + ".profiled,'$.profiles')='integer' THEN json_extract(" + t + ".profiled,'$.profiles') END END END END"
 }
 
-/// Check all slots in one pass against hoisted `t.n`. If none name machines, return `'{}'`. Otherwise run `machines`.
-/// Slots not as many as `profiled` names, or one not JSON, return `NULL` so the caller reads the overview whole.
-fn chat_gpus_slim_checked(t : String, addr : String, machines : String) -> String {
-  "CASE WHEN " + t + ".profiles IS NULL AND " + t + ".profiles_rev IS NOT NULL AND " + t + ".n IS NOT NULL AND " +
+/// Check all slots in one pass against count expression `n`. If none name machines, return `'{}'`. Otherwise run
+/// `machines`. Slots not as many as `profiled` names, or one not JSON, return `NULL` so the caller reads the overview whole.
+fn chat_gpus_slim_checked_n(n : String, addr : String, machines : String) -> String {
+  "CASE WHEN " + n + " IS NOT NULL AND " +
   "EXISTS (SELECT 1 FROM station s9 WHERE s9.address=" + addr + " AND s9.kind='overview' AND s9.made IN (2,-2)) THEN " +
-  "(SELECT CASE WHEN cnt = " + t + ".n AND ok = cnt THEN CASE WHEN has_m = 0 THEN '{}' ELSE " + machines + " END END " +
-  "FROM (SELECT count(*) AS cnt, coalesce(sum(json_valid(c.json)),0) AS ok, coalesce(sum(c.pid IS NOT NULL AND instr(c.json, '\"machines\"') > 0),0) AS has_m " +
-  "FROM station_profile c WHERE c.address = " + addr + ")) END"
+  "(SELECT CASE WHEN count(*) = " + n + " AND coalesce(sum(json_valid(c.json)),0) = count(*) THEN " +
+  "CASE WHEN coalesce(sum(c.pid IS NOT NULL AND instr(c.json, '\"machines\"') > 0),0) = 0 THEN '{}' ELSE " + machines + " END END " +
+  "FROM station_profile c WHERE c.address = " + addr + ") END"
+}
+
+fn chat_gpus_slim_checked(t : String, addr : String, machines : String) -> String {
+  "CASE WHEN " + t + ".profiles IS NULL AND " + t + ".profiles_rev IS NOT NULL THEN " +
+  chat_gpus_slim_checked_n(t + ".n", addr, machines) + " END"
 }
 
 /// Project one profile object to the five fields `chatGpus` reads (`id`, `email`, `name`, `quota.checkedAt`,
@@ -438,10 +443,13 @@ pub fn station_chat_gpus_source(db : sql::Sql, address : String) -> sql::SqlResu
 // Separate whole/slim columns avoid sentinel collisions. `'M'` marks slim stations for the single follow-up slot batch.
 let GPU_FROM : String = " FROM json_each(?1) AS j CROSS JOIN station_part_profiles p ON p.address = j.value"
 let STATION_CHAT_GPUS_BATCH_SQL : String = "SELECT p.address, " + chat_gpus_whole_expr("p") + ", NULL" + GPU_FROM
+// Fold `whole` inside `q` and force `CO-ROUTINE q` (`LIMIT -1 OFFSET 0`) with no `OpenEphemeral`:
+// whole docs without `"machines"` shrink to `'{}'` before leaving `q`, `chat_gpus_slim_count_expr(p)` runs once per
+// station, and `q.n IS NOT NULL` already implies `p.profiles IS NULL AND p.profiles_rev IS NOT NULL`.
 let STATION_CHAT_GPUS_SLIM_BATCH_SQL : String =
-"SELECT q.address, " + chat_gpus_whole_expr("q") + ", " + chat_gpus_slim_checked("q", "q.address", "'M'") +
-" FROM (SELECT p.address, p.profiles, p.profiles_rev, " + chat_gpus_slim_count_expr("p") +
-" AS n FROM json_each(?1) AS j CROSS JOIN station_part_profiles p ON p.address = j.value) AS q"
+"SELECT q.address, q.whole, " + chat_gpus_slim_checked_n("q.n", "q.address", "'M'") +
+" FROM (SELECT p.address, " + chat_gpus_whole_expr("p") + " AS whole, " + chat_gpus_slim_count_expr("p") +
+" AS n" + GPU_FROM + " LIMIT -1 OFFSET 0) AS q"
 // Flat PK + station_profile_pid join avoids TEMP B-TREE and CORRELATED LIST SUBQUERY; first-slot guard prevents N^2 fanout on duplicate machine pids.
 let STATION_CHAT_GPUS_SLIM_SLOTS_SQL : String =
 "SELECT c.address, c.ord, c.pid, c.json FROM json_each(?1) AS a " +

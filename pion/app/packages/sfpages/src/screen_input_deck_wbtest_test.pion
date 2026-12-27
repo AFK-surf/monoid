@@ -703,7 +703,20 @@ test "its look upright, across and on a tablet, light and dark, in each language
 }
 
 ///|
-test "up before the picture has come: the picture clear of it as it comes" {
+test "up before the picture has come: what the wait says clear of it, on a small phone and at the largest words too, and the picture as it comes" {
+  for look in [(320.0, 568.0, 1.0), (360.0, 640.0, 1.0), (390.0, 844.0, 3.1)] {
+    let (w, h, scale) = look
+    let r = screen_rig(w=w, h=h, os="macOS 15.1")
+    r.t.set_font_scale(scale)
+    r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(pairs) }))
+    r.t.run_for(sf::later_ms)
+    deck_up(r)
+    let (_, y, _, wh) = collections::opt_unwrap(r.t.rect_of(tr("android-misc.screen.starting")))
+    let (_, top, _, _) = collections::opt_unwrap(r.ui().deck_node).rect()
+    { if !(deck_shown(r) && y + wh <= top) { panic("\{w}×\{h} at \{scale}: the wait's words end at \{y + wh}, the keys begin at \{top}") } }
+    r.t.set_font_scale(1.0)
+    screen_done(r.t)
+  }
   let r = screen_rig(os="macOS 15.1")
   r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(pairs) }))
   r.t.run_for(screen_double_tap_ms)
@@ -819,9 +832,33 @@ test "控制中心 with 全键盘 among four tiles: one row of four, every name 
 }
 
 ///|
-test "narrow phones in Comma and still.fail looks keep F10-F12 intact with zero words_over, scroll_faults, and corner_faults" {
+/// Each key of the deck holds its words whole, no larger than it is high; so do its head's tabs.
+fn deck_words_held(r : ScreenRig, at : String) -> Unit {
+  let (_, dy, _, dh) = collections::opt_unwrap(r.ui().deck_node).rect()
+  let drawn = collections::arr_filter(r.t.drawn(), fn(d) { d.words != "" && d.y >= dy && d.y < dy + dh })
+  let mut keys = 0
+  for s in r.t.semantics() {
+    let (x, y, w, h) = s.rect
+    if s.hidden || !(s.role is view::Role::Button || s.role is view::Role::Tab) || y < dy || y + h > dy + dh + 0.5 {
+      continue
+    }
+    for d in drawn {
+      let (mx, my) = (d.x + d.w / 2.0, d.y + d.h / 2.0)
+      if mx > x && mx < x + w && my > y && my < y + h {
+        keys += 1
+        let said = "\{at} \{d.words}: \{d.words_look.size} large at \{d.x} \{d.w} wide in \{x}, \{y} \{w}×\{h}"
+        { if !(d.x >= x && d.x + d.w <= x + w && d.words_look.size <= h) { panic(said) } }
+      }
+    }
+  }
+  // (all of them but the space, the two tabs and 系统键盘)
+  { let all = r.ui().deck.geom.slots.length() - 1 + 3; if keys != all { panic("\{at}: \{keys} of \{all} with words") } }
+}
+
+///|
+test "narrow phones in Comma and still.fail looks keep every key's words whole in it at every size of words with zero words_over, scroll_faults, and corner_faults" {
   for comma in [true, false] {
-    for scale in [1.0, 1.3] {
+    for scale in [1.0, 1.3, 3.1] {
       for size in [(320.0, 568.0), (360.0, 780.0), (390.0, 844.0), (844.0, 390.0)] {
         let (w, h) = size
         let at = "comma=\{comma} scale=\{scale} \{w}×\{h}"
@@ -848,6 +885,7 @@ test "narrow phones in Comma and still.fail looks keep F10-F12 intact with zero 
             for k in ["Esc", "F1", "F9", "F10", "F11", "F12", "Del", "Ctrl", "Win", "Alt"] {
               { if r.t.find(k) is Option::None { panic(state_at + " truncated key: " + k) } }
             }
+            deck_words_held(r, state_at)
           }
           { let f = r.t.words_over_now(); if f != [] { panic(state_at + " words_over: " + f.join("; ")) } }
           { let f = r.t.scroll_faults(); if f != [] { panic(state_at + " scroll_faults: " + f.join("; ")) } }

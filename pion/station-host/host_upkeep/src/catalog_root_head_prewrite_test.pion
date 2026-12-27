@@ -639,14 +639,14 @@ test "rhp: delete_batch and compact steady-state hit pw_root and contended fallb
     if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       d2_pw_n += 1
       d2_pw_root = key
-      let resp = base2(method, url, headers, body)
-      if !d2_injected && d2_pw_n == 2 {
-        d2_injected = true
-        let other = live_ok(rig2.cloud().catalog(rig2.db, t2, "ws", CA_ORIGIN))
-        live_ok(other.set(d2_race_k, Some(d2_race_v)))
-        live_ok(other.commit([], rig2.now_ref[0]))
-      }
-      return resp
+      return base2(method, url, headers, body)
+    }
+    if !d2_injected && d2_pw_n >= 2 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      d2_injected = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let other = live_ok(Catalog::open(rig2.cloud().client_of(t2), "ws", CA_ORIGIN, Some(acc)))
+      live_ok(other.set(d2_race_k, Some(d2_race_v)))
+      live_ok(other.commit([], rig2.now_ref[0]))
     }
     if d2_injected && catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
       d2_locked_idx += 1
@@ -707,14 +707,14 @@ test "rhp: delete_batch and compact steady-state hit pw_root and contended fallb
     if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       c4_pw_n += 1
       c4_pw_root = key
-      let resp = base4(method, url, headers, body)
-      if !c4_injected && c4_pw_n == 2 {
-        c4_injected = true
-        let other = live_ok(rig4.cloud().catalog(rig4.db, t4, "ws", CA_ORIGIN))
-        live_ok(other.set(c4_race_k, Some(c4_race_v)))
-        live_ok(other.commit([], rig4.now_ref[0]))
-      }
-      return resp
+      return base4(method, url, headers, body)
+    }
+    if !c4_injected && c4_pw_n >= 2 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      c4_injected = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let other = live_ok(Catalog::open(rig4.cloud().client_of(t4), "ws", CA_ORIGIN, Some(acc)))
+      live_ok(other.set(c4_race_k, Some(c4_race_v)))
+      live_ok(other.commit([], rig4.now_ref[0]))
     }
     if c4_injected && catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
       c4_locked_idx += 1

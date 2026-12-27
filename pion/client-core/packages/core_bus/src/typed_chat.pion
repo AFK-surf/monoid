@@ -650,6 +650,7 @@ pub struct TypedChatView {
   pub letters : Option[Int64]
   #json(default = false)
   pub newer : Bool
+  pub room : Option[Int64]
   pub at : Option[Int64]
   pub at_offset : Option[Double]
   pub unread_line : Option[Int64]
@@ -749,6 +750,7 @@ pub fn validate_chat_view(v : TypedChatView) -> Result[TypedChatView, String] {
   if v.first_entry is Some(n) { hj_i54(n, "firstEntry")? }
   if v.last_entry is Some(n) { hj_i54(n, "lastEntry")? }
   if v.letters is Some(n) { hj_i54(n, "letters")? }
+  if v.room is Some(n) { hj_i54(n, "room")? }
   if v.at is Some(n) { hj_i54(n, "at")? }
   if v.unread_line is Some(n) { hj_i54(n, "unreadLine")? }
   if v.joins_until is Some(n) { hj_i54(n, "joinsUntil")? }

@@ -118,6 +118,17 @@ test("an interaction that waited is timed whole, one cut by its most counted as 
   assert.deepEqual(delta.metrics.histograms, { interaction: [0, 0, 0, 1, 0, 0, 0, 0, 1] });
 });
 
+test("warm ui.interaction opens do not dilute the interaction histogram while cold and untagged ones still count", () => {
+  const delta = extractClientMetrics(resources([
+    span("ui.interaction", { duration_ms: 8, page: "Setting ProfilesOverview", via: "sidebar", warm: true }),
+    span("ui.interaction", { duration_ms: 4, page: "Setting ProfilesManage", via: "sidebar", warm: true, cancelled: true }),
+    span("ui.interaction", { duration_ms: 90, page: "Setting Profile", via: "sidebar", warm: false }),
+    span("ui.interaction", { duration_ms: 140, page: "Setting Usage", via: "stack" }),
+  ]), null)!;
+  assert.deepEqual(delta.metrics.counts, {});
+  assert.deepEqual(delta.metrics.histograms, { interaction: [0, 0, 0, 1, 1] });
+});
+
 test("a station's first round is summed: whole rounds, those resumed, their answers, unchanged ones and bytes both ways; cut ones apart", () => {
   const delta = extractClientMetrics(resources([
     span("station.first_round", { resumed: false, "round.requests": 9, "round.bytes": 48_000, "round.sent_bytes": 400, "round.unchanged": 0, "round.events_bytes": 1200, "round.overview.bytes": 900 }),

@@ -1,0 +1,119 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+// Which pages a chat's list asks its core for once the window that core keeps is full, by which way the reader takes it
+// (chat_jump_node's chat_page_rows, chat_turned): each held at the message, or the part of a point, it turns on. (The
+// chats those are for: sfapp's chat_window_folded_wbtest_test.pion.)
+
+///|
+/// A chat of 40 messages in a list 390 by 600: its place, its view, and what it was drawn in.
+fn page_rows_list() -> (view::ListPlace[String], sfbase::ChatView, ui::Tester) {
+  sfbase::reset()
+  reset()
+  let cv = sfbase::chat_view_made(scale_chat(40))
+  let place : view::ListPlace[String] = view::ListPlace::new()
+  let t = body_new(sffixture::fixture("chat"), 390.0, 600.0, 2, signals::signal(cv), signals::signal(sfbase::entries_of(cv)), place=place)
+  t.run_for(ui::move_most_ms)
+  (place, cv, t)
+}
+
+///|
+test "a chat's full window takes the page before or after as the reader goes that way, what it lets go of for it out of their sight to a message; at rest what still fits, and none where what is in sight is not among its rows" {
+  let (place, cv, t) = page_rows_list()
+  let made = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, cv, sfbase::entries_of(cv), [])
+  let rows = ChatBodyList::of_made(fn() { made })
+  let others = ChatBodyList::of_made(fn() { ChatBodyRows::{ keys: ["top"], rows: made.rows } })
+  let jump = ChatJump::new()
+  let asks = fn(way : Int, turn : Int, room : Option[Int], rows : ChatBodyList) -> Int {
+    jump.turn.set(turn)
+    chat_page_rows(jump, fn() { Option::None }, sfbase::ChatView::{ ..cv, room }, way, place, rows)
+  }
+  let seq = fn(k : String) -> Int { collections::opt_unwrap(rows.read().said_seqs(k)).0.to_int() }
+  let faults : Array[String] = []
+  let held = fn(what : String, got : Array[Int], want : Array[Int]) {
+    if got != want { faults.push("\{what}: \{collections::arr_map(got, fn(n) { n.to_string() }).join(" ")}, not \{collections::arr_map(want, fn(n) { n.to_string() }).join(" ")}") }
+  }
+  place.bring("m:t5", glide=false)
+  t.run_for(ui::move_most_ms)
+  let last = seq(collections::opt_unwrap(place.sight_live()).last)
+  // (20 before: past the room there is as many let go of from message 40 back, the last of them 21 + room)
+  held("before, at rest", collections::arr_map([Option::None, Some(20), Some(19), Some(0), Some(-40)], fn(room) { asks(-1, 0, room, rows) }), [20, 20, 19, 0, 0])
+  held("before, gone back to message \{last}", collections::arr_map([last - 20, last - 21, -40], fn(room) { asks(-1, -1, Some(room), rows) }), [20, 0, 0])
+  held("before, gone on, pulled back, not known", [asks(-1, 1, Some(last - 20), rows), asks(-1, -2, Some(-40), rows), asks(-1, -1, Some(0), others)], [0, 20, 0])
+  place.to_end(glide=false)
+  t.run_for(ui::move_most_ms)
+  let first = seq(collections::opt_unwrap(place.sight_live()).first)
+  // (50 after: from message 1 on, the last of them 50 - room)
+  held("after, at rest", collections::arr_map([Option::None, Some(50), Some(49), Some(0)], fn(room) { asks(1, 0, room, rows) }), [50, 50, 0, 0])
+  held("after, gone on from message \{first}", collections::arr_map([51 - first, 50 - first, 0], fn(room) { asks(1, 1, Some(room), rows) }), [50, 0, 0])
+  held("after, gone back, pulled on", [asks(1, -1, Some(51 - first), rows), asks(1, 2, Some(-40), rows)], [0, 50])
+  if last >= 21 || first <= 20 || faults.length() > 0 {
+    panic("in sight to \{last}, then from \{first}\n\{faults.join("\n")}")
+  }
+}
+
+///|
+test "which way a chat's list last went: half a point or less a sight counted on till it is more, a flicker about one place none, nor its foot followed" {
+  let (place, _, _) = page_rows_list()
+  let foot = collections::opt_unwrap(place.sight_now())
+  let tall = collections::opt_unwrap(place.span_between("m:t19", "m:t20"))
+  let jump = ChatJump::new()
+  let faults : Array[String] = []
+  // (each sight's first row, how far down that its top is, whether at the chat's end; which way it went by then, and
+  // whether that is a move)
+  let sights = [
+    ("m:t20", 5.0, false, 0, false),
+    ("m:t20", 5.4, false, 0, false),
+    ("m:t20", 5.8, false, 1, true),
+    ("m:t20", 5.5, false, 1, false),
+    ("m:t20", 6.1, false, 1, false),
+    ("m:t20", 5.4, false, 1, false),
+    ("m:t20", 5.0, false, -1, true),
+    ("m:t19", tall - 5.0, false, -1, true),
+    ("m:t20", 0.2, false, 1, true),
+    ("m:t19", tall - 0.2, false, 1, false),
+    ("m:t30", 10.0, true, 1, true),
+    // (its last message grown taller, and left from there)
+    ("m:t33", 10.0, true, 1, false),
+    ("m:t33", 7.0, false, -1, true),
+  ]
+  for i in 0..<sights.length() {
+    let (first, into, end, turn, moved) = sights[i]
+    jump.pulled = 9.0
+    chat_turned(jump, place, view::Sight::{ ..foot, first, slice: 0, into, at_foot: end }, end, i.to_double())
+    if jump.turn.untracked() != turn || (jump.turned == i.to_double()) != moved || (jump.pulled == 0.0) != moved {
+      faults.push("\{i}, \{first} from \{into}: \{jump.turn.untracked()}, moved last at \{jump.turned}, pulled \{jump.pulled}")
+    }
+  }
+  if faults.length() > 0 {
+    panic(faults.join("\n"))
+  }
+}
+
+///|
+test "a page before of no messages is not asked for: the core would bring one of its own" {
+  sfbase::reset()
+  reset()
+  let asked : Array[String] = []
+  let src = sfbase::made_source(call=fn(name, _, _) { asked.push(name) })
+  let cv = sfbase::ChatView::{ ..sfbase::chat_view_made(scale_chat(3)), more: true }
+  let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { cv }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { Option::None }), stint: fn() { 0 }, jump: Option::None, picture: Option::None }
+  let none = fn() -> signals::Signal[Option[Double]] { signals::signal(Option::None, same=fn(a, b) { a == b }) }
+  let from = none()
+  ui::Tester::new(fn(_) { }, tree=fn(root) {
+    for rows in [0, 20] {
+      chat_body_node_ask_older(from, here, rows, signals::ref_new(0), signals::ref_new(Option::None), src, Option::None, root, signals::ref_new(0), none())
+      asked.push("\{rows}: \{from.untracked() is Some(_)}")
+    }
+  }, w=390.0, h=600.0, platform=2, loc="src/sfpages/chat_page_rows_test.pion:112:3-117:41@stillfail")
+  |> ignore
+  if asked != ["0: false", "chat.older", "20: true"] {
+    panic(asked.join(", "))
+  }
+}

@@ -88,6 +88,7 @@ fn LiveSnapshot::refresh(self : LiveSnapshot) -> Result[Unit, String] {
       fn() -> Result[(Catalog, LiveView, Int), String] {
         let cat = s3_step("catalog", self.open_catalog)?
         cat.loaded_limit = LIVE_LOADED_LIMIT
+        cat.ensure_warm_loaded_capacity()
         cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
         cat.seed_unchanged_leaves(self.cat)
         cat.seed_packs(self.cat)
@@ -711,6 +712,7 @@ fn live_reopen_contended(
   let ws = head.workspace
   let cat = s3_step("catalog", open_catalog)?
   cat.loaded_limit = LIVE_LOADED_LIMIT
+  cat.ensure_warm_loaded_capacity()
   cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
   if let Some(cs) = commit_stats { cs.cat = Some(cat) }
   if allow_contended_retry {

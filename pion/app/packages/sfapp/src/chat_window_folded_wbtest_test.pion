@@ -1,0 +1,636 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "utf16"
+
+// A chat with hundreds of its station's notices in a row. They fold into one row of its list, so the 150 messages its
+// core's window holds at most can be a row or two tall, both its ends near at once; and a full window lets go of as much
+// at one end as a page brings in at the other. So a full window's pages come as the reader goes their way and never at
+// rest (sfpages' chat_page_rows), over a made-up core whose window moves as the core's own does. (A file of its own: the
+// rates of frames a chat's window is held at are run for a file whole, chat_window_wbtest_test.pion's many times over.)
+
+///|
+/// The made-up core of a chat of `total` messages, those from `from` to `to` notices in a row (none where `to` is less;
+/// `same`: one failure over and over, which the core makes one message of): its window (`first` to `last`, opened at
+/// message `at`, 0 its end), an older page of as many as asked and a newer one of 50 brought in, what is over 150 then
+/// let go of at the other end (pion/client-core's cap_chat_window), and what it takes before that said as `room` (`says`
+/// false: not said, a core before it), its messages of a word each where `brief`. They are kept by key, as the app's own
+/// core keeps them (`list`, those of the window at version `kept`): the page's view of its chat holds none. What it was
+/// asked (`asked`: the call, its moment, the window then), its answers held till `late` frames after the next (`held`),
+/// failed while `fails`, the clock its frames set (`now`).
+struct FoldedChat {
+  mut total : Int
+  from : Int
+  to : Int
+  same : Bool
+  at : Int
+  says : Bool
+  brief : Bool
+  late : Int
+  mut fails : Bool
+  first : signals::Signal[Int]
+  last : signals::Signal[Int]
+  asked : Array[(String, Double, Int, Int)]
+  held : Array[(Int, () -> Unit)]
+  list : signals::KeyedList[String, codec::Json]
+  mut kept : Int
+  mut sub : Bool
+  mut now : Double
+}
+
+///|
+/// Such a core: 500 messages (`before` of them), `run` notices in a row, then `tail` messages, as its chat opens
+/// (`opens`: its window's first and last, and the message it opens at; else at its end).
+fn folded_chat(run : Int, tail : Int, before? : Int, late? : Int, says? : Bool, brief? : Bool, same? : Bool, opens? : (Int, Int, Int)) -> FoldedChat {
+  let from = before.unwrap_or(500) + 1
+  let total = from - 1 + run + tail
+  let (first, last, at) = opens.unwrap_or((total - 49, total, 0))
+  FoldedChat::{
+    total,
+    from,
+    to: from - 1 + run,
+    same: same.unwrap_or(false),
+    at,
+    says: says.unwrap_or(true),
+    brief: brief.unwrap_or(false),
+    late: late.unwrap_or(0),
+    fails: false,
+    first: signals::signal(first),
+    last: signals::signal(last),
+    asked: [],
+    held: [],
+    list: signals::keyed_list(),
+    kept: 0,
+    sub: false,
+    now: 0.0,
+  }
+}
+
+///|
+/// The chat as that core gives it, its window now, made of the fixture's chat `base`: a notice of it, a message of its
+/// agent's.
+fn folded_value(base : codec::Json, s : FoldedChat) -> codec::Json {
+  guard base is codec::Json::Object(chat) else { return base }
+  let told = settings::items(Some(base), "messages")
+  let is_notice = fn(m : codec::Json) { m is codec::Json::Object(o) && collections::ordered_map_contains_mapkey(o, "notice") }
+  let notices = collections::arr_filter(told, is_notice)
+  let plains = collections::arr_filter(told, fn(m) { !is_notice(m) && !settings::flag(Some(m), "system") && !settings::flag(Some(m), "mine") })
+  guard (notices[0], plains[0]) is (codec::Json::Object(notice), codec::Json::Object(plain)) else { return base }
+  let num = fn(n : Int) -> codec::Json { codec::Json::Number(n.to_double(), Option::None) }
+  let yes = fn(b : Bool) -> codec::Json { if b { codec::Json::True } else { codec::Json::False } }
+  let (first, last) = (s.first.get(), s.last.get())
+  let messages : Array[codec::Json] = []
+  for n in first..=last {
+    let folds = n >= s.from && n <= s.to
+    let again = folds && n > first && n > s.from
+    if again && s.same { continue }
+    let m = if folds { notice.copy() } else { plain.copy() }
+    let words = if folds && s.same { "第\{s.to}条：连不上模型服务" } else if folds { "第\{n}条：已切换账号：甲 → 乙" } else { long_words(if s.brief { 3 * n } else { n }) }
+    let md = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([num(0), num(utf16::len(words))])])])])
+    for k in ["said", "attachments", "card", "options", "quotes", "placed", "elsewhere", "ending", "decision", "asked"] {
+      m.remove(k)
+    }
+    m.set("seq", num(n))
+    m.set("ts", codec::Json::String("ts\{n}"))
+    m.set("text", codec::Json::String(words))
+    m.set("words", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(words))]))]))
+    m.set("md", md)
+    m.set("joined", yes(again))
+    if folds {
+      m.set("system", codec::Json::True)
+      let told = [("failed", yes(s.same)), ("words", codec::Json::String(words)), ("md", md)]
+      let end = long_min(last, s.to)
+      if s.same && end > n {
+        told.push(("count", num(end - n + 1)))
+        told.push(("lastSeq", num(end)))
+      }
+      m.set("notice", codec::Json::Object(collections::ordered_map_from_array(told)))
+    }
+    messages.push(codec::Json::Object(m))
+  }
+  let v = chat.copy()
+  for k in ["unreadLine", "at", "stateAsk"] {
+    v.remove(k)
+  }
+  v.set("messages", codec::Json::Array(messages))
+  v.set("asks", codec::Json::Array([]))
+  v.set("more", yes(first > 1))
+  v.set("newer", yes(last < s.total))
+  v.set("firstEntry", num(first))
+  v.set("lastEntry", num(last))
+  if s.at > 0 {
+    v.set("at", num(s.at))
+  }
+  let room = 150 - (last - first + 1)
+  if s.says && room < 50 {
+    v.set("room", num(room))
+  }
+  codec::Json::Object(v)
+}
+
+///|
+/// The app's source over that core.
+fn folded_source(s : FoldedChat) -> sfbase::Source {
+  let base = sffixture::fixture("chat")
+  // (its window moved as it answers: `older` keeps its start, else its end)
+  let moves = fn(what : String, to : () -> (Int, Int), done : (Result[codec::Json, codec::Json]) -> Unit) {
+    s.asked.push((what, s.now, s.first.untracked(), s.last.untracked()))
+    s.held.push((s.late, fn() {
+      ui::came_from_outside()
+      if s.fails {
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连不上"))]))))
+        return
+      }
+      let (first, last) = to()
+      signals::start_batch()
+      s.first.set(first)
+      s.last.set(last)
+      signals::end_batch()
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("more", codec::Json::True)]))))
+    }))
+  }
+  let read = fn(name : String, params : collections::OrderedMap[String, codec::Json]) -> sfbase::Topic {
+    if name == "chat" && !s.sub {
+      s.sub = true
+      let topic = params.copy()
+      topic.set("topic", codec::Json::String("chat"))
+      for told in sfbase::chats_told_before("chat", codec::Json::Object(topic)) {
+        (base.call)(told.0, told.1, sfbase::answer_unread)
+        let rows = settings::number(Some(told.1), "rows").to_int()
+        if rows > 0 && s.at == 0 {
+          s.first.set(s.total - rows + 1)
+        }
+      }
+    }
+    let got = base.topic(name, params).get().snapshot()
+    guard name == "chat" && got.value is Some(v) else { return got }
+    let value = folded_value(v, s)
+    sfbase::Topic::{ ..got, value: Some(value), version: s.first.get() * 10000 + s.last.get() }
+  }
+  sfbase::Source::{ ..base, topic_read: read, topic_keyed: fn(name, params, field, keys) {
+    guard name == "chat" && field == "messages" else { return (base.topic_keyed)(name, params, field, keys) }
+    let at = s.first.untracked() * 10000 + s.last.untracked()
+    if at != s.kept {
+      s.kept = at
+      let ks : Array[String] = []
+      let items : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      for m in settings::items(signals::untracked(fn() { read(name, params) }).value, field) {
+        let k = codec::Json::Array(collections::arr_map(keys, fn(f) { settings::field(Some(m), f).unwrap_or(codec::Json::Null) })).stringify()
+        ks.push(k)
+        items.set(k, m)
+      }
+      s.list.reset(ks, items)
+    }
+    Some(s.list)
+  }, call: fn(name, params, done) {
+    match name {
+      "chat.older" => {
+        let rows = settings::number(Some(params), "rows").to_int()
+        moves("older \{rows}", fn() {
+          let first = long_max(1, s.first.untracked() - rows)
+          (first, long_min(s.last.untracked(), first + 149))
+        }, done)
+      }
+      "chat.newer" => moves("newer", fn() {
+        let last = long_min(s.total, s.last.untracked() + 50)
+        (long_max(s.first.untracked(), last - 149), last)
+      }, done)
+      "chat.latest" => moves("latest", fn() { (s.total - 49, s.total) }, done)
+      _ => (base.call)(name, params, done)
+    }
+  } }
+}
+
+///|
+/// The chat over `s` opened on `screen`, not a frame drawn since its first.
+fn folded_open(s : FoldedChat, screen : (String, Double, Double, Int)) -> ui::Tester {
+  let (_, w, h, platform) = screen
+  new_run()
+  let src = folded_source(s)
+  sfbase::open_chat(long_ref)
+  ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_folded_wbtest_test.pion:160:3-162:75@stillfail")
+}
+
+///|
+/// `ms` of frames, what the core was asked answered between them, `each` run after every one.
+fn folded_run(t : ui::Tester, s : FoldedChat, ms : Double, each? : () -> Unit) -> Unit {
+  let until = t.time() + ms - 1.0e-6
+  while t.time() < until {
+    t.run_for(ui::frame_period_default)
+    s.now = t.time()
+    let due = s.held.copy()
+    s.held.clear()
+    for one in due {
+      if one.0 <= 0 {
+        (one.1)()
+      } else {
+        s.held.push((one.0 - 1, one.1))
+      }
+    }
+    match each {
+      Some(f) => f()
+      Option::None => ()
+    }
+  }
+}
+
+///|
+/// `n` messages more said at the end of it, which its window is at: each in past a full one, a frame apart.
+fn folded_say(t : ui::Tester, s : FoldedChat, n : Int) -> Unit {
+  for _ in 0..<n {
+    ui::came_from_outside()
+    s.total += 1
+    s.last.set(s.total)
+    folded_run(t, s, ui::frame_period_default)
+  }
+}
+
+///|
+/// The list taken `by` px down (its start nearer) or up by one stroke, a finger's on 小屏 (in `steps` moves, a frame
+/// each: the fewer the harder it flings) and a trackpad's on 大屏, then `ms` of frames.
+fn folded_stroke(t : ui::Tester, s : FoldedChat, screen : (String, Double, Double, Int), by : Double, ms : Double, steps? : Int) -> Unit {
+  if screen.3 == 2 {
+    t.drag(195.0, 450.0 - by / 2.0, 195.0, 450.0 + by / 2.0, steps=steps.unwrap_or(10))
+  } else {
+    for _ in 0..<10 {
+      t.wheel(800.0, 400.0, -by / 10.0)
+      folded_run(t, s, ui::frame_period_default)
+    }
+  }
+  folded_run(t, s, ms)
+}
+
+///|
+/// The messages in sight, by their numbers, the least first (a run's one row says its last notice).
+fn folded_sight(t : ui::Tester, screen : (String, Double, Double, Int)) -> Array[Int] {
+  let out = long_places(t.words(), screen.2).keys()
+  collections::arr_sort_by(out, fn(a, b) { a.compare(b) })
+  out
+}
+
+///|
+fn folded_said(sight : Array[Int]) -> String {
+  collections::arr_map(sight, fn(n) { n.to_string() }).join(" ")
+}
+
+///|
+/// How many pages before (`older`) and after (`newer`) were asked from the `from`th ask on.
+fn folded_pages(s : FoldedChat, from : Int) -> (Int, Int) {
+  let mut older = 0
+  for i in from..<s.asked.length() {
+    if s.asked[i].0.starts_with("older") {
+      older += 1
+    }
+  }
+  (older, s.asked.length() - from - older)
+}
+
+///|
+test "a chat with hundreds of notices in a row near its end, left alone: its window filled once, its newest message in sight in every frame" {
+  let faults : Array[String] = []
+  for run in [147, 2000] {
+    for late in [0, 6] {
+      for screen in long_screens {
+        let s = folded_chat(run, 3, late=late)
+        let t = folded_open(s, screen)
+        let mut frames = 0
+        let mut seen = 0
+        let look = fn() {
+          let shows = long_drawn(t, s.total, screen.2)
+          // (from the first frame it is in sight on: its page comes in before)
+          if shows || seen > 0 {
+            frames += 1
+          }
+          if shows {
+            seen += 1
+          }
+        }
+        folded_run(t, s, 1200.0, each=look)
+        let (older, newer) = folded_pages(s, 0)
+        let filled = s.asked.length()
+        folded_run(t, s, 400.0, each=look)
+        let rest = folded_pages(s, filled)
+        if frames < 60 || seen != frames || older > 7 || newer > 0 || rest != (0, 0) || s.last.untracked() != s.total {
+          faults.push("\{screen.0}, \{run} notices, answers \{late} frames late: \{older} older and \{newer} newer pages in 1.2 s, \{rest.0} and \{rest.1} in the next 0.4 s; its newest message in sight in \{seen} of \{frames} frames; window \{s.first.untracked()}-\{s.last.untracked()} of \{s.total}")
+        }
+      }
+    }
+  }
+  if faults.length() > 0 {
+    panic(faults.join("\n"))
+  }
+}
+
+///|
+test "a chat with 400 notices in a row near its end, read back past them: what is before them comes, as far as the reader goes, and the way down to its newest again; nothing asked at rest" {
+  let faults : Array[String] = []
+  for screen in long_screens {
+    let s = folded_chat(400, 3)
+    let t = folded_open(s, screen)
+    let rests = fn(where : String) {
+      folded_run(t, s, 1000.0)
+      let from = s.asked.length()
+      folded_run(t, s, 300.0)
+      let (older, newer) = folded_pages(s, from)
+      if older + newer > 0 {
+        faults.push("\{screen.0}, \{where}: \{older} older and \{newer} newer pages in 0.3 s at rest")
+      }
+    }
+    // (strokes of `by` px till `there`, 40 at most: past that said)
+    let goes = fn(by : Double, where : String, there : (Array[Int]) -> Bool) {
+      let mut n = 0
+      while n < 40 && !there(folded_sight(t, screen)) {
+        folded_stroke(t, s, screen, by, 300.0)
+        n += 1
+      }
+      if n == 40 {
+        faults.push("\{screen.0}, \{where}: not there in 40 strokes, in sight \{folded_said(folded_sight(t, screen))}, window \{s.first.untracked()}-\{s.last.untracked()}")
+      }
+    }
+    rests("as it opened")
+    goes(300.0, "past the notices", fn(sight) { sight.length() > 0 && sight[0] < s.from })
+    rests("past the notices")
+    goes(500.0, "80 messages before them", fn(sight) { sight.length() > 0 && sight[0] <= s.from - 80 })
+    rests("80 messages before them")
+    goes(-500.0, "back at its newest", fn(sight) { sight.contains(s.total) })
+    rests("back at its newest")
+    if !long_drawn(t, s.total, screen.2) {
+      faults.push("\{screen.0}: its newest out of sight at rest, window \{s.first.untracked()}-\{s.last.untracked()}")
+    }
+  }
+  if faults.length() > 0 {
+    panic(faults.join("\n"))
+  }
+}
+
+///|
+test "a chat with notices in a row and a few messages after, or 40 more said since its window was full, gone up to where they fold: what the reader has in sight never goes from under them, a page let go of at most" {
+  let faults : Array[String] = []
+  for how in [(2000, 30, 0), (147, 3, 40)] { for screen in long_screens {
+    let s = folded_chat(how.0, how.1)
+    let t = folded_open(s, screen)
+    folded_run(t, s, 800.0)
+    folded_say(t, s, how.2)
+    folded_run(t, s, 400.0)
+    let from = s.asked.length()
+    // (the last in sight from frame to frame: one or two gone as the list goes up, more only from under the reader)
+    let mut last = s.total
+    let mut lost = ""
+    let look = fn() {
+      let sight = folded_sight(t, screen)
+      let now = if sight.length() > 0 { sight[sight.length() - 1] } else { 0 }
+      if now < last - 2 && lost == "" {
+        lost = "\{last} then \{folded_said(sight)}"
+      }
+      last = now
+    }
+    let mut n = 0
+    while n < 40 && !folded_sight(t, screen).contains(s.to) {
+      folded_stroke(t, s, screen, 120.0, 0.0)
+      folded_run(t, s, 100.0, each=look)
+      n += 1
+    }
+    folded_run(t, s, 1000.0, each=look)
+    let read = folded_sight(t, screen)
+    let asked = s.asked.length()
+    folded_run(t, s, 500.0, each=look)
+    let now = folded_sight(t, screen)
+    let whole = collections::arr_filter(s.asked, fn(a) { a.0 == "older 20" && a.3 - a.2 + 1 + 20 > 150 }).length()
+    let (older, newer) = folded_pages(s, from)
+    if lost != "" || !read.contains(s.to) || now != read || whole > 1 || newer > 0 || s.asked.length() != asked {
+      faults.push("\{screen.0}, \{how.2} said since: in sight \{folded_said(read)}, 0.5 s later \{folded_said(now)}, gone from under the reader: \{lost}; \{older} older and \{newer} newer pages, \{whole} over a full window, \{s.asked.length() - asked} at rest, window \{s.first.untracked()}-\{s.last.untracked()}")
+    }
+  } }
+  if faults.length() > 0 {
+    panic(faults.join("\n"))
+  }
+}
+
+///|
+test "a chat without notices in a row, flung back, down to its newest and back from there: the same pages asked at the same moments as of a core that says nothing of its window's room, one at a time" {
+  for screen in long_screens {
+    // (messages of a word each: on the phone the last fling goes past a whole window in one)
+    let (by, ms, rest) = if screen.3 == 2 { (560.0, 600.0, 2400.0) } else { (4000.0, 100.0, 800.0) }
+    // (a page more only as the reader comes near it: none asked as the one before it comes)
+    let at_once : Array[String] = []
+    let asked = fn(says : Bool) -> Array[String] {
+      let s = folded_chat(0, 403, says=says, brief=true)
+      let t = folded_open(s, screen)
+      folded_run(t, s, 800.0)
+      for way in [(by, 6), (-by, 10), (by, 2)] {
+        for _ in 0..<way.1 {
+          folded_stroke(t, s, screen, way.0, ms, steps=3)
+        }
+        folded_run(t, s, rest)
+        s.asked.push(("rest", s.now, s.first.untracked(), s.last.untracked()))
+      }
+      for i in 1..<s.asked.length() {
+        if s.asked[i].0 != "rest" && s.asked[i].1 - s.asked[i - 1].1 < 50.0 {
+          at_once.push("\{s.asked[i].0} at \{s.asked[i].1}")
+        }
+      }
+      collections::arr_map(s.asked, fn(a) { "\{a.0} at \{a.1} of \{a.2}-\{a.3}" })
+    }
+    let (said, unsaid) = (asked(true), asked(false))
+    let pages = fn(what : String) -> Int { collections::arr_filter(unsaid, fn(a) { a.starts_with(what) }).length() }
+    if said != unsaid || at_once.length() > 0 || pages("newer") < 2 || pages("older") < 12 {
+      panic("\{screen.0}: at once with the one before: \{at_once.join(", ")}; asked\n\{said.join("\n")}\nof a core that says nothing\n\{unsaid.join("\n")}")
+    }
+  }
+}
+
+///|
+test "a chat read on from its start, its window short of full by less than a page, or full by one failure over and over: the page after comes when it does of a core that says nothing of its window's room, or as the reader first goes on" {
+  // (the more of the window a screen shows, the nearer what is in sight comes to what a page lets go of: a tall one, and
+  // one stood on its side)
+  let (phone, tall, stood) = (long_screens[0], ("高屏", 1280.0, 1600.0, 0), ("竖屏", 1440.0, 3200.0, 0))
+  let faults : Array[String] = []
+  // (how many of one failure it starts with, its window's last, the message it opens at)
+  for how in [(0, 101, 5), (0, 120, 24), (0, 149, 53), (100, 150, 103)] {
+    for screen in if how.0 > 0 { [phone, tall, stood] } else if how.1 == 149 { [phone] } else { [stood] } {
+      // (when it was first asked, and when the reader first went on)
+      let asked = fn(says : Bool) -> (Double, Double) {
+        let s = folded_chat(how.0, 500, before=0, says=says, brief=true, same=true, opens=(1, how.1, how.2))
+        let t = folded_open(s, screen)
+        folded_run(t, s, 800.0)
+        let goes = t.time()
+        let first = fn() -> Double {
+          for a in s.asked {
+            if a.0 == "newer" { return a.1 }
+          }
+          1.0e9
+        }
+        let mut n = 0
+        while n < 20 && first() == 1.0e9 {
+          folded_stroke(t, s, screen, -300.0, 100.0)
+          n += 1
+        }
+        (first(), goes)
+      }
+      let (said, goes) = asked(true)
+      let (unsaid, _) = asked(false)
+      if !(if unsaid > goes { said == unsaid } else { said >= goes && said < goes + 200.0 }) {
+        faults.push("\{screen.0}, a window of 1 to \{how.1}, \{how.0} of them the same, read on from \{how.2} at \{goes}: asked at \{said}, of a core that says nothing at \{unsaid}")
+      }
+    }
+  }
+  if faults.length() > 0 {
+    panic(faults.join("\n"))
+  }
+}
+
+///|
+test "a chat that ends in one failure over and over, read back: the messages before come once that is out of sight" {
+  let faults : Array[String] = []
+  for run in [120, 135] {
+    for screen in long_screens {
+      let s = folded_chat(run, 0, brief=true, same=true)
+      let t = folded_open(s, screen)
+      folded_run(t, s, 1200.0)
+      let filled = s.asked.length()
+      folded_run(t, s, 400.0)
+      let rest = s.asked.length() - filled
+      for _ in 0..<2 {
+        folded_stroke(t, s, screen, 300.0, 200.0)
+      }
+      let (older, newer) = folded_pages(s, filled)
+      // (a page past a full window: as many of the failures let go of)
+      if rest > 0 || older == 0 || newer > 0 || s.last.untracked() == s.total {
+        faults.push("\{screen.0}, \{run} of them: \{rest} pages at rest; read back \{older} older and \{newer} newer, in sight \{folded_said(folded_sight(t, screen))}, window \{s.first.untracked()}-\{s.last.untracked()} of \{s.total}")
+      }
+    }
+  }
+  if faults.length() > 0 {
+    panic(faults.join("\n"))
+  }
+}
+
+///|
+test "a full window gone down, then back up by less than half a point a frame: the page before comes, as for a quick hand" {
+  let faults : Array[String] = []
+  for screen in long_screens {
+    let s = folded_chat(2000, 60, opens=(2411, 2560, 2510))
+    let t = folded_open(s, screen)
+    folded_run(t, s, 800.0)
+    // (a finger still down as it turns: no slop to go through again)
+    if screen.3 == 2 {
+      t.hold_drag(195.0, 450.0, 195.0, 410.0, steps=5)
+    } else {
+      t.wheel(800.0, 400.0, 30.0)
+    }
+    folded_run(t, s, 100.0)
+    let down = s.asked.length()
+    for i in 1..=20 {
+      if screen.3 == 2 {
+        t.hold_move(195.0, 410.0 + 0.4 * i.to_double())
+      } else {
+        t.wheel(800.0, 400.0, -0.4)
+        t.run_for(1000.0 / 120.0)
+      }
+    }
+    if screen.3 == 2 {
+      t.release(195.0, 418.0)
+    }
+    folded_run(t, s, 300.0)
+    let (older, newer) = folded_pages(s, 0)
+    if down != 0 || older == 0 || newer > 0 {
+      faults.push("\{screen.0}: \{down} pages on the way down, \{older} older and \{newer} newer in all, in sight \{folded_said(folded_sight(t, screen))}, window \{s.first.untracked()}-\{s.last.untracked()}")
+    }
+  }
+  if faults.length() > 0 {
+    panic(faults.join("\n"))
+  }
+}
+
+///|
+test "a chat pulled on past its top through hundreds of notices: once the way to its newest is pressed, or it is left and opened again, no page before comes any more" {
+  let faults : Array[String] = []
+  for leaves in [false, true] {
+    for screen in long_screens {
+      let s = folded_chat(2000, 3, late=6)
+      let t = folded_open(s, screen)
+      folded_run(t, s, 1200.0)
+      for _ in 0..<3 {
+        folded_stroke(t, s, screen, 300.0, 300.0)
+      }
+      let pulled = s.asked.length()
+      folded_run(t, s, 500.0)
+      let (goes_on, _) = folded_pages(s, pulled)
+      // (left, its page slides away first, those in sight till it is gone)
+      if leaves {
+        home()
+        ui::came_from_outside()
+        folded_run(t, s, 800.0)
+      }
+      let from = s.asked.length()
+      if leaves {
+        sfbase::open_chat(long_ref)
+        ui::came_from_outside()
+        folded_run(t, s, 800.0)
+      } else {
+        guard float_pill_button(t, sf::t("web-main.chat.toLatest")) is Some(b) else { panic("\{screen.0}: no way to its newest") }
+        t.tap(b.rect.0 + b.rect.2 / 2.0, b.rect.1 + b.rect.3 / 2.0)
+        folded_run(t, s, 400.0)
+      }
+      // (those of the window it was pulled to: its newest page is filled again as it comes)
+      let mut more = 0
+      for i in from..<s.asked.length() {
+        if s.asked[i].0.starts_with("older") && s.asked[i].3 < s.total {
+          more += 1
+        }
+      }
+      if goes_on < 2 || more > 0 {
+        faults.push("\{screen.0}, \{if leaves { "left and opened again" } else { "the way to its newest pressed" }}: \{goes_on} pages before in 0.5 s pulled on, \{more} after; window \{s.first.untracked()}-\{s.last.untracked()}")
+      }
+    }
+  }
+  if faults.length() > 0 {
+    panic(faults.join("\n"))
+  }
+}
+
+///|
+test "the row of a page before or after turns while that page is on its way, and stands still while one that failed is waited out" {
+  let faults : Array[String] = []
+  let screen = long_screens[1]
+  for older in [true, false] {
+    let s = if older { folded_chat(2000, 3, late=12) } else { folded_chat(0, 500, late=12, opens=(501, 600, 597)) }
+    let t = folded_open(s, screen)
+    folded_run(t, s, 1600.0)
+    s.fails = true
+    // (one turning small thing of the accent's colour, over the list's middle)
+    let turns = fn() {
+      collections::arr_iter(t.drawn_lines()).any(fn(l) { l.5 == sf::theme().p.accent && l.0 > 400.0 && (l.2 - l.0).abs() < 20.0 && (l.3 - l.1).abs() < 20.0 })
+    }
+    let from = s.asked.length()
+    let (still, going) = (signals::ref_new(0), signals::ref_new(0))
+    let before = signals::ref_new(false)
+    let look = fn() {
+      let on_way = s.held.length() > 0
+      // (a frame to be drawn so)
+      if on_way == before.v {
+        if turns() != on_way && faults.length() < 4 {
+          faults.push("\{if older { "older" } else { "newer" }}: \{if on_way { "still while a page is on its way" } else { "turning while none is" }} at \{s.now}")
+        }
+        if on_way { going.v += 1 } else { still.v += 1 }
+      }
+      before.v = on_way
+    }
+    for _ in 0..<2 {
+      folded_stroke(t, s, screen, if older { 300.0 } else { -300.0 }, 100.0)
+    }
+    folded_run(t, s, 1600.0, each=look)
+    if s.asked.length() - from < 3 || going.v < 20 || still.v < 20 {
+      faults.push("\{if older { "older" } else { "newer" }}: \{s.asked.length() - from} asked, on its way \{going.v} frames, none \{still.v}")
+    }
+  }
+  if faults.length() > 0 {
+    panic(faults.join("\n"))
+  }
+}

@@ -6,6 +6,12 @@ import "station_sys"
 let RECORD_LIMIT_US : Int64 = 600000000L
 let RECORD_START_US : Int64 = 5000000L
 let RECORD_FINISH_US : Int64 = 15000000L
+// Where the recordings are, each in a folder of its own, under the home.
+let RECORDINGS_DIR : String = ".cache/stillfail/sim-recordings"
+// How long a movie is kept from its stop on, when `stop_recording` says where it is. Its download reads it part by part
+// and can last: over a slow link, past another recording of the same simulator, past the simulator closing or the station
+// starting again. There is no other copy, so none of those removes it.
+let RECORDINGS_KEPT_MS : Int64 = 86400000L
 
 pub struct SimulatorRecording {
   pub udid : String
@@ -23,6 +29,14 @@ pub struct SimulatorRecording {
   discard : host_runtime::CancelToken
 }
 
+// Whether it was stopped and its movie is whole: from then on it is its download's, and goes by its age alone.
+fn SimulatorRecording::handed_over(self : SimulatorRecording) -> Bool { self.claimed.load() != 0 && self.finished.load() != 0 }
+
+// Its day begins `now`: the sweep goes by the date of its folder.
+fn SimulatorRecording::dated(self : SimulatorRecording, now : Int64) -> Unit {
+  let _ = unsafe { hc_path_set_mtime_ms(self.folder.as_cstr(),now) }
+}
+
 fn SimulatorRecording::remove_file(self : SimulatorRecording) -> Unit {
   let _ = unsafe { hc_path_unlink((self.folder+"/"+self.name).as_cstr()) }
   let _ = unsafe { hc_path_rmdir(self.folder.as_cstr()) }
@@ -30,7 +44,7 @@ fn SimulatorRecording::remove_file(self : SimulatorRecording) -> Unit {
 
 pub fn SimulatorDebug::drop_recordings(self : SimulatorDebug) -> Unit {
   self.recordings.with_lock(fn(recordings) {
-    for id in recordings.keys() { recordings[id].remove_file() }
+    for id in recordings.keys() { if !recordings[id].handed_over() { recordings[id].remove_file() } }
     recordings.clear()
   })
 }
@@ -39,8 +53,11 @@ fn SimulatorDebug::forget_recording(self : SimulatorDebug, udid : String) -> Uni
   self.recordings.with_lock(fn(recordings) {
     if let Some(job) = recordings.get(udid) {
       recordings.remove(udid)
-      host_runtime::cancel(job.discard)
-      if job.finished.load() != 0 { job.remove_file() }
+      // (one stopped is left to finish by itself, and then to its download)
+      if job.claimed.load() == 0 {
+        host_runtime::cancel(job.discard)
+        if job.finished.load() != 0 { job.remove_file() }
+      }
     }
   })
 }
@@ -56,12 +73,21 @@ pub fn SimulatorDebug::recording(self : SimulatorDebug, udid : String) -> Bool {
   result
 }
 
+// The movies kept as long as they are to be, gone: as a recording starts and as the station does. One still to be stopped,
+// however long ago it ended by itself (RECORD_LIMIT_US), is as new: its day begins with its stop.
+fn SimulatorDebug::recordings_sweep(self : SimulatorDebug, home : String, now : Int64) -> Unit {
+  if home == "" { return }
+  self.recordings.with_lock(fn(recordings) {
+    for id in recordings.keys() { if recordings[id].claimed.load() == 0 { recordings[id].dated(now) } }
+  })
+  download_folders_sweep(home+"/"+RECORDINGS_DIR,RECORDINGS_KEPT_MS,now)
+}
+
 fn new_simulator_recording(home : String, udid : String, panel : String, turn : Int) -> Result[SimulatorRecording,String] {
   if home == "" { return Err("the station has no home for simulator recordings") }
-  let relative = ".cache/stillfail/sim-recordings"
-  if station_sys::ensure_dir_mode_under_nofollow(home,relative).is_err() { return Err("could not create the simulator recording cache") }
+  if station_sys::ensure_dir_mode_under_nofollow(home,RECORDINGS_DIR).is_err() { return Err("could not create the simulator recording cache") }
   let token = station_sys::random_hex(12)?
-  let folder = home+"/"+relative+"/"+udid.slice(0,8)+"-"+token
+  let folder = home+"/"+RECORDINGS_DIR+"/"+udid.slice(0,8)+"-"+token
   if !station_sys::mkdir_exclusive(folder) { return Err("could not create the simulator recording folder") }
   Ok(SimulatorRecording::{udid,folder,name:udid.slice(0,8)+"-"+token+".mp4",panel,turn,
     ready:Channel::new(1),ended:Channel::new(1),done:Channel::new(1),stop:AtomicInt::new(0),started:AtomicInt::new(0),claimed:AtomicInt::new(0),
@@ -72,13 +98,12 @@ pub fn SimulatorDebug::start_recording_on(self : SimulatorDebug, home : String, 
   self.start_recording_with_wait(home,device,panel,turn,after_enqueue,RECORD_FINISH_US/1000L)
 }
 
-// Under the recordings' lock: the one there let go unless unclaimed (looked at only if `checked`), then `job` queued.
-// 0 queued, 1 one unclaimed is there, 2 the recorder is busy.
+// Under the recordings' lock: `job` queued in the place of the one there, its movie left to its download, unless that
+// one is unclaimed (looked at only if `checked`). 0 queued, 1 one unclaimed is there, 2 the recorder is busy.
 fn simulator_recording_place(recordings : Map[String,SimulatorRecording], work : host_runtime::Mailbox[SimulatorWork], job : SimulatorRecording, checked : Bool) -> Int {
   if checked {
     if let Some(cur) = recordings.get(job.udid) {
       if cur.claimed.load() == 0 { return 1 }
-      cur.remove_file()
       recordings.remove(job.udid)
     }
   }
@@ -89,6 +114,7 @@ fn simulator_recording_place(recordings : Map[String,SimulatorRecording], work :
 
 fn SimulatorDebug::start_recording_with_wait(self : SimulatorDebug, home : String, device : SimulatorScreen, panel : String, turn : Int, after_enqueue : () -> Unit, finish_ms : Int64) -> Result[String,String] {
   if self.recording(device.udid) { return Ok("{}") }
+  self.recordings_sweep(home,unsafe { hc_wall_ms() })
   let job = new_simulator_recording(home,device.udid,panel,turn)?
   // (one still finishing is waited for past the lock, then looked at again)
   let mut finishing : Option[SimulatorRecording] = None
@@ -127,6 +153,7 @@ pub fn SimulatorDebug::stop_recording(self : SimulatorDebug, udid : String) -> R
   self.recordings.with_lock(fn(recordings) {
     match recordings.get(udid) {
       Some(job) if job.claimed.load() == 0 => {
+        job.dated(unsafe { hc_wall_ms() })
         job.claimed.store(1)
         job.stop.store(1)
         claimed = Some(job)
@@ -158,12 +185,19 @@ fn run_simulator_recording(w : World, station_stop : host_runtime::CancelToken, 
   let options = proc::spawn_options()
   let outcome = if host_runtime::cancelled(station_stop) || host_runtime::cancelled(job.discard) { Err("the simulator recording was cancelled") }
   else { host_runtime::with_child(w,argv,options,fn(child : proc::Child) -> Result[Unit,String] { follow_simulator_recording(w,station_stop,job,child,path) }) }
-  let result = match outcome { Ok(_) => finish_simulator_movie(path,job.turn); Err(e) => Err(e) }
-  if job.started.load() == 0 { let _ = job.ready.send(result) }
-  job.finished.store(1)
-  if host_runtime::cancelled(job.discard) || host_runtime::cancelled(station_stop) || result.is_err() { job.remove_file() }
-  let _ = job.ended.send(result)
-  let _ = job.done.send(())
+  job.over(match outcome { Ok(_) => finish_simulator_movie(path,job.turn); Err(e) => Err(e) },station_stop)
+}
+
+// Its recorder ended, `result` what came of it: the movie kept where it is whole, unless nobody is to have it (a stop that
+// comes yet is told so).
+fn SimulatorRecording::over(self : SimulatorRecording, result : Result[Unit,String], station_stop : host_runtime::CancelToken) -> Unit {
+  if self.started.load() == 0 { let _ = self.ready.send(result) }
+  self.finished.store(1)
+  let left = host_runtime::cancelled(self.discard) || host_runtime::cancelled(station_stop)
+  let kept = if result.is_ok() && left && !self.handed_over() { Err("the simulator recording was cancelled") } else { result }
+  if kept.is_err() { self.remove_file() }
+  let _ = self.ended.send(kept)
+  let _ = self.done.send(())
 }
 
 fn follow_simulator_recording(w : World, station_stop : host_runtime::CancelToken, job : SimulatorRecording, child : proc::Child, path : String) -> Result[Unit,String] {

@@ -1,0 +1,509 @@
+// Level 2 plain `.jsonl` direct reverse chunk collection over format-v2 `.hbf` indexes:
+// skips Pass-1 and full Pass-2 linear scanning when every transcript path of a session has a
+// validated, exact-UTF-8, error-free v2 header matching the open file's live metadata.
+
+import "base_codec"
+import "fs"
+import "host_shim"
+import "js_json"
+
+enum DirectCollectOutcome {
+  Handled(Option[HistStepResult])
+  Fallback
+  DeferToPass1
+}
+
+fn file_meta_matches_stamp(m : fs::Metadata, st : HistFileStamp) -> Bool {
+  !st.is_zst &&
+  m.kind == fs::FileKind::File &&
+  m.size == st.size &&
+  m.ino == st.ino &&
+  m.mtime_ms == st.mtime_ms &&
+  m.mtime_nsec == st.mtime_nsec &&
+  m.ctime_ms == st.ctime_ms &&
+  m.ctime_nsec == st.ctime_nsec
+}
+
+fn close_all_files(w : World, files : Array[fs::File]) -> Unit {
+  for f in files {
+    let _ = fs::close(w, f)
+  }
+}
+
+fn compile_collect_prefilter(standard_parse_line : Bool, words : Array[String]) -> (Array[AsciiCiPattern], Array[Int]) {
+  let eligible_pats : Array[AsciiCiPattern] = []
+  let eligible_flags : Array[Int] = []
+  if standard_parse_line {
+    for wi in 0..<words.length() {
+      if word_allows_collect_raw_prefilter(words[wi]) {
+        let pat = compile_ascii_ci_pattern(words[wi])
+        eligible_pats.push(pat)
+        eligible_flags.push(word_prefilter_flags(pat))
+      }
+    }
+  }
+  (eligible_pats, eligible_flags)
+}
+
+struct LineCollectResult {
+  stop_reason : Int // 0=ok, 1=keep_stopped, 2=parse_failed
+  err_msg : String
+}
+
+/// Scans complete/trailing JSONL lines in `text` chronologically, updating `entry_idx[0]` and `state`,
+/// and invoking `on_hit` for each matching `HistStep`.
+fn HistoriesStepper::collect_text_lines_with(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  runtime : String,
+  text : String,
+  state : ReadState,
+  entry_idx : Array[Int],
+  eligible_pats : Array[AsciiCiPattern],
+  eligible_flags : Array[Int],
+  fast_stack : Array[Int],
+  out : Array[Entry],
+  is_cancelled : Bool,
+  on_hit : (HistStep) -> Unit,
+) -> LineCollectResult {
+  let allow_raw_prefilter = eligible_pats.length() > 0
+  let tlen = text.length()
+  let mut cur_idx = entry_idx[0]
+  let mut line_start = 0
+  while true {
+    let mut lf = line_start
+    while lf < tlen && text.code_unit_at(lf) != 0x0A {
+      lf = lf + 1
+    }
+    if !self.keep_with(driver, is_cancelled) {
+      entry_idx[0] = cur_idx
+      return LineCollectResult::{ stop_reason: 1, err_msg: "" }
+    }
+    let line_end = if lf > line_start && text.code_unit_at(lf - 1) == 0x0D { lf - 1 } else { lf }
+    if line_end > line_start {
+      let mut handled = false
+      if allow_raw_prefilter {
+        let mut miss_idx = -1
+        let mut miss_flags = 99
+        for wi in 0..<eligible_pats.length() {
+          if !contains_ascii_ci_bmh_range(text, line_start, line_end, eligible_pats[wi]) {
+            let flags = eligible_flags[wi]
+            if flags < miss_flags {
+              miss_idx = wi
+              miss_flags = flags
+              if flags == 0 {
+                break
+              }
+            }
+          }
+        }
+        if miss_idx >= 0 {
+          let ck = (miss_flags & 1) != 0
+          let ci = (miss_flags & 2) != 0
+          let ce = (miss_flags & 4) != 0
+          let na = (miss_flags & 8) != 0
+          let cs = (miss_flags & 16) != 0
+          match try_count_line_entries_fast_with(runtime, text, line_start, line_end, state, fast_stack, ck, ci, ce, na, cs) {
+            Some(cnt) => {
+              self.fast_counted_lines = self.fast_counted_lines + 1
+              cur_idx = cur_idx + cnt
+              handled = true
+            }
+            None => ()
+          }
+        }
+      }
+      if !handled && !can_skip_record_str_range(runtime, text, line_start, line_end) {
+        self.collect_fallback_lines = self.collect_fallback_lines + 1
+        let line = if line_start == 0 && line_end == tlen { text } else { text.slice(line_start, line_end) }
+        match js_json::parse(line) {
+          Ok(record) => {
+            match (driver.parse_line)(runtime, record, state, out) {
+              Ok(_) => ()
+              Err(e) => {
+                entry_idx[0] = cur_idx
+                return LineCollectResult::{ stop_reason: 2, err_msg: e }
+              }
+            }
+            for ei in 0..<out.length() {
+              if !self.keep_with(driver, is_cancelled) {
+                while out.length() > 0 { let _ = out.pop() }
+                entry_idx[0] = cur_idx
+                return LineCollectResult::{ stop_reason: 1, err_msg: "" }
+              }
+              let e = out[ei]
+              match history_text(e) {
+                Some(ht) => if has(ht, self.words) {
+                  let at_ms = match e.at {
+                    Some(a) => date_parse(a)
+                    None => None
+                  }
+                  let raw_ex = match e.text_units {
+                    Some(u) => if e.kind == "assistant" || e.kind == "thinking" { excerpt_units_from_utf16(u, self.words) } else { excerpt_units(ht, self.words) }
+                    None => excerpt_units(ht, self.words)
+                  }
+                  on_hit(HistStep::{
+                    index: cur_idx,
+                    entry: e.kind,
+                    tool: e.tool,
+                    at: at_ms,
+                    text_units: raw_ex,
+                  })
+                }
+                None => ()
+              }
+              cur_idx = cur_idx + 1
+            }
+            while out.length() > 0 {
+              let _ = out.pop()
+            }
+          }
+          Err(_) => ()
+        }
+      }
+    }
+    if lf >= tlen {
+      break
+    }
+    line_start = lf + 1
+  }
+  entry_idx[0] = cur_idx
+  LineCollectResult::{ stop_reason: 0, err_msg: "" }
+}
+
+fn HistoriesStepper::direct_plan_of(self : HistoriesStepper) -> BlockFilterPlan {
+  match self.block_filters.plan {
+    Some(p) => p
+    None => {
+      let ms : Array[WordMatcher] = []
+      for wi in 0..<self.words.length() {
+        ms.push(make_word_matcher(self.words[wi]))
+      }
+      let p = BlockFilterPlan::of_words(self.words, ms.take_imm())
+      self.block_filters.plan = Some(p)
+      p
+    }
+  }
+}
+
+/// Attempts direct reverse chunk collection across ALL paths `0..<paths.length()` using format-v2 chunk tables.
+/// Verifies every path's live `fs::file_metadata` against its header stamp before opening and after each `read_at`,
+/// evaluates conflict-aware `candidate_mask` even when a path's raw 4-gram answer is `Absent`, and restores all
+/// stepper counters before returning `Fallback`.
+fn HistoriesStepper::try_direct_reverse_collect_with(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  key : base_codec::Json,
+  session : Map[String, base_codec::Json],
+  paths : Array[(String, String)],
+  from_path_idx : Int,
+  first_plan : Option[BlockFilterPlan],
+  first_res : Option[BlockFilterAskResult],
+  is_cancelled : Bool,
+  already_counted~ : Bool = false,
+) -> DirectCollectOutcome {
+  if !driver.standard_parse_line || paths.length() == 0 || paths.length() > 16 || from_path_idx < 0 || from_path_idx >= paths.length() {
+    return DirectCollectOutcome::Fallback
+  }
+  let room = self.want - self.found.length()
+  if room <= 0 {
+    return DirectCollectOutcome::Fallback
+  }
+  let (stat_fn, wall_fn) = match (driver.text_stat, driver.wall_ms) {
+    (Some(s), Some(wf)) => (s, wf)
+    _ => return DirectCollectOutcome::Fallback
+  }
+  let w = match host_shim::world() {
+    Some(w) => w
+    None => return DirectCollectOutcome::Fallback
+  }
+  let saved_files = self.files
+  let saved_collect_bytes = self.collect_bytes
+  let saved_fast_lines = self.fast_counted_lines
+  let saved_fb_lines = self.collect_fallback_lines
+  let restore_counters = fn() -> Unit {
+    self.files = saved_files
+    self.collect_bytes = saved_collect_bytes
+    self.fast_counted_lines = saved_fast_lines
+    self.collect_fallback_lines = saved_fb_lines
+  }
+  let wall = wall_fn()
+  let places : Array[BlockFilterPlace] = []
+  let base_idxs : Array[Int] = []
+  let mut running_entries = 0L
+  // 1. Validate compact header eligibility for ALL paths in the session (including skipped prefix paths).
+  for pi in 0..<paths.length() {
+    let (fpath, rt) = paths[pi]
+    if rt == "" {
+      return DirectCollectOutcome::Fallback
+    }
+    let place_opt = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Option[BlockFilterPlace] {
+      match x.meta.get(fpath) {
+        Some(m) if !m.bad => Some(m.place)
+        _ => None
+      }
+    })
+    let m = match place_opt {
+      Some(m) => m
+      None => return DirectCollectOutcome::Fallback
+    }
+    let eligible = m.runtime == rt && !m.stamp.is_zst &&
+    (m.header_flags & BLOCK_FILTER_HDR_HAS_ENTRIES) != 0L &&
+    (m.header_flags & BLOCK_FILTER_HDR_HAS_PARSE_ERROR) == 0L &&
+    (m.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) != 0L
+    if !eligible || !hist_stamp_is_stable(m.stamp, wall) {
+      return DirectCollectOutcome::Fallback
+    }
+    match stat_fn(fpath) {
+      Some(st) if st.eq(m.stamp) => ()
+      _ => return DirectCollectOutcome::Fallback
+    }
+    if running_entries > BLOCK_FILTER_MAX_ENTRY_IDX || m.total_entries > BLOCK_FILTER_MAX_ENTRY_IDX - running_entries {
+      return DirectCollectOutcome::Fallback
+    }
+    base_idxs.push(running_entries.to_int())
+    running_entries = running_entries + m.total_entries
+    places.push(m)
+  }
+
+  // 2. Open every path and verify `fs::file_metadata` matches `header.stamp` field-for-field.
+  let fds : Array[fs::File] = []
+  for pi in 0..<paths.length() {
+    let f = match fs::open_read(w, paths[pi].0) {
+      Ok(f) => f
+      Err(_) => {
+        close_all_files(w, fds)
+        return DirectCollectOutcome::Fallback
+      }
+    }
+    let meta_ok = match fs::file_metadata(w, f) {
+      Ok(meta) => file_meta_matches_stamp(meta, places[pi].stamp)
+      Err(_) => false
+    }
+    if !meta_ok {
+      let _ = fs::close(w, f)
+      close_all_files(w, fds)
+      return DirectCollectOutcome::Fallback
+    }
+    fds.push(f)
+  }
+
+  // 3. Load chunk tables on demand and compute conflict-aware candidate masks for ALL paths `0..<paths.length()`.
+  let plan = match first_plan {
+    Some(p) => p
+    None => self.direct_plan_of()
+  }
+  let cands : Array[ChunkMask] = []
+  let tables : Array[Option[ImmBytes]] = []
+  let metas_all : Array[Array[ChunkMeta]] = []
+  for pi in 0..<paths.length() {
+    let m = places[pi]
+    let reused = if pi == from_path_idx {
+      match first_res {
+        Some(r) => match r.place {
+          Some(rp) if rp.id == m.id => Some(r)
+          _ => None
+        }
+        None => None
+      }
+    } else {
+      None
+    }
+    let ask_res = match reused {
+      Some(r) => r
+      None => block_filter_ask_v2(paths[pi].0, m.stamp, paths[pi].1, plan, true, wall, allow_level1_absent=false)
+    }
+    match ask_res.answer {
+      FilterAnswer::Changed | FilterAnswer::Missing | FilterAnswer::OutOfTime => {
+        close_all_files(w, fds)
+        return DirectCollectOutcome::Fallback
+      }
+      _ => ()
+    }
+    let tbl = match block_filter_read_chunk_table(w, paths[pi].0, m, true) {
+      ChunkTableRead::Loaded(t) => t
+      _ => {
+        close_all_files(w, fds)
+        return DirectCollectOutcome::Fallback
+      }
+    }
+    let cmetas = match block_filter_parse_chunk_metas(tbl, m) {
+      Some(ms) => ms
+      None => {
+        let _ = block_filter_spoiled(w, paths[pi].0, m)
+        close_all_files(w, fds)
+        return DirectCollectOutcome::Fallback
+      }
+    }
+    let flags : Array[Int] = []
+    for cm in cmetas {
+      flags.push(cm.flags)
+    }
+    // Always compute conflict-aware `candidate_mask` even when `ask_res.answer` is `Absent`,
+    // so escaped (`CHUNK_FLAG_U_ASCII`) or synthesized (`raw_ok=false`) hits on this path stay intact.
+    let cand = match ask_res.look {
+      Some(lk) => lk.candidate_mask(plan, flags).1
+      None => {
+        close_all_files(w, fds)
+        return DirectCollectOutcome::Fallback
+      }
+    }
+    cands.push(cand)
+    tables.push(Some(tbl))
+    metas_all.push(cmetas)
+  }
+
+  // Entry 1 guard: when candidate chunks exceed 25% of total bytes (e.g. a false-positive `Maybe`
+  // on a non-raw-prefilterable numeric/date/identifier word), defer to fast BMH Pass-1 instead of
+  // JSON-parsing the whole transcript.
+  if !already_counted {
+    let mut cand_bytes = 0L
+    let mut total_bytes = 0L
+    for pi in 0..<paths.length() {
+      total_bytes = total_bytes + places[pi].stamp.size
+      let cand = cands[pi]
+      if !cand.is_zero() {
+        let cmetas = metas_all[pi]
+        for ci in 0..<cmetas.length() {
+          if cand.has_bit(ci) {
+            cand_bytes = cand_bytes + cmetas[ci].byte_len
+          }
+        }
+      }
+    }
+    if total_bytes > 0L && cand_bytes * 4L > total_bytes {
+      close_all_files(w, fds)
+      restore_counters()
+      return DirectCollectOutcome::DeferToPass1
+    }
+  }
+
+  // 4. Reverse chunk collection across ALL paths with immediate early-stop once `rev_hits.length() == room`.
+  let col_t0 = (driver.now_us)()
+  let other0 = self.init_us + self.enum_us + self.open_read_us + self.match_us + self.vis_us
+  let (eligible_pats, eligible_flags) = compile_collect_prefilter(driver.standard_parse_line, self.words)
+  let fast_stack : Array[Int] = []
+  let out : Array[Entry] = []
+  let rev_hits : Array[HistStep] = []
+  let mut counted_file = already_counted
+  let mut pi = paths.length() - 1
+  while pi >= 0 {
+    let cand = cands[pi]
+    if !cand.is_zero() {
+      let m = places[pi]
+      let rt = paths[pi].1
+      let cmetas = metas_all[pi]
+      let tbl = match tables[pi] {
+        Some(t) => t
+        None => {
+          close_all_files(w, fds)
+          restore_counters()
+          return DirectCollectOutcome::Fallback
+        }
+      }
+      let f = fds[pi]
+      let base_idx = base_idxs[pi]
+      let mut ci = m.chunks - 1
+      while ci >= 0 {
+        if cand.has_bit(ci) {
+          if !self.keep_with(driver, is_cancelled) {
+            close_all_files(w, fds)
+            self.add_collect_net_us(driver, col_t0, other0)
+            return DirectCollectOutcome::Handled(Some(self.partial_result_with(driver, key)))
+          }
+          let cm = cmetas[ci]
+          if cm.byte_len > 0L {
+            if !counted_file {
+              self.files = self.files + 1
+              counted_file = true
+            }
+            let rlen = cm.byte_len.to_int()
+            let buf = Bytes::new(rlen)
+            let got = match fs::read_at(w, f, cm.byte_offset, buf) {
+              Ok(n) => n
+              Err(_) => {
+                close_all_files(w, fds)
+                restore_counters()
+                return DirectCollectOutcome::Fallback
+              }
+            }
+            if got != rlen || buf[rlen - 1] != (0x0A as Byte) {
+              close_all_files(w, fds)
+              restore_counters()
+              return DirectCollectOutcome::Fallback
+            }
+            let post_ok = match fs::file_metadata(w, f) {
+              Ok(meta) => file_meta_matches_stamp(meta, m.stamp)
+              Err(_) => false
+            }
+            if !post_ok {
+              close_all_files(w, fds)
+              restore_counters()
+              return DirectCollectOutcome::Fallback
+            }
+            let state = match block_filter_parse_read_state(tbl, m.chunks, cm.rs_count, cm.rs_off) {
+              Some(st) => st
+              None => {
+                let _ = block_filter_spoiled(w, paths[pi].0, m)
+                close_all_files(w, fds)
+                restore_counters()
+                return DirectCollectOutcome::Fallback
+              }
+            }
+            let chunk_text = buf.take_imm().to_string()
+            self.collect_bytes = self.collect_bytes + rlen.to_int64()
+            let entry_idx = [base_idx + cm.entry_idx_start.to_int()]
+            let chunk_hits : Array[HistStep] = []
+            let lr = self.collect_text_lines_with(
+              driver, rt, chunk_text, state, entry_idx, eligible_pats, eligible_flags, fast_stack, out, is_cancelled,
+              fn(item : HistStep) -> Unit { chunk_hits.push(item) },
+            )
+            if lr.stop_reason == 1 {
+              close_all_files(w, fds)
+              self.add_collect_net_us(driver, col_t0, other0)
+              return DirectCollectOutcome::Handled(Some(self.partial_result_with(driver, key)))
+            }
+            if lr.stop_reason == 2 {
+              close_all_files(w, fds)
+              restore_counters()
+              return DirectCollectOutcome::Fallback
+            }
+            let mut hi = chunk_hits.length() - 1
+            while hi >= 0 && rev_hits.length() < room {
+              rev_hits.push(chunk_hits[hi])
+              hi = hi - 1
+            }
+            if rev_hits.length() >= room {
+              break
+            }
+          }
+        }
+        ci = ci - 1
+      }
+    }
+    if !self.keep_with(driver, is_cancelled) {
+      close_all_files(w, fds)
+      self.add_collect_net_us(driver, col_t0, other0)
+      return DirectCollectOutcome::Handled(Some(self.partial_result_with(driver, key)))
+    }
+    match self.check_visible_timed_with(driver, key) {
+      Ok(_) => ()
+      Err(e) => {
+        close_all_files(w, fds)
+        self.add_collect_net_us(driver, col_t0, other0)
+        return DirectCollectOutcome::Handled(Some(self.fail_with(driver, e)))
+      }
+    }
+    if rev_hits.length() >= room {
+      break
+    }
+    pi = pi - 1
+  }
+  close_all_files(w, fds)
+  if rev_hits.length() == 0 {
+    self.looked = self.looked + 1
+    self.add_collect_net_us(driver, col_t0, other0)
+    return DirectCollectOutcome::Handled(None)
+  }
+  DirectCollectOutcome::Handled(self.finish_collected_session_with(driver, key, session, rev_hits, col_t0, other0))
+}

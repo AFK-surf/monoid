@@ -5,6 +5,7 @@ import "crypto"
 import "station_replica"
 
 let LIVE_LOADED_LIMIT : Int = 256
+let CATALOG_WARM_LOADED_MAX : Int = 4096
 let CATALOG_WARM_OPENED_LIMIT : Int = 512
 let CATALOG_WARM_OPENED_MAX : Int = 2048
 let CATALOG_STALE_PREWRITE_RETRY_MIN : Int = 3
@@ -96,6 +97,22 @@ fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog) -> Unit {
       }
     }
   }
+}
+
+/// Raises `self.loaded_limit` to cover `self.pages.length() + extra + 64`, bounded within
+/// `[LIVE_LOADED_LIMIT, CATALOG_WARM_LOADED_MAX]` and never shrinking `self.loaded_limit`.
+fn Catalog::ensure_warm_loaded_capacity(self : Catalog, extra : Int = 0) -> Unit {
+  let extra_pos = if extra > CATALOG_WARM_LOADED_MAX {
+    CATALOG_WARM_LOADED_MAX
+  } else if extra > 0 {
+    extra
+  } else {
+    0
+  }
+  let want_raw = self.pages.length() + extra_pos + 64
+  let want = if want_raw > CATALOG_WARM_LOADED_MAX { CATALOG_WARM_LOADED_MAX } else { want_raw }
+  let floor = if want > LIVE_LOADED_LIMIT { want } else { LIVE_LOADED_LIMIT }
+  if self.loaded_limit < floor { self.loaded_limit = floor }
 }
 
 /// Raises `self.opened_limit` to cover `self.opened.length() + extra + 16`, bounded within
@@ -332,6 +349,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     deferred_superseded: false,
     last_stats: CatalogCommitStats::new(),
   }
+  snap.ensure_warm_loaded_capacity()
   snap.seed_packs(self)
   snap
 }

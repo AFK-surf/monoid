@@ -212,6 +212,35 @@ fn window_key_rect(t : ui::Tester, label : String) -> (Double, Double, Double, D
 }
 
 ///|
+test "window_keys_node: 移回主窗口 does nothing while a dialog is open in its window, which stays; answered, it takes the window back, once" {
+  presenters_reset()
+  let t = ui::Tester::new(fn(_c) { }, w=960.0, h=700.0, platform=3, window_corner=8.0, window_inset=true, loc="src/sf/bar_pill_group_node_wbtest_test.pion:dock@ui")
+  set_words(fn(key, _) { key })
+  let docked = signals::ref_new(0)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(page) { page.grow(.Is(1.0), loc="src/sf/bar_pill_group_node_wbtest_test.pion:dock@ui").ground(.By(fn() { theme().p.bg }), loc="src/sf/bar_pill_group_node_wbtest_test.pion:dock@ui") |> ignore }, loc="src/sf/bar_pill_group_node_wbtest_test.pion:dock@ui") |> ignore
+    presented_nodes(root)
+    window_keys_node(root, dock=fn() { Some(fn() { docked.v += 1 }) }, dock_label=fn() { "dock" })
+  })
+  t.draw()
+  let (x, y, w, h) = window_key_rect(t, "dock")
+  let press = fn() {
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+  }
+  confirm("一", "二", "三", fn() { })
+  t.run_for(ui::move_most_ms)
+  press()
+  if docked.v != 0 || !presenting_modal() { panic("pressed over a dialog: taken back \{docked.v} times, the dialog open \{presenting_modal()}") }
+  t.tap_text("common.cancel")
+  t.run_for(ui::move_most_ms)
+  if presenting_modal() { panic("the dialog not answered") }
+  press()
+  if docked.v != 1 { panic("once answered: taken back \{docked.v} times") }
+}
+
+///|
 /// The tint's colour (RRGGBB, its opacity aside) of the liquid glass 104 by 36 drawn in the last frame.
 fn window_pill_tint_rgb(t : ui::Tester) -> Option[Int64] {
   let ch = fn(v : Double) { dmath::round_half_up((v * 255.0)).to_int64() }

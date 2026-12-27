@@ -480,6 +480,7 @@ fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, hande
   }
   let sessions = handover_sessions(db, data, owner, handed, told, now_ms, watch~)
   watch_sub(watch, SUB_STOP_HANDOVER_WRITE)
+  if let Err(e) = handed_unread_keep(db, owner) { io_eprintln(w, "handover: messages not read not named: " + e.message) }
   let write_ok = match write_handover_file(data + "/run", sessions, account_leases=account_leases, owed_ends~) {
     Ok(_) => true
     Err(e) => { io_eprintln(w, "handover: " + e); false }
@@ -1213,10 +1214,9 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         if (run.has_steer_written() || run.queue.written.length() > 0) && !run.reminder_hides() {
           match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
             Ok(Some(r)) if text_column(r, "runtime") != "vibe" => {
-              // A surviving runner keeps its stdin. A next host from before cannot recover
-              // reads for these writes. Never include the queued, unwritten input.
+              // (never the queued, unwritten input)
               if run.queue.written.length() > 0 {
-                match commit_read_steers(db, owner, key, run, wall_now(), read=false) {
+                match unread_left(db, owner, key, run, wall_now()) {
                   Err(err) => log_err(err.message)
                   _ => ()
                 }

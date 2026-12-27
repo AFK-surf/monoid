@@ -46,13 +46,13 @@ fn bf_says_absent(parts : Array[String], hint : Int64, ws : Array[String]) -> Bo
   for t in parts {
     b.feed(t, hint)
   }
-  let bits = block_filter_fold(b.bits)
+  let built = b.finalize(false, 0L)
+  let bits = built.bits
   let len = bits.length()
   let block_len = if len < BLOCK_FILTER_BLOCK { len } else { BLOCK_FILTER_BLOCK }
   let p = bf_words(ws)
   let k = BlockFilterLook::new(p)
-  k.blocks = len / block_len
-  k.block_len = block_len
+  k.configure(len / block_len, block_len, built.chunks, built.mask_width)
   while k.at < p.h.length() {
     if k.asks(p) {
       let one = Bytes::new(block_len)
@@ -84,13 +84,13 @@ test "block filter: a piece across parts, an escaped form and a folded letter ar
 
 test "block filter: no slot of the pieces set last starts at a piece of its own" {
   let b = BlockFilterBuilder::new()
-  for i in 0..<b.recent.length() {
-    let own = (piece_hash(b.recent[i].to_int64().to_uint64()) >> (64 - BLOCK_FILTER_RECENT_LOG)).to_int()
+  for i in 0..<b.recent_g.length() {
+    let own = (piece_hash(b.recent_g[i].to_int64().to_uint64()) >> (64 - BLOCK_FILTER_RECENT_LOG)).to_int()
     bf_expect(own != i, "slot " + i.to_string())
   }
 }
 
-test "block filter: a filter is halved until half full, and begins no longer than the most" {
+test "block filter: a filter is halved until at most 45 percent full, and begins no longer than the most" {
   bf_expect(block_filter_first_len(1048576L) == 131072, "1 MiB")
   bf_expect(block_filter_first_len(33554432L) == 4194304, "32 MiB")
   bf_expect(block_filter_first_len(4611686018427387L) == 4194304, "a huge one")
@@ -99,7 +99,7 @@ test "block filter: a filter is halved until half full, and begins no longer tha
   for _ in 0..<1000 {
     same.feed("the same again. ", 0L)
   }
-  bf_expect(block_filter_fold(same.bits).length() == 512, "little to say is a small filter")
+  bf_expect(same.finalize(false, 0L).bits.length() == 512, "little to say is a small filter")
   let rng = [0x9E3779B97F4A7C15UL]
   let b = BlockFilterBuilder::new()
   let sb = StringBuilder::new()
@@ -107,13 +107,13 @@ test "block filter: a filter is halved until half full, and begins no longer tha
     sb.write_string((pf_next_rand(rng) % 100000UL).to_string())
   }
   b.feed(sb.to_string(), 4000000L)
-  let bits = block_filter_fold(b.bits)
+  let bits = b.finalize(false, 0L).bits
   let mut ones = 0
   for i in 0..<(bits.length() / 8) {
     ones = ones + bits.read_u64_le(i * 8).count_ones()
   }
-  bf_expect(bits.length() >= 4096 && bits.length() < 262144, "halved to " + bits.length().to_string())
-  bf_expect(ones * 2 <= bits.length() * 8, "at most half full")
+  bf_expect(bits.length() >= 4096 && bits.length() <= 262144, "halved to " + bits.length().to_string())
+  bf_expect(ones * 100 <= bits.length() * 8 * 45, "at most 45% full")
 }
 
 /// A transcript's pieces of text as they are written and as a person searches for them; `odd`: NULs and bytes that are
@@ -223,7 +223,7 @@ test "block filter: 120000 random askings: never absent where it is there, with 
     b.feed(part.to_string(), hint)
     let text = whole.to_string()
     let st = pf_stamp(size=text.length().to_int64(), ino=round.to_int64() + 1L)
-    bf_expect(write_block_filter(index_dir, path, st, block_filter_fold(b.bits), 1000L).is_some(), "written")
+    bf_expect(write_block_filter_v2(index_dir, path, "", st, b.finalize(st.is_zst, st.size), 1000L).is_some(), "written")
     clear_block_filters()
     for q in 0..<200 {
       // As a process that has just started: no header read, then the header alone, then blocks.

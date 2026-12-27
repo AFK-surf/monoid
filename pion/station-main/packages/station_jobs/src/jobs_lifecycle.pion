@@ -248,6 +248,11 @@ pub fn JobManager::relaunch(
       match job.pgid {
         Some(pgid) => {
           self.followed_jobs.set(job.id, pgid)
+          if was_stopping {
+            // Re-arm stop grace timer on restart/handover so an adopted stopping job always finishes stopping.
+            let _ = (self.backend.kill_pid)(pgid, station_sys::SIG_TERM, true)
+            self.set_stop_deadline(job, Some(now_ms + JOB_STOP_GRACE_MS))
+          }
           adopted.push(job.id)
         }
         None => ()

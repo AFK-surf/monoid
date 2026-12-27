@@ -139,6 +139,16 @@ fn mn_scan_plain(u : Array[Int], lo : Int, hi : Int, exclude_lower : Option[Stri
   }
 }
 
+/// Whether `pos` starts a CommonMark line within `[0, hi)` (`\n`, `\r\n`, or standalone `\r`),
+/// matching `md_math_prepare` and `words_runs::wr_line_start`.
+fn mn_line_start(u : Array[Int], pos : Int, hi : Int) -> Bool {
+  if pos == 0 {
+    return true
+  }
+  let prev = u[pos - 1]
+  prev == 10 || (prev == 13 && (pos == hi || u[pos] != 10))
+}
+
 /// Core extractor returning `(emails, scanned_steps)`. Supports CommonMark ```` ``` ```` and `~~~` fences
 /// (including unclosed fences to EOF), inline code spans, backslash escapes, and excludes `exclude` before capping at `MAX_MENTION_NOTICES`.
 fn mn_extract(text : String, exclude : Option[String]) -> (Array[String], Int) {
@@ -159,7 +169,7 @@ fn mn_extract(text : String, exclude : Option[String]) -> (Array[String], Int) {
   while i < n && out.length() < MAX_MENTION_NOTICES {
     steps[0] = steps[0] + 1
     // Fenced code block (` ``` ` or `~~~`, >=3 fence chars, 0..3 leading spaces; unclosed runs to EOF).
-    if i == 0 || u[i - 1] == 10 {
+    if mn_line_start(u, i, n) {
       let mut p = i
       while p < n && p - i < 3 && u[p] == 32 { p += 1 }
       if p < n && (u[p] == 96 || u[p] == 126) {
@@ -169,7 +179,7 @@ fn mn_extract(text : String, exclude : Option[String]) -> (Array[String], Int) {
         if flen >= 3 {
           let mut q = p + flen
           let mut info_ok = true
-          while q < n && u[q] != 10 {
+          while q < n && u[q] != 10 && u[q] != 13 {
             steps[0] = steps[0] + 1
             if ch == 96 && u[q] == 96 { info_ok = false; break }
             q += 1
@@ -178,11 +188,12 @@ fn mn_extract(text : String, exclude : Option[String]) -> (Array[String], Int) {
             let closed = if q >= n {
               n
             } else {
-              let mut e = q + 1
+              let b = if u[q] == 13 && q + 1 < n && u[q + 1] == 10 { q + 2 } else { q + 1 }
+              let mut e = b
               let mut end_at = n
               while e < n {
                 steps[0] = steps[0] + 1
-                if e == q + 1 || u[e - 1] == 10 {
+                if e == b || mn_line_start(u, e, n) {
                   let mut c = e
                   while c < n && c - e < 3 && u[c] == 32 { c += 1 }
                   let mut clen = 0
@@ -190,7 +201,7 @@ fn mn_extract(text : String, exclude : Option[String]) -> (Array[String], Int) {
                   if clen >= flen {
                     let mut r = c + clen
                     while r < n && (u[r] == 32 || u[r] == 9) { r += 1 }
-                    if r == n || u[r] == 10 {
+                    if r == n || u[r] == 10 || u[r] == 13 {
                       end_at = r
                       break
                     }
@@ -216,7 +227,7 @@ fn mn_extract(text : String, exclude : Option[String]) -> (Array[String], Int) {
       let mut closed = -1
       while e + ticks <= n {
         steps[0] = steps[0] + 1
-        if u[e - 1] == 10 { break }
+        if u[e - 1] == 10 || u[e - 1] == 13 { break }
         if u[e - 1] != 96 {
           let mut all_ticks = true
           for k in 0..<ticks {

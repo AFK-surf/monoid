@@ -39,7 +39,7 @@ fn OoStation::begins(self : OoStation, turn : String) -> String {
   debug_assert(written_ids_begin(self.db, "p", turn).is_ok())
   let pending = PendingInput::{ deliveries: [], notices_upto: self.owner.notices.serial, choices: [], widgets: [], moved: false, newest: "" }
   let name = og_wire(user_line("the notice"), mark=written_mark(turn, Some(pending), first=true, uuid=written_id_for(self.db, "p", turn, pending, WID_AT)))
-  self.owner.active.set("p", Running::{ ..r2_make_run("cc", turn, ["cc"]), pending: Some(pending), queue: SteerQueue::{ ..steer_queue("claude"), name } })
+  self.owner.active.set("p", Running::{ ..r2_make_run("cc", turn, ["cc"]), pending: Some(pending), queue: SteerQueue::{ ..steer_queue("claude"), id: name } })
   debug_assert(handle_turn_written(self.db, self.owner, "p", turn, WID_AT).is_ok() && self.heard("p").length() == 0, "handed to it")
   debug_assert(self.owes() == "/c:t1:all_done", "owed till that turn is over: " + self.owes())
   name
@@ -124,6 +124,25 @@ test "opener_owed: a reader whose agent keeps no names is told again, three time
   let said = ot_said(a.db, "SELECT text AS said FROM entries WHERE author_kind='station' AND notice LIKE '%openerNotTold%'")
   debug_assert(said.contains(OWED_HANDED_MOST.to_string() + " times"), "said in the chat that ended: " + said)
   a.close()
+}
+
+test "opener_owed: what a busy Codex or MAR read is not kept under the number it took it by, which its next process gives again" (w : World) {
+  station_sys::set_world(w)
+  for runtime in ["codex", "mar"] {
+    let a = og_station(w, "st-a", runtime~)
+    og_letters(a.db)
+    r2_seed_turn(a.db, "p", "p1", "cc", "input", WID_AT)
+    let run = Running::{ ..r2_make_run("cc", "p1", ["cc"]), steerable: true, opening: false, queue: steer_queue(runtime) }
+    a.owner.active.set("p", run)
+    debug_assert(pt_deliver(w, a.db, a.owner, "p", [], [], WID_AT).is_ok() && wm_taken(run).contains("words of t1"), runtime + ": written")
+    for receipt in [BatchReceipt::Took("7"), if runtime == "codex" { BatchReceipt::Echo } else { BatchReceipt::Through }] {
+      debug_assert(batch_receipt(a.db, a.owner, "p", "p1", run.queue.seq, receipt, WID_AT).is_ok(), runtime)
+    }
+    debug_assert(run.queue.written.length() == 0 && a.heard("p").length() == 0, runtime + ": read")
+    let given = ot_said(a.db, "SELECT json_extract(owed,'$[0].given.turn')||'/'||json_extract(owed,'$[0].given.name') AS said FROM opened_chats WHERE child='c'")
+    debug_assert(given == "p1/", runtime + ": " + given)
+    a.close()
+  }
 }
 
 test "opener_owed: its reader's agent alone went, and it is told again only where that never had it" (w : World) {
@@ -273,7 +292,7 @@ test "opener_owed: one its busy reader read after an update is struck off, and n
   for killed in [false, true] {
     let a = og_station(w, "st-a")
     let name = a.steered(w)
-    if !killed { debug_assert(commit_read_steers(a.db, a.owner, "p", a.owner.active["p"], WID_AT, read=false).is_ok(), "handed over") }
+    if !killed { debug_assert(unread_left(a.db, a.owner, "p", a.owner.active["p"], WID_AT).is_ok(), "handed over") }
     let b = a.again(w)
     debug_assert(b.heard("p").length() == 0 && b.owes() == "/c:t1:all_done", "its turn has it: " + b.heard("p").join("|") + b.owes())
     let (run, told) = b.takes_up("p1")
@@ -284,6 +303,25 @@ test "opener_owed: one its busy reader read after an update is struck off, and n
     debug_assert(b.heard("p").length() == 0 && b.owes() == "", "read there: " + b.heard("p").join("|") + b.owes())
     b.close()
   }
+}
+
+test "opener_owed: one its reader read, which the store refused to note as the station went, is not said again" (w : World) {
+  station_sys::set_world(w)
+  let a = og_station(w, "st-a")
+  let name = a.steered(w)
+  let was = a.owner.active["p"]
+  debug_assert(a.db.exec("CREATE TEMP TRIGGER no_read BEFORE UPDATE OF owed ON opened_chats BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
+  debug_assert(batch_receipt(a.db, a.owner, "p", "p1", was.queue.seq, BatchReceipt::Echo, WID_AT) is Err(_) && a.heard("p").length() == 1, "read, not noted")
+  debug_assert(unread_left(a.db, a.owner, "p", was, WID_AT) is Err(_) && was.queue.written.length() == 1, "refused again, and in flight")
+  debug_assert(a.heard("p").length() == 0, "its process has it, so it is not handed over as new: " + a.heard("p").join("|"))
+  debug_assert(a.db.exec("DROP TRIGGER no_read").is_ok())
+  let b = a.again(w)
+  let (run, told) = b.takes_up("p1")
+  debug_assert(told == wm_waits(1, name~) && b.heard("p").length() == 0, "waited for by its name: " + told + b.heard("p").join("|"))
+  debug_assert(batch_receipt(b.db, b.owner, "p", "p1", run.queue.seq, BatchReceipt::Echo, WID_AT).is_ok())
+  b.turn_over()
+  debug_assert(b.heard("p").length() == 0 && b.owes() == "", "read once: " + b.heard("p").join("|") + b.owes())
+  b.close()
 }
 
 test "opener_owed: a turn over after an update with it unread says it again, however it ended" (w : World) {

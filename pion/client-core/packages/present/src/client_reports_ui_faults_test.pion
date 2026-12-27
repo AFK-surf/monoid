@@ -111,3 +111,41 @@ test "worst frame GPU wait attributes pass through client metrics" {
   let got = base_codec::json_stringify(client_metric_attrs(attrs))
   uft_must(got == "{\"worst_gpu_backend\":\"webgl2\",\"worst_gpu_sync_calls\":3,\"worst_gpu_sync_ms\":6.38,\"worst_gpu_compiling\":2}", "worst_gpu allowlist mismatch: " + got)
 }
+
+///|
+test "profiles telemetry attributes pass allowlist and reject bad types or ranges" {
+  let attrs = base_codec::json_obj([
+    ("warm", base_codec::json_bool(true)),
+    ("first_frame_ms", base_codec::json_int(18)),
+    ("cache_ready_ms", base_codec::json_int(42)),
+    ("warm_secret", base_codec::json_str("drop")),
+  ])
+  let got = base_codec::json_stringify(client_metric_attrs(attrs))
+  uft_must(got == "{\"warm\":true,\"first_frame_ms\":18,\"cache_ready_ms\":42}", "profiles allowlist mismatch: " + got)
+  let bad = base_codec::json_obj([
+    ("warm", base_codec::json_str("true")),
+    ("first_frame_ms", base_codec::json_num(-1.0)),
+    ("cache_ready_ms", base_codec::json_num(1.0e30)),
+  ])
+  let bad_got = base_codec::json_stringify(client_metric_attrs(bad))
+  uft_must(bad_got == "{}", "bad type/range must be dropped: " + bad_got)
+  let bad_nonfinite = base_codec::json_obj([
+    ("warm", base_codec::json_int(1)),
+    ("first_frame_ms", base_codec::json_num(0.0 / 0.0)),
+    ("cache_ready_ms", base_codec::json_num(1.0 / 0.0)),
+  ])
+  let nonfinite_got = base_codec::json_stringify(client_metric_attrs(bad_nonfinite))
+  uft_must(nonfinite_got == "{}", "NaN/Inf/int-warm must be dropped: " + nonfinite_got)
+  let bad_neginf = base_codec::json_obj([
+    ("first_frame_ms", base_codec::json_num(-1.0 / 0.0)),
+    ("cache_ready_ms", base_codec::json_num(86400001.0)),
+  ])
+  let neginf_got = base_codec::json_stringify(client_metric_attrs(bad_neginf))
+  uft_must(neginf_got == "{}", "-Inf and over-cap ms must be dropped: " + neginf_got)
+  let edge = base_codec::json_obj([
+    ("first_frame_ms", base_codec::json_num(0.0)),
+    ("cache_ready_ms", base_codec::json_num(86400000.0)),
+  ])
+  let edge_got = base_codec::json_stringify(client_metric_attrs(edge))
+  uft_must(edge_got == "{\"first_frame_ms\":0,\"cache_ready_ms\":86400000}", "boundary 0 and 86400000 must pass: " + edge_got)
+}

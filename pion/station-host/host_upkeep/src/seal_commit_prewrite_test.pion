@@ -223,8 +223,8 @@ test "wave7a: uncontended multi-leaf seal_batch does 1 locked C1 PUT, 0 P1 PUTs,
     "expected exactly 1 locked /idx/ PUT (C1 root only), got " + locked_idx_puts.length().to_string())
   debug_assert(unlocked_idx_puts.length() >= 13,
     "expected >=13 unlocked P1 leaf PUTs (A + B0..Bb), got " + unlocked_idx_puts.length().to_string())
-  debug_assert(phase1a_locked_idx_gets.length() == 1,
-    "expected only the single C1 root GET in Phase 1A, got " + phase1a_locked_idx_gets.length().to_string())
+  debug_assert(phase1a_locked_idx_gets.length() == 0,
+    "expected 0 locked /idx/ GETs in Phase 1A, got " + phase1a_locked_idx_gets.length().to_string())
   debug_assert(phase2_locked_idx_gets.length() == 0,
     "expected 0 locked /idx/ GETs in Phase 2, got " + phase2_locked_idx_gets.length().to_string())
   debug_assert(locked_sleeps[0] == 0,

@@ -1,0 +1,134 @@
+// End-to-end tests for format-v2 chunk filters in `host_sessions`:
+// runtime propagation into `ReadIndexBuilder::step_history_prefilter`, Level 1 non-co-occurrence
+// skip, Level 2 reverse early-stop exact parity, and legacy format=1 retirement on load.
+
+import "base_codec"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn rhc_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("read_index_history_chunk_test: " + msg)
+  }
+}
+
+fn rhc_repeat(unit : String, count : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<count {
+    sb.write_string(unit)
+  }
+  sb.to_string()
+}
+
+fn rhc_search(db : sql_db::Db, dir : String, q : String, limit : Int) -> (String, base_codec::Json) {
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  match host_upkeep::run_local_search_with(
+    db,
+    dir,
+    host_runtime::CancelToken::new(),
+    host_upkeep::UpkeepViewer::{ workspace: "W", home: true, scopes: ["write"], email: "", lang: "", manage: false },
+    "{\"query\":\"" + q + "\",\"kinds\":[\"history\"],\"limit\":" + limit.to_string() + "}",
+    fn(_p : String) -> Result[String, String] { Err("missing") },
+    fn(_v : host_upkeep::UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) },
+    fn(_m : String) -> Unit { () },
+    typing_state=host_upkeep::DbSearchTypingState::new(),
+    again_cache=host_upkeep::SearchAgainCache::new(),
+    source="admin_typing",
+    log_info=fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit { logs.push((msg, fields)) },
+    corpus_state=host_upkeep::SearchCorpusState::new(),
+    wall_override=Some(rfl_wall),
+  ) {
+    Ok(s) => (s, rip_hist_stats_from_logs(logs))
+    Err(e) => panic("search failed: " + e)
+  }
+}
+
+test "read_index_history_chunk: end-to-end warm propagates runtime, skips non-co-occurrence, and early-stops reverse collect" (w : World) {
+  let dir = rfl_begin(w, "e2e-v2")
+  let prof = dir + "/prof"
+  rhc_expect(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rip_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  rhc_expect(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  rhc_expect(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  rhc_expect(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-budget','ember','t','claude','cc','/w/s','tok0',1,2,'rs-budget','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-target','ember','t','claude','cc','/w/s','tok1',1,1,'rs-target','W');",
+    ).is_ok(),
+    "seed sessions",
+  )
+  let filler = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"claude_fill_row common_err_tok\"}]}}\n"
+  let pad_line = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"budget_only_line\"}]}}\n"
+  let pad = rhc_repeat(pad_line, 160000)
+  let body = rhc_repeat(filler, 3000) +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:01:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"only_chunk0_tok\"}]}}\n" +
+  rhc_repeat(filler, 7000) +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:02:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"sparse_needle_tok common_err_tok\"}]}}\n" +
+  rhc_repeat(filler, 3000) +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:03:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"only_last_tok\"}]}}\n"
+  rhc_expect(station_sys::write_file_atomic(prof + "/projects/-w-s/rs-budget.jsonl", pad.to_bytes()), "write budget")
+  rhc_expect(station_sys::write_file_atomic(prof + "/projects/-w-s/rs-target.jsonl", body.to_bytes()), "write target")
+  rhc_expect(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  let queries = ["only_chunk0_tok only_last_tok", "sparse_needle_tok", "common_err_tok"]
+  rfl_forget()
+  let baselines : Array[String] = []
+  for q in queries {
+    baselines.push(rhc_search(db, dir, q, 5).0)
+  }
+  // `run_local_search_with` queued both files with runtime="claude"; worker builds v2 filters with exact runtime.
+  let worker = RflWorker::new(dir)
+  worker.go([])
+  rhc_expect(builders_search::block_filter_stats().entries == 2, "both v2 filters built via worker")
+  // Bump rs-budget so it scans linearly (~16 MiB) and pays the 2% query budget for probing rs-target's v2 filter.
+  rhc_expect(station_sys::write_file_atomic(prof + "/projects/-w-s/rs-budget.jsonl", (pad + pad_line).to_bytes()), "bump budget")
+
+  let (got0, hs0) = rhc_search(db, dir, queries[0], 5)
+  rhc_expect(got0 == baselines[0] && !got0.contains("\"kind\":\"history\""), "non-co-occurrence empty parity")
+  rhc_expect(rip_num(hs0, "prefilterSkips") == 1L && rip_num(hs0, "files") == 1L, "target skipped with only budget file opened: " + base_codec::json_stringify(hs0))
+
+  let (got1, hs1) = rhc_search(db, dir, queries[1], 5)
+  rhc_expect(got1 == baselines[1] && got1.contains("\"kind\":\"history\""), "sparse hit parity")
+  rhc_expect(rip_num(hs1, "collectBytes") < body.length().to_int64() / 2L, "sparse reverse collect pruned I/O")
+
+  let (got2, hs2) = rhc_search(db, dir, queries[2], 5)
+  rhc_expect(got2 == baselines[2] && got2.contains("\"kind\":\"history\""), "common word parity")
+  rhc_expect(rip_num(hs2, "collectBytes") < body.length().to_int64() / 2L, "common word reverse early-stop")
+
+  for line in worker.logs {
+    rhc_expect(!line.contains(dir), "no path leaked in worker log: " + line)
+  }
+  db.close()
+  host_native::release_shell()
+  rfl_forget()
+  rip_cleanup(dir)
+}
+
+test "read_index_history_chunk: BlockFilterLoad retires legacy format=1 hbf file" (w : World) {
+  let dir = rfl_begin(w, "retire-v1")
+  let idx = builders_search::history_bloom_dir_for_db(dir + "/stillfail.db")
+  let v2_dir = idx + "/history-filter-v2"
+  rhc_expect(station_sys::mkdir_p(v2_dir), "mkdir v2")
+  let legacy = v2_dir + "/22222222222222222222222222222222.hbf"
+  let raw = Bytes::new(160)
+  raw.write_i64_le(0, 0x3246424853494C46L)
+  raw.write_i64_le(8, 1L)
+  rhc_expect(station_sys::write_file_atomic(legacy, raw), "write legacy v1")
+  match builders_search::BlockFilterLoad::begin(idx) {
+    Some(load) => {
+      while !load.step(rfl_wall()) {}
+      rhc_expect(load.loaded == 0 && load.dropped == 1, "legacy v1 dropped on load")
+    }
+    None => panic("expected BlockFilterLoad")
+  }
+  rhc_expect(sql_db::file_id_of(legacy).is_none(), "legacy v1 file deleted")
+  rfl_forget()
+  rip_cleanup(dir)
+}

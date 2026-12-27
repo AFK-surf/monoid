@@ -431,7 +431,7 @@ test "each way on asks the station for it once, of its agent and its notice's la
 ///|
 test "a row's ways on are seen and not pressed read only, its station not reached or the chat going to another; a page they open is there whatever the station does" {
   let off = nt_view(offline=true)
-  let moving = sfbase::ChatView::{ ..nt_view(), moving: Some(sfbase::ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: "Cedar", text: "", held: false, detail: "", progress: Option::None }) }
+  let moving = sfbase::ChatView::{ ..nt_view(), moving: Some(core_bus::TypedChatMoving::{ can_move: Some(false), can_pause: Some(false), paused: Some(false), stopping: Some(false), to: "Cedar", text: "", held: false, detail: Option::None, progress: Option::None }) }
   for one in [
     (nt_msg(state="slot", again=true, reassign=true), ["插队", "换账号"], "off off", "off off"),
     (nt_msg(failed=true, state="retry", at=42000.0, retry=true), ["停止重试"], "off", "off"),
@@ -465,7 +465,7 @@ test "a row's ways on are seen and not pressed read only, its station not reache
 
 ///|
 test "a press begun before the chat goes to another station asks nothing, and its ways on are there again once it did not" {
-  let moving = sfbase::ChatView::{ ..nt_view(), moving: Some(sfbase::ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: "Cedar", text: "", held: false, detail: "", progress: Option::None }) }
+  let moving = sfbase::ChatView::{ ..nt_view(), moving: Some(core_bus::TypedChatMoving::{ can_move: Some(false), can_pause: Some(false), paused: Some(false), stopping: Some(false), to: "Cedar", text: "", held: false, detail: Option::None, progress: Option::None }) }
   for one in [("插队", "session.retry"), ("换账号", "session.reassign")] {
     let calls : Array[(String, codec::Json)] = []
     let view = signals::signal(nt_view(), same=fn(_, _) { false })
@@ -880,4 +880,20 @@ test "a chat whose station is not reached says why and what becomes of what is s
   ] {
     if st_line(one.0) != one.1 { panic("said     " + st_line(one.0) + "\nexpected " + one.1) }
   }
+}
+
+///|
+test "standing percent accepts 0..100 as Int64 and falls back to then outside range" {
+  sf::set_words(sfbase::fill)
+  for pair in [(0.0, "0%"), (55.0, "55%"), (100.0, "100%"), (-1.0, "恢复后接着做"), (101.0, "恢复后接着做")] {
+    let inst = settings::obj([("runtime", settings::str("codex")), ("state", settings::str("installing")), ("title", settings::str("正在安装 Codex")), ("action", settings::str("")), ("percent", nt_num(pair.0))])
+    let s_inst = standing_of(Some(nt_msg(words="x", state="stopped", then="恢复后接着做", install=inst)), Option::None, nt_view())
+    if s_inst.goes != pair.1 { panic("install percent \{pair.0}: got " + s_inst.goes + ", want " + pair.1) }
+    let soft = settings::obj([("runtime", settings::str("codex")), ("kind", settings::str("updating")), ("action", settings::str("")), ("title", settings::str("正在更新 Codex")), ("percent", nt_num(pair.0))])
+    let s_soft = standing_of(Some(nt_msg(words="x", state="stopped", then="恢复后接着做", software=soft)), Option::None, nt_view())
+    if s_soft.goes != pair.1 { panic("software percent \{pair.0}: got " + s_soft.goes + ", want " + pair.1) }
+  }
+  let inst_no_then = settings::obj([("runtime", settings::str("codex")), ("state", settings::str("installing")), ("title", settings::str("正在安装 Codex")), ("action", settings::str("")), ("percent", nt_num(101.0))])
+  let s_none = standing_of(Some(nt_msg(words="x", state="stopped", install=inst_no_then)), Option::None, nt_view())
+  if s_none.goes != "" { panic("out-of-range without then got: " + s_none.goes) }
 }

@@ -4,7 +4,7 @@ import "sfbase"
 import "signals"
 
 // What the wide frame keeps of each window that is the app whole apart (sfbase's window_shell.pion): the frame's own
-// (wide), the archive's list (archive_side), each shell's from its first frame.
+// (wide), the archive's list (archive_side), whether ⌘K is open (switching), each shell's from its first frame.
 // Their fields are swapped whole as the shell in place changes, each signal kept as its object: what one shell's change
 // tells wakes none of another's.
 
@@ -318,6 +318,8 @@ fn desk_shell_kept() -> Unit {
     page_wait_put(pane_page_wait, page_wait())
     page_wait_put(tape_page_wait, page_wait())
   })
+  // (⌘K's panel; what is typed in it is sfpages' finder, each window's too)
+  sfbase::shell_kept_signal(switching, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
   // (the frame's other state of its own: what the board and the rail's pops came from, the tape's chats and bars)
   sfbase::shell_kept_ref(board_frame_src, fn() { Option::None })
   sfbase::shell_kept_ref(attention_shown, fn() { 0 })

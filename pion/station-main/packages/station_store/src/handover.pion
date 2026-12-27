@@ -1223,10 +1223,9 @@ fn import_thread_row(
       }
     }
   }
-  match use_existing {
+  let local = match use_existing {
     Some(local_id) => {
       let _ = merge_existing_thread_classification(db, next, local_id, r)?
-      take_agent_numbers_in_tx(db, local_id, row_str(r, "agent_numbers"))?
       next.threads.push(
         HandoverThreadMap::{
           remote_id: remote_id,
@@ -1238,10 +1237,12 @@ fn import_thread_row(
           ls: [],
         },
       )
+      local_id
     }
     None => {
       let cols = match table_columns(db, "threads") { Ok(c) => c, Err(e) => return Err(e) }
       let copy = copy_known_columns(cols, r, skip_col="id")
+      let _ = copy.remove("agent_numbers")
       copy.set("surface", base_codec::json_str(surf))
       copy.set("thread_ts", base_codec::json_str(ts))
       let _ = insert_row_tolerant(db, "threads", copy)?
@@ -1254,8 +1255,10 @@ fn import_thread_row(
         Err(e) => return Err(e)
       }
       push_fresh_thread_map(next, remote_id, inserted, r)
+      inserted
     }
   }
+  take_agent_numbers_in_tx(db, local, row_str(r, "agent_numbers"))?
   Ok(1)
 }
 

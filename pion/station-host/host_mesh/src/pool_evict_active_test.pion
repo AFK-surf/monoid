@@ -1,0 +1,89 @@
+// Regression tests for `Plane::pool_evict_conn` draining active exchanges on the evicted
+// connection before `direct_conn_close` triggers `FrontLink::front_forget` -> `"the stream is closed"`.
+
+import "station_sys"
+
+fn pe_setup_read_and_open(tag : String, rq : ReplyQueue) -> PpHarness {
+  let h = pp_make(tag)
+  let p = h.plane
+  zz_ask(p, rq, 1L, 1000L)
+  p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":601,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
+  zz_drain(p, 1000L)
+  zz_sock(h.front, 601L, 701L)
+  zz_to_read(p, 1L, 701L, 1000L)
+  zz_ask(p, rq, 2L, 1001L)
+  h
+}
+
+fn pe_take_all(rq : ReplyQueue) -> Array[PeerReply] {
+  let out : Array[PeerReply] = []
+  while true {
+    match rq.try_recv() {
+      Ok(Some(r)) => out.push(r)
+      _ => break
+    }
+  }
+  out
+}
+
+test "pool_evict_conn: POOL_CLOSED_REASON ends in-flight Read with PEER_GONE_ERR and redials in-flight Open once" (w : World) {
+  station_sys::set_world(w)
+  let rq = ReplyQueue::new(8)
+  let h = pe_setup_read_and_open("pe-closed", rq)
+  let p = h.plane
+  p.pool_evict_conn(601L, POOL_CLOSED_REASON, now=1002L, secs=PP_SECS)
+  zz_drain(p, 1002L)
+  let replies = pe_take_all(rq)
+  debug_assert(replies.length() == 1, "only Read request 1 ends; Open request 2 redials")
+  debug_assert(replies[0].token == 1L && replies[0].unreached && replies[0].stopped, "req 1 unreached+stopped")
+  let got0 = match replies[0].result { Err(e) => e; Ok(_) => "<ok>" }
+  debug_assert(got0 == PEER_GONE_ERR, "req 1 gets PEER_GONE_ERR, not raw stream closed, got: " + got0)
+  debug_assert(zz_front_id(h.front, "connect") >= 0L, "req 2 dialed anew")
+  match p.net.active.get(pp_active_call_for_token(p, 2L)) {
+    Some(q) => debug_assert(q.stage is Connect && q.redialed && !q.reused, "req 2 marked redialed on Connect")
+    None => panic("req 2 missing from active")
+  }
+  let pc = p.pool_find_conn(601L)
+  debug_assert(pc.is_none(), "evicted conn removed from pool")
+}
+
+test "pool_evict_conn: no stream and relay disabled drain active Read and Open exchanges cleanly" (w : World) {
+  station_sys::set_world(w)
+  for pair in [("no stream", PEER_GONE_ERR), ("its relay turned off", "relay disabled")] {
+    let reason = pair.0
+    let want = pair.1
+    let rq = ReplyQueue::new(8)
+    let h = pe_setup_read_and_open("pe-rec-" + reason.length().to_string(), rq)
+    let p = h.plane
+    p.pool_evict_conn(601L, reason, now=1002L, secs=PP_SECS)
+    zz_drain(p, 1002L)
+    let replies = pe_take_all(rq)
+    debug_assert(replies.length() == 2, "both active exchanges ended for " + reason)
+    for r in replies {
+      let got = match r.result { Err(e) => e; Ok(_) => "<ok>" }
+      debug_assert(r.unreached && got == want, reason + " yields " + want + ", got: " + got)
+      if r.token == 1L {
+        debug_assert(r.stopped, "Read request stopped=true")
+      } else {
+        debug_assert(!r.stopped, "Open request stopped=false")
+      }
+    }
+  }
+}
+
+test "pool_evict_conn: hard-fail reasons end active Read and Open exchanges with exact reason" (w : World) {
+  station_sys::set_world(w)
+  for reason in ["peer membership changed", "station stopping", "mesh endpoint ended"] {
+    let rq = ReplyQueue::new(8)
+    let h = pe_setup_read_and_open("pe-hard-" + reason.length().to_string(), rq)
+    let p = h.plane
+    p.pool_evict_conn(601L, reason, now=1002L, secs=PP_SECS)
+    zz_drain(p, 1002L)
+    let replies = pe_take_all(rq)
+    debug_assert(replies.length() == 2, "both active exchanges ended for " + reason)
+    for r in replies {
+      let got = match r.result { Err(e) => e; Ok(_) => "<ok>" }
+      debug_assert(!r.unreached && got == reason, "hard fail yields exact reason " + reason + ", got: " + got)
+    }
+  }
+}

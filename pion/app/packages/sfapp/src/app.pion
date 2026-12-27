@@ -149,11 +149,21 @@ pub fn reset() -> Unit {
 ///|
 /// What the app's own doings ask of the pages (sfbase shell.mbt): home and what is over the pages put their sheets
 /// down too, an invitation's link shows its sheet, the screens live in their cards stop as the app goes behind; a file
-/// asked beside, in the side panel of the chat in view where the frame is the wide one (`wide`, this frame's).
+/// asked beside, in the side panel of the chat in view where the frame is the wide one (`wide`, this frame's). The
+/// app's own actions asked from another window are done here as by their keys, what is over the pages put down first.
 fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : () -> Double) -> sfbase::Shell {
   sfbase::Shell::{
     home: home,
     close_overlays: close_overlays,
+    search_put_by: fn() { sfdesk::switcher_put_by(lists=true) },
+    own: fn(action) {
+      // (what this window asks is answered first: come to the front, it shows it)
+      guard !sfbase::asks_here() else { return }
+      // (⌘K asked where its search was left in view stays: its key again, in this window, closes it)
+      if action == "chat.switch" && (sfdesk::switcher_open() || (!wide && sfpages::search_in_view(sfbase::app.nav.top() != .Home))) { return }
+      close_overlays()
+      sfdesk::own_action(src, action, wide, fn() { })
+    },
     open_invite: open_invite,
     open_login: open_login,
     behind: fn(s) {
@@ -182,6 +192,8 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
     },
     beside: fn(tab, full) { beside_where(src, wide, tab, full) },
     beside_for: fn(tab, was) {
+      // (in a window of its own: that window goes on to it, whatever the app's shows)
+      if sfdesk::tab_window_step(src, tab, was) { return Some(tab) }
       match sfbase::app.nav.top() {
         .Chat(r) if wide => Some(sfdesk::view_step(src, r, tab, was))
         _ => Option::None
@@ -190,8 +202,8 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
     beside_room: fn() { wide && sfbase::app.nav.top() is .Chat(_) },
     // (a page of the open web tapped in the chat in view: its side panel's tab, sfdesk's web_page_beside)
     web_beside: fn(url, owner, epoch) {
-      match sfbase::app.nav.top() {
-        .Chat(r) if wide => sfdesk::web_page_beside(src, r, url, owner, epoch)
+      match sfbase::chat_asked_here() {
+        Some(r) if wide => sfdesk::web_page_beside(src, r, url, owner, epoch)
         _ => false
       }
     },
@@ -245,12 +257,10 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
     sfbase::stack_open(p)
     return
   }
-  match sfbase::app.nav.top() {
-    .Chat(r) => if sfdesk::station_page_beside(src, r, p) { return }
-    // (the new 远程 off: a screen or a terminal opened from 远程 a tab of its workbench, as it ever was)
-    sfbase::Page::Place("remote") if !sfbase::remote_workspace_on(src) => if sfdesk::remote_page_in_workbench(src, p) { return }
-    _ => ()
-  }
+  // (never beside a chat that did not ask it: what another window asks, another chat's own too, is a page here)
+  if sfbase::chat_asked_here() is Some(r) && sfdesk::station_page_beside(src, r, p) { return }
+  // (the new 远程 off: a screen or a terminal opened from 远程 a tab of its workbench, as it ever was)
+  if sfbase::app.nav.top() == .Place("remote") && !sfbase::remote_workspace_on(src) && sfdesk::remote_page_in_workbench(src, p) { return }
   // (a chat put in the page pane's place from the board (待处理's, ⌘K's, ⌘N, a row of the list beside it): the list
   // again, so that the board shows as Home again only as 看板 is pressed; on the tape over the board in use, back
   // coming to it again: page_goes_on's)
@@ -297,31 +307,38 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
 /// put in place with it shown; on a phone its page on the stack over what it was opened from, kept going as it is gone
 /// back from (its strip bringing it back). One a chat in view opens beside it in its side panel as before (its card,
 /// its 屏幕 button, 在此对话目录打开终端: station_page_beside), the chat never covered, unless it is a tab of 远程's
-/// already or a sign-in's. Whether it went there.
+/// already or a sign-in's. Asked in another window (a chat's own), this one comes to the front to show it, what it asks
+/// answered before (sfbase's window_asks_first). Whether it is this one's to show.
 fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Bool {
   guard sfbase::remote_space_kind(p) else { return false }
   // (never one 远程 holds already (its foot line, ⌘K, its row: its tab shown again), nor, filling the screen, one shown
   // till it is gone (a sign-in's), which a window of its own would have taken: 远程's, as every other there; in a window,
   // one such beside the chat as main has it, its tab closing as it goes)
   if wide && !signals::untracked(fn() { sfbase::remote_space_has(p) }) && !(p is sfbase::Page::Screen(at) && at.until_gone && ui::full_screen()) {
-    match sfbase::app.nav.top() {
-      .Chat(r) => if sfdesk::station_page_beside(src, r, p) { return true }
-      _ => ()
+    if sfbase::chat_asked_here() is Some(r) {
+      if sfbase::window_asks_first(sfbase::current_shell()) { return true }
+      if sfdesk::station_page_beside(src, r, p) {
+        sfbase::first_window_front() |> ignore
+        return true
+      }
     }
   }
   let (cur_ws, _, _, _) = sfbase::workspace_in_view(src)
   guard cur_ws is Some(w) else { return false }
   let target_ws = sfbase::remote_space_open_ws(w.id, p)
-  if wide && target_ws != w.id {
+  let away = wide && target_ws != w.id
+  if away {
     guard sfbase::workspace_is_member(src, target_ws) else { return false }
-    if sfbase::in_workspace_window(target_ws, fn() { sfbase::open_page(p) }) {
-      return true
-    }
+    if sfbase::in_workspace_window(target_ws, fn() { sfbase::open_page(p) }) { return true }
+  }
+  if sfbase::window_asks_first(sfbase::current_shell()) { return true }
+  if away {
     guard sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) else { return false }
   }
   let key = sfbase::remote_space_open(target_ws, p)
   guard key != "" else { return false }
   if wide {
+    sfbase::first_window_front() |> ignore
     sfbase::go_place("remote", kept=true) |> ignore
   } else {
     match signals::untracked(fn() { sfbase::remote_space_tab(target_ws, key) }) {
@@ -334,7 +351,7 @@ fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> 
 
 ///|
 /// Page `p` taken back from a window of its own (收入远程标签栏) on the wide frame: a tab of its workspace's 远程, shown,
-/// 远程 put in place; what it plays goes on as it was (the window handed it back: sfbase's window_take_back).
+/// 远程 put in place; what it plays goes on as it was (the window handed it back: sfbase's window_take_in).
 fn take_to_remote_space(src : sfbase::Source, p : sfbase::Page) -> Bool {
   guard sfbase::remote_space_kind(p) else { return false }
   let (cur_ws, _, _, _) = sfbase::workspace_in_view(src)
@@ -342,13 +359,6 @@ fn take_to_remote_space(src : sfbase::Source, p : sfbase::Page) -> Bool {
   let target_ws = sfbase::remote_space_open_ws(w.id, p)
   if target_ws != w.id {
     guard sfbase::workspace_is_member(src, target_ws) else { return false }
-    if sfbase::in_workspace_window(target_ws, fn() {
-      if sfbase::remote_space_open(target_ws, p) != "" {
-        sfbase::go_place("remote", kept=true) |> ignore
-      }
-    }) {
-      return true
-    }
     guard sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) else { return false }
   }
   guard sfbase::remote_space_open(target_ws, p) != "" else { return false }
@@ -437,10 +447,10 @@ fn detail_where(src : sfbase::Source, wide : Bool, r : sfbase::ChatRef, tab : St
 ///|
 /// A file's tab `tab` asked beside (Shell's `beside`, `full` to go over the whole window at once): on the wide frame,
 /// in the side panel of the chat in view, in front (that file's tab there already, brought to the front): the tab put
-/// there and whether it is new there; else nowhere (None: it opens over the whole window).
+/// there and whether it is new there; else, or asked of another chat, nowhere (None: it opens over the whole window).
 fn beside_where(src : sfbase::Source, wide : Bool, tab : String, full : Bool) -> Option[(String, Bool)] {
-  match sfbase::app.nav.top() {
-    .Chat(r) if wide => Some(sfdesk::view_beside(src, r, tab, full=full))
+  match sfbase::chat_asked_here() {
+    Some(r) if wide => Some(sfdesk::view_beside(src, r, tab, full=full))
     _ => Option::None
   }
 }
@@ -574,11 +584,6 @@ pub fn view(c : ui::Ctx, src : sfbase::Source) -> Unit {
   sfbase::held_build()
   c.after_build("held/end", fn() { sfbase::held_end() })
   sfbase::shell_set(pages_shell(src, sfdesk::is_wide(c), c.window_size().0, fn() { c.moment() }))
-  // the Mac's menu bar, in the app's words (menu_bar.mbt); an item of the pages' chosen is done as its action is, at
-  // that moment (@settings.ask_action)
-  if host {
-    sfbase::menu_bar(c, src)
-  }
   sfdesk::window_zoom_keys(c, src)
   sfbase::appearance(c, src, page_dark(src))
   sfbase::faces(src, sfdesk::is_wide(c))
@@ -1166,6 +1171,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       })
     })
   }
+  sfbase::menu_bar_follow(root, src, wid)
   // QCC's token asked again as its account's station comes up, whichever workspace is in view.
   host_reacts(root, wid, fn() {
     let s = settings::skydive_state()
@@ -1323,9 +1329,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // the width before the height, and the shell below (opens_ahead_node, the pick of shell_is) is woken by the width;
   // read by the height alone this would run after them, and the chats they ask would find no height told yet.
   root.reacts(fn() { root.window().1 }, fn(h) { if h > 0.0 { sfbase::window_tall.v = h } })
-  // (the window's size from the menu bar, in every state: sfdesk's window_zoom.mbt; a workspace's own window's its own,
-  // apart from the first window's, as a page alone's)
-  sfdesk::zoom_actions(root, src, kept=first)
+  // (the window's size from the menu bar, in every state: sfdesk's window_zoom.mbt; a workspace's own window's the one the
+  // device keeps, the first's too, as its keys and 设置 change it there)
+  sfdesk::zoom_actions(root, src)
   if first {
     // (pictures by their address as the core gives them, said before any page of nodes is made: what one shows on its
     // first frame asks the core, not the library's stand-in; the old frame says it each build, the same)
@@ -2021,6 +2027,8 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       root_prefs_lone_keymap_runs.v = root_prefs_lone_keymap_runs.v + 1
       settings::keymap_of_json(keymap_json.get(), window_id=wid)
     })) |> ignore
+    sfbase::menu_bar_follow(root, src, wid)
+    sfbase::shell_actions(root)
     ui::set_tree_theme(sf::ui_theme_now)
     root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.pion@stillfail") |> ignore
     root.transitions_only() |> ignore
@@ -2069,8 +2077,10 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       sfnoel::recap_register_backdrop_node(v)
       lone_tree(v, src)
     }, loc="src/sfapp/app.pion@stillfail")
-    if sfbase::window_here_page(wid) is Some(.Chat(_)) {
-      full_layers_node(root, src)
+    match sfbase::window_here_page(wid) {
+      Some(.Chat(_)) => full_layers_node(root, src)
+      Some(.SideTab(_)) => viewer_layer_node(root, src)
+      _ => ()
     }
     sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
     sfdesk::context_menu_node(root)
@@ -2124,8 +2134,8 @@ fn page_on_dark_stage(p : sfbase::Page) -> Bool {
 /// are the app's (sf's window_keys_node's `dock`: `[移回主窗口 | − | □ | ×]`), the page's bar holding none then: a drive
 /// file's (sfpages' drive_window_back), a web service's or a visualization's (service_window_back), a station's screen's
 /// or a terminal's (screen_window_back), a chat's file from the whole window's viewer (back there, sfbase's
-/// viewer_window_back, the window closed). None in the first window or one run alone, nor for a tab from the panel (its
-/// 移到侧边 its bar's).
+/// viewer_window_back, the window closed once it is). None in the first window or one run alone, nor for a tab from the
+/// panel (its 移到侧边 its bar's).
 fn lone_dock(root : view::View, wid : Int, src : sfbase::Source) -> () -> Option[() -> Unit] {
   fn() {
     guard wid > 0 else { return Option::None }
@@ -2137,10 +2147,7 @@ fn lone_dock(root : view::View, wid : Int, src : sfbase::Source) -> () -> Option
         .WebPage(_) => Some(fn() { sfpages::web_window_back(p) })
         .Screen(_) | .Terminal(_) => Some(sfpages::screen_window_back)
         .SideTab(f) if sfbase::window_here_tab_viewing(wid, f) =>
-        Some(fn() {
-          sfbase::viewer_window_back(f)
-          lone_closed(root)
-        })
+        Some(fn() { if sfbase::viewer_window_back(f) { lone_closed(root) } })
         // (a chat: back on top of the first window's stack, in its own workspace: sfbase's chat_window_take_back)
         .Chat(r) => Some(fn() { sfbase::chat_window_take_back(src, r) |> ignore })
         _ => Option::None

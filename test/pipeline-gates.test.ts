@@ -3863,7 +3863,7 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
   );
   assert.match(
     planJob,
-    /id:\s*core-cas-probe\n[\s\S]*?lookup-only:\s*true[\s\S]*?key:\s*pion-ui-cas-client-core-linux-x64-v2-\$\{\{\s*steps\.pin\.outputs\.pion_sha\s*\}\}-probe[\s\S]*?restore-keys:\s*\|\n\s*pion-ui-cas-client-core-linux-x64-v2-\$\{\{\s*steps\.pin\.outputs\.pion_sha\s*\}\}-/,
+    /id:\s*core-cas-probe\n[\s\S]*?lookup-only:\s*true[\s\S]*?key:\s*pion-ui-cas-client-core-linux-arm64-v2-\$\{\{\s*steps\.pin\.outputs\.pion_sha\s*\}\}-probe[\s\S]*?restore-keys:\s*\|\n\s*pion-ui-cas-client-core-linux-arm64-v2-\$\{\{\s*steps\.pin\.outputs\.pion_sha\s*\}\}-/,
   );
   assert.match(planJob, /steps\.core-cas-probe\.outputs\.cache-matched-key/);
 
@@ -3881,6 +3881,8 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
   assert.match(coreCold, /if-no-files-found:\s*error\b/);
   assert.doesNotMatch(coreCold, /uses:\s*actions\/cache\/save@/);
   assert.match(coreCold, /name:\s*pion-client-core-cold-cas\b/);
+  // It hands on the git checkouts its pionc made: main's entry is still the pionc's before, which the tests would make again.
+  assert.match(coreCold, /tar --zstd -cf [^\n]+ \\\n\s*--anchored --exclude='git\/repos\*' --exclude=git\/trash cas git\n/);
 
   const coreTest = jobBlock(pionUi, "pion-client-core-test");
   assert.match(coreTest, /needs:\s*\[plan,\s*pion-client-core-cold-cas\]/);
@@ -3889,6 +3891,7 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
     /\(needs\.pion-client-core-cold-cas\.result == 'success' \|\| needs\.pion-client-core-cold-cas\.result == 'skipped'\)/,
   );
   assert.match(coreTest, /id:\s*cas-cache\n\s*if:\s*needs\.pion-client-core-cold-cas\.result != 'success'/);
+  assert.match(coreTest, /id:\s*git-cache\n\s*if:\s*needs\.pion-client-core-cold-cas\.result != 'success'/);
   assert.match(
     coreTest,
     /if:\s*needs\.pion-client-core-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-client-core-cold-cas/,
@@ -4822,7 +4825,7 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
     }
   }
 
-  // All 15 Linux x86_64 link jobs use ./.github/actions/linux-linker and check out the action.
+  // All 15 Linux link jobs, x86_64 and arm64, use ./.github/actions/linux-linker and check out the action.
   const linkerJobs = [
     "pion-ui-check",
     "pion-ui-cold-cas",
@@ -4852,12 +4855,99 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
   const linkerAction = readFileSync(".github/actions/linux-linker/action.yml", "utf8");
   assert.match(linkerAction, /uses: actions\/cache\/restore@v6/);
   assert.match(linkerAction, /uses: actions\/cache\/save@v6/);
-  assert.match(linkerAction, /key: pion-linux-linker-x64-v1-mold-2\.42\.1/);
+  assert.deepEqual([...linkerAction.matchAll(/^\s+key: (.+)$/gm)].map((m) => m[1]), Array(2).fill(
+    "pion-linux-linker-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}-v1-mold-2.42.1"), "each machine's mold restored and saved by its own name");
   assert.match(linkerAction, /github\.ref == 'refs\/heads\/main'/);
   const linkerScript = readFileSync(".github/actions/linux-linker/setup-linux-linker.sh", "utf8");
-  assert.match(linkerScript, /6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855/);
-  assert.match(linkerScript, /x86_64/);
   assert.match(linkerScript, /Using fast linker:/);
+  // Each machine is given its own mold, held to that archive's sum: another's is never installed.
+  const dir = mkdtempSync(join(tmpdir(), "linux-linker-"));
+  try {
+    writeFileSync(join(dir, "curl"), '#!/bin/sh\nfor to in "$@"; do [ "$last" != -o ] || out="$to"; last="$to"; done\necho "ASKED $to"\necho x > "$out"\n', { mode: 0o755 });
+    writeFileSync(join(dir, "sha256sum"), '#!/bin/sh\necho "0000  $1"\n', { mode: 0o755 });
+    for (const [machine, sum] of [
+      ["x86_64", "6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855"],
+      ["aarch64", "16b025652d3d7456689e6025a77e1903bb2a15e7630877c26cc133f5df95b9c6"],
+      ["riscv64", ""],
+    ] as const) {
+      const r = spawnSync("bash", [".github/actions/linux-linker/setup-linux-linker.sh"], { encoding: "utf8",
+        env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, RUNNER_TEMP: dir, RUNNER_OS: "Linux", LINK_ARCH: machine } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual([...r.stdout.matchAll(/^ASKED (.+)$/gm)].map((m) => m[1]),
+        sum ? [`https://github.com/rui314/mold/releases/download/v2.42.1/mold-2.42.1-${machine}-linux.tar.gz`] : [], machine);
+      assert.equal(r.stdout.includes(`SHA-256 mismatch (got 0000, expected ${sum})`), sum !== "", r.stdout);
+      assert.ok(!existsSync(join(dir, ".cache/pion-linux-linker/mold-v2.42.1/bin")), machine);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// pionc checks pion.lock's git dependencies out in ~/.cache/pion/git, and a new pionc can make again what an older one
+// checked out (its rules for the files a package needs move on). Keyed by the lockfiles alone, the old checkouts are an
+// exact hit that main never saves over, so every job makes them again on every run until a lockfile changes: 3-8 s on
+// Linux, 21-31 s on Windows.
+test("a cache of pionc's git checkouts is keyed by its pionc's pin beside the lockfiles", () => {
+  // Beside them ~/.cache/pion holds the CAS and the web's core, keyed by their own pin, and Invar's whole commits, which
+  // every pionc takes as they are.
+  const others = new Set(["~/.cache/pion/cas", "~/.cache/pion/web-core", "~/.cache/pion/win-invar.tar"]);
+  // Keys that a script makes, which test/g3-gate-plan.test.ts and pion/app/scripts/test_pion_git_checkouts.py hold.
+  const made: Record<string, string> = {
+    "${{ steps.key.outputs.git_key }}": "hash.mjs",
+    "${{ env.PION_CAS_GIT_KEY }}": "hash.mjs",
+    "${{ steps.keys.outputs.git_key }}": "hash.mjs",
+    "pion-ui-git-win-deps-v2-${{ steps.pin.outputs.deps }}": "win_git_cache.py keys",
+  };
+  const listed = (key: string) => [...key.matchAll(/'([^']+)'/g)].map((m) => m[1]!);
+  const written = new Map<string, { at: string; files: string; saved: boolean; newest: boolean }[]>();
+  let seen = 0;
+  for (const [file, doc] of Object.entries(docs)) {
+    const jobs: Record<string, { steps?: Step[] }> = doc.jobs ?? { action: doc.runs ?? {} };
+    for (const [name, job] of Object.entries(jobs)) {
+      const steps = job.steps ?? [];
+      const runs = (text: string) => steps.some((step) => step.run?.includes(text));
+      for (const step of steps) {
+        if (!step.uses?.startsWith("actions/cache")) continue;
+        const paths = String(step.with?.path ?? "").split("\n").map((path) => path.trim());
+        if (!paths.some((path) => /\.cache\/pion(\/|$)/.test(path) && !others.has(path))) continue;
+        seen++;
+        const key = String(step.with?.key);
+        const at = `${file}::${name}: ${key}`;
+        if (made[key]) {
+          assert.ok(runs(made[key]), `${at} is made by ${made[key]}`);
+          continue;
+        }
+        // (a job that reads no pin itself takes the station's, through its scripts)
+        const pin = runs("pion/app/TOOLCHAIN") ? "pion/app/TOOLCHAIN" : "pion/station/TOOLCHAIN";
+        assert.match(key, /^[a-z0-9-]+-v\d+-\$\{\{ hashFiles\((?:'[^']+'(?:, )?)+\) \}\}$/, at);
+        const [first, ...locks] = listed(key);
+        assert.equal(first, pin, `${at}: name the pin of the pionc that reads these checkouts, then their lockfiles`);
+        assert.ok(locks.length > 0 && locks.every((lock) => lock.endsWith("/pion.lock")), at);
+        const prefix = key.slice(0, key.indexOf("${{"));
+        written.set(prefix, [...written.get(prefix) ?? [], { at, files: listed(key).join(" "),
+          saved: !step.uses.startsWith("actions/cache/restore@"), newest: step.with?.["restore-keys"] !== undefined }]);
+        if (step.uses.startsWith("actions/cache/save@")) {
+          assert.ok(
+            steps.some((other) => other.uses?.startsWith("actions/cache/restore@") && other.with?.key === key),
+            `${at} is saved under the key it is restored by`,
+          );
+        }
+      }
+    }
+  }
+  assert.ok(seen >= 40, `expected at least 40 caches of git checkouts, saw ${seen}`);
+  // A cache is found by the very files it was saved by. A job that lists others takes the newest there is, or finds none.
+  for (const [prefix, caches] of written) {
+    const saved = new Set(caches.filter((cache) => cache.saved).map((cache) => cache.files));
+    assert.ok(saved.size <= 1, `${prefix} is saved by more than one list of files: ${[...saved].join(" | ")}`);
+    for (const cache of caches) assert.ok(cache.newest || saved.has(cache.files), `${cache.at}: no job saves a cache by these files`);
+  }
+  // hash.mjs keys the client core's and the updater's too: of other files, it would never give the workflows' key.
+  const scopes = JSON.parse(readFileSync(new URL("../.github/actions/pion-cas/inputs.json", import.meta.url), "utf8"));
+  for (const [prefix, scope] of [["pion-client-core-git-v2-", scopes.core], ["pion-updater-git-v1-", scopes.updater]] as const) {
+    const flat = (files: string[]) => files.map((path) => path.replace("/**/", "/"));
+    for (const { at, files } of written.get(prefix)!) assert.deepEqual(flat(files.split(" ")), flat([scope.toolchain, ...scope.locks]), at);
+  }
 });
 
 test("pipeline.yml and pion-station-main.yml only write persistent caches on refs/heads/main", () => {

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "dmath"
 import "hostapi"
 import "settings"
 import "sf"
@@ -430,4 +431,65 @@ test "wide archive mode opens funnel filter panel even without workspace_project
   if sfdesk::archive_side.tag.untracked() is Some(_) {
     panic("archive filters not cleared")
   }
+}
+
+///|
+/// The tags' panel over `n` tags (tag-1, tag-2, …), opened from the chats' filter panel, at rest.
+fn fp_app_tags(n : Int, w : Double, h : Double, platform : Int) -> ui::Tester {
+  new_run()
+  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let tags = collections::arr_makei(n, fn(i) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("tag-\{i + 1}")), ("chatCount", codec::Json::Number((i + 1).to_double(), Option::None))]))
+  })
+  let src = fp_app_source("home", [], tags, subs)
+  open_fixture_over("home", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/filter_panel_app_wbtest.mbt:430:11-430:101@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-main.filter.chats.named", args=[("named", sf::t("web-main.filter.all"))]))
+  t.run_for(ui::move_most_ms)
+  // (a phone's filter panel is a list of choices, its tags' the row that says which)
+  t.click(.Button, label=if platform == 0 { sf::t("web-main.projects.more_tags") } else { sf::t("web-main.projects.filter_tag") + ", " + sf::t("web-main.projects.filter_all") })
+  t.run_for(ui::move_most_ms * 2.0)
+  t
+}
+
+///|
+test "the tags' panel is as tall as its tags, none of it empty under a few of them; its field stands still as many scroll under it to the last; on a phone and at 大屏" {
+  let wrong : Array[String] = []
+  let say = dmath::format_double_shortest
+  for win in [(400.0, 865.0, 1), (400.0, 865.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = win
+    let at = "\{say(w)} by \{say(h)} on \{platform}"
+    // (how far under the last of its tags the panel ends)
+    let under = fn(n : Int) -> Double {
+      let t = fp_app_tags(n, w, h, platform)
+      let last = t.get(.Button, label="#tag-\{n}").rect
+      let panel = t.get(.Dialog).rect
+      panel.1 + panel.3 - (last.1 + last.3)
+    }
+    let (one, few) = (under(1), under(4))
+    if (one - few).abs() > 0.5 || few > 44.0 { wrong.push("\{at}: it ends \{say(one)} under one tag, \{say(few)} under the last of four") }
+    let t = fp_app_tags(40, w, h, platform)
+    let field = fn() { t.get(.TextField, label=sf::t("web-pages.projects.search_tags_placeholder")).rect }
+    let stood = field()
+    for i in 0..<20 {
+      if platform == 0 {
+        let first = t.get(.Dialog).rect
+        t.move_to(first.0 + first.2 / 2.0, first.1 + first.3 / 2.0)
+        t.wheel(first.0 + first.2 / 2.0, first.1 + first.3 / 2.0, 600.0)
+      } else {
+        t.drag(w / 2.0, h - 80.0, w / 2.0, h - 300.0, steps=6)
+      }
+      t.run_for(ui::move_most_ms)
+    }
+    if field() != stood { wrong.push("\{at}: its field went from \{say(stood.1)} to \{say(field().1)}") }
+    match t.query(.Button, label="#tag-40") {
+      Some(last) => {
+        let seen = t.seen_bounds_of(last)
+        if last.rect.1 < seen.1 - 0.5 || last.rect.1 + last.rect.3 > seen.3 + 0.5 { wrong.push("\{at}: the last tag stands to \{say(last.rect.1 + last.rect.3)}, shown to \{say(seen.3)}") }
+      }
+      Option::None => wrong.push("\{at}: the last tag never comes")
+    }
+  }
+  if !wrong.is_empty() { panic("the tags' panel:\n  " + wrong.join("\n  ")) }
 }

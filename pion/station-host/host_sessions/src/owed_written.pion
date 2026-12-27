@@ -148,7 +148,7 @@ fn owed_not_taken(db : sql_db::Db, notices : InboxNotices, key : String, run : R
   if names.length() == 0 { return Ok(out) }
   notices.unread_over(db, key, run.turn, UnreadNotTaken(names))?
   let left : Array[WrittenInput] = []
-  for b in run.queue.written { if !names.contains(b.name) { left.push(b) } }
+  for b in run.queue.written { if !names.contains(b.id) { left.push(b) } }
   run.queue.written = left
   for name in names { out.push(MarkTaken::{ seq: 0, first: false, id: name, text: "" }) }
   Ok(out)

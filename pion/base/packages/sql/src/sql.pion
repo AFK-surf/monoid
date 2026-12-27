@@ -55,6 +55,10 @@ pub struct Sql {
   /// Writes a pending deferred batch runs in its own transaction just before it commits, by key, in the order first
   /// registered (`on_soon_before_commit`); dropped as the batch rolls back or the handle closes.
   soon_before_commit : Array[(String, (Burst) -> SqlResult[Unit])]
+  /// Top-level predicates checked by `flush_due_soon` before waiting for the timer deadline; dropped on commit,
+  /// rollback, or close. Callbacks take `Sql` as an argument instead of capturing it to avoid reference cycles.
+  soon_flush_checks : Array[(String, (Sql) -> Bool)]
+  mut checking_soon_flush_due : Bool
   // (deferred batches opened on this connection: which one is open, `soon_batch`)
   mut soon_batches : Int64
   /// Held read-only (a database another, newer program wrote): every `exec` and `run` is answered as done and never
@@ -95,7 +99,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, tx_open: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, tx_open: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_flush_checks: [], checking_soon_flush_due: false, soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
@@ -623,6 +627,7 @@ fn Sql::clear_rolled_back_soon(self : Sql) -> Unit {
   if !self.soon_open { return }
   self.soon_open = false
   self.soon_before_commit.clear()
+  self.soon_flush_checks.clear()
   self.savepoint_owners.clear()
   self.savepoint_depth = 0
   self.stop_soon_timer()
@@ -1064,6 +1069,7 @@ pub fn Sql::close(self : Sql) -> Unit {
   self.wal_dirty_writes = 0L
   self.wal_dirty_bytes = 0L
   self.soon_before_commit.clear()
+  self.soon_flush_checks.clear()
   self.on_failure = None
   self.on_write = None
   self.watches.clear()

@@ -3,7 +3,6 @@ import "station_sys"
 // exercising the real production `ZipStreamWriter`, `drive_op_zip_with_prot`, `drive_op_stage_with_prot`,
 // and `helper_drive_zip` paths.
 
-extern "C" fn hc_path_set_mtime_ms(path : Ptr, ms : Int64) -> Int
 extern "C" fn hc_set_tz(tz : Ptr) -> Int
 extern "C" fn hc_zip_has_iana_tz() -> Int
 

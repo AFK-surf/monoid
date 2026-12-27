@@ -84,6 +84,8 @@ struct FrontLink {
   // Per-connection `conn.closed` subscriptions (`conn -> true`, `ask_id -> conn`), matching `front.ts:545`.
   watched_conns : Map[Int64,Bool]
   closed_asks : Map[Int64,Int64]
+  // Why the front said a connection closed: said once, it lets go of the connection and answers no later ask of it.
+  closed_whys : Map[Int64,base_codec::Json]
   handoff_failed_serials : Map[Int64,Bool]
   // Answers made here, given to the plane once the call that made them has returned (never within it).
   ready : Array[host_shim::ShellDone]
@@ -98,7 +100,7 @@ fn dir_of(path : String) -> String {
 // Its streams' socket is named as Node names its own (front.ts `Front.open`, `mesh-<pid>-<n>.sock`, Node's `n` from 1),
 // so whichever engine comes next takes away the one a process that is gone left (`sweep_streams`, front.ts `sweepStreams`).
 fn FrontLink::new(path : String, pid : Int) -> FrontLink {
-  FrontLink::{path:path,streams:dir_of(path)+"/mesh-"+pid.to_string()+"-0.sock",control:-1L,session:0L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),call_meta:Map::new(),socks:Map::new(),draining:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),failed_sockets:Map::new(),forgotten:[],forgotten_next:0,remotes:Map::new(),alpns:Map::new(),vias:Map::new(),watched_conns:Map::new(),closed_asks:Map::new(),handoff_failed_serials:Map::new(),ready:[]}
+  FrontLink::{path:path,streams:dir_of(path)+"/mesh-"+pid.to_string()+"-0.sock",control:-1L,session:0L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),call_meta:Map::new(),socks:Map::new(),draining:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),failed_sockets:Map::new(),forgotten:[],forgotten_next:0,remotes:Map::new(),alpns:Map::new(),vias:Map::new(),watched_conns:Map::new(),closed_asks:Map::new(),closed_whys:Map::new(),handoff_failed_serials:Map::new(),ready:[]}
 }
 
 fn front_carries(op : String) -> Bool {
@@ -264,7 +266,7 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
       self.front_ask(serial,"conn.close",[("conn",base_codec::json_int64(id)),("code",base_codec::json_get(call.args,"code").unwrap_or(base_codec::json_int(0))),("reason",base_codec::json_get(call.args,"reason").unwrap_or(base_codec::json_str("")))])
       self.front_forget(id)
     }
-    "conn.closed" => self.front_ask(serial,"conn.closed",[("conn",base_codec::json_int64(id))])
+    "conn.closed" => match f.closed_whys.get(id) { Some(why) => self.deliver(serial,"",why,None); None => self.front_ask(serial,"conn.closed",[("conn",base_codec::json_int64(id))]) }
     "conn.answers" => self.front_ask(serial,"conn.answers",[("conn",base_codec::json_int64(id)),("within",base_codec::json_get(call.args,"within").unwrap_or(base_codec::json_int64(POOL_HEARD_MS)))])
     "conn.paths" | "conn.stats" => self.front_ask(serial,"conn.seen",[("conn",base_codec::json_int64(id))])
     "conn.acceptBi" => {
@@ -343,6 +345,7 @@ fn Plane::front_forget(self : Plane, conn : Int64) -> Unit {
     if f.forgotten.length() < FRONT_KEPT_MOST {
       f.forgotten.push(conn)
     } else {
+      let _ = f.closed_whys.remove(f.forgotten[f.forgotten_next])
       f.forgotten[f.forgotten_next] = conn
       f.forgotten_next = (f.forgotten_next+1) % FRONT_KEPT_MOST
     }
@@ -410,6 +413,7 @@ fn Plane::front_lost(self : Plane, why : String) -> Unit {
   f.asks.clear()
   f.watched_conns.clear()
   f.closed_asks.clear()
+  f.closed_whys.clear()
   f.handoff_failed_serials.clear()
   for conn in f.takers.keys() { for serial in f.takers[conn].to_array() { self.deliver(serial,why,base_codec::json_obj([]),None) } }
   f.takers.clear()
@@ -591,7 +595,9 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
     Some(conn) => {
       let _ = f.closed_asks.remove(n)
       let _ = f.asks.remove(n)
-      self.pool_front_conn_closed(conn, base_codec::json_get(said, "ok").unwrap_or(base_codec::json_null()))
+      let why = base_codec::json_get(said, "ok")
+      self.pool_front_conn_closed(conn, why.unwrap_or(base_codec::json_null()))
+      match why { Some(v) => f.closed_whys.set(conn, v); None => () }
       self.front_forget(conn)
       return
     }
@@ -601,6 +607,8 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
   let _=f.asks.remove(n)
   if asked.serial==0L { return }
   match station_common::json_str_field(said,"error") {
+    // (asked as the front let go of the connection: why it closed was said to the watch of it)
+    Some(_) if asked.op=="conn.closed" && f.closed_whys.contains(asked.conn) => { self.deliver(asked.serial,"",f.closed_whys[asked.conn],None); return }
     Some(e) => { self.deliver(asked.serial,e,base_codec::json_obj([]),None); return }
     None => ()
   }

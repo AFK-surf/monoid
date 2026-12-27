@@ -101,7 +101,7 @@ jobs:
       # with pionc at pion/app/TOOLCHAIN by scripts/e2e-local.sh, once a part)
       - if: startsWith(matrix.part, 'locks') || startsWith(matrix.part, 'rigs') || matrix.part == 'pair' || matrix.part == 'move'
         uses: ./.github/actions/pion-ui
-        with: { slot: side-pion-core, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: side-pion-core, seed: pion-ui-cas-client-core-contract-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - if: matrix.part == 'station' || matrix.part == 'station-pion' || matrix.part == 'pion-scale'
         run: pnpm --dir station install --frozen-lockfile
       - if: matrix.part == 'cloud'

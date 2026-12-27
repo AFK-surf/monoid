@@ -88,6 +88,12 @@ import "utf16"
 // moved to 00_init_order_test.pion: real_size_over_chat_modes
 
 ///|
+/// The new chat's modes that only put a panel up over it: 继续会话's sessions, what its station's machine kept, as many
+/// whatever the workspace holds. The page under them is the new chat's, swept as `newchat`; what they put over it is
+/// held below to what it puts over the fixture's, as the chat's.
+let real_size_over_newchat_modes : Array[String] = ["newchat-machine"]
+
+///|
 /// The most one frame of what the journal holds since the Tester began did: made, laid out, measured.
 fn real_size_most() -> (Int, Int, Int) {
   let mut most = (0, 0, 0)
@@ -358,10 +364,11 @@ fn real_size_modes() -> Array[String] {
   // The test below holds their work to newchat-model exactly, whose opening and changes have their bars here.
   // (chat-info-bare differs from chat-info only in its chat's and chatThings' values: the same screen here. board-add
   // is the same board with its composer open; its opening is checked against the board's bar below.)
-  // (the modes that only put something over the chat's page: real_size_over_chat_modes, held by the test below)
+  // (the modes that only put something over the chat's page or the new chat's: real_size_over_chat_modes and
+  // real_size_over_newchat_modes, held by the tests below)
   let distinct = collections::arr_filter(sfapptest::corner_modes(), fn(m) {
     m != "newchat-station-models" && m != "newchat-station-empty" && m != "newchat-borrow-model" && m != "chat-info-bare" && m != "board-add" &&
-    !real_size_over_chat_modes.contains(m)
+    !real_size_over_chat_modes.contains(m) && !real_size_over_newchat_modes.contains(m)
   })
   collections::arr_concat(collections::arr_filter(distinct, fn(m) { m == "home" }), collections::arr_filter(distinct, fn(m) { m != "home" }))
 }
@@ -534,21 +541,32 @@ fn fixture_opening_most(mode : String, win : (String, Double, Double, Int, Strin
 }
 
 ///|
-test "what 在其他 station 接着做's menu and dialogs put over the chat's page is as much on the workspace of real size as on the fixture's" {
+/// Holds what each of `modes` puts over the screen `page` to as much on the workspace of real size as on the fixture's.
+fn real_size_held_over(page : String, modes : Array[String]) -> Unit {
   for win in real_size_windows {
-    let (a, _) = real_size_screen("chat", win, fn(_) { false }); let (cm, cl, cw) = a
-    let (fm, fl, fw) = fixture_opening_most("chat", win)
-    for mode in real_size_over_chat_modes {
+    let (a, _) = real_size_screen(page, win, fn(_) { false }); let (cm, cl, cw) = a
+    let (fm, fl, fw) = fixture_opening_most(page, win)
+    for mode in modes {
       let (b, _) = real_size_screen(mode, win, fn(_) { false }); let (m, l, w) = b
       let (om, ol, ow) = fixture_opening_most(mode, win)
       let real = (m - cm, l - cl, w - cw)
       let fixture = (om - fm, ol - fl, ow - fw)
-      let said = "\{win.0} \{mode}: over the chat's page, made, laid out and measured \{repr_tuple([(real.0).to_string(), (real.1).to_string(), (real.2).to_string()])} on the workspace of real size, \{repr_tuple([(fixture.0).to_string(), (fixture.1).to_string(), (fixture.2).to_string()])} on the fixture's"
+      let said = "\{win.0} \{mode}: over \{page}, made, laid out and measured \{repr_tuple([(real.0).to_string(), (real.1).to_string(), (real.2).to_string()])} on the workspace of real size, \{repr_tuple([(fixture.0).to_string(), (fixture.1).to_string(), (fixture.2).to_string()])} on the fixture's"
       if !(!real_size_change_over(real.0, fixture.0) &&
         !real_size_change_over(real.1, fixture.1) &&
         !real_size_change_over(real.2, fixture.2)) { panic("assertion failed at real_size_test.mbt:440: " + said) }
     }
   }
+}
+
+///|
+test "what 在其他 station 接着做's menu and dialogs put over the chat's page is as much on the workspace of real size as on the fixture's" {
+  real_size_held_over("chat", real_size_over_chat_modes)
+}
+
+///|
+test "what 继续会话's panel puts over the new chat is as much on the workspace of real size as on the fixture's" {
+  real_size_held_over("newchat", real_size_over_newchat_modes)
 }
 
 ///|

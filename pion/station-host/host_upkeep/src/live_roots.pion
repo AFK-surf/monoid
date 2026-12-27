@@ -216,6 +216,7 @@ fn LiveView::get(self : LiveView, key : String, logical : String, head : Bool = 
 }
 
 fn LiveView::read_head(self : LiveView, gen : String, key : String) -> Result[LiveHead,String] {
+  self.cat.last_stats.head_gets += 1
   let raw = match self.get(key,"head/"+gen,head=true)? { Some(b) => b; None => return Err("Missing S3 copy head") }
   let json = match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => return Err("Invalid S3 copy head") }
   let head = match station_replica::as_head(json) {

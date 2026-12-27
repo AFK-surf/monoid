@@ -1175,10 +1175,13 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
 /// - Left: frequent controls (segmented Station | Agent capsule via `wide_station_agents_capsule`, or `wide_station_tag` when no agent)
 /// - Right: live/active controls (Active Jobs, Driven Screen, Led Sub-chats) under a single `show` so ordinary chats
 ///   with none pay at most one idle slot node. Popovers for Jobs and Sub-chats anchor upward (`side=Top`).
-fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool) -> Unit {
+/// `front`: the tab in front beside the chat, its agent's name marked of several: the first window's panel's, but in a
+/// chat's window of its own that window's.
+fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool, front? : () -> String) -> Unit {
   let side_pane = side_pane.unwrap_or(false)
   let own_ = own_here()
   let view = fn() { sfbase::chat_view_now(src, r) }
+  let front = front.unwrap_or(fn() { collections::opt_map(view(), fn(v) { side_of(v, r).1 }).unwrap_or("") })
   let station_held = sfbase::chat_station_held(src, r)
   let station = fn() { station_held.get() }
   let station_key = fn() {
@@ -1306,15 +1309,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
             }
           }
         }
-        let marked_of = fn(key : String) {
-          fn() {
-            let front = match view() {
-              Some(v) => side_of(v, r).1
-              Option::None => ""
-            }
-            agents().length() > 1 && front == key
-          }
-        }
+        let marked_of = fn(key : String) { fn() { agents().length() > 1 && front() == key } }
         wide_station_agents_capsule(k, src, r, group, station, via_now, is_offline, is_updating, offline_note, badge_of, marked_of, tips, stint, side_pane=side_pane)
       }
     }

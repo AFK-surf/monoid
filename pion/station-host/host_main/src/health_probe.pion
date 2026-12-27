@@ -224,13 +224,12 @@ fn wait_probe_reply(
     if host_runtime::cancelled(stop) { return Err("station stopping") }
     let rem = deadline_ms - now_ms()
     if rem <= 0L { return Err("peer describe timed out") }
-    let slice = if rem > 50L { 50L } else { rem }
-    // timer: bounded wait slice on probe worker thread so cancellation exits promptly while preserving exact RTT
-    match queue.recv_timeout(slice) {
-      Ok(Some(rep)) if rep.token == token => return match rep.result { Ok(_) => Ok(()); Err(e) => Err(e) }
-      Ok(Some(_)) => continue
-      Ok(None) => return Err("station mesh stopped")
-      Err(_) => ()
+    match queue.recv_until(stop, rem) {
+      Got(rep) if rep.token == token => return match rep.result { Ok(_) => Ok(()); Err(e) => Err(e) }
+      Got(_) => continue
+      Closed => return Err("station mesh stopped")
+      Stopped => return Err("station stopping")
+      Late => break
     }
   }
   Err("peer describe timed out")

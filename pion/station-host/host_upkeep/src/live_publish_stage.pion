@@ -585,6 +585,8 @@ fn live_commit_pass(
     let mut inv = plan.inv
     let mut meta = plan.meta
     if let Some(cs) = commit_stats { cs.contended = contended; cs.cat = Some(cat) }
+    cat.last_stats.leaf_gets = 0
+    cat.last_stats.head_gets = 0
     let has_legacy_reuse = match legacy_reuse_check { Some(c) => c.entries.length() > 0; None => false }
     if round_swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || stager.verified_logs.length() > 0 || has_legacy_reuse) {
       return Ok(Retry(true))

@@ -1,0 +1,166 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+// The Profiles timing's fixes of the last round held where a device meets them: the core's answer taken in a message
+// between two frames (ui's own event, what `ui::after_frame` is told in it kept for its end), never a bare
+// `view_tree().event`, where `after_frame` runs at once. Written for the third review of #17726: each passes on
+// ad5b3f9970 and fails once its fix is taken out (`ended_mono`; `target_stay = Some(after)`; the wait's id).
+
+///|
+fn re_diag(told : Array[sfbase::InteractionTiming]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("n=\{told.length()}")
+  for x in told {
+    let ff = match x.first_frame_ms { Some(d) => "\{d}", Option::None => "-" }
+    sb.write_string(" [\{x.page}|\{x.via}|ready=\{x.ready_ms}|ff=\{ff}|cut=\{x.cut}|cancelled=\{x.cancelled}]")
+  }
+  sb.to_string()
+}
+
+///|
+/// `f` done in a message from the core taken between two frames.
+fn re_message(t : ui::Tester, f : () -> Unit) -> Unit {
+  let ran = signals::ref_new(false)
+  ui::on_message("re-core", fn(_, _) { () })
+  ui::on_message_said("re-core", fn(_, _) {
+    ran.v = true
+    f()
+    true
+  })
+  t.post("re-core", "{}")
+  t.deliver_posted()
+  if !ran.v { panic("the message was not taken between the frames") }
+}
+
+///|
+/// A phone at rest on the accounts, their overview unanswered until `open`.
+fn re_phone(open : signals::Signal[Bool]) -> ui::Tester {
+  new_run()
+  sfbase::app.nav.replace(.Place("profiles"))
+  let base0 = sffixture::fixture("settings")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base0,
+    topic_read: fn(name, params) {
+      if name == "profilesOverview" && !open.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        (base0.topic_read)(name, params)
+      }
+    },
+    reads_ahead: fn() { true },
+    gates_opens: fn() { true },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/profiles_told_real_event_wbtest_test.pion:57@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  t
+}
+
+///|
+test "Profiles 真实消息答复：12 ms 答复后到画出前又过 215 ms，首帧报 227，再过 6 ms 报 233" {
+  for late in [false, true] {
+    for extra in [0.0, 6.0] {
+      let open : signals::Signal[Bool] = signals::signal(false)
+      let t = re_phone(open)
+      let base = 5000.0
+      let mono : signals::Ref[Double] = signals::ref_new(base)
+      let told : Array[sfbase::InteractionTiming] = []
+      sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+      sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{ now_ms: fn() { mono.v }, tell: fn(_) { }, enabled: fn() { false } })
+      t.click(.Link, label=sf::t("web-pages.profiles.overview.title"))
+      t.advance(12.0)
+      mono.v = base + 12.0
+      re_message(t, fn() {
+        if late {
+          ui::after_frame(fn() { mono.v = base + 227.0 })
+        } else {
+          signals::after_flush(fn() { mono.v = base + 227.0 })
+        }
+        open.set(true)
+      })
+      if extra > 0.0 {
+        t.advance(extra)
+        mono.v = base + 227.0 + extra
+      }
+      t.draw()
+      sfbase::interaction_timing.v = Option::None
+      sfbase::profiles_cache_timing.v = Option::None
+      if told.length() != 1 || told[0].cancelled || told[0].cut || told[0].first_frame_ms != Some(227.0 + extra) {
+        panic("after_frame=\{late}, \{extra} ms more: \{re_diag(told)}")
+      }
+    }
+  }
+}
+
+///|
+test "Profiles 真实消息答复：概览刚打开就在同一事件里离开，报取消，不报首帧" {
+  for how in ["flush pop", "flush back", "frame pop", "frame back"] {
+    let open : signals::Signal[Bool] = signals::signal(false)
+    let t = re_phone(open)
+    let told : Array[sfbase::InteractionTiming] = []
+    sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+    t.click(.Link, label=sf::t("web-pages.profiles.overview.title"))
+    t.run_for(60.0)
+    let at = t.time()
+    let leave = fn() {
+      if how.contains("back") {
+        t.back_raw(2, 0.0, at)
+      } else {
+        sfbase::app.nav.pop() |> ignore
+      }
+    }
+    re_message(t, fn() {
+      if how.contains("frame") { ui::after_frame(leave) } else { signals::after_flush(leave) }
+      open.set(true)
+    })
+    t.advance(6.0)
+    t.draw()
+    t.run_for(page_local_ms * 2.0)
+    sfbase::interaction_timing.v = Option::None
+    if told.length() != 1 || told[0].via != "press" || !told[0].cancelled || told[0].first_frame_ms is Some(_) {
+      panic("\{how}: \{re_diag(told)}")
+    }
+  }
+}
+
+///|
+test "Profiles 真实消息答复：重置前的旧按压等待在第 5 ms 结束，不动新等待，新的照常报 60 ms" {
+  for gives_up in [false, true] {
+    let open : signals::Signal[Bool] = signals::signal(true)
+    let t = re_phone(open)
+    let old_ready : signals::Signal[Bool] = signals::signal(false)
+    let new_ready : signals::Signal[Bool] = signals::signal(false)
+    let old : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
+    sfbase::interaction_timing.v = Some(fn(_) { })
+    re_message(t, fn() { old.v = Some(sfbase::press_wait(fn() { old_ready.get() }, fn() { }, most=sf::open_hold_ms)) })
+    // (the timing alone reset: a run begun anew would give the old wait up by itself)
+    sfbase::interaction_reset()
+    let told : Array[sfbase::InteractionTiming] = []
+    sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+    re_message(t, fn() { sfbase::press_wait(fn() { new_ready.get() }, fn() { }, most=sf::open_hold_ms) |> ignore })
+    t.advance(5.0)
+    re_message(t, fn() {
+      if gives_up {
+        collections::opt_unwrap(old.v).give_up()
+      } else {
+        old_ready.set(true)
+      }
+    })
+    t.advance(5.0)
+    t.draw()
+    let at10 = re_diag(told)
+    let early = told.length()
+    t.advance(50.0)
+    re_message(t, fn() { new_ready.set(true) })
+    t.advance(4.0)
+    t.draw()
+    sfbase::interaction_timing.v = Option::None
+    if early != 0 || told.length() != 1 || told[0].cancelled || told[0].cut || told[0].ready_ms != 60.0 {
+      panic("gives_up=\{gives_up}: at 10 ms \{at10}; at the end \{re_diag(told)}")
+    }
+  }
+}

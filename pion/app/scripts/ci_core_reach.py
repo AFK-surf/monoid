@@ -23,8 +23,8 @@ run: the same sources compiled in the run that left it. In doubt it tests as wit
                                 that at FILE's name with `.commits` for its suffix; without one, or on any error, make no
                                 FILE (the tests then take main's cached one). NAME is a station job's snapshot's
                                 (`host-sessions-reach-`, `darwin-arm64-` or `linux-x64-`, and 64 hex, or
-                                `station-host-macos-reach-darwin-arm64-` and 64 hex); without it, the client core's. Always
-                                exits 0.
+                                `station-host-macos-reach-darwin-arm64-` and 64 hex); without it, the client core's, of
+                                this job's machine (CORE_ARCH: `arm64` or `x64`). Always exits 0.
   ci_core_reach.py inputs OUT   write to OUT all that can change what the client core's tests say here: the sources, the
                                 compiler, the linker, SQLite, the scripts, the workflow, the environment and the machine's
                                 image. Without all of it, no OUT. Always exits 0.
@@ -54,8 +54,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ci_mq_artifact as mq  # noqa: E402
 
+# (then the platform, as in the station's jobs' names below: a snapshot does not say which made it, and one of Linux never
+# stands for a Mac's, nor one of x86_64 for arm64's. Then the pinned compiler)
 NAME = "client-core-reach-"
-# (the platform is in the name: a snapshot does not say which made it, and one of Linux never stands for a Mac's)
 HOST_NAME = re.compile(r"(?:host-sessions-reach-(?:darwin-arm64|linux-x64)|station-host-macos-reach-darwin-arm64)-[0-9a-f]{64}")
 HOST_WORKFLOW = ".github/workflows/pipeline.yml"
 TAKE_SECONDS = 12.0
@@ -339,13 +340,14 @@ def _is_queue_run(run: dict, repo: str, sha: str, workflow: str) -> bool:
             and (run["head_repository"] or {}).get("full_name") == repo)
 
 
-def take(dest: Path, repo: str, sha: str, pin: str, token: str, api: str, *, host: str | None = None,
+def take(dest: Path, repo: str, sha: str, made_on: str, token: str, api: str, *, host: str | None = None,
          get=mq._gh_json, download=mq._gh_download) -> tuple[int, str] | None:
     """Return the run whose snapshot is now at `dest`, and its commit: `sha`, or the nearest behind it. `host` names a
-    station job's snapshot (`HOST_NAME`), taken in place of the client core's (whose name says `pin`)."""
+    station job's snapshot (`HOST_NAME`), taken in place of the client core's (whose name says `made_on`: the platform
+    and the compiler's pin)."""
     deadline = time.monotonic() + TAKE_SECONDS
-    # (the pin is in the name: a snapshot says nothing of the compiler that made it)
-    name, workflow = (NAME + pin, mq.WORKFLOW_PATH) if host is None else (host, HOST_WORKFLOW)
+    # (both are in the name: a snapshot says nothing of the machine or the compiler that made it)
+    name, workflow = (NAME + made_on, mq.WORKFLOW_PATH) if host is None else (host, HOST_WORKFLOW)
     listed = get(api, f"/repos/{repo}/actions/artifacts?name={name}&per_page=100", token, deadline)
     of: dict[str, list[dict]] = {}
     for artifact in listed["artifacts"]:
@@ -446,9 +448,10 @@ def main(argv: list[str]) -> int:
     what = said[0].partition("-reach-")[0].replace("host-sessions", "host_sessions") if said else "client-core"
     env = os.environ
     try:
+        made_on = "" if said else f"linux-{env['CORE_ARCH']}-{mq.read_toolchain_sha('pion/app/TOOLCHAIN')}"
         took = take(Path(path), env["GITHUB_REPOSITORY"], _start(env["GITHUB_EVENT_NAME"], env["GITHUB_SHA"]),
-                    "" if said else mq.read_toolchain_sha("pion/app/TOOLCHAIN"), env["GITHUB_TOKEN"],
-                    env.get("GITHUB_API_URL", "https://api.github.com"), host=said[0] if said else None)
+                    made_on, env["GITHUB_TOKEN"], env.get("GITHUB_API_URL", "https://api.github.com"),
+                    host=said[0] if said else None)
     except Exception as e:  # (without it, the tests take main's cached one)
         print(f"{what} reach: cannot take the merge queue's snapshot ({type(e).__name__}: {e})")
         return 0

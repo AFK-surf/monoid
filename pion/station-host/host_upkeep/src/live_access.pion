@@ -462,6 +462,142 @@ fn live_sync(
   result
 }
 
+fn catalog_open_plan_unlocked(
+  client : station_replica::S3Client,
+  sink : Option[station_replica::ReplicaSink],
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  owner : String,
+  formerly : Array[String],
+  backup : () -> station_replica::NormalizedBackupConfig,
+  stop_now : () -> Bool,
+  stop_wait : () -> Bool,
+  fallback_open : () -> Result[Catalog, String],
+  try_only : Bool = false,
+  on_wait : () -> Unit = fn() {},
+  op : String = "",
+  claim_op : String = "",
+  after_open_locked : (Catalog, CatalogAccess) -> Result[CatalogAccess, String] = fn(_cat, acc) { Ok(acc) },
+  max_retries : Int = 8,
+  loaded_limit : Int = 256,
+  opened_limit : Int = 0,
+  stopped_err : String = "Archive cancelled",
+  wait_cancelled_err : String = catalog_busy,
+  retries_exhausted_err : String = "S3 catalog changed repeatedly",
+  step_open : (() -> Result[Catalog, String]) -> Result[Catalog, String] = fn(f) { f() },
+  step_fence : (() -> Result[Option[(Catalog, Int, Int)], String]) -> Result[Option[(Catalog, Int, Int)], String] = fn(f) { f() },
+) -> Result[(Catalog, Int, Int), String] {
+  let not_found = s3_error_text(station_replica::S3ErrorKind::NotFound)
+  let mut retries = 0
+  while true {
+    if stop_now() { return Err(stopped_err) }
+    if try_only && catalog_is_write_locked(t, ws, origin) { return Err(catalog_busy) }
+    let mod_seq0 = catalog_mod_seq(t, ws, origin)
+    let sweep_seq0 = catalog_sweep_seq(t, ws, origin)
+    let read = catalog_read(Some(db), t, ws, origin)?
+    let ro_res = step_open(fn() { Catalog::open(client, ws, origin, None, read=Some(read), sink=sink) })
+    let ro_cat = match ro_res {
+      Ok(c) => c
+      Err(e) if (e == not_found || e == "The backup pin changed. Open the catalog again.") &&
+      catalog_mod_seq(t, ws, origin) != mod_seq0 && retries < max_retries => {
+        retries += 1
+        continue
+      }
+      Err(e) => return Err(e)
+    }
+    let can_upgrade = match ro_cat.state {
+      Some(s) => !ro_cat.replayed && ro_cat.owner == owner && same_catalog_pin(read.pin, Some(s.pin))
+      None => false
+    }
+    if can_upgrade {
+      let locked = step_fence(fn() {
+        with_catalog_write_lock(t, ws, origin, stop_wait, fn() -> Result[Option[(Catalog, Int, Int)], String] {
+          if catalog_mod_seq(t, ws, origin) != mod_seq0 || catalog_sweep_seq(t, ws, origin) != sweep_seq0 {
+            return Ok(None)
+          }
+          let s = match ro_cat.state { Some(v) => v; None => return Ok(None) }
+          let access = catalog_access(db, t, ws, origin, owner, formerly, backup)?
+          if !same_catalog_pin(access.pin, Some(s.pin)) { return Ok(None) }
+          let guarded = after_open_locked(ro_cat, access)?
+          (guarded.check)()?
+          let batch = (guarded.replay)(t, ws, origin)
+          (batch.sync)(s.pin, ro_cat.pending_work(), false)?
+          let cat = Catalog::{
+            ..ro_cat,
+            access: Some(guarded),
+            read: None,
+            sync_pending: batch.sync,
+            stage_pending: batch.stage,
+            clear_deferred: batch.clear_deferred,
+          }
+          cat.loaded_limit = loaded_limit
+          cat.ensure_warm_loaded_capacity()
+          if opened_limit > 0 { cat.opened_limit = opened_limit }
+          Ok(Some((cat, mod_seq0, sweep_seq0)))
+        }, try_only=try_only, on_wait=on_wait, op=op)
+      })
+      match locked {
+        Ok(Some(triple)) => return Ok(triple)
+        Ok(None) => {
+          ro_cat.release_caches()
+          retries += 1
+          if retries > max_retries { return Err(retries_exhausted_err) }
+          continue
+        }
+        Err(e) => {
+          ro_cat.release_caches()
+          return Err(if e == catalog_wait_cancelled && !stop_now() { wait_cancelled_err } else if stop_now() { stopped_err } else { e })
+        }
+      }
+    }
+    if (catalog_mod_seq(t, ws, origin) != mod_seq0 || catalog_sweep_seq(t, ws, origin) != sweep_seq0) && retries < max_retries {
+      ro_cat.release_caches()
+      retries += 1
+      continue
+    }
+    ro_cat.release_caches()
+    let claimed = with_catalog_write_lock(t, ws, origin, stop_wait, fn() -> Result[(Catalog, Int, Int), String] {
+      let cat = fallback_open()?
+      cat.loaded_limit = loaded_limit
+      cat.ensure_warm_loaded_capacity()
+      if opened_limit > 0 { cat.opened_limit = opened_limit }
+      Ok((cat, catalog_mod_seq(t, ws, origin), catalog_sweep_seq(t, ws, origin)))
+    }, try_only=try_only, on_wait=on_wait, op=claim_op)
+    return match claimed {
+      Ok(triple) => Ok(triple)
+      Err(e) => Err(if e == catalog_wait_cancelled && !stop_now() { wait_cancelled_err } else if stop_now() { stopped_err } else { e })
+    }
+  }
+  Err(retries_exhausted_err)
+}
+
+fn live_open_init(
+  level : S3Level,
+  ws : String,
+  origin : String,
+  open_catalog : () -> Result[Catalog, String],
+  open_plan : Option[() -> Result[LiveInit, String]],
+) -> Result[LiveInit, String] {
+  if let Some(f) = open_plan { return f() }
+  // Direct callers passing an opaque `open_catalog` (tests) may carry `CatalogAccess`, so keep it locked.
+  s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,origin,fn() { host_runtime::cancelled(level.stop) },
+    fn() -> Result[LiveInit,String] { s3_step("publish",fn() {
+      let cat = s3_step("catalog",open_catalog)?
+      cat.loaded_limit = LIVE_LOADED_LIMIT
+      cat.ensure_warm_loaded_capacity()
+      cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+      let view = LiveView::new(level.client,ws,origin,cat)?
+      Ok(LiveInit::{
+        cat:cat,
+        view:view,
+        mod_seq:catalog_mod_seq(level.client.target,ws,origin),
+        sweep_seq:catalog_sweep_seq(level.client.target,ws,origin),
+      })
+    }) },op="live_publish_plan") })
+}
+
 fn live_sync_with(
   db : sql_db::Db, real : String, level : S3Level, head : station_replica::Head, stamp : String,
   backup : () -> station_replica::NormalizedBackupConfig, sources : (Array[String]) -> Result[Map[String,String],String],
@@ -509,6 +645,35 @@ fn live_sync_with(
     check()?
     Ok(cat)
   }
+  let open_plan = fn() -> Result[LiveInit,String] {
+    let stop_now = fn() { host_runtime::cancelled(level.stop) }
+    let (cat, mod_seq, sweep_seq) = catalog_open_plan_unlocked(
+      level.client, eff_sink, db, target, ws, origin, origin, [], backup, stop_now, stop_now, open_catalog,
+      op="live_publish_plan", claim_op="live_publish_claim",
+      after_open_locked=fn(_ro_cat, access) {
+        keep_generation = stamp.ends_with(":") && (match access.pin { Some(p) => p.ledger.is_none(); None => true })
+        let check = fn() -> Result[Unit,String] {
+          if stop_now() { return Err(S3_STOPPED) }
+          s3_step("store",fn() {
+            (access.check)()?
+            if live_stamp(db,ws,target,origin,backup)? != stamp { return Err(live_stale) }
+            Ok(())
+          })
+        }
+        Ok(CatalogAccess::{..access,check:check})
+      },
+      max_retries=LIVE_MAX_SNAPSHOT_REFRESHES,
+      loaded_limit=LIVE_LOADED_LIMIT,
+      opened_limit=CATALOG_WARM_OPENED_LIMIT,
+      stopped_err=S3_STOPPED,
+      wait_cancelled_err=S3_STOPPED,
+      retries_exhausted_err="S3 catalog changed repeatedly during upload",
+      step_open=fn(f) { s3_step("publish",fn() { s3_step("catalog",f) }) },
+      step_fence=fn(f) { s3_step("fence",f) },
+    )?
+    let view = LiveView::new(level.client,ws,origin,cat)?
+    Ok(LiveInit::{ cat:cat, view:view, mod_seq:mod_seq, sweep_seq:sweep_seq })
+  }
   let result = fn() -> Result[Int,String] {
     let watermark = match s3_step("store",fn() { station_store::retire_old_gens_needed(db,ws,target.id) }) { Ok(n) => n; Err(e) => return Err(e.message) }
     let clean = watermark == 0L && stamp != "" &&
@@ -521,7 +686,7 @@ fn live_sync_with(
           Err(_) if host_runtime::cancelled(level.stop) => ()
           Err(e) => log_warn("copies: former Live backup cleanup deferred: "+e)
         }
-      },settled=settled,step_ms=step_ms,step_staged=step_staged,retained_logs=retained_logs,has_newer_head=has_newer_head,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss)?
+      },settled=settled,step_ms=step_ms,step_staged=step_staged,retained_logs=retained_logs,has_newer_head=has_newer_head,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,open_plan=Some(open_plan))?
     if watermark > 0L && !head.partial && missing == 0 {
       match s3_step("store",fn() { station_store::clear_retire_old_gens(db,ws,target.id,watermark) }) { Ok(_) => wake_manual_compaction(); Err(e) => return Err(e.message) }
     }

@@ -40,8 +40,10 @@ struct DeleteWarmup {
   cached_heads : Option[Map[String,LiveHead]]
   prewritten : Map[String,PrewrittenLeaf]
   prewritten_root : Option[PrewrittenRoot]
-  warmup_at : Int64
   prewrite_aborted : Bool
+  warm_roots_aborted : Bool
+  abort_reason : String
+  abort_err : String
   all_uploaded : Array[String]
 }
 
@@ -54,6 +56,9 @@ struct CompactWarmup {
   prewritten : Map[String,PrewrittenLeaf]
   prewritten_root : Option[PrewrittenRoot]
   prewrite_aborted : Bool
+  warm_roots_aborted : Bool
+  abort_reason : String
+  abort_err : String
   warmed_due_dirty : Map[String,Bool]
   all_uploaded : Array[String]
   skip_attempted : Bool
@@ -62,8 +67,14 @@ struct CompactWarmup {
 fn dcu_empty_compact() -> CompactWarmup {
   CompactWarmup::{
     cat: None, snap: None, cached_heads: None, prelisted: None,
-    staged: [], prewritten: Map::new(), prewritten_root: None, prewrite_aborted: false, warmed_due_dirty: Map::new(), all_uploaded: [], skip_attempted: false,
+    staged: [], prewritten: Map::new(), prewritten_root: None,
+    prewrite_aborted: false, warm_roots_aborted: false, abort_reason: "none", abort_err: "",
+    warmed_due_dirty: Map::new(), all_uploaded: [], skip_attempted: false,
   }
+}
+
+fn dcu_note_abort(cur : String, reason : String) -> String {
+  if cur == "none" { reason } else { cur }
 }
 
 fn dcu_catalog_changed(
@@ -103,33 +114,29 @@ fn dcu_open_warm_cat(
   t : station_replica::NormalizedS3Target,
   ws : String,
   origin : String,
-) -> Result[Option[Catalog],String] {
+) -> Result[(Option[Catalog],String),String] {
   if arch.is_stopping() { return Err("Archive cancelled") }
-  let sink = match arch.sink_of(t) {
-    Ok(s) => s
-    Err(e) => if dcu_is_cancel(arch, e) { return Err(e) } else { return Ok(None) }
-  }
+  // Propagate local sink / pin-binding errors directly instead of retrying or masking them.
+  let sink = arch.sink_of(t)?
   let not_found = s3_error_text(station_replica::S3ErrorKind::NotFound)
   // Pass the local pin via `catalog_read` so `fence.read` skips replaying historical
   // `tombstones.enc` pages. Retry once if `C1` rotates out from under this pinned open.
+  let mut last_err = ""
   for attempt in 0..<2 {
     if arch.is_stopping() { return Err("Archive cancelled") }
-    let read = match catalog_read(Some(db), t, ws, origin) {
-      Ok(r) => r
-      Err(e) if dcu_is_cancel(arch, e) => return Err(e)
-      Err(_) => return Ok(None)
-    }
+    let read = catalog_read(Some(db), t, ws, origin)?
     match Catalog::open(arch.client_of(t), ws, origin, None, read=Some(read), sink=Some(sink)) {
       Ok(c) => {
         c.loaded_limit = DCU_LOADED_LIMIT
-        return Ok(Some(c))
+        c.ensure_warm_loaded_capacity()
+        return Ok((Some(c), ""))
       }
       Err(e) if dcu_is_cancel(arch, e) => return Err(e)
-      Err(e) if attempt == 0 && e == not_found => continue
-      Err(_) => return Ok(None)
+      Err(e) if attempt == 0 && e == not_found => { last_err = e; continue }
+      Err(e) => return Ok((None, e))
     }
   }
-  Ok(None)
+  Ok((None, last_err))
 }
 
 /// Warms immutable native `LiveHead` objects (never legacy v1 heads) keyed by object path `h.key`,
@@ -139,9 +146,7 @@ fn dcu_warm_roots_and_leaves(
   cat : Catalog,
   warm_sweep_leaves : Bool,
   allow_yield : Bool = true,
-) -> Result[(Option[Map[String,LiveHead]],Bool),String] {
-  let mut cached_heads : Option[Map[String,LiveHead]] = None
-  let mut aborted = false
+) -> Result[(Option[Map[String,LiveHead]],Bool,String,String),String] {
   let roots_res = fn() -> Result[Map[String,LiveHead],String] {
     if allow_yield { (arch.cfg.yield_asks)() }
     let view = LiveView::new(cat.client, cat.ws, cat.origin, cat)?
@@ -157,10 +162,10 @@ fn dcu_warm_roots_and_leaves(
     live_check_stored_refs(cat, refs.stored)?
     Ok(native_only)
   }()
-  match roots_res {
-    Ok(native_only) => cached_heads = Some(native_only)
+  let cached_heads = match roots_res {
+    Ok(native_only) => Some(native_only)
     Err(e) if dcu_is_cancel(arch, e) => return Err(e)
-    Err(_) => aborted = true
+    Err(e) => return Ok((None, true, "roots", e))
   }
   let prefixes : Array[String] = ["a:", "m:"]
   if warm_sweep_leaves {
@@ -175,10 +180,10 @@ fn dcu_warm_roots_and_leaves(
     match cat.scan(pfx, fn(_, _) { Ok(()) }) {
       Ok(_) => ()
       Err(e) if dcu_is_cancel(arch, e) => return Err(e)
-      Err(_) => aborted = true
+      Err(e) => return Ok((cached_heads, true, "scan", e))
     }
   }
-  Ok((cached_heads, aborted))
+  Ok((cached_heads, false, "none", ""))
 }
 
 fn dcu_warm_delete_batch(
@@ -188,20 +193,30 @@ fn dcu_warm_delete_batch(
   ws : String,
   origin : String,
   jobs : Array[station_store::CloudDeleteItem],
+  mod_seq0 : Int,
   defer_shared : Bool = false,
 ) -> Result[DeleteWarmup,String] {
   let empty = fn() -> DeleteWarmup {
-    DeleteWarmup::{ cat: None, snap: None, cached_heads: None, prewritten: Map::new(), prewritten_root: None, warmup_at: -1L, prewrite_aborted: false, all_uploaded: [] }
+    DeleteWarmup::{
+      cat: None, snap: None, cached_heads: None, prewritten: Map::new(), prewritten_root: None,
+      prewrite_aborted: false, warm_roots_aborted: false, abort_reason: "none", abort_err: "", all_uploaded: [],
+    }
   }
-  let cat = match dcu_open_warm_cat(arch, db, t, ws, origin)? {
+  let (open_cat, open_err) = dcu_open_warm_cat(arch, db, t, ws, origin)?
+  let cat = match open_cat {
     Some(c) => c
-    None => return Ok(DeleteWarmup::{ ..empty(), prewrite_aborted: true })
+    None => return Ok(DeleteWarmup::{ ..empty(), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: "open", abort_err: open_err })
   }
-  let (cached_heads, warm_aborted) = match dcu_warm_roots_and_leaves(arch, cat, false) {
+  let (cached_heads, warm_aborted, warm_reason, warm_err) = match dcu_warm_roots_and_leaves(arch, cat, false) {
     Ok(h) => h
     Err(e) => { cat.release_caches(); return Err(e) }
   }
-  let mut prewrite_aborted = warm_aborted
+  if warm_aborted {
+    cat.release_caches()
+    return Ok(DeleteWarmup::{ ..empty(), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: warm_reason, abort_err: warm_err })
+  }
+  let mut prewrite_aborted = false
+  let mut abort_reason = "none"
   for job in jobs {
     (arch.cfg.yield_asks)()
     if arch.is_stopping() { cat.release_caches(); return Err("Archive cancelled") }
@@ -211,13 +226,13 @@ fn dcu_warm_delete_batch(
     match cat.get("x:" + id) {
       Ok(_) => ()
       Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
-      Err(_) => prewrite_aborted = true
+      Err(_) => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "scan") }
     }
     if job.manifest_sha256 != "" {
       match cat.get("u:" + id + ":" + job.manifest_sha256) {
         Ok(_) => ()
         Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
-        Err(_) => prewrite_aborted = true
+        Err(_) => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "scan") }
       }
     }
   }
@@ -236,7 +251,6 @@ fn dcu_warm_delete_batch(
   let all_uploaded : Array[String] = []
   let mut prewritten : Map[String,PrewrittenLeaf] = Map::new()
   let mut prewritten_root : Option[PrewrittenRoot] = None
-  let mut warmup_at = -1L
   let pre_res = if has_legacy_job { Ok(()) } else { fn() -> Result[Unit,String] {
     let texts : Map[String,String] = Map::new()
     let sim_failed : Map[Int64,String] = Map::new()
@@ -251,8 +265,7 @@ fn dcu_warm_delete_batch(
     }
     if ready.length() == 0 { return Ok(()) }
     arch.mark_archives(db, snap, ready, texts=texts, defer_shared=defer_shared, cached_heads=cached_heads, prewrite_only=true)?
-    warmup_at = (arch.cfg.now)()
-    let mut at = warmup_at
+    let mut at = (arch.cfg.now)()
     for job in ready { if job.created_at < at { at = job.created_at } }
     snap.flush_bundles(at)?
     let leaves = snap.prewrite_dirty_leaves(
@@ -260,18 +273,22 @@ fn dcu_warm_delete_batch(
       fn() { arch.is_stopping() },
       stopped_err="Archive cancelled",
       before_put=arch.cfg.yield_asks,
-      on_abort=fn() { prewrite_aborted = true },
+      on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "leaf") },
     )?
     prewritten = leaves
     if !prewrite_aborted {
-      prewritten_root = snap.prewrite_root(
-        leaves,
-        fn(p : String) { all_uploaded.push(p) },
-        fn() { arch.is_stopping() },
-        stopped_err="Archive cancelled",
-        before_put=arch.cfg.yield_asks,
-        on_abort=fn() { prewrite_aborted = true },
-      )?
+      if catalog_mod_seq(t, ws, origin) != mod_seq0 {
+        abort_reason = dcu_note_abort(abort_reason, "mod_changed")
+      } else {
+        prewritten_root = snap.prewrite_root(
+          leaves,
+          fn(p : String) { all_uploaded.push(p) },
+          fn() { arch.is_stopping() },
+          stopped_err="Archive cancelled",
+          before_put=arch.cfg.yield_asks,
+          on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "root") },
+        )?
+      }
     }
     Ok(())
   }() }
@@ -283,9 +300,13 @@ fn dcu_warm_delete_batch(
       dcu_delete_paths_best_effort(arch, db, t, ws, origin, Some(cat), all_uploaded)
       return Err(e)
     }
-    Err(_) => prewrite_aborted = true
+    Err(_) => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "leaf") }
   }
-  Ok(DeleteWarmup::{ cat: Some(cat), snap: Some(snap), cached_heads: cached_heads, prewritten: prewritten, prewritten_root: prewritten_root, warmup_at: warmup_at, prewrite_aborted: prewrite_aborted, all_uploaded: all_uploaded })
+  Ok(DeleteWarmup::{
+    cat: Some(cat), snap: Some(snap), cached_heads: cached_heads, prewritten: prewritten,
+    prewritten_root: prewritten_root, prewrite_aborted: prewrite_aborted,
+    warm_roots_aborted: false, abort_reason: abort_reason, abort_err: "", all_uploaded: all_uploaded,
+  })
 }
 
 fn dcu_prelist_sweep(
@@ -531,11 +552,13 @@ fn dcu_warm_compact(
   now : Int64,
   force : Bool,
   attempted : Map[String,Bool],
+  mod_seq0 : Int,
   allow_yield : Bool = true,
 ) -> Result[CompactWarmup,String] {
-  let cat = match dcu_open_warm_cat(arch, db, t, ws, origin)? {
+  let (open_cat, open_err) = dcu_open_warm_cat(arch, db, t, ws, origin)?
+  let cat = match open_cat {
     Some(c) => c
-    None => return Ok(CompactWarmup::{ ..dcu_empty_compact(), prewrite_aborted: true })
+    None => return Ok(CompactWarmup::{ ..dcu_empty_compact(), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: "open", abort_err: open_err })
   }
   if cat.root_rows.contains("v:pending") {
     let domain = delete_target_scope(t) + "\n" + cat.base
@@ -545,20 +568,21 @@ fn dcu_warm_compact(
     }
   }
   let mut prewrite_aborted = false
+  let mut abort_reason = "none"
   let sweep = if force { false } else {
     match sweep_due(db, cat, now) {
       Ok(v) => v
       Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
-      Err(_) => { prewrite_aborted = true; false }
+      Err(_) => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "scan"); false }
     }
   }
   let compact_due = match cat.compaction_due(now, force) {
     Ok(v) => v
     Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
-    Err(_) => { prewrite_aborted = true; false }
+    Err(_) => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "scan"); false }
   }
   if !sweep && !cat.root_rows.contains("v:pending") && !compact_due {
-    return Ok(CompactWarmup::{ ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: prewrite_aborted })
+    return Ok(CompactWarmup::{ ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: prewrite_aborted, abort_reason: abort_reason })
   }
   // Pre-LIST before uploading any pre-compacted bundles so a clean snapshot stays 0-LIST under lock.
   let (prelisted, prelist_aborted) = if sweep {
@@ -567,12 +591,15 @@ fn dcu_warm_compact(
       Err(e) => { cat.release_caches(); return Err(e) }
     }
   } else { (None, false) }
-  if prelist_aborted { prewrite_aborted = true }
-  let (cached_heads, warm_aborted) = match dcu_warm_roots_and_leaves(arch, cat, sweep, allow_yield=allow_yield) {
+  if prelist_aborted { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "prelist") }
+  let (cached_heads, warm_aborted, warm_reason, warm_err) = match dcu_warm_roots_and_leaves(arch, cat, sweep, allow_yield=allow_yield) {
     Ok(h) => h
     Err(e) => { cat.release_caches(); return Err(e) }
   }
-  if warm_aborted { prewrite_aborted = true }
+  if warm_aborted {
+    cat.release_caches()
+    return Ok(CompactWarmup::{ ..dcu_empty_compact(), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: warm_reason, abort_err: warm_err })
+  }
   let staged : Array[StagedCompact] = []
   let all_uploaded : Array[String] = []
   let warmed_due_dirty : Map[String,Bool] = Map::new()
@@ -580,7 +607,7 @@ fn dcu_warm_compact(
     let dirty = match cat.entries("d:") {
       Ok(rows) => rows
       Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
-      Err(_) => { prewrite_aborted = true; [] }
+      Err(_) => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "scan"); [] }
     }
     if dirty.length() > 0 { cat.ensure_warm_opened_capacity(dirty.length(), force=true) }
     for pair in dirty {
@@ -592,16 +619,16 @@ fn dcu_warm_compact(
       }
       let row_due = match catalog_dirty_row_due(pair.1, now, force) {
         Ok(v) => v
-        Err(_) => { prewrite_aborted = true; false }
+        Err(_) => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "compact"); false }
       }
       match dcu_pre_compact_one(arch, cat, pair.0, pair.1, now, force, all_uploaded) {
         Ok((Some(item), item_aborted)) => {
           staged.push(item)
-          if item_aborted { prewrite_aborted = true }
+          if item_aborted { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "compact") }
           else if row_due { warmed_due_dirty.set(pair.0, true) }
         }
         Ok((None, item_aborted)) => {
-          if item_aborted { prewrite_aborted = true }
+          if item_aborted { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "compact") }
           else if row_due { warmed_due_dirty.set(pair.0, true) }
         }
         Err(e) => {
@@ -629,18 +656,22 @@ fn dcu_warm_compact(
       fn() { arch.is_stopping() },
       stopped_err="Backup cleanup stopped",
       before_put=if allow_yield { arch.cfg.yield_asks } else { fn() {} },
-      on_abort=fn() { prewrite_aborted = true },
+      on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "leaf") },
     )?
     prewritten = leaves
     if !prewrite_aborted {
-      prewritten_root = snap.prewrite_root(
-        leaves,
-        fn(p : String) { all_uploaded.push(p) },
-        fn() { arch.is_stopping() },
-        stopped_err="Backup cleanup stopped",
-        before_put=if allow_yield { arch.cfg.yield_asks } else { fn() {} },
-        on_abort=fn() { prewrite_aborted = true },
-      )?
+      if catalog_mod_seq(t, ws, origin) != mod_seq0 {
+        abort_reason = dcu_note_abort(abort_reason, "mod_changed")
+      } else {
+        prewritten_root = snap.prewrite_root(
+          leaves,
+          fn(p : String) { all_uploaded.push(p) },
+          fn() { arch.is_stopping() },
+          stopped_err="Backup cleanup stopped",
+          before_put=if allow_yield { arch.cfg.yield_asks } else { fn() {} },
+          on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "root") },
+        )?
+      }
     }
     Ok(())
   }() }
@@ -652,10 +683,12 @@ fn dcu_warm_compact(
       dcu_delete_paths_best_effort(arch, db, t, ws, origin, Some(cat), all_uploaded)
       return Err(e)
     }
-    Err(_) => prewrite_aborted = true
+    Err(_) => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "compact") }
   }
   Ok(CompactWarmup::{
     cat: Some(cat), snap: Some(snap), cached_heads: cached_heads, prelisted: prelisted,
-    staged: staged, prewritten: prewritten, prewritten_root: prewritten_root, prewrite_aborted: prewrite_aborted, warmed_due_dirty: warmed_due_dirty, all_uploaded: all_uploaded, skip_attempted: false,
+    staged: staged, prewritten: prewritten, prewritten_root: prewritten_root,
+    prewrite_aborted: prewrite_aborted, warm_roots_aborted: false, abort_reason: abort_reason, abort_err: "",
+    warmed_due_dirty: warmed_due_dirty, all_uploaded: all_uploaded, skip_attempted: false,
   })
 }

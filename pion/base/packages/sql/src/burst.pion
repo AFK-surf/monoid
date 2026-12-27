@@ -313,6 +313,7 @@ pub fn Burst::in_soon_tx[T](
           self.db.stop_soon_timer()
           self.db.soon_open = false
           self.db.soon_before_commit.clear()
+          self.db.soon_flush_checks.clear()
           self.db.savepoint_owners.clear()
           self.db.savepoint_depth = 0
           self.db.savepoint_undo.clear()

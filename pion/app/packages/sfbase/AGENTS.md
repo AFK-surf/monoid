@@ -76,3 +76,12 @@
   once, the core asking the station before it shows any of it, and never waits for another of its lists to be told. A
   write is asked for only on its answer in this run (`is_confirmed_known`), and one that cannot go says why as it is
   pressed (`station_wait_said`), never nothing.
+- One window acts on another by its id, never on the window that happens to be on top. What it asks of another (to
+  close, to give up its page or a tab, to go on to another workspace, to open something) waits while a dialog is open or a
+  picture is being marked there (`window_asks_first`): that window to the front, nothing else done, made or kept for
+  later, as what is written or drawn there would go. A notice is tapped in none of the app's windows: the one it opens in
+  is asked first whichever is in place (`by`), its chat in a window of its own then. A web service's page with notes on
+  it, not put in its chat yet, goes to another page from its own window alone (`service_opens_at`). What is over the
+  pages is put down in the window that shows the result alone (`shell_window_opens`). What is newly opened goes beside a
+  chat only where that chat asks it (`chat_asked_here`); taken back with the new 远程 off, a screen or a terminal goes
+  beside the chat on top.

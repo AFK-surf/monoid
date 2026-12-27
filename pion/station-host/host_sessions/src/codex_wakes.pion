@@ -1,0 +1,75 @@
+// The app-server and all its turns share the runner's poller on the account thread.
+// A child process keeps its pipe reads. The timeout still covers deadlines and an unavailable wake.
+import "host_runtime"
+import "net"
+
+struct CodexPoll {
+  w : World
+  link : RunnerSocket
+  watch : CodexLink
+}
+
+// Disarm every surviving turn on every exit, before handover closes inboxes or renewal replaces the poller.
+fn CodexPoll::run(self : CodexPoll, io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, renewals~ : RenewalStop = STATION_RENEWALS) -> Result[Unit, String] {
+  let result = codex_actor_loop_on(io, account, state, first, run, on_log~, renewals~, poll=Some(self))
+  for key in state.turns.keys() { state.turns[key].unlisten() }
+  result
+}
+
+fn CodexPoll::read(self : CodexPoll, ms~ : Int = RUNNER_WAIT_MS) -> Option[Result[AgentOutput, String]] {
+  let unheard = self.link.unheard
+  let got = match self.link.read_ready(self.w, ms~) {
+    Ok(None) => return None
+    Ok(Some(out)) => heard(unheard, out)
+    Err(e) => Err(e)
+  }
+  Some(self.watch.observed(self.link, got))
+}
+
+struct CodexWakes {
+  poll : CodexPoll
+  stop : Int
+  mut inbox : Bool
+}
+
+fn CodexPoll::listen(self : CodexPoll, token : host_runtime::CancelToken) -> CodexWakes {
+  let fd = host_runtime::subscribe(token)
+  let listening = fd >= 0 && self.link.reactor.add(self.w, fd, TurnStop, net::EV_READ)
+  if fd >= 0 && !listening { host_runtime::unsubscribe(self.w, token, fd) }
+  CodexWakes::{ poll: self, stop: if listening { fd } else { -1 }, inbox: false }
+}
+
+// The inbox belongs to the turn's sender. Remove it before reporting the end, when the sender can close its fd.
+fn ThreadTurn::unlisten(self : ThreadTurn) -> Unit {
+  let wakes = match self.wait.wakes { Some(w) => w; None => return }
+  self.wait.wakes = None
+  let p = wakes.poll
+  if wakes.inbox { p.link.reactor.remove(p.w, self.request.input.inbox.fd) }
+  if wakes.stop >= 0 {
+    p.link.reactor.remove(p.w, wakes.stop)
+    host_runtime::unsubscribe(p.w, self.request.stop, wakes.stop)
+  }
+}
+
+// Both sources stay readable until handled. A turn can be stopped before its ids arrive, but an early steer
+// must wait for them. Take at most one per turn, then give the runner its read even when more are queued.
+fn ThreadTurn::next_steer(self : ThreadTurn, poll : Option[CodexPoll], stopping : Bool, gave_up : Bool) -> Option[String] {
+  if stopping { self.unlisten(); return None }
+  let box = self.request.input.inbox
+  let ready = !gave_up && self.thread_id != "" && self.turn_id != ""
+  let got = if ready { box.try_recv() } else { Ok(None) }
+  if let Some(p) = poll {
+    // A send or stop after the checks above is visible even if it raced registration.
+    if self.wait.wakes.is_none() { self.wait.wakes = Some(p.listen(self.request.stop)) }
+    if let Some(wakes) = self.wait.wakes {
+      let listen = ready && !(got is Ok(None))
+      if listen && !wakes.inbox {
+        wakes.inbox = p.link.reactor.add(p.w, box.fd, TurnSteer, net::EV_READ)
+      } else if !listen && wakes.inbox {
+        p.link.reactor.remove(p.w, box.fd)
+        wakes.inbox = false
+      }
+    }
+  }
+  got.unwrap_or(None)
+}

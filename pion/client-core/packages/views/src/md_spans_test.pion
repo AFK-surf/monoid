@@ -82,3 +82,58 @@ test "md spans use the matched unit count for text and code at the right boundar
     if a != 1 || z != end { panic("run width") }
   }
 }
+
+fn collect_md_mailto_links(node : base_codec::Json, out : Array[String]) -> Unit {
+  match node {
+    base_codec::Json::Arr(items) => {
+      if items.length() >= 3 {
+        if let base_codec::Json::Str("a") = items[0] {
+          if let Some(base_codec::Json::Str(href)) = base_codec::json_get(items[2], "href") {
+            match words::member_email_of_link(href) {
+              Some(email) => out.push(email)
+              None => ()
+            }
+          }
+        }
+      }
+      for child in items {
+        collect_md_mailto_links(child, out)
+      }
+    }
+    _ => ()
+  }
+}
+
+test "rendered Markdown mailto mentions agree with words mention scanner across CRLF and lone CR fences" {
+  let cases : Array[(String, Array[String])] = [
+    ("```ts\r\n[@Fence](mailto:fence@example.com)\r\n```\r\n[@After](mailto:after@example.com)", ["after@example.com"]),
+    ("```\r\n```\rnot-close\r\n[@Inside](mailto:in@example.com)\r\n```\r\n[@After](mailto:after@example.com)", ["in@example.com"]),
+    ("```\r\n```not-close\r\n[@Inside](mailto:in@example.com)\r\n```\r\n[@After](mailto:after@example.com)", ["after@example.com"]),
+    ("```ts\r[@Fence](mailto:fence@example.com)\r```\r[@AfterCr](mailto:cr@example.com)", ["cr@example.com"]),
+    ("~~~\r\n[@Tilde](mailto:tilde@example.com)\r\n~~~  \r\n[@AfterTilde](mailto:at@example.com)", ["at@example.com"]),
+  ]
+  for c in cases {
+    let ast = parse_md_ast(c.0)
+    let md_emails : Array[String] = []
+    collect_md_mailto_links(ast, md_emails)
+    let parsed = words::parse_mentions(c.0)
+    let word_emails : Array[String] = []
+    for sp in parsed.mentions {
+      match words::member_email_of_link(sp.link) {
+        Some(email) => word_emails.push(email)
+        None => ()
+      }
+    }
+    if md_emails.length() != c.1.length() {
+      panic("parse_md_ast mailto count mismatch for " + c.0 + ": got " + md_emails.length().to_string())
+    }
+    if word_emails.length() != md_emails.length() {
+      panic("words::parse_mentions disagreed with parse_md_ast for " + c.0 + ": words=" + word_emails.length().to_string() + " md=" + md_emails.length().to_string())
+    }
+    for i in 0..<md_emails.length() {
+      if md_emails[i] != c.1[i] || word_emails[i] != md_emails[i] {
+        panic("mention mismatch at " + i.to_string() + " for " + c.0 + ": md=" + md_emails[i] + " words=" + word_emails[i] + " want=" + c.1[i])
+      }
+    }
+  }
+}

@@ -394,7 +394,7 @@ fn PoolChrome::refresh(self : PoolChrome) -> Unit {
 /// `account`: an account's own Chrome's (chrome_account.pion): its one passkeys map, and where to say this stopped.
 fn run_pool_chrome(w : World, ws : String, ask : LoginPageAsk, browser : PoolBrowserHandle, ready : Channel[Result[String,String]], account~ : Option[(Mutex[Map[String,String]],Channel[Bool])] = None) -> Unit {
   run_pool_chrome_in(w,ws,ask,browser,ready,account)
-  if let Some((_,done)) = account { let _ = done.send(true) }
+  if let Some((_,done)) = account { done.close() }
 }
 
 fn run_pool_chrome_in(w : World, ws : String, ask : LoginPageAsk, browser : PoolBrowserHandle, ready : Channel[Result[String,String]], account : Option[(Mutex[Map[String,String]],Channel[Bool])]) -> Unit {

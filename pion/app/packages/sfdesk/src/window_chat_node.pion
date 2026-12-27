@@ -64,6 +64,7 @@ pub fn chat_window_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // (the chat's column, its bar over it, then the window's own panel: beside it in a wide window, over it from its
   // end in a narrow one, window_side.pion)
   p.row(.Is(true)) |> ignore
+  let side = window_side_made(p, r, wid)
   p.box(fn(chat_col) {
     chat_col.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).min_height(.Is(Some(0.0))) |> ignore
     chat_col.box(fn(col) {
@@ -73,7 +74,7 @@ pub fn chat_window_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRe
           at.width_share(.Is(1.0), loc="src/sfdesk/window_chat_node.pion@stillfail") |> ignore
           sfpages::chat_composer_node(at, own, r, shows=shows, tips=tips, apart=fn() { false }, over_it=fn(o) {
             // (none in a window too short for it beside what is read: which station and agents, 对话信息 in "…" says)
-            o.show(fn() { !sfbase::chat_window_short(o) }, at_once=true, fn(b) { wide_composer_bar_node(b, own, r, tips, fn() { 0 }) }) |> ignore
+            o.show(fn() { !sfbase::chat_window_short(o) }, at_once=true, fn(b) { wide_composer_bar_node(b, own, r, tips, fn() { 0 }, front=fn() { side.get().1 }) }) |> ignore
           }, over_tall=fn() { if sfbase::chat_window_short(at) { 0.0 } else { 36.0 } })
         }, loc="src/sfdesk/window_chat_node.pion@stillfail")
       }, shows)
@@ -86,7 +87,7 @@ pub fn chat_window_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRe
     |> ignore
   })
   |> ignore
-  window_side_node(p, own, r, wid, tips)
+  window_side_node(p, own, r, side, tips)
   // (its title the chat's, as it is named anew)
   p.reacts(fn() {
     match sfbase::chat_view_now(own, r) {
