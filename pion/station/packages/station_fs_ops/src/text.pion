@@ -36,6 +36,8 @@ struct TextReader {
   mut too_long : Bool
   /// A read, decompression, or premature plain-file truncation failed (`text_next` still ends cleanly with `Ok(None)`).
   mut failed : Bool
+  /// Whether any decoded part replaced ill-formed UTF-8 bytes with U+FFFD.
+  mut had_invalid_utf8 : Bool
   /// The most it holds (`TEXT_MOST`).
   most : Int
   /// Remaining `.zst` bytes hinted by initial `file_metadata` (0 when unknown or exhausted).
@@ -61,11 +63,13 @@ enum TextStep {
 /// lock. Whoever leaves it last once removed (the one letting it go, or the last reader) closes it, once.
 /// `clean_eof_kind` mirrors whether the last `text_next` ended cleanly at EOF without locking `io` under `TEXTS`:
 /// 0 = not clean EOF / unknown, 1 = clean plain EOF, 2 = clean `.zst` EOF.
+/// `had_invalid_utf8` mirrors whether any decoded part replaced ill-formed UTF-8 bytes with U+FFFD (0/1).
 struct TextSlot {
   io : Mutex[TextReader]
   mut users : Int
   mut removed : Bool
   clean_eof_kind : AtomicInt
+  had_invalid_utf8 : AtomicInt
 }
 
 let TEXTS : Mutex[Map[Int64, TextSlot]] = Mutex::new(Map::new())
@@ -229,7 +233,10 @@ fn TextReader::find_nl(self : TextReader, from : Int, to : Int) -> Int {
 }
 
 fn TextReader::take(self : TextReader, n : Int) -> String {
-  let s = lossy_range(self.buf, self.start, self.start + n)
+  let (s, bad) = lossy_range_checked(self.buf, self.start, self.start + n)
+  if bad {
+    self.had_invalid_utf8 = true
+  }
   self.start = self.start + n
   if self.start == self.end {
     self.start = 0
@@ -310,9 +317,16 @@ fn TextReader::step(self : TextReader, w : World) -> TextStep {
   TextStep::Part(Some(self.take(end)))
 }
 
-/// The next part (none at the end), or why there is none: a line longer than the reader may hold. `clean_eof_kind` is
-/// set as `TextSlot` says. The reader's lock is held for the whole part, and nothing of the reader is given to `z`.
-fn next_part(w : World, z : Codec, io : Mutex[TextReader], clean_eof_kind : AtomicInt) -> Result[Option[String], String] {
+/// The next part (none at the end), or why there is none: a line longer than the reader may hold. `clean_eof_kind` and
+/// `had_invalid_utf8` are set as `TextSlot` says. The reader's lock is held for the whole part, and nothing of the reader
+/// is given to `z`.
+fn next_part(
+  w : World,
+  z : Codec,
+  io : Mutex[TextReader],
+  clean_eof_kind : AtomicInt,
+  had_invalid_utf8 : AtomicInt,
+) -> Result[Option[String], String] {
   io.with_lock(fn(r : TextReader) -> Result[Option[String], String] {
     if r.closed {
       clean_eof_kind.store(0)
@@ -343,6 +357,9 @@ fn next_part(w : World, z : Codec, io : Mutex[TextReader], clean_eof_kind : Atom
       0
     }
     clean_eof_kind.store(kind)
+    if r.had_invalid_utf8 {
+      had_invalid_utf8.store(1)
+    }
     if r.too_long {
       return Err("a line of more than " + r.most.to_string() + " bytes")
     }
@@ -363,6 +380,7 @@ fn new_reader(move f : fs::File, left : Int64, zid : Int64, lines : Bool) -> Tex
     more: false,
     too_long: false,
     failed: false,
+    had_invalid_utf8: false,
     most: TEXT_MOST_NOW.load(),
     zst_hint: 0L,
     zst_probe: 4096,
@@ -480,7 +498,7 @@ pub fn text_open(w : World, z : Codec, path : String, lines : Bool) -> Result[Op
     if !(z.alive)() {
       return false
     }
-    m.set(id, TextSlot::{ io, users: 0, removed: false, clean_eof_kind: AtomicInt::new(0) })
+    m.set(id, TextSlot::{ io, users: 0, removed: false, clean_eof_kind: AtomicInt::new(0), had_invalid_utf8: AtomicInt::new(0) })
     true
   })
   if !kept {
@@ -542,24 +560,36 @@ pub fn text_clean_eof_kind(id : Int64) -> Option[Bool] {
   })
 }
 
+/// In-process read-only check of whether reader `id` ever replaced ill-formed UTF-8 bytes with U+FFFD.
+/// Returns `Some(true)` if replacement happened, `Some(false)` if decoded bytes were valid UTF-8 so far,
+/// or `None` if the reader is missing or removed. Reads only the atomic snapshot under `TEXTS`.
+pub fn text_had_invalid_utf8(id : Int64) -> Option[Bool] {
+  TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[Bool] {
+    match m.get(id) {
+      Some(slot) if !slot.removed => Some(slot.had_invalid_utf8.load() != 0)
+      _ => None
+    }
+  })
+}
+
 /// The next part of reader `id`, `Ok(None)` at the end; refused for a line longer than a reader holds.
 pub fn text_next(w : World, z : Codec, id : Int64) -> Result[Option[String], String] {
-  let slot_opt = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[(Mutex[TextReader], AtomicInt)] {
+  let slot_opt = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[(Mutex[TextReader], AtomicInt, AtomicInt)] {
     match m.get(id) {
       Some(slot) => if slot.removed {
         None
       } else {
         slot.users = slot.users + 1
-        Some((slot.io, slot.clean_eof_kind))
+        Some((slot.io, slot.clean_eof_kind, slot.had_invalid_utf8))
       }
       None => None
     }
   })
-  let (reader, clean_eof_kind) = match slot_opt {
-    Some(pair) => pair
+  let (reader, clean_eof_kind, had_invalid_utf8) = match slot_opt {
+    Some(triple) => triple
     None => return Err("no reader " + id.to_string())
   }
-  let part = next_part(w, z, reader, clean_eof_kind)
+  let part = next_part(w, z, reader, clean_eof_kind, had_invalid_utf8)
   let last = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Bool {
     match m.get(id) {
       Some(slot) => {

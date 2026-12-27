@@ -1,14 +1,14 @@
 // The block filters kept on disk, one file a transcript: `<data>/search-index/history-filter-v2/<hash of its path>.hbf`,
 // and what is held of them in memory: every file's header metadata, and the blocks / chunk tables read last.
 //
-// Format v2 layout (8-byte aligned throughout, salted IEEE CRC-32):
+// Format v3 layout (8-byte aligned throughout, salted IEEE CRC-32; adds `CHUNK_FLAG_U_HTML_PUNCT` and exact-UTF-8 proof):
 // - Header (144 fixed bytes + aligned path + runtime + 8-byte `salt = block_crc(0, 0, header, head_len - 8)`).
 // - Bit-sliced 4-gram matrix (`blocks` x `(block_len + 8)` bytes, CRC salt `(salt, b)`).
 // - On-demand chunk table (`chunks * 24` bytes + deduplicated ReadState pool + align pad + 8-byte CRC `(salt, blocks + 1)`).
 //   LRU matrix blocks use key `id * 4097L + block`; chunk table uses reserved slot `id * 4097L + 4096L`.
 //
 // Never a wrong answer:
-// - Old `format = 1` files fail header validation as `Wrong` -> `Useless` and are deleted on load.
+// - Old `format = 1` / `format = 2` files fail header validation as `Wrong` -> `Useless` and are deleted on load.
 // - A stamp other than the transcript's now is no filter (`Changed`).
 // - A file that cannot be read, or a block / chunk table that is short or fails its CRC, is no filter (`Missing`).
 // - A block not read for want of time or past `BLOCK_FILTER_MOST_READS` says "may be there".
@@ -51,7 +51,7 @@ let BLOCK_FILTER_TMP : String = ".tmp"
 
 let BLOCK_FILTER_MAGIC : Int64 = 0x3246424853494C46L
 
-let BLOCK_FILTER_FORMAT : Int64 = 2L
+let BLOCK_FILTER_FORMAT : Int64 = 3L
 
 let BLOCK_FILTER_CRC_BYTES : Int = 8
 

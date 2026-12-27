@@ -366,6 +366,7 @@ struct TranscriptReads {
   opened_stamp : (Int64) -> Option[HistFileStamp]
   next : (Int64) -> Result[Option[String], String]
   clean_eof_kind : (Int64) -> Option[Bool]
+  had_invalid_utf8 : (Int64) -> Option[Bool]
   close : (Int64) -> Unit
   wall_ms : () -> Int64
 }
@@ -388,6 +389,7 @@ fn TranscriptReads::local(wall_override : Option[() -> Int64]) -> TranscriptRead
     },
     opened_stamp: opened_transcript_stamp,
     clean_eof_kind: host_shim::text_clean_eof_kind_local,
+    had_invalid_utf8: host_shim::text_had_invalid_utf8_local,
     close: fn(id : Int64) -> Unit {
       let _ = host_shim::text_close_local(id)
     },
@@ -507,6 +509,7 @@ fn make_filter_of_its_kind(
   let mut held_bytes = 0L
   let mut ended = false
   let mut same_file = false
+  let mut exact_valid_utf8 = false
   let mut no_room = false
   while true {
     match (io.next)(id) {
@@ -533,6 +536,7 @@ fn make_filter_of_its_kind(
       Ok(None) => {
         ended = (io.clean_eof_kind)(id) == Some(st.is_zst)
         same_file = hist_opened_is((io.opened_stamp)(id), st)
+        exact_valid_utf8 = !st.is_zst && (io.had_invalid_utf8)(id) == Some(false)
         break
       }
       Err(_) => break
@@ -566,7 +570,7 @@ fn make_filter_of_its_kind(
   }
   match block {
     Some(b) => {
-      let built = b.finalize(st.is_zst, st.size)
+      let built = b.finalize(st.is_zst, st.size, exact_valid_utf8~)
       let file_bytes = block_filter_file_bytes(path, runtime, built.bits.length(), built.chunk_table.length()).to_int64()
       if !block_filters_make_room(file_bytes, free, (io.wall_ms)(), replacing=replacing) {
         return HistoryFilterOutcome::NoRoom

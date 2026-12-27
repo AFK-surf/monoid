@@ -50,6 +50,9 @@ struct MentionsState {
   mut packed_bytes : Int64
   /// Set once Level 2 direct collection falls back on this session so subsequent paths skip retrying it.
   mut direct_collect_failed : Bool
+  /// Set once Entry 1 defers to Pass-1 on this session so subsequent paths skip re-evaluating Entry 1
+  /// while keeping `direct_collect_failed == false` for Entry 2 after Pass-1 matches.
+  mut entry1_deferred : Bool
 }
 
 enum HistPhase {
@@ -94,6 +97,12 @@ pub struct HistStats {
   pub collect_bytes : Int64
   pub collect_fast_lines : Int
   pub collect_fallback_lines : Int
+  pub dc_handled : Int
+  pub dc_defer : Int
+  pub dc_fallback_zst : Int
+  pub dc_fallback_hdr : Int
+  pub dc_fallback_other : Int
+  pub dc_no_grams : Int
 }
 
 fn add_elapsed_us(cur : Int64, t0 : Int64, t1 : Int64) -> Int64 {
@@ -143,6 +152,12 @@ pub struct HistoriesStepper {
   mut fast_counted_lines : Int
   mut collect_bytes : Int64
   mut collect_fallback_lines : Int
+  mut dc_handled : Int
+  mut dc_defer : Int
+  mut dc_fallback_zst : Int
+  mut dc_fallback_hdr : Int
+  mut dc_fallback_other : Int
+  mut dc_no_grams : Int
 }
 
 pub fn HistoriesStepper::new(
@@ -198,6 +213,12 @@ pub fn HistoriesStepper::new(
     fast_counted_lines: 0,
     collect_bytes: 0L,
     collect_fallback_lines: 0,
+    dc_handled: 0,
+    dc_defer: 0,
+    dc_fallback_zst: 0,
+    dc_fallback_hdr: 0,
+    dc_fallback_other: 0,
+    dc_no_grams: 0,
   }
 }
 
@@ -228,6 +249,12 @@ pub fn HistoriesStepper::stats(self : HistoriesStepper) -> HistStats {
     collect_bytes: self.collect_bytes,
     collect_fast_lines: self.fast_counted_lines,
     collect_fallback_lines: self.collect_fallback_lines,
+    dc_handled: self.dc_handled,
+    dc_defer: self.dc_defer,
+    dc_fallback_zst: self.dc_fallback_zst,
+    dc_fallback_hdr: self.dc_fallback_hdr,
+    dc_fallback_other: self.dc_fallback_other,
+    dc_no_grams: self.dc_no_grams,
   }
 }
 
@@ -742,6 +769,7 @@ fn HistoriesStepper::step_files_with(
     prefilter_skips: 0,
     packed_bytes: -1L,
     direct_collect_failed: false,
+    entry1_deferred: false,
   }
   self.step_mentions_with(driver, sess_idx, ms, is_cancelled)
 }
@@ -870,19 +898,23 @@ fn HistoriesStepper::step_mentions_with(
         Some(p) => p.h.length() > 0
         None => false
       }
-      if !ms.direct_collect_failed && filter_from_block && (filter_ans is FilterAnswer::Maybe) && plan_has_grams {
-        match self.try_direct_reverse_collect_with(driver, ms.key, ms.session, ms.paths, ms.path_idx, block_plan, block_res, is_cancelled) {
-          DirectCollectOutcome::Handled(Some(res)) => return res
-          DirectCollectOutcome::Handled(None) => {
-            if self.found.length() >= self.want {
-              return self.finish_group_with(driver, self.found.length() > self.offset + self.limit, 0)
+      if !ms.direct_collect_failed && !ms.entry1_deferred && filter_from_block && (filter_ans is FilterAnswer::Maybe) {
+        if plan_has_grams {
+          match self.try_direct_reverse_collect_with(driver, ms.key, ms.session, ms.paths, ms.path_idx, block_plan, block_res, is_cancelled) {
+            DirectCollectOutcome::Handled(Some(res)) => return res
+            DirectCollectOutcome::Handled(None) => {
+              if self.found.length() >= self.want {
+                return self.finish_group_with(driver, self.found.length() > self.offset + self.limit, 0)
+              }
+              self.phase = HistPhase::SessionLoop(sess_idx + 1)
+              return self.step_with(driver, is_cancelled)
             }
-            self.phase = HistPhase::SessionLoop(sess_idx + 1)
-            return self.step_with(driver, is_cancelled)
+            DirectCollectOutcome::Fallback => ms.direct_collect_failed = true
+            // Keep `direct_collect_failed` false so Entry 2 can still early-stop if Pass-1 matches.
+            DirectCollectOutcome::DeferToPass1 => ms.entry1_deferred = true
           }
-          DirectCollectOutcome::Fallback => ms.direct_collect_failed = true
-          // Keep `direct_collect_failed` false so Entry 2 can still early-stop if Pass-1 matches.
-          DirectCollectOutcome::DeferToPass1 => ()
+        } else {
+          self.dc_no_grams = self.dc_no_grams + 1
         }
       }
       // Open file for chunked reading (`lines: false`)

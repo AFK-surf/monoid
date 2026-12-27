@@ -1,4 +1,4 @@
-// Bit-sliced chunked 4-gram filter for transcripts of 1 MiB of text and more (`BLOCK_FILTER_FORMAT = 2`):
+// Bit-sliced chunked 4-gram filter for transcripts of 1 MiB of text and more (`BLOCK_FILTER_FORMAT = 3`):
 // each 1 KiB block holds `S = block_len / W` bit-slices of width `W` bytes (up to `C <= 256` line-aligned
 // chunks per file), so one 1 KiB block read tests a 4-gram across every chunk of the transcript at once.
 //
@@ -7,7 +7,7 @@
 //   (no query word contains `\n` and JSON escapes `\n` as `\\n`). Forms containing `\n` are left unsaid.
 // - Chunks are split strictly on `\n` boundaries; oversized single lines occupy their own chunk; lines
 //   past chunk 255 merge into chunk 255.
-// - Per-chunk 6-bit escape/folding flags mirror `history_collect_fast.pion` 1:1 so multi-word chunk
+// - Per-chunk 7-bit escape/folding flags mirror `history_collect_fast.pion` 1:1 so multi-word chunk
 //   intersections and reverse chunk collection never prune a chunk that could match via escaping/folding.
 // - A block or chunk table not read says nothing (fail-open to all-1s mask).
 
@@ -49,6 +49,8 @@ let CHUNK_FLAG_SLASH_ESC : Int = 8
 let CHUNK_FLAG_EDGE_US : Int = 16
 
 let CHUNK_FLAG_INVALID_UTF8 : Int = 32
+
+let CHUNK_FLAG_U_HTML_PUNCT : Int = 64
 
 let BLOCK_FILTER_MAX_ENTRY_IDX : Int64 = 2147483647L
 
@@ -240,7 +242,7 @@ fn str_range_starts_ascii(s : String, pos : Int, end : Int, lit : String) -> Boo
   true
 }
 
-/// Scans one line `[start, end)` (without trailing `\n`) for the exact 6-bit completeness guard flags
+/// Scans one line `[start, end)` (without trailing `\n`) for the exact 7-bit completeness guard flags
 /// plus `codex` `custom_tool_call`/`exec` script records (whose JS unescaping and numeric normalization
 /// require conservative `CHUNK_FLAG_U_ASCII` fallback).
 fn scan_chunk_flags(runtime : String, s : String, start : Int, end : Int) -> Int {
@@ -268,26 +270,26 @@ fn scan_chunk_flags(runtime : String, s : String, start : Int, end : Int) -> Int
         flags = flags | CHUNK_FLAG_SLASH_ESC
         i = i + 1
       } else if e == 0x75 {
-        if bs_count >= 2 {
-          flags = flags | CHUNK_FLAG_U_ASCII
-          i = i + 1
-        } else {
-          let cp = hex4_val(s, i + 1, end)
-          if cp < 0 {
+        let cp = hex4_val(s, i + 1, end)
+        if cp < 0 {
+          if bs_count == 1 {
             flags = flags | CHUNK_FLAG_U_ASCII
-            i = i + 1
-          } else if cp <= 0x20 || cp == 0x7F {
-            if cp == 0x08 || cp == 0x09 || cp == 0x0A || cp == 0x0C || cp == 0x0D {
-              flags = flags | CHUNK_FLAG_U_ASCII
-            }
-            i = i + 5
-          } else if cp < 0x80 {
-            flags = flags | CHUNK_FLAG_U_ASCII
-            i = i + 5
-          } else {
-            flags = flags | CHUNK_FLAG_U_NON_ASCII
-            i = i + 5
           }
+          i = i + 1
+        } else if cp <= 0x20 || cp == 0x7F {
+          if cp == 0x08 || cp == 0x09 || cp == 0x0A || cp == 0x0C || cp == 0x0D {
+            flags = flags | CHUNK_FLAG_U_ASCII
+          }
+          i = i + 5
+        } else if cp == 0x3C || cp == 0x3E || cp == 0x26 {
+          flags = flags | CHUNK_FLAG_U_HTML_PUNCT
+          i = i + 5
+        } else if cp < 0x80 {
+          flags = flags | CHUNK_FLAG_U_ASCII
+          i = i + 5
+        } else {
+          flags = flags | CHUNK_FLAG_U_NON_ASCII
+          i = i + 5
         }
       } else {
         // Consume the escaped byte only for an odd backslash run followed by ASCII;
@@ -347,6 +349,9 @@ fn chunk_flag_conflicts(chunk_flags : Int, word_flags : Int) -> Bool {
   if (chunk_flags & CHUNK_FLAG_EDGE_US) != 0 && (word_flags & 4) != 0 {
     return true
   }
+  if (chunk_flags & CHUNK_FLAG_U_HTML_PUNCT) != 0 && (word_flags & 32) != 0 {
+    return true
+  }
   false
 }
 
@@ -367,6 +372,8 @@ fn word_prefilter_flags_of_bytes(form : ImmBytes) -> Int {
       flags = flags | 8
     } else if c == 0x2F {
       flags = flags | 16
+    } else if c == 0x3C || c == 0x3E || c == 0x26 {
+      flags = flags | 32
     }
   }
   flags
@@ -939,7 +946,12 @@ fn block_filter_fold_v2(bits : Bytes, w : Int, chunks : Int) -> Bytes {
   out
 }
 
-fn BlockFilterBuilder::finalize(self : BlockFilterBuilder, is_zst : Bool, disk_size : Int64) -> BlockFilterBuilt {
+fn BlockFilterBuilder::finalize(
+  self : BlockFilterBuilder,
+  is_zst : Bool,
+  disk_size : Int64,
+  exact_valid_utf8~ : Bool = false,
+) -> BlockFilterBuilt {
   if self.has_pending {
     // Pass-2 (`lines=true`) and `TailRun::take` omit an unterminated trailing line: index its 4-grams and flags
     // for Pass-1 compatibility, do not count it into `entry_idx`, and clear `PLAIN_EXACT_UTF8` to bypass Level 2.
@@ -972,7 +984,17 @@ fn BlockFilterBuilder::finalize(self : BlockFilterBuilder, is_zst : Bool, disk_s
   let folded = block_filter_fold_v2(self.bits, w, chunks)
   let block_len = if folded.length() < BLOCK_FILTER_BLOCK { folded.length() } else { BLOCK_FILTER_BLOCK }
   let has_entries = !is_zst && self.track_entries && !self.has_parse_error
-  let plain_exact_utf8 = !is_zst && !self.saw_fffd && !self.has_unterminated_tail && self.fed == disk_size
+  let proven_valid_utf8 = !is_zst && exact_valid_utf8
+  if proven_valid_utf8 {
+    let keep_mask = 0xFF ^ CHUNK_FLAG_INVALID_UTF8
+    for c in 0..<chunks {
+      let cm = self.chunk_metas[c]
+      if (cm.flags & CHUNK_FLAG_INVALID_UTF8) != 0 {
+        self.chunk_metas[c] = ChunkMeta::{ ..cm, flags: cm.flags & keep_mask }
+      }
+    }
+  }
+  let plain_exact_utf8 = !is_zst && (proven_valid_utf8 || !self.saw_fffd) && !self.has_unterminated_tail && self.fed == disk_size
   let header_flags = (if has_entries { BLOCK_FILTER_HDR_HAS_ENTRIES } else { 0L }) |
   (if self.has_parse_error { BLOCK_FILTER_HDR_HAS_PARSE_ERROR } else { 0L }) |
   (if plain_exact_utf8 { BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8 } else { 0L })

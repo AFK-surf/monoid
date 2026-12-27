@@ -1,6 +1,6 @@
-// Level 2 plain `.jsonl` direct reverse chunk collection over format-v2 `.hbf` indexes:
+// Level 2 plain `.jsonl` direct reverse chunk collection over format-v3 `.hbf` indexes:
 // skips Pass-1 and full Pass-2 linear scanning when every transcript path of a session has a
-// validated, exact-UTF-8, error-free v2 header matching the open file's live metadata.
+// validated, exact-UTF-8, error-free v3 header matching the open file's live metadata.
 
 import "base_codec"
 import "fs"
@@ -202,20 +202,36 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
   is_cancelled : Bool,
   already_counted~ : Bool = false,
 ) -> DirectCollectOutcome {
+  let note_fb_zst = fn() -> DirectCollectOutcome {
+    if !already_counted { self.dc_fallback_zst = self.dc_fallback_zst + 1 }
+    DirectCollectOutcome::Fallback
+  }
+  let note_fb_hdr = fn() -> DirectCollectOutcome {
+    if !already_counted { self.dc_fallback_hdr = self.dc_fallback_hdr + 1 }
+    DirectCollectOutcome::Fallback
+  }
+  let note_fb_other = fn() -> DirectCollectOutcome {
+    if !already_counted { self.dc_fallback_other = self.dc_fallback_other + 1 }
+    DirectCollectOutcome::Fallback
+  }
+  let note_handled = fn(res : Option[HistStepResult]) -> DirectCollectOutcome {
+    if !already_counted { self.dc_handled = self.dc_handled + 1 }
+    DirectCollectOutcome::Handled(res)
+  }
   if !driver.standard_parse_line || paths.length() == 0 || paths.length() > 16 || from_path_idx < 0 || from_path_idx >= paths.length() {
-    return DirectCollectOutcome::Fallback
+    return note_fb_other()
   }
   let room = self.want - self.found.length()
   if room <= 0 {
-    return DirectCollectOutcome::Fallback
+    return note_fb_other()
   }
   let (stat_fn, wall_fn) = match (driver.text_stat, driver.wall_ms) {
     (Some(s), Some(wf)) => (s, wf)
-    _ => return DirectCollectOutcome::Fallback
+    _ => return note_fb_other()
   }
   let w = match host_shim::world() {
     Some(w) => w
-    None => return DirectCollectOutcome::Fallback
+    None => return note_fb_other()
   }
   let saved_files = self.files
   let saved_collect_bytes = self.collect_bytes
@@ -235,7 +251,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
   for pi in 0..<paths.length() {
     let (fpath, rt) = paths[pi]
     if rt == "" {
-      return DirectCollectOutcome::Fallback
+      return note_fb_hdr()
     }
     let place_opt = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Option[BlockFilterPlace] {
       match x.meta.get(fpath) {
@@ -245,21 +261,24 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
     })
     let m = match place_opt {
       Some(m) => m
-      None => return DirectCollectOutcome::Fallback
+      None => return note_fb_hdr()
     }
-    let eligible = m.runtime == rt && !m.stamp.is_zst &&
+    if m.stamp.is_zst {
+      return note_fb_zst()
+    }
+    let eligible = m.runtime == rt &&
     (m.header_flags & BLOCK_FILTER_HDR_HAS_ENTRIES) != 0L &&
     (m.header_flags & BLOCK_FILTER_HDR_HAS_PARSE_ERROR) == 0L &&
     (m.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) != 0L
     if !eligible || !hist_stamp_is_stable(m.stamp, wall) {
-      return DirectCollectOutcome::Fallback
+      return note_fb_hdr()
     }
     match stat_fn(fpath) {
       Some(st) if st.eq(m.stamp) => ()
-      _ => return DirectCollectOutcome::Fallback
+      _ => return note_fb_other()
     }
     if running_entries > BLOCK_FILTER_MAX_ENTRY_IDX || m.total_entries > BLOCK_FILTER_MAX_ENTRY_IDX - running_entries {
-      return DirectCollectOutcome::Fallback
+      return note_fb_hdr()
     }
     base_idxs.push(running_entries.to_int())
     running_entries = running_entries + m.total_entries
@@ -273,7 +292,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
       Ok(f) => f
       Err(_) => {
         close_all_files(w, fds)
-        return DirectCollectOutcome::Fallback
+        return note_fb_other()
       }
     }
     let meta_ok = match fs::file_metadata(w, f) {
@@ -283,7 +302,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
     if !meta_ok {
       let _ = fs::close(w, f)
       close_all_files(w, fds)
-      return DirectCollectOutcome::Fallback
+      return note_fb_other()
     }
     fds.push(f)
   }
@@ -316,7 +335,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
     match ask_res.answer {
       FilterAnswer::Changed | FilterAnswer::Missing | FilterAnswer::OutOfTime => {
         close_all_files(w, fds)
-        return DirectCollectOutcome::Fallback
+        return note_fb_other()
       }
       _ => ()
     }
@@ -324,7 +343,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
       ChunkTableRead::Loaded(t) => t
       _ => {
         close_all_files(w, fds)
-        return DirectCollectOutcome::Fallback
+        return note_fb_other()
       }
     }
     let cmetas = match block_filter_parse_chunk_metas(tbl, m) {
@@ -332,7 +351,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
       None => {
         let _ = block_filter_spoiled(w, paths[pi].0, m)
         close_all_files(w, fds)
-        return DirectCollectOutcome::Fallback
+        return note_fb_other()
       }
     }
     let flags : Array[Int] = []
@@ -345,7 +364,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
       Some(lk) => lk.candidate_mask(plan, flags).1
       None => {
         close_all_files(w, fds)
-        return DirectCollectOutcome::Fallback
+        return note_fb_other()
       }
     }
     cands.push(cand)
@@ -374,6 +393,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
     if total_bytes > 0L && cand_bytes * 4L > total_bytes {
       close_all_files(w, fds)
       restore_counters()
+      self.dc_defer = self.dc_defer + 1
       return DirectCollectOutcome::DeferToPass1
     }
   }
@@ -398,7 +418,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
         None => {
           close_all_files(w, fds)
           restore_counters()
-          return DirectCollectOutcome::Fallback
+          return note_fb_other()
         }
       }
       let f = fds[pi]
@@ -409,7 +429,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
           if !self.keep_with(driver, is_cancelled) {
             close_all_files(w, fds)
             self.add_collect_net_us(driver, col_t0, other0)
-            return DirectCollectOutcome::Handled(Some(self.partial_result_with(driver, key)))
+            return note_handled(Some(self.partial_result_with(driver, key)))
           }
           let cm = cmetas[ci]
           if cm.byte_len > 0L {
@@ -424,13 +444,13 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
               Err(_) => {
                 close_all_files(w, fds)
                 restore_counters()
-                return DirectCollectOutcome::Fallback
+                return note_fb_other()
               }
             }
             if got != rlen || buf[rlen - 1] != (0x0A as Byte) {
               close_all_files(w, fds)
               restore_counters()
-              return DirectCollectOutcome::Fallback
+              return note_fb_other()
             }
             let post_ok = match fs::file_metadata(w, f) {
               Ok(meta) => file_meta_matches_stamp(meta, m.stamp)
@@ -439,7 +459,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
             if !post_ok {
               close_all_files(w, fds)
               restore_counters()
-              return DirectCollectOutcome::Fallback
+              return note_fb_other()
             }
             let state = match block_filter_parse_read_state(tbl, m.chunks, cm.rs_count, cm.rs_off) {
               Some(st) => st
@@ -447,7 +467,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
                 let _ = block_filter_spoiled(w, paths[pi].0, m)
                 close_all_files(w, fds)
                 restore_counters()
-                return DirectCollectOutcome::Fallback
+                return note_fb_other()
               }
             }
             let chunk_text = buf.take_imm().to_string()
@@ -461,12 +481,12 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
             if lr.stop_reason == 1 {
               close_all_files(w, fds)
               self.add_collect_net_us(driver, col_t0, other0)
-              return DirectCollectOutcome::Handled(Some(self.partial_result_with(driver, key)))
+              return note_handled(Some(self.partial_result_with(driver, key)))
             }
             if lr.stop_reason == 2 {
               close_all_files(w, fds)
               restore_counters()
-              return DirectCollectOutcome::Fallback
+              return note_fb_other()
             }
             let mut hi = chunk_hits.length() - 1
             while hi >= 0 && rev_hits.length() < room {
@@ -484,14 +504,14 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
     if !self.keep_with(driver, is_cancelled) {
       close_all_files(w, fds)
       self.add_collect_net_us(driver, col_t0, other0)
-      return DirectCollectOutcome::Handled(Some(self.partial_result_with(driver, key)))
+      return note_handled(Some(self.partial_result_with(driver, key)))
     }
     match self.check_visible_timed_with(driver, key) {
       Ok(_) => ()
       Err(e) => {
         close_all_files(w, fds)
         self.add_collect_net_us(driver, col_t0, other0)
-        return DirectCollectOutcome::Handled(Some(self.fail_with(driver, e)))
+        return note_handled(Some(self.fail_with(driver, e)))
       }
     }
     if rev_hits.length() >= room {
@@ -503,7 +523,7 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
   if rev_hits.length() == 0 {
     self.looked = self.looked + 1
     self.add_collect_net_us(driver, col_t0, other0)
-    return DirectCollectOutcome::Handled(None)
+    return note_handled(None)
   }
-  DirectCollectOutcome::Handled(self.finish_collected_session_with(driver, key, session, rev_hits, col_t0, other0))
+  note_handled(self.finish_collected_session_with(driver, key, session, rev_hits, col_t0, other0))
 }

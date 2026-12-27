@@ -1,6 +1,7 @@
-// End-to-end differential parity and adversarial regressions for format-v2 chunk filters using real
+// End-to-end differential parity and adversarial regressions for format-v3 chunk filters using real
 // `builders_search::timeline_of` (which links `sqlite_ffi`) inside `host_sessions`:
-// 8 runtimes, `codex exec`, all 6 chunk guard bits, multi-path sessions, unterminated tail,
+// 8 runtimes, `codex exec`, all 7 chunk guard bits, literal U+FFFD vs invalid UTF-8, HTML/ANSI/non-hex
+// escapes, format=2 retirement, entry1_deferred dedup, dc* HistStats, multi-path sessions, unterminated tail,
 // >4 MiB single line, cold-LRU zero-budget rare miss, short <4-byte words, and absent 5-digit miss.
 
 import "base_codec"
@@ -521,5 +522,225 @@ test "read_index_history_chunk parity: multi-path, unterminated tail, >4 MiB lin
   let (g_cold, hs_cold) = rhcp_search(db, dir, "totally_absent_rare_tok", 9)
   rhcp_expect(!g_cold.contains("\"kind\":\"history\""), "cold absent None")
   rhcp_expect(rip_num(hs_cold, "prefilterSkips") >= 3L, "cold LRU skipped >= 3: " + base_codec::json_stringify(hs_cold))
+  rhcp_teardown(dir, db)
+}
+
+fn rhcp_read_i64_le(b : Bytes, off : Int) -> Int64 {
+  let mut v = 0L
+  for i in 0..<8 {
+    v = v | ((b[off + i].to_int() & 0xFF).to_int64() << (i * 8))
+  }
+  v
+}
+
+fn rhcp_find_hbf_for_path(dir : String, target_path : String) -> (String, Bytes) {
+  let hbf_dir = builders_search::history_bloom_dir_for_db(dir + "/stillfail.db") + "/history-filter-v2"
+  let names = match station_sys::read_dir(hbf_dir) {
+    Some(ns) => ns
+    None => panic("missing hbf dir: " + hbf_dir)
+  }
+  for name in names {
+    if name.ends_with(".hbf") {
+      let full = hbf_dir + "/" + name
+      match station_sys::read_file_strict(full) {
+        Ok(raw) if raw.length() >= 152 => {
+          let plen = rhcp_read_i64_le(raw, 128).to_int()
+          if plen == target_path.length() && 144 + plen <= raw.length() {
+            let pbuf = Bytes::new(plen)
+            raw.blit_to(pbuf, 144, 0, plen)
+            if pbuf.to_string() == target_path {
+              return (full, raw)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  panic("hbf not found for " + target_path)
+}
+
+fn rhcp_hbf_chunk_flags(raw : Bytes) -> Array[Int] {
+  let chunks = rhcp_read_i64_le(raw, 80).to_int()
+  let tbl_off = rhcp_read_i64_le(raw, 112).to_int()
+  let out : Array[Int] = []
+  for c in 0..<chunks {
+    out.push(raw[tbl_off + c * 24 + 16].to_int() & 0xFF)
+  }
+  out
+}
+
+test "read_index_history_chunk parity: v3 literal U+FFFD vs invalid UTF-8, HTML escapes, format=2 retire, and dc* HistStats" (w : World) {
+  let (dir, db) = rhcp_setup(
+    w,
+    "parity-v3",
+    "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}",
+  )
+  let pad = rhcp_write_budget(dir, db, 100)
+  let budget_bytes = (pad + "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":\"budget_bump_line\"}}\n").length().to_int64()
+  let idx_dir = builders_search::history_bloom_dir_for_db(dir + "/stillfail.db")
+
+  // A. Valid UTF-8 file >= 1 MiB containing literal U+FFFD keeps PLAIN_EXACT_UTF8, clears INVALID_UTF8,
+  //    and goes through Entry 1 (dcHandled=1, bytes=0, collectBytes << file_size).
+  let p_fffd_ok = dir + "/prof/projects/-w-s/rs-fffd-ok.jsonl"
+  let body_fffd = rhc_repeat(rhcp_claude_line("pad_fffd \u{FFFD} row_data"), 16000) +
+  rhcp_claude_line("tail_fffd_needle \u{FFFD}") +
+  rhc_repeat(rhcp_claude_line("post_fffd \u{FFFD} row_data"), 1500)
+  rhcp_expect(body_fffd.length() > 1048576, "fffd_ok > 1 MiB")
+  rhcp_expect(station_sys::write_file_atomic(p_fffd_ok, body_fffd.to_bytes()), "write fffd_ok")
+  rhcp_seed_session(db, "s-fffd-ok", "claude", "cc", "rs-fffd-ok", 50)
+  rfl_forget()
+  let base_fffd_ok = rhcp_search(db, dir, "tail_fffd_needle", 9).0
+  rhcp_warm_v2(dir, p_fffd_ok, "claude")
+  let (hbf_fffd_path, hbf_fffd) = rhcp_find_hbf_for_path(dir, p_fffd_ok)
+  rhcp_expect(rhcp_read_i64_le(hbf_fffd, 8) == 3L, "hbf format is 3")
+  rhcp_expect((rhcp_read_i64_le(hbf_fffd, 104) & 4L) != 0L, "literal U+FFFD keeps PLAIN_EXACT_UTF8")
+  for cf in rhcp_hbf_chunk_flags(hbf_fffd) {
+    rhcp_expect((cf & 32) == 0, "literal U+FFFD clears CHUNK_FLAG_INVALID_UTF8")
+  }
+  rhcp_bump_budget(dir, pad)
+  let hs_fffd_ok = rhcp_assert_same_hit(db, dir, "tail_fffd_needle", base_fffd_ok, "literal U+FFFD")
+  rhcp_expect(
+    rip_num(hs_fffd_ok, "dcHandled") == 1L && rip_num(hs_fffd_ok, "dcDefer") == 0L && rip_num(hs_fffd_ok, "dcFallbackHdr") == 0L,
+    "literal U+FFFD dcHandled==1: " + base_codec::json_stringify(hs_fffd_ok),
+  )
+  rhcp_expect(
+    rip_num(hs_fffd_ok, "bytes") == budget_bytes && rip_num(hs_fffd_ok, "collectBytes") < body_fffd.length().to_int64() / 2L,
+    "literal U+FFFD zero Pass-1 bytes on target and pruned collectBytes: " + base_codec::json_stringify(hs_fffd_ok),
+  )
+  // With blocks warm in LRU and no budget file, Pass-1 bytes is strictly 0.
+  rhcp_expect(db.exec("DELETE FROM sessions WHERE key='s-budget';").is_ok(), "drop budget temporarily")
+  let hs_fffd_hot = rhcp_assert_same_hit(db, dir, "tail_fffd_needle", base_fffd_ok, "literal U+FFFD hot LRU")
+  rhcp_expect(
+    rip_num(hs_fffd_hot, "dcHandled") == 1L && rip_num(hs_fffd_hot, "bytes") == 0L &&
+    rip_num(hs_fffd_hot, "collectBytes") < body_fffd.length().to_int64() / 2L,
+    "literal U+FFFD hot LRU zero bytes: " + base_codec::json_stringify(hs_fffd_hot),
+  )
+  rhcp_seed_session(db, "s-budget", "claude", "cc", "rs-budget", 100)
+  // Short word (<4B) hits dcNoGrams == 1 on the valid indexed file.
+  let (_, hs_ng) = rhcp_search(db, dir, "zz", 9)
+  rhcp_expect(rip_num(hs_ng, "dcNoGrams") == 1L && rip_num(hs_ng, "dcHandled") == 0L, "dcNoGrams==1: " + base_codec::json_stringify(hs_ng))
+  rhcp_expect(db.exec("DELETE FROM sessions WHERE key='s-fffd-ok';").is_ok(), "drop fffd_ok")
+
+  // B. True invalid UTF-8 byte (0x80) clears PLAIN_EXACT_UTF8, keeps CHUNK_FLAG_INVALID_UTF8, falls back to Pass-1.
+  let p_bad = dir + "/prof/projects/-w-s/rs-bad-utf8.jsonl"
+  let body_bad_bytes = (rhc_repeat(rhcp_claude_line("pad_bad_row_data_0123456789"), 16000) + rhcp_claude_line("tail_bad_needle X_bad")).to_bytes()
+  let mut marked_bad = false
+  for i in 0..<(body_bad_bytes.length() - 5) {
+    if body_bad_bytes[i] == (0x58 as Byte) && body_bad_bytes[i + 1] == (0x5F as Byte) {
+      body_bad_bytes[i] = (0x80 as Byte)
+      marked_bad = true
+      break
+    }
+  }
+  rhcp_expect(marked_bad && body_bad_bytes.length() > 1048576, "marked invalid 0x80 byte")
+  rhcp_expect(station_sys::write_file_atomic(p_bad, body_bad_bytes), "write bad_utf8")
+  rhcp_seed_session(db, "s-bad", "claude", "cc", "rs-bad-utf8", 50)
+  rfl_forget()
+  let base_bad = rhcp_search(db, dir, "tail_bad_needle", 9).0
+  rhcp_warm_v2(dir, p_bad, "claude")
+  let (_, hbf_bad) = rhcp_find_hbf_for_path(dir, p_bad)
+  rhcp_expect(rhcp_read_i64_le(hbf_bad, 8) == 3L && (rhcp_read_i64_le(hbf_bad, 104) & 4L) == 0L, "invalid 0x80 clears PLAIN_EXACT_UTF8")
+  let mut saw_inv_flag = false
+  for cf in rhcp_hbf_chunk_flags(hbf_bad) {
+    if (cf & 32) != 0 { saw_inv_flag = true }
+  }
+  rhcp_expect(saw_inv_flag, "invalid 0x80 preserves CHUNK_FLAG_INVALID_UTF8")
+  rhcp_bump_budget(dir, pad)
+  let hs_bad = rhcp_assert_same_hit(db, dir, "tail_bad_needle", base_bad, "invalid 0x80")
+  rhcp_expect(rip_num(hs_bad, "dcHandled") == 0L && rip_num(hs_bad, "dcFallbackHdr") == 1L, "invalid 0x80 dcFallbackHdr==1: " + base_codec::json_stringify(hs_bad))
+  rhcp_expect(db.exec("DELETE FROM sessions WHERE key='s-bad';").is_ok(), "drop bad")
+
+  // C. Heavy \\u003c/\\u003e/\\u0026/\\u001b/\\u2005/\\u00zz (>50% chunks):
+  //    plain ASCII word (without i/k/</>/&) takes Entry 1 with zero defer;
+  //    co-occurrence queries with <workspace>, a>b, a&b, and \u0041/\u000a never miss.
+  let p_html = dir + "/prof/projects/-w-s/rs-html-esc.jsonl"
+  let esc_fill = rhcp_claude_line("go_json \\\\u003cdiv\\\\u003e \\\\u0026amp; \\\\u001b[31m \\\\u2005 \\\\u00zz pad_html_row")
+  let body_html = rhcp_claude_line("lit_head <workspace> a>b a&b alpha_esc") +
+  rhc_repeat(esc_fill, 9500) +
+  rhcp_claude_line("alpha_html_word pair_html \\u003cworkspace\\u003e a\\u003eb a\\u0026b") +
+  rhc_repeat(esc_fill, 1500) +
+  rhcp_claude_line("ascii_esc_line pair_html \\u0041lpha_esc \\\\u0041_dbl \\u000a")
+  rhcp_expect(body_html.length() > 1048576, "html_esc > 1 MiB")
+  rhcp_expect(station_sys::write_file_atomic(p_html, body_html.to_bytes()), "write html_esc")
+  rhcp_seed_session(db, "s-html", "claude", "cc", "rs-html-esc", 50)
+  rfl_forget()
+  let html_qs = ["alpha_html_word", "<workspace> pair_html", "a>b pair_html", "a&b pair_html", "alpha_esc pair_html"]
+  let html_bases : Array[String] = []
+  for q in html_qs { html_bases.push(rhcp_search(db, dir, q, 9).0) }
+  rhcp_warm_v2(dir, p_html, "claude")
+  let (_, hbf_html) = rhcp_find_hbf_for_path(dir, p_html)
+  let html_flags = rhcp_hbf_chunk_flags(hbf_html)
+  let mut html_punct_chunks = 0
+  let mut u_non_ascii_chunks = 0
+  let mut u_ascii_chunks = 0
+  for cf in html_flags {
+    if (cf & 64) != 0 { html_punct_chunks = html_punct_chunks + 1 }
+    if (cf & 2) != 0 { u_non_ascii_chunks = u_non_ascii_chunks + 1 }
+    if (cf & 1) != 0 { u_ascii_chunks = u_ascii_chunks + 1 }
+  }
+  rhcp_expect(html_punct_chunks * 2 > html_flags.length(), "U_HTML_PUNCT covers >50% chunks")
+  rhcp_expect(u_non_ascii_chunks * 2 > html_flags.length(), "U_NON_ASCII covers >50% chunks from \\\\u2005")
+  rhcp_expect(u_ascii_chunks >= 1 && u_ascii_chunks < html_flags.length(), "U_ASCII set only on true ASCII escape chunk")
+  rhcp_bump_budget(dir, pad)
+  let hs_hp = rhcp_assert_same_hit(db, dir, "alpha_html_word", html_bases[0], "html_esc plain word")
+  rhcp_expect(
+    rip_num(hs_hp, "dcHandled") == 1L && rip_num(hs_hp, "dcDefer") == 0L && rip_num(hs_hp, "bytes") == budget_bytes &&
+    rip_num(hs_hp, "collectBytes") < body_html.length().to_int64() / 2L,
+    "html_esc plain word Entry 1 zero defer: " + base_codec::json_stringify(hs_hp),
+  )
+  for qi in 1..<html_qs.length() {
+    let _ = rhcp_assert_same_hit(db, dir, html_qs[qi], html_bases[qi], "html_esc " + html_qs[qi])
+  }
+  rhcp_expect(db.exec("DELETE FROM sessions WHERE key='s-html';").is_ok(), "drop html")
+
+  // D. Old format=2 .hbf is smoothly retired on BlockFilterLoad and rebuilt as format=3.
+  let v2_raw = Bytes::new(200)
+  v2_raw.write_i64_le(0, 0x3246424853494C46L)
+  v2_raw.write_i64_le(8, 2L)
+  rhcp_expect(station_sys::write_file_atomic(hbf_fffd_path, v2_raw), "overwrite with format=2")
+  rfl_forget()
+  match builders_search::BlockFilterLoad::begin(idx_dir) {
+    Some(load) => {
+      while !load.step(rfl_wall()) {}
+      rhcp_expect(load.dropped >= 1, "format=2 dropped on load")
+    }
+    None => panic("expected BlockFilterLoad for format=2")
+  }
+  rhcp_expect(sql_db::file_id_of(hbf_fffd_path).is_none(), "format=2 file removed")
+  rhcp_warm_v2(dir, p_fffd_ok, "claude")
+  let (_, rebuilt) = rhcp_find_hbf_for_path(dir, p_fffd_ok)
+  rhcp_expect(rhcp_read_i64_le(rebuilt, 8) == 3L, "rebuilt hbf is format=3")
+
+  // E. Multi-path DeferToPass1 reports dcDefer == 1 (entry1_deferred prevents re-entry on path 1).
+  let p_d0 = dir + "/prof/projects/-w-s/rs-def0.jsonl"
+  let p_d1 = dir + "/prof/projects/-w-s/rs-def1.jsonl"
+  let b_def = rhc_repeat(rhcp_claude_line("ref 16339 and 26330 pad_def_row " + rhc_repeat("q", 60)), 7500)
+  rhcp_expect(station_sys::write_file_atomic(p_d0, b_def.to_bytes()), "write def0")
+  rhcp_expect(station_sys::write_file_atomic(p_d1, b_def.to_bytes()), "write def1")
+  rhcp_seed_multi(db, "s-defmp", "claude", "cc", ["rs-def0", "rs-def1"], 50)
+  rfl_forget()
+  let base_def = rhcp_search(db, dir, "16330", 9).0
+  rhcp_warm_v2(dir, p_d0, "claude")
+  rhcp_warm_v2(dir, p_d1, "claude")
+  rhcp_bump_budget(dir, pad)
+  let (got_def, hs_def) = rhcp_search(db, dir, "16330", 9)
+  rhcp_expect(!got_def.contains("\"kind\":\"history\"") && got_def == base_def, "multi-path DeferToPass1 miss parity")
+  rhcp_expect(rip_num(hs_def, "dcDefer") == 1L && rip_num(hs_def, "dcHandled") == 0L && rip_num(hs_def, "collectBytes") == 0L, "multi-path dcDefer==1: " + base_codec::json_stringify(hs_def))
+  rhcp_expect(db.exec("DELETE FROM runtime_sessions; DELETE FROM sessions WHERE key='s-defmp';").is_ok(), "drop defmp")
+
+  // F. Seekable .zst >= 1 MiB transcript reports dcFallbackZst == 1 with parity.
+  let p_zst_src = dir + "/prof/projects/-w-s/rs-zst-dc.jsonl"
+  rhcp_expect(station_sys::write_file_atomic(p_zst_src, body_fffd.to_bytes()), "write zst src")
+  rhcp_expect(rdb_pack_seekable_zst(builders_core::ShellClient::new(), p_zst_src, p_zst_src + ".zst") > 1, "pack seekable zst")
+  rhcp_expect(station_sys::unlink(p_zst_src), "unlink plain zst src")
+  rhcp_seed_session(db, "s-zst-dc", "claude", "cc", "rs-zst-dc", 50)
+  rfl_forget()
+  let base_zst = rhcp_search(db, dir, "tail_fffd_needle", 9).0
+  rhcp_warm_v2(dir, p_zst_src, "claude")
+  rhcp_bump_budget(dir, pad)
+  let hs_zst = rhcp_assert_same_hit(db, dir, "tail_fffd_needle", base_zst, "zst fallback parity")
+  rhcp_expect(rip_num(hs_zst, "dcFallbackZst") == 1L && rip_num(hs_zst, "dcFallbackHdr") == 0L && rip_num(hs_zst, "dcHandled") == 0L, "dcFallbackZst==1: " + base_codec::json_stringify(hs_zst))
+
   rhcp_teardown(dir, db)
 }

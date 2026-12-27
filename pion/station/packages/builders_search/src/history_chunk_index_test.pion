@@ -260,7 +260,15 @@ fn hc_run_search(w : World, paths : Array[(String, String)], words : Array[Strin
   (None, stepper.stats())
 }
 
-fn hc_write_v2_file(w : World, fpath : String, body : String, idx_dir : String, rt : String, wall : Int64) -> HistFileStamp {
+fn hc_write_v2_file(
+  w : World,
+  fpath : String,
+  body : String,
+  idx_dir : String,
+  rt : String,
+  wall : Int64,
+  exact_valid_utf8~ : Bool = false,
+) -> HistFileStamp {
   bf_write(w, fpath, body.to_bytes())
   let st = match hc_stat_plain(w, fpath) {
     Some(st) => st
@@ -268,8 +276,8 @@ fn hc_write_v2_file(w : World, fpath : String, body : String, idx_dir : String, 
   }
   let b = BlockFilterBuilder::new(runtime=rt, parse_line=Some(hc_mock_parse_line))
   b.feed(body, st.size)
-  let built = b.finalize(st.is_zst, st.size)
-  hc_expect(write_block_filter_v2(idx_dir, fpath, rt, st, built, wall).is_some(), "write v2 failed")
+  let built = b.finalize(st.is_zst, st.size, exact_valid_utf8~)
+  hc_expect(write_block_filter_v2(idx_dir, fpath, rt, st, built, wall).is_some(), "write v3 failed")
   st
 }
 
@@ -306,15 +314,37 @@ test "v2 fold_fits_45_pct matches reference oracle across widths and slice count
   }
 }
 
-test "v2 scan_chunk_flags and chunk_flag_conflicts cover all 6 guard bits" {
-  // Safe control \u001b must NOT trigger CHUNK_FLAG_U_ASCII.
-  let safe = "{\"msg\":\"\\u001b[32mok\\u001b[0m\"}"
-  hc_expect(scan_chunk_flags("claude", safe, 0, safe.length()) == 0, "safe \\u001b unflagged")
-  // Control escapes re-encoded as letters (\b\t\n\f\r) and printable ASCII \u0041 and \\u0041 must trigger U_ASCII.
-  for s in ["\\u0041", "\\\\u0041", "\\u0008", "\\u0009", "\\u000a", "\\u000c", "\\u000d", "\\u0021", "\\u00", "\\u00zz"] {
+test "v2 scan_chunk_flags and chunk_flag_conflicts cover all 7 guard bits" {
+  // Safe control \u001b and \\u001b must NOT trigger any flag.
+  let safe = "{\"msg\":\"\\u001b[32mok\\\\u001b[0m\"}"
+  hc_expect(scan_chunk_flags("claude", safe, 0, safe.length()) == 0, "safe \\u001b and \\\\u001b unflagged")
+  // Control escapes re-encoded as letters (\b\t\n\f\r), printable ASCII \u0041 / \\u0041, and single-backslash malformed \u must trigger U_ASCII.
+  for s in ["\\u0041", "\\\\u0041", "\\u0008", "\\u0009", "\\u000a", "\\\\u000a", "\\u000c", "\\u000d", "\\u0021", "\\u00", "\\u00zz"] {
     let f = scan_chunk_flags("claude", s, 0, s.length())
     hc_expect((f & CHUNK_FLAG_U_ASCII) != 0, "U_ASCII expected for " + s)
   }
+  // Double-backslash non-hex \u sets no flag and still inspects following special tokens.
+  for s in ["\\\\u00", "\\\\u00zz", "\\\\u00xy"] {
+    hc_expect(scan_chunk_flags("claude", s, 0, s.length()) == 0, "double-backslash non-hex unflagged: " + s)
+  }
+  hc_expect((scan_chunk_flags("cursor", "\\\\u\"mcp\"", 0, 8) & CHUNK_FLAG_EDGE_US) != 0, "double-backslash non-hex keeps scanning quote")
+  hc_expect((scan_chunk_flags("claude", "\\\\u\\/", 0, 5) & CHUNK_FLAG_SLASH_ESC) != 0, "double-backslash non-hex keeps scanning slash")
+  // HTML punctuation escapes (\u003c, \u003e, \u0026 and double-escaped) set CHUNK_FLAG_U_HTML_PUNCT alone.
+  for s in ["\\u003c", "\\u003e", "\\u0026", "\\\\u003c", "\\\\u003e", "\\\\u0026"] {
+    let f = scan_chunk_flags("claude", s, 0, s.length())
+    hc_expect(f == CHUNK_FLAG_U_HTML_PUNCT, "U_HTML_PUNCT exact for " + s)
+  }
+  let wf_lt = word_prefilter_flags_of_bytes(ImmBytes::from_string("<workspace>"))
+  let wf_gt = word_prefilter_flags_of_bytes(ImmBytes::from_string("a>b"))
+  let wf_amp = word_prefilter_flags_of_bytes(ImmBytes::from_string("a&b"))
+  let wf_plain = word_prefilter_flags_of_bytes(ImmBytes::from_string("plain_word"))
+  hc_expect(chunk_flag_conflicts(CHUNK_FLAG_U_HTML_PUNCT, wf_lt), "U_HTML_PUNCT conflicts <")
+  hc_expect(chunk_flag_conflicts(CHUNK_FLAG_U_HTML_PUNCT, wf_gt), "U_HTML_PUNCT conflicts >")
+  hc_expect(chunk_flag_conflicts(CHUNK_FLAG_U_HTML_PUNCT, wf_amp), "U_HTML_PUNCT conflicts &")
+  hc_expect(!chunk_flag_conflicts(CHUNK_FLAG_U_HTML_PUNCT, wf_plain), "U_HTML_PUNCT does not conflict plain word")
+  hc_expect(!chunk_flag_conflicts(CHUNK_FLAG_U_HTML_PUNCT, 31), "U_HTML_PUNCT ignores bits 0..4")
+  // Double-escaped non-ASCII \u2005 sets U_NON_ASCII alone.
+  hc_expect(scan_chunk_flags("claude", "\\\\u2005", 0, 7) == CHUNK_FLAG_U_NON_ASCII, "\\\\u2005 sets U_NON_ASCII")
   // Non-ASCII \u4e2d triggers U_NON_ASCII (conflicts with k=1, i=2, non-ascii=8, not plain/edge/slash).
   let f_na = scan_chunk_flags("claude", "\\u4e2d", 0, 6)
   hc_expect(f_na == CHUNK_FLAG_U_NON_ASCII, "U_NON_ASCII exact")
@@ -392,7 +422,19 @@ test "v2 chunk geometry: oversized single line, >256 chunk merge, plain_exact_ut
   let bu = BlockFilterBuilder::new(runtime="claude", parse_line=Some(hc_mock_parse_line))
   let bad_line = hc_claude_line("oops \u{FFFD} here")
   bu.feed(bad_line, 0L)
-  hc_expect((bu.finalize(false, bad_line.length().to_int64()).header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) == 0L, "FFFD clears plain_exact_utf8")
+  let built_bad = bu.finalize(false, bad_line.length().to_int64())
+  hc_expect((built_bad.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) == 0L, "FFFD clears plain_exact_utf8 without proof")
+  hc_expect((built_bad.chunk_table[16].to_int() & CHUNK_FLAG_INVALID_UTF8) != 0, "FFFD keeps INVALID_UTF8 without proof")
+  let bv = BlockFilterBuilder::new(runtime="claude", parse_line=Some(hc_mock_parse_line))
+  bv.feed(bad_line, 0L)
+  let built_valid = bv.finalize(false, bad_line.length().to_int64(), exact_valid_utf8=true)
+  hc_expect((built_valid.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) != 0L, "literal FFFD keeps plain_exact_utf8 with proof")
+  hc_expect((built_valid.chunk_table[16].to_int() & CHUNK_FLAG_INVALID_UTF8) == 0, "literal FFFD clears INVALID_UTF8 with proof")
+  let bvz = BlockFilterBuilder::new(runtime="claude", is_zst=true, parse_line=Some(hc_mock_parse_line))
+  bvz.feed(bad_line, 0L)
+  let built_vz = bvz.finalize(true, bad_line.length().to_int64(), exact_valid_utf8=true)
+  hc_expect((built_vz.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) == 0L, "zst never sets plain_exact_utf8")
+  hc_expect((built_vz.chunk_table[16].to_int() & CHUNK_FLAG_INVALID_UTF8) != 0, "zst keeps INVALID_UTF8 even with exact_valid_utf8")
   // No parse_line callback keeps HAS_ENTRIES unset so pure-Pion callers never pull in `timeline_of`.
   let bn = BlockFilterBuilder::new(runtime="claude")
   bn.feed(small, 0L)
@@ -540,19 +582,117 @@ test "v2 Level 1 escape guard, Level 2 multi-path parity, parse_error, TOCTOU, C
   hc_expect(block_filter_read_chunk_table(w, p_esc, place_esc, true) is ChunkTableRead::Spoiled, "corrupted chunk table spoiled")
   hc_expect(!block_filter_matches(p_esc, st_esc) && !bf_exists(w, file_esc), "spoiled filter removed")
 
-  // 6. BlockFilterLoad auto-deletes synthetic old format=1L .hbf file.
+  // 6. BlockFilterLoad auto-deletes synthetic old format=1L and format=2L .hbf files.
   let v1_file = block_filter_dir(dir) + "/11111111111111111111111111111111.hbf"
   let v1 = Bytes::new(200)
   v1.write_i64_le(0, BLOCK_FILTER_MAGIC)
   v1.write_i64_le(8, 1L)
   bf_write(w, v1_file, v1)
+  let v2_file = block_filter_dir(dir) + "/22222222222222222222222222222222.hbf"
+  let v2 = Bytes::new(200)
+  v2.write_i64_le(0, BLOCK_FILTER_MAGIC)
+  v2.write_i64_le(8, 2L)
+  bf_write(w, v2_file, v2)
   let (_, dropped) = bf_load(dir, Map::new())
-  hc_expect(dropped >= 1 && !bf_exists(w, v1_file), "format=1 file deleted on load")
+  hc_expect(dropped >= 2 && !bf_exists(w, v1_file) && !bf_exists(w, v2_file), "format=1 and format=2 files deleted on load")
+  hc_expect(BLOCK_FILTER_FORMAT == 3L, "current format is 3")
 
   // 7. hist_prefilter_enqueue_warm upgrades empty runtime when a concrete one arrives.
   clear_history_prefilter_warm_queue()
   hist_prefilter_enqueue_warm("/rt/upgrade.jsonl")
   hist_prefilter_enqueue_warm("/rt/upgrade.jsonl", runtime="codex")
   hc_expect(hist_prefilter_pop_warm_with_runtime() == Some(("/rt/upgrade.jsonl", "codex")), "runtime upgraded on duplicate enqueue")
+  bf_done(w, dir)
+}
+
+test "v3 literal U+FFFD, HTML punct escapes, entry1_deferred dedup, and dc* HistStats" (w : World) {
+  let dir = bf_dir(w)
+  let wall = 9000000000000L
+
+  // 1. Literal valid U+FFFD with exact_valid_utf8=true goes through Entry 1 (dcHandled == 1, bytes == 0).
+  let p_fffd = dir + "/fffd_valid.jsonl"
+  let body_fffd = hc_repeat(hc_claude_line("pad_fffd \u{FFFD} row_data"), 16000) +
+  hc_claude_line("tail_fffd_needle \u{FFFD}") +
+  hc_repeat(hc_claude_line("post_fffd \u{FFFD} row_data"), 1500)
+  hc_expect(body_fffd.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "fffd_valid > 1 MiB")
+  let _ = hc_write_v2_file(w, p_fffd, body_fffd, dir, "claude", wall, exact_valid_utf8=true)
+  let hflags_v = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Int64 {
+    match x.meta.get(p_fffd) { Some(m) => m.place.header_flags; None => -1L }
+  })
+  hc_expect((hflags_v & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) != 0L, "literal FFFD sets PLAIN_EXACT_UTF8")
+  let (got_fv, hs_fv) = hc_run_search(w, [(p_fffd, "claude")], ["tail_fffd_needle"], wall, 9, true)
+  let (ref_fv, _) = hc_run_search(w, [(p_fffd, "claude")], ["tail_fffd_needle"], wall, 9, false)
+  hc_expect(got_fv == ref_fv && got_fv.is_some(), "literal FFFD hit parity")
+  hc_expect(hs_fv.dc_handled == 1 && hs_fv.dc_defer == 0 && hs_fv.dc_fallback_hdr == 0, "literal FFFD Entry 1 handled")
+  hc_expect(hs_fv.collect_bytes < body_fffd.length().to_int64() / 2L, "literal FFFD pruned I/O")
+
+  // 2. Without exact_valid_utf8 proof (simulating true invalid UTF-8), Entry 1 falls back with dcFallbackHdr == 1.
+  let p_bad = dir + "/fffd_bad.jsonl"
+  let _ = hc_write_v2_file(w, p_bad, body_fffd, dir, "claude", wall, exact_valid_utf8=false)
+  let (got_fb, hs_fb) = hc_run_search(w, [(p_bad, "claude")], ["tail_fffd_needle"], wall, 9, true)
+  let (ref_fb, _) = hc_run_search(w, [(p_bad, "claude")], ["tail_fffd_needle"], wall, 9, false)
+  hc_expect(got_fb == ref_fb && got_fb.is_some(), "unproven FFFD hit parity")
+  hc_expect(hs_fb.dc_handled == 0 && hs_fb.dc_fallback_hdr == 1, "unproven FFFD fallback hdr")
+
+  // 3. Heavy double-escaped HTML/ANSI/non-ASCII/non-hex escapes (>50% chunks):
+  // word without i/k/</>/& takes Entry 1 with zero defer; HTML punct (<, >, &) and ASCII escapes (\u0041, \u000a) never miss.
+  let p_html = dir + "/html_esc.jsonl"
+  let esc_fill = hc_claude_line("go_json \\\\u003cdiv\\\\u003e \\\\u0026amp; \\\\u001b[31m \\\\u2005 \\\\u00zz pad_html_row")
+  let body_html = hc_claude_line("lit_head <workspace> a>b a&b alpha_esc") +
+  hc_repeat(esc_fill, 9500) +
+  hc_claude_line("alpha_html_word pair_html \\u003cworkspace\\u003e a\\u003eb a\\u0026b \\u0041lpha_esc \\\\u0041_dbl \\u000a") +
+  hc_repeat(esc_fill, 1500)
+  hc_expect(body_html.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "html_esc > 1 MiB")
+  let _ = hc_write_v2_file(w, p_html, body_html, dir, "claude", wall, exact_valid_utf8=true)
+  let (got_hp, hs_hp) = hc_run_search(w, [(p_html, "claude")], ["alpha_html_word"], wall, 9, true)
+  let (ref_hp, _) = hc_run_search(w, [(p_html, "claude")], ["alpha_html_word"], wall, 9, false)
+  hc_expect(got_hp == ref_hp && got_hp.is_some(), "plain word in heavy html_esc parity")
+  hc_expect(hs_hp.dc_handled == 1 && hs_hp.dc_defer == 0, "plain word zero defer in heavy html_esc")
+  hc_expect(hs_hp.collect_bytes < body_html.length().to_int64() / 2L, "plain word pruned I/O in heavy html_esc")
+  for hw in ["<workspace>", "a>b", "a&b", "alpha_esc"] {
+    let (got_hw, _) = hc_run_search(w, [(p_html, "claude")], [hw, "pair_html"], wall, 9, true)
+    let (ref_hw, _) = hc_run_search(w, [(p_html, "claude")], [hw, "pair_html"], wall, 9, false)
+    hc_expect(
+      got_hw == ref_hw && got_hw.is_some(),
+      "escape hit parity for " + hw + " got=" + got_hw.unwrap_or("NONE") + " ref=" + ref_hw.unwrap_or("NONE"),
+    )
+  }
+
+  // 4. Short word (<4B) hits dcNoGrams == 1; .zst index hits dcFallbackZst == 1.
+  let (_, hs_ng) = hc_run_search(w, [(p_fffd, "claude")], ["zz"], wall, 9, true)
+  hc_expect(hs_ng.dc_no_grams == 1 && hs_ng.dc_handled == 0, "short word dcNoGrams == 1")
+
+  let p_zst = dir + "/fake.jsonl"
+  let st_z = pf_stamp(is_zst=true, size=body_fffd.length().to_int64(), ino=99L)
+  let bz = BlockFilterBuilder::new(runtime="claude", is_zst=true)
+  bz.feed(body_fffd, st_z.size)
+  hc_expect(write_block_filter_v2(dir, p_zst, "claude", st_z, bz.finalize(true, st_z.size), wall).is_some(), "write zst v3")
+  let d_z = HistDriver::{
+    ..hc_make_driver(w, [(p_zst, "claude")], wall),
+    text_stat: Some(fn(_fp : String) -> Option[HistFileStamp] { Some(st_z) }),
+    text_open: fn(_fp : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(None) },
+  }
+  let stp_z = HistoriesStepper::new("/d", "/", ["tail_fffd_needle"], Asker::{ workspace: "W1", home: true, scopes: [] }, 9, 0, wall)
+  stp_z.open_read_us = 20000L
+  stp_z.bytes = 2000000L
+  while true {
+    match stp_z.step_with(d_z, false) {
+      HistStepResult::Yielded => ()
+      HistStepResult::Finished(_) => break
+      HistStepResult::Failed(e) => panic("zst step failed: " + e)
+    }
+  }
+  let hs_z = stp_z.stats()
+  hc_expect(hs_z.dc_fallback_zst == 1 && hs_z.dc_fallback_hdr == 0, "zst index dcFallbackZst == 1")
+
+  // 5. Multi-path DeferToPass1 increments dcDefer == 1 (entry1_deferred skips re-entry on path 1).
+  let p_d0 = dir + "/def0.jsonl"
+  let p_d1 = dir + "/def1.jsonl"
+  let b_def = hc_repeat(hc_claude_line("ref 16339 and 26330 pad_def_row " + hc_repeat("q", 60)), 8000)
+  let _ = hc_write_v2_file(w, p_d0, b_def, dir, "claude", wall, exact_valid_utf8=true)
+  let _ = hc_write_v2_file(w, p_d1, b_def, dir, "claude", wall, exact_valid_utf8=true)
+  let (got_def, hs_def) = hc_run_search(w, [(p_d0, "claude"), (p_d1, "claude")], ["16330"], wall, 9, true)
+  hc_expect(got_def.is_none() && hs_def.dc_defer == 1 && hs_def.dc_handled == 0, "multi-path DeferToPass1 counted once")
+
   bf_done(w, dir)
 }
