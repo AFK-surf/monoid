@@ -44,6 +44,10 @@ fn kept_write_end(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, 
   })
 }
 
+fn kept_write_seq(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String) -> Int64 {
+  gate.with_lock(fn(st) { let (_, _, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L)); seq })
+}
+
 // Returns `Some(seq_before)` if handover may inspect & transfer `key`, or `None` if an active write,
 // `HANDOVER_QUIET_MS` quiet window (when `accept_others` is true), or `taking` blocks it.
 fn kept_write_snapshot_wait(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, origin : String, now_ms : Int64, accept_others : Bool) -> (Option[Int64], Int64) {

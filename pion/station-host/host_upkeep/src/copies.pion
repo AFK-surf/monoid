@@ -1111,7 +1111,7 @@ fn Copies::read_backup(self : Copies, w : World) -> Unit {
   if self.placed == "" || (was.accept_others == self.backup.accept_others && was.accept_others_set == self.backup.accept_others_set) { return }
   self.hand_backoff.clear()
   self.hand_backoff_sets.clear()
-  self.hand_at = self.now_ms(w)
+  self.hand_slice.note_topology_change(); self.hand_at = self.now_ms(w)
   self.hello(w)
 }
 
@@ -1151,7 +1151,7 @@ fn Copies::hello_request(self : Copies, _w : World, ws : String, probe~ : Bool =
 fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, r : host_mesh::PeerReply) -> Unit {
   match r.result {
     Ok(a) => {
-      let _ = self.old.remove(peer)
+      let was_old = self.old.contains(peer); let _ = self.old.remove(peer)
       self.handle.prunes.let_in(peer)
       self.online.set(peer,true)
       self.owed.heard(ws, peer)
@@ -1162,11 +1162,12 @@ fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, 
       self.peer_manifest.set(peer, station_common::str_array_contains(json_strings(jget(a.json(),"heads")), "manifest"))
       let before = self.accepts.get(peer)
       self.hello_heard_accepts(peer, r.token, accepts)
+      if was_old || self.accepts.get(peer) != before || self.hand_slice.unreached.contains(peer) { self.hand_slice.note_peer_heard(peer) }
       self.publish_overview_snapshot()
       if self.accepts.get(peer) == Some(false) && before != Some(false) && self.backup.mode == "auto" { self.level_all(w,ws) }
     }
     // (one that answers with a refusal is up but knows no `replica.*`: from before copies)
-    Err(_) if r.refused => self.old.set(peer,true)
+    Err(_) if r.refused => if !self.old.contains(peer) { self.old.set(peer, true); self.hand_slice.note_rescan() }
     Err(_) => {
       let _ = self.online.remove(peer)
       self.publish_overview_snapshot()
@@ -1224,7 +1225,7 @@ fn Copies::heard_on(
   hand_ask~ : Option[(String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed]] = None,
   defer_handover~ : Bool = false,
 ) -> Unit {
-  let _ = self.old.remove(peer)
+  let was_old = self.old.contains(peer); let _ = self.old.remove(peer)
   self.handle.prunes.let_in(peer)
   let was_online = self.online.contains(peer)
   self.online.set(peer, true)
@@ -1249,7 +1250,7 @@ fn Copies::heard_on(
     })
   }
   let accept_changed = match prev_accept { Some(p) => p != accept; None => !accept }
-  if !was_online || accept_changed { self.reset_hand_backoff_for_peer(ws, peer, accept_changed); self.hand_slice.note_peer_heard(peer) } else if self.hand_slice.unreached.contains(peer) { self.hand_slice.note_peer_heard(peer) }
+  if !was_online || accept_changed || was_old { self.reset_hand_backoff_for_peer(ws, peer, accept_changed); self.hand_slice.note_peer_heard(peer) } else if self.hand_slice.unreached.contains(peer) { self.hand_slice.note_peer_heard(peer) }
   if defer_handover { self.hand_at = earliest(self.hand_at, now_ms()) } else { let _ = self.run_hand_over_on(hand_ask.unwrap_or(ask), now_ms) }
 }
 
@@ -1436,7 +1437,7 @@ fn Copies::not_lan_over(self : Copies, now : Int64) -> Array[String] {
     if in_any { self.not_lan_probing.set(s, true) }
   }
   if over.length() > 0 {
-    self.save_not_lan()
+    for s in over { self.hand_slice.note_peer_heard(s) }; self.save_not_lan()
   }
   spaces
 }

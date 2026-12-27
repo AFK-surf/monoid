@@ -659,10 +659,13 @@ test "handover starvation r3: unreadable ws_dir keeps backoff and retries until 
   debug_assert(cp.hand_backoff.contains(ka) && cp.hand_backoff_sets.contains(ka), "unreadable ws_dir preserves backoff")
   // Also verify empty backoff still schedules conservative retry instead of sleeping forever.
   let saved_b = cp.hand_backoff.get(ka)
+  let saved_bs = cp.hand_backoff_sets.get(ka)
   cp.hand_backoff.clear()
+  cp.hand_backoff_sets.clear()
   let left_empty = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
   debug_assert(left_empty && cp.hand_at == now_fn() + HAND_STEP_BUDGET_MS, "unreadable ws_dir with empty backoff retries in budget window")
   if let Some(v) = saved_b { cp.hand_backoff.set(ka, v) }
+  if let Some(vs) = saved_bs { cp.hand_backoff_sets.set(ka, vs) }
   // Restore ws_dir, bring peer online, and confirm handover completes cleanly.
   debug_assert(station_sys::unlink(ws_dir) && station_sys::rename(aside, ws_dir), "restore ws_dir")
   online.set(peer, true)

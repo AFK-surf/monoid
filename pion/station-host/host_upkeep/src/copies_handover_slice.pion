@@ -12,7 +12,7 @@ let HAND_STEP_BUDGET_MS : Int64 = 10000L
 
 struct HandoverSlice {
   mut cursor : String
-  visited : Map[String, Bool]
+  visited : Map[String, String]
   seen : Map[String, Bool]
   unreached : Map[String, Failed]
   mut min_due_at : Int64
@@ -23,14 +23,18 @@ fn HandoverSlice::new() -> HandoverSlice {
   HandoverSlice::{ cursor: "", visited: Map::new(), seen: Map::new(), unreached: Map::new(), min_due_at: -1L, rescan: false }
 }
 
+fn HandoverSlice::note_rescan(self : HandoverSlice) -> Unit {
+  if self.cursor != "" { self.rescan = true }
+}
+
 fn HandoverSlice::note_peer_heard(self : HandoverSlice, peer : String) -> Unit {
   let _ = self.unreached.remove(peer)
-  if self.cursor != "" { self.rescan = true }
+  self.note_rescan()
 }
 
 fn HandoverSlice::note_topology_change(self : HandoverSlice) -> Unit {
   self.unreached.clear()
-  if self.cursor != "" { self.rescan = true }
+  self.note_rescan()
 }
 
 fn HandoverSlice::reset(self : HandoverSlice) -> Unit {
@@ -129,16 +133,62 @@ fn handover_start_index(entries : Array[HandoverEntry], cursor : String) -> Int 
   entries.length()
 }
 
+// Single-source-of-truth fingerprint for an origin's handover eligibility and write sequence.
+fn Copies::handover_key_stamp_with_seq(self : Copies, ws : String, roster : Array[String], origin : String, now : Int64, seq : Int64) -> String {
+  if !self.backup.accept_others && !self.backup.accept_others_set { return "off|" + seq.to_string() }
+  if self.backup.accept_others && station_common::str_array_contains(roster, origin) { return "home|" + seq.to_string() }
+  let should = self.hand_keepers(ws, origin, roster, now)
+  let parts : Array[String] = [seq.to_string()]
+  for s in should {
+    parts.push(if self.old.contains(s) { "old:" + s } else { s })
+  }
+  "go|" + parts.join(",")
+}
+
+// Earliest strictly-future retry deadline for the current keeper set across unreadable workspaces,
+// matching `hand_over_origin`'s lookup order without letting expired entries spin at 1 ms.
+fn Copies::unreadable_current_due_wait(self : Copies, unreadable_ws : Map[String, Bool], now : Int64) -> Option[Int64] {
+  if !self.backup.accept_others && !self.backup.accept_others_set { return None }
+  let keys : Map[String, Bool] = Map::new()
+  for k in self.hand_backoff.keys() { if key_ws_unreadable(k, unreadable_ws) { keys.set(k, true) } }
+  for k in self.hand_backoff_sets.keys() { if key_ws_unreadable(k, unreadable_ws) { keys.set(k, true) } }
+  let mut best : Option[Int64] = None
+  for k in keys.keys() {
+    let parts = k.split("\n")
+    if parts.length() < 2 { continue }
+    let ws = parts[0]
+    let origin = parts[1]
+    let roster = match self.of.get(ws) { Some(r) => r; None => continue }
+    if self.backup.accept_others && station_common::str_array_contains(roster, origin) { continue }
+    let should = self.hand_keepers(ws, origin, roster, now)
+    if should.length() == 0 || station_common::str_array_contains(should, self.here) { continue }
+    let should_key = should.join(",")
+    let mut due_at = -1L
+    match self.hand_backoff.get(k) {
+      Some((_, at, sk)) if sk == should_key => due_at = at
+      _ => match self.hand_backoff_sets.get(k) {
+        Some(sets) => match sets.get(should_key) { Some((_, at)) => due_at = at; None => () }
+        None => ()
+      }
+    }
+    if due_at > now {
+      let rem = due_at - now
+      best = match best { Some(cur) if cur < rem => Some(cur); _ => Some(rem) }
+    }
+  }
+  best
+}
+
 // Clean backoff state only once a sweep completes without yielding: entries absent from disk are
 // always removed, while on-disk entries are removed only if visited and no longer needing handover.
-// When resuming from a non-empty cursor, fold unvisited on-disk backoff deadlines into `min_wait`
-// so earlier due entries are not delayed behind later ones.
-fn finish_handover_slice(
-  hand_backoff : Map[String, (Int, Int64, String)],
-  hand_backoff_sets : Map[String, station_common::BoundedFifoMap[(Int, Int64)]],
+// When resuming from a non-empty cursor, re-scan only if flagged or any current entry's stamp differs.
+fn Copies::finish_handover_slice(
+  self : Copies,
+  root : String,
+  entries : Array[HandoverEntry],
   kept : Map[String, Bool],
   unreadable_ws : Map[String, Bool],
-  visited : Map[String, Bool],
+  visited : Map[String, String],
   seen : Map[String, Bool],
   cursor_was : String,
   rescan : Bool,
@@ -147,15 +197,15 @@ fn finish_handover_slice(
   min_wait : Option[Int64],
 ) -> Option[Int64] {
   let stale : Array[String] = []
-  for k in hand_backoff.keys() {
+  for k in self.hand_backoff.keys() {
     if !key_ws_unreadable(k, unreadable_ws) && (!kept.contains(k) || (visited.contains(k) && !seen.contains(k))) { stale.push(k) }
   }
-  for k in stale { let _ = hand_backoff.remove(k) }
+  for k in stale { let _ = self.hand_backoff.remove(k) }
   let gone : Array[String] = []
-  for k in hand_backoff_sets.keys() {
+  for k in self.hand_backoff_sets.keys() {
     if !key_ws_unreadable(k, unreadable_ws) && !kept.contains(k) { gone.push(k) }
   }
-  for k in gone { let _ = hand_backoff_sets.remove(k) }
+  for k in gone { let _ = self.hand_backoff_sets.remove(k) }
   let mut wait = min_wait
   if slice_min_due_at >= 0L {
     let sw = if slice_min_due_at > now { slice_min_due_at - now } else { 1L }
@@ -163,13 +213,14 @@ fn finish_handover_slice(
   }
   if cursor_was != "" {
     if rescan { return Some(1L) }
-    for k in kept.keys() {
-      if !visited.contains(k) { return Some(1L) }
+    for e in entries {
+      let cur_stamp = self.handover_key_stamp_with_seq(e.ws, e.roster, e.origin, now, kept_write_seq(self.handle.writes, e.key))
+      if visited.get(e.key) != Some(cur_stamp) && !(station_sys::read_dir_strict(root + "/" + e.ws + "/" + e.origin) is Ok(None)) { return Some(1L) }
     }
   }
-  for k in hand_backoff.keys() {
-    if !key_ws_unreadable(k, unreadable_ws) && (cursor_was == "" || !kept.contains(k)) { continue }
-    match hand_backoff.get(k) {
+  for k in self.hand_backoff.keys() {
+    if key_ws_unreadable(k, unreadable_ws) || cursor_was == "" || !kept.contains(k) { continue }
+    match self.hand_backoff.get(k) {
       Some((_, at, _)) => {
         let w1 = if at > now { at - now } else { 1L }
         wait = match wait { Some(cur) if cur < w1 => Some(cur); _ => Some(w1) }
@@ -177,7 +228,13 @@ fn finish_handover_slice(
       None => ()
     }
   }
-  if unreadable_ws.length() > 0 && wait is None { return Some(HAND_STEP_BUDGET_MS) }
+  if unreadable_ws.length() > 0 {
+    let mut uw = HAND_STEP_BUDGET_MS
+    if let Some(best) = self.unreadable_current_due_wait(unreadable_ws, now) {
+      if best < uw { uw = best }
+    }
+    wait = match wait { Some(cur) if cur < uw => Some(cur); _ => Some(uw) }
+  }
   wait
 }
 
@@ -204,15 +261,21 @@ fn Copies::hand_over_kept_wait_on(
   for idx in start_idx..<entries.length() {
     if self.stop.load() != 0 || host_runtime::cancelled(self.handle.stop_token) { return None }
     let e = entries[idx]
-    self.hand_slice.visited.set(e.key, true)
+    let seq0 = kept_write_seq(self.handle.writes, e.key)
     let attempts : Array[Int] = [0]
-    match self.hand_over_origin(ask, now_ms, root, e.ws, e.roster, e.origin, self.hand_slice.seen, unreached_peers=self.hand_slice.unreached, attempts=attempts) {
+    let res = self.hand_over_origin(ask, now_ms, root, e.ws, e.roster, e.origin, self.hand_slice.seen, unreached_peers=self.hand_slice.unreached, attempts=attempts)
+    match res {
       Some(w) => {
         let w1 = if w > 0L { w } else { 1L }
         min_wait = match min_wait { Some(cur) if cur < w1 => Some(cur); _ => Some(w1) }
         self.hand_slice.min_due_at = earliest(self.hand_slice.min_due_at, now_ms() + w1)
       }
       None => ()
+    }
+    if res is None && attempts[0] > 0 && (station_sys::read_dir_strict(root + "/" + e.ws + "/" + e.origin) is Ok(None)) {
+      let _ = self.hand_slice.visited.remove(e.key)
+    } else {
+      self.hand_slice.visited.set(e.key, self.handover_key_stamp_with_seq(e.ws, e.roster, e.origin, now_ms(), seq0))
     }
     if attempts[0] > 0 { attempted_any = true }
     if budget_ms >= 0L && attempted_any && idx + 1 < entries.length() && now_ms() - started >= budget_ms {
@@ -225,5 +288,5 @@ fn Copies::hand_over_kept_wait_on(
   let rescan = self.hand_slice.rescan
   let slice_min_due_at = self.hand_slice.min_due_at
   self.hand_slice.reset()
-  finish_handover_slice(self.hand_backoff, self.hand_backoff_sets, kept, unreadable_ws, visited, seen, cursor_was, rescan, slice_min_due_at, now_ms(), min_wait)
+  self.finish_handover_slice(root, entries, kept, unreadable_ws, visited, seen, cursor_was, rescan, slice_min_due_at, now_ms(), min_wait)
 }
