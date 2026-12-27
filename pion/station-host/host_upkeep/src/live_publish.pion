@@ -538,6 +538,7 @@ fn live_publish(
   verified_packs : Option[LiveVerifiedPacks] = None,
   now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
   on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {},
+  open_plan : Option[() -> Result[LiveInit,String]] = None,
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
@@ -559,21 +560,8 @@ fn live_publish(
   // (each pass but the last sends something, or is the one that publishes the chats alone)
   while true {
     pass += 1
-    // Phase 1A: short lock solely to open the catalog snapshot and record `(mod_seq, sweep_seq)`.
-    let init = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
-      fn() -> Result[LiveInit,String] { s3_step("publish",fn() {
-        let cat = s3_step("catalog",open_catalog)?
-        cat.loaded_limit = LIVE_LOADED_LIMIT
-        cat.ensure_warm_loaded_capacity()
-        cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
-        let view = LiveView::new(level.client,ws,head.origin,cat)?
-        Ok(LiveInit::{
-          cat:cat,
-          view:view,
-          mod_seq:catalog_mod_seq(level.client.target,ws,head.origin),
-          sweep_seq:catalog_sweep_seq(level.client.target,ws,head.origin),
-        })
-      }) },op="live_publish_plan") })?
+    // Phase 1A: unlocked remote open (fence.read + C1 GET), then short pure-local lock verification.
+    let init = live_open_init(level,ws,head.origin,open_catalog,open_plan)?
     if let Some(vp) = verified_packs {
       if init.cat.replayed { vp.clear() } else { vp.prepare(init.sweep_seq) }
     }

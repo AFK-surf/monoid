@@ -532,7 +532,7 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
   }
   if let Some(ms) = mark_stats {
     ms.roots_ms += clock_monotonic_us() / 1000L - t_roots0
-    ms.head_gets += cat.last_stats.head_gets - head_gets0
+    ms.mark_head_gets += cat.last_stats.head_gets - head_gets0
   }
   let roots = roots_res?
   let t_rec0 = clock_monotonic_us() / 1000L
@@ -688,7 +688,7 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
   if let Some(ms) = mark_stats {
     let scan_total = clock_monotonic_us() / 1000L - t_scan0
     let rw_delta = ms.rewrite_ms - rw_before
-    ms.scan_a_ms += if scan_total > rw_delta { scan_total - rw_delta } else { 0L }
+    ms.mark_scan_a_ms += if scan_total > rw_delta { scan_total - rw_delta } else { 0L }
   }
   scan_res?
   for id in by_id.keys() {

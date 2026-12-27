@@ -462,10 +462,11 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
   ms1.pw_abort = "none"
   live_ok(cloud_m.mark_archives(rig_m.db, cat_m1, [], mark_stats=Some(ms1)))
   let md1 = ms1.detail()
-  for tok in ["roots_ms=", "receipts_ms=", "scan_a_ms=", "rewrite_ms=", "legacy_ms=", "cat_pages=", "head_gets=", "pw_abort=none"] {
+  for tok in ["roots_ms=", "receipts_ms=", "mark_scan_a_ms=", "rewrite_ms=", "legacy_ms=", "cat_pages=", "mark_head_gets=", "pw_abort=none"] {
     debug_assert(md1.contains(tok), "missing mark stat token " + tok + " in " + md1)
   }
-  debug_assert(ms1.cat_pages == cat_m1.pages.length() && ms1.head_gets >= 1, "mark stats counts: " + md1)
+  debug_assert(!md1.contains(" scan_a_ms=") && !md1.contains(" head_gets="), "mark detail must not collide with commit_detail: " + md1)
+  debug_assert(ms1.cat_pages == cat_m1.pages.length() && ms1.mark_head_gets >= 1, "mark stats counts: " + md1)
   let view_m = live_ok(LiveView::new(cat_m1.client, "ws", CA_ORIGIN, cat_m1))
   let heads_m = live_ok(view_m.all_heads())
   let cached_m : Map[String, LiveHead] = Map::new()
@@ -473,7 +474,7 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
   let cat_m2 = live_ok(cloud_m.catalog(rig_m.db, t_m, "ws", CA_ORIGIN))
   let ms2 = ArchiveMarkStats::new()
   live_ok(cloud_m.mark_archives(rig_m.db, cat_m2, [], cached_heads=Some(cached_m), mark_stats=Some(ms2)))
-  debug_assert(ms2.head_gets == 0, "cached_heads must give head_gets==0, got " + ms2.head_gets.to_string())
+  debug_assert(ms2.mark_head_gets == 0, "cached_heads must give mark_head_gets==0, got " + ms2.mark_head_gets.to_string())
 
   // round_leaves cache hit must not increment leaf_gets.
   let rl = CatalogRoundLeaves::new()
@@ -485,7 +486,8 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
   let r2 = live_ok(Catalog::open(cat_m2.client, "ws", CA_ORIGIN, None, round_leaves=Some(rl)))
   let _ = live_ok(r2.load("P1", some_id))
   debug_assert(r2.last_stats.leaf_gets == 0, "round_leaves hit leaf_gets==0")
-  debug_assert(r1.commit_detail().contains("leaf_gets=1") && r1.commit_detail().contains("head_gets="), "detail fields")
+  debug_assert(r1.commit_detail().contains("leaf_gets=1") && r1.commit_detail().contains("head_gets=") &&
+    r1.commit_detail().contains("write_puts=0") && r1.commit_detail().contains("cat_pages="), "detail fields: " + r1.commit_detail())
   rig_m.db.close()
   ca_cleanup(rig_m.root)
 
