@@ -1290,11 +1290,12 @@ const shellStation = (t: Target) => [
   "rustc", "--locked", "--profile", CLIENT_PROFILE, "-p", "stillfail-shell", "--features", "station", "--lib", "--crate-type", "staticlib",
   "--target", WIN(t) ? TRIPLE(t) : `${TRIPLE(t)}.2.28`,
 ];
-/// The stations' SQLite with a page cache for each connection. libsqlite3-sys turns on SQLITE_ENABLE_MEMORY_MANAGEMENT, which
-/// makes them one cache under one mutex of the process: a station has about 40 connections open, each page any of them looked
-/// at waited for whoever held it, and one that let its own pages go (sql_db `Db::rest`, `Db::release_memory`) let all go. What
-/// the option is for (`sqlite3_release_memory`, a heap limit) nothing here uses. What each is set to keep is the same either
-/// way (its `cache_size`), and a station short of memory asks every one for it (`Db::release_all_memory`).
+/// The stations' SQLite with a page cache for each connection, whatever libsqlite3-sys builds it with: until 0.39 that turned
+/// on SQLITE_ENABLE_MEMORY_MANAGEMENT, which makes them one cache under one mutex of the process: a station has about 40
+/// connections open, each page any of them looked at waited for whoever held it, and one that let its own pages go (sql_db
+/// `Db::rest`, `Db::release_memory`) let all go. What the option is for (`sqlite3_release_memory`, a heap limit) nothing here
+/// uses. What each is set to keep is the same either way (its `cache_size`), and a station short of memory asks every one for
+/// it (`Db::release_all_memory`).
 const STATION_SQLITE = { LIBSQLITE3_FLAGS: "-USQLITE_ENABLE_MEMORY_MANAGEMENT" };
 const SHELL_RUSTFLAGS = "-C link-arg=-Wl,-z,max-page-size=16384";
 const shellCommand = () => [

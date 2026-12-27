@@ -202,9 +202,10 @@ mod tests {
 
     #[test]
     fn bundled_sqlite_supports_concurrent_wal_checkpoints() {
-        // Earlier releases can lose writes when a checkpoint races a WAL reset.
+        // Releases before 3.51.3 can lose writes when a checkpoint races a WAL reset. Those before 3.54 cannot open a database
+        // on Windows while the -shm file of a process that was just ended is still mapped.
         unsafe {
-            assert!(ffi::sqlite3_libversion_number() >= 3051003);
+            assert!(ffi::sqlite3_libversion_number() >= 3054001);
             #[cfg(unix)]
             assert!(!ffi::sqlite3_vfs_find(c"unix-excl".as_ptr()).is_null());
         }

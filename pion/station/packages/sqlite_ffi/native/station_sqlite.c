@@ -2322,7 +2322,7 @@ int32_t stq_set_qpsg(int64_t db_h, int32_t enable) {
 #ifdef STQ_USE_SF_SQLITE3
     (void)db_h;
     (void)enable;
-    return 1; // The app does not expose sqlite3_db_config (bundled 3.51.3).
+    return 1; // The app does not expose sqlite3_db_config.
 #else
     sqlite3 *db = lookup_db(db_h, NULL);
     if (db == NULL) return STQ_SQLITE_MISUSE;

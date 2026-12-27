@@ -3333,7 +3333,7 @@ const R25_ENGINE = {
     "-DSTQ_USE_SF_SQLITE3", "-I../../../base/packages/shell/native", "../../../station/packages/sqlite_ffi/native/station_sqlite.c",
     "native/sql_native_os.c", "native/sql_native_wal_worker.c",
   ],
-  sqlite: "0.37.0",
+  sqlite: "0.39.1",
   // (`…`: a value the driver works out)
   pragmas: [
     "auto_vacuum = INCREMENTAL", "busy_timeout = …", "cache_size = -16384", "journal_mode = WAL", "journal_size_limit = 33554432",
