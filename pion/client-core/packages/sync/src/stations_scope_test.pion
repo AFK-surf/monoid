@@ -23,6 +23,7 @@ test "stations scope checks fit keys alone before reading split and damaged over
       params.push(base_codec::json_str(ws + "/"))
       params.push(base_codec::json_str(ws + "0"))
     }
+    params.push(base_codec::json_str(store::PAGE_CLEAN_KEY))
     let plan = sci_plan(db, q, params)
     sci_must(plan.contains("SEARCH s USING COVERING INDEX") && !plan.contains("SCAN") &&
       !q.contains("station_overview_field") && !q.contains("station_profile") && !q.contains("s.json"), plan)

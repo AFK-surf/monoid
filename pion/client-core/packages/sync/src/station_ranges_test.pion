@@ -83,7 +83,7 @@ test "profilesOverview's pace asks the stations' addresses alone, and its rows a
   let from_fits = s.ran.length()
   wsr_must(core.keep_missing_overview_fits(OPS_WS), "fits kept")
   let q = wsr_ran(s.ran, from_fits, "NOT EXISTS (SELECT 1 FROM station_fit")
-  let _ = wsr_ranged_plan(core, q, 3, covering=true)
+  let _ = wsr_ranged_plan(core, q, 4, covering=true)
   let fits = match core.db.all("SELECT address FROM station_fit WHERE shapes = '" + store::OVERVIEW_FIT_KEY + "' ORDER BY address") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.message) }
   wsr_must(fits.length() == 6, "this workspace's six fits made again: " + fits.length().to_string())
   for r in fits { wsr_must(sql::col_text(r, 0).starts_with(OPS_WS + "/"), "a neighbour's fit made: " + sql::col_text(r, 0)) }

@@ -1439,17 +1439,18 @@ fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[
 
 pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
   if !self.db.verified_tables.contains("station_fit") { return true }
+  if self.db.is_read_only() { return false }
   // Read only index keys until a missing fit actually needs the overview.
-  let source = "SELECT s.address FROM station s"
+  let miss = " AND (NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1) OR NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes="
   let (stmt, params) = if workspace.length() > 0 {
     (
-      source + " WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
-      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0")],
+      "SELECT s.address FROM station s WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview'" + miss + "?4))",
+      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0"), sql::SqlParam::Text(store::PAGE_CLEAN_KEY)],
     )
   } else {
     (
-      source + " WHERE s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
-      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY)],
+      "SELECT s.address FROM station s WHERE s.kind='overview'" + miss + "?2))",
+      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(store::PAGE_CLEAN_KEY)],
     )
   }
   let missing = match store::rows_typed(self.db, stmt, params, fn(r : sql::SqlRow) -> base_codec::Json { base_codec::json_str(r.col_text(0)) }) {
