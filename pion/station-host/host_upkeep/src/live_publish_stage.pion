@@ -38,11 +38,13 @@ struct LiveCarry {
   bundles : Map[String, LiveStagedBundle]
   logs : Map[String, LiveStagedLog]
   verify_paths : Map[String, Bool]
+  mut skip_existing_trust : Bool
+  broken_locs : Map[String, Bool]
   mut swept : Bool
 }
 
 fn LiveCarry::new() -> LiveCarry {
-  LiveCarry::{ cas: Map::new(), bundle_entries: Map::new(), bundles: Map::new(), logs: Map::new(), verify_paths: Map::new(), swept: false }
+  LiveCarry::{ cas: Map::new(), bundle_entries: Map::new(), bundles: Map::new(), logs: Map::new(), verify_paths: Map::new(), skip_existing_trust: false, broken_locs: Map::new(), swept: false }
 }
 
 struct LiveStagedPass {
@@ -370,6 +372,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   step_stats : Option[S3StepStats] = None,
   on_oversized : (String) -> Unit = fn(_) {}) -> Result[LiveStagedPass, String] {
   let stager = LiveStagedPass::new(plan.view)?
+  if let Some(ss) = step_stats { ss.skip_missing = 0; ss.skip_oversized = 0; ss.skip_read_err = 0 }
   for h in plan.inv.present.keys() { stager.present.set(h, true) }
   let paths : Map[String, String] = Map::new()
   let ask = fn(batch : Array[String]) -> Result[Unit, String] {
@@ -429,7 +432,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
       ask(batch)?
     }
     if !attachment && stager.present.contains(hash) { continue }
-    if attachment && !chunk && head.files[hash] > PLACE_MOST.to_int64() { on_oversized(hash); live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash])?; continue }
+    if attachment && !chunk && head.files[hash] > PLACE_MOST.to_int64() { on_oversized(hash); live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash], step_stats=step_stats, reason="oversized")?; continue }
     let path = paths.get(hash).unwrap_or("")
     let mut used = path
     let mut miss_r = ""
@@ -451,7 +454,10 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
         if let Some(ss) = step_stats { ss.uploaded_chunks += 1; ss.uploaded_bytes += b.length().to_int64() }
       }
       None if tf.contains(hash) => return s3_missing_chunk(on_chunk_miss, if path == "" { "source_none" } else if reloaded && (miss_r == "hash_changed" || miss_r == "origin_not_file") { "reload_err" } else { "reload_none" }, hash, miss_r, used)
-      None => { if miss_r == "oversized" { on_oversized(hash) }; live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash])? }
+      None => {
+        let skip_r = if miss_r == "oversized" { on_oversized(hash); "oversized" } else if miss_r == "origin_missing" || path == "" { "missing" } else { "read_err" }
+        live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash], step_stats=step_stats, reason=skip_r)?
+      }
     }
   }
   live_note_step_remaining(plan, stager, head, tf, step_stats)
@@ -509,8 +515,7 @@ fn live_commit_pass(
     let mut heads = plan.heads
     let mut current = plan.current
     let mut single = plan.single
-    let mut inv = plan.inv
-    let mut meta = plan.meta
+    let mut inv = plan.inv; let mut meta = plan.meta
     if let Some(cs) = commit_stats { cs.contended = contended; cs.cat = Some(cat) }
     cat.last_stats.leaf_gets = 0
     cat.last_stats.head_gets = 0
@@ -522,6 +527,7 @@ fn live_commit_pass(
     }
     let mut prev_set : Map[String, Bool] = Map::new()
     if contended {
+      if allow_contended_retry && (carry.broken_locs.length() > 0 || plan.confirmed_broken_locators.length() > 0) { return Ok(Retry(false)) }
       seg_kind = 0
       let rr = live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats, allow_contended_retry=allow_contended_retry)
       t_seg = live_cs_lap(commit_stats, 0, t_seg); seg_kind = -1
@@ -567,37 +573,37 @@ fn live_commit_pass(
     let now_ms = cat.client.catalog_time()
     let adopted_new : Map[String, Bool] = Map::new()
     let adopted_bundles : Array[(LiveStagedBundle, Array[String])] = []
-    let (pw_present, pw_broken) = if !round_swept {
-      match prewrite {
-        Some(pw) => (Some(pw.adopt_present), Some(pw.adopt_broken))
-        None => (None, None)
-      }
-    } else {
-      (None, None)
-    }
+    let (pw_present, pw_broken) = match (round_swept, prewrite) { (false, Some(pw)) => (Some(pw.adopt_present), Some(pw.adopt_broken)); _ => (None, None) }
+    let commit_broken_locs : Map[String, Bool] = Map::new()
+    let retry_clear = [false]
     cat.forbid_remote_leaf_reads = allow_contended_retry
     let adopt_res = fn() -> Result[Bool, String] {
       for c in stager.cas_order {
         if !live_adopt_cas(cat, inv, c, contended, obj_swept, now_ms, carry, prev_set, adopted_new=Some(adopted_new),
           defer_sweep_head=true, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths),
-          defer_remote_prior=true, prewrite_present=pw_present, prewrite_broken=pw_broken)? { return Ok(false) }
+          defer_remote_prior=true, prewrite_present=pw_present, prewrite_broken=pw_broken,
+          broken_locs=Some(commit_broken_locs), known_broken_locs=Some(carry.broken_locs), verified_packs=verified_packs)? { return Ok(false) }
       }
+      if live_note_new_broken_locs(commit_broken_locs, carry, verified_packs) { retry_clear[0] = true; return Ok(false) }
       let pre_deferred = [false]
       let pre_broken = live_precheck_adopt_small_priors(cat, inv, stager.bundles, contended, prev_set,
-        defer_remote_prior=true, deferred=Some(pre_deferred),
-        prewrite_present=pw_present, prewrite_broken=pw_broken)?
+        defer_remote_prior=true, deferred=Some(pre_deferred), prewrite_present=pw_present, prewrite_broken=pw_broken,
+        broken_locs=Some(commit_broken_locs), known_broken_locs=Some(carry.broken_locs), verified_packs=verified_packs)?
+      if live_note_new_broken_locs(commit_broken_locs, carry, verified_packs) { retry_clear[0] = true; return Ok(false) }
       if pre_deferred[0] { return Ok(false) }
       for b in stager.bundles {
         if !live_adopt_bundle(cat, inv, b, contended, obj_swept, now_ms, carry, prev_set, checked_broken=Some(pre_broken), adopted_new=Some(adopted_new), adopted_bundles=Some(adopted_bundles),
           defer_sweep_head=true, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths),
-          defer_remote_prior=true, prewrite_present=pw_present, prewrite_broken=pw_broken)? { return Ok(false) }
+          defer_remote_prior=true, prewrite_present=pw_present, prewrite_broken=pw_broken,
+          broken_locs=Some(commit_broken_locs), known_broken_locs=Some(carry.broken_locs), verified_packs=verified_packs)? { return Ok(false) }
       }
+      if live_note_new_broken_locs(commit_broken_locs, carry, verified_packs) { retry_clear[0] = true; return Ok(false) }
       Ok(true)
     }()
     cat.forbid_remote_leaf_reads = false
     match adopt_res {
       Ok(true) => ()
-      Ok(false) => return Ok(Retry(false))
+      Ok(false) => return Ok(Retry(retry_clear[0]))
       Err(e) if e == CATALOG_COLD_LEAF_DEFERRED => return Ok(Retry(false))
       Err(e) => return Err(e)
     }
@@ -640,7 +646,7 @@ fn live_commit_pass(
           head_started = true
           if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
           cat.unpublished = Some([])
-          let step_plan = if !contended && !round_swept && !obj_swept {
+          let step_plan = if !contended && !round_swept && !obj_swept && plan.confirmed_broken_locators.length() == 0 && carry.broken_locs.length() == 0 {
             live_match_prewritten_plan(cat, prewrite, pw_head_valid, plan.mod_seq, true,
               old.head.gen, old.head.to, old.head.partial, false, true, old.head.batches, old.logs, stager)
           } else {
@@ -650,7 +656,7 @@ fn live_commit_pass(
             Some(pp) => s3_step("head", fn() { view.publish_prewritten(heads, pp, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_root=pw_root_valid, commit_now=commit_now) })
             None => {
               let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
-              s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now) })
+              s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now, broken_locators=live_broken_locators_arg(plan.confirmed_broken_locators, Some(carry.broken_locs))) })
             }
           }
           if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
@@ -755,7 +761,7 @@ fn live_commit_pass(
       }
     }
     live_cs_finish_logs(commit_stats, t_seg, sweep_acc); seg_kind = -1
-    let main_plan = if !contended && !round_swept && !obj_swept {
+    let main_plan = if !contended && !round_swept && !obj_swept && plan.confirmed_broken_locators.length() == 0 && carry.broken_locs.length() == 0 {
       live_match_prewritten_plan(cat, prewrite, pw_head_valid, plan.mod_seq, false,
         head.gen, head.to, wire_partial, retire_older, false, head.batches, logs, stager)
     } else {
@@ -771,7 +777,7 @@ fn live_commit_pass(
         let transcripts : Map[String, Int64] = Map::new()
         for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash, tf[hash]) } }
         let wire = station_replica::Head::{ ..head, transcript_files: Some(transcripts), transcript_manifest: None, partial: wire_partial }
-        s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now) })
+        s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now, broken_locators=live_broken_locators_arg(plan.confirmed_broken_locators, Some(carry.broken_locs))) })
       }
     }
     if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
@@ -783,7 +789,7 @@ fn live_commit_pass(
       on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
     }
     if stager.files_left {
-      carry.clear()
+      carry.clear_staged()
       return Ok(Stepped)
     }
     Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire_partial }))

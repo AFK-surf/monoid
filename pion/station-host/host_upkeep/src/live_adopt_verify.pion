@@ -54,13 +54,19 @@ fn live_drop_carry_bundle(carry : LiveCarry, b : LiveStagedBundle) -> Unit {
   }
 }
 
-fn LiveCarry::clear(self : LiveCarry) -> Unit {
+fn LiveCarry::clear_staged(self : LiveCarry) -> Unit {
   self.cas.clear()
   self.bundle_entries.clear()
   self.bundles.clear()
   self.logs.clear()
   self.verify_paths.clear()
   self.swept = false
+}
+
+fn LiveCarry::clear(self : LiveCarry) -> Unit {
+  self.clear_staged()
+  self.skip_existing_trust = false
+  self.broken_locs.clear()
 }
 
 fn LiveCarry::drop_paths(self : LiveCarry, paths : Array[String]) -> Unit {
@@ -218,7 +224,10 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
   verified_present : Option[Map[String, String]] = None,
   verified_broken : Option[Map[String, String]] = None,
   prewrite_present : Option[Map[String, String]] = None,
-  prewrite_broken : Option[Map[String, String]] = None) -> Result[Bool, String] {
+  prewrite_broken : Option[Map[String, String]] = None,
+  broken_locs : Option[Map[String, Bool]] = None,
+  known_broken_locs : Option[Map[String, Bool]] = None,
+  verified_packs : Option[LiveVerifiedPacks] = None) -> Result[Bool, String] {
   if prev_set.contains(c.path) {
     let _ = carry.cas.remove(c.stored)
     return Ok(false)
@@ -236,24 +245,31 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
         Some(loc) => {
           let bp = live_bundle_path(cat, loc)?
           let prev_retired = prev_set.contains(bp)
-          let pw_ok = !prev_retired && match prewrite_present { Some(m) => m.get(c.stored) == Some(loc); None => false }
-          let pw_bad = !prev_retired && match prewrite_broken { Some(m) => m.get(c.stored) == Some(loc); None => false }
-          if pw_ok && !pw_bad {
-            inv.present.set(c.stored, true)
-            return Ok(true)
-          }
-          if !pw_bad {
-            if defer_remote_prior && !inv.present.contains(c.stored) && (contended || !inv.broken.contains(c.stored)) {
-              if !prev_retired && !cat.opened.contains(loc) { return Ok(false) }
-            }
-            if live_small_prior_ok(cat, inv, c.stored, prior, contended, prev_set)? {
-              live_note_verified_present(verified_present, verified_broken, adopted_new, c.stored, loc)
+          let known_bad = !prev_retired && match known_broken_locs { Some(m) => m.contains(loc); None => false }
+          if known_bad {
+            if let Some(vb) = verified_broken { vb.set(c.stored, loc) }
+          } else {
+            let pw_ok = !prev_retired && match prewrite_present { Some(m) => m.get(c.stored) == Some(loc); None => false }
+            let pw_bad = !prev_retired && match prewrite_broken { Some(m) => m.get(c.stored) == Some(loc); None => false }
+            if pw_ok && !pw_bad {
               inv.present.set(c.stored, true)
               return Ok(true)
             }
-          }
-          if !prev_retired {
-            if let Some(vb) = verified_broken { vb.set(c.stored, loc) }
+            if !pw_bad {
+              if defer_remote_prior && !inv.present.contains(c.stored) && (contended || !inv.broken.contains(c.stored)) {
+                if !prev_retired && !cat.opened.contains(loc) { return Ok(false) }
+              }
+              if live_small_prior_ok(cat, inv, c.stored, prior, contended, prev_set)? {
+                live_note_verified_present(verified_present, verified_broken, adopted_new, c.stored, loc)
+                inv.present.set(c.stored, true)
+                return Ok(true)
+              }
+            }
+            if !prev_retired {
+              if let Some(vp) = verified_packs { vp.remove(loc) }
+              if let Some(vb) = verified_broken { vb.set(c.stored, loc) }
+              if let Some(bl) = broken_locs { bl.set(loc, true) }
+            }
           }
         }
         None => ()
@@ -308,7 +324,10 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
   verified_present : Option[Map[String, String]] = None,
   verified_broken : Option[Map[String, String]] = None,
   prewrite_present : Option[Map[String, String]] = None,
-  prewrite_broken : Option[Map[String, String]] = None) -> Result[Bool, String] {
+  prewrite_broken : Option[Map[String, String]] = None,
+  broken_locs : Option[Map[String, Bool]] = None,
+  known_broken_locs : Option[Map[String, Bool]] = None,
+  verified_packs : Option[LiveVerifiedPacks] = None) -> Result[Bool, String] {
   if prev_set.contains(b.path) {
     live_drop_carry_bundle(carry, b)
     return Ok(false)
@@ -329,26 +348,33 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
           Some(loc) => {
             let bp = live_bundle_path(cat, loc)?
             let prev_retired = prev_set.contains(bp)
-            let pre_broken = !inv.present.contains(stored) && match checked_broken { Some(m) => m.contains(stored); None => false }
-            let pw_ok = !prev_retired && match prewrite_present { Some(m) => m.get(stored) == Some(loc); None => false }
-            let pw_bad = !prev_retired && match prewrite_broken { Some(m) => m.get(stored) == Some(loc); None => false }
-            if !pre_broken && !pw_bad {
-              if pw_ok {
-                inv.present.set(stored, true)
-                kept_small = true
-              } else {
-                if defer_remote_prior && !inv.present.contains(stored) && (contended || !inv.broken.contains(stored)) {
-                  if !prev_retired && !cat.opened.contains(loc) { return Ok(false) }
-                }
-                if live_small_prior_ok(cat, inv, stored, prior, contended, prev_set)? {
-                  live_note_verified_present(verified_present, verified_broken, adopted_new, stored, loc)
+            let known_bad = !prev_retired && match known_broken_locs { Some(m) => m.contains(loc); None => false }
+            if known_bad {
+              if let Some(vb) = verified_broken { vb.set(stored, loc) }
+            } else {
+              let pre_broken = !inv.present.contains(stored) && match checked_broken { Some(m) => m.contains(stored); None => false }
+              let pw_ok = !prev_retired && match prewrite_present { Some(m) => m.get(stored) == Some(loc); None => false }
+              let pw_bad = !prev_retired && match prewrite_broken { Some(m) => m.get(stored) == Some(loc); None => false }
+              if !pre_broken && !pw_bad {
+                if pw_ok {
                   inv.present.set(stored, true)
                   kept_small = true
+                } else {
+                  if defer_remote_prior && !inv.present.contains(stored) && (contended || !inv.broken.contains(stored)) {
+                    if !prev_retired && !cat.opened.contains(loc) { return Ok(false) }
+                  }
+                  if live_small_prior_ok(cat, inv, stored, prior, contended, prev_set)? {
+                    live_note_verified_present(verified_present, verified_broken, adopted_new, stored, loc)
+                    inv.present.set(stored, true)
+                    kept_small = true
+                  }
                 }
               }
-            }
-            if !kept_small && !prev_retired {
-              if let Some(vb) = verified_broken { vb.set(stored, loc) }
+              if !kept_small && !prev_retired {
+                if let Some(vp) = verified_packs { vp.remove(loc) }
+                if let Some(vb) = verified_broken { vb.set(stored, loc) }
+                if let Some(bl) = broken_locs { bl.set(loc, true) }
+              }
             }
           }
           None => ()

@@ -181,7 +181,7 @@ fn Catalog::read_entry(self : Catalog, pack : CatalogPack, e : station_replica::
 }
 
 fn Catalog::verify_small(self : Catalog, ids : Array[String], eviction : Bool = false,
-  cancelled : () -> Bool = fn() -> Bool { false }) -> Result[Unit,String] {
+  cancelled : () -> Bool = fn() -> Bool { false }, bad_locators : Option[Array[String]] = None) -> Result[Unit,String] {
   let groups : Map[String,Map[String,Bool]] = Map::new()
   for id in ids {
     let locator = self.get(id)?.unwrap_or("")
@@ -191,10 +191,16 @@ fn Catalog::verify_small(self : Catalog, ids : Array[String], eviction : Bool = 
   }
   for locator in groups.keys() {
     if cancelled() { return Err(CLOUD_STOPPED) }
-    let pack = self.open_pack(locator,eviction)?
+    let pack = match self.open_pack(locator,eviction) {
+      Ok(p) => p
+      Err(e) => { if let Some(b) = bad_locators { b.push(locator) }; return Err(e) }
+    }
     let group = groups.get(locator).unwrap_or(Map::new())
     for e in pack.dir.entries { let _ = group.remove(catalog_logical(e.hash,e.stored)) }
-    if group.length() != 0 { return Err(catalog_bad) }
+    if group.length() != 0 {
+      if let Some(b) = bad_locators { b.push(locator) }
+      return Err(catalog_bad)
+    }
   }
   Ok(())
 }
@@ -232,10 +238,10 @@ fn Catalog::bundle_matches(self : Catalog, dir : station_replica::BundleDirector
   Ok(live)
 }
 
-fn Catalog::mark_pack(self : Catalog, locator : String, at : Int64) -> Result[Unit,String] {
+fn Catalog::mark_pack(self : Catalog, locator : String, at : Int64, opened : Option[CatalogPack] = None) -> Result[Unit,String] {
   let t0 = clock_monotonic_us() / 1000L
   let res = fn() -> Result[Unit,String] {
-    let pack = self.open_pack(locator)?
+    let pack = match opened { Some(p) => p; None => self.open_pack(locator)? }
     let dir = pack.dir
     let live = self.bundle_matches(dir,locator)?
     // Keep the original order for the half-full test.
@@ -334,7 +340,8 @@ fn Catalog::precheck_archive_releases(self : Catalog, refs : Map[String, Bool],
 }
 
 fn Catalog::flush_bundles(self : Catalog, at : Int64,
-  archive_releases : Option[ArchiveReleaseCheck] = None) -> Result[Unit,String] {
+  archive_releases : Option[ArchiveReleaseCheck] = None,
+  broken_locators : Map[String, String] = Map::new()) -> Result[Unit,String] {
   let t_fb0 = clock_monotonic_us() / 1000L
   let res = fn() -> Result[Unit,String] {
     let was_unmutated = !self.archive_mutated
@@ -377,6 +384,7 @@ fn Catalog::flush_bundles(self : Catalog, at : Int64,
         self.last_stats.scan_a_ms = clock_monotonic_us() / 1000L - t_scan0
       }
       let packs : Map[String,Bool] = Map::new()
+      let confirmed_missing_packs : Map[String,Bool] = Map::new()
       let groups : Map[String,Array[String]] = Map::new()
       for ref in self.released.keys() {
         let bucket = self.bucket(ref)
@@ -398,13 +406,43 @@ fn Catalog::flush_bundles(self : Catalog, at : Int64,
             value = self.get(id)?.unwrap_or("")
             self.set(id,None)?
           }
-          if id.starts_with("b:") { packs.set(value,true) } else { self.retire(value)? }
+          if id.starts_with("b:") {
+            if ref.starts_with("c:") && value != "" && (broken_locators.get(ref.slice(2, ref.length())) == Some(value) || broken_locators.get("loc:" + value) == Some(value)) {
+              confirmed_missing_packs.set(value, true)
+            }
+            packs.set(value,true)
+          } else { self.retire(value)? }
         }
       }
       if (self.snapshot || self.opened_limit >= CATALOG_WARM_OPENED_LIMIT) && packs.length() > 0 {
         self.ensure_warm_opened_capacity(packs.length())
       }
-      for locator in packs.keys() { self.mark_pack(locator,at)? }
+      for locator in packs.keys() {
+        let mut missing_or_corrupt = confirmed_missing_packs.contains(locator)
+        if !missing_or_corrupt {
+          let t_open = clock_monotonic_us() / 1000L
+          let opened = self.open_pack(locator)
+          if !self.snapshot { self.last_stats.mark_pack_ms += clock_monotonic_us() / 1000L - t_open }
+          match opened {
+            Ok(pack) => self.mark_pack(locator, at, opened=Some(pack))?
+            Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) || e == "Invalid backup bundle" || e == "SFB1 frame truncated" || e == "Invalid S3 object size" => {
+              broken_locators.set("loc:" + locator, locator)
+              missing_or_corrupt = true
+            }
+            Err(e) => return Err(e)
+          }
+        }
+        if missing_or_corrupt {
+          let mut held = false
+          self.scan("b:",fn(_,v) { if v == locator { held = true }; Ok(()) })?
+          if !held {
+            let parts = locator.split(" ")
+            if parts.length()!=4 || !station_replica::is_hash(parts[0]) || !station_replica::is_hash(parts[1]) { return Err(catalog_bad) }
+            self.set("d:"+parts[1],None)?
+            self.retire(self.base+"/objects/bundle/"+parts[0]+".enc")?
+          }
+        }
+      }
       // `a:` refs were removed above, so releasing remaining unreferenced `c:`/`b:s:` (and writing `d:` or
       // retiring an empty pack) cannot mutate any archive. Reset strictly before `pack(items)`.
       if was_unmutated && only_cas_releases { self.archive_mutated = false }

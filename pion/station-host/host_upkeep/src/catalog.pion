@@ -680,7 +680,7 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   prewritten : Option[Map[String, PrewrittenLeaf]] = None,
   on_adopt_prewritten : (String) -> Unit = fn(_ : String) -> Unit {},
   defer_delete : Bool = false,
-  prewritten_root : Option[PrewrittenRoot] = None) -> Result[Unit,String] {
+  prewritten_root : Option[PrewrittenRoot] = None, broken_locators : Map[String, String] = Map::new()) -> Result[Unit,String] {
   let a = match self.access { Some(v) => v; None => return Err(catalog_bad) }
   let state = match self.state { Some(v) => v; None => return Err(catalog_bad) }
   if self.closed { return Err(catalog_bad) }
@@ -688,7 +688,7 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   (a.check)()?
   let unconf_prev = self.unconfirmed_previous(state.pin.hash)
   self.check_deferred_previous_cap(defer_delete, unconf_prev, t_commit0)?
-  self.flush_bundles(if now >= 0L { now } else if events.length() > 0 { events[0].deleted_at } else { self.client.catalog_time() }, archive_releases=archive_releases)?
+  self.flush_bundles(if now >= 0L { now } else if events.length() > 0 { events[0].deleted_at } else { self.client.catalog_time() }, archive_releases=archive_releases, broken_locators=broken_locators)?
   for k in self.allocated.keys() { if !self.live_object(k) { return Err(catalog_bad) } }
   self.check_deferred_previous_cap(defer_delete, unconf_prev, t_commit0)?
   self.closed = true

@@ -180,7 +180,7 @@ test "hotfix6: alternating P/Q compressed priors across full 2048 cache open eac
   plan_cat.opened_tick = 0L
   let pw = LivePrewrite::{
     snap: Some(empty_seed), leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
-    adopt_present: Map::new(), adopt_broken: Map::new(),
+    adopt_present: Map::new(), adopt_broken: Map::new(), adopt_broken_locs: Map::new(),
     all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
     stale_read_err: None,
   }
@@ -200,7 +200,9 @@ test "hotfix6: alternating P/Q compressed priors across full 2048 cache open eac
   unlocked_q_gets = 0
   let pw_inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
   let _ = live_ok(live_precheck_adopt_small_priors(plan_cat, pw_inv, stager.bundles, false, prev_set,
-    verified_present=Some(pw.adopt_present), verified_broken=Some(pw.adopt_broken)))
+    verified_present=Some(pw.adopt_present), verified_broken=Some(pw.adopt_broken),
+    broken_locs=Some(pw.adopt_broken_locs)))
+  let _ = live_note_new_broken_locs(pw.adopt_broken_locs, carry, None)
   debug_assert(unlocked_p_gets == 1 && unlocked_q_gets == 1,
     "prioritized seed replay slot must open P and Q once each, got P=" + unlocked_p_gets.to_string() +
     " Q=" + unlocked_q_gets.to_string())
@@ -308,7 +310,9 @@ test "hotfix6: transient 503 on prior open_pack propagates error and preserves h
   let v3 = live_ok(LiveView::new(level.client, "w1", ORIGIN, c3))
   let pw3 = live_empty_prewrite()
   let _ = live_ok(live_precheck_adopt_small_priors(c3, LiveInventory::{ present: Map::new(), broken: Map::new() }, stager.bundles, false, Map::new(),
-    verified_present=Some(pw3.adopt_present), verified_broken=Some(pw3.adopt_broken)))
+    verified_present=Some(pw3.adopt_present), verified_broken=Some(pw3.adopt_broken),
+    broken_locs=Some(pw3.adopt_broken_locs)))
+  let _ = live_note_new_broken_locs(pw3.adopt_broken_locs, carry, None)
   let r3 = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(level, h_commit, false, Map::new(), Map::new(), false, fn(_) {},
       fn() { Ok(c3) }, coa_empty_plan(c3, v3, rig.target), stager, carry, Map::new(), fn(f) { f() }, prewrite=Some(pw3))

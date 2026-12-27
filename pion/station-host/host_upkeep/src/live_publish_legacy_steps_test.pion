@@ -167,7 +167,7 @@ fn llu_run_broken_archive_case(bundle : Bool, corrupt : Bool) -> Unit {
   )
   let res_str = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
   debug_assert(res == Ok(0), label + ": must replace broken prior and converge, got " + res_str)
-  llu_check_compressible_done(label, rig, next, comp_hash, comp_payload, comp_file_key, counts, open_calls, 1)
+  llu_check_compressible_done(label, rig, next, comp_hash, comp_payload, comp_file_key, counts, open_calls, if bundle { 2 } else { 1 })
   brd_rm_rf(rig.root)
 }
 

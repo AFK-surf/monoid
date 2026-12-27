@@ -15,6 +15,7 @@ test "s3_log_stepped reports uploaded_logs alongside chunk counters" {
   ss.uploaded_bytes = 4096L
   ss.remaining_chunks = 5
   ss.remaining_bytes = 10240L
+  ss.remaining_known = true
   let lines : Array[String] = []
   s3_log_stepped(fn(l) { lines.push(l) }, "target-a", 1, 250L, stats=Some(ss))
   debug_assert(lines.length() == 1, "one stepped log line")
