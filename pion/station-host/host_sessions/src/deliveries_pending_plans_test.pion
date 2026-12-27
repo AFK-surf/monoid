@@ -78,7 +78,8 @@ fn dpp_is_delivery_step(d : String) -> Bool {
   false
 }
 
-// Every step of each statement's plan that reads deliveries or letter_deliveries goes through its pending index.
+// Every step of each statement's plan that reads deliveries or letter_deliveries goes through its pending index, or seeks the
+// messages put aside alone.
 fn dpp_plans_pending(db : sql_db::Db, what : String, asked : Array[(String, Array[base_codec::Json])], require_seek : Bool = false) -> Unit {
   debug_assert(asked.length() > 0, what + ": asked nothing of deliveries")
   for item in asked {
@@ -91,7 +92,8 @@ fn dpp_plans_pending(db : sql_db::Db, what : String, asked : Array[(String, Arra
       let d = text_column(r, "detail")
       if !dpp_is_delivery_step(d) { continue }
       steps += 1
-      if (require_seek && !d.starts_with("SEARCH ")) || (!d.contains("USING INDEX deliveries_pending") && !d.contains("USING INDEX letter_deliveries_pending")) {
+      let aside = d.contains(" INDEX deliveries_taken (session=? AND delivered_at<?)") || d.contains(" INDEX deliveries_taken (session=? AND delivered_at=?)")
+      if (require_seek && !d.starts_with("SEARCH ")) || (!d.contains("USING INDEX deliveries_pending") && !d.contains("USING INDEX letter_deliveries_pending") && !aside) {
         panic(what + ": reads past the pending index: " + sb.to_string() + " in " + sql)
       }
     }
@@ -146,6 +148,12 @@ test "retention, pending counts and handoff seek only pending input before and a
     (HANDOFF_DELETE_LETTERS, [key]),
     (HANDOFF_PERSON_MESSAGES, [key]),
     (HANDOFF_THREAD_MESSAGES, [key, thread]),
+    (HANDOFF_DELETE_ASIDE, [key]),
+    (station_store::PUT_ASIDE_SQL, [key, base_codec::json_int(-5)]),
+    (station_store::ASIDE_SQL, [key]),
+    (station_store::PUT_BACK_SQL, [key]),
+    (station_store::PUT_BACK_OF_SQL, [key, base_codec::json_int(-5)]),
+    (station_store::ASIDE_GONE_SQL, [key, base_codec::json_int(5)]),
   ]
   for analyzed in [false, true] {
     if analyzed { debug_assert(db.exec("ANALYZE").is_ok(), "analyze") }
@@ -157,6 +165,49 @@ test "retention, pending counts and handoff seek only pending input before and a
   }
   db.close()
   clone_rm_rf(dir)
+}
+
+// What s7 was said of late: "2001 waits", "2001 aside".
+fn dpp_late(db : sql_db::Db) -> String {
+  match db.first("SELECT group_concat(v,', ') AS v FROM (SELECT n || CASE WHEN delivered_at IS NULL THEN ' waits' WHEN delivered_at<0 THEN ' aside' ELSE ' given' END AS v FROM deliveries WHERE session='s7' AND n>?1 ORDER BY n)", [base_codec::json_int(DPP_HISTORY)]) {
+    Ok(Some(r)) => text_column(r, "v")
+    _ => panic("no row")
+  }
+}
+
+test "what is put aside waits for nobody, whatever index the store lacks, till it is put back: all of it, or what one wait put there alone" (w : World) {
+  station_sys::set_world(w)
+  for index in ["", "deliveries_pending", "letter_deliveries_pending", "deliveries_taken"] {
+    let (dir, db) = dpp_open()
+    dpp_seed(db, 10000000L)
+    debug_assert(db.exec("INSERT INTO deliveries(thread,n,session) VALUES(8,2003,'s8')").is_ok(), "another chat's")
+    if index != "" { debug_assert(db.exec("DROP INDEX " + index).is_ok(), "drop " + index) }
+    let waits = fn(late : String, count : Int64, what : String) -> Unit {
+      let n = match station_store::count_pending_in_tx(db, "s7") { Ok(n) => n; Err(e) => panic(e.message) }
+      debug_assert(dpp_late(db) == late && n == count, index + ": " + what + ": " + dpp_late(db) + "; " + n.to_string() + " wait, its letter with them")
+    }
+    let put_aside = fn(ended : Int64) -> Unit {
+      debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::put_aside_in_tx(t, "s7", ended) }).is_ok(), index + ": put aside")
+    }
+    let put_back = fn(ended : Option[Int64]) -> Bool { match station_store::put_back(db, "s7", ended~) { Ok(any) => any; Err(e) => panic(e.message) } }
+    put_aside(50L)
+    debug_assert(db.exec("INSERT INTO deliveries(thread,n,session) VALUES(7,2002,'s7')").is_ok(), "one more")
+    waits("2001 aside, 2002 waits", 2L, "one aside, one said since")
+    put_aside(60L)
+    waits("2001 aside, 2002 aside", 1L, "both aside")
+    debug_assert(match db.first("SELECT delivered_at AS at FROM deliveries WHERE session='s8' AND n=2003", []) { Ok(Some(r)) => sql_db::row_val(r, "at") is Null; _ => false }, index + ": another chat's waits on")
+    debug_assert(!put_back(Some(40L)), index + ": nothing aside of that one")
+    debug_assert(put_back(Some(60L)), index + ": the later one's back")
+    waits("2001 aside, 2002 waits", 2L, "the first one's aside still")
+    // (where the end is not known, aside all the same)
+    put_aside(0L)
+    waits("2001 aside, 2002 aside", 1L, "both aside again")
+    debug_assert(put_back(None), index + ": all of it back")
+    waits("2001 waits, 2002 waits", 3L, "both wait")
+    debug_assert(!put_back(None) && !put_back(Some(50L)), index + ": nothing aside any more")
+    db.close()
+    clone_rm_rf(dir)
+  }
 }
 
 test "undelivered input per session reads through the pending indexes, analyzed or not, and finds what waits" (w : World) {
@@ -173,7 +224,7 @@ test "undelivered input per session reads through the pending indexes, analyzed 
     debug_assert(got[0] && !got[1], at + "has_pending_delivery: s7 waits, s8 does not")
 
     let newest : Array[String] = []
-    dpp_plans_pending(db, at + "cap_latest_person_msg", dpp_asked(db, fn() -> Unit { newest.push(cap_latest_person_msg(db, "s7")) }))
+    dpp_plans_pending(db, at + "cap_latest_person_msg", dpp_asked(db, fn() -> Unit { newest.push(cap_latest_person_msg(db, "s7").unwrap_or("not read")) }))
     debug_assert(newest[0] == DPP_PENDING_N.to_string() + ".1", at + "cap_latest_person_msg: " + newest[0])
 
     let inbound : Array[Bool] = []

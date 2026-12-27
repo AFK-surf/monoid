@@ -14,16 +14,25 @@ fn plugin_runtime_finish_turn(
   asked_stop : Int64,
 ) -> Result[Unit, String] {
   let tid = state.active_turn_id
+  let saw_fatal = state.fatal_error
   state.flush_open_steps(input)
   state.write_usage(tid, input.model)
+  state.emit_no_mcp_answer(input, tid, stop_reason, saw_fatal)
   stall.on_turn_ended()
   state.active_turn_id = ""
   state.turn_ended = None
+  state.fatal_error = false
   state.events_buf.clear()
   match stop_reason {
     "end_turn" => {
-      state.write_end("completed", "")
-      Ok(())
+      if saw_fatal {
+        let msg = state.format_error("runtime turn ended after fatal error")
+        state.write_end("error", msg)
+        Err(msg)
+      } else {
+        state.write_end("completed", "")
+        Ok(())
+      }
     }
     "cancelled" => {
       if asked_stop >= 0L || host_runtime::cancelled(input.stop) {
@@ -102,6 +111,11 @@ fn plugin_runtime_start_turn(
   written_ref : Array[Bool],
 ) -> Result[Bool, String] {
   let tid = if input.turn != "" { input.turn } else { fresh_id() }
+  let eff_mcp = session.has_cap("mcp") && state.has_mcp_negotiated.unwrap_or(true)
+  state.has_mcp = eff_mcp
+  if !input.report(Request::RuntimeMode(input.key, input.turn, eff_mcp)) {
+    return Err("station stopped")
+  }
   let abort_tok = host_runtime::CancelToken::any(stop, leave)
   let on_dispatch = fn() {
     if !written_ref[0] && input.report(Request::Written(input.key, input.turn)) {
@@ -175,8 +189,10 @@ fn plugin_runtime_drain_steers(
       Some(raw) => {
         let (seq, raw_steer) = unpack_steer(raw)
         let text = plugin_runtime_prompt_text(raw_steer)
-        match session.steer(state.active_turn_id, text) {
-          Ok(_) => {
+        if state.has_steer_negotiated == Some(false) { let _ = input.receipt(seq, BatchReceipt::Rejected); continue }
+        let input_id = if seq > 0 { state.active_turn_id + ":" + seq.to_string() } else { state.steer_seq = state.steer_seq + 1L; state.active_turn_id + ":s" + state.steer_seq.to_string() }
+        match session.steer(state.active_turn_id, text, input_id=input_id) {
+          Ok(payload) if proto::steer_result_accepted(payload, expected_input_id=input_id, expected_turn_id=state.active_turn_id) => {
             state.flush_thinking(input)
             state.flush_text(input)
             let user_line = base_codec::json_obj([
@@ -190,7 +206,7 @@ fn plugin_runtime_drain_steers(
             }
             if state.turn_ended.is_some() { break }
           }
-          Err(_) => {
+          Ok(_) | Err(_) => {
             let _ = input.receipt(seq, BatchReceipt::Rejected)
           }
         }
@@ -227,33 +243,6 @@ fn plugin_runtime_fail_close(
   Err(state.redact(msg))
 }
 
-fn plugin_runtime_exit_err(state : PluginRuntimeState, fk : Array[TurnFailKind]) -> (String, String) {
-  match state.last_error {
-    Some(_) => ("session_closed", state.format_error(ACP_EXITED))
-    None => {
-      fk[0] = TurnFailKind::Exited
-      match state.process_exit_error {
-        Some(detail) if detail != "" => ("process_exited", ACP_EXITED + " (" + detail + ")")
-        _ => ("process_exited", ACP_EXITED)
-      }
-    }
-  }
-}
-
-fn plugin_runtime_noop_io() -> AgentIo {
-  AgentIo::{
-    read: fn() -> Result[AgentOutput, String] { Ok(Idle) },
-    write: fn(_line : String) -> Result[Unit, String] { Err("no subprocess stdin for http_sse transport") },
-    consumed: fn(_bytes : Int64) -> Unit { () },
-    pid: 0,
-  }
-}
-
-fn plugin_runtime_format_open_error(state : PluginRuntimeState, code : String, msg : String) -> String {
-  let safe_code = if code != "" { code } else { "error" }
-  state.redact("runtime plugin (" + safe_code + "): " + msg)
-}
-
 fn plugin_runtime_exchange(
   state : PluginRuntimeState,
   session : host_plugins::RuntimeSession,
@@ -270,6 +259,10 @@ fn plugin_runtime_exchange(
   w~ : Option[World] = None,
   http_iters~ : Option[Array[Int]] = None,
 ) -> Result[Unit, String] {
+  if !http_mode && (state.peer_tainted || (state.ready && (io.has_pending)())) {
+    state.peer_tainted = true
+    return Err("stale partial frame from previous turn")
+  }
   state.add_redact(input.credential)
   state.reset_turn_buffers()
   let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Acp, stall_ms)
@@ -568,8 +561,7 @@ fn plugin_runtime_exchange(
             let save_and_ack = fn() -> Unit {
               if !acked_done[0] {
                 acked_done[0] = true
-                for k in idx..<lines.length() { state.pending_lines.push(lines[k]) }
-                if acked > 0L { (io.consumed)(acked) }
+                plugin_runtime_ack_batch(state, lines, idx, acked, io)
               }
             }
             match settle(save_and_ack) {
@@ -606,8 +598,7 @@ fn plugin_runtime_exchange(
         let save_and_ack = fn() -> Unit {
           if !acked_done[0] {
             acked_done[0] = true
-            for k in idx..<lines.length() { state.pending_lines.push(lines[k]) }
-            if acked > 0L { (io.consumed)(acked) }
+            plugin_runtime_ack_batch(state, lines, idx, acked, io)
           }
         }
         match r {
@@ -670,6 +661,14 @@ fn plugin_runtime_open_agent(
   }
   let input = first.input
   let mcp_servers = plugin_runtime_build_mcp(spec, input)?
+  let mcp_stdio_servers : Option[proto::Json] = if input.mcp_url != "" {
+    match generic_tool_servers(input, false) {
+      Ok(j) => base_json_to_proto(j)
+      Err(_) => None
+    }
+  } else {
+    None
+  }
   let generic_spec = generic_launch_spec_digest(spec)
   let resumed_raw = if input.resume != "" && profile_id != "" {
     generic_raw_id(input.resume, profile_id, input.profile_home, spec=generic_spec)?
@@ -724,6 +723,7 @@ fn plugin_runtime_open_agent(
     state.hooks(io.write),
     resume_id=resumed_raw,
     mcp_servers=mcp_servers,
+    mcp_stdio_servers=mcp_stdio_servers,
     plugin_config=generic_runtime_plugin_config(spec),
     transport=Some(transport),
     hard_stop=Some(hard_stop),
@@ -755,7 +755,7 @@ fn plugin_runtime_open_agent(
       }
       ""
     },
-    outlived: None,
+    outlived: Some(fn() -> Bool { !http_mode && (state.peer_tainted || (state.ready && (io.has_pending)())) }),
     sign_in_expired: None,
     credential_lease: None,
   })

@@ -1,0 +1,644 @@
+// PR 5 regression tests in `host_sessions`:
+// - P1 #1: Non-MCP runtime turns (real `runtime_http_sse_demo.wasm` & direct `monoid-runtime-v1`)
+//   settle idempotently via `actor_handle_ended_with` -> `entries` agent message + `all_done`,
+//   zero `tools-retry`/`nudge`; error/cancel/thinking-only/tool-only never auto-post; MCP-capable
+//   keeps `tools_unreachable` retry.
+// - P1 #2: Direct HTTP SSE state matrix + host `fatal_error` gate refusing `end_turn` as completed.
+// - P1 #3: Steer rejection (`accepted:false, status:"rejected_busy"`) for `seq == 0` and `seq > 0`,
+//   plus direct HTTP and stdio steer accept/reject semantics.
+// - P1 #4: Direct HTTP honest probe (invalid endpoint, no probeEndpoint -> unknown, 401 auth, 2xx ok)
+//   and `profiles_crud` patch preservation of `protocol` and `config`.
+// - P1 #5: `totalTokens: 144` without breakdown writes `{"totalTokens":144,"breakdownKnown":false}`,
+//   never fake `0` or stuffing `inputTokens`; same-turn usage deduplication.
+// - P1 #7 + pilot parity: direct stdio `monoid-runtime-v1` full exchange & `runtime_acp_demo.wasm` vs
+//   native generic `AcpProcess` on the same mock ACP peer.
+
+import "base_codec"
+import "host_http"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn pr5s_net_sse(steps_by_turn : Array[Array[Result[Option[Bytes], String]]], urls : Array[String], steer_resp : String) -> host_plugins::Net {
+  let mut call_n = 0
+  host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(ask, _ms) {
+      urls.push(ask.method + " " + ask.url)
+      if ask.url.contains("/steer") {
+        let mut sent = false
+        let rd = fn(_ms : Int) -> Result[Option[Bytes], String] {
+          if !sent { sent = true; Ok(Some(steer_resp.to_bytes())) } else { Ok(None) }
+        }
+        return Ok(host_plugins::HttpAnswer::{
+          head: fn(_ms) { Ok(host_plugins::HttpHead::{ status: 200, headers: [proto::Header::{ name: "content-type", value: "application/json" }] }) },
+          read: rd, read_poll: rd, close: fn() { () },
+        })
+      }
+      if ask.url.contains("/cancel") {
+        return Ok(host_plugins::HttpAnswer::{
+          head: fn(_ms) { Ok(host_plugins::HttpHead::{ status: 200, headers: [proto::Header::{ name: "content-type", value: "application/json" }] }) },
+          read: fn(_ms) { Ok(None) }, read_poll: fn(_ms) { Ok(None) }, close: fn() { () },
+        })
+      }
+      let steps = if call_n < steps_by_turn.length() { steps_by_turn[call_n] } else { [Ok(None)] }
+      call_n = call_n + 1
+      let mut idx = 0
+      let rd = fn(_ms : Int) -> Result[Option[Bytes], String] {
+        if idx >= steps.length() { return Ok(None) }
+        let out = steps[idx]
+        idx = idx + 1
+        out
+      }
+      Ok(host_plugins::HttpAnswer::{
+        head: fn(_ms) { Ok(host_plugins::HttpHead::{ status: 200, headers: [proto::Header::{ name: "content-type", value: "text/event-stream" }] }) },
+        read: rd, read_poll: rd, close: fn() { () },
+      })
+    },
+  }
+}
+
+fn pr5s_direct_cfg(reopen~ : String = "", steer~ : String = "", cancel~ : String = "") -> Option[proto::Json] {
+  let fs : Array[(String, proto::Json)] = [("endpoint", proto::js("https://direct.example.com/v1/stream"))]
+  if reopen != "" { fs.push(("reopenOnEof", proto::js(reopen))) }
+  if steer != "" { fs.push(("steerEndpoint", proto::js(steer))) }
+  if cancel != "" { fs.push(("cancelEndpoint", proto::js(cancel))) }
+  Some(proto::Json::Obj(fs))
+}
+
+fn pr5s_mailbox_pair(w : World) -> (host_runtime::Mailbox[String], host_runtime::Mailbox[host_http::Publication], host_runtime::Mailbox[Request]) {
+  let ib : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let ev : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
+  let rq : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  ignore(w)
+  (match ib { Ok(m) => m; Err(e) => panic(e) }, match ev { Ok(m) => m; Err(e) => panic(e) }, match rq { Ok(m) => m; Err(e) => panic(e) })
+}
+
+fn pr5s_drain_reqs(rq : host_runtime::Mailbox[Request], owner : TurnOwner, key : String) -> Unit {
+  while true {
+    match rq.receive() {
+      Some(Request::RuntimeMode(k, t, has_mcp)) => if k == key { note_runtime_mode(owner, k, t, has_mcp) }
+      Some(Request::RuntimeAnswer(k, t, text)) => if k == key { note_runtime_answer(owner, k, t, text) }
+      Some(_) => ()
+      None => break
+    }
+  }
+}
+
+fn pr5s_drain_said(ev : host_runtime::Mailbox[host_http::Publication], owner : TurnOwner, key : String) -> Unit {
+  while true {
+    match ev.receive() {
+      Some(p) => note_live_said(owner, key, p.data)
+      None => break
+    }
+  }
+}
+
+fn pr5s_count_entries(db : sql_db::Db, key : String) -> (Int, String) {
+  let rows = match db.all("SELECT text FROM entries WHERE author_kind='agent' AND kind='message' AND author=?1 ORDER BY n ASC", [base_codec::json_str(key)]) {
+    Ok(rs) => rs
+    Err(e) => panic(e.message)
+  }
+  let last = if rows.length() > 0 { text_column(rows[rows.length() - 1], "text") } else { "" }
+  (rows.length(), last)
+}
+
+fn pr5s_seed_thread_session(db : sql_db::Db, key : String) -> Unit {
+  debug_assert(
+    db.exec("INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) SELECT id,'" + key + "','ember',1 FROM threads WHERE home='" + key + "'").is_ok(),
+    "seed thread_sessions " + key,
+  )
+}
+
+test "pr5 P1-1: non-MCP dual-path (real Wasm & direct) settles idempotently; error/cancel/thinking/tool skip; MCP keeps retry" (w : World) {
+  station_sys::set_world(w)
+  let prev = host_plugins::station_alpha_enabled()
+  host_plugins::set_station_alpha_for_test(Some(true))
+  let dir = rl_temp_dir("pr5-p1-1")
+  let home = dir + "/homes/p1"
+  debug_assert(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare home")
+  let tools = pr3_install_sse_demo(dir)
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), mode=384), "cfg")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let engine = r2_test_engine(dir, admin)
+  let owner = mbw_make_owner(dir)
+  let (ib, ev, rq) = pr5s_mailbox_pair(w)
+  let launches = [0]
+  let on_start = Some(fn(_r : Map[String, base_codec::Json], _t : String, _p : String, _tr : Array[String]) -> Result[Unit, String] { launches[0] = launches[0] + 1; Ok(()) })
+
+  // 1a. Real runtime_http_sse_demo.wasm (no mcp cap) -> auto-posts final text & declares all_done, zero retries.
+  let sk_w = "s-pr5-wasm"
+  fb66_seed_session(db, sk_w, "t", "acp", "ag", false)
+  pr5s_seed_thread_session(db, sk_w)
+  r2_seed_turn(db, sk_w, "tw1", "ag", "message", 1000L)
+  let run_w = r2_make_run("ag", "tw1", ["ag"])
+  owner.active.set(sk_w, run_w)
+  owner.failover.tools.note_process_opened(sk_w, "acp")
+  let net_w = pr5s_net_sse([[Ok(Some("event: thinking.delta\ndata: {\"text\":\"secret plan\"}\n\nevent: text.delta\ndata: {\"text\":\"final wasm answer [report](nonexistent.pdf)\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"tw1\",\"stopReason\":\"end_turn\"}\n\n".to_bytes())), Ok(None)]], [], "")
+  let st_w = PluginRuntimeState::new("ag", home, "/work", "spec-w", "", "", "")
+  let env_w = host_plugins::CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "none")) }, net: net_w, stop: host_runtime::CancelToken::new(), now_ms: host_plugins::wall_clock(), clock: host_plugins::wall_clock }
+  let ses_w = match host_plugins::RuntimeDriver::new(tools).open_session(PR3_WS, pr3_policy_fn(), PR3_SSE_ID, sk_w, "/work", "m", host_plugins::station_wire(-1, fn(_u) { "" }, fn(_k, _h) { Err(proto::policy_err("secret_unset", "none")) }, host_plugins::wall_clock, fn(_c, _h, _f) { () }), env_w, st_w.hooks(fn(_l) { Err("no") }), plugin_config=Some(proto::obj([("endpoint", proto::js("https://runtime.example.com/v1/stream"))]))) { Ok(s) => s; Err((c, m)) => panic(c + ": " + m) }
+  let inp_w = RunnerInput::{ ..pr3_input(dir, home, "tw1", host_runtime::CancelToken::new(), ib, ev, rq), key: sk_w }
+  debug_assert(plugin_runtime_exchange(st_w, ses_w, plugin_runtime_noop_io(), "hi", inp_w, host_runtime::CancelToken::new(), http_mode=true) is Ok(_), "wasm turn ok")
+  pr5s_drain_reqs(rq, owner, sk_w)
+  pr5s_drain_said(ev, owner, sk_w)
+  let said_w = unposted_said_text(owner, sk_w, "tw1")
+  debug_assert(is_no_mcp_runtime_turn(owner, sk_w, "tw1"), "wasm registered no_mcp_turns")
+  debug_assert(said_w == "final wasm answer [report](nonexistent.pdf)", "wasm unposted_said_text=" + said_w)
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, sk_w, "tw1", None, dir, 2000L, 2000L, on_start=on_start)
+  let (n_w, txt_w) = pr5s_count_entries(db, sk_w)
+  let att_null_w = match db.first("SELECT attachments FROM entries WHERE author_kind='agent' AND kind='message' AND author=?1 LIMIT 1", [base_codec::json_str(sk_w)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "attachments") { Null => true; _ => false }
+    _ => false
+  }
+  let dec_w = match db.first("SELECT declared FROM turns WHERE id='tw1'", []) { Ok(Some(r)) => text_column(r, "declared"); _ => "" }
+  debug_assert(n_w == 1 && txt_w == "final wasm answer [report](nonexistent.pdf)" && att_null_w && dec_w == "all_done" && launches[0] == 0, "wasm non-MCP settle: n=" + n_w.to_string() + " txt=" + txt_w + " att_null=" + att_null_w.to_string() + " dec=" + dec_w + " launches=" + launches[0].to_string())
+  // Idempotent if called again.
+  let _ = db.run("UPDATE turns SET ended_at=NULL WHERE id='tw1'", [])
+  owner.active.set(sk_w, run_w)
+  note_runtime_mode(owner, sk_w, "tw1", false)
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, sk_w, "tw1", None, dir, 2100L, 2100L, on_start=on_start)
+  debug_assert(pr5s_count_entries(db, sk_w).0 == 1, "wasm non-MCP idempotent")
+  let _ = ses_w.close(); ses_w.release()
+
+  // 1b. Direct monoid-runtime-v1 HTTP -> auto-posts final text & declares all_done, zero retries.
+  let sk_d = "s-pr5-direct"
+  fb66_seed_session(db, sk_d, "t", "acp", "ag", false)
+  pr5s_seed_thread_session(db, sk_d)
+  r2_seed_turn(db, sk_d, "td1", "ag", "message", 3000L)
+  owner.active.set(sk_d, r2_make_run("ag", "td1", ["ag"]))
+  owner.failover.tools.note_process_opened(sk_d, "acp")
+  let cfg_d = pr5s_direct_cfg()
+  let man_d = match direct_runtime_manifest(cfg_d) { Ok(m) => m; Err(e) => panic(e) }
+  let net_d = pr5s_net_sse([[Ok(Some("event: text.delta\ndata: {\"text\":\"direct final reply\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"td1\",\"stopReason\":\"end_turn\"}\n\n".to_bytes())), Ok(None)]], [], "")
+  let st_d = PluginRuntimeState::new("ag", home, "/work", "spec-d", "", "", "")
+  let inp_d = RunnerInput::{ ..pr3_input(dir, home, "td1", host_runtime::CancelToken::new(), ib, ev, rq), key: sk_d }
+  debug_assert(direct_http_exchange(st_d, man_d, cfg_d, net_d, fn(_k, _h) { Err(proto::policy_err("secret_unset", "none")) }, [], "hi", inp_d, host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Ok(_), "direct turn ok")
+  pr5s_drain_reqs(rq, owner, sk_d)
+  pr5s_drain_said(ev, owner, sk_d)
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, sk_d, "td1", None, dir, 3500L, 3500L, on_start=on_start)
+  let (n_d, txt_d) = pr5s_count_entries(db, sk_d)
+  let dec_d = match db.first("SELECT declared FROM turns WHERE id='td1'", []) { Ok(Some(r)) => text_column(r, "declared"); _ => "" }
+  debug_assert(n_d == 1 && txt_d == "direct final reply" && dec_d == "all_done" && launches[0] == 0, "direct non-MCP settle: n=" + n_d.to_string() + " txt=" + txt_d + " dec=" + dec_d)
+
+  // 1c. Failed, cancelled, thinking-only, and tool-only turns must NOT auto-post.
+  let sk_e = "s-pr5-err"
+  fb66_seed_session(db, sk_e, "t", "acp", "ag", false)
+  pr5s_seed_thread_session(db, sk_e)
+  for tc in [("te", Some("boom"), false, "ignored"), ("tc", None, true, "ignored"), ("tt", None, false, "")] {
+    r2_seed_turn(db, sk_e, tc.0, "ag", "message", 4000L)
+    owner.active.set(sk_e, r2_make_run("ag", tc.0, ["ag"]))
+    note_runtime_mode(owner, sk_e, tc.0, false)
+    if tc.2 { owner.stopping.set(sk_e, tc.0) }
+    if tc.3 != "" { said_turn_for(owner, sk_e, tc.0).text = tc.3 }
+    let _ = actor_handle_ended_with(None, None, engine, db, owner, sk_e, tc.0, tc.1, dir, 4100L, 4100L, on_start=on_start)
+    let _ = owner.stopping.remove(sk_e)
+  }
+  debug_assert(pr5s_count_entries(db, sk_e).0 == 0 && launches[0] == 0, "err/cancel/empty non-MCP did not auto-post or retry")
+
+  // 1d. MCP-capable runtime keeps original tools_unreachable retry path.
+  let sk_m = "s-pr5-mcp"
+  fb66_seed_session(db, sk_m, "t", "acp", "ag", false)
+  pr5s_seed_thread_session(db, sk_m)
+  r2_seed_turn(db, sk_m, "tm1", "ag", "message", 5000L)
+  owner.active.set(sk_m, r2_make_run("ag", "tm1", ["ag"]))
+  owner.failover.tools.note_process_opened(sk_m, "acp")
+  note_runtime_mode(owner, sk_m, "tm1", true)
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, sk_m, "tm1", None, dir, 5100L, 5100L, on_start=on_start)
+  debug_assert(launches[0] == 1, "MCP-capable runtime triggered tools_unreachable retry, launches=" + launches[0].to_string())
+
+  for m in [ib] { m.release(w) }; ev.release(w); rq.release(w); admin.release(w)
+  store.close()
+  host_plugins::set_station_alpha_for_test(Some(prev))
+  rl_rm_tree(dir)
+}
+
+test "pr5 P1-2: direct HTTP SSE matrix and host fatal_error gate" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr5-p1-2")
+  let home = dir + "/homes/p2"
+  debug_assert(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
+  let (ib, ev, rq) = pr5s_mailbox_pair(w)
+  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+
+  // Host fatal_error gate refuses end_turn as completed.
+  let st_f = PluginRuntimeState::new("ag", home, "/work", "spec-f", "", "", "")
+  let stall_f = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Acp, 5000L)
+  let inp_f = pr3_input(dir, home, "tf1", host_runtime::CancelToken::new(), ib, ev, rq)
+  st_f.active_turn_id = "tf1"
+  st_f.events_buf.push(proto::obj([("type", proto::js("error")), ("code", proto::js("fatal_boom")), ("message", proto::js("bad")), ("fatal", proto::Json::Bool(true))]))
+  let _ = st_f.drain_events(inp_f, stall_f, 100L, 100L)
+  debug_assert(st_f.fatal_error, "host recorded fatal_error")
+  debug_assert(plugin_runtime_finish_turn(st_f, inp_f, stall_f, "end_turn", -1L).is_err(), "host refused end_turn after fatal_error")
+
+  // Direct HTTP matrix: rate_limit->EOF, text+auth->EOF, stale turn.ended, cancel, end_turn, turn-2 reopen.
+  let cfg_ro = pr5s_direct_cfg(reopen="https://direct.example.com/v1/reopen", cancel="https://direct.example.com/v1/cancel")
+  let man_ro = match direct_runtime_manifest(cfg_ro) { Ok(m) => m; Err(e) => panic(e) }
+  let urls1 : Array[String] = []
+  let st1 = PluginRuntimeState::new("ag", home, "/work", "s1", "", "", "")
+  let net1 = pr5s_net_sse([[Ok(Some("event: error\ndata: {\"code\":\"rate_limit\",\"message\":\"limit\"}\n\n".to_bytes())), Ok(None)]], urls1, "")
+  debug_assert(direct_http_exchange(st1, man_ro, cfg_ro, net1, no_sec, [], "go", pr3_input(dir, home, "t1", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]).is_err(), "direct rate_limit->EOF errored")
+  debug_assert(urls1.length() == 1, "direct rate_limit->EOF did not reopen")
+
+  let urls2 : Array[String] = []
+  let st2 = PluginRuntimeState::new("ag", home, "/work", "s2", "", "", "")
+  let net2 = pr5s_net_sse([[Ok(Some("event: text.delta\ndata: {\"text\":\"p\"}\n\nevent: error\ndata: {\"code\":\"auth\",\"message\":\"no\"}\n\n".to_bytes())), Ok(None)]], urls2, "")
+  debug_assert(direct_http_exchange(st2, man_ro, cfg_ro, net2, no_sec, [], "go", pr3_input(dir, home, "t2", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]).is_err(), "direct text+auth->EOF errored")
+
+  let st3 = PluginRuntimeState::new("ag", home, "/work", "s3", "", "", "")
+  let net3 = pr5s_net_sse([[Ok(Some("event: turn.ended\ndata: {\"turnId\":\"old\",\"stopReason\":\"end_turn\"}\n\nevent: text.delta\ndata: {\"text\":\"kept\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"t3\",\"stopReason\":\"end_turn\"}\n\n".to_bytes()))]], [], "")
+  debug_assert(direct_http_exchange(st3, man_ro, cfg_ro, net3, no_sec, [], "go", pr3_input(dir, home, "t3", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Ok(_), "direct stale turn.ended ignored")
+  debug_assert(pr3_read_transcript(home, st3).contains("kept"), "direct text after stale turn.ended kept")
+
+  let urls4 : Array[String] = []
+  let st4 = PluginRuntimeState::new("ag", home, "/work", "s4", "", "", "")
+  let net4 = pr5s_net_sse([
+    [Ok(Some("event: text.delta\ndata: {\"text\":\"a1\"}\n\n".to_bytes())), Ok(None)],
+    [Ok(Some("event: text.delta\ndata: {\"text\":\"b1\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"r1\",\"stopReason\":\"end_turn\"}\n\n".to_bytes()))],
+    [Ok(Some("event: text.delta\ndata: {\"text\":\"a2\"}\n\n".to_bytes())), Ok(None)],
+    [Ok(Some("event: text.delta\ndata: {\"text\":\"b2\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"r2\",\"stopReason\":\"end_turn\"}\n\n".to_bytes()))],
+  ], urls4, "")
+  debug_assert(direct_http_exchange(st4, man_ro, cfg_ro, net4, no_sec, [], "1", pr3_input(dir, home, "r1", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Ok(_), "reopen turn 1 ok")
+  debug_assert(direct_http_exchange(st4, man_ro, cfg_ro, net4, no_sec, [], "2", pr3_input(dir, home, "r2", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Ok(_), "reopen turn 2 ok")
+  debug_assert(urls4.length() == 4 && urls4[1].contains("/reopen") && urls4[3].contains("/reopen"), "both direct turns reopened")
+
+  let urls5 : Array[String] = []
+  let stop5 = host_runtime::CancelToken::new()
+  let st5 = PluginRuntimeState::new("ag", home, "/work", "s5", "", "", "")
+  let net5 = pr5s_net_sse([[Err("timeout")]], urls5, "")
+  host_runtime::cancel(stop5)
+  debug_assert(direct_http_exchange(st5, man_ro, cfg_ro, net5, no_sec, [], "go", pr3_input(dir, home, "t5", stop5, ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Ok(_), "direct cancel ok")
+  debug_assert(pr3_read_transcript(home, st5).contains("\"status\":\"cancelled\""), "direct cancel recorded")
+
+  ib.release(w); ev.release(w); rq.release(w)
+  rl_rm_tree(dir)
+}
+
+test "pr5 P1-3: steer rejection (seq=0 and seq>0) emits Rejected without transcript write or Wrote/Through" (w : World) {
+  station_sys::set_world(w)
+  let prev = host_plugins::station_alpha_enabled()
+  host_plugins::set_station_alpha_for_test(Some(true))
+  let dir = rl_temp_dir("pr5-p1-3")
+  let home = dir + "/homes/p3"
+  debug_assert(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
+  let (ib, ev, rq) = pr5s_mailbox_pair(w)
+  let open_ready = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"session.ready\",\"runtimeSessionId\":\"sr\"}}],\"state\":\"\"}"
+  let rej_json = "{\"status\":\"done\",\"data\":{\"accepted\":false,\"status\":\"rejected_busy\"}}"
+  let end_turn = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"turn.ended\",\"turnId\":\"ts\",\"stopReason\":\"end_turn\"}}],\"state\":\"\"}"
+  let wasm = pr3_dispatch_wasm([(proto::OP_RUNTIME_OPEN, open_ready), (proto::OP_RUNTIME_STEER, rej_json), (proto::OP_RUNTIME_TURN_START, end_turn)], "{\"status\":\"done\"}")
+  let tools = pr3_install_custom(dir, PR3_WS, "monoid.example.pr5-steer-rej", wasm, caps="[\"cancel\",\"steer\",\"usage\",\"tools\"]")
+  let st = PluginRuntimeState::new("p3", home, "/work", "spec-p3", "", "", "")
+  let env = host_plugins::CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "none")) }, net: pr3_scripted_sse_net([], []), stop: host_runtime::CancelToken::new(), now_ms: host_plugins::wall_clock(), clock: host_plugins::wall_clock }
+  let ses = match host_plugins::RuntimeDriver::new(tools).open_session(PR3_WS, pr3_policy_fn(), "monoid.example.pr5-steer-rej", "s-rej", "/work", "m", host_plugins::station_wire(-1, fn(_u) { "" }, fn(_k, _h) { Err(proto::policy_err("secret_unset", "none")) }, host_plugins::wall_clock, fn(_c, _h, _f) { () }), env, st.hooks(fn(_l) { Err("no") })) { Ok(s) => s; Err((c, m)) => panic(c + ": " + m) }
+  let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Acp, 5000L)
+  let inp = pr3_input(dir, home, "ts", host_runtime::CancelToken::new(), ib, ev, rq)
+  st.active_turn_id = "ts"
+  let _ = ib.send("seq:0\nNO-SEQ")
+  let _ = ib.send("seq:9\nWITH-SEQ")
+  debug_assert(plugin_runtime_drain_steers(st, ses, inp, stall, -1L, 100L, 100L) is Ok(_), "drain_steers ok")
+  debug_assert(st.steer_seq == 1L, "seq==0 allocated stable steer_seq=1")
+  let mut rej_count = 0
+  let mut wrote_count = 0
+  while true {
+    match rq.receive() {
+      Some(Request::SteerReceipt(_, _, _, receipt)) => {
+        if receipt is BatchReceipt::Rejected { rej_count = rej_count + 1 } else { wrote_count = wrote_count + 1 }
+      }
+      Some(Request::SteerRejected(_, _)) => rej_count = rej_count + 1
+      Some(Request::Written(_, _)) | Some(Request::Read(_, _)) => wrote_count = wrote_count + 1
+      Some(_) => ()
+      None => break
+    }
+  }
+  debug_assert(rej_count == 2 && wrote_count == 0, "plugin steer reject: rej=" + rej_count.to_string() + " wrote=" + wrote_count.to_string())
+  let tr = pr3_read_transcript(home, st)
+  debug_assert(!tr.contains("NO-SEQ") && !tr.contains("WITH-SEQ"), "rejected steers not written to transcript: " + tr)
+  let _ = ses.close(); ses.release()
+
+  // Direct HTTP steer reject vs accept.
+  let cfg_s = pr5s_direct_cfg(steer="https://direct.example.com/v1/steer")
+  let man_s = match direct_runtime_manifest(cfg_s) { Ok(m) => m; Err(e) => panic(e) }
+  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let st_hr = PluginRuntimeState::new("p3", home, "/work", "s-hr", "", "", "")
+  let net_hr = pr5s_net_sse([[Ok(Some("event: text.delta\ndata: {\"text\":\"ok\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"thr\",\"stopReason\":\"end_turn\"}\n\n".to_bytes()))]], [], "{\"accepted\":false,\"status\":\"rejected_busy\"}")
+  let _ = ib.send("seq:5\nDIRECT-REJ")
+  debug_assert(direct_http_exchange(st_hr, man_s, cfg_s, net_hr, no_sec, [], "go", pr3_input(dir, home, "thr", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Ok(_), "direct steer reject turn ok")
+  debug_assert(!pr3_read_transcript(home, st_hr).contains("DIRECT-REJ"), "direct rejected steer skipped transcript")
+
+  let st_ha = PluginRuntimeState::new("p3", home, "/work", "s-ha", "", "", "")
+  let net_ha = pr5s_net_sse([[Ok(Some("event: text.delta\ndata: {\"text\":\"ok\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"tha\",\"stopReason\":\"end_turn\"}\n\n".to_bytes()))]], [], "{\"accepted\":true,\"inputId\":\"tha:6\",\"status\":\"queued\"}")
+  let _ = ib.send("seq:6\nDIRECT-ACC")
+  debug_assert(direct_http_exchange(st_ha, man_s, cfg_s, net_ha, no_sec, [], "go", pr3_input(dir, home, "tha", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Ok(_), "direct steer accept turn ok")
+  debug_assert(pr3_read_transcript(home, st_ha).contains("DIRECT-ACC"), "direct accepted steer wrote transcript")
+
+  ib.release(w); ev.release(w); rq.release(w)
+  host_plugins::set_station_alpha_for_test(Some(prev))
+  rl_rm_tree(dir)
+}
+
+test "pr5 P1-4/P1-5/P1-7: direct probe honesty, totalTokens fidelity, profiles_crud, and direct stdio" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr5-p1-457")
+  let home = dir + "/homes/p4"
+  debug_assert(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
+  let words = host_upkeep::config_lang(w, dir)
+  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let mk_net = fn(status : Int, body : String) {
+    host_plugins::Net::{
+      via: fn(_u) { "" },
+      resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+      send: fn(_a, _ms) {
+        let mut s = false
+        let rd = fn(_ms : Int) -> Result[Option[Bytes], String] { if !s { s = true; Ok(Some(body.to_bytes())) } else { Ok(None) } }
+        Ok(host_plugins::HttpAnswer::{ head: fn(_ms) { Ok(host_plugins::HttpHead::{ status, headers: [proto::Header::{ name: "content-type", value: "application/json" }] }) }, read: rd, read_poll: rd, close: fn() { () } })
+      },
+    }
+  }
+  // Direct HTTP honest probe: invalid scheme fails even without probeEndpoint; missing probeEndpoint -> unknown; 401 -> auth; 200 -> ok.
+  debug_assert(direct_runtime_probe_http(w, host_runtime::CancelToken::new(), "D", Some(proto::obj([("endpoint", proto::js("http://insecure.example.com/v1"))])), mk_net(200, "{}"), no_sec, clock_monotonic_us() / 1000L + 5000L, words).is_err(), "insecure direct HTTP refused")
+  match direct_runtime_probe_http(w, host_runtime::CancelToken::new(), "D", Some(proto::obj([("endpoint", proto::js("https://direct.example.com/v1")), ("models", proto::js("d1,d2"))])), mk_net(200, "{}"), no_sec, clock_monotonic_us() / 1000L + 5000L, words) {
+    Ok((_, chk)) => debug_assert(field(chk, "state") == "unknown", "missing probeEndpoint -> unknown: " + base_codec::json_stringify(chk))
+    Err(e) => panic("unverified probe err: " + e)
+  }
+  match direct_runtime_probe_http(w, host_runtime::CancelToken::new(), "D", Some(proto::obj([("endpoint", proto::js("https://direct.example.com/v1")), ("probeEndpoint", proto::js("https://direct.example.com/v1/models"))])), mk_net(401, "nope"), no_sec, clock_monotonic_us() / 1000L + 5000L, words) {
+    Err(e) => debug_assert(e.contains("(auth)"), "401 direct probe error: " + e)
+    Ok(_) => panic("401 probe should fail")
+  }
+  match direct_runtime_probe_http(w, host_runtime::CancelToken::new(), "D", Some(proto::obj([("endpoint", proto::js("https://direct.example.com/v1")), ("probeEndpoint", proto::js("https://direct.example.com/v1/models"))])), mk_net(200, "{\"models\":[{\"id\":\"v1-fast\"}]}"), no_sec, clock_monotonic_us() / 1000L + 5000L, words) {
+    Ok((_, chk)) => debug_assert(field(chk, "state") == "ok" && base_codec::json_stringify(chk).contains("v1-fast"), "200 probe -> ok with models")
+    Err(e) => panic("200 probe err: " + e)
+  }
+
+  // P1-5: totalTokens fidelity (144 with no breakdown) + dedup per turn.
+  let (ib, ev, rq) = pr5s_mailbox_pair(w)
+  let inp = pr3_input(dir, home, "tu1", host_runtime::CancelToken::new(), ib, ev, rq)
+  let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Acp, 5000L)
+  let st_u = PluginRuntimeState::new("p4", home, "/work", "spec-u", "", "", "")
+  debug_assert(st_u.open_transcript(inp, "u-raw") is Ok(_), "open usage transcript")
+  st_u.active_turn_id = "tu1"
+  st_u.events_buf.push(proto::obj([("type", proto::js("usage")), ("totalTokens", proto::ji(144L))]))
+  let _ = st_u.drain_events(inp, stall, 100L, 100L)
+  st_u.write_usage("tu1", "m")
+  let tru = pr3_read_transcript(home, st_u)
+  debug_assert(tru.contains("\"totalTokens\":144") && tru.contains("\"breakdownKnown\":false") && !tru.contains("\"inputTokens\"") && !tru.contains("\"outputTokens\""), "totalTokens fidelity: " + tru)
+
+  // Both incremental + final usage deduplicated to 1 authoritative record.
+  let st_u2 = PluginRuntimeState::new("p4", home, "/work", "spec-u2", "", "", "")
+  debug_assert(st_u2.open_transcript(inp, "u-raw2") is Ok(_), "open usage2 transcript")
+  st_u2.active_turn_id = "tu2"
+  st_u2.events_buf.push(proto::obj([("type", proto::js("usage")), ("inputTokens", proto::ji(5L)), ("outputTokens", proto::ji(6L))]))
+  st_u2.events_buf.push(proto::obj([("type", proto::js("usage")), ("inputTokens", proto::ji(10L)), ("outputTokens", proto::ji(12L)), ("totalTokens", proto::ji(22L))]))
+  let _ = st_u2.drain_events(inp, stall, 100L, 100L)
+  st_u2.write_usage("tu2", "m")
+  let tru2 = pr3_read_transcript(home, st_u2)
+  debug_assert(tru2.contains("\"inputTokens\":10") && tru2.contains("\"outputTokens\":12") && tru2.contains("\"totalTokens\":22") && !tru2.contains("\"inputTokens\":5"), "usage dedup kept final authoritative values: " + tru2)
+
+  // Direct monoid-runtime-v1 stdio exchange end-to-end (reject + accept steer, no-mcp mode, totalTokens).
+  if station_sys::os_name() != "win32" {
+    let script = "#!/bin/sh\nexec node -e '\nconst rl=require(\"readline\").createInterface({input:process.stdin});\nfunction send(o){process.stdout.write(JSON.stringify(o)+\"\\n\");}\nrl.on(\"line\",l=>{const m=JSON.parse(l);\nif(m.op===\"session.open\"){send({type:\"session.ready\",runtimeSessionId:\"ds-1\",verified:false,models:[\"m-s1\"]});}\nelse if(m.op===\"turn.start\"){send({type:\"text_delta\",text:\"stdio-ok\"});setTimeout(()=>{send({type:\"usage\",totalTokens:88});send({type:\"turn.ended\",turnId:m.turnId,stopReason:\"end_turn\"});},40);}\nelse if(m.op===\"turn.steer\"){const rej=String(m.input).includes(\"REJ\");send({type:\"steer.result\",inputId:m.inputId,accepted:!rej,status:rej?\"rejected_busy\":\"queued\"});}\n});\n' \"$@\"\n"
+    let sp = dir + "/direct-stdio.sh"
+    debug_assert(station_sys::write_file_mode(sp, script.to_bytes(), 493, false), "write direct-stdio.sh")
+    let stop = host_runtime::CancelToken::new()
+    let (child, io) = rdl_spawn_script_io(990991L, dir, "ds-run.sh", script, stop)
+    let spec = station_drivers::DriverLaunchSpec::{
+      ..acp_live_spec(station_drivers::RuntimeKind::Acp, home, None),
+      program: "/bin/sh",
+      args: [sp].to_imm(),
+      env: [("PATH", station_sys::env_get("PATH").unwrap_or("/usr/local/bin:/usr/bin:/bin"))].to_imm(),
+    }
+    let st_ds = PluginRuntimeState::new("p4", home, "/work", "spec-ds", "", "", "")
+    let _ = ib.send("seq:11\nSTDIO-REJ")
+    let _ = ib.send("seq:12\nSTDIO-ACC")
+    let r_ds = direct_stdio_exchange(st_ds, io, spec, "hi", pr3_input(dir, home, "tds1", stop, ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other])
+    let _ = child.close()
+    debug_assert(r_ds is Ok(_) && !st_ds.has_mcp, "direct stdio completed without mcp")
+    let tr_ds = pr3_read_transcript(home, st_ds)
+    debug_assert(tr_ds.contains("stdio-ok") && tr_ds.contains("\"totalTokens\":88") && tr_ds.contains("\"breakdownKnown\":false"), "direct stdio transcript: " + tr_ds)
+    debug_assert(!tr_ds.contains("STDIO-REJ") && tr_ds.contains("STDIO-ACC"), "direct stdio steer reject/accept transcript: " + tr_ds)
+    let mut s_rej = 0
+    let mut s_wrote = 0
+    let mut s_through = 0
+    while true {
+      match rq.receive() {
+        Some(Request::SteerReceipt(_, _, 11, BatchReceipt::Rejected)) => s_rej = s_rej + 1
+        Some(Request::SteerReceipt(_, _, 12, BatchReceipt::Wrote)) => s_wrote = s_wrote + 1
+        Some(Request::SteerReceipt(_, _, 12, BatchReceipt::Through)) => s_through = s_through + 1
+        Some(_) => ()
+        None => break
+      }
+    }
+    debug_assert(s_rej == 1 && s_wrote == 1 && s_through == 1, "direct stdio steer receipts: rej=" + s_rej.to_string() + " w=" + s_wrote.to_string() + " t=" + s_through.to_string())
+    let words_p = host_upkeep::config_lang(w, dir)
+    match direct_runtime_probe(w, host_runtime::CancelToken::new(), dir, home, "DS", spec, None, "", clock_monotonic_us() / 1000L + 5000L, words_p, "fail") {
+      Ok((_, chk)) => debug_assert(field(chk, "state") == "unknown", "direct stdio verified:false -> unknown")
+      Err(e) => panic("direct stdio probe err: " + e)
+    }
+  }
+
+  // profiles_crud preserves protocol and config when patching unrelated fields on direct monoid-runtime-v1.
+  let cfg_txt = "{\"profiles\":[{\"id\":\"p-direct\",\"name\":\"Direct\",\"runtime\":\"acp\",\"home\":\"homes/p4\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"\",\"args\":[],\"protocol\":\"monoid-runtime-v1\",\"config\":{\"endpoint\":\"https://direct.example.com/v1\"}}}],\"connects\":[]}"
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", cfg_txt.to_bytes(), 384, false), "write config.json")
+  let (door, _) = br_make_door(dir)
+  let ov = fn() { OverviewBuild::Ready(base_codec::json_obj([])) }
+  let r_put = door.edit_profile_with(
+    config_profile_local(dir, "p-direct"),
+    fn(f) { ar_update_config_local(dir, f) },
+    "p-direct",
+    ar_ask("PUT", "/profiles/p-direct", "{\"acp\":{\"command\":\"\",\"args\":[]}}", "owner"),
+    ov,
+  )
+  debug_assert(r_put.is_none(), "PUT direct monoid-runtime-v1 ok")
+  let updated = match config_profile_local(dir, "p-direct") { Some(p) => p; None => panic("missing p-direct") }
+  debug_assert(field(prop(updated, "acp"), "protocol") == "monoid-runtime-v1" && field(prop(prop(updated, "acp"), "config"), "endpoint") == "https://direct.example.com/v1", "PUT preserved protocol and config: " + base_codec::json_stringify(updated))
+
+  // Switching a direct monoid-runtime-v1 profile to a plugin must NOT leak old protocol or config.
+  let r_sw = door.edit_profile_with(
+    config_profile_local(dir, "p-direct"),
+    fn(f) { ar_update_config_local(dir, f) },
+    "p-direct",
+    ar_ask("PUT", "/profiles/p-direct", "{\"acp\":{\"command\":\"\",\"args\":[],\"plugin\":\"monoid.example.runtime-http-sse\"}}", "owner"),
+    ov,
+  )
+  debug_assert(r_sw.is_none(), "PUT switch direct v1 to plugin ok")
+  let switched = match config_profile_local(dir, "p-direct") { Some(p) => p; None => panic("missing switched p-direct") }
+  debug_assert(field(prop(switched, "acp"), "plugin") == "monoid.example.runtime-http-sse", "plugin set on switch")
+  debug_assert(base_codec::json_get(prop(switched, "acp"), "protocol") is None, "old protocol not leaked to plugin: " + base_codec::json_stringify(switched))
+  debug_assert(base_codec::json_get(prop(switched, "acp"), "config") is None, "old config not leaked to plugin: " + base_codec::json_stringify(switched))
+
+  // Direct stdio silence triggers stall.tick and sets TurnFailKind::Silent.
+  let st_sil = PluginRuntimeState::new("p4", home, "/work", "spec-sil", "", "", "")
+  st_sil.ready = true
+  st_sil.runtime_session_id = "ds-sil"
+  let idle_io = AgentIo::{
+    read: fn() -> Result[AgentOutput, String] { let _ = host_runtime::CancelToken::new().wait_ms(10L); Ok(Idle) },
+    write: fn(_line : String) -> Result[Unit, String] { Ok(()) },
+    consumed: fn(_bytes : Int64) -> Unit { () },
+    pid: 0,
+    has_pending: fn() -> Bool { false },
+  }
+  let fk_sil : Array[TurnFailKind] = [TurnFailKind::Other]
+  let spec_sil = station_drivers::DriverLaunchSpec::{ ..acp_live_spec(station_drivers::RuntimeKind::Acp, home, None), program: "silent", args: [].to_imm() }
+  let r_sil = direct_stdio_exchange(st_sil, idle_io, spec_sil, "hi", pr3_input(dir, home, "t-sil", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), fk_sil, stall_ms=50L)
+  debug_assert(r_sil.is_err() && fk_sil[0] is TurnFailKind::Silent, "direct stdio silence timed out with TurnFailKind::Silent")
+
+  ib.release(w); ev.release(w); rq.release(w)
+  rl_rm_tree(dir)
+}
+
+test "pr5 pilot parity: runtime_acp_demo.wasm vs native generic AcpProcess on same mock ACP peer" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let prev = host_plugins::station_alpha_enabled()
+  host_plugins::set_station_alpha_for_test(Some(true))
+  let dir = rl_temp_dir("pr5-acp-parity")
+  let h_nat = dir + "/homes/nat"
+  let h_plg = dir + "/homes/plg"
+  debug_assert(station_sys::mkdir_p(h_nat) && prepare_generic_acp(h_nat).is_ok(), "prepare nat")
+  debug_assert(station_sys::mkdir_p(h_plg) && prepare_generic_acp(h_plg).is_ok(), "prepare plg")
+  let peer = "#!/bin/sh\nexec node -e '\nconst fs=require(\"fs\");\nconst log=process.argv[1];\nconst mode=process.argv[2];\nlet lastPromptId=null;\nconst rl=require(\"readline\").createInterface({input:process.stdin});\nfunction rec(x){fs.appendFileSync(log,JSON.stringify(x)+\"\\n\");}\nfunction send(o){process.stdout.write(JSON.stringify(o)+\"\\n\");}\nrl.on(\"line\",raw=>{if(!raw.trim())return;const m=JSON.parse(raw);rec(m);\nif(m.method===\"initialize\"){send({jsonrpc:\"2.0\",id:m.id,result:{protocolVersion:1,agentCapabilities:{loadSession:true,mcpCapabilities:{http:false}}}});}\nelse if(m.method===\"session/load\"){if(mode===\"fallback\"){send({jsonrpc:\"2.0\",id:m.id,error:{code:-32002,message:\"Session not found\"}});}else{send({jsonrpc:\"2.0\",id:m.id,result:{sessionId:m.params.sessionId,models:{currentModelId:\"m-a\",availableModels:[{modelId:\"m-a\",name:\"A\"},{modelId:\"m-b\",name:\"B\"}]}}});}}\nelse if(m.method===\"session/new\"){send({jsonrpc:\"2.0\",id:m.id,result:{sessionId:\"peer-s1\",models:{currentModelId:\"m-a\",availableModels:[{modelId:\"m-a\",name:\"A\"},{modelId:\"m-b\",name:\"B\"}]}}});}\nelse if(m.method===\"session/set_model\"){if(m.params.modelId===\"m-bad\"){send({jsonrpc:\"2.0\",id:m.id,error:{code:-32601,message:\"unsupported\"}});}else{send({jsonrpc:\"2.0\",id:m.id,result:{}});}}\nelse if(m.method===\"session/prompt\"){lastPromptId=m.id;if(mode===\"cancel\"){setTimeout(()=>{},10000);}else{send({jsonrpc:\"2.0\",method:\"session/update\",params:{sessionId:\"peer-s1\",update:{sessionUpdate:\"agent_message_chunk\",content:{type:\"text\",text:\"parity-reply\"}}}});send({jsonrpc:\"2.0\",method:\"session/update\",params:{sessionId:\"peer-s1\",update:{sessionUpdate:\"usage_update\",inputTokens:3,outputTokens:4}}});send({jsonrpc:\"2.0\",id:m.id,result:{stopReason:\"end_turn\",usage:{inputTokens:8,outputTokens:12,totalTokens:20}}});}}\nelse if(m.method===\"session/cancel\"){send({jsonrpc:\"2.0\",id:lastPromptId??\"prompt:t-can\",result:{stopReason:\"cancelled\"}});}\n});\n' \"$@\"\n"
+  let sp = dir + "/peer.sh"
+  debug_assert(station_sys::write_file_mode(sp, peer.to_bytes(), 493, false), "write peer.sh")
+  let tools = pr_install_demo(dir)
+  let log_nat = dir + "/nat.log"
+  let log_plg = dir + "/plg.log"
+  let (ib, ev, rq) = pr5s_mailbox_pair(w)
+
+  // 1. Native AcpProcess turn (mcpCapabilities.http=false -> stdio MCP, session/load->new fallback, model catalog, set_model, usage).
+  let stop_nat = host_runtime::CancelToken::new()
+  let (c_nat, io_nat) = rdl_spawn_script_io(990992L, dir, "nat.sh", "#!/bin/sh\nexec '" + sp + "' '" + log_nat + "' fallback\n", stop_nat)
+  let (in_nat0, _, _) = rdl_make_input(h_nat, "nat-p", "t-par", "m-b", "", "", "", false, stop_nat)
+  let nat_local = fresh_id()
+  let nat_old_id = match locate::encode_acp_session_id(nat_local, "nat-p", "missing-old") { Some(v) => v; None => panic("nat encode id") }
+  let spec_nat = station_drivers::DriverLaunchSpec::{ ..acp_live_spec(station_drivers::RuntimeKind::Acp, h_nat, None), program: sp, args: [].to_imm() }
+  let nat_hdr = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("session")),
+    ("id", base_codec::json_str(nat_old_id)),
+    ("acpSessionId", base_codec::json_str("missing-old")),
+    ("acpSpec", base_codec::json_str(generic_launch_spec_digest(spec_nat))),
+  ])) + "\n"
+  debug_assert(station_sys::write_file_mode(h_nat + "/acp/sessions/" + nat_local + ".jsonl", nat_hdr.to_bytes(), 384, false), "write nat old header")
+  let in_nat = RunnerInput::{ ..in_nat0, data: dir, resume: nat_old_id, mid_turn_waits: None }
+  let proc_nat = AcpProcess::new(io_nat, spec_nat, in_nat, AgyState::unwatched(), profile_id="nat-p")
+  let r_nat = acp_exchange(None, proc_nat, spec_nat, rdl_prompt_json("hello"), in_nat, stop_nat)
+  let _ = c_nat.close()
+  match r_nat { Ok(_) => (); Err(e) => panic("native ACP turn failed: " + e) }
+  let rpc_nat = match station_sys::read_file_strict(log_nat) { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(rpc_nat.contains("session/load") && rpc_nat.contains("session/new"), "native ACP fell back from session/load to session/new")
+  debug_assert(rpc_nat.contains("mcp-stdio"), "native ACP used stdio MCP bridge when http=false")
+  debug_assert(rpc_nat.contains("session/set_model") && rpc_nat.contains("m-b"), "native ACP switched model before prompt")
+
+  // 1b. Cancel parity on native AcpProcess (mirrors plugin ACP cancel below).
+  let stop_nat_c = host_runtime::CancelToken::new()
+  let proc_stop_nat_c = host_runtime::CancelToken::new()
+  let (c_nat_c, io_nat_c) = rdl_spawn_script_io(990995L, dir, "nat-can.sh", "#!/bin/sh\nexec '" + sp + "' '" + dir + "/nat-can.log' cancel\n", proc_stop_nat_c)
+  let (in_nc0, _, _) = rdl_make_input(h_nat, "nat-p", "t-can", "m-a", "", "", "", false, stop_nat_c)
+  let in_nc = RunnerInput::{ ..in_nc0, data: dir, mid_turn_waits: None }
+  let saw_prompt = [false]
+  let io_nat_c_wrap = AgentIo::{
+    ..io_nat_c,
+    read: fn() -> Result[AgentOutput, String] {
+      if saw_prompt[0] {
+        saw_prompt[0] = false
+        host_runtime::cancel(stop_nat_c)
+      }
+      (io_nat_c.read)()
+    },
+    write: fn(line : String) -> Result[Unit, String] {
+      let r = (io_nat_c.write)(line)
+      if line.contains("\"method\":\"session/prompt\"") { saw_prompt[0] = true }
+      r
+    },
+  }
+  let proc_nc = AcpProcess::new(io_nat_c_wrap, spec_nat, in_nc, AgyState::unwatched(), profile_id="nat-p")
+  let r_nc = acp_exchange(None, proc_nc, spec_nat, rdl_prompt_json("stop"), in_nc, proc_stop_nat_c, stop_grace_ms=1500L)
+  let _ = c_nat_c.close()
+  match r_nc { Ok(_) => (); Err(e) => panic("native ACP cancel ended cleanly: " + e) }
+  let log_nc = match station_sys::read_file_strict(dir + "/nat-can.log") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(log_nc.contains("session/cancel"), "native ACP sent session/cancel")
+
+  // 2. Plugin runtime_acp_demo.wasm turn (same peer: load fallback -> new, stdio MCP, set_model m-b, usage dedup).
+  let stop_plg = host_runtime::CancelToken::new()
+  let (c_plg, io_plg) = rdl_spawn_script_io(990993L, dir, "plg.sh", "#!/bin/sh\nexec '" + sp + "' '" + log_plg + "' fallback\n", stop_plg)
+  let spec_plg = station_drivers::DriverLaunchSpec::{ ..acp_live_spec(station_drivers::RuntimeKind::Acp, h_plg, None), program: sp, args: [].to_imm() }
+  let in_plg = RunnerInput::{ ..pr3_input(dir, h_plg, "t-par", stop_plg, ib, ev, rq), ws: PR_WS, model: "m-b" }
+  let mcp_stdio = match generic_tool_servers(in_plg, false) { Ok(j) => base_json_to_proto(j); Err(_) => None }
+  let st_plg = PluginRuntimeState::new("plg-p", h_plg, "/work", "spec-plg", "missing-old", "", "")
+  let env_plg = host_plugins::CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "none")) }, net: pr3_scripted_sse_net([], []), stop: host_runtime::CancelToken::new(), now_ms: host_plugins::wall_clock(), clock: host_plugins::wall_clock }
+  let ses_plg = match host_plugins::RuntimeDriver::new(tools).open_session(PR_WS, pr3_policy_fn(), PR_PLUGIN_ID, "s-plg", "/work", "m-b", host_plugins::station_wire(-1, fn(_u) { "" }, fn(_k, _h) { Err(proto::policy_err("secret_unset", "none")) }, host_plugins::wall_clock, fn(_c, _h, _f) { () }), env_plg, st_plg.hooks(io_plg.write), resume_id="missing-old", mcp_stdio_servers=mcp_stdio) { Ok(s) => s; Err((c, m)) => panic("open plg: " + c + ": " + m) }
+  let r_plg = plugin_runtime_exchange(st_plg, ses_plg, io_plg, "hello", in_plg, host_runtime::CancelToken::new())
+  let _ = ses_plg.close(); ses_plg.release()
+  let _ = c_plg.close()
+  debug_assert(r_plg is Ok(_), "plugin ACP turn ok")
+  let rpc_plg = match station_sys::read_file_strict(log_plg) { Ok(b) => b.to_string(); Err(_) => "" }
+  let tr_plg = pr3_read_transcript(h_plg, st_plg)
+  debug_assert(rpc_plg.contains("session/load") && rpc_plg.contains("session/new"), "plugin ACP fell back from session/load to session/new")
+  debug_assert(rpc_plg.contains("mcp-stdio"), "plugin ACP used stdio MCP bridge when http=false")
+  debug_assert(rpc_plg.contains("session/set_model") && rpc_plg.contains("m-b"), "plugin ACP switched model before prompt")
+  debug_assert(tr_plg.contains("parity-reply") && tr_plg.contains("\"inputTokens\":8") && tr_plg.contains("\"outputTokens\":12") && !tr_plg.contains("\"inputTokens\":3"), "plugin ACP usage deduped to final result.usage: " + tr_plg)
+
+  // 3. Cancel parity on plugin ACP.
+  let stop_can = host_runtime::CancelToken::new()
+  let (c_can, io_can) = rdl_spawn_script_io(990994L, dir, "can.sh", "#!/bin/sh\nexec '" + sp + "' '" + dir + "/can.log' cancel\n", stop_can)
+  let in_can = RunnerInput::{ ..pr3_input(dir, h_plg, "t-can", stop_can, ib, ev, rq), ws: PR_WS, model: "m-a" }
+  let st_can = PluginRuntimeState::new("plg-p", h_plg, "/work", "spec-plg", "", "", "")
+  let io_can_hooks = st_can.hooks(fn(line : String) -> Result[Unit, String] {
+    let r = (io_can.write)(line)
+    if line.contains("\"method\":\"session/prompt\"") {
+      host_runtime::cancel(stop_can)
+    }
+    r
+  })
+  let ses_can = match host_plugins::RuntimeDriver::new(tools).open_session(PR_WS, pr3_policy_fn(), PR_PLUGIN_ID, "s-can", "/work", "m-a", host_plugins::station_wire(-1, fn(_u) { "" }, fn(_k, _h) { Err(proto::policy_err("secret_unset", "none")) }, host_plugins::wall_clock, fn(_c, _h, _f) { () }), env_plg, io_can_hooks, mcp_stdio_servers=mcp_stdio) { Ok(s) => s; Err((c, m)) => panic("open can: " + c + ": " + m) }
+  let r_can = plugin_runtime_exchange(st_can, ses_can, io_can, "stop", in_can, host_runtime::CancelToken::new(), stop_grace_ms=1500L)
+  let _ = ses_can.close(); ses_can.release()
+  let _ = c_can.close()
+  debug_assert(r_can is Ok(_) && pr3_read_transcript(h_plg, st_can).contains("\"status\":\"cancelled\""), "plugin ACP cancel recorded cancelled")
+
+  // 4. Four-peer model-switch parity (models, configOptions id=model, configOptions id=modelChoice, no-catalog set_model)
+  // asserting both native AcpProcess and runtime_acp_demo.wasm actually cause the peer to run `m-b` (`ran_m-b`).
+  let peer4 = "#!/bin/sh\nexec node -e '\nconst fs=require(\"fs\");\nconst log=process.argv[1];\nconst shape=process.argv[2];\nlet activeModel=\"m-a\";\nconst rl=require(\"readline\").createInterface({input:process.stdin});\nfunction rec(x){fs.appendFileSync(log,JSON.stringify(x)+\"\\n\");}\nfunction send(o){process.stdout.write(JSON.stringify(o)+\"\\n\");}\nfunction openRes(){\n  if(shape===\"models\") return {sessionId:\"p4-s\",models:{currentModelId:\"m-a\",availableModels:[{modelId:\"m-a\",name:\"A\"},{modelId:\"m-b\",name:\"B\"}]}};\n  if(shape===\"cfg_model\") return {sessionId:\"p4-s\",configOptions:[{id:\"model\",category:\"model\",currentValue:\"m-a\",options:[{value:\"m-a\",name:\"A\"},{value:\"m-b\",name:\"B\"}]}]};\n  if(shape===\"cfg_custom\") return {sessionId:\"p4-s\",configOptions:[{id:\"modelChoice\",category:\"model\",currentValue:\"m-a\",options:[{value:\"m-a\",name:\"A\"},{value:\"m-b\",name:\"B\"}]}]};\n  return {sessionId:\"p4-s\"};\n}\nrl.on(\"line\",raw=>{if(!raw.trim())return;const m=JSON.parse(raw);rec(m);\nif(m.method===\"initialize\"){send({jsonrpc:\"2.0\",id:m.id,result:{protocolVersion:1,agentCapabilities:{loadSession:false,mcpCapabilities:{http:false}}}});}\nelse if(m.method===\"session/new\"){send({jsonrpc:\"2.0\",id:m.id,result:openRes()});}\nelse if(m.method===\"session/set_config_option\"){\n  const wantId=shape===\"cfg_custom\"?\"modelChoice\":\"model\";\n  if((shape===\"cfg_model\"||shape===\"cfg_custom\")&&m.params.configId===wantId){activeModel=m.params.value;send({jsonrpc:\"2.0\",id:m.id,result:{configOptions:[{id:wantId,category:\"model\",currentValue:activeModel,options:[{value:\"m-a\",name:\"A\"},{value:\"m-b\",name:\"B\"}]}]}});}\n  else{send({jsonrpc:\"2.0\",id:m.id,error:{code:-32601,message:\"unexpected set_config_option\"}});}\n}\nelse if(m.method===\"session/set_model\"){\n  if(shape===\"models\"||shape===\"none\"){activeModel=m.params.modelId;send({jsonrpc:\"2.0\",id:m.id,result:{}});}\n  else{send({jsonrpc:\"2.0\",id:m.id,error:{code:-32601,message:\"configOptions peer requires set_config_option\"}});}\n}\nelse if(m.method===\"session/prompt\"){\n  send({jsonrpc:\"2.0\",method:\"session/update\",params:{sessionId:\"p4-s\",update:{sessionUpdate:\"agent_message_chunk\",content:{type:\"text\",text:\"ran_\"+activeModel}}}});\n  send({jsonrpc:\"2.0\",id:m.id,result:{stopReason:\"end_turn\",usage:{inputTokens:2,outputTokens:3,totalTokens:5}}});\n}\n});\n' \"$@\"\n"
+  let sp4 = dir + "/peer4.sh"
+  debug_assert(station_sys::write_file_mode(sp4, peer4.to_bytes(), 493, false), "write peer4.sh")
+  for shape in ["models", "cfg_model", "cfg_custom", "none"] {
+    let want_rpc = if shape == "cfg_model" || shape == "cfg_custom" { "session/set_config_option" } else { "session/set_model" }
+    // Native
+    let l_nat = dir + "/p4-nat-" + shape + ".log"
+    let s_n = host_runtime::CancelToken::new()
+    let (cn, ion) = rdl_spawn_script_io(990996L, dir, "p4n-" + shape + ".sh", "#!/bin/sh\nexec '" + sp4 + "' '" + l_nat + "' '" + shape + "'\n", s_n)
+    let (in0, _, _) = rdl_make_input(h_nat, "nat-p", "tp4-" + shape, "m-b", "", "", "", false, s_n)
+    let spec_n = station_drivers::DriverLaunchSpec::{ ..acp_live_spec(station_drivers::RuntimeKind::Acp, h_nat, None), program: sp4, args: [].to_imm() }
+    let proc_n = AcpProcess::new(ion, spec_n, RunnerInput::{ ..in0, data: dir, mid_turn_waits: None }, AgyState::unwatched(), profile_id="nat-p")
+    let rn = acp_exchange(None, proc_n, spec_n, rdl_prompt_json("go"), RunnerInput::{ ..in0, data: dir, mid_turn_waits: None }, s_n)
+    let _ = cn.close()
+    match rn { Ok(_) => (); Err(e) => panic("p4 native " + shape + " failed: " + e) }
+    let rlog_n = match station_sys::read_file_strict(l_nat) { Ok(b) => b.to_string(); Err(_) => "" }
+    debug_assert(rlog_n.contains(want_rpc) && proc_n.last_said.contains("ran_m-b"), "p4 native " + shape + " used " + want_rpc + " and ran_m-b: " + proc_n.last_said)
+    // Plugin runtime_acp_demo.wasm
+    let l_plg = dir + "/p4-plg-" + shape + ".log"
+    let s_p = host_runtime::CancelToken::new()
+    let (cp, iop) = rdl_spawn_script_io(990997L, dir, "p4p-" + shape + ".sh", "#!/bin/sh\nexec '" + sp4 + "' '" + l_plg + "' '" + shape + "'\n", s_p)
+    let in_p = RunnerInput::{ ..pr3_input(dir, h_plg, "tp4-" + shape, s_p, ib, ev, rq), ws: PR_WS, model: "m-b" }
+    let st_p = PluginRuntimeState::new("plg-p", h_plg, "/work", "sp4-" + shape, "", "", "")
+    let ses_p = match host_plugins::RuntimeDriver::new(tools).open_session(PR_WS, pr3_policy_fn(), PR_PLUGIN_ID, "sp4-" + shape, "/work", "m-b", host_plugins::station_wire(-1, fn(_u) { "" }, fn(_k, _h) { Err(proto::policy_err("secret_unset", "none")) }, host_plugins::wall_clock, fn(_c, _h, _f) { () }), env_plg, st_p.hooks(iop.write), mcp_stdio_servers=mcp_stdio) { Ok(s) => s; Err((c, m)) => panic("p4 open " + shape + ": " + c + ": " + m) }
+    let rp = plugin_runtime_exchange(st_p, ses_p, iop, "go", in_p, host_runtime::CancelToken::new())
+    let _ = ses_p.close(); ses_p.release()
+    let _ = cp.close()
+    debug_assert(rp is Ok(_), "p4 plugin " + shape + " ok")
+    let rlog_p = match station_sys::read_file_strict(l_plg) { Ok(b) => b.to_string(); Err(_) => "" }
+    let tr_p = pr3_read_transcript(h_plg, st_p)
+    debug_assert(rlog_p.contains(want_rpc) && tr_p.contains("ran_m-b"), "p4 plugin " + shape + " used " + want_rpc + " and ran_m-b: " + tr_p)
+  }
+
+  ib.release(w); ev.release(w); rq.release(w)
+  host_plugins::set_station_alpha_for_test(Some(prev))
+  rl_rm_tree(dir)
+}

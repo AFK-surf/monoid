@@ -465,6 +465,7 @@ test "pi_exchange uses responseModel, launch --model, get_state, and snapshot in
       },
       consumed: fn(_ : Int64) -> Unit { () },
       pid: 0,
+      has_pending: fn() -> Bool { false },
     }
     let input = RunnerInput::{ ..warm_input("pi-s1"), key: "chat:pi-md", turn: "t-pi-md", model: "" }
     let res = pi_exchange(io, md_pi_spec(args), user_line("hello"), host_runtime::CancelToken::new(), input)
@@ -498,7 +499,7 @@ test "pi_exchange uses responseModel, launch --model, get_state, and snapshot in
   debug_assert(d2.length() == 1 && d2[0] == ("gpt-5.2", "gpt-5.2-mini"), "pi get_state + responseModel caught OpenAI downgrade")
 
   // 3. Snapshot round-trip preserves `initModel` without populating `"model"` on Pi snapshot.
-  let snap_p = BridgeProcess::new(AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0 }, true)
+  let snap_p = BridgeProcess::new(AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0, has_pending: fn() -> Bool { false } }, true)
   snap_p.model = "claude-opus-5-6"
   let snap_raw = snap_p.snapshot(station_drivers::RuntimeKind::Pi, "pi-r1", "http://127.0.0.1:1/mcp", "", "")
   debug_assert(snapshot_init_model(snap_raw) == "claude-opus-5-6", "pi snapshot preserves initModel")
@@ -524,6 +525,7 @@ test "pi_exchange uses responseModel, launch --model, get_state, and snapshot in
     },
     consumed: fn(_ : Int64) -> Unit { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let warm_p = BridgeProcess::new(warm_io, true)
   warm_p.model = snapshot_init_model(snap_raw)
@@ -672,6 +674,7 @@ test "warm Claude SQLite replay covers init overwrite, idle drain invalidation, 
     },
     consumed: fn(_ : Int64) -> Unit { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let idle_drain = ClaudeIdle::{ scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), tasks: ClaudeTasks::new(), credential: ActiveCredential::{ token: None, known: true }, io: drain_io, warm_init: wi_drain }
   let drain_in = RunnerInput::{ ..warm_input("s-wd"), key: "chat:w_drain", turn: "t-drain", model: "opus" }

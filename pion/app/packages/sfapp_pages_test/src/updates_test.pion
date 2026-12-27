@@ -743,7 +743,7 @@ test "a build the updater left out: never fetched by itself while held, said wit
   t.draw()
   if !(sfbase::update_now() is sfbase::UpdateNow::Coming(_, _)) { panic("said as it comes") }
   // refused again: the same words, never the helper's own
-  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"updater helper rejected handoff (status 3)\",\"file\":\"stillfail-2.apk\"}")
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"updater helper rejected handoff (status 3)\",\"file\":\"stillfail-2.apk\",\"code\":3}")
   t.draw()
   t.run_for(ui::move_most_ms)
   let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
@@ -774,14 +774,13 @@ test "a build the updater left out is fetched by itself once when its hold ends,
 }
 
 ///|
-test "an updater's failure that may pass: 更新没装上 with 重试, never the host's words, a failed download or the download page; status 3 and no updater in the app say 去下载" {
+test "an updater's failure that may pass: 更新没装上 with 重试, never the host's words, a failed download or the download page; status 3, no updater in the app and a folder it may not write say 去下载" {
   for why in [
     "updater helper rejected handoff (status 1)",
     "updater helper did not confirm preflight in time",
     "failed to launch updater helper (5)",
     "could not launch updater",
     "the installer did not start (1223)",
-    "cannot write to /Applications",
   ] {
     let (t, _) = left_out_tester([], signals::ref_new(false), [("STILLFAIL_UPDATE_FEED", "mac")])
     t.post(hostapi::system_channel, "{\"menu\":\"update.check\"}")
@@ -801,8 +800,9 @@ test "an updater's failure that may pass: 更新没装上 with 重试, never the
     if !t.opened().is_empty() { panic("\{why}: opens \{t.opened().join("|")}") }
   }
   let (t, _) = left_out_tester([], signals::ref_new(false), [("STILLFAIL_UPDATE_FEED", "mac")])
-  for why in ["updater helper missing from app bundle", "updater helper rejected handoff (status 3)"] {
-    t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"\{why}\",\"file\":\"stillfail-2.apk\"}")
+  for row in [("updater helper missing from app bundle", 0), ("cannot write to /Applications", 0), ("updater helper rejected handoff (status 3)", 3)] {
+    let (why, code) = row
+    t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"\{why}\",\"file\":\"stillfail-2.apk\",\"code\":\{code}}")
     if !(sfbase::update_now() is sfbase::UpdateNow::LeftOut(_)) { panic("\{why}: got by hand") }
   }
 }
@@ -818,6 +818,36 @@ test "a build left out for its mark is said so at the next start too: the host's
   t.click(.Button, label="更新没装上")
   t.frame()
   if !(t.opened() == ["https://app.monoid.build/releases/latest/mac-beta"] && t.update_asked().is_empty()) { panic("its key opens the download: \{t.opened().join("|")} \{t.update_asked().join("|")}") }
+}
+
+///|
+test "an app in a folder this account may not write: 去下载 with no path shown, not fetched again by itself, 检查更新 tries it here, the next build is fetched" {
+  let (t, src) = left_out_tester([], signals::ref_new(false), [("STILLFAIL_UPDATE_FEED", "mac"), ("STILLFAIL_APP_CLOUD", "https://app.monoid.build")])
+  sfbase::update_left_out.v = Some(fn(_, _) { false })
+  let refused = fn(file : String) { t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"cannot write to /Users/lin/Shared Apps\",\"file\":\"\{file}\",\"code\":0}") }
+  refused("stillfail-2.apk")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let stands = sfbase::update_stands()
+  if !(stands.label == "更新没装上" && stands.note == "现在的版本可以继续用。想用新版，请到官网下载后替换。") { panic("关于 says: \{stands.label} / \{stands.note}") }
+  let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if words.contains("Shared Apps") || words.contains("cannot write") { panic("the host's words shown: \{words}") }
+  if sfbase::update_put_why() != "place_not_writable" { panic("the reports have its kind: \{sfbase::update_put_why()}") }
+  t.click(.Button, label="更新没装上")
+  t.frame()
+  if !(t.opened() == ["https://app.monoid.build/releases/latest/mac-beta"]) { panic("its key opens the download: \{t.opened().join("|")}") }
+  // (the hourly check, and as a release is out: it would come and be refused again)
+  let before = t.update_asked().length()
+  sfbase::update_check(src, false)
+  if t.update_asked().length() != before { panic("fetched again by itself: \{t.update_asked().join("|")}") }
+  t.post(hostapi::system_channel, "{\"menu\":\"update.check\"}")
+  t.draw()
+  t.run_for(motion::dialog_ms)
+  if !(t.update_asked().length() == before + 1 && t.update_asked()[before] == "fetch stillfail-2.apk true") { panic("检查更新 fetches it: \{t.update_asked().join("|")}") }
+  // the failure is of another build than the one known: that one is fetched
+  refused("stillfail-1.apk")
+  sfbase::update_check(src, false)
+  if !(t.update_asked().length() == before + 2) { panic("the next build is fetched: \{t.update_asked().join("|")}") }
 }
 
 ///|

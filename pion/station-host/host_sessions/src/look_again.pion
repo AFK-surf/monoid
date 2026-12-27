@@ -1,0 +1,100 @@
+// A look at the inbox that the store cut short, or one that left a chat's message there for a write or a read that failed.
+// What asked for it (room on an account, a login come, a wait that is over) is used up as it is made, and nothing else may
+// come for what it left, of that chat or of those after it. So it is made again, whole, till one went through.
+
+import "sql_db"
+
+// timer: backoff.
+let LOOK_AGAIN_FIRST_MS : Int64 = 1000L
+let LOOK_AGAIN_MOST_MS : Int64 = 60000L
+
+// Once a look waited this long for another's write to let go of the store, what is left of it is the next one's: each chat
+// would wait for the store in turn, and the whole station with them.
+let LOOK_LOCKED_MS : Int64 = 1000L
+
+struct LookAgain {
+  // When it is made again (monotonic; -1: none is owed), and how long after it was cut short.
+  mut due_mono_ms : Int64
+  mut wait_ms : Int64
+  // Whether something was left so since the last whole look began, and whether by what no look made (a chat's command, asked
+  // for again by each).
+  mut cut : Bool
+  mut apart : Bool
+  // Whether the statements made now are heard for it (`hear_failed`), and how long they waited for another's write.
+  mut hears : Bool
+  mut locked_ms : Int64
+  // How often something was left so: what was judged while that grew may go by what was not read (`drain_auto`).
+  mut left : Int
+}
+
+fn LookAgain::new() -> LookAgain {
+  LookAgain::{ due_mono_ms: -1L, wait_ms: LOOK_AGAIN_FIRST_MS, cut: false, apart: false, hears: false, locked_ms: 0L, left: 0 }
+}
+
+// How long until then: -1 with none owed.
+fn LookAgain::delay(self : LookAgain, now_mono_ms : Int64) -> Int64 {
+  if self.due_mono_ms < 0L { -1L } else if self.due_mono_ms > now_mono_ms { self.due_mono_ms - now_mono_ms } else { 0L }
+}
+
+// Whether the look under way leaves what is left of it to the next (`LOOK_LOCKED_MS`).
+fn LookAgain::held_up(self : LookAgain) -> Bool { self.hears && self.locked_ms >= LOOK_LOCKED_MS }
+
+// Whether it is made now, by who asks.
+fn LookAgain::take_due(self : LookAgain, now_mono_ms : Int64) -> Bool {
+  if self.delay(now_mono_ms) != 0L { return false }
+  self.due_mono_ms = -1L
+  true
+}
+
+// Much of what judges whether what waits may begin takes what could not be read on `db` for nothing there. So from here on a
+// statement that fails there is heard, whatever is made of it, and the inbox looked at again: till `heard_out`, by who is
+// told true here (within another such, that one hears for both). No other hook is set on the actor's connection: its
+// statements are timed in the process's window (app.pion).
+fn hear_failed(owner : TurnOwner, db : sql_db::Db) -> Bool {
+  let again = owner.failover.look_again
+  if again.hears { return false }
+  again.hears = true
+  again.locked_ms = 0L
+  db.set_timing_hook(Some(fn(_op : String, _sql : String, ms : Int64, _rows : Int, failed : Option[String]) -> Unit {
+    let why = match failed { Some(why) => why; None => return }
+    if is_busy_err_msg(why) { again.locked_ms += ms }
+    look_failed(owner)
+  }))
+  true
+}
+
+fn heard_out(owner : TurnOwner, db : sql_db::Db) -> Unit {
+  db.set_timing_hook(None)
+  owner.failover.look_again.hears = false
+}
+
+// A look, made on `db`, at every inbox there is (`whole`) or at some. None is owed any more after one that left nothing for a
+// write or a read that failed.
+fn look_on(s : Scope, owner : TurnOwner, db : sql_db::Db, whole : Bool, look : (Scope) -> Result[Unit, String]) -> Result[Unit, String] {
+  let again = owner.failover.look_again
+  let apart = again.apart
+  // (one at some, or a step of a station's start, settles nothing left before it)
+  if whole { again.cut = false; again.apart = false }
+  let hears = hear_failed(owner, db)
+  let given = look(s)
+  if given is Err(_) { look_failed(owner) }
+  if hears { heard_out(owner, db) }
+  if !again.cut {
+    again.due_mono_ms = -1L
+    // (what this one asked for again may fail as before: that is looked at no sooner for its going through)
+    if whole && !apart { again.wait_ms = LOOK_AGAIN_FIRST_MS }
+  }
+  given
+}
+
+// The look under way leaves a message waiting there though nothing else keeps it.
+fn look_failed(owner : TurnOwner) -> Unit {
+  let again = owner.failover.look_again
+  again.cut = true
+  again.left += 1
+  if !again.hears { again.apart = true }
+  // (one owed already comes no later for this)
+  if again.due_mono_ms >= 0L { return }
+  again.due_mono_ms = owner.mono_ms() + again.wait_ms
+  again.wait_ms = if again.wait_ms * 2L < LOOK_AGAIN_MOST_MS { again.wait_ms * 2L } else { LOOK_AGAIN_MOST_MS }
+}

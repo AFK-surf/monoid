@@ -88,6 +88,7 @@ fn cns_run(answer : (String, String) -> String, each : (Int) -> String, resume~ 
     },
     consumed: fn(_ : Int64) -> Unit { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let result = codex_actor_loop_on(io, account, state, Some(t), CodexRun::none(), now_ms=fn() -> Int64 { at_ms }, now_us=fn() -> Int64 { at_ms * 1000L })
   hear()

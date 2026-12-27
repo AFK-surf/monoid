@@ -68,6 +68,8 @@ fn pr_fake_acp_script(mode : String) -> String {
   "    send({ jsonrpc: \"2.0\", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });\n" +
   "  } else if (msg.method === \"session/new\") {\n" +
   "    send({ jsonrpc: \"2.0\", id: msg.id, result: { sessionId: \"fake-acp-1\" } });\n" +
+  "  } else if (msg.method === \"session/set_model\") {\n" +
+  "    send({ jsonrpc: \"2.0\", id: msg.id, result: {} });\n" +
   "  } else if (msg.method === \"session/prompt\") {\n" +
   "    turn += 1;\n" +
   "    promptId = msg.id;\n" +
@@ -254,6 +256,7 @@ test "plugin_runtime: cancel completes cleanly and cancel timeout forces close a
       }
       r
     },
+    has_pending: io1.has_pending,
   }
   match plugin_runtime_exchange(st1, s1, wrapped1, rdl_prompt_json("stop me"), in1, slot_stop1, stop_grace_ms=5000L) {
     Ok(_) => ()
@@ -284,6 +287,7 @@ test "plugin_runtime: cancel completes cleanly and cancel timeout forces close a
       }
       r
     },
+    has_pending: io2.has_pending,
   }
   match plugin_runtime_exchange(st2, s2, wrapped2, rdl_prompt_json("hang forever"), in2, slot_stop2, stop_grace_ms=100L) {
     Err(e) => debug_assert(e == "agent stopped", "cancel timeout error: " + e)

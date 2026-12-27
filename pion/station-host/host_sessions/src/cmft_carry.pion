@@ -139,6 +139,8 @@ fn cmft_inbound_frame(db : sql_db::Db, key : String, thread_key : String, frame_
   let tok = CmftFrameToken::{ frame_id, thread: row_int(dr, "thread"), n: row_int(dr, "n"), metadata: meta, source_message_id: field(meta, "source_message_id").trim(), cft_url, cft_headers }
   match sql_db::row_val(dr, "delivered_at") {
     Null => Some((tok, None))
+    // (put aside: station_store `put_aside_in_tx`)
+    Num(at, _) if at < 0.0 => Some((tok, None))
     Num(_, _) => Some((tok, Some((row_int(dr, "delivered_at"), row_int(dr, "rid")))))
     _ => None
   }
@@ -146,7 +148,7 @@ fn cmft_inbound_frame(db : sql_db::Db, key : String, thread_key : String, frame_
 
 /// Whether a message of session `key` was taken after the delivery at (`at`, `rid`), or that cannot be read.
 fn cmft_inbound_after(db : sql_db::Db, key : String, at : Int64, rid : Int64) -> Bool {
-  match db.first("SELECT 1 FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session WHERE d.session = ?1 AND d.delivered_at IS NOT NULL AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3)) LIMIT 1", [base_codec::json_str(key), sql_db::int64_to_json(at), sql_db::int64_to_json(rid)]) {
+  match db.first("SELECT 1 FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session WHERE d.session = ?1 AND d.delivered_at > 0 AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3)) LIMIT 1", [base_codec::json_str(key), sql_db::int64_to_json(at), sql_db::int64_to_json(rid)]) {
     Ok(None) => false
     _ => true
   }

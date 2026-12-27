@@ -20,6 +20,7 @@ fn usage_group(r : Map[String,base_codec::Json], session : String) -> readops_lo
     runtime:sql_db::row_val(r,"runtime"),model:sql_db::row_val(r,"model"),fast:usage_number(r,"fast") != 0.0,calls:usage_number(r,"calls"),
     input:usage_number(r,"input"),cache_read:usage_number(r,"cache_read"),cache_write:usage_number(r,"cache_write"),
     cache_write_long:usage_number(r,"cache_write_long"),output:usage_number(r,"output"),
+    unattributed:usage_number(r,"unattributed_tokens"),unattributed_calls:usage_number(r,"unattributed_calls"),
   }
 }
 
@@ -31,25 +32,56 @@ struct Counted {
   mut output : Double
   mut cost : Double
   mut unpriced : Double
+  mut unattributed : Double
 }
 
 fn counted_of(state : readops_core::ReaderState, groups : Array[readops_local::Group]) -> Counted {
-  let out = Counted::{calls:0.0,input:0.0,cached:0.0,output:0.0,cost:0.0,unpriced:0.0}
+  let out = Counted::{calls:0.0,input:0.0,cached:0.0,output:0.0,cost:0.0,unpriced:0.0,unattributed:0.0}
   for g in groups {
     out.calls += g.calls
     out.input += g.input + g.cache_read + g.cache_write + g.cache_write_long
     out.cached += g.cache_read
     out.output += g.output
-    match readops_local::cost(state,g) { Num(c,_) => out.cost += c; _ => out.unpriced += g.calls }
+    out.unattributed += g.unattributed
+    match readops_local::cost(state,g) {
+      Num(c,_) => {
+        out.cost += c
+        if g.unattributed_calls > 0.0 { out.unpriced += g.unattributed_calls }
+      }
+      _ => out.unpriced += g.calls
+    }
   }
   out
 }
 
 fn counted_fields(c : Counted) -> Array[(String,base_codec::Json)] {
-  [
+  let fs = [
     ("modelCalls",base_codec::json_num(c.calls)),("inputTokens",base_codec::json_num(c.input)),("cachedTokens",base_codec::json_num(c.cached)),
     ("outputTokens",base_codec::json_num(c.output)),("cost",base_codec::json_num(c.cost)),("unpricedCalls",base_codec::json_num(c.unpriced)),
   ]
+  if c.unattributed > 0.0 {
+    fs.push(("unattributedTokens",base_codec::json_num(c.unattributed)))
+    fs.push(("totalTokens",base_codec::json_num(c.input + c.output + c.unattributed)))
+    fs.push(("breakdownKnown",base_codec::json_bool(false)))
+  }
+  fs
+}
+
+fn usage_table_has_unattr_cols(db : sql_db::Db, table : String) -> Bool {
+  let rows = match db.all("PRAGMA table_info(" + table + ")", []) {
+    Ok(rs) => rs
+    Err(_) => return false
+  }
+  let mut has_tok = false
+  let mut has_calls = false
+  for r in rows {
+    match sql_db::row_val(r, "name") {
+      Str("unattributed_tokens") => has_tok = true
+      Str("unattributed_calls") => has_calls = true
+      _ => ()
+    }
+  }
+  has_tok && has_calls
 }
 
 // store/usage.ts `usageOfSession`: by model, as the database keeps them added up; none while its totals are still made.
@@ -57,9 +89,14 @@ fn usage_of_session(db : sql_db::Db, key : String) -> Result[Array[readops_local
   if !station_store::usage_totals_complete(db, key)? {
     return Ok([])
   }
+  let unattr_sql = if usage_table_has_unattr_cols(db, "usage_totals") {
+    ", unattributed_tokens, unattributed_calls"
+  } else {
+    ", 0 AS unattributed_tokens, 0 AS unattributed_calls"
+  }
   let k = base_codec::json_str(key)
   let out : Array[readops_local::Group] = []
-  for r in db.all("SELECT runtime, NULLIF(model, '') AS model, fast, calls, input, cache_read, cache_write, cache_write_long, output FROM usage_totals WHERE session = ?1 AND calls > 0 ORDER BY runtime, model, fast",[k])? {
+  for r in db.all("SELECT runtime, NULLIF(model, '') AS model, fast, calls, input, cache_read, cache_write, cache_write_long, output" + unattr_sql + " FROM usage_totals WHERE session = ?1 AND calls > 0 ORDER BY runtime, model, fast",[k])? {
     out.push(usage_group(r,key))
   }
   Ok(out)
@@ -70,7 +107,12 @@ fn session_usage_text(db : sql_db::Db, state : readops_core::ReaderState, key : 
   let by_person : Map[String,Array[readops_local::Group]] = Map::new()
   let order : Array[String] = []
   let nobody = "\u{0}"
-  for r in db.all("SELECT NULLIF(person, '') AS person, runtime, NULLIF(model, '') AS model, fast, SUM(calls) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output FROM usage_15m INDEXED BY usage_15m_session WHERE session = ?1 GROUP BY person, runtime, model, fast ORDER BY person, runtime, model, fast LIMIT ?2",[base_codec::json_str(key),base_codec::json_int(SESSION_PEOPLE_MOST*8)])? {
+  let unattr_sql = if usage_table_has_unattr_cols(db, "usage_15m") {
+    ", SUM(unattributed_tokens) AS unattributed_tokens, SUM(unattributed_calls) AS unattributed_calls"
+  } else {
+    ", 0 AS unattributed_tokens, 0 AS unattributed_calls"
+  }
+  for r in db.all("SELECT NULLIF(person, '') AS person, runtime, NULLIF(model, '') AS model, fast, SUM(calls) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output" + unattr_sql + " FROM usage_15m INDEXED BY usage_15m_session WHERE session = ?1 GROUP BY person, runtime, model, fast ORDER BY person, runtime, model, fast LIMIT ?2",[base_codec::json_str(key),base_codec::json_int(SESSION_PEOPLE_MOST*8)])? {
     let person = match sql_db::row_val(r,"person") { Str(p) => p; _ => nobody }
     if !by_person.contains(person) { by_person.set(person,[]); order.push(person) }
     by_person[person].push(usage_group(r,key))

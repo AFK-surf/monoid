@@ -9,8 +9,8 @@ import "sql_db"
 /// snapshots older than this window expire during `gc_snapshots`.
 pub let SNAPSHOT_RECENT_MS : Double = 86400000.0
 
-/// Per-file size ceiling for CoW snapshots (64 MiB).
-pub let SNAPSHOT_FILE_MAX_BYTES : Double = 67108864.0
+/// Per-file size ceiling for CoW snapshots (1 GiB; zero-copy CoW clones share extents, and gone snapshots remain bounded by the 2 GiB soft / 6 GiB hard budgets).
+pub let SNAPSHOT_FILE_MAX_BYTES : Double = 1073741824.0
 
 /// Soft total logical size ceiling for replaced (`gone_at IS NOT NULL`) snapshots (2 GiB;
 /// only unpinned `gone` snapshots are evicted). Active snapshots share 100% physical extents

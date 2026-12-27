@@ -65,7 +65,7 @@ fn uts_indexed(row : String) -> String {
 }
 
 fn uts_add(row : String, when : String) -> String {
-  "INSERT INTO usage_totals_source (session, thread, person, profile, runtime, model, fast, level, bucket, records, calls, input, cache_read, cache_write, cache_write_long, output) SELECT " +
+  "INSERT INTO usage_totals_source (session, thread, person, profile, runtime, model, fast, level, bucket, records, calls, input, cache_read, cache_write, cache_write_long, output, unattributed_tokens, unattributed_calls) SELECT " +
   uts_fields(row) +
   ", 0, " +
   uts_bucket(row) +
@@ -81,9 +81,15 @@ fn uts_add(row : String, when : String) -> String {
   row +
   ".cache_write_long, " +
   row +
-  ".output WHERE " +
+  ".output, " +
+  row +
+  ".unattributed_tokens, (CASE WHEN " +
+  row +
+  ".breakdown_known = 0 THEN " +
+  row +
+  ".calls ELSE 0 END) WHERE " +
   when +
-  " ON CONFLICT (session, level, bucket, thread, person, profile, runtime, model, fast) DO UPDATE SET records = records + 1, calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output;"
+  " ON CONFLICT (session, level, bucket, thread, person, profile, runtime, model, fast) DO UPDATE SET records = records + 1, calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output, unattributed_tokens = unattributed_tokens + excluded.unattributed_tokens, unattributed_calls = unattributed_calls + excluded.unattributed_calls;"
 }
 
 fn uts_remove(row : String) -> String {
@@ -99,7 +105,13 @@ fn uts_remove(row : String) -> String {
   row +
   ".cache_write_long, output = output - " +
   row +
-  ".output WHERE " +
+  ".output, unattributed_tokens = unattributed_tokens - " +
+  row +
+  ".unattributed_tokens, unattributed_calls = unattributed_calls - (CASE WHEN " +
+  row +
+  ".breakdown_known = 0 THEN " +
+  row +
+  ".calls ELSE 0 END) WHERE " +
   uts_key(row) +
   " AND " +
   uts_indexed(row) +
@@ -141,6 +153,10 @@ fn uts_remove_replaced() -> String {
   rval("x.cache_write_long") +
   ", output = output - " +
   rval("x.output") +
+  ", unattributed_tokens = unattributed_tokens - " +
+  rval("x.unattributed_tokens") +
+  ", unattributed_calls = unattributed_calls - " +
+  rval("x.unattributed_calls") +
   " WHERE " +
   match_cond +
   ";" +
@@ -233,7 +249,7 @@ fn uts_dirty(session : String, old_ws : String, new_ws : String, when : String) 
   ");"
 }
 
-fn uts_schema_ddl(keep_context : String) -> String {
+fn uts_usage_triggers_ddl(keep_context : String) -> String {
   let change_cols = [
     "id",
     "at",
@@ -250,6 +266,8 @@ fn uts_schema_ddl(keep_context : String) -> String {
     "cache_write",
     "cache_write_long",
     "output",
+    "unattributed_tokens",
+    "breakdown_known",
   ]
   let mut col_list = ""
   let mut changed = ""
@@ -261,47 +279,7 @@ fn uts_schema_ddl(keep_context : String) -> String {
     col_list = col_list + change_cols[i]
     changed = changed + "OLD." + change_cols[i] + " IS NOT NEW." + change_cols[i]
   }
-  "CREATE TABLE usage_totals_source (session TEXT NOT NULL, thread INTEGER NOT NULL, person TEXT NOT NULL, profile TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL, level INTEGER NOT NULL, bucket INTEGER NOT NULL, records INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, PRIMARY KEY (session, level, bucket, thread, person, profile, runtime, model, fast)) WITHOUT ROWID;" +
-  " CREATE TABLE usage_totals_source_scope (session TEXT PRIMARY KEY, ws TEXT, done INTEGER NOT NULL) WITHOUT ROWID;" +
-  " CREATE INDEX usage_totals_source_scope_ws ON usage_totals_source_scope (ws, done, session);" +
-  " CREATE TABLE usage_totals_source_lookup (session TEXT NOT NULL, level INTEGER NOT NULL, bucket INTEGER NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (session, level, bucket)) WITHOUT ROWID;" +
-  " CREATE INDEX usage_totals_source_lookup_scope ON usage_totals_source_lookup (scope, level, bucket, session);" +
-  " CREATE INDEX usage_totals_source_lookup_time ON usage_totals_source_lookup (level, bucket, session);" +
-  " CREATE TABLE usage_totals_source_dirty (session TEXT PRIMARY KEY, after_level INTEGER, after_bucket INTEGER) WITHOUT ROWID;" +
-  " CREATE TABLE usage_totals_source_dirty_scope (session TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (session, scope)) WITHOUT ROWID;" +
-  " CREATE INDEX usage_totals_source_dirty_by_scope ON usage_totals_source_dirty_scope (scope, session);" +
-  " CREATE TABLE usage_totals_source_sessions (session TEXT PRIMARY KEY, after_at INTEGER, after_rowid INTEGER, end_at INTEGER, end_rowid INTEGER, done INTEGER NOT NULL) WITHOUT ROWID;" +
-  " CREATE TABLE usage_totals_source_seen (id TEXT PRIMARY KEY) WITHOUT ROWID;" +
-  " CREATE TABLE usage_totals_source_ignored (id TEXT PRIMARY KEY) WITHOUT ROWID;" +
-  " CREATE TABLE usage_totals_source_update (id TEXT PRIMARY KEY, counted INTEGER NOT NULL) WITHOUT ROWID;" +
-  " CREATE TABLE usage_totals_source_replace (id TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, thread INTEGER, person TEXT, profile TEXT, runtime TEXT NOT NULL, model TEXT, fast INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, counted INTEGER NOT NULL, removed INTEGER NOT NULL) WITHOUT ROWID;" +
-  " CREATE TABLE usage_totals_source_ready (ws TEXT PRIMARY KEY) WITHOUT ROWID;" +
-  " CREATE TABLE usage_totals_source_all (id INTEGER PRIMARY KEY CHECK (id = 1), after_session TEXT, done INTEGER NOT NULL);" +
-  " INSERT INTO usage_totals_source_all VALUES (1, NULL, NOT EXISTS (SELECT 1 FROM usage LIMIT 1));" +
-  " CREATE TRIGGER usage_totals_source_bucket_add AFTER INSERT ON usage_totals_source BEGIN INSERT INTO usage_totals_source_lookup SELECT NEW.session, NEW.level, NEW.bucket, " +
-  uts_scope("(SELECT ws FROM sessions WHERE key = NEW.session)") +
-  " WHERE NOT EXISTS (SELECT 1 FROM usage_totals_source_lookup WHERE session = NEW.session AND level = NEW.level AND bucket = NEW.bucket); /* trigger */ END;" +
-  " CREATE TRIGGER usage_totals_source_bucket_drop AFTER DELETE ON usage_totals_source BEGIN DELETE FROM usage_totals_source_lookup WHERE session = OLD.session AND level = OLD.level AND bucket = OLD.bucket AND NOT EXISTS (SELECT 1 FROM usage_totals_source WHERE session = OLD.session AND level = OLD.level AND bucket = OLD.bucket); /* trigger */ END;" +
-  " CREATE TRIGGER usage_totals_source_session_token_add BEFORE INSERT ON sessions WHEN EXISTS (SELECT 1 FROM sessions WHERE token = NEW.token AND key <> NEW.key) BEGIN " +
-  uts_dirty("(SELECT key FROM sessions WHERE token = NEW.token)", "(SELECT ws FROM sessions WHERE token = NEW.token)", "NULL", "(SELECT ws FROM sessions WHERE token = NEW.token) IS NOT NULL") +
-  " UPDATE usage_totals_source_scope SET ws = NULL WHERE session = (SELECT key FROM sessions WHERE token = NEW.token AND key <> NEW.key); /* trigger */ END;" +
-  " CREATE TRIGGER usage_totals_source_session_token_change BEFORE UPDATE OF token ON sessions WHEN OLD.token IS NOT NEW.token AND EXISTS (SELECT 1 FROM sessions WHERE token = NEW.token AND key <> NEW.key) BEGIN " +
-  uts_dirty("(SELECT key FROM sessions WHERE token = NEW.token)", "(SELECT ws FROM sessions WHERE token = NEW.token)", "NULL", "(SELECT ws FROM sessions WHERE token = NEW.token) IS NOT NULL") +
-  " UPDATE usage_totals_source_scope SET ws = NULL WHERE session = (SELECT key FROM sessions WHERE token = NEW.token AND key <> NEW.key); /* trigger */ END;" +
-  " CREATE TRIGGER usage_totals_source_session_add AFTER INSERT ON sessions BEGIN " +
-  uts_dirty("NEW.key", "(SELECT ws FROM usage_totals_source_scope WHERE session = NEW.key)", "NEW.ws", "EXISTS (SELECT 1 FROM usage_totals_source_scope WHERE session = NEW.key AND ws IS NOT NEW.ws)") +
-  " INSERT INTO usage_totals_source_sessions SELECT NEW.key, NULL, NULL, (SELECT at FROM usage WHERE session = NEW.key ORDER BY at DESC, rowid DESC LIMIT 1), (SELECT rowid FROM usage WHERE session = NEW.key ORDER BY at DESC, rowid DESC LIMIT 1), NOT EXISTS (SELECT 1 FROM usage WHERE session = NEW.key LIMIT 1) WHERE NOT EXISTS (SELECT 1 FROM usage_totals_source_sessions WHERE session = NEW.key);" +
-  " INSERT INTO usage_totals_source_scope SELECT NEW.key, NEW.ws, done FROM usage_totals_source_sessions WHERE session = NEW.key AND EXISTS (SELECT 1 FROM usage_totals_source_lookup WHERE session = NEW.key LIMIT 1) ON CONFLICT (session) DO UPDATE SET ws = excluded.ws, done = excluded.done; /* trigger */ END;" +
-  " CREATE TRIGGER usage_totals_source_session_move AFTER UPDATE OF key, ws ON sessions BEGIN " +
-  uts_dirty("OLD.key", "OLD.ws", "NULL", "OLD.key IS NOT NEW.key AND OLD.ws IS NOT NULL") +
-  " UPDATE usage_totals_source_scope SET ws = NULL WHERE session = OLD.key AND OLD.key IS NOT NEW.key; " +
-  uts_dirty("NEW.key", "(SELECT ws FROM usage_totals_source_scope WHERE session = NEW.key)", "NEW.ws", "EXISTS (SELECT 1 FROM usage_totals_source_scope WHERE session = NEW.key AND ws IS NOT NEW.ws)") +
-  " INSERT INTO usage_totals_source_sessions SELECT NEW.key, NULL, NULL, (SELECT at FROM usage WHERE session = NEW.key ORDER BY at DESC, rowid DESC LIMIT 1), (SELECT rowid FROM usage WHERE session = NEW.key ORDER BY at DESC, rowid DESC LIMIT 1), NOT EXISTS (SELECT 1 FROM usage WHERE session = NEW.key LIMIT 1) WHERE NOT EXISTS (SELECT 1 FROM usage_totals_source_sessions WHERE session = NEW.key);" +
-  " INSERT INTO usage_totals_source_scope SELECT NEW.key, NEW.ws, done FROM usage_totals_source_sessions WHERE session = NEW.key AND EXISTS (SELECT 1 FROM usage_totals_source_lookup WHERE session = NEW.key LIMIT 1) ON CONFLICT (session) DO UPDATE SET ws = excluded.ws, done = excluded.done; /* trigger */ END;" +
-  " CREATE TRIGGER usage_totals_source_session_drop AFTER DELETE ON sessions BEGIN " +
-  uts_dirty("OLD.key", "OLD.ws", "NULL", "OLD.ws IS NOT NULL") +
-  " UPDATE usage_totals_source_scope SET ws = NULL WHERE session = OLD.key; /* trigger */ END;" +
-  " CREATE TRIGGER usage_totals_source_before_add BEFORE INSERT ON usage WHEN EXISTS (SELECT 1 FROM usage WHERE id = NEW.id) OR EXISTS (SELECT 1 FROM usage_totals_source_replace) BEGIN DELETE FROM usage_totals_source_replace; INSERT INTO usage_totals_source_replace SELECT u.id, u.at, u.session, u.thread, u.person, u.profile, u.runtime, u.model, u.fast, u.calls, u.input, u.cache_read, u.cache_write, u.cache_write_long, u.output, " +
+  "CREATE TRIGGER usage_totals_source_before_add BEFORE INSERT ON usage WHEN EXISTS (SELECT 1 FROM usage WHERE id = NEW.id) OR EXISTS (SELECT 1 FROM usage_totals_source_replace) BEGIN DELETE FROM usage_totals_source_replace; INSERT INTO usage_totals_source_replace (id, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, unattributed_tokens, unattributed_calls, counted, removed) SELECT u.id, u.at, u.session, u.thread, u.person, u.profile, u.runtime, u.model, u.fast, u.calls, u.input, u.cache_read, u.cache_write, u.cache_write_long, u.output, u.unattributed_tokens, (CASE WHEN u.breakdown_known = 0 THEN u.calls ELSE 0 END), " +
   uts_indexed("u") +
   ", 0 FROM usage u WHERE u.id = NEW.id; /* trigger */ END;" +
   " CREATE TRIGGER usage_totals_source_add AFTER INSERT ON usage BEGIN " +
@@ -339,14 +317,59 @@ fn uts_schema_ddl(keep_context : String) -> String {
   " CREATE TRIGGER usage_totals_source_unchanged AFTER UPDATE ON usage WHEN NOT (" +
   changed +
   ") BEGIN DELETE FROM usage_totals_source_replace WHERE id = NEW.id; /* trigger */ END;" +
-  " UPDATE usage_totals_source_all SET done = 1 WHERE id = 1;" +
-  " CREATE TRIGGER usage_totals_source_aggregate_add AFTER INSERT ON usage_totals_source BEGIN INSERT INTO usage_totals (session, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output) VALUES (NEW.session, NEW.runtime, NEW.model, NEW.fast, NEW.calls, NEW.input, NEW.cache_read, NEW.cache_write, NEW.cache_write_long, NEW.output) ON CONFLICT (session, runtime, model, fast) DO UPDATE SET calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output; /* trigger */ END;" +
-  " CREATE TRIGGER usage_totals_source_aggregate_change AFTER UPDATE ON usage_totals_source BEGIN UPDATE usage_totals SET calls = calls + NEW.calls - OLD.calls, input = input + NEW.input - OLD.input, cache_read = cache_read + NEW.cache_read - OLD.cache_read, cache_write = cache_write + NEW.cache_write - OLD.cache_write, cache_write_long = cache_write_long + NEW.cache_write_long - OLD.cache_write_long, output = output + NEW.output - OLD.output WHERE session = OLD.session AND runtime = OLD.runtime AND model = OLD.model AND fast = OLD.fast; DELETE FROM usage_totals WHERE session = OLD.session AND runtime = OLD.runtime AND model = OLD.model AND fast = OLD.fast AND calls = 0 AND input = 0 AND cache_read = 0 AND cache_write = 0 AND cache_write_long = 0 AND output = 0" +
+  " CREATE TRIGGER usage_totals_source_aggregate_add AFTER INSERT ON usage_totals_source BEGIN INSERT INTO usage_totals (session, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, unattributed_tokens, unattributed_calls) VALUES (NEW.session, NEW.runtime, NEW.model, NEW.fast, NEW.calls, NEW.input, NEW.cache_read, NEW.cache_write, NEW.cache_write_long, NEW.output, NEW.unattributed_tokens, NEW.unattributed_calls) ON CONFLICT (session, runtime, model, fast) DO UPDATE SET calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output, unattributed_tokens = unattributed_tokens + excluded.unattributed_tokens, unattributed_calls = unattributed_calls + excluded.unattributed_calls; /* trigger */ END;" +
+  " CREATE TRIGGER usage_totals_source_aggregate_change AFTER UPDATE ON usage_totals_source BEGIN UPDATE usage_totals SET calls = calls + NEW.calls - OLD.calls, input = input + NEW.input - OLD.input, cache_read = cache_read + NEW.cache_read - OLD.cache_read, cache_write = cache_write + NEW.cache_write - OLD.cache_write, cache_write_long = cache_write_long + NEW.cache_write_long - OLD.cache_write_long, output = output + NEW.output - OLD.output, unattributed_tokens = unattributed_tokens + NEW.unattributed_tokens - OLD.unattributed_tokens, unattributed_calls = unattributed_calls + NEW.unattributed_calls - OLD.unattributed_calls WHERE session = OLD.session AND runtime = OLD.runtime AND model = OLD.model AND fast = OLD.fast; DELETE FROM usage_totals WHERE session = OLD.session AND runtime = OLD.runtime AND model = OLD.model AND fast = OLD.fast AND calls = 0 AND input = 0 AND cache_read = 0 AND cache_write = 0 AND cache_write_long = 0 AND output = 0 AND unattributed_tokens = 0 AND unattributed_calls = 0" +
   keep_context +
   "; /* trigger */ END;" +
-  " CREATE TRIGGER usage_totals_source_aggregate_drop AFTER DELETE ON usage_totals_source BEGIN UPDATE usage_totals SET calls = calls - OLD.calls, input = input - OLD.input, cache_read = cache_read - OLD.cache_read, cache_write = cache_write - OLD.cache_write, cache_write_long = cache_write_long - OLD.cache_write_long, output = output - OLD.output WHERE session = OLD.session AND runtime = OLD.runtime AND model = OLD.model AND fast = OLD.fast; DELETE FROM usage_totals WHERE session = OLD.session AND runtime = OLD.runtime AND model = OLD.model AND fast = OLD.fast AND calls = 0 AND input = 0 AND cache_read = 0 AND cache_write = 0 AND cache_write_long = 0 AND output = 0" +
+  " CREATE TRIGGER usage_totals_source_aggregate_drop AFTER DELETE ON usage_totals_source BEGIN UPDATE usage_totals SET calls = calls - OLD.calls, input = input - OLD.input, cache_read = cache_read - OLD.cache_read, cache_write = cache_write - OLD.cache_write, cache_write_long = cache_write_long - OLD.cache_write_long, output = output - OLD.output, unattributed_tokens = unattributed_tokens - OLD.unattributed_tokens, unattributed_calls = unattributed_calls - OLD.unattributed_calls WHERE session = OLD.session AND runtime = OLD.runtime AND model = OLD.model AND fast = OLD.fast; DELETE FROM usage_totals WHERE session = OLD.session AND runtime = OLD.runtime AND model = OLD.model AND fast = OLD.fast AND calls = 0 AND input = 0 AND cache_read = 0 AND cache_write = 0 AND cache_write_long = 0 AND output = 0 AND unattributed_tokens = 0 AND unattributed_calls = 0" +
   keep_context +
   "; /* trigger */ END;"
+}
+
+fn uts_schema_ddl(keep_context : String) -> String {
+  "CREATE TABLE usage_totals_source (session TEXT NOT NULL, thread INTEGER NOT NULL, person TEXT NOT NULL, profile TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL, level INTEGER NOT NULL, bucket INTEGER NOT NULL, records INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, unattributed_tokens INTEGER NOT NULL DEFAULT 0, unattributed_calls INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, level, bucket, thread, person, profile, runtime, model, fast)) WITHOUT ROWID;" +
+  " CREATE TABLE usage_totals_source_scope (session TEXT PRIMARY KEY, ws TEXT, done INTEGER NOT NULL) WITHOUT ROWID;" +
+  " CREATE INDEX usage_totals_source_scope_ws ON usage_totals_source_scope (ws, done, session);" +
+  " CREATE TABLE usage_totals_source_lookup (session TEXT NOT NULL, level INTEGER NOT NULL, bucket INTEGER NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (session, level, bucket)) WITHOUT ROWID;" +
+  " CREATE INDEX usage_totals_source_lookup_scope ON usage_totals_source_lookup (scope, level, bucket, session);" +
+  " CREATE INDEX usage_totals_source_lookup_time ON usage_totals_source_lookup (level, bucket, session);" +
+  " CREATE TABLE usage_totals_source_dirty (session TEXT PRIMARY KEY, after_level INTEGER, after_bucket INTEGER) WITHOUT ROWID;" +
+  " CREATE TABLE usage_totals_source_dirty_scope (session TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (session, scope)) WITHOUT ROWID;" +
+  " CREATE INDEX usage_totals_source_dirty_by_scope ON usage_totals_source_dirty_scope (scope, session);" +
+  " CREATE TABLE usage_totals_source_sessions (session TEXT PRIMARY KEY, after_at INTEGER, after_rowid INTEGER, end_at INTEGER, end_rowid INTEGER, done INTEGER NOT NULL) WITHOUT ROWID;" +
+  " CREATE TABLE usage_totals_source_seen (id TEXT PRIMARY KEY) WITHOUT ROWID;" +
+  " CREATE TABLE usage_totals_source_ignored (id TEXT PRIMARY KEY) WITHOUT ROWID;" +
+  " CREATE TABLE usage_totals_source_update (id TEXT PRIMARY KEY, counted INTEGER NOT NULL) WITHOUT ROWID;" +
+  " CREATE TABLE usage_totals_source_replace (id TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, thread INTEGER, person TEXT, profile TEXT, runtime TEXT NOT NULL, model TEXT, fast INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, unattributed_tokens INTEGER NOT NULL DEFAULT 0, unattributed_calls INTEGER NOT NULL DEFAULT 0, counted INTEGER NOT NULL, removed INTEGER NOT NULL) WITHOUT ROWID;" +
+  " CREATE TABLE usage_totals_source_ready (ws TEXT PRIMARY KEY) WITHOUT ROWID;" +
+  " CREATE TABLE usage_totals_source_all (id INTEGER PRIMARY KEY CHECK (id = 1), after_session TEXT, done INTEGER NOT NULL);" +
+  " INSERT INTO usage_totals_source_all VALUES (1, NULL, NOT EXISTS (SELECT 1 FROM usage LIMIT 1));" +
+  " CREATE TRIGGER usage_totals_source_bucket_add AFTER INSERT ON usage_totals_source BEGIN INSERT INTO usage_totals_source_lookup SELECT NEW.session, NEW.level, NEW.bucket, " +
+  uts_scope("(SELECT ws FROM sessions WHERE key = NEW.session)") +
+  " WHERE NOT EXISTS (SELECT 1 FROM usage_totals_source_lookup WHERE session = NEW.session AND level = NEW.level AND bucket = NEW.bucket); /* trigger */ END;" +
+  " CREATE TRIGGER usage_totals_source_bucket_drop AFTER DELETE ON usage_totals_source BEGIN DELETE FROM usage_totals_source_lookup WHERE session = OLD.session AND level = OLD.level AND bucket = OLD.bucket AND NOT EXISTS (SELECT 1 FROM usage_totals_source WHERE session = OLD.session AND level = OLD.level AND bucket = OLD.bucket); /* trigger */ END;" +
+  " CREATE TRIGGER usage_totals_source_session_token_add BEFORE INSERT ON sessions WHEN EXISTS (SELECT 1 FROM sessions WHERE token = NEW.token AND key <> NEW.key) BEGIN " +
+  uts_dirty("(SELECT key FROM sessions WHERE token = NEW.token)", "(SELECT ws FROM sessions WHERE token = NEW.token)", "NULL", "(SELECT ws FROM sessions WHERE token = NEW.token) IS NOT NULL") +
+  " UPDATE usage_totals_source_scope SET ws = NULL WHERE session = (SELECT key FROM sessions WHERE token = NEW.token AND key <> NEW.key); /* trigger */ END;" +
+  " CREATE TRIGGER usage_totals_source_session_token_change BEFORE UPDATE OF token ON sessions WHEN OLD.token IS NOT NEW.token AND EXISTS (SELECT 1 FROM sessions WHERE token = NEW.token AND key <> NEW.key) BEGIN " +
+  uts_dirty("(SELECT key FROM sessions WHERE token = NEW.token)", "(SELECT ws FROM sessions WHERE token = NEW.token)", "NULL", "(SELECT ws FROM sessions WHERE token = NEW.token) IS NOT NULL") +
+  " UPDATE usage_totals_source_scope SET ws = NULL WHERE session = (SELECT key FROM sessions WHERE token = NEW.token AND key <> NEW.key); /* trigger */ END;" +
+  " CREATE TRIGGER usage_totals_source_session_add AFTER INSERT ON sessions BEGIN " +
+  uts_dirty("NEW.key", "(SELECT ws FROM usage_totals_source_scope WHERE session = NEW.key)", "NEW.ws", "EXISTS (SELECT 1 FROM usage_totals_source_scope WHERE session = NEW.key AND ws IS NOT NEW.ws)") +
+  " INSERT INTO usage_totals_source_sessions SELECT NEW.key, NULL, NULL, (SELECT at FROM usage WHERE session = NEW.key ORDER BY at DESC, rowid DESC LIMIT 1), (SELECT rowid FROM usage WHERE session = NEW.key ORDER BY at DESC, rowid DESC LIMIT 1), NOT EXISTS (SELECT 1 FROM usage WHERE session = NEW.key LIMIT 1) WHERE NOT EXISTS (SELECT 1 FROM usage_totals_source_sessions WHERE session = NEW.key);" +
+  " INSERT INTO usage_totals_source_scope SELECT NEW.key, NEW.ws, done FROM usage_totals_source_sessions WHERE session = NEW.key AND EXISTS (SELECT 1 FROM usage_totals_source_lookup WHERE session = NEW.key LIMIT 1) ON CONFLICT (session) DO UPDATE SET ws = excluded.ws, done = excluded.done; /* trigger */ END;" +
+  " CREATE TRIGGER usage_totals_source_session_move AFTER UPDATE OF key, ws ON sessions BEGIN " +
+  uts_dirty("OLD.key", "OLD.ws", "NULL", "OLD.key IS NOT NEW.key AND OLD.ws IS NOT NULL") +
+  " UPDATE usage_totals_source_scope SET ws = NULL WHERE session = OLD.key AND OLD.key IS NOT NEW.key; " +
+  uts_dirty("NEW.key", "(SELECT ws FROM usage_totals_source_scope WHERE session = NEW.key)", "NEW.ws", "EXISTS (SELECT 1 FROM usage_totals_source_scope WHERE session = NEW.key AND ws IS NOT NEW.ws)") +
+  " INSERT INTO usage_totals_source_sessions SELECT NEW.key, NULL, NULL, (SELECT at FROM usage WHERE session = NEW.key ORDER BY at DESC, rowid DESC LIMIT 1), (SELECT rowid FROM usage WHERE session = NEW.key ORDER BY at DESC, rowid DESC LIMIT 1), NOT EXISTS (SELECT 1 FROM usage WHERE session = NEW.key LIMIT 1) WHERE NOT EXISTS (SELECT 1 FROM usage_totals_source_sessions WHERE session = NEW.key);" +
+  " INSERT INTO usage_totals_source_scope SELECT NEW.key, NEW.ws, done FROM usage_totals_source_sessions WHERE session = NEW.key AND EXISTS (SELECT 1 FROM usage_totals_source_lookup WHERE session = NEW.key LIMIT 1) ON CONFLICT (session) DO UPDATE SET ws = excluded.ws, done = excluded.done; /* trigger */ END;" +
+  " CREATE TRIGGER usage_totals_source_session_drop AFTER DELETE ON sessions BEGIN " +
+  uts_dirty("OLD.key", "OLD.ws", "NULL", "OLD.ws IS NOT NULL") +
+  " UPDATE usage_totals_source_scope SET ws = NULL WHERE session = OLD.key; /* trigger */ END;" +
+  " UPDATE usage_totals_source_all SET done = 1 WHERE id = 1;" +
+  " " +
+  uts_usage_triggers_ddl(keep_context)
 }
 
 /// Install `usage_totals` (if missing) and the incremental usage totals source when
@@ -358,6 +381,8 @@ pub fn install_incremental_usage_totals(db : sql_db::Db) -> Result[Unit, sql_db:
       if t.has_schema("table", "usage_totals")? {
         return Ok(())
       }
+      let _ = add_column_if_missing(t, "usage", "unattributed_tokens", "INTEGER NOT NULL DEFAULT 0")?
+      let _ = add_column_if_missing(t, "usage", "breakdown_known", "INTEGER NOT NULL DEFAULT 1")?
       let has_old = t.first("SELECT 1 FROM usage LIMIT 1", [])?.is_some()
       t.exec(
         "DROP TRIGGER IF EXISTS usage_totals_add;" +
@@ -367,6 +392,7 @@ pub fn install_incremental_usage_totals(db : sql_db::Db) -> Result[Unit, sql_db:
         "  session TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL," +
         "  calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL," +
         "  cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL," +
+        " unattributed_tokens INTEGER NOT NULL DEFAULT 0, unattributed_calls INTEGER NOT NULL DEFAULT 0," +
         " compact_context TEXT,  PRIMARY KEY (session, runtime, model, fast)" +
         ") WITHOUT ROWID;",
       )?
@@ -374,8 +400,8 @@ pub fn install_incremental_usage_totals(db : sql_db::Db) -> Result[Unit, sql_db:
         t.exec("CREATE TABLE IF NOT EXISTS usage_totals_incremental (id INTEGER PRIMARY KEY CHECK (id = 1)); INSERT OR IGNORE INTO usage_totals_incremental VALUES (1);")
       } else {
         t.exec(
-          "CREATE TRIGGER usage_totals_add AFTER INSERT ON usage BEGIN INSERT INTO usage_totals (session, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output) VALUES (NEW.session, NEW.runtime, COALESCE(NEW.model, ''), NEW.fast, NEW.calls, NEW.input, NEW.cache_read, NEW.cache_write, NEW.cache_write_long, NEW.output) ON CONFLICT (session, runtime, model, fast) DO UPDATE SET calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output; END;" +
-          "CREATE TRIGGER usage_totals_drop AFTER DELETE ON usage BEGIN UPDATE usage_totals SET calls = calls - OLD.calls, input = input - OLD.input, cache_read = cache_read - OLD.cache_read, cache_write = cache_write - OLD.cache_write, cache_write_long = cache_write_long - OLD.cache_write_long, output = output - OLD.output WHERE session = OLD.session AND runtime = OLD.runtime AND model = COALESCE(OLD.model, '') AND fast = OLD.fast; END;" +
+          "CREATE TRIGGER usage_totals_add AFTER INSERT ON usage BEGIN INSERT INTO usage_totals (session, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, unattributed_tokens, unattributed_calls) VALUES (NEW.session, NEW.runtime, COALESCE(NEW.model, ''), NEW.fast, NEW.calls, NEW.input, NEW.cache_read, NEW.cache_write, NEW.cache_write_long, NEW.output, NEW.unattributed_tokens, (CASE WHEN NEW.breakdown_known = 0 THEN NEW.calls ELSE 0 END)) ON CONFLICT (session, runtime, model, fast) DO UPDATE SET calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output, unattributed_tokens = unattributed_tokens + excluded.unattributed_tokens, unattributed_calls = unattributed_calls + excluded.unattributed_calls; END;" +
+          "CREATE TRIGGER usage_totals_drop AFTER DELETE ON usage BEGIN UPDATE usage_totals SET calls = calls - OLD.calls, input = input - OLD.input, cache_read = cache_read - OLD.cache_read, cache_write = cache_write - OLD.cache_write, cache_write_long = cache_write_long - OLD.cache_write_long, output = output - OLD.output, unattributed_tokens = unattributed_tokens - OLD.unattributed_tokens, unattributed_calls = unattributed_calls - (CASE WHEN OLD.breakdown_known = 0 THEN OLD.calls ELSE 0 END) WHERE session = OLD.session AND runtime = OLD.runtime AND model = COALESCE(OLD.model, '') AND fast = OLD.fast; END;" +
           "CREATE TRIGGER usage_totals_grow AFTER UPDATE OF output ON usage WHEN NEW.output <> OLD.output BEGIN UPDATE usage_totals SET output = output + NEW.output - OLD.output WHERE session = NEW.session AND runtime = NEW.runtime AND model = COALESCE(NEW.model, '') AND fast = NEW.fast; END;",
         )
       }
@@ -388,6 +414,10 @@ pub fn install_incremental_usage_totals(db : sql_db::Db) -> Result[Unit, sql_db:
     if !t.has_schema("table", "usage_totals_incremental")? || t.has_schema("table", "usage_totals_source_all")? {
       return Ok(())
     }
+    let _ = add_column_if_missing(t, "usage", "unattributed_tokens", "INTEGER NOT NULL DEFAULT 0")?
+    let _ = add_column_if_missing(t, "usage", "breakdown_known", "INTEGER NOT NULL DEFAULT 1")?
+    let _ = add_column_if_missing(t, "usage_totals", "unattributed_tokens", "INTEGER NOT NULL DEFAULT 0")?
+    let _ = add_column_if_missing(t, "usage_totals", "unattributed_calls", "INTEGER NOT NULL DEFAULT 0")?
     let keep_context = if has_column(t, "usage_totals", "compact_context")? {
       " AND compact_context IS NULL"
     } else {

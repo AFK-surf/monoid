@@ -48,6 +48,7 @@ test "codex left: a thread it may have loaded is resumed elsewhere only once it 
     },
     consumed: fn(_) { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let run = CodexRun::{ ..CodexRun::none(), taken: true, stale: true, followed: [(turn, "srv")] }
   let res = codex_actor_loop_on(io, left, codex.state, None, run)

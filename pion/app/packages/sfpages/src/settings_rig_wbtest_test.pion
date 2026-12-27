@@ -243,16 +243,30 @@ test "instant picker standalone classic page audit" {
         sf::set_comma_look(true)
       }, host=fn(t) { t.set_font_scale(scale) })
       t.run_for(ui::move_most_ms)
+      let ws_label = sf::t("web-pages.classic.workingStop.title")
+      if t.query(.Switch, label=ws_label).is_none() { panic("missing " + ws_label + " " + t.dump()) }
+      let ws_off = t.audit()
+      if !ws_off.is_empty() { panic(ws_off.join("\n")) }
+      t.click(.Switch, label=ws_label)
+      t.run_for(ui::move_most_ms)
+      let ws_on = t.audit()
+      if !ws_on.is_empty() { panic(ws_on.join("\n")) }
       t.wheel(640.0, 500.0, 3000.0)
       t.run_for(ui::move_most_ms)
       let label = sf::t("web-pages.classic.modelInstant.title")
       if t.query(.Switch, label=label).is_none() { panic("missing " + label + " " + t.dump()) }
+      let acm_label = sf::t("web-pages.classic.agentClickModel.title")
+      if t.query(.Switch, label=acm_label).is_none() { panic("missing " + acm_label + " " + t.dump()) }
       let off = t.audit()
       if !off.is_empty() { panic(off.join("\n")) }
       t.click(.Switch, label=label)
       t.run_for(ui::move_most_ms)
       let on = t.audit()
       if !on.is_empty() { panic(on.join("\n")) }
+      t.click(.Switch, label=acm_label)
+      t.run_for(ui::move_most_ms)
+      let acm_on = t.audit()
+      if !acm_on.is_empty() { panic(acm_on.join("\n")) }
       sf::set_comma_look(false)
       sf::set_language(None)
     }

@@ -1,6 +1,7 @@
 // Signed-out module worker fixture. verify uses memory only. The two-tab test supplies its own OPFS owner.
 export { probeSend } from "./wasm-payload.mjs";
 import { loadPionCore, loadAsyncPionCore } from "../../../web/src/core/pion-host.ts";
+import { loadCoreWords } from "../../../web/src/core/pion-words.ts";
 import { pionShell } from "../../../web/src/core/pion-shell.ts";
 import { pionDirectory } from "../../../web/src/core/pion-directory.ts";
 import { SqlMeter } from "../../../web/src/core/sql-meter.ts";
@@ -74,6 +75,8 @@ export async function verify(file) {
 }
 
 export async function instance(mod, createPionRuntime, open, dir, store, instances, meter, owner, asyncStore = false, probe) {
+  // The synchronous fixture starts without a locale. It cannot suspend to read the default words.
+  const words = asyncStore ? undefined : await loadCoreWords("/core.wasm", "zh");
   const lock = "pion-test-" + dir;
   const directory = owner ?? pionDirectory(dir, lock);
   const rt = createPionRuntime();
@@ -204,6 +207,12 @@ export async function instance(mod, createPionRuntime, open, dir, store, instanc
         shell.reject(id, "offline");
       },
       ...directoryApi,
+      pion_core_words(ptr, len, out) {
+        const lang = decode.decode(view(ptr, len));
+        if (asyncStore) return loadCoreWords("/core.wasm", lang).then(rows => mem.answer(rows, out));
+        check(lang === "zh", "unexpected synchronous language " + lang);
+        return mem.answer(words, out);
+      },
       pion_core_e2e_device_mode: () => 2, // Exercise page mode in this fixture only.
       // The page mode has no app keys. Only the completion queue is open. Any key operation fails the test.
       pion_core_secure_open(ptr, len) {

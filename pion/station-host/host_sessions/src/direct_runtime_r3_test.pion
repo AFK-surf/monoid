@@ -1,0 +1,530 @@
+// PR 5 Round 3 regression tests:
+// - P1-1: Non-MCP external connect settlement (Slack & Telegram, sibling deliveries, unstarted
+//   `WaitPool::new(1, 1)` queue-full, platform/DB failure, `chat` control).
+// - P1-2: Three v13 baseline shapes (plain, incremental, no-summary) upgraded cleanly via
+//   `usage_maintenance_loop`; `Schema::has_unattributed` never caches `Some(false)` and
+//   `record_all` refuses to drop unattributed tokens or advance `usage_files` before migration.
+// - P1-3: Cross-turn stdio trailing whole lines dropped & partial residue taints peer; mid-turn
+//   `session.ready` ignored and cannot mutate `has_mcp` / `has_steer_negotiated` / `runtime_session_id`.
+// - P1-4 + P2s: Stale `steer.result` dropped before touching `pending_steers`; strict `turn.ended`
+//   requires non-empty `turnId` & `stopReason`; truncated `event: error`/`turn.ended` (including
+//   dataless `event: error\n` at EOF) blocks EOF `end_turn`; post-chunk cancel suppresses
+//   `RuntimeAnswer`; 4-space Markdown indentation preserved verbatim in `RuntimeAnswer`.
+// - P1-5: Partial breakdown + `totalTokens` remainder (`total=144`, `input=5+total=144`,
+//   incremental `5+7` then `total=144`, ACP `3+4` then `8+12=20`) through `usage_totals`,
+//   `usage_15m`, `save_count_with_price`, `live_session_usage`, and `session_usage_text`.
+// - P1-6: `station_store::chat_page("usage") -> host_upkeep::import_usage_in_tx` (new->new double
+//   idempotent, old->new, new->old).
+
+import "base_codec"
+import "builders_core"
+import "builders_usage"
+import "host_http"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "readops_core"
+import "readops_local"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn r3_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("pr5 r3: " + msg) }
+}
+
+fn r3_fill_pool(pool : WaitPool, _stop : host_runtime::CancelToken) -> Unit {
+  let _ = pool.submit(Job::ConnectRefused(ConnectRefusedJob::{
+    data: "",
+    home_ws: "",
+    ws: "",
+    connect_id: "fill",
+    kind: "slack",
+    channel: "C0",
+    thread_ts: "0",
+    groups: None,
+    hub: None,
+    error: "fill",
+    ack: None,
+    passed: false,
+    said: "",
+    away: "",
+  }))
+}
+
+fn r3_seed_ext_session(db : sql_db::Db, key : String, sibling : String, tid : Int64, surface : String, connect_id : String, channel : String, thread_ts : String, turn : String) -> Unit {
+  r3_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at) VALUES(?1,?2,?1,'acp','ag',1,'','/w',?3,1,1)", [base_codec::json_str(key), base_codec::json_str(connect_id), base_codec::json_str("tok-" + key)]).is_ok(), "seed session " + key)
+  r3_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at) VALUES(?1,?2,?1,'acp','ag',1,'','/w',?3,1,1)", [base_codec::json_str(sibling), base_codec::json_str(connect_id), base_codec::json_str("tok-" + sibling)]).is_ok(), "seed sibling " + sibling)
+  r3_must(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,?2,?3,?4,?5,1)", [sql_db::int64_to_json(tid), base_codec::json_str(surface), base_codec::json_str(channel), base_codec::json_str(thread_ts), base_codec::json_str(key)]).is_ok(), "seed thread " + tid.to_string())
+  r3_must(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,1)", [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(connect_id)]).is_ok(), "join key")
+  r3_must(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,2)", [sql_db::int64_to_json(tid), base_codec::json_str(sibling), base_codec::json_str(connect_id)]).is_ok(), "join sibling")
+  r3_must(db.run("INSERT INTO turns(id,session_key,profile,kind,started_at,thread) VALUES(?1,?2,'ag','message',1000,?3)", [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(tid)]).is_ok(), "seed turn " + turn)
+}
+
+test "pr5 R3 P1-1: non-MCP external connect settlement (Slack & Telegram, queue-full, platform error, chat control)" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr5-r3-p1-1")
+  let cfg_json = "{\"language\":\"en\",\"connects\":[{\"id\":\"sl1\",\"kind\":\"slack\",\"enabled\":true},{\"id\":\"tg1\",\"kind\":\"telegram\",\"enabled\":true}],\"profiles\":[{\"id\":\"ag\",\"name\":\"AG\",\"runtime\":\"acp\",\"enabled\":true,\"access\":{\"kind\":\"env\"}}]}"
+  r3_must(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes(), mode=384), "cfg")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(dir, admin)
+
+  for tc in [
+    ("slack", "s-sl-ok", "sib-sl-ok", 10L, "slack:sl1", "sl1", "C100", "1700.1", "t-sl-ok", "1710.123"),
+    ("telegram", "s-tg-ok", "sib-tg-ok", 20L, "telegram:tg1", "tg1", "9001", "55", "t-tg-ok", "56"),
+  ] {
+    let pool = WaitPool::new(1, 1, name="unstarted-" + tc.0)
+    let stop = host_runtime::CancelToken::new()
+    let owner0 = mbw_make_owner(dir)
+    let sayer = StationSayer::{ stop, pool: Some(pool), plane: None, stands: None, pending_said_ts: PendingStationSaidTs::new() }
+    let owner = TurnOwner::{ ..owner0, sayer: Some(sayer) }
+    r3_seed_ext_session(db, tc.1, tc.2, tc.3, tc.4, tc.5, tc.6, tc.7, tc.8)
+    let run = r2_make_run("ag", tc.8, ["ag"])
+    owner.active.set(tc.1, run)
+    note_runtime_mode(owner, tc.1, tc.8, false)
+    note_runtime_answer(owner, tc.1, tc.8, "reply from " + tc.0)
+    let handled = actor_handle_ended_with(Some(w), None, engine, db, owner, tc.1, tc.8, None, dir, 2000L, 2000L)
+    r3_must(handled, tc.0 + " held pending connect settle")
+    r3_must(has_suspended_turn(owner, tc.1), tc.0 + " has_suspended_turn while pending connect settle")
+    // (1) Before worker consumes job: entries=0, deliveries=0, declared="", ended_at IS NULL.
+    r3_must(pr5s_count_entries(db, tc.1).0 == 0, tc.0 + " no pre-write entries")
+    let del0 = match db.first("SELECT COUNT(*) AS c FROM deliveries WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tc.3), base_codec::json_str(tc.2)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+    r3_must(del0 == 0L, tc.0 + " no pre-write deliveries")
+    let t0 = match db.first("SELECT COALESCE(declared,'') AS d, ended_at FROM turns WHERE id=?1", [base_codec::json_str(tc.8)]) { Ok(Some(r)) => r; _ => panic("missing turn") }
+    r3_must(text_column(t0, "d") == "" && (sql_db::row_val(t0, "ended_at") is Null), tc.0 + " turn still open before receipt")
+    // (2) Consume job from unstarted queue, simulate single platform receipt via connect_post_commit_in_tx + RuntimeConnectSettled.
+    let job = match pool.queue.try_recv() {
+      Ok(Some(Job::ConnectPost(j))) => j
+      _ => panic(tc.0 + " expected queued ConnectPostJob")
+    }
+    r3_must(job.turn_id == tc.8 && job.kind == "all_done" && job.runtime_settle == Some((tc.1, tc.8)), tc.0 + " job carries turn_id + all_done + runtime_settle")
+    let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+    let committed = match with_turn_seq_tx(db, fn(t : sql_db::Db) {
+      connect_post_commit_in_tx(t, job, parsed_args, tc.9, None, 2500L)
+    }) {
+      Ok(c) => c
+      Err(e) => panic(tc.0 + " commit failed: " + e.message)
+    }
+    r3_must(committed.state_recorded && committed.tid == tc.3 && committed.n > 0L, tc.0 + " committed once")
+    let _ = settle_pending_connect_turn(Some(w), None, engine, db, owner, tc.1, tc.8, Ok((committed.tid, committed.n)), dir, 2600L, 2600L)
+    r3_must(!has_suspended_turn(owner, tc.1), tc.0 + " cleared has_suspended_turn after connect settle")
+    let (en1, etxt1) = pr5s_count_entries(db, tc.1)
+    let ets1 = match db.first("SELECT ts FROM entries WHERE author=?1 LIMIT 1", [base_codec::json_str(tc.1)]) { Ok(Some(r)) => text_column(r, "ts"); _ => "" }
+    let del1 = match db.first("SELECT COUNT(*) AS c FROM deliveries WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tc.3), base_codec::json_str(tc.2)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+    let t1 = match db.first("SELECT COALESCE(declared,'') AS d, COALESCE(outcome,'') AS o FROM turns WHERE id=?1", [base_codec::json_str(tc.8)]) { Ok(Some(r)) => r; _ => panic("missing turn after") }
+    r3_must(en1 == 1 && etxt1 == "reply from " + tc.0 && ets1 == tc.9, tc.0 + " exactly 1 entry with receipt ts=" + ets1)
+    r3_must(del1 == 1L, tc.0 + " exactly 1 sibling delivery")
+    r3_must(text_column(t1, "d") == "all_done" && text_column(t1, "o") == "completed", tc.0 + " declared=all_done & completed")
+  }
+
+  // (3) Pre-filled WaitPool::new(1, 1) -> immediate failed, entries=0, deliveries=0, declared="".
+  let full_pool = WaitPool::new(1, 1, name="full")
+  let fstop = host_runtime::CancelToken::new()
+  r3_fill_pool(full_pool, fstop)
+  let owner_full = TurnOwner::{ ..mbw_make_owner(dir), sayer: Some(StationSayer::{ stop: fstop, pool: Some(full_pool), plane: None, stands: None, pending_said_ts: PendingStationSaidTs::new() }) }
+  r3_seed_ext_session(db, "s-sl-full", "sib-sl-full", 30L, "slack:sl1", "sl1", "C200", "1700.2", "t-sl-full")
+  owner_full.active.set("s-sl-full", r2_make_run("ag", "t-sl-full", ["ag"]))
+  note_runtime_mode(owner_full, "s-sl-full", "t-sl-full", false)
+  note_runtime_answer(owner_full, "s-sl-full", "t-sl-full", "should fail full")
+  let _ = actor_handle_ended_with(Some(w), None, engine, db, owner_full, "s-sl-full", "t-sl-full", None, dir, 3000L, 3000L)
+  let tf = match db.first("SELECT COALESCE(declared,'') AS d, COALESCE(outcome,'') AS o FROM turns WHERE id='t-sl-full'", []) { Ok(Some(r)) => r; _ => panic("missing full turn") }
+  r3_must(pr5s_count_entries(db, "s-sl-full").0 == 0 && text_column(tf, "d") == "" && text_column(tf, "o") == "failed", "full pool failed cleanly")
+  let del_full = match db.first("SELECT COUNT(*) AS c FROM deliveries WHERE thread=30", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  r3_must(del_full == 0L, "full pool zero deliveries")
+
+  // (4) Platform/DB rejection via RuntimeConnectSettled(Err(...)) -> entries=0, deliveries=0, declared="", failed.
+  let err_pool = WaitPool::new(1, 1, name="err")
+  let owner_err = TurnOwner::{ ..mbw_make_owner(dir), sayer: Some(StationSayer::{ stop: fstop, pool: Some(err_pool), plane: None, stands: None, pending_said_ts: PendingStationSaidTs::new() }) }
+  r3_seed_ext_session(db, "s-sl-err", "sib-sl-err", 40L, "slack:sl1", "sl1", "C300", "1700.3", "t-sl-err")
+  owner_err.active.set("s-sl-err", r2_make_run("ag", "t-sl-err", ["ag"]))
+  note_runtime_mode(owner_err, "s-sl-err", "t-sl-err", false)
+  note_runtime_answer(owner_err, "s-sl-err", "t-sl-err", "should fail err")
+  let _ = actor_handle_ended_with(Some(w), None, engine, db, owner_err, "s-sl-err", "t-sl-err", None, dir, 4000L, 4000L)
+  let _ = settle_pending_connect_turn(Some(w), None, engine, db, owner_err, "s-sl-err", "t-sl-err", Err("channel_not_found"), dir, 4100L, 4100L)
+  let te = match db.first("SELECT COALESCE(declared,'') AS d, COALESCE(outcome,'') AS o FROM turns WHERE id='t-sl-err'", []) { Ok(Some(r)) => r; _ => panic("missing err turn") }
+  r3_must(pr5s_count_entries(db, "s-sl-err").0 == 0 && text_column(te, "d") == "" && text_column(te, "o") == "failed", "platform err failed cleanly")
+  let del_err = match db.first("SELECT COUNT(*) AS c FROM deliveries WHERE thread=40", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  r3_must(del_err == 0L, "platform err zero deliveries")
+
+  // (5) Chat control: always 1 entry, all_done, completed synchronously.
+  fb66_seed_session(db, "s-chat-ctrl", "t", "acp", "ag", false)
+  pr5s_seed_thread_session(db, "s-chat-ctrl")
+  r2_seed_turn(db, "s-chat-ctrl", "t-chat-ctrl", "ag", "message", 5000L)
+  let owner_c = mbw_make_owner(dir)
+  owner_c.active.set("s-chat-ctrl", r2_make_run("ag", "t-chat-ctrl", ["ag"]))
+  note_runtime_mode(owner_c, "s-chat-ctrl", "t-chat-ctrl", false)
+  note_runtime_answer(owner_c, "s-chat-ctrl", "t-chat-ctrl", "chat reply")
+  let _ = actor_handle_ended_with(Some(w), None, engine, db, owner_c, "s-chat-ctrl", "t-chat-ctrl", None, dir, 5100L, 5100L)
+  let tc_row = match db.first("SELECT COALESCE(declared,'') AS d, COALESCE(outcome,'') AS o FROM turns WHERE id='t-chat-ctrl'", []) { Ok(Some(r)) => r; _ => panic("missing chat turn") }
+  r3_must(pr5s_count_entries(db, "s-chat-ctrl").0 == 1 && text_column(tc_row, "d") == "all_done" && text_column(tc_row, "o") == "completed", "chat control exact")
+
+  engine.close()
+  admin.release(w)
+  store.close()
+  rl_rm_tree(dir)
+}
+
+test "pr5 R3 P1-2: retryable unattributed write guard and v13 upgrade across plain/incremental/no-summary DBs" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr5-r3-p1-2")
+  let mk_call = fn(id : String, at : Double) {
+    builders_usage::Call::{
+      id, at, model: Some("m-unattr"), subagent: false, fast: false,
+      input: 0.0, cache_read: 0.0, cache_write: 0.0, cache_write_long: 0.0,
+      output: 0.0, calls: 1.0, context: None, window: None, gen_ms: 0.0,
+      unattributed_tokens: 144.0, breakdown_known: false,
+    }
+  }
+  let mk_for = fn() { builders_usage::For::{ turn: base_codec::json_str("t1"), person: base_codec::json_null(), thread: base_codec::json_null(), profile: base_codec::json_str("ag") } }
+
+  // Simulate three pre-Round-3 v13 DB shapes: plain totals, incremental totals, and no-summary (only `usage` table).
+  for shape in ["plain", "incremental", "nosummary"] {
+    let db_path = dir + "/" + shape + ".db"
+    let s = match station_store::Store::open(db_path) { Ok(v) => v; Err(e) => panic(e.message) }
+    let db = s.db
+    r3_must(db.exec(
+      "DROP TRIGGER IF EXISTS usage_15m_before_add; DROP TRIGGER IF EXISTS usage_15m_add; DROP TRIGGER IF EXISTS usage_15m_change; DROP TRIGGER IF EXISTS usage_15m_grow; DROP TRIGGER IF EXISTS usage_15m_updated; DROP TRIGGER IF EXISTS usage_15m_drop;" +
+      " DROP TRIGGER IF EXISTS usage_15m_totals_add; DROP TRIGGER IF EXISTS usage_15m_totals_grow; DROP TRIGGER IF EXISTS usage_15m_totals_move; DROP TRIGGER IF EXISTS usage_15m_totals_drop;" +
+      " DROP TABLE IF EXISTS usage_15m; DROP TABLE IF EXISTS usage_15m_replace; DROP TABLE IF EXISTS usage_15m_meta; DROP TABLE IF EXISTS usage_quarter_totals; DROP TABLE IF EXISTS usage_scope_totals;" +
+      " DROP TRIGGER IF EXISTS usage_totals_source_before_add; DROP TRIGGER IF EXISTS usage_totals_source_add; DROP TRIGGER IF EXISTS usage_totals_source_drop; DROP TRIGGER IF EXISTS usage_totals_source_change; DROP TRIGGER IF EXISTS usage_totals_source_changed; DROP TRIGGER IF EXISTS usage_totals_source_unchanged; DROP TRIGGER IF EXISTS usage_totals_source_aggregate_add; DROP TRIGGER IF EXISTS usage_totals_source_aggregate_change; DROP TRIGGER IF EXISTS usage_totals_source_aggregate_drop;" +
+      " DROP TABLE IF EXISTS usage_totals_source; DROP TABLE IF EXISTS usage_totals_source_replace; DROP TABLE IF EXISTS usage_totals_source_all; DROP TABLE IF EXISTS usage_totals_incremental;" +
+      " DROP TRIGGER IF EXISTS usage_totals_add; DROP TRIGGER IF EXISTS usage_totals_drop; DROP TRIGGER IF EXISTS usage_totals_grow; DROP TABLE IF EXISTS usage_totals;" +
+      " DROP TABLE IF EXISTS usage_unattributed_meta; DROP TABLE IF EXISTS usage;" +
+      " CREATE TABLE usage (id TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, turn TEXT, thread INTEGER, person TEXT, profile TEXT, runtime TEXT NOT NULL, model TEXT, subagent INTEGER NOT NULL DEFAULT 0, fast INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL DEFAULT 1, context INTEGER, context_window INTEGER, rollup_counted INTEGER NOT NULL DEFAULT 0, gen_ms INTEGER NOT NULL DEFAULT 0, gen_output INTEGER NOT NULL DEFAULT 0, compact_counted INTEGER NOT NULL DEFAULT 0);" +
+      " CREATE INDEX usage_at ON usage (at); CREATE INDEX usage_session ON usage (session, at);"
+    ).is_ok(), shape + " reset legacy usage")
+    if shape == "plain" {
+      r3_must(db.exec(
+        "CREATE TABLE usage_totals (session TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, compact_context TEXT, PRIMARY KEY (session, runtime, model, fast)) WITHOUT ROWID;" +
+        " CREATE TRIGGER usage_totals_add AFTER INSERT ON usage BEGIN INSERT INTO usage_totals (session, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output) VALUES (NEW.session, NEW.runtime, COALESCE(NEW.model, ''), NEW.fast, NEW.calls, NEW.input, NEW.cache_read, NEW.cache_write, NEW.cache_write_long, NEW.output) ON CONFLICT (session, runtime, model, fast) DO UPDATE SET calls=calls+excluded.calls, input=input+excluded.input, cache_read=cache_read+excluded.cache_read, cache_write=cache_write+excluded.cache_write, cache_write_long=cache_write_long+excluded.cache_write_long, output=output+excluded.output; END;"
+      ).is_ok(), "seed plain totals")
+    } else if shape == "incremental" {
+      r3_must(db.exec(
+        "INSERT INTO usage(id,at,session,runtime,model,fast,input,cache_read,cache_write,cache_write_long,output,calls) VALUES('old-1',1,'s-old','acp','m0',0,10,0,0,0,5,1);" +
+        " CREATE TABLE usage_totals_incremental (id INTEGER PRIMARY KEY CHECK (id = 1)); INSERT INTO usage_totals_incremental VALUES (1);" +
+        " CREATE TABLE usage_totals (session TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, compact_context TEXT, PRIMARY KEY (session, runtime, model, fast)) WITHOUT ROWID;"
+      ).is_ok(), "seed incremental")
+    }
+    // Same Schema instance probes before upgrade -> returns false (must NOT cache false!).
+    let schema = builders_usage::Schema::new()
+    let write_batch = [builders_usage::Write::{ path: shape + ".jsonl", file: builders_usage::File::{ session: Some("s-new"), offset: 42.0, model: Some("m-unattr"), speed: None }, runtime: "acp", calls: [(mk_call("c-" + shape, 900000L.to_double()), mk_for())], min_new_at: None, changed: builders_usage::DoubleCell::{ value: 0.0 }, cutoff: 0.0, anchor: "a" }]
+    r3_must(builders_usage::record_all(db, schema, write_batch) is Err(_), shape + " refuses to drop 144 before migration")
+    r3_must(schema.unattributed is None, shape + " did not cache Some(false)")
+    let uf0 = match db.first("SELECT COUNT(*) AS c FROM usage_files WHERE path=?1", [base_codec::json_str(shape + ".jsonl")]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+    r3_must(uf0 == 0L, shape + " did not advance usage_files cursor")
+    // Now run production usage_maintenance_loop to upgrade all tables/triggers.
+    usage_maintenance_loop(db, host_runtime::CancelToken::new(), fn() { () }, fn() { () }, now_ms=900000L)
+    r3_must(match station_store::has_usage_unattributed(db) { Ok(b) => b; Err(e) => panic(e.message) }, shape + " upgraded to has_usage_unattributed")
+    // Reuse the SAME Schema instance and retry record_all(144)!
+    r3_must(builders_usage::record_all(db, schema, write_batch) is Ok(_), shape + " retry with same Schema succeeded")
+    let ru = match db.first("SELECT unattributed_tokens, breakdown_known FROM usage WHERE id=?1", [base_codec::json_str("c-" + shape)]) { Ok(Some(r)) => r; _ => panic("missing usage " + shape) }
+    let rt = match db.first("SELECT calls, unattributed_tokens, unattributed_calls FROM usage_totals WHERE session='s-new'", []) { Ok(Some(r)) => r; _ => panic("missing totals " + shape) }
+    let r15 = match db.first("SELECT calls, unattributed_tokens, unattributed_calls FROM usage_15m WHERE session='s-new'", []) { Ok(Some(r)) => r; _ => panic("missing usage_15m " + shape) }
+    r3_must(int_column(ru, "unattributed_tokens") == 144L && int_column(ru, "breakdown_known") == 0L, shape + " usage exact")
+    r3_must(int_column(rt, "calls") == 1L && int_column(rt, "unattributed_tokens") == 144L && int_column(rt, "unattributed_calls") == 1L, shape + " usage_totals exact")
+    r3_must(int_column(r15, "calls") == 1L && int_column(r15, "unattributed_tokens") == 144L && int_column(r15, "unattributed_calls") == 1L, shape + " usage_15m exact")
+    s.close()
+  }
+  rl_rm_tree(dir)
+}
+
+test "pr5 R3 P1-3/P1-4/P2: stdio tail/partial taint, frozen ready, stale steer.result, strict turn.ended, truncated frames, cancel & indent" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr5-r3-p1-34")
+  let home = dir + "/homes/p34"
+  r3_must(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
+  let (ib, ev, rq) = pr5s_mailbox_pair(w)
+  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let cfg = pr5s_direct_cfg()
+  let man = match direct_runtime_manifest(cfg) { Ok(m) => m; Err(e) => panic(e) }
+  let spec = station_drivers::DriverLaunchSpec::{ ..acp_live_spec(station_drivers::RuntimeKind::Acp, home, None), program: "rt", args: [].to_imm() }
+
+  // (a) Stdio trailing whole lines dropped & partial residue taints peer; (b) 4-space Markdown indent preserved in RuntimeAnswer.
+  let st_t = PluginRuntimeState::new("p34", home, "/work", "st", "", "", "")
+  st_t.ready = true
+  st_t.has_mcp = false
+  st_t.has_mcp_negotiated = Some(false)
+  st_t.runtime_session_id = "rs-t"
+  let reads_t = [
+    "{\"type\":\"text_delta\",\"text\":\"    indented code\\nline2\"}\n" +
+    "{\"type\":\"session.ready\",\"runtimeSessionId\":\"hijack\",\"capabilities\":[\"mcp\",\"steer\"]}\n" +
+    "{\"type\":\"turn.ended\",\"turnId\":\"tt1\",\"stopReason\":\"end_turn\"}\n" +
+    "{\"type\":\"text_delta\",\"text\":\"ghost-tail\"}\n" +
+    "{\"type\":\"text_delta\",\"text\":\"partial"
+  ]
+  let idx_t = [0]
+  let io_t = AgentIo::{
+    read: fn() -> Result[AgentOutput, String] {
+      if idx_t[0] < reads_t.length() {
+        let s = reads_t[idx_t[0]]
+        idx_t[0] = idx_t[0] + 1
+        Ok(Out(s.to_bytes()))
+      } else { Ok(Closed) }
+    },
+    write: fn(_l : String) -> Result[Unit, String] { Ok(()) },
+    consumed: fn(_b : Int64) -> Unit { () },
+    pid: 0,
+    has_pending: fn() -> Bool { false },
+  }
+  r3_must(direct_stdio_exchange(st_t, io_t, spec, "go", pr3_input(dir, home, "tt1", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Ok(_), "turn 1 ok")
+  r3_must(st_t.runtime_session_id == "rs-t" && !st_t.has_mcp && st_t.has_mcp_negotiated == Some(false) && st_t.has_steer_negotiated.is_none(), "mid-turn session.ready completely ignored")
+  r3_must(st_t.pending_lines.length() == 0 && st_t.peer_tainted, "trailing line dropped and partial residue tainted peer")
+
+  // (a2) warm_session_run immediately retires a peer whose `outlived` reports `peer_tainted` after t1 completes cleanly.
+  let st_wt = PluginRuntimeState::new("p34", home, "/work", "swt", "", "", "")
+  st_wt.ready = true
+  st_wt.has_mcp = false
+  st_wt.has_mcp_negotiated = Some(false)
+  st_wt.runtime_session_id = "rs-wt"
+  let wt_idx = [0]
+  let io_wt = AgentIo::{
+    read: fn() -> Result[AgentOutput, String] {
+      if wt_idx[0] == 0 {
+        wt_idx[0] = 1
+        Ok(Out("{\"type\":\"text_delta\",\"text\":\"clean-t1\"}\n{\"type\":\"turn.ended\",\"turnId\":\"tw1\",\"stopReason\":\"end_turn\"}\n{\"type\":\"text_delta\",\"text\":\"half".to_bytes()))
+      } else { Ok(Closed) }
+    },
+    write: fn(_l : String) -> Result[Unit, String] { Ok(()) },
+    consumed: fn(_b : Int64) -> Unit { () },
+    pid: 0,
+    has_pending: fn() -> Bool { false },
+  }
+  let waited_next = [false]
+  let closed_cnt = [0]
+  let stop_wt = host_runtime::CancelToken::new()
+  let leave_wt = host_runtime::CancelToken::new()
+  let (ib_w, ev_w, rq_w) = pr5s_mailbox_pair(w)
+  let wt_turn = WarmTurn::{ mar: None, input: pr3_input(dir, home, "tw1", host_runtime::CancelToken::new(), ib_w, ev_w, rq_w), prompt: "go", warm_only: false }
+  let wt_agent = WarmAgent::{
+    idle: None,
+    bg: None,
+    turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit, String] {
+      direct_stdio_exchange(st_wt, io_wt, spec, t.prompt, t.input, stop_wt, leave_wt, fk)
+    },
+    leavable: fn() -> Bool { false },
+    close: fn(_left : Bool) -> String { closed_cnt[0] = closed_cnt[0] + 1; "" },
+    outlived: Some(fn() -> Bool { st_wt.peer_tainted }),
+    sign_in_expired: None,
+    credential_lease: None,
+  }
+  let (_, wt_left, wt_exited) = warm_session_run(
+    stop_wt, leave_wt, wt_turn, wt_agent, Channel::new(1),
+    fn() -> Bool { waited_next[0] = true; false },
+    fn() -> Option[WarmTurn] { None },
+    fn() -> Unit { () },
+    fn(_ib) -> Unit { () },
+    fn() -> Unit { () },
+    fn() -> Bool { true },
+  )
+  let mut tw1_ok = false
+  while true {
+    match rq_w.receive() {
+      Some(Request::Ended(_, "tw1", None, _)) => tw1_ok = true
+      Some(_) => ()
+      None => break
+    }
+  }
+  r3_must(tw1_ok && st_wt.peer_tainted && !waited_next[0] && closed_cnt[0] == 1 && !wt_left && wt_exited, "warm_session_run retired tainted peer immediately after t1 succeeded")
+  ib_w.release(w); ev_w.release(w); rq_w.release(w)
+  let mut got_indented = false
+  while true {
+    match rq.receive() {
+      Some(Request::RuntimeAnswer(_, "tt1", txt)) => {
+        got_indented = txt == "    indented code\nline2"
+        r3_must(got_indented, "RuntimeAnswer preserved 4-space indent, got=" + txt)
+      }
+      Some(_) => ()
+      None => break
+    }
+  }
+  r3_must(got_indented, "saw RuntimeAnswer with exact indent")
+  r3_must(direct_stdio_exchange(st_t, io_t, spec, "go2", pr3_input(dir, home, "tt2", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Err(_), "tainted peer retired on next turn")
+
+  // (c) Stale steer.result carrying old turnId does NOT consume active turn's pending steer.
+  let st_sr = PluginRuntimeState::new("p34", home, "/work", "ssr", "", "", "")
+  st_sr.ready = true
+  st_sr.active_turn_id = "t-cur"
+  let pending : Map[String, (Int, String)] = Map::new()
+  pending.set("t-cur:7", (7, "keep me"))
+  let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Acp, 5000L)
+  let saw_ref = [false]
+  let inp_sr = pr3_input(dir, home, "t-cur", host_runtime::CancelToken::new(), ib, ev, rq)
+  r3_must(direct_normalize_frame("{\"type\":\"steer.result\",\"turnId\":\"t-old\",\"inputId\":\"t-cur:7\",\"accepted\":true}", false, st_sr, saw_ref, pending, inp_sr, stall, 100L, 100L) is Ok(_), "stale steer.result ok")
+  r3_must(pending.contains("t-cur:7"), "stale steer.result left active pending steer intact")
+  r3_must(direct_normalize_frame("{\"type\":\"steer.result\",\"turnId\":\"t-cur\",\"inputId\":\"t-cur:7\",\"accepted\":false,\"status\":\"rejected_busy\"}", false, st_sr, saw_ref, pending, inp_sr, stall, 101L, 101L) is Ok(_), "real steer rejection ok")
+  r3_must(!pending.contains("t-cur:7") && r2p_steer_counts(rq).0 == 1, "real rejection delivered after stale frame")
+
+  // (d) Strict turn.ended & truncated error/turn.ended & dataless `event: error\n` at EOF block EOF end_turn.
+  for bad_sse in [
+    ("missing-reason", "event: text.delta\ndata: {\"text\":\"hi\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"tb\"}\n\n"),
+    ("missing-tid", "event: text.delta\ndata: {\"text\":\"hi\"}\n\nevent: turn.ended\ndata: {\"stopReason\":\"end_turn\"}\n\n"),
+    ("trunc-err", "event: text.delta\ndata: {\"text\":\"hi\"}\n\nevent: error\ndata: {\"code\":\"boom"),
+    ("trunc-end", "event: text.delta\ndata: {\"text\":\"hi\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"tb\",\"stopReason\":\"end"),
+    ("dataless-err", "event: text.delta\ndata: {\"text\":\"hi\"}\n\nevent: error\n"),
+  ] {
+    let st_b = PluginRuntimeState::new("p34", home, "/work", "sb-" + bad_sse.0, "", "", "")
+    let r_b = direct_http_exchange(st_b, man, cfg, pr5s_net_sse([[Ok(Some(bad_sse.1.to_bytes()))]], [], ""), no_sec, [], "go", pr3_input(dir, home, "tb", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other])
+    r3_must(r_b is Err(_), bad_sse.0 + " refused EOF end_turn")
+  }
+
+  // (e) Post-chunk cancel suppresses RuntimeAnswer.
+  let stop_pc = host_runtime::CancelToken::new()
+  let net_pc = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) {
+      let sent = [false]
+      let rd = fn(_ms : Int) -> Result[Option[Bytes], String] {
+        if !sent[0] {
+          sent[0] = true
+          host_runtime::cancel(stop_pc)
+          Ok(Some("event: text.delta\ndata: {\"text\":\"cancel-me\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"tpc\",\"stopReason\":\"end_turn\"}\n\n".to_bytes()))
+        } else { Ok(None) }
+      }
+      Ok(host_plugins::HttpAnswer::{ head: fn(_ms) { Ok(host_plugins::HttpHead::{ status: 200, headers: [proto::Header::{ name: "content-type", value: "text/event-stream" }] }) }, read: rd, read_poll: rd, close: fn() { () } })
+    },
+  }
+  let st_pc = PluginRuntimeState::new("p34", home, "/work", "spc", "", "", "")
+  r3_must(direct_http_exchange(st_pc, man, cfg, net_pc, no_sec, [], "go", pr3_input(dir, home, "tpc", stop_pc, ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Ok(_), "post-chunk cancel ok")
+  let mut saw_cancel_ans = false
+  while true {
+    match rq.receive() {
+      Some(Request::RuntimeAnswer(_, "tpc", _)) => saw_cancel_ans = true
+      Some(_) => ()
+      None => break
+    }
+  }
+  r3_must(!saw_cancel_ans && pr3_read_transcript(home, st_pc).contains("\"status\":\"cancelled\""), "post-chunk cancel suppressed RuntimeAnswer")
+
+  ib.release(w); ev.release(w); rq.release(w)
+  rl_rm_tree(dir)
+}
+
+test "pr5 R3 P1-5 & P1-6: partial breakdown remainder, read/pricing unpricedCalls, and handover usage export/import" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr5-r3-p1-56")
+  let home = dir + "/homes/p56"
+  r3_must(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
+  let (ib, ev, rq) = pr5s_mailbox_pair(w)
+  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let cfg = pr5s_direct_cfg()
+  let man = match direct_runtime_manifest(cfg) { Ok(m) => m; Err(e) => panic(e) }
+
+  // Partial breakdown cases through direct_http_exchange -> builders_usage -> SQLite.
+  let sse_cases = [
+    ("pure", "s-pure", "event: usage\ndata: {\"totalTokens\":144}\n\nevent: turn.ended\ndata: {\"turnId\":\"t-pure\",\"stopReason\":\"end_turn\"}\n\n", 0L, 0L, 144L, 0L, 1L),
+    ("in_tot", "s-in", "event: usage\ndata: {\"inputTokens\":5,\"totalTokens\":144}\n\nevent: turn.ended\ndata: {\"turnId\":\"t-in\",\"stopReason\":\"end_turn\"}\n\n", 5L, 0L, 139L, 0L, 1L),
+    ("inc_tot", "s-inc", "event: usage\ndata: {\"inputTokens\":5,\"outputTokens\":7}\n\nevent: usage\ndata: {\"totalTokens\":144}\n\nevent: turn.ended\ndata: {\"turnId\":\"t-inc\",\"stopReason\":\"end_turn\"}\n\n", 5L, 7L, 132L, 0L, 1L),
+    ("acp_ok", "s-acp", "event: usage\ndata: {\"inputTokens\":3,\"outputTokens\":4}\n\nevent: usage\ndata: {\"inputTokens\":8,\"outputTokens\":12,\"totalTokens\":20}\n\nevent: turn.ended\ndata: {\"turnId\":\"t-acp\",\"stopReason\":\"end_turn\"}\n\n", 8L, 12L, 0L, 1L, 0L),
+  ]
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let schema = builders_usage::Schema::new()
+  let reader = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
+  readops_local::learn_catalog(reader, base_codec::json_obj([("priced-m", base_codec::json_obj([("cost", base_codec::json_obj([("input", base_codec::json_num(10.0)), ("output", base_codec::json_num(20.0))]))]))]))
+  r3_must(readops_local::price(reader, "priced-m").is_some(), "priced-m has list price")
+  let mk_for = fn(t : String) { builders_usage::For::{ turn: base_codec::json_str(t), person: base_codec::json_str("lin@example.com"), thread: base_codec::json_null(), profile: base_codec::json_str("p56") } }
+  for sc in sse_cases {
+    let st = PluginRuntimeState::new("p56", home, "/work", "sp-" + sc.0, "", "", "")
+    let tid = "t-" + sc.0
+    let inp = RunnerInput::{ ..pr3_input(dir, home, tid, host_runtime::CancelToken::new(), ib, ev, rq), model: "priced-m" }
+    r3_must(direct_http_exchange(st, man, cfg, pr5s_net_sse([[Ok(Some(sc.2.to_bytes()))]], [], ""), no_sec, [], "go", inp, host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Ok(_), sc.0 + " exchange ok")
+    let calls = builders_usage::calls_of("acp", pr3_read_transcript(home, st).to_bytes(), false, builders_usage::CallState::{ model: None, codex_id: None, window: None, speed: builders_usage::no_speed(), codex_fast: false })
+    r3_must(calls.length() == 1, sc.0 + " 1 call")
+    r3_must(calls[0].input == sc.3.to_double() && calls[0].output == sc.4.to_double() && calls[0].unattributed_tokens == sc.5.to_double() && calls[0].breakdown_known == (sc.6 == 1L), sc.0 + " parsed remainder exact")
+    let wr = [builders_usage::Write::{ path: sc.0 + ".jsonl", file: builders_usage::File::{ session: Some(sc.1), offset: 1.0, model: Some("priced-m"), speed: None }, runtime: "acp", calls: [(calls[0], mk_for(tid))], min_new_at: None, changed: builders_usage::DoubleCell::{ value: 0.0 }, cutoff: 0.0, anchor: "a" }]
+    r3_must(builders_usage::record_all(db, schema, wr) is Ok(_), sc.0 + " record_all ok")
+    let urow = match db.first("SELECT input, output, unattributed_tokens, breakdown_known FROM usage WHERE session=?1", [base_codec::json_str(sc.1)]) { Ok(Some(r)) => r; _ => panic("missing usage " + sc.0) }
+    let trow = match db.first("SELECT calls, unattributed_tokens, unattributed_calls FROM usage_totals WHERE session=?1", [base_codec::json_str(sc.1)]) { Ok(Some(r)) => r; _ => panic("missing totals " + sc.0) }
+    let r15 = match db.first("SELECT calls, unattributed_tokens, unattributed_calls FROM usage_15m WHERE session=?1", [base_codec::json_str(sc.1)]) { Ok(Some(r)) => r; _ => panic("missing usage_15m " + sc.0) }
+    r3_must(int_column(urow, "input") == sc.3 && int_column(urow, "output") == sc.4 && int_column(urow, "unattributed_tokens") == sc.5 && int_column(urow, "breakdown_known") == sc.6, sc.0 + " usage row exact")
+    r3_must(int_column(trow, "unattributed_tokens") == sc.5 && int_column(trow, "unattributed_calls") == sc.7, sc.0 + " usage_totals exact")
+    r3_must(int_column(r15, "unattributed_tokens") == sc.5 && int_column(r15, "unattributed_calls") == sc.7, sc.0 + " usage_15m exact")
+    // Read/pricing endpoints: unpricedCalls MUST include unattributed_calls even though `priced-m` has a list price!
+    r3_must(save_count_with_price(db, sc.1, fn(m) { readops_local::price(reader, m) }).is_ok(), sc.0 + " save_count_with_price ok")
+    let saved_txt = match db.first("SELECT usage FROM session_usage WHERE session=?1", [base_codec::json_str(sc.1)]) { Ok(Some(r)) => text_column(r, "usage"); _ => panic("missing session_usage " + sc.0) }
+    let saved_j = match base_codec::json_parse(saved_txt) { Ok(v) => v; Err(e) => panic(e) }
+    r3_must(int_column_j(saved_j, "unpricedCalls") == sc.7, sc.0 + " save_count unpricedCalls=" + int_column_j(saved_j, "unpricedCalls").to_string())
+    let live_j = match live_session_usage(db, reader, sc.1) { Some(v) => v; None => panic("missing live_session_usage " + sc.0) }
+    r3_must(int_column_j(live_j, "unpricedCalls") == sc.7, sc.0 + " live unpricedCalls exact")
+    let su_txt = match session_usage_text(db, reader, sc.1) { Ok(t) => t; Err(e) => panic(e.message) }
+    let su_j = match base_codec::json_parse(su_txt) { Ok(v) => v; Err(e) => panic(e) }
+    let su_tot = match base_codec::json_get(su_j, "total") { Some(v) => v; None => panic("missing total") }
+    r3_must(int_column_j(su_tot, "unpricedCalls") == sc.7, sc.0 + " session_usage_text unpricedCalls exact")
+    if sc.5 > 0L {
+      r3_must(int_column_j(saved_j, "unattributedTokens") == sc.5 && int_column_j(live_j, "unattributedTokens") == sc.5 && int_column_j(su_tot, "unattributedTokens") == sc.5, sc.0 + " unattributedTokens propagated to all 3 readers")
+    }
+  }
+  // Verify usage_quarter_totals tokens include unattributed_tokens.
+  let qt = match db.first("SELECT SUM(tokens) AS t FROM usage_quarter_totals", []) { Ok(Some(r)) => int_column(r, "t"); _ => -1L }
+  r3_must(qt == 144L + 144L + 144L + 20L, "usage_quarter_totals includes unattributed_tokens: " + qt.to_string())
+
+  // P1-6: Handover export/import (new->new double idempotent, old->new, new->old).
+  r3_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-pure','ember','s-pure','acp','p56',1,'priced-m','/w','tok-hp',1,1,'W1')", []).is_ok(), "seed export session")
+  let page_new = match station_store::chat_page(db, "usage", base_codec::json_str("s-pure")) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  r3_must(page_new.length() == 1 && int_column(page_new[0], "unattributed_tokens") == 144L && int_column(page_new[0], "breakdown_known") == 0L, "chat_page exports unattributed_tokens + breakdown_known")
+  let dst_new = match station_store::Store::open(dir + "/dst-new.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  r3_must(dst_new.db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-pure','ember','s-pure','acp','p56',1,'priced-m','/w','tok-hp2',1,1,'coming:W1')", []).is_ok(), "seed dst session")
+  for pass in [1, 2] {
+    let st_imp = station_store::HandoverImportState::new("src", dir, dir + "/dst", "coming:W1")
+    let res = dst_new.db.tx_err(fn(t) {
+      host_upkeep::import_usage_in_tx(t, st_imp, "s-pure", fn(cb) { cb(host_upkeep::UsagePage::{ table: "usage", rows: page_new }) })
+    }, fn(e) { e.message })
+    r3_must(res is Ok(_), "new->new import pass " + pass.to_string())
+  }
+  let imp_r = match dst_new.db.first("SELECT calls, input, output, unattributed_tokens, breakdown_known FROM usage WHERE session='s-pure'", []) { Ok(Some(r)) => r; _ => panic("missing imported usage") }
+  let imp_t = match dst_new.db.first("SELECT calls, input, output, unattributed_tokens, unattributed_calls FROM usage_totals WHERE session='s-pure'", []) { Ok(Some(r)) => r; _ => panic("missing imported totals") }
+  r3_must(int_column(imp_r, "calls") == 1L && int_column(imp_r, "input") == 0L && int_column(imp_r, "output") == 0L && int_column(imp_r, "unattributed_tokens") == 144L && int_column(imp_r, "breakdown_known") == 0L, "double new->new usage exact")
+  r3_must(int_column(imp_t, "calls") == 1L && int_column(imp_t, "unattributed_tokens") == 144L && int_column(imp_t, "unattributed_calls") == 1L, "double new->new totals exact")
+  dst_new.close()
+
+  // old->new: row lacking unattributed_tokens/breakdown_known imports with defaults (0, 1).
+  let old_row : Map[String, base_codec::Json] = Map::new()
+  for kv in page_new[0].keys() {
+    if kv != "unattributed_tokens" && kv != "breakdown_known" {
+      old_row.set(kv, page_new[0][kv])
+    }
+  }
+  old_row.set("id", base_codec::json_str("old-imp-1"))
+  let dst_on = match station_store::Store::open(dir + "/dst-on.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  r3_must(dst_on.db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-pure','ember','s-pure','acp','p56',1,'priced-m','/w','tok-on',1,1,'coming:W1')", []).is_ok(), "seed dst-on")
+  let st_on = station_store::HandoverImportState::new("src", dir, dir + "/dst", "coming:W1")
+  r3_must(dst_on.db.tx_err(fn(t) {
+    host_upkeep::import_usage_in_tx(t, st_on, "s-pure", fn(cb) { cb(host_upkeep::UsagePage::{ table: "usage", rows: [old_row] }) })
+  }, fn(e) { e.message }) is Ok(_), "old->new import ok")
+  let on_r = match dst_on.db.first("SELECT unattributed_tokens, breakdown_known FROM usage WHERE id='old-imp-1'", []) { Ok(Some(r)) => r; _ => panic("missing old->new row") }
+  r3_must(int_column(on_r, "unattributed_tokens") == 0L && int_column(on_r, "breakdown_known") == 1L, "old->new defaults exact")
+  dst_on.close()
+
+  // new->old: destination usage table lacking new columns still accepts new page via column intersection.
+  let dst_no = match station_store::Store::open(dir + "/dst-no.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  r3_must(dst_no.db.exec(
+    "DROP TRIGGER IF EXISTS usage_15m_before_add; DROP TRIGGER IF EXISTS usage_15m_add; DROP TRIGGER IF EXISTS usage_15m_change; DROP TRIGGER IF EXISTS usage_15m_grow; DROP TRIGGER IF EXISTS usage_15m_updated; DROP TRIGGER IF EXISTS usage_15m_drop;" +
+    " DROP TRIGGER IF EXISTS usage_totals_add; DROP TRIGGER IF EXISTS usage_totals_drop; DROP TRIGGER IF EXISTS usage_totals_grow; DROP TABLE IF EXISTS usage;" +
+    " CREATE TABLE usage (id TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, turn TEXT, thread INTEGER, person TEXT, profile TEXT, runtime TEXT NOT NULL, model TEXT, subagent INTEGER NOT NULL DEFAULT 0, fast INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL DEFAULT 1, context INTEGER, context_window INTEGER);" +
+    " INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-pure','ember','s-pure','acp','p56',1,'priced-m','/w','tok-no',1,1,'coming:W1');"
+  ).is_ok(), "prepare old dst")
+  let st_no = station_store::HandoverImportState::new("src", dir, dir + "/dst", "coming:W1")
+  r3_must(dst_no.db.tx_err(fn(t) {
+    host_upkeep::import_usage_in_tx(t, st_no, "s-pure", fn(cb) { cb(host_upkeep::UsagePage::{ table: "usage", rows: page_new }) })
+  }, fn(e) { e.message }) is Ok(_), "new->old import ok")
+  let no_c = match dst_no.db.first("SELECT COUNT(*) AS c FROM usage WHERE session='s-pure'", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  r3_must(no_c == 1L, "new->old inserted 1 row safely")
+  dst_no.close()
+
+  store.close()
+  ib.release(w); ev.release(w); rq.release(w)
+  rl_rm_tree(dir)
+}
+
+fn int_column_j(j : base_codec::Json, k : String) -> Int64 {
+  match base_codec::json_get(j, k) {
+    Some(Num(d, repr)) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
+    _ => 0L
+  }
+}

@@ -220,8 +220,7 @@ fn take_request(p: i32, n: i32) -> String {
     out
 }
 
-fn give_answer(s: &str) -> i64 {
-    let b = s.as_bytes();
+fn give_answer_bytes(b: &[u8]) -> i64 {
     let p = pion_plugin_alloc(b.len() as i32);
     if !b.is_empty() {
         if p == 0 {
@@ -234,6 +233,10 @@ fn give_answer(s: &str) -> i64 {
     (((p as u32) as u64) << 32 | (b.len() as u32 as u64)) as i64
 }
 
+fn give_answer(s: &str) -> i64 {
+    give_answer_bytes(s.as_bytes())
+}
+
 // --- Session state (resident in linear memory across frames) ---
 
 struct Session {
@@ -244,29 +247,39 @@ struct Session {
     turn_id: String,
     turn_ended: bool,
     saw_turn_event: bool,
+    saw_fatal_error: bool,
     is_sse: bool,
     active_stream: i64,
+    reopen_endpoint: String,
+    probe_models: Vec<JVal>,
     tools: BTreeMap<String, String>,
 }
 
 static mut SESSION: Option<Session> = None;
 
+fn new_session() -> Session {
+    Session {
+        session_id: String::new(),
+        model: String::new(),
+        endpoint: String::new(),
+        secret_ref: String::new(),
+        turn_id: String::new(),
+        turn_ended: false,
+        saw_turn_event: false,
+        saw_fatal_error: false,
+        is_sse: true,
+        active_stream: 0,
+        reopen_endpoint: String::new(),
+        probe_models: Vec::new(),
+        tools: BTreeMap::new(),
+    }
+}
+
 fn state() -> &'static mut Session {
     unsafe {
         let slot = core::ptr::addr_of_mut!(SESSION);
         if (*slot).is_none() {
-            *slot = Some(Session {
-                session_id: String::new(),
-                model: String::new(),
-                endpoint: String::new(),
-                secret_ref: String::new(),
-                turn_id: String::new(),
-                turn_ended: false,
-                saw_turn_event: false,
-                is_sse: true,
-                active_stream: 0,
-                tools: BTreeMap::new(),
-            });
+            *slot = Some(new_session());
         }
         (*slot).as_mut().unwrap()
     }
@@ -275,18 +288,7 @@ fn state() -> &'static mut Session {
 fn reset_session() -> &'static mut Session {
     unsafe {
         let slot = core::ptr::addr_of_mut!(SESSION);
-        *slot = Some(Session {
-            session_id: String::new(),
-            model: String::new(),
-            endpoint: String::new(),
-            secret_ref: String::new(),
-            turn_id: String::new(),
-            turn_ended: false,
-            saw_turn_event: false,
-            is_sse: true,
-            active_stream: 0,
-            tools: BTreeMap::new(),
-        });
+        *slot = Some(new_session());
         (*slot).as_mut().unwrap()
     }
 }
@@ -689,8 +691,13 @@ impl Effects {
             ("event", event),
         ]));
     }
-    fn emit_error(&mut self, code: &str, msg: &str) {
-        self.emit(obj(vec![("type", js("error")), ("code", js(code)), ("message", js(msg))]));
+    fn emit_error(&mut self, code: &str, msg: &str, fatal: bool) {
+        self.emit(obj(vec![
+            ("type", js("error")),
+            ("code", js(code)),
+            ("message", js(msg)),
+            ("fatal", JVal::Bool(fatal)),
+        ]));
     }
     fn emit_turn_ended(&mut self, s: &mut Session, tid: &str, reason: &str) {
         if tid.is_empty() || s.turn_ended {
@@ -702,10 +709,23 @@ impl Effects {
             self.stream_close(s.active_stream);
             s.active_stream = 0;
         }
+        let eff_reason = if s.saw_fatal_error { "error" } else { reason };
         self.emit(obj(vec![
             ("type", js("turn.ended")),
             ("turnId", js(tid)),
-            ("stopReason", js(reason)),
+            ("stopReason", js(eff_reason)),
+        ]));
+    }
+    fn http_get(&mut self, url: &str, secret_ref: &str) {
+        let id = self.id();
+        self.items.push(obj(vec![
+            ("id", JVal::Int(id)),
+            ("kind", js("http")),
+            ("method", js("GET")),
+            ("url", js(url)),
+            ("headers", JVal::Arr(Vec::new())),
+            ("body", js("")),
+            ("secretRef", js(secret_ref)),
         ]));
     }
     fn stream_post_json(&mut self, url: &str, body: &JVal, secret_ref: &str) {
@@ -793,16 +813,27 @@ fn handle_http_line(s: &mut Session, fx: &mut Effects, raw: &str) {
         ("", raw)
     };
     if data.is_empty() {
+        if ev_name == "error" || ev_name == "turn.ended" {
+            s.saw_fatal_error = true;
+            fx.emit_error("truncated_frame", "truncated control frame", true);
+        }
         return;
     }
     let j = match parse_json(data) {
         Ok(v) => v,
         Err(e) => {
-            fx.emit_error("bad_sse_json", e);
+            s.saw_fatal_error = true;
+            fx.emit_error("bad_sse_json", e, true);
             return;
         }
     };
     let kind = if !ev_name.is_empty() { ev_name } else { jstr_or(&j, "type", "") };
+    if kind != "session.ready" {
+        let ev_tid = jstr_or(&j, "turnId", "");
+        if !ev_tid.is_empty() && ev_tid != s.turn_id {
+            return;
+        }
+    }
     match kind {
         "text.delta" | "text_delta" => {
             s.saw_turn_event = true;
@@ -877,21 +908,113 @@ fn handle_http_line(s: &mut Session, fx: &mut Effects, raw: &str) {
             }
         }
         "turn.ended" => {
+            let tid = jstr_or(&j, "turnId", "");
+            let reason = jstr_or(&j, "stopReason", "");
+            if tid.is_empty() || reason.is_empty() {
+                s.saw_fatal_error = true;
+                fx.emit_error(
+                    "bad_turn_ended",
+                    "turn.ended requires non-empty turnId and stopReason",
+                    true,
+                );
+                return;
+            }
+            if !s.turn_id.is_empty() && tid != s.turn_id {
+                return;
+            }
+            if s.turn_ended {
+                return;
+            }
             s.saw_turn_event = true;
-            let tid = jstr_or(&j, "turnId", &s.turn_id);
-            let reason = jstr_or(&j, "stopReason", "end_turn");
-            let tid_owned = String::from(tid);
-            fx.emit_turn_ended(s, &tid_owned, reason);
+            fx.emit_turn_ended(s, tid, reason);
         }
         "error" => {
-            s.saw_turn_event = true;
+            let fatal = jbool_or(&j, "fatal", true);
+            if fatal {
+                s.saw_fatal_error = true;
+            }
             fx.emit_error(
                 jstr_or(&j, "code", "runtime_error"),
                 jstr_or(&j, "message", "stream error"),
+                fatal,
             );
         }
         _ => {}
     }
+}
+
+fn valid_http_endpoint(raw: &str) -> bool {
+    if !raw.starts_with("https://") {
+        return false;
+    }
+    let prefix = 8;
+    let b = raw.as_bytes();
+    let mut host_end = b.len();
+    for (i, &c) in b[prefix..].iter().enumerate() {
+        if c <= 32 || c == 127 {
+            return false;
+        }
+        if c == b'/' || c == b'?' || c == b'#' {
+            host_end = prefix + i;
+            break;
+        }
+    }
+    for &c in &b[host_end..] {
+        if c <= 32 || c == 127 {
+            return false;
+        }
+    }
+    host_end > prefix
+}
+
+fn parse_models_config(cfg: Option<&JVal>, fallback: &str) -> Vec<JVal> {
+    let default_model = if fallback.is_empty() { "demo-model" } else { fallback };
+    match cfg.and_then(|c| jget(c, "models")) {
+        Some(JVal::Arr(xs)) if !xs.is_empty() => xs.clone(),
+        Some(JVal::Str(csv)) => {
+            let mut out = Vec::new();
+            for part in csv.split(',') {
+                let m = part.trim();
+                if !m.is_empty() {
+                    out.push(obj(vec![("id", js(m)), ("name", js(m))]));
+                }
+            }
+            if out.is_empty() {
+                vec![obj(vec![("id", js(default_model)), ("name", js("Rust Demo Model"))])]
+            } else {
+                out
+            }
+        }
+        _ => vec![obj(vec![("id", js(default_model)), ("name", js("Rust Demo Model"))])],
+    }
+}
+
+fn parse_models_response(body: &str, fallback: Vec<JVal>) -> Vec<JVal> {
+    let j = match parse_json(body) {
+        Ok(v) => v,
+        Err(_) => return fallback,
+    };
+    let arr = match jget(&j, "models").or_else(|| jget(&j, "data")) {
+        Some(JVal::Arr(xs)) => xs,
+        _ => return fallback,
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        match item {
+            JVal::Str(id) if !id.is_empty() => {
+                out.push(obj(vec![("id", js(id)), ("name", js(id))]));
+            }
+            JVal::Obj(_) => {
+                let id = jstr_or(item, "id", jstr_or(item, "modelId", ""));
+                if !id.is_empty() {
+                    let name = jstr_or(item, "name", id);
+                    out.push(obj(vec![("id", js(id)), ("name", js(name))]));
+                }
+            }
+            _ => {}
+        }
+    }
+    if out.is_empty() { fallback } else { out }
 }
 
 // --- Operation dispatch ---
@@ -905,17 +1028,261 @@ fn handle_open(req: &JVal) -> String {
     s.session_id = String::from(jstr_or(req, "sessionId", "s1"));
     s.model = String::from(jstr_or(req, "model", "demo-model"));
     let cfg = jget(req, "config");
-    let ep = cfg.map(|c| jstr_or(c, "endpoint", "")).unwrap_or("");
-    s.endpoint = String::from(if ep.is_empty() { DEFAULT_ENDPOINT } else { ep });
+    let ep = match cfg.and_then(|c| jget(c, "endpoint")) {
+        Some(JVal::Str(v)) => {
+            if !valid_http_endpoint(v) {
+                return err_json("bad_config", "endpoint must be an https:// URL with a non-empty host");
+            }
+            v.as_str()
+        }
+        _ => DEFAULT_ENDPOINT,
+    };
+    s.endpoint = String::from(ep);
     s.secret_ref = String::from(cfg.map(|c| jstr_or(c, "secretRef", "")).unwrap_or(""));
     s.is_sse = cfg.map(|c| jstr_or(c, "framing", "")).unwrap_or("") != "ndjson";
+    let models = parse_models_config(cfg, &s.model);
+    if jbool_or(req, "probe", false) {
+        let probe_ep = cfg
+            .map(|c| {
+                let p = jstr_or(c, "probeEndpoint", "");
+                if !p.is_empty() { p } else { jstr_or(c, "modelsEndpoint", "") }
+            })
+            .unwrap_or("");
+        if !probe_ep.is_empty() {
+            if !valid_http_endpoint(probe_ep) {
+                return err_json("bad_config", "probeEndpoint must be an https:// URL with a non-empty host");
+            }
+            s.probe_models = models;
+            let mut fx = Effects::new();
+            fx.http_get(probe_ep, &s.secret_ref);
+            return fx.then("probe_open");
+        }
+        let mut fx = Effects::new();
+        fx.emit(obj(vec![
+            ("type", js("session.ready")),
+            ("runtimeSessionId", js(&s.session_id)),
+            ("verified", JVal::Bool(false)),
+            ("models", JVal::Arr(models)),
+        ]));
+        return fx.finish();
+    }
     let mut fx = Effects::new();
     fx.emit(obj(vec![
         ("type", js("session.ready")),
         ("runtimeSessionId", js(&s.session_id)),
-        ("models", JVal::Arr(vec![obj(vec![("id", js(&s.model)), ("name", js("Rust Demo Model"))])])),
+        ("models", JVal::Arr(models)),
     ]));
     fx.finish()
+}
+
+// --- Zero-DOM single-pass fast path for `OP_RUNTIME_TURN_START` ---
+
+fn skip_ws_b(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() {
+        match b[i] {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            _ => break,
+        }
+    }
+    i
+}
+
+fn scan_json_str(b: &[u8], start: usize) -> Option<(usize, bool)> {
+    if start >= b.len() || b[start] != b'"' {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut has_esc = false;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' {
+            return Some((i + 1, has_esc));
+        }
+        if c == b'\\' {
+            if i + 1 >= b.len() {
+                return None;
+            }
+            has_esc = true;
+            i += 2;
+            continue;
+        }
+        if c < 0x20 {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_json_val(b: &[u8], start: usize) -> Option<usize> {
+    let mut i = skip_ws_b(b, start);
+    if i >= b.len() {
+        return None;
+    }
+    if b[i] == b'"' {
+        return scan_json_str(b, i).map(|(end, _)| end);
+    }
+    if b[i] != b'{' && b[i] != b'[' {
+        while i < b.len() && b[i] != b',' && b[i] != b'}' && b[i] != b']' {
+            i += 1;
+        }
+        return Some(i);
+    }
+    let mut depth = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' {
+            i = scan_json_str(b, i)?.0;
+            continue;
+        }
+        if c == b'{' || c == b'[' {
+            depth += 1;
+        } else if c == b'}' || c == b']' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i + 1);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+#[inline(never)]
+fn push_escaped_pair(out: &mut Vec<u8>, src: &[u8], seg: usize, i: usize) {
+    if i > seg {
+        out.extend_from_slice(&src[seg..i]);
+    }
+    out.push(b'\\');
+    out.push(src[i]);
+}
+
+/// Copies a valid JSON byte slice into an outer JSON string literal, escaping only `"` and `\`.
+/// Keeping the rare escape branch outlined minimizes Wasm loop-body fuel.
+fn push_json_escaped_bytes(out: &mut Vec<u8>, src: &[u8]) {
+    let mut seg = 0usize;
+    let mut i = 0usize;
+    while i < src.len() {
+        let c = src[i];
+        if c == b'"' || c == b'\\' {
+            push_escaped_pair(out, src, seg, i);
+            seg = i + 1;
+        }
+        i += 1;
+    }
+    if seg < src.len() {
+        out.extend_from_slice(&src[seg..]);
+    }
+}
+
+fn push_json_escaped_str_lit(out: &mut Vec<u8>, s: &str) {
+    let mut tmp = String::with_capacity(s.len() + 8);
+    write_json_str(&mut tmp, s);
+    push_json_escaped_bytes(out, tmp.as_bytes());
+}
+
+fn push_plain_json_str(out: &mut Vec<u8>, s: &str) {
+    let mut tmp = String::with_capacity(s.len() + 8);
+    write_json_str(&mut tmp, s);
+    out.extend_from_slice(tmp.as_bytes());
+}
+
+fn handle_turn_start_fast(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut i = skip_ws_b(raw, 0);
+    if i >= raw.len() || raw[i] != b'{' {
+        return None;
+    }
+    i = skip_ws_b(raw, i + 1);
+    if i >= raw.len() || raw[i] == b'}' {
+        return None;
+    }
+    let mut tid_span: Option<(usize, usize)> = None;
+    let mut inp_span: Option<(usize, usize)> = None;
+    loop {
+        i = skip_ws_b(raw, i);
+        let (k_end, k_esc) = scan_json_str(raw, i)?;
+        if k_esc {
+            return None;
+        }
+        let key = &raw[i + 1..k_end - 1];
+        i = skip_ws_b(raw, k_end);
+        if i >= raw.len() || raw[i] != b':' {
+            return None;
+        }
+        i = skip_ws_b(raw, i + 1);
+        if key == b"turnId" {
+            if tid_span.is_some() {
+                return None;
+            }
+            let (v_end, _) = scan_json_str(raw, i)?;
+            tid_span = Some((i, v_end));
+            i = v_end;
+        } else if key == b"input" {
+            if inp_span.is_some() {
+                return None;
+            }
+            let (v_end, _) = scan_json_str(raw, i)?;
+            inp_span = Some((i, v_end));
+            i = v_end;
+        } else {
+            i = skip_json_val(raw, i)?;
+        }
+        i = skip_ws_b(raw, i);
+        if i >= raw.len() {
+            return None;
+        }
+        if raw[i] == b',' {
+            i += 1;
+            continue;
+        }
+        if raw[i] == b'}' {
+            i = skip_ws_b(raw, i + 1);
+            if i != raw.len() {
+                return None;
+            }
+            break;
+        }
+        return None;
+    }
+    let (ts, te) = tid_span?;
+    let tid_lit = &raw[ts..te];
+    if tid_lit.len() <= 2 {
+        return None;
+    }
+    let tid_val = match parse_json(str::from_utf8(tid_lit).ok()?) {
+        Ok(JVal::Str(v)) if !v.is_empty() => v,
+        _ => return None,
+    };
+    let inp_lit: &[u8] = match inp_span {
+        Some((s, e)) => &raw[s..e],
+        None => b"\"\"",
+    };
+    let s = state();
+    s.turn_id = tid_val.clone();
+    s.turn_ended = false;
+    s.saw_turn_event = false;
+    s.saw_fatal_error = false;
+    s.reopen_endpoint.clear();
+    s.tools.clear();
+    let ep = if s.endpoint.is_empty() { DEFAULT_ENDPOINT } else { &s.endpoint };
+    let mut out = Vec::with_capacity(inp_lit.len() + inp_lit.len() / 8 + ep.len() + s.session_id.len() + s.model.len() + tid_val.len() * 2 + 256);
+    out.extend_from_slice(br#"{"status":"pending","effects":[{"id":1,"kind":"runtime_http_stream_open","method":"POST","url":"#);
+    push_plain_json_str(&mut out, ep);
+    out.extend_from_slice(br#","headers":[["Content-Type","application/json"]],"body":"{\"sessionId\":"#);
+    push_json_escaped_str_lit(&mut out, &s.session_id);
+    out.extend_from_slice(br#",\"turnId\":"#);
+    push_json_escaped_bytes(&mut out, tid_lit);
+    out.extend_from_slice(br#",\"model\":"#);
+    push_json_escaped_str_lit(&mut out, &s.model);
+    out.extend_from_slice(br#",\"input\":"#);
+    push_json_escaped_bytes(&mut out, inp_lit);
+    out.extend_from_slice(br#"}"#);
+    out.extend_from_slice(br#"","secretRef":"#);
+    push_plain_json_str(&mut out, &s.secret_ref);
+    out.extend_from_slice(br#"}],"state":"open_stream:"#);
+    out.extend_from_slice(&tid_lit[1..tid_lit.len() - 1]);
+    out.extend_from_slice(br#""}"#);
+    Some(out)
 }
 
 fn handle_turn_start(req: &JVal) -> String {
@@ -927,6 +1294,8 @@ fn handle_turn_start(req: &JVal) -> String {
     s.turn_id = String::from(tid);
     s.turn_ended = false;
     s.saw_turn_event = false;
+    s.saw_fatal_error = false;
+    s.reopen_endpoint.clear();
     s.tools.clear();
     let mut fx = Effects::new();
     let ep = if s.endpoint.is_empty() { DEFAULT_ENDPOINT } else { &s.endpoint };
@@ -964,11 +1333,27 @@ fn handle_stream_eof(req: &JVal) -> String {
     let mut fx = Effects::new();
     let tid_owned = s.turn_id.clone();
     if !err.is_empty() {
-        fx.emit_error("stream_eof", err);
+        fx.emit_error("stream_eof", err, true);
         let reason = if err == "cancelled" { "cancelled" } else { "error" };
         fx.emit_turn_ended(s, &tid_owned, reason);
-    } else if !s.turn_ended && !s.saw_turn_event {
-        fx.emit_error("empty_stream", "stream closed without emitting any turn event");
+        return fx.finish();
+    }
+    if s.turn_ended {
+        return fx.finish();
+    }
+    if s.saw_fatal_error {
+        fx.emit_turn_ended(s, &tid_owned, "error");
+        return fx.finish();
+    }
+    let reopen = jget(req, "config").map(|c| jstr_or(c, "reopenOnEof", "")).unwrap_or("");
+    if !reopen.is_empty() && s.reopen_endpoint.is_empty() {
+        s.reopen_endpoint = String::from(reopen);
+        let body = obj(vec![("sessionId", js(&s.session_id)), ("turnId", js(&tid_owned))]);
+        fx.stream_post_json(reopen, &body, &s.secret_ref);
+        return fx.then(&alloc::format!("open_stream:{}", tid_owned));
+    }
+    if !s.saw_turn_event {
+        fx.emit_error("empty_stream", "stream closed without emitting any turn event", true);
         fx.emit_turn_ended(s, &tid_owned, "error");
     } else {
         fx.emit_turn_ended(s, &tid_owned, "end_turn");
@@ -992,6 +1377,46 @@ fn handle_close() -> String {
 fn handle_async(req: &JVal) -> String {
     let s = state();
     let st = jstr_or(req, "state", "");
+    if st == "probe_open" {
+        if let Some(JVal::Arr(rs)) = jget(req, "results") {
+            for r in rs {
+                if jint_or(r, "id", 0) != 1 {
+                    continue;
+                }
+                match jstr_or(r, "kind", "") {
+                    "http" => {
+                        let status = jint_or(r, "status", 0);
+                        let body = jstr_or(r, "body", "");
+                        if (200..300).contains(&status) {
+                            let fallback = core::mem::take(&mut s.probe_models);
+                            let models = parse_models_response(body, fallback);
+                            let mut fx = Effects::new();
+                            fx.emit(obj(vec![
+                                ("type", js("session.ready")),
+                                ("runtimeSessionId", js(&s.session_id)),
+                                ("verified", JVal::Bool(true)),
+                                ("models", JVal::Arr(models)),
+                            ]));
+                            return fx.finish();
+                        }
+                        let code = if status == 401 || status == 403 {
+                            String::from("auth")
+                        } else {
+                            alloc::format!("http_{}", status)
+                        };
+                        return err_json(&code, body);
+                    }
+                    "error" => {
+                        let code = jstr_or(r, "code", "error");
+                        let msg = jstr_or(r, "message", "");
+                        return err_json(code, msg);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return err_json("bad_result", "missing probe HTTP result");
+    }
     if let Some(tid) = st.strip_prefix("open_stream:") {
         if let Some(JVal::Arr(rs)) = jget(req, "results") {
             for r in rs {
@@ -1007,7 +1432,7 @@ fn handle_async(req: &JVal) -> String {
                         let status = jint_or(r, "status", 0);
                         let body = jstr_or(r, "body", "");
                         let mut fx = Effects::new();
-                        fx.emit_error(&alloc::format!("http_{}", status), body);
+                        fx.emit_error(&alloc::format!("http_{}", status), body, true);
                         fx.emit_turn_ended(s, tid, "error");
                         return fx.finish();
                     }
@@ -1015,7 +1440,7 @@ fn handle_async(req: &JVal) -> String {
                         let code = jstr_or(r, "code", "error");
                         let msg = jstr_or(r, "message", "");
                         let mut fx = Effects::new();
-                        fx.emit_error(code, msg);
+                        fx.emit_error(code, msg, true);
                         fx.emit_turn_ended(s, tid, "error");
                         return fx.finish();
                     }
@@ -1045,6 +1470,21 @@ pub extern "C" fn monoid_plugin_init(p: i32, n: i32) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn monoid_plugin_invoke(op: i32, p: i32, n: i32) -> i64 {
+    // Zero-DOM single-pass byte fast path for large `OP_RUNTIME_TURN_START` prompts (up to 1 MiB).
+    if op == OP_RUNTIME_TURN_START && n > 0 && p != 0 {
+        let slice = unsafe { core::slice::from_raw_parts(p as usize as *const u8, n as usize) };
+        if let Some(ans) = handle_turn_start_fast(slice) {
+            pion_plugin_free(p);
+            return give_answer_bytes(&ans);
+        }
+        let req_text = String::from_utf8_lossy(slice).into_owned();
+        pion_plugin_free(p);
+        let ans = match parse_json(&req_text) {
+            Ok(req) => handle_turn_start(&req),
+            Err(e) => err_json("bad_request", e),
+        };
+        return give_answer(&ans);
+    }
     let req_text = take_request(p, n);
     // Raw-frame hot path: bypass outer JSON parsing.
     if op == OP_RUNTIME_CHUNK_RAW {

@@ -84,6 +84,10 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       }
       None => ()
     }
+    if is_direct_runtime_v1(spec) {
+      let ws = plugin_runtime_workspace(Some(w), first.input.data, first.input.ws)
+      return direct_runtime_stdio_agent(w, spec, ws, io, first, stop, leave, taken, profile_id=profile_id, vault=vault)
+    }
   }
   match spec.runtime {
     Agy | Devin | Grok | Hermes | Kiro | Fx | Vibe | Acp => {

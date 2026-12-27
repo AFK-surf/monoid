@@ -38,16 +38,34 @@ else
   echo "pion-fetch-retry.sh: warning: timeout command not found; running without per-attempt timeout" >&2
 fi
 
+out=""
+cleanup() {
+  if [ -n "$out" ]; then
+    rm -f -- "$out"
+  fi
+}
+trap cleanup EXIT
+
 attempt=1
 while :; do
+  # Buffer each attempt's stdout separately so a truncated attempt cannot corrupt a later retry's output (e.g. JSON).
+  next_out="$(mktemp)"
+  if [ -n "$out" ]; then
+    rm -f -- "$out"
+  fi
+  out="$next_out"
   status=0
   if [ "$has_timeout" -eq 1 ]; then
-    timeout -k 5 "$timeout_sec" "$pionc_bin" fetch "$@" || status=$?
+    timeout -k 5 "$timeout_sec" "$pionc_bin" fetch "$@" >"$out" || status=$?
   else
-    "$pionc_bin" fetch "$@" || status=$?
+    "$pionc_bin" fetch "$@" >"$out" || status=$?
   fi
-  [ "$status" -ne 0 ] || exit 0
+  if [ "$status" -eq 0 ]; then
+    cat -- "$out"
+    exit 0
+  fi
   if [ "$attempt" -gt "${#delays[@]}" ]; then
+    cat -- "$out"
     echo "pion-fetch-retry.sh: $pionc_bin fetch $* failed (exit $status) after $attempt attempts" >&2
     exit "$status"
   fi

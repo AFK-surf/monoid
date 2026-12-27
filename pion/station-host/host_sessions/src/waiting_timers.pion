@@ -426,19 +426,32 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 }
 
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
-// resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, so its turn stays a
-// failed one: the station does no more by itself, and its notice offers 重试, which gives the message.
-fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
+// resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, by whom, so its turn
+// stays a failed one: the station does no more by itself, and its notice offers 重试, which gives the message, put aside
+// till then in the same write (retry_now.pion).
+fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = None) -> Result[Bool, sql_db::SqlError] {
   // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion)
   crash_wait_over(db, key)?
-  Ok(db.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held { "failed" } else { "aborted" })], key)? > 0)
+  let ends = fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    Ok(t.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held.is_some() { "failed" } else { "aborted" })], key)? > 0)
+  }
+  let owner = match held { Some(o) => o; None => return ends(db) }
+  db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if !ends(t)? { return Ok(false) }
+    put_waiting_aside(t, owner, key, match standing_turn(t, key)? { Some(last) => int_column(last, "ended_at"); None => 0L })?
+    // (nor is it given back as its process ends)
+    written_steers_let_go(t, key)?
+    Ok(true)
+  })
 }
 
 fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false) -> Bool {
   let kept = kept_wait_stands(owner, key)
+  // (one the store does not say yet)
+  let owed = owner.failover.owed.wait_stopped(key)
   wait_let_go(owner, key)
   let put_off = stop_put_off_resume(owner, key)
-  stop_wait_in_db(db, key, held~) is Ok(true) || kept || put_off
+  wait_stopped(db, owner, key, held~) is Ok(true) || kept || put_off || owed
 }
 
 fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Array[String], home_ws : String, rig_only : Bool) -> Unit {
@@ -616,6 +629,12 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
     // (and what is held for a Gemini Team account's limit: team_limits.pion)
     let team = team_holds_delay(owner, now_mono_ms)
     if team >= 0L && (best < 0L || team < best) { best = team }
+    // (and what waits for its account's calls in the hour to be fewer: hourly_calls.pion)
+    let hourly = hourly_look_delay_ms(owner, now_mono_ms)
+    if hourly >= 0L && (best < 0L || hourly < best) { best = hourly }
+    // (and a look at the inbox the store cut short: look_again.pion)
+    let again = owner.failover.look_again.delay(now_mono_ms)
+    if again >= 0L && (best < 0L || again < best) { best = again }
     for key in owner.waiting.keys() {
       if begins_held(owner, key) || moving_here(owner,key) { continue }
       let left = owner.waiting[key].due_mono_ms - now_mono_ms
@@ -733,6 +752,8 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   fire_due_tools_retry(w, s, e, db, owner, now_mono_ms)
   let mut freed = cmft_turns_tick(w, db, owner, now_mono_ms)
   if tiers_expired(w, owner, now_mono_ms) { freed = true }
+  if hourly_look_due(db, owner, now_mono_ms) { freed = true }
+  if owner.failover.look_again.take_due(now_mono_ms) { freed = true }
   if owner.failover.cap_redeliver_pending {
     owner.failover.cap_redeliver_pending = false
     freed = true
@@ -836,7 +857,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
   }
   if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) { return }
   // (in no workspace of its chat now: nothing starts, unbound.pion)
-  if !session_member(w, owner.data, optional(text_column(row, "ws"))) { return }
+  if !may_begin_in(owner, optional(text_column(row, "ws"))) { return }
   if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
     let _ = owner.failover.cap_queue.remove(key)
   }
@@ -1005,7 +1026,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       let user_err = if is_missing_or_disabled_profile_error(err) {
         format_missing_profile_user_error(Some(w), owner.data, key, text_column(srow, "runtime"), text_column(srow, "profile"), err)
       } else { err }
-      let _ = finish(w, e, db, key, turn, Some(user_err), opener=owner.opener, fail_kind=failure[0], comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s))
+      let _ = finish(w, e, db, key, turn, Some(user_err), opener=owner.opener, remote_live=owner.remote_live, fail_kind=failure[0], comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s), owner=Some(owner), owe=true)
     }
     Ok(_) => {
       owner.active[key].thread_id = tid_live

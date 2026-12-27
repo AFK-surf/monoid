@@ -1028,13 +1028,21 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         r.under,)
     }), loc="src/sfdesk/tape_view.pion@stillfail")
     // moved as a whole, as far as the tape has got: nothing in it laid out again as it moves; snapped to whole device
-    // pixels so dragging or sliding the 3-pane tape keeps retained rows on the fast path without glyph re-phasing
-    .offset_snapped(.By(fn() {
-      let r = tape_room_now()
-      let x = tape_x_at(r, tape_drawn_at(row))
+    // pixels so dragging or sliding the 3-pane tape keeps retained rows on the fast path without glyph re-phasing. Its
+    // end is said (moved_by, never an offset that reads the clock): a panel opened beside a control on the way takes the
+    // side it has at rest from its first frame, and never goes over to the other as the tape comes in
+    .moved_by(fn(_, _, t) {
+      tape_goes.said.get() |> ignore
+      let x = tape_x_at(tape_room_now(), t)
       native_floating_schedule()
-      (x, 0.0)
-    }), loc="src/sfdesk/tape_view.pion@stillfail")
+      let g = row.pixel_scale()
+      (if g > 0.0 { (x * g + 0.5).floor() / g } else { x }, 0.0)
+    }, fn(_, _) {
+      tape_goes.said.get() |> ignore
+      tape_goes.way.said()
+      // (a move that takes a panel to another width alone leaves the tape where it is: at rest)
+      if tape_goes.x[0] == tape_goes.x[1] { -1.0 } else { tape_goes.way.ends_at() }
+    }, loc="src/sfdesk/tape_view.pion@stillfail")
     |> ignore
     // the rail and the sidebar's column (its panel 6 in from the window's edge and the bars, 8 from the page's)
     row.box(fn(side) {

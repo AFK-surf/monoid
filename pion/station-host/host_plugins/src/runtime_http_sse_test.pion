@@ -195,7 +195,7 @@ test "runtime_http_sse: real wasm SSE events, batching, multiline, keep-alive, >
       "event: tool.start\ndata: {\"callId\":\"c1\",\"name\":\"read\",\"input\":{\"p\":\"/w\"}}\n\n",
     ),
     // Multi-line data: flushes pending batch and delivers via OP_RUNTIME_CHUNK_RAW.
-    StreamStep::Chunk("event: text.delta\r\ndata: {\"text\":\"line1\\n\r\ndata: line2\"}\r\n\r\n"),
+    StreamStep::Chunk("event: text.delta\r\ndata: {\"text\":\r\ndata: \"line1\\nline2\"}\r\n\r\n"),
     // >32 KiB SSE event: only data runs through stage_large_json_strings, event\t preserved.
     StreamStep::Chunk("event: tool.end\ndata: {\"callId\":\"c1\",\"status\":\"completed\",\"output\":\"" + big + "\"}\n\n"),
     // Default (empty) event type + usage + turn.ended + trailing uncommitted event flushed on EOF.

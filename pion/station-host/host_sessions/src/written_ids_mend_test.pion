@@ -155,3 +155,23 @@ test "written ids: a turn taken up is told of its writes in two lines at most, s
   debug_assert(raw != "" && taken_of(line) is Some(ts) && ts.length() > 3 && wm_taken(run) == "", "all in one: " + line)
   b.close()
 }
+
+test "written ids: a led chat's end, whose write names no message, is not read by the name of a message with it" (w : World) {
+  station_sys::set_world(w)
+  // (`before`: the message was read before its turn was taken up, else after)
+  for before in [true, false] {
+    let a = og_station(w, "st-a")
+    let end = a.steered(w)
+    let one = wmend_written(a, 101, true, true)
+    let b = a.again(w)
+    let (run, raw) = b.takes_up("p1")
+    let mark = written_mark("p1", Some(wmend_pending(101)), uuid=one)
+    let reader = wmend_follows(b, run, raw, [written_mark("p1", None, uuid=end), if before { mark_read(mark) } else { mark }], wm_log)
+    if !before { wmend_hears(b, reader, one) }
+    let how = "read before " + before.to_string()
+    debug_assert(wmend_delivered(b, 101) && reader.waits() && run.queue.written.length() == 1, how + ": the message alone")
+    b.turn_over()
+    b.told_again(how)
+    b.close()
+  }
+}

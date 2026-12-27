@@ -59,6 +59,9 @@ fn connect_post_dest_still_open(cdb : sql_db::Db, job : ConnectPostJob) -> Resul
 /// Single fail-closed pre-send checkpoint verifying DB access, destination binding, and
 /// active turn before dispatching an outbound platform call (including fold fallbacks).
 fn connect_post_verify_before_send(job : ConnectPostJob) -> Result[Unit, String] {
+  if job.runtime_settle.is_some() && host_runtime::cancelled(job.stop) {
+    return Err("stopped")
+  }
   let cdb = match sql_db::Db::attach_brief(job.data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err(e.message)
@@ -83,6 +86,9 @@ fn connect_post_verify_before_send(job : ConnectPostJob) -> Result[Unit, String]
 /// actor, re-verifies the destination thread/session binding and that the original turn is still
 /// active, rejects invalid/answered `about`, and returns whether a default pending card was seen.
 fn connect_post_check_about_off_actor(job : ConnectPostJob) -> Result[Bool, String] {
+  if job.runtime_settle.is_some() && host_runtime::cancelled(job.stop) {
+    return Err("stopped")
+  }
   let db_path = job.data + "/stillfail.db"
   let ts = match job.about {
     Some(s) if job.kind != "" && job.existing_tid > 0L => s
@@ -450,6 +456,15 @@ fn connect_post_commit_in_tx(
   open_thread_id~ : String = "",
   message_position~ : String = "",
 ) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+  if job.runtime_settle.is_some() {
+    let alive = t.first(
+      "SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",
+      [base_codec::json_str(job.turn_id), base_codec::json_str(job.session)],
+    )?
+    if alive.is_none() {
+      return Err(sql_db::sql_error(0, "the turn ended before the message was posted"))
+    }
+  }
   let links_patch = station_store::thread_links_patch_json(open_thread_id, message_position)
   let mut tid = job.existing_tid
   let mut created_new = false

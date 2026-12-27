@@ -39,6 +39,7 @@ fn ScriptedIo::io(self : ScriptedIo) -> AgentIo {
     },
     consumed: fn(n : Int64) -> Unit { self.taken[0] = self.taken[0] + n },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
 }
 

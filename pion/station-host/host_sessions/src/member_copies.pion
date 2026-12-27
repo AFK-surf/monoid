@@ -146,6 +146,31 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
         }
       }
     }
+    ("POST","/copies/s3/sync") => {
+      if !viewer.manages() { coded(403,"only the workspace's owners and admins sync backup targets","station.refused.copies.syncManagersOnly") }
+      else {
+        match self.plane {
+          None => said(409,"this station is not connected to the other stations of the workspace")
+          Some(plane) => {
+            let b = self.ask_json()
+            let id = match base_codec::json_get(b,"id") { Some(Str(s)) => s; _ => "" }
+            let targets : Array[String] = []
+            match base_codec::json_get(b,"targets") {
+              Some(Arr(items)) => { for item in items { match item { Str(s) if s != "" => targets.push(s); _ => () } } }
+              _ => ()
+            }
+            if id == "" || targets.length() == 0 {
+              said(400,"id and targets are required")
+            } else {
+              match self.copies.sync_s3_to_peers(w,self.data,plane,ws,id,targets) {
+                Ok(v) => reply(200,base_codec::json_stringify(v))
+                Err((status,why)) => copies_said(status,why)
+              }
+            }
+          }
+        }
+      }
+    }
     ("POST","/copies/handoff") => self.handoff(w)
     // (answered once begun: the copy is brought on after, copies.ts `restore`)
     ("POST","/copies/restore") => { self.restore(w); return }

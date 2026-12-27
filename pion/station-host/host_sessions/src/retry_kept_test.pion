@@ -85,10 +85,13 @@ fn rk_stopped(db : sql_db::Db, owner : TurnOwner, says~ : String = "aborted") ->
   !rn_own_try(owner) && text_column(last, "outcome") == says && text_column(last, "declared") == "" && text_column(last, "detail") == "other: stopped while waiting"
 }
 
-// "add this too" said in s1's chat since its turn ended.
-fn rk_said_since(db : sql_db::Db, clock : ActorClock) -> Unit {
-  hs_say(db, 30, "add this too")
-  jno_must_run(db, "UPDATE entries SET at=?1 WHERE n=30", [sql_db::int64_to_json(clock.now_wall() + 1L)])
+// `text` said in s1's chat since its turn ended.
+fn rk_said_since(db : sql_db::Db, clock : ActorClock, text~ : String = "add this too") -> Unit {
+  // (after all that was said there)
+  let last = int_column(ma_row(db, "SELECT MAX(n) AS n FROM entries WHERE thread=1"), "n").to_int()
+  let n = if last < 30 { 30 } else { last + 1 }
+  hs_say(db, n, text)
+  jno_must_run(db, "UPDATE entries SET at=?1 WHERE thread=1 AND n=?2", [sql_db::int64_to_json(clock.now_wall() + 1L), base_codec::json_int(n)])
 }
 
 // s1's turn begun, by one launch.
@@ -107,7 +110,7 @@ test "retry kept: what 取消 left waits for a person as the station starts agai
       let at = how + ", " + why + (if more { ", more said" } else { "" })
       let before = br_clock_owner(base, clock)
       rn_hold(w, s, engine, db, before, why)
-      debug_assert(cancel_retry(w, db, before, "s1", rn_notice(db)).is_ok() && before.failed_input.contains("s1"), at + ": cancelled, its message held")
+      debug_assert(cancel_retry(w, db, before, "s1", rn_notice(db)).is_ok() && rn_left(db, before), at + ": cancelled, its message left for a person")
       if how == "shown" { debug_assert(rk_archive(w, s, engine, db, before) != 409 && session_archived(db, "s1"), at + ": archived") }
       if more { rk_said_since(db, clock) }
       let owner = rk_next(base, clock)
@@ -133,7 +136,7 @@ test "retry kept: what 取消 left waits for a person as the station starts agai
       }
       if how != "unlooked" { for _ in 0..<2 { debug_assert(look(s), at + ": looked at") } }
       if !more {
-        debug_assert(bpr_launched(told).length() == 0 && owner.failed_input.contains("s1") == (how != "unlooked"), at + ": not given by itself")
+        debug_assert(bpr_launched(told).length() == 0 && rn_left(db, owner), at + ": not given by itself")
         let said = rn_press(w, s, engine, db, owner, rn_notice(db))
         debug_assert(said == "", at + ": refused: " + said)
       }
@@ -153,7 +156,7 @@ fn rk_leave(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner
     "archived" => rk_put_away(w, s, engine, db, owner, by)
     _ => debug_assert(cancel_retry(w, db, owner, "s1", rn_notice(db)).is_ok(), by)
   }
-  debug_assert(!rn_own_try(owner) && owner.failed_input.contains("s1"), by + ": left for a person")
+  debug_assert(!rn_own_try(owner) && rn_left(db, owner), by + ": left for a person")
 }
 
 test "retry kept: what a person asked for again is given by the next process, where its turn did not begin before this one was over" (w : World) {
@@ -174,52 +177,74 @@ test "retry kept: what a person asked for again is given by the next process, wh
   }
 }
 
-test "retry kept: a press on what was left for a person that the store does not take is said, and changes nothing, for the next process neither" (w : World) {
-  for by in rk_leavers() { for next in [false, true] {
-    bpr_run(w, "kept-unpressed-" + by + "-" + next.to_string(), ["s1"], fn(s, engine, db, base, told) {
+test "retry kept: a press on what was left for a person is taken though the store takes no turn yet, and gives it once as that does; one the store does not take is said" (w : World) {
+  // ("pressed": none taken as it is pressed; "asked": nor as the place and the login it asked for come; "again": as
+  // "pressed", and pressed once more, which gives it at once; "beside": as "pressed", an agent's letter that waited too held
+  // here with it. Then given here, or by the "next" process)
+  for by in rk_leavers() { for when in ["pressed", "asked", "again", "beside"] { for next in [false, true] {
+    bpr_run(w, "kept-untaken-" + by + "-" + when, ["s1"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let before = br_clock_owner(base, clock)
-      let at = by + (if next { ", the next process" } else { "" })
+      let at = by + ", " + when + (if next { ", the next process" } else { "" })
       rk_leave(w, s, engine, db, before, by)
-      br_ready(before)
-      rn_store_full(db)
+      if when == "beside" {
+        // (come before that wait was over)
+        jno_must_run(db, "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,1,'l1','agent','a','the report is in',1,'{}')", [])
+        jno_must_run(db, "INSERT INTO letter_deliveries(thread,n,session) VALUES(1,1,'s1')", [])
+        debug_assert(deliver_pending(w, s, engine, db, before).is_ok() && before.failed_input.contains("s1") && bpr_launched(told).length() == 0, at + ": held")
+      }
+      if when != "asked" { br_ready(before); rn_store_full(db) }
       let said = rn_press(w, s, engine, db, before, rn_notice(db))
+      if when == "asked" {
+        rn_store_full(db)
+        br_ready(before)
+        debug_assert(deliver_pending(w, s, engine, db, before) is Err(_), at + ": not taken as they come")
+        before.inbox_changed = false
+      }
       rn_store_mended(db)
-      debug_assert(!rn_place(before), at + ": the place it was given let go of")
-      let owner = if next { rk_next(base, clock) } else { before }
-      if next { owner.failover.catch_up.begin(owner.mono_ms()) }
-      br_ready(owner)
-      debug_assert(said == "500 disk full" && deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && owner.failed_input.contains("s1"), at + ": held still: " + said)
-      let again = rn_press(w, s, engine, db, owner, rn_notice(db))
-      debug_assert(again == "", at + ": pressed again: " + again)
-      // (what a turn given up on may have read is known in memory alone)
-      if by == "cancelled" || next { br_received(w, db, owner, told) } else { rn_took_up(w, s, engine, db, owner, told, false, at) }
+      debug_assert(said == "" && bpr_launched(told).length() == 0 && ln_aside(db) == 0L, at + ": asked for, none begun: " + said)
+      if when == "again" {
+        let owner = if next { rk_next(base, clock) } else { before }
+        br_ready(owner)
+        let again = rn_press(w, s, engine, db, owner, rn_notice(db))
+        debug_assert(again == "", at + ": " + again)
+        br_received(w, db, owner, told)
+        return
+      }
+      if next {
+        let owner = rk_next(base, clock)
+        owner.failover.catch_up.begin(owner.mono_ms())
+        br_ready(owner)
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": looked at")
+        br_received(w, db, owner, told)
+        return
+      }
+      // (nobody tells the actor anything more: it looks at once as it was pressed, else as it comes back by itself)
+      debug_assert(when == "asked" || !rn_place(before), at + ": its place let go of")
+      if when == "pressed" { debug_assert(lg_round(w, s, engine, db, before), at + ": looked at anew") } else { lg_again(w, s, engine, db, before, clock, at) }
+      lg_lent(w, s, engine, db, before)
+      br_received(w, db, before, told)
+      debug_assert(!before.borrow.slot_ready.contains("s1") && waiting_delay_ms(before, clock.now_mono()) == -1L, at + ": no place left over, nobody comes back")
     })
-  } }
-  // (its login asked for still, and the store does not take that a person asked: said, as the next look at the inbox holds it
-  // again. What a turn given up on left goes in the turn that is kept for that login, so it is taken. "at once": pressed
-  // again before that look)
-  for by in ["cancelled", "at once", "given up on"] {
+  } } }
+  // (the store does not take that a person asked for it, written before anything else: said, and nothing is asked for it.
+  // "at once": pressed again before the next look at the inbox)
+  for by in rk_leavers() { for at_once in [false, true] {
     bpr_run(w, "kept-pressed-unwritten-" + by, ["s1"], fn(s, engine, db, base, told) {
       let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
-      let kept = by == "given up on"
-      rk_leave(w, s, engine, db, owner, if kept { by } else { "cancelled" })
+      let at = "unwritten, " + by + (if at_once { ", at once" } else { "" })
+      rk_leave(w, s, engine, db, owner, by)
       rk_unwritten(db)
       let said = rn_press(w, s, engine, db, owner, rn_notice(db))
       rk_written(db)
-      debug_assert(said == (if kept { "" } else { "500 disk full" }) && bpr_kept(owner, "s1") == kept && !rn_place(owner) && bpr_launched(told).length() == 0, "unwritten, " + by + ": " + said)
+      debug_assert(said == "500 disk full" && rn_left(db, owner) && !bpr_kept(owner, "s1") && !rn_place(owner) && bpr_launched(told).length() == 0, at + ": " + said)
       br_ready(owner)
-      if kept {
-        bpr_answered(w, s, engine, db, owner, Ok(""))
-        rn_took_up(w, s, engine, db, owner, told, false, "unwritten, " + by)
-      } else {
-        if by == "cancelled" { debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && owner.failed_input.contains("s1"), "unwritten, " + by + ": held still as its login comes") }
-        let again = rn_press(w, s, engine, db, owner, rn_notice(db))
-        debug_assert(again == "", "unwritten, " + by + ": pressed again: " + again)
-        br_received(w, db, owner, told)
-      }
+      if !at_once { debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && rn_left(db, owner), at + ": left still as its login comes") }
+      let again = rn_press(w, s, engine, db, owner, rn_notice(db))
+      debug_assert(again == "", at + ": pressed again: " + again)
+      br_received(w, db, owner, told)
     })
-  }
+  } }
   // (nothing was left so: there is nothing to write)
   bpr_run(w, "kept-pressed-nothing-left", ["s1"], fn(s, engine, db, base, told) {
     let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
@@ -332,7 +357,7 @@ test "retry kept: a chat archived while it waits is stopped, and shown again say
         if left {
           let said = rn_press(w, s, engine, db, owner, rn_notice(db))
           debug_assert(said == "", what + ": refused: " + said)
-          rn_took_up(w, s, engine, db, owner, told, false, what)
+          br_received(w, db, owner, told)
         }
       }
     })
@@ -368,7 +393,7 @@ test "retry kept: a chat archived while it waits is stopped, and shown again say
         debug_assert(bpr_launched(told).length() == 0, how + ": not given by itself")
         let said = rn_press(w, s, engine, db, owner, rn_notice(db))
         debug_assert(said == "", how + ": refused: " + said)
-        rn_took_up(w, s, engine, db, owner, told, false, how)
+        br_received(w, db, owner, told)
       }
     })
   }
@@ -401,12 +426,14 @@ test "retry kept: a chat archived while it waits is stopped, and shown again say
 }
 
 test "retry kept: a 取消 the store did not take is said, and the try is to come still" (w : World) {
-  // ("pressed": after a press whose turn the store did not take either)
-  for what in ["network", "allowance", "message", "pressed"] {
+  // ("pressed": after a press whose turn the store did not take either; "inbox": the turn's end taken, not that its message is
+  // put aside, so neither is)
+  for what in ["network", "allowance", "message", "pressed", "inbox"] {
     bpr_run(w, "kept-uncancelled-" + what, ["s1"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
-      if what == "message" || what == "pressed" { rn_hold(w, s, engine, db, owner, "network") } else { rk_waits(db, owner, what) }
+      let held = what == "message" || what == "pressed" || what == "inbox"
+      if held { rn_hold(w, s, engine, db, owner, "network") } else { rk_waits(db, owner, what) }
       if what == "pressed" {
         br_ready(owner)
         rn_store_full(db)
@@ -414,40 +441,45 @@ test "retry kept: a 取消 the store did not take is said, and the try is to com
         rn_store_mended(db)
         debug_assert(owner.waiting.contains("s1") && !owner.failed_input.contains("s1"), what + ": to come by its timer")
       }
-      rk_unwritten(db)
+      if what == "inbox" { jno_must_run(db, "CREATE TRIGGER rk_full BEFORE UPDATE ON deliveries BEGIN SELECT RAISE(ABORT,'disk full'); END", []) } else { rk_unwritten(db) }
       let said = match cancel_retry(w, db, owner, "s1", rn_notice(db)) { Ok(_) => "taken"; Err((code, why)) => code.to_string() + " " + why }
       rk_written(db)
       debug_assert(said == "500 disk full" && rn_own_try(owner), what + ": to come: " + said)
       br_ready(owner)
       clock.advance(30000L)
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      if what == "message" || what == "pressed" { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, what) }
+      if held { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, what) }
     })
   }
 }
 
 test "retry kept: a try that comes due while the store cannot be read is made once it can" (w : World) {
-  // ("pressed": a person's 重试 brought it forward, so it goes to a full account too)
-  for what in ["network", "allowance", "agent", "borrow", "pressed"] {
-    bpr_run(w, "kept-unread-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+  // (its chat not read, or its turns. "borrow", "held": a message is held for it, its login not lent or its allowance spent.
+  // "pressed": a person's 重试 brought it forward, so it goes to a full account too)
+  for unread in ["sessions", "turns"] { for what in ["network", "allowance", "agent", "borrow", "held", "pressed"] {
+    bpr_run(w, "kept-unread-" + unread + "-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
-      if what == "borrow" { rn_hold(w, s, engine, db, owner, what) } else { rk_waits(db, owner, what) }
+      let at = unread + ", " + what
+      match what { "borrow" => rn_hold(w, s, engine, db, owner, what); "held" => rn_hold(w, s, engine, db, owner, "allowance"); _ => rk_waits(db, owner, what) }
       let other = if what == "pressed" { Some(rn_fill(owner)) } else { None }
-      if what == "pressed" { debug_assert(retry_failed(w, s, engine, db, owner, "s1", rn_notice(db)).is_ok(), "pressed") } else { clock.advance(30000L) }
+      if what == "pressed" { debug_assert(retry_failed(w, s, engine, db, owner, "s1", rn_notice(db)).is_ok(), at) } else { clock.advance(30000L) }
       br_ready(owner)
-      jno_must_run(db, "ALTER TABLE sessions RENAME TO sessions_away", [])
+      jno_must_run(db, "ALTER TABLE " + unread + " RENAME TO unread_away", [])
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      jno_must_run(db, "ALTER TABLE sessions_away RENAME TO sessions", [])
-      debug_assert(bpr_launched(told).length() == 0 && rn_own_try(owner), what + ": to come again")
+      jno_must_run(db, "ALTER TABLE unread_away RENAME TO " + unread, [])
+      let comes = fn() -> Bool { bpr_launched(told).length() == 0 && rn_own_try(owner) }
+      debug_assert(comes(), at + ": to come again")
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      debug_assert(bpr_launched(told).length() == 0 && rn_own_try(owner), what + ": after a while")
-      clock.advance(ORPHAN_RETRY_MS)
+      debug_assert(comes(), at + ": after a while")
+      clock.advance(LOOK_AGAIN_FIRST_MS)
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      if what == "borrow" { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, what) }
+      // (what it holds asks for its place anew as it is given)
+      if what == "borrow" || what == "held" { for _ in 0..<2 { lg_lent(w, s, engine, db, owner) } }
+      if what == "borrow" || what == "held" { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, at) }
       if let Some(run) = other { run.input.release(w) }
     })
-  }
+  } }
   // (nor can the station's workspaces: its chat is told, never left waiting for nothing)
   bpr_run(w, "kept-unread-workspaces", ["s1"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)
@@ -465,16 +497,21 @@ test "retry kept: a try that comes due while the store cannot be read is made on
 // s1's chat was given a title since its last turn, by a station from before.
 fn rk_named(db : sql_db::Db) -> Unit { jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) VALUES('named','s1','title',30,40,'completed')", []) }
 
-// s1 stopped, what it waits for with it: by a person, by the stop of its thread, as a Monoid Hub gives it ("thread"), by
-// 取消 ("cancelled"), or put away.
+// A stop said in s1's thread, as a Monoid Hub gives it.
+fn rk_thread_stop(w : World, db : sql_db::Db, owner : TurnOwner, at : String) -> Unit {
+  let inbox = station_store::HubInboxScope::{ hub_id: "hub", station_id: "station-b", workspace_id: BPR_WS, seq: 1L, msg_id: "stop" }
+  debug_assert(stop_remote_connect_sessions(db, owner, waiting_jobs(owner.data), "ember", "CHAT", "s1.1", BPR_WS, owner.wall_ms(w), fn(_ : String) -> Result[Unit, (Int, String)] { Ok(()) }, hub_inbox_key=Some(inbox)).is_ok(), at + ": stopped")
+}
+
+// s1 stopped, what it waits for with it: by a person, by the stop of its thread ("thread"), by 取消 ("cancelled"), or put
+// away.
 fn rk_stop(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, by : String, at : String) -> Unit {
   let jobs = waiting_jobs(owner.data)
   match by {
     "person" => debug_assert(stop_session_at(db, owner, "s1", jobs, owner.wall_ms(w), fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), at + ": stopped")
     "thread" => {
       rk_named(db)
-      let inbox = station_store::HubInboxScope::{ hub_id: "hub", station_id: "station-b", workspace_id: BPR_WS, seq: 1L, msg_id: "stop" }
-      debug_assert(stop_remote_connect_sessions(db, owner, jobs, "ember", "CHAT", "s1.1", BPR_WS, owner.wall_ms(w), fn(_ : String) -> Result[Unit, (Int, String)] { Ok(()) }, hub_inbox_key=Some(inbox)).is_ok(), at + ": stopped")
+      rk_thread_stop(w, db, owner, at)
     }
     "cancelled" => {
       let notice = rn_notice(db)

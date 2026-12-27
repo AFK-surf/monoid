@@ -177,6 +177,7 @@ test "fb238: external connect async failure keeps held-1 for retry and commit cl
     is_progress: true,
     args_str: "{}",
     signin: None,
+    runtime_settle: None,
     rid: "2",
     done: host_http::Pending::waiting(ok_ch),
   }

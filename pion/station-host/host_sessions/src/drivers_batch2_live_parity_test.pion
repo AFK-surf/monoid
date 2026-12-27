@@ -183,7 +183,7 @@ test "parity(dsh): live dsh_exchange inbox steer delivery, cancel/abort, and fol
   let res1 = dsh_exchange(BridgeProcess::new(io1, false), spec, rdl_prompt_json("start"), stop1, input1)
   let _ = cp1.close()
   debug_assert(res1.is_ok(), "dsh steer turn ok: " + match res1 { Ok(_) => "ok"; Err(e) => e })
-  let slog = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let slog = read_text_strict(log_path)
   debug_assert(slog.contains("\"op\":\"steer\"") && slog.contains("change direction"), "dsh received steer frame")
   let mut saw_read = false
   for r in rdl_drain_requests(sessions1) {
@@ -252,7 +252,7 @@ test "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and s
   let res1 = cursor_bridge_exchange(io1, spec, rdl_prompt_json("go"), stop1, input1, "Cursor")
   let _ = cp1.close()
   debug_assert(res1.is_ok(), "cursor steer succeeded")
-  let clog = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let clog = read_text_strict(log_path)
   debug_assert(clog.contains("\"op\":\"steer\"") && clog.contains("pivot now"), "cursor received steer frame")
   let mut saw_read = false
   for r in rdl_drain_requests(sessions1) {
@@ -352,7 +352,7 @@ test "parity(pi): build_pi_launch argv/env, live pi_exchange per-delta events, s
   let res1 = pi_exchange(io1, built, rdl_prompt_json("hello pi"), stop1, input1)
   let _ = cp1.close()
   debug_assert(res1.is_ok(), "pi steer+delta succeeded: " + match res1 { Ok(_) => "ok"; Err(e) => e })
-  let plog = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let plog = read_text_strict(log_path)
   debug_assert(plog.contains("\"type\":\"steer\"") && plog.contains("steer pi"), "pi received steer command")
   let mut saw_rt = false
   let mut saw_read = false
@@ -444,7 +444,7 @@ test "parity(copilot): credential isolation, tool restrictions, and live cursor_
   let res1 = cursor_bridge_exchange(io1, spec_b, rdl_prompt_json("hi copilot"), stop1, input1, "Copilot")
   let _ = cp1.close()
   debug_assert(res1.is_ok(), "copilot steer succeeded")
-  let clog = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let clog = read_text_strict(log_path)
   debug_assert(clog.contains("\"op\":\"steer\"") && clog.contains("steer copilot"), "copilot received steer")
   let mut saw_rt = false
   for r in rdl_drain_requests(sessions1) {

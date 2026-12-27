@@ -129,6 +129,9 @@ fn BlockFilterLoad::take(
     BlockFilterHeadRead::Unread => return BlockFilterTaken::Unread
     _ => return BlockFilterTaken::Useless
   }
+  if h.stamp.is_zst && (h.header_flags & BLOCK_FILTER_HDR_ZST_V2) == 0L {
+    return BlockFilterTaken::Useless
+  }
   match stamp_of(h.path) {
     Some(Some(st)) if st.eq(h.stamp) => ()
     // (not to be asked now: kept, as its stamp is looked at whenever it is asked)
@@ -524,7 +527,7 @@ fn make_filter_of_its_kind(
               no_room = true
               break
             }
-            let b = BlockFilterBuilder::new(runtime=runtime, target_chunk_bytes=block_filter_target_chunk_bytes(expected), is_zst=true)
+            let b = BlockFilterBuilder::new(runtime=runtime, target_chunk_bytes=block_filter_target_chunk_bytes(expected), is_zst=true, parse_line=parse_line)
             for part in held {
               b.feed(part, expected)
             }
@@ -536,7 +539,7 @@ fn make_filter_of_its_kind(
       Ok(None) => {
         ended = (io.clean_eof_kind)(id) == Some(st.is_zst)
         same_file = hist_opened_is((io.opened_stamp)(id), st)
-        exact_valid_utf8 = !st.is_zst && (io.had_invalid_utf8)(id) == Some(false)
+        exact_valid_utf8 = (io.had_invalid_utf8)(id) == Some(false)
         break
       }
       Err(_) => break

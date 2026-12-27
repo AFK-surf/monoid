@@ -34,9 +34,9 @@ fn part_case(make : (view::View) -> Unit) -> ui::Tester {
 }
 
 ///|
-/// How many pieces of lines are drawn (scene's kind 10).
+/// How many pieces of lines are drawn (scene's kind 10; a line of several pieces fading blends once, a fill: kind 18).
 fn line_pieces(t : ui::Tester) -> Int {
-  collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 10.0 }).length()
+  collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 10.0 || i[5] == 18.0 }).length()
 }
 
 ///|

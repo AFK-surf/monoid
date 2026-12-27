@@ -608,3 +608,89 @@ test "fs_*_local match station_fs_ops on real FS, return None without World, and
   }
   test_cleanup(w, dir, prev_world, false, false)
 }
+
+test "zstd_unpack_local_with enforces guards, empty input, whole flag, and always closes handle" (w : World) {
+  let prev_world = world()
+  let prev_draining = TAKING.with_lock(fn(t : Taking) -> Bool { t.draining })
+  let restore = fn() -> Unit {
+    WORLD.set(prev_world)
+    TAKING.with_lock(fn(t : Taking) -> Unit { t.draining = prev_draining })
+  }
+  let opens = [0]
+  let pushes = [0]
+  let closes = [0]
+  let last_json = [""]
+  let push_mode = [0] // 0=ok(whole=true), 1=whole=false, 2=err
+  let fake_open = fn(_ep : Epoch) -> Result[Int64, String] {
+    opens[0] = opens[0] + 1
+    Ok(77L)
+  }
+  let fake_push = fn(_ep : Epoch, json : String, raw : Bytes) -> Result[(String, Bytes), String] {
+    pushes[0] = pushes[0] + 1
+    last_json[0] = json
+    if push_mode[0] == 0 {
+      Ok(("{\"whole\":true}", raw))
+    } else if push_mode[0] == 1 {
+      Ok(("{\"whole\":false}", raw))
+    } else {
+      Err("push boom")
+    }
+  }
+  let fake_close = fn(_ep : Epoch, id : Int64) -> Unit {
+    if id != 77L {
+      restore()
+      panic("unexpected handle id on close")
+    }
+    closes[0] = closes[0] + 1
+  }
+  WORLD.set(None)
+  TAKING.with_lock(fn(t : Taking) -> Unit { t.draining = false })
+  let sample = Bytes::new(4)
+  if zstd_unpack_local_with(sample, 16L, fake_open, fake_push, fake_close).is_some() || opens[0] != 0 {
+    restore()
+    panic("zstd_unpack_local_with must return None when world() is unset")
+  }
+  set_world(w)
+  if zstd_unpack_local_with(sample, 0L, fake_open, fake_push, fake_close).is_some() || zstd_unpack_local_with(sample, -8L, fake_open, fake_push, fake_close).is_some() || opens[0] != 0 {
+    restore()
+    panic("zstd_unpack_local_with must return None when max_bytes <= 0")
+  }
+  TAKING.with_lock(fn(t : Taking) -> Unit { t.draining = true })
+  if zstd_unpack_local_with(sample, 16L, fake_open, fake_push, fake_close).is_some() || opens[0] != 0 {
+    restore()
+    panic("zstd_unpack_local_with must return None while draining")
+  }
+  TAKING.with_lock(fn(t : Taking) -> Unit { t.draining = false })
+  match zstd_unpack_local_with(Bytes::new(0), 4096L, fake_open, fake_push, fake_close) {
+    Some(Err(e)) if e == "empty zstd input" && opens[0] == 0 && pushes[0] == 0 && closes[0] == 0 => ()
+    _ => {
+      restore()
+      panic("zstd_unpack_local_with must reject empty input without opening decoder")
+    }
+  }
+  push_mode[0] = 0
+  match zstd_unpack_local_with(sample, 4096L, fake_open, fake_push, fake_close) {
+    Some(Ok(out)) if out.length() == 4 && opens[0] == 1 && pushes[0] == 1 && closes[0] == 1 && last_json[0] == "{\"id\":77,\"most\":4096}" => ()
+    _ => {
+      restore()
+      panic("zstd_unpack_local_with must forward id/most, verify whole==true, and close handle")
+    }
+  }
+  push_mode[0] = 1
+  match zstd_unpack_local_with(sample, 4096L, fake_open, fake_push, fake_close) {
+    Some(Err(e)) if e == "truncated zstd frame" && opens[0] == 2 && pushes[0] == 2 && closes[0] == 2 => ()
+    _ => {
+      restore()
+      panic("zstd_unpack_local_with must reject whole==false and still close handle")
+    }
+  }
+  push_mode[0] = 2
+  match zstd_unpack_local_with(sample, 4096L, fake_open, fake_push, fake_close) {
+    Some(Err(e)) if e == "push boom" && opens[0] == 3 && pushes[0] == 3 && closes[0] == 3 => ()
+    _ => {
+      restore()
+      panic("zstd_unpack_local_with must propagate push error and still close handle")
+    }
+  }
+  restore()
+}

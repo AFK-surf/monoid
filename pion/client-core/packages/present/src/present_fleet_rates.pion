@@ -236,7 +236,7 @@ pub fn spent_of(
         Some(g) => g
         None => continue
       }
-      let tokens = fl_num(row, "input") + fl_num(row, "cacheRead") + fl_num(row, "cacheWrite") + fl_num(row, "output")
+      let tokens = fl_num(row, "input") + fl_num(row, "cacheRead") + fl_num(row, "cacheWrite") + fl_num(row, "output") + fl_num(row, "unattributed")
       if !fr_finite_pos(tokens) {
         continue
       }

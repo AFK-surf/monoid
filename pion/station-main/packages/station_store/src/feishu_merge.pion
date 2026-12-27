@@ -688,7 +688,7 @@ fn fm_remap_cluster_indexed_tables(
   }
   let _ = t.run("UPDATE entries SET n=-n WHERE thread=?1 AND n<0", [keep_j])?
 
-  // 2. Remap deliveries (preserving delivered_at; preferring non-null / earliest delivered_at on duplicate).
+  // 2. Remap deliveries (preserving delivered_at; on a duplicate the earliest it was given, else put aside, else waiting).
   if t.has_schema("table", "deliveries")? {
     let drows = t.all("SELECT thread, n, session, delivered_at FROM deliveries WHERE thread IN (" + all_clause + ")", [])?
     if drows.length() > 0 {
@@ -705,7 +705,7 @@ fn fm_remap_cluster_indexed_tables(
               None => merged_deliv.set(dk, (new_n, sess, del_at))
               Some((_, _, prev_at)) => {
                 let best_at = match (prev_at, del_at) {
-                  (Some(a), Some(b)) => Some(if a < b { a } else { b })
+                  (Some(a), Some(b)) => Some(if b < 0L || (a >= 0L && a < b) { a } else { b })
                   (Some(a), None) => Some(a)
                   (None, Some(b)) => Some(b)
                   (None, None) => None

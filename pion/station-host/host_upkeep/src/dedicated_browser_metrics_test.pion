@@ -1,0 +1,215 @@
+// Unit tests for dedicated-host DeferredBrowserMetrics cleanup.
+
+import "host_runtime"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+fn bm_mktemp(name : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-bm-" + name + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  real(dir).unwrap_or(dir)
+}
+
+fn bm_cleanup(dir : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn bm_write(path : String, body : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, body.to_bytes(), 384), "write " + path)
+}
+
+test "browser metrics: removes >=1h closed .pma, keeps <1h, open fd/hardlink alias, symlink, and unrelated files" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(is_regular_proc_target("/dev/shm/alias.dat"), "/dev/shm regular file target allowed")
+  debug_assert(!is_regular_proc_target("/dev/null"), "/dev/null skipped")
+  debug_assert(!is_regular_proc_target("/proc/1/stat"), "/proc skipped")
+  debug_assert(!is_regular_proc_target("/sys/fs/foo"), "/sys skipped")
+  let now = 1800000000000L
+  let root = bm_mktemp("clean")
+  let home = root + "/home"
+  let chrome_dir = home + "/.config/google-chrome/DeferredBrowserMetrics"
+  let chromium_dir = home + "/.config/chromium/DeferredBrowserMetrics"
+  let xdg_dir = root + "/xdg/google-chrome/DeferredBrowserMetrics"
+  let proc_dir = root + "/proc"
+  debug_assert(station_sys::mkdir_p(chrome_dir), "mkdir chrome")
+  debug_assert(station_sys::mkdir_p(chromium_dir), "mkdir chromium")
+  debug_assert(station_sys::mkdir_p(xdg_dir), "mkdir xdg")
+  debug_assert(station_sys::mkdir_p(proc_dir + "/123/fd"), "mkdir proc 123")
+  debug_assert(station_sys::mkdir_p(proc_dir + "/456/fd"), "mkdir proc 456")
+
+  let exact_1h = chrome_dir + "/BrowserMetrics-1h.pma"
+  let just_under = chrome_dir + "/BrowserMetrics-59m.pma"
+  let old_def_pma = chromium_dir + "/DeferredBrowserMetrics-old.pma"
+  let open_pma = chrome_dir + "/BrowserMetrics-open.pma"
+  let open_del_pma = chrome_dir + "/DeferredBrowserMetrics-opendel.pma"
+  let open_alias_pma = chrome_dir + "/BrowserMetrics-alias.pma"
+  let other_uid_open = chrome_dir + "/BrowserMetrics-otheruid.pma"
+  let other_file = chrome_dir + "/notes.txt"
+  let xdg_old = xdg_dir + "/BrowserMetrics-xdg.pma"
+  let sym_target = root + "/keep-target.pma"
+  let sym_pma = chrome_dir + "/BrowserMetrics-link.pma"
+
+  for f in [exact_1h, just_under, old_def_pma, open_pma, open_del_pma, open_alias_pma, other_uid_open, other_file, xdg_old, sym_target] {
+    bm_write(f, "pma")
+  }
+  let alias_raw = match station_sys::lstat_raw(open_alias_pma) { Some(r) => r; None => panic("missing open_alias_pma") }
+  let alias_st = match parse_posix_lstat(alias_raw) { Some(s) => s; None => panic("invalid lstat") }
+  let _ = station_sys::symlink(sym_target, sym_pma)
+  let _ = station_sys::symlink(open_pma, proc_dir + "/123/fd/3")
+  let _ = station_sys::symlink(other_uid_open, proc_dir + "/456/fd/3")
+
+  let sys = BrowserMetricsPorts::system()
+  let aged_err = fn(p : String) -> Result[String, Int] {
+    let raw = (sys.lstat_raw_err)(p)?
+    let parts = raw.split("|")
+    if parts.length() < 8 { return Ok(raw) }
+    if p == proc_dir + "/456" {
+      parts[7] = (station_sys::getuid() + 1).to_string()
+      return Ok(parts.join("|"))
+    }
+    if p == exact_1h {
+      parts[3] = (now - BROWSER_METRICS_IDLE_MS).to_string()
+      return Ok(parts.join("|"))
+    }
+    if p == just_under {
+      parts[3] = (now - BROWSER_METRICS_IDLE_MS + 1L).to_string()
+      return Ok(parts.join("|"))
+    }
+    if p.ends_with(".pma") || p == other_file {
+      parts[3] = (now - 2L * BROWSER_METRICS_IDLE_MS).to_string()
+      return Ok(parts.join("|"))
+    }
+    Ok(raw)
+  }
+  let ports = BrowserMetricsPorts::{
+    ..sys,
+    os_name: fn() -> String { "linux" },
+    env_get: fn(k : String) -> Option[String] { if k == "XDG_CONFIG_HOME" { Some(root + "/xdg") } else { None } },
+    proc_dir,
+    readlink: fn(p : String) -> Option[String] {
+      if p == proc_dir + "/123/fd/4" { return Some(open_del_pma + " (deleted)") }
+      // Hardlink alias outside DeferredBrowserMetrics with no .pma extension.
+      if p == proc_dir + "/123/fd/5" { return Some(root + "/outside/blob.dat") }
+      (sys.readlink)(p)
+    },
+    stat_raw_err: fn(p : String) -> Result[String, Int] {
+      if p == proc_dir + "/123/fd/5" {
+        return Ok("file|3|0|" + (now - 2L * BROWSER_METRICS_IDLE_MS).to_string() + "|" + alias_st.dev + "|" + alias_st.ino + "|384|" + alias_st.uid.to_string())
+      }
+      (sys.stat_raw_err)(p)
+    },
+    list_dir: fn(p : String) -> Option[Array[String]] {
+      if p == proc_dir + "/123/fd" { return Some(["3", "4", "5"]) }
+      (sys.list_dir)(p)
+    },
+    lstat_raw: fn(p : String) -> Option[String] { match aged_err(p) { Ok(v) => Some(v); Err(_) => None } },
+    lstat_raw_err: aged_err,
+  }
+
+  let deleted = clean_browser_metrics_with(host_runtime::CancelToken::new(), home, now, fn() -> Bool { true }, true, ports)
+  debug_assert(deleted == 3, "deleted 1h chrome + chromium + xdg .pma")
+  debug_assert(station_sys::lstat_raw(exact_1h).is_none(), "exactly 1h chrome removed")
+  debug_assert(station_sys::lstat_raw(old_def_pma).is_none(), "old chromium removed")
+  debug_assert(station_sys::lstat_raw(xdg_old).is_none(), "old xdg removed")
+  debug_assert(station_sys::lstat_raw(just_under).is_some(), "1h-1ms .pma preserved")
+  debug_assert(station_sys::lstat_raw(open_pma).is_some(), "open fd .pma preserved")
+  debug_assert(station_sys::lstat_raw(open_del_pma).is_some(), "open (deleted) fd .pma preserved")
+  debug_assert(station_sys::lstat_raw(open_alias_pma).is_some(), "non-.pma outside hardlink alias preserved")
+  debug_assert(station_sys::lstat_raw(other_uid_open).is_some(), "other-UID readable open fd preserved")
+  debug_assert(station_sys::lstat_raw(other_file).is_some(), "non-.pma preserved")
+  debug_assert(station_sys::lstat_raw(sym_pma).is_some() && station_sys::lstat_raw(sym_target).is_some(), "symlink preserved")
+  bm_cleanup(root)
+}
+
+test "browser metrics: fail-safe skips on personal (zero calls), EACCES lstat, unreadable own fd, non-linux, and symlinked dir" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  let root = bm_mktemp("guard")
+  let home = root + "/home"
+  let chrome_dir = home + "/.config/google-chrome/DeferredBrowserMetrics"
+  debug_assert(station_sys::mkdir_p(chrome_dir), "mkdir chrome")
+  debug_assert(station_sys::mkdir_p(root + "/proc/123/fd"), "mkdir proc 123")
+  let old_pma = chrome_dir + "/BrowserMetrics-old.pma"
+  bm_write(old_pma, "pma")
+
+  let sys = BrowserMetricsPorts::system()
+  let aged_err = fn(p : String) -> Result[String, Int] {
+    let raw = (sys.lstat_raw_err)(p)?
+    let parts = raw.split("|")
+    if parts.length() >= 8 && p == old_pma {
+      parts[3] = (now - 2L * BROWSER_METRICS_IDLE_MS).to_string()
+      return Ok(parts.join("|"))
+    }
+    Ok(raw)
+  }
+  let aged_lstat = fn(p : String) -> Option[String] { match aged_err(p) { Ok(v) => Some(v); Err(_) => None } }
+
+  let panic_ports = BrowserMetricsPorts::{
+    os_name: fn() -> String { panic("personal must not probe os_name") },
+    env_get: fn(_k : String) -> Option[String] { panic("personal must not read env") },
+    current_uid: fn() -> Int { panic("personal must not read uid") },
+    proc_dir: "/proc",
+    list_dir: fn(_p : String) -> Option[Array[String]] { panic("personal must not list dir") },
+    readlink: fn(_p : String) -> Option[String] { panic("personal must not readlink") },
+    lstat_raw: fn(_p : String) -> Option[String] { panic("personal must not lstat") },
+    lstat_raw_err: fn(_p : String) -> Result[String, Int] { panic("personal must not lstat_err") },
+    stat_raw_err: fn(_p : String) -> Result[String, Int] { panic("personal must not stat_err") },
+    realpath: fn(_p : String) -> Option[String] { panic("personal must not realpath") },
+    unlink: fn(_p : String) -> Bool { panic("personal must not unlink") },
+  }
+  debug_assert(clean_browser_metrics_with(host_runtime::CancelToken::new(), home, now, fn() -> Bool { false }, true, panic_ports) == 0, "personal zero calls")
+
+  // Non-ENOENT lstat failure on /proc/<pid> must fail closed (never treated as vanished).
+  let eacces_pid = BrowserMetricsPorts::{
+    ..sys,
+    os_name: fn() -> String { "linux" },
+    proc_dir: root + "/proc",
+    lstat_raw: aged_lstat,
+    lstat_raw_err: fn(p : String) -> Result[String, Int] {
+      if p == root + "/proc/123" { return Err(-13) }
+      aged_err(p)
+    },
+  }
+  debug_assert(clean_browser_metrics_with(host_runtime::CancelToken::new(), home, now, fn() -> Bool { true }, false, eacces_pid) == 0, "EACCES on /proc/<pid> fails closed")
+
+  let unreadable_own_fd = BrowserMetricsPorts::{
+    ..sys,
+    os_name: fn() -> String { "linux" },
+    proc_dir: root + "/proc",
+    list_dir: fn(p : String) -> Option[Array[String]] {
+      if p == root + "/proc/123/fd" { return None }
+      (sys.list_dir)(p)
+    },
+    lstat_raw: aged_lstat,
+    lstat_raw_err: aged_err,
+  }
+  debug_assert(clean_browser_metrics_with(host_runtime::CancelToken::new(), home, now, fn() -> Bool { true }, false, unreadable_own_fd) == 0, "unreadable own fd skips")
+
+  let no_proc = BrowserMetricsPorts::{ ..sys, os_name: fn() -> String { "linux" }, proc_dir: root + "/missing-proc", lstat_raw: aged_lstat, lstat_raw_err: aged_err }
+  debug_assert(clean_browser_metrics_with(host_runtime::CancelToken::new(), home, now, fn() -> Bool { true }, false, no_proc) == 0, "unreadable /proc skips")
+
+  let darwin = BrowserMetricsPorts::{ ..sys, os_name: fn() -> String { "darwin" }, lstat_raw: aged_lstat, lstat_raw_err: aged_err }
+  debug_assert(clean_browser_metrics_with(host_runtime::CancelToken::new(), home, now, fn() -> Bool { true }, false, darwin) == 0, "non-linux skips")
+
+  let sym_home = root + "/sym-home"
+  debug_assert(station_sys::mkdir_p(sym_home + "/.config/google-chrome"), "mkdir sym home")
+  let _ = station_sys::symlink(chrome_dir, sym_home + "/.config/google-chrome/DeferredBrowserMetrics")
+  let ok_proc = BrowserMetricsPorts::{ ..sys, os_name: fn() -> String { "linux" }, proc_dir: root + "/proc", lstat_raw: aged_lstat, lstat_raw_err: aged_err }
+  debug_assert(clean_browser_metrics_with(host_runtime::CancelToken::new(), sym_home, now, fn() -> Bool { true }, false, ok_proc) == 0, "symlinked dir skipped")
+
+  let other_uid_fd = BrowserMetricsPorts::{
+    ..unreadable_own_fd,
+    lstat_raw_err: fn(p : String) -> Result[String, Int] {
+      let raw = aged_err(p)?
+      let parts = raw.split("|")
+      if parts.length() >= 8 && p == root + "/proc/123" {
+        parts[7] = (station_sys::getuid() + 1).to_string()
+        return Ok(parts.join("|"))
+      }
+      Ok(raw)
+    },
+  }
+  debug_assert(clean_browser_metrics_with(host_runtime::CancelToken::new(), home, now, fn() -> Bool { true }, false, other_uid_fd) == 1, "other uid unreadable fd ignored")
+  bm_cleanup(root)
+}

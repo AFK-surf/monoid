@@ -50,7 +50,7 @@ test "usage daily requests isolate window, language, representation and pages" (
       Err(e) => panic(readops_core::read_error_message(e))
     }
   }
-  uve_must(db.exec("INSERT INTO usage_15m VALUES('', 0, 'home', 1, '', '', 'claude', '', 0, 1, 1, 1, 0, 0, 0, 0, 0, 0)").is_ok(), "one quarter")
+  uve_must(db.exec("INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output) VALUES('', 0, 'home', 1, '', '', 'claude', '', 0, 1, 1, 1, 0, 0, 0, 0, 0, 0)").is_ok(), "one quarter")
   let old = read(full)
   let classic = extra(full, "en")
   full.push(("daily", "index"))

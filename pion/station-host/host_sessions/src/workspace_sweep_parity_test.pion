@@ -424,7 +424,7 @@ test "measure_working production entry continues past failing workspace, warns o
   //    - running_in_mem snapshot is called ONCE (never per room)
   //    - s-missing fails without blocking s-ok
   //    - s-ext AND s-personal (`sessions/chat/s-personal/personal-project`) are filtered out by comma_session_room_of
-  //    - BOTH s-ok and s-mem receive StationNotice!
+  //    - BOTH s-ok and s-mem receive WorkspaceOver!
   let live_mem = [true]
   let snapshot_calls = [0]
   let per_key_calls = [0]
@@ -442,11 +442,11 @@ test "measure_working production entry continues past failing workspace, warns o
   let warned : Array[String] = []
   while true {
     match box.receive() {
-      Some(Request::StationNotice(k, text)) => {
+      Some(Request::WorkspaceOver(k, text)) => {
         debug_assert(text.contains("above its"), "notice text: " + text)
         warned.push(k)
       }
-      Some(_) => panic("unexpected non-StationNotice request")
+      Some(_) => panic("unexpected non-WorkspaceOver request")
       None => break
     }
   }
@@ -463,7 +463,7 @@ test "measure_working production entry continues past failing workspace, warns o
   let warned2 : Array[String] = []
   while true {
     match box.receive() {
-      Some(Request::StationNotice(k, _)) => warned2.push(k)
+      Some(Request::WorkspaceOver(k, _)) => warned2.push(k)
       Some(_) => panic("unexpected request")
       None => break
     }

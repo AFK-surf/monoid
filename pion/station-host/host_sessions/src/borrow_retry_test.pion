@@ -547,17 +547,17 @@ test "borrow retry: a rejected archive preserves the queued message and restart"
   })
 }
 
-test "borrow retry: explicit cancellation keeps the failed input held" (w : World) {
+test "borrow retry: explicit cancellation leaves the failed input for a person" (w : World) {
   bpr_run(w, "cancel-message", ["s1"], fn(s, engine, db, owner, told) {
     br_hold_message(w, engine, db, owner)
     let last = ma_row(db, "SELECT about_n FROM turns WHERE id='t-s1'")
     let seq = int_column(last, "about_n")
     debug_assert(seq > 0L)
     debug_assert(cancel_retry(w, db, owner, "s1", "{\"thread\":1,\"seq\":" + seq.to_string() + "}").is_ok())
-    debug_assert(borrow_retry_delay_ms(owner, 0L) == -1L && owner.failed_input.contains("s1"))
+    debug_assert(borrow_retry_delay_ms(owner, 0L) == -1L && rn_left(db, owner))
     br_ready(owner)
     debug_assert(deliver_pending(w, s, engine, db, owner).is_ok())
-    debug_assert(bpr_launched(told).length() == 0 && owner.failed_input.contains("s1"))
+    debug_assert(bpr_launched(told).length() == 0 && rn_left(db, owner))
   })
 }
 

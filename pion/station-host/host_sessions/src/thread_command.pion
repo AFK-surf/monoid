@@ -102,14 +102,16 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
       match owner { Some(o) => told_session_pending(o, key, left); None => () }
       true
     }
-    _ => false
+    Ok(None) => false
+    // (a `-stop` after it would let go of it too)
+    Err(_) => { match owner { Some(o) => { o.rooms.drop_thread_commands(key); look_failed(o) }; None => () }; false }
   }
 }
 
 // What the actor does with a command asked of it (`rooms.schedule_thread_command`): taken as delivered, then done
 // (`act`, letting go only what waited as it came) and what waits given (`deliver`). Not taken (done by an ask before,
 // or the store not written), nothing: delivering again would only ask it again at once, a loop with nothing changed;
-// one left waiting is asked again at the next wake.
+// one the store did not take is asked again as the inbox is looked at again for it (look_again.pion).
 fn thread_command_asked(s : Scope, db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, act : (Scope) -> Unit, deliver : (Scope) -> Unit, owner~ : Option[TurnOwner] = None) -> Unit {
   if take_thread_command(db, key, thread, n, at, owner=owner) {
     act(s)

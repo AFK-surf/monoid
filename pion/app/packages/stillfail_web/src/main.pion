@@ -39,6 +39,7 @@ fn share_files_of(files : CarriedFaces) -> Array[(Bytes, Int)] {
 fn install_web_assets() -> Unit {
   sf::register_icons(sf_assets_data::icon_data())
   sf::register_palettes(sf_assets_native::web_light_palette(), sf_assets_native::web_dark_palette())
+  sfbase::install_preview_assets()
   let store = sf_assets_web::WebAssetStore::new()
   store.on_redraw(fn() { hostapi::request_frame() })
   store.install()

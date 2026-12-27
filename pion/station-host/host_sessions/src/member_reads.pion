@@ -736,6 +736,7 @@ pub fn read_indexes(db : sql_db::Db, fresh_schema~ : Bool = false) -> Result[Uni
     match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
     match station_store::install_card_outcomes(db) { Err(e) => return Err(e.message); Ok(_) => () }
     match station_store::install_usage_chat_stats(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_usage_unattributed(db) { Err(e) => return Err(e.message); Ok(_) => () }
     match station_store::install_incremental_usage_totals(db) { Err(e) => return Err(e.message); Ok(_) => () }
     match station_store::install_usage_compactions(db) { Err(e) => return Err(e.message); Ok(_) => () }
     match station_store::install_remote_runs(db) { Err(e) => return Err(e.message); Ok(_) => () }

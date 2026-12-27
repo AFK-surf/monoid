@@ -58,17 +58,23 @@ struct UrSum {
   mut cache_read : Int64
   mut cache_write : Int64
   mut output : Int64
+  mut unattributed : Int64
 }
 
 fn ur_sum_new() -> UrSum {
-  UrSum::{ cost: 0.0, calls: 0L, unpriced: 0L, input: 0L, cache_read: 0L, cache_write: 0L, output: 0L }
+  UrSum::{ cost: 0.0, calls: 0L, unpriced: 0L, input: 0L, cache_read: 0L, cache_write: 0L, output: 0L, unattributed: 0L }
 }
 
 // (costs are added up in billionths of a dollar as `usage_nano` says, whole numbers, and said in dollars as the rollup
 // is made: what the view adds of them back in billionths is to the cent what the 60 days added call by call)
-fn ur_sum_add(dst : UrSum, cost : Option[Double], calls : Int64, input : Int64, cache_read : Int64, cache_write : Int64, output : Int64) -> Unit {
+fn ur_sum_add(dst : UrSum, cost : Option[Double], calls : Int64, input : Int64, cache_read : Int64, cache_write : Int64, output : Int64, unattributed~ : Int64 = 0L, unattributed_calls~ : Int64 = 0L) -> Unit {
   match cost {
-    Some(c) => dst.cost = dst.cost + usage_nano(c)
+    Some(c) => {
+      dst.cost = dst.cost + usage_nano(c)
+      if unattributed_calls > 0L {
+        dst.unpriced = dst.unpriced + unattributed_calls
+      }
+    }
     None => dst.unpriced = dst.unpriced + calls
   }
   dst.calls = dst.calls + calls
@@ -76,10 +82,11 @@ fn ur_sum_add(dst : UrSum, cost : Option[Double], calls : Int64, input : Int64, 
   dst.cache_read = dst.cache_read + cache_read
   dst.cache_write = dst.cache_write + cache_write
   dst.output = dst.output + output
+  dst.unattributed = dst.unattributed + unattributed
 }
 
 fn ur_sum_to_json(s : UrSum) -> base_codec::Json {
-  base_codec::json_arr([
+  let fs : Array[base_codec::Json] = [
     base_codec::json_num(s.cost / 1.0e9),
     base_codec::json_int64(s.calls),
     base_codec::json_int64(s.unpriced),
@@ -87,7 +94,11 @@ fn ur_sum_to_json(s : UrSum) -> base_codec::Json {
     base_codec::json_int64(s.cache_read),
     base_codec::json_int64(s.cache_write),
     base_codec::json_int64(s.output),
-  ])
+  ]
+  if s.unattributed > 0L {
+    fs.push(base_codec::json_int64(s.unattributed))
+  }
+  base_codec::json_arr(fs)
 }
 
 struct UrRowEntry {
@@ -400,6 +411,8 @@ pub fn build_usage_rollups(doc : base_codec::Json, offset_min : Int, windows : A
       let mut row_cache_read = 0L
       let mut row_cache_write = 0L
       let mut row_output = 0L
+      let mut row_unattr = 0L
+      let mut row_unattr_calls = 0L
       // Read fields in reverse so the first value wins even when it has the wrong type.
       match rows_list[i] {
         base_codec::Json::Obj(fields) => {
@@ -415,6 +428,8 @@ pub fn build_usage_rollups(doc : base_codec::Json, offset_min : Int, windows : A
               "cacheRead" => row_cache_read = ur_i64(v)
               "cacheWrite" => row_cache_write = ur_i64(v)
               "output" => row_output = ur_i64(v)
+              "unattributed" => row_unattr = ur_i64(v)
+              "unattributedCalls" => row_unattr_calls = ur_i64(v)
               _ => ()
             }
           }
@@ -441,7 +456,7 @@ pub fn build_usage_rollups(doc : base_codec::Json, offset_min : Int, windows : A
           s
         }
       }
-      ur_sum_add(dt, row_cost, row_calls, row_input, row_cache_read, row_cache_write, row_output)
+      ur_sum_add(dt, row_cost, row_calls, row_input, row_cache_read, row_cache_write, row_output, unattributed=row_unattr, unattributed_calls=row_unattr_calls)
     }
   }
 
@@ -477,6 +492,8 @@ pub fn build_usage_rollups(doc : base_codec::Json, offset_min : Int, windows : A
         let mut row_cache_read = 0L
         let mut row_cache_write = 0L
         let mut row_output = 0L
+        let mut row_unattr = 0L
+        let mut row_unattr_calls = 0L
         let mut raw_person : Option[String] = None
         let mut session = ""
         let mut profile = ""
@@ -494,6 +511,8 @@ pub fn build_usage_rollups(doc : base_codec::Json, offset_min : Int, windows : A
             "cacheRead" => row_cache_read = ur_i64(v)
             "cacheWrite" => row_cache_write = ur_i64(v)
             "output" => row_output = ur_i64(v)
+            "unattributed" => row_unattr = ur_i64(v)
+            "unattributedCalls" => row_unattr_calls = ur_i64(v)
             "person" => raw_person = ur_row_string(v)
             "session" => session = ur_row_string(v).unwrap_or("")
             "profile" => profile = ur_row_string(v).unwrap_or("")
@@ -543,7 +562,7 @@ pub fn build_usage_rollups(doc : base_codec::Json, offset_min : Int, windows : A
             e
           }
         }
-        ur_sum_add(r_entry.sum, row_cost, row_calls, row_input, row_cache_read, row_cache_write, row_output)
+        ur_sum_add(r_entry.sum, row_cost, row_calls, row_input, row_cache_read, row_cache_write, row_output, unattributed=row_unattr, unattributed_calls=row_unattr_calls)
 
         let known_opt = match thread_id {
           Some(tid) => threads_map.get(tid)
@@ -588,7 +607,7 @@ pub fn build_usage_rollups(doc : base_codec::Json, offset_min : Int, windows : A
                 d_acc
               }
             }
-            ur_sum_add(cday.sum, row_cost, row_calls, row_input, row_cache_read, row_cache_write, row_output)
+            ur_sum_add(cday.sum, row_cost, row_calls, row_input, row_cache_read, row_cache_write, row_output, unattributed=row_unattr, unattributed_calls=row_unattr_calls)
             let wkey = raw_person.unwrap_or("\u{0}") + "\u{1}" + resolved_owner.unwrap_or("") + "\u{1}" + (if managed { "1" } else { "0" })
             match cday.who.get(wkey) {
               Some(we) => we.weight = we.weight + weight
@@ -618,7 +637,7 @@ pub fn build_usage_rollups(doc : base_codec::Json, offset_min : Int, windows : A
                 created
               }
             }
-            ur_sum_add(cd.sum, row_cost, row_calls, row_input, row_cache_read, row_cache_write, row_output)
+            ur_sum_add(cd.sum, row_cost, row_calls, row_input, row_cache_read, row_cache_write, row_output, unattributed=row_unattr, unattributed_calls=row_unattr_calls)
             match raw_model {
               Some(m) if m != "" => match cd.models.get(m) {
                 Some(prev) => cd.models.set(m, prev + weight)
@@ -647,7 +666,7 @@ pub fn build_usage_rollups(doc : base_codec::Json, offset_min : Int, windows : A
                 s
               }
             }
-            ur_sum_add(dd, row_cost, row_calls, row_input, row_cache_read, row_cache_write, row_output)
+            ur_sum_add(dd, row_cost, row_calls, row_input, row_cache_read, row_cache_write, row_output, unattributed=row_unattr, unattributed_calls=row_unattr_calls)
           }
         }
       }
@@ -984,23 +1003,29 @@ fn ur_window_json(
   let rows_arr : Array[base_codec::Json] = []
   for i in 0..<row_order.length() {
     match row_map.get(row_order[i]) {
-      Some(re) if in_w(re.day) => rows_arr.push(base_codec::json_arr([
-        base_codec::json_str(re.day),
-        match re.person { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },
-        base_codec::json_int(if re.managed { 1 } else { 0 }),
-        match re.owner { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },
-        base_codec::json_str(re.profile),
-        match re.model { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },
-        match re.billing { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },
-        base_codec::json_int(if re.priced { 1 } else { 0 }),
-        base_codec::json_num(re.sum.cost / 1.0e9),
-        base_codec::json_int64(re.sum.calls),
-        base_codec::json_int64(re.sum.unpriced),
-        base_codec::json_int64(re.sum.input),
-        base_codec::json_int64(re.sum.cache_read),
-        base_codec::json_int64(re.sum.cache_write),
-        base_codec::json_int64(re.sum.output),
-      ]))
+      Some(re) if in_w(re.day) => {
+        let rf : Array[base_codec::Json] = [
+          base_codec::json_str(re.day),
+          match re.person { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },
+          base_codec::json_int(if re.managed { 1 } else { 0 }),
+          match re.owner { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },
+          base_codec::json_str(re.profile),
+          match re.model { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },
+          match re.billing { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },
+          base_codec::json_int(if re.priced { 1 } else { 0 }),
+          base_codec::json_num(re.sum.cost / 1.0e9),
+          base_codec::json_int64(re.sum.calls),
+          base_codec::json_int64(re.sum.unpriced),
+          base_codec::json_int64(re.sum.input),
+          base_codec::json_int64(re.sum.cache_read),
+          base_codec::json_int64(re.sum.cache_write),
+          base_codec::json_int64(re.sum.output),
+        ]
+        if re.sum.unattributed > 0L {
+          rf.push(base_codec::json_int64(re.sum.unattributed))
+        }
+        rows_arr.push(base_codec::json_arr(rf))
+      }
       _ => ()
     }
   }

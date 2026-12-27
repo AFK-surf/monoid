@@ -1,0 +1,269 @@
+// Unit tests for `<data>/backups/pre-*-cutover` 14-day TTL and cold linked worktree reclaim.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn cwt_mktemp(name : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-cw-" + name + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  real(dir).unwrap_or(dir)
+}
+
+fn cwt_cleanup(dir : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn cwt_write(path : String, body : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, body.to_bytes(), 384), "write " + path)
+}
+
+fn cwt_git(w : World, repo : String, args : Array[String]) -> String {
+  let argv = ["env", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", repo]
+  for a in args { argv.push(a) }
+  match command(w, host_runtime::CancelToken::new(), argv, 15000) {
+    Ok(out) => out
+    Err(e) => panic("git failed (" + args.join(" ") + "): " + e)
+  }
+}
+
+fn cwt_seed_db(data : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("db open: " + e.message)
+  }
+  let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, cwd TEXT, running INTEGER NOT NULL DEFAULT 0, archived_at INTEGER, last_active_at INTEGER NOT NULL)", [])
+  let _ = db.run("CREATE TABLE jobs (id TEXT PRIMARY KEY, cwd TEXT NOT NULL, port INTEGER, state TEXT NOT NULL)", [])
+  db
+}
+
+fn cwt_allow_lease(_db : sql_db::Db, _k : String, _at : Int64, work : () -> Result[Unit, String]) -> Result[Bool, String] {
+  work()?
+  Ok(true)
+}
+
+test "cutover backups: removes >=14d pre-*-cutover, keeps fresh nested/other, parses Windows 6-field lstat" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  debug_assert(parse_lstat_any("dir|0|0|1000|42|99").is_some(), "Windows 6-field lstat parses")
+  let data = cwt_mktemp("cutover")
+  let old_dir = data + "/backups/pre-pion-cutover"
+  let nested_fresh = data + "/backups/pre-next-cutover"
+  let other_dir = data + "/backups/manual-backup"
+  debug_assert(station_sys::mkdir_p(old_dir), "mkdir old")
+  debug_assert(station_sys::mkdir_p(nested_fresh + "/sub"), "mkdir fresh")
+  debug_assert(station_sys::mkdir_p(other_dir), "mkdir other")
+  cwt_write(old_dir + "/db.bak", "old")
+  cwt_write(nested_fresh + "/sub/new.bak", "new")
+  cwt_write(other_dir + "/keep.bak", "keep")
+
+  let sys = ColdWorktreePorts::system()
+  let ports = ColdWorktreePorts::{
+    ..sys,
+    lstat_raw: fn(p : String) -> Option[String] {
+      let raw = (sys.lstat_raw)(p)?
+      let parts = raw.split("|")
+      if parts.length() < 6 { return Some(raw) }
+      if p == nested_fresh + "/sub/new.bak" {
+        parts[3] = (now - 5L * station_jobs::DAY_MS).to_string()
+        return Some(parts.join("|"))
+      }
+      if p.starts_with(data + "/backups/") {
+        parts[3] = (now - 14L * station_jobs::DAY_MS).to_string()
+        return Some(parts.join("|"))
+      }
+      Some(raw)
+    },
+  }
+  let n = clean_expired_cutover_backups(w, host_runtime::CancelToken::new(), data, now, ports=ports)
+  debug_assert(n == 1, "only old pre-pion-cutover removed")
+  debug_assert(station_sys::lstat_raw(old_dir).is_none(), "old cutover removed")
+  debug_assert(station_sys::lstat_raw(nested_fresh).is_some(), "nested fresh child preserved")
+  debug_assert(station_sys::lstat_raw(other_dir).is_some(), "unrelated backup preserved")
+  cwt_cleanup(data)
+}
+
+test "cold worktrees: path boundary and strict git cherry parsing" {
+  debug_assert(path_mentioned_in_text("node /data/sessions/chat/room1/run.js", "/data/sessions/chat/room1"), "slash boundary matches")
+  debug_assert(path_mentioned_in_text("--cwd=/data/sessions/chat/room1", "/data/sessions/chat/room1"), "eq and end boundary matches")
+  debug_assert(!path_mentioned_in_text("node /data/sessions/chat/room10/run.js", "/data/sessions/chat/room1"), "room10 does not match room1")
+  debug_assert(!path_mentioned_in_text("ls /data/sessions/chat/room1-bak", "/data/sessions/chat/room1"), "room1-bak does not match room1")
+  debug_assert(git_cherry_all_applied("- 0123456789abcdef0123456789abcdef01234567\n"), "valid - sha accepted")
+  debug_assert(!git_cherry_all_applied("- not-a-sha\n"), "malformed - line rejected")
+  debug_assert(!git_cherry_all_applied("- 0123456789abcdef0123456789abcdef01234567\n+ fedcba9876543210fedcba9876543210fedcba98\n"), "mixed + rejected")
+}
+
+test "cold worktrees: enforces ignored files, merge cherry, depth<=2, fd/EACCES, lease, handover_out, targeted HEAD race, cursor, and no prune" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  let data = cwt_mktemp("wts")
+  let remote = data + "/remote.git"
+  let repo = data + "/repos/org/app"
+  let proc_dir = data + "/proc"
+  debug_assert(station_sys::mkdir_p(remote), "mkdir remote")
+  debug_assert(station_sys::mkdir_p(repo), "mkdir repo")
+  debug_assert(station_sys::mkdir_p(proc_dir + "/555/fd"), "mkdir proc 555")
+  debug_assert(station_sys::mkdir_p(proc_dir + "/556/fd"), "mkdir proc 556")
+  let _ = cwt_git(w, remote, ["init", "--bare"])
+  let _ = cwt_git(w, repo, ["init", "-b", "main"])
+  cwt_write(repo + "/.gitignore", ".env\n")
+  cwt_write(repo + "/f.txt", "v1\n")
+  let _ = cwt_git(w, repo, ["add", ".gitignore", "f.txt"])
+  let _ = cwt_git(w, repo, ["commit", "-m", "init"])
+  let _ = cwt_git(w, repo, ["remote", "add", "origin", remote])
+  let _ = cwt_git(w, repo, ["push", "-u", "origin", "main"])
+
+  let mk_wt = fn(room : String, rel : String, branch : String) -> String {
+    let wt = data + "/sessions/chat/" + room + "/workspace/" + rel
+    debug_assert(station_sys::mkdir_p(dirname_posix(wt)), "mkdir parent " + wt)
+    let _ = cwt_git(w, repo, ["worktree", "add", "-q", "-b", branch, wt, "main"])
+    wt
+  }
+  let wt_d2 = mk_wt("room1", "grp/app", "feat-d2")
+  let wt_d3 = mk_wt("room-d3", "a/b/app", "feat-d3")
+  let wt_ignored = mk_wt("room-ign", "app", "feat-ign")
+  cwt_write(wt_ignored + "/.env", "SECRET=1\n")
+  let wt_fd = mk_wt("room-fd", "app", "feat-fd")
+  let wt_job = mk_wt("room-job", "app", "feat-job")
+  let wt_arch = mk_wt("room-arch", "app", "feat-arch")
+  let wt_nolease = mk_wt("room-nolease", "app", "feat-nolease")
+  let wt_race = mk_wt("room-race", "app", "feat-race")
+  let wt_cur = mk_wt("room-cur", "app", "feat-cur")
+  let wt_merge = mk_wt("room-merge", "app", "feat-merge")
+  cwt_write(wt_merge + "/side.txt", "s\n")
+  let _ = cwt_git(w, wt_merge, ["add", "side.txt"])
+  let _ = cwt_git(w, wt_merge, ["commit", "-m", "side"])
+  let _ = cwt_git(w, wt_merge, ["checkout", "-q", "--detach", "main"])
+  let _ = cwt_git(w, wt_merge, ["merge", "-q", "--no-ff", "-m", "m", "feat-merge"])
+  let wt_room10 = mk_wt("room10", "app", "feat-room10")
+
+  let wt_offline = data + "/offline-wt"
+  let _ = cwt_git(w, repo, ["worktree", "add", "-q", "-b", "feat-off", wt_offline, "main"])
+  cwt_cleanup(wt_offline)
+
+  let db = cwt_seed_db(data)
+  let old_ts = now - 20L * station_jobs::DAY_MS
+  let insert_sess = fn(k : String, ws : String, archived : Bool, last_at : Int64) -> Unit {
+    let arch_val = if archived { base_codec::json_int64(last_at) } else { base_codec::json_null() }
+    let _ = db.run(
+      "INSERT INTO sessions (key, workspace, running, archived_at, last_active_at) VALUES (?, ?, 0, ?, ?)",
+      [base_codec::json_str(k), base_codec::json_str(ws), arch_val, base_codec::json_int64(last_at)],
+    )
+  }
+  for pair in [
+    ("s1", "room1", false), ("z_cur", "room-cur", false), ("sd3", "room-d3", false), ("sign", "room-ign", false),
+    ("sfd", "room-fd", false), ("sjob", "room-job", false), ("sarch", "room-arch", true),
+    ("snl", "room-nolease", false), ("smerge", "room-merge", false), ("s10", "room10", false), ("srace", "room-race", false),
+  ] {
+    insert_sess(pair.0, data + "/sessions/chat/" + pair.1 + "/workspace", pair.2, old_ts)
+  }
+  let _ = db.run("INSERT INTO jobs (id, cwd, port, state) VALUES ('j1', ?, NULL, 'running')", [base_codec::json_str(wt_job)])
+
+  let sys = ColdWorktreePorts::system()
+  let aged_lstat = fn(p : String) -> Option[String] {
+    let raw = (sys.lstat_raw)(p)?
+    let parts = raw.split("|")
+    if parts.length() >= 8 && p.starts_with(data + "/sessions/") {
+      parts[3] = old_ts.to_string()
+      return Some(parts.join("|"))
+    }
+    Some(raw)
+  }
+  let ports = ColdWorktreePorts::{
+    ..sys,
+    os_name: fn() -> String { "linux" },
+    self_pid: fn() -> Int { 99999 },
+    proc_dir,
+    readlink: fn(p : String) -> Option[String] {
+      if p == proc_dir + "/555/cwd" { return Some(data) }
+      if p == proc_dir + "/556/fd/3" { return Some(wt_fd + "/f.txt") }
+      (sys.readlink)(p)
+    },
+    list_dir: fn(p : String) -> Option[Array[String]] {
+      if p == proc_dir + "/556/fd" { return Some(["3"]) }
+      (sys.list_dir)(p)
+    },
+    read_bytes_capped: fn(p : String, limit : Int64) -> Result[Bytes, station_sys::StrictReadErr] {
+      if p == proc_dir + "/555/cmdline" { return Ok(("sh\x00-c\x00ls " + data + "/sessions/chat/room10/workspace\x00").to_bytes()) }
+      (sys.read_bytes_capped)(p, limit)
+    },
+    lstat_raw: aged_lstat,
+    lstat_raw_err: fn(p : String) -> Result[String, Int] {
+      let raw = (sys.lstat_raw_err)(p)?
+      let parts = raw.split("|")
+      if parts.length() >= 8 && p.starts_with(data + "/sessions/") {
+        parts[3] = old_ts.to_string()
+        return Ok(parts.join("|"))
+      }
+      Ok(raw)
+    },
+  }
+
+  // 1) Non-ENOENT lstat_raw_err on /proc/<pid> fails closed before touching wt_d2.
+  let eacces_proc = ColdWorktreePorts::{
+    ..ports,
+    lstat_raw_err: fn(p : String) -> Result[String, Int] {
+      if p == proc_dir + "/555" { return Err(-13) }
+      (ports.lstat_raw_err)(p)
+    },
+  }
+  let (rm_ea, done_ea, _) = reclaim_cold_worktrees_now(w, host_runtime::CancelToken::new(), db, data, now, cwt_allow_lease, ports=eacces_proc)
+  debug_assert(rm_ea.length() == 0 && !done_ea && station_sys::lstat_raw(wt_d2).is_some(), "EACCES on /proc/<pid> fails closed")
+
+  // 2) Outbound handover `deciding` blocks reclaim.
+  let ho_dir = data + "/replica/handover/out"
+  debug_assert(station_sys::mkdir_p(ho_dir), "mkdir ho_out")
+  cwt_write(ho_dir + "/h1.json", "{\"step\":\"deciding\"}")
+  let (rm_ho, done_ho, _) = reclaim_cold_worktrees_now(w, host_runtime::CancelToken::new(), db, data, now, cwt_allow_lease, ports=ports)
+  debug_assert(rm_ho.length() == 0 && !done_ho && station_sys::lstat_raw(wt_d2).is_some(), "handover_out deciding blocks reclaim")
+  cwt_cleanup(ho_dir)
+
+  // 3a) Deadline hit after skipping busy "s10" preserves next_cursor="s10" with completed=false.
+  let dl_expired = [false]
+  let dl_ports = ColdWorktreePorts::{
+    ..ports,
+    mono_now: fn() -> Int64 { if dl_expired[0] { 20000L } else { 0L } },
+    lstat_raw: fn(p : String) -> Option[String] {
+      if p == data + "/sessions/chat/room-d3/workspace" { dl_expired[0] = true }
+      (ports.lstat_raw)(p)
+    },
+  }
+  let (rm_dl, done_dl, next_dl) = reclaim_cold_worktrees_now(w, host_runtime::CancelToken::new(), db, data, now, cwt_allow_lease, ports=dl_ports, start_cursor="s1")
+  debug_assert(dl_expired[0] && rm_dl.length() == 0 && !done_dl && next_dl == "s10", "deadline stop preserves next_cursor=s10, got=" + next_dl)
+
+  // 3b) Cursor strictly after "srace" skips s1..srace and reclaims only z_cur/wt_cur, wrapping cursor to "".
+  let (rm_cur, done_cur, next_cur) = reclaim_cold_worktrees_now(w, host_runtime::CancelToken::new(), db, data, now, cwt_allow_lease, ports=ports, start_cursor="srace")
+  debug_assert(done_cur && next_cur == "", "cursor pass completed and wrapped")
+  debug_assert(rm_cur.length() == 1 && rm_cur[0] == wt_cur, "cursor skipped s1..srace and reclaimed z_cur, got=" + rm_cur.join(","))
+  debug_assert(station_sys::lstat_raw(wt_d2).is_some() && station_sys::lstat_raw(wt_race).is_some(), "s1 and srace skipped by cursor")
+
+  // 4) Full pass with race hook bound strictly to wt_race (asserted fired!).
+  let raced = [false]
+  let lease = fn(d : sql_db::Db, k : String, at : Int64, work : () -> Result[Unit, String]) -> Result[Bool, String] {
+    if k == "snl" { return Ok(false) }
+    cwt_allow_lease(d, k, at, work)
+  }
+  let race_hook = fn(wt_path : String) -> Unit {
+    if wt_path == wt_race && !raced[0] {
+      raced[0] = true
+      cwt_write(wt_race + "/f.txt", "changed\n")
+      let _ = cwt_git(w, wt_race, ["add", "f.txt"])
+      let _ = cwt_git(w, wt_race, ["commit", "-m", "race-commit"])
+    }
+  }
+  let (removed, completed, final_cur) = reclaim_cold_worktrees_now(w, host_runtime::CancelToken::new(), db, data, now, lease, ports=ports, before_recheck=Some(race_hook))
+  debug_assert(completed && final_cur == "", "full pass completed")
+  debug_assert(raced[0], "race hook actually fired for wt_race")
+  debug_assert(removed.length() == 1 && removed[0] == wt_d2, "only depth-2 clean pushed wt_d2 removed, got=" + removed.join(","))
+  debug_assert(station_sys::lstat_raw(wt_d2).is_none(), "wt_d2 removed")
+  for keep in [wt_d3, wt_ignored, wt_fd, wt_job, wt_arch, wt_nolease, wt_race, wt_merge, wt_room10] {
+    debug_assert(station_sys::lstat_raw(keep).is_some(), "preserved: " + keep)
+  }
+  let wts_list = cwt_git(w, repo, ["worktree", "list"])
+  debug_assert(wts_list.contains("offline-wt"), "unrelated offline worktree registration not pruned")
+  db.close()
+  cwt_cleanup(data)
+}

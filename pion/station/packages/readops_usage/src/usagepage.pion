@@ -1181,23 +1181,26 @@ fn usage_answer_parts(
   let rows : Array[base_codec::Json] = []
   for i in 0..<visible.length() {
     let g = visible[i]
-    rows.push(
-      base_codec::json_obj([
-        ("day", base_codec::json_str(g.day)),
-        ("session", g.session),
-        ("thread", g.thread),
-        ("person", g.person),
-        ("profile", g.profile),
-        ("runtime", g.runtime),
-        ("model", g.model),
-        ("calls", base_codec::json_num(g.calls)),
-        ("input", base_codec::json_num(g.input)),
-        ("cacheRead", base_codec::json_num(g.cache_read)),
-        ("cacheWrite", base_codec::json_num(g.cache_write + g.cache_write_long)),
-        ("output", base_codec::json_num(g.output)),
-        ("cost", readops_local::cost_cached(state, price_cache, g)),
-      ]),
-    )
+    let fs : Array[(String, base_codec::Json)] = [
+      ("day", base_codec::json_str(g.day)),
+      ("session", g.session),
+      ("thread", g.thread),
+      ("person", g.person),
+      ("profile", g.profile),
+      ("runtime", g.runtime),
+      ("model", g.model),
+      ("calls", base_codec::json_num(g.calls)),
+      ("input", base_codec::json_num(g.input)),
+      ("cacheRead", base_codec::json_num(g.cache_read)),
+      ("cacheWrite", base_codec::json_num(g.cache_write + g.cache_write_long)),
+      ("output", base_codec::json_num(g.output)),
+      ("cost", readops_local::cost_cached(state, price_cache, g)),
+    ]
+    if g.unattributed > 0.0 || g.unattributed_calls > 0.0 {
+      fs.push(("unattributed", base_codec::json_num(g.unattributed)))
+      fs.push(("unattributedCalls", base_codec::json_num(g.unattributed_calls)))
+    }
+    rows.push(base_codec::json_obj(fs))
   }
   let word = fn(k : String) -> String {
     match readops_core::json_val(words, k) {
@@ -1729,24 +1732,27 @@ pub fn outflow_usage(
   let people_map : Map[String, base_codec::Json] = Map::new()
   for i in 0..<visible.length() {
     let g = visible[i]
-    rows.push(
-      base_codec::json_obj([
-        ("day", base_codec::json_str(g.day)),
-        ("thread", g.thread),
-        ("session", g.session),
-        ("person", g.person),
-        ("account", g.profile),
-        ("runtime", g.runtime),
-        ("model", g.model),
-        ("fast", base_codec::json_bool(g.fast)),
-        ("calls", base_codec::json_num(g.calls)),
-        ("input", base_codec::json_num(g.input)),
-        ("cacheRead", base_codec::json_num(g.cache_read)),
-        ("cacheWrite", base_codec::json_num(g.cache_write + g.cache_write_long)),
-        ("output", base_codec::json_num(g.output)),
-        ("cost", readops_local::cost_cached(state, price_cache, g)),
-      ]),
-    )
+    let fs : Array[(String, base_codec::Json)] = [
+      ("day", base_codec::json_str(g.day)),
+      ("thread", g.thread),
+      ("session", g.session),
+      ("person", g.person),
+      ("account", g.profile),
+      ("runtime", g.runtime),
+      ("model", g.model),
+      ("fast", base_codec::json_bool(g.fast)),
+      ("calls", base_codec::json_num(g.calls)),
+      ("input", base_codec::json_num(g.input)),
+      ("cacheRead", base_codec::json_num(g.cache_read)),
+      ("cacheWrite", base_codec::json_num(g.cache_write + g.cache_write_long)),
+      ("output", base_codec::json_num(g.output)),
+      ("cost", readops_local::cost_cached(state, price_cache, g)),
+    ]
+    if g.unattributed > 0.0 || g.unattributed_calls > 0.0 {
+      fs.push(("unattributed", base_codec::json_num(g.unattributed)))
+      fs.push(("unattributedCalls", base_codec::json_num(g.unattributed_calls)))
+    }
+    rows.push(base_codec::json_obj(fs))
     match g.person {
       base_codec::Json::Str(p) => {
         if !people_map.contains(p) {
@@ -1861,6 +1867,12 @@ pub fn outflow_usage_json(
     sql_db::write_json_num(sb, g.output)
     sb.write_string(",\"cost\":")
     sql_db::write_json_val(sb, readops_local::cost_cached(state, price_cache, g))
+    if g.unattributed > 0.0 || g.unattributed_calls > 0.0 {
+      sb.write_string(",\"unattributed\":")
+      sql_db::write_json_num(sb, g.unattributed)
+      sb.write_string(",\"unattributedCalls\":")
+      sql_db::write_json_num(sb, g.unattributed_calls)
+    }
     sb.write_byte(125 as Byte)
   }
   sb.write_string("],\"people\":{")

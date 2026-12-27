@@ -422,7 +422,10 @@ fn handle_connect_inbound_in_db(
   let home_ws_str = home_ws.unwrap_or("")
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-  if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~) }
+  if ev.kind == "slack-edit" {
+    let _ = edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~)?
+    return Ok(false)
+  }
   if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
   // (what a bot of this station posted is its agent's, kept and given to its thread as it was posted: the platform's
   // copy of it, seen through another connect, is no message of its own, hub.ts `ownBotConnectIds`)
@@ -1467,6 +1470,33 @@ fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPos
 }
 
 fn connect_post_answer(job : ConnectPostJob, body : base_codec::Json, committed_opt : Option[ConnectPostCommitted]) -> Unit {
+  match job.runtime_settle {
+    Some((rkey, rturn)) => {
+      if prop(body, "isError") is Bool(true) {
+        let msg = tool_error_text(body)
+        if job.box.send(Request::RuntimeConnectSettled(rkey, rturn, Err(msg))) { wake() }
+        return
+      }
+      match committed_opt {
+        Some(c) => {
+          let rows = [comma_session_row(job.session)]
+          if c.tid > 0L { rows.push(comma_thread_row(sql_db::int64_to_json(c.tid))) }
+          rows_to_actor(Some(job.box), rows)
+          let res : Result[(Int64, Int64), String] = if c.state_recorded {
+            Ok((c.tid, c.n))
+          } else {
+            Err(if c.text != "" { c.text } else { "state was not recorded" })
+          }
+          if job.box.send(Request::RuntimeConnectSettled(rkey, rturn, res)) { wake() }
+        }
+        None => {
+          if job.box.send(Request::RuntimeConnectSettled(rkey, rturn, Err("connect post failed"))) { wake() }
+        }
+      }
+      return
+    }
+    None => ()
+  }
   let result = match job.signin {
     Some((id,success)) => {
       if prop(body,"isError") is Bool(true) {
@@ -1726,6 +1756,7 @@ fn try_post_connect_async(
     is_progress: kind == "",
     args_str: base_codec::json_stringify(args),
     signin,
+    runtime_settle: None,
     rid: rid,
     done: done,
   }

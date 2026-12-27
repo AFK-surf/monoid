@@ -200,13 +200,12 @@ test "parity(pending-handed-bounded): 40 vs 4000 backlog vm_steps invariance and
   // limit=0 returns empty immediately.
   let lim0 = match station_store::pending_handed_db(mdb, "s1", limit=0) { Ok(xs) => xs; Err(e) => panic(e.message) }
   debug_assert(lim0.length() == 0, "limit=0 returns empty")
-  // Production drop_pending (session_actions.pion) captures at most 1000 HandedTokens and marks only those delivered.
+  // Production drop_pending (session_actions.pion) captures the HandedTokens and marks only those delivered.
   debug_assert(drop_pending(mdb, "s1", 100L) is Ok(true), "drop_pending returns true when real pending exists")
   debug_assert(mdb.exec("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(2,99,'s1',NULL)").is_ok(), "seed orphan")
   debug_assert(drop_pending(mdb, "s1", 101L) is Ok(false), "drop_pending returns false for orphan-only delivery")
 
-  // Bounded 1000-token consumption: 1006 pending deliveries -> first drop_pending marks 1000 and leaves 6;
-  // second drop_pending marks the remaining 6 and leaves 0.
+  // All of it at once, however many: the rest would begin a turn by itself. By a stop here, and on another station's word.
   debug_assert(
     mdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let _ = t.exec(
@@ -221,18 +220,16 @@ test "parity(pending-handed-bounded): 40 vs 4000 backlog vm_steps invariance and
     }).is_ok(),
     "seed 1006 pending for s_big",
   )
-  debug_assert(drop_pending(mdb, "s_big", 200L) is Ok(true), "first bounded drop_pending returns true")
-  let rem1 = match mdb.first("SELECT COUNT(*) AS n FROM deliveries WHERE session='s_big' AND delivered_at IS NULL", []) {
-    Ok(Some(r)) => int_column(r, "n")
-    _ => -1L
+  for there in [false, true] {
+    debug_assert(mdb.run("UPDATE deliveries SET delivered_at=NULL WHERE session='s_big'", []).is_ok(), "1006 pending for s_big")
+    let drop = fn() -> Result[Bool, sql_db::SqlError] { if there { mdb.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { Ok(drop_pending_in_tx(t, "s_big", 200L)?.0) }) } else { drop_pending(mdb, "s_big", 200L) } }
+    debug_assert(drop() is Ok(true), "drop_pending of 1006 returns true")
+    let rem = match mdb.first("SELECT COUNT(*) AS n FROM deliveries WHERE session='s_big' AND delivered_at IS NULL", []) {
+      Ok(Some(r)) => int_column(r, "n")
+      _ => -1L
+    }
+    debug_assert(rem == 0L && drop() is Ok(false), "1006 pending -> none left, got " + rem.to_string())
   }
-  debug_assert(rem1 == 6L, "1006 pending -> bounded drop_pending(1000) must leave exactly 6, got " + rem1.to_string())
-  debug_assert(drop_pending(mdb, "s_big", 201L) is Ok(true), "second drop_pending clears remaining 6")
-  let rem2 = match mdb.first("SELECT COUNT(*) AS n FROM deliveries WHERE session='s_big' AND delivered_at IS NULL", []) {
-    Ok(Some(r)) => int_column(r, "n")
-    _ => -1L
-  }
-  debug_assert(rem2 == 0L, "remaining 6 cleared on second drop_pending")
 
   // >2^53 64-bit sequence precision: real message n=9007199254740993 + adjacent orphan n=9007199254740992.
   // Production drop_pending must mark 9007199254740993 delivered=1 and leave orphan 9007199254740992 delivered=0.

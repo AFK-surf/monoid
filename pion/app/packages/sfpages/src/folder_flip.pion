@@ -1,5 +1,6 @@
 import "collections"
 import "motion"
+import "sf"
 import "sfbase"
 import "signals"
 import "ui"
@@ -474,6 +475,17 @@ fn flip_visible(key : String) -> Bool {
 /// Whether row `name` of the list waits on an act (its own way in the list held back: flip_line_node draws it).
 pub fn flip_planned(key : String) -> Bool {
   collections::ordered_map_contains_mapkey(fl().want, key)
+}
+
+///|
+/// The chat line under the mouse, by its current key even if the list reused its node.
+pub fn pointed_chat_line() -> Option[String] {
+  let it = collections::ordered_map_iter_lazy(fl().lines)
+  while true {
+    guard (it.next)() is Some((key, (line, _))) else { break }
+    if key.starts_with("r/") && line.alive() && sf::hovered_in_node(line) { return Some(key) }
+  }
+  None
 }
 
 ///|

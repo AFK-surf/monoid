@@ -148,7 +148,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   match start_nudge_with(Some(w), Some(s), e, db, owner, key, srow, turn, words, run, owner.wall_ms(w)) {
     Err(err) => {
       cancel_model_switch(owner,key,turn=run.turn)
-      let _ = finish(w,e,db,key,turn,Some(err),comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,s_opt=Some(s),opener=owner.opener,owner=Some(owner))
+      let _ = finish(w,e,db,key,turn,Some(err),comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,s_opt=Some(s),opener=owner.opener,owner=Some(owner),owe=true)
       let _ = owner.nudging.remove(key)
       false
     }

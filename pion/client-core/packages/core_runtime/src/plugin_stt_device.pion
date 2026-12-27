@@ -62,11 +62,6 @@ struct SttDeviceRun {
 /// Sessions running on this device at once.
 let stt_device_most : Int = 2
 
-/// Hands the core its device runner (startup.pion).
-fn wire_stt_device(core : sync::ClientCore, sh : shell::Shell) -> Unit {
-  core.set_stt_device_host(stt_device_host_of(sh))
-}
-
 /// The device runner on shell `sh`.
 fn stt_device_host_of(sh : shell::Shell) -> sync::SttDeviceHost {
   stt_device_host_with(sh, stt_secret_store_secure())

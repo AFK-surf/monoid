@@ -76,9 +76,9 @@ test "wire contract: every operation's id, point and top-level request and answe
     (0x0804, "chat", "chat", "conn,frame,binary,nowMs,config,wsConns", "", ""),
     (0x0805, "chat", "chat", "timer,nowMs,config,wsConns", "", ""),
     (0x0806, "chat", "chat", "name,args,locale,nowMs,config,wsConns", "", ""),
-    (0x0901, "runtime", "provider.runtime", "sessionId,cwd,model,nowMs,config,hostApi,capabilities", "resumeId,mcpServers,transport", ""),
+    (0x0901, "runtime", "provider.runtime", "sessionId,cwd,model,nowMs,config,hostApi,capabilities", "resumeId,mcpServers,mcpStdioServers,transport,probe", ""),
     (0x0902, "runtime", "provider.runtime", "sessionId,turnId,input,nowMs,config", "", ""),
-    (0x0903, "runtime", "provider.runtime", "sessionId,turnId,input,nowMs,config", "", ""),
+    (0x0903, "runtime", "provider.runtime", "sessionId,turnId,input,nowMs,config", "inputId", ""),
     (0x0904, "runtime", "provider.runtime", "sessionId,turnId,nowMs,config", "reason", ""),
     (0x0905, "runtime", "provider.runtime", "sessionId,turnId,nowMs,config", "reason", ""),
     (0x0906, "runtime", "provider.runtime", "sessionId,nowMs,config", "reason", ""),
@@ -99,6 +99,29 @@ test "wire contract: every operation's id, point and top-level request and answe
     ck(wc_join(w.data) == data, "op " + op.to_string() + " answer: " + wc_join(w.data))
     ck(op_wire(op) is Some(_), "found by id")
   }
+  ck(!steer_result_accepted(Json::Null), "null steer rejected")
+  ck(!steer_result_accepted(obj([])), "empty steer obj rejected")
+  ck(steer_result_accepted(obj([("accepted", Json::Bool(true)), ("status", js("accepted"))])), "explicit accepted")
+  ck(steer_result_accepted(obj([("accepted", Json::Bool(true))])), "accepted true without status")
+  ck(steer_result_accepted(obj([("accepted", Json::Bool(true)), ("status", js("queued"))])), "accepted true queued")
+  ck(steer_result_accepted(obj([("status", js("accepted"))])), "status accepted")
+  ck(steer_result_accepted(obj([("status", js("queued"))])), "status queued")
+  ck(!steer_result_accepted(obj([("status", js("failed"))])), "status failed rejected")
+  ck(!steer_result_accepted(obj([("accepted", Json::Bool(true)), ("status", js("failed"))])), "accepted true failed status rejected")
+  ck(!steer_result_accepted(obj([("accepted", Json::Bool(false))])), "accepted false rejected")
+  ck(!steer_result_accepted(obj([("accepted", Json::Bool(false)), ("status", js("accepted"))])), "accepted false overrides status")
+  ck(!steer_result_accepted(obj([("status", js("rejected"))])), "status rejected")
+  ck(!steer_result_accepted(obj([("status", js("rejected_busy"))])), "status rejected_busy")
+  ck(!steer_result_accepted(obj([("status", js("rejected_unsupported"))])), "status rejected_*")
+  ck(!steer_result_accepted(obj([("status", js("busy"))])), "status busy")
+  ck(!steer_result_accepted(obj([("status", js("deferred"))])), "status deferred")
+  ck(!steer_result_accepted(obj([("accepted", Json::Bool(true))]), expected_input_id="t1:1"), "missing inputId rejected")
+  ck(!steer_result_accepted(obj([("accepted", Json::Bool(true)), ("inputId", js("t1:2"))]), expected_input_id="t1:1"), "wrong inputId rejected")
+  ck(steer_result_accepted(obj([("accepted", Json::Bool(true)), ("inputId", js("t1:1"))]), expected_input_id="t1:1"), "matching inputId accepted")
+  ck(!steer_result_accepted(obj([("accepted", Json::Bool(true)), ("inputId", js("t1:1")), ("turnId", js("t0"))]), expected_input_id="t1:1", expected_turn_id="t1"), "conflicting turnId rejected")
+  ck(!steer_result_accepted(obj([("accepted", Json::Bool(true)), ("inputId", js("t1:1")), ("turnId", Json::Int(1L))]), expected_input_id="t1:1", expected_turn_id="t1"), "non-string turnId rejected")
+  ck(steer_result_accepted(obj([("accepted", Json::Bool(true)), ("inputId", js("t1:1")), ("turnId", js("t1"))]), expected_input_id="t1:1", expected_turn_id="t1"), "matching turnId accepted")
+  ck(steer_result_accepted(obj([("accepted", Json::Bool(true)), ("inputId", js("t1:1"))]), expected_input_id="t1:1", expected_turn_id="t1"), "omitted turnId accepted")
   ck(
     OP_ASYNC_COMPLETE == 0x00FF && OP_SCHED_FILTER == 0x0101 && OP_SCHED_SCORE == 0x0102 && OP_SCHED_DECIDE == 0x0103 && OP_UI_INIT == 0x0201 &&
     OP_UI_EVENT == 0x0202 &&

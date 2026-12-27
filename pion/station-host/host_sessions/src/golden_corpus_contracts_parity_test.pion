@@ -192,6 +192,7 @@ test "parity(golden-corpus): agy-open-meta _meta.antigravity.systemPrompt.append
       read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Closed) },
       consumed: fn(_ : Int64) -> Unit {},
       pid: 0,
+      has_pending: fn() -> Bool { false },
     }
     let proc = AcpProcess::new(fake_io, spec_full, in_init, AgyState::unwatched())
     proc.session = "s-agy-open-01"

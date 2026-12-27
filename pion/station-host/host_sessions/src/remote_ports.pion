@@ -372,8 +372,8 @@ fn Remoting::close_room(self : Remoting, room : String, dirs : base_codec::Json,
 }
 
 // A notice to an agent is kept apart from the conversation its people read.
-fn Remoting::notify(self : Remoting, session : String, text : String) -> Unit {
-  match self.notices.push(self.db,session,text,remote_now()) {
+fn Remoting::notify(self : Remoting, session : String, text : String, kept~ : Bool = true) -> Unit {
+  match self.notices.push(self.db,session,text,remote_now(),kept~) {
     Ok(pushed) => if pushed { self.notified = true }
     Err(e) => match self.w { Some(ww) => io_eprintln(ww,"could not queue station notice: "+e.message); None => () }
   }

@@ -125,3 +125,161 @@ test "runtime_http_sse_demo: open, stream, multiline, blob passthrough, non-2xx,
     _ => ck(false, "expected pending on ndjson tab")
   }
 }
+
+test "runtime_http_sse_demo: fatal error, stale turn.ended, reopen per turn, and honest probe" {
+  reset_state()
+  // 1. Invalid endpoint rejected (non-https including http://)
+  ck(call(proto::OP_RUNTIME_OPEN, "{\"sessionId\":\"s1\",\"cwd\":\"/w\",\"model\":\"m1\",\"nowMs\":1,\"config\":{\"endpoint\":\"ftp://bad.example.com\"}}") is proto::InvokeResult::Err("bad_config", _), "invalid endpoint rejected")
+  ck(call(proto::OP_RUNTIME_OPEN, "{\"sessionId\":\"s1\",\"cwd\":\"/w\",\"model\":\"m1\",\"nowMs\":1,\"config\":{\"endpoint\":\"http://insecure.example.com/v1\"}}") is proto::InvokeResult::Err("bad_config", _), "http:// endpoint rejected")
+  ck(call(proto::OP_RUNTIME_OPEN, "{\"sessionId\":\"s1\",\"cwd\":\"/w\",\"model\":\"m1\",\"probe\":true,\"nowMs\":1,\"config\":{\"endpoint\":\"https://runtime.example.com/v1/stream\",\"probeEndpoint\":\"http://insecure.example.com/models\"}}") is proto::InvokeResult::Err("bad_config", _), "http:// probeEndpoint rejected")
+  // 2. Probe without probeEndpoint emits verified=false with zero HTTP effects and parses CSV models
+  match call(proto::OP_RUNTIME_OPEN, "{\"sessionId\":\"s1\",\"cwd\":\"/w\",\"model\":\"m1\",\"probe\":true,\"nowMs\":1,\"config\":{\"endpoint\":\"https://runtime.example.com/v1/stream\",\"models\":\"m1, m2\"}}") {
+    proto::InvokeResult::Pending(es, "") => {
+      ck(es.length() == 1, "no HTTP effect when probeEndpoint unset")
+      match es[0] {
+        proto::Effect::RuntimeEmit(_, ev) => {
+          ck(proto::jbool(ev, "verified") == Some(false), "unverified probe")
+          ck(proto::jarr(ev, "models").length() == 2, "CSV models parsed")
+        }
+        _ => ck(false, "expected session.ready")
+      }
+    }
+    _ => ck(false, "expected pending")
+  }
+  // 3. Probe with probeEndpoint issues GET and sets verified=true on 200
+  match call(proto::OP_RUNTIME_OPEN, "{\"sessionId\":\"s1\",\"cwd\":\"/w\",\"model\":\"m1\",\"probe\":true,\"nowMs\":1,\"config\":{\"endpoint\":\"https://runtime.example.com/v1/stream\",\"probeEndpoint\":\"https://runtime.example.com/v1/models\"}}") {
+    proto::InvokeResult::Pending(es, st) => {
+      ck(st == "runtime:probe_open", "probe_open continuation")
+      match es[0] {
+        proto::Effect::HttpRequest(1L, "GET", "https://runtime.example.com/v1/models", _, _, _, _) => ()
+        _ => ck(false, "expected GET probeEndpoint")
+      }
+    }
+    _ => ck(false, "expected pending")
+  }
+  let ok_probe = proto::json_text(proto::async_request_json("runtime:probe_open", [proto::AsyncResult::HttpResponse(1L, 200, [], "{\"models\":[{\"id\":\"remote-a\"}]}")], 2L))
+  match call(proto::OP_ASYNC_COMPLETE, ok_probe) {
+    proto::InvokeResult::Pending(es, "") =>
+    match es[0] {
+      proto::Effect::RuntimeEmit(_, ev) =>
+      ck(proto::jbool(ev, "verified") == Some(true) && proto::jarr(ev, "models").length() == 1, "verified probe with remote models")
+      _ => ck(false, "expected session.ready")
+    }
+    _ => ck(false, "expected pending")
+  }
+  // 4. Fatal error -> clean EOF emits turn.ended(error) without reopen
+  let _ = call(proto::OP_RUNTIME_OPEN, "{\"sessionId\":\"s1\",\"cwd\":\"/w\",\"model\":\"m1\",\"nowMs\":1,\"config\":{\"endpoint\":\"https://runtime.example.com/v1/stream\",\"reopenOnEof\":\"https://runtime.example.com/v1/reopen\"}}")
+  let _ = call(proto::OP_RUNTIME_TURN_START, "{\"sessionId\":\"s1\",\"turnId\":\"t-err\",\"input\":\"x\",\"nowMs\":2,\"config\":{}}")
+  let _ = call(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json("runtime:open_stream:t-err", [proto::AsyncResult::RuntimeHttpStreamOpened(1L, 10L, 200, [])], 3L)))
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "error\t{\"code\":\"rate_limit\",\"message\":\"slow down\"}") {
+    proto::InvokeResult::Pending(es, "") =>
+    match es[0] {
+      proto::Effect::RuntimeEmit(_, ev) => ck(proto::jbool(ev, "fatal") == Some(true), "default fatal=true")
+      _ => ck(false, "expected error emit")
+    }
+    _ => ck(false, "expected pending")
+  }
+  match call(proto::OP_RUNTIME_STREAM_EOF, "{\"sessionId\":\"s1\",\"stream\":10,\"nowMs\":4,\"config\":{\"reopenOnEof\":\"https://runtime.example.com/v1/reopen\"}}") {
+    proto::InvokeResult::Pending(es, "") => {
+      ck(es.length() == 1, "no reopen after fatal error")
+      match es[0] {
+        proto::Effect::RuntimeEmit(_, ev) => ck(proto::jstr(ev, "type") == Some("turn.ended") && proto::jstr(ev, "stopReason") == Some("error"), "fatal error -> EOF = error")
+        _ => ck(false, "expected turn.ended(error)")
+      }
+    }
+    _ => ck(false, "expected pending")
+  }
+  // 5. Stale turnId ignored across text/usage/error/turn.ended; non-fatal error keeps end_turn; turn 2 resets reopen_endpoint
+  let _ = call(proto::OP_RUNTIME_TURN_START, "{\"sessionId\":\"s1\",\"turnId\":\"t-1\",\"input\":\"a\",\"nowMs\":5,\"config\":{}}")
+  let _ = call(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json("runtime:open_stream:t-1", [proto::AsyncResult::RuntimeHttpStreamOpened(1L, 11L, 200, [])], 6L)))
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "turn.ended\t{\"turnId\":\"t-stale\",\"stopReason\":\"end_turn\"}") {
+    proto::InvokeResult::Done(_) => ()
+    _ => ck(false, "stale turn.ended ignored")
+  }
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "text.delta\t{\"turnId\":\"t-stale\",\"text\":\"ghost\"}") {
+    proto::InvokeResult::Done(_) => ()
+    _ => ck(false, "stale text.delta ignored")
+  }
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "usage\t{\"turnId\":\"t-stale\",\"totalTokens\":999}") {
+    proto::InvokeResult::Done(_) => ()
+    _ => ck(false, "stale usage ignored")
+  }
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "error\t{\"turnId\":\"t-stale\",\"code\":\"stale\",\"message\":\"old\"}") {
+    proto::InvokeResult::Done(_) => ()
+    _ => ck(false, "stale error ignored")
+  }
+  ck(!STATE.saw_fatal_error && !STATE.saw_turn_event, "stale frames mutate no state")
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "text.delta\t{\"text\":\"ok\"}")
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "error\t{\"code\":\"warn\",\"message\":\"minor\",\"fatal\":false}")
+  match call(proto::OP_RUNTIME_STREAM_EOF, "{\"sessionId\":\"s1\",\"stream\":11,\"nowMs\":7,\"config\":{\"reopenOnEof\":\"https://runtime.example.com/v1/reopen\"}}") {
+    proto::InvokeResult::Pending(es, st) => {
+      ck(st == "runtime:open_stream:t-1", "turn 1 reopens on clean EOF")
+      ck(es[0] is proto::Effect::RuntimeHttpStreamOpen(_, _, _, _, _, _, _), "reopen effect")
+    }
+    _ => ck(false, "expected reopen on turn 1")
+  }
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "turn.ended\t{\"turnId\":\"t-1\",\"stopReason\":\"end_turn\"}")
+  let _ = call(proto::OP_RUNTIME_TURN_START, "{\"sessionId\":\"s1\",\"turnId\":\"t-2\",\"input\":\"b\",\"nowMs\":8,\"config\":{}}")
+  let _ = call(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json("runtime:open_stream:t-2", [proto::AsyncResult::RuntimeHttpStreamOpened(1L, 12L, 200, [])], 9L)))
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "text.delta\t{\"text\":\"ok2\"}")
+  match call(proto::OP_RUNTIME_STREAM_EOF, "{\"sessionId\":\"s1\",\"stream\":12,\"nowMs\":10,\"config\":{\"reopenOnEof\":\"https://runtime.example.com/v1/reopen\"}}") {
+    proto::InvokeResult::Pending(_, st) => ck(st == "runtime:open_stream:t-2", "turn 2 also reopens on clean EOF")
+    _ => ck(false, "expected reopen on turn 2")
+  }
+  // 6. Missing turnId / stopReason on turn.ended and truncated error / turn.ended frames force fatal_error.
+  let _ = call(proto::OP_RUNTIME_TURN_START, "{\"sessionId\":\"s1\",\"turnId\":\"t-3\",\"input\":\"c\",\"nowMs\":11,\"config\":{}}")
+  let _ = call(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json("runtime:open_stream:t-3", [proto::AsyncResult::RuntimeHttpStreamOpened(1L, 13L, 200, [])], 12L)))
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "turn.ended\t{\"turnId\":\"t-3\"}")
+  ck(STATE.saw_fatal_error && !STATE.turn_ended, "missing stopReason sets fatal_error without ending turn")
+  let _ = call(proto::OP_RUNTIME_TURN_START, "{\"sessionId\":\"s1\",\"turnId\":\"t-4\",\"input\":\"d\",\"nowMs\":13,\"config\":{}}")
+  let _ = call(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json("runtime:open_stream:t-4", [proto::AsyncResult::RuntimeHttpStreamOpened(1L, 14L, 200, [])], 14L)))
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "turn.ended\t{\"stopReason\":\"end_turn\"}")
+  ck(STATE.saw_fatal_error && !STATE.turn_ended, "missing turnId sets fatal_error without ending turn")
+  let _ = call(proto::OP_RUNTIME_TURN_START, "{\"sessionId\":\"s1\",\"turnId\":\"t-5\",\"input\":\"e\",\"nowMs\":15,\"config\":{}}")
+  let _ = call(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json("runtime:open_stream:t-5", [proto::AsyncResult::RuntimeHttpStreamOpened(1L, 15L, 200, [])], 16L)))
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "text.delta\t{\"text\":\"partial\"}")
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "error\t{\"code\":\"rate")
+  ck(STATE.saw_fatal_error, "truncated error frame sets fatal_error")
+  match call(proto::OP_RUNTIME_STREAM_EOF, "{\"sessionId\":\"s1\",\"stream\":15,\"nowMs\":17,\"config\":{}}") {
+    proto::InvokeResult::Pending(es, "") =>
+    match es[0] {
+      proto::Effect::RuntimeEmit(_, ev) => ck(proto::jstr(ev, "stopReason") == Some("error"), "EOF after truncated error ends as error")
+      _ => ck(false, "expected turn.ended(error)")
+    }
+    _ => ck(false, "expected pending")
+  }
+  let _ = call(proto::OP_RUNTIME_TURN_START, "{\"sessionId\":\"s1\",\"turnId\":\"t-6\",\"input\":\"f\",\"nowMs\":18,\"config\":{}}")
+  let _ = call(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json("runtime:open_stream:t-6", [proto::AsyncResult::RuntimeHttpStreamOpened(1L, 16L, 200, [])], 19L)))
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "turn.ended\t{\"turnId\":\"t-6\",\"stopReason\":\"end")
+  ck(STATE.saw_fatal_error && !STATE.turn_ended, "truncated turn.ended frame sets fatal_error")
+  match call(proto::OP_RUNTIME_STREAM_EOF, "{\"sessionId\":\"s1\",\"stream\":16,\"nowMs\":20,\"config\":{}}") {
+    proto::InvokeResult::Pending(es, "") =>
+    match es[0] {
+      proto::Effect::RuntimeEmit(_, ev) => ck(proto::jstr(ev, "stopReason") == Some("error"), "EOF after truncated turn.ended ends as error")
+      _ => ck(false, "expected turn.ended(error)")
+    }
+    _ => ck(false, "expected pending")
+  }
+  // Spaced malformed JSON, truncated text_delta/tool_call, and dataless `error\t` must all poison EOF.
+  let bad_cases = [
+    ("t-7", 17L, "\t{\"type\" : \"error\", \"code\":\"FAIL\",\"message\":\"dead\",\"fatal\":tru"),
+    ("t-8", 18L, "text.delta\t{\"text\":\"cut"),
+    ("t-9", 19L, "tool.start\t{\"callId\":\"c1\",\"name\":\"sh"),
+    ("t-10", 20L, "error\t"),
+  ]
+  for bc in bad_cases {
+    let _ = call(proto::OP_RUNTIME_TURN_START, "{\"sessionId\":\"s1\",\"turnId\":\"" + bc.0 + "\",\"input\":\"x\",\"nowMs\":21,\"config\":{}}")
+    let _ = call(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json("runtime:open_stream:" + bc.0, [proto::AsyncResult::RuntimeHttpStreamOpened(1L, bc.1, 200, [])], 22L)))
+    let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "text.delta\t{\"text\":\"pre\"}")
+    let _ = call(proto::OP_RUNTIME_CHUNK_RAW, bc.2)
+    ck(STATE.saw_fatal_error, bc.0 + " sets fatal_error")
+    match call(proto::OP_RUNTIME_STREAM_EOF, "{\"sessionId\":\"s1\",\"stream\":" + bc.1.to_string() + ",\"nowMs\":23,\"config\":{}}") {
+      proto::InvokeResult::Pending(es, "") =>
+      match es[0] {
+        proto::Effect::RuntimeEmit(_, ev) => ck(proto::jstr(ev, "stopReason") == Some("error"), bc.0 + " EOF ends as error")
+        _ => ck(false, bc.0 + " expected turn.ended(error)")
+      }
+      _ => ck(false, bc.0 + " expected pending")
+    }
+  }
+}

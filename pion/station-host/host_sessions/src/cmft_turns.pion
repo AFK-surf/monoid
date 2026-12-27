@@ -224,7 +224,7 @@ fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connec
   let mut after_at = 0L
   let mut after_rowid = 0L
   if !window_untrusted {
-    let (base_at, base_rowid) = match db.first("SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ?1 AND delivered_at IS NOT NULL AND delivered_at < ?2 ORDER BY delivered_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key), sql_db::int64_to_json(started)]) {
+    let (base_at, base_rowid) = match db.first("SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ?1 AND delivered_at > 0 AND delivered_at < ?2 ORDER BY delivered_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key), sql_db::int64_to_json(started)]) {
       Ok(Some(r)) => (row_int(r, "delivered_at"), row_int(r, "rid"))
       _ => (0L, 0L)
     }
@@ -357,7 +357,7 @@ fn cmft_delivery_is_inbound(db : sql_db::Db, key : String, item : InputMark) -> 
 /// has unreadable `metadata_json`, or if SQLite cannot be read.
 fn cmft_has_other_turn_source_id(db : sql_db::Db, key : String, t : CmftTurn, frame_id : String, target_id : String) -> Bool {
   let k = base_codec::json_str(key)
-  let join = "SELECT ci.id AS cid, ci.metadata_json, d.delivered_at, d.rowid AS rid FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session WHERE d.session = ?1 AND d.delivered_at IS NOT NULL"
+  let join = "SELECT ci.id AS cid, ci.metadata_json, d.delivered_at, d.rowid AS rid FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session WHERE d.session = ?1 AND d.delivered_at > 0"
   let mut at = t.after_at
   let mut rid = t.after_rowid
   while true {
@@ -437,7 +437,7 @@ fn cmft_turn_ended_at(db : sql_db::Db, owner : TurnOwner, key : String, turn_id 
   let t = match owner.cmft.turns.get(key) { Some(t) => t; None => return }
   let _ = owner.cmft.turns.remove(key)
   owner.cmft.keep_carry(key)
-  match db.first("SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ?1 AND delivered_at IS NOT NULL ORDER BY delivered_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+  match db.first("SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ?1 AND delivered_at > 0 ORDER BY delivered_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => owner.cmft.last_delivered.set(key, (row_int(r, "delivered_at"), row_int(r, "rid")))
     _ => ()
   }

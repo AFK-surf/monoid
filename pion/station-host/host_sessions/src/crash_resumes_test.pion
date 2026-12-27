@@ -144,6 +144,26 @@ test "crash resumes: a person's stop, an archive and a hand-over let go of one t
   })
 }
 
+test "crash resumes: what is said while one waits goes with it, or by itself at once where that one does not go on" (w : World) {
+  crs_run(w, "said-since", 2, fn(s, r) {
+    r.adopt(s)
+    // (the second's turn was in no thread: it is left for a person)
+    r.owner.failover.unbound_resumes.set("c-2", ("t-2", 0L))
+    for i in 1..<3 {
+      jno_must_run(r.db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,2,'message','2.1','person','lin@example.com','and this, please',2000)", [base_codec::json_int(i)])
+      jno_must_run(r.db, "INSERT INTO deliveries(thread,n,session) VALUES(?1,2,?2)", [base_codec::json_int(i), base_codec::json_str("c-" + i.to_string())])
+    }
+    r.owner.inbox_changed = true
+    crs_must(deliver_pending(w, s, r.engine, r.db, r.owner).is_ok() && r.owner.active.length() == 0 && !r.owner.inbox_changed, "looked at, and waits with it")
+    let _ = r.tick(w, s)
+    crs_must(r.owner.active.keys() == ["c-1"] && r.owner.inbox_changed, "one goes on, the other is to be looked at anew")
+    crs_must(deliver_pending(w, s, r.engine, r.db, r.owner).is_ok() && r.owner.active.contains("c-2"), "begins a turn of its own")
+    let given = bpr_launched(r.told)
+    crs_must(given.length() == 2, "each once: " + given.length().to_string())
+    for g in given { crs_must(g.contains("and this, please"), "given: " + g) }
+  })
+}
+
 test "crash resumes: a station that stops leaves those not begun to the next" (w : World) {
   crs_run(w, "stops", 6, fn(s, r) {
     r.adopt(s)

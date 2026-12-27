@@ -22,6 +22,7 @@ fn bs_io(given : Array[String], answer : (String) -> Array[String]) -> AgentIo {
     },
     consumed: fn(_ : Int64) -> Unit { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
 }
 

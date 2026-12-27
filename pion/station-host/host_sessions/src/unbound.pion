@@ -3,10 +3,13 @@
 // the turns cut off go on and what waited is given. This machine's own chats (LOCAL_WORKSPACE) go on throughout.
 import "base_codec"
 import "host_connects"
+import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "sql_db"
 import "station_jobs"
 import "station_store"
+import "station_sys"
 
 // Whether the station is in the workspace of `session`'s chat now. One it has no row of (another station's task) is
 // where the station is at all.
@@ -21,6 +24,19 @@ fn session_in_a_workspace(w : World, db : sql_db::Db, data : String, session : S
 // Whether the station is out of `ws` now. Its workspaces not read say nothing.
 fn out_of_workspace(w : World, data : String, ws : Option[String]) -> Bool {
   disk_json(w, data + "/mesh/cloud.json") is Ok(cloud) && !full_member(cloud, ws)
+}
+
+// Whether a chat of `ws` may begin a turn here, as a look at the inbox asks. Where the station's workspaces could not be
+// read that says nothing of it, and the inbox is looked at again (look_again.pion).
+fn may_begin_in(owner : TurnOwner, ws : Option[String]) -> Bool {
+  if ws == Some(host_mesh::LOCAL_WORKSPACE) { return true }
+  match host_native::cloud_snapshot(owner.data) {
+    Ok(said) => if base_codec::json_parse(said.raw) is Ok(cloud) { return full_member(cloud, ws) }
+    Err(station_sys::StrictReadErr::NotFound) => return false
+    Err(_) => ()
+  }
+  look_failed(owner)
+  false
 }
 
 // `launch_auto_resume_turn`'s turn kept until the station is in its workspace: true where it is not now. One of a chat

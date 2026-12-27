@@ -254,10 +254,10 @@ fn flush_stop_waiters(schedule : JobSchedule, j : station_jobs::JobRecord, persi
   }
 }
 
-fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::JobRecord, jobs~ : Option[station_jobs::JobManager] = None) -> Option[String] {
+fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::JobRecord, jobs~ : Option[station_jobs::JobManager] = None, also~ : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] = None) -> Option[String] {
   let saved = saved_job(j)
   let was_running = job_store_state(db, j.id) == "running"
-  let err = match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token),process_started_at=j.start_time_ms,queued=saved.queued,started_at=Some(saved.started_at)) {
+  let err = match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token),process_started_at=j.start_time_ms,queued=saved.queued,started_at=Some(saved.started_at),also~) {
     Ok(true) => None
     Ok(false) => Some("job row missing in store")
     Err(e) => Some(e.message)
@@ -413,7 +413,12 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
       None => false
     }
     if !already_in_db {
-      match persist_job_state(db, schedule, j, jobs=Some(jobs)) { Some(e) => io_eprintln(w, e); None => () }
+      // (how it ended, told its agent next, in the same write)
+      let words = jobs.telling
+      match persist_job_state(db, schedule, j, jobs=Some(jobs), also=if words == "" { None } else { Some(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { notices.ahead_in_tx(t, j.session, words, "", host_shim::wall_ms()) }) }) {
+        Some(e) => { notices.ahead = None; io_eprintln(w, e) }
+        None => ()
+      }
     }
   }
   jobs.fence = fence
@@ -813,6 +818,7 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
     station_store::add_job_notice_in_tx(t,id,now,text)?
     let remote = text_column(row,"session_key").starts_with("remote:")
     let run = if remote { "" } else { job_runs::job_run_open_in_tx(t,id,"notify",now,text)? }
+    match notices { Some(n) if !remote => n.ahead_in_tx(t,text_column(row,"session_key"),job_says(db,jobs,job_id,said),run,now)?; _ => () }
     Ok((remote,run))
   })
   match result {
@@ -820,7 +826,7 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
       match notices { Some(n) => n.waking = run; None => () }
       if jobs.get(job_id).is_some() { jobs.notify_tell(job_id,said,now) } else {
         match station_store::get_job(db, job_id) {
-          Ok(Some(r)) => (jobs.on_notify)(r.session_key, "Job \"" + r.name + "\" (" + job_id + ") says: " + said)
+          Ok(Some(r)) => (jobs.on_notify)(r.session_key, job_says(db, jobs, job_id, said))
           _ => ()
         }
       }
@@ -829,8 +835,19 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
       if remote || run != "" { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
       reply(200,"{\"ok\":true}")
     }
-    Err(e) => reply(409,e.message)
+    Err(e) => {
+      match notices { Some(n) => n.ahead = None; None => () }
+      reply(409,e.message)
+    }
   }
+}
+
+// `said` as job `job_id` says it to its agent.
+fn job_says(db : sql_db::Db, jobs : station_jobs::JobManager, job_id : String, said : String) -> String {
+  (match jobs.get(job_id) {
+    Some(j) => station_jobs::job_named(j)
+    None => "Job \"" + (match station_store::get_job(db, job_id) { Ok(Some(r)) => r.name; _ => "" }) + "\" (" + job_id + ")"
+  }) + " says: " + said
 }
 
 // Persists a station-generated notice (e.g. kernel OOM kill) for a remote task on the sessions single writer,

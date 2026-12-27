@@ -86,7 +86,7 @@ fn name_untitled_after(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
   }
   match start_title_with(Some(w), Some(s), e, db, owner, key, srow, id, to, thread_id, trigger_ts, owner.wall_ms(w)) {
     Err(err) => {
-      let _ = finish(w, e, db, key, id, Some(err), comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s), opener=owner.opener, owner=Some(owner))
+      let _ = finish(w, e, db, key, id, Some(err), comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s), opener=owner.opener, owner=Some(owner), owe=true)
       false
     }
     Ok(_) => true

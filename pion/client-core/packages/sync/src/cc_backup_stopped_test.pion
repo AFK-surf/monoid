@@ -6,6 +6,7 @@ import "base_codec"
 import "effect"
 import "sqlite_shell"
 import "store"
+import "wire"
 
 fn bst_copies(line : String, at : Int64) -> base_codec::Json {
   let backup : Array[(String, base_codec::Json)] = [("s3", base_codec::json_arr([]))]
@@ -93,4 +94,105 @@ test "backup stopped: an admin is told, a member never" {
     core.stop()
     sh.dispose()
   }
+}
+
+fn bst_count_stopped_sql(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains("s3StoppedAt") { n += 1 }
+  }
+  n
+}
+
+test "backup stopped: clean overview caches by db id and overview gen across reconnects, invalidates on write, clear, drop, and read-only" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("bst-cache")
+  let core = bst_core(rt, sh, "bst-cache")
+  bst_looking(core)
+  bst_told(core, "level", 0L)
+  ch_must(nr_shown(core) == "", "clean overview shows nothing")
+
+  // 1) 20 consecutive reconnect checks execute overview_backup_stopped_at SQL only once.
+  let from_clean = sh.ran.length()
+  for _ in 0..<20 {
+    core.notice_backup_stopped(ch_st("st1"))
+  }
+  let sql_clean = bst_count_stopped_sql(sh, from_clean)
+  ch_must(sql_clean == 1, "expected 1 SQL for 20 clean calls, got " + sql_clean.to_string())
+
+  // 2) Overview write to another station via StationEvents keeps st1 cached.
+  let other_text = base_codec::json_stringify(base_codec::json_obj([("name", base_codec::json_str("Other")), ("copies", bst_copies("level", 0L))]))
+  core.attach_station_transport(ch_st("st2"), ChStation::new().transport(), workspace=CH_WS)
+  let ev2 = match core.extra_events.get(ch_st("st2")) {
+    Some(e) => e
+    None => panic("missing extra_events for st2")
+  }
+  let _ = sto_ok(ev2.apply_sse_batch([wire::Event::{ name: "overview", data: other_text, id: None }]))
+  let from_other = sh.ran.length()
+  core.notice_backup_stopped(ch_st("st1"))
+  ch_must(bst_count_stopped_sql(sh, from_other) == 0, "st1 cache stays warm")
+
+  // 2b) Non-reading overview write to st1 itself invalidates st1's clean cache.
+  nr_told(core, [("overview", base_codec::json_stringify(base_codec::json_obj([("name", base_codec::json_str("Maple 2")), ("copies", bst_copies("level", 0L))])))])
+  bst_framed(core)
+  let from_self = sh.ran.length()
+  core.notice_backup_stopped(ch_st("st1"))
+  ch_must(bst_count_stopped_sql(sh, from_self) == 1, "st1 overview write invalidates st1 cache")
+
+  // 3) Clear paths invalidate the cache so the next check queries SQLite again.
+  core.clear_all_held()
+  let from_cleared = sh.ran.length()
+  core.notice_backup_stopped(ch_st("st1"))
+  ch_must(bst_count_stopped_sql(sh, from_cleared) == 1, "clear_all_held clears backup_stopped_clean")
+
+  core.notices_drop_workspace(CH_WS)
+  let from_drop = sh.ran.length()
+  core.notice_backup_stopped(ch_st("st1"))
+  ch_must(bst_count_stopped_sql(sh, from_drop) == 1, "notices_drop_workspace clears backup_stopped_clean")
+
+  core.notices_clear_account()
+  let from_acc = sh.ran.length()
+  core.notice_backup_stopped(ch_st("st1"))
+  ch_must(bst_count_stopped_sql(sh, from_acc) == 1, "notices_clear_account clears backup_stopped_clean")
+
+  // 4) Unverified handle (not trusted) never hits or populates cross-call cache.
+  core.clear_all_held()
+  core.db.verified_tables.remove("station_fit")
+  let from_ro = sh.ran.length()
+  core.notice_backup_stopped(ch_st("st1"))
+  core.notice_backup_stopped(ch_st("st1"))
+  ch_must(bst_count_stopped_sql(sh, from_ro) == 2, "untrusted handle must query every time")
+  core.db.verified_tables.set("station_fit", true)
+
+  // Re-warm cache before testing patch invalidation.
+  let from_rewarm = sh.ran.length()
+  core.notice_backup_stopped(ch_st("st1"))
+  core.notice_backup_stopped(ch_st("st1"))
+  ch_must(bst_count_stopped_sql(sh, from_rewarm) == 1, "rewarmed cache hits once")
+
+  // 5) overview-patch setting s3StoppedAt invalidates cache and pops notice.
+  bst_patched(core, "level", 480000L)
+  ch_must(nr_shown(core) == "backup_stopped:;", "patch invalidates clean cache and notifies")
+
+  core.stop()
+  sh.dispose()
+}
+
+test "backup stopped: Ok(Some) with nobody looking is never cached and fires once looked at" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("bst-unseen-cache")
+  let core = bst_core(rt, sh, "bst-unseen-cache")
+  bst_told(core, "level", 480000L)
+  ch_must(nr_shown(core) == "", "nobody looking")
+  let from_unseen = sh.ran.length()
+  core.notice_backup_stopped(ch_st("st1"))
+  core.notice_backup_stopped(ch_st("st1"))
+  ch_must(bst_count_stopped_sql(sh, from_unseen) == 2, "Ok(Some) while nobody looks must not be cached")
+  bst_looking(core)
+  core.notice_backup_stopped(ch_st("st1"))
+  ch_must(nr_shown(core) == "backup_stopped:;", "fires once somebody looks")
+  core.stop()
+  sh.dispose()
 }

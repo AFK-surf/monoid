@@ -209,10 +209,15 @@ pub struct Group {
   pub cache_write : Double
   pub cache_write_long : Double
   pub output : Double
+  pub unattributed : Double
+  pub unattributed_calls : Double
 }
 
 /// usage.ts `cost`: what a group's calls would cost at its model's API prices, dollars.
 pub fn cost(state : readops_core::ReaderState, g : Group) -> base_codec::Json {
+  if g.unattributed_calls >= g.calls && g.calls > 0.0 && g.input + g.cache_read + g.cache_write + g.cache_write_long + g.output == 0.0 {
+    return base_codec::json_null()
+  }
   let model = match g.model {
     base_codec::Json::Str(s) => s
     _ => return base_codec::json_null()
@@ -271,6 +276,9 @@ pub fn cost_cached(
   price_cache : Map[String, Option[Price]],
   g : Group,
 ) -> base_codec::Json {
+  if g.unattributed_calls >= g.calls && g.calls > 0.0 && g.input + g.cache_read + g.cache_write + g.cache_write_long + g.output == 0.0 {
+    return base_codec::json_null()
+  }
   let model_opt = match g.model {
     base_codec::Json::Str(s) => Some(s)
     _ => None

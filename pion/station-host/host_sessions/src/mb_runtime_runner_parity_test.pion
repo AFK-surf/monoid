@@ -217,7 +217,7 @@ test "parity(mb-dsh): live stillfail-runner socket roundtrip and crash replay th
   for i in 0..<16 { combined[p1.length() + i] = 0 as Byte }
   for i in 0..<p2.length() { combined[p1.length() + 16 + i] = p2[i] }
   debug_assert(station_sys::write_file_mode(hole_path, combined, 420, false), "write sparse dsh out")
-  let disk_bytes = match station_sys::read_file_strict(hole_path) { Ok(b) => b; Err(e) => panic(e) }
+  let disk_bytes = match station_sys::read_file_strict(hole_path) { Ok(b) => b; Err(_) => panic("failed to read " + hole_path) }
   let replay = parse_dsh::Replay::new()
   let rp = pieces::Pieces::new()
   for line in rp.lines(disk_bytes) {

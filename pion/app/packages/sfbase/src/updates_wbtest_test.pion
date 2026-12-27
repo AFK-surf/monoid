@@ -114,7 +114,7 @@ test "the app's row in a list of updates: whatever its press comes to say, its b
       says(phase, want)
     }
     if platform == 0 {
-      tells("failed", "updater helper rejected handoff (status 3)")
+      tells("failed", "cannot write to /Applications")
       says("left out", "desktop.update.download")
     }
     // (a build over 7 days old, no newer one known yet)
@@ -150,7 +150,7 @@ let update_host_failures : Array[(Int, String, String)] = [
   (0, "cannot install updater helper (denied)", "updater_not_copied"), (0, "updater helper path is empty", "other"),
   (0, "out of memory", "other"), (0, "failed to launch updater helper (denied)", "not_started"),
   (0, "updater helper exited with status 9", "ended_early"), (0, "updater helper rejected handoff (status 1)", "refused_1"),
-  (0, "updater helper rejected handoff (status 2)", "refused_2"), (0, "updater helper rejected handoff (status 3)", "refused_3"),
+  (0, "updater helper rejected handoff (status 2)", "refused_2"), // (status 3 is read off its code: the next test)
   (0, "updater helper rejected handoff (status 77)", "refused"), (0, "updater helper did not confirm preflight in time", "no_answer"),
   (0, "updater rejected update", "refused"),
   // Windows, the download
@@ -173,16 +173,14 @@ let update_host_failures : Array[(Int, String, String)] = [
   (5, "no such address: https://updater.example.com/x", ""), (5, "status 404", ""), (5, "failed", ""),
   (5, "more than the feed's 5 bytes came", ""), (5, "connection closed at 1 of 5", ""), (5, "mismatch", ""),
   (5, "another machine's (x-arm64-linux.tar.gz)", ""), (5, "quarantined", ""),
-  (5, "incomplete", ""), // both
+  (5, "the updater's folder can't be locked", ""), (5, "incomplete", ""), // the last: both
   // Linux, putting it in place
-  (5, "missing expected SHA-256", "package_changed"), (5, "archive changed before apply (SHA-256)", "package_changed"),
-  (5, "not this app (no app and install.sh in it)", "package_not_newer"), (5, "not newer", "package_not_newer"),
-  (5, "build 9 was quarantined after a previous failed update", ""), // said as "quarantined" is
-  (5, "its installer failed", "ended_early"), (5, "could not launch updater", "not_started"),
-  // Linux, as invar's next host says it (its install a process of its own); the last is the download's
-  (5, "not this app", "package_not_newer"), (5, "quarantined after a previous failed update", ""),
-  (5, "the install failed", "ended_early"), (5, "the install was ended", "ended_early"),
-  (5, "the install was not started", "not_started"), (5, "the updater's folder can't be locked", ""),
+  (5, "archive changed before apply (SHA-256)", "package_changed"),
+  (5, "not this app", "package_not_newer"), (5, "not newer", "package_not_newer"),
+  (5, "quarantined after a previous failed update", ""), // said as "quarantined" is
+  (5, "its installer failed", "ended_early"), (5, "the install failed", "ended_early"),
+  (5, "the install was ended", "ended_early"), (5, "the install was not started", "not_started"),
+  (5, "could not launch updater", "not_started"),
   // Android, as before: the system's installer says its own words
   (2, "mismatch", ""), (2, "status 503", ""), (2, "connection closed at 1 of 5", ""), (2, "incomplete", ""),
   (2, "install failed", ""), (2, "not_declared", ""), (2, "INSTALL_FAILED_INSUFFICIENT_STORAGE", ""),
@@ -206,7 +204,7 @@ test "each failure the hosts say is the download's or the putting in place's, sa
     if said.contains("lin/") { panic("\{system} \{e}: a path shown: \{said}") }
     if e.ends_with("quarantined after a previous failed update") && said != update_error("quarantined") { panic("\{e}: said as \{said}") }
     let by_hand = update_left_out_error(e, 0)
-    if by_hand != (system == 0 && (kind == "refused_3" || kind == "updater_missing")) { panic("\{system} \{e}: got by hand: \{by_hand}") }
+    if by_hand != (system == 0 && (kind == "updater_missing" || kind == "place_not_writable")) { panic("\{system} \{e}: got by hand: \{by_hand}") }
   }
   if t is None { panic("no table") }
 }
@@ -215,7 +213,10 @@ test "each failure the hosts say is the download's or the putting in place's, sa
 test "a Mac's updater status 3 is a mark that stayed, whatever the host's words; no other system's is" {
   let e = "updater helper left this build out: its quarantine mark stays"
   let _mac = ui::Tester::new(fn(_) { }, platform=0)
-  if !(update_put_kind(e, 3) == "refused_3" && update_left_out_error(e, 3)) { panic("status 3") }
+  for said in [e, "updater helper rejected handoff (status 3)"] {
+    if !(update_put_kind(said, 3) == "refused_3" && update_left_out_error(said, 3)) { panic("\{said}: status 3") }
+    if update_put_kind(said, 0) == "refused_3" || update_left_out_error(said, 0) { panic("\{said}: read off its words") }
+  }
   if update_put_kind(e, 1) == "refused_3" || update_left_out_error("updater helper rejected handoff (status 1)", 1) { panic("status 1 may pass") }
   let _win = ui::Tester::new(fn(_) { }, platform=3)
   if update_left_out_error(e, 3) { panic("Windows has no such mark") }

@@ -8,14 +8,17 @@ import type { LoadIroh } from "./pion-iroh.ts";
 import { pionShell } from "./pion-shell.ts";
 import { WorkerSubMux } from "./pion-sub-mux.ts";
 import { pionSqliteOwner } from "./pion-sqlite.ts";
+import { loadCoreWords } from "./pion-words.ts";
 import { pionZstd } from "./pion-zstd.ts";
 import { WEB_METER } from "./wasm-sql.ts";
 import { WebStorage } from "./web-idb.ts";
 import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from "../app/boot-fetch.ts";
+import { loadWasmPart } from "./split-fetch.ts";
 
 export type PickedFileEntry = readonly [number, Blob];
 
 export interface PionWebCore {
+  warm?(): void;
   connect(rejoinId?: string): number;
   disconnect(client: number): void;
   receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>, sentAt?: number): void;
@@ -24,6 +27,7 @@ export interface PionWebCore {
 
 export type PionCoreUrls = {
   wasmUrl: string;
+  coldUrl?: string;
   rtUrl: string;
 };
 
@@ -40,6 +44,7 @@ export type StartPionWebOptions = {
   builtAt?: number | undefined;
   userAgent?: string | undefined;
   locale?: string | undefined;
+  wordHashes?: Record<string, string>;
   urls: PionCoreUrls;
 };
 
@@ -100,7 +105,7 @@ export async function loadPionCoreArtifacts(
   };
 
   return Promise.all([
-    retryBoot(async (attempt) => {
+    urls.coldUrl ? loadWasmPart(urls.wasmUrl, fetchOpts, opts.retry) : retryBoot(async (attempt) => {
       const response = await fetchWithProgress(retryUrl(urls.wasmUrl, attempt), fetchOpts);
       const mime = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       const canStream = typeof compileStreaming === "function" && response.body !== null && mime === "application/wasm";
@@ -229,6 +234,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     for (const client of connected) emit(client, frame);
   }
 
+  const { coldUrl } = urls;
   core = await loadAsyncPionCore(module, rtMod.createPionRuntime, handleEmit, (view, mem: PionMemory, pendingStorage) => {
     const shell = pionShell(mem, dir, storage, name => owner.open(name), meter, runWake, pendingStorage, {
       ...(loadIroh ? { loadIroh } : {}),
@@ -267,6 +273,11 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     return {
       ...shell.imports,
       ...directoryImports,
+      async pion_core_words(ptr: bigint, len: bigint, out: bigint) {
+        const lang = decode.decode(view(ptr, len));
+        const rows = await loadCoreWords(urls.wasmUrl, lang, options.wordHashes ? { hashes: options.wordHashes } : {});
+        return mem.answer(rows, out);
+      },
       pion_core_e2e_device_mode: () => 2,
       pion_core_former_file: () => 0,
       pion_core_secure_open(ptr: bigint, len: bigint) {
@@ -367,7 +378,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         pushSecure(secureGen, id, 0, "{}");
       },
     };
-  }, error => queueMicrotask(() => fatal(error)));
+  }, error => queueMicrotask(() => fatal(error)), coldUrl ? () => loadWasmPart(coldUrl) : undefined);
 
   owner.bind(() => core.stop(), () => shellShutdown?.());
   const held = await owner.startHeld();
@@ -476,6 +487,9 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   }
 
   return {
+    warm() {
+      if (!closed) void core.warm?.().catch(fatal);
+    },
     connect(rejoinId?: string): number {
       const client = ++nextClient;
       connected.add(client);

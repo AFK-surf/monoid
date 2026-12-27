@@ -38,6 +38,15 @@ function page() {
   };
 }
 
+test("the idle request stays off the app's message channel and stops with its worker", () => {
+  const p = page();
+  p.port.warmCore();
+  p.say({ fatal: "core-wasm" });
+  p.port.warmCore();
+  assert.deepEqual(structuredClone(p.sent), [{ warmCore: true }]);
+  assert.deepEqual(p.received, [{ fatal: "core-wasm" }]);
+});
+
 test("the worker's page answers only the small probe and keeps internal messages out of the app", () => {
   const p = page();
   p.port.postMessage({ join: true });

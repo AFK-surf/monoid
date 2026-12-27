@@ -201,9 +201,16 @@ fn handoff_chat_commit_source_db_deltas(
   Ok((delta_entries, delta_deliveries, delta_letters, delta_letter_deliveries))
 }
 
-/// Fence 4 source-side DB finalization after B confirms `activate`: hides S_A as `handed:<ws>` and marks deliveries.
-fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64) -> Result[Unit, String] {
-  db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+/// Fence 4 source-side DB finalization after B confirms `activate`: hides S_A as `handed:<ws>` and marks deliveries. Nothing of
+/// a chat that is on its way back here by then, here again, or gone on from here to another station than `to` (where named): what
+/// it brought along is this station's to give. Whether it is gone there still.
+fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64, to~ : String = "") -> Result[Bool, String] {
+  let gone = db.tx_err(fn(t : sql_db::Db) -> Result[Bool, String] {
+    match t.first("SELECT 1 FROM sessions s JOIN handed_over h ON h.session=s.key WHERE s.key=?1 AND COALESCE(s.ws,'') NOT LIKE 'coming:%' AND (?2='' OR h.station=?2)", [base_codec::json_str(key), base_codec::json_str(to)]) {
+      Ok(Some(_)) => ()
+      Ok(None) => return Ok(false)
+      Err(e) => return Err(e.message)
+    }
     match t.run_opened_view_session(
       "UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",
       [base_codec::json_str("handed:" + ws), base_codec::json_str(key)],
@@ -221,12 +228,13 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
       HANDOFF_CHAT_MARK_LETTERS,
       [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
     )
+    let _ = t.run(station_store::ASIDE_GONE_SQL, [base_codec::json_str(key), sql_db::int64_to_json(now_ms)])
     // (its messages are the other station's now)
     let _ = written_ids_forget(t, key)
-    Ok(())
+    Ok(true)
   }, fn(e : sql_db::SqlError) -> String { e.message })?
   enqueue_usage_maintenance()
-  Ok(())
+  Ok(gone)
 }
 
 fn handoff_chat_emit_moved_event(
@@ -302,7 +310,8 @@ fn handle_native_chat_handoff_prepared(
   let fail_cleanup = fn(s : Scope, err : String, retain : Bool) -> Unit {
     let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
     clear_handoff_stage(owner, outcome.key, token=Some(outcome.token))
-    if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key) } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
+    // (it did not go: what came while it was held for that is looked at)
+    if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key); owner.inbox_changed = true } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
     handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
     if outcome.reason == "manual" && !outcome.deferred {
       handoff_emit_warn(now_ms, "manual handoff failed", [
@@ -540,15 +549,19 @@ fn handle_native_chat_activate_done(
   if ok {
     clear_handoff_stage(owner, key, token=Some(token))
     let now_ms = owner.wall_ms(w)
-    let _ = handoff_chat_finalize_source_db(db, key, ws, now_ms)
-    detach_warm_for_retry(owner, key)
-    abandon_session_retries(owner, key)
-    wait_let_go(owner, key)
-    revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
-    handoff_chat_emit_moved_event(remoting, key, to, thread_a, thread_b, ws, home_ws)
+    // (one here again goes on here)
+    if !(handoff_chat_finalize_source_db(db, key, ws, now_ms, to~) is Ok(false)) {
+      detach_warm_for_retry(owner, key)
+      abandon_session_retries(owner, key)
+      wait_let_go(owner, key)
+      revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
+      handoff_chat_emit_moved_event(remoting, key, to, thread_a, thread_b, ws, home_ws)
+    }
     told_rows(owner, [comma_session_row(key)])
     let _ = station_sys::unlink(handoff_out_path(data, key))
     let _ = owner.failover.handoff_in_flight.remove(key)
+    // (one here again was held for that: what came for it meanwhile is looked at)
+    owner.inbox_changed = true
   } else {
     handoff_schedule_recover_backoff(owner, owner.mono_ms())
   }
@@ -716,6 +729,7 @@ fn handoff_recover_chat_out_record(
 }
 
 /// Actor finalization for a recovered native chat (`kind == "chat"`): marks `handed:<ws>`, deliveries, and emits `moved` event.
+/// False where the chat is here again, or on its way: nothing of it is changed.
 fn handoff_finalize_recovered_chat_in_actor(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -723,19 +737,18 @@ fn handoff_finalize_recovered_chat_in_actor(
   home_ws : String,
   sk : String,
   now_ms : Int64,
-) -> Unit {
+) -> Bool {
   let hrow = match db.first("SELECT station, ws, thread, there FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(sk)]) {
     Ok(Some(r)) => r
-    _ => return
+    Ok(None) => return false
+    Err(_) => return true
   }
   let to = text_column(hrow, "station")
   let ws_col = text_column(hrow, "ws")
   let eff_ws = if ws_col != "" { ws_col } else { home_ws }
   let thread_a = int_column(hrow, "thread")
   let thread_b = int_column(hrow, "there")
-  if eff_ws != "" {
-    let _ = handoff_chat_finalize_source_db(db, sk, eff_ws, now_ms)
-  }
+  if eff_ws != "" && handoff_chat_finalize_source_db(db, sk, eff_ws, now_ms) is Ok(false) { return false }
   detach_warm_for_retry(owner, sk)
   abandon_session_retries(owner, sk)
   wait_let_go(owner, sk)
@@ -743,4 +756,5 @@ fn handoff_finalize_recovered_chat_in_actor(
     Some(r) => handoff_chat_emit_moved_event(r, sk, to, thread_a, thread_b, eff_ws, home_ws)
     None => ()
   }
+  true
 }
