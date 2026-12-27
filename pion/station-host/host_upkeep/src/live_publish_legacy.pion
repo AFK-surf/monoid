@@ -67,12 +67,24 @@ fn live_probe_legacy_raw_fallback(
   Ok(false)
 }
 
-fn live_broken_hits_small(inv_state : LiveInvState, carry : LiveCarry, hit_existing : Bool) -> Bool {
-  if hit_existing { return true }
-  for h in inv_state.verified_small.keys() {
-    if carry.broken_locs.contains(inv_state.verified_small[h]) { return true }
+fn live_broken_hits_small(inv_state : LiveInvState, carry : LiveCarry, hit_existing : Bool) -> Result[Bool, String] {
+  let bad_phys : Map[String, String] = Map::new()
+  for loc in carry.broken_locs.keys() {
+    let p = loc.split(" ")[0]
+    if p != "" {
+      match bad_phys.get(p) {
+        Some(prev) if prev != loc => return Err(catalog_bad)
+        _ => bad_phys.set(p, loc)
+      }
+    }
   }
-  false
+  let mut hit = hit_existing
+  for h in inv_state.verified_small.keys() {
+    let loc = inv_state.verified_small[h]
+    if carry.broken_locs.contains(loc) { hit = true }
+    else if bad_phys.contains(loc.split(" ")[0]) { return Err(catalog_bad) }
+  }
+  Ok(hit)
 }
 
 // Pre-include native cross-generation `stored_sha256` candidates for attachments that
@@ -258,12 +270,14 @@ fn live_note_step_remaining(
 
 fn live_step_landed_chunks(
   tf : Map[String, Int64],
+  head_files : Map[String, Int64],
+  meta : Map[String, station_replica::FileMeta],
   present : Map[String, Bool],
   newly : Map[String, Bool],
 ) -> Array[String] {
   let out : Array[String] = []
   for h in tf.keys() {
-    if present.contains(h) || newly.contains(h) { out.push(h) }
+    if meta.contains(h) || (!head_files.contains(h) && (present.contains(h) || newly.contains(h))) { out.push(h) }
   }
   out
 }
@@ -428,7 +442,7 @@ fn live_verify_legacy_reuse_unlocked(
   }
   for hash in expected_meta.keys() { if !consider(hash, expected_meta[hash])? { return Ok(LegacyReuseOutcome::Retry) } }
   for hash in tf.keys() {
-    if !expected_meta.contains(hash) && (plan.inv.present.contains(hash) || stager.present.contains(hash)) {
+    if !head.files.contains(hash) && !expected_meta.contains(hash) && (plan.inv.present.contains(hash) || stager.present.contains(hash)) {
       if !consider(hash, live_raw_meta(hash, tf[hash]))? { return Ok(LegacyReuseOutcome::Retry) }
     }
   }
@@ -595,6 +609,7 @@ fn live_verify_contended_legacy_reuse(
   cat : Catalog,
   plan : LivePlan,
   adopted_new : Map[String, Bool],
+  head_files : Map[String, Int64],
   meta : Map[String, station_replica::FileMeta],
   tf : Map[String, Int64],
   inv : LiveInventory,
@@ -610,7 +625,7 @@ fn live_verify_contended_legacy_reuse(
     if !live_verify_contended_legacy_entry(cat, entries, m.stored_sha256, contended, prev_set)? { return Ok(false) }
   }
   for hash in tf.keys() {
-    if meta.contains(hash) || !inv.present.contains(hash) || adopted_new.contains(hash) || !live_matches_legacy(plan.legacy, hash, tf[hash]) { continue }
+    if head_files.contains(hash) || meta.contains(hash) || !inv.present.contains(hash) || adopted_new.contains(hash) || !live_matches_legacy(plan.legacy, hash, tf[hash]) { continue }
     if !live_verify_contended_legacy_entry(cat, entries, hash, contended, prev_set)? { return Ok(false) }
   }
   Ok(true)

@@ -316,3 +316,184 @@ test "R18 P1-3: contended shared files+tf with older native pure-transcript head
   debug_assert(r.chunks.contains(b_hash) && live_ok(v.read(r, "", b_hash)) == Some(payload), "shared B restored")
   brd_rm_rf(rig.root)
 }
+
+test "R19 P1-1: physical pack ID conflict with altered locator tail fails closed with catalog_bad" (w : World) {
+  station_sys::set_world(w)
+  let (rig, b_payload, _, _, b_hash, c_hash, files) = r16_seed_v1_compressed(221, 32768, false)
+  let a_bytes = w8h_bytes("r19-p11-a", 400)
+  let a_hash = crypto::sha256_hex(a_bytes)
+  let wpack = live_ok(rig.open_writer())
+  live_ok(wpack.stage_small(b_hash, b_payload.length(), "", fn() { Ok(b_payload) }))
+  live_ok(wpack.stage_small(a_hash, a_bytes.length(), "", fn() { Ok(a_bytes) }))
+  live_ok(wpack.commit([]))
+  let lk = live_ok(rig.open_writer())
+  let loc_b = live_ok(lk.get("b:s:" + b_hash)).unwrap_or("")
+  let loc_a = live_ok(lk.get("b:s:" + a_hash)).unwrap_or("")
+  debug_assert(loc_b != "" && loc_b == loc_a && live_ok(lk.get("c:" + c_hash)).is_none(), "shared pack L")
+  let parts = loc_b.split(" ")
+  let alt_tail = if parts[3] == "1" { "2" } else { "1" }
+  let alt_loc = parts[0] + " " + parts[1] + " " + parts[2] + " " + alt_tail
+  let walt = live_ok(rig.open_writer())
+  live_ok(walt.set("b:s:" + b_hash, Some(alt_loc)))
+  live_ok(walt.commit([]))
+  let pack_path = live_ok(live_bundle_path(lk, loc_b))
+  let b_path = rig.root + "/" + b_hash
+  debug_assert(station_sys::write_file_atomic(b_path, b_payload), "write local B")
+  let paths = rig.paths.copy(); paths.set(b_hash, b_path)
+  let tf : Map[String, Int64] = Map::new(); tf.set(a_hash, a_bytes.length().to_int64())
+  let old_cas_key = rig.legacy.old_cas(c_hash)
+  let base_send = rig.bucket.send(rig.legacy.client.target.bucket)
+  let mut pack_heads = 0
+  let mut deleted_pack = false
+  let client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+    let clean = ca_unquote(u.split("?")[0])
+    if (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_cas_key) { return test_s3_reply(404, Bytes::new(0)) }
+    if m == "HEAD" && clean.ends_with("/" + pack_path) {
+      pack_heads += 1
+      if pack_heads == 2 && !deleted_pack {
+        deleted_pack = true
+        let _ = rig.bucket.objects.remove(pack_path)
+      }
+    }
+    base_send(m, u, hs, body)
+  })
+  let lvl = S3Level::{ client: client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+  let next = station_replica::Head::{ ..llu_next_batches(rig, rig.old.head.gen, 1), files: files, transcript_files: Some(tf), transcript_manifest: None, partial: false }
+  let res = live_publish(lvl, rig.root, next, fn() { llu_open_with(rig, client) }, lpv_sources(paths), fn(_) {}, true, fn(_) {}, None, "r19-p11", fn(_) {})
+  let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(deleted_pack && res == Err(catalog_bad), "physical pack ID conflict must fail closed with catalog_bad, deleted=" + deleted_pack.to_string() + " got " + res_s)
+  debug_assert(rig.bucket.objects.contains(rig.old.key), "v1 head preserved")
+  let (_, r) = rig.restore(rig.old.head.gen)
+  debug_assert(r.legacy, "old v1 head intact")
+  brd_rm_rf(rig.root)
+}
+
+test "R19 P1-2a: shared files+tf without fileMeta prefers local readable B and reuses healthy archive C" (w : World) {
+  station_sys::set_world(w)
+  for tamper_raw in [false, true] {
+    let (rig, b_hash, payload, b_meta, b_packed, _, next, paths) = llu_setup_compressible_v1(false)
+    let c_hash = b_meta.stored_sha256
+    llu_seed_archive_stored(rig, c_hash, b_packed, false)
+    llu_seed_archive_stored(rig, b_hash, payload, false)
+    let wcat = live_ok(rig.open_writer())
+    let raw_path = live_ok(wcat.get("c:" + b_hash)).unwrap_or("")
+    if tamper_raw {
+      let bad = slice_bytes(rig.bucket.objects[raw_path], 0, rig.bucket.objects[raw_path].length())
+      bad[0] = (bad[0].to_int() ^ 1).to_byte()
+      rig.bucket.objects.set(raw_path, bad)
+    } else {
+      live_ok(wcat.set("p:" + raw_path, None))
+      live_ok(wcat.commit([]))
+    }
+    let old_cas_key = rig.legacy.old_cas(c_hash)
+    let base_send = rig.bucket.send(rig.legacy.client.target.bucket)
+    let client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+      let clean = ca_unquote(u.split("?")[0])
+      if (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_cas_key) { return test_s3_reply(404, Bytes::new(0)) }
+      base_send(m, u, hs, body)
+    })
+    let lvl = S3Level::{ client: client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+    let tf_b : Map[String, Int64] = Map::new(); tf_b.set(b_hash, payload.length().to_int64())
+    let next_shared = station_replica::Head::{ ..next, transcript_files: Some(tf_b), transcript_manifest: None, partial: false }
+    let res = live_publish(lvl, rig.root, next_shared, fn() { llu_open_with(rig, client) }, lpv_sources(paths), fn(_) {}, true, fn(_) {}, None, "r19-p12a", fn(_) {})
+    let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+    debug_assert(res == Ok(0), "tamper=" + tamper_raw.to_string() + ": shared files+tf must reuse healthy C, got " + res_s)
+    debug_assert(!rig.bucket.objects.contains(rig.old.key), "G0 retired")
+    let (v, r) = rig.restore(next_shared.gen)
+    debug_assert(match r.meta.get(b_hash) { Some(m) => m.stored_sha256 == c_hash; None => false }, "reused healthy C")
+    debug_assert(r.chunks.contains(b_hash) && live_ok(v.read(r, "", b_hash)) == Some(payload), "restored B byte-for-byte")
+    brd_rm_rf(rig.root)
+  }
+}
+
+test "R19 P1-2b: fileMeta v1 with no native C ignores corrupt raw B and uploads fresh compressed C" (w : World) {
+  station_sys::set_world(w)
+  for tamper_raw in [false, true] {
+    let (rig, payload, _, _, b_hash, c_hash, files) = r16_seed_v1_compressed(223, 1048576, false)
+    llu_seed_archive_stored(rig, b_hash, payload, false)
+    let wcat = live_ok(rig.open_writer())
+    let raw_path = live_ok(wcat.get("c:" + b_hash)).unwrap_or("")
+    debug_assert(live_ok(wcat.get("c:" + c_hash)).is_none(), "no native C")
+    if tamper_raw {
+      let bad = slice_bytes(rig.bucket.objects[raw_path], 0, rig.bucket.objects[raw_path].length())
+      bad[0] = (bad[0].to_int() ^ 1).to_byte()
+      rig.bucket.objects.set(raw_path, bad)
+    } else {
+      live_ok(wcat.set("p:" + raw_path, None))
+      live_ok(wcat.commit([]))
+    }
+    let b_path = rig.root + "/" + b_hash
+    debug_assert(station_sys::write_file_atomic(b_path, payload), "write local B")
+    let paths = rig.paths.copy(); paths.set(b_hash, b_path)
+    let old_cas_key = rig.legacy.old_cas(c_hash)
+    let base_send = rig.bucket.send(rig.legacy.client.target.bucket)
+    let client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+      let clean = ca_unquote(u.split("?")[0])
+      if (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_cas_key) { return test_s3_reply(404, Bytes::new(0)) }
+      base_send(m, u, hs, body)
+    })
+    let lvl = S3Level::{ client: client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+    let next = station_replica::Head::{ ..llu_next_batches(rig, rig.old.head.gen, 1), files: files, transcript_files: None, transcript_manifest: None, partial: false }
+    let res = live_publish(lvl, rig.root, next, fn() { llu_open_with(rig, client) }, lpv_sources(paths), fn(_) {}, true, fn(_) {}, None, "r19-p12b", fn(_) {})
+    let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+    debug_assert(res == Ok(0), "tamper=" + tamper_raw.to_string() + ": must compress and upload fresh C from local B, got " + res_s)
+    debug_assert(!rig.bucket.objects.contains(rig.old.key), "G0 retired")
+    let (v, r) = rig.restore(next.gen)
+    debug_assert(match r.meta.get(b_hash) { Some(m) => m.stored_sha256 == c_hash; None => false }, "fresh compressed C recorded")
+    debug_assert(live_ok(v.read(r, "", b_hash)) == Some(payload), "restored B byte-for-byte")
+    brd_rm_rf(rig.root)
+  }
+}
+
+test "R19 P1-2c: stepped commit skips unsettled shared files+tf with corrupt raw B and converges" (w : World) {
+  station_sys::set_world(w)
+  for tamper_raw in [false, true] {
+    let (rig, payload, _, _, b_hash, c_hash, files_b) = r16_seed_v1_compressed(225, 1048576, false)
+    let g1 = "abd-01234567"
+    let h1 = station_replica::Head::{ ..llu_next_batches(rig, g1, 1), files: Map::new(), transcript_files: None, transcript_manifest: None, partial: false }
+    let lvl0 = S3Level::{ client: rig.legacy.client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+    debug_assert(live_publish(lvl0, rig.root, h1, fn() { llu_open_with(rig, rig.legacy.client) }, lpv_sources(rig.paths), fn(_) {}, false, fn(_) {}, None, "r19-p12c-g1", fn(_) {}) == Ok(0), "seed empty G1")
+    llu_seed_archive_stored(rig, b_hash, payload, false)
+    let wcat = live_ok(rig.open_writer())
+    let raw_path = live_ok(wcat.get("c:" + b_hash)).unwrap_or("")
+    if tamper_raw {
+      let bad = slice_bytes(rig.bucket.objects[raw_path], 0, rig.bucket.objects[raw_path].length())
+      bad[0] = (bad[0].to_int() ^ 1).to_byte()
+      rig.bucket.objects.set(raw_path, bad)
+    } else {
+      live_ok(wcat.set("p:" + raw_path, None))
+      live_ok(wcat.commit([]))
+    }
+    let x_bytes = w8h_bytes("r19-p12c-x", 400); let x_hash = crypto::sha256_hex(x_bytes)
+    let x_path = rig.root + "/" + x_hash; let b_path = rig.root + "/" + b_hash
+    debug_assert(station_sys::write_file_atomic(x_path, x_bytes) && station_sys::write_file_atomic(b_path, payload), "write X and B")
+    let paths = rig.paths.copy(); paths.set(x_hash, x_path); paths.set(b_hash, b_path)
+    let files2 : Map[String, Int64] = Map::new(); files2.set(x_hash, 400L); files2.set(b_hash, payload.length().to_int64())
+    let h2 = station_replica::Head::{ ..h1, made: h1.made + 1L, to: h1.to + 1L, files: files2, transcript_files: Some(files_b), transcript_manifest: None, partial: false }
+    let old_cas_key = rig.legacy.old_cas(c_hash)
+    let base_send = rig.bucket.send(rig.legacy.client.target.bucket)
+    let mut head_puts = 0
+    let client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+      let clean = ca_unquote(u.split("?")[0])
+      if (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_cas_key) { return test_s3_reply(404, Bytes::new(0)) }
+      if m == "PUT" && clean.contains("/objects/head/") { head_puts += 1 }
+      base_send(m, u, hs, body)
+    })
+    let lvl = S3Level::{ client: client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+    let (_, old_g1) = rig.restore(g1)
+    let (x_meta, _) = cas_pack(x_bytes)
+    let sent_x : Map[String, station_replica::FileMeta] = Map::new(); sent_x.set(x_hash, x_meta)
+    let raw_present : Map[String, Bool] = Map::new(); raw_present.set(x_hash, true); raw_present.set(b_hash, true)
+    let (claimed, claims) = live_claimed(old_g1, h2, files_b, sent_x, raw_present)
+    let claimed_tf = match claimed.transcript_files { Some(m) => m; None => Map::new() }
+    debug_assert(!claimed_tf.contains(b_hash) && !claims.contains(b_hash), "live_claimed must not claim unsettled shared B from raw present")
+    debug_assert(live_step_landed_chunks(files_b, files2, Map::new(), raw_present, Map::new()).length() == 0, "unsettled shared B must not land from raw present")
+    let res = live_publish(lvl, rig.root, h2, fn() { llu_open_with(rig, client) }, lpv_sources(paths), fn(_) {}, true, fn(_) {}, None, "r19-p12c", fn(_) {}, step_ms=0L, step_staged=1L)
+    let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+    debug_assert(res == Ok(0) && head_puts >= 2, "tamper=" + tamper_raw.to_string() + ": stepped commit must converge across >=2 head PUTs, got " + res_s + " head_puts=" + head_puts.to_string())
+    debug_assert(!rig.bucket.objects.contains(rig.old.key), "G0 retired")
+    let (v, r) = rig.restore(g1)
+    debug_assert(live_ok(v.read(r, "", x_hash)) == Some(x_bytes) && live_ok(v.read(r, "", b_hash)) == Some(payload), "X and B restored")
+    brd_rm_rf(rig.root)
+  }
+}

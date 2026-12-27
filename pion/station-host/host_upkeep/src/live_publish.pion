@@ -437,7 +437,7 @@ fn live_claimed(old : LiveHead, head : station_replica::Head, tf : Map[String,In
     meta.set(hash,sent[hash])
   }
   let chunks : Map[String,Int64] = match old.head.transcript_files { Some(m) => m.copy(); None => Map::new() }
-  for hash in tf.keys() { if present.contains(hash) { chunks.set(hash,tf[hash]) } }
+  for hash in tf.keys() { if sent.contains(hash) || (!head.files.contains(hash) && present.contains(hash)) { chunks.set(hash,tf[hash]) } }
   let light = match (old.head.light_files,head.light_files) {
     (Some(had),Some(now)) => {
       let all = had.copy()
@@ -471,7 +471,7 @@ fn live_precheck_releases(
   }
   let expected_chunks : Map[String,Bool] = Map::new()
   for hash in tf.keys() {
-    if plan.inv.present.contains(hash) || stager.present.contains(hash) || expected_meta.contains(hash) { expected_chunks.set(hash,true) }
+    if expected_meta.contains(hash) || (!head.files.contains(hash) && (plan.inv.present.contains(hash) || stager.present.contains(hash))) { expected_chunks.set(hash,true) }
   }
   let wire_partial = head.partial || plan.partial || stager.stepped
   let retire_older = plan.retire_planned && !wire_partial && stager.missing == 0

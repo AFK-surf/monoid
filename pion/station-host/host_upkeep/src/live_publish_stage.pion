@@ -398,8 +398,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
       }
     }
     if plan.steps && stager.sent > 0 && (stager.staged_bytes >= step_staged || clock_monotonic_us() >= step_at) {
-      stager.stepped = true
-      stager.files_left = i < plan.attachments
+      stager.stepped = true; stager.files_left = i < plan.attachments
       break
     }
     let hash = plan.need[i]
@@ -453,6 +452,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
         if attachment { stager.meta.set(hash, m) }
         if let Some(ss) = step_stats { ss.uploaded_chunks += 1; ss.uploaded_bytes += b.length().to_int64() }
       }
+      None if attachment && chunk && plan.legacy.length() > 0 && stager.present.contains(hash) && live_matches_legacy(plan.legacy, hash, head.files[hash]) => stager.meta.set(hash, live_raw_meta(hash, head.files[hash]))
       None if tf.contains(hash) => return s3_missing_chunk(on_chunk_miss, if path == "" { "source_none" } else if reloaded && (miss_r == "hash_changed" || miss_r == "origin_not_file") { "reload_err" } else { "reload_none" }, hash, miss_r, used)
       None => {
         let skip_r = if miss_r == "oversized" { on_oversized(hash); "oversized" } else if miss_r == "origin_missing" || path == "" { "missing" } else { "read_err" }
@@ -615,7 +615,7 @@ fn live_commit_pass(
     }
     if contended {
       for hash in tf.keys() {
-        if !meta.contains(hash) && plan.inv.present.contains(hash) && !inv.present.contains(hash) {
+        if !head.files.contains(hash) && !meta.contains(hash) && plan.inv.present.contains(hash) && !inv.present.contains(hash) {
           return Ok(Retry(false))
         }
       }
@@ -643,7 +643,7 @@ fn live_commit_pass(
     }
     if plan.legacy.length() > 0 {
       cat.forbid_remote_leaf_reads = allow_contended_retry
-      let legacy_res = live_verify_contended_legacy_reuse(cat, plan, adopted_new, meta, tf, inv, legacy_reuse_check, contended, prev_set)
+      let legacy_res = live_verify_contended_legacy_reuse(cat, plan, adopted_new, head.files, meta, tf, inv, legacy_reuse_check, contended, prev_set)
       cat.forbid_remote_leaf_reads = false
       match legacy_res {
         Ok(true) => ()
@@ -678,7 +678,7 @@ fn live_commit_pass(
           live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
         }
         for hash in inv.present.keys() { proven.set(hash, true) }
-        on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
+        on_landed(live_step_landed_chunks(tf, head.files, meta, inv.present, stager.newly_written))
         carry.cas.clear(); carry.bundle_entries.clear(); carry.bundles.clear()
         return Ok(Stepped)
       }
@@ -776,7 +776,7 @@ fn live_commit_pass(
       Some(pp) => s3_step("head", fn() { view.publish_prewritten(heads, pp, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_root=pw_root_valid, commit_now=commit_now) })
       None => {
         let transcripts : Map[String, Int64] = Map::new()
-        for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash, tf[hash]) } }
+        for hash in tf.keys() { if meta.contains(hash) || (!head.files.contains(hash) && inv.present.contains(hash)) { transcripts.set(hash, tf[hash]) } }
         let wire = station_replica::Head::{ ..head, transcript_files: Some(transcripts), transcript_manifest: None, partial: wire_partial }
         s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now, broken_locators=live_broken_locators_arg(plan.confirmed_broken_locators, Some(carry.broken_locs))) })
       }
@@ -787,7 +787,7 @@ fn live_commit_pass(
     live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
     for hash in inv.present.keys() { proven.set(hash, true) }
     if stager.files_left || plan.partial || stager.stepped || wire_partial {
-      on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
+      on_landed(live_step_landed_chunks(tf, head.files, meta, inv.present, stager.newly_written))
     }
     if stager.files_left {
       carry.clear_staged()

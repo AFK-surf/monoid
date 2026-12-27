@@ -373,7 +373,7 @@ fn live_prewrite_pass(
       }
       _ => {
         let transcripts : Map[String, Int64] = Map::new()
-        for hash in tf.keys() { if inv_copy.present.contains(hash) || meta_copy.contains(hash) { transcripts.set(hash, tf[hash]) } }
+        for hash in tf.keys() { if meta_copy.contains(hash) || (!head.files.contains(hash) && inv_copy.present.contains(hash)) { transcripts.set(hash, tf[hash]) } }
         let wire = station_replica::Head::{ ..head, transcript_files: Some(transcripts), transcript_manifest: None, partial: head.partial || plan.partial || stager.stepped }
         let retire_older = retire && !wire.partial && stager.missing == 0
         let logs : Map[String, String] = Map::new()
