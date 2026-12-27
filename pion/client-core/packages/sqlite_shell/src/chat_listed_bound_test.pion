@@ -171,7 +171,7 @@ fn clb_check_against_named_many(db : sql::Sql, targets : Array[(String, String)]
     }
   }
   let got_sum = clb_sort_strings(sum_lines).join("\n")
-  cor_must(rows.length() == seen.length() - (seen.length() - want_keys.length()), label + " summary count")
+  cor_must(rows.length() == want_keys.length(), label + " summary count")
   for k in want_keys {
     let exp = match expected.get(k) { Some(e) => e; None => panic(label + ": missing exp") }
     let got = match rows.get(k) { Some(g) => g; None => panic(label + ": missing active " + k) }
@@ -341,7 +341,12 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   let probe_id = sh.ran[s0]
   cor_must(sh.ran[s0 + 1].contains("INDEXED BY chat_listed_id"), "512 <= cap(64)=512 scans")
   let plan_id = clb_plan(db, probe_id, [base_codec::json_str("[\"ws/a\"]"), base_codec::json_int(512)])
-  cor_must(plan_id.contains("COVERING INDEX chat_listed_id") && !plan_id.contains("SCAN c") && plan_id.contains("SEARCH chat_counts USING PRIMARY KEY"), "EQP chat_listed_id: " + plan_id)
+  cor_must(plan_id.contains("COVERING INDEX chat_listed_id") && !plan_id.contains("SCAN c") && plan_id.contains("SEARCH cc USING PRIMARY KEY (station=?)") && !plan_id.contains("SCAN cc"), "EQP chat_listed_id: " + plan_id)
+  let mut explain_id = ""
+  for r in cor_ok(db.all("EXPLAIN " + probe_id, params=[base_codec::json_str("[\"ws/a\"]"), base_codec::json_int(512)])) {
+    explain_id = explain_id + sql::col_text(r, 1) + "\n"
+  }
+  cor_must(!explain_id.contains("OpenEphemeral"), "fused probe avoids OpenEphemeral: " + explain_id)
 
   // Add 1 more led row -> 513 active rows, chat_counts still 12 -> probe catches overflow (scan = false)
   clb_exec(db, "BEGIN IMMEDIATE")
@@ -351,28 +356,44 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   cor_must(ur_count(db, "SELECT coalesce(sum(n), 0) FROM chat_counts") == 12, "counts still 12")
   let _ = clb_assert_mode(sh, db, t64, 2, true, false, "513 > cap(64)=512")
 
-  // chat_counts missing: n = 127 -> 1 SQL (no probe); n = 128 -> 2 SQL (bounded probe + point)
+  // chat_counts missing: n = 127 -> 1 SQL (no probe); n = 128 -> exact 1024/1025 boundary; n = 260 -> exact 2080/2081 boundary
   db.verified_tables.remove("chat_counts")
   let _ = clb_assert_mode(sh, db, clb_targets_n("bs-", 127), 1, false, false, "no counts n=127")
-  let _ = clb_assert_mode(sh, db, clb_targets_n("bs-", 128), 2, true, true, "no counts n=128 (513 <= 1024)")
-  cor_must(!sh.ran[sh.ran.length() - 2].contains("FROM chat_counts"), "no counts probe omits chat_counts")
-  // Verify exact cap = 2048 boundary without chat_counts using n = 260 (min(260 * 8, 2048) = 2048).
   clb_exec(db, "BEGIN IMMEDIATE")
   clb_exec(db,
-    "WITH RECURSIVE r(i) AS (VALUES(514) UNION ALL SELECT i+1 FROM r WHERE i < 2048) " +
+    "WITH RECURSIVE r(i) AS (VALUES(514) UNION ALL SELECT i+1 FROM r WHERE i < 1024) " +
     "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
     "SELECT 'ws/a', 'b-'||i, 'bs-'||i, 't', i, 0, CAST(i AS REAL), 0, " +
     "json_object('id','b-'||i,'opener',json_object('led',json('true'))) FROM r"
   )
-  cor_must(!cor_ok(store::derive_chat_step_in(db, 2000)), "derived up to 2048")
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 1000)), "derived up to 1024")
+  clb_exec(db, "COMMIT")
+  let t128 = clb_targets_n("bs-", 128)
+  let _ = clb_assert_mode(sh, db, t128, 2, true, true, "no counts 1024 == cap(128)=1024")
+  cor_must(!sh.ran[sh.ran.length() - 2].contains("chat_counts"), "no counts probe omits chat_counts")
+  clb_exec(db, "BEGIN IMMEDIATE")
+  clb_put(db, "ws/a", "b-1025", Some("bs-1025"), 0, 1025.0, true, false, "t", 1025)
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 10)), "derived 1025")
+  clb_exec(db, "COMMIT")
+  let _ = clb_assert_mode(sh, db, t128, 2, true, false, "no counts 1025 > cap(128)=1024")
+
+  // Verify proportional cap past old 2048 ceiling without chat_counts using n = 260 (cap = 260 * 8 = 2080).
+  clb_exec(db, "BEGIN IMMEDIATE")
+  clb_exec(db,
+    "WITH RECURSIVE r(i) AS (VALUES(1026) UNION ALL SELECT i+1 FROM r WHERE i < 2080) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'b-'||i, 'bs-'||i, 't', i, 0, CAST(i AS REAL), 0, " +
+    "json_object('id','b-'||i,'opener',json_object('led',json('true'))) FROM r"
+  )
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 1500)), "derived up to 2080")
   clb_exec(db, "COMMIT")
   let t260 = clb_targets_n("bs-", 260)
-  let _ = clb_assert_mode(sh, db, t260, 2, true, true, "no counts 2048 == cap(260)=2048")
+  let _ = clb_assert_mode(sh, db, t260, 2, true, true, "no counts 2080 == cap(260)=2080")
   clb_exec(db, "BEGIN IMMEDIATE")
-  clb_put(db, "ws/a", "b-2049", Some("bs-2049"), 0, 2049.0, true, false, "t", 2049)
-  cor_must(!cor_ok(store::derive_chat_step_in(db, 10)), "derived 2049")
+  clb_put(db, "ws/a", "b-2081", Some("bs-2081"), 0, 2081.0, true, false, "t", 2081)
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 10)), "derived 2081")
   clb_exec(db, "COMMIT")
-  let _ = clb_assert_mode(sh, db, t260, 2, true, false, "no counts 2049 > cap(260)=2048")
+  let _ = clb_assert_mode(sh, db, t260, 2, true, false, "no counts 2081 > cap(260)=2080")
   db.verified_tables.set("chat_counts", true)
 
   // Missing chat_creator / missing scan indexes -> 1 SQL point lookup
@@ -396,6 +417,30 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   let _ = clb_assert_mode(sh, db, t64, 2, true, false, "chat_counts 513 > cap(64)=512 short-circuit")
   db.close()
   sh.dispose()
+
+  // Bounded chat_counts probe with 1,500 distinct project groups on one station (no OpenEphemeral, stops at LIMIT cap + 1).
+  let (sh_grp, grp_db) = clb_open("clb-groups")
+  clb_exec(grp_db, "BEGIN IMMEDIATE")
+  clb_exec(grp_db,
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 1500) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'g-'||i, 'gs-'||i, 't', i, 0, CAST(i AS REAL), 0, " +
+    "json_object('id','g-'||i,'project','p-'||i) FROM r"
+  )
+  cor_must(!cor_ok(store::derive_chat_step_in(grp_db, 1600)), "derived 1500 project groups")
+  clb_exec(grp_db, "COMMIT")
+  cor_must(ur_count(grp_db, "SELECT count(*) FROM chat_counts WHERE station = 'ws/a'") == 1500, "1500 distinct chat_counts rows")
+  let _ = clb_assert_mode(sh_grp, grp_db, clb_targets_n("gs-", 64), 2, true, false, "1500 project groups short-circuit")
+  let grp_probe = sh_grp.ran[sh_grp.ran.length() - 2]
+  let grp_plan = clb_plan(grp_db, grp_probe, [base_codec::json_str("[\"ws/a\"]"), base_codec::json_int(512)])
+  cor_must(grp_plan.contains("SEARCH cc USING PRIMARY KEY (station=?)") && !grp_plan.contains("SCAN cc") && !grp_plan.contains("BLOOM"), "EQP 1500 groups: " + grp_plan)
+  let mut grp_op = ""
+  for r in cor_ok(grp_db.all("EXPLAIN " + grp_probe, params=[base_codec::json_str("[\"ws/a\"]"), base_codec::json_int(512)])) {
+    grp_op = grp_op + sql::col_text(r, 1) + "\n"
+  }
+  cor_must(!grp_op.contains("OpenEphemeral"), "1500 groups probe avoids OpenEphemeral")
+  grp_db.close()
+  sh_grp.dispose()
 
   // Legacy chat_listed index fallback (chat_listed_id deferred, chat_listed verified)
   let (sh_old, old_db) = clb_open("clb-legacy")

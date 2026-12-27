@@ -1171,14 +1171,13 @@ fn scan_ord_sql(db : sql::Sql, index : String) -> String {
 }
 
 fn listed_scan_cap(req_count : Int) -> Int {
-  let scaled = req_count * 8
-  if scaled < 2048 { scaled } else { 2048 }
+  if req_count > 268435455 { 2147483647 } else { req_count * 8 }
 }
 
 fn listed_scan_probe_sql(index : String, with_counts : Bool) -> String {
   let over = "EXISTS (SELECT 1 FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 LIMIT 1 OFFSET ?2)"
   if with_counts {
-    "SELECT CASE WHEN (SELECT coalesce(sum(n), 0) FROM chat_counts WHERE station IN (SELECT value FROM json_each(?1))) > ?2 THEN 0 WHEN " + over + " THEN 0 ELSE 1 END"
+    "SELECT CASE WHEN (SELECT coalesce(sum(n), 0) FROM (SELECT cc.n FROM json_each(?1) AS s CROSS JOIN chat_counts AS cc ON cc.station = s.value WHERE cc.n > 0 LIMIT ?2 + 1)) > ?2 THEN 0 WHEN " + over + " THEN 0 ELSE 1 END"
   } else {
     "SELECT NOT " + over
   }
