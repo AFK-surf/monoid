@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "host_runtime"
 import "host_shim"
 import "host_upkeep"
 import "sql_db"
@@ -445,9 +446,14 @@ fn SlackAnswered::has(self : SlackAnswered, ts : String) -> Bool {
 }
 
 fn SlackAnswered::add(self : SlackAnswered, ts : String) -> Unit {
+  let _ = self.claim(ts)
+}
+
+// A press and an end from a peer compete for the same message. Only the first may edit it.
+fn SlackAnswered::claim(self : SlackAnswered, ts : String) -> Bool {
   // Idempotent under one lock: never push duplicates into `order`, and keep `seen`/`order` strictly in sync.
   self.state.with_lock(fn(st) {
-    if st.seen.contains(ts) { return }
+    if st.seen.contains(ts) { return false }
     st.seen.set(ts, true)
     st.order.push(ts)
     if st.order.length() > 500 {
@@ -458,6 +464,7 @@ fn SlackAnswered::add(self : SlackAnswered, ts : String) -> Unit {
       st.order.clear()
       for x in rest { st.order.push(x) }
     }
+    true
   })
 }
 
@@ -502,13 +509,19 @@ struct SlackPressJob {
   plane : Option[host_mesh::PlaneInbox]
 }
 
-fn slack_card_user_name(w : World, data : String, connect_id : String, workspace : String, home_ws : String, user : String) -> String {
-  let body = match host_connects::slack_api_call(w, data, connect_id, workspace, home_ws, "users.info", base_codec::json_obj([("user", sj(user))])) {
-    Ok(body) => body
+fn slack_card_user_name(
+  w : World,
+  data : String,
+  connect_id : String,
+  workspace : String,
+  home_ws : String,
+  user : String,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> String {
+  let u = match host_connects::slack_user_info(w, data, connect_id, workspace, home_ws, user, stop=stop) {
+    Ok(u) => u
     Err(_) => return ""
   }
-  let j = match base_codec::json_parse(body) { Ok(j) if strue(j, "ok") => j; _ => return "" }
-  let u = prop(j, "user")
   let profile = prop(u, "profile")
   for n in [sfield(profile, "display_name"), sfield(u, "real_name"), sfield(profile, "real_name")] {
     if n.trim() != "" { return n }
@@ -774,8 +787,7 @@ fn slack_pressed(
     _ => ""
   }
   if (routed_target != "" && routed_target != here) || thread_route_is_active(thread_route_key(ev.connect_id, channel, thread)) {
-    if answered.has(asked) { job(words.tr("station.feishu.answeredBefore", []), ""); return false }
-    answered.add(asked)
+    if !answered.claim(asked) { job(words.tr("station.feishu.answeredBefore", []), ""); return false }
     let ok_job = SlackPressJob::{ ..press, said }
     let err_job = SlackPressJob::{ ..press, tell: words.tr("station.slack.answerUnconfirmed", []) }
     let on_done = Some(ForwardDone::Press(pool, ok_job, err_job, Some((answered, asked))))

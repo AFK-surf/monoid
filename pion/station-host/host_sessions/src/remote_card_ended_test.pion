@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_mesh"
+import "host_runtime"
 import "station_mesh"
 import "station_sys"
 
@@ -151,6 +152,11 @@ test "remote card end: an unavailable route never falls through to the local con
   debug_assert(remote_connect_learn(data, "notify@origin", "holder", jp("{\"workspace\":\"ws1\",\"kind\":\"slack\"}")).is_ok(), "keep route")
   debug_assert(send(None, Some(forwards)) && send(Some(plane), None), "both missing transports stop here")
   debug_assert(plane.input.try_recv().is_err() && forwards.waiting() == 0, "no request was sent")
+  debug_assert(forward_remote_card_ended(
+    w, data, "notify@origin", "other", "home", "C1", "1.0", "1.7", "Send it?", "", "options",
+    "closed", "", "", Some(plane), Some(forwards), "slack",
+  ), "a workspace mismatch must not fall back to a local edit")
+  debug_assert(plane.input.try_recv().is_err() && forwards.waiting() == 0, "no request on a mismatched route")
   debug_assert(send(Some(plane), Some(forwards)), "the holder gets the request once the route is ready")
   match plane.input.try_recv() {
     Ok(Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, _))) => {
@@ -229,4 +235,87 @@ test "remote card end: an older Slack peer with no reason keeps just the origina
 
 test "remote card end: a local Slack withdrawal still edits the original message" (w : World) {
   check_slack_end_update(w, "withdrawn", "options", "Withdrawn", local=true)
+}
+
+// Deliver each notice through a fresh worker on the same station that handled the button.
+fn check_slack_end_claim(w : World, kind : String, why : String, pressed~ : Bool = false, fail_first~ : Bool = false) -> Unit {
+  let f = app_fixture(w, "end-claim")
+  let engine = r2_test_engine(f.dir, publication_slot())
+  let remoting = rk_remote(w, engine, f.db, f.owner)
+  let answered = remoting.slack_answered
+  let ts = "1700.7"
+  if pressed { answered.add(ts) }
+  jno_must_run(f.db, "INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES('sl1','C777','1700.1','peer')", [])
+  let request = build_remote_card_ended_request(f.dir, "sl1@st1", "ws1", "C777", "1700.1", ts, "Send it?", base_codec::json_obj([("type", sj(kind))]), why, "U1", "1700.8")
+  let send = fn() -> Result[String, String] {
+    let plane = host_mesh::PlaneInbox::new()
+    let req = host_mesh::PeerRequest::local("ws1", "peer", base_codec::json_stringify(request), plane)
+    let pool = WaitPool::new(1, 1)
+    remoting.connect_call(w, f.owner, pool, req, request)
+    run_card_jobs(w, pool)
+    pool.stop()
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(ans), _))) => Ok(ans.result)
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => Err(e)
+      _ => Err("no peer answer")
+    }
+  }
+  let seen : Channel[String] = Channel::new(8)
+  let results : Array[Result[String, String]] = []
+  let mut marked = false
+  app_with_slack(w, seen, fn() {
+    results.push(send())
+    marked = answered.has(ts)
+    if !pressed { results.push(send()) }
+  }, fail_first_update=fail_first)
+  remoting.close()
+  engine.close()
+  f.end()
+  let ok = "{\"result\":null}"
+  if pressed {
+    debug_assert(results[0] == Ok(ok), "acknowledge a card answered here")
+    debug_assert(seen.try_recv().is_err(), "no name lookup or edit after a button or login answer")
+    return
+  }
+  let mut updates = 0
+  while true {
+    match seen.try_recv() {
+      Ok(Some(call)) => if call.starts_with("/chat.update\n") { updates += 1 }
+      _ => break
+    }
+  }
+  if fail_first {
+    debug_assert(results[0] == Err("Slack chat.update failed: internal_error") && !marked, "a failed edit releases the card")
+    debug_assert(updates == 2 && results[1] == Ok(ok), "the same card can be edited again")
+  } else {
+    debug_assert(results[0] == Ok(ok) && results[1] == Ok(ok), "acknowledge both notices")
+    debug_assert(updates == 1, "edit only once across workers")
+  }
+  debug_assert(answered.has(ts), "a successful edit stays marked on the holder")
+}
+
+test "remote card end: a peer cannot overwrite a Slack answer or login code" (w : World) {
+  check_slack_end_claim(w, "options", "message", pressed=true)
+  check_slack_end_claim(w, "login", "closed", pressed=true)
+}
+
+test "remote card end: two deliveries to the Slack holder edit the message once" (w : World) {
+  check_slack_end_claim(w, "options", "withdrawn")
+}
+
+test "remote card end: a failed Slack edit lets the next delivery retry" (w : World) {
+  check_slack_end_claim(w, "options", "withdrawn", fail_first=true)
+}
+
+test "remote card end: a cancelled Slack name lookup sends no request" (w : World) {
+  let f = app_fixture(w, "end-stop")
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let seen : Channel[String] = Channel::new(2)
+  let mut name = ""
+  app_with_slack(w, seen, fn() {
+    name = slack_card_user_name(w, f.dir, "sl1", "ws1", "ws1", "U1", stop=Some(stop))
+  })
+  f.end()
+  debug_assert(name == "" && seen.try_recv().is_err(), "the holder's stop reaches users.info")
 }
