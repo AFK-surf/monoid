@@ -29,7 +29,11 @@ fn comma_workspace_commit(sess : RuntimeSession, view : sync::CloudWorkspace, se
 }
 
 fn comma_workspace_401(sess : RuntimeSession, comma : CommaProvider, streaks : Map[String, (Int, Int64)], ws : String, req_me_seq : Int64) -> Unit {
-  if comma.signing_out || comma.me_seq != req_me_seq { return }
+  if comma.signing_out {
+    if comma.me_seq == req_me_seq { comma.retry_suppressed = true }
+    return
+  }
+  if comma.me_seq != req_me_seq { return }
   let (count, seen) = streaks.get(ws).unwrap_or((0, 0L))
   if seen == req_me_seq { return }
   let next = if count < 7 { count + 1 } else { 7 }
@@ -67,7 +71,12 @@ fn comma_workspace_read_k(sess : RuntimeSession, comma : CommaProvider, ws : Str
 }
 
 fn comma_retry(sess : RuntimeSession, comma : CommaProvider) -> Unit {
-  if sess.stopped || comma.signing_out { return }
+  if sess.stopped { return }
+  if comma.signing_out {
+    comma.retry_suppressed = true
+    return
+  }
+  if comma.identifying && comma.reading_me { return }
   let wait = sync::cloud_ws_backoff_ms(comma.retry)
   let due = sess.sh.rt.now() + wait.to_int64()
   match comma.reread_at {
@@ -79,7 +88,12 @@ fn comma_retry(sess : RuntimeSession, comma : CommaProvider) -> Unit {
 }
 
 fn comma_reopen_later(sess : RuntimeSession, comma : CommaProvider, delay : Int) -> Unit {
-  if sess.stopped || comma.signing_out { return }
+  if sess.stopped { return }
+  if comma.signing_out {
+    comma.retry_suppressed = true
+    return
+  }
+  if comma.identifying && comma.reading_me { return }
   let due = sess.sh.rt.now() + delay.to_int64()
   match comma.reread_at {
     Some(existing) if existing <= due => return
