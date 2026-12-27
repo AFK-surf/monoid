@@ -16,14 +16,21 @@ test "R13 P1-1a: old pure transcript raw B to new file+tf with single HEAD 404 p
   let lvl = S3Level::{ ..base_rig.level, client: c, sink: Some(c.to_sink()) }
   let rig = W8hRig::{ ..base_rig, target: t, client: c, level: lvl }
   let b0 = rig.write_batch(1L, 1L, "r13-p11a-b0", 128)
-  let b_bytes = w8h_bytes("r13-p11a-raw-b", 614400)
-  let b_hash = crypto::sha256_hex(b_bytes)
-  let (_, b_packed) = cas_pack(b_bytes)
-  debug_assert(!station_replica::bundle_eligible(b_bytes.length()) && !station_replica::bundle_eligible(b_packed.length()), "B is direct CAS")
+  let p0 = w8h_bytes("r13-p11a-item-0", 400)
+  let h0 = crypto::sha256_hex(p0)
+  let p1 = w8h_bytes("r13-p11a-item-1", 400)
+  let h1_hash = crypto::sha256_hex(p1)
+  let f2 : Map[String, Int64] = Map::new()
+  f2.set(h0, p0.length().to_int64())
+  f2.set(h1_hash, p1.length().to_int64())
+  let ks = f2.keys()
+  let a_hash = ks[0]
+  let b_hash = ks[1]
+  debug_assert(ks.length() == 2 && ks[0] == a_hash && ks[1] == b_hash, "deterministic f2 key order")
+  let a_bytes = if a_hash == h0 { p0 } else { p1 }
+  let b_bytes = if b_hash == h0 { p0 } else { p1 }
   let b_path = rig.root + "/" + b_hash
   debug_assert(station_sys::write_file_atomic(b_path, b_bytes), "write B")
-  let a_bytes = w8h_bytes("r13-p11a-att-a", 400)
-  let a_hash = crypto::sha256_hex(a_bytes)
   let a_path = rig.root + "/" + a_hash
   debug_assert(station_sys::write_file_atomic(a_path, a_bytes), "write A")
   let mut saved_pin : Option[station_replica::FencePin] = None
@@ -62,9 +69,6 @@ test "R13 P1-1a: old pure transcript raw B to new file+tf with single HEAD 404 p
     let acc = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: saved_pin, check: fn() { Ok(()) }, save: fn(p, _) { saved_pin = Some(p); Ok(()) }, replay: empty_catalog_replay }
     Catalog::open(level.client, "w1", ORIGIN, Some(acc), sink=level.sink)
   }
-  let f2 : Map[String, Int64] = Map::new()
-  f2.set(a_hash, a_bytes.length().to_int64())
-  f2.set(b_hash, b_bytes.length().to_int64())
   let h2 = station_replica::Head::{ ..test_head(2L, [b0], f2), gen: gen, made: 1L, transcript_files: Some(tf_map), partial: false }
   let paths2 : Map[String, String] = Map::new(); paths2.set(a_hash, a_path)
   let res = live_publish(level, rig.root, h2, open_fn, lpv_sources(paths2), fn(_) {}, false, fn(_) {}, receipt, "r13-p11a-pub", fn(r) { receipt = Some(r) },
@@ -302,4 +306,59 @@ test "R13 P1-2: cold added_hashes page 503 after unlocked head PUT fails unlocke
   debug_assert(locked_xy_gets_after_503 == 0 && locked_dq_pack_gets == 0,
     "expected 0 locked X/Y page GETs and 0 D/Q pack GETs after 503, got xy=" + locked_xy_gets_after_503.to_string() + " dq=" + locked_dq_pack_gets.to_string())
   rig.close()
+}
+
+test "R14: same-gen legacy v1 head with fileMeta reuses native compressed CAS when old_cas returns 404" (w : World) {
+  station_sys::set_world(w)
+  let rig = V1Upgrade::new()
+  let payload = llu_distinct_compressible_payload(97, 1048576)
+  let (b_meta, b_packed) = cas_pack(payload)
+  let b_hash = b_meta.orig_sha256
+  let c_hash = b_meta.stored_sha256
+  debug_assert(b_meta.codec != "raw" && c_hash != b_hash && !station_replica::bundle_eligible(payload.length()), "B compresses to distinct direct CAS C")
+  llu_seed_archive_stored(rig, c_hash, b_packed, false)
+  let cat0 = live_ok(rig.open_writer())
+  let cas_path = live_ok(cat0.get("c:" + c_hash)).unwrap_or("")
+  debug_assert(cas_path.contains("/objects/cas/") && live_ok(cat0.get("p:" + cas_path)).is_some(), "healthy native c:C and p: proof exist")
+  let files : Map[String, Int64] = Map::new(); files.set(b_hash, payload.length().to_int64())
+  let tf_map : Map[String, Int64] = Map::new(); tf_map.set(b_hash, payload.length().to_int64())
+  let meta_map : Map[String, station_replica::FileMeta] = Map::new(); meta_map.set(b_hash, b_meta)
+  let old_head = station_replica::Head::{ ..rig.old.head, files: files, transcript_files: Some(tf_map), partial: false }
+  let old_bytes = station_replica::head_with_file_meta_bytes(old_head, meta_map)
+  live_ok(rig.legacy.put(rig.old.key, "head/" + rig.old.head.gen, old_bytes, tagged=true, control=true))
+  let (_, fresh_old) = rig.restore(rig.old.head.gen)
+  debug_assert(fresh_old.legacy && fresh_old.has_file_meta && fresh_old.meta.get(b_hash).is_some(), "same-gen v1 head carries fileMeta")
+  let old_cas_key = rig.legacy.old_cas(c_hash)
+  let base_send = rig.bucket.send(rig.legacy.client.target.bucket)
+  let mut old_cas_gets = 0
+  let client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+    let clean = ca_unquote(u.split("?")[0])
+    if (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_cas_key) {
+      old_cas_gets += 1
+      return test_s3_reply(404, Bytes::new(0))
+    }
+    base_send(m, u, hs, body)
+  })
+  let level = S3Level::{
+    client: client, key: rig.legacy.key, base: rig.legacy.base,
+    stop: host_runtime::CancelToken::new(), sink: None,
+  }
+  let next_base = llu_next_batches(rig, rig.old.head.gen, 1)
+  let next = station_replica::Head::{ ..next_base, files: files, transcript_files: Some(tf_map), partial: false }
+  debug_assert(!rig.paths.contains(b_hash), "no local B")
+  let res = live_publish(
+    level, rig.root, next, fn() { llu_open_with(rig, client) },
+    fn(_) { Ok(rig.paths) }, fn(_) {}, true, fn(_) {}, None, "r14-same-gen-v1-meta",
+    fn(r) { rig.receipt = Some(r) },
+  )
+  let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(res == Ok(0), "R14 must reuse native c:C without failing on 404 old_cas(C), got " + res_s)
+  debug_assert(old_cas_gets == 0, "must not fall back to old_cas(C), got " + old_cas_gets.to_string())
+  let after = live_ok(rig.open_writer())
+  debug_assert(live_ok(after.get("c:" + c_hash)) == Some(cas_path), "native c:C preserved")
+  debug_assert(!rig.bucket.objects.contains(rig.old.key), "legacy v1 head retired")
+  let (view, restored) = rig.restore(next.gen)
+  debug_assert(!restored.legacy && restored.head.to == next.to && restored.head.files.contains(b_hash) && restored.chunks.contains(b_hash), "restored head retains B and tf[B]")
+  debug_assert(live_ok(view.read(restored, "", b_hash)) == Some(payload), "restored B matches byte-for-byte")
+  brd_rm_rf(rig.root)
 }

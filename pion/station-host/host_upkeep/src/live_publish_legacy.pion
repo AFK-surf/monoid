@@ -605,6 +605,7 @@ fn live_push_head_candidates(
   head_files : Map[String, Int64],
 ) -> Unit {
   for hash in p.meta.keys() { live_push_meta_candidate(out, hash, p.meta[hash], head_files) }
+  if p.legacy { return }
   for hash in p.chunks.keys() {
     if p.meta.contains(hash) { continue }
     let sz_opt = match p.head.transcript_files {
@@ -621,7 +622,7 @@ fn live_collect_previous_candidates(
 ) -> Map[String, Array[station_replica::FileMeta]] {
   let out : Map[String, Array[station_replica::FileMeta]] = Map::new()
   if let Some(cur) = heads.get(head.gen) {
-    if !cur.legacy { live_push_head_candidates(out, cur, head.files) }
+    live_push_head_candidates(out, cur, head.files)
   }
   for g in heads.keys() {
     let p = heads[g]
