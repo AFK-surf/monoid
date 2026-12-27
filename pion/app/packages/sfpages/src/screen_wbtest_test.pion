@@ -4713,7 +4713,6 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     d.place.v = "31.2, 121.5"
     d.push.v = "到点了"
     d.shown.set(true)
-    d.settings_asked = true
     d.settings.set(Some(codec::Json::Object(collections::ordered_map_from_array([("recording", codec::Json::True), ("enrolled", codec::Json::True), ("tidy", codec::Json::True)]))))
     d.pose_asked.set(1)
     d.half_open = true

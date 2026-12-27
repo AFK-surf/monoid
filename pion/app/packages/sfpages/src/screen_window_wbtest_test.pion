@@ -550,34 +550,6 @@ test "a device in two windows, asked for something in one: the panel that was as
 }
 
 ///|
-test "a device in two windows, 调试's panel closed in one for what was pressed in it: that place pressed again at once does nothing there, and in the other what it does there" {
-  aw_words()
-  for at_first in [true, false] {
-    let ways = rs_ways()
-    let r = window_rig(doing=ways.told)
-    simulator_live(r)
-    window_twice(r)
-    let wid = window_rested(r)
-    rs_kept(r, ways, ["screen.relaunch", "screen.screenshot"])
-    let (here, there) = if at_first { (0, wid) } else { (wid, 0) }
-    let at = signals::ref_new((0.0, 0.0, 0.0, 0.0))
-    r.t.in_window(here, fn() {
-      rs_press(r, rs_word("relaunch"))
-      at.v = rs_key(r, "Other").rect
-    })
-    let given = fn() { (r.told("screen.relaunch").length(), r.inputs().length()) }
-    let tapped = fn(w : Int) { r.t.in_window(w, fn() { r.t.tap(at.v.0 + at.v.2 / 2.0, at.v.1 + at.v.3 / 2.0) }) }
-    tapped(here)
-    tapped(here)
-    let twice = given()
-    // (the device's picture is there)
-    tapped(there)
-    let more = given().1 - twice.1
-    if twice != (1, 0) || more == 0 { panic("closed in the first \{at_first}: \{twice.0} started again, the device given \{twice.1} things by the second press there, \{more} by one in the other") }
-  }
-}
-
-///|
 test "the window of its own has no way back; 控制中心's 断开 closes the window, not the run, its view let go of" {
   let r = window_rig()
   let key = screen_key("ws-1/st-1", "browser:tab-1")

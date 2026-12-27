@@ -170,6 +170,8 @@ struct ScreenSess {
   mut fill_host : String
   mut fill_owed : Option[(String, String)]
   mut heard : Bool
+  /// How often it came live: told so where it was not, or first by its view opened again.
+  mut came : Int
   passkey_step : signals::Signal[String]
   passkey_dismissed : signals::Signal[Option[String]]
   mut passkey_run : Option[hostapi::PasskeyRun]
@@ -343,6 +345,7 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         fill_host: "",
         fill_owed: Option::None,
         heard: false,
+        came: 0,
         passkey_step: signals::signal(""),
         passkey_dismissed: signals::signal(Option::None),
         passkey_run: Option::None,
@@ -1573,6 +1576,7 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
       self.heard = true
       if settings::text(Some(s), "phase") == "live" {
         self.auth_stale_retries = 0
+        if !was_live { self.came += 1 }
       }
       // (where it says its pointer, or none; one said on its own kept where a state says nothing of it)
       match settings::field(self.state, "cursor") {
