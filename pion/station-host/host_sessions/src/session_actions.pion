@@ -1056,9 +1056,11 @@ fn sort_cut_off[T](rows : Array[(Bool,Int64,String,T,String)]) -> Unit {
 
 // A session cut off that may still be taken up: here, idle, not archived nor handed away; its chat and name as the
 // chat list names it (its own chat's, by hand or by its agent, else the session's), "" for none.
-fn interrupted_row(db : sql_db::Db, key : String) -> Option[Map[String,base_codec::Json]] {
+fn interrupted_row(db : sql_db::Db, key : String) -> Option[Map[String,base_codec::Json]] { interrupted_read(db, key).unwrap_or(None) }
+
+fn interrupted_read(db : sql_db::Db, key : String) -> Result[Option[Map[String,base_codec::Json]], sql_db::SqlError] {
   let sql = "SELECT s.ws, s.last_active_at, t.id AS thread, COALESCE(NULLIF(t.title,''), NULLIF(t.auto_title,''), s.title, '') AS title FROM sessions s LEFT JOIN threads t ON t.id = (SELECT id FROM threads WHERE home = COALESCE(NULLIF(s.conv, ''), s.key) ORDER BY id LIMIT 1) WHERE s.key=?1 AND s.running=0 AND s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)"
-  match db.first(sql,[base_codec::json_str(key)]) { Ok(r) => r; Err(_) => None }
+  db.first(sql,[base_codec::json_str(key)])
 }
 
 fn sees_ws_of(row_ws : base_codec::Json, ws : String, home : Bool) -> Bool {
@@ -1085,11 +1087,13 @@ fn interrupted_candidates(owner : TurnOwner, body : String) -> Array[String] {
 fn interrupted_asked(db : sql_db::Db, owner : TurnOwner, body : String, ws : String, home : Bool, gone_too~ : Bool = false) -> Array[String] {
   let found : Array[(Bool,Int64,String,Unit,String)] = []
   for key in interrupted_candidates(owner,body) {
-    match interrupted_row(db,key) {
-      Some(row) => if sees_ws_of(sql_db::row_val(row,"ws"),ws,home) { found.push((cut_off_led(db,key),int_column(row,"last_active_at"),key,(),"")) }
+    match interrupted_read(db,key) {
+      // (not read now: it stays offered)
+      Err(_) => ()
+      Ok(Some(row)) => if sees_ws_of(sql_db::row_val(row,"ws"),ws,home) { found.push((cut_off_led(db,key),int_column(row,"last_active_at"),key,(),"")) }
       // (one that can no longer be taken up is let go: by a resume whoever asks; a dismissal lets go and counts one of
       // the asker's workspace or gone from here, hub.ts `dismissInterrupted`)
-      None => if !gone_too { let _ = owner.interrupted.remove(key) } else {
+      Ok(None) => if !gone_too { let _ = owner.interrupted.remove(key) } else {
         match db.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
           Ok(Some(row)) if !sees_ws_of(sql_db::row_val(row,"ws"),ws,home) => ()
           Err(_) => ()
@@ -1106,19 +1110,22 @@ fn interrupted_asked(db : sql_db::Db, owner : TurnOwner, body : String, ws : Str
 }
 
 // Those cut off taken up again (hub.ts `resumeInterrupted`, the actor's `recover`): each goes on with RESUME_AFTER_RESTART
-// in its last turn's chat, newest active first. How many were.
+// in its last turn's chat, newest active first. How many were: one that could not be now stays offered.
 fn resume_interrupted(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, body : String, ws : String, home : Bool) -> Int {
   let keys = interrupted_asked(db,owner,body,ws,home)
   let mut n = 0
   for key in keys {
-    let _ = owner.interrupted.remove(key)
-    if owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { continue }
+    let taken = fn() -> Unit { let _ = owner.interrupted.remove(key) }
+    if owner.active.contains(key) || has_suspended_turn(owner, key) { taken(); continue }
+    if owner.rooms.held(key) { continue }
     let srow = match db.first("SELECT * FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
     let thread = match db.first("SELECT thread FROM turns WHERE session_key=?1 AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",[base_codec::json_str(key)]) {
       Ok(Some(r)) => int_column(r,"thread")
-      _ => continue
+      // (it never had a turn in a thread: nothing to take up)
+      Ok(None) => { taken(); continue }
+      Err(_) => continue
     }
-    match resume_turn(w,s,e,db,owner,srow,key,thread,cut_off_words(db,owner,key)) { Ok(_) => n = n + 1; Err(_) => () }
+    match resume_turn(w,s,e,db,owner,srow,key,thread,cut_off_words(db,owner,key)) { Ok(_) => { taken(); n = n + 1 }; Err(_) => () }
   }
   if keys.length() > 0 && owner.box.try_send(Request::PersonChangedOverview) { wake() }
   n

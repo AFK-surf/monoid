@@ -66,10 +66,11 @@ fn cl_alone(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner
   if clock.now_mono() < until { clock.advance(until - clock.now_mono()) }
 }
 
-// That nothing of `chat` is queued, and the actor comes back for it by itself: gone on with then, once, there being room.
+// That nothing of `chat` is queued, and the actor comes back for it by itself, right after a command of it at once: gone on
+// with then, once, there being room.
 fn cl_goes_on(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, hourly : Bool, launched : Channel[String], words : String, at : String) -> Unit {
   let left = waiting_delay_ms(owner, clock.now_mono())
-  sched_must(!owner.failover.cap_queue.is_queued("chat") && left > 0L && left <= CAP_LOOK_MS && bpr_launched(launched).length() == 0, at + "looked at again: " + cr_stands(db, owner) + ", in " + left.to_string())
+  sched_must(!owner.failover.cap_queue.is_queued("chat") && left >= 0L && left <= CAP_LOOK_MS && bpr_launched(launched).length() == 0, at + "looked at again: " + cr_stands(db, owner) + ", in " + left.to_string())
   clock.advance(left)
   cr_rounds(w, s, engine, db, owner, clock, hourly, false)
   let went = bpr_launched(launched)
@@ -275,7 +276,7 @@ test "cap look: a turn cut off goes on all the same where the store takes no pau
         cr_rounds(w, s, engine, db, owner, clock, hourly, true)
         sched_must(db.exec("UPDATE deliveries SET delivered_at=40").is_ok(), "taken back")
         cr_rounds(w, s, engine, db, owner, clock, hourly, true)
-        if why == "held" { owner.rooms.end("chat") }
+        if why == "held" { owner.rooms.end("chat"); cr_rounds(w, s, engine, db, owner, clock, hourly, true) }
       }
       cr_takes(db)
       cl_goes_on(w, s, engine, db, owner, clock, hourly, launched, cl_words("cut off"), at)

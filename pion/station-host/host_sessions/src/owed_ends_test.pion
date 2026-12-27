@@ -29,6 +29,7 @@ fn owe_rig(name : String) -> OweRig {
 }
 
 fn owe_station(data : String, db : sql_db::Db, clock~ : ActorClock = ActorClock::new(1700000000000L, 0L)) -> OweRig {
+  wt_in_workspace(data)
   let owner = br_clock_owner(wt_test_owner(data), clock)
   let told : Array[String] = []
   owner.opener = Some(fn(turn : String, _ : String, state : String, _ : String) -> Unit { told.push(turn + ":" + state) })

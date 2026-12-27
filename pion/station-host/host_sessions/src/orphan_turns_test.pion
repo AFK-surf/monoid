@@ -196,6 +196,7 @@ test "orphan_turns: a wait whose open turn cannot be closed is tried again" (w :
   station_sys::set_world(w)
   let data = scratch("orphan-retry")
   let db = wt_setup_db(data)
+  wt_in_workspace(data)
   let owner = wt_test_owner(data)
   let engine = r2_test_engine(data, owner.events)
   ot_session(db, "s", 0L)

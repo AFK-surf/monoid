@@ -105,16 +105,25 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
       match owner { Some(o) => told_session_pending(o, key, left); None => () }
       true
     }
-    Ok(None) => false
-    // (a `-stop` after it would let go of it too)
-    Err(_) => { match owner { Some(o) => { o.rooms.drop_thread_commands(key); look_failed(o) }; None => () }; false }
+    // (gone since it was asked for: what stood behind it is looked at)
+    Ok(None) => { match owner { Some(o) => o.inbox_changed = true; None => () }; false }
+    // (a `-stop` after it would let go of it too; what is due behind it is so with that look, no sooner)
+    Err(_) => {
+      if let Some(o) = owner {
+        o.rooms.drop_thread_commands(key)
+        look_failed(o)
+        let now = o.mono_ms()
+        if o.waiting.get(key) is Some(due) && due.due_mono_ms <= now { o.waiting.set(key, WaitingTimer::{ due_mono_ms: now + o.failover.look_again.delay(now), seconds: due.seconds }) }
+      }
+      false
+    }
   }
 }
 
 // What the actor does with a command asked of it (`rooms.schedule_thread_command`): taken as delivered, then done
-// (`act`, letting go only what waited as it came) and what waits given (`deliver`). Not taken (done by an ask before,
-// or the store not written), nothing: delivering again would only ask it again at once, a loop with nothing changed;
-// one the store did not take is asked again as the inbox is looked at again for it (look_again.pion).
+// (`act`, letting go only what waited as it came) and what waits given (`deliver`). Not taken, nothing is done here: behind
+// one gone since, the inbox is looked at in the actor's next round; one the store did not take is asked again with the look
+// that failure asks for (look_again.pion), each later than the one before, never at once: a loop with nothing changed.
 fn thread_command_asked(s : Scope, db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, act : (Scope) -> Unit, deliver : (Scope) -> Unit, owner~ : Option[TurnOwner] = None, with_it~ : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] = None) -> Unit {
   if take_thread_command(db, key, thread, n, at, owner~, with_it~) {
     act(s)

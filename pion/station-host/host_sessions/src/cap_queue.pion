@@ -423,7 +423,6 @@ fn cap_check_and_enqueue(
     Some(id) => owner.claim_profile(key, id)
     None => owner.unclaim(key)
   }
-  if admitted is Some(_) || auto is None { goes_on_later(db, owner, key) }
   admitted
 }
 
@@ -706,6 +705,8 @@ fn pause_for_alternative(w : Option[World], db : sql_db::Db, owner : TurnOwner, 
 fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], row : Map[String, base_codec::Json], key : String, pinned : Bool, now : Int64, intent : QueuedAutoTurn) -> Bool {
   let rt = text_column(row, "runtime")
   let profile = text_column(row, "profile")
+  // (a `-stop` of its chat yet to be done goes first, and lets go of the place this waits in)
+  if owner.rooms.thread_command_waits(key, stop=true) { keep_auto(db, owner, key, profile, intent); return false }
   let model = optional(text_column(row, "model"))
   // An interrupted turn need not have a rate-limit timer. If failover
   // stayed on a spent account, check for a full but otherwise usable pool.
@@ -731,15 +732,15 @@ enum PendingWork {
 }
 
 // The first input replaces the resume in its FIFO position. Here alone: what the store says goes on by itself still does,
-// and has that position again where the input is taken back (cap_restart.pion), its timer there till a turn begins. False: not
-// now, both stay.
+// and has that position again where the input is taken back (cap_restart.pion), its timer there till a turn begins
+// (own_start.pion). False: not now, both stay.
 fn cap_place_taken(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let queue = owner.failover.cap_queue
   let info = match queue.get(key) { Some(i) if i.queued_auto.is_some() => i; _ => return true }
   info.newest = match cap_latest_person_msg(db, key) { Ok(ts) => ts; Err(_) => return false }
   owner.unclaim(key)
   info.queued_auto = None
-  if info.turn == "" { let _ = queue.remove(key); goes_on_later(db, owner, key) }
+  if info.turn == "" { let _ = queue.remove(key) }
   true
 }
 
@@ -772,7 +773,7 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
     let key = text_column(b.session, "key")
     if !live.contains(key) || !b.only_notices() || queue.is_queued(key) || owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
     match goes_on_in_store(db, owner, key) {
-      Ok(goes) if cap_takes_place(db, key, match goes { Some((auto, _)) => Some(auto); None => None }) => ()
+      Ok(goes) if cap_takes_place(match goes { Some((auto, _)) => Some(auto); None => None }, false) => ()
       Ok(_) => {
         restore_cap_waits(db, owner, Map::new(), owner.wall_ms_opt(None), owner.mono_ms(), only=Some(key))
         if !queue.is_queued(key) { added.set(key, true); goes_on_later(db, owner, key) }
@@ -787,8 +788,9 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
     let info = match queue.get(key) { Some(i) => i; None => continue }
     let transient = info.turn == "" && info.queued_auto.is_some()
     let given = live.get(key)
+    let takes = fn() -> Bool { given is Some(b) && cap_takes_place(info.queued_auto, !b.only_notices()) }
     // Validate automatic wakes lazily, once the preceding account has been tried.
-    let mut goes_on = if given is None || !cap_takes_place(db, key, info.queued_auto) { info.queued_auto } else { None }
+    let mut goes_on = if takes() { None } else { info.queued_auto }
     let pause = if goes_on is None && !transient { standing_pause(db, key) } else { Ok(None) }
     if owner.active.contains(key) || owner.stopping.contains(key) || (goes_on is None && !transient && pause is Ok(None)) {
       if !owner.active.contains(key) { owner.release_slot(key) }
@@ -801,7 +803,7 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
         Ok(auto) => info.queued_auto = auto
         Err(_) => { added.set(key, true); continue }
       }
-      if given is None || !cap_takes_place(db, key, info.queued_auto) { goes_on = info.queued_auto }
+      if !takes() { goes_on = info.queued_auto }
     }
     if let Some(intent) = goes_on { out.push(AutoWork(key, intent)) } else if let Some(b) = given {
       // (a command is given to nobody, and may be refused: it takes no place)

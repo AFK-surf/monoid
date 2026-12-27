@@ -179,7 +179,7 @@ test "unread words: a turn cut off by a restart before its prompt went is told s
       for cut in [next, "again"] {
         if cut == "again" { r2_seed_turn(db, "s1", cut, BPR_PROFILE, "resume", 2500L) }
         debug_assert(end_cut_off_in_db(db, "s1", cut, 2600L, bind_notice=false) is Ok(true), cut + " cut off")
-        let (words, _) = auto_resume_prompt_for(db, owner, "s1")
+        let (words, _) = match auto_resume_prompt_for(db, owner, "s1") { Some(p) => p; None => panic("not now") }
         debug_assert(words == station_drivers::RESUME_AFTER_RESTART + (if out { " " + READ_CHAT_FIRST } else { "" }), cut + ": " + words)
       }
     })

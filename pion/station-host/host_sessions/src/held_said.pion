@@ -36,19 +36,18 @@ fn only_held(owner : TurnOwner, key : String, batch : InputBatch) -> Bool {
 // over, a retry, another account) asks this, never `has_pending_delivery`: that says yes to what is held, for which no
 // turn starts, and its own turn would be given up for nothing.
 fn can_give(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
-  if !has_pending_delivery(db, key, notices=Some(owner.notices)) { return false }
+  gives_now(db, owner, key, has_pending_delivery(db, key, notices=Some(owner.notices)))
+}
+
+// The same, `waits` whether anything waits there at all.
+fn gives_now(db : sql_db::Db, owner : TurnOwner, key : String, waits : Bool) -> Bool {
   let with_process = owner.failover.held_runners.contains(key)
   // (nothing begins for it while a process holds messages of its: written_held.pion)
-  if with_process && !owner.active.contains(key) { return false }
+  if !waits || (with_process && !owner.active.contains(key)) { return false }
   if !owner.failover.held_said.contains(key) && !held_unanswered(owner, key) && !with_process { return true }
-  match pending_batches(db, owner.notices, held=owner.failover.held_runners) {
-    Ok(batches) => {
-      for b in batches { if text_column(b.session, "key") == key { return !only_held(owner, key, b) } }
-      if with_process { return false }
-    }
-    Err(_) => ()
-  }
-  true
+  let batches = match pending_batches(db, owner.notices, held=owner.failover.held_runners) { Ok(bs) => bs; Err(_) => return true }
+  for b in batches { if text_column(b.session, "key") == key { return !only_held(owner, key, b) } }
+  !with_process
 }
 
 // What of `batch` may be given now, with its session's row: all of it where nothing is held so, else its notices. None:

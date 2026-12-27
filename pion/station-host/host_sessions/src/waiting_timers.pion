@@ -620,7 +620,7 @@ fn restore_wait_row(owner : TurnOwner, row : Map[String, base_codec::Json], now_
 }
 
 // Delay in ms until the next unheld waiting timer fires, or -1 if none is armed/unheld.
-// Held sessions (`begins_held`) are skipped here so none busy-spins at 0 ms; let go of, they are due at once.
+// Held sessions (`own_start_held`) are skipped here so none busy-spins at 0 ms; let go of, they are due at once.
 fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   // (and CMFT drafts' heartbeats: cmft_turns.pion; its held turns and parked asks the actor's loop waits for itself,
   // as it settles them once a round: actor.pion)
@@ -633,7 +633,7 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
     let tier = owner.tiers.delay(now_mono_ms)
     if tier >= 0L && (best < 0L || tier < best) { best = tier }
     // (FB-66: deferred 5s tools-unheard restart backoff: tools_unreachable.pion)
-    let tools_d = owner.failover.tools.next_retry_delay_ms(now_mono_ms, is_held=fn(k : String) -> Bool { begins_held(owner, k) })
+    let tools_d = owner.failover.tools.next_retry_delay_ms(now_mono_ms, is_held=fn(k : String) -> Bool { own_start_held(owner, k) })
     if tools_d >= 0L && (best < 0L || tools_d < best) { best = tools_d }
     // (and starts whose lender did not serve them, made again: borrow_retry.pion)
     let borrow = borrow_retry_delay_ms(owner, now_mono_ms)
@@ -648,7 +648,7 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
     let again = owner.failover.look_again.delay(now_mono_ms)
     if again >= 0L && (best < 0L || again < best) { best = again }
     for key in owner.waiting.keys() {
-      if begins_held(owner, key) || moving_here(owner,key) { continue }
+      if own_start_held(owner, key) { continue }
       let left = owner.waiting[key].due_mono_ms - now_mono_ms
       let d = if left > 0L { left } else { 0L }
       if best < 0L || d < best { best = d }
@@ -659,7 +659,7 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
 
 // Whether `key` has input still to deliver, propagating SQLite errors instead of swallowing them as `false`.
 fn has_pending_delivery_checked(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None) -> Result[Bool, String] {
-  match notices { Some(n) => match n.pending.get(key) { Some(b) if b.length() > 0 => return Ok(true); _ => () }; None => () }
+  if notices is Some(n) && n.waits_for(key) { return Ok(true) }
   match db.first("SELECT 1 FROM (SELECT session, thread FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT session, thread FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL) p JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
@@ -758,6 +758,12 @@ let DUE_WAITS_STEP_MS : Int64 = 100L
 let DUE_WAITS_GIVEN_MOST : Int = 4
 
 fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
+  waits_noted(owner)
+  fire_what_is_due(w, s, e, db, owner, now_mono_ms)
+  waits_looked_after(db, owner)
+}
+
+fn fire_what_is_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
   let _ = poll_mid_turn_waits(db, owner, now_mono_ms, home=fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, now_wall_ms=owner.wall_ms(w))
   // (as the station stops nothing due begins a turn: each is handed over as armed, stop_window.pion)
   if owner.leaving() { let _ = cmft_turns_tick(w, db, owner, now_mono_ms); return }
@@ -783,7 +789,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let began = owner.mono_ms()
   let due : Array[(String, WaitingTimer)] = []
   for key in owner.waiting.keys() {
-    if begins_held(owner, key) || moving_here(owner,key) { continue }
+    if own_start_held(owner, key) { continue }
     let timer = owner.waiting[key]
     if timer.due_mono_ms <= now_mono_ms {
       // (the one longest over first, so none is left to the next round for ever)
@@ -801,7 +807,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if tried > 0 && (owner.mono_ms() - began >= DUE_WAITS_STEP_MS || untaken.length() >= DUE_WAITS_GIVEN_MOST) { break }
     tried = tried + 1
     let (key, timer) = item
-    if begins_held(owner, key) || moving_here(owner,key) { continue }
+    if own_start_held(owner, key) { continue }
     if net_put_off(db, owner, key, owner.wall_ms(w), now_mono_ms) { continue }
     let net = net_try_of(owner, key).is_some()
     // (the next due makes room for it: `net_put_off`)
@@ -816,31 +822,31 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       drain = true
       continue
     }
-    let k = base_codec::json_str(key)
-    // timer: backoff. The store not read or written now, or the end of the turn that waits not in it yet: the same wait,
-    // tried again.
-    let put_off = fn(why : String) -> Unit {
+    // timer: backoff. Not now, the store not read or written, or the end of the turn that waits not in it yet: the same
+    // wait, tried again.
+    let put_off_for = fn(why : String, ms : Int64) -> Unit {
       if why != "" { io_eprintln(w, "waiting: " + why) }
-      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + ORPHAN_RETRY_MS, seconds: timer.seconds })
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + ms, seconds: timer.seconds })
       if asked { owner.retries.entry_or_new(key).asked_now = true }
     }
-    let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
-      Ok(Some(r)) => r
-      Ok(None) => { borrow_abandon(owner, key); continue }
-      Err(err) => { put_off(err.message); continue }
+    let put_off = fn(why : String) -> Unit { put_off_for(why, ORPHAN_RETRY_MS) }
+    let (srow, said) = match own_turn(db, owner, key) {
+      OwnTurn::May(row, said) => (row, said)
+      OwnTurn::NotYet(why, ms) => { put_off_for(why, ms); continue }
+      OwnTurn::Away => continue
+      OwnTurn::Gone => { borrow_abandon(owner, key); continue }
     }
-    // (due while the station is out of its workspace: armed again as it is back, `waits_back`)
-    if out_of_workspace(w, owner.data, optional(text_column(srow, "ws"))) { continue }
     // (the end of the turn that waits is not written yet, owed_ends.pion: the same wait, right after it)
     if e.owed.by.contains(key) { put_off(""); continue }
-    if !held_unanswered(owner, key) && model_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
+    let waits = said || owner.notices.waits_for(key)
+    if waits && !held_unanswered(owner, key) && model_input(db, owner, key) { clear_failed_input(owner, key) }
     // (a turn cut off that has not gone on yet: tried again, what waits for its chat with it)
     match crash_wait_stands(db, key) {
       Ok(None) => ()
       Ok(Some((turn, tid))) => { launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid); continue }
       Err(err) => { put_off(err.message); continue }
     }
-    if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) {
+    if gives_now(db, owner, key, waits) && !held_for_retry_wait(db, owner, key) {
       // (what was not read of a chat that waits for room is asked again beside it)
       if timer.seconds <= 0L { let _ = cap_place_back(db, owner, key, owner.wall_ms(w), now_mono_ms) }
       // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
@@ -884,15 +890,16 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
 }
 
 fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, intent : QueuedAutoTurn) -> Unit {
-  if begins_held(owner, key) || moving_here(owner, key) || has_suspended_turn(owner, key) || owner.failover.handoff_in_flight.contains(key) { return }
-  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => r
-    Ok(None) => { wait_let_go(owner, key); return }
-    Err(_) => return
+  if begins_held(owner, key) || moving_here(owner, key) || has_suspended_turn(owner, key) { return }
+  let (row, said) = match own_turn(db, owner, key) {
+    OwnTurn::May(row, said) => (row, said)
+    // (its place stands, asked for again with the next look: right after its command, or as what was not read may be)
+    OwnTurn::NotYet(why, _) => { if why != "" { look_failed(owner) }; return }
+    OwnTurn::Away => return
+    OwnTurn::Gone => { wait_let_go(owner, key); return }
   }
-  if can_give(db, owner, key) && cap_takes_place(db, key, Some(intent)) && !held_for_retry_wait(db, owner, key) { return }
-  // (in no workspace of its chat now: nothing starts, unbound.pion)
-  if !may_begin_in(owner, optional(text_column(row, "ws"))) { return }
+  // (it goes first, but for what is held for this very wait: not read now, neither goes)
+  if cap_takes_place(Some(intent), said) && gives_now(db, owner, key, said || owner.notices.waits_for(key)) && !held_for_retry_wait(db, owner, key) { return }
   if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
     let _ = owner.failover.cap_queue.remove(key)
   }
@@ -975,7 +982,6 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let held = if asked && retrying { 0L } else { waiting_wake_held(Some(w), db, owner, srow, refill, retrying && !borrowing, owner.wall_ms(w)) }
   if held > 0L { put_wait_off(db, owner, key, last, held, secs, now_ms, now_mono_ms); net_waits_account(owner, key, last); return true }
   let rt = text_column(srow, "runtime")
-  if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { owner.release_slot(key); return false }
   if !asked && !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, now_ms, WaitingWake(last, secs)) { return true }
   let prof_now = text_column(srow, "profile")
   let borrow_blocked = owner.borrow.waits_slot(w, owner, key, prof_now, asked || pinned_now || cap_admitted(db, key) == prof_now, ws=text_column(srow, "ws"), model=text_column(srow, "model")) || owner.borrow.waits(w, owner, prof_now, rt, text_column(srow, "ws"), local=false)

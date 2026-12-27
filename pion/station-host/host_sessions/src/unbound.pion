@@ -21,31 +21,30 @@ fn session_in_a_workspace(w : World, db : sql_db::Db, data : String, session : S
   session_member(w, data, ws)
 }
 
-// Whether the station is out of `ws` now. Its workspaces not read say nothing.
-fn out_of_workspace(w : World, data : String, ws : Option[String]) -> Bool {
-  disk_json(w, data + "/mesh/cloud.json") is Ok(cloud) && !full_member(cloud, ws)
+// Whether the station is in workspace `ws` of a chat now. None: what it keeps of its workspaces was not read, which says
+// neither.
+fn in_workspace_of(data : String, ws : Option[String]) -> Option[Bool] {
+  if ws == Some(host_mesh::LOCAL_WORKSPACE) { return Some(true) }
+  match host_native::cloud_snapshot(data) {
+    Ok(said) => match base_codec::json_parse(said.raw) { Ok(cloud) => Some(full_member(cloud, ws)); Err(_) => None }
+    Err(station_sys::StrictReadErr::NotFound) => Some(false)
+    Err(_) => None
+  }
+}
+
+// Whether the station is out of the workspace of `session`'s chat now, as it says itself: only then does what goes on there wait
+// for it to be back, which is told once (`handle_workspace_back`). Not read, it is asked again.
+fn session_out(db : sql_db::Db, data : String, session : String) -> Bool {
+  match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(session)]) {
+    Ok(row) => in_workspace_of(data, match row { Some(r) => optional(text_column(r, "ws")); None => None }) == Some(false)
+    Err(_) => false
+  }
 }
 
 // Whether a chat of `ws` may begin a turn here, as a look at the inbox asks. Where the station's workspaces could not be
 // read that says nothing of it, and the inbox is looked at again (look_again.pion).
 fn may_begin_in(owner : TurnOwner, ws : Option[String]) -> Bool {
-  if ws == Some(host_mesh::LOCAL_WORKSPACE) { return true }
-  match host_native::cloud_snapshot(owner.data) {
-    Ok(said) => if base_codec::json_parse(said.raw) is Ok(cloud) { return full_member(cloud, ws) }
-    Err(station_sys::StrictReadErr::NotFound) => return false
-    Err(_) => ()
-  }
-  look_failed(owner)
-  false
-}
-
-// `launch_auto_resume_turn`'s turn kept until the station is in its workspace: true where it is not now. One of a chat
-// it may not go on in here (`resumable_session`) waits for none.
-fn resume_waits_for_workspace(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Bool {
-  if session_in_a_workspace(w, db, owner.data, key) { return false }
-  if resumable_session(db, key) is Ok(None) { return false }
-  owner.failover.unbound_resumes.set(key, (turn, tid))
-  true
+  match in_workspace_of(owner.data, ws) { Some(may) => may; None => { look_failed(owner); false } }
 }
 
 // What the plane's look tells the sessions actor of the change between two views of the station's workspaces: Some(true)
@@ -108,7 +107,7 @@ fn unbound_resumes_again(s : Scope, owner : TurnOwner, go : (Scope, String, Stri
 }
 
 fn handle_in_workspace_again(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner) -> Unit {
-  written_held_back(owner, fn(key : String) -> Bool { session_in_a_workspace(w, db, owner.data, key) })
+  written_held_back(owner, fn(key : String) -> Bool { !session_out(db, owner.data, key) })
   // (a turn kept as the station began, first: it goes on as itself, not as one cut off again)
   let kept = unbound_resumes_again(s, owner, fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid) })
   let rows = match db.all("SELECT key FROM sessions INDEXED BY sessions_running WHERE running=1 AND archived_at IS NULL", []) {

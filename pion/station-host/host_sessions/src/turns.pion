@@ -1193,7 +1193,7 @@ fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
   match result {
     Err(_) => owner.release_slot(key)
     // (a notice may have waited to be given in it: that is looked at anew)
-    Ok(ResumeTurnOutcome::TerminalNotice) => { owner.release_slot(key); cap_look_over(db, owner, key); owner.inbox_changed = true }
+    Ok(ResumeTurnOutcome::TerminalNotice) => { owner.release_slot(key); owner.inbox_changed = true }
     Ok(ResumeTurnOutcome::Started) => owner.unclaim(key)
     _ => ()
   }
@@ -1204,9 +1204,11 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   // (its process may still act on messages it holds, which begin the next turn once it is over: written_held.pion)
   if owner.failover.held_runners.contains(key) { return Err((409, "session is busy")) }
   if owner.leaving() { return Err((503, STATION_STOPPING)) }
+  // (one a restart cut off is left to a person where it cannot start as its chat is set up, 500, never for the store)
+  let store_code = if fail_on_plan_err { 503 } else { 500 }
   let cmft_prep = match cmft_prepared {
     Some(_) => cmft_prepared
-    None => match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((if err == "session is busy" { 409 } else { 500 }, err)); Ok(p) => p }
+    None => match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((if err == "session is busy" { 409 } else { store_code }, err)); Ok(p) => p }
   }
   let target = base_codec::json_str(key)
   let turn_id = new_id(w)
@@ -1374,7 +1376,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           station_store::hub_inbox_reset_action_pending_tx(t, ak, now, seq_idx~)
         })
       }
-      return Err((500, err))
+      return Err((store_code, err))
     }
   }
   match start_runner(w, s, e, db, owner, active_srow, key, turn_id, user_line(words), false, preplanned=Some(planned), failure~, cmft_prepared=cmft_prep, begins=pending) {

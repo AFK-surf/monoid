@@ -296,7 +296,9 @@ fn adopt_cut_off_turns_with(
   }
 }
 
-fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (String, Option[PendingInput]) {
+// The words a turn cut off goes on with, and what waits for its chat among them. None: not now, a command of it goes first
+// (`-stop` ends all of this), or what waits there was not read.
+fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[(String, Option[PendingInput])] {
   let mut words = cut_off_words(db, owner, key)
   // (cut off before the agent said which session it is: it goes on in a new one, which holds nothing of what was asked.
   // One cleared is told where to read as it opens: `turn_afresh_plan`)
@@ -306,27 +308,43 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
   }
   let mut pending_input : Option[PendingInput] = None
   let apart : Map[String, Bool] = Map::new()
-  match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~) {
-    Ok(batches) if !apart.contains(key) => {
-      for b in batches {
-        if text_column(b.session, "key") == key && b.messages.length() > 0 {
-          words = words + "\n\n" + b.messages.join("\n\n")
-          pending_input = Some(PendingInput::{
-            deliveries: b.deliveries,
-            notices_upto: b.notices_upto,
-            choices: [],
-            widgets: [],
-            moved: false,
-            newest: b.newest(),
-          })
-          break
-        }
-      }
-    }
-    // (not read whole: given with the next look)
-    _ => look_failed(owner)
+  let batches = match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~) {
+    Ok(all) => all
+    Err(_) => return None
   }
-  (words, pending_input)
+  for b in batches {
+    if text_column(b.session, "key") != key { continue }
+    if b.commands.length() > 0 { return None }
+    if apart.contains(key) {
+      // (what was left there before is not given back yet: neither goes now, but with the next look)
+      look_failed(owner)
+    } else if b.messages.length() > 0 {
+      words = words + "\n\n" + b.messages.join("\n\n")
+      pending_input = Some(PendingInput::{
+        deliveries: b.deliveries,
+        notices_upto: b.notices_upto,
+        choices: [],
+        widgets: [],
+        moved: false,
+        newest: b.newest(),
+      })
+    }
+    break
+  }
+  Some((words, pending_input))
+}
+
+// Whether the turn `turn` of `key`, cut off, goes on later (own_start.pion): kept until its station is in its workspace
+// again, or its timer armed.
+fn resume_waits(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Bool {
+  match own_turn(db, owner, key) {
+    OwnTurn::May(_, _) | OwnTurn::Gone => false
+    OwnTurn::Away => { owner.failover.unbound_resumes.set(key, (turn, tid)); true }
+    OwnTurn::NotYet(_, ms) => {
+      if !owner.active.contains(key) && !has_suspended_turn(owner, key) { cap_look_at(owner, key, Some(ResumeWake(tid, "", true, None, turn)), owner.mono_ms() + ms) }
+      true
+    }
+  }
 }
 
 // A turn the station's start cut off taken up again in its thread (hub.ts `resumeInterrupted` at start), or left to be
@@ -334,7 +352,7 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
 // start (maintenance.pion), a hold let go of, and a resume kept while its login was read or lent
 // (claude_handed.pion `replay_parked`), which comes back here as it was asked.
 fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Unit {
-  if resume_waits_for_workspace(w, db, owner, key, turn, tid) { return }
+  if resume_waits(db, owner, key, turn, tid) { return }
   // A local read completes by profile, a loan by profile and workspace. Keep the same
   // stop-aware hold for both, and read the session again after the reply.
   auto_resume_turn_with(
@@ -358,8 +376,11 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
     },
     owner.wall_ms(w),
   )
-  // (none begun: what was said while its chat waited for it is looked at anew, and itself where its account let it in)
-  if !owner.active.contains(key) { owner.inbox_changed = true; goes_on_later(db, owner, key) }
+  // (none begun. Where it goes on yet its timer has it, and what else waits for its chat the look a failure asks for: never
+  // one at once, round and round while the store refuses its start. Else what was said meanwhile is looked at anew)
+  if owner.active.contains(key) { return }
+  goes_on_later(db, owner, key)
+  if owner.waiting.contains(key) { look_failed(owner) } else { owner.inbox_changed = true }
 }
 
 // `launch_auto_resume_turn`'s steps, `reading` and `resume` given: a session running here, archived, handed, coming,
@@ -408,7 +429,7 @@ fn auto_resume_turn_with(
     }
   }
   if tid > 0L && reading(srow) && keep(text_column(srow, "profile"), ParkedResume(key, ResumeAfterRestart(turn, tid))) { return }
-  let (words, pending_input) = auto_resume_prompt_for(db, owner, key)
+  let (words, pending_input) = match auto_resume_prompt_for(db, owner, key) { Some(p) => p; None => return }
   let ok = if tid > 0L {
     match resume(s, srow, words, pending_input) {
       Ok(ResumeTurnOutcome::Waiting) => return
@@ -418,6 +439,8 @@ fn auto_resume_turn_with(
       Err(why) => {
         if owner.leaving() { leave(); return }
         if is_transient_borrow_not_lent_error(why.1) && borrow_schedule_auto_resume(w_opt, db, owner, key, turn, tid, owner.mono_ms()) { return }
+        // (not now, for its context or the store: whoever asked here has it looked at again)
+        if why.0 != 500 { return }
         match w_opt { Some(w) => io_eprintln(w, "handover: auto-resume failed for " + key + " (" + why.1 + "); falling back to manual resume"); None => () }
         false
       }
@@ -440,7 +463,7 @@ fn manual_resume_notice(w_opt : Option[World], db : sql_db::Db, owner : TurnOwne
       cap_pauses_over(t, key, turn)
     }
     match turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt, with_it=Some(over)) {
-      Ok(_) => { cap_look_over(db, owner, key); match owner.opener { Some(tell) => tell(turn, key, "failed", said); None => () } }
+      Ok(_) => match owner.opener { Some(tell) => tell(turn, key, "failed", said); None => () }
       Err(e) => match w_opt { Some(w) => io_eprintln(w, "handover: " + key + " not left to a person: " + e.message); None => () }
     }
   }
