@@ -13,15 +13,19 @@ interface LiveRow {
 interface AgentState {
   phase: Phase;
   at: number;
+  since?: number;
   turnOrder?: number;
   lastPhase?: Phase;
+  regPhase?: Phase;
 }
 interface Selection extends LiveRow {
   tag: string;
   agents?: Record<string, AgentState>;
   at: number;
+  agentSince?: number;
   turnOrder?: number;
   lastPhase?: Phase;
+  regPhase?: Phase;
 }
 export interface LiveRegistration {
   group: string;
@@ -61,6 +65,14 @@ const lifetime = 8 * 3600_000;
 
 const phasePriority = ["approval", "reply", "attention", "running", "failed", "unavailable"] as const;
 
+function phaseStage(phase: Phase): number {
+  if (phase === "running") return 0;
+  if (phase === "unavailable") return 1;
+  if (phase === "failed") return 3;
+  if (phase === "done") return 4;
+  return 2;
+}
+
 function effectivePhase(phase: Phase, lastPhase?: Phase): Phase {
   return phase === "unavailable" && lastPhase ? lastPhase : phase;
 }
@@ -71,6 +83,24 @@ function nextLastPhase(prevPhase: Phase, prevLastPhase: Phase | undefined, nextP
   return eff !== "unavailable" ? eff : undefined;
 }
 
+function isNewTurnTransition(
+  prevPhase: Phase,
+  prevLastPhase: Phase | undefined,
+  nextPhase: Phase,
+): boolean {
+  const effPrev = effectivePhase(prevPhase, prevLastPhase);
+  // Leaving terminal `done` (or `failed`) to a new active turn phase (directly or via `unavailable`) starts a new turn.
+  if (effPrev === "done") {
+    return nextPhase !== "done" && nextPhase !== "unavailable";
+  }
+  if (effPrev === "failed") {
+    return nextPhase !== "failed" && nextPhase !== "done" && nextPhase !== "unavailable";
+  }
+  // Moving from a turn outcome/request back to `running` reflects a subsequent turn;
+  // transient `running -> unavailable -> running` stays on the same turn.
+  return effPrev !== "running" && effPrev !== "unavailable" && nextPhase === "running";
+}
+
 function preservedTurnOrder(
   prevPhase: Phase,
   prevLastPhase: Phase | undefined,
@@ -78,11 +108,7 @@ function preservedTurnOrder(
   nextPhase: Phase,
 ): number | undefined {
   if (prevOrder === undefined) return undefined;
-  const effPrev = effectivePhase(prevPhase, prevLastPhase);
-  // A fresh foreground refresh moving from a turn outcome back to `running` reflects a subsequent turn;
-  // transient `running -> unavailable -> running` reconnects to the same turn, whereas
-  // `approval/reply/attention/failed/done -> unavailable -> running` still advances past the prior turn.
-  if (effPrev !== "running" && effPrev !== "unavailable" && nextPhase === "running") {
+  if (isNewTurnTransition(prevPhase, prevLastPhase, nextPhase)) {
     return prevOrder < Number.MAX_SAFE_INTEGER ? prevOrder + 1 : Number.MAX_SAFE_INTEGER;
   }
   return prevOrder;
@@ -102,12 +128,17 @@ function supersedes(
     if (inOrder === undefined) return false;
     if (inOrder !== curOrder) return inOrder > curOrder;
     const effCur = effectivePhase(curPhase, curLastPhase);
-    // Within one turn, lifecycle moves from `running` to its outcome/request (and any active state to `done`),
+    // Once a turn reaches terminal `done`, no same-turn event may resurrect or rewrite it;
+    // only a strictly higher `turnOrder` starts a new turn (or reconnecting `unavailable` back to `done`).
+    if (effCur === "done") return curPhase === "unavailable" && inPhase === "done";
+    // Similarly, once a turn reaches terminal `failed`, delayed same-turn requests/running cannot resurrect it.
+    if (effCur === "failed") return inPhase === "done" || (curPhase === "unavailable" && inPhase === "failed");
+    // Within one turn, lifecycle moves from `running` to its outcome/request and any active state to `failed`/`done`,
     // never back from a turn outcome to `running`.
     if (effCur === "running" && inPhase !== "running") return true;
     if (effCur !== "running" && inPhase === "running") return false;
-    if (curPhase === "unavailable" && effCur === "running" && inPhase === "running") return true;
-    if (effCur !== "done" && inPhase === "done") return true;
+    if (curPhase === "unavailable" && inPhase === effCur) return true;
+    if (inPhase === "done" || inPhase === "failed") return true;
     return inAt >= curAt;
   }
   // Without an established `turnOrder`, only events at or after `curAt` may override foreground phase.
@@ -115,31 +146,48 @@ function supersedes(
 }
 
 function canSeedTurnOrder(
-  curPhase: Phase,
-  curAt: number,
-  curOrder: number | undefined,
-  rowSince: number,
+  cur: AgentState,
+  fallbackSince: number,
   inPhase: Phase,
   inAt: number,
   inOrder: number | undefined,
 ): boolean {
-  if (curOrder !== undefined || inOrder === undefined || inAt >= curAt) return false;
+  if (validTurnOrder(cur.turnOrder) !== undefined || inOrder === undefined || inAt >= cur.at) return false;
+  const agentSince = cur.since ?? fallbackSince;
   // Separate seeding `turnOrder` from overriding foreground phase: only accept a lagging-clock
-  // numbered event when it matches the live foreground phase at or after `row.since`.
-  return curPhase !== "done" && inPhase === curPhase && inAt >= rowSince;
+  // numbered event when it matches this agent's live foreground phase at or after its own `since`.
+  return cur.phase !== "done" && inPhase === cur.phase && inAt >= agentSince;
+}
+
+function singleAgentOf(row: Selection): AgentState {
+  const ord = validTurnOrder(row.turnOrder);
+  return {
+    phase: row.phase,
+    at: row.at,
+    since: row.agentSince ?? row.since,
+    ...(ord !== undefined ? { turnOrder: ord } : {}),
+    ...(row.lastPhase ? { lastPhase: row.lastPhase } : {}),
+    ...(row.regPhase ? { regPhase: row.regPhase } : {}),
+  };
 }
 
 function previousAgentsOf(row: Selection): Record<string, AgentState> {
-  if (row.agents) return row.agents;
-  const ord = validTurnOrder(row.turnOrder);
-  return {
-    [row.tag]: {
-      phase: row.phase,
-      at: row.at,
-      ...(ord !== undefined ? { turnOrder: ord } : {}),
-      ...(row.lastPhase ? { lastPhase: row.lastPhase } : {}),
-    },
-  };
+  if (row.agents) {
+    const out: Record<string, AgentState> = {};
+    for (const [tag, agent] of Object.entries(row.agents)) {
+      const ord = validTurnOrder(agent.turnOrder);
+      out[tag] = {
+        phase: agent.phase,
+        at: agent.at,
+        since: agent.since ?? row.since,
+        ...(ord !== undefined ? { turnOrder: ord } : {}),
+        ...(agent.lastPhase ? { lastPhase: agent.lastPhase } : {}),
+        ...(agent.regPhase ? { regPhase: agent.regPhase } : {}),
+      };
+    }
+    return out;
+  }
+  return { [row.tag]: singleAgentOf(row) };
 }
 
 function aggregateAgents(agents: Record<string, AgentState>): Phase {
@@ -150,12 +198,164 @@ function aggregateAgents(agents: Record<string, AgentState>): Phase {
   return "done";
 }
 
-function batchPreferred(prev: LiveChange, next: LiveChange): boolean {
-  const prevOrd = validTurnOrder(prev.turnOrder);
-  const nextOrd = validTurnOrder(next.turnOrder);
-  if (prevOrd !== undefined && nextOrd === undefined) return false;
-  if (prevOrd === undefined && nextOrd !== undefined) return true;
-  return supersedes(prev.phase, undefined, prev.at, prevOrd, next.phase, next.at, nextOrd);
+function applyNumberedAgentBatch(
+  cur: AgentState,
+  fallbackSince: number,
+  agentChanges: LiveChange[],
+): { next: AgentState; touched: boolean; appliedAt?: number } {
+  const working: AgentState = { ...cur, since: cur.since ?? fallbackSince };
+  let touched = false;
+  let appliedAt: number | undefined;
+
+  const numbered: LiveChange[] = [];
+  const unnumbered: LiveChange[] = [];
+  for (const c of agentChanges) {
+    if (validTurnOrder(c.turnOrder) !== undefined) numbered.push(c);
+    else unnumbered.push(c);
+  }
+
+  // Step 1: Seed `turnOrder` from the highest eligible lagging-clock event matching this agent's foreground phase.
+  if (validTurnOrder(working.turnOrder) === undefined && numbered.length) {
+    let maxSeed: number | undefined;
+    for (const c of numbered) {
+      const ord = validTurnOrder(c.turnOrder)!;
+      if (canSeedTurnOrder(working, fallbackSince, c.phase, c.at, ord)) {
+        if (maxSeed === undefined || ord > maxSeed) maxSeed = ord;
+      }
+    }
+    if (maxSeed !== undefined) {
+      working.turnOrder = maxSeed;
+      touched = true;
+    }
+  }
+
+  // Step 2: Evaluate all numbered events in canonical (turnOrder, phaseStage, at, phase) order so
+  // batch evaluation is order-independent and matches sequential delivery.
+  numbered.sort((a, b) => {
+    const ordDiff = validTurnOrder(a.turnOrder)! - validTurnOrder(b.turnOrder)!;
+    if (ordDiff !== 0) return ordDiff;
+    const stageDiff = phaseStage(a.phase) - phaseStage(b.phase);
+    if (stageDiff !== 0) return stageDiff;
+    if (a.at !== b.at) return a.at - b.at;
+    return phases.indexOf(a.phase) - phases.indexOf(b.phase);
+  });
+  for (const c of numbered) {
+    const ord = validTurnOrder(c.turnOrder)!;
+    const prevOrd = validTurnOrder(working.turnOrder);
+    if (!supersedes(working.phase, working.lastPhase, working.at, prevOrd, c.phase, c.at, ord)) continue;
+    const prevPhase = working.phase;
+    const lp = nextLastPhase(working.phase, working.lastPhase, c.phase);
+    if (c.phase !== prevPhase || (prevOrd !== undefined && ord > prevOrd)) {
+      working.since = c.at;
+    }
+    working.phase = c.phase;
+    working.at = c.at;
+    working.turnOrder = ord;
+    if (lp) working.lastPhase = lp;
+    else delete working.lastPhase;
+    touched = true;
+    appliedAt = c.at;
+  }
+
+  // Step 3: Only apply unnumbered legacy events if this agent still has no established `turnOrder`.
+  if (validTurnOrder(working.turnOrder) === undefined && unnumbered.length) {
+    unnumbered.sort((a, b) => a.at - b.at);
+    for (const c of unnumbered) {
+      if (c.at < working.at) continue;
+      if (c.phase !== working.phase) working.since = c.at;
+      working.phase = c.phase;
+      working.at = Math.max(working.at, c.at);
+      delete working.lastPhase;
+      touched = true;
+      appliedAt = c.at;
+    }
+  }
+
+  return { next: working, touched, appliedAt };
+}
+
+function mergeRegisteredAgent(
+  oldAgent: AgentState | undefined,
+  incomingPhase: Phase,
+  incomingSince: number,
+  regRevision: number,
+  oldRevision: number,
+  previousRowPhase: Phase,
+  previousRowSince: number,
+  incomingRowPhase: Phase,
+  incomingRowSince: number,
+  tokenRotated: boolean,
+  isSingleAgent: boolean,
+): { agent: AgentState; keptPrevious: boolean } {
+  if (!oldAgent) {
+    return {
+      agent: { phase: incomingPhase, at: regRevision, since: incomingSince, regPhase: incomingPhase },
+      keptPrevious: false,
+    };
+  }
+  const oldOrd = validTurnOrder(oldAgent.turnOrder);
+  const oldAgentSince = oldAgent.since ?? previousRowSince;
+  // Station pushed a newer transition than this registration (ahead of reg.revision, or with a
+  // newer row-level `since` after `oldRevision` than the phone's stale snapshot).
+  const stationNewer =
+    oldAgent.at > regRevision ||
+    (incomingRowSince > 0 && incomingRowSince < previousRowSince && oldAgent.at > oldRevision);
+  // Pure token rotation without a new reading:
+  // 1. Row-level phase and since unchanged (matches main's rotation rule for hidden per-agent completions).
+  // 2. Clock-rolled-back Station transition: Station updated a numbered agent with at < oldRevision,
+  //    and the phone is rotating while re-sending its own prior registered phase & stale since <= oldRevision.
+  const sameRowRotation =
+    tokenRotated && previousRowPhase === incomingRowPhase && incomingRowSince === previousRowSince;
+  const clockRollbackRotation =
+    tokenRotated &&
+    oldOrd !== undefined &&
+    oldAgent.at < oldRevision &&
+    incomingRowSince <= oldRevision &&
+    oldAgent.regPhase !== undefined &&
+    incomingPhase === oldAgent.regPhase;
+  // Never wedge a live single-agent row at `done`, and never let stale `unavailable` block a fresh reconnect.
+  const wouldWedgeDone = isSingleAgent && oldAgent.phase === "done" && incomingPhase !== "done";
+  const staleUnavailable =
+    oldAgent.phase === "unavailable" && incomingPhase !== "unavailable" && oldAgent.at <= regRevision;
+
+  if (!wouldWedgeDone && !staleUnavailable && (stationNewer || sameRowRotation || clockRollbackRotation || oldAgent.phase === incomingPhase)) {
+    const keptPrevious = stationNewer || clockRollbackRotation;
+    return {
+      agent: {
+        phase: oldAgent.phase,
+        at: oldAgent.at,
+        since: isSingleAgent && !keptPrevious ? Math.max(oldAgentSince, incomingSince) : oldAgentSince,
+        ...(oldOrd !== undefined ? { turnOrder: oldOrd } : {}),
+        ...(oldAgent.lastPhase ? { lastPhase: oldAgent.lastPhase } : {}),
+        regPhase: keptPrevious ? (oldAgent.regPhase ?? incomingPhase) : incomingPhase,
+      },
+      keptPrevious,
+    };
+  }
+
+  const lp = nextLastPhase(oldAgent.phase, oldAgent.lastPhase, incomingPhase);
+  const kept = preservedTurnOrder(oldAgent.phase, oldAgent.lastPhase, oldOrd, incomingPhase);
+  const newTurn = isNewTurnTransition(oldAgent.phase, oldAgent.lastPhase, incomingPhase);
+  // On a new turn transition (e.g. done -> running/approval/reply/attention, or approval -> running),
+  // advance this agent's seeding floor past oldAgent.at / oldRevision so ancient events from before
+  // the prior turn cannot false-seed this agent even when a sibling keeps row.since old.
+  const nextSince = newTurn
+    ? Math.max(oldAgentSince, incomingSince, Math.min(regRevision, Math.max(oldAgent.at, oldRevision) + 1))
+    : isSingleAgent
+      ? Math.max(oldAgentSince, incomingSince)
+      : oldAgentSince;
+
+  return {
+    agent: {
+      phase: incomingPhase,
+      at: regRevision,
+      since: nextSince,
+      ...(kept !== undefined ? { turnOrder: kept } : {}),
+      ...(lp ? { lastPhase: lp } : {}),
+      regPhase: incomingPhase,
+    },
+    keptPrevious: false,
+  };
 }
 
 export function liveRegistration(input: Record<string, unknown>, now: number): LiveRegistration | null {
@@ -180,14 +380,14 @@ export function liveRegistration(input: Record<string, unknown>, now: number): L
       if (!row.agents || typeof row.agents !== "object" || Array.isArray(row.agents) || Object.keys(row.agents).length > 32) return null;
       for (const [tag, phase] of Object.entries(row.agents)) {
         if (!/^[a-f0-9]{64}$/.test(tag) || !phases.includes(phase as Phase)) return null;
-        agents[tag] = { phase: phase as Phase, at: revision };
+        agents[tag] = { phase: phase as Phase, at: revision, since: row.since, regPhase: phase as Phase };
       }
     }
     const tags = Object.keys(agents);
     if ([row.tag, ...tags].some((tag) => claimed.has(tag))) return null;
     for (const tag of [row.tag, ...tags]) claimed.add(tag);
     rows.push({ id: row.id, number: row.number, phase: row.phase, since: row.since, tag: row.tag, at: revision,
-      ...(tags.length ? { agents } : {}) });
+      ...(tags.length ? { agents } : { agentSince: row.since, regPhase: row.phase }) });
   }
   return { group: r.group, app: r.app, sandbox: r.sandbox === true, token: r.token.toLowerCase(), workspace,
     revision, expires: Math.min(r.expires, now + lifetime), rows };
@@ -242,43 +442,32 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
       if (previous.tag !== row.tag) return true; // a local key moved to a new Station
       const prevAgents = previousAgentsOf(previous);
       const tokenRotated = old.token !== reg.token;
+      const incomingRowPhase = row.phase;
+      const incomingRowSince = row.since;
       if (row.agents) {
         delete row.turnOrder;
         delete row.lastPhase;
+        delete row.agentSince;
+        delete row.regPhase;
         const incomingAgents = Object.entries(row.agents).map(([tag, agent]) => [tag, { ...agent }] as const);
         const incomingActive = incomingAgents.some(([, agent]) => agent.phase !== "done");
         let allKeptPrevious = true;
-        for (const [tag, agent] of Object.entries(row.agents)) {
-          const oldAgent = prevAgents[tag];
-          if (!oldAgent) {
-            allKeptPrevious = false;
-            continue;
-          }
-          const oldOrd = validTurnOrder(oldAgent.turnOrder);
-          const agentRotation =
-            tokenRotated &&
-            (row.since === previous.since || ((oldAgent.at > old.revision || oldOrd !== undefined) && row.since <= old.revision));
-          const agentKeepPrevious =
-            oldAgent.at > reg.revision ||
-            (row.since > 0 && row.since < previous.since && oldAgent.at > old.revision) ||
-            (agentRotation && oldOrd !== undefined);
-          // Stale client-side `unavailable` must never overwrite a fresh active reconnect on rotation.
-          const staleUnavailable = oldAgent.phase === "unavailable" && agent.phase !== "unavailable" && oldAgent.at <= reg.revision;
-          if (!staleUnavailable && (agentKeepPrevious || agentRotation || oldAgent.phase === agent.phase)) {
-            agent.phase = oldAgent.phase;
-            agent.at = oldAgent.at;
-            if (oldOrd !== undefined) agent.turnOrder = oldOrd;
-            if (oldAgent.lastPhase) agent.lastPhase = oldAgent.lastPhase;
-            if (!agentKeepPrevious) allKeptPrevious = false;
-          } else {
-            allKeptPrevious = false;
-            const lp = nextLastPhase(oldAgent.phase, oldAgent.lastPhase, agent.phase);
-            if (lp) agent.lastPhase = lp;
-            if (oldOrd !== undefined) {
-              const kept = preservedTurnOrder(oldAgent.phase, oldAgent.lastPhase, oldOrd, agent.phase);
-              if (kept !== undefined) agent.turnOrder = kept;
-            }
-          }
+        for (const [tag, agent] of incomingAgents) {
+          const merged = mergeRegisteredAgent(
+            prevAgents[tag],
+            agent.phase,
+            incomingRowSince,
+            reg.revision,
+            old.revision,
+            previous.phase,
+            previous.since,
+            incomingRowPhase,
+            incomingRowSince,
+            tokenRotated,
+            false,
+          );
+          row.agents[tag] = merged.agent;
+          if (!merged.keptPrevious) allKeptPrevious = false;
         }
         row.phase = aggregateAgents(row.agents);
         if (incomingActive && row.phase === "done") {
@@ -289,11 +478,18 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
             const oldOrd = validTurnOrder(oldAgent?.turnOrder);
             const kept = oldAgent ? preservedTurnOrder(oldAgent.phase, oldAgent.lastPhase, oldOrd, inc.phase) : undefined;
             const lp = oldAgent ? nextLastPhase(oldAgent.phase, oldAgent.lastPhase, inc.phase) : undefined;
+            const newTurn = oldAgent ? isNewTurnTransition(oldAgent.phase, oldAgent.lastPhase, inc.phase) : false;
+            const oldAgentSince = oldAgent?.since ?? previous.since;
+            const nextSince = oldAgent && newTurn
+              ? Math.max(oldAgentSince, incomingRowSince, Math.min(reg.revision, Math.max(oldAgent.at, old.revision) + 1))
+              : incomingRowSince;
             row.agents[tag] = {
               phase: inc.phase,
-              at: inc.at,
+              at: reg.revision,
+              since: nextSince,
               ...(kept !== undefined ? { turnOrder: kept } : {}),
               ...(lp ? { lastPhase: lp } : {}),
+              regPhase: inc.phase,
             };
           }
           row.phase = aggregateAgents(row.agents);
@@ -301,35 +497,28 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
         row.at = Math.max(...Object.values(row.agents).map((agent) => agent.at));
         if (allKeptPrevious && row.phase === previous.phase) row.since = previous.since;
       } else {
-        const oldAgent = prevAgents[row.tag];
-        const oldOrd = validTurnOrder(oldAgent?.turnOrder);
-        if (oldAgent) {
-          const agentRotation =
-            tokenRotated &&
-            (row.since === previous.since || ((oldAgent.at > old.revision || oldOrd !== undefined) && row.since <= old.revision));
-          const agentKeepPrevious =
-            oldAgent.at > reg.revision ||
-            (row.since > 0 && row.since < previous.since && oldAgent.at > old.revision) ||
-            (agentRotation && oldOrd !== undefined);
-          // Never wedge a live single-agent row at `done`, and never let stale `unavailable` block a fresh reconnect.
-          const wouldWedgeDone = oldAgent.phase === "done" && row.phase !== "done";
-          const staleUnavailable = oldAgent.phase === "unavailable" && row.phase !== "unavailable" && oldAgent.at <= reg.revision;
-          if (!wouldWedgeDone && !staleUnavailable && (agentKeepPrevious || agentRotation || oldAgent.phase === row.phase)) {
-            row.phase = oldAgent.phase;
-            row.at = oldAgent.at;
-            if (agentKeepPrevious && row.phase === previous.phase) row.since = previous.since;
-            if (oldOrd !== undefined) row.turnOrder = oldOrd;
-            if (oldAgent.lastPhase) row.lastPhase = oldAgent.lastPhase;
-          } else {
-            const lp = nextLastPhase(oldAgent.phase, oldAgent.lastPhase, row.phase);
-            if (lp) row.lastPhase = lp;
-            else delete row.lastPhase;
-            if (oldOrd !== undefined) {
-              const kept = preservedTurnOrder(oldAgent.phase, oldAgent.lastPhase, oldOrd, row.phase);
-              if (kept !== undefined) row.turnOrder = kept;
-            }
-          }
-        }
+        const merged = mergeRegisteredAgent(
+          prevAgents[row.tag],
+          row.phase,
+          incomingRowSince,
+          reg.revision,
+          old.revision,
+          previous.phase,
+          previous.since,
+          incomingRowPhase,
+          incomingRowSince,
+          tokenRotated,
+          true,
+        );
+        row.phase = merged.agent.phase;
+        row.at = merged.agent.at;
+        row.agentSince = merged.agent.since;
+        row.regPhase = merged.agent.regPhase;
+        if (merged.keptPrevious && row.phase === previous.phase) row.since = previous.since;
+        if (merged.agent.turnOrder !== undefined) row.turnOrder = merged.agent.turnOrder;
+        else delete row.turnOrder;
+        if (merged.agent.lastPhase) row.lastPhase = merged.agent.lastPhase;
+        else delete row.lastPhase;
       }
       return true;
     });
@@ -390,60 +579,43 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
             if (change.phase !== "running" || row.phase !== "unavailable") urgent = true;
             row.phase = change.phase;
             row.since = change.at;
+            row.agentSince = change.at;
             changed = true;
           }
           continue;
         }
-        // Filter to events eligible to supersede or seed `turnOrder`, then pick the batch winner.
-        const eligible = rowChanges.filter((c) => {
-          const ord = validTurnOrder(c.turnOrder);
-          return (
-            supersedes(row.phase, row.lastPhase, row.at, curOrder, c.phase, c.at, ord) ||
-            canSeedTurnOrder(row.phase, row.at, curOrder, row.since, c.phase, c.at, ord)
-          );
-        });
-        if (!eligible.length) continue;
-        let winner = eligible[0]!;
-        for (let i = 1; i < eligible.length; i++) {
-          if (batchPreferred(winner, eligible[i]!)) winner = eligible[i]!;
-        }
-        const inOrder = validTurnOrder(winner.turnOrder);
-        const canOverride = supersedes(row.phase, row.lastPhase, row.at, curOrder, winner.phase, winner.at, inOrder);
-        if (!canOverride) {
-          // Lagging-clock `turnOrder` seed only: bind `turnOrder` without rolling back `phase`, `at`, or `since`.
-          if (inOrder !== undefined) {
-            row.turnOrder = inOrder;
-            touched = true;
-          }
-          continue;
-        }
-        if (inOrder !== undefined) {
-          row.turnOrder = inOrder;
-          row.at = winner.at;
-        } else {
-          row.at = Math.max(row.at, winner.at);
-        }
-        const lp = nextLastPhase(row.phase, row.lastPhase, winner.phase);
-        if (lp) row.lastPhase = lp;
+        const res = applyNumberedAgentBatch(singleAgentOf(row), row.since, rowChanges);
+        if (!res.touched) continue;
+        row.at = res.next.at;
+        row.agentSince = res.next.since;
+        if (res.next.turnOrder !== undefined) row.turnOrder = res.next.turnOrder;
+        else delete row.turnOrder;
+        if (res.next.lastPhase) row.lastPhase = res.next.lastPhase;
         else delete row.lastPhase;
         touched = true;
-        if (row.phase === winner.phase) continue;
-        if (winner.phase !== "running" || row.phase !== "unavailable") urgent = true;
-        row.phase = winner.phase;
-        row.since = winner.at;
+        if (row.phase === res.next.phase) continue;
+        if (res.next.phase !== "running" || row.phase !== "unavailable") urgent = true;
+        row.phase = res.next.phase;
+        row.since = res.appliedAt ?? res.next.since ?? row.since;
         changed = true;
         continue;
       }
-      // Pure-legacy multi-agent row + pure-legacy batch: preserve main's exact step-by-step sorted semantics.
-      const rowHasNumbered =
-        Object.values(row.agents).some((agent) => validTurnOrder(agent.turnOrder) !== undefined) ||
-        rowChanges.some((c) => validTurnOrder(c.turnOrder) !== undefined);
-      if (!rowHasNumbered) {
+      // Pure-unnumbered batch targeting only unnumbered agents: preserve main's exact step-by-step sorted semantics
+      // even when another untouched sibling on the same row already carries a `turnOrder`.
+      const batchTouchesNumbered = rowChanges.some(
+        (c) => validTurnOrder(c.turnOrder) !== undefined || validTurnOrder(row.agents![c.tag]?.turnOrder) !== undefined,
+      );
+      if (!batchTouchesNumbered) {
         for (const change of [...rowChanges].sort((a, b) => a.at - b.at)) {
           if (row.phase === "done") break;
           const cur = row.agents[change.tag];
           if (!cur || change.at < cur.at) continue;
-          row.agents[change.tag] = { phase: change.phase, at: change.at };
+          row.agents[change.tag] = {
+            phase: change.phase,
+            at: change.at,
+            since: change.phase === cur.phase ? (cur.since ?? row.since) : change.at,
+            ...(cur.regPhase ? { regPhase: cur.regPhase } : {}),
+          };
           row.at = Math.max(...Object.values(row.agents).map((agent) => agent.at));
           touched = true;
           const phase = aggregateAgents(row.agents);
@@ -455,8 +627,8 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
         }
         continue;
       }
-      // Multi-agent row with numbered turnOrder: apply all winning per-agent updates in the batch before
-      // recomputing aggregate phase so one agent finishing cannot prematurely end the row and skip a sibling resuming.
+      // Numbered multi-agent batch: converge every affected agent via the shared per-agent rule before
+      // recomputing aggregate phase so one agent finishing cannot cut off a sibling resuming in the same batch.
       const byAgent = new Map<string, LiveChange[]>();
       for (const change of rowChanges) {
         if (row.agents[change.tag] === undefined) continue;
@@ -467,48 +639,11 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
       let rowTouched = false;
       let latestAt = -1;
       for (const [tag, agentChanges] of byAgent) {
-        const cur = row.agents[tag]!;
-        const curOrder = validTurnOrder(cur.turnOrder);
-        const hasNumbered = curOrder !== undefined || agentChanges.some((c) => validTurnOrder(c.turnOrder) !== undefined);
-        if (!hasNumbered) {
-          for (const change of [...agentChanges].sort((a, b) => a.at - b.at)) {
-            if (change.at < row.agents[tag]!.at) continue;
-            row.agents[tag] = { phase: change.phase, at: change.at };
-            rowTouched = true;
-            latestAt = Math.max(latestAt, change.at);
-          }
-          continue;
-        }
-        const eligible = agentChanges.filter((c) => {
-          const ord = validTurnOrder(c.turnOrder);
-          return (
-            supersedes(cur.phase, cur.lastPhase, cur.at, curOrder, c.phase, c.at, ord) ||
-            canSeedTurnOrder(cur.phase, cur.at, curOrder, row.since, c.phase, c.at, ord)
-          );
-        });
-        if (!eligible.length) continue;
-        let winner = eligible[0]!;
-        for (let i = 1; i < eligible.length; i++) {
-          if (batchPreferred(winner, eligible[i]!)) winner = eligible[i]!;
-        }
-        const inOrder = validTurnOrder(winner.turnOrder);
-        const canOverride = supersedes(cur.phase, cur.lastPhase, cur.at, curOrder, winner.phase, winner.at, inOrder);
-        if (!canOverride) {
-          if (inOrder !== undefined) {
-            row.agents[tag] = { ...cur, turnOrder: inOrder };
-            rowTouched = true;
-          }
-          continue;
-        }
-        const lp = nextLastPhase(cur.phase, cur.lastPhase, winner.phase);
-        row.agents[tag] = {
-          phase: winner.phase,
-          at: winner.at,
-          ...(inOrder !== undefined ? { turnOrder: inOrder } : {}),
-          ...(lp ? { lastPhase: lp } : {}),
-        };
+        const res = applyNumberedAgentBatch(row.agents[tag]!, row.since, agentChanges);
+        if (!res.touched) continue;
+        row.agents[tag] = res.next;
         rowTouched = true;
-        latestAt = Math.max(latestAt, winner.at);
+        if (res.appliedAt !== undefined) latestAt = Math.max(latestAt, res.appliedAt);
       }
       if (!rowTouched) continue;
       row.at = Math.max(...Object.values(row.agents).map((agent) => agent.at));

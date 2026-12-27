@@ -1500,3 +1500,877 @@ test("Live Activity turnOrder R3 P2b: multi-agent pure-legacy block@3 + resumed@
     await h.close();
   }
 });
+
+test("Live Activity turnOrder R4 P1-1a: single batch [running/20@3, done/20@4] and [running/20@3, approval/20@4] on unnumbered running(since=3,rev=5) emit outcomes", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345631", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+
+    // Subcase 1: [running/20@3, done/20@4] in one batch -> must emit end done@4.
+    const chat1 = "chat:c-" + "1a".repeat(16);
+    const tag1 = createHash("sha256").update(id + "/" + chat1).digest("hex");
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 5,
+        workspace: id,
+        registration: {
+          group: crypto.randomUUID(),
+          app: topic,
+          token: "1a".repeat(32),
+          expires: now + 600_000,
+          rows: [{ id: crypto.randomUUID(), number: 1, phase: "running", since: now + 3, tag: tag1 }],
+        },
+      })).status,
+      204,
+    );
+    assert.equal(
+      (await notifyWhole(h, station, {
+        notices: [notice(to, { session: chat1, kind: "done", at: now + 4, turnOrder: 20 })],
+        dismiss: [{ to, session: chat1, at: now + 3, resumed: true, turnOrder: 20 }],
+      })).status,
+      200,
+    );
+    assert.equal(livePushes(services.got).length, 1, "single batch [running/20@3, done/20@4] must emit end done@4");
+    assert.equal(apsOf(livePushes(services.got)[0]!).event, "end");
+    assert.equal(apsOf(livePushes(services.got)[0]!)["content-state"].rows[0].phase, "done");
+    assert.equal(apsOf(livePushes(services.got)[0]!)["content-state"].rows[0].since, now + 4);
+
+    // Subcase 2: [running/20@3, approval/20@4] in one batch -> must emit update approval@4.
+    const chat2 = "chat:c-" + "1b".repeat(16);
+    const tag2 = createHash("sha256").update(id + "/" + chat2).digest("hex");
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 15,
+        workspace: id,
+        registration: {
+          group: crypto.randomUUID(),
+          app: topic,
+          token: "1b".repeat(32),
+          expires: now + 600_000,
+          rows: [{ id: crypto.randomUUID(), number: 1, phase: "running", since: now + 13, tag: tag2 }],
+        },
+      })).status,
+      204,
+    );
+    assert.equal(
+      (await notifyWhole(h, station, {
+        notices: [notice(to, { session: chat2, kind: "approve", at: now + 14, turnOrder: 20 })],
+        dismiss: [{ to, session: chat2, at: now + 13, resumed: true, turnOrder: 20 }],
+      })).status,
+      200,
+    );
+    assert.equal(livePushes(services.got).length, 2, "single batch [running/20@13, approval/20@14] must emit update approval@14");
+    assert.equal(apsOf(livePushes(services.got)[1]!).event, "update");
+    assert.equal(apsOf(livePushes(services.got)[1]!)["content-state"].rows[0].phase, "approval");
+    assert.equal(apsOf(livePushes(services.got)[1]!)["content-state"].rows[0].since, now + 14);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-1b: single batch [done/19@10, running/20@3, approval/20@4] seeds 20 and emits update approval@4", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345632", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+    const chat = "chat:c-" + "1c".repeat(16);
+    const tag = createHash("sha256").update(id + "/" + chat).digest("hex");
+
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 5,
+        workspace: id,
+        registration: {
+          group: crypto.randomUUID(),
+          app: topic,
+          token: "1c".repeat(32),
+          expires: now + 600_000,
+          rows: [{ id: crypto.randomUUID(), number: 1, phase: "running", since: now + 3, tag }],
+        },
+      })).status,
+      204,
+    );
+    assert.equal(
+      (await notifyWhole(h, station, {
+        notices: [
+          notice(to, { session: chat, kind: "done", at: now + 10, turnOrder: 19 }),
+          notice(to, { session: chat, kind: "approve", at: now + 4, turnOrder: 20 }),
+        ],
+        dismiss: [{ to, session: chat, at: now + 3, resumed: true, turnOrder: 20 }],
+      })).status,
+      200,
+    );
+    assert.equal(livePushes(services.got).length, 1, "[done/19@10, running/20@3, approval/20@4] must emit update approval@4");
+    assert.equal(apsOf(livePushes(services.got)[0]!).event, "update");
+    assert.equal(apsOf(livePushes(services.got)[0]!)["content-state"].rows[0].phase, "approval");
+    assert.equal(apsOf(livePushes(services.got)[0]!)["content-state"].rows[0].since, now + 4);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-1c: single batch [done/19@10, approval/20@4] in either order emits update approval@4 without ending on turn 19", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345633", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+
+    for (const [idx, reverse] of [[1, false], [2, true]] as const) {
+      const base = now + idx * 30;
+      const chat = `chat:c-${("2" + idx).repeat(16)}`;
+      const tag = createHash("sha256").update(id + "/" + chat).digest("hex");
+      const before = livePushes(services.got).length;
+      assert.equal(
+        (await register(h, aliceTokens, {
+          kind: "liveactivity",
+          revision: base + 5,
+          workspace: id,
+          registration: {
+            group: crypto.randomUUID(),
+            app: topic,
+            token: `2${idx}`.repeat(32),
+            expires: now + 600_000,
+            rows: [{ id: crypto.randomUUID(), number: 1, phase: "running", since: base + 3, tag }],
+          },
+        })).status,
+        204,
+      );
+      const n19 = notice(to, { session: chat, kind: "done", at: base + 10, turnOrder: 19 });
+      const n20 = notice(to, { session: chat, kind: "approve", at: base + 4, turnOrder: 20 });
+      assert.equal(
+        (await notifyWhole(h, station, { notices: reverse ? [n20, n19] : [n19, n20] })).status,
+        200,
+      );
+      assert.equal(livePushes(services.got).length, before + 1, `order reverse=${reverse} must emit update approval@4`);
+      assert.equal(apsOf(livePushes(services.got)[before]!).event, "update");
+      assert.equal(apsOf(livePushes(services.got)[before]!)["content-state"].rows[0].phase, "approval");
+      assert.equal(apsOf(livePushes(services.got)[before]!)["content-state"].rows[0].since, base + 4);
+      // Token must still be live: turn 20 done ends it cleanly.
+      assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: chat, kind: "done", at: base + 12, turnOrder: 20 })] })).status, 200);
+      assert.equal(livePushes(services.got).length, before + 2);
+      assert.equal(apsOf(livePushes(services.got)[before + 1]!).event, "end");
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-2a: sibling A advancing row.since must not prevent sibling B from seeding turnOrder", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345634", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, legacyStation, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+    const agentA = "chat:c-" + "3a".repeat(16);
+    const agentB = "chat:c-" + "3b".repeat(16);
+    const tagA = createHash("sha256").update(id + "/" + agentA).digest("hex");
+    const tagB = createHash("sha256").update(id + "/" + agentB).digest("hex");
+
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 6,
+        workspace: id,
+        registration: {
+          group: crypto.randomUUID(),
+          app: topic,
+          token: "3a".repeat(32),
+          expires: now + 600_000,
+          rows: [{ id: crypto.randomUUID(), number: 1, phase: "running", since: now + 2, tag: tagA, agents: { [tagA]: "running", [tagB]: "running" } }],
+        },
+      })).status,
+      204,
+    );
+    // A receives approval/10@7, advancing row.since to now+7.
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "approve", at: now + 7, turnOrder: 10 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 1);
+    assert.equal(apsOf(livePushes(services.got)[0]!)["content-state"].rows[0].phase, "approval");
+
+    // B receives running/20@3 (at >= B's original since=2, though < row.since=7) -> must still seed B to 20.
+    assert.equal((await notifyWhole(h, station, { notices: [], dismiss: [{ to, session: agentB, at: now + 3, resumed: true, turnOrder: 20 }] })).status, 200);
+    // Delayed legacy done@10 for B must be rejected because B seeded turnOrder=20.
+    assert.equal((await notifyWhole(h, legacyStation, { notices: [notice(to, { session: agentB, kind: "done", at: now + 10 })] })).status, 200);
+    // A finishes turn 10 -> row must move back to running (NOT end!) because B is still running on turn 20.
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: now + 8, turnOrder: 10 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 2);
+    assert.equal(apsOf(livePushes(services.got)[1]!).event, "update", "B must still be running after A finishes");
+    assert.equal(apsOf(livePushes(services.got)[1]!)["content-state"].rows[0].phase, "running");
+
+    // B finishes turn 20 -> now row ends.
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentB, kind: "done", at: now + 9, turnOrder: 20 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 3);
+    assert.equal(apsOf(livePushes(services.got)[2]!).event, "end");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-2b: refreshing B from done->running while A keeps old row.since must not let ancient B running/1@2 false-seed B", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345635", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+    const agentA = "chat:c-" + "3c".repeat(16);
+    const agentB = "chat:c-" + "3d".repeat(16);
+    const tagA = createHash("sha256").update(id + "/" + agentA).digest("hex");
+    const tagB = createHash("sha256").update(id + "/" + agentB).digest("hex");
+    const rowId = crypto.randomUUID();
+    const group = crypto.randomUUID();
+    const tok = "3c".repeat(32);
+
+    // At rev=4, since=2: A is running, B is done.
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 4,
+        workspace: id,
+        registration: {
+          group,
+          app: topic,
+          token: tok,
+          expires: now + 600_000,
+          rows: [{ id: rowId, number: 1, phase: "running", since: now + 2, tag: tagA, agents: { [tagA]: "running", [tagB]: "done" } }],
+        },
+      })).status,
+      204,
+    );
+    // At rev=7, since=2 (row.since stays at A's old timestamp): B starts a new turn (running).
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 7,
+        workspace: id,
+        registration: {
+          group,
+          app: topic,
+          token: tok,
+          expires: now + 600_000,
+          rows: [{ id: rowId, number: 1, phase: "running", since: now + 2, tag: tagA, agents: { [tagA]: "running", [tagB]: "running" } }],
+        },
+      })).status,
+      204,
+    );
+    // Ancient B running/1@2 + done/1@3 must NOT seed B to turn 1 or complete B.
+    assert.equal((await notifyWhole(h, station, { notices: [], dismiss: [{ to, session: agentB, at: now + 2, resumed: true, turnOrder: 1 }] })).status, 200);
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentB, kind: "done", at: now + 3, turnOrder: 1 })] })).status, 200);
+    // A finishes -> row must NOT end because B is still running on its new turn!
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: now + 8, turnOrder: 10 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 0, "ancient B running/1@2 + done/1@3 must not false-seed and complete refreshed B");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-3a1: delayed same-turn approval must not resurrect done/20 agent", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345636", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+    const agentA = "chat:c-" + "41".repeat(16);
+    const agentB = "chat:c-" + "51".repeat(16);
+    const tagA = createHash("sha256").update(id + "/" + agentA).digest("hex");
+    const tagB = createHash("sha256").update(id + "/" + agentB).digest("hex");
+
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 1,
+        workspace: id,
+        registration: {
+          group: crypto.randomUUID(),
+          app: topic,
+          token: "41".repeat(32),
+          expires: now + 600_000,
+          rows: [{ id: crypto.randomUUID(), number: 1, phase: "running", since: now, tag: tagA, agents: { [tagA]: "running", [tagB]: "running" } }],
+        },
+      })).status,
+      204,
+    );
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: now + 5, turnOrder: 20 })] })).status, 200);
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "approve", at: now + 10, turnOrder: 20 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 0, "delayed same-turn approve/20@10 must not resurrect done/20 agent");
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentB, kind: "done", at: now + 12, turnOrder: 30 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 1);
+    assert.equal(apsOf(livePushes(services.got)[0]!).event, "end");
+    assert.equal(apsOf(livePushes(services.got)[0]!)["content-state"].rows[0].phase, "done");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-3a2: delayed same-turn failed must not rewrite done/20 agent to end failed", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345644", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+    const agentA = "chat:c-" + "42".repeat(16);
+    const agentB = "chat:c-" + "52".repeat(16);
+    const tagA = createHash("sha256").update(id + "/" + agentA).digest("hex");
+    const tagB = createHash("sha256").update(id + "/" + agentB).digest("hex");
+
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 1,
+        workspace: id,
+        registration: {
+          group: crypto.randomUUID(),
+          app: topic,
+          token: "42".repeat(32),
+          expires: now + 600_000,
+          rows: [{ id: crypto.randomUUID(), number: 1, phase: "running", since: now, tag: tagA, agents: { [tagA]: "running", [tagB]: "running" } }],
+        },
+      })).status,
+      204,
+    );
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: now + 5, turnOrder: 20 })] })).status, 200);
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "failed", at: now + 10, turnOrder: 20 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 0);
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentB, kind: "done", at: now + 12, turnOrder: 30 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 1);
+    assert.equal(apsOf(livePushes(services.got)[0]!).event, "end");
+    assert.equal(apsOf(livePushes(services.got)[0]!)["content-state"].rows[0].phase, "done", "delayed same-turn failed/20@10 must not rewrite done/20 to end failed");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-3b: single-batch [done/20@5, approval/20@10] vs [approval/20@10, done/20@5] yields done/20@5 regardless of order", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345637", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+
+    for (const [idx, multi, doneFirst] of [
+      [1, false, true],
+      [2, false, false],
+      [3, true, true],
+      [4, true, false],
+    ] as const) {
+      const base = now + idx * 30;
+      const agentA = `chat:c-${("6" + idx).repeat(16)}`;
+      const agentB = `chat:c-${("7" + idx).repeat(16)}`;
+      const tagA = createHash("sha256").update(id + "/" + agentA).digest("hex");
+      const tagB = createHash("sha256").update(id + "/" + agentB).digest("hex");
+      const before = livePushes(services.got).length;
+
+      assert.equal(
+        (await register(h, aliceTokens, {
+          kind: "liveactivity",
+          revision: base + 1,
+          workspace: id,
+          registration: {
+            group: crypto.randomUUID(),
+            app: topic,
+            token: `6${idx}`.repeat(32),
+            expires: now + 600_000,
+            rows: [
+              multi
+                ? { id: crypto.randomUUID(), number: 1, phase: "running", since: base, tag: tagA, agents: { [tagA]: "running", [tagB]: "done" } }
+                : { id: crypto.randomUUID(), number: 1, phase: "running", since: base, tag: tagA },
+            ],
+          },
+        })).status,
+        204,
+      );
+      const nDone = notice(to, { session: agentA, kind: "done", at: base + 5, turnOrder: 20 });
+      const nApprove = notice(to, { session: agentA, kind: "approve", at: base + 10, turnOrder: 20 });
+      assert.equal((await notifyWhole(h, station, { notices: doneFirst ? [nDone, nApprove] : [nApprove, nDone] })).status, 200);
+      assert.equal(livePushes(services.got).length, before + 1, `multi=${multi} doneFirst=${doneFirst} must end cleanly at done/20@5`);
+      assert.equal(apsOf(livePushes(services.got)[before]!).event, "end");
+      assert.equal(apsOf(livePushes(services.got)[before]!)["content-state"].rows[0].phase, "done");
+      assert.equal(apsOf(livePushes(services.got)[before]!)["content-state"].rows[0].since, base + 5);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-4a: foreground re-entering approval or reply after done/20 (directly or via unavailable) advances turnOrder to 21", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345638", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+
+    for (const [idx, nextPhase, viaUnavailable] of [
+      [1, "approval", false],
+      [2, "reply", false],
+      [3, "approval", true],
+    ] as const) {
+      const base = now + idx * 30;
+      const agentA = `chat:c-${("8" + idx).repeat(16)}`;
+      const agentB = `chat:c-${("9" + idx).repeat(16)}`;
+      const tagA = createHash("sha256").update(id + "/" + agentA).digest("hex");
+      const tagB = createHash("sha256").update(id + "/" + agentB).digest("hex");
+      const rowId = crypto.randomUUID();
+      const group = crypto.randomUUID();
+      const tok = `8${idx}`.repeat(32);
+      const before = livePushes(services.got).length;
+
+      assert.equal(
+        (await register(h, aliceTokens, {
+          kind: "liveactivity",
+          revision: base + 1,
+          workspace: id,
+          registration: {
+            group,
+            app: topic,
+            token: tok,
+            expires: now + 600_000,
+            rows: [{ id: rowId, number: 1, phase: "running", since: base, tag: tagA, agents: { [tagA]: "running", [tagB]: "running" } }],
+          },
+        })).status,
+        204,
+      );
+      assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: base + 3, turnOrder: 20 })] })).status, 200);
+
+      if (viaUnavailable) {
+        assert.equal(
+          (await register(h, aliceTokens, {
+            kind: "liveactivity",
+            revision: base + 4,
+            workspace: id,
+            registration: {
+              group,
+              app: topic,
+              token: tok,
+              expires: now + 600_000,
+              rows: [{ id: rowId, number: 1, phase: "running", since: base, tag: tagA, agents: { [tagA]: "unavailable", [tagB]: "running" } }],
+            },
+          })).status,
+          204,
+        );
+      }
+
+      // Foreground collapses to single-agent A in approval/reply (rev=5, since=4).
+      assert.equal(
+        (await register(h, aliceTokens, {
+          kind: "liveactivity",
+          revision: base + 5,
+          workspace: id,
+          registration: {
+            group,
+            app: topic,
+            token: tok,
+            expires: now + 600_000,
+            rows: [{ id: rowId, number: 1, phase: nextPhase, since: base + 4, tag: tagA }],
+          },
+        })).status,
+        204,
+      );
+
+      // Replaying stale done/20 at @3, @4, @5, @10 must all be ignored!
+      for (const delta of [3, 4, 5, 10]) {
+        assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: base + delta, turnOrder: 20 })] })).status, 200);
+      }
+      assert.equal(livePushes(services.got).length, before, `stale done/20 must not end turn 21 (${nextPhase}, viaUnavailable=${viaUnavailable})`);
+
+      // Real done/21@8 ends cleanly!
+      assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: base + 8, turnOrder: 21 })] })).status, 200);
+      assert.equal(livePushes(services.got).length, before + 1);
+      assert.equal(apsOf(livePushes(services.got)[before]!).event, "end");
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-4b: multi-agent foreground refresh {A: done/20 -> approval, B: done} advances A to 21", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345639", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+    const agentA = "chat:c-" + "aa".repeat(16);
+    const agentB = "chat:c-" + "ab".repeat(16);
+    const tagA = createHash("sha256").update(id + "/" + agentA).digest("hex");
+    const tagB = createHash("sha256").update(id + "/" + agentB).digest("hex");
+    const rowId = crypto.randomUUID();
+    const group = crypto.randomUUID();
+    const tok = "aa".repeat(32);
+
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 1,
+        workspace: id,
+        registration: {
+          group,
+          app: topic,
+          token: tok,
+          expires: now + 600_000,
+          rows: [{ id: rowId, number: 1, phase: "running", since: now, tag: tagA, agents: { [tagA]: "running", [tagB]: "running" } }],
+        },
+      })).status,
+      204,
+    );
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: now + 3, turnOrder: 20 })] })).status, 200);
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 5,
+        workspace: id,
+        registration: {
+          group,
+          app: topic,
+          token: tok,
+          expires: now + 600_000,
+          rows: [{ id: rowId, number: 1, phase: "approval", since: now + 4, tag: tagA, agents: { [tagA]: "approval", [tagB]: "done" } }],
+        },
+      })).status,
+      204,
+    );
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: now + 10, turnOrder: 20 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 0, "multi-agent done/20 -> approval must advance A to turnOrder=21 and ignore done/20");
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: now + 8, turnOrder: 21 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 1);
+    assert.equal(apsOf(livePushes(services.got)[0]!).event, "end");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-5a: token rotation with foreground approval/10@4 -> running at rev=7,since=4 advances to running/11@7", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345640", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+    const chat = "chat:c-" + "ba".repeat(16);
+    const tag = createHash("sha256").update(id + "/" + chat).digest("hex");
+    const rowId = crypto.randomUUID();
+    const group = crypto.randomUUID();
+    const tok1 = "ba".repeat(32);
+    const tok2 = "bb".repeat(32);
+
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 1,
+        workspace: id,
+        registration: { group, app: topic, token: tok1, expires: now + 600_000, rows: [{ id: rowId, number: 1, phase: "running", since: now, tag }] },
+      })).status,
+      204,
+    );
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: chat, kind: "approve", at: now + 4, turnOrder: 10 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 1);
+
+    // Foreground moves approval -> running at rev=7, since=4 AND rotates token.
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 7,
+        workspace: id,
+        registration: { group, app: topic, token: tok2, expires: now + 600_000, rows: [{ id: rowId, number: 1, phase: "running", since: now + 4, tag }] },
+      })).status,
+      204,
+    );
+    // Stale done/10@8 must NOT end turn 11!
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: chat, kind: "done", at: now + 8, turnOrder: 10 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 1, "approval/10@4 -> running with token rotation must advance to running/11@7 and ignore done/10@8");
+
+    // Turn 11 done ends cleanly on tok2.
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: chat, kind: "done", at: now + 9, turnOrder: 11 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 2);
+    assert.ok(livePushes(services.got)[1]!.url.endsWith(tok2));
+    assert.equal(apsOf(livePushes(services.got)[1]!).event, "end");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-5b: token rotation with foreground running/10@4 -> approval at rev=7,since=4 accepts approval/10@7", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345641", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+    const chat = "chat:c-" + "bc".repeat(16);
+    const tag = createHash("sha256").update(id + "/" + chat).digest("hex");
+    const rowId = crypto.randomUUID();
+    const group = crypto.randomUUID();
+    const tok1 = "bc".repeat(32);
+    const tok2 = "bd".repeat(32);
+
+    // Start in approval so Station resumed/10@4 sets previous.phase="running" and previous.since=now+4.
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 1,
+        workspace: id,
+        registration: { group, app: topic, token: tok1, expires: now + 600_000, rows: [{ id: rowId, number: 1, phase: "approval", since: now, tag }] },
+      })).status,
+      204,
+    );
+    assert.equal((await notifyWhole(h, station, { notices: [], dismiss: [{ to, session: chat, at: now + 4, resumed: true, turnOrder: 10 }] })).status, 200);
+    assert.equal(livePushes(services.got).length, 1);
+    assert.equal(apsOf(livePushes(services.got)[0]!)["content-state"].rows[0].phase, "running");
+
+    // Foreground moves running -> approval at rev=7, since=4 (matching previous.since) AND rotates token.
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 7,
+        workspace: id,
+        registration: { group, app: topic, token: tok2, expires: now + 600_000, rows: [{ id: rowId, number: 1, phase: "approval", since: now + 4, tag }] },
+      })).status,
+      204,
+    );
+    // Turn 11 resumed must see phase approval -> running and push update running on tok2!
+    assert.equal((await notifyWhole(h, station, { notices: [], dismiss: [{ to, session: chat, at: now + 8, resumed: true, turnOrder: 11 }] })).status, 200);
+    assert.equal(livePushes(services.got).length, 2, "running/10@4 -> approval with token rotation must accept approval/10@7 so turn 11 resume pushes update");
+    assert.ok(livePushes(services.got)[1]!.url.endsWith(tok2));
+    assert.equal(apsOf(livePushes(services.got)[1]!).event, "update");
+    assert.equal(apsOf(livePushes(services.got)[1]!)["content-state"].rows[0].phase, "running");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P1-5c: multi-agent token rotation with foreground approval/10@4 -> running and running/10@4 -> approval accepts fresh phase", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345643", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+
+    const agentA = "chat:c-" + "da".repeat(16);
+    const agentB = "chat:c-" + "db".repeat(16);
+    const tagA = createHash("sha256").update(id + "/" + agentA).digest("hex");
+    const tagB = createHash("sha256").update(id + "/" + agentB).digest("hex");
+    const rowId = crypto.randomUUID();
+    const group = crypto.randomUUID();
+    const tok1 = "da".repeat(32);
+    const tok2 = "db".repeat(32);
+
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 1,
+        workspace: id,
+        registration: {
+          group,
+          app: topic,
+          token: tok1,
+          expires: now + 600_000,
+          rows: [{ id: rowId, number: 1, phase: "running", since: now, tag: tagA, agents: { [tagA]: "running", [tagB]: "done" } }],
+        },
+      })).status,
+      204,
+    );
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "approve", at: now + 4, turnOrder: 10 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 1);
+
+    // Multi-agent foreground moves A approval -> running at rev=7, since=4 AND rotates token.
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 7,
+        workspace: id,
+        registration: {
+          group,
+          app: topic,
+          token: tok2,
+          expires: now + 600_000,
+          rows: [{ id: rowId, number: 1, phase: "running", since: now + 4, tag: tagA, agents: { [tagA]: "running", [tagB]: "done" } }],
+        },
+      })).status,
+      204,
+    );
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: now + 8, turnOrder: 10 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 1, "multi-agent approval/10@4 -> running with token rotation must ignore done/10@8");
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: agentA, kind: "done", at: now + 9, turnOrder: 11 })] })).status, 200);
+    assert.equal(livePushes(services.got).length, 2);
+    assert.ok(livePushes(services.got)[1]!.url.endsWith(tok2));
+    assert.equal(apsOf(livePushes(services.got)[1]!).event, "end");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P2a: mixed multi-agent row {A: done/20@2, B: unnumbered} [done@3, resumed@10] sends end done@3 as on main", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345642", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, legacyStation, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+
+    const a1 = "chat:c-" + "ca".repeat(16);
+    const b1 = "chat:c-" + "cb".repeat(16);
+    const tagA1 = createHash("sha256").update(id + "/" + a1).digest("hex");
+    const tagB1 = createHash("sha256").update(id + "/" + b1).digest("hex");
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 1,
+        workspace: id,
+        registration: {
+          group: crypto.randomUUID(),
+          app: topic,
+          token: "ca".repeat(32),
+          expires: now + 600_000,
+          rows: [{ id: crypto.randomUUID(), number: 1, phase: "running", since: now, tag: tagA1, agents: { [tagA1]: "running", [tagB1]: "running" } }],
+        },
+      })).status,
+      204,
+    );
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: a1, kind: "done", at: now + 2, turnOrder: 20 })] })).status, 200);
+    assert.equal(
+      (await notifyWhole(h, legacyStation, {
+        notices: [notice(to, { session: b1, kind: "done", at: now + 3 })],
+        dismiss: [{ to, session: b1, at: now + 10, resumed: true }],
+      })).status,
+      200,
+    );
+    assert.equal(livePushes(services.got).length, 1, "mixed row unnumbered B [done@3, resumed@10] must emit end done@3 as on main");
+    assert.equal(apsOf(livePushes(services.got)[0]!).event, "end");
+    assert.equal(apsOf(livePushes(services.got)[0]!)["content-state"].rows[0].since, now + 3);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity turnOrder R4 P2b: mixed multi-agent row {A: done/20@2, B: unnumbered} [block@3, resumed@8] sends update running@8 as on main", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const topic = "fail.still.iphone";
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LA22345645", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, legacyStation, aliceTokens } = await setupWorkspace(h);
+    const now = h.now() * 1000;
+    const to = ["alice@example.test"];
+
+    const a2 = "chat:c-" + "cc".repeat(16);
+    const b2 = "chat:c-" + "cd".repeat(16);
+    const tagA2 = createHash("sha256").update(id + "/" + a2).digest("hex");
+    const tagB2 = createHash("sha256").update(id + "/" + b2).digest("hex");
+    assert.equal(
+      (await register(h, aliceTokens, {
+        kind: "liveactivity",
+        revision: now + 1,
+        workspace: id,
+        registration: {
+          group: crypto.randomUUID(),
+          app: topic,
+          token: "cc".repeat(32),
+          expires: now + 600_000,
+          rows: [{ id: crypto.randomUUID(), number: 1, phase: "running", since: now, tag: tagA2, agents: { [tagA2]: "running", [tagB2]: "running" } }],
+        },
+      })).status,
+      204,
+    );
+    assert.equal((await notifyWhole(h, station, { notices: [notice(to, { session: a2, kind: "done", at: now + 2, turnOrder: 20 })] })).status, 200);
+    assert.equal(
+      (await notifyWhole(h, legacyStation, {
+        notices: [notice(to, { session: b2, kind: "block", requestKind: "reply", at: now + 3 })],
+        dismiss: [{ to, session: b2, at: now + 8, resumed: true }],
+      })).status,
+      200,
+    );
+    assert.equal(livePushes(services.got).length, 1, "mixed row unnumbered B [block@3, resumed@8] must emit update running@8 as on main");
+    assert.equal(apsOf(livePushes(services.got)[0]!).event, "update");
+    assert.equal(apsOf(livePushes(services.got)[0]!)["content-state"].rows[0].phase, "running");
+    assert.equal(apsOf(livePushes(services.got)[0]!)["content-state"].rows[0].since, now + 8);
+  } finally {
+    await h.close();
+  }
+});
