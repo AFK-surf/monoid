@@ -631,6 +631,7 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
     }
   };
   const a11yNodes = new Map();
+  const prevEnv = H.env;
   const prevA11yOn = H.a11yOn;
   const prevA11yTree = H.a11yTree;
   const prevCore = globalThis.__mbcore;
@@ -656,6 +657,7 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
     send(json) {
       const m = JSON.parse(json);
       if (m.subscribe) coreSays({ id: m.id, value: fixtureByTopic(m.subscribe.topic), ...(views.has(m.subscribe.topic) ? { view: m.subscribe.topic } : {}) });
+      else if (m.call === "station.file") coreSays({ id: m.id, ok: {} }, new TextEncoder().encode("<p>File preview</p>"));
       else if (m.call) coreSays({ id: m.id, ok: m.call === "chats.window" ? fixtureByTopic("chats") : {} });
     },
   };
@@ -700,7 +702,41 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
       check(uiFaults.length === 0, `comma Wasm smoke (${tag}): 0 ui faults in host.logs${uiFaults.length ? " (got " + uiFaults.join("; ") + ")" : ""}`);
       check(host.stops === 0 && commaErrors.length === 0, `comma Wasm smoke (${tag}): 0 stops and 0 errors (stops=${host.stops}${commaErrors.length ? ", err=" + commaErrors[0].split("\n")[0] : ""})`);
     }
+
+    // A PreviewFile must wait for the visualization file before opening its site frame.
+    resetHost();
+    a11yNodes.clear();
+    tabStore.clear();
+    host.said.clear();
+    const previewFile = { station: "ws-1/st-1", key: "c-1", path: "work/c-1/chart.html", name: "chart.html" };
+    H.env = (key) => key === "INVAR_WINDOW" ? JSON.stringify({ previewFile }) : prevEnv(key);
+    const frames = [];
+    H.viewOpen = (kind) => frames.push(kind);
+    let requests = 0;
+    const fetchImpl = async (url) => {
+      if (!new URL(url).pathname.endsWith("/preview-viz.txt")) return wordsFetch(url);
+      requests++;
+      if (requests === 1) throw new TypeError("offline");
+      if (requests === 2) return new Response(null, { status: 503 });
+      if (requests === 3) return new Response("another build");
+      return wordsFetch(url);
+    };
+    await bootStillfail({ wasmBytes, wordsLang: "zh", fetchImpl });
+    for (const [attempt, failure] of [[1, "offline"], [2, "503"], [3, "stale"]]) {
+      await drawFrames(16);
+      // Each error gives the retry button a new id. Activate the current one.
+      const retry = [...a11yNodes.values()].findLast((n) => n.role === "Button" && n.label === "重试");
+      const text = [...host.said].join("");
+      check(requests === attempt && !frames.length && retry && text.includes("无法读取"), `PreviewFile: ${failure} offers retry without opening a frame`);
+      check(text.includes("刷新以更新") === (failure === "stale"), `PreviewFile: only changed bytes offer reload (${failure})`);
+      if (!retry) break;
+      H.post("a11y", JSON.stringify({ op: "press", action: "activate", id: Number(retry.id) }));
+    }
+    await drawFrames(16);
+    check(requests === 4 && frames.length === 1 && frames[0] === 3 && host.stops === 0 && !commaErrors.length, "PreviewFile: a successful retry opens exactly one site frame");
   } finally {
+    H.env = prevEnv;
+    delete H.viewOpen;
     H.a11yOn = prevA11yOn;
     H.a11yTree = prevA11yTree;
     globalThis.__mbcore = prevCore;

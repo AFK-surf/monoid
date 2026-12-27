@@ -46,6 +46,11 @@ function made(at: ReturnType<typeof page>, answers: (() => Response)[], offline 
 const gives = (l: string) => () => new Response(file(l));
 const drops = () => { throw new TypeError("dropped"); };
 
+test("the cloud keeps a Brotli copy of the HTML preview file", () => {
+  assert.ok(hasBrotliCopy("/mbui/preview-viz.txt"));
+  assert.ok(!hasBrotliCopy("/mbui/preview-other.txt"));
+});
+
 test("each language's file says the catalog's words beside the keys, and is one the cloud keeps a Brotli copy of", () => {
   const files = webWords(join(root, "pion/app"));
   assert.deepEqual([...files.keys()], WEB_LANGS.map(([, l]: string[]) => `words-${l}.txt`));
