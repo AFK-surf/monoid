@@ -113,7 +113,10 @@ struct ClaudeIdle {
 fn claude_starts(frame : base_codec::Json, whole : Bool) -> Bool {
   match field(frame,"type") {
     "assistant" | "stream_event" | "user" | "result" => true
-    "system" if whole => field(frame,"subtype") == "init" || (field(frame,"subtype") == "status" && field(frame,"status") == "requesting")
+    "system" if whole => {
+      let sub = field(frame,"subtype")
+      sub == "init" || (sub == "model_refusal_fallback" && !is_sidechain_or_subagent(frame)) || (sub == "status" && field(frame,"status") == "requesting")
+    }
     _ => false
   }
 }
@@ -244,6 +247,7 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   let stop = host_runtime::CancelToken::new()
   let profile = text_column(row,"profile")
   owner.active_put(key,Running::{queue: steer_queue("claude"),progress_post:false,progress_seq:0L,pending:None,tried:[profile],profile:profile,prompt:"",steerable:!claude_tui_row(row),stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:thread,trigger_ts:"",opening:false,direct_ack:0,compact:false})
+  record_turn_account_key(Some(w), db, owner, key, turn, profile, "claude")
   sync_owner_read_procs(owner)
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   owner.borrow.sync_local_active(owner)

@@ -1034,6 +1034,7 @@ fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jo
     Err(e) => return Err(e.message)
   }
   written_unhold(owner, key)
+  clear_model_downgraded_notified(owner, key)
   enqueue_usage_maintenance()
   for f in transfers { removed_attachments.set(f.from,true) }
   if wake_cloud { host_upkeep::wake_cloud_deletes() }

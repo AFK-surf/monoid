@@ -71,6 +71,10 @@ struct FailoverState {
   model_unsupported : Map[String, Int64]
   // (session_key + "\0" + account_key) -> overage window epoch already notified
   overage_notified : Map[String, String]
+  // (session_key + "\0" + account_key + "\0" + canonical_requested) -> (lowest_warned, highest_warned)
+  model_downgraded_notified : Map[String, (String, String)]
+  // session_key -> (turn_id, resolved_account_key) captured in memory at turn start
+  turn_account_keys : Map[String, (String, String)]
   // session_key -> its last turn that said or did something (`Request::Worked`)
   worked : Map[String, String]
   // session_key -> the newest of what is held as its turn was given up on (`failed_input`, beside its own newest; `NOTHING_WAITED`: none yet): held
@@ -242,6 +246,8 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     circuits_at: 0L,
     model_unsupported: Map::new(),
     overage_notified: Map::new(),
+    model_downgraded_notified: Map::new(),
+    turn_account_keys: Map::new(),
     worked: Map::new(),
     given_up: Map::new(),
     strays: Map::new(),

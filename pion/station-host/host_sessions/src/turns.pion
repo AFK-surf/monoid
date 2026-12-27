@@ -661,6 +661,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{mark:st.mark,compact:compact,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+  if !compact { record_turn_account_key(Some(w), db, owner, key, turn, profile_id, text_column(row, "runtime")) }
   match owner.hooks {
     Some(h) => match h.runner_launches {
       Some(launch_ch) => {
@@ -698,6 +699,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
           }
           Err(e) => {
             owner.active_drop(key)
+            clear_turn_account_key(owner, key, turn)
             sync_owner_read_procs(owner)
             wake_turn_waiters(owner, key)
             owner.borrow.sync_local_active(owner)

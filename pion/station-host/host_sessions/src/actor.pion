@@ -2233,6 +2233,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(CodedNotice(key,turn,word)) => coded_turn_notice(w,db,owner,key,turn,word)
               Some(Worked(key,turn)) => { owner.failover.worked.set(key,turn); ledger_note_worked(owner,key,turn) }
               Some(OverloadNotice(key,turn)) => overloaded_mid_turn(w,db,owner,key,turn)
+              Some(ModelDowngraded(key,turn,requested,actual)) => model_downgraded_mid_turn(w,db,owner,key,turn,requested,actual)
+              Some(ModelRecovered(key,turn,requested,actual)) => model_recovered_mid_turn(Some(w),db,owner,key,turn,requested,actual)
               Some(Compacted(key,turn)) => {
                 let now_ms = owner.wall_ms(w)
                 match builders_core::record_session_compaction_in_db(db, key, now_ms, None) {
@@ -2550,6 +2552,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       for p in owner.rooms.drain_close_waiters_stopping() { p.answer(reply(503, "station stopping")) }
       for p in drain_cascades_stopping(owner) { p.answer(said(503, "station stopping")) }
       drain_pausing_stopping(pausing)
+      owner.failover.model_downgraded_notified.clear()
+      owner.failover.turn_account_keys.clear()
       // Wait for any active archive/restore/command room leases to finish writing and release before returning.
       watch.at_sub(SUB_STOP_ACTIVE_LEASES)
       wait_rooms_let_go(
@@ -2731,6 +2735,7 @@ fn actor_handle_ended_with(
   let is_compact = run.compact
   match w_opt { Some(w) => run.input.release(w); None => () }
   owner.active_drop(key)
+  clear_turn_account_key(owner, key, turn)
   owner.unclaim(key)
   // (before anything reads what waits for the chat)
   let gives_again = written_steers_ended(db, owner, key, run, fn(why : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, why); None => () } })
@@ -2820,6 +2825,7 @@ fn actor_handle_ended_with(
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.
   if owner.stopping.get(key) == Some(turn) {
+    clear_model_downgraded_notified(owner, key)
     if is_compact {
       let _ = db.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [base_codec::json_str(key)])
     }
