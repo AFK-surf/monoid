@@ -429,19 +429,21 @@ let LIVE_STEP_STAGED : Int64 = 16777216L
 /// finds it there. The head says nothing new of the chats, and the whole publication that follows drops any claim not its
 /// own.
 fn live_claimed(old : LiveHead, head : station_replica::Head, tf : Map[String,Int64],
-  sent : Map[String,station_replica::FileMeta], present : Map[String,Bool]) -> (station_replica::Head,Map[String,station_replica::FileMeta]) {
+  sent : Map[String,station_replica::FileMeta], present : Map[String,Bool],
+  legacy : Array[LiveHead] = [], adopted_new : Map[String,Bool] = Map::new()) -> (station_replica::Head,Map[String,station_replica::FileMeta]) {
   let files = old.head.files.copy()
   let meta = old.meta.copy()
   for hash in sent.keys() {
+    if !live_claimed_allows_meta(old, legacy, hash, sent[hash], adopted_new) { continue }
     files.set(hash,sent[hash].orig_size)
     meta.set(hash,sent[hash])
   }
   let chunks : Map[String,Int64] = match old.head.transcript_files { Some(m) => m.copy(); None => Map::new() }
-  for hash in tf.keys() { if present.contains(hash) { chunks.set(hash,tf[hash]) } }
+  for hash in tf.keys() { if present.contains(hash) && live_claimed_allows_chunk(old, legacy, hash, tf[hash], adopted_new) { chunks.set(hash,tf[hash]) } }
   let light = match (old.head.light_files,head.light_files) {
     (Some(had),Some(now)) => {
       let all = had.copy()
-      for hash in sent.keys() { if now.contains(hash) { all.set(hash,sent[hash].orig_size) } }
+      for hash in sent.keys() { if now.contains(hash) && live_claimed_allows_meta(old, legacy, hash, sent[hash], adopted_new) { all.set(hash,sent[hash].orig_size) } }
       Some(all)
     }
     (had,_) => had

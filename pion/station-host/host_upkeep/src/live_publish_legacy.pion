@@ -32,10 +32,62 @@ fn live_matches_legacy(legacy : Array[LiveHead], hash : String, size : Int64) ->
   false
 }
 
-// Pre-include raw `hash` and native cross-generation `stored_sha256` candidates for
-// attachments that match any legacy head with the same size (matching
-// `live_recover_attachment_unlocked`), plus any `stored` keys already staged in `carry`
-// (so compressed archive-written `c:<stored>` rows are inventoried on retry).
+fn live_probe_legacy_raw_fallback(
+  snap : LiveSnapshot,
+  hash : String,
+  inv_state : LiveInvState,
+  verified_packs : Option[LiveVerifiedPacks],
+  carry : LiveCarry,
+) -> Result[Bool, String] {
+  if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
+  let c_val = match snap.read_cat_get("c:" + hash) {
+    Ok(Some(v)) => v
+    Ok(None) => return Ok(false)
+    Err(e) => return Err(e)
+  }
+  if c_val == "b:s:" + hash {
+    match snap.read_cat_get(c_val) {
+      Ok(Some(loc)) if carry.broken_locs.contains(loc) => return Ok(false)
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  let tmp_st = LiveInvState::new()
+  live_recheck_entry(snap, hash, tmp_st, verified_packs=verified_packs)?
+  if tmp_st.inv.present.contains(hash) {
+    live_sync_rechecked_entry(inv_state, tmp_st, hash)
+    return Ok(true)
+  }
+  Ok(false)
+}
+
+fn live_claimed_allows_meta(
+  old : LiveHead,
+  legacy : Array[LiveHead],
+  hash : String,
+  m : station_replica::FileMeta,
+  adopted_new : Map[String, Bool],
+) -> Bool {
+  if legacy.length() == 0 || !live_matches_legacy(legacy, hash, m.orig_size) || adopted_new.contains(m.stored_sha256) { return true }
+  match old.meta.get(hash) {
+    Some(prev) => prev.stored_sha256 == m.stored_sha256 && prev.orig_size == m.orig_size
+    None => false
+  }
+}
+
+fn live_claimed_allows_chunk(
+  old : LiveHead,
+  legacy : Array[LiveHead],
+  hash : String,
+  size : Int64,
+  adopted_new : Map[String, Bool],
+) -> Bool {
+  legacy.length() == 0 || !live_matches_legacy(legacy, hash, size) || adopted_new.contains(hash) || old.chunks.contains(hash)
+}
+
+// Pre-include native cross-generation `stored_sha256` candidates for attachments that
+// match any legacy head with the same size, plus any `stored` keys already staged in
+// `carry` (so compressed archive-written `c:<stored>` rows are inventoried on retry).
 fn live_add_legacy_wanted(
   heads : Map[String, LiveHead],
   legacy : Array[LiveHead],
@@ -46,7 +98,6 @@ fn live_add_legacy_wanted(
   for hash in head.files.keys() {
     let size = head.files[hash]
     if !live_matches_legacy(legacy, hash, size) { continue }
-    wanted.set(hash, true)
     for g in heads.keys() {
       let p = heads[g]
       if p.legacy || p.head.files.get(hash) != Some(size) { continue }

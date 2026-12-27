@@ -496,6 +496,7 @@ fn live_build_plan(
   let meta : Map[String, station_replica::FileMeta] = Map::new()
   let need : Array[String] = []
   let broken_prev_hashes : Map[String, Bool] = Map::new()
+  let mut probed_raw_fallback = false
   for hash in head.files.keys() {
     let required = originals || light.contains(hash) || tf.contains(hash)
     let picked = live_pick_present_meta(previous, hash, head.files[hash], inv.present)
@@ -509,8 +510,21 @@ fn live_build_plan(
       else if broken_prev_hashes.contains(hash) { return Err("S3 attachment pack unavailable for retained attachment") }
       continue
     }
-    match picked { Some(m) => meta.set(hash, m); None => need.push(hash) }
+    match picked {
+      Some(m) => meta.set(hash, m)
+      None if legacy.length() > 0 && live_matches_legacy(legacy, hash, head.files[hash]) && !wanted.contains(hash) && !existing.contains(hash) => {
+        probed_raw_fallback = true
+        match live_probe_legacy_raw_fallback(snap, hash, inv_state, verified_packs, carry) {
+          Ok(true) => meta.set(hash, live_raw_meta(hash, head.files[hash]))
+          Ok(false) => need.push(hash)
+          Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false))
+          Err(e) => return Err(e)
+        }
+      }
+      None => need.push(hash)
+    }
   }
+  if probed_raw_fallback && catalog_sweep_seq(level.client.target, ws, head.origin) != init.sweep_seq { return Ok(PlanRetry(true)) }
   live_note_broken_prev_chunks(heads, head, tf, inv.present, broken_prev_hashes)
   let pending = live_order_pending(tf, head.files, inv.present, hot_chunks)
   let partial = pass == 0 && pending.length() > 0 && current.is_none()
