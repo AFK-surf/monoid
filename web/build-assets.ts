@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { isSpeechModule } from "../cloud/src/web-assets.ts";
 
 const WASM_DELTA_ASSETS = new Set(["stillfail_web.wasm", "core.wasm"]);
 
@@ -22,10 +21,10 @@ export function appPackage(dir: string): AppPackage | undefined {
     const bytes = readFileSync(join(dir, name));
     // A path cannot contain NUL. The byte count marks the next path even for binary files.
     hash.update(name).update("\0").update(String(bytes.length)).update("\0").update(bytes);
-    if (WASM_DELTA_ASSETS.has(name) || isSpeechModule(name)) {
+    if (WASM_DELTA_ASSETS.has(name)) {
       wasmHashes[name] = createHash("sha256").update(bytes).digest("hex");
+      wasmSizes[name] = bytes.length;
     }
-    if (WASM_DELTA_ASSETS.has(name)) wasmSizes[name] = bytes.length;
   }
   const version = hash.digest("hex").slice(0, 32);
   // Relative imports do not inherit the query of the module that imports them.

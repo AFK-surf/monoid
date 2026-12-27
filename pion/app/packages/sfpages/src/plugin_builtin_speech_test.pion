@@ -75,12 +75,3 @@ test "the composer's toast for a provider with no key on this device asks for on
   pbs_must(speech_failure_words("secret_unset", "no secret `api_key` on this device") == "请先在插件设置里填写 API 密钥", "whatever words came with it")
   pbs_must(speech_failure_words("stt_unavailable", "") == speech_failure_words("other", ""), "others as before")
 }
-
-test "an old tab offers to refresh the page when the built-in provider has changed" {
-  let _ = setting_tester(.Plugins, 390.0, platform=4)
-  speech_failure_toast("stt_refresh_required", "Refresh the page to use voice input.", fn() { panic("opened settings") })
-  let said = sfbase::app.toast.get()
-  pbs_must(said.words == "语音输入中断了" && said.action == "刷新以更新", "refresh: " + said.words + " " + said.action)
-  speech_failure_toast("secret_unset", "", fn() { })
-  pbs_must(sfbase::app.toast.get().action == sf::t("web-main.composer.speech.settings"), "still offers settings for a missing key")
-}

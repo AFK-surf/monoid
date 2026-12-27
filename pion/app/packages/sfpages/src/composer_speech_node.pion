@@ -155,7 +155,7 @@ fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Sourc
       Some(x) => x.id
       Option::None => ""
     }
-    speech_failure_toast(f.0, f.1, fn() { sfbase::open_page(.Setting(speech_plugin_page(c, here))) })
+    sfbase::toast_later(speech_failure_words(f.0, f.1), action=sf::t("web-main.composer.speech.settings"), run=fn() { sfbase::open_page(.Setting(speech_plugin_page(c, here))) })
   }, at_start=false)
   // (the composer left while it listens: what it heard let go of)
   tail.owns(fn() {
@@ -221,16 +221,6 @@ fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Sourc
   }, at_once=true, loc="src/sfpages/composer_speech_node.pion@stillfail")
   // (the recording, in the composer's own place)
   box.show(fn() { offered() && live() }, fn(rec) { speech_capsule_node(rec, src, w, phase, held, armed, finish, row_h, radius, open_corner, tips) }, loc="src/sfpages/composer_speech_node.pion@stillfail")
-}
-
-///|
-/// A tab with an older manifest needs a reload. Leave that to the person so they can keep their draft.
-fn speech_failure_toast(code : String, words : String, open_settings : () -> Unit) -> Unit {
-  if code == "stt_refresh_required" && ui::platform() == 4 {
-    sfbase::toast_later(sf::t("web-main.composer.speech.failed"), action=sf::t("web-main.staleBuild.reloadPage"), run=fn() { ui::update_apply("") })
-    return
-  }
-  sfbase::toast_later(speech_failure_words(code, words), action=sf::t("web-main.composer.speech.settings"), run=open_settings)
 }
 
 ///|

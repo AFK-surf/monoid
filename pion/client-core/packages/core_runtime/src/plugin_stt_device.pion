@@ -131,18 +131,10 @@ fn stt_device_open_k(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDe
   if d.held.length() >= stt_device_most {
     return k(Err(("stt_busy", "too many voice inputs at once")))
   }
-  if !ask.builtin {
-    return stt_device_start_k(d, ask, told, k)
+  if ask.builtin {
+    return builtin_stt_resolve_k(d, ask, told, k)
   }
-  builtin_stt_resolve_k(d.sh, ask.plugin, ask.sha256, fn(result) {
-    match result {
-      Err(e) => k(Err(e))
-      Ok(b) => {
-        let loaded = sync::SttDeviceAsk::{ ..ask, ws: sync::stt_builtin_station, sha256: b.sha256, manifest: b.manifest, granted: b.granted, module: b.module, alpha: true }
-        stt_device_start_k(d, loaded, told, k)
-      }
-    }
-  })
+  stt_device_start_k(d, ask, told, k)
 }
 
 fn stt_device_start_k(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDeviceTold, k : (Result[(String, String), (String, String)]) -> Unit) -> Unit {

@@ -29,3 +29,10 @@ pub let stt_grok_manifest : String =
 #|  },
 #|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
 #|}
+
+let stt_grok_wasm_data : ImmBytes = include_bytes("builtin_stt_grok.wasm")
+
+/// Its module.
+pub fn stt_grok_wasm() -> Bytes {
+  stt_grok_wasm_data.to_bytes()
+}

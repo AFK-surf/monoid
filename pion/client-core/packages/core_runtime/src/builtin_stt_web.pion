@@ -1,5 +1,6 @@
-import "shell"
+import "sync"
 
-fn builtin_stt_resolve_k(sh : shell::Shell, id : String, wanted : String, k : (Result[BuiltinStt, (String, String)]) -> Unit) -> Unit {
-  builtin_stt_fetch_k(sh, id, wanted, k)
+// The web host offers system dictation and station providers only.
+fn builtin_stt_resolve_k(_d : SttDevice, _ask : sync::SttDeviceAsk, _told : sync::SttDeviceTold, k : (Result[(String, String), (String, String)]) -> Unit) -> Unit {
+  k(Err(("unsupported", "")))
 }

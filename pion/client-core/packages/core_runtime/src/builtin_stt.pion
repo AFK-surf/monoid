@@ -1,11 +1,10 @@
 import "crypto"
-import "effect"
 import "plugin_proto" as proto
-import "shell"
+import "sync"
 
 // The speech-to-text providers this app carries built in (`plugin.stt.device.start` with `station: "builtin"`): the
 // examples `pion/plugin_sdk/examples/provider_stt_{dashscope,gemini,grok}`, each a standard `monoid-plugin-v1` module
-// (`builtin_stt_*.wasm`) with its committed manifest (builtin_stt_*.pion), both held byte for byte
+// (`builtin_stt_*.wasm`, embedded as built) with its committed manifest (builtin_stt_*.pion), both held byte for byte
 // to the examples by `pion/plugin_sdk/scripts/check-app-fixture.py`. Nothing of a provider is known here but its id:
 // its module is hashed as a session begins against its manifest's `wasm.sha256` and run as any other provider is
 // (plugin_stt_device.pion: `plugin_stt_check`, `SttHost`), granted all its manifest asks for, its alpha API taken.
@@ -21,53 +20,42 @@ pub struct BuiltinStt {
 /// The ids of the providers built in, in the order the app lists them.
 pub let builtin_stt_ids : Array[String] = ["monoid.stt.dashscope", "monoid.stt.gemini", "monoid.stt.grok"]
 
-/// Resolve the id and optional pin before asking for any bytes. Only names from this list can form an asset URL.
-fn builtin_stt_source(id : String, wanted : String) -> Result[(String, proto::Manifest), (String, String)] {
-  let manifest = match id {
-    "monoid.stt.dashscope" => stt_dashscope_manifest
-    "monoid.stt.gemini" => stt_gemini_manifest
-    "monoid.stt.grok" => stt_grok_manifest
-    _ => return Err(("plugin_not_found", "no built-in speech-to-text provider " + id))
+/// Built-in provider `id`'s manifest and module; None where it is none.
+fn builtin_stt_parts(id : String) -> Option[(String, Bytes)] {
+  match id {
+    "monoid.stt.dashscope" => Some((stt_dashscope_manifest, stt_dashscope_wasm()))
+    "monoid.stt.gemini" => Some((stt_gemini_manifest, stt_gemini_wasm()))
+    "monoid.stt.grok" => Some((stt_grok_manifest, stt_grok_wasm()))
+    _ => None
   }
-  let m = match proto::parse_manifest(manifest) {
-    Ok(m) if m.id == id => m
-    _ => return Err(("plugin_refused", "the built-in manifest of " + id + " is not valid"))
-  }
-  if wanted != "" && wanted != m.wasm.sha256 {
-    return Err(("plugin_refused", "module hash " + m.wasm.sha256 + " is not the one asked for " + wanted))
-  }
-  Ok((manifest, m))
 }
 
-/// Check the bytes from either host against the manifest that ships in the core.
-fn builtin_stt_checked(manifest : String, m : proto::Manifest, module : Bytes, fetched : Bool = false) -> Result[BuiltinStt, (String, String)] {
+/// Built-in provider `id`, its module hashed: Err where it is none (`plugin_not_found`) or its module is
+/// not the one its manifest names (`plugin_refused`).
+pub fn builtin_stt_resolve(id : String) -> Result[BuiltinStt, (String, String)] {
+  let (manifest, module) = match builtin_stt_parts(id) {
+    Some(t) => t
+    None => return Err(("plugin_not_found", "no built-in speech-to-text provider " + id))
+  }
+  let m = match proto::parse_manifest(manifest) {
+    Ok(m) => m
+    Err(_) => return Err(("plugin_refused", "the built-in manifest of " + id + " is not valid"))
+  }
   let sha = crypto::sha256_hex(module)
   if sha != m.wasm.sha256 {
-    // A tab left open across a deploy can get the new module for its old URL.
-    if fetched {
-      return Err(("stt_refresh_required", "Refresh the page to use voice input."))
-    }
-    return Err(("plugin_refused", "the built-in module of " + m.id + " is not the one its manifest names"))
+    return Err(("plugin_refused", "the built-in module of " + id + " is not the one its manifest names"))
   }
   Ok(BuiltinStt::{ manifest, module, sha256: sha, granted: proto::full_grants(m) })
 }
 
-/// A browser fetches just this provider. Use the module hash for the service worker's version key.
-fn builtin_stt_fetch_k(sh : shell::Shell, id : String, wanted : String, k : (Result[BuiltinStt, (String, String)]) -> Unit) -> Unit {
-  let (manifest, m) = match builtin_stt_source(id, wanted) {
-    Ok(t) => t
+fn builtin_stt_resolve_k(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDeviceTold, k : (Result[(String, String), (String, String)]) -> Unit) -> Unit {
+  let b = match builtin_stt_resolve(ask.plugin) {
+    Ok(b) => b
     Err(e) => return k(Err(e))
   }
-  let url = "/mbui/" + m.id + ".wasm?b=" + m.wasm.sha256
-  // Leave time to open the session before the composer's ten-second audio buffer fills.
-  let within = Some(8000L)
-  let _ = sh.rt.fork_quiet_named("stt:module", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    sh.fetch_k("GET", url, [], None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
-      fk(effect::Exit::Succeeded(()))
-      match ex {
-        effect::Exit::Succeeded(r) if r.status == 200 && !r.redirected => k(builtin_stt_checked(manifest, m, r.body, fetched=true))
-        _ => k(Err(("stt_unavailable", "could not load the built-in module of " + id)))
-      }
-    }, timeout_ms=within, stall_ms=within, redirect=Some("error"))
-  })
+  if ask.sha256 != "" && ask.sha256 != b.sha256 {
+    return k(Err(("plugin_refused", "module hash " + b.sha256 + " is not the one asked for " + ask.sha256)))
+  }
+  let loaded = sync::SttDeviceAsk::{ ..ask, ws: sync::stt_builtin_station, sha256: b.sha256, manifest: b.manifest, granted: b.granted, module: b.module, alpha: true }
+  stt_device_start_k(d, loaded, told, k)
 }
