@@ -990,7 +990,8 @@ static DWORD WINAPI own_watch_loop(void *arg) {
     if (!GetFileAttributesExW(door, GetFileExInfoStandard, &st)) memset(&st, 0, sizeof st);
     if (!GetFileAttributesExW(cloud, GetFileExInfoStandard, &at)) memset(&at, 0, sizeof at);
     int same = CompareFileTime(&st.ftLastWriteTime, &was) == 0;
-    if (!same) {
+    // (at first whatever there is: one still closing may have no door any more, and its end is told)
+    if (first || !same) {
       jv v = local_json(run);
       pid = jnumber(&v, "pid");
       jv_free(&v);
