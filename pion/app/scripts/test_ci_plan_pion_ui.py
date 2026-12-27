@@ -425,7 +425,7 @@ class PlanPionUiTest(unittest.TestCase):
     def test_git_pruner_and_motion_weights_scoping(self) -> None:
         self.assertEqual(
             plan_paths(["pion/app/scripts/prune_pion_git_cache.py"]),
-            {k: (k in ("ui_check", "host_win", "client_core_test", "fullstack")) for k in ALL_KEYS},
+            {k: (k in ("ui_check", "ui_suites", "host_win", "client_core_test", "fullstack")) for k in ALL_KEYS},
         )
         for p in (
             "pion/app/scripts/test_prune_pion_git_cache.py",
@@ -762,7 +762,7 @@ class PlanPionUiTest(unittest.TestCase):
             ("pion/app/scripts/link-stillfail.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
             ("pion/app/scripts/build-stillfail.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host", "web_build"}),
             ("pion/app/scripts/core-init-sym.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
-            ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "host_win", "client_core_test", "fullstack"}, {"ui_check", "client_core_test"}),
+            ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "ui_suites", "host_win", "client_core_test", "fullstack"}, {"ui_check", "client_core_test"}),
             ("pion/app/scripts/ios.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/helper-signature.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/mac-app.sh", {"ui_check"}, {"ui_check"}),
@@ -1977,7 +1977,7 @@ class WorkflowTableTest(unittest.TestCase):
             self.assertTrue(got_specs, job)
             seen_invocations[job] = (got_flags, got_specs)
 
-            # Verify every job's sparse-checkout test-package re-inclusions match its ci_src_hash flags.
+            # Only tests compiled before the CAS save belong in its source hash.
             block = self.blocks[job]
             sparse_m = re.search(r"(?:INPUT_SPARSE_CHECKOUT|sparse-checkout):(?: &[\w-]+)? \|\n((?:            [^\n]*\n)+)", block)
             self.assertIsNotNone(sparse_m, f"{job}: missing sparse-checkout block")
@@ -2006,7 +2006,9 @@ class WorkflowTableTest(unittest.TestCase):
                     for i, tok in enumerate(got_flags)
                     if tok == "--keep-tests"
                 }
-                self.assertEqual(flag_test_dirs, sparse_test_dirs, job)
+                post_save = {"pion/app/packages/sfreplay_flows/"} if job in ("pion-app-pages-motion", "pion-app-ui-motion") else set()
+                self.assertTrue(post_save.isdisjoint(flag_test_dirs), job)
+                self.assertEqual(flag_test_dirs | post_save, sparse_test_dirs, job)
 
         # Ensure cold-cas writes the exact same src_hash key as ui-motion, and both Windows jobs agree.
         self.assertEqual(seen_invocations["pion-ui-cold-cas"], seen_invocations["pion-app-ui-motion"])
@@ -2208,14 +2210,19 @@ class WorkflowTableTest(unittest.TestCase):
 
     def test_replay_motion_shards_and_cache_order(self) -> None:
         pages = self.blocks["pion-app-pages-motion"]
-        self.assertNotIn("ci_run_replay_motion.sh", pages)
-        self.assertNotIn("sfreplay_flows", pages)
         self.assertIn("min_left=15", pages)
         replay = self.blocks["pion-app-replay-flows"]
         self.assertIn('if [ "$rem" -ge 10 ]; then', replay)
-        fused = "ci_run_replay_motion.sh --fused 1,2,3,4/4 1/2"
+        run = "ci_run_replay_motion.sh "
+        fused = run + "--fused 1,2,3,4/4 1/2 $BUILD_ONLY"
         self.assertEqual(self.text.count(fused), 1)
-        self.assertLess(replay.index(fused), replay.index("id: save-budget"))
+        self.assertLess(replay.index('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then'), replay.index(fused))
+        normal = replay.split(fused, 1)[1].split("id: save-budget", 1)[0]
+        self.assertIn("else", normal)
+        self.assertIn("ci_run_sharded_tests.py pion/app/packages/sfreplay_flows $BUILD_ONLY", normal)
+        self.assertIn("--shard 1,2,3,4/4 --weights-file pion/app/scripts/replay-flows-weights.json", normal)
+        self.assertIn('export STILLFAIL_APP_MOD="$PWD/pion/app"', replay)
+        self.assertNotIn("--motion", normal)
         pages_test = self.blocks["pion-app-pages-test"]
         self.assertNotIn("sfreplay_flows", pages_test)
         self.assertNotIn('--shard "4/4"', self.text)
@@ -2223,12 +2230,16 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertIn("min_left=15", pages_test)
         self.assertNotIn("min_left=45", pages_test)
         self.assertNotIn("min_left=25", pages_test)
-        realsize = self.blocks["pion-app-realsize"]
-        second = "ci_run_replay_motion.sh 2/2"
-        self.assertEqual(self.text.count(second), 1)
-        self.assertLess(realsize.index("uses: actions/cache/save@"), realsize.index(second))
         motion = self.blocks["pion-app-ui-motion"]
-        self.assertNotIn("sfreplay_flows", motion)
+        self.assertEqual(self.text.count(run), 4)  # schedule, realsize, pages and both rows of the UI matrix
+        for job, shard in (("pion-app-realsize", "1/4"), ("pion-app-pages-motion", "2/4"), ("pion-app-ui-motion", '"$MOTION_SHARD"')):
+            block = self.blocks[job]
+            self.assertIn("/pion/app/packages/sfreplay_flows/**/*_test.pion", block, job)
+            self.assertLess(block.rindex("uses: actions/cache/save@"), block.index(run), job)
+            step, = [step for step in _steps_text(block) if run in step]
+            self.assertIn("if: github.event_name != 'schedule'", step)
+            self.assertIn('[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/' + run + shard, step)
+        self.assertIn("MOTION_SHARD: ${{ matrix.shard == '1/2' && '3/4' || '4/4' }}", motion)
         self.assertIn('if [ "$left" -ge 10 ]; then', motion)
         sfpages = self.blocks["pion-app-sfpages"].split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
         self.assertIn('if [ "$left" -ge 10 ]; then', sfpages)
@@ -2420,8 +2431,16 @@ class WorkflowTableTest(unittest.TestCase):
                 "pion/app/packages/sfstorybook/src/story_test.pion",
                 "pion/app/packages/sfapp/src/home_wbtest_test.pion",
             ], ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"]),
-            "pion-app-ui-motion": (True, ["pion/app/packages/sfapp/src/home_wbtest_test.pion"], ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"]),
-            "pion-app-pages-motion": (True, ["pion/app/packages/sfapp_pages_test/src/about_test.pion"], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
+            "pion-app-ui-motion": (False, [
+                "pion/app/packages/sfapp/src/home_wbtest_test.pion",
+                "pion/app/packages/sfreplay_flows/src/tapes_test.pion",
+                "pion/app/e2e/tapes/chat-open.trace",
+            ], ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"]),
+            "pion-app-pages-motion": (False, [
+                "pion/app/packages/sfapp_pages_test/src/about_test.pion",
+                "pion/app/packages/sfreplay_flows/src/tapes_test.pion",
+                "pion/app/e2e/tapes/chat-open.trace",
+            ], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
             "pion-app-realsize": (False, [
                 "pion/app/packages/sfapp_realsize/src/realsize_test.pion",
                 "pion/app/packages/sfreplay_flows/src/tapes_test.pion",
@@ -3161,6 +3180,17 @@ class WorkflowConditionsTest(unittest.TestCase):
         tc_res = plan_paths(["pion/app/TOOLCHAIN"], event="merge_group")
         self.assertTrue(tc_res["ui_check"])
         self.assertTrue(tc_res["ui_suites"])
+
+    def test_smoke_only_keeps_its_own_cas_and_can_save_a_prewarmed_one(self) -> None:
+        smoke = plan_paths(["pion/app/packages/stillfail/src/boot_test.pion"], event="pull_request")
+        self.assertTrue(smoke["ui_smoke"])
+        self.assertFalse(smoke["ui_suites"])
+        block = self.blocks["pion-app-sfapp-smoke"]
+        self.assertIn("id: cas-cache\n        if: needs.pion-ui-cold-cas.result != 'success'", block)
+        self.assertLess(block.index("run: *unpack-cold-cas-run"), block.index(': > "$RUNNER_TEMP/pion-ui-cas-start"'))
+        budget = block.split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("(steps.cas-cache.outcome == 'success' || needs.pion-ui-cold-cas.result == 'success') && steps.cas-cache.outputs.cache-hit != 'true'", budget)
+        self.assertIn("ci-pack-cas.sh --check-fresh --allow-prewarmed --github-output", budget)
 
     def test_rules_sched_legacy_compat_in_workflow(self) -> None:
         plan_block = self.blocks["plan"]
