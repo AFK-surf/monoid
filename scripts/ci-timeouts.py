@@ -87,6 +87,8 @@ LONGER = {
     ("side.yml", "side"): 10,
     # The scale gate at ten times (daily schedule and manual dispatch only; blocks no PR or push).
     ("scale-daily.yml", "daily"): 10,
+    # Every screen of the app pressed through, once a day (blocks no PR or merge).
+    ("switches-daily.yml", "screens"): 10,
     ("stable.yml", "desktop-win"): 10,
     ("stable.yml", "desktop-win-arm64"): 10,
     ("stable.yml", "android"): 10,

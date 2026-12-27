@@ -15,12 +15,19 @@ import "store"
 /// (`PcRegroupLeft`), so a station's every share moving, or a host going down, gives the app's messages way after each.
 pub let PC_REGROUP_KEYS : Int = 16
 
-/// What a making placed and counted, and what it left: of the roster `sig`, its shares to place from `shares_at` on,
-/// then its accounts to count from `keys_at` on (those a placement touches added as it goes), the lists of whom their
-/// shares allow it wrote, and the stations' heads read so far (each read once a making: one whose link moves meanwhile
-/// is marked, and read again after).
+/// Most unshared (`plain`) profiles placed in one turn's making (`pc_regroup_step`): a making with more than
+/// `PC_REGROUP_KEYS` plain profiles defers them to `PcRegroupLeft` so large rebuilds do not stack full `pc_place`
+/// (and `pc_parse_ahead`) onto the last station's read or share/key counting in the same turn.
+pub let PC_REGROUP_PLAIN : Int = 128
+
+/// What a making placed and counted, and what it left: of the roster `sig`, its unshared profiles to place from
+/// `plain_at` on, its shares to place from `shares_at` on, then its accounts to count from `keys_at` on (those a
+/// placement touches added as it goes), the lists of whom their shares allow it wrote, and the stations' heads read
+/// so far (each read once a making: one whose link moves meanwhile is marked, and read again after).
 struct PcRegroupLeft {
   sig : String
+  plain : Array[store::PcProfileRow]
+  mut plain_at : Int
   shares : Array[String]
   mut shares_at : Int
   keys : Array[String]
@@ -31,7 +38,7 @@ struct PcRegroupLeft {
 }
 
 fn PcRegroupLeft::done(self : PcRegroupLeft) -> Bool {
-  self.shares_at >= self.shares.length() && self.keys_at >= self.keys.length()
+  self.plain_at >= self.plain.length() && self.shares_at >= self.shares.length() && self.keys_at >= self.keys.length()
 }
 
 /// The accounts the stations read again touch made again, in `b`: each touched profile's account worked out of its
@@ -40,7 +47,7 @@ fn PcRegroupLeft::done(self : PcRegroupLeft) -> Bool {
 /// already: what a turn's making costs grows with what moved, never with what the workspace has. Here the members gone
 /// are let go of and the profiles of no share placed, then a turn's budget of what is left (`pc_regroup_step`); the
 /// rest is answered for the turns after.
-fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, t : PcTouched) -> sql::SqlResult[PcRegroupLeft] {
+fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, t : PcTouched, view_whole : Bool = false) -> sql::SqlResult[PcRegroupLeft] {
   let rows : Map[String, store::PcProfileRow] = Map::new()
   let order : Array[String] = []
   let take = fn(rs : Array[store::PcProfileRow]) -> Unit {
@@ -81,7 +88,20 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
       None => ()
     }
   }
-  let left = PcRegroupLeft::{ sig: roster.sig, shares, shares_at: 0, keys: t.keys, keys_seen: t.keys_seen, keys_at: 0, allowed: t.allowed, heads: t.heads }
+  let plain_limit = if view_whole { PC_REGROUP_PLAIN } else { PC_REGROUP_KEYS }
+  let slice_plain = plain.length() > plain_limit
+  let left = PcRegroupLeft::{
+    sig: roster.sig,
+    plain: if slice_plain { plain } else { [] },
+    plain_at: 0,
+    shares,
+    shares_at: 0,
+    keys: t.keys,
+    keys_seen: t.keys_seen,
+    keys_at: 0,
+    allowed: t.allowed,
+    heads: t.heads,
+  }
   let gone = match store::pc_members_by_pairs(self.db, t.gone) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -96,6 +116,9 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
+  if slice_plain {
+    return sql::SqlResult::Ok(left)
+  }
   // A profile can return through a station or share. Read its old place only after the removals.
   match self.pc_place(b, ws, roster, plain, Map::new(), left) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -107,8 +130,9 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
   }
 }
 
-/// A turn's budget of what making `left` has to do, in `b`: shares placed, then, once every share is, accounts counted
-/// again, `PC_REGROUP_KEYS` of them together. Answers the accounts it touched or counted (said to the list whole).
+/// A turn's budget of what making `left` has to do, in `b`: unshared profiles placed (`PC_REGROUP_PLAIN` a turn),
+/// then shares placed, then, once every share is, accounts counted again (`PC_REGROUP_KEYS` of shares and accounts
+/// together). Answers the accounts it touched or counted (said to the list whole).
 /// `fresh`: the profiles' sums this turn's reading wrote, by station (`PcTouched.sums`), none in a turn that read none.
 fn ClientCore::pc_regroup_step(
   self : ClientCore,
@@ -120,6 +144,22 @@ fn ClientCore::pc_regroup_step(
 ) -> sql::SqlResult[Array[String]] {
   let from = left.keys.length()
   let counted_from = left.keys_at
+  if left.plain_at < left.plain.length() {
+    let batch : Array[store::PcProfileRow] = []
+    while left.plain_at < left.plain.length() && batch.length() < PC_REGROUP_PLAIN {
+      batch.push(left.plain[left.plain_at])
+      left.plain_at = left.plain_at + 1
+    }
+    match self.pc_place(b, ws, roster, batch, Map::new(), left) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    let said : Array[String] = []
+    for i in from..<left.keys.length() {
+      said.push(left.keys[i])
+    }
+    return sql::SqlResult::Ok(said)
+  }
   let shares : Array[String] = []
   while left.shares_at < left.shares.length() && shares.length() < PC_REGROUP_KEYS {
     shares.push(left.shares[left.shares_at])

@@ -3,6 +3,17 @@ declare const __APP_VERSION__: string;
 declare const __APP_WASM_HASHES__: Record<string, string> | undefined;
 declare const __WASM_SPLIT__: "off" | "beta" | "local";
 
+// A rejected response can stay in the HTTP cache for a year. The preload and
+// the loader must both bypass it if the marker exists or we cannot check it.
+export const CORE_RELOAD = "stillfail-core-reload";
+export async function needsWasmReload(key: string): Promise<boolean> {
+  try {
+    return await caches.match(key, { cacheName: CORE_RELOAD }) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
 export function appWasmHash(name: string): string | null {
   if (typeof __APP_WASM_HASHES__ !== "object" || __APP_WASM_HASHES__ === null) return null;
   const hash = __APP_WASM_HASHES__[name];

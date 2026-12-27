@@ -271,7 +271,9 @@ fn handle_workspace_back(
   ws : String,
 ) -> Unit {
   let kicked_keys : Array[String] = []
-  written_held_back(owner, fn(key : String) -> Bool { session_in_a_workspace(w, db, owner.data, key) })
+  written_held_back(owner, fn(key : String) -> Bool { !session_out(db, owner.data, key) })
+  // (a turn kept till then goes on as itself; one of another workspace is kept on, `resume_waits`)
+  let _ = unbound_resumes_again(s, owner, fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid) })
   let check_online = rejoin_connect_online_checker(owner.data, ws, connects)
   let res = back_in_workspace_with(
     s,

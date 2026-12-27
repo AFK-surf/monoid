@@ -254,6 +254,50 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   |> ignore
   let lists_top = fn() { lists_top_c.get_detached() }
   let foot = fn() { foot_c.get_detached() }
+  let list_ground = fn() -> Int64 {
+    if wide.tape.get() {
+      match ground {
+        Some(g) => g()
+        Option::None => at().ground
+      }
+    } else if !scrim_active() {
+      drawer_glass_ground()
+    } else if side_folded() {
+      apart_ground()
+    } else {
+      sf::theme().p.sidebar
+    }
+  }
+  // Memoize visibility separately from `at()` so window resizes that move `at()` wake zero list reactions.
+  // `watched`: animation eligibility only. On the tape, false while resting on Page or Panel so covered peeking
+  // strips never trigger 250ms FLIP transitions; off the tape, true while open or peeking (`shown && seen > 0`).
+  // `paused`: pause DOM row publishing strictly when 0px visible (tape resting on Panel, or folded desktop).
+  let watched_c = signals::computed(fn(_) {
+    if wide.tape.get() {
+      wide.tape_at.get() == TapePane::Side ||
+      !tape_goes.rest.get() ||
+      wide.tape_pull.get() == Some(TapePane::Side) ||
+      wide.tape_ask.get() == Some(TapePane::Side)
+    } else {
+      let a = at()
+      a.shown && a.seen > 0.0
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
+  let paused_c = signals::computed(fn(_) {
+    if wide.tape.get() {
+      wide.tape_at.get() == TapePane::Panel &&
+      tape_goes.rest.get() &&
+      wide.tape_pull.get() is None &&
+      wide.tape_ask.get() is None
+    } else {
+      let a = at()
+      !(a.shown && a.seen > 0.0)
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
+  s.owns(fn() {
+    watched_c.dispose()
+    paused_c.dispose()
+  }) |> ignore
   let frame : sfpages::ListsNodeFrame = sfpages::ListsNodeFrame::{
     top: lists_top,
     under: fn() {
@@ -264,20 +308,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     // (on the tape the block's, a step darker behind the panel in use: tape_side_ground; on the translucent peeking
     // glass drawer, the drawer's effective surface tone so the list's headings, caps and avatar rings never paint
     // opaque warm-beige `p.bg` over glass)
-    ground: fn() {
-      if wide.tape.get() {
-        match ground {
-          Some(g) => g()
-          Option::None => at().ground
-        }
-      } else if !scrim_active() {
-        drawer_glass_ground()
-      } else if side_folded() {
-        apart_ground()
-      } else {
-        sf::theme().p.sidebar
-      }
-    },
+    ground: list_ground,
     before: fn(_, _) {
       // (chats a restart cut off are the foot's line here, lists_foot_node's: never a card over the lists)
       let parts : Array[sfpages::NodePart] = []
@@ -304,11 +335,11 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       // (已归档, all of its lane, as a list is: under all of the band (band_h: its top row's room too, as the old lane
       // had it, its search field where it stood beside a folded sidebar's way), over the foot's band, of the workspace
       // in view as it changes)
-      archive_pane_node(p, src, fn() { collections::opt_map(workspace(), fn(w) { w.id }).unwrap_or("") }, fn() { full_top(false, true) }, foot, list_at, tips, fn() { 0 })
+      archive_pane_node(p, src, fn() { collections::opt_map(workspace(), fn(w) { w.id }).unwrap_or("") }, fn() { full_top(false, true) }, foot, list_at, tips, fn() { 0 }, ground=list_ground)
     }],
     shown: mode,
     at: list_at,
-    watched: fn() { true },
+    watched: fn() { watched_c.get_detached() },
   }
   // (while the app's first page waits for what it shows: drawn at none, the splash in its place, as the old views are)
   s
@@ -346,7 +377,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       }
     }), loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
-    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, hovered=hovered, list_width=fn() { at().laid_w }, clip_inset=fn() {
+    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, hovered=hovered, paused=fn() { paused_c.get_detached() }, list_width=fn() { at().laid_w }, clip_inset=fn() {
       let (ti, fi, _, _) = clip_c.get()
       (ti, fi)
     })
@@ -357,7 +388,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   s.box(fn(o) {
     o.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail").lies_along(.Is(.Between), loc="src/sfdesk/side_node.pion@stillfail").alpha(.By(fn() { 1.0 - away() }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     lists_band_node(o, src, tips, workspace, at, scrim_active, ground?=ground)
-    lists_foot_node(o, src, workspace, at, scrim_active, tips)
+    lists_foot_node(o, src, workspace, at, scrim_active, tips, ground?=ground)
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
   s.show(sfpages::search_on_lists, fn(k) {
@@ -534,7 +565,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           sf::icon_button_node(k, "search", fn() { sf::t("web-main.switcher.search") }, fn() {
             attention_set(false)
             if wide_at(k.window_w()) { switcher_summoned() } else { sfpages::search_pressed() }
-          }, tips=tips, size=sf::icon_button_side, icon_size=side_icon, radius=fn() { sf::comma_control_corner }, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+          }, tips=tips, size=signals::untracked(sf::band_row_h), icon_size=side_icon, radius=fn() { sf::comma_control_corner }, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
         }, loc="src/sfdesk/side_node.pion@stillfail")
       }
       // the filter: its menu (sfpages' filter_menu), a filter its list, 已归档 the archive's list; coming and going
@@ -594,12 +625,19 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           opener.mark()
         }, expanded=fn() { opener.open() }, fn(f) {
           let hot = motion::hover_fade(f, fn() { sf::lit_node(f) || sfpages::filter_menu_open() }, duration_ms=sf::dur_ms, loc="src/sfdesk/side_node.pion@stillfail")
-          sf::style_node(f, fn() { filter_box() }, loc="src/sfdesk/side_node.pion@stillfail")
+          let comma = signals::untracked(sf::comma_look_now)
+          sf::style_node(f, fn() {
+            if comma && !band_at().in_bar {
+              let h = sf::band_row_h()
+              filter_box().then(ui::style(w=.Fixed(h), h=.Fixed(h)))
+            } else {
+              filter_box()
+            }
+          }, loc="src/sfdesk/side_node.pion@stillfail")
           // (round as its ground is while it shows one, as an old view's is drawn: at rest nothing of it stands in the
           // panel's corner; in the closed bar's, its corner linked, below)
           // In Comma's look the band's control corner beside 新建对话 and 搜索 in an open sidebar or a tape; the menu
           // row's in the closed bar, concentric with its corner.
-          let comma = signals::untracked(sf::comma_look_now)
           f.radius(.By(fn() {
             if comma {
               if band_at().in_bar { sf::comma_menu_row_corner } else { sf::comma_control_corner }
@@ -625,7 +663,10 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             }
           }), loc="src/sfdesk/side_node.pion@stillfail")
           |> ignore
-          sfpages::filter_dot_bind(f, narrowed, 22.0, 4.0)
+          sfpages::filter_dot_bind_by(f, narrowed, fn() {
+            let s = if comma && !band_at().in_bar { sf::band_row_h() } else { filter_side }
+            (s / 2.0 + 6.0, s / 2.0 - 12.0)
+          })
           sf::tip_node(tips, f, tip_text) |> ignore
         }, loc="src/sfdesk/side_node.pion@stillfail")
         |> ignore

@@ -202,7 +202,7 @@ test "B3 F-35: Slack login code submission updates original card via chat.update
       data, connect_id: "sl1", workspace: "ws1", home_ws: "ws1",
       channel: "C_LOGIN", user: "U_BOB", thread: "1700.10", asked: "1700.55",
       tell: "", payload: base_codec::json_stringify(payload), said: "", words,
-      ended: "login_ok", card_type: "", text: "",
+      ended: "login_ok", card_type: "", card_raw: "", end_by_ts: "", plane: None, text: "",
     }
     job.run(w)
   })
@@ -360,7 +360,7 @@ test "B3 review P1-3 & P1-4: Feishu multi-session picks external connect, remote
       debug_assert(job.connect_id == "fs1", "P1-3: must pick external feishu connect fs1, not internal chat")
       debug_assert(job.channel == "oc_room" && job.thread_ts == "om_root_20", "P1-3: carries thread channel and thread_ts")
       let card = match base_codec::json_parse(job.card_raw) { Ok(c) => c; Err(e) => panic(e) }
-      let req = build_feishu_remote_card_ended_request(data, "st-remote:fs1", "ws1", job.channel, job.thread_ts, job.ts, job.said, card, job.end_why, job.end_by, job.end_by_ts)
+      let req = build_remote_card_ended_request(data, "st-remote:fs1", "ws1", job.channel, job.thread_ts, job.ts, job.said, card, job.end_why, job.end_by, job.end_by_ts)
       debug_assert(field(req, "method") == "connect.call" && field(req, "op") == "cardEnded", "P1-3: remote RPC is connect.call cardEnded")
       match base_codec::json_get(req, "args") {
         Some(base_codec::Json::Arr(args)) => {
@@ -395,7 +395,7 @@ test "B3 review P1-4 & P2-8: login card update retries on full pool without re-s
   let ok_job = SlackPressJob::{
     data: "/tmp", connect_id: "sl1", workspace: "ws1", home_ws: "ws1",
     channel: "C1", user: "U1", thread: "1.1", asked: "1.99",
-    tell: "", payload: "{}", said: "", words, ended: "login_ok", card_type: "", text: "Sign in",
+    tell: "", payload: "{}", said: "", words, ended: "login_ok", card_type: "", card_raw: "", end_by_ts: "", plane: None, text: "Sign in",
   }
   // Saturate ok_pool so submit defers ONLY the card update job and does not mark answered until capacity frees
   ok_pool.held.store(2)
@@ -495,7 +495,7 @@ test "B3 review P1-4 & P2-8: login card update retries on full pool without re-s
       data, connect_id: "sl1", workspace: "ws1", home_ws: "ws1",
       channel: "C_LONG", user: "U_BOB", thread: "1700.10", asked: "1700.88",
       tell: "", payload: base_codec::json_stringify(payload), said: "", words,
-      ended: "login_ok", card_type: "", text: long_text,
+      ended: "login_ok", card_type: "", card_raw: "", end_by_ts: "", plane: None, text: long_text,
     }
     job.run(w)
   })
@@ -638,7 +638,7 @@ test "B3 Wave2 Items 4 & 5 + Wave3 P2-1/P2-3: per-actor PendingSlackPress isolat
     SlackPressJob::{
       data: "", connect_id: "sl1", workspace: "ws1", home_ws: "ws1",
       channel: "C1", user: "U1", thread: "1700.1", asked: tag,
-      tell: "", payload: "{}", said: "", words, ended: "login_ok", card_type: "", text: "",
+      tell: "", payload: "{}", said: "", words, ended: "login_ok", card_type: "", card_raw: "", end_by_ts: "", plane: None, text: "",
     }
   }
   debug_assert(!submit_slack_press_with_retry(pool_a, mk_job("a1"), None), "Wave2 Item 4: full pool_a defers job")

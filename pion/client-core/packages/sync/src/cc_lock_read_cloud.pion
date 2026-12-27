@@ -33,9 +33,18 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
           return
         }
         if self.lock_cloud_ahead(ws) {
-          self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
+          let is_moved_now = {
+            let w_now = self.lock_was(ws)
+            w_now.moved || views::moved_root(w_now.entries).is_some()
+          }
+          let doc_ahead = match (self.lock_was(ws).head, self.lock_view_says(ws)) {
+            (Some(held), Some(says)) => says.genesis != held.genesis || !(says.seq >= 0 && says.seq < self.lock_was(ws).entries.length() && lock_entry_seq(self.lock_was(ws).entries[says.seq]) == says.seq && lock_entry_hash(self.lock_was(ws).entries[says.seq], native_lock_crypto()) == says.hash)
+            _ => false
+          }
+          let foreign_only = !doc_ahead && is_moved_now
+          self.read_lock_cloud_shared_k(f, ends, fn(cloud : LockReadOut) -> Unit {
             k(LockReadOut::{ got: out.got, err: lock_read_merged_err(out.err, cloud.err), cloud: out.cloud })
-          })
+          }, foreign_only=foreign_only)
         } else {
           k(out)
         }
@@ -48,7 +57,7 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
     }
     let cloud_read = fn() -> Unit {
       // (the stations' failure kept beside the cloud's, the wait it asks for first)
-      self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
+      self.read_lock_cloud_shared_k(f, ends, fn(cloud : LockReadOut) -> Unit {
         k(LockReadOut::{ got: cloud.got, err: lock_read_merged_err(out.err, cloud.err), cloud: cloud.cloud })
       })
     }
@@ -67,10 +76,169 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
       })
       None => cloud_read()
     }
-  }, notify_obs=notify_obs)
+  }, notify_obs=notify_obs, check_moved_return=false)
 }
 
-/// Whether the workspace view says a head of the lock held, on, that the chain held does not reach (`hasHead`).
+/// Whether any reachable station reports a head from another genesis than `held_genesis`.
+fn ClientCore::lock_has_foreign_station_head(self : ClientCore, ws : String, held_genesis : String) -> Bool {
+  match self.lock_writes.reads.get(ws) {
+    Some(p) => {
+      for id in p.heads.keys() {
+        if p.unreachable.contains(id) {
+          continue
+        }
+        match p.heads.get(id) {
+          Some(Some(h)) if h.genesis != held_genesis => return true
+          _ => ()
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+fn ClientCore::lock_foreign_heads_sig(self : ClientCore, ws : String, held_genesis : String) -> String {
+  match self.lock_writes.reads.get(ws) {
+    Some(p) => {
+      let parts : Array[String] = []
+      for id in p.heads.keys() {
+        if p.unreachable.contains(id) {
+          continue
+        }
+        match p.heads.get(id) {
+          Some(Some(h)) if h.genesis != held_genesis => parts.push(id + ":" + h.hash)
+          _ => ()
+        }
+      }
+      parts.sort()
+      parts.join(",")
+    }
+    None => ""
+  }
+}
+
+/// Shared single-flight cloud lock read with rate-limit gating and unproven foreign-head suppression.
+fn ClientCore::read_lock_cloud_shared_k(
+  self : ClientCore,
+  f : LockReadFence,
+  ends : Int,
+  k : (LockReadOut) -> Unit,
+  foreign_only : Bool = false,
+) -> Unit {
+  let ws = f.ws
+  let nothing = LockReadOut::{ got: false, err: None, cloud: false }
+  if !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
+    k(nothing)
+    return
+  }
+  let was = self.lock_was(ws)
+  let key_g = match was.head { Some(h) => h.genesis; None => "" }
+  let held_h = match was.head { Some(h) => h.hash; None => "" }
+  let start_sig = if foreign_only { self.lock_foreign_heads_sig(ws, key_g) } else { "" }
+  let cloud_says_h = if foreign_only { self.lock_view_cloud_says(ws).unwrap_or("") } else { "" }
+  if foreign_only {
+    if self.lock_limited_closed() {
+      self.lock_limited_later("lock-return/" + ws)
+      k(nothing)
+      return
+    }
+    match self.lock_read_part(ws).moved_return_unproven {
+      Some((uh, usays, usig, until_ms)) if uh == held_h && usays == cloud_says_h => {
+        if start_sig == usig || self.rt.now() < until_ms {
+          k(nothing)
+          return
+        }
+      }
+      _ => ()
+    }
+  }
+  let p = self.lock_read_part(ws)
+  match p.cloud_read_inflight {
+    Some((tok, g, waiters)) if g == key_g => {
+      waiters.push(k)
+      let _ = tok
+      return
+    }
+    _ => ()
+  }
+  p.cloud_read_seq += 1
+  let tok = p.cloud_read_seq
+  let waiters : Array[(LockReadOut) -> Unit] = [k]
+  p.cloud_read_inflight = Some((tok, key_g, waiters))
+  self.read_lock_cloud_k(f, ends, fn(out : LockReadOut) -> Unit {
+    if out.err == Some("rate_limited") && self.lock_read_stands(f) {
+      self.lock_limited()
+      self.lock_limited_later(if foreign_only { "lock-return/" + ws } else { "lock/" + ws })
+    }
+    if foreign_only && self.lock_read_stands(f) && out.err.is_none() {
+      let now_h = match self.lock_was(ws).head { Some(h) => h.hash; None => "" }
+      if now_h == held_h {
+        let now_says = self.lock_view_cloud_says(ws).unwrap_or("")
+        if now_says == cloud_says_h {
+          self.lock_read_part(ws).moved_return_unproven = Some((held_h, cloud_says_h, start_sig, self.rt.now() + 60000L))
+        }
+      }
+    }
+    let drained : Array[(LockReadOut) -> Unit] = []
+    if self.lock_read_stands(f) {
+      let p2 = self.lock_read_part(ws)
+      match p2.cloud_read_inflight {
+        Some((cur_tok, _, ws_list)) if cur_tok == tok => {
+          for w in ws_list {
+            drained.push(w)
+          }
+          p2.cloud_read_inflight = None
+        }
+        _ => {
+          for w in waiters {
+            drained.push(w)
+          }
+        }
+      }
+    } else {
+      for w in waiters {
+        drained.push(w)
+      }
+    }
+    for w in drained {
+      w(out)
+    }
+  })
+}
+
+/// Coalesced cloud `movedReturn` check triggered when a single-station or late read observes a foreign head.
+fn ClientCore::maybe_check_moved_return_cloud(self : ClientCore, f : LockReadFence, ends : Int) -> Unit {
+  let ws = f.ws
+  if !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
+    return
+  }
+  let was = self.lock_was(ws)
+  let held = match was.head {
+    Some(h) => h
+    None => return
+  }
+  if was.off || !(was.moved || views::moved_root(was.entries).is_some()) {
+    return
+  }
+  if !self.lock_has_foreign_station_head(ws, held.genesis) {
+    return
+  }
+  self.after_ws_pull(ws, fn(_ : Bool) -> Unit {
+    if !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
+      return
+    }
+    let now = self.lock_was(ws)
+    match now.head {
+      Some(h) if !now.off && h.genesis == held.genesis && (now.moved || views::moved_root(now.entries).is_some()) && self.lock_has_foreign_station_head(ws, held.genesis) => ()
+      _ => return
+    }
+    self.read_lock_cloud_shared_k(f, ends, fn(_ : LockReadOut) -> Unit { () }, foreign_only=true)
+  })
+}
+
+/// Whether the workspace view says a head of the lock held, on, that the chain held does not reach (`hasHead`),
+/// or a moved chain held has a reachable station already reporting another genesis (possible `movedReturn`).
 fn ClientCore::lock_cloud_ahead(self : ClientCore, ws : String) -> Bool {
   let was = self.lock_was(ws)
   let held = match was.head {
@@ -80,18 +248,20 @@ fn ClientCore::lock_cloud_ahead(self : ClientCore, ws : String) -> Bool {
   if was.off {
     return false
   }
-  let says = match self.lock_view_says(ws) {
-    Some(s) => s
-    None => return false
+  let is_moved = was.moved || views::moved_root(was.entries).is_some()
+  match self.lock_view_says(ws) {
+    Some(says) => {
+      if says.genesis != held.genesis {
+        // (a moved chain held and the cloud's another: maybe the linear one an owner said follows it, `movedReturn`)
+        return is_moved
+      }
+      if !(says.seq >= 0 && says.seq < was.entries.length() && lock_entry_seq(was.entries[says.seq]) == says.seq && lock_entry_hash(was.entries[says.seq], native_lock_crypto()) == says.hash) {
+        return true
+      }
+    }
+    None => ()
   }
-  if says.genesis != held.genesis {
-    // (a moved chain held and the cloud's another: maybe the linear one an owner said follows it, `movedReturn`)
-    return was.moved || views::moved_root(was.entries).is_some()
-  }
-  if says.seq >= 0 && says.seq < was.entries.length() && lock_entry_seq(was.entries[says.seq]) == says.seq && lock_entry_hash(was.entries[says.seq], native_lock_crypto()) == says.hash {
-    return false
-  }
-  true
+  is_moved && self.lock_has_foreign_station_head(ws, held.genesis)
 }
 
 /// `readSaid`: the lock read as the workspace view says the cloud's went (`says`, its head's hash; "" saying none), once
@@ -221,6 +391,7 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : In
   }
   // (its number as a read of a return, given as it begins: `WaitingReturn.gen`)
   let gen = self.moved_return_gen_next(ws)
+  let refusal_rev = self.lock_read_part(ws).refusal_seq
   // (what follows what is held, when it is the same lock; all of it otherwise: `/lock?after=<head held's seq, or -1>`)
   let after = match self.lock_was(ws).head {
     Some(h) => h.seq
@@ -268,7 +439,7 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : In
       Some(h) => if active && h.genesis != head.genesis {
         // (but a moved chain held, and the cloud's a linear one an owner said follows it: taken, checked here alone)
         if views::moved_root(was.entries).is_some() {
-          self.read_lock_moved_return_k(f, ends, gen, h, was.entries, k)
+          self.read_lock_moved_return_k(f, ends, gen, h, was.entries, k, refusal_rev=refusal_rev)
         } else {
           k(nothing)
         }
@@ -336,6 +507,8 @@ struct WaitingReturn {
   // (the number of its read, given before the cloud was asked: an answer come late never puts its return over one of
   // a read begun after it)
   gen : Int
+  /// Refusal sequence captured when this return read/write started.
+  refusal_rev : Int64
 }
 
 /// `movedReturn` (`views/lock.ts`): the moved chain held (`held`, `old`) and the cloud's chain of another genesis, read
@@ -345,7 +518,7 @@ struct WaitingReturn {
 /// for this once (`moved_with_log`): no pairing again, every key kept. Refused, this person's own log read once and
 /// tried again, then kept waiting (`WaitingReturn`); nothing changes meanwhile, the moved chain still held.
 /// `gen` is the read's number, given as it began (`moved_return_gen_next`).
-fn ClientCore::read_lock_moved_return_k(self : ClientCore, f : LockReadFence, ends : Int, gen : Int, held : LockHeadSaid, old : Array[form::Json], k : (LockReadOut) -> Unit) -> Unit {
+fn ClientCore::read_lock_moved_return_k(self : ClientCore, f : LockReadFence, ends : Int, gen : Int, held : LockHeadSaid, old : Array[form::Json], k : (LockReadOut) -> Unit, refusal_rev : Int64 = 0L) -> Unit {
   let _ = old
   let ws = f.ws
   let nothing = LockReadOut::{ got: false, err: None, cloud: false }
@@ -403,7 +576,7 @@ fn ClientCore::read_lock_moved_return_k(self : ClientCore, f : LockReadFence, en
       }
       None => (None, None)
     }
-    let waiting = WaitingReturn::{ sub: f.sub, held: held, head: head, entries: entries, body: body, log: log, gen: gen }
+    let waiting = WaitingReturn::{ sub: f.sub, held: held, head: head, entries: entries, body: body, log: log, gen: gen, refusal_rev: refusal_rev }
     // (never over a return of a read begun after this one, nor one of the same chain gone further)
     let keep = fn() -> Unit {
       let p = self.lock_read_part(ws)
@@ -512,7 +685,7 @@ fn mr_key(w : Option[WaitingReturn]) -> Option[(String, String)] {
 /// (`swap_from`, its old actions waiting let go of); where another read already swapped in its successor, held as any
 /// chain of the lock held is (`hold_cloud_chain`). Let go of (where it is the one waiting) once applied or stale; a
 /// write that failed leaves it waiting, tried again as the next log, body or own lock comes.
-fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : WaitingReturn) -> MovedTry {
+fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : WaitingReturn, sync_scrubbed : Bool = true) -> MovedTry {
   let let_go = fn() -> Unit {
     let p = self.lock_read_part(ws)
     if mr_key(p.moved_return) == mr_key(Some(waiting)) {
@@ -560,13 +733,34 @@ fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : Waitin
     Ok(_) => ()
     Err(_) => return MovedTry::Waiting
   }
-  match self.apply_lock_chain_for_workspace(ws, waiting.entries, waiting.head.genesis, emit_rejected=false, from_station=true, swap_from=Some((waiting.held.genesis, waiting.held.hash))) {
+  let scrubbed_ids : Array[String] = []
+  match self.lock_writes.reads.get(ws) {
+    Some(p0) => {
+      for id in p0.heads.keys() {
+        match p0.heads.get(id) {
+          Some(Some(h)) if h.genesis == waiting.held.genesis => scrubbed_ids.push(id)
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  match self.apply_lock_chain_for_workspace(
+    ws, waiting.entries, waiting.head.genesis,
+    emit_rejected=false, from_station=true,
+    swap_from=Some((waiting.held.genesis, waiting.held.hash)),
+    retire_old=true,
+    swap_refusal_rev=Some(waiting.refusal_rev),
+  ) {
     Ok(_) => {
       let_go()
       self.lock_writes.returned_to.set(ws, waiting.head.genesis)
       let p = self.lock_read_part(ws)
       for i in 0..<waiting.entries.length() {
         p.shown.set(lock_entry_hash(waiting.entries[i], c), true)
+      }
+      if sync_scrubbed && scrubbed_ids.length() > 0 {
+        self.read_lock_of_k(ws, scrubbed_ids, fn(_ : LockReadOut) -> Unit { () }, check_moved_return=false)
       }
       MovedTry::Applied(LockReadOut::{ got: true, err: None, cloud: false })
     }
@@ -577,13 +771,16 @@ fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : Waitin
 /// A return waiting in `ws` (`moved_return`) tried again: a log or body was kept, or the person's own lock moved on.
 fn ClientCore::moved_return_again(self : ClientCore, ws : String) -> Unit {
   match self.lock_writes.reads.get(ws) {
-    Some(p) => match p.moved_return {
-      Some(w) => {
-        match self.try_moved_return(ws, w) {
-          _ => ()
+    Some(p) => {
+      p.moved_return_unproven = None
+      match p.moved_return {
+        Some(w) => {
+          match self.try_moved_return(ws, w) {
+            _ => ()
+          }
         }
+        None => ()
       }
-      None => ()
     }
     None => ()
   }

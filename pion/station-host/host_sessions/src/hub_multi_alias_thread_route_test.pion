@@ -1,0 +1,518 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn hma_count(db : sql_db::Db, sql : String) -> Int {
+  match db.first(sql, []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(v, _) => v.to_int(); _ => -1 }
+    Ok(None) => 0
+    Err(e) => panic("hma_count failed: " + e.message + " sql=" + sql)
+  }
+}
+
+fn hma_hub_desc(ws : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str(ws)),
+    ("team", base_codec::json_str("T_DEMO")),
+    ("mode", base_codec::json_str("multi-session")),
+    ("requireMention", base_codec::json_bool(true)),
+    ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+  ])
+}
+
+fn hma_write_aliases(data : String, entries : Array[(String, String, base_codec::Json)]) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = []
+  for row in entries {
+    fields.push((
+      row.0,
+      base_codec::json_obj([
+        ("station", base_codec::json_str(station_mesh::HUB_PEER)),
+        ("connectId", base_codec::json_str(row.1)),
+        ("described", row.2),
+      ]),
+    ))
+  }
+  debug_assert(
+    station_sys::write_file_atomic(
+      data + "/remote-connects.json",
+      (base_codec::json_stringify(base_codec::json_obj(fields)) + "\n").to_bytes(),
+      mode=384,
+    ),
+    "write remote-connects.json",
+  )
+}
+
+fn hma_seed_session(db : sql_db::Db, data : String, key : String, connect : String, ws : String) -> Unit {
+  let room = data + "/sessions/" + key
+  debug_assert(station_sys::mkdir_p(room), "mkdir session room")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,'thread','claude','cc',?3,?4,1,1,?5)",
+      [
+        base_codec::json_str(key),
+        base_codec::json_str(connect),
+        base_codec::json_str(room),
+        base_codec::json_str("tok-" + key),
+        base_codec::json_str(ws),
+      ],
+    ).is_ok(),
+    "insert session " + key,
+  )
+}
+
+fn hma_msg_req(wire : String, desc : base_codec::Json, channel : String, thread_ts : String, ts : String, text : String, addressed : Bool, hub_relay : Bool = false) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str(wire)),
+    ("described", desc),
+    (
+      "event",
+      base_codec::json_obj([
+        ("type", base_codec::json_str("message")),
+        (
+          "message",
+          base_codec::json_obj([
+            ("channel", base_codec::json_str(channel)),
+            ("threadTs", base_codec::json_str(thread_ts)),
+            ("ts", base_codec::json_str(ts)),
+            ("user", base_codec::json_str("U_LIN")),
+            ("text", base_codec::json_str(text)),
+            ("addressed", base_codec::json_bool(addressed)),
+          ]),
+        ),
+      ]),
+    ),
+  ]
+  if hub_relay {
+    fields.push(("hubRelay", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn hma_open_remoting(w : World, data : String, db : sql_db::Db, owner : TurnOwner, station_id : String, ws : String) -> (SessionEngine, host_mesh::PlaneInbox, Remoting, station_jobs::JobManager) {
+  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+  debug_assert(
+    station_sys::write_file_atomic(
+      data + "/mesh/cloud.json",
+      ("{\"station\":\"" + station_id + "\",\"workspace\":\"" + ws + "\"}").to_bytes(),
+      mode=384,
+    ),
+    "write cloud.json",
+  )
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+  let jobs = station_jobs::JobManager::new(
+    data,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting(w, engine, data, data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+  (engine, plane, remoting, jobs)
+}
+
+fn hma_hub_req(ws : String, body : base_codec::Json, plane : host_mesh::PlaneInbox, hub_id : String, station_id : String, seq : Int64, msg_id : String) -> host_mesh::PeerRequest {
+  host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+    hub_inbox_scope: Some(station_store::HubInboxScope::{ hub_id, station_id, workspace_id: ws, seq, msg_id }),
+    hub_inbox_required: true,
+  }
+}
+
+test "hub_multi_alias_A: non-mention reply routes to active canonical handoff session behind departed legacy alias" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("hma-a")
+  let db = rc_test_db()
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox")
+  let ws = "ws-a"
+  let desc = hma_hub_desc(ws)
+  hma_write_aliases(data, [("legacy@st-old", "hub-bot", desc), ("hub-bot@hub.ws-a", "hub-bot", desc)])
+
+  hma_seed_session(db, data, "s-old", "legacy@st-old", ws)
+  hma_seed_session(db, data, "s-active", "hub-bot@hub.ws-a", ws)
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','100.1',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-old','legacy@st-old',100,500);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-active','hub-bot@hub.ws-a',200,NULL);",
+    ).is_ok(),
+    "seed thread with departed legacy and active canonical",
+  )
+
+  let inbox_scope = station_store::HubInboxScope::{ hub_id: "ws://hub-hma.example/ws", station_id: "st-new", workspace_id: ws, seq: 1L, msg_id: "hma-a-1" }
+  let req = hma_msg_req("hub-bot@hub", desc, "CDEMO", "100.1", "100.2", "follow-up reply", false)
+  let res = handle_connect_event_db(db, data, "st-new", Some(ws), 2000L, station_mesh::HUB_PEER, ws, req, hub_inbox_key=Some(inbox_scope))
+  let ent_n = hma_count(db, "SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND ts='100.2' AND text='follow-up reply'")
+  let rec_n = hma_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='hma-a-1' AND outcome='applied'")
+  if res != Ok(true) {
+    panic("expected Ok(true) delivering non-mention reply to active canonical session; got ok=" + (res == Ok(true)).to_string() + " false=" + (res == Ok(false)).to_string() + " entries=" + ent_n.to_string() + " applied_receipts=" + rec_n.to_string())
+  }
+  debug_assert(ent_n == 1, "entry persisted")
+  debug_assert(hma_count(db, "SELECT COUNT(*) AS n FROM deliveries WHERE thread=1 AND session='s-active'") == 1, "delivered to s-active")
+  debug_assert(hma_count(db, "SELECT COUNT(*) AS n FROM deliveries WHERE thread=1 AND session='s-old'") == 0, "not delivered to departed s-old")
+  debug_assert(rec_n == 1, "applied receipt recorded")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "hub_multi_alias_B: reverse key order routes non-mention reply to active legacy alias behind departed canonical alias" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("hma-b")
+  let db = rc_test_db()
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox")
+  let ws = "ws-a"
+  let desc = hma_hub_desc(ws)
+  hma_write_aliases(data, [("hub-bot@hub.ws-a", "hub-bot", desc), ("legacy@st-old", "hub-bot", desc)])
+
+  hma_seed_session(db, data, "s-canon-left", "hub-bot@hub.ws-a", ws)
+  hma_seed_session(db, data, "s-legacy-active", "legacy@st-old", ws)
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(2,'slack:T_DEMO','CDEMO','100.2',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(2,'s-canon-left','hub-bot@hub.ws-a',100,500);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(2,'s-legacy-active','legacy@st-old',200,NULL);",
+    ).is_ok(),
+    "seed thread with departed canonical and active legacy",
+  )
+
+  let inbox_scope = station_store::HubInboxScope::{ hub_id: "ws://hub-hma.example/ws", station_id: "st-new", workspace_id: ws, seq: 2L, msg_id: "hma-b-1" }
+  let req = hma_msg_req("hub-bot@hub", desc, "CDEMO", "100.2", "100.3", "reverse reply", false)
+  let res = handle_connect_event_db(db, data, "st-new", Some(ws), 2000L, station_mesh::HUB_PEER, ws, req, hub_inbox_key=Some(inbox_scope))
+  debug_assert(res == Ok(true), "expected Ok(true) delivering non-mention reply to active legacy session")
+  debug_assert(hma_count(db, "SELECT COUNT(*) AS n FROM entries WHERE thread=2 AND ts='100.3' AND text='reverse reply'") == 1, "entry persisted")
+  debug_assert(hma_count(db, "SELECT COUNT(*) AS n FROM deliveries WHERE thread=2 AND session='s-legacy-active'") == 1, "delivered to s-legacy-active")
+  debug_assert(hma_count(db, "SELECT COUNT(*) AS n FROM deliveries WHERE thread=2 AND session='s-canon-left'") == 0, "not delivered to departed s-canon-left")
+  debug_assert(hma_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='hma-b-1' AND outcome='applied'") == 1, "applied receipt recorded")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "hub_multi_alias_C: handed_over relay, hubRelay receive, direct hubRelay DB, and forged hubRelay rejection" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws-a"
+  let desc = hma_hub_desc(ws)
+
+  // C1: handed_over forward selects second alias and relays with hubRelay=true + derived hubRelayId.
+  let data_fwd = rc_test_dir("hma-c-fwd")
+  let db_fwd = cei_open_db(data_fwd)
+  let owner_fwd = wt_test_owner(data_fwd)
+  hma_write_aliases(data_fwd, [("legacy@st-old", "hub-bot", desc), ("hub-bot@hub.ws-a", "hub-bot", desc)])
+  hma_seed_session(db_fwd, data_fwd, "s-handed", "hub-bot@hub.ws-a", "handed:" + ws)
+  debug_assert(
+    db_fwd.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','300.1',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-handed','hub-bot@hub.ws-a',100,NULL);" +
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s-handed','st-target','ws-a',1,1,500);",
+    ).is_ok(),
+    "seed handed_over under second alias",
+  )
+  let (eng_fwd, plane_fwd, rem_fwd, _) = hma_open_remoting(w, data_fwd, db_fwd, owner_fwd, "st-origin", ws)
+  let body_fwd = hma_msg_req("hub-bot@hub", desc, "CDEMO", "300.1", "300.2", "relay me", false)
+  let req_fwd = hma_hub_req(ws, body_fwd, plane_fwd, "ws://hub-hma.example/ws", "st-origin", 10L, "hma-c-fwd-1")
+  while plane_fwd.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit { rem_fwd.connect_event(w, s, eng_fwd, owner_fwd, req_fwd, body_fwd) })
+  match plane_fwd.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Ask(Some(target_ws), target_st, raw_out, _, _, _))) => {
+      debug_assert(target_ws == ws && target_st == "st-target", "must relay to st-target in ws-a")
+      match base_codec::json_parse(raw_out) {
+        Ok(j) => {
+          debug_assert(prop(j, "hubRelay") is Bool(true), "relay sets hubRelay=true")
+          debug_assert(field(j, "hubRelayId").starts_with("hub:"), "relay sets derived hubRelayId")
+        }
+        Err(e) => panic("invalid relay json: " + e)
+      }
+    }
+    _ => panic("expected handed_over PlaneMessage::Ask to st-target")
+  }
+  eng_fwd.close()
+  db_fwd.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_fwd)
+
+  // C2: hubRelay receive selects active second alias; C4: impostor peer still rejected.
+  let data_rx = rc_test_dir("hma-c-rx")
+  let db_rx = cei_open_db(data_rx)
+  let owner_rx = wt_test_owner(data_rx)
+  hma_write_aliases(data_rx, [("legacy@st-old", "hub-bot", desc), ("hub-bot@hub.ws-a", "hub-bot", desc)])
+  hma_seed_session(db_rx, data_rx, "s-old-rx", "legacy@st-old", ws)
+  hma_seed_session(db_rx, data_rx, "s-rx-active", "hub-bot@hub.ws-a", ws)
+  debug_assert(db_rx.run("UPDATE sessions SET came_from='st-origin' WHERE key='s-rx-active'", []).is_ok(), "set came_from")
+  debug_assert(
+    db_rx.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','300.1',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-old-rx','legacy@st-old',100,400);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-rx-active','hub-bot@hub.ws-a',200,NULL);",
+    ).is_ok(),
+    "seed rx thread with departed legacy and active canonical",
+  )
+  let (eng_rx, plane_rx, rem_rx, _) = hma_open_remoting(w, data_rx, db_rx, owner_rx, "st-target", ws)
+
+  let body_imp = with_key(hma_msg_req("hub-bot@hub", desc, "CDEMO", "300.1", "300.2", "impostor", false, hub_relay=true), "hubRelayId", base_codec::json_str("hub:impostor-1"))
+  let req_imp = host_mesh::PeerRequest::local(ws, "st-impostor", base_codec::json_stringify(body_imp), plane_rx)
+  while plane_rx.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit { rem_rx.connect_event(w, s, eng_rx, owner_rx, req_imp, body_imp) })
+  match plane_rx.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(why), _))) => debug_assert(why == "Hub connector handover not found", "impostor rejected: " + why)
+    _ => panic("expected impostor hubRelay rejection")
+  }
+  debug_assert(hma_count(db_rx, "SELECT COUNT(*) AS n FROM hub_relay_dedup") == 0, "no relay dedup for impostor")
+
+  let body_ok = with_key(hma_msg_req("hub-bot@hub", desc, "CDEMO", "300.1", "300.3", "relayed ok", false, hub_relay=true), "hubRelayId", base_codec::json_str("hub:valid-1"))
+  let req_ok = host_mesh::PeerRequest::local(ws, "st-origin", base_codec::json_stringify(body_ok), plane_rx)
+  scope(w, fn(s : Scope) -> Unit { rem_rx.connect_event(w, s, eng_rx, owner_rx, req_ok, body_ok) })
+  match plane_rx.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(_), _))) => ()
+    _ => panic("expected authorized hubRelay Ok on second alias")
+  }
+  debug_assert(hma_count(db_rx, "SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND ts='300.3' AND text='relayed ok'") == 1, "relayed entry persisted")
+  debug_assert(hma_count(db_rx, "SELECT COUNT(*) AS n FROM deliveries WHERE thread=1 AND session='s-rx-active'") == 1, "relayed message delivered to s-rx-active")
+  debug_assert(hma_count(db_rx, "SELECT COUNT(*) AS n FROM hub_relay_dedup WHERE source_peer='st-origin' AND relay_key='hub:valid-1'") == 1, "relay dedup persisted")
+
+  // C5: direct handle_connect_event_db with hubRelay=true also selects active second alias.
+  let body_db = hma_msg_req("hub-bot@hub", desc, "CDEMO", "300.1", "300.4", "direct db relay", false, hub_relay=true)
+  let db_res = handle_connect_event_db(db_rx, data_rx, "st-target", Some(ws), 2500L, station_mesh::HUB_PEER, ws, body_db)
+  debug_assert(db_res == Ok(true), "direct handle_connect_event_db hubRelay must route to active second alias")
+  debug_assert(hma_count(db_rx, "SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND ts='300.4'") == 1, "direct db relay entry persisted")
+
+  eng_rx.close()
+  db_rx.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_rx)
+
+  // C3: unregistered forged hubRelay is still rejected.
+  let data_forge = rc_test_dir("hma-c-forge")
+  let db_forge = cei_open_db(data_forge)
+  let owner_forge = wt_test_owner(data_forge)
+  let (eng_f, plane_f, rem_f, _) = hma_open_remoting(w, data_forge, db_forge, owner_forge, "st-target", ws)
+  let body_f = with_key(hma_msg_req("hub-bot@hub", desc, "CDEMO", "300.1", "300.5", "forged", false, hub_relay=true), "hubRelayId", base_codec::json_str("hub:forged-1"))
+  let req_f = host_mesh::PeerRequest::local(ws, "st-origin", base_codec::json_stringify(body_f), plane_f)
+  while plane_f.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit { rem_f.connect_event(w, s, eng_f, owner_forge, req_f, body_f) })
+  match plane_f.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(why), _))) => debug_assert(why == "Hub connector handover not found", "forged rejected: " + why)
+    _ => panic("expected forged hubRelay rejection")
+  }
+  debug_assert(hma_count(db_forge, "SELECT COUNT(*) AS n FROM hub_relay_dedup") == 0, "no relay dedup for forged")
+  eng_f.close()
+  db_forge.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_forge)
+}
+
+test "hub_multi_alias_D: stop, loginCode, and capAction route to active second alias on same thread" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws-a"
+  let desc = hma_hub_desc(ws)
+
+  // D1: stop via Remoting::connect_event hits second alias waiting turn in stop_remote_connect_sessions.
+  let data_s = rc_test_dir("hma-d-stop")
+  let db_s = cei_open_db(data_s)
+  let owner_s = wt_test_owner(data_s)
+  hma_write_aliases(data_s, [("legacy@st-old", "hub-bot", desc), ("hub-bot@hub.ws-a", "hub-bot", desc)])
+  hma_seed_session(db_s, data_s, "s-old-stop", "legacy@st-old", ws)
+  hma_seed_session(db_s, data_s, "s-active-stop", "hub-bot@hub.ws-a", ws)
+  debug_assert(
+    db_s.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','400.1',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-old-stop','legacy@st-old',100,400);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-active-stop','hub-bot@hub.ws-a',200,NULL);" +
+      "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,wait_seconds) VALUES('t-wait-2','s-active-stop',1,'message',100,200,'completed','waiting',60);",
+    ).is_ok(),
+    "seed waiting turn under second alias",
+  )
+  let (eng_s, plane_s, rem_s, _) = hma_open_remoting(w, data_s, db_s, owner_s, "st-new", ws)
+  let body_s = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("hub-bot@hub")),
+    ("described", desc),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("stop")),
+      ("channel", base_codec::json_str("CDEMO")),
+      ("threadTs", base_codec::json_str("400.1")),
+      ("ts", base_codec::json_str("400.2")),
+    ])),
+  ])
+  let req_s = hma_hub_req(ws, body_s, plane_s, "ws://hub-hma.example/ws", "st-new", 20L, "hma-d-stop-1")
+  while plane_s.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit { rem_s.connect_event(w, s, eng_s, owner_s, req_s, body_s) })
+  match plane_s.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(_), _))) => ()
+    _ => panic("expected stop Ok")
+  }
+  debug_assert(hma_count(db_s, "SELECT COUNT(*) AS n FROM turns WHERE id='t-wait-2' AND outcome='aborted' AND declared IS NULL") == 1, "waiting turn on second alias must be stopped")
+  debug_assert(hma_count(db_s, "SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND author_kind='station'") == 1, "stop notice written on thread 1")
+  debug_assert(hma_count(db_s, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='hma-d-stop-1' AND outcome='applied'") == 1, "stop receipt committed")
+  eng_s.close()
+  db_s.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_s)
+
+  // D2: loginCode via Remoting::connect_event resolves login card under second alias and asks st-login-host.
+  let data_l = rc_test_dir("hma-d-login")
+  let db_l = cei_open_db(data_l)
+  let owner_l = wt_test_owner(data_l)
+  hma_write_aliases(data_l, [("legacy@st-old", "hub-bot", desc), ("hub-bot@hub.ws-a", "hub-bot", desc)])
+  hma_seed_session(db_l, data_l, "s-old-l", "legacy@st-old", ws)
+  hma_seed_session(db_l, data_l, "s-active-l", "hub-bot@hub.ws-a", ws)
+  debug_assert(
+    db_l.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','400.2',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-old-l','legacy@st-old',100,400);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-active-l','hub-bot@hub.ws-a',200,NULL);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','400.3','agent','bot','Sign in','{\"type\":\"login\",\"login\":\"login-1\",\"station\":\"st-login-host\"}',150);",
+    ).is_ok(),
+    "seed login card under second alias",
+  )
+  let (eng_l, plane_l, rem_l, _) = hma_open_remoting(w, data_l, db_l, owner_l, "st-new", ws)
+  let body_l = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("hub-bot@hub")),
+    ("described", desc),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("loginCode")),
+      ("channel", base_codec::json_str("CDEMO")),
+      ("threadTs", base_codec::json_str("400.2")),
+      ("ts", base_codec::json_str("400.3")),
+      ("code", base_codec::json_str("123456")),
+    ])),
+  ])
+  let req_l = host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body_l), plane_l)
+  while plane_l.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit { rem_l.connect_event(w, s, eng_l, owner_l, req_l, body_l) })
+  match plane_l.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Ask(Some(target_ws), target_st, raw_ask, _, _, _))) => {
+      debug_assert(target_ws == ws && target_st == "st-login-host", "login.code must route to st-login-host")
+      match base_codec::json_parse(raw_ask) {
+        Ok(j) => debug_assert(field(j, "method") == "login.code" && field(j, "login") == "login-1", "login.code payload matches")
+        Err(e) => panic("invalid login.code ask json: " + e)
+      }
+    }
+    _ => panic("expected loginCode to find login card on second alias and send Ask to st-login-host")
+  }
+  eng_l.close()
+  db_l.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_l)
+
+  // D3: capAction via Remoting::connect_event validates and commits action on active second alias.
+  let (store_c, owner_c) = cap_example()
+  let db_c = store_c.db
+  let cap_ws = "W1"
+  let cap_desc = hma_hub_desc(cap_ws)
+  debug_assert(nac_run_deliver(w, db_c, owner_c, 100L).length() == 0, "seed cap-paused turn")
+  debug_assert(db_c.run("UPDATE sessions SET ws=?1 WHERE key='chat'", [base_codec::json_str(cap_ws)]).is_ok(), "set session ws")
+  debug_assert(db_c.run("UPDATE threads SET surface='slack:T_DEMO', channel='CDEMO', thread_ts='400.4' WHERE id=1", []).is_ok(), "set thread")
+  debug_assert(db_c.run("UPDATE thread_sessions SET connect='hub-bot@hub.W1' WHERE thread=1 AND session='chat'", []).is_ok(), "bind canonical alias")
+  debug_assert(db_c.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner_c.data + "/ws")]).is_ok(), "set workspace")
+  debug_assert(station_sys::mkdir_p(owner_c.data + "/ws"), "mkdir cap ws")
+  hma_seed_session(db_c, owner_c.data, "s-old-cap", "legacy@st-old", cap_ws)
+  debug_assert(db_c.run("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-old-cap','legacy@st-old',10,50)", []).is_ok(), "seed departed legacy on cap thread")
+  hma_write_aliases(owner_c.data, [("legacy@st-old", "hub-bot", cap_desc), ("hub-bot@hub.W1", "hub-bot", cap_desc)])
+  let turn_id = match db_c.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "id")
+    _ => panic("missing cap-paused turn")
+  }
+  let (eng_c, plane_c, rem_c, _) = hma_open_remoting(w, owner_c.data, db_c, owner_c, "st-new", cap_ws)
+  let body_c = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("hub-bot@hub")),
+    ("described", cap_desc),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("capAction")),
+      ("channel", base_codec::json_str("CDEMO")),
+      ("threadTs", base_codec::json_str("400.4")),
+      ("ts", base_codec::json_str("400.5")),
+      ("action", base_codec::json_str("retry")),
+      ("session", base_codec::json_str("chat")),
+      ("turn", base_codec::json_str(turn_id)),
+    ])),
+  ])
+  let req_c = hma_hub_req(cap_ws, body_c, plane_c, "ws://hub-hma.example/ws", "st-new", 21L, "hma-d-cap-1")
+  while plane_c.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit { rem_c.connect_event(w, s, eng_c, owner_c, req_c, body_c) })
+  match plane_c.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(ans), _))) => {
+      let j = ans.json()
+      debug_assert(prop(j, "ok") is Bool(true) && field(j, "status") == "ok", "capAction on second alias must return ok, got: " + base_codec::json_stringify(j))
+    }
+    _ => panic("expected capAction Ok on second alias")
+  }
+  debug_assert(hma_count(db_c, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='hma-d-cap-1' AND action='retry'") == 1, "capAction retry committed")
+  eng_c.close()
+  cap_close(store_c, owner_c)
+}
+
+test "hub_multi_alias_E: cross-workspace isolation, new-thread fallback, and canonical not yet learned" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("hma-e")
+  let db = rc_test_db()
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox")
+  let ws_a = "ws-a"
+  let ws_b = "ws-b"
+  let desc_a = hma_hub_desc(ws_a)
+  hma_write_aliases(data, [("legacy@st-old", "hub-bot", desc_a), ("hub-bot@hub.ws-a", "hub-bot", desc_a)])
+
+  // E1: active session under second alias in ws-b must NEVER be picked for ws-a event.
+  hma_seed_session(db, data, "s-wsa-old", "legacy@st-old", ws_a)
+  hma_seed_session(db, data, "s-wsb-active", "hub-bot@hub.ws-a", ws_b)
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','500.1',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-wsa-old','legacy@st-old',100,500);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-wsb-active','hub-bot@hub.ws-a',200,NULL);",
+    ).is_ok(),
+    "seed cross-ws thread",
+  )
+  let req_e1 = hma_msg_req("hub-bot@hub", desc_a, "CDEMO", "500.1", "500.2", "must not cross ws", false)
+  let res_e1 = handle_connect_event_db(db, data, "st-new", Some(ws_a), 2000L, station_mesh::HUB_PEER, ws_a, req_e1)
+  debug_assert(res_e1 == Ok(false), "cross-ws active session must not be picked")
+  debug_assert(hma_count(db, "SELECT COUNT(*) AS n FROM entries WHERE thread=1") == 0, "no entry written on cross-ws")
+
+  // E2: brand-new thread falls back to aliases[0] ('legacy@st-old').
+  let req_e2 = hma_msg_req("hub-bot@hub", desc_a, "CDEMO", "600.1", "600.1", "hello new thread", true)
+  let res_e2 = handle_connect_event_db(db, data, "st-new", Some(ws_a), 2100L, station_mesh::HUB_PEER, ws_a, req_e2)
+  debug_assert(res_e2 == Ok(true), "new thread mention accepted")
+  match db.first("SELECT connect FROM sessions WHERE key LIKE '%:CDEMO:600.1' LIMIT 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "connect") == "legacy@st-old", "new thread must fall back to aliases[0]")
+    _ => panic("new thread session missing")
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+
+  // E3: canonical 'hub-bot@hub.ws-a' active in DB but not yet registered in remote-connects.json.
+  let data_e3 = rc_test_dir("hma-e3")
+  let db_e3 = rc_test_db()
+  debug_assert(station_store::hub_inbox_ensure(db_e3).is_ok(), "ensure hub inbox e3")
+  hma_write_aliases(data_e3, [("legacy@st-old", "hub-bot", desc_a)])
+  hma_seed_session(db_e3, data_e3, "s-e3-old", "legacy@st-old", ws_a)
+  hma_seed_session(db_e3, data_e3, "s-e3-canon", "hub-bot@hub.ws-a", ws_a)
+  debug_assert(
+    db_e3.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','700.1',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-e3-old','legacy@st-old',100,500);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-e3-canon','hub-bot@hub.ws-a',200,NULL);",
+    ).is_ok(),
+    "seed canonical-not-yet-learned thread",
+  )
+  let req_e3 = hma_msg_req("hub-bot@hub", desc_a, "CDEMO", "700.1", "700.2", "wake canonical", false)
+  let res_e3 = handle_connect_event_db(db_e3, data_e3, "st-new", Some(ws_a), 2200L, station_mesh::HUB_PEER, ws_a, req_e3)
+  debug_assert(res_e3 == Ok(true), "active unregistered canonical session must still be selected")
+  debug_assert(hma_count(db_e3, "SELECT COUNT(*) AS n FROM deliveries WHERE thread=1 AND session='s-e3-canon'") == 1, "delivered to s-e3-canon")
+  match remote_connect_of(data_e3, "hub-bot@hub.ws-a") {
+    Some((st, _)) => debug_assert(st == station_mesh::HUB_PEER, "canonical alias persisted via remote_connect_learn")
+    None => panic("expected canonical alias written back to remote-connects.json")
+  }
+  db_e3.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_e3)
+}

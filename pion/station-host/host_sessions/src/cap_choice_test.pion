@@ -336,7 +336,7 @@ test "cap choice: a borrowed follow-up waits for its original account when the o
     let db = store.db
     let _ = owner.active.remove("busy")
     let engine = r2_test_engine(owner.data, owner.events)
-    r2_seed_turn(db, "chat", "follow", "cc", kind, 80L)
+    debug_assert(engine.start_turn_for(80L, "follow", base_codec::json_str("chat"), kind, base_codec::json_obj([("profile", base_codec::json_str("cc"))])).is_ok(), "the follow-up's turn")
     let starts : Array[String] = []
     let on_start = fn(row : Map[String, base_codec::Json], turn : String, prompt : String, tried : Array[String]) -> Result[Unit, String] {
       let id = text_column(row, "profile")
@@ -348,7 +348,6 @@ test "cap choice: a borrowed follow-up waits for its original account when the o
       Ok(())
     }
     let result = if kind == "nudge" {
-      jno_must_run(db, "UPDATE sessions SET running=1 WHERE key='chat'", [])
       let run = r2_make_run("cc", "first", ["cc"])
       run.thread_id = 1L
       run.trigger_ts = "100.1"
@@ -543,6 +542,10 @@ test "cap choice: a click before the first delivery after restart restores only 
   after.active.set("busy", nac_fake_running("cc", "busy", 1L))
   let row = cap_row(db)
   debug_assert(!request_cap_choice(db, after, row, "chat", 1L, 1L) && after.failover.cap_queue.len() == 0, "wrong click restores nothing")
+  // (let past its account's cap by a person's word: it is to begin there)
+  after.failover.cap_queue.force_jump("chat", profile="cc")
+  debug_assert(!request_cap_choice(db, after, row, "chat", 1L, 2L) && after.failover.cap_queue.len() == 0, "one let past the cap is not switched")
+  debug_assert(after.failover.cap_queue.take_forced("chat", "cc"), "let past it still")
   debug_assert(request_cap_choice(db, after, row, "chat", 1L, 2L) && after.failover.cap_queue.len() == 1, "early click restores only this pause")
   debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries"), "c") == 2L, "no extra notice")
   debug_assert(nac_run_deliver(w, db, after, 110L).length() == 1 && after.active["chat"].profile == "cc2" && !has_pending_delivery(db, "chat"), "original batch on B")

@@ -329,34 +329,45 @@ fn runtime_make_refresh_host(
 ) -> sync::AccountRefreshHost {
   sync::AccountRefreshHost::{
     read_accounts_k: fn(rk : (sync::HostStorageRead) -> Unit) -> Unit {
-      if sess.accounts_dir_sync_needed {
-        if sync_accounts_dir(sess.dir) != 0 {
-          rk(sync::HostStorageRead::ReadError("dir_fsync_uncertain"))
-          return
+      let need_sync = accounts_dir_sync_needed(sess)
+      let sync_gen = accounts_dir_sync_gen(sess)
+      read_accounts_file_k(sess, sess.dir, need_sync, fn(res : sync::HostStorageRead) -> Unit {
+        match res {
+          sync::HostStorageRead::ReadError(e) if need_sync && (e == "dir_fsync_uncertain" || e == "accounts read interrupted" || e == "session stopped") =>
+          rk(sync::HostStorageRead::ReadError(e))
+          sync::HostStorageRead::Found(j) => {
+            if need_sync { clear_accounts_dir_sync_needed(sess, sync_gen) }
+            rk(sync::HostStorageRead::Found(filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)))
+          }
+          other => {
+            if need_sync { clear_accounts_dir_sync_needed(sess, sync_gen) }
+            rk(other)
+          }
         }
-        sess.accounts_dir_sync_needed = false
-      }
-      match read_accounts_file_state(sess.dir) {
-        sync::HostStorageRead::Found(j) => rk(sync::HostStorageRead::Found(filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)))
-        other => rk(other)
-      }
+      })
     },
     write_accounts_k: fn(doc : base_codec::Json, wk : (Result[Unit, String]) -> Unit) -> Unit {
       let filtered = filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, doc)
-      let rc = write_accounts_file_raw(sess.dir, filtered)
-      if rc == 0 {
-        sess.accounts_dir_sync_needed = false
-        wk(Ok(()))
-      } else if rc == -2 {
-        // Post-replace directory fsync failed: mark uncertain so next refresh reconciles via `sync_dir`
-        // BEFORE sending any further refresh, and treat write as unconfirmed!
-        sess.accounts_dir_sync_needed = true
-        wk(Err("dir_fsync_uncertain"))
-      } else {
-        wk(Err("accounts atomic write failed"))
-      }
+      let sync_gen = accounts_dir_sync_gen(sess)
+      write_accounts_file_k(sess, sess.dir, filtered, fn(rc : Int) -> Unit {
+        if rc == 0 {
+          clear_accounts_dir_sync_needed(sess, sync_gen)
+          wk(Ok(()))
+        } else if rc == -2 {
+          // Post-replace directory fsync failed: mark uncertain so next refresh reconciles via `sync_dir`
+          // BEFORE sending any further refresh, and treat write as unconfirmed!
+          mark_accounts_dir_sync_needed(sess)
+          wk(Err("dir_fsync_uncertain"))
+        } else {
+          wk(Err("accounts atomic write failed"))
+        }
+      })
     },
     do_refresh_http_k: fn(rtok : String, now_ms : Int64, hk : (effect::Exit[Result[sync::RefreshedTokens, sync::RefreshTokenError]]) -> Unit) -> Unit {
+      if slot_dev(sess).stopped {
+        hk(effect::Exit::Interrupted)
+        return
+      }
       sync::refresh_token_k(sess.sh, req_origin, rtok, now_ms, hk,
         trace=if is_active_account && sess.session_gen == req_session_gen { sess.core.client_refresh_trace() } else { mesh::Span::none() })
     },

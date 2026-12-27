@@ -1,0 +1,702 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+// What a chat waiting at its account's cap goes on with, or is left to a person with, over a restart (cap_restart.pion),
+// at the cap of calls in an hour and at the one of sessions alike. The helpers are hourly_cap_restart_test.pion's.
+
+// A station with one chat, its account held to 10 calls an hour, or (`hourly` false) to one session at a time.
+fn cr_station(name : String, hourly : Bool) -> (String, SessionEngine, sql_db::Db) {
+  let (dir, engine, db) = hcr_station(name + (if hourly { "-calls" } else { "-sessions" }))
+  if !hourly {
+    sched_must(station_sys::write_file_atomic(dir + "/config.json", hc_cfg(dir).replace("Sessions\":8", "Sessions\":1").to_bytes(), mode=384), "one at a time")
+    sched_must(db.exec("UPDATE sessions SET profile_pinned=1").is_ok(), "kept to its account")
+  }
+  (dir, engine, db)
+}
+
+fn cr_at(hourly : Bool) -> String { if hourly { "at the hourly cap, " } else { "at the cap of sessions, " } }
+
+// The station's next process, as it starts: what a restart cut off is offered to a person, and what waits is taken up, with
+// the `notices` and the timers (`waiting`) the process before handed over (one that was killed: none, the store alone has
+// what it told).
+fn cr_start(db : sql_db::Db, dir : String, clock : ActorClock, launches : Channel[ActorRunnerRequest], notices~ : Map[String, Array[String]] = Map::new(), waiting~ : Map[String, (Int64, Int64)] = Map::new()) -> TurnOwner {
+  clock.advance(1000L)
+  let owner = hcr_process(dir, clock, launches)
+  sched_must(owner.notices.keep_in(db).is_ok() && crash_waits_left(db).is_ok(), "what was told, and what waited to go on")
+  seed_cut_off_kept(db, owner, clock.now_wall())
+  restore_handed(db, owner, ClaimedHandover::{ ..ClaimedHandover::none(dir + "/run"), notices, waiting }, clock.now_wall(), clock.now_mono())
+  let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())
+  owner
+}
+
+// The actor's next rounds with that account at its cap (`full`), or with room on it.
+fn cr_rounds(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, hourly : Bool, full : Bool) -> Unit {
+  if full && !hourly { owner.active.set("busy", nac_fake_running("p1", "busy", 3L)) } else { owner.active_drop("busy") }
+  for _ in 0..<2 {
+    hcr_counted(w, s, engine, db, owner, clock, if full && hourly { 10 } else { 9 })
+    sched_must(deliver_pending(w, s, engine, db, owner).is_ok(), "given")
+  }
+}
+
+// The commands asked of the chats by now, done as the actor's loop does them.
+fn cr_commands(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, dir : String) -> Unit {
+  while owner.rooms.take_pending_thread_command() is Some((key, cmd, thread, n)) { run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key, cmd, thread, n) }
+}
+
+// How many turns `chat` was told of and how many notices it has, and whether anything of it is queued, waits or runs.
+fn cr_stands(db : sql_db::Db, owner : TurnOwner) -> String {
+  let counted = fn(sql : String) -> String { int_column(ma_row(db, sql), "n").to_string() }
+  counted("SELECT count(*) n FROM turns WHERE session_key='chat'") + " turns, " + counted("SELECT count(*) n FROM entries WHERE thread=1 AND author_kind='station'") + " told" +
+  (if owner.failover.cap_queue.is_queued("chat") { ", queued" } else { "" }) + (if owner.waiting.contains("chat") { ", waits" } else { "" }) + (if owner.active.contains("chat") { ", runs" } else { "" })
+}
+
+// `chat`'s last turn, cut off by a restart a second ago.
+fn cr_cut_off(db : sql_db::Db) -> Unit {
+  sched_must(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile) VALUES('cut','chat','message',?1,?1,'aborted','other: cut off by restart',1,'p1')", [sql_db::int64_to_json(HCR_NOW - 1000L)]).is_ok(), "the turn cut off")
+}
+
+// `chat`'s last turn, stopped to go on on another run or afresh, what was said to it last read by nobody.
+fn cr_stopped(db : sql_db::Db) -> Unit {
+  sched_must(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile) VALUES('cut','chat','message',10,20,'aborted',?1,1,'p1')", [base_codec::json_str("other: stopped" + WORDS_UNREAD)]).is_ok(), "the turn stopped for it")
+}
+
+// Whether the pause `chat` stands by says that something goes on by itself as there is room.
+fn cr_goes_on(db : sql_db::Db) -> Bool {
+  let last = ma_row(db, "SELECT id,kind,outcome FROM turns WHERE session_key='chat' AND kind!='title' ORDER BY started_at DESC,rowid DESC LIMIT 1")
+  text_column(last, "id").contains("cap:") && text_column(last, "outcome") == "failed" && text_column(last, "kind") == "resume"
+}
+
+// A person's 重试 on the notice `chat` stands by.
+fn cr_pressed(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, at : String) -> Unit {
+  let last = match standing_turn(db, "chat") { Ok(Some(r)) => r; _ => panic(at + "nothing to try again") }
+  let about = "{\"thread\":" + int_column(last, "about_thread").to_string() + ",\"seq\":" + int_column(last, "about_n").to_string() + "}"
+  match retry_failed(w, s, engine, db, owner, "chat", about) { Ok(_) => (); Err((code, err)) => panic(at + "refused: " + code.to_string() + " " + err) }
+}
+
+// The store refuses `what` of the chats' pauses, till it takes everything again (`cr_takes`).
+fn cr_refuses(db : sql_db::Db, what : String) -> Unit {
+  let row = if what == "INSERT" { "NEW" } else { "OLD" }
+  sched_must(db.exec("CREATE TEMP TRIGGER refused BEFORE " + what + " ON turns WHEN " + row + ".id LIKE '%cap:%' BEGIN SELECT RAISE(ABORT,'disk full'); END").is_ok(), "refuses " + what)
+}
+
+fn cr_takes(db : sql_db::Db) -> Unit { sched_must(db.exec("DROP TRIGGER refused").is_ok(), "takes everything again") }
+
+test "cap restart: a turn cut off that waited there and could not go on after all is a person's, over the next restarts too" (w : World) {
+  station_sys::set_world(w)
+  for hourly in [true, false] {
+    let at = cr_at(hourly)
+    let (dir, engine, db) = cr_station("person", hourly)
+    cr_cut_off(db)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let before = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, before, clock, hourly, true)
+      launch_auto_resume_turn(w, s, engine, db, before, "chat", "cut", 1L)
+      sched_must(cr_stands(db, before) == "2 turns, 1 told, queued", at + "waits: " + cr_stands(db, before))
+      // (its folder went meanwhile)
+      before.failover.launch_dirs.set("chat", LaunchDir::Looked("folder unavailable"))
+      cr_rounds(w, s, engine, db, before, clock, hourly, false)
+      sched_must(cr_stands(db, before) == "1 turns, 2 told" && before.interrupted.contains("chat"), at + "left to a person: " + cr_stands(db, before))
+
+      // (the next process offers it as this one did, and begins nothing by itself)
+      let next = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, next, clock, hourly, false)
+      sched_must(cr_stands(db, next) == "1 turns, 2 told" && next.interrupted.contains("chat"), at + "still theirs: " + cr_stands(db, next))
+      sched_must(bpr_launched(launched).length() == 0, at + "nothing began by itself")
+      // (let be by them, it is offered no more)
+      sched_must(dismiss_interrupted(w, db, next, "{}", "W1", true) == 1 && text_column(ma_row(db, "SELECT turn FROM cut_off_let_be WHERE session='chat'"), "turn") == "cut", at + "let be")
+      let after = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, after, clock, hourly, false)
+      sched_must(cr_stands(db, after) == "1 turns, 2 told" && !after.interrupted.contains("chat") && bpr_launched(launched).length() == 0, at + "let be for good: " + cr_stands(db, after))
+      // (and their 重试 on what it was told is of that turn, whose folder is back)
+      cr_pressed(w, s, engine, db, after, at)
+      let went = bpr_launched(launched)
+      sched_must(went.length() == 1 && went[0].contains("The station restarted"), at + "tried again: " + went.join("|"))
+    })
+    engine.close()
+  }
+}
+
+test "cap restart: a turn stopped to go on on another run or afresh, put off there, goes on once, after a restart told to read back" (w : World) {
+  station_sys::set_world(w)
+  for of in [(true, false, true), (true, true, true), (false, false, true), (false, true, true), (true, true, false), (false, false, false)] {
+    let (hourly, afresh, restarts) = of
+    let at = cr_at(hourly) + (if afresh { "afresh" } else { "switched" }) + (if restarts { ", over restarts: " } else { ": " })
+    let (dir, engine, db) = cr_station((if afresh { "afresh" } else { "switched" }) + (if restarts { "" } else { "-live" }), hourly)
+    cr_stopped(db)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let before = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, before, clock, hourly, true)
+      if afresh { afresh_go_on(w, s, engine, db, before, "chat", 1L, unread=true) } else { switched_go_on(w, s, engine, db, before, "chat", 1L, unread=true) }
+      sched_must(cr_stands(db, before) == "2 turns, 1 told, queued" && cr_goes_on(db), at + "waits: " + cr_stands(db, before))
+
+      let after = if restarts {
+        let _ = cr_start(db, dir, clock, launches)
+        cr_start(db, dir, clock, launches)
+      } else { before }
+      cr_rounds(w, s, engine, db, after, clock, hourly, true)
+      sched_must(cr_stands(db, after) == "2 turns, 1 told, queued" && bpr_launched(launched).length() == 0, at + "waits on: " + cr_stands(db, after))
+      cr_rounds(w, s, engine, db, after, clock, hourly, false)
+      let went = bpr_launched(launched)
+      let words = if restarts { station_drivers::GO_ON_AFTER_CAP } else if afresh { station_drivers::GO_ON_AFTER_AFRESH } else { station_drivers::GO_ON_AFTER_SWITCH }
+      sched_must(went.length() == 1 && went[0].contains(with_unread_words(words, true)), at + "goes on: " + went.join("|"))
+      sched_must(cr_stands(db, after) == "3 turns, 1 told, runs", at + "once: " + cr_stands(db, after))
+    })
+    engine.close()
+  }
+}
+
+test "cap restart: what was put off there and then could not begin is told why once, and is a person's from there on" (w : World) {
+  station_sys::set_world(w)
+  // (as there was room at either cap; as its folder, asked for first, was looked at; as a person asked for it at once)
+  for way in ["calls", "sessions", "folder", "pressed"] {
+    let (hourly, at) = (way == "calls", way + ": ")
+    let (dir, engine, db) = cr_station("refused-" + way, hourly)
+    cr_stopped(db)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let before = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, before, clock, hourly, true)
+      switched_go_on(w, s, engine, db, before, "chat", 1L, unread=true)
+      let dirs = before.failover.launch_dirs
+      if way == "folder" {
+        sched_must(db.exec("UPDATE sessions SET cwd=workspace").is_ok(), "its folder")
+        dirs.set("chat", LaunchDir::Looking)
+        cr_rounds(w, s, engine, db, before, clock, hourly, false)
+        sched_must(before.failover.login_holds.contains("chat"), at + "held till then")
+        launch_dir_looked(s, before, "chat", "folder unavailable", fn(_ : Scope) -> Unit {}, fn(s : Scope) -> Unit { replay_parked(w, s, engine, db, before, "p1") })
+      } else {
+        dirs.set("chat", LaunchDir::Looked("folder unavailable"))
+        if way == "pressed" { cr_pressed(w, s, engine, db, before, at) } else { cr_rounds(w, s, engine, db, before, clock, hourly, false) }
+        let _ = dirs.remove("chat")
+      }
+      sched_must(cr_stands(db, before) == "2 turns, 2 told", at + "told why: " + cr_stands(db, before))
+
+      // (its folder back, nothing of it begins by itself, here or in the next process)
+      cr_rounds(w, s, engine, db, before, clock, hourly, false)
+      sched_must(cr_stands(db, before) == "2 turns, 2 told", at + "a person's: " + cr_stands(db, before))
+      let after = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, after, clock, hourly, false)
+      sched_must(cr_stands(db, after) == "2 turns, 2 told" && bpr_launched(launched).length() == 0, at + "still theirs: " + cr_stands(db, after))
+      cr_pressed(w, s, engine, db, after, at)
+      let went = bpr_launched(launched)
+      sched_must(went.length() == 1 && went[0].contains(with_unread_words(station_drivers::GO_ON_AFTER_FAILED, true)), at + "tried again: " + went.join("|"))
+    })
+    engine.close()
+  }
+}
+
+test "cap restart: what is said to a chat goes first there, over a restart too, and taken back what goes on by itself does" (w : World) {
+  station_sys::set_world(w)
+  for hourly in [true, false] {
+    // (what goes on by itself; whether what was said is taken back; whether the station starts again after that)
+    for of in [("switched", false, true), ("cut off", true, false), ("cut off", true, true), ("switched", true, false), ("switched", true, true), ("a wait", true, false), ("a wait", true, true)] {
+      let (has, back, restarts) = of
+      let at = cr_at(hourly) + has + (if back { ", taken back" } else { "" }) + (if restarts { ", over a restart: " } else { ": " })
+      let (dir, engine, db) = cr_station("said-" + has.replace(" ", "-") + "-" + back.to_string() + "-" + restarts.to_string(), hourly)
+      if has == "switched" { cr_stopped(db) } else if has == "cut off" { cr_cut_off(db) } else { hcr_waits(db, "chat", 1) }
+      let clock = ActorClock::new(HCR_NOW, 100L)
+      hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+        let before = cr_start(db, dir, clock, launches)
+        cr_rounds(w, s, engine, db, before, clock, hourly, true)
+        if has == "switched" { switched_go_on(w, s, engine, db, before, "chat", 1L) }
+        if has == "cut off" { launch_auto_resume_turn(w, s, engine, db, before, "chat", "cut", 1L) }
+        hcr_says(db, "go on, please")
+        cr_rounds(w, s, engine, db, before, clock, hourly, true)
+        sched_must(cr_stands(db, before) == "2 turns, 1 told, queued" && hcr_line(db, before) == "chat is given" && cr_goes_on(db), at + "said: " + cr_stands(db, before) + ", " + hcr_line(db, before))
+        if !back {
+          // (let past the cap of sessions by a person it waits for no room there, though for the calls of an hour as ever)
+          sched_must(cap_admit_checked(db, "chat", "p1", clock.now_wall()).is_ok(), "let past the cap of sessions")
+          sched_must(cr_start(db, dir, clock, launches).failover.cap_queue.is_queued("chat") == hourly, at + "let past the cap of sessions")
+          sched_must(db.exec("DELETE FROM cap_admitted").is_ok(), "not let past it")
+        } else { sched_must(db.exec("UPDATE deliveries SET delivered_at=40").is_ok(), "taken back") }
+        let after = if restarts { cr_start(db, dir, clock, launches) } else { before }
+        cr_rounds(w, s, engine, db, after, clock, hourly, true)
+        let next = if back { "chat goes on" } else { "chat is given" }
+        sched_must(after.failover.cap_queue.is_queued("chat") && hcr_line(db, after) == next && bpr_launched(launched).length() == 0, at + "its place kept: " + hcr_line(db, after))
+        cr_rounds(w, s, engine, db, after, clock, hourly, false)
+        let went = bpr_launched(launched)
+        let words = if !back { "go on, please" } else if has == "switched" { station_drivers::GO_ON_AFTER_CAP } else if has == "cut off" { station_drivers::RESUME_AFTER_RESTART } else { "(30 seconds)" }
+        sched_must(went.length() == 1 && went[0].contains(words) && cr_stands(db, after) == "3 turns, 1 told, runs", at + "once: " + cr_stands(db, after) + ", " + went.join("|"))
+      })
+      engine.close()
+    }
+  }
+}
+
+test "cap restart: what was said before its chat waited there, not read as the station starts, takes it past no cap" (w : World) {
+  station_sys::set_world(w)
+  // (with a notice of the station's own beside it, which the process before handed over, or none)
+  for hourly in [true, false] { for beside in [true, false] {
+    let at = cr_at(hourly) + (if beside { "with a notice, " } else { "" })
+    let (dir, engine, db) = cr_station("said-unread-" + beside.to_string(), hourly)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let before = cr_start(db, dir, clock, launches)
+      hcr_says(db, "go on, please")
+      cr_rounds(w, s, engine, db, before, clock, hourly, true)
+      sched_must(cr_stands(db, before) == "1 turns, 1 told, queued", at + "waits: " + cr_stands(db, before))
+      if beside { sched_must(before.notices.push(db, "chat", "The job is done.", clock.now_wall()) is Ok(true), at + "told") }
+      sched_must(db.exec("DROP INDEX deliveries_pending").is_ok(), "not read")
+      let after = cr_start(db, dir, clock, launches, notices=pending_notices(before.notices))
+      sched_must(db.exec("CREATE INDEX deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL").is_ok(), "read again")
+      cr_rounds(w, s, engine, db, after, clock, hourly, true)
+      // (and looked at again in a while)
+      sched_must(cr_stands(db, after) == "1 turns, 1 told, queued, waits" && bpr_launched(launched).length() == 0, at + "waits still, told once: " + cr_stands(db, after))
+      cr_rounds(w, s, engine, db, after, clock, hourly, false)
+      let went = bpr_launched(launched)
+      sched_must(went.length() == 1 && went[0].contains("go on, please") && cr_stands(db, after) == "2 turns, 1 told, runs", at + "given, once: " + cr_stands(db, after) + ", " + went.join("|"))
+    })
+    engine.close()
+  } }
+}
+
+test "cap restart: a wait not over yet is waited out, whatever was put off there meanwhile" (w : World) {
+  station_sys::set_world(w)
+  // (what came of the process that put a notice off there, which the store keeps or not, or of the message it put off; whether
+  // the chat asks a person beside, which the store has alone)
+  for of in [(true, "killed", false), (false, "killed", false), (true, "killed, kept", false), (false, "killed, kept", false), (true, "taken back", false), (false, "taken back", false), (true, "handed over", false), (false, "handed over", false), (true, "handed over", true), (false, "handed over", true), (true, "taken back", true), (false, "taken back", true), (true, "runs on", false), (false, "runs on", false)] {
+    let (hourly, then, asks) = of
+    let (back, waits_on) = (then == "taken back", then == "killed" || then == "taken back")
+    let at = cr_at(hourly) + then + (if asks { " as it asks, " } else { ", " })
+    let (dir, engine, db) = cr_station("early-" + then.replace(", ", "-").replace(" ", "-") + (if asks { "-asks" } else { "" }), hourly)
+    hcr_waits(db, "chat", 1)
+    sched_must(db.run("UPDATE turns SET started_at=?1,ended_at=?1,wait_seconds=3600", [sql_db::int64_to_json(HCR_NOW)]).is_ok(), "an hour")
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let before = cr_start(db, dir, clock, launches)
+      if asks {
+        sched_must(db.exec("UPDATE turns SET kind='job',declared='need_help',wait_seconds=NULL").is_ok(), "asks")
+        before.failover.turn_ends.kept_waits.set("chat", "wait")
+      }
+      if back { hcr_says(db, "go on, please") } else { sched_must(before.notices.push(db, "chat", "The job is done.", clock.now_wall(), kept=then != "killed") is Ok(true), at + "told") }
+      cr_rounds(w, s, engine, db, before, clock, hourly, true)
+      sched_must(cr_stands(db, before) == "2 turns, 1 told, queued, waits" && !cr_goes_on(db), at + "put off: " + cr_stands(db, before))
+      if back { sched_must(db.exec("UPDATE deliveries SET delivered_at=40").is_ok(), "taken back") }
+
+      let waiting : Map[String, (Int64, Int64)] = Map::new()
+      if then == "handed over" { waiting.set("chat", (before.waiting["chat"].due_mono_ms - clock.now_mono(), 3600L)) }
+      let after = if then == "runs on" || back { before } else { cr_start(db, dir, clock, launches, notices=if then == "handed over" { pending_notices(before.notices) } else { Map::new() }, waiting~) }
+      sched_must(after.waiting["chat"].seconds == 3600L && kept_wait_stands(after, "chat") == asks, at + "waits still")
+      if waits_on {
+        // (nothing is to be given any more: there is room, and nothing to begin till its time)
+        cr_rounds(w, s, engine, db, after, clock, hourly, false)
+        sched_must(cr_stands(db, after) == "2 turns, 1 told, " + (if back { "queued, waits" } else { "waits" }) && bpr_launched(launched).length() == 0, at + "waits on: " + cr_stands(db, after))
+        // (let go of with no turn begun, it is armed to that time again: one the store has)
+        let due = after.waiting["chat"].due_mono_ms
+        if !asks {
+          let _ = after.waiting.remove("chat")
+          if !back { keep_own_try(db, after, "chat") } else { restore_wait_of(db, after, "chat", clock.now_wall(), clock.now_mono()) }
+        }
+        sched_must(after.waiting.get("chat") is Some(t) && t.due_mono_ms == due, at + "to its time")
+        clock.advance(3600000L)
+        cr_rounds(w, s, engine, db, after, clock, hourly, true)
+        sched_must(cr_stands(db, after) == "2 turns, 1 told, queued" && cr_goes_on(db), at + "over, and told no more: " + cr_stands(db, after))
+      }
+      cr_rounds(w, s, engine, db, after, clock, hourly, false)
+      let went = bpr_launched(launched)
+      sched_must(went.length() == 1 && went[0].contains(if waits_on { "(3600 seconds)" } else { "The job is done." }), at + "once: " + went.join("|"))
+      sched_must(went[0].contains("(3600 seconds)") == waits_on && cr_stands(db, after) == "3 turns, 1 told, runs", at + "in one turn: " + cr_stands(db, after) + ", " + went.join("|"))
+    })
+    engine.close()
+  }
+}
+
+test "cap restart: a command ends what goes on by itself there only where it stops or clears the chat" (w : World) {
+  station_sys::set_world(w)
+  for hourly in [true, false] {
+    // (the command, what came of it, and how far it was as the process was killed; or that process runs on, and its chat could
+    // not be told yet that it waits there: as any other round takes the command, or as the first of a start does)
+    for of in [
+      ("-compact", "refused", "untold"), ("-compact", "refused", "untold, as it starts"),
+      ("-compact", "refused", "never"), ("-compact", "refused", "asked"), ("-compact", "refused", "taken"), ("-compact", "refused", "over"),
+      ("-compact", "done", "never"), ("-compact", "done", "begun"), ("-compact", "done", "over"),
+      ("-stop", "done", "never"), ("-stop", "done", "over"), ("-clear", "done", "never"), ("-clear", "done", "over"),
+      ("-clear", "refused", "never"), ("-clear", "refused", "over"),
+    ] {
+      let (said, came, killed) = of
+      let at = cr_at(hourly) + said + " " + came + ", killed " + killed + ": "
+      let (dir, engine, db) = cr_station("command" + said + "-" + came + "-" + killed, hourly)
+      cr_stopped(db)
+      let clock = ActorClock::new(HCR_NOW, 100L)
+      hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+        let before = cr_start(db, dir, clock, launches)
+        cr_rounds(w, s, engine, db, before, clock, hourly, true)
+        let untold = killed.starts_with("untold")
+        if untold { cr_refuses(db, "INSERT") }
+        switched_go_on(w, s, engine, db, before, "chat", 1L)
+        if untold { cr_takes(db); sched_must(cr_stands(db, before) == "1 turns, 0 told, queued", at + "not told: " + cr_stands(db, before)) }
+        if killed == "untold, as it starts" { before.failover.catch_up.begin(clock.now_mono()) }
+        let refused = came == "refused"
+        if refused && said == "-compact" { sched_must(db.exec("UPDATE sessions SET profile_pinned=1,runtime_session_id=NULL").is_ok(), "nothing to compact") }
+        hcr_says(db, said)
+        if killed != "asked" {
+          cr_rounds(w, s, engine, db, before, clock, hourly, true)
+          if refused && said == "-clear" { cr_refuses(db, "UPDATE") }
+          if killed == "taken" { sched_must(take_thread_command(db, "chat", 1L, 9L, clock.now_wall(), owner=Some(before)), at + "taken") } else { cr_commands(w, s, engine, db, before, dir) }
+          if refused && said == "-clear" { cr_takes(db); sched_must(runtime_id_of(db, "chat") == "rt-chat", at + "its context kept") }
+          sched_must(!has_pending_delivery(db, "chat"), at + "asked no more")
+        }
+        if said == "-compact" && came == "done" {
+          sched_must(bpr_launched(launched).length() == 1 && before.active.contains("chat"), at + "compacts: " + cr_stands(db, before))
+          if killed == "begun" {
+            // (as the next process finds it: marked running, with nothing under way)
+            adopt_cut_off_turns_with(s, engine, db, hcr_process(dir, clock, launches), Map::new(), true, clock.now_wall(), fn(_ : Scope, _ : String, _ : String, _ : Int64) -> Unit {}, fn(_ : String, _ : String) -> Unit {}, fn(_ : String) -> Unit {})
+          } else {
+            before.active_drop("chat")
+            sched_must(finish_compaction(Some(w), engine, db, "chat", None, clock.now_wall(), owner=Some(before), data=dir).is_ok(), at + "compacted")
+          }
+        }
+        let after = if killed == "never" || untold { before } else { cr_start(db, dir, clock, launches) }
+        if untold { clock.advance(LOOK_AGAIN_FIRST_MS) }
+        cr_rounds(w, s, engine, db, after, clock, hourly, true)
+        cr_commands(w, s, engine, db, after, dir)
+        let goes_on = refused || said == "-compact"
+        sched_must(after.failover.cap_queue.is_queued("chat") == goes_on && cr_goes_on(db) == goes_on && bpr_launched(launched).length() == 0, at + "stands: " + cr_stands(db, after))
+        cr_rounds(w, s, engine, db, after, clock, hourly, false)
+        let went = bpr_launched(launched)
+        sched_must(went.length() == (if goes_on { 1 } else { 0 }) && after.active.contains("chat") == goes_on, at + cr_stands(db, after) + ", " + went.join("|"))
+      })
+      engine.close()
+    }
+  }
+}
+
+test "cap restart: what the store would not take of a wait there is written as it takes it again, and goes on once" (w : World) {
+  station_sys::set_world(w)
+  for hourly in [true, false] {
+    let at = cr_at(hourly)
+    let (dir, engine, db) = cr_station("store", hourly)
+    cr_stopped(db)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let before = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, before, clock, hourly, true)
+      cr_refuses(db, "INSERT")
+      switched_go_on(w, s, engine, db, before, "chat", 1L)
+      cr_takes(db)
+      sched_must(cr_stands(db, before) == "1 turns, 0 told, queued", at + "told nothing yet: " + cr_stands(db, before))
+      clock.advance(LOOK_AGAIN_FIRST_MS)
+      cr_rounds(w, s, engine, db, before, clock, hourly, true)
+      sched_must(cr_stands(db, before) == "2 turns, 1 told, queued" && cr_goes_on(db), at + "told: " + cr_stands(db, before))
+
+      // (nor why it could not begin: it stands by its pause, and is looked at again, here and in the next process)
+      before.failover.launch_dirs.set("chat", LaunchDir::Looked("folder unavailable"))
+      cr_refuses(db, "UPDATE")
+      cr_rounds(w, s, engine, db, before, clock, hourly, false)
+      cr_takes(db)
+      sched_must(cr_stands(db, before) == "2 turns, 1 told, waits" && cr_goes_on(db), at + "not told why: " + cr_stands(db, before))
+      let after = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, after, clock, hourly, false)
+      sched_must(cr_stands(db, after) == "3 turns, 1 told, runs" && bpr_launched(launched).length() == 1, at + "goes on once: " + cr_stands(db, after))
+    })
+    engine.close()
+  }
+}
+
+test "cap restart: a turn cut off the store would not leave to a person goes on by itself still, here or in the next process, unless they let it be" (w : World) {
+  station_sys::set_world(w)
+  // (put off there first, or not; whether they let it be then; what of it the store refuses: the end of its wait, or the
+  // word to its chat; whether that process runs on)
+  let (wait, word) = ("DELETE ON crash_waits", "INSERT ON entries")
+  for of in [
+    (true, true, false, wait, false), (false, true, false, wait, false), (true, false, false, wait, false), (true, true, true, wait, false), (false, true, true, wait, false), (true, false, true, wait, false),
+    (true, true, false, word, false), (false, true, false, word, false), (true, false, false, word, false),
+    (true, true, false, wait, true), (false, true, false, wait, true), (true, true, false, word, true), (false, true, false, word, true), (true, true, true, wait, true), (false, true, true, wait, true),
+    (true, false, false, wait, true), (true, false, false, word, true), (true, false, true, wait, true),
+  ] {
+    let (hourly, queued, let_be, refused, runs_on) = of
+    let at = cr_at(hourly) + (if queued { "" } else { "with no pause, " }) + (if let_be { "let be, " } else { "" }) + "refused " + refused + (if runs_on { ", runs on: " } else { ": " })
+    let (dir, engine, db) = cr_station("left-" + queued.to_string() + "-" + let_be.to_string() + (if runs_on { "-live" } else { "" }), hourly)
+    cr_cut_off(db)
+    sched_must(crash_wait_kept(db, "chat", "cut", true).is_ok(), "waits to go on, its words read by nobody")
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let before = hcr_process(dir, clock, launches)
+      let _ = before.failover.hourly_calls.enable_and_request(clock.now_wall())
+      let mut told = 0
+      before.opener = Some(fn(_ : String, _ : String, _ : String, _ : String) -> Unit { told += 1 })
+      cr_rounds(w, s, engine, db, before, clock, hourly, queued)
+      if queued { launch_auto_resume_turn(w, s, engine, db, before, "chat", "cut", 1L) }
+      let stood = if queued { "2 turns, 1 told" } else { "1 turns, 0 told" }
+      sched_must(db.exec("CREATE TEMP TRIGGER refused BEFORE " + refused + " BEGIN SELECT RAISE(ABORT,'disk full'); END").is_ok(), "refuses it")
+      before.failover.launch_dirs.set("chat", LaunchDir::Looked("folder unavailable"))
+      if queued { cr_rounds(w, s, engine, db, before, clock, hourly, false) } else { launch_auto_resume_turn(w, s, engine, db, before, "chat", "cut", 1L) }
+      cr_takes(db)
+      sched_must(cr_stands(db, before) == stood + ", waits" && before.interrupted.contains("chat") && told == 0, at + "offered to them here, nobody told: " + cr_stands(db, before))
+      if let_be { sched_must(dismiss_interrupted(w, db, before, "{}", "W1", true) == 1, at + "let be") }
+      if runs_on {
+        // (looked at again here, all of it taken now: left to them, and its chat told so once)
+        clock.advance(CAP_LOOK_MS)
+        for _ in 0..<2 { cr_rounds(w, s, engine, db, before, clock, hourly, false) }
+        let over = if let_be { stood } else if queued { "1 turns, 2 told" } else { "1 turns, 1 told" }
+        sched_must(cr_stands(db, before) == over && before.interrupted.contains("chat") == !let_be && told == (if let_be { 0 } else { 1 }) && bpr_launched(launched).length() == 0, at + "looked at again here: " + cr_stands(db, before))
+        return
+      }
+
+      let after = cr_start(db, dir, clock, launches)
+      if !queued { adopt_cut_off_turns_with(s, engine, db, after, Map::new(), false, clock.now_wall(), fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, after, key, turn, tid) }, fn(_ : String, _ : String) -> Unit {}, fn(_ : String) -> Unit {}, crash_resume=true) }
+      cr_rounds(w, s, engine, db, after, clock, hourly, false)
+      let went = bpr_launched(launched)
+      if let_be {
+        sched_must(cr_stands(db, after) == stood && !after.interrupted.contains("chat") && went.length() == 0, at + "for good: " + cr_stands(db, after) + ", " + went.join("|"))
+      } else {
+        sched_must(went.length() == 1 && went[0].contains(with_unread_words(station_drivers::RESUME_AFTER_RESTART, true)), at + "goes on, told to read back: " + went.join("|"))
+      }
+    })
+    engine.close()
+  }
+}
+
+test "cap restart: what a pause goes on with is what the turn before it says, as the station starts and as its chat comes here" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = cr_station("says", false)
+  let (cut_off, stopped) = ("'aborted','other: cut off by restart',NULL", "'aborted','other: stopped',NULL")
+  let waiting = "'completed',NULL,'waiting'"
+  // (a person let the chat be as it stood by that turn; it waits to go on by itself, its words read or not)
+  let let_be = fn(turn : String) -> String { "INSERT INTO cut_off_let_be(session,turn,at) VALUES('chat','" + turn + "',40)" }
+  let (waits, unread) = ("INSERT INTO crash_waits(session,turn,unread) VALUES('chat','cut',0)", "INSERT INTO crash_waits(session,turn,unread) VALUES('chat','cut',1)")
+  sched_must(db.exec(CRASH_WAITS_DDL).is_ok(), "those that wait to go on")
+  let ended = fn(at : Int64) -> String { "UPDATE turns SET ended_at=" + at.to_string() + ",wait_seconds=60 WHERE id='cut'" }
+  let (early, over) = (ended(HCR_NOW - 59000L), ended(HCR_NOW - 60000L))
+  // (the turn before; what the pause says; what else the store has; what it goes on with)
+  for of in [
+    (cut_off, "resume", "", "cut"), (cut_off, "input", "", "cut"), (cut_off, "message", "", "none"),
+    (cut_off, "resume", let_be("cut"), "cut"), (cut_off, "input", let_be("cut"), "none"),
+    (cut_off, "resume", let_be("cap:chat:30"), "none"), (cut_off, "input", let_be("cap:chat:30"), "none"),
+    (cut_off, "message", waits, "cut"), (cut_off, "message", unread, "cut, unread"), (cut_off, "resume", unread, "cut, unread"),
+    (waiting, "resume", "", "waits"), (waiting, "input", "", "waits"), (waiting, "message", "", "waits"), ("'failed','rate_limit: spent',NULL", "input", "", "waits"),
+    (stopped, "resume", "", "reads back"), (stopped, "input", "", "none"), (stopped, "message", "", "none"),
+    ("'failed','other: gave up',NULL", "resume", "", "reads back"), ("'completed',NULL,NULL", "input", "", "none"),
+    // (a wait whose time is not there yet, though a pause says it was; one that is over)
+    (waiting, "resume", early, "waits"), (waiting, "message", early, "later"), (waiting, "input", early, "later"), (waiting, "message", over, "waits"),
+  ] {
+    let (before, says, has, goes_on) = of
+    sched_must(db.exec("DELETE FROM turns; DELETE FROM cut_off_let_be; DELETE FROM crash_waits; INSERT INTO turns(id,session_key,kind,started_at,ended_at,thread,profile,outcome,detail,declared) VALUES('cut','chat','message',10,20,1,'p1'," + before + "),('cap:chat:30','chat','" + says + "',30,30,1,'p1','failed','other: session_cap',NULL)").is_ok(), "seed " + before)
+    if has != "" { sched_must(db.exec(has).is_ok(), has) }
+    for comes in [false, true] {
+      let owner = wt_test_owner(dir)
+      if comes { restore_wait_of(db, owner, "chat", HCR_NOW, 100L) } else { restore_waiting_timers(db, owner, Map::new(), HCR_NOW, 100L) }
+      let found = match owner.failover.cap_queue.get("chat") {
+        None => if owner.waiting.get("chat") is Some(t) { if t.due_mono_ms == 1100L && t.seconds == 60L { "later" } else { "at another time" } } else { "none" }
+        Some(info) => match info.queued_auto {
+          Some(WaitingWake(_, _)) => "waits"
+          Some(ResumeWake(1L, words, false, _, "")) if words == station_drivers::GO_ON_AFTER_CAP => "reads back"
+          Some(ResumeWake(1L, words, true, _, turn)) if words == station_drivers::RESUME_AFTER_RESTART => turn
+          Some(ResumeWake(1L, words, true, _, turn)) if words == with_unread_words(station_drivers::RESUME_AFTER_RESTART, true) => turn + ", unread"
+          _ => "something else"
+        }
+      }
+      sched_must(found == goes_on, (if comes { "come here, " } else { "" }) + before + ", " + says + ", " + has + ": " + found)
+    }
+  }
+  engine.close()
+}
+
+test "cap restart: what is stopped there goes on no more, and what the chat waits for next is behind who waited meanwhile" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = cr_station("next", false)
+  hcr_beside(db, dir)
+  cr_stopped(db)
+  sched_must(db.exec("UPDATE sessions SET profile_pinned=1").is_ok(), "kept to their account")
+  let clock = ActorClock::new(HCR_NOW, 100L)
+  hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+    let before = cr_start(db, dir, clock, launches)
+    before.active.set("busy", nac_fake_running("p1", "busy", 3L))
+    switched_go_on(w, s, engine, db, before, "chat", 1L)
+    clock.advance(1L)
+    switched_go_on(w, s, engine, db, before, "b", 2L)
+    sched_must(hcr_line(db, before) == "chat goes on, b goes on", "both wait: " + hcr_line(db, before))
+    sched_must(stop_waiting_session(db, before, "chat"), "stopped")
+    sched_must(hcr_line(db, cr_start(db, dir, clock, launches)) == "b goes on", "stopped for good")
+    clock.advance(1L)
+    afresh_go_on(w, s, engine, db, before, "chat", 1L)
+    sched_must(hcr_line(db, before) == "b goes on, chat goes on", "behind it: " + hcr_line(db, before))
+    let after = cr_start(db, dir, clock, launches)
+    sched_must(hcr_line(db, after) == "b goes on, chat goes on", "over a restart too: " + hcr_line(db, after))
+    cr_rounds(w, s, engine, db, after, clock, false, false)
+    sched_must(bpr_launched(launched).length() == 1 && after.active.contains("b") && after.failover.cap_queue.is_queued("chat"), "in that order")
+  })
+  engine.close()
+}
+
+test "cap restart: a stop the store does not take is said so, all as it was, and the next one stops for good" (w : World) {
+  station_sys::set_world(w)
+  // (as it waits in its account's queue; as it was to begin, its start kept till its folder is looked at; a turn a crash cut
+  // off, all of whose wait but one write of it the store takes; as its chat is compacted meanwhile)
+  for of in [(true, "queued"), (false, "queued"), (true, "begins"), (false, "begins"), (true, "crashed"), (false, "crashed"), (true, "compacts"), (false, "compacts")] {
+    let (hourly, stands) = of
+    let (at, begins, crashed) = (cr_at(hourly) + stands + ", ", stands == "begins", stands == "crashed")
+    let (dir, engine, db) = cr_station("stop-" + stands, hourly)
+    if crashed { cr_cut_off(db); sched_must(crash_wait_kept(db, "chat", "cut", true).is_ok(), "waits to go on") } else { cr_stopped(db) }
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let before = hcr_process(dir, clock, launches)
+      let _ = before.failover.hourly_calls.enable_and_request(clock.now_wall())
+      cr_rounds(w, s, engine, db, before, clock, hourly, true)
+      if crashed { launch_auto_resume_turn(w, s, engine, db, before, "chat", "cut", 1L) } else { switched_go_on(w, s, engine, db, before, "chat", 1L) }
+      if begins {
+        sched_must(db.exec("UPDATE sessions SET cwd=workspace").is_ok(), "its folder")
+        before.failover.launch_dirs.set("chat", LaunchDir::Looking)
+        cr_rounds(w, s, engine, db, before, clock, hourly, false)
+      }
+      if stands == "compacts" { sched_must(compact_chat(w, s, engine, db, before, "chat").is_ok() && bpr_launched(launched).length() == 1, at + "compacted: " + cr_stands(db, before)) }
+      sched_must(before.failover.login_holds.contains("chat") == begins, at + "waits: " + cr_stands(db, before))
+      let stood = cr_stands(db, before)
+      for mark in (if crashed { [false, true] } else { [false] }) {
+        if mark { sched_must(db.exec("CREATE TEMP TRIGGER refused BEFORE DELETE ON crash_waits BEGIN SELECT RAISE(ABORT,'disk full'); END").is_ok(), "refuses its mark") } else { cr_refuses(db, "UPDATE") }
+        sched_must(stop_session(w, db, before, "chat", waiting_jobs(dir)).is_err(), at + "said to who asked")
+        cr_takes(db)
+        sched_must(cr_stands(db, before) == stood && cr_goes_on(db) && !before.stopping.contains("chat") && (crash_wait_of(db, "chat", "cut") is Ok(Some(_))) == crashed, at + "all as it was: " + cr_stands(db, before) + ", not " + stood)
+      }
+      sched_must(stop_session(w, db, before, "chat", waiting_jobs(dir)).is_ok(), at + "asked for again")
+      let after = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, after, clock, hourly, false)
+      sched_must(bpr_launched(launched).length() == 0 && !after.failover.cap_queue.is_queued("chat"), at + "for good: " + cr_stands(db, after))
+    })
+    engine.close()
+  }
+}
+
+test "cap restart: a thread's stop is taken with the end of the wait there or not at all, whatever else of the chat does not stop" (w : World) {
+  station_sys::set_world(w)
+  // (the store refuses the end of that wait at first, or that of what was said before the stop; it refuses the end of a
+  // schedule of the chat; it takes all)
+  for of in [(true, "its wait"), (false, "its wait"), (true, "an older message"), (false, "an older message"), (true, "a schedule"), (false, "a schedule"), (true, "nothing"), (false, "nothing")] {
+    let (hourly, refused) = of
+    let at = cr_at(hourly) + refused + " not stopped: "
+    let (dir, engine, db) = cr_station("thread-" + refused.replace(" ", "-"), hourly)
+    cr_stopped(db)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let before = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, before, clock, hourly, true)
+      switched_go_on(w, s, engine, db, before, "chat", 1L)
+      sched_must(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,8,'message','8.1','person','lin@example.com','the old request',29); INSERT INTO deliveries(thread,n,session) VALUES(1,8,'chat')").is_ok(), "said before it")
+      hcr_says(db, "-stop")
+      if refused == "its wait" || refused == "an older message" {
+        if refused == "its wait" { cr_refuses(db, "UPDATE") } else { sched_must(db.exec("CREATE TEMP TRIGGER refused BEFORE UPDATE OF delivered_at ON deliveries WHEN OLD.n=8 BEGIN SELECT RAISE(ABORT,'disk full'); END").is_ok(), "keeps it") }
+        for _ in 0..<2 {
+          cr_rounds(w, s, engine, db, before, clock, hourly, true)
+          cr_commands(w, s, engine, db, before, dir)
+        }
+        cr_takes(db)
+        let asked = ma_rows(db, "SELECT n FROM deliveries WHERE delivered_at IS NULL").length()
+        sched_must(asked == 2 && cr_stands(db, before) == "2 turns, 1 told, queued" && cr_goes_on(db), at + "asked still, all as it was: " + cr_stands(db, before))
+      } else {
+        sched_must(db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,kind) VALUES('daily','chat','review','echo','/','tok','running',100,'/dev/null','schedule')").is_ok(), "its schedule")
+        if refused == "a schedule" { sched_must(db.exec("CREATE TEMP TRIGGER refused BEFORE UPDATE ON jobs BEGIN SELECT RAISE(ABORT,'disk full'); END").is_ok(), "kept") }
+      }
+      cr_rounds(w, s, engine, db, before, clock, hourly, true)
+      cr_commands(w, s, engine, db, before, dir)
+      sched_must(!has_pending_delivery(db, "chat") && cr_stands(db, before) == "2 turns, 2 told", at + "stopped, and said so: " + cr_stands(db, before))
+      let kept = ma_rows(db, "SELECT id FROM jobs WHERE state='running'").length()
+      sched_must(kept == (if refused == "a schedule" { 1 } else { 0 }), at + "its schedule too, where it can be: " + kept.to_string())
+      let after = cr_start(db, dir, clock, launches)
+      for owner in [before, after] {
+        cr_rounds(w, s, engine, db, owner, clock, hourly, false)
+        sched_must(bpr_launched(launched).length() == 0 && cr_stands(db, owner) == "2 turns, 2 told", at + "for good: " + cr_stands(db, owner))
+      }
+      // (who asks is told of what did not stop, that wait over or not)
+      sched_must(stop_session(w, db, after, "chat", waiting_jobs(dir), ended=Some(StoppedInStore::{ waited: true, dropped: false, kept: false })).is_err() == (refused == "a schedule"), at + "and what did not stop")
+    })
+    engine.close()
+  }
+}
+
+test "cap restart: a pause told on another account goes on with what the one before it did, unless they let that be" (w : World) {
+  station_sys::set_world(w)
+  for of in [(true, "resume", ""), (false, "resume", ""), (true, "message", ""), (false, "message", ""), (true, "resume", "cap:chat:30"), (false, "resume", "cap:chat:30"), (true, "resume", "cut"), (false, "resume", "cut")] {
+    let (hourly, says, let_be) = of
+    let at = cr_at(hourly) + says + (if let_be == "" { "" } else { ", let be as it stood by " + let_be }) + ": "
+    let (dir, engine, db) = cr_station("inherits", hourly)
+    cr_cut_off(db)
+    sched_must(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile) VALUES('cap:chat:30','chat','" + says + "'," + HCR_NOW.to_string() + "," + HCR_NOW.to_string() + ",'failed','other: session_cap',1,'p1')").is_ok(), "told of the one it had")
+    if let_be != "" { sched_must(db.exec("INSERT INTO cut_off_let_be(session,turn,at) VALUES('chat','" + let_be + "',40)").is_ok(), "let be") }
+    let owner = wt_test_owner(dir)
+    let cfg = base_codec::json_obj(read_config_obj(w, dir))
+    let later = HCR_NOW + 1000L
+    if hourly { rate_cap_pause_and_notice(db, owner, cfg, "chat", 1L, "p3", "Acct B", "paused", 10, 10, "", later) } else {
+      cap_pause(db, owner, cfg, ma_row(db, "SELECT * FROM sessions WHERE key='chat'"), "chat", "p3", "Acct B", 1, Some(1), false, false, later, None)
+    }
+    sched_must(cr_stands(db, owner) == "3 turns, 1 told, queued", at + "told of the new one: " + cr_stands(db, owner))
+    // (let be as it stood by the turn cut off, it was asked for since: that pause says so)
+    sched_must(cr_goes_on(db) == (says == "resume" && let_be != "cap:chat:30"), at + "goes on: " + cr_goes_on(db).to_string())
+    engine.close()
+  }
+}
+
+test "cap restart: a notice of the station's own takes the place of nothing that goes on by itself, and is no word of a person's" (w : World) {
+  station_sys::set_world(w)
+  for hourly in [true, false] {
+    // (a turn cut off that a person let be, has not decided on yet or asked for, or one stopped to go on on another run, as
+    // the notice came; what came of that process, the notice kept by the store or not)
+    for of in [("let be", "killed"), ("undecided", "killed"), ("asked for", "killed"), ("switched", "killed"), ("let be", "killed, kept"), ("undecided", "killed, kept"), ("switched", "killed, kept"), ("undecided", "handed over"), ("switched", "handed over"), ("switched", "runs on")] {
+      let (has, then) = of
+      let (switched, goes_on, lost) = (has == "switched", has == "switched" || has == "asked for", then == "killed")
+      let at = cr_at(hourly) + has + ", " + then + ", "
+      let (dir, engine, db) = cr_station("notice-" + has.replace(" ", "-") + "-" + then.replace(", ", "-").replace(" ", "-"), hourly)
+      if switched { cr_stopped(db) } else { cr_cut_off(db) }
+      let clock = ActorClock::new(HCR_NOW, 100L)
+      hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+        let before = cr_start(db, dir, clock, launches)
+        cr_rounds(w, s, engine, db, before, clock, hourly, true)
+        if switched { switched_go_on(w, s, engine, db, before, "chat", 1L) }
+        if has == "let be" { sched_must(dismiss_interrupted(w, db, before, "{}", "W1", true) == 1, at + "let be") }
+        if has == "asked for" { sched_must(resume_interrupted(w, s, engine, db, before, "{}", "W1", true) == 1, at + "asked for") }
+        sched_must(before.notices.push(db, "chat", "The job is done.", clock.now_wall(), kept=!lost) is Ok(true), at + "told")
+        cr_rounds(w, s, engine, db, before, clock, hourly, true)
+        sched_must(cr_stands(db, before) == "2 turns, 1 told, queued" && cr_goes_on(db) == goes_on, at + "waits: " + cr_stands(db, before))
+
+        let after = if then == "runs on" { before } else { cr_start(db, dir, clock, launches, notices=if then == "handed over" { pending_notices(before.notices) } else { Map::new() }) }
+        // (one nobody decided on is offered to them, whatever has its place)
+        sched_must(after.interrupted.contains("chat") == (has == "undecided") && after.failover.cap_queue.is_queued("chat") == (goes_on || !lost), at + "a person's: " + cr_stands(db, after))
+        cr_rounds(w, s, engine, db, after, clock, hourly, false)
+        let went = bpr_launched(launched)
+        if goes_on {
+          let words = if then == "runs on" { station_drivers::GO_ON_AFTER_SWITCH } else if switched { station_drivers::GO_ON_AFTER_CAP } else { station_drivers::RESUME_AFTER_RESTART }
+          sched_must(went.length() == 1 && went[0].contains(words), at + "goes on once: " + went.join("|"))
+          let kept = after.notices.pending.get("chat").unwrap_or([]).length()
+          sched_must(kept == (if lost { 0 } else { 1 }), at + "its notice is given after that: " + kept.to_string())
+        } else {
+          sched_must(went.length() == (if lost { 0 } else { 1 }) && (lost || (went[0].contains("The job is done.") && !went[0].contains(station_drivers::RESUME_AFTER_RESTART))), at + "nothing goes on: " + cr_stands(db, after) + ", " + went.join("|"))
+        }
+      })
+      engine.close()
+    }
+  }
+}
+
+test "cap restart: a turn cut off whose words nobody may have read is told to read back, however many restarts it waits there over" (w : World) {
+  station_sys::set_world(w)
+  // (cut off by an update of the station; by a crash)
+  for of in [(true, true), (false, true), (true, false), (false, false)] {
+    let (hourly, update) = of
+    let at = cr_at(hourly) + (if update { "updated, " } else { "crashed, " })
+    let (dir, engine, db) = cr_station(if update { "unread-updated" } else { "unread-crashed" }, hourly)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let before = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, before, clock, hourly, true)
+      sched_must(db.run("INSERT INTO turns(id,session_key,kind,started_at,detail,thread,profile) VALUES('cut','chat','message',10,?1,1,'p1')", [base_codec::json_str(WORDS_UNREAD)]).is_ok() && db.exec("UPDATE sessions SET running=1").is_ok(), "its turn under way")
+      adopt_cut_off_turns_with(
+        s, engine, db, before, Map::new(), update, clock.now_wall(),
+        fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, before, key, turn, tid) },
+        fn(key : String, _ : String) -> Unit { panic(at + key + " left to a person") },
+        fn(why : String) -> Unit { panic(at + why) },
+        crash_resume=!update,
+      )
+      sched_must(cr_stands(db, before) == "2 turns, 1 told, queued" && cr_goes_on(db), at + "waits: " + cr_stands(db, before))
+      let _ = cr_start(db, dir, clock, launches)
+      let after = cr_start(db, dir, clock, launches)
+      cr_rounds(w, s, engine, db, after, clock, hourly, false)
+      let went = bpr_launched(launched)
+      sched_must(went.length() == 1 && went[0].contains(with_unread_words(station_drivers::RESUME_AFTER_RESTART, true)), at + "told to read back: " + went.join("|"))
+      // (begun, it waits no more: nothing is left of it for a later start)
+      sched_must(ma_rows(db, "SELECT session FROM crash_waits").length() == 0 && cr_stands(db, after) == "3 turns, 1 told, runs", at + "once: " + cr_stands(db, after))
+    })
+    engine.close()
+  }
+}

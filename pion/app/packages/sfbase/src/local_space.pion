@@ -48,7 +48,11 @@ let local_left_told : signals::Ref[String] = signals::ref_new("")
 // monoid-process-global: starts of the machine's one station
 let local_starts : signals::Ref[Int] = signals::ref_new(0)
 
-/// The station here is up but says no door (one from before it had any): brought up to date once a run.
+/// The station here is up but says no door: its door or its end was waited for (`open`), since it last said one.
+// monoid-process-global: the machine's one station
+let local_waited : signals::Ref[Bool] = signals::ref_new(false)
+
+/// It says none still (one from before it had any): brought up to date once a run.
 // monoid-process-global: the machine's one station
 let local_updated : signals::Ref[Bool] = signals::ref_new(false)
 
@@ -64,6 +68,7 @@ pub fn local_space_is(workspace : String) -> Bool {
 pub fn local_space_reset() -> Unit {
   local_door_told.v = Option::None
   local_starts.v = 0
+  local_waited.v = false
   local_updated.v = false
   local_emptied_told.v = false
   local_left_told.v = ""
@@ -208,12 +213,21 @@ pub fn local_space_step(src : Source, seen : LocalSeen) -> Unit {
   if (seen.space != LocalSpace::Open || (real > 0 && !own)) && !local_own_joined() { return }
   if up {
     local_starts.v = 0
+    local_waited.v = false
     return
   }
   let s = settings::local_station_now()
   if seen.held || settings::text(s, "doing") != "" { return }
   if settings::text(s, "runner") != "none" && settings::text(s, "runner") != "" {
-    if !local_updated.v {
+    // (one still closing after the app was quit, or just begun: the host waits for its end, and runs another then, or for
+    // its door)
+    if !local_waited.v {
+      local_waited.v = true
+      hostapi::app_tell("local_station_act", "open")
+      return
+    }
+    // (never one the app runs itself, slow to end: the installer would make a login service of it; its end is told)
+    if !local_updated.v && !(settings::flag(s, "bundled") && settings::field(s, "service") is Option::None) {
       local_updated.v = true
       local_station_update()
     }
@@ -236,6 +250,7 @@ pub fn local_space_failed() -> String {
 /// 重试: tried again, as the person asks.
 pub fn local_space_retry() -> Unit {
   local_starts.v = 0
+  local_waited.v = false
   local_updated.v = false
   local_held.set(false)
   hostapi::app_tell("local_station_act", "open")

@@ -446,8 +446,8 @@ pub fn settings_search_toggle() -> Unit {
 ///|
 /// The settings' search key in `a`; its corner `radius` where said (the desk's band's control corner), else an icon
 /// button's.
-pub fn settings_search_button_node(a : view::View, radius? : () -> Double) -> Unit {
-  sf::icon_button_node(a, "search", fn() { sf::t(if settings_search_shown() { "common.close" } else { "web-pages.settings.search" }) }, settings_search_toggle, radius?=radius, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+pub fn settings_search_button_node(a : view::View, size? : Double, radius? : () -> Double) -> Unit {
+  sf::icon_button_node(a, "search", fn() { sf::t(if settings_search_shown() { "common.close" } else { "web-pages.settings.search" }) }, settings_search_toggle, size?=size, radius?=radius, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
 }
 
 ///|

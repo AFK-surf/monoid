@@ -740,7 +740,8 @@ fn ClientCore::pw_profiles_window(self : ClientCore, id : Int64, topic : protoco
   if !self.pw_kept_says(ws, roster) {
     return None
   }
-  if self.pc_standing(ws, roster) == "notReady" {
+  let (standing, part) = self.pc_standing_part(ws, roster)
+  if standing == "notReady" || part {
     return None
   }
   let rows = match pd_rows(topic, 50) {

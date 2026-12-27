@@ -162,6 +162,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
         cat.ensure_warm_loaded_capacity()
         cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
         if let Some(wc) = warm.cat {
+          if wc.drained_previous_pin != "" { cat.drained_previous_pin = wc.drained_previous_pin }
           cat.seed_unchanged_leaves(wc)
           cat.seed_packs(wc)
           wc.release_caches()
@@ -205,6 +206,10 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
             cat.unpublished = None
           }
           del_mark_ms = clock_monotonic_us() / 1000L - t_mark0
+          if res == Err(CATALOG_UNCONFIRMED_PREVIOUS_DEFERRED) {
+            del_skip_reason = "unconfirmed_previous"
+            return if attempt < 2 { Err(DCU_RETRY_PREWRITE) } else { Err(catalog_busy) }
+          }
           res
         }()
         cat.release_caches()
@@ -330,6 +335,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           cat.ensure_warm_loaded_capacity()
           cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
           if let Some(wc) = warm.cat {
+            if wc.drained_previous_pin != "" { cat.drained_previous_pin = wc.drained_previous_pin }
             cat.seed_unchanged_leaves(wc)
             cat.seed_packs(wc)
             wc.release_caches()
@@ -350,8 +356,10 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             let compact_due = due_dirty.length() > 0
             if !sweep && !pending && !compact_due {
               if let Some(st) = cat.state {
-                let unconf = catalog_unconfirmed_previous(cat.client.target, cat.ws, cat.origin, st.pin.hash, cat.previous)
-                if unconf.length() > 0 { cat.arm_deferred_delete(st, unconf, cat.base_pending_work()) }
+                let unconf = cat.unconfirmed_previous(st.pin.hash)
+                if unconf.length() > 0 || (cat.previous.length() > 0 && cat.drained_previous_pin == st.pin.hash) {
+                  cat.arm_deferred_delete(st, unconf, cat.base_pending_work(), clear_on_empty=true)
+                }
               }
               return Ok(())
             }
@@ -362,12 +370,10 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
                 break
               }
             }
-            let unwarmed_work = (!pending && (
-              warm.snap.is_none() ||
-              (sweep && warm.prelisted.is_none())
-            )) || has_unwarmed_dirty
+            let prelist_miss = sweep && cat.match_prelist(warm.prelisted).is_none()
+            let unwarmed_work = (!pending && warm.snap.is_none()) || prelist_miss || has_unwarmed_dirty
             if cmp_contended && unwarmed_work {
-              cmp_skip_reason = if has_unwarmed_dirty { "unwarmed_dirty" } else { "unwarmed_work" }
+              cmp_skip_reason = if has_unwarmed_dirty { "unwarmed_dirty" } else if prelist_miss { "prelist_miss" } else { "unwarmed_work" }
               cat.release_caches()
               if attempt < 3 { return Err(DCU_RETRY_PREWRITE) }
               cmp_skip_reason = cmp_skip_reason + "_exhausted"
@@ -382,8 +388,16 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             }
             let t_mark0 = clock_monotonic_us() / 1000L
             let mark_res = self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
-              cached_heads=warm.cached_heads,prelisted=warm.prelisted,mark_stats=Some(cmp_mark_stats))
+              cached_heads=warm.cached_heads,prelisted=warm.prelisted,mark_stats=Some(cmp_mark_stats),
+              forbid_locked_list=cmp_contended)
             cmp_mark_ms = clock_monotonic_us() / 1000L - t_mark0
+            if mark_res == Err(CATALOG_PRELIST_MISS) {
+              cmp_skip_reason = "prelist_miss"
+              cat.release_caches()
+              if attempt < 3 { return Err(DCU_RETRY_PREWRITE) }
+              cmp_skip_reason = "prelist_miss_exhausted"
+              return Err(DCU_YIELD_BUSY)
+            }
             mark_res?
             if self.is_stopping() { return Err("Backup cleanup stopped") }
             let skipped_changed : Array[String] = []
@@ -412,8 +426,10 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
                 let valid_pw_root = catalog_filter_prewritten_root(cat, warm.prewritten_root, pw_now, swept=swept)
                 cat.commit([],now,prewritten=Some(valid_pw),on_adopt_prewritten=fn(p) { adopted_uploads.push(p) },defer_delete=true,prewritten_root=valid_pw_root)?
               } else if let Some(st) = cat.state {
-                let unconf = catalog_unconfirmed_previous(cat.client.target, cat.ws, cat.origin, st.pin.hash, cat.previous)
-                if unconf.length() > 0 { cat.arm_deferred_delete(st, unconf, cat.base_pending_work()) }
+                let unconf = cat.unconfirmed_previous(st.pin.hash)
+                if unconf.length() > 0 || (cat.previous.length() > 0 && cat.drained_previous_pin == st.pin.hash) {
+                  cat.arm_deferred_delete(st, unconf, cat.base_pending_work(), clear_on_empty=true)
+                }
               }
               if sweep { swept_ok = true }
               Ok(())
@@ -427,6 +443,11 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
               }
             } else {
               cat.unpublished = None
+            }
+            if finish == Err(CATALOG_UNCONFIRMED_PREVIOUS_DEFERRED) {
+              if pending { let _ = attempted.remove(domain) }
+              cmp_skip_reason = "unconfirmed_previous"
+              return if attempt < 3 { Err(DCU_RETRY_PREWRITE) } else { Err(DCU_YIELD_BUSY) }
             }
             finish
           }()
@@ -521,13 +542,14 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
   on_adopt_prewritten : (String) -> Unit = fn(_ : String) -> Unit {},
   defer_delete : Bool = false,
   mark_stats : Option[ArchiveMarkStats] = None,
-  prewritten_root : Option[PrewrittenRoot] = None) -> Result[Unit,String] {
+  prewritten_root : Option[PrewrittenRoot] = None,
+  forbid_locked_list : Bool = false) -> Result[Unit,String] {
   let t = cat.client.target
   if let Some(ms) = mark_stats { ms.cat_pages = cat.pages.length() }
   let head_gets0 = cat.last_stats.head_gets
   let t_roots0 = clock_monotonic_us() / 1000L
   let roots_res = match sweep_at {
-    Some(at) => cat.sweep(at,cached_heads=cached_heads,prelisted=prelisted)
+    Some(at) => cat.sweep(at,cached_heads=cached_heads,prelisted=prelisted,forbid_locked_list=forbid_locked_list)
     None => live_roots(cat.client,cat.ws,cat.origin,cat,cached_heads=cached_heads)
   }
   if let Some(ms) = mark_stats {

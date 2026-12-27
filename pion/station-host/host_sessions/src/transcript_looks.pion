@@ -19,6 +19,20 @@ import "base_codec"
 let LOOKS_AFTER_MS : Array[Int64] = [200L, 800L, 3000L, 10000L, 30000L]
 // Steps that come fast share their looks: two of one chat are never closer than this.
 let LOOKS_APART_MS : Int64 = 250L
+// Bounded high-water floors kept after all subscribers close so a later reconnect on a shorter
+// post-rewrite writing still emits `timeline_anew` rather than legacy `timeline`.
+let LOOKS_FLOOR_CAP : Int = 512
+
+struct LookFloor {
+  most : Int64
+  anew_at : Int64
+  short_anew : Bool
+}
+
+enum LiveLonger {
+  Legacy(Int64, Int64)
+  Anew(Int64, Int64)
+}
 
 struct ChatLooks {
   // The last step, or as it was opened.
@@ -27,19 +41,60 @@ struct ChatLooks {
   // `None` once every look after the last step was taken.
   mut due : Option[Int64]
   // How long all who have it open were told its record is: 0 as one more of them opened it.
+  // Never lowered on rewrite, so older apps never hear a shorter `timeline`.
   mut told : Int64
   // The most of it any of them may have, told of it or read by itself, since someone has it open.
   mut most : Int64
+  // High-water floor persisted across full disconnect/reconnect so post-rewrite updates below it
+  // still emit `timeline_anew` rather than legacy `timeline`.
+  mut anew_floor : Int64
+  // Post-rewrite writing and its own high-water marks (reset on each rewrite).
+  mut anew_at : Int64
+  mut anew_told : Int64
+  mut anew_most : Int64
 }
 
 struct TranscriptLooks {
   chats : Map[String, ChatLooks]
+  floors : Map[String, LookFloor]
+  floor_order : Array[String]
   // Opened since the last round (which has the clock): looked at at once, and its length said again though others know it.
   opened : Map[String, Bool]
 }
 
 fn TranscriptLooks::new() -> TranscriptLooks {
-  TranscriptLooks::{ chats: Map::new(), opened: Map::new() }
+  TranscriptLooks::{ chats: Map::new(), floors: Map::new(), floor_order: [], opened: Map::new() }
+}
+
+fn TranscriptLooks::put_floor(self : TranscriptLooks, key : String, floor : LookFloor) -> Unit {
+  if floor.most <= 0L && floor.anew_at <= 0L { return }
+  let merged = match self.floors.get(key) {
+    Some(prev) => LookFloor::{
+      most: if floor.most > prev.most { floor.most } else { prev.most },
+      anew_at: if floor.anew_at > prev.anew_at { floor.anew_at } else { prev.anew_at },
+      short_anew: floor.short_anew,
+    }
+    None => floor
+  }
+  self.floors.set(key, merged)
+  let next : Array[String] = []
+  for k in self.floor_order {
+    if k != key { next.push(k) }
+  }
+  next.push(key)
+  self.floor_order.clear()
+  for k in next { self.floor_order.push(k) }
+  while self.floor_order.length() > LOOKS_FLOOR_CAP {
+    let mut evict_idx = 0
+    for i in 0..<self.floor_order.length() {
+      match self.floors.get(self.floor_order[i]) {
+        Some(f) if !f.short_anew => { evict_idx = i; break }
+        _ => ()
+      }
+    }
+    let victim = self.floor_order.remove(evict_idx)
+    let _ = self.floors.remove(victim)
+  }
 }
 
 fn TranscriptLooks::open(self : TranscriptLooks, keys : Array[String]) -> Unit {
@@ -50,7 +105,11 @@ fn TranscriptLooks::of(self : TranscriptLooks, session : String) -> ChatLooks {
   match self.chats.get(session) {
     Some(c) => c
     None => {
-      let c = ChatLooks::{ step_at: 0L, looked_at: None, due: None, told: 0L, most: 0L }
+      let (anew_floor, anew_at) = match self.floors.get(session) {
+        Some(f) => (f.most, f.anew_at)
+        None => (0L, 0L)
+      }
+      let c = ChatLooks::{ step_at: 0L, looked_at: None, due: None, told: 0L, most: 0L, anew_floor, anew_at, anew_told: 0L, anew_most: 0L }
       self.chats.set(session, c)
       c
     }
@@ -85,6 +144,7 @@ fn TranscriptLooks::take(self : TranscriptLooks, now : Int64, at_work : (String)
       let c = self.of(key)
       c.step_at = now
       c.told = 0L
+      c.anew_told = 0L
       c.owe(now)
     }
     self.opened.clear()
@@ -93,6 +153,10 @@ fn TranscriptLooks::take(self : TranscriptLooks, now : Int64, at_work : (String)
   for key in self.chats.keys() {
     let c = match self.chats.get(key) { Some(c) => c; None => continue }
     if !is_open(key) {
+      let high = if c.most > c.anew_floor { c.most } else { c.anew_floor }
+      if high > 0L || c.anew_at > 0L {
+        self.put_floor(key, LookFloor::{ most: high, anew_at: c.anew_at, short_anew: c.anew_at > 0L && c.anew_most < high })
+      }
       let _ = self.chats.remove(key)
       continue
     }
@@ -134,27 +198,85 @@ fn TranscriptLooks::due(self : TranscriptLooks) -> Option[Int64] {
   first
 }
 
-// Whether those who have the chat open are told its record is now `n` long: as it grew, and once after one more of them
-// opened it. Nobody is told less than any of them may have, whoever opened it since: an app drops what is past the length
-// it hears. So of a record written anew they are told nothing until it is as long as it was, which leaves it to the chat's
-// summary and to what each app reads by itself, as with no look.
-fn TranscriptLooks::grew(self : TranscriptLooks, session : String, n : Int64) -> Bool {
+// Whether those who have the chat open are told its record is now `n` long (at writing `anew`):
+// as it grew, and once after one more of them opened it. Nobody running an older app is told a
+// `timeline` shorter than any of them may have: shorter post-rewrite updates use `timeline_anew`
+// with `anew` so older apps ignore them and newer apps stay ordered even ahead of the summary SSE.
+fn TranscriptLooks::grew_for(self : TranscriptLooks, session : String, n : Int64, anew : Int64) -> Option[LiveLonger] {
   let c = self.of(session)
-  if n < c.most { return false }
-  c.most = n
-  if n <= c.told { return false }
-  c.told = n
-  true
+  if anew <= 0L {
+    if c.anew_at > 0L { return None }
+    if n < c.most { return None }
+    c.most = n
+    if n <= c.told { return None }
+    c.told = n
+    return Some(LiveLonger::Legacy(n, 0L))
+  }
+  if anew < c.anew_at { return None }
+  if anew > c.anew_at {
+    c.anew_at = anew
+    c.anew_told = 0L
+    c.anew_most = 0L
+  }
+  if n < c.anew_most { return None }
+  c.anew_most = n
+  if n <= c.anew_told { return None }
+  c.anew_told = n
+  let high = if c.most > c.anew_floor { c.most } else { c.anew_floor }
+  if n >= high {
+    c.most = n
+    c.anew_floor = n
+    c.told = n
+    Some(LiveLonger::Legacy(n, anew))
+  } else {
+    Some(LiveLonger::Anew(n, anew))
+  }
+}
+
+// Its record was written anew: reset post-rewrite high-water marks while keeping `most`/`told`
+// intact so older apps never receive a shorter `timeline` live event.
+fn TranscriptLooks::written_anew(self : TranscriptLooks, session : String, at : Int64) -> Unit {
+  if at <= 0L { return }
+  match self.chats.get(session) {
+    Some(c) =>
+    if at > c.anew_at {
+      c.anew_at = at
+      c.anew_told = 0L
+      c.anew_most = 0L
+    }
+    None => {
+      let prev_most = match self.floors.get(session) { Some(f) => f.most; None => 0L }
+      let prev_anew = match self.floors.get(session) { Some(f) => f.anew_at; None => 0L }
+      if at > prev_anew {
+        self.put_floor(session, LookFloor::{ most: prev_most, anew_at: at, short_anew: prev_most > 0L })
+      }
+    }
+  }
 }
 
 // One of those who have the chat open read `n` of its record by itself. The others are told with the next look.
-fn TranscriptLooks::read_by_one(self : TranscriptLooks, session : String, n : Int64) -> Unit {
+fn TranscriptLooks::read_by_one(self : TranscriptLooks, session : String, n : Int64, anew~ : Int64 = 0L) -> Unit {
   let c = self.of(session)
   if n > c.most { c.most = n }
+  if anew > c.anew_at {
+    c.anew_at = anew
+    c.anew_told = 0L
+    c.anew_most = n
+  } else if anew == c.anew_at && n > c.anew_most {
+    c.anew_most = n
+  }
 }
 
-// What they are told: where the record ends now, nothing of what it says. An app reads what it lacks before it, as it does
-// for any `timeline` message with no entries.
-fn live_longer(key : String, n : Int64) -> String {
-  "{\"type\":\"timeline\",\"start\":" + n.to_string() + ",\"entries\":[],\"key\":" + base_codec::json_stringify(base_codec::json_str(key)) + "}"
+// What they are told: where the record ends now, nothing of what it says.
+fn live_longer_event(key : String, say : LiveLonger) -> String {
+  let k = base_codec::json_stringify(base_codec::json_str(key))
+  match say {
+    LiveLonger::Legacy(n, anew) =>
+    "{\"type\":\"timeline\",\"start\":" + n.to_string() + ",\"entries\":[]" +
+    (if anew > 0L { ",\"anew\":" + anew.to_string() } else { "" }) +
+    ",\"key\":" + k + "}"
+    LiveLonger::Anew(n, anew) =>
+    "{\"type\":\"timeline_anew\",\"start\":" + n.to_string() + ",\"anew\":" + anew.to_string() +
+    ",\"key\":" + k + "}"
+  }
 }

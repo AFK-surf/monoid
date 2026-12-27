@@ -48,17 +48,17 @@ pub fn telegram_call_probe_for_test(w : World, which : String, data : String, co
     }
     "telegram_peer_card_ended" => match telegram_peer_card_ended(w, st, data, id, "tg_5", "tg_5", ts, "merge?", card, "replaced", "", "") { Ok(_) => "unit"; Err(_) => "err" }
     "TelegramShowJob working" => {
-      TelegramShowJob::{ data: data, connect_id: id, channel: "tg_5", thread_ts: "tg_5", status: "Working", react: false, ts: "", text: "", card: "", ended: "", by: "" }.run(w, st)
+      TelegramShowJob::{ data: data, connect_id: id, channel: "tg_5", thread_ts: "tg_5", status: "Working", react: false, ts: "", text: "", card: "", ended: "", by: "", workspace: "", home_ws: "", end_by_ts: "", plane: None }.run(w, st)
       "unit"
     }
     // (no words of "typing": the first request a stop ends is the 👀's)
     "TelegramShowJob react" => {
       let kick = host_connects::telegram_react_want(id, "tg_5", "tg_5", ts, "Working")
-      TelegramShowJob::{ data: data, connect_id: id, channel: "tg_5", thread_ts: "tg_5", status: "", react: kick, ts: "", text: "", card: "", ended: "", by: "" }.run(w, st)
+      TelegramShowJob::{ data: data, connect_id: id, channel: "tg_5", thread_ts: "tg_5", status: "", react: kick, ts: "", text: "", card: "", ended: "", by: "", workspace: "", home_ws: "", end_by_ts: "", plane: None }.run(w, st)
       "unit"
     }
     "TelegramShowJob card end" => {
-      TelegramShowJob::{ data: data, connect_id: id, channel: "tg_5", thread_ts: "tg_5", status: "", react: false, ts: ts, text: "merge?", card: base_codec::json_stringify(card), ended: "replaced", by: "" }.run(w, st)
+      TelegramShowJob::{ data: data, connect_id: id, channel: "tg_5", thread_ts: "tg_5", status: "", react: false, ts: ts, text: "merge?", card: base_codec::json_stringify(card), ended: "replaced", by: "", workspace: "", home_ws: "", end_by_ts: "", plane: None }.run(w, st)
       "unit"
     }
     _ => "no such call: " + which

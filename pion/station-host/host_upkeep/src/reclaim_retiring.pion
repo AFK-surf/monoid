@@ -25,6 +25,7 @@ fn set_aside(root : String, path : String, now : Int64) -> Option[String] {
 /// Removes leftover entries under `<data>/.retiring/*` from prior cascade deletes and `remove_set_aside` (called on startup / upkeep).
 /// Once `stop` is cancelled it begins no other entry and lets go of the one it is at: what is left is the next round's.
 pub fn clean_retiring_dir(data : String, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Int {
+  let _ = recover_dropping_repos(data)
   let retiring = data + "/.retiring"
   let real_data = station_sys::realpath(data).unwrap_or(data)
   let names = match station_sys::read_dir(retiring) {

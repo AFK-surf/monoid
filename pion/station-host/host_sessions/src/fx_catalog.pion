@@ -132,7 +132,7 @@ fn vibe_catalog(w : World, stop : host_runtime::CancelToken, data : String, prof
   let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment(), agent_env: agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())) }
   let spec = match station_drivers::build_vibe_launch(opts) { Ok(s) => s; Err(e) => return Err(e) }
   let env : Map[String, String] = Map::new()
-  for kv in vibe_env_abs(spec.env.to_array()) { env.set(kv.0, kv.1) }
+  for kv in vibe_env_abs(catalog_launch_env(spec, opts)) { env.set(kv.0, kv.1) }
   let argv = [spec.program]
   for a in spec.args { argv.push(a) }
   apply_pool_egress_to_env_map(w, data, p.id, field(prop(profile, "share"), "id"), env, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))?
@@ -211,7 +211,7 @@ fn fx_catalog(w : World, stop : host_runtime::CancelToken, data : String, profil
   let opts = station_drivers::OpenOptions::{ ..base, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment(), agent_env: agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())) }
   let spec = match station_drivers::build_fx_launch(opts) { Ok(s) => s; Err(e) => return Err(e) }
   let env : Map[String, String] = Map::new()
-  for kv in fx_env_abs(spec.env.to_array()) { env.set(kv.0, kv.1) }
+  for kv in fx_env_abs(catalog_launch_env(spec, opts)) { env.set(kv.0, kv.1) }
   let argv = [spec.program]
   for a in spec.args { argv.push(a) }
   apply_pool_egress_to_env_map(w, data, p.id, field(prop(profile, "share"), "id"), env, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))?

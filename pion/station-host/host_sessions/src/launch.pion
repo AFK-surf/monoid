@@ -371,10 +371,8 @@ fn spec_env_path(env : ImmArray[(String, String)], base_path : String, os : Stri
   found
 }
 
-/// Checks `spec.program` against `spec.env`'s `PATH` (or `base_path`) plus any installed station-owned Node bins
-/// (`<data>/node/node-v*`) behind system PATH, and appends those bins to `spec.env`'s `PATH` so the spawned runtime
-/// process finds both its command and its Node (`station/src/updates/updates.ts` `putOwnNodes` / `putOwnNodesSoon`).
-/// `desktop`: where a `claude` or `codex` on none of them is looked for last (desktop_launch.pion).
+/// Give the child the same PATH that found its CLI. Station-owned Node bins follow the
+/// existing PATH. On Windows the saved PATH follows those. Desktop apps come last.
 fn apply_own_node_path_to_launch(
   spec : station_drivers::DriverLaunchSpec,
   runtime : String,
@@ -385,16 +383,20 @@ fn apply_own_node_path_to_launch(
   words : host_upkeep::Words,
   failure~ : Array[TurnFailKind] = [],
   desktop~ : Option[(String) -> Option[String]] = None,
+  inherited~ : Bool = true,
+  saved~ : () -> Option[Array[String]] = saved_windows_dirs,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   let path_for_check = spec_env_path(spec.env, base_path, os)
-  let effective_path = host_upkeep::path_with_own_nodes_for(path_for_check, data, os, arch)
-  let spec = match desktop { Some(resolve) => desktop_launch(spec, effective_path, os, resolve); None => spec }
-  if !host_upkeep::program_on_path_for_os(effective_path, spec.program, os) {
+  let own = host_upkeep::path_with_own_nodes_for(path_for_check, data, os, arch)
+  let command = if spec.pty_mode { claude_tui_command(spec) } else { spec.program }
+  let found = launch_command_path(own, command, os, inherited && path_for_check == base_path, saved~)
+  let effective_path = found.unwrap_or(own)
+  let spec = match desktop { Some(resolve) if found.is_none() => desktop_launch(spec, own, os, resolve); _ => spec }
+  if (spec.pty_mode || found.is_none()) && !host_upkeep::program_on_path_for_os(effective_path, spec.program, os) {
     return Err(missing_runtime_error(data, words, runtime, spec.program, failure~))
   }
-  // (the launch with its own Node's directories put behind PATH: a new one, its environment immutable)
-  let env = spec.env.to_array()
-  host_upkeep::apply_own_nodes_to_env(env, base_path, data, os, arch)
+  if effective_path == path_for_check { return Ok(spec) }
+  let env = station_drivers::env_set(spec.env.to_array(), "PATH", effective_path, case_insensitive=os == "win32")
   Ok(station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() })
 }
 
@@ -659,7 +661,8 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
   let spec2 = if !in_process_runner && runtime != "acp" && runtime != "mar" {
-    apply_own_node_path_to_launch(spec1, runtime, base_path, data, os, arch, words, failure~, desktop=Some(fn(cli : String) -> Option[String] { host_upkeep::resolve_desktop_cli(w, cli) }))?
+    let inherited = inherits_windows_path(os, agent_env, profile.env)
+    apply_own_node_path_to_launch(spec1, runtime, base_path, data, os, arch, words, failure~, inherited~, desktop=Some(fn(cli : String) -> Option[String] { host_upkeep::resolve_desktop_cli(w, cli) }))?
   } else { spec1 }
   let spec3 = if !in_process_runner {
     apply_vibe_bridge_to_launch(spec2, assets, base_path, os)

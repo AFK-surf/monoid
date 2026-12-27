@@ -1,0 +1,1088 @@
+// Real-SQLite regression tests covering opaque writer/reader handles, snapshot provenance,
+// prefix integrity, racy-window checks, non-NotFound open error propagation, EOF newline semantics,
+// strict DDL ownership & zero-side-effect foreign DB rejection, atomic init, live external-tamper
+// detection, `PRAGMA integrity_check` partial-index checks, Codex multi-subcall ReadState block
+// splits, truncated Zstd archives, zero-hit archive skipping, duplicate paths, empty truncation,
+// abandoned staged-row pruning, and 4-32 MiB / >32 MiB single-line handling for `history_sidecar`.
+
+import "builders_search"
+import "fs"
+import "host_shim"
+import "ioerr"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+fn hssc_assert_journal_not_wal(db_path : String, label : String) -> Unit {
+  let chk = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "chk journal " + label)
+  let mut jm = ""
+  hssc_ok_db(chk.each_row_args("PRAGMA journal_mode", [], fn(c : sql_db::RowCursor) -> Unit {
+    jm = c.str(0)
+  }), "read journal_mode " + label)
+  let _ = chk.close()
+  hssc_assert(jm != "wal", label + ": journal_mode must not become wal got=" + jm)
+}
+
+fn hssc_assert_foreign_db_untouched(db_path : String, main_db : String, label : String) -> Unit {
+  let seal_p = builders_search::sidecar_seal_path_for_db(db_path)
+  hssc_write_text(seal_p, "sentinel-seal-" + label + "\n")
+  match builders_search::HistorySidecarWriter::open(db_path, main_db) {
+    Err("foreign_database") => ()
+    Err(e) => panic(label + ": expected foreign_database got " + e)
+    Ok(_) => panic(label + ": foreign DB must be rejected")
+  }
+  hssc_assert(sql_db::file_id_of(db_path + "-wal").is_none(), label + ": must not create -wal")
+  hssc_assert_journal_not_wal(db_path, label)
+  hssc_assert(sql_db::read_small_file(seal_p, 128) == Some("sentinel-seal-" + label + "\n"), label + ": .seal untouched")
+  // Must NOT be marked suspect; reopening as reader still reports `foreign_database`, not `sidecar_corrupt`.
+  match builders_search::HistorySidecarReader::open(db_path, verify=true) {
+    Err("foreign_database") => ()
+    Err(e) => panic(label + ": reader expected foreign_database (not suspect) got " + e)
+    Ok(_) => panic(label + ": reader must reject foreign DB")
+  }
+}
+
+test "history_sidecar_p0: codex multi-subcall exec 31+3 split preserves ReadState and exact index 37" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("codex-split")
+  let db_path = dir + "/history-v1-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let fp = dir + "/codex.jsonl"
+
+  let sb = StringBuilder::new()
+  // Line 0: `exec A` emits 3 entries (indices 0..2) and sets `ReadState["c_a"] = 2`.
+  sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-12-01T00:00:01Z\",\"payload\":{\"type\":\"custom_tool_call\",\"call_id\":\"c_a\",\"name\":\"exec\",\"input\":\"tools.a1({})\\ntools.a2({})\"}}\n")
+  // Lines 1..28: 28 assistant lines emit indices 3..30 (31 searchable entries total in block 0).
+  for i in 0..<28 {
+    sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-12-01T00:00:02Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"filler_" + i.to_string() + "\"}]}}\n")
+  }
+  // Line 29: `exec B` emits 3 entries (`31 + 3 > 32` splits block 0 at 31 entries; block 1 must keep `ReadState["c_a"] = 2`).
+  sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-12-01T00:00:03Z\",\"payload\":{\"type\":\"custom_tool_call\",\"call_id\":\"c_b\",\"name\":\"exec\",\"input\":\"tools.b1({})\\ntools.b2({})\"}}\n")
+  // Line 30: `A`'s output reads `ReadState["c_a"] == 2`, emitting 1 `tool_result` + 2 `in_script` entries (indices 34..36).
+  sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-12-01T00:00:04Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"c_a\",\"output\":\"split_out_a\"}}\n")
+  // Line 31: `needle` lands at exact index 37.
+  sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-12-01T00:00:05Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"after_split_needle\"}]}}\n")
+  hssc_write_text(fp, sb.to_string())
+  let fp_w = hssc_file_stable_wall(w, fp)
+
+  let _ = hssc_ok_str(writer.index_file(fp, "codex", now_ms=100L, world=Some(w), wall_ms=fp_w), "index codex split")
+
+  let raw = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "raw codex blocks")
+  let mut blk0_cnt = -1L
+  let mut blk1_start = -1L
+  hssc_ok_db(raw.each_row_args("SELECT bid, start_entry, entry_count FROM blocks ORDER BY bid ASC", [], fn(c : sql_db::RowCursor) -> Unit {
+    let bid = c.raw_i64(0)
+    if bid == 1L { blk0_cnt = c.raw_i64(2) }
+    if bid == 2L { blk1_start = c.raw_i64(1) }
+  }), "inspect blocks")
+  let _ = raw.close()
+  hssc_assert(blk0_cnt == 31L, "blk0.entry_count == 31 got=" + blk0_cnt.to_string())
+  hssc_assert(blk1_start == 31L, "blk1.start_entry == 31 got=" + blk1_start.to_string())
+
+  let exp = hssc_brute_collect(w, [(fp, "codex")], ["after_split_needle"], 5)
+  hssc_assert(exp.length() == 1 && exp[0].index == 37, "oracle index == 37 got=" + exp[0].index.to_string())
+  match writer.collect_file(w, fp, "codex", ["after_split_needle"], 5, wall_ms=fp_w) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => {
+      hssc_assert_steps_eq(got, exp, "codex_split")
+      hssc_assert(got[0].index == 37, "collected index == 37 (not 35)")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("codex split fallback: " + r)
+  }
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_p0: precomputed_lookup provenance catches background advance & mismatches" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("prov")
+  let db_path = dir + "/history-v1-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let f0 = dir + "/s0.jsonl"
+  let f1 = dir + "/s1.jsonl"
+  hssc_write_text(f0, hssc_claude_asst("\"hello prov_target\"", "2026-12-01T00:00:01Z"))
+  hssc_write_text(f1, hssc_claude_asst("\"zero match sibling\"", "2026-12-01T00:00:02Z"))
+  let w0 = hssc_file_stable_wall(w, f0)
+  let w1 = hssc_file_stable_wall(w, f1)
+  let sw = if w0 > w1 { w0 } else { w1 }
+  let _ = hssc_ok_str(writer.index_file(f0, "claude", world=Some(w), wall_ms=sw), "idx f0")
+  let _ = hssc_ok_str(writer.index_file(f1, "claude", world=Some(w), wall_ms=sw), "idx f1")
+
+  let hits = match hssc_ok_str(writer.query(["prov_target"]), "prequery") {
+    builders_search::HistorySidecarLookup::Hits(h) => h
+    _ => panic("expected Hits")
+  }
+  // Same words, same handle, no advance -> succeeds
+  match writer.collect_session(
+    w, [(f0, "claude"), (f1, "claude")], ["prov_target"], 5,
+    precomputed_lookup=Some(hits), wall_ms=sw,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => hssc_assert(got.length() == 1, "valid precomputed hit")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("valid precomputed fallback: " + r)
+  }
+  // Mismatched words -> lookup_words_mismatch
+  match writer.collect_session(
+    w, [(f0, "claude")], ["other_word"], 5,
+    precomputed_lookup=Some(hits), wall_ms=sw,
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback("lookup_words_mismatch") => ()
+    _ => panic("expected lookup_words_mismatch")
+  }
+  // Mismatched DB connection -> lookup_db_mismatch
+  let db_w = hssc_file_stable_wall(w, db_path)
+  let reader = hssc_ok_str(builders_search::HistorySidecarReader::open(db_path, verify=true, wall_ms=db_w), "open reader")
+  match reader.collect_session(
+    w, [(f0, "claude")], ["prov_target"], 5,
+    precomputed_lookup=Some(hits), wall_ms=sw,
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback("lookup_db_mismatch") => ()
+    _ => panic("expected lookup_db_mismatch")
+  }
+  reader.close()
+  // Background delta commit on the zero-hit sibling file invalidates the stale precomputed lookup!
+  hssc_sh(["-c", "printf '%s' \"$1\" >> \"$2\"", "_", hssc_claude_asst("\"new prov_target in sibling\"", "2026-12-01T00:00:03Z"), f1], "append f1")
+  let sw2 = hssc_file_stable_wall(w, f1)
+  let _ = hssc_ok_str(writer.index_file(f1, "claude", world=Some(w), wall_ms=sw2), "delta f1")
+  match writer.collect_session(
+    w, [(f0, "claude"), (f1, "claude")], ["prov_target"], 5,
+    precomputed_lookup=Some(hits), wall_ms=sw2,
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback("sidecar_advanced") => ()
+    _ => panic("expected Fallback(sidecar_advanced) after sibling delta")
+  }
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_p0: 10 KiB middle rewrite strict prefix_crc vs trust_append_only & 2s racy window" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("prefix-racy")
+  let db_path = dir + "/history-v1-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let fp = dir + "/mid10k.jsonl"
+  let pad = hssc_repeat_str("p", 5000)
+  let content = hssc_claude_asst("\"head " + pad + "\"", "2026-12-01T00:00:01Z") +
+  hssc_claude_asst("\"mid_slot_AAA " + pad + "\"", "2026-12-01T00:00:02Z") +
+  hssc_claude_asst("\"tail " + pad + "\"", "2026-12-01T00:00:03Z")
+  hssc_write_text(fp, content)
+
+  let f0 = match fs::open_read(w, fp) { Ok(f) => f; Err(_) => panic("open stat") }
+  let m0 = match fs::file_metadata(w, f0) { Ok(m) => m; Err(_) => panic("stat") }
+  let _ = fs::close(w, f0)
+
+  let _ = hssc_ok_str(writer.index_file(fp, "claude", world=Some(w), wall_ms=m0.mtime_ms + 5000L), "index mid10k")
+  // 2s racy window: wall_ms = mtime_ms + 500L -> Stale; wall_ms = mtime_ms + 5000L -> Exact
+  match writer.collect_file(w, fp, "claude", ["mid_slot_aaa"], 5, wall_ms=m0.mtime_ms + 500L) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_stale") => ()
+    _ => panic("racy window must refuse Exact")
+  }
+  match writer.collect_file(w, fp, "claude", ["mid_slot_aaa"], 5, wall_ms=m0.mtime_ms + 5000L) {
+    builders_search::HistorySidecarCollectResult::Collected(got, st) => {
+      hssc_assert(got.length() == 1 && st.files_exact == 1, "stable wall_ms allows Exact")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("stable Exact fallback: " + r)
+  }
+
+  // Equal-length middle rewrite (`mid_slot_AAA` -> `mid_slot_BBB`) + trailing append
+  hssc_sh(["-c", "python3 -c 'import sys; p=sys.argv[1]; f=open(p,\"r+b\"); d=f.read(); i=d.index(b\"mid_slot_AAA\"); f.seek(i); f.write(b\"mid_slot_BBB\"); f.close()' \"$1\"", "_", fp], "middle rewrite")
+  hssc_sh(["-c", "printf '%s' \"$1\" >> \"$2\"", "_", hssc_claude_asst("\"trailing_unrelated\"", "2026-12-01T00:00:04Z"), fp], "append unrelated")
+  let sw = hssc_file_stable_wall(w, fp)
+  // `trust_append_only=true` skips middle verification (head/tail anchors still match)
+  match writer.collect_file(w, fp, "claude", ["trailing_unrelated"], 5, trust_append_only=true, wall_ms=sw) {
+    builders_search::HistorySidecarCollectResult::Collected(got, st) => hssc_assert(got.length() == 1 && st.files_appended == 1, "trust_append_only uses fast anchor path")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("trust_append_only fallback: " + r)
+  }
+  // Default strict mode (`trust_append_only=false`) checks full prefix_crc and rejects middle rewrite!
+  match writer.collect_file(w, fp, "claude", ["mid_slot_bbb"], 5, trust_append_only=false, wall_ms=sw) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_stale") => ()
+    _ => panic("strict mode must detect middle rewrite via prefix_crc")
+  }
+  match hssc_ok_str(writer.index_file(fp, "claude", world=Some(w), trust_append_only=false, wall_ms=sw), "strict rebuild") {
+    builders_search::HistoryIndexFileOutcome::Rebuilt(_, _, _) => ()
+    _ => panic("strict index_file must rebuild after middle rewrite")
+  }
+  match writer.collect_file(w, fp, "claude", ["mid_slot_bbb"], 5, wall_ms=sw) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => hssc_assert(got.length() == 1, "recalled mid_slot_BBB after strict rebuild")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("post-rebuild BBB fallback: " + r)
+  }
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_p0: non-NotFound open error (EMFILE), unterminated EOF tail, and zero-hit zst" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("open-eof-zst")
+  let db_path = dir + "/history-v1-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+
+  // Unterminated legal JSON tail (no `\n`) must NOT displace real hit when room=1.
+  let fp = dir + "/eof.jsonl"
+  hssc_write_text(fp, hssc_claude_asst("\"needle old_hit\"", "2026-12-01T00:00:01Z"))
+  let sw0 = hssc_file_stable_wall(w, fp)
+  let _ = hssc_ok_str(writer.index_file(fp, "claude", world=Some(w), wall_ms=sw0), "idx eof")
+  let no_lf = "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T00:00:02Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"needle new_hit\"}]}}"
+  hssc_sh(["-c", "printf '%s' \"$1\" >> \"$2\"", "_", no_lf, fp], "append legal JSON without LF")
+  let sw1 = hssc_file_stable_wall(w, fp)
+  match writer.collect_file(w, fp, "claude", ["needle"], 1, wall_ms=sw1) {
+    builders_search::HistorySidecarCollectResult::Collected(got, st) => {
+      hssc_assert(got.length() == 1 && got[0].index == 0 && st.files_appended == 1, "unterminated JSON tail ignored, room=1 keeps old_hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("eof no-LF fallback: " + r)
+  }
+  hssc_sh(["-c", "printf '\\n' >> \"$1\"", "_", fp], "add LF")
+  let sw2 = hssc_file_stable_wall(w, fp)
+  match writer.collect_file(w, fp, "claude", ["needle"], 1, wall_ms=sw2) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => {
+      hssc_assert(got.length() == 1 && got[0].index == 1, "after LF, room=1 returns new_hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("eof LF fallback: " + r)
+  }
+
+  // Non-NotFound open error (EMFILE) must Fallback, never silently skip!
+  let open_calls = [0]
+  let fail_open = fn(ww : World, p : String) -> Result[fs::File, ioerr::IoError] {
+    open_calls[0] = open_calls[0] + 1
+    if open_calls[0] == 1 {
+      Err(ioerr::new(ioerr::ErrorKind::Other, "Too many open files"))
+    } else {
+      fs::open_read(ww, p)
+    }
+  }
+  match writer.collect_file(w, fp, "claude", ["needle"], 1, wall_ms=sw2, open_file=Some(fail_open)) {
+    builders_search::HistorySidecarCollectResult::Fallback(r) => {
+      hssc_assert(r.starts_with("open_error:"), "expected open_error fallback got " + r)
+    }
+    _ => panic("EMFILE must Fallback, not return empty Collected")
+  }
+
+  // Zero-hit `.zst` archive works with `zstd_unpack=None` and `source_bytes_read == 0`.
+  let zfp = dir + "/quiet.jsonl"
+  hssc_write_bytes(zfp + ".zst", hssc_make_seekable_zst([hssc_claude_asst("\"nothing_matching_here\"", "2026-12-01T00:00:01Z")]))
+  let zw = hssc_file_stable_wall(w, zfp + ".zst")
+  let _ = hssc_ok_str(writer.index_file(zfp, "claude", zstd_unpack=Some(hssc_zstd_unpack), world=Some(w), wall_ms=zw), "idx zst")
+  match writer.collect_file(w, zfp, "claude", ["unmatched_xyz_999"], 5, zstd_unpack=None, wall_ms=zw) {
+    builders_search::HistorySidecarCollectResult::Collected(got, st) => {
+      hssc_assert(got.length() == 0 && st.source_bytes_read == 0L && st.zst_frames_decoded == 0, "zero-hit zst skips reopen and zstd_unpack")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("zero-hit zst fallback: " + r)
+  }
+
+  // Truncated Zstd frame / bad seek table rejected cleanly
+  let bad_z = dir + "/bad.jsonl"
+  let good_bytes = hssc_make_seekable_zst([hssc_claude_asst("\"bad_z_tok\"", "2026-12-01T00:00:01Z")])
+  let trunc_bytes = Bytes::new(good_bytes.length())
+  good_bytes.blit_to(trunc_bytes, 0, 0, good_bytes.length())
+  trunc_bytes[0] = 0x00 as Byte
+  hssc_write_bytes(bad_z + ".zst", trunc_bytes)
+  let bzw = hssc_file_stable_wall(w, bad_z + ".zst")
+  hssc_assert(writer.index_file(bad_z, "claude", zstd_unpack=Some(hssc_zstd_unpack), world=Some(w), wall_ms=bzw).is_err(), "corrupt zst frame rejected")
+  let bad_tbl = dir + "/badtbl.jsonl"
+  hssc_write_text(bad_tbl + ".zst", "not a seekable zst file at all")
+  let btw = hssc_file_stable_wall(w, bad_tbl + ".zst")
+  hssc_assert(writer.index_file(bad_tbl, "claude", zstd_unpack=Some(hssc_zstd_unpack), world=Some(w), wall_ms=btw).is_err(), "bad zst seek table rejected")
+
+  // `hssc_zstd_unpack` returns Err when given a truncated frame directly
+  let full_fr = hssc_ok_str(ca_zstd_all("{\"type\":\"assistant\",\"message\":{\"content\":\"truncate me 1234567890\"}}\n".to_bytes()), "zstd")
+  let short_fr = Bytes::new(if full_fr.length() > 4 { full_fr.length() - 3 } else { 1 })
+  full_fr.blit_to(short_fr, 0, 0, short_fr.length())
+  match hssc_zstd_unpack(short_fr, 4096L) {
+    Err(_) => ()
+    Ok(_) => panic("truncated frame must fail unpack")
+  }
+
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_p0: writer isolation, strict DDL foreign DB rejection, concurrent init & 4-32 MiB lines" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("isolation")
+  let main_db = dir + "/stillfail.db"
+  let hl_db = dir + "/hardlink.db"
+  let fp = dir + "/sample.jsonl"
+  hssc_write_text(fp, hssc_claude_asst("\"iso_tok\"", "2026-12-01T00:00:01Z"))
+  let fp_w = hssc_file_stable_wall(w, fp)
+  let mdb = hssc_ok_db(sql_db::Db::create_isolated(main_db, 1000), "create main")
+  let _ = hssc_ok_db(mdb.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY)"), "create threads")
+  let _ = mdb.close()
+  hssc_sh(["-c", "ln \"$1\" \"$2\"", "_", main_db, hl_db], "hardlink main db")
+
+  match builders_search::HistorySidecarWriter::open(dir + "/x.db", "") {
+    Err("main_db_path_required") => ()
+    _ => panic("must reject empty main_db_path")
+  }
+  match builders_search::HistorySidecarWriter::open(dir + "/memmain.db", ":memory:") {
+    Err("main_db_path_required") => ()
+    _ => panic("must reject :memory: main_db_path for real sidecar file")
+  }
+  match builders_search::HistorySidecarWriter::open(main_db, main_db) {
+    Err("sidecar_same_as_main") => ()
+    _ => panic("must reject same path as main")
+  }
+  match builders_search::HistorySidecarWriter::open(hl_db, main_db) {
+    Err("sidecar_same_as_main") => ()
+    _ => panic("must reject hardlink to main")
+  }
+
+  // Foreign DBs (notes-only, colliding `meta(id)`, colliding `blocks(id)`) rejected with ZERO WAL/seal/suspect side effects.
+  let foreign_notes = dir + "/foreign-notes.db"
+  let f1 = hssc_ok_db(sql_db::Db::create_isolated(foreign_notes, 1000), "create foreign notes")
+  let _ = hssc_ok_db(f1.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"), "add notes")
+  let _ = f1.close()
+  hssc_assert_foreign_db_untouched(foreign_notes, main_db, "notes")
+
+  let foreign_meta = dir + "/foreign-meta.db"
+  let f2 = hssc_ok_db(sql_db::Db::create_isolated(foreign_meta, 1000), "create foreign meta")
+  let _ = hssc_ok_db(f2.exec("CREATE TABLE meta (id INTEGER)"), "add fake meta")
+  let _ = f2.close()
+  hssc_assert_foreign_db_untouched(foreign_meta, main_db, "fake_meta")
+
+  let foreign_blocks = dir + "/foreign-blocks.db"
+  let f3 = hssc_ok_db(sql_db::Db::create_isolated(foreign_blocks, 1000), "create foreign blocks")
+  let _ = hssc_ok_db(f3.exec("CREATE TABLE blocks (id INTEGER)"), "add fake blocks")
+  let _ = f3.close()
+  hssc_assert_foreign_db_untouched(foreign_blocks, main_db, "fake_blocks")
+
+  // Partial DB with exact engine `blocks` DDL but missing `meta` rejected as `sidecar_corrupt`.
+  let part_path = dir + "/partial.db"
+  let ptmp = hssc_ok_db(sql_db::Db::create_isolated(part_path, 1000), "create partial")
+  let _ = hssc_ok_db(ptmp.exec("CREATE TABLE blocks (bid INTEGER PRIMARY KEY, fid INTEGER NOT NULL, byte_off INTEGER NOT NULL, byte_len INTEGER NOT NULL, start_entry INTEGER NOT NULL, entry_count INTEGER NOT NULL, read_state TEXT NOT NULL, unindexed INTEGER NOT NULL DEFAULT 0)"), "add exact blocks only")
+  let _ = ptmp.close()
+  match builders_search::HistorySidecarReader::open(part_path, verify=true) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("reader must reject partial DB")
+  }
+  match builders_search::HistorySidecarWriter::open(part_path, main_db) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("writer must reject partial DB")
+  }
+
+  // Two writers opened on fresh DB: w1 commits first; w2 initializes afterward without resetting meta.
+  let race_path = dir + "/race.db"
+  let w1 = hssc_ok_str(builders_search::HistorySidecarWriter::open(race_path, main_db), "open w1")
+  let w2 = hssc_ok_str(builders_search::HistorySidecarWriter::open(race_path, main_db), "open w2")
+  let _ = hssc_ok_str(w1.index_file(fp, "claude", world=Some(w), wall_ms=fp_w), "w1 index")
+  let fp2 = dir + "/sample2.jsonl"
+  hssc_write_text(fp2, hssc_claude_asst("\"race_tok_2\"", "2026-12-01T00:00:02Z"))
+  let fp2_w = hssc_file_stable_wall(w, fp2)
+  let _ = hssc_ok_str(w2.index_file(fp2, "claude", world=Some(w), wall_ms=fp2_w), "w2 index")
+  let rsnap = hssc_ok_str(w1.meta_snapshot(), "race meta")
+  hssc_assert(rsnap.files_count == 2L, "w2 did not reset w1 meta; files_count=2 got=" + rsnap.files_count.to_string())
+  hssc_assert(hssc_ok_str(w2.verify_integrity(), "race integrity"), "integrity ok after two writers")
+
+  // 4-32 MiB single line indexed as `unindexed=1` and recalled cleanly; >32 MiB returns `line_exceeds_parse_limit`.
+  let big45 = dir + "/big45.jsonl"
+  let pad45 = hssc_repeat_str("b", 4500000)
+  hssc_write_text(big45, "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T00:00:05Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"mega45_needle " + pad45 + "\"}]}}\n")
+  let b45_w = hssc_file_stable_wall(w, big45)
+  let _ = hssc_ok_str(w1.index_file(big45, "claude", world=Some(w), wall_ms=b45_w), "index 4.5 MiB line")
+  match w1.collect_file(w, big45, "claude", ["mega45_needle"], 5, wall_ms=b45_w) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => hssc_assert(got.length() == 1, "4.5 MiB single line recalled")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("4.5 MiB fallback: " + r)
+  }
+  let over32 = dir + "/over32.jsonl"
+  let pad33 = hssc_repeat_str("c", 33600000)
+  hssc_write_text(over32, "{\"type\":\"assistant\",\"message\":{\"content\":\"" + pad33 + "\"}}\n")
+  let o32_w = hssc_file_stable_wall(w, over32)
+  match w1.index_file(over32, "claude", world=Some(w), wall_ms=o32_w) {
+    Err("line_exceeds_parse_limit") => ()
+    _ => panic(">32 MiB line must return line_exceeds_parse_limit")
+  }
+  w1.close()
+  w2.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_p0: unarchive race, racy skip, status overflow, trust downgrade, live tamper & seal" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("v4-guards")
+  let db_path = dir + "/history-v1-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+
+  // 1. Refuse to publish `< 2s` racy snapshot (`SkippedRacy`), then publish once stable.
+  let rfp = dir + "/racy.jsonl"
+  hssc_write_text(rfp, hssc_claude_asst("\"racy_tok\"", "2026-12-01T00:00:01Z"))
+  let rf0 = match fs::open_read(w, rfp) { Ok(f) => f; Err(_) => panic("open racy") }
+  let rm0 = match fs::file_metadata(w, rf0) { Ok(m) => m; Err(_) => panic("stat racy") }
+  let _ = fs::close(w, rf0)
+  match hssc_ok_str(writer.index_file(rfp, "claude", world=Some(w), wall_ms=rm0.mtime_ms + 500L), "racy index") {
+    builders_search::HistoryIndexFileOutcome::SkippedRacy => ()
+    _ => panic("must return SkippedRacy inside 2s window")
+  }
+  let rsnap0 = hssc_ok_str(writer.meta_snapshot(), "racy meta")
+  hssc_assert(rsnap0.files_count == 0L, "SkippedRacy must not insert files row")
+  let rfp_w = rm0.mtime_ms + 5000L
+  match hssc_ok_str(writer.index_file(rfp, "claude", world=Some(w), wall_ms=rfp_w), "stable index") {
+    builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _) => ()
+    _ => panic("expected IndexedFull once stable")
+  }
+
+  // 2. Unarchive double-NotFound interleave + indexed double-NotFound -> Fallback("file_missing_indexed").
+  let u0 = dir + "/u0.jsonl"
+  let u1 = dir + "/u1.jsonl"
+  hssc_write_text(u0, hssc_claude_asst("\"prefix_entry\"", "2026-12-01T00:00:01Z"))
+  let u1_text = hssc_claude_asst("\"unarchived_needle\"", "2026-12-01T00:00:02Z")
+  hssc_write_bytes(u1 + ".zst", hssc_make_seekable_zst([u1_text]))
+  let u0_w = hssc_file_stable_wall(w, u0)
+  let u1z_w = hssc_file_stable_wall(w, u1 + ".zst")
+  let uw = if u0_w > u1z_w { u0_w } else { u1z_w }
+  let _ = hssc_ok_str(writer.index_file(u0, "claude", world=Some(w), wall_ms=uw), "idx u0")
+  let _ = hssc_ok_str(writer.index_file(u1, "claude", zstd_unpack=Some(hssc_zstd_unpack), world=Some(w), wall_ms=uw), "idx u1")
+  let stage = [0]
+  let race_open = fn(ww : World, p : String) -> Result[fs::File, ioerr::IoError] {
+    if p == u1 && stage[0] == 0 {
+      stage[0] = 1
+      return Err(ioerr::new(ioerr::ErrorKind::NotFound, "not found before unarchive"))
+    }
+    if p == u1 + ".zst" && stage[0] == 1 {
+      stage[0] = 2
+      hssc_write_text(u1, u1_text)
+      let _ = sql_db::unlink_file(u1 + ".zst")
+      return Err(ioerr::new(ioerr::ErrorKind::NotFound, "zst unlinked during unarchive"))
+    }
+    fs::open_read(ww, p)
+  }
+  match writer.collect_session(
+    w, [(u0, "claude"), (u1, "claude")], ["unarchived_needle"], 5,
+    zstd_unpack=Some(hssc_zstd_unpack), wall_ms=uw, open_file=Some(race_open),
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_not_indexed") => ()
+    builders_search::HistorySidecarCollectResult::Fallback("file_stale") => ()
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => panic("unarchive race must not return silent Collected got=" + got.length().to_string())
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("unexpected unarchive fallback: " + r)
+  }
+  hssc_assert(stage[0] == 2, "race_open exercised both NotFound steps before retrying plain path")
+  let u1_w = hssc_file_stable_wall(w, u1)
+  let uw2 = if u0_w > u1_w { u0_w } else { u1_w }
+  let _ = hssc_ok_str(writer.index_file(u1, "claude", world=Some(w), wall_ms=uw2), "reindex u1 plain")
+  let p_stage = [0]
+  let plain_retry_open = fn(ww : World, p : String) -> Result[fs::File, ioerr::IoError] {
+    if p == u1 && p_stage[0] == 0 {
+      p_stage[0] = 1
+      return Err(ioerr::new(ioerr::ErrorKind::NotFound, "transient miss 1"))
+    }
+    if p == u1 + ".zst" && p_stage[0] == 1 {
+      p_stage[0] = 2
+      return Err(ioerr::new(ioerr::ErrorKind::NotFound, "no zst"))
+    }
+    fs::open_read(ww, p)
+  }
+  match writer.collect_session(
+    w, [(u0, "claude"), (u1, "claude")], ["unarchived_needle"], 5,
+    wall_ms=uw2, open_file=Some(plain_retry_open),
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => {
+      hssc_assert(got.length() == 1 && got[0].index == 1 && p_stage[0] == 2, "retried plain open kept exact base_idx=1")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("plain retry fallback: " + r)
+  }
+  let miss_open = fn(ww : World, p : String) -> Result[fs::File, ioerr::IoError] {
+    if p == u1 || p == u1 + ".zst" {
+      Err(ioerr::new(ioerr::ErrorKind::NotFound, "missing"))
+    } else {
+      fs::open_read(ww, p)
+    }
+  }
+  match writer.collect_session(
+    w, [(u0, "claude"), (u1, "claude")], ["unarchived_needle"], 5,
+    wall_ms=uw2, open_file=Some(miss_open),
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_missing_indexed") => ()
+    _ => panic("expected Fallback(file_missing_indexed) for double-NotFound on indexed file")
+  }
+
+  // 3. Static unterminated tail (`observed_size`) returns UpToDate without rebuilding, and real clock works.
+  let sfp = dir + "/static_nolf.jsonl"
+  hssc_write_text(sfp, hssc_claude_asst("\"static_tok\"", "2026-12-01T00:00:01Z") + "{\"type\":\"assistant\",\"partial")
+  let sfp_w = hssc_file_stable_wall(w, sfp)
+  let sf_fid = match hssc_ok_str(writer.index_file(sfp, "claude", world=Some(w), wall_ms=sfp_w), "idx static nolf") {
+    builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _) => fid
+    _ => panic("expected IndexedFull")
+  }
+  match hssc_ok_str(writer.index_file(sfp, "claude", world=Some(w), wall_ms=sfp_w), "reidx static nolf") {
+    builders_search::HistoryIndexFileOutcome::UpToDate => ()
+    _ => panic("static unterminated tail must return UpToDate instead of rebuilding")
+  }
+  match writer.collect_file(
+    w, sfp, "claude", ["static_tok"], 5,
+    wall_ms=sfp_w, now_ms=Some(fn() -> Int64 { 20000L }), deadline_ms=35000L,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(got, st) => {
+      hssc_assert(got.length() == 1 && st.files_exact == 1 && sf_fid > 0L, "real clock 20000->35000 succeeds")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("real clock fallback: " + r)
+  }
+  match writer.collect_file(
+    w, sfp, "claude", ["static_tok"], 5,
+    wall_ms=sfp_w, now_ms=Some(fn() -> Int64 { 20000L }), deadline_ms=19999L,
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback("deadline_exceeded") => ()
+    _ => panic("expected deadline_exceeded when deadline < now_ms")
+  }
+
+  // 4. `trust_append_only=true` middle rewrite delta sets `trust_level=1`; switching back to strict catches it.
+  let tfp = dir + "/trust.jsonl"
+  let pad = hssc_repeat_str("t", 5000)
+  hssc_write_text(tfp, hssc_claude_asst("\"head " + pad + "\"", "2026-12-01T00:00:01Z") + hssc_claude_asst("\"mid_slot_AAA " + pad + "\"", "2026-12-01T00:00:02Z") + hssc_claude_asst("\"tail " + pad + "\"", "2026-12-01T00:00:03Z"))
+  let tfp_w0 = hssc_file_stable_wall(w, tfp)
+  let _ = hssc_ok_str(writer.index_file(tfp, "claude", world=Some(w), wall_ms=tfp_w0), "idx trust")
+  hssc_sh(["-c", "python3 -c 'import sys; p=sys.argv[1]; f=open(p,\"r+b\"); d=f.read(); i=d.index(b\"mid_slot_AAA\"); f.seek(i); f.write(b\"mid_slot_BBB\"); f.close()' \"$1\"", "_", tfp], "rewrite mid")
+  hssc_sh(["-c", "printf '%s' \"$1\" >> \"$2\"", "_", hssc_claude_asst("\"unrelated_tail\"", "2026-12-01T00:00:04Z"), tfp], "append tail")
+  let tfp_w1 = hssc_file_stable_wall(w, tfp)
+  match hssc_ok_str(writer.index_file(tfp, "claude", world=Some(w), trust_append_only=true, wall_ms=tfp_w1), "trust delta") {
+    builders_search::HistoryIndexFileOutcome::IndexedDelta(_, _, _) => ()
+    _ => panic("expected IndexedDelta under trust_append_only=true")
+  }
+  match writer.collect_file(w, tfp, "claude", ["mid_slot_bbb"], 5, trust_append_only=false, wall_ms=tfp_w1) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_stale") => ()
+    _ => panic("strict mode must reject trust_level=1 file")
+  }
+  match hssc_ok_str(writer.index_file(tfp, "claude", world=Some(w), trust_append_only=false, wall_ms=tfp_w1), "strict rebuild trust") {
+    builders_search::HistoryIndexFileOutcome::Rebuilt(_, _, _) => ()
+    _ => panic("strict index_file must rebuild trust_level=1 file")
+  }
+  match writer.collect_file(w, tfp, "claude", ["mid_slot_bbb"], 5, trust_append_only=false, wall_ms=tfp_w1) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => hssc_assert(got.length() == 1, "strict rebuild recalled mid_slot_bbb")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("post-trust-rebuild fallback: " + r)
+  }
+
+  // 5. Failed multi-batch staged write (>1024 blocks) does NOT destroy existing `status = 0` row,
+  //    and mismatched `parser_tag` is rejected cleanly.
+  let sbfp = dir + "/stage_fail.jsonl"
+  let sb_big = StringBuilder::new()
+  for blk in 0..<1026 {
+    for row in 0..<32 {
+      sb_big.write_string("{\"t\":\"m\",\"x\":\"" + (if blk == 0 && row == 0 { "live_old_tok" } else { "s" }) + "\"}\n")
+    }
+  }
+  hssc_write_text(sbfp, sb_big.to_string())
+  let sb_w0 = hssc_file_stable_wall(w, sbfp)
+  let ok_parse = fn(_rt : String, rec : js_json::JValue, _st : builders_search::ReadState, out : Array[builders_search::Entry]) -> Result[Unit, String] {
+    let x = match rec.get("x") { Some(js_json::JValue::Str(u)) => js_json::sanitize_str(u); _ => "" }
+    out.push(builders_search::Entry::{ at: None, kind: "assistant", text: x, text_units: None, tool: None, ok: None, call_id: None, subagent: false, said: None, in_script: false })
+    Ok(())
+  }
+  match writer.index_file_with_parser(sbfp, "claude", ok_parse, "wrong_parser_v2", world=Some(w), wall_ms=sb_w0) {
+    Err("parser_tag_changed") => ()
+    Err(e) => panic("expected parser_tag_changed got " + e)
+    Ok(_) => panic("mismatched parser_tag must be rejected")
+  }
+  let _ = hssc_ok_str(writer.index_file_with_parser(sbfp, "claude", ok_parse, "timeline_of_v1", world=Some(w), wall_ms=sb_w0), "seed stage_fail")
+  hssc_sh(["-c", "python3 -c 'import sys; p=sys.argv[1]; f=open(p,\"r+b\"); d=f.read(); i=d.index(b\"live_old_tok\"); f.seek(i); f.write(b\"live_new_tok\"); f.close()' \"$1\"", "_", sbfp], "rewrite block 0 stage_fail")
+  let sb_w1 = hssc_file_stable_wall(w, sbfp)
+  let seen = [0]
+  let fail_late = fn(_rt : String, rec : js_json::JValue, _st : builders_search::ReadState, out : Array[builders_search::Entry]) -> Result[Unit, String] {
+    seen[0] = seen[0] + 1
+    if seen[0] > 32800 { return Err("injected_stage_failure") }
+    let x = match rec.get("x") { Some(js_json::JValue::Str(u)) => js_json::sanitize_str(u); _ => "" }
+    out.push(builders_search::Entry::{ at: None, kind: "assistant", text: x, text_units: None, tool: None, ok: None, call_id: None, subagent: false, said: None, in_script: false })
+    Ok(())
+  }
+  match writer.index_file_with_parser(sbfp, "claude", fail_late, "timeline_of_v1", world=Some(w), trust_append_only=false, wall_ms=sb_w1) {
+    Err("injected_stage_failure") => ()
+    _ => panic("expected injected_stage_failure during staged rebuild")
+  }
+  let raw_sf = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "raw check stage_fail")
+  let mut live_cnt = 0
+  let mut staged_cnt = 0
+  hssc_ok_db(raw_sf.each_row_args("SELECT status FROM files WHERE path = ?1", [sql_db::SqlArg::Str(sbfp)], fn(c : sql_db::RowCursor) -> Unit {
+    if c.raw_i64(0) == 0L { live_cnt = live_cnt + 1 } else { staged_cnt = staged_cnt + 1 }
+  }), "check stage_fail statuses")
+  let _ = raw_sf.close()
+  hssc_assert(live_cnt == 1 && staged_cnt == 0, "old live row kept and staged row cleaned")
+  match hssc_ok_str(writer.query(["live_old_tok"]), "query old live row") {
+    builders_search::HistorySidecarLookup::Hits(h) => hssc_assert(h.candidate_blocks() >= 1, "old live row still searchable")
+    _ => panic("expected Hits for live_old_tok after failed staged rebuild")
+  }
+  hssc_assert(hssc_ok_str(writer.verify_integrity(), "integrity after failed stage"), "integrity ok after failed stage")
+
+  // 6. `files.status = 4294967296` 64-bit narrowing attack must fail closed and isolate.
+  let status_db_path = dir + "/status-attack.db"
+  let sw_a = hssc_ok_str(builders_search::HistorySidecarWriter::open(status_db_path, main_db), "open status db")
+  let _ = hssc_ok_str(sw_a.index_file(rfp, "claude", world=Some(w), wall_ms=rfp_w), "idx status target")
+  let raw_sa = hssc_ok_db(sql_db::Db::attach_isolated(status_db_path, 1000), "raw poison status")
+  let _ = hssc_ok_db(raw_sa.run_args("UPDATE files SET status = 4294967296 WHERE path = ?1", [sql_db::SqlArg::Str(rfp)]), "poison status")
+  let _ = raw_sa.close()
+  hssc_assert(!hssc_ok_str(sw_a.verify_integrity(), "status attack integrity"), "verify must reject status=4294967296")
+  sw_a.close()
+
+  let status_db_path2 = dir + "/status-attack-q.db"
+  let sw_b = hssc_ok_str(builders_search::HistorySidecarWriter::open(status_db_path2, main_db), "open status db 2")
+  let _ = hssc_ok_str(sw_b.index_file(rfp, "claude", world=Some(w), wall_ms=rfp_w), "idx status target 2")
+  let raw_sb = hssc_ok_db(sql_db::Db::attach_isolated(status_db_path2, 1000), "raw poison status 2")
+  let _ = hssc_ok_db(raw_sb.run_args("UPDATE files SET status = 4294967296 WHERE path = ?1", [sql_db::SqlArg::Str(rfp)]), "poison status 2")
+  let _ = raw_sb.close()
+  match sw_b.query(["racy_tok"]) {
+    Err("corrupt_file_row") => ()
+    Err("sidecar_corrupt") => ()
+    Err(e) => panic("unexpected status attack query err: " + e)
+    Ok(_) => panic("query must fail closed on status=4294967296")
+  }
+  sw_b.close()
+  match builders_search::HistorySidecarReader::open(status_db_path2, verify=true) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("reopened reader must refuse poisoned status DB")
+  }
+
+  // 7. Persistent `verify=true` reader & writer catch live external same-inode delete immediately via `data_version`,
+  //    plus hardlink alias suspect lockout!
+  let ext_path = dir + "/ext-tamper.db"
+  let ext_hl = dir + "/ext-tamper-hl.db"
+  let ew = hssc_ok_str(builders_search::HistorySidecarWriter::open(ext_path, main_db), "open ext db")
+  let _ = hssc_ok_str(ew.index_file(rfp, "claude", world=Some(w), wall_ms=rfp_w), "idx ext")
+  hssc_ok_str(ew.write_seal(), "write valid ext seal")
+  hssc_sh(["-c", "ln \"$1\" \"$2\"", "_", ext_path, ext_hl], "hardlink ext db")
+  let ext_w = hssc_file_stable_wall(w, ext_path)
+  // Keep reader open across external mutation.
+  let persist_r = hssc_ok_str(builders_search::HistorySidecarReader::open(ext_path, verify=true, wall_ms=ext_w), "open persistent reader")
+  match hssc_ok_str(persist_r.query(["racy_tok"]), "baseline persistent reader query") {
+    builders_search::HistorySidecarLookup::Hits(h) => hssc_assert(h.candidate_blocks() == 1, "baseline hit")
+    _ => panic("expected baseline hit")
+  }
+  let raw_ext = hssc_ok_db(sql_db::Db::attach_isolated(ext_path, 1000), "raw tamper")
+  let mut del_g = 0L
+  let mut del_b = 0L
+  let mut del_found = false
+  hssc_ok_db(raw_ext.each_row_args("SELECT gram, bid FROM active_postings LIMIT 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    del_g = c.raw_i64(0)
+    del_b = c.raw_i64(1)
+    del_found = true
+  }), "pick ap row")
+  hssc_assert(del_found, "ext db has at least one active_postings row")
+  let _ = hssc_ok_db(raw_ext.run_args("DELETE FROM active_postings WHERE gram = ?1 AND bid = ?2", [sql_db::SqlArg::I64(del_g), sql_db::SqlArg::I64(del_b)]), "delete sole ap row")
+  let _ = raw_ext.close()
+  // Persistent reader catches live external tamper via full re-verification on next query AND collect_session (never empty Hits!).
+  match persist_r.query(["racy_tok"]) {
+    Err("sidecar_corrupt") => ()
+    Err(e) => panic("persistent reader query expected sidecar_corrupt got " + e)
+    Ok(_) => panic("persistent reader query must reject live external tamper")
+  }
+  match persist_r.collect_session(w, [(rfp, "claude")], ["racy_tok"], 5, wall_ms=rfp_w) {
+    builders_search::HistorySidecarCollectResult::Fallback("sidecar_corrupt") => ()
+    _ => panic("persistent reader collect_session must reject suspect DB")
+  }
+  persist_r.close()
+  // Persistent writer catches external tamper inside `check_tx_verified_state` without committing.
+  match ew.index_file(u0, "claude", world=Some(w), wall_ms=u0_w) {
+    Err("sidecar_corrupt") => ()
+    Err(e) => panic("persistent writer expected sidecar_corrupt got " + e)
+    Ok(_) => panic("persistent writer must reject externally tampered DB")
+  }
+  ew.close()
+  // Hardlink alias is locked out via `HISTORY_SUSPECT_FIDS`!
+  match builders_search::HistorySidecarReader::open(ext_hl, verify=true, wall_ms=ext_w) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("hardlink alias must be locked out after fid marked suspect")
+  }
+
+  // Fresh external tamper BEFORE opening a new reader (`verify=true` catches it despite intact `.seal` file!).
+  let ext_fresh = dir + "/ext-tamper-fresh.db"
+  let efw = hssc_ok_str(builders_search::HistorySidecarWriter::open(ext_fresh, main_db), "open ext fresh")
+  let _ = hssc_ok_str(efw.index_file(rfp, "claude", world=Some(w), wall_ms=rfp_w), "idx ext fresh")
+  hssc_ok_str(efw.write_seal(), "write valid fresh seal")
+  efw.close()
+  let raw_ef = hssc_ok_db(sql_db::Db::attach_isolated(ext_fresh, 1000), "raw tamper fresh")
+  let mut ef_g = 0L
+  let mut ef_b = 0L
+  hssc_ok_db(raw_ef.each_row_args("SELECT gram, bid FROM active_postings LIMIT 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    ef_g = c.raw_i64(0)
+    ef_b = c.raw_i64(1)
+  }), "pick fresh ap row")
+  let _ = hssc_ok_db(raw_ef.run_args("DELETE FROM active_postings WHERE gram = ?1 AND bid = ?2", [sql_db::SqlArg::I64(ef_g), sql_db::SqlArg::I64(ef_b)]), "del fresh ap")
+  let _ = raw_ef.wal_checkpoint_truncate()
+  let _ = raw_ef.close()
+  let ef_w = hssc_file_stable_wall(w, ext_fresh)
+  match builders_search::HistorySidecarReader::open(ext_fresh, verify=true, wall_ms=ef_w) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("new reader(verify=true) must catch externally tampered DB even when old .seal exists")
+  }
+
+  // 8. Real `.seal` path (`sidecar_seal_path_for_db`): valid seal passes; racy mtime or tampered field fails!
+  let seal_path = dir + "/bad-seal.db"
+  let slw = hssc_ok_str(builders_search::HistorySidecarWriter::open(seal_path, main_db), "open seal db")
+  let _ = hssc_ok_str(slw.index_file(rfp, "claude", world=Some(w), wall_ms=rfp_w), "idx seal db")
+  hssc_ok_str(slw.write_seal(), "write valid seal")
+  slw.close()
+  let slfid = match sql_db::file_id_of(seal_path) { Some(id) => id; None => panic("seal fid") }
+  let sl_wall = hssc_file_stable_wall(w, seal_path)
+  hssc_assert(!builders_search::try_verify_history_sidecar_seal(seal_path, slfid, wall_ms=sl_wall - 4500L), "seal rejects racy db mtime")
+  hssc_assert(builders_search::try_verify_history_sidecar_seal(seal_path, slfid, wall_ms=sl_wall), "valid seal passes fast-verify")
+  let real_seal = builders_search::sidecar_seal_path_for_db(seal_path)
+  let seal_txt = match sql_db::read_small_file(real_seal, 512) { Some(s) => s; None => panic("missing real seal file") }
+  hssc_sh(["-c", "python3 -c 'import sys,re; p=sys.argv[1]; s=open(p).read(); s2=re.sub(r\"meta_crc=.*\", \"meta_crc=999\", s); assert s2!=s; open(p,\"w\").write(s2)' \"$1\"", "_", real_seal], "tamper real seal meta_crc")
+  hssc_assert(seal_txt != "", "real seal was non-empty before tamper")
+  hssc_assert(!builders_search::try_verify_history_sidecar_seal(seal_path, slfid, wall_ms=sl_wall), "tampered real .seal rejected")
+
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_p0: v4 integrity_check partial index, dup paths, truncate-0, staged prune & legal 32 MiB tail" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("v4-extra")
+  let main_db = dir + "/stillfail.db"
+
+  // 1. Secondary/partial index `blocks_unindexed` missing entry caught by `PRAGMA integrity_check` (even when `quick_check` says ok!).
+  let ic_db = dir + "/ic-unidx.db"
+  let icw = hssc_ok_str(builders_search::HistorySidecarWriter::open(ic_db, main_db), "open ic db")
+  let big_unidx = dir + "/unidx.jsonl"
+  let big_pad = hssc_repeat_str("u", 4300000)
+  hssc_write_text(big_unidx, "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T00:00:01Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ic_tok " + big_pad + "\"}]}}\n")
+  let big_w = hssc_file_stable_wall(w, big_unidx)
+  let _ = hssc_ok_str(icw.index_file(big_unidx, "claude", world=Some(w), wall_ms=big_w), "idx unindexed line")
+  hssc_ok_str(icw.write_seal(), "checkpoint ic db")
+  icw.close()
+  hssc_sh([
+    "-c",
+    "python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(\"CREATE INDEX tmp_empty_u ON blocks(fid, bid) WHERE bid < 0\"); rp=c.execute(\"SELECT rootpage FROM sqlite_master WHERE type=? AND name=?\", (\"index\",\"tmp_empty_u\")).fetchone()[0]; c.execute(\"PRAGMA writable_schema=ON\"); c.execute(\"UPDATE sqlite_master SET rootpage=? WHERE type=? AND name=?\", (rp,\"index\",\"blocks_unindexed\")); c.execute(\"DELETE FROM sqlite_master WHERE type=? AND name=?\", (\"index\",\"tmp_empty_u\")); c.execute(\"PRAGMA writable_schema=RESET\"); c.commit(); qc=[r[0] for r in c.execute(\"PRAGMA quick_check\").fetchall()]; assert not any(\"blocks_unindexed\" in s for s in qc), qc; ic=[r[0] for r in c.execute(\"PRAGMA integrity_check\").fetchall()]; assert any(\"blocks_unindexed\" in s for s in ic), ic; c.close()' \"$1\"",
+    "_",
+    ic_db,
+  ], "empty blocks_unindexed rootpage")
+  let icw2 = hssc_ok_str(builders_search::HistorySidecarWriter::open(ic_db, main_db), "reopen ic db")
+  hssc_assert(!hssc_ok_str(icw2.verify_integrity(), "verify_integrity catches missing blocks_unindexed row"), "PRAGMA integrity_check must catch missing partial-index entry")
+  icw2.close()
+  match builders_search::HistorySidecarReader::open(ic_db, verify=true) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("reader must refuse DB after partial-index corruption")
+  }
+
+  // 2. Duplicate paths across 128-item batch (`paths[0] == paths[128]`) succeed without `corrupt_file_row`.
+  let dup_db = dir + "/dup-paths.db"
+  let dw = hssc_ok_str(builders_search::HistorySidecarWriter::open(dup_db, main_db), "open dup db")
+  let dup_fp = dir + "/dup0.jsonl"
+  hssc_write_text(dup_fp, hssc_claude_asst("\"dup_batch_tok\"", "2026-12-01T00:00:01Z"))
+  let dup_w = hssc_file_stable_wall(w, dup_fp)
+  let _ = hssc_ok_str(dw.index_file(dup_fp, "claude", world=Some(w), wall_ms=dup_w), "idx dup0")
+  let dup_paths : Array[(String, String)] = []
+  dup_paths.push((dup_fp, "claude"))
+  for i in 1..<130 {
+    if i == 128 {
+      dup_paths.push((dup_fp, "claude"))
+    } else {
+      dup_paths.push((dir + "/absent-" + i.to_string() + ".jsonl", "claude"))
+    }
+  }
+  match dw.collect_session(w, dup_paths, ["dup_batch_tok"], 5, wall_ms=dup_w) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => {
+      hssc_assert(got.length() == 2, "duplicate path across 128 batch returned both positions without error got=" + got.length().to_string())
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("dup paths fallback: " + r)
+  }
+  dw.close()
+
+  // 3. Stable file truncated to 0 bytes cleans old `files` row and returns `SkippedEmpty`.
+  let tr_db = dir + "/trunc0.db"
+  let tw = hssc_ok_str(builders_search::HistorySidecarWriter::open(tr_db, main_db), "open trunc0 db")
+  let tr_fp = dir + "/trunc0.jsonl"
+  hssc_write_text(tr_fp, hssc_claude_asst("\"trunc_old_tok\"", "2026-12-01T00:00:01Z"))
+  let tr_w0 = hssc_file_stable_wall(w, tr_fp)
+  let _ = hssc_ok_str(tw.index_file(tr_fp, "claude", world=Some(w), wall_ms=tr_w0), "idx trunc0")
+  hssc_write_text(tr_fp, "")
+  let tr_w1 = hssc_file_stable_wall(w, tr_fp)
+  match hssc_ok_str(tw.index_file(tr_fp, "claude", world=Some(w), wall_ms=tr_w1), "reindex empty") {
+    builders_search::HistoryIndexFileOutcome::SkippedEmpty => ()
+    _ => panic("stable 0-byte file must return SkippedEmpty")
+  }
+  let tr_snap = hssc_ok_str(tw.meta_snapshot(), "trunc0 meta")
+  hssc_assert(tr_snap.files_count == 0L && tr_snap.blocks_count == 0L, "trunc0 removed old file and blocks")
+  hssc_assert(hssc_ok_str(tw.verify_integrity(), "trunc0 integrity"), "integrity ok after SkippedEmpty cleanup")
+  tw.close()
+
+  // 4. Abandoned `status = 1` staged row (with consistent meta XOR/CRC) cleaned by `prune_abandoned_staged()`.
+  let st_db = dir + "/prune-staged.db"
+  let pw = hssc_ok_str(builders_search::HistorySidecarWriter::open(st_db, main_db), "open prune db")
+  let st_fp = dir + "/staged.jsonl"
+  hssc_write_text(st_fp, hssc_claude_asst("\"abandoned_tok\"", "2026-12-01T00:00:01Z"))
+  let st_w = hssc_file_stable_wall(w, st_fp)
+  let _ = hssc_ok_str(pw.index_file(st_fp, "claude", world=Some(w), wall_ms=st_w), "idx staged")
+  pw.close()
+  hssc_sh([
+    "-c",
+    "python3 -c 'import sqlite3,struct,sys,zlib\nM=0xFFFFFFFFFFFFFFFF\ndef s64(x): x&=M; return x-(1<<64) if x&(1<<63) else x\ndef mix64(v):\n x=v&M\n x=((x^(x>>30))*0x5851F42D4C957F2D)&M\n x=((x^(x>>27))*0x2545F4914F6CDD1D)&M\n return s64(x^(x>>31))\ndef sh(seed,s):\n b=s.encode(); h=mix64(seed^len(b)); i=0\n while i+8<=len(b): h=mix64(h^struct.unpack_from(\"<Q\",b,i)[0]); i+=8\n t=0; shf=0\n while i<len(b): t|=b[i]<<shf; shf+=8; i+=1\n return mix64(h^t^0x9E3779B97F4A7C15)\ndef fhash(r):\n fid,path,rt,iz,dev,ino,isz,osz,mm,mn,cm,cn,hc,tc,pc,te,ers,tl,st,cg,ua=r\n h=mix64(fid^0x6A09E667F3BCC908)\n h=mix64(h^sh(0xBB67AE8584CAA73B,path))\n h=mix64(h^sh(0x3C6EF372FE94F82B,rt))\n h=mix64(h^(1 if iz else 0)^0xA54FF53A5F1D36F1)\n h=mix64(h^dev^0x4F1BBCDCBFA53E0A)\n h=mix64(h^ino^0x510E527FADE682D1)\n h=mix64(h^isz^0x9B05688C2B3E6C1F)\n h=mix64(h^osz^0x6C62272E07BB0142)\n h=mix64(h^mm^(mn<<32))\n h=mix64(h^cm^(cn<<32))\n h=mix64(h^hc^0x1F83D9ABFB41BD6B)\n h=mix64(h^tc^0x5BE0CD19137E2179)\n h=mix64(h^pc^0x3A39CE37198964C3)\n h=mix64(h^te^0x243F6A8885A308D3)\n h=mix64(h^sh(0x13198A2E03707344,ers))\n h=mix64(h^tl^0x85EBCA6B27D4EB4F)\n h=mix64(h^st^0xA4093822299F31D0)\n h=mix64(h^cg^0xD1B54A32D192ED03)\n return mix64(h^ua^0x082EFA98EC4E6C89)\ndef crc_str(c,s):\n b=s.encode(); c=zlib.crc32(struct.pack(\"<I\",len(b)),c); return zlib.crc32(b,c)\nc=sqlite3.connect(sys.argv[1])\ncols=\"fid,path,runtime,is_zst,dev,ino,indexed_size,observed_size,mtime_ms,mtime_nsec,ctime_ms,ctime_nsec,head_crc,tail_crc,prefix_crc,total_entries,end_read_state,trust_level,status,commit_gen,updated_at\"\nrow=list(c.execute(\"SELECT \"+cols+\" FROM files\").fetchone())\nold_h=fhash(row); row[18]=1; new_h=fhash(row)\nc.execute(\"UPDATE files SET status=1 WHERE fid=?\",(row[0],))\nm=dict(c.execute(\"SELECT key,value FROM meta\").fetchall())\nm[\"files_xor\"]=str(s64(int(m[\"files_xor\"])^old_h^new_h))\ncrc=0\nfor k in [\"format_version\",\"parser_tag\",\"commit_gen\",\"ready\",\"next_fid\",\"next_bid\",\"sealed_max_chunk\",\"files_count\",\"files_xor\",\"blocks_count\",\"blocks_xor\",\"postings_count\",\"postings_xor\",\"active_postings_count\",\"active_postings_xor\"]:\n if k==\"format_version\": crc=crc_str(crc,\"history-sidecar-meta-v1\")\n crc=crc_str(crc,m[k])\nm[\"meta_crc\"]=str(crc&0xFFFFFFFF)\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(m[\"files_xor\"],\"files_xor\"))\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(m[\"meta_crc\"],\"meta_crc\"))\nc.commit(); c.close()' \"$1\"",
+    "_",
+    st_db,
+  ], "flip file row to valid status=1 staged state")
+  let pw2 = hssc_ok_str(builders_search::HistorySidecarWriter::open(st_db, main_db), "reopen prune db")
+  let s_before = hssc_ok_str(pw2.meta_snapshot(), "meta before prune")
+  hssc_assert(s_before.staged_blocks_count == 1L, "expected staged_blocks_count==1 got=" + s_before.staged_blocks_count.to_string())
+  let pruned = hssc_ok_str(pw2.prune_abandoned_staged(), "prune abandoned staged")
+  hssc_assert(pruned == 1, "pruned exactly 1 staged file got=" + pruned.to_string())
+  let s_after = hssc_ok_str(pw2.meta_snapshot(), "meta after prune")
+  hssc_assert(s_after.staged_blocks_count == 0L && s_after.files_count == 0L && s_after.blocks_count == 0L, "all staged rows and blocks cleared")
+  hssc_assert(hssc_ok_str(pw2.verify_integrity(), "integrity after prune"), "integrity ok after prune")
+  pw2.close()
+
+  // 5. Legal 32 MiB single line (`\n` + 33,554,431 bytes + `\n{}\n` + trailing hit) in `scan_plain_tail_hits`
+  //    must NOT falsely return `line_exceeds_parse_limit`.
+  let l32_db = dir + "/tail32.db"
+  let lw = hssc_ok_str(builders_search::HistorySidecarWriter::open(l32_db, main_db), "open tail32 db")
+  let l32_fp = dir + "/tail32.jsonl"
+  hssc_write_text(l32_fp, hssc_claude_asst("\"tail32_old\"", "2026-12-01T00:00:01Z"))
+  let l32_w0 = hssc_file_stable_wall(w, l32_fp)
+  let _ = hssc_ok_str(lw.index_file(l32_fp, "claude", world=Some(w), wall_ms=l32_w0), "idx tail32 base")
+  hssc_sh([
+    "-c",
+    "python3 -c 'import sys; f=open(sys.argv[1],\"ab\"); f.write(b\"\\n\"); f.write(b\"x\"*33554431); f.write(b\"\\n{}\\n\"); f.write(b\"{\\\"type\\\":\\\"assistant\\\",\\\"timestamp\\\":\\\"2026-12-01T00:00:02Z\\\",\\\"message\\\":{\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"tail32_after\\\"}]}}\\n\"); f.close()' \"$1\"",
+    "_",
+    l32_fp,
+  ], "append legal 32 MiB single line")
+  let l32_w1 = hssc_file_stable_wall(w, l32_fp)
+  match lw.collect_file(w, l32_fp, "claude", ["tail32_after"], 5, wall_ms=l32_w1) {
+    builders_search::HistorySidecarCollectResult::Collected(got, st) => {
+      hssc_assert(got.length() == 1 && st.files_appended == 1, "legal 32 MiB line parsed cleanly without false limit error")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("legal 32 MiB tail fallback: " + r)
+  }
+  lw.close()
+
+  // 6. Single-snapshot `.seal` fast path: after fast-path open succeeds, external deletion of the sole
+  //    `active_postings` row (keeping `meta`, without `wal_checkpoint_truncate`) causes (a) persistent
+  //    reader to catch the tamper via content verification and return `sidecar_corrupt`,
+  //    and (b) a newly opened `HistorySidecarReader::open(verify=true)` to reject `.seal` and fail full verify
+  //    with `sidecar_corrupt` (never silently returning empty hits).
+  let sp_db = dir + "/seal-fast-tamper.db"
+  let sp_fp = dir + "/seal-fast-tamper.jsonl"
+  hssc_write_text(sp_fp, hssc_claude_asst("\"seal_fast_needle\"", "2026-12-01T00:00:01Z"))
+  let sp_fp_w = hssc_file_stable_wall(w, sp_fp)
+  let spw = hssc_ok_str(builders_search::HistorySidecarWriter::open(sp_db, main_db), "open seal-fast db")
+  let _ = hssc_ok_str(spw.index_file(sp_fp, "claude", world=Some(w), wall_ms=sp_fp_w), "idx seal-fast")
+  hssc_ok_str(spw.write_seal(), "write seal-fast")
+  spw.close()
+  let sp_fid = match sql_db::file_id_of(sp_db) { Some(id) => id; None => panic("seal-fast fid") }
+  let sp_w = hssc_file_stable_wall(w, sp_db)
+  hssc_assert(builders_search::try_verify_history_sidecar_seal(sp_db, sp_fid, wall_ms=sp_w), "seal-fast valid")
+  let sp_r = hssc_ok_str(builders_search::HistorySidecarReader::open(sp_db, verify=true, wall_ms=sp_w), "open seal-fast reader")
+  match hssc_ok_str(sp_r.query(["seal_fast_needle"]), "baseline seal-fast query") {
+    builders_search::HistorySidecarLookup::Hits(h) => hssc_assert(h.candidate_blocks() == 1, "baseline seal-fast hit")
+    _ => panic("expected baseline hit on seal-fast reader")
+  }
+  let raw_sp = hssc_ok_db(sql_db::Db::attach_isolated(sp_db, 1000), "raw tamper seal-fast")
+  let mut sp_g = 0L
+  let mut sp_b = 0L
+  let mut sp_found = false
+  hssc_ok_db(raw_sp.each_row_args("SELECT gram, bid FROM active_postings LIMIT 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    sp_g = c.raw_i64(0)
+    sp_b = c.raw_i64(1)
+    sp_found = true
+  }), "pick seal-fast ap row")
+  hssc_assert(sp_found, "seal-fast has active_postings row")
+  let _ = hssc_ok_db(raw_sp.run_args("DELETE FROM active_postings WHERE gram = ?1 AND bid = ?2", [sql_db::SqlArg::I64(sp_g), sql_db::SqlArg::I64(sp_b)]), "del seal-fast ap row")
+  let _ = raw_sp.close()
+  let sp_w_after = hssc_file_stable_wall(w, sp_db)
+  match sp_r.query(["seal_fast_needle"]) {
+    Err("sidecar_corrupt") => ()
+    Err(e) => panic("seal-fast persistent reader expected sidecar_corrupt got " + e)
+    Ok(_) => panic("seal-fast persistent reader must not return empty hits")
+  }
+  sp_r.close()
+  match builders_search::HistorySidecarReader::open(sp_db, verify=true, wall_ms=sp_w_after) {
+    Err("sidecar_corrupt") => ()
+    Err(e) => panic("seal-fast reopen expected sidecar_corrupt got " + e)
+    Ok(_) => panic("seal-fast reopen must reject tampered DB and not return empty hits")
+  }
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_p0: v6 checkpoint, trusted commits, cancel, truncate recovery, parser_tag, trust half-line & symlinks" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("v6")
+  let main_db = dir + "/stillfail.db"
+
+  // 1. Benign `write_seal()`, 3rd-connection `wal_checkpoint_truncate()`, and in-process writer advance
+  //    must all keep persistent reader and writer healthy (and `.seal` intact).
+  let p0_db = dir + "/p0-1.db"
+  let f1 = dir + "/f1.jsonl"
+  let f2 = dir + "/f2.jsonl"
+  hssc_write_text(f1, hssc_claude_asst("\"v6_seal_one\"", "2026-12-01T00:00:01Z"))
+  hssc_write_text(f2, hssc_claude_asst("\"v6_seal_two\"", "2026-12-01T00:00:02Z"))
+  let f1_w = hssc_file_stable_wall(w, f1)
+  let f2_w = hssc_file_stable_wall(w, f2)
+  let w1 = hssc_ok_str(builders_search::HistorySidecarWriter::open(p0_db, main_db), "open w1")
+  let _ = hssc_ok_str(w1.index_file(f1, "claude", world=Some(w), wall_ms=f1_w), "idx f1")
+  let p0_w = hssc_file_stable_wall(w, p0_db)
+  let r1 = hssc_ok_str(builders_search::HistorySidecarReader::open(p0_db, verify=true, wall_ms=p0_w), "open r1")
+  match hssc_ok_str(r1.query(["v6_seal_one"]), "r1 baseline") {
+    builders_search::HistorySidecarLookup::Hits(h) => hssc_assert(h.candidate_blocks() == 1, "r1 baseline hit")
+    _ => panic("expected r1 baseline hit")
+  }
+  hssc_ok_str(w1.write_seal(), "w1 write_seal")
+  let p0_seal = builders_search::sidecar_seal_path_for_db(p0_db)
+  hssc_assert(sql_db::read_small_file(p0_seal, 512).is_some(), "seal written before persistent query")
+  match hssc_ok_str(r1.query(["v6_seal_one"]), "r1 after write_seal") {
+    builders_search::HistorySidecarLookup::Hits(h) => hssc_assert(h.candidate_blocks() == 1, "r1 survives write_seal")
+    _ => panic("expected r1 hit after write_seal")
+  }
+  hssc_assert(sql_db::read_small_file(p0_seal, 512).is_some(), "seal stays intact after persistent query")
+  let c3 = hssc_ok_db(sql_db::Db::attach_isolated(p0_db, 1000), "attach 3rd conn")
+  let _ = c3.wal_checkpoint_truncate()
+  let _ = c3.close()
+  match hssc_ok_str(r1.query(["v6_seal_one"]), "r1 after 3rd conn truncate") {
+    builders_search::HistorySidecarLookup::Hits(h) => hssc_assert(h.candidate_blocks() == 1, "r1 survives 3rd conn truncate")
+    _ => panic("expected r1 hit after 3rd conn truncate")
+  }
+  match hssc_ok_str(w1.index_file(f2, "claude", world=Some(w), wall_ms=f2_w), "w1 idx f2 after 3rd conn truncate") {
+    builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _) => ()
+    _ => panic("expected w1 IndexedFull for f2 after 3rd conn truncate")
+  }
+  match hssc_ok_str(r1.query(["v6_seal_two"]), "r1 sees w1 new commit") {
+    builders_search::HistorySidecarLookup::Hits(h) => hssc_assert(h.candidate_blocks() == 1, "r1 sees new commit from same-process writer")
+    _ => panic("expected r1 hit for v6_seal_two")
+  }
+
+  // 2. Deadline and cancellation during reader re-verification must NOT mark the DB suspect.
+  let c_rv1 = hssc_ok_db(sql_db::Db::attach_isolated(p0_db, 1000), "trigger reverify 1")
+  let _ = c_rv1.wal_checkpoint_truncate()
+  let _ = c_rv1.close()
+  match r1.query(["v6_seal_one"], now_ms=Some(fn() -> Int64 { 20000L }), deadline_ms=19999L) {
+    Err("deadline_exceeded") => ()
+    Err(e) => panic("expected deadline_exceeded during reverify got " + e)
+    Ok(_) => panic("expected deadline_exceeded")
+  }
+  match r1.query(["v6_seal_one"], is_cancelled=Some(fn() -> Bool { true })) {
+    Err("cancelled") => ()
+    Err(e) => panic("expected cancelled before reverify got " + e)
+    Ok(_) => panic("expected cancelled")
+  }
+  let ticks = [0]
+  let cancel_mid = fn() -> Bool {
+    ticks[0] = ticks[0] + 1
+    ticks[0] >= 3
+  }
+  match r1.query(["v6_seal_one"], is_cancelled=Some(cancel_mid)) {
+    Err("cancelled") => ()
+    Err(e) => panic("expected mid-verify cancelled got " + e)
+    Ok(_) => panic("expected mid-verify cancelled")
+  }
+  hssc_assert(ticks[0] >= 3, "cancel_mid triggered inside reverify")
+  match hssc_ok_str(r1.query(["v6_seal_one"]), "r1 recovers after deadline/cancel") {
+    builders_search::HistorySidecarLookup::Hits(h) => hssc_assert(h.candidate_blocks() == 1, "r1 still healthy after deadline/cancel")
+    _ => panic("expected r1 hit after deadline/cancel")
+  }
+  r1.close()
+  w1.close()
+
+  // 3. Corrupt DB truncated in-place to 0 bytes (same inode) recovers cleanly on Writer::open.
+  let rec_db = dir + "/trunc-recover.db"
+  let rw0 = hssc_ok_str(builders_search::HistorySidecarWriter::open(rec_db, main_db), "open rec_db")
+  let _ = hssc_ok_str(rw0.index_file(f1, "claude", world=Some(w), wall_ms=f1_w), "idx rec_db")
+  hssc_ok_str(rw0.write_seal(), "seal rec_db")
+  rw0.close()
+  let raw_rec = hssc_ok_db(sql_db::Db::attach_isolated(rec_db, 1000), "poison rec_db")
+  let _ = hssc_ok_db(raw_rec.run_args("UPDATE files SET status = 4294967296 WHERE path = ?1", [sql_db::SqlArg::Str(f1)]), "poison rec_db status")
+  let _ = raw_rec.close()
+  let rw_bad = hssc_ok_str(builders_search::HistorySidecarWriter::open(rec_db, main_db), "reopen poisoned rec_db")
+  hssc_assert(!hssc_ok_str(rw_bad.verify_integrity(), "verify poisoned rec_db"), "poisoned rec_db marked suspect")
+  rw_bad.close()
+  match builders_search::HistorySidecarReader::open(rec_db, verify=true) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("poisoned rec_db must be suspect before truncate")
+  }
+  let orig_fid = sql_db::file_id_of(rec_db)
+  hssc_assert(orig_fid.is_some(), "rec_db has file_id")
+  hssc_sh(["-c", "truncate -s 0 \"$1\" && rm -f \"$1-wal\" \"$1-shm\" \"$2\"", "_", rec_db, builders_search::sidecar_seal_path_for_db(rec_db)], "truncate rec_db in place")
+  hssc_assert(sql_db::file_id_of(rec_db) == orig_fid, "in-place truncate kept same inode")
+  let rw_ok = hssc_ok_str(builders_search::HistorySidecarWriter::open(rec_db, main_db), "reopen truncated rec_db")
+  let _ = hssc_ok_str(rw_ok.index_file(f1, "claude", world=Some(w), wall_ms=f1_w), "reindex rec_db")
+  match hssc_ok_str(rw_ok.query(["v6_seal_one"]), "query recovered rec_db") {
+    builders_search::HistorySidecarLookup::Hits(h) => hssc_assert(h.candidate_blocks() == 1, "recovered rec_db returns hit")
+    _ => panic("expected hit on recovered rec_db")
+  }
+  rw_ok.close()
+
+  // 4. Old `parser_tag` returns `parser_tag_changed` (not `sidecar_corrupt`) and does NOT mark suspect.
+  let pt_db = dir + "/old-parser.db"
+  let ptw0 = hssc_ok_str(builders_search::HistorySidecarWriter::open(pt_db, main_db), "open pt_db")
+  let _ = hssc_ok_str(ptw0.index_file(f1, "claude", world=Some(w), wall_ms=f1_w), "idx pt_db")
+  ptw0.close()
+  hssc_sh([
+    "-c",
+    "python3 -c 'import sqlite3,struct,sys,zlib\ndef crc_str(c,s):\n b=s.encode(); c=zlib.crc32(struct.pack(\"<I\",len(b)),c); return zlib.crc32(b,c)\nc=sqlite3.connect(sys.argv[1])\nm=dict(c.execute(\"SELECT key,value FROM meta\").fetchall())\nm[\"parser_tag\"]=\"legacy_v0\"\ncrc=0\nfor k in [\"format_version\",\"parser_tag\",\"commit_gen\",\"ready\",\"next_fid\",\"next_bid\",\"sealed_max_chunk\",\"files_count\",\"files_xor\",\"blocks_count\",\"blocks_xor\",\"postings_count\",\"postings_xor\",\"active_postings_count\",\"active_postings_xor\"]:\n if k==\"format_version\": crc=crc_str(crc,\"history-sidecar-meta-v1\")\n crc=crc_str(crc,m[k])\nm[\"meta_crc\"]=str(crc&0xFFFFFFFF)\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(\"legacy_v0\",\"parser_tag\"))\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(m[\"meta_crc\"],\"meta_crc\"))\nc.commit(); c.close()' \"$1\"",
+    "_",
+    pt_db,
+  ], "set legacy parser_tag")
+  match builders_search::HistorySidecarReader::open(pt_db, verify=true) {
+    Err("parser_tag_changed") => ()
+    Err(e) => panic("expected parser_tag_changed got " + e)
+    Ok(_) => panic("old parser_tag must be rejected")
+  }
+  let ptw1 = hssc_ok_str(builders_search::HistorySidecarWriter::open(pt_db, main_db), "writer open after parser_tag_changed")
+  ptw1.close()
+
+  // 5. `trust_append_only=true` half-line refresh downgrades `trust_level=1`; strict mode must rebuild.
+  let hl_db = dir + "/trust-half.db"
+  let hl_fp = dir + "/trust-half.jsonl"
+  let hl_pad = hssc_repeat_str("h", 5000)
+  hssc_write_text(hl_fp, hssc_claude_asst("\"head " + hl_pad + "\"", "2026-12-01T00:00:01Z") + hssc_claude_asst("\"mid_slot_AAA " + hl_pad + "\"", "2026-12-01T00:00:02Z") + hssc_claude_asst("\"tail " + hl_pad + "\"", "2026-12-01T00:00:03Z"))
+  let hl_w0 = hssc_file_stable_wall(w, hl_fp)
+  let hlw = hssc_ok_str(builders_search::HistorySidecarWriter::open(hl_db, main_db), "open hl_db")
+  let _ = hssc_ok_str(hlw.index_file(hl_fp, "claude", world=Some(w), trust_append_only=false, wall_ms=hl_w0), "strict idx hl_fp")
+  hssc_sh(["-c", "python3 -c 'import sys; p=sys.argv[1]; f=open(p,\"r+b\"); d=f.read(); i=d.index(b\"mid_slot_AAA\"); f.seek(i); f.write(b\"mid_slot_BBB\"); f.close()' \"$1\"", "_", hl_fp], "rewrite mid hl_fp")
+  hssc_sh(["-c", "printf '%s' '{\"type\":\"assistant\",\"partial' >> \"$1\"", "_", hl_fp], "append unterminated half line")
+  let hl_w1 = hssc_file_stable_wall(w, hl_fp)
+  let _ = hssc_ok_str(hlw.index_file(hl_fp, "claude", world=Some(w), trust_append_only=true, wall_ms=hl_w1), "trust half-line refresh")
+  match hlw.collect_file(w, hl_fp, "claude", ["mid_slot_bbb"], 5, trust_append_only=false, wall_ms=hl_w1) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_stale") => ()
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("expected file_stale after trust half-line refresh got " + r)
+    builders_search::HistorySidecarCollectResult::Collected(_, _) => panic("strict collect must not treat trust-refreshed half-line file as Exact")
+  }
+  match hssc_ok_str(hlw.index_file(hl_fp, "claude", world=Some(w), trust_append_only=false, wall_ms=hl_w1), "strict rebuild hl_fp") {
+    builders_search::HistoryIndexFileOutcome::Rebuilt(_, _, _) => ()
+    _ => panic("strict index_file must rebuild after trust half-line refresh")
+  }
+  match hlw.collect_file(w, hl_fp, "claude", ["mid_slot_bbb"], 5, trust_append_only=false, wall_ms=hl_w1) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => hssc_assert(got.length() == 1, "strict rebuild recalled mid_slot_bbb")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("post-hl-rebuild fallback: " + r)
+  }
+  hlw.close()
+
+  // 6. Symlink DB path, dangling symlink DB path, and symlink `-wal` must all be rejected cleanly.
+  let sym_real = dir + "/sym-real.db"
+  let srw = hssc_ok_str(builders_search::HistorySidecarWriter::open(sym_real, main_db), "open sym_real")
+  let _ = hssc_ok_str(srw.index_file(f1, "claude", world=Some(w), wall_ms=f1_w), "idx sym_real")
+  hssc_ok_str(srw.write_seal(), "seal sym_real")
+  srw.close()
+  let sym_real_fid = match sql_db::file_id_of(sym_real) { Some(id) => id; None => panic("sym_real fid") }
+  let sym_real_w = hssc_file_stable_wall(w, sym_real)
+  let link_db = dir + "/link.db"
+  let nonexist_db = dir + "/nonexistent-target.db"
+  let dangling_db = dir + "/dangling.db"
+  hssc_sh(["-c", "ln -s \"$1\" \"$2\" && ln -s \"$3\" \"$4\"", "_", sym_real, link_db, nonexist_db, dangling_db], "create db symlinks")
+  match builders_search::HistorySidecarWriter::open(link_db, main_db) {
+    Err("sidecar_symlink_unsupported") => ()
+    Err(e) => panic("writer link_db expected sidecar_symlink_unsupported got " + e)
+    Ok(_) => panic("writer must reject symlink db")
+  }
+  match builders_search::HistorySidecarReader::open(link_db, verify=true, wall_ms=sym_real_w) {
+    Err("sidecar_symlink_unsupported") => ()
+    Err(e) => panic("reader link_db expected sidecar_symlink_unsupported got " + e)
+    Ok(_) => panic("reader must reject symlink db")
+  }
+  hssc_assert(!builders_search::try_verify_history_sidecar_seal(link_db, sym_real_fid, wall_ms=sym_real_w), "seal verify rejects symlink db")
+  match builders_search::HistorySidecarWriter::open(dangling_db, main_db) {
+    Err("sidecar_symlink_unsupported") => ()
+    Err(e) => panic("writer dangling_db expected sidecar_symlink_unsupported got " + e)
+    Ok(_) => panic("writer must reject dangling symlink db")
+  }
+  match builders_search::HistorySidecarReader::open(dangling_db, verify=true, wall_ms=sym_real_w) {
+    Err("sidecar_symlink_unsupported") => ()
+    Err(e) => panic("reader dangling_db expected sidecar_symlink_unsupported got " + e)
+    Ok(_) => panic("reader must reject dangling symlink db")
+  }
+  hssc_assert(!builders_search::try_verify_history_sidecar_seal(dangling_db, "file:0:0", wall_ms=sym_real_w), "seal verify rejects dangling symlink db")
+  match fs::lstat(w, nonexist_db) {
+    Err(e) => hssc_assert(ioerr::is_kind(e, ioerr::ErrorKind::NotFound), "dangling target must not be created")
+    Ok(_) => panic("dangling symlink target was unexpectedly created")
+  }
+  // Symlink `-wal` must cause seal fast-verify to fail closed.
+  let empty_wal = dir + "/empty-target.wal"
+  hssc_write_text(empty_wal, "")
+  hssc_sh(["-c", "rm -f \"$1-wal\" && ln -s \"$2\" \"$1-wal\"", "_", sym_real, empty_wal], "replace wal with symlink")
+  hssc_assert(!builders_search::try_verify_history_sidecar_seal(sym_real, sym_real_fid, wall_ms=sym_real_w), "seal verify rejects symlink -wal")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}

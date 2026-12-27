@@ -190,7 +190,7 @@ test "chat_row_set: volatile updates keep chat_row with 0 SQL writes and reflect
   let at = s.ran.length()
   let _ = dns_ok(core.events.apply_sse_batch([csh_shared(make(
     1797372801000L, "s2", "d2", ",\"~openedDigest\":\"od2\",\"updatedAt\":99",
-    ",\"process\":\"running\",\"transcriptLength\":25,\"usage\":{\"in\":9},\"compactions\":3,\"compactionTimes\":[1,2,3],\"note\":\"n2\",\"watch\":{\"names\":[\"w1\"],\"since\":10,\"at\":20},\"lastTurn\":{\"id\":\"t2\",\"turnId\":\"u2\",\"durationMs\":99,\"usage\":{\"a\":9},\"tokens\":99,\"cost\":9,\"messageSeq\":9,\"startedAt\":900}",
+    ",\"process\":\"running\",\"transcriptLength\":25,\"transcriptAnew\":7,\"usage\":{\"in\":9},\"compactions\":3,\"compactionTimes\":[1,2,3],\"note\":\"n2\",\"watch\":{\"names\":[\"w1\"],\"since\":10,\"at\":20},\"lastTurn\":{\"id\":\"t2\",\"turnId\":\"u2\",\"durationMs\":99,\"usage\":{\"a\":9},\"tokens\":99,\"cost\":9,\"messageSeq\":9,\"startedAt\":900}",
   ))]))
   crp_must(co_ran(s, at, "DELETE FROM chat_row") == 0, "volatile update must not delete chat_row")
   crp_must(co_ran(s, at, "INSERT INTO chat_row") == 0, "volatile update must not insert chat_row")

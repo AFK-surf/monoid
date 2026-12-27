@@ -23,7 +23,7 @@ fn ClientCore::model_overview_read(self : ClientCore, station : String) -> Optio
   if held_whole || !self.db.verified_tables.contains("station_part") {
     return self.model_overview_read_whole(station)
   }
-  match store::get_station_model_overview(self.db, station) {
+  match store::get_station_model_overview(self.db, station, fills=Some(self.overview_cache.model_row_fills)) {
     sql::SqlResult::Err(_) => None
     sql::SqlResult::Ok(None) => Some((None, 0))
     // (a field named twice: SQLite's `->` takes the first, a parse the last, so it is read whole)
@@ -34,6 +34,57 @@ fn ClientCore::model_overview_read(self : ClientCore, station : String) -> Optio
       match base_codec::json_parse(text) {
         base_codec::JsonParseResult::Ok(j) if present::cj_is_obj(j) => Some((Some(j), text.length()))
         _ => Some((None, 0))
+      }
+    }
+  }
+}
+
+fn ClientCore::prewarm_auto_model_overviews(self : ClientCore, ws : String, pool : Array[base_codec::Json], check_ws : Bool = true) -> Unit {
+  if !self.db.verified_tables.contains("station_part") || pool.length() <= 1 { return }
+  let kept_ws = if check_ws { match self.choose_kept_workspace(ws) { Some(k) => Some(k); None => return } } else { None }
+  self.sync_overview_cache()
+  let scoped = self.overview_cache.scope_depth > 0
+  let verified = self.db.verified_tables.contains("station_fit")
+  if verified || self.db.is_read_only() { self.sync_borrow_cache() } else if self.overview_cache.model_overviews.length() > 0 { self.overview_cache.model_clear() }
+  let kept = !self.db.is_read_only() && verified
+  if !kept && !scoped { return }
+  let need : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for row in pool {
+    let addr = row_text(row, "station")
+    if addr.length() == 0 || seen.contains(addr) { continue }
+    seen.set(addr, true)
+    if kept_ws is Some(k) && (k.station_joined(present::choose_station_id(addr)).is_none() || self.overview_readable_cached(addr) == Some(false)) { continue }
+    if !self.can_read_station_key(addr, "chats:" + addr) || self.warm_overview_fields(addr).is_some() { continue }
+    if kept {
+      match self.overview_cache.model_overviews.get(addr) {
+        Some(m) => { if scoped && !self.overview_cache.model.contains(addr) { self.overview_cache.model.set(addr, m.ov) }; continue }
+        None => ()
+      }
+    }
+    if scoped && self.overview_cache.model.contains(addr) { continue }
+    if (scoped && self.overview_cache.full.contains(addr) && self.overview_readings.of(self.db.id, addr).length() == 0) || self.overview_cache.kept.contains(addr) { continue }
+    need.push(addr)
+  }
+  if need.length() <= 1 { return }
+  let batch = match store::get_station_model_overviews_batch(self.db, need, fills=Some(self.overview_cache.model_row_fills)) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => return
+  }
+  for addr in need {
+    match batch.get(addr) {
+      Some(Some("")) | None => ()
+      Some(opt) => {
+        let (computed, sz) = match opt {
+          Some(text) => {
+            self.overview_cache.model_slim_reads += 1
+            self.overview_cache.model_slim_bytes += text.length()
+            match base_codec::json_parse(text) { base_codec::JsonParseResult::Ok(j) if present::cj_is_obj(j) => (Some(j), text.length()); _ => (None, 0) }
+          }
+          None => (None, 0)
+        }
+        if kept { let _ = self.overview_cache.model_keep(addr, computed, sz) }
+        if scoped { self.overview_cache.model.set(addr, computed) }
       }
     }
   }

@@ -274,6 +274,15 @@ pub fn upload_source_of(bytes : Bytes) -> UploadSource {
   }
 }
 
+/// Small files below the Hub stream credit window (`HUB_WINDOW = 262144`, 256 KiB) omit `BULK_HEADER` so
+/// `Hybrid` Hub routes send them in one burst without cold-dialing a P2P relay (no incremental `wrote`
+/// callbacks on Hub, and no `bulk_link_at` lane pick on P2P). Checking the whole-file `size` keeps trailing
+/// chunks of multi-part large files on P2P/bulk lanes. Although `hub_routing.pion` allows P2P fallback after
+/// `HUB_OPEN` on `workspace_locked` (`HUB_RST(4)`) and `unsupported` (`HUB_RST(6)`), `POST /uploads/parts`
+/// stays idempotent on the station via `acquire_id_lock`, `check_assembled`, and `have` prefix skipping when
+/// the same `id`, `offset`, `size`, and body bytes are replayed.
+let HUB_SMALL_UPLOAD_BYTES : Int = 262144
+
 fn upload_headers(bulk : Bool) -> Array[(String, String)] {
   if bulk {
     [("content-type", "application/octet-stream"), (BULK_HEADER, "1")]
@@ -478,7 +487,7 @@ fn upload_part_send(u : UploadParts, have : Int, part : Bytes) -> Unit {
       k(UploadOut::Failed(0, "auth_stale".to_bytes()))
       return
     }
-    (u.send_req_k)("POST", path, upload_headers(part.length() > 0), part, fn(n : Int) -> Unit {
+    (u.send_req_k)("POST", path, upload_headers(part.length() > 0 && (size >= HUB_SMALL_UPLOAD_BYTES || part.length() >= HUB_SMALL_UPLOAD_BYTES)), part, fn(n : Int) -> Unit {
       if n > 0 {
         went(have + n)
       }

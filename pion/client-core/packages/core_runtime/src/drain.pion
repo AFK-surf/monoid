@@ -777,7 +777,8 @@ fn wake_turn(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64, wake_yi
     }
     let shell_took = dev.sh.pump_one()
     let secure_took = (!shell_took || unsafe { pion_core_mono_us() } - wake_from < WAKE_SLICE_US) && secure_drain_one()
-    if shell_took || secure_took {
+    let accounts_took = ((!shell_took && !secure_took) || unsafe { pion_core_mono_us() } - wake_from < WAKE_SLICE_US) && accounts_io_drain_one(dev)
+    if shell_took || secure_took || accounts_took {
       // (taking an answer readies what waits for it, whose task tells it, its route said as it runs: `tick_noted`;
       // what is told at once, `secure.*`'s, is said here)
       let now = unsafe { pion_core_mono_us() }
@@ -793,7 +794,7 @@ fn wake_turn(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64, wake_yi
       wake_yielded[0] = true
       return Some(rt.now())
     }
-    if !shell_took && !secure_took && rt.idle() {
+    if !shell_took && !secure_took && !accounts_took && rt.idle() {
       break
     }
   }

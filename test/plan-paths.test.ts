@@ -209,6 +209,19 @@ planTest("the web beta includes changes to the static build, the packer and its 
   checkPlan("shared/legal.ts", {}, (flags) => assert.match(flags.parts!, /\bsite-beta\b/));
 });
 
+planTest("changing only the Web profiler ships no beta, but a switch change still ships the web app", (checkPlan) => {
+  const profiler = "pion/app/scripts/profile-web-split.mjs";
+  const main = { GITHUB_EVENT_NAME: "schedule", GITHUB_REF: "refs/heads/main" };
+  for (const name of ["split", "split-tests", "probe", "fixture", "binary"]) {
+    checkPlan("pion/app/scripts/profile-web-" + name + ".mjs", main, flags => {
+      for (const flag of ["web_beta", "android_beta", "mac_beta", "win_beta", "static"]) assert.equal(flags[flag], "false", flag);
+    });
+  }
+  for (const path of ["web/src/core/wasm-split-beta", "pion/app/scripts/web-app.sh", "pion/app/scripts/profile-web-split.sh"]) {
+    checkPlan([profiler, path], main, flags => assert.equal(flags.web_beta, "true", path));
+  }
+});
+
 planTest("web_beta says whether the web app goes out: only then do the static jobs wait for app-web and the browser's iroh", (checkPlan) => {
   for (const f of ["web/src/admin/app.tsx", "website/index.html", "cloud/src/preview.ts", "cloud/status/index.html"]) {
     checkPlan(f, {}, (p) => {
@@ -217,7 +230,7 @@ planTest("web_beta says whether the web app goes out: only then do the static jo
       assert.doesNotMatch(p.parts!, /\bweb-beta\b/, f);
     });
   }
-  for (const f of ["web/src/app/boot.ts", "docs/releases/0.1.0.md", "pion/app/packages/sfapp/src/app.pion"]) {
+  for (const f of ["web/src/app/boot.ts", "web/src/core/wasm-split-beta", "docs/releases/0.1.0.md", "pion/app/packages/sfapp/src/app.pion"]) {
     checkPlan(f, {}, (p) => {
       assert.equal(p.static, "true", f);
       assert.equal(p.web_beta, "true", f);

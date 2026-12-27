@@ -132,7 +132,7 @@ fn end_reverted_claims_at(db : sql_db::Db, owner : TurnOwner, jobs : station_job
     let local = match warm { Some(r) => !r.no_local_tools; None => owner.active.contains(key) }
     let waits = !owner.active.contains(key) && (owner.waiting.contains(key) || is_waiting_in_db(db, key) is Ok(true))
     if (owner.active.contains(key) && local) || waits {
-      match stop_session_at(db, owner, key, jobs, now_ms, fn() -> Result[Unit, (Int, String)] { notice(key) }) { Err((_, e)) => failed.push(key + ": " + e); Ok(_) => () }
+      match stop_session_at(db, owner, key, jobs, now_ms, fn() -> Result[Unit, (Int, String)] { notice(key) }) { Err((_, e)) => { let _ = waits_let_go(owner, key); failed.push(key + ": " + e) }; Ok(_) => () }
     }
     // (its turn and process ended now, not after the grace a person's stop gives a turn, and whatever came of that stop)
     match owner.active.get(key) { Some(run) if local => host_runtime::cancel(run.stop); _ => () }

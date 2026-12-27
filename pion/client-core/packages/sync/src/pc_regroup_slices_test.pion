@@ -6,6 +6,8 @@
 
 import "base_codec"
 import "effect"
+import "present"
+import "protocol"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -222,4 +224,524 @@ test "pc regroup slices: accounts left let go of (what is held of the workspace,
     pcs_same_as_whole(core, rt, how)
     core.stop()
   }
+}
+
+/// Station `i`'s overview with `plain` unshared profiles (mapped into `accounts` distinct emails) and `shares` shared
+/// profiles (station 1 host, others user).
+fn prs_plain_overview(i : Int, plain : Int, accounts : Int, shares : Int, tag : String) -> String {
+  let ps : Array[base_codec::Json] = []
+  for j in 0..<plain {
+    let idx = ((i - 1) * plain + j) % accounts
+    let pid = "plain-" + tag + "-" + j.to_string()
+    let email = "plain-" + tag + "-" + idx.to_string() + "@example.com"
+    ps.push(pcs_sub(pid, "Plain " + idx.to_string(), email, true))
+  }
+  for j in 0..<shares {
+    let id = "mix-" + j.to_string()
+    let share : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id)), ("role", base_codec::json_str(if i == 1 { "host" } else { "user" })), ("host", base_codec::json_str("st1"))]
+    if i == 1 {
+      share.push(("allow", base_codec::json_arr([base_codec::json_str("st2"), base_codec::json_str("st3")])))
+    }
+    let p = j_set_field(pcs_sub(id, "Mix " + j.to_string(), id + "@example.com", true), "share", base_codec::json_obj(share))
+    ps.push(p)
+  }
+  pcs_overview(ps, 0)
+}
+
+/// A core on real SQLite over `n` stations whose overviews are inserted (confirmed) but not yet settled.
+fn prs_open_unsettled(rt : effect::Runtime, n : Int, overview_of : (Int) -> String) -> (ClientCore, sqlite_shell::SqliteShell, FileStation) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  let stations : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string())),
+      ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true)),
+    ]))
+  }
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])), ("stations", base_codec::json_arr(stations)),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  for i in 1..<(n + 1) {
+    let a = pcs_address(i)
+    if a != DL_ST {
+      core.attach_station_transport(a, st.transport(), workspace=OPS_WS)
+    }
+    core.note_station_link(a, ConnectionState::Connected)
+    match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(a), base_codec::json_str(overview_of(i))]) {
+      sql::SqlResult::Err(e) => panic("pc regroup slices: overview: " + e.message)
+      _ => ()
+    }
+  }
+  (core, s, st)
+}
+
+test "pc regroup slices: 300 plain profiles across 30 stations are sliced at most PC_REGROUP_PLAIN a turn" {
+  let rt = effect::Runtime::new()
+  let n = 30
+  let per_station = 10
+  let accounts = 60
+  let (core, _, _) = prs_open_unsettled(rt, n, fn(i : Int) -> String { prs_plain_overview(i, per_station, accounts, 0, "a") })
+  for _ in 0..<(n - 1) {
+    core.pc_settle(OPS_WS)
+    pcs_must(core.pc.counted == 0, "before last station: nothing counted")
+    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account_member") == 0, "before last station: nothing placed")
+    pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "notReady", "before last station: notReady")
+  }
+  // Turn 30: reads last station, defers all 300 plain profiles to PcRegroupLeft without placing or counting yet.
+  core.pc_settle(OPS_WS)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "turn 30: all stations read")
+  pcs_must(core.pc.regroup_left.contains(OPS_WS), "turn 30: regroup_left present")
+  pcs_must(core.pc.counted == 0, "turn 30: counted == 0")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account_member") == 0, "turn 30: plain deferred")
+  pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "notReady", "turn 30: notReady")
+  // Subsequent plain placement turns: at most PC_REGROUP_PLAIN (128) placed per turn, still 0 counted.
+  let mut prev_members = 0
+  let mut plain_turns = 0
+  while prev_members < n * per_station && plain_turns < 10 {
+    core.pc_settle(OPS_WS)
+    let now_members = pcs_int(core, "SELECT count(*) FROM pc_account_member")
+    let delta = now_members - prev_members
+    pcs_must(delta > 0 && delta <= PC_REGROUP_PLAIN, "plain turn " + plain_turns.to_string() + ": placed " + delta.to_string())
+    pcs_must(core.pc.counted == 0, "plain turn " + plain_turns.to_string() + ": no accounts counted during plain placement")
+    pcs_must(core.pc.regroup_left.contains(OPS_WS), "plain turn " + plain_turns.to_string() + ": keys still left")
+    pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "notReady", "plain turn " + plain_turns.to_string() + ": notReady")
+    prev_members = now_members
+    plain_turns += 1
+  }
+  pcs_must(plain_turns == 3 && prev_members == 300, "300 plain placed in 3 slices: turns=" + plain_turns.to_string() + " members=" + prev_members.to_string())
+  let (_, most) = prs_turns(core, rt)
+  pcs_must(most <= PC_REGROUP_KEYS, "keys counted a slice a turn: " + most.to_string())
+  pcs_must(core.pc.counted == accounts, "each account counted once: " + core.pc.counted.to_string())
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "pc_dirty == 0")
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "fresh")
+  pcs_same_as_whole(core, rt, "300 plain sliced")
+  core.stop()
+}
+
+test "pc regroup slices: medium mixed batch (40 plain + 20 shares) does not stack plain with last read or shares" {
+  let rt = effect::Runtime::new()
+  let n = 4
+  let (core, _, _) = prs_open_unsettled(rt, n, fn(i : Int) -> String {
+    if i <= 2 { prs_plain_overview(i, 20, 40, 20, "m") } else { prs_plain_overview(i, 0, 1, 0, "m") }
+  })
+  for _ in 0..<(n - 1) {
+    core.pc_settle(OPS_WS)
+  }
+  // Last station read: defers 40 plain + 20 shares.
+  core.pc_settle(OPS_WS)
+  pcs_must(core.pc.regroup_left.contains(OPS_WS), "last read: regroup_left present")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account_member") == 0 && core.pc.counted == 0, "last read: neither plain nor shares placed")
+  // Next turn: places all 40 plain alone, without shares.
+  core.pc_settle(OPS_WS)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account_member") == 40, "plain turn: 40 plain placed alone")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account_member WHERE pid LIKE 'mix-%'") == 0, "plain turn: no shares stacked")
+  pcs_must(core.pc.counted == 0 && core.pc.regroup_left.contains(OPS_WS), "plain turn: shares and keys still left")
+  // Next turn: places PC_REGROUP_KEYS (16) shares (2 members each = 32 share members).
+  core.pc_settle(OPS_WS)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account_member WHERE pid LIKE 'mix-%'") == PC_REGROUP_KEYS * 2, "share turn: 16 shares placed")
+  pcs_must(core.pc.counted == 0 && core.pc.regroup_left.contains(OPS_WS), "share turn: remaining shares and keys left")
+  let (_, most) = prs_turns(core, rt)
+  pcs_must(most <= PC_REGROUP_KEYS, "keys sliced: " + most.to_string())
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "fresh")
+  pcs_same_as_whole(core, rt, "40 plain + 20 shares mixed")
+  core.stop()
+}
+
+test "pc regroup slices: small plain increment (<= PC_REGROUP_KEYS) finishes in one turn with no extra slice" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 4)
+  prs_write(core, 2, prs_plain_overview(2, 12, 12, 0, "s"))
+  core.pc_settle(OPS_WS)
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS), "small plain increment: no regroup_left")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "small plain increment: clean")
+  pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "small plain increment: fresh")
+  pcs_same_as_whole(core, rt, "small plain fast path")
+  core.stop()
+}
+
+test "pc regroup slices: roster change mid-plain-slicing discards stale left and converges as whole" {
+  let rt = effect::Runtime::new()
+  let n = 4
+  let (core, _, st) = prs_open_unsettled(rt, n, fn(i : Int) -> String { prs_plain_overview(i, 50, 50, 0, "r") })
+  for _ in 0..<n {
+    core.pc_settle(OPS_WS)
+  }
+  pcs_must(core.pc.regroup_left.contains(OPS_WS) && pcs_int(core, "SELECT count(*) FROM pc_account_member") == 0, "200 plain deferred")
+  // Place first 128 plain; 72 plain remain in regroup_left.
+  core.pc_settle(OPS_WS)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account_member") == PC_REGROUP_PLAIN && core.pc.regroup_left.contains(OPS_WS), "mid-plain: 128 placed")
+  // Add station 5 to roster (and remove station 4) mid-plain-slicing.
+  let stations : Array[base_codec::Json] = []
+  for i in [1, 2, 3, 5] {
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string())),
+      ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true)),
+    ]))
+  }
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(2)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])), ("stations", base_codec::json_arr(stations)),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(2000L))
+  let a5 = pcs_address(5)
+  core.attach_station_transport(a5, st.transport(), workspace=OPS_WS)
+  core.note_station_link(a5, ConnectionState::Connected)
+  match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(a5), base_codec::json_str(prs_plain_overview(5, 50, 50, 0, "r"))]) {
+    sql::SqlResult::Err(e) => panic("pc regroup slices: station 5: " + e.message)
+    _ => ()
+  }
+  let _ = prs_turns(core, rt)
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "converged after roster change")
+  pcs_same_as_whole(core, rt, "roster change mid-plain")
+  core.stop()
+}
+
+test "pc regroup slices: deferred commit lost mid-plain-slicing rebuilds and converges as whole" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 4)
+  // Incremental update on station 2 with 200 plain profiles (> PC_REGROUP_PLAIN).
+  prs_write(core, 2, prs_plain_overview(2, 200, 40, 0, "c1"))
+  core.pc_settle(OPS_WS)
+  pcs_must(core.pc.regroup_left.contains(OPS_WS), "plain deferred")
+  pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "stale", "stale while plain deferred")
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "first turn committed")
+  // Place first 128 plain, then lose its deferred commit.
+  core.pc_settle(OPS_WS)
+  pcs_must(core.pc.regroup_left.contains(OPS_WS), "72 plain still left")
+  s.fail_commits = 1
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "plain slice commit refused")
+  core.pc_station_written(OPS_WS)
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && prs_view_sig(core) != prs_roster(core).sig, "left discarded after rollback")
+  let _ = prs_turns(core, rt)
+  pcs_must(prs_view_sig(core) == prs_roster(core).sig && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "rebuilt whole after rollback")
+  pcs_same_as_whole(core, rt, "commit lost mid-plain")
+  core.stop()
+}
+
+test "pc regroup slices: station written dirty mid-plain-slicing is read after plain finishes and converges as whole" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 4)
+  prs_write(core, 2, prs_plain_overview(2, 200, 40, 0, "d1"))
+  core.pc_settle(OPS_WS)
+  pcs_must(core.pc.regroup_left.contains(OPS_WS), "plain deferred")
+  // Advance one plain slice (128 placed, 72 left), then dirty station 2 and station 3 mid-way.
+  core.pc_settle(OPS_WS)
+  pcs_must(core.pc.regroup_left.contains(OPS_WS), "still mid-plain")
+  prs_write(core, 2, prs_plain_overview(2, 60, 30, 0, "d2"))
+  prs_write(core, 3, prs_plain_overview(3, 25, 25, 0, "d3"))
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 2, "two stations marked dirty mid-plain")
+  let (_, most) = prs_turns(core, rt)
+  pcs_must(most <= PC_REGROUP_KEYS, "keys sliced: " + most.to_string())
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "all dirty stations read after plain")
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "fresh")
+  pcs_same_as_whole(core, rt, "dirty mid-plain")
+  core.stop()
+}
+
+fn prs_ranks_text(core : ClientCore) -> String {
+  let sb = StringBuilder::new()
+  match core.db.all("SELECT * FROM pc_account_rank ORDER BY 1, 2, 3, 4", params=[]) {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        sb.write_string(base_codec::json_stringify(base_codec::json_arr(r)))
+        sb.write_string("\n")
+      }
+    }
+    sql::SqlResult::Err(e) => panic("pc regroup slices: ranks: " + e.message)
+  }
+  sb.to_string()
+}
+
+fn prs_same_as_whole_with_ranks(core : ClientCore, rt : effect::Runtime, what : String) -> Unit {
+  let ranks_before = prs_ranks_text(core)
+  pcs_same_as_whole(core, rt, what)
+  let ranks_after = prs_ranks_text(core)
+  pcs_must(ranks_before == ranks_after, what + ": pc_account_rank differs from whole\nbefore:\n" + ranks_before + "after:\n" + ranks_after)
+}
+
+fn prs_same_email_overview(count : Int, pid_prefix : String, email : String) -> String {
+  let ps : Array[base_codec::Json] = []
+  for j in 0..<count {
+    ps.push(pdl_profile(pid_prefix + "-" + j.to_string(), "Acct " + email, email))
+  }
+  pcs_overview(ps, 0)
+}
+
+fn prs_window_topic(rows : Int) -> protocol::Topic {
+  protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(OPS_WS)), ("rows", base_codec::json_int(rows))] }
+}
+
+fn prs_ev_value(ev : Option[protocol::CoreEvent], what : String) -> base_codec::Json {
+  match ev {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("pc regroup slices: expected Value for " + what)
+  }
+}
+
+fn prs_check_window_consistent(v : base_codec::Json, expected_email : String, what : String) -> String {
+  let items = present::cj_arr(v, "items")
+  let total = match present::cj_get(v, "total") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => -1
+  }
+  pcs_must(total == 1 && items.length() == 1, what + ": consistent window total=" + total.to_string() + " items=" + items.length().to_string())
+  let item = items[0]
+  let key = present::cj_string(item, "key").unwrap_or("")
+  let name = present::cj_string(present::cj_at(item, "profile"), "name").unwrap_or("")
+  let want_name = "Acct " + expected_email
+  pcs_must(name == want_name && key == "sub:claude:" + expected_email, what + ": key/name match key=" + key + " name=" + name + " want=" + want_name)
+  key
+}
+
+test "pc regroup slices: 17-profile single-station increment finishes in one fresh turn without PC_VIEW_PART" {
+  let rt = effect::Runtime::new()
+  let (core, _, _) = prs_open_unsettled(rt, 2, fn(i : Int) -> String {
+    if i == 1 { prs_same_email_overview(17, "old", "old@example.com") } else { pcs_overview([], 0) }
+  })
+  let _ = prs_turns(core, rt)
+  let win_topic = prs_window_topic(8)
+  let pushed : Array[(Int64, base_codec::Json)] = []
+  core.set_sub_event_sink(fn(_t, ev, _gen) -> Bool {
+    match ev {
+      protocol::CoreEvent::Value(id, v, _) => pushed.push((id, v))
+      _ => ()
+    }
+    true
+  })
+  let init_v = prs_ev_value(core.handle_request(protocol::CoreRequest::Subscribe(201L, win_topic, false, None, None, protocol::SubGen::none())), "init 17")
+  let _ = prs_check_window_consistent(init_v, "old@example.com", "init 17")
+
+  // Case A: all 17 PIDs replaced + new email -> 1 turn fresh, no PC_VIEW_PART, subscriber sees only new account.
+  pushed.clear()
+  prs_write(core, 1, prs_same_email_overview(17, "new", "new@example.com"))
+  core.pc_settle(OPS_WS)
+  let (st_a, part_a) = core.pc_standing_part(OPS_WS, prs_roster(core))
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !part_a, "17 pid replace: no regroup_left or PC_VIEW_PART")
+  pcs_must(st_a == "fresh", "17 pid replace: fresh in 1 turn")
+  pcs_must(pushed.length() == 1, "17 pid replace: subscriber pushed once: " + pushed.length().to_string())
+  let _ = prs_check_window_consistent(pushed[0].1, "new@example.com", "17 pid replace")
+
+  // Case B: same 17 PIDs, email changed -> 1 turn fresh, no PC_VIEW_PART, subscriber sees only new email.
+  pushed.clear()
+  prs_write(core, 1, prs_same_email_overview(17, "new", "email2@example.com"))
+  core.pc_settle(OPS_WS)
+  let (st_b, part_b) = core.pc_standing_part(OPS_WS, prs_roster(core))
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !part_b, "17 email change: no regroup_left or PC_VIEW_PART")
+  pcs_must(st_b == "fresh", "17 email change: fresh in 1 turn")
+  pcs_must(pushed.length() == 1, "17 email change: subscriber pushed once: " + pushed.length().to_string())
+  let _ = prs_check_window_consistent(pushed[0].1, "email2@example.com", "17 email change")
+  prs_same_as_whole_with_ranks(core, rt, "17 increment")
+  core.stop()
+}
+
+fn prs_event_id(ev : protocol::CoreEvent) -> Int64 {
+  match ev {
+    protocol::CoreEvent::Value(id, _, _) => id
+    protocol::CoreEvent::Delta(id, _, _, _) => id
+    protocol::CoreEvent::Waiting(id) => id
+    protocol::CoreEvent::Err(id, _) => id
+    _ => -1L
+  }
+}
+
+fn prs_check_stale_detail(v : base_codec::Json, what : String) -> Unit {
+  pcs_must(
+    present::cj_string(v, "state") == Some("stale") && present::cj_get(v, "profile").is_none() && present::cj_get(v, "account").is_none(),
+    what + ": stale detail has no profile/account",
+  )
+}
+
+fn prs_check_stale_places(v : base_codec::Json, what : String) -> Unit {
+  pcs_must(
+    present::cj_string(v, "state") == Some("stale") && present::cj_get(v, "items").is_none() && present::cj_get(v, "total").is_none() && present::cj_get(v, "cursor").is_none(),
+    what + ": stale places has no items/total/cursor",
+  )
+}
+
+test "pc regroup slices: 200-profile increment (>128) holds subscriptions and barriers reads during PC_VIEW_PART" {
+  // Branch 1: normal completion without forget_parsed (checks Turn 1/2/3 hold across all event kinds, single pc_view_gen
+  // query per direct read, and final push: new key on window + state == absent on old-key detail/places).
+  for mode in ["replace_pids", "change_email"] {
+    let rt = effect::Runtime::new()
+    let (core, s, _) = prs_open_unsettled(rt, 1, fn(_i : Int) -> String {
+      prs_same_email_overview(200, "p", "old@example.com")
+    })
+    let _ = prs_turns(core, rt)
+    let win_topic = prs_window_topic(8)
+    let pushed_ids : Array[Int64] = []
+    let pushed_win : Array[base_codec::Json] = []
+    let pushed_detail : Array[base_codec::Json] = []
+    let pushed_places : Array[base_codec::Json] = []
+    core.set_sub_event_sink(fn(_t, ev, _gen) -> Bool {
+      let id = prs_event_id(ev)
+      if id >= 0L { pushed_ids.push(id) }
+      match ev {
+        protocol::CoreEvent::Value(201L, v, _) => pushed_win.push(v)
+        protocol::CoreEvent::Value(202L, v, _) => pushed_detail.push(v)
+        protocol::CoreEvent::Value(203L, v, _) => pushed_places.push(v)
+        _ => ()
+      }
+      true
+    })
+    let init_v = prs_ev_value(core.handle_request(protocol::CoreRequest::Subscribe(201L, win_topic, false, None, None, protocol::SubGen::none())), mode + " init win")
+    let old_key = prs_check_window_consistent(init_v, "old@example.com", mode + " init")
+    let detail_topic = protocol::Topic::{ name: "profileDetail", params: [("scope", base_codec::json_str(OPS_WS)), ("key", base_codec::json_str(old_key))] }
+    let places_topic = protocol::Topic::{ name: "profilePlaces", params: [("scope", base_codec::json_str(OPS_WS)), ("key", base_codec::json_str(old_key))] }
+    let _ = prs_ev_value(core.handle_request(protocol::CoreRequest::Subscribe(202L, detail_topic, false, None, None, protocol::SubGen::none())), mode + " init detail")
+    let _ = prs_ev_value(core.handle_request(protocol::CoreRequest::Subscribe(203L, places_topic, false, None, None, protocol::SubGen::none())), mode + " init places")
+
+    pushed_ids.clear()
+    pushed_win.clear()
+    pushed_detail.clear()
+    pushed_places.clear()
+    let next_prefix = if mode == "replace_pids" { "q" } else { "p" }
+    prs_write(core, 1, prs_same_email_overview(200, next_prefix, "new@example.com"))
+
+    // Turn 1 (materialize + defer 200 plain), Turn 2 (place 128 plain), Turn 3 (place remaining 72 plain; keys still left).
+    for step in [1, 2, 3] {
+      core.pc_settle(OPS_WS)
+      let (standing, part) = core.pc_standing_part(OPS_WS, prs_roster(core))
+      pcs_must(core.pc.regroup_left.contains(OPS_WS) && standing == "stale" && part, mode + " step " + step.to_string() + ": in PC_VIEW_PART")
+      pcs_must(pushed_ids.length() == 0, mode + " step " + step.to_string() + ": existing subs held during PC_VIEW_PART, got " + pushed_ids.length().to_string())
+      // Fresh direct reads obey barrier with a single pc_view_gen query each.
+      let q0 = s.ran.length()
+      let direct_w = prs_ev_value(core.evaluate_view_topic(301L, win_topic), mode + " direct win")
+      let w_view_q = pcs_asked(s, q0, s.ran.length(), "SELECT gen, roster FROM pc_view_gen")
+      pcs_must(w_view_q == 1, mode + " step " + step.to_string() + ": window read queries pc_view_gen once, got " + w_view_q.to_string())
+      let _ = prs_check_window_consistent(direct_w, "new@example.com", mode + " direct win step " + step.to_string())
+      let q1 = s.ran.length()
+      let direct_d = prs_ev_value(core.evaluate_view_topic(302L, detail_topic), mode + " direct detail")
+      let d_view_q = pcs_asked(s, q1, s.ran.length(), "SELECT gen, roster FROM pc_view_gen")
+      pcs_must(d_view_q == 1, mode + " step " + step.to_string() + ": detail read queries pc_view_gen once, got " + d_view_q.to_string())
+      prs_check_stale_detail(direct_d, mode + " direct detail step " + step.to_string())
+      let q2 = s.ran.length()
+      let direct_p = prs_ev_value(core.evaluate_view_topic(303L, places_topic), mode + " direct places")
+      let p_view_q = pcs_asked(s, q2, s.ran.length(), "SELECT gen, roster FROM pc_view_gen")
+      pcs_must(p_view_q == 1, mode + " step " + step.to_string() + ": places read queries pc_view_gen once, got " + p_view_q.to_string())
+      prs_check_stale_places(direct_p, mode + " direct places step " + step.to_string())
+    }
+
+    // Converge to fresh: window receives new key; old-key detail/places receive state == absent; new-key detail/places are fresh.
+    let _ = prs_turns(core, rt)
+    let (done_st, done_part) = core.pc_standing_part(OPS_WS, prs_roster(core))
+    pcs_must(!core.pc.regroup_left.contains(OPS_WS) && done_st == "fresh" && !done_part, mode + ": fresh and cleared PC_VIEW_PART")
+    pcs_must(pushed_win.length() >= 1, mode + ": window subscriber pushed on completion")
+    let new_key = prs_check_window_consistent(pushed_win[pushed_win.length() - 1], "new@example.com", mode + " final win")
+    pcs_must(pushed_detail.length() >= 1 && present::cj_string(pushed_detail[pushed_detail.length() - 1], "state") == Some("absent"), mode + ": old-key detail pushed absent")
+    pcs_must(pushed_places.length() >= 1 && present::cj_string(pushed_places[pushed_places.length() - 1], "state") == Some("absent"), mode + ": old-key places pushed absent")
+    let final_d = prs_ev_value(core.evaluate_view_topic(306L, protocol::Topic::{ name: "profileDetail", params: [("scope", base_codec::json_str(OPS_WS)), ("key", base_codec::json_str(new_key))] }), mode + " final detail")
+    pcs_must(present::cj_string(final_d, "state") == Some("fresh") && present::cj_string(present::cj_at(final_d, "account"), "key") == Some(new_key), mode + " final detail fresh")
+    let final_p = prs_ev_value(core.evaluate_view_topic(307L, protocol::Topic::{ name: "profilePlaces", params: [("scope", base_codec::json_str(OPS_WS)), ("key", base_codec::json_str(new_key))] }), mode + " final places")
+    pcs_must(present::cj_string(final_p, "state") == Some("fresh"), mode + " final places fresh")
+    prs_same_as_whole_with_ranks(core, rt, mode + " 200 increment normal")
+    core.stop()
+  }
+
+  // Branch 2: persisted PC_VIEW_PART after forget_parsed (restart / lost regroup_left) still barriers all direct reads.
+  for mode in ["replace_pids", "change_email"] {
+    let rt = effect::Runtime::new()
+    let (core, s, _) = prs_open_unsettled(rt, 1, fn(_i : Int) -> String {
+      prs_same_email_overview(200, "p", "old@example.com")
+    })
+    let _ = prs_turns(core, rt)
+    let win_topic = prs_window_topic(8)
+    let old_key = prs_check_window_consistent(prs_ev_value(core.evaluate_view_topic(401L, win_topic), mode + " restart init"), "old@example.com", mode + " restart init")
+    let detail_topic = protocol::Topic::{ name: "profileDetail", params: [("scope", base_codec::json_str(OPS_WS)), ("key", base_codec::json_str(old_key))] }
+    let places_topic = protocol::Topic::{ name: "profilePlaces", params: [("scope", base_codec::json_str(OPS_WS)), ("key", base_codec::json_str(old_key))] }
+    let next_prefix = if mode == "replace_pids" { "q" } else { "p" }
+    prs_write(core, 1, prs_same_email_overview(200, next_prefix, "new@example.com"))
+    core.pc_settle(OPS_WS)
+    core.pc_settle(OPS_WS)
+    pcs_must(core.db.flush_soon() is sql::SqlResult::Ok(_), mode + " restart: flush PC_VIEW_PART")
+    core.pc.forget_parsed(OPS_WS)
+    let (st, part) = core.pc_standing_part(OPS_WS, prs_roster(core))
+    pcs_must(!core.pc.regroup_left.contains(OPS_WS) && st == "stale" && part, mode + " restart: DB still PC_VIEW_PART")
+    let q0 = s.ran.length()
+    let after_w = prs_ev_value(core.evaluate_view_topic(402L, win_topic), mode + " restart win")
+    pcs_must(pcs_asked(s, q0, s.ran.length(), "SELECT gen, roster FROM pc_view_gen") == 1, mode + " restart: window single pc_view_gen query")
+    let _ = prs_check_window_consistent(after_w, "new@example.com", mode + " restart win")
+    let q1 = s.ran.length()
+    let after_d = prs_ev_value(core.evaluate_view_topic(403L, detail_topic), mode + " restart detail")
+    pcs_must(pcs_asked(s, q1, s.ran.length(), "SELECT gen, roster FROM pc_view_gen") == 1, mode + " restart: detail single pc_view_gen query")
+    prs_check_stale_detail(after_d, mode + " restart detail")
+    let q2 = s.ran.length()
+    let after_p = prs_ev_value(core.evaluate_view_topic(404L, places_topic), mode + " restart places")
+    pcs_must(pcs_asked(s, q2, s.ran.length(), "SELECT gen, roster FROM pc_view_gen") == 1, mode + " restart: places single pc_view_gen query")
+    prs_check_stale_places(after_p, mode + " restart places")
+    let _ = prs_turns(core, rt)
+    pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", mode + " restart: rebuilt fresh")
+    prs_same_as_whole_with_ranks(core, rt, mode + " 200 increment restart")
+    core.stop()
+  }
+}
+
+test "pc regroup slices: auto-scheduled pcs_turns converges 200 plain without manual pc_settle" {
+  let rt = effect::Runtime::new()
+  let (core, _, _) = prs_open_unsettled(rt, 4, fn(i : Int) -> String { prs_plain_overview(i, 50, 20, 0, "auto") })
+  let _ = core.evaluate_view_topic(0L, protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(OPS_WS))] })
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "auto: pc_dirty == 0")
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "auto: fresh")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account") == 20 && pcs_int(core, "SELECT count(*) FROM pc_account_member") == 200, "auto: all placed and counted")
+  prs_same_as_whole_with_ranks(core, rt, "auto-scheduled 200 plain")
+  core.stop()
+}
+
+test "pc regroup slices: exact thresholds (whole 16 vs 17, incremental 128 vs 129) and zero-key unlisted completion" {
+  // Whole rebuild boundary: 16 plain finishes on last station; 17 plain defers to PcRegroupLeft.
+  for count in [16, 17] {
+    let rt = effect::Runtime::new()
+    let (core, _, _) = prs_open_unsettled(rt, 1, fn(_i : Int) -> String { prs_same_email_overview(count, "w", "whole@example.com") })
+    core.pc_settle(OPS_WS)
+    if count == 16 {
+      pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "whole 16: finishes in 1 turn")
+    } else {
+      pcs_must(core.pc.regroup_left.contains(OPS_WS) && core.pc.counted == 0 && pcs_int(core, "SELECT count(*) FROM pc_account_member") == 0, "whole 17: deferred")
+      let _ = prs_turns(core, rt)
+      pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "whole 17: fresh")
+    }
+    core.stop()
+  }
+
+  // Incremental boundary: 128 plain finishes in 1 turn; 129 plain defers to PcRegroupLeft with PC_VIEW_PART.
+  for count in [128, 129] {
+    let rt = effect::Runtime::new()
+    let (core, _) = pcs_open(rt, 2)
+    prs_write(core, 1, prs_same_email_overview(count, "inc", "inc@example.com"))
+    core.pc_settle(OPS_WS)
+    let (st, part) = core.pc_standing_part(OPS_WS, prs_roster(core))
+    if count == 128 {
+      pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !part && st == "fresh", "inc 128: finishes in 1 turn")
+    } else {
+      pcs_must(core.pc.regroup_left.contains(OPS_WS) && part && st == "stale", "inc 129: deferred with PC_VIEW_PART")
+      let _ = prs_turns(core, rt)
+      let (st2, part2) = core.pc_standing_part(OPS_WS, prs_roster(core))
+      pcs_must(!part2 && st2 == "fresh", "inc 129: fresh")
+    }
+    core.stop()
+  }
+
+  // Zero-key unlisted plain completion: >16 plain rows where account_listed == false finishes done() and writes roster.sig.
+  let rt = effect::Runtime::new()
+  let unlisted : Array[base_codec::Json] = []
+  for j in 0..<20 {
+    let p = j_set_field(
+      j_set_field(pcs_sub("u-" + j.to_string(), "Unlisted " + j.to_string(), "u" + j.to_string() + "@example.com", false), "serves", base_codec::json_bool(false)),
+      "share",
+      base_codec::json_obj([("role", base_codec::json_str("user"))]),
+    )
+    unlisted.push(p)
+  }
+  let (core, _, _) = prs_open_unsettled(rt, 1, fn(_i : Int) -> String { pcs_overview(unlisted, 0) })
+  core.pc_settle(OPS_WS)
+  pcs_must(core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "notReady", "unlisted 20: deferred")
+  core.pc_settle(OPS_WS)
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && prs_view_sig(core) == prs_roster(core).sig, "unlisted 20: done() wrote roster.sig with zero keys")
+  pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "fresh" && pcs_int(core, "SELECT count(*) FROM pc_account") == 0, "unlisted 20: fresh with 0 accounts")
+  prs_same_as_whole_with_ranks(core, rt, "unlisted 20 zero-key")
+  core.stop()
 }

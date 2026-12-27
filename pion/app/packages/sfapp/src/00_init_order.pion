@@ -518,6 +518,11 @@ let small_composer_pill_offline : ui::TextStyle = ui::text_style(size=.Meta, col
 // origin: chat_bar_node.mbt:987:1:49:49
 let small_composer_pill_count : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, tabular=true)
 
+// origin: chat_bar_node.pion (led sub-chat sibling position counter on Small screens)
+let small_subchat_step_cur : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, tabular=true)
+
+let small_subchat_step_total : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false, tabular=true)
+
 // origin: composer.mbt:24:1:34:46
 let files_cornered : signals::Ref[Bool] = signals::ref_new(false)
 

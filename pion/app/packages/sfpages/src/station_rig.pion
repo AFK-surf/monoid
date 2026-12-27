@@ -40,7 +40,7 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
   }
   let make_actions = fn(a : view::View) { rig_rename_node(a, core, here, rig, id, tips) }
   match bar_actions {
-    Some(f) => f(make_actions, fn(_) { sf::icon_action_side() })
+    Some(f) => f(make_actions, fn(_) { if sf::comma_look_now() { sf::bar_key_side() } else { sf::icon_action_side() } })
     Option::None => ()
   }
   sf::page_node(v, fn() { settings::text(rig(), "name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, lead=fn() { settings::rig_whose(rig()) + " · " + settings::rig_state(rig()) }, actions?=match bar_actions {

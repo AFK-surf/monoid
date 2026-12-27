@@ -387,6 +387,10 @@ test "parity(fb66-tools-unreachable): warm process reuse, pre-warm, adopted proc
   debug_assert(fire_due_tools_retry_with(None, None, engine_b, db_b, owner_b, 9000L, 9000L, on_start=on_start_b) == 0, "held session does not fire")
   debug_assert(owner_b.failover.tools.retry_due.contains("s1"), "held session keeps retry_due armed")
   owner_b.rooms.end("s1")
+  // (nor beside a command of it that is yet to be done: own_start.pion)
+  owner_b.rooms.schedule_thread_command("s1", ThreadCommand::Stop, 1L, 1L)
+  debug_assert(fire_due_tools_retry_with(None, None, engine_b, db_b, owner_b, 9000L, 9000L, on_start=on_start_b) == 0 && owner_b.failover.tools.retry_due.contains("s1"), "a command of it goes first")
+  debug_assert(owner_b.rooms.take_pending_thread_command() is Some(_), "taken")
 
   // P1-2: stopping during backoff cancels retry, clears running=0, posts stopped notice.
   let mut stopped_notice = 0

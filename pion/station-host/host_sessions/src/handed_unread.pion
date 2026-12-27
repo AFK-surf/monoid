@@ -75,9 +75,9 @@ fn handed_unread_forget(t : sql_db::Db, key : String) -> Result[Unit, sql_db::Sq
 // A turn taken up, before the thread that follows it: what its agent had yet to read is in flight in it. Answers what that
 // thread is told before it reads anything on (`RunnerInput::mark`), for the first it hears may say that one was read and
 // the turn is over. (Claude Code's is told through its mailbox: written_steers.pion.)
-fn unread_taken_up(db : sql_db::Db, notices : InboxNotices, key : String, run : Running, log_err : (String) -> Unit) -> String {
+fn unread_taken_up(db : sql_db::Db, notices : InboxNotices, key : String, run : Running, log_err : (String) -> Unit, owed~ : Option[OwedEnds] = None) -> String {
   let mut first = ""
-  let done = if run.queue.exact { written_steers_taken_up(db, notices, key, run, run.input) } else {
+  let done = if run.queue.exact { written_steers_taken_up(db, notices, key, run, run.input, unread=match owed { Some(o) => o.unread_of(run.turn); None => [] }) } else {
     match handed_unread(db, key) {
       Ok(marks) => written_marks_taken(db, notices, key, run, marks, fn(line : String) -> Bool { first = line; true })
       Err(e) => Err(e)

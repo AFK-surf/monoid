@@ -1,0 +1,126 @@
+import "base_codec"
+import "station_jobs"
+import "station_sys"
+
+test "pool_is_timezone enforces path traversal, slash, dot, and length boundaries" {
+  debug_assert(pool_is_timezone("Asia/Jakarta"), "standard IANA tz")
+  debug_assert(pool_is_timezone("Etc/GMT+7"), "offset tz")
+  debug_assert(!pool_is_timezone("/UTC"), "leading slash rejected")
+  debug_assert(!pool_is_timezone("/etc/passwd"), "absolute path rejected")
+  debug_assert(!pool_is_timezone(".UTC"), "leading dot rejected")
+  debug_assert(!pool_is_timezone("./Asia/Tokyo"), "dot-slash rejected")
+  debug_assert(!pool_is_timezone("Asia/"), "trailing slash rejected")
+  debug_assert(!pool_is_timezone("America/../Chicago"), "mid-string dotdot rejected")
+  debug_assert(!pool_is_timezone("../etc/passwd"), "leading dotdot rejected")
+  let mut tz64 = "Asia/"
+  while tz64.length() < 64 { tz64 = tz64 + "a" }
+  debug_assert(tz64.length() == 64 && pool_is_timezone(tz64), "64-char tz accepted")
+  debug_assert(!pool_is_timezone(tz64 + "a"), "65-char tz rejected")
+}
+
+test "pool_login_egress_override timezone overrides pool.json, trims, rejects invalid, prunes only when tz matches, and falls back after TTL" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-pool-login-tz-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir + "/share"), "mkdir share")
+  let old_url = "http://u:p@10.77.1.1:12360"
+  let new_url = "http://u:p@10.77.1.2:12360"
+  let pool_json = "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"prof-tz\":{\"proxy_url\":\"" + old_url + "\",\"timezone\":\"Asia/Ho_Chi_Minh\"}}}\n"
+  debug_assert(station_sys::write_file_mode(dir + "/share/pool.json", pool_json.to_bytes(), 384), "write pool.json")
+
+  debug_assert(pool_egress_timezone_for(Some(w), dir, "prof-tz") == Some("Asia/Ho_Chi_Minh"), "baseline pool.json timezone")
+
+  // 1. Override with valid timezone replaces stale pool.json timezone while active
+  pool_login_egress_override_set(dir, "prof-tz", new_url, timezone=Some("Asia/Jakarta"))
+  debug_assert(pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=1000L) == Some("Asia/Jakarta"), "override timezone takes precedence")
+
+  // 2. After mark_done, override holds until TTL expires, then falls back to pool.json
+  pool_login_egress_override_mark_done(dir, "prof-tz", now_ms=1000L)
+  debug_assert(
+    pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=1000L + POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS - 1L) == Some("Asia/Jakarta"),
+    "override timezone still active before TTL expiry",
+  )
+  debug_assert(
+    pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=1000L + POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS) == Some("Asia/Ho_Chi_Minh"),
+    "falls back to pool.json timezone after TTL expiry",
+  )
+
+  // 3. Same proxy_url with changed timezone is NOT pruned until synced account_egress carries the new timezone
+  pool_login_egress_override_set(dir, "prof-tz", old_url, timezone=Some("Asia/Jakarta"))
+  pool_login_egress_override_mark_done(dir, "prof-tz", now_ms=1500L)
+  let stale_egress = base_codec::json_obj([
+    ("prof-tz", base_codec::json_obj([("proxy_url", base_codec::json_str(old_url)), ("timezone", base_codec::json_str("Asia/Ho_Chi_Minh"))])),
+  ])
+  pool_login_egress_override_prune_synced(dir, stale_egress, now_ms=1600L)
+  debug_assert(
+    pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=1600L) == Some("Asia/Jakarta"),
+    "same proxy_url with stale timezone must not prune override early",
+  )
+  let synced_egress = base_codec::json_obj([
+    ("prof-tz", base_codec::json_obj([("proxy_url", base_codec::json_str(old_url)), ("timezone", base_codec::json_str("Asia/Jakarta"))])),
+  ])
+  pool_login_egress_override_prune_synced(dir, synced_egress, now_ms=1600L)
+  debug_assert(
+    pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=1600L) == Some("Asia/Ho_Chi_Minh"),
+    "override pruned immediately once synced account_egress matches both url and timezone",
+  )
+
+  // 4. Staged A->B sync: arriving with (B, old_tz) or (B, None) must NOT prune early; (B, new_tz) prunes immediately
+  pool_login_egress_override_set(dir, "prof-tz", new_url, timezone=Some("Asia/Jakarta"))
+  pool_login_egress_override_mark_done(dir, "prof-tz", now_ms=1700L)
+  let staged_ab_old = base_codec::json_obj([
+    ("prof-tz", base_codec::json_obj([("proxy_url", base_codec::json_str(new_url)), ("timezone", base_codec::json_str("Asia/Ho_Chi_Minh"))])),
+  ])
+  pool_login_egress_override_prune_synced(dir, staged_ab_old, now_ms=1750L)
+  debug_assert(pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=1750L) == Some("Asia/Jakarta"), "A->B with old_tz must not prune override early")
+  let staged_ab_none = base_codec::json_obj([
+    ("prof-tz", base_codec::json_obj([("proxy_url", base_codec::json_str(new_url))])),
+  ])
+  pool_login_egress_override_prune_synced(dir, staged_ab_none, now_ms=1760L)
+  debug_assert(pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=1760L) == Some("Asia/Jakarta"), "A->B with None tz must not prune override early")
+  let staged_ab_new = base_codec::json_obj([
+    ("prof-tz", base_codec::json_obj([("proxy_url", base_codec::json_str(new_url)), ("timezone", base_codec::json_str("Asia/Jakarta"))])),
+  ])
+  pool_login_egress_override_prune_synced(dir, staged_ab_new, now_ms=1770L)
+  debug_assert(pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=1770L) == Some("Asia/Ho_Chi_Minh"), "A->B pruned once both B and new_tz match")
+
+  // 5. Staged ""->B sync for a brand-new profile (absent from pool.json): (B, None) does NOT prune; (B, new_tz) prunes
+  pool_login_egress_override_set(dir, "prof-fresh", new_url, timezone=Some("Asia/Jakarta"))
+  pool_login_egress_override_mark_done(dir, "prof-fresh", now_ms=1800L)
+  let fresh_b_none = base_codec::json_obj([
+    ("prof-fresh", base_codec::json_obj([("proxy_url", base_codec::json_str(new_url))])),
+  ])
+  pool_login_egress_override_prune_synced(dir, fresh_b_none, now_ms=1850L)
+  debug_assert(pool_egress_timezone_for(Some(w), dir, "prof-fresh", now_ms=1850L) == Some("Asia/Jakarta"), "\"\"->B with None tz must not prune override early")
+  let fresh_b_new = base_codec::json_obj([
+    ("prof-fresh", base_codec::json_obj([("proxy_url", base_codec::json_str(new_url)), ("timezone", base_codec::json_str("Asia/Jakarta"))])),
+  ])
+  pool_login_egress_override_prune_synced(dir, fresh_b_new, now_ms=1860L)
+  debug_assert(pool_egress_timezone_for(Some(w), dir, "prof-fresh", now_ms=1860L).is_none(), "\"\"->B pruned once both B and new_tz match")
+
+  // 6. Independent rotation A->C (C != A && C != B) prunes immediately even when timezone differs
+  let third_url = "http://u:p@10.77.1.3:12360"
+  pool_login_egress_override_set(dir, "prof-tz", new_url, timezone=Some("Asia/Jakarta"))
+  pool_login_egress_override_mark_done(dir, "prof-tz", now_ms=1900L)
+  let rotated_c = base_codec::json_obj([
+    ("prof-tz", base_codec::json_obj([("proxy_url", base_codec::json_str(third_url)), ("timezone", base_codec::json_str("America/Chicago"))])),
+  ])
+  pool_login_egress_override_prune_synced(dir, rotated_c, now_ms=1950L)
+  debug_assert(pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=1950L) == Some("Asia/Ho_Chi_Minh"), "independent rotation A->C prunes immediately even with different tz")
+
+  // 7. Override with timezone=None suppresses old pool.json timezone (never falls back while active)
+  pool_login_egress_override_set(dir, "prof-tz", new_url, timezone=None)
+  debug_assert(pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=2000L).is_none(), "None override suppresses old pool.json timezone")
+
+  // 5. Leading/trailing whitespace is trimmed
+  pool_login_egress_override_set(dir, "prof-tz", new_url, timezone=Some("  Asia/Tokyo \t "))
+  debug_assert(pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=2000L) == Some("Asia/Tokyo"), "trimmed timezone stored")
+
+  // 6. Invalid timezones are rejected (stored as None, still suppressing old pool.json timezone)
+  for bad in ["../etc/passwd", "bad tz", "", "   "] {
+    pool_login_egress_override_set(dir, "prof-tz", new_url, timezone=Some(bad))
+    debug_assert(pool_egress_timezone_for(Some(w), dir, "prof-tz", now_ms=2000L).is_none(), "invalid override timezone rejected: " + bad)
+  }
+
+  pool_login_egress_override_clear_all(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

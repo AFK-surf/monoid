@@ -9,7 +9,7 @@ Standalone manual deployment kit for the `monoid-link-server` Cloudflare Worker 
    - `deploy` runs inside `environment: production` with `concurrency: monoid-link-production`, installs the pinned `wrangler` from `cloud/`, downloads and decrypts the ciphertext into a fresh `$RUNNER_TEMP` directory, re-verifies the allowlist, and runs `cloud/monoid-link/deploy.py` (including for `dry_run`). It never executes any script from `monoid-link`.
 2. **Repository-owned config + strict allowlist (`deploy.py`)**:
    - Validates `manifest.json`, rejects symlinks/path traversal/extra files (including `wrangler.*` and `package.json`), verifies SHA-256 and byte counts, and stages verified files into a fresh temporary directory.
-   - Asserts exact equality (keys, values, and JSON types) for the Worker name, route (`link.monoid.build`, `custom_domain: true`), 5 DO bindings, `monoid-link-v1` SQLite migration, `CLI_ASSETS` binding, 3 `ratelimits` bindings, the `version_metadata` binding, and 8 `vars` (no `build` key).
+   - Asserts exact equality (keys, values, and JSON types) for the Worker name, route (`link.monoid.build`, `custom_domain: true`), 6 DO bindings, the SQLite migrations `monoid-link-v1` and `monoid-link-v2`, `CLI_ASSETS` binding, 3 `ratelimits` bindings, the `version_metadata` binding, and 8 `vars` (no `build` key).
    - The `build` job stops when the Wrangler config of the source has a binding that this template does not have (`--check-source-bindings`). A binding that only the template has does not stop it, so that a rollback to an older source goes through. The log has only names.
 3. **Dynamic collision scan**:
    - Scans `cloud/wrangler*.jsonc` and `cloud/deploy.py` (plus a static floor) and rejects any overlap with existing Monoid Cloud Worker names or hostnames.
@@ -28,7 +28,7 @@ Standalone manual deployment kit for the `monoid-link-server` Cloudflare Worker 
 
 Allowed files only:
 - `manifest.json` (JSON object with `files`: either an array of `{"path", "sha256", "bytes"|"size"}` or a map of `path -> {"sha256", "bytes"|"size"}`)
-- `dist/index.js` (pre-bundled ESM Worker exporting `UserDO`, `ChannelDO`, `DirectoryDO`, `WsConnDO`, `RelayRoomDO`, and default fetch handler)
+- `dist/index.js` (pre-bundled ESM Worker exporting `UserDO`, `ChannelDO`, `DirectoryDO`, `WsConnDO`, `RelayRoomDO`, `AccountDO`, and default fetch handler)
 - Optional `cli-assets/cli/<64-char-lowercase-hex>/<safe-filename>`
 
 ## Deploy
@@ -109,5 +109,5 @@ gh workflow run release-link-cli.yml --ref main -f commit_sha=<40-char-sha> -f v
    - Roll forward with a forward-compatible fix commit on `main`.
    - If data corruption occurred, follow the Durable Objects Point-in-Time Recovery (PITR) bookmark restore procedure with lock/audit review before reopening traffic.
 3. **Migration immutability**:
-   - All 5 DO classes (`UserDO`, `ChannelDO`, `DirectoryDO`, `WsConnDO`, `RelayRoomDO`) are created with `new_sqlite_classes` in `monoid-link-v1` because Cloudflare does not allow changing storage backends after creation.
+   - All DO classes are created with `new_sqlite_classes` (`UserDO`, `ChannelDO`, `DirectoryDO`, `WsConnDO` and `RelayRoomDO` in `monoid-link-v1`, `AccountDO` in `monoid-link-v2`) because Cloudflare does not allow changing storage backends after creation.
    - **Never modify an existing migration tag.** Only append new migration tags.

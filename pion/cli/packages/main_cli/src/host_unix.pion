@@ -55,6 +55,13 @@ fn lock_unix(w : World, dir : String) -> Int64 {
   0L
 }
 
+pub fn console_utf8_enter() -> Int {
+  0
+}
+
+pub fn console_utf8_leave(_prev : Int) -> Unit {
+}
+
 fn real_sys(w : World) -> Sys {
   Sys::{
     exists: fn(p : String) -> Bool { fs_exists(w, p) || fs_lstat(w, p).is_ok() },

@@ -967,15 +967,14 @@ test "lock open R3: the cloud's alone mark written with the chain; a station's o
   let other = lw_genesis(k, LW_WS)
   lw_must(core.apply_lock_chain([other], lw_hash(other)).is_err(), "not a station's: refused")
   lw_must(raw().contains(lw_hash(g)), "still the cloud's alone")
-  // a station's own chain of another root that holds: in its place, the mark gone
-  let _ = core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([other]))]))
-  match core.held_lock_of(LW_WS) {
-    Some((root, _, _, _)) => lw_must(root == lw_hash(other), "the station's root")
-    None => panic("nothing held")
-  }
-  lw_must(!raw().contains("\"cloudOnly\"") && raw().contains(lw_hash(other)), "no longer the cloud's alone")
+  // a single uncorroborated SSE event carrying another root is refused and schedules cross-station verification
+  lw_must(core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([other]))])).is_err(), "unverified SSE root swap refused")
+  lw_must(raw().contains("\"cloudOnly\":true") && raw().contains(lw_hash(g)), "still cloud-only until verified across stations")
+  // same-root confirmation from a station clears cloudOnly and pins the root for good
+  lw_must(core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([g]))])).is_ok(), "same-root confirmed")
+  lw_must(!raw().contains("\"cloudOnly\"") && raw().contains(lw_hash(g)), "no longer the cloud's alone")
   // once a station's, no other root goes in its place
-  lw_must(core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([g]))])).is_err(), "pinned for good")
+  lw_must(core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([other]))])).is_err(), "pinned for good")
   LW_NOW.clear()
 }
 

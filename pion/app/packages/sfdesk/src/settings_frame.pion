@@ -223,7 +223,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             back.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
             settings_back_node(src, back, true, list_at)
           }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
-          sfpages::settings_search_button_node(b, radius=fn() { sf::comma_control_corner })
+          sfpages::settings_search_button_node(b, size=signals::untracked(sf::band_row_h), radius=fn() { sf::comma_control_corner })
         } else if tape {
           // (trailing clearance keeps the back row off the floating tape panel's 42pt top-right corner)
           b.box(fn(full) {

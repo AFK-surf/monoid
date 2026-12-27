@@ -46,7 +46,7 @@ test "b6b2b runtime: account switch drops an in-flight pairing credential and is
   let genesis = lr_genesis(IT_WS1, other, sync::ed25519_key_id(other))
   let root = match lock::entry_hash(genesis, sync::native_lock_crypto()) {
     Ok(root) => root
-    Err(e) => panic(e)
+    Err(e) => panic(lock::error_msg(e))
   }
   match sess.core.apply_lock_chain([genesis], root, workspace=IT_WS1) {
     Ok(_) => ()

@@ -109,6 +109,10 @@ export function pionDirectory(dir: string, lockName: string, databasesReady?: ()
         },
         pion_core_accounts_data: () => data,
         pion_core_accounts_len: () => len,
+        pion_core_accounts_async_write: () => 0,
+        pion_core_accounts_async_read: () => 0,
+        pion_core_accounts_async_take: () => 0,
+        pion_core_accounts_async_wait_idle: () => {},
       };
       if (!("get" in accounts)) {
         return {

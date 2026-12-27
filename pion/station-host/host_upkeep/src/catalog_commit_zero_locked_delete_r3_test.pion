@@ -1,0 +1,210 @@
+// R3 P1 regression: unlocked broker GC delete fallback must pass the local pin from `catalog_read`
+// to `fence.read` so 412/503/None fallbacks never replay historical `tombstones.enc` pages.
+
+test "czld r3 p1: broker unlocked cleanup fallback passes local pin and fetches 0 historical ledger pages" (w : World) {
+  station_sys::set_world(w)
+  let domain = "brk-r3.example.test"
+  let token = "brk-r3-token"
+  let endpoint = "https://broker-r3.example.test"
+  let enc_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  let target = station_replica::NormalizedS3Target::{
+    ws: "ws", legacy: true, include_attachments: true, id: "brk-r3", name: "Broker",
+    kind: "broker", endpoint: endpoint, region: "auto", bucket: "",
+    broker_domain: domain, broker_token: token, prefix: "stillfail-r3",
+    force_path_style: true, access_key_id: "", secret_access_key: "",
+    encryption_key: enc_key, include_transcripts: true,
+  }
+  let objects : Map[String, Bytes] = Map::new()
+  let etags : Map[String, String] = Map::new()
+  let fences : Map[String, CbBrokerFence] = Map::new()
+  let grants : Map[String, CbBrokerGrant] = Map::new()
+  let mut seq = 0
+  let next_tag = fn() -> String { seq += 1; "\"r3b" + seq.to_string() + "\"" }
+  let counts = ClmCounts::new()
+  let fail_gc_status = [0]
+  let tomb_gets = [0]
+  let fence_gets = [0]
+  let broker_send = fn(method_name : String, url : String, hdrs : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    clm_record(counts, domain, method_name, url)
+    let path = clm_url_path(url)
+    if method_name == "PUT" && path.starts_with("/presigned/") {
+      if cb_kv_get(hdrs, "authorization").is_some() { return Ok(cb_res(403, "bearer forbidden".to_bytes())) }
+      let key = cb_pct_decode(path.slice(11, path.length()))
+      let g = match grants.get(key) { Some(v) => v; None => return Ok(cb_res(403, "no grant".to_bytes())) }
+      if cb_kv_get(hdrs, "if-none-match") != Some("*") { return Ok(cb_res(412, "inm".to_bytes())) }
+      if crypto::sha256_hex(body) != g.sha256 || body.length().to_int64() > g.max_bytes { return Ok(cb_res(400, "sha".to_bytes())) }
+      if objects.contains(key) { return Ok(cb_res(412, "exists".to_bytes())) }
+      let tag = next_tag()
+      objects.set(key, body)
+      etags.set(key, tag)
+      return Ok(cb_res(200, Bytes::new(0), etag=tag))
+    }
+    if cb_kv_get(hdrs, "authorization") != Some("Bearer " + token) { return Ok(cb_res(401, "unauth".to_bytes())) }
+    if method_name == "POST" && path == "/v1/replica/presign-put" {
+      let j = match base_codec::json_parse(body.to_string()) { Ok(v) => v; Err(_) => return Ok(cb_res(400, "json".to_bytes())) }
+      let key = station_common::json_str_field(j, "key").unwrap_or("")
+      let sha = station_common::json_str_field(j, "sha256").unwrap_or("")
+      let len = station_common::json_strict_int64_field(j, "contentLength").unwrap_or(-1L)
+      let ttl = station_common::json_strict_int64_field(j, "ttlSec").unwrap_or(180L)
+      let issued = 1700000000000L
+      let expires = issued + ttl * 1000L
+      grants.set(key, CbBrokerGrant::{ sha256: sha, max_bytes: len, expires_at_ms: expires })
+      let resp = base_codec::json_stringify(base_codec::json_obj([
+        ("url", base_codec::json_str(endpoint + "/presigned/" + station_replica::encode_s3_path(key) + "?expires=" + expires.to_string())),
+        ("method", base_codec::json_str("PUT")),
+        ("key", base_codec::json_str(key)),
+        ("sha256", base_codec::json_str(sha)),
+        ("maxBytes", base_codec::json_int64(len)),
+        ("issuedAtMs", base_codec::json_int64(issued)),
+        ("expiresAtMs", base_codec::json_int64(expires)),
+        ("headers", base_codec::json_obj([
+          ("if-none-match", base_codec::json_str("*")),
+          ("x-sf-sha256", base_codec::json_str(sha)),
+        ])),
+      ]))
+      return Ok(cb_res(200, resp.to_bytes(), extra=[("content-type", "application/json")]))
+    }
+    if method_name == "GET" && path == "/v1/replica/object" {
+      let key = cb_query_param(url, "key").unwrap_or("")
+      if key.ends_with("/tombstones.enc") { tomb_gets[0] += 1 }
+      if key.ends_with("/fence.enc") { fence_gets[0] += 1 }
+      return match objects.get(key) {
+        None => Ok(cb_res(404, "missing".to_bytes()))
+        Some(b) => Ok(cb_res(200, b, etag=etags.get(key).unwrap_or("")))
+      }
+    }
+    if method_name == "PUT" && (path == "/v1/replica/probe" || path == "/v1/replica/fence/tombstone" || path == "/v1/replica/fence/origin") {
+      let key = cb_query_param(url, "key").unwrap_or("")
+      let existing = etags.get(key)
+      if cb_kv_get(hdrs, "if-none-match") == Some("*") && existing.is_some() { return Ok(cb_res(412, "exists".to_bytes())) }
+      match cb_kv_get(hdrs, "if-match") { Some(im) if existing != Some(im) => return Ok(cb_res(412, "etag".to_bytes())); _ => () }
+      let tag = next_tag()
+      objects.set(key, body)
+      etags.set(key, tag)
+      return Ok(cb_res(200, Bytes::new(0), etag=tag))
+    }
+    if method_name == "POST" && path == "/v1/replica/fence/publish" {
+      let src = cb_kv_get(hdrs, "x-sf-source").unwrap_or("")
+      let key = cb_kv_get(hdrs, "x-sf-key").unwrap_or("")
+      let next_pin = match station_replica::parse_fence_pin_header(cb_kv_get(hdrs, "x-sf-next-pin").unwrap_or("")) {
+        Ok(p) => p; Err(_) => return Ok(cb_res(400, "pin".to_bytes()))
+      }
+      let next_root = match cb_hash_opt(cb_kv_get(hdrs, "x-sf-next-root").unwrap_or("-")) {
+        Ok(r) => r; Err(e) => return Ok(cb_res(400, e.to_bytes()))
+      }
+      match fences.get(key) {
+        None => if cb_kv_get(hdrs, "if-none-match") != Some("*") { return Ok(cb_res(412, "inm".to_bytes())) }
+        Some(old) => if cb_kv_get(hdrs, "if-match") != Some(old.etag) { return Ok(cb_res(412, "im".to_bytes())) }
+      }
+      let tag = next_tag()
+      objects.set(key, body)
+      etags.set(key, tag)
+      fences.set(key, CbBrokerFence::{ pin: next_pin, root: next_root, etag: tag, domain: src })
+      return Ok(cb_res(200, Bytes::new(0), etag=tag, extra=[("x-sf-fence-hash", crypto::sha256_hex(body))]))
+    }
+    if method_name == "POST" && path == "/v1/replica/gc/delete" {
+      if fail_gc_status[0] != 0 {
+        let code = fail_gc_status[0]
+        fail_gc_status[0] = 0
+        return Ok(cb_res(code, "retry-me".to_bytes()))
+      }
+      let base = cb_kv_get(hdrs, "x-sf-base").unwrap_or("")
+      let fkey = base + "/fence.enc"
+      let cur = match fences.get(fkey) { Some(v) => v; None => return Ok(cb_res(412, "no fence".to_bytes())) }
+      if cur.etag != cb_kv_get(hdrs, "if-match").unwrap_or("") { return Ok(cb_res(412, "stale".to_bytes())) }
+      let deleted : Array[String] = []
+      if let Ok(j) = base_codec::json_parse(body.to_string()) {
+        if let Some(base_codec::Json::Arr(items)) = base_codec::json_get(j, "keys") {
+          for item in items {
+            if let base_codec::Json::Str(k) = item {
+              let _ = objects.remove(k)
+              let _ = etags.remove(k)
+              deleted.push(k)
+            }
+          }
+        }
+      }
+      let resp = base_codec::json_stringify(base_codec::json_obj([("deleted", station_common::json_str_arr(deleted)), ("errors", base_codec::json_arr([]))]))
+      return Ok(cb_res(200, resp.to_bytes(), extra=[("content-type", "application/json")]))
+    }
+    Ok(cb_res(404, "unexpected route".to_bytes()))
+  }
+
+  let rig = CaRig::new()
+  let cloud = bpw_cloud(rig, [target], broker_send)
+  let init_cat = live_ok(cloud.catalog(rig.db, target, "ws", CA_ORIGIN))
+  let base = init_cat.base
+
+  // Seed a 5-page tombstones.enc chain through real Catalog::commit calls so the local pin is caught up.
+  for i in 0..<5 {
+    let tag = live_ok(catalog_s3(init_cat.fence.session_tag("czld-r3-tomb-" + i.to_string(), 10L + i.to_int64())))
+    let ev = station_replica::S3Tombstone::{ session_tag: tag, deleted_at: rig.now_ref[0] + i.to_int64(), archive_id: None }
+    live_ok(with_catalog_write_lock(target, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+      let c = cloud.catalog(rig.db, target, "ws", CA_ORIGIN)?
+      c.commit([ev], rig.now_ref[0] + i.to_int64())
+    }, try_only=true, op="seed_r3_broker_tombs"))
+  }
+  let mut tomb_pages = 0
+  for k in objects.keys() { if k.ends_with("/tombstones.enc") { tomb_pages += 1 } }
+  debug_assert(tomb_pages == 5, "expected 5 tombstone pages, got " + tomb_pages.to_string())
+  let cat = live_ok(cloud.catalog(rig.db, target, "ws", CA_ORIGIN))
+
+  // 1) dcu 412 fallback with Some(cat): 0 tombstones.enc GETs, 0 locked broker GC POSTs.
+  let k1 = base + "/objects/cas/" + crypto::sha256_hex("r3-k1".to_bytes()) + ".enc"
+  objects.set(k1, "1".to_bytes())
+  counts.reset()
+  tomb_gets[0] = 0
+  fail_gc_status[0] = 412
+  dcu_delete_paths_best_effort(cloud, rig.db, target, "ws", CA_ORIGIN, Some(cat), [k1])
+  debug_assert(tomb_gets[0] == 0, "dcu 412 fallback must read 0 tombstones.enc pages, got " + tomb_gets[0].to_string())
+  debug_assert(counts.locked_broker_gc_delete == 0 && counts.unlocked_broker_gc_delete == 2 && !objects.contains(k1),
+    "dcu 412 fallback recovered unlocked")
+
+  // 2) seal 503 fallback with Some(cat): 0 tombstones.enc GETs, 0 locked broker GC POSTs.
+  let k2 = base + "/objects/cas/" + crypto::sha256_hex("r3-k2".to_bytes()) + ".enc"
+  objects.set(k2, "2".to_bytes())
+  counts.reset()
+  tomb_gets[0] = 0
+  fail_gc_status[0] = 503
+  debug_assert(seal_delete_paths_best_effort(cloud, rig.db, target, "ws", Some(cat), [k2]), "seal 503 fallback ok")
+  debug_assert(tomb_gets[0] == 0, "seal 503 fallback must read 0 tombstones.enc pages, got " + tomb_gets[0].to_string())
+  debug_assert(counts.locked_broker_gc_delete == 0 && counts.unlocked_broker_gc_delete == 2 && !objects.contains(k2),
+    "seal 503 fallback recovered unlocked")
+
+  // 3) dcu with last_cat=None: 0 tombstones.enc GETs, 0 locked broker GC POSTs.
+  let k3 = base + "/objects/cas/" + crypto::sha256_hex("r3-k3".to_bytes()) + ".enc"
+  objects.set(k3, "3".to_bytes())
+  counts.reset()
+  tomb_gets[0] = 0
+  dcu_delete_paths_best_effort(cloud, rig.db, target, "ws", CA_ORIGIN, None, [k3])
+  debug_assert(tomb_gets[0] == 0, "dcu None fallback must read 0 tombstones.enc pages, got " + tomb_gets[0].to_string())
+  debug_assert(counts.locked_broker_gc_delete == 0 && counts.unlocked_broker_gc_delete == 1 && !objects.contains(k3),
+    "dcu None fallback deleted unlocked")
+
+  // 4) seal with last_cat=None: 0 tombstones.enc GETs, 0 locked broker GC POSTs.
+  let k4 = base + "/objects/cas/" + crypto::sha256_hex("r3-k4".to_bytes()) + ".enc"
+  objects.set(k4, "4".to_bytes())
+  counts.reset()
+  tomb_gets[0] = 0
+  debug_assert(seal_delete_paths_best_effort(cloud, rig.db, target, "ws", None, [k4]), "seal None fallback ok")
+  debug_assert(tomb_gets[0] == 0, "seal None fallback must read 0 tombstones.enc pages, got " + tomb_gets[0].to_string())
+  debug_assert(counts.locked_broker_gc_delete == 0 && counts.unlocked_broker_gc_delete == 1 && !objects.contains(k4),
+    "seal None fallback deleted unlocked")
+
+  // 5) catalog_read failure fails closed without falling back to fence.read(None, ...).
+  let bad_rig = CaRig::new()
+  let bad_db = bad_rig.db
+  bad_db.close()
+  let k5 = base + "/objects/cas/" + crypto::sha256_hex("r3-k5".to_bytes()) + ".enc"
+  objects.set(k5, "5".to_bytes())
+  counts.reset()
+  tomb_gets[0] = 0
+  fence_gets[0] = 0
+  debug_assert(!seal_delete_paths_best_effort(cloud, bad_db, target, "ws", None, [k5]), "catalog_read error must fail closed")
+  debug_assert(fence_gets[0] == 0 && tomb_gets[0] == 0 && counts.locked_broker_gc_delete == 0 && counts.unlocked_broker_gc_delete == 0 && objects.contains(k5),
+    "catalog_read error must not touch broker fence or objects")
+  ca_cleanup(bad_rig.root)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

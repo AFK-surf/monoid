@@ -533,7 +533,7 @@ fn mtb_scenario(n_extra : Int) -> Map[String, MtbMeasure] {
   debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,'rs-1','cc',1000,'claude')", [base_codec::json_str(key)]).is_ok(), "seed runtime_session")
 
   // 6) cleared: cleared_note (toldCleared).
-  context_cleared(db, owner, key, true)
+  context_cleared(owner, key, true)
   let mut cleared_txt = ""
   out.set("cleared", mtb_measure(db, fn() -> String {
     cleared_txt = cleared_note(db, owner, key).unwrap_or("")

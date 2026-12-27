@@ -43,6 +43,223 @@ fn ClientCore::lock_changed_since(self : ClientCore, ws : String, was : LockWas)
   g(now.head) != g(was.head) || hh(now.head) != hh(was.head) || (now.head.is_some() && !now.cloud_only && was.cloud_only)
 }
 
+/// Choose the best verified complete foreign chain among `served`, preferring the cloud's view genesis when present.
+fn ClientCore::pick_foreign_lock_chain(
+  self : ClientCore,
+  ws : String,
+  was : LockWas,
+  served : Array[LockServed],
+  c : lock::Crypto,
+  require_active : Bool = false,
+) -> Option[(LockHeadSaid, Array[form::Json])] {
+  let says = self.lock_view_says(ws)
+  let was_g = match was.head { Some(h) => h.genesis; None => "" }
+  let vc = self.verified_lock_crypto()
+  let now_secs = (self.rt.now() / 1000L).to_double()
+  let whole : Array[(LockHeadSaid, Array[form::Json])] = []
+  for i in 0..<served.length() {
+    match (served[i].head, served[i].entries) {
+      (Some(h), Some(es)) => if es.length() == h.seq + 1 && !(was.head.is_some() && h.genesis == was_g) {
+        if verified_workspace_chain(ws, es, now_secs, c=vc) != Some(h.genesis) {
+          continue
+        }
+        if require_active {
+          let active = match lock::fold(es, None, vc) {
+            Ok(st) => !st.disabled
+            Err(_) => false
+          }
+          if !active || self.is_retired_genesis(ws, h.genesis) {
+            continue
+          }
+        }
+        whole.push((h, es))
+      }
+      _ => ()
+    }
+  }
+  let says_g = match says { Some(s) => s.genesis; None => "" }
+  let of_says : Array[(LockHeadSaid, Array[form::Json])] = []
+  if says_g.length() > 0 {
+    for i in 0..<whole.length() {
+      if whole[i].0.genesis == says_g {
+        of_says.push(whole[i])
+      }
+    }
+  }
+  let considered = if of_says.length() > 0 { of_says } else { whole }
+  let on_says = fn(a : (LockHeadSaid, Array[form::Json])) -> Bool {
+    match says {
+      Some(s) => s.genesis.length() > 0 && a.0.genesis == s.genesis && a.0.seq >= s.seq && s.seq >= 0 && s.seq < a.1.length() && lock_entry_hash(a.1[s.seq], c) == s.hash
+      None => false
+    }
+  }
+  let ordered : Array[(LockHeadSaid, Array[form::Json])] = []
+  for i in 0..<considered.length() {
+    if on_says(considered[i]) {
+      ordered.push(considered[i])
+    }
+  }
+  for i in 0..<considered.length() {
+    if !on_says(considered[i]) {
+      ordered.push(considered[i])
+    }
+  }
+  if ordered.length() == 0 {
+    return None
+  }
+  let mut h = ordered[0].0
+  let mut es = ordered[0].1
+  for i in 0..<ordered.length() {
+    let (ah, aes) = ordered[i]
+    if ah.genesis != h.genesis || ah.seq <= h.seq || lock_entry_hash(aes[h.seq], c) != h.hash {
+      continue
+    }
+    h = ah
+    es = aes
+  }
+  Some((h, es))
+}
+
+fn ClientCore::lock_named_for_decide(self : ClientCore, ws : String, was : LockWas, was_g : String, is_moved_was : Bool) -> Array[String] {
+  if was.head.is_none() {
+    []
+  } else if is_moved_was && !was.off {
+    self.lock_named_stations(ws, was)
+  } else {
+    match self.lock_slot_state(ws) {
+      Some(s) => if s.genesis == was_g { s.stations.keys() } else { [] }
+      None => []
+    }
+  }
+}
+
+fn ClientCore::lock_resets_for_decide(self : ClientCore, ws : String, was_g : String, is_moved_was : Bool, named : Array[String], served : Array[LockServed]) -> (Map[String, LockResetReceipt], Bool) {
+  let resets : Map[String, LockResetReceipt] = Map::new()
+  let mut forged_reset = false
+  if lr_hex64(was_g) {
+    for i in 0..<served.length() {
+      if served[i].head.is_none() {
+        match verify_lock_reset_receipt(ws, served[i].id, was_g, served[i].reset) {
+          Some(r) => resets.set(served[i].id, r)
+          None => if !is_moved_was && named.contains(served[i].id) && linear_reset_forged(ws, served[i].id, was_g, served[i].reset) {
+            forged_reset = true
+          }
+        }
+      }
+    }
+  }
+  (resets, forged_reset)
+}
+
+/// Whether `g` was signed locally on this device (fail-closed on storage read error).
+fn ClientCore::is_genesis_signed_here(self : ClientCore, ws : String, g : String) -> Bool {
+  if self.lock_read_part(ws).signed_here.get(g).is_some() {
+    return true
+  }
+  match self.signed_here_lock_entries(ws) {
+    Ok(xs) => xs.contains(g)
+    Err(_) => true
+  }
+}
+
+/// Zero-trust guard for replacing a `cloud_only` root automatically without a face-to-face adoption prompt.
+fn ClientCore::can_replace_cloud_only_root(
+  self : ClientCore,
+  ws : String,
+  was_g : String,
+  candidate_g : String,
+  named : Array[String],
+  resets : Map[String, LockResetReceipt],
+  served : Array[LockServed],
+) -> Bool {
+  let p = self.lock_read_part(ws)
+  // 1) Never auto-replace a genesis this device signed locally.
+  if self.is_genesis_signed_here(ws, was_g) {
+    return false
+  }
+  // 2) No station in `served` or reachable `p.heads` may report `was_g`.
+  for i in 0..<served.length() {
+    match served[i].head {
+      Some(h) if h.genesis == was_g => return false
+      _ => ()
+    }
+  }
+  for id in p.heads.keys() {
+    if p.unreachable.contains(id) {
+      continue
+    }
+    match p.heads.get(id) {
+      Some(Some(h)) if h.genesis == was_g => return false
+      _ => ()
+    }
+  }
+  // 3) Required roster must come from the signed chain (never cloud-only) and every station must have spoken with no disagreement.
+  let required : Array[String] = match self.held_effective_lock(ws) {
+    Some(e) if e.on != "waiting" => {
+      if named.length() == 0 {
+        return false
+      }
+      named
+    }
+    _ => {
+      let chain_stations : Array[String] = match self.lock_slot_state(ws) {
+        Some(s) if s.genesis == was_g => s.stations.keys()
+        _ => []
+      }
+      if chain_stations.length() == 0 {
+        return false
+      }
+      let out : Array[String] = chain_stations.copy()
+      for id in self.lock_stations(ws) {
+        if !out.contains(id) {
+          out.push(id)
+        }
+      }
+      out
+    }
+  }
+  for i in 0..<required.length() {
+    let id = required[i]
+    if resets.get(id).is_some() {
+      continue
+    }
+    if p.unreachable.contains(id) {
+      return false
+    }
+    let mut matched = false
+    for j in 0..<served.length() {
+      if served[j].id == id {
+        match served[j].head {
+          Some(h) if h.genesis == candidate_g => {
+            matched = true
+            break
+          }
+          _ => ()
+        }
+      }
+    }
+    if !matched {
+      return false
+    }
+  }
+  for i in 0..<served.length() {
+    match served[i].head {
+      Some(h) if h.genesis != candidate_g => return false
+      _ => ()
+    }
+  }
+  for id in p.heads.keys() {
+    if p.unreachable.contains(id) {
+      continue
+    }
+    match p.heads.get(id) {
+      Some(Some(h)) if h.genesis != candidate_g => return false
+      _ => ()
+    }
+  }
+  true
+}
+
 /// `readLockOnce` after its answers: what they say decided and held once; `k` told whether a station answered.
 fn ClientCore::lock_read_decide_k(
   self : ClientCore,
@@ -55,6 +272,7 @@ fn ClientCore::lock_read_decide_k(
   off_before : Option[(String, String)],
   k : (LockReadOut) -> Unit,
   given_failed : Option[String] = None,
+  notify_obs : Bool = false,
 ) -> Unit {
   let ws = f.ws
   let p = self.lock_read_part(ws)
@@ -77,91 +295,68 @@ fn ClientCore::lock_read_decide_k(
       Some(h) => h
       None => panic("unreachable")
     }
-    // (the longest chain that goes on from the one held, where all that do agree as far as they go; what parts kept
-    // with what is held, the rules choosing)
-    let on : Array[(LockHeadSaid, Array[form::Json])] = []
+    // (a `cloud_only` lock gives way to a station's verified foreign root when no station confirms `held.genesis`)
+    let mut any_same_root = false
     for i in 0..<served.length() {
-      let a = served[i]
-      match (a.head, a.entries) {
-        (Some(h), Some(es)) => if h.genesis == held.genesis {
-          if a.parts {
-            for j in 0..<es.length() {
-              parted.push(es[j])
-            }
-          } else if es.length() == h.seq + 1 && h.seq > held.seq {
-            on.push((h, es))
-          }
-        }
+      match served[i].head {
+        Some(h) if h.genesis == held.genesis => { any_same_root = true }
         _ => ()
       }
     }
-    lock_sort_on(on)
-    for i in 0..<on.length() {
-      let (h, es) = on[i]
-      let cur_seq = match head { Some(x) => x.seq; None => -1 }
-      if cur_seq < h.seq {
-        head = Some(h)
-        entries = es
-      } else if h.seq < entries.length() && lock_entry_hash(entries[h.seq], c) != h.hash {
-        for j in (held.seq + 1)..<es.length() {
-          parted.push(es[j])
+    if was.cloud_only && !any_same_root {
+      let was_g0 = held.genesis
+      let is_moved0 = was.moved
+      let named_pre = self.lock_named_for_decide(ws, was, was_g0, is_moved0)
+      let (resets_pre, _) = self.lock_resets_for_decide(ws, was_g0, is_moved0, named_pre, served)
+      match self.pick_foreign_lock_chain(ws, was, served, c, require_active=true) {
+        Some((h, es)) => if self.can_replace_cloud_only_root(ws, was_g0, h.genesis, named_pre, resets_pre, served) {
+          head = Some(h)
+          entries = es
+        }
+        None => ()
+      }
+    } else {
+      // (the longest chain that goes on from the one held, where all that do agree as far as they go; what parts kept
+      // with what is held, the rules choosing)
+      let on : Array[(LockHeadSaid, Array[form::Json])] = []
+      for i in 0..<served.length() {
+        let a = served[i]
+        match (a.head, a.entries) {
+          (Some(h), Some(es)) => if h.genesis == held.genesis {
+            if a.parts {
+              for j in 0..<es.length() {
+                parted.push(es[j])
+              }
+            } else if es.length() == h.seq + 1 && h.seq > held.seq {
+              on.push((h, es))
+            }
+          }
+          _ => ()
+        }
+      }
+      lock_sort_on(on)
+      for i in 0..<on.length() {
+        let (h, es) = on[i]
+        let cur_seq = match head { Some(x) => x.seq; None => -1 }
+        if cur_seq < h.seq {
+          head = Some(h)
+          entries = es
+        } else if h.seq < entries.length() && lock_entry_hash(entries[h.seq], c) != h.hash {
+          for j in (held.seq + 1)..<es.length() {
+            parted.push(es[j])
+          }
         }
       }
     }
   } else {
     // (none held, or the one held off: which lock of those the stations keep; the cloud's view preferred where a
     // station keeps the lock it names, never a refusal of what honest stations keep)
-    let says = self.lock_view_says(ws)
-    let was_g = match was.head { Some(h) => h.genesis; None => "" }
-    let whole : Array[(LockHeadSaid, Array[form::Json])] = []
-    for i in 0..<served.length() {
-      match (served[i].head, served[i].entries) {
-        (Some(h), Some(es)) => if es.length() == h.seq + 1 && !(was.head.is_some() && h.genesis == was_g) {
-          whole.push((h, es))
-        }
-        _ => ()
+    match self.pick_foreign_lock_chain(ws, was, served, c) {
+      Some((h, es)) => {
+        head = Some(h)
+        entries = es
       }
-    }
-    let says_g = match says { Some(s) => s.genesis; None => "" }
-    let of_says : Array[(LockHeadSaid, Array[form::Json])] = []
-    if says_g.length() > 0 {
-      for i in 0..<whole.length() {
-        if whole[i].0.genesis == says_g {
-          of_says.push(whole[i])
-        }
-      }
-    }
-    let considered = if of_says.length() > 0 { of_says } else { whole }
-    let on_says = fn(a : (LockHeadSaid, Array[form::Json])) -> Bool {
-      match says {
-        Some(s) => s.genesis.length() > 0 && a.0.genesis == s.genesis && a.0.seq >= s.seq && s.seq >= 0 && s.seq < a.1.length() && lock_entry_hash(a.1[s.seq], c) == s.hash
-        None => false
-      }
-    }
-    let ordered : Array[(LockHeadSaid, Array[form::Json])] = []
-    for i in 0..<considered.length() {
-      if on_says(considered[i]) {
-        ordered.push(considered[i])
-      }
-    }
-    for i in 0..<considered.length() {
-      if !on_says(considered[i]) {
-        ordered.push(considered[i])
-      }
-    }
-    if ordered.length() > 0 {
-      let mut h = ordered[0].0
-      let mut es = ordered[0].1
-      for i in 0..<ordered.length() {
-        let (ah, aes) = ordered[i]
-        if ah.genesis != h.genesis || ah.seq <= h.seq || lock_entry_hash(aes[h.seq], c) != h.hash {
-          continue
-        }
-        h = ah
-        es = aes
-      }
-      head = Some(h)
-      entries = es
+      None => ()
     }
   }
   // (none keeps a lock: none, where none was held, or where every station the held one names says so)
@@ -177,10 +372,12 @@ fn ClientCore::lock_read_decide_k(
   let changed = self.lock_changed_since(ws, was)
   let was_g = match was.head { Some(h) => h.genesis; None => "" }
   let was_h = match was.head { Some(h) => h.hash; None => "" }
+  let head_g = match head { Some(h) => h.genesis; None => "" }
   let is_moved_was = was.head.is_some() && was.moved
+  let switched_cloud_only = was.cloud_only && !off && head.is_some() && head_g != was_g
   // (where the chain moved, its logs and bodies of this read merged first, so a station a log of this round names is
   // not missed by the end's check; the state in force before them kept to see an `off` that came)
-  if !changed && is_moved_was {
+  if !changed && is_moved_was && !switched_cloud_only {
     let mf = self.moved_read_fence(ws, was_g)
     let logs : Array[base_codec::Json] = []
     let bodies : Array[base_codec::Json] = []
@@ -202,32 +399,8 @@ fn ClientCore::lock_read_decide_k(
     }
   }
   // (the stations the state in force names, where the chain moved and it is said; else the chain's)
-  let named : Array[String] = if was.head.is_none() {
-    []
-  } else if is_moved_was && !was.off {
-    self.lock_named_stations(ws, was)
-  } else {
-    match self.lock_slot_state(ws) {
-      Some(s) => if s.genesis == was_g { s.stations.keys() } else { [] }
-      None => []
-    }
-  }
-  let resets : Map[String, LockResetReceipt] = Map::new()
-  // (of a linear lock: a station it names that answered none with a forged receipt ends nothing on this read; one
-  // giving none, or a true one of its own for an earlier lock, gives none of this one: `linear_reset_forged`)
-  let mut forged_reset = false
-  if was.head.is_some() && lr_hex64(was_g) {
-    for i in 0..<served.length() {
-      if served[i].head.is_none() {
-        match verify_lock_reset_receipt(ws, served[i].id, was_g, served[i].reset) {
-          Some(r) => resets.set(served[i].id, r)
-          None => if !is_moved_was && named.contains(served[i].id) && linear_reset_forged(ws, served[i].id, was_g, served[i].reset) {
-            forged_reset = true
-          }
-        }
-      }
-    }
-  }
+  let named = self.lock_named_for_decide(ws, was, was_g, is_moved_was)
+  let (resets, forged_reset) = if was.head.is_some() { self.lock_resets_for_decide(ws, was_g, is_moved_was, named, served) } else { (Map::new(), false) }
   let reset_ids : Map[String, Bool] = Map::new()
   let rks = resets.keys()
   for i in 0..<rks.length() {
@@ -318,7 +491,7 @@ fn ClientCore::lock_read_decide_k(
   }
   // (one the held lock names keeps none, and not all it names were asked: they are, now; each reset on its own
   // machine tells it alone, and no such read by itself is the lock's end)
-  if !off {
+  if !off && !switched_cloud_only {
     let mut some_named_none = false
     let mut some_unasked = false
     for i in 0..<named.length() {
@@ -330,8 +503,19 @@ fn ClientCore::lock_read_decide_k(
       }
     }
     if some_named_none && some_unasked {
-      self.read_lock_of_k(ws, self.lock_stations(ws), k)
-      return
+      let next = self.lock_stations(ws)
+      let mut has_new = false
+      for i in 0..<next.length() {
+        if !stations.contains(next[i]) {
+          has_new = true
+          break
+        }
+      }
+      if has_new {
+        // Call `read_lock_once_k` directly so an outer `p.reading` queue owner finishes cleanly instead of deadlocking.
+        self.read_lock_once_k(ws, next, k, notify_obs=notify_obs, check_moved_return=false)
+        return
+      }
     }
   }
   // (stations seen keeping the lock taken: only one that showed its genesis whole confirms a lock the cloud alone kept)
@@ -353,8 +537,28 @@ fn ClientCore::lock_read_decide_k(
   let stay_cloud_only = head.is_some() && confirmed.length() == 0 && was.cloud_only
   // (a chain of the root held moving in this read, what it is made of read with it: held with it in one write, its
   // state in force made of that from the first, never `waiting` meanwhile, `readLockOnce`'s `givenOf` before `hold`)
-  let moving_kept = if !is_moved_was && head.is_some() && mv_has_moved(entries) { self.moved_kept_of(ws, served) } else { None }
-  let (err, held_ok) = match self.lock_read_hold(ws, was, head, entries, parted, stay_cloud_only, kept=moving_kept) {
+  let moving_kept = if (!is_moved_was || switched_cloud_only) && head.is_some() && mv_has_moved(entries) {
+    if switched_cloud_only {
+      let matching : Array[LockServed] = []
+      for i in 0..<served.length() {
+        match served[i].head {
+          Some(ah) if ah.genesis == head_g => matching.push(served[i])
+          _ => ()
+        }
+      }
+      self.moved_kept_of(ws, matching)
+    } else {
+      self.moved_kept_of(ws, served)
+    }
+  } else {
+    None
+  }
+  let (err, held_ok) = match self.lock_read_hold(
+    ws, was, head, entries, parted, stay_cloud_only,
+    kept=moving_kept,
+    allow_cloud_only_replace=switched_cloud_only,
+    swap_refusal_rev=if switched_cloud_only { Some(refusal_rev) } else { None },
+  ) {
     Ok(b) => (None, b)
     Err(e) => (Some(e), false)
   }
@@ -372,7 +576,7 @@ fn ClientCore::lock_read_decide_k(
   // (where the chain held moved and its logs and bodies were not taken before it was held: taken now, of that root;
   // what could not be written is the read's failure, the sync to read again)
   let kept_err : Array[Option[String]] = [err]
-  if err.is_none() && !(!changed && is_moved_was) {
+  if err.is_none() && (switched_cloud_only || !(!changed && is_moved_was)) {
     match head {
       Some(h) => {
         // (`adopt_read_fence`: keeps bound member logs read for an owner's unmoved chain before `movedBySelf` as well as
@@ -382,6 +586,12 @@ fn ClientCore::lock_read_decide_k(
           let logs : Array[base_codec::Json] = []
           let bodies : Array[base_codec::Json] = []
           for i in 0..<served.length() {
+            if switched_cloud_only {
+              match served[i].head {
+                Some(ah) if ah.genesis == h.genesis => ()
+                _ => continue
+              }
+            }
             for j in 0..<served[i].logs.length() {
               logs.push(served[i].logs[j])
             }
@@ -460,6 +670,8 @@ fn ClientCore::lock_read_hold(
   parted : Array[form::Json],
   stay_cloud_only : Bool,
   kept : Option[MovedKept] = None,
+  allow_cloud_only_replace : Bool = false,
+  swap_refusal_rev : Option[Int64] = None,
 ) -> Result[Bool, String] {
   let h = match head {
     Some(h) => h
@@ -474,7 +686,7 @@ fn ClientCore::lock_read_hold(
     for i in 0..<parted.length() {
       all.push(parted[i])
     }
-    match self.apply_lock_chain_for_workspace(ws, all, h.genesis, cloud_only=stay_cloud_only, from_station=!stay_cloud_only, kept=kept) {
+    match self.apply_lock_chain_for_workspace(ws, all, h.genesis, cloud_only=stay_cloud_only, from_station=!stay_cloud_only, kept=kept, allow_cloud_only_replace=allow_cloud_only_replace, swap_refusal_rev=swap_refusal_rev) {
       Ok(_) => ()
       Err(msg) => {
         if msg.contains("failed to persist lock state") || msg.contains("persisted lock state unreadable") {

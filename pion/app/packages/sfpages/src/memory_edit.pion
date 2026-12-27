@@ -88,14 +88,10 @@ fn memory_writable(core : settings::Core, here : () -> settings::Here, address :
 }
 
 ///|
-/// Whether a station's 404 for PUT /memory says the skill is gone, not that the station has no such route. By the
-/// code the station gives it (the core says the message in the viewer's language then, so its words say nothing); by
-/// share/memory.ts `edit`'s words for a station from before codes, or a core that does not know the key.
+/// Whether a station's 404 for PUT /memory says the skill is gone, not that the station has no such route. Check only
+/// `errorCode.key` because the core writes `message` in the viewer's language.
 fn memory_edit_gone(e : codec::Json) -> Bool {
-  let key = settings::text(settings::field(Some(e), "errorCode"), "key")
-  if key != "" { return key == "station.refused.memory.skillGone" }
-  let m = settings::text(Some(e), "message")
-  m.contains("no such skill") || m.contains("no skills here")
+  settings::text(settings::field(Some(e), "errorCode"), "key") == "station.refused.memory.skillGone"
 }
 
 ///|

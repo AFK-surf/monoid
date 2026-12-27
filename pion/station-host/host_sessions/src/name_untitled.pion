@@ -102,17 +102,5 @@ fn start_title_with(
     row: srow, turn, prompt: user_line(name_untitled_words(to)), tried: [], pending: None,
     thread_id, trigger_ts, unsupported_from: None, on_start,
   }
-  begin_failover_result(w, s, e, db, owner, key, launch, now)?
-  // The preceding turn cleared running. While suspended, start_runner has not set it again.
-  if has_suspended_turn(owner, key) {
-    match e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)]) {
-      Err(err) => {
-        let _ = take_suspended_turn(owner, key)
-        owner.release_slot(key)
-        return Err(err)
-      }
-      Ok(_) => ()
-    }
-  }
-  Ok(())
+  begin_failover_result(w, s, e, db, owner, key, launch, now)
 }

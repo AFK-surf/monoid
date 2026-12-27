@@ -1,0 +1,141 @@
+# Once a day: every screen of the app, each of its controls pressed, and nothing that shows may change more than once for
+# a press ("switches still", pion/app/packages/sfapp/src/switches_still_wbtest_test.pion). Too dear for every pull
+# request, so it blocks none. A day with nothing new under pion/ since it last passed runs nothing; once it failed it runs
+# every day until it passes. A failure opens one issue, or says so in the one open: the screens, and the commits one of
+# which did it. Passing closes it. Mend the cause on main; never add a row to its known failures to pass, nor run it again.
+name: switches-daily
+on:
+  schedule:
+    - cron: "37 20 * * *"
+  workflow_dispatch:
+concurrency:
+  group: switches-daily
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: read # the runs before this one (`plan`)
+jobs:
+  plan:
+    if: github.repository == 'AFK-surf/monoid'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.since.outputs.run }}
+      good: ${{ steps.since.outputs.good }}
+      known: ${{ steps.since.outputs.known }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: since
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # (each run on main that ended, the latest first: how it ended, and at which commit. Whatever cannot be asked or
+          # compared here only means the screens run: it never keeps them from running)
+          known=true
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/switches-daily.yml/runs?branch=main&status=completed&per_page=100" \
+            --jq '.workflow_runs[] | "\(.conclusion) \(.head_sha)"' > "$RUNNER_TEMP/runs" \
+            || { known=false; : > "$RUNNER_TEMP/runs"; echo "::warning::the runs before this one could not be read: running the screens"; }
+          last=$(sed -n '1s/ .*//p' "$RUNNER_TEMP/runs")
+          good=$(sed -n 's/^success //p' "$RUNNER_TEMP/runs" | sed -n 1p)
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$last" = success ]; then
+            code=0
+            { git fetch -q --depth 1 origin "$good" && git diff --quiet "$good" HEAD -- pion; } || code=$?
+            case $code in
+              0) run=false ;;
+              1) ;;
+              *) echo "::warning::$good, where it last passed, could not be compared: running the screens" ;;
+            esac
+          fi
+          echo "last run: ${last:-none}; last passed at ${good:-none}; run: $run"
+          printf 'run=%s\ngood=%s\nknown=%s\n' "$run" "$good" "$known" >> "$GITHUB_OUTPUT"
+  screens:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-linker
+      - id: pion-ui
+        uses: ./.github/actions/pion-ui
+        with: { slot: switches-daily, seed: pion-ui-cas-sfapp-linux-x64-v1-, token: "${{ secrets.PION_TOKEN }}" }
+      - name: Build the app's tests
+        run: |
+          t0=$(date +%s)
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp --shard 1/1 \
+            --include-name-substr "switches still: screen" --build-only --save-testbin "$RUNNER_TEMP/testbin"
+          echo "[timing] build: $(( $(date +%s) - t0 )) s"
+      - name: Press every control (${{ matrix.part }} of 3)
+        run: |
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          TIMEFORMAT='[timing] screens ${{ matrix.part }}/3: %R s, %U + %S CPU s'
+          code=0
+          time python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp --shard ${{ matrix.part }}/3 \
+            --include-name-substr "switches still: screen" --reuse-testbin "$RUNNER_TEMP/testbin" \
+            --known-fail-file pion/app/scripts/switches_known_upstream_red.json --jobs 4 > "$RUNNER_TEMP/out" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/out"
+          # (what the issue says of it: a line for each control that changed more than once, or the test's name)
+          mkdir -p "$RUNNER_TEMP/said"
+          sed -n '/^::error::FAIL/,$p' "$RUNNER_TEMP/out" | grep -E '^::error::FAIL|: changes [0-9]+ times' | sed 's/^::error::FAIL[^:]*: //' > "$RUNNER_TEMP/said/${{ matrix.part }}.txt" || true
+          exit $code
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with: { name: "switches-said-${{ matrix.part }}", path: "${{ runner.temp }}/said", if-no-files-found: ignore }
+  tell:
+    needs: [plan, screens]
+    if: ${{ !cancelled() && github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main' && needs.plan.outputs.run != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PLAN: ${{ needs.plan.result }}
+          SCREENS: ${{ needs.screens.result }}
+          GOOD: ${{ needs.plan.outputs.good }}
+          KNOWN: ${{ needs.plan.outputs.known }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="switches-daily failing"
+          # (this workflow's own issue alone: the repository is public, and anyone may open one by the same title)
+          number=$(gh issue list --state open --search "in:title \"$title\" author:app/github-actions" --json number,title \
+            --jq "map(select(.title == \"$title\"))[0].number // empty")
+          if [ "$PLAN" = success ] && [ "$SCREENS" = success ]; then
+            [ -z "$number" ] || gh issue close "$number" --comment "Every screen passes again at $GITHUB_SHA: $RUN"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/said"
+          gh run download "$GITHUB_RUN_ID" --pattern 'switches-said-*' --dir "$RUNNER_TEMP/said" || true
+          {
+            echo "A press changes what shows more than once, or the check could not run: $RUN"
+            echo
+            if [ -n "$GOOD" ]; then echo "It came in ${GOOD}...$GITHUB_SHA: https://github.com/$GH_REPO/compare/${GOOD}...$GITHUB_SHA"
+            elif [ "$KNOWN" = true ]; then echo "None of the runs before it (the last 100) passed: it came in by $GITHUB_SHA."
+            else echo "The runs before it could not be read, so where it came in is not known: by $GITHUB_SHA."; fi
+            echo
+            # (every screen by its number, then what changed on them, as much as an issue is read for)
+            find "$RUNNER_TEMP/said" -name '*.txt' | sort | xargs -r cat | sort -Vu > "$RUNNER_TEMP/lines"
+            grep '^switches still: screen' "$RUNNER_TEMP/lines" > "$RUNNER_TEMP/failed" || true
+            grep -v '^switches still: screen' "$RUNNER_TEMP/lines" > "$RUNNER_TEMP/changed" || true
+            if [ -s "$RUNNER_TEMP/lines" ]; then
+              echo "What the parts that named their screens said (a part cut short names none: the run's log has it all):"
+              echo
+              sed 's/^/- /' "$RUNNER_TEMP/failed"
+              head -60 "$RUNNER_TEMP/changed" | sed 's/^/- /'
+              n=$(wc -l < "$RUNNER_TEMP/changed")
+              if [ "$n" -gt 60 ]; then echo; echo "The first 60 of $n changes: the rest are in the run's log."; fi
+            else echo "No screen's details are at hand: see the run's log."; fi
+          } > "$RUNNER_TEMP/body"
+          if [ -n "$number" ]; then gh issue comment "$number" --body-file "$RUNNER_TEMP/body"
+          else gh issue create --title "$title" --body-file "$RUNNER_TEMP/body"; fi

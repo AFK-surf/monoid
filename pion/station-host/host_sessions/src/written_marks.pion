@@ -319,7 +319,7 @@ fn written_marks_told(db : sql_db::Db, owner : TurnOwner, key : String, turn : S
       if first { for t in written_began(run, p) { also.push(t) } }
       also
     }
-    let kept = match held { Ok(_) => written_steers_taken_up(db, owner.notices, key, run, run.input, read~, more~); Err(e) => Err(e) }
+    let kept = match held { Ok(_) => written_steers_taken_up(db, owner.notices, key, run, run.input, unread=owner.failover.owed.unread_of(turn), read~, more~); Err(e) => Err(e) }
     if let Err(e) = kept {
       log_err("messages its runner took not noted: " + e.message)
       for t in more() { read.push(t) }

@@ -237,13 +237,14 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
 ///|
 /// A row's title (nav_title's) in `parent`: a chat's title's look, as long as there is room (cut short where the row
 /// has not); `away()`, what it names is not there now: muted. `after` right after it on its line while `after_shown()`
-/// says (a tag: an account's plan), 8 apart across their middle, the first to leave the line where it has not the room
-/// for both: the title is never cut short for it (the user, 2026-11-14: the plan cut the name short in the narrowest
-/// sidebar; 2026-11-17: 「侧栏加回套餐，窄了先收起」).
+/// says (a tag: a station's 本机 or an account's plan), 8 apart across their middle. By default (`keep_after=false`),
+/// `after` drops before the title is cut short; when `keep_after=true`, the title cuts short first so `after` (such as
+/// a plan tier) stays visible at sidebar widths, dropping `after` only when the line is too narrow for a readable title.
 
-pub fn nav_title_node(parent : view::View, words : () -> String, away? : () -> Bool, after? : (view::View) -> Unit, after_shown? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn nav_title_node(parent : view::View, words : () -> String, away? : () -> Bool, after? : (view::View) -> Unit, after_shown? : () -> Bool, keep_after? : Bool, loc~ : String = "") -> Unit {
   let away = match away { Some(v) => v, None => fn() { false } }
   let after_shown = match after_shown { Some(v) => v, None => fn() { true } }
+  let keep_after = match keep_after { Some(v) => v, None => false }
 
   let look = fn() {
     let look = theme().chat_list.title.then(nav_cut)
@@ -259,10 +260,13 @@ pub fn nav_title_node(parent : view::View, words : () -> String, away? : () -> B
       Option::None => words_node(w, words, look, loc="src/controls/nav_item_node.pion@ui") |> ignore
       Some(a) => {
         w.row(.Is(true), loc="src/controls/nav_item_node.pion@ui").lines_up_baseline(.Is(true), loc="src/controls/nav_item_node.pion@ui").fits(.Is(true), loc="src/controls/nav_item_node.pion@ui") |> ignore
-        // (the title kept whole while what follows may leave for it: cut short only once that has gone)
-        words_node(w, words, look, loc="src/controls/nav_item_node.pion@ui").shrink(.Is(1.0), loc="src/controls/nav_item_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui").fit_whole(.Is(true), loc="src/controls/nav_item_node.pion@ui") |> ignore
+        let title_v = words_node(w, words, look, loc="src/controls/nav_item_node.pion@ui").shrink(.Is(1.0), loc="src/controls/nav_item_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui")
+        if !keep_after {
+          // (default: the title kept whole while `after` may leave for it; cut short only once that has gone)
+          title_v.fit_whole(.Is(true), loc="src/controls/nav_item_node.pion@ui") |> ignore
+        }
         w.show(after_shown, fn(s) {
-          s.margin(.Is((8.0, 0.0, 0.0, 0.0)), loc="src/controls/nav_item_node.pion@ui").drops(.Is(1), loc="src/controls/nav_item_node.pion@ui") |> ignore
+          s.shrink(.Is(0.0), loc="src/controls/nav_item_node.pion@ui").margin(.Is((8.0, 0.0, 0.0, 0.0)), loc="src/controls/nav_item_node.pion@ui").drops(.Is(1), loc="src/controls/nav_item_node.pion@ui") |> ignore
           a(s)
         }, loc="src/controls/nav_item_node.pion@ui")
       }

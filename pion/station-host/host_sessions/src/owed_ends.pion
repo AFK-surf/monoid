@@ -45,6 +45,12 @@ struct OwedEnds {
   mut spans : Option[RunSpans]
   // By turn: what its leader is told of its end, kept in the write that ends it (job_runs `opener_owe`), whichever does.
   telling : Map[String, base_codec::Json]
+  // By turn: what its agent was given and the store has yet to note (owed_given.pion), and when that is tried again.
+  given : Map[String, GivenInput]
+  mut given_due : Int64
+  mut given_tries : Int
+  // What `settle_owed_given` has to log.
+  mut given_said : Array[String]
 }
 
 fn OwedEnds::tells(self : OwedEnds, turn : String, state : String, words : String, at : Int64) -> Unit {
@@ -53,7 +59,8 @@ fn OwedEnds::tells(self : OwedEnds, turn : String, state : String, words : Strin
 
 // `o` as the write that ends it is asked with, or a hand-over carries it.
 fn OwedEnds::said(self : OwedEnds, o : OwedEnd) -> base_codec::Json {
-  match self.telling.get(o.turn) { Some(owed) => with_key(o.to_json(), "opener", owed); None => o.to_json() }
+  let told = match self.telling.get(o.turn) { Some(owed) => with_key(o.to_json(), "opener", owed); None => o.to_json() }
+  match self.given.get(o.turn) { Some(g) => with_key(told, "given", g.to_json()); None => told }
 }
 
 let OWED_END_FIRST_MS : Int64 = 1000L
@@ -63,7 +70,7 @@ let OWED_END_MOST_MS : Int64 = 30000L
 // How long the ends owed may take to be written and told at one go; the rest is tried later, or handed on.
 let OWED_ENDS_GO_MS : Int64 = 1000L
 
-fn OwedEnds::new() -> OwedEnds { OwedEnds::{ by: Map::new(), landed: [], spans: None, telling: Map::new() } }
+fn OwedEnds::new() -> OwedEnds { OwedEnds::{ by: Map::new(), landed: [], spans: None, telling: Map::new(), given: Map::new(), given_due: 0L, given_tries: 0, given_said: [] } }
 
 // The span of its turn ends with it now, not as it is written: by then the span of the next turn may have taken its place.
 fn OwedEnds::owe(self : OwedEnds, o : OwedEnd) -> Unit {
@@ -138,6 +145,8 @@ fn OwedEnd::to_json(self : OwedEnd) -> base_codec::Json {
 fn OwedEnds::take_up(self : OwedEnds, handed : Array[base_codec::Json]) -> Unit {
   for j in handed {
     let (key, turn, status) = (field(j, "key"), field(j, "turn"), field(j, "status"))
+    if key != "" && turn != "" { self.take_up_given(key, turn, prop(j, "given")) }
+    // (a turn that goes on is named for that alone)
     let at = match prop(j, "at") { Num(n, _) if n > 0.0 => n.to_int64(); _ => continue }
     if key == "" || turn == "" || status == "" { continue }
     if prop(j, "opener") is Obj(_) { self.telling.set(turn, prop(j, "opener")) }
@@ -153,7 +162,12 @@ fn OwedEnds::take_up(self : OwedEnds, handed : Array[base_codec::Json]) -> Unit 
 
 fn OwedEnds::hand_on(self : OwedEnds) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
-  for key in self.by.keys() { out.push(self.said(self.by[key])) }
+  let ended : Map[String, Bool] = Map::new()
+  for key in self.by.keys() { out.push(self.said(self.by[key])); ended.set(self.by[key].turn, true) }
+  for turn in self.given.keys() {
+    let g = self.given[turn]
+    if !ended.contains(turn) { out.push(base_codec::json_obj([("key", base_codec::json_str(g.key)), ("turn", base_codec::json_str(turn)), ("given", g.to_json())])) }
+  }
   out
 }
 
@@ -161,17 +175,22 @@ fn owes_end(owed : Option[OwedEnds], key : String) -> Bool {
   match owed { Some(o) => o.by.contains(key); None => false }
 }
 
-fn OwedEnd::put_off(self : OwedEnd, now_mono_ms : Int64) -> Unit {
+// How long after so many tries the next is made.
+fn owed_end_wait(tries : Int) -> Int64 {
   let mut wait = OWED_END_FIRST_MS
-  for _ in 0..<self.tries { if wait < OWED_END_MOST_MS { wait = wait * 2L } }
+  for _ in 0..<tries { if wait < OWED_END_MOST_MS { wait = wait * 2L } }
+  if wait < OWED_END_MOST_MS { wait } else { OWED_END_MOST_MS }
+}
+
+fn OwedEnd::put_off(self : OwedEnd, now_mono_ms : Int64) -> Unit {
+  self.due_mono_ms = now_mono_ms + owed_end_wait(self.tries)
   self.tries += 1
-  self.due_mono_ms = now_mono_ms + (if wait < OWED_END_MOST_MS { wait } else { OWED_END_MOST_MS })
 }
 
 // How long until the next is tried or told (-1: none).
 fn OwedEnds::delay(self : OwedEnds, now_mono_ms : Int64) -> Int64 {
   if self.landed.length() > 0 { return 0L }
-  let mut least = -1L
+  let mut least = if self.given.length() == 0 { -1L } else if self.given_due > now_mono_ms { self.given_due - now_mono_ms } else { 0L }
   for key in self.by.keys() {
     let left = self.by[key].due_mono_ms - now_mono_ms
     let wait = if left > 0L { left } else { 0L }
@@ -189,6 +208,16 @@ fn settle_owed_ends(
   slack_live~ : Option[(String, String, String, String, SlackLiveAction) -> Unit] = None,
   lengths~ : Option[TranscriptLengthsGatherer] = None,
 ) -> Unit {
+  // (before the ends: what a turn was given is noted by when it is over)
+  if all || e.owed.given_due <= now_mono_ms {
+    let _ = settle_owed_given(db, owner, e.owed, now_mono_ms)
+  }
+  // (a look at the inbox tries it too, and has nothing to log with)
+  if e.owed.given_said.length() > 0 {
+    let said = e.owed.given_said
+    e.owed.given_said = []
+    match w_opt { Some(w) => { for why in said { io_eprintln(w, why) } }; None => () }
+  }
   let landed = e.owed.landed
   e.owed.landed = []
   for o in landed {

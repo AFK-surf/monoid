@@ -171,10 +171,13 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
       loc="src/sfpages/archive_node.pion@stillfail",
     )
     btn_ref.v = Some(btn)
-    filter_dot_bind(btn, filtered, 23.0, 5.0)
+    filter_dot_bind_by(btn, filtered, fn() {
+      let s = sf::icon_button_resolved_side(a)
+      (s - 9.0, if s <= 28.0 { 3.0 } else { 5.0 })
+    })
   }
   match bar_actions {
-    Some(f) => f(make_funnel, fn(_) { sf::button_height() })
+    Some(f) => f(make_funnel, fn(look) { if look is .Wide && sf::comma_look_now() { sf::bar_key_side() } else { sf::button_height() } })
     Option::None => ()
   }
   let scroll = view::Scroll::list()

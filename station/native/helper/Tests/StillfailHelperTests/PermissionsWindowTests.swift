@@ -462,20 +462,83 @@ func aGrantTakenBackIsShownSoAndKeepsTheWindowOpen() async {
 @MainActor
 @Test
 func controlOfChosenAppsAloneIsNoGrant() {
-  let looks = Looks([.accessibility])
+  let looks = Looks([.screenRecording, .accessibility])
+  looks.model.words = [
+    "captureWhy": "capture note",
+    "controlWhy": "control note",
+    "controlChosenWhy": "remove first",
+  ]
   var chosen: [Bool] = []
+  var changed: [[PermissionsModel.Row]] = []
   looks.model.onChosenApps = { chosen.append($0) }
-  func look(_ fresh: [String: Any]) {
+  looks.model.onRowsChanged = { changed.append($0) }
+  func look(_ fresh: [String: Any]?) {
     looks.model.refresh()
     looks.answer(fresh)
   }
-  look(["control": false, "controlChosen": true])
+  look(["capture": false, "control": false, "controlChosen": true])
   #expect(!looks.model.allGranted && looks.closed == 0)
-  // Taken out of the list, then added for every app.
-  look(["control": false, "controlChosen": false])
-  look(["control": true, "controlChosen": false])
+  #expect(looks.model.controlChosen == true)
+  #expect(changed.count == 1)
+  #expect(looks.model.note(for: looks.model.rows[0]) == "capture note")
+  #expect(looks.model.note(for: looks.model.rows[1]) == "remove first")
+  // Repeated unchanged state emits nothing.
+  look(["capture": false, "control": false, "controlChosen": true])
+  #expect(changed.count == 1)
+  // Taken out of the list: only controlChosen flips, still notifies once.
+  look(["capture": false, "control": false, "controlChosen": false])
+  #expect(looks.model.controlChosen == false)
+  #expect(changed.count == 2)
+  #expect(looks.model.note(for: looks.model.rows[1]) == "control note")
+  look(["capture": false, "control": false, "controlChosen": false])
+  #expect(changed.count == 2)
+  // Back to chosen-only, then both rows and controlChosen change at once: notifies once.
+  look(["capture": false, "control": false, "controlChosen": true])
+  #expect(looks.model.controlChosen == true)
+  #expect(changed.count == 3)
+  look(["capture": true, "control": true, "controlChosen": false])
   #expect(looks.model.allGranted)
-  #expect(chosen == [true, false, false])
+  #expect(looks.model.controlChosen == false)
+  #expect(changed.count == 4)
+  #expect(looks.model.note(for: looks.model.rows[1]) == "control note")
+  // Stale controlChosen true when granted is ignored.
+  look(["capture": true, "control": true, "controlChosen": true])
+  #expect(looks.model.controlChosen == false)
+  #expect(changed.count == 4)
+  #expect(looks.model.note(for: looks.model.rows[1]) == "control note")
+  // Non-boolean JSON values are rejected strictly.
+  looks.model.asked = [.accessibility]
+  changed = []
+  for bogus in [1, NSNumber(value: 1), NSNumber(value: 1.0), "true", NSNull()] as [Any] {
+    look(["control": false, "controlChosen": bogus])
+    #expect(looks.model.controlChosen == false)
+    #expect(looks.model.note(for: looks.model.rows[0]) == "control note")
+  }
+  #expect(changed.count == 1)
+  // Reopening clears controlChosen and the reused floating guide before the first reply arrives (or if it is nil).
+  let flow = PermissionFlowController(configuration: .init(promptForAccessibilityTrust: false))
+  defer { flow.closePanel(returnToPreviousApp: false) }
+  looks.model.onChosenApps = { [weak flow] value in
+    chosen.append(value)
+    flow?.hasChosenAppsOnly = value
+  }
+  look(["control": false, "controlChosen": true])
+  #expect(looks.model.controlChosen == true)
+  #expect(flow.hasChosenAppsOnly == true)
+  looks.model.refresh()
+  looks.model.stopPolling()
+  looks.model.reset()
+  #expect(looks.model.controlChosen == false)
+  #expect(flow.hasChosenAppsOnly == false)
+  #expect(looks.model.note(for: .init(grant: .accessibility, granted: false)) == "control note")
+  looks.model.asked = [.accessibility]
+  looks.answer(["control": false, "controlChosen": true])
+  #expect(looks.model.controlChosen == false)
+  #expect(flow.hasChosenAppsOnly == false)
+  look(nil)
+  #expect(looks.model.controlChosen == false)
+  #expect(flow.hasChosenAppsOnly == false)
+  #expect(chosen == [true, true, false, false, true, false, false, false, false, false, false, false, true, false])
 }
 
 @MainActor

@@ -328,6 +328,8 @@ fn ClientCore::lock_open_signed_k(
       finish(Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))))
       return
     }
+    self.lock_read_part(ws).signed_here.set(gh, true)
+    self.note_signed_here_lock_entry(ws, gh)
     self.commit_genesis_k(fence, genesis, gh, fn(r : Result[Array[form::Json], protocol::CoreError]) -> Unit {
       match r {
         Err(e) => finish(Err(e))

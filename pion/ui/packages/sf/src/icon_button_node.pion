@@ -26,9 +26,28 @@ import "view"
 /// `pane`: it opens and closes the pane at the right, its icon drawing that as far open as it is (pane_icon_node). The
 /// node.
 
+///|
+/// The rendered side (`w == h`) that `icon_button_node(parent, ..., size?)` produces inside `parent`, accounting for
+/// pushed narrow back-bar pills (`back_bar_lent`) and Comma pane bars (`bar_keys_lent`).
+pub fn icon_button_resolved_side(parent : view::View, size? : Double) -> Double {
+  let in_back_bar = parent.lent(back_bar_lent).unwrap_or(false)
+  if in_back_bar && !glass::in_liquid_pill(parent) {
+    return nav_pill_key()
+  }
+  let lent_key = parent.lent(bar_keys_lent)
+  if in_back_bar {
+    lent_key.unwrap_or(34.0)
+  } else {
+    match size {
+      Some(v) => v
+      None => lent_key.unwrap_or(icon_button_side)
+    }
+  }
+}
+
 pub fn icon_button_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, tips? : TipLayer, size? : Double, icon_size? : Double, icon_now? : () -> String, disabled? : () -> Bool, busy? : () -> Bool, linked? : () -> Option[paint::CornerOf], shortcut? : String, ink? : () -> Int64, radius? : () -> Double, grounded? : Bool, on? : () -> Bool, pane? : PaneOpen, loc~ : String = "") -> view::View {
   // (none said: the side its bar's group of keys says (bar_keys_lent), else an icon button's)
-  let size = match size { Some(v) => v, None => parent.lent(bar_keys_lent).unwrap_or(icon_button_side) }
+  let size = icon_button_resolved_side(parent, size?=size)
   let icon_size = match icon_size { Some(v) => v, None => 16.0 }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let shortcut = match shortcut { Some(v) => v, None => "" }
@@ -43,7 +62,10 @@ pub fn icon_button_node(parent : view::View, icon : String, label : () -> String
 /// pressed, where it is placed then.
 
 pub fn icon_button_opens_node(parent : view::View, icon : String, label : () -> String, open : (view::View) -> Unit, size? : Double, loc~ : String = "") -> view::View {
-  let size = match size { Some(v) => v, None => icon_button_side }
+  let size = match size {
+    Some(v) => v
+    None => if comma_look_set.untracked() { parent.lent(bar_keys_lent).unwrap_or(icon_button_side) } else { icon_button_side }
+  }
 
   icon_button_by(loc=loc, parent, icon, label, open, Option::None, size, 16.0, Option::None, fn() { false })
 }

@@ -3,12 +3,12 @@
 // Zero imports from `client/core-ts/`: all SQLite, IndexedDB, collation, and network IO stay in `web/src/core/`.
 import { pionCrypto } from "./pion-crypto.ts";
 import { FocusWindowMux } from "./pion-focus-mux.ts";
-import { loadAsyncPionCore, type PionMemory } from "./pion-host.ts";
+import { loadAsyncPionCore } from "./pion-host.ts";
 import type { LoadIroh } from "./pion-iroh.ts";
 import { pionShell } from "./pion-shell.ts";
 import { WorkerSubMux } from "./pion-sub-mux.ts";
 import { pionSqliteOwner } from "./pion-sqlite.ts";
-import { loadCoreWords } from "./pion-words.ts";
+import { prefetchCoreWords } from "./pion-words.ts";
 import { pionZstd } from "./pion-zstd.ts";
 import { WEB_METER } from "./wasm-sql.ts";
 import { WebStorage } from "./web-idb.ts";
@@ -138,7 +138,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     delete error.stack;
     onReport?.(error);
   };
-  const [module, rtMod] = await loadPionCoreArtifacts(urls, { onProgress, splitReport });
+  const takeCoreWords = prefetchCoreWords(urls.wasmUrl, options.locale, options.wordHashes ? { hashes: options.wordHashes } : {});
 
   const storage = new WebStorage(key => IDB_MESSAGES[key] ?? key);
   const meter = WEB_METER;
@@ -244,7 +244,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   }
 
   const { coldUrl } = urls;
-  core = await loadAsyncPionCore(module, rtMod.createPionRuntime, handleEmit, (view, mem: PionMemory, pendingStorage) => {
+  const imports: Parameters<typeof loadAsyncPionCore>[3] = (view, mem, pendingStorage) => {
     const shell = pionShell(mem, dir, storage, name => owner.open(name), meter, runWake, pendingStorage, {
       ...(loadIroh ? { loadIroh } : {}),
       deleteDatabase: owner.deleteDatabase,
@@ -284,7 +284,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       ...directoryImports,
       async pion_core_words(ptr: bigint, len: bigint, out: bigint) {
         const lang = decode.decode(view(ptr, len));
-        const rows = await loadCoreWords(urls.wasmUrl, lang, options.wordHashes ? { hashes: options.wordHashes } : {});
+        const rows = await takeCoreWords(lang);
         return mem.answer(rows, out);
       },
       pion_core_e2e_device_mode: () => 2,
@@ -387,10 +387,18 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         pushSecure(secureGen, id, 0, "{}");
       },
     };
-  }, error => queueMicrotask(() => fatal(error)), coldUrl ? () => loadWasmPart(coldUrl) : undefined, splitReport);
+  };
 
-  owner.bind(() => core.stop(), () => shellShutdown?.());
-  const held = await owner.startHeld();
+  async function loadCore() {
+    const [module, rtMod] = await loadPionCoreArtifacts(urls, { onProgress, splitReport });
+    return loadAsyncPionCore(module, rtMod.createPionRuntime, handleEmit, imports,
+      error => queueMicrotask(() => fatal(error)), coldUrl ? () => loadWasmPart(coldUrl) : undefined, splitReport);
+  }
+
+  // The worker already holds CORE_LOCK. Join both tasks even on failure so a late pool or shell is closed.
+  const stopCore = async () => { await core?.stop(); };
+  owner.bind(stopCore, () => shellShutdown?.());
+  const [wasm, pool] = await Promise.allSettled([loadCore(), owner.startHeld()]);
 
   async function stop(): Promise<void> {
     if (closed) return;
@@ -402,13 +410,20 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     pickedBlobs.clear();
     clientPicked.clear();
     try {
-      await held.close();
+      if (pool.status === "fulfilled") await pool.value.close();
+      else {
+        // A failed startHeld releases its directory, but never owns the core or shell.
+        try { await stopCore(); } finally { shellShutdown?.(); }
+      }
     } finally {
       await storage.close().catch(() => {});
     }
   }
 
   try {
+    if (wasm.status === "rejected") throw wasm.reason;
+    core = wasm.value;
+    if (pool.status === "rejected") throw pool.reason;
     const started = await core.start(dir, origin, testChannel);
     if (!started) throw new Error("Pion core failed to start");
     const deviceParams: Record<string, unknown> = { app: "web" };

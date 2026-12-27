@@ -45,6 +45,7 @@ enum { HC_AWAY = 0, HC_NOT_OURS = -1, HC_NO_START = -2 };
 static pthread_mutex_t hc_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t hc_turned = PTHREAD_COND_INITIALIZER;
 static int hc_state[3];            // (capture, control, microphone)
+static int hc_control_chosen;      // macOS 27.3+: control allowed for chosen apps alone
 static int hc_standing = HC_NOT_YET;
 static int hc_wanted;              // QCC's starts waiting now
 static int hc_presses;             // a person's asking for it, or to try again, so far
@@ -309,15 +310,21 @@ static int hc_reach(BOOL install) {
 static const char *const hc_names[3] = {"capture", "control", "microphone"};
 
 // (with the lock) how the grants stand now, and what that is for QCC's start; whether the page has something new
-static BOOL hc_say(const int state[3], int standing) {
-  BOOL changed = memcmp(state, hc_state, sizeof hc_state) != 0;
+static BOOL hc_say(const int state[3], int control_chosen, int standing) {
+  BOOL changed = memcmp(state, hc_state, sizeof hc_state) != 0 || control_chosen != hc_control_chosen;
   memcpy(hc_state, state, sizeof hc_state);
+  hc_control_chosen = control_chosen;
   hc_standing = standing;
   pthread_cond_broadcast(&hc_turned);
   return changed;
 }
 
 static void hc_post(void) { pion_skydive_post("permissions", "{}", 2); }
+
+static BOOL hc_is_true_bool(id value) {
+  return value != nil && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID() &&
+         CFBooleanGetValue((__bridge CFBooleanRef)value);
+}
 
 // Asked how its grants stand; NO where it did not answer.
 static BOOL hc_look(void) {
@@ -329,10 +336,11 @@ static BOOL hc_look(void) {
       [said[@"control"] isEqual:@YES] ? HC_GRANTED : HC_DEFAULT,
       [microphone isEqual:@"granted"] ? HC_GRANTED : [microphone isEqual:@"denied"] ? HC_DENIED : HC_DEFAULT,
   };
+  int control_chosen = state[1] != HC_GRANTED && hc_is_true_bool(said[@"controlChosen"]) ? 1 : 0;
   int missing = 0;
   for (int i = 0; i < 3; i++) if (state[i] != HC_GRANTED) missing |= 1 << i;
   pthread_mutex_lock(&hc_lock);
-  BOOL changed = hc_say(state, missing);
+  BOOL changed = hc_say(state, control_chosen, missing);
   // (its window is put up for nothing that is given already)
   if (hc_ask && missing == 0) hc_ask = nil;
   if (missing == 0) hc_asking = nil;
@@ -426,9 +434,13 @@ static void *hc_keeper(void *arg) {
       }
       // Never put here: nothing is granted. Not come: what it said last stands, and QCC's start is told.
       int none[3] = {HC_DEFAULT, HC_DEFAULT, HC_DEFAULT};
+      int chosen = 0;
       pthread_mutex_lock(&hc_lock);
-      if (fd == -1) memcpy(none, hc_state, sizeof none);
-      BOOL changed = hc_say(none, fd == -1 ? HC_FAILED : HC_ALL);
+      if (fd == -1) {
+        memcpy(none, hc_state, sizeof none);
+        chosen = hc_control_chosen;
+      }
+      BOOL changed = hc_say(none, chosen, fd == -1 ? HC_FAILED : HC_ALL);
       hc_ask = nil;
       pthread_mutex_unlock(&hc_lock);
       if (changed) hc_post();
@@ -465,8 +477,10 @@ size_t sf_helper_grants(char *out, size_t cap) {
   // again does not keep starting a Helper nobody uses.
   int now = (int)(hc_now_ms() / 1000) + 1;
   if (hc_connected || hc_looked_at == 0 || now - hc_looked_at > HC_KEPT_MS / 1000) hc_stir();
-  int n = snprintf(out, cap, "{\"grants\":[{\"grant\":\"%s\",\"state\":\"%s\"},{\"grant\":\"%s\",\"state\":\"%s\"},{\"grant\":\"%s\",\"state\":\"%s\"}]}",
-                   hc_names[0], said[hc_state[0]], hc_names[1], said[hc_state[1]], hc_names[2], said[hc_state[2]]);
+  int n = snprintf(out, cap,
+                   "{\"grants\":[{\"grant\":\"%s\",\"state\":\"%s\"},{\"grant\":\"%s\",\"state\":\"%s\"%s},{\"grant\":\"%s\",\"state\":\"%s\"}]}",
+                   hc_names[0], said[hc_state[0]], hc_names[1], said[hc_state[1]],
+                   hc_state[1] != HC_GRANTED && hc_control_chosen ? ",\"controlChosen\":true" : "", hc_names[2], said[hc_state[2]]);
   pthread_mutex_unlock(&hc_lock);
   return n > 0 && (size_t)n < cap ? (size_t)n : 0;
 }

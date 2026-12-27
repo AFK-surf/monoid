@@ -191,7 +191,7 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
     }, loc="src/sfpages/station_move_node.pion@stillfail")
   }
   match bar_actions {
-    Some(f) => f(actions, fn(_) { sf::icon_action_side() })
+    Some(f) => f(actions, fn(_) { if sf::comma_look_now() { sf::bar_key_side() } else { sf::icon_action_side() } })
     Option::None => ()
   }
   sf::page_node(v, title, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions?=match bar_actions {

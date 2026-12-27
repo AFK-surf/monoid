@@ -41,7 +41,7 @@ fn overview_field_install(db : sql::Sql, names : Map[String, Bool], defs : Map[S
   }
   // A missing cleanup trigger may have left overrides of an older primary.
   if changes.length() > 0 && names.contains("station_overview_field") {
-    changes.push("DELETE FROM station_overview_field;")
+    changes.push("DELETE FROM station_overview_field WHERE address >= '';")
   }
   changes.join(" ")
 }

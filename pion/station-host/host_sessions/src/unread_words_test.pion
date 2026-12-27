@@ -179,7 +179,7 @@ test "unread words: a turn cut off by a restart before its prompt went is told s
       for cut in [next, "again"] {
         if cut == "again" { r2_seed_turn(db, "s1", cut, BPR_PROFILE, "resume", 2500L) }
         debug_assert(end_cut_off_in_db(db, "s1", cut, 2600L, bind_notice=false) is Ok(true), cut + " cut off")
-        let (words, _) = auto_resume_prompt_for(db, owner, "s1")
+        let (words, _) = match auto_resume_prompt_for(db, owner, "s1") { Some(p) => p; None => panic("not now") }
         debug_assert(words == station_drivers::RESUME_AFTER_RESTART + (if out { " " + READ_CHAT_FIRST } else { "" }), cut + ": " + words)
       }
     })
@@ -235,13 +235,14 @@ test "unread words: a limit met or a sign-in lost with its words unanswered, wha
 }
 
 // `s1`'s place taken at its account's cap ("session"), or its hourly one: what a turn that never began leaves in the store.
-fn uw_capped(db : sql_db::Db, owner : TurnOwner, cap : String, at : Int64) -> String {
+// `auto`: what is to go on by itself there.
+fn uw_capped(db : sql_db::Db, owner : TurnOwner, cap : String, at : Int64, auto~ : Option[QueuedAutoTurn] = None) -> String {
   let cfg = base_codec::json_null()
   if cap == "session" {
-    let info = CapPausedInfo::{ queued_auto: None, profile_id: BPR_PROFILE, profile_name: BPR_PROFILE, active: 1, cap: 1, protection: false, newest: "", turn: "cap:s1:" + at.to_string(), offered: false, choice: None, switch_wanted: None }
+    let info = CapPausedInfo::{ queued_auto: auto, profile_id: BPR_PROFILE, profile_name: BPR_PROFILE, active: 1, cap: 1, protection: false, newest: "", turn: "cap:s1:" + at.to_string(), offered: false, choice: None, switch_wanted: None }
     debug_assert(owner.failover.cap_queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), "s1", 1L, at, info) is Ok(true), "queued at its cap")
   } else {
-    rate_cap_pause_and_notice(db, owner, cfg, "s1", 1L, BPR_PROFILE, BPR_PROFILE, cap, 5, 5, "", at)
+    rate_cap_pause_and_notice(db, owner, cfg, "s1", 1L, BPR_PROFILE, BPR_PROFILE, cap, 5, 5, "", at, auto~)
   }
   let last = ma_row(db, "SELECT detail,about_thread,about_n FROM turns WHERE session_key='s1' ORDER BY started_at DESC, rowid DESC LIMIT 1")
   debug_assert(text_column(last, "detail").contains("_cap"), "the last turn is the cap's: " + text_column(last, "detail"))
@@ -270,10 +271,12 @@ test "unread words: a turn cut off that waits at its account's cap is told so af
   for out in [true, false] {
     uw_going_on(w, "unread-capped-restart", out, fn(_, _, db, owner, _, next) {
       let _ = owner.active.remove("s1")
-      debug_assert(end_cut_off_in_db(db, "s1", next, 2600L, bind_notice=false) is Ok(true), "cut off")
+      debug_assert(end_cut_off_in_db(db, "s1", next, 2600L, bind_notice=false, goes_on=Some(out)) is Ok(true), "cut off, to go on by itself")
       let _ = uw_capped(db, owner, "session", 2700L)
+      // (the next process knows what the store says alone)
       let _ = owner.failover.cap_queue.remove("s1")
-      restore_cap_waits(db, owner, Map::new(), 200L)
+      let _ = owner.failover.words_out.remove("s1")
+      restore_cap_waits(db, owner, Map::new(), 2800L, 200L)
       let words = match owner.failover.cap_queue.get("s1") { Some(info) => match info.queued_auto { Some(ResumeWake(_, said, _, _, _)) => said; _ => panic("nothing goes on") }; None => panic("not queued again") }
       debug_assert(words.contains(READ_CHAT_FIRST) == out, "goes on with: " + words)
     })

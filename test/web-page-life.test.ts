@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import test, { type TestContext } from "node:test";
 import { createContext, runInContext } from "node:vm";
-import { bootApp, bootCore } from "../web/src/app/boot.ts";
+import { bootApp, bootCore, bootIsTerminal } from "../web/src/app/boot.ts";
 import { ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL } from "../web/src/app/client-error.ts";
 import { CoreWorker } from "../web/src/app/core-worker.ts";
 import { DriveHeld, prepareCoreMessage } from "../web/src/app/drive-held.ts";
@@ -46,11 +46,15 @@ function page(heldFile: (id: number) => Blob | null = () => null, beforeStart?: 
   const context = createContext({
     BUILT_AT: 1, BETA: false, Error, URL, navigator: {}, document, Worker, CoreWorker, pageLife,
     addEventListener: window.addEventListener.bind(window), installWebReports() {}, handedOn: () => [],
-    ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL, createHostBackendTracker, bootApp, bootCore, bootFailed() {},
+    ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL, createHostBackendTracker, bootApp, bootCore, bootIsTerminal, bootFailed() {},
     prepareCoreMessage, queueMicrotask, AbortController, Uint8Array, bootChannelDone: () => events.push("ready"),
     DriveHeld: class extends DriveHeld { override clear() { super.clear(); events.push("clear"); } },
     ScreenPeripherals: class { stop() { events.push("stop"); } fromCore() {} fromApp() {} },
-    ReferralClaimer: class { reset() { events.push("reset"); } heard() { return false; } },
+    ReferralClaimer: class {
+      reset() { events.push("reset"); }
+      heard() { return false; }
+      want() { events.push("claim"); }
+    },
     workerPage(worker: Worker, receive: (data: unknown) => void, _progress: unknown, ready: () => void) {
       worker.onmessage = receive;
       worker.ready = ready;
@@ -116,7 +120,7 @@ function tabStorage(t: TestContext) {
   return entries;
 }
 
-test("only a healthy worker gets the last terminal split fault, once, after ready", t => {
+test("only a healthy worker gets the last terminal split fault, once, after ready", async t => {
   const entries = tabStorage(t);
   const p = page();
   const first = p.workers[0]!;
@@ -136,7 +140,10 @@ test("only a healthy worker gets the last terminal split fault, once, after read
   p.events.length = 0;
   p.workers[1]!.ready();
   p.workers[1]!.ready();
-  assert.deepEqual(p.events, ["ready", call("core.cold.demand.digest", 2 ** 31 + 2), "ready"]);
+  const ready = ["ready", call("core.cold.demand.digest", 2 ** 31 + 2), "ready"];
+  assert.deepEqual(p.events, ready);
+  await Promise.resolve();
+  assert.deepEqual(p.events, [...ready, "claim"]);
   assert.equal(entries.size, 0);
 });
 
@@ -185,6 +192,8 @@ test("the same worker delivers early auth, readiness and bytes before live messa
   p.loadHost();
   p.workers[0]!.onmessage({ id: 3 });
   assert.deepEqual(p.events, ["ready", auth, { id: 1 }, bytes, { id: 2 }, { id: 3 }]);
+  await Promise.resolve();
+  assert.equal(p.events.at(-1), "claim");
   p.freeze();
   assert.deepEqual(p.events.slice(-2), ["stop", "terminate"]);
 });
@@ -200,6 +209,7 @@ for (const failure of ["fatal", "error"]) {
     await Promise.resolve();
     assert.equal(p.isReady(), false);
     p.loadHost();
+    await Promise.resolve();
     assert.deepEqual(p.events, ["ready", "terminate", { auth: true }, { fatal: "failed" }]);
     p.app.start();
     assert.equal(p.workers.length, 2);

@@ -321,6 +321,7 @@ pub struct OverviewCache {
   /// on a writable connection by what `borrow_accounted` accounts for, let go of as the lenders' are (`drop_borrow`,
   /// `reset_borrow`, `drop_stations`), or as the least lately read past `kept_budget` of the text read cold for them.
   model_overviews : Map[String, ModelKept]
+  pub model_row_fills : store::ModelRowFills
   /// The text `model_overviews` was read cold of, summed (`ModelKept::text`): one made of a station's stream's overview
   /// in memory counts none, as it shares what it is made of.
   pub mut model_text : Int
@@ -388,6 +389,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     borrow_accounted: "",
     borrow_overviews: Map::new(),
     model_overviews: Map::new(),
+    model_row_fills: store::ModelRowFills::new(),
     model_text: 0,
     profiled_overviews: Map::new(),
     liked_profiles: Map::new(),
@@ -434,6 +436,7 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.profiled_shown.clear()
   self.full_shown.clear()
   self.reset_borrow("")
+  self.model_row_fills.clear()
   self.new_chat_reads.clear()
   self.row_epoch += 1L
   self.row_versions.clear()
@@ -496,6 +499,7 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.full_shown.keys() { if owns(st) { self.full_shown.remove(st) } }
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
   for st in self.model_overviews.keys() { if owns(st) { self.model_let_go(st) } }
+  self.model_row_fills.clear()
   for st in self.profiled_overviews.keys() { if owns(st) { self.profiled_overviews.remove(st) } }
   for st in self.liked_profiles.keys() { if owns(st) { self.liked_profiles.remove(st) } }
   for st in self.ov_index_cache.keys() { if owns(st) { self.ov_index_cache.remove(st) } }

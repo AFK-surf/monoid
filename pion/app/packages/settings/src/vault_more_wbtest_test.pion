@@ -67,3 +67,40 @@ test "vault_put_params: what was not changed is given back as it was, to the las
   if given(Option::None, "ssh_key", "private_key", "a\r\nb\r\n") != (Some("a\r\nb\r\n"), "") { panic("a private key not as pasted") }
   if given(Option::None, "ssh_key", "private_key", "\r\n") != (Option::None, "fields") { panic("a private key of breaks alone can be saved") }
 }
+
+///|
+test "vault_put_params: a name, notes and an empty field not changed are given back as they were; a name typed goes without the breaks round it" {
+  let was = Some(obj([("name", str(" example ")), ("notes", str(" prior\r\n")), ("fields", obj([("username", str("someone")), ("password", str(""))]))]))
+  let given = fn(name : String, about : String, password : String) -> Option[codec::Json] {
+    let words : collections::OrderedMap[String, String] = collections::ordered_map_new()
+    words.set("name", name)
+    words.set("about", about)
+    words.set("username", "someone")
+    words.set("password", password)
+    Some(collections::arr_filter(vault_put_params("v1", Option::None, was, "login", words, false, "proxy", "default"), fn(p) { p.0 == "plain" })[0].1)
+  }
+  let same = given(" example ", " prior\r\n", "")
+  if text(same, "name") != " example " || text(same, "notes") != " prior\r\n" { panic("a name or notes not changed, given as others") }
+  if !(field(field(same, "fields"), "password") is Some(_)) { panic("a field kept empty is left out") }
+  if field(field(same, "fields"), "totp") is Some(_) { panic("a field it never had is given") }
+  let typed = given(" new\r\n", " about\r\n", " \r\n")
+  if text(typed, "name") != "new" || text(typed, "notes") != "about" { panic("a name or notes typed keeps the breaks round it") }
+  if field(field(typed, "fields"), "password") is Some(_) { panic("a field of breaks alone is given") }
+}
+
+///|
+test "vault_problem: a name that would be saved empty cannot be saved, whatever breaks are left in it" {
+  let named = fn(was : String, name : String) -> (String, String) {
+    let item = Some(obj([("name", str(was)), ("fields", obj([("value", str("abc"))]))]))
+    let words : collections::OrderedMap[String, String] = collections::ordered_map_new()
+    words.set("name", name)
+    words.set("value", "abc")
+    let plain = collections::arr_filter(vault_put_params("v1", Option::None, item, "token", words, false, "proxy", "default"), fn(p) { p.0 == "plain" })[0].1
+    (text(Some(plain), "name"), vault_problem(item, "token", words, false, "proxy"))
+  }
+  for left in ["", " ", "\n", "\r", "\r\n", " \r\n "] {
+    if named("a\r\n", left) != ("", "name") { panic("a name of breaks alone can be saved") }
+  }
+  if named("a\r\n", "a\r\n") != ("a\r\n", "") { panic("a name not changed is not as it was") }
+  if named("a\r\n", "b\r\n") != ("b", "") { panic("a name typed is not saved without its breaks") }
+}

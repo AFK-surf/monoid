@@ -1278,9 +1278,15 @@ fn rl_run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   match readops_local::timeline(db, state, data_dir, tl_ask) {
     Ok(res) => {
       let wire = sql_db::stringify_json(res)
-      if !wire.contains(",\"end\":1}") || !rl_timeline_entries_match(res, ["First prompt"]) {
+      let has_anew = match builders_core::json_get_last(res, "anew") {
+        Some(base_codec::Json::Num(n, _)) => n > 0.0
+        _ => false
+      }
+      if !rl_opt_json_num_eq(builders_core::json_get_last(res, "end"), 1.0) ||
+      !has_anew ||
+      !rl_timeline_entries_match(res, ["First prompt"]) {
         db.close()
-        return Err("timeline after truncate expected end=1 + First prompt, got " + wire)
+        return Err("timeline after truncate expected end=1 + anew>0 + First prompt, got " + wire)
       }
       passed = passed + 1
     }

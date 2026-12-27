@@ -19,10 +19,11 @@ export class CoreWorker<W extends WorkerLike> {
   #suspended = false;
   #loadFailed = false;
   #handover = new Handover();
+  #pending: (() => void)[] | undefined;
   #readyResolve: (() => void) | null = null;
   #isReady = false;
   #readyListeners = new Set<() => void>();
-  /** The handover to the worker last started, answered or not: what the app's script waits for. */
+  /** The referral waits for this worker to take the accounts or end. */
   handOver: Promise<void> = Promise.resolve();
   /** Wait for the worker to signal ready or end, so the app can restart one that failed. */
   ready: Promise<void> = Promise.resolve();
@@ -55,8 +56,24 @@ export class CoreWorker<W extends WorkerLike> {
     this.ready = new Promise<void>((resolve) => {
       this.#readyResolve = resolve;
     });
-    this.handOver = this.#handover.start((m) => w.postMessage(m));
+    this.handOver = this.#handover.start((m) => {
+      this.#pending = [];
+      w.postMessage(m);
+    });
     return w;
+  }
+
+  // The worker can already be following a new leader when the page sends its first subscriptions.
+  // Hold them here until migrate answers. The bridge already owns a copy of any bytes in the payload.
+  send(message: unknown, payload = message, sent?: (message: unknown) => void): void {
+    const w = this.#current;
+    if (!w) return;
+    if (this.#pending) {
+      this.#pending.push(() => this.send(message, payload, sent));
+      return;
+    }
+    w.postMessage(payload);
+    sent?.(message);
   }
 
   /** Mark the current worker ready once its core is up (or followed another tab's leader). */
@@ -70,6 +87,7 @@ export class CoreWorker<W extends WorkerLike> {
   /** Release the worker and its open files. Keep the same wait for any accounts still in transit. */
   suspend(): void {
     this.#suspended = true;
+    if (this.#pending) this.#pending.length = 0;
     this.#isReady = false;
     const w = this.#current;
     this.#current = null;
@@ -102,7 +120,15 @@ export class CoreWorker<W extends WorkerLike> {
     if (typeof data !== "object" || data === null) return false;
     const d = data as { id?: unknown; error?: unknown; fatal?: unknown; rejoin?: unknown };
     if (d.id === HANDOVER) {
+      const pending = this.#pending;
+      this.#pending = undefined;
       this.#handover.answered(d.error !== undefined);
+      if (pending) {
+        for (const send of pending) {
+          if (from !== this.#current) break;
+          send();
+        }
+      }
       return true;
     }
     if (d.fatal !== undefined) {
@@ -115,9 +141,11 @@ export class CoreWorker<W extends WorkerLike> {
       }
     }
     if (d.rejoin === true && from === this.#current) {
+      // The app resubscribes on rejoin. Drop the old leader's requests before notifying it.
+      if (this.#pending) this.#pending.length = 0;
+      this.#handover.rejoin((m) => from.postMessage(m));
       this.#markLiveReady();
       this.#resolveReady();
-      this.#handover.rejoin((m) => from.postMessage(m));
     }
     return false;
   }
@@ -145,6 +173,7 @@ export class CoreWorker<W extends WorkerLike> {
     this.#current = null;
     this.#make = null;
     w?.terminate();
+    this.#pending = undefined;
     this.#handover.gone();
     this.#resolveReady();
   }

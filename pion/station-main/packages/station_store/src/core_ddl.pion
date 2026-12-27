@@ -808,7 +808,7 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
     core_table(
       "transcript_lengths",
       "CREATE TABLE IF NOT EXISTS transcript_lengths (" +
-      "  session TEXT PRIMARY KEY, n INTEGER NOT NULL" +
+      "  session TEXT PRIMARY KEY, n INTEGER NOT NULL, anew INTEGER NOT NULL DEFAULT 0" +
       ");",
     ),
   )

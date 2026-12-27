@@ -54,7 +54,7 @@ test "patience: a notice's turn goes on by itself as its wait ends or its model 
       // (one that waits for its account's slot keeps its place, not taken by what is held)
       if how == "waits" {
         let last = ma_row(db, "SELECT * FROM turns WHERE id='n1'")
-        keep_auto(owner, key, BPR_PROFILE, WaitingWake(last, 60L))
+        keep_auto(db, owner, key, BPR_PROFILE, WaitingWake(last, 60L))
         let batches = match pending_batches(db, owner.notices) { Ok(bs) => bs; Err(e) => panic(e.message) }
         let order = cap_order_batches(db, owner, batches)
         debug_assert(order.length() > 0 && order[0] is AutoWork("s1", _) && owner.waiting.contains(key), "its wake is kept")

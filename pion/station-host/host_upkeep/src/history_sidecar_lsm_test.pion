@@ -1,0 +1,224 @@
+// Real-SQLite two-layer LSM chunk rollover (`>4096` blocks, `SIDECAR_CHUNK_SHIFT = 12`),
+// `0x01 -> 0x02` 517-byte bitmap promotion, dead-`bid` exclusion on seal, hybrid query across
+// `postings` + `active_postings`, seal fast-verify round-trip, URI rejection, and isolated
+// full-chain suspect/corruption rejection tests for `history_sidecar`.
+
+import "builders_search"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn hslsm_build_rollover_db(w : World, dir : String, sub : String) -> (String, String, String, builders_search::HistorySidecarMetaSnapshot) {
+  let sub_dir = dir + "/" + sub
+  hssc_assert(station_sys::mkdir_p(sub_dir), "mkdir " + sub_dir)
+  let db_path = sub_dir + "/history-v1-1.db"
+  let main_db = sub_dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer " + sub)
+
+  // Seed and rebuild a file first so tombstoned `bid`s with `dead_tok` sit in `active_postings`
+  // of chunk 0 before chunk 0 seals; sealing must exclude them from `postings`.
+  let dead_fp = sub_dir + "/dead.jsonl"
+  hssc_write_text(dead_fp, "{\"type\":\"assistant\",\"message\":{\"content\":\"dead_tok\"}}\n")
+  let dead_w = hssc_file_stable_wall(w, dead_fp)
+  let _ = hssc_ok_str(writer.index_file(dead_fp, "claude", now_ms=100L, world=Some(w), wall_ms=dead_w), "index dead")
+  hssc_write_text(dead_fp, "{\"type\":\"assistant\",\"message\":{\"content\":\"reborn_tok\"}}\n")
+  let dead_w2 = hssc_file_stable_wall(w, dead_fp)
+  let _ = hssc_ok_str(writer.index_file(dead_fp, "claude", now_ms=200L, world=Some(w), wall_ms=dead_w2), "rebuild dead")
+
+  let fp = sub_dir + "/rollover.jsonl"
+  let sb = StringBuilder::new()
+  let normal_line = "{\"type\":\"assistant\",\"message\":{\"content\":\"n\"}}\n"
+  let bm_line = "{\"type\":\"assistant\",\"message\":{\"content\":\"shared_bm\"}}\n"
+  let hyb_line = "{\"type\":\"assistant\",\"message\":{\"content\":\"hybrid_tok\"}}\n"
+  for blk in 0..<4100 {
+    let first = if blk == 50 || blk == 4098 {
+      hyb_line
+    } else if blk < 400 {
+      bm_line
+    } else {
+      normal_line
+    }
+    sb.write_string(first)
+    for _ in 1..<32 {
+      sb.write_string(normal_line)
+    }
+  }
+  hssc_write_text(fp, sb.to_string())
+  let fp_w = hssc_file_stable_wall(w, fp)
+  let _ = hssc_ok_str(writer.index_file(fp, "claude", now_ms=1000L, world=Some(w), wall_ms=fp_w), "index 4100 blocks")
+  let snap = hssc_ok_str(writer.meta_snapshot(), "meta snapshot")
+  writer.close()
+  (db_path, main_db, fp, snap)
+}
+
+fn hslsm_assert_suspect_locked_out(db_path : String, main_db : String, writer : builders_search::HistorySidecarWriter, fp : String, w : World, label : String) -> Unit {
+  let fp_w = hssc_file_stable_wall(w, fp)
+  match writer.index_file(fp, "claude", world=Some(w), wall_ms=fp_w) {
+    Err("sidecar_corrupt") => ()
+    _ => panic(label + ": same writer must refuse suspect DB")
+  }
+  match writer.query(["hybrid_tok"]) {
+    Err("sidecar_corrupt") => ()
+    _ => panic(label + ": query on suspect writer must refuse")
+  }
+  match writer.write_seal() {
+    Err("sidecar_corrupt") => ()
+    _ => panic(label + ": write_seal must refuse suspect DB")
+  }
+  writer.close()
+  match builders_search::HistorySidecarReader::open(db_path, verify=true) {
+    Err("sidecar_corrupt") => ()
+    _ => panic(label + ": new reader must refuse suspect DB")
+  }
+  match builders_search::HistorySidecarWriter::open(db_path, main_db) {
+    Err("sidecar_corrupt") => ()
+    _ => panic(label + ": new writer must refuse suspect DB")
+  }
+}
+
+test "history_sidecar_lsm: 4100-block rollover, 517B bitmap, dead-bid seal exclusion & hybrid query" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("lsm-roll")
+  let uri_main = dir + "/stillfail.db"
+  match builders_search::HistorySidecarWriter::open("file:" + dir + "/u.db", uri_main) {
+    Err("uri_path_unsupported") => ()
+    _ => panic("writer must reject file: URI")
+  }
+  match builders_search::HistorySidecarReader::open("FILE:" + dir + "/u.db") {
+    Err("uri_path_unsupported") => ()
+    _ => panic("reader must reject FILE: URI")
+  }
+
+  let (db_path, main_db, fp, snap) = hslsm_build_rollover_db(w, dir, "ok")
+  let fp_w = hssc_file_stable_wall(w, fp)
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "reopen ok")
+  hssc_assert(snap.ready, "sidecar ready")
+  hssc_assert(snap.blocks_count == 4101L, "blocks_count == 4101 got=" + snap.blocks_count.to_string())
+  hssc_assert(snap.next_bid == 4103L, "next_bid == 4103 (bid 1 tombstoned) got=" + snap.next_bid.to_string())
+  hssc_assert(snap.sealed_max_chunk == 0L, "chunk 0 sealed got=" + snap.sealed_max_chunk.to_string())
+  hssc_assert(snap.postings_count > 0L, "sealed postings populated")
+  hssc_assert(snap.active_postings_count > 0L, "active postings populated for chunk 1")
+
+  let raw_chk = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "raw chk")
+  let mut bitmap_rows = 0
+  hssc_ok_db(raw_chk.each_row_args("SELECT COUNT(*) FROM postings WHERE length(data) = 517", [], fn(c : sql_db::RowCursor) -> Unit {
+    bitmap_rows = c.raw_i64(0).to_int()
+  }), "count bitmaps")
+  hssc_assert(bitmap_rows > 0, "expected >=1 517-byte bitmap row in sealed postings")
+
+  // Dead `bid = 1` containing `dead_tok` was excluded during sealing (not present in sealed `postings`).
+  match writer.query(["dead_tok"]) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => {
+      hssc_assert(h.candidate_blocks() == 0, "dead_tok must have 0 candidate blocks after seal")
+    }
+    _ => panic("expected empty Hits for dead_tok")
+  }
+  let mut dead_sealed_rows = 0
+  let dead_g = 0x646561L // "dea"
+  hssc_ok_db(raw_chk.each_row_args("SELECT COUNT(*) FROM postings WHERE gram = ?1 AND chunk = 0", [sql_db::SqlArg::I64(dead_g)], fn(c : sql_db::RowCursor) -> Unit {
+    dead_sealed_rows = c.raw_i64(0).to_int()
+  }), "check dead gram absent")
+  let _ = raw_chk.close()
+  hssc_assert(dead_sealed_rows == 0, "tombstoned gram 'dea' must not be sealed into chunk 0 postings")
+
+  hssc_assert(hssc_ok_str(writer.verify_integrity(), "verify lsm integrity"), "integrity ok after rollover + dead bid")
+
+  // Hybrid query across chunk 1 (active_postings) + chunk 0 (sealed postings), strict bid DESC
+  match writer.query(["hybrid_tok"]) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => {
+      hssc_assert(h.candidate_blocks() == 2, "expected 2 hybrid hits got=" + h.candidate_blocks().to_string())
+      let fid = h.fids()[0]
+      let spans = h.spans_for(fid)
+      hssc_assert(spans.length() == 2 && spans[0].bid > spans[1].bid, "spans strictly ordered bid DESC")
+      hssc_assert(spans[0].bid == 4101L && spans[1].bid == 53L, "exact sealed + active bids")
+    }
+    _ => panic("expected hybrid Hits")
+  }
+  match writer.collect_file(w, fp, "claude", ["hybrid_tok"], 10, wall_ms=fp_w) {
+    builders_search::HistorySidecarCollectResult::Collected(got, st) => {
+      hssc_assert(got.length() == 2 && got[0].index == 4098 * 32 && got[1].index == 50 * 32, "exact entry indices across rollover")
+      hssc_assert(st.sql_queries > 0, "sql_queries populated")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("hybrid collect fallback: " + r)
+  }
+
+  let db_fid = match sql_db::file_id_of(db_path) { Some(id) => id; None => panic("missing file id") }
+  hssc_ok_str(writer.write_seal(), "write seal")
+  writer.close()
+  let db_w = hssc_file_stable_wall(w, db_path)
+  hssc_assert(!builders_search::try_verify_history_sidecar_seal(db_path, db_fid, wall_ms=db_w - 4500L), "seal fast-verify rejects racy db mtime")
+  hssc_assert(builders_search::try_verify_history_sidecar_seal(db_path, db_fid, wall_ms=db_w), "seal fast-verify succeeds when db mtime stable")
+  let rdb = hssc_ok_str(builders_search::HistorySidecarReader::open(db_path, verify=true, wall_ms=db_w), "open reader verify")
+  rdb.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_lsm: isolated DB corruption checks lock out writer, query, reader & seal" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("lsm-corrupt")
+
+  // Case 1: 1-bit flip in sealed posting blob
+  let (p1, m1, f1, _) = hslsm_build_rollover_db(w, dir, "bitflip")
+  let w1 = hssc_ok_str(builders_search::HistorySidecarWriter::open(p1, m1), "open c1")
+  let raw1 = hssc_ok_db(sql_db::Db::attach_isolated(p1, 1000), "raw c1")
+  let mut t_gram = 0L
+  let mut t_chunk = 0L
+  let mut t_blob = Bytes::new(0)
+  hssc_ok_db(raw1.each_row_args("SELECT gram, chunk, data FROM postings WHERE length(data) = 517 LIMIT 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    t_gram = c.raw_i64(0)
+    t_chunk = c.raw_i64(1)
+    t_blob = c.blob(2)
+  }), "pick bitmap row")
+  let bad_blob = Bytes::new(t_blob.length())
+  t_blob.blit_to(bad_blob, 0, 0, t_blob.length())
+  bad_blob[10] = ((bad_blob[10].to_int() & 0xFF) ^ 0x01) as Byte
+  let _ = hssc_ok_db(raw1.run_args("UPDATE postings SET data = ?1 WHERE gram = ?2 AND chunk = ?3", [sql_db::SqlArg::Blob(bad_blob), sql_db::SqlArg::I64(t_gram), sql_db::SqlArg::I64(t_chunk)]), "corrupt blob")
+  let _ = raw1.close()
+  match w1.query(["shared_bm"]) {
+    Err("corrupt_posting") => ()
+    Err("sidecar_corrupt") => ()
+    Err(e) => panic("c1 query unexpected err: " + e)
+    Ok(_) => panic("c1 query must reject bit flip")
+  }
+  hslsm_assert_suspect_locked_out(p1, m1, w1, f1, w, "bitflip")
+
+  // Case 2: deleted active_postings row
+  let (p2, m2, f2, _) = hslsm_build_rollover_db(w, dir, "del_ap")
+  let w2 = hssc_ok_str(builders_search::HistorySidecarWriter::open(p2, m2), "open c2")
+  let raw2 = hssc_ok_db(sql_db::Db::attach_isolated(p2, 1000), "raw c2")
+  let mut ap_g = 0L
+  let mut ap_b = 0L
+  hssc_ok_db(raw2.each_row_args("SELECT gram, bid FROM active_postings LIMIT 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    ap_g = c.raw_i64(0)
+    ap_b = c.raw_i64(1)
+  }), "pick active_postings row")
+  let _ = hssc_ok_db(raw2.run_args("DELETE FROM active_postings WHERE gram = ?1 AND bid = ?2", [sql_db::SqlArg::I64(ap_g), sql_db::SqlArg::I64(ap_b)]), "del ap")
+  let _ = raw2.close()
+  hssc_assert(!hssc_ok_str(w2.verify_integrity(), "c2 verify"), "deleted active_postings fails integrity")
+  hslsm_assert_suspect_locked_out(p2, m2, w2, f2, w, "del_ap")
+
+  // Case 3: deleted blocks row
+  let (p3, m3, f3, _) = hslsm_build_rollover_db(w, dir, "del_blk")
+  let w3 = hssc_ok_str(builders_search::HistorySidecarWriter::open(p3, m3), "open c3")
+  let raw3 = hssc_ok_db(sql_db::Db::attach_isolated(p3, 1000), "raw c3")
+  let _ = hssc_ok_db(raw3.run_args("DELETE FROM blocks WHERE bid = 10", []), "del block")
+  let _ = raw3.close()
+  hssc_assert(!hssc_ok_str(w3.verify_integrity(), "c3 verify"), "deleted block fails integrity")
+  hslsm_assert_suspect_locked_out(p3, m3, w3, f3, w, "del_blk")
+
+  // Case 4: tampered meta_crc
+  let (p4, m4, f4, _) = hslsm_build_rollover_db(w, dir, "meta_crc")
+  let w4 = hssc_ok_str(builders_search::HistorySidecarWriter::open(p4, m4), "open c4")
+  let raw4 = hssc_ok_db(sql_db::Db::attach_isolated(p4, 1000), "raw c4")
+  let _ = hssc_ok_db(raw4.run_args("UPDATE meta SET value = '0' WHERE key = 'meta_crc'", []), "corrupt meta_crc")
+  let _ = raw4.close()
+  match w4.query(["hybrid_tok"]) {
+    Err("corrupt_meta") => ()
+    Err("sidecar_corrupt") => ()
+    Err(e) => panic("c4 query unexpected err: " + e)
+    Ok(_) => panic("c4 query must reject corrupt meta_crc")
+  }
+  hslsm_assert_suspect_locked_out(p4, m4, w4, f4, w, "meta_crc")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}

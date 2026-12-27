@@ -141,9 +141,25 @@ int main(void) {
   assert(until(has_ended) && !station_own_running());
   assert(station_own_failures == 1 && station_own_door_wait(data, 60000, 1) == 0);
 
+  // one the app only found up, its door read and never opened by it: told as that door goes (it was closing)
+  int found_fd = -1;
+  pid_t found = spawn_sleeper(&found_fd);
+  char found_json[64];
+  snprintf(found_json, sizeof found_json, "{\"pid\": %d}", (int)found);
+  assert(!station_own_door_watched(data, 0, on_watched));
+  sh("printf '%s\\n' \"$2\" > \"$1/run/station.json\"; umask 077; echo '{\"port\":6}' > \"$1/run/app.json\"", data, found_json);
+  char *found_door = station_own_door_watched(data, found, on_watched);
+  assert(found_door && strstr(found_door, "\"port\":6") && !has_watched());
+  free(found_door);
+  sh("rm \"$1/run/app.json\"", data, NULL);
+  wait_watched();
+  stop_sleeper(found, found_fd);
+  // (a door left by one that ended is nobody's)
+  sh("umask 077; echo '{\"port\":6}' > \"$1/run/app.json\"", data, NULL);
+  assert(!station_own_door_watched(data, found, on_watched));
+
   // watched: door change alone, PID exit alone, and cloud.json change alone each fire the callback
   atomic_store(&watched, 0);
-  station_own_watch(data, on_watched);
   sh("echo '{\"pid\": 1}' > \"$1/run/station.json\"; umask 077; echo '{\"port\":8}' > \"$1/run/app.json.tmp\"; mv \"$1/run/app.json.tmp\" \"$1/run/app.json\"", data, NULL);
   wait_watched();
   assert(station_own_said_pid(data) == 0);

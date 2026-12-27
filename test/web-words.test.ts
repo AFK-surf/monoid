@@ -11,7 +11,7 @@ import { WEB_LANGS, webWords, coreWords } from "../pion/app/scripts/web-words.mj
 // @ts-expect-error: plain JavaScript
 import { createWords, firstLang, langOfTag, LANGS, WORDS_KEPT } from "../pion/app/web/words.mjs";
 import { clientCoreKeys, clientCoreSources, loadCatalog, noticeCodes, stationCodeKeys } from "../scripts/gen-pion-i18n.mjs";
-import { coreWordRows, loadCoreWords } from "../web/src/core/pion-words.ts";
+import { coreWordLang, coreWordRows, CoreWordsError, loadCoreWords, prefetchCoreWords } from "../web/src/core/pion-words.ts";
 import { langFor } from "../web/src/app/gpu.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -187,4 +187,133 @@ test("offline is told at once; choosing the language again tries at once; anothe
   await turns();
   assert.equal(asked.length, 3);
   assert.equal(at.store.get(WORDS_KEPT), "en");
+});
+
+test("coreWordLang matches langFor and from_locale_lang, and skips empty locales", () => {
+  for (const tag of ["zh", "zh-CN", "zh-Hans-TW", "zh-Hant", "zh_TW", "zh-HK", "zh-MO", "en-GB", "ja-JP", "ko", "fr", "kok"]) {
+    assert.equal(coreWordLang(tag), langFor(tag, null), tag);
+  }
+  assert.equal(coreWordLang("  ZH_tw  "), "zh-TW");
+  assert.equal(coreWordLang("zh-Hant-HK"), "zh-TW");
+  assert.equal(coreWordLang(""), "");
+  assert.equal(coreWordLang("   "), "");
+});
+
+test("prefetchCoreWords fetches in parallel for non-empty locale, serves once, and skips empty locale", async () => {
+  const core = "https://example.test/mbui/core.wasm?b=build&h=wasm";
+  const bodyZh = "zh 1\n\x1ekey\x1fzh\x1f";
+  const bodyEn = "en 1\n\x1ekey\x1fen\x1f";
+  const hashes = {
+    "core-words-zh.txt": createHash("sha256").update(bodyZh).digest("hex"),
+    "core-words-en.txt": createHash("sha256").update(bodyEn).digest("hex"),
+  };
+
+  // 1. Non-empty locale starts fetch before consumer call, hits once, and drops the retained entry after consumption.
+  const asked1: string[] = [];
+  const take1 = prefetchCoreWords(core, "zh-CN", {
+    hashes,
+    fetch: async input => {
+      asked1.push(String(input));
+      return new Response(bodyZh);
+    },
+    retry: { delays: [0] },
+  });
+  assert.equal(asked1.length, 1);
+  assert.match(asked1[0]!, /core-words-zh\.txt/);
+  const rows1 = await take1("zh");
+  assert.equal(new TextDecoder().decode(rows1), bodyZh.split("\n")[1]);
+  assert.equal(asked1.length, 1);
+  // Second call is not served from a retained map entry.
+  await take1("zh");
+  assert.equal(asked1.length, 2);
+
+  // 2. Empty or undefined locale does not prefetch (0 fetches before consumer call).
+  const asked2: string[] = [];
+  const takeEmpty = prefetchCoreWords(core, "", {
+    hashes,
+    fetch: async input => { asked2.push(String(input)); return new Response(bodyEn); },
+    retry: { delays: [0] },
+  });
+  const takeUndef = prefetchCoreWords(core, undefined, {
+    hashes,
+    fetch: async input => { asked2.push(String(input)); return new Response(bodyEn); },
+    retry: { delays: [0] },
+  });
+  assert.equal(asked2.length, 0);
+  assert.equal(new TextDecoder().decode(await takeEmpty("en")), bodyEn.split("\n")[1]);
+  assert.equal(new TextDecoder().decode(await takeUndef("en")), bodyEn.split("\n")[1]);
+  assert.equal(asked2.length, 2);
+});
+
+test("prefetchCoreWords handles mismatched language, pre-consumer failure retry, and in-flight failure", async () => {
+  const core = "https://example.test/mbui/core.wasm?b=build&h=wasm";
+  const bodyZh = "zh 1\n\x1ekey\x1fzh\x1f";
+  const bodyEn = "en 1\n\x1ekey\x1fen\x1f";
+  const hashes = {
+    "core-words-zh.txt": createHash("sha256").update(bodyZh).digest("hex"),
+    "core-words-en.txt": createHash("sha256").update(bodyEn).digest("hex"),
+  };
+
+  // 3. Mismatched language: prefetch zh fails without unhandledRejection, requesting en succeeds.
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const asked3: string[] = [];
+    const take3 = prefetchCoreWords(core, "zh-CN", {
+      hashes,
+      fetch: async input => {
+        const url = String(input);
+        asked3.push(url);
+        if (url.includes("core-words-zh.txt")) throw new TypeError("network down");
+        return new Response(bodyEn);
+      },
+      retry: { delays: [0] },
+    });
+    await turns();
+    const rowsEn = await take3("en");
+    assert.equal(new TextDecoder().decode(rowsEn), bodyEn.split("\n")[1]);
+    await turns();
+    assert.deepEqual(unhandled, []);
+    assert.ok(asked3.some(u => u.includes("core-words-zh.txt")));
+    assert.ok(asked3.some(u => u.includes("core-words-en.txt")));
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+
+  // 4. Prefetch fails before consumer call -> evicted so consumer retries (recovers, or throws CoreWordsError).
+  let attempt4 = 0;
+  const take4Recover = prefetchCoreWords(core, "zh-CN", {
+    hashes,
+    fetch: async () => {
+      attempt4++;
+      if (attempt4 === 1) throw new TypeError("transient");
+      return new Response(bodyZh);
+    },
+    retry: { delays: [0] },
+  });
+  await turns();
+  assert.equal(attempt4, 1);
+  const rows4 = await take4Recover("zh");
+  assert.equal(new TextDecoder().decode(rows4), bodyZh.split("\n")[1]);
+  assert.equal(attempt4, 2);
+
+  const take4Fail = prefetchCoreWords(core, "zh-CN", {
+    hashes,
+    fetch: async () => { throw new TypeError("still down"); },
+    retry: { delays: [0] },
+  });
+  await turns();
+  await assert.rejects(take4Fail("zh"), CoreWordsError);
+
+  // 5. Prefetch is still in-flight when consumer awaits it, then fails -> propagates CoreWordsError as-is.
+  let rejectInFlight!: (err: unknown) => void;
+  const take5 = prefetchCoreWords(core, "zh-CN", {
+    hashes,
+    fetch: () => new Promise<Response>((_, reject) => { rejectInFlight = reject; }),
+    retry: { delays: [0] },
+  });
+  const pending5 = take5("zh");
+  rejectInFlight(new TypeError("in-flight drop"));
+  await assert.rejects(pending5, CoreWordsError);
 });

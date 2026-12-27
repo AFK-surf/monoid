@@ -217,6 +217,8 @@ pub fn icon_action_side() -> Double {
 fn icon_action_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, disabled : () -> Bool, tips : Option[TipLayer], busy? : () -> Bool, loc~ : String = "") -> view::View {
   if parent.lent(back_bar_lent).unwrap_or(false) {
     icon_button_by(loc=loc, parent, icon, label, press, tips, nav_pill_key(), nav_icon_size(touch_size=20.0), Option::None, disabled, busy?=busy)
+  } else if comma_look_set.untracked() && parent.lent(bar_keys_lent) is Some(k) {
+    icon_button_by(loc=loc, parent, icon, label, press, tips, k, 16.0, Option::None, disabled, busy?=busy)
   } else if native_input() is .Finger {
     icon_button_by(loc=loc, parent, icon, label, press, tips, icon_action_side(), touch_glyph, Option::None, disabled, busy?=busy)
   } else {

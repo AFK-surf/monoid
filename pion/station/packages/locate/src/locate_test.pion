@@ -590,12 +590,53 @@ fn test_real_with(
   found
 }
 
+fn test_entries_with(
+  finder : Finder,
+  dir : String,
+  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+) -> Option[Array[String]] {
+  finder.asked = finder.asked + 1
+  match finder.readdir_err.get(dir) {
+    Some(true) => {
+      finder.record_failed_dir(dir)
+      return None
+    }
+    _ => ()
+  }
+  let args = base_codec::json_obj([("path", base_codec::json_str(dir))])
+  match sync_fn("fs.readdir", args) {
+    Ok(base_codec::Json::Arr(entries)) => {
+      let out : Array[String] = []
+      for i in 0..<entries.length() {
+        match entries[i] {
+          base_codec::Json::Str(name) => out.push(name)
+          base_codec::Json::Arr(pair) => {
+            if pair.length() == 2 {
+              match pair[0] {
+                base_codec::Json::Str(name) => out.push(name)
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      Some(out)
+    }
+    _ => {
+      finder.record_failed_dir(dir)
+      None
+    }
+  }
+}
+
 fn test_sync_fs(
   finder : Finder,
   sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
 ) -> LocateFs {
   LocateFs::{
     stat: fn(p : String) -> Option[String] { test_stat_with(finder, p, sync_fn) },
+    entries: fn(d : String) -> Option[Array[String]] { test_entries_with(finder, d, sync_fn) },
     typed_entries: fn(d : String) -> Option[Array[(String, String)]] { test_typed_entries_with(finder, d, sync_fn) },
     real: fn(p : String) -> Option[String] { test_real_with(finder, p, sync_fn) },
   }
@@ -728,4 +769,250 @@ test "kept_fs stats a file once, shadows .zst with a non-file, and falls back to
   expect_loc(kept_fs("/t/c.jsonl", fs) && asked.length() == 2, "nothing there: its .zst")
   asked.clear()
   expect_loc(!kept_fs("/t/d.jsonl", fs) && asked.length() == 2, "neither")
+}
+
+fn claude_miss_test_fs(
+  finder : Finder,
+  projects : Array[String],
+  files : Map[String, Bool],
+  readdirs : Array[String],
+) -> LocateFs {
+  let root = "/data/transcripts/claude"
+  let sync_fn = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.readdir" {
+      readdirs.push(path)
+      if path == root {
+        let out : Array[base_codec::Json] = []
+        for p in projects {
+          out.push(base_codec::json_arr([base_codec::json_str(p), base_codec::json_str("dir")]))
+        }
+        Ok(base_codec::json_arr(out))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.stat" {
+      if files.contains(path) {
+        Ok(base_codec::json_str("file"))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.realpath" {
+      Ok(base_codec::json_str(path))
+    } else {
+      Err(builders_core::shell_error("unsupported"))
+    }
+  }
+  test_sync_fs(finder, sync_fn)
+}
+
+test "Claude miss retries after backoff when a transcript appears later in another project folder or for a path over 200 units" {
+  // 1) Folder name differs from claude_project(place) (e.g. Windows 8.3 short path RUNNER~1).
+  let mut t = 0L
+  let finder = Finder::new(builders_core::ShellClient::new(), "/", now=fn() -> Int64 { t })
+  let files : Map[String, Bool] = Map::new()
+  let readdirs : Array[String] = []
+  let fs = claude_miss_test_fs(finder, ["proj-a", "-Users-runneradmin-work"], files, readdirs)
+  let short_place = "/Users/RUNNER~1/work"
+  let target = "/data/transcripts/claude/-Users-runneradmin-work/s1.jsonl"
+
+  expect_loc(finder.transcript_path_fs("claude", "/data", [], "s1", [short_place], true, fs).is_none(), "initial lookup misses before file exists")
+  expect_loc(readdirs.length() == 1, "initial miss scanned projects once")
+
+  // File appears; lookup within 1s backoff stays cached (no readdir) and misses.
+  files.set(target, true)
+  t = 999L
+  let asked_before_held = finder.asked()
+  expect_loc(finder.transcript_path_fs("claude", "/data", [], "s1", [short_place], true, fs).is_none(), "held during 1s backoff")
+  expect_loc(readdirs.length() == 1, "no readdir during 1s backoff")
+  // Only placed_in probed short_place (2 stats + 1 realpath = 3).
+  expect_loc(finder.asked() - asked_before_held == 3, "held lookup did only placed_in")
+
+  // At 1000 ms backoff expires: rescans and finds the file.
+  t = 1000L
+  expect_loc(
+    finder.transcript_path_fs("claude", "/data", [], "s1", [short_place], true, fs) == Some(target),
+    "late transcript found once backoff expires",
+  )
+  expect_loc(readdirs.length() == 2, "rescan performed one readdir")
+
+  // Once found, cached hit takes only placed_in (3) + 1 stat of kept path, zero readdir.
+  t = 1001L
+  let asked_before_hit = finder.asked()
+  expect_loc(
+    finder.transcript_path_fs("claude", "/data", [], "s1", [short_place], true, fs) == Some(target),
+    "cached elsewhere hit after discovery",
+  )
+  expect_loc(readdirs.length() == 2 && finder.asked() - asked_before_hit == 4, "cached hit skips readdir")
+
+  // If that file later disappears, backoff starts fresh at 1s (not stuck at max).
+  let _ = files.remove(target)
+  t = 2000L
+  expect_loc(finder.transcript_path_fs("claude", "/data", [], "s1", [short_place], true, fs).is_none(), "removed file misses")
+  let moved = "/data/transcripts/claude/proj-a/s1.jsonl"
+  files.set(moved, true)
+  t = 2999L
+  expect_loc(finder.transcript_path_fs("claude", "/data", [], "s1", [short_place], true, fs).is_none(), "fresh 1s backoff holds at 999ms")
+  t = 3000L
+  expect_loc(
+    finder.transcript_path_fs("claude", "/data", [], "s1", [short_place], true, fs) == Some(moved),
+    "fresh 1s backoff retries at +1000ms",
+  )
+
+  // 2) Project path over 200 UTF-16 units: claude_project returns None, so placed_in can never find it.
+  let sb = StringBuilder::new()
+  sb.write_byte(47 as Byte)
+  for _ in 0..<205 {
+    sb.write_byte(97 as Byte)
+  }
+  let long_place = sb.to_string()
+  expect_loc(claude_project(long_place).is_none(), "long_place exceeds 200 UTF-16 units")
+  let long_target = "/data/transcripts/claude/proj-a/s-long.jsonl"
+  t = 10000L
+  let readdirs_before = readdirs.length()
+  expect_loc(finder.transcript_path_fs("claude", "/data", [], "s-long", [long_place], true, fs).is_none(), "long-path initial miss")
+  expect_loc(readdirs.length() == readdirs_before + 1, "long-path initial scan")
+  files.set(long_target, true)
+  t = 10999L
+  expect_loc(finder.transcript_path_fs("claude", "/data", [], "s-long", [long_place], true, fs).is_none(), "long-path held during 1s backoff")
+  expect_loc(readdirs.length() == readdirs_before + 1, "long-path no readdir during backoff")
+  t = 11000L
+  expect_loc(
+    finder.transcript_path_fs("claude", "/data", [], "s-long", [long_place], true, fs) == Some(long_target),
+    "long-path late transcript found after 1s backoff",
+  )
+}
+
+test "Claude permanent miss backs off 1s..60s with exact bounded filesystem cost" {
+  let mut t = 0L
+  let finder = Finder::new(builders_core::ShellClient::new(), "/", now=fn() -> Int64 { t })
+  let projects : Array[String] = []
+  for i in 0..<10 {
+    projects.push("proj-" + i.to_string())
+  }
+  let files : Map[String, Bool] = Map::new()
+  let readdirs : Array[String] = []
+  let fs = claude_miss_test_fs(finder, projects, files, readdirs)
+  // Path > 200 units: placed_in does 1 realpath per lookup; each elsewhere scan does 1 readdir + 2*10 stats = 21.
+  let sb = StringBuilder::new()
+  sb.write_byte(47 as Byte)
+  for _ in 0..<205 {
+    sb.write_byte(98 as Byte)
+  }
+  let long_place = sb.to_string()
+
+  // Expected retry timestamps: 0, 1000, 3000, 7000, 15000, 31000, 63000, 123000, 183000.
+  let scan_at : Array[Int64] = [0L, 1000L, 3000L, 7000L, 15000L, 31000L, 63000L, 123000L, 183000L]
+  for i in 0..<scan_at.length() {
+    let at = scan_at[i]
+    if i > 0 {
+      // 1 ms before expiry must NOT scan (only 1 realpath from placed_in).
+      t = at - 1L
+      let before_held = finder.asked()
+      let rd_before = readdirs.length()
+      expect_loc(finder.transcript_path_fs("claude", "/data", [], "never", [long_place], true, fs).is_none(), "held before " + at.to_string())
+      expect_loc(readdirs.length() == rd_before && finder.asked() - before_held == 1, "zero scan calls before " + at.to_string())
+    }
+    t = at
+    let before_scan = finder.asked()
+    let rd_before = readdirs.length()
+    expect_loc(finder.transcript_path_fs("claude", "/data", [], "never", [long_place], true, fs).is_none(), "miss at " + at.to_string())
+    // 1 realpath (placed_in) + 1 readdir + 2*10 stats = 22 asked.
+    expect_loc(
+      readdirs.length() == rd_before + 1 && finder.asked() - before_scan == 22,
+      "exact scan cost at " + at.to_string() + ": " + (finder.asked() - before_scan).to_string(),
+    )
+  }
+
+  // Rapid polling at 1/s for 60 seconds after reaching steady-state cap triggers only 1 scan.
+  let rd_steady = readdirs.length()
+  let asked_steady = finder.asked()
+  for sec in 1..<61 {
+    t = 183000L + sec.to_int64() * 1000L
+    expect_loc(finder.transcript_path_fs("claude", "/data", [], "never", [long_place], true, fs).is_none(), "steady miss")
+  }
+  expect_loc(readdirs.length() - rd_steady == 1, "60 lookups at 1/s in steady state do exactly 1 scan")
+  // 60 realpaths + 1 scan (21) = 81.
+  expect_loc(finder.asked() - asked_steady == 81, "steady-state asked exact: " + (finder.asked() - asked_steady).to_string())
+
+  // Backwards clock jump fails open instead of wedging.
+  t = 0L
+  let rd_back = readdirs.length()
+  expect_loc(finder.transcript_path_fs("claude", "/data", [], "never", [long_place], true, fs).is_none(), "backwards clock retries")
+  expect_loc(readdirs.length() == rd_back + 1, "backwards clock did not wedge")
+}
+
+test "Claude miss backoff still allows immediate placed_in hits, honors use_hints, and keeps cache_dirs single-pass" {
+  let mut t = 0L
+  let files : Map[String, Bool] = Map::new()
+  let readdirs : Array[String] = []
+  let finder = Finder::new(builders_core::ShellClient::new(), "/", now=fn() -> Int64 { t })
+  let fs = claude_miss_test_fs(finder, ["-w-here", "other"], files, readdirs)
+
+  // Initial miss at t=0.
+  expect_loc(finder.transcript_path_fs("claude", "/data", [], "s1", ["/w/here"], true, fs).is_none(), "initial miss")
+  // File appears at expected claude_project path during cooldown -> placed_in finds it immediately at t=100!
+  let placed_path = "/data/transcripts/claude/-w-here/s1.jsonl"
+  files.set(placed_path, true)
+  t = 100L
+  expect_loc(
+    finder.transcript_path_fs("claude", "/data", [], "s1", ["/w/here"], true, fs) == Some(placed_path),
+    "placed_in finds expected file immediately during miss cooldown",
+  )
+
+  // use_hints preserves immediate miss (retry_misses=false) and retries after 1s or with retry_misses=true.
+  let _ = files.remove(placed_path)
+  let other_path = "/data/transcripts/claude/other/s2.jsonl"
+  t = 500L
+  expect_loc(finder.transcript_path_fs("claude", "/data", [], "s2", ["/w/here"], true, fs).is_none(), "s2 initial miss")
+  let hints = finder.hints()
+  files.set(other_path, true)
+  let f2 = Finder::new(builders_core::ShellClient::new(), "/", now=fn() -> Int64 { t })
+  let fs2 = claude_miss_test_fs(f2, ["-w-here", "other"], files, readdirs)
+  f2.use_hints(hints)
+  expect_loc(f2.transcript_path_fs("claude", "/data", [], "s2", ["/w/here"], true, fs2).is_none(), "use_hints holds miss immediately")
+  t = 1500L
+  expect_loc(f2.transcript_path_fs("claude", "/data", [], "s2", ["/w/here"], true, fs2) == Some(other_path), "use_hints retries after 1s")
+  t = 500L
+  f2.use_hints(hints, retry_misses=true)
+  expect_loc(f2.transcript_path_fs("claude", "/data", [], "s2", ["/w/here"], true, fs2) == Some(other_path), "retry_misses=true retries immediately")
+
+  // cache_dirs=true single-pass finder does not rescan elsewhere misses within its pass.
+  let mut tc = 0L
+  let cached_files : Map[String, Bool] = Map::new()
+  let cached_readdirs : Array[String] = []
+  let cached = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true, now=fn() -> Int64 { tc })
+  let root = "/data/transcripts/claude"
+  let cached_sync = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.readdir" {
+      cached_readdirs.push(path)
+      if path == root {
+        Ok(mock_typed_arr([("other", "dir")]))
+      } else if path == root + "/other" {
+        Ok(mock_typed_arr([("café.jsonl", "file")]))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.stat" {
+      if cached_files.contains(path) { Ok(base_codec::json_str("file")) } else { Err(builders_core::shell_error("ENOENT")) }
+    } else if op == "fs.realpath" {
+      Ok(base_codec::json_str(path))
+    } else {
+      Err(builders_core::shell_error("unsupported"))
+    }
+  }
+  let cached_fs = test_sync_fs(cached, cached_sync)
+  expect_loc(cached.transcript_path_fs("claude", "/data", [], "s3", ["/w/here"], true, cached_fs).is_none(), "cached initial miss")
+  let asked_after = cached.asked()
+  tc = 120000L
+  expect_loc(cached.transcript_path_fs("claude", "/data", [], "s3", ["/w/here"], true, cached_fs).is_none(), "cached single-pass keeps miss")
+  // Only placed_in ran (2 stats + 1 cached realpath = 2 stats).
+  expect_loc(cached.asked() - asked_after == 2, "cached single-pass did not re-enter claude_indexed")
 }

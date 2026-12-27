@@ -136,7 +136,7 @@ test "fb185: a switch refused before the station started is made as the other ac
     if then == "asked" { after.borrow.slot_asking.set("chat", ("cc", host_runtime::WaitChan::new(1))) } else { after.active.set("busy", nac_fake_running("cc", "busy", 1L)) }
     after.active.set("other", nac_fake_running("cc2", "other", 2L))
     debug_assert(db.exec("DROP INDEX deliveries_pending").is_ok(), "not read")
-    restore_cap_waits(db, after, Map::new(), 0L)
+    restore_cap_waits(db, after, Map::new(), 100000L, 0L)
     debug_assert(db.exec("CREATE INDEX deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL").is_ok(), "read again")
     debug_assert(after.failover.cap_queue.is_queued("chat"), then + ": in line as the station starts")
     let say = fn() -> Unit {

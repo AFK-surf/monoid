@@ -760,6 +760,116 @@ test "heartbeat timeout check takes exit path when child exits during diagnosis"
   debug_assert(exit_status == 265 && exit_at == 600L, "exit status and timestamp preserved")
 }
 
+fn front_with_two_misses(due : Int64, fd : Int) -> State {
+  let s = fixture()
+  s.front = Front::{ ..absent(due), id : 42, misses : 2 }
+  s.front.connection.fd = fd
+  s
+}
+
+test "front probes after a Mac wakes wait a full interval" {
+  let s = front_with_two_misses(2000L, -1)
+  apply_poll_wake(s, 78000L, 77000L, 200L, 77000L, 77000L)
+  debug_assert(s.front.misses == 0 && s.front.due == 108000L, "discard old misses and wait 30 seconds")
+}
+
+test "front probes in flight when a Mac wakes get five seconds to answer" {
+  let s = front_with_two_misses(2000L, 99)
+  apply_poll_wake(s, 78000L, 77000L, 200L, 77000L, 77000L)
+  debug_assert(s.front.misses == 0 && s.front.due == 83000L, "a full reply timeout after put_off")
+}
+
+test "front probes after a late poll get the same grace as after sleep" {
+  for fd in [-1, 99] {
+    let s = front_with_two_misses(2000L, fd)
+    apply_poll_wake(s, 78000L, 77000L, 77000L, 77000L, 62000L)
+    let due = if fd > 2 { 83000L } else { 108000L }
+    debug_assert(s.front.misses == 0 && s.front.due == due, "poll returned 15 seconds late")
+  }
+}
+
+test "front probes keep their misses and deadline on an ordinary poll" {
+  for fd in [-1, 99] {
+    let s = front_with_two_misses(2000L, fd)
+    apply_poll_wake(s, 2000L, 1000L, 1000L, 1000L, 1000L)
+    debug_assert(s.front.misses == 2 && s.front.due == 2000L, "a third miss still counts")
+  }
+}
+
+test "front probes keep later and disabled deadlines across a wake" {
+  for due in [120000L, never] {
+    let s = front_with_two_misses(due, -1)
+    apply_poll_wake(s, 78000L, 77000L, 200L, 77000L, 77000L)
+    debug_assert(s.front.misses == 0 && s.front.due == due, "do not bring a probe forward")
+    let active = front_with_two_misses(due, 99)
+    apply_poll_wake(active, 78000L, 77000L, 77000L, 77000L, 62000L)
+    debug_assert(active.front.misses == 0 && active.front.due == due, "do not cut short a reply")
+  }
+  let s = fixture()
+  let off = initial(s.c, s.ports, Times::{ ..s.times, front_probe : 0L }, "", never)
+  off.front = Front::{ ..absent(never), id : 42, misses : 2 }
+  apply_poll_wake(off, 78000L, 77000L, 200L, 77000L, 77000L)
+  debug_assert(off.front.misses == 0 && off.front.due == never, "disabled probes stay disabled")
+  s.front = absent(2000L)
+  apply_poll_wake(s, 78000L, 77000L, 200L, 77000L, 77000L)
+  debug_assert(s.front.due == 2000L, "a missing front can restart immediately")
+}
+
+fn check_front_diagnosis(w : World, slept : Int64, status : Int) -> Unit {
+  let s = fixture()
+  let mut at = mac_clocks(0L, 0L)
+  s.front = Front::{ ..absent(at.mono + s.times.front_probe), id : 42 }
+  let mut diagnoses = 0
+  let mut reaps = 0
+  let mut exit_at = never
+  let mut kills = 0
+  for miss in [1, 2, 3] {
+    front_missed(
+      w,
+      s,
+      fn(_w : World) -> Clocks { at },
+      fn(_w : World, id : Int) -> String {
+        debug_assert(id == 42 && miss == 3, "only diagnose the third miss")
+        diagnoses = diagnoses + 1
+        at = mac_clocks(200L, slept)
+        "sample"
+      },
+      fn(id : Int) -> Int {
+        debug_assert(id == 42 && diagnoses == 1, "reap after diagnosis")
+        reaps = reaps + 1
+        status
+      },
+      fn(_w : World, _s : State, t : Int64) -> Unit { exit_at = t },
+      fn(_w : World, _s : State, diag : String) -> Unit {
+        debug_assert(diag == "sample", "keep the diagnosis")
+        kills = kills + 1
+      }
+    )
+  }
+  debug_assert(diagnoses == 1 && reaps == 1, "one diagnosis and one exit check")
+  if status >= 0 {
+    debug_assert(exit_at == at.mono && kills == 0, "exit takes precedence over sleep and hang")
+  } else if slept > 0L {
+    debug_assert(exit_at == never && kills == 0, "no kill across DarkWake")
+    debug_assert(s.front.misses == 0 && s.front.due == at.mono + s.times.front_probe, "start a new interval at wake")
+  } else {
+    debug_assert(exit_at == never && kills == 1 && s.front.due == never, "kill once after three misses while awake")
+  }
+}
+
+test "front diagnosis across DarkWake cancels the kill" (w : World) {
+  check_front_diagnosis(w, 77000L, -1)
+}
+
+test "front diagnosis still kills a hung front while awake" (w : World) {
+  check_front_diagnosis(w, 0L, -1)
+}
+
+test "front diagnosis handles an exit even across DarkWake" (w : World) {
+  check_front_diagnosis(w, 77000L, 0)
+  check_front_diagnosis(w, 0L, 1)
+}
+
 test "consecutive macOS DarkWakes extend heartbeat using uptime while real hangs still kill" (w : World) {
   let s = fixture()
   let a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, 500L)
