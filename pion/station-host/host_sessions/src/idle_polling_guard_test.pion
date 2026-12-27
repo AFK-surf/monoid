@@ -127,16 +127,35 @@ test "idle_polling_guard: usage waits for a commit and stops on close" (w : Worl
   let ready : Channel[Bool] = Channel::new(8)
   let done : Channel[Bool] = Channel::new(1)
   let active = AtomicInt::new(0)
+  let diag = UsageMaintDiag::{
+    phase: AtomicInt::new(0),
+    iter: AtomicInt::new(0),
+    last_ch: AtomicInt::new(0),
+    stop_seen: AtomicInt::new(0),
+    token_seen: AtomicInt::new(0),
+    woken_seen: AtomicInt::new(0),
+    db_present: AtomicInt::new(0),
+  }
+  let queries_n = AtomicInt::new(0)
+  let ready_n = AtomicInt::new(0)
+  let worker_done = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       run_usage_maintenance_with_idle(w, path, host_runtime::CancelToken::new(), fn() -> Unit {
-        if active.load() == 1 { let _ = ready.send(true) }
+        if active.load() == 1 {
+          let _ = ready_n.fetch_add(1)
+          let _ = ready.send(true)
+        }
       }, idle_ms=60000L, observe=Some(fn(conn : sql_db::Db) -> Unit {
         active.store(1)
         conn.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-          if sql == "SELECT 1 FROM usage_chat_dirty LIMIT 1" { let _ = queries.send(true) }
+          if sql == "SELECT 1 FROM usage_chat_dirty LIMIT 1" {
+            let _ = queries_n.fetch_add(1)
+            let _ = queries.send(true)
+          }
         }))
-      }))
+      }), diag=Some(diag))
+      worker_done.store(1)
       let _ = done.send(true)
     })
     debug_assert(queries.recv_timeout(5000L) is Ok(Some(true)), "initial dirty check")
@@ -147,8 +166,34 @@ test "idle_polling_guard: usage waits for a commit and stops on close" (w : Worl
     // idle_ms is 60s; use 5s (matching initial dirty check) so host contention never flakes.
     debug_assert(ready.recv_timeout(5000L) is Ok(Some(true)) && !has_usage_chat_dirty(db), "wake drained the table")
     debug_assert(clock_monotonic_us() - start < 5000000L, "prompt drain")
+    let stop_at_us = clock_monotonic_us()
     stop_usage_maintenance()
-    debug_assert(done.recv_timeout(5000L) is Ok(Some(true)), "stop interrupts the minute wait")
+    let stop_res = done.recv_timeout(5000L)
+    match stop_res {
+      Ok(Some(true)) => ()
+      _ => {
+        let res_s = match stop_res {
+          Ok(Some(v)) => "Ok(Some(" + v.to_string() + "))"
+          Ok(None) => "Ok(None)"
+          Err(_) => "Err"
+        }
+        let elapsed_us = clock_monotonic_us() - stop_at_us
+        panic(
+          "stop interrupts the minute wait: res=" + res_s +
+          " elapsed_us=" + elapsed_us.to_string() +
+          " phase=" + diag.phase.load().to_string() +
+          " iter=" + diag.iter.load().to_string() +
+          " last_ch=" + diag.last_ch.load().to_string() +
+          " stop_seen=" + diag.stop_seen.load().to_string() +
+          " token_seen=" + diag.token_seen.load().to_string() +
+          " woken_seen=" + diag.woken_seen.load().to_string() +
+          " db_present=" + diag.db_present.load().to_string() +
+          " queries=" + queries_n.load().to_string() +
+          " ready=" + ready_n.load().to_string() +
+          " worker_done=" + worker_done.load().to_string(),
+        )
+      }
+    }
   })
   db.close()
   scl_unlink_db(path)

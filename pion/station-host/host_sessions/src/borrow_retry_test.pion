@@ -759,6 +759,7 @@ test "borrow retry: unreachable host defers to 120s without spinning RPCs or exh
     plane.input.close()
   })
   engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
 test "reassign_session: borrow_not_lent switches with GO_ON_AFTER_NETWORK or keeps wait on pinned and none" (w : World) {

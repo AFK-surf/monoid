@@ -37,6 +37,6 @@ test "a still.fail chat is its home session's own, under the station's surface" 
   let id = match station_store::open_thread_of(db, "CHAT", "2.1", Some("Plan"), Some("lin@example.com"), 7L, "chat:a") { Ok(i) => i; Err(e) => panic(e.message) }
   let r = ot_row(db, id)
   debug_assert(text_column(r, "surface") == station_store::STILLFAIL_SURFACE && text_column(r, "home") == "chat:a" && text_column(r, "title") == "Plan", "home chat")
-  // (`open_thread_of_raw`, on host_devices' connection: rig_card_home_test.pion, the rig card's home chat)
+  // (host_devices uses `open_thread_of` directly on its `sql_db::Db`: rig_card_home_test.pion, the rig card's home chat)
   db.close()
 }

@@ -3,6 +3,7 @@ import "grant_proto"
 import "host_runtime"
 import "net"
 import "rig_use_proto"
+import "sql_db"
 import "station_rig"
 
 fn ascii_lower(s : String) -> String {
@@ -519,14 +520,16 @@ pub struct StationUseSaid {
 }
 
 fn rig_card_is_closed(store : DevicesStore, tid : Int64, n : Int64) -> Bool {
-  match store.db.prepare("SELECT 1 FROM closed_cards WHERE thread = ?1 AND n = ?2 LIMIT 1") {
-    Ok(stmt) => {
-      let _ = stmt.bind_int64(1, tid)
-      let _ = stmt.bind_int64(2, n)
-      let closed = stmt.step() == sqlite_ffi::SQLITE_ROW
-      let _ = stmt.finalize()
-      closed
-    }
+  let mut closed = false
+  match store.db.each_row_while(
+    "SELECT 1 FROM closed_cards WHERE thread = ?1 AND n = ?2 LIMIT 1",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
+    fn(_row : sql_db::RowCursor) -> Bool {
+      closed = true
+      false
+    },
+  ) {
+    Ok(_) => closed
     Err(_) => false
   }
 }

@@ -71,6 +71,16 @@ test "parity(native-extras): local links are read as pulldown-cmark reads them (
     Ok(_) => panic("expected duplicate basename refusal")
     Err(e) => debug_assert(e.contains("attachments have the same name: report.pdf"), "expected dup name error, got: " + e)
   }
+  for result in [
+    prepare_local_links("[a](report.pdf) [b](sub/report.pdf)", [], dir),
+    prepare_local_links("[b](sub/report.pdf) [a](report.pdf)", [], dir),
+    prepare_local_links("[b](sub/report.pdf)", [file], dir),
+  ] {
+    match result {
+      Ok(_) => panic("a relative path must not select another file with the same name")
+      Err(e) => debug_assert(e.contains("attachments have the same name: report.pdf"), e)
+    }
+  }
 
   // Raw HTML comments and block-level HTML tags containing link-shaped text are NOT rewritten or attached.
   let html_md = "<!-- [comment](" + file + ") -->\n\n<div>[block](" + file + ")</div>\n\n<!-- [bad](" + missing + ") -->\n"
@@ -98,11 +108,49 @@ test "parity(native-extras): local links are read as pulldown-cmark reads them (
     Ok(_) => panic("relative path escaping workspace must be refused")
     Err(e) => debug_assert(e.contains("names no file in the workspace"), "expected workspace refusal: " + e)
   }
-  let _ = station_sys::unlink(parent_file)
+  let _ = station_sys::unlink(file)
+  if station_sys::os_name() != "win32" {
+    // The alias names source.pdf, even when a different report.pdf also travels with the message.
+    let source = nodepath::join(sep, [dir, "source.pdf"])
+    debug_assert(station_sys::write_file_atomic(source, "z".to_bytes(), 384), "write source.pdf")
+    debug_assert(station_sys::symlink(source, file), "link report.pdf to source.pdf")
+    let pair = "[a](sub/report.pdf) [b](report.pdf)"
+    let want = "[a](report%2Epdf) [b](source%2Epdf)"
+    let cases = [
+      (prepare_local_links(pair, ["source.pdf"], dir), ["source.pdf", dup], want),
+      (prepare_local_links("[s](source.pdf) " + pair, [], dir), [source, dup], "[s](source%2Epdf) " + want),
+      (prepare_local_links("[b](report.pdf)", [source], dir), [source], "[b](source%2Epdf)"),
+      (prepare_local_links("[b](report.pdf) [s](source.pdf)", [], dir), [file], "[b](report%2Epdf) [s](report%2Epdf)"),
+    ]
+    let _ = station_sys::unlink(file)
+    let _ = station_sys::unlink(source)
+    for item in cases {
+      let (result, kept, expected) = item
+      match result {
+        Ok((rewritten, files)) => {
+          debug_assert(files == kept, "expected the first path to be kept")
+          debug_assert(rewritten == expected, "expected " + expected + ", got " + rewritten)
+        }
+        Err(e) => panic(e)
+      }
+    }
 
+    debug_assert(station_sys::symlink(parent_file, file), "create link to the file outside the workspace")
+    let result = prepare_local_links("[a](sub/report.pdf) [b](report.pdf)", [], dir)
+    let _ = station_sys::unlink(file)
+    match result {
+      Ok(_) => panic("an earlier attachment must not hide a link outside the workspace")
+      Err(e) => debug_assert(e.contains("names no file in the workspace"), e)
+    }
+  }
+  let _ = station_sys::unlink(parent_file)
+  // With no report.pdf at the root, the bare name refers to the earlier attachment.
+  match prepare_local_links("[a](sub/report.pdf) [again](report.pdf)", [], dir) {
+    Ok((_, files)) => debug_assert(files == [dup], "expected one copy of sub/report.pdf")
+    Err(e) => panic(e)
+  }
   let _ = station_sys::unlink(dup)
   let _ = station_sys::rmdir(sub)
-  let _ = station_sys::unlink(file)
   let _ = station_sys::rmdir(dir)
 }
 

@@ -1,5 +1,6 @@
+import "base_codec"
 import "grant_proto"
-import "sqlite_ffi"
+import "sql_db"
 
 fn alb_assert(ok : Bool, why : String) -> Unit {
   if !ok { panic("adb_latest_bounded_test: " + why) }
@@ -34,15 +35,16 @@ test "parity(adb-ask-latest-bounded): select_latest_session_thread uses latest_t
     None => panic("expected multi-chat thread")
   }
   // 3. EXPLAIN QUERY PLAN on ADB_LATEST_THREAD_ROW_SQL uses PRIMARY KEY with zero TEMP B-TREE.
-  let st = match store.db.prepare("EXPLAIN QUERY PLAN " + ADB_LATEST_THREAD_ROW_SQL) { Ok(s) => s; Err(e) => panic(sql_err(e)) }
-  let _ = st.bind_text(1, "s-multi")
   let mut saw_pk = false
-  while st.step() == sqlite_ffi::SQLITE_ROW {
-    let detail = st.column_text(3)
-    alb_assert(!detail.contains("TEMP B-TREE"), "no TEMP B-TREE: " + detail)
-    if detail.contains("SEARCH r USING PRIMARY KEY") { saw_pk = true }
-  }
-  let _ = st.finalize()
+  alb_assert(store.db.each_row(
+    "EXPLAIN QUERY PLAN " + ADB_LATEST_THREAD_ROW_SQL,
+    [base_codec::json_str("s-multi")],
+    fn(row : sql_db::RowCursor) -> Unit {
+      let detail = row.str(3)
+      alb_assert(!detail.contains("TEMP B-TREE"), "no TEMP B-TREE: " + detail)
+      if detail.contains("SEARCH r USING PRIMARY KEY") { saw_pk = true }
+    },
+  ).is_ok(), "explain")
   alb_assert(saw_pk, "EXPLAIN uses latest_thread_rows PRIMARY KEY")
   // 4. create_phone_request_with_card posts card on thread id=2 (old-0).
   let req = grant_proto::PhoneRequestRecord::{
@@ -90,12 +92,22 @@ test "parity(adb-ask-latest-bounded): ADB_LATEST_THREAD_ROW_SQL keeps constant n
       n = n + 1
     }
     alb_assert(store.db.exec("INSERT INTO latest_thread_scopes VALUES('s-b', 1); COMMIT;").is_ok(), "commit")
-    let st = match store.db.prepare(ADB_LATEST_THREAD_ROW_SQL) { Ok(s) => s; Err(e) => panic(sql_err(e)) }
-    let _ = st.bind_text(1, "s-b")
-    alb_assert(st.step() == sqlite_ffi::SQLITE_ROW, "selected latest row")
-    alb_assert(st.column_int64(0) == size.to_int64(), "selected highest delivery thread")
-    let steps = st.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, false)
-    let _ = st.finalize()
+    let obs_vm : Array[Int] = [0]
+    store.db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+      obs_vm[0] = obs_vm[0] + vm
+    }))
+    let mut got_id = -1L
+    alb_assert(store.db.each_row_while(
+      ADB_LATEST_THREAD_ROW_SQL,
+      [base_codec::json_str("s-b")],
+      fn(row : sql_db::RowCursor) -> Bool {
+        got_id = row.raw_i64(0)
+        false
+      },
+    ).is_ok(), "selected latest row")
+    store.db.set_query_observer(None)
+    alb_assert(got_id == size.to_int64(), "selected highest delivery thread")
+    let steps = obs_vm[0]
     alb_assert(steps > 0, "real non-zero vm_steps")
     vm_steps.push(steps)
     store.close()

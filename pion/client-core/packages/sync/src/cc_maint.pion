@@ -788,7 +788,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
     }
     match quiet {
       Some(q) => {
-        let when = store::maint_whole_at(spec, k.0, q)
+        let when = store::maint_whole_at(spec, k.0, q, opens=k.1)
         at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
       }
       None => ()

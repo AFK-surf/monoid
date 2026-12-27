@@ -43,12 +43,62 @@ test "a whole task runs only in a quiet, is forced after tries or opens where re
   maint_must(maint_whole_may(vacuum, 99, 99, at(1000L, false, false), 1000L + 10L * MAINT_IDLE_MS) == 1, "vacuum: in a quiet, budgeted")
   maint_must(maint_whole_may(vacuum, 99, 99, at(1000L, false, false), 1000L + MAINT_IDLE_MS - 1L) == 0, "vacuum: never while asked")
   maint_must(maint_whole_may(vacuum, 99, 99, at(1000L, true, false), 1000L + MAINT_IDLE_HIDDEN_MS) == 2, "vacuum: hidden and quiet, no budget")
-  // (where the budget gives way, hidden and quiet it keeps it: coming back interrupts it; an index of readers is forced
-  // natively as on the web)
+  // (where the budget gives way, every whole task keeps it: coming back or a foreground ask interrupts it)
   maint_must(maint_whole_may(vacuum, 99, 99, at(1000L, true, false), 1000L + MAINT_IDLE_HIDDEN_MS, web=false) == 1, "vacuum natively: hidden and quiet, budgeted")
   maint_must(maint_whole_may(vacuum, 99, 99, at(1000L, true, false), 1000L + MAINT_IDLE_HIDDEN_MS - 1L, web=false) == 0, "vacuum natively: not yet quiet")
-  maint_must(maint_whole_may(index, 0, MAINT_OPENS, at(1000L, false, false), 1000L, web=false) == 2, "an index natively: opens force it")
-  maint_must(maint_whole_may(index, MAINT_TRIES, 1, at(1000L, false, false), 1000L + MAINT_IDLE_HIDDEN_MS, web=false) == 2, "an index natively: tries force it")
+  maint_must(maint_whole_may(index, 0, MAINT_OPENS, at(1000L, false, false), 1000L, web=false) == 0, "an index natively: opens still wait for short quiet")
+  maint_must(maint_whole_may(index, 0, MAINT_OPENS, at(1000L, false, false), 1000L + MAINT_IDLE_HIDDEN_MS - 1L, web=false) == 0, "an index natively: opens under 5s")
+  maint_must(maint_whole_may(index, 0, MAINT_OPENS, at(1000L, false, false), 1000L + MAINT_IDLE_HIDDEN_MS, web=false) == 1, "an index natively: opens at 5s quiet, budgeted")
+  maint_must(maint_whole_may(index, 0, MAINT_OPENS, at(1000L, false, true), 1000L + MAINT_IDLE_MS, web=false) == 0, "an index natively: first_pending waits even at opens")
+  maint_must(maint_whole_may(index, 0, MAINT_OPENS, at(1000L, false, true), 1000L + MAINT_IDLE_MS) == 0, "an index on web: first_pending waits even at opens")
+  maint_must(maint_whole_may(index, MAINT_TRIES, 1, at(1000L, false, false), 1000L + MAINT_IDLE_HIDDEN_MS, web=false) == 1, "an index natively: tries at 5s quiet, budgeted")
+}
+
+test "natively no whole task ever runs unbudgeted, first_pending always waits, and maint_whole_at honors opens" {
+  let idles : Array[Int64] = [0L, 4999L, 5000L, 29999L, 30000L]
+  let mut whole_count = 0
+  for spec in maint_specs() {
+    if !spec.whole {
+      continue
+    }
+    whole_count += 1
+    for tries in [0, MAINT_TRIES, 99] {
+      for opens in [0, 1, MAINT_OPENS, 99] {
+        for hidden in [false, true] {
+          for first_pending in [false, true] {
+            for idle in idles {
+              let q = at(1000L, hidden, first_pending)
+              let now = 1000L + idle
+              let native_may = maint_whole_may(spec, tries, opens, q, now, web=false)
+              let web_may = maint_whole_may(spec, tries, opens, q, now, web=true)
+              let tag = spec.name + " tries=" + tries.to_string() + " opens=" + opens.to_string() + " hidden=" + hidden.to_string() + " first=" + first_pending.to_string() + " idle=" + idle.to_string()
+              maint_must(native_may != 2, "native must never force: " + tag)
+              if first_pending {
+                maint_must(native_may == 0, "native first_pending must wait: " + tag)
+                maint_must(web_may == 0, "web first_pending must wait: " + tag)
+              } else if !spec.never {
+                if opens >= MAINT_OPENS {
+                  maint_must(web_may == 2, "web opens forces: " + tag)
+                  maint_must(native_may == (if idle >= MAINT_IDLE_HIDDEN_MS { 1 } else { 0 }), "native opens waits 5s then budgets: " + tag)
+                } else if tries >= MAINT_TRIES && idle >= MAINT_IDLE_HIDDEN_MS {
+                  maint_must(web_may == 2, "web tries forces at 5s: " + tag)
+                  maint_must(native_may == 1, "native tries budgets at 5s: " + tag)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  maint_must(whole_count > 0, "at least one whole spec checked")
+  let index = spec_or_panic("index:chat_project_folder")
+  let vacuum = spec_or_panic("room.vacuum")
+  let shown = MaintQuiet::{ since: 1000L, hidden: false, first_pending: false }
+  maint_must(maint_whole_at(index, 0, shown) == 1000L + MAINT_IDLE_MS, "default opens: 30s")
+  maint_must(maint_whole_at(index, 0, shown, opens=MAINT_OPENS - 1) == 1000L + MAINT_IDLE_MS, "below MAINT_OPENS: 30s")
+  maint_must(maint_whole_at(index, 0, shown, opens=MAINT_OPENS) == 1000L + MAINT_IDLE_HIDDEN_MS, "at MAINT_OPENS: 5s")
+  maint_must(maint_whole_at(vacuum, 0, shown, opens=MAINT_OPENS) == 1000L + MAINT_IDLE_MS, "never spec ignores opens: 30s")
 }
 
 test "a large log's index is never forced however often interrupted or left, and natively never has its budget taken" {

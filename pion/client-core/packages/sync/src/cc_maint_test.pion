@@ -81,14 +81,14 @@ test "the logs are counted a part of a station at a time by the register, to wha
   s.dispose()
 }
 
-test "an index an open left to later is made after it, a whole task waits for a quiet and is forced at the third open it is left at" {
+test "on the web an index an open left to later waits for a quiet and is forced at the third open it is left at" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = mt_core(rt, s)
   let db = core.db
   mt_run(db, "INSERT INTO thread (station, id, listed, unread, json) VALUES ('w/a', 1, 1, 1, '{}')")
   mt_run(db, "DROP INDEX thread_unread")
-  // Asked all along: never a quiet. Three opens.
+  // Asked all along: never a quiet. Three opens on the web.
   for open in 1..<4 {
     core.maint_open()
     core.maint_begin()
@@ -97,7 +97,7 @@ test "an index an open left to later is made after it, a whole task waits for a 
     let mut turns = 0
     while turns < 50 {
       let q = maint_quiet_of(now, false, false)
-      match core.maint_turn(now, Some(q), false) {
+      match core.maint_turn(now, Some(q), true) {
         Some(d) if d == 0L => turns += 1
         _ => break
       }
@@ -119,6 +119,51 @@ test "an index an open left to later is made after it, a whole task waits for a 
       mt_must(told.length() > 0 && told[told.length() - 1].forced, "told forced")
     }
   }
+  s.dispose()
+}
+
+test "natively an index at MAINT_OPENS waits 5s, gives way to foreground work, and finishes on the next quiet" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  let db = core.db
+  mt_run(db, "INSERT INTO chat (station, id, archived, ord, project, led, created_at, thread, json) SELECT 'w/a', 'c' || i, 0, i, 'p1', 0, i, i, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3000) SELECT i FROM r)")
+  mt_run(db, "DROP INDEX chat_project_folder")
+  db.indexes_later.set("chat_project_folder", true)
+  // Reach MAINT_OPENS across three opens without a quiet.
+  for open in 1..<4 {
+    core.maint_open()
+    core.maint_only("index:chat_project_folder")
+    core.maint_begin()
+    mt_must(core.maint_has("index:chat_project_folder"), "registered at open " + open.to_string())
+    let now = core.rt.now()
+    let q = maint_quiet_of(now, false, false)
+    // First turn persists the open count, second returns the quiet delay.
+    let d1 = core.maint_turn(now, Some(q), false)
+    mt_must(d1 == Some(0L), "open " + open.to_string() + " saved")
+    let d2 = core.maint_turn(now, Some(q), false)
+    let want_delay = if open >= store::MAINT_OPENS { store::MAINT_IDLE_HIDDEN_MS } else { store::MAINT_IDLE_MS }
+    mt_must(d2 == Some(want_delay), "open " + open.to_string() + " waits " + want_delay.to_string() + ", got " + d2.unwrap_or(-1L).to_string())
+    mt_must(!mt_has_index(db, "chat_project_folder"), "not built while active at open " + open.to_string())
+  }
+  // At MAINT_OPENS with 5s idle and a waiting foreground request: preempted with give_way (not forced).
+  let since = core.rt.now()
+  let quiet_now = since + store::MAINT_IDLE_HIDDEN_MS
+  mt_must(core.maint_turn(quiet_now, Some(maint_quiet_of(since, false, true)), false) == Some(0L), "first_pending waits")
+  mt_must(!mt_has_index(db, "chat_project_folder"), "not built while first_pending")
+  mt_waiting(s, true)
+  let _ = core.maint_turn(quiet_now, Some(maint_quiet_of(since, false, false)), false)
+  mt_must(!mt_has_index(db, "chat_project_folder"), "rolled back on foreground give_way")
+  let preempted = core.maint_take_told()
+  mt_must(preempted.length() == 1 && preempted[0].task == "index:chat_project_folder" && preempted[0].outcome == "preempted" && !preempted[0].forced, "preempted with force=false")
+  // Next quiet with no foreground request: completes under budget.
+  mt_waiting(s, false)
+  let since2 = quiet_now + 1000L
+  let quiet_now2 = since2 + store::MAINT_IDLE_HIDDEN_MS
+  let _ = core.maint_turn(quiet_now2, Some(maint_quiet_of(since2, false, false)), false)
+  mt_must(mt_has_index(db, "chat_project_folder") && !db.indexes_later.contains("chat_project_folder") && !core.maint_has("index:chat_project_folder"), "built on quiet")
+  let done = core.maint_take_told()
+  mt_must(done.length() == 1 && done[0].task == "index:chat_project_folder" && done[0].outcome == "done" && !done[0].forced, "done with force=false")
   s.dispose()
 }
 
