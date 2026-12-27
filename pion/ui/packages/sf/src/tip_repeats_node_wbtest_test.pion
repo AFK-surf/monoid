@@ -279,6 +279,7 @@ test "in_place tip stays single-line with ellipsis inside window right margin ac
       }
       let aw = match anchor_word { Some(w) => w, Option::None => panic("missing anchor word") }
       let before_words = t.words()
+      let before_drawn = t.drawn_order()
       t.move_to(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
       t.run_for(tip_delay_ms + tip_settled_ms)
       let tip = t.get(.Tooltip, label=words).rect
@@ -301,15 +302,31 @@ test "in_place tip stays single-line with ellipsis inside window right margin ac
       if tw.3 <= aw.3 + 1.0 || tw.0 != words {
         panic("ultra-long tip word mismatch: tw.w=\{tw.3} aw.w=\{aw.3} comma=\{comma} dark=\{dark}")
       }
-      // Drawn glyphs inside the expanded tooltip must stay clipped within the bubble width.
+      // Newly drawn tooltip glyphs must be non-empty, stay within the bubble, and extend past the anchor title.
+      let mut before_glyphs = 0
+      for g in before_drawn {
+        if (g.0 == 1 || g.0 == 7) && g.2 >= tip.1 - 1.0 && g.2 <= tip.1 + tip.3 + 1.0 && g.1 >= tip.0 - 0.5 && g.5 > 0.5 {
+          before_glyphs += 1
+        }
+      }
+      let mut after_glyphs = 0
+      let mut min_glyph_x = 1.0e9
       let mut max_glyph_x = 0.0
       for g in t.drawn_order() {
         if (g.0 == 1 || g.0 == 7) && g.2 >= tip.1 - 1.0 && g.2 <= tip.1 + tip.3 + 1.0 && g.1 >= tip.0 - 0.5 && g.5 > 0.5 {
+          after_glyphs += 1
+          if g.1 < min_glyph_x { min_glyph_x = g.1 }
           if g.1 > max_glyph_x { max_glyph_x = g.1 }
         }
       }
-      if max_glyph_x > tip.0 + tip.2 + 0.5 {
-        panic("ultra-long tip glyph escaped bubble: max_x=\{max_glyph_x} right=\{tip.0 + tip.2}")
+      if after_glyphs <= before_glyphs || after_glyphs == 0 {
+        panic("ultra-long tip rendered no new glyphs: before=\{before_glyphs} after=\{after_glyphs} comma=\{comma} dark=\{dark}")
+      }
+      if min_glyph_x < tip.0 - 0.5 || max_glyph_x > tip.0 + tip.2 + 0.5 {
+        panic("ultra-long tip glyph escaped bubble: min_x=\{min_glyph_x} max_x=\{max_glyph_x} bubble=[\{tip.0},\{tip.0 + tip.2}]")
+      }
+      if max_glyph_x <= aw.1 + aw.3 + 1.0 {
+        panic("ultra-long tip glyphs did not extend past anchor: max_x=\{max_glyph_x} anchor_right=\{aw.1 + aw.3}")
       }
       t.dispose()
     }
@@ -323,9 +340,10 @@ test "in_place tip respects narrow right room without drifting left and refuses 
   let words = "右边缘窄余量测试标题一定要截断得非常长才会超出右侧剩余宽度"
   let vw = 420.0
   let pad_l = tip_in_place_pad_l()
-  // Anchor at x=330, w=50: left=324, room=420-324-12=84 > 50+6+1=57 -> opens within [324, 408].
+  // Anchor at x=330, w=50 (40pt to window right): inner_room=420-330-12-10=68 > 50+1=51 -> opens within [324, 408].
   let (t, _, _) = in_place_tip_scene(words, true, vw=vw, pad_top=24.0, anchor_x=330.0, anchor_w=50.0)
   let r1 = t.get(.Button, label="row-1").rect
+  let before_drawn = t.drawn_order()
   t.move_to(r1.0 + 15.0, r1.1 + r1.3 / 2.0)
   t.run_for(tip_delay_ms + tip_settled_ms)
   let tip = t.get(.Tooltip, label=words).rect
@@ -338,16 +356,84 @@ test "in_place tip respects narrow right room without drifting left and refuses 
   if tip.3 > 28.5 {
     panic("narrow-room tip wrapped: h=\{tip.3}")
   }
+  let mut before_glyphs = 0
+  for g in before_drawn {
+    if (g.0 == 1 || g.0 == 7) && g.2 >= tip.1 - 1.0 && g.2 <= tip.1 + tip.3 + 1.0 && g.1 >= tip.0 - 0.5 && g.5 > 0.5 {
+      before_glyphs += 1
+    }
+  }
+  let mut after_glyphs = 0
+  let mut max_glyph_x = 0.0
+  for g in t.drawn_order() {
+    if (g.0 == 1 || g.0 == 7) && g.2 >= tip.1 - 1.0 && g.2 <= tip.1 + tip.3 + 1.0 && g.1 >= tip.0 - 0.5 && g.5 > 0.5 {
+      after_glyphs += 1
+      if g.1 > max_glyph_x { max_glyph_x = g.1 }
+    }
+  }
+  if after_glyphs <= before_glyphs || max_glyph_x <= r1.0 + r1.2 + 1.0 || max_glyph_x > tip.0 + tip.2 + 0.5 {
+    panic("40pt-margin tip glyphs wrong: before=\{before_glyphs} after=\{after_glyphs} max_x=\{max_glyph_x} anchor_r=\{r1.0 + r1.2} tip_r=\{tip.0 + tip.2}")
+  }
   t.dispose()
-  // Anchor at x=360, w=50: left=354, room=420-354-12=54 <= 50+6+1=57 -> refuses to open.
-  let (t2, _, _) = in_place_tip_scene(words, true, vw=vw, pad_top=24.0, anchor_x=360.0, anchor_w=50.0)
+  // Anchor at x=352, w=50 (18pt to window right, matching right-edge same-station row): inner_room=420-352-12-10=46 <= 51 -> refuses to open.
+  let (t2, _, _) = in_place_tip_scene(words, true, vw=vw, pad_top=24.0, anchor_x=352.0, anchor_w=50.0)
   let r1_2 = t2.get(.Button, label="row-1").rect
   t2.move_to(r1_2.0 + 15.0, r1_2.1 + r1_2.3 / 2.0)
   t2.run_for(tip_delay_ms + tip_settled_ms)
   if !(t2.query(.Tooltip, label=words) is Option::None) {
-    panic("in_place tip opened despite insufficient right room")
+    panic("in_place tip opened with only 18pt right margin (inner_room <= alw + 1)")
   }
   t2.dispose()
+  set_comma_look(false)
+}
+
+///|
+test "in_place tip dismisses cleanly without ghosting when window resizes wider or narrower" {
+  let words = "窗口缩放测试标题确保加宽时不左移盖住左侧图标缩窄时不露出底字尾巴"
+  let pad_l = tip_in_place_pad_l()
+  for comma in [true, false] {
+    let (t, _, _) = in_place_tip_scene(words, comma, vw=420.0, pad_top=24.0, anchor_x=330.0, anchor_w=50.0)
+    let r1 = t.get(.Button, label="row-1").rect
+    t.move_to(r1.0 + 15.0, r1.1 + r1.3 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    let tip0 = t.get(.Tooltip, label=words).rect
+    if tip0.0 < 330.0 - pad_l - 0.5 || tip0.0 + tip0.2 > 420.0 - tip_in_place_right_margin + 0.5 {
+      panic("initial resize tip out of bounds: (\{tip0.0}, \{tip0.0 + tip0.2}) comma=\{comma}")
+    }
+    // Widen 420 -> 480: tip closes immediately with zero alpha ghosting.
+    t.resize(480.0, 240.0)
+    t.frame()
+    if !(t.query(.Tooltip, label=words) is Option::None) {
+      panic("in_place tip stayed open after widening window comma=\{comma}")
+    }
+    // Re-enter at 480: opens cleanly with updated room and no left drift.
+    t.move_to(10.0, 220.0)
+    t.frame()
+    t.move_to(r1.0 + 15.0, r1.1 + r1.3 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    let tip_wide = t.get(.Tooltip, label=words).rect
+    if (tip_wide.0 - (330.0 - pad_l)).abs() > 0.5 || tip_wide.0 + tip_wide.2 > 480.0 - tip_in_place_right_margin + 0.5 {
+      panic("widened tip misaligned: x=\{tip_wide.0} right=\{tip_wide.0 + tip_wide.2} comma=\{comma}")
+    }
+    if tip_wide.2 <= tip0.2 + 20.0 {
+      panic("widened tip did not grow with window: w0=\{tip0.2} w_wide=\{tip_wide.2} comma=\{comma}")
+    }
+    // Narrow 480 -> 420: tip closes immediately with zero stale narrow leftover.
+    t.resize(420.0, 240.0)
+    t.frame()
+    if !(t.query(.Tooltip, label=words) is Option::None) {
+      panic("in_place tip stayed open after narrowing window comma=\{comma}")
+    }
+    // Re-enter at 420: opens cleanly within [324, 408].
+    t.move_to(10.0, 220.0)
+    t.frame()
+    t.move_to(r1.0 + 15.0, r1.1 + r1.3 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    let tip_narrow = t.get(.Tooltip, label=words).rect
+    if (tip_narrow.0 - (330.0 - pad_l)).abs() > 0.5 || tip_narrow.0 + tip_narrow.2 > 420.0 - tip_in_place_right_margin + 0.5 {
+      panic("narrowed tip misaligned: x=\{tip_narrow.0} right=\{tip_narrow.0 + tip_narrow.2} comma=\{comma}")
+    }
+    t.dispose()
+  }
   set_comma_look(false)
 }
 

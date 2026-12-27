@@ -156,8 +156,9 @@ fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
     if top_y < y0 - 0.5 || bot_y > y1 + 0.5 {
       return false
     }
-    let right_room = vw - (ax - pad_l * ascale) - tip_in_place_right_margin
-    right_room > alw * ascale + pad_l * ascale + 1.0
+    let pad_r = tip_in_place_pad_r()
+    let inner_room = vw - ax - tip_in_place_right_margin - pad_r * ascale
+    inner_room > alw * ascale + 1.0
   }
   let open : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   // (a finger held on its control: Held while it is down, Lifted a while once it is let go, till then or the next
@@ -390,6 +391,14 @@ fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
   escaped.v = fn() {
     (close_tip.v)()
   }
+  if in_place {
+    anchor.reacts(fn() { anchor.window_w() }, at_start=false, fn(_) {
+      if open.untracked() {
+        fade.put(0.0)
+        (close_tip.v)()
+      }
+    })
+  }
   // (its control let go: nothing of it left pending; escaped/close_tip let go of last, as they name themselves through
   // set_open's make, a ring native's counting never frees)
   anchor.owns(fn() {
@@ -577,10 +586,24 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
       flip=false,
       while_seen=true,
       piece=fn(_, ah) {
-        if in_place_fits() {
-          Some((0.0, 0.0, 0.0, ah))
-        } else {
-          Option::None
+        if !in_place_fits() {
+          return Option::None
+        }
+        match (anchor.tree.beside_place_of(anchor_id), t.tree.beside_place_of(t.id())) {
+          (Some((ax, _, alw, _, ascale)), Some((_, _, tlw, _, hs))) => {
+            let (vw, _) = anchor.window()
+            let bw = tlw * hs
+            if bw > 0.0 {
+              let max_outer = vw - (ax - pad_l * ascale) - tip_in_place_right_margin
+              let min_outer = (alw + pad_l + pad_r) * ascale
+              if bw > max_outer + 0.5 || bw < min_outer - 0.5 {
+                return Option::None
+              }
+            }
+            Some((0.0, 0.0, 0.0, ah))
+          }
+          (Some(_), Option::None) => Some((0.0, 0.0, 0.0, ah))
+          _ => Option::None
         }
       },
     ) |> ignore

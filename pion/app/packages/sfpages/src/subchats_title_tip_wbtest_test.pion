@@ -124,3 +124,77 @@ test "sub-chat rows share one list TipLayer without panel_tips_lent so warmup sk
   }
   t.dispose()
 }
+
+///|
+test "right-edge sub-chats panel shows full normal tooltip bubbles for same-station and cross-station long titles across window resize" {
+  let same_long = "同站右侧子会话超长标题：验证贴右缘面板仍弹出完整普通气泡且不丢字不截断不盖住左侧状态图标"
+  let cross_long = "跨站右侧子会话超长标题：验证跨站图标存在时仍弹出完整普通气泡且缩放窗口无异常"
+  let o_same = subchat_titled("s1", same_long)
+  let o_cross0 = subchat_titled("s2", cross_long)
+  let o_cross = sfbase::OpenedChat::{ ..o_cross0, chat: sfbase::ChatRef::{ ..o_cross0.chat, station: "ws1/st2", station_name: "Maple" }, station_icon: "glyph:laptop:teal" }
+  let opened = signals::signal([o_same, o_cross])
+  let here = sfbase::ChatRef::{ station: "ws1/st1", session: "parent", title: "父对话", station_name: "Willow" }
+  let t = ui::Tester::new(fn(_c) { }, w=1200.0, h=630.0, platform=0, loc="src/sfpages/subchats_title_tip_wbtest_test.pion@stillfail")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.row(.Is(true)).fill() |> ignore
+    root.box(fn(main_sp) { main_sp.grow(.Is(1.0)).shrink(.Is(1.0)) |> ignore }) |> ignore
+    root.box(fn(panel) {
+      panel.width(.Is(Some(280.0))).height(.Is(Some(630.0))) |> ignore
+      subchats_list_node(panel, fn() { opened.get() }, chat=here)
+    })
+    |> ignore
+    sf::presented_nodes(root)
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // Same-station long title shows full wrapped normal tooltip (not truncated right-edge in-place expansion).
+  let at_same = subchat_title_at(t, same_long)
+  let before_same = t.words()
+  subchat_title_rest(t, at_same)
+  let tip_same = t.get(.Tooltip, label=same_long).rect
+  if tip_same.0 + tip_same.2 > 1200.0 + 0.5 || tip_same.0 < 0.0 {
+    panic("same-station sub-chat tooltip escaped window: (\{tip_same.0}, \{tip_same.0 + tip_same.2})")
+  }
+  let mut saw_full_same = false
+  for w in t.words() {
+    if w.0 == same_long && w.1 >= tip_same.0 - 0.5 && w.2 >= tip_same.1 - 0.5 && w.2 <= tip_same.1 + tip_same.3 + 0.5 && w.5 > 0.99 {
+      if w.3 > 100.0 && (w.3 + 1.0 <= tip_same.2) {
+        saw_full_same = true
+      }
+    }
+  }
+  if !saw_full_same && t.words().length() <= before_same.length() {
+    panic("same-station sub-chat tooltip did not render full text inside bubble")
+  }
+  // Normal tooltip bubble should sit below/beside row (not pinned over the status mark as in_place).
+  if tip_same.3 <= 28.5 {
+    panic("expected full multi-line bubble for long right-panel sub-chat title, got h=\{tip_same.3}")
+  }
+  // Cross-station long title switches cleanly via shared TipLayer warmup.
+  let at_cross = subchat_title_at(t, cross_long)
+  t.move_to(at_cross.0, at_cross.1)
+  t.run_for_exact(20.0)
+  let tip_cross = t.get(.Tooltip, label=cross_long).rect
+  if tip_cross.0 + tip_cross.2 > 1200.0 + 0.5 || tip_cross.3 <= 28.5 {
+    panic("cross-station sub-chat tooltip invalid: x=\{tip_cross.0} r=\{tip_cross.0 + tip_cross.2} h=\{tip_cross.3}")
+  }
+  // Resizing wider and narrower keeps the right-edge panel healthy with no faults.
+  t.resize(1260.0, 630.0)
+  t.run_for(ui::move_most_ms)
+  let at_cross2 = subchat_title_at(t, cross_long)
+  subchat_title_rest(t, at_cross2)
+  if subchat_title_tips(t, cross_long) != 1 {
+    panic("cross-station tooltip missing after resize to 1260")
+  }
+  t.resize(1200.0, 630.0)
+  t.run_for(ui::move_most_ms)
+  let at_same2 = subchat_title_at(t, same_long)
+  subchat_title_rest(t, at_same2)
+  let tip_same2 = t.get(.Tooltip, label=same_long).rect
+  if tip_same2.0 + tip_same2.2 > 1200.0 + 0.5 || tip_same2.3 <= 28.5 {
+    panic("same-station tooltip invalid after resize back to 1200: r=\{tip_same2.0 + tip_same2.2} h=\{tip_same2.3}")
+  }
+  t.dispose()
+}

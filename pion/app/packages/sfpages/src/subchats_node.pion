@@ -795,7 +795,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
       let words = sf::words_node(n, fn() { o().chat.title }, title_style, loc="src/sfpages/subchats_node.pion@stillfail")
       // (as chat_row_node's title: whole in a tip, the pointer over it the row's)
       if signals::untracked(sf::pointer_rests) {
-        sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, in_place=at != .Whole, text_style=title_style, pressed?=pressed) |> ignore
+        sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, pressed?=pressed) |> ignore
         words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
       }
     }, loc="src/sfpages/subchats_node.pion@stillfail")
