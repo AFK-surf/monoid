@@ -97,7 +97,7 @@ fn ScreenLinkStats::take(self : ScreenLinkStats, pace : ScreenPacer, options : D
   let rows = screen_paths_from_reply(json)
   if self.initial && rows.length() != 0 {
     self.initial = false
-    if pace.first_ack.is_none() && !options.peek { pace.rate = pace_min(pace.ceiling,screen_start_rate(rows,options.bitrate)) }
+    if pace.first_ack.is_none() && pace.down == PACE_NEVER && !options.peek { pace.rate = pace_min(pace.ceiling,screen_start_rate(rows,options.bitrate)) }
   }
   let loss = self.loss_share(rows,now)
   if let Some(value) = loss {

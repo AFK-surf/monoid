@@ -102,10 +102,12 @@ struct ScreenPacer {
   mut loss : Double
   mut last_lost : Double
   mut last_lost_cut : Double
+  mut lost_streak : Int
   mut pixels : Int
   mut rate : Double
   mut ceiling : Double
   mut down : Double
+  mut last_cut : Double
   mut up : Double
   mut held_since : Option[Double]
   mut held_at : Double
@@ -127,8 +129,8 @@ fn ScreenPacer::new(rate : Double, fps : Int) -> ScreenPacer {
     trend_samples:[],trend_first_at:None,trend_acc_delay:0.0,trend_smooth_delay:0.0,trend_num_deltas:0,
     trend_slope:0.0,trend_prev:0.0,trend_threshold:PACE_TRENDLINE_INIT_THRESHOLD,trend_last_update_at:PACE_NEVER,
     trend_overuse_ms:-1.0,trend_overuse_count:0,
-    cut_streak:0,loss:0.0,last_lost:PACE_NEVER,last_lost_cut:PACE_NEVER,
-    pixels:0,rate,ceiling:0.0,down:PACE_NEVER,up:PACE_NEVER,held_since:None,held_at:PACE_NEVER,first_ack:None,
+    cut_streak:0,loss:0.0,last_lost:PACE_NEVER,last_lost_cut:PACE_NEVER,lost_streak:0,
+    pixels:0,rate,ceiling:0.0,down:PACE_NEVER,last_cut:PACE_NEVER,up:PACE_NEVER,held_since:None,held_at:PACE_NEVER,first_ack:None,
     gap:if fps > 0 { 1000.0/fps.to_double() } else { 0.0 },due:PACE_NEVER,stall_fail_open_ms:2000.0,unheard_run:0,unheard:None}
 }
 
@@ -260,12 +262,22 @@ fn ScreenPacer::sent_frame(self : ScreenPacer, frame : ScreenFlight, stalled : D
 
 fn ScreenPacer::missing_keyframe(self : ScreenPacer, now : Double) -> Unit {
   self.outstanding.clear()
+  let prev_lost = self.last_lost
+  if prev_lost != PACE_NEVER && now - prev_lost > PACE_RTT_WINDOW { self.lost_streak = 0 }
   self.last_lost = now
-  if self.rtt().is_some() && now-self.last_lost_cut >= 1000.0 && now-self.down >= 850.0 {
+  // Escape 0-ACK and sustained soft-floor deadlocks via lost_streak; gate on last_cut rather than
+  // down so no-op queuing() calls clamped at the soft floor cannot starve keyframe backoff.
+  if now-self.last_lost_cut >= 1000.0 && now-self.last_cut >= 850.0 {
     self.last_lost_cut = now
     self.down = now
     self.held_at = now
-    self.rate = pace_min(self.rate,pace_max(self.floor(false),self.rate*0.88))
+    self.lost_streak += 1
+    let no_ack = self.rtt().is_none()
+    let sustained = no_ack || self.lost_streak >= 2
+    let factor = if self.lost_streak >= 3 || (no_ack && self.lost_streak >= 2) { 0.72 } else { 0.88 }
+    let next = pace_min(self.rate,pace_max(self.floor(sustained),self.rate*factor))
+    if next < self.rate { self.last_cut = now }
+    self.rate = next
   }
 }
 
@@ -286,6 +298,7 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
   let behind_key = key || newest_tracked.behind_key
   self.outstanding = keep
   self.latest_ack = newest.stamp
+  self.lost_streak = 0
   self.unheard_run = 0
   if self.first_ack.is_none() { self.first_ack = Some(now) }
   self.delivered = pace_window(self.delivered,now-PACE_DELIVERY_WINDOW)
@@ -485,7 +498,9 @@ fn ScreenPacer::queuing(self : ScreenPacer, now : Double, severe : Bool, trendli
   let factor = if severe || self.loss > 5.0 || self.cut_streak >= 3 { 0.72 } else if self.cut_streak == 1 { 0.88 } else { 0.85 }
   let desired = if saturated && through > 0.0 { pace_min(self.rate*0.88,pace_max(self.rate*factor,through*0.85)) }
   else { self.rate*(if bottleneck { factor } else { 0.88 }) }
-  self.rate = pace_min(self.rate,pace_max(self.floor(bottleneck),desired))
+  let next = pace_min(self.rate,pace_max(self.floor(bottleneck),desired))
+  if next < self.rate { self.last_cut = now }
+  self.rate = next
 }
 
 fn ScreenPacer::steady(self : ScreenPacer, now : Double) -> Unit {
