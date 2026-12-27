@@ -519,8 +519,9 @@ test "pc regroup slices: 17-profile single-station increment finishes in one fre
   pushed.clear()
   prs_write(core, 1, prs_same_email_overview(17, "new", "new@example.com"))
   core.pc_settle(OPS_WS)
-  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !core.pc_view_part(OPS_WS), "17 pid replace: no regroup_left or PC_VIEW_PART")
-  pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "17 pid replace: fresh in 1 turn")
+  let (st_a, part_a) = core.pc_standing_part(OPS_WS, prs_roster(core))
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !part_a, "17 pid replace: no regroup_left or PC_VIEW_PART")
+  pcs_must(st_a == "fresh", "17 pid replace: fresh in 1 turn")
   pcs_must(pushed.length() == 1, "17 pid replace: subscriber pushed once: " + pushed.length().to_string())
   let _ = prs_check_window_consistent(pushed[0].1, "new@example.com", "17 pid replace")
 
@@ -528,30 +529,60 @@ test "pc regroup slices: 17-profile single-station increment finishes in one fre
   pushed.clear()
   prs_write(core, 1, prs_same_email_overview(17, "new", "email2@example.com"))
   core.pc_settle(OPS_WS)
-  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !core.pc_view_part(OPS_WS), "17 email change: no regroup_left or PC_VIEW_PART")
-  pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "17 email change: fresh in 1 turn")
+  let (st_b, part_b) = core.pc_standing_part(OPS_WS, prs_roster(core))
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !part_b, "17 email change: no regroup_left or PC_VIEW_PART")
+  pcs_must(st_b == "fresh", "17 email change: fresh in 1 turn")
   pcs_must(pushed.length() == 1, "17 email change: subscriber pushed once: " + pushed.length().to_string())
   let _ = prs_check_window_consistent(pushed[0].1, "email2@example.com", "17 email change")
   prs_same_as_whole_with_ranks(core, rt, "17 increment")
   core.stop()
 }
 
+fn prs_event_id(ev : protocol::CoreEvent) -> Int64 {
+  match ev {
+    protocol::CoreEvent::Value(id, _, _) => id
+    protocol::CoreEvent::Delta(id, _, _, _) => id
+    protocol::CoreEvent::Waiting(id) => id
+    protocol::CoreEvent::Err(id, _) => id
+    _ => -1L
+  }
+}
+
+fn prs_check_stale_detail(v : base_codec::Json, what : String) -> Unit {
+  pcs_must(
+    present::cj_string(v, "state") == Some("stale") && present::cj_get(v, "profile").is_none() && present::cj_get(v, "account").is_none(),
+    what + ": stale detail has no profile/account",
+  )
+}
+
+fn prs_check_stale_places(v : base_codec::Json, what : String) -> Unit {
+  pcs_must(
+    present::cj_string(v, "state") == Some("stale") && present::cj_get(v, "items").is_none() && present::cj_get(v, "total").is_none() && present::cj_get(v, "cursor").is_none(),
+    what + ": stale places has no items/total/cursor",
+  )
+}
+
 test "pc regroup slices: 200-profile increment (>128) holds subscriptions and barriers reads during PC_VIEW_PART" {
+  // Branch 1: normal completion without forget_parsed (checks Turn 1/2/3 hold across all event kinds, single pc_view_gen
+  // query per direct read, and final push: new key on window + state == absent on old-key detail/places).
   for mode in ["replace_pids", "change_email"] {
     let rt = effect::Runtime::new()
-    let (core, _, _) = prs_open_unsettled(rt, 1, fn(_i : Int) -> String {
+    let (core, s, _) = prs_open_unsettled(rt, 1, fn(_i : Int) -> String {
       prs_same_email_overview(200, "p", "old@example.com")
     })
     let _ = prs_turns(core, rt)
     let win_topic = prs_window_topic(8)
     let pushed_ids : Array[Int64] = []
     let pushed_win : Array[base_codec::Json] = []
+    let pushed_detail : Array[base_codec::Json] = []
+    let pushed_places : Array[base_codec::Json] = []
     core.set_sub_event_sink(fn(_t, ev, _gen) -> Bool {
+      let id = prs_event_id(ev)
+      if id >= 0L { pushed_ids.push(id) }
       match ev {
-        protocol::CoreEvent::Value(id, v, _) => {
-          pushed_ids.push(id)
-          if id == 201L { pushed_win.push(v) }
-        }
+        protocol::CoreEvent::Value(201L, v, _) => pushed_win.push(v)
+        protocol::CoreEvent::Value(202L, v, _) => pushed_detail.push(v)
+        protocol::CoreEvent::Value(203L, v, _) => pushed_places.push(v)
         _ => ()
       }
       true
@@ -565,45 +596,85 @@ test "pc regroup slices: 200-profile increment (>128) holds subscriptions and ba
 
     pushed_ids.clear()
     pushed_win.clear()
+    pushed_detail.clear()
+    pushed_places.clear()
     let next_prefix = if mode == "replace_pids" { "q" } else { "p" }
     prs_write(core, 1, prs_same_email_overview(200, next_prefix, "new@example.com"))
 
-    // Turn 1 (materialize + defer 200 plain) and Turn 2 (place 128 plain): both intermediate PC_VIEW_PART slices.
-    for step in [1, 2] {
+    // Turn 1 (materialize + defer 200 plain), Turn 2 (place 128 plain), Turn 3 (place remaining 72 plain; keys still left).
+    for step in [1, 2, 3] {
       core.pc_settle(OPS_WS)
-      pcs_must(core.pc.regroup_left.contains(OPS_WS) && core.pc_view_part(OPS_WS), mode + " step " + step.to_string() + ": in PC_VIEW_PART")
-      pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "stale", mode + " step " + step.to_string() + ": stale")
+      let (standing, part) = core.pc_standing_part(OPS_WS, prs_roster(core))
+      pcs_must(core.pc.regroup_left.contains(OPS_WS) && standing == "stale" && part, mode + " step " + step.to_string() + ": in PC_VIEW_PART")
       pcs_must(pushed_ids.length() == 0, mode + " step " + step.to_string() + ": existing subs held during PC_VIEW_PART, got " + pushed_ids.length().to_string())
-      // Fresh direct read of profiles(rows=8) falls back cleanly and stays internally consistent.
+      // Fresh direct reads obey barrier with a single pc_view_gen query each.
+      let q0 = s.ran.length()
       let direct_w = prs_ev_value(core.evaluate_view_topic(301L, win_topic), mode + " direct win")
+      let w_view_q = pcs_asked(s, q0, s.ran.length(), "SELECT gen, roster FROM pc_view_gen")
+      pcs_must(w_view_q == 1, mode + " step " + step.to_string() + ": window read queries pc_view_gen once, got " + w_view_q.to_string())
       let _ = prs_check_window_consistent(direct_w, "new@example.com", mode + " direct win step " + step.to_string())
-      // Fresh direct reads of profileDetail and profilePlaces return stale with no cross-generation fields.
+      let q1 = s.ran.length()
       let direct_d = prs_ev_value(core.evaluate_view_topic(302L, detail_topic), mode + " direct detail")
-      pcs_must(present::cj_string(direct_d, "state") == Some("stale") && present::cj_get(direct_d, "profile").is_none(), mode + " direct detail stale step " + step.to_string())
+      let d_view_q = pcs_asked(s, q1, s.ran.length(), "SELECT gen, roster FROM pc_view_gen")
+      pcs_must(d_view_q == 1, mode + " step " + step.to_string() + ": detail read queries pc_view_gen once, got " + d_view_q.to_string())
+      prs_check_stale_detail(direct_d, mode + " direct detail step " + step.to_string())
+      let q2 = s.ran.length()
       let direct_p = prs_ev_value(core.evaluate_view_topic(303L, places_topic), mode + " direct places")
-      pcs_must(present::cj_string(direct_p, "state") == Some("stale") && present::cj_arr(direct_p, "places").length() == 0, mode + " direct places stale step " + step.to_string())
+      let p_view_q = pcs_asked(s, q2, s.ran.length(), "SELECT gen, roster FROM pc_view_gen")
+      pcs_must(p_view_q == 1, mode + " step " + step.to_string() + ": places read queries pc_view_gen once, got " + p_view_q.to_string())
+      prs_check_stale_places(direct_p, mode + " direct places step " + step.to_string())
     }
 
-    // Persist PC_VIEW_PART and simulate restart/lost left via forget_parsed: direct reads still obey DB barrier.
-    pcs_must(core.db.flush_soon() is sql::SqlResult::Ok(_), mode + ": flush PC_VIEW_PART")
-    core.pc.forget_parsed(OPS_WS)
-    pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_view_part(OPS_WS), mode + ": DB still PC_VIEW_PART after forget_parsed")
-    let after_forget_w = prs_ev_value(core.evaluate_view_topic(304L, win_topic), mode + " after forget win")
-    let _ = prs_check_window_consistent(after_forget_w, "new@example.com", mode + " after forget win")
-    let after_forget_d = prs_ev_value(core.evaluate_view_topic(305L, detail_topic), mode + " after forget detail")
-    pcs_must(present::cj_string(after_forget_d, "state") == Some("stale") && present::cj_get(after_forget_d, "profile").is_none(), mode + " after forget detail stale")
-
-    // Converge to fresh: subscriber receives final consistent window; new detail/places are fresh.
+    // Converge to fresh: window receives new key; old-key detail/places receive state == absent; new-key detail/places are fresh.
     let _ = prs_turns(core, rt)
-    pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !core.pc_view_part(OPS_WS), mode + ": cleared PC_VIEW_PART")
-    pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", mode + ": fresh")
+    let (done_st, done_part) = core.pc_standing_part(OPS_WS, prs_roster(core))
+    pcs_must(!core.pc.regroup_left.contains(OPS_WS) && done_st == "fresh" && !done_part, mode + ": fresh and cleared PC_VIEW_PART")
     pcs_must(pushed_win.length() >= 1, mode + ": window subscriber pushed on completion")
     let new_key = prs_check_window_consistent(pushed_win[pushed_win.length() - 1], "new@example.com", mode + " final win")
+    pcs_must(pushed_detail.length() >= 1 && present::cj_string(pushed_detail[pushed_detail.length() - 1], "state") == Some("absent"), mode + ": old-key detail pushed absent")
+    pcs_must(pushed_places.length() >= 1 && present::cj_string(pushed_places[pushed_places.length() - 1], "state") == Some("absent"), mode + ": old-key places pushed absent")
     let final_d = prs_ev_value(core.evaluate_view_topic(306L, protocol::Topic::{ name: "profileDetail", params: [("scope", base_codec::json_str(OPS_WS)), ("key", base_codec::json_str(new_key))] }), mode + " final detail")
-    pcs_must(present::cj_string(final_d, "state") == Some("fresh") && present::cj_string(present::cj_at(final_d, "account"), "key") == Some(new_key), mode + " final detail fresh: " + base_codec::json_stringify(final_d))
+    pcs_must(present::cj_string(final_d, "state") == Some("fresh") && present::cj_string(present::cj_at(final_d, "account"), "key") == Some(new_key), mode + " final detail fresh")
     let final_p = prs_ev_value(core.evaluate_view_topic(307L, protocol::Topic::{ name: "profilePlaces", params: [("scope", base_codec::json_str(OPS_WS)), ("key", base_codec::json_str(new_key))] }), mode + " final places")
     pcs_must(present::cj_string(final_p, "state") == Some("fresh"), mode + " final places fresh")
-    prs_same_as_whole_with_ranks(core, rt, mode + " 200 increment")
+    prs_same_as_whole_with_ranks(core, rt, mode + " 200 increment normal")
+    core.stop()
+  }
+
+  // Branch 2: persisted PC_VIEW_PART after forget_parsed (restart / lost regroup_left) still barriers all direct reads.
+  for mode in ["replace_pids", "change_email"] {
+    let rt = effect::Runtime::new()
+    let (core, s, _) = prs_open_unsettled(rt, 1, fn(_i : Int) -> String {
+      prs_same_email_overview(200, "p", "old@example.com")
+    })
+    let _ = prs_turns(core, rt)
+    let win_topic = prs_window_topic(8)
+    let old_key = prs_check_window_consistent(prs_ev_value(core.evaluate_view_topic(401L, win_topic), mode + " restart init"), "old@example.com", mode + " restart init")
+    let detail_topic = protocol::Topic::{ name: "profileDetail", params: [("scope", base_codec::json_str(OPS_WS)), ("key", base_codec::json_str(old_key))] }
+    let places_topic = protocol::Topic::{ name: "profilePlaces", params: [("scope", base_codec::json_str(OPS_WS)), ("key", base_codec::json_str(old_key))] }
+    let next_prefix = if mode == "replace_pids" { "q" } else { "p" }
+    prs_write(core, 1, prs_same_email_overview(200, next_prefix, "new@example.com"))
+    core.pc_settle(OPS_WS)
+    core.pc_settle(OPS_WS)
+    pcs_must(core.db.flush_soon() is sql::SqlResult::Ok(_), mode + " restart: flush PC_VIEW_PART")
+    core.pc.forget_parsed(OPS_WS)
+    let (st, part) = core.pc_standing_part(OPS_WS, prs_roster(core))
+    pcs_must(!core.pc.regroup_left.contains(OPS_WS) && st == "stale" && part, mode + " restart: DB still PC_VIEW_PART")
+    let q0 = s.ran.length()
+    let after_w = prs_ev_value(core.evaluate_view_topic(402L, win_topic), mode + " restart win")
+    pcs_must(pcs_asked(s, q0, s.ran.length(), "SELECT gen, roster FROM pc_view_gen") == 1, mode + " restart: window single pc_view_gen query")
+    let _ = prs_check_window_consistent(after_w, "new@example.com", mode + " restart win")
+    let q1 = s.ran.length()
+    let after_d = prs_ev_value(core.evaluate_view_topic(403L, detail_topic), mode + " restart detail")
+    pcs_must(pcs_asked(s, q1, s.ran.length(), "SELECT gen, roster FROM pc_view_gen") == 1, mode + " restart: detail single pc_view_gen query")
+    prs_check_stale_detail(after_d, mode + " restart detail")
+    let q2 = s.ran.length()
+    let after_p = prs_ev_value(core.evaluate_view_topic(404L, places_topic), mode + " restart places")
+    pcs_must(pcs_asked(s, q2, s.ran.length(), "SELECT gen, roster FROM pc_view_gen") == 1, mode + " restart: places single pc_view_gen query")
+    prs_check_stale_places(after_p, mode + " restart places")
+    let _ = prs_turns(core, rt)
+    pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", mode + " restart: rebuilt fresh")
+    prs_same_as_whole_with_ranks(core, rt, mode + " 200 increment restart")
     core.stop()
   }
 }
@@ -642,12 +713,14 @@ test "pc regroup slices: exact thresholds (whole 16 vs 17, incremental 128 vs 12
     let (core, _) = pcs_open(rt, 2)
     prs_write(core, 1, prs_same_email_overview(count, "inc", "inc@example.com"))
     core.pc_settle(OPS_WS)
+    let (st, part) = core.pc_standing_part(OPS_WS, prs_roster(core))
     if count == 128 {
-      pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !core.pc_view_part(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "inc 128: finishes in 1 turn")
+      pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !part && st == "fresh", "inc 128: finishes in 1 turn")
     } else {
-      pcs_must(core.pc.regroup_left.contains(OPS_WS) && core.pc_view_part(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "stale", "inc 129: deferred with PC_VIEW_PART")
+      pcs_must(core.pc.regroup_left.contains(OPS_WS) && part && st == "stale", "inc 129: deferred with PC_VIEW_PART")
       let _ = prs_turns(core, rt)
-      pcs_must(!core.pc_view_part(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "inc 129: fresh")
+      let (st2, part2) = core.pc_standing_part(OPS_WS, prs_roster(core))
+      pcs_must(!part2 && st2 == "fresh", "inc 129: fresh")
     }
     core.stop()
   }
