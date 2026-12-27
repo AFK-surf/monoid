@@ -1,0 +1,41 @@
+import "signals"
+import "utf16"
+
+test "preview files are requested on first use and shared across frames and site replies" {
+  let requests = signals::ref_new(0)
+  let file = PreviewAsset::new(fn() { requests.v += 1 })
+  let got : Array[Bool] = []
+  if requests.v != 0 { panic("requested at boot") }
+  file.wait(fn(ok) { got.push(ok) })
+  file.wait(fn(ok) { got.push(ok) })
+  if file.read() is Some(_) || requests.v != 1 || !got.is_empty() { panic("should be pending together") }
+  file.take(Some(utf16::encode_utf8("css\u{1d}bridge\u{1d}components\u{1d}icons\u{1d}viz")))
+  file.wait(fn(ok) { got.push(ok) })
+  if file.read() != Some(true) || file.parts[0] != "css" || got != [true, true, true] || requests.v != 1 {
+    panic("not shared")
+  }
+}
+
+test "a missing, partial or different preview file releases waiters and permits retry" {
+  let requests = signals::ref_new(0)
+  let file = PreviewAsset::new(fn() { requests.v += 1 })
+  let got : Array[Bool] = []
+  for text in ["", "<html>fallback</html>", "css\u{1d}bridge\u{1d}components\u{1d}icons", "css\u{1d}\u{1d}components\u{1d}icons\u{1d}viz", "css\u{1d}bridge\u{1d}components\u{1d}icons\u{1d}page"] {
+    file.wait(fn(ok) { got.push(ok) })
+    file.take(if text == "" { None } else { Some(utf16::encode_utf8(text)) })
+    if file.read() != Some(false) || !file.parts.is_empty() { panic("bad file accepted") }
+  }
+  if got != [false, false, false, false, false] || requests.v != 5 { panic("lost reply or automatic retry") }
+  file.retry()
+  if file.read() is Some(_) || requests.v != 6 { panic("did not retry") }
+  file.take(Some(utf16::encode_utf8("css\u{1d}bridge\u{1d}components\u{1d}icons\u{1d}viz")))
+  if file.read() != Some(true) || file.parts[3] != "icons" { panic("retry did not finish") }
+}
+
+test "native previews still use the generated strings verbatim" {
+  if preview_page_script() != page_bridge_js + "\n" + page_js { panic("page script changed") }
+  let files = preview_viz_files()
+  if files.css != viz_css || files.bridge != viz_bridge || files.components != viz_components || files.icons != viz_icons {
+    panic("visualization changed")
+  }
+}

@@ -236,6 +236,7 @@ pub fn viz_document(html : String, state : Option[codec::Json], dark : Bool, gro
 
   // (one with no value left out: an empty one would stand in place of the stylesheet's own)
   let vars = collections::arr_map(collections::arr_filter(viz_tokens(dark), fn(t) { t.1 != "" }), fn(t) { t.0 + ":" + t.1.replace("<", "").replace(">", "") }).join(";")
+  let files = preview_viz_files()
   let sheets = viz_sheets()
   let theme = if dark { "dark" } else { "light" }
   let kept = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("widgetState", state.unwrap_or(codec::Json::Null))]; collections::ordered_map_from_array(pairs) })).stringify().replace("<", "\\u003c")
@@ -252,7 +253,7 @@ pub fn viz_document(html : String, state : Option[codec::Json], dark : Bool, gro
   ";" +
   vars +
   "}</style><style>" +
-  viz_css +
+  files.css +
   "</style>" +
   (if scroll { "<style>html{overflow:auto}</style>" } else { "" }) +
   viz_ground_style(ground) +
@@ -260,14 +261,14 @@ pub fn viz_document(html : String, state : Option[codec::Json], dark : Bool, gro
   kept +
   "</script>" +
   "<script type=\"application/json\" id=\"viz-icons\">" +
-  viz_icons +
+  files.icons +
   "</script>" +
   "<script>" +
   viz_relay +
   "</script><script>" +
-  viz_bridge +
+  files.bridge +
   "</script><script>" +
-  viz_components +
+  files.components +
   "</script>" +
   "</head><body>" +
   html +
@@ -303,7 +304,7 @@ pub fn viz_page_document(html : String) -> String {
   "\"><script>" +
   viz_relay +
   "</script><script>" +
-  viz_bridge +
+  preview_viz_files().bridge +
   "</script>"
   let at = match viz_tag_end(html, "<head") {
     -1 =>
@@ -875,13 +876,14 @@ fn VizLoad::drop_pages(self : VizLoad, station : String, key : String, path : St
 ///|
 /// The file's page and what it kept for a node of the window's tree `v`: asked as it is made (where not asked yet),
 /// read as it comes (a reader of its signals).
-pub fn viz_load_node(v : view::View, src : Source, station : String, key : String, path : String, size? : Double) -> () -> Option[Result[(String, Option[codec::Json]), Unit]] {
+pub fn viz_load_node(v : view::View, src : Source, station : String, key : String, path : String, size? : Double, frame? : String) -> () -> Option[Result[(String, Option[codec::Json]), Unit]] {
   let l = viz_attachment_node(v, src, station, key, path, size=size.unwrap_or(0.0))
-  fn() { viz_loaded(l) }
+  fn() { viz_loaded(l, frame) }
 }
 
 ///|
 pub fn viz_attachment_node(v : view::View, src : Source, station : String, key : String, path : String, size~ : Double, carried? : () -> Option[String]) -> VizLoad {
+  preview_viz_retry()
   let l = viz_load_of(viz_id(station, key, path))
   v.reacts(fn() {
     if carried is Some(read) { read() } else { None }
@@ -892,12 +894,8 @@ pub fn viz_attachment_node(v : view::View, src : Source, station : String, key :
 }
 
 ///|
-/// Only a chat can show defaults while the saved state is on its way. A fragment
-/// reads widgetState from its document and mbui_init takes the state as input.
-pub fn VizLoad::inline_preview(self : VizLoad, name : String) -> Option[Result[(String, Option[VizWidget]), Unit]] {
-  if self.failed.get() { return Some(Err(())) }
-  guard self.html.get() is Some(raw) else { return None }
-  let widget = match self.parsed {
+fn VizLoad::widget_for(self : VizLoad, name : String, raw : String) -> Option[VizWidget] {
+  match self.parsed {
     Some((file, w)) if file == name => w
     _ => {
       let w = viz_widget_parse(name, raw)
@@ -905,11 +903,26 @@ pub fn VizLoad::inline_preview(self : VizLoad, name : String) -> Option[Result[(
       w
     }
   }
+}
+
+///|
+/// Only a chat can show defaults while the saved state is on its way. A fragment
+/// reads widgetState from its document and mbui_init takes the state as input.
+pub fn VizLoad::inline_preview(self : VizLoad, name : String) -> Option[Result[(String, Option[VizWidget]), Unit]] {
+  if self.failed.get() { return Some(Err(())) }
+  guard self.html.get() is Some(raw) else { return None }
+  let widget = self.widget_for(name, raw)
   match widget {
     Some(w) if w.wasm_bytes is Some(_) && !self.state_ready.get() => None
     None if is_widget_viz(name) => Some(Err(()))
     None if viz_is_fragment(raw) && !self.state_ready.get() => None
-    _ => Some(Ok((raw, widget)))
+    None =>
+    match preview_viz_ready() {
+      None => None
+      Some(false) => Some(Err(()))
+      Some(true) => Some(Ok((raw, widget)))
+    }
+    Some(_) => Some(Ok((raw, widget)))
   }
 }
 
@@ -917,6 +930,7 @@ pub fn VizLoad::inline_preview(self : VizLoad, name : String) -> Option[Result[(
 /// A file's page that could not be read asked of the core again (重试 under 无法读取): its failure let go of, so what
 /// shows it waits again and then shows it, or says again that it cannot.
 pub fn viz_load_again(src : Source, station : String, key : String, path : String) -> Unit {
+  preview_viz_retry()
   let l = viz_load_of(viz_id(station, key, path))
   guard l.failed.untracked() else { return }
   l.failed.set(false)
@@ -1015,12 +1029,23 @@ pub fn viz_load_of(id : String) -> VizLoad {
 
 ///|
 /// What `l` has come to (viz_load's answer).
-fn viz_loaded(l : VizLoad) -> Option[Result[(String, Option[codec::Json]), Unit]] {
+fn viz_loaded(l : VizLoad, frame : Option[String]) -> Option[Result[(String, Option[codec::Json]), Unit]] {
   if l.failed.get() {
     return Some(Err(()))
   }
   match l.html.get() {
-    Some(h) if l.state_ready.get() => Some(Ok((h, l.state.get())))
+    Some(h) if l.state_ready.get() => {
+      // Site views wait in file_serve. Only a frame the app draws itself needs
+      // these files here, and a widget never does.
+      if preview_viz_missing() && frame is Some(name) && l.widget_for(name, h) is None {
+        match preview_viz_ready() {
+          None => return None
+          Some(false) => return Some(Err(()))
+          Some(true) => ()
+        }
+      }
+      Some(Ok((h, l.state.get())))
+    }
     _ => Option::None
   }
 }
@@ -1117,10 +1142,12 @@ pub fn file_serve(f : FilePage, req : ui::SiteRequest, reply : ui::SiteReply) ->
     reply.end()
     return
   }
-  let doc = viz_served(f.html, f.state, sf::theme().dark, 0xFFFFFFFFL, page_script_served(false))
-  reply.head(200, [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")])
-  reply.chunk(utf16::encode_utf8(doc))
-  reply.end()
+  preview_viz_reply(reply, fn() {
+    let doc = viz_served(f.html, f.state, sf::theme().dark, 0xFFFFFFFFL, page_script_served(false))
+    reply.head(200, [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")])
+    reply.chunk(utf16::encode_utf8(doc))
+    reply.end()
+  })
 }
 
 ///|

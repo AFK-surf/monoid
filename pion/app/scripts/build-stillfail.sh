@@ -369,7 +369,9 @@ case "$PLATFORM" in
       echo "build-stillfail.sh: web/vendor/invar-wasm-delta.mjs differs from the pinned invar's web/wasm-delta.mjs: run node scripts/build-sw.mjs --sync-from \"$INVAR_WEB_DIR\"" >&2
       exit 1
     fi
-    for f in pion_mbcore_bridge.mjs stillfail_web.mjs words.mjs pdf_provider.mjs pdf_worker.mjs app.js; do
+    node "$APP_DIR/scripts/web-preview.mjs" "$OUT" "$WASM_LOGS/stillfail_web.mjs"
+    put_js "$WASM_LOGS/stillfail_web.mjs" "$OUT/stillfail_web.mjs"
+    for f in pion_mbcore_bridge.mjs words.mjs pdf_provider.mjs pdf_worker.mjs app.js; do
       put_js "$APP_DIR/web/$f" "$OUT/$f"
     done
     # ThreeP's device on the page (the Christmas recap's scene): pion-native's WebGL2 bridge of the `gpu` the lock pins,

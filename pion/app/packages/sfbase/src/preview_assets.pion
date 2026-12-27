@@ -1,0 +1,67 @@
+import "signals"
+import "utf16"
+
+struct VizFiles {
+  css : String
+  bridge : String
+  components : String
+  icons : String
+}
+
+// A tab shares the visualization file across its previews. An iframe request waits for
+// its reply, while inline frames read the same result through the view's signals.
+struct PreviewAsset {
+  ask : () -> Unit
+  mut pending : Bool
+  mut parts : Array[String]
+  status : signals::Signal[Option[Bool]]
+  mut waiting : Array[(Bool) -> Unit]
+}
+
+fn PreviewAsset::new(ask : () -> Unit) -> PreviewAsset {
+  PreviewAsset::{ ask, pending: false, parts: [], status: signals::signal(Option::None), waiting: [] }
+}
+
+fn PreviewAsset::read(self : PreviewAsset) -> Option[Bool] {
+  let state = self.status.get()
+  if state is None && !self.pending {
+    self.pending = true
+    (self.ask)()
+  }
+  state
+}
+
+fn PreviewAsset::retry(self : PreviewAsset) -> Unit {
+  if self.status.untracked() is Some(false) {
+    self.status.set(None)
+  }
+}
+
+fn PreviewAsset::wait(self : PreviewAsset, then : (Bool) -> Unit) -> Unit {
+  self.retry()
+  match signals::untracked(fn() { self.read() }) {
+    Some(ok) => then(ok)
+    None if self.waiting.length() >= 64 => then(false)
+    None => self.waiting.push(then)
+  }
+}
+
+// web-preview.mjs ends the file with its tag. A missing or incomplete response
+// releases all readers and leaves the next open free to try again.
+fn PreviewAsset::take(self : PreviewAsset, bytes : Option[Bytes]) -> Unit {
+  guard self.pending else { return }
+  let parts = match bytes {
+    Some(b) => utf16::decode_utf8_lossy(b).split("\u{1d}")
+    None => []
+  }
+  let mut ok = parts.length() == 5 && parts[4] == "viz"
+  for part in parts {
+    if part == "" { ok = false }
+  }
+  if ok { self.parts = parts }
+  let waiting = self.waiting
+  self.waiting = []
+  self.pending = false
+  self.status.set(Some(ok))
+  for tell in waiting { tell(ok) }
+}

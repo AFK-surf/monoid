@@ -748,6 +748,7 @@ class PlanPionUiTest(unittest.TestCase):
 
         # 4. pion/app/scripts/* exact consumer mapping and ignored non-shell scripts.
         script_cases = (
+            ("pion/app/scripts/web-preview.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/test-stillfail-web.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/cold-start-web.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/memory-idb.mjs", {"web_build"}, {"web_build"}),
