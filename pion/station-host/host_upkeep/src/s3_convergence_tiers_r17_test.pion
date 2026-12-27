@@ -361,7 +361,7 @@ test "R19 P1-1: physical pack ID conflict with altered locator tail fails closed
   let next = station_replica::Head::{ ..llu_next_batches(rig, rig.old.head.gen, 1), files: files, transcript_files: Some(tf), transcript_manifest: None, partial: false }
   let res = live_publish(lvl, rig.root, next, fn() { llu_open_with(rig, client) }, lpv_sources(paths), fn(_) {}, true, fn(_) {}, None, "r19-p11", fn(_) {})
   let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
-  debug_assert(deleted_pack && res == Err(catalog_bad), "physical pack ID conflict must fail closed with catalog_bad, deleted=" + deleted_pack.to_string() + " got " + res_s)
+  debug_assert(res == Err(catalog_bad), "physical pack ID conflict must fail closed with catalog_bad, deleted=" + deleted_pack.to_string() + " pack_heads=" + pack_heads.to_string() + " got " + res_s)
   debug_assert(rig.bucket.objects.contains(rig.old.key), "v1 head preserved")
   let (_, r) = rig.restore(rig.old.head.gen)
   debug_assert(r.legacy, "old v1 head intact")

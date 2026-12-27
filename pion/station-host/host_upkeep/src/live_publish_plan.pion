@@ -284,10 +284,12 @@ fn live_inventory_verified(
     else { objects.set(hash, live_key(snap.cat, "cas", key)?) }
   }
   let ordered_raw = live_by_page(snap.cat, "b:s:", bundled)
+  let eff_carry = carry.unwrap_or(LiveCarry::new())
   let ordered : Array[String] = []
   for hash in ordered_raw {
     match snap.read_cat_get("b:s:" + hash)? {
       Some(locator) => {
+        live_note_phys_loc(eff_carry, locator)?
         if match broken_locs { Some(bl) => bl.contains(locator); None => false } {
           if let Some(vp) = verified_packs { vp.remove(locator) }
           live_clear_verified(st, hash); st.confirmed_broken_locators.set(hash, locator); st.inv.broken.set(hash, true)
@@ -303,7 +305,7 @@ fn live_inventory_verified(
       None => {
         // Leaf rotation between reading `c:` and `b:s:` may have moved or deleted the entry.
         if c_seq.get(hash).unwrap_or(-1) != snap.mod_seq || snap.has_changed() {
-          live_recheck_inv_entry(snap, hash, st, true, verified_packs, optional_wanted, carry, existing_non_empty)?
+          live_recheck_inv_entry(snap, hash, st, true, verified_packs, optional_wanted, Some(eff_carry), existing_non_empty)?
         } else {
           return Err("Invalid S3 bundle reference")
         }
@@ -316,7 +318,7 @@ fn live_inventory_verified(
     if keys.contains(path) {
       st.inv.present.set(hash, true); st.verified_cas.set(hash, path)
     } else if snap.has_changed() || c_seq.get(hash).unwrap_or(-1) != snap.mod_seq {
-      live_recheck_inv_entry(snap, hash, st, true, verified_packs, optional_wanted, carry, existing_non_empty)?
+      live_recheck_inv_entry(snap, hash, st, true, verified_packs, optional_wanted, Some(eff_carry), existing_non_empty)?
     } else {
       st.confirmed_broken_paths.set(hash, path); st.inv.broken.set(hash, true)
     }
@@ -329,7 +331,7 @@ fn live_inventory_verified(
       let g = groups.get(locator).unwrap_or([]); g.push(hash); groups.set(locator, g)
       st.inv.present.set(hash, true)
     } else if snap.has_changed() || b_seq.get(hash).unwrap_or(-1) != snap.mod_seq {
-      live_recheck_inv_entry(snap, hash, st, true, verified_packs, optional_wanted, carry, existing_non_empty)?
+      live_recheck_inv_entry(snap, hash, st, true, verified_packs, optional_wanted, Some(eff_carry), existing_non_empty)?
     } else {
       live_evict_broken_pack(st, verified_packs, small_locators[hash])
       st.confirmed_broken_locators.set(hash, small_locators[hash]); st.inv.broken.set(hash, true)
@@ -345,7 +347,7 @@ fn live_inventory_verified(
     let hashes = groups[locator]
     match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, init_sweep_seq, now_mono_ms) {
       Ok(added) => packs_added += added
-      Err(e) => live_handle_inv_pack_err(snap, st, verified_packs, carry, optional_wanted, existing_non_empty, locator, hashes, group_locs, b_seq, e)?
+      Err(e) => live_handle_inv_pack_err(snap, st, verified_packs, Some(eff_carry), optional_wanted, existing_non_empty, locator, hashes, group_locs, b_seq, e)?
     }
   }
   if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
@@ -376,6 +378,7 @@ fn live_build_plan(
 ) -> Result[LivePlanOutcome, String] {
   let gen = head.gen
   let ws = head.workspace
+  carry.seen_phys.clear()
   let snap = LiveSnapshot::{
     cat: init.cat, view: init.view, mod_seq: init.mod_seq,
     level: level, ws: ws, origin: head.origin, open_catalog: open_catalog,
@@ -486,7 +489,16 @@ fn live_build_plan(
   let mut probed_raw_fallback = false
   for hash in head.files.keys() {
     let required = originals || light.contains(hash) || tf.contains(hash)
-    let picked = live_pick_present_meta(previous, hash, head.files[hash], inv.present)
+    let mut picked = live_pick_present_meta(previous, hash, head.files[hash], inv.present)
+    if let Some(m) = picked {
+      if legacy.length() > 0 && live_matches_legacy(legacy, hash, head.files[hash]) && m.stored_sha256 != hash {
+        match live_maybe_prefer_raw_over_bad_c(level, head, snap, inv_state, carry, verified_packs, hash, m, tf, head.files, meta, existing)? {
+          KeepRaw(probed) => if probed { probed_raw_fallback = true }
+          SwitchToRaw(probed) => { if probed { probed_raw_fallback = true }; picked = Some(live_raw_meta(hash, head.files[hash])) }
+          RetryPlan(clear_proven) => return Ok(PlanRetry(clear_proven))
+        }
+      }
+    }
     if picked.is_none() {
       if let Some(list) = previous.get(hash) {
         for m in list { if inv_state.confirmed_broken_locators.contains(m.stored_sha256) || (required && inv_state.confirmed_broken_paths.contains(m.stored_sha256)) { broken_prev_hashes.set(hash, false); break } }

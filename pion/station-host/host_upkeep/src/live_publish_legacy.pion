@@ -48,8 +48,8 @@ fn live_probe_legacy_raw_fallback(
   }
   if c_val == "b:s:" + hash {
     match snap.read_cat_get(c_val) {
-      Ok(Some(loc)) if carry.broken_locs.contains(loc) => return Ok(false)
-      Ok(_) => ()
+      Ok(Some(loc)) => { live_note_phys_loc(carry, loc)?; if carry.broken_locs.contains(loc) { return Ok(false) } }
+      Ok(None) => ()
       Err(e) => return Err(e)
     }
   }

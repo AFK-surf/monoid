@@ -42,24 +42,36 @@ fn live_all_optional(hashes : Array[String], optional_wanted : Option[Map[String
   true
 }
 
+fn live_note_phys_loc(carry : LiveCarry, loc : String) -> Result[Unit, String] {
+  let p = loc.split(" ")[0]
+  if p == "" { return Ok(()) }
+  for bl in carry.broken_locs.keys() {
+    if bl != loc && bl.split(" ")[0] == p { return Err(catalog_bad) }
+  }
+  match carry.seen_phys.get(p) {
+    Some(prev) if prev != loc => Err(catalog_bad)
+    _ => { carry.seen_phys.set(p, loc); Ok(()) }
+  }
+}
+
 fn live_check_corrupt_pack_conflicts(
   inv_state : LiveInvState,
   carry : LiveCarry,
   loc : String,
   err : String,
   extra_locs : Option[Array[String]] = None,
+  ignore_hash : String = "",
 ) -> Result[Unit, String] {
+  live_note_phys_loc(carry, loc)?
   let p = loc.split(" ")[0]
   if p == "" { return Ok(()) }
-  for bl in carry.broken_locs.keys() {
-    if bl != loc && bl.split(" ")[0] == p { return Err(catalog_bad) }
-  }
   if let Some(xs) = extra_locs {
     for gl in xs {
       if gl != loc && gl.split(" ")[0] == p { return Err(catalog_bad) }
     }
   }
   for h in inv_state.verified_small.keys() {
+    if h == ignore_hash { continue }
     let vloc = inv_state.verified_small[h]
     if vloc.split(" ")[0] == p { return Err(if vloc != loc { catalog_bad } else { err }) }
   }
@@ -74,9 +86,9 @@ fn live_note_optional_missing_loc(
   carry : LiveCarry,
   existing_non_empty : Bool,
 ) -> Result[Bool, String] {
+  live_note_phys_loc(carry, loc)?
   let p = loc.split(" ")[0]
   if p != "" {
-    for bl in carry.broken_locs.keys() { if bl != loc && bl.split(" ")[0] == p { return Err(catalog_bad) } }
     for h in inv_state.verified_small.keys() {
       let vloc = inv_state.verified_small[h]
       if vloc != loc && vloc.split(" ")[0] == p { return Err(catalog_bad) }
@@ -107,6 +119,7 @@ fn live_recheck_optional_entry(
         return live_note_optional_missing_loc(hash, bad_loc, inv_state, verified_packs, carry, existing_non_empty)
       }
       if tmp_st.inv.present.contains(hash) {
+        if let Some(loc) = tmp_st.verified_small.get(hash) { live_note_phys_loc(carry, loc)? }
         live_sync_rechecked_entry(inv_state, tmp_st, hash)
         return Ok(true)
       }
@@ -122,6 +135,7 @@ fn live_recheck_optional_entry(
       }
       let cur_loc = match snap.read_cat_get(cur_c)? { Some(v) => v; None => return Err(e) }
       if let Some(vp) = verified_packs { vp.remove(cur_loc) }
+      live_note_phys_loc(carry, cur_loc)?
       if e == not_found {
         return live_note_optional_missing_loc(hash, cur_loc, inv_state, verified_packs, carry, existing_non_empty)
       }
@@ -185,6 +199,7 @@ fn live_handle_inv_pack_err(
     }
     if live_all_optional(hashes, optional_wanted) {
       let eff_carry = carry.unwrap_or(LiveCarry::new())
+      live_note_phys_loc(eff_carry, locator)?
       live_check_corrupt_pack_conflicts(st, eff_carry, locator, err, extra_locs=Some(extra_locs))?
       if existing_non_empty { eff_carry.skip_existing_trust = true; return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
       if let Some(vp) = verified_packs { vp.remove(locator) }
@@ -195,24 +210,43 @@ fn live_handle_inv_pack_err(
   Err(err)
 }
 
-fn live_use_legacy_raw_over_bad_c(
+enum LegacyCandidateState {
+  CandidateAbsent
+  CandidateHealthy
+  CandidateBad
+  CandidateStale
+}
+
+enum LegacySwitchOutcome {
+  KeepRaw(Bool)
+  SwitchToRaw(Bool)
+  RetryPlan(Bool)
+}
+
+fn live_meta_uses_stored(meta : Map[String, station_replica::FileMeta], stored : String) -> Bool {
+  for h in meta.keys() { if meta[h].stored_sha256 == stored { return true } }
+  false
+}
+
+fn live_check_legacy_candidate_c(
   level : S3Level,
   head : station_replica::Head,
-  plan : LivePlan,
+  cat : Catalog,
+  inv_state : LiveInvState,
   carry : LiveCarry,
-  hash : String,
-  bytes : Bytes,
-) -> Result[Bool, String] {
-  let (meta_c, _) = cas_pack(bytes)
-  let stored = meta_c.stored_sha256
-  if stored == hash { return Ok(false) }
+  verified_packs : Option[LiveVerifiedPacks],
+  stored : String,
+  mod_seq : Int,
+  existing : Map[String, Bool],
+  ignore_hash : String = "",
+) -> Result[LegacyCandidateState, String] {
   let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
-  let stale = fn() -> Bool { catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq }
-  let c_val = match plan.cat.get("c:" + stored) {
+  let stale = fn() -> Bool { catalog_mod_seq(level.client.target, head.workspace, head.origin) != mod_seq }
+  let c_val = match cat.get("c:" + stored) {
     Ok(Some(v)) => v
-    Ok(None) => return Ok(false)
+    Ok(None) => return Ok(CandidateAbsent)
     Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
-    Err(e) if live_is_stale_read_error(e) && stale() => return Ok(false)
+    Err(e) if live_is_stale_read_error(e) && stale() => return Ok(CandidateStale)
     Err(e) => return Err(e)
   }
   let is_corrupt = fn(e : String) -> Bool {
@@ -220,82 +254,160 @@ fn live_use_legacy_raw_over_bad_c(
   }
   let not_found = s3_error_text(station_replica::S3ErrorKind::NotFound)
   if c_val == "b:s:" + stored {
-    let plan_st = LiveInvState::{
-      inv: plan.inv, verified_cas: plan.verified_cas, verified_small: plan.verified_small,
-      verified_c_pages: plan.verified_c_pages, verified_b_pages: plan.verified_b_pages,
-      confirmed_broken_paths: plan.confirmed_broken_paths, confirmed_broken_locators: plan.confirmed_broken_locators,
-    }
-    let b_loc = match plan.cat.get(c_val) {
+    let b_loc = match cat.get(c_val) {
       Ok(Some(v)) => v
       Ok(None) => ""
       Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
-      Err(e) if live_is_stale_read_error(e) && stale() => return Ok(false)
+      Err(e) if live_is_stale_read_error(e) && stale() => return Ok(CandidateStale)
       Err(e) => return Err(e)
     }
-    let mut bad_err : Option[String] = if b_loc == "" { Some(catalog_bad) } else { None }
-    if bad_err.is_none() {
-      let obj_path = live_bundle_path(plan.cat, b_loc)?
-      match plan.cat.get("p:" + obj_path) {
-        Ok(Some(_)) => ()
-        Ok(None) => bad_err = Some(catalog_bad)
+    let mut bad_err : Option[String] = None
+    let mut confirmed_corrupt = false
+    if b_loc == "" {
+      if stale() { return Ok(CandidateStale) }
+      bad_err = Some(catalog_bad)
+    } else {
+      live_note_phys_loc(carry, b_loc)?
+      let obj_path = live_bundle_path(cat, b_loc)?
+      match live_exists_sink(cat.sink, obj_path) {
+        Ok(true) => ()
+        Ok(false) => {
+          if let Some(vp) = verified_packs { vp.remove(b_loc) }
+          return Ok(CandidateAbsent)
+        }
         Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
-        Err(e) if live_is_stale_read_error(e) && stale() => return Ok(false)
+        Err(e) if e == "Invalid S3 object size" => { bad_err = Some(e); confirmed_corrupt = true }
         Err(e) => return Err(e)
       }
-    }
-    if bad_err.is_none() {
-      match plan.cat.verify_small([c_val], eviction=true, cancelled=stop) {
-        Ok(()) => return Ok(false)
-        Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
-        Err(e) if e == not_found => return Ok(false)
-        Err(e) if live_is_stale_read_error(e) && stale() => return Ok(false)
-        Err(e) if is_corrupt(e) => bad_err = Some(e)
-        Err(e) => return Err(e)
+      if bad_err.is_none() {
+        match cat.get("p:" + obj_path) {
+          Ok(Some(_)) => ()
+          Ok(None) => bad_err = Some(catalog_bad)
+          Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
+          Err(e) if live_is_stale_read_error(e) && stale() => return Ok(CandidateStale)
+          Err(e) => return Err(e)
+        }
+      }
+      if bad_err.is_none() {
+        match cat.verify_small([c_val], eviction=true, cancelled=stop) {
+          Ok(()) => return Ok(CandidateHealthy)
+          Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
+          Err(e) if e == not_found => {
+            if let Some(vp) = verified_packs { vp.remove(b_loc) }
+            return Ok(CandidateAbsent)
+          }
+          Err(e) if live_is_stale_read_error(e) && stale() => return Ok(CandidateStale)
+          Err(e) if is_corrupt(e) => { bad_err = Some(e); confirmed_corrupt = true }
+          Err(e) => return Err(e)
+        }
       }
     }
-    if stale() { return Ok(false) }
     let err = bad_err.unwrap_or(catalog_bad)
-    if b_loc != "" { live_check_corrupt_pack_conflicts(plan_st, carry, b_loc, err)? }
-    if plan.existing.length() > 0 { carry.skip_existing_trust = true }
+    if b_loc != "" && (confirmed_corrupt || !stale()) {
+      if let Some(vp) = verified_packs { vp.remove(b_loc) }
+    }
+    if stale() { return Ok(CandidateStale) }
+    if b_loc != "" { live_check_corrupt_pack_conflicts(inv_state, carry, b_loc, err, ignore_hash=ignore_hash)? }
+    if existing.length() > 0 { carry.skip_existing_trust = true }
     let _ = carry.cas.remove(stored)
     let _ = carry.bundle_entries.remove(stored)
-    return Ok(true)
+    return Ok(CandidateBad)
   }
-  let obj_path = live_key(plan.cat, "cas", c_val)?
-  match live_exists_sink(plan.cat.sink, obj_path) {
+  let obj_path = live_key(cat, "cas", c_val)?
+  let mut bad = false
+  match live_exists_sink(cat.sink, obj_path) {
     Ok(true) => ()
-    Ok(false) => return Ok(false)
+    Ok(false) => return Ok(CandidateAbsent)
     Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
-    Err(e) if e == "Invalid S3 object size" => {
-      if stale() { return Ok(false) }
-      if plan.existing.contains(stored) { carry.skip_existing_trust = true }
-      let _ = carry.cas.remove(stored)
-      return Ok(true)
-    }
+    Err(e) if e == "Invalid S3 object size" => bad = true
     Err(e) => return Err(e)
   }
-  match plan.cat.get("p:" + obj_path) {
-    Ok(Some(_)) => ()
-    Ok(None) => {
-      if stale() { return Ok(false) }
-      if plan.existing.contains(stored) { carry.skip_existing_trust = true }
-      let _ = carry.cas.remove(stored)
-      return Ok(true)
+  if !bad {
+    match cat.get("p:" + obj_path) {
+      Ok(Some(_)) => ()
+      Ok(None) => bad = true
+      Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
+      Err(e) if live_is_stale_read_error(e) && stale() => return Ok(CandidateStale)
+      Err(e) => return Err(e)
     }
-    Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
-    Err(e) if live_is_stale_read_error(e) && stale() => return Ok(false)
-    Err(e) => return Err(e)
   }
-  match plan.cat.verify_direct(obj_path, fn() { () }, cancelled=stop) {
-    Ok(()) => Ok(false)
-    Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => Err(S3_STOPPED)
-    Err(e) if e == not_found => Ok(false)
-    Err(e) if live_is_stale_read_error(e) && stale() => Ok(false)
-    Err(e) if is_corrupt(e) && !stale() => {
-      if plan.existing.contains(stored) { carry.skip_existing_trust = true }
-      let _ = carry.cas.remove(stored)
-      Ok(true)
+  if !bad {
+    match cat.verify_direct(obj_path, fn() { () }, cancelled=stop) {
+      Ok(()) => return Ok(CandidateHealthy)
+      Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
+      Err(e) if e == not_found => return Ok(CandidateAbsent)
+      Err(e) if live_is_stale_read_error(e) && stale() => return Ok(CandidateStale)
+      Err(e) if is_corrupt(e) => bad = true
+      Err(e) => return Err(e)
     }
-    Err(e) => Err(e)
+  }
+  if stale() { return Ok(CandidateStale) }
+  if existing.contains(stored) { carry.skip_existing_trust = true }
+  let _ = carry.cas.remove(stored)
+  Ok(CandidateBad)
+}
+
+fn live_use_legacy_raw_over_bad_c(
+  level : S3Level,
+  head : station_replica::Head,
+  plan : LivePlan,
+  carry : LiveCarry,
+  verified_packs : Option[LiveVerifiedPacks],
+  hash : String,
+  stored : String,
+) -> Result[Bool, String] {
+  if stored == hash { return Ok(false) }
+  let plan_st = LiveInvState::{
+    inv: plan.inv, verified_cas: plan.verified_cas, verified_small: plan.verified_small,
+    verified_c_pages: plan.verified_c_pages, verified_b_pages: plan.verified_b_pages,
+    confirmed_broken_paths: plan.confirmed_broken_paths, confirmed_broken_locators: plan.confirmed_broken_locators,
+  }
+  match live_check_legacy_candidate_c(level, head, plan.cat, plan_st, carry, verified_packs, stored, plan.mod_seq, plan.existing)? {
+    CandidateBad => Ok(true)
+    CandidateAbsent | CandidateHealthy | CandidateStale => Ok(false)
+  }
+}
+
+fn live_maybe_prefer_raw_over_bad_c(
+  level : S3Level,
+  head : station_replica::Head,
+  snap : LiveSnapshot,
+  inv_state : LiveInvState,
+  carry : LiveCarry,
+  verified_packs : Option[LiveVerifiedPacks],
+  hash : String,
+  m : station_replica::FileMeta,
+  tf : Map[String, Int64],
+  head_files : Map[String, Int64],
+  meta : Map[String, station_replica::FileMeta],
+  existing : Map[String, Bool],
+) -> Result[LegacySwitchOutcome, String] {
+  match snap.read_cat_get("c:" + hash)? {
+    Some(_) => ()
+    None => return Ok(KeepRaw(false))
+  }
+  let stored = m.stored_sha256
+  let ignore = if head_files.contains(stored) || tf.contains(stored) || live_meta_uses_stored(meta, stored) { "" } else { stored }
+  match live_check_legacy_candidate_c(level, head, snap.cat, inv_state, carry, verified_packs, stored, snap.mod_seq, existing, ignore_hash=ignore)? {
+    CandidateHealthy => Ok(KeepRaw(false))
+    CandidateStale | CandidateAbsent => Ok(RetryPlan(false))
+    CandidateBad => {
+      if carry.skip_existing_trust && existing.length() > 0 { return Ok(RetryPlan(true)) }
+      let mut probed = false
+      if !inv_state.inv.present.contains(hash) {
+        probed = true
+        match live_probe_legacy_raw_fallback(snap, hash, inv_state, verified_packs, carry, existing.length() > 0) {
+          Ok(_) => ()
+          Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(RetryPlan(false))
+          Err(e) if e == LIVE_PLAN_SWEEP_RETRY_SENTINEL => return Ok(RetryPlan(true))
+          Err(e) => return Err(e)
+        }
+      }
+      if inv_state.inv.present.contains(hash) {
+        if ignore != "" { live_clear_verified(inv_state, stored) }
+        return Ok(SwitchToRaw(probed))
+      }
+      Ok(KeepRaw(probed))
+    }
   }
 }

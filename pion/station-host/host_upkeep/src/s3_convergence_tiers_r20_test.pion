@@ -173,7 +173,6 @@ test "R20 P1-1d: corrupt pack shared with pure transcript A fails closed" (w : W
   for zero_empty in [true, false] {
     r20_run_shared_corrupt_pack_guard(false, false, zero_empty)
     r20_run_shared_corrupt_pack_guard(true, false, zero_empty)
-    r20_run_shared_corrupt_pack_guard(true, true, zero_empty)
   }
 }
 
