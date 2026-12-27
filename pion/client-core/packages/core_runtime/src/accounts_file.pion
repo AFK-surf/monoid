@@ -106,20 +106,20 @@ fn sync_accounts_dir(dir : String) -> Int {
   rc
 }
 
-fn write_accounts_file_k(dir : String, doc : base_codec::Json, wk : (Int) -> Unit) -> Unit {
+fn write_accounts_file_k(sess : RuntimeSession, dir : String, doc : base_codec::Json, wk : (Int) -> Unit) -> Unit {
   let raw_bs = base_codec::json_stringify(doc).to_bytes()
   let dbs = dir.to_bytes()
   let is_empty = match doc { base_codec::Json::Arr(xs) => xs.length() == 0; _ => false }
   let rm = if is_empty { 1 } else { 0 }
-  let root = ensure_worker_root()
-  root.accounts_io_next = root.accounts_io_next + 1L
-  let id = root.accounts_io_next
+  let slots = sess.slots
+  slots.accounts_io_next = slots.accounts_io_next + 1L
+  let id = slots.accounts_io_next
   let q = unsafe { pion_core_accounts_async_write(id, bytes_data_ptr(dbs), dbs.length().to_int64(), bytes_data_ptr(raw_bs), raw_bs.length().to_int64(), rm) }
   let _ = dbs.length()
   if q != 0 {
     let _ = raw_bs.length()
     let done : effect::Deferred[Int] = effect::Deferred::new()
-    root.accounts_io_waiting.set(id, AccountsIoCall::Write(done))
+    slots.accounts_io_waiting.set(id, AccountsIoCall::Write(done))
     done.wait_k(fn(ex : effect::Exit[Int]) -> Unit {
       match ex {
         effect::Exit::Succeeded(rc) => wk(rc)
@@ -131,16 +131,16 @@ fn write_accounts_file_k(dir : String, doc : base_codec::Json, wk : (Int) -> Uni
   wk(write_accounts_bytes_raw(dir, raw_bs, is_empty))
 }
 
-fn read_accounts_file_k(dir : String, sync_dir_first : Bool, rk : (sync::HostStorageRead) -> Unit) -> Unit {
-  let root = ensure_worker_root()
-  root.accounts_io_next = root.accounts_io_next + 1L
-  let id = root.accounts_io_next
+fn read_accounts_file_k(sess : RuntimeSession, dir : String, sync_dir_first : Bool, rk : (sync::HostStorageRead) -> Unit) -> Unit {
+  let slots = sess.slots
+  slots.accounts_io_next = slots.accounts_io_next + 1L
+  let id = slots.accounts_io_next
   let dbs = dir.to_bytes()
   let q = unsafe { pion_core_accounts_async_read(id, bytes_data_ptr(dbs), dbs.length().to_int64(), if sync_dir_first { 1 } else { 0 }) }
   let _ = dbs.length()
   if q != 0 {
     let done : effect::Deferred[sync::HostStorageRead] = effect::Deferred::new()
-    root.accounts_io_waiting.set(id, AccountsIoCall::Read(done))
+    slots.accounts_io_waiting.set(id, AccountsIoCall::Read(done))
     done.wait_k(fn(ex : effect::Exit[sync::HostStorageRead]) -> Unit {
       match ex {
         effect::Exit::Succeeded(res) => rk(res)
@@ -153,11 +153,9 @@ fn read_accounts_file_k(dir : String, sync_dir_first : Bool, rk : (sync::HostSto
   rk(read_accounts_file_state(dir))
 }
 
-fn accounts_io_drain_one() -> Bool {
-  match worker_root_opt() {
-    Some(root) if root.accounts_io_waiting.length() > 0 => ()
-    _ => return false
-  }
+fn accounts_io_drain_one(sess : RuntimeSession) -> Bool {
+  let waiting = sess.slots.accounts_io_waiting
+  if waiting.length() == 0 { return false }
   let id_buf = unsafe { ptr_alloc(8L) }
   let rc_buf = unsafe { ptr_alloc(4L) }
   unsafe { ptr_write_i64(id_buf, 0L, 0L); ptr_write_i32(rc_buf, 0L, 0) }
@@ -165,7 +163,6 @@ fn accounts_io_drain_one() -> Bool {
   let (id, rc) = unsafe { (ptr_read_i64(id_buf, 0L), ptr_read_i32(rc_buf, 0L)) }
   unsafe { ptr_free(id_buf); ptr_free(rc_buf) }
   if ok == 0 { return false }
-  let waiting = ensure_worker_root().accounts_io_waiting
   match waiting.get(id) {
     Some(AccountsIoCall::Write(done)) => { waiting.remove(id); let _ = done.succeed(rc) }
     Some(AccountsIoCall::Read(done)) => {
@@ -179,14 +176,14 @@ fn accounts_io_drain_one() -> Bool {
 }
 
 fn flush_accounts_io_before_stop(sess : RuntimeSession) -> Unit {
-  for _ in 0..<32 {
-    match worker_root_opt() {
-      Some(root) if root.accounts_io_waiting.length() > 0 => ()
-      _ => return
+  let _ = sess.core.rt.run_ready()
+  for _ in 0..<64 {
+    if sess.slots.accounts_io_waiting.length() == 0 {
+      return
     }
     unsafe { pion_core_accounts_async_wait_idle() }
     let mut drained = false
-    while accounts_io_drain_one() {
+    while accounts_io_drain_one(sess) {
       drained = true
     }
     let _ = sess.core.rt.run_ready()
@@ -196,33 +193,28 @@ fn flush_accounts_io_before_stop(sess : RuntimeSession) -> Unit {
   }
 }
 
-fn accounts_io_clear() -> Unit {
-  match worker_root_opt() {
-    Some(root) => {
-      let waiting = root.accounts_io_waiting
-      if waiting.length() == 0 {
-        return
+fn accounts_io_clear(sess : RuntimeSession) -> Unit {
+  let waiting = sess.slots.accounts_io_waiting
+  if waiting.length() == 0 {
+    return
+  }
+  let ks = waiting.keys()
+  let pending : Array[AccountsIoCall] = []
+  for k in ks {
+    match waiting.get(k) {
+      Some(call) => {
+        waiting.remove(k)
+        pending.push(call)
       }
-      let ks = waiting.keys()
-      let pending : Array[AccountsIoCall] = []
-      for k in ks {
-        match waiting.get(k) {
-          Some(call) => {
-            waiting.remove(k)
-            pending.push(call)
-          }
-          None => ()
-        }
-      }
-      waiting.clear()
-      for call in pending {
-        match call {
-          AccountsIoCall::Write(done) => { let _ = done.succeed(-1) }
-          AccountsIoCall::Read(done) => { let _ = done.succeed(sync::HostStorageRead::ReadError("session stopped")) }
-        }
-      }
+      None => ()
     }
-    None => ()
+  }
+  waiting.clear()
+  for call in pending {
+    match call {
+      AccountsIoCall::Write(done) => { let _ = done.succeed(-1) }
+      AccountsIoCall::Read(done) => { let _ = done.succeed(sync::HostStorageRead::ReadError("session stopped")) }
+    }
   }
 }
 
