@@ -138,14 +138,19 @@ fn ea_turn_ended(db : sql_db::Db) -> Bool {
   db.first("SELECT 1 FROM turns WHERE id='t' AND ended_at IS NOT NULL", []) is Ok(Some(_))
 }
 
-test "ending acks: a store locked through the stop loses neither message" (w : World) {
+test "ending acks: a store locked through the stop loses neither message, and holds it up no longer for what was read" (w : World) {
   station_sys::set_world(w)
   let (dir, db, owner) = ea_read(w, "through", fn(db : sql_db::Db, body : () -> Unit) -> Unit { owe_locked(db, body) })
   let engine = r2_test_engine(dir, owner.events)
+  let waits : Array[Int64] = []
   owe_locked(db, fn() -> Unit {
     ea_end(engine, db, owner, dir)
+    debug_assert(db.set_busy_timeout_ms(400).is_ok())
+    db.set_timing_hook(Some(fn(_ : String, _ : String, ms : Int64, _ : Int, failed : Option[String]) -> Unit { if failed.is_some() && ms >= 300L { waits.push(ms) } }))
     let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
+    db.set_timing_hook(None)
   })
+  debug_assert(waits.length() == 1, "waited for once by this connection: " + waits.length().to_string())
   debug_assert(ws_rows(db) == 2L, "left to the next station")
   let next = wt_test_owner(dir)
   written_steers_left(db, next, fn(why : String) -> Unit { panic(why) })
