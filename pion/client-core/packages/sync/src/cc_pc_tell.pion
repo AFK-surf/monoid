@@ -7,6 +7,6 @@
 /// last reads it as the topic reads it (what is kept, now whole) and tells it as a change of what was sent, or nothing,
 /// never sent whole again. Every other page, and a list whole not sent yet, refused, waiting or sent under other
 /// generations, is made again and sent whole, as before (`push_subs_changed_where`).
-fn ClientCore::pc_settled_tell(self : ClientCore, ws : String, more : Bool) -> Unit {
-  self.push_subs_changed_where(fn(tp) { topic_scope(self, tp) == ws }, names=Some(["profileDetail", "profileModels", "profilePlaces", "profiles", "chatGpus"]), hold=more)
+fn ClientCore::pc_settled_tell(self : ClientCore, ws : String, more : Bool, part : Bool = false) -> Unit {
+  self.push_subs_changed_where(fn(tp) { topic_scope(self, tp) == ws }, names=Some(["profileDetail", "profileModels", "profilePlaces", "profiles", "chatGpus"]), hold=more, hold_part=(more && part))
 }

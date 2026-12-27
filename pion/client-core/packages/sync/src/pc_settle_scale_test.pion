@@ -196,12 +196,7 @@ test "pc scale: a run's first making reads the JSON of the members it counts aga
     }
     let a = pss_asked(s, from, s.ran.length())
     let slices = (n + PC_REGROUP_KEYS - 1) / PC_REGROUP_KEYS
-    let expected_turns = if n > PC_REGROUP_KEYS {
-      1 + (n + PC_REGROUP_PLAIN - 1) / PC_REGROUP_PLAIN + slices
-    } else {
-      slices
-    }
-    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && turns == expected_turns, n.to_string() + ": settled in " + turns.to_string() + " turns")
+    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && turns == slices, n.to_string() + ": settled in " + turns.to_string() + " turns")
     // (each account of four counted again: its member written now held as written, never parsed, the other three read)
     pcs_must(core.pc.parses - parses == n * (PSS_STATIONS - 1), n.to_string() + ": every member read parsed once: " + (core.pc.parses - parses).to_string())
     pcs_must(a.raw_one == 0 && a.raw_batch == slices && a.commits == 0, n.to_string() + ": " + pss_said(a))

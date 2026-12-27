@@ -47,7 +47,7 @@ fn PcRegroupLeft::done(self : PcRegroupLeft) -> Bool {
 /// already: what a turn's making costs grows with what moved, never with what the workspace has. Here the members gone
 /// are let go of and the profiles of no share placed, then a turn's budget of what is left (`pc_regroup_step`); the
 /// rest is answered for the turns after.
-fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, t : PcTouched) -> sql::SqlResult[PcRegroupLeft] {
+fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, t : PcTouched, view_whole : Bool = false) -> sql::SqlResult[PcRegroupLeft] {
   let rows : Map[String, store::PcProfileRow] = Map::new()
   let order : Array[String] = []
   let take = fn(rs : Array[store::PcProfileRow]) -> Unit {
@@ -88,7 +88,8 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
       None => ()
     }
   }
-  let slice_plain = plain.length() > PC_REGROUP_KEYS
+  let plain_limit = if view_whole { PC_REGROUP_PLAIN } else { PC_REGROUP_KEYS }
+  let slice_plain = plain.length() > plain_limit
   let left = PcRegroupLeft::{
     sig: roster.sig,
     plain: if slice_plain { plain } else { [] },

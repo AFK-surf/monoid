@@ -1261,6 +1261,16 @@ fn ClientCore::pc_standing(self : ClientCore, ws : String, roster : PcRoster) ->
   state
 }
 
+/// Whether `ws`'s kept view is mid-regroup (`PC_VIEW_PART`, written only for incremental multi-turn makings):
+/// `pc_profile` has new rows while `pc_account` has not finished recounting, so kept-table reads fall back rather
+/// than mixing old accounts with new profiles.
+fn ClientCore::pc_view_part(self : ClientCore, ws : String) -> Bool {
+  match store::pc_view_of(self.db, ws) {
+    sql::SqlResult::Ok(Some((_, sig))) => sig.ends_with(PC_VIEW_PART)
+    _ => false
+  }
+}
+
 /// Whether what is kept of the workspace's accounts may be read and made now: no downgrade's boundary waits on keys of
 /// it being confirmed again (`PendingAuthConfirm`), or every station of its roster is confirmed again past it (its
 /// `chats:` key, as the list made as before checks each station it reads), and its stations' list too. Its rows, made
