@@ -494,7 +494,7 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
 // Handles `Request::Read(key, turn)`: commits a mid-turn steer whose `Request::Written` already arrived,
 // clears `unread` and any earlier declared turn state (parity with `sessions_actors` `undeclare_k`),
 // and returns true when queued input can now steer the active turn.
-fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at_ms~ : Int64 = 0L) -> Result[Bool, sql_db::SqlError] {
+fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at_ms~ : Int64 = 0L, undeclare~ : Bool = true) -> Result[Bool, sql_db::SqlError] {
   match owner.active.get(key) {
     Some(r) if r.turn == turn => {
       if r.direct_in_flight() {
@@ -512,7 +512,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
       if r.unread {
         r.clear_unread()
-        undeclare_read(db, owner, key, turn)
+        if undeclare { undeclare_read(db, owner, key, turn) }
       }
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }

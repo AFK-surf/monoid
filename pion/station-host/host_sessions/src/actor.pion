@@ -975,6 +975,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if starter_email_waits_due(owner.mono_ms()) { remoting.notified = true }
         owed_look(remoting, db, owner)
         if tell_moved_calls(w, db, owner) { remoting.notified = true }
+        for item in kept_ends_due(owner, owner.mono_ms()) { settle_ended(s, item.0, item.1, item.2, item.3) }
         if settle_owed_acks(Some(w), db, owner, owner.mono_ms()) { remoting.notified = true }
         if remoting.notified {
           remoting.notified = false
@@ -2719,6 +2720,7 @@ fn actor_handle_ended_with(
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return false }
   // (as the station stops, an agent gone with the machine is no crash: left to the settling, stop_window.pion)
   if kept_for_settling(db, owner, key, turn, error, fail_kind) { return false }
+  if kept_for_acks(w_opt, db, owner, key, turn, error, fail_kind, now_ms, now_mono_ms) { return false }
   // (a turn that said it waits and a person's afresh stopped keeps what was left of its wait: `afresh_after_end`)
   let mid_left = mid_turn_wait_left(owner, key, turn, now_mono_ms)
   cancel_mid_turn_wait(owner, key)

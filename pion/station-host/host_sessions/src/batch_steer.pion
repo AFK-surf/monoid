@@ -239,12 +239,12 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
 }
 
 // What the agent read delivered, and what the turn declared before it did let go of.
-fn steers_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at : Int64) -> Result[Unit, sql_db::SqlError] {
+fn steers_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at : Int64, undeclare~ : Bool = true) -> Result[Unit, sql_db::SqlError] {
   commit_read_steers(db, owner, key, r, at)?
   if r.queue.untold {
     r.queue.untold = false
     r.refresh_unread()
-    undeclare_read(db, owner, key, r.turn)
+    if undeclare { undeclare_read(db, owner, key, r.turn) }
   }
   Ok(())
 }
