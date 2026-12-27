@@ -23,6 +23,8 @@ import "station_store"
 //   and one more press gives it again (`was_asked`). Where none of it can be given, the press is for that turn alone. What
 //   else waited, a letter or a notice, is held in the inbox while the chat stands by that turn and nothing came since
 //   (`hold_left`), whatever let go of its mark or brought the chat here.
+// - What waits for the station's own try goes with none of its looks before that is armed: where the store did not say what the
+//   chats wait for (look_again.pion), a chat its last turn says waits so gets nothing that was said before (`hold_left`).
 // - A press makes that try itself, or another turn in its stead (`own_try_over`); anything else that ends it lets go of all
 //   the chat waits for (`wait_let_go`), what is held left to who asks. Where no turn begins (a press, a change of its
 //   settings or account, that try itself as it comes due: its login gone, its account full, the store not written) that is
@@ -46,12 +48,20 @@ fn hold_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   }
 }
 
-// What waits for `key`, up to `newest`, held where 取消 left it so and no mark here says it. Something come since gives it
-// all.
-fn hold_left(db : sql_db::Db, owner : TurnOwner, key : String, newest : String) -> Result[Unit, sql_db::SqlError] {
-  if owner.active.contains(key) || owner.failed_input.get(key) == Some(newest) { return Ok(()) }
-  if left_since(db, key)? is Some(since) && !pending_input_arrived_after(db, owner, key, since)? { fail_input(owner, key, newest) }
-  Ok(())
+// Whether a look gives `key` nothing now of what waits for it, up to `newest`, though no mark here holds it: it waits for the
+// station's own try, which the store did not say yet as that was to be armed (`waits_on`, look_again.pion), or for one a turn
+// left open hides. Each look asks anew; what is given for that try itself, come `due`, is not asked. What 取消 left so is held
+// from here on. Something come since gives it all.
+fn hold_left(db : sql_db::Db, owner : TurnOwner, key : String, newest : String, due~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
+  if owner.active.contains(key) || owner.failed_input.get(key) == Some(newest) { return Ok(false) }
+  let last = match standing_turn(db, key)? { Some(last) => last; None => return Ok(false) }
+  let again = owner.failover.look_again
+  let open = matches_null(sql_db::row_val(last, "ended_at"))
+  let unread = !due && again.waits is Some(_) && !goes_on_here(owner, key) && (if open { again.orphans } else { waits_own_try(last) })
+  if !unread && !was_left(last) { return Ok(false) }
+  if pending_input_arrived_after(db, owner, key, int_column(last, if open { "started_at" } else { "ended_at" }))? { return Ok(false) }
+  if !unread { fail_input(owner, key, newest) }
+  Ok(unread)
 }
 
 // What is held for `key` as its wait ends with its context, or with the chat archived. (true, _): a turn given up on left
@@ -59,7 +69,7 @@ fn hold_left(db : sql_db::Db, owner : TurnOwner, key : String, newest : String) 
 // station's own try, which nothing makes any more, so it is let go of.
 fn held_as_wait_ends(db : sql_db::Db, owner : TurnOwner, key : String) -> (Bool, Bool) {
   let left = held_unanswered(owner, key) || owner.failover.held_said.contains(key)
-  (left, !left && (!(own_try_since(db, key) is Ok(None)) || held_for_retry_wait(db, owner, key)))
+  (left, !left && (!(own_try_since(db, key) is Ok(None)) || owner.failover.owed.ends_waiting(key, failed=true) || held_for_retry_wait(db, owner, key)))
 }
 
 // What is held for `key`, given now by a press. None: nothing of it waits any more, so its turn is gone on with. `asked`:
@@ -119,8 +129,8 @@ fn own_try_over(owner : TurnOwner, key : String) -> Unit {
 // wake it no more: it is looked at anew.
 fn wait_let_go(owner : TurnOwner, key : String) -> Unit {
   let _ = owner.failover.turn_ends.kept_waits.remove(key)
-  // (nor is one the process before told of taken up any more, look_again.pion)
-  if let Some(left) = owner.failover.look_again.waits { let _ = left.remove(key) }
+  // (nor does it wait once the end of its turn is written, where that is owed yet)
+  let _ = owner.failover.owed.wait_stopped(key)
   own_try_over(owner, key)
   let _ = owner.failover.cap_queue.remove(key)
   if !owner.active.contains(key) { owner.release_slot(key) }
@@ -181,7 +191,7 @@ fn left_asked(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[Strin
 // written, its login asked for still. `pressed`: the one a person's 重试 brought (`retry_wait_now`), theirs still as it is
 // due again.
 fn give_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, keys : Array[String], pressed~ : String = "") -> Unit {
-  match deliver_pending(w, s, e, db, owner, only_keys=Some(keys), pressed~) { Err(err) => io_eprintln(w, err); Ok(_) => () }
+  match deliver_pending(w, s, e, db, owner, only_keys=Some(keys), pressed~, due=true) { Err(err) => io_eprintln(w, err); Ok(_) => () }
   for key in keys { keep_own_try(db, owner, key) }
   if owner.waiting.contains(pressed) { owner.retries.entry_or_new(pressed).asked_now = true }
 }

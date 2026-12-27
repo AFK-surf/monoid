@@ -173,23 +173,15 @@ fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : 
   }
   let said : Array[String] = []
   if all || run.queue.written.length() > 0 {
-    let left = match pending_newest_for(db, owner, key, failed=if all { None } else { Some(run) }, said~) {
-      Ok(newest) => newest
-      Err((_, why)) => {
-        match w_opt { Some(w) => io_eprintln(w, why); None => () }
-        // (not read: what the turn was handed, which it may have read)
-        let (words, upto) = run.handed_unread()
-        said.push(words)
-        Some(words + upto.to_string() + "]")
-      }
-    }
-    match left {
-      Some(newest) if newest != NOTHING_WAITED => if all {
+    match pending_newest_for(db, owner, key, failed=if all { None } else { Some(run) }, said~) {
+      Ok(Some(newest)) => if all {
         hold_unanswered(owner, key, newest)
         if run.said_unread() { for s in said { owner.failover.held_said.set(key, s) } }
       } else { fail_input(owner, key, newest) }
       // (nothing waits yet: a notice that comes while it may be at work is held too, `deliver_pending`)
-      _ => if all { owner.failover.given_up.set(key, NOTHING_WAITED) }
+      Ok(None) if all => owner.failover.given_up.set(key, NOTHING_WAITED)
+      Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }
+      _ => ()
     }
   } else if let Some(p) = run.pending {
     fail_input(owner, key, p.newest)
@@ -480,7 +472,8 @@ fn stop_remote_connect_sessions(
             effects.push((key, stopped_wait, dropped, false, left, Some(turn_id), false, active_intent))
           }
           None => {
-            let stopped_wait = stop_wait_in_db(t, key)? || kept_wait_stands(owner, key) || resume_put_off(owner, key)
+            // (as `stop_waiting_session`: one the store does not say yet too)
+            let stopped_wait = stop_wait_in_db(t, key)? || kept_wait_stands(owner, key) || resume_put_off(owner, key) || owner.failover.owed.ends_waiting(key)
             let stopped_tools_retry = !is_active && owner.failover.tools.retry_due.contains(key)
             let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
             let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
@@ -814,9 +807,7 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   if stopped { told_session(owner,key) }
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
   // (canceled by now, whether or not the store takes its words)
-  till_done(Some(w),db,owner,key,"canceled",fn(_w : Option[World], db : sql_db::Db, owner : TurnOwner, later : Bool) -> Bool {
-    (later && owner.active.contains(key)) || post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") is Ok(_)
-  })
+  match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") { Err(err) => io_eprintln(w, "retry canceled, not said in " + key + ": " + err.message); Ok(_) => () }
   Ok(())
 }
 

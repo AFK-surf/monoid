@@ -2931,7 +2931,13 @@ fn actor_handle_ended_with(
   let opener_said = gave_up_kept(owner, key, turn)
   let opener = opener_of_end(owner, key, turn, kept.is_some())
   match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener~, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run), owe=true, opener_said~) {
-    Err(e) => if engine.owed.by.get(key) is Some(o) && o.turn == turn { o.opener = Some(opener); o.put_off(now_mono_ms); owed_end_log(w_opt, key, turn, e) }
+    Err(e) => {
+      match engine.owed.by.get(key) {
+        Some(o) if o.turn == turn => { o.opener = Some(opener); o.put_off(now_mono_ms); owed_end_log(w_opt, key, turn, e) }
+        // (its row was not even read, so nothing is owed: closed as the next turn or the next start finds it open)
+        _ => match w_opt { Some(w) => io_eprintln(w, "the end of turn " + turn + " of " + key + " is not written, and its row not read: " + e); None => () }
+      }
+    }
     _ => ()
   }
   match error {
@@ -2998,16 +3004,13 @@ fn runtime_changed(db : sql_db::Db, owner : TurnOwner, kind : String, installed 
     if reopens && !owner.failed_input.contains(k) { keys.push(k) }
   }
   for id in owner.left.keys() { let k = owner.left[id].key; if reopens && !keys.contains(k) { keys.push(k) } }
-  let mut unread = false
   for key in keys {
-    match db.first("SELECT 1 FROM sessions WHERE key=?1 AND runtime=?2 AND archived_at IS NULL", [base_codec::json_str(key), base_codec::json_str(runtime)]) { Ok(Some(_)) => (); Ok(None) => continue; Err(_) => { unread = true; continue } }
+    if !(db.first("SELECT 1 FROM sessions WHERE key=?1 AND runtime=?2 AND archived_at IS NULL", [base_codec::json_str(key), base_codec::json_str(runtime)]) is Ok(Some(_))) { continue }
     // (hub.ts `runtimeUpdated`: a process still running the old one ends now, one under a turn before its next)
     if reopens { cmft_replace(owner, key) }
     // (nor what is held with a turn given up on, perhaps at work still: a person's word alone lets it go)
     if owner.failed_input.contains(key) && !held_unanswered(owner, key) { owner.failed_drop(key); cleared.push(key) }
   }
-  // (one not read: all are asked of again with the next look, look_again.pion)
-  if unread { owe(owner, "runtime " + kind, fn(_w : World, db : sql_db::Db, owner : TurnOwner) -> Unit { for key in runtime_changed(db, owner, kind, true, false) { told_session(owner, key) } }) }
   sync_owner_read_procs(owner)
   cleared
 }

@@ -284,8 +284,16 @@ test "what was given or put aside where a chat went stays so, there and back: wh
     let ins = hrb_ins(to_data)
     let _ = hrb_begin(w, ins, from_data, id, key)
     let mut shown = false
+    let mut lost = true
+    let mut unkept = false
+    let step = fn(name : String) -> Unit { match read_meta(w, to_data, id) { Some(m) => ho_check(save_meta(to_data, id, with_step(m, name)).is_ok(), id + ": " + name); None => panic(id + ": no step") } }
     let ask = fn(req : base_codec::Json, body : Option[String]) -> Result[base_codec::Json, String] {
+      // (that all of it came: not heard at first, so all that waited is sent again)
+      if lost && jget(req, "done") is Bool(true) { return Err("not heard") }
+      let rows = unkept && jstr(req, "method") == "handover.rows"
+      if rows { step("coming") }
       let answer = ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(hrb_wrap(id, req)), body)?
+      if rows { step("shown") }
       if jstr(req, "method") == "handover.show" && !shown { shown = true; run(to, since) }
       Ok(answer)
     }
@@ -293,10 +301,16 @@ test "what was given or put aside where a chat went stays so, there and back: wh
     match send_rows(from, [key], true, true, true, sent, false, ask, rows_body=true) { Ok(_) => (); Err(e) => panic(id + ": " + e) }
     ho_left(from)
     let o = HandOut::{ data: from_data, here: "st-a", home: "w1", id, to: "st-b", to_name: "B", ws: "w1", keys: [key], lang: hrb_words(), stopped_for: "", no_history: true }
-    match after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) { Ok(_) => (); Err(e) => panic(id + ": " + e) }
+    ho_check(after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) is Err("not heard"), id + ": to be asked again")
     ho_check(shown && ho_says(to) == stands, id + ": " + ho_says(to))
+    // (nor where the store has it shown and its step was not kept, as a stop between the two leaves it)
+    unkept = true
+    ho_check(after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) is Err("not heard"), id + ", its step not kept: to be asked again")
+    ho_check(ho_says(to) == stands, id + ", its step not kept: " + ho_says(to))
+    unkept = false
     // (nor as another hand-over brings it here once more)
     run(to, "UPDATE sessions SET ws='coming:w1' WHERE key='chat:s'")
+    lost = false
     match after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) { Ok(_) => (); Err(e) => panic(id + ", on its way again: " + e) }
     ho_check(ho_says(to) == stands, id + ", on its way again: " + ho_says(to))
     run(to, "UPDATE sessions SET ws='w1' WHERE key='chat:s'")

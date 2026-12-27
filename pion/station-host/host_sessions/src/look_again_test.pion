@@ -250,6 +250,37 @@ test "look again: a chat keeps its place in its account's line while the store o
   }
 }
 
+test "look again: what was said last, not read as it is to take the place its chat has in line by itself, takes it with the next look, and goes past nothing" (w : World) {
+  bpr_run(w, "look-place", ["s1", "s2"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let first = br_clock_owner(base, clock)
+    rk_tries(w, s, engine, db, first, clock, "queued")
+    // (taken up from the store: that place is a turn's there)
+    let owner = rk_next(first, clock)
+    owner.active.set("s2", first.active["s2"])
+    restore_handed(db, owner, ClaimedHandover::none(owner.data + "/run"), clock.now_wall(), clock.now_mono())
+    let queue = owner.failover.cap_queue
+    let by_itself = fn() -> Bool { match queue.get("s1") { Some(place) => place.queued_auto.is_some(); None => false } }
+    let said = bpr_said(db, 1L).length()
+    debug_assert(by_itself(), "in line by itself")
+    rk_said_since(db, clock)
+    jno_must_run(db, "DROP INDEX deliveries_pending", [])
+    let _ = deliver_pending(w, s, engine, db, owner)
+    jno_must_run(db, "CREATE INDEX deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL", [])
+    debug_assert(by_itself() && bpr_launched(told).length() == 0, "not read: its place is its own still")
+    lg_again(w, s, engine, db, owner, clock, "read")
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && queue.is_queued("s1") && !by_itself(), "that place is for what was said")
+    debug_assert(bpr_launched(told).length() == 0 && bpr_said(db, 1L).length() == said, "in line still, told nothing more: " + bpr_said(db, 1L).join("|"))
+    rk_room(w, owner)
+    br_ready(owner)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "room")
+    for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+    let sent = bpr_launched(told)
+    debug_assert(sent.length() == 1 && sent[0].contains("add this too"), "goes as there is room: " + sent.join("|"))
+    owner.active["s1"].input.release(w)
+  })
+}
+
 test "look again: only what is said since a chat was put in line takes it past that, once the store takes it so" (w : World) {
   // (what was said last not read as it was to be put there: for "room", or for fewer calls ("hour"). As more is said: that it is
   // let past the cap not written ("room, unwritten"), or which cap it is not read ("hour, unread"))
@@ -284,7 +315,7 @@ test "look again: only what is said since a chat was put in line takes it past t
         lg_again(w, s, engine, db, owner, clock, how)
       } else { debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), how + ": looked at") }
       let sent = bpr_launched(told)
-      debug_assert(sent.length() == 1 && sent[0].contains("hi") && sent[0].contains("add this too"), how + ": both go: " + sent.join("|"))
+      debug_assert(sent.length() == 1 && ow_gives_hi(sent[0]) && sent[0].contains("add this too"), how + ": both go: " + sent.join("|"))
       debug_assert(cap_admitted(db, "s1") == (if hour { "" } else { BPR_PROFILE }), how + ": let past the cap: " + cap_admitted(db, "s1"))
       owner.active["s1"].input.release(w)
     })
@@ -403,5 +434,49 @@ test "look again: what a step of a station's start left is owed still after the 
     r.clock.advance(LOOK_AGAIN_FIRST_MS)
     fire_due_waiting(w, s, r.engine, r.db, r.owner, r.owner.mono_ms())
     cu_is(cu_begun(r), "c1", "made again")
+  })
+}
+
+test "look again: a retry cancelled though the store did not take the words for it is cancelled, and asks for no look" (w : World) {
+  bpr_run(w, "look-cancel", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    rn_hold(w, s, engine, db, owner, "network")
+    let before = bpr_said(db, 1L).length()
+    jno_must_run(db, "CREATE TRIGGER la_unsaid BEFORE INSERT ON entries WHEN NEW.author_kind='station' BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+    lg_cancel(w, db, owner, "unsaid")
+    jno_must_run(db, "DROP TRIGGER la_unsaid", [])
+    debug_assert(!owner.waiting.contains("s1") && ln_aside(db) == 1L && waiting_delay_ms(owner, clock.now_mono()) == -1L, "cancelled, what waited put aside")
+    la_later(w, s, engine, db, owner, clock, 3600000L)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && bpr_said(db, 1L).length() == before, "nothing goes, nor is said later")
+  })
+}
+
+test "look again: a locked store is waited for once by what a look puts back, by what a start closes and by what compactions left to say, for however many chats" (w : World) {
+  bpr_run(w, "look-locked-once", ["s1", "s2", "s3"], fn(_s, _engine, db, base, _told) {
+    let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+    // (each has a message put aside and one said since, a turn left open, and a compaction the store does not say is over)
+    for i in 1..=3 {
+      let whose = [base_codec::json_int(i), base_codec::json_str("s" + i.to_string())]
+      jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,2,'message','2.1','person','lin@example.com','more',30)", [whose[0]])
+      jno_must_run(db, "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,1,?2,-20),(?1,2,?2,NULL)", whose)
+      jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('open-'||?1,?1,'input',40)", [whose[1]])
+      jno_must_run(db, "UPDATE sessions SET context_before=100 WHERE key=?1", [whose[1]])
+      owner.failover.look_again.compacted.set("s" + i.to_string(), true)
+    }
+    for write in ["UPDATE ON deliveries", "UPDATE ON turns", "UPDATE ON sessions"] {
+      let refused : Array[String] = []
+      let apart : Map[String, Bool] = Map::new()
+      jno_must_run(db, "CREATE TRIGGER la_locked BEFORE " + write + " BEGIN SELECT RAISE(ABORT,'database is locked'); END", [])
+      db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, failed : Option[String]) -> Unit { if failed is Some(_) { refused.push(sql) } }))
+      match write {
+        "UPDATE ON deliveries" => debug_assert(pending_batches(db, owner.notices, apart~) is Ok(_) && apart.length() == 3, "what was said since is not given alone in any")
+        "UPDATE ON turns" => close_all_orphan_turns(db, owner)
+        _ => compactions_over(db, owner)
+      }
+      db.set_timing_hook(None)
+      jno_must_run(db, "DROP TRIGGER la_locked", [])
+      debug_assert(refused.length() == 1, write + ": waited for " + refused.length().to_string() + " times: " + refused.join("|"))
+    }
   })
 }

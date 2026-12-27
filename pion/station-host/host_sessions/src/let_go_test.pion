@@ -537,3 +537,23 @@ test "let go: what is to be looked at stays so until every inbox is" (w : World)
     debug_assert(owner.inbox_changed, "a chat set to something else")
   })
 }
+
+test "let go: what waits in the chat of a turn stopped for its account's calls is held to them too, though it was not read as that was told" (w : World) {
+  bpr_run(w, "let-go-hour-stop", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    jno_must_run(db, "UPDATE threads SET title='Named'", [])
+    jno_must_run(db, "UPDATE turns SET outcome='completed',detail=NULL,declared='all_done',wait_seconds=NULL WHERE id='t-s1'", [])
+    lg_spent(w, db, owner)
+    let _ = rn_said(db, owner)
+    jno_must_run(db, "DROP INDEX deliveries_pending", [])
+    rate_cap_pause_after_stop(w, db, owner, "s1", 1L, BPR_PROFILE, 12, 10, clock.now_wall())
+    jno_must_run(db, "CREATE INDEX deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL", [])
+    debug_assert(bpr_said(db, 1L).length() == 1, "that it was stopped is told: " + bpr_said(db, 1L).join("|"))
+    br_ready(owner)
+    lg_again(w, s, engine, db, owner, clock, "read now")
+    debug_assert(bpr_launched(told).length() == 0 && owner.failover.cap_queue.is_queued("s1"), "in line for fewer calls, not let past them")
+    lg_hour(w, s, engine, db, owner, clock)
+    lg_given(w, db, owner, told, "an hour later")
+  })
+}

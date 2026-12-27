@@ -99,28 +99,6 @@ test "owed_ends: a failed turn keeps its error, and its chat is told of it once"
   r.close()
 }
 
-test "owed_ends: what a turn declared that was not read as it ended is told and kept as its end is written, whoever writes it" (w : World) {
-  station_sys::set_world(w)
-  for by in ["itself", "the next turn", "the next process", "the next process's turn"] {
-    let first = owe_rig("owed-unread")
-    jno_must_run(first.db, "ALTER TABLE turns RENAME TO turns_away", [])
-    let _ = actor_handle_ended_with(None, None, first.engine, first.db, first.owner, "s", "t", None, first.data, 61000L, 10000L)
-    jno_must_run(first.db, "ALTER TABLE turns_away RENAME TO turns", [])
-    debug_assert(first.turn("t") == "/all_done/open" && first.told.length() == 0 && first.engine.owed.telling.length() == 0, by + ": nothing read: " + first.turn("t"))
-    let r = if by.contains("process") {
-      let handed = first.engine.owed.hand_on()
-      first.engine.close()
-      let next = owe_station(first.data, first.db)
-      next.engine.owed.take_up(handed)
-      next
-    } else { first }
-    if by.ends_with("turn") { debug_assert(r.engine.start_turn_for(70000L, "t2", base_codec::json_str("s"), "input", base_codec::json_null()).is_ok(), by) }
-    settle_owed_ends(None, r.engine, r.db, r.owner, 99000L)
-    debug_assert(r.turn("t") == "completed/all_done/61000" && r.told == ["t:all_done"], by + ": " + r.turn("t") + ", told " + r.told.join(","))
-    r.close()
-  }
-}
-
 test "owed_ends: a turn that begins meanwhile waits for nothing and ends the one before it as it ended" (w : World) {
   station_sys::set_world(w)
   let r = owe_rig("owed-next")
@@ -193,7 +171,7 @@ fn owe_many(r : OweRig, n : Int, declared : String) -> Unit {
     jno_must_run(r.db, "UPDATE turns SET declared=?1,wait_seconds=60 WHERE id=?2", [base_codec::json_str(declared), base_codec::json_str(turn)])
     handed.push(OwedEnd::{
       key, turn, status: "completed", detail: base_codec::json_null(), declared: base_codec::json_str(declared), wait_seconds: base_codec::json_int(60),
-      unread: false, at: 61000L, error: None, notice: None, quiet: false, opener: None, due_mono_ms: 0L, tries: 0,
+      at: 61000L, error: None, notice: None, quiet: false, opener: None, due_mono_ms: 0L, tries: 0,
     }.to_json())
   }
   r.engine.owed.take_up(handed)

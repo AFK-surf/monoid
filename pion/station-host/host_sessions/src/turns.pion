@@ -294,8 +294,6 @@ fn SessionEngine::start_turn_for(self : SessionEngine, now_ms : Int64, id : Stri
   self.app.gen().counters.now = now_ms.to_double()
   let args = [base_codec::json_str(id), key, base_codec::json_str(kind), by]
   let owed = match key { Str(k) => self.owed.by.get(k); _ => None }
-  // (what that one declared not read now either: no turn begins over it)
-  match (owed, self.app.gen().resources.db) { (Some(o), Some(db)) => if let Err(e) = o.read_state(db) { return Err(e.message) }; _ => () }
   if quiet || owed.is_some() { args.push(base_codec::json_bool(quiet)) }
   match owed { Some(o) => args.push(self.owed.said(o)); None => () }
   self.store("startTurnFor", args, written=fn() -> Unit {

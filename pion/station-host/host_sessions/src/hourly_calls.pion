@@ -385,24 +385,28 @@ fn rate_cap_pause_and_notice(
   if thread_id <= 0L { return }
   // (its place there let go of, or lost with the process before, but not its pause: back to that one, told once)
   let told = if kind == "stopped" { None } else { match rate_cap_told(db, key, prof_id, detail) { Ok(before) => before; Err(_) => return } }
-  // (that its turn was stopped is told whatever else is read)
-  let newest = match cap_latest_person_msg(db, key) { Ok(ts) => ts; Err(_) => if kind == "stopped" { "" } else { return } }
   let turn_id = "rcap:" + key + ":" + now_ms.to_string()
-  let info = CapPausedInfo::{
-    queued_auto: None,
-    profile_id: prof_id,
-    profile_name: prof_name,
-    active: active,
-    cap: cap,
-    protection: false,
-    newest,
-    turn: turn_id,
-    offered: false,
-    choice: None,
-    switch_wanted: None,
+  match cap_latest_person_msg(db, key) {
+    Ok(newest) => {
+      let info = CapPausedInfo::{
+        queued_auto: None,
+        profile_id: prof_id,
+        profile_name: prof_name,
+        active: active,
+        cap: cap,
+        protection: false,
+        newest,
+        turn: turn_id,
+        offered: false,
+        choice: None,
+        switch_wanted: None,
+      }
+      if !queue.enqueue(key, told.unwrap_or(info)) { return }
+      queue.set_rate_cap_kind(key, queue_kind)
+    }
+    // (that its turn was stopped is told all the same; what waits asks for its place itself, with the next look)
+    Err(_) => if kind == "stopped" { look_failed(owner) } else { return }
   }
-  if !queue.enqueue(key, told.unwrap_or(info)) { return }
-  queue.set_rate_cap_kind(key, queue_kind)
   if told.is_some() { return }
   let (text, code) = rate_cap_notice_payload(cap_words_from_cfg(cfg), kind, prof_name, active, cap, why)
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -460,29 +464,13 @@ fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now
     if hsnap.error != "" { io_eprintln(w, "RATE_CAP_PROTECTION_UNAVAILABLE: " + hsnap.error) }
     return
   }
-  let _ = now_ms
-  let held_to = owner.failover.hourly_calls_held
-  owner.failover.hourly_calls_held = hsnap.by_account
-  if !failed_in(owner, db, fn() -> Unit { hold_to_hourly_calls(w, db, owner, hsnap, held_to) }) { return }
-  // (whose limit or account was not read: held to this count again with the next look, look_again.pion)
-  owner.failover.hourly_calls_held = held_to
-  owe(owner, "hourly", fn(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
-    owner.failover.hourly_calls_seen_rev = -1L
-    enforce_hourly_cap_running(w, db, owner, owner.wall_ms(w))
-  })
-}
-
-// The turns under way held to the calls each account has made (`held_to`: as they were held last), and what waits for fewer
-// told of them.
-fn hold_to_hourly_calls(w : World, db : sql_db::Db, owner : TurnOwner, hsnap : HourlyCallsSnapshot, held_to : Map[String, Int]) -> Unit {
-  let cfg = match disk_json(w, owner.data + "/config.json") { Ok(j) => j; Err(_) => { look_failed(owner); return } }
-  let home = home_workspace_from_disk(owner.data)
-  let place = fn(row : Map[String, base_codec::Json]) -> Option[String] {
-    match (optional(text_column(row, "ws")), home) { (Some(ws), _) => Some(ws); (None, Ok(h)) => Some(h.unwrap_or("")); _ => { look_failed(owner); None } }
-  }
+  let cfg = match disk_json(w, owner.data + "/config.json") { Ok(j) => j; Err(_) => return }
+  let home = home_workspace(w, owner.data)
   let raw = match prop(cfg, "profiles") { Arr(xs) => xs; _ => [] }
   let positions = Some(first_profile_positions(raw))
   let snap = ProfileStatusSnapshot::load(db)
+  let held_to = owner.failover.hourly_calls_held
+  owner.failover.hourly_calls_held = hsnap.by_account
   if owner.active.length() > 0 {
     let keys = owner.active.keys()
     for key in keys {
@@ -494,7 +482,7 @@ fn hold_to_hourly_calls(w : World, db : sql_db::Db, owner : TurnOwner, hsnap : H
         _ => continue
       }
       if text_column(srow, "profile") != run.profile { continue }
-      let ws = match place(srow) { Some(at) => at; None => continue }
+      let ws = optional(text_column(srow, "ws")).unwrap_or(home.unwrap_or(""))
       let rt = text_column(srow, "runtime")
       let limit = match sched_hourly_cap(db, ws) { Ok(Some(l)) => l; _ => continue }
       let acc_key = match parse_profile_config(cfg, owner.data, run.profile, rt, positions~) {
@@ -528,7 +516,7 @@ fn hold_to_hourly_calls(w : World, db : sql_db::Db, owner : TurnOwner, hsnap : H
       Ok(Some(r)) => r
       _ => continue
     }
-    let ws = match place(srow) { Some(at) => at; None => continue }
+    let ws = optional(text_column(srow, "ws")).unwrap_or(home.unwrap_or(""))
     let rt = text_column(srow, "runtime")
     let prof_id = text_column(srow, "profile")
     match sched_hourly_cap(db, ws) {
@@ -549,6 +537,7 @@ fn hold_to_hourly_calls(w : World, db : sql_db::Db, owner : TurnOwner, hsnap : H
       Err(_) => ()
     }
   }
+  let _ = now_ms
 }
 
 // timer: a deadline, set only while a chat waits for fewer calls in the hour: how long until they are counted anew and it is

@@ -241,6 +241,8 @@ fn borrow_wait_taken(owner : TurnOwner, key : String) -> Unit {
 // Starting a retry consumes the timer but preserves its budget until the outcome is known.
 fn disarm_waiting(owner : TurnOwner, key : String) -> Unit {
   owner.unclaim(key)
+  // (nor is one the process before told of taken up any more, look_again.pion)
+  if let Some(left) = owner.failover.look_again.waits { let _ = left.remove(key) }
   let _ = owner.retries.take_asked_now(key)
   let _ = owner.waiting.remove(key)
   let _ = owner.failover.allowance_reset_turns.remove(key)

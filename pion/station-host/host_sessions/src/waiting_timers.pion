@@ -265,45 +265,24 @@ fn mid_turn_wait_left(owner : TurnOwner, key : String, turn : String, now_mono_m
 // its persisted turn row so acknowledged waiting turns never lose wake-up or get cleared early.
 fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[String, (String, Int64, Int64, Int64)], now_mono_ms : Int64) -> Unit {
   let clk = match owner.hooks { Some(h) => h.clock; None => None }
-  // (a store from before keeps no count of what a turn declared)
-  let seq = match db.has_column("turns", "state_seq") { Ok(true) => "COALESCE(state_seq,0)"; _ => "0" }
-  let declared = fn(key : String, turn : String) -> Option[Map[String, base_codec::Json]] {
-    match db.first("SELECT wait_seconds, wait_watch, " + seq + " AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared='waiting'", [base_codec::json_str(turn), base_codec::json_str(key)]) { Ok(row) => row; Err(_) => None }
-  }
-  for key in handed_mid.keys() {
-    let (snap_turn, left_ms, secs, snap_decl_seq) = handed_mid[key]
-    if secs <= 0L || snap_turn == "" { continue }
-    match owner.active.get(key) {
-      Some(run) if run.turn == snap_turn => {
-        let row = match declared(key, run.turn) { Some(r) => r; None => continue }
-        let dseq = int_column(row, "state_seq")
-        if snap_decl_seq > 0L {
-          if dseq != snap_decl_seq { continue }
-        } else {
-          // Legacy snapshot without `midWaitingDeclSeq`: only trust its remaining time when this
-          // turn has at most one declaration (`dseq <= 1`, covering legacy v13 schemas with dseq=0
-          // and first-time waits with dseq=1) and persisted seconds match. When `dseq > 1`, a
-          // legacy snapshot cannot distinguish a same-seconds post-snapshot re-declaration, so
-          // re-arm from the persisted wait rather than risking early clearance.
-          let db_secs = wait_seconds_of(row)
-          if dseq > 1L || (db_secs > 0L && db_secs != secs) { continue }
-        }
-        let is_watch = is_wait_watch(sql_db::row_val(row, "wait_watch"))
-        let eff_left = if left_ms > 0L { left_ms } else { 0L }
-        owner.retries.mid_waits.set(key, MidTurnWait::{ turn: run.turn, due_mono_ms: now_mono_ms + eff_left, seconds: secs, watch: is_watch, clock: clk, decl_seq: dseq, busy_retry_real_ms: 0L, busy_backoff_ms: 0L })
-      }
-      _ => ()
-    }
-  }
   for key in owner.active.keys() {
-    let run = owner.active[key]
-    // (armed just now, or as it was declared)
-    if mid_turn_wait_left(owner, key, run.turn, now_mono_ms) is Some(_) { continue }
-    let row = match declared(key, run.turn) { Some(r) => r; None => continue }
-    let is_watch = is_wait_watch(sql_db::row_val(row, "wait_watch"))
-    let eff_secs = wait_seconds_of(row)
-    if eff_secs <= 0L { continue }
-    owner.retries.mid_waits.set(key, MidTurnWait::{ turn: run.turn, due_mono_ms: now_mono_ms + eff_secs * 1000L, seconds: eff_secs, watch: is_watch, clock: clk, decl_seq: int_column(row, "state_seq"), busy_retry_real_ms: 0L, busy_backoff_ms: 0L })
+    let turn = owner.active[key].turn
+    // (armed since, as it was declared anew)
+    if mid_turn_wait_left(owner, key, turn, now_mono_ms) is Some(_) { continue }
+    let row = match db.first("SELECT * FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared='waiting'", [base_codec::json_str(turn), base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
+    // (a store from before keeps no count of what a turn declared)
+    let seq = int_column(row, "state_seq")
+    let (declared, declared_secs) = (if seq > 0L { seq } else { 0L }, wait_seconds_of(row))
+    // Legacy snapshot without `midWaitingDeclSeq`: only trust its remaining time when this turn has at most one
+    // declaration (`declared <= 1`, covering legacy v13 schemas with 0 and first-time waits with 1) and persisted seconds
+    // match. With more, a legacy snapshot cannot distinguish a same-seconds post-snapshot re-declaration, so re-arm from
+    // the persisted wait rather than risking early clearance.
+    let (left_ms, secs) = match handed_mid.get(key) {
+      Some((of, left, secs, told)) if of == turn && secs > 0L && (if told > 0L { declared == told } else { declared <= 1L && (declared_secs <= 0L || declared_secs == secs) }) => (if left > 0L { left } else { 0L }, secs)
+      _ => (declared_secs * 1000L, declared_secs)
+    }
+    if secs <= 0L { continue }
+    owner.retries.mid_waits.set(key, MidTurnWait::{ turn, due_mono_ms: now_mono_ms + left_ms, seconds: secs, watch: is_wait_watch(sql_db::row_val(row, "wait_watch")), clock: clk, decl_seq: declared, busy_retry_real_ms: 0L, busy_backoff_ms: 0L })
   }
 }
 
@@ -436,9 +415,11 @@ fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Bool = false) -> Resul
 
 fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false) -> Bool {
   let kept = kept_wait_stands(owner, key)
+  // (one the store does not say yet)
+  let owed = owner.failover.owed.wait_stopped(key)
   wait_let_go(owner, key)
   let put_off = stop_put_off_resume(owner, key)
-  wait_stopped(db, owner, key, held~) is Ok(true) || kept || put_off
+  wait_stopped(db, owner, key, held~) is Ok(true) || kept || put_off || owed
 }
 
 fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Array[String], home_ws : String, rig_only : Bool) -> Unit {
@@ -739,7 +720,10 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let mut freed = cmft_turns_tick(w, db, owner, now_mono_ms)
   if tiers_expired(w, owner, now_mono_ms) { freed = true }
   if hourly_look_due(db, owner, now_mono_ms) { freed = true }
-  if owner.failover.look_again.take_due(now_mono_ms) { owed_again(w, db, owner, now_mono_ms); freed = true }
+  if owner.failover.look_again.take_due(now_mono_ms) {
+    if owner.failover.look_again.waits is Some(_) { waits_taken_up(w, db, owner, now_mono_ms) }
+    freed = true
+  }
   if owner.failover.cap_redeliver_pending {
     owner.failover.cap_redeliver_pending = false
     freed = true

@@ -26,7 +26,8 @@ fn close_orphan_turns(db : sql_db::Db, owner : TurnOwner, key : String) -> Resul
 }
 
 fn close_orphans_in(t : sql_db::Db, owner : TurnOwner, key : String) -> Result[Int, sql_db::SqlError] {
-  if has_suspended_turn(owner, key) { return Ok(0) }
+  // (nor one that is over, its end yet to be written: owed_ends.pion)
+  if has_suspended_turn(owner, key) || owner.failover.owed.by.contains(key) { return Ok(0) }
   let k = base_codec::json_str(key)
   if let Some(run) = owner.active.get(key) {
     return t.run_outflow_session(
@@ -61,8 +62,13 @@ fn close_all_orphan_turns(db : sql_db::Db, owner : TurnOwner) -> Unit {
       for i in from..<to { let _ = close_orphans_in(t, owner, keys[i])? }
       Ok(())
     })
-    // (one the store refuses holds back none of the others)
-    if done.is_err() { for i in from..<to { let _ = close_orphan_turns(db, owner, keys[i]) } }
+    match done {
+      Ok(_) => ()
+      // (locked by another writer: so it is for each of them)
+      Err(err) if sql_db::is_busy(err) => return
+      // (one the store refuses holds back none of the others)
+      Err(_) => { for i in from..<to { let _ = close_orphan_turns(db, owner, keys[i]) } }
+    }
     from = to
   }
 }

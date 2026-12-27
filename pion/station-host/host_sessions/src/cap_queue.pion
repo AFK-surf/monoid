@@ -809,8 +809,7 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
       let (left, seconds) = handed.get(key).unwrap_or((0L, wait_seconds_of(prev)))
       let secs = if seconds > 0L { seconds } else { 1L }
       info.queued_auto = Some(WaitingWake(prev, secs))
-      // (one in line that waits for its own account too keeps its place as its context is compacted, not its timer)
-      if !owner.waiting.contains(key) { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: mono + (if left > 0L { left } else { 0L }), seconds: secs }) }
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: mono + (if left > 0L { left } else { 0L }), seconds: secs })
     }
     if owner.failover.cap_queue.enqueue(key, info) { owner.failover.cap_queue.set_rate_cap_kind(key, rate_cap_kind_of(text_column(row, "detail"))); remember_cap_group(owner, row, key) }
   }

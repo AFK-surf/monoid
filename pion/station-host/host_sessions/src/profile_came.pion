@@ -22,29 +22,19 @@ fn runtime_accounts(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, c
   out
 }
 
-// config.json's accounts changed: the chats whose failed start is made again now. Where one was not read, all are asked of again
-// with the next look (look_again.pion).
+// config.json's accounts changed: the chats whose failed start is made again now.
 fn profiles_came(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner) -> Array[String] {
+  let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => return [] }
   let seen = owner.failover.turn_ends.profiles
-  let before = seen.cfg
-  let woken : Array[String] = []
-  if failed_in(owner, db, fn() -> Unit { wake_for_accounts(w_opt, db, owner, seen, woken) }) {
-    seen.cfg = before
-    owe(owner, "accounts", fn(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit { let _ = profiles_came(Some(w), db, owner) })
-  }
-  woken
-}
-
-fn wake_for_accounts(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, seen : ProfilesSeen, woken : Array[String]) -> Unit {
-  let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => { look_failed(owner); return } }
-  let before = match seen.cfg { Some(c) => c; None => { seen.cfg = Some(cfg); return } }
+  let before = match seen.cfg { Some(c) => c; None => { seen.cfg = Some(cfg); return [] } }
   seen.cfg = Some(cfg)
-  if base_codec::json_stringify(prop(before, "profiles")) == base_codec::json_stringify(prop(cfg, "profiles")) { return }
+  if base_codec::json_stringify(prop(before, "profiles")) == base_codec::json_stringify(prop(cfg, "profiles")) { return [] }
   let home = failover_home_ws(w_opt, owner.data)
   let starts : Map[String, String] = Map::new()
   for key in owner.failed_input.keys() { starts.set(key, "") }
   for key in owner.active.keys() { let run = owner.active[key]; if run.opening && run.pending.is_some() { starts.set(key, run.turn) } }
   let came : Map[String, Bool] = Map::new()
+  let woken : Array[String] = []
   for key in starts.keys() {
     if model_held(db, owner, key) || moving_here(owner, key) { continue }
     let row = match db.first("SELECT runtime,ws FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
@@ -60,6 +50,7 @@ fn wake_for_accounts(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
     seen.wake.set(key, starts[key])
     if starts[key] == "" && has_pending_delivery(db, key, notices=Some(owner.notices)) { woken.push(key) }
   }
+  woken
 }
 
 // Whether the failed start of `key` is made again for an account that came: true once.

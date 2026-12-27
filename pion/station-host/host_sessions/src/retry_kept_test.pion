@@ -497,16 +497,21 @@ test "retry kept: a try that comes due while the store cannot be read is made on
 // s1's chat was given a title since its last turn, by a station from before.
 fn rk_named(db : sql_db::Db) -> Unit { jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) VALUES('named','s1','title',30,40,'completed')", []) }
 
-// s1 stopped, what it waits for with it: by a person, by the stop of its thread, as a Monoid Hub gives it ("thread"), by
-// 取消 ("cancelled"), or put away.
+// A stop said in s1's thread, as a Monoid Hub gives it.
+fn rk_thread_stop(w : World, db : sql_db::Db, owner : TurnOwner, at : String) -> Unit {
+  let inbox = station_store::HubInboxScope::{ hub_id: "hub", station_id: "station-b", workspace_id: BPR_WS, seq: 1L, msg_id: "stop" }
+  debug_assert(stop_remote_connect_sessions(db, owner, waiting_jobs(owner.data), "ember", "CHAT", "s1.1", BPR_WS, owner.wall_ms(w), fn(_ : String) -> Result[Unit, (Int, String)] { Ok(()) }, hub_inbox_key=Some(inbox)).is_ok(), at + ": stopped")
+}
+
+// s1 stopped, what it waits for with it: by a person, by the stop of its thread ("thread"), by 取消 ("cancelled"), or put
+// away.
 fn rk_stop(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, by : String, at : String) -> Unit {
   let jobs = waiting_jobs(owner.data)
   match by {
     "person" => debug_assert(stop_session_at(db, owner, "s1", jobs, owner.wall_ms(w), fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), at + ": stopped")
     "thread" => {
       rk_named(db)
-      let inbox = station_store::HubInboxScope::{ hub_id: "hub", station_id: "station-b", workspace_id: BPR_WS, seq: 1L, msg_id: "stop" }
-      debug_assert(stop_remote_connect_sessions(db, owner, jobs, "ember", "CHAT", "s1.1", BPR_WS, owner.wall_ms(w), fn(_ : String) -> Result[Unit, (Int, String)] { Ok(()) }, hub_inbox_key=Some(inbox)).is_ok(), at + ": stopped")
+      rk_thread_stop(w, db, owner, at)
     }
     "cancelled" => {
       let notice = rn_notice(db)

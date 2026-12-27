@@ -160,8 +160,9 @@ test "left: a press on its own notice, or more said, before a notice's turn ran 
 
 test "left: a notice's turn that failed is tried again by itself, and what was left waits still" (w : World) {
   // (its try "due", its context "compacted" before that, once a try the store did not take was made too ("untaken"); else
-  // "pressed" as it is to come, or "cancelled" first. "network, read": it had read the notice, so it is gone on with)
-  for how in ["network", "network, read", "limit"] { for then in ["due", "compacted", "untaken, compacted", "pressed", "cancelled"] {
+  // "pressed" as it is to come, or "cancelled" first, an "agent" of its chat heard just before and no inbox looked at between.
+  // "network, read": it had read the notice, so it is gone on with)
+  for how in ["network", "network, read", "limit"] { for then in ["due", "compacted", "untaken, compacted", "pressed", "cancelled", "agent, cancelled"] {
     bpr_run(w, "left-failed-" + how + "-" + then, ["s1"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
@@ -172,18 +173,27 @@ test "left: a notice's turn that failed is tried again by itself, and what was l
       let _ = ln_alone(w, s, engine, db, owner, told, at)
       ln_over(w, s, engine, db, owner, clock, read, if read { "network" } else { how })
       debug_assert(rn_own_try(owner) && ln_look(w, s, engine, db, owner, told, at) == "", at + ": to be tried again by itself")
-      if then == "pressed" || then == "cancelled" {
-        if then == "cancelled" {
+      if then == "pressed" || then.ends_with("cancelled") {
+        let agent = then.starts_with("agent")
+        if then != "pressed" {
+          if agent {
+            clock.advance(1000L)
+            rk_said_since(db, clock)
+            jno_must_run(db, "UPDATE entries SET author_kind='agent',author='s2' WHERE text='add this too'", [])
+            clock.advance(1000L)
+          }
           lg_cancel(w, db, owner, at)
           debug_assert(!rn_own_try(owner) && ln_look(w, s, engine, db, owner, told, at) == "", at + ": its own try cancelled")
         }
-        // (what the notice said, where it had not read it: a press on the notice of a turn cancelled gives what that turn
-        // was to, not what an earlier one was)
+        // (what the notice said, where it had not read it, and what that agent said: a press on the notice of a turn cancelled
+        // gives what that turn was to, not what an earlier one was)
         if then == "cancelled" && read {
           // (nothing of that turn waits, so it has nothing to give)
           debug_assert(rn_press(w, s, engine, db, owner, rn_notice(db)) != "", at + ": stopped for good")
         } else {
-          let _ = ln_asked(w, s, engine, db, owner, clock, told, "pressed", at, if read { [] } else { ["the late job ended"] })
+          let gives : Array[String] = if read { [] } else { ["the late job ended"] }
+          if agent { gives.push("add this too") }
+          let _ = ln_asked(w, s, engine, db, owner, clock, told, "pressed", at, gives)
           ln_waits(w, s, engine, db, owner, told, at + ", its turn over")
         }
         let _ = ln_asked(w, s, engine, db, owner, clock, told, "said", at, ["the first ask", "add this too"])
@@ -621,5 +631,22 @@ test "left: what is said while the store does not give back what was left waits 
     let sent = ln_look(w, s, engine, db, owner, told, "back")
     debug_assert(sent.contains("the first ask") && sent.contains("add this too") && ln_aside(db) == 0L, "back: " + sent)
     owner.active["s1"].input.release(w)
+  })
+}
+
+test "left: a turn cut off goes on without what was said since while the store does not give back what was left before that" (w : World) {
+  bpr_run(w, "left-resumed", ["s1"], fn(s, engine, db, base, _told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    ln_left(w, s, engine, db, owner, "cut off")
+    clock.advance(1000L)
+    rk_said_since(db, clock)
+    jno_must_run(db, "CREATE TRIGGER ln_full BEFORE UPDATE ON deliveries WHEN OLD.delivered_at<0 BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+    let (alone, none) = auto_resume_prompt_for(db, owner, "s1")
+    debug_assert(none is None && !alone.contains("add this too") && !alone.contains("the first ask"), "not given back: neither goes: " + alone)
+    jno_must_run(db, "DROP TRIGGER ln_full", [])
+    debug_assert(waiting_delay_ms(owner, clock.now_mono()) == LOOK_AGAIN_FIRST_MS, "looked at again")
+    let (both, given) = auto_resume_prompt_for(db, owner, "s1")
+    debug_assert(given is Some(_) && both.contains("the first ask") && both.contains("add this too"), "given back: both go: " + both)
   })
 }

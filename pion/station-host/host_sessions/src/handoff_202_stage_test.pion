@@ -105,6 +105,13 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
   debug_assert(owner.failover.handoff_stages.get("chat:m202").is_none(), "ActivateDone ok=true clears actor stage")
   debug_assert(read_handoff_stage_for(dir, "chat:m202").is_none(), "ActivateDone ok=true clears read-lane stage")
   h202_assert_no_reply(plane, 501L)
+  // (here again as another such says so: it goes on here)
+  jno_must_run(db, "DELETE FROM handed_over WHERE session='chat:m202'", [])
+  jno_must_run(db, "UPDATE sessions SET ws='ws-1' WHERE key='chat:m202'", [])
+  owner.failover.handoff_in_flight.set("chat:m202", 12L)
+  srt_waits(owner, "chat:m202")
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 12L)
+  debug_assert(srt_waits_left(owner, "chat:m202") == 4, "here again: what its chat waits by stays")
 
   act_pool.stop()
   unregister_read_status_procs(dir, gen)

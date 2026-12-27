@@ -424,11 +424,11 @@ fn InputBatch::newest(self : InputBatch) -> String {
 }
 
 // `newest` up to its notices: what was said alone.
-fn InputBatch::newest_said(self : InputBatch) -> String { newest_said_of(self.deliveries) }
-
-fn newest_said_of(deliveries : Array[InputMark]) -> String {
+fn InputBatch::newest_said(self : InputBatch) -> String {
   let items : Array[base_codec::Json] = []
-  for item in deliveries { items.push(input_mark_json(item)) }
+  for item in self.deliveries {
+    items.push(input_mark_json(item))
+  }
   "[" + base_codec::json_stringify(base_codec::json_arr(items)) + ","
 }
 
@@ -600,10 +600,13 @@ fn pending_batches_read(
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
   let found = inbox_batches(db, notices, on_said, active, bots, data, people, held)?
   let mut back = false
+  let mut locked = false
   for b in found.0 {
     if b.person.is_none() { continue }
     let key = text_column(b.session, "key")
-    match station_store::put_back(db, key) { Ok(any) => if any { back = true }; Err(_) => apart.set(key, true) }
+    // (locked by another writer: so it is for each of them)
+    if locked { apart.set(key, true); continue }
+    match station_store::put_back(db, key) { Ok(any) => if any { back = true }; Err(err) => { apart.set(key, true); locked = sql_db::is_busy(err) } }
   }
   if back { inbox_batches(db, notices, None, active, bots, data, people, held) } else { Ok(found) }
 }
@@ -794,8 +797,8 @@ fn inbox_batches(
   )
 }
 
-fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new(), data~ : String = "", people~ : Option[host_connects::PeopleNames] = None, held~ : Map[String, HeldRunner] = Map::new()) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let (batches, _) = pending_batches_read(db, notices, bots=bots, data=data, people=people, held~)?
+fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new(), data~ : String = "", people~ : Option[host_connects::PeopleNames] = None, held~ : Map[String, HeldRunner] = Map::new(), apart~ : Map[String, Bool] = Map::new()) -> Result[Array[InputBatch],sql_db::SqlError] {
+  let (batches, _) = pending_batches_read(db, notices, bots=bots, data=data, people=people, held~, apart~)?
   Ok(batches)
 }
 
@@ -972,8 +975,9 @@ fn deliver_pending_with(
   on_steered~ : Option[(String, Int64, String) -> Unit] = None,
   // (what waited as the station began to serve, given a step at a time: catch_up.pion)
   step~ : Option[CatchUpStep] = None,
-  // (the chat a person pressed 重试 in, retry_now.pion)
+  // (the chat a person pressed 重试 in, or whether those of `only_keys` are given for the station's own try: retry_now.pion)
   pressed~ : String = "",
+  due~ : Bool = false,
 ) -> Result[Unit, String] {
   let catch_up = owner.failover.catch_up
   let queue = owner.failover.cap_queue
@@ -1041,8 +1045,8 @@ fn deliver_pending_with(
       }
       _ => ()
     }
-    // (what 取消 left waits for a person: retry_now.pion)
-    if key != pressed && hold_left(db, owner, key, newest) is Err(_) { continue }
+    // (what 取消 left waits for a person, and what is held for a wait not read yet for that: retry_now.pion)
+    if key != pressed && !(hold_left(db, owner, key, newest, due~) is Ok(false)) { continue }
     if !hydrate_restored_retry_wait(db, owner, key, newest) { continue }
     if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(s, row) => { held("files"); continue }; _ => () }
@@ -1275,7 +1279,7 @@ fn pending_failover_started(e : SessionEngine, keyarg : base_codec::Json) -> Res
   Ok(true)
 }
 
-fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None, pressed~ : String = "") -> Result[Unit,String] {
+fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None, pressed~ : String = "", due~ : Bool = false) -> Result[Unit,String] {
   // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
   let looked : Map[String, ClaudeLogin] = Map::new()
   // Lazily load config.json and home workspace once per pass, only when an idle session runs preturn_prepare_turn.
@@ -1411,6 +1415,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }),
     step~,
     pressed~,
+    due~,
   ) }) }
   look_on(s, owner, db, only_keys.is_none() && !owner.failover.catch_up.on, fn(s : Scope) -> Result[Unit, String] {
     if only_keys.is_some() { return give(s, None) }
