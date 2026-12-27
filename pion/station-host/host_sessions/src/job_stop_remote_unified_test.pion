@@ -11,6 +11,7 @@ import "base_codec"
 import "effect"
 import "host_http"
 import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
@@ -46,12 +47,12 @@ fn jsu_open_rig(
   tag : String,
 ) -> (String, SessionEngine, sql_db::Db, station_jobs::JobManager, Remoting, host_mesh::PlaneInbox, Array[String]) {
   host_shim::set_world(w)
-  if !host_shim::shell_active() { let _ = host_shim::start(station_sys::tmpdir(), false) }
-  while host_shim::wait(0L).is_some() {}
   let root = ds_tmp("jsu-" + tag)
   let data = root + "/b"
   let _ = station_sys::mkdir_p(data + "/mesh")
   let _ = station_sys::mkdir_p(data + "/jobs/logs")
+  jsu_must(host_native::acquire_shell(data + "/shell"), "acquire_shell")
+  while host_shim::wait(0L).is_some() {}
   let init_db = match sql_db::Db::create(data + "/stillfail.db") {
     Ok(d) => d
     Err(e) => panic("create db: " + e.message)
@@ -134,18 +135,21 @@ fn jsu_open_rig(
   (root, engine, db, jobs, remoting, plane, remote_changed)
 }
 
+fn jsu_close_rig(root : String, engine : SessionEngine, remoting : Remoting, plane : host_mesh::PlaneInbox) -> Unit {
+  remoting.close()
+  plane.stop(100L)
+  engine.close()
+  while host_shim::wait(0L).is_some() {}
+  host_native::release_shell()
+  ds_rm_rf(root)
+}
+
 fn jsu_pump(engine : SessionEngine, remoting : Remoting, done : () -> Bool, timeout_ms : Int64) -> Bool {
   let deadline = host_shim::now_ms() + timeout_ms
   if done() { return true }
   while host_shim::now_ms() < deadline {
     engine.tr.drain()
-    tick_left_behind_jobs(
-      remoting.db,
-      remoting.left_behind,
-      remote_now(),
-      fn(g : Int) -> Bool { alive(g, true) },
-      fn(g : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(g, sig, true) },
-    )
+    remoting.tick_left_behind(remote_now())
     engine.tr.drain()
     if done() { return true }
     let left = deadline - host_shim::now_ms()
@@ -325,11 +329,7 @@ test "job_stop_unified 2: endLeftBehind kills restart-adopted live job without p
   jsu_must(host_upkeep::process_over(child.pid, group=true), "process group must be dead before end_left_behind replies")
 
   let _ = child.close()
-  remoting.close()
-  plane.stop(100L)
-  engine.close()
-  while host_shim::wait(0L).is_some() {}
-  ds_rm_rf(root)
+  jsu_close_rig(root, engine, remoting, plane)
 }
 
 test "job_stop_unified 3: live in-process remote job stops via #jobs, receives SIGTERM, waits for exit before 200, and leaves Remoting.procs clean" (w : World) {
@@ -378,11 +378,7 @@ test "job_stop_unified 3: live in-process remote job stops via #jobs, receives S
   jsu_must(jsu_pump(engine, remoting, fn() { remoting.procs.length() == 0 }, 3000L), "Remoting.procs emptied after exit")
 
   let _ = station_sys::proc_kill(pgid, station_sys::SIG_KILL, true)
-  remoting.close()
-  plane.stop(100L)
-  engine.close()
-  while host_shim::wait(0L).is_some() {}
-  ds_rm_rf(root)
+  jsu_close_rig(root, engine, remoting, plane)
 }
 
 test "job_stop_unified 4: restart-adopted live remote job waits for SIGTERM exit before 200 and notifies peer" (w : World) {
@@ -423,11 +419,7 @@ test "job_stop_unified 4: restart-adopted live remote job waits for SIGTERM exit
 
   let _ = station_sys::proc_kill(child.pid, station_sys::SIG_KILL, true)
   let _ = child.close()
-  remoting.close()
-  plane.stop(100L)
-  engine.close()
-  while host_shim::wait(0L).is_some() {}
-  ds_rm_rf(root)
+  jsu_close_rig(root, engine, remoting, plane)
 }
 
 test "job_stop_unified 5: queued remote jobs behind startup-fence head stop immediately, clear queued=0, and never spawn after fence resolves" (w : World) {
@@ -467,11 +459,7 @@ test "job_stop_unified 5: queued remote jobs behind startup-fence head stop imme
   let _ = jsu_pump(engine, remoting, fn() { false }, 150L)
   jsu_must(!(station_jobs::sys_fs().exists)(mark1) && !(station_jobs::sys_fs().exists)(mark2), "stopped queued jobs must never spawn after fence resolves")
 
-  remoting.close()
-  plane.stop(100L)
-  engine.close()
-  while host_shim::wait(0L).is_some() {}
-  ds_rm_rf(root)
+  jsu_close_rig(root, engine, remoting, plane)
 }
 
 test "job_stop_unified 6: stopping an already-exited remote job does not overwrite exited to stopped" (w : World) {
@@ -488,11 +476,7 @@ test "job_stop_unified 6: stopping an already-exited remote job does not overwri
   jsu_must(st == "exited", "already-exited job must stay exited in DB, got: " + st)
   jsu_must(remote_changed.length() == 0, "already-exited job must not emit spurious peer stop")
 
-  remoting.close()
-  plane.stop(100L)
-  engine.close()
-  while host_shim::wait(0L).is_some() {}
-  ds_rm_rf(root)
+  jsu_close_rig(root, engine, remoting, plane)
 }
 
 test "job_stop_unified 7: stop_all_live_jobs verifies still_ours (1s skew ok, recycled PID untouched), keeps stopped after late ProcExit, and empties Remoting.procs" (w : World) {
@@ -558,11 +542,7 @@ test "job_stop_unified 7: stop_all_live_jobs verifies still_ours (1s skew ok, re
   let _ = station_sys::proc_kill(child_c.pid, station_sys::SIG_KILL, true)
   let _ = child_b.close()
   let _ = child_c.close()
-  remoting.close()
-  plane.stop(100L)
-  engine.close()
-  while host_shim::wait(0L).is_some() {}
-  ds_rm_rf(root)
+  jsu_close_rig(root, engine, remoting, plane)
 }
 
 test "job_stop_unified 8: start_end_left_behind_job refuses non-job runtime even when job_still_ours returns true" (w : World) {

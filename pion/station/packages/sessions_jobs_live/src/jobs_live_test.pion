@@ -1863,6 +1863,8 @@ test "sessions_jobs_live: late non-stopped exit after job is already stopped doe
   jstate.running.set("remote_stopped_1", Run::{ pgid: 777, stopping: false })
 
   let mut saw_get_job = false
+  let mut saw_forget_process = false
+  let mut saw_signal = false
   let mut saw_job_ended = false
   let mut saw_tail = false
   let mut saw_notify = false
@@ -1873,7 +1875,15 @@ test "sessions_jobs_live: late non-stopped exit after job is already stopped doe
     sessions_core::jnum(500.0),
   ])
   n.drive_rpcs(fn(_actor : String, f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
-    if f == "store.forgetProcess" || f == "node.signal" || f == "store.addJobNotice" {
+    if f == "store.forgetProcess" {
+      saw_forget_process = true
+      return Ok(base_codec::json_null())
+    }
+    if f == "node.signal" {
+      saw_signal = true
+      return Ok(base_codec::json_null())
+    }
+    if f == "store.addJobNotice" {
       return Ok(base_codec::json_null())
     }
     if f == "store.getJob" {
@@ -1899,6 +1909,8 @@ test "sessions_jobs_live: late non-stopped exit after job is already stopped doe
     Err("unexpected rpc: " + f + " args=" + args.length().to_string())
   })
   assert(saw_get_job)
+  assert(!saw_forget_process)
+  assert(!saw_signal)
   assert(n.returned.length() == 1 && sessions_core::text_of(n.returned[0], "error") == "")
   assert(!jstate.running.contains("remote_stopped_1"))
   assert(!saw_job_ended)

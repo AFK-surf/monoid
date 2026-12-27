@@ -269,13 +269,36 @@ fn is_remote_job(id : String, j : station_jobs::JobRecord) -> Bool {
   j.session.starts_with("remote:") || id.starts_with("remote_")
 }
 
-fn job_has_live_process(jobs : station_jobs::JobManager, remoting : Remoting, id : String, j : station_jobs::JobRecord) -> Bool {
+fn job_has_live_process(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  remoting : Remoting,
+  id : String,
+  j : station_jobs::JobRecord,
+) -> Result[Bool, String] {
   if remoting.has_live_proc(id) {
-    return true
+    return Ok(true)
   }
   match j.pgid {
-    Some(pg) if pg > 0 => jobs.still_ours(j, pg) && !host_upkeep::process_over(pg, group=true)
-    _ => false
+    Some(pg) if pg > 0 => {
+      if host_upkeep::process_over(pg, group=true) {
+        return Ok(false)
+      }
+      match verify_job_pgid_ownership(
+        db,
+        pg,
+        id,
+        group_outlives_leader_os(),
+        station_sys::proc_start_time_ms,
+        fn(g : Int) -> Bool { alive(g, true) },
+        fn(_jid : String, g : Int) -> Bool { jobs.still_ours(j, g) },
+      ) {
+        Ok(JobPgidOwnership::Owned) => Ok(true)
+        Ok(_) => Ok(false)
+        Err(e) => Err(e)
+      }
+    }
+    _ => Ok(false)
   }
 }
 
@@ -294,11 +317,16 @@ fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, i
   match jobs.stop(id,clock_now_ms(w),true) {
     Ok(j) => {
       if (j.state is Stopped || j.state is Stopping) && !job_stop_already_persisted(db, j) {
-        let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+        let final_code = match j.exit_code { Some(c) if c != -1 => Some(c); _ => jobs.read_exit_file(j.id) }
+        let exit_i64 = match final_code { Some(c) => Some(c.to_int64()); None => None }
         let was_running = job_store_state(db, j.id) == "running"
         match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(clock_now_ms(w)), j.ran_at, Some(j.restarts.to_int64()), Some(j.token), queued=Some(0L)) {
           Ok(true) => note_job_committed(jobs, j.id, prev_running=Some(was_running))
-          _ => ()
+          Ok(false) => match verify_zero_row_update(db, j.id, "stopped") {
+            Ok(_) => ()
+            Err(msg) => return reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))])))
+          }
+          Err(e) => return reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))])))
         }
       }
       reply(200,"{\"ok\":true}")
@@ -308,10 +336,11 @@ fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, i
 }
 
 // Asynchronous `Command::StopJob(id)` entrypoint: routes any remote job with a verified live process group
-// (in-process `Remoting.procs` or restart-adopted via `still_ours`) through `#jobs` stop so `SIGTERM` + grace
-// waits for actual exit before replying `200`, persisting `stopped`, and notifying peers. Remote jobs without a
-// live process (queued behind startup fence, head parked in `pending_job_spawns`, vanished, or already ended)
-// cancel any pending spawn, persist `stopped` + `queued=0` only if still up, and notify peers immediately.
+// (in-process `Remoting.procs` / `deferred_exits` / `left_behind`, or restart-adopted via `verify_job_pgid_ownership`)
+// through `#jobs` stop so `SIGTERM` + grace waits for actual exit and terminal SQLite persistence before replying
+// `200` and notifying peers. Remote jobs without a live process (queued behind startup fence, head parked in
+// `pending_job_spawns`, vanished, or already ended) persist `stopped` + `queued=0` to SQLite BEFORE mutating
+// memory, cancelling any pending spawn, or notifying peers; any SQLite failure returns 5xx cleanly so retries repair.
 fn admin_stop_job_async(
   w : World,
   db : sql_db::Db,
@@ -327,7 +356,11 @@ fn admin_stop_job_async(
   if !is_remote_job(id, job) {
     return Some(admin_stop_job(w, db, jobs, id))
   }
-  if job_has_live_process(jobs, remoting, id, job) {
+  let has_live = match job_has_live_process(db, jobs, remoting, id, job) {
+    Ok(v) => v
+    Err(e) => return Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+  }
+  if has_live {
     match remoting.hosts {
       Some(hosts) => {
         let _ = hosts.jobs.stop(id, fn(res : Result[base_codec::Json, String]) -> Unit {
@@ -337,8 +370,10 @@ fn admin_stop_job_async(
             Err(e) => {
               if e.contains("shutting down") || e.contains("closed") || e.contains("unavailable") {
                 reply(503, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
-              } else {
+              } else if e.contains("no job ") {
                 reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+              } else {
+                reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
               }
             }
           }
@@ -350,15 +385,48 @@ fn admin_stop_job_async(
     }
   }
   let was_up = station_jobs::job_state_is_up(job.state) || job.next_restart_at.is_some()
-  let _ = remoting.cancel_pending_job_spawn(id)
-  if !was_up {
+  let needs_repair = job.state is Stopped && job_store_state(db, job.id) != "stopped"
+  if !was_up && !needs_repair {
+    let _ = remoting.cancel_pending_job_spawn(id)
     return Some(reply(200, "{\"ok\":true}"))
   }
-  let rep = admin_stop_job(w, db, jobs, id)
-  if rep.status == 200 {
-    (jobs.on_remote_changed)(job)
+  let now = clock_now_ms(w)
+  let final_code = match job.exit_code {
+    Some(c) if c != -1 => Some(c)
+    _ => jobs.read_exit_file(job.id)
   }
-  Some(rep)
+  let exit_i64 = match final_code { Some(c) => Some(c.to_int64()); None => None }
+  let was_running = job_store_state(db, job.id) == "running"
+  let persist_res : Result[PersistJobOutcome, String] = match station_store::update_job_state(
+    db,
+    job.id,
+    "stopped",
+    None,
+    exit_i64,
+    Some(now),
+    job.ran_at,
+    Some(job.restarts.to_int64()),
+    Some(job.token),
+    queued=Some(0L),
+  ) {
+    Ok(true) => Ok(Updated)
+    Ok(false) => verify_zero_row_update(db, job.id, "stopped")
+    Err(e) => Err(e.message)
+  }
+  match persist_res {
+    Ok(outcome) => {
+      let _ = jobs.unfollow(job.id)
+      jobs.mark_stopped_in_mem(job, now, exit_code=final_code)
+      if outcome is Updated {
+        note_job_committed(jobs, job.id, prev_running=Some(was_running))
+      }
+      let _ = remoting.cancel_pending_job_spawn(id)
+      (jobs.on_remote_changed)(job)
+      remoting.resume_jobs_queue()
+      Some(reply(200, "{\"ok\":true}"))
+    }
+    Err(msg) => Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))]))))
+  }
 }
 
 // `POST /admin-api/jobs/:id/{pause,resume,trigger}` (and the members' `/jobs/:id/…`): a schedule paused, resumed or

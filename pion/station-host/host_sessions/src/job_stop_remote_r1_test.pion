@@ -1,0 +1,507 @@
+// Isolated fail-first & regression tests for PR #17928 review 6519939172 (P1-1..P1-6, P2-1, P2-2).
+
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+// ── P1-1: Shared ownership check rejects explicit non-job processes row & DB errors in both batch and single stop ──
+
+test "job_stop_r1 P1-1a: stop_all_live_jobs preserves non-job runtime in processes within 5s window and start_end_left_behind_job fails closed on DB error" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (root, engine, db, jobs, remoting, plane, _remote_changed) = jsu_open_rig(w, "r1-p1-1a")
+  let data = root + "/b"
+
+  // Spawn an unrelated process within 5s of job.started_at, explicitly recorded as runtime='codex' in `processes`.
+  let ready = data + "/codex.ready"
+  let child = jsu_spawn_detached(89001L, data, "echo ok > \"" + ready + "\"; n=0; while [ $n -lt 300 ]; do sleep 0.05; n=$((n+1)); done")
+  let mut err_msg = ""
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond && err_msg == "" { err_msg = msg }
+  }
+  check(jsu_wait_file(ready, 5000L), "codex process ready")
+  let start_ms = station_sys::proc_start_time_ms(child.pid).unwrap_or(host_shim::wall_ms())
+  if err_msg == "" {
+    // Insert job record FIRST (which inserts a `runtime='job'` processes row), then simulate PGID reuse by
+    // replacing the `processes` row with `runtime='codex'` (explicit non-job owner).
+    let _ = jsu_insert_remote_job(db, jobs, data, "remote_codex_collision", station_jobs::JobState::Running, Some(child.pid), Some(start_ms), false)
+    let _ = jsu_insert_remote_job(db, jobs, data, "remote_codex_single", station_jobs::JobState::Running, Some(child.pid), Some(start_ms), false)
+    check(
+      db.run(
+        "INSERT OR REPLACE INTO processes(pgid,started_at,runtime,label) VALUES(?1,?2,'codex','codex-runner')",
+        [base_codec::json_int(child.pid), sql_db::int64_to_json(start_ms)],
+      ).is_ok(),
+      "insert codex processes row",
+    )
+    match station_store::process_by_group(db, child.pid.to_int64()) {
+      Ok(Some(p)) => check(p.runtime == "codex", "precondition: processes row must be runtime=codex before stop")
+      _ => check(false, "precondition: missing codex processes row")
+    }
+    // Single-stop via admin_stop_job_async must also respect runtime='codex' ownership and preserve the row.
+    let ch_single : Channel[host_http::Reply] = Channel::new(1)
+    let rep_single = match admin_stop_job_async(w, db, jobs, remoting, "remote_codex_single", host_http::Pending::waiting(ch_single)) {
+      Some(r) => r
+      None => match ch_single.recv() { Some(r) => r; None => panic("single codex stop closed") }
+    }
+    check(rep_single.status == 200, "single stop on stale codex collision job returns 200")
+    check(!host_upkeep::process_over(child.pid, group=true), "admin_stop_job_async must NOT kill PGID explicitly owned by runtime=codex")
+    match station_store::process_by_group(db, child.pid.to_int64()) {
+      Ok(Some(p)) => check(p.runtime == "codex", "admin_stop_job_async must preserve codex processes row")
+      _ => check(false, "admin_stop_job_async must not delete codex processes row")
+    }
+    match stop_all_live_jobs(db, jobs, "downgrade", remoting=Some(remoting)) {
+      Ok(_) => ()
+      Err(e) => check(false, "stop_all_live_jobs failed: " + e)
+    }
+    // Explicit non-job runtime process MUST remain alive!
+    check(!host_upkeep::process_over(child.pid, group=true), "stop_all_live_jobs must NOT kill PGID explicitly owned by runtime=codex in processes")
+    match station_store::process_by_group(db, child.pid.to_int64()) {
+      Ok(Some(p)) => check(p.runtime == "codex", "codex processes row must remain intact")
+      _ => check(false, "codex processes row must not be deleted")
+    }
+    // Also test DB error fail-closed in start_end_left_behind_job (missing `processes` table -> Err -> must NOT fall back to still_ours).
+    match sql_db::Db::create(root + "/broken.db") {
+      Ok(broken_db) => {
+        let pending : Array[PendingLeftBehind] = []
+        let mut signalled = false
+        let mut done = false
+        let queued = start_end_left_behind_job(
+          broken_db,
+          pending,
+          child.pid,
+          "remote_broken",
+          [],
+          start_ms + 100L,
+          true,
+          5000L,
+          fn(_) { () },
+          fn(_) { Some(start_ms) },
+          fn(_) { true },
+          fn(_, _) { signalled = true },
+          fn() { done = true },
+          job_still_ours=fn(_, _) { true },
+        )
+        check(!queued && !signalled && done, "DB error on processes lookup must fail closed and NOT fall back to job_still_ours")
+        broken_db.close()
+      }
+      Err(e) => check(false, "broken_db: " + e.message)
+    }
+  }
+
+  let _ = station_sys::proc_kill(child.pid, station_sys::SIG_KILL, true)
+  let _ = child.close()
+  jsu_close_rig(root, engine, remoting, plane)
+  if err_msg != "" { panic(err_msg) }
+}
+
+test "job_stop_r1 P1-1b: start_end_left_behind_job handles dead-leader live-group without processes row and ended_record_k checks already_stopped before forgetProcess/signal" (w : World) {
+  station_sys::set_world(w)
+  let st = jno_open_mem()
+  let db = st.db
+  let pending : Array[PendingLeftBehind] = []
+  let mut signalled_sig = 0
+  let queued = start_end_left_behind_job(
+    db,
+    pending,
+    7654322,
+    "remote_leader_gone",
+    [],
+    2000L,
+    true,
+    5000L,
+    fn(_) { () },
+    fn(_) { None },
+    fn(_) { true },
+    fn(_, sig) { signalled_sig = sig },
+    fn() { () },
+    job_still_ours=fn(_, _) { false },
+  )
+  jsu_must(queued && signalled_sig == station_sys::SIG_TERM, "Ok(None) with dead leader + live group on POSIX must still signal group when group_outlives_leader=true")
+  st.close()
+}
+
+// ── P1-2: Leader exits on SIGTERM while same-group worker traps SIGTERM -> must NOT prematurely stop/notify ──
+
+test "job_stop_r1 P1-2: group-leader exit while same-group child worker stays alive holds stopped, pgid, peer notify, and concurrent stop until group exits" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (root, engine, db, jobs, remoting, plane, remote_changed) = jsu_open_rig(w, "r1-p1-2")
+  let data = root + "/b"
+  let hosts = match remoting.hosts { Some(h) => h; None => panic("hosts missing") }
+  // Observe the real peer-notification bridge (`jobs.on_notice_committed` -> `jobs_host.notice_changed`).
+  let peer_notices : Array[String] = []
+  let orig_nc = jobs.on_notice_committed
+  jobs.on_notice_committed = fn(jid : String) -> Unit {
+    let st = match jobs.get(jid) { Some(j) => station_jobs::job_state_to_str(j.state); None => "" }
+    peer_notices.push(jid + ":" + st)
+    orig_nc(jid)
+  }
+
+  // Deterministic gate: same-group child worker traps SIGTERM and waits on `release` file (15s safety ceiling),
+  // while leader traps SIGTERM, writes `leader_term`, and exits immediately.
+  let ready = data + "/worker.ready"
+  let release = data + "/worker.release"
+  let leader_term = data + "/leader.term"
+  let script =
+  "sh -c 'trap \"\" TERM; echo w > \"" + ready + "\"; n=0; while [ ! -f \"" + release + "\" ] && [ $n -lt 300 ]; do sleep 0.05; n=$((n+1)); done' & " +
+  "trap 'echo l > \"" + leader_term + "\"; exit 0' TERM; wait"
+  let mut pg = -1
+  let mut err_msg = ""
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond && err_msg == "" { err_msg = msg }
+  }
+  let mut started = false
+  let _ = hosts.jobs.start_id(
+    "remote:ws1/station-A/sp2", "leader-worker", script, data, None, false,
+    Some("remote_p1_2"), false, None, None,
+    fn(res) { check(res.is_ok(), "start p1-2"); started = true },
+  )
+  check(jsu_pump(engine, remoting, fn() { started }, 5000L), "p1-2 started")
+  check(jsu_wait_file(ready, 5000L), "worker ready")
+  pg = match jobs.get("remote_p1_2") { Some(j) => j.pgid.unwrap_or(-1); None => -1 }
+  check(pg > 0, "p1-2 pgid > 0")
+
+  if err_msg == "" {
+    // First stop sends SIGTERM; leader writes `leader_term` and exits immediately while child worker waits on `release`.
+    let ch1 : Channel[host_http::Reply] = Channel::new(1)
+    let sync1 = admin_stop_job_async(w, db, jobs, remoting, "remote_p1_2", host_http::Pending::waiting(ch1))
+    check(sync1 is None, "first stop must wait asynchronously")
+
+    // Deterministically pump until leader has caught TERM, exited (PID gone), and ProcExit has been delivered,
+    // while the same-group child worker is still held alive by the unreleased gate file.
+    let leader_exited = jsu_pump(
+      engine,
+      remoting,
+      fn() { (station_jobs::sys_fs().exists)(leader_term) && host_upkeep::process_over(pg, group=false) },
+      5000L,
+    )
+    check(leader_exited, "leader must exit on SIGTERM")
+    // Pump briefly after leader PID exit to ensure ProcExit event is drained by remoting.
+    let _ = jsu_pump(engine, remoting, fn() { false }, 80L)
+    check(!host_upkeep::process_over(pg, group=true), "same-group child worker must still be alive before release")
+    check(ch1.try_recv() is Err(_), "first stop MUST NOT reply 200 while same-group worker is still alive")
+    check(!remote_changed.contains("remote_p1_2:stopped") && !peer_notices.contains("remote_p1_2:stopped"), "peer MUST NOT be notified stopped while worker is still alive")
+    let (st_mid, _) = jsu_db_state_queued(db, "remote_p1_2")
+    check(st_mid != "stopped", "DB MUST NOT be marked stopped while same-group worker is still alive, got " + st_mid)
+
+    // A second concurrent stop while worker is alive MUST also wait (not return synchronous 200!).
+    let ch2 : Channel[host_http::Reply] = Channel::new(1)
+    let sync2 = admin_stop_job_async(w, db, jobs, remoting, "remote_p1_2", host_http::Pending::waiting(ch2))
+    check(sync2 is None && ch2.try_recv() is Err(_), "concurrent stop while worker alive must join in-flight stop, not reply 200 immediately")
+
+    // Release the worker deterministically: now BOTH replies arrive as 200, DB is stopped, peer notified!
+    check(station_sys::write_file_atomic(release, "go\n".to_bytes()), "write release gate")
+    let mut rep1 : Option[host_http::Reply] = None
+    let mut rep2 : Option[host_http::Reply] = None
+    let both_done = jsu_pump(engine, remoting, fn() {
+      if rep1 is None {
+        match ch1.try_recv() { Ok(Some(r)) => rep1 = Some(r); _ => () }
+      }
+      if rep2 is None {
+        match ch2.try_recv() { Ok(Some(r)) => rep2 = Some(r); _ => () }
+      }
+      rep1 is Some(_) && rep2 is Some(_)
+    }, 5000L)
+    check(both_done, "both concurrent stops must complete once worker exits")
+    check(match rep1 { Some(r) => r.status == 200; None => false }, "rep1 200")
+    check(match rep2 { Some(r) => r.status == 200; None => false }, "rep2 200")
+    check(host_upkeep::process_over(pg, group=true), "group must be gone when 200 returns")
+    let (st_end, q_end) = jsu_db_state_queued(db, "remote_p1_2")
+    check(st_end == "stopped" && q_end == 0L, "DB must be stopped after group exit, got " + st_end)
+    check(peer_notices.contains("remote_p1_2:stopped"), "peer must be notified via committed jobEnded after group exit")
+  }
+
+  let _ = station_sys::write_file_atomic(release, "cleanup\n".to_bytes())
+  if pg > 0 { let _ = station_sys::proc_kill(pg, station_sys::SIG_KILL, true) }
+  jsu_close_rig(root, engine, remoting, plane)
+  if err_msg != "" { panic(err_msg) }
+}
+
+// ── P1-3: Grace timeout escalates SIGKILL without replying 200 before group exits & stopped persists ──
+
+test "job_stop_r1 P1-3: tick_left_behind_jobs escalates SIGKILL on grace expiry and holds on_done until group actually exits" (w : World) {
+  station_sys::set_world(w)
+  let st = jno_open_mem()
+  let db = st.db
+  let pending : Array[PendingLeftBehind] = []
+  let mut done_calls = 0
+  let mut sigkill_sent = false
+  let mut alive_flag = true
+  start_stop_grace(
+    pending,
+    "remote_p1_3",
+    999123,
+    [],
+    1000L,
+    5000L,
+    fn(_) { alive_flag },
+    fn() { done_calls = done_calls + 1 },
+  )
+  // At grace deadline (6000L), process is STILL alive -> must send SIGKILL and MUST NOT fire on_done yet!
+  tick_left_behind_jobs(
+    db,
+    pending,
+    6000L,
+    fn(_) { alive_flag },
+    fn(_, sig) { if sig == station_sys::SIG_KILL { sigkill_sent = true } },
+  )
+  jsu_must(sigkill_sent, "grace deadline must escalate SIGKILL")
+  jsu_must(done_calls == 0, "on_done MUST NOT fire at SIGKILL escalation while group is still alive")
+  jsu_must(pending.length() == 1, "pending tracker must stay active until group exits")
+
+  // Once SIGKILL finishes the group (`alive_flag = false`), next tick fires on_done!
+  alive_flag = false
+  tick_left_behind_jobs(
+    db,
+    pending,
+    6050L,
+    fn(_) { alive_flag },
+    fn(_, _) { () },
+  )
+  jsu_must(done_calls == 1 && pending.length() == 0, "on_done must fire once group has actually exited")
+
+  // Sub-case B: group survives past post-SIGKILL timeout -> returns Err and preserves `processes` row!
+  jsu_must(
+    db.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(999124,1000,'job','unkillable')", []).is_ok(),
+    "insert unkillable process row",
+  )
+  let mut timeout_res : Option[Result[Unit, String]] = None
+  start_stop_grace(
+    pending,
+    "remote_p1_3_to",
+    999124,
+    [],
+    1000L,
+    5000L,
+    fn(_) { true },
+    fn() { () },
+    on_result=Some(fn(res : Result[Unit, String]) -> Unit { timeout_res = Some(res) }),
+  )
+  tick_left_behind_jobs(db, pending, 6000L, fn(_) { true }, fn(_, _) { () })
+  jsu_must(timeout_res is None && pending.length() == 1, "still waiting after SIGKILL at 6000L")
+  tick_left_behind_jobs(db, pending, 8000L, fn(_) { true }, fn(_, _) { () })
+  jsu_must(match timeout_res { Some(Err(e)) => e.contains("timed out"); _ => false }, "must fail with timeout error if group survives SIGKILL")
+  jsu_must(pending.length() == 0, "timed-out tracker removed")
+  jsu_must(db.first("SELECT 1 FROM processes WHERE pgid = 999124", []) is Ok(Some(_)), "must NOT forget processes row when group is still alive on timeout")
+  st.close()
+}
+
+// ── P1-4: Cancelling startup-fence-parked head job ends as stopped (never failed) via real starter ──
+
+test "job_stop_r1 P1-4: stopping startup-fence-parked head job started via real hosts.jobs.start_id persists stopped without failed" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (root, engine, db, jobs, remoting, plane, remote_changed) = jsu_open_rig(w, "r1-p1-4")
+  let data = root + "/b"
+  let hosts = match remoting.hosts { Some(h) => h; None => panic("hosts missing") }
+
+  // Park real start_id in `pending_job_spawns` behind unresolved startup fence.
+  jobs.fence_pending = true
+  jobs.fence_resolved = false
+  let mut start_reply_seen = false
+  let _ = hosts.jobs.start_id(
+    "remote:ws1/station-A/sp4", "fenced-head", "sleep 60", data, None, false,
+    Some("remote_p1_4"), false, None, None,
+    fn(_res) { start_reply_seen = true },
+  )
+  jsu_must(jsu_pump(engine, remoting, fn() { remoting.pending_job_spawns.length() == 1 }, 5000L), "head job parked behind startup fence")
+
+  // Stop the parked head job via admin_stop_job_async.
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let rep = match admin_stop_job_async(w, db, jobs, remoting, "remote_p1_4", host_http::Pending::waiting(ch)) {
+    Some(r) => r
+    None => match ch.recv() { Some(r) => r; None => panic("stop recv closed") }
+  }
+  jsu_must(rep.status == 200, "stop parked head job returns 200")
+  let _ = jsu_pump(engine, remoting, fn() { start_reply_seen }, 2000L)
+  let _ = jsu_pump(engine, remoting, fn() { false }, 100L)
+
+  let (st_db, q_db) = jsu_db_state_queued(db, "remote_p1_4")
+  jsu_must(st_db == "stopped" && q_db == 0L, "cancelled fence-parked head job must persist stopped (not failed), got " + st_db)
+  jsu_must(!remote_changed.contains("remote_p1_4:failed"), "must NEVER emit failed remote_changed for cancelled head job")
+  jsu_must(remote_changed.contains("remote_p1_4:stopped"), "must emit stopped remote_changed")
+
+  jsu_close_rig(root, engine, remoting, plane)
+}
+
+// ── P1-5: Stopping a restart-adopted job immediately wakes queued job on 1 CPU slot ──
+
+test "job_stop_r1 P1-5: stopping restart-adopted job wakes scheduler immediately to start queued job without 5s sweep" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (root, engine, db, jobs, remoting, plane, _remote_changed) = jsu_open_rig(w, "r1-p1-5")
+  let data = root + "/b"
+  let hosts = match remoting.hosts { Some(h) => h; None => panic("hosts missing") }
+
+  // Limit station to 1 CPU task slot so queued job waits behind the restart-adopted job.
+  let _ = plane.set_host_scheduling(base_codec::json_obj([("taskCpuSlots", base_codec::json_int(1))]))
+
+  let ready1 = data + "/adopt1.ready"
+  let child1 = jsu_spawn_detached(89005L, data, "echo ok > \"" + ready1 + "\"; n=0; while [ $n -lt 300 ]; do sleep 0.05; n=$((n+1)); done")
+  let mut err_msg = ""
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond && err_msg == "" { err_msg = msg }
+  }
+  check(jsu_wait_file(ready1, 5000L), "adopted1 ready")
+  let start1 = station_sys::proc_start_time_ms(child1.pid).unwrap_or(host_shim::wall_ms())
+  if err_msg == "" {
+    let _ = jsu_insert_remote_job(db, jobs, data, "remote_p1_5_adopt", station_jobs::JobState::Running, Some(child1.pid), Some(start1), false)
+
+    // Queue a second remote job behind the 1-slot adopted job.
+    let ready2 = data + "/q2.ready"
+    let mut started2 = false
+    let queue_opts = Some(base_codec::json_obj([("screen", base_codec::json_bool(false)), ("small", base_codec::json_bool(false))]))
+    let _ = hosts.jobs.start_id(
+      "remote:ws1/station-A/sp5", "queued-2", "echo ok > \"" + ready2 + "\"; sleep 15", data, None, false,
+      Some("remote_p1_5_q2"), false, queue_opts, None,
+      fn(res) { check(res.is_ok(), "start q2"); started2 = true },
+    )
+    check(jsu_pump(engine, remoting, fn() { started2 }, 5000L), "q2 accepted into queue")
+    let (_, q2_before) = jsu_db_state_queued(db, "remote_p1_5_q2")
+    check(q2_before == 1L, "q2 must be queued=1 while adopted job holds the 1 CPU slot")
+    check(!(station_jobs::sys_fs().exists)(ready2), "q2 must not have started while adopted job holds slot")
+
+    // Stop adopted job via admin_stop_job_async: q2 MUST start promptly (< 1.5s, NOT waiting 5s fallback sweep!).
+    if err_msg == "" {
+      let ch : Channel[host_http::Reply] = Channel::new(1)
+      let _ = admin_stop_job_async(w, db, jobs, remoting, "remote_p1_5_adopt", host_http::Pending::waiting(ch))
+      let mut stop_rep : Option[host_http::Reply] = None
+      let stopped = jsu_pump(engine, remoting, fn() {
+        match ch.try_recv() { Ok(Some(r)) => { stop_rep = Some(r); true }; _ => false }
+      }, 3000L)
+      check(stopped && (match stop_rep { Some(r) => r.status == 200; None => false }), "adopted stop 200")
+      let q2_started = jsu_pump(engine, remoting, fn() { (station_jobs::sys_fs().exists)(ready2) }, 1500L)
+      check(q2_started, "stopping restart-adopted job must immediately wake scheduler to start queued q2 within 1.5s")
+    }
+  }
+
+  let pg2 = match jobs.get("remote_p1_5_q2") { Some(j) => j.pgid.unwrap_or(-1); None => -1 }
+  if pg2 > 0 { let _ = station_sys::proc_kill(pg2, station_sys::SIG_KILL, true) }
+  let _ = station_sys::proc_kill(child1.pid, station_sys::SIG_KILL, true)
+  let _ = child1.close()
+  jsu_close_rig(root, engine, remoting, plane)
+  if err_msg != "" { panic(err_msg) }
+}
+
+// ── P1-6: SQLite persistence failure on stopped returns error, skips peer notify, and repairs on retry ──
+
+test "job_stop_r1 P1-6: SQLite failure persisting stopped fails closed without peer notify and retries cleanly once DB recovers" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (root, engine, db, jobs, remoting, plane, remote_changed) = jsu_open_rig(w, "r1-p1-6")
+  let data = root + "/b"
+
+  let _ = jsu_insert_remote_job(db, jobs, data, "remote_p1_6", station_jobs::JobState::Running, None, None, true)
+  // Inject deterministic SQLite failure on updating state to 'stopped'.
+  jsu_must(
+    db.exec("CREATE TRIGGER block_stop_update BEFORE UPDATE OF state ON jobs WHEN NEW.state = 'stopped' BEGIN SELECT RAISE(ABORT, 'injected db write failure'); END;").is_ok(),
+    "install abort trigger",
+  )
+
+  let ch1 : Channel[host_http::Reply] = Channel::new(1)
+  let rep1 = match admin_stop_job_async(w, db, jobs, remoting, "remote_p1_6", host_http::Pending::waiting(ch1)) {
+    Some(r) => r
+    None => match ch1.recv() { Some(r) => r; None => panic("ch1 closed") }
+  }
+  jsu_must(rep1.status >= 500, "SQLite write failure on stopped must return 5xx, got " + rep1.status.to_string())
+  jsu_must(remote_changed.length() == 0, "must NOT notify peers when SQLite persistence failed")
+  let (st_fail, q_fail) = jsu_db_state_queued(db, "remote_p1_6")
+  jsu_must(st_fail == "running" && q_fail == 1L, "DB still running/queued=1 after write failure")
+
+  // Clear the DB fault and retry stop: MUST succeed, repair DB to stopped/queued=0, and notify peers!
+  jsu_must(db.exec("DROP TRIGGER block_stop_update").is_ok(), "drop abort trigger")
+  let ch2 : Channel[host_http::Reply] = Channel::new(1)
+  let rep2 = match admin_stop_job_async(w, db, jobs, remoting, "remote_p1_6", host_http::Pending::waiting(ch2)) {
+    Some(r) => r
+    None => match ch2.recv() { Some(r) => r; None => panic("ch2 closed") }
+  }
+  jsu_must(rep2.status == 200, "retry after DB recovers must return 200, got " + rep2.status.to_string())
+  let (st_ok, q_ok) = jsu_db_state_queued(db, "remote_p1_6")
+  jsu_must(st_ok == "stopped" && q_ok == 0L, "retry must repair SQLite to stopped/queued=0, got " + st_ok + "/" + q_ok.to_string())
+  jsu_must(remote_changed.contains("remote_p1_6:stopped"), "retry must notify peers once DB persists stopped")
+
+  // Also test batch stop (`stop_all_live_jobs`) under SQLite abort trigger: must fail closed without peer notify, then repair on retry.
+  let _ = jsu_insert_remote_job(db, jobs, data, "remote_p1_6_batch", station_jobs::JobState::Running, None, None, true)
+  jsu_must(
+    db.exec("CREATE TRIGGER block_stop_update_batch BEFORE UPDATE OF state ON jobs WHEN NEW.state = 'stopped' BEGIN SELECT RAISE(ABORT, 'injected batch db failure'); END;").is_ok(),
+    "install batch abort trigger",
+  )
+  let rc_before = remote_changed.length()
+  let batch_fail = stop_all_live_jobs(db, jobs, "downgrade", remoting=Some(remoting))
+  jsu_must(batch_fail.is_err(), "stop_all_live_jobs must return Err when SQLite write fails")
+  jsu_must(remote_changed.length() == rc_before, "stop_all_live_jobs must NOT notify peers when SQLite write fails")
+  let (bst_fail, bq_fail) = jsu_db_state_queued(db, "remote_p1_6_batch")
+  jsu_must(bst_fail == "running" && bq_fail == 1L, "batch DB still running/queued=1 after write failure")
+  jsu_must(db.exec("DROP TRIGGER block_stop_update_batch").is_ok(), "drop batch abort trigger")
+  match stop_all_live_jobs(db, jobs, "downgrade", remoting=Some(remoting)) {
+    Ok(_) => ()
+    Err(e) => panic("batch stop retry failed: " + e)
+  }
+  let (bst_ok, bq_ok) = jsu_db_state_queued(db, "remote_p1_6_batch")
+  jsu_must(bst_ok == "stopped" && bq_ok == 0L, "batch retry must repair DB to stopped/queued=0")
+  jsu_must(remote_changed.contains("remote_p1_6_batch:stopped"), "batch retry must notify peer")
+
+  // Also test 0-row miss (RAISE(IGNORE) leaves existing row running): must fail closed with 5xx, no peer notify, and repair on retry.
+  let _ = jsu_insert_remote_job(db, jobs, data, "remote_p1_6_ignore", station_jobs::JobState::Running, None, None, true)
+  jsu_must(
+    db.exec("CREATE TRIGGER ignore_stop_update BEFORE UPDATE OF state ON jobs WHEN NEW.state = 'stopped' BEGIN SELECT RAISE(IGNORE); END;").is_ok(),
+    "install ignore trigger",
+  )
+  let rc_ign_before = remote_changed.length()
+  let ch_ign : Channel[host_http::Reply] = Channel::new(1)
+  let rep_ign = match admin_stop_job_async(w, db, jobs, remoting, "remote_p1_6_ignore", host_http::Pending::waiting(ch_ign)) {
+    Some(r) => r
+    None => match ch_ign.recv() { Some(r) => r; None => panic("ch_ign closed") }
+  }
+  jsu_must(rep_ign.status >= 500, "0-row miss leaving existing row running must return 5xx, got " + rep_ign.status.to_string())
+  jsu_must(remote_changed.length() == rc_ign_before, "0-row miss must NOT notify peer")
+  jsu_must(db.exec("DROP TRIGGER ignore_stop_update").is_ok(), "drop ignore trigger")
+  let ch_ign2 : Channel[host_http::Reply] = Channel::new(1)
+  let rep_ign2 = match admin_stop_job_async(w, db, jobs, remoting, "remote_p1_6_ignore", host_http::Pending::waiting(ch_ign2)) {
+    Some(r) => r
+    None => match ch_ign2.recv() { Some(r) => r; None => panic("ch_ign2 closed") }
+  }
+  jsu_must(rep_ign2.status == 200, "retry after 0-row miss clears returns 200")
+  let (ist_ok, iq_ok) = jsu_db_state_queued(db, "remote_p1_6_ignore")
+  jsu_must(ist_ok == "stopped" && iq_ok == 0L, "retry after 0-row miss persists stopped/queued=0")
+
+  jsu_close_rig(root, engine, remoting, plane)
+}
+
+// ── P2-1 & P2-2: Natural exit code 37 preserved (no -1 sentinel) + shell_active cleaned up ──
+
+test "job_stop_r1 P2-1: batch stop preserves existing exit file code 37 instead of dropping to None or -1" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (root, engine, db, jobs, remoting, plane, _remote_changed) = jsu_open_rig(w, "r1-p2-1")
+  let data = root + "/b"
+
+  let _ = jsu_insert_remote_job(db, jobs, data, "remote_p2_1", station_jobs::JobState::Running, None, None, false)
+  let exit_path = jobs.exit_file("remote_p2_1")
+  let _ = station_sys::mkdir_p(data + "/jobs/state")
+  jsu_must(station_sys::write_file_atomic(exit_path, "37\n".to_bytes()), "write exit file 37")
+
+  match stop_all_live_jobs(db, jobs, "downgrade", remoting=Some(remoting)) {
+    Ok(_) => ()
+    Err(e) => panic("stop_all_live_jobs: " + e)
+  }
+  match station_store::get_job(db, "remote_p2_1") {
+    Ok(Some(r)) => {
+      jsu_must(r.state == "stopped", "state stopped")
+      jsu_must(r.exit_code == Some(37L), "natural exit code 37 must be preserved, got " + r.exit_code.unwrap_or(-999L).to_string())
+    }
+    _ => panic("missing remote_p2_1")
+  }
+
+  jsu_close_rig(root, engine, remoting, plane)
+}
+
+test "job_stop_r1 P2-2: jsu_open_rig and jsu_close_rig pair acquire_shell with release_shell so host_shim stops cleanly" (w : World) {
+  let was_active = host_shim::shell_active()
+  if was_active { return }
+  let (root, engine, _db, _jobs, remoting, plane, _rc) = jsu_open_rig(w, "r1-p2-2")
+  jsu_must(host_shim::shell_active(), "jsu_open_rig starts host_shim when inactive")
+  jsu_close_rig(root, engine, remoting, plane)
+  jsu_must(!host_shim::shell_active(), "jsu_close_rig must release host_shim when jsu_open_rig acquired it")
+}
