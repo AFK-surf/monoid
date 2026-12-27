@@ -1,0 +1,86 @@
+test "backup page offers applying a partially covered S3 target to missing stations only" {
+  for pair in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = pair
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Backup, w, platform=platform, mode="settings-backup", h=2600.0, over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "copies.setSettings" {
+          calls.push((name, params))
+          done(Ok(settings::obj([])))
+          return
+        }
+        (s.call)(name, params, done)
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    if !(t.find("仅 Willow 已配置（1/2 台在线）") is Some(_)) {
+      panic("expected partial S3 coverage note: \{at}")
+    }
+    let apply_btn = sf::t("web-pages.backup.s3.applyMissing", args=[("n", "1")])
+    if !(t.query(.Button, label=apply_btn) is Some(_)) {
+      panic("expected apply-to-missing button: \{at}")
+    }
+    if !(t.audit() == []) {
+      panic("audit failed on backup page \{at}: \{repr_array(collections::arr_map(t.audit(), fn(e) { utf16::debug_quote(e) }))}")
+    }
+    if !(t.squeeze_faults() == []) {
+      panic("squeeze faults on backup page \{at}: \{repr_array(collections::arr_map(t.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}")
+    }
+
+    t.click(.Button, label=apply_btn)
+    presented_in(t)
+    let submit_label = sf::t("web-pages.backup.s3.applyMissingSubmit")
+    if !(t.find(sf::t("web-pages.backup.s3.applyMissingTitle", args=[("name", "Cloudflare R2")])) is Some(_)) {
+      panic("expected apply-to-missing dialog title: \{at}")
+    }
+    if !(t.find(sf::t("web-pages.backup.s3.encKeyRequired")) is Some(_)) {
+      panic("expected encryption key required hint: \{at}")
+    }
+    // Submit must stay disabled until access key, secret key, and encryption key are all entered.
+    t.click(.Button, label=submit_label)
+    t.run_for(ui::move_most_ms)
+    if calls.length() != 0 {
+      panic("apply must not submit without credentials and encryption key: \{at}")
+    }
+    t.click(.TextField, label=sf::t("web-pages.stations.copies.s3FieldAccessKey"))
+    t.type_text("AKTEST123")
+    t.click(.TextField, label=sf::t("web-pages.stations.copies.s3FieldSecretKey"))
+    t.type_text("SKTEST456")
+    t.click(.Button, label=submit_label)
+    t.run_for(ui::move_most_ms)
+    if calls.length() != 0 {
+      panic("apply must not submit without encryption key: \{at}")
+    }
+    t.click(.TextField, label=sf::t("web-pages.stations.copies.s3FieldEncKey"))
+    t.type_text("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    t.click(.Button, label=submit_label)
+    presented_in(t)
+    if calls.length() != 1 {
+      panic("expected exactly one station write (missing station Maple only), got \{calls.length()}: \{at}")
+    }
+    let write = calls[0].1
+    if settings::text(Some(write), "station") != "ws1/st2" {
+      panic("expected write only to missing station ws1/st2, got \{settings::text(Some(write), "station")}: \{at}")
+    }
+    let s3_items = settings::items(Some(write), "s3")
+    if s3_items.length() != 1 {
+      panic("expected 1 s3 target in write, got \{s3_items.length()}: \{at}")
+    }
+    let sent = s3_items[0]
+    if settings::text(Some(sent), "id") != "r2-1" {
+      panic("expected target id preserved as r2-1, got \{settings::text(Some(sent), "id")}: \{at}")
+    }
+    if settings::text(Some(sent), "accessKeyId") != "AKTEST123" ||
+    settings::text(Some(sent), "secretAccessKey") != "SKTEST456" ||
+    settings::text(Some(sent), "encryptionKey") != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
+      panic("expected entered credentials and encryption key sent to missing station: \{at}")
+    }
+    if !(t.audit() == []) {
+      panic("audit failed after apply \{at}: \{repr_array(collections::arr_map(t.audit(), fn(e) { utf16::debug_quote(e) }))}")
+    }
+    if !(t.squeeze_faults() == []) {
+      panic("squeeze faults after apply \{at}: \{repr_array(collections::arr_map(t.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}")
+    }
+  }
+}
