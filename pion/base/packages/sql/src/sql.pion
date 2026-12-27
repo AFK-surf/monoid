@@ -419,9 +419,17 @@ fn sql_plain_tx_end(sql : String, start : Int, end : Int) -> Bool {
   at >= end
 }
 
-/// Whether `sql` (starting at `start` after `WITH`) has a top-level `SELECT` or `VALUES` main statement.
-/// Skips comments, quoted strings/identifiers (with doubled escapes), bracket identifiers, and balanced parens
-/// without allocating; returns `false` (fail-closed) on malformed or non-read CTE bodies.
+enum ReadEntryKind {
+  PureRead
+  TxBegin
+  TxCommit
+  TxRollbackFull
+  TxRollbackTo
+  TxSavepoint
+  TxRelease
+  Mutating
+}
+
 fn sql_skip_tx_spaces(sql : String, i : Int, end : Int) -> Int {
   let mut at = i
   while at < end && sql_is_tx_space(sql.code_unit_at(at)) {
@@ -541,7 +549,7 @@ fn sql_skip_cte_name(sql : String, start : Int, end : Int) -> Int {
   let mut i = start
   while i < end {
     let u = sql.code_unit_at(i)
-    if sql_is_ident(u) || u >= 128 {
+    if sql_is_ident(u) || u == 36 || u >= 128 {
       i += 1
     } else {
       break
@@ -550,6 +558,9 @@ fn sql_skip_cte_name(sql : String, start : Int, end : Int) -> Int {
   if i == start { -1 } else { i }
 }
 
+/// Whether `sql` (starting at `after_with` after `WITH`) has a top-level `SELECT` or `VALUES` main statement.
+/// Zero-allocation O(n) scan skipping comments, quoted strings/identifiers (with doubled escapes),
+/// bracket identifiers, `$` in identifiers, and balanced parens; returns `false` (fail-closed) otherwise.
 fn sql_with_main_word_is_read(sql : String, after_with : Int, end : Int) -> Bool {
   let mut i = sql_skip_ws_and_comments(sql, after_with, end)
   if i < 0 || i >= end {
@@ -638,8 +649,51 @@ fn sql_with_main_word_is_read(sql : String, after_with : Int, end : Int) -> Bool
   sql_match_word_ci(sql, i, end, "select") >= 0 || sql_match_word_ci(sql, i, end, "values") >= 0
 }
 
+fn sql_word_eq_ci(sql : String, start : Int, end : Int, lower : String) -> Bool {
+  end - start == lower.length() && sql_match_word_ci(sql, start, end, lower) == end
+}
+
+fn sql_is_read_pragma_no_arg(sql : String, start : Int, end : Int) -> Bool {
+  let mut c = sql.code_unit_at(start)
+  if c >= 65 && c <= 90 { c += 32 }
+  match c {
+    97 => sql_word_eq_ci(sql, start, end, "application_id") || sql_word_eq_ci(sql, start, end, "auto_vacuum")
+    98 => sql_word_eq_ci(sql, start, end, "busy_timeout")
+    99 => sql_word_eq_ci(sql, start, end, "cache_size") || sql_word_eq_ci(sql, start, end, "case_sensitive_like") || sql_word_eq_ci(sql, start, end, "collation_list") || sql_word_eq_ci(sql, start, end, "compile_options")
+    100 => sql_word_eq_ci(sql, start, end, "data_version") || sql_word_eq_ci(sql, start, end, "database_list") || sql_word_eq_ci(sql, start, end, "defer_foreign_keys")
+    101 => sql_word_eq_ci(sql, start, end, "encoding")
+    102 => sql_word_eq_ci(sql, start, end, "foreign_keys") || sql_word_eq_ci(sql, start, end, "freelist_count") || sql_word_eq_ci(sql, start, end, "function_list")
+    105 => sql_word_eq_ci(sql, start, end, "integrity_check")
+    106 => sql_word_eq_ci(sql, start, end, "journal_mode")
+    108 => sql_word_eq_ci(sql, start, end, "locking_mode")
+    109 => sql_word_eq_ci(sql, start, end, "max_page_count") || sql_word_eq_ci(sql, start, end, "mmap_size") || sql_word_eq_ci(sql, start, end, "module_list")
+    112 => sql_word_eq_ci(sql, start, end, "page_count") || sql_word_eq_ci(sql, start, end, "page_size") || sql_word_eq_ci(sql, start, end, "pragma_list")
+    113 => sql_word_eq_ci(sql, start, end, "query_only") || sql_word_eq_ci(sql, start, end, "quick_check")
+    114 => sql_word_eq_ci(sql, start, end, "read_uncommitted") || sql_word_eq_ci(sql, start, end, "recursive_triggers")
+    115 => sql_word_eq_ci(sql, start, end, "schema_version") || sql_word_eq_ci(sql, start, end, "secure_delete") || sql_word_eq_ci(sql, start, end, "synchronous")
+    116 => sql_word_eq_ci(sql, start, end, "table_list") || sql_word_eq_ci(sql, start, end, "temp_store")
+    117 => sql_word_eq_ci(sql, start, end, "user_version")
+    119 => sql_word_eq_ci(sql, start, end, "wal_autocheckpoint") || sql_word_eq_ci(sql, start, end, "writable_schema")
+    _ => false
+  }
+}
+
+fn sql_is_read_pragma_with_args(sql : String, start : Int, end : Int) -> Bool {
+  let mut c = sql.code_unit_at(start)
+  if c >= 65 && c <= 90 { c += 32 }
+  match c {
+    102 => sql_word_eq_ci(sql, start, end, "foreign_key_list")
+    105 => sql_word_eq_ci(sql, start, end, "index_info") || sql_word_eq_ci(sql, start, end, "index_list") || sql_word_eq_ci(sql, start, end, "index_xinfo") || sql_word_eq_ci(sql, start, end, "integrity_check")
+    113 => sql_word_eq_ci(sql, start, end, "quick_check")
+    116 => sql_word_eq_ci(sql, start, end, "table_info") || sql_word_eq_ci(sql, start, end, "table_list") || sql_word_eq_ci(sql, start, end, "table_xinfo")
+    119 => sql_word_eq_ci(sql, start, end, "wal_checkpoint")
+    _ => false
+  }
+}
+
+/// Strict zero-allocation allowlist for read-only PRAGMAs (unquoted `[main.|temp.]<name>`, no `=` or comments).
 fn sql_is_plain_read_pragma(sql : String, after_pragma : Int, end : Int) -> Bool {
-  if sql_has_unsafe_tx_syntax(sql, end) || sql_incremental_vacuum(sql) {
+  if sql_has_unsafe_tx_syntax(sql, end) {
     return false
   }
   for i in after_pragma..<end {
@@ -647,163 +701,322 @@ fn sql_is_plain_read_pragma(sql : String, after_pragma : Int, end : Int) -> Bool
       return false
     }
   }
-  let i = sql_skip_tx_spaces(sql, after_pragma, end)
-  if sql_match_word_ci(sql, i, end, "incremental_vacuum") >= 0 {
+  let mut name_start = sql_skip_tx_spaces(sql, after_pragma, end)
+  let mut name_end = sql_plain_name_end(sql, name_start)
+  if name_end == name_start {
     return false
   }
-  let mut dot = i
-  while dot < end && sql_is_ident(sql.code_unit_at(dot)) {
-    dot += 1
-  }
-  dot = sql_skip_tx_spaces(sql, dot, end)
-  if dot < end && sql.code_unit_at(dot) == 46 {
-    dot = sql_skip_tx_spaces(sql, dot + 1, end)
-    if sql_match_word_ci(sql, dot, end, "incremental_vacuum") >= 0 {
+  let mut at = sql_skip_tx_spaces(sql, name_end, end)
+  if at < end && sql.code_unit_at(at) == 46 {
+    if !sql_word_eq_ci(sql, name_start, name_end, "main") && !sql_word_eq_ci(sql, name_start, name_end, "temp") {
       return false
     }
+    name_start = sql_skip_tx_spaces(sql, at + 1, end)
+    name_end = sql_plain_name_end(sql, name_start)
+    if name_end == name_start {
+      return false
+    }
+    at = sql_skip_tx_spaces(sql, name_end, end)
   }
-  true
-}
-
-fn sql_is_plain_non_mutating_tx(sql : String, start : Int, end : Int) -> Bool {
-  if sql_has_unsafe_tx_syntax(sql, end) {
+  if at >= end {
+    return sql_is_read_pragma_no_arg(sql, name_start, name_end)
+  }
+  if sql.code_unit_at(at) != 40 || !sql_is_read_pragma_with_args(sql, name_start, name_end) {
     return false
   }
-  let b = sql_match_word_ci(sql, start, end, "begin")
-  if b >= 0 {
-    let mut at = sql_skip_tx_spaces(sql, b, end)
-    if at >= end {
-      return true
-    }
-    let mut mode = sql_match_word_ci(sql, at, end, "deferred")
-    if mode < 0 {
-      mode = sql_match_word_ci(sql, at, end, "immediate")
-    }
-    if mode < 0 {
-      mode = sql_match_word_ci(sql, at, end, "exclusive")
-    }
-    if mode >= 0 {
-      at = sql_skip_tx_spaces(sql, mode, end)
-    }
-    if at >= end {
-      return true
-    }
-    let tr = sql_match_word_ci(sql, at, end, "transaction")
-    if tr < 0 {
-      return false
-    }
-    return sql_skip_tx_spaces(sql, tr, end) >= end
-  }
-  let mut c = sql_match_word_ci(sql, start, end, "commit")
-  if c < 0 {
-    c = sql_match_word_ci(sql, start, end, "end")
-  }
-  if c >= 0 {
-    let at = sql_skip_tx_spaces(sql, c, end)
-    if at >= end {
-      return true
-    }
-    let tr = sql_match_word_ci(sql, at, end, "transaction")
-    if tr < 0 {
-      return false
-    }
-    return sql_skip_tx_spaces(sql, tr, end) >= end
-  }
-  let sp = sql_match_word_ci(sql, start, end, "savepoint")
-  if sp >= 0 {
-    let at = sql_skip_tx_spaces(sql, sp, end)
-    let name_end = sql_plain_name_end(sql, at)
-    return name_end > at && sql_skip_tx_spaces(sql, name_end, end) >= end
-  }
-  let rel = sql_match_word_ci(sql, start, end, "release")
-  if rel >= 0 {
-    let mut at = sql_skip_tx_spaces(sql, rel, end)
-    let opt_sp = sql_match_word_ci(sql, at, end, "savepoint")
-    if opt_sp >= 0 {
-      at = sql_skip_tx_spaces(sql, opt_sp, end)
-    }
-    let name_end = sql_plain_name_end(sql, at)
-    return name_end > at && sql_skip_tx_spaces(sql, name_end, end) >= end
-  }
-  false
+  let after_paren = sql_skip_paren_group(sql, at, end)
+  after_paren >= 0 && sql_skip_tx_spaces(sql, after_paren, end) >= end
 }
 
-fn Sql::settle_ended_soon(self : Sql) -> Unit {
-  let mut ended = false
-  if self.use_native {
-    if let shell::AskResult::Ok(base_codec::Json::Bool(b)) = self.native_in_transaction() {
-      self.tx_open = b
-      ended = !b
-    }
-  } else if self.transaction_state() is SqlResult::Ok(Some(false)) {
-    ended = true
-  }
-  if ended && !self.closed {
-    self.tx_open = false
-    self.clear_rolled_back_soon()
-  }
-}
-
-/// Record transaction state and cache invalidation for statements executed through read entries
-/// (`all`, `query_each`, `all_within`). Pure reads return in O(1) without allocating or bumping generations;
-/// rollbacks and mutating/commented statements fail closed so caches never stay stale.
-fn Sql::note_read_sql(self : Sql, sql : String) -> Unit {
+/// Classify a statement executed via read entries (`all`, `query_each`, `all_within`).
+/// `SELECT`/`VALUES` return in O(1); `EXPLAIN`, `WITH`, `PRAGMA`, and transaction controls use
+/// zero-allocation O(n) scans; anything unknown or prefixed by a non-tx comment fails closed as `Mutating`.
+fn sql_read_entry_kind(sql : String) -> ReadEntryKind {
   let len = sql.length()
   let start = sql_skip_tx_prefix(sql, len)
   if start >= len {
-    return
+    return ReadEntryKind::PureRead
   }
   let end = sql_trim_one_semi(sql)
   if start >= end {
-    return
+    return ReadEntryKind::PureRead
   }
   let mut c = sql.code_unit_at(start)
   if c >= 65 && c <= 90 {
     c += 32
   }
   if c == 115 && sql_match_word_ci(sql, start, end, "select") >= 0 {
-    return
+    return ReadEntryKind::PureRead
   }
   if c == 118 && sql_match_word_ci(sql, start, end, "values") >= 0 {
-    return
+    return ReadEntryKind::PureRead
   }
-  if c == 101 && sql_match_word_ci(sql, start, end, "explain") >= 0 {
-    return
+  if c == 101 {
+    let after_exp = sql_match_word_ci(sql, start, end, "explain")
+    if after_exp >= 0 {
+      let mut next = sql_skip_ws_and_comments(sql, after_exp, end)
+      if next < 0 {
+        return ReadEntryKind::Mutating
+      }
+      if next < end {
+        let q_end = sql_match_word_ci(sql, next, end, "query")
+        if q_end >= 0 {
+          let p0 = sql_skip_ws_and_comments(sql, q_end, end)
+          if p0 < 0 {
+            return ReadEntryKind::Mutating
+          }
+          let p_end = sql_match_word_ci(sql, p0, end, "plan")
+          if p_end >= 0 {
+            next = sql_skip_ws_and_comments(sql, p_end, end)
+            if next < 0 {
+              return ReadEntryKind::Mutating
+            }
+          }
+        }
+      }
+      if next < end && sql_match_word_ci(sql, next, end, "pragma") >= 0 {
+        return ReadEntryKind::Mutating
+      }
+      return ReadEntryKind::PureRead
+    }
   }
   if c == 119 {
     let after_with = sql_match_word_ci(sql, start, end, "with")
-    if after_with >= 0 && sql_with_main_word_is_read(sql, after_with, end) {
-      return
+    if after_with >= 0 {
+      return if sql_with_main_word_is_read(sql, after_with, end) { ReadEntryKind::PureRead } else { ReadEntryKind::Mutating }
     }
   }
   if c == 112 {
     let after_pragma = sql_match_word_ci(sql, start, end, "pragma")
-    if after_pragma >= 0 && sql_is_plain_read_pragma(sql, after_pragma, end) {
-      return
+    if after_pragma >= 0 {
+      return if sql_is_plain_read_pragma(sql, after_pragma, end) { ReadEntryKind::PureRead } else { ReadEntryKind::Mutating }
     }
   }
-  self.note_tx_sql(sql, allow_multi=false)
-  if sql_is_plain_non_mutating_tx(sql, start, end) {
-    return
+  let head = sql_skip_ws_and_comments(sql, start, end)
+  if head < 0 || head >= end {
+    return ReadEntryKind::Mutating
   }
-  if c == 114 && sql_match_word_ci(sql, start, end, "rollback") >= 0 {
-    self.generation += 1L
-    self.any_table_gen += 1L
-    self.occupied = None
-    if sql_plain_tx_end(sql, start, end) {
+  let mut hc = sql.code_unit_at(head)
+  if hc >= 65 && hc <= 90 {
+    hc += 32
+  }
+  if hc == 99 && sql_match_word_ci(sql, head, end, "commit") >= 0 {
+    return ReadEntryKind::TxCommit
+  }
+  if hc == 101 && sql_match_word_ci(sql, head, end, "end") >= 0 {
+    return ReadEntryKind::TxCommit
+  }
+  if hc == 114 {
+    let after_rb = sql_match_word_ci(sql, head, end, "rollback")
+    if after_rb >= 0 {
+      let mut at = sql_skip_ws_and_comments(sql, after_rb, end)
+      if at < 0 {
+        return ReadEntryKind::Mutating
+      }
+      if at >= end {
+        return ReadEntryKind::TxRollbackFull
+      }
+      let tr = sql_match_word_ci(sql, at, end, "transaction")
+      if tr >= 0 {
+        at = sql_skip_ws_and_comments(sql, tr, end)
+        if at < 0 {
+          return ReadEntryKind::Mutating
+        }
+        if at >= end {
+          return ReadEntryKind::TxRollbackFull
+        }
+      }
+      return if sql_match_word_ci(sql, at, end, "to") >= 0 { ReadEntryKind::TxRollbackTo } else { ReadEntryKind::TxRollbackFull }
+    }
+  }
+  if head == start {
+    if hc == 98 && sql_match_word_ci(sql, head, end, "begin") >= 0 {
+      return ReadEntryKind::TxBegin
+    }
+    if hc == 115 && sql_match_word_ci(sql, head, end, "savepoint") >= 0 {
+      return ReadEntryKind::TxSavepoint
+    }
+    if hc == 114 && sql_match_word_ci(sql, head, end, "release") >= 0 {
+      return ReadEntryKind::TxRelease
+    }
+  }
+  ReadEntryKind::Mutating
+}
+
+fn sql_unquote_lower_name(sql : String, start : Int, end : Int) -> String {
+  if start >= end {
+    return ""
+  }
+  let q = sql.code_unit_at(start)
+  let sb = StringBuilder::new()
+  if q == 91 && sql.code_unit_at(end - 1) == 93 {
+    for i in (start + 1)..<(end - 1) {
+      let mut c = sql.code_unit_at(i)
+      if c >= 65 && c <= 90 { c += 32 }
+      sb.write_byte(c.to_byte())
+    }
+    return sb.to_string()
+  }
+  if (q == 34 || q == 96 || q == 39) && end - start >= 2 && sql.code_unit_at(end - 1) == q {
+    let mut i = start + 1
+    while i < end - 1 {
+      let mut c = sql.code_unit_at(i)
+      if c == q && i + 1 < end - 1 && sql.code_unit_at(i + 1) == q {
+        i += 2
+      } else {
+        i += 1
+      }
+      if c >= 65 && c <= 90 { c += 32 }
+      sb.write_byte(c.to_byte())
+    }
+    return sb.to_string()
+  }
+  for i in start..<end {
+    let mut c = sql.code_unit_at(i)
+    if c >= 65 && c <= 90 { c += 32 }
+    sb.write_byte(c.to_byte())
+  }
+  sb.to_string()
+}
+
+fn Sql::is_managed_savepoint_rollback(self : Sql, sql : String) -> Bool {
+  if self.savepoint_owners.length() == 0 {
+    return false
+  }
+  let end = sql_trim_one_semi(sql)
+  let head = sql_skip_ws_and_comments(sql, sql_skip_tx_prefix(sql, end), end)
+  if head < 0 {
+    return true
+  }
+  let after_rb = sql_match_word_ci(sql, head, end, "rollback")
+  if after_rb < 0 {
+    return true
+  }
+  let mut at = sql_skip_ws_and_comments(sql, after_rb, end)
+  if at < 0 {
+    return true
+  }
+  let tr = sql_match_word_ci(sql, at, end, "transaction")
+  if tr >= 0 {
+    at = sql_skip_ws_and_comments(sql, tr, end)
+    if at < 0 {
+      return true
+    }
+  }
+  let after_to = sql_match_word_ci(sql, at, end, "to")
+  if after_to < 0 {
+    return true
+  }
+  at = sql_skip_ws_and_comments(sql, after_to, end)
+  if at < 0 {
+    return true
+  }
+  let after_sp = sql_match_word_ci(sql, at, end, "savepoint")
+  if after_sp >= 0 {
+    at = sql_skip_ws_and_comments(sql, after_sp, end)
+    if at < 0 {
+      return true
+    }
+  }
+  let name_end = sql_skip_cte_name(sql, at, end)
+  if name_end < 0 {
+    return true
+  }
+  let target = sql_unquote_lower_name(sql, at, name_end)
+  for i in 0..<self.savepoint_owners.length() {
+    if target == "burst_" + (i + 1).to_string() {
+      return true
+    }
+  }
+  false
+}
+
+fn Sql::sync_tx_open(self : Sql) -> Unit {
+  if self.use_native {
+    if let shell::AskResult::Ok(base_codec::Json::Bool(b)) = self.native_in_transaction() {
+      self.tx_open = b
+    }
+  } else {
+    let _ = self.transaction_state()
+  }
+}
+
+/// Pre-flight guard shared by `all` and `query_each`. Returns `Ok(true)` when `TxCommit` already
+/// committed a pending deferred batch via `flush_soon()` so callers skip sending a second `COMMIT`.
+fn Sql::prepare_read_entry(self : Sql, q : String, kind : ReadEntryKind) -> SqlResult[Bool] {
+  match kind {
+    ReadEntryKind::PureRead => SqlResult::Ok(false)
+    ReadEntryKind::Mutating =>
+    if self.read_only {
+      SqlResult::Err(shell::ShellError::{ message: "sql handle read-only" })
+    } else {
+      SqlResult::Ok(false)
+    }
+    ReadEntryKind::TxCommit =>
+    if self.soon_open {
+      if self.savepoint_depth > 0 || self.in_soon_depth > 0 {
+        SqlResult::Err(shell::ShellError::{ message: "cannot commit inside managed savepoint or deferred step" })
+      } else {
+        match self.flush_soon() {
+          SqlResult::Ok(_) => SqlResult::Ok(true)
+          SqlResult::Err(e) => SqlResult::Err(e)
+        }
+      }
+    } else {
+      SqlResult::Ok(false)
+    }
+    ReadEntryKind::TxRollbackTo =>
+    if self.is_managed_savepoint_rollback(q) {
+      SqlResult::Err(shell::ShellError::{ message: "cannot roll back managed savepoint" })
+    } else {
+      SqlResult::Ok(false)
+    }
+    _ => SqlResult::Ok(false)
+  }
+}
+
+fn Sql::note_read_mutating(self : Sql, q : String, succeeded : Bool) -> Unit {
+  self.generation += 1L
+  self.occupied = None
+  self.note_write(q, false)
+  if succeeded {
+    match self.on_write { Some(f) => f(q); None => () }
+    self.note_wal_write(1, q.length().to_int64())
+  }
+}
+
+fn Sql::note_read_after(self : Sql, q : String, kind : ReadEntryKind) -> Unit {
+  let end = sql_trim_one_semi(q)
+  match kind {
+    ReadEntryKind::PureRead => ()
+    ReadEntryKind::Mutating => self.note_read_mutating(q, true)
+    ReadEntryKind::TxRollbackFull => {
+      self.tx_open = false
+      self.generation += 1L
+      self.any_table_gen += 1L
+      self.occupied = None
       if self.soon_open {
         self.clear_rolled_back_soon()
       }
-    } else if self.soon_open && sql_has_unsafe_tx_syntax(sql, end) {
-      self.settle_ended_soon()
+      if sql_has_multi_stmt_or_nul(q, end) {
+        self.sync_tx_open()
+      }
     }
-    return
-  }
-  self.generation += 1L
-  self.occupied = None
-  self.note_write(sql, false)
-  if self.soon_open && sql_has_unsafe_tx_syntax(sql, end) {
-    self.settle_ended_soon()
+    ReadEntryKind::TxRollbackTo => {
+      self.note_tx_sql(q, allow_multi=false)
+      self.generation += 1L
+      self.any_table_gen += 1L
+      self.occupied = None
+      if !self.soon_open && sql_has_unsafe_tx_syntax(q, end) {
+        self.sync_tx_open()
+      }
+    }
+    _ => {
+      self.note_tx_sql(q, allow_multi=false)
+      if !self.soon_open && sql_has_unsafe_tx_syntax(q, end) {
+        self.sync_tx_open()
+      }
+    }
   }
 }
 
@@ -1350,6 +1563,12 @@ pub fn Sql::as_built(self : Sql, sql : String) -> String {
 pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Array[Array[base_codec::Json]]] {
   match self.trace_reads { Some(trace) => trace(sql); None => () }
   let q = self.as_built(sql)
+  let kind = sql_read_entry_kind(q)
+  match self.prepare_read_entry(q, kind) {
+    SqlResult::Err(e) => return SqlResult::Err(e)
+    SqlResult::Ok(true) => return SqlResult::Ok([])
+    SqlResult::Ok(false) => ()
+  }
   let b = self.read_budget()
   if self.use_native {
     let read = match self.native_all(q, params_of_json(params), b) {
@@ -1358,9 +1577,16 @@ pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = [])
     }
     return match read {
       SqlResult::Err(e) if self.read_gave_way(b, e) => SqlResult::Err(e)
-      SqlResult::Err(e) => self.failed(e)
+      SqlResult::Err(e) => {
+        let gen_before = self.generation
+        let out = self.failed(e)
+        if kind is ReadEntryKind::Mutating && self.generation == gen_before {
+          self.note_read_mutating(q, false)
+        }
+        out
+      }
       SqlResult::Ok(rows) => {
-        self.note_read_sql(q)
+        self.note_read_after(q, kind)
         SqlResult::Ok(rows)
       }
     }
@@ -1379,9 +1605,16 @@ pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = [])
   }
   match read {
     SqlResult::Err(e) if self.read_gave_way(b, e) => SqlResult::Err(e)
-    SqlResult::Err(e) => self.failed(e)
+    SqlResult::Err(e) => {
+      let gen_before = self.generation
+      let out = self.failed(e)
+      if kind is ReadEntryKind::Mutating && self.generation == gen_before {
+        self.note_read_mutating(q, false)
+      }
+      out
+    }
     SqlResult::Ok(rows) => {
-      self.note_read_sql(q)
+      self.note_read_after(q, kind)
       SqlResult::Ok(rows)
     }
   }

@@ -417,11 +417,17 @@ fn read_entry_mock_sql(in_tx : Array[Bool]) -> Sql {
       if op == "sql.exec" || op == "sql.all" || op == "sql.run" {
         if sql.starts_with("BEGIN") || sql.starts_with("SAVEPOINT ") {
           in_tx[0] = true
-        } else if sql == "COMMIT" || sql == "ROLLBACK" || sql == "/* comment */ ROLLBACK" || sql == "ROLLBACK /* note */" {
+        } else if sql == "COMMIT" || sql == "COMMIT /* c */" || sql == "/* c */ END" || sql == "ROLLBACK" || sql == "ROLLBACK TRANSACTION trans_name" || sql == "/* comment */ ROLLBACK" || sql == "ROLLBACK /* note */" {
           in_tx[0] = false
         }
       }
       if op == "sql.all" {
+        if sql.contains("INSERT OR FAIL") {
+          return shell::AskResult::Err(shell::ShellError::{ message: "UNIQUE constraint failed: t.k" })
+        }
+        if sql.contains("no_such_tbl") {
+          return shell::AskResult::Err(shell::ShellError::{ message: "no such table: no_such_tbl" })
+        }
         if sql.contains("RETURNING") {
           return shell::AskResult::Ok(base_codec::json_arr([
             base_codec::json_arr([base_codec::json_int(1)]),
@@ -548,10 +554,16 @@ test "read entries invalidate rollbacks, DML RETURNING, WITH DML, comments, and 
     "EXPLAIN SELECT 1",
     "WITH c AS (SELECT 'UPDATE t') SELECT * FROM c",
     "WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<3) SELECT * FROM c",
-    "WITH recursive AS (SELECT 1) SELECT * FROM recursive",
+    "WITH \"recursive\" AS (SELECT 1) SELECT * FROM \"recursive\"",
+    "WITH RECURSIVE recursive(a) AS (VALUES(1)) SELECT * FROM recursive",
+    "WITH x$1 AS (SELECT 1) SELECT * FROM x$1",
     "WITH c(x) AS NOT MATERIALIZED (SELECT 'a''b') SELECT * FROM c",
     "WITH \"c\"(x) AS (SELECT 1 /* ) */ -- )\n) VALUES (1)",
+    "PRAGMA user_version",
+    "PRAGMA main.user_version",
     "PRAGMA table_info(t)",
+    "PRAGMA table_xinfo(t)",
+    "PRAGMA index_list(t)",
     "PRAGMA wal_checkpoint(PASSIVE)",
   ] {
     let w0 = db.write_generation()
@@ -598,6 +610,125 @@ test "read entries invalidate rollbacks, DML RETURNING, WITH DML, comments, and 
   db.invalidate_caches()
   if db.write_generation() != wi + 1L || db.table_generation("t") != ti + 1L {
     panic("invalidate_caches must advance both write_generation and table_generation")
+  }
+  db.close()
+}
+
+test "R2 read entry classifier: commit flushes soon, rollback names, pragma allowlist, read_only, partial write, managed savepoints, and tx_open sync" {
+  let in_tx = [false]
+  let db = read_entry_mock_sql(in_tx)
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let writes : Array[String] = []
+  db.observe_writes(fn(s : String) -> Unit { writes.push(s) })
+
+  // 1) COMMIT / END variants flush pending soon batch and never count as rollback
+  for q in ["COMMIT", "COMMIT /* c */", "/* c */ END"] {
+    let _ = unwrap_sql(db.run_soon("UPDATE t SET v = 'p'", [], schedule))
+    let fl = [0]
+    db.on_soon_before_commit("pref", fn(_b : Burst) -> SqlResult[Unit] {
+      fl[0] += 1
+      SqlResult::Ok(())
+    })
+    let c0 = db.soon_commit_count()
+    let r0 = db.soon_rollback_count()
+    let _ = unwrap_sql(db.all(q))
+    if db.has_soon_open() || fl[0] != 1 || db.soon_commit_count() != c0 + 1L || db.soon_rollback_count() != r0 {
+      panic("read-entry commit must flush soon batch without rollback: " + q)
+    }
+  }
+  let _ = unwrap_sql(db.run_soon("UPDATE t SET v = 'tr'", [], schedule))
+  let rbt0 = db.soon_rollback_count()
+  let _ = unwrap_sql(db.all("ROLLBACK TRANSACTION trans_name"))
+  if db.has_soon_open() || db.tx_open || db.soon_rollback_count() != rbt0 + 1L {
+    panic("ROLLBACK TRANSACTION trans_name must clear soon_open and tx_open")
+  }
+
+  // 2) Strict PRAGMA allowlist and EXPLAIN PRAGMA fail closed
+  for q in [
+    "PRAGMA user_version(5)",
+    "PRAGMA main.user_version(6)",
+    "PRAGMA optimize",
+    "PRAGMA writable_schema(1)",
+    "PRAGMA [main].incremental_vacuum(1)",
+    "PRAGMA \"main\".\"incremental_vacuum\"(1)",
+    "EXPLAIN PRAGMA case_sensitive_like(0)",
+    "EXPLAIN QUERY PLAN PRAGMA user_version(5)",
+  ] {
+    let w0 = db.write_generation()
+    let a0 = db.table_generation("alpha")
+    db.occupied = Some(77L)
+    let _ = unwrap_sql(db.all(q))
+    if db.write_generation() != w0 + 1L || db.table_generation("alpha") != a0 + 1L || db.occupied.is_some() {
+      panic("unsafe PRAGMA or EXPLAIN PRAGMA must fail closed: " + q)
+    }
+  }
+
+  // 3) observe_writes and wal_dirty_writes fire for Mutating RETURNING, not rollback
+  writes.clear()
+  let wd0 = db.wal_dirty_writes()
+  let _ = unwrap_sql(db.all("UPDATE t SET v = 'w' RETURNING v"))
+  if writes.length() != 1 || writes[0] != "UPDATE t SET v = 'w' RETURNING v" || db.wal_dirty_writes() != wd0 + 1L {
+    panic("all(UPDATE RETURNING) must notify observe_writes and increment wal_dirty_writes")
+  }
+  writes.clear()
+  let wd1 = db.wal_dirty_writes()
+  let _ = unwrap_sql(db.all("ROLLBACK"))
+  if writes.length() != 0 || db.wal_dirty_writes() != wd1 {
+    panic("ROLLBACK via all must not emit observe_writes or wal_dirty_writes")
+  }
+
+  // 4) Partial write error (INSERT OR FAIL ... RETURNING) still invalidates cache
+  for mode in 0..<2 {
+    let w0 = db.write_generation()
+    let t0 = db.table_generation("t")
+    let o0 = db.table_generation("other")
+    db.occupied = Some(42L)
+    let q = "INSERT OR FAIL INTO t (k) VALUES ('dup') RETURNING k"
+    if mode == 0 {
+      match db.all(q) { SqlResult::Err(_) => (); _ => panic("expected all Err") }
+    } else {
+      match db.all_within(budget(steps=Some(10000L)), q) { Within::Failed(_) => (); _ => panic("expected Within::Failed") }
+    }
+    if db.write_generation() != w0 + 1L || db.table_generation("t") != t0 + 1L || db.table_generation("other") != o0 || db.occupied.is_some() {
+      panic("INSERT OR FAIL error must invalidate target table and write_generation")
+    }
+  }
+
+  // 5) Managed savepoints block COMMIT and external ROLLBACK TO (including quoted/uppercase)
+  let _ = unwrap_sql(db.run_soon("UPDATE t SET v = 's'", [], schedule))
+  let b1 = Burst::new(db)
+  let _ = unwrap_sql(b1.begin())
+  let b2 = Burst::new(db)
+  let _ = unwrap_sql(b2.begin())
+  for q in ["COMMIT", "ROLLBACK TO burst_1", "ROLLBACK TO \"BURST_1\"", "ROLLBACK /* c */ TO SAVEPOINT burst_2"] {
+    match db.all(q) { SqlResult::Err(_) => (); _ => panic("all must reject " + q) }
+    match db.all_within(budget(steps=Some(10000L)), q) { Within::Failed(_) => (); _ => panic("all_within must reject " + q) }
+  }
+  let w_sp = db.write_generation()
+  let _ = unwrap_sql(db.all("ROLLBACK TO SAVEPOINT sp_user"))
+  if db.write_generation() != w_sp + 1L {
+    panic("user savepoint rollback must remain allowed and bump generation")
+  }
+  b2.rollback()
+  b1.rollback()
+  db.rollback_soon()
+
+  // 6) Commented rollback clears tx_open so a subsequent missing-table SELECT does not falsely bump generations
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  let _ = unwrap_sql(db.all("ROLLBACK /* note */"))
+  let w_after_rb = db.write_generation()
+  let a_after_rb = db.table_generation("alpha")
+  match db.all("SELECT * FROM no_such_tbl") { SqlResult::Err(_) => (); _ => panic("expected missing table error") }
+  if db.write_generation() != w_after_rb || db.table_generation("alpha") != a_after_rb {
+    panic("missing-table SELECT after ROLLBACK /* note */ must not falsely bump generations")
+  }
+
+  // 7) read_only handle rejects Mutating statements across all, query_each, all_within
+  db.set_read_only(true)
+  for q in ["UPDATE t SET v = 'ro' RETURNING v", "PRAGMA user_version(100)", "EXPLAIN PRAGMA case_sensitive_like(0)"] {
+    match db.all(q) { SqlResult::Err(_) => (); _ => panic("read_only all must reject: " + q) }
+    match db.query_each(q, [], fn(_r : SqlRow) -> Bool { true }) { SqlResult::Err(_) => (); _ => panic("read_only query_each must reject: " + q) }
+    match db.all_within(budget(steps=Some(10000L)), q) { Within::Refused(why) if why == "read_only" => (); _ => panic("read_only all_within must refuse read_only: " + q) }
   }
   db.close()
 }

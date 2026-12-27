@@ -1,6 +1,7 @@
 // End-to-end SQLite regression tests for `sql.pion` `table_generation` invalidation gaps.
 
 import "sql"
+import "store"
 
 struct TblCache {
   mut gen : Int64
@@ -936,9 +937,15 @@ test "sql_table_gen_invalidation: read entries invalidate rollbacks, DML RETURNI
     "WITH c AS (SELECT 'UPDATE t') SELECT * FROM c",
     "WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<3) SELECT * FROM c",
     "WITH \"recursive\" AS (SELECT 1) SELECT * FROM \"recursive\"",
+    "WITH RECURSIVE recursive(a) AS (VALUES(1)) SELECT * FROM recursive",
+    "WITH x$1 AS (SELECT 1) SELECT * FROM x$1",
     "WITH c(x) AS NOT MATERIALIZED (SELECT 'a''b') SELECT * FROM c",
     "WITH \"c\"(x) AS (SELECT 1 /* ) */ -- )\n) VALUES (1)",
+    "PRAGMA user_version",
+    "PRAGMA main.user_version",
     "PRAGMA table_info(t)",
+    "PRAGMA table_xinfo(t)",
+    "PRAGMA index_list(t)",
     "PRAGMA wal_checkpoint(PASSIVE)",
   ] {
     let w_n = db.write_generation()
@@ -988,6 +995,187 @@ test "sql_table_gen_invalidation: read entries invalidate rollbacks, DML RETURNI
   db.invalidate_caches()
   must(db.write_generation() == w_inv + 1L && db.table_generation("t") == t_inv + 1L, "invalidate_caches bumped both write_generation and table_generation")
   db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "sql_table_gen_invalidation: R2 commit/rollback/pragma/read_only/query_each/partial-write/burst" {
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // 1) Real store + reopen: COMMIT / END variants flush pref_put_soon_staged without loss; ROLLBACK TRANSACTION discards
+  for q in ["COMMIT /* c */", "/* c */ END", "COMMIT"] {
+    let r = rig("-tbl-gen-r2-commit")
+    let db = match store::open_account_db(r.sh, "acct") {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let _ = ok(db.run_soon("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('seed', '{}')", [], schedule))
+    let _ = ok(store::pref_put_soon_staged(db, "ws1", "theme", "\"dark\"", schedule))
+    let c0 = db.soon_commit_count()
+    let rb0 = db.soon_rollback_count()
+    let _ = ok(db.all(q))
+    must(!db.has_soon_open() && db.soon_commit_count() == c0 + 1L && db.soon_rollback_count() == rb0, "all(" + q + ") flushed soon batch")
+    db.close()
+    let dbb = match store::open_account_db(r.sh, "acct") {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let got = ok(store::get_workspace_pref(dbb, "ws1", "theme"))
+    must(got == Some("\"dark\""), "reopened pref persisted after all(" + q + ")")
+    dbb.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+  let rr = rig("-tbl-gen-r2-rbtn")
+  let dbr = match store::open_account_db(rr.sh, "acct") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let _ = ok(dbr.run_soon("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('seed', '{}')", [], schedule))
+  let _ = ok(store::pref_put_soon_staged(dbr, "ws1", "theme", "\"lost\"", schedule))
+  let rb_t0 = dbr.soon_rollback_count()
+  let _ = ok(dbr.all("ROLLBACK TRANSACTION trans_name"))
+  must(!dbr.has_soon_open() && !ok(dbr.in_transaction()) && dbr.soon_rollback_count() == rb_t0 + 1L, "ROLLBACK TRANSACTION trans_name cleared soon_open")
+  dbr.close()
+  let dbr2 = match store::open_account_db(rr.sh, "acct") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  must(ok(store::get_workspace_pref(dbr2, "ws1", "theme")).is_none(), "rolled-back pref not persisted")
+  dbr2.close()
+  let _ = ok(sql::delete_db(rr.sh, "acct"))
+  rr.done()
+
+  // 2) Strict PRAGMA allowlist, EXPLAIN PRAGMA, query_each first-row accounting, partial-write errors, observe_writes, wal_dirty_writes, Burst protection, tx_open sync
+  let r = rig("-tbl-gen-r2-core")
+  let db = match store::open_account_db(r.sh, "acct") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let writes : Array[String] = []
+  db.observe_writes(fn(s : String) -> Unit { writes.push(s) })
+  for q in [
+    "PRAGMA user_version(5)",
+    "PRAGMA main.user_version(6)",
+    "PRAGMA optimize",
+    "PRAGMA [main].incremental_vacuum(1)",
+    "PRAGMA \"main\".\"incremental_vacuum\"(1)",
+    "EXPLAIN PRAGMA case_sensitive_like(0)",
+  ] {
+    let w0 = db.write_generation()
+    let o0 = db.table_generation("account_doc")
+    let _ = ok(db.all(q))
+    must(db.write_generation() == w0 + 1L && db.table_generation("account_doc") == o0 + 1L, "unsafe pragma or EXPLAIN PRAGMA invalidated: " + q)
+  }
+  let _ = ok(db.run("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('doc1', '{\"v\":1}')"))
+  must(ok(store::get_account_doc(db, "doc1")) == Some("{\"v\":1}"), "primed doc1 cache")
+
+  // Native query_each accounts before first on_row callback and does not double-bump
+  writes.clear()
+  let w_qe = db.write_generation()
+  let t_qe = db.table_generation("account_doc")
+  let wd_qe = db.wal_dirty_writes()
+  let seen_doc = [""]
+  let seen_w = [0L]
+  let seen_t = [0L]
+  let _ = ok(db.query_each("UPDATE account_doc SET json = '{\"v\":2}' WHERE name = 'doc1' RETURNING name", [], fn(_row : sql::SqlRow) -> Bool {
+    seen_w[0] = db.write_generation()
+    seen_t[0] = db.table_generation("account_doc")
+    seen_doc[0] = ok(store::get_account_doc(db, "doc1")).unwrap_or("")
+    true
+  }))
+  must(seen_doc[0] == "{\"v\":2}", "on_row saw updated account_doc immediately, got " + seen_doc[0])
+  must(seen_w[0] == w_qe + 1L && db.write_generation() == w_qe + 1L, "query_each bumped write_generation exactly once")
+  must(seen_t[0] == t_qe + 1L && db.table_generation("account_doc") == t_qe + 1L, "query_each bumped account_doc gen exactly once")
+  must(writes.length() == 1 && db.wal_dirty_writes() == wd_qe + 1L, "query_each fired observe_writes and wal_dirty_writes")
+
+  // all and all_within UPDATE RETURNING also fire observe_writes and wal_dirty_writes
+  for mode in 0..<2 {
+    writes.clear()
+    let wd = db.wal_dirty_writes()
+    let q = if mode == 0 {
+      "UPDATE account_doc SET json = '{\"v\":3}' WHERE name = 'doc1' RETURNING name"
+    } else {
+      "UPDATE account_doc SET json = '{\"v\":4}' WHERE name = 'doc1' RETURNING name"
+    }
+    if mode == 0 {
+      let _ = ok(db.all(q))
+    } else {
+      match db.all_within(sql::budget(steps=Some(10000L)), q) {
+        sql::Within::Done(_) => ()
+        _ => panic("expected Within::Done for all_within UPDATE RETURNING")
+      }
+    }
+    must(writes.length() == 1 && writes[0] == q && db.wal_dirty_writes() == wd + 1L, "read-entry write fired observe_writes and wal_dirty_writes")
+  }
+
+  // Partial-write errors (INSERT OR FAIL ... RETURNING) invalidate cache across all 3 entries
+  let _ = ok(db.run("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('dup', '{}')"))
+  for mode in 0..<3 {
+    let key = "new_" + mode.to_string()
+    must(ok(store::get_account_doc(db, key)).is_none(), "primed absent cache for " + key)
+    let q = "INSERT OR FAIL INTO account_doc (name, json) VALUES ('" + key + "', '{\"ok\":true}'), ('dup', '{}') RETURNING name"
+    let w0 = db.write_generation()
+    let t0 = db.table_generation("account_doc")
+    if mode == 0 {
+      match db.all(q) { sql::SqlResult::Err(_) => (); _ => panic("expected all INSERT OR FAIL Err") }
+    } else if mode == 1 {
+      match db.query_each(q, [], fn(_row : sql::SqlRow) -> Bool { true }) { sql::SqlResult::Err(_) => (); _ => panic("expected query_each INSERT OR FAIL Err") }
+    } else {
+      match db.all_within(sql::budget(steps=Some(10000L)), q) { sql::Within::Failed(_) => (); _ => panic("expected all_within INSERT OR FAIL Failed") }
+    }
+    must(db.write_generation() > w0 && db.table_generation("account_doc") > t0, "partial write error bumped gens for mode " + mode.to_string())
+    must(ok(store::get_account_doc(db, key)) == Some("{\"ok\":true}"), "partial write row visible after error for mode " + mode.to_string())
+  }
+
+  // Managed savepoints block COMMIT and external ROLLBACK TO
+  let _ = ok(db.run_soon("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('sp', '{}')", [], schedule))
+  let b1 = sql::Burst::new(db)
+  let _ = ok(b1.begin())
+  let b2 = sql::Burst::new(db)
+  let _ = ok(b2.begin())
+  for q in ["COMMIT", "ROLLBACK TO burst_1", "ROLLBACK TO \"BURST_1\"", "ROLLBACK /* c */ TO SAVEPOINT burst_2"] {
+    match db.all(q) { sql::SqlResult::Err(_) => (); _ => panic("all must reject " + q) }
+    match db.query_each(q, [], fn(_row : sql::SqlRow) -> Bool { true }) { sql::SqlResult::Err(_) => (); _ => panic("query_each must reject " + q) }
+    match db.all_within(sql::budget(steps=Some(10000L)), q) { sql::Within::Failed(_) => (); _ => panic("all_within must reject " + q) }
+  }
+  b2.rollback()
+  b1.rollback()
+  db.rollback_soon()
+
+  // ROLLBACK /* c */ syncs tx_open so a following missing-table SELECT does not falsely bump generations
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.all("ROLLBACK /* c */"))
+  let w_rb = db.write_generation()
+  let t_rb = db.table_generation("account_doc")
+  match db.all("SELECT * FROM no_such_tbl") { sql::SqlResult::Err(_) => (); _ => panic("expected missing table error") }
+  must(db.write_generation() == w_rb && db.table_generation("account_doc") == t_rb, "missing-table SELECT after ROLLBACK /* c */ did not bump gens")
+
+  // 3) Future-version read_only handle rejects Mutating across all 3 entries and leaves disk unchanged
+  let _ = ok(db.run("PRAGMA user_version = 99"))
+  db.close()
+  let dbf = match store::open_account_db(r.sh, "acct") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  must(dbf.is_read_only(), "future version handle is read_only")
+  for q in ["UPDATE account_doc SET json = '{\"hack\":1}' WHERE name = 'doc1' RETURNING name", "PRAGMA user_version(100)"] {
+    match dbf.all(q) { sql::SqlResult::Err(_) => (); _ => panic("read_only all must reject: " + q) }
+    match dbf.query_each(q, [], fn(_row : sql::SqlRow) -> Bool { true }) { sql::SqlResult::Err(_) => (); _ => panic("read_only query_each must reject: " + q) }
+    match dbf.all_within(sql::budget(steps=Some(10000L)), q) {
+      sql::Within::Refused(why) => must(why == "read_only", "expected read_only refusal")
+      _ => panic("read_only all_within must refuse: " + q)
+    }
+  }
+  dbf.close()
+  let dbf2 = match store::open_account_db(r.sh, "acct") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let uv = ok(dbf2.all("PRAGMA user_version"))
+  must(sql::col_int(uv[0], 0) == 99, "user_version stayed 99 after rejected writes")
+  must(ok(store::get_account_doc(dbf2, "doc1")) == Some("{\"v\":4}"), "doc1 stayed unchanged after rejected writes")
+  dbf2.close()
   let _ = ok(sql::delete_db(r.sh, "acct"))
   r.done()
 }

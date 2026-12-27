@@ -251,6 +251,46 @@ pub fn SqlRow::col_bool(self : SqlRow, i : Int) -> Bool {
   }
 }
 
+fn Sql::query_each_mutating(self : Sql, q : String, params : Array[SqlParam], on_row : (SqlRow) -> Bool, b : Option[Budget]) -> SqlResult[Unit] {
+  let f = the_driver().query_each
+  let mut accounted = false
+  let wrapped = fn(row : SqlRow) -> Bool {
+    if !accounted {
+      accounted = true
+      self.note_read_mutating(q, true)
+    }
+    on_row(row)
+  }
+  let read = fn(own : Option[Budget]) -> Result[Unit, shell::ShellError] {
+    self.shell.tallied("sql.all", driver_mark, fn() -> Result[Unit, shell::ShellError] {
+      f(self.id, q, params, wrapped, own)
+    })
+  }
+  let r = match read(b) {
+    Err(e) => if b.is_some() && read_refused(e) { read(None) } else { Err(e) }
+    done => done
+  }
+  match r {
+    Ok(_) => {
+      if !accounted {
+        self.note_read_mutating(q, true)
+      }
+      SqlResult::Ok(())
+    }
+    Err(e) =>
+    if self.read_gave_way(b, e) {
+      SqlResult::Err(e)
+    } else {
+      let gen_before = self.generation
+      let out = self.failed(e)
+      if !accounted && self.generation == gen_before {
+        self.note_read_mutating(q, false)
+      }
+      out
+    }
+  }
+}
+
 /// Each row of `sql` handed to `on_row` as it is read (`false` from it: no more), with no row kept: the rows `all`
 /// answers, its trace and its indexes not yet made (`as_built`) the same.
 pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_row : (SqlRow) -> Bool) -> SqlResult[Unit] {
@@ -266,9 +306,18 @@ pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_ro
     }
   }
   match self.trace_reads { Some(trace) => trace(sql); None => () }
-  let f = the_driver().query_each
   let q = self.as_built(sql)
+  let kind = sql_read_entry_kind(q)
+  match self.prepare_read_entry(q, kind) {
+    SqlResult::Err(e) => return SqlResult::Err(e)
+    SqlResult::Ok(true) => return SqlResult::Ok(())
+    SqlResult::Ok(false) => ()
+  }
   let b = self.read_budget()
+  if kind is ReadEntryKind::Mutating {
+    return self.query_each_mutating(q, params, on_row, b)
+  }
+  let f = the_driver().query_each
   let read = fn(own : Option[Budget]) -> Result[Unit, shell::ShellError] {
     self.shell.tallied("sql.all", driver_mark, fn() -> Result[Unit, shell::ShellError] {
       f(self.id, q, params, on_row, own)
@@ -282,7 +331,7 @@ pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_ro
   match r {
     Err(e) if self.read_gave_way(b, e) => SqlResult::Err(e)
     Ok(_) => {
-      self.note_read_sql(q)
+      self.note_read_after(q, kind)
       SqlResult::Ok(())
     }
     Err(e) => self.failed(e)
