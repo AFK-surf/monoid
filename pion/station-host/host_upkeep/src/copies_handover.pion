@@ -508,7 +508,7 @@ fn Copies::hand_over_origin(
   roster : Array[String],
   origin : String,
   seen : Map[String, Bool],
-  unreached_peers~ : Map[String, Bool] = Map::new(),
+  unreached_peers~ : Map[String, Failed] = Map::new(),
   attempts~ : Array[Int] = [0],
 ) -> Option[Int64] {
   let ws_dir = root + "/" + ws
@@ -609,11 +609,7 @@ fn Copies::hand_over_origin(
       if stopped() { return None }
       if unreached_peers.contains(peer) { all = false; broke = true; continue }
       step += 1
-      let peer_ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-        let res = self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
-        if let Err(f) = res { note_unreached_failure(unreached_peers, peer, f) }
-        res
-      }
+      let peer_ask = self.handover_peer_ask(unreached_peers, ask, now_ms, ws, peer)
       // (the chats deleted since either copy was made: none is handed on, and the list goes with the copy)
       let shared = self.handle.deleted_shared(root, ws, origin, peer_ask)
       let lists = shared.unwrap_or(Lists::Clean)
@@ -678,11 +674,7 @@ fn Copies::hand_over_origin(
         if at >= last_upload { continue }
         if stopped() { return None }
         if unreached_peers.contains(peer) { still_all = false; let _ = verified_at.remove(peer); continue }
-        let peer_ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-          let res = self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
-          if let Err(f) = res { note_unreached_failure(unreached_peers, peer, f) }
-          res
-        }
+        let peer_ask = self.handover_peer_ask(unreached_peers, ask, now_ms, ws, peer)
         match place_held_with(peer_ask, ws, origin, in_step=fn(f) { copies_step("parse", f) }) {
           Ok(h) => {
             let by = Comparing::new(stopped=stopped)
