@@ -609,7 +609,9 @@ test "monoid.link on a phone: long messages gone through by a finger, up and bac
         }
         out
       }
-      let mut followed = 0
+      // (the frames a paragraph went all the finger's way on, back up the chat and down it)
+      let mut up = 0
+      let mut down = 0
       for by in [24.0, 24.0, -24.0, -24.0] {
         let from = if by > 0.0 { 164.0 } else { 664.0 }
         t.touch(0, 195.0, from)
@@ -619,21 +621,23 @@ test "monoid.link on a phone: long messages gone through by a finger, up and bac
           t.touch(1, 195.0, from + by * i.to_double())
           t.frame(ms=0.0)
           let now = places()
+          let mut whole = false
           // (the first two are the finger's way before it takes the chat)
           if i <= 2 { continue }
           for words in now.keys() {
             if was.get(words) is Some(a) && now.get(words) is Some(b) && a != spp_twice && b != spp_twice {
               // (at the chat's own end it goes less than the finger, never more nor the other way)
               let went = (b - a) / by
-              followed = followed + 1
+              if (went - 1.0).abs() < 0.05 { whole = true }
               if went > 1.05 || went < -0.05 { off.push("platform \{platform}, \{scale}x, by \{by}, step \{i}: \{words} went \{b - a}") }
             }
           }
+          if whole { if by > 0.0 { up = up + 1 } else { down = down + 1 } }
         }
         t.touch(2, 195.0, from + by * 20.0)
         t.run_for(ui::move_most_ms)
       }
-      spp_must(followed > 40, "paragraphs seen under the finger, platform \{platform}: \{followed}")
+      spp_must(up >= 12 && down >= 12, "platform \{platform}, \{scale}x: under the finger on \{up} frames up the chat, \{down} down it")
       spp_done()
       t.dispose()
     }

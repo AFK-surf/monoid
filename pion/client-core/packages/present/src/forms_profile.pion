@@ -451,16 +451,7 @@ fn fm_runtime_transport_text(transports : Array[String], lang : String) -> Strin
 }
 
 fn fm_acp_cmd_valid(cmd : String) -> Bool {
-  if fm_trim(cmd).length() == 0 {
-    return false
-  }
-  for i in 0..<cmd.length() {
-    let c = cmd.code_unit_at(i)
-    if c == 0 || c == 10 || c == 13 {
-      return false
-    }
-  }
-  true
+  fm_trim(cmd).length() != 0 && core_bus::acp_command_one_line(cmd)
 }
 
 fn fm_acp_split_args(raw : String) -> Array[String] {

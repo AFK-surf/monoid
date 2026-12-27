@@ -486,6 +486,17 @@ pub fn item_field_set_shown(instance_id : Int, field_key : String, shown : Bool)
 // moved to 00_init_order.pion: vault_serial
 
 ///|
+/// What an item keeps as its field `f`, "" none: words not changed since the item was opened (`was`) as they were, to
+/// the last character; a private key or a file as pasted (its last line break is part of it); the rest without the
+/// spaces and line breaks around them, a carriage return too.
+fn vault_kept_words(was : Option[codec::Json], words : collections::OrderedMap[String, String], f : String) -> String {
+  let typed = collections::ordered_map_get_mapkey(words, f).unwrap_or("")
+  if typed == text(field(was, "fields"), f) { return typed }
+  let bare = utf16::trim(typed, chars=" \r\n")
+  if bare != "" && (f == "private_key" || f == "content") { typed } else { bare }
+}
+
+///|
 /// What `vault.putItem` is given for an item: the vault, the item's id where it is one already, what
 /// it holds (`words`: its fields' words by name, as typed; `about`, what it is for, its notes), and, where agents may
 /// ask for it, how (`mode`, its hosts, its variable), its longest grant (`lasts`: "default" its vault's), its about, and
@@ -501,9 +512,8 @@ pub fn vault_put_params(vault : String, id : Option[String], was : Option[codec:
   }
   let fields : Array[(String, codec::Json)] = []
   for f in vault_fields(k) {
-    // a private key as pasted (its last line break is part of it); the rest without the spaces around them
-    let v = if f == "private_key" || f == "content" { collections::ordered_map_get_mapkey(words, f).unwrap_or("") } else { got(f) }
-    if utf16::trim(v, chars=" \n") != "" {
+    let v = vault_kept_words(was, words, f)
+    if v != "" {
       fields.push((f, str(v)))
     }
   }
@@ -559,16 +569,17 @@ pub fn vault_hosts(words : collections::OrderedMap[String, String]) -> Array[Str
 }
 
 ///|
-/// Whether an item's words can be saved: its name, what its kind needs, and the hosts where a
-/// proxy gives it; the problem's name, or "" none.
-pub fn vault_problem(k : String, words : collections::OrderedMap[String, String], agent : Bool, mode : String) -> String {
+/// Whether an item's words can be saved (`was`: the item opened, none for a new one): its name, what its kind needs, and
+/// the hosts where a proxy gives it; the problem's name, or "" none.
+pub fn vault_problem(was : Option[codec::Json], k : String, words : collections::OrderedMap[String, String], agent : Bool, mode : String) -> String {
   let got = fn(f : String) { utf16::trim(collections::ordered_map_get_mapkey(words, f).unwrap_or(""), chars=" \n") }
+  let holds = fn(f : String) { vault_kept_words(was, words, f) != "" }
   let filled_in = match k {
-    "token" => got("value") != ""
-    "ssh_key" => got("private_key") != ""
-    "file" => got("content") != ""
-    "browser" => got("cookies") != ""
-    _ => got("username") != "" || got("password") != ""
+    "token" => holds("value")
+    "ssh_key" => holds("private_key")
+    "file" => holds("content")
+    "browser" => holds("cookies")
+    _ => holds("username") || holds("password")
   }
   if got("name") == "" {
     "name"

@@ -403,21 +403,24 @@ test "a station's variables: the core's struct in the field, a wrong line said a
 }
 
 ///|
-test "a custom ACP command pasted in two lines is shown as it is and cannot be saved; of one line it can" {
+test "a custom ACP command pasted in two lines, however they are broken, is shown as it is and cannot be saved; of one line it can" {
   let core = form_core(fn(s) { s })
   let t = station_part_tester(fn(p) { acp_editor_node(p, core, "ws1/st1", "local", fn() { Option::None }, fn() { Option::None }, fn() { }) }, w=640.0, h=720.0, platform=0)
   let tip = sf::t("core-views.flow.acp_command_placeholder")
   let save = sf::t("common.save")
   t.click(.TextField, label=tip)
-  t.paste("sample one\nsample two")
-  t.run_for(ui::move_most_ms)
-  let got = t.get(.TextField, label=tip).value
-  if got != "sample one\nsample two" { panic("shown as " + got) }
-  if !t.get(.Button, label=save).disabled { panic("two lines can be saved") }
-  t.key(ui::key_code_select_all, mods=ui::mod_cmd)
-  t.paste("sample one")
-  t.run_for(ui::move_most_ms)
-  if t.get(.Button, label=save).disabled { panic("one line cannot be saved") }
+  for sep in ["\n", "\r\n", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}"] {
+    let two = "sample one" + sep + "sample two"
+    t.paste(two)
+    t.run_for(ui::move_most_ms)
+    if t.get(.TextField, label=tip).value != two { panic("not shown as pasted") }
+    if !t.get(.Button, label=save).disabled { panic("two lines can be saved") }
+    t.key(ui::key_code_select_all, mods=ui::mod_cmd)
+    t.paste("sample one")
+    t.run_for(ui::move_most_ms)
+    if t.get(.Button, label=save).disabled { panic("one line cannot be saved") }
+    t.key(ui::key_code_select_all, mods=ui::mod_cmd)
+  }
 }
 
 ///|

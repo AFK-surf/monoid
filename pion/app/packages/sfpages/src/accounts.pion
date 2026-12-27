@@ -3285,7 +3285,7 @@ fn acp_editor_node(k : view::View, core : settings::Core, address : String, id :
   let can_save = fn() -> Bool {
     if show_cmd() {
       let c = utf16::trim(cmd_field.text(), chars=" \t\r\n")
-      if cmd_field.text().contains("\n") || cmd_field.text().contains("\r") { return false }
+      if !core_bus::acp_command_one_line(cmd_field.text()) { return false }
       if need_cmd() && c == "" { return false }
       if cmd_err() != "" { return false }
     }

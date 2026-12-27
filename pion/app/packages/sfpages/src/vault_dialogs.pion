@@ -434,7 +434,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
           error.set(settings::vault_said(err).unwrap_or(""))
         }
       })
-    }, tone=.Primary, busy=fn() { saving.get() }, disabled=fn() { is_revoked() || settings::vault_problem(k(), words(), agent.get(), mode.get()) != "" }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+    }, tone=.Primary, busy=fn() { saving.get() }, disabled=fn() { is_revoked() || settings::vault_problem(was, k(), words(), agent.get(), mode.get()) != "" }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     |> ignore
   }, on_gone=fn() {
     mark_revoked()
