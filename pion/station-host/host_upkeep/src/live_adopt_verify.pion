@@ -227,7 +227,7 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
           let prev_retired = prev_set.contains(bp)
           let pw_ok = !prev_retired && match prewrite_present { Some(m) => m.get(c.stored) == Some(loc); None => false }
           let pw_bad = !prev_retired && match prewrite_broken { Some(m) => m.get(c.stored) == Some(loc); None => false }
-          if pw_ok && !pw_bad && cat.get("z:" + bp)?.is_none() {
+          if pw_ok && !pw_bad {
             inv.present.set(c.stored, true)
             return Ok(true)
           }
@@ -257,7 +257,7 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
         }
         let pw_ok = match prewrite_present { Some(m) => m.get(c.stored) == Some(prior); None => false }
         let pw_bad = match prewrite_broken { Some(m) => m.get(c.stored) == Some(prior); None => false }
-        if pw_ok && !pw_bad && cat.get("z:" + prior)?.is_none() {
+        if pw_ok && !pw_bad {
           inv.present.set(c.stored, true)
           return Ok(true)
         }
@@ -322,7 +322,7 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
             let pw_ok = !prev_retired && match prewrite_present { Some(m) => m.get(stored) == Some(loc); None => false }
             let pw_bad = !prev_retired && match prewrite_broken { Some(m) => m.get(stored) == Some(loc); None => false }
             if !pre_broken && !pw_bad {
-              if pw_ok && cat.get("z:" + bp)?.is_none() {
+              if pw_ok {
                 inv.present.set(stored, true)
                 kept_small = true
               } else {
@@ -354,7 +354,7 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
           }
           let pw_ok = match prewrite_present { Some(m) => m.get(stored) == Some(prior); None => false }
           let pw_bad = match prewrite_broken { Some(m) => m.get(stored) == Some(prior); None => false }
-          if pw_ok && !pw_bad && cat.get("z:" + prior)?.is_none() {
+          if pw_ok && !pw_bad {
             inv.present.set(stored, true)
             continue
           }

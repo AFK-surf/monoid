@@ -155,7 +155,7 @@ fn live_precheck_adopt_small_priors(
                 continue
               }
               let pw_ok = match prewrite_present { Some(m) => m.get(stored) == Some(loc); None => false }
-              if pw_ok && cat.get("z:" + bp)?.is_none() {
+              if pw_ok {
                 seen.set(stored, true)
                 inv.present.set(stored, true)
                 continue
