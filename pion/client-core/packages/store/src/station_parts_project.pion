@@ -655,7 +655,6 @@ pub fn upsert_overview_with_parts(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(count) => {
         slots_written(b.db, slots_before)
-        if count > 0 { part_slim_full_forget(b.db, station) }
         count
       }
     }
