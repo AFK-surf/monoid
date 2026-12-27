@@ -991,7 +991,7 @@ test("Static guard: station packages set a connection's own PRAGMAs through Db::
   assert.deepStrictEqual(found, [], "set a connection's own settings through sql_db's Db::set_* (sql_db/AGENTS.md)");
 });
 
-// ── Production station code must never call `.handle_id(` or `Db::handle_id(` outside `sql_db.pion`:
+// ── Production station code must never reference `.handle_id` or `::handle_id` outside `sql_db.pion`:
 // `Db::handle_id()` sets `raw_handle_exposed` / `conn_has_untrusted_temp`, blocking `BRIEF` reuse
 // and inducing spurious `EXT_MISMATCH_WAVE`. Production read caches must use `Db::conn_token()`. ──
 
@@ -999,17 +999,20 @@ function findHandleIdCalls(source: string): { line: number; text: string }[] {
   const code = stripPionCommentsLexical(source);
   const out: { line: number; text: string }[] = [];
   const rawLines = source.split("\n");
-  for (const m of code.matchAll(/(?:\.|::)\s*handle_id\s*\(/g)) {
+  for (const m of code.matchAll(/(?:\.|::)\s*handle_id\b/g)) {
     const line = code.slice(0, m.index).split("\n").length;
     out.push({ line, text: (rawLines[line - 1] ?? "").trim() });
   }
   return out;
 }
 
-test("Static guard: station production code forbids .handle_id( and ::handle_id( outside sql_db.pion", () => {
-  // Counter-example self-tests: catches real calls (dot, qualified ::, spaced, multiline, and post-URL-string calls),
-  // skips comments and string literals.
+test("Static guard: station production code forbids .handle_id and ::handle_id outside sql_db.pion", () => {
+  // Counter-example self-tests: catches real calls and value references (dot, qualified ::, grouped call,
+  // function value, spaced, multiline, and post-URL-string calls), skips comments, string literals,
+  // and longer identifiers like `handle_id_next`.
   assert.equal(findHandleIdCalls("let _ = db.handle_id()").length, 1);
+  assert.equal(findHandleIdCalls("let _ = (db.handle_id)()").length, 1);
+  assert.equal(findHandleIdCalls("let f = sql_db::Db::handle_id").length, 1);
   assert.equal(findHandleIdCalls("let id = conn . handle_id ()").length, 1);
   assert.equal(findHandleIdCalls("let _ = sql_db::Db::handle_id(db)").length, 1);
   assert.equal(findHandleIdCalls("let _ = Db :: handle_id (db)").length, 1);
@@ -1020,17 +1023,19 @@ test("Static guard: station production code forbids .handle_id( and ::handle_id(
   assert.equal(
     findHandleIdCalls('let u = "https://example.com"; let _ = db.handle_id()').length,
     1,
-    "URL string literal before .handle_id( must NOT hide the call",
+    "URL string literal before .handle_id must NOT hide the reference",
   );
   assert.equal(findHandleIdCalls("// db.handle_id()\n/* conn.handle_id() */\n// Db::handle_id(db)\nlet x = 1").length, 0);
   assert.equal(findHandleIdCalls('let s = "db.handle_id() sql_db::Db::handle_id(db)"').length, 0);
   assert.equal(findHandleIdCalls('let s = "ok \\" db.handle_id()"').length, 0);
   assert.equal(findHandleIdCalls("let _ = db.conn_token()").length, 0);
+  assert.equal(findHandleIdCalls("let _ = db.handle_id_next()").length, 0);
+  assert.equal(findHandleIdCalls("let _ = Db::handle_id_str(db)").length, 0);
 
   const commonSrc = readFileSync(join(REPO_ROOT, "pion/station/packages/readops_core/src/common.pion"), "utf8");
   assert.ok(
     findHandleIdCalls(commonSrc + "\nlet _ = db.handle_id()\n").length >= 1,
-    "mutated readops_core/src/common.pion with .handle_id( must be caught",
+    "mutated readops_core/src/common.pion with .handle_id must be caught",
   );
 
   const allowedFile = "pion/station/packages/sql_db/src/sql_db.pion";
@@ -1051,6 +1056,6 @@ test("Static guard: station production code forbids .handle_id( and ::handle_id(
   assert.deepStrictEqual(
     found,
     [],
-    "forbidden handle_id( call in production code (use Db::conn_token() instead so BRIEF and EXT_MISMATCH_WAVE stay clean)",
+    "forbidden handle_id reference in production code (use Db::conn_token() instead so BRIEF and EXT_MISMATCH_WAVE stay clean)",
   );
 });
