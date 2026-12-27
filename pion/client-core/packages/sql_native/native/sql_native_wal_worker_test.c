@@ -611,7 +611,7 @@ static void test_high_water_caps_and_owed(const char dir[512]) {
     double fg_ms = ms_since(t0);
     stats(h, o);
     int64_t waits_after_fg = o[10], us_after_fg = o[12];
-    CHECK(fg_ms < 300.0 && waits_after_fg == 1 && us_after_fg > 0,
+    CHECK(o[4] == runs_r2 && waits_after_fg == 1 && us_after_fg > 0,
           "fg high-water cap (fg=%.2fms waits=%lld us=%lld)", fg_ms, (long long)waits_after_fg, (long long)us_after_fg);
 
     // A second capped high-water commit during the same worker round skips waiting immediately.
@@ -663,6 +663,8 @@ static void test_high_water_caps_and_owed(const char dir[512]) {
     sqn_wal_test_hold(1);
     put_one_tx(db, 20000, SQN_THRESHOLD_FRAMES + 100);
     sqn_wal_test_hold(-1);
+    stats(h, o);
+    int64_t runs_bg = o[4];
     sqn_wal_set_fg(h, 0);
     t0 = now_ns();
     on_commit((void *)(uintptr_t)h, NULL, "main", SQN_HIGH_WATER_FRAMES + 200);
@@ -670,7 +672,7 @@ static void test_high_water_caps_and_owed(const char dir[512]) {
     stats(h, o);
     printf("high_water_caps: fg=%.2fms fg2=%.2fms bg=%.2fms hw_wait_us=%lld\n",
            fg_ms, fg2_ms, bg_ms, (long long)o[12]);
-    CHECK(bg_ms >= 40.0 && bg_ms < 300.0, "bg high-water commit must wait ~50ms and < 300ms (got %.2fms)", bg_ms);
+    CHECK(bg_ms >= 40.0 && o[4] == runs_bg, "bg high-water commit must wait ~50ms and return while its round is held (got %.2fms)", bg_ms);
     CHECK(o[10] == 3 && o[12] >= us_before_bg + 40000,
           "bg waits=%lld hw_wait_us=%lld (prev=%lld)",
           (long long)o[10], (long long)o[12], (long long)us_before_bg);

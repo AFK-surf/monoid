@@ -304,10 +304,11 @@ test "high-water commits honor fg and bg wait caps, report walWorkerHwWaitMs, an
   unsafe { ww_hold(-1) }
   must(db.wal_owed_frames() > 0, "owed frames positive while worker is held")
   // Foreground default cap (8 ms) on a small 10-row commit.
+  let runs1 = ww_stat(h, 4)
   let fg_ms = ww_put_timed_commit(db, 13000, 10)
   let waits1 = ww_stat(h, 10)
   let wait_us1 = ww_stat(h, 12)
-  must(fg_ms < 300L && waits1 == 1L && wait_us1 > 0L, "fg high-water commit waited " + fg_ms.to_string() + "ms waits=" + waits1.to_string() + " us=" + wait_us1.to_string())
+  must(ww_stat(h, 4) == runs1 && waits1 == 1L && wait_us1 > 0L, "fg high-water commit waited " + fg_ms.to_string() + "ms waits=" + waits1.to_string() + " us=" + wait_us1.to_string())
   // A second high-water commit in the same held round skips waiting immediately.
   let _ = ww_put_timed_commit(db, 13020, 10)
   must(ww_stat(h, 10) == waits1 && ww_stat(h, 12) == wait_us1, "same-round commit skipped wait")
@@ -322,10 +323,11 @@ test "high-water commits honor fg and bg wait caps, report walWorkerHwWaitMs, an
   unsafe { ww_hold(1) }
   must(unsafe { ww_resume(h, 0) } == 0, "resume wakes bg round")
   unsafe { ww_hold(-1) }
+  let runs2 = ww_stat(h, 4)
   let bg_ms = ww_put_timed_commit(db, 33000, 10)
   let waits2 = ww_stat(h, 10)
   let wait_us = ww_stat(h, 12)
-  must(bg_ms >= 40L && bg_ms < 300L, "bg high-water commit waited " + bg_ms.to_string() + "ms")
+  must(bg_ms >= 40L && ww_stat(h, 4) == runs2, "bg high-water commit waited " + bg_ms.to_string() + "ms")
   must(waits2 == waits1 + 1L && wait_us >= wait_us1 + 40000L, "bg hw_wait_us recorded: " + wait_us.to_string())
   let w = ww_wal_said(r)
   must(ww_said(w, "walWorkerHwWaitMs") == Some(wait_us / 1000L), "walWorkerHwWaitMs exported: " + base_codec::json_stringify(w))
