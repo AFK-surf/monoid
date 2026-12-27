@@ -234,7 +234,7 @@ test "parity(hub-recover-online-bounded): restore_waiting_timers skips 40/400 id
     let mut thread_reads = 0
     db.set_query_observer(
       Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, steps : Int) -> Unit {
-        if sql == RECOVER_WAITS_INDEXED_SQL {
+        if sql == RECOVER_WAITS_ORDERED_INDEXED_SQL {
           recover_steps = recover_steps + steps
         } else if sql.contains("FROM threads") || sql.contains("FROM thread_sessions") {
           thread_reads = thread_reads + 1

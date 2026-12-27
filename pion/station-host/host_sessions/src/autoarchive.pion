@@ -165,7 +165,7 @@ fn session_has_kept_thread(db : sql_db::Db, key : String) -> Bool {
 }
 
 fn autoarchive_turn_blocks(db : sql_db::Db, k : base_codec::Json, allow_block~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
-  match db.first("SELECT ended_at, declared FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [k])? {
+  match db.first("SELECT ended_at, declared FROM turns WHERE rowid = " + db.turns_latest_rowid_sql(session_expr="?1", filter=db.turns_standing_filter(), standing=true), [k])? {
     Some(tr) => {
       if sql_db::is_json_null(sql_db::row_val(tr, "ended_at")) { return Ok(true) }
       if allow_block { return Ok(false) }

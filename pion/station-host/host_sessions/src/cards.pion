@@ -463,8 +463,9 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
     // final, the choice its need; the turn still asking on it has the choice as its need, final as it ends)
     let author_s = text_column(row, "author")
     let chosen = base_codec::json_str(chosen_words(matched_label))
-    let finals = t.run_outflow_session("UPDATE turns SET declared='final', need=?5, wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1) AND declared IN ('block','need_help','need_human','need_decision') AND ended_at IS NOT NULL AND ((about_thread=?2 AND about_n=?3) OR (about_n IS NULL AND thread=?2 AND started_at<=?4))", [author, id, n, sql_db::row_val(row, "at"), chosen], author_s)?
-    let _ = t.run_outflow_session("UPDATE turns SET need=?4 WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1) AND ended_at IS NULL AND about_thread=?2 AND about_n=?3", [author, id, n, chosen], author_s)?
+    let latest_standing = t.turns_latest_rowid_sql(session_expr="?1", filter=sql_db::TURNS_STANDING_U_SQL, standing=true)
+    let finals = t.run_outflow_session("UPDATE turns SET declared='final', need=?5, wait_seconds=NULL WHERE rowid=" + latest_standing + " AND declared IN ('block','need_help','need_human','need_decision') AND ended_at IS NOT NULL AND ((about_thread=?2 AND about_n=?3) OR (about_n IS NULL AND thread=?2 AND started_at<=?4))", [author, id, n, sql_db::row_val(row, "at"), chosen], author_s)?
+    let _ = t.run_outflow_session("UPDATE turns SET need=?4 WHERE rowid=" + latest_standing + " AND ended_at IS NULL AND about_thread=?2 AND about_n=?3", [author, id, n, chosen], author_s)?
     changes.clear()
     if finals > 0 { changes.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", author)])) }
     changes.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", id), ("entries", base_codec::json_arr([])), ("closed", n)]))

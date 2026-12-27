@@ -129,7 +129,9 @@ fn CapQueue::force_jump(self : CapQueue, key : String, profile~ : String = "") -
   account_summary_due()
 }
 
-let CAP_LATEST_NOTICE_SQL : String = "SELECT t.id,t.profile,t.outcome,t.detail,t.about_thread,t.about_n,e.notice FROM turns t LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' WHERE t.session_key=?1 AND t.kind!='title' ORDER BY t.started_at DESC,t.rowid DESC LIMIT 1"
+fn cap_latest_notice_sql(db : sql_db::Db) -> String {
+  "SELECT t.id,t.profile,t.outcome,t.detail,t.about_thread,t.about_n,e.notice FROM turns t LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' WHERE t.rowid=" + db.turns_latest_rowid_sql(session_expr="?1", filter="u.kind!='title'", standing=true)
+}
 
 // The chats a person started past their account's concurrency cap: one text each with Node store.ts
 // `CAP_ADMITTED` / `CAP_ADMIT`, read by its key.
@@ -212,7 +214,7 @@ fn CapQueue::enqueue_and_notice(
   // A restart loses the in-memory FIFO, not the pause or its notice. Bind back to
   // that exact turn, including whether it offered a choice at the time.
   match db.first(
-    CAP_LATEST_NOTICE_SQL,
+    cap_latest_notice_sql(db),
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) if text_column(r, "outcome") == "failed" && text_column(r, "detail") == "other: session_cap" && (text_column(r, "profile") == info.profile_id || text_column(r, "profile") == "") => {
@@ -225,14 +227,16 @@ fn CapQueue::enqueue_and_notice(
   let turn_id = info.turn
   let (text, code) = cap_paused_notice_payload(words, info)
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let insert_sql = if t.has_column("turns", "turn_order") is Ok(true) {
-      "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile, turn_order) VALUES(?1, ?2, ?3, 'input', 'failed', 'other: session_cap', ?4, ?4, ?5, COALESCE((SELECT MAX(COALESCE(turn_order, rowid)) FROM turns WHERE session_key=?2), 0) + 1)"
+    if t.has_column("turns", "turn_order") is Ok(true) {
+      let next_ord = t.next_turn_order_in_tx(key, turn_id, "input")?
+      let _ = t.run_outflow_session(
+        "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile, turn_order) VALUES(?1, ?2, ?3, 'input', 'failed', 'other: session_cap', ?4, ?4, ?5, ?6)",
+        [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread), sql_db::int64_to_json(now_ms), base_codec::json_str(info.profile_id), sql_db::int64_to_json(next_ord)], key)?
     } else {
-      "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, 'input', 'failed', 'other: session_cap', ?4, ?4, ?5)"
+      let _ = t.run_outflow_session(
+        "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, 'input', 'failed', 'other: session_cap', ?4, ?4, ?5)",
+        [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread), sql_db::int64_to_json(now_ms), base_codec::json_str(info.profile_id)], key)?
     }
-    let _ = t.run_outflow_session(
-      insert_sql,
-      [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread), sql_db::int64_to_json(now_ms), base_codec::json_str(info.profile_id)], key)?
     let (next_n, ts) = station_says_in_tx(t, key, thread, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), mirror=mirror)?
     let _ = t.run_outflow_session(
       "UPDATE turns SET about_thread=?1, about_n=?2, about_ts=?3 WHERE id=?4",
@@ -249,14 +253,14 @@ fn CapQueue::enqueue_and_notice(
 }
 
 fn is_rate_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
-  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY " + turns_order_sql(db) + " LIMIT 1", [base_codec::json_str(key)]) {
+  match db.first("SELECT outcome, detail FROM turns WHERE rowid=" + db.turns_latest_rowid_sql(session_expr="?1", filter="u.kind!='title'", standing=true), [base_codec::json_str(key)]) {
     Ok(Some(r)) => text_column(r, "outcome") == "failed" && is_rate_cap_detail(text_column(r, "detail"))
     _ => false
   }
 }
 
 fn is_any_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
-  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY " + turns_order_sql(db) + " LIMIT 1", [base_codec::json_str(key)]) {
+  match db.first("SELECT outcome, detail FROM turns WHERE rowid=" + db.turns_latest_rowid_sql(session_expr="?1", filter="u.kind!='title'", standing=true), [base_codec::json_str(key)]) {
     Ok(Some(r)) => {
       let outcome = optional(text_column(r, "outcome"))
       let detail = text_column(r, "detail")
@@ -352,7 +356,7 @@ fn cap_any_configured(view : Map[String,String], cfg : base_codec::Json) -> Bool
 // Before the first slot snapshot a borrowed account can look uncapped. A pause
 // on disk still requires its owner's grant, even if the local count has fallen.
 fn cap_restore_borrowed(db : sql_db::Db, queue : CapQueue, key : String, profile : String) -> Bool {
-  match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) {
+  match db.first(cap_latest_notice_sql(db), [base_codec::json_str(key)]) {
     Ok(Some(r)) if text_column(r, "profile") == profile && text_column(r, "outcome") == "failed" && text_column(r, "detail") == "other: session_cap" => {
       queue.enqueue(key, cap_restored_pause(db, key, profile, r))
     }
@@ -790,15 +794,31 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
 // Each live session's last turn is asked for, never every cap notice there was: those are kept for good, and reading
 // them all from a cold disk held a start for seconds. In notice order even when clocks tie.
 let RESTORE_CAP_WAITS_SQL : String =
-"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,COALESCE(NULLIF(t.profile,''),s.profile) AS paused_on,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
+"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,COALESCE(NULLIF(t.profile,''),s.profile) AS paused_on,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=" +
+sql_db::turns_latest_rowid_sql_of((true, true, true, true, true), "s.key", filter="u.kind!='title'", standing=true) +
+" LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
 "WHERE (?1 IS NULL OR s.key=?1) AND t.id GLOB 'cap:*' AND t.detail='other: session_cap' AND t.outcome='failed' AND t.ended_at IS NOT NULL AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
 "AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
 "ORDER BY t.started_at,t.rowid"
 
+fn restore_cap_waits_sql(db : sql_db::Db) -> String {
+  let caps = db.turns_order_caps()
+  if caps.0 && caps.1 && caps.2 && caps.3 {
+    RESTORE_CAP_WAITS_SQL
+  } else {
+    "SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,COALESCE(NULLIF(t.profile,''),s.profile) AS paused_on,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=" +
+    db.turns_latest_rowid_sql(session_expr="s.key", filter="u.kind!='title'", standing=true) +
+    " LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
+    "WHERE (?1 IS NULL OR s.key=?1) AND t.id GLOB 'cap:*' AND t.detail='other: session_cap' AND t.outcome='failed' AND t.ended_at IS NOT NULL AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
+    "AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
+    "ORDER BY t.started_at,t.rowid"
+  }
+}
+
 // What waits for room on its account by itself, back in its queue: as a start finds it, or `only` that chat's, its place
 // let go of and no turn begun in its stead (`keep_own_try`), or none kept here (`restore_wait_of`).
 fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (Int64, Int64)], mono : Int64, only~ : Option[String] = None) -> Unit {
-  let rows = match db.all(RESTORE_CAP_WAITS_SQL, [match only { Some(key) => base_codec::json_str(key); None => base_codec::json_null() }]) {
+  let rows = match db.all(restore_cap_waits_sql(db), [match only { Some(key) => base_codec::json_str(key); None => base_codec::json_null() }]) {
     Ok(xs) => xs
     Err(_) => return
   }

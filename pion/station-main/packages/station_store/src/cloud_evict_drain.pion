@@ -148,22 +148,86 @@ fn cloud_evict_drain_row_in_tx(
       return Ok((0, false))
     }
     let keep_rowid_j = sql_db::int64_to_json(keep_n)
-    let keep_started_at = match t.first(
-      "SELECT started_at FROM turns WHERE rowid = ?1 AND session_key = ?2",
+    let caps = t.turns_order_caps()
+    let keep_cols = if caps.0 { "started_at, turn_order" } else { "started_at" }
+    let (keep_started_at, keep_turn_order) = match t.first(
+      "SELECT " + keep_cols + " FROM turns WHERE rowid = ?1 AND session_key = ?2",
       [keep_rowid_j, key_j],
     )? {
-      Some(r) => row_i64(r, "started_at")
+      Some(r) => {
+        let sa = row_i64(r, "started_at")
+        let to = if caps.0 { caw_opt_i64(r, "turn_order") } else { None }
+        (sa, to)
+      }
       None => {
         cloud_evict_drain_drop_in_tx(t, kind, target_id)?
         return Ok((0, false))
       }
     }
-    let page = t.all(
-      "SELECT rowid AS _rowid FROM turns INDEXED BY turns_by_session " +
-      "WHERE session_key = ?1 AND (started_at < ?2 OR (started_at = ?2 AND rowid < ?3)) " +
-      "ORDER BY started_at ASC, rowid ASC LIMIT " + CLOUD_EVICT_DRAIN_BATCH.to_string(),
-      [key_j, sql_db::int64_to_json(keep_started_at), keep_rowid_j],
-    )?
+    let page : Array[Map[String, base_codec::Json]] = []
+    match keep_turn_order {
+      Some(kord) => {
+        let null_idx = if caps.2 { " INDEXED BY turns_by_session_null_rowid" } else { "" }
+        let null_rows = t.all(
+          "SELECT rowid AS _rowid FROM turns" + null_idx +
+          " WHERE session_key = ?1 AND turn_order IS NULL AND rowid < ?2 ORDER BY rowid ASC LIMIT " +
+          CLOUD_EVICT_DRAIN_BATCH.to_string(),
+          [key_j, keep_rowid_j],
+        )?
+        for r in null_rows { page.push(r) }
+        if page.length() < CLOUD_EVICT_DRAIN_BATCH {
+          let rem = CLOUD_EVICT_DRAIN_BATCH - page.length()
+          let ord_idx = if caps.1 { " INDEXED BY turns_by_session_order" } else { "" }
+          let ord_rows = t.all(
+            "SELECT rowid AS _rowid FROM turns" + ord_idx +
+            " WHERE session_key = ?1 AND turn_order IS NOT NULL AND (turn_order < ?2 OR (turn_order = ?2 AND rowid < ?3)) " +
+            "ORDER BY turn_order ASC, rowid ASC LIMIT " + rem.to_string(),
+            [key_j, sql_db::int64_to_json(kord), keep_rowid_j],
+          )?
+          for r in ord_rows { page.push(r) }
+        }
+      }
+      None => {
+        let has_earlier_numbered = if caps.0 {
+          let ord_idx = if caps.1 { " INDEXED BY turns_by_session_order" } else { "" }
+          t.first(
+            "SELECT 1 AS x FROM turns" + ord_idx + " WHERE session_key = ?1 AND turn_order IS NOT NULL AND rowid < ?2 LIMIT 1",
+            [key_j, keep_rowid_j],
+          )?.is_some()
+        } else {
+          false
+        }
+        if has_earlier_numbered {
+          let null_idx = if caps.2 { " INDEXED BY turns_by_session_null_rowid" } else { "" }
+          let null_rows = t.all(
+            "SELECT rowid AS _rowid FROM turns" + null_idx +
+            " WHERE session_key = ?1 AND turn_order IS NULL AND rowid < ?2 ORDER BY rowid ASC LIMIT " +
+            CLOUD_EVICT_DRAIN_BATCH.to_string(),
+            [key_j, keep_rowid_j],
+          )?
+          for r in null_rows { page.push(r) }
+          if page.length() < CLOUD_EVICT_DRAIN_BATCH {
+            let rem = CLOUD_EVICT_DRAIN_BATCH - page.length()
+            let ord_idx = if caps.1 { " INDEXED BY turns_by_session_order" } else { "" }
+            let ord_rows = t.all(
+              "SELECT rowid AS _rowid FROM turns" + ord_idx +
+              " WHERE session_key = ?1 AND turn_order IS NOT NULL AND rowid < ?2 ORDER BY turn_order ASC, rowid ASC LIMIT " +
+              rem.to_string(),
+              [key_j, keep_rowid_j],
+            )?
+            for r in ord_rows { page.push(r) }
+          }
+        } else {
+          let leg_rows = t.all(
+            "SELECT rowid AS _rowid FROM turns INDEXED BY turns_by_session " +
+            "WHERE session_key = ?1 AND (started_at < ?2 OR (started_at = ?2 AND rowid < ?3)) " +
+            "ORDER BY started_at ASC, rowid ASC LIMIT " + CLOUD_EVICT_DRAIN_BATCH.to_string(),
+            [key_j, sql_db::int64_to_json(keep_started_at), keep_rowid_j],
+          )?
+          for r in leg_rows { page.push(r) }
+        }
+      }
+    }
     let mut deleted = 0
     if page.length() > 0 {
       let rowids : Array[Int64] = []
@@ -288,9 +352,10 @@ fn cloud_evict_mark_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, c
     if last_e > 0L { cloud_evict_drain_enqueue_in_tx(db, "entries", tk, last_e, now)? }
     if last_l > 0L { cloud_evict_drain_enqueue_in_tx(db, "letters", tk, last_l, now)? }
   }
+  let latest_turn_sql = "SELECT rowid AS _rowid FROM turns WHERE rowid = " + db.turns_latest_rowid_sql(session_expr="?1")
   for m in conv.members {
     if let Some(r) = db.first(
-      "SELECT rowid AS _rowid FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      latest_turn_sql,
       [base_codec::json_str(m.key)],
     )? {
       cloud_evict_drain_enqueue_in_tx(db, "turns", m.key, row_i64(r, "_rowid"), now)?

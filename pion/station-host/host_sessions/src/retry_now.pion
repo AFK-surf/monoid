@@ -143,7 +143,8 @@ fn goes_on_here(owner : TurnOwner, key : String) -> Bool {
 // here, or its context was compacted, which ends no turn. Asked of one that left too: none for one handed on, archived or
 // on its way here still, nor for one at work.
 fn restore_wait_of(db : sql_db::Db, owner : TurnOwner, key : String, now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
-  match db.first("SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.id=(SELECT id FROM turns WHERE session_key=s.key AND " + STANDS_SQL + " ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE s.key=?1 AND s.running=0 AND " + INBOX_SESSION_LIVE + " AND t.ended_at IS NOT NULL AND (t.declared='waiting' OR (t.outcome='failed' AND t.detail LIKE 'rate_limit:%'))", [base_codec::json_str(key)]) {
+  let latest = db.turns_latest_rowid_sql(session_expr="s.key", filter=sql_db::TURNS_STANDING_U_SQL, standing=true)
+  match db.first("SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.rowid=" + latest + " WHERE s.key=?1 AND s.running=0 AND " + INBOX_SESSION_LIVE + " AND t.ended_at IS NOT NULL AND (t.declared='waiting' OR (t.outcome='failed' AND t.detail LIKE 'rate_limit:%'))", [base_codec::json_str(key)]) {
     Ok(Some(row)) => { restore_wait_row(owner, row, now_wall_ms, now_mono_ms); net_waits_taken(db, owner, only=Some(key)) }
     // (for room on its account, maybe)
     _ => restore_cap_waits(db, owner, Map::new(), now_mono_ms, only=Some(key))

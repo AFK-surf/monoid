@@ -82,11 +82,14 @@ fn BilledCooldown::take(self : BilledCooldown, workspace : String, runtime : Str
   }
 }
 
+let TURN_GATHER_FAIRNESS_BURST : Int = 4
+
 struct PendingTurnGather {
   key : String
   turn_id : String
   turn_order : Int64
   ended_at : Int64
+  ignore_since : Bool
   since_ms : Int64
   now_ms : Int64
   lang_str : String
@@ -109,6 +112,8 @@ struct CloudNotifier {
   ended : Map[String, Int64]
   ended_order : Map[String, Int64]
   resumed_order : Map[String, Int64]
+  // Tracks `(turn_order, ended_at)` while an async `GatherTurnNotices` is in flight for `key`.
+  in_flight_turn : Map[String, (Int64, Int64)]
   billed_cooldown : BilledCooldown
   mut waiting : Array[base_codec::Json]
   mut head : Int
@@ -118,9 +123,13 @@ struct CloudNotifier {
   pushed : PushedRecently
   requests : PushedRecently
   mut waiting_dismiss : Array[(String, base_codec::Json)]
-  // Deferred WaitPool gather jobs when the pool is momentarily full (drained via `arm_wake_on_free`).
-  mut pending_turn_gathers : Array[PendingTurnGather]
-  mut pending_said_gathers : Array[PendingSaidGather]
+  // Deferred WaitPool gather jobs when the pool is momentarily full (O(1) head-index FIFO + key coalesce + fairness).
+  mut pending_turn_gathers : Array[Option[PendingTurnGather]]
+  mut pending_turn_head : Int
+  pending_turn_idx : Map[String, Int]
+  mut pending_said_gathers : Array[Option[PendingSaidGather]]
+  mut pending_said_head : Int
+  mut turn_gather_streak : Int
   // Per-workspace serialized wire batch FIFO queue (bounded to `NOTIFY_MAX_WS_QUEUE`) and in-flight marker.
   pending_by_ws : Map[String, Array[(Option[String], String)]]
   in_flight_ws : Map[String, Bool]
@@ -132,6 +141,7 @@ fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
     ended: Map::new(),
     ended_order: Map::new(),
     resumed_order: Map::new(),
+    in_flight_turn: Map::new(),
     billed_cooldown: BilledCooldown::new(),
     waiting: [],
     head: 0,
@@ -141,20 +151,36 @@ fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
     requests: PushedRecently::new(),
     waiting_dismiss: [],
     pending_turn_gathers: [],
+    pending_turn_head: 0,
+    pending_turn_idx: Map::new(),
     pending_said_gathers: [],
+    pending_said_head: 0,
+    turn_gather_streak: 0,
     pending_by_ws: Map::new(),
     in_flight_ws: Map::new(),
   }
 }
 
+fn CloudNotifier::is_live_rollback_eligible(self : CloudNotifier, key : String, turn_order : Int64) -> Bool {
+  turn_order > 0L && self.resumed_order.get(key).unwrap_or(0L) >= turn_order
+}
+
 fn CloudNotifier::can_notice_turn(self : CloudNotifier, key : String, turn_order : Int64, ended_at : Int64) -> Bool {
-  if ended_at < self.since { return false }
+  if !self.is_live_rollback_eligible(key, turn_order) && ended_at < self.since { return false }
   if turn_order > 0L {
     if self.ended_order.get(key).unwrap_or(0L) >= turn_order { return false }
     if self.resumed_order.get(key).unwrap_or(0L) > turn_order { return false }
+    match self.in_flight_turn.get(key) {
+      Some((ord, _)) if ord >= turn_order => return false
+      _ => ()
+    }
     return true
   }
   if self.ended_order.get(key).unwrap_or(0L) > 0L { return false }
+  match self.in_flight_turn.get(key) {
+    Some((ord, at)) if ord > 0L || at == ended_at => return false
+    _ => ()
+  }
   match self.ended.get(key) {
     Some(prev) if prev == ended_at => false
     _ => true
@@ -164,64 +190,175 @@ fn CloudNotifier::can_notice_turn(self : CloudNotifier, key : String, turn_order
 fn CloudNotifier::mark_turn_noticed(self : CloudNotifier, key : String, turn_order : Int64, ended_at : Int64) -> Unit {
   if turn_order > 0L {
     let prev = self.ended_order.get(key).unwrap_or(0L)
-    if turn_order > prev { self.ended_order.set(key, turn_order) }
+    if turn_order > prev {
+      self.ended_order.set(key, turn_order)
+      self.ended.set(key, ended_at)
+    }
+    return
   }
-  self.ended.set(key, ended_at)
+  if self.ended_order.get(key).unwrap_or(0L) == 0L {
+    self.ended.set(key, ended_at)
+  }
+}
+
+fn CloudNotifier::finish_turn_gather(self : CloudNotifier, key : String, turn_order : Int64, ended_at : Int64, ok : Bool) -> Unit {
+  match self.in_flight_turn.get(key) {
+    Some((ord, at)) if ord == turn_order && at == ended_at => { let _ = self.in_flight_turn.remove(key) }
+    _ => ()
+  }
+  if ok {
+    self.mark_turn_noticed(key, turn_order, ended_at)
+  }
+}
+
+fn CloudNotifier::compact_pending_turns(self : CloudNotifier) -> Unit {
+  if self.pending_turn_head >= 64 && self.pending_turn_head * 2 >= self.pending_turn_gathers.length() {
+    let kept : Array[Option[PendingTurnGather]] = []
+    self.pending_turn_idx.clear()
+    for i in self.pending_turn_head..<self.pending_turn_gathers.length() {
+      match self.pending_turn_gathers[i] {
+        Some(g) => {
+          self.pending_turn_idx.set(g.key, kept.length())
+          kept.push(Some(g))
+        }
+        None => ()
+      }
+    }
+    self.pending_turn_gathers = kept
+    self.pending_turn_head = 0
+  }
+}
+
+fn CloudNotifier::compact_pending_saids(self : CloudNotifier) -> Unit {
+  if self.pending_said_head >= 64 && self.pending_said_head * 2 >= self.pending_said_gathers.length() {
+    let kept : Array[Option[PendingSaidGather]] = []
+    for i in self.pending_said_head..<self.pending_said_gathers.length() {
+      match self.pending_said_gathers[i] {
+        Some(g) => kept.push(Some(g))
+        None => ()
+      }
+    }
+    self.pending_said_gathers = kept
+    self.pending_said_head = 0
+  }
+}
+
+fn CloudNotifier::has_pending_turn_gathers(self : CloudNotifier) -> Bool {
+  self.pending_turn_idx.length() > 0
+}
+
+fn CloudNotifier::has_pending_said_gathers(self : CloudNotifier) -> Bool {
+  while self.pending_said_head < self.pending_said_gathers.length() && self.pending_said_gathers[self.pending_said_head] is None {
+    self.pending_said_head += 1
+  }
+  self.pending_said_head < self.pending_said_gathers.length()
 }
 
 fn CloudNotifier::queue_turn_gather(self : CloudNotifier, g : PendingTurnGather) -> Unit {
-  for i in 0..<self.pending_turn_gathers.length() {
-    let cur = self.pending_turn_gathers[i]
-    if cur.key == g.key {
-      let newer = if g.turn_order > 0L || cur.turn_order > 0L {
-        g.turn_order > cur.turn_order
-      } else {
-        g.ended_at >= cur.ended_at
+  match self.pending_turn_idx.get(g.key) {
+    Some(idx) if idx >= self.pending_turn_head && idx < self.pending_turn_gathers.length() => {
+      match self.pending_turn_gathers[idx] {
+        Some(cur) => {
+          let newer = if g.turn_order > 0L || cur.turn_order > 0L {
+            g.turn_order > cur.turn_order
+          } else {
+            g.ended_at >= cur.ended_at
+          }
+          if newer { self.pending_turn_gathers[idx] = Some(g) }
+          return
+        }
+        None => ()
       }
-      if newer { self.pending_turn_gathers[i] = g }
-      return
+    }
+    _ => ()
+  }
+  let idx = self.pending_turn_gathers.length()
+  self.pending_turn_gathers.push(Some(g))
+  self.pending_turn_idx.set(g.key, idx)
+}
+
+fn CloudNotifier::peek_pending_turn_gather(self : CloudNotifier) -> Option[(Int, PendingTurnGather)] {
+  while self.pending_turn_head < self.pending_turn_gathers.length() {
+    match self.pending_turn_gathers[self.pending_turn_head] {
+      Some(g) => return Some((self.pending_turn_head, g))
+      None => self.pending_turn_head += 1
     }
   }
-  self.pending_turn_gathers.push(g)
+  None
+}
+
+fn CloudNotifier::pop_pending_turn_gather(self : CloudNotifier, idx : Int, key : String) -> Unit {
+  if idx >= 0 && idx < self.pending_turn_gathers.length() {
+    self.pending_turn_gathers[idx] = None
+  }
+  if self.pending_turn_idx.get(key) == Some(idx) {
+    let _ = self.pending_turn_idx.remove(key)
+  }
+  if idx == self.pending_turn_head {
+    self.pending_turn_head += 1
+  }
+  self.compact_pending_turns()
+}
+
+fn CloudNotifier::queue_said_gather(self : CloudNotifier, g : PendingSaidGather) -> Unit {
+  self.pending_said_gathers.push(Some(g))
+}
+
+fn CloudNotifier::peek_pending_said_gather(self : CloudNotifier) -> Option[(Int, PendingSaidGather)] {
+  while self.pending_said_head < self.pending_said_gathers.length() {
+    match self.pending_said_gathers[self.pending_said_head] {
+      Some(g) => return Some((self.pending_said_head, g))
+      None => self.pending_said_head += 1
+    }
+  }
+  None
+}
+
+fn CloudNotifier::pop_pending_said_gather(self : CloudNotifier, idx : Int) -> Unit {
+  if idx >= 0 && idx < self.pending_said_gathers.length() {
+    self.pending_said_gathers[idx] = None
+  }
+  if idx == self.pending_said_head {
+    self.pending_said_head += 1
+  }
+  self.compact_pending_saids()
 }
 
 fn cloud_notify_pump_gathers(pool : WaitPool, owner : TurnOwner) -> Unit {
   let notifier = owner.failover.cloud_notifier
-  if notifier.pending_turn_gathers.length() > 0 {
-    let items = notifier.pending_turn_gathers
-    notifier.pending_turn_gathers = []
-    let mut stopped = false
-    for i in 0..<items.length() {
-      let g = items[i]
-      if stopped {
-        notifier.pending_turn_gathers.push(g)
-        continue
+  while notifier.has_pending_turn_gathers() || notifier.has_pending_said_gathers() {
+    let pick_said = notifier.has_pending_said_gathers() &&
+    (!notifier.has_pending_turn_gathers() || notifier.turn_gather_streak >= TURN_GATHER_FAIRNESS_BURST)
+    if pick_said {
+      match notifier.peek_pending_said_gather() {
+        Some((idx, g)) => {
+          if pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherSaidNotices(g.thread_id, g.entries_json, g.since_ms, g.now_ms, g.lang_str, g.names), data: g.data, stop: owner.stop, box: owner.box, share: None, ask: 0L, ws: "" })) {
+            notifier.pop_pending_said_gather(idx)
+            notifier.turn_gather_streak = 0
+          } else {
+            let _ = pool.arm_wake_on_free()
+            return
+          }
+        }
+        None => ()
       }
-      if !notifier.can_notice_turn(g.key, g.turn_order, g.ended_at) { continue }
-      if pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherTurnNotices(g.key, g.turn_id, g.since_ms, g.now_ms, g.lang_str, g.names), data: g.data, stop: owner.stop, box: owner.box, share: None, ask: 0L, ws: "" })) {
-        notifier.mark_turn_noticed(g.key, g.turn_order, g.ended_at)
-      } else {
-        notifier.pending_turn_gathers.push(g)
-        stopped = true
-        let _ = pool.arm_wake_on_free()
-      }
-    }
-    if stopped { return }
-  }
-  if notifier.pending_said_gathers.length() > 0 {
-    let items = notifier.pending_said_gathers
-    notifier.pending_said_gathers = []
-    let mut stopped = false
-    for i in 0..<items.length() {
-      let g = items[i]
-      if stopped {
-        notifier.pending_said_gathers.push(g)
-        continue
-      }
-      if !pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherSaidNotices(g.thread_id, g.entries_json, g.since_ms, g.now_ms, g.lang_str, g.names), data: g.data, stop: owner.stop, box: owner.box, share: None, ask: 0L, ws: "" })) {
-        notifier.pending_said_gathers.push(g)
-        stopped = true
-        let _ = pool.arm_wake_on_free()
+    } else {
+      match notifier.peek_pending_turn_gather() {
+        Some((idx, g)) => {
+          if !notifier.can_notice_turn(g.key, g.turn_order, g.ended_at) {
+            notifier.pop_pending_turn_gather(idx, g.key)
+            continue
+          }
+          if pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherTurnNotices(g.key, g.turn_id, g.turn_order, g.ended_at, g.since_ms, g.now_ms, g.ignore_since, g.lang_str, g.names), data: g.data, stop: owner.stop, box: owner.box, share: None, ask: 0L, ws: "" })) {
+            notifier.in_flight_turn.set(g.key, (g.turn_order, g.ended_at))
+            notifier.pop_pending_turn_gather(idx, g.key)
+            notifier.turn_gather_streak += 1
+          } else {
+            let _ = pool.arm_wake_on_free()
+            return
+          }
+        }
+        None => ()
       }
     }
   }
@@ -413,8 +550,18 @@ fn CloudNotifier::enqueue(self : CloudNotifier, notices : Array[base_codec::Json
         Num(v, _) if v >= 1.0 => v.to_int64()
         _ => 0L
       }
+      let ended_ord = self.ended_order.get(session).unwrap_or(0L)
       let resumed_ord = self.resumed_order.get(session).unwrap_or(0L)
-      if n_ord > 0L && resumed_ord > n_ord {
+      // Drop stale out-of-order turn completions when a newer turn has already completed.
+      if n_ord > 0L && ended_ord > n_ord && (kind == "done" || kind == "block" || kind == "wait") {
+        continue
+      }
+      if n_ord > 0L && (kind == "done" || kind == "block" || kind == "wait") && n_ord > ended_ord {
+        self.ended_order.set(session, n_ord)
+      }
+      let eff_ended = self.ended_order.get(session).unwrap_or(0L)
+      // Only emit `dismiss(resumed)` when the resumed newer turn is still running (`resumed_ord > eff_ended`).
+      if n_ord > 0L && resumed_ord > n_ord && resumed_ord > eff_ended {
         let to_json : Array[base_codec::Json] = []
         for email in to { to_json.push(base_codec::json_str(email)) }
         self.waiting_dismiss.push((ws, base_codec::json_obj([
@@ -430,7 +577,7 @@ fn CloudNotifier::enqueue(self : CloudNotifier, notices : Array[base_codec::Json
     }
     self.waiting.push(n)
   }
-  if self.gather_due_at is None {
+  if self.gather_due_at is None && self.waiting.length() > self.head {
     self.gather_due_at = Some(now_ms + NOTIFY_GATHER_MS)
   }
 }
@@ -447,7 +594,7 @@ fn CloudNotifier::next_delay_ms(self : CloudNotifier, now_ms : Int64) -> Int64 {
     Some(due) => if due > now_ms { due - now_ms } else { 0L }
     None => -1L
   }
-  if self.pending_turn_gathers.length() > 0 || self.pending_said_gathers.length() > 0 {
+  if self.has_pending_turn_gathers() || self.has_pending_said_gathers() {
     if base < 0L || base > 50L { 50L } else { base }
   } else {
     base
@@ -504,7 +651,7 @@ fn cloud_notify_names_json(names : Array[(String, String)]) -> base_codec::Json 
   base_codec::json_arr(out)
 }
 
-fn cloud_notify_gather_turn_notices_json(
+fn cloud_notify_gather_turn_notices_result(
   db : sql_db::Db,
   data : String,
   key : String,
@@ -513,7 +660,8 @@ fn cloud_notify_gather_turn_notices_json(
   now_ms~ : Int64 = 0L,
   names~ : Array[(String, String)] = [],
   turn_id~ : String = "",
-) -> String {
+  ignore_since~ : Bool = false,
+) -> Result[String, String] {
   let arg_fields : Array[(String, base_codec::Json)] = [
     ("key", base_codec::json_str(key)),
     ("since", sql_db::int64_to_json(since_ms)),
@@ -524,6 +672,9 @@ fn cloud_notify_gather_turn_notices_json(
   ]
   if turn_id != "" {
     arg_fields.push(("turnId", base_codec::json_str(turn_id)))
+  }
+  if ignore_since {
+    arg_fields.push(("ignoreSince", base_codec::json_bool(true)))
   }
   let req = base_codec::json_obj([
     ("args", base_codec::json_obj(arg_fields)),
@@ -539,10 +690,10 @@ fn cloud_notify_gather_turn_notices_json(
   if shell_owned { host_native::release_shell() }
   match res {
     Ok(v) => match readops_core::json_val_or_null(v, "notices") {
-      Arr(items) if items.length() > 0 => base_codec::json_stringify(base_codec::json_arr(items))
-      _ => ""
+      Arr(items) if items.length() > 0 => Ok(base_codec::json_stringify(base_codec::json_arr(items)))
+      _ => Ok("")
     }
-    Err(_) => ""
+    Err(e) => Err(readops_core::read_error_message(e))
   }
 }
 
@@ -591,7 +742,7 @@ fn cloud_notify_read_ended_turn(db : sql_db::Db, key : String, turn_id : String)
       _ => return None
     }
   } else {
-    match db.first("SELECT " + cols + " FROM turns WHERE session_key=?1 ORDER BY " + turns_order_sql(db) + " LIMIT 1", [base_codec::json_str(key)]) {
+    match db.first("SELECT " + cols + " FROM turns WHERE rowid=" + db.turns_latest_rowid_sql(session_expr="?1"), [base_codec::json_str(key)]) {
       Ok(Some(r)) => r
       _ => return None
     }
@@ -630,9 +781,15 @@ fn CloudNotifier::on_session_changed(
     Some(v) => v
     None => return
   }
+  let ignore_since = self.is_live_rollback_eligible(key, turn_order)
   if !self.can_notice_turn(key, turn_order, ended_at) { return }
-  self.mark_turn_noticed(key, turn_order, ended_at)
-  let raw = cloud_notify_gather_turn_notices_json(db, data, key, self.since, cloud_notify_lang_str(words), now_ms=now_ms, names=names, turn_id=tid)
+  let raw = match cloud_notify_gather_turn_notices_result(db, data, key, self.since, cloud_notify_lang_str(words), now_ms=now_ms, names=names, turn_id=tid, ignore_since=ignore_since) {
+    Ok(r) => {
+      self.mark_turn_noticed(key, turn_order, ended_at)
+      r
+    }
+    Err(_) => return
+  }
   if raw == "" { return }
   match base_codec::json_parse(raw) {
     Ok(Arr(items)) => {
@@ -845,13 +1002,15 @@ fn cloud_notify_turn_ended(w_opt : Option[World], db : sql_db::Db, data : String
         None => return
       }
       let notifier = owner.failover.cloud_notifier
+      let ignore_since = notifier.is_live_rollback_eligible(key, turn_order)
       if !notifier.can_notice_turn(key, turn_order, ended_at) { return }
       let lang_str = cloud_notify_lang_str(words)
       let names = cloud_notify_names_snapshot(owner.names).take_imm()
-      if notifier.pending_turn_gathers.length() == 0 && pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherTurnNotices(key, tid, notifier.since, now_ms, lang_str, names), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L, ws: "" })) {
-        notifier.mark_turn_noticed(key, turn_order, ended_at)
+      if !notifier.has_pending_turn_gathers() && !(notifier.has_pending_said_gathers() && notifier.turn_gather_streak >= TURN_GATHER_FAIRNESS_BURST) && pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherTurnNotices(key, tid, turn_order, ended_at, notifier.since, now_ms, ignore_since, lang_str, names), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L, ws: "" })) {
+        notifier.in_flight_turn.set(key, (turn_order, ended_at))
+        notifier.turn_gather_streak += 1
       } else {
-        notifier.queue_turn_gather(PendingTurnGather::{ key, turn_id: tid, turn_order, ended_at, since_ms: notifier.since, now_ms, lang_str, names, data })
+        notifier.queue_turn_gather(PendingTurnGather::{ key, turn_id: tid, turn_order, ended_at, ignore_since, since_ms: notifier.since, now_ms, lang_str, names, data })
         cloud_notify_pump_gathers(pool, owner)
       }
     }
@@ -882,9 +1041,11 @@ fn cloud_notify_said_entries(
       let lang_str = cloud_notify_lang_str(words)
       let names = cloud_notify_names_snapshot(owner.names).take_imm()
       let notifier = owner.failover.cloud_notifier
-      if notifier.pending_said_gathers.length() > 0 || !pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherSaidNotices(thread_id, raw, notifier.since, now_ms, lang_str, names), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L, ws: "" })) {
-        notifier.pending_said_gathers.push(PendingSaidGather::{ thread_id, entries_json: raw, since_ms: notifier.since, now_ms, lang_str, names, data })
+      if notifier.has_pending_said_gathers() || !pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherSaidNotices(thread_id, raw, notifier.since, now_ms, lang_str, names), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L, ws: "" })) {
+        notifier.queue_said_gather(PendingSaidGather::{ thread_id, entries_json: raw, since_ms: notifier.since, now_ms, lang_str, names, data })
         cloud_notify_pump_gathers(pool, owner)
+      } else {
+        notifier.turn_gather_streak = 0
       }
     }
     None => owner.failover.cloud_notifier.on_thread_entries(db, data, thread_id, entries, now_ms, words, fn(_ : String) -> Option[Int64] { None }, names=cloud_notify_names_snapshot(owner.names))
@@ -936,6 +1097,7 @@ fn cloud_notify_station_warning(
   at : Int64,
   notice : Option[station_store::EntryNotice] = None,
   turn_order~ : Option[Int64] = None,
+  session_key~ : String = "",
 ) -> Unit {
   if !text.starts_with("⚠️") { return }
   let fields : Array[(String, base_codec::Json)] = [
@@ -945,6 +1107,9 @@ fn cloud_notify_station_warning(
     ("author", base_codec::json_str("station")),
     ("text", base_codec::json_str(text)),
   ]
+  if session_key != "" {
+    fields.push(("session", base_codec::json_str(session_key)))
+  }
   // The entry's code as the store keeps it beside its text (`notice_kept`), an object with a string `key` as the reader takes one
   // (`station/src/store/rows.ts` `withNoticeCode`): the reader says what a push keeps of it.
   match notice {

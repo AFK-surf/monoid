@@ -1,0 +1,839 @@
+import "base_codec"
+import "builders_core"
+import "builders_legacy"
+import "host_http"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "readops_chats"
+import "readops_core"
+import "sessions_actors"
+import "sessions_core"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn tor1_cleanup(dir : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn tor1_owner(dir : String) -> TurnOwner {
+  let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
+  let ev = match ev_res { Ok(m) => m; Err(e) => panic(e) }
+  TurnOwner::{ ..wt_test_owner(dir), events: ev }
+}
+
+fn tor1_close_engine(owner : TurnOwner, engine : SessionEngine) -> Unit {
+  while owner.events.receive().is_some() {}
+  engine.close()
+  while owner.events.receive().is_some() {}
+}
+
+fn tor1_vm_of(db : sql_db::Db, f : () -> Unit) -> Int {
+  let mut steps = 0
+  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { steps = steps + vm }))
+  f()
+  db.set_query_observer(None)
+  steps
+}
+
+fn tor1_seed_turns(db : sql_db::Db, key : String, mode : String, total : Int) -> Unit {
+  let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("DELETE FROM turns WHERE session_key=?1", [base_codec::json_str(key)])?
+    if t.has_schema("table", "session_turn_seq") is Ok(true) {
+      let _ = t.run("DELETE FROM session_turn_seq WHERE session_key=?1", [base_codec::json_str(key)])?
+    }
+    for i in 1..<(total + 1) {
+      let id = key + "-t" + i.to_string()
+      let started = (i * 10).to_int64()
+      let ended = started + 5L
+      let ord_j = if mode == "all_null" {
+        base_codec::json_null()
+      } else if mode == "all_num" {
+        sql_db::int64_to_json(i.to_int64())
+      } else {
+        // mixed: 30% legacy NULL, 50% numbered, 20% downgraded NULL
+        let cut1 = (total * 3) / 10
+        let cut2 = (total * 8) / 10
+        if i <= cut1 || i > cut2 {
+          base_codec::json_null()
+        } else {
+          sql_db::int64_to_json((i - cut1).to_int64())
+        }
+      }
+      let _ = t.run(
+        "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,turn_order) VALUES(?1,?2,'input',?3,?4,'completed','final',?5)",
+        [base_codec::json_str(id), base_codec::json_str(key), sql_db::int64_to_json(started), sql_db::int64_to_json(ended), ord_j],
+      )?
+    }
+    Ok(())
+  })
+  debug_assert(ok.is_ok(), "seed turns " + mode + " " + total.to_string())
+}
+
+// ── P1-2: Bounded O(log N) VM steps at 100 vs 10,000 turns (pre- and post-ANALYZE) & pre-index fallback ──
+
+test "turn_order R1 P1-2a: single, batch, standing, superseded, and create stay bounded from 100 to 10000 turns pre- and post-ANALYZE" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-2-scale")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  ot_session(db, "s-scale", 0L)
+  let owner = tor1_owner(dir)
+  let engine = r2_test_engine(dir, owner.events)
+  let modes = ["all_null", "mixed_30_50_20", "all_num"]
+  for mode in modes {
+    tor1_seed_turns(db, "s-scale", mode, 100)
+    let _ = db.exec("DELETE FROM sqlite_stat1")
+    let vm100_single = tor1_vm_of(db, fn() -> Unit {
+      match readops_chats::last_turn_of(db, "s-scale") {
+        Ok(last) => debug_assert(field(last, "id") == "s-scale-t100", mode + " 100 single id")
+        Err(e) => panic("last_turn_of 100: " + readops_core::read_error_message(e))
+      }
+    })
+    let vm100_batch = tor1_vm_of(db, fn() -> Unit {
+      match readops_chats::last_turns_batch(db, ["s-scale"]) {
+        Ok(m) => debug_assert(field(m.get("s-scale").unwrap_or(base_codec::json_null()), "id") == "s-scale-t100", mode + " 100 batch id")
+        Err(e) => panic("last_turns_batch 100: " + readops_core::read_error_message(e))
+      }
+    })
+    let vm100_stand = tor1_vm_of(db, fn() -> Unit {
+      match standing_turn(db, "s-scale") {
+        Ok(Some(r)) => debug_assert(text_column(r, "id") == "s-scale-t100", mode + " 100 standing id")
+        _ => panic("standing_turn 100")
+      }
+    })
+
+    tor1_seed_turns(db, "s-scale", mode, 10000)
+    let _ = db.exec("DELETE FROM sqlite_stat1")
+    let vm10k_single_pre = tor1_vm_of(db, fn() -> Unit {
+      match readops_chats::last_turn_of(db, "s-scale") {
+        Ok(last) => debug_assert(field(last, "id") == "s-scale-t10000", mode + " 10k pre single id")
+        Err(e) => panic("last_turn_of 10k pre: " + readops_core::read_error_message(e))
+      }
+    })
+    let vm10k_batch_pre = tor1_vm_of(db, fn() -> Unit {
+      match readops_chats::last_turns_batch(db, ["s-scale"]) {
+        Ok(m) => debug_assert(field(m.get("s-scale").unwrap_or(base_codec::json_null()), "id") == "s-scale-t10000", mode + " 10k pre batch id")
+        Err(e) => panic("last_turns_batch 10k pre: " + readops_core::read_error_message(e))
+      }
+    })
+    let vm10k_stand_pre = tor1_vm_of(db, fn() -> Unit {
+      match standing_turn(db, "s-scale") {
+        Ok(Some(r)) => debug_assert(text_column(r, "id") == "s-scale-t10000", mode + " 10k pre standing id")
+        _ => panic("standing_turn 10k pre")
+      }
+    })
+
+    debug_assert(db.exec("ANALYZE").is_ok(), "ANALYZE " + mode)
+    let vm10k_single_post = tor1_vm_of(db, fn() -> Unit {
+      match readops_chats::last_turn_of(db, "s-scale") {
+        Ok(last) => debug_assert(field(last, "id") == "s-scale-t10000", mode + " 10k post single id")
+        Err(e) => panic("last_turn_of 10k post: " + readops_core::read_error_message(e))
+      }
+    })
+    let vm10k_batch_post = tor1_vm_of(db, fn() -> Unit {
+      match readops_chats::last_turns_batch(db, ["s-scale"]) {
+        Ok(m) => debug_assert(field(m.get("s-scale").unwrap_or(base_codec::json_null()), "id") == "s-scale-t10000", mode + " 10k post batch id")
+        Err(e) => panic("last_turns_batch 10k post: " + readops_core::read_error_message(e))
+      }
+    })
+    let vm10k_stand_post = tor1_vm_of(db, fn() -> Unit {
+      match standing_turn(db, "s-scale") {
+        Ok(Some(r)) => debug_assert(text_column(r, "id") == "s-scale-t10000", mode + " 10k post standing id")
+        _ => panic("standing_turn 10k post")
+      }
+    })
+    let vm10k_sup_post = tor1_vm_of(db, fn() -> Unit {
+      let sup = match db.turns_superseded_after("s-scale", "s-scale-t1", 1L, 1L) {
+        Ok(v) => v
+        Err(e) => panic("turns_superseded_after: " + e.message)
+      }
+      debug_assert(sup, mode + " t1 must be superseded")
+    })
+    let own_db = match engine.app.gen().resources.db { Some(d) => d; None => panic("no engine db") }
+    let mut own_vm = 0
+    own_db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { own_vm = own_vm + vm }))
+    let create_ok = engine.start_turn_for(999999L, "s-scale-new-" + mode, base_codec::json_str("s-scale"), "message", base_codec::json_null()).is_ok()
+    own_db.set_query_observer(None)
+    while owner.events.receive().is_some() {}
+    debug_assert(create_ok, mode + " create turn ok")
+    debug_assert(own_vm > 0 && own_vm < 5000, mode + " create turn 10k post-ANALYZE vm_steps must stay O(log N) < 5000, got " + own_vm.to_string())
+    debug_assert(vm100_single > 0 && vm10k_single_pre < 5000 && vm10k_single_post < 5000, mode + " single vm_steps must stay bounded (< 5000): 100=" + vm100_single.to_string() + " 10k_pre=" + vm10k_single_pre.to_string() + " 10k_post=" + vm10k_single_post.to_string())
+    debug_assert(vm100_batch > 0 && vm10k_batch_pre < 5000 && vm10k_batch_post < 5000, mode + " batch vm_steps must stay bounded (< 5000): 100=" + vm100_batch.to_string() + " 10k_pre=" + vm10k_batch_pre.to_string() + " 10k_post=" + vm10k_batch_post.to_string())
+    debug_assert(vm100_stand > 0 && vm10k_stand_pre < 5000 && vm10k_stand_post < 5000, mode + " standing vm_steps must stay bounded (< 5000): 100=" + vm100_stand.to_string() + " 10k_pre=" + vm10k_stand_pre.to_string() + " 10k_post=" + vm10k_stand_post.to_string())
+    debug_assert(vm10k_sup_post > 0 && vm10k_sup_post < 5000, mode + " superseded 10k post-ANALYZE vm_steps must stay bounded (< 5000), got " + vm10k_sup_post.to_string())
+  }
+  tor1_close_engine(owner, engine)
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-2b: large upgraded DB (>64 turns) stays bounded before partial indexes build and allocates turn_order above legacy rowids" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-2-preidx")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  ot_session(db, "s-pre", 0L)
+  tor1_seed_turns(db, "s-pre", "all_null", 100)
+  // Simulate large upgraded store where partial indexes have NOT been built yet and recover triggers are still pre-order.
+  debug_assert(db.exec("DROP INDEX IF EXISTS turns_by_session_order; DROP INDEX IF EXISTS turns_by_session_null_rowid;").is_ok())
+  debug_assert(station_store::install_recover_waits(db).is_ok(), "install pre-index recover waits")
+  // Bounded startup helper must NOT synchronously build indexes when > 64 turns exist.
+  debug_assert(station_store::add_turn_order_indexes(db, bounded=true).is_ok())
+  debug_assert(!(db.has_schema("index", sql_db::TURNS_ORDER_INDEX_NAME) is Ok(true)), "bounded open must defer partial index build on >64 turns")
+
+  let max_legacy_rowid = match db.first("SELECT MAX(rowid) AS m FROM turns WHERE session_key='s-pre'", []) {
+    Ok(Some(r)) => int_column(r, "m")
+    _ => panic("max rowid")
+  }
+  let owner = tor1_owner(dir)
+  let engine = r2_test_engine(dir, owner.events)
+  let own_db = match engine.app.gen().resources.db { Some(d) => d; None => panic("no engine db") }
+  let mut create_vm = 0
+  own_db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { create_vm = create_vm + vm }))
+  // Create a rolled-back turn (started_at=5 < legacy 1000) before partial indexes exist.
+  debug_assert(engine.start_turn_for(5L, "s-pre-rb", base_codec::json_str("s-pre"), "message", base_codec::json_null()).is_ok())
+  own_db.set_query_observer(None)
+  let rb_ord = to_turn_order(db, "s-pre", "s-pre-rb")
+  debug_assert(rb_ord > max_legacy_rowid, "pre-index turn_order must exceed max legacy rowid (" + max_legacy_rowid.to_string() + "), got " + rb_ord.to_string())
+  debug_assert(create_vm < 5000, "pre-index create vm_steps must stay bounded (< 5000), got " + create_vm.to_string())
+
+  // Pre-index read must still select the rolled-back turn via session_turn_seq in O(1).
+  let read_vm = tor1_vm_of(db, fn() -> Unit {
+    match readops_chats::last_turn_of(db, "s-pre") {
+      Ok(last) => debug_assert(field(last, "id") == "s-pre-rb", "pre-index last_turn_of must select rolled-back s-pre-rb, got " + field(last, "id"))
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+  })
+  debug_assert(read_vm < 5000, "pre-index last_turn_of vm_steps must stay bounded (< 5000), got " + read_vm.to_string())
+
+  // Unbounded background build creates both partial indexes.
+  debug_assert(station_store::add_turn_order_indexes(db, bounded=false).is_ok())
+  debug_assert(db.has_schema("index", sql_db::TURNS_ORDER_INDEX_NAME) is Ok(true), "background build must create turns_by_session_order")
+  debug_assert(db.has_schema("index", sql_db::TURNS_NULL_ROWID_INDEX_NAME) is Ok(true), "background build must create turns_by_session_null_rowid")
+
+  tor1_close_engine(owner, engine)
+  db.close()
+  tor1_cleanup(dir)
+}
+
+// ── P1-3: Cold-start awake_waits (complete=1 reopen & upgrade), restore_wait_of, wait_left, cap_queue, need/waiting, cards, autoarchive, cloud_evict_drain ──
+
+test "turn_order R1 P1-3a1: awake_waits complete=1 reopen honors 60s clock rollback in both directions" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-3a1")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  debug_assert(station_store::install_recover_waits(db).is_ok(), "install recover waits")
+  ot_session(db, "s-miss", 0L)
+  ot_session(db, "s-stale", 0L)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('m1','s-miss','input',100000,100500,'completed','final',NULL,1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('m2','s-miss','input',40000,40500,'completed','waiting',120,2)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('st1','s-stale','input',100000,100500,'completed','waiting',120,1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('st2','s-stale','input',40000,40500,'completed','final',NULL,2)", []).is_ok())
+  let mut step_n = 0
+  while step_n < 10 {
+    step_n = step_n + 1
+    match builders_legacy::recovery_step(db, limit=64) { Ok(true) => break; Ok(false) => (); Err(_) => panic("recovery_step") }
+  }
+  step_n = 0
+  while step_n < 10 {
+    step_n = step_n + 1
+    match builders_legacy::awake_step(db, limit=64) { Ok(true) => break; Ok(false) => (); Err(_) => panic("awake_step") }
+  }
+  debug_assert(station_store::recover_waits_ready(db) is Ok(true), "recover_waits_ready must be true after backfill")
+
+  let rows = waits_in_store(db)
+  let mut saw_miss = false
+  let mut saw_stale = false
+  for r in rows {
+    let k = text_column(r, "key")
+    if k == "s-miss" { saw_miss = true }
+    if k == "s-stale" { saw_stale = true }
+  }
+  debug_assert(saw_miss, "waits_in_store(complete=1) must include s-miss (T1=final@100000, T2=waiting@40000)")
+  debug_assert(!saw_stale, "waits_in_store(complete=1) must NOT include s-stale (T1=waiting@100000, T2=final@40000)")
+  debug_assert(station_store::awake_wait(db, 50000L, 0L) is Ok(Some(true)), "awake_wait at 50000 must be true for s-miss")
+  debug_assert(station_store::awake_wait(db, 180000L, 0L) is Ok(Some(false)), "awake_wait at 180000 must be false (s-stale T1 must not keep awake)")
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-3a2: upgrading stale complete=1 started_at-ordered awake_waits rebuilds rolled-back rows" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-3a2")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  debug_assert(station_store::install_recover_waits(db).is_ok())
+  ot_session(db, "s-miss", 0L)
+  ot_session(db, "s-stale", 0L)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('m1','s-miss','input',100000,100500,'completed','final',NULL,1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('m2','s-miss','input',40000,40500,'completed','waiting',120,2)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('st1','s-stale','input',100000,100500,'completed','waiting',120,1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('st2','s-stale','input',40000,40500,'completed','final',NULL,2)", []).is_ok())
+  // Simulate pre-upgrade DB: stale trigger using started_at DESC, complete=1, wrong rows in session_recover_waits/deadlines.
+  debug_assert(db.exec(
+    "DROP TRIGGER IF EXISTS session_awake_insert; DROP TRIGGER IF EXISTS session_awake_update; DROP TRIGGER IF EXISTS session_awake_delete;" +
+    " DROP TRIGGER IF EXISTS session_recover_turn_add; CREATE TRIGGER session_recover_turn_add AFTER INSERT ON turns BEGIN SELECT 1; END;" +
+    " DELETE FROM session_recover_waits; DELETE FROM session_awake_deadlines;" +
+    " INSERT INTO session_recover_waits(session, awake_deadline) VALUES('s-stale', 220500);" +
+    " INSERT INTO session_awake_deadlines(deadline, session) VALUES(220500, 's-stale');" +
+    " UPDATE session_recover_wait_meta SET cursor = NULL, complete = 1 WHERE id = 1;" +
+    " UPDATE session_awake_wait_meta SET cursor = NULL, complete = 1 WHERE id = 1;",
+  ).is_ok())
+  debug_assert(station_store::recover_waits_ready(db) is Ok(false), "stale trigger must mark recover_waits_ready=false")
+  // Before background rebuild finishes, waits_in_store falls back to live turn_order query (no stale data).
+  let pre_rows = waits_in_store(db)
+  debug_assert(pre_rows.length() == 1 && text_column(pre_rows[0], "key") == "s-miss", "fallback waits_in_store before rebuild must return only s-miss")
+  // install_recover_waits upgrades triggers and resets complete=0 for bounded rebuild.
+  debug_assert(station_store::install_recover_waits(db).is_ok())
+  debug_assert(station_store::recover_waits_order_current(db) is Ok(true), "install_recover_waits must upgrade trigger to turn_order")
+  debug_assert(station_store::recover_waits_ready(db) is Ok(false), "upgrading stale trigger must reset complete=0")
+  let mut step_n = 0
+  while step_n < 10 {
+    step_n = step_n + 1
+    match builders_legacy::recovery_step(db, limit=64) { Ok(true) => break; Ok(false) => (); Err(_) => panic("recovery_step") }
+  }
+  step_n = 0
+  while step_n < 10 {
+    step_n = step_n + 1
+    match builders_legacy::awake_step(db, limit=64) { Ok(true) => break; Ok(false) => (); Err(_) => panic("awake_step") }
+  }
+  debug_assert(station_store::recover_waits_ready(db) is Ok(true), "rebuild must complete")
+  let post_rows = waits_in_store(db)
+  debug_assert(post_rows.length() == 1 && text_column(post_rows[0], "key") == "s-miss", "rebuilt complete=1 waits_in_store must return only s-miss")
+  debug_assert(station_store::awake_wait(db, 180000L, 0L) is Ok(Some(false)), "rebuilt awake_wait must drop stale s-stale")
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-3a3: restore_wait_of and wait_left honor 60s clock rollback in both directions" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-3a3")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  ot_session(db, "s-miss", 0L)
+  ot_session(db, "s-stale", 0L)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('m1','s-miss','input',100000,100500,'completed','final',NULL,1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('m2','s-miss','input',40000,40500,'completed','waiting',120,2)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('st1','s-stale','input',100000,100500,'completed','waiting',120,1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('st2','s-stale','input',40000,40500,'completed','final',NULL,2)", []).is_ok())
+
+  let owner = tor1_owner(dir)
+  restore_wait_of(db, owner, "s-miss", 50000L, 1000L)
+  restore_wait_of(db, owner, "s-stale", 50000L, 1000L)
+  debug_assert(owner.waiting.contains("s-miss"), "restore_wait_of must arm s-miss")
+  debug_assert(!owner.waiting.contains("s-stale"), "restore_wait_of must NOT arm s-stale")
+  debug_assert(wait_left(db, "s-miss", 50000L).is_some(), "wait_left must see s-miss waiting")
+  debug_assert(wait_left(db, "s-stale", 50000L).is_none(), "wait_left must NOT see s-stale T1 waiting")
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-3b1: cap_queue restore_cap_waits and CAP_LATEST_NOTICE honor 60s clock rollback" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-3b1")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  ot_session(db, "s-cap", 0L)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('c1','s-cap',1,'input',100000,100500,'completed','waiting',60,1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,profile,turn_order) VALUES('cap:c2','s-cap',1,'input',40000,40000,'failed','other: session_cap','cc',2)", []).is_ok())
+  let cap_owner = tor1_owner(dir)
+  restore_cap_waits(db, cap_owner, Map::new(), 1000L, only=Some("s-cap"))
+  debug_assert(cap_owner.failover.cap_queue.get("s-cap").is_some(), "restore_cap_waits must restore rolled-back cap pause turn")
+  // Also verify CAP_LATEST_NOTICE deduplicates on a fresh queue instead of inserting a second paused turn.
+  let fresh_q = CapQueue::new()
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
+  let info = CapPausedInfo::{
+    profile_id: "cc",
+    profile_name: "cc",
+    active: 1,
+    cap: 1,
+    protection: false,
+    newest: "",
+    turn: "cap:c3",
+    offered: false,
+    choice: None,
+    switch_wanted: None,
+    queued_auto: None,
+  }
+  let created_new = match fresh_q.enqueue_and_notice(db, words, "s-cap", 1L, 41000L, info, mirror=false) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  debug_assert(!created_new, "enqueue_and_notice must rebind existing rolled-back cap:c2 rather than inserting duplicate")
+  let cap_cnt = match db.first("SELECT COUNT(*) AS c FROM turns WHERE session_key='s-cap' AND detail='other: session_cap'", []) {
+    Ok(Some(r)) => int_column(r, "c")
+    _ => -1L
+  }
+  debug_assert(cap_cnt == 1L, "must have exactly 1 session_cap turn, got " + cap_cnt.to_string())
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-3b2: last_need_turns_batch and WAITING_FOR_PEOPLE queries honor 60s clock rollback" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-3b2")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  ot_session(db, "s-need", 0L)
+  ot_session(db, "s-done", 0L)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,turn_order) VALUES('n1','s-need','input',100000,100500,'completed','final',NULL,1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,turn_order) VALUES('n2','s-need','input',40000,40500,'completed','need_help','please approve',2)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,turn_order) VALUES('d1','s-done','input',100000,100500,'completed','need_help','old ask',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,turn_order) VALUES('d2','s-done','input',40000,40500,'completed','final',NULL,2)", []).is_ok())
+
+  let need_map = match readops_chats::last_need_turns_batch(db, ["s-need", "s-done"]) { Ok(m) => m; Err(e) => panic(readops_core::read_error_message(e)) }
+  debug_assert(need_map.contains("s-need"), "last_need_turns_batch must include s-need after rollback")
+  debug_assert(!need_map.contains("s-done"), "last_need_turns_batch must NOT include s-done after rollback")
+
+  let wfp_all = match db.all(station_store::WAITING_FOR_PEOPLE_SQL, [sql_db::int64_to_json(0L), base_codec::json_int(50)]) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  let mut wfp_has_need = false
+  let mut wfp_has_done = false
+  for r in wfp_all {
+    if text_column(r, "key") == "s-need" { wfp_has_need = true }
+    if text_column(r, "key") == "s-done" { wfp_has_done = true }
+  }
+  debug_assert(wfp_has_need && !wfp_has_done, "WAITING_FOR_PEOPLE_SQL must include s-need and exclude s-done")
+  debug_assert(db.first(station_store::WAITING_FOR_PERSON_OF_SQL, [base_codec::json_str("s-need"), sql_db::int64_to_json(0L)]) is Ok(Some(_)), "WAITING_FOR_PERSON_OF_SQL must match s-need")
+  debug_assert(db.first(station_store::WAITING_FOR_PERSON_OF_SQL, [base_codec::json_str("s-done"), sql_db::int64_to_json(0L)]) is Ok(None), "WAITING_FOR_PERSON_OF_SQL must NOT match s-done")
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-3b3: cards close_card_in_tx_db honors 60s clock rollback" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-3b3")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  ot_session(db, "s-card", 0L)
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(10,'chat','C','t10','s-card','Card','alice@example.com',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s-card','chat',1)", []).is_ok())
+  let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\",\"action\":\"close\"}]}"
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,card) VALUES(10,1,'10.1','message','agent','s-card','choose',40100,?1)", [base_codec::json_str(card_json)]).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,about_thread,about_n,about_ts,turn_order) VALUES('k1','s-card',10,'input',100000,100500,'completed','final',NULL,NULL,NULL,1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,about_thread,about_n,about_ts,turn_order) VALUES('k2','s-card',10,'input',40000,40500,'completed','need_human',10,1,'10.1',2)", []).is_ok())
+  debug_assert(close_card_in_tx_db(db, 10L, 1L, "Yes", "alice@example.com", 40600L).is_ok(), "close_card_in_tx_db")
+  let k2 = ot_turn(db, "s-card", "k2")
+  debug_assert(text_column(k2, "declared") == "final", "close_card must finalize rolled-back T2, got declared=" + text_column(k2, "declared"))
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-3b4: autoarchive_turn_blocks honors 60s clock rollback" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-3b4")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  ot_session(db, "s-need", 0L)
+  ot_session(db, "s-done", 0L)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,turn_order) VALUES('n1','s-need','input',100000,100500,'completed','final',NULL,1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,turn_order) VALUES('n2','s-need','input',40000,40500,'completed','need_help','please approve',2)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,turn_order) VALUES('d1','s-done','input',100000,100500,'completed','need_help','old ask',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,turn_order) VALUES('d2','s-done','input',40000,40500,'completed','final',NULL,2)", []).is_ok())
+  debug_assert(autoarchive_turn_blocks(db, base_codec::json_str("s-need")) is Ok(true), "autoarchive_turn_blocks must block on rolled-back need_human T2")
+  debug_assert(autoarchive_turn_blocks(db, base_codec::json_str("s-done")) is Ok(false), "autoarchive_turn_blocks must NOT block on superseded need_human T1")
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-3b5: cloud_evict_mark and cloud_evict_drain_step retain newer rolled-back T2 over older T1" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-3b5")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  ot_session(db, "s-evict", 0L)
+  debug_assert(db.run("UPDATE sessions SET archived_at=50000 WHERE key='s-evict'", []).is_ok())
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at,hidden_at) VALUES(20,'chat','C','t20','s-evict','Evict','alice@example.com',1,50000)", []).is_ok())
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(20,'s-evict','chat',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,turn_order) VALUES('ev1','s-evict',20,'input',100000,100500,'completed','final',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,turn_order) VALUES('ev2','s-evict',20,'input',40000,40500,'completed','final',2)", []).is_ok())
+  let max_n : Map[String, (Int64, Int64)] = Map::new()
+  max_n.set("20", (0L, 0L))
+  let plan = station_store::CloudEvictPlan::{
+    anchor: "s-evict",
+    members: ["s-evict"],
+    threads: [20L],
+    max_archived_at: 50000L,
+    max_n: max_n,
+    targets: [],
+    evicted_threads: [],
+    evicted_sessions: [],
+    max_touched_at: -1L,
+    transcripts: [],
+    receipt: None,
+  }
+  debug_assert(station_store::cloud_evict_mark(db, plan, 200000L) is Ok(true), "cloud_evict_mark")
+  let _ = station_store::cloud_evict_drain_step(db)
+  let ev1_left = db.first("SELECT 1 FROM turns WHERE id='ev1'", []) is Ok(Some(_))
+  let ev2_left = db.first("SELECT 1 FROM turns WHERE id='ev2'", []) is Ok(Some(_))
+  debug_assert(!ev1_left && ev2_left, "cloud_evict_drain must delete older ev1 and keep newer rolled-back ev2, got ev1=" + ev1_left.to_string() + " ev2=" + ev2_left.to_string())
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+// ── P1-4: Stale StoreDb cache across connections, title turn + downgrade standing order, sequence reuse on delete ──
+
+test "turn_order R1 P1-4a: live StoreDb refreshes after another connection adds turns.turn_order" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-4a")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let upg_path = dir + "/upgrade.db"
+  let conn1 = match sql_db::Db::create(upg_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(conn1.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, running INTEGER); CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_seconds INTEGER, wait_for TEXT, need TEXT, about_thread INTEGER, about_n INTEGER, about_ts TEXT, wait_watch INTEGER, profile TEXT, person TEXT, thread INTEGER); INSERT INTO sessions(key, running) VALUES('s-live', 0);").is_ok(), "seed pre-upgrade")
+  let live_sdb = sessions_actors::StoreDb::from_db(conn1)
+  let conn2 = match sql_db::Db::attach(upg_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(conn2.exec("ALTER TABLE turns ADD COLUMN turn_order INTEGER").is_ok(), "conn2 adds turn_order")
+  let host = sessions_core::SessionHost::for_test(sessions_core::MemHostTransport::new())
+  let gen = sessions_actors::ActorsGen::new_with_store(host, sessions_core::HubGen::new(host, 0), "/", sessions_actors::ActorRunHandlers::stub(), Some(live_sdb))
+  let _ = gen.local_store("startTurnFor", [
+    base_codec::json_str("t-after-upgrade"),
+    base_codec::json_str("s-live"),
+    base_codec::json_str("message"),
+    base_codec::json_obj([]),
+    sql_db::int64_to_json(1000L),
+    base_codec::json_null(),
+  ])
+  let after_ord = to_turn_order(conn2, "s-live", "t-after-upgrade")
+  debug_assert(after_ord >= 1L, "live StoreDb must see turns.turn_order added by conn2, got " + after_ord.to_string())
+  conn2.close()
+  conn1.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-4b: completed title turn does not demote downgraded waiting NULL turn below older numbered turn" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-4b")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  ot_session(db, "s-title", 0L)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,turn_order) VALUES('tt1','s-title','input',100000,100500,'completed','final',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,turn_order) VALUES('tt2','s-title','input',40000,40500,'completed','waiting',60,NULL)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,turn_order) VALUES('tt3','s-title','title',101000,101500,'completed',NULL,3)", []).is_ok())
+  match standing_turn(db, "s-title") {
+    Ok(Some(r)) => debug_assert(text_column(r, "id") == "tt2", "standing_turn must keep downgraded waiting tt2 above completed tt1 despite newer title tt3, got " + text_column(r, "id"))
+    _ => panic("standing_turn none")
+  }
+  let stopped = match stop_wait_in_db(db, "s-title") { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(stopped, "stop_wait_in_db must stop tt2 despite newer completed title tt3")
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-4c: deleting the latest turn never reuses its turn_order" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-4c")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  ot_session(db, "s-del", 0L)
+  let owner = tor1_owner(dir)
+  let engine = r2_test_engine(dir, owner.events)
+  let kd = base_codec::json_str("s-del")
+  debug_assert(engine.start_turn_for(1000L, "d1", kd, "message", base_codec::json_null()).is_ok())
+  debug_assert(engine.end_turn("d1", "completed", base_codec::json_null(), base_codec::json_str("all_done"), base_codec::json_null(), stop_key=Some("s-del")).is_ok())
+  debug_assert(engine.start_turn_for(2000L, "d2", kd, "message", base_codec::json_null()).is_ok())
+  debug_assert(engine.end_turn("d2", "completed", base_codec::json_null(), base_codec::json_str("all_done"), base_codec::json_null(), stop_key=Some("s-del")).is_ok())
+  let ord_d2 = to_turn_order(db, "s-del", "d2")
+  debug_assert(db.run("DELETE FROM turns WHERE id='d2'", []).is_ok(), "delete d2")
+  debug_assert(engine.start_turn_for(3000L, "d3", kd, "message", base_codec::json_null()).is_ok())
+  let ord_d3 = to_turn_order(db, "s-del", "d3")
+  debug_assert(ord_d3 > ord_d2, "deleting latest turn d2 (order=" + ord_d2.to_string() + ") must not reuse its turn_order for d3 (got " + ord_d3.to_string() + ")")
+
+  tor1_close_engine(owner, engine)
+  db.close()
+  tor1_cleanup(dir)
+}
+
+// ── P1-5: WAL snapshot isolation, serial body attribution, clock-rollback since drop, out-of-order async gather ──
+
+test "turn_order R1 P1-5a: WAL snapshot isolation prevents T1 notice from reading T2 body committed mid-gather" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-5a")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db_path = dir + "/stillfail.db"
+  let db = su_open_db(db_path)
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s-wal','chat','s-wal','claude','cc',?1,'tok-wal',1,1,'alice@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok())
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'chat','CHAT','1','s-wal','Chat','alice@example.com',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-wal','chat',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,turn_order) VALUES('w-t1','s-wal',1,'input',100000,100500,'completed','final',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,1,'1.1','message','agent','s-wal','body-T1',100200,'final')", []).is_ok())
+
+  let writer = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut injected = false
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if !injected && sql.contains("turns") && sql.contains("turn_order") {
+      injected = true
+      // Commit T2 + body-T2 on a second WAL connection between the turns lookup/superseded check and last_message!
+      let _ = writer.exec(
+        "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,turn_order) VALUES('w-t2','s-wal',1,'input',101000,101500,'completed','final',2);" +
+        "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,2,'1.2','message','agent','s-wal','body-T2',101200,'final');",
+      )
+    }
+  }))
+  let raw = cloud_notify_gather_turn_notices_result(db, dir, "s-wal", 1000L, "en", now_ms=100600L, turn_id="w-t1").unwrap_or("")
+  db.set_query_observer(None)
+  debug_assert(injected, "WAL interleaving hook must have fired")
+  debug_assert(raw != "", "T1 gather inside snapshot must still emit T1 notice")
+  let arr = match base_codec::json_parse(raw) { Ok(base_codec::Json::Arr(xs)) => xs; _ => panic("expected json arr: " + raw) }
+  debug_assert(arr.length() == 1, "expected 1 notice, got " + raw)
+  debug_assert(field(arr[0], "text") == "body-T1", "WAL snapshot must keep T1 body-T1 instead of leaking T2 body-T2, got: " + raw)
+  debug_assert(to_notice_turn_order(arr[0]) == 1L, "expected turnOrder=1, got: " + raw)
+
+  writer.close()
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-5b: serial body attribution prevents silent rolled-back T2 from stealing T1 body while allowing non-silent T2" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-5b")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s-p5','chat','s-p5','claude','cc',?1,'tok-p5',1,1,'alice@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok())
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'chat','CHAT','1','s-p5','Chat','alice@example.com',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-p5','chat',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,turn_order) VALUES('p5-t1','s-p5',1,'input',100000,100500,'completed','final',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,1,'1.1','message','agent','s-p5','body-T1',100200,'final')", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,turn_order) VALUES('p5-t2','s-p5',1,'input',40000,40500,'completed','final',2)", []).is_ok())
+  let silent_raw = cloud_notify_gather_turn_notices_result(db, dir, "s-p5", 1000L, "en", now_ms=40600L, turn_id="p5-t2").unwrap_or("")
+  debug_assert(silent_raw == "", "silent rolled-back T2 must NOT steal T1's body-T1, got: " + silent_raw)
+
+  // Once T2 actually posts its own message, it MUST emit body-T2 with turnOrder=2.
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,2,'1.2','message','agent','s-p5','body-T2',40200,'final')", []).is_ok())
+  let own_raw = cloud_notify_gather_turn_notices_result(db, dir, "s-p5", 1000L, "en", now_ms=40600L, turn_id="p5-t2").unwrap_or("")
+  let arr = match base_codec::json_parse(own_raw) { Ok(base_codec::Json::Arr(xs)) => xs; _ => panic("expected json arr for T2: " + own_raw) }
+  debug_assert(arr.length() == 1 && field(arr[0], "text") == "body-T2" && to_notice_turn_order(arr[0]) == 2L, "non-silent rolled-back T2 must emit body-T2 with turnOrder=2, got: " + own_raw)
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-5c: live rolled-back T2 before since still notifies after resumed=2 while cold historical turn stays dropped" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-5c")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s-p5','chat','s-p5','claude','cc',?1,'tok-p5',1,1,'alice@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok())
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'chat','CHAT','1','s-p5','Chat','alice@example.com',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-p5','chat',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,turn_order) VALUES('p5-t2','s-p5',1,'input',40000,40500,'completed','final',2)", []).is_ok())
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,2,'1.2','message','agent','s-p5','body-T2',40200,'final')", []).is_ok())
+
+  // Cold historical turn (ended_at=40500 < since=90000, no resumed=2 sent) must stay dropped.
+  let cold_owner = tor1_owner(dir)
+  cold_owner.failover.cloud_notifier.since = 90000L
+  cloud_notify_turn_ended(None, db, dir, cold_owner, "s-p5", 40600L, turn_id="p5-t2")
+  debug_assert(cold_owner.failover.cloud_notifier.waiting.length() == 0, "cold historical turn < since without resumed must stay dropped")
+
+  // Live rolled-back turn after resumed=2 MUST emit completion despite ended_at < since.
+  let live_owner = tor1_owner(dir)
+  live_owner.failover.cloud_notifier.since = 90000L
+  live_owner.failover.cloud_notifier.resumed("ws-home", "s-p5", 40000L, turn_order=Some(2L))
+  cloud_notify_turn_ended(None, db, dir, live_owner, "s-p5", 40600L, turn_id="p5-t2")
+  debug_assert(live_owner.failover.cloud_notifier.waiting.length() == 1, "rolled-back T2 with ended_at < since after resumed=2 must emit completion, got " + live_owner.failover.cloud_notifier.waiting.length().to_string())
+  debug_assert(field(live_owner.failover.cloud_notifier.waiting[0], "text") == "body-T2", "expected body-T2")
+  debug_assert(to_notice_turn_order(live_owner.failover.cloud_notifier.waiting[0]) == 2L, "expected turnOrder=2")
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-5d: out-of-order async gather drops stale T1 after T2 ended and emits zero spurious dismiss" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-5d")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  let ooo_owner = tor1_owner(dir)
+  ooo_owner.failover.cloud_notifier.since = 1000L
+  ooo_owner.failover.cloud_notifier.resumed("ws-home", "s-p5", 40000L, turn_order=Some(2L))
+  ooo_owner.failover.cloud_notifier.waiting_dismiss.clear()
+  let t2_notice = base_codec::json_stringify(base_codec::json_arr([base_codec::json_obj([
+    ("to", base_codec::json_arr([base_codec::json_str("alice@example.com")])),
+    ("kind", base_codec::json_str("done")),
+    ("session", base_codec::json_str("s-p5")),
+    ("thread", base_codec::json_int(1)),
+    ("seq", base_codec::json_int(2)),
+    ("title", base_codec::json_str("Chat")),
+    ("by", base_codec::json_str("Agent")),
+    ("text", base_codec::json_str("body-T2")),
+    ("at", base_codec::json_int(40600)),
+    ("turnOrder", base_codec::json_int(2)),
+  ])]))
+  let t1_notice = base_codec::json_stringify(base_codec::json_arr([base_codec::json_obj([
+    ("to", base_codec::json_arr([base_codec::json_str("alice@example.com")])),
+    ("kind", base_codec::json_str("done")),
+    ("session", base_codec::json_str("s-p5")),
+    ("thread", base_codec::json_int(1)),
+    ("seq", base_codec::json_int(1)),
+    ("title", base_codec::json_str("Chat")),
+    ("by", base_codec::json_str("Agent")),
+    ("text", base_codec::json_str("body-T1")),
+    ("at", base_codec::json_int(100600)),
+    ("turnOrder", base_codec::json_int(1)),
+  ])]))
+  ooo_owner.failover.cloud_notifier.mark_turn_noticed("s-p5", 2L, 40500L)
+  cloud_notify_apply_ready(None, db, dir, ooo_owner, t2_notice, 40600L, fn(_ : String) -> Option[Int64] { None })
+  cloud_notify_apply_ready(None, db, dir, ooo_owner, t1_notice, 40700L, fn(_ : String) -> Option[Int64] { None })
+  debug_assert(ooo_owner.failover.cloud_notifier.waiting.length() == 1, "stale T1 async gather arriving after T2 must be dropped, got waiting=" + ooo_owner.failover.cloud_notifier.waiting.length().to_string())
+  debug_assert(ooo_owner.failover.cloud_notifier.waiting_dismiss.length() == 0, "stale T1 arriving after T2 ended must NOT emit spurious dismiss(resumed=2), got dismiss=" + ooo_owner.failover.cloud_notifier.waiting_dismiss.length().to_string())
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+// ── P1-6: Multi-agent thread binds agent B's warning turnOrder to session B and checks is_led(B) ──
+
+test "turn_order R1 P1-6a: multi-agent station warning binds agent B turnOrder to session B and delivers to B owner" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-6a")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('agent-A','chat','agent-A','claude','cc',?1,'tok-a',1,1,'alice@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok())
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('agent-B','chat','agent-B','claude','cc',?1,'tok-b',2,2,'bob@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok())
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'chat','CHAT','1','agent-A','Multi','alice@example.com',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'agent-A','chat',100)", []).is_ok())
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'agent-B','chat',200)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,turn_order) VALUES('tB-17','agent-B',1,'input',1700000001000,1700000002000,'failed',17)", []).is_ok())
+
+  let owner = tor1_owner(dir)
+  owner.failover.cloud_notifier.since = 1700000000000L
+  debug_assert(turn_notice_at(db, "agent-B", "tB-17", "⚠️ B turn broke", 1700000002500L, owner=Some(owner), data=dir).is_ok(), "turn_notice_at B")
+  debug_assert(owner.failover.cloud_notifier.waiting.length() == 1, "expected 1 warning notice for B")
+  let n = owner.failover.cloud_notifier.waiting[0]
+  debug_assert(field(n, "session") == "agent-B", "warning must bind to agent-B, got session=" + field(n, "session"))
+  debug_assert(to_notice_turn_order(n) == 17L, "warning must carry turnOrder=17")
+  let to_json = base_codec::json_stringify(prop(n, "to"))
+  debug_assert(to_json.contains("bob@example.com"), "warning must address B owner bob@example.com, got to=" + to_json)
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P1-6b: multi-agent station warning suppresses human delivery when agent B is led even if agent A is not led" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p1-6b")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('agent-A','chat','agent-A','claude','cc',?1,'tok-a',1,1,'alice@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok())
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('agent-B','chat','agent-B','claude','cc',?1,'tok-b',2,2,'bob@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok())
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'chat','CHAT','1','agent-A','Multi','alice@example.com',1)", []).is_ok())
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'agent-A','chat',100)", []).is_ok())
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'agent-B','chat',200)", []).is_ok())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,turn_order) VALUES('tB-17','agent-B',1,'input',1700000001000,1700000002000,'failed',17)", []).is_ok())
+  debug_assert(db.run("INSERT INTO opened_chats(parent_station,parent,child_station,child,key,title,led,state,created_at) VALUES('','leader','','agent-B','k-b','Child B',1,'open',1)", []).is_ok(), "mark B led")
+
+  let owner = tor1_owner(dir)
+  owner.failover.cloud_notifier.since = 1700000000000L
+  debug_assert(turn_notice_at(db, "agent-B", "tB-17", "⚠️ B led broke", 1700000003500L, owner=Some(owner), data=dir).is_ok(), "turn_notice_at B led")
+  debug_assert(owner.failover.cloud_notifier.waiting.length() == 0, "led agent-B warning must be suppressed even when earliest-joined agent-A is not led, got " + owner.failover.cloud_notifier.waiting.length().to_string())
+
+  db.close()
+  tor1_cleanup(dir)
+}
+
+// ── P2: said fairness, transient read error preservation, table_gen turn_order invalidation ──
+
+test "turn_order R1 P2-1: cloud_notify_pump_gathers gives said notices bounded fairness under continuous turn gathers" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p2-1")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let owner = tor1_owner(dir)
+  let cn = owner.failover.cloud_notifier
+  cn.since = 0L
+  // Queue 6 turn gathers and 1 said gather. After TURN_GATHER_FAIRNESS_BURST (4) consecutive turns,
+  // the fairness counter must select the said gather next instead of starving it behind turns 5 and 6.
+  let empty_names = ImmArray::from_array([])
+  for i in 1..<7 {
+    cn.queue_turn_gather(PendingTurnGather::{
+      key: "s-" + i.to_string(),
+      turn_id: "t-" + i.to_string(),
+      turn_order: 1L,
+      ended_at: 900L,
+      ignore_since: false,
+      since_ms: 0L,
+      now_ms: 1000L,
+      lang_str: "en",
+      names: empty_names,
+      data: dir,
+    })
+  }
+  cn.queue_said_gather(PendingSaidGather::{
+    thread_id: 1L,
+    entries_json: "[]",
+    since_ms: 0L,
+    now_ms: 1000L,
+    lang_str: "en",
+    names: empty_names,
+    data: dir,
+  })
+  // Real production `cloud_notify_pump_gathers` into a 5-slot WaitPool: slots 1..4 must take 4 turns
+  // (TURN_GATHER_FAIRNESS_BURST) and slot 5 must admit the pending said gather instead of turns 5 and 6.
+  let pool = WaitPool::new(1, 5)
+  cloud_notify_pump_gathers(pool, owner)
+  debug_assert(!cn.has_pending_said_gathers(), "said gather must be admitted by slot 5 (after burst of 4 turns)")
+  debug_assert(cn.has_pending_turn_gathers(), "remaining turns 5 and 6 stay queued after fairness burst")
+  debug_assert(cn.pending_turn_gathers.length() - cn.pending_turn_head == 2, "expected 2 turns left queued, got " + (cn.pending_turn_gathers.length() - cn.pending_turn_head).to_string())
+  pool.stop()
+
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P2-2: transient read error preserves ended_order and ended markers across sync and async gathers" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p2-2")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let err_db = match sql_db::Db::create(dir + "/err.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(err_db, 1).is_ok(), "init err_db")
+  debug_assert(err_db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s-err','chat','s-err','claude','cc',?1,'tok-err',1,1,'alice@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok())
+  debug_assert(err_db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'chat','CHAT','1','s-err','Err','alice@example.com',1)", []).is_ok())
+  debug_assert(err_db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-err','chat',1)", []).is_ok())
+  debug_assert(err_db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,turn_order) VALUES('e1','s-err',1,'input',1700000001000,1700000002000,'completed','final',1)", []).is_ok())
+  debug_assert(err_db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,1,'1.1','message','agent','s-err','ok',1700000001500,'final')", []).is_ok())
+  // archive_last_meta is NOT installed on err_db -> turn_notices returns Err(503 LAST_MESSAGE_PENDING).
+  let notifier = CloudNotifier::new(1700000000000L)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
+  notifier.on_session_changed(err_db, dir, "s-err", 1700000003000L, words, fn(_ : String) -> Option[Int64] { None }, turn_id="e1")
+  debug_assert(notifier.ended_order.get("s-err") is None, "sync transient read error must NOT advance ended_order, got " + notifier.ended_order.get("s-err").unwrap_or(-1L).to_string())
+  debug_assert(notifier.ended.get("s-err") is None, "sync transient read error must NOT advance ended marker")
+
+  // Async path: finish_turn_gather(ok=false) must NOT advance ended_order/ended, while ok=true MUST advance them.
+  let owner = tor1_owner(dir)
+  owner.failover.cloud_notifier.in_flight_turn.set("s-err", (1L, 1700000002000L))
+  owner.failover.cloud_notifier.finish_turn_gather("s-err", 1L, 1700000002000L, false)
+  debug_assert(owner.failover.cloud_notifier.ended_order.get("s-err") is None, "async ok=false must NOT advance ended_order")
+  debug_assert(owner.failover.cloud_notifier.ended.get("s-err") is None, "async ok=false must NOT advance ended")
+  owner.failover.cloud_notifier.in_flight_turn.set("s-err", (1L, 1700000002000L))
+  owner.failover.cloud_notifier.finish_turn_gather("s-err", 1L, 1700000002000L, true)
+  debug_assert(owner.failover.cloud_notifier.ended_order.get("s-err") == Some(1L), "async ok=true must advance ended_order")
+  debug_assert(owner.failover.cloud_notifier.ended.get("s-err") == Some(1700000002000L), "async ok=true must advance ended")
+
+  err_db.close()
+  tor1_cleanup(dir)
+}
+
+test "turn_order R1 P2-3: UPDATE turns SET turn_order advances outflow_chats_write_gen" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("tor1-p2-3")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  let g0 = sql_db::outflow_chats_write_gen()
+  debug_assert(db.run("UPDATE turns SET turn_order = turn_order WHERE 0", []).is_ok())
+  let g1 = sql_db::outflow_chats_write_gen()
+  debug_assert(g1 != g0, "UPDATE turns SET turn_order must advance outflow_chats_write_gen: " + g0.to_string() + " -> " + g1.to_string())
+
+  db.close()
+  tor1_cleanup(dir)
+}

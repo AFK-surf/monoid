@@ -584,6 +584,7 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
   add_thread_sessions_joined_index(db)?
   add_archived_key_index(db)?
   add_effort_index(db)?
+  add_turn_order_indexes(db)?
   install_latest_thread_index(db)
 }
 
@@ -648,6 +649,39 @@ pub fn add_effort_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       return Ok(())
     }
     t.exec("CREATE INDEX IF NOT EXISTS sessions_efforts ON sessions (created_by, runtime, model, created_at, effort)")
+  })
+}
+
+/// Bounded `turns_by_session_order` + `turns_by_session_null_rowid` installation:
+/// installs synchronously on fresh/small stores (<= 64 turns) inside a write transaction; skips large
+/// older stores when `bounded = true` so opening never blocks, leaving background build (`bounded = false`)
+/// to `ReadIndexBuilder`. Queries use bounded `session_turn_seq` + `turns_by_session` fallback before ready.
+pub fn add_turn_order_indexes(db : sql_db::Db, bounded~ : Bool = true) -> Result[Unit, sql_db::SqlError] {
+  if !(db.has_column("turns", "turn_order")?) {
+    return Ok(())
+  }
+  let has = db.has_schemas([
+    ("index", sql_db::TURNS_ORDER_INDEX_NAME),
+    ("index", sql_db::TURNS_NULL_ROWID_INDEX_NAME),
+  ])?
+  if has.length() == 2 && has[0] && has[1] {
+    return Ok(())
+  }
+  if bounded && db.first("SELECT 1 FROM turns LIMIT 1 OFFSET 64", [])?.is_some() {
+    return Ok(())
+  }
+  with_write_tx(db, "st_add_turn_order_indexes", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let cur = t.has_schemas([
+      ("index", sql_db::TURNS_ORDER_INDEX_NAME),
+      ("index", sql_db::TURNS_NULL_ROWID_INDEX_NAME),
+    ])?
+    if cur.length() == 2 && cur[0] && cur[1] {
+      return Ok(())
+    }
+    if bounded && t.first("SELECT 1 FROM turns LIMIT 1 OFFSET 64", [])?.is_some() {
+      return Ok(())
+    }
+    t.exec(sql_db::TURNS_ORDER_INDEX_DDL + " " + sql_db::TURNS_NULL_ROWID_INDEX_DDL)
   })
 }
 

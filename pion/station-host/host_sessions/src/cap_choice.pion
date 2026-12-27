@@ -175,7 +175,7 @@ fn cap_choice_current_checked(
   if profile == "" || row_flag(row, "profile_pinned") == Some(true) || int_column(row, "archived_at") >= 0L {
     return CapChoiceCurrentResult::ChoiceStale
   }
-  let r = match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) {
+  let r = match db.first(cap_latest_notice_sql(db), [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return CapChoiceCurrentResult::ChoiceStale
     Err(e) => return CapChoiceCurrentResult::ChoiceDbErr(e.message)

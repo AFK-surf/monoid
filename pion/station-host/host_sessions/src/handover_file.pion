@@ -359,7 +359,7 @@ fn pending_notices(n : InboxNotices, workspace~ : (String) -> String = fn(_ : St
 
 // The wait `key`'s last turn ended in, if it did: what is left of it at `now` (none past its end: 0) and its seconds.
 fn wait_left(db : sql_db::Db, key : String, now : Int64) -> Option[(Int64, Int64)] {
-  let row = match db.first("SELECT * FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
+  let row = match db.first("SELECT * FROM turns WHERE rowid=" + db.turns_latest_rowid_sql(session_expr="?1", filter=db.turns_standing_filter(), standing=true), [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return None
   }

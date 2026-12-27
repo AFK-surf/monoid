@@ -104,24 +104,28 @@ pub fn activity_step(db : sql_db::Db, limit : Int = 64) -> Result[Bool, builders
   )
 }
 
-let AWAKE_DEADLINE_PARAM1 : String = "(SELECT CASE WHEN typeof(t.ended_at) = 'integer' AND t.ended_at BETWEEN -2251799813685247 AND 2251799813685247 AND (t.wait_seconds IS NULL OR (typeof(t.wait_seconds) = 'integer' AND t.wait_seconds BETWEEN -2251799813685 AND 2251799813685)) THEN t.ended_at + COALESCE(t.wait_seconds, 0) * 1000 ELSE -9007199254740991 END FROM sessions s CROSS JOIN turns t ON t.rowid = (SELECT rowid FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE s.key = ?1 AND s.archived_at IS NULL AND s.running != 1 AND t.ended_at IS NOT NULL AND t.declared = 'waiting')"
+fn awake_deadline_param1_sql(db : sql_db::Db) -> String {
+  let latest = db.turns_latest_rowid_sql(session_expr="s.key", filter=db.turns_standing_filter(), standing=true)
+  "(SELECT CASE WHEN typeof(t.ended_at) = 'integer' AND t.ended_at BETWEEN -2251799813685247 AND 2251799813685247 AND (t.wait_seconds IS NULL OR (typeof(t.wait_seconds) = 'integer' AND t.wait_seconds BETWEEN -2251799813685 AND 2251799813685)) THEN t.ended_at + COALESCE(t.wait_seconds, 0) * 1000 ELSE -9007199254740991 END FROM sessions s CROSS JOIN turns t ON t.rowid = " + latest + " WHERE s.key = ?1 AND s.archived_at IS NULL AND s.running != 1 AND t.ended_at IS NOT NULL AND t.declared = 'waiting')"
+}
 
-let SYNC_AWAKE_SQL : String = "UPDATE session_recover_waits SET awake_deadline = " +
-AWAKE_DEADLINE_PARAM1 +
-" WHERE session = ?1 AND (1) AND awake_deadline IS NOT " +
-AWAKE_DEADLINE_PARAM1
+fn sync_awake_sql(db : sql_db::Db) -> String {
+  let dl = awake_deadline_param1_sql(db)
+  "UPDATE session_recover_waits SET awake_deadline = " + dl + " WHERE session = ?1 AND (1) AND awake_deadline IS NOT " + dl
+}
 
-let WANTED_RECOVERY_SQL : String = "EXISTS (SELECT 1 FROM sessions s WHERE s.key = ?1 AND s.archived_at IS NULL AND s.running != 1) AND EXISTS (SELECT 1 FROM turns t WHERE t.rowid = (SELECT rowid FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND substr(t.detail, 1, 11) = 'rate_limit:')))"
+fn wanted_recovery_sql(db : sql_db::Db) -> String {
+  let latest = db.turns_latest_rowid_sql(session_expr="?1", filter=db.turns_standing_filter(), standing=true)
+  "EXISTS (SELECT 1 FROM sessions s WHERE s.key = ?1 AND s.archived_at IS NULL AND s.running != 1) AND EXISTS (SELECT 1 FROM turns t WHERE t.rowid = " + latest + " AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND substr(t.detail, 1, 11) = 'rate_limit:')))"
+}
 
-let DROP_RECOVERY_SQL : String = "DELETE FROM session_recover_waits WHERE session = ?1 AND (1) AND NOT (" +
-WANTED_RECOVERY_SQL +
-")"
+fn drop_recovery_sql(db : sql_db::Db) -> String {
+  "DELETE FROM session_recover_waits WHERE session = ?1 AND (1) AND NOT (" + wanted_recovery_sql(db) + ")"
+}
 
-let PUT_RECOVERY_SQL : String = "INSERT INTO session_recover_waits (session, awake_deadline) SELECT ?1, " +
-AWAKE_DEADLINE_PARAM1 +
-" WHERE (1) AND " +
-WANTED_RECOVERY_SQL +
-" AND NOT EXISTS (SELECT 1 FROM session_recover_waits WHERE session = ?1)"
+fn put_recovery_sql(db : sql_db::Db) -> String {
+  "INSERT INTO session_recover_waits (session, awake_deadline) SELECT ?1, " + awake_deadline_param1_sql(db) + " WHERE (1) AND " + wanted_recovery_sql(db) + " AND NOT EXISTS (SELECT 1 FROM session_recover_waits WHERE session = ?1)"
+}
 
 fn walk_table(
   db : sql_db::Db,
@@ -194,11 +198,11 @@ pub fn recovery_step(db : sql_db::Db, limit : Int = 64) -> Result[Bool, builders
     limit,
     fn(_tx_db : sql_db::Db) -> Result[Bool, builders_core::StepError] { Ok(true) },
     fn(tx_db : sql_db::Db, key : base_codec::Json) -> Result[Unit, builders_core::StepError] {
-      match tx_db.run(DROP_RECOVERY_SQL, [key]) {
+      match tx_db.run(drop_recovery_sql(tx_db), [key]) {
         Ok(_) => ()
         Err(e) => return Err(builders_core::StepError::Sql(e))
       }
-      match tx_db.run(PUT_RECOVERY_SQL, [key]) {
+      match tx_db.run(put_recovery_sql(tx_db), [key]) {
         Ok(_) => Ok(())
         Err(e) => Err(builders_core::StepError::Sql(e))
       }
@@ -221,7 +225,7 @@ pub fn awake_step(db : sql_db::Db, limit : Int = 64) -> Result[Bool, builders_co
       }
     },
     fn(tx_db : sql_db::Db, key : base_codec::Json) -> Result[Unit, builders_core::StepError] {
-      match tx_db.run(SYNC_AWAKE_SQL, [key]) {
+      match tx_db.run(sync_awake_sql(tx_db), [key]) {
         Ok(_) => Ok(())
         Err(e) => Err(builders_core::StepError::Sql(e))
       }

@@ -388,14 +388,6 @@ fn tried_again_by_itself(last_turn : base_codec::Json) -> Bool {
   said("outcome") == "failed" && said("declared") == "waiting" && (why.starts_with("network:") || why.starts_with("overloaded") || why.starts_with("borrow_not_lent:"))
 }
 
-fn turns_order_expr(db : sql_db::Db, col_prefix~ : String = "", session_expr~ : String = "?1") -> String {
-  if db.has_column("turns", "turn_order") is Ok(true) {
-    "CASE WHEN " + col_prefix + "turn_order IS NOT NULL THEN 1 WHEN " + col_prefix + "rowid > COALESCE((SELECT MAX(rowid) FROM turns _to WHERE _to.session_key = " + session_expr + " AND _to.turn_order IS NOT NULL), " + col_prefix + "rowid) THEN 2 ELSE 0 END DESC, COALESCE(" + col_prefix + "turn_order, 0) DESC, " + col_prefix + "started_at DESC, " + col_prefix + "rowid DESC"
-  } else {
-    col_prefix + "started_at DESC, " + col_prefix + "rowid DESC"
-  }
-}
-
 /// Loads a specific turn of `key` by `turn_id` (`Json::Null` if absent).
 pub fn turn_by_id_of(
   db : sql_db::Db,
@@ -416,25 +408,44 @@ pub fn turn_by_id_of(
   }
 }
 
+/// Reads the persisted creation-time `turn_order` and `rowid` for `(key, turn_id)` when `turn_order` exists.
+pub fn turn_order_and_rowid_for_id(
+  db : sql_db::Db,
+  key : String,
+  turn_id : String,
+) -> Result[(Option[Int64], Int64), readops_core::ReadError] {
+  if turn_id == "" || !(db.has_column("turns", "turn_order") is Ok(true)) {
+    return Ok((None, 0L))
+  }
+  match readops_core::one(
+    db,
+    "SELECT rowid AS _rid, turn_order FROM turns WHERE id = ? AND session_key = ? LIMIT 1",
+    [base_codec::json_str(turn_id), base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => {
+      let rid = match readops_core::field(r, "_rid") {
+        base_codec::Json::Num(n, _) => n.to_int64()
+        _ => 0L
+      }
+      let ord = match readops_core::field(r, "turn_order") {
+        base_codec::Json::Num(n, _) if n >= 1.0 => Some(n.to_int64())
+        _ => None
+      }
+      Ok((ord, rid))
+    }
+    Ok(None) => Ok((None, 0L))
+    Err(e) => Err(e)
+  }
+}
+
 /// Reads the persisted creation-time `turn_order` for `(key, turn_id)` when the column exists and is positive.
 pub fn turn_order_for_id(
   db : sql_db::Db,
   key : String,
   turn_id : String,
 ) -> Result[Option[Int64], readops_core::ReadError] {
-  if turn_id == "" || !(db.has_column("turns", "turn_order") is Ok(true)) {
-    return Ok(None)
-  }
-  match readops_core::one(
-    db,
-    "SELECT turn_order FROM turns WHERE id = ? AND session_key = ? LIMIT 1",
-    [base_codec::json_str(turn_id), base_codec::json_str(key)],
-  ) {
-    Ok(Some(r)) => match readops_core::field(r, "turn_order") {
-      base_codec::Json::Num(n, _) if n >= 1.0 => Ok(Some(n.to_int64()))
-      _ => Ok(None)
-    }
-    Ok(None) => Ok(None)
+  match turn_order_and_rowid_for_id(db, key, turn_id) {
+    Ok((ord, _)) => Ok(ord)
     Err(e) => Err(e)
   }
 }
@@ -446,7 +457,7 @@ pub fn last_turn_of(
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   match readops_core::one(
     db,
-    "SELECT * FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_expr(db) + " LIMIT 1",
+    "SELECT * FROM turns WHERE rowid = " + db.turns_latest_rowid_sql(session_expr="?1"),
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => {
@@ -459,7 +470,7 @@ pub fn last_turn_of(
 }
 
 /// Batch version of `last_turn_of`: returns the latest turn for each session key in `keys`
-/// (with `Json::Null` for keys that have no turns) in one SQL query via `turns_by_session`.
+/// (with `Json::Null` for keys that have no turns) in one SQL query via O(log N) per-session index seeks.
 pub fn last_turns_batch(
   db : sql_db::Db,
   keys : Array[String],
@@ -477,7 +488,7 @@ pub fn last_turns_batch(
     }
   }
   let rows = match db.all(
-    "SELECT t.* FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = (SELECT t0.rowid FROM turns t0 WHERE t0.session_key = k.value ORDER BY " + turns_order_expr(db, col_prefix="t0.", session_expr="t0.session_key") + " LIMIT 1)",
+    "SELECT t.* FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = " + db.turns_latest_rowid_sql(session_expr="k.value"),
     [readops_core::ids_json(jkeys)],
   ) {
     Ok(rs) => rs
@@ -492,22 +503,13 @@ pub fn last_turns_batch(
   Ok(out)
 }
 
-/// Each of some sessions' (?1, a JSON list) latest turn, by `turns_by_session` a key, only where it needs a person as
-/// `need_ask` reads it (`ending_of` need_help: declared block, need_help or need_decision): the columns `latest_turn`
-/// reads, so the rest of a turn's row is never decoded.
-pub let LAST_NEED_TURNS_SQL : String = "SELECT t.session_key, t.id, t.kind, t.started_at, t.ended_at, t.outcome, t.detail, t.declared, t.wait_seconds, t.wait_for, t.need, t.about_thread, t.about_n, t.about_ts, t.wait_watch FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = (SELECT rowid FROM turns WHERE session_key = k.value ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE t.declared IN ('block', 'need_help', 'need_decision')"
-
-/// LAST_NEED_TURNS_SQL of a store from before some of a turn's columns: its whole rows.
-pub let LAST_NEED_TURNS_ALL_SQL : String = "SELECT t.* FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = (SELECT rowid FROM turns WHERE session_key = k.value ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE t.declared IN ('block', 'need_help', 'need_decision')"
-
 let LAST_NEED_TURN_COLUMNS : Array[String] = [
   "session_key", "id", "kind", "started_at", "ended_at", "outcome", "detail", "declared", "wait_seconds", "wait_for",
   "need", "about_thread", "about_n", "about_ts", "wait_watch",
 ]
 
-/// `last_turns_batch` of `keys` for `need_ask` alone: the latest turn (as `latest_turn`) of each session whose latest
-/// turn needs a person; a key whose latest turn does not, or with none, is left out (`or_null` of it is null, which
-/// `need_ask` reads as it reads a turn that needs none).
+/// `last_turns_batch` of `keys` for `need_ask` alone: the latest standing turn (as `latest_turn`) of each session whose
+/// latest standing turn needs a person; a key whose latest standing turn does not, or with none, is left out.
 pub fn last_need_turns_batch(
   db : sql_db::Db,
   keys : Array[String],
@@ -526,7 +528,9 @@ pub fn last_need_turns_batch(
     }
   }
   let params = [readops_core::ids_json(jkeys)]
-  let got = db.each_row(LAST_NEED_TURNS_SQL, params, fn(cur : sql_db::RowCursor) -> Unit {
+  let latest_expr = db.turns_latest_rowid_sql(session_expr="k.value", filter=sql_db::TURNS_STANDING_U_SQL, standing=true)
+  let fast_sql = "SELECT t.session_key, t.id, t.kind, t.started_at, t.ended_at, t.outcome, t.detail, t.declared, t.wait_seconds, t.wait_for, t.need, t.about_thread, t.about_n, t.about_ts, t.wait_watch FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = " + latest_expr + " WHERE t.declared IN ('block', 'need_help', 'need_decision')"
+  let got = db.each_row(fast_sql, params, fn(cur : sql_db::RowCursor) -> Unit {
     let r : Map[String, base_codec::Json] = Map::new()
     for c in 0..<LAST_NEED_TURN_COLUMNS.length() {
       r.set(LAST_NEED_TURN_COLUMNS[c], cur.json(c))
@@ -540,7 +544,8 @@ pub fn last_need_turns_batch(
       if !e.message.contains("no such column") {
         return Err(readops_core::map_sql_err(e))
       }
-      let rows = match db.all(LAST_NEED_TURNS_ALL_SQL, params) {
+      let all_sql = "SELECT t.* FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = " + latest_expr + " WHERE t.declared IN ('block', 'need_help', 'need_decision')"
+      let rows = match db.all(all_sql, params) {
         Ok(rs) => rs
         Err(e2) => return Err(readops_core::map_sql_err(e2))
       }

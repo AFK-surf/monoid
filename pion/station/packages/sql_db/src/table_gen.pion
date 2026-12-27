@@ -2058,7 +2058,7 @@ let OUTFLOW_CHATS_THREADS_COLUMNS : ImmArray[String] = [
 // `turns` write only tables no answer reads (`session_recover_*`, `session_turns*`, `session_work`, `turn_sync_seq`, `turn_sync_seq_meta`, `turn_workload_by_id`).
 let OUTFLOW_CHATS_TURNS_COLUMNS : ImmArray[String] = [
   "id", "session_key", "kind", "started_at", "ended_at", "outcome", "detail", "declared", "wait_seconds", "wait_for",
-  "wait_watch", "need", "about_thread", "about_n", "about_ts", "rowid", "_rowid_", "oid",
+  "wait_watch", "need", "about_thread", "about_n", "about_ts", "turn_order", "rowid", "_rowid_", "oid",
 ]
 
 /// The tables an outflowChats answer reads (`merged` is a view of `entries`, and of the `legacy_edit_*` lookup where
@@ -2173,7 +2173,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "session_count_replaced" | "session_count_seen" | "session_count_totals" | "session_creators" => true
     "session_dir_dirty" | "session_dir_meta" | "session_dir_rows" | "session_first" | "session_list_meta" => true
     "session_list_replaced" | "session_list_rows" | "session_read_back" | "session_recover_session_stage" => true
-    "session_recover_turn_stage" | "session_recover_wait_meta" | "session_recover_waits" | "session_stations" | "session_turns" => true
+    "session_recover_turn_stage" | "session_recover_wait_meta" | "session_recover_waits" | "session_stations" | "session_turn_seq" | "session_turns" => true
     "session_turns_guard" | "session_up_job_meta" | "session_up_job_replaced" | "session_up_job_rows" => true
     "session_up_job_scopes" | "session_usage" | "session_work" | "session_work_from" => true
     "signin_asks" | "signin_save_lookup" | "signin_save_pending" | "signin_save_progress" => true

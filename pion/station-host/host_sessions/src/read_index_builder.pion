@@ -845,11 +845,14 @@ fn ReadIndexBuilder::run_work_with(
       }
     }
     AwakeWaits => {
-      match station_store::install_recover_waits(db) {
-        Ok(_) => match builders_legacy::recovery_step(db, limit=64) {
-          Ok(true) => builders_legacy::awake_step(db, limit=64)
-          Ok(false) => Ok(false)
-          Err(e) => Err(e)
+      match station_store::add_turn_order_indexes(db, bounded=false) {
+        Ok(_) => match station_store::install_recover_waits(db) {
+          Ok(_) => match builders_legacy::recovery_step(db, limit=64) {
+            Ok(true) => builders_legacy::awake_step(db, limit=64)
+            Ok(false) => Ok(false)
+            Err(e) => Err(e)
+          }
+          Err(e) => Err(builders_core::StepError::Sql(e))
         }
         Err(e) => Err(builders_core::StepError::Sql(e))
       }

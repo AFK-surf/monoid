@@ -756,7 +756,9 @@ pub fn read_indexes(db : sql_db::Db, fresh_schema~ : Bool = false) -> Result[Uni
   // O(1) DDL-only startup: never block hot handover on unbounded backfill loops; ReadIndexBuilder/bring_on fills on demand.
   if !made(db,"job_ends_meta") { enqueue_job_ends() }
   if !made(db,"workspace_activity_meta") { enqueue_workspace_activity() }
-  if !made(db,"session_recover_wait_meta") || !made(db,"session_awake_wait_meta") { enqueue_awake_waits() }
+  let turn_idx_caps = db.turns_order_caps()
+  let need_turn_order_bg = turn_idx_caps.0 && (!(turn_idx_caps.1 && turn_idx_caps.2) || !(station_store::recover_waits_order_current(db) is Ok(true)))
+  if !made(db,"session_recover_wait_meta") || !made(db,"session_awake_wait_meta") || need_turn_order_bg { enqueue_awake_waits() }
   let _ = READ_INDEXES_MADE.fetch_add(1)
   Ok(())
 }

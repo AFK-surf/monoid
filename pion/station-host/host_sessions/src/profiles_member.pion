@@ -1279,6 +1279,11 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       cloud_notify_pump_gathers(self.pool, owner)
       false
     }
+    CloudTurnGatherDone(key, turn_order, ended_at, ok) => {
+      owner.failover.cloud_notifier.finish_turn_gather(key, turn_order, ended_at, ok)
+      cloud_notify_pump_gathers(self.pool, owner)
+      false
+    }
     CloudPushed(ws, raw, at) => {
       match base_codec::json_parse(raw) { Ok(Arr(ns)) => owner.failover.cloud_notifier.pushed.sent(ws, ns, at); _ => () }
       false

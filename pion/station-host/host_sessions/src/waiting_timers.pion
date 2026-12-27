@@ -28,7 +28,8 @@ fn refill_failure_backoff_ms(failures : Int) -> Int64 {
   }
   if ms > REFILL_MAX_BACKOFF_MS { REFILL_MAX_BACKOFF_MS } else { ms }
 }
-let RECOVER_WAITS_INDEXED_SQL : String = "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM session_recover_waits w CROSS JOIN sessions s ON s.key = w.session CROSS JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND t.detail LIKE 'rate_limit:%'))"
+let RECOVER_WAITS_INDEXED_SQL : String = "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM session_recover_waits w CROSS JOIN sessions s ON s.key = w.session CROSS JOIN turns t ON t.rowid = (SELECT u.rowid FROM turns u WHERE u.session_key = s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND t.detail LIKE 'rate_limit:%'))"
+let RECOVER_WAITS_ORDERED_INDEXED_SQL : String = "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM session_recover_waits w CROSS JOIN sessions s ON s.key = w.session CROSS JOIN turns t ON t.rowid = " + sql_db::turns_standing_rowid_sql_indexed("s.key") + " WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND t.detail LIKE 'rate_limit:%'))"
 
 struct WaitingTimer {
   due_mono_ms : Int64
@@ -535,7 +536,7 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
       Ok(Some(_)) => ()
       _ => continue
     }
-    let last = match db.first("SELECT * FROM turns WHERE session_key=?1 ORDER BY " + turns_order_sql(db) + " LIMIT 1", [k]) {
+    let last = match standing_turn(db, key) {
       Ok(Some(r)) => r
       _ => continue
     }
@@ -559,20 +560,24 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
   net_waits_taken(db, owner)
 }
 
-// The last turn of every chat here that waits by it, as the store has it.
+// The last standing turn of every chat here that waits by it, as the store has it.
 fn waits_in_store(db : sql_db::Db) -> Array[Map[String, base_codec::Json]] {
   match db.read_snapshot_err(fn(e) { e.message }, fn() -> Result[Array[Map[String, base_codec::Json]], String] {
-    let indexed = match db.first("SELECT complete FROM session_recover_wait_meta WHERE id=1", []) {
-      Ok(Some(r)) => match sql_db::row_val(r, "complete") {
-        Num(n, _) => n.to_int64() == 1L
-        _ => false
-      }
-      _ => false
+    let indexed = match station_store::recover_waits_ready(db) {
+      Ok(ready) => ready
+      Err(_) => false
     }
-    let sql = if indexed {
+    let caps = db.turns_order_caps()
+    let standing_f = db.turns_standing_filter()
+    let latest_expr = db.turns_latest_rowid_sql(session_expr="s.key", filter=standing_f, standing=true)
+    let sql = if indexed && caps.0 && caps.1 && caps.2 && standing_f != "" {
+      RECOVER_WAITS_ORDERED_INDEXED_SQL
+    } else if indexed && !caps.0 && caps.3 && standing_f == "" {
       RECOVER_WAITS_INDEXED_SQL
+    } else if indexed {
+      "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM session_recover_waits w CROSS JOIN sessions s ON s.key = w.session CROSS JOIN turns t ON t.rowid = " + latest_expr + " WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND t.detail LIKE 'rate_limit:%'))"
     } else {
-      "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY " + turns_order_sql(db, col_prefix="t2.", session_expr="t2.session_key") + " LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND t.detail LIKE 'rate_limit:%'))"
+      "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.rowid = " + latest_expr + " WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND t.detail LIKE 'rate_limit:%'))"
     }
     match db.all(sql, []) {
       Ok(xs) => Ok(xs)

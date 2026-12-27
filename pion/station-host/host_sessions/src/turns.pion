@@ -1443,7 +1443,7 @@ fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, a
     Ok(())
   })?
   match (owner, wrote.length() > 0) {
-    (Some(o), true) => cloud_notify_station_warning(w_opt, db, data, o, wrote[0].0, wrote[0].1, text, at, notice=notice, turn_order=wrote[0].3)
+    (Some(o), true) => cloud_notify_station_warning(w_opt, db, data, o, wrote[0].0, wrote[0].1, text, at, notice=notice, turn_order=wrote[0].3, session_key=key)
     _ => ()
   }
   Ok(if wrote.length() > 0 { Some((wrote[0].0, wrote[0].1, wrote[0].2)) } else { None })
@@ -1460,7 +1460,7 @@ fn session_notice_at(db : sql_db::Db, key : String, text : String, at : Int64, n
     Ok(())
   })?
   match (owner, wrote.length() > 0) {
-    (Some(o), true) => cloud_notify_station_warning(w_opt, db, data, o, wrote[0].0, wrote[0].1, text, at, notice=Some(notice))
+    (Some(o), true) => cloud_notify_station_warning(w_opt, db, data, o, wrote[0].0, wrote[0].1, text, at, notice=Some(notice), session_key=key)
     _ => ()
   }
   Ok(())

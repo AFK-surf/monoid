@@ -7,17 +7,46 @@ import "sql_db"
 
 pub let WAITING_FOR_PEOPLE_SQL : String =
 "SELECT s.key AS key, s.title, t.need, t.ended_at FROM sessions s INDEXED BY sessions_live " +
-"JOIN turns t ON t.rowid = (SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key = s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) " +
+"JOIN turns t ON t.rowid = " + sql_db::turns_standing_rowid_sql_indexed("s.key") + " " +
 "WHERE s.archived_at IS NULL AND t.ended_at >= ?1 AND t.declared IN ('block', 'need_help', 'need_human', 'need_decision') " +
 "AND NOT EXISTS (SELECT 1 FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) " +
 "ORDER BY t.ended_at DESC LIMIT ?2"
 
 pub let WAITING_FOR_PERSON_OF_SQL : String =
 "SELECT s.key AS key, s.title, t.need, t.ended_at FROM sessions s " +
-"JOIN turns t ON t.rowid = (SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key = s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) " +
+"JOIN turns t ON t.rowid = " + sql_db::turns_standing_rowid_sql_indexed("s.key") + " " +
 "WHERE s.key = ?1 AND s.archived_at IS NULL AND t.ended_at >= ?2 AND t.declared IN ('block', 'need_help', 'need_human', 'need_decision') " +
 "AND NOT EXISTS (SELECT 1 FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) " +
 "LIMIT 1"
+
+/// Bounded `WAITING_FOR_PEOPLE_SQL` variant for raw `sqlite_ffi::Db` callers (e.g. `waiting_tracker.pion`)
+/// that may open a large upgraded store before background turn-order indexes finish building.
+pub fn waiting_for_people_sql(has_order_indexes : Bool, has_seq_table~ : Bool = true) -> String {
+  if has_order_indexes {
+    WAITING_FOR_PEOPLE_SQL
+  } else {
+    let latest = sql_db::turns_latest_rowid_sql_of((has_seq_table, false, false, true, has_seq_table), "s.key", filter=sql_db::TURNS_STANDING_U_SQL, standing=true)
+    "SELECT s.key AS key, s.title, t.need, t.ended_at FROM sessions s INDEXED BY sessions_live " +
+    "JOIN turns t ON t.rowid = " + latest + " " +
+    "WHERE s.archived_at IS NULL AND t.ended_at >= ?1 AND t.declared IN ('block', 'need_help', 'need_human', 'need_decision') " +
+    "AND NOT EXISTS (SELECT 1 FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) " +
+    "ORDER BY t.ended_at DESC LIMIT ?2"
+  }
+}
+
+/// Bounded `WAITING_FOR_PERSON_OF_SQL` variant for raw `sqlite_ffi::Db` callers.
+pub fn waiting_for_person_of_sql(has_order_indexes : Bool, has_seq_table~ : Bool = true) -> String {
+  if has_order_indexes {
+    WAITING_FOR_PERSON_OF_SQL
+  } else {
+    let latest = sql_db::turns_latest_rowid_sql_of((has_seq_table, false, false, true, has_seq_table), "s.key", filter=sql_db::TURNS_STANDING_U_SQL, standing=true)
+    "SELECT s.key AS key, s.title, t.need, t.ended_at FROM sessions s " +
+    "JOIN turns t ON t.rowid = " + latest + " " +
+    "WHERE s.key = ?1 AND s.archived_at IS NULL AND t.ended_at >= ?2 AND t.declared IN ('block', 'need_help', 'need_human', 'need_decision') " +
+    "AND NOT EXISTS (SELECT 1 FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) " +
+    "LIMIT 1"
+  }
+}
 
 // ── Borrowed-profile O(1) witness queries & tracker (`#9025`) ──
 

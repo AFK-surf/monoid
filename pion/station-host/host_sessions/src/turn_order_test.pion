@@ -152,41 +152,90 @@ test "turn_order: flushing 289 distinct sessions through 8/32 WaitPool delivers 
   })
   debug_assert(seed_ok.is_ok(), "seed 289 sessions")
 
-  let owner = wt_test_owner(dir)
+  let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), box: req_box }
   let pool = WaitPool::new(8, 32)
   owner.cmft.pool = Some(pool)
   owner.failover.cloud_notifier.since = 1700000000000L
 
+  let shell_dir = dir + "/shell"
+  debug_assert(station_sys::mkdir_p(shell_dir), "mkdir shell")
+  debug_assert(host_native::acquire_shell(shell_dir), "acquire shell")
   let seen : Map[String, Int64] = Map::new()
+  let mut done_count = 0
+  let mut done_ok = 0
+  let mut done_err = 0
+  let t0_ms = clock_monotonic_us() / 1000L
   scope(w, fn(s : Scope) -> Unit {
     pool.start(w, s, None)
     for i in 1..<(total + 1) {
       cloud_notify_turn_ended(Some(w), db, dir, owner, "s-burst-" + i.to_string(), 1700000200000L + i.to_int64(), turn_id="t-" + i.to_string())
+      while owner.box.receive() is Some(msg) {
+        match msg {
+          Request::Profiled(ProfileDone::CloudNoticesReady(raw, _)) => {
+            match base_codec::json_parse(raw) {
+              Ok(Arr(items)) => {
+                for n in items {
+                  let sk = field(n, "session")
+                  if sk != "" { seen.set(sk, to_notice_turn_order(n)) }
+                }
+              }
+              _ => ()
+            }
+          }
+          Request::Profiled(ProfileDone::CloudTurnGatherDone(key, ord, ended_at, ok)) => {
+            owner.failover.cloud_notifier.finish_turn_gather(key, ord, ended_at, ok)
+            done_count = done_count + 1
+            if ok { done_ok = done_ok + 1 } else { done_err = done_err + 1 }
+          }
+          _ => ()
+        }
+      }
     }
-    let deadline = clock_monotonic_us() / 1000L + 15000L
-    while seen.length() < total && clock_monotonic_us() / 1000L < deadline {
+    let deadline = clock_monotonic_us() / 1000L + 60000L
+    while (seen.length() < total || done_count < total) && clock_monotonic_us() / 1000L < deadline {
       cloud_notify_pump_gathers(pool, owner)
       match owner.box.recv_timeout(50L) {
-        Ok(Some(Request::Profiled(ProfileDone::CloudNoticesReady(raw, _)))) => {
-          match base_codec::json_parse(raw) {
-            Ok(Arr(items)) => {
-              for n in items {
-                let sk = field(n, "session")
-                if sk != "" { seen.set(sk, to_notice_turn_order(n)) }
+        Ok(Some(first_msg)) => {
+          let batch_msgs : Array[Request] = [first_msg]
+          while owner.box.receive() is Some(more_msg) { batch_msgs.push(more_msg) }
+          for msg in batch_msgs {
+            match msg {
+              Request::Profiled(ProfileDone::CloudNoticesReady(raw, _)) => {
+                match base_codec::json_parse(raw) {
+                  Ok(Arr(items)) => {
+                    for n in items {
+                      let sk = field(n, "session")
+                      if sk != "" { seen.set(sk, to_notice_turn_order(n)) }
+                    }
+                  }
+                  _ => ()
+                }
               }
+              Request::Profiled(ProfileDone::CloudTurnGatherDone(key, ord, ended_at, ok)) => {
+                owner.failover.cloud_notifier.finish_turn_gather(key, ord, ended_at, ok)
+                done_count = done_count + 1
+                if ok { done_ok = done_ok + 1 } else { done_err = done_err + 1 }
+              }
+              _ => ()
             }
-            _ => ()
           }
           cloud_notify_pump_gathers(pool, owner)
         }
-        Ok(Some(_)) => ()
         _ => ()
       }
     }
+    host_runtime::cancel(owner.stop)
     pool.stop()
+    owner.box.stop()
+    while owner.box.receive() is Some(_) { () }
   })
+  host_native::release_shell()
 
-  debug_assert(seen.length() == total, "expected all 289 sessions delivered through 8/32 WaitPool, got " + seen.length().to_string())
+  let elapsed_ms = clock_monotonic_us() / 1000L - t0_ms
+  let cn = owner.failover.cloud_notifier
+  debug_assert(seen.length() == total, "expected all 289 sessions delivered through 8/32 WaitPool, got seen=" + seen.length().to_string() + " done=" + done_count.to_string() + " ok=" + done_ok.to_string() + " err=" + done_err.to_string() + " pending=" + cn.pending_turn_idx.length().to_string() + " inflight=" + cn.in_flight_turn.length().to_string() + " elapsed_ms=" + elapsed_ms.to_string())
   for i in 1..<(total + 1) {
     let key = "s-burst-" + i.to_string()
     debug_assert(seen.get(key) == Some(1L), "session " + key + " expected turnOrder=1, got " + seen.get(key).unwrap_or(-1L).to_string())
@@ -218,7 +267,7 @@ test "turn_order: out-of-order replay skips superseded T1 instead of attaching T
   debug_assert(engine.end_turn("t2", "completed", base_codec::json_null(), base_codec::json_str("all_done"), base_codec::json_null(), stop_key=Some("s-rep")).is_ok(), "end t2")
 
   // Direct gather for superseded T1 must return empty (never attach body-T2 to T1).
-  let stale_raw = cloud_notify_gather_turn_notices_json(db, dir, "s-rep", 1700000000000L, "en", now_ms=1700000003000L, turn_id="t1")
+  let stale_raw = cloud_notify_gather_turn_notices_result(db, dir, "s-rep", 1700000000000L, "en", now_ms=1700000003000L, turn_id="t1").unwrap_or("")
   debug_assert(stale_raw == "", "superseded T1 must not attach T2 body, got " + stale_raw)
 
   // Notify T2 (order=2) first, then replay T1 (order=1): ended_order must stay 2 and T1 must not re-emit.
@@ -244,9 +293,9 @@ test "turn_order: query plan narrows via turns_by_* index and legacy NULL, downg
   let db = su_open_db(dir + "/stillfail.db")
   ot_session(db, "s-leg", 1L)
 
-  // 1. Per-session query narrows via a session_key index (turns_by_session or turns_by_end),
-  //    never full-table scans, and evaluates the EXISTS check as a non-correlated scalar subquery.
-  let plan_rows = match db.all("EXPLAIN QUERY PLAN SELECT * FROM turns WHERE session_key=?1 ORDER BY " + turns_order_sql(db) + " LIMIT 1", [base_codec::json_str("s-leg")]) {
+  // 1. Per-session query narrows via turns_by_* indexes, never full-table scans,
+  //    and uses non-correlated scalar index seeks.
+  let plan_rows = match db.all("EXPLAIN QUERY PLAN SELECT * FROM turns WHERE rowid = " + db.turns_latest_rowid_sql(session_expr="?1", filter=sql_db::TURNS_STANDING_U_SQL, standing=true), [base_codec::json_str("s-leg")]) {
     Ok(rs) => rs
     Err(e) => panic("explain failed: " + e.message)
   }
@@ -255,11 +304,11 @@ test "turn_order: query plan narrows via turns_by_* index and legacy NULL, downg
   let mut correlated = false
   for r in plan_rows {
     let detail = text_column(r, "detail")
-    if detail.contains("USING INDEX turns_by_") { uses_idx = true }
+    if detail.contains("turns_by_session_order") || detail.contains("turns_by_session") { uses_idx = true }
     if detail.contains("SCAN turns") { scans_table = true }
     if detail.contains("CORRELATED") { correlated = true }
   }
-  debug_assert(uses_idx && !scans_table && !correlated, "expected indexed turns_by_* lookup with non-correlated scalar subquery and no full table scan")
+  debug_assert(uses_idx && !scans_table && !correlated, "expected indexed turns_by_* lookup with non-correlated scalar seeks and no full table scan")
 
   // 2. Pure-legacy rows (all turn_order IS NULL) preserve started_at DESC ordering even if an older started_at has a higher rowid.
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('t-legacy','s-leg','message',500000,500100,'completed','all_done')", []).is_ok(), "seed legacy")

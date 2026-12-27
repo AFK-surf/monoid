@@ -5,6 +5,7 @@
 // strictly above the truncation floor, or accumulates more than `WAITING_DIRTY_CAP` unread dirty keys.
 
 import "json"
+import "sql_db"
 import "sqlite_ffi"
 import "station_store"
 
@@ -88,9 +89,30 @@ fn WaitingTracker::apply_changes(
   }
 }
 
+fn sqlite_has_schema_obj(db : sqlite_ffi::Db, kind : String, name : String) -> Bool {
+  match db.prepare("SELECT 1 FROM sqlite_master WHERE type = ?1 AND name = ?2 LIMIT 1") {
+    Ok(s) => {
+      let _ = s.bind_text(1, kind)
+      let _ = s.bind_text(2, name)
+      let found = s.step() == sqlite_ffi::SQLITE_ROW
+      let _ = s.finalize()
+      found
+    }
+    Err(_) => false
+  }
+}
+
+fn sqlite_waiting_caps(db : sqlite_ffi::Db) -> (Bool, Bool) {
+  let has_idx = sqlite_has_schema_obj(db, "index", sql_db::TURNS_ORDER_INDEX_NAME) &&
+  sqlite_has_schema_obj(db, "index", sql_db::TURNS_NULL_ROWID_INDEX_NAME)
+  let has_seq = sqlite_has_schema_obj(db, "table", sql_db::SESSION_TURN_SEQ_TABLE)
+  (has_idx, has_seq)
+}
+
 fn query_waiting_all(db : sqlite_ffi::Db, since_ms : Int64, limit : Int) -> Array[WaitingRow] {
   let out : Array[WaitingRow] = []
-  match db.prepare(station_store::WAITING_FOR_PEOPLE_SQL) {
+  let (has_idx, has_seq) = sqlite_waiting_caps(db)
+  match db.prepare(station_store::waiting_for_people_sql(has_idx, has_seq_table=has_seq)) {
     Ok(s) => {
       let _ = s.bind_int64(1, since_ms)
       let _ = s.bind_int64(2, limit.to_int64())
@@ -117,7 +139,8 @@ fn query_waiting_all(db : sqlite_ffi::Db, since_ms : Int64, limit : Int) -> Arra
 }
 
 fn query_waiting_one(db : sqlite_ffi::Db, key : String, since_ms : Int64) -> Option[WaitingRow] {
-  match db.prepare(station_store::WAITING_FOR_PERSON_OF_SQL) {
+  let (has_idx, has_seq) = sqlite_waiting_caps(db)
+  match db.prepare(station_store::waiting_for_person_of_sql(has_idx, has_seq_table=has_seq)) {
     Ok(s) => {
       let _ = s.bind_text(1, key)
       let _ = s.bind_int64(2, since_ms)

@@ -19,7 +19,8 @@ import "sql_db"
 /// other chats' outflowChats answers stands.
 pub struct StoreDb {
   pub has_schemas : Option[(Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]]
-  pub has_turn_order : Bool
+  pub turns_order_caps : () -> (Bool, Bool, Bool, Bool, Bool)
+  pub next_turn_order : (String, String, String) -> Result[Int64, sql_db::SqlError]
   pub all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
   pub run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError]
   pub run_thread_entry : (String, Array[base_codec::Json], base_codec::Json) -> Result[Int, sql_db::SqlError]
@@ -37,7 +38,8 @@ pub fn StoreDb::new(
 ) -> StoreDb {
   StoreDb::{
     has_schemas: None,
-    has_turn_order: false,
+    turns_order_caps: fn() -> (Bool, Bool, Bool, Bool, Bool) { (false, false, false, false, false) },
+    next_turn_order: fn(_k : String, _tid : String, _kind : String) -> Result[Int64, sql_db::SqlError] { Ok(0L) },
     all,
     run,
     run_thread_entry: fn(s : String, p : Array[base_codec::Json], _thread : base_codec::Json) -> Result[Int, sql_db::SqlError] { run(s, p) },
@@ -51,12 +53,12 @@ pub fn StoreDb::new(
 /// The adapter of one connection's statements (`tx_err` as given).
 fn store_db_of(
   db : sql_db::Db,
-  has_turn_order : Bool,
   tx_err : ((StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError],
 ) -> StoreDb {
   StoreDb::{
     has_schemas: Some(fn(want : Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError] { db.has_schemas(want) }),
-    has_turn_order,
+    turns_order_caps: fn() -> (Bool, Bool, Bool, Bool, Bool) { db.turns_order_caps() },
+    next_turn_order: fn(k : String, tid : String, kind : String) -> Result[Int64, sql_db::SqlError] { db.next_turn_order_in_tx(k, tid, kind) },
     all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
       db.all(sql, params)
     },
@@ -80,13 +82,15 @@ fn store_db_of(
 }
 
 pub fn StoreDb::from_db(db : sql_db::Db) -> StoreDb {
-  let has_turn_order = db.has_column("turns", "turn_order") is Ok(true)
-  store_db_of(db, has_turn_order, fn(
+  // Warm schema-version-keyed turns capabilities once on open so first-turn observers see steady SQL
+  // while still auto-refreshing if another connection later alters `turns`.
+  let _ = db.turns_order_caps()
+  store_db_of(db, fn(
     body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
   ) -> Result[base_codec::Json, sql_db::SqlError] {
     db.tx_err(
       fn(tx_db : sql_db::Db) -> Result[base_codec::Json, sql_db::SqlError] {
-        body(store_db_of(tx_db, has_turn_order, fn(
+        body(store_db_of(tx_db, fn(
           _nested : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
         ) -> Result[base_codec::Json, sql_db::SqlError] {
           Err(sql_db::sql_error(1, "nested tx_err not supported"))
@@ -105,16 +109,49 @@ fn turns_run(sdb : StoreDb, sql : String, params : Array[base_codec::Json], sess
   }
 }
 
-fn turns_has_order(sdb : StoreDb) -> Bool {
-  sdb.has_turn_order
-}
-
-fn turns_order_by(sdb : StoreDb, session_expr~ : String = "?1") -> String {
-  if turns_has_order(sdb) {
-    "CASE WHEN turn_order IS NOT NULL THEN 1 WHEN rowid > COALESCE((SELECT MAX(rowid) FROM turns _to WHERE _to.session_key = " + session_expr + " AND _to.turn_order IS NOT NULL), rowid) THEN 2 ELSE 0 END DESC, COALESCE(turn_order, 0) DESC, started_at DESC, rowid DESC"
-  } else {
-    "started_at DESC, rowid DESC"
+fn turns_recent_32(sdb : StoreDb, key : String) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let caps = (sdb.turns_order_caps)()
+  let (has_col, has_order_idx, has_null_idx, _has_session_idx, _has_seq_table) = caps
+  let kj = sessions_core::jstr(key)
+  if !(has_col && has_order_idx && has_null_idx) {
+    return (sdb.all)(
+      "SELECT id, kind, declared, started_at FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
+      [kj],
+    )
   }
+  let out : Array[Map[String, base_codec::Json]] = []
+  let num_rows = (sdb.all)(
+    "SELECT id, kind, declared, started_at, rowid AS _rid FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL ORDER BY turn_order DESC, rowid DESC LIMIT 32",
+    [kj],
+  )?
+  if num_rows.length() == 0 {
+    return (sdb.all)(
+      "SELECT id, kind, declared, started_at FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
+      [kj],
+    )
+  }
+  let top_num_rid = col(num_rows[0], "_rid")
+  let down_rows = (sdb.all)(
+    "SELECT id, kind, declared, started_at FROM turns INDEXED BY turns_by_session_null_rowid WHERE session_key = ?1 AND turn_order IS NULL AND rowid > ?2 ORDER BY rowid DESC LIMIT 32",
+    [kj, top_num_rid],
+  )?
+  for r in down_rows {
+    if out.length() < 32 { out.push(r) }
+  }
+  for r in num_rows {
+    if out.length() < 32 { out.push(r) }
+  }
+  if out.length() < 32 {
+    let rem = 32 - out.length()
+    let leg_rows = (sdb.all)(
+      "SELECT id, kind, declared, started_at FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 AND turn_order IS NULL AND rowid <= ?2 ORDER BY started_at DESC, rowid DESC LIMIT " + rem.to_string(),
+      [kj, top_num_rid],
+    )?
+    for r in leg_rows {
+      if out.length() < 32 { out.push(r) }
+    }
+  }
+  Ok(out)
 }
 
 // Turn `id` ended at `at`, in its end's transaction: what came of the job runs it took, said as it ends (job_runs
@@ -424,10 +461,13 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   if f == "lastTurn" {
-    let rows = match (sdb.all)(
-      "SELECT * FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_by(sdb) + " LIMIT 1",
-      [arg_at(args, 0)],
-    ) {
+    let caps = (sdb.turns_order_caps)()
+    let sql = if caps.0 {
+      "SELECT * FROM turns WHERE rowid = " + sql_db::turns_latest_rowid_sql_of(caps, "?1")
+    } else {
+      "SELECT * FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1"
+    }
+    let rows = match (sdb.all)(sql, [arg_at(args, 0)]) {
       Ok(r) => r
       Err(e) => return Err(e)
     }
@@ -438,10 +478,13 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   if f == "latestTurn" {
-    let rows = match (sdb.all)(
-      "SELECT * FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_by(sdb) + " LIMIT 1",
-      [arg_at(args, 0)],
-    ) {
+    let caps = (sdb.turns_order_caps)()
+    let sql = if caps.0 {
+      "SELECT * FROM turns WHERE rowid = " + sql_db::turns_latest_rowid_sql_of(caps, "?1")
+    } else {
+      "SELECT * FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1"
+    }
+    let rows = match (sdb.all)(sql, [arg_at(args, 0)]) {
       Ok(r) => r
       Err(e) => return Err(e)
     }
@@ -622,13 +665,6 @@ pub fn ActorsGen::local_store_with_db(
 
   if f == "startTurnFor" {
     let by = arg_at(args, 3)
-    let has_order = turns_has_order(sdb)
-    let sql = if has_order {
-      let ord2 = turns_order_by(sdb, session_expr="?2")
-      "INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread, turn_order) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, (SELECT person FROM turns WHERE session_key = ?2 ORDER BY " + ord2 + " LIMIT 1)), COALESCE(?7, (SELECT thread FROM turns WHERE session_key = ?2 ORDER BY " + ord2 + " LIMIT 1)), COALESCE((SELECT MAX(COALESCE(turn_order, rowid)) FROM turns WHERE session_key = ?2), 0) + 1)"
-    } else {
-      "INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, (SELECT person FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)), COALESCE(?7, (SELECT thread FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)))"
-    }
     let person = sessions_core::field_of(by, "person")
     let thread = sessions_core::field_of(by, "thread")
     let person_given = if turn_is_automated(str_val(arg_at(args, 2)), person, thread) {
@@ -654,20 +690,58 @@ pub fn ActorsGen::local_store_with_db(
       }
       // (a session runs one turn at a time: one still open is run by nothing any more, and nobody else would end it)
       let _ = turns_run(tx, "UPDATE turns SET ended_at = started_at, outcome = 'aborted', detail = 'other: cut off' WHERE session_key = ?1 AND ended_at IS NULL", [arg_at(args, 1)], arg_at(args, 1))?
-      let _ = turns_run(
-        tx,
-        sql,
-        [
-          arg_at(args, 0),
+      let caps = (tx.turns_order_caps)()
+      if caps.0 {
+        let latest2 = sql_db::turns_latest_rowid_sql_of(caps, "?2")
+        // Resolve fallback person/thread BEFORE advancing session_turn_seq.last_id to the new turn id.
+        let eff_person = if person_given is base_codec::Json::Null {
+          match (tx.all)("SELECT person FROM turns WHERE rowid = " + latest2, [arg_at(args, 0), arg_at(args, 1)])? {
+            rows if rows.length() > 0 => col(rows[0], "person")
+            _ => base_codec::json_null()
+          }
+        } else {
+          person_given
+        }
+        let eff_thread = if thread is base_codec::Json::Null {
+          match (tx.all)("SELECT thread FROM turns WHERE rowid = " + latest2, [arg_at(args, 0), arg_at(args, 1)])? {
+            rows if rows.length() > 0 => col(rows[0], "thread")
+            _ => base_codec::json_null()
+          }
+        } else {
+          thread
+        }
+        let next_ord = (tx.next_turn_order)(str_val(arg_at(args, 1)), str_val(arg_at(args, 0)), str_val(arg_at(args, 2)))?
+        let _ = turns_run(
+          tx,
+          "INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread, turn_order) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+          [
+            arg_at(args, 0),
+            arg_at(args, 1),
+            arg_at(args, 2),
+            now,
+            sessions_core::field_of(by, "profile"),
+            eff_person,
+            eff_thread,
+            sql_db::int64_to_json(next_ord),
+          ],
           arg_at(args, 1),
-          arg_at(args, 2),
-          now,
-          sessions_core::field_of(by, "profile"),
-          person_given,
-          thread,
-        ],
-        arg_at(args, 1),
-      )?
+        )?
+      } else {
+        let _ = turns_run(
+          tx,
+          "INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, (SELECT person FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)), COALESCE(?7, (SELECT thread FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)))",
+          [
+            arg_at(args, 0),
+            arg_at(args, 1),
+            arg_at(args, 2),
+            now,
+            sessions_core::field_of(by, "profile"),
+            person_given,
+            thread,
+          ],
+          arg_at(args, 1),
+        )?
+      }
       let _ = job_runs::job_runs_inherit(job_runs::RunsDb::new(tx.all, tx.run), str_val(arg_at(args, 1)), str_val(arg_at(args, 0)), str_val(arg_at(args, 2)))?
       Ok(base_codec::json_null())
     }) {
@@ -851,9 +925,15 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   if f == "stopWait" {
+    let caps = (sdb.turns_order_caps)()
+    let where_latest = if caps.0 {
+      "rowid = " + sql_db::turns_latest_rowid_sql_of(caps, "?1", filter=sql_db::TURNS_STANDING_U_SQL, standing=true)
+    } else {
+      "id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1)"
+    }
     let n = match turns_run(
       sdb,
-      "UPDATE turns SET outcome = 'aborted', declared = NULL, wait_seconds = NULL, detail = 'other: stopped while waiting' WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_by(sdb) + " LIMIT 1) AND ended_at IS NOT NULL AND (declared = 'waiting' OR (outcome = 'failed' AND detail = 'other: session_cap') OR (?2 AND outcome = 'failed' AND detail LIKE 'rate_limit:%'))",
+      "UPDATE turns SET outcome = 'aborted', declared = NULL, wait_seconds = NULL, detail = 'other: stopped while waiting' WHERE " + where_latest + " AND ended_at IS NOT NULL AND (declared = 'waiting' OR (outcome = 'failed' AND detail = 'other: session_cap') OR (?2 AND outcome = 'failed' AND detail LIKE 'rate_limit:%'))",
       [arg_at(args, 0), sql_flag(sessions_core::truthy(arg_at(args, 1)))],
       arg_at(args, 0),
     ) {
@@ -867,9 +947,15 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   if f == "forgetWait" {
+    let caps = (sdb.turns_order_caps)()
+    let where_latest = if caps.0 {
+      "rowid = " + sql_db::turns_latest_rowid_sql_of(caps, "?1", filter=sql_db::TURNS_STANDING_U_SQL, standing=true)
+    } else {
+      "id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1)"
+    }
     let n = match turns_run(
       sdb,
-      "UPDATE turns SET declared = NULL, wait_seconds = NULL WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_by(sdb) + " LIMIT 1) AND declared = 'waiting' AND ended_at IS NOT NULL AND outcome <> 'completed'",
+      "UPDATE turns SET declared = NULL, wait_seconds = NULL WHERE " + where_latest + " AND declared = 'waiting' AND ended_at IS NOT NULL AND outcome <> 'completed'",
       [arg_at(args, 0)],
       arg_at(args, 0),
     ) {
@@ -1112,10 +1198,7 @@ pub fn ActorsGen::unposted_all_done_turn(self : ActorsGen, key : String, turn_id
   }
   let mut since = col(row, "started_at")
   if kind != "input" && kind != "message" {
-    match (sdb.all)(
-      "SELECT id, kind, declared, started_at FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_by(sdb) + " LIMIT 32",
-      [sessions_core::jstr(key)],
-    ) {
+    match turns_recent_32(sdb, key) {
       Ok(prevs) => {
         let mut seen_current = false
         for i in 0..<prevs.length() {

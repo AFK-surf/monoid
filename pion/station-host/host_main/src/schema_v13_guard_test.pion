@@ -532,7 +532,7 @@ fn v13g_seed_fea98115_db(path : String) -> Unit {
   seed.close()
 }
 
-test "frozen 2026-11-27 Node v13 (fea98115) fixture reconciles all 48 missing columns, legacy merged view, default_hidden_asked, and stays write-free on reopen" (w : World) {
+test "frozen 2026-11-27 Node v13 (fea98115) fixture reconciles all 49 missing columns, legacy merged view, default_hidden_asked, and stays write-free on reopen" (w : World) {
   station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/v13-fea98115-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let disk_path = path + ".disk.db"
@@ -559,6 +559,7 @@ test "frozen 2026-11-27 Node v13 (fea98115) fixture reconciles all 48 missing co
   }
   let pre_objs = v13g_schema_objects(db)
   let mut pre_missing = 0
+  let pre_missing_cols : Array[String] = []
   for tbl in ref_tables {
     if v13g_has_object(pre_objs, "table", tbl) {
       let want = v13g_col_map(ref_db, tbl)
@@ -566,11 +567,13 @@ test "frozen 2026-11-27 Node v13 (fea98115) fixture reconciles all 48 missing co
       for col in want.keys() {
         if !got.contains(col) {
           pre_missing += 1
+          pre_missing_cols.push(tbl + "." + col)
         }
       }
     }
   }
-  debug_assert(pre_missing == 48, "expected exactly 48 missing columns on verbatim fea98115 before reconcile, got " + pre_missing.to_string())
+  debug_assert(pre_missing_cols.contains("turns.turn_order"), "verbatim fea98115 must report turns.turn_order as missing before reconcile")
+  debug_assert(pre_missing == 49, "expected exactly 49 missing columns on verbatim fea98115 before reconcile (48 + turns.turn_order), got " + pre_missing.to_string())
 
   match station_store::reconcile_core_schema(db) {
     Ok(ws) => debug_assert(ws.length() == 0, "expected zero warnings from reconcile_core_schema on verbatim fea98115: " + ws.join("; "))
