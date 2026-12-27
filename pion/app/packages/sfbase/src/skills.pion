@@ -191,16 +191,22 @@ pub fn skills_edited(src : Source, key : String, input : ui::Field, e : ui::Fiel
     f.at.set(Option::None)
     return
   }
-  let asked = ref_key(now, caret)
   if !skills_may_be_at(now, caret) {
     f.closed.set(-1)
     f.at.set(Option::None)
-    f.at_of.set(asked)
+    f.at_of.set(ref_key(now, caret))
     return
   }
   (src.call)("skill.at", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(now)), ("caret", codec::Json::Number(caret.to_double(), Option::None))])), fn(r) {
     match r {
       Ok(v) => {
+        // Moving out of the slash word can clear the menu without another lookup.
+        // A mention after the caret can change its title without changing the query.
+        guard f.input is Some(field) else { return }
+        let words = field.text()
+        if field.selection() != (caret, caret) || (words != now && utf16::slice(words, 0, caret) != utf16::slice(now, 0, caret)) {
+          return
+        }
         let at = match settings::field(Some(v), "at") {
           o if (match o { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::number(o, "start").to_int(), settings::text(o, "query")))
           _ => Option::None
@@ -209,7 +215,7 @@ pub fn skills_edited(src : Source, key : String, input : ui::Field, e : ui::Fiel
           f.closed.set(-1)
         }
         f.at.set(at)
-        f.at_of.set(asked)
+        f.at_of.set(ref_key(words, caret))
       }
       Err(_) => ()
     }
