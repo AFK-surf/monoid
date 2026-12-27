@@ -2609,17 +2609,29 @@ function checkOutlinePlans(read) {
   const index = schema.match(/^pub fn sql_entry_person_index\(\) -> String \{\s*"([^"\n]+)"\s*\}/m)?.[1];
   const outline = read("packages/store/src/chat_held.pion").match(/^pub fn people_outline\([^\n]*\{\n(?:(?!^\}).)*?^  let q = "([^"\n]+)"$/ms)?.[1];
   const budget = read("packages/core_gate/src/budgets_schema.pion").match(/^fn ba_covering\([^\n]*\{\s*let q = "([^"\n]+)"$/m)?.[1];
-  if (!table || !index || !outline || !budget) return ["rule 17: missing entry table, entry_person index, people_outline or ba_covering SQL"];
+  const person = read("packages/store/src/entry_person.pion");
+  const personTable = person.match(/^let ENTRY_PERSON_TABLE : String = "([^"\n]+)"$/m)?.[1];
+  const personRows = person.match(/^pub let ENTRY_PERSON_ROWS : String = "([^"\n]+)"$/m)?.[1];
+  if (!table || !index || !outline || !budget || !personTable || !personRows) return ["rule 17: missing entry table, entry_person index, people_outline, ba_covering or entry_person_row SQL"];
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(table);
     db.exec(index);
+    db.exec(personTable);
     const errors = [];
     for (const [name, query] of [["people_outline", outline], ["ba_covering", budget]]) {
       const plan = db.prepare("EXPLAIN QUERY PLAN " + query).all().map((r) => r.detail).join("; ");
       if (!/\bUSING COVERING INDEX entry_person\b/.test(plan) || /TEMP B-TREE/i.test(plan)) {
         errors.push("rule 17: " + name + " must be covered by entry_person without sorting: " + plan);
       }
+    }
+    const rowPlan = db.prepare("EXPLAIN QUERY PLAN " + personRows).all().map((r) => r.detail).join("; ");
+    if (!/\bSEARCH entry_person_row USING PRIMARY KEY\b/.test(rowPlan) || /TEMP B-TREE/i.test(rowPlan)) {
+      errors.push("rule 17: entry_person_row must be searched by primary key without sorting: " + rowPlan);
+    }
+    const rowOps = db.prepare("EXPLAIN " + personRows).all().map((r) => r.opcode);
+    if (rowOps.includes("NotFound") || rowOps.includes("DeferredSeek")) {
+      errors.push("rule 17: entry_person_row must not emit NotFound or DeferredSeek: " + rowOps.filter((o) => o === "NotFound" || o === "DeferredSeek").join(", "));
     }
     return errors;
   } finally {
@@ -4111,6 +4123,14 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
       : read(rel);
     const errors = checkOutlinePlans(missingAuthor);
     assert(errors.length === 2 && errors.every((e) => e.includes("must be covered")), "rule 17: removing author breaks both reads");
+    const badPerson = (rel) => rel.endsWith("/entry_person.pion")
+      ? read(rel).replace("SELECT n, at, author, from_bot FROM entry_person_row WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 ORDER BY n", "SELECT n, at, author, from_bot FROM entry_person_row ORDER BY at")
+      : read(rel);
+    assert(checkOutlinePlans(badPerson).some((e) => e.includes("searched by primary key")), "rule 17: sorting entry_person_row fails");
+    const probePerson = (rel) => rel.endsWith("/entry_person.pion")
+      ? read(rel).replace("SELECT n, at, author, from_bot FROM entry_person_row WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 ORDER BY n", "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n")
+      : read(rel);
+    assert(checkOutlinePlans(probePerson).some((e) => e.includes("NotFound") || e.includes("DeferredSeek")), "rule 17: probing entry from entry_person_row fails");
     assert(checkOutlinePlans(() => "").length === 1, "rule 17: missing SQL fails");
   }
   {

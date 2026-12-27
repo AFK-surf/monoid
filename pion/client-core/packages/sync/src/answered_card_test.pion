@@ -546,7 +546,7 @@ test "answered card: a search's hits read what their cards ask together, however
       }
     }
     let mut reads = 0
-    for s in asked { if s.contains("'$.authorKind') = 'person'") { reads += 1 } }
+    for s in asked { if s.contains("FROM entry_person_row e") || s.contains("'$.authorKind') = 'person'") { reads += 1 } }
     let want = if many == 1 { "busy" } else { "busy,wait,busy" }
     ch_must(tones.join(",") == want, "answered and waiting apart: " + tones.join(","))
     ch_must(reads == 1, many.to_string() + " hits read what they ask in one statement: " + reads.to_string())
