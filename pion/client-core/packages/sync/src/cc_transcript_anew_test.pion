@@ -8,6 +8,7 @@ import "i18n"
 import "present"
 import "prop"
 import "protocol"
+import "sql"
 import "sqlite_shell"
 import "store"
 
@@ -1148,15 +1149,24 @@ test "transcript anew: tagged live tail append and usage tick update inline with
 }
 
 test "transcript anew: unreadable held_anew backs off without tight loop, and closed let-go chat never truncates on delayed same-writing live" {
-  // 1. P2-1: DB error reading transcript_anew_held (held_anew < 0) maps to StaleRemote (0 immediate retries at t=0).
+  // 1. P2-1: DB error reading transcript_anew_held (held_anew < 0) on an untagged in-flight After read
+  //    maps to StaleRemote (backoff + retry counter incremented, 0 immediate retries at t=0), never StaleLocal.
   let r = tan_shown(n=5)
-  r.written("birch", 6)
-  r.says()
-  let at = r.waits_one("birch latest")
-  let _ = r.core.db.run("DROP TABLE transcripts", [])
+  r.grows(2)
+  r.tells()
+  let after_at = r.waits_one("after before db fault")
+  tr_must(r.station.asked[after_at].1.contains("after=4"), "in-flight read is After (anew=None)")
+  // Rewrite on station so the After response carries a newer page_anew while request anew is None.
+  r.written("birch", 8)
+  // Actually break transcript_anew_held (`log_use` table) and assert the fault took effect.
+  tr_must(r.core.db.run("DROP TABLE log_use", []) is Ok(_), "DROP TABLE log_use must succeed")
+  tr_must(store::transcript_anew_held(r.core.db, tr_st(), "k1") is sql::SqlResult::Err(_), "transcript_anew_held must fail after DROP TABLE log_use")
   let reads0 = r.reads()
-  r.comes(at)
+  r.comes(after_at)
+  let tkey = tk(tr_st(), "k1")
   tr_must(r.waits().length() == 0 && r.reads() == reads0, "unreadable held_anew never tight-loops at t=0: " + tr_asked(r.station))
+  tr_must(r.core.transcripts.waiting_again.get(tkey) == Some(true), "unreadable held_anew scheduled StaleRemote backoff")
+  tr_must(r.core.transcripts.stale_anew_retries.get(tkey) == Some(1), "unreadable held_anew counted stale_anew retry #1")
   r.over()
 
   // 2. P2-5: Closed (let-go) chat ignores delayed same-writing live with start < top without truncating cache or bumping revision.
