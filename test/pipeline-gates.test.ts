@@ -2692,6 +2692,7 @@ test("web builds share a checked wasm-split cache with the VM's wasm-opt", t => 
   const tools = join(dir, ".cache/pion-web-tools");
   mkdirSync(tools, { recursive: true });
   const key = "pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2";
+  let vm = "";
   const installs = new Set<string>();
   for (const [workflow, job, caches] of [
     ["pion-ui", "pion-app-web-build", 2], ["pipeline", "app-web", 2], ["pipeline", "web-split", 1], ["stable", "app-web", 1], ["pion-wasm-vm", "wasm-vm", 1],
@@ -2699,19 +2700,20 @@ test("web builds share a checked wasm-split cache with the VM's wasm-opt", t => 
     const steps = docs[`.github/workflows/${workflow}.yml`]!.jobs![job]!.steps!;
     const keys = steps.filter(s => s.with?.path === "~/.cache/pion-web-tools").map(s => s.with!.key);
     assert.deepEqual(keys, Array(caches).fill(key), workflow);
-    if (workflow === "pion-wasm-vm") continue;
     const source = steps.find(s => s.run?.includes('T="$HOME/.cache/pion-web-tools"'))!.run!;
+    if (workflow === "pion-wasm-vm") { vm = source; continue; }
     installs.add(source.slice(0, source.indexOf('} >> "$GITHUB_ENV"') + '} >> "$GITHUB_ENV"'.length));
   }
   assert.equal(installs.size, 1);
   const script = [...installs][0]!;
   assert.match(script, /binaryen\.tar\.gz" \| sha256sum -c -\n\s+tar .*bin\/wasm-opt .*bin\/wasm-split/);
   const output = join(dir, "env");
-  const run = () => spawnSync("bash", ["-ec", 'curl() { exit 42; }\n' + script], {
-    env: { ...process.env, HOME: dir, RUNNER_TEMP: dir, GITHUB_ENV: output }, cwd: dir, encoding: "utf8",
+  const run = (install = script) => spawnSync("bash", ["-ec", 'curl() { exit 42; }\n' + install], {
+    env: { ...process.env, HOME: dir, RUNNER_TEMP: dir, GITHUB_ENV: install === vm ? join(dir, "vm-env") : output }, cwd: dir, encoding: "utf8",
   });
   const put = (tool: string, version: string) => writeFileSync(join(tools, tool), `#!/bin/sh\necho "${version}"\n`, { mode: 0o755 });
   put("wasm-opt", "wasm-opt version 134");
+  assert.equal(run(vm).status, 0, "the VM only needs wasm-opt");
   put("esbuild", "0.24.2");
   assert.equal(run().status, 42, "missing split triggers a download");
   put("wasm-split", "wasm-split version 123");
@@ -2720,6 +2722,7 @@ test("web builds share a checked wasm-split cache with the VM's wasm-opt", t => 
   for (const [tool, expected] of [["wasm-opt", "wasm-opt version 134"], ["esbuild", "0.24.2"]] as const) {
     put(tool, "wrong");
     assert.equal(run().status, 42, `wrong ${tool} triggers a download`);
+    if (tool === "wasm-opt") assert.equal(run(vm).status, 42, "the VM replaces stale wasm-opt");
     put(tool, expected);
   }
   const hit = run();
