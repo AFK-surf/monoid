@@ -236,7 +236,7 @@ fn Db::timing_finish(self : Db, op : String, sql : String, t0 : Int64, rows : In
   }
   let elapsed = self.timing_end() - t0
   let ms = if elapsed < 0L { 0L } else { elapsed }
-  if self.lock_bounded() && ms > 0L && (sql == "BEGIN IMMEDIATE" || (match failed { Some(m) => m.contains("is locked"); None => false })) {
+  if self.lock_bounded() && ms > 0L && (takes_write_lock(sql) || (match failed { Some(m) => m.contains("is locked"); None => false })) {
     let _ = self.lock_bound_begun()
     if self.lock_left >= 0L {
       let since = (clock_monotonic_us() - self.lock_began_us) / 1000L
