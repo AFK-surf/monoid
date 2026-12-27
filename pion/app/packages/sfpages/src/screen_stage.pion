@@ -1297,13 +1297,39 @@ fn Gesture::mods_take(self : Gesture, held : sf::KeyPadMods, send : (codec::Json
 }
 
 ///|
+/// Releases any active touch gesture hold and clears gesture timers/state (called before `screen_left_force` closes the
+/// stream, where Invar's `hold_lost_in` has not run yet).
+fn screen_gesture_let_go(s : ScreenSess, u : ScreenUi) -> Unit {
+  let g = u.gesture
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
+  (g.hold_off)(); g.hold_off = fn() { }; (g.menu_off)(); g.menu_off = fn() { }
+  (g.second_off)(); g.second_off = fn() { }; (g.two_off)(); g.two_off = fn() { }
+  (g.tap_off)(); g.tap_off = fn() { }; g.tap_open = false; g.direct_tap = Option::None
+  g.second = Option::None; g.menu_moved = false
+  g.two = Option::None; g.two_moved = false; g.two_held = false; g.two_scrolls = false; g.two_v = Option::None
+  if !g.fingers.is_empty() {
+    if g.pad && g.mode == 2 {
+      send(pointer_input("up", u.pad.at(), btn_primary))
+    } else if !g.pad && g.drives && (g.mode == 1 || g.mode == 7) && !u.left_locked.untracked() {
+      let up_at = if g.mode == 7 { g.moved_to } else { screen_frame_at(g.lx, g.ly, u.shown_at(g.last_at), true) }
+      if up_at is Some(p) { send(pointer_input("up", p, btn_primary)) }
+    }
+    g.mods_give(send); g.fingers.clear()
+    g.mode = 0; g.drives = false; g.pad = false; g.moved_to = Option::None
+  }
+  if u.grab.untracked().0 { u.grab.set((false, 0.0, 0.0)) }
+}
+
+///|
 /// The press's last button up: the keys taken for it sent up after it.
 fn Gesture::mods_give(self : Gesture, send : (codec::Json) -> Unit) -> Unit {
   if !self.mods_down {
     return
   }
   self.mods_down = false
-  mods_round(send, self.mods, "up")
+  let mods = self.mods
+  self.mods = 0
+  mods_round(send, mods, "up")
 }
 
 ///|
@@ -1371,7 +1397,7 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
   // (what is drawn of the pointer follows the station's word of it, or not: this device's mouse over the picture, the
   // trackpad's own; a word of it alone that changes nothing drawn is taken quietly, ScreenSess::cursor_quiet)
   stage.reacts(fn() { !u.mouse.over.get() && !(s.driving_now() && s.pad(s.src) && u.pad.placed_said().1) }, fn(drawn) { s.cursor_drawn = drawn })
-  stage.owns(fn() { s.cursor_drawn = true }) |> ignore
+  stage.owns(fn() { if !pg.handed_to_window() { s.cursor_drawn = true } }) |> ignore
   // two fingers' scroll going on by itself: what of its way is not sent yet sent as the wheel as each frame is drawn
   // while it goes (worked out from when it began: as far at any rate), the rest at its end; nothing once it is stopped
   stage.reacts(fn() {
@@ -1434,25 +1460,37 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
     }
   })
   stage.owns(fn() {
-    u.fling.stop()
-    u.edge_pan.stop()
+    if u.mouse.owner == Some(stage_owner(stage)) { screen_buttons_let_go(s, u.mouse) }
+    guard !pg.handed_to_window() else { return }
+    u.fling.stop(); u.edge_pan.stop()
+    let g = u.gesture
+    (g.tap_off)(); g.tap_off = fn() { }; g.tap_open = false; g.direct_tap = Option::None
     left_let_go(s, u, Option::None)
     screen_buttons_let_go(s, u.mouse)
     screen_lock_give(u.mouse)
   })
   |> ignore
   // (the pointer held for an app there: let go of as soon as it holds it no more, the view is no longer driven,
-  // covered, out of focus, or the stage goes; the secondary and middle buttons held let go of with driving)
+  // covered, out of focus, or the stage goes; the mouse buttons held let go of with driving)
   stage.reacts(fn() { s.said.get() |> ignore; screen_lock_wanted(s, u) }, fn(wanted) {
     if !wanted {
       screen_lock_give(u.mouse)
     }
   })
   stage.reacts(fn() { s.driving_now() }, fn(driving) {
+    if pg.handed_to_window() {
+      return
+    }
     if !driving {
       screen_buttons_let_go(s, u.mouse)
+    } else {
+      let over = match stage.pointer_here() {
+        Some((x, y)) => screen_frame_at(x, y, u.shown_at(stage.logic_at()), false) is Some(_)
+        Option::None => false
+      }
+      u.mouse.over.set(over)
     }
-  })
+  }, at_start=false)
   screen_pads_follow(stage, s)
   // (the pointer gone off the stage: this device's mouse over the picture no more)
   stage.reacts(fn() { stage.pointer_within() }, fn(within) {
@@ -2195,7 +2233,11 @@ struct MouseDrive {
   over : signals::Signal[Bool]
   mut locked : Bool
   mut lock_key : String
+  mut owner : Option[(Int, view::NodeId)]
 }
+
+///|
+fn stage_owner(stage : view::View) -> (Int, view::NodeId) { (stage.tree_id(), stage.id()) }
 
 ///|
 /// How tall the caret this device's input method is told of on a screen, in points.
@@ -2212,6 +2254,7 @@ fn mouse_drive_new() -> MouseDrive {
     over: signals::signal(false, same=fn(a, b) { a == b }),
     locked: false,
     lock_key: "",
+    owner: Option::None,
   }
 }
 
@@ -2254,8 +2297,13 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Uni
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   guard d.finger == 0 else { return }
   let shown = u.shown_at(d.at)
+  let me = stage_owner(stage)
   match d.kind {
     view::DragIs::Down => {
+      if m.owner != Some(me) {
+        if m.held() != 0 { screen_buttons_let_go(s, m) }
+        m.owner = Some(me)
+      }
       u.fling.stop()
       m.down = true
       m.sent_down = false
@@ -2289,13 +2337,14 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Uni
       }
     }
     view::DragIs::Moved =>
-    if m.sent_down {
+    if m.owner == Some(me) && m.sent_down {
       match screen_frame_at(d.x, d.y, shown, true) {
         Some(at) => m.move_to(s, at, m.held())
         Option::None => ()
       }
     }
     view::DragIs::Up | view::DragIs::Off => {
+      if m.owner != Some(me) { return }
       m.down = false
       if m.sent_down {
         m.sent_down = false
@@ -2308,9 +2357,12 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Uni
         }
         send(pointer_held("up", m, at, m.extra))
         if m.extra == 0 {
-          mods_round(send, m.mods, "up")
+          let mods = m.mods
+          m.mods = 0
+          mods_round(send, mods, "up")
         }
       }
+      if m.held() == 0 && !m.down { m.owner = Option::None }
     }
   }
 }

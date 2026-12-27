@@ -116,10 +116,11 @@ fn pointer_held(kind : String, m : MouseDrive, at : (Double, Double), buttons : 
 /// it is (Ctrl-click is the system's own right click: no ⌃ round it), held beside the primary or alone, moved held
 /// (past the picture's edge, at its edge) and up, each with the buttons held after it, the keys held as the first went
 /// down round all of them. Only while driving it; it gives it the keyboard as a press does.
-fn screen_mouse_buttons(_stage : view::View, pg : ScreenPage, b : view::Buttons) -> Unit {
+fn screen_mouse_buttons(stage : view::View, pg : ScreenPage, b : view::Buttons) -> Unit {
   let s = pg.s
   let u = pg.u
   let m = u.mouse
+  let me = stage_owner(stage)
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   let shown = u.shown_at(b.at)
   let bit = view::button_bit(b.button)
@@ -131,8 +132,12 @@ fn screen_mouse_buttons(_stage : view::View, pg : ScreenPage, b : view::Buttons)
         }
         return
       }
-      guard bit != 0 && (m.extra & bit) == 0 else { return }
+      guard bit != 0 && (m.owner != Some(me) || (m.extra & bit) == 0) else { return }
       guard screen_frame_at(b.x, b.y, shown, false) is Some(at) else { return }
+      if m.owner != Some(me) {
+        if m.held() != 0 { screen_buttons_let_go(s, m) }
+        m.owner = Some(me)
+      }
       u.fling.stop()
       match u.catcher {
         Some(k) => ui::key_catcher_focus_set(k, true)
@@ -154,14 +159,14 @@ fn screen_mouse_buttons(_stage : view::View, pg : ScreenPage, b : view::Buttons)
     }
     .ButtonMoved =>
     // (the primary held too: its drag sends the moves, these buttons with them)
-    if m.extra != 0 && !m.sent_down {
+    if m.owner == Some(me) && m.extra != 0 && !m.sent_down {
       match screen_frame_at(b.x, b.y, shown, true) {
         Some(at) => m.move_to(s, at, m.held())
         Option::None => ()
       }
     }
     .ButtonUp => {
-      guard bit != 0 && (m.extra & bit) != 0 else { return }
+      guard m.owner == Some(me) && bit != 0 && (m.extra & bit) != 0 else { return }
       m.extra = m.extra & bit.lnot()
       let at = match screen_frame_at(b.x, b.y, shown, true) {
         Some(at) => at
@@ -172,28 +177,39 @@ fn screen_mouse_buttons(_stage : view::View, pg : ScreenPage, b : view::Buttons)
       }
       send(pointer_held("up", m, at, m.held()))
       if m.held() == 0 {
-        mods_round(send, m.mods, "up")
+        let mods = m.mods
+        m.mods = 0
+        mods_round(send, mods, "up")
+        if !m.down { m.owner = Option::None }
       }
     }
   }
 }
 
 ///|
-/// The secondary and middle buttons sent down let go of (driving stopped, the stage gone): each sent up, the keys round
-/// them after the last.
+/// The mouse buttons sent down let go of (driving stopped, the stage gone): the primary, then the secondary and middle,
+/// and the keys round them after the last.
 fn screen_buttons_let_go(s : ScreenSess, m : MouseDrive) -> Unit {
-  guard m.extra != 0 else { return }
+  let had_held = m.sent_down || m.extra != 0
+  m.down = false
+  m.owner = Option::None
+  m.over.set(false)
+  guard had_held else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   let at = m.at.unwrap_or((0.5, 0.5))
+  if m.sent_down {
+    m.sent_down = false
+    send(pointer_held("up", m, at, m.held()))
+  }
   for bit in [2, 4] {
     if (m.extra & bit) != 0 {
       m.extra = m.extra & bit.lnot()
       send(pointer_held("up", m, at, m.held()))
     }
   }
-  if m.held() == 0 {
-    mods_round(send, m.mods, "up")
-  }
+  let mods = m.mods
+  m.mods = 0
+  mods_round(send, mods, "up")
 }
 
 ///|

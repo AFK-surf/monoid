@@ -4,6 +4,7 @@ import "dmath"
 import "halt"
 import "settings"
 import "sf"
+import "sfbase"
 import "ui"
 
 // How a hand drives a station's screen beyond a tap (screen_stage.mbt, screen_bars_node.mbt, screen.mbt): the
@@ -2047,4 +2048,54 @@ test "floating keys row: press in near-touch reach margin above pill and drift +
   if !(got == ["down", "up"]) { panic("near-touch reach +10px drift click failed: \{got.length()}") }
   if u.left_locked.untracked() { panic("near-touch reach +10px drift locked mouseLeft") }
   screen_done(r.t)
+}
+
+///|
+test "stage unmount clears tap_open so full-screen remount does not cause false double-tap zoom" {
+  let r = screen_rig()
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.config(); r.frame(1000.0)
+  let (tx, ty) = r.at(0.5, 0.5)
+  r.t.press_at(tx, ty); r.t.release(tx, ty)
+  if !r.ui().gesture.tap_open { panic("expected tap_open") }
+  r.ui().full.set(true); r.t.draw(); r.t.draw()
+  if r.ui().gesture.tap_open { panic("tap_open leaked across remount") }
+  r.t.run_for(1000.0)
+  let (fx, fy) = r.at(0.5, 0.5)
+  r.t.press_at(fx, fy); r.t.release(fx, fy); r.t.run_for(500.0)
+  if r.ui().zoom.zoomed_at(r.t.time()) { panic("stale tap_open zoomed") }
+  screen_done(r.t)
+}
+
+///|
+test "closing page while driving releases active touch direct, simulator hold, and trackpad 2-finger relay drags once" {
+  let close_screen = fn(r : ScreenRig, screen : String) {
+    sfbase::close_page(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: screen, title: "Chrome", until_gone: false })) |> ignore
+    nav_rested(r.t)
+  }
+  let clean = fn(r : ScreenRig, u : ScreenUi, from : Int, tag : String, want_up_btn : Int) {
+    let ps = collections::arr_map(collections::arr_filter(r.inputs_since(from), fn(j) { settings::text(Some(j), "t") == "pointer" && kind_of_input(j) != "move" }), fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons").to_int()) })
+    if !(ps == [("down", btn_primary), ("up", want_up_btn)]) { panic(tag + " presses: len=\{ps.length()}") }
+    if !u.gesture.fingers.is_empty() || u.gesture.mode != 0 || u.grab.untracked().0 || u.left_locked.untracked() { panic(tag + " dirty") }
+    screen_done(r.t)
+  }
+  let r1 = screen_rig(touch="direct"); desktop_live(r1); let u1 = r1.ui(); u1.held.press(mod_shift)
+  let (px1, py1) = r1.at(0.4, 0.4); let f1 = r1.inputs().length()
+  r1.t.press_at(px1, py1); r1.t.move_to(px1 + 50.0, py1); close_screen(r1, "browser:tab-1")
+  if !(r1.key_names_since(f1) == [("down", "Shift"), ("up", "Shift")]) { panic("direct shift") }
+  clean(r1, u1, f1, "direct", btn_primary)
+  let r2 = screen_rig(screen="simulator:ios-1"); simulator_touch_live(r2); let u2 = r2.ui()
+  let (px2, py2) = r2.at(0.5, 0.5); let f2 = r2.inputs().length()
+  r2.t.press_at(px2, py2); r2.t.run_for(screen_hold_ms)
+  if u2.gesture.mode != 7 { panic("sim mode 7") }
+  close_screen(r2, "simulator:ios-1"); clean(r2, u2, f2, "sim", btn_primary)
+  let r3 = screen_rig(); desktop_live(r3); let u3 = r3.ui()
+  let (px3, py3) = r3.at(0.5, 0.5); let f3 = r3.inputs().length()
+  r3.t.press_at(px3, py3); r3.t.run_for(screen_hold_ms); r3.t.touch(4, px3 + 40.0, py3); r3.t.draw()
+  if u3.gesture.mode != 2 || u3.gesture.fingers.length() != 2 { panic("relay mode 2") }
+  close_screen(r3, "browser:tab-1"); clean(r3, u3, f3, "relay", btn_primary)
+  let r4 = screen_rig(touch="direct"); desktop_live(r4); let u4 = r4.ui()
+  let (px4, py4) = r4.at(0.4, 0.4); let f4 = r4.inputs().length()
+  left_hold(r4.sess(), u4); r4.t.press_at(px4, py4); r4.t.move_to(px4 + 50.0, py4); close_screen(r4, "browser:tab-1")
+  clean(r4, u4, f4, "locked", 0)
 }

@@ -248,3 +248,61 @@ test "a controller's state goes as it changes, a stick held over 60 times a seco
   r.t.set_gamepads([])
   mouse_done(r)
 }
+
+///|
+fn mouse_ev(r : ScreenRig, from : Int) -> Array[(String, String, Double, String)] {
+  let ins = collections::arr_filter(r.inputs_since(from), fn(j) { kind_of_input(j) != "move" || settings::number(Some(j), "buttons") != 0.0 })
+  collections::arr_map(ins, fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons"), settings::text(Some(j), "code")) })
+}
+
+///|
+fn mouse_close(r : ScreenRig) -> Unit {
+  sfbase::close_page(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })) |> ignore
+  nav_rested(r.t)
+}
+
+///|
+test "desktop mouse losing control clears held buttons/mods, restores hover on regain, and ButtonUp zeroes mods" {
+  // Primary + secondary + Shift -> lose control -> regain -> move + release -> zero stray packets
+  let r = mouse_rig()
+  r.live(others=[])
+  let (ax, ay) = r.at(0.4, 0.4); let (bx, by) = r.at(0.55, 0.45)
+  r.t.move_to(ax, ay)
+  if !r.ui().mouse.over.untracked() { panic("hover before loss") }
+  r.state("live", control=false, others=[]); r.t.draw()
+  if r.ui().mouse.over.untracked() { panic("hover cleared on loss") }
+  r.state("live", control=true, others=[]); r.t.draw()
+  if !r.ui().mouse.over.untracked() || r.sess().cursor_drawn { panic("hover restored on regain") }
+  r.t.hold_mods(ui::mod_shift_key); r.t.press_at(ax, ay); r.t.hold_mods(0); r.t.button_down(ax, ay, 2)
+  let at_loss = r.inputs().length(); r.state("live", control=false, others=[]); r.t.draw()
+  let m = r.ui().mouse
+  if m.sent_down || m.down || m.extra != 0 || m.mods != 0 || m.over.untracked() { panic("state dirty on loss") }
+  r.state("live", control=true, others=[]); r.t.draw(); r.t.move_to(bx, by); r.t.release(bx, by); r.t.button_up(bx, by, 2)
+  if !mouse_ev(r, at_loss).is_empty() { panic("stray packets after regain") }
+  // Fresh primary+Shift click + secondary ButtonUp zeroes mods cleanly
+  let f = r.inputs().length()
+  r.t.hold_mods(ui::mod_shift_key); r.t.press_at(bx, by); r.t.release(bx, by); r.t.hold_mods(0)
+  if !(mouse_ev(r, f) == [("key", "down", 0.0, "ShiftLeft"), ("pointer", "down", 1.0, ""), ("pointer", "up", 0.0, ""), ("key", "up", 0.0, "ShiftLeft")]) || m.mods != 0 { panic("fresh click") }
+  r.t.hold_mods(ui::mod_shift_key); r.t.button_down(bx, by, 2); r.t.button_up(bx, by, 2); r.t.hold_mods(0)
+  if m.mods != 0 { panic("ButtonUp left mods non-zero") }
+  mouse_done(r)
+}
+
+///|
+test "closing page while driving with desktop primary and secondary held emits exact 1:1 releases (both close orders)" {
+  for keep in [false, true] {
+    let r = screen_rig(w=1280.0, h=800.0, platform=0, keep_screen=keep)
+    r.t.run_for(sf::later_ms); r.live(others=[])
+    let (ax, ay) = r.at(0.4, 0.4)
+    let from = r.inputs().length()
+    r.t.hold_mods(ui::mod_shift_key); r.t.press_at(ax, ay); r.t.hold_mods(0); r.t.button_down(ax, ay, 2)
+    let m = r.ui().mouse
+    mouse_close(r)
+    if keep { screen_left(r.sess().src, "ws-1/st-1", "browser:tab-1") }
+    if !(mouse_ev(r, from) == [("key", "down", 0.0, "ShiftLeft"), ("pointer", "down", 1.0, ""), ("pointer", "down", 3.0, ""), ("pointer", "up", 2.0, ""), ("pointer", "up", 0.0, ""), ("key", "up", 0.0, "ShiftLeft")]) {
+      panic("close mismatch keep=\{keep}: got \{mouse_ev(r, from).length()}")
+    }
+    if m.sent_down || m.down || m.extra != 0 || m.mods != 0 { panic("close left mouse dirty keep=\{keep}") }
+    screen_done(r.t)
+  }
+}

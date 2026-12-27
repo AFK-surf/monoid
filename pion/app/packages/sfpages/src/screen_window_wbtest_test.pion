@@ -395,6 +395,34 @@ test "departing non-lone stage keeps its own fitted rect and never mutates stand
   r.t.resize(520.0, 360.0)
   r.t.draw()
   if !(u.box_w.get() > 1300.0) { panic("assertion failed at screen_window_wbtest.mbt:365: Window 0 resize clobbered Window 1 box_w=\{dmath::format_double_shortest(u.box_w.get())}") }
+  // Same-button secondary takeover releases Window 0 cleanly, ignores Window 0 late ButtonUp, and transfers to Window 1.
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  let (dx0, dy0) = (u.stage_xy().0 + 100.0, u.stage_xy().1 + 100.0)
+  let fs = r.inputs().length()
+  r.t.hold_mods(ui::mod_shift_key); r.t.button_down(dx0, dy0, 2); r.t.hold_mods(0)
+  r.t.in_window(wid, fn() { r.t.hold_mods(ui::mod_shift_key); r.t.button_down(dx0, dy0, 2); r.t.hold_mods(0) })
+  r.t.button_up(dx0, dy0, 2)
+  if u.mouse.extra != 2 || u.mouse.mods == 0 { panic("Window 0 ButtonUp dropped Window 1 secondary") }
+  r.t.in_window(wid, fn() { r.t.button_up(dx0, dy0, 2) })
+  if !(mouse_ev(r, fs) == [("key", "down", 0.0, "ShiftLeft"), ("pointer", "down", 2.0, ""), ("pointer", "up", 0.0, ""), ("key", "up", 0.0, "ShiftLeft"), ("key", "down", 0.0, "ShiftLeft"), ("pointer", "down", 2.0, ""), ("pointer", "up", 0.0, ""), ("key", "up", 0.0, "ShiftLeft")]) { panic("secondary takeover mismatch") }
+  // Active primary+Shift drag in Window 1 survives Window 0's departing stage even when Window 0 started a drag first.
+  let f0 = r.inputs().length(); r.t.press_at(dx0, dy0)
+  r.t.in_window(wid, fn() { r.t.hold_mods(ui::mod_shift_key); r.t.press_at(dx0, dy0); r.t.hold_mods(0) })
+  let from_d = r.inputs().length()
+  sfbase::close_page(at_scr) |> ignore; nav_rested(r.t)
+  if !u.mouse.sent_down || u.mouse.mods == 0 || !collections::arr_filter(r.inputs_since(from_d), fn(j) { kind_of_input(j) == "up" }).is_empty() { panic("Window 0 clobbered Window 1 drag") }
+  r.t.in_window(wid, fn() { r.t.release(dx0, dy0) })
+  if !(mouse_ev(r, f0) == [("pointer", "down", 1.0, ""), ("pointer", "up", 0.0, ""), ("key", "down", 0.0, "ShiftLeft"), ("pointer", "down", 1.0, ""), ("pointer", "up", 0.0, ""), ("key", "up", 0.0, "ShiftLeft")]) || u.mouse.sent_down || u.mouse.mods != 0 { panic("primary takeover mismatch") }
+  // Window 0 holding Shift+secondary before pop-out releases cleanly when Window 0 closes.
+  let rw = window_rig(); let uw = rw.ui(); let (wx, wy) = rw.at(0.4, 0.4)
+  rw.t.hold_mods(ui::mod_shift_key); rw.t.button_down(wx, wy, 2); rw.t.hold_mods(0)
+  let fw = rw.inputs().length()
+  if !sfbase::open_window(at_scr) { panic("rw open") }
+  let widw = rw.t.windows_beside()[0].0
+  rw.t.draw(); rw.t.in_window(widw, fn() { rw.t.draw() }); rw.t.draw()
+  if uw.mouse.extra != 2 || uw.mouse.mods == 0 { panic("Window 0 secondary dropped before close") }
+  sfbase::close_page(at_scr) |> ignore; nav_rested(rw.t)
+  if uw.mouse.extra != 0 || uw.mouse.mods != 0 || collections::arr_filter(rw.inputs_since(fw), fn(j) { kind_of_input(j) == "up" }).length() != 2 { panic("Window 0 secondary hold not released on close") }
 }
 
 ///|

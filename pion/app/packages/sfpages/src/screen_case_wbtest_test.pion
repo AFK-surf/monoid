@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "settings"
 import "sf"
+import "sfbase"
 import "ui"
 import "view"
 
@@ -21,8 +22,8 @@ fn case_panel() -> codec::Json {
 
 ///|
 /// A screen's page on a device whose case is told (`turn` as the station says it stands), its pictures as they answer.
-fn case_rig(turn : Int) -> ScreenRig {
-  let r = screen_rig(w=1280.0, h=900.0)
+fn case_rig(turn : Int, platform? : Int) -> ScreenRig {
+  let r = screen_rig(w=1280.0, h=900.0, platform=platform.unwrap_or(2))
   let pictures = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("body", codec::Json::String(body_png)), ("buttons", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("volume-up", codec::Json::Object(({ let pairs2 : Array[(String, codec::Json)] = [("up", codec::Json::String(tiny_png)), ("down", codec::Json::String(tiny_png))]; collections::ordered_map_from_array(pairs2) }))), ("power", codec::Json::Object(({ let pairs2 : Array[(String, codec::Json)] = [("up", codec::Json::String(tiny_png))]; collections::ordered_map_from_array(pairs2) })))]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) }))
   r.answer.v = fn(name, _) { if name == "screen.chrome" { Some(Ok(pictures)) } else { Option::None } }
   case_came.clear()
@@ -394,4 +395,120 @@ test "no synthetic simulator bezel: rounded no-chrome and Android draw none, cor
   if err != "" {
     panic(err)
   }
+}
+
+///|
+fn case_btn_ev(r : ScreenRig, from : Int) -> Array[(Double, Bool)] {
+  collections::arr_map(collections::arr_filter(r.inputs_since(from), fn(j) { settings::text(Some(j), "t") == "button" }), fn(j) { (settings::number(Some(j), "usage"), settings::field(Some(j), "down") == Some(codec::Json::True)) })
+}
+
+///|
+fn case_down_img(name : String) -> Bool {
+  collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) { match d.image { Some((src, _, _)) => src.ends_with("/\{name}/down"), _ => false } })
+}
+
+///|
+fn case_close(r : ScreenRig) -> Unit {
+  sfbase::close_page(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })) |> ignore
+  nav_rested(r.t)
+}
+
+///|
+test "case button held while driving emits down:false on unmount (close, full toggle, turn) without duplicates" {
+  // 1. close (default keep_screen=false: screen_left_force releases before unmount)
+  let r1 = case_rig(0); let (px1, py1) = collections::opt_unwrap(r1.labelled(tr("web-pages.screen.device.lock")))
+  let f1 = r1.inputs().length(); let h1 = r1.ui().logs.buttons_held; r1.t.press_at(px1, py1)
+  if !(case_btn_ev(r1, f1) == [(48.0, true)]) { panic("close: down") }
+  case_close(r1)
+  if !(case_btn_ev(r1, f1) == [(48.0, true), (48.0, false)] && collections::ordered_map_get_mapkey(h1, "power") is Option::None) { panic("close: up/clear") }
+  screen_done(r1.t)
+  // 2. full toggle (root.pick remount)
+  let r2 = case_rig(0); let (vx2, vy2) = collections::opt_unwrap(r2.labelled(tr("web-pages.screen.debug.volumeUp")))
+  let f2 = r2.inputs().length(); let h2 = r2.ui().logs.buttons_held
+  r2.t.press_at(vx2, vy2); r2.ui().full.set(true); r2.t.draw(); r2.t.draw()
+  if !(case_btn_ev(r2, f2) == [(233.0, true), (233.0, false)] && collections::ordered_map_get_mapkey(h2, "volume-up") is Option::None) { panic("full: up/clear") }
+  screen_done(r2.t)
+  // 3. turn change (o.pick remount) + 4. released button emits no duplicate on close
+  let r3 = case_rig(1); let (px3, py3) = collections::opt_unwrap(r3.labelled(tr("web-pages.screen.device.lock")))
+  let f3 = r3.inputs().length(); let h3 = r3.ui().logs.buttons_held; r3.t.press_at(px3, py3)
+  r3.state("live", more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator")), ("debug", codec::Json::True), ("chrome", codec::Json::Array([case_panel()])), ("turn", codec::Json::Number(3.0, Option::None))]))
+  r3.t.draw(); r3.t.draw()
+  if !(case_btn_ev(r3, f3) == [(48.0, true), (48.0, false)] && collections::ordered_map_get_mapkey(h3, "power") is Option::None) { panic("turn: up/clear") }
+  let f4 = r3.inputs().length(); r3.tap_label(tr("web-pages.screen.debug.volumeUp")); r3.t.draw(); case_close(r3)
+  if !(case_btn_ev(r3, f4) == [(233.0, true), (233.0, false)]) { panic("released dup on close") }
+  screen_done(r3.t)
+  // 5. Window 0 holds volume-up -> pop-out -> Window 0 closes -> releases; 6. Window 1 replacement token survives Window 0 close
+  let open_w = fn(r : ScreenRig) -> Int {
+    r.t.set_window_beside_size(1, 1280.0, 900.0)
+    if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("popout open") }
+    let w = r.t.windows_beside()[0].0; r.t.draw(); r.t.in_window(w, fn() { r.t.draw(); r.t.draw() }); r.t.draw(); w
+  }
+  let r5 = case_rig(0, platform=3); windows_of_run(r5); let (vx5, vy5) = collections::opt_unwrap(r5.labelled(tr("web-pages.screen.debug.volumeUp")))
+  let f5 = r5.inputs().length(); let h5 = r5.ui().logs.buttons_held; let b5 = r5.ui().logs.buttons_release
+  r5.t.press_at(vx5, vy5); open_w(r5) |> ignore
+  if !(case_btn_ev(r5, f5) == [(233.0, true)] && collections::ordered_map_get_mapkey(h5, "volume-up") == Some(true)) { panic("popout dropped before close") }
+  case_close(r5)
+  if !(case_btn_ev(r5, f5) == [(233.0, true), (233.0, false)] && collections::ordered_map_get_mapkey(h5, "volume-up") is Option::None && b5.is_empty()) { panic("popout case close") }
+  screen_done(r5.t)
+  let r6 = case_rig(0, platform=3); windows_of_run(r6); let lbl6 = tr("web-pages.screen.debug.volumeUp"); let (vx6, vy6) = collections::opt_unwrap(r6.labelled(lbl6))
+  let h6 = r6.ui().logs.buttons_held; let b6 = r6.ui().logs.buttons_release; let w1_pt = [(0.0, 0.0)]
+  r6.t.press_at(vx6, vy6); let wid6 = open_w(r6)
+  r6.t.in_window(wid6, fn() { w1_pt[0] = collections::opt_unwrap(r6.labelled(lbl6)); r6.t.press_at(w1_pt[0].0, w1_pt[0].1) })
+  let f6 = r6.inputs().length(); case_close(r6)
+  if !case_btn_ev(r6, f6).is_empty() || collections::ordered_map_get_mapkey(h6, "volume-up") != Some(true) { panic("W0 close killed W1 hold") }
+  r6.t.in_window(wid6, fn() { r6.t.release(w1_pt[0].0, w1_pt[0].1) })
+  if !(case_btn_ev(r6, f6) == [(233.0, false)] && collections::ordered_map_get_mapkey(h6, "volume-up") is Option::None && b6.is_empty()) { panic("W1 release") }
+  screen_done(r6.t)
+}
+
+///|
+test "case button held while losing control clears visual pressed state and buttons_held with zero packets while not driving" {
+  let r = case_rig(0)
+  let label = tr("web-pages.screen.debug.volumeUp")
+  let (vx, vy) = collections::opt_unwrap(r.labelled(label))
+  let more = collections::ordered_map_from_array([("kind", codec::Json::String("simulator")), ("debug", codec::Json::True), ("chrome", codec::Json::Array([case_panel()])), ("turn", codec::Json::Number(0.0, Option::None))])
+  let from = r.inputs().length()
+  r.t.press_at(vx, vy)
+  if !(case_btn_ev(r, from) == [(233.0, true)] && case_down_img("volume-up")) { panic("initial down") }
+  let at_loss = r.inputs().length()
+  r.state("live", control=false, more=more); r.t.draw()
+  if !case_btn_ev(r, at_loss).is_empty() || !(collections::ordered_map_get_mapkey(r.ui().logs.buttons_held, "volume-up") is Option::None) || !r.ui().logs.buttons_release.is_empty() { panic("loss dirty") }
+  r.state("live", control=true, more=more); r.t.draw()
+  let f_act = r.inputs().length()
+  r.t.act(view::Role::Button, view::Action::Activate, label=label); r.t.draw()
+  if case_down_img("volume-up") || !(case_btn_ev(r, f_act) == [(233.0, true), (233.0, false)]) { panic("regain/activate") }
+  screen_done(r.t)
+}
+
+///|
+test "case button guards: view_pointer exact 2 events, slide-off recovery, activate-while-held, lit_all silent" {
+  let r = case_rig(0)
+  let label = tr("web-pages.screen.debug.volumeUp")
+  let (vx, vy) = collections::opt_unwrap(r.labelled(label))
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let f1 = r.inputs().length()
+  ui::view_pointer(0, vx, vy, 0) |> ignore; ui::view_pointer(2, vx, vy, 0) |> ignore; r.t.draw()
+  if !(case_btn_ev(r, f1) == [(233.0, true), (233.0, false)]) { panic("view_pointer: \{case_btn_ev(r, f1).length()}") }
+  let f2 = r.inputs().length()
+  r.t.press_at(vx, vy); r.t.move_to(vx, vy + 300.0); r.t.release(vx, vy + 300.0)
+  if !(case_btn_ev(r, f2) == [(233.0, true), (233.0, false)]) { panic("slide-off") }
+  let f_act = r.inputs().length()
+  r.t.act(view::Role::Button, view::Action::Activate, label=label); r.t.draw()
+  if !(case_btn_ev(r, f_act) == [(233.0, true), (233.0, false)]) { panic("activate after slide-off") }
+  r.t.press_at(vx, vy); r.t.move_to(vx, vy + 300.0); r.t.release(vx, vy + 300.0); r.t.run_for(100.0)
+  let f_pr = r.inputs().length()
+  if !tree.press(vx, vy) { panic("Tree::press hit") }
+  r.t.draw()
+  if !(case_btn_ev(r, f_pr) == [(233.0, true), (233.0, false)]) { panic("Tree::press after slide-off") }
+  let f4 = r.inputs().length()
+  r.t.press_at(vx, vy)
+  let f_mid = r.inputs().length()
+  r.t.act(view::Role::Button, view::Action::Activate, label=label); r.t.draw()
+  if !case_btn_ev(r, f_mid).is_empty() || collections::ordered_map_get_mapkey(r.ui().logs.buttons_held, "volume-up") != Some(true) { panic("activate while held") }
+  r.t.release(vx, vy)
+  if !(case_btn_ev(r, f4) == [(233.0, true), (233.0, false)]) { panic("held release mismatch") }
+  let f5 = r.inputs().length()
+  tree.lit_all(true); r.t.draw(); tree.lit_all(false); r.t.draw()
+  if !case_btn_ev(r, f5).is_empty() { panic("lit_all emitted wire packet") }
+  screen_done(r.t)
 }

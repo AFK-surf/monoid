@@ -1621,6 +1621,15 @@ fn screen_workspace_switched(prev_ws : String, _next_ws : String) -> Unit {
 /// Unconditionally close and tear down screen `key` (marks `revoked` and clears pending clipboard queue so late RPC
 /// callbacks such as `screen.screenshot` can never write to the device clipboard after permanent close).
 fn screen_left_force(src : sfbase::Source, key : String) -> Unit {
+  match (collections::ordered_map_get_mapkey(screens_open, key), collections::ordered_map_get_mapkey(screen_uis, key)) {
+    (Some(s), Some(u)) => {
+      case_buttons_let_go(u)
+      screen_gesture_let_go(s, u)
+      left_let_go(s, u, Option::None)
+      screen_buttons_let_go(s, u.mouse)
+    }
+    _ => ()
+  }
   match collections::ordered_map_get_mapkey(screens_open, key) {
     Some(s) => {
       s.revoked = true
