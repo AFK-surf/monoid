@@ -405,11 +405,25 @@ test "HEVC 4:2:0-only Apple decoder breaking on 4:4:4 falls back once to 4:2:0 w
 }
 
 ///|
-test "HEVC 4:4:4 pure drops (after prior 4:2:0 playback) fall back to 4:2:0 without broken event" {
-  // Simulates Apple VideoToolbox rejecting 4:4:4 by dropping frames without emitting `b`, even after 4:2:0 already showed frames.
+test "HEVC 4:4:4 pure drops (after prior 4:2:0 playback) request keyframes, pause direct route, ignore stale callbacks, and fall back to 4:2:0" {
+  // Simulates Apple VideoToolbox rejecting 4:4:4 by dropping frames without emitting `b`, even on a static desktop after 4:2:0 already showed frames.
   let r = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26", h264=true)
   r.t.set_h265(true)
   r.bitrate.set(5)
+  let h = hostapi::host()
+  let orig_layers = h.st_layers
+  let orig_direct = h.st_direct
+  let routed_video_true = signals::ref_new(0)
+  let routed_video_false = signals::ref_new(0)
+  h.st_layers = fn() { 1 }
+  h.st_direct = fn(id, route, after, what) {
+    if (what & 1) != 0 {
+      routed_video_true.v += 1
+    } else {
+      routed_video_false.v += 1
+    }
+    orig_direct(id, route, after, what)
+  }
   let s = r.sess()
   s.own_stream()
   let st = collections::opt_unwrap(s.stream)
@@ -420,25 +434,51 @@ test "HEVC 4:4:4 pure drops (after prior 4:2:0 playback) fall back to 4:2:0 with
   r.t.stream_shows(st.id(), 1000.0, 1920, 1080)
   r.t.draw()
   if !(s.shown_any && s.decoded_for_config && !s.asked_chroma444) { panic("expected 4:2:0 frame decoded") }
-  // 2) Raising bitrate to 10 Mbps auto-enables 4:4:4 and server sends new H.265 4:4:4 config.
+  // 2) Raising bitrate to 10 Mbps auto-enables 4:4:4 and server sends same-size H.265 4:4:4 config + keyframe.
+  routed_video_true.v = 0
+  routed_video_false.v = 0
   r.bitrate.set(10)
   s.asked_again(s.src)
   r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(2000.0, Option::None)), ("n", codec::Json::Number(42.0, Option::None))])))] )), bytes="\x00\x00\x00\x01".to_bytes())
   if !(s.asked_chroma444 && !s.decoded_for_config) { panic("expected decoded_for_config to reset on 4:4:4 config") }
+  // Direct video routing MUST stay paused while awaiting first real decoded frame for the new HEVC config.
+  if !(routed_video_true.v == 0) { panic("expected direct video routing paused before first real decoded 4:4:4 frame") }
   let bounds_before = r.told("screen.bounds").length()
-  // 3) Host drops 3 frames with 0 decoded frames and no `b` event -> auto-falls back to 4:2:0 on 3rd drop.
+  let kf_before = r.told("screen.keyframe").length()
+  // 3) Static desktop drops 1st & 2nd frames -> each drop requests a keyframe so retries keep flowing without stalling.
   r.t.stream_drops(st.id(), 2000.0)
   r.t.draw()
+  if !(r.told("screen.keyframe").length() == kf_before + 1) { panic("expected 1st undecoded drop to request a keyframe on static desktop") }
   r.t.stream_drops(st.id(), 2016.0)
   r.t.draw()
+  if !(r.told("screen.keyframe").length() == kf_before + 2) { panic("expected 2nd undecoded drop to request a keyframe on static desktop") }
   if s.chroma444_fallback { panic("expected chroma444_fallback to wait for 3rd drop") }
+  // 3rd drop triggers level-1 fallback to 4:2:0 and sets waiting_fallback_config = true.
   r.t.stream_drops(st.id(), 2032.0)
   r.t.draw()
   if !s.chroma444_fallback { panic("expected 3 undecoded drops to trigger 4:4:4 fallback") }
+  if !s.waiting_fallback_config { panic("expected waiting_fallback_config after level-1 fallback") }
   if s.asked_chroma444 { panic("expected asked_chroma444 to clear after drop fallback") }
   if !(r.told("screen.bounds").length() == bounds_before + 1) { panic("expected screen.bounds renegotiation on drop fallback") }
   if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("expected fallback screen.bounds to omit chroma444") }
   if !(r.told("prefs.set").length() == 0) { panic("expected drop fallback not to mutate user prefs") }
+  // 4) Stale queued 4:4:4 drops / broken callbacks before the new 4:2:0 config arrives must NOT skip 4:2:0 into h265_fallback.
+  r.t.stream_drops(st.id(), 2048.0)
+  r.t.draw()
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if s.h265_fallback { panic("expected stale callbacks during waiting_fallback_config not to latch h265_fallback") }
+  // 5) Once the new 4:2:0 config arrives, waiting_fallback_config clears and decoding a frame restores normal state.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  if s.waiting_fallback_config { panic("expected new config to clear waiting_fallback_config") }
+  r.t.stream_shows(st.id(), 3000.0, 1920, 1080)
+  r.t.draw()
+  if !s.decoded_for_config { panic("expected 4:2:0 fallback stream to decode successfully") }
+  h.st_layers = orig_layers
+  h.st_direct = orig_direct
   s.pause(s.src)
   screen_done(r.t)
 }

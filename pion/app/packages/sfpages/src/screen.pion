@@ -163,6 +163,8 @@ struct ScreenSess {
   mut chroma444_fallback : Bool
   mut decoded_for_config : Bool
   mut config_shown_at : Option[Double]
+  mut part_config_shown_at : Option[Double]
+  mut waiting_fallback_config : Bool
   mut undecoded_drops : Int
   mut h265_broken : Int
   mut h265_fallback : Bool
@@ -342,6 +344,8 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         chroma444_fallback: false,
         decoded_for_config: false,
         config_shown_at: Option::None,
+        part_config_shown_at: Option::None,
+        waiting_fallback_config: false,
         undecoded_drops: 0,
         h265_broken: 0,
         h265_fallback: false,
@@ -381,8 +385,15 @@ fn ScreenSess::part_stream(self : ScreenSess) -> ui::Stream {
     Some(st) => st
     Option::None => {
       let st = ui::Stream::new(shown=fn(ts) {
+        let st_at = collections::opt_bind(self.part, fn(s) { s.shown_at() })
+        let decoded = self.decoded_for_config || (st_at == Some(ts) && st_at != self.part_config_shown_at)
         let wait_us = collections::opt_map(self.part, fn(s) { s.wait_us() }).unwrap_or(0.0)
         screen_ack(self.src, self, ts, wait_us=wait_us)
+        if decoded {
+          self.mark_decoded()
+        } else {
+          self.on_stream_drop()
+        }
         self.shown_told()
       }, broken=fn() {
         self.on_stream_broken()
@@ -391,7 +402,10 @@ fn ScreenSess::part_stream(self : ScreenSess) -> ui::Stream {
           Some(now) => self.part_at(ts) == Some(now)
           Option::None => false
         }
-      }), latched=Some(fn(_) { self.shown_told() }))
+      }), latched=Some(fn(_) {
+        self.mark_decoded()
+        self.shown_told()
+      }))
       self.part = Some(st)
       self.streams_told.set(self.streams_told.untracked() + 1)
       st
@@ -512,20 +526,30 @@ let screen_undecoded_drop_limit : Int = 3
 fn ScreenSess::reset_decode_watch(self : ScreenSess) -> Unit {
   self.decoded_for_config = false
   self.config_shown_at = collections::opt_bind(self.stream, fn(st) { st.shown_at() })
+  self.part_config_shown_at = collections::opt_bind(self.part, fn(st) { st.shown_at() })
+  self.waiting_fallback_config = false
   self.h265_broken = 0
   self.undecoded_drops = 0
+  if self.call != 0 {
+    self.route(self.route_seq)
+  }
 }
 
 ///|
 /// Records that the current stream config actually decoded and displayed a frame (as opposed to an ACK-only drop).
 fn ScreenSess::mark_decoded(self : ScreenSess) -> Unit {
   let first = !self.shown_any
+  let newly_decoded = !self.decoded_for_config
   self.shown_any = true
   self.decoded_for_config = true
+  self.waiting_fallback_config = false
   self.h265_broken = 0
   self.undecoded_drops = 0
   if first {
     self.part_told.set(self.part_told.untracked() + 1)
+  }
+  if newly_decoded && self.call != 0 {
+    self.route(self.route_seq)
   }
 }
 
@@ -546,6 +570,7 @@ fn ScreenSess::trigger_hevc_fallback(self : ScreenSess) -> Bool {
     match self.stream { Some(st) => st.flush(drain=false); Option::None => () }
     match self.part { Some(st) => st.flush(drain=false); Option::None => () }
     self.asked_again(self.src)
+    self.waiting_fallback_config = true
     return true
   }
   if !self.asked_chroma444 && !self.h265_fallback {
@@ -560,14 +585,18 @@ fn ScreenSess::trigger_hevc_fallback(self : ScreenSess) -> Bool {
 ///|
 /// Handles an undecoded frame drop (`d`) reported via `shown(ts)` before the current config has displayed any frame.
 fn ScreenSess::on_stream_drop(self : ScreenSess) -> Unit {
-  if !self.is_active_principal() || self.call == 0 {
+  if !self.is_active_principal() || self.call == 0 || self.waiting_fallback_config {
     return
   }
   if !self.decoded_for_config && self.is_active_hevc() {
     self.undecoded_drops += 1
     if self.h265_broken + self.undecoded_drops >= screen_undecoded_drop_limit {
       let _ = self.trigger_hevc_fallback()
+      return
     }
+    // On a static desktop, only a single frame arrives after a new config; request another keyframe
+    // (bounded by screen_undecoded_drop_limit) so an unrecoverable decoder still reaches fallback.
+    screen_tell(self.src, "screen.keyframe", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(pairs) }))
   }
 }
 
@@ -581,7 +610,7 @@ fn ScreenSess::on_stream_broken(self : ScreenSess) -> Unit {
   if !self.is_active_principal() || self.call == 0 {
     return
   }
-  if !self.decoded_for_config && self.is_active_hevc() {
+  if !self.waiting_fallback_config && !self.decoded_for_config && self.is_active_hevc() {
     if self.asked_chroma444 && !self.chroma444_fallback {
       if self.trigger_hevc_fallback() {
         return
@@ -1820,6 +1849,7 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
         }
         if part is Some(_) {
           self.part_codec = Some(kind)
+          self.reset_decode_watch()
         } else {
           self.codec = Some(kind)
           self.reset_decode_watch()
@@ -1939,12 +1969,14 @@ fn ScreenSess::route(self : ScreenSess, after : Double) -> Unit {
   if self.call == 0 {
     return
   }
+  let awaiting_hevc = !self.decoded_for_config && self.is_active_hevc()
   let shown = self.part_shown()
-  let to_part = self.parting &&
+  let to_part = !awaiting_hevc &&
+  self.parting &&
   self.part_next is Option::None &&
   shown is Some(_) &&
   collections::opt_map(collections::arr_last(self.parts), fn(p) { p.1 }) == shown
-  let to_whole = !self.parting && shown is Option::None
+  let to_whole = !awaiting_hevc && !self.parting && shown is Option::None
   let audio = !self.passkey_muted && signals::untracked(fn() { self.audio_ready.get() && !self.audio_muted.get() })
   match self.stream {
     Some(st) => st.route(self.call, after, video=to_whole, audio=audio)
