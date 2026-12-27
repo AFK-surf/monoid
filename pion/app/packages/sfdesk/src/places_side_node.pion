@@ -1024,7 +1024,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     sf::nav_item_node(line, list_at, fn() { lit(picked_as()) }, name, fn(_) { press_open() }, fn(m) { sfbase::provider_mark_node(m, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
       sf::nav_title_node(t, name, away=fn() { !usable() }, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.pion@stillfail") }, after_shown=fn() {
         plan() != ""
-      }, loc="src/sfdesk/places_side_node.pion@stillfail")
+      }, keep_after=true, loc="src/sfdesk/places_side_node.pion@stillfail")
     }, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=show_foot, foot_capsule=sf::fill_chip_small_h, card_tone=card_tone, loc="src/sfdesk/places_side_node.pion@stillfail")
     return
   }
@@ -1060,7 +1060,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
     sf::nav_title_node(t, name, away=fn() { !usable() }, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.pion@stillfail") }, after_shown=fn() {
       !sorting_this() && plan() != ""
-    }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    }, keep_after=true, loc="src/sfdesk/places_side_node.pion@stillfail")
   }, end=fn(end_v) {
     end_v.show(at_once=true, sorting_this, fn(btns) {
       btns.row(.Is(true), loc="src/sfdesk/places_side_node.pion@stillfail").gap(.Is(2.0), loc="src/sfdesk/places_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
@@ -1137,7 +1137,7 @@ fn machine_side_row_node(line : view::View, src : sfbase::Source, core : setting
     m.pick(runtime, fn(k, rt) { sf::maker_mark_node(k, "", rt, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, loc="src/sfdesk/places_side_node.pion@stillfail")
   }, // (its plan after its runtime as an account's is after its name: the core's planText)
   fn(t) {
-    sf::nav_title_node(t, label, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.pion@stillfail") }, after_shown=fn() { plan() != "" }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    sf::nav_title_node(t, label, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.pion@stillfail") }, after_shown=fn() { plan() != "" }, keep_after=true, loc="src/sfdesk/places_side_node.pion@stillfail")
   }, lines=fn(ls) {
     sf::list_row_line_node(ls, fn(r) {
       r.box(fn(g) {
