@@ -145,6 +145,56 @@ static void install_env_test(void) {
     unlink("install.sh");
 }
 
+#ifdef __linux__
+static void oom_score_test(void) {
+    int v = 999;
+    assert(parse_oom_adj("200\n", &v) == 0 && v == 200);
+    assert(parse_oom_adj(" 50 \r\n", &v) == 0 && v == 50);
+    assert(parse_oom_adj("0", &v) == 0 && v == 0);
+    assert(parse_oom_adj("-500\n", &v) == 0 && v == -500);
+    assert(parse_oom_adj("1000", &v) == 0 && v == 1000);
+    assert(parse_oom_adj("-1000", &v) == 0 && v == -1000);
+    assert(parse_oom_adj("", &v) == -1);
+    assert(parse_oom_adj("   \n", &v) == -1);
+    assert(parse_oom_adj("+200", &v) == -1);
+    assert(parse_oom_adj("-", &v) == -1);
+    assert(parse_oom_adj("200x", &v) == -1);
+    assert(parse_oom_adj("1001", &v) == -1);
+    assert(parse_oom_adj("-1001", &v) == -1);
+    assert(parse_oom_adj("1234567890123456", &v) == -1);
+
+    int was = -999;
+    assert(sf_lower_oom_score_at("./no-such-oom-file", &was) == -1);
+    assert(sf_put("oom_bad", "garbage\n", 8) == 0);
+    assert(sf_lower_oom_score_at("oom_bad", &was) == -1);
+    assert(sf_put("oom_zero", "0\n", 2) == 0);
+    assert(chmod("oom_zero", 0444) == 0);
+    assert(sf_lower_oom_score_at("oom_zero", &was) == 0 && was == 0);
+    assert(sf_put("oom_neg", "-500\n", 5) == 0);
+    assert(chmod("oom_neg", 0444) == 0);
+    assert(sf_lower_oom_score_at("oom_neg", &was) == -500 && was == -500);
+    assert(sf_put("oom_pos", "200\n", 4) == 0);
+    assert(sf_lower_oom_score_at("oom_pos", &was) == 0 && was == 200);
+    char first = 0;
+    int fd = open("oom_pos", O_RDONLY);
+    assert(fd >= 0 && read(fd, &first, 1) == 1 && first == '0');
+    close(fd);
+    assert(sf_put("oom_fifty", "50\n", 3) == 0);
+    assert(sf_lower_oom_score_at("oom_fifty", &was) == 0 && was == 50);
+    fd = open("oom_fifty", O_RDONLY);
+    assert(fd >= 0 && read(fd, &first, 1) == 1 && first == '0');
+    close(fd);
+    unlink("oom_bad");
+    unlink("oom_zero");
+    unlink("oom_neg");
+    unlink("oom_pos");
+    unlink("oom_fifty");
+
+    int live = sf_lower_oom_score();
+    assert(live <= 200);
+}
+#endif
+
 int main(void) {
     assert(getppid() == 1 && getpid() > 1);
     assert(sf_init() == 0 && sf_adopt(1, 0) == -1);
@@ -155,5 +205,8 @@ int main(void) {
     socket_test();
     capture_test();
     install_env_test();
+#ifdef __linux__
+    oom_score_test();
+#endif
     puts("unix launcher adapter ok");
 }

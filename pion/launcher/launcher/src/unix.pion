@@ -22,7 +22,11 @@ fn replace(w : World, s : State) -> Unit {
   prepare_next(w, s)
 }
 
+extern "C" fn lower_oom_score() -> Int = "sf_lower_oom_score"
+
 fn run(w : World, c : Config, port : Int, named : Bool, own : Bool, parent : Bool, resume : Option[String]) -> Int {
+  // Linux: lower launcher oom_score_adj (200 -> 0) before spawning the mesh front or station so both inherit it.
+  let _ = unsafe { lower_oom_score() }
   let v = parse(resume.unwrap_or("null"))
   let opened = if resume.is_some() { resume_ports(v) } else { open_ports(w, c, port, named, own) }
   let p = match opened {
