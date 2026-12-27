@@ -9,7 +9,7 @@
 // - A station from before knows no such row: it is told the notices in the hand-over's own words, as ever. One that
 //   takes over from such a station again lets go of what waited here (`handed_unkept`): that one told it.
 // - The store is never waited for here: what it takes no note of now is in memory as it stands, and written once it does
-//   (`save_kept`). Only what is written with something else waits as long as that.
+//   (`save_kept`). Only what is written with something else waits as long as that, and a stop, after which nobody could.
 // - A chat that goes to another station takes none along: its rows here are let go of (`forget_kept`).
 import "base_codec"
 import "host_shim"
@@ -156,9 +156,9 @@ fn InboxNotices::drop_kept(self : InboxNotices, k : KeptNotice) -> Unit {
   if k.row > 0L { self.dropped.push(k.row); k.row = 0L }
 }
 
-/// What the store lacks of them, written to it: tried once, a lock never waited for. Refused, all of it is owed still.
+/// What the store lacks of them, written to it: tried once, a lock waited for `wait_ms`. Refused, all of it is owed still.
 /// `due`: tried again after its wait (`save_delay`), which grows only then.
-fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false) -> Unit {
+fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : Int64 = 0L) -> Unit {
   let db = match self.store { Some(db) if self.unsaved.length() + self.dropped.length() > 0 => db; _ => return }
   let rows : Array[Int64] = []
   let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
@@ -167,7 +167,7 @@ fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false) -> Unit {
       for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?) } }
       Ok(())
     })
-  })
+  }, wait_ms=wait_ms.to_int())
   if let Err(e) = done {
     if self.save_tries == 0 { match host_shim::world() { Some(w) => io_eprintln(w, "station notices: the store took no change, tried again: " + e.message); None => () } }
     if due || self.save_tries == 0 { self.save_tries += 1; self.save_due = -1L }

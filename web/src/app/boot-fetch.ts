@@ -175,15 +175,18 @@ export async function fetchWithProgress(
 
   arm();
   let progressBc: BroadcastChannel | null = null;
-  if (!controller.signal.aborted) {
+  if (!controller.signal.aborted && opts.init?.cache !== "reload") {
     try {
-      const targetUrl = new URL(urlStr, globalThis.location?.href ?? "https://local.invalid");
-      if (!targetUrl.searchParams.has("r") && typeof BroadcastChannel === "function") {
+      const here = globalThis.location ?? new URL("https://local.invalid");
+      const targetUrl = new URL(urlStr, here.href);
+      const cold = /^\/mbui\/(core|stillfail_web)\.cold\.wasm$/.test(targetUrl.pathname);
+      if (targetUrl.origin === here.origin && !targetUrl.searchParams.has("r") && typeof BroadcastChannel === "function" &&
+          (!cold || (targetUrl.searchParams.get("b") && /^[0-9a-f]{64}$/.test(targetUrl.searchParams.get("h") ?? "")))) {
         let lastSwLoaded = 0;
-        progressBc = new BroadcastChannel("stillfail-boot-progress");
+        progressBc = new BroadcastChannel(cold ? "stillfail-cold-progress" : "stillfail-boot-progress");
         progressBc.onmessage = (event: MessageEvent) => {
           const data = event.data as { url?: unknown; loaded?: unknown } | null;
-          if (data && data.url === targetUrl.href && typeof data.loaded === "number" && data.loaded > lastSwLoaded) {
+          if (data && data.url === targetUrl.href && typeof data.loaded === "number" && Number.isFinite(data.loaded) && data.loaded > lastSwLoaded) {
             lastSwLoaded = data.loaded;
             arm();
           }

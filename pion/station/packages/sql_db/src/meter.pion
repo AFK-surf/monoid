@@ -171,6 +171,7 @@ fn spent_at_start(b : Budget) -> Int {
 
 fn Db::arm(self : Db, b : Budget) -> Unit {
   let _ = self.raw.budget_arm(b.steps, b.ms, b.give_way)
+  if self.stop_word is None && (b.ms >= 0L || b.give_way) { self.busy_held = self.busy_ms }
   self.armed = true
 }
 
@@ -178,7 +179,9 @@ fn Db::arm(self : Db, b : Budget) -> Unit {
 fn Db::disarm(self : Db) -> Int {
   self.armed = false
   self.sticky = false
-  self.raw.budget_disarm()
+  let by = self.raw.budget_disarm()
+  if self.stop_word is None { self.busy_back() }
+  by
 }
 
 fn Db::preempted_by(self : Db, by : Int, t0 : Int64, fp : String) -> Preempted {
@@ -499,7 +502,8 @@ fn meter_lines(json : String, key : String, most : Int) -> Array[String] {
 /// Where a statement's timing began (ms), of the meter's start (`meter_start`) where the meter read the clock: one
 /// clock read for both; 0 with no timing on.
 fn Db::timing_t0(self : Db, began : Int64) -> Int64 {
-  if !self.timing_global && self.timing.is_none() {
+  if self.lock_from.is_some() && self.lock_bound_begun() { self.lock_timeout_within() }
+  if !self.timing_global && self.timing.is_none() && !self.lock_bounded() {
     return 0L
   }
   match self.timing_clock {

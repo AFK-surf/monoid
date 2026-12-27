@@ -2598,7 +2598,7 @@ test("web builds share a checked wasm-split cache with the VM's wasm-opt", t => 
   }
 });
 
-test("deltas-web runs on main when web_beta=true and app-web succeeded, and never blocks done or static", () => {
+test("deltas-web reads the deployed web package on main and never blocks done or static", () => {
   const block = jobBlock(pipeline, "deltas-web");
   assert.deepEqual(needsOf(block), ["plan", "app-web", "static"]);
   assert.match(block, /^    continue-on-error: true$/m);
@@ -2606,8 +2606,10 @@ test("deltas-web runs on main when web_beta=true and app-web succeeded, and neve
   assert.ok(!needsOf(jobBlock(pipeline, "done")).includes("deltas-web"), "done must never wait for deltas-web");
   assert.ok(!needsOf(jobBlock(pipeline, "static")).includes("deltas-web"), "static must never wait for deltas-web");
   assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "true" } }), true);
-  assert.equal(evalJob("deltas-web", { static: "skipped" }, { outputs: { web_beta: "true" } }), true);
-  for (const result of ["failure", "cancelled"]) {
+  assert.ok(block.includes('with: { name: "cloud-web-pion-${{ github.sha }}", path: "${{ runner.temp }}/cloud-web" }'));
+  assert.ok(block.includes('node scripts/web-deltas.ts "$RUNNER_TEMP/cloud-web/mbui" --deadline 180'));
+  assert.doesNotMatch(block, /app-web-\$|stillfail-web-br/);
+  for (const result of ["skipped", "failure", "cancelled"]) {
     assert.equal(evalJob("deltas-web", { static: result }, { outputs: { web_beta: "true" } }), false);
   }
   assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "false" } }), false);
@@ -3516,7 +3518,7 @@ test("only the prebuild workflow builds Rust native parts: no other job restores
 });
 
 test("only main's static web deployment saves the shared Brotli cache", () => {
-  for (const [workflow, job] of [["pipeline", "static"], ["pipeline", "monoid-static"], ["pipeline", "deltas-web"], ["stable", "deltas-web"]] as const) {
+  for (const [workflow, job] of [["pipeline", "static"], ["pipeline", "monoid-static"], ["stable", "deltas-web"]] as const) {
     const steps = docs[`.github/workflows/${workflow}.yml`]!.jobs![job]!.steps!;
     const caches = steps.filter(step => step.with?.path === "${{ runner.temp }}/stillfail-web-br");
     const [restore, save] = caches;
@@ -4217,7 +4219,7 @@ test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup
       const steps = job.steps ?? [];
       for (let i = 0; i < steps.length; i++) {
         const step = steps[i]!;
-        if (step.id === "checkout" || step.id === "checkout-main") {
+        if (step.id === "checkout" || step.id === "checkout-main" || step.id === "checkout-full") {
           hardenedCount++;
           const isSeeded = step.uses === undefined && step.shell === "bash" && step.env?.SEED_DIR === ".git-pack-seed";
           assert.ok(
@@ -6102,4 +6104,141 @@ test("the api job's sparse checkout holds every file the API's Worker is bundled
   // (a cone also holds the files of each directory above the ones it names)
   const isHeld = (f: string) => held.some((d) => f.startsWith(d + "/") || d.startsWith(dirname(f) + "/"));
   assert.deepEqual([...seen].filter((f) => !isHeld(f)), []);
+});
+
+test("station-host-macos-sessions mounts its HFS+ RAM disk in background, falls back safely, and reports progress", () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!;
+  const idx = (name: string) => steps.findIndex((s) => s.name === name);
+  const startIdx = idx("Record job start time");
+  const mountIdx = idx("Mount HFS+ RAM disk in background");
+  const spotIdx = idx("Disable Spotlight indexing on GitHub-hosted macOS");
+  const testIdx = idx("Run macOS host_sessions unit tests");
+  const saveIdx = idx("Save host_sessions reach cache (main / workflow_dispatch)");
+  const stopIdx = idx("Stop and unmount HFS+ RAM disk");
+  assert.ok(startIdx >= 0 && startIdx < mountIdx && mountIdx < spotIdx && spotIdx < testIdx && saveIdx < stopIdx,
+    "background mount starts right after start time and cleanup runs last");
+
+  const mountStep = steps[mountIdx]!;
+  const testStep = steps[testIdx]!;
+  const stopStep = steps[stopIdx]!;
+  assert.equal(mountStep.if, "runner.os == 'macOS'");
+  assert.equal(stopStep.if, "always() && runner.os == 'macOS'");
+  const mountRun = String(mountStep.run ?? "");
+  const testRun = String(testStep.run ?? "");
+  const stopRun = String(stopStep.run ?? "");
+  assert.match(mountRun, /perl -MPOSIX -e 'setsid\(\); exec @ARGV'/);
+  assert.match(mountRun, /env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY/);
+  assert.match(mountRun, /mv -f "\$rc_file\.tmp" "\$rc_file"/);
+  assert.match(testRun, /if ! diskutil info "\$ram_dev" >\/dev\/null 2>&1; then\n\s+rm -f "\$ram_dev_file"/);
+  assert.match(testRun, /\[macos-sessions\] running elapsed=/);
+  assert.match(testRun, /tail -c 2000 "\$hs_out" >&2/);
+  assert.match(stopRun, /if ! diskutil info "\$ram_dev" >\/dev\/null 2>&1; then\n\s+rm -f "\$dev_file"/);
+
+  // Exercise the mount and cleanup scripts with stubbed macOS disk tools (no real RAM disk).
+  const tmp = mkdtempSync(join(tmpdir(), "mac-hfs-bg-"));
+  try {
+    const bin = join(tmp, "bin");
+    const runnerTemp = join(tmp, "rt");
+    const privateTmp = join(tmp, "private-tmp");
+    const mountsFile = join(tmp, "mounts.txt");
+    const logFile = join(tmp, "calls.log");
+    mkdirSync(bin);
+    mkdirSync(runnerTemp);
+    mkdirSync(privateTmp);
+    writeFileSync(mountsFile, "");
+    writeFileSync(logFile, "");
+    writeFileSync(join(bin, "uname"), "#!/bin/sh\necho Darwin\n");
+    writeFileSync(join(bin, "mdutil"), "#!/bin/sh\nexit 0\n");
+    writeFileSync(join(bin, "mktemp"), `#!/usr/bin/env bash
+args=()
+for a in "$@"; do
+  args+=("\${a/#\\/private\\/tmp\\//$PRIVATE_TMP/}")
+done
+PATH="$ORIG_PATH" exec mktemp "\${args[@]}"
+`);
+    writeFileSync(join(bin, "hdiutil"), `#!/usr/bin/env bash
+echo "hdiutil $*" >> "$CALL_LOG"
+if [ "$1" = "attach" ]; then echo "/dev/disk99  GUID_partition_scheme"; exit 0; fi
+if [ "$1" = "detach" ]; then
+  if [ "\${FAKE_DETACH_OK:-1}" = "1" ]; then rm -f "$DEV_ALIVE"; fi
+  exit 0
+fi
+exit 1
+`);
+    writeFileSync(join(bin, "diskutil"), `#!/usr/bin/env bash
+echo "diskutil $*" >> "$CALL_LOG"
+if [ "$1" = "erasevolume" ]; then
+  touch "$DEV_ALIVE"
+  [ "\${FAKE_ERASE_OK:-1}" = "1" ]
+  exit $?
+fi
+if [ "$1" = "unmount" ]; then
+  if [ "$2" = "force" ]; then target="$3"; else target="$2"; fi
+  grep -vF " on $target " "$MOUNTS_FILE" > "$MOUNTS_FILE.tmp" 2>/dev/null || true
+  mv -f "$MOUNTS_FILE.tmp" "$MOUNTS_FILE"
+  exit 0
+fi
+if [ "$1" = "mount" ] && [ "$2" = "-mountPoint" ]; then
+  echo "$4 on $3 (hfs, local)" >> "$MOUNTS_FILE"
+  exit 0
+fi
+if [ "$1" = "info" ]; then
+  [ -f "$DEV_ALIVE" ]
+  exit $?
+fi
+exit 1
+`);
+    writeFileSync(join(bin, "mount"), '#!/bin/sh\ncat "$MOUNTS_FILE"\n');
+    for (const f of ["uname", "mdutil", "mktemp", "hdiutil", "diskutil", "mount"]) chmodSync(join(bin, f), 0o755);
+
+    const runStep = (script: string, extraEnv: Record<string, string> = {}) => {
+      const r = spawnSync("bash", ["-c", script], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          ORIG_PATH: process.env.PATH ?? "",
+          PRIVATE_TMP: privateTmp,
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          RUNNER_TEMP: runnerTemp,
+          CALL_LOG: logFile,
+          MOUNTS_FILE: mountsFile,
+          DEV_ALIVE: join(tmp, "dev-alive"),
+          ...extraEnv,
+        },
+      });
+      assert.equal(r.status, 0, `stderr=${r.stderr}\nstdout=${r.stdout}`);
+    };
+
+    // Happy path: background mount writes rc=0 and dev, then stop step unmounts, detaches, and clears temp state.
+    runStep(mountRun);
+    const pid = readFileSync(join(runnerTemp, "hfs-ram.pid"), "utf8").trim();
+    const deadline = Date.now() + 5000;
+    while (!existsSync(join(runnerTemp, "hfs-ram.rc")) && Date.now() < deadline) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+    assert.match(pid, /^[1-9][0-9]*$/);
+    assert.equal(readFileSync(join(runnerTemp, "hfs-ram.rc"), "utf8").trim(), "0");
+    assert.equal(readFileSync(join(runnerTemp, "hfs-ram.dev"), "utf8").trim(), "/dev/disk99");
+    const ramDir = readFileSync(join(runnerTemp, "hfs-ram.dir"), "utf8").trim();
+    assert.match(readFileSync(mountsFile, "utf8"), new RegExp(` on ${ramDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `));
+    runStep(stopRun);
+    assert.equal(existsSync(ramDir), false);
+    assert.equal(existsSync(join(runnerTemp, "hfs-ram.dev")), false);
+    assert.equal(existsSync(join(runnerTemp, "hfs-ram.rc")), false);
+
+    // Failure path: erasevolume fails, background cleanup detaches, rc=1, stop step removes empty dir and state.
+    writeFileSync(logFile, "");
+    runStep(mountRun, { FAKE_ERASE_OK: "0" });
+    const deadline2 = Date.now() + 5000;
+    while (!existsSync(join(runnerTemp, "hfs-ram.rc")) && Date.now() < deadline2) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+    assert.equal(readFileSync(join(runnerTemp, "hfs-ram.rc"), "utf8").trim(), "1");
+    assert.match(readFileSync(logFile, "utf8"), /hdiutil detach -force \/dev\/disk99/);
+    const failDir = readFileSync(join(runnerTemp, "hfs-ram.dir"), "utf8").trim();
+    runStep(stopRun);
+    assert.equal(existsSync(failDir), false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

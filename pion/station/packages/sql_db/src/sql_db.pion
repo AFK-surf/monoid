@@ -194,6 +194,9 @@ fn sql_has_internal_semicolon(sql : String) -> Bool {
   false
 }
 
+// The statement that begins a write transaction, waiting for the lock on the store.
+fn takes_write_lock(sql : String) -> Bool { sql == "BEGIN IMMEDIATE" }
+
 /// Whether `sql` begins a transaction (`BEGIN ...` or top-level `SAVEPOINT ...`), case-insensitive.
 fn is_begin_or_savepoint_word(sql : String) -> Bool {
   let (w0, _) = tg_next_word(sql, 0)
@@ -343,6 +346,17 @@ pub struct Db {
   mut timing_clock : Option[() -> Int64]
   mut timing_global : Bool
   mut timing_label : String
+  /// What is left (ms) of all this connection may wait for others' locks (`lock_waits_most`), -1 with no such bound.
+  mut lock_left : Int64
+  /// When that bound begins (`clock_monotonic_us`, 0 not yet), and how long it is (ms); None once it began.
+  mut lock_from : Option[(() -> Int64, Int64)]
+  mut lock_began_us : Int64
+  /// How long (ms) this connection waits for another's lock, as `open_db` and `set_busy_timeout_ms` left it: known here,
+  /// for a statement asking SQLite would be one more on every connection it is asked on.
+  mut busy_ms : Int
+  /// What SQLite's layer puts back as a stop word or a budget that waits is let go of (`stq_stop_on`,
+  /// `stq_budget_arm`), -1 with neither.
+  mut busy_held : Int
   /// What `sqlite_master` holds, kept across reads while SQLite's schema cookie stays as it was (schema.pion).
   schema : SchemaKnown
   /// Whether a table has a column (`has_column`, keyed `table.column`), kept as `schema` is, under `cols_cookie`.
@@ -1026,6 +1040,11 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
     timing_clock: None,
     timing_global: false,
     timing_label: "",
+    lock_left: -1L,
+    lock_from: None,
+    lock_began_us: 0L,
+    busy_ms: wait_ms,
+    busy_held: -1,
     schema: SchemaKnown::new(),
     cols: Map::new(),
     cols_cookie: -1L,
@@ -1276,6 +1295,11 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     timing_clock: None,
     timing_global: false,
     timing_label: "",
+    lock_left: -1L,
+    lock_from: None,
+    lock_began_us: 0L,
+    busy_ms: 0,
+    busy_held: -1,
     schema: SchemaKnown::new(),
     cols: Map::new(),
     cols_cookie: -1L,
@@ -1730,6 +1754,7 @@ pub unsafe fn stop_word_said(word : Ptr) -> Bool {
 /// `*_within` call ends `Out`, `by` "stop"). Called by the connection's thread outside any `*_within` call.
 pub unsafe fn Db::stop_on(self : Db, word : Ptr) -> Bool {
   if self.raw.stop_on(word) != 0 { return false }
+  if self.stop_word is None { self.busy_held = self.busy_ms }
   self.stop_word = Some(word)
   true
 }
@@ -1739,6 +1764,7 @@ pub unsafe fn Db::stop_on(self : Db, word : Ptr) -> Bool {
 pub fn Db::stop_off(self : Db) -> Bool {
   if !self.raw.stop_off() { return false }
   self.stop_word = None
+  self.busy_back()
   true
 }
 
@@ -2330,7 +2356,11 @@ pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
   if ms < 0 {
     return Err(sql_error(1, "busy timeout must not be below 0 ms"))
   }
-  self.conn_pragmas("PRAGMA busy_timeout = " + ms.to_string())
+  // (nor longer than is left of `lock_waits_most`: a step that waited for less puts back what it found)
+  let most = self.lock_most(ms)
+  self.conn_pragmas(busy_pragma(most))?
+  self.busy_ms = most
+  Ok(())
 }
 
 /// The file's journal a write-ahead log (`PRAGMA journal_mode = WAL`, kept in the file), moving no write generation.
@@ -2405,9 +2435,9 @@ pub fn Db::set_store_open_pragmas(
     return Err(sql_error(1, "invalid store connection settings"))
   }
   let pre = file_stamp_read(self.path)
+  let most = self.lock_most(wait_ms)
   let out = self.conn_pragmas(
-    "PRAGMA busy_timeout = " +
-    wait_ms.to_string() +
+    busy_pragma(most) +
     "; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;" +
     " PRAGMA cache_size = -" +
     cache_kib.to_string() +
@@ -2418,6 +2448,7 @@ pub fn Db::set_store_open_pragmas(
     ";",
   )
   if out is Ok(_) {
+    self.busy_ms = most
     let post = file_stamp_read(self.path)
     file_stamp_keep_wal_noop_or_forget(self.path, pre, post)
   }

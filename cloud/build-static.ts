@@ -4,7 +4,7 @@
 //   node cloud/build-static.ts --preview     the preview host alone (dist/cloud-preview; dist/cloud-web not read)
 //   node cloud/build-static.ts --pack-web    the web app's boot files alone (no annotate bundle built)
 // deploy.py builds only the sites a deploy takes (static_build_commands): an admin or preview deploy builds no web app.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
@@ -41,4 +41,10 @@ if (preview) {
 if (pack) {
   const { packWeb } = await import("./pack-web.ts");
   await packWeb(join(root, "dist", "cloud-web"));
+  const dir = join(root, "dist", "cloud-web");
+  // A dry run can omit the whole app. The static job must always supply it.
+  if (process.env.STILLFAIL_WEB_SPLIT_BETA !== undefined || existsSync(join(dir, "mbui"))) {
+    const { betaSplit, checkWebWasm } = await import("../web/build-assets.ts");
+    checkWebWasm(dir, betaSplit(), process.env.STILLFAIL_WEB_SPLIT_BETA === undefined ? undefined : process.env.GITHUB_SHA);
+  }
 }

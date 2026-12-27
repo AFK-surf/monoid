@@ -190,6 +190,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     Err(e) => { signal_ready(false); return Err(e) }
   }
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); signal_ready(false); return Err("sessions database closed") } }
+  // (from when the station is told to stop, not from when this actor begins to: a store another process holds may stay
+  // locked throughout, and each write met on the way there would wait its whole time, until the watch ends this process
+  // before what it could not write is handed to the next, stop_budget.pion)
+  if let Some(cell) = shutdown_began_us { db.lock_waits_most(STOP_LOCKS_MS, fn() -> Int64 {
+    // (asked at every statement: no lock taken until the stop began)
+    if !(host_runtime::cancelled(stop) || (match shutdown_started { Some(t) => host_runtime::cancelled(t); None => false })) { return 0L }
+    let at = cell.lock()
+    cell.unlock()
+    at
+  }) }
   // Interrupt startup SQLite write-lock waits within 2 ms if SIGTERM arrives before the actor enters its main loop;
   // disarmed before `scope(w, fn(s) ...)` (`settle_owed_ends` / normal run / handover), but for the steps `till_stopped`
   // does.
@@ -397,7 +407,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     remoting.passwords = passwords; remoting.decisions = Some(decisions)
     remoting.install_waits(waits); remoting.on_usage_count = fn(k : String) -> Unit { counter.changed(k) }
     let awake = AwakeHolder::new()
-    let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop))
+    let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop), assets=assets)
     let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
     let machine = MachineDoor::new()
     let machine_said : Map[String,String] = Map::new()

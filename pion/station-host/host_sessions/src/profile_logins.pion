@@ -63,6 +63,7 @@ fn login_ultra(p : ProfileLogin) -> Option[station_drivers::UltraHarness] {
 
 struct ProfileLogins {
   data : String
+  assets : String
   share : Option[host_upkeep::ShareHandle]
   connects : Option[host_connects::ConnectsHandle]
   pool : Option[WaitPool]
@@ -108,9 +109,11 @@ fn open_profile_logins(
   pool : Option[WaitPool] = None,
   box : Option[host_runtime::Mailbox[Request]] = None,
   stop : Option[host_runtime::CancelToken] = None,
+  assets : String = "",
 ) -> ProfileLogins {
   ProfileLogins::{
     data: data,
+    assets: assets,
     share: share,
     connects: connects,
     pool: pool,
@@ -576,7 +579,8 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   env.push("GH_BROWSER=" + shims + "/browser")
   let ev_id = self.next_event
   self.next_event += 1L
-  let (prog, args, cwd, kiro_st, agy_st) = match prepare_cli_login_spec(self.data, id, runtime, home, email, kiro_method, agy_enterprise, ev_id, env, w_lang, plan=plan) {
+  let runner_bin = if is_win { win_pty_runner_binary(self.data, self.assets) } else { None }
+  let (prog, args, cwd, kiro_st, agy_st) = match prepare_cli_login_spec(self.data, id, runtime, home, email, kiro_method, agy_enterprise, ev_id, env, w_lang, os_name=os, plan=plan, runner_bin=runner_bin) {
     Ok(spec) => spec
     Err((st, msg)) => {
       self.clear_login_egress(id)
