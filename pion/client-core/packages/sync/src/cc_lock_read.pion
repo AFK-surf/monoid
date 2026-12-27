@@ -353,7 +353,7 @@ fn ClientCore::workspace_lock_read_wanted(self : ClientCore, ws : String, statio
 /// answers, one such read at a time, those asking meanwhile told as it ends.
 fn ClientCore::read_lock_of_k(self : ClientCore, ws : String, stations : Array[String], k : (LockReadOut) -> Unit, notify_obs : Bool = false) -> Unit {
   let was = self.lock_was(ws)
-  if was.head.is_some() && !was.off {
+  if was.head.is_some() && !was.off && !was.cloud_only {
     self.read_lock_once_k(ws, stations, k, notify_obs=notify_obs)
     return
   }
@@ -390,7 +390,7 @@ fn ClientCore::read_lock_of_k(self : ClientCore, ws : String, stations : Array[S
 /// even when a lock is already held and on (where `read_lock_of_k` bypasses `p.reading`).
 fn ClientCore::refresh_lock_if_idle(self : ClientCore, ws : String, notify_obs : Bool = false) -> Unit {
   let was = self.lock_was(ws)
-  if was.head.is_none() || was.off {
+  if was.head.is_none() || was.off || was.cloud_only {
     // (`read_lock_of_k` already gates on `p.reading` and queues onto `p.waiting` here.)
     self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { () }, notify_obs=notify_obs)
     return
@@ -1018,6 +1018,19 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
   let ends = p.ends
   let refusal_rev = p.refusal_seq
   let off_before = self.lock_off_statement(ws)
+  let replaced_before = [self.replaced_genesis(ws)]
+  let waiting_before = [self.lock_station_waiting(ws)]
+  let obs_delta_changed = fn() -> Bool {
+    let rep = self.replaced_genesis(ws)
+    let wait = self.lock_station_waiting(ws)
+    if rep != replaced_before[0] || wait != waiting_before[0] {
+      replaced_before[0] = rep
+      waiting_before[0] = wait
+      true
+    } else {
+      false
+    }
+  }
   // (what a station no longer the workspace's said of it let go of; nothing where who they are is not known)
   match self.try_lock_stations(ws) {
     Some(now_of) => {
@@ -1081,7 +1094,8 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
       }
     }
     if served.length() == 0 && failed[0] {
-      if any_obs_changed[0] && emit_obs {
+      let delta = obs_delta_changed()
+      if ((any_obs_changed[0] && emit_obs) || delta) && self.lock_read_stands(f) {
         self.tell_lock_view_changed(ws)
       }
       k(LockReadOut::{ got: false, err: Some("no station answered for now"), cloud: true })
@@ -1113,7 +1127,8 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
         self.own_lock_soon(ws)
         self.moved_by_self_soon(ws)
       }
-      if any_obs_changed[0] && (obs_notify_on[0] || p_once.upgrade_waits) && self.lock_read_stands(f) {
+      let delta = obs_delta_changed()
+      if ((any_obs_changed[0] && (obs_notify_on[0] || p_once.upgrade_waits)) || delta) && self.lock_read_stands(f) {
         self.tell_lock_view_changed(ws)
       }
       k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { given_failed[0] }, cloud: out.cloud })
@@ -1159,7 +1174,8 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
       }
     }, heard=fn(answered : Bool) -> Unit { let _ = self.lock_wait_came(wait, at, answered) }, obs_changed=fn() -> Unit {
       if done[0] {
-        if (obs_notify_on[0] || p_once.upgrade_waits) && self.lock_read_stands(f) {
+        let delta = obs_delta_changed()
+        if ((obs_notify_on[0] || p_once.upgrade_waits) || delta) && self.lock_read_stands(f) {
           self.tell_lock_view_changed(ws)
         }
       } else {

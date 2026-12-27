@@ -1,0 +1,306 @@
+// Regression tests for FB-286: safe mode moved-lock return, `cloud_only` root yield,
+// `LockUpdated` notifications on `replacedGenesis` / `waiting` transitions, stale `workspace_doc`
+// `lock_cloud_ahead` recovery, narrowed `lock_station_waiting`, and `waitingSettings` guidance.
+
+import "base_codec"
+import "effect"
+import "form"
+import "i18n"
+import "lock"
+import "protocol"
+import "store"
+
+fn fb286_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn fb286_lock_json(core : ClientCore) -> base_codec::Json {
+  let topic = protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] }
+  match core.evaluate_lock_topic(900L, topic) {
+    Some(protocol::CoreEvent::Value(_, j, _)) => j
+    _ => panic("evaluate_lock_topic did not return Value")
+  }
+}
+
+fn fb286_count_lock_updated(core : ClientCore) -> Int {
+  let mut n = 0
+  for ev in core.outbox.take(most=Some(1000)) {
+    match ev {
+      CoreEvent::LockUpdated(ws, _, _, _) if ws == LW_WS => n += 1
+      _ => ()
+    }
+  }
+  n
+}
+
+fn fb286_ws_doc(stations : Array[String], lock_head : Option[base_codec::Json]) -> String {
+  let sts : Array[base_codec::Json] = []
+  for id in stations {
+    sts.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(id)),
+      ("online", base_codec::json_bool(true)),
+    ]))
+  }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(LW_WS)),
+    ("name", base_codec::json_str("Core")),
+    ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([
+      base_codec::json_obj([
+        ("sub", base_codec::json_str("u-alice")),
+        ("email", base_codec::json_str("alice@example.com")),
+        ("name", base_codec::json_str("Alice")),
+        ("role", base_codec::json_str("owner")),
+      ]),
+    ])),
+    ("stations", base_codec::json_arr(sts)),
+  ]
+  match lock_head {
+    Some(h) => fs.push(("lock", h))
+    None => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(fs))
+}
+
+fn fb286_cloud_only_world(name : String) -> RdWorld {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st(), mv_st2()])
+  let st1 = MhStation::new(rt)
+  let st2 = MhStation::new(rt)
+  let db = mv_db(rt, name)
+  mh_records(db, fx)
+  let core = mh_core(rt, db, k, st1, LW_WS, [])
+  core.attach_station_transport(LW_WS + "/" + mv_st2(), st2.transport())
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(fb286_ws_doc([mv_st(), mv_st2()], None)), base_codec::json_int64(2000L)])
+  let from = lw_hash(fx.chain[0])
+  match core.apply_lock_chain_for_workspace(LW_WS, fx.chain, from, cloud_only=true, from_station=false) {
+    Ok(_) => ()
+    Err(e) => panic("apply cloud_only moved lock: " + e)
+  }
+  fb286_must(core.lock_cloud_only_marked(LW_WS), "starts cloud_only")
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = rt.run_ready()
+  RdWorld::{ rt, core, fx, st1, st2, cloud, db }
+}
+
+test "fb286 1a: cloud_only moved lock yields to station linear root when other station reset and clears stale state" {
+  let w = fb286_cloud_only_world("fb286-1a")
+  let from = w.genesis()
+  let g2 = r7_other_root()
+  let to = lw_hash(g2)
+  // Seed stale refusal and caches from the old root.
+  let _ = w.core.lock_refused_told(LW_WS, mv_st(), base_codec::json_obj([
+    ("code", base_codec::json_str("lock_station")),
+    ("why", base_codec::json_str("waiting")),
+  ]))
+  let p = w.core.lock_read_part(LW_WS)
+  p.carried.set("old-entry", true)
+  p.forks.set(mv_st(), true)
+  p.kept_bodies_memo = Some(("stale", Map::new()))
+  p.kept_logs_memo = Some(("stale", Map::new()))
+  w.st1.routes.set("GET /lock?after=1", (200, rd_chain_answer([g2])))
+  w.st2.routes.set("GET /lock?after=1", (200, rd_none(Some(rd_receipt(mv_st2_seed(), from, 100L)), true)))
+  // Even when called with only st2, cloud_only reads all stations so st1's new root is seen.
+  let out : Array[Option[LockReadOut]] = [None]
+  w.core.read_lock_of_k(LW_WS, [mv_st2()], fn(o : LockReadOut) -> Unit { out[0] = Some(o) })
+  let _ = w.rt.run_ready()
+  let got = match out[0] { Some(o) => o.got; None => false }
+  fb286_must(got, "read succeeded")
+  fb286_must(w.core.held_genesis_of(LW_WS) == Some(to), "switched to station linear root")
+  fb286_must(!w.core.lock_cloud_only_marked(LW_WS), "cloud_only cleared")
+  let p_after = w.core.lock_read_part(LW_WS)
+  fb286_must(p_after.refusals.length() == 0, "stale refusals cleared")
+  fb286_must(p_after.carried.length() == 0, "stale carried cleared")
+  fb286_must(p_after.forks.length() == 0, "stale forks cleared")
+  fb286_must(p_after.kept_bodies_memo.is_none(), "stale kept_bodies_memo cleared")
+  fb286_must(p_after.kept_logs_memo.is_none(), "stale kept_logs_memo cleared")
+}
+
+test "fb286 1b: cloud_only moved lock keeps old root and clears cloud_only when a station confirms it" {
+  let w = fb286_cloud_only_world("fb286-1b")
+  let from = w.genesis()
+  let g2 = r7_other_root()
+  w.st1.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer(w.fx.chain, "[\"told\",\"heads\",\"bodies\",\"logs\"]"))))
+  w.st1.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"logs\":[],\"lacking\":[]}"))
+  w.st2.routes.set("GET /lock?after=1", (200, rd_chain_answer([g2])))
+  let _ = w.read([mv_st(), mv_st2()])
+  fb286_must(w.core.held_genesis_of(LW_WS) == Some(from), "kept old root when st1 confirmed it")
+  fb286_must(!w.core.lock_cloud_only_marked(LW_WS), "cloud_only cleared on confirmation")
+}
+
+test "fb286 1c: cloud_only moved lock does not end on forged reset receipts" {
+  let w = fb286_cloud_only_world("fb286-1c")
+  let from = w.genesis()
+  let bad = rd_with_field(rd_receipt(mv_st_seed(), from, 100L), "sig", rd_zeros(128))
+  w.st1.routes.set("GET /lock?after=1", (200, rd_none(Some(bad), true)))
+  w.st2.routes.set("GET /lock?after=1", (200, rd_none(Some(rd_receipt(mv_st2_seed(), from, 101L)), true)))
+  let _ = w.read([mv_st(), mv_st2()])
+  fb286_must(w.core.held_genesis_of(LW_WS) == Some(from), "forged receipt preserves lock")
+  fb286_must(w.core.lock_cloud_only_marked(LW_WS), "stays cloud_only when unconfirmed")
+}
+
+test "fb286 2: lock_live_shown emits LockUpdated and exposes replacedGenesis when waiting moved lock sees foreign root" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st(), mv_st2()])
+  let st1 = MhStation::new(rt)
+  let st2 = MhStation::new(rt)
+  let db = mv_db(rt, "fb286-2")
+  // No lockLogs / lockBodies persisted: moved lock starts with ef.on == "waiting".
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(fb286_ws_doc([mv_st(), mv_st2()], None)), base_codec::json_int64(2000L)])
+  let core = mh_core(rt, db, k, st1, LW_WS, fx.chain)
+  core.attach_station_transport(LW_WS + "/" + mv_st2(), st2.transport())
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  match core.held_effective_lock(LW_WS) {
+    Some(e) => fb286_must(e.on == "waiting", "moved lock starts waiting: " + e.on)
+    None => panic("expected effective lock")
+  }
+  // Assert `read_lock_k` (default `notify_obs = false`, used by `lock_live_shown`) emits `LockUpdated`
+  // strictly due to `replaced_genesis` changing (not `note_lock_probe`, `read_seen_k`, or `newcomers_read`).
+  let _ = fb286_count_lock_updated(core)
+  let g2 = r7_other_root()
+  let to = lw_hash(g2)
+  // Full modern serves so `note_lock_probe` does not toggle `old` and mask missing `LockUpdated`.
+  let full_serves = "[\"told\",\"bodies\",\"logs\",\"builds\",\"carried\",\"bind\"]"
+  st1.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer([g2], full_serves))))
+  st2.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer([g2], full_serves))))
+  core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  let _ = rt.run_ready()
+  // Cloud returns g2 without movedReturn, so try_moved_return cannot auto-switch.
+  while cloud.held.length() > cloud.next {
+    cloud.reply(200, r7_cloud_chain(g2))
+  }
+  let _ = rt.run_ready()
+  fb286_must(core.replaced_genesis(LW_WS) == Some(to), "replaced_genesis exposes new root")
+  fb286_must(fb286_count_lock_updated(core) >= 1, "LockUpdated emitted even with notify_obs=false")
+  let view = fb286_lock_json(core)
+  fb286_must(proto_str(view, "replacedGenesis") == Some(to), "lock topic exposes replacedGenesis")
+  // When st1 confirms the old root again, replaced_genesis returns to None and emits LockUpdated.
+  st1.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer(fx.chain, full_serves))))
+  st1.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"logs\":[],\"lacking\":[]}"))
+  core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  let _ = rt.run_ready()
+  while cloud.held.length() > cloud.next {
+    cloud.reply(200, r7_cloud_chain(g2))
+  }
+  let _ = rt.run_ready()
+  fb286_must(core.replaced_genesis(LW_WS).is_none(), "replaced_genesis cleared when station confirms old root")
+  fb286_must(fb286_count_lock_updated(core) >= 1, "LockUpdated emitted when replaced_genesis cleared")
+}
+
+test "fb286 3: stale workspace_doc still triggers movedReturn cloud read when station reports foreign root and clears waiting refusal" {
+  // Run for both missing workspace_doc (None) and stale workspace_doc pointing at old moved root.
+  for stale_kind in 0..<2 {
+    let x = mr_case("fb286-3-" + stale_kind.to_string(), fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+    let old_head = base_codec::json_obj([
+      ("seq", base_codec::json_int(x.fx.chain.length() - 1)),
+      ("hash", base_codec::json_str(lw_hash(x.fx.chain[x.fx.chain.length() - 1]))),
+      ("genesis", base_codec::json_str(x.from)),
+    ])
+    if stale_kind == 1 {
+      let _ = x.w.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(fb286_ws_doc([mv_st(), mv_st2()], Some(old_head))), base_codec::json_int64(2000L)])
+    }
+    // Seed stale waiting refusal and caches.
+    let _ = x.w.core.lock_refused_told(LW_WS, mv_st(), base_codec::json_obj([
+      ("code", base_codec::json_str("lock_station")),
+      ("why", base_codec::json_str("waiting")),
+    ]))
+    let p = x.w.core.lock_read_part(LW_WS)
+    p.carried.set("old", true)
+    p.forks.set(mv_st(), true)
+    p.kept_bodies_memo = Some(("stale", Map::new()))
+    p.kept_logs_memo = Some(("stale", Map::new()))
+    x.w.core.keep_reset_genesis(LW_WS, x.from, lw_hash(x.fx.chain[x.fx.chain.length() - 1]))
+    fb286_must(x.w.core.lock_station_waiting(LW_WS), "waiting refusal active before return")
+    x.w.st1.routes.set("GET /lock?after=1", (200, rd_chain_answer([x.g2])))
+    x.w.st2.routes.set("GET /lock?after=1", (503, "{}"))
+    x.w.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+    let _ = x.w.rt.run_ready()
+    fb286_must(x.w.asked("GET") >= 1, "lock_cloud_ahead triggered cloud GET on stale doc " + stale_kind.to_string())
+    let answer = mr_cloud(x.g2, x.from, Some(x.sb), None)
+    x.w.cloud.reply(200, answer)
+    if x.w.cloud.held.length() > x.w.cloud.next {
+      x.w.cloud.reply(200, answer)
+    }
+    while x.w.cloud.held.length() > x.w.cloud.next {
+      x.w.cloud.reply(404, base_codec::json_obj([("error", base_codec::json_str("not_found"))]))
+    }
+    let _ = x.w.rt.run_ready()
+    fb286_must(mr_held(x) == x.to, "auto-returned to linear root " + stale_kind.to_string())
+    fb286_must(!x.w.core.lock_station_waiting(LW_WS), "waiting refusal cleared after return")
+    let p_after = x.w.core.lock_read_part(LW_WS)
+    fb286_must(p_after.refusals.length() == 0, "refusals cleared")
+    fb286_must(p_after.carried.length() == 0, "carried cleared")
+    fb286_must(p_after.forks.length() == 0, "forks cleared")
+    fb286_must(p_after.kept_bodies_memo.is_none(), "kept_bodies_memo cleared")
+    fb286_must(p_after.kept_logs_memo.is_none(), "kept_logs_memo cleared")
+  }
+}
+
+test "fb286 4: lock_station_waiting ignores unprotected station and protected waiting when another protected station confirms held root" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st1 = MhStation::new(rt)
+  let db = mv_db(rt, "fb286-4")
+  let gen1 = mv_genesis(k, [mv_st()])
+  let core = mh_core(rt, db, k, st1, LW_WS, [gen1])
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(fb286_ws_doc([mv_st(), mv_st2()], None)), base_codec::json_int64(2000L)])
+  // Unprotected st2 sending waiting must not poison the page.
+  let _ = core.lock_refused_told(LW_WS, mv_st2(), base_codec::json_obj([
+    ("code", base_codec::json_str("lock_station")),
+    ("why", base_codec::json_str("waiting")),
+  ]))
+  fb286_must(!core.lock_station_waiting(LW_WS), "unprotected station waiting ignored")
+  let view = fb286_lock_json(core)
+  let me = base_codec::json_get(view, "me").unwrap_or(base_codec::json_null())
+  fb286_must(base_codec::json_get(me, "confirmed") is Some(base_codec::Json::Bool(true)), "device remains confirmed")
+  fb286_must(base_codec::json_get(view, "signs") is Some(base_codec::Json::Bool(true)), "device keeps signing")
+  let stations = mv_arr(base_codec::json_get(view, "stations"))
+  fb286_must(stations.length() == 2, "both protected and unprotected stations listed")
+  // Single protected station waiting still returns true.
+  let _ = core.lock_refused_told(LW_WS, mv_st(), base_codec::json_obj([
+    ("code", base_codec::json_str("lock_station")),
+    ("why", base_codec::json_str("waiting")),
+  ]))
+  fb286_must(core.lock_station_waiting(LW_WS), "single protected station waiting returns true")
+  // Two protected stations: st2 waiting, but st1 reachable & confirming held root => false.
+  let db2 = mv_db(rt, "fb286-4b")
+  let gen2 = mv_genesis(k, [mv_st(), mv_st2()])
+  let core2 = mh_core(rt, db2, k, st1, LW_WS, [gen2])
+  let p2 = core2.lock_read_part(LW_WS)
+  p2.heads.set(mv_st(), Some(LockHeadSaid::{ seq: 0, hash: lw_hash(gen2), genesis: lw_hash(gen2) }))
+  let _ = core2.lock_refused_told(LW_WS, mv_st2(), base_codec::json_obj([
+    ("code", base_codec::json_str("lock_station")),
+    ("why", base_codec::json_str("waiting")),
+  ]))
+  fb286_must(!core2.lock_station_waiting(LW_WS), "protected st2 waiting ignored while st1 confirms held root")
+}
+
+test "fb286 5: waiting_for_settings sets me.stateText to core-misc.lock.waitingSettings" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st1 = MhStation::new(rt)
+  for lang in ["zh", "en"] {
+    let db = mv_db(rt, "fb286-5-" + lang)
+    let gen = mv_genesis(k, [mv_st()])
+    let core = mh_core(rt, db, k, st1, LW_WS, [gen])
+    core.lang = lang
+    let _ = core.lock_refused_told(LW_WS, mv_st(), base_codec::json_obj([
+      ("code", base_codec::json_str("lock_station")),
+      ("why", base_codec::json_str("waiting")),
+    ]))
+    let view = fb286_lock_json(core)
+    let me = base_codec::json_get(view, "me").unwrap_or(base_codec::json_null())
+    let want = i18n::tr(lang, "core-misc.lock.waitingSettings")
+    fb286_must(base_codec::json_get(me, "confirmed") is Some(base_codec::Json::Bool(false)), "waiting unconfirmed " + lang)
+    fb286_must(base_codec::json_get(me, "waiting") is Some(base_codec::Json::Bool(false)), "me.waiting stays false " + lang)
+    fb286_must(proto_str(me, "stateText") == Some(want), "stateText is waitingSettings " + lang)
+  }
+}

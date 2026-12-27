@@ -70,7 +70,8 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
   }, notify_obs=notify_obs)
 }
 
-/// Whether the workspace view says a head of the lock held, on, that the chain held does not reach (`hasHead`).
+/// Whether the workspace view says a head of the lock held, on, that the chain held does not reach (`hasHead`),
+/// or a moved chain held has a reachable station already reporting another genesis (possible `movedReturn`).
 fn ClientCore::lock_cloud_ahead(self : ClientCore, ws : String) -> Bool {
   let was = self.lock_was(ws)
   let held = match was.head {
@@ -80,18 +81,36 @@ fn ClientCore::lock_cloud_ahead(self : ClientCore, ws : String) -> Bool {
   if was.off {
     return false
   }
-  let says = match self.lock_view_says(ws) {
-    Some(s) => s
-    None => return false
+  let is_moved = was.moved || views::moved_root(was.entries).is_some()
+  match self.lock_view_says(ws) {
+    Some(says) => {
+      if says.genesis != held.genesis {
+        // (a moved chain held and the cloud's another: maybe the linear one an owner said follows it, `movedReturn`)
+        return is_moved
+      }
+      if !(says.seq >= 0 && says.seq < was.entries.length() && lock_entry_seq(was.entries[says.seq]) == says.seq && lock_entry_hash(was.entries[says.seq], native_lock_crypto()) == says.hash) {
+        return true
+      }
+    }
+    None => ()
   }
-  if says.genesis != held.genesis {
-    // (a moved chain held and the cloud's another: maybe the linear one an owner said follows it, `movedReturn`)
-    return was.moved || views::moved_root(was.entries).is_some()
+  if is_moved {
+    match self.lock_writes.reads.get(ws) {
+      Some(p) => {
+        for id in p.heads.keys() {
+          if p.unreachable.contains(id) {
+            continue
+          }
+          match p.heads.get(id) {
+            Some(Some(h)) if h.genesis != held.genesis => return true
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
   }
-  if says.seq >= 0 && says.seq < was.entries.length() && lock_entry_seq(was.entries[says.seq]) == says.seq && lock_entry_hash(was.entries[says.seq], native_lock_crypto()) == says.hash {
-    return false
-  }
-  true
+  false
 }
 
 /// `readSaid`: the lock read as the workspace view says the cloud's went (`says`, its head's hash; "" saying none), once
@@ -568,6 +587,12 @@ fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : Waitin
       for i in 0..<waiting.entries.length() {
         p.shown.set(lock_entry_hash(waiting.entries[i], c), true)
       }
+      p.carried.clear()
+      p.forks.clear()
+      p.kept_bodies_memo = None
+      p.kept_logs_memo = None
+      self.clear_reset_genesis(ws)
+      self.clear_lock_station_refusals(ws, None, p.refusal_seq)
       MovedTry::Applied(LockReadOut::{ got: true, err: None, cloud: false })
     }
     Err(msg) => MovedTry::Failed(msg)
