@@ -3387,8 +3387,8 @@ test "Medium Comma tape: symmetric top-bar alignment, concentric corners, and 0.
   }
   sf::set_comma_look(false)
 
-  // Chat with side panel Medium Touch: zero corner faults on Side, Page, and Panel panes, with Panel tabs clear of
-  // the 16pt top-left corner arc.
+  // Chat with side panel Medium Touch: zero corner faults on Side, Page, and Panel panes, with Panel brought to front
+  // and its first visible tab clear of the 16pt top-left corner arc.
   let ct = screen_in("chat-tabs-side", ("touch", 692.0, 763.0, 2, "medium"), "zh", comma=true, dark=true, moves_held=false, loc="src/sfapp/tape_wbtest_test.pion:1@stillfail")
   if !ct.corner_faults().is_empty() {
     let f = ct.corner_faults()
@@ -3402,17 +3402,49 @@ test "Medium Comma tape: symmetric top-bar alignment, concentric corners, and 0.
     sf::set_comma_look(false)
     panic("chat-tabs-side page corner_faults: " + f.join("; "))
   }
-  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Panel))
-  ct.run_for(ui::move_most_ms)
+  for _ in 0..<2 {
+    if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
+      ct.tap(692.0 - sfdesk::tape_shows / 2.0, 400.0)
+      ct.run_for(ui::move_most_ms)
+    }
+  }
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
+    sf::set_comma_look(false)
+    panic("chat-tabs-side: failed to bring Panel to front")
+  }
   if !ct.corner_faults().is_empty() {
     let f = ct.corner_faults()
     sf::set_comma_look(false)
     panic("chat-tabs-side panel corner_faults: " + f.join("; "))
   }
+  let panel_tabs = collections::arr_filter(ct.semantics(), fn(s) { s.role == view::Role::Tab && !s.hidden })
+  if panel_tabs.is_empty() {
+    sf::set_comma_look(false)
+    panic("chat-tabs-side panel: expected visible tabs in front Panel pane")
+  }
+  let first_tab = collections::arr_iter(panel_tabs).fold(init=panel_tabs[0], fn(acc, s) {
+    if s.rect.0 < acc.rect.0 { s } else { acc }
+  })
+  let panel_cards = collections::arr_filter(ct.boxes_held(), fn(b) {
+    b.radius >= 15.0 && b.h >= 740.0 && b.w >= 250.0 && b.x <= first_tab.rect.0 + 0.5 && b.x + b.w >= first_tab.rect.0 + first_tab.rect.2 - 0.5
+  })
+  if panel_cards.is_empty() {
+    sf::set_comma_look(false)
+    panic("chat-tabs-side panel: enclosing tape card not found for first tab")
+  }
+  let panel_card = collections::arr_iter(panel_cards).fold(init=panel_cards[0], fn(acc, b) {
+    if b.x > acc.x { b } else { acc }
+  })
+  let tab_left_in = first_tab.rect.0 - panel_card.x
+  if tab_left_in < 16.0 - 0.5 {
+    sf::set_comma_look(false)
+    panic("chat-tabs-side panel: first tab x=\{first_tab.rect.0} card_x=\{panel_card.x} left_in=\{tab_left_in} < 16.0")
+  }
   sf::set_comma_look(false)
 
   // macOS Medium tape with inset traffic lights at 100% (760pt window) and 50% zoom (380pt window -> 760pt content):
-  // neither the sidebar's first row (新建对话) nor the topmost rail button may overlap the unscaled host traffic lights.
+  // neither the sidebar's first row (新建对话) nor the topmost rail button may overlap the unscaled host traffic lights,
+  // and both zoom levels must remain free of corner faults.
   for zcfg in [(760.0, 1.0), (380.0, 0.5)] {
     let (win_w, zoom) = zcfg
     new_run()
@@ -3434,15 +3466,25 @@ test "Medium Comma tape: symmetric top-bar alignment, concentric corners, and 0.
       }
       mt.run_for(ui::move_most_ms)
     }
+    let actual_zoom = ui::window_zoom()
     let buttons_bottom_win = 22.0 + mt.window_buttons_down().0 + 7.0
     let mut err = ""
-    if !sfdesk::wide.tape.get() {
+    if (actual_zoom - zoom).abs() > 0.001 {
+      err = "zoom=\{zoom}: actual window_zoom=\{actual_zoom}"
+    }
+    if err == "" && !sfdesk::wide.tape.get() {
       err = "zoom=\{zoom}: not on tape"
+    }
+    if err == "" {
+      let cf = mt.corner_faults()
+      if !cf.is_empty() {
+        err = "zoom=\{zoom}: corner_faults: " + cf.join("; ")
+      }
     }
     if err == "" {
       match said_at(mt, sf::t("web-main.sidebar.newChat")) {
         Some(nc) => {
-          let nc_top_win = nc.1 * zoom
+          let nc_top_win = nc.1 * actual_zoom
           if nc_top_win < buttons_bottom_win - 0.1 {
             err = "zoom=\{zoom}: newChat top_win=\{nc_top_win} overlaps traffic lights bottom_win=\{buttons_bottom_win}"
           }
@@ -3459,7 +3501,7 @@ test "Medium Comma tape: symmetric top-bar alignment, concentric corners, and 0.
       })
       match top_rail {
         Some(rb) => {
-          let rb_top_win = rb.rect.1 * zoom
+          let rb_top_win = rb.rect.1 * actual_zoom
           if rb_top_win < buttons_bottom_win - 0.1 {
             err = "zoom=\{zoom}: top rail button top_win=\{rb_top_win} overlaps traffic lights bottom_win=\{buttons_bottom_win}"
           }
