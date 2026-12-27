@@ -276,6 +276,98 @@ test "ModelDowngradeTracker handles SDK snake_case fallback fields, scope:local,
   debug_assert(md_is_recovered(t6.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"c4\",\"model\":\"claude-opus-5-6\",\"stop_reason\":\"end_turn\"}}")), "claude-opus-5-6", "claude-opus-5-6"))
 }
 
+test "ModelDowngradeTracker ignores bare message_stop drops, truncated attempts, cross-message leaks, and targetless failed fallbacks" {
+  // 1. Stream drop / SSE overloaded_error: bare message_stop (no message_delta) discards 4.8 so retry on 5.5 emits 5.5.
+  let t_drop = ModelDowngradeTracker::new("claude-opus-5-6")
+  debug_assert(t_drop.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"d1\",\"model\":\"claude-opus-4-8\"}}}")).is_none())
+  debug_assert(t_drop.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"d1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":null}}")).is_none())
+  debug_assert(t_drop.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"}}")).is_none(), "bare message_stop does not commit dropped 4.8")
+  debug_assert(t_drop.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"d2\",\"model\":\"claude-opus-5-5\"}}}")).is_none())
+  debug_assert(t_drop.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"d2\",\"model\":\"claude-opus-5-5\",\"stop_reason\":null}}")).is_none())
+  debug_assert(
+    md_is_downgraded(
+      t_drop.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}}")),
+      "claude-opus-5-6",
+      "claude-opus-5-5",
+    ),
+    "retry after bare message_stop emits real 5.5 reply",
+  )
+  debug_assert(t_drop.observe_claude_frame(md_parse("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}")).is_none())
+
+  // 2. Stream drop retrying back to 5.6 emits no downgrade notice.
+  let t_drop_ok = ModelDowngradeTracker::new("claude-opus-5-6")
+  debug_assert(t_drop_ok.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"do1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":null}}")).is_none())
+  debug_assert(t_drop_ok.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"}}")).is_none())
+  debug_assert(t_drop_ok.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"do2\",\"model\":\"claude-opus-5-6\",\"stop_reason\":null}}")).is_none())
+  debug_assert(
+    md_is_recovered(
+      t_drop_ok.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}}")),
+      "claude-opus-5-6",
+      "claude-opus-5-6",
+    ),
+    "retry back to 5.6 after bare message_stop does not warn",
+  )
+
+  // 3. Truncated attempts (`max_tokens`, `model_context_window_exceeded`) are ignored even across 4 retries ending in is_error=true.
+  let t_trunc = ModelDowngradeTracker::new("claude-opus-5-6")
+  for reason in ["max_tokens", "model_context_window_exceeded", "max_tokens", "max_tokens"] {
+    debug_assert(t_trunc.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"tr\",\"model\":\"claude-opus-4-8\",\"stop_reason\":null}}")).is_none())
+    debug_assert(t_trunc.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"" + reason + "\"}}}")).is_none(), "truncated " + reason + " ignored")
+    debug_assert(t_trunc.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"}}")).is_none())
+  }
+  debug_assert(t_trunc.observe_claude_frame(md_parse("{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true}")).is_none(), "errored result after truncations emits nothing")
+  // And a subsequent real 5.5 completion after truncation emits 5.5 cleanly.
+  let t_trunc_cont = ModelDowngradeTracker::new("claude-opus-5-6")
+  debug_assert(t_trunc_cont.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"tc1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"max_tokens\"}}")).is_none())
+  debug_assert(
+    md_is_downgraded(
+      t_trunc_cont.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"tc2\",\"model\":\"claude-opus-5-5\",\"stop_reason\":\"stop_sequence\"}}")),
+      "claude-opus-5-6",
+      "claude-opus-5-5",
+    ),
+    "stop_sequence after max_tokens emits true 5.5",
+  )
+
+  // 4. Cross-message leak fix: incomplete A(4.8) followed by completed B(5.5) + result MUST NOT emit stale A(4.8) on result.
+  let t_switch = ModelDowngradeTracker::new("claude-opus-5-6")
+  debug_assert(t_switch.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"msgA\",\"model\":\"claude-opus-4-8\",\"stop_reason\":null}}")).is_none())
+  debug_assert(
+    md_is_downgraded(
+      t_switch.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"msgB\",\"model\":\"claude-opus-5-5\",\"stop_reason\":\"end_turn\"}}")),
+      "claude-opus-5-6",
+      "claude-opus-5-5",
+    ),
+    "completed msgB emits 5.5",
+  )
+  debug_assert(
+    t_switch.observe_claude_frame(md_parse("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}")).is_none(),
+    "result does not re-commit stale incomplete msgA(4.8)",
+  )
+
+  // 5. Cross-message atomic pair: incomplete A(4.8) followed by incomplete B(model="") MUST NOT inherit A's model.
+  let t_empty = ModelDowngradeTracker::new("claude-opus-5-6")
+  debug_assert(t_empty.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"msgA\",\"model\":\"claude-opus-4-8\",\"stop_reason\":null}}")).is_none())
+  debug_assert(t_empty.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"msgB\",\"model\":\"\",\"stop_reason\":null}}")).is_none())
+  debug_assert(
+    t_empty.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}}")).is_none(),
+    "msgB with empty model does not inherit msgA's 4.8",
+  )
+
+  // 6. Targetless legacy fallback is cleared on failed 4.8 attempt so subsequent 5.6 does not falsely warn.
+  let t_legacy = ModelDowngradeTracker::new("opus")
+  debug_assert(t_legacy.observe_claude_frame(md_parse("{\"type\":\"system\",\"subtype\":\"model_refusal_fallback\",\"scope\":\"session\"}")).is_none())
+  debug_assert(t_legacy.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"lf1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":null}}")).is_none())
+  debug_assert(t_legacy.observe_claude_frame(md_parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}}")).is_none())
+  debug_assert(
+    md_is_recovered(
+      t_legacy.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"lf2\",\"model\":\"claude-opus-5-6\",\"stop_reason\":\"end_turn\"}}")),
+      "opus",
+      "claude-opus-5-6",
+    ),
+    "failed 4.8 clears targetless fallback so succeeding 5.6 does not warn",
+  )
+}
+
 test "ModelDowngradeTracker::observe_pi_frame prefers message.responseModel and filters sidechains and error/aborted attempts" {
   let t = ModelDowngradeTracker::new("claude-opus-5-6")
   debug_assert(
@@ -742,8 +834,26 @@ test "model_downgraded_mid_turn posts non-failure notice, scopes dedup strictly,
   debug_assert(!owner.failover.model_downgraded_notified.contains("chat\u{0000}acct-1@example.com\u{0000}claude-opus-5-6"), "speed change cleared dedup")
   let _ = owner.failover.turn_ends.changed_runs.remove("chat")
 
+  // Handover shutdown drain persists already-queued ModelDowngraded for active turns (with dedup & recovery)
+  // while still rejecting user-stopped/cancelled turns.
+  let run_ho = Running::{ ..nac_fake_running("a", "chat", 1L), turn: "turn-handover" }
+  owner.active.set("chat", run_ho)
+  record_turn_account_key(Some(w), db, owner, "chat", run_ho.turn, "a", "claude")
+  let before_ho = md_notices(db, "chat").length()
+  drain_stopping_request(Some(w), db, owner, Request::ModelDowngraded("chat", run_ho.turn, "claude-opus-5-6", "claude-opus-4-8"))
+  drain_stopping_request(Some(w), db, owner, Request::ModelDowngraded("chat", run_ho.turn, "claude-opus-5-6", "claude-opus-4-8"))
+  debug_assert(md_notices(db, "chat").length() == before_ho + 1, "shutdown drain persists queued ModelDowngraded once for active handover turn")
+  drain_stopping_request(Some(w), db, owner, Request::ModelRecovered("chat", run_ho.turn, "claude-opus-5-6", "claude-opus-5-6"))
+  debug_assert(!owner.failover.model_downgraded_notified.contains("chat\u{0000}acct-1@example.com\u{0000}claude-opus-5-6"), "shutdown drain applies queued ModelRecovered")
+  host_runtime::cancel(run_ho.stop)
+  drain_stopping_request(Some(w), db, owner, Request::ModelDowngraded("chat", run_ho.turn, "claude-opus-5-6", "claude-opus-4-8"))
+  debug_assert(md_notices(db, "chat").length() == before_ho + 1, "shutdown drain rejects ModelDowngraded for cancelled turn")
+
   // User stop clears dedup and rejects late events; superseded/moved/archived turns rejected.
-  debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_a_again.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 4150L), "re-populated before stop")
+  let run_pre_stop = Running::{ ..nac_fake_running("a", "chat", 1L), turn: run_a_again.turn }
+  owner.active.set("chat", run_pre_stop)
+  record_turn_account_key(Some(w), db, owner, "chat", run_pre_stop.turn, "a", "claude")
+  debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_pre_stop.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 4150L), "re-populated before stop")
   let jobs = abp_jobs(dir)
   match stop_session_at(db, owner, "chat", jobs, OVN_NOW + 4200L, fn() -> Result[Unit, (Int, String)] { Ok(()) }) {
     Ok(_) => ()

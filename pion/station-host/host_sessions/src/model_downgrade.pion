@@ -286,8 +286,8 @@ fn is_main_claude_fallback(frame : base_codec::Json) -> Bool {
   base_codec::mn_lower(field(frame, "scope").trim()) != "local"
 }
 
-fn is_bad_stop_reason(stop : String) -> Bool {
-  stop == "refusal" || stop == "error" || stop == "aborted"
+fn is_authoritative_claude_stop_reason(stop : String) -> Bool {
+  stop == "end_turn" || stop == "stop_sequence" || stop == "tool_use"
 }
 
 /// Per-turn model-downgrade observer. Separates the turn's explicit configured model from any authoritative
@@ -343,8 +343,16 @@ fn ModelDowngradeTracker::on_fallback_original(self : ModelDowngradeTracker, ori
   }
 }
 
+fn ModelDowngradeTracker::clear_pending_message(self : ModelDowngradeTracker) -> String {
+  let prev = self.pending_msg_model
+  self.pending_msg_id = ""
+  self.pending_msg_model = ""
+  prev
+}
+
 fn ModelDowngradeTracker::on_failed_attempt(self : ModelDowngradeTracker, model : String) -> Unit {
-  if self.pending_fallback && self.pending_fallback_target != "" && model != "" && same_model_tier(self.pending_fallback_target, model) {
+  if !self.pending_fallback { return }
+  if self.pending_fallback_target == "" || (model != "" && same_model_tier(self.pending_fallback_target, model)) {
     self.pending_fallback = false
     self.pending_fallback_target = ""
   }
@@ -406,8 +414,8 @@ fn ModelDowngradeTracker::observe_authoritative_reply(self : ModelDowngradeTrack
 }
 
 /// Inspects one Claude Code stream-json frame. Streaming assistant chunks with `stop_reason: null` are buffered
-/// until `message_delta`, `message_stop`, a completed `assistant` frame with non-empty `stop_reason`, or a
-/// non-error `result`, discarding refused, errored, or aborted attempts.
+/// atomically as `(pending_msg_id, pending_msg_model)` and committed only on authoritative completion stop reasons
+/// (`end_turn`, `stop_sequence`, `tool_use`) or a non-error `result` without an interrupting `message_stop`.
 fn ModelDowngradeTracker::observe_claude_frame(self : ModelDowngradeTracker, frame : base_codec::Json) -> Option[ModelDowngradeEvent] {
   if is_sidechain_or_subagent(frame) { return None }
   let kind = field(frame, "type")
@@ -416,6 +424,9 @@ fn ModelDowngradeTracker::observe_claude_frame(self : ModelDowngradeTracker, fra
     let subtype = field(frame, "subtype")
     if subtype == "init" {
       self.on_init(field(frame, "model"))
+    } else if subtype == "api_retry" {
+      let prev = self.clear_pending_message()
+      if prev != "" { self.on_failed_attempt(prev) }
     } else if subtype == "model_refusal_fallback" && is_main_claude_fallback(frame) {
       let orig = match optional(field(frame, "original_model").trim()) {
         Some(m) => m
@@ -437,27 +448,23 @@ fn ModelDowngradeTracker::observe_claude_frame(self : ModelDowngradeTracker, fra
   if kind == "stream_event" {
     let ev = prop(frame, "event")
     let ev_type = field(ev, "type")
-    if ev_type == "message_delta" {
+    if ev_type == "message_start" || ev_type == "message_stop" || ev_type == "error" {
+      let prev = self.clear_pending_message()
+      if prev != "" { self.on_failed_attempt(prev) }
+    } else if ev_type == "message_delta" {
       let stop = field(prop(ev, "delta"), "stop_reason").trim()
-      if stop != "" && self.pending_msg_model != "" {
-        let m = self.pending_msg_model
+      if stop != "" {
         let id = self.pending_msg_id
-        self.pending_msg_model = ""
-        self.pending_msg_id = ""
-        if is_bad_stop_reason(stop) {
+        let m = self.clear_pending_message()
+        if !is_authoritative_claude_stop_reason(stop) {
           self.on_failed_attempt(m)
           return None
         }
-        if id != "" { self.evaluated_msg_id = id }
-        return self.observe_authoritative_reply(m)
+        if m != "" {
+          if id != "" { self.evaluated_msg_id = id }
+          return self.observe_authoritative_reply(m)
+        }
       }
-    } else if ev_type == "message_stop" && self.pending_msg_model != "" {
-      let m = self.pending_msg_model
-      let id = self.pending_msg_id
-      self.pending_msg_model = ""
-      self.pending_msg_id = ""
-      if id != "" { self.evaluated_msg_id = id }
-      return self.observe_authoritative_reply(m)
     }
     return None
   }
@@ -469,41 +476,47 @@ fn ModelDowngradeTracker::observe_claude_frame(self : ModelDowngradeTracker, fra
     let aborted = (prop(frame, "aborted") is Bool(true)) || (prop(msg, "aborted") is Bool(true))
     let errored = claude_frame_has_error(frame) || claude_frame_has_error(msg) || aborted
     let stop = field(msg, "stop_reason").trim()
-    if errored || is_bad_stop_reason(stop) {
-      let mut discarded = m
-      if self.pending_msg_model != "" && (msg_id == "" || msg_id == self.pending_msg_id) {
-        if discarded == "" { discarded = self.pending_msg_model }
-        self.pending_msg_model = ""
-        self.pending_msg_id = ""
-      }
-      self.on_failed_attempt(discarded)
+    if errored || (stop != "" && !is_authoritative_claude_stop_reason(stop)) {
+      let prev = self.clear_pending_message()
+      if prev != "" && prev != m { self.on_failed_attempt(prev) }
+      self.on_failed_attempt(if m != "" { m } else { prev })
       return None
     }
     if msg_id != "" && msg_id == self.evaluated_msg_id { return None }
     if stop != "" {
-      if msg_id == "" || msg_id == self.pending_msg_id {
-        self.pending_msg_model = ""
-        self.pending_msg_id = ""
+      let prev_id = self.pending_msg_id
+      let prev_model = self.clear_pending_message()
+      if prev_model != "" && (msg_id == "" || prev_id == "" || msg_id != prev_id) && prev_model != m {
+        self.on_failed_attempt(prev_model)
       }
+      let reply_model = if m != "" { m } else if msg_id != "" && msg_id == prev_id { prev_model } else { "" }
       if msg_id != "" { self.evaluated_msg_id = msg_id }
-      return self.observe_authoritative_reply(m)
+      return self.observe_authoritative_reply(reply_model)
     }
-    self.pending_msg_id = msg_id
-    if m != "" { self.pending_msg_model = m }
+    if msg_id != "" && msg_id == self.pending_msg_id {
+      if m != "" { self.pending_msg_model = m }
+    } else if msg_id == "" && self.pending_msg_id == "" && m != "" && m == self.pending_msg_model {
+      ()
+    } else {
+      let prev = self.clear_pending_message()
+      if prev != "" { self.on_failed_attempt(prev) }
+      self.pending_msg_id = msg_id
+      self.pending_msg_model = m
+    }
     return None
   }
-  if kind == "result" && self.pending_msg_model != "" {
-    let m = self.pending_msg_model
-    let id = self.pending_msg_id
-    self.pending_msg_model = ""
-    self.pending_msg_id = ""
+  if kind == "result" {
+    let prev_id = self.pending_msg_id
+    let prev_model = self.clear_pending_message()
+    if prev_model == "" { return None }
     let failed = (prop(frame, "is_error") is Bool(true)) || claude_frame_has_error(frame) || (prop(frame, "aborted") is Bool(true))
-    if failed {
-      self.on_failed_attempt(m)
+    let stop = field(frame, "stop_reason").trim()
+    if failed || (stop != "" && !is_authoritative_claude_stop_reason(stop)) {
+      self.on_failed_attempt(prev_model)
       return None
     }
-    if id != "" { self.evaluated_msg_id = id }
-    return self.observe_authoritative_reply(m)
+    if prev_id != "" { self.evaluated_msg_id = prev_id }
+    return self.observe_authoritative_reply(prev_model)
   }
   None
 }

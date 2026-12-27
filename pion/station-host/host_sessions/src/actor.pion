@@ -2552,8 +2552,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       for p in owner.rooms.drain_close_waiters_stopping() { p.answer(reply(503, "station stopping")) }
       for p in drain_cascades_stopping(owner) { p.answer(said(503, "station stopping")) }
       drain_pausing_stopping(pausing)
-      owner.failover.model_downgraded_notified.clear()
-      owner.failover.turn_account_keys.clear()
       // Wait for any active archive/restore/command room leases to finish writing and release before returning.
       watch.at_sub(SUB_STOP_ACTIVE_LEASES)
       wait_rooms_let_go(
@@ -2581,6 +2579,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
       box.stop()
       while true { match box.receive() { Some(req) => drain_stopping_request(Some(w), db, owner, req); None => break } }
+      owner.failover.model_downgraded_notified.clear()
+      owner.failover.turn_account_keys.clear()
       if let Some(lane) = mcp_lane {
         lane.close()
         while true { match lane.ch.try_recv() { Ok(Some(req)) => refuse_stopping(req, data=owner.data); _ => break } }
