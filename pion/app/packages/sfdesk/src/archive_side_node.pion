@@ -369,13 +369,14 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
       }
     }
     let face_ground = fn() { sf::over(list_ground(), ground()) }
+    let tip_shown = signals::signal(false, same=fn(a, b) { a == b })
     let keys_n = fn() { if it().deletable { 2 } else { 1 } }
-    sf::list_row_node(row, at, ground=ground, high=true, end_room=fn() { if over() { sf::row_keys_room(keys_n()) } else { 0.0 } }, end_slot=ui::Space::S4.px(), fn(h) {
+    sf::list_row_node(row, at, ground=fn() { if !sf::comma_look_now() && tip_shown.get() { face_ground() } else { ground() } }, high=true, end_room=fn() { if over() { sf::row_keys_room(keys_n()) } else { 0.0 } }, end_slot=ui::Space::S4.px(), fn(h) {
       h.box(fn(n) {
         n.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
         let words = sf::words_node(n, title, fn() { t().chat_list.title }, loc="src/sfdesk/archive_side_node.pion@stillfail")
         if signals::untracked(sf::pointer_rests) {
-          sf::tip_node(tips, words, title, within=true, repeats=true, in_place=at != .Whole, text_style=fn() { t().chat_list.title }, in_place_ground=face_ground, in_place_radius=sf::side_item_corner, in_place_cover_to=row, pressed=fn() { row.pressed() }) |> ignore
+          sf::tip_node(tips, words, title, within=true, repeats=true, in_place=at != .Whole, text_style=fn() { t().chat_list.title }, in_place_ground=face_ground, in_place_radius=sf::side_item_corner, in_place_cover_to=row, on_open=fn(on) { tip_shown.set(on) }, pressed=fn() { row.pressed() }) |> ignore
           words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
         }
       }, loc="src/sfdesk/archive_side_node.pion@stillfail")
