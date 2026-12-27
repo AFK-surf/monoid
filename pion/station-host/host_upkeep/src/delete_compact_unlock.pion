@@ -491,21 +491,6 @@ fn dcu_apply_staged_compacts(
   Ok(())
 }
 
-fn dcu_broker_delete_locked(
-  arch : CloudArchive,
-  db : sql_db::Db,
-  t : station_replica::NormalizedS3Target,
-  ws : String,
-  origin : String,
-  unique : Array[String],
-) -> Unit {
-  let _ = with_catalog_write_lock(t, ws, origin, fn() { arch.is_stopping() }, fn() -> Result[Unit,String] {
-    let fresh = arch.catalog(db, t, ws, origin)?
-    if let Some(s) = fresh.state { let _ = fresh.delete_retired(s, unique) }
-    Ok(())
-  }, try_only=true, op="compact_cleanup")
-}
-
 fn dcu_delete_paths_best_effort(
   arch : CloudArchive,
   db : sql_db::Db,
@@ -515,6 +500,7 @@ fn dcu_delete_paths_best_effort(
   last_cat : Option[Catalog],
   paths : Array[String],
 ) -> Unit {
+  let _ = db
   let unique : Array[String] = []
   let seen : Map[String,Bool] = Map::new()
   for p in paths {
@@ -526,15 +512,13 @@ fn dcu_delete_paths_best_effort(
   if unique.length() == 0 { return }
   match last_cat {
     Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
-      let mut cleaned = false
-      if let Some(s) = cat.state {
-        if cat.delete_retired(s, unique).is_ok() { cleaned = true }
-      }
-      if !cleaned { dcu_broker_delete_locked(arch, db, t, ws, origin, unique) }
+      let _ = catalog_broker_delete_unlocked(cat.sink, ws, origin, unique, cat_opt=Some(cat))
     }
     Some(cat) => { let _ = ca_delete_objects_strict(cat.client, unique) }
     None => if t.kind == "broker" {
-      dcu_broker_delete_locked(arch, db, t, ws, origin, unique)
+      if let Ok(sink) = arch.sink_of(t) {
+        let _ = catalog_broker_delete_unlocked(sink, ws, origin, unique)
+      }
     } else {
       let _ = ca_delete_objects_strict(arch.client_of(t), unique)
     }
