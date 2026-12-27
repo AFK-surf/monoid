@@ -332,7 +332,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
     handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, CrossStationHandoffOutcome::{
       deferred:false, resolved_runtime:"", choice: None, token: tok_con, key: "s-con", ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
       to: "", to_name: "", target_session: "", target_link: "", handoff_id: "", error: "no eligible peer station available for handoff",
-      threads: ImmArray::from_array([]), record_json: "",
+      threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
       turn: "t-con", error_msg: "401 OAuth token revoked", fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,
     })
   })

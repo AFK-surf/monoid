@@ -131,7 +131,7 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
       jno_must_run(db, "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:m202','maple','ws-1',?1,91,1)", [sql_db::int64_to_json(tid_m)])
     }
     scope(w, fn(s : Scope) -> Unit {
-      handle_cross_station_handoff_recovered(w, s, eng, db, owner, [("chat:m202", "h-m202")], [], [], 0, remoting=Some(remoting))
+      handle_cross_station_handoff_recovered(w, s, eng, db, owner, [("chat:m202", "h-m202")], [], 0, remoting=Some(remoting))
     })
     debug_assert(srt_waits_left(owner, "chat:m202") == (if gone { 0 } else { 4 }) && owner.notices.pending.contains("chat:m202") != gone, "found later, gone " + gone.to_string() + ": " + srt_waits_left(owner, "chat:m202").to_string() + " left")
   }
@@ -266,7 +266,7 @@ test "handoff recovery clears stage on completed and aborted while skipping acti
   }
   owner.failover.handoff_active_jobs.set("chat:rec-act", true)
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, [("chat:rec-ok", "h-chat:rec-ok"), ("chat:rec-act", "h-chat:rec-act")], [("chat:rec-ab", "h-chat:rec-ab")], [], 0)
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, [("chat:rec-ok", "h-chat:rec-ok"), ("chat:rec-act", "h-chat:rec-act")], [("chat:rec-ab", "h-chat:rec-ab")], 0)
   })
   let kept = fn(k : String) -> Bool { handoff_read_json(handoff_out_path(dir, k)).is_some() }
   debug_assert(!kept("chat:rec-ok") && !kept("chat:rec-ab") && kept("chat:rec-act"), "the record of each settled goes, and no other")

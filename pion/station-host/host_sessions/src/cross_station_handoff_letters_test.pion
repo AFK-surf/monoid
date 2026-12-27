@@ -132,22 +132,13 @@ test "native chat handoff: exports pending letter_deliveries, carries Fence 2 de
     "seed delta letter_delivery 2",
   )
 
-  let (de, dd, dl, dld) = match handoff_chat_commit_source_db_deltas(db_a, dir_a, "ho-let-1", key, "station-b", tid_a, tid_b, max_n, max_letter_n, 5200L) {
+  let said = match handoff_chat_commit_source_db_deltas(db_a, dir_a, "ho-let-1", key, "station-b", tid_a, tid_b, max_n, max_letter_n, 5200L) {
     Ok(v) => v
     Err(e) => panic("commit: " + e)
   }
-  debug_assert(dl.length() == 1 && dld.length() == 2, "Fence 2 captures delta letter 2 and pending letter_deliveries")
+  debug_assert(values(prop(said, "deltaLetters")).length() == 1 && values(prop(said, "deltaLetterDeliveries")).length() == 2, "Fence 2 captures delta letter 2 and pending letter_deliveries")
 
-  let act_req = base_codec::json_obj([
-    ("method", base_codec::json_str(HANDOFF_CHAT_ACTIVATE)),
-    ("workspace", base_codec::json_str("ws-1")),
-    ("handoffId", base_codec::json_str("ho-let-1")),
-    ("session", base_codec::json_str(key)),
-    ("deltaEntries", base_codec::json_arr(de)),
-    ("deltaDeliveries", base_codec::json_arr(dd)),
-    ("deltaLetters", base_codec::json_arr(dl)),
-    ("deltaLetterDeliveries", base_codec::json_arr(dld)),
-  ])
+  let act_req = handoff_chat_activate_request("ws-1", "ho-let-1", key, said)
   debug_assert(handoff_handle_chat_activate(Some(w), db_b, owner_b, dir_b, "station-a", "ws-1", act_req).is_ok(), "activate ok")
   debug_assert(csl_pending_letters(db_b, key) == [1L, 2L], "target B has both pending letter_deliveries 1 and 2")
 
@@ -179,7 +170,7 @@ test "native chat handoff: rate_limit fallback re-queues unanswered incoming let
     ("reason", base_codec::json_str("rate_limit")),
     ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a"))])),
   ])
-  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta, [], []).is_ok(), "activate rl ok")
+  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta, base_codec::json_null()).is_ok(), "activate rl ok")
   debug_assert(csl_pending_letters(db_b, key) == [1L], "unanswered incoming letter re-queued on rate_limit handoff")
 
   // If an agent reply already followed the letter (at=9500 > 9000), do NOT re-queue it.
@@ -192,7 +183,7 @@ test "native chat handoff: rate_limit fallback re-queues unanswered incoming let
     ).is_ok(),
     "seed agent reply",
   )
-  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta, [], []).is_ok(), "activate rl answered ok")
+  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta, base_codec::json_null()).is_ok(), "activate rl answered ok")
   debug_assert(csl_pending_letters(db_b, key).length() == 0, "answered incoming letter is NOT re-queued")
 
   let _ = owner_b

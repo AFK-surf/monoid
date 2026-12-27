@@ -188,3 +188,46 @@ test "handoff_call_off: what the other station still has of a move called off is
     b.db.close()
   }
 }
+
+/// The chat of `a`, held there by `owner`, goes as `out` says: `b` begins with what it is asked to.
+fn hco_goes(w : World, a : LrStation, owner : TurnOwner, b : LrStation, out : NativeChatHandoffOutcome) -> Unit {
+  let engine = r2_test_engine(a.dir, owner.events)
+  scope(w, fn(s : Scope) -> Unit { handle_native_chat_handoff_prepared(w, s, engine, a.db, owner, a.dir, None, out) })
+  engine.close()
+  let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
+  let job = match model_pool_take(pool) { Some(Job::HandoffWork(HandoffPoolJob::ActivateChat(j))) => j; _ => panic("it does not go") }
+  let said = match base_codec::json_parse(job.deltas_json) { Ok(v) => v; Err(_) => panic(job.deltas_json) }
+  debug_assert(handoff_handle_chat_activate(Some(w), b.db, b.owner, b.dir, a.id, "ws-1", handoff_chat_activate_request(job.ws, job.handoff_id, job.session, said)).is_ok(), "it begins there")
+}
+
+test "handoff_call_off: what its person stops while they move the chat is given to nobody there, only what they say since" (w : World) {
+  station_sys::set_world(w)
+  // (message 4 waits as they ask for the move, to go on there with what nobody answered or not, and 5 is said on its way)
+  for row in [
+    ("on its way", false, "4 given"),
+    ("on its way", true, "4 given"),
+    ("on its way, and says more", false, "4 given, 6 waits"),
+    ("on its way, and says more", true, "4 given, 6 waits"),
+    // (asked to go on there after all)
+    ("before", true, "4 waits"),
+  ] {
+    let (when, resume, want) = row
+    let a = lr_first("call-off-late")
+    let b = lr_station("call-off-late", "station-b")
+    let owner = hs_owner(a.dir)
+    let stops = fn(at : Int64) -> Unit {
+      debug_assert(stop_session_at(a.db, owner, LR_KEY, waiting_jobs(a.dir), at, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), when + ": stopped")
+    }
+    ha_said(a, 4)
+    if when == "before" { stops(9000L) }
+    let out = NativeChatHandoffOutcome::{ ..lr_stage(w, a, b, 10000L, resume~), token: 7L }
+    owner.failover.handoff_in_flight.set(LR_KEY, 7L)
+    owner.failover.handoff_active_jobs.set(LR_KEY, true)
+    if when != "before" { ha_said(a, 5); stops(10500L) }
+    if when.contains("says more") { ha_said(a, 6) }
+    hco_goes(w, a, owner, b, out)
+    debug_assert(ha_state(b) == want, "stopped " + when + ", to go on there " + resume.to_string() + ": " + ha_state(b))
+    a.db.close()
+    b.db.close()
+  }
+}

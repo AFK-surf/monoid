@@ -632,7 +632,7 @@ test "link room: a chat that moves tells its person that the AI does not go on t
   s.exec("DELETE FROM entries")
   let (thread, _) = link_thread(s.db, room.session)
   match handoff_chat_commit_source_db_deltas(s.db, s.dir, "ho-1", room.session, "station-b", thread, 9L, 0L, 0L, LK_NOW, in_link_room=true) {
-    Ok(rows) => debug_assert(rows.0.length() == 1 && base_codec::json_stringify(rows.0[0]).contains("station.link.told.moving"), "it goes with the chat")
+    Ok(said) => debug_assert(values(prop(said, "deltaEntries")).length() == 1 && base_codec::json_stringify(said).contains("station.link.told.moving"), "it goes with the chat")
     Err(e) => panic(e)
   }
   s.over(w)

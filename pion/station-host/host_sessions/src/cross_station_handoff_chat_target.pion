@@ -542,17 +542,15 @@ fn handoff_handle_chat_rows(
 }
 
 /// Shared DB activation helper for both origin `session.handoff.chat.activate` and orphan self-activation: of the chat
-/// staged here alone (`coming:<ws>`). One live here already, or handed on since, stays as it is.
+/// staged here alone (`coming:<ws>`). One live here already, or handed on since, stays as it is. `said`: its origin's words
+/// (`HANDOFF_DELTAS`).
 fn handoff_chat_activate_db(
   db : sql_db::Db,
   session_key : String,
   tid : Int64,
   ws : String,
   meta : base_codec::Json,
-  delta_entries : Array[base_codec::Json],
-  delta_deliveries : Array[base_codec::Json],
-  delta_letters~ : Array[base_codec::Json] = [],
-  delta_letter_deliveries~ : Array[base_codec::Json] = [],
+  said : base_codec::Json,
 ) -> Result[Bool, String] {
   let note = field(meta, "note")
   // (the workspace said as this station's own new sessions say it, its home's too: a NULL one never matched theirs)
@@ -565,10 +563,11 @@ fn handoff_chat_activate_db(
   let mut cleared_moved = false
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     if handoff_ws_of(t, session_key)? != Some("coming:" + ws) { return Ok(()) }
-    for r in delta_entries { handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, r)? }
-    for r in delta_deliveries { handoff_chat_insert_row_in_tx(t, "deliveries", tid, session_key, r)? }
-    for r in delta_letters { handoff_chat_insert_row_in_tx(t, "letters", tid, session_key, r)? }
-    for r in delta_letter_deliveries { handoff_chat_insert_row_in_tx(t, "letter_deliveries", tid, session_key, r)? }
+    for kv in [("entries", 0), ("deliveries", 1), ("letters", 2), ("letter_deliveries", 3)] {
+      for r in values(prop(said, HANDOFF_DELTAS[kv.1])) { handoff_chat_insert_row_in_tx(t, kv.0, tid, session_key, r)? }
+    }
+    // (what its person let go of there since its pages went waits here no more)
+    handoff_let_go_since(t, session_key, tid, prop(said, HANDOFF_DELTAS[4]), handoff_json_i64(meta, "receivedAt", 1L))?
     match t.run_opened_view_session("UPDATE sessions SET ws=?1 WHERE key=?2", [ws_col, base_codec::json_str(session_key)], session_key, false) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -591,8 +590,9 @@ fn handoff_chat_activate_db(
       }
     }
     // P2-1: fallback-queue the latest person message or incoming letter on `rate_limit` or explicit `resumeUnanswered` when unanswered.
-    let reason = field(meta, "reason")
-    if reason == "rate_limit" || prop(meta, "resumeUnanswered") is Bool(true) {
+    // (but not what its person stopped while it was on its way)
+    let goes_on = (field(meta, "reason") == "rate_limit" || prop(meta, "resumeUnanswered") is Bool(true)) && !(prop(said, HANDOFF_DELTAS[5]) is Bool(true))
+    if goes_on {
       let has_pending = match t.first(HANDOFF_HAS_MESSAGE, [base_codec::json_str(session_key)]) {
         Ok(Some(_)) => true
         _ => false
@@ -705,36 +705,23 @@ fn handoff_handle_chat_activate(
     handoff_settle_prepared(owner, session_key)
     return Ok(ok_reply(false, false))
   }
-  let delta_entries = values(prop(request, "deltaEntries"))
-  let delta_deliveries = values(prop(request, "deltaDeliveries"))
-  let delta_letters = values(prop(request, "deltaLetters"))
-  let delta_letter_deliveries = values(prop(request, "deltaLetterDeliveries"))
   if !staged {
     // P1-1: already self-activated; only insert delta rows, never touch `sessions.ws`, `handed_over`, or `moved_notes`!
     let mut added_deliveries = 0
     let tx_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
-      for r in delta_entries { handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, r)? }
-      for r in delta_deliveries {
-        let n_j = handoff_json_opt_val(r, "n")
-        let d_j = handoff_json_opt_val(r, "delivered_at")
-        match t.run(
-          "INSERT OR IGNORE INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
-          [sql_db::int64_to_json(tid), n_j, base_codec::json_str(session_key), d_j],
-        ) {
-          Ok(changes) => { if changes > 0 && d_j is Null { added_deliveries = added_deliveries + 1 } }
-          Err(e) => return Err(e.message)
-        }
+      for kv in [("entries", 0), ("letters", 2)] {
+        for r in values(prop(request, HANDOFF_DELTAS[kv.1])) { handoff_chat_insert_row_in_tx(t, kv.0, tid, session_key, r)? }
       }
-      for r in delta_letters { handoff_chat_insert_row_in_tx(t, "letters", tid, session_key, r)? }
-      for r in delta_letter_deliveries {
-        let n_j = handoff_json_opt_val(r, "n")
-        let d_j = handoff_json_opt_val(r, "delivered_at")
-        match t.run(
-          "INSERT OR IGNORE INTO letter_deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
-          [sql_db::int64_to_json(tid), n_j, base_codec::json_str(session_key), d_j],
-        ) {
-          Ok(changes) => { if changes > 0 && d_j is Null { added_deliveries = added_deliveries + 1 } }
-          Err(e) => return Err(e.message)
+      for kv in [("deliveries", 1), ("letter_deliveries", 3)] {
+        for r in values(prop(request, HANDOFF_DELTAS[kv.1])) {
+          let d_j = handoff_json_opt_val(r, "delivered_at")
+          match t.run(
+            "INSERT OR IGNORE INTO " + kv.0 + "(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
+            [sql_db::int64_to_json(tid), handoff_json_opt_val(r, "n"), base_codec::json_str(session_key), d_j],
+          ) {
+            Ok(changes) => { if changes > 0 && d_j is Null { added_deliveries = added_deliveries + 1 } }
+            Err(e) => return Err(e.message)
+          }
         }
       }
       Ok(())
@@ -744,7 +731,7 @@ fn handoff_handle_chat_activate(
     handoff_settle_prepared(owner, session_key)
     return Ok(ok_reply(added_deliveries > 0, false))
   }
-  let cleared_moved = handoff_chat_activate_db(db, session_key, tid, ws, meta, delta_entries, delta_deliveries, delta_letters~, delta_letter_deliveries~)?
+  let cleared_moved = handoff_chat_activate_db(db, session_key, tid, ws, meta, request)?
   let _ = handoff_write_json(handoff_in_path(data, session_key), settled)
   handoff_settle_prepared(owner, session_key)
   Ok(ok_reply(true, cleared_moved))
@@ -767,8 +754,7 @@ fn handoff_chat_self_activate(
   let ws = field(meta, "workspace")
   let tid = handoff_json_i64(meta, "thread", 0L)
   let said = match base_codec::json_parse(answer) { Ok(j) => j; Err(_) => base_codec::json_null() }
-  let of = fn(i : Int) -> Array[base_codec::Json] { values(prop(said, HANDOFF_DELTAS[i])) }
-  let cleared_moved = handoff_chat_activate_db(db, session_key, tid, ws, meta, of(0), of(1), delta_letters=of(2), delta_letter_deliveries=of(3))?
+  let cleared_moved = handoff_chat_activate_db(db, session_key, tid, ws, meta, said)?
   let told = with_key(meta, "activatedByOrigin", base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null)))
   let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(told, "state", base_codec::json_str("active")))
   handoff_settle_prepared(owner, session_key)

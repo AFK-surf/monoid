@@ -1,0 +1,56 @@
+// What its person took back of what a platform's session was said goes to no other station with it: what they cancelled or
+// stopped, and a command, which was done here. The store says each of those as it happens (what was put aside, the wait they
+// gave up, when they last stopped the chat), so nothing is guessed from how its turns ended: a message none of that is said of
+// goes along as before. One said before the session came that it was never given does not go either: a thread that comes back
+// begins a session anew, and what its person took back of the one before was not sent back with it.
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+/// When its person last stopped session ?1 or let it be (cut_off_kept.pion), but where what began next goes on with that after all.
+let HANDOFF_STOPPED_AT : String = "SELECT l.at FROM cut_off_let_be l WHERE l.session=?1 AND COALESCE((SELECT t.kind FROM turns t WHERE t.session_key=?1 AND t.started_at>=l.at AND t.id!=l.turn AND t.kind!='title' ORDER BY t.started_at,t.rowid LIMIT 1),'')!='resume'"
+
+/// What was said at ?4 in thread (?2, ?3), when session ?1 was given it (null: not yet, or never), and whether that never was
+/// its own: said there before it came.
+let HANDOFF_SAID : String = "SELECT e.text,d.delivered_at,d.n IS NULL AND e.at<m.joined_at AS others FROM threads t CROSS JOIN thread_sessions m ON m.thread=t.id AND m.session=?1 CROSS JOIN entries e ON e.thread=t.id AND e.ts=?4 LEFT JOIN deliveries d ON d.thread=e.thread AND d.n=e.n AND d.session=?1 WHERE t.channel=?2 AND t.thread_ts=?3 LIMIT 1"
+
+/// Until when all that session `key` was given is over, for its person stopped it then, or cancelled (0: none of it is).
+fn handoff_over_until(t : sql_db::Db, key : String) -> Result[Int64, String] {
+  let k = [base_codec::json_str(key)]
+  match t.first(station_store::ASIDE_SQL, k) { Ok(None) => (); Ok(Some(_)) => return Ok(I64_MAX); Err(e) => return Err(e.message) }
+  match standing_turn(t, key) {
+    Ok(Some(last)) if was_left(last) => return Ok(I64_MAX)
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match t.first(HANDOFF_STOPPED_AT, k) {
+    Ok(Some(r)) => Ok(int_column(r, "at"))
+    Ok(None) => Ok(0L)
+    // (a bare core schema has none)
+    Err(e) if e.message.contains("no such table") => Ok(0L)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Whether what was said at `ts` in thread (`channel`, `thread_ts`) goes no further with session `key`: it was given that and it
+/// is over, by `until` (`handoff_over_until`), or it never was its own.
+fn handoff_taken_back(t : sql_db::Db, key : String, until : Int64, channel : String, thread_ts : String, ts : String) -> Result[Bool, String] {
+  match t.first(HANDOFF_SAID, [base_codec::json_str(key), base_codec::json_str(channel), base_codec::json_str(thread_ts), base_codec::json_str(ts)]) {
+    Ok(Some(r)) if sql_db::row_val(r, "delivered_at") is Null => Ok(int_column(r, "others") > 0L)
+    Ok(Some(r)) => Ok(int_column(r, "delivered_at") <= until || thread_command(text_column(r, "text")) is Some(_))
+    Ok(None) => Ok(false)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Record `rec` of the move of a platform's session `key`, as the recovery goes on with it: while that is not retired here,
+/// what its person took back since the record was written goes no more.
+fn handoff_still_owed(t : sql_db::Db, key : String, rec : base_codec::Json) -> Result[base_codec::Json, String] {
+  if handoff_is_gone(t, key)? { return Ok(rec) }
+  let until = handoff_over_until(t, key)?
+  let owed : Array[base_codec::Json] = []
+  for m in values(prop(rec, "triggeringMessages")) {
+    if !handoff_taken_back(t, key, until, field(m, "channel"), field(m, "threadTs"), field(m, "ts"))? { owed.push(m) }
+  }
+  Ok(with_key(rec, "triggeringMessages", base_codec::json_arr(owed)))
+}

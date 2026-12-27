@@ -101,7 +101,6 @@ fn hr_hand(from : HrStation, key : String, carry : String, to : Array[HrStation]
     },
     fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
   )
-  for st in to { if out.ok && st.id == out.to { hrc_heard(st.store.db, st.owner, st.dir, from.id, out, now) } }
   (out, asked)
 }
 

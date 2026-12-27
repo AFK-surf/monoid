@@ -11,7 +11,7 @@ let CUT_OFF_AT_SQL : String = "SELECT ended_at FROM turns WHERE session_key = ?1
 let CUT_OFF_LAST_SQL : String = "SELECT trim(replace(replace(substr(text, 1, 140), char(13), ' '), char(10), ' ')) AS text FROM entries WHERE thread = ?1 AND kind = 'message' AND author_kind = 'agent' AND author = ?2 AND at <= ?3 AND text IS NOT NULL ORDER BY n DESC LIMIT 1"
 let CRASH_RESUMABLE_SQL : String = "SELECT kind, detail, declared, about_n, ended_at FROM turns WHERE session_key = ?1 AND kind != 'title' AND COALESCE(detail, '') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC, rowid DESC LIMIT 2"
 let CUT_OFF_LED_SQL : String = "SELECT 1 AS led FROM opened_chats WHERE child_station = '' AND child = ?1 AND led = 1"
-let CUT_OFF_LET_BE_SQL : String = "INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) SELECT session_key, id, ?2 FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1"
+let CUT_OFF_LET_BE_SQL : String = "INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) VALUES (?1, COALESCE((SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1), ''), ?2)"
 
 // Those a restart before cut off that nobody took up or let be since (store.ts `cutOffKept`), newest cut off first.
 fn cut_off_kept(db : sql_db::Db, now : Int64) -> Array[String] {
@@ -165,12 +165,22 @@ fn cut_off_detail(db : sql_db::Db, key : String, thread : Int64) -> Array[(Strin
   cut_off_fields(at, last)
 }
 
+// Its person let the chat `key` be at `at`, as it stood then: by its latest turn ('' where it had none yet). One cut off is
+// offered no more, and what it was given till then goes to no other station with it (handoff_taken_back.pion). Said with
+// every stop of theirs (session_actions.pion `drop_pending_in_tx`), in the transaction that lets go of what waited.
+fn let_be_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  // (a bare core schema has no such table)
+  if !t.has_schema("table", "cut_off_let_be")? { return Ok(()) }
+  let _ = t.run(CUT_OFF_LET_BE_SQL, [base_codec::json_str(key), sql_db::int64_to_json(at)])?
+  Ok(())
+}
+
 // Chats cut off a person let be (hub.ts `dismissInterrupted`, store.ts `letCutOffBe`), each by its latest turn.
 fn let_cut_off_be(db : sql_db::Db, keys : Array[String], at : Int64) -> Unit {
   if keys.length() == 0 { return }
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     for key in keys {
-      let _ = t.run(CUT_OFF_LET_BE_SQL, [base_codec::json_str(key), sql_db::int64_to_json(at)])?
+      let_be_in_tx(t, key, at)?
       crash_wait_over(t, key)?
     }
     Ok(true)

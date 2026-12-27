@@ -165,7 +165,7 @@ test "model change: mesh settings defer a missing runtime on Connect without rep
     debug_assert(is_later(response),response.body)
     let j = match pool.queue.try_recv() { Ok(Some(Job::HandoffWork(Start(j)))) => j; _ => panic("Connect job") }
     debug_assert(j.reason == "model_change" && j.runtime == "codex" && j.model == "remote" && j.context == "164000","target settings")
-    debug_assert(j.pending_reply is Some(ModelChange(MemberSettings(_),_,_)),"deferred member")
+    debug_assert(j.triggers.length() == 0 && j.pending_reply is Some(ModelChange(MemberSettings(_),_,_)),"deferred member")
     debug_assert(model_test_snapshot(db,"s") == before,"source unchanged")
   })
   eng.close()
