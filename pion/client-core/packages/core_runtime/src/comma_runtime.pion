@@ -20,9 +20,12 @@ struct CommaProvider {
   mut account_loaded : Bool
   mut identify_again : Bool
   mut generation : Int64
+  mut me_seq : Int64
   mut me : Option[sync::CloudMe]
   mut reread : Option[effect::Fiber[Unit]]
   mut retry : Int
+  stations_401 : Map[String, (Int, Int64)]
+  events_401 : Map[String, (Int, Int64)]
   signouts : Array[(Int64, String)]
   streams : Map[String, CommaWatchedStream]
   opening : Map[String, Bool]
@@ -33,7 +36,7 @@ struct CommaProvider {
 }
 
 fn CommaProvider::new(options : CommaOptions) -> CommaProvider {
-  CommaProvider::{ options: options, initializing: true, identifying: false, reading_me: false, account_loaded: false, identify_again: false, generation: 1L, me: None, reread: None, retry: 0, signouts: [], streams: Map::new(), opening: Map::new(), credentials: Map::new(), owed: Map::new() }
+  CommaProvider::{ options: options, initializing: true, identifying: false, reading_me: false, account_loaded: false, identify_again: false, generation: 1L, me_seq: 0L, me: None, reread: None, retry: 0, stations_401: Map::new(), events_401: Map::new(), signouts: [], streams: Map::new(), opening: Map::new(), credentials: Map::new(), owed: Map::new() }
 }
 
 fn CommaProvider::stop(self : CommaProvider) -> Unit {
@@ -126,6 +129,8 @@ fn comma_unmount(sess : RuntimeSession, comma : CommaProvider, sub : String) -> 
     Ok(_) => drain_credential_deletes(sess)
     Err(e) => log_runtime_warn(e)
   }
+  comma.stations_401.clear()
+  comma.events_401.clear()
   comma.stop()
   sess.accounts.clear()
   sess.core.auth_store.accounts.clear()
@@ -152,12 +157,15 @@ fn comma_counted_account(sess : RuntimeSession, comma : CommaProvider, me : sync
   }
   let kept : Map[String, Bool] = Map::new()
   for ws in me.workspaces { kept.set(ws.id, true) }
+  for ws in comma.stations_401.keys() { if !kept.contains(ws) { comma.stations_401.remove(ws) } }
+  for ws in comma.events_401.keys() { if !kept.contains(ws) { comma.events_401.remove(ws) } }
   // A membership change invalidates the old stream set, including opens still on their way.
   let mut removed = false
   for ws in comma.opening.keys() { if !kept.contains(ws) { removed = true } }
   for ws in comma.streams.keys() { if !kept.contains(ws) { removed = true } }
   if removed { comma.stop() }
   comma.retry = 0
+  comma.me_seq += 1L
   comma.me = Some(me)
   emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
   let _ = reconcile_station_autodial(sess)
@@ -174,6 +182,10 @@ fn comma_identify(sess : RuntimeSession, comma : CommaProvider) -> Unit {
   if comma.initializing || comma.identifying {
     comma.identify_again = true
     return
+  }
+  match comma.reread {
+    Some(timer) => { comma.reread = None; timer.interrupt() }
+    None => ()
   }
   comma.identifying = true
   comma.reading_me = true
@@ -238,6 +250,8 @@ pub fn refresh_comma_runtime() -> Unit {
   match current_session() {
     Some(sess) => match sess.comma {
       Some(comma) => {
+        comma.stations_401.clear()
+        comma.events_401.clear()
         if !comma.initializing && (!comma.identifying || comma.reading_me) {
           comma.stop()
           comma.identifying = false

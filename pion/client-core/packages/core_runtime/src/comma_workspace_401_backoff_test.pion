@@ -1,0 +1,202 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sync"
+
+fn cw401_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("comma workspace 401 backoff: " + msg) }
+}
+
+fn cw401_rig(stream_status : Array[Int], opens : Array[Int], closes : Array[Int]) -> CommaRig {
+  unsafe { pion_rt_test_emitted_clear() }
+  let h = Harness::new()
+  let disk : Map[String, Bytes] = Map::new()
+  let lease : Array[Option[String]] = [Some("sess-1")]
+  let read_next : Array[((effect::Exit[Option[Bytes]]) -> Unit)] = []
+  let db = match open_and_migrate_account_db(h.sh, ":memory:") { Ok(d) => d; Err(e) => panic(e) }
+  let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
+  core.membership.set_unauthenticated(true)
+  let sess = new_runtime_session("", 0L, h.sh, db, core, [], Map::new(), None, "", 1L, false)
+  wire_core_session_hooks(sess)
+  wire_asks_host(core, h.sh, false)
+  let mode = CommaSession::Transport(CommaTransport::{
+    fetch_k: fn(method : String, url : String, headers : Array[(String, String)], body : Option[Bytes], k : (effect::Exit[shell::FetchResponse]) -> Unit) -> Unit {
+      h.sh.fetch_k(method, url, headers, body, k)
+    },
+    open_k: fn(_url : String, _headers : Array[(String, String)], k : (effect::Exit[CommaStream]) -> Unit) -> Unit {
+      opens[0] += 1
+      let st = stream_status[0]
+      k(effect::Exit::Succeeded(CommaStream::{
+        status: st,
+        next_k: fn(next : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit { read_next.push(next) },
+        close: fn() -> Unit { closes[0] += 1; read_next.clear() },
+      }))
+    },
+  })
+  let r = CommaRig::{ h: h, sess: sess, disk: disk, faults: [], lease: lease, read_next: read_next, closes: closes }
+  let provider = CommaProvider::new(CommaOptions::{ origin: TEST_COMMA_ORIGIN + "/", session: mode })
+  sess.comma = Some(provider)
+  core.changelog_start()
+  start_comma_session(sess, provider)
+  r.storage()
+  r
+}
+
+test "comma workspace 401 backoff: repeated /stations 401 after 200 /me backs off exponentially and resets on 200" {
+  let r = CommaRig::new(transport=true)
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+
+  // Round 1: /me 200, first /stations 401 triggers immediate /me recheck.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 1, "first /stations 401 must recheck /me immediately")
+
+  // Round 2: /me 200 again, second /stations 401 must back off by cloud_ws_backoff_ms(0).
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 0, "second /stations 401 must not recheck /me immediately")
+  let w0 = sync::cloud_ws_backoff_ms(0)
+  r.h.rt.advance(w0 - 1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "no /me before first backoff elapses")
+  r.h.rt.advance(1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "/me fires when first backoff elapses")
+
+  // Round 3: /me 200 again, third /stations 401 must back off by cloud_ws_backoff_ms(1).
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 0, "third /stations 401 must back off")
+  let w1 = sync::cloud_ws_backoff_ms(1)
+  cw401_must(w1 > w0, "backoff strictly increases")
+  r.h.rt.advance(w1 - 1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "no /me before second backoff elapses")
+  r.h.rt.advance(1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "/me fires when second backoff elapses")
+
+  // Round 4: /me 200 and /stations 200 resets the streak so a later 401 rechecks /me immediately.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  r.event("event: stations\ndata: {}\n\n")
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 1, "200 /stations resets 401 streak for immediate next recheck")
+
+  stop_runtime_session(r.sess)
+}
+
+test "comma workspace 401 backoff: repeated SSE 401 after 200 /me backs off exponentially and resets on 200" {
+  let stream_status = [401]
+  let opens = [0]
+  let closes = [0]
+  let r = cw401_rig(stream_status, opens, closes)
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+
+  // Round 1: /me 200, SSE opens 401 -> closed, triggers immediate /me without arming an extra retry timer.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(opens[0] == 1 && closes[0] == 1, "first SSE 401 opened and closed once")
+  cw401_must(r.h.fetches_of(me_url) == 1, "first SSE 401 rechecks /me immediately")
+
+  // Round 2: /me 200 again, SSE opens 401 -> backs off by cloud_ws_backoff_ms(0).
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(opens[0] == 2 && closes[0] == 2, "second SSE 401 opened and closed once")
+  cw401_must(r.h.fetches_of(me_url) == 0, "second SSE 401 must not recheck /me immediately")
+  let w0 = sync::cloud_ws_backoff_ms(0)
+  r.h.rt.advance(w0 - 1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "no /me before SSE backoff 0 elapses")
+  r.h.rt.advance(1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "/me fires when SSE backoff 0 elapses")
+
+  // Round 3: /me 200 again, SSE opens 401 -> backs off by cloud_ws_backoff_ms(1).
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(r.h.fetches_of(me_url) == 0, "third SSE 401 must back off")
+  let w1 = sync::cloud_ws_backoff_ms(1)
+  r.h.rt.advance(w1 - 1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "no /me before SSE backoff 1 elapses")
+  r.h.rt.advance(1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "/me fires when SSE backoff 1 elapses")
+
+  // Round 4: SSE recovers with 200 -> clears events_401 streak.
+  stream_status[0] = 200
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(opens[0] == 4 && r.read_next.length() == 1, "SSE 200 establishes stream")
+  cw401_must(r.h.fetches_of(me_url) == 0, "no stray /me after SSE 200 recovery")
+
+  stop_runtime_session(r.sess)
+}
+
+test "comma workspace 401 backoff: concurrent /stations and SSE 401 coalesce into one /me and preserve backoff steps" {
+  let stream_status = [401]
+  let opens = [0]
+  let closes = [0]
+  let r = cw401_rig(stream_status, opens, closes)
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+
+  // Round 1: /me 200 -> SSE immediately returns 401 (starting /me #2), then /stations also returns 401 while /me #2 is in flight.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  cw401_must(r.h.fetches_of(me_url) == 1, "SSE 401 starts single /me recheck")
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 1, "concurrent /stations 401 coalesces without starting extra /me")
+
+  // /me #2 returns 200 and MUST NOT be discarded by identify_again.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  cw401_must(opens[0] == 2, "/me #2 200 was accepted and reopened workspace")
+  cw401_must(r.h.fetches_of(me_url) == 0, "Round 2 SSE 401 backs off instead of immediate /me")
+  // Round 2 /stations also returns 401 while Round 2 backoff timer is already armed; must not skip backoff tier.
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 0, "Round 2 /stations 401 keeps backoff timer")
+
+  let w0 = sync::cloud_ws_backoff_ms(0)
+  r.h.rt.advance(w0)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "Round 2 backoff timer fires /me #3 at w0")
+
+  // Round 3: both 401 again -> must wait w1 (not w2).
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  let w1 = sync::cloud_ws_backoff_ms(1)
+  r.h.rt.advance(w1 - 1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "Round 3 waits w1")
+  r.h.rt.advance(1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "Round 3 fires exactly at w1 (not skipped to w2)")
+
+  stop_runtime_session(r.sess)
+}
+
+test "comma workspace 401 backoff: refresh_comma_runtime resets 401 backoff for immediate recheck" {
+  let r = CommaRig::new(transport=true)
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 0, "backed off after repeated /stations 401")
+
+  // Host session refresh clears backoff and immediately re-identifies; a subsequent first 401 rechecks /me immediately.
+  set_current_session(Some(r.sess))
+  refresh_comma_runtime()
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "refresh_comma_runtime starts /me immediately")
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 1, "first 401 after host refresh rechecks /me immediately")
+
+  set_current_session(None)
+  stop_runtime_session(r.sess)
+}
