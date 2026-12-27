@@ -210,9 +210,10 @@ fn ClientCore::choose_lent_drop(self : ClientCore, key : String) -> Unit {
   }
 }
 
-/// What a borrowing asked from control `of_name` writes in the end: a preset's two controls keep one model.
+/// What a borrowing asked from control `of_name` writes in the end: a preset's controls keep one model.
 fn choose_borrow_slot(station : String, of_name : String) -> String {
-  choose_pick_key(station, if of_name == "connect-new:preset-auto" { "connect-new:preset" } else { of_name })
+  let slot_of = if of_name == "connect-new:preset-auto" || of_name.starts_with("connect-new:preset-stations:") { "connect-new:preset" } else { of_name }
+  choose_pick_key(station, slot_of)
 }
 
 /// The control's borrowing still to be answered let go of: its answer puts nothing in the control.
@@ -266,16 +267,37 @@ fn ClientCore::choose_hub_expected(self : ClientCore, key : String, revision : I
   Err(protocol::CoreError::{ code: "hub_connector_changed", message: i18n::tr(self.lang, "core-logic.hubConnect.changed") })
 }
 
+/// Whether raw `draft` on an existing MAR session (`o`, `value`) is purely clearing its saved Fast -> Standard
+/// without changing target, effort, context, accounts, or mode.
+fn choose_mar_clear_fast_intent(o : present::ChooseOf, value : base_codec::Json, draft : base_codec::Json) -> Bool {
+  (o is present::ChooseOf::Session(_)) &&
+  present::cj_text(value, "runtime") == Some("mar") &&
+  !ch_any_field(draft, ["model", "runtime", "effort", "context", "profile", "profiles", "tui"]) &&
+  present::chosen_speed(value) == Some("fast") &&
+  (present::cj_bool(draft, "fast") == Some(false) || present::cj_string(draft, "speed") == Some("standard"))
+}
+
+/// Post-resolution verification of `choose_mar_clear_fast_intent` against `v.next`.
+fn choose_mar_clear_fast_only(o : present::ChooseOf, v : base_codec::Json, draft : base_codec::Json) -> Bool {
+  let value = present::cj_at(v, "value")
+  let next = present::cj_at(v, "next")
+  choose_mar_clear_fast_intent(o, value, draft) &&
+  present::cj_text(next, "runtime") == Some("mar") &&
+  present::cj_eq(present::cj_at(next, "model"), present::cj_at(value, "model")) &&
+  present::cj_bool(next, "fast") == Some(false)
+}
+
 /// Reply to an instant edit from the same snapshot save reads. The pick subscription
 /// is refreshed after the edit reply and can still show the previous selection.
 fn ClientCore::choose_save_state(self : ClientCore, key : String, o : present::ChooseOf, v : base_codec::Json) -> (Bool, Bool, Bool) {
   let draft = self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null)
-  let empty = match present::cj_get(present::cj_at(v, "draft"), "profiles") {
+  let empty = match present::cj_get(draft, "profiles") {
     Some(base_codec::Json::Arr(xs)) => xs.length() == 0
     _ => false
   }
   let mode_only = (o is present::ChooseOf::Session(_)) && present::cj_bool(draft, "tui").is_some() && !ch_any_field(draft, ["model", "runtime", "effort", "fast", "speed", "context", "profiles", "profile"])
   let explicit_new_mode = (o is present::ChooseOf::New) && present::cj_true(v, "claudeModeAvailable") && present::cj_get(draft, "tui").is_some()
+  let clear_mar_fast = choose_mar_clear_fast_only(o, v, draft)
   // A reply can arrive before the station publishes its new value. An edit
   // back to the old value still needs a write after the previous one settles.
   let in_flight = self.choose.saving.get(key).unwrap_or(0) > 0
@@ -284,7 +306,7 @@ fn ClientCore::choose_save_state(self : ClientCore, key : String, o : present::C
     None => false
   }
   let changed = in_flight || present::cj_true(v, "changed") || explicit_new_mode || differs
-  let valid = !empty && present::cj_none(present::cj_at(v, "borrow")) && (!present::cj_none(present::cj_at(v, "option")) || mode_only)
+  let valid = !empty && present::cj_none(present::cj_at(v, "borrow")) && (!present::cj_none(present::cj_at(v, "option")) || mode_only || clear_mar_fast)
   (mode_only, explicit_new_mode, changed && valid)
 }
 
@@ -317,7 +339,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     Err(e) => return Err(e)
   }
   let draft = self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null)
-  match present::cj_get(present::cj_at(v, "draft"), "profiles") {
+  match present::cj_get(draft, "profiles") {
     Some(base_codec::Json::Arr(xs)) => if xs.length() == 0 { return Ok(ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(false))]))) }
     _ => ()
   }
@@ -370,6 +392,13 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.borrow.first")))
   }
   let value = present::cj_at(v, "value")
+  let is_seed = choose_is_preset(o) && present::cj_text(value, "model").is_none() && self.choose.other_stations.get(key).is_none()
+  if choose_is_preset(o) && !is_seed && present::cj_true(v, "fastUnavailable") && present::chosen_speed(next) == Some("fast") &&
+  (present::cj_text(value, "model").is_none() || !same_raw_accounts(draft, value) || present::chosen_speed(value) != Some("fast")) {
+    self.choose_unsaved(station, of_name)
+    let name = self.choose_place_name(choose_scope_of(station), station).unwrap_or(present::choose_station_id(station))
+    return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.mar_fast_unavailable", args=[("name", name)])))
+  }
   let (mode_only, explicit_new_mode, can_save) = self.choose_save_state(key, o, v)
   if !can_save {
     self.choose.drafts.remove(key)
@@ -391,7 +420,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
   let scope_ws = choose_scope_of(station)
   let keeps_usual = match o {
     present::ChooseOf::New | present::ChooseOf::Board(_) | present::ChooseOf::Session(_) => true
-    _ => choose_is_preset(o)
+    _ => false
   }
   if keeps_usual {
     self.choose_keep_usual(scope_ws, next)
@@ -447,39 +476,69 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       if mode_only {
         ChooseSaved::Op("session.settings", base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(skey)), ("tui", base_codec::json_bool(present::cj_true(next, "tui")))]), None)
       } else {
-        let p : Array[(String, base_codec::Json)] = [
-          ("station", base_codec::json_str(station)),
-          ("key", base_codec::json_str(skey)),
-          ("model", present::cj_at(next, "model")),
-          ("effort", present::cj_at(next, "effort")),
-        ]
-        // A missing selection leaves it alone. An explicit null in the draft means all accounts.
-        let draft = self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null)
-        if ch_given(value, "profile") || present::cj_text(previous, "profile").is_some() || ch_any_field(draft, ["profile", "profiles"]) {
-          p.push(("profile", present::cj_at(next, "profile")))
-          match present::cj_get(next, "profiles") {
-            Some(base_codec::Json::Arr(xs)) => if xs.length() > 1 { p.push(("profiles", base_codec::json_arr(xs))) }
-            _ => ()
-          }
-        }
-        // (one before it still on its way may be refused: what this one needs is said whole)
         let over = self.choose.saving.get(key).unwrap_or(0) > 0
-        if !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(previous, "runtime")) || (over && !present::cj_none(present::cj_at(next, "runtime"))) {
-          p.push(("runtime", present::cj_at(next, "runtime")))
+        let draft = self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null)
+        let speed_only = !over &&
+        present::cj_text(next, "runtime") == Some("mar") &&
+        !ch_any_field(draft, ["model", "runtime", "effort", "context", "profile", "profiles", "tui"]) &&
+        ch_any_field(draft, ["fast", "speed"]) &&
+        present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(previous, "runtime")) &&
+        present::cj_eq(present::cj_at(next, "model"), present::cj_at(previous, "model")) &&
+        present::cj_eq(present::cj_at(next, "effort"), present::cj_at(previous, "effort")) &&
+        present::cj_eq(present::cj_at(next, "context"), present::cj_at(previous, "context")) &&
+        present::cj_eq(present::cj_at(next, "tui"), present::cj_at(previous, "tui")) &&
+        same_raw_accounts(draft, previous)
+        if speed_only {
+          let p : Array[(String, base_codec::Json)] = [
+            ("station", base_codec::json_str(station)),
+            ("key", base_codec::json_str(skey)),
+          ]
+          if present::cj_true(v, "fastAvailable") || present::cj_bool(next, "fast") == Some(false) {
+            p.push(("fast", present::cj_at(next, "fast")))
+          }
+          if present::cj_get(next, "speed").is_some() && !present::cj_true(v, "fastUnavailable") {
+            p.push(("speed", present::cj_at(next, "speed")))
+          }
+          ChooseSaved::Op("session.settings", base_codec::json_obj(p), None)
+        } else {
+          let p : Array[(String, base_codec::Json)] = [
+            ("station", base_codec::json_str(station)),
+            ("key", base_codec::json_str(skey)),
+            ("model", present::cj_at(next, "model")),
+            ("effort", present::cj_at(next, "effort")),
+          ]
+          // A missing selection leaves it alone. An explicit null in the draft means all accounts.
+          let model_or_rt_changed = !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(previous, "runtime")) ||
+          !present::cj_eq(present::cj_at(next, "model"), present::cj_at(previous, "model")) ||
+          (over && (!present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(value, "runtime")) || !present::cj_eq(present::cj_at(next, "model"), present::cj_at(value, "model"))))
+          let accounts_touched = ch_any_field(draft, ["profile", "profiles"]) || model_or_rt_changed || (over && self.choose.saving_accounts.get(key) == Some(true))
+          if accounts_touched && (ch_given(value, "profile") || ch_given(value, "profiles") || present::cj_text(previous, "profile").is_some() || present::cj_get(next, "profiles").is_some() || ch_any_field(draft, ["profile", "profiles"])) {
+            self.choose.saving_accounts.set(key, true)
+            p.push(("profile", present::cj_at(next, "profile")))
+            match present::cj_get(next, "profiles") {
+              Some(base_codec::Json::Arr(xs)) => if xs.length() > 1 { p.push(("profiles", base_codec::json_arr(xs))) }
+              _ => ()
+            }
+          }
+          // (one before it still on its way may be refused: what this one needs is said whole; also convey the
+          // shown runtime whenever accounts are edited so station runtimeOrder cannot silently switch runtimes)
+          if !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(previous, "runtime")) || ((over || accounts_touched) && !present::cj_none(present::cj_at(next, "runtime"))) {
+            p.push(("runtime", present::cj_at(next, "runtime")))
+          }
+          if present::cj_true(v, "claudeModeAvailable") && (over || present::cj_true(next, "tui") != present::cj_true(previous, "tui")) {
+            p.push(("tui", base_codec::json_bool(present::cj_true(next, "tui"))))
+          }
+          if present::cj_true(v, "fastAvailable") || (present::cj_text(next, "runtime") == Some("mar") && present::cj_bool(next, "fast") == Some(false)) {
+            p.push(("fast", present::cj_at(next, "fast")))
+          }
+          if present::cj_get(next, "speed").is_some() && !present::cj_true(v, "fastUnavailable") {
+            p.push(("speed", present::cj_at(next, "speed")))
+          }
+          if present::cj_arr(v, "contexts").length() > 0 || (present::cj_text(next, "runtime") == Some("mar") && (present::cj_num(next, "context").is_some() || (present::cj_num(value, "context").is_some() && present::cj_in(draft, "context")))) {
+            p.push(("context", present::cj_at(next, "context")))
+          }
+          ChooseSaved::Op("session.settings", base_codec::json_obj(p), None)
         }
-        if present::cj_true(v, "claudeModeAvailable") && (over || present::cj_true(next, "tui") != present::cj_true(previous, "tui")) {
-          p.push(("tui", base_codec::json_bool(present::cj_true(next, "tui"))))
-        }
-        if present::cj_true(v, "fastAvailable") {
-          p.push(("fast", present::cj_at(next, "fast")))
-        }
-        if present::cj_get(next, "speed").is_some() {
-          p.push(("speed", present::cj_at(next, "speed")))
-        }
-        if present::cj_arr(v, "contexts").length() > 0 {
-          p.push(("context", present::cj_at(next, "context")))
-        }
-        ChooseSaved::Op("session.settings", base_codec::json_obj(p), None)
       }
     }
     present::ChooseOf::ConnectTier(cid, false, tier) if choose_hub_workspace(station) != "" => {
@@ -698,6 +757,7 @@ fn ClientCore::choose_settled(self : ClientCore, station : String, of_name : Str
     self.choose.saving.set(key, n)
   } else {
     self.choose.saving.remove(key)
+    self.choose.saving_accounts.remove(key)
     self.choose.drop_after_save.remove(key)
     self.choose.asked.remove(key)
   }
@@ -719,13 +779,15 @@ fn ClientCore::choose_repick(self : ClientCore, station : String, of_name : Stri
     present::ChooseOf::Session(k) => if present::cj_none(present::cj_at(v, "repick")) { return Err(invalid_params(i18n::tr(lang, "core-logic.choose.repick.none"))) } else { k }
     _ => return Err(invalid_params(i18n::tr(lang, "core-logic.choose.repick.none")))
   }
-  let subset = present::norm_profiles(present::cj_get(present::cj_at(v, "draft"), "profiles"))
+  let key = choose_pick_key(station, of_name)
+  let raw_draft = self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null)
+  let (asked_ids, _) = choose_asked_accounts(raw_draft, present::cj_at(v, "value"))
+  if asked_ids.length() == 1 {
+    return Err(invalid_params(i18n::tr(lang, "core-logic.choose.repick.none")))
+  }
+  let subset : Option[Array[String]] = if asked_ids.length() > 1 { Some(asked_ids) } else { None }
   let params = match subset {
-    Some(ps) => if ps.length() > 1 {
-      base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(skey)), ("profiles", present::ch_str_arr(ps)), ("repick", base_codec::json_bool(true))])
-    } else {
-      base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(skey)), ("profile", base_codec::Json::Null), ("repick", base_codec::json_bool(true))])
-    }
+    Some(ps) => base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(skey)), ("profiles", present::ch_str_arr(ps)), ("repick", base_codec::json_bool(true))])
     None => base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(skey)), ("profile", base_codec::Json::Null), ("repick", base_codec::json_bool(true))])
   }
   match ops_request("session.settings", params) {
@@ -744,7 +806,6 @@ fn ClientCore::choose_repick(self : ClientCore, station : String, of_name : Stri
       None => ()
     }
   }
-  let key = choose_pick_key(station, of_name)
   match self.choose.drafts.get(key) {
     Some(draft) => if subset.is_none() {
       let value = present::cj_at(v, "value")

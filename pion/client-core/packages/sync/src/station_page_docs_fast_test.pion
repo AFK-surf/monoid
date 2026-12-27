@@ -1,0 +1,411 @@
+// Real-SQLite (4 KiB WAL) regression, parity, zero-write, and scale tests for
+// `store::station_page_documents("software" | "formerly")` using `station_part` + `station_fit`
+// (`PAGE_CLEAN_KEY`) covering-index fast paths.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn spd_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("station_page_docs_fast_test: " + msg)
+  }
+}
+
+fn spd_old_formerly_sql() -> String {
+  "SELECT s.address,s.confirmed,json_object(" +
+  "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))" +
+  ") FROM station s LEFT JOIN station_part p ON p.address=s.address " +
+  "WHERE s.kind='overview' AND json_valid(s.json) " +
+  "AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY s.address"
+}
+
+fn spd_query_old_formerly(db : sql::Sql, ws : String) -> Array[store::StationDocRow] {
+  sto_ok(store::rows_typed(
+    db,
+    spd_old_formerly_sql(),
+    [sql::SqlParam::Text(ws)],
+    fn(r : sql::SqlRow) -> store::StationDocRow {
+      store::StationDocRow::{ address: r.col_text(0), kind: "overview", json: r.col_text(2), confirmed: r.col_opt_int64(1) }
+    },
+  ))
+}
+
+fn spd_is_write_sql(s : String) -> Bool {
+  s.starts_with("INSERT") || s.starts_with("UPDATE") || s.starts_with("DELETE") || s.starts_with("REPLACE")
+}
+
+fn spd_pad_kb(kb : Int) -> String {
+  let sb = StringBuilder::new()
+  let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  // 16 * 64 = 1024 bytes per KB
+  for _ in 0..<(kb * 16) {
+    sb.write_string(chunk)
+  }
+  sb.to_string()
+}
+
+fn spd_seed_stations(db : sql::Sql, ws : String, count : Int, pad : String) -> Unit {
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<count {
+      let idx = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+      let addr = ws + "/st-" + idx
+      let doc = "{\"id\":\"s" + idx + "\",\"name\":\"Station " + idx + "\",\"online\":true,\"updates\":[{\"id\":\"station\",\"version\":\"1.0\",\"latest\":\"1.1\",\"newer\":true}],\"copies\":{\"formerly\":[\"old-" + idx + "\"]},\"pad\":\"" + pad + "\"}"
+      let v = match base_codec::json_parse(doc) {
+        base_codec::JsonParseResult::Ok(j) => j
+        _ => panic("bad seed json")
+      }
+      let _ = sto_ok(store::upsert_overview_with_parts(b, addr, v, doc, Map::new(), None, None, sql_station_overview_upsert()))
+      let _ = sto_ok(b.run_typed(
+        "UPDATE station SET confirmed = ? WHERE address = ? AND kind = 'overview'",
+        params=[sql::SqlParam::Int64(100L + i.to_int64()), sql::SqlParam::Text(addr)],
+      ))
+    }
+    sql::SqlResult::Ok(())
+  }))
+}
+
+fn spd_plan_text(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> String {
+  let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, params)
+  let parts : Array[String] = []
+  for r in rows {
+    parts.push(sql::col_text(r, 3))
+  }
+  parts.join(" | ")
+}
+
+fn spd_capture_pass1(sh : sqlite_shell::SqliteShell, from : Int) -> String {
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.contains("FROM station s LEFT JOIN station_part p") && q.contains("LEFT JOIN station_fit f") {
+      return q
+    }
+  }
+  panic("station_page_docs_fast_test: did not capture Pass 1 SQL from sh.ran")
+}
+
+fn spd_measure_page(
+  sh : sqlite_shell::SqliteShell,
+  db : sql::Sql,
+  cold : sql::Sql,
+  ws : String,
+  page : String,
+) -> (Int64, Int64, Int64, Int64) {
+  db.invalidate_caches()
+  let old_from = sh.ran.length()
+  let old_t0 = clock_monotonic_us()
+  let old_rows = if page == "software" { sto_query_old_software(cold, ws) } else { spd_query_old_formerly(cold, ws) }
+  let old_us = clock_monotonic_us() - old_t0
+  let old_steps = sto_total_vm_steps(sh, old_from)
+
+  db.invalidate_caches()
+  let new_from = sh.ran.length()
+  let new_t0 = clock_monotonic_us()
+  let new_rows = sto_ok(store::station_page_documents(db, ws, page))
+  let new_us = clock_monotonic_us() - new_t0
+  let new_steps = sto_total_vm_steps(sh, new_from)
+
+  sto_assert_rows_equal(new_rows, old_rows, "scale parity page=" + page + " ws=" + ws)
+  let new_writes = sto_count_sql(sh, new_from, spd_is_write_sql)
+  spd_must(new_writes == 0, "classified cold read must write 0 rows for " + page + ", got " + new_writes.to_string())
+  let pass2 = sto_count_sql(sh, new_from, fn(q : String) -> Bool { q.contains("json_valid(s.json)") })
+  spd_must(pass2 == 0, "clean scale read must not hit Pass 2 for " + page + ", got " + pass2.to_string() + " old_steps=" + old_steps.to_string() + " new_steps=" + new_steps.to_string() + " ready_diag=" + base_codec::json_stringify(base_codec::json_arr(mt_rows(db, "SELECT count(*), count(p.brief), count(p.brief_rev), count(p.software_rev), count(p.formerly), count(p.formerly_rev), count(f.readable), sum(f.readable) FROM station s LEFT JOIN station_part p ON p.address=s.address LEFT JOIN station_fit f ON f.address=s.address AND f.shapes='page/clean/1' WHERE s.kind='overview'")[0])))
+  (old_steps, new_steps, old_us, new_us)
+}
+
+test "station_page_docs: covering index EQP and clean mask helper" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/spd-eqp-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "spd-eqp", path)
+  spd_seed_stations(db, "ws-eqp", 5, "x")
+
+  // Capture the actual Pass 1 SQL executed by `station_page_documents` rather than hand-copying SQL.
+  db.invalidate_caches()
+  let sw_from = sh.ran.length()
+  let _ = sto_ok(store::station_page_documents(db, "", "software"))
+  let sw_q = spd_capture_pass1(sh, sw_from)
+
+  db.invalidate_caches()
+  let fm_from = sh.ran.length()
+  let _ = sto_ok(store::station_page_documents(db, "", "formerly"))
+  let fm_q = spd_capture_pass1(sh, fm_from)
+
+  let eqp_params = [base_codec::json_str(store::PAGE_CLEAN_KEY), base_codec::json_str("")]
+  let sw_plan = spd_plan_text(db, sw_q, eqp_params)
+  let fm_plan = spd_plan_text(db, fm_q, eqp_params)
+  cw_say("SPD_EQP|software=" + sw_plan + "|formerly=" + fm_plan)
+  spd_must(sw_plan.contains("COVERING INDEX station_kind_addr_confirmed") && !sw_plan.contains("SCAN"), "software Pass 1 must use covering index: " + sw_plan)
+  spd_must(fm_plan.contains("COVERING INDEX station_kind_addr_confirmed") && !fm_plan.contains("SCAN"), "formerly Pass 1 must use covering index: " + fm_plan)
+
+  // Verify station_page_clean_mask edge cases.
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => panic("bad json: " + s)
+    }
+  }
+  spd_must(store::station_page_clean_mask(parse("[1,2]")) == 0L, "non-object mask == 0")
+  spd_must(store::station_page_clean_mask(parse("{\"id\":\"s1\"}")) == 3L, "clean object mask == 3")
+  spd_must(store::station_page_clean_mask(parse("{\"software\":null}")) == 2L, "software null clears bit 0")
+  spd_must(store::station_page_clean_mask(parse("{\"overview\":{\"dismissedUpdate\":\"1\"}}")) == 2L, "nested dismissedUpdate clears bit 0")
+  spd_must(store::station_page_clean_mask(parse("{\"overview\":{\"copies\":{\"formerly\":null}}}")) == 1L, "nested formerly null clears bit 1")
+  spd_must(store::station_page_clean_mask(parse("{\"\\u0073oftware\":{},\"overview\":{\"copies\":{\"formerly\":[\"a\"]}}}")) == 0L, "escaped software + nested formerly clears both")
+  spd_must(store::station_page_clean_mask(parse("{\"overview\":\"not-obj\",\"copies\":{\"formerly\":[\"top\"]}}")) == 3L, "non-object overview & top-level formerly stays clean")
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "station_page_docs: formerly matrix, zero-write proof, raw SQL invalidation, in-tx backfill & rename fallback" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/spd-mat-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "spd-mat", path)
+
+  let put_ov = fn(addr : String, json : String, conf : Option[Int64]) -> Unit {
+    match base_codec::json_parse(json) {
+      base_codec::JsonParseResult::Ok(v) if v is base_codec::Json::Obj(_) => {
+        sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+          let _ = sto_ok(store::upsert_overview_with_parts(b, addr, v, json, Map::new(), None, None, sql_station_overview_upsert()))
+          if conf is Some(c) {
+            let _ = sto_ok(b.run_typed("UPDATE station SET confirmed = ? WHERE address = ? AND kind = 'overview'",
+              params=[sql::SqlParam::Int64(c), sql::SqlParam::Text(addr)]))
+          }
+          sql::SqlResult::Ok(())
+        }))
+      }
+      _ => {
+        let _ = sto_ok(db.run_typed(
+          "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)",
+          params=[sql::SqlParam::Text(addr), sql::SqlParam::Text(json), match conf { Some(c) => sql::SqlParam::Int64(c); None => sql::SqlParam::Null }],
+        ))
+      }
+    }
+  }
+
+  put_ov("ws-fm/01-normal", "{\"id\":\"s1\",\"copies\":{\"formerly\":[\"a\",\"b\"]}}", Some(1L))
+  put_ov("ws-fm/02-missing", "{\"id\":\"s2\"}", Some(2L))
+  put_ov("ws-fm/03-mixed", "{\"id\":\"s3\",\"copies\":{\"formerly\":[\"ok\",1,null,{}]}}", Some(3L))
+  put_ov("ws-fm/04-nested", "{\"id\":\"s4\",\"copies\":{\"formerly\":[\"top\"]},\"overview\":{\"copies\":{\"formerly\":[\"nested\"]}}}", Some(4L))
+  put_ov("ws-fm/05-nested-null", "{\"id\":\"s5\",\"copies\":{\"formerly\":[\"top\"]},\"overview\":{\"copies\":{\"formerly\":null}}}", Some(5L))
+  put_ov("ws-fm/06-top-null", "{\"id\":\"s6\",\"copies\":{\"formerly\":null}}", Some(6L))
+  put_ov("ws-fm/07-invalid", "{broken-json", Some(7L))
+  put_ov("ws-fm/08-array", "[1,2,3]", Some(8L))
+  put_ov("ws-fm/09-esc-ov", "{\"id\":\"s9\",\"\\u006fverview\":{\"copies\":{\"formerly\":[\"esc\"]}}}", Some(9L))
+  put_ov("ws-fm/10-unbackfilled", "{\"id\":\"s10\",\"copies\":{\"formerly\":[\"ub\"]}}", Some(10L))
+  sto_ok(db.run_typed("DELETE FROM station_part WHERE address = ?", params=[sql::SqlParam::Text("ws-fm/10-unbackfilled")]))
+  put_ov("ws-fm/11-no-fm-rev", "{\"id\":\"s11\",\"copies\":{\"formerly\":[\"nr\"]}}", Some(11L))
+  sto_ok(db.run_typed("UPDATE station_part SET formerly_rev = NULL WHERE address = ?", params=[sql::SqlParam::Text("ws-fm/11-no-fm-rev")]))
+  // Split made=2 row written via write_overview.
+  let ev_split = sto_make_events(rt, db, "ws-fm/12-split")
+  let split_v = match base_codec::json_parse("{\"id\":\"s12\",\"name\":\"Split\",\"online\":true,\"copies\":{\"formerly\":[\"split-old\"]},\"updates\":[{\"id\":\"station\",\"version\":\"1.0\"}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad split json")
+  }
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = sto_ok(ev_split.write_overview(b, split_v, [], overview_tag=Some(("sp-fm", "sc-fm"))))
+    sql::SqlResult::Ok(())
+  }))
+  put_ov("ws-other/o1", "{\"id\":\"o1\",\"copies\":{\"formerly\":[\"other\"]}}", Some(12L))
+  put_ov("c", "{\"id\":\"sc\",\"copies\":{\"formerly\":[\"cc\"]}}", Some(13L))
+  put_ov("\u{0}complete", "{\"id\":\"s0\",\"copies\":{\"formerly\":[\"nul\"]}}", Some(14L))
+
+  // Zero-write proof for `formerly` even when station_fit has no PAGE_CLEAN_KEY rows.
+  sto_ok(db.exec("DELETE FROM station_fit"))
+  for ws in ["", "ws-fm", "ws-other"] {
+    db.invalidate_caches()
+    let from = sh.ran.length()
+    let got = sto_ok(store::station_page_documents(db, ws, "formerly"))
+    let writes = sto_count_sql(sh, from, spd_is_write_sql)
+    spd_must(writes == 0, "formerly must perform 0 SQLite writes on ws=" + ws + ", got " + writes.to_string())
+    sto_assert_rows_equal(got, spd_query_old_formerly(cold, ws), "formerly unclassified ws=" + ws)
+  }
+  spd_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_fit")[0], 0) == 0, "station_fit untouched by formerly reads")
+
+  // In-transaction backfill proof for `software`: write FIRST so a real transaction is actually open
+  // (`db.in_transaction() == Ok(true)` and `!db.has_soon_open()`).
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = sto_ok(b.run_typed("UPDATE station SET confirmed = 99 WHERE address = 'ws-fm/01-normal' AND kind = 'overview'"))
+    spd_must(db.in_transaction() is sql::SqlResult::Ok(true) && !db.has_soon_open(), "real non-soon tx must be open")
+    let tx_from = sh.ran.length()
+    db.invalidate_caches()
+    let got = sto_ok(store::station_page_documents(db, "ws-fm", "software"))
+    let tx_begins = sto_count_sql(sh, tx_from, fn(q : String) -> Bool { q.starts_with("BEGIN") || q.starts_with("COMMIT") })
+    spd_must(tx_begins == 0, "in-tx backfill must not BEGIN or COMMIT, got " + tx_begins.to_string())
+    sto_assert_rows_equal(got, sto_query_old_software(db, "ws-fm"), "software in-tx backfill parity")
+    sql::SqlResult::Ok(())
+  }))
+  spd_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_fit WHERE shapes='page/clean/1'")[0], 0) > 0, "software backfilled page/clean/1 in-tx")
+
+  // Now `formerly` hits the classified fast path for clean rows, still matching byte-for-byte.
+  for ws in ["", "ws-fm", "ws-other"] {
+    db.invalidate_caches()
+    sto_assert_rows_equal(sto_ok(store::station_page_documents(db, ws, "formerly")), spd_query_old_formerly(cold, ws), "formerly classified ws=" + ws)
+  }
+
+  // Read-only handle parity for `formerly` and `software`.
+  db.set_read_only(true)
+  for ws in ["", "ws-fm", "ws-other"] {
+    sto_assert_rows_equal(sto_ok(store::station_page_documents(db, ws, "formerly")), spd_query_old_formerly(cold, ws), "ro formerly ws=" + ws)
+    sto_assert_rows_equal(sto_ok(store::station_page_documents(db, ws, "software")), sto_query_old_software(cold, ws), "ro software ws=" + ws)
+  }
+  db.set_read_only(false)
+
+  // Raw SQL UPDATE invalidates station_fit via station_fit_set trigger and reveals new values immediately.
+  sto_ok(db.run_typed(
+    "UPDATE station SET json = ? WHERE address = 'ws-fm/01-normal' AND kind = 'overview'",
+    params=[sql::SqlParam::Text("{\"id\":\"s1\",\"software\":{\"version\":\"9.9\"},\"overview\":{\"copies\":{\"formerly\":[\"updated\"]}}}")],
+  ))
+  db.invalidate_caches()
+  let fm_after = sto_ok(store::station_page_documents(db, "ws-fm", "formerly"))
+  sto_assert_rows_equal(fm_after, spd_query_old_formerly(cold, "ws-fm"), "formerly after raw SQL update")
+  let sw_after = sto_ok(store::station_page_documents(db, "ws-fm", "software"))
+  sto_assert_rows_equal(sw_after, sto_query_old_software(cold, "ws-fm"), "software after raw SQL update")
+  let mut saw_updated_fm = false
+  for r in fm_after {
+    if r.address == "ws-fm/01-normal" && r.json.contains("\"updated\"") { saw_updated_fm = true }
+  }
+  spd_must(saw_updated_fm, "raw SQL update invalidated cached formerly clean bit")
+
+  // Schema rename fallback: ALTER TABLE station_part RENAME COLUMN software TO old_software.
+  sto_ok(db.exec("ALTER TABLE station_part RENAME COLUMN software TO old_software"))
+  db.invalidate_caches()
+  let fallback_rows = sto_ok(store::station_page_documents(db, "ws-fm", "software"))
+  spd_must(fallback_rows.length() > 0, "rename fallback returns overview rows without SQL error")
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "station_page_docs: soon-batch backfill stays open with 0 commits, rollback leaves no phantom cache, and keep_missing_overview_fits writes page/clean/1" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/spd-soon-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "spd-soon", path)
+
+  let seed_json = "{\"id\":\"s1\",\"name\":\"Base\",\"online\":true,\"updates\":[{\"id\":\"station\",\"version\":\"1.0\"}]}"
+  let seed_v = match base_codec::json_parse(seed_json) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad json") }
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = sto_ok(store::upsert_overview_with_parts(b, "ws-soon/st-1", seed_v, seed_json, Map::new(), None, None, sql_station_overview_upsert()))
+    sql::SqlResult::Ok(())
+  }))
+  sto_ok(db.exec("DELETE FROM station_fit"))
+
+  let noop_sched = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let soon_json = "{\"id\":\"s1\",\"name\":\"SoonName\",\"online\":true,\"updates\":[{\"id\":\"station\",\"version\":\"2.0\"}]}"
+  let soon_v = match base_codec::json_parse(soon_json) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad json") }
+
+  // 1) Backfill inside an open `soon` batch must NOT commit prematurely and must flush cleanly.
+  sto_ok(sql::Burst::new(db).in_soon_tx(noop_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = sto_ok(store::upsert_overview_with_parts(b, "ws-soon/st-1", soon_v, soon_json, Map::new(), None, None, sql_station_overview_upsert()))
+    sql::SqlResult::Ok(())
+  }))
+  spd_must(db.has_soon_open(), "soon batch open before software read")
+  let from_read = sh.ran.length()
+  db.invalidate_caches()
+  let rows_in_soon = sto_ok(store::station_page_documents(db, "ws-soon", "software"))
+  let premature_commits = sto_count_sql(sh, from_read, fn(q : String) -> Bool { q.starts_with("COMMIT") })
+  spd_must(db.has_soon_open(), "soon batch must stay open after software backfill read")
+  spd_must(premature_commits == 0, "software backfill must issue 0 COMMITs during open soon batch, got " + premature_commits.to_string())
+  spd_must(rows_in_soon.length() == 1 && rows_in_soon[0].json.contains("SoonName"), "software read sees uncommitted soon row")
+  spd_must(sql::col_int(mt_rows(cold, "SELECT count(*) FROM station_fit WHERE shapes='page/clean/1'")[0], 0) == 0, "cold conn does not see uncommitted backfill yet")
+  sto_ok(db.flush_soon())
+  spd_must(!db.has_soon_open(), "soon batch closed after flush")
+  spd_must(sql::col_int(mt_rows(cold, "SELECT count(*) FROM station_fit WHERE shapes='page/clean/1' AND address='ws-soon/st-1'")[0], 0) == 1, "backfill landed after flush_soon")
+
+  // 2) Forced backfill failure / auto-rollback must NOT leave rolled-back phantom rows in `station_software`.
+  sto_ok(db.exec("DELETE FROM station_fit"))
+  let phantom_json = "{\"id\":\"s1\",\"name\":\"Phantom\",\"online\":true,\"updates\":[{\"id\":\"station\",\"version\":\"9.9\"}]}"
+  let phantom_v = match base_codec::json_parse(phantom_json) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad json") }
+  sto_ok(sql::Burst::new(db).in_soon_tx(noop_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = sto_ok(store::upsert_overview_with_parts(b, "ws-soon/st-1", phantom_v, phantom_json, Map::new(), None, None, sql_station_overview_upsert()))
+    sql::SqlResult::Ok(())
+  }))
+  spd_must(db.has_soon_open(), "soon batch open before failing backfill")
+  sh.refuse.set("sql.run", "SQLITE_FULL: database or disk is full")
+  db.invalidate_caches()
+  let after_err = sto_ok(store::station_page_documents(db, "ws-soon", "software"))
+  sh.refuse.remove("sql.run")
+  spd_must(after_err.length() == 1 && !after_err[0].json.contains("Phantom"), "rollback fallback must not return phantom row: " + after_err[0].json)
+  let warm_after = sto_ok(store::station_page_documents(db, "ws-soon", "software"))
+  spd_must(warm_after.length() == 1 && !warm_after[0].json.contains("Phantom") && warm_after[0].json.contains("SoonName"), "station_software cache must not keep phantom row")
+  if db.has_soon_open() { db.rollback_soon() }
+
+  // 3) `keep_missing_overview_fits` writes `PAGE_CLEAN_KEY` alongside `OVERVIEW_FIT_KEY`.
+  sto_ok(db.exec("DELETE FROM station_fit"))
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, db, FileStation::new().transport(), fn() -> Unit {})
+  spd_must(core.keep_missing_overview_fits("ws-soon"), "keep_missing_overview_fits succeeded")
+  spd_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_fit WHERE address='ws-soon/st-1' AND shapes='" + store::OVERVIEW_FIT_KEY + "'")[0], 0) == 1, "keep_missing_overview_fits wrote OVERVIEW_FIT_KEY")
+  spd_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_fit WHERE address='ws-soon/st-1' AND shapes='" + store::PAGE_CLEAN_KEY + "'")[0], 0) == 1, "keep_missing_overview_fits wrote PAGE_CLEAN_KEY")
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "station_page_docs: 5/15/50 x 200KB fast path touches 0 s.json and 200KB->600KB stays O(1)" {
+  let pad200 = spd_pad_kb(200)
+  let mut sw_steps_200 = 0L
+  let mut fm_steps_200 = 0L
+  for n in [5, 15, 50] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let path = wci_tmpdir() + "/spd-scale-" + n.to_string() + "-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+    let (db, cold) = sto_open_disk_wal(rt, sh, "spd-scale-" + n.to_string(), path)
+    spd_seed_stations(db, "ws-pd", n, pad200)
+    // Backfill page/clean/1 once via software read.
+    let _ = sto_ok(store::station_page_documents(db, "ws-pd", "software"))
+    for page in ["software", "formerly"] {
+      let (old_steps, new_steps, old_us, new_us) = spd_measure_page(sh, db, cold, "ws-pd", page)
+      let step_drop_pct = if old_steps > 0L { ((old_steps - new_steps) * 100L) / old_steps } else { 0L }
+      let time_drop_pct = if old_us > 0L { ((old_us - new_us) * 100L) / old_us } else { 0L }
+      let line = "SPD_SCALE|page=" + page + "|n=" + n.to_string() + "|pad_kb=200" +
+      "|old_steps=" + old_steps.to_string() + "|new_steps=" + new_steps.to_string() +
+      "|step_drop_pct=" + step_drop_pct.to_string() +
+      "|old_us=" + old_us.to_string() + "|new_us=" + new_us.to_string() +
+      "|time_drop_pct=" + time_drop_pct.to_string()
+      cw_say(line)
+      if n == 50 {
+        if page == "software" { sw_steps_200 = new_steps } else { fm_steps_200 = new_steps }
+      }
+    }
+    cold.close()
+    db.close()
+    sh.dispose()
+    sto_cleanup_disk_db(path)
+  }
+
+  // Expand s.json from 200 KB to 600 KB across 50 stations: fast-path VM steps must stay strictly O(1).
+  let pad600 = spd_pad_kb(600)
+  let rt6 = effect::Runtime::new()
+  let sh6 = sqlite_shell::SqliteShell::new(rt6)
+  let path6 = wci_tmpdir() + "/spd-scale-600-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db6, cold6) = sto_open_disk_wal(rt6, sh6, "spd-scale-600", path6)
+  spd_seed_stations(db6, "ws-pd", 50, pad600)
+  let _ = sto_ok(store::station_page_documents(db6, "ws-pd", "software"))
+  for page in ["software", "formerly"] {
+    let (old_steps, new_steps, old_us, new_us) = spd_measure_page(sh6, db6, cold6, "ws-pd", page)
+    let step_drop_pct = if old_steps > 0L { ((old_steps - new_steps) * 100L) / old_steps } else { 0L }
+    let time_drop_pct = if old_us > 0L { ((old_us - new_us) * 100L) / old_us } else { 0L }
+    let line = "SPD_SCALE|page=" + page + "|n=50|pad_kb=600" +
+    "|old_steps=" + old_steps.to_string() + "|new_steps=" + new_steps.to_string() +
+    "|step_drop_pct=" + step_drop_pct.to_string() +
+    "|old_us=" + old_us.to_string() + "|new_us=" + new_us.to_string() +
+    "|time_drop_pct=" + time_drop_pct.to_string()
+    cw_say(line)
+    let base_steps = if page == "software" { sw_steps_200 } else { fm_steps_200 }
+    spd_must(new_steps == base_steps, page + " fast path VM steps grew with s.json size: 200KB=" + base_steps.to_string() + " 600KB=" + new_steps.to_string())
+  }
+  cold6.close()
+  db6.close()
+  sh6.dispose()
+  sto_cleanup_disk_db(path6)
+}

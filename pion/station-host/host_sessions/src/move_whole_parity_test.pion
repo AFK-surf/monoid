@@ -125,7 +125,9 @@ test "whole move: build_whole_repos_items marks have without writing repos-moved
   let moved_c : Map[String, Bool] = Map::new()
   let items_c = match build_whole_repos_items(dir_c, "ws1", "ws1", lang, fn(urls : Array[String]) -> Result[base_codec::Json, String] {
     chunk_sizes.push(urls.length())
-    Ok(base_codec::json_obj([("have", base_codec::json_obj([]))]))
+    let have : Array[(String, base_codec::Json)] = []
+    for u in urls { have.push((u, base_codec::json_bool(false))) }
+    Ok(base_codec::json_obj([("have", base_codec::json_obj(have))]))
   }, moved_c) { Ok(xs) => xs; Err(e) => panic(e) }
   mwp_check(items_c.length() == 502, "expected 502 items, got " + items_c.length().to_string())
   mwp_check(chunk_sizes.length() == 2 && chunk_sizes[0] == 500 && chunk_sizes[1] == 2, "expected chunks [500, 2], got " + chunk_sizes.length().to_string())

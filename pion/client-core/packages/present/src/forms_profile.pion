@@ -20,6 +20,7 @@ pub struct ProfileDraft {
   acp_command : String
   acp_args : String
   acp_env : String
+  acp_config : String
   error : Option[String]
 }
 
@@ -106,6 +107,63 @@ fn fm_region(id : String, china : Bool, lang : String) -> core_bus::TypedFlowOpt
   core_bus::TypedFlowOption::{ id, label: if china { i18n::tr(lang, "core-views.flow.region.china") } else { i18n::tr(lang, "core-views.flow.region.global") } }
 }
 
+/// Validated `provider.runtime` plugin summary advertised by a station overview (`runtimePlugins`).
+struct FmRuntimePlugin {
+  id : String
+  name : String
+  label : Option[String]
+  transports : Array[String]
+  framing : String
+  capabilities : Array[String]
+}
+
+fn fm_runtime_plugins(overview : base_codec::Json) -> Array[FmRuntimePlugin] {
+  let out : Array[FmRuntimePlugin] = []
+  let items = cj_arr(overview, "runtimePlugins")
+  for item in items {
+    if out.length() >= 64 { break }
+    let id = match cj_string(item, "id") {
+      Some(s) if pp_acp_plugin_id_valid(s) => s
+      _ => continue
+    }
+    let transports : Array[String] = []
+    let mut bad = false
+    for x in cj_arr(item, "transports") {
+      match x {
+        base_codec::Json::Str(t) if t == "stdio" || t == "http_sse" =>
+        if !ch_has(transports, t) { transports.push(t) }
+        _ => { bad = true; break }
+      }
+    }
+    if bad || transports.is_empty() { continue }
+    let framing = match cj_string(item, "framing") {
+      Some(f) if f == "ndjson" || f == "sse" => f
+      _ => continue
+    }
+    let name = cj_string(item, "name").unwrap_or("")
+    let label = match cj_string(item, "label") { Some(l) if fm_trim(l) != "" => Some(l); _ => None }
+    let capabilities : Array[String] = []
+    for x in cj_arr(item, "capabilities") {
+      match x {
+        base_codec::Json::Str(cap) =>
+        if !ch_has(capabilities, cap) { capabilities.push(cap) }
+        _ => ()
+      }
+    }
+    out.push(FmRuntimePlugin::{ id, name: if fm_trim(name) == "" { id } else { name }, label, transports, framing, capabilities })
+  }
+  out
+}
+
+fn fm_find_runtime_plugin(list : Array[FmRuntimePlugin], id : String) -> Option[FmRuntimePlugin] {
+  for rp in list {
+    if rp.id == id { return Some(rp) }
+  }
+  None
+}
+
+let FM_RUNTIME_PREFIX : String = "runtime-plugin:"
+
 /// What a station offers its profiles: the providers it takes a key for (`keyed`: its `apiProviders`), the runtimes it
 /// runs, those of them the Google AI Ultra plan signs in, and whether it signs in to OpenCode's console and to Colab and
 /// lets the viewer give a command of their own.
@@ -116,6 +174,7 @@ struct FmOffers {
   console : Bool
   colab : Bool
   acp : Bool
+  runtime_plugins : Array[FmRuntimePlugin]
 }
 
 fn fm_offers(overview : base_codec::Json) -> FmOffers {
@@ -131,6 +190,7 @@ fn fm_offers(overview : base_codec::Json) -> FmOffers {
     console: cj_true(overview, "consoleSignIn"),
     colab: ch_has(ch_strings(cj_arr(overview, "profileServices"), empty=false), "colab"),
     acp: fm_can_manage_acp_of(overview),
+    runtime_plugins: fm_runtime_plugins(overview),
   }
 }
 
@@ -169,6 +229,7 @@ fn fm_group_title(group : String, lang : String) -> String {
     "labs" => i18n::tr(lang, "core-views.flow.group.labs")
     "gateways" => i18n::tr(lang, "core-views.flow.group.gateways")
     "hosted" => i18n::tr(lang, "core-views.flow.group.hosted")
+    "plugins" => i18n::tr(lang, "core-views.flow.group.plugins")
     _ => i18n::tr(lang, "core-views.flow.group.local")
   }
 }
@@ -206,13 +267,32 @@ fn fm_groups(at : FmOffers, lang : String) -> Array[(String, Array[FmTile])] {
         if runs(r) { tiles.push(FmTile::{ shown: fm_plan_tile(r, r, "api-provider"), key: false, plan: true, vertex: false, colab: false }) }
       }
     }
+    if group == "plugins" && at.acp && runs("acp") && at.runtime_plugins.length() > 0 {
+      for rp in at.runtime_plugins {
+        let base_title = match rp.label { Some(l) => l; None => rp.name }
+        let mut dup = false
+        for other in at.runtime_plugins {
+          if other.id != rp.id {
+            let other_title = match other.label { Some(l) => l; None => other.name }
+            if other_title == base_title {
+              dup = true
+              break
+            }
+          }
+        }
+        let title = if dup { base_title + " (" + rp.id + ")" } else { base_title }
+        tiles.push(env(FM_RUNTIME_PREFIX + rp.id, title, Some("plug"), "acp"))
+      }
+    }
     if group == "local" {
       for r in at.runtimes {
         if r == "mar" || (r == "qodercn" && runs("qoder")) { continue }
         if fm_is_qoder(r) {
           if runs("acp") { tiles.push(env("qoder", runtime_label("qoder"), Some("acp"), "acp")) }
         } else if r == "acp" {
-          if at.acp { tiles.push(env("acp-custom", i18n::tr(lang, "core-views.flow.acp"), Some("acp"), "acp")) }
+          if at.acp {
+            tiles.push(env("acp-custom", i18n::tr(lang, "core-views.flow.acp"), Some("acp"), "acp"))
+          }
         } else {
           tiles.push(env("env-" + r, i18n::tr(lang, "core-views.flow.env", [("runtime", runtime_label(r))]), None, r))
         }
@@ -335,7 +415,39 @@ fn fm_ways_of(tile : FmTile, ultra : Array[String]) -> Int {
 
 /// `blank`: a draft with nothing picked.
 fn fm_profile_blank() -> ProfileDraft {
-  ProfileDraft::{ provider: "", method: "", endpoint: "", protocol: "", region: "", key: "", acp_name: "", acp_command: "", acp_args: "", acp_env: "", error: None }
+  ProfileDraft::{ provider: "", method: "", endpoint: "", protocol: "", region: "", key: "", acp_name: "", acp_command: "", acp_args: "", acp_env: "", acp_config: "", error: None }
+}
+
+/// Parses optional `key=value` lines for `acp.config` via `core_bus::acp_config_parse`.
+pub fn fm_acp_parse_config(raw : String, lang : String) -> (Array[(String, base_codec::Json)], Option[String]) {
+  match core_bus::acp_config_parse(raw) {
+    Ok(entries) => {
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(entries.length())
+      for e in entries {
+        let jv : base_codec::Json = match e.value {
+          core_bus::TypedAcpConfigVal::Str(s) => base_codec::json_str(s)
+          core_bus::TypedAcpConfigVal::Bool(b) => base_codec::json_bool(b)
+          core_bus::TypedAcpConfigVal::Int(i) => base_codec::json_int64(i)
+          core_bus::TypedAcpConfigVal::Null => base_codec::json_null()
+        }
+        out.push((e.key, jv))
+      }
+      (out, None)
+    }
+    Err(_) => ([], Some(i18n::tr(lang, "core-views.flow.runtime_plugin_invalid_config")))
+  }
+}
+
+fn fm_runtime_transport_text(transports : Array[String], lang : String) -> String {
+  let parts : Array[String] = []
+  for t in transports {
+    if t == "http_sse" {
+      parts.push("HTTP + SSE")
+    } else if t == "stdio" {
+      parts.push(i18n::tr(lang, "core-views.flow.runtime_transport_stdio"))
+    }
+  }
+  parts.join(i18n::tr(lang, "core-views.list_separator"))
 }
 
 fn fm_acp_cmd_valid(cmd : String) -> Bool {
@@ -514,6 +626,7 @@ pub fn fm_profile_view(d : FormProfile, overview : base_codec::Json, manages : B
     acp_command: draft.acp_command,
     acp_args: draft.acp_args,
     acp_env: draft.acp_env,
+    acp_config: draft.acp_config,
     pending: d.pending,
     error: draft.error,
     rev: d.rev,
@@ -647,6 +760,64 @@ pub fn fm_profile_view(d : FormProfile, overview : base_codec::Json, manages : B
     let login = i18n::tr(lang, "core-views.flow.qoder_login", [("name", name), ("command", fm_qoder_cli(edition) + " login")])
     return { ..v, hint: login, can_submit: allow_submit, submit_label: verify_add }
   }
+  if tile_id.starts_with(FM_RUNTIME_PREFIX) {
+    let pid = tile_id.slice(FM_RUNTIME_PREFIX.length(), tile_id.length())
+    match fm_find_runtime_plugin(at.runtime_plugins, pid) {
+      Some(rp) => {
+        let has_stdio = ch_has(rp.transports, "stdio")
+        let has_http_sse = ch_has(rp.transports, "http_sse")
+        let show_cmd = has_stdio
+        let need_cmd = has_stdio && !has_http_sse
+        let (_, env_err) = if show_cmd { fm_acp_parse_env(draft.acp_env, lang) } else { ([], None) }
+        let (_, cfg_err) = fm_acp_parse_config(draft.acp_config, lang)
+        let cmd_trimmed = fm_trim(draft.acp_command)
+        let args_err = if show_cmd && cmd_trimmed == "" && fm_acp_split_args(draft.acp_args).length() > 0 {
+          Some(i18n::tr(lang, "core-views.flow.runtime_plugin_args_without_command"))
+        } else { None }
+        let cmd_ok = if need_cmd {
+          fm_acp_cmd_valid(draft.acp_command)
+        } else if show_cmd && cmd_trimmed != "" {
+          fm_acp_cmd_valid(draft.acp_command)
+        } else { true }
+        let err = match draft.error {
+          Some(e) => Some(e)
+          None => match args_err {
+            Some(e) => Some(e)
+            None => env_err
+          }
+        }
+        let framing_text = if rp.framing == "sse" { "SSE" } else { "NDJSON" }
+        let transport_text = fm_runtime_transport_text(rp.transports, lang)
+        let hint = if rp.transports.length() == 1 && rp.transports[0] == "http_sse" && rp.framing == "sse" {
+          i18n::tr(lang, "core-views.flow.runtime_plugin_hint_plain", [
+            ("id", rp.id),
+            ("transport", transport_text),
+          ])
+        } else {
+          i18n::tr(lang, "core-views.flow.runtime_plugin_hint", [
+            ("id", rp.id),
+            ("transport", transport_text),
+            ("framing", framing_text),
+          ])
+        }
+        return {
+          ..v,
+          show_acp: true,
+          acp_plugin: Some(rp.id),
+          acp_show_command: show_cmd,
+          acp_need_command: need_cmd,
+          acp_show_config: true,
+          acp_hint: Some(hint),
+          acp_config_hint: Some(i18n::tr(lang, "core-views.flow.runtime_plugin_config_hint")),
+          acp_config_error: cfg_err,
+          can_submit: allow_submit && cmd_ok && args_err is None && cfg_err is None && (!show_cmd || env_err is None),
+          error: err,
+          submit_label: verify_add,
+        }
+      }
+      None => ()
+    }
+  }
   if tile_id == "acp-custom" {
     let (_, env_err) = fm_acp_parse_env(draft.acp_env, lang)
     return {
@@ -738,7 +909,7 @@ pub fn fm_profile_edit(d : FormProfile, overview : base_codec::Json, patch : bas
     let both = tile is Some(t) && fm_ways_of(t, at.ultra) > 1
     d.value = if both && d.value.method != "" { { ..d.value, method: "" } } else { fm_profile_blank() }
   }
-  for f in [("acpName", 256), ("acpCommand", 1024), ("acpArgs", 2048), ("acpEnv", 8192)] {
+  for f in [("acpName", 256), ("acpCommand", 1024), ("acpArgs", 2048), ("acpEnv", 8192), ("acpConfig", 4096)] {
     if fm_str(patch, f.0).length() > f.1 { return Err(fm_invalid(i18n::tr(lang, "core-views.flow.incomplete"))) }
   }
   let mut typed = false
@@ -756,6 +927,7 @@ pub fn fm_profile_edit(d : FormProfile, overview : base_codec::Json, patch : bas
     acp_command: text("acpCommand", v.acp_command),
     acp_args: text("acpArgs", v.acp_args),
     acp_env: text("acpEnv", v.acp_env),
+    acp_config: text("acpConfig", v.acp_config),
   }
   d.value = if typed { { ..next, error: None } } else { next }
   d.rev += 1
@@ -782,6 +954,33 @@ pub fn fm_profile_begin(d : FormProfile, overview : base_codec::Json, lang : Str
       [("command", text(fm_qoder_cli(edition))), ("args", ch_str_arr(["--acp"]))]
     }
     [("runtime", text("acp")), ("name", text(runtime_label(edition))), env, ("acp", base_codec::json_obj(spec))]
+  } else if tile.id.starts_with(FM_RUNTIME_PREFIX) {
+    let pid = match shown.acp_plugin {
+      Some(p) => p
+      None => return Err(fm_invalid(i18n::tr(lang, "core-views.flow.unknown_provider")))
+    }
+    let (cfg_pairs, cfg_wrong) = fm_acp_parse_config(d.value.acp_config, lang)
+    if cfg_wrong is Some(why) { return Err(fm_invalid(why)) }
+    let (env_pairs, env_wrong) = if shown.acp_show_command { fm_acp_parse_env(d.value.acp_env, lang) } else { ([], None) }
+    if env_wrong is Some(why) { return Err(fm_invalid(why)) }
+    let cmd = if shown.acp_show_command { fm_trim(d.value.acp_command) } else { "" }
+    let args = if shown.acp_show_command { fm_acp_split_args(d.value.acp_args) } else { [] }
+    if cmd == "" && args.length() > 0 {
+      return Err(fm_invalid(i18n::tr(lang, "core-views.flow.runtime_plugin_args_without_command")))
+    }
+    let acp_fields : Array[(String, base_codec::Json)] = [
+      ("plugin", text(pid)),
+      ("command", text(cmd)),
+      ("args", ch_str_arr(args)),
+    ]
+    if cfg_pairs.length() > 0 { acp_fields.push(("config", base_codec::json_obj(cfg_pairs))) }
+    let body : Array[(String, base_codec::Json)] = [("runtime", text("acp"))]
+    let name = fm_trim(d.value.acp_name)
+    if name != "" { body.push(("name", text(name))) }
+    body.push(env)
+    body.push(("acp", base_codec::json_obj(acp_fields)))
+    if env_pairs.length() > 0 { body.push(("env", base_codec::json_obj(env_pairs))) }
+    body
   } else if tile.id == "acp-custom" {
     let (pairs, wrong) = fm_acp_parse_env(d.value.acp_env, lang)
     if wrong is Some(why) { return Err(fm_invalid(why)) }

@@ -125,7 +125,13 @@ fn s3_source(w : World, data : String, ws : String, id : String, stop : host_run
     if t.id != id || !station_replica::reads_ws(t, ws) { continue }
     let now_fn = fn() -> Int64 { clock_now_ms(w) }
     let send_fn = fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) }
-    let client = station_replica::S3Client::new(t, now_fn, send_fn)
+    let client = station_replica::S3Client::new(
+      t,
+      now_fn,
+      send_fn,
+      retry_sleep=Some(fn(ms : Int) -> Bool { s3_pace_sleep(w, stop, ms.to_double()) }),
+      can_retry=Some(fn() -> Bool { catalog_write_locks_held() == 0 }),
+    )
     let sink = station_replica::sink_for_target(t, client, now_fn, send_fn, abort_send=Some(fn() { host_runtime::cancelled(stop) }))?
     return Ok(Some((client, sink, base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0)), t)))
   }

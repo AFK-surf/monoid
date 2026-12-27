@@ -556,7 +556,7 @@ test "short of memory, every connection lets its pages go before its next statem
     ("each_row_args", fn(d : sql_db::Db) -> Unit { ok(d.each_row_args(every, [], fn(_ : sql_db::RowCursor) -> Unit { () })) }),
   ]
   let brought = fn(d : sql_db::Db, read : (sql_db::Db) -> Unit) -> Int64 {
-    let raw = sqlite_ffi::Db::{ handle: d.id() }
+    let raw = sqlite_ffi::Db::{ handle: d.handle_id() }
     let before = raw.cache_misses()
     read(d)
     raw.cache_misses() - before

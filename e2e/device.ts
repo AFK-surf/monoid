@@ -250,8 +250,9 @@ export class Device {
   /// as this driver heard of it (`at`: its clock then); and the waits for one (`answered`).
   answers: StationAnswer[] = [];
   /// Each GET /move its core asked and read to its end, as its station answered it: what that station says is stopped
-  /// (`stopped`, its scheduler's), heard at `at`, asked at `asked`.
-  moves: { station: string; path: string; at: number; asked: number; stopped: { item: string; waitsFor: string }[] }[] = [];
+  /// (`stopped`, its scheduler's, each item in the station's own form), heard at `at`, asked at `asked`. One answered
+  /// 304 (what its core holds of that page still stands, its ETag's) says again what the page said last.
+  moves: { station: string; path: string; at: number; asked: number; stopped: { item: J; waitsFor: J }[] }[] = [];
   #heard = new Set<() => void>();
   constructor(name: string, user = "alice", opts: { sealed?: boolean; page?: boolean; build?: string; holds?: boolean } = {}) {
     this.name = name;
@@ -272,7 +273,10 @@ export class Device {
     child.on("message", (m: J) => {
       if (typeof m === "string") return this.#got(JSON.parse(m));
       if (m?.answered) {
-        this.answers.push({ ...m.answered, at: Date.now() });
+        const at = Date.now();
+        this.answers.push({ ...m.answered, at });
+        const held = m.answered.status === 304 ? this.moves.findLast((x) => x.station === m.answered.station && x.path === m.answered.path) : undefined;
+        if (held !== undefined) this.moves.push({ ...held, at, asked: at - m.answered.ms });
         for (const f of [...this.#heard]) f();
       }
       if (m?.moveSaid) {

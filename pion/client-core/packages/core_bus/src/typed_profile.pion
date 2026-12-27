@@ -61,11 +61,49 @@ pub struct TypedEnvVar {
   pub value : String
 }
 
+#derive(Eq)
+pub enum TypedAcpConfigVal {
+  Str(String)
+  Bool(Bool)
+  Int(Int64)
+  Null
+}
+
+#derive(Eq)
+pub struct TypedAcpConfigEntry {
+  pub key : String
+  pub value : TypedAcpConfigVal
+}
+
+pub impl Field for TypedAcpConfigEntry {
+  fn name(self : TypedAcpConfigEntry) -> String { self.key }
+  fn write_value(self : TypedAcpConfigEntry, sb : StringBuilder) -> Unit {
+    match self.value {
+      Str(s) => json::write_json_string(sb, s)
+      Bool(b) => sb.write_string(if b { "true" } else { "false" })
+      Int(i) => sb.write_string(i.to_string())
+      Null => sb.write_string("null")
+    }
+  }
+  fn read_value(name : String, r : json::Reader) -> Result[TypedAcpConfigEntry, json::DecodeError] {
+    let value : TypedAcpConfigVal = match r.peek()? {
+      json::ValueKind::Null => { r.expect_null()?; Null }
+      json::ValueKind::Bool => Bool(r.read_bool()?)
+      json::ValueKind::String => Str(r.read_string()?)
+      json::ValueKind::Number => Int(r.read_int_in(-9223372036854775808L, 9223372036854775807L, "Int64")?)
+      _ => Str(r.read_string()?)
+    }
+    Ok(TypedAcpConfigEntry::{ key: name, value })
+  }
+}
+
 #derive(Eq, Json)
 pub struct TypedAcpSpec {
   pub command : String
   pub args : Rows[String]
   pub builtin : Option[String]
+  pub plugin : Option[String]
+  pub config : Option[Fields[TypedAcpConfigEntry]]
 }
 
 #derive(Eq, Json)

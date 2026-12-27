@@ -191,3 +191,53 @@ test "wait_until a full channel releases the sender on a read or close and drain
     debug_assert(ch.try_recv() is Ok(None))
   }
 }
+
+test "wait_until a nonpositive budget checks once without parking" {
+  let least : Int64 = -9223372036854775807L - 1L
+  for ms in [0L, -1L, least] {
+    let ch : WaitChan[Int] = WaitChan::new(1)
+    let stop = CancelToken::new()
+    debug_assert(ch.receive(stop, Some(ms), park=fn(_gate, _left) { panic("parked") }) is Late)
+    debug_assert(!stop.wait_ms(ms))
+    debug_assert(ch.send(1) && ch.recv_until(stop, ms) is Got(1))
+    cancel(stop)
+    debug_assert(ch.recv_until(stop, ms) is Stopped && stop.wait_ms(ms))
+    ch.close()
+    debug_assert(ch.recv_until(stop, ms) is Closed)
+  }
+}
+
+test "wait_until recomputes even the largest budget and rounds the last microsecond up" {
+  let most : Int64 = 9223372036854775807L
+  for sample in [(most, 7000999L, 1000L, 1000L), (1001L, 1000000L, 1000L, 1L), (120L, 119999L, 120L, 1L), (120L, 120000L, 120L, 0L)] {
+    let (ms, elapsed, first, remaining) = sample
+    let ch : WaitChan[Int] = WaitChan::new(1)
+    let stop = CancelToken::new()
+    let clock = [0L]
+    let result = ch.receive(stop, Some(ms), now=fn() { clock[0] }, park=fn(gate, left) {
+      if clock[0] == 0L {
+        debug_assert(left == Some(first))
+        debug_assert(ch.send(1) && gate.try_recv() is Ok(None) && ch.try_recv() is Ok(Some(1)))
+        clock[0] = elapsed
+      } else {
+        debug_assert(remaining > 0L && left == Some(remaining))
+        cancel(stop)
+      }
+    })
+    if remaining == 0L { debug_assert(result is Late) } else { debug_assert(result is Stopped) }
+    debug_assert(gate_count(stop) == 0 && waiter_count(ch) == 0)
+  }
+}
+
+test "wait_until a deadline passed in system sleep expires on the first check after waking" {
+  let ch : WaitChan[Int] = WaitChan::new(1)
+  let stop = CancelToken::new()
+  let clock = [0L]
+  let result = ch.receive(stop, Some(120000L), now=fn() { clock[0] }, park=fn(_gate, left) {
+    debug_assert(left == Some(1000L))
+    debug_assert(clock[0] == 0L, "parked again after the deadline")
+    clock[0] = 121000000L
+  })
+  debug_assert(clock[0] == 121000000L && result is Late)
+  debug_assert(gate_count(stop) == 0 && waiter_count(ch) == 0)
+}

@@ -115,7 +115,7 @@ static void put_one_tx(int64_t db, int64_t from, int frames) {
     stq_exec(db, "COMMIT");
 }
 
-static void stats(int64_t h, int64_t *o) { memset(o, 0, 12 * sizeof *o), sqn_wal_stats(h, o); }
+static void stats(int64_t h, int64_t *o) { memset(o, 0, 13 * sizeof *o), sqn_wal_stats(h, o); }
 
 static void rm_db(const char *path) {
     char p[1200];
@@ -158,7 +158,7 @@ static void test_threshold_and_cold(const char dir[512]) {
     snprintf(path, sizeof path, "%s/a.db", dir);
     snprintf(shm, sizeof shm, "%s-shm", path);
     int32_t threads0 = sqn_wal_threads();
-    int64_t h = 0, db = open_core(path, &h), o[12];
+    int64_t h = 0, db = open_core(path, &h), o[13];
     CHECK(db > 0 && h > 0, "opened and attached");
     CHECK(text_is(db, "PRAGMA locking_mode", "normal"), "normal locking");
     CHECK(one_int(db, "SELECT count(*) FROM t") == 0, "read");
@@ -207,7 +207,7 @@ static void test_inherited(const char dir[512]) {
     snprintf(wal, sizeof wal, "%s-wal", path);
     CHECK(run_child("--child-crash", path) == 0, "a process killed while writing");
     // (its last checkpoint may have given back much; make sure a large WAL is left: one more killed with the worker off)
-    int64_t h = 0, db = open_core(path, &h), o[12];
+    int64_t h = 0, db = open_core(path, &h), o[13];
     CHECK(db > 0, "opened after the crash");
     CHECK(text_is(db, "PRAGMA integrity_check", "ok"), "whole after the crash");
     CHECK(one_int(db, "SELECT count(*) FROM t") == 6 * 3000 + 50, "every committed row: %lld", (long long)one_int(db, "SELECT count(*) FROM t"));
@@ -244,7 +244,7 @@ static void test_pause_truncate(const char dir[512]) {
     char path[1024], wal[1200];
     snprintf(path, sizeof path, "%s/c.db", dir);
     snprintf(wal, sizeof wal, "%s-wal", path);
-    int64_t h = 0, db = open_core(path, &h), o[12];
+    int64_t h = 0, db = open_core(path, &h), o[13];
     put_one_tx(db, 0, SQN_THRESHOLD_FRAMES + 500);
     // (a checkpoint of the worker's is likely under way now)
     CHECK(sqn_wal_pause(h) == 0, "paused");
@@ -270,7 +270,7 @@ static void test_close_reopen(const char dir[512]) {
     char path[1024];
     snprintf(path, sizeof path, "%s/d.db", dir);
     for (int round = 0; round < 8; round++) {
-        int64_t h = 0, db = open_core(path, &h), o[12];
+        int64_t h = 0, db = open_core(path, &h), o[13];
         CHECK(db > 0 && h > 0, "round %d opened", round);
         stats(h, o);
         CHECK(o[1] == 0 && o[4] == 0 && o[2] == -1, "round %d: a fresh slot", round);
@@ -290,7 +290,7 @@ static void test_close_reopen(const char dir[512]) {
 static void test_fallbacks(const char dir[512]) {
     char path[1024];
     snprintf(path, sizeof path, "%s/e.db", dir);
-    int64_t o[12];
+    int64_t o[13];
     // checkpoints failing: FAIL_MOST of them, then the hook's own past 4000
     sqn_wal_test_fail(3);
     int64_t h = 0, db = open_core(path, &h);
@@ -354,7 +354,7 @@ static void test_fallbacks(const char dir[512]) {
 static void test_kick_while_busy(const char dir[512]) {
     char path[1024];
     snprintf(path, sizeof path, "%s/f.db", dir);
-    int64_t h = 0, db = open_core(path, &h), o[12];
+    int64_t h = 0, db = open_core(path, &h), o[13];
     put_one_tx(db, 0, SQN_THRESHOLD_FRAMES + 10);
     CHECK(sqn_wal_settle(h, 0) == 1, "given back");
     // (small commits on the WAL begun again: none owes enough to wake the worker)
@@ -379,7 +379,7 @@ static void test_wal_begun_again(const char dir[512]) {
     snprintf(path, sizeof path, "%s/g.db", dir);
     const int next[3] = {2500, 3000, 2100};
     for (int c = 0; c < 3; c++) {
-        int64_t h = 0, db = open_core(path, &h), o[12];
+        int64_t h = 0, db = open_core(path, &h), o[13];
         put_one_tx(db, 0, 2500);
         CHECK(sqn_wal_settle(h, 0) == 1, "case %d: the first given back", c);
         stats(h, o);
@@ -447,7 +447,7 @@ static void test_detach_while_closing(const char dir[512]) {
 static void test_whole_while_begun_again(const char dir[512]) {
     char path[1024], uri[1200];
     snprintf(path, sizeof path, "%s/i.db", dir);
-    int64_t h = 0, db = open_core(path, &h), o[12];
+    int64_t h = 0, db = open_core(path, &h), o[13];
     // a part given back first: a reader holding the first 2400 frames' snapshot
     sqn_wal_test_hold(1);
     put_one_tx(db, 0, 2400);
@@ -483,7 +483,7 @@ static void test_whole_while_begun_again(const char dir[512]) {
 static void test_backoff_kept(const char dir[512]) {
     char path[1024], uri[1200];
     snprintf(path, sizeof path, "%s/j.db", dir);
-    int64_t h = 0, db = open_core(path, &h), o[12];
+    int64_t h = 0, db = open_core(path, &h), o[13];
     sqn_wal_test_hold(1);
     put_one_tx(db, 0, SQN_THRESHOLD_FRAMES + 100);
     sqn_wal_test_hold(-1);
@@ -527,12 +527,13 @@ static void *high_water_on_thread(void *arg) {
     return NULL;
 }
 
-// A commit past the high water of one database while the worker is at another's waits for a round of its own.
+// A commit past the high water of one database while the worker is at another's waits briefly (fg cap 8 ms),
+// returns without stalling on the other database, and still completes its own round once the worker frees up.
 static void test_high_water_two(const char dir[512]) {
     char pa[1024], pb[1024];
     snprintf(pa, sizeof pa, "%s/k.db", dir);
     snprintf(pb, sizeof pb, "%s/l.db", dir);
-    int64_t ha = 0, a = open_core(pa, &ha), hb = 0, b = open_core(pb, &hb), o[12];
+    int64_t ha = 0, a = open_core(pa, &ha), hb = 0, b = open_core(pb, &hb), o[13];
     sqn_wal_test_hold(1);
     put_one_tx(a, 0, SQN_THRESHOLD_FRAMES + 10);
     sqn_wal_test_hold(-1); // (at a's)
@@ -540,12 +541,17 @@ static void test_high_water_two(const char dir[512]) {
     pthread_t t;
     CHECK(pthread_create(&t, NULL, high_water_on_thread, arg) == 0, "a thread");
     for (long i = 0; slot_field(hb, 3) == 0 && i < 20000000; i++) sched_yield();
-    CHECK(slot_field(hb, 3) == 1, "b's commit waits for a round");
-    CHECK(__atomic_load_n(&arg[1], __ATOMIC_ACQUIRE) == 0 && slot_field(hb, 2) == 0, "b's commit waits, b's round not run");
+    CHECK(slot_field(hb, 3) == 1, "b's commit entered high-water wait");
+    for (long i = 0; __atomic_load_n(&arg[1], __ATOMIC_ACQUIRE) == 0 && i < 20000000; i++) sched_yield();
+    CHECK(__atomic_load_n(&arg[1], __ATOMIC_ACQUIRE) == 1 && slot_field(hb, 2) == 0,
+          "b's commit returned under fg cap while a was still held and b's round had not run");
     sqn_wal_test_hold(0);
     pthread_join(t, NULL);
+    CHECK(sqn_wal_settle(hb, 0) == 1, "b given back");
     stats(hb, o);
-    CHECK(o[4] >= 1 && o[10] == 1 && o[6] == 0, "b's own round (%lld) waited for once (%lld), none in the commit", (long long)o[4], (long long)o[10]);
+    CHECK(o[4] >= 1 && o[10] == 1 && o[12] > 0 && o[6] == 0,
+          "b's own round (%lld) waited once (%lld, %lld us), none in the commit",
+          (long long)o[4], (long long)o[10], (long long)o[12]);
     CHECK(sqn_wal_settle(ha, 0) == 1, "a given back");
     close_core(a, ha);
     close_core(b, hb);
@@ -553,16 +559,148 @@ static void test_high_water_two(const char dir[512]) {
     rm_db(pb);
 }
 
-// A commit past the high water whose round, under way as it looks, covered it whole: let go of as that round ends,
-// never waiting for another the worker has no cause to run.
+static double ms_since(int64_t t0) { return (double)(now_ns() - t0) / 1e6; }
+
+struct hard_wait_ctx {
+    int64_t h;
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    int mono;
+    int done;
+};
+
+static void *hard_water_on_thread(void *arg) {
+    struct hard_wait_ctx *ctx = arg;
+    on_commit((void *)(uintptr_t)ctx->h, NULL, "main", SQN_HARD_WATER_FRAMES);
+    pthread_mutex_lock(&ctx->lock);
+    ctx->done = 1;
+    pthread_cond_broadcast(&ctx->cond);
+    pthread_mutex_unlock(&ctx->lock);
+    return NULL;
+}
+
+// Verifies all three high-water tiers (fg 8ms cap, per-round single-wait skip, hard-water blocking even after a
+// capped wait in the same round, and bg 50ms cap on the next round), hw_wait_us telemetry, and lock-free owed tracking.
+static void test_high_water_caps_and_owed(const char dir[512]) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/cap.db", dir);
+    int64_t h = 0, db = open_core(path, &h), o[13];
+    CHECK(sqn_wal_owed_frames(-1) == -1, "invalid handle returns -1");
+    CHECK(sqn_wal_owed_frames(h) == 0, "clean slot owes 0 frames");
+    sqn_wal_test_hold(1);
+    put_one_tx(db, 0, SQN_THRESHOLD_FRAMES + 100);
+    sqn_wal_test_hold(-1);
+    CHECK(sqn_wal_owed_frames(h) > 0, "held slot owes frames");
+    sqn_wal_test_hold(0);
+    CHECK(sqn_wal_settle(h, 0) == 1, "settle round 1");
+    CHECK(sqn_wal_owed_frames(h) == 0, "whole checkpoint clears owed even when frames remain >= threshold");
+    CHECK(sqn_wal_pause(h) == 0, "pause");
+    CHECK(sqn_wal_owed_frames(h) == -1, "paused slot returns -1");
+    CHECK(sqn_wal_resume(h, 1) == 0, "resume");
+    CHECK(sqn_wal_owed_frames(h) == 0, "resumed whole slot owes 0");
+
+    // Hold round 2 at point 1 while testing fg (8 ms) cap and single-wait-per-round skip.
+    sqn_wal_test_hold(1);
+    put_one_tx(db, 10000, SQN_THRESHOLD_FRAMES + 100);
+    sqn_wal_test_hold(-1);
+    stats(h, o);
+    int64_t runs_r2 = o[4];
+    sqn_wal_set_fg(h, 1);
+    int64_t t0 = now_ns();
+    on_commit((void *)(uintptr_t)h, NULL, "main", SQN_HIGH_WATER_FRAMES + 100);
+    double fg_ms = ms_since(t0);
+    stats(h, o);
+    int64_t waits_after_fg = o[10], us_after_fg = o[12];
+    CHECK(o[4] == runs_r2 && waits_after_fg == 1 && us_after_fg > 0,
+          "fg high-water cap (fg=%.2fms waits=%lld us=%lld)", fg_ms, (long long)waits_after_fg, (long long)us_after_fg);
+
+    // A second capped high-water commit during the same worker round skips waiting immediately.
+    t0 = now_ns();
+    on_commit((void *)(uintptr_t)h, NULL, "main", SQN_HIGH_WATER_FRAMES + 150);
+    double fg2_ms = ms_since(t0);
+    stats(h, o);
+    CHECK(o[4] == runs_r2 && o[10] == waits_after_fg && o[12] == us_after_fg,
+          "same-round commit must skip wait (runs=%lld/%lld waits=%lld/%lld us=%lld/%lld fg2=%.2fms)",
+          (long long)o[4], (long long)runs_r2, (long long)o[10], (long long)waits_after_fg,
+          (long long)o[12], (long long)us_after_fg, fg2_ms);
+
+    // Hard-water (>= 48000 frames) still blocks until release even though this round already hit hw_capped_run.
+    // Wait on the thread's completion event with a 600ms deadline so an early cap regression fails immediately.
+    struct hard_wait_ctx ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.h = h;
+    CHECK(pthread_mutex_init(&ctx.lock, NULL) == 0, "hard-wait mutex");
+    init_cond(&ctx.cond, &ctx.mono);
+    pthread_t rt;
+    CHECK(pthread_create(&rt, NULL, hard_water_on_thread, &ctx) == 0, "hard-wait thread");
+    for (long i = 0; slot_field(h, 3) < 2 && i < 20000000; i++) sched_yield();
+    CHECK(slot_field(h, 3) == 2, "hard-water commit entered wait");
+    t0 = now_ns();
+    pthread_mutex_lock(&ctx.lock);
+    struct timespec until = deadline_after(ctx.mono, t0, 600000000LL);
+    while (!ctx.done) {
+        if (pthread_cond_timedwait(&ctx.cond, &ctx.lock, &until) == ETIMEDOUT) break;
+    }
+    int still_blocked = !ctx.done;
+    pthread_mutex_unlock(&ctx.lock);
+    CHECK(still_blocked, "hard-water commit must stay blocked past fg/bg caps even after hw_capped_run");
+    sqn_wal_test_hold(0);
+    pthread_join(rt, NULL);
+    double hard_ms = ms_since(t0);
+    pthread_cond_destroy(&ctx.cond);
+    pthread_mutex_destroy(&ctx.lock);
+    printf("high_water_hard: hard=%.2fms\n", hard_ms);
+    CHECK(hard_ms >= 500.0 && ctx.done == 1, "hard-water commit must block until release (got %.2fms)", hard_ms);
+    CHECK(sqn_wal_settle(h, 0) == 1, "worker drained after hold release");
+    CHECK(sqn_wal_owed_frames(h) == 0, "owed returns to 0 after drain");
+    stats(h, o);
+    CHECK(o[4] > runs_r2 && o[10] == 2 && o[12] >= 500000,
+          "hard-water recorded runs=%lld waits=%lld hw_wait_us=%lld",
+          (long long)o[4], (long long)o[10], (long long)o[12]);
+    int64_t us_before_bg = o[12];
+
+    // Next round (runs advanced): background cap (50 ms) waits once again.
+    sqn_wal_test_hold(1);
+    put_one_tx(db, 20000, SQN_THRESHOLD_FRAMES + 100);
+    sqn_wal_test_hold(-1);
+    stats(h, o);
+    int64_t runs_bg = o[4];
+    sqn_wal_set_fg(h, 0);
+    t0 = now_ns();
+    on_commit((void *)(uintptr_t)h, NULL, "main", SQN_HIGH_WATER_FRAMES + 200);
+    double bg_ms = ms_since(t0);
+    stats(h, o);
+    printf("high_water_caps: fg=%.2fms fg2=%.2fms bg=%.2fms hw_wait_us=%lld\n",
+           fg_ms, fg2_ms, bg_ms, (long long)o[12]);
+    CHECK(bg_ms >= 40.0 && o[4] == runs_bg, "bg high-water commit must wait ~50ms and return while its round is held (got %.2fms)", bg_ms);
+    CHECK(o[10] == 3 && o[12] >= us_before_bg + 40000,
+          "bg waits=%lld hw_wait_us=%lld (prev=%lld)",
+          (long long)o[10], (long long)o[12], (long long)us_before_bg);
+    sqn_wal_test_hold(0);
+    CHECK(sqn_wal_settle(h, 0) == 1, "worker drained after bg round");
+    CHECK(sqn_wal_owed_frames(h) == 0, "owed returns to 0 after bg drain");
+    close_core(db, h);
+    rm_db(path);
+}
+
+static void *high_water_hard_on_thread(void *arg) {
+    int64_t *a = arg;
+    on_commit((void *)(uintptr_t)a[0], NULL, "main", SQN_HARD_WATER_FRAMES);
+    __atomic_store_n(&a[1], 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+// A hard-water commit (no wait cap) whose round, under way as it looks, covered it whole: let go of as that round
+// ends, never waiting for another the worker has no cause to run.
 static void test_high_water_covered(const char dir[512]) {
     char path[1024];
     snprintf(path, sizeof path, "%s/m.db", dir);
-    int64_t h = 0, db = open_core(path, &h), o[12];
-    sqn_wal_test_hold(4); // (the commit's hook held after its count, before it looks at the worker)
-    int64_t arg[2] = {db, 0};
+    int64_t h = 0, db = open_core(path, &h), o[13];
+    put_one_tx(db, 0, 100); // real WAL frames below threshold so round 1 checkpoints real pages
+    sqn_wal_test_hold(4);   // (the commit's hook held after its count, before it looks at the worker)
+    int64_t arg[2] = {h, 0};
     pthread_t t;
-    CHECK(pthread_create(&t, NULL, high_water_on_thread, arg) == 0, "a thread");
+    CHECK(pthread_create(&t, NULL, high_water_hard_on_thread, arg) == 0, "a thread");
     sqn_wal_test_hold(-4);
     // a round begun now counts that commit: held as it begins
     sqn_wal_test_hold(1);
@@ -593,8 +731,6 @@ static void test_high_water_covered(const char dir[512]) {
     }
     rm_db(path);
 }
-
-static double ms_since(int64_t t0) { return (double)(now_ns() - t0) / 1e6; }
 
 static int cmp_d(const void *a, const void *b) {
     double x = *(const double *)a, y = *(const double *)b;
@@ -719,7 +855,7 @@ static int bench(const char *mode, const char *dir, int rounds, int mix) {
     pct("point_read_ms", reads, nr);
     free(small), free(first), free(large), free(reads);
     if (bg) {
-        int64_t o[12];
+        int64_t o[13];
         stats(h, o);
         printf("worker runs=%lld wholes=%lld partials=%lld busies=%lld hook_ckpts=%lld hw_waits=%lld fallback=%lld\n", (long long)o[4], (long long)o[5],
                (long long)o[8], (long long)o[9], (long long)o[6], (long long)o[10], (long long)o[7]);
@@ -768,6 +904,7 @@ int main(int argc, char **argv) {
     test_whole_while_begun_again(tdir);
     test_backoff_kept(tdir);
     test_high_water_two(tdir);
+    test_high_water_caps_and_owed(tdir);
     test_high_water_covered(tdir);
     sqn_wal_shutdown();
     CHECK(sqn_wal_settle(1, 0) == -1, "nothing attached after");

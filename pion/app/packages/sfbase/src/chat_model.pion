@@ -593,6 +593,9 @@ pub struct ChatView {
   pub elsewhere : Array[Elsewhere]
   pub more : Bool
   pub newer : Bool
+  /// How many more messages the window takes before it lets go of as many at its other end, under 0 by those said at the
+  /// chat's end past a full one; none while it takes a whole page more (and from a core before it).
+  pub room : Option[Int]
   pub first_entry : Option[Double]
   pub last_entry : Option[Double]
   pub older : String

@@ -125,7 +125,7 @@ fn request_name(req : Request) -> String {
     Request::PruneTurnWaiter(_, _) => "PruneTurnWaiter"
     Request::HoldStopped(_, _) => "HoldStopped"
     Request::ReleaseStopped(_) => "ReleaseStopped"
-    Request::Moved(_) => "Moved"
+    Request::Moved(_, _) => "Moved"
     Request::MoveShown => "MoveShown"
     Request::HandInsEnded => "HandInsEnded"
     Request::RostersChanged => "RostersChanged"

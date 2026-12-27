@@ -789,6 +789,9 @@ fn w198_drv_install(d : W198Drv) -> Unit {
     cache_misses: fn() -> Int64 { d.db.cache_misses() },
     turn_top: fn(_ms : Int64) -> base_codec::Json { base_codec::json_obj([("top", base_codec::json_arr([]))]) },
     open_wal_bytes: fn(_id : Int) -> Int64 { 0L },
+    set_wal_fg: fn(_id : Int, _fg : Bool) -> Unit {},
+    wal_owed_frames: fn(_id : Int) -> Int { 0 },
+    wal_kick: fn(_id : Int) -> Unit {},
   }
   sql::register_native_driver(Some(drv))
 }

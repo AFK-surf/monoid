@@ -9,6 +9,7 @@ struct CatalogCommitStats {
   mut commit_ms : Int64
   mut write_pages_ms : Int64
   mut dirty_pages : Int
+  mut write_puts : Int
   mut pw_hit : Int
   mut pw_miss : Int
   mut pw_root : String
@@ -30,6 +31,7 @@ fn CatalogCommitStats::new() -> CatalogCommitStats {
     commit_ms: 0L,
     write_pages_ms: 0L,
     dirty_pages: 0,
+    write_puts: 0,
     pw_hit: 0,
     pw_miss: 0,
     pw_root: "none",
@@ -51,6 +53,8 @@ fn Catalog::commit_detail(self : Catalog) -> String {
   " mark_pack_ms=" + s.mark_pack_ms.to_string() +
   " write_pages_ms=" + s.write_pages_ms.to_string() +
   " dirty_pages=" + s.dirty_pages.to_string() +
+  " write_puts=" + s.write_puts.to_string() +
+  " cat_pages=" + self.pages.length().to_string() +
   " pw_hit=" + s.pw_hit.to_string() +
   " pw_miss=" + s.pw_miss.to_string() +
   " pw_root=" + s.pw_root +
@@ -65,11 +69,11 @@ fn Catalog::commit_detail(self : Catalog) -> String {
 struct ArchiveMarkStats {
   mut roots_ms : Int64
   mut receipts_ms : Int64
-  mut scan_a_ms : Int64
+  mut mark_scan_a_ms : Int64
   mut rewrite_ms : Int64
   mut legacy_ms : Int64
   mut cat_pages : Int
-  mut head_gets : Int
+  mut mark_head_gets : Int
   mut pw_abort : String
 }
 
@@ -77,11 +81,11 @@ fn ArchiveMarkStats::new() -> ArchiveMarkStats {
   ArchiveMarkStats::{
     roots_ms: 0L,
     receipts_ms: 0L,
-    scan_a_ms: 0L,
+    mark_scan_a_ms: 0L,
     rewrite_ms: 0L,
     legacy_ms: 0L,
     cat_pages: 0,
-    head_gets: 0,
+    mark_head_gets: 0,
     pw_abort: "none",
   }
 }
@@ -89,10 +93,10 @@ fn ArchiveMarkStats::new() -> ArchiveMarkStats {
 fn ArchiveMarkStats::detail(self : ArchiveMarkStats) -> String {
   "roots_ms=" + self.roots_ms.to_string() +
   " receipts_ms=" + self.receipts_ms.to_string() +
-  " scan_a_ms=" + self.scan_a_ms.to_string() +
+  " mark_scan_a_ms=" + self.mark_scan_a_ms.to_string() +
   " rewrite_ms=" + self.rewrite_ms.to_string() +
   " legacy_ms=" + self.legacy_ms.to_string() +
   " cat_pages=" + self.cat_pages.to_string() +
-  " head_gets=" + self.head_gets.to_string() +
+  " mark_head_gets=" + self.mark_head_gets.to_string() +
   " pw_abort=" + self.pw_abort
 }

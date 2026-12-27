@@ -344,11 +344,10 @@ pub fn MoveHandle::start(w : World, s : Scope, loose : Scope, data : String, pla
   // any other has nothing of it written, as handover.ts reads none of its bytes)
   let gate = host_mesh::SpoolGate::new()
   spawn(s, fn() -> Unit { host_mesh::owner_thread(s, "move_peers", fn(s : Scope) -> Unit {
-    let changed = fn(keys : Array[String]) -> Unit { if box.send(Request::Moved(keys.join("\n"))) { wake() } }
     // (a chat shown here, come by any way: what was lent for it looked at by the turns' thread;
     // arrived-stopped chats are already held by HandIns::show before leaving `coming:`)
-    let shown = fn(keys : Array[String]) -> Unit {
-      changed(keys)
+    let shown = fn(keys : Array[String], back : Array[String]) -> Unit {
+      if box.send(Request::Moved(keys.join("\n"), back.join("\n"))) { wake() }
       for k in keys { h.note("home:" + k,"") }
     }
     let hooks = hooks_for(data,box)

@@ -307,10 +307,12 @@ fn HubTestRig::start_in_dir(
   let next_start_err : Mutex[Array[String]] = Mutex::new([])
   let plane = host_mesh::PlaneInbox::new()
   let member_q : Mutex[Option[(host_mesh::MemberQueue, Int64)]] = Mutex::new(None)
+  let member_ready : Channel[Unit] = Channel::new(1)
   let member_waiters : Mutex[Map[Int64, Channel[(Int, String)]]] = Mutex::new(Map::new())
   let member_seq = AtomicInt::new(1)
 
   spawn(s, fn() -> Unit {
+    let mut member_ready_sent = false
     while true {
       match plane.input.recv() {
         None => break
@@ -318,6 +320,10 @@ fn HubTestRig::start_in_dir(
           let _ = member_q.lock()
           member_q.set(Some((mq, wake_id)))
           member_q.unlock()
+          if !member_ready_sent {
+            member_ready_sent = true
+            let _ = member_ready.send(())
+          }
         }
         Some(host_mesh::PlaneMessage::Told(tok, status, _kind, body)) => {
           let ch = member_waiters.with_lock(fn(ws) {
@@ -350,6 +356,7 @@ fn HubTestRig::start_in_dir(
         Some(_) => ()
       }
     }
+    member_ready.close()
   })
 
   spawn(s, fn() -> Unit {
@@ -421,6 +428,11 @@ fn HubTestRig::start_in_dir(
     _ => false
   }
   rig_assert(is_ready, "actor.pion::run ready")
+  let members_ready = match member_ready.recv_timeout(10000L) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  rig_assert(members_ready, "actor.pion::run member_q registered")
   let read_indexes = host_sessions::ReadIndexBuilder::start(w, s, data + "/stillfail.db", stop)
 
   let rig = HubTestRig::{

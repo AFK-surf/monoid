@@ -190,6 +190,9 @@ test "text_*_local gates world()==None, draining STOPPED/fail-open/close=true, a
   if text_clean_eof_kind_local(1L).is_some() {
     test_fail(w, dir, prev_world, false, true, "text_clean_eof_kind_local must return None when world is unset")
   }
+  if text_had_invalid_utf8_local(1L).is_some() {
+    test_fail(w, dir, prev_world, false, true, "text_had_invalid_utf8_local must return None when world is unset")
+  }
   if local_text_ops_count() != ops_none {
     test_fail(w, dir, prev_world, false, true, "local_text_ops_count must not advance when world is unset")
   }
@@ -243,6 +246,9 @@ test "text_*_local gates world()==None, draining STOPPED/fail-open/close=true, a
   if text_clean_eof_kind_local(id).is_some() {
     test_fail(w, dir, prev_world, true, false, "draining text_clean_eof_kind_local must return None (fail-open)")
   }
+  if text_had_invalid_utf8_local(id).is_some() {
+    test_fail(w, dir, prev_world, true, false, "draining text_had_invalid_utf8_local must return None (fail-open)")
+  }
   if local_text_ops_count() != ops_draining {
     test_fail(w, dir, prev_world, true, false, "draining calls must not increment local_text_ops_count")
   }
@@ -283,6 +289,9 @@ test "text_*_local gates world()==None, draining STOPPED/fail-open/close=true, a
   if text_clean_eof_kind_local(plain_id) != Some(false) {
     test_fail(w, dir, prev_world, false, false, "clean plain EOF must return Some(false)")
   }
+  if text_had_invalid_utf8_local(plain_id) != Some(false) {
+    test_fail(w, dir, prev_world, false, false, "valid plain EOF must return had_invalid_utf8 == Some(false)")
+  }
   if local_text_ops_count() != ops_before_kind {
     test_fail(w, dir, prev_world, false, false, "text_clean_eof_kind_local must not increment local_text_ops_count")
   }
@@ -290,6 +299,40 @@ test "text_*_local gates world()==None, draining STOPPED/fail-open/close=true, a
   if text_clean_eof_kind_local(plain_id).is_some() {
     test_fail(w, dir, prev_world, false, false, "closed plain must return None")
   }
+  if text_had_invalid_utf8_local(plain_id).is_some() {
+    test_fail(w, dir, prev_world, false, false, "closed plain must return had_invalid_utf8 == None")
+  }
+
+  // Invalid UTF-8 file reports text_had_invalid_utf8_local == Some(true) without bumping LOCAL_TEXT_OPS.
+  let inv_path = dir + "/inv.bin"
+  let inv_bytes = Bytes::new(3)
+  inv_bytes[0] = 97 as Byte
+  inv_bytes[1] = 0x80 as Byte
+  inv_bytes[2] = 98 as Byte
+  let inv_put = station_fs_ops::write_temp_exclusive(w, inv_path, inv_bytes, None)
+  match inv_put {
+    Ok(_) => ()
+    Err(e) => test_fail(w, dir, prev_world, false, false, "write inv failed: " + e.message)
+  }
+  let inv_id = match text_open_local_with(inv_path, false, test_fake_codec) {
+    Some(Ok(Some(v))) => v
+    _ => {
+      test_fail(w, dir, prev_world, false, false, "open inv failed")
+      0L
+    }
+  }
+  match text_next_local_with(inv_id, test_fake_codec) {
+    Some(Ok(Some(_))) => ()
+    _ => test_fail(w, dir, prev_world, false, false, "read inv failed")
+  }
+  let ops_before_inv_check = local_text_ops_count()
+  if text_had_invalid_utf8_local(inv_id) != Some(true) {
+    test_fail(w, dir, prev_world, false, false, "invalid utf8 must return text_had_invalid_utf8_local == Some(true)")
+  }
+  if local_text_ops_count() != ops_before_inv_check {
+    test_fail(w, dir, prev_world, false, false, "text_had_invalid_utf8_local must not increment local_text_ops_count")
+  }
+  let _ = text_close_local_with(inv_id, test_fake_codec)
 
   let zst_ok_base = dir + "/zst-ok.jsonl"
   let zst_ok_put = station_fs_ops::op_write(

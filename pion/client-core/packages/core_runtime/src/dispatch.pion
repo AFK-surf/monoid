@@ -352,6 +352,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   }
   let prev_focus_chat = if classify_focus { sess.core.focus_window_chat(focus_win) } else { None }
   let previous_lang = sess.core.lang
+  sess.core.db.set_wal_fg(sess.core.attend_shown())
   let call = chat_call_refresh(sess, req)
   let composer = if quiet { None } else { composer_call_refresh(sess, req) }
   let read_unchanged : Option[() -> Unit] = if call is Some(c) && c.read is Some(r) { Some(fn() { r.unchanged = true }) } else { None }

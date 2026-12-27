@@ -305,6 +305,7 @@ test "hotfix6: live_publish propagates unlocked adopt precheck 503 without enter
   let fx = coc_seed_full_with_pack_p("hf6-live-503")
   let rig = fx.rig
   let base_send = rig.bucket.send(rig.target.bucket)
+  let mut allow_503 = true
   let mut injected_503 = false
   let mut unlocked_p_gets = 0
   let mut locked_bundle_gets = 0
@@ -316,7 +317,7 @@ test "hotfix6: live_publish propagates unlocked adopt precheck 503 without enter
         locked_bundle_gets += 1
         if coc_is_range_get(method, h) { locked_bundle_range_gets += 1 }
       } else if key == fx.pack_p_path && coc_is_range_get(method, h) {
-        if !injected_503 {
+        if allow_503 {
           injected_503 = true
           return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "SlowDown".to_bytes() })
         }
@@ -345,6 +346,7 @@ test "hotfix6: live_publish propagates unlocked adopt precheck 503 without enter
     locked_bundle_gets.to_string() + " range_gets=" + locked_bundle_range_gets.to_string())
 
   // 2) Retry after 503 clears: live_publish succeeds with 1 unlocked GET on P and 0 locked bundle GETs.
+  allow_503 = false
   unlocked_p_gets = 0
   locked_bundle_gets = 0
   locked_bundle_range_gets = 0

@@ -278,7 +278,7 @@ fn profile_signs_in(h : ProfileHealth) -> Bool {
 }
 
 fn profile_can_run_now(h : ProfileHealth, model : Option[String], now_ms : Int64) -> Bool {
-  if !profile_signs_in(h) || quota_unavailable(h) {
+  if !signs_in(h) || quota_unavailable(h) {
     return false
   }
   let eff_quota = quota_for_model(h.quota, model)

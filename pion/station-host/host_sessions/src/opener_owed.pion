@@ -108,9 +108,13 @@ fn InboxNotices::owed_unread(self : InboxNotices, run : String) -> Bool {
 // The number a leader knows one by.
 fn opener_owed_number(id : String) -> String { host_shim::sha256_hex(id.to_bytes()).slice(0,6) }
 
+fn owed_again_words(number : String) -> String {
+  "You may have read this already: the station restarted before it knew. Notice " + number + " is one event however often it comes, so do nothing twice for it. "
+}
+
 fn opener_owed_text(text : String, id : String, more : Int, again~ : Bool = false) -> String {
   let number = opener_owed_number(id)
-  let first = if again { "You may have read this already: the station restarted before it knew. Notice " + number + " is one event however often it comes, so do nothing twice for it. " } else { "" }
+  let first = if again { owed_again_words(number) } else { "" }
   let left = if more > 0 { " Before it, " + more.to_string() + " earlier ends of its turns were not told one by one: read them there." } else { "" }
   first + text + left + " (Notice " + number + ".)"
 }
@@ -203,12 +207,13 @@ fn owed_ungiven(owed : base_codec::Json, again : Bool) -> base_codec::Json {
 
 fn owed_given_over(db : sql_db::Db, notices : InboxNotices, parent : String, owed : base_codec::Json) -> GivenOver {
   let given = prop(owed,"given")
-  let turn = field(given,"turn")
+  let unread = owed_written_in(owed)
+  let turn = if unread == "" { field(given,"turn") } else { unread }
   if turn == "" { return GivenNone }
   if notices.looked_in.contains(parent) { return GivenWaits }
   match db.first("SELECT ended_at,COALESCE(detail,'') AS detail FROM turns WHERE id=?1",[base_codec::json_str(turn)]) {
     Ok(None) => GivenUnread(true)
-    Ok(Some(r)) => if sql_db::row_val(r,"ended_at") is Null { GivenWaits } else if owed_reader_cut(text_column(r,"detail")) { owed_unsure(db,parent,given) } else { GivenRead }
+    Ok(Some(r)) => if sql_db::row_val(r,"ended_at") is Null { GivenWaits } else if unread != "" { GivenUnread(true) } else if owed_reader_cut(text_column(r,"detail")) { owed_unsure(db,parent,given) } else { GivenRead }
     Err(_) => GivenWaits
   }
 }
@@ -259,8 +264,10 @@ fn owed_turn_over(db : sql_db::Db, notices : InboxNotices, parent : String, turn
   Ok(())
 }
 
-fn owed_read_by(w : Option[World], db : sql_db::Db, owner : TurnOwner, parent : String, turn : String, gone~ : Bool = false) -> Unit {
-  match owed_turn_over(db,owner.notices,parent,turn,gone~) {
+fn owed_read_by(w : Option[World], db : sql_db::Db, owner : TurnOwner, parent : String, turn : String, how : UnreadTurn) -> Unit {
+  let gone = how is UnreadGone(_)
+  let over = owner.notices.unread_over(db,parent,turn,how)
+  match (match over { Ok(_) => owed_turn_over(db,owner.notices,parent,turn,gone~); Err(e) => Err(e) }) {
     Err(e) => match w { Some(w) => io_eprintln(w,"what " + parent + " was told of the chats it leads is not struck off: " + e.message); None => () }
     Ok(_) => ()
   }

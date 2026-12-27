@@ -102,6 +102,7 @@ pub fn Sql::rollback_soon(self : Sql) -> Unit {
 fn Sql::do_rollback_soon(self : Sql) -> Unit {
   self.soon_open = false
   self.soon_before_commit.clear()
+  self.soon_flush_checks.clear()
   self.savepoint_owners.clear()
   self.savepoint_depth = 0
   self.stop_soon_timer()
@@ -161,6 +162,70 @@ fn Sql::soon_before_commit_drop(self : Sql, at : Int) -> Unit {
   for item in rest { self.soon_before_commit.push(item) }
 }
 
+/// Request an early commit on the next `flush_due_soon` check when `check(self)` returns `true`.
+/// Registering `key` again replaces its callback and keeps its place.
+/// Callbacks must be top-level functions (taking `self` as an argument) and never capture the `Sql` handle.
+pub fn Sql::on_soon_flush_due(self : Sql, key : String, check : (Sql) -> Bool) -> Unit {
+  if !self.soon_open || self.closed || self.read_only { return }
+  for i in 0..<self.soon_flush_checks.length() {
+    if self.soon_flush_checks[i].0 == key {
+      self.soon_flush_checks[i] = (key, check)
+      return
+    }
+  }
+  self.soon_flush_checks.push((key, check))
+}
+
+/// Drop the callback `on_soon_flush_due` registered under `key`, if any.
+pub fn Sql::clear_soon_flush_due(self : Sql, key : String) -> Unit {
+  for i in 0..<self.soon_flush_checks.length() {
+    if self.soon_flush_checks[i].0 == key {
+      self.soon_flush_due_drop(i)
+      return
+    }
+  }
+}
+
+fn Sql::soon_flush_due_drop(self : Sql, at : Int) -> Unit {
+  let rest : Array[(String, (Sql) -> Bool)] = []
+  for i in 0..<self.soon_flush_checks.length() {
+    if i != at { rest.push(self.soon_flush_checks[i]) }
+  }
+  self.soon_flush_checks.clear()
+  for item in rest { self.soon_flush_checks.push(item) }
+}
+
+fn Sql::soon_flush_checks_due(self : Sql) -> Bool {
+  if self.checking_soon_flush_due || !self.soon_open || self.closed || self.in_soon_depth > 0 || self.in_savepoint() {
+    return false
+  }
+  if self.soon_flush_checks.length() == 0 { return false }
+  let batch0 = self.soon_batches
+  let snap : Array[(String, (Sql) -> Bool)] = []
+  for item in self.soon_flush_checks { snap.push(item) }
+  self.checking_soon_flush_due = true
+  let mut due = false
+  for item in snap {
+    if !self.soon_open || self.closed || self.soon_batches != batch0 || self.in_soon_depth > 0 || self.in_savepoint() {
+      break
+    }
+    let mut live = false
+    for cur in self.soon_flush_checks {
+      if cur.0 == item.0 { live = true; break }
+    }
+    if !live { continue }
+    let check = item.1
+    if check(self) {
+      if self.soon_open && !self.closed && self.soon_batches == batch0 && self.in_soon_depth == 0 && !self.in_savepoint() {
+        due = true
+      }
+      break
+    }
+  }
+  self.checking_soon_flush_due = false
+  due
+}
+
 // Each runs once, in the order registered, as a nested step of the batch (so its writes never settle the batch
 // themselves); one a callback registers runs after it.
 fn Sql::run_soon_before_commit(self : Sql) -> SqlResult[Unit] {
@@ -196,6 +261,7 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
     SqlResult::Ok(_) => ()
   }
   self.soon_open = false
+  self.soon_flush_checks.clear()
   self.stop_soon_timer()
   // (each write of the batch advanced the generation as it was written; its commit shows nothing new on this handle,
   // so what was read and shared since, a page's first value among it, stands)
@@ -224,9 +290,18 @@ pub fn Sql::soon_rollback_count(self : Sql) -> Int64 {
   self.soon_losses
 }
 
-/// Commit when this batch's deadline has been reached on the owner turn, never inside a step.
+/// Commit when this batch's deadline has been reached or a registered early-flush check asks for it, never inside a step.
 pub fn Sql::flush_due_soon(self : Sql) -> SqlResult[Unit] {
-  if self.in_soon_depth > 0 || self.in_savepoint() { return SqlResult::Ok(()) }
+  if self.checking_soon_flush_due || self.in_soon_depth > 0 || self.in_savepoint() { return SqlResult::Ok(()) }
+  if self.soon_open {
+    let due = self.soon_flush_checks_due()
+    if !self.soon_open || self.closed || self.in_soon_depth > 0 || self.in_savepoint() {
+      return SqlResult::Ok(())
+    }
+    if due {
+      return self.flush_soon()
+    }
+  }
   match self.soon_ready {
     Some(ready) if ready[0] => {
       self.cancel_soon = None

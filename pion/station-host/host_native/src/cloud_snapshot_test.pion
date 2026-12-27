@@ -1,0 +1,77 @@
+import "station_cloud"
+import "station_sys"
+
+test "cloud_snapshot: caches unchanged cloud.json and observes updates immediately" (w : World) {
+  station_sys::set_world(w)
+  let dir = snapshot_path()
+  let mesh_dir = dir + "/mesh"
+  let cp = station_cloud::state_path(dir)
+  debug_assert(cp == dir + "/mesh/cloud.json", "canonical state_path matches cloud_snapshot path")
+  debug_assert(station_sys::mkdir_p(mesh_dir), "mkdir mesh")
+
+  match cloud_snapshot(dir) {
+    Err(NotFound) => ()
+    _ => panic("missing cloud.json should return NotFound")
+  }
+
+  let raw1 = "{\"station\":\"st-1\",\"workspace\":\"ws-1\"}"
+  debug_assert(station_sys::write_file_atomic(cp, raw1.to_bytes()), "write v1")
+
+  // Cache hit when unchanged: repeated reads under a fixed stamp open the file only once.
+  let calls = AtomicInt::new(0)
+  let read = fn() -> Result[Bytes, station_sys::StrictReadErr] {
+    let _ = calls.fetch_add(1)
+    station_sys::read_file_strict(cp)
+  }
+  let mut first_stamp = ""
+  for _ in 0..<5 {
+    let s = match strict_snapshot(StationFile::Cloud, cp, 1073741824L, read, probe=fixed_snapshot_stamp) {
+      Ok(v) => v
+      Err(_) => panic("cached cloud read")
+    }
+    debug_assert(s.station == "st-1" && s.workspace == "ws-1" && !s.removed && s.raw == raw1, "v1 projection")
+    debug_assert(s.stamp != "", "cached snapshot carries stamp")
+    if first_stamp == "" {
+      first_stamp = s.stamp
+    } else {
+      debug_assert(s.stamp == first_stamp, "cache hit preserves stamp")
+    }
+  }
+  debug_assert(calls.load() == 1, "unchanged cloud.json hits cache with one read")
+
+  // cloud_snapshot and station_snapshot(Cloud, state_path) both see updates immediately.
+  let raw2 = "{\"station\":\"st-2\",\"workspace\":\"ws-2\"}"
+  debug_assert(station_sys::write_file_atomic(cp, raw2.to_bytes()), "write v2")
+  match cloud_snapshot(dir) {
+    Ok(s) => debug_assert(s.station == "st-2" && s.workspace == "ws-2" && !s.removed && s.raw == raw2, "v2 via cloud_snapshot")
+    Err(_) => panic("cloud_snapshot v2")
+  }
+  match station_snapshot(StationFile::Cloud, station_cloud::state_path(dir)) {
+    Ok(s) => debug_assert(s.station == "st-2" && s.workspace == "ws-2" && !s.removed && s.raw == raw2, "v2 via state_path")
+    Err(_) => panic("station_snapshot v2")
+  }
+
+  // Same-length in-place edit and removed_at update are also observed immediately.
+  let raw3 = "{\"station\":\"st-3\",\"workspace\":\"ws-3\"}"
+  debug_assert(station_sys::write_file_mode(cp, raw3.to_bytes()), "overwrite v3")
+  match cloud_snapshot(dir) {
+    Ok(s) => debug_assert(s.station == "st-3" && s.workspace == "ws-3" && s.raw == raw3, "v3 same-length overwrite")
+    Err(_) => panic("cloud_snapshot v3")
+  }
+
+  let raw4 = "{\"station\":\"st-3\",\"workspace\":\"ws-3\",\"removed_at\":1700000000}"
+  debug_assert(station_sys::write_file_atomic(cp, raw4.to_bytes()), "write v4 removed")
+  cloud_changed(cp)
+  match cloud_snapshot(dir) {
+    Ok(s) => debug_assert(s.station == "st-3" && s.workspace == "ws-3" && s.removed && s.raw == raw4, "v4 removed")
+    Err(_) => panic("cloud_snapshot v4")
+  }
+
+  let _ = station_sys::unlink(cp)
+  match cloud_snapshot(dir) {
+    Err(NotFound) => ()
+    _ => panic("deleted cloud.json should return NotFound")
+  }
+  let _ = station_sys::rmdir(mesh_dir)
+  let _ = station_sys::rmdir(dir)
+}

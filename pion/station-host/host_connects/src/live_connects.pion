@@ -1,5 +1,6 @@
 import "base_codec"
 import "connects_proto"
+import "host_native"
 import "host_runtime"
 import "http"
 import "station_connects"
@@ -235,14 +236,8 @@ pub fn start_live_connects(
           return false
         }
       }
-      let (here_id, home_ws) = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-        Ok(bs) => match base_codec::json_parse(bs.to_string()) {
-          Ok(j) => (
-            match base_codec::json_get(j, "station") { Some(Str(s)) => s; _ => "" },
-            match base_codec::json_get(j, "workspace") { Some(Str(s)) => s; _ => "" },
-          )
-          Err(_) => ("", "")
-        }
+      let (here_id, home_ws) = match host_native::cloud_snapshot(data) {
+        Ok(s) => (s.station, s.workspace)
         Err(_) => ("", "")
       }
       let fps : Map[String, String] = Map::new()
@@ -597,14 +592,8 @@ fn run_connects(
 ) -> Unit {
   let configs = read_connects_config(w, data)
   let away = moving_away(w, data)
-  let (here_id, home_ws) = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(bs) => match base_codec::json_parse(bs.to_string()) {
-      Ok(j) => (
-        match base_codec::json_get(j, "station") { Some(Str(s)) => s; _ => "" },
-        match base_codec::json_get(j, "workspace") { Some(Str(s)) => s; _ => "" },
-      )
-      Err(_) => ("", "")
-    }
+  let (here_id, home_ws) = match host_native::cloud_snapshot(data) {
+    Ok(s) => (s.station, s.workspace)
     Err(_) => ("", "")
   }
   for cfg in configs {

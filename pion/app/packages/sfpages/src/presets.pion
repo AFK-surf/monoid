@@ -2524,9 +2524,11 @@ fn preset_model_params(m : core_bus::TypedPresetModel, accounts : Bool) -> colle
 
 ///|
 fn preset_speed_text(m : core_bus::TypedPresetModel) -> String {
+  let rt = m.runtime.unwrap_or("").trim()
   match m.speed {
     Some("ultrafast") => "Ultrafast"
     Some("fast") => "Fast"
+    Some("standard") if rt == "mar" || rt == "" => ""
     _ => if m.fast == Some(true) { "Fast" } else { "" }
   }
 }
@@ -2538,22 +2540,58 @@ fn preset_station_mark_node(parent : view::View, address : String, emoji : Strin
 }
 
 ///|
-/// Which control picks the preset's model: one listing what every station in the automatic pool runs, or the dialog's
-/// station's own. The core keeps one model for both.
+/// Which control picks the preset's model: one listing what every station in the automatic pool runs, an explicit
+/// multi-station subset (`connect-new:preset-stations:<ids>`), or the single/dialog station's own.
 fn preset_pick_of(e : PresetEditing) -> String {
-  if e.auto_station.get() { "connect-new:preset-auto" } else { "connect-new:preset" }
+  if e.auto_station.get() {
+    "connect-new:preset-auto"
+  } else if e.station.get() == "" && e.stations.get().length() > 0 {
+    let ids : Array[String] = []
+    for s in e.stations.get() {
+      let id = settings::station_name(s)
+      if id != "" && !ids.contains(id) { ids.push(id) }
+    }
+    if ids.length() > 0 {
+      ids.sort()
+      "connect-new:preset-stations:" + settings::join(ids, ",")
+    } else {
+      "connect-new:preset"
+    }
+  } else {
+    "connect-new:preset"
+  }
+}
+
+///|
+/// The station address the preset's model control talks to: when the preset pins a single station, that station's
+/// workspace address (`<ws>/<id>`, or as-is if already addressed); otherwise the dialog's own `address`.
+fn preset_pick_address(address : String, e : PresetEditing) -> String {
+  if e.auto_station.get() {
+    return address
+  }
+  let sid = e.station.get()
+  if sid == "" {
+    return address
+  }
+  if sid.contains("/") {
+    sid
+  } else {
+    let ws = settings::workspace_of(address)
+    if ws != "" && ws != address { ws + "/" + sid } else { sid }
+  }
 }
 
 ///|
 /// What the preset's model control says, for the names in its capsule: until the one just switched to answers, the other
-/// one's. The model the preset is saved with is `PresetEditing`'s own, never read of it: it comes after the answers.
+/// one's (never falling back to an unrelated dialog station for an explicit multi-station subset).
 fn preset_pick_view(src : sfbase::Source, address : String, e : PresetEditing) -> Option[codec::Json] {
+  let target = preset_pick_address(address, e)
   let read = fn(of : String) {
-    src.topic("pick", collections::ordered_map_from_array([("station", codec::Json::String(address)), ("of", codec::Json::String(of))])).get().value
+    src.topic("pick", collections::ordered_map_from_array([("station", codec::Json::String(target)), ("of", codec::Json::String(of))])).get().value
   }
   let of = preset_pick_of(e)
   match read(of) {
-    Option::None => read(if of == "connect-new:preset" { "connect-new:preset-auto" } else { "connect-new:preset" })
+    Option::None => if of == "connect-new:preset" { read("connect-new:preset-auto") } else if of == "connect-new:preset-auto" { read("connect-new:preset") } else { Option::None }
     v => v
   }
 }
@@ -2755,29 +2793,31 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
         // (a pick on its way to be saved: a panel opened now would drop its draft and its save)
         if e.pick_pending.untracked() > 0 { return }
         let of = signals::untracked(fn() { preset_pick_of(e) })
+        let target = signals::untracked(fn() { preset_pick_address(address, e) })
         // The panel starts from the preset's own model, or from none: never from what the last dialog left picked,
         // which would stay where the core cannot take this one's model (no station up lists it now).
         (src.call)(
           "pick.set",
-          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(address)), ("of", codec::Json::String(of)), ("clear", codec::Json::True)])),
+          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(target)), ("of", codec::Json::String(of)), ("clear", codec::Json::True)])),
           sfbase::answer_unread,
         )
         if signals::untracked(model) is Some(m) {
           let save_p = preset_model_params(m, !e.auto_station.untracked())
-          save_p.set("station", codec::Json::String(address))
+          save_p.set("station", codec::Json::String(target))
           save_p.set("of", codec::Json::String(of))
           (src.call)("pick.save", codec::Json::Object(save_p), sfbase::answer_unread)
         }
         let (x, y, w, h) = btn.placed_window_now()
         let src = preset_pick_source(src, address, e)
-        open_triple_panel(src, address, of, .At(x, y, w, h), asks=fn(borrow) { borrow_ask(src, address, of, borrow) })
+        open_triple_panel(src, target, of, .At(x, y, w, h), asks=fn(borrow) { borrow_ask(src, target, of, borrow) })
       }, fn() { sf::t("web-main.preset.clearModel") }, fn() {
         e.pick_gen.v += 1
         e.pick_pending.set(0)
         e.model.set(Option::None)
+        let target = signals::untracked(fn() { preset_pick_address(address, e) })
         (src.call)(
           "pick.set",
-          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(address)), ("of", codec::Json::String(signals::untracked(fn() { preset_pick_of(e) }))), ("clear", codec::Json::True)])),
+          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(target)), ("of", codec::Json::String(signals::untracked(fn() { preset_pick_of(e) }))), ("clear", codec::Json::True)])),
           sfbase::answer_unread,
         )
       })

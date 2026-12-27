@@ -1,0 +1,83 @@
+// Where a chat moved with its files is now, as its devices are told it (`chat_is_at`, `handle_moved_keys`; store.ts
+// `shownThere`, `showChat` and `notGone`, each telling `moved` before the session's own change).
+
+import "base_codec"
+import "sql_db"
+
+// `key` as a hand-over leaves it: its workspace column, and what `handed_over` says of it (none: no row).
+fn cmt_left(db : sql_db::Db, key : String, ws : String, gone : String) -> Unit {
+  jno_must_run(db, "UPDATE sessions SET ws=" + ws + " WHERE key='" + key + "'", [])
+  jno_must_run(db, "DELETE FROM handed_over WHERE session='" + key + "'", [])
+  if gone != "" { jno_must_run(db, "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('" + key + "'," + gone + ",200)", []) }
+}
+
+fn cmt_event(key : String, station : String, thread : String, there : String) -> String {
+  "chat-moved {\"session\":\"" + key + "\",\"station\":" + station + ",\"thread\":" + thread + ",\"there\":" + there + "}"
+}
+
+test "parity(store.ts moved): a chat is at the station it went to once shown there, here again once it is back, and nowhere on its way" (w : World) {
+  bpr_run(w, "moved-at", ["s1"], fn(_s, _engine, db, _owner, _told) {
+    let at = fn(ws : String, gone : String) -> String {
+      cmt_left(db, "s1", ws, gone)
+      match chat_is_at(db, "s1") { Some(row) => base_codec::json_stringify(row); None => "on its way" }
+    }
+    let there = "{\"type\":\"moved\",\"key\":\"s1\",\"station\":\"st-b\",\"thread\":7,\"there\":9,\"ws\":"
+    let here = "{\"type\":\"moved\",\"key\":\"s1\",\"station\":null,\"thread\":null,\"there\":null,\"ws\":"
+    for state in [
+      ("'handed:W1'", "'st-b','W1',7,9", there + "\"W1\"}"),
+      // (a chat of the station's home workspace: its devices are the home's)
+      ("'handed:W1'", "'st-b',NULL,7,9", there + "null}"),
+      ("'W1'", "", here + "\"W1\"}"),
+      ("NULL", "", here + "null}"),
+      // (gone from here and not shown there yet, coming here, or let go of: nobody is sent anywhere)
+      ("'W1'", "'st-b','W1',7,9", "on its way"),
+      ("NULL", "'st-b',NULL,7,9", "on its way"),
+      ("'coming:W1'", "'st-b','W1',7,9", "on its way"),
+      ("'coming:W1'", "", "on its way"),
+      ("'handed:W1'", "", "on its way"),
+      ("'retired:W1'", "", "on its way"),
+    ] {
+      let said = at(state.0, state.1)
+      debug_assert(said == state.2, state.0 + " with (" + state.1 + "): " + said)
+    }
+    debug_assert(chat_is_at(db, "s-none") is None, "a chat that is not kept here is told by its removal")
+  })
+}
+
+test "a chat moved with its files: its devices are told where it went and that it is back, before its row, a first arrival its row alone" (w : World) {
+  bpr_run(w, "moved-told", ["s1", "s2"], fn(s, engine, db, base, _told) {
+    let remote = rk_remote(w, engine, db, base)
+    let ev = remote.events
+    let rows : Array[String] = []
+    let owner = TurnOwner::{ ..base, told: Some(fn(said : Array[base_codec::Json]) -> Unit {
+      for r in said { if field(r, "type") == "moved" || field(r, "type") == "session" { rows.push(field(r, "type") + " " + field(r, "key")) } }
+      ev.changed(said)
+    }) }
+    // What a device of `ws` hears of these, then the rows told, in their order.
+    let heard = fn(s : Scope, keys : String, elsewhere : String, ws : String) -> String {
+      let since = ev.log.at()
+      rows.clear()
+      handle_moved_keys(w, s, engine, db, owner.data, owner, remote, None, None, keys, fn(_) { false }, elsewhere=elsewhere)
+      let out = mer_back(ev, viewer_of(ws, ws == BPR_WS, "member"), since, ["chat-moved"])
+      out.push(rows.join(", "))
+      out.join("; ")
+    }
+    // Handed away and shown there: s1 of the two that went, the other not shown there yet.
+    cmt_left(db, "s1", "'handed:W1'", "'st-b','W1',1,7")
+    cmt_left(db, "s2", "'W1'", "'st-b','W1',2,8")
+    let went = cmt_event("s1", "\"st-b\"", "1", "7")
+    let said = heard(s, "s1\ns2", "s1\ns2", BPR_WS)
+    debug_assert(said == went + "; moved s1, session s1, session s2", "where the one shown there is: " + said)
+    let other = heard(s, "s1", "s1", "W2")
+    debug_assert(other == "moved s1, session s1", "no other workspace's devices hear of it: " + other)
+    // Back here, and one that was never anywhere else come with it.
+    cmt_left(db, "s1", "'W1'", "")
+    cmt_left(db, "s2", "'W1'", "")
+    let back = heard(s, "s1\ns2", "s1", BPR_WS)
+    debug_assert(back == cmt_event("s1", "null", "null", "null") + "; moved s1, session s1, session s2", "back before its row, a first arrival its row alone: " + back)
+    // Gone on again before the station got to telling it: where it is by then, never back here.
+    cmt_left(db, "s1", "'handed:W1'", "'st-c','W1',1,3")
+    let on = heard(s, "s1", "s1", BPR_WS)
+    debug_assert(on == cmt_event("s1", "\"st-c\"", "1", "3") + "; moved s1, session s1", "where it is as it is told: " + on)
+  })
+}

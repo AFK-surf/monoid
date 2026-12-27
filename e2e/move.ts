@@ -9,7 +9,10 @@
 // what their agents were handed ($FAKE_DUMP.turns).
 //   1 the page's data: what moves A→B with true counts, B offered, bob refused;
 //   2 one chat (messages, transcript, a file, a git worktree of the repos cache with a commit no remote has and a change
-//     not committed, a job) there and back, a rename and a pin sent to A while it is held (A's still) ending up on B; 2k one on a login that cannot be shared, back on A while that login is on B;
+//     not committed, a job): refused with nothing written while its login is shared with nobody, there and back once a
+//     person shared that login with B, a message, a rename and a pin asked of it while it moves refused with nothing
+//     written, each in effect once on B after; 2k one on a login that cannot be shared: refused, moved after that login
+//     was moved by itself, back on A while it is on B;
 //   3 faults, each on a chat of its own and from a state checked clean: n none (a 300 MB room moved with its needs), a B
 //     killed in the first pass, b A killed while the chat is held, c B killed as
 //     it took the chat, d move.stop in the first pass, e C without room, f A handed over to a fresh process (SIGUSR2 to
@@ -41,6 +44,8 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, unlinkSync, unwatchFile, watch, watchFile, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { check as checked, deadline, Device, dir, fail, failures, heldProbe, type J, log, whenChanged, within } from "./device.ts";
 import { mountMoveVolume } from "./move-volume.ts";
@@ -341,11 +346,12 @@ function moveChanged(n: Name): number {
 /// the turn it times.)
 async function stoppedOn(n: Name): Promise<{ item: string; waitsFor: string }[]> {
   const t0 = Date.now();
+  const said = (x: Device["moves"][number]) => x.stopped.map((s) => ({ item: named(s.item), waitsFor: named(s.waitsFor) }));
   const last = a.moves.findLast((x) => x.station === idOf(n));
-  if (last !== undefined && last.asked > moveChanged(n)) return last.stopped;
+  if (last !== undefined && last.asked > moveChanged(n)) return said(last);
   const w = a.watch({ topic: "stationMove", station: addr(n), to: "", module: "chats", limit: 51 + Math.floor(Math.random() * 140) });
   try {
-    return (await a.moveSaid(idOf(n), t0, 60_000)).stopped;
+    return said(await a.moveSaid(idOf(n), t0, 60_000));
   } finally {
     w.stop();
   }
@@ -598,7 +604,10 @@ async function moveBack(key: string, from: Name, module = "chats", ms = 300_000)
   await a.call("move.back", { station: A, from: idOf(from), module, item: key });
   return turnEnds("A", t0, ms);
 }
+/// An item as a station names it, `module id` (a station says it so in one place, its module and id apart in another).
 const named = (x: J) => (typeof x === "string" ? x : `${x?.module} ${x?.id}`);
+/// What a turn took along (`last.done`), each item's module and id apart.
+const doneOf = (l: J): { module: string; id: string }[] => (l?.done ?? []).map(named).map((n: string) => ({ module: n.slice(0, n.indexOf(" ")), id: n.slice(n.indexOf(" ") + 1) }));
 /// Each item whose move failed in a turn, with its words: `last.failures` (a station that goes on past a failure, every
 /// one named), else its one `failed`.
 const failuresOf = (l: J): { item: string; error: string }[] =>
@@ -670,9 +679,9 @@ async function rowSettled(label: string, v: J, key: string, ok: (row: J) => bool
   const first = rowOf(v);
   if (ok(first)) return first;
   const t0 = Date.now();
-  const reads0 = a.answers.filter((x) => x.station === aId && x.path.startsWith("/admin/api/move?")).length;
+  const reads0 = a.answers.filter((x) => x.station === aId && x.path.startsWith("/move?")).length;
   const got = await a.until(moveT(bId, module), (x) => x?.modules && ok(rowOf(x)) && x, ms).catch(() => null);
-  const reads = a.answers.filter((x) => x.station === aId && x.path.startsWith("/admin/api/move?")).length - reads0;
+  const reads = a.answers.filter((x) => x.station === aId && x.path.startsWith("/move?")).length - reads0;
   if (got === null) return first;
   log(`STALE ${label}: ${key.slice(-8)}'s row read at the turn's end as ${brief(first)}, right ${Date.now() - t0} ms later after ${reads} further read(s) of the page: ${brief(rowOf(got))}`);
   return rowOf(got);
@@ -693,15 +702,32 @@ const tallyText = (m: J) => `${tally(m).done}/${tally(m).total}`;
 /// Page `v`'s modules in a line.
 const talliesText = (v: J) => v.modules.map((m: J) => `${m.id} ${tallyText(m)}`).join(", ");
 
-/// Each fault from a clean state: whatever of A is on B (the page counts it done) brought back first, all of it.
+let looks = 0;
+/// A's page of `module` read from now on: asked under a limit no page was asked under before (the core asks for 200 at
+/// most), so never one the device had from before the last turn's end, as `atRest` may give (it takes one read up to
+/// half a second before, and a turn can be shorter).
+const pageNow = (module: string): Promise<J> => a.until(moveT(bId, module, 1000 + looks++), (v) => v?.modules && v, 60_000);
+
+/// Each fault from a clean state: whatever of A is on B (the page counts it done) brought back first, all of it, each
+/// item by its row's 迁回: the chats, their jobs coming with them, then what they used. An error where one did not come.
+// (for now one item at a time: the station refuses `move.back` with `all` or a module alone, a 400. A P1 fix of its own
+// brings both back; this and part 2's end then ask for all at once again, as the page's 全部迁回 does)
 async function reset(label: string): Promise<void> {
-  const v = await atRest(label);
-  const there = (v?.modules ?? []).filter((m: J) => tally(m).done > 0);
-  if (there.length === 0) return;
-  log(`  ${label}: bringing back first ${there.map((m: J) => `${m.id} ${tally(m).done}`).join(", ")}`);
-  const t0 = Date.now();
-  await a.call("move.back", { station: A, from: bId, all: true });
-  log(`  ${outcome(await turnEnds("A", t0))}`);
+  await atRest(label);
+  let v = await pageNow("chats");
+  for (const module of ["chats", "jobs", "connects", "accounts", "repos", "vault", "settings"]) {
+    const { done } = tallyOf(v, module);
+    if (done === 0) continue;
+    log(`  ${label}: bringing back first ${module} ${done}`);
+    const there = (((await pageNow(module)).modules.find((m: J) => m.id === module)?.items ?? []) as J[]).filter((r) => r.state === "there");
+    for (const row of there) {
+      const l = await moveBack(row.id, "B", module);
+      log(`  ${module} ${row.id}: ${outcome(l)}`);
+      if (failuresOf(l).length > 0 || (l.refused ?? []).length > 0) throw new Error(`${module} ${row.id} did not come back: ${outcome(l)}`);
+    }
+    v = await pageNow("chats");
+  }
+  if (v.modules.some((m: J) => tally(m).done > 0)) throw new Error(`still on B: ${talliesText(v)}`);
 }
 
 /// Station `n` started again after a fault, until alice's device sees it online.
@@ -903,38 +929,74 @@ try {
     });
   }
 
-  // ── 2: one chat there and back ──
+  // ── 2: one chat there and back, on a login a person shared with B: a chat's move shares none by itself, so it is
+  // refused until then ──
   if (part("2") && k2 !== "") {
     limit("2", 900);
+    // (A's one login, the harness's, and the Claude logins of a station as its config has them, each with its share)
+    const login = "cc";
+    const logins = (n: Name): { id: string; share: J }[] => (JSON.parse(readFileSync(`${DATA[n]}/config.json`, "utf8")).profiles ?? []).filter((p: J) => p.runtime === "claude").map((p: J) => ({ id: p.id, share: p.share ?? null }));
+    const loginsText = () => `A's ${brief(logins("A"))}; B's ${brief(logins("B"))}`;
+    /// The share of A's login where it is as the person made it, for A and B alone: A hosts it, B borrows it of A.
+    const sharedWithB = (): string | undefined => {
+      const here = logins("A").find((p) => p.id === login)?.share;
+      if (here == null || here.borrowed === true || [...(here.allow ?? [])].sort().join() !== [aId, bId].sort().join()) return undefined;
+      return logins("B").some((p) => p.share?.id === here.id && p.share.borrowed === true && p.share.host === aId) ? here.id : undefined;
+    };
+    let share = "";
     let arrived = false;
     let movedWith: { module: string; id: string }[] = [];
     let lentWith: string[] = [];
     // (the other chat of A, made by the harness's up: what an item moved away stops here)
     const k0 = sql("A", "select key from sessions").map((r) => r.key as string).find((k) => k !== k2) ?? "";
-    let heldNote = "";
-    // (a rename and a pin sent to A as the chat is held there, its second pass: still A's, which takes them, the
-    // hand-over carrying them; what each answered. Not the moment after A said it went and before the device was told,
-    // which a station answers 409 `moved`: no request of a device here can be put in that moment on purpose)
-    let heldMarks: { title: string; renamed: string; pinned: string } | null = null;
+    // (a message, a rename and a pin asked of the chat as it is held on A, its second pass, and once it is on B: a chat
+    // going to another station is read-only, the core refusing each before it is sent; what each was answered then)
+    const marks = { note: `held-${tag}`, title: `drill-renamed-${tag}` };
+    const asks: Record<string, () => Promise<J>> = {
+      "chat.send": () => a.call("chat.send", { station: A, session: k2, text: `drill-note:${marks.note}` }),
+      "chat.rename": () => a.call("chat.rename", { station: A, session: k2, title: marks.title }),
+      "chat.pin": () => a.call("chat.pin", { station: A, session: k2, pinned: true }),
+    };
+    let whileHeld: Record<string, { rejected: boolean; said: string }> | null = null;
+    /// What station `n` has of them, as its own database says.
+    const marksOn = (n: Name) => ({
+      said: Number(sql(n, `select count(*) n from entries where text like ${lit(`%drill-note:${marks.note}%`)}`)[0].n),
+      titled: Number(sql(n, `select count(*) n from sessions where key = ${lit(k2)} and title = ${lit(marks.title)}`)[0].n),
+      pinned: Number(sql(n, `select count(*) n from pins where session = ${lit(k2)}`)[0].n),
+    });
+    const NONE = brief({ said: 0, titled: 0, pinned: 0 });
     let t0 = 0;
     let before: string[] = [];
     const rid = runtimeId("A", k2) ?? "";
-    await check("2: the chat moved to B (move.start with what it needs), its turn ending with it there", async () => {
+    await check("2: its login shared with nobody: the move is refused in words, nothing of it written on A or B", async () => {
       before = texts(await untilChat(k2, (v) => v?.messages && v));
+      const had = loginsText();
+      if ([...logins("A"), ...logins("B")].some((p) => p.share !== null)) throw new Error(`a login is shared before the drill shares one: ${had}`);
+      const l = await moveChat(k2, "B");
+      log(`  ${outcome(l)}; ${standings(k2)}; ${loginsText()}`);
+      // (station.move.why.accountNeedsShare, in the station's language)
+      if (!/未共享|not shared/i.test(failedWhy(l, `chats ${k2}`))) throw new Error(`not refused for its login: ${outcome(l)}`);
+      if ((l.done ?? []).length > 0 || (l.lent ?? []).length > 0) throw new Error(`something went all the same: ${outcome(l)}`);
+      if (standing("A", k2) !== "live" || standing("B", k2) !== "none") throw new Error(standings(k2));
+      const begun = (["A", "B"] as Name[]).flatMap((n) => [...handovers(n, "out"), ...handovers(n, "in")].filter((o) => (o.keys ?? []).includes(k2)).map((o) => `${n} ${o.id} ${o.step}`));
+      if (begun.length > 0) throw new Error(`a hand-over was begun: ${brief(begun)}`);
+      if (loginsText() !== had) throw new Error(`the logins changed: ${loginsText()}; before ${had}`);
+    });
+    await check("2: the login shared with B by hand (profile.share, for A and B alone): A still hosts it, B borrows it", async () => {
+      await a.call("profile.share", { station: A, id: login, on: true, allow: [aId, bId] });
+      log("  waiting for B to borrow it");
+      share = await whenChanged([DATA.A, DATA.B], sharedWithB, 30_000, () => `not shared and borrowed: ${loginsText()}`);
+      log(`  ${loginsText()}`);
+    });
+    await check("2: the chat moved to B (move.start with what it needs), its turn ending with it there", async () => {
       for (const t of turns().filter((t) => t.session === rid)) log(`  before the move, handed on ${at(t.cwd)}: ${t.text.replace(/\s+/g, " ").slice(0, 100)}`);
       t0 = Date.now();
       await a.call("move.start", { station: A, to: bId, module: "chats", item: k2, withNeeds: true });
-      // a message said while the chat is held: as its hand-over says held (its second pass), at once
+      // (as its hand-over says held, at once)
       const held = heldOf(k2, t0).then(async (o) => {
-        heldNote = `held-${tag}`;
-        await a.call("chat.send", { station: A, session: k2, text: `drill-note:${heldNote}` });
-        log(`  said while ${o.step}${outOf(k2)?.step !== o.step ? ` (it was ${outOf(k2)?.step} once sent)` : ""}`);
-        // (and, in the same moment, a rename and a pin of it named on A, as a device that has not been told does)
-        const title = `drill-renamed-${tag}`;
-        const said = (p: Promise<J>) => p.then((r) => (r && typeof r === "object" && "err" in r ? `refused: ${JSON.stringify(r.err).slice(0, 160)}` : "ok"), (e) => `failed: ${String(e?.message ?? e).slice(0, 160)}`);
-        const [renamed, pinned] = await Promise.all([said(a.call("chat.rename", { station: A, session: k2, title })), said(a.call("chat.pin", { station: A, session: k2, pinned: true }))]);
-        heldMarks = { title, renamed, pinned };
-        log(`  renamed and pinned while ${outOf(k2)?.step}: rename ${renamed}, pin ${pinned}`);
+        const answers = await Promise.all(Object.entries(asks).map(async ([what, ask]) => [what, await ask().then((r) => ({ rejected: false, said: brief(r, 160) }), (e) => ({ rejected: true, said: String(e?.message ?? e) }))]));
+        whileHeld = Object.fromEntries(answers);
+        log(`  asked while ${o.step}, held${outOf(k2)?.step !== o.step ? ` (it was ${outOf(k2)?.step} once answered)` : ""}: ${brief(whileHeld)}`);
       });
       held.catch((e) => log(`  ${e.message}`));
       const l = await turnEnds("A", t0);
@@ -942,58 +1004,53 @@ try {
       log(`  ${outcome(l)}; steps ${brief(steps.A!.of(outOf(k2)?.id ?? "").map((s) => `${s.step}${s.held ? "*" : ""}+${s.at - t0}`))}`);
       if (standing("B", k2) !== "live") throw new Error(`${standings(k2)}; ${outcome(l)}`);
       arrived = true;
-      movedWith = (l.done ?? []).filter((d: J) => d.module !== "chats");
-      // (a login that can be shared is lent, not moved: A stays its host, B borrows it, `last.lent`, 5beeaa8cf)
+      movedWith = doneOf(l).filter((d) => d.module !== "chats");
       lentWith = ((l.lent ?? []) as J[]).map((x: J) => (typeof x === "string" ? x : named(x)));
       const profilesA = (JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).map((p: J) => p.id);
       log(`  A's profiles now ${brief(profilesA)}; stopped on A: ${await stoppedText("A")}`);
     });
     if (arrived) {
-      await check("2: the login it needs lent to B, not moved: A still hosts it, B borrows it", async () => {
-        const prof = (n: Name) => (JSON.parse(readFileSync(`${DATA[n]}/config.json`, "utf8")).profiles ?? []).filter((p: J) => p.runtime === "claude").map((p: J) => ({ id: p.id, share: p.share ?? null }));
-        log(`  lent ${brief(lentWith)}; moved ${brief(movedWith.filter((x) => x.module === "accounts"))}; A's ${brief(prof("A"))}; B's ${brief(prof("B"))}`);
+      await check("2: its login, shared already, neither lent nor moved with it: A still hosts it, B borrows it by the same share", async () => {
+        log(`  lent ${brief(lentWith)}; moved ${brief(movedWith)}; ${loginsText()}`);
         if (movedWith.some((x) => x.module === "accounts")) throw new Error(`the login moved: ${brief(movedWith)}`);
-        if (lentWith.length === 0) throw new Error("nothing said lent");
-        if (!prof("A").some((p: J) => p.share?.borrowed !== true)) throw new Error(`A hosts no login of its own: ${brief(prof("A"))}`);
-        if (!prof("B").some((p: J) => p.share?.borrowed === true)) throw new Error(`B borrows none: ${brief(prof("B"))}`);
+        if (lentWith.length > 0) throw new Error(`said lent: ${brief(lentWith)}`);
+        if (sharedWithB() !== share) throw new Error(`not as it was shared (${share}): ${loginsText()}`);
       });
       await check("2: the device lists the chat once, on B", () => listedOnceOn(k2, "B"));
+      await check("2: a message, a rename and a pin asked while it was moving: each refused (chat_moving), nothing of them written on A or B", async () => {
+        if (whileHeld === null) throw new Error("none was asked while it was held (never seen held)");
+        // (a refused call says the core's error whole, as JSON after its name: device.ts `call`)
+        const code = (said: string) => JSON.parse(/\{.*\}/s.exec(said)?.[0] ?? "{}").code;
+        const taken = Object.entries(whileHeld).filter(([, { rejected, said }]) => !rejected || code(said) !== "chat_moving");
+        if (taken.length > 0) throw new Error(`not refused as moving: ${brief(taken)}`);
+        const kept = `A ${brief(marksOn("A"))}, B ${brief(marksOn("B"))}`;
+        log(`  ${kept}`);
+        if (kept !== `A ${NONE}, B ${NONE}`) throw new Error(`written all the same: ${kept}`);
+      });
       await check("2: nothing was posted into the chat by a station and its agent was not woken by the move", async () => {
         const now = texts(await untilChat(k2, (v) => v?.messages && v));
-        const added = now.filter((t) => !before.includes(t) && !t.includes(heldNote || "\u0000"));
+        const added = now.filter((t) => !before.includes(t));
         if (added.length > 0) throw new Error(`new in the chat: ${brief(added)}`);
         // (what its agent was handed since the move began, each with what it came of: a message said to it, the
         // station's ask for a title after a turn ended, or nothing anyone said: the move's own)
         const mine = turns(t0).filter((t) => t.session === rid);
         for (const t of mine) log(`  handed on ${at(t.cwd)} (pid ${t.pid}, resumed ${t.resumed}): ${t.text.replace(/\s+/g, " ").slice(0, 160)}`);
-        const woke = mine.filter((t) => !(heldNote !== "" && t.text.includes(`drill-note:${heldNote}`)) && !t.text.includes("still has no title"));
+        const woke = mine.filter((t) => !t.text.includes("still has no title"));
         const titled = mine.filter((t) => t.text.includes("still has no title"));
         if (titled.length > 0) log(`  (asked for a title on ${titled.map((t) => at(t.cwd)).join(", ")} after a turn there ended: actor.ts askedToName, kept in its memory alone)`);
         if (woke.length > 0) throw new Error(`its agent was handed what nobody said: ${brief(woke.map((t) => t.text.slice(0, 160)))}`);
       });
-      await check("2: a message said while the chat was held arrives once on B, answered once there", async () => {
-        if (heldNote === "") throw new Error("no message was said while it was held (never seen held)");
-        const v = await untilChat(k2, (v) => texts(v).some((t) => t.startsWith(`drill-noted ${heldNote}`)) && v, 120_000);
-        const asked = texts(v).filter((t) => t === `drill-note:${heldNote}`).length;
-        const answers = texts(v).filter((t) => t.startsWith(`drill-noted ${heldNote}`));
-        const cwd = /cwd=(\S+)/.exec(answers[0] ?? "")?.[1] ?? "";
-        if (asked !== 1 || answers.length !== 1 || at(cwd) !== "B") throw new Error(`said ${asked} times, answered ${answers.length} (${brief(answers)})`);
-        const handed = turns(t0).filter((t) => t.text.includes(`drill-note:${heldNote}`));
-        if (handed.length !== 1) throw new Error(`handed to an agent ${handed.length} times: ${brief(handed.map((t) => `${t.pid}@${at(t.cwd)}`))}`);
-      });
-      await check("2: a rename and a pin sent to A while the chat is held there end up on B (A takes them, the hand-over's second pass carries them)", async () => {
-        const m = heldMarks as { title: string; renamed: string; pinned: string } | null;
-        if (m === null) throw new Error("none was sent while it was held (never seen held)");
-        const on = (n: Name) => ({
-          title: sql(n, `select title from sessions where key = ${lit(k2)}`)[0]?.title ?? null,
-          pins: sql(n, `select viewer from pins where session = ${lit(k2)}`).map((r) => r.viewer as string),
-        });
-        // (B's as its stores say it, waited for as a fact of state: at most 30 s after it is live there)
-        const b = await whenChanged([DATA.B], () => {
-          const x = on("B");
-          return x.title === m.title && x.pins.some((v) => v.startsWith("alice")) && x;
-        }, 30_000, () => `on B ${brief(on("B"))}, on A ${brief(on("A"))}; the device was answered: rename ${m.renamed}, pin ${m.pinned}`);
-        log(`  on B: ${brief(b)}; the device was answered: rename ${m.renamed}, pin ${m.pinned}`);
+      await check("2: the same three asked once it is on B: each in effect there, once, the message answered once there, nothing of them on A", async () => {
+        const said = await say(k2, `drill-note:${marks.note}`, `drill-noted ${marks.note}`);
+        if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "B") throw new Error(`answered from elsewhere: ${said}`);
+        await asks["chat.rename"]!();
+        await asks["chat.pin"]!();
+        const kept = () => `A ${brief(marksOn("A"))}, B ${brief(marksOn("B"))}`;
+        await whenChanged([DATA.A, DATA.B], () => kept() === `A ${NONE}, B ${brief({ said: 1, titled: 1, pinned: 1 })}`, 30_000, kept);
+        const answers = texts(await untilChat(k2, (v) => v?.messages && v)).filter((t) => t.startsWith(`drill-noted ${marks.note}`));
+        const handed = turns(t0).filter((t) => t.text.includes(`drill-note:${marks.note}`));
+        log(`  ${kept()}; answered ${brief(answers)}, handed to an agent ${brief(handed.map((t) => `${t.pid}@${at(t.cwd)}`))}`);
+        if (answers.length !== 1 || handed.length !== 1) throw new Error(`answered ${answers.length} times, handed to an agent ${handed.length} times`);
       });
       await check("2: a message sent to it is answered on B by its agent going on from its transcript", async () => {
         const nonce = randomBytes(3).toString("hex");
@@ -1019,8 +1076,7 @@ try {
         log(`  B's worktree hangs on ${common}`);
       });
       await check("2: one chat moved with what it needs leaves A working: A's other chat answers a new message at once, a new chat on A works", async () => {
-        // (the lead, 2026-11-14: an own login that can be shared is shared as it moves, A borrowing it; one that cannot
-        // is refused in words, never taken along by one chat's move)
+        // (one chat's move never takes a login along: one shared is used on both, one that cannot be is refused, 2k's)
         log(`  A's profiles ${brief((JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).map((p: J) => ({ id: p.id, share: p.share ?? null })))}`);
         if (k0 !== "") {
           const n = randomBytes(3).toString("hex");
@@ -1045,9 +1101,8 @@ try {
         const l = await moveBack(k2, "B");
         log(`  its own 迁回: ${outcome(l)}; ${standings(k2)}`);
         if (standing("A", k2) !== "live") fail("2: the chat's own move back (its row's 迁回) brings it back", new Error(`${standings(k2)}; ${outcome(l)}`));
-        // then as its refusal says: what needs it first (its job), then it, the account it runs on still on B
+        // then as its refusal says: what needs it first (its job), then it
         const job = movedWith.find((x) => x.module === "jobs");
-        const account = movedWith.find((x) => x.module === "accounts");
         if (standing("A", k2) !== "live" && job !== undefined) {
           await check("2: its job moved back alone, the chat still on B: where it runs", async () => {
             const lj = await moveBack(job.id, "B", "jobs");
@@ -1057,50 +1112,8 @@ try {
           const lc = await moveBack(k2, "B");
           log(`  the chat's 迁回 again: ${outcome(lc)}; ${standings(k2)}`);
         }
-        // (an own login that can be shared is shared as it moves, A borrowing it: then this login leaves nothing on A to
-        // stop, and the case is to be driven by one that cannot be shared; arriveStopped, the other way the lead named,
-        // is forward only and neither POST /move nor station_move takes it yet)
-        const borrowed = (JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).filter((p: J) => p.runtime === "claude");
-        if (account !== undefined && standing("A", k2) === "live" && borrowed.length > 0) {
-          log(`  (A hosts the login it lent, ${brief(borrowed.map((p: J) => ({ id: p.id, share: p.share ?? null })))}: back on A nothing waits for it; the stopped path is 2k's, a login that cannot be shared)`);
-        }
-        if (account !== undefined && standing("A", k2) === "live" && borrowed.length === 0) {
-          const nonce = randomBytes(3).toString("hex");
-          await check("2: back on A while its account is still on B: stopped, and the person is told so", async () => {
-            log(`  A's stopped: ${await stoppedText("A")}`);
-            const m = await a.until(moveT(bId), (v) => v?.modules && v, 60_000);
-            const row = await rowSettled("2", m, k2, (r) => r?.state === "stopped");
-            const chatsM = m.modules.find((x: J) => x.id === "chats");
-            log(`  A's page: the chat's row ${brief(row)}; note ${m.note}; its chats ${chatsM === undefined ? "none" : tallyText(chatsM)}, the rows it shows ${brief((chatsM?.items ?? []).map((x: J) => `${x.id.slice(-8)} ${x.state}`), 400)}${chatsM?.more ? " and more" : ""}`);
-            await a.call("chat.send", { station: A, session: k2, text: `drill-recall:${nonce}` });
-            if (k0 !== "") await a.call("chat.send", { station: A, session: k0, text: `drill-note:k0-${nonce}` });
-            await whenChanged([DATA.A], () => sql("A", `select count(*) n from entries where text like ${lit(`%drill-recall:${nonce}%`)}`)[0].n > 0, 60_000, () => "the message is not in A's log");
-            const v = await untilChat(k2, (v) => v?.messages && v);
-            // (what of the chat's page a person reads of where it stands: its line, the line over its composer, what is
-            // said under what they sent, its messages since; not the whole value, where a field's name matched before)
-            const shown = { stateText: v.stateText ?? null, offlineNote: v.offlineNote ?? null, connection: v.connection ?? null, outbox: (v.outbox ?? []).map((o: J) => `${o.state}${o.waits ? `: ${o.waits}` : ""}`), messages: texts(v).slice(-3) };
-            log(`  the chat as the device shows it now: ${brief(shown, 900)}`);
-            if (row?.state !== "stopped") throw new Error(`its row on A's page says ${row?.state} (${row?.stateText}), not stopped waiting for its account`);
-            const read = [shown.stateText, shown.offlineNote, JSON.stringify(shown.connection), ...shown.outbox, ...texts(v).filter((t) => !t.startsWith("drill-"))].join(" | ");
-            // (a line that says it is stopped and names what it waits for: the login, as the move page's row names it)
-            const waited = /等「([^」]+)」/.exec(String(row?.stateText ?? ""))?.[1] ?? "cc";
-            const telling = read.split(" | ").find((x) => /停|等|stopped|wait/i.test(x) && x.includes(waited));
-            log(`  what tells the person: ${brief(telling ?? null, 400)} (lines read: ${read.slice(0, 400)})`);
-            if (telling === undefined) throw new Error(`nothing on the chat's page says it is stopped waiting for ${waited}: ${read.slice(0, 400)}`);
-          });
-          await check("2: its account moved back: the chat goes on, what was said meanwhile answered once, its job on A, A's other chat answers too", async () => {
-            const la = await moveBack(account.id, "B", "accounts");
-            log(`  ${outcome(la)}; A's profiles ${brief((JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).map((p: J) => p.id))}`);
-            const v = await untilChat(k2, (v) => texts(v).some((t) => t.startsWith(`drill-recall ${nonce} `)) && v, 120_000);
-            const answers = texts(v).filter((t) => t.startsWith(`drill-recall ${nonce} `));
-            if (answers.length !== 1 || at(/cwd=(\S+)/.exec(answers[0]!)?.[1] ?? "") !== "A") throw new Error(`answered ${brief(answers)}`);
-            if (k0 !== "") await a.until({ topic: "chat", station: A, session: k0 }, (v) => texts(v).filter((t) => t.startsWith(`drill-noted k0-${nonce}`)).length === 1 && v, 120_000);
-            await whenChanged([DATA.A], () => jobs(tag).length === 1 && jobs(tag)[0]!.on === "A", 60_000, () => `the job's processes: ${jobsText(tag)}`);
-          });
-        }
-        const t1 = Date.now();
-        await a.call("move.back", { station: A, from: bId, all: true });
-        log(`  全部迁回 of what is left: ${outcome(await turnEnds("A", t1))}`);
+        // (what is left, its repository, by `reset`: for now an item at a time, as it says)
+        await reset("2");
         backed = true;
         const ra = roomOn("A", k2)!;
         if (readFileSync(join(ra, "notes.txt"), "utf8") !== `notes of ${tag}, changed on B\n`) throw new Error("notes.txt is not B's");
@@ -1133,27 +1146,48 @@ try {
           log(`  B's row: ${brief(onB)}`);
           await listedOnceOn(k2, "A");
         });
-        // (the chat back, its login's lending taken back: unshared again, B keeping no copy; 5beeaa8cf)
-        if (lentWith.length > 0) {
-          await check("2: back on A, the login's lending taken back: B keeps no copy of it, A's is its own again", async () => {
-            const prof = (n: Name) => (JSON.parse(readFileSync(`${DATA[n]}/config.json`, "utf8")).profiles ?? []).filter((p: J) => p.runtime === "claude").map((p: J) => ({ id: p.id, share: p.share ?? null }));
-            const gone = await whenChanged([DATA.B], () => !prof("B").some((p: J) => p.share?.borrowed === true), 30_000, () => `B still borrows: ${brief(prof("B"))}`).then(() => true, (e) => e);
-            log(`  A's ${brief(prof("A"))}; B's ${brief(prof("B"))}`);
-            if (gone !== true) throw gone;
-            if (!prof("A").some((p: J) => p.share?.borrowed !== true)) throw new Error(`A hosts no login of its own: ${brief(prof("A"))}`);
-          });
-        }
+        // (what a move lent is taken back as its chat is home; what a person shared is theirs to end)
+        await check("2: back on A, the login still shared with B as the person shared it", async () => {
+          log(`  ${loginsText()}`);
+          if (sharedWithB() !== share) throw new Error(`not as it was shared (${share}): ${loginsText()}`);
+        });
       }
+    }
+    if (logins("A").some((p) => p.share !== null)) {
+      await check("2: end: A as part 2 found it, its login shared with nobody (profile.share off): B keeps no copy of it", async () => {
+        await a.call("profile.share", { station: A, id: login, on: false });
+        log("  waiting for B to let go of its copy");
+        await whenChanged([DATA.A, DATA.B], () => [...logins("A"), ...logins("B")].every((p) => p.share === null), 30_000, () => `still shared or borrowed: ${loginsText()}`);
+        log(`  ${loginsText()}`);
+      });
     }
   }
 
   // ── 2k: back on A while its login is on B, by a login that cannot be shared (a Kimi Code sign-in: share/index.ts
-  // shareRefusal), so that it moves as it is and A keeps no copy ──
+  // shareRefusal): no chat's move takes it along, and moved by itself it goes as it is, A keeping no copy ──
   if (part("2k")) {
     limit("2k", 900);
     let kc = "";
     const kimi = "kimi-code";
-    await check("2k: setup: a Kimi Code sign-in on A (seeded by hand in A's config.json and its home while A is stopped: its tokens far from due, so A never asks Kimi), a chat on it", async () => {
+    const token = `drill-${tag}`;
+    // (Kimi's stand-in: a station asks Kimi whether a sign-in stands, what models it has and what is left of it, as it
+    // starts with it and as it is handed it, and Kimi refuses this one, whose chats then have no profile to run on)
+    const kimiAnswers: Record<string, J> = {
+      "GET /models": { data: [{ id: "claude-sonnet-5-5" }] },
+      "GET /usages": { limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: 100, used: 10 } }], usage: { limit: 100, used: 10 } },
+    };
+    const kimiAsked = new Map<string, number>();
+    const kimiHost = createServer((req, res) => {
+      const what = `${req.method} ${req.url}`;
+      const status = req.headers.authorization !== `Bearer ${token}` ? 401 : what in kimiAnswers ? 200 : 404;
+      kimiAsked.set(`${what} ${status}`, (kimiAsked.get(`${what} ${status}`) ?? 0) + 1);
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(status === 200 ? kimiAnswers[what] : {}));
+    });
+    await check("2k: setup: a Kimi Code sign-in on A (seeded by hand in A's config.json and its home while A is stopped, its tokens far from due), A and B pointed at Kimi's stand-in, a chat on it", async () => {
+      await new Promise<void>((r) => kimiHost.listen(0, "127.0.0.1", r));
+      for (const n of ["A", "B"] as Name[]) writeFileSync(join(dirname(DATA[n]), "kimi-api"), `http://127.0.0.1:${(kimiHost.address() as AddressInfo).port}`);
+      stationDo("halt", "second");
+      await up("B");
       stationDo("halt", "station");
       try {
         const cfgPath = `${DATA.A}/config.json`;
@@ -1162,8 +1196,8 @@ try {
         writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
         const home = `${DATA.A}/homes/${kimi}`;
         mkdirSync(home, { recursive: true });
-        writeFileSync(join(home, "kimi-code.json"), JSON.stringify({ access: `drill-${tag}`, refresh: `drill-${tag}`, expiresAt: Date.now() + 30 * 86_400_000, lifeMs: 15 * 60_000, deviceId: `drill-${tag}` }), { mode: 0o600 });
-        writeFileSync(join(home, "kimi-code.token"), `drill-${tag}`, { mode: 0o600 });
+        writeFileSync(join(home, "kimi-code.json"), JSON.stringify({ access: token, refresh: token, expiresAt: Date.now() + 30 * 86_400_000, lifeMs: 15 * 60_000, deviceId: token }), { mode: 0o600 });
+        writeFileSync(join(home, "kimi-code.token"), token, { mode: 0o600 });
         // (the chats on A before it keep their logins: a Kimi sign-in is paid for already, and the account pool takes a
         // chat on one billed per use onto it at its next turn (sessions/accounts.ts), which made part 2's chat need this
         // login and the login's move refused for stopping it: drill 2026-11-20)
@@ -1178,16 +1212,29 @@ try {
       if (prof !== kimi) throw new Error(`the chat runs on ${prof}, not ${kimi}`);
       await say(kc, `drill-remember:k${tag}`, `drill-remembered k${tag}`);
     });
-    if (kc !== "") {
+    const onKimi = async () => {
       let item = "";
-      await check("2k: moved to B with what it needs: its login goes as it is, A keeps no copy of it", async () => {
+      const profilesOn = (n: Name): string[] => (JSON.parse(readFileSync(`${DATA[n]}/config.json`, "utf8")).profiles ?? []).map((p: J) => p.id);
+      await check("2k: moved to B with what it needs: refused in words, its login not taken along, nothing of it written on B", async () => {
         const l = await moveChat(kc, "B");
-        item = (l.done ?? []).find((d: J) => d.module === "accounts")?.id ?? "";
-        const onA = (JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).map((p: J) => ({ id: p.id, share: p.share ?? null }));
-        log(`  ${outcome(l)}; A's profiles ${brief(onA)}`);
+        log(`  ${outcome(l)}; ${standings(kc)}; A's profiles ${brief(profilesOn("A"))}, B's ${brief(profilesOn("B"))}`);
+        // (station.move.why.accountNeedsCard, in the station's language)
+        if (!/需要 owner 或 admin 确认|requires owner or admin confirmation/i.test(failedWhy(l, `chats ${kc}`))) throw new Error(`not refused for its login: ${outcome(l)}`);
+        if ((l.done ?? []).length > 0 || (l.lent ?? []).length > 0) throw new Error(`something went all the same: ${outcome(l)}`);
+        if (standing("A", kc) !== "live" || standing("B", kc) !== "none") throw new Error(standings(kc));
+        if (!profilesOn("A").includes(kimi) || profilesOn("B").includes(kimi)) throw new Error(`its login is not A's alone: A's ${brief(profilesOn("A"))}, B's ${brief(profilesOn("B"))}`);
+      });
+      await check("2k: its login moved to B by itself, then the chat: both there, A keeps no copy of the login", async () => {
+        const rows = (v: J): J[] => v?.modules?.find((m: J) => m.id === "accounts")?.items ?? [];
+        item = (await a.until(moveT(bId, "accounts"), (v) => rows(v).find((x) => String(x.id).startsWith(`own:${kimi}@`)), 60_000)).id;
+        const t0 = Date.now();
+        await a.call("move.start", { station: A, to: bId, module: "accounts", item });
+        const lo = await turnEnds("A", t0);
+        log(`  ${item} alone: ${outcome(lo)}; the chat ${standings(kc)}, ${await stoppedOf(kc)}`);
+        const l = await moveChat(kc, "B");
+        log(`  the chat: ${outcome(l)}; A's profiles ${brief(profilesOn("A"))}, B's ${brief(profilesOn("B"))}`);
         if (standing("B", kc) !== "live") throw new Error(`${standings(kc)}; ${outcome(l)}`);
-        if (item === "") throw new Error(`no login moved with it: ${outcome(l)}`);
-        if (onA.some((p: J) => p.id === kimi)) throw new Error(`A still has ${kimi}: ${brief(onA)}`);
+        if (profilesOn("A").includes(kimi)) throw new Error(`A still has ${kimi}: ${brief(profilesOn("A"))}`);
       });
       const nonce = randomBytes(3).toString("hex");
       let back = false;
@@ -1291,8 +1338,11 @@ try {
       // (A left as 2k found it: its chat archived, the sign-in taken out of A's config, else the pool gives new chats to
       // the login with fewest, sessions/pool.ts pickProfile, and drill 10's 3n ran on it)
       await untilChat(kc, (v) => typeof v?.thread?.id === "number" && v, 30_000).then((v) => a.call("chat.archive", { station: A, session: kc, thread: v.thread.id, archived: true })).catch((e) => log(`  2k's chat not archived: ${String(e).slice(0, 200)}`));
-    }
-    await check("2k: end: A as 2k found it (the Kimi sign-in taken out of its config)", async () => {
+    };
+    const ends = () => check("2k: end: A as 2k found it (the Kimi sign-in taken out of its config), Kimi's stand-in let go, neither station pointed at it", async () => {
+      log(`  asked of Kimi's stand-in: ${[...kimiAsked].map(([what, n]) => `${what} x${n}`).join(", ") || "nothing"}`);
+      for (const n of ["A", "B"] as Name[]) rmSync(join(dirname(DATA[n]), "kimi-api"), { force: true });
+      kimiHost.close();
       stationDo("halt", "station");
       try {
         const cfgPath = `${DATA.A}/config.json`;
@@ -1301,10 +1351,21 @@ try {
         writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
         log(`  A's profiles ${brief(cfg.profiles.map((p: J) => p.id))}; B's ${brief((JSON.parse(readFileSync(`${DATA.B}/config.json`, "utf8")).profiles ?? []).map((p: J) => p.id))}`);
       } finally {
-        await up("A");
-        await a.stationState(ws, (s) => s.state === "online", 120_000, aId);
+        try {
+          await up("A");
+          await a.stationState(ws, (s) => s.state === "online", 120_000, aId);
+        } finally {
+          // (B, too: a station is told where Kimi is as it starts)
+          stationDo("halt", "second");
+          await up("B");
+        }
       }
     });
+    try {
+      if (kc !== "") await onKimi();
+    } finally {
+      await ends();
+    }
   }
 
   // ── what a part needs to begin from a clean state, and a chat with a room of its own (parts 6, 3, 4, 7) ──
@@ -1731,7 +1792,7 @@ try {
           const t0 = Date.now();
           await a.call("move.start", { station: A, to: cId, module: "chats", item: key, withNeeds: true });
           const l = await turnEnds("A", t0);
-          for (const d of l.done ?? []) if (d.module === "accounts") toC.add(d.id);
+          for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
           const o = outOf(key);
           const why = failedWhy(l, `chats ${key}`) || (l.refused ?? []).map((r: J) => r.why).join(" | ");
           log(`  ${outcome(l)}; its hand-over ${o?.step} held=${o?.held}`);
@@ -1761,7 +1822,7 @@ try {
           const t0 = Date.now();
           await a.call("move.start", { station: A, to: cId, module: "chats", item: small, withNeeds: true });
           const l = await turnEnds("A", t0);
-          for (const d of l.done ?? []) if (d.module === "accounts") toC.add(d.id);
+          for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
           log(`  ${outcome(l)}`);
           const why = failedWhy(l, `chats ${small}`) || (l.refused ?? []).map((r: J) => r.why).join(" | ");
           if (why !== "") throw new Error(`refused below the floor: ${why}`);
@@ -1895,7 +1956,7 @@ try {
           log(`  C's volume: ${(free0 / 1048576).toFixed(0)} MB free as the first pass began, ${(free1 / 1048576).toFixed(0)} MB once filled (${how}); this machine's disk ${(freeOn(WORK) / GiB).toFixed(1)} GiB free`);
           if (free1 > 256 * 1048576) throw new Error(`C's volume not filled: ${(free1 / 1048576).toFixed(0)} MB free`);
           const l = await turnEnds("A", t0, 600_000);
-          for (const d of l.done ?? []) if (d.module === "accounts") toC.add(d.id);
+          for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
           const o = outOf(key);
           log(`  ${outcome(l)}; its hand-over ${o?.step} ${o?.error ?? ""}`);
           if ((l.done ?? []).some((d: J) => named(d) === `chats ${key}`)) throw new Error(`moved though C's disk was full: ${outcome(l)}`);
@@ -1918,7 +1979,7 @@ try {
           log(`  C free before ${(freeBefore / 1048576).toFixed(0)} MB, now ${(free / 1048576).toFixed(0)} MB`);
           if (free < freeBefore - 100 * 1048576) throw new Error(`C has ${((freeBefore - free) / 1048576).toFixed(0)} MB less free than before: what was placed of the chat stayed`);
           const l = await moveChat(key, "C");
-          for (const d of l.done ?? []) if (d.module === "accounts") toC.add(d.id);
+          for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
           if (standing("C", key) !== "live") throw new Error(`${standings(key)}; ${outcome(l)}`);
           const said = await say(key, `drill-note:f3h-c-${tag}`, `drill-noted f3h-c-${tag}`);
           if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "C") throw new Error(said);

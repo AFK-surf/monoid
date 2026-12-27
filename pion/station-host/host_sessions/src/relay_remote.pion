@@ -32,19 +32,14 @@ struct RelayRpc {
 }
 
 fn relay_wait_peer_queue(stop : host_runtime::CancelToken, queue : host_mesh::ReplyQueue, timeout_ms : Int64) -> Result[base_codec::Json, String] {
-  let deadline = clock_monotonic_us() + timeout_ms * 1000L
-  while true {
-    if host_runtime::cancelled(stop) { return Err("station stopping") }
-    let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
-    if rem_ms <= 0L { return Err("peer request timed out") }
-    let step = if rem_ms > 50L { 50L } else { rem_ms }
-    match queue.recv_timeout(step) {
-      Ok(Some(r)) => match r.result { Ok(a) => return Ok(a.json()); Err(e) => return Err(e) }
-      Ok(None) => return Err("station mesh stopped")
-      Err(_) => ()
-    }
+  if host_runtime::cancelled(stop) { return Err("station stopping") }
+  if timeout_ms <= 0L { return Err("peer request timed out") }
+  match queue.recv_until(stop, timeout_ms) {
+    Got(r) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(e) }
+    Closed => Err("station mesh stopped")
+    Stopped => Err("station stopping")
+    Late => Err("peer request timed out")
   }
-  Err("peer request timed out")
 }
 
 fn relay_rpc_from_plane(plane : Option[host_mesh::PlaneInbox]) -> RelayRpc {
@@ -179,17 +174,15 @@ fn relay_describe_hub_batch_async(
     if pending.length() == 0 || host_runtime::cancelled(stop) { break }
     let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
     if rem_ms <= 0L { break }
-    let step = if rem_ms > 50L { 50L } else { rem_ms }
-    match queue.recv_timeout(step) {
-      Ok(Some(r)) => {
+    match queue.recv_until(stop, rem_ms) {
+      Got(r) => {
         let idx = r.token.to_int()
         if pending.contains(idx) {
           let _ = pending.remove(idx)
           out.set(idx, match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(e) })
         }
       }
-      Ok(None) => break
-      Err(_) => ()
+      Closed | Stopped | Late => break
     }
     refill()
   }

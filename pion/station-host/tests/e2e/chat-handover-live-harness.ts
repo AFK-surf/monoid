@@ -55,6 +55,16 @@ post() {
     -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"chat_post","arguments":{"to":"'"$to"'","title":"Handover chat","text":"'"$1"'","kind":"all_done","done":"replied '"$1"'"}}}' >> "$FAKE_OUT/posts.log"
   printf '\\n' >> "$FAKE_OUT/posts.log"
 }
+# what a chat it leads told it meanwhile, past what is no such message (a control request): $came, by the name $uuid
+came_told() {
+  while IFS= read -r came; do
+    case "$came" in *'"type":"user"'*'The chat you lead'*) ;; *) continue ;; esac
+    uuid=$(printf '%s' "$came" | /usr/bin/sed -n 's/^{"uuid":"\\([^"]*\\)".*/\\1/p')
+    [ -n "$uuid" ] || continue
+    return
+  done
+  exit 1
+}
 sid=""; cfg=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -69,11 +79,41 @@ transcript="$CLAUDE_CONFIG_DIR/projects/$project/$sid.jsonl"
 url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"stillfail":{[^}]*"url":"\\([^"]*\\)".*/\\1/p')
 tok="$STILLFAIL_MCP_TOKEN"
 say() { printf '%s\\n' "$1"; }
+# it read what went under the name $uuid, and says so as Claude Code does
+read_it() {
+  say '{"type":"command_lifecycle","command_uuid":"'"$uuid"'","state":"started"}'
+  say '{"type":"system","subtype":"status","status":"requesting","session_id":"'"$sid"'","user_message_uuids":["'"$uuid"'"]}'
+}
+came_read() {
+  came_told
+  printf '%s %s %s\\n' "$FAKE_STATION" "$tok" "$came" >> "$FAKE_OUT/prompts.log"
+  read_it
+}
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
   next "n-$sid"
   printf '%s %s %s\\n' "$FAKE_STATION" "$tok" "$line" >> "$FAKE_OUT/prompts.log"
   case "$line" in *hold-this-turn*) while [ -e "$FAKE_OUT/hold" ]; do /bin/sleep 0.05; done ;; esac
+  # (it says that it read this one, and nothing of what came meanwhile)
+  case "$line" in *says-it-read-this*)
+    uuid=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"uuid":"\\([^"]*\\)".*/\\1/p')
+    read_it ;;
+  esac
+  # (what came meanwhile, read before it answers)
+  case "$line" in *then-read-on*)
+    came_read ;;
+  esac
+  # (the turn fails and it goes, whatever came meanwhile)
+  case "$line" in *fails-and-goes*)
+    say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"refused for the test"}'
+    exit 0 ;;
+  esac
+  # (the turn fails, what came meanwhile never read)
+  case "$line" in *then-fail*)
+    came_told
+    say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"refused for the test"}'
+    continue ;;
+  esac
   say '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
   to=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*thread=\\\\"\\([^\\\\]*\\)\\\\".*/\\1/p')
   if [ -n "$to" ]; then printf '%s' "$to" > "$FAKE_OUT/to-$sid"; else to=$(/bin/cat "$FAKE_OUT/to-$sid" 2>/dev/null); fi
@@ -82,6 +122,14 @@ while IFS= read -r line; do
   post "$FAKE_STATION-reply-$n"
   say '{"type":"assistant","message":{"id":"m'$n'","role":"assistant","content":[{"type":"text","text":"posted"}]},"session_id":"'"$sid"'"}'
   say '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"posted"}'
+  # (what came meanwhile is read a while after its reply is over, and answered with no post)
+  case "$line" in *then-read-late*)
+    /bin/sleep 0.5
+    came_read
+    say '{"type":"assistant","message":{"id":"l'$n'","role":"assistant","content":[{"type":"text","text":"seen"}]},"session_id":"'"$sid"'"}'
+    say '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"seen"}' ;;
+  esac
+  case "$line" in *then-exit*) exit 0 ;; esac
 done
 `;
 
@@ -247,12 +295,13 @@ export function createHandoverLiveHarness() {
     return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, connected, pushAll };
   }
 
-  async function launch(data: string, app: string, env: Record<string, string>): Promise<Launched> {
-    const listener = () => new Promise<Server>((resolve) => {
+  // `port`: the agents' door of the station before, as its launcher keeps it for those still running (0: any).
+  async function launch(data: string, app: string, env: Record<string, string>, port = 0): Promise<Launched> {
+    const listener = (at = 0) => new Promise<Server>((resolve) => {
       const s = netServer();
-      s.listen(0, "127.0.0.1", () => resolve(s));
+      s.listen(at, "127.0.0.1", () => resolve(s));
     });
-    const [mcp, loop] = [await listener(), await listener()];
+    const [mcp, loop] = [await listener(port), await listener()];
     const fd = (s: Server) => (s as any)._handle.fd as number;
     const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
       stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],

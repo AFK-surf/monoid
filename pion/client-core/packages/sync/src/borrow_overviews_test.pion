@@ -18,7 +18,7 @@ fn lenders_open() -> (ClientCore, sqlite_shell::SqliteShell) {
   for i in 1..<16 {
     ce_send(core, pcs_address(i), "overview", mm_overview(""))
   }
-  ch_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE readable = 1") == 15, "all fits readable")
+  ch_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE shapes = '" + store::OVERVIEW_FIT_KEY + "' AND readable = 1") == 15, "all fits readable")
   ch_must(pcs_int(core, "SELECT count(*) FROM station_part_profiles WHERE profiled IS NOT NULL") == 15, "all profiles stored")
   core.invalidate_overview_cache("")
   (core, s)

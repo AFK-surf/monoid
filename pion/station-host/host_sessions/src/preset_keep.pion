@@ -184,11 +184,25 @@ fn keep_preset_accounts(t : sql_db::Db, key : String, pm : base_codec::Json) -> 
   Ok(())
 }
 
-/// The runtime a preset naming `model` and none runs (opened.ts `boundHere`): the first of workspace `ws` here that runs
-/// the model. `usual`: where this station has no account to tell by.
-fn preset_model_runtime(cfg : base_codec::Json, statuses : Map[String, (base_codec::Json, base_codec::Json)], name : String, model : String, ws : String, home : String, usual : String) -> Result[String, sql_db::SqlError] {
+/// The runtime a preset naming `model` and none runs (opened.ts `boundHere`): the first of workspace `ws` here that
+/// runs the model among `accounts` (when restricted, else all profiles). `usual`: where this station has no account to tell by.
+fn preset_model_runtime(cfg : base_codec::Json, statuses : Map[String, (base_codec::Json, base_codec::Json)], name : String, model : String, ws : String, home : String, usual : String, accounts~ : Array[String] = []) -> Result[String, sql_db::SqlError] {
   if model == "" || values(prop(cfg, "profiles")).length() == 0 { return Ok(usual) }
-  for c in model_candidates(cfg, optional(ws), optional(home), statuses, None) {
+  let filtered_cfg = if accounts.length() == 0 {
+    cfg
+  } else {
+    let want : Array[String] = []
+    for a in accounts {
+      let id = match config_profile_named(cfg, a) { Ok(pid) => pid; Err(_) => a.trim() }
+      if id != "" && !want.contains(id) { want.push(id) }
+    }
+    let kept : Array[base_codec::Json] = []
+    for p in values(prop(cfg, "profiles")) {
+      if want.contains(field(p, "id")) { kept.push(p) }
+    }
+    with_key(cfg, "profiles", base_codec::json_arr(kept))
+  }
+  for c in model_candidates(filtered_cfg, optional(ws), optional(home), statuses, None) {
     if c.model is Some(m) && station_sessions::same_model(m, model) { return Ok(c.runtime) }
   }
   Err(reject("the preset " + name + " runs " + model + ", which no account on the station it is opened on runs"))

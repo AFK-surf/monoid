@@ -466,9 +466,9 @@ pub fn chat_index_after_counts(name : String) -> Bool {
   name == "chat_at_work" || name == "chat_group"
 }
 
-let CHAT_PIN_FOLDER_COVERS : Array[String] = [
-  "thread", "session", "pinned_at", "last_active", "ord", "mine", "hidden", "led", "watched", "unread", "project", "state", "created_at",
-]
+fn chat_unmade_index_ddl() -> String {
+  "CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE " + sql_chat_unmade()
+}
 
 // A time range implies last_active IS NOT NULL. Without this predicate
 // SQLite can choose the whole station range over the smaller chat_marks.
@@ -660,14 +660,14 @@ pub fn replace_chat_index_with(
 /// so outdated indexes kept on disk during cold open are still recognized as pending atomic swap.
 fn chat_index_current(name : String, ddl : String) -> Bool {
   match name {
-    "chat_pin_folder" => chat_index_covers(Some(ddl), CHAT_PIN_FOLDER_COVERS)
+    "chat_pin_folder" => spaced(sqlite_kept_ddl(ddl)) == spaced(sqlite_kept_ddl(CHAT_PIN_FOLDER_INDEX))
     // (the wide ones an older core makes hold every column asked, so a test of what they cover would keep them)
     "chat_group" => spaced(ddl) == sqlite_kept_ddl(CHAT_GROUP_INDEX)
     "chat_mine" => spaced(ddl) == sqlite_kept_ddl(CHAT_MINE_INDEX)
     "chat_project_folder" => spaced(ddl) == sqlite_kept_ddl(CHAT_PROJECT_FOLDER_INDEX)
     "chat_project_active" => ddl.contains("mine = 1 AND unread = 1")
     "chat_tag_active" => ddl.contains("mine = 1 AND unread = 1")
-    "chat_unmade" => spaced(ddl).ends_with("WHERE " + sql_chat_unmade())
+    "chat_unmade" => spaced(sqlite_kept_ddl(ddl)) == spaced(sqlite_kept_ddl(chat_unmade_index_ddl()))
     "chat_named_id" => chat_index_covers(Some(ddl), CHAT_SESSION_COVERS)
     "chat_session" => chat_index_covers(Some(ddl), CHAT_SESSION_COVERS) && chat_session_ordered(ddl)
     "chat_summary_plain" => ddl == sqlite_kept_ddl(chat_summary_plain_ddl())
@@ -1076,7 +1076,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     }
   }
   let tag_ok = has_name(tag_cols, "unread") && has_name(tag_cols, "archived_at") && has_name(tag_cols, "archived_mark")
-  let pin_folder_old = had.get("chat_pin_folder").is_some() && !chat_index_covers(had.get("chat_pin_folder"), CHAT_PIN_FOLDER_COVERS)
+  let pin_folder_old = match had.get("chat_pin_folder") { Some(q) => !chat_index_current("chat_pin_folder", q); None => false }
   // (made wide by an older core: replaced by the ones of fewer columns)
   let wide : Array[String] = []
   for name in ["chat_group", "chat_mine", "chat_project_folder"] {
@@ -1084,7 +1084,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   }
   let proj_active_old = match had.get("chat_project_active") { Some(q) => !q.contains("mine = 1 AND unread = 1"); None => false }
   let tag_active_old = match had.get("chat_tag_active") { Some(q) => !q.contains("mine = 1 AND unread = 1"); None => false }
-  let unmade_old = match had.get("chat_unmade") { Some(q) => !spaced(q).ends_with("WHERE " + sql_chat_unmade()); None => false }
+  let unmade_old = match had.get("chat_unmade") { Some(q) => !chat_index_current("chat_unmade", q); None => false }
   // (`chat_session` and `chat_thread` as the first schema made them, of their keys alone: made again covering what a
   // link's chat found by them reads, `chat_named_id` beside the primary key, as schema.ts does)
   // (and as it was made before it kept a session's chats in their order, `id` before `ord`: made again so ordered, the

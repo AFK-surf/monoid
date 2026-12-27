@@ -295,7 +295,7 @@ test "live_publish reuses archive-only attachment under continuous unrelated com
   let reused_files = rig.parts("p1-arch-only-", 1, small=true)
   let mut reused_hash = ""
   for h in reused_files.keys() { reused_hash = h }
-  let reused_bytes = match s3_file_bytes(rig.paths[reused_hash], reused_hash) { Ok(Some(b)) => b; _ => Bytes::new(0) }
+  let reused_bytes = match s3_try_read_chunk(rig.paths[reused_hash], reused_hash) { Ok((Some(b), _)) => b; _ => Bytes::new(0) }
   let seed_cat = lpu_open(plain_level.client)
   let reused_key = seed_cat.allocate("cas")
   live_ok(seed_cat.upload(reused_key, live_ok(station_replica::sfb1_seal(seed_cat.key, seed_cat.ctx("cas/" + reused_hash), reused_bytes, live_ok(ca_nonce())))))

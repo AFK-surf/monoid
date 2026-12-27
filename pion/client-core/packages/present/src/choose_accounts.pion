@@ -12,6 +12,27 @@ fn catalog_key(keys : Map[String, String], name : String) -> String {
   }
 }
 
+/// Whether a chat on MAR runs Fast on one of the accounts it may take (`profile`, else `profiles`, else any that runs
+/// `option`): only where its station says so (`marFast`, on an account's line and, of any of them, on the option itself,
+/// which a pool's union and another station's model have alone). A station from before MAR's Fast says it of none, and
+/// refuses a chat asking it.
+pub fn option_mar_fast(option : base_codec::Json, profile : Option[String], profiles : Option[Array[String]]) -> Bool {
+  if profile.is_none() && profiles.is_none() {
+    return cj_true(option, "marFast")
+  }
+  for a in cj_arr(cj_at(option, "accounts"), "mar") {
+    if !cj_true(a, "marFast") { continue }
+    let id = cj_string(a, "id").unwrap_or("")
+    let allowed = match (profile, profiles) {
+      (Some(p), _) => p == id
+      (None, Some(ps)) => ch_has(ps, id)
+      (None, None) => true
+    }
+    if allowed { return true }
+  }
+  false
+}
+
 fn build_profile_line(
   id_json : base_codec::Json,
   name_json : base_codec::Json,
@@ -23,6 +44,7 @@ fn build_profile_line(
   quota : base_codec::Json,
   mark_json : Option[base_codec::Json],
   plan_text_json : Option[base_codec::Json],
+  mar_fast : Bool,
   now : Int64,
   lang : String,
 ) -> base_codec::Json {
@@ -50,6 +72,9 @@ fn build_profile_line(
     Some(pt) => line.push(("planText", pt))
     None => ()
   }
+  if mar_fast {
+    line.push(("marFast", base_codec::json_bool(true)))
+  }
   base_codec::json_obj(line)
 }
 
@@ -75,6 +100,7 @@ fn profile_line(p : base_codec::Json, quota : base_codec::Json, efforts : base_c
     quota,
     mark_json,
     plan_text_json,
+    cj_true(p, "marFast"),
     now,
     lang,
   )
@@ -207,6 +233,7 @@ struct ModelAccount {
   runtime_json : base_codec::Json
   mark_json : Option[base_codec::Json]
   plan_text_json : Option[base_codec::Json]
+  mar_fast : Bool
   default_efforts : Option[base_codec::Json]
   // Lazily memoized (spent_until, quota_json, optional profile_line) buckets for this build only.
   mut base : Option[(Option[Double], base_codec::Json, Option[base_codec::Json])]
@@ -233,6 +260,7 @@ fn ModelAccount::make_line(self : ModelAccount, quota : base_codec::Json, spent_
     quota,
     self.mark_json,
     self.plan_text_json,
+    self.mar_fast,
     now,
     lang,
   )
@@ -291,6 +319,7 @@ fn model_account(p : base_codec::Json, rts : Array[String], models : Array[Strin
     runtime_json: cj_opt_str(cj_text(p, "runtime")),
     mark_json: match cj_string(p, "providerMark") { Some(m) => Some(base_codec::json_str(m)); None => None },
     plan_text_json: if plan.length() > 0 { Some(base_codec::json_str(plan)) } else { None },
+    mar_fast: cj_true(p, "marFast"),
     default_efforts,
     base: None,
     group_gemini: None,

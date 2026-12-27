@@ -352,6 +352,8 @@ pub struct Exporter {
   pinned_chunks : Map[String, Map[String, Bool]]
   pinned_counts : Map[String, Int]
   mut chunk_cache_hard_evicts : Int
+  mutable_chunks : Map[String, Bool]
+  mut mutable_chunks_loaded : Bool
   sources_misses : Array[(String, String, String)]
   // Where each chunk the rows of `transcript_files` name is in its transcript, by path, offset and length
   // (`chunk_cache.pion`); None until a chunk gone from `chunks/` is asked for.
@@ -574,6 +576,8 @@ pub fn Exporter::new(
     pinned_chunks: Map::new(),
     pinned_counts: Map::new(),
     chunk_cache_hard_evicts: 0,
+    mutable_chunks: Map::new(),
+    mutable_chunks_loaded: false,
     sources_misses: [],
     chunk_origins: None,
     chunk_origins_capped: Map::new(),
@@ -854,6 +858,8 @@ fn Exporter::forget_refs(self : Exporter) -> Unit {
   self.refs = None
   self.chunk_origins = None
   self.chunk_origins_capped = Map::new()
+  self.mutable_chunks.clear()
+  self.mutable_chunks_loaded = false
   // Made of the refs at their versions, which start again.
   self.tf_cache = Map::new()
   self.gc_gone = []
@@ -7200,6 +7206,7 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
             Err(e) => return Err(e.message)
           }
         }
+        self.note_chunk_class(h, path)
         self.chunk_cached(h, comp_size, [h])
         match self.state.run(
           "INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)",

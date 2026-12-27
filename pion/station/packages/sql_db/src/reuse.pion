@@ -25,7 +25,7 @@ let BRIEF_OFF : AtomicInt = AtomicInt::new(0)
 /// `Db::attach` for one short job: its connection is one an earlier such job let go of where there is one on this very
 /// file, and is kept for a later one as it is closed, known by another handle each time. One given settings of its own
 /// (`Db::set_*`), temporary tables or a statement that is no plain read or write, closed in a transaction or stopped, or
-/// whose handle was asked for (`Db::id`: what was set through it the next job would find), is closed as any other.
+/// whose handle was asked for (`Db::handle_id`: what was set through it the next job would find), is closed as any other.
 /// `on_taken` is a test's, run once a kept one was looked for: what may happen to the file by then.
 pub fn Db::attach_brief(path : String, wait_ms : Int = 250, on_taken~ : () -> Unit = fn() { () }) -> Result[Db, SqlError] {
   let kept = take_brief(path, wait_ms)

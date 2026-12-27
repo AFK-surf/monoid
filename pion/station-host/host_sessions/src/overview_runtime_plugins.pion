@@ -1,0 +1,80 @@
+// Builds and caches per-workspace `overview.runtimePlugins` summaries for one publish pass.
+// Short-circuits before touching `tools.policy` when `STILLFAIL_PLUGIN_ALPHA` is off.
+
+import "base_codec"
+import "host_plugins"
+
+fn push_runtime_plugins(
+  overview : Array[(String, base_codec::Json)],
+  w : World,
+  data : String,
+  owner : TurnOwner,
+  viewer_ws_id : String,
+  batch : Option[OverviewBatch],
+) -> Unit {
+  if let Some(items) = batch_runtime_plugins(w, data, owner, viewer_ws_id, batch) {
+    overview.push(("runtimePlugins", base_codec::json_arr(items)))
+  }
+}
+
+fn batch_runtime_plugins(
+  w : World,
+  data : String,
+  owner : TurnOwner,
+  viewer_ws_id : String,
+  batch : Option[OverviewBatch],
+) -> Option[Array[base_codec::Json]] {
+  if !host_plugins::station_alpha_enabled() {
+    return None
+  }
+  let tools = match plugin_tools_of(owner) {
+    Some(t) => t
+    None => return None
+  }
+  let rt_ws = plugin_runtime_workspace(Some(w), data, viewer_ws_id)
+  if rt_ws == "" {
+    return None
+  }
+  match batch {
+    Some(b) =>
+    if let Some(cached) = b.runtime_plugins.get(rt_ws) {
+      return cached
+    }
+    None => ()
+  }
+  let built : Option[Array[base_codec::Json]] = match tools.policy(w, rt_ws) {
+    Some(policy) => {
+      let rps = tools.list_runtime_plugins(rt_ws, policy)
+      if rps.length() > 0 {
+        let items : Array[base_codec::Json] = []
+        for rp in rps {
+          let fs : Array[(String, base_codec::Json)] = [
+            ("id", base_codec::json_str(rp.id)),
+            ("name", base_codec::json_str(rp.name)),
+          ]
+          match rp.label {
+            Some(l) => fs.push(("label", base_codec::json_str(l)))
+            None => ()
+          }
+          let trs : Array[base_codec::Json] = []
+          for t in rp.transports { trs.push(base_codec::json_str(t)) }
+          fs.push(("transports", base_codec::json_arr(trs)))
+          fs.push(("framing", base_codec::json_str(rp.framing)))
+          let caps : Array[base_codec::Json] = []
+          for c in rp.capabilities { caps.push(base_codec::json_str(c)) }
+          fs.push(("capabilities", base_codec::json_arr(caps)))
+          items.push(base_codec::json_obj(fs))
+        }
+        Some(items)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+  match batch {
+    Some(b) => b.runtime_plugins.set(rt_ws, built)
+    None => ()
+  }
+  built
+}

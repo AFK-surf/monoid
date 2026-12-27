@@ -217,7 +217,8 @@ test "station_tools::filter_runtime_enum handles Some(subset), Some([]) (removes
   }
 }
 
-test "preferred_model_runtime_in_cfg preserves fallback without runtimeOrder and respects ultrafast speed" {
+test "preferred_model_runtime_in_cfg preserves fallback without runtimeOrder and respects MAR Fast/Standard, disabled MAR, API, and ultrafast" {
+  let must = fn(ok : Bool, msg : String) -> Unit { if !ok { panic(msg) } }
   // Without explicit runtimeOrder, caller/current runtime "pi" is preserved when compatible.
   let cfg_no_order = match base_codec::json_parse(
     "{\"profiles\":[{\"id\":\"anth\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-1\"}}]}"
@@ -225,33 +226,79 @@ test "preferred_model_runtime_in_cfg preserves fallback without runtimeOrder and
     Ok(v) => v
     Err(_) => panic("parse")
   }
-  debug_assert(
+  must(
     preferred_model_runtime_in_cfg(cfg_no_order, ["claude", "pi", "dsh"], fallback_rt="pi").is_none(),
     "without runtimeOrder, compatible fallback_rt pi must be preserved",
   )
 
-  // With explicit runtimeOrder ["mar", "codex"], ultrafast skips mar and selects codex.
+  // Codex subscription with explicit runtimeOrder ["mar", "codex"]: MAR supports fast (speed & bool), standard, and omitted speed; ultrafast stays Codex-only.
   let cfg_cx = match base_codec::json_parse(
     "{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"runtimeOrder\":[\"mar\",\"codex\"]}]}"
   ) {
     Ok(v) => v
     Err(_) => panic("parse")
   }
-  debug_assert(
+  must(
     preferred_model_runtime_in_cfg(cfg_cx, ["mar", "codex"], speed="ultrafast") == Some("codex"),
     "ultrafast must skip mar and pick codex",
   )
-  debug_assert(
-    preferred_model_runtime_in_cfg(cfg_cx, ["mar", "codex"], speed="fast") == Some("codex"),
-    "explicit fast speed must skip mar and pick codex",
+  must(
+    preferred_model_runtime_in_cfg(cfg_cx, ["mar", "codex"], speed="fast") == Some("mar"),
+    "subscription preferring MAR must pick mar for explicit fast speed",
   )
-  debug_assert(
-    preferred_model_runtime_in_cfg(cfg_cx, ["mar", "codex"], speed="standard") == Some("codex"),
-    "explicit standard speed must skip mar and pick codex",
+  must(
+    preferred_model_runtime_in_cfg(cfg_cx, ["mar", "codex"], fast_bool=true) == Some("mar"),
+    "subscription preferring MAR must pick mar for fast:true boolean",
   )
-  debug_assert(
+  must(
+    preferred_model_runtime_in_cfg(cfg_cx, ["mar", "codex"], speed="standard") == Some("mar"),
+    "subscription preferring MAR must pick mar for explicit standard speed",
+  )
+  must(
     preferred_model_runtime_in_cfg(cfg_cx, ["mar", "codex"], speed="") == Some("mar"),
     "omitted speed honors explicit runtimeOrder mar first",
+  )
+
+  // Disabled MAR on subscription: must never select MAR for any speed or omitted speed.
+  let cfg_disabled_mar = match base_codec::json_parse(
+    "{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"disabledRuntimes\":[\"mar\"],\"runtimeOrder\":[\"mar\",\"codex\"]}]}"
+  ) {
+    Ok(v) => v
+    Err(_) => panic("parse")
+  }
+  for sp in ["fast", "standard", "ultrafast", ""] {
+    must(
+      preferred_model_runtime_in_cfg(cfg_disabled_mar, ["mar", "codex"], speed=sp) == Some("codex"),
+      "disabled MAR must pick codex for speed=" + sp,
+    )
+  }
+  must(
+    preferred_model_runtime_in_cfg(cfg_disabled_mar, ["mar", "codex"], fast_bool=true) == Some("codex"),
+    "disabled MAR must pick codex for fast_bool=true",
+  )
+
+  // Metered API profile preferring MAR: Fast (both speed="fast" and fast_bool=true) skips MAR to Codex; Standard and omitted still honor MAR.
+  let cfg_api = match base_codec::json_parse(
+    "{\"profiles\":[{\"id\":\"api\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openai\",\"key\":\"sk-1\"},\"runtimeOrder\":[\"mar\",\"codex\"]}]}"
+  ) {
+    Ok(v) => v
+    Err(_) => panic("parse")
+  }
+  must(
+    preferred_model_runtime_in_cfg(cfg_api, ["mar", "codex"], speed="fast") == Some("codex"),
+    "API profile must skip MAR for speed=fast",
+  )
+  must(
+    preferred_model_runtime_in_cfg(cfg_api, ["mar", "codex"], fast_bool=true) == Some("codex"),
+    "API profile must skip MAR for fast_bool=true",
+  )
+  must(
+    preferred_model_runtime_in_cfg(cfg_api, ["mar", "codex"], speed="standard") == Some("mar"),
+    "API profile preferring MAR keeps mar for standard",
+  )
+  must(
+    preferred_model_runtime_in_cfg(cfg_api, ["mar", "codex"], speed="") == Some("mar"),
+    "API profile preferring MAR keeps mar for omitted speed",
   )
 }
 

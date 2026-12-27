@@ -410,7 +410,7 @@ test "B7 F-06: e2e Telegram connect moves before chat, pack_chat_connects_descri
     here: dst_id,
     home: "ws1",
     lang: host_upkeep::config_lang(w, dst_dir),
-    shown: fn(keys) {
+    shown: fn(keys, _back) {
       let rel = host_upkeep::awaiting_arrived(dst_dir, keys)
       released_holder.with_lock(fn(acc) {
         for r in rel { acc.push((r.0, r.1.to_imm())) }

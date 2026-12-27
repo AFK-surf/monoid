@@ -178,6 +178,7 @@
   "core-views.flow.group.hosted": "云上托管",
   "core-views.flow.group.labs": "模型厂商",
   "core-views.flow.group.local": "本地",
+  "core-views.flow.group.plugins": "Runtime 插件",
   "core-views.flow.incomplete": "尚未填写完整",
   "core-views.flow.key": "API key",
   "core-views.flow.key_card": "API key",
@@ -1045,6 +1046,7 @@
   "core-views.station.diag.chain.update_late": "本机已连上中继 · {station} 更新后还没连上",
   "core-views.station.never_connected": "尚未连接：在该机器上打开 {name}",
   "core-views.present.profile.machine": "终端里的登录",
+  "core-views.present.profile.runtimePlugin": "Runtime 插件",
   "core-views.present.access.subscription": "订阅账号",
   "core-views.present.access.provider": "API 服务商",
   "core-views.present.access.env": "自定义环境变量",
@@ -1429,5 +1431,12 @@
   "core-views.flow.acp_name": "名称（可选）",
   "core-views.flow.acp_name_placeholder": "留空则使用 agent 返回的名称",
   "core-views.flow.acp_env": "环境变量（每行 KEY=VALUE，可选）",
-  "core-views.flow.acp_env_placeholder": "例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com"
+  "core-views.flow.acp_env_placeholder": "例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com",
+  "core-views.flow.runtime_transport_stdio": "标准输入输出",
+  "core-views.flow.runtime_plugin_hint": "插件 {id}，使用 {transport}（{framing}）。",
+  "core-views.flow.runtime_plugin_hint_plain": "插件 {id}，使用 {transport}。",
+  "core-views.flow.runtime_plugin_config_hint": "可选，按插件文档填写，每行写 key=value，支持字符串、整数、布尔值或 null（例如 secretRef=my_api_key）。",
+  "core-views.flow.runtime_plugin_invalid_config": "运行配置格式不对：每行写 key=value，不要重复键名，只支持字符串、整数、布尔值或 null（总长不超过 1024 字节）。",
+  "core-views.flow.runtime_plugin_args_without_command": "填写启动参数前请先填命令。",
+  "core-views.flow.acp_command_required": "请填写启动命令。"
 }

@@ -103,7 +103,7 @@ test "a brief connection given settings, a word said, a transaction or a file no
   }
   used(fn(db : sql_db::Db) -> Bool { db.first("PRAGMA cache_size = -64", []).is_ok() })
   fresh("a setting read")
-  used(fn(db : sql_db::Db) -> Bool { db.id() != 0L })
+  used(fn(db : sql_db::Db) -> Bool { db.handle_id() != 0L })
   fresh("its handle asked for")
   // Known by its token alone it is used again.
   let token = sbt_brief(path)

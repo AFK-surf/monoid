@@ -20,7 +20,7 @@ fn w7b_mk_ins(w : World, data : String, here : String) -> host_upkeep::HandIns {
     here: here,
     home: "w1",
     lang: host_upkeep::config_lang(w, data),
-    shown: fn(_ : Array[String]) -> Unit { () },
+    shown: fn(_ : Array[String], _ : Array[String]) -> Unit { () },
     hold: fn(_ : String) -> Bool { true },
     release: fn(_ : String) -> Unit { () },
     machines: fn() -> Map[String, Bool] { MACHINE.snapshot(w) },

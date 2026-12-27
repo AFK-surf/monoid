@@ -1,0 +1,61 @@
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "station_jobs"
+import "station_sys"
+
+fn with_pending_chat_roster(
+  w : World,
+  tag : String,
+  check : (NativeChatHandoffJob, host_mesh::PlaneInbox, host_mesh::Reply, Channel[Int64]) -> Unit,
+) -> Unit {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir(tag)
+  let db = csh_chat_db(dir)
+  let key = "chat:c-roster"
+  let tid = csh_chat_seed_native(db, dir, key, "ws-1", 0)
+  let base = csh_chat_make_job(dir, db, key, tid, [], 10000L)
+  db.close()
+  let plane = host_mesh::PlaneInbox::new()
+  // Stop after the worker chooses a station. No transcript needs to move.
+  let job = NativeChatHandoffJob::{ ..base, plane: Some(plane), defer_transfer: true }
+  let finished : Channel[Int64] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      station_sys::set_world(w)
+      run_native_chat_handoff_job(w, job, host_plugins::CompiledSchedCache::new())
+      let _ = finished.send(clock_monotonic_us())
+    })
+    match plane.input.recv_timeout(2000L) {
+      Ok(Some(host_mesh::PlaneMessage::Roster(Some("ws-1"), reply))) => check(job, plane, reply, finished)
+      _ => panic("expected the chat worker to request the workspace roster")
+    }
+  })
+  job.box.release(w)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "chat handoff roster: a reply after 120 ms still yields a station" (w : World) {
+  with_pending_chat_roster(w, "roster-late", fn(job, plane, roster, _finished) {
+    debug_assert(job.box.recv_timeout(120L) is Err(_), "worker gave up before the roster arrived")
+    roster.tell(Ok(host_mesh::PeerAnswer::of(tool_json("{\"stations\":[{\"id\":\"station-b\",\"name\":\"Station B\",\"online\":true}]}"), None)))
+    match plane.input.recv_timeout(2000L) {
+      Ok(Some(host_mesh::PlaneMessage::Ask(Some("ws-1"), "station-b", _, _, _, reply))) => reply.tell(Ok(host_mesh::PeerAnswer::of(cso_describe(true), None)))
+      _ => panic("worker did not ask the station in the roster")
+    }
+    debug_assert(job.box.receive() is Some(Request::NativeChatHandoffStage(_, _, _)), "contacted the peer")
+    guard job.box.recv_timeout(2000L) is Ok(Some(Request::NativeChatHandoffPrepared(out))) else { panic("missing handoff result") }
+    debug_assert(out.deferred && out.to == "station-b" && out.to_name == "Station B" && out.error == "", "expected Station B, got " + out.error)
+  })
+}
+
+test "chat handoff roster: cancellation ends the wait in under 100 ms" (w : World) {
+  with_pending_chat_roster(w, "roster-stop", fn(job, _plane, _roster, finished) {
+    debug_assert(finished.recv_timeout(20L) is Err(_), "worker must still be waiting for the roster")
+    let start = clock_monotonic_us()
+    host_runtime::cancel(job.stop)
+    guard finished.recv_timeout(100L) is Ok(Some(end_us)) else { panic("worker kept waiting for the roster after cancellation") }
+    let elapsed = end_us - start
+    debug_assert(elapsed >= 0L && elapsed < 100000L, "worker returned after " + elapsed.to_string() + " us")
+  })
+}

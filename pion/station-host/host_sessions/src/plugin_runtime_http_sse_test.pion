@@ -852,3 +852,109 @@ test "plugin_runtime_http_sse: Round 2 idle non-spin, open_timeout, head-stop ca
   host_plugins::set_station_alpha_for_test(Some(prev))
   rl_rm_tree(data)
 }
+
+test "plugin_runtime_http_sse: overview exposes runtimePlugins and profile acp plugin/config" (w : World) {
+  station_sys::set_world(w)
+  let prev = host_plugins::station_alpha_enabled()
+  let d = rl_temp_dir("pr4-overview-rt")
+  let home = d + "/homes/p-sse"
+  if !(station_sys::mkdir_p(home) && station_sys::mkdir_p(d + "/mesh")) { panic("mkdir pr4 overview") }
+  let me = "9999999999999999999999999999999999999999999999999999999999999999"
+  let cloud = "{\"origin\":\"https://still.fail\",\"station\":\"" + me + "\",\"workspace\":\"" + PR3_WS + "\",\"workspace_name\":\"Home\",\"name\":\"here\",\"relay_urls\":[],\"peers\":[{\"id\":\"" + me + "\",\"name\":\"here\"}],\"revocations\":[]}"
+  if !station_sys::write_file_mode(d + "/mesh/cloud.json", cloud.to_bytes(), 384, false) { panic("write cloud.json") }
+  let cfg = base_codec::json_stringify(base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p-sse")),
+        ("name", base_codec::json_str("SSE Runtime")),
+        ("home", base_codec::json_str(home)),
+        ("runtime", base_codec::json_str("acp")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+        ("acp", base_codec::json_obj([
+          ("command", base_codec::json_str("")),
+          ("args", base_codec::json_arr([])),
+          ("plugin", base_codec::json_str(PR3_SSE_ID)),
+          ("config", base_codec::json_obj([
+            ("endpoint", base_codec::json_str("https://runtime.example.com/v1/stream")),
+            ("secretRef", base_codec::json_str("my_api_key")),
+            ("retries", base_codec::json_int(2)),
+          ])),
+        ])),
+      ]),
+    ])),
+  ]))
+  if !station_sys::write_file_mode(d + "/config.json", cfg.to_bytes(), 384, false) { panic("write config.json") }
+  let tools = pr3_install_sse_demo(d)
+  let db = match sql_db::Db::create(d + "/stillfail.db") { Ok(x) => x; Err(e) => panic(e.message) }
+  if station_store::init_schema(db).is_err() { panic("init_schema") }
+  if !(session_counts_worker_step(db) is Ok(true)) { panic("session_counts_worker_step") }
+
+  let viewer = host_mesh::Viewer::{
+    managed_by_org: false, org_mode: "",
+    sub: "sub-lin", email: "lin@example.com", name: "Lin",
+    role: "admin", workspace: PR3_WS, device: "d1", home: true,
+    lock_base: None, lock_proof: None,
+  }
+  let managed : Array[host_upkeep::ManagedMcp] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let m = host_upkeep::ManagedMcp::start(w, s, d, None)
+    m.stop()
+    managed.push(m)
+  })
+  let owner = TurnOwner::{ ..wt_test_owner(d), mcp: Some(McpServers::new(w, managed[0], plugins=Some(tools))) }
+
+  let read_ov = fn() -> base_codec::Json {
+    match build_overview_json(w, db, d, Some(PR3_WS), None, owner, viewer=Some(viewer)) {
+      OverviewBuild::Ready(j) => j
+      OverviewBuild::NotReady => panic("overview not ready")
+      OverviewBuild::Err(e) => panic("overview err: " + e)
+    }
+  }
+
+  // Alpha off -> runtimePlugins omitted, profile acp still carries plugin + config.
+  host_plugins::set_station_alpha_for_test(Some(false))
+  let ov_off = read_ov()
+  if base_codec::json_get(ov_off, "runtimePlugins").is_some() { panic("alpha off should omit runtimePlugins") }
+  let profs = match prop(ov_off, "profiles") { Arr(xs) => xs; _ => panic("profiles array") }
+  if profs.length() != 1 { panic("expected 1 profile, got " + profs.length().to_string()) }
+  let acp = prop(profs[0], "acp")
+  if field(acp, "plugin") != PR3_SSE_ID { panic("missing acp.plugin: " + base_codec::json_stringify(acp)) }
+  let acp_cfg = prop(acp, "config")
+  if field(acp_cfg, "endpoint") != "https://runtime.example.com/v1/stream" || field(acp_cfg, "secretRef") != "my_api_key" {
+    panic("missing acp.config fields: " + base_codec::json_stringify(acp_cfg))
+  }
+
+  // Alpha on -> contains runtime_http_sse_demo.
+  host_plugins::set_station_alpha_for_test(Some(true))
+  let ov_on = read_ov()
+  let rps = match base_codec::json_get(ov_on, "runtimePlugins") {
+    Some(Arr(xs)) => xs
+    other => panic("expected runtimePlugins array: " + match other { Some(x) => base_codec::json_stringify(x); None => "none" })
+  }
+  if rps.length() != 1 { panic("expected 1 runtimePlugin, got " + rps.length().to_string()) }
+  if field(rps[0], "id") != PR3_SSE_ID || field(rps[0], "framing") != "sse" {
+    panic("bad runtimePlugin entry: " + base_codec::json_stringify(rps[0]))
+  }
+
+  // Cross-workspace isolation: a viewer in workspace B must never see workspace A's runtime plugin.
+  let viewer_b = host_mesh::Viewer::{ ..viewer, workspace: "ws-other-isolation", home: false }
+  match build_overview_json(w, db, d, Some("ws-other-isolation"), None, owner, viewer=Some(viewer_b)) {
+    OverviewBuild::Ready(ov_b) =>
+    if base_codec::json_get(ov_b, "runtimePlugins").is_some() {
+      panic("workspace B leaked workspace A runtimePlugins: " + base_codec::json_stringify(ov_b))
+    }
+    OverviewBuild::NotReady => panic("ws B overview not ready")
+    OverviewBuild::Err(e) => panic("ws B overview err: " + e)
+  }
+
+  // Disable plugin -> runtimePlugins omitted again.
+  let r0 = match host_plugins::load_registry(d, PR3_WS) { Ok(r) => r; Err(e) => panic(e) }
+  let r1 = match reg::set_enabled(r0, PR3_SSE_ID, false) { Ok(r) => r; Err(e) => panic(e) }
+  let r2 = match reg::sign_registry_head(pr_seed(1), "sub_lin", r1) { Ok(r) => r; Err(e) => panic(e) }
+  if host_plugins::save_registry(d, r2).is_err() { panic("save disabled") }
+  if base_codec::json_get(read_ov(), "runtimePlugins").is_some() { panic("disabled plugin should omit runtimePlugins") }
+
+  db.close()
+  host_plugins::set_station_alpha_for_test(Some(prev))
+  rl_rm_tree(d)
+}

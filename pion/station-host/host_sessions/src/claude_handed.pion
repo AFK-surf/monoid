@@ -326,6 +326,7 @@ fn kimi_waiting_core(owner : TurnOwner, profile : String, home : String, base : 
 // start (`resume_login_starts`), a retry, compaction or resume kept (`replay_parked`) - and reads the file as it is now.
 // One that could not be made current goes on too, failing in `plan` with the words to sign in again.
 fn kimi_handed_arrived(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : String, settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
+  drain_waiting_login_starts(w, s, owner, settle, db=Some(db))
   // Stamp the arrival time too so a slow/timed-out renewal (>KIMI_ASK_AGAIN_MS) never re-queues held starts immediately.
   owner.failover.kimi_asked.set(profile, clock_now_ms(w))
   kimi_handed_arrived_with(s, owner, profile, fn(s : Scope) { resume_login_starts(w, s, e, db, owner, Some(profile), settle) }, fn(s : Scope) { replay_parked(w, s, e, db, owner, profile) })
@@ -380,7 +381,7 @@ fn wait_login_start_with(owner : TurnOwner, st : LoginStart, set_running : () ->
   match owner.active.get(st.key) {
     Some(cur) if cur.turn == st.turn && cur.opening => ()
     _ => {
-      let run = held_run(text_column(st.row, "profile"), st.turn, st.prior, st.given)?
+      let run = held_run(text_column(st.row, "profile"), st.turn, st.prior, st.given, compact=st.compact)?
       set_running()?
       owner.active_put(st.key, run)
       sync_owner_read_procs(owner)
@@ -392,9 +393,9 @@ fn wait_login_start_with(owner : TurnOwner, st : LoginStart, set_running : () ->
 }
 
 // The opening run a session waiting for its login holds its place with.
-fn held_run(profile : String, turn : String, tried : Array[String], prompt : String) -> Result[Running,String] {
+fn held_run(profile : String, turn : String, tried : Array[String], prompt : String, compact~ : Bool = false) -> Result[Running,String] {
   let held : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
-  Ok(Running::{queue: steer_queue(),progress_post:false,progress_seq:0L,pending:None,tried:tried,profile:profile,prompt:prompt,steerable:false,stop:host_runtime::CancelToken::new(),turn:turn,input:held,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true, direct_ack: 0, compact: false})
+  Ok(Running::{queue: steer_queue(),progress_post:false,progress_seq:0L,pending:None,tried:tried,profile:profile,prompt:prompt,steerable:false,stop:host_runtime::CancelToken::new(),turn:turn,input:held,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true, direct_ack: 0, compact: compact})
 }
 
 // What asked for a process on `profile` kept (`p`, of session `key`) while its login is read, its session's place held
@@ -449,6 +450,27 @@ fn parked_key(p : Parked) -> String {
     ParkedHubRetry(key, _, _, _, _) => key
     ParkedCompact(key, _) => key
     ParkedResume(key, _) => key
+  }
+}
+
+fn parked_is_auto_compact(p : Parked) -> Bool {
+  match p {
+    ParkedCompact(_, true) => true
+    _ => false
+  }
+}
+
+fn Borrowing::has_parked_auto_compact(self : Borrowing, key : String) -> Bool {
+  for p in self.parked {
+    if parked_key(p.1) == key && parked_is_auto_compact(p.1) { return true }
+  }
+  false
+}
+
+fn clear_stopped_auto_compact(db : Option[sql_db::Db], key : String) -> Unit {
+  match db {
+    Some(d) => { let _ = d.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [base_codec::json_str(key)]) }
+    None => ()
   }
 }
 
@@ -529,11 +551,11 @@ fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
 
 // The held starts stopped meanwhile, ended as stopped (`settle`), each round as the Windows launches waiting for their
 // runner are (runner_copies.pion `drain_cancelled_deferred_launches`).
-fn drain_waiting_login_starts(w : World, s : Scope, owner : TurnOwner, settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
-  drain_waiting_login_starts_with(s, owner, fn(m : host_runtime::Mailbox[String]) -> Unit { m.release(w) }, settle)
+fn drain_waiting_login_starts(w : World, s : Scope, owner : TurnOwner, settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit, db~ : Option[sql_db::Db] = None) -> Unit {
+  drain_waiting_login_starts_with(s, owner, fn(m : host_runtime::Mailbox[String]) -> Unit { m.release(w) }, settle, db=db)
 }
 
-fn drain_waiting_login_starts_with(s : Scope, owner : TurnOwner, release : (host_runtime::Mailbox[String]) -> Unit, settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
+fn drain_waiting_login_starts_with(s : Scope, owner : TurnOwner, release : (host_runtime::Mailbox[String]) -> Unit, settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit, db~ : Option[sql_db::Db] = None) -> Unit {
   let keys : Array[String] = []
   for k in owner.failover.login_starts.keys() { keys.push(k) }
   for key in keys {
@@ -555,6 +577,7 @@ fn drain_waiting_login_starts_with(s : Scope, owner : TurnOwner, release : (host
     let turn = owner.failover.login_holds.get(key).unwrap_or("")
     match owner.active.get(key) {
       Some(cur) if cur.turn == turn && cur.opening && !cur.steerable => if host_runtime::cancelled(cur.stop) {
+        if owner.borrow.has_parked_auto_compact(key) { clear_stopped_auto_compact(db, key) }
         owner.borrow.drop_parked_of(key)
         let_go_login_hold(owner, key, release)
         owner.release_slot(key)
@@ -705,15 +728,36 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
     }
     // (the station's own try came due and was let go of while this waited)
     keep_own_try(db, owner, parked_key(p))
-  })
+  }, db=Some(db))
 }
 
 // `replay_parked`'s order: each kept for `profile` asked again by `ask` (its entry), the place its session held let go
 // of just before (nothing between: the run that entry starts takes the place, one that starts none leaves it free).
-fn replay_parked_with(s : Scope, owner : TurnOwner, profile : String, release : (host_runtime::Mailbox[String]) -> Unit, ask : (Scope, Parked) -> Unit) -> Unit {
+fn replay_parked_with(s : Scope, owner : TurnOwner, profile : String, release : (host_runtime::Mailbox[String]) -> Unit, ask : (Scope, Parked) -> Unit, db~ : Option[sql_db::Db] = None) -> Unit {
+  let stopped : Map[String, Bool] = Map::new()
   for p in owner.borrow.parked_for(profile) {
     let key = parked_key(p)
+    if stopped.contains(key) {
+      if parked_is_auto_compact(p) { clear_stopped_auto_compact(db, key) }
+      continue
+    }
+    let cancelled_turn = match (owner.failover.login_holds.get(key), owner.active.get(key)) {
+      (Some(turn), Some(cur)) if cur.turn == turn && cur.opening && !cur.steerable && host_runtime::cancelled(cur.stop) => Some(turn)
+      _ => None
+    }
     let_go_login_hold(owner, key, release)
+    match cancelled_turn {
+      Some(turn) => {
+        stopped.set(key, true)
+        if parked_is_auto_compact(p) || owner.borrow.has_parked_auto_compact(key) { clear_stopped_auto_compact(db, key) }
+        owner.borrow.drop_parked_of(key)
+        owner.release_slot(key)
+        if owner.stopping.get(key) == Some(turn) { let _ = owner.stopping.remove(key) }
+        wake_turn_waiters(owner, key)
+        continue
+      }
+      None => ()
+    }
     ask(s, p)
     // (one that started nothing leaves its session free: those waiting for it told, as a stop's drain tells them)
     if !owner.active.contains(key) { wake_turn_waiters(owner, key) }

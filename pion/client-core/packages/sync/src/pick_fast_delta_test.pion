@@ -140,7 +140,7 @@ fn pfd_open() -> (ClientCore, sqlite_shell::SqliteShell) {
   for i in 1..<(PFD_N + 1) {
     ce_send(core, pcs_address(i), "overview", mm_overview(""))
   }
-  pfd_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE readable = 1") == PFD_N, "all fits readable")
+  pfd_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE shapes = '" + store::OVERVIEW_FIT_KEY + "' AND readable = 1") == PFD_N, "all fits readable")
   (core, s)
 }
 

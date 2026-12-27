@@ -245,6 +245,7 @@ fn Exporter::chunk_used(self : Exporter, h : String) -> Unit {
 
 /// `h`'s file is gone from `chunks/` (removed by the chunk GC, or found not there).
 fn Exporter::chunk_gone(self : Exporter, h : String) -> Unit {
+  let _ = self.mutable_chunks.remove(h)
   match self.chunk_cache {
     Some(cache) => cache.forget(h)
     None => ()
@@ -252,10 +253,10 @@ fn Exporter::chunk_gone(self : Exporter, h : String) -> Unit {
 }
 
 /// Two-phase trim shared by `Exporter::chunk_cache_trim` and pure unit tests:
-/// 1. Soft pass (`bytes > soft_limit`): pops min-turn entries from `unpinned_heap` (deduped via `unpinned_turns`),
-///    never scanning pinned items in `order` and preserving true oldest-first order across unpin cycles.
-/// 2. Hard pass (`bytes > hard_limit`): pops from `order` in true global oldest-first order (preserving
-///    `keep`/unremovable items at their original relative positions and turns).
+/// 1. Soft pass (`bytes > soft_limit`): pops min-turn entries from `unpinned_heap`, evicting rebuildable/cold chunks
+///    before mutable/hot chunks while preserving oldest-first order within each class.
+/// 2. Hard pass (`bytes > hard_limit`): evicts rebuildable/cold chunks first, then mutable/hot chunks in true global
+///    oldest-first order (preserving `keep`/unremovable items at their original positions and turns).
 /// Returns how many hard evictions occurred.
 fn chunk_cache_trim_with(
   cache : ChunkCache,
@@ -264,6 +265,7 @@ fn chunk_cache_trim_with(
   keep : Array[String],
   is_pinned : (String) -> Bool,
   remove_fn : (String) -> Bool,
+  is_mutable~ : (String) -> Bool = fn(_) { false },
 ) -> Int {
   if cache.bytes <= soft_limit {
     return 0
@@ -273,6 +275,7 @@ fn chunk_cache_trim_with(
     kept.set(keep[i], true)
   }
   let again_unpinned : Array[(Int, String)] = []
+  let again_mutable : Array[(Int, String)] = []
   while cache.bytes > soft_limit {
     let (turn, name) = match unpinned_heap_pop(cache.unpinned_heap) {
       Some(x) => x
@@ -286,6 +289,8 @@ fn chunk_cache_trim_with(
       Some((_, t)) if t == turn => {
         if is_pinned(name) {
           let _ = cache.unpinned_turns.remove(name)
+        } else if is_mutable(name) {
+          again_mutable.push((turn, name))
         } else if kept.contains(name) || !remove_fn(name) {
           again_unpinned.push((turn, name))
         } else {
@@ -295,29 +300,43 @@ fn chunk_cache_trim_with(
       _ => { let _ = cache.unpinned_turns.remove(name) }
     }
   }
+  for i in 0..<again_mutable.length() {
+    let (turn, name) = again_mutable[i]
+    if cache.bytes <= soft_limit || kept.contains(name) || is_pinned(name) || !remove_fn(name) {
+      again_unpinned.push((turn, name))
+    } else {
+      cache.forget(name)
+    }
+  }
   for i in 0..<again_unpinned.length() {
     unpinned_heap_push(cache.unpinned_heap, again_unpinned[i])
   }
   let mut hard_evicts = 0
   if cache.bytes > hard_limit {
-    let again_global : Array[(String, Int)] = []
-    let global_end = cache.order.length()
-    while cache.bytes > hard_limit && cache.head < global_end {
-      let (name, turn) = cache.order[cache.head]
-      cache.head = cache.head + 1
-      match cache.sizes.get(name) {
-        Some((_, t)) if t == turn => {
-          if kept.contains(name) || !remove_fn(name) {
-            again_global.push((name, turn))
-          } else {
-            cache.forget(name)
-            hard_evicts = hard_evicts + 1
+    let hard_pass = fn(allow_mutable : Bool) -> Unit {
+      let again_global : Array[(String, Int)] = []
+      let global_end = cache.order.length()
+      while cache.bytes > hard_limit && cache.head < global_end {
+        let (name, turn) = cache.order[cache.head]
+        cache.head = cache.head + 1
+        match cache.sizes.get(name) {
+          Some((_, t)) if t == turn => {
+            if kept.contains(name) || (!allow_mutable && is_mutable(name)) || !remove_fn(name) {
+              again_global.push((name, turn))
+            } else {
+              cache.forget(name)
+              hard_evicts = hard_evicts + 1
+            }
           }
+          _ => ()
         }
-        _ => ()
       }
+      cache.head = prepend_order_entries(cache.order, cache.head, again_global)
     }
-    cache.head = prepend_order_entries(cache.order, cache.head, again_global)
+    hard_pass(false)
+    if cache.bytes > hard_limit {
+      hard_pass(true)
+    }
   }
   if cache.head > 1024 && cache.head * 2 > cache.order.length() {
     cache.compact()
@@ -332,6 +351,7 @@ fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
     Some(c) => c
     None => return
   }
+  self.chunk_cache_ensure_mutable()
   let dir = self.files.join([self.replica, "chunks"])
   let hard = chunk_cache_trim_with(
     cache,
@@ -340,6 +360,7 @@ fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
     keep,
     fn(name : String) -> Bool { self.pinned_counts.contains(name) },
     fn(name : String) -> Bool { self.removed(self.files.join([dir, name])) },
+    is_mutable=fn(name : String) -> Bool { self.mutable_chunks.contains(name) },
   )
   self.chunk_cache_hard_evicts = self.chunk_cache_hard_evicts + hard
 }
@@ -348,6 +369,7 @@ fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
 /// `transcript_files` names is told here as it is packed (`pack_chunks`): `chunk_remade` looks through the rows only for
 /// those past the most kept.
 fn Exporter::chunk_origin(self : Exporter, ch : String, path : String, offset : Int64, length : Int) -> Unit {
+  self.note_chunk_class(ch, path)
   match self.chunk_origins {
     Some(m) => {
       let at = match m.get(ch) {
@@ -690,6 +712,7 @@ fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int
     Ok(()) => ()
     Err(e) => return Err(("write_err", e.message))
   }
+  self.note_chunk_class(h, path)
   self.chunk_cached(h, stored.length().to_double(), keep)
   Ok((1, ""))
 }

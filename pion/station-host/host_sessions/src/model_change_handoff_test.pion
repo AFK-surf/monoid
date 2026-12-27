@@ -326,6 +326,7 @@ test "model change: active app applies the selected account without pinning or c
     for c in [
       (NO_ACCOUNT_THERE,"station.refused.chat.noAccountThere"),
       (NO_SUBSCRIPTION_THERE,"station.refused.chat.noAccountThere"),
+      (NO_MAR_FAST_THERE,"station.refused.chat.noMarFastThere"),
       ("session is already moving","station.refused.chat.moving"),
       ("handoff already in progress for this session","station.refused.chat.moving"),
       ("session is currently running a turn","station.refused.chat.replying"),
@@ -422,6 +423,7 @@ test "what a hand-over ends in with no answer, or is refused for, is said in the
     ("scheduling policy changed during model selection", "station.refused.conflict"),
     (POLICY_UNREAD + "disk I/O error", "station.refused.failed"),
     (NOT_LIVE_HERE + "handed:ws1)", "station.refused.chat.gone"),
+    (NO_MAR_FAST_THERE, "station.refused.chat.noMarFastThere"),
   ] {
     let (error, key) = row
     if unmoved_code(error) != Some(key) { panic(error + ": " + unmoved_code(error).unwrap_or("none")) }

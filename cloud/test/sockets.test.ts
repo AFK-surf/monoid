@@ -872,3 +872,128 @@ test("ephemeral tellAll batches stale live cleanup across waves and keeps accoun
     await h.close();
   }
 });
+
+test("post-accept #sendState failure drops the unreturned socket and clears Directory live", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const { alice, w, station } = await setUp(h);
+  const dir = await directory(h);
+  const object = await h.object("STATIONS", station.id);
+
+  // Hold opening in relayToken while a workspace rename marks toldMeanwhile=true.
+  await object.holdRelayToken();
+  const ts = h.now();
+  const failing = h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`),
+      "x-stillfail-version": "0.2.0",
+    },
+  });
+  await object.relayTokenHeld();
+  await alice("PATCH", `/v1/workspaces/${w}`, { name: "Renamed" });
+  await h.settled();
+
+  // Fail Directory.stationState called by post-accept #sendState(station).
+  await dir.failStationState(1);
+  await object.letRelayToken(false);
+  assert.equal((await failing).status, 500);
+  assert.equal(await object.isOnline(), false, "unreturned socket must be dropped on post-accept #sendState error");
+  assert.equal((await load(h)).live.stations, 0, "Directory live row must be cleared after post-accept #sendState error");
+
+  // A subsequent reconnect works cleanly and receives workspace updates.
+  const recovered = await connect(h, station, "0.2.0", h.now() + 1);
+  assert.equal((await recovered.take())[0].type, "state");
+  assert.equal((await load(h)).live.stations, 1);
+  await alice("PATCH", `/v1/workspaces/${w}`, { name: "Recovered" });
+  assert.equal((await recovered.take()).at(-1).workspace_name, "Recovered");
+  recovered.close();
+  assert.equal(await recovered.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0);
+});
+
+test("post-accept setAlarm failure drops the unreturned socket and clears Directory live, while concurrent replacement stays online", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const { alice, w, station } = await setUp(h);
+  const object = await h.object("STATIONS", station.id);
+
+  // 1. Solo opening failing in setAlarm must drop the accepted socket and clear Directory live.
+  await object.holdNextAlarm();
+  const ts1 = h.now();
+  const failingSolo = h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts1),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts1}`),
+      "x-stillfail-version": "0.2.0",
+    },
+  });
+  await object.alarmHeld();
+  await object.letAlarm(true);
+  assert.equal((await failingSolo).status, 500);
+  assert.equal(await object.isOnline(), false, "unreturned socket must be dropped on setAlarm error");
+  assert.equal((await load(h)).live.stations, 0, "Directory live row must be cleared on setAlarm error");
+  assert.equal(await object.getAlarm(), null);
+
+  // 2. Concurrent replacement B arrives while A is paused in setAlarm; A failing must not disrupt B.
+  await object.holdNextAlarm();
+  const ts2 = h.now() + 1;
+  const failingA = h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts2),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts2}`),
+      "x-stillfail-version": "0.2.0",
+    },
+  });
+  await object.alarmHeld();
+
+  const wsB = await connect(h, station, "0.3.0", h.now() + 2);
+  assert.equal((await wsB.take())[0].type, "state");
+  assert.equal(await object.isOnline(), true);
+  assert.equal((await load(h)).live.stations, 1);
+
+  await object.letAlarm(true);
+  assert.equal((await failingA).status, 500);
+  assert.equal(await object.isOnline(), true, "replacement socket B must stay online when A fails in setAlarm");
+  assert.equal((await load(h)).live.stations, 1, "Directory live row must stay active for B");
+
+  await alice("PATCH", `/v1/workspaces/${w}`, { name: "Still-B" });
+  assert.equal((await wsB.take()).at(-1).workspace_name, "Still-B");
+  wsB.close();
+  assert.equal(await wsB.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0);
+
+  // 3. Concurrent replacement C arrives while A2 is paused in setAlarm; A2 succeeding in setAlarm returns 503 instead of 101 for a closed socket.
+  await object.deleteAlarm();
+  await object.holdNextAlarm();
+  const ts3 = h.now() + 3;
+  const supersededA2 = h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts3),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts3}`),
+      "x-stillfail-version": "0.3.0",
+    },
+  });
+  await object.alarmHeld();
+
+  const wsC = await connect(h, station, "0.4.0", h.now() + 4);
+  assert.equal((await wsC.take())[0].type, "state");
+  await object.letAlarm(false);
+  assert.equal((await supersededA2).status, 503, "superseded opening must return 503 after setAlarm, not 101");
+  assert.equal(await object.isOnline(), true);
+  assert.equal((await load(h)).live.stations, 1);
+  wsC.close();
+  assert.equal(await wsC.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0);
+});

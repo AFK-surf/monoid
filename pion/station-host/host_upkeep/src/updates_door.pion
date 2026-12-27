@@ -256,6 +256,21 @@ pub fn UpdatesDoor::view(self : UpdatesDoor, w : World, data : String, lang : St
   base_codec::json_arr(out)
 }
 
+fn line_version(lines : Array[SoftwareLine], id : String) -> String {
+  for l in lines { if l.id == id && l.installed { return l.version.unwrap_or("") } }
+  ""
+}
+
+/// The version of software `id` as the pages show it now; "" where it is not installed or was never read.
+pub fn UpdatesDoor::version_of(self : UpdatesDoor, id : String) -> String {
+  self.shown_lines.with_lock(fn(lines) -> String { line_version(lines, id) })
+}
+
+/// The version of software `id` as this process read it, never as last known by the one before; "" till it has.
+pub fn UpdatesDoor::version_read(self : UpdatesDoor, id : String) -> String {
+  self.lines.with_lock(fn(lines) -> String { line_version(lines, id) })
+}
+
 /// The lines as this process read them, never as last known by the one before: what a bootstrap decides by.
 pub fn UpdatesDoor::lines_snapshot(self : UpdatesDoor) -> Array[SoftwareLine] {
   let out : Array[SoftwareLine] = []

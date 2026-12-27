@@ -178,6 +178,7 @@
   "core-views.flow.group.hosted": "クラウドホスト",
   "core-views.flow.group.labs": "モデルプロバイダー",
   "core-views.flow.group.local": "ローカル",
+  "core-views.flow.group.plugins": "Runtime プラグイン",
   "core-views.flow.incomplete": "未入力の項目があります",
   "core-views.flow.key": "API キー",
   "core-views.flow.key_card": "API キー",
@@ -1045,6 +1046,7 @@
   "core-views.station.diag.chain.update_late": "このデバイスはリレーに接続済み · {station} はアップデート後まだ未接続",
   "core-views.station.never_connected": "未接続: そのマシンで {name} を開いてください",
   "core-views.present.profile.machine": "ターミナルのサインイン",
+  "core-views.present.profile.runtimePlugin": "Runtime プラグイン",
   "core-views.present.access.subscription": "サブスクリプション",
   "core-views.present.access.provider": "API プロバイダー",
   "core-views.present.access.env": "カスタム環境変数",
@@ -1429,5 +1431,12 @@
   "core-views.flow.acp_name": "名前（任意）",
   "core-views.flow.acp_name_placeholder": "空欄の場合はエージェントの名前を使用",
   "core-views.flow.acp_env": "環境変数（1 行につき KEY=VALUE、任意）",
-  "core-views.flow.acp_env_placeholder": "例：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com"
+  "core-views.flow.acp_env_placeholder": "例：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com",
+  "core-views.flow.runtime_transport_stdio": "標準入出力",
+  "core-views.flow.runtime_plugin_hint": "プラグイン {id}（{transport}、{framing}）。",
+  "core-views.flow.runtime_plugin_hint_plain": "プラグイン {id}（{transport}）。",
+  "core-views.flow.runtime_plugin_config_hint": "任意。プラグインの案内に沿って 1 行に key=value を入力します（文字列、整数、真偽値、null。例: secretRef=my_api_key）。",
+  "core-views.flow.runtime_plugin_invalid_config": "実行設定の形式が正しくありません。重複のない key=value で、文字列・整数・真偽値・null のみを指定してください（最大 1024 バイト）。",
+  "core-views.flow.runtime_plugin_args_without_command": "引数を入力する前にコマンドを入力してください。",
+  "core-views.flow.acp_command_required": "起動コマンドを入力してください。"
 }

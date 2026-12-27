@@ -328,7 +328,7 @@ test "stale accounts-v3 rows are rebuilt when profiles falls back before the ind
     params=[base_codec::json_str(DL_ST)],
   ))
   ppa_must(stored.length() == 1, "the fallback read must keep one replacement row")
-  ppa_must(sql::col_text(stored[0], 0) == "pion/1/zh/accounts-v8", "the replacement row must use accounts-v8")
+  ppa_must(sql::col_text(stored[0], 0) == "pion/1/zh/accounts-v9", "the replacement row must use accounts-v9")
   ppa_must(sql::col_text(stored[0], 1) == "pool" && sql::col_text(stored[0], 2) == "AFK Pool", "the replacement row must retain both pool fields")
 }
 
@@ -422,4 +422,79 @@ test "a pc_view kept by pc-v2 is made again, its seed saying where a pool turned
   }
   let state = present::cj_at(row, "state")
   ppa_must(present::cj_string(state, "kind") == Some("host") && present::cj_string(state, "tone") == Some("amber"), "its pool's stop, never one by hand: " + base_codec::json_stringify(state))
+}
+
+test "a pc_view kept by pc-v5 is rebuilt so profileDetail exposes runtimePlugins" {
+  let rt = effect::Runtime::new()
+  let rt_profile = base_codec::json_obj([
+    ("id", base_codec::json_str("p-rt")),
+    ("name", base_codec::json_str("Example Cloud")),
+    ("runtime", base_codec::json_str("acp")),
+    ("enabled", base_codec::json_bool(true)),
+    ("serves", base_codec::json_bool(true)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("acp")])),
+    ("env", base_codec::json_arr([])),
+    ("usedBy", base_codec::json_arr([])),
+    ("loginCommand", base_codec::json_str("")),
+    ("check", base_codec::json_obj([("state", base_codec::json_str("ok"))])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("env")), ("key", base_codec::json_str(""))])),
+    ("acp", base_codec::json_obj([
+      ("plugin", base_codec::json_str("dev.example.http-runtime")),
+      ("command", base_codec::json_str("")),
+      ("args", base_codec::json_arr([])),
+    ])),
+  ])
+  let plugin_row = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.http-runtime")),
+    ("name", base_codec::json_str("Example SSE")),
+    ("label", base_codec::json_str("Example SSE")),
+    ("transports", base_codec::json_arr([base_codec::json_str("http_sse")])),
+    ("framing", base_codec::json_str("sse")),
+    ("capabilities", base_codec::json_arr([base_codec::json_str("cancel")])),
+  ])
+  let core = ppa_open(rt, [rt_profile])
+  let ov_json = base_codec::json_stringify(base_codec::json_obj([
+    ("sharing", base_codec::json_bool(true)),
+    ("profiles", base_codec::json_arr([rt_profile])),
+    ("connects", base_codec::json_arr([])),
+    ("runtimePlugins", base_codec::json_arr([plugin_row])),
+  ]))
+  match core.db.run(
+    "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)",
+    params=[base_codec::json_str(DL_ST), base_codec::json_str(ov_json)],
+  ) {
+    sql::SqlResult::Err(e) => panic("pc pool accounts: overview write: " + e.message)
+    _ => ()
+  }
+  core.pc_station_written(OPS_WS)
+  ppa_settle(core, rt)
+
+  // Simulate station upgrading before app: station.overview has runtimePlugins, while pc_station_head lacks it and pc_view_gen holds pc-v5.
+  let old_sig = crypto::sha256_hex(("pc-v5\u{1}" + DL_ST + "\u{0}st1\u{0}1\u{1}").to_bytes())
+  let b = sql::Burst::new(core.db)
+  let _ = store::pc_clear_dirty(b, DL_ST)
+  let _ = store::pc_put_head(b, OPS_WS, DL_ST, "{\"online\":true,\"sharing\":true}")
+  let _ = store::pc_put_view(b, OPS_WS, 1L, old_sig)
+  ppa_must(match b.commit() { sql::SqlResult::Ok(_) => true; _ => false }, "seed pc-v5 pc_view commit")
+
+  let roster = match core.pc_roster(OPS_WS) {
+    Some(r) => r
+    None => panic("missing roster")
+  }
+  ppa_must(roster.sig != old_sig, "pc-v6 signature must differ from pc-v5")
+  ppa_must(core.pc_standing(OPS_WS, roster) == "stale", "pc-v5 pc_view must be stale")
+
+  let detail_topic = protocol::Topic::{
+    name: "profileDetail",
+    params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(DL_ST)), ("id", base_codec::json_str("p-rt"))],
+  }
+  let _ = core.evaluate_view_topic(20L, detail_topic)
+  rt.advance(10)
+  let _ = rt.run_ready()
+
+  ppa_must(core.pc_standing(OPS_WS, roster) == "fresh", "pc-v5 cache must rebuild to fresh")
+  let detail = ppa_value(core.evaluate_view_topic(21L, detail_topic), "profileDetail after pc-v6 rebuild")
+  ppa_must(ppa_text(detail, "state") == "fresh", "profileDetail state must be fresh")
+  let rps = present::cj_arr(present::cj_at(present::cj_at(detail, "station"), "overview"), "runtimePlugins")
+  ppa_must(rps.length() == 1 && present::cj_string(rps[0], "id") == Some("dev.example.http-runtime"), "profileDetail must expose runtimePlugins after pc-v6 rebuild: " + base_codec::json_stringify(detail))
 }

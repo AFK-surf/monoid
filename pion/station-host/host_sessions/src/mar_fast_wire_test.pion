@@ -1,0 +1,245 @@
+// MAR's Fast on the wire: the priority tier is said only where a Codex subscription is to run at Fast, said anew to a
+// running MAR as the chat's speed changes, and never taken as kept by a MAR too old for it.
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "parse_mar"
+import "station_drivers" as d
+import "station_ops"
+import "station_sys"
+
+// What a turn is opened with: on a subscription (`sub`) or a provider MAR runs, the chat's `speed` and `fast`, and
+// whether its account runs Fast by default. Each binding's `execution_revision` is one of its own, as a real one's is.
+fn mfw_setup(sub : Bool, speed : Option[String], fast : Option[Bool], by_default : Bool, revision~ : String = "revision") -> String {
+  let p = if sub {
+    d::Profile::{ ..d::Profile::default("p", Some(d::RuntimeKind::Codex), "/example/home"), access_kind: d::AccessKind::Subscription, fast: by_default }
+  } else {
+    d::Profile::{ ..d::Profile::default("p", None, "/example/home"), access_kind: d::AccessKind::ApiProvider, access_provider: Some("ollama"), access_endpoint: Some("http://127.0.0.1:19111"), fast: by_default }
+  }
+  let base = d::OpenOptions::new("k", p, "/example", "http://127.0.0.1:8080/mcp", "tool-grant", "/example", fn(_ : String) -> Bool { false }, fn() -> String { revision })
+  let opts = d::OpenOptions::{
+    ..base, model: Some("x"), model_context: Some(8192), model_output: Some(1024), data_dir: "/example", text_only: true,
+    external_token: Some("{\"token\":\"private\",\"expiresAt\":4102444800000}"), speed, fast,
+  }
+  match mar_setup(opts) { Ok(s) => s; Err(e) => panic(e) }
+}
+
+test "mar fast: only a Codex subscription is said the priority tier, the chat's speed before its Fast and the account's own" {
+  for item in [
+    // speed, fast, the account's default: whether the tier is said, whether as no more than the account's default.
+    (Some("fast"), None, false, true, false), (Some("fast"), Some(false), true, true, false), (None, Some(true), false, true, false),
+    (Some(""), Some(true), false, true, false), (None, None, true, true, true), (Some(""), None, true, true, true),
+    (Some("standard"), Some(true), true, false, false), (None, Some(false), true, false, false), (None, None, false, false, false),
+    (Some("ultrafast"), None, false, false, false),
+  ] {
+    let (speed, fast, by_default, tier, own) = item
+    let at = speed.unwrap_or("-") + "/" + (match fast { Some(b) => b.to_string(); None => "-" }) + "/" + by_default.to_string()
+    let setup = mar_json(mfw_setup(true, speed, fast, by_default))
+    let said = base_codec::json_get(prop(setup, "execution"), "service_tier")
+    // (left out at any other speed: MAR refuses a null one)
+    sched_must(if tier { said is Some(Str("priority")) } else { said.is_none() }, "subscription at " + at)
+    sched_must((prop(setup, FAST_BY_DEFAULT) is Bool(true)) == own, "asked, or the account's own, at " + at)
+    let provider = mar_json(mfw_setup(false, speed, fast, by_default))
+    sched_must(base_codec::json_get(prop(provider, "execution"), "service_tier").is_none(), "a provider has no tier, at " + at)
+  }
+}
+
+// A MAR of `version` ("": it says none) on a runner, taken up from the process before where `taken`; `asked`: what it
+// was asked, each with the tier it was said; `raw`: the lines themselves.
+struct MfwMar {
+  link : MarLink
+  asked : Array[String]
+  raw : Array[String]
+}
+
+fn mfw_mar(version : String, taken : Bool) -> MfwMar {
+  let sid = "01M9MM82A0MM7RNDKB8F4FM54C"
+  let asked : Array[String] = []
+  let raw : Array[String] = []
+  let mut replied = ""
+  let mut seq = 0
+  let mut rev = 1
+  let mut ran = ""
+  // A turn of the process before is still at work as this one takes the runner up.
+  let mut left = if taken { "left" } else { "" }
+  let io = AgentIo::{
+    pid: 1,
+    consumed: fn(_ : Int64) -> Unit { () },
+    read: fn() -> Result[AgentOutput, String] {
+      if replied == "" { return Ok(Closed) }
+      let bytes = replied.to_bytes()
+      replied = ""
+      Ok(Out(bytes))
+    },
+    write: fn(line : String) -> Result[Unit, String] {
+      let msg = mar_json(line)
+      let method = field(msg, "method")
+      let params = prop(msg, "params")
+      asked.push(method + (match base_codec::json_get(prop(params, "execution"), "service_tier") { Some(Str(t)) => ":" + t; Some(_) => ":refused"; None => "" }))
+      raw.push(line)
+      let answer = fn(result : String) -> Unit { replied = replied + "{\"id\":\"" + field(msg, "id") + "\",\"result\":" + result + "}\n" }
+      let event = fn(turn : String, kind : String, extra : String) -> Unit {
+        seq += 1
+        replied = replied + "{\"session_id\":\"" + sid + "\",\"host_turn_id\":\"" + turn + "\",\"event\":\"" + kind + "\",\"seq\":" + seq.to_string() + extra + "}\n"
+      }
+      match method {
+        "open" | "status" => {
+          let turn = if left == "" { ",\"last_turn_outcome\":{\"host_turn_id\":\"" + ran + "\",\"outcome\":\"Finished\"}" } else { ",\"active_turn\":{\"host_turn_id\":\"" + left + "\"}" }
+          answer("{\"session_id\":\"" + sid + "\",\"protocol_version\":1,\"config_revision\":" + rev.to_string() + ",\"last_event_seq\":" + seq.to_string() +
+            ",\"binding\":{\"workspace\":\"/test\",\"profile_id\":\"p\",\"model\":\"x\",\"protocol\":\"openai_codex_responses\"}" + turn +
+            (if version == "" { "" } else { ",\"runtime_version\":\"" + version + "\"" }) + "}")
+          if left != "" {
+            event(left, "turn_ended", ",\"outcome\":\"completed\"")
+            ran = left
+            left = ""
+          }
+        }
+        "retune" => {
+          rev += 1
+          answer("{\"config_revision\":" + rev.to_string() + "}")
+        }
+        "prompt" | "compact" => {
+          ran = field(params, "host_turn_id")
+          answer("{\"accepted\":true}")
+          event(ran, "turn_started", "")
+          event(ran, "turn_ended", ",\"outcome\":\"completed\"")
+        }
+        _ => panic("asked " + method)
+      }
+      Ok(())
+    },
+  }
+  let link = MarLink::{
+    p: BridgeProcess::new(io, taken), parser: parse_mar::Session::new(None, None), profile: "p", cwd: "/test",
+    revision: 0L, last: 0L, read: 0L, lease: d::external_credential_lease("p"), settings: "",
+    mark: fn(_ : String) -> Unit { () },
+  }
+  MfwMar::{ link, asked, raw }
+}
+
+// One turn of it (`kind`: a "prompt", a "compact", or "follow" for one the process before began), and what it asked MAR.
+fn MfwMar::turn(self : MfwMar, name : String, kind : String, setup : String) -> (Result[Unit, String], String) {
+  let from = self.asked.length()
+  let (input, _, _) = rdl_make_input("/test", "chat:m", name, "x", "", "", "", kind == "compact", host_runtime::CancelToken::new())
+  let t = WarmTurn::{ input, mar: Some(setup), warm_only: false, prompt: if kind == "prompt" { rdl_prompt_json("hello") } else { "" } }
+  let done = self.link.exchange(t, host_runtime::CancelToken::new(), [])
+  let said : Array[String] = []
+  for i in from..<self.asked.length() { said.push(self.asked[i]) }
+  (done, said.join(","))
+}
+
+let MFW_FAST : (Option[String], Option[Bool], Bool) = (Some("fast"), Some(true), false)
+let MFW_STANDARD : (Option[String], Option[Bool], Bool) = (Some("standard"), Some(false), true)
+let MFW_DEFAULT : (Option[String], Option[Bool], Bool) = (None, None, true)
+
+fn mfw_at(speed : (Option[String], Option[Bool], Bool), revision : String) -> String { mfw_setup(true, speed.0, speed.1, speed.2, revision~) }
+
+test "mar fast: a running MAR is told of another speed once, before the turn that is to run at it" (w : World) {
+  station_sys::set_world(w)
+  let mar = mfw_mar(MAR_FAST, false)
+  let mut n = 0
+  for step in [
+    (MFW_STANDARD, "open,prompt"), (MFW_STANDARD, "status,prompt"), (MFW_FAST, "status,retune:priority,prompt"), (MFW_FAST, "status,prompt"),
+    // (a Fast nobody asked for runs as one that was, so nothing is told anew between them)
+    (MFW_DEFAULT, "status,prompt"), (MFW_STANDARD, "status,retune,prompt"), (MFW_STANDARD, "status,prompt"), (MFW_DEFAULT, "status,retune:priority,prompt"),
+  ] {
+    n += 1
+    let name = "t" + n.to_string()
+    match mar.turn(name, "prompt", mfw_at(step.0, "r" + n.to_string())) {
+      (Ok(_), asked) => sched_must(asked == step.1, name + ": " + asked)
+      (Err(e), asked) => panic(name + ": " + e + " after " + asked)
+    }
+  }
+  let opened = mfw_mar(MAR_FAST, false)
+  sched_must(opened.turn("first", "prompt", mfw_at(MFW_FAST, "r")).1 == "open:priority,prompt", "opened at Fast")
+  for line in mar.raw { sched_must(!line.contains(FAST_BY_DEFAULT), "the station's own word is not MAR's: " + line) }
+}
+
+test "mar fast: a MAR too old for it refuses one asked for before a word is sent, and runs the account's own at standard" (w : World) {
+  station_sys::set_world(w)
+  let old = host_upkeep::words_at("/test").tr("station.mar.fastTooOld", [("version", MAR_FAST)])
+  for version in ["0.1.16", "0.1.9", ""] {
+    let mar = mfw_mar(version, false)
+    match mar.turn("asked", "prompt", mfw_at(MFW_FAST, "r1")) {
+      (Err(e), asked) => sched_must(e == old && asked == "open:priority", version + ": " + e + " after " + asked)
+      (Ok(_), asked) => panic("ran at standard unsaid on " + version + ": " + asked)
+    }
+    // The chat set to standard goes on in the same process, as does one that compacts, whatever its speed.
+    match mar.turn("standard", "prompt", mfw_at(MFW_STANDARD, "r2")) {
+      (Ok(_), asked) => sched_must(asked == "status,retune,prompt", version + " at standard: " + asked)
+      (Err(e), _) => panic(version + " at standard: " + e)
+    }
+    match mar.turn("compacts", "compact", mfw_at(MFW_FAST, "r3")) {
+      (Ok(_), asked) => sched_must(asked == "status,retune:priority,compact", version + " compacting: " + asked)
+      (Err(e), _) => panic(version + " compacting: " + e)
+    }
+    // Asked again, it is refused again: what the compaction was told counts for nothing.
+    sched_must(mar.turn("again", "prompt", mfw_at(MFW_FAST, "r4")) is (Err(_), "status"), version + ": asked again")
+    // One whose account alone runs Fast speaks at standard, as it did before this station knew the tier.
+    let unasked = mfw_mar(version, false)
+    match unasked.turn("unasked", "prompt", mfw_at(MFW_DEFAULT, "r1")) {
+      (Ok(_), asked) => sched_must(asked == "open:priority,prompt", version + " by default: " + asked)
+      (Err(e), _) => panic(version + " by default: " + e)
+    }
+    for line in unasked.raw { sched_must(!line.contains(FAST_BY_DEFAULT), "the station's own word is not MAR's: " + line) }
+  }
+}
+
+test "mar fast: an old MAR taken up from the process before is ended for one that runs it, and followed as it was" (w : World) {
+  station_sys::set_world(w)
+  let old = host_upkeep::words_at("/test").tr("station.mar.fastTooOld", [("version", MAR_FAST)])
+  for speed in [MFW_FAST, MFW_DEFAULT] {
+    let mar = mfw_mar("0.1.16", true)
+    // The turn it was at work on is followed to its end, whatever speed the chat is at.
+    match mar.turn("left", "follow", mfw_at(speed, "r1")) {
+      (Ok(_), asked) => sched_must(asked == "status", "followed: " + asked)
+      (Err(e), _) => panic("followed: " + e)
+    }
+    // The next is given to a process of this station's own (`auth_reopened`), so nothing was sent to this one.
+    match mar.turn("next", "prompt", mfw_at(speed, "r2")) {
+      (Err(e), asked) => sched_must(e == ACP_LENT_REOPEN + old && auth_reopen_message(e) == old && asked == "status", e + " after " + asked)
+      (Ok(_), asked) => panic("ran at standard unsaid: " + asked)
+    }
+  }
+  let at_standard = mfw_mar("0.1.16", true)
+  sched_must(at_standard.turn("left", "follow", mfw_at(MFW_STANDARD, "r1")).0 is Ok(_), "followed at standard")
+  match at_standard.turn("next", "prompt", mfw_at(MFW_STANDARD, "r2")) {
+    (Ok(_), asked) => sched_must(asked == "status,retune,prompt", "at standard it is kept: " + asked)
+    (Err(e), _) => panic("at standard: " + e)
+  }
+  let new = mfw_mar(MAR_FAST, true)
+  sched_must(new.turn("left", "follow", mfw_at(MFW_FAST, "r1")).0 is Ok(_), "a new one followed")
+  match new.turn("next", "prompt", mfw_at(MFW_FAST, "r2")) {
+    (Ok(_), asked) => sched_must(asked == "status,retune:priority,prompt", "a new one is told: " + asked)
+    (Err(e), _) => panic("a new one: " + e)
+  }
+}
+
+test "mar fast: which versions run it, and why an old one does not is no fault of the account's, in any language" (w : World) {
+  station_sys::set_world(w)
+  for item in [
+    ("", false), ("0.1.9", false), ("0.1.16", false), ("0.1.17", true), ("0.1.17-rc.1", false),
+    ("0.1.17+build.2", true), ("0.1.18-rc.1", true), ("0.1.18+daily", true), ("0.1.17-rc.1+build.2", false),
+    ("0.1.17+build-2", true), ("0.1.18", true), ("0.1.20", true), ("0.2.0", true), ("0.10.0", true), ("1.0.0", true),
+  ] {
+    let (v, want) = item
+    sched_must(mar_runs_fast(v) == want, "MAR " + v)
+    if v != "" {
+      sched_must(d::mar_version("mar " + v + " (protocol=monoid-rpc/1)") == Some(v), "mar_version " + v)
+      let runs = match mfw_mar(v, false).turn("asked", "prompt", mfw_at(MFW_FAST, "r1")) {
+        (Err(_), "open:priority") => false
+        (Ok(_), "open:priority,prompt") => true
+        _ => panic("unexpected wire result for " + v)
+      }
+      sched_must(runs == want, "MAR wire " + v)
+    }
+  }
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    for key in ["station.mar.fastTooOld", "station.speed.fast_unavailable"] {
+      let said = station_ops::tr(station_ops::lang_of(Some(lang)), key, [("version", MAR_FAST)])
+      // (a turn's error is read by its words: any but one that says nothing of the account moves the chat to another)
+      sched_must(d::failure_of(said, d::FailureWords::empty()) is d::FailureReason::Model, lang + " " + key + ": " + said)
+      sched_must(said.contains("MAR") && !said.contains("{"), lang + " " + key + ": " + said)
+    }
+  }
+}

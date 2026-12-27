@@ -1,11 +1,145 @@
 // Which reasoning levels a chat may be given (sessions/accounts.ts `modelEfforts`, `change`; lifecycle.ts
-// `createSession`), and that Fast is Claude Code's and Codex's alone: what a model's accounts here do not take is
-// refused as it is asked, never kept and left out of the turn unsaid.
+// `createSession`), and which runtimes and accounts run Fast: what a model's accounts here do not take is refused as it
+// is asked, never kept and left out of the turn unsaid.
 
 import "base_codec"
 import "sql_db"
+import "station_drivers"
 
-let FAST_RUNTIMES : ImmArray[String] = ["claude", "codex"]
+// The runtimes a chat can be set to Fast on, MAR on some accounts alone (`account_runs_fast`).
+let FAST_RUNTIMES : ImmArray[String] = ["claude", "codex", "mar"]
+
+/// Whether a chat of `runtime` can be set to Fast on account `prof` (read for that runtime). MAR runs it only where it
+/// speaks to a Codex subscription (mar_setup.pion `mar_provider`): no other provider of its takes a service tier.
+fn account_runs_fast(runtime : String, prof : station_drivers::Profile) -> Bool {
+  runtime != "mar" || (prof.access_kind is Subscription && prof.runtime is Some(Codex))
+}
+
+/// The speed a chat of `runtime` is asked to run at: `speed` where one is said, else on MAR what `fast` says. Its Fast is
+/// kept and picked for as a speed, or what reads a chat's speed alone (its queue, its retries, its move to another
+/// station, the policy) would put it on an account that cannot run it.
+fn asked_speed(runtime : String, speed : String, fast : base_codec::Json) -> String {
+  let sp = speed.trim()
+  if sp == "" && runtime == "mar" && fast is Bool(true) { "fast" } else { sp }
+}
+
+/// What is asked of a chat of `runtime`, its speed said beside a `fast` that says it alone (`asked_speed`). A null
+/// `speed` beside a `fast` says none: a preset's, as a station from before sends one that names no speed.
+fn with_asked_speed(runtime : String, asked : base_codec::Json) -> base_codec::Json {
+  let fast = prop(asked,"fast")
+  let asked = if fast is Bool(_) && prop(asked,"speed") is Null { without_key(asked,"speed") } else { asked }
+  if base_codec::json_get(asked,"speed").is_some() || asked_speed(runtime,"",fast) == "" { return asked }
+  with_key(asked,"speed",base_codec::json_str("fast"))
+}
+
+/// The speed the chat of `row` keeps (`runtime`, `speed` and `fast` read).
+fn kept_speed(row : Map[String, base_codec::Json]) -> String {
+  asked_speed(text_column(row,"runtime"),text_column(row,"speed"),base_codec::json_bool(row_flag(row,"fast") is Some(true)))
+}
+
+/// Resolve `(speed, fast)` for a new chat of `runtime`: for a preset that binds a MAR model, its `model` alone
+/// decides (including unset); otherwise its saved preset's `model` first (null: none), else `ask`.
+fn created_speed_parts(runtime : String, ask : base_codec::Json, model : base_codec::Json) -> (String, base_codec::Json) {
+  match model {
+    Obj(_) if runtime == "mar" || optional(field(model,"speed")).is_some() || !(prop(model,"fast") is Null) => (field(model,"speed"), prop(model,"fast"))
+    _ => (optional(field(model,"speed")).unwrap_or(field(ask,"speed")), base_codec::json_get(model,"fast").unwrap_or(prop(ask,"fast")))
+  }
+}
+
+/// The speed a new chat of `runtime` is asked to run at: for a preset that binds a MAR model, its `model` alone
+/// decides (including unset); otherwise its saved preset's `model` first (null: none), else `ask`.
+fn created_speed(runtime : String, ask : base_codec::Json, model : base_codec::Json) -> String {
+  let (sp, f) = created_speed_parts(runtime, ask, model)
+  asked_speed(runtime, sp, f)
+}
+
+/// The explicit speed a new chat of `runtime` asks the scheduler for: same precedence as `created_speed` (preset
+/// model first, explicit `speed` before boolean `fast`), plus on MAR mapping explicit `fast: false` to `"standard"`
+/// so placement matches cross-station `with_created_speed`; unset defaults and other runtimes stay untouched.
+fn created_place_speed(runtime : String, ask : base_codec::Json, model : base_codec::Json) -> String {
+  let (sp, f) = created_speed_parts(runtime, ask, model)
+  let s = asked_speed(runtime, sp, f)
+  if s == "" && runtime == "mar" && f is Bool(false) { "standard" } else { s }
+}
+
+/// `ask` as another station is sent it for a new chat of `runtime`, with its saved preset's `model`: for MAR or an
+/// omitted runtime (`""`, where the target may infer MAR), an explicit boolean `fast` without a `speed` of its own
+/// carries `speed: "fast"` / `"standard"` so an older receiver never silently drops it to NULL; explicit non-MAR
+/// runtimes (e.g. Codex/Claude) and unset defaults stay untouched.
+fn with_created_speed(runtime : String, ask : base_codec::Json, model : base_codec::Json) -> base_codec::Json {
+  if field(ask,"speed").trim() != "" || field(model,"speed").trim() != "" { return ask }
+  let rt = if runtime.trim() == "" { "mar" } else { runtime.trim() }
+  if rt != "mar" { return ask }
+  let (_, raw_fast) = created_speed_parts(rt, ask, model)
+  match raw_fast {
+    Bool(true) => with_key(ask,"speed",base_codec::json_str("fast"))
+    Bool(false) => with_key(ask,"speed",base_codec::json_str("standard"))
+    _ => ask
+  }
+}
+
+/// Whether a chat of `runtime` can be set to Fast on account `id` of `cfg` (`account_runs_fast`).
+fn config_runs_fast(cfg : base_codec::Json, runtime : String, id : String) -> Bool {
+  runtime != "mar" || (match parse_profile_config(cfg,"",id,runtime) { Ok(prof) => account_runs_fast(runtime,prof); Err(_) => false })
+}
+
+/// What a chat set to `fast` goes on with as it is moved to account `id` of `cfg`: a Fast that account cannot run is let
+/// go of, never what keeps the chat off it.
+fn kept_fast_on(cfg : base_codec::Json, runtime : String, id : String, fast : Option[Bool]) -> Option[Bool] {
+  if fast == Some(true) && !config_runs_fast(cfg,runtime,id) { None } else { fast }
+}
+
+/// Effective boolean Fast intent of `row` carried across a local runtime/account switch onto `(runtime, id)`:
+/// honors explicit `speed` (`"standard"` -> `Some(false)`, `"fast"` -> `Some(true)`, `"ultrafast"` -> `None` on
+/// MAR so Ultrafast is never treated as a MAR tier) before falling back to `row.fast`, leaving unset rows `None`,
+/// and enforcing `kept_fast_on` so ineligible accounts (e.g. API keys on MAR) are never upgraded to Fast.
+fn kept_row_fast_on(cfg : base_codec::Json, runtime : String, id : String, row : Map[String, base_codec::Json]) -> Option[Bool] {
+  if !base_codec::string_in(FAST_RUNTIMES, runtime) { return None }
+  let sp = text_column(row, "speed").trim()
+  let intent : Option[Bool] = if sp == "standard" {
+    Some(false)
+  } else if sp == "fast" {
+    Some(true)
+  } else if sp == "ultrafast" {
+    if runtime == "mar" { None } else { row_flag(row, "fast") }
+  } else {
+    row_flag(row, "fast")
+  }
+  kept_fast_on(cfg, runtime, id, intent)
+}
+
+/// `pick`'s account of `runtime` for a chat of `speed` that moves there from another runtime by itself: one of MAR's that
+/// runs its Fast where there is any, else one that does not, its Fast let go of (`kept_fast_on`).
+fn pick_moved_to(runtime : String, speed : String, pick : (String) -> Result[station_drivers::Profile, String]) -> Result[station_drivers::Profile, String] {
+  match pick(speed) {
+    Err(why) if runtime == "mar" && speed.trim() == "fast" => match pick("") { Ok(prof) => Ok(prof); Err(_) => Err(why) }
+    picked => picked
+  }
+}
+
+/// Whether an account runs the chat, but none at the Fast it is asked for (MAR's alone): `pick` chooses one for a speed.
+fn fast_alone_refused(runtime : String, speed : String, pick : (String) -> Result[station_drivers::Profile, String]) -> Bool {
+  runtime == "mar" && speed.trim() == "fast" && pick("fast").is_err() && pick("").is_ok()
+}
+
+/// Why MAR's Fast is refused on an account that cannot run it, and what to choose instead.
+fn fast_refusal_words() -> String { open_err_text(station_ops::Lang::En,open_err_coded("station.speed.fast_unavailable")) }
+
+/// Why a new chat of `runtime` is not made to run at `speed`, if so: MAR's Fast alone, where this station's MAR is too
+/// old for it or its account runs none (`runs`).
+fn new_fast_refusal(data : String, runtime : String, speed : String, runs : Bool) -> Option[String] {
+  if runtime != "mar" || speed.trim() != "fast" { return None }
+  match mar_too_old(data) {
+    Some(e) => Some(open_err_text(station_ops::Lang::En,e))
+    None => if runs { None } else { Some(fast_refusal_words()) }
+  }
+}
+
+/// `speed` as the policy is asked for a chat of `runtime`: none where that runtime has no such speed.
+fn policy_speed(runtime : String, speed : String) -> String {
+  let sp = speed.trim()
+  if base_codec::string_in(FAST_RUNTIMES,runtime) && (sp != "ultrafast" || runtime == "codex") { sp } else { "" }
+}
 
 /// The levels every account of workspace `ws` here that runs `model` takes, of `among` alone where it names any.
 fn efforts_here(cfg : base_codec::Json, checks : Map[String, base_codec::Json], runtime : String, model : Option[String], among : Array[String], ws : String, home : String) -> Array[String] {

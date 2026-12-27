@@ -291,6 +291,26 @@ fn inbox_state_equal(a : InboxState, b : InboxState) -> Bool {
   true
 }
 
+fn inbox_dismissed_entry_of(k : String, raw : base_codec::Json) -> Result[InboxDismissed, String] {
+  if k.length() == 0 || k.length() > INBOX_KEY_MOST {
+    return Err("inboxState: invalid dismissed key")
+  }
+  match raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return Err("inboxState: invalid dismissed entry")
+  }
+  let at = match inbox_count(base_codec::json_get(raw, "at"), 0L) {
+    Some(n) => n
+    None => return Err("inboxState: dismissed.at must be a whole number")
+  }
+  let deleted = match base_codec::json_get(raw, "deleted") {
+    None => false
+    Some(base_codec::Json::Bool(b)) => b
+    Some(_) => return Err("inboxState: dismissed.deleted must be a boolean")
+  }
+  Ok(InboxDismissed::{ at, deleted })
+}
+
 fn inbox_state_of(raw : base_codec::Json) -> Result[InboxState, String] {
   match raw {
     base_codec::Json::Obj(_) => ()
@@ -310,24 +330,7 @@ fn inbox_state_of(raw : base_codec::Json) -> Result[InboxState, String] {
   }
   let dismissed : Map[String, InboxDismissed] = Map::new()
   for kv in d_fields {
-    let k = kv.0
-    if k.length() == 0 || k.length() > INBOX_KEY_MOST {
-      return Err("inboxState: invalid dismissed key")
-    }
-    match kv.1 {
-      base_codec::Json::Obj(_) => ()
-      _ => return Err("inboxState: invalid dismissed entry")
-    }
-    let at = match inbox_count(base_codec::json_get(kv.1, "at"), 0L) {
-      Some(n) => n
-      None => return Err("inboxState: dismissed.at must be a whole number")
-    }
-    let deleted = match base_codec::json_get(kv.1, "deleted") {
-      None => false
-      Some(base_codec::Json::Bool(b)) => b
-      Some(_) => return Err("inboxState: dismissed.deleted must be a boolean")
-    }
-    dismissed.set(k, InboxDismissed::{ at, deleted })
+    dismissed.set(kv.0, inbox_dismissed_entry_of(kv.0, kv.1)?)
   }
   let snoozed : Map[String, InboxSnoozed] = Map::new()
   for kv in s_fields {

@@ -441,7 +441,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
       let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
       let bound_runs = owner.notices.runs_through(key, pending.notices_upto)
       link_took(owner, key, run.turn, pending, first)
-      let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn)?
+      let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id)?
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
       let cmft_frames : Array[CmftFrameToken] = []
@@ -541,8 +541,8 @@ fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) ->
 // that transaction, where messages or letters were taken (store.ts `markDelivered`), else none.
 // The job runs whose notices were handed in are bound to the turn `turn` took them (settled as it ends: job_runs).
 // `after`: the notices through that one were not handed in with it. `read` false: its process has yet to read them, so
-// what is owed of them stays owed (opener_owed.pion).
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true) -> Result[Option[Int64],sql_db::SqlError] {
+// what is owed of them stays owed (opener_owed.pion). `name`: what it was written under, "" not known.
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "") -> Result[Option[Int64],sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
   let owes = if read { owes_through(notices.snapshot_through(key,pending.notices_upto,after~)) } else { [] }
@@ -558,10 +558,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
-    if owes.length() > 0 {
-      let name = written_notices_name(t, key, turn, pending.notices_upto)?
-      for o in owes { o.taken(t, turn, name, at)? }
-    }
+    for o in owes { o.taken(t, turn, name, at)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     if pending.moved {
       station_store::mark_moved_note_told(t, key, at)?
@@ -1130,7 +1127,10 @@ fn deliver_pending_with(
       Some(r) => {
         cancel_waiting(owner, key)
         let uuid = if r.queue.exact { written_id_for(db, key, r.turn, pending, now_ms) } else { "" }
-        if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending), uuid~) } else { "" }) {
+        // (noted first: were this station gone as it is written, the next one knows that the agent may have it. A store that
+        // is busy now is told as it was written)
+        let _ = owner.notices.written_into(db, key, pending.notices_upto, r.queue.notices_given(), r.turn, uuid, now_ms)
+        if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending), uuid~) } else { "" }, id=uuid) {
           owner.failover.spans.sends.given(key, r.turn, running_runtime(owner, key, rt), batch.deliveries, true)
           r.clear_steer_written()
           r.pending = Some(pending)

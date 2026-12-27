@@ -68,6 +68,17 @@ test "written steers: read, a message is delivered and nothing of it is kept" (w
   ws_close(dir, db)
 }
 
+test "written steers: a turn taken up whose thread cannot be told waits for nothing" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, _) = ws_written(w, "untold")
+  let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
+  run.input.stop()
+  debug_assert(written_steers_taken_up(db, WS_KEY, run, run.input).is_ok())
+  debug_assert(run.queue.written.length() == 0 && run.queue.seq == 0 && !run.queue.said, "as before it was taken up")
+  debug_assert(ws_rows(db) == 1L, "kept for the next")
+  ws_close(dir, db)
+}
+
 test "written steers: after a hand-over or a crash the process that holds a message reads it once" (w : World) {
   station_sys::set_world(w)
   for crash in [false, true] {

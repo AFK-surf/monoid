@@ -143,6 +143,7 @@ fn Catalog::write_page(self : Catalog, magic : String, data : Bytes) -> Result[S
   let hash = crypto::sha256_hex(body)
   let path = self.path(hash)
   if let Some(keys) = self.unpublished { keys.push(path) }
+  self.last_stats.write_puts += 1
   let _ = catalog_s3((self.sink.put_control)(path, body))?
   Ok(hash)
 }

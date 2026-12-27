@@ -528,6 +528,9 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   if runtime == "codex" && text_column(row, "speed") == "ultrafast" && !station_drivers::access_kind_eq(profile.access_kind, station_drivers::AccessKind::Subscription) {
     return Err(host_upkeep::config_lang(w, data).tr("station.speed.ultrafast_unavailable", []))
   }
+  if runtime == "mar" && kept_speed(row) == "fast" && !account_runs_fast(runtime, profile) {
+    return Err(host_upkeep::config_lang(w, data).tr("station.speed.fast_unavailable", []))
+  }
   // A runtime is handed a Kimi sign-in's file as it opens, and reads it again only once it runs (drivers.pion
   // `apiKeyHelper`): one that has run out fails every request, so none starts on it (accounts/index.ts `keyReady`).
   // A token due is renewed before the start gets here, off the sessions actor (claude_handed.pion `kimi_waiting`).

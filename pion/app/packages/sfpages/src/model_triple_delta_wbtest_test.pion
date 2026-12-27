@@ -201,3 +201,162 @@ test "pick effort note opens from the footer only when there are no levels" {
   sfbase::reset()
   triple_reset()
 }
+
+test "model accounts panel unlocks sole account and select-all when restricted accounts dropped, and stays locked when valid" {
+  let run_case = fn(dropped : String, tap_label : String) -> Array[(String, String)] {
+    sf::presenters_reset()
+    sfbase::reset()
+    triple_reset()
+    let calls : Array[(String, String)] = []
+    let draft_part = if dropped == "" { "" } else { ",\"profiles\":[]" }
+    let raw = "{\"option\":\"gpt-6-astra\",\"options\":[{\"model\":\"gpt-6-astra\",\"name\":\"GPT 6 Astra\",\"runtimes\":[\"mar\"]}],\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\"" + draft_part + "},\"accounts\":[{\"id\":\"api\",\"name\":\"Only API\"}],\"who\":\"PickAccountChip\",\"dropped\":" + (if dropped == "" { "null" } else { "\"" + dropped + "\"" }) + ",\"autoNote\":\"Auto note\"}"
+    let pick = match codec::parse_json(raw) {
+      Ok(v) => Some(v)
+      Err(_) => panic("pick json")
+    }
+    let src = sfbase::made_source(
+      topic=fn(name, _) { if name == "pick" { pick } else { None } },
+      call=fn(method, params, k) {
+        calls.push((method, params.stringify()))
+        k(Ok(codec::Json::Object(collections::ordered_map_new())))
+      },
+    )
+    let t = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+    sf::set_words(sfbase::fill)
+    sf::set_language(Some("en"))
+    ui::set_tree_theme(sf::ui_theme_now)
+    ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+    t.draw()
+    open_triple_panel(src, "ws/st1", "session:s-1", .At(120.0, 500.0, 120.0, 36.0))
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="PickAccountChip")
+    t.run_for(ui::move_most_ms)
+    calls.clear()
+    if t.query(.Button, label=tap_label).is_some() {
+      t.click(.Button, label=tap_label)
+      t.run_for(ui::move_most_ms)
+    }
+    let out = calls.copy()
+    sf::close_all_presented()
+    t.run_for(ui::move_most_ms)
+    out
+  }
+  // When dropped is empty, single valid account stays locked (neither select-all nor the sole row emits pick.set).
+  let locked_all = run_case("", sf::t("web-main.model.selectAll"))
+  let locked_one = run_case("", "Only API")
+  if !locked_all.is_empty() || !locked_one.is_empty() {
+    panic("valid single account should stay locked")
+  }
+  // When restricted accounts dropped, both select-all (unrestrict) and sole account (pin api) are clickable.
+  let unrestrict = run_case("restricted gone", sf::t("web-main.model.selectAll"))
+  let pin_api = run_case("restricted gone", "Only API")
+  if unrestrict.length() != 1 || unrestrict[0].0 != "pick.set" || !unrestrict[0].1.contains("\"profile\":null") {
+    panic("select-all recovery failed: " + unrestrict.length().to_string())
+  }
+  if pin_api.length() != 1 || pin_api[0].0 != "pick.set" || !pin_api[0].1.contains("\"profile\":\"api\"") {
+    panic("sole-account recovery failed: " + pin_api.length().to_string())
+  }
+  // After pinning the sole remaining account, the user can still change their mind back to Select all (unrestricted).
+  sf::presenters_reset()
+  sfbase::reset()
+  triple_reset()
+  let back_calls : Array[(String, String)] = []
+  let pinned_raw = "{\"option\":\"gpt-6-astra\",\"options\":[{\"model\":\"gpt-6-astra\",\"name\":\"GPT 6 Astra\",\"runtimes\":[\"mar\"]}],\"value\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"profile\":\"c1\"},\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"profile\":\"api\"},\"accounts\":[{\"id\":\"api\",\"name\":\"Only API\"}],\"who\":\"Only API\",\"dropped\":null,\"autoNote\":\"Auto note\"}"
+  let pinned_pick = match codec::parse_json(pinned_raw) { Ok(v) => Some(v); Err(_) => panic("pinned json") }
+  let back_src = sfbase::made_source(
+    topic=fn(name, _) { if name == "pick" { pinned_pick } else { None } },
+    call=fn(method, params, k) {
+      back_calls.push((method, params.stringify()))
+      k(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+  )
+  let t2 = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("en"))
+  ui::set_tree_theme(sf::ui_theme_now)
+  ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+  t2.draw()
+  open_triple_panel(back_src, "ws/st1", "session:s-1", .At(120.0, 500.0, 120.0, 36.0))
+  t2.run_for(ui::move_most_ms)
+  t2.click(.Button, label="Only API")
+  t2.run_for(ui::move_most_ms)
+  back_calls.clear()
+  t2.click(.Button, label=sf::t("web-main.model.selectAll"))
+  t2.run_for(ui::move_most_ms)
+  let switched_back = back_calls.copy()
+  sf::close_all_presented()
+  t2.run_for(ui::move_most_ms)
+  if switched_back.length() != 1 || switched_back[0].0 != "pick.set" || !switched_back[0].1.contains("\"profile\":null") {
+    panic("switching back from pinned sole account to select-all failed: " + switched_back.length().to_string())
+  }
+  // On mobile, unselected `who` must never fall back to displaying the sole available account's name.
+  let unselected_who = match codec::parse_json("{\"who\":\"None selected\",\"accounts\":[{\"id\":\"api\",\"name\":\"Only API\"}]}") {
+    Ok(v) => triple_who_said(Some(v))
+    Err(_) => panic("who json")
+  }
+  if unselected_who != "None selected" {
+    panic("mobile who should keep unselected label, got: " + unselected_who)
+  }
+  sf::set_language(None)
+  sfbase::reset()
+  triple_reset()
+}
+
+test "model speed display reflects unanimous fastPlan, explicit draft, and Auto when mixed" {
+  sf::set_language(Some("en"))
+  let parse = fn(s : String) -> Option[codec::Json] {
+    match codec::parse_json(s) {
+      Ok(j) => Some(j)
+      Err(_) => None
+    }
+  }
+  let check = fn(raw : String, want : String) {
+    let got = triple_speed_said(parse(raw))
+    if got != want {
+      panic("speed said for " + raw + ": got=" + got + " want=" + want)
+    }
+  }
+  check("{\"fastAvailable\":true,\"fastPlan\":true,\"draft\":{}}", "Fast")
+  check("{\"fastAvailable\":true,\"fastPlan\":false,\"draft\":{}}", sf::t("web-main.model.standard"))
+  check("{\"fastAvailable\":true,\"draft\":{}}", sf::t("web-main.model.auto"))
+  check("{\"fastAvailable\":true,\"fastPlan\":null,\"draft\":{}}", sf::t("web-main.model.auto"))
+  check("{\"fastAvailable\":true,\"fastPlan\":true,\"draft\":{\"fast\":false}}", sf::t("web-main.model.standard"))
+  check("{\"fastAvailable\":true,\"draft\":{\"fast\":true}}", "Fast")
+  check("{\"fastAvailable\":false,\"draft\":{}}", sf::t("web-main.model.standard"))
+  sf::set_language(None)
+}
+
+test "can_confirm allows effort and Standard edits on dropped MAR restrictions while blocking manual clear" {
+  let parse = fn(s : String) -> Option[codec::Json] {
+    match codec::parse_json(s) {
+      Ok(j) => Some(j)
+      Err(_) => panic("bad test json")
+    }
+  }
+  let check = fn(label : String, raw : String, want : Bool) {
+    let got = can_confirm(parse(raw))
+    if got != want {
+      panic("can_confirm " + label + ": got=" + got.to_string() + " want=" + want.to_string())
+    }
+  }
+  let base_val = "\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"medium\",\"fast\":true,\"profile\":\"gone\""
+  let dropped = "\"dropped\":\"原选账号已不可用，请选择其他账号，或点「全选」自动分配。\""
+  // Initial unchanged dropped restriction -> blocked
+  check("dropped-initial", "{\"changed\":false," + dropped + ",\"option\":\"gpt-6-astra\",\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"medium\",\"fast\":true,\"profiles\":[]},\"value\":{" + base_val + "}}", false)
+  // Manual clear (dropped=null, draft.profiles=[]) -> blocked even if changed were true
+  check("manual-clear-unchanged", "{\"changed\":false,\"dropped\":null,\"option\":\"gpt-6-astra\",\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"medium\",\"fast\":false,\"profiles\":[]},\"value\":{" + base_val + "}}", false)
+  check("manual-clear-changed", "{\"changed\":true,\"dropped\":null,\"option\":\"gpt-6-astra\",\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"high\",\"fast\":false,\"profiles\":[]},\"value\":{" + base_val + "}}", false)
+  // Effort edit on dropped MAR restriction (both profile and profiles shapes) -> allowed
+  check("dropped-effort-pin", "{\"changed\":true," + dropped + ",\"option\":\"gpt-6-astra\",\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"high\",\"fast\":true,\"profiles\":[]},\"value\":{" + base_val + "}}", true)
+  check("dropped-effort-multi", "{\"changed\":true," + dropped + ",\"option\":\"gpt-6-astra\",\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"high\",\"fast\":true,\"profiles\":[]},\"value\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"medium\",\"fast\":true,\"profiles\":[\"gone1\",\"gone2\"]}}", true)
+  // Explicit Standard edit on dropped MAR restriction -> allowed
+  check("dropped-standard", "{\"changed\":true," + dropped + ",\"option\":\"gpt-6-astra\",\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"medium\",\"fast\":false,\"profiles\":[]},\"value\":{" + base_val + "}}", true)
+  // Recovery by pinning a live account or selecting all -> allowed
+  check("recover-pin", "{\"changed\":true,\"dropped\":null,\"option\":\"gpt-6-astra\",\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"medium\",\"fast\":false,\"profile\":\"calm\"},\"value\":{" + base_val + "}}", true)
+  check("recover-all", "{\"changed\":true,\"dropped\":null,\"option\":\"gpt-6-astra\",\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"medium\",\"fast\":false},\"value\":{" + base_val + "}}", true)
+  // Missing-model (option=null) MAR Fast session: only pure Fast->Standard clear can confirm; Fast or effort edits stay blocked
+  let absent_val = "\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"persistent\",\"fast\":true,\"speed\":\"fast\",\"context\":400000,\"profile\":\"a\""
+  check("absent-model-standard", "{\"changed\":true,\"fastUnavailable\":true," + dropped + ",\"option\":null,\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"persistent\",\"fast\":false,\"context\":400000,\"profiles\":[]},\"value\":{" + absent_val + "}}", true)
+  check("absent-model-fast", "{\"changed\":true,\"fastUnavailable\":true," + dropped + ",\"option\":null,\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"persistent\",\"fast\":true,\"context\":400000,\"profiles\":[]},\"value\":{" + absent_val + "}}", false)
+  check("absent-model-effort", "{\"changed\":true,\"fastUnavailable\":true," + dropped + ",\"option\":null,\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"high\",\"fast\":false,\"context\":400000,\"profiles\":[]},\"value\":{" + absent_val + "}}", false)
+}

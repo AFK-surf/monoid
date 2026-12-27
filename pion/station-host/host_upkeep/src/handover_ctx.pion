@@ -1,5 +1,6 @@
 import "base_codec"
 import "sql_db"
+import "station_common"
 import "station_store"
 
 // What a hand-over coming here put in so far (station_store `HandoverImportState`), kept in `handover_in` in the same
@@ -154,3 +155,29 @@ pub fn forget_import(db : sql_db::Db, id : String) -> Result[Unit,sql_db::SqlErr
   let _ = db.run("DELETE FROM handover_in WHERE id=?",[base_codec::json_str(id)])?
   Ok(())
 }
+
+// Hand-over `id`'s record, null with none.
+fn import_note(db : sql_db::Db, id : String) -> Result[base_codec::Json,sql_db::SqlError] {
+  match station_store::load_handover_in(db,id)? {
+    Some(raw) => match base_codec::json_parse(raw) { Ok(j) => Ok(j); Err(_) => Ok(base_codec::json_null()) }
+    None => Ok(base_codec::json_null())
+  }
+}
+
+// Which chats the show of hand-over `id` found said to be at another station until then (`show_chat_in_db`), kept in its
+// record in the show's own transaction. None of them, or no record: nothing is kept (a record that does not say what was
+// put in here refuses a drop).
+fn keep_back(db : sql_db::Db, id : String, back : Array[String]) -> Result[Unit,sql_db::SqlError] {
+  if back.length() == 0 { return Ok(()) }
+  match import_note(db,id)? {
+    Obj(fields) => {
+      let kept : Array[(String,base_codec::Json)] = []
+      for f in fields { kept.push(f) }
+      base_codec::json_obj_set(kept,"back",station_common::json_str_arr(back))
+      station_store::save_handover_in(db,id,base_codec::json_stringify(base_codec::json_obj(kept)))
+    }
+    _ => Ok(())
+  }
+}
+
+fn kept_back(db : sql_db::Db, id : String) -> Result[Array[String],sql_db::SqlError] { Ok(strs(jget(import_note(db,id)?,"back"))) }

@@ -48,7 +48,7 @@ test "stations scope checks fit keys alone before reading split and damaged over
   let at = s.ran.length()
   sci_must(core.keep_missing_overview_fits("w") && sci_ran(s, at, "FROM json_each(?1) AS a CROSS JOIN station s").length() == 1, "one fill")
   let got : Array[String] = []
-  for r in mt_rows(db, "SELECT address,shapes,readable FROM station_fit WHERE address NOT LIKE '%/kept' ORDER BY address") {
+  for r in mt_rows(db, "SELECT address,shapes,readable FROM station_fit WHERE address NOT LIKE '%/kept' AND shapes = '" + store::OVERVIEW_FIT_KEY + "' ORDER BY address") {
     sci_must(sql::col_text(r, 1) == store::OVERVIEW_FIT_KEY, "current shapes")
     got.push(sql::col_text(r, 0) + sql::col_int(r, 2).to_string())
   }

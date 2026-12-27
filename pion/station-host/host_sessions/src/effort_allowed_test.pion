@@ -70,7 +70,7 @@ test "a chat's settings: a level or Fast its model takes not is refused in words
   ds_must(shown.contains("low、high"), "a person is told in their language: " + shown)
   ds_must(kept("parent") == ("claude-opus-5-6", "high"), "the chat runs as it did")
   let (fast, _) = ask("cur", "{\"fast\":true}")
-  ds_must(fast.contains("Fast is only for Codex and Claude Code"), "Fast on Cursor: " + fast)
+  ds_must(fast.contains("This runtime does not support Fast"), "Fast on Cursor: " + fast)
   ds_must(ask("parent", "{\"effort\":\"low\"}").0 == "" && kept("parent").1 == "low", "one it takes is set")
   // (Haiku takes none: what was said of Opus is not carried to it)
   ds_must(ask("parent", "{\"model\":\"claude-haiku-5-5\"}").0 == "", "another model")
@@ -82,7 +82,7 @@ test "a chat's settings: a level or Fast its model takes not is refused in words
 test "Fast asked of a new chat is kept only where its runtime has it" (w : World) {
   station_sys::set_world(w)
   let (dir, db, _) = ea_station(w, "effort-fast")
-  for of in [("claude", 1L), ("codex", 1L), ("cursor", 0L), ("agy", 0L)] {
+  for of in [("claude", 1L), ("codex", 1L), ("mar", 1L), ("cursor", 0L), ("agy", 0L)] {
     let (runtime, kept) = of
     let opts = match parse_open_local_options(runtime, pk_json("{\"runtime\":\"" + runtime + "\",\"fast\":true}"), fn(_ : String) -> Option[base_codec::Json] { None }) { Ok(o) => o; Err(e) => panic(e.key) }
     debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember',?1,?2,'p',?3,?1,1,1,'ws1')", [base_codec::json_str("f-" + runtime), base_codec::json_str(runtime), base_codec::json_str(dir)]).is_ok(), "a chat")
