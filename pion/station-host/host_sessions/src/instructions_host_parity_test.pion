@@ -171,6 +171,7 @@ test "parity(instructions): InputBatch::add_delivery emits sent_at for epoch ts 
     hinted: Map::new(),
     human_texts: [], human_at: 0L,
     commands: [],
+    behind: [],
     unresolved_remote_users: [],
   }
   batch.add_delivery(db, make_delivery("chat", "CHAT", "1794667432.279000", "1794667432.279000", 1794667434000L))
