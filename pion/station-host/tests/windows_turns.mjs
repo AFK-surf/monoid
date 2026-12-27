@@ -326,9 +326,10 @@ const cases = {
   // comes. (Three in this case's minute: the station's own look, half a minute after a step, would not do that. Its name
   // is short: it is twice in the record's path, and .NET Framework takes none of 260 characters.)
   async "its record read"(at) {
-    // (by the door of the app beside the station, whose person's chat it is: to the agents' door it is another's)
+    // (by the door of the app beside the station, whose person's chat it is: to the agents' door it is another's; and asked
+    // for as an app does: what asks with `live=` has a reader of the record to itself)
     const { token } = JSON.parse(await readFile(join(at.data, "run", "app.json"), "utf8"));
-    const stream = await fetch(`${at.app}/events?live=${encodeURIComponent(at.key)}`, { headers: { authorization: `Bearer ${token}` } });
+    const stream = await fetch(`${at.app}/events?running=1&spare=1&open=${encodeURIComponent(at.key)}`, { headers: { authorization: `Bearer ${token}` } });
     assert.ok(stream.ok, `GET /events: ${stream.status}`);
     let [heard, steps, from] = ["", 0, 0];
     const step = () => { from = performance.now(); at.one.step(); };
