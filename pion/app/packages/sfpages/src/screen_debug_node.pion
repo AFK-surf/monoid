@@ -255,7 +255,7 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool, 
     if !beside {
       let going = fn() { debug_recording(d) }
       let at_work = debug_doing(s, ["screen.recordStart", "screen.recordStop"])
-      sf::panel_row_node(g, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn() { debug_record_pressed(s, d) }, icon=fn() { if going() { "stop" } else { "play" } }, note=fn() { if going() && !at_work() { sf::t("web-pages.screen.debug.recordNote") } else { "" } }, busy=at_work, loc="src/sfpages/screen_debug_node.pion@stillfail")
+      sf::panel_row_node(g, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn() { debug_record_pressed(s, d) }, icon=fn() { if going() { "stop" } else { "play" } }, note=fn() { if going() && !at_work() { sf::t("web-pages.screen.debug.recordNote") } else { "" } }, note_cut=true, busy=at_work, loc="src/sfpages/screen_debug_node.pion@stillfail")
     }
   }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   let done = fn() { sf::t("web-pages.screen.debug.done") }

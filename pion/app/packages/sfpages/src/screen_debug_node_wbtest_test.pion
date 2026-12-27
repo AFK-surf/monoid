@@ -1,12 +1,14 @@
 import "codec"
 import "collections"
 import "dmath"
+import "motion"
 import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // 日志 (screen_debug_node.mbt) as it stood with an old body (recorded off @sf.panel's on main, 2026-11-09), made of
@@ -343,6 +345,21 @@ fn rs_one_ring(r : ScreenRig, at : (Double, Double, Double, Double), tag : Strin
 }
 
 ///|
+/// `words` in the last row of `r` that is named `name` first: where they start, how wide, how many glyphs of them are
+/// seen.
+fn rs_row_reads(r : ScreenRig, name : String, words : String, tag : String) -> (Double, Double, Int) {
+  let all = collections::arr_filter(r.t.all(.Button), fn(b) { b.label.starts_with(name) })
+  let (x, y, w, h) = all[all.length() - 1].rect
+  let those = collections::arr_filter(r.t.words(), fn(o) { o.0 == words && o.1 >= x && o.1 < x + w && o.2 >= y && o.2 < y + h })
+  if those.length() != 1 { panic("\{tag}: \{words} \{those.length()} times in its row") }
+  let (_, wx, wy, ww, wh, _) = those[0]
+  (wx, ww, collections::arr_filter(r.t.glyphs_seen(), fn(g) {
+    let (cx, cy) = ((g.0 + g.2) / 2.0, (g.1 + g.3) / 2.0)
+    cx > wx && cx < wx + ww && cx < x + w && cy > wy && cy < wy + wh
+  }).length())
+}
+
+///|
 /// How clear `words` of `r` are drawn: the most any glyph of them covers, out of 255.
 fn rs_words_clear(r : ScreenRig, words : String) -> Int64 {
   let (x, y, w, h) = collections::opt_unwrap(r.t.rect_of(words))
@@ -517,18 +534,7 @@ test "App's row of 重启 App for an app of a long name, in a sheet on the narro
       logs_rest(r)
       let name = sf::t("web-pages.screen.debug.relaunch")
       let tag = "\{how.0}, \{lang}"
-      // (`words` in the row, the last button of its name: where they start, how wide, how many glyphs of them are seen)
-      let read = fn(words : String) {
-        let all = collections::arr_filter(r.t.all(.Button), fn(b) { b.label.starts_with(name) })
-        let (x, y, w, h) = all[all.length() - 1].rect
-        let those = collections::arr_filter(r.t.words(), fn(o) { o.0 == words && o.1 >= x && o.1 < x + w && o.2 >= y && o.2 < y + h })
-        if those.length() != 1 { panic("\{tag}: \{words} \{those.length()} times in its row") }
-        let (_, wx, wy, ww, wh, _) = those[0]
-        (wx, ww, collections::arr_filter(r.t.glyphs_seen(), fn(g) {
-          let (cx, cy) = ((g.0 + g.2) / 2.0, (g.1 + g.3) / 2.0)
-          cx > wx && cx < wx + ww && cx < x + w && cy > wy && cy < wy + wh
-        }).length())
-      }
+      let read = fn(words : String) { rs_row_reads(r, name, words, tag) }
       let was = read(name)
       if was.2 == 0 { panic(tag + ": what it does not seen") }
       for _ in 0..<2 {
@@ -544,6 +550,55 @@ test "App's row of 重启 App for an app of a long name, in a sheet on the narro
     }
   }
   sf::set_language(Option::None)
+}
+
+///|
+test "录屏's row of App as it is ended, its text large, on the narrowest phone, in every language: what it does reads whole, where it did, at work and after one that failed; what it says beside that cut short" {
+  for size in [1.0, 1.3, 1.6] {
+    for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+      let (r, doing) = rs_rig(320.0, 568.0, 2)
+      sf::set_language(Some(lang))
+      r.t.set_font_scale(size)
+      let d = r.ui().logs
+      d.tab.set(0)
+      rs_sets(d, "recording", codec::Json::True)
+      r.tap_label(sf::t("web-pages.screen.debug.logs"))
+      logs_rest(r)
+      let name = sf::t("web-pages.screen.debug.recordStop")
+      let tag = "\{lang}, \{size} times as large"
+      let read = fn() {
+        let (from, _, seen) = rs_row_reads(r, name, name, tag)
+        (from, seen)
+      }
+      let was = read()
+      if was.1 != utf16::scalars(name.split(" ").join("")).length() { panic("\{tag}: \{was.1} glyphs of \{name} seen") }
+      rs_tap(r, occ_row(r.t, name).0)
+      let work = (read(), occ_rings(r.t).length())
+      rs_answer(r, doing, Err(settings::obj([("message", settings::str("连接断了"))])))
+      for now in [work, (read(), 1)] { if now != (was, 1) { panic("\{tag}: what it does from \{now.0.0}, \{now.0.1} glyphs of it seen, not from \{was.0}, \{was.1}; \{now.1} rings") } }
+      shut(r)
+      screen_done(r.t)
+    }
+  }
+  sf::set_language(Option::None)
+}
+
+///|
+test "重启 App asked at the tools' key while a list of apps one was asked in before is there still: that shut then, it turns at the key, not at App's row that opened the list" {
+  let (r, doing) = rs_rig(1280.0, 800.0, 0)
+  rs_pane(r, true)
+  let key = r.t.all(.Button, label=tr("web-pages.screen.debug.relaunch"))[0].rect
+  debug_apps_open(r.sess(), r.ui(), .Unanchored, by=.AppRow)
+  logs_rest(r)
+  rs_tap(r, occ_row(r.t, "Demo").0)
+  rs_answer(r, doing, Ok(codec::Json::Null))
+  // (as pressed in another window, whose list this is not)
+  debug_relaunch(r.sess(), r.ui().logs, "app.Demo", "Demo", .ToolKey)
+  logs_rest(r)
+  rs_one_ring(r, key, "the list there")
+  shut(r)
+  rs_one_ring(r, key, "the list shut")
+  screen_done(r.t)
 }
 
 ///|
@@ -863,6 +918,38 @@ test "what came of what App or 设备 asks of the device: said in a toast, in vi
     if platform == 0 { rs_pane(r, false) } else { shut(r) }
     screen_done(r.t)
   }
+}
+
+///|
+test "外观 or 文字大小 that could not be set, set after all while why is still there to be read: that goes, why the other was not stays, nothing said once both are; what else is said by then left as it is" {
+  let (r, _) = rs_rig(1280.0, 800.0, 0)
+  r.holds.v.push("screen.setSetting")
+  let (s, d) = (r.sess(), r.ui().logs)
+  let asks = fn(name : String, value : String, why : String) {
+    debug_setting_chosen(s, d, name, value)
+    (r.held[r.held.length() - 1])(if why == "" { Ok(settings::obj([(name, settings::str(value))])) } else { Err(settings::obj([("message", settings::str(why))])) })
+    r.t.run_for(sf::later_ms)
+  }
+  let says = fn(words : String, when : String) {
+    let shown = collections::arr_filter(["外观没改成", "字号没改成", "别的"], fn(w) { r.t.find(w) is Some(_) })
+    if sfbase::toast_words() != words || shown.join("\n") != words { panic("\{when}: said \{sfbase::toast_words()}, shown " + shown.join("|")) }
+  }
+  asks("appearance", "dark", "外观没改成")
+  asks("textSize", "large", "字号没改成")
+  says("外观没改成\n字号没改成", "neither set")
+  asks("appearance", "dark", "")
+  says("字号没改成", "外观 set")
+  asks("textSize", "large", "")
+  r.t.run_for(motion::presence_out_ms)
+  says("", "both set")
+  asks("appearance", "light", "外观没改成")
+  sfbase::toast_here("别的")
+  r.t.run_for(motion::presence_out_ms)
+  let toasts = sfbase::app.toast.untracked().n
+  asks("appearance", "light", "")
+  says("别的", "something else said since")
+  if rs_said(toasts).0 != 0 { panic("something else said since, again") }
+  screen_done(r.t)
 }
 
 ///|
@@ -1508,6 +1595,53 @@ test "an app taken off as its device goes and comes back, that answered only the
       if r.told("screen.uninstall").length() != 2 { panic("asked for since: not to be pressed") }
     }
     screen_done(r.t)
+  }
+}
+
+///|
+test "an app taken off as its device goes and comes back with it on again, started again there before that is answered: what turns for it stays where it was asked, in the list of apps, at App's row once that is shut, or at that row; 重启 App is for it still" {
+  aw_words()
+  let relaunch = tr("web-pages.screen.debug.relaunch")
+  for how in [("a window", 1280.0, 800.0, 0), ("a phone", 390.0, 844.0, 2)] {
+    for asked in ["in the list", "in the list, shut since", "at App's row"] {
+      let (tag, w, h, platform) = how
+      let tag = "\{tag}, \{asked}"
+      let (r, _) = rs_rig(w, h, platform)
+      let app = r.ui().logs.last_app
+      if asked == "at App's row" { app.set(Some(("app.Demo", "Demo"))) }
+      debug_apps_open(r.sess(), r.ui(), .Unanchored, uninstall=true)
+      logs_rest(r)
+      rs_tap(r, occ_row(r.t, "Demo").0)
+      let taken = r.held[r.held.length() - 1]
+      shut(r)
+      r.state("away", others=[], message=away_sim_why)
+      back_state(r)
+      simulator_live(r)
+      if platform == 2 {
+        r.ui().logs.tab.set(0)
+        r.tap_label(tr("web-pages.screen.debug.logs"))
+        logs_rest(r)
+      } else {
+        rs_pane(r, true)
+      }
+      if asked == "at App's row" {
+        rs_tap(r, occ_row(r.t, relaunch + " Demo").0)
+      } else {
+        // (App's row, last of the two there)
+        let there = r.t.all(.Button, label=relaunch)
+        rs_tap(r, there[there.length() - 1].rect)
+        rs_tap(r, occ_row(r.t, "Demo").0)
+        if asked != "in the list" { shut(r) }
+      }
+      let turns = occ_rings(r.t)
+      if r.told("screen.relaunch").length() != 1 || turns.length() != 1 { panic("\{tag}: \{r.told("screen.relaunch").length()} asked, \{turns.length()} turn") }
+      taken(Ok(codec::Json::Null))
+      logs_rest(r)
+      let now = occ_rings(r.t)
+      if now != turns { panic("\{tag}: at \{turns[0].0}, \{turns[0].1}, then " + (if now.is_empty() { "nowhere" } else { "at \{now[0].0}, \{now[0].1}" })) }
+      if app.untracked() is Option::None { panic("\{tag}: 重启 App for none") }
+      screen_done(r.t)
+    }
   }
 }
 

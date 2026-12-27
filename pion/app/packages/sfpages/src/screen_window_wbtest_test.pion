@@ -512,33 +512,49 @@ test "how a device in two windows is set could not be read: why said in each win
 }
 
 ///|
-test "重启 App asked in the list of a device's apps in one window, a list of them for something else opened and shut in another meanwhile: it turns still where it was pressed, that alone" {
+test "重启 App asked in the list of a device's apps in one window, a list of them open in another shut meanwhile, for something else or for one asked there before, answered since: it turns still where it was pressed, that alone; its own list shut, at what opened it" {
   aw_words()
-  let doing : signals::Signal[Option[codec::Json]] = signals::signal(None)
-  let r = window_rig(doing=doing)
-  simulator_live(r)
-  window_twice(r)
-  let wid = window_rested(r)
-  r.holds.v = ["screen.relaunch"]
-  r.answer.v = fn(name, _) { if name == "screen.apps" { Some(rs_apps()) } else { None } }
-  let turns = fn(when : String) {
-    r.t.in_window(wid, fn() { rs_one_ring(r, occ_row(r.t, "Demo").0, when) })
+  let relaunch = tr("web-pages.screen.debug.relaunch")
+  for before in ["", "Demo", "Other"] {
+    let doing : signals::Signal[Option[codec::Json]] = signals::signal(None)
+    let r = window_rig(doing=doing)
+    simulator_live(r)
+    window_twice(r)
+    let wid = window_rested(r)
+    r.holds.v = ["screen.relaunch"]
+    r.answer.v = fn(name, _) { if name == "screen.apps" { Some(rs_apps()) } else { None } }
+    let asks = fn(at : Int, app : String) {
+      r.t.in_window(at, fn() { rs_tap(r, occ_row(r.t, app).0) })
+      doing.set(aw_doing("screen.relaunch", settings::obj([("station", settings::str("ws-1/st-1")), ("screen", settings::str("browser:tab-1")), ("app", settings::str("app." + app))])))
+      logs_rest(r)
+    }
+    r.t.in_window(0, fn() {
+      if before == "" { debug_apps_open(r.sess(), r.ui(), .Unanchored, uninstall=true) } else { r.tap_label(relaunch) }
+      logs_rest(r)
+    })
+    if before != "" {
+      asks(0, before)
+      rs_answer(r, doing, Ok(codec::Json::Null))
+    }
+    // (as from 控制中心: the tools' key starts the last one again once there is one)
+    r.t.in_window(wid, fn() {
+      debug_apps_open(r.sess(), r.ui(), .Unanchored)
+      logs_rest(r)
+    })
+    asks(wid, "Other")
+    let turns = fn(when : String, at : () -> (Double, Double, Double, Double)) {
+      r.t.in_window(wid, fn() { rs_one_ring(r, at(), "\{before} asked in the first window before, \{when}") })
+    }
+    let row = fn() { occ_row(r.t, "Other").0 }
+    turns("pressed", row)
+    r.t.in_window(0, fn() {
+      if r.t.all(.Button, label="Demo").length() != 1 { panic("no list in the first window") }
+      shut(r)
+    })
+    turns("its list there shut", row)
+    r.t.in_window(wid, fn() { shut(r) })
+    turns("its own list shut", fn() { r.t.get(.Button, label=relaunch).rect })
   }
-  r.t.in_window(wid, fn() {
-    r.tap_label(tr("web-pages.screen.debug.relaunch"))
-    logs_rest(r)
-    rs_tap(r, occ_row(r.t, "Demo").0)
-  })
-  doing.set(aw_doing("screen.relaunch", settings::obj([("station", settings::str("ws-1/st-1")), ("screen", settings::str("browser:tab-1")), ("app", settings::str("app.Demo"))])))
-  logs_rest(r)
-  turns("pressed")
-  r.t.in_window(0, fn() {
-    debug_apps_open(r.sess(), r.ui(), .Unanchored, uninstall=true)
-    logs_rest(r)
-    if r.t.all(.Button, label="Demo").length() != 1 { panic("no list in the first window") }
-    shut(r)
-  })
-  turns("a list shut in the first window")
 }
 
 ///|
