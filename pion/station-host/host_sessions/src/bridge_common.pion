@@ -109,6 +109,7 @@ fn BridgeProcess::snapshot(self : BridgeProcess, kind : station_drivers::Runtime
     ("live", base_codec::json_null()),
   ]
   if !(kind is station_drivers::RuntimeKind::Pi) { fields.push(("model", opt(model))) }
+  if (kind is station_drivers::RuntimeKind::Pi) && is_concrete_model(self.model) { fields.push(("initModel", base_codec::json_str(self.model.trim()))) }
   if kind is station_drivers::RuntimeKind::Copilot { fields.push(("effort", opt(effort))) }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }

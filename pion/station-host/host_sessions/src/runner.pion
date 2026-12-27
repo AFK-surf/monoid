@@ -467,7 +467,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           }
         }
         if !input.compact {
-          if !is_sidechain_or_subagent(frame) && kind == "system" && field(frame, "subtype") == "init" {
+          if !is_sidechain_or_subagent(frame) && !claude_frame_has_error(frame) && kind == "system" && field(frame, "subtype") == "init" {
             let init_m = field(frame, "model").trim()
             if is_concrete_model(init_m) {
               match warm_init { Some(slot) if slot.length() > 0 => slot[0] = init_m; _ => () }
