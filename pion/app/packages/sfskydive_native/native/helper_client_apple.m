@@ -321,6 +321,11 @@ static BOOL hc_say(const int state[3], int control_chosen, int standing) {
 
 static void hc_post(void) { pion_skydive_post("permissions", "{}", 2); }
 
+static BOOL hc_is_true_bool(id value) {
+  return value != nil && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID() &&
+         CFBooleanGetValue((__bridge CFBooleanRef)value);
+}
+
 // Asked how its grants stand; NO where it did not answer.
 static BOOL hc_look(void) {
   NSDictionary *said = hc_asked(@{@"op" : @"status"});
@@ -331,7 +336,7 @@ static BOOL hc_look(void) {
       [said[@"control"] isEqual:@YES] ? HC_GRANTED : HC_DEFAULT,
       [microphone isEqual:@"granted"] ? HC_GRANTED : [microphone isEqual:@"denied"] ? HC_DENIED : HC_DEFAULT,
   };
-  int control_chosen = state[1] != HC_GRANTED && [said[@"controlChosen"] isEqual:@YES] ? 1 : 0;
+  int control_chosen = state[1] != HC_GRANTED && hc_is_true_bool(said[@"controlChosen"]) ? 1 : 0;
   int missing = 0;
   for (int i = 0; i < 3; i++) if (state[i] != HC_GRANTED) missing |= 1 << i;
   pthread_mutex_lock(&hc_lock);

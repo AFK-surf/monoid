@@ -85,9 +85,10 @@ pub fn grant_state(owner : String, name : String) -> String {
 ///|
 /// Whether `owner`'s `name` grant is allowed for chosen apps alone (macOS 27.3+ `controlChosen`).
 pub fn grant_control_chosen(owner : String, name : String) -> Bool {
+  if owner != "helper" || name != "control" { return false }
   for g in items(field(grants_json(), owner), "grants") {
     if text(Some(g), "grant") == name {
-      return text(Some(g), "state") != "granted" && flag(Some(g), "controlChosen")
+      return text(Some(g), "state") == "default" && flag(Some(g), "controlChosen")
     }
   }
   false
