@@ -29,6 +29,8 @@ test "is_hot_chunk_source classifies by 24h recency window with fallback for zer
   let now = 1700000000000.0
   debug_assert(is_hot_chunk_source("/d/a.json", now - 3600000.0, now), "1h .json is hot")
   debug_assert(is_hot_chunk_source("/d/a.jsonl", now - 3600000.0, now), "1h .jsonl is hot")
+  debug_assert(is_hot_chunk_source("/d/a.json", -1.0, now), "dirty row mtime < 0 is hot")
+  debug_assert(is_hot_chunk_source("/d/a.json", -1.0, 0.0), "dirty row mtime < 0 is hot with zero clock")
   debug_assert(!is_hot_chunk_source("/d/a.db", now - 86400001.0, now), "24h+1ms .db is cold")
   debug_assert(!is_hot_chunk_source("/d/a.json", now - 172800000.0, now), "48h .json is cold")
   debug_assert(!is_hot_chunk_source("/d/a.bin", now - 2592000000.0, now), "30d .bin is cold")

@@ -322,6 +322,7 @@ pub struct Exporter {
   chunk_cache_hard_bytes : Double
   snapshot_file_max_bytes : Double
   snapshot_total_max_bytes : Double
+  snapshot_hard_max_bytes : Double
   compact_after_ms : Double
   compact_pending_max : Int
   full_transcript_sweep_ms : Double
@@ -358,6 +359,9 @@ pub struct Exporter {
   mut mutable_chunks_loaded : Bool
   mut mutable_chunks_loaded_at : Double
   mut clone_cow_hook : Option[(String, String) -> Result[Bool, String]]
+  mut snapshot_total_bytes : Double
+  mut snapshot_hard_evicts : Int
+  mut snapshot_seq : Int64
   sources_misses : Array[(String, String, String)]
   // Where each chunk the rows of `transcript_files` name is in its transcript, by path, offset and length
   // (`chunk_cache.pion`); None until a chunk gone from `chunks/` is asked for.
@@ -472,6 +476,8 @@ pub fn Exporter::new(
   chunk_gc_grace_ms : Double = CHUNK_GC_GRACE_MS,
   chunk_cache_bytes : Double = CHUNK_CACHE_MAX_BYTES,
   chunk_cache_hard_bytes : Double = 0.0,
+  snapshot_total_max_bytes : Double = -1.0,
+  snapshot_hard_max_bytes : Double = 0.0,
   compact_after_ms : Double = COMPACT_AFTER_MS,
   compact_pending_max : Int = COMPACT_PENDING_MAX,
   full_transcript_sweep_ms : Double = FULL_TRANSCRIPT_SWEEP_MS,
@@ -560,7 +566,8 @@ pub fn Exporter::new(
     chunk_cache_bytes: if chunk_cache_bytes >= 0.0 { chunk_cache_bytes } else { CHUNK_CACHE_MAX_BYTES },
     chunk_cache_hard_bytes: chunk_cache_hard_limit(if chunk_cache_bytes >= 0.0 { chunk_cache_bytes } else { CHUNK_CACHE_MAX_BYTES }, chunk_cache_hard_bytes),
     snapshot_file_max_bytes: SNAPSHOT_FILE_MAX_BYTES,
-    snapshot_total_max_bytes: SNAPSHOT_TOTAL_MAX_BYTES,
+    snapshot_total_max_bytes: if snapshot_total_max_bytes > 0.0 { snapshot_total_max_bytes } else { SNAPSHOT_TOTAL_MAX_BYTES },
+    snapshot_hard_max_bytes: snapshot_hard_limit(if snapshot_total_max_bytes > 0.0 { snapshot_total_max_bytes } else { SNAPSHOT_TOTAL_MAX_BYTES }, snapshot_hard_max_bytes),
     compact_after_ms: if compact_after_ms >= 0.0 { compact_after_ms } else { COMPACT_AFTER_MS },
     compact_pending_max: if compact_pending_max > 0 { compact_pending_max } else { COMPACT_PENDING_MAX },
     full_transcript_sweep_ms: if full_transcript_sweep_ms >= 0.0 { full_transcript_sweep_ms } else { FULL_TRANSCRIPT_SWEEP_MS },
@@ -586,6 +593,9 @@ pub fn Exporter::new(
     mutable_chunks_loaded: false,
     mutable_chunks_loaded_at: -1.0,
     clone_cow_hook: None,
+    snapshot_total_bytes: -1.0,
+    snapshot_hard_evicts: 0,
+    snapshot_seq: 0L,
     sources_misses: [],
     chunk_origins: None,
     chunk_origins_capped: Map::new(),
@@ -7272,8 +7282,8 @@ fn Exporter::pack_transcript(
   let mut snap : Option[(String, String, Bool)] = self.try_create_snapshot(ws, path, size, mtime_ms)
   let reg : Option[RegularFile] = match snap {
     Some((_, snap_path, created_new)) =>
-    match self.files.lstat_result(path) {
-      Ok(Some(("file", cur_sz, cur_mode, cur_mtime))) if cur_sz == size && floor_double(cur_mtime) == mtime_ms && (cur_mode & 511) == m =>
+    match self.files.lstat_result_floor(path) {
+      Ok(Some(("file", cur_sz, cur_mode, cur_mtime))) if cur_sz == size && cur_mtime == mtime_ms && (cur_mode & 511) == m =>
       match self.files.open_regular(snap_path) {
         Opened::File(f) => if f.size != size {
           f.close()
@@ -7352,8 +7362,10 @@ fn Exporter::pack_transcript(
     return Ok(None)
   }
   match snap {
-    Some((snap_name, _, _)) => self.record_chunk_snapshots(ws, path, snap_name, size, mtime_ms, chunks)?
-    None => ()
+    Some((snap_name, _, _)) => {
+      let _ = self.record_chunk_snapshots(ws, path, snap_name, size, mtime_ms, chunks)
+    }
+    None => self.mark_path_snapshots_gone(ws, path)
   }
   let chunks_json = js_json::stringify(strs_jval(chunks))
   let room_param = match room {
@@ -8200,7 +8212,7 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
   self.gc_gone = again
   // (the oldest files of `chunks/` past its budget go; their rows stay)
   self.chunk_cache_trim([])
-  self.gc_snapshots()?
+  let _ = self.gc_snapshots()
   // A chunks directory that could not be listed, or whose files could not all be looked at, is listed again at the
   // next GC.
   self.gc_whole = !listed || !cache_complete

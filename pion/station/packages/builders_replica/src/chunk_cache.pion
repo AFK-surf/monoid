@@ -1047,19 +1047,28 @@ fn Exporter::chunk_retired(self : Exporter, ws : String, path : String, now_chun
     let left = total - offset
     self.retired.push((was[ci], path, offset, (if left < step { left } else { step }).to_int(), now))
   }
-  // (past the grace, or past the most kept, the oldest go)
-  let mut from = 0
-  while from < self.retired.length() && (self.retired.length() - from > RETIRED_MOST || now - self.retired[from].4 > self.chunk_gc_grace_ms) {
-    from = from + 1
-  }
-  if from > 0 {
-    let rest : Array[(String, String, Int64, Int, Double)] = []
-    for i in from..<self.retired.length() {
-      rest.push(self.retired[i])
+  // (past the grace, or past the most kept, the oldest unpinned go; pinned stay until released)
+  let mut unpinned_left = 0
+  for i in 0..<self.retired.length() {
+    if !self.is_chunk_pinned(self.retired[i].0) {
+      unpinned_left = unpinned_left + 1
     }
+  }
+  let kept : Array[(String, String, Int64, Int, Double)] = []
+  for i in 0..<self.retired.length() {
+    let entry = self.retired[i]
+    if self.is_chunk_pinned(entry.0) {
+      kept.push(entry)
+    } else if unpinned_left > RETIRED_MOST || now - entry.4 > self.chunk_gc_grace_ms {
+      unpinned_left = unpinned_left - 1
+    } else {
+      kept.push(entry)
+    }
+  }
+  if kept.length() != self.retired.length() {
     self.retired.clear()
-    for i in 0..<rest.length() {
-      self.retired.push(rest[i])
+    for i in 0..<kept.length() {
+      self.retired.push(kept[i])
     }
   }
   Ok(())

@@ -60,9 +60,13 @@ pub let HOT_CHUNK_WINDOW_MS : Double = 86400000.0
 /// Refresh interval for cached `mutable_chunks` recency classification.
 let HOT_CHUNK_REFRESH_MS : Double = 3600000.0
 
-/// True when a transcript source is considered hot (recently modified within `HOT_CHUNK_WINDOW_MS`).
+/// True when a transcript source is considered hot (recently modified within `HOT_CHUNK_WINDOW_MS`,
+/// or a dirty row marked `mtime_ms < 0.0`).
 /// When `now_ms <= 0.0` (clocks without wall time), falls back to `.db` / `.db-wal` extensions.
 pub fn is_hot_chunk_source(path : String, mtime_ms : Double, now_ms : Double) -> Bool {
+  if mtime_ms < 0.0 {
+    return true
+  }
   if now_ms > 0.0 {
     mtime_ms >= now_ms - HOT_CHUNK_WINDOW_MS
   } else {
@@ -75,33 +79,31 @@ fn Exporter::note_chunk_class(self : Exporter, h : String, path : String, mtime_
   if h == "" {
     return
   }
-  let hot = if mtime_ms >= 0.0 {
-    is_hot_chunk_source(path, mtime_ms, (self.now)())
-  } else {
-    is_hot_chunk_source(path, -1.0, -1.0)
-  }
-  if hot {
+  if is_hot_chunk_source(path, mtime_ms, (self.now)()) {
     self.mutable_chunks.set(h, true)
   }
 }
 
 fn Exporter::chunk_cache_ensure_mutable(self : Exporter) -> Unit {
   let now = (self.now)()
-  if self.mutable_chunks_loaded && (now <= 0.0 || self.mutable_chunks_loaded_at <= 0.0 || now - self.mutable_chunks_loaded_at < HOT_CHUNK_REFRESH_MS) {
+  let fresh = self.mutable_chunks_loaded && (now <= 0.0 || (self.mutable_chunks_loaded_at > 0.0 && now >= self.mutable_chunks_loaded_at && now - self.mutable_chunks_loaded_at < HOT_CHUNK_REFRESH_MS))
+  if fresh {
     return
   }
-  if self.mutable_chunks_loaded {
-    self.mutable_chunks.clear()
-  }
+  let next : Map[String, Bool] = Map::new()
   match self.state.each_row("SELECT path, mtime, chunks_json FROM transcript_files", [], fn(c : sql_db::RowCursor) -> Unit {
     if is_hot_chunk_source(c.str(0), cursor_num(c, 1), now) {
       let chs = chunks_of_json(c.str(2))
       for i in 0..<chs.length() {
-        self.mutable_chunks.set(chs[i], true)
+        next.set(chs[i], true)
       }
     }
   }) {
     Ok(()) => {
+      self.mutable_chunks.clear()
+      for h in next.keys() {
+        self.mutable_chunks.set(h, true)
+      }
       self.mutable_chunks_loaded = true
       self.mutable_chunks_loaded_at = now
     }
