@@ -1233,30 +1233,17 @@ pub fn linger_tick(c : ui::Ctx, src : Source, in_front~ : Bool) -> Unit {
 }
 
 ///|
-/// Chat view `v`'s messages (those kept by key, `ms`, where it holds none: its head's) from the newest back, what the
-/// list reads of each (ChatSaid, none read whole) given to `go` till it says no more.
-fn said_back(v : ChatView, ms : Option[ChatMessages], go : (ChatSaid) -> Bool) -> Unit {
-  match ms {
-    Some(ms) if v.messages.is_empty() => {
-      let keys = ms.peek_keys()
-      let mut i = keys.length() - 1
-      while i >= 0 {
-        match ms.peek_said(keys[i]) {
-          Some(m) => if !go(m) { return }
-          Option::None => ()
-        }
-        i = i - 1
-      }
-    }
-    _ => {
-      let mut i = v.messages.length() - 1
-      while i >= 0 {
-        if !go(chat_said_of_message(v.messages[i])) {
-          return
-        }
-        i = i - 1
-      }
-    }
+/// Chat view `v`'s messages (those kept by key, `ms`, where it holds none: its head's) from the newest back (from the
+/// first on where `from_first`), what the list reads of each (ChatSaid, none read whole) given to `go` till it says no
+/// more.
+pub fn said_back(v : ChatView, ms : Option[ChatMessages], go : (ChatSaid) -> Bool, from_first~ : Bool = false) -> Unit {
+  let by_key = if v.messages.is_empty() { ms } else { Option::None }
+  let keys = match by_key { Some(ms) => ms.peek_keys(), None => [] }
+  let many = if by_key is Some(_) { keys.length() } else { v.messages.length() }
+  for i in 0..<many {
+    let at = if from_first { i } else { many - 1 - i }
+    let said = match by_key { Some(ms) => ms.peek_said(keys[at]), None => Some(chat_said_of_message(v.messages[at])) }
+    if said is Some(m) && !go(m) { return }
   }
 }
 

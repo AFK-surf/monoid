@@ -1078,6 +1078,7 @@ let OPENED_VIEW_RING_MOST : Int = 2048
 /// What a commit may have changed of the opened chats view.
 pub enum OpenedViewTouch {
   All
+  AllOpened
   Child(String, Bool)
   Link(String, String, Bool)
   Session(String, Bool)
@@ -1171,6 +1172,12 @@ fn tell_opened_view(touches : Array[OpenedViewTouch], bump_gen : Bool) -> Unit {
           r.dropped_sessions = r.seq
           r.dropped_opened = r.seq
           break
+        }
+        OpenedViewTouch::AllOpened => {
+          r.children.clear()
+          r.parents.clear()
+          r.links.clear()
+          r.dropped_opened = r.seq
         }
         OpenedViewTouch::Session(k, aw) => {
           let prev = r.sessions.get(k).unwrap_or((0, 0, 0))
@@ -2613,8 +2620,9 @@ fn Db::end_opened_view_commit(self : Db) -> Unit {
   }
 }
 
-/// Record an opened-view write on this connection: whitelisted touch if fewer than `OPENED_VIEW_TOUCHES_MOST`, else `All`.
-fn Db::note_opened_view_write(self : Db) -> Unit {
+/// Record an opened-view write on this connection: whitelisted touch if fewer than `OPENED_VIEW_TOUCHES_MOST`,
+/// `AllOpened` for an untagged `opened_chats` write (keeping session touches intact), else `All`.
+fn Db::note_opened_view_write(self : Db, is_opened_chats~ : Bool = false) -> Unit {
   if self.opened_view_returning_sessions is Some(_) {
     return
   }
@@ -2622,14 +2630,26 @@ fn Db::note_opened_view_write(self : Db) -> Unit {
   if self.pending_opened_view_all { return }
   match self.opened_view_touch {
     Some(t) => {
+      if self.pending_opened_view_all_opened {
+        match t {
+          OpenedViewTouch::Child(_, _) | OpenedViewTouch::Link(_, _, _) | OpenedViewTouch::Parent(_, _) => return
+          _ => ()
+        }
+      }
       if self.pending_opened_view_touches.length() < OPENED_VIEW_TOUCHES_MOST {
         self.pending_opened_view_touches.push(t)
         return
       }
     }
-    None => ()
+    None => {
+      if is_opened_chats {
+        self.pending_opened_view_all_opened = true
+        return
+      }
+    }
   }
   self.pending_opened_view_all = true
+  self.pending_opened_view_all_opened = false
   self.pending_opened_view_touches.clear()
 }
 
@@ -2648,6 +2668,7 @@ fn Db::note_opened_view_returning_rows(
   }
   if self.pending_opened_view_touches.length() + rows.length() > OPENED_VIEW_TOUCHES_MOST {
     self.pending_opened_view_all = true
+    self.pending_opened_view_all_opened = false
     self.pending_opened_view_touches.clear()
     return
   }
@@ -2657,6 +2678,7 @@ fn Db::note_opened_view_returning_rows(
       Some(base_codec::Json::Str(k)) if k.length() > 0 => keys.push(k)
       _ => {
         self.pending_opened_view_all = true
+        self.pending_opened_view_all_opened = false
         self.pending_opened_view_touches.clear()
         return
       }
@@ -2671,6 +2693,7 @@ fn Db::note_opened_view_returning_rows(
 fn Db::note_opened_view_returning_failed(self : Db) -> Unit {
   self.pending_opened_view_write = true
   self.pending_opened_view_all = true
+  self.pending_opened_view_all_opened = false
   self.pending_opened_view_touches.clear()
 }
 
@@ -2805,10 +2828,12 @@ fn Db::publish_opened_view(self : Db) -> Unit {
   } else {
     let ts : Array[OpenedViewTouch] = []
     for t in self.pending_opened_view_touches { ts.push(t) }
+    if self.pending_opened_view_all_opened { ts.push(OpenedViewTouch::AllOpened) }
     ts
   }
   self.pending_opened_view_write = false
   self.pending_opened_view_all = false
+  self.pending_opened_view_all_opened = false
   self.pending_opened_view_touches.clear()
   tell_opened_view(touches, !self.committing_opened_view)
 }
@@ -3121,6 +3146,7 @@ fn Db::clear_pending_shared_writes(self : Db) -> Unit {
   self.pending_projects_live_touches.clear()
   self.pending_opened_view_write = false
   self.pending_opened_view_all = false
+  self.pending_opened_view_all_opened = false
   self.pending_opened_view_touches.clear()
   self.pending_answers_all = false
   self.pending_answers_threads.clear()
@@ -3186,6 +3212,7 @@ fn Db::note_all_shared_writes(self : Db, src~ : Int = OUTFLOW_SHARED_OTHER) -> U
   self.pending_jobs_added_ids.clear()
   self.pending_opened_view_write = true
   self.pending_opened_view_all = true
+  self.pending_opened_view_all_opened = false
   self.pending_opened_view_touches.clear()
   self.pending_usage_15m_hist_write = true
   self.pending_usage_15m_sessions.clear()
@@ -3276,7 +3303,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool, shared_src~ 
       if search_jobs_write_touches(tbl, sql) { self.pending_search_jobs_write = true }
       if search_entries_write_touches(tbl, sql) { self.pending_search_entries_write = true }
       if jobs_added_write_touches(tbl, sql) { self.note_jobs_added_write() }
-      if opened_view_write_touches(tbl, sql) { self.note_opened_view_write() }
+      if opened_view_write_touches(tbl, sql) { self.note_opened_view_write(is_opened_chats=(tbl == "opened_chats")) }
       if answers_write_touches(tbl, sql) { self.note_answers_write() }
       if !self.usage_monotonic && usage_15m_hist_touches(tbl, sql) { self.note_usage_15m_hist(tbl) }
       self.note_usage_range(usage_range_kinds(tbl, sql))
@@ -3395,11 +3422,15 @@ fn projects_live_write_touches(tbl : String, sql : String) -> Bool {
   }
 }
 
-/// Whether a write naming `tbl` alone can change the opened chats view (`opened_view_write_gen`): any write to
-/// `opened_chats`, and to `sessions` all but a plain `UPDATE` whose `SET` names only other columns.
+let OPENED_VIEW_OPENED_CHATS_COLUMNS : ImmArray[String] = [
+  "child_station", "child", "parent_station", "parent", "key", "title", "link", "state", "created_at", "opener_title", "led", "rowid", "_rowid_", "oid",
+]
+
+/// Whether a write naming `tbl` alone can change the opened chats view (`opened_view_write_gen`): to
+/// `opened_chats` or `sessions`, all but a plain `UPDATE` whose `SET` names only other columns (such as `owed`).
 fn opened_view_write_touches(tbl : String, sql : String) -> Bool {
   match tbl {
-    "opened_chats" => true
+    "opened_chats" => update_touches_any(sql, OPENED_VIEW_OPENED_CHATS_COLUMNS)
     "sessions" => update_touches_any(sql, OPENED_VIEW_SESSIONS_COLUMNS)
     _ => false
   }

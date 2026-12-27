@@ -2278,3 +2278,193 @@ test "soon + Burst: rollback failure while tx stays active rolls back whole soon
     db.close()
   }
 }
+
+fn test_soon_flush_due_false(_db : Sql) -> Bool { false }
+fn test_soon_flush_due_true(_db : Sql) -> Bool { true }
+
+test "on_soon_flush_due triggers early commit outside steps and clears on commit, rollback, and close" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct_flush_due"))
+  let cancelled = [0]
+  let schedule = fn(_due : () -> Unit) -> (() -> Unit) {
+    fn() -> Unit { cancelled[0] += 1 }
+  }
+
+  // Predicate returning false keeps batch open; replacing with true waits until outside step/savepoint.
+  let _ = unwrap_sql(db.run_soon("INSERT a", [], schedule, deadline_ms=Some(5000L)))
+  db.on_soon_flush_due("cap", test_soon_flush_due_false)
+  let _ = unwrap_sql(db.flush_due_soon())
+  if !db.has_soon_open() || db.soon_commit_count() != 0L { panic("false check must not commit") }
+
+  db.on_soon_flush_due("other", test_soon_flush_due_false)
+  db.on_soon_flush_due("cap", test_soon_flush_due_true)
+  if db.soon_flush_checks.length() != 2 || db.soon_flush_checks[0].0 != "cap" {
+    panic("replace must keep key order")
+  }
+  let _ = unwrap_sql(db.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT b"))
+    let _ = unwrap_sql(db.flush_due_soon())
+    if !db.has_soon_open() || db.soon_commit_count() != 0L { panic("must not commit inside in_soon_tx") }
+    let sp = Burst::new(db)
+    let _ = unwrap_sql(sp.begin())
+    let _ = unwrap_sql(db.flush_due_soon())
+    if !db.has_soon_open() || db.soon_commit_count() != 0L { panic("must not commit inside savepoint") }
+    sp.commit()
+  }))
+  let _ = unwrap_sql(db.flush_due_soon())
+  if db.has_soon_open() || db.soon_commit_count() != 1L || db.soon_flush_checks.length() != 0 || cancelled[0] != 1 {
+    panic("true check must commit, cancel timer, and clear checks")
+  }
+
+  // clear_soon_flush_due removes only the named key.
+  let _ = unwrap_sql(db.run_soon("INSERT c", [], schedule, deadline_ms=Some(5000L)))
+  db.on_soon_flush_due("cap", test_soon_flush_due_true)
+  db.on_soon_flush_due("keep", test_soon_flush_due_false)
+  db.clear_soon_flush_due("cap")
+  let _ = unwrap_sql(db.flush_due_soon())
+  if !db.has_soon_open() || db.soon_flush_checks.length() != 1 || db.soon_flush_checks[0].0 != "keep" {
+    panic("clear_soon_flush_due must remove only named key")
+  }
+
+  // rollback_soon clears registered flush checks.
+  db.rollback_soon()
+  if db.soon_flush_checks.length() != 0 { panic("rollback_soon must clear checks") }
+
+  // Burst::in_soon_tx error on a newly opened batch clears registered flush checks.
+  let failing = Burst::new(db)
+  match failing.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT d"))
+    db.on_soon_flush_due("cap", test_soon_flush_due_true)
+    SqlResult::Err(shell::ShellError::{ message: "boom" })
+  }) {
+    SqlResult::Ok(_) => panic("expected err")
+    SqlResult::Err(_) => ()
+  }
+  if db.has_soon_open() || db.soon_flush_checks.length() != 0 {
+    panic("failed newly-opened soon_tx must clear checks")
+  }
+
+  // close clears checks.
+  let _ = unwrap_sql(db.run_soon("INSERT e", [], schedule, deadline_ms=Some(5000L)))
+  db.on_soon_flush_due("cap", test_soon_flush_due_false)
+  db.close()
+  if db.soon_flush_checks.length() != 0 { panic("close must clear checks") }
+}
+
+test "on_soon_flush_due rejects idle/closed/read_only and hardens predicate mutations and re-entry" {
+  let stand = Stand::new()
+  let schedule = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let db = unwrap_sql(Sql::open(stand.shell, "acct_flush_due_r2"))
+
+  // Idle registration is rejected.
+  db.on_soon_flush_due("idle", test_soon_flush_due_true)
+  if db.soon_flush_checks.length() != 0 { panic("idle on_soon_flush_due must be rejected") }
+
+  // Read-only registration is rejected even while a batch is open (set field directly so set_read_only does not flush).
+  let _ = unwrap_sql(db.run_soon("INSERT ro_open", [], schedule, deadline_ms=Some(5000L)))
+  db.read_only = true
+  db.on_soon_flush_due("ro", test_soon_flush_due_true)
+  if !db.has_soon_open() || db.soon_flush_checks.length() != 0 {
+    panic("read-only on_soon_flush_due must be rejected")
+  }
+  db.read_only = false
+  db.rollback_soon()
+
+  // Self-delete does not skip successor returning true.
+  let _ = unwrap_sql(db.run_soon("INSERT s1", [], schedule, deadline_ms=Some(5000L)))
+  let succ_ran = [0]
+  db.on_soon_flush_due("self", fn(d : Sql) -> Bool {
+    d.clear_soon_flush_due("self")
+    false
+  })
+  db.on_soon_flush_due("succ", fn(_d : Sql) -> Bool {
+    succ_ran[0] += 1
+    true
+  })
+  let _ = unwrap_sql(db.flush_due_soon())
+  if succ_ran[0] != 1 || db.has_soon_open() || db.soon_commit_count() != 1L {
+    panic("self-delete must not skip successor returning true")
+  }
+
+  // Deleting another key skips it.
+  let _ = unwrap_sql(db.run_soon("INSERT s2", [], schedule, deadline_ms=Some(5000L)))
+  let victim_ran = [0]
+  db.on_soon_flush_due("killer", fn(d : Sql) -> Bool {
+    d.clear_soon_flush_due("victim")
+    false
+  })
+  db.on_soon_flush_due("victim", fn(_d : Sql) -> Bool {
+    victim_ran[0] += 1
+    true
+  })
+  let _ = unwrap_sql(db.flush_due_soon())
+  if victim_ran[0] != 0 || !db.has_soon_open() || db.soon_commit_count() != 1L {
+    panic("deleting another key must skip it")
+  }
+  db.rollback_soon()
+
+  // Predicate calling rollback_soon + opening a new bare run_soon + returning true must not commit the new batch.
+  let _ = unwrap_sql(db.run_soon("INSERT old_b", [], schedule, deadline_ms=Some(5000L)))
+  let c_rb = db.soon_commit_count()
+  let new_batch = [0L]
+  db.on_soon_flush_due("swap", fn(d : Sql) -> Bool {
+    d.rollback_soon()
+    let _ = unwrap_sql(d.run_soon("INSERT new_b", [], schedule, deadline_ms=Some(5000L)))
+    new_batch[0] = d.soon_batch()
+    true
+  })
+  let _ = unwrap_sql(db.flush_due_soon())
+  if !db.has_soon_open() || db.soon_batch() != new_batch[0] || db.soon_commit_count() != c_rb {
+    panic("predicate swapping batch must not commit the new batch")
+  }
+  db.rollback_soon()
+
+  // Predicate opening a savepoint and returning true must not execute COMMIT while savepoint is open.
+  let _ = unwrap_sql(db.run_soon("INSERT sp_row", [], schedule, deadline_ms=Some(5000L)))
+  let c_sp = db.soon_commit_count()
+  let sp_opened : Array[Burst] = []
+  db.on_soon_flush_due("open_sp", fn(d : Sql) -> Bool {
+    let sp = Burst::new(d)
+    let _ = unwrap_sql(sp.begin())
+    sp_opened.push(sp)
+    true
+  })
+  let _ = unwrap_sql(db.flush_due_soon())
+  if !db.has_soon_open() || !db.in_savepoint() || db.soon_commit_count() != c_sp {
+    panic("predicate opening savepoint must not commit")
+  }
+  let _ = unwrap_sql(sp_opened[0].commit())
+  db.clear_soon_flush_due("open_sp")
+  db.rollback_soon()
+
+  // Recursive flush_due_soon inside predicate (even when timer soon_ready is already true) must not re-enter.
+  let fire_ready : Array[() -> Unit] = []
+  let cap_sched = fn(due : () -> Unit) -> (() -> Unit) {
+    fire_ready.push(due)
+    fn() -> Unit {}
+  }
+  let _ = unwrap_sql(db.run_soon("INSERT reent", [], cap_sched, deadline_ms=Some(5000L)))
+  fire_ready[0]()
+  let entered = [0]
+  let reenter_open = [false]
+  let c_re = db.soon_commit_count()
+  db.on_soon_flush_due("reenter", fn(d : Sql) -> Bool {
+    entered[0] += 1
+    let _ = unwrap_sql(d.flush_due_soon())
+    reenter_open[0] = d.has_soon_open()
+    false
+  })
+  let _ = unwrap_sql(db.flush_due_soon())
+  if entered[0] != 1 || !reenter_open[0] {
+    panic("recursive flush_due_soon must not re-enter or commit during predicate")
+  }
+  // Timer branch committed after predicate returned false (outside re-entry guard).
+  if db.has_soon_open() || db.soon_commit_count() != c_re + 1L {
+    panic("ready timer must commit cleanly after predicate exits")
+  }
+
+  // Closed registration is rejected.
+  db.close()
+  db.on_soon_flush_due("closed", test_soon_flush_due_true)
+  if db.soon_flush_checks.length() != 0 { panic("closed on_soon_flush_due must be rejected") }
+}

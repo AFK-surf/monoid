@@ -413,7 +413,7 @@ test "invalidation-fixes: read_cache_telemetry emits sub-bucket keys strictly wh
   let zero_sub = ReadCacheSnapshot::{
     ..base,
     outflow_all_diag: sql_db::OutflowAllCounts::{ shared: 4, unscoped: 1, cap: 0, evict: 0, shared_create: 0, shared_exec: 0, shared_stmt: 0, shared_other: 0 },
-    ext_gen_diag: sql_db::ExtGenBumpCounts::{ forget: 2, untracked: 1, failed: 0, cap: 0, mismatch: 3, mismatch_token: 0, mismatch_check: 0, mismatch_wave: 0, mismatch_trunc: 0, mismatch_verify: 0 },
+    ext_gen_diag: sql_db::ExtGenBumpCounts::{ forget: 2, untracked: 1, failed: 0, cap: 0, mismatch: 3, mismatch_token: 0, mismatch_check: 0, mismatch_wave: 0, mismatch_wave_dms: 0, mismatch_wave_pre: 0, mismatch_wave_step: 0, mismatch_trunc: 0, mismatch_verify: 0 },
   }
   let f0 = read_cache_telemetry_fields_between(base, zero_sub)
   inv_check(f0.length() == 2, "two groups")
@@ -423,7 +423,7 @@ test "invalidation-fixes: read_cache_telemetry emits sub-bucket keys strictly wh
   let with_sub = ReadCacheSnapshot::{
     ..base,
     outflow_all_diag: sql_db::OutflowAllCounts::{ shared: 10, unscoped: 2, cap: 0, evict: 0, shared_create: 1, shared_exec: 2, shared_stmt: 3, shared_other: 4 },
-    ext_gen_diag: sql_db::ExtGenBumpCounts::{ forget: 0, untracked: 0, failed: 0, cap: 0, mismatch: 15, mismatch_token: 1, mismatch_check: 2, mismatch_wave: 3, mismatch_trunc: 4, mismatch_verify: 5 },
+    ext_gen_diag: sql_db::ExtGenBumpCounts::{ forget: 0, untracked: 0, failed: 0, cap: 0, mismatch: 15, mismatch_token: 1, mismatch_check: 2, mismatch_wave: 3, mismatch_wave_dms: 1, mismatch_wave_pre: 1, mismatch_wave_step: 1, mismatch_trunc: 4, mismatch_verify: 5 },
   }
   let f1 = read_cache_telemetry_fields_between(base, with_sub)
   inv_check(f1.length() == 2, "two groups with sub-buckets")
@@ -432,14 +432,14 @@ test "invalidation-fixes: read_cache_telemetry emits sub-bucket keys strictly wh
     "outflowAll sub-buckets: " + sql_db::stringify_json(f1[0].1),
   )
   inv_check(
-    sql_db::stringify_json(f1[1].1) == "{\"forget\":0,\"untracked\":0,\"failed\":0,\"cap\":0,\"mismatch\":15,\"mToken\":1,\"mCheck\":2,\"mWave\":3,\"mTrunc\":4,\"mVerify\":5}",
+    sql_db::stringify_json(f1[1].1) == "{\"forget\":0,\"untracked\":0,\"failed\":0,\"cap\":0,\"mismatch\":15,\"mToken\":1,\"mCheck\":2,\"mWave\":3,\"mWaveDms\":1,\"mWavePre\":1,\"mWaveStep\":1,\"mTrunc\":4,\"mVerify\":5}",
     "extGen sub-buckets: " + sql_db::stringify_json(f1[1].1),
   )
 
   let partial = ReadCacheSnapshot::{
     ..base,
     outflow_all_diag: sql_db::OutflowAllCounts::{ shared: 2, unscoped: 0, cap: 0, evict: 0, shared_create: 0, shared_exec: 2, shared_stmt: 0, shared_other: 0 },
-    ext_gen_diag: sql_db::ExtGenBumpCounts::{ forget: 0, untracked: 0, failed: 0, cap: 0, mismatch: 1, mismatch_token: 0, mismatch_check: 0, mismatch_wave: 0, mismatch_trunc: 0, mismatch_verify: 1 },
+    ext_gen_diag: sql_db::ExtGenBumpCounts::{ forget: 0, untracked: 0, failed: 0, cap: 0, mismatch: 1, mismatch_token: 0, mismatch_check: 0, mismatch_wave: 0, mismatch_wave_dms: 0, mismatch_wave_pre: 0, mismatch_wave_step: 0, mismatch_trunc: 0, mismatch_verify: 1 },
   }
   let f2 = read_cache_telemetry_fields_between(base, partial)
   inv_check(sql_db::stringify_json(f2[0].1) == "{\"shared\":2,\"unscoped\":0,\"cap\":0,\"evict\":0,\"sExec\":2}", "partial outflowAll sub-bucket")

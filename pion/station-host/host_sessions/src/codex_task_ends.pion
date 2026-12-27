@@ -1,0 +1,57 @@
+import "base_codec"
+import "builders_search"
+
+// How an agent's own tasks ended, given to a running Codex as context and not as a person's message.
+//
+// Codex keeps every person's message word for word through each compaction, the newest first, up to 64,000 tokens of them
+// (20,000 where it makes the summary itself), and has no setting for it. The station's notices reach it as such messages.
+// Where an agent runs many tasks, the notices of their ends, read once and done with, filled that room: each compaction
+// left a third of the model's window full of them, and let go of what people and other chats had said to keep them. A
+// message in an `<external_…>` tag is context to Codex, as a tool's result is: the agent is given it, its echo comes, and
+// the next compaction keeps of it what the summary says. (Codex's own field for context goes only beside a message.) Only
+// what a turn is given while it runs goes so: Codex counts turns by the messages they begin with.
+
+// The first version this was read and tried on: an older one is given them as messages.
+let CODEX_CONTEXT_TAG : String = "0.179.0"
+
+// `text`, a steer's, as an app-server of `version` ("": not said) is given it.
+fn codex_steer_text(text : String, version : String) -> String {
+  if codex_is_from(version, CODEX_CONTEXT_TAG) && codex_task_ends(text) { builders_search::task_ends_tagged(text) } else { text }
+}
+
+// Whether `text` says how tasks ended and nothing else. With anything else in it (a person's words, another chat's letter,
+// what a task says while it runs, any other notice) the whole stays a message: the agent may have to hold on to that.
+fn codex_task_ends(text : String) -> Bool {
+  let messages = (inbound_untimed(text) + "\n").split("<message via=\"")
+  if messages.length() < 2 || messages[0] != "" { return false }
+  for i in 1..<messages.length() {
+    let message = messages[i]
+    let from = message.index_of("\">\n") + 3
+    let to = message.length() - "\n</message>\n".length()
+    if !message.starts_with("station\" from=\"station\" ts=\"") || !message.ends_with("\n</message>\n") || from < 3 || to < from { return false }
+    if !codex_task_end(message.slice(from, to)) { return false }
+  }
+  true
+}
+
+// Whether a notice's `words` say how a task on another station, a call moved to the background, or a job or service ended.
+fn codex_task_end(words : String) -> Bool {
+  if words.starts_with("Remote task ") {
+    // (told while it runs too, with what it told its agent so far)
+    let at = words.index_of(": {")
+    if at < 0 { return false }
+    let state = match base_codec::json_parse(words.slice(at + 2, words.length())) { Ok(told) => field(prop(told, "job"), "state"); Err(_) => "" }
+    return state != "" && state != "running"
+  }
+  let end = words.index_of("\n")
+  let line = if end < 0 { words } else { words.slice(0, end) }
+  if line.starts_with("#") {
+    return line.ends_with("), moved to the background before, ended:") || line.ends_with("), moved to the background before, failed:")
+  }
+  if !line.starts_with("Job \"") && !line.starts_with("Service \"") { return false }
+  // (`Job "<name>" (job_<id>) …`: its name and what it says of itself may read like an end, so its id is looked for, and
+  // words with two of them are left a message)
+  let parts = words.split("\" (job_")
+  let after = if parts.length() == 2 { parts[1].index_of(") ") } else { -1 }
+  after >= 0 && parts[1].slice(after + 2, parts[1].length()).starts_with("ended with ")
+}

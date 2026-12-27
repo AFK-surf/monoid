@@ -1,0 +1,31 @@
+import "js_json"
+
+// What a Codex record shows of a user's text (`typed_parts`), the tag of codex_task_ends.pion in it or another.
+
+fn cts_shown(text : String) -> String {
+  typed_parts(Some(js_json::JValue::Arr([
+    js_json::JValue::Obj([
+      (js_json::utf16_units("type"), js_json::JValue::Str(js_json::utf16_units("input_text"))),
+      (js_json::utf16_units("text"), js_json::JValue::Str(js_json::utf16_units(text))),
+    ]),
+  ])))
+}
+
+test "codex task ends: what the station gave as context is shown as the words they are, other context is not" {
+  let words = "[Delivered at 2026-12-27T01:49:18.656Z (UTC)]\n<message via=\"station\" from=\"station\" ts=\"1798336158.656080\">\nJob \"测试\" (job_1) ended with exit code 0.\n</message>"
+  debug_assert(cts_shown(words) == words, "as a message: " + cts_shown(words))
+  debug_assert(cts_shown(task_ends_tagged(words)) == words, "as context: " + cts_shown(task_ends_tagged(words)))
+  for hidden in [
+    "<external_task_result>" + words + "</external_task_result>",
+    "<external_other>\n" + words + "\n</external_other>",
+    "<turn_aborted>\nstopped\n</turn_aborted>",
+    task_ends_tagged(""),
+    task_ends_tagged("<environment_context>\nmac\n</environment_context>"),
+    "<external_task_result>\n</external_task_result>",
+  ] {
+    debug_assert(cts_shown(hidden) == "", "context: " + cts_shown(hidden))
+  }
+  for open in ["<external_task_result>\n" + words, words + "\n</external_task_result>"] {
+    debug_assert(cts_shown(open) == open, "no whole tag: " + cts_shown(open))
+  }
+}

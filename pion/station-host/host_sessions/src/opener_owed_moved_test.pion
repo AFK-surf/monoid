@@ -197,6 +197,7 @@ test "opener_owed: a leader's station that cannot keep one yet takes it later, a
   station_sys::set_world(w)
   let (a, b, d) = om_three(w)
   debug_assert(station_store::hub_inbox_ensure(b.db).is_ok() && b.db.set_busy_timeout_ms(0).is_ok())
+  jno_must_run(b.db, "DROP INDEX IF EXISTS opened_chats_owed", [])
   jno_must_run(b.db, "ALTER TABLE opened_chats DROP COLUMN owed", [])
   a.ends("c", "t1")
   owe_locked(b.db, fn() -> Unit { debug_assert(oo_carry(a, b) == 1, "asked") })

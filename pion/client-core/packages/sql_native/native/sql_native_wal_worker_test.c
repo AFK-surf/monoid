@@ -579,8 +579,8 @@ static void *hard_water_on_thread(void *arg) {
     return NULL;
 }
 
-// Verifies all three high-water tiers (fg 8ms cap, bg 50ms cap, hard-water blocking wait), hw_wait_us telemetry,
-// and lock-free owed-frame tracking (including clearing owed to 0 after a whole checkpoint).
+// Verifies all three high-water tiers (fg 8ms cap, per-round single-wait skip, hard-water blocking even after a
+// capped wait in the same round, and bg 50ms cap on the next round), hw_wait_us telemetry, and lock-free owed tracking.
 static void test_high_water_caps_and_owed(const char dir[512]) {
     char path[1024];
     snprintf(path, sizeof path, "%s/cap.db", dir);
@@ -599,25 +599,32 @@ static void test_high_water_caps_and_owed(const char dir[512]) {
     CHECK(sqn_wal_resume(h, 1) == 0, "resume");
     CHECK(sqn_wal_owed_frames(h) == 0, "resumed whole slot owes 0");
 
-    // Hold round 2 at point 1 while testing fg (8 ms) and bg (50 ms) caps via direct on_commit.
+    // Hold round 2 at point 1 while testing fg (8 ms) cap and single-wait-per-round skip.
     sqn_wal_test_hold(1);
     put_one_tx(db, 10000, SQN_THRESHOLD_FRAMES + 100);
     sqn_wal_test_hold(-1);
+    stats(h, o);
+    int64_t runs_r2 = o[4];
     sqn_wal_set_fg(h, 1);
     int64_t t0 = now_ns();
     on_commit((void *)(uintptr_t)h, NULL, "main", SQN_HIGH_WATER_FRAMES + 100);
     double fg_ms = ms_since(t0);
-    sqn_wal_set_fg(h, 0);
-    t0 = now_ns();
-    on_commit((void *)(uintptr_t)h, NULL, "main", SQN_HIGH_WATER_FRAMES + 200);
-    double bg_ms = ms_since(t0);
     stats(h, o);
-    printf("high_water_caps: fg=%.2fms bg=%.2fms hw_wait_us=%lld\n", fg_ms, bg_ms, (long long)o[12]);
-    CHECK(fg_ms < 300.0, "fg high-water commit must return well before hold (< 300ms, got %.2fms)", fg_ms);
-    CHECK(bg_ms >= 40.0 && bg_ms < 300.0, "bg high-water commit must wait ~50ms and < 300ms (got %.2fms)", bg_ms);
-    CHECK(o[10] == 2 && o[12] >= 40000, "hw_waits=%lld hw_wait_us=%lld", (long long)o[10], (long long)o[12]);
+    int64_t waits_after_fg = o[10], us_after_fg = o[12];
+    CHECK(fg_ms < 300.0 && waits_after_fg == 1 && us_after_fg > 0,
+          "fg high-water cap (fg=%.2fms waits=%lld us=%lld)", fg_ms, (long long)waits_after_fg, (long long)us_after_fg);
 
-    // Hard-water (>= 48000 frames) keeps waiting until the worker finishes its held round.
+    // A second capped high-water commit during the same worker round skips waiting immediately.
+    t0 = now_ns();
+    on_commit((void *)(uintptr_t)h, NULL, "main", SQN_HIGH_WATER_FRAMES + 150);
+    double fg2_ms = ms_since(t0);
+    stats(h, o);
+    CHECK(o[4] == runs_r2 && o[10] == waits_after_fg && o[12] == us_after_fg,
+          "same-round commit must skip wait (runs=%lld/%lld waits=%lld/%lld us=%lld/%lld fg2=%.2fms)",
+          (long long)o[4], (long long)runs_r2, (long long)o[10], (long long)waits_after_fg,
+          (long long)o[12], (long long)us_after_fg, fg2_ms);
+
+    // Hard-water (>= 48000 frames) still blocks until release even though this round already hit hw_capped_run.
     // Wait on the thread's completion event with a 600ms deadline so an early cap regression fails immediately.
     struct hard_wait_ctx ctx;
     memset(&ctx, 0, sizeof ctx);
@@ -626,8 +633,8 @@ static void test_high_water_caps_and_owed(const char dir[512]) {
     init_cond(&ctx.cond, &ctx.mono);
     pthread_t rt;
     CHECK(pthread_create(&rt, NULL, hard_water_on_thread, &ctx) == 0, "hard-wait thread");
-    for (long i = 0; slot_field(h, 3) < 3 && i < 20000000; i++) sched_yield();
-    CHECK(slot_field(h, 3) == 3, "hard-water commit entered wait");
+    for (long i = 0; slot_field(h, 3) < 2 && i < 20000000; i++) sched_yield();
+    CHECK(slot_field(h, 3) == 2, "hard-water commit entered wait");
     t0 = now_ns();
     pthread_mutex_lock(&ctx.lock);
     struct timespec until = deadline_after(ctx.mono, t0, 600000000LL);
@@ -636,7 +643,7 @@ static void test_high_water_caps_and_owed(const char dir[512]) {
     }
     int still_blocked = !ctx.done;
     pthread_mutex_unlock(&ctx.lock);
-    CHECK(still_blocked, "hard-water commit must stay blocked past fg/bg caps while worker is held");
+    CHECK(still_blocked, "hard-water commit must stay blocked past fg/bg caps even after hw_capped_run");
     sqn_wal_test_hold(0);
     pthread_join(rt, NULL);
     double hard_ms = ms_since(t0);
@@ -647,7 +654,29 @@ static void test_high_water_caps_and_owed(const char dir[512]) {
     CHECK(sqn_wal_settle(h, 0) == 1, "worker drained after hold release");
     CHECK(sqn_wal_owed_frames(h) == 0, "owed returns to 0 after drain");
     stats(h, o);
-    CHECK(o[10] == 3 && o[12] >= 500000, "hard-water recorded hw_wait_us=%lld", (long long)o[12]);
+    CHECK(o[4] > runs_r2 && o[10] == 2 && o[12] >= 500000,
+          "hard-water recorded runs=%lld waits=%lld hw_wait_us=%lld",
+          (long long)o[4], (long long)o[10], (long long)o[12]);
+    int64_t us_before_bg = o[12];
+
+    // Next round (runs advanced): background cap (50 ms) waits once again.
+    sqn_wal_test_hold(1);
+    put_one_tx(db, 20000, SQN_THRESHOLD_FRAMES + 100);
+    sqn_wal_test_hold(-1);
+    sqn_wal_set_fg(h, 0);
+    t0 = now_ns();
+    on_commit((void *)(uintptr_t)h, NULL, "main", SQN_HIGH_WATER_FRAMES + 200);
+    double bg_ms = ms_since(t0);
+    stats(h, o);
+    printf("high_water_caps: fg=%.2fms fg2=%.2fms bg=%.2fms hw_wait_us=%lld\n",
+           fg_ms, fg2_ms, bg_ms, (long long)o[12]);
+    CHECK(bg_ms >= 40.0 && bg_ms < 300.0, "bg high-water commit must wait ~50ms and < 300ms (got %.2fms)", bg_ms);
+    CHECK(o[10] == 3 && o[12] >= us_before_bg + 40000,
+          "bg waits=%lld hw_wait_us=%lld (prev=%lld)",
+          (long long)o[10], (long long)o[12], (long long)us_before_bg);
+    sqn_wal_test_hold(0);
+    CHECK(sqn_wal_settle(h, 0) == 1, "worker drained after bg round");
+    CHECK(sqn_wal_owed_frames(h) == 0, "owed returns to 0 after bg drain");
     close_core(db, h);
     rm_db(path);
 }

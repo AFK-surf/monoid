@@ -37,7 +37,7 @@ jobs:
       - if: matrix.part == 'pion'
         id: pion-ui
         uses: ./.github/actions/pion-ui
-        with: { slot: scale-daily, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: scale-daily, seed: pion-ui-cas-client-core-contract-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: The packages (each part's lockfile alone; the Pion core's corpus and gate the root's)
         run: |
           case "${{ matrix.part }}" in

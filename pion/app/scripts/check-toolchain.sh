@@ -4,8 +4,10 @@
 # line holding a 40-hex lowercase commit and nothing else: the file 40 bytes, or 41 ending in one LF. What reads them
 # goes through --read, so nothing but such a commit ever reaches a step's outputs or a shell line.
 #   sh pion/app/scripts/check-toolchain.sh               both files
-#   sh pion/app/scripts/check-toolchain.sh --read FILE  FILE's commit on stdout, or nothing and exit 1
-#   sh pion/app/scripts/check-toolchain.sh --self-test  the reader refuses what is not one such line
+#   sh pion/app/scripts/check-toolchain.sh --read FILE     FILE's commit on stdout, or nothing and exit 1
+#   sh pion/app/scripts/check-toolchain.sh --github-output [FILE [SEED_FILE]]
+#                                                        write pion_sha and use_seed to $GITHUB_OUTPUT
+#   sh pion/app/scripts/check-toolchain.sh --self-test     the reader refuses what is not one such line
 set -eu
 # (bytes, not characters: a locale that reads multibyte text counts a pin's length otherwise)
 LC_ALL=C
@@ -34,6 +36,20 @@ case "${1:-}" in
     read_pin "$2"
     exit 0
     ;;
+  --github-output)
+    [ $# -ge 1 ] && [ $# -le 3 ] || { echo "usage: $0 --github-output [FILE [SEED_FILE]]" >&2; exit 2; }
+    [ -n "${GITHUB_OUTPUT:-}" ] || { echo "check-toolchain.sh: GITHUB_OUTPUT is not set" >&2; exit 1; }
+    sha=$(read_pin "${2:-$ROOT/pion/app/TOOLCHAIN}")
+    seed_sha=$(read_pin "${3:-$ROOT/pion/app/TOOLCHAIN_SEED}")
+    test "${#sha}" -eq 40
+    echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+    if [ "$sha" = "$seed_sha" ]; then
+      echo "use_seed=true" >> "$GITHUB_OUTPUT"
+    else
+      echo "use_seed=false" >> "$GITHUB_OUTPUT"
+    fi
+    exit 0
+    ;;
   --self-test)
     t=$(mktemp -d)
     trap 'rm -rf "$t"' EXIT
@@ -59,11 +75,31 @@ case "${1:-}" in
         exit 1
       fi
     done
+    if env -u GITHUB_OUTPUT sh "$0" --github-output >/dev/null 2>&1; then
+      echo "check-toolchain.sh: --github-output accepted unset GITHUB_OUTPUT" >&2
+      exit 1
+    fi
+    : > "$t/gh_out"
+    GITHUB_OUTPUT="$t/gh_out" sh "$0" --github-output
+    want_sha=$(read_pin "$ROOT/pion/app/TOOLCHAIN")
+    want_seed=$(read_pin "$ROOT/pion/app/TOOLCHAIN_SEED")
+    want_use=false
+    [ "$want_sha" = "$want_seed" ] && want_use=true
+    printf 'pion_sha=%s\nuse_seed=%s\n' "$want_sha" "$want_use" > "$t/gh_want"
+    cmp -s "$t/gh_out" "$t/gh_want" || { echo "check-toolchain.sh: --github-output mismatch" >&2; exit 1; }
+    : > "$t/gh_arg"
+    GITHUB_OUTPUT="$t/gh_arg" sh "$0" --github-output "$t/good" "$t/bare"
+    printf 'pion_sha=%s\nuse_seed=true\n' "$good" > "$t/gh_arg_want"
+    cmp -s "$t/gh_arg" "$t/gh_arg_want" || { echo "check-toolchain.sh: --github-output FILE SEED_FILE mismatch" >&2; exit 1; }
+    if GITHUB_OUTPUT="$t/gh_bad" sh "$0" --github-output "$t/missing" "$t/good" >/dev/null 2>&1; then
+      echo "check-toolchain.sh: --github-output accepted missing pin" >&2
+      exit 1
+    fi
     echo "check-toolchain.sh: self-test passed"
     exit 0
     ;;
   '') ;;
-  *) echo "usage: $0 [--read FILE | --self-test]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--read FILE | --github-output [FILE [SEED_FILE]] | --self-test]" >&2; exit 2 ;;
 esac
 sha=$(read_pin "$ROOT/pion/app/TOOLCHAIN")
 seed=$(read_pin "$ROOT/pion/app/TOOLCHAIN_SEED")

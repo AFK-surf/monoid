@@ -296,19 +296,37 @@ test "high-water commits honor fg and bg wait caps, report walWorkerHwWaitMs, an
   let r = rig()
   let (db, h) = ww_open(r, "hwcap")
   let _ = ww_wal_said(r)
+  // Pre-fill past high water while paused so the timed commit below measures only a 10-row commit.
+  must(unsafe { ww_pause(h) } == 0, "pause before fg prefill")
+  ww_put(db, 0, 12050)
   unsafe { ww_hold(1) }
-  ww_put(db, 0, 2100)
+  must(unsafe { ww_resume(h, 0) } == 0, "resume wakes fg round")
   unsafe { ww_hold(-1) }
   must(db.wal_owed_frames() > 0, "owed frames positive while worker is held")
-  // Foreground default cap (8 ms).
-  let fg_ms = ww_put_timed_commit(db, 10000, 12100)
-  must(fg_ms < 300L, "fg high-water commit waited " + fg_ms.to_string() + "ms")
-  // Background cap (50 ms).
+  // Foreground default cap (8 ms) on a small 10-row commit.
+  let fg_ms = ww_put_timed_commit(db, 13000, 10)
+  let waits1 = ww_stat(h, 10)
+  let wait_us1 = ww_stat(h, 12)
+  must(fg_ms < 300L && waits1 == 1L && wait_us1 > 0L, "fg high-water commit waited " + fg_ms.to_string() + "ms waits=" + waits1.to_string() + " us=" + wait_us1.to_string())
+  // A second high-water commit in the same held round skips waiting immediately.
+  let _ = ww_put_timed_commit(db, 13020, 10)
+  must(ww_stat(h, 10) == waits1 && ww_stat(h, 12) == wait_us1, "same-round commit skipped wait")
+  unsafe { ww_hold(0) }
+  must(unsafe { ww_settle(h, 0) } == 1, "worker completed fg round after hold release")
+  must(db.wal_owed_frames() == 0, "owed frames cleared to 0 after fg whole checkpoint")
+
+  // Next round (runs advanced): background cap (50 ms) waits once again on a small 10-row commit.
+  must(unsafe { ww_pause(h) } == 0, "pause before bg prefill")
+  ww_put(db, 20000, 12050)
   db.set_wal_fg(false)
-  let bg_ms = ww_put_timed_commit(db, 30000, 10)
-  must(bg_ms >= 40L && bg_ms < 300L, "bg high-water commit waited " + bg_ms.to_string() + "ms")
+  unsafe { ww_hold(1) }
+  must(unsafe { ww_resume(h, 0) } == 0, "resume wakes bg round")
+  unsafe { ww_hold(-1) }
+  let bg_ms = ww_put_timed_commit(db, 33000, 10)
+  let waits2 = ww_stat(h, 10)
   let wait_us = ww_stat(h, 12)
-  must(wait_us >= 40000L, "hw_wait_us recorded: " + wait_us.to_string())
+  must(bg_ms >= 40L && bg_ms < 300L, "bg high-water commit waited " + bg_ms.to_string() + "ms")
+  must(waits2 == waits1 + 1L && wait_us >= wait_us1 + 40000L, "bg hw_wait_us recorded: " + wait_us.to_string())
   let w = ww_wal_said(r)
   must(ww_said(w, "walWorkerHwWaitMs") == Some(wait_us / 1000L), "walWorkerHwWaitMs exported: " + base_codec::json_stringify(w))
   unsafe { ww_hold(0) }

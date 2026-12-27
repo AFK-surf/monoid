@@ -463,7 +463,7 @@ pub fn chat_view_from_head(snap : core_bus::TypedChatView, messages : Array[Mess
     thread_moved: snap.thread_moved.unwrap_or(false), thread_station: match snap.thread_station { Some(st) if st != "" => Some(st); _ => Option::None },
     unread: match snap.thread { Some(th) => th.unread.to_double(); Option::None => 0.0 },
     people, agents, inline_previews, messages, elsewhere, outbox, asks, mine_asks, tabs, cc, screens, opener, openers, opened, tags,
-    more: snap.more, newer: snap.newer, first_entry: ct_opt_d(snap.first_entry), last_entry: ct_opt_d(snap.last_entry),
+    more: snap.more, newer: snap.newer, room: collections::opt_map(snap.room, fn(n) { n.to_int() }), first_entry: ct_opt_d(snap.first_entry), last_entry: ct_opt_d(snap.last_entry),
     older: snap.older.unwrap_or(""), older_failed: snap.older_failed.unwrap_or(""), letters: snap.letters.unwrap_or(0L).to_int(),
     at: ct_opt_d(snap.at), at_offset: snap.at_offset, unread_line: ct_opt_d(snap.unread_line), unread_above: snap.unread_above.unwrap_or(false),
     joins_until: ct_opt_d(snap.joins_until), offline: snap.offline, offline_note: snap.offline_note,

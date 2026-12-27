@@ -53,6 +53,9 @@ pub let COPY_DELETIONS_DDL : String = "CREATE TABLE IF NOT EXISTS copy_deletions
 // Partial index over live non-empty session workspaces for process argument lookup (`#16705`).
 pub let SESSIONS_LIVE_WORKSPACE_DDL : String = "CREATE INDEX IF NOT EXISTS sessions_live_workspace ON sessions (workspace, key) WHERE archived_at IS NULL AND workspace <> '';"
 
+// Partial index over owed opener notifications for full-queue scans (no table lookup) and per-parent lookups.
+pub let OPENED_CHATS_OWED_DDL : String = "CREATE INDEX IF NOT EXISTS opened_chats_owed ON opened_chats (parent_station, parent, child_station, child) WHERE owed IS NOT NULL;"
+
 // Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
 pub let THREAD_MENTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS thread_mentions (viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread));"
 
@@ -752,6 +755,7 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
       "CREATE INDEX IF NOT EXISTS opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);",
     ),
   )
+  units.push(core_index("opened_chats_owed", OPENED_CHATS_OWED_DDL))
   units.push(
     core_table(
       "chat_shares",

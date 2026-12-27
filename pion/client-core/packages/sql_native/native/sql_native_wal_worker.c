@@ -12,8 +12,9 @@
 //
 // While the worker can run, only it checkpoints the database: a commit never checkpoints beside it (two checkpoints of
 // one WAL only make each other busy). Past `HIGH_WATER_FRAMES` a commit wakes it at once and, where it is giving frames
-// back unhindered (not waiting out a reader), waits for the round under way to end: the writer slowed to what the
-// worker gives back. Where the worker cannot run (its thread or connection not made, `FAIL_MOST` failures in a row, a
+// back unhindered (not waiting out a reader), waits briefly for the round under way (`SQN_HW_WAIT_FG_NS` in front,
+// `SQN_HW_WAIT_BG_NS` in back; at most one capped wait per worker round so small commits do not stack delays); past
+// `HARD_WATER_FRAMES` a commit blocks until the round ends to bound disk growth. Where the worker cannot run (its thread or connection not made, `FAIL_MOST` failures in a row, a
 // database not in WAL mode), the hook does what SQLite's own would, PASSIVE past `FALLBACK_FRAMES`, on the core's
 // thread. A reader holding frames back holds back every checkpoint, so no PASSIVE bounds the WAL then.
 //
@@ -119,6 +120,7 @@ typedef struct sqn_slot {
     int32_t failures;
     int32_t backoff_ms;
     int64_t retry_at_ns;
+    int64_t hw_capped_run; // worker `runs` value that already hit a timed high-water cap (-1: none yet)
     int64_t runs, wholes, partials, busies, hook_ckpts, hw_waits, hw_wait_us; // (hook_ckpts, hw_waits, hw_wait_us atomic)
 } sqn_slot_t;
 
@@ -297,23 +299,28 @@ static int on_commit(void *arg, sqlite3 *db, const char *name, int frames) {
         if (high && s->backoff_ms == 0) {
             // a round of this database's begun after this commit waited for (one under way began before it, or may
             // have: the one after it, then), unless a reader comes to hold it back; bounded between HIGH_WATER and
-            // HARD_WATER so a foreground turn does not stall for a full checkpoint while the worker continues running
-            int64_t r0 = s->runs + (s->busy ? 1 : 0);
-            wake_now(s);
-            __atomic_add_fetch(&s->hw_waits, 1, __ATOMIC_RELAXED);
-            int64_t wait_t0 = now_ns();
-            int64_t cap_ns = SQN_LOAD(s->fg) != 0 ? SQN_HW_WAIT_FG_NS : SQN_HW_WAIT_BG_NS;
-            struct timespec until = deadline_after(g_done_monotonic, wait_t0, cap_ns);
-            while (s->runs <= r0 && SQN_LOAD(s->whole_at) < commit && (s->busy || s->pending) && !s->detaching &&
-                   !SQN_LOAD(s->fallback) && s->backoff_ms == 0 && SQN_LOAD(s->paused) == 0 && g_thread_up == 1) {
-                if (hard_high) {
-                    pthread_cond_wait(&g_done, &g_lock);
-                } else if (pthread_cond_timedwait(&g_done, &g_lock, &until) == ETIMEDOUT) {
-                    break;
+            // HARD_WATER (and capped at most once per worker round) so foreground turns do not stack stalls
+            if (!hard_high && s->hw_capped_run == s->runs) {
+                wake_now(s);
+            } else {
+                int64_t r0 = s->runs + (s->busy ? 1 : 0);
+                wake_now(s);
+                __atomic_add_fetch(&s->hw_waits, 1, __ATOMIC_RELAXED);
+                int64_t wait_t0 = now_ns();
+                int64_t cap_ns = SQN_LOAD(s->fg) != 0 ? SQN_HW_WAIT_FG_NS : SQN_HW_WAIT_BG_NS;
+                struct timespec until = deadline_after(g_done_monotonic, wait_t0, cap_ns);
+                while (s->runs <= r0 && SQN_LOAD(s->whole_at) < commit && (s->busy || s->pending) && !s->detaching &&
+                       !SQN_LOAD(s->fallback) && s->backoff_ms == 0 && SQN_LOAD(s->paused) == 0 && g_thread_up == 1) {
+                    if (hard_high) {
+                        pthread_cond_wait(&g_done, &g_lock);
+                    } else if (pthread_cond_timedwait(&g_done, &g_lock, &until) != 0) {
+                        s->hw_capped_run = s->runs;
+                        break;
+                    }
                 }
+                int64_t waited_ns = now_ns() - wait_t0;
+                if (waited_ns > 0) __atomic_add_fetch(&s->hw_wait_us, waited_ns / 1000LL, __ATOMIC_RELAXED);
             }
-            int64_t waited_ns = now_ns() - wait_t0;
-            if (waited_ns > 0) __atomic_add_fetch(&s->hw_wait_us, waited_ns / 1000LL, __ATOMIC_RELAXED);
         } else {
             queue(s);
         }
@@ -500,6 +507,7 @@ int64_t sqn_wal_attach(int64_t db_h, const char *uri, int32_t is_uri) {
     s->is_uri = is_uri != 0;
     SQN_STORE(s->whole_at, -1);
     SQN_STORE(s->fg, 1);
+    s->hw_capped_run = -1;
     s->used = 1;
     SQN_STORE(s->gen, gen);
     g_used += 1;
@@ -569,6 +577,7 @@ int32_t sqn_wal_resume(int64_t h, int32_t whole) {
         s->pending = 0;
         s->backoff_ms = 0;
         s->retry_at_ns = 0;
+        s->hw_capped_run = -1;
     }
     if (__atomic_sub_fetch(&s->paused, 1, __ATOMIC_ACQ_REL) == 0 && !SQN_LOAD(s->fallback) && !s->detaching &&
         SQN_LOAD(s->whole_at) != SQN_LOAD(s->commits) && SQN_LOAD(s->frames) >= SQN_THRESHOLD_FRAMES) {

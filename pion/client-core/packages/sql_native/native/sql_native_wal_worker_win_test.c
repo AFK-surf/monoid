@@ -208,20 +208,32 @@ int main(void) {
     stats_of(h, st);
     CHECK(st[2] == st[1], "resume(1) must mark whole_at == commits\n");
 
-    // High-water wait completes without deadlock, respects fg/bg caps, and reports hw_wait_us in st[12].
+    // High-water wait completes without deadlock, respects fg/bg caps across rounds, skips repeat waits within the
+    // same held round, and reports hw_wait_us in st[12].
     sqn_wal_set_fg(h, 1);
     g_hook_cb(g_hook_arg, NULL, "main", 12500);
     stats_of(h, st);
     CHECK(st[10] >= 1, "high-water wait should increment hw_waits\n");
     CHECK(sqn_wal_settle(h, 0) == 1, "settle after high water\n");
     sqn_wal_test_hold(1);
-    cb_h(arg_h, NULL, "main", 12600);
+    cb_h(arg_h, NULL, "main", 2100);
     sqn_wal_test_hold(-1);
     CHECK(sqn_wal_owed_frames(h) > 0, "owed frames must be > 0 while held\n");
     int64_t hw_t0 = now_ns();
     sqn_wal_set_fg(h, 1);
     cb_h(arg_h, NULL, "main", 12700);
     double fg_ms = (double)(now_ns() - hw_t0) / 1e6;
+    stats_of(h, st);
+    int64_t waits_after_fg = st[10], us_after_fg = st[12];
+    cb_h(arg_h, NULL, "main", 12750);
+    stats_of(h, st);
+    CHECK(st[10] == waits_after_fg && st[12] == us_after_fg,
+          "second high-water commit in same round must skip waiting\n");
+    sqn_wal_test_hold(0);
+    CHECK(sqn_wal_settle(h, 0) == 1, "settle after fg round\n");
+    sqn_wal_test_hold(1);
+    cb_h(arg_h, NULL, "main", 2200);
+    sqn_wal_test_hold(-1);
     hw_t0 = now_ns();
     sqn_wal_set_fg(h, 0);
     cb_h(arg_h, NULL, "main", 12800);
@@ -231,7 +243,7 @@ int main(void) {
           "expected bounded waits on Windows stub (fg=%.1fms bg=%.1fms)\n", fg_ms, bg_ms);
     stats_of(h, st);
     printf("sql_native_wal_worker_win_test: fg=%.2fms bg=%.2fms hw_wait_us=%lld\n", fg_ms, bg_ms, (long long)st[12]);
-    CHECK(st[12] > 0, "hw_wait_us must be > 0 after bounded waits\n");
+    CHECK(st[10] == waits_after_fg + 1 && st[12] > us_after_fg, "bg round must wait again and record hw_wait_us\n");
     CHECK(sqn_wal_settle(h, 0) == 1, "settle after bounded high water\n");
     CHECK(sqn_wal_owed_frames(h) == 0, "owed frames must be 0 after settle\n");
 

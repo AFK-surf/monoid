@@ -31,7 +31,7 @@ struct Forward {
   controlled : Bool
 }
 
-enum TunnelStep { TConnect; TOpen; THead; TFinish; TRead }
+enum TunnelStep { TConnect; TOpen; THead; TFinish; TRead; TWhy }
 
 // A connection to another station's port: a forwarded one (`tcp` its socket here) or a probe of whether it would
 // be taken (`tcp` -1, `told` waiting for the answer).
@@ -57,6 +57,9 @@ struct Tunnel {
   greet : Bool
   // Till when it may wait for a rig told of a grant's end (0: it did not yet, rig_gate.pion).
   rig_until : Int64
+  // What it is told it failed for, and whether as a station not reached (`TWhy`: till its connection's end says more).
+  mut lost : String
+  mut lost_unreachable : Bool
 }
 
 enum ServeStep { SRead; SOpen; SAnswer; SEnd; SFinish; SDrain }

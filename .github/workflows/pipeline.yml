@@ -2628,9 +2628,9 @@ jobs:
         with:
           path: ~/.cache/stillfail-scale-corpus
           key: ${{ steps.key.outputs.key }}
-      # (a branch saves no CAS: pion-ui.yml's pion-client-core-test, building the same packages, seeds it)
+      # (a branch saves no CAS: pion-ui.yml's pion-client-core-contract, building the same core_gate, seeds it)
       - uses: ./.github/actions/pion-ui
-        with: { slot: pion-scale-gate, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: pion-scale-gate, seed: pion-ui-cas-client-core-contract-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: The root's packages (its lockfile alone, for the corpus's cryptography and the WASM SQLite the gate counts on)
         run: pnpm install --frozen-lockfile --prefer-offline
       # (core_gate built once, then, where main kept none of this key, the corpus made by it: the corpus is made by the
@@ -2850,11 +2850,11 @@ jobs:
       - uses: ./.github/actions/natives
         with: { targets: linux-x64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # (the runs' devices are still.fail's Pion core, e2e/pion-core-driver.ts: pionc at pion/app/TOOLCHAIN and a CAS
-      # seeded from pion-ui.yml's client core, so the stdio driver built below takes what that built; the shell
-      # library it links is the natives', native.ts path)
+      # seeded from pion-ui.yml's pion-client-core-contract, so the stdio driver built below takes what that built; the
+      # shell library it links is the natives', native.ts path)
       - id: pion-ui
         uses: ./.github/actions/pion-ui
-        with: { slot: check-side-core, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: check-side-core, seed: pion-ui-cas-client-core-contract-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: The Pion core's stdio driver
         run: |
           set -euo pipefail

@@ -663,11 +663,11 @@ fn ClientCore::answer_chat_view(
       }
       if refusal_freed && eff_th is Some(th) { self.local_outbox.pump_thread(self.rt, final_st, th) }
       self.spent_end("chat.attend", attend_from)
-      let shown = match page.older {
+      let shown = page.with_room(match page.older {
         ChatOlder::Reading => core_bus::TypedChatView::{ ..final_view, older: Some("reading") }
         ChatOlder::Failed(why) => core_bus::TypedChatView::{ ..final_view, older: Some("failed"), older_failed: Some(why) }
         ChatOlder::Ready(_) => final_view
-      }
+      })
       // The page still names the original station. Its thread is local to the destination.
       let shown = if final_st != st { core_bus::TypedChatView::{ ..shown, thread_moved: Some(true), thread_station: Some(final_st) } } else { shown }
       if projection.for_sub && eff_th is Some(th) { self.set_chat_answer_flags(page, final_st, row, shown, match held.last_thread() { Some(tr) => tr.rec; None => None }, compact); projection.page = Some((page, final_st, th)) }

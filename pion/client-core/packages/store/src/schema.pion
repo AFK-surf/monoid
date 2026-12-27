@@ -147,12 +147,10 @@ pub fn sql_entry_edit_index() -> String {
   "CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target'), json_extract(json, '$.kind')) WHERE json_extract(json, '$.kind') = 'edit'"
 }
 
-/// Whether an existing `entry_edit` index DDL already includes `$.kind` as a covering column.
+/// Whether an existing `entry_edit` index DDL matches the current covering definition (columns and WHERE predicate).
 pub fn sql_entry_edit_current(ddl : String) -> Bool {
-  ddl_has_all(ddl, ENTRY_EDIT_CURRENT)
+  spaced(sqlite_kept_ddl(ddl)) == spaced(sqlite_kept_ddl(sql_entry_edit_index()))
 }
-
-let ENTRY_EDIT_CURRENT : Array[String] = ["json_extract(json, '$.target')", "json_extract(json, '$.kind')) WHERE"]
 
 /// DDL creating the `said_drop` trigger with a covering `entry_edit` subquery so deleting an entry
 /// on the `WITHOUT ROWID` `entry` table avoids scanning the entire thread.
@@ -958,14 +956,41 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       }
       _ => ()
     }
-    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_counts', 'chat_counts_put', 'chat_counts_set', 'chat_counts_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_COUNTS_REMAKE)]) {
-      sql::SqlResult::Ok(rows) => if chat_counts_match(rows) {
-        match db.all("SELECT 1 FROM chat INDEXED BY chat_unmade WHERE made IS NULL LIMIT 1") {
-          sql::SqlResult::Ok(unmade) if unmade.length() == 0 => db.verified_tables.set("chat_counts", true)
-          _ => ()
+    // (edits and personal-folder reads go without `entry_edit`, `chat_pin_folder` or `chat_unmade` where a read-only database lacks or reshaped them;
+    // probed before `chat_counts` so an absent, wrong-table, or legacy `chat_unmade` skips the `INDEXED BY chat_unmade` probe below)
+    match db.all("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' AND name IN ('entry_edit','chat_pin_folder','chat_unmade')") {
+      sql::SqlResult::Ok(rows) => {
+        let defs : Map[String, (String, String)] = Map::new()
+        for r in rows { defs.set(sql::col_text(r, 0), (sql::col_text(r, 1), sql::col_text(r, 2))) }
+        match defs.get("entry_edit") {
+          Some((tbl, ddl)) if tbl == "entry" && sql_entry_edit_current(ddl) => ()
+          _ => db.indexes_later.set("entry_edit", true)
+        }
+        match defs.get("chat_pin_folder") {
+          Some((tbl, ddl)) if tbl == "chat" && chat_index_current("chat_pin_folder", ddl) => ()
+          _ => db.indexes_later.set("chat_pin_folder", true)
+        }
+        match defs.get("chat_unmade") {
+          Some((tbl, ddl)) if tbl == "chat" && chat_index_current("chat_unmade", ddl) => ()
+          _ => db.indexes_later.set("chat_unmade", true)
         }
       }
-      _ => ()
+      _ => {
+        for idx in ["entry_edit", "chat_pin_folder", "chat_unmade"] {
+          db.indexes_later.set(idx, true)
+        }
+      }
+    }
+    if !db.indexes_later.contains("chat_unmade") {
+      match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_counts', 'chat_counts_put', 'chat_counts_set', 'chat_counts_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_COUNTS_REMAKE)]) {
+        sql::SqlResult::Ok(rows) => if chat_counts_match(rows) {
+          match db.all("SELECT 1 FROM chat INDEXED BY chat_unmade WHERE made IS NULL LIMIT 1") {
+            sql::SqlResult::Ok(unmade) if unmade.length() == 0 => db.verified_tables.set("chat_counts", true)
+            _ => ()
+          }
+        }
+        _ => ()
+      }
     }
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_things'") {
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }

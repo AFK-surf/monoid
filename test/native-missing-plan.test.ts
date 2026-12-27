@@ -3340,6 +3340,7 @@ function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; 
   const lines = text.split("\n");
   const out: Array<{ name: string; runsOn: string; strategy: string; steps: string[] }> = [];
   const stepLists = new Map<string, string[]>();
+  const runAnchors = new Map<string, { block: boolean; text: string }>();
   let inJobs = false;
   let cur: { name: string; lines: string[] } | null = null;
   for (const line of lines) {
@@ -3370,12 +3371,19 @@ function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; 
     let inStrat = false;
     let inSteps = false;
     let curStep: string[] | null = null;
+    let runAnchor: { name: string; indent: number; lines: string[] } | null = null;
+    const flushRunAnchor = () => {
+      if (!runAnchor) return;
+      runAnchors.set(runAnchor.name, { block: true, text: runAnchor.lines.join("\n") });
+      runAnchor = null;
+    };
     for (const ln of raw.lines) {
       const rm = /^    runs-on:\s*(.+?)\s*$/.exec(ln);
       if (rm) runsOn = rm[1]!;
-      if (/^    strategy:\s*(?:#.*)?$/.test(ln)) { inStrat = true; inSteps = false; continue; }
+      if (/^    strategy:\s*(?:#.*)?$/.test(ln)) { flushRunAnchor(); inStrat = true; inSteps = false; continue; }
       const list = /^    steps:\s*(?:([&*])([\w-]+)\s*)?(?:#.*)?$/.exec(ln);
       if (list) {
+        flushRunAnchor();
         inStrat = false;
         inSteps = list[1] !== "*";
         if (list[1] === "&") stepLists.set(list[2]!, steps);
@@ -3387,6 +3395,7 @@ function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; 
         continue;
       }
       if (/^    [A-Za-z0-9_-]+:/.test(ln)) {
+        flushRunAnchor();
         inStrat = false;
         if (inSteps) {
           if (curStep) { steps.push(curStep.join("\n")); curStep = null; }
@@ -3395,14 +3404,42 @@ function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; 
       }
       if (inStrat) stratLines.push(ln);
       if (inSteps) {
+        if (runAnchor) {
+          const indent = ln.match(/^ */)![0].length;
+          if (ln.trim() === "" || indent > runAnchor.indent) {
+            runAnchor.lines.push(ln);
+          } else {
+            flushRunAnchor();
+          }
+        }
         if (/^      - /.test(ln)) {
+          flushRunAnchor();
           if (curStep) steps.push(curStep.join("\n"));
           curStep = [ln];
         } else if (curStep) {
-          curStep.push(ln);
+          const rref = /^( +run:)\s*\*([\w-]+)\s*(?:#.*)?$/.exec(ln);
+          if (rref) {
+            const shared = runAnchors.get(rref[2]!);
+            assert.ok(shared, `${raw.name} references unknown run *${rref[2]}`);
+            curStep.push(shared.block ? `${rref[1]} |\n${shared.text}` : `${rref[1]} ${shared.text}`);
+          } else {
+            curStep.push(ln);
+          }
+        }
+        if (!runAnchor && curStep) {
+          const rdef = /^( +)run:\s*&([\w-]+)\s*([|>][-+]?\s*(?:#.*)?|\S.*)$/.exec(ln);
+          if (rdef) {
+            const rest = rdef[3]!;
+            if (/^[|>][-+]?\s*(?:#.*)?$/.test(rest)) {
+              runAnchor = { name: rdef[2]!, indent: rdef[1]!.length, lines: [] };
+            } else {
+              runAnchors.set(rdef[2]!, { block: false, text: rest });
+            }
+          }
         }
       }
     }
+    flushRunAnchor();
     if (curStep) steps.push(curStep.join("\n"));
     return { name: raw.name, runsOn, strategy: stratLines.join("\n"), steps };
   }

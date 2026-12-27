@@ -423,10 +423,11 @@ test "peer-http: a connection lost at any step of a tunnel is told with its reas
     let said : Array[String] = []
     p.probe("w1", "st-b", 8080, fn(_ok : Bool, why : String) -> Unit { said.push(why) }, 1000L, WR_SECS)
     pdf_flush_relays(p, "st-b")
-    for n in 0..<(through + 1) {
+    // (of a connection made, why it closed is asked too: here the endpoint does not know)
+    for n in 0..<(if through > 0 { through + 2 } else { 1 }) {
       let mut call = 0L
       for id in p.forwards.calls.keys() { if p.forwards.calls[id] is Tunneling(_) { call = id } }
-      let d = if n < through { host_shim::ShellDone::{ id: call, error: "", json: "{\"id\":601}", bytes: None } } else { host_shim::ShellDone::{ id: call, error: error, json: "{}", bytes: None } }
+      let d = if n < through { host_shim::ShellDone::{ id: call, error: "", json: "{\"id\":601}", bytes: None } } else { host_shim::ShellDone::{ id: call, error: if n == through { error } else { "no handle 601" }, json: "{}", bytes: None } }
       debug_assert(said.length() == 0 && p.forward_completed(d, 1000L, WR_SECS), "call " + n.to_string() + " under way")
     }
     debug_assert(said.length() == 1, "told once")

@@ -393,6 +393,7 @@ test "opener_owed: a chat that comes to its leader's station keeps what the lead
 test "opener_owed: a store without the column tells its leaders from memory" (w : World) {
   station_sys::set_world(w)
   let a = oo_station(w, "st-a")
+  jno_must_run(a.db, "DROP INDEX IF EXISTS opened_chats_owed", [])
   jno_must_run(a.db, "ALTER TABLE opened_chats DROP COLUMN owed", [])
   a.chat("p")
   a.chat("c")
