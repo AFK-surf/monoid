@@ -50,8 +50,10 @@ fn title_tip_home() -> ui::Tester {
 }
 
 ///|
-/// The fixture's compact Comma sidebar on 大屏 with a mouse: row 1 running/unread with a long title, row 2 short.
-fn title_tip_compact_home() -> ui::Tester {
+/// The fixture's compact Comma sidebar on 大屏 with a mouse: row 1 running/unread with a long title, row 2 short,
+/// optionally followed by `extra_rows` extra chats so the list scrolls under its top bar.
+fn title_tip_compact_home(extra_rows? : Int, calls? : Array[String]) -> ui::Tester {
+  let extra_rows = extra_rows.unwrap_or(0)
   new_run()
   let source : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
   let made = fn() {
@@ -61,12 +63,21 @@ fn title_tip_compact_home() -> ui::Tester {
         let base = fixture_app("projects-arc-compact")
         let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
           guard name == "chats" else { return (base.topic_read)(name, params) }
-          let m1 = collections::ordered_map_from_array([("state", codec::Json::String("run")), ("unread", codec::Json::True)])
+          let m1 = collections::ordered_map_from_array([("state", codec::Json::String("run")), ("tone", codec::Json::String("busy")), ("unread", codec::Json::True)])
           let rows = [
             sffixture::row("c1", title_tip_long(), "ws1/st1", "2 分钟前", m1),
             sffixture::row("c2", title_tip_short(), "ws1/st1", "5 分钟前", collections::ordered_map_new()),
           ]
+          for i in 0..<extra_rows {
+            rows.push(sffixture::row("cx\{i}", "额外对话 \{i}：" + title_tip_long(), "ws1/st1", "10 分钟前", collections::ordered_map_new()))
+          }
           sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("daysAgo", codec::Json::Number(0.0, Option::None)), ("items", codec::Json::Array(rows))]))]))]))), error: Option::None, version: 1 }
+        }, call: fn(method_name, params, done) {
+          match calls {
+            Some(log) => log.push(method_name)
+            Option::None => ()
+          }
+          (base.call)(method_name, params, done)
         } }
         source.v = Some(src)
         src
@@ -90,6 +101,36 @@ fn title_tip_word_in(t : ui::Tester, rect : (Double, Double, Double, Double), pr
 }
 
 ///|
+/// The widest word drawn in `after` that was not already at the same slot in `before` inside `rect`.
+fn title_tip_new_word_in(before : Array[(String, Double, Double, Double, Double, Double)], after : Array[(String, Double, Double, Double, Double, Double)], rect : (Double, Double, Double, Double), prefix : String) -> (String, Double, Double, Double, Double, Double) {
+  let used = collections::arr_makei(before.length(), fn(_) { false })
+  let mut best : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+  for w in after {
+    if !w.0.starts_with(prefix) || w.1 < rect.0 - 1.0 || w.1 > rect.0 + rect.2 + 1.0 || w.2 < rect.1 - 1.0 || w.2 > rect.1 + rect.3 + 1.0 {
+      continue
+    }
+    let mut matched = false
+    for i in 0..<before.length() {
+      if !used[i] && before[i].0 == w.0 && (before[i].1 - w.1).abs() < 0.2 && (before[i].2 - w.2).abs() < 0.2 && (before[i].3 - w.3).abs() < 0.2 && (before[i].4 - w.4).abs() < 0.2 {
+        used[i] = true
+        matched = true
+        break
+      }
+    }
+    if !matched {
+      match best {
+        Some(prev) if w.3 <= prev.3 => ()
+        _ => best = Some(w)
+      }
+    }
+  }
+  match best {
+    Some(w) => w
+    Option::None => panic("no newly drawn tooltip word starting with \{prefix} inside rect")
+  }
+}
+
+///|
 /// Verifies a truncated sidebar title expands in place to the right without overlapping row 2 or row 1's status mark.
 fn assert_title_tip_expands_in_place(t : ui::Tester, label : String, compact : Bool) -> Unit {
   let row1 = t.get(.Link, label=label).rect
@@ -100,13 +141,25 @@ fn assert_title_tip_expands_in_place(t : ui::Tester, label : String, compact : B
   if !compact && row1.3 < 40.0 {
     panic("expected two-line row height >= 40, got \{row1.3}")
   }
+  let before_words = t.words()
   let before_word = title_tip_word_in(t, row1, "整理发布清单")
   let mark_right = if compact {
+    let mut found_mark = false
     let mut best = row1.0
     for a in t.drawn_instances() {
-      if a[1] >= row1.1 - 0.5 && a[1] + a[3] <= row1.1 + row1.3 + 0.5 && a[0] + a[2] <= before_word.1 + 0.5 && a[2] >= 6.0 && a[2] <= 24.0 {
+      if a[1] >= row1.1 - 0.5 && a[1] + a[3] <= row1.1 + row1.3 + 0.5 && a[0] >= row1.0 - 0.5 && a[0] + a[2] <= before_word.1 + 0.5 && a[2] >= 0.5 && a[2] <= 24.0 && a[11] > 0.01 {
+        found_mark = true
         if a[0] + a[2] > best { best = a[0] + a[2] }
       }
+    }
+    if !found_mark {
+      let seen : Array[String] = []
+      for a in t.drawn_instances() {
+        if a[1] >= row1.1 - 2.0 && a[1] <= row1.1 + row1.3 + 2.0 && a[0] <= before_word.1 + 2.0 {
+          seen.push("k=\{a[5]}@(\{a[0]},\{a[1]},\{a[2]},\{a[3]})a=\{a[11]}")
+        }
+      }
+      panic("missing compact status mark node in row 1 (row1=(\{row1.0},\{row1.1},\{row1.2},\{row1.3}) bw.x=\{before_word.1}): \{seen.join(", ")}")
     }
     best
   } else {
@@ -128,9 +181,12 @@ fn assert_title_tip_expands_in_place(t : ui::Tester, label : String, compact : B
   if compact && tip.0 < mark_right - 0.5 {
     panic("tip left \{tip.0} overlapped status mark right \{mark_right}")
   }
-  let tip_word = title_tip_word_in(t, tip, "整理发布清单")
+  let tip_word = title_tip_new_word_in(before_words, t.words(), tip, "整理发布清单")
   if (tip_word.1 - before_word.1).abs() > 0.5 || (tip_word.2 - before_word.2).abs() > 0.5 {
     panic("tip text (\{tip_word.1}, \{tip_word.2}) misaligned with row title (\{before_word.1}, \{before_word.2}) (compact=\{compact})")
+  }
+  if tip_word.3 <= before_word.3 + 1.0 || tip_word.5 < 0.99 {
+    panic("tip text did not expand at full opacity: tw.w=\{tip_word.3} bw.w=\{before_word.3} tw.a=\{tip_word.5} (compact=\{compact})")
   }
   if !t.corner_faults().is_empty() {
     panic("corner faults: \{t.corner_faults().join(", ")} (compact=\{compact})")
@@ -423,4 +479,73 @@ test "大屏: default two-line sidebar truncated title expands in place to the r
   let t = title_tip_home()
   assert_title_tip_expands_in_place(t, title_tip_long(), false)
   t.dispose()
+}
+
+///|
+test "大屏: clicking a sidebar row's archive button dismisses the expansion and archives the chat" {
+  let calls : Array[String] = []
+  let t = title_tip_compact_home(calls=calls)
+  let label = title_tip_long()
+  let row1 = t.get(.Link, label=label).rect
+  let bw = title_tip_word_in(t, row1, "整理发布清单")
+  title_tip_rest(t, (bw.1 + 12.0, bw.2 + bw.4 / 2.0))
+  if title_tips(t, label) != 1 {
+    panic("tip did not open before archive click")
+  }
+  let btn = match t.query(.Button, label=sf::t("web-main.chat.archiveNamed", args=[("title", label)])) {
+    Some(b) => b
+    Option::None => panic("missing archive button on hovered row")
+  }
+  t.tap(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
+  t.run_for(motion::pop_out_ms + ui::move_most_ms)
+  if title_tips(t, label) != 0 {
+    panic("tip stayed open after clicking archive button")
+  }
+  if !calls.contains("chat.archive") {
+    panic("clicking archive button did not call chat.archive: got \{calls.join(", ")}")
+  }
+  t.dispose()
+  sf::set_comma_look(false)
+}
+
+///|
+test "大屏: compact sidebar top_covered keeps flush rows aligned and hides half-row expansions" {
+  let t = title_tip_compact_home(extra_rows=32)
+  let label = title_tip_long()
+  let row1_0 = t.get(.Link, label=label).rect
+  let pad_y = ui::Space::px(.S1)
+  // Find the top_covered boundary via the sidebar's scrollable row starting position.
+  let top_edge = row1_0.1
+  let mut flush_row : Option[(Double, Double, Double, Double)] = Option::None
+  // Scroll down a few rows so a row can be placed flush under the sidebar top bar and then half-covered.
+  let probe_label = "额外对话 1：" + title_tip_long()
+  let probe0 = t.get(.Link, label=probe_label).rect
+  let delta_to_flush = probe0.1 - top_edge
+  t.wheel(row1_0.0 + row1_0.2 / 2.0, row1_0.1 + 120.0, delta_to_flush)
+  t.frame()
+  flush_row = Some(t.get(.Link, label=probe_label).rect)
+  let fr = match flush_row { Some(r) => r, Option::None => panic("missing scrolled row") }
+  let before_words = t.words()
+  let fw = title_tip_word_in(t, fr, "额外对话 1")
+  let at = (fw.1 + 12.0, fw.2 + fw.4 / 2.0)
+  title_tip_rest(t, at)
+  if title_tips(t, probe_label) != 1 {
+    panic("flush scrolled row did not expand in place at y=\{fr.1}")
+  }
+  let tip = t.get(.Tooltip, label=probe_label).rect
+  if (tip.1 - (fw.2 - pad_y)).abs() > 0.5 {
+    panic("flush row tip drifted vertically: tip.y=\{tip.1} expected=\{fw.2 - pad_y}")
+  }
+  let tw = title_tip_new_word_in(before_words, t.words(), tip, "额外对话 1")
+  if (tw.1 - fw.1).abs() > 0.5 || (tw.2 - fw.2).abs() > 0.5 {
+    panic("flush row tip text drifted: (\{tw.1}, \{tw.2}) != (\{fw.1}, \{fw.2})")
+  }
+  // Scroll 12pt more so the row is half-covered under top_covered: tip must hide immediately.
+  t.wheel(row1_0.0 + row1_0.2 / 2.0, row1_0.1 + 120.0, 12.0)
+  t.frame()
+  if title_tips(t, probe_label) != 0 {
+    panic("half-covered sidebar row kept expansion visible")
+  }
+  t.dispose()
+  sf::set_comma_look(false)
 }

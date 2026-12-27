@@ -91,3 +91,36 @@ test "a sub-chat's title cut short shows all of it in a tip as a mouse rests on 
     panic("a whole title showed a tip")
   }
 }
+
+///|
+test "sub-chat rows share one list TipLayer without panel_tips_lent so warmup skips delay across rows" {
+  let long1 = "第一条非常长的子会话标题用于验证未借出面板提示层时仍共享同一个提示组并支持快速切换"
+  let long2 = "第二条非常长的子会话标题用于验证跨行悬停立即原位展开无需重新等待延迟时间"
+  let opened = signals::signal([subchat_titled("a", long1), subchat_titled("b", long2)])
+  let t = ui::Tester::new(fn(_c) { }, w=800.0, h=400.0, platform=0, loc="src/sfpages/subchats_title_tip_wbtest_test.pion@stillfail")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(h) {
+      h.width(.Is(Some(280.0))) |> ignore
+      subchats_list_node(h, fn() { opened.get() })
+    })
+    |> ignore
+    sf::presented_nodes(root)
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let at1 = subchat_title_at(t, long1)
+  let at2 = subchat_title_at(t, long2)
+  subchat_title_rest(t, at1)
+  if subchat_title_tips(t, long1) != 1 {
+    panic("first sub-chat tip did not open")
+  }
+  // Moving immediately to row 2 must open within warmup (20ms << tip_delay_ms) because both rows share one TipLayer.
+  t.move_to(at2.0, at2.1)
+  t.run_for_exact(20.0)
+  if subchat_title_tips(t, long2) != 1 {
+    panic("second sub-chat tip did not skip delay via shared list TipLayer")
+  }
+  t.dispose()
+}

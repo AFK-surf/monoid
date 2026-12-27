@@ -121,7 +121,44 @@ pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
 }
 
 ///|
+fn tip_in_place_pad_l() -> Double {
+  ui::Space::px(.S1_5)
+}
+
+///|
+fn tip_in_place_pad_r() -> Double {
+  ui::Space::px(.S2_5)
+}
+
+///|
+fn tip_in_place_pad_y() -> Double {
+  ui::Space::px(.S1)
+}
+
+///|
+let tip_in_place_right_margin : Double = 12.0
+
+///|
 fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side : view::Side, delay : Double, skip : Bool, gap : Double, at_pointer : Bool, within : Bool, repeats : Bool, shortcut : String, pressed : Option[() -> Bool], in_place : Bool, text_style : Option[() -> ui::TextStyle], optical_ink : Bool, over_now : () -> Bool, armed : signals::Ref[Option[TipHand]], from_hover : Bool) -> TipHand {
+  let in_place_fits = fn() -> Bool {
+    guard in_place else { return true }
+    guard anchor.alive() else { return false }
+    let pad_l = tip_in_place_pad_l()
+    let pad_y = tip_in_place_pad_y()
+    let aid = anchor.id()
+    guard anchor.tree.beside_place_of(aid) is Some((ax, ay, alw, alh, ascale)) else { return false }
+    let (_, sy0, _, sy1) = anchor.tree.stays_bounds_of(aid)
+    let (vw, vh) = anchor.window()
+    let y0 = dmax(sy0, 0.0)
+    let y1 = dmin(sy1, vh)
+    let top_y = ay - pad_y * ascale
+    let bot_y = ay + alh * ascale + pad_y * ascale
+    if top_y < y0 - 0.5 || bot_y > y1 + 0.5 {
+      return false
+    }
+    let right_room = vw - (ax - pad_l * ascale) - tip_in_place_right_margin
+    right_room > alw * ascale + pad_l * ascale + 1.0
+  }
   let open : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   // (a finger held on its control: Held while it is down, Lifted a while once it is let go, till then or the next
   // press, wherever it lands; Free otherwise)
@@ -203,7 +240,7 @@ fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
     holder.show(fn() { open.get() }, leave=motion::pop_out_ms, fn(t) {
       t.over(.Is(true), loc="src/controls/tip_node.mbt:183:7-183:23@ui") |> ignore
       headless::tooltip_bubble(t, label, fn(b) {
-        tip_look_node(b, anchor, side, label, shortcut, fade, glide, gap, at_pointer, owner, in_place, text_style, optical_ink, loc="src/controls/tip_node.mbt:185:9-185:96@ui")
+        tip_look_node(b, anchor, side, label, shortcut, fade, glide, gap, at_pointer, owner, in_place, in_place_fits, text_style, optical_ink, loc="src/controls/tip_node.mbt:185:9-185:96@ui")
       }, loc="src/controls/tip_node.mbt:184:7-186:9@ui")
       |> ignore
     }, loc="src/controls/tip_node.mbt:182:5-188:7@ui")
@@ -219,6 +256,9 @@ fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
     if on &&
     (repeats || (shortcut == "" && anchor.shows_words_now(signals::untracked(label)))) &&
     !anchor.words_cut_now() {
+      return
+    }
+    if on && in_place && !in_place_fits() {
       return
     }
     let at = anchor.cause_at()
@@ -498,12 +538,12 @@ fn TipFade::shown(self : TipFade, t : view::View) -> Double {
 /// over and under it), as a single-line capsule (`tip_r`) with each cap `side / 2` round and concentric at `tip_key_in`
 /// inset, its words as far from its start as a tip of words alone has them.
 
-fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label : () -> String, shortcut : String, fade : TipFade, glide : motion::HandPart, gap : Double, at_pointer : Bool, owner : headless::TipOwner, in_place : Bool, text_style : Option[() -> ui::TextStyle], optical_ink : Bool, loc~ : String = "") -> Unit {
+fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label : () -> String, shortcut : String, fade : TipFade, glide : motion::HandPart, gap : Double, at_pointer : Bool, owner : headless::TipOwner, in_place : Bool, in_place_fits : () -> Bool, text_style : Option[() -> ui::TextStyle], optical_ink : Bool, loc~ : String = "") -> Unit {
   let theme = fn() { ui::tree_theme() }
   let anchor_id = anchor.id()
-  let pad_l = if in_place { ui::Space::px(.S1_5) } else { ui::Space::px(.S3) }
-  let pad_r = if in_place { ui::Space::px(.S2_5) } else { ui::Space::px(.S3) }
-  let pad_y = if in_place { ui::Space::px(.S1) } else { tip_py }
+  let pad_l = if in_place { tip_in_place_pad_l() } else { ui::Space::px(.S3) }
+  let pad_r = if in_place { tip_in_place_pad_r() } else { ui::Space::px(.S3) }
+  let pad_y = if in_place { tip_in_place_pad_y() } else { tip_py }
   let tip_r = fn() {
     let line = if in_place {
       match text_style {
@@ -533,9 +573,16 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
       along=.Start,
       offset=-pad_l,
       along_offset=-pad_y,
+      padding=0.0,
       flip=false,
       while_seen=true,
-      piece=fn(_, ah) { Some((0.0, 0.0, 0.0, ah)) },
+      piece=fn(_, ah) {
+        if in_place_fits() {
+          Some((0.0, 0.0, 0.0, ah))
+        } else {
+          Option::None
+        }
+      },
     ) |> ignore
   } else {
     t.beside(anchor_id, side=side, along=.Middle, offset=gap, at_pointer=at_pointer) |> ignore
@@ -552,8 +599,8 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
   let expansion_max_w = fn() -> Option[Double] {
     let vw = t.window_w()
     let (ax, _, _, _) = anchor.placed_window_base_now()
-    let room = dmax(120.0, vw - (ax - pad_l) - 12.0)
-    Some(dmin(680.0, room))
+    let room = vw - (ax - pad_l) - tip_in_place_right_margin
+    Some(if room > 0.0 { room } else { 0.0 })
   }
   // (in Comma's look its tooltip: rounded-md, a surface's half-point line, shadow-xs; read as it is made, as Comma's
   // other looks are)
@@ -578,10 +625,13 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
   }
   surface
   // (its ground in first, its words after, as kit's tip_in and pop_out have them (ground_first): the ground the first
-  // half of the way in, the words the second; going, the other way round)
+  // half of the way in, the words the second; going, the other way round. In-place expansions fade ground and text
+  // together so the underlying title never flashes blank.)
   .alpha(.By(fn() {
     let a = if headless::tip_owns(owner) { fade.shown(t) } else { 0.0 }
-    if a * 2.0 < 1.0 {
+    if in_place {
+      a
+    } else if a * 2.0 < 1.0 {
       a * 2.0
     } else {
       1.0
@@ -590,15 +640,30 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
   .hides(.By(fn() { !headless::tip_owns(owner) }), loc="src/controls/tip_node.mbt:513:3-532:50@ui")
   |> ignore
   let words_look = fn(wrap : Bool) -> view::WordsLook {
-    match text_style {
-      Some(ts) => {
-        let wl = ui::style_words(ts())
-        view::WordsLook::{ ..wl, wrap: wrap }
+    if in_place {
+      match text_style {
+        Some(ts) => {
+          let wl = ui::style_words(ts())
+          view::WordsLook::{ ..wl, wrap: false, max_lines: 1 }
+        }
+        Option::None => {
+          let (size, line) = theme().text_size(.Meta)
+          view::WordsLook::{ size: size, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 1, diagonal_fractions: false, pretty: false, tabular: Option::None }
+        }
       }
-      Option::None => {
-        let (size, line) = theme().text_size(.Meta)
-        view::WordsLook::{ size: size, weight: 400, line: line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
+    } else {
+      let (size, line) = theme().text_size(.Meta)
+      view::WordsLook::{ size: size, weight: 400, line: line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
+    }
+  }
+  let words_ink = fn() {
+    if in_place {
+      match text_style {
+        Some(ts) => ui::style_ink(ts())
+        Option::None => library_theme().p.text
       }
+    } else {
+      library_theme().p.text
     }
   }
   t.box(made_for=loc, fn(w) {
@@ -612,9 +677,12 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
         .shrink(.Is(1.0), loc="src/controls/tip_node.mbt:544:9-546:25@ui")
         .words(.By(fn() { label() }), loc="src/controls/tip_node.mbt:544:9-547:37@ui")
         .words_look(.By(fn() { words_look(true) }), loc="src/controls/tip_node.mbt:544:9-548:51@ui")
-        .ink(.By(fn() { library_theme().p.text }), loc="src/controls/tip_node.mbt:544:9-549:50@ui")
+        .ink(.By(words_ink), loc="src/controls/tip_node.mbt:544:9-549:50@ui")
         |> ignore
-        if optical_ink { l.words_optical_ink(.Is(true)) |> ignore }
+        if in_place {
+          l.cuts(.Is(true), loc="src/controls/tip_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/tip_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/tip_node.pion@ui") |> ignore
+          if optical_ink { l.words_optical_ink(.Is(true)) |> ignore }
+        }
       }, loc="src/controls/tip_node.mbt:543:7-551:9@ui")
       |> ignore
       w.box(fn(q) {
@@ -625,22 +693,29 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
       }, loc="src/controls/tip_node.mbt:553:7-558:9@ui")
       |> ignore
     } else {
-      w.words(.By(fn() { label() }), loc="src/controls/tip_node.mbt:561:7-561:36@ui").words_look(.By(fn() { words_look(true) }), loc="src/controls/tip_node.mbt:561:7-561:78@ui").ink(.By(fn() { library_theme().p.text }), loc="src/controls/tip_node.mbt:561:7-561:119@ui") |> ignore
-      if optical_ink { w.words_optical_ink(.Is(true)) |> ignore }
+      w.words(.By(fn() { label() }), loc="src/controls/tip_node.mbt:561:7-561:36@ui").words_look(.By(fn() { words_look(true) }), loc="src/controls/tip_node.mbt:561:7-561:78@ui").ink(.By(words_ink), loc="src/controls/tip_node.mbt:561:7-561:119@ui") |> ignore
+      if in_place {
+        w.cuts(.Is(true), loc="src/controls/tip_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/tip_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/tip_node.pion@ui") |> ignore
+        if optical_ink { w.words_optical_ink(.Is(true)) |> ignore }
+      }
     }
     // (its ground handed on among its layer's tips, its words with it: from where the one before was drawn, from its
     // middle)
     glide.draws(t, carries=w)
     w
     .alpha(.By(fn() {
-      // (of its ground's: what of the words shows over as much of the ground as there is)
-      let a = fade.shown(t)
-      let ground = if a * 2.0 < 1.0 { a * 2.0 } else { 1.0 }
-      let words = if a * 2.0 - 1.0 > 0.0 { a * 2.0 - 1.0 } else { 0.0 }
-      if ground > 0.0 {
-        words / ground
+      if in_place {
+        1.0
       } else {
-        0.0
+        // (of its ground's: what of the words shows over as much of the ground as there is)
+        let a = fade.shown(t)
+        let ground = if a * 2.0 < 1.0 { a * 2.0 } else { 1.0 }
+        let words = if a * 2.0 - 1.0 > 0.0 { a * 2.0 - 1.0 } else { 0.0 }
+        if ground > 0.0 {
+          words / ground
+        } else {
+          0.0
+        }
       }
     }), loc="src/controls/tip_node.mbt:566:5-577:8@ui")
     |> ignore
