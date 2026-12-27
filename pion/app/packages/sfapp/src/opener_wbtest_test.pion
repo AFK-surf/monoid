@@ -1573,6 +1573,15 @@ test "wide: subchat sibling stepper shows position, steps next/prev with boundar
       Some(n) => n
       Option::None => { sf::set_comma_look(false); panic("comma=\{comma}: expected 对话信息 button") }
     }
+    // Stepper sits strictly left of archive button when archive is visible
+    match t.query(.Button, label="归档") {
+      Some(archive_btn) =>
+      if prev_btn.rect.0 + prev_btn.rect.2 > archive_btn.rect.0 {
+        sf::set_comma_look(false)
+        panic("comma=\{comma}: subchat sibling stepper must sit left of archive button (prev_right=\{prev_btn.rect.0 + prev_btn.rect.2}, archive_left=\{archive_btn.rect.0})")
+      }
+      Option::None => ()
+    }
     // Vertical centerline alignment across counter, prev/next buttons, and info button
     let cy_info = info_btn.rect.1 + info_btn.rect.3 / 2.0
     let cy_next = next_btn.rect.1 + next_btn.rect.3 / 2.0
