@@ -181,6 +181,8 @@ struct WorkerRoot {
   mut session : Option[RuntimeSession]
   secure_waiting : Map[Int64, SecureCall]
   mut secure_next : Int64
+  accounts_io_waiting : Map[Int64, AccountsIoCall]
+  mut accounts_io_next : Int64
   secure_v2 : SecureV2State
   mut shadow_saying : Bool
   mut shadow_holding : Bool
@@ -200,6 +202,8 @@ fn new_worker_root() -> WorkerRoot {
     session: None,
     secure_waiting: Map::new(),
     secure_next: 0L,
+    accounts_io_waiting: Map::new(),
+    accounts_io_next: 0L,
     secure_v2: SecureV2State::new(),
     shadow_saying: false,
     shadow_holding: false,
@@ -606,6 +610,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   }
   close_session_dbs(sess)
   close_device_identity(sess)
+  accounts_io_clear()
   secure_close()
   shell_native::stop()
   log_runtime_close()
