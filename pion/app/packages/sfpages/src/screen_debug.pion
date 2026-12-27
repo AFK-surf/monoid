@@ -369,22 +369,35 @@ fn debug_said_by(v : view::View, pg : ScreenPage) -> Unit {
   if d.pages.is_empty() { d.said.clear() }
   d.pages.push(here)
   v.owns(fn() { if collections::arr_search(d.pages, here) is Some(i) { collections::arr_remove(d.pages, i) |> ignore } }) |> ignore
-  // (the last of each act's, each with when it was said)
+  // (the last of each act's, each with when it was said, and which of the window's toasts says them)
   let lately : signals::Ref[Array[(DebugSaid, Double)]] = signals::ref_new([])
+  let toast : signals::Ref[Int] = signals::ref_new(-1)
   v.reacts(fn() { d.told.get() }, fn(_) {
     let theirs = collections::arr_filter(d.said, fn(o) { o.at != here && d.pages.contains(o.at) })
     let ours = collections::arr_filter(d.said, fn(o) { o.at == here || !d.pages.contains(o.at) })
     d.said.clear()
     d.said.extend(theirs)
     let now = v.logic_at()
-    let all = fn() { collections::arr_map(lately.v, fn(l) { l.0.words }).join("\n") }
+    // (the same words of two of them once, where they were said last)
+    let all = fn() {
+      let lines : Array[String] = []
+      for l in lately.v {
+        if collections::arr_search(lines, l.0.words) is Some(i) { collections::arr_remove(lines, i) |> ignore }
+        lines.push(l.0.words)
+      }
+      lines.join("\n")
+    }
     let was = all()
     for one in ours {
-      lately.v = collections::arr_filter(lately.v, fn(l) { l.0.start == one.start && l.0.act != one.act && l.0.words != one.words && now - l.1 < sf::toast_ms })
+      lately.v = collections::arr_filter(lately.v, fn(l) { l.0.start == one.start && l.0.act != one.act && now - l.1 < sf::toast_ms })
       if one.words != "" { lately.v.push((one, now)) }
     }
     // (why one was not done goes from what is still there to be read as it is done after all, saying nothing)
-    if collections::arr_any(ours, fn(o) { o.words != "" }) || was != all() && sfbase::app.toast.untracked().words == was { sfbase::toast_here(all()) }
+    let there = sfbase::app.toast.untracked()
+    if collections::arr_any(ours, fn(o) { o.words != "" }) || was != all() && there.n == toast.v && there.words != "" {
+      sfbase::toast_here(all())
+      toast.v = sfbase::app.toast.untracked().n
+    }
   }, at_start=false)
 }
 
@@ -874,7 +887,6 @@ fn debug_relaunch(s : ScreenSess, d : DebugLogs, id : String, name : String, by 
     return
   }
   d.last_app.set(Some((id, name)))
-  d.last_start = d.device_gen
   d.restart_at.set(by)
   d.restarts += 1
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("app", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })
@@ -964,13 +976,13 @@ enum RestartFrom {
 /// told as it changes (a signal each). `failed`: why the log could not be read. `settings`: how the device is set, as it
 /// last answered, whether 录屏 is going with it; `sets`: the asks of it or to set it on their way, `sets_doubt` where the
 /// device is to be asked again after them (debug_set_ask); `settings_at`: the windows App or 设备 shows it in now, one for
-/// each. `last_app`: what the next 重启 App is for, last started again on which start of the device (`last_start`, its
-/// `device_gen`). `restart_at`: where the last restart was asked (restart_is_at), of the `restarts` asked here;
-/// `app_rows`: how many App's are there now, each with its row of it. `gone`: the apps taken off the device here, in
-/// turn, each with the start of it that was asked on. `place_asked`, `face_asked`: which of what asks the device's
-/// place here, and of what asks its face or finger, was pressed last, "" once that is answered, with how many were by
-/// then. `tidy_bar`: whether its status bar is tidy, None where that is not known. `said`: what is to be said of what was
-/// done (tell); `pages`: the windows with a page of the device, one for each page.
+/// each. `last_app`: what the next 重启 App is for. `restart_at`: where the last restart was asked (restart_is_at), of the
+/// `restarts` asked here; `app_rows`: how many App's are there now, each with its row of it. `apps_asks`: how often the
+/// device was asked here for its apps, or to do something with one; `gone`: the apps taken off it here, in turn, each with
+/// which of those asks that was and how many there were as it was answered. `place_asked`, `face_asked`: which of what asks
+/// the device's place here, and of what asks its face or finger, was pressed last, "" once that is answered, with how many
+/// were by then. `tidy_bar`: whether its status bar is tidy, None where that is not known. `said`: what is to be said of
+/// what was done (tell); `pages`: the windows with a page of the device, one for each page.
 struct DebugLogs {
   mut after : Double
   lines : signals::Signal[Array[DebugLine]]
@@ -989,11 +1001,11 @@ struct DebugLogs {
   shown : signals::Signal[Bool]
   mut shown_set : Bool
   last_app : signals::Signal[Option[(String, String)]]
-  mut last_start : Int
   restart_at : signals::Signal[RestartFrom]
   mut restarts : Int
   app_rows : signals::Signal[Int]
-  gone : signals::Signal[Array[(String, Int)]]
+  mut apps_asks : Int
+  gone : signals::Signal[Array[(String, Int, Int)]]
   said : Array[DebugSaid]
   pages : Array[Int]
   mut half_open : Bool
@@ -1155,10 +1167,10 @@ fn debug_logs_new() -> DebugLogs {
     shown_set: false,
     told: signals::signal(0),
     last_app: signals::signal(Option::None, same=fn(a, b) { a == b }),
-    last_start: 0,
     restart_at: signals::signal(RestartFrom::ToolKey, same=fn(a, b) { a == b }),
     restarts: 0,
     app_rows: signals::signal(0, same=fn(a, b) { a == b }),
+    apps_asks: 0,
     gone: signals::signal([]),
     said: [],
     pages: [],
@@ -1471,8 +1483,7 @@ fn debug_pane_node(k : view::View, pg : ScreenPage) -> Unit {
 /// What 重启 App's panel holds (its sending a notification and taking an app off alike): the apps as the device said
 /// them (None: still asked), why it did not (`failed`), each told as it changes, whether one is being done. `asked`:
 /// which of the restarts asked here (DebugLogs' `restarts`) was its last, -1 for none; `by`: where it was opened, a
-/// restart's; `gone_then`: how many had been taken off the device here (DebugLogs' `gone`) as the apps were asked for, on
-/// which start of it (`start`).
+/// restart's; `at`: which of the asks (DebugLogs' `apps_asks`) was the last for them, `said_at`: which they came of.
 struct DebugApps {
   apps : signals::Signal[Option[Array[codec::Json]]]
   failed : signals::Signal[String]
@@ -1481,8 +1492,8 @@ struct DebugApps {
   push : Option[String]
   uninstall : Bool
   by : RestartFrom
-  gone_then : Int
-  start : Int
+  mut at : Int
+  mut said_at : Int
 }
 
 ///|
@@ -1494,20 +1505,8 @@ fn debug_apps_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor, push? : Stri
   if !s.is_active_principal() {
     return
   }
-  let d : DebugApps = DebugApps::{ apps: signals::signal(Option::None), failed: signals::signal(""), going: false, asked: -1, push: push, uninstall: uninstall, by: by.unwrap_or(RestartFrom::ToolKey), gone_then: u.logs.gone.untracked().length(), start: u.logs.device_gen }
-  let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))]; collections::ordered_map_from_array(pairs) })
-  (s.src.call)("screen.apps", codec::Json::Object(params), fn(r) {
-    // (as many rows in the place of a line: the list goes to its height)
-    view::transition(fn() {
-      match r {
-        Ok(v) => d.apps.set(Some(settings::items(Some(v), "apps")))
-        Err(e) => {
-          d.failed.set(settings::text(Some(e), "message"))
-          d.apps.set(Some([]))
-        }
-      }
-    })
-  })
+  let d : DebugApps = DebugApps::{ apps: signals::signal(Option::None), failed: signals::signal(""), going: false, asked: -1, push: push, uninstall: uninstall, by: by.unwrap_or(RestartFrom::ToolKey), at: 0, said_at: 0 }
+  debug_apps_ask(s, u.logs, d)
   let open = fn() {
     // (what is chosen in it is what it is said to be for)
     let title = sf::t(if push is Some(_) { "web-pages.screen.debug.pushGo" } else if uninstall { "web-pages.screen.debug.uninstall" } else { "web-pages.screen.debug.relaunch" })
@@ -1521,14 +1520,40 @@ fn debug_apps_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor, push? : Stri
 }
 
 ///|
-/// The apps `d`'s list offers: as the device said them, but those taken off it here since they were asked for. One that
-/// was asked before the device last started, answered only now, may be on it again: a list of what it has since says.
+/// The device asked for the apps of `d`'s list, which takes the answer to its last ask alone; one there already stays as
+/// it was where that is a no.
+fn debug_apps_ask(s : ScreenSess, logs : DebugLogs, d : DebugApps) -> Unit {
+  logs.apps_asks += 1
+  let at = logs.apps_asks
+  d.at = at
+  let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))]; collections::ordered_map_from_array(pairs) })
+  (s.src.call)("screen.apps", codec::Json::Object(params), fn(r) {
+    if d.at != at { return }
+    // (as many rows in the place of a line: the list goes to its height)
+    view::transition(fn() {
+      match r {
+        Ok(v) => {
+          d.said_at = at
+          d.failed.set("")
+          d.apps.set(Some(settings::items(Some(v), "apps")))
+        }
+        Err(e) => if d.apps.untracked() is Option::None {
+          d.failed.set(settings::text(Some(e), "message"))
+          d.apps.set(Some([]))
+        }
+      }
+    })
+  })
+}
+
+///|
+/// The apps `d`'s list offers: as the device said them, but those taken off it here that were asked to be after these
+/// were asked for.
 fn debug_apps_there(logs : DebugLogs, d : DebugApps) -> Array[codec::Json] {
   let gone = logs.gone.get()
-  let since = collections::array_slice_clamp(gone, d.gone_then, gone.length())
   collections::arr_filter(d.apps.get().unwrap_or([]), fn(a) {
     let id = settings::text(Some(a), "id")
-    !collections::arr_any(since, fn(g) { g.0 == id && g.1 >= d.start })
+    !collections::arr_any(gone, fn(g) { g.0 == id && g.1 > d.said_at })
   })
 }
 
@@ -1549,6 +1574,8 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
   let here = fn() { op != "screen.relaunch" || in_list() }
   // (shut: what it asked last turns at what opened it, one asked elsewhere since where that was)
   v.on_leaving(fn() { if d.asked == logs.restarts { logs.restart_at.set(d.by) } }) |> ignore
+  // (one taken off as these were asked for: not yet as they were said, or on the device again by then, as it says now)
+  v.reacts(fn() { logs.gone.get() }, fn(gone) { if collections::arr_any(gone, fn(g) { g.1 < d.at && g.2 >= d.at }) { debug_apps_ask(s, logs, d) } })
   let there = fn() { debug_apps_there(logs, d) }
   let none = fn() { there().is_empty() }
   sf::panel_group_node(v, fn() { "" }, fn(g) {
@@ -1583,7 +1610,6 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
           Option::None => {
             // (App's row for another app opens under this one's: what is below goes down to its place)
             view::transition(fn() { logs.last_app.set(Some((id, name))) })
-            logs.last_start = logs.device_gen
             logs.restart_at.set(.AppsList)
             logs.restarts += 1
             d.asked = logs.restarts
@@ -1591,14 +1617,16 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
           }
         }
         let my_gen = logs.device_gen
+        let restarts = logs.restarts
+        logs.apps_asks += 1
+        let at = logs.apps_asks
         debug_ask(s, op, codec::Json::Object(params), fn(r) {
           d.going = false
-          // (one taken off is offered in no list, its row closes; the next 重启 App is not for it, but where it was started
-          // again since the device came back, on it again)
+          // (one taken off: its row closes, and the next 重启 App is not for it, but where one was asked for since)
           if d.uninstall && r is Ok(_) {
             view::transition(fn() {
-              logs.gone.set(collections::arr_concat(logs.gone.untracked(), [(id, my_gen)]))
-              if logs.last_start <= my_gen && logs.last_app.untracked() is Some((last, _)) && last == id { logs.last_app.set(Option::None) }
+              logs.gone.set(collections::arr_concat(logs.gone.untracked(), [(id, at, logs.apps_asks)]))
+              if logs.restarts == restarts && logs.last_app.untracked() is Some((last, _)) && last == id { logs.last_app.set(Option::None) }
             })
           }
           if my_gen == logs.device_gen {
