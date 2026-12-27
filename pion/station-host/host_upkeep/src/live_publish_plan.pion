@@ -501,7 +501,7 @@ fn live_build_plan(
     let picked = live_pick_present_meta(previous, hash, head.files[hash], inv.present)
     if picked.is_none() {
       if let Some(list) = previous.get(hash) {
-        for m in list { if inv_state.confirmed_broken_locators.contains(m.stored_sha256) || (required && inv_state.confirmed_broken_paths.contains(m.stored_sha256)) { broken_prev_hashes.set(hash, true); break } }
+        for m in list { if inv_state.confirmed_broken_locators.contains(m.stored_sha256) || (required && inv_state.confirmed_broken_paths.contains(m.stored_sha256)) { broken_prev_hashes.set(hash, false); break } }
       }
     }
     if !required {
@@ -511,6 +511,7 @@ fn live_build_plan(
     }
     match picked { Some(m) => meta.set(hash, m); None => need.push(hash) }
   }
+  live_note_broken_prev_chunks(heads, head, tf, inv.present, inv_state, broken_prev_hashes)
   let pending = live_order_pending(tf, head.files, inv.present, hot_chunks)
   let partial = pass == 0 && pending.length() > 0 && current.is_none()
   let attachments = need.length()

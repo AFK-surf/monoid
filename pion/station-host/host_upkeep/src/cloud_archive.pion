@@ -693,7 +693,7 @@ fn ArchiveWriter::known(self : ArchiveWriter,id : String) -> Result[Bool,String]
   if id.starts_with("b:") || (value.starts_with("b:s:") && value.length()==68) {
     match cat.verify_small([if id.starts_with("b:") { id } else { value }]) {
       Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
-        if id.starts_with("b:") { cat.forget_pack_item(id)? } else { cat.forget_small(id.slice(2,id.length()))? }
+        if id.starts_with("b:") { cat.forget_pack_item(id, at=Some(cat.client.catalog_time()))? } else { cat.forget_small(id.slice(2,id.length()), at=Some(cat.client.catalog_time()))? }
         return Ok(false)
       }
       Err(e) => return Err(e)

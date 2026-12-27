@@ -319,3 +319,103 @@ test "R11 P2-1: live_adopt_cas forget_small writes d: marker when archive still 
   debug_assert(!after.previous.contains(pack_path), "pack L must not be retired while archive holds B")
   rig.close()
 }
+
+fn r12_run_transcript_step_case(b_readable : Bool, fail_404_limit : Int, tag : String) -> Unit {
+  let gen = if tag == "p1a" { "aa000000-00000121" } else if tag == "p1b" { "aa000000-00000122" } else { "aa000000-00000123" }
+  let base_rig = r9_isolated_rig("w10a-r12-" + tag, "r12-" + tag, gen)
+  let t = station_replica::NormalizedS3Target::{ ..base_rig.target, include_transcripts: true, include_attachments: true }
+  let c = station_replica::S3Client::new(t, fn() { 1700000000000L }, base_rig.bucket.send(t.bucket))
+  let lvl = S3Level::{ ..base_rig.level, client: c, sink: Some(c.to_sink()) }
+  let rig = W8hRig::{ ..base_rig, target: t, client: c, level: lvl }
+  let b0 = rig.write_batch(1L, 1L, "r12-b0-" + tag, 128)
+  let b_bytes = w8h_bytes("r12-chunk-b-" + tag, 614400)
+  let b_hash = crypto::sha256_hex(b_bytes)
+  let (_, b_packed) = cas_pack(b_bytes)
+  debug_assert(!station_replica::bundle_eligible(b_bytes.length()) && !station_replica::bundle_eligible(b_packed.length()), tag + ": B is direct CAS")
+  let b_path = rig.root + "/" + b_hash
+  debug_assert(station_sys::write_file_atomic(b_path, b_bytes), tag + ": write B")
+  let a_bytes = w8h_bytes("r12-att-a-" + tag, 400)
+  let a_hash = crypto::sha256_hex(a_bytes)
+  let a_path = rig.root + "/" + a_hash
+  debug_assert(station_sys::write_file_atomic(a_path, a_bytes), tag + ": write A")
+  let mut saved_pin : Option[station_replica::FencePin] = None
+  let mut receipt : Option[LiveReceipt] = None
+  let seed_open = fn() -> Result[Catalog, String] {
+    let acc = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: saved_pin, check: fn() { Ok(()) }, save: fn(p, _) { saved_pin = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(rig.client, "w1", ORIGIN, Some(acc), sink=Some(rig.client.to_sink()))
+  }
+  let tf_map : Map[String, Int64] = Map::new()
+  tf_map.set(b_hash, b_bytes.length().to_int64())
+  let h1 = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), gen: gen, made: 1L, transcript_files: Some(tf_map), partial: true }
+  let seed_paths : Map[String, String] = Map::new()
+  seed_paths.set(b_hash, b_path)
+  debug_assert(live_publish(rig.level, rig.root, h1, seed_open, lpv_sources(seed_paths), fn(_) {}, false, fn(_) {}, None, "r12-seed-" + tag, fn(r) { receipt = Some(r) }) == Ok(0), tag + ": seed h1")
+  let cat0 = rig.open()
+  let cas_path = live_ok(cat0.get("c:" + b_hash)).unwrap_or("")
+  debug_assert(cas_path.contains("/objects/cas/"), tag + ": B stored as direct CAS")
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(cas_path), tag + ": B exists in bucket")
+  if !b_readable { let _ = station_sys::unlink(b_path) }
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let mut fail_left = fail_404_limit
+  let mut saw_404 = 0
+  let mut b_heads = 0
+  let mut head_puts = 0
+  let send = fn(m : String, u : String, hs : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(u.split("?")[0])
+    if m == "PUT" && clean.contains("/objects/head/") { head_puts += 1 }
+    if m == "HEAD" && clean.ends_with("/" + cas_path) {
+      b_heads += 1
+      if fail_left > 0 {
+        fail_left -= 1
+        saw_404 += 1
+        return test_s3_reply(404, Bytes::new(0))
+      }
+    }
+    raw_send(m, u, hs, body)
+  }
+  let client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
+  let level = S3Level::{ ..rig.level, client: client, sink: Some(client.to_sink()) }
+  let open_fn = fn() -> Result[Catalog, String] {
+    let acc = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: saved_pin, check: fn() { Ok(()) }, save: fn(p, _) { saved_pin = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(level.client, "w1", ORIGIN, Some(acc), sink=level.sink)
+  }
+  let f2 : Map[String, Int64] = Map::new()
+  f2.set(a_hash, a_bytes.length().to_int64())
+  let h2 = station_replica::Head::{ ..test_head(2L, [b0], f2), gen: gen, made: 1L, transcript_files: Some(tf_map), partial: false }
+  let paths2 : Map[String, String] = Map::new()
+  paths2.set(a_hash, a_path)
+  if b_readable { paths2.set(b_hash, b_path) }
+  let res = live_publish(level, rig.root, h2, open_fn, lpv_sources(paths2), fn(_) {}, false, fn(_) {}, receipt, "r12-pub-" + tag, fn(r) { receipt = Some(r) },
+    step_ms=3600000L, step_staged=1L)
+  let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(saw_404 == fail_404_limit, tag + ": injected HEAD 404 count")
+  debug_assert(b_heads >= 2, tag + ": step 2 must re-check B after step 1 live_claimed, got " + b_heads.to_string())
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(cas_path), tag + ": cloud CAS chunk B must remain in bucket, res=" + res_s + " head_puts=" + head_puts.to_string())
+  let after = rig.open()
+  debug_assert(!after.previous.contains(cas_path), tag + ": cloud CAS chunk B must never be retired")
+  let (view, restored) = live_ok(live_restore(rig.client, "w1", ORIGIN, gen))
+  debug_assert(restored.head.files.contains(a_hash) && restored.chunks.contains(b_hash) && live_ok(view.read(restored, "", b_hash)) == Some(b_bytes), tag + ": A claimed and chunk B retained byte-for-byte")
+  if !b_readable && fail_404_limit >= 2 {
+    debug_assert(res == Err("Missing local transcript chunk"), tag + ": step 2 fails on missing chunk B while preserving cloud B, got " + res_s)
+    debug_assert(restored.head.to == 1L && restored.head.partial, tag + ": claimed head stayed at to=1 partial=true")
+  } else {
+    debug_assert(res == Ok(0), tag + ": step 2 converges once B is healthy/readable, got " + res_s)
+    debug_assert(restored.head.to == 2L && !restored.head.partial, tag + ": final head converged to to=2")
+  }
+  rig.close()
+}
+
+test "R12 P1-a: same-gen partial old head stepped with pure transcript chunk B single HEAD 404 preserves B and converges" (w : World) {
+  station_sys::set_world(w)
+  r12_run_transcript_step_case(false, 1, "p1a")
+}
+
+test "R12 P1-b: same-gen partial old head stepped with persistent chunk B HEAD 404 fails before dropping B" (w : World) {
+  station_sys::set_world(w)
+  r12_run_transcript_step_case(false, 2, "p1b")
+}
+
+test "R12 P1-c: same-gen partial old head with readable pure transcript chunk B converges after live_claimed step" (w : World) {
+  station_sys::set_world(w)
+  r12_run_transcript_step_case(true, 1, "p1c")
+}

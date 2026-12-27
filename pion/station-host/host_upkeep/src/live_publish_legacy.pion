@@ -117,9 +117,29 @@ fn live_recover_attachment_unlocked(
   Ok(None)
 }
 
-fn live_has_unreplaced_broken(plan : LivePlan, meta : Map[String, station_replica::FileMeta]) -> Bool {
+fn live_note_broken_prev_chunks(
+  heads : Map[String, LiveHead],
+  head : station_replica::Head,
+  tf : Map[String, Int64],
+  present : Map[String, Bool],
+  inv_state : LiveInvState,
+  broken_prev_hashes : Map[String, Bool],
+) -> Unit {
+  for hash in tf.keys() {
+    if head.files.contains(hash) || present.contains(hash) { continue }
+    if !inv_state.confirmed_broken_locators.contains(hash) && !inv_state.confirmed_broken_paths.contains(hash) { continue }
+    for g in heads.keys() {
+      let h = heads[g]
+      if !h.legacy && h.chunks.contains(hash) { broken_prev_hashes.set(hash, true); break }
+    }
+  }
+}
+
+fn live_has_unreplaced_broken(plan : LivePlan, meta : Map[String, station_replica::FileMeta], present : Map[String, Bool]) -> Bool {
   for hash in plan.broken_prev_hashes.keys() {
-    if !meta.contains(hash) { return true }
+    if meta.contains(hash) { continue }
+    if plan.broken_prev_hashes[hash] && present.contains(hash) { continue }
+    return true
   }
   false
 }

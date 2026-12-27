@@ -365,7 +365,7 @@ fn live_prewrite_pass(
     }
     let mut is_stepped_claim = false
     let (pub_head, pub_meta, retire_arg, chk_arg, pub_logs, keep_ledger) = match plan.current {
-      Some(old) if stager.stepped && (!old.head.partial || live_has_unreplaced_broken(plan, meta_copy)) => {
+      Some(old) if stager.stepped && (!old.head.partial || live_has_unreplaced_broken(plan, meta_copy, inv_copy.present)) => {
         is_stepped_claim = true
         let (claimed, claims) = live_claimed(old, head, tf, meta_copy, inv_copy.present)
         (claimed, claims, false, None, Some(old.logs), true)
@@ -474,8 +474,8 @@ fn live_prewrite_pass(
     let released_hashes : Array[String] = []
     for hash in before.stored.keys() { if !after.stored.contains(hash) { released_hashes.push(hash) } }
     for hash in live_by_page(snap, "f:", released_hashes) {
-      snap.set("f:" + hash, None)?
-      snap.release_cas(hash)?
+      match snap.set("f:" + hash, None) { Ok(()) => (); Err(e) => { adopt_precheck_err = Some(e); return Err(e) } }
+      match snap.release_cas(hash) { Ok(()) => (); Err(e) => { adopt_precheck_err = Some(e); return Err(e) } }
     }
     let added_hashes : Array[String] = []
     for hash in after.stored.keys() { if !before.stored.contains(hash) { added_hashes.push(hash) } }

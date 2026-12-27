@@ -227,7 +227,8 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
   prewrite_broken : Option[Map[String, String]] = None,
   broken_locs : Option[Map[String, Bool]] = None,
   known_broken_locs : Option[Map[String, Bool]] = None,
-  verified_packs : Option[LiveVerifiedPacks] = None) -> Result[Bool, String] {
+  verified_packs : Option[LiveVerifiedPacks] = None,
+  mark_now_ms : Int64 = -1L) -> Result[Bool, String] {
   if prev_set.contains(c.path) {
     let _ = carry.cas.remove(c.stored)
     return Ok(false)
@@ -274,7 +275,7 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
         }
         None => ()
       }
-      cat.forget_small(c.stored, at=Some(now_ms))?
+      cat.forget_small(c.stored, at=Some(if mark_now_ms >= 0L { mark_now_ms } else { now_ms }))?
     }
     Some(prior) => {
       if !prev_set.contains(prior) {
@@ -327,7 +328,8 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
   prewrite_broken : Option[Map[String, String]] = None,
   broken_locs : Option[Map[String, Bool]] = None,
   known_broken_locs : Option[Map[String, Bool]] = None,
-  verified_packs : Option[LiveVerifiedPacks] = None) -> Result[Bool, String] {
+  verified_packs : Option[LiveVerifiedPacks] = None,
+  mark_now_ms : Int64 = -1L) -> Result[Bool, String] {
   if prev_set.contains(b.path) {
     live_drop_carry_bundle(carry, b)
     return Ok(false)
@@ -380,7 +382,7 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
           None => ()
         }
         if kept_small { continue }
-        cat.forget_small(stored, at=Some(now_ms))?
+        cat.forget_small(stored, at=Some(if mark_now_ms >= 0L { mark_now_ms } else { now_ms }))?
         adopt.push(stored)
       }
       Some(prior) => {
