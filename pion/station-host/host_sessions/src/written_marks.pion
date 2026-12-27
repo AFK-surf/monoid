@@ -126,6 +126,15 @@ fn marks_read(marks : String, turn : String) -> Map[String, (Int, base_codec::Js
   out
 }
 
+// The same, what is in each by the name Claude Code knows it by.
+fn marks_read_named(marks : String, turn : String) -> Array[(String, Array[(Int, base_codec::Json, base_codec::Json)])] {
+  let out : Array[(String, Array[(Int, base_codec::Json, base_codec::Json)])] = []
+  for mark in marks_of(marks, turn) {
+    if prop(mark, "read") is Bool(true) && field(mark, "uuid") != "" { out.push((field(mark, "uuid"), mark_refs(mark))) }
+  }
+  out
+}
+
 // The same by the names Claude Code knows its writes by: nothing waits for them any more.
 fn marks_settled(marks : String, turn : String) -> Array[MarkTaken] {
   let out : Array[MarkTaken] = []
@@ -266,14 +275,17 @@ fn written_began(run : Running, p : PendingInput) -> Array[MarkTaken] {
   out
 }
 
-// What `run` has in flight of `unnamed` (`written_ids_mend`) went under those names.
-fn written_also(run : Running, unnamed : Array[(String, Array[(Int, base_codec::Json, base_codec::Json)])]) -> Array[MarkTaken] {
+// What `run` has in flight that went under those names whole. (Of a write with more in it, a read of that name says nothing.)
+fn written_also(run : Running, named : Array[(String, Array[(Int, base_codec::Json, base_codec::Json)])]) -> Array[MarkTaken] {
   let out : Array[MarkTaken] = []
-  for u in unnamed {
+  for u in named {
+    let held : Map[String, Bool] = Map::new()
+    for r in u.1 { held.set(ref_name(r), true) }
     for b in run.queue.written {
-      let mut of_it = false
-      for h in written_refs(b.pending) { for r in u.1 { if ref_name(h) == ref_name(r) { of_it = true } } }
-      if of_it { out.push(MarkTaken::{ seq: b.seq, first: false, id: u.0, text: ALSO_UNDER }) }
+      let refs = written_refs(b.pending)
+      let mut whole = refs.length() > 0
+      for r in refs { if !held.contains(ref_name(r)) { whole = false } }
+      if whole { out.push(MarkTaken::{ seq: b.seq, first: false, id: u.0, text: ALSO_UNDER }) }
     }
   }
   out
@@ -286,25 +298,33 @@ fn written_also(run : Running, unnamed : Array[(String, Array[(Int, base_codec::
 fn written_marks_told(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, marks : String, at : Int64, log_err : (String) -> Unit, noted~ : Option[Channel[String]] = None) -> Bool {
   let run = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return false }
   run.queue.asking = false
+  // (before that lets go of them: what was written under a name nobody had kept is waited for by none, though it was read)
+  let read = if run.queue.exact && !run.compact { written_also(run, marks_read_named(marks, turn)) } else { [] }
   if run.queue.enabled && !run.compact {
     if let Err(e) = written_marks_settle(db, owner, key, run, marks, at) { log_err("messages read before not noted: " + e.message) }
   }
   if run.queue.exact && !run.compact {
     let (p, first) = written_marked(marks, turn)
-    let settled = marks_settled(marks, turn)
+    for t in marks_settled(marks, turn) { read.push(t) }
     match owed_not_taken(db, owner.notices, key, run, marks) {
-      Ok(names) => { for t in names { settled.push(t) } }
+      Ok(names) => { for t in names { read.push(t) } }
       Err(e) => log_err("what its runner never took not noted: " + e.message)
     }
     let held = written_steers_keep(db, key, turn, p)
     let unnamed = written_ids_mend(db, key, turn, marks, log_err)
-    let kept = match held { Ok(_) => written_steers_taken_up(db, key, run, run.input, read=settled); Err(e) => Err(e) }
-    if let Err(e) = kept { log_err("messages its runner took not noted: " + e.message) }
-    let also = written_also(run, unnamed)
-    if also.length() > 0 { let _ = run.input.send(taken_line(run.queue.seq, also)) }
-    // (said apart from the taking up: a station before this one may have kept it, so it was taken up as the turn was)
-    let began = if first { written_began(run, p) } else { [] }
-    if began.length() > 0 { let _ = run.input.send(taken_line(run.queue.seq, began)) }
+    // (what the turn began with too, though none was taken up now: a station before this one may have kept it, so it was
+    // taken up as the turn was)
+    let more = fn() -> Array[MarkTaken] {
+      let also = written_also(run, unnamed)
+      if first { for t in written_began(run, p) { also.push(t) } }
+      also
+    }
+    let kept = match held { Ok(_) => written_steers_taken_up(db, key, run, run.input, read~, more~); Err(e) => Err(e) }
+    if let Err(e) = kept {
+      log_err("messages its runner took not noted: " + e.message)
+      for t in more() { read.push(t) }
+      if read.length() > 0 { let _ = run.input.send(taken_line(run.queue.seq, read)) }
+    }
   } else if run.queue.enabled && !run.compact {
     let tell = fn(line : String) -> Bool { (match noted { Some(n) => n.send(line); None => false }) || run.input.send(line) }
     if let Err(e) = written_marks_taken(db, key, run, marks, tell) { log_err("messages its runner took not taken up: " + e.message) }

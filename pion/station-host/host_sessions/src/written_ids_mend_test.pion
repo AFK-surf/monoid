@@ -105,3 +105,53 @@ test "written ids: what a person's stop let go of gets no name back from its run
   debug_assert(wmend_named(b) == 0L, "none to look for")
   b.close()
 }
+
+test "written ids: one read before its turn was taken up, under a name nobody had kept, is waited for no more" (w : World) {
+  station_sys::set_world(w)
+  let a = on_station(w, "st-a")
+  let one = wmend_written(a, 101, true, true)
+  let two = wmend_written(a, 102, true, true)
+  let b = a.again(w)
+  let (run, raw) = b.takes_up("p1")
+  let reader = wmend_follows(b, run, raw, [mark_read(written_mark("p1", Some(wmend_pending(101)), uuid=one)), written_mark("p1", Some(wmend_pending(102)), uuid=two)], wm_log)
+  debug_assert(wmend_delivered(b, 101) && !wmend_delivered(b, 102) && reader.waits(), "the first was read, as its runner says")
+  wmend_hears(b, reader, two)
+  debug_assert(wmend_delivered(b, 102) && !reader.waits() && run.queue.written.length() == 0, "nothing holds up its turn's end")
+  b.close()
+}
+
+test "written ids: a write with two messages in it is not read by the name one of them went under again" (w : World) {
+  station_sys::set_world(w)
+  let a = on_station(w, "st-a")
+  dreg_insert_incoming(a.db, "p", false, 101, "message 101", WID_AT + 101L)
+  dreg_insert_incoming(a.db, "p", false, 102, "message 102", WID_AT + 102L)
+  let both = PendingInput::{ ..wmend_pending(101), deliveries: [wmend_pending(101).deliveries[0], wmend_pending(102).deliveries[0]] }
+  let first = written_id_for(a.db, "p", "p1", both, WID_AT + 110L)
+  debug_assert(written_steers_keep(a.db, "p", "p1", both).is_ok())
+  let mut again = ""
+  wmend_refused(a, true, fn() -> Unit { again = written_id_for(a.db, "p", "p1", wmend_pending(102), WID_AT + 120L) })
+  let b = a.again(w)
+  let (run, raw) = b.takes_up("p1")
+  let reader = wmend_follows(b, run, raw, [written_mark("p1", Some(both), uuid=first), written_mark("p1", Some(wmend_pending(102)), uuid=again)], wm_log)
+  wmend_hears(b, reader, again)
+  debug_assert(!wmend_delivered(b, 101) && reader.waits(), "the other is not read by that")
+  wmend_hears(b, reader, first)
+  debug_assert(wmend_delivered(b, 101) && wmend_delivered(b, 102) && !reader.waits(), "both by the name of their own")
+  b.close()
+}
+
+test "written ids: a turn taken up is told of its writes in two lines at most, so nothing it is sent waits for room" (w : World) {
+  station_sys::set_world(w)
+  let a = on_station(w, "st-a")
+  dreg_insert_incoming(a.db, "p", false, 100, "what it began with", WID_AT)
+  let one = wmend_written(a, 101, true, true)
+  let two = wmend_written(a, 102, true, false)
+  let three = wmend_written(a, 103, true, true)
+  let b = a.again(w)
+  let (run, raw) = b.takes_up("p1")
+  let marks = [written_mark("p1", Some(wmend_pending(100)), first=true, uuid="origin"), mark_read(written_mark("p1", Some(wmend_pending(101)), uuid=one)), written_mark("p1", Some(wmend_pending(102)), uuid=two), written_mark("p1", Some(wmend_pending(103)), uuid=three)]
+  let _ = written_marks_told(b.db, b.owner, "p", "p1", wm_marks(marks), WID_AT + 190L, wm_log)
+  let line = wm_taken(run)
+  debug_assert(raw != "" && taken_of(line) is Some(ts) && ts.length() > 3 && wm_taken(run) == "", "all in one: " + line)
+  b.close()
+}

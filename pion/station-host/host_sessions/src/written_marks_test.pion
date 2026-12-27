@@ -83,7 +83,8 @@ test "written marks: written as the station went and not noted, a message is not
       let (next, run) = wm_next(w, dir, db)
       let _ = written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log)
       debug_assert(ws_rows(db) == 1L, "kept as its process's")
-      debug_assert(wm_named(wm_taken(run)) && wm_taken(run) == (if first { wm_began(1) } else { "" }), "its runner told to wait for the read")
+      let told = taken_of(wm_taken(run)).unwrap_or([])
+      debug_assert(told.length() == (if first { 2 } else { 1 }) && wm_named(taken_line(1, [told[0]])) && (!first || taken_line(1, [told[1]]) == wm_began(1)) && wm_taken(run) == "", "its runner told to wait for the read, in one line")
       debug_assert(pt_deliver(w, db, next, WS_KEY, [], [], 2350L).is_ok() && wm_taken(run) == "" && dreg_stamp_of(db, WS_KEY, letter, "unread words") == -1L, "neither written again nor taken as read")
       debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, BatchReceipt::Through, 2400L).is_ok())
       debug_assert(dreg_stamp_of(db, WS_KEY, letter, "unread words") == 2400L && ws_rows(db) == 0L && ws_ends(w, dir, db, next).length() == 0, "read: never given again")
@@ -155,7 +156,7 @@ test "written marks: what was read, or handed over as unread, is not taken up a 
   debug_assert(ws_rows(db) == 1L && run.queue.written.length() == 1, "its thread was told to wait for it")
   let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark_read(mark)]), 2350L, wm_log)
   debug_assert(ws_rows(db) == 0L && run.queue.written.length() == 0 && dreg_stamp_of(db, WS_KEY, false, "unread words") == 2350L, "delivered, and no more under way")
-  debug_assert(taken_of(wm_taken(run)) is Some(ts) && ts.length() == 1 && ts[0].seq == 0 && ts[0].id == name, "nor waited for by its thread")
+  debug_assert(taken_of(wm_taken(run)) is Some(ts) && ts.length() == 2 && ts[0].text == ALSO_UNDER && ts[1].seq == 0 && ts[1].id == name, "nor waited for by its thread")
   ws_close(dir, db)
 }
 
