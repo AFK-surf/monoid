@@ -1317,6 +1317,7 @@ test "production(broker): empty-S3-cred Broker target seals, evicts, restores, r
       local_change_streak: 0,
       step_yields: 0, zero_progress_yields: 0, step_window_start_mono_ms: -1L, hard_evicts_seen: 0, landed_chunks: Map::new(), landed_gen: "", pin_ticket: S3PinTicket::NotSent,
       retained_logs: Map::new(),
+      retained_logs_needs_verify: false,
       verified_packs: LiveVerifiedPacks::new(),
       conditions_checked: Map::new(),
     }

@@ -1,5 +1,6 @@
 import "crypto"
 import "plugin_proto" as proto
+import "sync"
 
 // The speech-to-text providers this app carries built in (`plugin.stt.device.start` with `station: "builtin"`): the
 // examples `pion/plugin_sdk/examples/provider_stt_{dashscope,gemini,grok}`, each a standard `monoid-plugin-v1` module
@@ -45,4 +46,16 @@ pub fn builtin_stt_resolve(id : String) -> Result[BuiltinStt, (String, String)] 
     return Err(("plugin_refused", "the built-in module of " + id + " is not the one its manifest names"))
   }
   Ok(BuiltinStt::{ manifest, module, sha256: sha, granted: proto::full_grants(m) })
+}
+
+fn builtin_stt_resolve_k(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDeviceTold, k : (Result[(String, String), (String, String)]) -> Unit) -> Unit {
+  let b = match builtin_stt_resolve(ask.plugin) {
+    Ok(b) => b
+    Err(e) => return k(Err(e))
+  }
+  if ask.sha256 != "" && ask.sha256 != b.sha256 {
+    return k(Err(("plugin_refused", "module hash " + b.sha256 + " is not the one asked for " + ask.sha256)))
+  }
+  let loaded = sync::SttDeviceAsk::{ ..ask, ws: sync::stt_builtin_station, sha256: b.sha256, manifest: b.manifest, granted: b.granted, module: b.module, alpha: true }
+  stt_device_start_k(d, loaded, told, k)
 }

@@ -10,11 +10,13 @@ uncalled builders_replica::Exporter::known_digests_loaded_count | 2026-12-24 | r
 uncalled builders_replica::Exporter::manifests_listed_at | 2026-12-24 | reads the state tests check
 uncalled builders_replica::Exporter::sealed_tr_rows | 2026-12-24 | reads the state tests check
 uncalled builders_replica::Exporter::set_before_open | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled builders_replica::Exporter::set_clone_cow | 2026-12-27 | a test overrides CoW cloning to verify snapshot recovery on non-CoW CI filesystems
 uncalled builders_replica::Exporter::set_dir_stamp_age_sec | 2026-12-24 | a test sets the state or waits for the step it checks by it
 uncalled builders_replica::Exporter::state_busy_timeout_ms | 2026-12-24 | reads the state tests check
 uncalled builders_replica::Exporter::sweep_tf_delete_count | 2026-12-24 | reads the state tests check
 uncalled builders_replica::Exporter::sweep_tf_load_count | 2026-12-24 | reads the state tests check
 uncalled builders_replica::Exporter::tr_runs_sealed | 2026-12-24 | reads the state tests check
+uncalled builders_replica::is_mutable_chunk_path | 2026-12-27 | extension classifier retained for chunk_cache_pin_test; hot_chunk_hashes uses is_hot_chunk_source
 uncalled builders_search::BloomCache::new | 2026-12-24 | a cache that counts for itself alone, for tests; the station's is new_global
 uncalled builders_search::HistoriesStepper::runtime_sources_rows_read | 2026-12-24 | reads the state tests check
 uncalled builders_search::HistoriesStepper::snapshot_rows_read | 2026-12-24 | reads the state tests check

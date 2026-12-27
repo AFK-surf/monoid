@@ -1000,7 +1000,7 @@ fn Copies::settle_joined(self : Copies, w : World) -> Unit {
 fn is_replica_export_entry(name : String) -> Bool {
   name == "export.db" || name.starts_with("export.db-") ||
   name == "fold.db" || name.starts_with("fold.db-") ||
-  name == "own" || name == "chunks" || name == "manifests" ||
+  name == "own" || name == "chunks" || name == "snapshots" || name == "manifests" ||
   name.starts_with(".pass-spool-")
 }
 

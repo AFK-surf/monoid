@@ -53,7 +53,7 @@ pub let COMPACT_PENDING_MAX : Int = 500
 /// (copies.ts FULL_TRANSCRIPT_SWEEP_MS).
 pub let FULL_TRANSCRIPT_SWEEP_MS : Double = 1800000.0
 
-let STATE_SCHEMA : String = "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, PRIMARY KEY (ws, k)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS threads_by_thread ON threads (thread); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_hash ON files (hash); CREATE TABLE IF NOT EXISTS pending_thumbs (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_chunks (plain_hash TEXT PRIMARY KEY, chunk_hash TEXT NOT NULL, comp_size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcript_chunks_hash ON transcript_chunks (chunk_hash); CREATE TABLE IF NOT EXISTS transcript_chunk_gc (chunk_hash TEXT PRIMARY KEY, gone_at INTEGER NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS sealed_tr_runs (ws TEXT NOT NULL, session TEXT NOT NULL, runtime TEXT NOT NULL, profile TEXT NOT NULL, id TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (ws, session, runtime, profile, id)) WITHOUT ROWID;"
+let STATE_SCHEMA : String = "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, PRIMARY KEY (ws, k)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS threads_by_thread ON threads (thread); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_hash ON files (hash); CREATE TABLE IF NOT EXISTS pending_thumbs (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_chunks (plain_hash TEXT PRIMARY KEY, chunk_hash TEXT NOT NULL, comp_size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcript_chunks_hash ON transcript_chunks (chunk_hash); CREATE TABLE IF NOT EXISTS transcript_chunk_gc (chunk_hash TEXT PRIMARY KEY, gone_at INTEGER NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS sealed_tr_runs (ws TEXT NOT NULL, session TEXT NOT NULL, runtime TEXT NOT NULL, profile TEXT NOT NULL, id TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (ws, session, runtime, profile, id)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_snapshots (snap_name TEXT PRIMARY KEY, ws TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, created_at INTEGER NOT NULL, gone_at INTEGER) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS chunk_snapshots (chunk_hash TEXT NOT NULL, snap_name TEXT NOT NULL, offset INTEGER NOT NULL, length INTEGER NOT NULL, PRIMARY KEY (chunk_hash, snap_name, offset)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS chunk_snapshots_snap ON chunk_snapshots (snap_name); CREATE INDEX IF NOT EXISTS transcript_snapshots_ws_path ON transcript_snapshots (ws, path);"
 
 /// Exact `floor(ln(max(sz, 4096) / 4096) / ln(4))` using exact IEEE-754 division by 4.0.
 pub fn fold_level_of(sz : Double) -> Int {
@@ -320,6 +320,9 @@ pub struct Exporter {
   chunk_gc_grace_ms : Double
   chunk_cache_bytes : Double
   chunk_cache_hard_bytes : Double
+  snapshot_file_max_bytes : Double
+  snapshot_total_max_bytes : Double
+  snapshot_hard_max_bytes : Double
   compact_after_ms : Double
   compact_pending_max : Int
   full_transcript_sweep_ms : Double
@@ -354,6 +357,11 @@ pub struct Exporter {
   mut chunk_cache_hard_evicts : Int
   mutable_chunks : Map[String, Bool]
   mut mutable_chunks_loaded : Bool
+  mut mutable_chunks_loaded_at : Double
+  mut clone_cow_hook : Option[(String, String) -> Result[Bool, String]]
+  mut snapshot_hard_evicts : Int
+  mut snapshot_errors : Int
+  mut snapshot_seq : Int64
   sources_misses : Array[(String, String, String)]
   // Where each chunk the rows of `transcript_files` name is in its transcript, by path, offset and length
   // (`chunk_cache.pion`); None until a chunk gone from `chunks/` is asked for.
@@ -468,6 +476,8 @@ pub fn Exporter::new(
   chunk_gc_grace_ms : Double = CHUNK_GC_GRACE_MS,
   chunk_cache_bytes : Double = CHUNK_CACHE_MAX_BYTES,
   chunk_cache_hard_bytes : Double = 0.0,
+  snapshot_total_max_bytes : Double = -1.0,
+  snapshot_hard_max_bytes : Double = 0.0,
   compact_after_ms : Double = COMPACT_AFTER_MS,
   compact_pending_max : Int = COMPACT_PENDING_MAX,
   full_transcript_sweep_ms : Double = FULL_TRANSCRIPT_SWEEP_MS,
@@ -555,6 +565,9 @@ pub fn Exporter::new(
     chunk_gc_grace_ms: if chunk_gc_grace_ms >= 0.0 { chunk_gc_grace_ms } else { CHUNK_GC_GRACE_MS },
     chunk_cache_bytes: if chunk_cache_bytes >= 0.0 { chunk_cache_bytes } else { CHUNK_CACHE_MAX_BYTES },
     chunk_cache_hard_bytes: chunk_cache_hard_limit(if chunk_cache_bytes >= 0.0 { chunk_cache_bytes } else { CHUNK_CACHE_MAX_BYTES }, chunk_cache_hard_bytes),
+    snapshot_file_max_bytes: SNAPSHOT_FILE_MAX_BYTES,
+    snapshot_total_max_bytes: if snapshot_total_max_bytes > 0.0 { snapshot_total_max_bytes } else { SNAPSHOT_TOTAL_MAX_BYTES },
+    snapshot_hard_max_bytes: snapshot_hard_limit(if snapshot_total_max_bytes > 0.0 { snapshot_total_max_bytes } else { SNAPSHOT_TOTAL_MAX_BYTES }, snapshot_hard_max_bytes),
     compact_after_ms: if compact_after_ms >= 0.0 { compact_after_ms } else { COMPACT_AFTER_MS },
     compact_pending_max: if compact_pending_max > 0 { compact_pending_max } else { COMPACT_PENDING_MAX },
     full_transcript_sweep_ms: if full_transcript_sweep_ms >= 0.0 { full_transcript_sweep_ms } else { FULL_TRANSCRIPT_SWEEP_MS },
@@ -578,6 +591,11 @@ pub fn Exporter::new(
     chunk_cache_hard_evicts: 0,
     mutable_chunks: Map::new(),
     mutable_chunks_loaded: false,
+    mutable_chunks_loaded_at: -1.0,
+    clone_cow_hook: None,
+    snapshot_hard_evicts: 0,
+    snapshot_errors: 0,
+    snapshot_seq: 0L,
     sources_misses: [],
     chunk_origins: None,
     chunk_origins_capped: Map::new(),
@@ -672,6 +690,11 @@ pub fn Exporter::new(
 /// it in between.
 pub fn Exporter::set_before_open(self : Exporter, hook : Option[(String) -> Unit]) -> Unit {
   self.before_open = hook
+}
+
+/// Tests only: override zero-copy CoW cloning (e.g., to exercise snapshot paths on non-CoW CI filesystems).
+pub fn Exporter::set_clone_cow(self : Exporter, hook : Option[(String, String) -> Result[Bool, String]]) -> Unit {
+  self.clone_cow_hook = hook
 }
 
 /// Tests only. Set the clock relative to each directory's ctime so a slow sweep cannot age the fixture.
@@ -800,6 +823,7 @@ fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
     Ok(()) => ()
     Err(e) => return Err(e.message)
   }
+  self.clear_all_snapshots()
   self.known = false
   self.transcripts_pending = false
   self.forget_sweep()
@@ -860,6 +884,7 @@ fn Exporter::forget_refs(self : Exporter) -> Unit {
   self.chunk_origins_capped = Map::new()
   self.mutable_chunks.clear()
   self.mutable_chunks_loaded = false
+  self.mutable_chunks_loaded_at = -1.0
   // Made of the refs at their versions, which start again.
   self.tf_cache = Map::new()
   self.gc_gone = []
@@ -1407,6 +1432,7 @@ fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
     Ok(n) => n
     Err(e) => return Err(e.message)
   }
+  self.mark_ws_snapshots_gone(ws)
   // (the runs of this workspace kept at rest were so by its rows, gone now)
   match self.state.run("DELETE FROM sealed_tr_runs WHERE ws = ?", [base_codec::json_str(ws)]) {
     Ok(_) => ()
@@ -5790,6 +5816,7 @@ fn Exporter::export_transcript_sessions(
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
+      self.mark_path_snapshots_gone(ws, wal)
       self.row_chunks_now(ws, gone_chunks, [])
       let _ = existing_by_path.remove(wal)
       say_kept(ws, jval_obj([("tr_del", jval_str(wal))]))
@@ -6913,6 +6940,7 @@ fn Exporter::export_transcripts(
             Ok(_) => ()
             Err(e) => return Err(e.message)
           }
+          self.mark_path_snapshots_gone(ws, old_path)
           let _ = existing_by_path.remove(old_path)
           self.sweep_tf_deletes = self.sweep_tf_deletes + 1
           self.row_chunks_now(ws, gone_chunks, [])
@@ -7069,6 +7097,7 @@ fn Exporter::export_transcripts(
           Ok(_) => ()
           Err(e) => return Err(e.message)
         }
+        self.mark_path_snapshots_gone(ws, old_path)
         let _ = existing_by_path.remove(old_path)
         self.sweep_tf_deletes = self.sweep_tf_deletes + 1
         self.row_chunks_now(ws, gone_chunks, [])
@@ -7108,7 +7137,7 @@ fn Exporter::export_transcripts(
 /// regular file found, whatever takes its name meanwhile), else as `read_chunk` reads. Its chunks, how many bytes were
 /// read, what they charge the pass's budget (a chunk written its plain bytes, one found written an eighth of them,
 /// rounded up), and whether a read failed before its end.
-fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Option[RegularFile]) -> Result[(Array[String], Int64, Int64, Bool), String] {
+fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Option[RegularFile], mtime_ms : Double = -1.0) -> Result[(Array[String], Int64, Int64, Bool), String] {
   let chunks : Array[String] = []
   let step = self.chunk_bytes.to_int64()
   let already_zst = path.ends_with(".zst")
@@ -7148,7 +7177,7 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
       self.diag.tr_bytes_read = self.diag.tr_bytes_read + want.to_int64()
       self.diag.tr_chunks_cached = self.diag.tr_chunks_cached + 1
       budget_bytes = budget_bytes + ((want + 7) / 8).to_int64()
-      self.chunk_origin(zero_ch, path, offset, want)
+      self.chunk_origin(zero_ch, path, offset, want, mtime_ms=mtime_ms)
       chunks.push(zero_ch)
       offset = offset + want.to_int64()
       continue
@@ -7206,7 +7235,7 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
             Err(e) => return Err(e.message)
           }
         }
-        self.note_chunk_class(h, path)
+        self.note_chunk_class(h, path, mtime_ms=mtime_ms)
         self.chunk_cached(h, comp_size, [h])
         match self.state.run(
           "INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)",
@@ -7223,7 +7252,7 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
       zero_want = want
       zero_ch = ch
     }
-    self.chunk_origin(ch, path, offset, plain.length())
+    self.chunk_origin(ch, path, offset, plain.length(), mtime_ms=mtime_ms)
     chunks.push(ch)
     offset = offset + plain.length().to_int64()
   }
@@ -7250,38 +7279,98 @@ fn Exporter::pack_transcript(
     Some(hook) => hook(path)
     None => ()
   }
-  let reg : Option[RegularFile] = if self.test_faults.is_none() {
-    match self.files.open_regular(path) {
-      // (the file opened is the one found: else it changed since, read again by the next pass as it is then)
-      Opened::File(f) => if f.size != size || floor_double(f.mtime) != mtime_ms || (f.mode & 511) != m {
-        f.close()
-        return Ok(None)
-      } else {
-        Some(f)
+  let mut snap : Option[(String, String, Bool)] = self.try_create_snapshot(ws, path, size, mtime_ms)
+  let reg : Option[RegularFile] = match snap {
+    Some((_, snap_path, created_new)) =>
+    match self.files.lstat_result_floor(path) {
+      Ok(Some(("file", cur_sz, cur_mode, cur_mtime))) if cur_sz == size && cur_mtime == mtime_ms && (cur_mode & 511) == m =>
+      match self.files.open_regular(snap_path) {
+        Opened::File(f) => if f.size != size {
+          f.close()
+          if created_new { let _ = self.files.remove(snap_path) }
+          return Ok(None)
+        } else {
+          Some(f)
+        }
+        _ => {
+          if created_new { let _ = self.files.remove(snap_path) }
+          snap = None
+          if self.test_faults.is_none() {
+            match self.files.open_regular(path) {
+              Opened::File(f) => if f.size != size || floor_double(f.mtime) != mtime_ms || (f.mode & 511) != m {
+                f.close()
+                return Ok(None)
+              } else {
+                Some(f)
+              }
+              Opened::NotRegular => return Ok(None)
+              Opened::Elsewhere => None
+            }
+          } else {
+            None
+          }
+        }
       }
-      // (a link or anything else at its name now: nothing read through it, as a file that could not be read)
-      Opened::NotRegular => return Ok(None)
-      Opened::Elsewhere => None
+      _ => {
+        if created_new { let _ = self.files.remove(snap_path) }
+        return Ok(None)
+      }
     }
-  } else {
-    None
+    None =>
+    if self.test_faults.is_none() {
+      match self.files.open_regular(path) {
+        // (the file opened is the one found: else it changed since, read again by the next pass as it is then)
+        Opened::File(f) => if f.size != size || floor_double(f.mtime) != mtime_ms || (f.mode & 511) != m {
+          f.close()
+          return Ok(None)
+        } else {
+          Some(f)
+        }
+        // (a link or anything else at its name now: nothing read through it, as a file that could not be read)
+        Opened::NotRegular => return Ok(None)
+        Opened::Elsewhere => None
+      }
+    } else {
+      None
+    }
   }
-  let packed = self.pack_chunks(path, size.to_int64(), reg)
+  let packed = self.pack_chunks(path, size.to_int64(), reg, mtime_ms=mtime_ms)
   match reg {
     Some(f) => f.close()
     None => ()
   }
   let (chunks, offset, budget_bytes, read_failed) = match packed {
     Ok(p) => p
-    Err(e) => return Err(e)
+    Err(e) => {
+      match snap {
+        Some((_, snap_path, true)) => { let _ = self.files.remove(snap_path) }
+        _ => ()
+      }
+      return Err(e)
+    }
   }
   let total = size.to_int64()
   if read_failed || offset != total {
+    match snap {
+      Some((_, snap_path, true)) => { let _ = self.files.remove(snap_path) }
+      _ => ()
+    }
     // Chunks written for it that no row names go at the next GC.
     for ci in 0..<chunks.length() {
       self.chunk_unnamed(chunks[ci])
     }
     return Ok(None)
+  }
+  match snap {
+    Some((snap_name, _, _)) =>
+    match self.record_chunk_snapshots(ws, path, snap_name, size, mtime_ms, chunks) {
+      Ok(()) => ()
+      Err(e) => {
+        self.snapshot_errors = self.snapshot_errors + 1
+        let _ = host_shim::write_stderr(("builders_replica: record_chunk_snapshots failed: " + e + "\n").to_bytes())
+      }
+    }
+    None => self.mark_path_snapshots_gone(ws, path)
   }
   let chunks_json = js_json::stringify(strs_jval(chunks))
   let room_param = match room {
@@ -8128,6 +8217,13 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
   self.gc_gone = again
   // (the oldest files of `chunks/` past its budget go; their rows stay)
   self.chunk_cache_trim([])
+  match self.gc_snapshots() {
+    Ok(()) => ()
+    Err(e) => {
+      self.snapshot_errors = self.snapshot_errors + 1
+      let _ = host_shim::write_stderr(("builders_replica: gc_snapshots failed: " + e + "\n").to_bytes())
+    }
+  }
   // A chunks directory that could not be listed, or whose files could not all be looked at, is listed again at the
   // next GC.
   self.gc_whole = !listed || !cache_complete

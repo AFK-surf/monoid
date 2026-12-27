@@ -464,6 +464,18 @@ test "clone and clone_verified: CoW where it can, a clean copy else, a donor tak
   check(err_of(w, "fs.clone", args([("from", jstr(p(dir, "src"))), ("to", jstr(p(dir, "dst"))), ("excl", base_codec::json_bool(true))])) == "fs.clone failed (rc=-7)", "excl")
   check(err_of(w, "fs.clone", args([("from", jstr(p(dir, "none"))), ("to", jstr(p(dir, "x")))])) == "fs.clone failed (rc=-2)", "missing")
   check(err_of(w, "fs.clone", args([("from", jstr(dir)), ("to", jstr(p(dir, "x")))])) == "fs.clone failed (rc=-4)", "a directory")
+  // allowCopy=false: either true CoW clone or rc=-8 with no destination file (never byte-copy fallback)
+  let strict_dst = p(dir, "strict-cow")
+  match op_clone(w, args([("from", jstr(p(dir, "src"))), ("to", jstr(strict_dst)), ("allowCopy", base_codec::json_bool(false))])) {
+    Ok(v) => {
+      check(js(v) == "{\"kind\":\"cow\"}", "allowCopy=false must never fall back to copy, got " + js(v))
+      check(read_bytes(w, strict_dst).to_string() == "two", "strict cow cloned bytes")
+    }
+    Err(e) => {
+      check(e == "fs.clone failed (rc=-8)", "allowCopy=false failure must be rc=-8, got " + e)
+      check(fs::lstat(w, strict_dst) is Err(_), "allowCopy=false failure must leave no destination file")
+    }
+  }
   // verified: "two" is blob 4da2eb6c...
   let _ = fs::create_dir_all(w, p(dir, "donor/sub"))
   let _ = fs::create_dir_all(w, p(dir, "blobs"))

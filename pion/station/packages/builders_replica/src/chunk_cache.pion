@@ -368,8 +368,8 @@ fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
 /// A chunk `ch` of the transcript at `path`: its plain bytes from `offset`, `length` of them. Each chunk a row put in
 /// `transcript_files` names is told here as it is packed (`pack_chunks`): `chunk_remade` looks through the rows only for
 /// those past the most kept.
-fn Exporter::chunk_origin(self : Exporter, ch : String, path : String, offset : Int64, length : Int) -> Unit {
-  self.note_chunk_class(ch, path)
+fn Exporter::chunk_origin(self : Exporter, ch : String, path : String, offset : Int64, length : Int, mtime_ms : Double = -1.0) -> Unit {
+  self.note_chunk_class(ch, path, mtime_ms=mtime_ms)
   match self.chunk_origins {
     Some(m) => {
       let at = match m.get(ch) {
@@ -410,14 +410,15 @@ fn Exporter::chunk_origins_now(self : Exporter) -> Result[Map[String, Array[(Str
   self.chunk_origins = Some(m)
   self.chunk_origins_capped = Map::new()
   let step = self.chunk_bytes.to_int64()
-  match self.state.each_row("SELECT path, chunks_json, size FROM transcript_files", [], fn(c : sql_db::RowCursor) -> Unit {
+  match self.state.each_row("SELECT path, mtime, chunks_json, size FROM transcript_files", [], fn(c : sql_db::RowCursor) -> Unit {
     let path = c.str(0)
-    let chs = chunks_of_json(c.str(1))
-    let total = cursor_num(c, 2).to_int64()
+    let mtime_ms = cursor_num(c, 1)
+    let chs = chunks_of_json(c.str(2))
+    let total = cursor_num(c, 3).to_int64()
     for ci in 0..<chs.length() {
       let offset = ci.to_int64() * step
       let left = total - offset
-      self.chunk_origin(chs[ci], path, offset, (if left < step { left } else { step }).to_int())
+      self.chunk_origin(chs[ci], path, offset, (if left < step { left } else { step }).to_int(), mtime_ms=mtime_ms)
     }
   }) {
     Ok(()) => ()
@@ -439,11 +440,16 @@ fn Exporter::chunk_origins_now(self : Exporter) -> Result[Map[String, Array[(Str
 /// those kept, `chunk_origins_now` having read them all and `pack_transcript` kept each packed since. Whether `h` is
 /// there now.
 fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> Result[Bool, String] {
+  match self.chunk_from_snapshot(h, keep) {
+    Ok(true) => return Ok(true)
+    Ok(false) => ()
+    Err(_) => ()
+  }
   let now = (self.now)()
   let retired : Array[(String, Int64, Int)] = []
   for i in 0..<self.retired.length() {
     let (ch, path, offset, length, when) = self.retired[i]
-    if ch == h && now - when <= self.chunk_gc_grace_ms {
+    if ch == h && (self.is_chunk_pinned(ch) || now - when <= self.chunk_gc_grace_ms) {
       retired.push((path, offset, length))
     }
   }
@@ -682,8 +688,8 @@ fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int
   if !self.files.is_transcript_path(self.data_dir, path) {
     return Ok((0, "path_disallowed"))
   }
-  let file_size = match self.plain_file_in_data_size(path, real_data) {
-    Ok(sz) => sz
+  let (file_size, file_mtime) = match self.plain_file_in_data_meta(path, real_data) {
+    Ok(m) => m
     Err(reason) => return Ok((0, reason))
   }
   if offset + length.to_int64() > file_size {
@@ -712,22 +718,22 @@ fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int
     Ok(()) => ()
     Err(e) => return Err(("write_err", e.message))
   }
-  self.note_chunk_class(h, path)
+  self.note_chunk_class(h, path, mtime_ms=file_mtime)
   self.chunk_cached(h, stored.length().to_double(), keep)
   Ok((1, ""))
 }
 
-/// Checks `path` is a regular file (no link) under `real_data`, returning its byte size or a non-PII reason code.
-fn Exporter::plain_file_in_data_size(self : Exporter, path : String, real_data : Option[String]) -> Result[Int64, String] {
+/// Checks `path` is a regular file (no link) under `real_data`, returning `(size, mtime_ms)` or a non-PII reason code.
+fn Exporter::plain_file_in_data_meta(self : Exporter, path : String, real_data : Option[String]) -> Result[(Int64, Double), String] {
   if self.lstat_faulted(path) {
     return Err("read_err")
   }
-  let size = match self.files.lstat_result(path) {
-    Ok(Some((kind, sz, _, _))) => {
+  let (size, mtime_ms) = match self.files.lstat_result(path) {
+    Ok(Some((kind, sz, _, mt))) => {
       if kind != "file" {
         return Err("origin_not_file")
       }
-      sz.to_int64()
+      (sz.to_int64(), floor_double(mt))
     }
     Ok(None) => return Err("origin_missing")
     Err(_) => return Err("read_err")
@@ -735,7 +741,7 @@ fn Exporter::plain_file_in_data_size(self : Exporter, path : String, real_data :
   match (real_data, self.files.real(path)) {
     (Some(root), Some(real)) => {
       if real != root && self.files.inside(real, root) {
-        Ok(size)
+        Ok((size, mtime_ms))
       } else {
         Err("path_disallowed")
       }
@@ -1041,19 +1047,28 @@ fn Exporter::chunk_retired(self : Exporter, ws : String, path : String, now_chun
     let left = total - offset
     self.retired.push((was[ci], path, offset, (if left < step { left } else { step }).to_int(), now))
   }
-  // (past the grace, or past the most kept, the oldest go)
-  let mut from = 0
-  while from < self.retired.length() && (self.retired.length() - from > RETIRED_MOST || now - self.retired[from].4 > self.chunk_gc_grace_ms) {
-    from = from + 1
-  }
-  if from > 0 {
-    let rest : Array[(String, String, Int64, Int, Double)] = []
-    for i in from..<self.retired.length() {
-      rest.push(self.retired[i])
+  // (past the grace, or past the most kept, the oldest unpinned go; pinned stay until released)
+  let mut unpinned_left = 0
+  for i in 0..<self.retired.length() {
+    if !self.is_chunk_pinned(self.retired[i].0) {
+      unpinned_left = unpinned_left + 1
     }
+  }
+  let kept : Array[(String, String, Int64, Int, Double)] = []
+  for i in 0..<self.retired.length() {
+    let entry = self.retired[i]
+    if self.is_chunk_pinned(entry.0) {
+      kept.push(entry)
+    } else if unpinned_left > RETIRED_MOST || now - entry.4 > self.chunk_gc_grace_ms {
+      unpinned_left = unpinned_left - 1
+    } else {
+      kept.push(entry)
+    }
+  }
+  if kept.length() != self.retired.length() {
     self.retired.clear()
-    for i in 0..<rest.length() {
-      self.retired.push(rest[i])
+    for i in 0..<kept.length() {
+      self.retired.push(kept[i])
     }
   }
   Ok(())

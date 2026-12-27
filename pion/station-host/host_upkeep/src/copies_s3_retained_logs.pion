@@ -1,0 +1,225 @@
+// Cross-restart persistence and unlocked remote verification for `S3Keeping.retained_logs`.
+// Keeps large `log/` uploads (e.g., 285 MB on beta rolling restarts) resuming from the last
+// uploaded batch instead of restarting at batch 0, while failing closed if GC removed a remote object.
+import "base_codec"
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+let S3_RETAINED_LOGS_FILE_MAX : Int = 1048576
+
+fn s3_retained_logs_path(real : String, ws : String, target_id : String, origin : String) -> String {
+  let id = crypto::sha256_hex((ws + "\n" + target_id + "\n" + origin).to_bytes()).slice(0, 24)
+  real + "/replica/retained-logs-" + id + ".json"
+}
+
+fn s3_retained_logs_expected_prefix(target : station_replica::NormalizedS3Target, key : Bytes, ws : String, origin : String) -> String {
+  station_replica::cloud_archive_base(key, target.prefix, ws, origin) + "/objects/log/"
+}
+
+fn s3_retained_logs_clear(real : String, ws : String, target_id : String, origin : String) -> Unit {
+  if real == "" || origin == "" { return }
+  let path = s3_retained_logs_path(real, ws, target_id, origin)
+  let _ = unsafe { upkeep_remove_file(path.as_cstr()) }
+}
+
+fn s3_retained_logs_save(
+  real : String,
+  ws : String,
+  target : station_replica::NormalizedS3Target,
+  origin : String,
+  retained : Map[String, LiveStagedLog],
+) -> Unit {
+  if real == "" || origin == "" { return }
+  if retained.length() == 0 {
+    s3_retained_logs_clear(real, ws, target.id, origin)
+    return
+  }
+  let mut gen = ""
+  let entry_fields : Array[(String, base_codec::Json)] = []
+  for k in retained.keys() {
+    if entry_fields.length() >= LIVE_RETAINED_LOGS_MAX { break }
+    let sep = k.index_of("\n")
+    if sep <= 0 { continue }
+    let k_gen = k.slice(0, sep)
+    let batch = k.slice(sep + 1, k.length())
+    if !station_replica::is_gen(k_gen) || !station_replica::is_batch(batch) { continue }
+    if gen == "" { gen = k_gen }
+    if k_gen != gen { continue }
+    let entry = retained[k]
+    if entry.batch != batch || entry.path == "" { continue }
+    entry_fields.push((batch, base_codec::json_obj([
+      ("path", base_codec::json_str(entry.path)),
+      ("uploadedAtMs", base_codec::json_int64(entry.uploaded_at_ms)),
+    ])))
+  }
+  if gen == "" || entry_fields.length() == 0 {
+    s3_retained_logs_clear(real, ws, target.id, origin)
+    return
+  }
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("gen", base_codec::json_str(gen)),
+    ("targetScope", base_codec::json_str(station_replica::cloud_target_scope(target))),
+    ("origin", base_codec::json_str(origin)),
+    ("entries", base_codec::json_obj(entry_fields)),
+  ]))
+  let bytes = payload.to_bytes()
+  if bytes.length() > S3_RETAINED_LOGS_FILE_MAX { return }
+  let _ = station_sys::mkdir_p(real + "/replica")
+  let path = s3_retained_logs_path(real, ws, target.id, origin)
+  let _ = unsafe { upkeep_write_private(path.as_cstr(), bytes_data_ptr(bytes), bytes.length()) }
+}
+
+fn s3_retained_logs_load(
+  real : String,
+  ws : String,
+  target : station_replica::NormalizedS3Target,
+  key : Bytes,
+  origin : String,
+  retained : Map[String, LiveStagedLog],
+) -> Bool {
+  if real == "" || origin == "" || key.length() == 0 { return false }
+  let path = s3_retained_logs_path(real, ws, target.id, origin)
+  let raw = match read_own(path, S3_RETAINED_LOGS_FILE_MAX) {
+    Ok(Some(b)) => b
+    Ok(None) => return false
+    Err(_) => return false
+  }
+  let doc = match base_codec::json_parse(raw.to_string()) {
+    Ok(j) => j
+    Err(_) => { s3_retained_logs_clear(real, ws, target.id, origin); return false }
+  }
+  let v = match jget(doc, "v") {
+    base_codec::Json::Num(n, _) => n.to_int()
+    _ => -1
+  }
+  let gen = jstr(doc, "gen")
+  let target_scope = jstr(doc, "targetScope")
+  let doc_origin = jstr(doc, "origin")
+  if v != 1 || !station_replica::is_gen(gen) || target_scope != station_replica::cloud_target_scope(target) || doc_origin != origin {
+    s3_retained_logs_clear(real, ws, target.id, origin)
+    return false
+  }
+  let entries = match jget(doc, "entries") {
+    base_codec::Json::Obj(fields) => fields
+    _ => { s3_retained_logs_clear(real, ws, target.id, origin); return false }
+  }
+  let prefix = s3_retained_logs_expected_prefix(target, key, ws, origin)
+  let loaded : Array[(String, LiveStagedLog)] = []
+  for pair in entries {
+    if loaded.length() >= LIVE_RETAINED_LOGS_MAX { break }
+    let batch = pair.0
+    if !station_replica::is_batch(batch) { continue }
+    let obj_path = jstr(pair.1, "path")
+    if !obj_path.starts_with(prefix) || !obj_path.ends_with(".enc") || obj_path.length() <= prefix.length() + 4 {
+      continue
+    }
+    let tail = obj_path.slice(prefix.length(), obj_path.length())
+    if tail.contains("/") || tail.contains("\\") { continue }
+    let uploaded_at = match jget(pair.1, "uploadedAtMs") {
+      base_codec::Json::Num(n, _) => n.to_int64()
+      _ => -1L
+    }
+    if uploaded_at < 0L { continue }
+    loaded.push((gen + "\n" + batch, LiveStagedLog::{ batch: batch, path: obj_path, uploaded_at_ms: uploaded_at }))
+  }
+  if loaded.length() == 0 {
+    s3_retained_logs_clear(real, ws, target.id, origin)
+    return false
+  }
+  retained.clear()
+  for pair in loaded {
+    retained.set(pair.0, pair.1)
+  }
+  true
+}
+
+fn s3_retained_logs_hydrate(
+  real : String,
+  ws : String,
+  target : station_replica::NormalizedS3Target,
+  origin : String,
+  state : S3Keeping,
+) -> Unit {
+  let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
+  if s3_retained_logs_load(real, ws, target, key, origin, state.retained_logs) {
+    state.retained_logs_needs_verify = true
+  }
+}
+
+/// Verifies every persisted `retained_logs` entry against remote `objects/log/` unlocked.
+/// Drops missing entries fail-closed so no dangling log reference can ever be committed.
+/// Leaves `retained_logs_needs_verify = true` and preserves the disk file if listing fails transiently.
+fn s3_retained_logs_verify_unlocked(
+  sink : station_replica::ReplicaSink,
+  real : String,
+  ws : String,
+  target : station_replica::NormalizedS3Target,
+  key : Bytes,
+  origin : String,
+  state : S3Keeping,
+  log_err : (String) -> Unit,
+) -> Result[Unit, String] {
+  if !state.retained_logs_needs_verify {
+    return Ok(())
+  }
+  if state.retained_logs.length() == 0 {
+    state.retained_logs_needs_verify = false
+    return Ok(())
+  }
+  let cat_base = station_replica::cloud_archive_base(key, target.prefix, ws, origin)
+  let present : Map[String, Bool] = Map::new()
+  for obj_key in live_list(sink, cat_base + "/objects/log/")? {
+    present.set(obj_key, true)
+  }
+  let drop : Array[String] = []
+  for k in state.retained_logs.keys() {
+    let entry = state.retained_logs[k]
+    if !present.contains(entry.path) {
+      drop.push(k)
+    }
+  }
+  for k in drop {
+    let _ = state.retained_logs.remove(k)
+  }
+  if drop.length() > 0 {
+    log_err("copies: S3 target=" + s3_target_tag(target.id) + " retained_logs pruned missing=" + drop.length().to_string() + " kept=" + state.retained_logs.length().to_string())
+    s3_retained_logs_save(real, ws, target, origin, state.retained_logs)
+  }
+  state.retained_logs_needs_verify = false
+  Ok(())
+}
+
+fn s3_retained_logs_after_sync(
+  real : String,
+  ws : String,
+  target : station_replica::NormalizedS3Target,
+  origin : String,
+  state : S3Keeping,
+  result : Result[Int, S3Failure],
+) -> Unit {
+  if state.retained_logs_needs_verify {
+    return
+  }
+  match result {
+    Ok(_) => if state.retained_logs.length() == 0 { s3_retained_logs_clear(real, ws, target.id, origin) }
+    Err(_) => s3_retained_logs_save(real, ws, target, origin, state.retained_logs)
+  }
+}
+
+// A slot's state as the worker first takes it up (copies.ts `#levelS3`): a backoff kept from before this process for
+// the target as it is set now goes on where it was, turned from the wall clock it is kept by to the monotonic one the
+// worker waits by (at once where it is due).
+fn s3_keeping_new(gate : RetryGate, ws : String, target : station_replica::NormalizedS3Target, identity : String, wall_ms : Int64, mono_ms : Int64) -> S3Keeping {
+  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,step_yields:0,zero_progress_yields:0,step_window_start_mono_ms:-1L,hard_evicts_seen:0,landed_chunks:Map::new(),landed_gen:"",pin_ticket:S3PinTicket::NotSent,retained_logs:Map::new(),retained_logs_needs_verify:false,verified_packs:LiveVerifiedPacks::new(),conditions_checked:Map::new()}
+  match gate.get(ws + "\ns3:" + target.id, s3_retry_fingerprint(target), wall_ms) {
+    Some((tries, next)) => {
+      let left = next - wall_ms
+      s.tries = tries
+      s.again = if left > 0L { mono_ms + left } else { -1L }
+    }
+    None => ()
+  }
+  s
+}

@@ -455,6 +455,7 @@ test "zst raw migration: shared legacy chunk falls through to non-.zst origin an
   let rep = sub + "/rep"
   let mut now = 1700000000000.0
   let exp = zrm_exporter(sub, db_path, fn() -> Double { now }, chunk_bytes=4096)
+  exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
   let _ = rw7_drain_bounded(exp, rcc_told())
   let _ = rw40_look(exp, key)
   debug_assert(exp.tr_runs_sealed() >= 1, "runs sealed before shared drift test")

@@ -1,0 +1,531 @@
+// Zero-copy CoW snapshots for recently modified transcript files under `<replica>/snapshots/`.
+// Protects active `.db`/`.db-wal`/`.json`/`.jsonl` files from in-place overwrite or deletion
+// between `export` and S3 upload (and after `chunks/` 64 MiB soft-budget eviction).
+import "base_codec"
+import "host_shim"
+import "sql_db"
+
+/// Only transcript files modified within this window are snapshotted, and unpinned active
+/// snapshots older than this window expire during `gc_snapshots`.
+pub let SNAPSHOT_RECENT_MS : Double = 86400000.0
+
+/// Per-file size ceiling for CoW snapshots (64 MiB).
+pub let SNAPSHOT_FILE_MAX_BYTES : Double = 67108864.0
+
+/// Soft total logical size ceiling for replaced (`gone_at IS NOT NULL`) snapshots (2 GiB;
+/// only unpinned `gone` snapshots are evicted). Active snapshots share 100% physical extents
+/// and never count toward budget eviction.
+pub let SNAPSHOT_TOTAL_MAX_BYTES : Double = 2147483648.0
+
+/// Hard safety ceiling for replaced (`gone_at IS NOT NULL`) snapshots (6 GiB;
+/// pinned `gone` snapshots are evicted only above this).
+pub let SNAPSHOT_HARD_MAX_BYTES : Double = 6442450944.0
+
+/// Validates a snapshot file name (`<32 lowercase hex>.snap`) to reject any traversal or path separator.
+pub fn is_valid_snap_name(name : String) -> Bool {
+  let b = name.to_bytes()
+  if b.length() != 37 || !name.ends_with(".snap") {
+    return false
+  }
+  for i in 0..<32 {
+    let c = b[i].to_int() & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
+/// Generates a unique snapshot file name per creation (never reused across rewrites of the
+/// same path, size, and millisecond mtime — prevents stale WAL/DB pairing mismatches).
+fn Exporter::next_snap_name(
+  self : Exporter,
+  ws : String,
+  path : String,
+  size : Double,
+  mtime_ms : Double,
+  now_ms : Double,
+) -> String {
+  self.snapshot_seq = self.snapshot_seq + 1L
+  short_hash(
+    self.run +
+    "\n" +
+    self.snapshot_seq.to_string() +
+    "\n" +
+    now_ms.to_int64().to_string() +
+    "\n" +
+    ws +
+    "\n" +
+    path +
+    "\n" +
+    size.to_int64().to_string() +
+    "\n" +
+    mtime_ms.to_int64().to_string(),
+  ) +
+  ".snap"
+}
+
+fn snapshot_hard_limit(soft : Double, explicit_hard : Double) -> Double {
+  if explicit_hard > 0.0 {
+    if explicit_hard > soft { explicit_hard } else { soft }
+  } else {
+    if SNAPSHOT_HARD_MAX_BYTES > soft { SNAPSHOT_HARD_MAX_BYTES } else { soft }
+  }
+}
+
+/// True when a transcript source qualifies for a CoW snapshot.
+pub fn should_snapshot(path : String, size : Double, mtime_ms : Double, now_ms : Double, file_max : Double, total_max : Double) -> Bool {
+  if file_max <= 0.0 || total_max <= 0.0 || size <= 0.0 || size > file_max || size > total_max {
+    return false
+  }
+  if now_ms > 0.0 {
+    mtime_ms >= now_ms - SNAPSHOT_RECENT_MS
+  } else {
+    let ext = chunk_ext_class(path)
+    ext == ".db" || ext == ".db-wal"
+  }
+}
+
+fn Exporter::snapshots_dir(self : Exporter) -> String {
+  self.files.join([self.replica, "snapshots"])
+}
+
+fn Exporter::do_clone_cow(self : Exporter, src : String, dst : String) -> Result[Bool, String] {
+  match self.clone_cow_hook {
+    Some(hook) => hook(src, dst)
+    None => self.files.clone_cow(src, dst)
+  }
+}
+
+/// Returns the set of `snap_name` values that are the latest holder of at least one currently
+/// pinned chunk hash (preferring active snapshots over `gone`, then newest `created_at`).
+/// Keeps at most one snapshot per pinned chunk so intermediate versions can be reclaimed.
+/// O(1) empty map when nothing is pinned.
+fn Exporter::pinned_snapshot_names(self : Exporter) -> Result[Map[String, Bool], String] {
+  let out : Map[String, Bool] = Map::new()
+  if self.pinned_counts.length() == 0 {
+    return Ok(out)
+  }
+  let seen_chunks : Map[String, Bool] = Map::new()
+  match self.state.each_row(
+    "SELECT cs.chunk_hash, cs.snap_name FROM chunk_snapshots cs INNER JOIN transcript_snapshots ts ON ts.snap_name = cs.snap_name ORDER BY CASE WHEN ts.gone_at IS NULL THEN 0 ELSE 1 END, ts.created_at DESC, ts.snap_name",
+    [],
+    fn(c : sql_db::RowCursor) -> Unit {
+      let ch = c.str(0)
+      if self.is_chunk_pinned(ch) && !seen_chunks.contains(ch) {
+        seen_chunks.set(ch, true)
+        out.set(c.str(1), true)
+      }
+    },
+  ) {
+    Ok(()) => Ok(out)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Number of `gone` snapshot evictions forced above `snapshot_hard_max_bytes`.
+pub fn Exporter::snapshot_hard_evicts(self : Exporter) -> Int {
+  self.snapshot_hard_evicts
+}
+
+/// Returns the validated path under `<replica>/snapshots/` for `snap_name`:
+/// - `Ok(Some(path))`: valid regular file strictly inside `realpath(<replica>/snapshots)`
+/// - `Ok(None)`: confirmed invalid name, missing file, non-file (e.g. symlink), or escaped realpath
+/// - `Err(())`: transient IO error while checking (caller must NOT delete `chunk_snapshots` mapping)
+fn Exporter::snapshot_path_safe(self : Exporter, snap_name : String) -> Result[Option[String], Unit] {
+  if !is_valid_snap_name(snap_name) {
+    return Ok(None)
+  }
+  let dir = self.snapshots_dir()
+  let path = self.files.join([dir, snap_name])
+  match self.files.lstat_result(path) {
+    Ok(Some(("file", _, _, _))) => ()
+    Ok(Some(_)) | Ok(None) => return Ok(None)
+    Err(_) => return Err(())
+  }
+  match (self.files.real(dir), self.files.real(path)) {
+    (Some(real_dir), Some(real_path)) =>
+    if real_path != real_dir && self.files.inside(real_path, real_dir) {
+      Ok(Some(path))
+    } else {
+      Ok(None)
+    }
+    _ => Err(())
+  }
+}
+
+/// Always creates a fresh zero-copy CoW snapshot (no reuse) for `(ws, path, size, mtime_ms)`.
+/// Returns `Some((snap_name, snap_path, true))` on success, or `None` on fail-open fallback.
+fn Exporter::try_create_snapshot(
+  self : Exporter,
+  ws : String,
+  path : String,
+  size : Double,
+  mtime_ms : Double,
+) -> Option[(String, String, Bool)] {
+  if self.test_faults.is_some() {
+    return None
+  }
+  let now = (self.now)()
+  if !should_snapshot(path, size, mtime_ms, now, self.snapshot_file_max_bytes, self.snapshot_total_max_bytes) {
+    return None
+  }
+  let dir = self.snapshots_dir()
+  match self.files.mkdir(dir) {
+    Ok(()) => ()
+    Err(_) => return None
+  }
+  let snap_name = self.next_snap_name(ws, path, size, mtime_ms, now)
+  let dst = self.files.join([dir, snap_name])
+  match self.do_clone_cow(path, dst) {
+    Ok(true) => ()
+    Ok(false) | Err(_) => return None
+  }
+  match self.snapshot_path_safe(snap_name) {
+    Ok(Some(safe_path)) =>
+    match self.files.lstat_result(safe_path) {
+      Ok(Some(("file", sz, _, _))) if sz == size => Some((snap_name, safe_path, true))
+      _ => {
+        let _ = self.files.remove(dst)
+        None
+      }
+    }
+    Ok(None) | Err(()) => {
+      let _ = self.files.remove(dst)
+      None
+    }
+  }
+}
+
+/// Records chunk-to-snapshot mappings after `pack_transcript` finishes cleanly and marks older
+/// snapshots of `(ws, path)` as gone (kept for `chunk_gc_grace_ms` and while pinned).
+/// Budget eviction runs once per sweep inside `gc_snapshots`, never per file here.
+fn Exporter::record_chunk_snapshots(
+  self : Exporter,
+  ws : String,
+  path : String,
+  snap_name : String,
+  size : Double,
+  mtime_ms : Double,
+  chunks : Array[String],
+) -> Result[Unit, String] {
+  if !is_valid_snap_name(snap_name) {
+    return Ok(())
+  }
+  let now = (self.now)()
+  match self.state.run(
+    "UPDATE transcript_snapshots SET gone_at = ? WHERE ws = ? AND path = ? AND snap_name <> ? AND gone_at IS NULL",
+    [sql_db::double_to_json(now), base_codec::json_str(ws), base_codec::json_str(path), base_codec::json_str(snap_name)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match self.state.run(
+    "INSERT OR REPLACE INTO transcript_snapshots (snap_name, ws, path, size, mtime, created_at, gone_at) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+    [
+      base_codec::json_str(snap_name),
+      base_codec::json_str(ws),
+      base_codec::json_str(path),
+      sql_db::double_to_json(size),
+      sql_db::double_to_json(mtime_ms),
+      sql_db::double_to_json(now),
+    ],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match self.state.run("DELETE FROM chunk_snapshots WHERE snap_name = ?", [base_codec::json_str(snap_name)]) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  let step = self.chunk_bytes.to_int64()
+  let total = size.to_int64()
+  let rows : Array[Array[base_codec::Json]] = []
+  for ci in 0..<chunks.length() {
+    let offset = ci.to_int64() * step
+    let left = total - offset
+    let len = if left < step { left } else { step }
+    if len <= 0L {
+      continue
+    }
+    rows.push([
+      base_codec::json_str(chunks[ci]),
+      base_codec::json_str(snap_name),
+      sql_db::double_to_json(offset.to_double()),
+      base_codec::json_int(len.to_int()),
+    ])
+  }
+  insert_rows(
+    self.state,
+    "INSERT OR REPLACE INTO chunk_snapshots (chunk_hash, snap_name, offset, length) VALUES ",
+    "(?, ?, ?, ?)",
+    "",
+    rows,
+    100,
+  )
+}
+
+fn Exporter::mark_path_snapshots_gone(self : Exporter, ws : String, path : String) -> Unit {
+  let now = (self.now)()
+  let _ = self.state.run(
+    "UPDATE transcript_snapshots SET gone_at = ? WHERE ws = ? AND path = ? AND gone_at IS NULL",
+    [sql_db::double_to_json(now), base_codec::json_str(ws), base_codec::json_str(path)],
+  )
+}
+
+fn Exporter::mark_ws_snapshots_gone(self : Exporter, ws : String) -> Unit {
+  let now = (self.now)()
+  let _ = self.state.run(
+    "UPDATE transcript_snapshots SET gone_at = ? WHERE ws = ? AND gone_at IS NULL",
+    [sql_db::double_to_json(now), base_codec::json_str(ws)],
+  )
+}
+
+fn Exporter::clear_all_snapshots(self : Exporter) -> Unit {
+  let _ = self.state.exec("DELETE FROM chunk_snapshots; DELETE FROM transcript_snapshots;")
+  let dir = self.snapshots_dir()
+  if c_dir_missing(dir) {
+    return
+  }
+  match self.files.names(dir) {
+    Some(names) => {
+      for i in 0..<names.length() {
+        let _ = self.files.remove(self.files.join([dir, names[i]]))
+      }
+    }
+    None => ()
+  }
+}
+
+fn Exporter::drop_snapshot_row(self : Exporter, snap_name : String) -> Result[Unit, String] {
+  if is_valid_snap_name(snap_name) {
+    let dir = self.snapshots_dir()
+    let p = self.files.join([dir, snap_name])
+    let _ = self.files.remove(p)
+  }
+  match self.state.run("DELETE FROM chunk_snapshots WHERE snap_name = ?", [base_codec::json_str(snap_name)]) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match self.state.run("DELETE FROM transcript_snapshots WHERE snap_name = ?", [base_codec::json_str(snap_name)]) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Evicts ONLY replaced (`gone_at IS NOT NULL`) snapshots beyond soft/hard budgets.
+/// Active (`gone_at IS NULL`) snapshots share 100% physical extents and never participate.
+///   1. When `gone_total > snapshot_total_max_bytes` (soft, 2 GiB): drop unpinned `gone` (oldest `gone_at` first).
+///   2. Only when `gone_total > snapshot_hard_max_bytes` (hard, 6 GiB): drop pinned `gone` (oldest `gone_at` first)
+///      and increment `self.snapshot_hard_evicts`.
+fn Exporter::evict_gone_snapshots_for_budget(self : Exporter, pinned : Map[String, Bool]) -> Result[Unit, String] {
+  let unpinned_gone : Array[(String, Double)] = []
+  let pinned_gone : Array[(String, Double)] = []
+  let mut gone_total = 0.0
+  match self.state.each_row(
+    "SELECT snap_name, size FROM transcript_snapshots WHERE gone_at IS NOT NULL ORDER BY gone_at ASC, created_at ASC, snap_name ASC",
+    [],
+    fn(c : sql_db::RowCursor) -> Unit {
+      let name = c.str(0)
+      let sz = cursor_num(c, 1)
+      gone_total = gone_total + sz
+      if pinned.contains(name) {
+        pinned_gone.push((name, sz))
+      } else {
+        unpinned_gone.push((name, sz))
+      }
+    },
+  ) {
+    Ok(()) => ()
+    Err(e) => return Err(e.message)
+  }
+  if gone_total <= self.snapshot_total_max_bytes {
+    return Ok(())
+  }
+  for i in 0..<unpinned_gone.length() {
+    if gone_total <= self.snapshot_total_max_bytes {
+      return Ok(())
+    }
+    let (name, sz) = unpinned_gone[i]
+    self.drop_snapshot_row(name)?
+    gone_total = gone_total - sz
+  }
+  let hard = snapshot_hard_limit(self.snapshot_total_max_bytes, self.snapshot_hard_max_bytes)
+  if gone_total <= hard {
+    return Ok(())
+  }
+  for i in 0..<pinned_gone.length() {
+    if gone_total <= hard {
+      return Ok(())
+    }
+    let (name, sz) = pinned_gone[i]
+    self.drop_snapshot_row(name)?
+    self.snapshot_hard_evicts = self.snapshot_hard_evicts + 1
+    gone_total = gone_total - sz
+  }
+  Ok(())
+}
+
+/// Rebuilds chunk `h` from an immutable CoW snapshot if recorded and intact.
+/// Fails open (returning `Ok(false)`) without marking live sources stale when a snapshot is missing or invalid.
+/// Disabled when `self.test_faults.is_some()` (matching `try_create_snapshot`).
+fn Exporter::chunk_from_snapshot(self : Exporter, h : String, keep : Array[String]) -> Result[Bool, String] {
+  if self.test_faults.is_some() {
+    return Ok(false)
+  }
+  let rows : Array[(String, String, Double, Int64, Int)] = []
+  match self.state.each_row(
+    "SELECT cs.snap_name, ts.path, ts.mtime, cs.offset, cs.length FROM chunk_snapshots cs INNER JOIN transcript_snapshots ts ON ts.snap_name = cs.snap_name WHERE cs.chunk_hash = ? ORDER BY ts.created_at DESC",
+    [base_codec::json_str(h)],
+    fn(c : sql_db::RowCursor) -> Unit {
+      rows.push((c.str(0), c.str(1), cursor_num(c, 2), cursor_num(c, 3).to_int64(), cursor_num(c, 4).to_int()))
+    },
+  ) {
+    Ok(()) => ()
+    Err(e) => return Err(e.message)
+  }
+  for i in 0..<rows.length() {
+    let (snap_name, src_path, src_mtime, offset, length) = rows[i]
+    if length <= 0 {
+      continue
+    }
+    let snap_path = match self.snapshot_path_safe(snap_name) {
+      Ok(Some(p)) => p
+      Ok(None) => {
+        let _ = self.state.run(
+          "DELETE FROM chunk_snapshots WHERE chunk_hash = ? AND snap_name = ?",
+          [base_codec::json_str(h), base_codec::json_str(snap_name)],
+        )
+        continue
+      }
+      Err(()) => continue
+    }
+    let plain = match self.read_chunk(snap_path, offset, length) {
+      Some(b) if b.length() == length => b
+      _ => continue
+    }
+    let raw = src_path.ends_with(".zst")
+    let stored = match self.stored_chunk(plain, raw) {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+    if host_shim::sha256_hex(stored) != h {
+      continue
+    }
+    let chunk_path = self.files.join([self.replica, "chunks", h])
+    match self.files.client.write_atomic(chunk_path, stored, mode=420, sync=false, mkdir=true, sep=self.files.sep) {
+      Ok(()) => ()
+      Err(e) => return Err(e.message)
+    }
+    self.note_chunk_class(h, src_path, mtime_ms=src_mtime)
+    self.chunk_cached(h, stored.length().to_double(), keep)
+    return Ok(true)
+  }
+  Ok(false)
+}
+
+/// Cleans missing-file rows first (so `pinned_snapshot_names()` only sees snapshots present on disk),
+/// drops expired `gone`, 24h-expired unpinned `active`, and orphan snapshots whose `(ws, path)` left
+/// `transcript_files` (never deleting pinned snapshots), enforces the soft/hard budget over `gone`
+/// snapshots once per GC, and removes orphan files in `<replica>/snapshots/`.
+/// No-op with zero mkdir/IO when `<replica>/snapshots` does not exist and `transcript_snapshots` is empty.
+fn Exporter::gc_snapshots(self : Exporter) -> Result[Unit, String] {
+  let dir = self.snapshots_dir()
+  let missing_dir = c_dir_missing(dir)
+  let has_rows = match self.state.all("SELECT 1 AS n FROM transcript_snapshots LIMIT 1", []) {
+    Ok(rows) => rows.length() > 0
+    Err(e) => return Err(e.message)
+  }
+  if missing_dir && !has_rows {
+    return Ok(())
+  }
+  let on_disk : Map[String, Bool] = Map::new()
+  let mut listed = false
+  if !missing_dir {
+    match self.files.names(dir) {
+      Some(names) => {
+        listed = true
+        for i in 0..<names.length() {
+          on_disk.set(names[i], true)
+        }
+      }
+      None => ()
+    }
+  }
+  let vanish : Array[String] = []
+  match self.state.each_row("SELECT snap_name FROM transcript_snapshots", [], fn(c : sql_db::RowCursor) -> Unit {
+    let name = c.str(0)
+    if (listed && !on_disk.contains(name)) || missing_dir || !is_valid_snap_name(name) {
+      vanish.push(name)
+    }
+  }) {
+    Ok(()) => ()
+    Err(e) => return Err(e.message)
+  }
+  for i in 0..<vanish.length() {
+    self.drop_snapshot_row(vanish[i])?
+  }
+  let now = (self.now)()
+  let pinned = self.pinned_snapshot_names()?
+  let expired : Array[String] = []
+  let mark_gone : Array[String] = []
+  match self.state.each_row(
+    "SELECT ts.snap_name, ts.created_at, ts.gone_at, EXISTS (SELECT 1 FROM transcript_files tf WHERE tf.ws = ts.ws AND tf.path = ts.path) AS has_tf FROM transcript_snapshots ts",
+    [],
+    fn(c : sql_db::RowCursor) -> Unit {
+      let name = c.str(0)
+      let created_at = cursor_num(c, 1)
+      let is_gone = !c.is_null(2)
+      let gone_at = if is_gone { cursor_num(c, 2) } else { 0.0 }
+      let has_tf = cursor_num(c, 3) != 0.0
+      let is_pinned = pinned.contains(name)
+      if is_gone {
+        if !is_pinned && (self.chunk_gc_grace_ms <= 0.0 || now - gone_at >= self.chunk_gc_grace_ms) {
+          expired.push(name)
+        }
+      } else if !has_tf {
+        if is_pinned {
+          mark_gone.push(name)
+        } else {
+          expired.push(name)
+        }
+      } else if now > 0.0 && now - created_at >= SNAPSHOT_RECENT_MS {
+        if !is_pinned {
+          expired.push(name)
+        }
+      }
+    },
+  ) {
+    Ok(()) => ()
+    Err(e) => return Err(e.message)
+  }
+  for i in 0..<mark_gone.length() {
+    let _ = self.state.run(
+      "UPDATE transcript_snapshots SET gone_at = ? WHERE snap_name = ? AND gone_at IS NULL",
+      [sql_db::double_to_json(now), base_codec::json_str(mark_gone[i])],
+    )
+  }
+  for i in 0..<expired.length() {
+    self.drop_snapshot_row(expired[i])?
+  }
+  self.evict_gone_snapshots_for_budget(pinned)?
+  if listed {
+    let live : Map[String, Bool] = Map::new()
+    match self.state.each_row("SELECT snap_name FROM transcript_snapshots", [], fn(c : sql_db::RowCursor) -> Unit {
+      live.set(c.str(0), true)
+    }) {
+      Ok(()) => ()
+      Err(e) => return Err(e.message)
+    }
+    for name in on_disk.keys() {
+      if !live.contains(name) {
+        let _ = self.files.remove(self.files.join([dir, name]))
+      }
+    }
+  }
+  let _ = self.state.run(
+    "DELETE FROM chunk_snapshots WHERE NOT EXISTS (SELECT 1 FROM transcript_snapshots ts WHERE ts.snap_name = chunk_snapshots.snap_name)",
+    [],
+  )
+  Ok(())
+}

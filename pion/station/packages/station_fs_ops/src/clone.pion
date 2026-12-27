@@ -78,8 +78,8 @@ fn copy_handles(w : World, src : fs::File, dst : fs::File) -> Result[Unit, ioerr
   Ok(())
 }
 
-/// 1 cloned, 2 byte-copied, < 0 the shell's error numbers.
-pub fn clone_file(w : World, src : String, dst : String, excl : Bool) -> Int {
+/// 1 cloned, 2 byte-copied, < 0 the shell's error numbers (-8 when `allow_copy` is false and the file system cannot clone).
+pub fn clone_file(w : World, src : String, dst : String, excl : Bool, allow_copy : Bool = true) -> Int {
   let sm = match fs::lstat(w, src) {
     Ok(m) => m
     Err(e) => return rc_of(e)
@@ -119,6 +119,9 @@ pub fn clone_file(w : World, src : String, dst : String, excl : Bool) -> Int {
           if !cannot_clone(e) {
             return rc_of(e)
           }
+          if !allow_copy {
+            return -8
+          }
         }
       }
     } else {
@@ -146,6 +149,9 @@ pub fn clone_file(w : World, src : String, dst : String, excl : Bool) -> Int {
               continue
             }
             if cannot_clone(e) {
+              if !allow_copy {
+                return -8
+              }
               fall = true
               break
             }
@@ -220,6 +226,11 @@ pub fn clone_file(w : World, src : String, dst : String, excl : Bool) -> Int {
   let cloned = linux() && fs::file_reflink(w, df, sf) is Ok(_)
   let kind = if cloned {
     1
+  } else if !allow_copy {
+    let _ = fs::close(w, df)
+    let _ = fs::close(w, sf)
+    let _ = fs::remove_file(w, written)
+    return -8
   } else {
     match copy_handles(w, sf, df) {
       Ok(_) => 2
@@ -252,12 +263,13 @@ pub fn clone_file(w : World, src : String, dst : String, excl : Bool) -> Int {
   kind
 }
 
-/// `from` cloned to `to` (`excl`: refused where `to` is there): {kind: "cow" | "copy"}.
+/// `from` cloned to `to` (`excl`: refused where `to` is there; `allowCopy`: false refuses byte-copy fallback): {kind: "cow" | "copy"}.
 pub fn op_clone(w : World, a : base_codec::Json) -> Result[base_codec::Json, String] {
   let from = str_of(a, "from")?
   let to = str_of(a, "to")?
   let excl = bool_or(a, "excl", false)
-  let rc = clone_file(w, from, to, excl)
+  let allow_copy = bool_or(a, "allowCopy", true)
+  let rc = clone_file(w, from, to, excl, allow_copy)
   if rc == 1 {
     Ok(base_codec::json_obj([("kind", jstr("cow"))]))
   } else if rc > 0 {
