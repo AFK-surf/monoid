@@ -1,19 +1,20 @@
 #!/bin/bash
-# Fetch and verify the pinned Skydive v0.1.0 native helper archive anonymously (fail-closed).
+# Fetch and verify the pinned Skydive v0.2.4 native helper archive anonymously (fail-closed).
 #
 # Usage:
 #   bash pion/app/scripts/fetch-skydive.sh <darwin-arm64|windows-x64|linux-x64> <dest-dir>
 #
 # Environment overrides:
 #   MONOID_SKYDIVE_DIR        Use a local directory containing the archive (or unpacked helper files).
-#   SKYDIVE_RELEASE_BASE_URL  Override base URL (default: https://monoid.garden/s3/afk-ai/skydive-releases/v0.1.0).
+#   SKYDIVE_RELEASE_BASE_URL  Override base URL (default: https://monoid.garden/s3/afk-ai/skydive-releases/v0.2.4).
 #   SKYDIVE_ALLOW_HTTP_LOCAL  Set to 1 to allow http://127.0.0.1 or http://localhost in tests.
 #   SKYDIVE_SKIP_DOWNLOAD=1   Fail if local archive is missing (used by tests).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TAG="v0.1.0"
-DEFAULT_BASE_URL="https://monoid.garden/s3/afk-ai/skydive-releases/v0.1.0"
+TAG="v0.2.4"
+DEFAULT_BASE_URL="https://monoid.garden/s3/afk-ai/skydive-releases/v0.2.4"
+NOTICES_FILE="THIRD_PARTY_NOTICES"
 BASE_URL="${SKYDIVE_RELEASE_BASE_URL:-$DEFAULT_BASE_URL}"
 BASE_URL="${BASE_URL%/}"
 TARGET="${1:-}"
@@ -26,22 +27,19 @@ fi
 
 case "$TARGET" in
   darwin-arm64)
-    ASSET="skydive-v0.1.0-darwin-arm64.tar.gz"
-    EXPECTED_SHA256="21a0e1a2b1037159ef4cd2db3c6d7fd4b49ead8d9be5919602fd25c97fca4ce8"
+    ASSET="skydive-v0.2.4-darwin-arm64.tar.gz"
+    EXPECTED_SHA256="dd31e39f51d8b8374f2ebaea0bede66171377d20670a46257655df268c4bc741"
     HOST_BIN="SkydiveHost"
-    RTC_LIB="libskydive_rtc.dylib"
     ;;
   windows-x64)
-    ASSET="skydive-v0.1.0-windows-x64.zip"
-    EXPECTED_SHA256="4f7de6839f8a603b8cfb8bf333ec5ce89412073592eddea387c05596d740d508"
+    ASSET="skydive-v0.2.4-windows-x64.zip"
+    EXPECTED_SHA256="4ffaec5a501c74353e68b79a8d9739e9a8916c0dc42274842f28644780e92d13"
     HOST_BIN="SkydiveHost.exe"
-    RTC_LIB="skydive_rtc.dll"
     ;;
   linux-x64)
-    ASSET="skydive-v0.1.0-linux-x64.tar.gz"
-    EXPECTED_SHA256="4889a9740c2cb7615c7c0be040311f108ec1ea87a46949f5a11b2df2d601a486"
+    ASSET="skydive-v0.2.4-linux-x64.tar.gz"
+    EXPECTED_SHA256="094bd9a7a18ac78fd190c9960c5d11a5f8c6b0e0e369df39e206b95e9ef1c129"
     HOST_BIN="SkydiveHost"
-    RTC_LIB="libskydive_rtc.so"
     ;;
   *)
     echo "fetch-skydive.sh: unsupported target '$TARGET' (expected darwin-arm64, windows-x64, linux-x64)" >&2
@@ -91,14 +89,19 @@ ARCHIVE=""
 if [ -n "${MONOID_SKYDIVE_DIR:-}" ]; then
   if [ -f "$MONOID_SKYDIVE_DIR/$ASSET" ]; then
     ARCHIVE="$MONOID_SKYDIVE_DIR/$ASSET"
-  elif [ -f "$MONOID_SKYDIVE_DIR/$HOST_BIN" ] && [ -f "$MONOID_SKYDIVE_DIR/$RTC_LIB" ]; then
+  elif [ -f "$MONOID_SKYDIVE_DIR/$HOST_BIN" ]; then
     cp "$MONOID_SKYDIVE_DIR/$HOST_BIN" "$DEST/$HOST_BIN"
-    cp "$MONOID_SKYDIVE_DIR/$RTC_LIB" "$DEST/$RTC_LIB"
-    chmod 0755 "$DEST/$HOST_BIN" "$DEST/$RTC_LIB"
-    echo "fetch-skydive.sh: copied unpacked $HOST_BIN and $RTC_LIB from MONOID_SKYDIVE_DIR"
+    chmod 0755 "$DEST/$HOST_BIN"
+    if [ -f "$MONOID_SKYDIVE_DIR/$NOTICES_FILE" ]; then
+      cp "$MONOID_SKYDIVE_DIR/$NOTICES_FILE" "$DEST/$NOTICES_FILE"
+      chmod 0644 "$DEST/$NOTICES_FILE"
+      echo "fetch-skydive.sh: copied unpacked $HOST_BIN and $NOTICES_FILE from MONOID_SKYDIVE_DIR"
+    else
+      echo "fetch-skydive.sh: copied unpacked $HOST_BIN from MONOID_SKYDIVE_DIR"
+    fi
     exit 0
   else
-    echo "fetch-skydive.sh: MONOID_SKYDIVE_DIR ($MONOID_SKYDIVE_DIR) has neither $ASSET nor $HOST_BIN + $RTC_LIB" >&2
+    echo "fetch-skydive.sh: MONOID_SKYDIVE_DIR ($MONOID_SKYDIVE_DIR) has neither $ASSET nor $HOST_BIN" >&2
     exit 1
   fi
 fi
@@ -115,5 +118,9 @@ fi
 
 verify_sha256 "$ARCHIVE" || exit 1
 
-python3 "$SCRIPT_DIR/fetch-skydive-extract.py" "$ARCHIVE" "$HOST_BIN" "$RTC_LIB" "$DEST" || exit 1
-echo "fetch-skydive.sh: verified and installed $HOST_BIN + $RTC_LIB ($TAG, $TARGET)"
+python3 "$SCRIPT_DIR/fetch-skydive-extract.py" "$ARCHIVE" "$HOST_BIN" "$DEST" "$NOTICES_FILE" || exit 1
+if [ -f "$DEST/$NOTICES_FILE" ]; then
+  echo "fetch-skydive.sh: verified and installed $HOST_BIN + $NOTICES_FILE ($TAG, $TARGET)"
+else
+  echo "fetch-skydive.sh: verified and installed $HOST_BIN ($TAG, $TARGET)"
+fi
