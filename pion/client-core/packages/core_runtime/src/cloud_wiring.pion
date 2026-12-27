@@ -330,16 +330,17 @@ fn runtime_make_refresh_host(
   sync::AccountRefreshHost::{
     read_accounts_k: fn(rk : (sync::HostStorageRead) -> Unit) -> Unit {
       let need_sync = sess.accounts_dir_sync_needed
+      let sync_gen = sess.accounts_dir_sync_gen
       read_accounts_file_k(sess.dir, need_sync, fn(res : sync::HostStorageRead) -> Unit {
         match res {
           sync::HostStorageRead::ReadError(e) if need_sync && e == "dir_fsync_uncertain" =>
           rk(sync::HostStorageRead::ReadError(e))
           sync::HostStorageRead::Found(j) => {
-            if need_sync { sess.accounts_dir_sync_needed = false }
+            if need_sync && sess.accounts_dir_sync_gen == sync_gen { sess.accounts_dir_sync_needed = false }
             rk(sync::HostStorageRead::Found(filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)))
           }
           other => {
-            if need_sync { sess.accounts_dir_sync_needed = false }
+            if need_sync && sess.accounts_dir_sync_gen == sync_gen { sess.accounts_dir_sync_needed = false }
             rk(other)
           }
         }
@@ -347,14 +348,15 @@ fn runtime_make_refresh_host(
     },
     write_accounts_k: fn(doc : base_codec::Json, wk : (Result[Unit, String]) -> Unit) -> Unit {
       let filtered = filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, doc)
+      let sync_gen = sess.accounts_dir_sync_gen
       write_accounts_file_k(sess.dir, filtered, fn(rc : Int) -> Unit {
         if rc == 0 {
-          sess.accounts_dir_sync_needed = false
+          if sess.accounts_dir_sync_gen == sync_gen { sess.accounts_dir_sync_needed = false }
           wk(Ok(()))
         } else if rc == -2 {
           // Post-replace directory fsync failed: mark uncertain so next refresh reconciles via `sync_dir`
           // BEFORE sending any further refresh, and treat write as unconfirmed!
-          sess.accounts_dir_sync_needed = true
+          mark_accounts_dir_sync_needed(sess)
           wk(Err("dir_fsync_uncertain"))
         } else {
           wk(Err("accounts atomic write failed"))

@@ -193,7 +193,7 @@ fn dev_migrate_one_k(
       if rc == 0 || (rc == -2 && sync_accounts_dir(sess.dir) == 0) {
         wk(Ok(()))
       } else {
-        sess.accounts_dir_sync_needed = rc == -2
+        if rc == -2 { mark_accounts_dir_sync_needed(sess) } else { sess.accounts_dir_sync_needed = false }
         wk(Err("accounts atomic write failed"))
       }
     },

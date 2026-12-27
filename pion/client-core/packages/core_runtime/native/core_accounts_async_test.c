@@ -7,7 +7,7 @@
 //   bumping `g_accts_async_gen`, and wiping unconsumed completion nodes before unlocking `.core.lock`
 //
 //   cc -std=gnu11 -O2 -Wall -Wextra -Werror
-//     -I pion/client-core/packages/core_abi/native -I pion/app/native
+//     -I pion/client-core/packages/core_abi/native
 //     pion/client-core/packages/core_runtime/native/core_accounts_async_test.c -lpthread
 
 #include "core_runtime_bridge.c"

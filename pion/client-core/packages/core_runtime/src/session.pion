@@ -153,6 +153,7 @@ struct RuntimeSession {
   mut live_sync_enabled : Bool
   mut desired_live_sync : Bool
   mut accounts_dir_sync_needed : Bool
+  mut accounts_dir_sync_gen : Int64
   mut startup_sync_pending : Bool
   mut startup_sync_fiber : Option[effect::Fiber[Unit]]
   mut device_app : String
@@ -720,6 +721,7 @@ fn new_runtime_session(
     live_sync_enabled: false,
     desired_live_sync: false,
     accounts_dir_sync_needed: false,
+    accounts_dir_sync_gen: 0L,
     startup_sync_pending: startup_sync_pending,
     startup_sync_fiber: None,
     device_app: "desktop",

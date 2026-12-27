@@ -152,11 +152,11 @@ fn finish_verified_auth_complete_k(
               sess.accounts_dir_sync_needed = false
               wk(Err("dir_fsync_uncertain"))
             } else if rb_rc == -2 {
-              sess.accounts_dir_sync_needed = true
+              mark_accounts_dir_sync_needed(sess)
               wk(Err("dir_fsync_uncertain"))
             } else {
               log_runtime_warn("auth.complete dir fsync & rollback failed; keeping verified login active with pending dir sync")
-              sess.accounts_dir_sync_needed = true
+              mark_accounts_dir_sync_needed(sess)
               wk(Ok(()))
             }
           }
