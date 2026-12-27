@@ -286,8 +286,9 @@ test("host-backend tracker seeds default WebGL 2 from H.ready, lets invar:backen
   assert.equal(bootFailedCount, 2);
 });
 
-test("bootFailed() recreates #boot overlay on document.body when called after first frame removed #boot", async (t) => {
-  const { bootFailed } = await import("../web/src/app/boot.ts");
+test("a failed core catalog offers a localized reload on startup and restores #boot after the first frame", async (t) => {
+  const { bootIsTerminal } = await import("../web/src/app/boot.ts");
+  const { bootText } = await import("../web/src/app/gpu.ts");
   const globals = globalThis as Record<string, unknown>;
   for (const name of ["document", "window", "location", "navigator"]) {
     const prev = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -301,6 +302,7 @@ test("bootFailed() recreates #boot overlay on document.body when called after fi
     className?: string;
     textContent?: string;
     hidden?: boolean;
+    onclick?: () => void;
     children: FakeNode[];
     classes: Set<string>;
     attrs: Record<string, string>;
@@ -327,32 +329,40 @@ test("bootFailed() recreates #boot overlay on document.body when called after fi
     };
     return n;
   };
-  const body = makeNode();
-  let bootEl: FakeNode | null = null;
   globals.window = { setTimeout };
-  globals.location = { hostname: "app.still.fail", reload() {} };
-  Object.defineProperty(globalThis, "navigator", { value: { language: "en-US" }, configurable: true });
+  let bootEl: FakeNode | null;
   globals.document = {
-    body,
-    getElementById: (id: string) => (id === "boot" ? bootEl : null),
-    createElement: () => {
-      const el = makeNode();
-      // Track when #boot is appended to body
-      const origAppend = body.appendChild;
-      body.appendChild = (node: FakeNode) => {
-        if (node.id === "boot") bootEl = node;
-        return origAppend(node);
-      };
-      return el;
-    },
+    body: { appendChild(node: FakeNode) { if (node.id === "boot") bootEl = node; } },
+    getElementById: (id: string) => id === "boot" ? bootEl : null,
+    createElement: makeNode,
   };
 
-  bootFailed();
-  const recreated = bootEl as FakeNode | null;
-  assert.ok(recreated !== null, "bootFailed must recreate #boot when removed after first frame");
-  assert.equal(recreated.hidden, false);
-  assert.ok(recreated.querySelector(".again") !== null, "recreated #boot must include reload button");
-  assert.match(recreated.querySelector(".said")?.textContent ?? "", /did not finish loading/i);
+  for (const language of ["en", "ja", "ko", "zh-TW", "zh"] as const) {
+    Object.defineProperty(globalThis, "navigator", { value: { language }, configurable: true });
+    for (const ready of [false, true]) {
+      let reloads = 0;
+      globals.location = { hostname: "app.still.fail", reload() { reloads++; } };
+      bootEl = ready ? null : makeNode();
+      const worker = { postMessage() {}, terminate() {} };
+      const cores = new CoreWorker<typeof worker>();
+      cores.start(() => worker);
+      if (ready) cores.markReady(worker);
+      assert.equal(cores.heard({ fatal: "core-words" }, worker), true, "the app must not restart the core");
+      await cores.ready;
+      assert.equal(cores.current, null);
+      assert.equal(cores.start(() => worker), null, "a late app start cannot restart the worker");
+      assert.equal(bootIsTerminal(), true);
+      const overlay = bootEl as FakeNode | null;
+      assert.ok(overlay, "bootFailed must recreate #boot after the first frame");
+      assert.equal(overlay.hidden, false);
+      assert.equal(overlay.querySelector(".said")?.textContent, bootText(language, "web-boot.boot.failed", { product: "still.fail" }));
+      const button = overlay.querySelector(".again");
+      assert.equal(button?.textContent, bootText(language, "web-boot.boot.reload"));
+      assert.equal(reloads, 0);
+      button?.onclick?.();
+      assert.equal(reloads, 1);
+    }
+  }
 });
 
 test("bootFailed() survives stale first-frame groundOff rAF and 160ms fade removal timer", async (t) => {

@@ -8,6 +8,7 @@ import type { LoadIroh } from "./pion-iroh.ts";
 import { pionShell } from "./pion-shell.ts";
 import { WorkerSubMux } from "./pion-sub-mux.ts";
 import { pionSqliteOwner } from "./pion-sqlite.ts";
+import { loadCoreWords } from "./pion-words.ts";
 import { pionZstd } from "./pion-zstd.ts";
 import { WEB_METER } from "./wasm-sql.ts";
 import { WebStorage } from "./web-idb.ts";
@@ -40,6 +41,7 @@ export type StartPionWebOptions = {
   builtAt?: number | undefined;
   userAgent?: string | undefined;
   locale?: string | undefined;
+  wordHashes?: Record<string, string>;
   urls: PionCoreUrls;
 };
 
@@ -267,6 +269,11 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     return {
       ...shell.imports,
       ...directoryImports,
+      async pion_core_words(ptr: bigint, len: bigint, out: bigint) {
+        const lang = decode.decode(view(ptr, len));
+        const rows = await loadCoreWords(urls.wasmUrl, lang, options.wordHashes ? { hashes: options.wordHashes } : {});
+        return mem.answer(rows, out);
+      },
       pion_core_e2e_device_mode: () => 2,
       pion_core_former_file: () => 0,
       pion_core_secure_open(ptr: bigint, len: bigint) {

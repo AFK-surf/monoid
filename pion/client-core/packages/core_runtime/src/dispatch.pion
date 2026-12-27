@@ -376,6 +376,9 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   let reply = sess.core.with_deferred_marks_push(policy.defer_marks_push, fn() {
     sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=policy.defer_marks_push, defer_prefs_push=policy.defer_prefs_push, defer_overlay_push=defer_overlay_push, deferred_overlays=deferred_overlays)
   })
+  if sess.core.lang != previous_lang || req is protocol::CoreRequest::Call(_, "client.device", _, _) {
+    use_core_words(sess.core.lang)
+  }
   if yielding {
     sess.core.set_profiles_yield(None)
     if sess.core.take_profiles_yielded() && req is protocol::CoreRequest::Subscribe(id, _, _, _, _, _) {

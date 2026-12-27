@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import test, { type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createRetryableLoader } from "../web/src/app/boot-fetch.ts";
+import { CoreWordsError, loadCoreWords } from "../web/src/core/pion-words.ts";
 
 // Run the worker in a separate realm per tab. Supply its imports and Vite's build flags here.
 const source = (name: string) => readFileSync(new URL(`../web/src/core/${name}.ts`, import.meta.url), "utf8");
@@ -40,6 +41,11 @@ function origin(t: TestContext) {
     const tab = Promise.withResolvers<void>(), disconnected: number[] = [];
     const tabWatches = new Map<string, PromiseWithResolvers<void>[]>();
     let connectCalls = 0, stopCalls = 0, scopeClosed = false;
+    let boot: {
+      urls: { wasmUrl: string };
+      wordHashes: Record<string, string>;
+      onFatal: (reason: string, error: unknown) => void;
+    } | undefined;
     let stopGate: PromiseWithResolvers<void> | null = null;
     let grant!: () => void, grantTab!: () => void, emit!: (client: number, message: unknown) => void;
     const channels = new Map<string, Channel>();
@@ -61,11 +67,15 @@ function origin(t: TestContext) {
       close() { this.closed = true; }
     }
     const scope = {
-      BUILT_AT: 1, CORE_LOCK: coreLock, createRetryableLoader, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, Error, setTimeout, clearTimeout, queueMicrotask, WebAssembly,
+      __APP_VERSION__: "app-version", __BUILD__: "0.1.42",
+      __APP_WASM_HASHES__: { "core.wasm": "a".repeat(64) },
+      __APP_CORE_WORD_HASHES__: { "core-words-en.txt": "b".repeat(64) },
+      BUILT_AT: 1, CORE_LOCK: coreLock, CoreWordsError, createRetryableLoader, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, Error, setTimeout, clearTimeout, queueMicrotask, WebAssembly,
       addEventListener() {}, close() { scopeClosed = true; }, onmessage: (_event: { data: unknown }) => {},
       postMessage(message: unknown) { page.push(structuredClone(message)); },
-      startPionWeb({ emit: send }: { emit: typeof emit }) {
-        emit = send;
+      startPionWeb(options: { emit: typeof emit } & NonNullable<typeof boot>) {
+        boot = options;
+        emit = options.emit;
         return start.promise.then(() => ({
           connect: () => ++connectCalls, receive: (_client: number, message: unknown) => received.push(message),
           disconnect: (client: number) => disconnected.push(client),
@@ -138,6 +148,7 @@ function origin(t: TestContext) {
     };
     return {
       id, sent, page, received, send, grant: () => grant(), ready: start.resolve, failStart: start.reject, disconnected, closedPostErrors,
+      get boot() { return boot; },
       get connectCalls() { return connectCalls; }, get stopCalls() { return stopCalls; }, get scopeClosed() { return scopeClosed; },
       grantTab, failTab: () => tab.reject(new Error("tab lock denied")), exit: tab.resolve,
       rejectWatch: (remoteId: string, error: Error, index = 0) => {
@@ -176,6 +187,36 @@ function origin(t: TestContext) {
     assert.deepEqual(steals, [id]);
   }
   return { locks, open, steals, tick, checkWinner, probes };
+}
+
+test("the release worker passes the app version and catalog hashes to the core", (t) => {
+  const tab = origin(t).open("a");
+  tab.grant();
+  assert.equal(tab.boot?.urls.wasmUrl, `/mbui/core.wasm?b=app-version&h=${"a".repeat(64)}`);
+  assert.equal(tab.boot?.wordHashes["core-words-en.txt"], "b".repeat(64));
+  tab.ready();
+});
+
+for (const phase of ["startup", "language change"]) {
+  test(`a stale core catalog at ${phase} asks the page to reload once, without the raw error`, async (t) => {
+    const a = origin(t).open("a");
+    a.grant();
+    const error = await loadCoreWords("https://example.test/mbui/core.wasm", "en", {
+      hashes: a.boot!.wordHashes, fetch: async () => new Response("new release"), retry: { delays: [0] },
+    }).then(() => assert.fail("wrong hash accepted"), (error: unknown) => error);
+    assert.ok(error instanceof CoreWordsError);
+    assert.match(error.message, /Wrong hash for core-words-en.txt/);
+    if (phase === "startup") a.failStart(error);
+    else {
+      a.ready();
+      await settled();
+      a.boot!.onFatal(String(error), error);
+    }
+    await settled();
+    assert.deepEqual(a.page.filter((m) => "fatal" in (m as object) || "fault" in (m as object)), [{ fatal: "core-words" }]);
+    assert.equal(a.scopeClosed, true);
+    assert.equal(a.stopCalls, phase === "startup" ? 0 : 1);
+  });
 }
 
 test("a tab holds its own lock before the leader can watch it leave", async (t) => {

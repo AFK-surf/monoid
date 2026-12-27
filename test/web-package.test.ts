@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,6 +65,11 @@ test("the package records the exact uncompressed size of each boot Wasm", async 
     ["stillfail_web.wasm", 513], ["core.wasm", 1216], ["core.wasm.br", 127],
     ["app.js", 51], ["assets/core.wasm", 800], ["other.wasm", 42],
   ] as const) writeFileSync(join(dir, name), Buffer.alloc(size));
+  writeFileSync(join(dir, "core-words-zh-TW.txt"), "words");
+  writeFileSync(join(dir, "core-words-zh-TW.txt.br"), "packed");
+  assert.deepEqual(appPackage(dir)?.coreWordHashes, {
+    "core-words-zh-TW.txt": createHash("sha256").update("words").digest("hex"),
+  });
   assert.deepEqual(appPackage(dir)?.wasmSizes, { "stillfail_web.wasm": 513, "core.wasm": 1216 });
 });
 

@@ -11,6 +11,7 @@ import { CORE_LOCK } from "./sqlite.ts";
 import { createRetryableLoader } from "../app/boot-fetch.ts";
 import { BUILT_AT } from "./built.ts";
 import { pageChannel } from "./worker-page.ts";
+import { CoreWordsError } from "./pion-words.ts";
 import initIroh, * as iroh from "./iroh-pkg/stillfail_iroh_wasm.js";
 import type { WorkerFault } from "./client.ts";
 import { startPionWeb, type PionCoreUrls, type PionWebCore } from "./pion-worker.ts";
@@ -20,6 +21,7 @@ import { startPionWeb, type PionCoreUrls, type PionWebCore } from "./pion-worker
 declare const __BUILD__: string | null;
 /// Content hash of `/mbui/` assets (`web/vite.config.ts`, `web/build-assets.ts`).
 declare const __APP_VERSION__: string;
+declare const __APP_CORE_WORD_HASHES__: Record<string, string>;
 /// SHA-256 digests of delta-capable WASM assets (`web/vite.config.ts`, `web/build-assets.ts`).
 declare const __APP_WASM_HASHES__: Record<string, string> | undefined;
 
@@ -116,12 +118,13 @@ function closeWorker(): void {
   }
 }
 
-function fatal(reason: string): void {
+function fatal(reason: string, error?: unknown): void {
   if (dead) return;
   dead = true;
   closeProbe();
   console.error("still.fail core: fatal:", reason);
-  toPage({ fatal: reason });
+  // Keep the URL and hash diagnostic in the worker. The page offers a localized reload, even before the app runs.
+  toPage({ fatal: error instanceof CoreWordsError ? "core-words" : reason });
   closeWorker();
 }
 
@@ -535,14 +538,15 @@ async function lead(): Promise<void> {
       testChannel,
       loadIroh: loadIroh as never,
       onFatal: (reason, error) => {
-        if (!dead) fault(error);
-        fatal(reason);
+        if (!dead && !(error instanceof CoreWordsError)) fault(error);
+        fatal(reason, error);
       },
       onReport: fault,
       onProgress: (loaded, total) => {
         if (!dead) toPage({ bootProgress: { loaded, total } });
       },
       urls: { wasmUrl: pion.wasmUrl, rtUrl: pion.rtUrl },
+      ...(!import.meta.env.DEV ? { wordHashes: __APP_CORE_WORD_HASHES__ } : {}),
       build,
       builtAt,
       userAgent,
@@ -559,7 +563,7 @@ async function lead(): Promise<void> {
     });
     running = await ready;
   } catch (error) {
-    fatal(`core failed to start: ${String(error)}`);
+    fatal(`core failed to start: ${String(error)}`, error);
     return;
   }
   if (dead) return;

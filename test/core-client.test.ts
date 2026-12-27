@@ -113,6 +113,34 @@ test("a failed worker is replaced: calls in flight fail, subscriptions come back
   assert.deepEqual(workers.last.sent.at(-1), { id: 4, call: "x", params: {} });
 });
 
+test("a stale catalog closes a non-app page's core and offers a reload without retrying", async (t) => {
+  const classes = new Set<string>();
+  const said = { textContent: "" };
+  const boot = {
+    classList: classes,
+    querySelector: (s: string) => s === ".said" ? said : s === ".again" ? {} : null,
+  };
+  const doc = { getElementById: (id: string) => id === "boot" ? boot : null };
+  for (const [name, value] of Object.entries({ document: doc, location: { hostname: "app.still.fail" }, navigator: { language: "en" } })) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => {
+      if (old) Object.defineProperty(globalThis, name, old);
+      else Reflect.deleteProperty(globalThis, name);
+    });
+  }
+  const workers = new FakeWorkers();
+  const client = workers.client();
+  const pending = client.call("cloud.request", {});
+  workers.last.reply({ fatal: "core-words" });
+  await assert.rejects(pending, (error: unknown) => error instanceof CoreError && error.code === "core_restarted");
+  await assert.rejects(client.call("cloud.request", {}), (error: unknown) => error instanceof CoreError && error.code === "closed");
+  assert.ok(workers.last.closed);
+  assert.deepEqual(workers.delays, []);
+  assert.ok(classes.has("splash"));
+  assert.match(said.textContent, /did not finish loading/);
+});
+
 test("faults the worker reports and the worker failing go to onFault, not to calls", async () => {
   const workers = new FakeWorkers();
   const faults: Error[] = [];

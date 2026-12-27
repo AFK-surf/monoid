@@ -178,7 +178,7 @@ async function instantiatePionCore(
   // Validate the actual functions first. A Suspending wrapper is an object.
   // In particular, a Promise returned directly to an i32 import converts to 0 (success).
   if (jspi) {
-    for (const name of ["bsh_wait", "bsh_ask", "pion_core_accounts_sync_dir", "pion_core_accounts_read",
+    for (const name of ["bsh_wait", "bsh_ask", "pion_core_words", "pion_core_accounts_sync_dir", "pion_core_accounts_read",
       "pion_core_accounts_write_atomic", "pion_core_accounts_remove_atomic"]) {
       api[name] = new jspi.Suspending(api[name] as Function);
     }

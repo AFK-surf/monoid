@@ -4,6 +4,7 @@
 // core and the others' relay to it (worker.ts).
 import { BUILT_AT } from "./built.ts";
 import { workerPage } from "./worker-page.ts";
+import { bootFailed } from "../app/boot.ts";
 import { pageLife } from "../app/page-life.ts";
 import { BETA } from "../channel.ts";
 import { applyDelta, type DeltaOp } from "./delta.ts";
@@ -888,6 +889,13 @@ export class CoreClient {
       return;
     }
     if (message.fatal !== undefined) {
+      if (message.fatal === "core-words") {
+        this.close();
+        bootFailed();
+        // These pages use index.html's splash instead of app.html's #boot styles.
+        document.getElementById("boot")?.classList.add("splash");
+        return;
+      }
       this.#restart(message.fatal);
       return;
     }

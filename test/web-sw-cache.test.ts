@@ -3,9 +3,14 @@
 // enforces strict persistence gates (status/type/redirect/no-store/MIME/ETag skew), evicts older `?b=` on
 // `{ stillfailBuild }` message, retains 2 newest Vite asset hashes, and fails open on Cache Storage errors.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import vm from "node:vm";
+import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
+import { appPackage, buildJson } from "../web/build-assets.ts";
+import { loadCoreWords } from "../web/src/core/pion-words.ts";
 
 const SW = readFileSync(new URL("../web/public/sw.js", import.meta.url), "utf8");
 
@@ -149,6 +154,64 @@ function makeSwEnv(opts: {
     },
   };
 }
+
+test("the core caches one verified catalog per language and rejects new words under an old version", async (t) => {
+  // The cloud module uses Cloudflare's Request and Response types. Run it in Node with a static asset binding.
+  const { serveWeb } = await import(new URL("../cloud/src/web.ts", import.meta.url).href);
+  const origin = "https://app.example";
+  const dir = mkdtempSync(join(tmpdir(), "core-words-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const name = "core-words-en.txt";
+  const rows = "\x1ekey\x1fcurrent\x1f";
+  const body = "en 1\n" + rows;
+  writeFileSync(join(dir, "core.wasm"), "core");
+  writeFileSync(join(dir, name), body.replace("current", "old"));
+  const old = appPackage(dir)!;
+  writeFileSync(join(dir, name), body);
+  const app = appPackage(dir)!;
+  const build = buildJson("0.1.42", null, app);
+  const assets = (req: Request) => {
+    const path = new URL(req.url).pathname;
+    if (path === "/build.json") return new Response(build);
+    assert.equal(path, "/mbui/" + name + ".br");
+    return new Response(brotliCompressSync(body));
+  };
+  const network: string[] = [];
+  const sw = makeSwEnv({
+    fetchImpl: async (req) => {
+      network.push(req.url);
+      const res: Response = await serveWeb(req, { PUBLIC_ORIGIN: origin }, assets);
+      assert.equal(res.headers.get("content-encoding"), "br");
+      const current = new URL(req.url).searchParams.get("b") === app.version;
+      assert.match(res.headers.get("cache-control")!, current ? /immutable/ : /no-store/);
+      // A browser decodes the response before the service worker reads it.
+      const text = brotliDecompressSync(Buffer.from(await res.arrayBuffer())).toString();
+      return makeBasicResponse(text, { status: res.status, headers: res.headers });
+    },
+  });
+  const fetch: typeof globalThis.fetch = async (url) => {
+    const result = await sw.dispatchFetch(new Request(url, { headers: { "accept-encoding": "br" } }));
+    assert.ok(result.intercepted && result.response);
+    return result.response;
+  };
+  const read = (pkg: typeof app) => loadCoreWords(
+    `${origin}/mbui/core.wasm?b=${pkg.version}&h=${pkg.wasmHashes["core.wasm"]}`, "en",
+    { hashes: pkg.coreWordHashes, fetch, retry: { delays: [0, 0] } },
+  );
+  const key = (pkg: typeof app) => `${origin}/mbui/${name}?b=${pkg.version}&h=${pkg.coreWordHashes[name]}`;
+  assert.equal(new TextDecoder().decode(await read(app)), rows);
+  await sw.dispatchMessage({ stillfailBuild: app.version });
+  assert.equal(new TextDecoder().decode(await read(app)), rows);
+  assert.deepEqual(network, [key(app)]);
+  const bucket = sw.store.get("stillfail-assets-v1")!;
+  assert.deepEqual([...bucket.keys()], [key(app)]);
+
+  await assert.rejects(read(old), /Wrong hash for core-words-en.txt/);
+  assert.deepEqual(network, [key(app), key(old), key(old) + "&r=1"]);
+  assert.deepEqual([...bucket.keys()], [key(app)]);
+  assert.equal(new TextDecoder().decode(await read(app)), rows);
+  assert.equal(network.length, 3);
+});
 
 test("sw.js caches immutable assets cache-first, evicts old ?b= on stillfailBuild, and retains 2 newest Vite hashes", async () => {
   let networkCalls = 0;
