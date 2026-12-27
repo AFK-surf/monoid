@@ -865,8 +865,10 @@ fn drain_auto(s : Scope, db : sql_db::Db, owner : TurnOwner, key : String, inten
     if paused is Ok(None) { let _ = queue.remove(key); owner.release_slot(key) }
     if !(paused is Ok(Some(_))) { return }
   }
-  // Only an actual cap refusal during this drain can block the next waiter.
+  // Only an actual cap refusal during this drain can block the next waiter: none is one while the store does not say all that
+  // is asked of it for that, or take what it has it write.
   let _ = queue.blocked.remove(key)
+  let left = owner.failover.look_again.left
   // A refusal can replace a pending loan with a visible pause. Keep its
   // original position even if admission removed and re-enqueued the key.
   let mut position = -1
@@ -882,5 +884,5 @@ fn drain_auto(s : Scope, db : sql_db::Db, owner : TurnOwner, key : String, inten
       queue.order[position] = key
     }
   }
-  if let Some(g) = queue.blocked.get(key) { blocked.set(g, true) }
+  if queue.blocked.get(key) is Some(g) && owner.failover.look_again.left == left { blocked.set(g, true) }
 }

@@ -23,10 +23,12 @@ struct LookAgain {
   // Whether the statements made now are heard for it (`hear_failed`), and how long they waited for another's write.
   mut hears : Bool
   mut locked_ms : Int64
+  // How often something was left so: what was judged while that grew may go by what was not read (`drain_auto`).
+  mut left : Int
 }
 
 fn LookAgain::new() -> LookAgain {
-  LookAgain::{ due_mono_ms: -1L, wait_ms: LOOK_AGAIN_FIRST_MS, cut: false, apart: false, hears: false, locked_ms: 0L }
+  LookAgain::{ due_mono_ms: -1L, wait_ms: LOOK_AGAIN_FIRST_MS, cut: false, apart: false, hears: false, locked_ms: 0L, left: 0 }
 }
 
 // How long until then: -1 with none owed.
@@ -89,6 +91,7 @@ fn look_on(s : Scope, owner : TurnOwner, db : sql_db::Db, whole : Bool, look : (
 fn look_failed(owner : TurnOwner) -> Unit {
   let again = owner.failover.look_again
   again.cut = true
+  again.left += 1
   if !again.hears { again.apart = true }
   // (one owed already comes no later for this)
   if again.due_mono_ms >= 0L { return }

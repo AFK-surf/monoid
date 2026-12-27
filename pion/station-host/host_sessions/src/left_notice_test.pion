@@ -1,7 +1,9 @@
 import "base_codec"
+import "builders_legacy"
 import "host_runtime"
 import "sql_db"
 import "station_drivers"
+import "station_store"
 import "station_sys"
 
 // What 取消 left waits for a person's word, whatever its chat does since: what they said is put aside in the store, out of
@@ -12,12 +14,27 @@ import "station_sys"
 // So many messages put aside in s1's chat.
 fn ln_aside(db : sql_db::Db) -> Int64 { int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='s1' AND delivered_at<0"), "n") }
 
-// s1's message left by 取消: its start failed, and its own try was cancelled.
-fn ln_left(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, at : String) -> Unit {
+// s1's message left by 取消: its start failed, and its own try was cancelled, `then` said after it by then.
+fn ln_left(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, at : String, then~ : String = "") -> Unit {
   jno_must_run(db, "UPDATE entries SET text='hi, the first ask' WHERE thread=1 AND n=1", [])
   rn_hold(w, s, engine, db, owner, "network")
+  if then != "" { hs_say(db, 29, then) }
   lg_cancel(w, db, owner, at)
-  debug_assert(ln_aside(db) == 1L && !has_pending_delivery(db, "s1"), at + ": put aside")
+  debug_assert(ln_aside(db) == (if then == "" { 1L } else { 2L }) && !has_pending_delivery(db, "s1"), at + ": put aside")
+}
+
+// The store as one from before that keeps no index of its messages' edits yet, s1's chat too long to look through for them: a
+// look leaves out what waits there until that is made (`ln_indexed`).
+fn ln_older_store(db : sql_db::Db, at : String) -> Unit {
+  let last = int_column(ma_row(db, "SELECT MAX(n) AS n FROM entries WHERE thread=1"), "n").to_int()
+  for n in (last + 1)..<(last + 66) { jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message','1.'||?1,'agent','s1','and so on',2)", [base_codec::json_int(n)]) }
+  for index in ["entries_edits", "entries_target"] { jno_must_run(db, "DROP INDEX IF EXISTS " + index, []) }
+  debug_assert(station_store::init_schema(db, 1).is_ok() && builders_legacy::merged_read_ready(db) is Ok(false), at + ": not indexed yet")
+}
+
+fn ln_indexed(db : sql_db::Db, owner : TurnOwner, at : String) -> Unit {
+  run_legacy_edits_prep(owner.data + "/stillfail.db", host_runtime::CancelToken::new(), fn(_ : Int) -> Unit { () }, fn() -> Unit { () })
+  debug_assert(builders_legacy::merged_read_ready(db) is Ok(true), at + ": indexed")
 }
 
 // A job's end is told to s1 (`text`), a moment later.
@@ -555,10 +572,7 @@ test "left: a command said since is done past what 取消 left; one given up wit
       let at = what + ", " + when
       let first = br_clock_owner(base, clock)
       if when == "before" {
-        jno_must_run(db, "UPDATE entries SET text='hi, the first ask' WHERE thread=1 AND n=1", [])
-        rn_hold(w, s, engine, db, first, "network")
-        hs_say(db, 29, what)
-        lg_cancel(w, db, first, at)
+        ln_left(w, s, engine, db, first, at, then=what)
         ln_waits(w, s, engine, db, first, told, at, aside=2L)
         debug_assert(lg_commands(w, s, engine, db, first) == 0, at + ": not done meanwhile")
         clock.advance(1000L)
@@ -582,55 +596,64 @@ test "left: a command said since is done past what 取消 left; one given up wit
 
 test "left: a command is nothing a person said to a 取消 before any look at it, and a stop lets go of nothing 取消 left after that" (w : World) {
   // (what was said since a notice's turn waits for its own try: "there" in a thread put away as that try was cancelled too.
-  // So many put aside by then, and what the press on that one's notice gives, or does: a "command" alone, or its turn "alone")
+  // First, the command said as the first ask was cancelled. So many put aside by then, what the press on that one's notice
+  // gives, or does: a "command" alone, or its turn "alone"; and whether the first ask waits still. `older`: in a store of before
+  // that reads no edits yet, each said some other way first)
   for scene in [
-    (["-clear"], 2L, "command"),
-    (["-compact"], 2L, "command"),
-    (["-clear", "there", "-stop"], 2L, "command"),
-    (["<@U1> -stop"], 1L, "alone"),
-    (["-clear", "there"], 3L, "the first ask"),
-    (["an agent", "-clear", "there"], 4L, "the first ask"),
-    (["-stop", "there"], 2L, "the first ask"),
+    ("", ["-clear"], 2L, "command", true),
+    ("", ["-compact"], 2L, "command", true),
+    ("", ["-clear", "there", "-stop"], 2L, "command", true),
+    ("", ["<@U1> -stop"], 1L, "alone", true),
+    ("", ["-clear", "there"], 3L, "the first ask", true),
+    ("", ["an agent", "-clear", "there"], 4L, "the first ask", true),
+    ("", ["-stop", "there"], 2L, "the first ask", true),
     // (as a look at both before that would have let go of them)
-    (["there", "-stop"], 0L, "alone"),
-  ] {
-    let (said, aside, gives) = scene
+    ("", ["there", "-stop"], 0L, "alone", false),
+    // (or have done that one, brought back with the first ask, before it let go of both)
+    ("-clear", ["there", "-stop"], 1L, "command", false),
+    ("-compact", ["there", "-stop"], 1L, "command", false),
+  ] { for older in [false, true] {
+    let (then, said, aside, gives, keeps) = scene
     // (what is said after a command that keeps its place waits for that)
-    for by in (if said.contains("-clear") || said.contains("-compact") { ["pressed"] } else { ["pressed", "said"] }) {
+    for by in (if then != "" || said.contains("-clear") || said.contains("-compact") { ["pressed"] } else { ["pressed", "said"] }) {
       bpr_run(w, "left-command-again", ["s1", "s2"], fn(s, engine, db, base, told) {
         let clock = ActorClock::new(1700000000000L, 0L)
         let owner = br_clock_owner(base, clock)
-        let at = said.join(", ") + ", " + by
-        ln_left(w, s, engine, db, owner, at)
+        let at = then + "; " + said.join(", ") + ", " + by + (if older { ", an older store" } else { "" })
+        ln_left(w, s, engine, db, owner, at, then~)
         ln_told(w, db, owner, clock)
         let _ = ln_alone(w, s, engine, db, owner, told, at)
         ln_over(w, s, engine, db, owner, clock, true, "network")
         for text in said {
           if text == "there" { ln_elsewhere(db, clock); continue }
           clock.advance(10L)
-          rk_said_since(db, clock, text~)
-          if text == "an agent" { jno_must_run(db, "UPDATE entries SET author_kind='agent',author='s2' WHERE text='an agent'", []) }
+          rk_said_since(db, clock, text=if older { "some other way" } else { text })
+          let n = ma_row(db, "SELECT MAX(n) AS n FROM entries WHERE thread=1")["n"]
+          if text == "an agent" { jno_must_run(db, "UPDATE entries SET author_kind='agent',author='s2' WHERE thread=1 AND n=?1", [n]) }
+          if older { jno_must_run(db, "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,?1+1,'edit',?1,'person','lin@example.com',?2,2)", [n, base_codec::json_str(text)]) }
         }
+        if older { ln_older_store(db, at) }
         lg_cancel(w, db, owner, at)
+        if older { ln_indexed(db, owner, at) }
         ln_waits(w, s, engine, db, owner, told, at, aside~)
         debug_assert(lg_commands(w, s, engine, db, owner) == 0, at + ": none done after that")
         if said.contains("there") { jno_must_run(db, "UPDATE threads SET hidden_by='manual' WHERE id=3", []) }
-        let mut then = if aside == 0L { ["add this too"] } else { ["the first ask", "add this too"] }
+        let mut next = if keeps { ["the first ask", "add this too"] } else { ["add this too"] }
         if by == "pressed" && gives == "command" {
           br_ready(owner)
           let refused = rn_press(w, s, engine, db, owner, rn_notice(db))
           debug_assert(refused == "" && lg_commands(w, s, engine, db, owner) == 1, at + ": the command, done: " + refused)
           if owner.active.contains("s1") { lg_compaction_over(w, s, engine, db, owner, told) }
-          ln_waits(w, s, engine, db, owner, told, at + ", done")
+          ln_waits(w, s, engine, db, owner, told, at + ", done", aside=if keeps { 1L } else { 0L })
         } else if by == "pressed" {
           let _ = ln_asked(w, s, engine, db, owner, clock, told, by, at, if gives == "alone" { [] } else { [gives] })
           debug_assert(lg_commands(w, s, engine, db, owner) == (if said.contains("-clear") { 1 } else { 0 }), at + ": in its place after it")
-          if gives != "alone" { then = ["add this too"] }
+          if gives != "alone" { next = ["add this too"] }
         }
-        let _ = ln_asked(w, s, engine, db, owner, clock, told, "said", at, then)
+        let _ = ln_asked(w, s, engine, db, owner, clock, told, "said", at, next)
       })
     }
-  }
+  } }
 }
 
 test "left: a stop since, or the end of the process that held it, leaves it to its own 重试" (w : World) {

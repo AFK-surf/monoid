@@ -33,9 +33,9 @@ import "station_store"
 // - Where that try ends for good, with the chat's context or the chat archived, what was held for it is given with the next
 //   look at the inbox, but for what a turn given up on left (`held_as_wait_ends`).
 
-// What the next look at the inbox would find there for `key`.
+// What the next look at the inbox would find there for `key`, one made once the edits of an older store are indexed.
 fn waiting_batch(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Option[InputBatch], sql_db::SqlError] {
-  let (batches, _) = inbox_batches(db, owner.notices, None, Map::new(), Map::new(), "", None, owner.failover.held_runners)?
+  let (batches, _) = inbox_batches(db, owner.notices, None, Map::new(), Map::new(), "", None, owner.failover.held_runners, asked=key)?
   for b in batches { if text_column(b.session, "key") == key { return Ok(Some(b)) } }
   Ok(None)
 }
@@ -77,7 +77,8 @@ fn put_waiting_aside(t : sql_db::Db, owner : TurnOwner, key : String, ended : In
   let taken : Array[InputMark] = []
   while true {
     let b = match waiting_batch(t, owner, key)? { Some(b) => b; None => break }
-    if b.person.is_some() { let _ = station_store::put_back(t, key)? }
+    // (what that brings back is in its place before it: read with it)
+    if b.person.is_some() && station_store::put_back(t, key)? { continue }
     for c in b.commands {
       let (m, cmd) = c
       mark(m, sql_db::int64_to_json(now))?

@@ -307,9 +307,11 @@ test "what was given or put aside where a chat went stays so, there and back: wh
     unkept = true
     ho_check(after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) is Err("not heard"), id + ", its step not kept: to be asked again")
     ho_check(ho_says(to) == stands, id + ", its step not kept: " + ho_says(to))
-    unkept = false
     // (nor as another hand-over brings it here once more)
     run(to, "UPDATE sessions SET ws='coming:w1' WHERE key='chat:s'")
+    ho_check(after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) is Err("not heard"), id + ", its step not kept, on its way again: to be asked again")
+    ho_check(ho_says(to) == stands, id + ", its step not kept, on its way again: " + ho_says(to))
+    unkept = false
     lost = false
     match after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) { Ok(_) => (); Err(e) => panic(id + ", on its way again: " + e) }
     ho_check(ho_says(to) == stands, id + ", on its way again: " + ho_says(to))
