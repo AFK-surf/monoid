@@ -105,34 +105,6 @@ test "oversized non-chunk attachment skips with non-PII diagnostic while transcr
   let (view, held) = live_ok(live_restore(rig.client, "w1", ORIGIN, GEN))
   debug_assert(!held.head.partial && live_ok(view.read(held, "", ok_hash)) == Some(ok_bytes), "healthy attachment backed up and head complete")
 
-  // P2-1: permanent oversized (> PLACE_MOST) attachment still saves LiveReceipt, calls complete(),
-  // reports missing=1 / transient_missing=0, and lets the next append-only (plan.hot) round succeed.
-  let mut saved_receipt : Option[LiveReceipt] = None
-  let mut completed = false
-  let mut last_transient = -1
-  let open_cat = fn() -> Result[Catalog, String] {
-    let acc = catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target))?
-    Catalog::open(rig.client, "w1", ORIGIN, Some(acc), sink=rig.level.sink)
-  }
-  let p21_miss = live_ok(live_publish(
-    rig.level, rig.root, h1, open_cat, fn(_) { Ok(paths) }, fn(_) {}, false, fn(_) {},
-    None, rig.stamp(), fn(r) { saved_receipt = Some(r) }, complete=fn() { completed = true },
-    on_transient_missing=fn(n) { last_transient = n },
-  ))
-  debug_assert(p21_miss == 1 && last_transient == 0, "oversized skip keeps missing=1 and transient_missing=0")
-  debug_assert(saved_receipt.is_some() && completed, "permanent oversized skip preserves LiveReceipt and complete()")
-  let b1 = rig.write_batch(2L, 2L, "ov-b1", 128)
-  let h1b = test_head(2L, [b0, b1], files)
-  let mut saved_receipt2 : Option[LiveReceipt] = None
-  let mut completed2 = false
-  let mut last_transient2 = -1
-  let p21_miss2 = live_ok(live_publish(
-    rig.level, rig.root, h1b, open_cat, fn(_) { Ok(paths) }, fn(_) {}, false, fn(_) {},
-    saved_receipt, rig.stamp(), fn(r) { saved_receipt2 = Some(r) }, complete=fn() { completed2 = true },
-    on_transient_missing=fn(n) { last_transient2 = n },
-  ))
-  debug_assert(p21_miss2 == 1 && last_transient2 == 0 && saved_receipt2.is_some() && completed2, "hot append-only round with permanent oversized attachment commits without rollback loop")
-
   // Legacy `level_s3` also skips oversized non-chunk attachments without aborting.
   let leg_ov : Array[String] = []
   let leg_known = S3Holding::{ meta: Map::new(), files: Map::new(), batches: Map::new(), heads: Map::new(), capped: false, head: None }
@@ -639,6 +611,29 @@ test "P1-1: step_yield_window_ms caps total yield duration so cold chunks cannot
       step_ms=0L, step_staged=16777216L, now_mono_ms=fn() { mono_ms.load().to_int64() }, step_yield_window_ms=1000L,
     )
     debug_assert(yielded && state.step_window_start_mono_ms == 0L && state.zero_progress_yields == 0, "round 0 yields and starts window at 0")
+    // R2-P2-3: refresh and transient failure inside window keep step_window_start_mono_ms intact.
+    mono_ms.store(250)
+    yielded = false
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state, slot, 0.0,
+      UploadPace::new(), stamp="stale-stamp", send=Some(send_w), on_yield=fn() { yielded = true },
+      step_ms=0L, step_staged=16777216L, now_mono_ms=fn() { mono_ms.load().to_int64() }, step_yield_window_ms=1000L,
+    )
+    debug_assert(state.step_window_start_mono_ms == 0L, "refresh inside window keeps window start at 0, got " + state.step_window_start_mono_ms.to_string())
+    mono_ms.store(350)
+    let send_500 = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      if m == "PUT" && clean.contains("/objects/log/") {
+        return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "err".to_bytes() })
+      }
+      raw_send(m, u, hs, b)
+    }
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state, slot, 0.0,
+      UploadPace::new(), stamp=stamp, send=Some(send_500), on_yield=fn() { yielded = true },
+      step_ms=0L, step_staged=16777216L, now_mono_ms=fn() { mono_ms.load().to_int64() }, step_yield_window_ms=1000L,
+    )
+    debug_assert(state.step_window_start_mono_ms == 0L, "transient error inside window keeps window start at 0, got " + state.step_window_start_mono_ms.to_string())
     // Round 1 at t=500: still inside 1000ms window, yields again.
     mono_ms.store(500)
     yielded = false
@@ -647,7 +642,7 @@ test "P1-1: step_yield_window_ms caps total yield duration so cold chunks cannot
       UploadPace::new(), stamp=stamp, send=Some(send_w), on_yield=fn() { yielded = true },
       step_ms=0L, step_staged=16777216L, now_mono_ms=fn() { mono_ms.load().to_int64() }, step_yield_window_ms=1000L,
     )
-    debug_assert(yielded && state.step_yields == 2 && state.step_window_start_mono_ms == 0L, "round 1 yields inside window")
+    debug_assert(yielded && state.step_yields == 1 && state.step_window_start_mono_ms == 0L, "round 1 yields inside preserved window")
     // Round 2 at t=1000: window elapsed -> has_newer_head returns false -> completes full commit including cold chunk.
     mono_ms.store(1000)
     yielded = false
@@ -671,4 +666,111 @@ test "P1-1: step_yield_window_ms caps total yield duration so cold chunks cannot
     exports.close()
   })
   rig.close()
+}
+
+fn r3_put_legacy_head(rig : W8hRig, gen : String, file_hash : String, file_size : Int64) -> (String, String) {
+  let key = rig.level.key
+  let base = station_replica::s3_known_base(rig.target.prefix, key, "w1", ORIGIN)
+  let file_key = base + "files/" + station_replica::s3_file_tag(key, file_hash) + ".enc"
+  live_ok(ca_s3_put(rig.client, file_key, "legacy-oversized-placeholder".to_bytes()))
+  let files_map : Map[String, Int64] = Map::new()
+  files_map.set(file_hash, file_size)
+  let head_obj = station_replica::Head::{ ..test_head(1L, [], files_map), gen: gen }
+  let sb = StringBuilder::new()
+  station_replica::write_head_fields(sb, head_obj)
+  sb.write_string("}")
+  let hpath = base + "head/" + gen + ".enc"
+  let hctx = station_replica::Sfb1Context::{
+    ws: "w1", origin: station_replica::s3_origin_tag(key, ORIGIN), logical_path: "head/" + gen,
+  }
+  let hsealed = live_ok(station_replica::sfb1_seal(key, hctx, sb.to_bytes(), live_ok(ca_nonce())))
+  live_ok(ca_s3_put(rig.client, hpath, hsealed))
+  (hpath, file_key)
+}
+
+test "R2-P0-1: hot append-only pass with oversized attachment rolls back and preserves new transcript chunk" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("s3-conv-r2p01")
+  let tr_target = station_replica::NormalizedS3Target::{ ..rig.target, include_transcripts: true }
+  let tr_client = station_replica::S3Client::new(tr_target, fn() { 1700000000000L }, rig.bucket.send(tr_target.bucket))
+  let tr_level = S3Level::{ ..rig.level, client: tr_client, sink: Some(tr_client.to_sink()) }
+  let open_cat = fn() -> Result[Catalog, String] {
+    let acc = catalog_access(rig.db, tr_target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(tr_target))?
+    Catalog::open(tr_client, "w1", ORIGIN, Some(acc), sink=tr_level.sink)
+  }
+  let b0 = rig.write_batch(1L, 1L, "r2p01-b0", 128)
+  let ok_bytes = w8h_bytes("r2p01-ok", 256)
+  let ok_h = crypto::sha256_hex(ok_bytes)
+  let ok_p = rig.root + "/" + ok_h
+  debug_assert(station_sys::write_file_atomic(ok_p, ok_bytes), "write ok att")
+  let files0 : Map[String, Int64] = Map::new()
+  files0.set(ok_h, ok_bytes.length().to_int64())
+  let paths : Map[String, String] = Map::new()
+  paths.set(ok_h, ok_p)
+  let h0 = test_head(1L, [b0], files0)
+  let mut receipt0 : Option[LiveReceipt] = None
+  let mut done0 = false
+  let m0 = live_ok(live_publish(tr_level, rig.root, h0, open_cat, fn(_) { Ok(paths) }, fn(_) {}, false, fn(_) {}, None, rig.stamp(), fn(r) { receipt0 = Some(r) }, complete=fn() { done0 = true }))
+  debug_assert(m0 == 0 && receipt0.is_some() && done0, "baseline head saves receipt and completes")
+  // Append b1 + oversized attachment + brand-new transcript chunk -> hot pass must roll back to full pass.
+  let b1 = rig.write_batch(2L, 2L, "r2p01-b1", 128)
+  let big_h = crypto::sha256_hex("r2p01-big".to_bytes())
+  let ch_bytes = w8h_bytes("r2p01-new-chunk", 512)
+  let ch_h = crypto::sha256_hex(ch_bytes)
+  let ch_p = rig.root + "/" + ch_h
+  debug_assert(station_sys::write_file_atomic(ch_p, ch_bytes), "write new chunk")
+  paths.set(ch_h, ch_p)
+  let files1 : Map[String, Int64] = Map::new()
+  files1.set(ok_h, ok_bytes.length().to_int64())
+  files1.set(big_h, PLACE_MOST.to_int64() + 1L)
+  let tf1 : Map[String, Int64] = Map::new()
+  tf1.set(ch_h, ch_bytes.length().to_int64())
+  let h1 = station_replica::Head::{ ..test_head(2L, [b0, b1], files1), transcript_files: Some(tf1) }
+  let mut receipt1 : Option[LiveReceipt] = None
+  let mut done1 = false
+  let m1 = live_ok(live_publish(tr_level, rig.root, h1, open_cat, fn(_) { Ok(paths) }, fn(_) {}, false, fn(_) {}, receipt0, rig.stamp(), fn(r) { receipt1 = Some(r) }, complete=fn() { done1 = true }))
+  debug_assert(m1 == 1 && receipt1.is_none() && !done1, "oversized skip keeps receipt/complete gated on missing == 0")
+  let (view1, held1) = live_ok(live_restore(tr_client, "w1", ORIGIN, GEN))
+  debug_assert(!held1.head.partial && held1.head.transcript_files.unwrap_or(Map::new()).contains(ch_h), "new transcript chunk present in restored head")
+  debug_assert(live_ok(view1.read(held1, "", ch_h)) == Some(ch_bytes), "new transcript chunk bytes intact")
+  rig.close()
+}
+
+test "R2-P0-2: legacy v1 backup holding oversized attachment fails closed and preserves v1 objects" (w : World) {
+  station_sys::set_world(w)
+  let big_h = crypto::sha256_hex("r2p02-big".to_bytes())
+  let other_big_h = crypto::sha256_hex("r2p02-other-big".to_bytes())
+  let big_size = PLACE_MOST.to_int64() + 1L
+  // Case A: same-gen v1 head holding oversized attachment -> fail closed, keep v1 objects.
+  let rig_a = W8hRig::new("s3-conv-r2p02-a")
+  let (h_a, f_a) = r3_put_legacy_head(rig_a, GEN, big_h, big_size)
+  let b_a = rig_a.write_batch(1L, 1L, "r2p02-a", 128)
+  let files_a : Map[String, Int64] = Map::new()
+  files_a.set(big_h, big_size)
+  let open_a = fn() -> Result[Catalog, String] {
+    let acc = catalog_access(rig_a.db, rig_a.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig_a.target))?
+    Catalog::open(rig_a.client, "w1", ORIGIN, Some(acc), sink=rig_a.level.sink)
+  }
+  let res_a = live_publish(rig_a.level, rig_a.root, test_head(2L, [b_a], files_a), open_a, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, rig_a.stamp(), fn(_) {})
+  let objs_a = rig_a.bucket.objects_in(rig_a.target.bucket)
+  debug_assert(res_a == Err("Invalid S3 attachment size") && objs_a.contains(h_a) && objs_a.contains(f_a), "same-gen v1 oversized fails closed and keeps objects")
+  rig_a.close()
+  // Case B & C: older-gen v1 head holding oversized attachment with retire=true.
+  let rig_b = W8hRig::new("s3-conv-r2p02-b")
+  let old_gen = "aa000000-00000001"
+  let (h_b, f_b) = r3_put_legacy_head(rig_b, old_gen, big_h, big_size)
+  let b_b = rig_b.write_batch(1L, 1L, "r2p02-b", 128)
+  let open_b = fn() -> Result[Catalog, String] {
+    let acc = catalog_access(rig_b.db, rig_b.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig_b.target))?
+    Catalog::open(rig_b.client, "w1", ORIGIN, Some(acc), sink=rig_b.level.sink)
+  }
+  let res_b = live_publish(rig_b.level, rig_b.root, test_head(2L, [b_b], files_a), open_b, fn(_) { Ok(Map::new()) }, fn(_) {}, true, fn(_) {}, None, rig_b.stamp(), fn(_) {})
+  let objs_b = rig_b.bucket.objects_in(rig_b.target.bucket)
+  debug_assert(res_b == Err("Invalid S3 attachment size") && objs_b.contains(h_b) && objs_b.contains(f_b), "older-gen v1 matching oversized fails closed and keeps objects")
+  let files_c : Map[String, Int64] = Map::new()
+  files_c.set(other_big_h, big_size)
+  let res_c = live_publish(rig_b.level, rig_b.root, test_head(3L, [b_b], files_c), open_b, fn(_) { Ok(Map::new()) }, fn(_) {}, true, fn(_) {}, None, rig_b.stamp(), fn(_) {})
+  let objs_c = rig_b.bucket.objects_in(rig_b.target.bucket)
+  debug_assert(res_c == Ok(1) && objs_c.contains(h_b) && objs_c.contains(f_b), "skipping unrelated oversized attachment keeps missing=1 and never retires older v1 head")
+  rig_b.close()
 }

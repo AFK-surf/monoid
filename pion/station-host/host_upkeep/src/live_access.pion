@@ -550,7 +550,6 @@ fn live_sync_with(
     let watermark = match s3_step("store",fn() { station_store::retire_old_gens_needed(db,ws,target.id) }) { Ok(n) => n; Err(e) => return Err(e.message) }
     let clean = watermark == 0L && stamp != "" &&
     s3_step("store",fn() { station_store::cloud_delete_pending(db,[target.id],domains=[base_codec::json_str(delete_target_scope(target))]) }).unwrap_or(-1) == 0
-    let mut transient_missing = 0
     let missing = live_publish(level,real,head,open_catalog,sources,published,watermark > 0L,fn(gen : String) -> Unit { if gen_made(gen) > after { after = gen_made(gen) } },
       if clean { prior } else { None },if clean { stamp } else { "" },remember,complete=fn() {
         if host_runtime::cancelled(level.stop) { return }
@@ -559,8 +558,8 @@ fn live_sync_with(
           Err(_) if host_runtime::cancelled(level.stop) => ()
           Err(e) => log_warn("copies: former Live backup cleanup deferred: "+e)
         }
-      },settled=settled,step_ms=step_ms,step_staged=step_staged,retained_logs=retained_logs,has_newer_head=has_newer_head,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_oversized=on_oversized,published_partial=published_partial,allow_inv_yield=allow_inv_yield,on_transient_missing=fn(n : Int) { transient_missing = n })?
-    if watermark > 0L && !head.partial && transient_missing == 0 {
+      },settled=settled,step_ms=step_ms,step_staged=step_staged,retained_logs=retained_logs,has_newer_head=has_newer_head,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_oversized=on_oversized,published_partial=published_partial,allow_inv_yield=allow_inv_yield)?
+    if watermark > 0L && !head.partial && missing == 0 {
       match s3_step("store",fn() { station_store::clear_retire_old_gens(db,ws,target.id,watermark) }) { Ok(_) => wake_manual_compaction(); Err(e) => return Err(e.message) }
     }
     Ok(missing)

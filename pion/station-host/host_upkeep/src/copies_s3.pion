@@ -594,6 +594,7 @@ fn S3Backup::sync(
   let step_stats = S3StepStats::new()
   if state.landed_gen != head.gen { state.landed_chunks.clear(); state.landed_gen = head.gen }
   let on_he = fn(total : Int) -> Unit { s3_note_hard_evicts(state, log_err, target.id, total, stats=Some(step_stats)) }
+  let window_expired = state.step_window_start_mono_ms >= 0L && now_mono_ms() - state.step_window_start_mono_ms >= step_yield_window_ms
   let publish = fn() -> Result[Int,S3Failure] {
     let sink = match (reach.sink)() { Ok(s) => s; Err(e) => return Err(s3_failed(e)) }
     let level = S3Level::{client:client,key:key,base:base,stop:stop,sink:Some(sink)}
@@ -749,7 +750,7 @@ fn S3Backup::sync(
     }
     Err(e) if e.reason == "stepped" => s3_finish_stepped(self, state, log_err, target.id, now_ms() - start_ms, step_stats, on_yield, now_mono_ms=now_mono_ms())
     Err(e) if e.reason == "refresh" => {
-      s3_reset_step_state(state)
+      s3_reset_step_state(state, reset_window=window_expired)
       s3_log_refresh(log_err, self.refresh_log_state, target.id, e.why, state.local_change_tries, state.local_change_streak, now_ms() - start_ms, now_mono_ms())
       replica_level_s3_stale(on_trace, start_ms, now_ms())
       if !is_local_copy_change(e.why) {
@@ -766,7 +767,7 @@ fn S3Backup::sync(
     }
     Err(e) => {
       state.verified_packs.clear()
-      s3_reset_step_state(state)
+      s3_reset_step_state(state, reset_window=window_expired)
       replica_level_s3_failed(on_trace, start_ms, now_ms(), e.why, e.reason)
       if !is_local_copy_change(e.why) {
         state.local_change_head = ""

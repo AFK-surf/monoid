@@ -443,10 +443,10 @@ fn s3_finish_stepped(
   if self.closed.load() == 0 && self.has_pending() { self.notify() }
 }
 
-fn s3_reset_step_state(state : S3Keeping) -> Unit {
+fn s3_reset_step_state(state : S3Keeping, reset_window~ : Bool = true) -> Unit {
   state.step_yields = 0
   state.zero_progress_yields = 0
-  state.step_window_start_mono_ms = -1L
+  if reset_window { state.step_window_start_mono_ms = -1L }
   state.landed_chunks.clear()
   state.landed_gen = ""
 }

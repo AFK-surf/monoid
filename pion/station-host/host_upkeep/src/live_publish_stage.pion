@@ -70,7 +70,6 @@ struct LiveStagedPass {
   mut staged_bytes : Int64
   mut sent : Int
   mut missing : Int
-  mut oversized : Int
   mut stepped : Bool
   mut files_left : Bool
   mut logs_left : Bool
@@ -103,7 +102,6 @@ fn LiveStagedPass::new(view : LiveView) -> Result[LiveStagedPass, String] {
     staged_bytes: 0L,
     sent: 0,
     missing: 0,
-    oversized: 0,
     stepped: false,
     files_left: false,
     logs_left: false,
@@ -428,7 +426,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
       ask(batch)?
     }
     if !attachment && stager.present.contains(hash) { continue }
-    if attachment && !chunk && head.files[hash] > PLACE_MOST.to_int64() { on_oversized(hash); live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash], oversized=true)?; continue }
+    if attachment && !chunk && head.files[hash] > PLACE_MOST.to_int64() { on_oversized(hash); live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash])?; continue }
     let path = paths.get(hash).unwrap_or("")
     let mut used = path
     let mut miss_r = ""
@@ -450,11 +448,11 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
         if let Some(ss) = step_stats { ss.uploaded_chunks += 1; ss.uploaded_bytes += b.length().to_int64() }
       }
       None if tf.contains(hash) => return s3_missing_chunk(on_chunk_miss, if path == "" { "source_none" } else if reloaded && (miss_r == "hash_changed" || miss_r == "origin_not_file") { "reload_err" } else { "reload_none" }, hash, miss_r, used)
-      None => { if miss_r == "oversized" { on_oversized(hash) }; live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash], oversized=(miss_r == "oversized"))? }
+      None => { if miss_r == "oversized" { on_oversized(hash) }; live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash])? }
     }
   }
   live_note_step_remaining(plan, stager, head, tf, step_stats)
-  if plan.hot && stager.missing > stager.oversized { return Ok(stager) }
+  if plan.hot && stager.missing > 0 { return Ok(stager) }
   s3_step("pack", fn() { stager.pack_bundles(carry) })?
   if plan.base.is_none() && plan.retire_planned && !plan.partial && (stager.stepped || stager.missing > 0) {
     let other : Map[String, Bool] = Map::new()
@@ -621,7 +619,7 @@ fn live_commit_pass(
       t_seg = live_cs_lap(commit_stats, 1, t_seg)
     }
     seg_kind = 2
-    if plan.hot && stager.missing > stager.oversized {
+    if plan.hot && stager.missing > 0 {
       if let Some(ss) = step_stats { ss.rolled_back = true }
       if stager.uploaded_paths.length() > 0 {
         // Fail-closed: invalidate uploaded paths from carry and retained_logs BEFORE issuing DELETE,
@@ -707,7 +705,7 @@ fn live_commit_pass(
     let transcripts : Map[String, Int64] = Map::new()
     for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash, tf[hash]) } }
     let wire = station_replica::Head::{ ..head, transcript_files: Some(transcripts), transcript_manifest: None, partial: head.partial || plan.partial || stager.stepped }
-    let retire_older = retire && !wire.partial && stager.missing == stager.oversized
+    let retire_older = retire && !wire.partial && stager.missing == 0
     let prior_objects = if contended { live_head_objects(heads)? } else { plan.prior_objects }
     let fresh_old_logs = match heads.get(gen) { Some(h) => h.logs; None => Map::new() }
     if contended || (plan.retire_planned && !retire_older) {
@@ -791,7 +789,7 @@ fn live_commit_pass(
       carry.clear()
       return Ok(Stepped)
     }
-    Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, transient_missing: stager.missing - stager.oversized, partial: plan.partial || stager.stepped, single: single, wire_partial: wire.partial }))
+    Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire.partial }))
   }()
   if !head_started { live_cs_settle_exit(commit_stats, seg_kind, t_enter, t_seg, sweep_acc) }
   res

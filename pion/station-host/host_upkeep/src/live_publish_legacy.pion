@@ -93,8 +93,7 @@ fn live_recover_attachment_unlocked(
     if h.head.files.get(hash) == Some(size) { sources.push(h) }
   }
   if sources.length() == 0 { return Ok(None) }
-  if size < 0L { return Err("Invalid S3 attachment size") }
-  if size > PLACE_MOST.to_int64() { return Ok(None) }
+  if size < 0L || size > PLACE_MOST.to_int64() { return Err("Invalid S3 attachment size") }
   if stager.present.contains(hash) { return Ok(Some(live_raw_meta(hash, size))) }
   for gen in plan.heads.keys() {
     let h = plan.heads[gen]
@@ -124,7 +123,6 @@ fn live_stage_missing_attachment(
   carry : LiveCarry,
   hash : String,
   size : Int64,
-  oversized~ : Bool = false,
 ) -> Result[Unit, String] {
   let recovered = if plan.legacy.length() > 0 {
     live_recover_attachment_unlocked(plan, stager, carry, hash, size)?
@@ -133,10 +131,7 @@ fn live_stage_missing_attachment(
   }
   match recovered {
     Some(m) => stager.meta.set(hash, m)
-    None => {
-      stager.missing += 1
-      if oversized { stager.oversized += 1 }
-    }
+    None => stager.missing += 1
   }
   Ok(())
 }

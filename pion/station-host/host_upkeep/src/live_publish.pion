@@ -541,7 +541,7 @@ fn live_publish(
   hot_chunks : Option[Map[String, Bool]] = None,
   step_stats : Option[S3StepStats] = None, on_landed : (Array[String]) -> Unit = fn(_) {},
   on_oversized : (String) -> Unit = fn(_) {}, published_partial : Option[(Int64) -> Unit] = None,
-  allow_inv_yield : Bool = true, on_transient_missing : (Int) -> Unit = fn(_) {},
+  allow_inv_yield : Bool = true,
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
@@ -622,7 +622,7 @@ fn live_publish(
             Some(old) => stager.stepped && !old.head.partial
             None => false
           }
-          let legacy_reuse_check : Option[LegacyReuseCheck] = if plan.legacy.length() > 0 && !(plan.hot && stager.missing > stager.oversized) && !stepped_on_whole {
+          let legacy_reuse_check : Option[LegacyReuseCheck] = if plan.legacy.length() > 0 && !(plan.hot && stager.missing > 0) && !stepped_on_whole {
             match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager) {
               Ok(LegacyReuseOutcome::Verified(chk)) => Some(chk)
               Ok(LegacyReuseOutcome::Retry) => {
@@ -698,7 +698,7 @@ fn live_publish(
     let done = match passed { Some(d) => d; None => continue }
     let cat = done.cat
     let missing = done.missing
-    if done.single && !retire && !done.wire_partial && done.transient_missing == 0 && !cat.replayed &&
+    if done.single && !retire && !done.wire_partial && missing == 0 && !cat.replayed &&
     stamp != "" && cat.committed_hash != "" && cat.owner == head.origin {
       remember(LiveReceipt::{pin:cat.committed_hash,key:done.heads[gen].key,gen:gen,stamp:stamp})
     }
@@ -707,8 +707,7 @@ fn live_publish(
     } else { published(head.to) }
     if !done.partial {
       if let Some(rl) = retained_logs { rl.clear() }
-      if !done.wire_partial && done.transient_missing == 0 { complete() }
-      on_transient_missing(done.transient_missing)
+      if !done.wire_partial && missing == 0 { complete() }
       return Ok(missing)
     }
     if has_newer_head() { return Err(LIVE_STEP_YIELDED) }
@@ -721,7 +720,6 @@ struct LivePass {
   cat : Catalog
   heads : Map[String,LiveHead]
   missing : Int
-  transient_missing : Int
   partial : Bool
   single : Bool
   wire_partial : Bool
