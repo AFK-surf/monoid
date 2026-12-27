@@ -83,6 +83,7 @@ struct ColabIo {
   tmpdir : String
   random_hex4 : () -> String
   say : (String) -> Unit
+  interrupted : () -> Bool
 }
 
 fn colab_is_win(platform : String) -> Bool { platform == "win32" }
@@ -246,9 +247,10 @@ fn colab_sync_keyring(pool : String, account : ColabAccount, io : ColabIo, pytho
   Ok(true)
 }
 
-fn[T] colab_with_dir_lock(lock : String, stale_ms : Int64, io : ColabIo, f : () -> Result[T, String]) -> Result[T, String] {
+fn[T] colab_with_dir_lock(lock : String, stale_ms : Int64, io : ColabIo, f : () -> Result[T, String], allow_interrupt~ : Bool = true) -> Result[T, String] {
   let _ = station_sys::mkdir_p(colab_dirname(io.platform, lock))
   while true {
+    if allow_interrupt && (io.interrupted)() { return Err("interrupted") }
     match station_sys::mkdir_mode(lock, 448) {
       station_sys::MkdirModeResult::Ok => {
         let _ = station_sys::write_file_mode(colab_join(io.platform, [lock, "pid"]), io.pid.to_string().to_bytes(), 420, false)
@@ -266,6 +268,7 @@ fn[T] colab_with_dir_lock(lock : String, stale_ms : Int64, io : ColabIo, f : () 
         if (holder > 0 && !(io.alive)(holder)) || age > stale_ms {
           remove_tree_if_exists(lock)
         } else {
+          if allow_interrupt && (io.interrupted)() { return Err("interrupted") }
           (io.sleep)(50L)
         }
       }
@@ -313,7 +316,7 @@ fn ColabState::to_json(self : ColabState) -> base_codec::Json {
   base_codec::json_obj(out)
 }
 
-fn[T] colab_locked(pool : String, io : ColabIo, f : (ColabState) -> T) -> Result[T, String] {
+fn[T] colab_locked(pool : String, io : ColabIo, f : (ColabState) -> T, allow_interrupt~ : Bool = true) -> Result[T, String] {
   colab_with_dir_lock(colab_join(io.platform, [pool, "lock"]), 60000L, io, fn() -> Result[T, String] {
     let file = colab_join(io.platform, [pool, "state.json"])
     let parsed = match station_sys::read_file_strict(file) {
@@ -328,7 +331,7 @@ fn[T] colab_locked(pool : String, io : ColabIo, f : (ColabState) -> T) -> Result
       return Err("failed to write Colab pool state: " + file)
     }
     Ok(out)
-  })
+  }, allow_interrupt=allow_interrupt)
 }
 
 fn colab_normalize_accounts(accounts : Array[ColabAccount]) -> Array[ColabAccount] {
@@ -565,7 +568,7 @@ fn colab_acquire(
     let step = match colab_locked(pool, io, fn(st) { colab_acquire_step(st, gpu, chat, ws, list, ticket, now, io) }) {
       Ok(s) => s
       Err(e) => {
-        let _ = colab_locked(pool, io, fn(st) { colab_remove_ticket(st, ticket) })
+        let _ = colab_locked(pool, io, fn(st) { colab_remove_ticket(st, ticket) }, allow_interrupt=false)
         return Err(e)
       }
     }
@@ -581,11 +584,16 @@ fn colab_acquire(
         let r = match (io.colab)(acct, Some(vm), ["new", "-s", vm, "--gpu", gpu]) {
           Ok(res) => res
           Err(e) => {
+            let vm_exists = station_sys::stat_raw(colab_vm_file(pool, vm, io.platform)).is_some()
             let _ = colab_locked(pool, io, fn(st) {
-              colab_obj_del(st.vms, vm)
+              if vm_exists {
+                colab_vm_update(st, vm, fn(fs) { base_codec::json_obj_set(fs, "holder", base_codec::json_null()) })
+              } else {
+                colab_obj_del(st.vms, vm)
+              }
               colab_set_ticket_starting(st, ticket, false)
               colab_remove_ticket(st, ticket)
-            })
+            }, allow_interrupt=false)
             return Err(e)
           }
         }
@@ -595,6 +603,7 @@ fn colab_acquire(
         let limit_hit = !no_entitlement && (lower.contains("precondition") || colab_has_word(lower, "412"))
         let unavailable = !no_entitlement && !limit_hit && (lower.contains("service unavailable") || colab_has_word(lower, "503"))
         let key = acct_id + ":" + gpu
+        let vm_exists = !ok && station_sys::stat_raw(colab_vm_file(pool, vm, io.platform)).is_some()
         let _ = colab_locked(pool, io, fn(st) {
           if ok {
             colab_vm_update(st, vm, fn(fs) { base_codec::json_obj_set(fs, "state", base_codec::json_str("ready")) })
@@ -602,7 +611,11 @@ fn colab_acquire(
             colab_obj_del(st.refused_streak, key)
             colab_remove_ticket(st, ticket)
           } else {
-            colab_obj_del(st.vms, vm)
+            if vm_exists {
+              colab_vm_update(st, vm, fn(fs) { base_codec::json_obj_set(fs, "holder", base_codec::json_null()) })
+            } else {
+              colab_obj_del(st.vms, vm)
+            }
             let mut cooldown = 15000L
             if no_entitlement {
               cooldown = COLAB_NO_ENTITLEMENT_MS
@@ -621,7 +634,7 @@ fn colab_acquire(
             base_codec::json_obj_set(st.refused, key, base_codec::json_int64(if existing > next_until { existing } else { next_until }))
             colab_set_ticket_starting(st, ticket, false)
           }
-        })
+        }, allow_interrupt=false)
         if ok {
           return Ok(ColabAcquireResult::{ vm: vm, account: acct_id, auth_file: acct.auth_file, reused: false, node_ready: false })
         }
@@ -642,8 +655,12 @@ fn colab_acquire(
         continue
       }
       ColabAcquireStep::Wait(pos) => {
+        if (io.interrupted)() {
+          let _ = colab_locked(pool, io, fn(st) { colab_remove_ticket(st, ticket) }, allow_interrupt=false)
+          return Err("interrupted")
+        }
         if (io.now)() > deadline {
-          let _ = colab_locked(pool, io, fn(st) { colab_remove_ticket(st, ticket) })
+          let _ = colab_locked(pool, io, fn(st) { colab_remove_ticket(st, ticket) }, allow_interrupt=false)
           let mins = ((wait_ms.to_double() / 60000.0) + 0.5).to_int()
           return Err("no " + gpu + " VM came free in " + mins.to_string() + " minutes: every account is at its limit or Google has none; start the task again later, or add another Google Colab profile in Settings → Profiles")
         }
@@ -656,6 +673,10 @@ fn colab_acquire(
           told = (io.now)()
         }
         (io.sleep)(3000L)
+        if (io.interrupted)() {
+          let _ = colab_locked(pool, io, fn(st) { colab_remove_ticket(st, ticket) }, allow_interrupt=false)
+          return Err("interrupted")
+        }
       }
     }
   }
@@ -673,7 +694,7 @@ fn colab_release(pool : String, vm : String, io : ColabIo) -> Unit {
         _ => ()
       }
     })
-  })
+  }, allow_interrupt=false)
 }
 
 fn colab_mark_node_ready(pool : String, vm : String, io : ColabIo) -> Unit {
@@ -681,5 +702,5 @@ fn colab_mark_node_ready(pool : String, vm : String, io : ColabIo) -> Unit {
     colab_vm_update(st, vm, fn(fs) {
       base_codec::json_obj_set(fs, "nodeReady", base_codec::json_bool(true))
     })
-  })
+  }, allow_interrupt=false)
 }

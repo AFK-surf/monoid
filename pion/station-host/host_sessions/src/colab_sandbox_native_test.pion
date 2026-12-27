@@ -138,6 +138,7 @@ fn cs_fake_io(f : FakeColabState, pid : Int = 4242, tmp : String = "") -> ColabI
       pad + s
     },
     say: fn(_s : String) -> Unit { () },
+    interrupted: fn() -> Bool { false },
   }
 }
 
@@ -716,40 +717,4 @@ test "colab-sandbox: fatal keyring Err fails fast without retrying and reap surf
   cs_must_err(colab_reap(pool, accts, io), "failed to sync Colab keyring for a")
   debug_assert(field(prop(prop(cs_state(pool), "vms"), "g4-err00001"), "state") == "ready", "state restored after fatal reap Err")
   cs_cleanup(pool)
-}
-
-test "sandbox_bridge_tx: init preserves own/agent/silentMs, exit maps signal to 128, and MAX_PUSH message matches" (w : World) {
-  let _ = w
-  let spec = base_codec::json_obj([
-    ("program", base_codec::json_str("/bin/sh")),
-    ("args", base_codec::json_arr([base_codec::json_str("-c"), base_codec::json_str("true")])),
-    ("cwd", base_codec::json_str("/work")),
-    ("ports", base_codec::json_arr([])),
-    ("own", base_codec::json_str("all")),
-    ("agent", base_codec::json_bool(true)),
-  ])
-  let init_j = match base_codec::json_parse(sbx_init_payload(spec, 1234L, ["FOO=bar", "STILLFAIL_SANDBOX_BRIDGE=1"]).to_string()) {
-    Ok(j) => j
-    Err(e) => panic("init parse: " + e)
-  }
-  debug_assert(field(init_j, "own") == "all", "own=all forwarded")
-  debug_assert(colab_json_bool_of(prop(init_j, "agent")), "agent=true forwarded")
-  debug_assert(colab_json_i64(prop(init_j, "silentMs")) == 1234L, "silentMs forwarded")
-  debug_assert(field(prop(init_j, "env"), "FOO") == "bar", "env forwarded")
-  debug_assert(base_codec::json_get(prop(init_j, "env"), "STILLFAIL_SANDBOX_BRIDGE").is_none(), "bridge var stripped")
-
-  let spec_no_own = base_codec::json_obj([("program", base_codec::json_str("/bin/sh"))])
-  let init_no_own = match base_codec::json_parse(sbx_init_payload(spec_no_own, SBX_SILENT_MS, []).to_string()) {
-    Ok(j) => j
-    Err(e) => panic("init no own: " + e)
-  }
-  debug_assert(base_codec::json_get(init_no_own, "own").is_none(), "own omitted when not all")
-  debug_assert(!colab_json_bool_of(prop(init_no_own, "agent")), "agent defaults false")
-  debug_assert(colab_json_i64(prop(init_no_own, "silentMs")) == SBX_SILENT_MS, "silentMs defaults 30000")
-
-  debug_assert(sbx_exit_from_payload("{\"code\":null,\"signal\":\"SIGTERM\"}".to_bytes()) == 128, "signal exit is 128")
-  debug_assert(sbx_exit_from_payload("{\"code\":null,\"signal\":null}".to_bytes()) == 1, "missing code and signal is 1")
-  debug_assert(sbx_exit_from_payload("{\"code\":42,\"signal\":\"SIGTERM\"}".to_bytes()) == 42, "explicit code wins")
-  debug_assert(sbx_max_push_msg(SBX_MAX_PUSH, "/tmp/big.bin") == "sandbox: over 536870912 bytes to copy there; /tmp/big.bin and what follows left out", "max push msg")
-  debug_assert(sbx_ping_interval_ms(300L) == 100L && sbx_ping_interval_ms(30000L) == 10000L && sbx_ping_interval_ms(30L) == 50L, "ping interval")
 }

@@ -34,7 +34,7 @@ let SBX_T_FILE : Int = 18
 let SBX_MAX_FILE : Int64 = 67108864L
 let SBX_MAX_PUSH : Int64 = 536870912L
 let SBX_LOST_EXIT : Int = 75
-let SBX_SSH_EVENT_ID : Int64 = 1L
+let SBX_NEXT_SSH_EVENT_ID : AtomicInt = AtomicInt::new(10)
 let SBX_SIG_EVENT_ID : Int64 = 2L
 
 fn sbx_u32_be(n : Int) -> Bytes {
@@ -450,6 +450,7 @@ fn run_sandbox_bridge_with(w : World, bridge_path : String, spec_json : String, 
   let ping_ms = sbx_ping_interval_ms(silent_ms)
   let root_path = match base_codec::json_get(spec, "root") { Some(r) => field(r, "path"); None => "" }
   let sig_watching = if run && !shim_owned { station_sys::signal_watch(SBX_SIG_EVENT_ID) } else { false }
+  let ssh_event_id = SBX_NEXT_SSH_EVENT_ID.fetch_add(1).to_int64()
   let opts = station_sys::SpawnOptions::{
     program: ssh_argv[0],
     args: ssh_args,
@@ -461,7 +462,7 @@ fn run_sandbox_bridge_with(w : World, bridge_path : String, spec_json : String, 
     pipe_stdout: true,
     pipe_stderr: true,
   }
-  let child = match station_sys::proc_spawn(SBX_SSH_EVENT_ID, opts) {
+  let child = match station_sys::proc_spawn(ssh_event_id, opts) {
     Ok(c) => c
     Err(e) => {
       if sig_watching { let _ = station_sys::signal_unwatch() }
@@ -501,6 +502,39 @@ fn run_sandbox_bridge_with(w : World, bridge_path : String, spec_json : String, 
   let mut sig_exit : Option[Int] = None
   let mut sig_kill_at = 0L
   let mut sig_aborted = false
+  let port_backlog : Array[SbxPortCmd] = []
+  let mut port_backlog_head = 0
+  let flush_port_backlog = fn() -> Bool {
+    match port_box {
+      None => { port_backlog.clear(); port_backlog_head = 0; false }
+      Some(pb) => {
+        while port_backlog_head < port_backlog.length() {
+          if !pb.try_send(port_backlog[port_backlog_head]) {
+            if port_backlog_head >= 64 && port_backlog_head * 2 >= port_backlog.length() {
+              let kept : Array[SbxPortCmd] = []
+              for i in port_backlog_head..<port_backlog.length() { kept.push(port_backlog[i]) }
+              port_backlog.clear()
+              for c in kept { port_backlog.push(c) }
+              port_backlog_head = 0
+            }
+            return true
+          }
+          port_backlog_head += 1
+        }
+        if port_backlog_head > 0 { port_backlog.clear(); port_backlog_head = 0 }
+        false
+      }
+    }
+  }
+  let enqueue_port_cmd = fn(cmd : SbxPortCmd) -> Unit {
+    match port_box {
+      None => ()
+      Some(pb) => {
+        if port_backlog_head >= port_backlog.length() && pb.try_send(cmd) { return }
+        port_backlog.push(cmd)
+      }
+    }
+  }
 
   let opened_cb : Result[host_runtime::Mailbox[SbxPortCmd], String] = host_runtime::Mailbox::new(64)
   let connect_box : Option[host_runtime::Mailbox[SbxPortCmd]] = match opened_cb { Ok(m) => Some(m); Err(_) => None }
@@ -514,6 +548,7 @@ fn run_sandbox_bridge_with(w : World, bridge_path : String, spec_json : String, 
     }
     while !sig_aborted && !(ssh_exited && out_eof && err_eof) {
       let pending = sbx_tx_drain(tx_shared, tx_local)
+      let port_pending = flush_port_backlog()
       let now = host_shim::wall_ms()
       if killed_silent {
         if now - killed_at > 2000L { break }
@@ -532,7 +567,7 @@ fn run_sandbox_bridge_with(w : World, bridge_path : String, spec_json : String, 
           sbx_tx_push_ctrl_local(tx_shared, tx_local, SBX_T_PING, 0, Bytes::new(0))
         }
       }
-      let wait_ms = if pending {
+      let wait_ms = if pending || port_pending {
         if ping_ms < 20L { ping_ms } else { 20L }
       } else if allowed_ports.length() > 0 {
         if ping_ms < 50L { ping_ms } else { 50L }
@@ -559,13 +594,14 @@ fn run_sandbox_bridge_with(w : World, bridge_path : String, spec_json : String, 
             _ => ()
           }
         }
-        Some(Sys(_, bytes)) => {
+        Some(Sys(ev_id, bytes)) if ev_id == ssh_event_id => {
           match station_sys::decode_sys_event(bytes) {
             Some(ProcStderr(b)) => { let _ = host_shim::write_stderr(b) }
             Some(ProcStderrEof) => err_eof = true
             Some(ProcStdoutEof) => out_eof = true
             Some(ProcExit(st)) => { ssh_exited = true; ssh_code = st.code; sbx_tx_mark_exited(tx_shared, tx_local) }
             Some(ProcStdout(chunk)) => {
+              heard = host_shim::wall_ms()
               buf = if buf.length() == 0 { chunk } else { station_common::bytes_concat_all([buf, chunk]) }
               let mut at = 0
               while buf.length() - at >= 9 {
@@ -684,21 +720,13 @@ fn run_sandbox_bridge_with(w : World, bridge_path : String, spec_json : String, 
                 } else if kind == SBX_T_OPEN {
                   let asked = match sql_db::parse_int64_strict(payload.to_string().trim()) { Some(n) => n.to_int(); None => 0 }
                   match (allowed_ports.get(asked), port_box) {
-                    (Some(here_port), Some(pb)) => {
-                      if !pb.send(SbxPortCmd::Open(stream, here_port)) { sbx_tx_push_ctrl_local(tx_shared, tx_local, SBX_T_CLOSE, stream, Bytes::new(0)) }
-                    }
+                    (Some(here_port), Some(_)) => enqueue_port_cmd(SbxPortCmd::Open(stream, here_port))
                     _ => sbx_tx_push_ctrl_local(tx_shared, tx_local, SBX_T_CLOSE, stream, Bytes::new(0))
                   }
                 } else if kind == SBX_T_DATA {
-                  match port_box {
-                    Some(pb) => { let _ = pb.send(SbxPortCmd::Data(stream, own_str(payload.to_string()))) }
-                    None => ()
-                  }
+                  enqueue_port_cmd(SbxPortCmd::Data(stream, own_str(payload.to_string())))
                 } else if kind == SBX_T_CLOSE {
-                  match port_box {
-                    Some(pb) => { let _ = pb.send(SbxPortCmd::Close(stream)) }
-                    None => ()
-                  }
+                  enqueue_port_cmd(SbxPortCmd::Close(stream))
                 }
               }
               if at > 0 { buf = buf.slice(at, buf.length()) }

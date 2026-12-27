@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -32,7 +32,7 @@ function makeFakeVenv(venvDir: string, colabBody = "#!/bin/sh\nexit 0\n") {
   chmodSync(join(venvDir, "colab"), 0o755);
 }
 
-function writeFakeBridgeSshScript(path: string, nodeExec: string, mode: "slow-recv" | "silent" | "signal-exit" | "colab-signal"): string {
+function writeFakeBridgeSshScript(path: string, nodeExec: string, mode: "slow-recv" | "silent" | "signal-exit" | "colab-signal" | "slow-file"): string {
   const helper = `
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -80,7 +80,7 @@ let readyWritten = false;
 let processing = false;
 let pingTimer = null;
 
-if (mode !== "silent") {
+if (mode !== "silent" && mode !== "slow-file") {
   pingTimer = setInterval(() => sendFrame(T.ping, 0, Buffer.alloc(0)), 5000);
   pingTimer.unref();
 }
@@ -156,10 +156,47 @@ const handleFrame = (type, _stream, payload) => {
       sendFrame(T.manifest, 0, JSON.stringify(man));
       return;
     }
+    if (mode === "slow-file" && !isRun) {
+      const man = {};
+      for (const e of syncEntries) {
+        const sp = join(store, basename(e.path));
+        const b = readFileSync(sp);
+        man[e.path] = { [e.path]: ["f", b.length, Date.now(), null, false] };
+      }
+      sendFrame(T.manifest, 0, JSON.stringify(man));
+      return;
+    }
     const man = {};
     for (const e of syncEntries) man[e.path] = {};
     sendFrame(T.manifest, 0, JSON.stringify(man));
   } else if (type === T.want) {
+    if (mode === "slow-file" && !isRun) {
+      const req = JSON.parse(payload.toString());
+      const sp = join(store, basename(req.path));
+      const b = readFileSync(sp);
+      const body = packed({ path: req.path, mtime: Date.now(), exec: false }, b);
+      const head = Buffer.alloc(9);
+      head.writeUInt8(T.file, 0);
+      head.writeUInt32BE(0, 1);
+      head.writeUInt32BE(body.length, 5);
+      const full = Buffer.concat([head, body]);
+      // Drip one frame across 6 chunks spaced 120ms apart (total > silentMs=250, gap < silentMs) with zero pings.
+      const step = Math.ceil(full.length / 6);
+      let off = 0;
+      const sendNext = () => {
+        if (off >= full.length) {
+          sendFrame(T.synced, 0, Buffer.alloc(0));
+          setTimeout(() => process.exit(0), 20);
+          return;
+        }
+        const next = Math.min(full.length, off + step);
+        process.stdout.write(full.subarray(off, next));
+        off = next;
+        setTimeout(sendNext, 120);
+      };
+      sendNext();
+      return;
+    }
     if (mode === "colab-signal" && !isRun) {
       const req = JSON.parse(payload.toString());
       const sp = join(store, basename(req.path));
@@ -169,6 +206,7 @@ const handleFrame = (type, _stream, payload) => {
       }
     }
   } else if (type === T.synced) {
+    if (mode === "slow-file") return;
     if (mode === "colab-signal" && !isRun) {
       sendFrame(T.synced, 0, Buffer.alloc(0));
       setTimeout(() => process.exit(0), 20);
@@ -665,5 +703,186 @@ exit 0
     const vms = Object.values(st.vms) as any[];
     assert.equal(vms.length, 1);
     assert.equal(vms[0].holder, null, "VM holder must be released after SIGTERM + back");
+  });
+
+  test("sandbox-bridge keeps a slow chunked FILE frame alive past silentMs", { timeout: 15_000 }, () => {
+    const appDir = join(root, "app");
+    const bridgePath = join(appDir, "sandbox-bridge.mjs");
+    const store = join(root, "slow-file-store");
+    const workDir = join(root, "slow-file-work");
+    mkdirSync(appDir, { recursive: true });
+    mkdirSync(store, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+    copyFileSync(BRIDGE_MJS, bridgePath);
+    const body = Buffer.alloc(64 * 1024);
+    for (let i = 0; i < body.length; i++) body[i] = (i * 31 + 7) & 0xff;
+    const expectedSha = createHash("sha256").update(body).digest("hex");
+    writeFileSync(join(store, "result.bin"), body);
+    const fakeSsh = writeFakeBridgeSshScript(join(root, "fake-ssh-slow-file"), process.execPath, "slow-file");
+    const t0 = Date.now();
+    const r = runCmd(
+      [
+        bridgePath,
+        "host",
+        JSON.stringify({
+          ssh: [fakeSsh],
+          root: { path: root },
+          dirs: [workDir],
+          sync: [{ path: join(workDir, "result.bin"), mode: "whole", push: false, dir: false }],
+          silentMs: 250,
+        }),
+      ],
+      { ...process.env, FAKE_BRIDGE_MODE: "slow-file", FAKE_BRIDGE_STORE: store },
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(elapsed >= 500, `expected chunked transfer past silentMs=250, finished in ${elapsed}ms`);
+    const gotSha = createHash("sha256").update(readFileSync(join(workDir, "result.bin"))).digest("hex");
+    assert.equal(gotSha, expectedSha);
+  });
+
+  test("colab-sandbox run keeps VM record when colab new is signaled after writing vm file and reap stops it", { timeout: 30_000 }, async () => {
+    const appDir = join(root, "app");
+    const bridgePath = join(appDir, "sandbox-bridge.mjs");
+    const acctHome = join(homesDir, "new-sig-a");
+    const authFile = join(acctHome, "colab-auth.json");
+    const workDir = join(root, "new-sig-work");
+    const logFile = join(root, "new-sig-colab.log");
+    const sshFlag = join(root, "ssh-was-called");
+    const fakeBin = join(root, "new-sig-bin");
+    const markerDir = join(root, "markers");
+    mkdirSync(appDir, { recursive: true });
+    mkdirSync(acctHome, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+    mkdirSync(fakeBin, { recursive: true });
+    mkdirSync(markerDir, { recursive: true });
+    copyFileSync(BRIDGE_MJS, bridgePath);
+    writeFileSync(authFile, JSON.stringify({ token: "tok", refresh_token: "ref" }));
+    writeFileSync(join(pool, "id_ed25519"), "fake-key");
+    writeFileSync(join(fakeBin, "ssh"), `#!/bin/sh\n: > '${sshFlag}'\nexit 1\n`);
+    chmodSync(join(fakeBin, "ssh"), 0o755);
+
+    const waitForFile = (file: string, child: ReturnType<typeof spawn>) =>
+      new Promise<boolean>((resolve) => {
+        let settled = false;
+        const watcher = watch(markerDir, () => {
+          if (existsSync(file)) done(true);
+        });
+        const done = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          watcher.close();
+          resolve(ok);
+        };
+        if (existsSync(file)) { done(true); return; }
+        child.once("close", () => done(existsSync(file)));
+      });
+
+    // (a) colab new writes vms/<vm>.json, signals parent SIGTERM, and dies from SIGTERM -> starting VM retained, reap stops it.
+    const startedA = join(markerDir, "started-a");
+    const goA = join(markerDir, "go-a");
+    makeFakeVenv(
+      join(pool, "venv", "bin"),
+      `#!/bin/sh
+cfg=""; vm=""; prev=""
+for a do
+  if [ "$prev" = "--config" ]; then cfg="$a"; fi
+  if [ "$prev" = "-s" ]; then vm="$a"; fi
+  prev="$a"
+done
+printf '%s\\n' "$*" >> '${logFile}'
+case " $* " in
+  *" new "*)
+    printf '{"%s":{"endpoint":"m-sig"}}\\n' "$vm" > "$cfg"
+    : > '${startedA}'
+    while [ ! -e '${goA}' ]; do sleep 0.02; done
+    sleep 0.1
+    kill -TERM $$ ;;
+  *" stop "*) printf '[colab] Session terminated.\\n'; exit 0 ;;
+  *" sessions "*) printf '[colab] No active sessions found on server.\\n'; exit 0 ;;
+esac
+exit 1
+`,
+    );
+    const spec = {
+      pool,
+      data: root,
+      gpu: "G4",
+      chat: "new-sig-chat",
+      ws: "",
+      bridge: bridgePath,
+      cwd: workDir,
+      command: "true",
+      accounts: [{ id: "new-sig-a", authFile }],
+    };
+    const childA = spawn(bin!, ["colab-sandbox", "run", JSON.stringify(spec)], {
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, PATH: `${fakeBin}:/usr/bin:/bin`, HOME: root, TMPDIR: root },
+    });
+    let errA = "";
+    childA.stderr.on("data", (d) => (errA += d.toString()));
+    assert.equal(await waitForFile(startedA, childA), true, `colab new (a) never started; stderr=${errA}`);
+    process.kill(childA.pid!, "SIGTERM");
+    writeFileSync(goA, "go");
+    const codeA = await new Promise<number | null>((resolve) => childA.on("close", resolve));
+    assert.equal(codeA, 143, `expected exit 143 when colab new died on SIGTERM; stderr=${errA}`);
+    const stA = JSON.parse(readFileSync(join(pool, "state.json"), "utf8"));
+    const vmNamesA = Object.keys(stA.vms);
+    assert.equal(vmNamesA.length, 1, `expected starting VM retained: ${JSON.stringify(stA)}`);
+    const vmA = vmNamesA[0]!;
+    assert.equal(stA.vms[vmA].state, "starting");
+    assert.equal(existsSync(join(pool, "vms", `${vmA}.json`)), true);
+    const rReap = runCmd(["colab-sandbox", "reap", JSON.stringify({ pool, accounts: [{ id: "new-sig-a", authFile }] })], {
+      ...process.env,
+      PATH: `${fakeBin}:/usr/bin:/bin`,
+      HOME: root,
+      TMPDIR: root,
+    });
+    assert.equal(rReap.status, 0, rReap.stderr);
+    assert.match(readFileSync(logFile, "utf8"), new RegExp(`stop -s ${vmA}`));
+    assert.equal(existsSync(join(pool, "vms", `${vmA}.json`)), false);
+    assert.deepEqual(JSON.parse(readFileSync(join(pool, "state.json"), "utf8")).vms, {});
+
+    // (b) colab new runs in its own pgid so parent -pgid SIGTERM does not abort it before writing vms/<vm>.json and exiting 0.
+    const startedB = join(markerDir, "started-b");
+    makeFakeVenv(
+      join(pool, "venv", "bin"),
+      `#!/bin/sh
+cfg=""; vm=""; prev=""
+for a do
+  if [ "$prev" = "--config" ]; then cfg="$a"; fi
+  if [ "$prev" = "-s" ]; then vm="$a"; fi
+  prev="$a"
+done
+case " $* " in
+  *" new "*)
+    : > '${startedB}'
+    sleep 0.25
+    printf '{"%s":{"endpoint":"m-pgid"}}\\n' "$vm" > "$cfg"
+    printf '[colab] Session READY.\\n'
+    exit 0 ;;
+esac
+exit 0
+`,
+    );
+    const childB = spawn(bin!, ["colab-sandbox", "run", JSON.stringify(spec)], {
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, PATH: `${fakeBin}:/usr/bin:/bin`, HOME: root, TMPDIR: root },
+    });
+    let errB = "";
+    childB.stderr.on("data", (d) => (errB += d.toString()));
+    assert.equal(await waitForFile(startedB, childB), true, `colab new (b) never started; stderr=${errB}`);
+    process.kill(-childB.pid!, "SIGTERM");
+    const codeB = await new Promise<number | null>((resolve) => childB.on("close", resolve));
+    assert.equal(codeB, 143, `expected exit 143 after signaled colab new completed; stderr=${errB}`);
+    assert.equal(existsSync(sshFlag), false, "ssh must not run after SIGTERM");
+    const stB = JSON.parse(readFileSync(join(pool, "state.json"), "utf8"));
+    const vmNamesB = Object.keys(stB.vms);
+    assert.equal(vmNamesB.length, 1);
+    assert.equal(stB.vms[vmNamesB[0]!].state, "ready");
+    assert.equal(stB.vms[vmNamesB[0]!].holder, null);
+    assert.equal(existsSync(join(pool, "vms", `${vmNamesB[0]!}.json`)), true);
   });
 });

@@ -81,6 +81,8 @@ fn colab_real_run(
   args : Array[String],
   opts : ColabRunOpts,
   sig_pending~ : Option[Array[String]] = None,
+  new_pg~ : Bool = false,
+  sig_grace_ms~ : Int64 = 0L,
 ) -> ColabProcResult {
   let env_set : Map[String, String] = Map::new()
   for kv in opts.env_set { env_set.set(kv.0, kv.1) }
@@ -90,8 +92,9 @@ fn colab_real_run(
   let argv = [cmd]
   for a in args { argv.push(a) }
   let stdio = if is_ignored { proc::Stdio::Null } else if is_inherit { proc::Stdio::Inherit } else { proc::Stdio::Pipe }
-  // Stay in the caller's process group (`new_process_group: false`) so station SIGTERM stops
-  // `colab new` / `pip` / `venv` together instead of leaving orphaned billing VMs.
+  // `colab new` uses its own process group (with a grace window before `child_kill_tree`) so a
+  // parent SIGTERM does not abort it between issuing VM creation and writing `vms/<vm>.json`;
+  // `pip`, `venv`, and other CLI calls stay in the caller's process group (`new_process_group: false`).
   let popts = proc::SpawnOptions::{
     ..proc::spawn_options(),
     env_set: env_set,
@@ -99,7 +102,7 @@ fn colab_real_run(
     stdin: proc::Stdio::Null,
     stdout: stdio,
     stderr: stdio,
-    new_process_group: false,
+    new_process_group: new_pg,
   }
   let child = match proc::start(w, argv, popts) {
     Ok(c) => c
@@ -119,10 +122,16 @@ fn colab_real_run(
   let mut err_eof = !is_piped
   let mut timed_out = false
   let mut got_sig = ""
+  let mut sig_deadline = 0L
   let deadline = if opts.timeout_ms > 0L { clock_monotonic_us() / 1000L + opts.timeout_ms } else { 0L }
   while !(out_eof && err_eof) {
     let sig = colab_sig_name(sig_pending)
-    if sig != "" { got_sig = sig; break }
+    if sig != "" {
+      if sig_grace_ms <= 0L { got_sig = sig; break }
+      let now_ms = clock_monotonic_us() / 1000L
+      if sig_deadline == 0L { sig_deadline = now_ms + sig_grace_ms }
+      if now_ms >= sig_deadline { got_sig = sig; break }
+    }
     if deadline > 0L && clock_monotonic_us() / 1000L >= deadline {
       timed_out = true
       break
@@ -158,7 +167,12 @@ fn colab_real_run(
   if !timed_out && got_sig == "" {
     while waited_status.is_none() {
       let sig = colab_sig_name(sig_pending)
-      if sig != "" { got_sig = sig; break }
+      if sig != "" {
+        if sig_grace_ms <= 0L { got_sig = sig; break }
+        let now_ms = clock_monotonic_us() / 1000L
+        if sig_deadline == 0L { sig_deadline = now_ms + sig_grace_ms }
+        if now_ms >= sig_deadline { got_sig = sig; break }
+      }
       if deadline > 0L && clock_monotonic_us() / 1000L >= deadline {
         timed_out = true
         break
@@ -243,6 +257,7 @@ fn colab_real_io(w : World, pool : String, sig_pending~ : Option[Array[String]] 
     tmpdir: tmpdir,
     random_hex4: hex_fn,
     say: say_fn,
+    interrupted: fn() -> Bool { colab_sig_name(sig_pending) != "" },
   }
   ColabIo::{
     ..io_ref,
@@ -263,13 +278,14 @@ fn colab_real_io(w : World, pool : String, sig_pending~ : Option[Array[String]] 
       for a in args { argv.push(a) }
       let env_set = COLAB_CLI_ENV.copy()
       env_set.push(("HOME", home))
-      let r = run_fn(colab_join(platform, [pool, "venv", "bin", "colab"]), argv, ColabRunOpts::{
+      let is_new = args.length() > 0 && args[0] == "new"
+      let r = colab_real_run(w, colab_join(platform, [pool, "venv", "bin", "colab"]), argv, ColabRunOpts::{
         env_set: env_set,
         stdio: ColabStdio::Pipe,
         timeout_ms: 300000L,
-      })
+      }, sig_pending=sig_pending, new_pg=is_new, sig_grace_ms=if is_new { 3500L } else { 0L })
       let s1 = colab_sig_name(sig_pending)
-      if s1 != "" { return Err("killed by signal " + s1) }
+      if r.status != Some(0) && s1 != "" { return Err("killed by signal " + s1) }
       let out = r.stdout + r.stderr
       Ok(ColabCliResult::{
         code: r.status.unwrap_or(1),
