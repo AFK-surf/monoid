@@ -260,6 +260,30 @@ test "in_place tip aligns with anchor, escapes parent clip, clears row 2, passes
 }
 
 ///|
+/// Returns every visible glyph drawn in `after` within `[y0, y1]` that did not already exist in `before`, without pre-filtering X.
+fn new_visible_glyphs(before : Array[(Int, Double, Double, Double, Double, Double)], after : Array[(Int, Double, Double, Double, Double, Double)], y0 : Double, y1 : Double) -> Array[(Int, Double, Double, Double, Double, Double)] {
+  let used = collections::arr_makei(before.length(), fn(_) { false })
+  let added : Array[(Int, Double, Double, Double, Double, Double)] = []
+  for g in after {
+    if (g.0 != 1 && g.0 != 7) || g.5 <= 0.5 || g.2 < y0 || g.2 > y1 {
+      continue
+    }
+    let mut matched = false
+    for i in 0..<before.length() {
+      if !used[i] && before[i].0 == g.0 && before[i].5 > 0.5 && (before[i].1 - g.1).abs() < 0.05 && (before[i].2 - g.2).abs() < 0.05 && (before[i].3 - g.3).abs() < 0.05 && (before[i].4 - g.4).abs() < 0.05 {
+        used[i] = true
+        matched = true
+        break
+      }
+    }
+    if !matched {
+      added.push(g)
+    }
+  }
+  added
+}
+
+///|
 test "in_place tip stays single-line with ellipsis inside window right margin across Comma and Glass themes" {
   let words = "超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试"
   let vw = 420.0
@@ -302,31 +326,24 @@ test "in_place tip stays single-line with ellipsis inside window right margin ac
       if tw.3 <= aw.3 + 1.0 || tw.0 != words {
         panic("ultra-long tip word mismatch: tw.w=\{tw.3} aw.w=\{aw.3} comma=\{comma} dark=\{dark}")
       }
-      // Newly drawn tooltip glyphs must be non-empty, stay within the bubble, and extend past the anchor title.
-      let mut before_glyphs = 0
-      for g in before_drawn {
-        if (g.0 == 1 || g.0 == 7) && g.2 >= tip.1 - 1.0 && g.2 <= tip.1 + tip.3 + 1.0 && g.1 >= tip.0 - 0.5 && g.5 > 0.5 {
-          before_glyphs += 1
-        }
+      // Collect every newly drawn glyph in the row band without pre-filtering X, then assert all stay within the bubble and extend past the anchor.
+      let added_glyphs = new_visible_glyphs(before_drawn, t.drawn_order(), tip.1 - 1.0, tip.1 + tip.3 + 1.0)
+      if added_glyphs.length() == 0 {
+        panic("ultra-long tip rendered no new glyphs comma=\{comma} dark=\{dark}")
       }
-      let mut after_glyphs = 0
       let mut min_glyph_x = 1.0e9
       let mut max_glyph_x = 0.0
-      for g in t.drawn_order() {
-        if (g.0 == 1 || g.0 == 7) && g.2 >= tip.1 - 1.0 && g.2 <= tip.1 + tip.3 + 1.0 && g.1 >= tip.0 - 0.5 && g.5 > 0.5 {
-          after_glyphs += 1
-          if g.1 < min_glyph_x { min_glyph_x = g.1 }
-          if g.1 > max_glyph_x { max_glyph_x = g.1 }
-        }
+      let mut max_glyph_r = 0.0
+      for g in added_glyphs {
+        if g.1 < min_glyph_x { min_glyph_x = g.1 }
+        if g.1 > max_glyph_x { max_glyph_x = g.1 }
+        if g.1 + g.3 > max_glyph_r { max_glyph_r = g.1 + g.3 }
       }
-      if after_glyphs <= before_glyphs || after_glyphs == 0 {
-        panic("ultra-long tip rendered no new glyphs: before=\{before_glyphs} after=\{after_glyphs} comma=\{comma} dark=\{dark}")
-      }
-      if min_glyph_x < tip.0 - 0.5 || max_glyph_x > tip.0 + tip.2 + 0.5 {
-        panic("ultra-long tip glyph escaped bubble: min_x=\{min_glyph_x} max_x=\{max_glyph_x} bubble=[\{tip.0},\{tip.0 + tip.2}]")
+      if min_glyph_x < tip.0 - 0.5 || max_glyph_r > tip.0 + tip.2 + 0.5 {
+        panic("ultra-long tip glyph escaped bubble: min_x=\{min_glyph_x} max_r=\{max_glyph_r} bubble=[\{tip.0},\{tip.0 + tip.2}] comma=\{comma} dark=\{dark}")
       }
       if max_glyph_x <= aw.1 + aw.3 + 1.0 {
-        panic("ultra-long tip glyphs did not extend past anchor: max_x=\{max_glyph_x} anchor_right=\{aw.1 + aw.3}")
+        panic("ultra-long tip glyphs did not extend past anchor: max_x=\{max_glyph_x} anchor_right=\{aw.1 + aw.3} comma=\{comma} dark=\{dark}")
       }
       t.dispose()
     }
@@ -356,22 +373,20 @@ test "in_place tip respects narrow right room without drifting left and refuses 
   if tip.3 > 28.5 {
     panic("narrow-room tip wrapped: h=\{tip.3}")
   }
-  let mut before_glyphs = 0
-  for g in before_drawn {
-    if (g.0 == 1 || g.0 == 7) && g.2 >= tip.1 - 1.0 && g.2 <= tip.1 + tip.3 + 1.0 && g.1 >= tip.0 - 0.5 && g.5 > 0.5 {
-      before_glyphs += 1
-    }
+  let added_narrow = new_visible_glyphs(before_drawn, t.drawn_order(), tip.1 - 1.0, tip.1 + tip.3 + 1.0)
+  if added_narrow.length() == 0 {
+    panic("40pt-margin tip rendered no new glyphs")
   }
-  let mut after_glyphs = 0
-  let mut max_glyph_x = 0.0
-  for g in t.drawn_order() {
-    if (g.0 == 1 || g.0 == 7) && g.2 >= tip.1 - 1.0 && g.2 <= tip.1 + tip.3 + 1.0 && g.1 >= tip.0 - 0.5 && g.5 > 0.5 {
-      after_glyphs += 1
-      if g.1 > max_glyph_x { max_glyph_x = g.1 }
-    }
+  let mut min_narrow_x = 1.0e9
+  let mut max_narrow_x = 0.0
+  let mut max_narrow_r = 0.0
+  for g in added_narrow {
+    if g.1 < min_narrow_x { min_narrow_x = g.1 }
+    if g.1 > max_narrow_x { max_narrow_x = g.1 }
+    if g.1 + g.3 > max_narrow_r { max_narrow_r = g.1 + g.3 }
   }
-  if after_glyphs <= before_glyphs || max_glyph_x <= r1.0 + r1.2 + 1.0 || max_glyph_x > tip.0 + tip.2 + 0.5 {
-    panic("40pt-margin tip glyphs wrong: before=\{before_glyphs} after=\{after_glyphs} max_x=\{max_glyph_x} anchor_r=\{r1.0 + r1.2} tip_r=\{tip.0 + tip.2}")
+  if min_narrow_x < tip.0 - 0.5 || max_narrow_r > tip.0 + tip.2 + 0.5 || max_narrow_x <= r1.0 + r1.2 + 1.0 {
+    panic("40pt-margin tip glyphs wrong: count=\{added_narrow.length()} min_x=\{min_narrow_x} max_x=\{max_narrow_x} max_r=\{max_narrow_r} anchor_r=\{r1.0 + r1.2} bubble=[\{tip.0},\{tip.0 + tip.2}]")
   }
   t.dispose()
   // Anchor at x=352, w=50 (18pt to window right, matching right-edge same-station row): inner_room=420-352-12-10=46 <= 51 -> refuses to open.
