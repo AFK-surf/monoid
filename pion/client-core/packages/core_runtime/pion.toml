@@ -56,6 +56,8 @@ wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "wasm_v
 "src/builtin_view.pion" = ["native"]
 "src/builtin_view_github.pion" = ["native"]
 "src/builtin_view_web.pion" = ["wasm32", "wasm"]
+"src/plugin_stt_wire_native.pion" = ["native"]
+"src/plugin_stt_wire_web.pion" = ["wasm32", "wasm"]
 
 [link.test]
 # What the native bridge answers in an app, kept in memory for the tests (src/runtime_integration_test.pion)
