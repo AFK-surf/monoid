@@ -849,7 +849,9 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
     MaintJob::Keep => match self.maint.keep { Some(r) => r.chunk <= 1; None => false }
     _ => true
   }
+  let step_start_us = self.spent_now_us()
   let stepped = self.maint_step(t, b, size.n)
+  let step_elapsed_us = self.spent_now_us() - step_start_us
   let keep_least = match t.job {
     MaintJob::ChatFind => self.chat_find_at_least()
     MaintJob::Prune => t.prune.at_least()
@@ -861,7 +863,11 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
   self.maint.spent.set(t.name, (was.0 + 1, was.1 + outs, was.2 + (self.maint.last - now)))
   match stepped {
     store::MaintStepped::More(more) => {
-      size.held()
+      if !spec.whole && step_elapsed_us >= store::maint_step_budget_ms(web) * 2000L {
+        size.shrink()
+      } else {
+        size.held()
+      }
       if t.stuck_outs > 0 {
         t.stuck_outs = 0
         t.not_before = 0L

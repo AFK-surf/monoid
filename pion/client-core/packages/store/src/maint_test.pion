@@ -142,6 +142,41 @@ test "a step out of its budget is halved to its least and doubled again after st
   maint_must(s.n == 16, "doubled again")
 }
 
+test "MaintSize::shrink halves to least, clears held_n without counting stuck, and regrows after held" {
+  maint_must(maint_step_budget_ms(false) == MAINT_STEP_MS, "native step budget")
+  maint_must(maint_step_budget_ms(true) == MAINT_STEP_MS_WEB, "web step budget")
+  let s = MaintSize::new(MaintSpec::{ name: "step", whole: false, never: true, recurring: false, after: [], n: 32, least: 2 })
+  s.held()
+  s.held()
+  s.shrink()
+  maint_must(s.n == 16, "halved from 32 to 16")
+  // (held_n was cleared by shrink: MAINT_GROW_AFTER - 1 held() calls do not regrow yet)
+  for _ in 0..<(MAINT_GROW_AFTER - 1) {
+    s.held()
+    maint_must(s.n == 16, "still 16 before MAINT_GROW_AFTER consecutive held")
+  }
+  s.held()
+  maint_must(s.n == 32, "regrown after MAINT_GROW_AFTER held")
+  for want in [16, 8, 4, 2, 2, 2] {
+    s.shrink()
+    maint_must(s.n == want, "shrink to " + want.to_string() + ", got " + s.n.to_string())
+  }
+  // (shrink at least never accumulates stuck; ran_out still needs MAINT_STUCK consecutive calls)
+  for _ in 0..<(MAINT_STUCK - 1) {
+    maint_must(!s.ran_out(), "not stuck before MAINT_STUCK ran_out calls")
+  }
+  s.shrink()
+  maint_must(s.n == 2, "stays at least")
+  for _ in 0..<(MAINT_STUCK - 1) {
+    maint_must(!s.ran_out(), "shrink cleared prior stuck count")
+  }
+  maint_must(s.ran_out(), "stuck only after MAINT_STUCK consecutive ran_out calls")
+  for _ in 0..<MAINT_GROW_AFTER {
+    s.held()
+  }
+  maint_must(s.n == 4, "regrows from least after MAINT_GROW_AFTER held")
+}
+
 test "a task runs once those it runs after are done" {
   let none : Map[String, Bool] = Map::new()
   maint_must(maint_next_of(["slack.bot", "index:a", "chat.remake"], none) == 1, "the index first")
@@ -186,6 +221,8 @@ test "the register is maintenance.json's and its kept counts read back" {
     maint_must(!connect.whole && connect.never && !connect.recurring && connect.after == [] && connect.n == 256 && connect.least == 1, "independent bounded connect pages")
   }
   maint_must(spec_or_panic("room.vacuum").whole && spec_or_panic("room.vacuum").never, "vacuum: whole, never forced")
+  let trim = spec_or_panic("room.trim")
+  maint_must(!trim.whole && trim.never && trim.recurring && trim.n == 32 && trim.least == 1, "room.trim initial batch is 32")
   maint_must(spec_or_panic("index:thread_unread").whole && !spec_or_panic("index:thread_unread").never, "an index: whole, readers wait")
   maint_must(spec_or_panic("log.index:entry_n").whole && spec_or_panic("log.index:entry_n").never, "a large log's index: whole, never forced")
   // (a step's least is one row: a budget too small for a few, the web's, still moves it a row at a time, never stuck)

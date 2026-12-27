@@ -1296,12 +1296,12 @@ test "room.trim runs immediately while hidden or without foreground tracking" {
 test "room.trim waits again after foreground activity between steps" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let (core, path) = mt_trim_file(rt, s, 320)
+  let (core, path) = mt_trim_file(rt, s, 48)
   let dirty_before = core.db.wal_dirty_writes()
   mt_must(dirty_before > 0L, "dirty writes before trim")
   let start = s.ran.length()
   let before = store::freelist_pages(core.db)
-  mt_must(before > 256L, "more than one step")
+  mt_must(before > 32L, "more than one step")
   let now = rt.now() + store::MAINT_IDLE_MS
   let _ = core.maint_turn(now, Some(maint_quiet_of(rt.now(), false, false)), false)
   let left = store::freelist_pages(core.db)
@@ -1756,4 +1756,123 @@ test "jobs.prune releases watch lease on done, refused, failed, cancel, open, an
     mt_must(!core.db.has_table_watch("job"), mode + ": watch lease released")
     s.dispose()
   }
+}
+
+test "non-whole maintenance step halves batch size on >=2x budget overtime without stuck backoff and regrows when fast" {
+  for web in [false, true] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let now_us = [1_000_000L]
+    let step_us = [0L]
+    let wrapped = shell::Shell::stood_in(
+      rt,
+      fn(_, _, _, _) {},
+      fn(op : String, args : base_codec::Json) -> shell::AskResult {
+        let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+        if op == "sql.exec" && q.starts_with("PRAGMA incremental_vacuum(") {
+          now_us[0] += step_us[0]
+        }
+        s.sh.ask(op, args)
+      },
+      fn(n : Int) -> Bytes { Bytes::new(n) },
+    )
+    seed_empty_account(s, MT_ACCT)
+    let h = match store::open_account_db(wrapped, MT_ACCT) {
+      sql::SqlResult::Ok(h) => h
+      sql::SqlResult::Err(e) => panic("maint: open overtime: " + e.message)
+    }
+    let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+    let _ = core.set_db_account_sub("u-alice")
+    core.set_spent_clock_us(Some(fn() -> Int64 { now_us[0] }))
+    let db = core.db
+    mt_exec(db, "PRAGMA auto_vacuum=INCREMENTAL")
+    mt_exec(db, "VACUUM")
+    let bytes = 400 * sql::col_int(mt_rows(db, "PRAGMA page_size")[0], 0)
+    mt_run(db, "INSERT INTO meta (key, value) VALUES ('trim-pad', zeroblob(?))", params=[base_codec::json_int(bytes)])
+    mt_run(db, "DELETE FROM meta WHERE key='trim-pad'")
+    core.maint_begin()
+    core.maint_add_trim(1L)
+    core.maint_only("room.trim")
+    let threshold = store::maint_step_budget_ms(web) * 2000L
+    let tag = if web { "web" } else { "native" }
+    let trim_size = fn() -> Int {
+      match core.maint.sizes.get("room.trim") {
+        Some(sz) => sz.n
+        None => -1
+      }
+    }
+    let trim_task = fn() -> MaintTask {
+      for p in core.maint.pending {
+        if p.name == "room.trim" { return p }
+      }
+      panic("maint: room.trim still pending (" + tag + ")")
+    }
+
+    // Step 1: exact >= 2x budget halves 32 -> 16 without stuck or backoff.
+    step_us[0] = threshold
+    let r1 = core.maint_turn(rt.now(), None, web)
+    mt_must(r1 == Some(0L) && trim_size() == 16, tag + ": 32 -> 16 on overtime, got " + trim_size().to_string())
+    mt_must(trim_task().stuck_outs == 0 && trim_task().not_before == 0L, tag + ": no stuck or backoff")
+
+    // Accumulate 2 fast steps (< 2x budget), then an overtime step must halve 16 -> 8 and reset held_n.
+    step_us[0] = threshold - 1L
+    let _ = core.maint_turn(rt.now(), None, web)
+    let _ = core.maint_turn(rt.now(), None, web)
+    mt_must(trim_size() == 16, tag + ": fast steps below MAINT_GROW_AFTER keep 16")
+
+    step_us[0] = threshold
+    let r4 = core.maint_turn(rt.now(), None, web)
+    mt_must(r4 == Some(0L) && trim_size() == 8, tag + ": 16 -> 8 on second overtime, got " + trim_size().to_string())
+    mt_must(trim_task().stuck_outs == 0 && trim_task().not_before == 0L, tag + ": still no stuck or backoff")
+
+    // Because held_n was cleared, MAINT_GROW_AFTER - 1 fast steps stay at 8, then the MAINT_GROW_AFTER-th regrows to 16.
+    step_us[0] = threshold - 1L
+    for i in 0..<(store::MAINT_GROW_AFTER - 1) {
+      let _ = core.maint_turn(rt.now(), None, web)
+      mt_must(trim_size() == 8, tag + ": held_n cleared, step " + i.to_string() + " stays at 8, got " + trim_size().to_string())
+    }
+    let _ = core.maint_turn(rt.now(), None, web)
+    mt_must(trim_size() == 16, tag + ": regrows to 16 after MAINT_GROW_AFTER fast steps, got " + trim_size().to_string())
+    s.dispose()
+  }
+}
+
+test "whole maintenance task does not shrink on overtime" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let now_us = [1_000_000L]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if op == "sql.exec" && q.contains("CREATE INDEX") {
+        now_us[0] += 500_000L
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  seed_empty_account(s, MT_ACCT)
+  let h = match store::open_account_db(wrapped, MT_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("maint: open whole overtime: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_spent_clock_us(Some(fn() -> Int64 { now_us[0] }))
+  mt_run(core.db, "INSERT INTO thread (station, id, listed, unread, json) VALUES ('w/a', 1, 1, 1, '{}')")
+  mt_run(core.db, "DROP INDEX thread_unread")
+  core.maint_open()
+  core.maint_only("index:thread_unread")
+  core.maint_begin()
+  let tracked = store::MaintSize::new(store::MaintSpec::{ name: "index", whole: true, never: false, recurring: false, after: [], n: 4, least: 1 })
+  core.maint.sizes.set("index:thread_unread", tracked)
+  let now = rt.now() + store::MAINT_IDLE_MS
+  let q = Some(maint_quiet_of(rt.now(), false, false))
+  let _ = core.maint_turn(now, q, false)
+  let _ = core.maint_turn(now, q, false)
+  mt_must(mt_has_index(core.db, "thread_unread") && !core.maint_has("index:thread_unread"), "whole task finished")
+  mt_must(tracked.n == 4, "whole task did not shrink on 500ms step, got " + tracked.n.to_string())
+  s.dispose()
 }

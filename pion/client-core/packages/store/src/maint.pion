@@ -149,6 +149,16 @@ pub fn MaintSize::held(self : MaintSize) -> Unit {
   }
 }
 
+/// Completed (`More`) but ran far over its step budget: halve towards `least` and reset `held_n` without counting `stuck`.
+pub fn MaintSize::shrink(self : MaintSize) -> Unit {
+  self.held_n = 0
+  self.stuck = 0
+  if self.n > self.least {
+    let half = self.n / 2
+    self.n = if half < self.least { self.least } else { half }
+  }
+}
+
 /// Out of its budget: whether it is stuck at its least (its task goes to the back).
 pub fn MaintSize::ran_out(self : MaintSize) -> Bool {
   self.held_n = 0
@@ -192,6 +202,11 @@ pub fn maint_next_of(names : Array[String], skip : Map[String, Bool]) -> Int {
   -1
 }
 
+/// The time budget in milliseconds for one non-whole maintenance step.
+pub fn maint_step_budget_ms(web : Bool) -> Int64 {
+  if web { MAINT_STEP_MS_WEB } else { MAINT_STEP_MS }
+}
+
 /// A step's budget (`budgetOf`): none where forced.
 pub fn maint_budget_of(web : Bool, force : Bool, whole : Bool) -> Option[sql::Budget] {
   if force {
@@ -202,7 +217,7 @@ pub fn maint_budget_of(web : Bool, force : Bool, whole : Bool) -> Option[sql::Bu
   if whole {
     return Some(if web { sql::budget(ms=Some(MAINT_WHOLE_MS)) } else { sql::budget(give_way=true) })
   }
-  Some(sql::budget(steps=Some(MAINT_STEP_STEPS), ms=Some(if web { MAINT_STEP_MS_WEB } else { MAINT_STEP_MS }), give_way=!web))
+  Some(sql::budget(steps=Some(MAINT_STEP_STEPS), ms=Some(maint_step_budget_ms(web)), give_way=!web))
 }
 
 /// What one step did (`Stepped`): more to do or done, out of its budget (rolled back), or not run.

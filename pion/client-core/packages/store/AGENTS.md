@@ -144,9 +144,10 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   `pion/client-core/scripts/maintenance.json` (`maint.pion`, `maint_gen.pion`), run a step a turn after the first views
   by the one executor, never a loop of its own: each step after what pages wait for, the burst settled, under a
   budget (`within_step`), cut smaller as it is interrupted; a statement that cannot be cut waits for the device idle.
-- Only a whole task a list waits for (`index`) is ever forced on the web; natively every whole task keeps a budget
-  that gives way however often interrupted, hidden too (a forced `entry_edit` held the core's thread 115 s, and a
-  forced `chat_project_folder` held it 1.4 s).
+- While a page is shown on the web, only a whole task a list waits for (`index`) is ever forced (when hidden and
+  quiet, `never` whole tasks also run unbudgeted on the web); natively every whole task keeps a budget that gives way
+  however often interrupted, hidden too (a forced `entry_edit` held the core's thread 115 s, and a forced
+  `chat_project_folder` held it 1.4 s).
 - What a task has done is the database's own (an index, a table, a `meta` cursor, the rows a predicate finds), so an
   open finds what is left whichever core opens it: never a done mark of the register's alone. A step never writes into
   another's burst; only a step bounded by its size whose writes are those a page makes the same way (`md.upgrade`)
