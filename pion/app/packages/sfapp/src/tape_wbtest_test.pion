@@ -3442,6 +3442,37 @@ test "Medium Comma tape: symmetric top-bar alignment, concentric corners, and 0.
   }
   sf::set_comma_look(false)
 
+  // Settings Usage Medium Touch at 1.8x font scale: top-bar date segmented control grows past 32pt so it must step
+  // clear of the 16pt top-right tape card arc (>= 16pt from card right) with zero corner faults.
+  let us = screen_in("settings-usage", ("touch", 760.0, 900.0, 2, "medium"), "zh", comma=true, dark=true, font_scale=1.8, moves_held=false, loc="src/sfapp/tape_wbtest_test.pion:1@stillfail")
+  sfdesk::bring_page()
+  us.run_for(ui::move_most_ms)
+  if !us.corner_faults().is_empty() {
+    let f = us.corner_faults()
+    sf::set_comma_look(false)
+    panic("settings-usage 1.8x page corner_faults: " + f.join("; "))
+  }
+  let us_rgs = collections::arr_filter(us.semantics(), fn(s) { s.role == view::Role::RadioGroup && !s.hidden && s.rect.1 < 64.0 })
+  if us_rgs.is_empty() {
+    sf::set_comma_look(false)
+    panic("settings-usage 1.8x: missing top-bar date segmented control")
+  }
+  let us_rg = us_rgs[0].rect
+  let us_cards = collections::arr_filter(us.boxes_held(), fn(b) {
+    b.radius >= 15.0 && b.h >= 880.0 && b.w >= 400.0 && b.x <= us_rg.0 + 0.5 && b.x + b.w >= us_rg.0 + us_rg.2 - 0.5
+  })
+  if us_cards.is_empty() {
+    sf::set_comma_look(false)
+    panic("settings-usage 1.8x: enclosing page tape card not found")
+  }
+  let us_card = collections::arr_iter(us_cards).fold(init=us_cards[0], fn(acc, b) { if b.x > acc.x { b } else { acc } })
+  let us_right_in = (us_card.x + us_card.w) - (us_rg.0 + us_rg.2)
+  if us_rg.3 <= 32.0 || us_right_in < 16.0 - 0.5 {
+    sf::set_comma_look(false)
+    panic("settings-usage 1.8x: top-bar segmented h=\{us_rg.3} right_in=\{us_right_in} (expected > 32pt and >= 16pt clear of corner arc)")
+  }
+  sf::set_comma_look(false)
+
   // macOS Medium tape with inset traffic lights at 100% (760pt window) and 50% zoom (380pt window -> 760pt content):
   // neither the sidebar's first row (新建对话) nor the topmost rail button may overlap the unscaled host traffic lights,
   // and both zoom levels must remain free of corner faults.

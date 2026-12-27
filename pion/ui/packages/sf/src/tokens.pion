@@ -2426,9 +2426,15 @@ pub fn line_end_in(corner : Double, alone : Double, side? : Double) -> Double {
   let side = match side { Some(v) => v, None => bar_key_side() }
 
   if comma_look_set.untracked() && (corner - comma_card_corner).abs() <= 0.5 {
-    // Keep bar controls concentric with Comma's 16pt tape card corner and symmetric with their top inset on
-    // `tape_keys_line`: 10pt for 28pt icon keys (r=6), 8pt for 32pt+ controls/pill groups (r=8).
-    return dmax(paint::concentric(corner, comma_control_corner), tape_line_now() + bar_key_side() / 2.0 - side / 2.0)
+    // Keep bar controls centered on `tape_keys_line` concentric with Comma's 16pt tape card corner and symmetric with
+    // their top inset: 10pt for 28pt icon keys (r=6), 8pt for 32pt controls/pill groups (r=8). When a bar control
+    // grows taller than 32pt (e.g. a segmented control at large font scale) so its top inset falls below
+    // `concentric(16, 8) = 8pt`, step clear of the 16pt corner arc instead.
+    let top_in = tape_line_now() + bar_key_side() / 2.0 - side / 2.0
+    if top_in >= paint::concentric(corner, comma_control_corner) - 0.5 {
+      return top_in
+    }
+    return dmax(alone, corner)
   }
   if (corner - tape_corner).abs() <= 0.5 || capsule_fits(corner, side) {
     paint::capsule_in(corner, side)
