@@ -155,6 +155,31 @@ function makeSwEnv(opts: {
   };
 }
 
+test("each Wasm file keeps two builds, including a late cold write after the page has booted", async () => {
+  const names = ["core", "core.hot", "core.cold", "stillfail_web", "stillfail_web.hot", "stillfail_web.cold"];
+  const urls = names.map(name => `https://app.example/mbui/${name}.wasm?b=`);
+  const bucket = new Map<string, Response>();
+  for (const url of urls) {
+    for (const version of ["v1", "v2", "v2&h=old", "v3", "v4"]) bucket.set(url + version, makeBasicResponse(version));
+  }
+  const other = "https://other.example/mbui/core.cold.wasm?b=v1";
+  bucket.set(other, makeBasicResponse("other"));
+  const sw = makeSwEnv({
+    initialCaches: { "stillfail-assets-v1": bucket },
+    fetchImpl: async () => makeBasicResponse("v5", { headers: { "content-type": "application/wasm" } }),
+  });
+  const versions = (url: string) => [...bucket.keys()].filter(k => k.startsWith(url)).map(k => k.slice(url.length));
+  await sw.dispatchMessage({ stillfailBuild: "v2" });
+  for (const url of urls) {
+    assert.deepEqual(versions(url), ["v2&h=old", "v4"]);
+    await sw.dispatchFetch(new Request(url + "v5"));
+    assert.deepEqual(versions(url), ["v4", "v5"]);
+  }
+  await sw.dispatchMessage({ stillfailBuild: "v6" });
+  for (const url of urls) assert.deepEqual(versions(url), ["v4", "v5"]);
+  assert.ok(bucket.has(other));
+});
+
 test("the core caches one verified catalog per language and rejects new words under an old version", async (t) => {
   // The cloud module uses Cloudflare's Request and Response types. Run it in Node with a static asset binding.
   const { serveWeb } = await import(new URL("../cloud/src/web.ts", import.meta.url).href);

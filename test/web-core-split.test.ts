@@ -9,8 +9,8 @@ import { fileURLToPath } from "node:url";
 import { preloadApp } from "../web/src/app/boot.ts";
 import { pageEntries } from "../web/src/app/split-app.ts";
 import { warmAfterView } from "../web/src/app/warm-core.ts";
-import { CoreWasmError, instantiateSplitWasm } from "../web/src/core/core-split.ts";
-import { loadWasmPart } from "../web/src/core/split-fetch.ts";
+import { CoreDownloadError, CoreWasmError, instantiateSplitWasm } from "../web/src/core/core-split.ts";
+import { loadHotWasm, loadWasmPart } from "../web/src/core/split-fetch.ts";
 import { hasPionJSPI, type JSPI } from "../web/src/core/pion-host.ts";
 import { appFile, appWasmName, coreWasmName } from "../web/src/core/wasm-assets.ts";
 
@@ -100,12 +100,12 @@ test("a suspended page keeps input and its borrowed strings in order, then redra
   const draw = Promise.withResolvers<void>();
   const imports = { pion_rt: { once(x: number) { seen.push(x); return x; } } };
   const rt = { imports, rawFree(ptr: number) { seen.push(-ptr); } };
-  const bridge = { enter: (fn: Function, ...args: unknown[]) => fn(...args) };
+  const bridge = { enter: (fn: Function, ...args: unknown[]) => fn(...args), dead: () => null };
   const idle: ((n: number) => number)[] = [];
   const host = {
     stop: () => assert.fail("unexpected stop"),
     requestFrame() { seen.push(0); draw.resolve(); },
-    setIdlePrewarm(step: (n: number) => number) { idle.push(step); },
+    setIdlePrewarm(step: (n: number) => number) { idle.push(step); seen.push(10); },
   };
   const split = await instantiateSplitWasm(hot(), imports, js, () => pending.promise);
   const page = pageEntries(rt, bridge, host, split, () => assert.fail("unexpected failure"));
@@ -121,10 +121,10 @@ test("a suspended page keeps input and its borrowed strings in order, then redra
   assert.equal(idle.length, 0);
   pending.resolve(new WebAssembly.Module(cold));
   await Promise.all([warming, draw.promise]);
-  assert.deepEqual(seen, [4, -4, 5, -5, 0]);
+  assert.deepEqual(seen, [4, -4, 5, -5, 0, 10]);
   assert.equal(web_text(6), 7);
   assert.equal(idle[0]!(9), 1);
-  assert.deepEqual(seen, [4, -4, 5, -5, 0, 6, 9]);
+  assert.deepEqual(seen, [4, -4, 5, -5, 0, 10, 6, 9]);
 });
 
 test("a rejected page prefetch waits for demand before stopping input and offering reload", { skip: !hasPionJSPI() }, async () => {
@@ -135,7 +135,7 @@ test("a rejected page prefetch waits for demand before stopping input and offeri
     events.push("fetch");
     throw new CoreWasmError("bad digest");
   });
-  const page = pageEntries({ imports, rawFree() {} }, { enter: (fn, ...args) => fn(...args) }, {
+  const page = pageEntries({ imports, rawFree() {} }, { enter: (fn, ...args) => fn(...args), dead: () => null }, {
     stop() { events.push("stop"); }, requestFrame() {}, setIdlePrewarm() {},
   }, split, () => { events.push("reload"); failed.resolve(); });
   await page.warm();
@@ -146,6 +146,26 @@ test("a rejected page prefetch waits for demand before stopping input and offeri
   await failed.promise;
   send(3);
   assert.deepEqual(events, ["fetch", "call", "stop", "reload"]);
+});
+
+test("a dead bridge stops queued input, redraw and prewarm after JSPI resumes", { skip: !hasPionJSPI() }, async () => {
+  const events: number[] = [];
+  const imports = { pion_rt: { once(x: number) { events.push(x); return x; } } };
+  const pending = Promise.withResolvers<WebAssembly.Module>();
+  const split = await instantiateSplitWasm(hot(), imports, js, () => pending.promise);
+  let dead = false;
+  const page = pageEntries({ imports, rawFree() {} }, { enter: (fn, ...args) => fn(...args), dead: () => dead }, {
+    stop() {}, requestFrame() { events.push(-1); }, setIdlePrewarm() { events.push(-2); },
+  }, split, () => assert.fail("unexpected reload"));
+  const start = page.start(split.instance.exports.run as () => number);
+  (page.exports.web_text as Function)(2);
+  (page.exports.web_frame as Function)(3);
+  const warming = page.warm();
+  dead = true;
+  pending.resolve(new WebAssembly.Module(cold));
+  await Promise.all([start, warming]);
+  (page.exports.web_text as Function)(4);
+  assert.deepEqual(events, [0]);
 });
 
 test("the worker trusts matching bytes across builds even if they cannot be cached", async () => {
@@ -215,18 +235,73 @@ for (const phase of ["demand", "overlap", "idle"]) {
   });
 }
 
+test("a hot download reports the final stage only, without the URL, body or browser exception", async () => {
+  const invalid = Uint8Array.of(1);
+  const cases = [
+    ["network", () => { throw new TypeError("offline at https://app.example/private"); }, true],
+    ["http", () => new Response("private", { status: 503 }), true],
+    ["http", () => new Response("private", { status: 404 }), false],
+    ["digest", () => new Response(invalid), false],
+    ["compile", () => new Response(invalid), false],
+  ] as const;
+  for (const [kind, fetch, transient] of cases) {
+    const reports: string[] = [];
+    const hash = createHash("sha256").update(kind === "compile" ? invalid : cold).digest("hex");
+    const hotUrl = "https://app.example/mbui/core.hot.wasm?b=private&h=" + hash;
+    const load = loadHotWasm(hotUrl, code => reports.push(code), { fetch: async () => fetch() }, { delays: [0, 0] });
+    await assert.rejects(load, error => error instanceof CoreWasmError && (error instanceof CoreDownloadError) === transient);
+    assert.deepEqual(reports, ["hot.demand." + kind]);
+  }
+});
+
+test("one failed install reports once when real calls join the prefetch", { skip: !hasPionJSPI() }, async () => {
+  const reports: string[] = [];
+  const imports = { pion_rt: { once: (x: number) => x } };
+  const pending = Promise.withResolvers<WebAssembly.Module>();
+  let calls = 0;
+  const { instance, warm } = await instantiateSplitWasm(hot(), imports, js, () => {
+    calls++;
+    return pending.promise;
+  }, code => reports.push(code));
+  const run = js.promising(instance.exports.run as (x: number) => number);
+  const idle = Promise.all([warm(), warm()]);
+  const demands = [run(1), run(2)].map(p => assert.rejects(p, CoreWasmError));
+  pending.reject(new CoreWasmError("private", "digest"));
+  await Promise.all([idle, ...demands]);
+  assert.equal(calls, 1);
+  assert.deepEqual(reports, ["cold.demand.digest"]);
+});
+
+test("link and slot failures are distinct and never include the slot", { skip: !hasPionJSPI() }, async () => {
+  const reports: string[] = [];
+  const report = (code: string) => reports.push(code);
+  const imports = { pion_rt: { once: (x: number) => x } };
+  const wrong = async () => new WebAssembly.Module(new Uint8Array(magic));
+  await assert.rejects(instantiateSplitWasm(hot(), {}, js, wrong, report), CoreWasmError);
+  await assert.rejects(instantiateSplitWasm(hot("bad"), imports, js, wrong, report), CoreWasmError);
+  const link = await instantiateSplitWasm(hot(), imports, js, async () => hot(), report);
+  await Promise.all([link.warm(), link.warm()]);
+  await assert.rejects(js.promising(link.instance.exports.run as (x: number) => number)(1), CoreWasmError);
+  const slot = await instantiateSplitWasm(hot(), imports, js, wrong, report);
+  const run = js.promising(slot.instance.exports.run as (x: number) => number);
+  await Promise.all([run(1), run(2)].map(p => assert.rejects(p, CoreWasmError)));
+  assert.deepEqual(reports, ["hot.demand.link", "hot.demand.slot", "cold.idle.link", "cold.demand.link", "cold.demand.slot"]);
+});
+
 test("a missed idle fetch can retry on demand, but a wrong module never resumes the entry", { skip: !hasPionJSPI() }, async () => {
   let calls = 0;
+  const reports: string[] = [];
   const imports = { pion_rt: { once: (x: number) => x } };
   const { instance, warm } = await instantiateSplitWasm(hot(), imports, js, () => loadWasmPart(url, {
     fetch: async () => {
       if (++calls === 1) throw new TypeError("offline");
       return new Response(cold);
     },
-  }, { delays: [0] }));
+  }, { delays: [0] }), code => reports.push(code));
   await warm();
   assert.equal(await js.promising(instance.exports.run as (x: number) => number)(7), 8);
   assert.equal(calls, 2);
+  assert.deepEqual(reports, ["cold.idle.network"]);
   const wrong = async () => new WebAssembly.Module(new Uint8Array(magic));
   await assert.rejects(instantiateSplitWasm(hot("other"), imports, js, wrong), CoreWasmError);
   const broken = await instantiateSplitWasm(hot(), imports, js, wrong);
