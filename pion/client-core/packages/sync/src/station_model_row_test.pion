@@ -58,9 +58,19 @@ test "station_model_head: equivalence, zero duplicate profiles, sentinels/inline
   ce_send(core, s5, "overview", "{\"profiles\":[{\"id\":\"p0\",\"runtime\":\"codex\",\"models\":[\"gpt-6-sol\"]}]}")
   // Spaced profile slot JSON on s5 must compact identically to STATION_MODEL_OVERVIEW_SQL's `json(...)`.
   mt_run(db, "UPDATE station_profile SET json = '{ \"id\" : \"p0\" , \"runtime\" : \"codex\" , \"models\" : [ \"gpt-6-sol\" ] }' WHERE address = ? AND ord = 0", params=[base_codec::json_str(s5)])
-  // NUL key `profiles\u0000x` with made=2 must store profiles_n=-1 and never synthesize a spurious "profiles" key.
+  // NUL key `profiles\u0000x` alone (made=2) stores profiles_n=-1; coexisting `profiles` + `profiles\u0000x` (both orders, 1-slot & 0-slot) must skip head table.
   let s_nul = "ws:nul/st"
+  let s_co1 = "ws:co1/st"
+  let s_co2 = "ws:co2/st"
+  let s_co3 = "ws:co3/st"
+  let s_co4 = "ws:co4/st"
   mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\\u0000x\":0,\"sharing\":true}', 2)", params=[base_codec::json_str(s_nul)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\\u0000x\":0,\"profiles\":1,\"sharing\":true}', 2)", params=[base_codec::json_str(s_co1)])
+  mt_run(db, "INSERT OR REPLACE INTO station_profile(address, ord, pid, json) VALUES(?, 0, 'p0', '{\"id\":\"p0\"}')", params=[base_codec::json_str(s_co1)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\":1,\"profiles\\u0000x\":0,\"sharing\":true}', 2)", params=[base_codec::json_str(s_co2)])
+  mt_run(db, "INSERT OR REPLACE INTO station_profile(address, ord, pid, json) VALUES(?, 0, 'p0', '{\"id\":\"p0\"}')", params=[base_codec::json_str(s_co2)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\\u0000x\":1,\"profiles\":0,\"sharing\":true}', 2)", params=[base_codec::json_str(s_co3)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\":0,\"profiles\\u0000x\":1,\"sharing\":true}', 2)", params=[base_codec::json_str(s_co4)])
   // Non-persistable cases: dup sharing, dup profiles, inline profiles (made=0), invalid JSON, non-object JSON.
   let s_dup = "ws:dup/st"
   let s_dupp = "ws:dupp/st"
@@ -72,7 +82,8 @@ test "station_model_head: equivalence, zero duplicate profiles, sentinels/inline
   mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"sharing\":true,\"profiles\":[{\"id\":\"p0\"}]}', 0)", params=[base_codec::json_str(s_inl)])
   mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\":[', 0)", params=[base_codec::json_str(s_bad)])
   mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '[1,2,3]', 0)", params=[base_codec::json_str(s_arr)])
-  let addrs = [s1, s2, s3, s4, s5, s_nul, s_dup, s_dupp, s_inl, s_bad, s_arr]
+  let addrs = [s1, s2, s3, s4, s5, s_nul, s_co1, s_co2, s_co3, s_co4, s_dup, s_dupp, s_inl, s_bad, s_arr]
+  smh_compare(db, addrs, "pre-flush byte-exact")
   let fills = Some(core.overview_cache.model_row_fills)
   let gen0 = db.write_generation()
   let res = pcb_ok(store::get_station_model_overviews_batch(db, addrs, fills~))
@@ -93,7 +104,7 @@ test "station_model_head: equivalence, zero duplicate profiles, sentinels/inline
     if a == s5 { ch_must(hjson == "{\"profiles\":1}" && pn == 1, "s5 only-profiles placeholder + profiles_n=1") }
     if a == s_nul { ch_must(hjson == "{\"sharing\":true}" && pn == -1, "s_nul stores profiles_n=-1 without profiles key") }
   }
-  for a in [s_dup, s_dupp, s_inl, s_bad, s_arr] {
+  for a in [s_co1, s_co2, s_co3, s_co4, s_dup, s_dupp, s_inl, s_bad, s_arr] {
     ch_must(smh_row(db, a).is_none(), "non-cacheable row never persisted: " + a)
   }
   smh_compare(db, addrs, "mixed hit/miss byte-exact")
