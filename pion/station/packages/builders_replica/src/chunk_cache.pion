@@ -449,7 +449,7 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
   let retired : Array[(String, Int64, Int)] = []
   for i in 0..<self.retired.length() {
     let (ch, path, offset, length, when) = self.retired[i]
-    if ch == h && now - when <= self.chunk_gc_grace_ms {
+    if ch == h && (self.is_chunk_pinned(ch) || now - when <= self.chunk_gc_grace_ms) {
       retired.push((path, offset, length))
     }
   }

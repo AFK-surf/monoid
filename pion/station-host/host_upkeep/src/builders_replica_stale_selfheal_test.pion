@@ -402,8 +402,9 @@ test "mutable main .db hash_changed dirties paired .db-wal and repacks both with
   let mtime_sec = 1699990000.0
   let key = "chat:main-wal-pair"
   let (root, sub, db_path, cli, rep, now0, exp) = ssh_setup_sealed("stale-case-main-wal", key, [("cid-mw", true)])
-  // Disable CoW only for baseline pack so evicting D0 triggers paired DB+WAL stale self-heal;
-  // `exp2` below keeps REAL CoW enabled to prove repacking D1+W1 never reuses a stale WAL snapshot (P1-3).
+  // Disable CoW only on baseline `exp` so evicting D0 triggers paired DB+WAL stale self-heal;
+  // `exp2` keeps real CoW enabled while repacking D1+W1 (P1-3 no-reuse itself is directly proven
+  // by `s3_cow_snapshot_test.pion`: same-size same-ms `.db-wal` force-repack).
   exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
   let mw_db = cli + "/conversations/cid-mw.db"
   let mw_wal = cli + "/conversations/cid-mw.db-wal"
