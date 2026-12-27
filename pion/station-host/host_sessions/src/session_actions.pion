@@ -207,11 +207,12 @@ fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : 
   }
 }
 
-// A person's stop is a stop: a change of `key`'s run or an afresh asked before it takes nothing up again
-// (`stop_for_switch_now`, `stop_for_afresh`).
+// A person's stop is a stop: a change of `key`'s run or an afresh asked before it, or its account's hour that its turn was
+// being stopped for, takes nothing up again (`stop_for_switch_now`, `stop_for_afresh`, hourly_calls.pion).
 fn goes_on_no_more(owner : TurnOwner, key : String) -> Unit {
   cancel_model_switch(owner,key)
   let _ = owner.switching.remove(key)
+  let _ = owner.failover.rate_cap_stops.remove(key)
   match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
   let _ = owner.afresh_pending.remove(key)
 }
@@ -320,6 +321,7 @@ fn stop_session_at(
 // `upto`: what waited let go only up to it (a thread's `-stop`); a person's stop from the pages lets all of it go.
 fn stop_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, jobs : station_jobs::JobManager, upto~ : Option[station_store::HandedBound] = None, ended~ : Option[StoppedInStore] = None) -> Result[Unit, (Int, String)] {
   stop_session_at(db, owner, key, jobs, clock_now_ms(w), fn() -> Result[Unit, (Int, String)] {
+    if ended is Some(e) && e.told { return Ok(()) }
     match post_session_notice(w, db, owner.data, key, "station.notice.stopped") {
       Err(e) => Err((500, e.message))
       Ok(_) => Ok(())

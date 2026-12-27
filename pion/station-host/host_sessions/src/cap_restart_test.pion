@@ -600,7 +600,7 @@ test "cap restart: a thread's stop is taken with the end of the wait there or no
         sched_must(bpr_launched(launched).length() == 0 && cr_stands(db, owner) == "2 turns, 2 told", at + "for good: " + cr_stands(db, owner))
       }
       // (who asks is told of what did not stop, that wait over or not)
-      sched_must(stop_session(w, db, after, "chat", waiting_jobs(dir), ended=Some(StoppedInStore::{ waited: true, dropped: false, kept: false })).is_err() == (refused == "a schedule"), at + "and what did not stop")
+      sched_must(stop_session(w, db, after, "chat", waiting_jobs(dir), ended=Some(StoppedInStore::{ waited: true, dropped: false, kept: false, told: false })).is_err() == (refused == "a schedule"), at + "and what did not stop")
     })
     engine.close()
   }
