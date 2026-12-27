@@ -11,7 +11,8 @@ fn live_sweep_check_or_defer(
 ) -> Result[Bool, String] {
   let age = now_ms - uploaded_at_ms
   let aged = swept || age < 0L || age >= LIVE_SWEEP_VERIFY_MS
-  let verified_ok = !contended && !round_swept && match verified_sweep {
+  let _ = contended
+  let verified_ok = !round_swept && match verified_sweep {
     Some(vp) => match vp.get(path) {
       Some(at) => now_ms >= at && now_ms - at < LIVE_SWEEP_VERIFY_MS
       None => false
@@ -137,28 +138,28 @@ fn live_verify_staged_unlocked(
   let log_ok = live_check_prefix_batch(cat.sink, cat.base + "/objects/log/", log_paths)?
   let mut missing = false
   for c in cas_need {
-    let _ = carry.verify_paths.remove(c.path)
     if cas_ok.contains(c.path) {
       stager.verified_sweep_paths.set(c.path, check_start_ms)
     } else {
+      let _ = carry.verify_paths.remove(c.path)
       let _ = carry.cas.remove(c.stored)
       missing = true
     }
   }
   for b in b_need {
-    let _ = carry.verify_paths.remove(b.path)
     if b_ok.contains(b.path) {
       stager.verified_sweep_paths.set(b.path, check_start_ms)
     } else {
+      let _ = carry.verify_paths.remove(b.path)
       live_drop_carry_bundle(carry, b)
       missing = true
     }
   }
   for l in log_need {
-    let _ = carry.verify_paths.remove(l.path)
     if log_ok.contains(l.path) {
       stager.verified_sweep_paths.set(l.path, check_start_ms)
     } else {
+      let _ = carry.verify_paths.remove(l.path)
       let _ = carry.logs.remove(l.batch)
       missing = true
     }

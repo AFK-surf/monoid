@@ -109,12 +109,13 @@ test "zlio r6: rotating only p: leaf keeps all locked remote reads at 0 with 0 d
   let stager = live_ok(LiveStagedPass::new(view))
   let mut cas_new_key = stager.allocate("cas")
   let mut tries = 0
-  while ro.bucket("p:" + cas_new_key) == c_bucket && tries < 64 {
+  while tries < 128 && (ro.bucket("p:" + cas_new_key) == c_bucket || ro.bucket("z:" + cas_new_key) == ro.bucket("p:" + cas_new_key)) {
     cas_new_key = stager.allocate("cas")
     tries += 1
   }
   let p_bucket = ro.bucket("p:" + cas_new_key)
-  debug_assert(p_bucket != c_bucket, "p: bucket distinct from c: bucket")
+  let z_det_bucket = ro.bucket("z:" + cas_new_key)
+  debug_assert(p_bucket != c_bucket && z_det_bucket != p_bucket, "p: bucket distinct from c: and z: buckets")
   let x_in_p = zlio_r6_pick_x_in_bucket(ro, p_bucket, "rot-p-det")
   let x_p_val = crypto::sha256_hex("rot-p-det-marker".to_bytes())
   let side_det = lpu_open(plain.client)
@@ -149,8 +150,9 @@ test "zlio r6: rotating only p: leaf keeps all locked remote reads at 0 with 0 d
       fn() {
         in_det_open = true
         let fresh = lpu_open(det_level.client)
-        // Warm c: (and all other leaves except p:) so only cat.uploaded's p: write hits a cold leaf.
+        // Warm c: and z:<cas_new_key> so only cat.uploaded's p: write hits a cold leaf.
         let _ = live_ok(fresh.get("c:" + stored))
+        let _ = live_ok(fresh.get("z:" + cas_new_key))
         let _ = fresh.loaded.remove(p_bucket)
         in_det_open = false
         Ok(fresh)
@@ -158,6 +160,7 @@ test "zlio r6: rotating only p: leaf keeps all locked remote reads at 0 with 0 d
       prewrite=Some(live_empty_prewrite()), allow_contended_retry=true)
   }, op="zlio_r6_det_rot_p"))
   match det_out { Retry(false) => (); _ => panic("cold p: leaf in cat.uploaded must defer with Retry(false)") }
+  debug_assert(!carry.verify_paths.contains(cas_new_key), "defer must come from cold p: leaf, not z: check")
   debug_assert(new_p_page != "" && det_locked_p1 == 0 && det_locked_head == 0 && det_locked_obj == 0,
     "expected 0 locked remote reads on cold p: leaf, got p1=" + det_locked_p1.to_string() +
     " head=" + det_locked_head.to_string() + " obj=" + det_locked_obj.to_string())
@@ -292,18 +295,22 @@ test "zlio r7: cold z:<prior> leaf on healthy CAS prior commits in 1 round with 
   let (_, stored, packed, files) = zlio_big_pdf_parts(rig, "cold-z")
   let seed = lpu_open(plain.client)
   let c_nibble = catalog_route("c:" + stored).slice(0, 2)
+  let mut orig_hash = ""
+  for h in files.keys() { orig_hash = h }
+  let c_orig_nibble = catalog_route("c:" + orig_hash).slice(0, 2)
   let mut prior_key = seed.allocate("cas")
   let mut tries = 0
   while tries < 256 {
     let z_nibble = catalog_route("z:" + prior_key).slice(0, 2)
     let p_nibble = catalog_route("p:" + prior_key).slice(0, 2)
-    if z_nibble != c_nibble && z_nibble != p_nibble && p_nibble != c_nibble { break }
+    if z_nibble != c_nibble && z_nibble != c_orig_nibble && z_nibble != p_nibble && p_nibble != c_nibble { break }
+    let _ = seed.allocated.remove(prior_key)
     prior_key = seed.allocate("cas")
     tries += 1
   }
   let z_nibble = catalog_route("z:" + prior_key).slice(0, 2)
   let p_nibble = catalog_route("p:" + prior_key).slice(0, 2)
-  debug_assert(z_nibble != c_nibble && z_nibble != p_nibble && p_nibble != c_nibble, "3 distinct leaf prefixes")
+  debug_assert(z_nibble != c_nibble && z_nibble != c_orig_nibble && z_nibble != p_nibble && p_nibble != c_nibble, "3 distinct leaf prefixes")
   let sealed = live_ok(station_replica::sfb1_seal(seed.key, seed.ctx("cas/" + stored), packed, live_ok(ca_nonce())))
   live_ok(seed.upload(prior_key, sealed))
   live_ok(seed.set("c:" + stored, Some(prior_key)))
@@ -407,6 +414,67 @@ test "zlio r7: stale z:<prior> row on healthy CAS prior reuses prior with 0 lock
     locked_head.to_string() + " range=" + locked_range_get.to_string())
   let after = lpu_open(plain.client)
   debug_assert(live_ok(after.get("c:" + stored)) == Some(prior_key), "healthy CAS prior reused")
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "zlio r8: newly uploaded c.path marked z: converges under continuous unrelated x: writes with 0 locked HEADs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-r8-new-cz")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, _, files) = zlio_big_pdf_parts(rig, "r8-new-cz")
+  let seed = lpu_open(plain.client)
+  live_ok(seed.commit([], 1700000000000L))
+
+  let mut marked_z = false
+  let mut uploaded_cas_key = ""
+  let mut armed = true
+  let mut saw_pw = false
+  let mut muts = 0
+  let mut locked_head = 0
+  let mut locked_range_get = 0
+  let target = rig.target
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if locked {
+      if method == "HEAD" { locked_head += 1 }
+      if coc_is_range_get(method, h) { locked_range_get += 1 }
+      if saw_pw {
+        saw_pw = false
+        armed = true
+      }
+    }
+    let resp = base_send(method, url, h, body)
+    if !locked && method == "PUT" && key.contains("/objects/cas/") && !marked_z {
+      marked_z = true
+      uploaded_cas_key = key
+      let z_side = lpu_open(plain.client)
+      live_ok(z_side.set("z:" + key, Some("1700000000000")))
+      live_ok(z_side.commit([], 1700000000001L))
+    } else if !locked && method == "PUT" && w8b_is_idx_enc(key) && marked_z && armed {
+      armed = false
+      saw_pw = true
+      muts += 1
+      let side = lpu_open(plain.client)
+      let xk = "x:" + crypto::sha256_hex(("zlio-r8-unrelated-" + muts.to_string()).to_bytes()).slice(0, 32)
+      live_ok(side.set(xk, Some(crypto::sha256_hex(("v-" + muts.to_string()).to_bytes()))))
+      live_ok(side.commit([], 1700000000001L + muts.to_int64()))
+    }
+    resp
+  }
+  let level = lpu_level(target, send)
+  let head = lps_head(2L, files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0,
+    "newly uploaded c.path marked z: must converge under continuous unrelated x: writes")
+  debug_assert(marked_z && muts >= 1, "expected z: mark and unrelated x: writes")
+  debug_assert(locked_head == 0 && locked_range_get == 0,
+    "expected 0 locked HEADs/Range GETs, got head=" + locked_head.to_string() +
+    " range=" + locked_range_get.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get("c:" + stored)) == Some(uploaded_cas_key), "new CAS entry committed")
   lpu_verify_all(plain.client, head)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
