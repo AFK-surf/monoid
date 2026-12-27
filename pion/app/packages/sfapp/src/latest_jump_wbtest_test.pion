@@ -287,3 +287,71 @@ test "new message jump pill caps display at 99+ for unread >= 100 in zh and en w
 
   sf::set_language(Option::None)
 }
+
+///|
+fn latest_desk(calls : Array[Made]) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  let base = long_source(long_chat(unread=100))
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "chat.latest" {
+      calls.push(Made::{ name, params, bytes: Option::None, done: sfbase::shell_answer(done) })
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, windows_beside=true, loc="src/sfapp/latest_jump_wbtest_test.pion:301@stillfail")
+  t.set_window_beside_size(1, 960.0, 780.0)
+  t.run_for(long_opened_ms)
+  (t, src)
+}
+
+///|
+test "chat.latest in a window: only closing the last reader retires the jump" {
+  for leave in [false, true] {
+    let calls : Array[Made] = []
+    let (t, src) = latest_desk(calls)
+    let jump = press_latest(t, calls)
+    if !sfbase::chat_window_open(src, long_ref) { panic("no chat window") }
+    t.run_for(ui::move_most_ms)
+    let wid = t.windows_beside()[0].0
+    if leave {
+      sfbase::open_page(.Settings)
+      t.run_for(ui::move_most_ms)
+    }
+    if sfbase::app.nav.pages().contains(.Chat(long_ref)) == leave { panic("wrong main window") }
+    t.close_window_beside(wid)
+    t.run_for(ui::move_most_ms)
+    if !leave {
+      guard t.query(.Button, label=sf::t("web-main.chat.toLatest")) is Some(busy) && busy.disabled else { panic("lost the jump in the first window") }
+    }
+    jump_failure(t, jump, "cancelled", quiet=leave)
+  }
+}
+
+///|
+test "chat.latest in a window: a jump in the closed window cannot disable a new one" {
+  let calls : Array[Made] = []
+  let (t, src) = latest_desk(calls)
+  if !sfbase::chat_window_open(src, long_ref) { panic("no chat window") }
+  t.run_for(ui::move_most_ms)
+  let wid = t.windows_beside()[0].0
+  sfbase::open_page(.Settings)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages().contains(.Chat(long_ref)) { panic("still in the first window") }
+  if !cw_press(t, wid, sf::t("web-main.chat.toLatest")) { panic("no button in chat window") }
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 { panic("no jump from chat window") }
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  sfbase::open_chat(long_ref)
+  ui::came_from_outside()
+  t.run_for(ui::move_most_ms)
+  guard t.query(.Button, label=sf::t("web-main.chat.toLatest")) is Some(button) else { panic("missing jump after reopening") }
+  if button.disabled { panic("the old jump still disables the button after reopening") }
+  let current = press_latest(t, calls)
+  // The reply belongs to the closed window. The new request belongs to the first window.
+  jump_failure(t, calls[0], "cancelled", quiet=true)
+  guard t.query(.Button, label=sf::t("web-main.chat.toLatest")) is Some(busy) && busy.disabled else { panic("lost the new jump") }
+  jump_failure(t, current, "timeout", quiet=false)
+}
