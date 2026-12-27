@@ -146,7 +146,7 @@ test "stopped parked replay: kimi_handed_arrived drains cancelled login_starts a
     }
     host_runtime::cancel(owner.active["s-other"].stop)
 
-    if !park_for_login(owner, "kimi", "s1", "", ParkedRetry("s1", "{}")) {
+    if !park_for_login(owner, "kimi", "s1", "", ParkedRetry("s1", bpr_body(1L))) {
       panic("park s1 retry")
     }
     owner.claim_profile("s1", "kimi")
@@ -173,6 +173,201 @@ test "stopped parked replay: kimi_handed_arrived drains cancelled login_starts a
     }
     if bpr_launched(told).length() != 0 {
       panic("stopped s1 must not launch runner")
+    }
+    owner.events.release(w)
+    owner.box.release(w)
+  })
+}
+
+test "stopped parked replay: held auto-compact login start preserves compact=true and clears context_before without re-triggering" (w : World) {
+  station_sys::set_world(w)
+  for case_name in ["launch-dir-missing", "launch-dir-ok", "kimi-renewal"] {
+    bpr_run(w, "auto-compact-" + case_name, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      // Seed s1 as an eligible auto-compact session (runtime_session_id + context_before set)
+      // so try_compact_to_cap WOULD immediately start a second auto-compact if context_before stays set.
+      let prof = if case_name == "kimi-renewal" { "kimi" } else { BPR_PROFILE }
+      let _ = db.run(
+        "UPDATE sessions SET runtime='claude', profile=?1, runtime_session_id='rs-1', context=200000, context_before=150000 WHERE key='s1'",
+        [base_codec::json_str(prof)],
+      )
+      let row = match db.first("SELECT * FROM sessions WHERE key='s1'", []) {
+        Ok(Some(r)) => r
+        _ => panic(case_name + ": missing seeded session s1")
+      }
+      let st = LoginStart::{
+        row,
+        key: "s1",
+        turn: "t-comp-1",
+        given: "",
+        compact: true,
+        prior: [],
+        cmft_prepared: None,
+        afresh_note: None,
+        resume_id: "rs-1",
+        plan_row: row,
+        prompt: "",
+        pending_long: false,
+        mark: "",
+      }
+      if wait_login_start(engine, owner, st).is_err() {
+        panic(case_name + ": wait_login_start failed")
+      }
+      // Stop the held auto-compact turn before LaunchDirLooked / KimiHanded arrives.
+      owner.stopping.set("s1", "t-comp-1")
+      host_runtime::cancel(owner.active["s1"].stop)
+
+      let settlements = [0]
+      let settle_ended = fn(sc : Scope, k : String, t : String, err : Option[String], fk : TurnFailKind) -> Unit {
+        settlements[0] = settlements[0] + 1
+        let _ = actor_handle_ended_with(
+          Some(w),
+          Some(sc),
+          engine,
+          db,
+          owner,
+          k,
+          t,
+          err,
+          owner.data,
+          owner.wall_ms(w),
+          owner.mono_ms(),
+          fail_kind=fk,
+          on_stopping=fn(s_opt : Option[Scope], _run : Running) -> Unit {
+            let _ = finish_stopped(w, engine, db, owner.data, k, t, say=false)
+            if let Some(sc2) = s_opt {
+              let _ = try_compact_to_cap(w, sc2, engine, db, owner, k)
+            }
+          },
+        )
+      }
+
+      if case_name == "kimi-renewal" {
+        owner.failover.kimi_renewing.set(prof, true)
+        kimi_handed_arrived(w, s, engine, db, owner, prof, settle_ended)
+      } else {
+        let why = if case_name == "launch-dir-missing" { "no such directory" } else { "" }
+        drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db))
+        launch_dir_looked(
+          s,
+          owner,
+          "s1",
+          why,
+          fn(sc : Scope) -> Unit { resume_login_starts(w, sc, engine, db, owner, Some(prof), settle_ended) },
+          fn(sc : Scope) -> Unit { replay_parked(w, sc, engine, db, owner, prof) },
+        )
+      }
+
+      if settlements[0] != 1 {
+        panic(case_name + ": expected 1 settlement, got " + settlements[0].to_string())
+      }
+      if owner.active.contains("s1") {
+        panic(case_name + ": stopped auto-compact must not re-trigger a second active run")
+      }
+      match db.first("SELECT context_before, running FROM sessions WHERE key='s1'", []) {
+        Ok(Some(r)) => {
+          if !(sql_db::row_val(r, "context_before") is Null) {
+            panic(case_name + ": context_before must be cleared on stopped auto-compact")
+          }
+          if int_column(r, "running") != 0L {
+            panic(case_name + ": session must be idle (running=0) after stop")
+          }
+        }
+        _ => panic(case_name + ": missing session row")
+      }
+      // Subsequent effort update / try_compact_to_cap must not re-trigger auto-compact.
+      let _ = db.run("UPDATE sessions SET effort='high' WHERE key='s1'", [])
+      if try_compact_to_cap(w, s, engine, db, owner, "s1") {
+        panic(case_name + ": effort update must not re-trigger stopped auto-compact")
+      }
+      if bpr_launched(told).length() != 0 {
+        panic(case_name + ": no runner should launch for stopped auto-compact")
+      }
+      owner.events.release(w)
+      owner.box.release(w)
+    })
+  }
+}
+
+test "stopped parked replay: dropping stopped ParkedCompact clears context_before and valid ParkedRetry is dropped while active sibling replays" (w : World) {
+  station_sys::set_world(w)
+  bpr_run(w, "parked-compact-and-retry", ["s-comp-drain", "s-comp-replay", "s-retry-stop", "s-retry-live"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    for k in ["s-comp-drain", "s-comp-replay"] {
+      let _ = db.run(
+        "UPDATE sessions SET runtime='claude', profile=?1, runtime_session_id='rs-1', context=200000, context_before=150000 WHERE key=?2",
+        [base_codec::json_str(BPR_PROFILE), base_codec::json_str(k)],
+      )
+    }
+    // Path 1: stopped ParkedCompact(key, true) dropped in drain_waiting_login_starts clears context_before.
+    if !park_for_login(owner, BPR_PROFILE, "s-comp-drain", "", ParkedCompact("s-comp-drain", true)) {
+      panic("park s-comp-drain")
+    }
+    owner.stopping.set("s-comp-drain", "")
+    host_runtime::cancel(owner.active["s-comp-drain"].stop)
+    drain_waiting_login_starts(w, s, owner, fn(_ : Scope, _k : String, _t : String, _e : Option[String], _fk : TurnFailKind) -> Unit {}, db=Some(db))
+    match db.first("SELECT context_before FROM sessions WHERE key='s-comp-drain'", []) {
+      Ok(Some(r)) => if !(sql_db::row_val(r, "context_before") is Null) {
+        panic("drain_waiting_login_starts must clear context_before when dropping stopped auto-compact")
+      }
+      _ => panic("missing s-comp-drain")
+    }
+    let _ = db.run("UPDATE sessions SET effort='high' WHERE key='s-comp-drain'", [])
+    if try_compact_to_cap(w, s, engine, db, owner, "s-comp-drain") {
+      panic("effort update must not re-trigger drained stopped ParkedCompact")
+    }
+
+    // Path 2: stopped ParkedCompact(key, true) dropped in replay_parked clears context_before,
+    // AND valid ParkedRetry({"thread":...,"seq":...}) on stopped session is dropped while active sibling runs.
+    if !park_for_login(owner, BPR_PROFILE, "s-comp-replay", "", ParkedCompact("s-comp-replay", true)) {
+      panic("park s-comp-replay")
+    }
+    owner.stopping.set("s-comp-replay", "")
+    host_runtime::cancel(owner.active["s-comp-replay"].stop)
+
+    // Make borrowed profile login ready so active sibling s-retry-live genuinely launches via retry_failed.
+    owner.borrow.lent.set(bpr_loan(), Ok(owner.data + "/bp"))
+    owner.borrow.lent_at.set(bpr_loan(), clock_now_ms(w))
+    // bpr_run already seeded valid thread=3 (s-retry-stop) and thread=4 (s-retry-live) with about_n=1 failed turns.
+    if !park_for_login(owner, BPR_PROFILE, "s-retry-stop", "", ParkedRetry("s-retry-stop", bpr_body(3L))) {
+      panic("park s-retry-stop")
+    }
+    owner.stopping.set("s-retry-stop", "")
+    host_runtime::cancel(owner.active["s-retry-stop"].stop)
+    if !park_for_login(owner, BPR_PROFILE, "s-retry-live", "", ParkedRetry("s-retry-live", bpr_body(4L))) {
+      panic("park s-retry-live")
+    }
+
+    launch_dir_looked(
+      s,
+      owner,
+      "s-retry-live",
+      "",
+      fn(_ : Scope) -> Unit {},
+      fn(sc : Scope) -> Unit { replay_parked(w, sc, engine, db, owner, BPR_PROFILE) },
+    )
+    match db.first("SELECT context_before FROM sessions WHERE key='s-comp-replay'", []) {
+      Ok(Some(r)) => if !(sql_db::row_val(r, "context_before") is Null) {
+        panic("replay_parked must clear context_before when dropping stopped ParkedCompact")
+      }
+      _ => panic("missing s-comp-replay")
+    }
+    let _ = db.run("UPDATE sessions SET effort='high' WHERE key='s-comp-replay'", [])
+    if try_compact_to_cap(w, s, engine, db, owner, "s-comp-replay") {
+      panic("effort update must not re-trigger replayed-drop stopped ParkedCompact")
+    }
+    let launched = bpr_launched(told)
+    if !(launched.length() == 1 && launched[0].starts_with("s-retry-live:")) {
+      panic("only active sibling s-retry-live should launch with valid thread/seq payload; got: " + launched.join(","))
+    }
+    if owner.active.contains("s-retry-stop") || owner.failover.login_holds.contains("s-retry-stop") {
+      panic("stopped s-retry-stop must remain cleared")
+    }
+    match owner.active.get("s-retry-live") {
+      Some(r) => r.input.release(w)
+      None => ()
     }
     owner.events.release(w)
     owner.box.release(w)

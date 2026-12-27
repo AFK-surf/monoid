@@ -1349,7 +1349,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             watch.at_sub(SUB_BORROW_WAKE)
             // (what waits for a loan and was stopped meanwhile let go of first, as a local login's arrival does: a
             // loan coming never asks it again)
-            drain_waiting_login_starts(w, s, owner, settle_ended)
+            drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db))
             if drain_borrow_wake(w, s, engine, db, owner, profiles, publish, phase~) {
               resume_login_starts(w, s, engine, db, owner, None, settle_ended)
               settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
@@ -1766,7 +1766,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 generation,
                 got,
                 clock_now_ms(w),
-                fn(s : Scope) { drain_waiting_login_starts(w, s, owner, settle_ended) },
+                fn(s : Scope) { drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db)) },
                 fn(s : Scope) {
                   resume_login_starts(w, s, engine, db, owner, Some(profile), settle_ended)
                   settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
@@ -1780,7 +1780,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               ); warm_signed_in(w, s, db, owner, profile) }
               Some(KimiHanded(profile)) => { kimi_handed_arrived(w, s, engine, db, owner, profile, settle_ended); warm_signed_in(w, s, db, owner, profile) }
               Some(LaunchDirLooked(key, profile, why)) => {
-                drain_waiting_login_starts(w, s, owner, settle_ended)
+                drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db))
                 launch_dir_looked(
                   s, owner, key, why,
                   fn(s : Scope) { resume_login_starts(w, s, engine, db, owner, Some(profile), settle_ended) },
@@ -2400,7 +2400,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               None => ()
             }
             drain_cancelled_deferred_launches(w, s, owner, settle_ended)
-            drain_waiting_login_starts(w, s, owner, settle_ended)
+            drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db))
             drain_link_starts(s)
           }
           Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
