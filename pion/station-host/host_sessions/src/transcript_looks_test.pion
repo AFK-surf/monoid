@@ -103,9 +103,11 @@ fn LookRig::looks_until(self : LookRig, until : Int64) -> Array[Int64] {
 }
 
 // From the next round on nothing is owed, and no read asked however the time goes (short of the store's own gathering).
+// What was told of a chat is kept only while someone has it open.
 fn LookRig::must_rest(self : LookRig, now : Int64, what : String) -> Unit {
   ds_must(self.round(now) == [], what + ": no look")
-  ds_must(self.lengths.looks.due().is_none() && self.lengths.looks.chats.length() == 0, what + ": nothing owed")
+  ds_must(self.lengths.looks.due().is_none(), what + ": nothing owed")
+  ds_must(self.lengths.looks.chats.length() == (if self.ev.samples.followers.has_open("home") { 1 } else { 0 }), what + ": nothing kept for nobody")
   for wait in [200L, 800L, 3000L, 10000L] { ds_must(self.round(now + wait) == [], what + ": looked at " + wait.to_string() + " ms after") }
 }
 
@@ -310,22 +312,90 @@ test "transcript looks: nobody is told less than they may have, and a look someo
   let _ = r.round(0L)
   r.answer(9L, 1L)
   ds_must(r.told() == ["1:9"], "its length")
-  // Being written anew: nothing to show for a moment, and no reason to drop what is shown.
-  r.answer(0L, 300L)
-  ds_must(r.told() == [], "short for a moment")
-  r.answer(4L, 301L)
-  ds_must(r.told() == ["1:4"], "what it grows to from there")
+  // Written anew: what is shown is not dropped for it, nor is it told piece by piece, until it is longer than before.
+  for n in [0L, 4L, 5L, 9L] {
+    r.answer(n, 300L + n)
+    ds_must(r.told() == [], n.to_string() + " of the 9 they have")
+  }
+  r.answer(10L, 310L)
+  ds_must(r.told() == ["1:10"], "longer than ever")
   // One that reads the chat hears how long it is. Whoever else has it open is told by the next look, not by that read.
-  r.lengths.note(r.ev.db, "home", 6L, 400L)
+  r.lengths.note(r.ev.db, "home", 12L, 400L)
   ds_must(r.told() == [], "a read tells nobody")
   ds_must(r.round(800L) == ["home"], "a look")
   let asked = r.version()
   // It reads again before that look is answered, and has more by then than the look saw.
-  r.lengths.note(r.ev.db, "home", 8L, 810L)
-  ds_must(!r.lengths.apply_read(r.ev.db, "home", asked, 7L, 820L) && r.told() == [], "too late, and not told")
+  r.lengths.note(r.ev.db, "home", 14L, 810L)
+  ds_must(!r.lengths.apply_read(r.ev.db, "home", asked, 13L, 820L) && r.told() == [], "too late, and not told")
   ds_must(r.round(820L) == [] && r.round(1049L) == [] && r.round(1050L) == ["home"], "looked at again, a quarter of a second after")
-  r.answer(8L, 1051L)
-  ds_must(r.told() == ["1:8"], "told now")
+  r.answer(14L, 1051L)
+  ds_must(r.told() == ["1:14"], "told now")
+  // What it read by itself is known to it as what it was told is, though nobody was told of it yet.
+  r.lengths.note(r.ev.db, "home", 20L, 1100L)
+  r.answer(16L, 1101L)
+  ds_must(r.told() == [], "16 of the 20 it has")
+  r.answer(20L, 1102L)
+  ds_must(r.told() == ["1:20"], "all of it, for the others")
+  r.close()
+}
+
+test "transcript looks: one who opens a chat while its record is written anew has nobody told less than they have" (w : World) {
+  station_sys::set_world(w)
+  for at_work in [true, false] {
+    let r = lk_rig("two-" + at_work.to_string())
+    r.open(1L)
+    let _ = r.round(0L)
+    r.answer(9L, 1L)
+    ds_must(r.told() == ["1:9"], "the first one has 9")
+    if !at_work { r.owner.active_drop("home") }
+    // Shorter now, and the other one opens it: that one reads what there is by itself, and is not told apart.
+    r.open(2L)
+    let _ = r.round(1000L)
+    for n in [4L, 5L, 8L] {
+      r.answer(n, 1000L + n)
+      ds_must(r.told() == [], n.to_string() + " of the 9 the first one has")
+    }
+    r.answer(9L, 1010L)
+    ds_must(r.told() == ["1,2:9"], "as long as the first one has it: what the other one may not know")
+    r.answer(10L, 1011L)
+    ds_must(r.told() == ["1,2:10"], "longer than either has it")
+    // The first one goes: what it had stands for as long as someone has the chat open, and no longer.
+    r.ev.gone(1L)
+    let _ = r.round(2000L)
+    r.answer(6L, 2001L)
+    ds_must(r.told() == [], "6 of the 10 the other one has")
+    r.ev.gone(2L)
+    let _ = r.round(3000L)
+    r.open(3L)
+    let _ = r.round(4000L)
+    r.answer(6L, 4001L)
+    ds_must(r.told() == ["3:6"], "nobody left who had more")
+    r.close()
+  }
+}
+
+test "transcript looks: a record that is shorter as its turn is over is not told, and its next turn is" (w : World) {
+  station_sys::set_world(w)
+  let r = lk_rig("shorter")
+  r.open(1L)
+  let _ = r.round(0L)
+  r.answer(9L, 1L)
+  let _ = r.told()
+  r.end_turn()
+  ds_must(r.round(1000L) == ["home"], "read as it ends")
+  r.answer(4L, 1001L)
+  ds_must(r.told() == [], "4 of the 9 it has")
+  // (whatever else has it read while no turn is under way)
+  let _ = r.lengths.request_refresh("home")
+  r.answer(5L, 2000L)
+  ds_must(r.told() == [], "nor 5")
+  r.owner.active_put("home", r2_make_run("cc1", "turn2", ["cc1"]))
+  r.step(5000L)
+  ds_must(r.round(5200L) == ["home"], "its next turn is looked at")
+  r.answer(8L, 5201L)
+  ds_must(r.told() == [], "nor 8")
+  r.answer(10L, 5202L)
+  ds_must(r.told() == ["1:10"], "longer than ever")
   r.close()
 }
 
@@ -334,6 +404,8 @@ enum LkCmd {
   LkStep
   // The runtime writes a line.
   LkWrite
+  // It writes the record anew, so many lines shorter.
+  LkAnew(Int)
   LkOpen(Int)
   LkClose(Int)
   // An app reads all the chat has by itself.
@@ -348,6 +420,7 @@ fn lk_cmd_show(c : LkCmd) -> String {
   match c {
     LkStep => "LkStep"
     LkWrite => "LkWrite"
+    LkAnew(by) => "LkAnew(" + by.to_string() + ")"
     LkOpen(v) => "LkOpen(" + v.to_string() + ")"
     LkClose(v) => "LkClose(" + v.to_string() + ")"
     LkRead(v) => "LkRead(" + v.to_string() + ")"
@@ -364,7 +437,7 @@ fn lk_gen(rng : prop::Rng) -> Array[LkCmd] {
   for _ in 0..<(8 + rng.below(40)) {
     let p = rng.below(20)
     out.push(
-      if p < 5 { LkStep } else if p < 8 { LkWrite } else if p == 8 { LkOpen(1 + rng.below(3)) } else if p == 9 { LkClose(1 + rng.below(3)) } else if p == 10 { LkRead(1 + rng.below(3)) } else if p == 11 { LkEnd } else if p == 12 { LkStart } else { LkWait(waits[rng.below(9)], slows[rng.below(4)]) },
+      if p < 5 { LkStep } else if p < 8 { if rng.below(8) == 0 { LkAnew(1 + rng.below(4)) } else { LkWrite } } else if p == 8 { LkOpen(1 + rng.below(3)) } else if p == 9 { LkClose(1 + rng.below(3)) } else if p == 10 { LkRead(1 + rng.below(3)) } else if p == 11 { LkEnd } else if p == 12 { LkStart } else { LkWait(waits[rng.below(9)], slows[rng.below(4)]) },
     )
   }
   out
@@ -375,6 +448,7 @@ fn lk_simplify(c : LkCmd) -> Array[LkCmd] {
     LkWait(ms, slow) if slow > 0 => [LkWait(ms, 0)]
     LkWait(ms, _) if ms > 1 => [LkWait(ms / 2, 0)]
     LkOpen(v) if v > 1 => [LkOpen(1)]
+    LkAnew(by) if by > 1 => [LkAnew(1)]
     _ => []
   }
 }
@@ -384,15 +458,19 @@ fn lk_simplify(c : LkCmd) -> Array[LkCmd] {
 // - `for_someone`: a look is taken only with a turn under way and a stream that has the chat open, within the last of
 //   `LOOKS_AFTER_MS` of a step or of such an opening (or again after one that was overtaken), and once a round is over
 //   nothing is owed to a chat without them;
-// - `told`: a stream is never told more than is written nor less than it knows (an app drops what is past what it is
+// - `told`: a stream is never told more than was ever written nor less than it knows (an app drops what is past what it is
 //   told), and with a turn under way it knows all that is written once the looks after the last step are over;
 // - `told_at_end`: as a turn ends, whoever has the chat open is told all of it with the read that follows.
+// A record written anew is told by neither until it is as long as whoever had the chat open meanwhile knew it to be.
 struct LkModel {
   r : LookRig
   mut now : Int64
   mut step : Int
   mut slow : Int
   mut written : Int64
+  // The longest it ever was, and the longest any stream knew it to be since someone has it open.
+  mut longest : Int64
+  mut most : Int64
   mut looked : Int64
   // The last step or opening, and the last look overtaken.
   mut since : Int64
@@ -413,7 +491,13 @@ fn LkModel::at_work(self : LkModel) -> Bool { self.r.owner.active.contains("home
 fn LkModel::is_open(self : LkModel) -> Bool { self.knows[1] >= 0L || self.knows[2] >= 0L || self.knows[3] >= 0L }
 
 fn LkModel::all_know(self : LkModel, id : String) -> Unit {
+  if self.written < self.most { return }
   for v in 1..=3 { self.must(self.knows[v] < 0L || self.knows[v] == self.written, id, "stream " + v.to_string() + " knows " + self.knows[v].to_string() + " of " + self.written.to_string()) }
+}
+
+fn LkModel::knows_now(self : LkModel, v : Int, n : Int64) -> Unit {
+  self.knows[v] = n
+  if n > self.most { self.most = n }
 }
 
 fn LkModel::hear(self : LkModel) -> Unit {
@@ -423,8 +507,8 @@ fn LkModel::hear(self : LkModel) -> Unit {
     for token in at[0].split(",") {
       let v = base_codec::parse_int64_str(token).unwrap_or(0L).to_int()
       self.must(self.knows[v] >= 0L, "told", "closed, stream " + token + " is told")
-      self.must(n <= self.written && n >= self.knows[v], "told", "stream " + token + " is told " + n.to_string() + ", knows " + self.knows[v].to_string() + " of " + self.written.to_string())
-      if self.knows[v] >= 0L { self.knows[v] = n }
+      self.must(n <= self.longest && n >= self.knows[v], "told", "stream " + token + " is told " + n.to_string() + ", knows " + self.knows[v].to_string() + " of " + self.written.to_string())
+      if self.knows[v] >= 0L { self.knows_now(v, n) }
     }
   }
 }
@@ -455,8 +539,12 @@ fn LkModel::round(self : LkModel) -> Unit {
     self.read_asked()
   }
   if !self.is_open() || !self.at_work() {
-    self.must(lengths.looks.chats.length() == 0 && lengths.looks.due().is_none(), "for_someone", "owed to nobody")
+    self.must(lengths.looks.due().is_none(), "for_someone", "owed to nobody")
     self.looked = -1000L
+  }
+  if !self.is_open() {
+    self.must(lengths.looks.chats.length() == 0, "for_someone", "kept for nobody")
+    self.most = 0L
   }
 }
 
@@ -483,7 +571,11 @@ fn LkModel::take(self : LkModel, c : LkCmd) -> Unit {
       // (its first length is asked for by the step itself, no look)
       if r.asked().length() > 0 { self.read_asked() }
     }
-    LkWrite => if self.at_work() { self.written = self.written + 1L }
+    LkWrite => if self.at_work() {
+      self.written = self.written + 1L
+      if self.written > self.longest { self.longest = self.written }
+    }
+    LkAnew(by) => if self.at_work() { self.written = if self.written > by.to_int64() { self.written - by.to_int64() } else { 0L } }
     LkOpen(v) => if self.knows[v] < 0L {
       r.open(v.to_int64())
       self.knows[v] = 0L
@@ -495,7 +587,7 @@ fn LkModel::take(self : LkModel, c : LkCmd) -> Unit {
     }
     LkRead(v) => if self.knows[v] >= 0L {
       r.lengths.note(r.ev.db, "home", self.written, self.now)
-      self.knows[v] = self.written
+      self.knows_now(v, self.written)
     }
     LkStart => if !self.at_work() { r.owner.active_put("home", r2_make_run("cc1", "turn" + self.step.to_string(), ["cc1"])) }
     LkEnd => if self.at_work() {
@@ -516,7 +608,7 @@ fn LkModel::take(self : LkModel, c : LkCmd) -> Unit {
 
 fn lk_run(cmds : Array[LkCmd], counted : Bool) -> Option[prop::PropFailure] {
   let r = lk_rig("any", counted~)
-  let m = LkModel::{ r, now: 1000L, step: 0, slow: 0, written: 3L, looked: -1000L, since: -100000L, again: -100000L, knows: [-1L, -1L, -1L, -1L], reads: [], failed: None }
+  let m = LkModel::{ r, now: 1000L, step: 0, slow: 0, written: 3L, longest: 3L, most: 0L, looked: -1000L, since: -100000L, again: -100000L, knows: [-1L, -1L, -1L, -1L], reads: [], failed: None }
   for i in 0..<cmds.length() {
     m.step = i
     m.take(cmds[i])

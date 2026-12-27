@@ -195,6 +195,7 @@ fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : 
 }
 
 fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Unit {
+  if (self.is_open)(key) { self.looks.read_by_one(key, n) }
   self.cancel_deferred(key)
   let _ = self.bump_version(key)
   self.note_inner(db, key, n, now_mono, w=w)
