@@ -44,8 +44,19 @@ pub fn subchat_sibling_pos(src : sfbase::Source, r : sfbase::ChatRef, view : () 
 }
 
 ///|
+/// Cached `(index, total)` position of led sub-chat `r` among its same-archived-state led siblings.
+/// Equal by value (`Option[(Int, Int)]`) so top bars can memoize it and avoid recomputing when sibling messages change.
+pub fn subchat_sibling_place(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView]) -> Option[(Int, Int)] {
+  match subchat_sibling_pos(src, r, view) {
+    Some((idx, siblings)) => Some((idx, siblings.length()))
+    Option::None => Option::None
+  }
+}
+
+///|
 /// Steps from led sub-chat `r` to the sibling at `idx + delta`. Desktop pushes/opens the target page; mobile
-/// (`replace_nav=true`) replaces the stack top in place so Back still returns straight to the parent chat.
+/// (`replace_nav=true`) replaces the stack top in place without pushing a history entry so both in-app Back and
+/// mobile browser Back still return straight to the parent chat.
 pub fn subchat_sibling_step(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], delta : Int, replace_nav? : Bool) -> Bool {
   let replace_nav = replace_nav.unwrap_or(false)
   match signals::untracked(fn() { subchat_sibling_pos(src, r, view) }) {
@@ -56,7 +67,7 @@ pub fn subchat_sibling_step(src : sfbase::Source, r : sfbase::ChatRef, view : ()
       }
       let target = siblings[next].chat
       if replace_nav {
-        sfbase::history_act(fn() { sfbase::app.nav.replace(sfbase::Page::Chat(target)) })
+        sfbase::app.nav.replace(sfbase::Page::Chat(target))
       } else {
         sfbase::open_page(sfbase::Page::Chat(target))
       }

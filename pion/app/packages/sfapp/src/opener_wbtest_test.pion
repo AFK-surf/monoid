@@ -1674,12 +1674,18 @@ test "small: subchat sibling stepper sits on breadcrumb row, replaces nav stack 
         sf::set_comma_look(false)
         panic("comma=\{comma} \{w}x\{h}: expected 第 2 / 4 个子会话")
       }
-      // Stepper sits on the right side of the breadcrumb row without overlapping breadcrumb
+      // Stepper sits on the right side of the breadcrumb row without overlapping breadcrumb and stays vertically aligned
       if next_btn.rect.0 < crumb.rect.0 + crumb.rect.2 - 0.5 {
         sf::set_comma_look(false)
         panic("comma=\{comma} \{w}x\{h}: stepper overlaps breadcrumb")
       }
-      // Clicking next replaces the stack top in place (stack depth stays 2)
+      let cy_next = next_btn.rect.1 + next_btn.rect.3 / 2.0
+      let cy_crumb = crumb.rect.1 + crumb.rect.3 / 2.0
+      if (cy_next - cy_crumb).abs() > 4.0 {
+        sf::set_comma_look(false)
+        panic("comma=\{comma} \{w}x\{h}: stepper not vertically aligned with breadcrumb: next=\{cy_next}, crumb=\{cy_crumb}")
+      }
+      // Clicking next replaces the stack top in place (stack depth stays 2, and does not push siblings into back history)
       t.click(.Button, label="下一个子会话")
       t.draw()
       if !(stack_sessions() == ["", "s-c3"]) {
@@ -1699,6 +1705,11 @@ test "small: subchat sibling stepper sits on breadcrumb row, replaces nav stack 
       if !collections::opt_unwrap(t.query(.Button, label="下一个子会话")).disabled {
         sf::set_comma_look(false)
         panic("comma=\{comma} \{w}x\{h}: next must be disabled at 4/4")
+      }
+      // Browser/app history must not accumulate intermediate siblings (s-c1, s-c3)
+      if sfbase::history_back_step(src) is Some(_) {
+        sf::set_comma_look(false)
+        panic("comma=\{comma} \{w}x\{h}: mobile sibling replace must not push intermediate siblings into history_back")
       }
       // Back pops straight to Home without stepping through visited siblings
       if !sfbase::go_back() {
@@ -1792,15 +1803,86 @@ test "subchat sibling stepper edge cases: single sibling hidden, ordinary/non-le
     _ => panic("expected archived sibling step to s-c12")
   }
 
-  // 4. Attention triage active hides subchat sibling stepper (no double steppers)
+  // 4. Attention triage active genuinely shows 下一条 and hides subchat sibling stepper (no double steppers)
+  let calls_att : Array[Made] = []
+  let triage_with_siblings = fn(n : String, tp : sfbase::Topic) -> sfbase::Topic {
+    if n == "chat" {
+      match tp.value {
+        Some(codec::Json::Object(m)) if settings::text(tp.value, "title") == "整理发布清单" => {
+          let copy = m.copy()
+          let parent : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c6")), ("title", codec::Json::String("根规划")), ("text", codec::Json::String("由「根规划」创建")), ("led", codec::Json::True)]))
+          copy.set("opener", parent)
+          copy.set("openers", codec::Json::Array([parent]))
+          sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(copy)) }
+        }
+        _ => tp
+      }
+    } else if n == "chatSubchats" {
+      match tp.value {
+        Some(codec::Json::Object(m)) => {
+          let copy = m.copy()
+          copy.set("items", codec::Json::Array([
+            codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c2")), ("title", codec::Json::String("兄弟 1")), ("led", codec::Json::True)])),
+            codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c1")), ("title", codec::Json::String("整理发布清单")), ("led", codec::Json::True)])),
+            codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c3")), ("title", codec::Json::String("兄弟 3")), ("led", codec::Json::True)])),
+          ]))
+          sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(copy)) }
+        }
+        _ => tp
+      }
+    } else {
+      tp
+    }
+  }
   new_run()
-  let src_att = sffixture::fixture("chat-subchat-siblings")
-  open_fixture_over("chat-subchat-siblings", src_att)
-  sfdesk::open_attention()
+  let base_att = sffixture::fixture("triage-place")
+  let src_att : sfbase::Source = sfbase::Source::{ ..base_att, topic_read: fn(name, params) {
+    triage_with_siblings(name, (base_att.topic_read)(name, params))
+  } }
   let t_att = ui::Tester::new(fn(c) { view(c, src_att) }, tree=app_tree(src_att), w=1280.0, h=800.0, platform=0, loc="src/sfapp/opener_wbtest_test.pion:subchat_att_mutex@stillfail")
-  t_att.draw()
-  if t_att.query(.Button, label="下一条待处理") is Some(_) && t_att.query(.Button, label="下一个子会话") is Some(_) {
+  t_att.host_says_finger(Some(false))
+  t_att.run_for(ui::move_most_ms)
+  let (bx, by, bw, bh) = collections::opt_unwrap(t_att.query(.Button, label="收件箱")).rect
+  t_att.tap(bx + bw / 2.0, by + bh / 2.0)
+  t_att.run_for(ui::move_most_ms)
+  let r2 = collections::opt_unwrap(t_att.find("2 分钟"))
+  t_att.tap(r2.0 - 100.0, r2.1)
+  t_att.run_for(ui::move_most_ms)
+  if !(t_att.query(.Button, label="下一条") is Some(_)) {
+    panic("expected attention triage 下一条 button active on s-c1")
+  }
+  if t_att.query(.Button, label="下一个子会话") is Some(_) {
     panic("attention triage stepper and subchat sibling stepper must not appear together")
+  }
+
+  // 5. Cross-station same-session siblings match by (station, session) pair
+  let calls_xst : Array[Made] = []
+  let same_session_cross_station = fn(n : String, tp : sfbase::Topic) -> sfbase::Topic {
+    if n != "chatSubchats" {
+      return tp
+    }
+    match tp.value {
+      Some(codec::Json::Object(m)) => {
+        let copy = m.copy()
+        copy.set("items", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c1")), ("title", codec::Json::String("站点一子会话")), ("led", codec::Json::True)])),
+          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("session", codec::Json::String("s-c1")), ("title", codec::Json::String("站点二子会话")), ("led", codec::Json::True)])),
+        ]))
+        sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(copy)) }
+      }
+      _ => tp
+    }
+  }
+  let t_xst = wide_bar_at(calls_xst, mode="chat-subchat-siblings", over=same_session_cross_station)
+  t_xst.draw()
+  if !(t_xst.query(.Status, label="第 1 / 2 个子会话") is Some(_)) {
+    panic("expected 1 / 2 for ws1/st1:s-c1 among cross-station same-session siblings")
+  }
+  t_xst.click(.Button, label="下一个子会话")
+  t_xst.draw()
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.station == "ws1/st2" && r.session == "s-c1" => ()
+    _ => panic("expected step to ws1/st2:s-c1")
   }
 }
 

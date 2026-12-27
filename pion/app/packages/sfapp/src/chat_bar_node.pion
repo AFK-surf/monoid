@@ -798,10 +798,10 @@ fn bar_small_breadcrumb_node(s : view::View, src : sfbase::Source, r : sfbase::C
   let key_of = fn() {
     collections::arr_map(openers(), fn(o) { "\{o.chat.station}\u{1}\{o.chat.session}\u{1}\{o.chat.title}\u{1}\{o.archived}" }).join("\u{2}")
   }
-  let subchat_pos = fn() { sfpages::subchat_sibling_pos(src, r, view) }
+  let subchat_place = signals::computed(fn(_) { sfpages::subchat_sibling_place(src, r, view) }, loc="src/sfapp/chat_bar_node.pion@stillfail")
   s
   .row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
-  .padding(.By(fn() { (16.0, 0.0, if subchat_pos() is Some(_) { 12.0 } else { 16.0 }, lower_row_pad) }), loc="src/sfapp/chat_bar_node.pion@stillfail")
+  .padding(.By(fn() { (16.0, 0.0, if subchat_place.get() is Some(_) { 12.0 } else { 16.0 }, lower_row_pad) }), loc="src/sfapp/chat_bar_node.pion@stillfail")
   .gap(.Is(4.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
   .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
   .min_height(.Is(Some(36.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
@@ -887,10 +887,10 @@ fn bar_small_breadcrumb_node(s : view::View, src : sfbase::Source, r : sfbase::C
       crumb_item(bc, list[n - 1])
     }
   }, loc="src/sfapp/chat_bar_node.pion@stillfail")
-  s.show(at_once=true, fn() { subchat_pos() is Some(_) }, fn(holder) {
+  s.show(at_once=true, fn() { subchat_place.get() is Some(_) }, fn(holder) {
     holder
     .row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
-    .gap(.Is(6.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
+    .gap(.Is(4.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
     .shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
     |> ignore
@@ -900,22 +900,22 @@ fn bar_small_breadcrumb_node(s : view::View, src : sfbase::Source, r : sfbase::C
       .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
       .shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
       .says(.By(fn() {
-        match subchat_pos() {
-          Some((idx, sibs)) => Some(view::said(.Status, label=sf::t("web-pages.chat.subchatStepAt", args=[("i", (idx + 1).to_string()), ("n", sibs.length().to_string())])))
+        match subchat_place.get() {
+          Some((idx, total)) => Some(view::said(.Status, label=sf::t("web-pages.chat.subchatStepAt", args=[("i", (idx + 1).to_string()), ("n", total.to_string())])))
           Option::None => Option::None
         }
       }), loc="src/sfapp/chat_bar_node.pion@stillfail")
       |> ignore
       sf::words_node(cnt, fn() {
-        match subchat_pos() {
+        match subchat_place.get() {
           Some((idx, _)) => (idx + 1).to_string()
           Option::None => ""
         }
       }, fn() { small_subchat_step_cur }, loc="src/sfapp/chat_bar_node.pion@stillfail")
       |> ignore
       sf::words_node(cnt, fn() {
-        match subchat_pos() {
-          Some((_, sibs)) => " / " + sibs.length().to_string()
+        match subchat_place.get() {
+          Some((_, total)) => " / " + total.to_string()
           Option::None => ""
         }
       }, fn() { small_subchat_step_total }, loc="src/sfapp/chat_bar_node.pion@stillfail")
@@ -926,8 +926,8 @@ fn bar_small_breadcrumb_node(s : view::View, src : sfbase::Source, r : sfbase::C
       sf::icon_button_node(p, "arrow-down", fn() { sf::t("web-pages.chat.subchatNext") }, fn() {
         sfpages::subchat_sibling_step(src, r, view, 1, replace_nav=true) |> ignore
       }, icon_size=14.0, disabled=fn() {
-        match subchat_pos() {
-          Some((idx, sibs)) => idx + 1 >= sibs.length()
+        match subchat_place.get() {
+          Some((idx, total)) => idx + 1 >= total
           Option::None => true
         }
       }, loc="src/sfapp/chat_bar_node.pion@stillfail")
@@ -944,7 +944,7 @@ fn bar_small_breadcrumb_node(s : view::View, src : sfbase::Source, r : sfbase::C
       sf::icon_button_node(p, "arrow-up", fn() { sf::t("web-pages.chat.subchatPrev") }, fn() {
         sfpages::subchat_sibling_step(src, r, view, -1, replace_nav=true) |> ignore
       }, icon_size=14.0, disabled=fn() {
-        match subchat_pos() {
+        match subchat_place.get() {
           Some((idx, _)) => idx <= 0
           Option::None => true
         }

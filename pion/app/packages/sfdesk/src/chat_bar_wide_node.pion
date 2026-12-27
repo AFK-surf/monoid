@@ -1050,42 +1050,43 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     // Led sub-chat sibling stepper (main window only, hidden while attention triage is active so two steppers never appear together)
-    let subchat_pos = fn() {
+    let subchat_place = signals::computed(fn(_) {
       if standalone is Some(_) || triage_qpos() is Some(_) {
         Option::None
       } else {
-        sfpages::subchat_sibling_pos(src, r, view)
+        sfpages::subchat_sibling_place(src, r, view)
       }
-    }
-    slot.show(at_once=true, fn() { subchat_pos() is Some(_) }, fn(holder) {
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    slot.show(at_once=true, fn() { subchat_place.get() is Some(_) }, fn(holder) {
       holder
       .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-      .gap(.Is(6.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      .gap(.Is(4.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       .shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
       holder.box(fn(cnt) {
         cnt
         .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .padding(.Is((4.0, 0.0, 0.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         .says(.By(fn() {
-          match subchat_pos() {
-            Some((idx, sibs)) => Some(view::said(.Status, label=sf::t("web-pages.chat.subchatStepAt", args=[("i", (idx + 1).to_string()), ("n", sibs.length().to_string())])))
+          match subchat_place.get() {
+            Some((idx, total)) => Some(view::said(.Status, label=sf::t("web-pages.chat.subchatStepAt", args=[("i", (idx + 1).to_string()), ("n", total.to_string())])))
             Option::None => Option::None
           }
         }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         |> ignore
         sf::words_node(cnt, fn() {
-          match subchat_pos() {
+          match subchat_place.get() {
             Some((idx, _)) => (idx + 1).to_string()
             Option::None => ""
           }
         }, fn() { wide_subchat_step_cur }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         |> ignore
         sf::words_node(cnt, fn() {
-          match subchat_pos() {
-            Some((_, sibs)) => " / " + sibs.length().to_string()
+          match subchat_place.get() {
+            Some((_, total)) => " / " + total.to_string()
             Option::None => ""
           }
         }, fn() { wide_subchat_step_total }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -1096,8 +1097,8 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         sf::icon_button_node(p, "arrow-down", fn() { sf::t("web-pages.chat.subchatNext") }, fn() {
           sfpages::subchat_sibling_step(src, r, view, 1) |> ignore
         }, icon_size=14.0, tips=tips, disabled=fn() {
-          match subchat_pos() {
-            Some((idx, sibs)) => idx + 1 >= sibs.length()
+          match subchat_place.get() {
+            Some((idx, total)) => idx + 1 >= total
             Option::None => true
           }
         }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -1114,7 +1115,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         sf::icon_button_node(p, "arrow-up", fn() { sf::t("web-pages.chat.subchatPrev") }, fn() {
           sfpages::subchat_sibling_step(src, r, view, -1) |> ignore
         }, icon_size=14.0, tips=tips, disabled=fn() {
-          match subchat_pos() {
+          match subchat_place.get() {
             Some((idx, _)) => idx <= 0
             Option::None => true
           }
