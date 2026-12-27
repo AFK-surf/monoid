@@ -423,3 +423,141 @@ test "R22 P1-B: plan CandidateAbsent clears existing trust and switches to healt
     brd_rm_rf(rig.root)
   }
 }
+
+fn r23_run_cold_case(
+  label : String,
+  seed : Int,
+  bundle : Bool,
+  zero_bytes : Bool,
+  share_tf_a : Bool,
+  bad_b_mode : Int,
+  originals : Bool,
+) -> Unit {
+  let size = if bundle { 32768 } else { 1048576 }
+  let (rig, payload, _, b_packed, b_hash, c_hash, files) = r16_seed_v1_compressed(seed, size, false)
+  let a_bytes = w8h_bytes("r23-a-" + seed.to_string(), 400)
+  let a_hash = crypto::sha256_hex(a_bytes)
+  llu_seed_archive_stored(rig, rig.hash, rig.payload, false)
+  if bad_b_mode != 3 { llu_seed_archive_stored(rig, b_hash, payload, bundle) }
+  let mut pack_l = ""
+  if share_tf_a {
+    let wpack = live_ok(rig.open_writer())
+    live_ok(wpack.stage_small(c_hash, b_packed.length(), "", fn() { Ok(b_packed) }))
+    live_ok(wpack.stage_small(a_hash, a_bytes.length(), "", fn() { Ok(a_bytes) }))
+    live_ok(wpack.commit([]))
+    let lk = live_ok(rig.open_writer())
+    let loc_c = live_ok(lk.get("b:s:" + c_hash)).unwrap_or("")
+    let loc_a = live_ok(lk.get("b:s:" + a_hash)).unwrap_or("")
+    debug_assert(loc_c != "" && loc_c == loc_a, label + ": C and A share L")
+    pack_l = live_ok(live_bundle_path(lk, loc_c))
+  } else {
+    llu_seed_archive_stored(rig, c_hash, b_packed, bundle)
+    let lk = live_ok(rig.open_writer())
+    pack_l = if bundle { live_ok(live_bundle_path(lk, live_ok(lk.get("b:s:" + c_hash)).unwrap_or(""))) } else { live_ok(lk.get("c:" + c_hash)).unwrap_or("") }
+  }
+  let orig_len = rig.bucket.objects[pack_l].length()
+  rig.bucket.objects.set(pack_l, Bytes::new(if zero_bytes { 0 } else { orig_len }))
+  if bad_b_mode == 1 || bad_b_mode == 2 {
+    let wb = live_ok(rig.open_writer())
+    let b_path = if bundle { live_ok(live_bundle_path(wb, live_ok(wb.get("b:s:" + b_hash)).unwrap_or(""))) } else { live_ok(wb.get("c:" + b_hash)).unwrap_or("") }
+    if bad_b_mode == 1 { live_ok(wb.set("p:" + b_path, None)); live_ok(wb.commit([])) }
+    else { rig.bucket.objects.set(b_path, Bytes::new(0)) }
+  }
+  let target = station_replica::NormalizedS3Target::{ ..rig.legacy.client.target, include_attachments: originals }
+  let old_cas_c = rig.legacy.old_cas(c_hash)
+  let old_file_b = rig.legacy.old_file(b_hash)
+  let base_send = rig.bucket.send(target.bucket)
+  let mut obj_puts = 0
+  let client = station_replica::S3Client::new(target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+    let clean = ca_unquote(u.split("?")[0])
+    if (m == "GET" || m == "HEAD") && (clean.ends_with("/" + old_cas_c) || (bad_b_mode == 3 && clean.ends_with("/" + old_file_b))) {
+      return test_s3_reply(404, Bytes::new(0))
+    }
+    if m == "PUT" && (clean.contains("/objects/cas/") || clean.contains("/objects/bundle/")) { obj_puts += 1 }
+    base_send(m, u, hs, body)
+  })
+  let lvl = S3Level::{ client: client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+  let tf_opt : Option[Map[String, Int64]] = if share_tf_a {
+    let m : Map[String, Int64] = Map::new(); m.set(a_hash, a_bytes.length().to_int64()); Some(m)
+  } else { None }
+  let next = station_replica::Head::{ ..llu_next_batches(rig, rig.old.head.gen, 1), files: files, transcript_files: tf_opt, transcript_manifest: None, partial: false }
+  let res = live_publish(lvl, rig.root, next, fn() { llu_open_with(rig, client) }, lpv_sources(rig.paths), fn(_) {}, true, fn(_) {}, None, "r23-" + label, fn(_) {})
+  let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  let expect_ok = bad_b_mode == 0 && !share_tf_a && originals
+  if expect_ok {
+    debug_assert(res == Ok(0) && obj_puts == 0 && !rig.bucket.objects.contains(rig.old.key), label + ": expected Ok(0) with 0 puts, got " + res_s + " puts=" + obj_puts.to_string())
+    let (v, r) = rig.restore(next.gen)
+    debug_assert(match r.meta.get(b_hash) { Some(m) => m.stored_sha256 == b_hash; None => false }, label + ": switched to raw B")
+    debug_assert(live_ok(v.read(r, "", b_hash)) == Some(payload), label + ": restored B byte-for-byte")
+  } else {
+    debug_assert(res != Ok(0) && rig.bucket.objects.contains(rig.old.key), label + ": must fail closed and preserve G0, got " + res_s)
+  }
+  brd_rm_rf(rig.root)
+}
+
+test "R23 P1-1: cold start defers corrupt legacy C to candidate comparison and keeps negatives fail-closed" (w : World) {
+  station_sys::set_world(w)
+  r23_run_cold_case("small-eq-zero", 290, true, false, false, 0, true)
+  r23_run_cold_case("small-0b", 291, true, true, false, 0, true)
+  r23_run_cold_case("cas-0b", 292, false, true, false, 0, true)
+  r23_run_cold_case("dual-bad-p", 293, true, false, false, 1, true)
+  r23_run_cold_case("dual-bad-0b", 294, true, true, false, 2, true)
+  r23_run_cold_case("shared-tf-eq-zero", 295, true, false, true, 0, true)
+  r23_run_cold_case("shared-tf-0b", 296, true, true, true, 0, true)
+  r23_run_cold_case("not-required-bad-b", 297, true, false, false, 3, false)
+}
+
+test "R23 P1-2: direct CAS conflict with tf[C] fails closed on both plan and stage paths" (w : World) {
+  station_sys::set_world(w)
+  // Plan entry: v1 meta[B]->C, tampered direct CAS C also required by tf={C}, healthy native B.
+  let (rig, payload, _, b_packed, b_hash, c_hash, files) = r16_seed_v1_compressed(301, 1048576, false)
+  llu_seed_archive_stored(rig, rig.hash, rig.payload, false)
+  llu_seed_archive_stored(rig, b_hash, payload, false)
+  llu_seed_archive_stored(rig, c_hash, b_packed, false)
+  let wcat = live_ok(rig.open_writer())
+  let c_path = live_ok(wcat.get("c:" + c_hash)).unwrap_or("")
+  let bad = slice_bytes(rig.bucket.objects[c_path], 0, rig.bucket.objects[c_path].length())
+  bad[0] = (bad[0].to_int() ^ 1).to_byte()
+  rig.bucket.objects.set(c_path, bad)
+  let old_cas_c = rig.legacy.old_cas(c_hash)
+  let base_send = rig.bucket.send(rig.legacy.client.target.bucket)
+  let client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+    let clean = ca_unquote(u.split("?")[0])
+    if (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_cas_c) { return test_s3_reply(404, Bytes::new(0)) }
+    base_send(m, u, hs, body)
+  })
+  let lvl = S3Level::{ client: client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+  let tf_c : Map[String, Int64] = Map::new(); tf_c.set(c_hash, b_packed.length().to_int64())
+  let next = station_replica::Head::{ ..llu_next_batches(rig, rig.old.head.gen, 1), files: files, transcript_files: Some(tf_c), transcript_manifest: None, partial: false }
+  let res = live_publish(lvl, rig.root, next, fn() { llu_open_with(rig, client) }, lpv_sources(rig.paths), fn(_) {}, true, fn(_) {}, None, "r23-p12-plan", fn(_) {})
+  let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(res != Ok(0) && rig.bucket.objects.contains(rig.old.key), "plan entry: corrupt direct CAS tf[C] must fail closed, got " + res_s)
+  brd_rm_rf(rig.root)
+
+  // Stage sibling entry: v1 without fileMeta (files={B}), tampered direct CAS C required by tf={C}, local B readable.
+  let (rig2, b_hash2, payload2, b_meta2, b_packed2, _, _, paths2) = llu_setup_compressible_v1(true)
+  let c_hash2 = b_meta2.stored_sha256
+  llu_seed_archive_stored(rig2, rig2.hash, rig2.payload, false)
+  llu_seed_archive_stored(rig2, b_hash2, payload2, false)
+  llu_seed_archive_stored(rig2, c_hash2, b_packed2, false)
+  let wcat2 = live_ok(rig2.open_writer())
+  let c_path2 = live_ok(wcat2.get("c:" + c_hash2)).unwrap_or("")
+  let bad2 = slice_bytes(rig2.bucket.objects[c_path2], 0, rig2.bucket.objects[c_path2].length())
+  bad2[0] = (bad2[0].to_int() ^ 1).to_byte()
+  rig2.bucket.objects.set(c_path2, bad2)
+  let old_cas_c2 = rig2.legacy.old_cas(c_hash2)
+  let base_send2 = rig2.bucket.send(rig2.legacy.client.target.bucket)
+  let client2 = station_replica::S3Client::new(rig2.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+    let clean = ca_unquote(u.split("?")[0])
+    if (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_cas_c2) { return test_s3_reply(404, Bytes::new(0)) }
+    base_send2(m, u, hs, body)
+  })
+  let lvl2 = S3Level::{ client: client2, key: rig2.legacy.key, base: rig2.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+  let files2 : Map[String, Int64] = Map::new(); files2.set(b_hash2, payload2.length().to_int64())
+  let tf_c2 : Map[String, Int64] = Map::new(); tf_c2.set(c_hash2, b_packed2.length().to_int64())
+  let next2 = station_replica::Head::{ ..llu_next_batches(rig2, rig2.old.head.gen, 1), files: files2, transcript_files: Some(tf_c2), transcript_manifest: None, partial: false }
+  let res2 = live_publish(lvl2, rig2.root, next2, fn() { llu_open_with(rig2, client2) }, lpv_sources(paths2), fn(_) {}, true, fn(_) {}, None, "r23-p12-stage", fn(_) {})
+  let res2_s = match res2 { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(res2 != Ok(0) && rig2.bucket.objects.contains(rig2.old.key), "stage entry: corrupt direct CAS tf[C] must fail closed, got " + res2_s)
+  brd_rm_rf(rig2.root)
+}

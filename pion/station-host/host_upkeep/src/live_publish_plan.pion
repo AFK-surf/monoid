@@ -43,14 +43,15 @@ struct LiveInvState {
   verified_b_pages : Map[String, String]
   confirmed_broken_paths : Map[String, String]
   confirmed_broken_locators : Map[String, String]
+  deferred_corrupt : Map[String, String]
 }
 
 fn LiveInvState::new() -> LiveInvState {
   LiveInvState::{
     inv: LiveInventory::{ present: Map::new(), broken: Map::new() },
-    verified_cas: Map::new(), verified_small: Map::new(),
-    verified_c_pages: Map::new(), verified_b_pages: Map::new(),
-    confirmed_broken_paths: Map::new(), confirmed_broken_locators: Map::new(),
+    verified_cas: Map::new(), verified_small: Map::new(), verified_c_pages: Map::new(),
+    verified_b_pages: Map::new(), confirmed_broken_paths: Map::new(),
+    confirmed_broken_locators: Map::new(), deferred_corrupt: Map::new(),
   }
 }
 
@@ -312,29 +313,28 @@ fn live_inventory_verified(
       }
     }
   }
-  let keys = live_objects_sink(snap.cat.sink, snap.cat.base + "/objects/cas/", objects, optional_paths=live_opt_paths(objects, optional_wanted))?
+  let zero_cas : Map[String, Bool] = Map::new()
+  let keys = live_objects_sink(snap.cat.sink, snap.cat.base + "/objects/cas/", objects, optional_paths=live_opt_paths(objects, optional_wanted), zero_paths=Some(zero_cas))?
   for hash in objects.keys() {
     let path = objects[hash]
-    if keys.contains(path) {
-      st.inv.present.set(hash, true); st.verified_cas.set(hash, path)
-    } else if snap.has_changed() || c_seq.get(hash).unwrap_or(-1) != snap.mod_seq {
-      live_recheck_inv_entry(snap, hash, st, true, verified_packs, optional_wanted, Some(eff_carry), existing_non_empty)?
-    } else {
-      st.confirmed_broken_paths.set(hash, path); st.inv.broken.set(hash, true)
-    }
+    if keys.contains(path) { st.inv.present.set(hash, true); st.verified_cas.set(hash, path) }
+    else if snap.has_changed() || c_seq.get(hash).unwrap_or(-1) != snap.mod_seq { live_recheck_inv_entry(snap, hash, st, true, verified_packs, optional_wanted, Some(eff_carry), existing_non_empty)? }
+    else if zero_cas.contains(path) { live_clear_verified(st, hash); st.deferred_corrupt.set(hash, "Invalid S3 object size") }
+    else { st.confirmed_broken_paths.set(hash, path); st.inv.broken.set(hash, true) }
   }
-  let packs = live_objects_sink(snap.cat.sink, snap.cat.base + "/objects/bundle/", small, optional_paths=live_opt_paths(small, optional_wanted))?
+  let zero_packs : Map[String, Bool] = Map::new()
+  let packs = live_objects_sink(snap.cat.sink, snap.cat.base + "/objects/bundle/", small, optional_paths=live_opt_paths(small, optional_wanted), zero_paths=Some(zero_packs))?
   let groups : Map[String, Array[String]] = Map::new()
   for hash in ordered {
     if packs.contains(small[hash]) {
       let locator = small_locators[hash]
-      let g = groups.get(locator).unwrap_or([]); g.push(hash); groups.set(locator, g)
-      st.inv.present.set(hash, true)
+      let g = groups.get(locator).unwrap_or([]); g.push(hash); groups.set(locator, g); st.inv.present.set(hash, true)
     } else if snap.has_changed() || b_seq.get(hash).unwrap_or(-1) != snap.mod_seq {
       live_recheck_inv_entry(snap, hash, st, true, verified_packs, optional_wanted, Some(eff_carry), existing_non_empty)?
+    } else if zero_packs.contains(small[hash]) {
+      live_handle_zero_opt_small(st, eff_carry, verified_packs, hash, small_locators[hash], existing_non_empty)?
     } else {
-      live_evict_broken_pack(st, verified_packs, small_locators[hash])
-      st.confirmed_broken_locators.set(hash, small_locators[hash]); st.inv.broken.set(hash, true)
+      live_evict_broken_pack(st, verified_packs, small_locators[hash]); st.confirmed_broken_locators.set(hash, small_locators[hash]); st.inv.broken.set(hash, true)
     }
   }
   let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
@@ -467,7 +467,7 @@ fn live_build_plan(
   let existing : Map[String, Bool] = if !carry.skip_existing_trust && originals && base.is_some() { native_refs.copy() } else { Map::new() }
   if !carry.skip_existing_trust && proven.length() > 0 { for hash in native_refs.keys() { if proven.contains(hash) { existing.set(hash, true) } } }
   for hash in existing.keys() { let _ = wanted.remove(hash) }
-  let optional_wanted = live_optional_wanted(head, wanted, native_refs, carry)
+  let optional_wanted = match live_optional_wanted(snap, legacy, previous, head, tf, wanted, native_refs, carry) { Ok(m) => m; Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false)); Err(e) => return Err(e) }
   let inv_state = match s3_step("inventory", fn() { live_inventory_verified(snap, wanted, verified_packs, init.sweep_seq, step_ms, has_newer_head, now_mono_ms, step_stats=step_stats, allow_inv_yield=allow_inv_yield, broken_locs=Some(carry.broken_locs), carry=Some(carry), optional_wanted=Some(optional_wanted), existing_non_empty=existing.length() > 0) }) {
     Ok(s) => s
     Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false))
@@ -477,9 +477,7 @@ fn live_build_plan(
   let inv_bad : Map[String, Bool] = Map::new()
   for h in inv_state.confirmed_broken_locators.keys() { inv_bad.set(inv_state.confirmed_broken_locators[h], true) }
   let noted_bad = live_note_new_broken_locs(inv_bad, carry, verified_packs)
-  if carry.broken_locs.length() > 0 && live_broken_hits_small(inv_state, carry, noted_bad && existing.length() > 0)? {
-    return Ok(PlanRetry(true))
-  }
+  if carry.broken_locs.length() > 0 && live_broken_hits_small(inv_state, carry, noted_bad && existing.length() > 0)? { return Ok(PlanRetry(true)) }
   let inv = inv_state.inv
   for hash in existing.keys() { inv.present.set(hash, true) }
   let meta : Map[String, station_replica::FileMeta] = Map::new()
@@ -490,13 +488,16 @@ fn live_build_plan(
   for hash in head.files.keys() {
     let required = originals || light.contains(hash) || tf.contains(hash)
     let mut picked = live_pick_present_meta(previous, hash, head.files[hash], inv.present)
-    if let Some(m) = picked {
-      if legacy.length() > 0 && live_matches_legacy(legacy, hash, head.files[hash]) && m.stored_sha256 != hash {
-        match live_maybe_prefer_raw_over_bad_c(level, head, snap, inv_state, carry, verified_packs, hash, m, tf, head.files, meta, existing)? {
-          KeepRaw(probed) => if probed { probed_raw_fallback = true }
-          SwitchToRaw(probed) => { if probed { probed_raw_fallback = true }; picked = Some(live_raw_meta(hash, head.files[hash])) }
-          RetryPlan(clear_proven) => return Ok(PlanRetry(clear_proven))
-        }
+    if legacy.length() > 0 && live_matches_legacy(legacy, hash, head.files[hash]) {
+      let out = match picked {
+        Some(m) if m.stored_sha256 != hash => live_maybe_prefer_raw_over_bad_c(level, head, snap, inv_state, carry, verified_packs, hash, m, tf, head.files, meta, existing)?
+        None => live_resolve_deferred_bad_c(snap, inv_state, carry, verified_packs, hash, previous.get(hash), existing)?
+        _ => KeepRaw(false)
+      }
+      match out {
+        KeepRaw(probed) => if probed { probed_raw_fallback = true }
+        SwitchToRaw(probed) => { if probed { probed_raw_fallback = true }; picked = Some(live_raw_meta(hash, head.files[hash])) }
+        RetryPlan(clear_proven) => return Ok(PlanRetry(clear_proven))
       }
     }
     if picked.is_none() {
@@ -515,10 +516,8 @@ fn live_build_plan(
         if legacy.length() > 0 && live_matches_legacy(legacy, hash, head.files[hash]) && !wanted.contains(hash) && !existing.contains(hash) {
           probed_raw_fallback = true
           match live_probe_legacy_raw_fallback(snap, hash, inv_state, verified_packs, carry, existing.length() > 0) {
-            Ok(_) => ()
-            Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false))
-            Err(e) if e == LIVE_PLAN_SWEEP_RETRY_SENTINEL => return Ok(PlanRetry(true))
-            Err(e) => return Err(e)
+            Ok(_) => (); Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false))
+            Err(e) if e == LIVE_PLAN_SWEEP_RETRY_SENTINEL => return Ok(PlanRetry(true)); Err(e) => return Err(e)
           }
         }
         need.push(hash)

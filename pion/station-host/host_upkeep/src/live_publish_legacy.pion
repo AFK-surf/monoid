@@ -321,6 +321,7 @@ fn live_keeps_prior(
     verified_b_pages: plan.verified_b_pages,
     confirmed_broken_paths: plan.confirmed_broken_paths,
     confirmed_broken_locators: plan.confirmed_broken_locators,
+    deferred_corrupt: Map::new(),
   }
   let tmp_st = LiveInvState::new()
   let _ = replaced

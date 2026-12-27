@@ -150,7 +150,7 @@ fn live_exists(client : station_replica::S3Client, path : String) -> Result[Bool
 
 // Budget LIST by distinct physical names. An incomplete listing says nothing
 // about unseen names. Check each of those with HEAD before using the result.
-fn live_objects_sink(sink : station_replica::ReplicaSink, prefix : String, paths : Map[String,String], optional_paths : Option[Map[String,Bool]] = None) -> Result[Map[String,Bool],String] {
+fn live_objects_sink(sink : station_replica::ReplicaSink, prefix : String, paths : Map[String,String], optional_paths : Option[Map[String,Bool]] = None, zero_paths : Option[Map[String,Bool]] = None) -> Result[Map[String,Bool],String] {
   let pending : Map[String,Bool] = Map::new()
   let held : Map[String,Bool] = Map::new()
   for hash in paths.keys() { pending.set(paths[hash],true) }
@@ -172,7 +172,7 @@ fn live_objects_sink(sink : station_replica::ReplicaSink, prefix : String, paths
     match live_exists_sink(sink,path) {
       Ok(true) => held.set(path,true)
       Ok(false) => ()
-      Err(e) if e == "Invalid S3 object size" && match optional_paths { Some(m) => m.contains(path); None => false } => ()
+      Err(e) if e == "Invalid S3 object size" && match optional_paths { Some(m) => m.contains(path); None => false } => if let Some(zp) = zero_paths { zp.set(path,true) }
       Err(e) => return Err(e)
     }
   }
