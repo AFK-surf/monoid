@@ -153,6 +153,7 @@ test "p0-3: compact mod_changed sets prewrite_aborted and yields with 0 locked L
   let rig_c = CaRig::new()
   let (t_c, _, _, _, old_pack_c, orphan_c, _) = dcu_seed_split_fixture(rig_c, true, true)
   cb_run(rig_c.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let c_bundles_before = archive_bundle_keys(rig_c.bucket.objects)
   let base_c = rig_c.bucket.send("kept")
   let mut c_in_side = false
   let mut c_was_locked = false
@@ -164,6 +165,7 @@ test "p0-3: compact mod_changed sets prewrite_aborted and yields with 0 locked L
   let mut c_locked_idx_puts = 0
   let mut c_locked_bundle_io = 0
   let c_all_pw_puts : Array[String] = []
+  let c_pw_bundles : Array[String] = []
   let c_markers : Array[(String, String)] = []
   let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
@@ -178,6 +180,9 @@ test "p0-3: compact mod_changed sets prewrite_aborted and yields with 0 locked L
       if key.contains("/objects/bundle/") { c_locked_bundle_io += 1 }
     }
     let resp = base_c(method, url, h, body)
+    if !c_in_side && !locked && method == "PUT" && key.contains("/objects/bundle/") {
+      c_pw_bundles.push(key)
+    }
     if !c_in_side && !locked && method == "PUT" && w8b_is_idx_enc(key) {
       c_all_pw_puts.push(key)
       if c_inj_attempt != c_lock_entries {
@@ -202,6 +207,13 @@ test "p0-3: compact mod_changed sets prewrite_aborted and yields with 0 locked L
     "part C: yielded cleanly without in-lock compaction/sweep")
   let vc_c = cmcp_assert_markers(rig_c, t_c, c_markers, "part C")
   w8d_assert_no_orphan_idx(vc_c, rig_c.bucket.objects, c_all_pw_puts, "cmcp-cmp-c")
+  debug_assert(c_pw_bundles.length() >= 4,
+    "part C: expected 4 unlocked prepack bundle PUTs, got " + c_pw_bundles.length().to_string())
+  for bk in c_pw_bundles {
+    debug_assert(!rig_c.bucket.objects.contains(bk), "part C: unadopted bundle leaked: " + bk)
+  }
+  debug_assert(archive_bundle_keys(rig_c.bucket.objects).length() == c_bundles_before.length(),
+    "part C: 0 orphan bundles")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   rig_c.db.close()
   ca_cleanup(rig_c.root)
@@ -279,6 +291,7 @@ test "p0-3: contended compact with stale non-None prelisted retries and yields w
   let rig_b = CaRig::new()
   let (t_b, _, _, _, old_pack_b, orphan_b, _) = dcu_seed_split_fixture(rig_b, true, true)
   cb_run(rig_b.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let b_bundles_before = archive_bundle_keys(rig_b.bucket.objects)
   let base_b = rig_b.bucket.send("kept")
   let mut b_in_side = false
   let mut b_was_locked = false
@@ -290,6 +303,7 @@ test "p0-3: contended compact with stale non-None prelisted retries and yields w
   let mut b_locked_idx_puts = 0
   let mut b_locked_bundle_io = 0
   let b_all_pw_puts : Array[String] = []
+  let b_pw_bundles : Array[String] = []
   let b_markers : Array[(String, String)] = []
   let cloud_b = esu_cloud_with_hooks(rig_b, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
@@ -297,6 +311,7 @@ test "p0-3: contended compact with stale non-None prelisted retries and yields w
     if !b_in_side && locked && !b_was_locked { b_lock_entries += 1 }
     if !b_in_side { b_was_locked = locked }
     if !b_in_side && !locked && method == "PUT" && w8b_is_idx_enc(key) { b_all_pw_puts.push(key) }
+    if !b_in_side && !locked && method == "PUT" && key.contains("/objects/bundle/") { b_pw_bundles.push(key) }
     if !b_in_side && locked && method == "GET" && key.ends_with("/fence.enc") && b_inj_attempt != b_lock_entries {
       b_inj_attempt = b_lock_entries
       b_inj_count += 1
@@ -324,6 +339,13 @@ test "p0-3: contended compact with stale non-None prelisted retries and yields w
     "part B: yielded cleanly without in-lock sweep/compact")
   let vc_b = cmcp_assert_markers(rig_b, t_b, b_markers, "part B")
   w8d_assert_no_orphan_idx(vc_b, rig_b.bucket.objects, b_all_pw_puts, "cmcp-pl-b")
+  debug_assert(b_pw_bundles.length() >= 4,
+    "part B: expected 4 unlocked prepack bundle PUTs, got " + b_pw_bundles.length().to_string())
+  for bk in b_pw_bundles {
+    debug_assert(!rig_b.bucket.objects.contains(bk), "part B: unadopted bundle leaked: " + bk)
+  }
+  debug_assert(archive_bundle_keys(rig_b.bucket.objects).length() == b_bundles_before.length(),
+    "part B: 0 orphan bundles")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   rig_b.db.close()
   ca_cleanup(rig_b.root)
@@ -467,7 +489,7 @@ test "p0-3: delete_batch mod_changed sets prewrite_aborted and retries or return
   ca_cleanup(rig_c.root)
 }
 
-test "p0-3: regression keeps non-contended prelist=hit and contended v:pending unaffected" (w : World) {
+test "p0-3: regression keeps non-contended prelist=hit and guards contended v:pending sweep" (w : World) {
   station_sys::set_world(w)
   // Part A: non-contended compact hits prelist=hit with 0 locked LISTs and commits in 1 lock entry.
   let rig_a = CaRig::new()
@@ -498,7 +520,7 @@ test "p0-3: regression keeps non-contended prelist=hit and contended v:pending u
   rig_a.db.close()
   ca_cleanup(rig_a.root)
 
-  // Part B: contended v:pending with stale prelisted completes in 1 lock entry without retrying.
+  // Part B: contended v:pending with sweep=true retries unlocked with 0 locked LISTs.
   let rig_b = CaRig::new()
   let (t_b, _, _, _, _, orphan_b, _) = dcu_seed_split_fixture(rig_b, false, true)
   let init_b = live_ok(rig_b.cloud().catalog(rig_b.db, t_b, "ws", CA_ORIGIN))
@@ -512,6 +534,8 @@ test "p0-3: regression keeps non-contended prelist=hit and contended v:pending u
   let mut b_was_locked = false
   let mut b_lock_entries = 0
   let mut b_unlocked_lists = 0
+  let mut b_locked_list_idx = 0
+  let mut b_locked_list_obj = 0
   let mut b_markers : Array[(String, String)] = []
   let cloud_b = esu_cloud_with_hooks(rig_b, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
@@ -528,12 +552,20 @@ test "p0-3: regression keeps non-contended prelist=hit and contended v:pending u
       b_markers = cmcp_side_mutate_b0(rig_b, t_b, "cmcp-vp-r0")
       b_in_side = false
     }
+    if !b_in_side && locked {
+      let (li, lo) = cmcp_is_counted_list(method, url)
+      if li { b_locked_list_idx += 1 }
+      if lo { b_locked_list_obj += 1 }
+    }
     base_b(method, url, h, body)
   }, fn() {})
   live_ok(cloud_b.compact(rig_b.db, rig_b.now_ref[0], false, workspace="ws"))
-  debug_assert(b_unlocked_lists >= 2 && b_injected && b_lock_entries == 1,
-    "part B: contended v:pending must finish in 1 lock entry, u_lists=" + b_unlocked_lists.to_string() +
+  debug_assert(b_unlocked_lists >= 2 && b_injected && b_lock_entries == 2,
+    "part B: contended v:pending sweep must retry unlocked, u_lists=" + b_unlocked_lists.to_string() +
     " entries=" + b_lock_entries.to_string())
+  debug_assert(b_locked_list_idx == 0 && b_locked_list_obj == 0,
+    "part B: contended v:pending sweep must perform 0 locked LISTs, got idx=" +
+    b_locked_list_idx.to_string() + " obj=" + b_locked_list_obj.to_string())
   let vc_b = cmcp_assert_markers(rig_b, t_b, b_markers, "vp part B")
   debug_assert(!vc_b.root_rows.contains("v:pending") && !rig_b.bucket.objects.contains(orphan_b),
     "part B: v:pending cleared and orphan swept")
@@ -575,4 +607,89 @@ test "p0-3: regression keeps non-contended prelist=hit and contended v:pending u
   debug_assert(cat_c.last_stats.prelist == "hit", "direct sweep reports hit on matching prelist")
   rig_c.db.close()
   ca_cleanup(rig_c.root)
+}
+
+test "p0-3: legacy v1 head with sweep=true and concurrent mod_seq yields with 0 locked LISTs" (w : World) {
+  station_sys::set_world(w)
+  // Part A: single mod_seq bump (pin/root unchanged) with legacy v1 head retries with 0 contended locked LISTs.
+  let rig_a = CaRig::new()
+  let (t_a, _, _, _, _, orphan_a, _) = dcu_seed_split_fixture(rig_a, false, true)
+  let side_a = live_ok(rig_a.cloud().catalog(rig_a.db, t_a, "ws", CA_ORIGIN))
+  let _ = dcu_put_legacy_head(side_a, "lgy-00000001", None)
+  cb_run(rig_a.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let base_a = rig_a.bucket.send("kept")
+  let mut a_injected = false
+  let mut a_was_locked = false
+  let mut a_lock_entries = 0
+  let mut a_r0_list_idx = 0
+  let mut a_r0_list_obj = 0
+  let cloud_a = esu_cloud_with_hooks(rig_a, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && !a_was_locked { a_lock_entries += 1 }
+    a_was_locked = locked
+    if !a_injected && locked && method == "GET" && key.ends_with("/fence.enc") {
+      a_injected = true
+      catalog_note_mod(t_a, "ws", CA_ORIGIN)
+    }
+    if locked && a_lock_entries == 1 {
+      let (li, lo) = cmcp_is_counted_list(method, url)
+      if li { a_r0_list_idx += 1 }
+      if lo { a_r0_list_obj += 1 }
+    }
+    base_a(method, url, h, body)
+  }, fn() {})
+  live_ok(cloud_a.compact(rig_a.db, rig_a.now_ref[0], false, workspace="ws"))
+  debug_assert(a_injected && a_lock_entries == 2,
+    "legacy part A: expected retry once, entries=" + a_lock_entries.to_string())
+  debug_assert(a_r0_list_idx == 0 && a_r0_list_obj == 0,
+    "legacy part A: contended round must perform 0 locked LISTs, got idx=" +
+    a_r0_list_idx.to_string() + " obj=" + a_r0_list_obj.to_string())
+  debug_assert(!rig_a.bucket.objects.contains(orphan_a), "legacy part A: orphan swept after retry")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_a.db.close()
+  ca_cleanup(rig_a.root)
+
+  // Part B: persistent mod_seq bump on attempts 0..3 yields via DCU_YIELD_BUSY with 0 locked LISTs across all rounds.
+  let rig_b = CaRig::new()
+  let (t_b, _, _, _, _, orphan_b, _) = dcu_seed_split_fixture(rig_b, false, true)
+  let side_b = live_ok(rig_b.cloud().catalog(rig_b.db, t_b, "ws", CA_ORIGIN))
+  let _ = dcu_put_legacy_head(side_b, "lgy-00000002", None)
+  cb_run(rig_b.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let base_b = rig_b.bucket.send("kept")
+  let mut b_was_locked = false
+  let mut b_lock_entries = 0
+  let mut b_inj_attempt = -1
+  let mut b_inj_count = 0
+  let mut b_locked_list_idx = 0
+  let mut b_locked_list_obj = 0
+  let cloud_b = esu_cloud_with_hooks(rig_b, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && !b_was_locked { b_lock_entries += 1 }
+    b_was_locked = locked
+    if locked && method == "GET" && key.ends_with("/fence.enc") && b_inj_attempt != b_lock_entries {
+      b_inj_attempt = b_lock_entries
+      b_inj_count += 1
+      catalog_note_mod(t_b, "ws", CA_ORIGIN)
+    }
+    if locked {
+      let (li, lo) = cmcp_is_counted_list(method, url)
+      if li { b_locked_list_idx += 1 }
+      if lo { b_locked_list_obj += 1 }
+    }
+    base_b(method, url, h, body)
+  }, fn() {})
+  live_ok(cloud_b.compact(rig_b.db, rig_b.now_ref[0], false, workspace="ws"))
+  debug_assert(b_inj_count == 4 && b_lock_entries == 4,
+    "legacy part B: expected 4 contended attempts, inj=" + b_inj_count.to_string() +
+    " entries=" + b_lock_entries.to_string())
+  debug_assert(b_locked_list_idx == 0 && b_locked_list_obj == 0,
+    "legacy part B: expected 0 locked LISTs across all attempts, got idx=" +
+    b_locked_list_idx.to_string() + " obj=" + b_locked_list_obj.to_string())
+  debug_assert(rig_b.bucket.objects.contains(orphan_b),
+    "legacy part B: yielded cleanly without in-lock sweep")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_b.db.close()
+  ca_cleanup(rig_b.root)
 }

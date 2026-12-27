@@ -618,6 +618,8 @@ fn catalog_adopt_prewritten_root(
   }
 }
 
+let CATALOG_PRELIST_MISS : String = "catalog_prelist_miss"
+
 /// Returns `prelisted` only when there are no legacy heads and it matches `self`'s base,
 /// fence revision/hash, and root object id verbatim.
 fn Catalog::match_prelist(
