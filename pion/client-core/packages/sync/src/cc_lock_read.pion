@@ -106,8 +106,14 @@ struct LockReadPart {
   mut moved_return : Option[WaitingReturn]
   // (the reads of a return as they begin, numbered before the cloud is asked: `WaitingReturn.gen`)
   mut moved_return_gen : Int
-  /// In-flight cloud `movedReturn` check coalesced by held moved genesis.
-  mut moved_return_checking : Option[String]
+  /// Sequence counter for shared in-flight cloud lock reads (`cloud_read_inflight`).
+  mut cloud_read_seq : Int
+  /// Coalesced in-flight cloud lock read `(token, key_genesis, waiters)`.
+  mut cloud_read_inflight : Option[(Int, String, Array[(LockReadOut) -> Unit])]
+  /// Last unproven foreign-head combination `(held_head_hash, foreign_heads_sig, cloud_says_hash)`.
+  mut moved_return_unproven : Option[(String, String, String)]
+  /// Cached retired predecessor roots loaded from `lockServes.retiredRoots`.
+  mut retired_roots : Option[Map[String, Bool]]
   /// Workspace-level observation snapshot `(replacedGenesis, stationWaiting, notKeepingIds)`.
   mut obs_snapshot : Option[(Option[String], Bool, String)]
 }
@@ -141,7 +147,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), probes: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), replayed: Map::new(), replay_of: Map::new(), signed_here: Map::new(), approved_root: None, unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None, upgrade_waits: false, notify_obs_pending: false, kept_bodies_memo: None, kept_logs_memo: None, body_hashes_computed: 0, unchanged_hold_hashes: 0, moved_return: None, moved_return_gen: 0, moved_return_checking: None, obs_snapshot: None }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), probes: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), replayed: Map::new(), replay_of: Map::new(), signed_here: Map::new(), approved_root: None, unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None, upgrade_waits: false, notify_obs_pending: false, kept_bodies_memo: None, kept_logs_memo: None, body_hashes_computed: 0, unchanged_hold_hashes: 0, moved_return: None, moved_return_gen: 0, cloud_read_seq: 0, cloud_read_inflight: None, moved_return_unproven: None, retired_roots: None, obs_snapshot: None }
       self.lock_writes.reads.set(ws, p)
       p
     }
@@ -607,6 +613,33 @@ fn ClientCore::tell_lock_view_changed(self : ClientCore, ws : String) -> Unit {
   match self.lock_slot_state(ws) {
     Some(state) => self.outbox.tell(CoreEvent::LockUpdated(ws, state.head, state.seq, state.members.length()))
     None => self.outbox.tell(CoreEvent::LockUpdated(ws, "", 0.0, 0))
+  }
+}
+
+/// Isolate in-memory observations and pending caches immediately on a root swap before publishing `LockUpdated`.
+fn ClientCore::isolate_read_obs_on_root_swap(self : ClientCore, ws : String, old_g : String, swap_refusal_rev : Option[Int64]) -> Unit {
+  let p = self.lock_read_part(ws)
+  for id in p.read_nos.keys() {
+    p.read_nos.set(id, p.read_nos.get(id).unwrap_or(0) + 1)
+  }
+  p.stood.clear()
+  for id in p.heads.keys() {
+    match p.heads.get(id) {
+      Some(Some(h)) if h.genesis == old_g => {
+        p.heads.set(id, None)
+      }
+      _ => ()
+    }
+  }
+  p.carried.clear()
+  p.forks.clear()
+  p.kept_bodies_memo = None
+  p.kept_logs_memo = None
+  p.moved_return_unproven = None
+  self.clear_reset_genesis(ws)
+  match swap_refusal_rev {
+    Some(rev) => self.clear_lock_station_refusals(ws, None, rev, emit_lock_updated=false)
+    None => ()
   }
 }
 
@@ -1136,9 +1169,11 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
       }
     }
     if served.length() == 0 && failed[0] {
-      let delta = self.lock_obs_delta_changed(ws)
-      if ((any_obs_changed[0] && emit_obs) || delta) && self.lock_read_stands(f) {
-        self.tell_lock_view_changed(ws)
+      if self.lock_read_stands(f) {
+        let delta = self.lock_obs_delta_changed(ws)
+        if (any_obs_changed[0] && emit_obs) || delta {
+          self.tell_lock_view_changed(ws)
+        }
       }
       k(LockReadOut::{ got: false, err: Some("no station answered for now"), cloud: true })
       return
@@ -1169,9 +1204,11 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
         self.own_lock_soon(ws)
         self.moved_by_self_soon(ws)
       }
-      let delta = self.lock_obs_delta_changed(ws)
-      if ((any_obs_changed[0] && (obs_notify_on[0] || p_once.upgrade_waits)) || delta) && self.lock_read_stands(f) {
-        self.tell_lock_view_changed(ws)
+      if self.lock_read_stands(f) {
+        let delta = self.lock_obs_delta_changed(ws)
+        if (any_obs_changed[0] && (obs_notify_on[0] || p_once.upgrade_waits)) || delta {
+          self.tell_lock_view_changed(ws)
+        }
       }
       k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { given_failed[0] }, cloud: out.cloud })
       if check_moved_return && self.lock_read_stands(f) && p_once.ends == ends {
@@ -1192,6 +1229,8 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
     }))
   }
   timer(LOCK_TAKEN_MS)
+  let was_g = match was.head { Some(h) => h.genesis; None => "" }
+  let late_redecide_count = [0]
   let first = [true]
   for i in 0..<stations.length() {
     let at = i
@@ -1219,18 +1258,70 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
       }
     }, heard=fn(answered : Bool) -> Unit { let _ = self.lock_wait_came(wait, at, answered) }, obs_changed=fn() -> Unit {
       if done[0] {
-        let delta = self.lock_obs_delta_changed(ws)
-        if ((obs_notify_on[0] || p_once.upgrade_waits) || delta) && self.lock_read_stands(f) {
-          self.tell_lock_view_changed(ws)
-        }
-        if self.lock_read_stands(f) && p_once.ends == ends {
-          self.maybe_check_moved_return_cloud(f, ends)
+        if self.lock_read_stands(f) {
+          let delta = self.lock_obs_delta_changed(ws)
+          if obs_notify_on[0] || p_once.upgrade_waits || delta {
+            self.tell_lock_view_changed(ws)
+          }
+          if p_once.ends == ends {
+            self.maybe_check_moved_return_cloud(f, ends)
+          }
         }
       } else {
         any_obs_changed[0] = true
       }
     }, fn(s : Option[LockServed]) -> Unit {
       if done[0] {
+        match s {
+          Some(served_late) => {
+            if self.lock_read_stands(f) && p_once.ends == ends && p_once.read_nos.get(served_late.id) == Some(served_late.read_no) {
+              let was_now = self.lock_was(ws)
+              match was_now.head {
+                Some(hw) if !was_now.off && was_now.cloud_only && hw.genesis == was_g => {
+                  got[at] = Some(served_late)
+                  match (served_late.head, served_late.entries) {
+                    (Some(hl), Some(es)) if hl.genesis != was_g && es.length() == hl.seq + 1 && late_redecide_count[0] < stations.length() => {
+                      late_redecide_count[0] += 1
+                      let merged_served : Array[LockServed] = []
+                      for j in 0..<got.length() {
+                        match got[j] {
+                          Some(x) if p_once.read_nos.get(x.id) == Some(x.read_no) => merged_served.push(x)
+                          _ => ()
+                        }
+                      }
+                      self.lock_read_decide_k(f, was_now, ends, stations, merged_served, refusal_rev, off_before, fn(out2 : LockReadOut) -> Unit {
+                        if !self.lock_read_stands(f) {
+                          return
+                        }
+                        if out2.got {
+                          let decided = match self.lock_record_state(ws) {
+                            LockRecordState::Held => true
+                            LockRecordState::None | LockRecordState::Absent => !self.lock_head_unheld(ws)
+                            LockRecordState::Undecided => false
+                          }
+                          let whole = out2.err.is_none() && given_failed[0].is_none()
+                          self.lock_read_part(ws).known = whole && decided
+                          if whole {
+                            self.lock_reads_stood(ws, merged_served)
+                          }
+                          self.bind_and_keep_person_soon(ws)
+                          self.own_lock_soon(ws)
+                          self.moved_by_self_soon(ws)
+                        }
+                        if self.lock_obs_delta_changed(ws) {
+                          self.tell_lock_view_changed(ws)
+                        }
+                      }, given_failed=given_failed[0], notify_obs=obs_notify_on[0])
+                    }
+                    _ => ()
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          None => ()
+        }
         return
       }
       got[at] = s

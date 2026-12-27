@@ -88,6 +88,10 @@ fn ClientCore::workspace_lock_head_told(self : ClientCore, sub : String, ws : St
     _ => return
   }
   if told_genesis != genesis {
+    match self.lock_writes.reads.get(ws) {
+      Some(p_u) => { p_u.moved_return_unproven = None }
+      None => ()
+    }
     // (a moved chain held and the cloud's another: the linear one an owner said follows it, maybe, read of the cloud
     // with its return, in this workspace whether in view or not, one read at a time, the newest head told meanwhile
     // read after it)

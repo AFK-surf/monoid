@@ -160,7 +160,7 @@ fn ClientCore::note_lock_station_refusal(self : ClientCore, ws : String, id : St
 }
 
 /// A read can clear only an observation that predates it, even when another station has already reopened the lock.
-fn ClientCore::clear_lock_station_refusals(self : ClientCore, ws : String, id : Option[String], at : Int64) -> Unit {
+fn ClientCore::clear_lock_station_refusals(self : ClientCore, ws : String, id : Option[String], at : Int64, emit_lock_updated : Bool = true) -> Unit {
   let p = self.lock_read_part(ws)
   self.ensure_lock_obs_snapshot(ws)
   let reopened_before = self.lock_reopened(ws)
@@ -178,7 +178,7 @@ fn ClientCore::clear_lock_station_refusals(self : ClientCore, ws : String, id : 
   if changed {
     self.pair_lock_moved(ws)
     self.pair_changed()
-    if self.lock_obs_delta_changed(ws) {
+    if emit_lock_updated && self.lock_obs_delta_changed(ws) {
       self.tell_lock_view_changed(ws)
     }
     if reopened_before != self.lock_reopened(ws) {

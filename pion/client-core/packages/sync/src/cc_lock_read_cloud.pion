@@ -33,9 +33,18 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
           return
         }
         if self.lock_cloud_ahead(ws) {
-          self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
+          let is_moved_now = {
+            let w_now = self.lock_was(ws)
+            w_now.moved || views::moved_root(w_now.entries).is_some()
+          }
+          let doc_ahead = match (self.lock_was(ws).head, self.lock_view_says(ws)) {
+            (Some(held), Some(says)) => says.genesis != held.genesis || !(says.seq >= 0 && says.seq < self.lock_was(ws).entries.length() && lock_entry_seq(self.lock_was(ws).entries[says.seq]) == says.seq && lock_entry_hash(self.lock_was(ws).entries[says.seq], native_lock_crypto()) == says.hash)
+            _ => false
+          }
+          let foreign_only = !doc_ahead && is_moved_now
+          self.read_lock_cloud_shared_k(f, ends, fn(cloud : LockReadOut) -> Unit {
             k(LockReadOut::{ got: out.got, err: lock_read_merged_err(out.err, cloud.err), cloud: out.cloud })
-          })
+          }, foreign_only=foreign_only)
         } else {
           k(out)
         }
@@ -48,7 +57,7 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
     }
     let cloud_read = fn() -> Unit {
       // (the stations' failure kept beside the cloud's, the wait it asks for first)
-      self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
+      self.read_lock_cloud_shared_k(f, ends, fn(cloud : LockReadOut) -> Unit {
         k(LockReadOut::{ got: cloud.got, err: lock_read_merged_err(out.err, cloud.err), cloud: cloud.cloud })
       })
     }
@@ -89,6 +98,113 @@ fn ClientCore::lock_has_foreign_station_head(self : ClientCore, ws : String, hel
   }
 }
 
+fn ClientCore::lock_foreign_heads_sig(self : ClientCore, ws : String, held_genesis : String) -> String {
+  match self.lock_writes.reads.get(ws) {
+    Some(p) => {
+      let parts : Array[String] = []
+      for id in p.heads.keys() {
+        if p.unreachable.contains(id) {
+          continue
+        }
+        match p.heads.get(id) {
+          Some(Some(h)) if h.genesis != held_genesis => parts.push(id + ":" + h.hash)
+          _ => ()
+        }
+      }
+      parts.sort()
+      parts.join(",")
+    }
+    None => ""
+  }
+}
+
+/// Shared single-flight cloud lock read with rate-limit gating and unproven foreign-head suppression.
+fn ClientCore::read_lock_cloud_shared_k(
+  self : ClientCore,
+  f : LockReadFence,
+  ends : Int,
+  k : (LockReadOut) -> Unit,
+  foreign_only : Bool = false,
+) -> Unit {
+  let ws = f.ws
+  let nothing = LockReadOut::{ got: false, err: None, cloud: false }
+  if !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
+    k(nothing)
+    return
+  }
+  let was = self.lock_was(ws)
+  let key_g = match was.head { Some(h) => h.genesis; None => "" }
+  let held_h = match was.head { Some(h) => h.hash; None => "" }
+  if foreign_only {
+    if self.lock_limited_closed() {
+      self.lock_limited_later("lock/" + ws)
+      k(nothing)
+      return
+    }
+    let foreign_sig = self.lock_foreign_heads_sig(ws, key_g)
+    let cloud_says_h = self.lock_view_cloud_says(ws).unwrap_or("")
+    let p_chk = self.lock_read_part(ws)
+    if p_chk.moved_return_unproven == Some((held_h, foreign_sig, cloud_says_h)) {
+      k(nothing)
+      return
+    }
+  }
+  let p = self.lock_read_part(ws)
+  match p.cloud_read_inflight {
+    Some((tok, g, waiters)) if g == key_g => {
+      waiters.push(k)
+      let _ = tok
+      return
+    }
+    _ => ()
+  }
+  let cloud_says_h = if foreign_only { self.lock_view_cloud_says(ws).unwrap_or("") } else { "" }
+  p.cloud_read_seq += 1
+  let tok = p.cloud_read_seq
+  let waiters : Array[(LockReadOut) -> Unit] = [k]
+  p.cloud_read_inflight = Some((tok, key_g, waiters))
+  self.read_lock_cloud_k(f, ends, fn(out : LockReadOut) -> Unit {
+    if out.err == Some("rate_limited") && self.lock_read_stands(f) {
+      self.lock_limited()
+      self.lock_limited_later("lock/" + ws)
+    }
+    if foreign_only && self.lock_read_stands(f) && out.err.is_none() {
+      let now_h = match self.lock_was(ws).head { Some(h) => h.hash; None => "" }
+      if now_h == held_h {
+        let now_sig = self.lock_foreign_heads_sig(ws, key_g)
+        let now_says = self.lock_view_cloud_says(ws).unwrap_or("")
+        if now_says == cloud_says_h {
+          self.lock_read_part(ws).moved_return_unproven = Some((held_h, now_sig, cloud_says_h))
+        }
+      }
+    }
+    let drained : Array[(LockReadOut) -> Unit] = []
+    if self.lock_read_stands(f) {
+      let p2 = self.lock_read_part(ws)
+      match p2.cloud_read_inflight {
+        Some((cur_tok, _, ws_list)) if cur_tok == tok => {
+          for w in ws_list {
+            drained.push(w)
+          }
+          p2.cloud_read_inflight = None
+        }
+        _ => {
+          for w in waiters {
+            drained.push(w)
+          }
+        }
+      }
+    } else {
+      for w in waiters {
+        drained.push(w)
+      }
+    }
+    for w in drained {
+      w(out)
+    }
+  })
+}
+
 /// Coalesced cloud `movedReturn` check triggered when a single-station or late read observes a foreign head.
 fn ClientCore::maybe_check_moved_return_cloud(self : ClientCore, f : LockReadFence, ends : Int) -> Unit {
   let ws = f.ws
@@ -106,33 +222,16 @@ fn ClientCore::maybe_check_moved_return_cloud(self : ClientCore, f : LockReadFen
   if !self.lock_has_foreign_station_head(ws, held.genesis) {
     return
   }
-  let p = self.lock_read_part(ws)
-  if p.moved_return_checking == Some(held.genesis) {
-    return
-  }
-  p.moved_return_checking = Some(held.genesis)
-  let clear = fn() -> Unit {
-    let p2 = self.lock_read_part(ws)
-    if p2.moved_return_checking == Some(held.genesis) {
-      p2.moved_return_checking = None
-    }
-  }
   self.after_ws_pull(ws, fn(_ : Bool) -> Unit {
     if !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
-      clear()
       return
     }
     let now = self.lock_was(ws)
     match now.head {
       Some(h) if !now.off && h.genesis == held.genesis && (now.moved || views::moved_root(now.entries).is_some()) && self.lock_has_foreign_station_head(ws, held.genesis) => ()
-      _ => {
-        clear()
-        return
-      }
+      _ => return
     }
-    self.read_lock_cloud_k(f, ends, fn(_ : LockReadOut) -> Unit {
-      clear()
-    })
+    self.read_lock_cloud_shared_k(f, ends, fn(_ : LockReadOut) -> Unit { () }, foreign_only=true)
   })
 }
 
@@ -632,7 +731,25 @@ fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : Waitin
     Ok(_) => ()
     Err(_) => return MovedTry::Waiting
   }
-  match self.apply_lock_chain_for_workspace(ws, waiting.entries, waiting.head.genesis, emit_rejected=false, from_station=true, swap_from=Some((waiting.held.genesis, waiting.held.hash))) {
+  let scrubbed_ids : Array[String] = []
+  match self.lock_writes.reads.get(ws) {
+    Some(p0) => {
+      for id in p0.heads.keys() {
+        match p0.heads.get(id) {
+          Some(Some(h)) if h.genesis == waiting.held.genesis => scrubbed_ids.push(id)
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  match self.apply_lock_chain_for_workspace(
+    ws, waiting.entries, waiting.head.genesis,
+    emit_rejected=false, from_station=true,
+    swap_from=Some((waiting.held.genesis, waiting.held.hash)),
+    retire_old=true,
+    swap_refusal_rev=Some(waiting.refusal_rev),
+  ) {
     Ok(_) => {
       let_go()
       self.lock_writes.returned_to.set(ws, waiting.head.genesis)
@@ -640,28 +757,6 @@ fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : Waitin
       for i in 0..<waiting.entries.length() {
         p.shown.set(lock_entry_hash(waiting.entries[i], c), true)
       }
-      // Invalidate pre-swap in-flight station reads so late `G_old` replies cannot repopulate `p.heads`.
-      for id in p.read_nos.keys() {
-        p.read_nos.set(id, p.read_nos.get(id).unwrap_or(0) + 1)
-      }
-      p.stood.clear()
-      let scrubbed_ids : Array[String] = []
-      for id in p.heads.keys() {
-        match p.heads.get(id) {
-          Some(Some(h)) if h.genesis == waiting.held.genesis => {
-            p.heads.set(id, None)
-            scrubbed_ids.push(id)
-          }
-          _ => ()
-        }
-      }
-      p.carried.clear()
-      p.forks.clear()
-      p.kept_bodies_memo = None
-      p.kept_logs_memo = None
-      self.clear_reset_genesis(ws)
-      self.clear_lock_station_refusals(ws, None, waiting.refusal_rev)
-      self.sync_lock_obs_snapshot(ws)
       if sync_scrubbed && scrubbed_ids.length() > 0 {
         self.read_lock_of_k(ws, scrubbed_ids, fn(_ : LockReadOut) -> Unit { () }, check_moved_return=false)
       }
@@ -674,13 +769,16 @@ fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : Waitin
 /// A return waiting in `ws` (`moved_return`) tried again: a log or body was kept, or the person's own lock moved on.
 fn ClientCore::moved_return_again(self : ClientCore, ws : String) -> Unit {
   match self.lock_writes.reads.get(ws) {
-    Some(p) => match p.moved_return {
-      Some(w) => {
-        match self.try_moved_return(ws, w) {
-          _ => ()
+    Some(p) => {
+      p.moved_return_unproven = None
+      match p.moved_return {
+        Some(w) => {
+          match self.try_moved_return(ws, w) {
+            _ => ()
+          }
         }
+        None => ()
       }
-      None => ()
     }
     None => ()
   }

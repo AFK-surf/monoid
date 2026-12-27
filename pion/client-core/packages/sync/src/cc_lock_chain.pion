@@ -16,6 +16,9 @@ fn ClientCore::apply_lock_chain_for_workspace(
   from_station : Bool = false,
   swap_from : Option[(String, String)] = None,
   kept : Option[MovedKept] = None,
+  allow_cloud_only_replace : Bool = false,
+  retire_old : Bool = false,
+  swap_refusal_rev : Option[Int64] = None,
 ) -> Result[VerifiedWorkspaceLock, String] {
   let tell_rejected = fn(msg : String) -> Unit {
     if emit_rejected {
@@ -103,7 +106,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
     _ => false
   }
   let replacing = match cur_root {
-    Some(pinned) => if pinned != root_hash { swapping || cur_disabled || (from_station && !cloud_only && was_cloud_only) } else { false }
+    Some(pinned) => if pinned != root_hash { swapping || cur_disabled || (from_station && !cloud_only && was_cloud_only && allow_cloud_only_replace) } else { false }
     None => false
   }
   match cur_root {
@@ -410,6 +413,17 @@ fn ClientCore::apply_lock_chain_for_workspace(
           }
         }
       }
+      if replacing {
+        match cur_root {
+          Some(old_g) if old_g != v.state.genesis => {
+            if retire_old {
+              self.keep_retired_genesis(target_ws, old_g)
+            }
+            self.isolate_read_obs_on_root_swap(target_ws, old_g, swap_refusal_rev)
+          }
+          _ => ()
+        }
+      }
       self.lock_digest_by_ws.set(target_ws, new_full)
       self.lock_sec_digest_by_ws.set(target_ws, new_sec)
       if full_changed {
@@ -710,7 +724,15 @@ fn ClientCore::handle_lock_event_for_workspace(
   if root.length() == 0 {
     return Err("missing lock root")
   }
-  // (a station's word: a lock the cloud alone kept may give way to it; one it keeps is no longer the cloud's alone)
+  // Never replace a cloud-only root from a single uncorroborated SSE event; verify across all stations first.
+  if existing_root.is_some() && existing_root != Some(root) && self.lock_cloud_only_marked(target_ws) {
+    match sync_opt {
+      Some(sy) => sy.schedule_lock_refresh(self.rt)
+      None => self.refresh_lock_if_idle(target_ws)
+    }
+    return Err("lock root mismatch: verifying across stations")
+  }
+  // (a station's word: a lock the cloud alone kept may give way to it only when same-root confirmed or cross-station verified)
   match self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected, from_station=true) {
     Ok(_) => Ok(())
     Err(msg) => Err(msg)
