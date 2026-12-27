@@ -370,6 +370,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   step_stats : Option[S3StepStats] = None,
   on_oversized : (String) -> Unit = fn(_) {}) -> Result[LiveStagedPass, String] {
   let stager = LiveStagedPass::new(plan.view)?
+  if let Some(ss) = step_stats { ss.skip_missing = 0; ss.skip_oversized = 0; ss.skip_read_err = 0 }
   for h in plan.inv.present.keys() { stager.present.set(h, true) }
   let paths : Map[String, String] = Map::new()
   let ask = fn(batch : Array[String]) -> Result[Unit, String] {
@@ -429,7 +430,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
       ask(batch)?
     }
     if !attachment && stager.present.contains(hash) { continue }
-    if attachment && !chunk && head.files[hash] > PLACE_MOST.to_int64() { on_oversized(hash); live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash])?; continue }
+    if attachment && !chunk && head.files[hash] > PLACE_MOST.to_int64() { on_oversized(hash); live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash], step_stats=step_stats, reason="oversized")?; continue }
     let path = paths.get(hash).unwrap_or("")
     let mut used = path
     let mut miss_r = ""
@@ -451,7 +452,10 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
         if let Some(ss) = step_stats { ss.uploaded_chunks += 1; ss.uploaded_bytes += b.length().to_int64() }
       }
       None if tf.contains(hash) => return s3_missing_chunk(on_chunk_miss, if path == "" { "source_none" } else if reloaded && (miss_r == "hash_changed" || miss_r == "origin_not_file") { "reload_err" } else { "reload_none" }, hash, miss_r, used)
-      None => { if miss_r == "oversized" { on_oversized(hash) }; live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash])? }
+      None => {
+        let skip_r = if miss_r == "oversized" { on_oversized(hash); "oversized" } else if miss_r == "origin_missing" || path == "" { "missing" } else { "read_err" }
+        live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash], step_stats=step_stats, reason=skip_r)?
+      }
     }
   }
   live_note_step_remaining(plan, stager, head, tf, step_stats)

@@ -51,6 +51,7 @@ let CATALOG_WRITER_SEQ : AtomicInt = AtomicInt::new(0)
 // `Catalog::sweep` runs, so an unlocked Phase 1 publisher detects concurrent catalog changes or sweeps in Phase 2.
 let CATALOG_MOD_SEQ : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 let CATALOG_SWEEP_SEQ : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+let CATALOG_LIVE_REPLAY : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 // Per-fence bounded pin-hash chain for commits that neither mutate archive/CAS/bundle entries nor record tombstones.
 // Unlisted commits (deletes, sweeps, non-live retires, cross-station commits, direct pin saves) stay fail-closed.
 let catalog_pin_chain_max : Int = 256
@@ -203,7 +204,6 @@ pub fn flush_catalog_lock_stats(
 }
 
 let catalog_busy : String = "Backup catalog busy"
-
 let catalog_wait_cancelled : String = "Backup catalog wait cancelled"
 
 fn catalog_fence_key(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> String {
@@ -211,31 +211,29 @@ fn catalog_fence_key(t : station_replica::NormalizedS3Target, ws : String, origi
 }
 
 fn catalog_mod_seq(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Int {
-  let key = catalog_fence_key(t, ws, origin)
-  let v = CATALOG_MOD_SEQ.with_lock(fn(m) {
-    let n = m.get(key).unwrap_or(0)
-    n
-  })
-  v
+  let k = catalog_fence_key(t, ws, origin); CATALOG_MOD_SEQ.with_lock(fn(m) { m.get(k).unwrap_or(0) })
 }
 
 fn catalog_note_mod(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Unit {
-  let key = catalog_fence_key(t, ws, origin)
-  CATALOG_MOD_SEQ.with_lock(fn(m) { m.set(key, m.get(key).unwrap_or(0) + 1) })
+  let k = catalog_fence_key(t, ws, origin); CATALOG_MOD_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) })
 }
 
 fn catalog_sweep_seq(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Int {
-  let key = catalog_fence_key(t, ws, origin)
-  let v = CATALOG_SWEEP_SEQ.with_lock(fn(m) {
-    let n = m.get(key).unwrap_or(0)
-    n
-  })
-  v
+  let k = catalog_fence_key(t, ws, origin); CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.get(k).unwrap_or(0) })
 }
 
 fn catalog_note_sweep(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Unit {
-  let key = catalog_fence_key(t, ws, origin)
-  CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.set(key, m.get(key).unwrap_or(0) + 1) })
+  let k = catalog_fence_key(t, ws, origin); CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) })
+}
+
+fn catalog_note_remote_replay(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Unit {
+  let k = replay_database(db).unwrap_or("") + "\n" + catalog_fence_key(t, ws, origin)
+  CATALOG_LIVE_REPLAY.with_lock(fn(m) { m.set(k, true) })
+}
+
+fn catalog_take_live_replay(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Bool {
+  let k = replay_database(db).unwrap_or("") + "\n" + catalog_fence_key(t, ws, origin)
+  CATALOG_LIVE_REPLAY.with_lock(fn(m) { let had = m.contains(k); if had { let _ = m.remove(k) }; had })
 }
 
 fn catalog_note_archive_preserving_pin(
@@ -790,8 +788,10 @@ pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Tar
     },
     save: fn(pin : station_replica::FencePin, clear : Bool) -> Result[Unit, String] {
       check()?
+      let had_local = expected.is_some()
       save_catalog_pin(db, domain, expected, pin, clear, ws, origin, target, pending)?
       expected = Some(pin)
+      if clear && had_local { catalog_note_remote_replay(db, target, ws, origin) }
       Ok(())
     },
   })
