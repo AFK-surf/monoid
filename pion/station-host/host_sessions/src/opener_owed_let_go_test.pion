@@ -1,6 +1,7 @@
 // A leader that let go of a chat on another station comes back to one that has rows of it from before: what it was owed of
 // that chat is owed no more, whichever way it comes.
 import "base_codec"
+import "job_runs"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -56,6 +57,38 @@ test "opener_owed: a leader that let go of a chat elsewhere is owed nothing of i
     ov_move(g, a, "p")
     debug_assert(lg_led(a) == "st-a=" + led.to_string(), "rows " + lg_led(a))
     debug_assert(a.stage("t1:all_done") == (if led == 0 { "read" } else { "owed" }), led.to_string() + ": " + a.stage("t1:all_done"))
+    for s in [a, c, g] { s.close() }
+  }
+}
+
+// `c` and its leader come from `from` to `to` together: the rows of both are put there before either is shown.
+fn lg_both_come(from : OoStation, to : OoStation, order : Array[String]) -> Unit {
+  jno_must_run(to.db, "UPDATE sessions SET ws=?1 WHERE key IN ('p','c')", [base_codec::json_str("coming:" + OO_WS)])
+  for key in ["c", "p"] {
+    let rows = match from.db.all("SELECT * FROM opened_chats WHERE (child_station='' AND child=?1) OR (parent_station='' AND parent=?1)", [base_codec::json_str(key)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+    debug_assert(rows.length() > 0, "rows of " + key)
+    debug_assert(to.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for r in rows { let _ = handoff_chat_put_opened(t, key, handoff_row_to_json(r), from.name, to.name, "")? }
+      Ok(())
+    }).is_ok(), "put " + key)
+  }
+  for key in order { ov_shown(to, key); from.went(key, to.name) }
+}
+
+test "opener_owed: a chat that comes back together with its leader is still led by it, whichever is shown first" (w : World) {
+  station_sys::set_world(w)
+  for order in [["p", "c"], ["c", "p"]] {
+    let (c, a, g) = on_three(w)
+    ov_move(c, a, "c")
+    ov_move(a, g, "c")
+    ov_move(a, g, "p")
+    lg_both_come(g, a, order)
+    let why = order[0] + " first"
+    debug_assert(ov_rows(a) == ":p@", why + ", rows " + ov_rows(a))
+    debug_assert(job_runs::opener_owed_leader(job_runs::RunsDb::of(a.db), "c") is Ok("p"), why + ": led by nobody")
+    a.ends("c", "t2")
+    a.looks()
+    debug_assert(a.heard("p").length() == 1, why + ": told " + a.heard("p").length().to_string() + ", " + a.stage("t2:all_done"))
     for s in [a, c, g] { s.close() }
   }
 }
