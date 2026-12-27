@@ -1,0 +1,301 @@
+// Shared optional-raw and legacy fallback helpers for `live_publish` (Wave 10A R20).
+// Keeps unreferenced corrupt raw candidates (`head.files` entries not in `native_refs` or `carry`)
+// from blocking local reads, while failing closed whenever a required/sibling entry shares a pack.
+import "host_runtime"
+import "station_replica"
+
+fn live_optional_wanted(
+  head : station_replica::Head,
+  wanted : Map[String, Bool],
+  native_refs : Map[String, Bool],
+  carry : LiveCarry,
+) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for hash in head.files.keys() {
+    if wanted.contains(hash) && !native_refs.contains(hash) && !carry.cas.contains(hash) && !carry.bundle_entries.contains(hash) {
+      out.set(hash, true)
+    }
+  }
+  out
+}
+
+fn live_opt_paths(paths : Map[String, String], optional_wanted : Option[Map[String, Bool]]) -> Option[Map[String, Bool]] {
+  let opt = match optional_wanted { Some(m) if m.length() > 0 => m; _ => return None }
+  let out : Map[String, Bool] = Map::new()
+  let blocked : Map[String, Bool] = Map::new()
+  for hash in paths.keys() {
+    let p = paths[hash]
+    if opt.contains(hash) {
+      if !blocked.contains(p) { out.set(p, true) }
+    } else {
+      let _ = out.remove(p)
+      blocked.set(p, true)
+    }
+  }
+  if out.length() > 0 { Some(out) } else { None }
+}
+
+fn live_all_optional(hashes : Array[String], optional_wanted : Option[Map[String, Bool]]) -> Bool {
+  let opt = match optional_wanted { Some(m) if m.length() > 0 => m; _ => return false }
+  if hashes.length() == 0 { return false }
+  for h in hashes { if !opt.contains(h) { return false } }
+  true
+}
+
+fn live_check_corrupt_pack_conflicts(
+  inv_state : LiveInvState,
+  carry : LiveCarry,
+  loc : String,
+  err : String,
+  extra_locs : Option[Array[String]] = None,
+) -> Result[Unit, String] {
+  let p = loc.split(" ")[0]
+  if p == "" { return Ok(()) }
+  for bl in carry.broken_locs.keys() {
+    if bl != loc && bl.split(" ")[0] == p { return Err(catalog_bad) }
+  }
+  if let Some(xs) = extra_locs {
+    for gl in xs {
+      if gl != loc && gl.split(" ")[0] == p { return Err(catalog_bad) }
+    }
+  }
+  for h in inv_state.verified_small.keys() {
+    let vloc = inv_state.verified_small[h]
+    if vloc.split(" ")[0] == p { return Err(if vloc != loc { catalog_bad } else { err }) }
+  }
+  Ok(())
+}
+
+fn live_note_optional_missing_loc(
+  hash : String,
+  loc : String,
+  inv_state : LiveInvState,
+  verified_packs : Option[LiveVerifiedPacks],
+  carry : LiveCarry,
+  existing_non_empty : Bool,
+) -> Result[Bool, String] {
+  let p = loc.split(" ")[0]
+  if p != "" {
+    for bl in carry.broken_locs.keys() { if bl != loc && bl.split(" ")[0] == p { return Err(catalog_bad) } }
+    for h in inv_state.verified_small.keys() {
+      let vloc = inv_state.verified_small[h]
+      if vloc != loc && vloc.split(" ")[0] == p { return Err(catalog_bad) }
+    }
+  }
+  let bad_map : Map[String, Bool] = Map::new()
+  bad_map.set(loc, true)
+  let added = live_note_new_broken_locs(bad_map, carry, verified_packs)
+  live_clear_verified(inv_state, hash)
+  if added && existing_non_empty { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  Ok(false)
+}
+
+fn live_recheck_optional_entry(
+  snap : LiveSnapshot,
+  hash : String,
+  inv_state : LiveInvState,
+  verified_packs : Option[LiveVerifiedPacks],
+  carry : LiveCarry,
+  existing_non_empty : Bool,
+  from_stale_seq : Bool = false,
+) -> Result[Bool, String] {
+  let not_found = s3_error_text(station_replica::S3ErrorKind::NotFound)
+  let tmp_st = LiveInvState::new()
+  match live_recheck_entry(snap, hash, tmp_st, from_stale_seq=from_stale_seq, verified_packs=verified_packs) {
+    Ok(()) => {
+      if let Some(bad_loc) = tmp_st.confirmed_broken_locators.get(hash) {
+        return live_note_optional_missing_loc(hash, bad_loc, inv_state, verified_packs, carry, existing_non_empty)
+      }
+      if tmp_st.inv.present.contains(hash) {
+        live_sync_rechecked_entry(inv_state, tmp_st, hash)
+        return Ok(true)
+      }
+      live_clear_verified(inv_state, hash)
+      Ok(false)
+    }
+    Err(e) if e == S3_STOPPED || e == LIVE_PLAN_RETRY_SENTINEL => Err(e)
+    Err(e) if e == not_found || live_adopt_prior_pack_missing_or_corrupt(e) || e == "Invalid S3 object size" => {
+      let cur_c = match snap.read_cat_get("c:" + hash)? { Some(v) => v; None => { live_clear_verified(inv_state, hash); return Ok(false) } }
+      if cur_c != "b:s:" + hash {
+        if e == "Invalid S3 object size" { live_clear_verified(inv_state, hash); return Ok(false) }
+        return Err(e)
+      }
+      let cur_loc = match snap.read_cat_get(cur_c)? { Some(v) => v; None => return Err(e) }
+      if let Some(vp) = verified_packs { vp.remove(cur_loc) }
+      if e == not_found {
+        return live_note_optional_missing_loc(hash, cur_loc, inv_state, verified_packs, carry, existing_non_empty)
+      }
+      live_check_corrupt_pack_conflicts(inv_state, carry, cur_loc, e)?
+      if existing_non_empty { carry.skip_existing_trust = true; return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+      live_clear_verified(inv_state, hash)
+      Ok(false)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+fn live_recheck_inv_entry(
+  snap : LiveSnapshot,
+  hash : String,
+  st : LiveInvState,
+  from_stale_seq : Bool,
+  verified_packs : Option[LiveVerifiedPacks],
+  optional_wanted : Option[Map[String, Bool]],
+  carry : Option[LiveCarry],
+  existing_non_empty : Bool,
+) -> Result[Unit, String] {
+  if match optional_wanted { Some(m) => m.contains(hash); None => false } {
+    let _ = live_recheck_optional_entry(snap, hash, st, verified_packs, carry.unwrap_or(LiveCarry::new()), existing_non_empty, from_stale_seq=from_stale_seq)?
+    Ok(())
+  } else {
+    live_recheck_entry(snap, hash, st, from_stale_seq=from_stale_seq, verified_packs=verified_packs)
+  }
+}
+
+fn live_handle_inv_pack_err(
+  snap : LiveSnapshot,
+  st : LiveInvState,
+  verified_packs : Option[LiveVerifiedPacks],
+  carry : Option[LiveCarry],
+  optional_wanted : Option[Map[String, Bool]],
+  existing_non_empty : Bool,
+  locator : String,
+  hashes : Array[String],
+  extra_locs : Array[String],
+  b_seq : Map[String, Int],
+  err : String,
+) -> Result[Unit, String] {
+  let not_found = s3_error_text(station_replica::S3ErrorKind::NotFound)
+  if err == not_found {
+    let mut stale = snap.has_changed()
+    if !stale { for h in hashes { if b_seq.get(h).unwrap_or(-1) != snap.mod_seq { stale = true; break } } }
+    if !stale {
+      if !live_inventory_has_carry(carry, hashes) && !live_all_optional(hashes, optional_wanted) { return Err(err) }
+      live_mark_inv_broken_pack(st, verified_packs, locator, hashes)
+      return Ok(())
+    }
+    if snap.has_changed() { snap.refresh()? }
+    for h in hashes { live_recheck_inv_entry(snap, h, st, false, verified_packs, optional_wanted, carry, existing_non_empty)? }
+    return Ok(())
+  }
+  if live_adopt_prior_pack_missing_or_corrupt(err) || err == "Invalid S3 object size" {
+    if live_inventory_has_carry(carry, hashes) {
+      live_mark_inv_broken_pack(st, verified_packs, locator, hashes)
+      return Ok(())
+    }
+    if live_all_optional(hashes, optional_wanted) {
+      let eff_carry = carry.unwrap_or(LiveCarry::new())
+      live_check_corrupt_pack_conflicts(st, eff_carry, locator, err, extra_locs=Some(extra_locs))?
+      if existing_non_empty { eff_carry.skip_existing_trust = true; return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+      if let Some(vp) = verified_packs { vp.remove(locator) }
+      for h in hashes { live_clear_verified(st, h) }
+      return Ok(())
+    }
+  }
+  Err(err)
+}
+
+fn live_use_legacy_raw_over_bad_c(
+  level : S3Level,
+  head : station_replica::Head,
+  plan : LivePlan,
+  carry : LiveCarry,
+  hash : String,
+  bytes : Bytes,
+) -> Result[Bool, String] {
+  let (meta_c, _) = cas_pack(bytes)
+  let stored = meta_c.stored_sha256
+  if stored == hash { return Ok(false) }
+  let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
+  let stale = fn() -> Bool { catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq }
+  let c_val = match plan.cat.get("c:" + stored) {
+    Ok(Some(v)) => v
+    Ok(None) => return Ok(false)
+    Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
+    Err(e) if live_is_stale_read_error(e) && stale() => return Ok(false)
+    Err(e) => return Err(e)
+  }
+  let is_corrupt = fn(e : String) -> Bool {
+    e.starts_with("S3 412") || live_adopt_prior_pack_missing_or_corrupt(e) || e == "Invalid S3 object size"
+  }
+  let not_found = s3_error_text(station_replica::S3ErrorKind::NotFound)
+  if c_val == "b:s:" + stored {
+    let plan_st = LiveInvState::{
+      inv: plan.inv, verified_cas: plan.verified_cas, verified_small: plan.verified_small,
+      verified_c_pages: plan.verified_c_pages, verified_b_pages: plan.verified_b_pages,
+      confirmed_broken_paths: plan.confirmed_broken_paths, confirmed_broken_locators: plan.confirmed_broken_locators,
+    }
+    let b_loc = match plan.cat.get(c_val) {
+      Ok(Some(v)) => v
+      Ok(None) => ""
+      Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
+      Err(e) if live_is_stale_read_error(e) && stale() => return Ok(false)
+      Err(e) => return Err(e)
+    }
+    let mut bad_err : Option[String] = if b_loc == "" { Some(catalog_bad) } else { None }
+    if bad_err.is_none() {
+      let obj_path = live_bundle_path(plan.cat, b_loc)?
+      match plan.cat.get("p:" + obj_path) {
+        Ok(Some(_)) => ()
+        Ok(None) => bad_err = Some(catalog_bad)
+        Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
+        Err(e) if live_is_stale_read_error(e) && stale() => return Ok(false)
+        Err(e) => return Err(e)
+      }
+    }
+    if bad_err.is_none() {
+      match plan.cat.verify_small([c_val], eviction=true, cancelled=stop) {
+        Ok(()) => return Ok(false)
+        Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
+        Err(e) if e == not_found => return Ok(false)
+        Err(e) if live_is_stale_read_error(e) && stale() => return Ok(false)
+        Err(e) if is_corrupt(e) => bad_err = Some(e)
+        Err(e) => return Err(e)
+      }
+    }
+    if stale() { return Ok(false) }
+    let err = bad_err.unwrap_or(catalog_bad)
+    if b_loc != "" { live_check_corrupt_pack_conflicts(plan_st, carry, b_loc, err)? }
+    if plan.existing.length() > 0 { carry.skip_existing_trust = true }
+    let _ = carry.cas.remove(stored)
+    let _ = carry.bundle_entries.remove(stored)
+    return Ok(true)
+  }
+  let obj_path = live_key(plan.cat, "cas", c_val)?
+  match live_exists_sink(plan.cat.sink, obj_path) {
+    Ok(true) => ()
+    Ok(false) => return Ok(false)
+    Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
+    Err(e) if e == "Invalid S3 object size" => {
+      if stale() { return Ok(false) }
+      if plan.existing.contains(stored) { carry.skip_existing_trust = true }
+      let _ = carry.cas.remove(stored)
+      return Ok(true)
+    }
+    Err(e) => return Err(e)
+  }
+  match plan.cat.get("p:" + obj_path) {
+    Ok(Some(_)) => ()
+    Ok(None) => {
+      if stale() { return Ok(false) }
+      if plan.existing.contains(stored) { carry.skip_existing_trust = true }
+      let _ = carry.cas.remove(stored)
+      return Ok(true)
+    }
+    Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
+    Err(e) if live_is_stale_read_error(e) && stale() => return Ok(false)
+    Err(e) => return Err(e)
+  }
+  match plan.cat.verify_direct(obj_path, fn() { () }, cancelled=stop) {
+    Ok(()) => Ok(false)
+    Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => Err(S3_STOPPED)
+    Err(e) if e == not_found => Ok(false)
+    Err(e) if live_is_stale_read_error(e) && stale() => Ok(false)
+    Err(e) if is_corrupt(e) && !stale() => {
+      if plan.existing.contains(stored) { carry.skip_existing_trust = true }
+      let _ = carry.cas.remove(stored)
+      Ok(true)
+    }
+    Err(e) => Err(e)
+  }
+}

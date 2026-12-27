@@ -38,6 +38,7 @@ fn live_probe_legacy_raw_fallback(
   inv_state : LiveInvState,
   verified_packs : Option[LiveVerifiedPacks],
   carry : LiveCarry,
+  existing_non_empty : Bool = false,
 ) -> Result[Bool, String] {
   if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
   let c_val = match snap.read_cat_get("c:" + hash) {
@@ -52,19 +53,7 @@ fn live_probe_legacy_raw_fallback(
       Err(e) => return Err(e)
     }
   }
-  let tmp_st = LiveInvState::new()
-  live_recheck_entry(snap, hash, tmp_st, verified_packs=verified_packs)?
-  if let Some(bad_loc) = tmp_st.confirmed_broken_locators.get(hash) {
-    let bad_map : Map[String, Bool] = Map::new()
-    bad_map.set(bad_loc, true)
-    let _ = live_note_new_broken_locs(bad_map, carry, verified_packs)
-    return Ok(false)
-  }
-  if tmp_st.inv.present.contains(hash) {
-    live_sync_rechecked_entry(inv_state, tmp_st, hash)
-    return Ok(true)
-  }
-  Ok(false)
+  live_recheck_optional_entry(snap, hash, inv_state, verified_packs, carry, existing_non_empty)
 }
 
 fn live_broken_hits_small(inv_state : LiveInvState, carry : LiveCarry, hit_existing : Bool) -> Result[Bool, String] {
@@ -257,8 +246,10 @@ fn live_note_step_remaining(
   let ss = match stats { Some(s) => s; None => return }
   let mut rem_n = 0
   let mut rem_b = 0L
-  for h in plan.need {
-    if stager.present.contains(h) || stager.newly_written.contains(h) { continue }
+  for i in 0..<plan.need.length() {
+    let h = plan.need[i]
+    let done = if i < plan.attachments { plan.meta.contains(h) || stager.meta.contains(h) } else { stager.present.contains(h) || stager.newly_written.contains(h) }
+    if done { continue }
     rem_n += 1
     rem_b += tf.get(h).unwrap_or(head.files.get(h).unwrap_or(0L))
   }
@@ -408,6 +399,7 @@ fn live_verify_legacy_reuse_unlocked(
   verified_packs : Option[LiveVerifiedPacks] = None,
   carry : Option[LiveCarry] = None,
 ) -> Result[LegacyReuseOutcome, String] {
+  if match carry { Some(c) => c.skip_existing_trust && plan.existing.length() > 0; None => false } { return Ok(LegacyReuseOutcome::Retry) }
   let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
   let snap = LiveSnapshot::{
     cat: plan.cat, view: plan.view, mod_seq: plan.mod_seq,

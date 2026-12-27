@@ -100,16 +100,9 @@ fn LiveStagedPass::new(view : LiveView) -> Result[LiveStagedPass, String] {
     verified_logs: Map::new(),
     verified_sweep_paths: Map::new(),
     uploaded_paths: [],
-    present: Map::new(),
-    newly_written: Map::new(),
-    meta: Map::new(),
-    attachment_budget: 8388608,
-    staged_bytes: 0L,
-    sent: 0,
-    missing: 0,
-    stepped: false,
-    files_left: false,
-    logs_left: false,
+    present: Map::new(), newly_written: Map::new(), meta: Map::new(),
+    attachment_budget: 8388608, staged_bytes: 0L, sent: 0, missing: 0,
+    stepped: false, files_left: false, logs_left: false,
   })
 }
 
@@ -447,6 +440,10 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
     match found {
       Some(b) if chunk && b.length().to_int64() != tf[hash] => return s3_missing_chunk(on_chunk_miss, "size_mismatch", hash, "size_changed", used)
       Some(b) => {
+        if plan.legacy.length() > 0 && attachment && stager.present.contains(hash) && live_matches_legacy(plan.legacy, hash, head.files[hash]) && live_use_legacy_raw_over_bad_c(level, head, plan, carry, hash, b)? {
+          stager.meta.set(hash, live_raw_meta(hash, head.files[hash]))
+          continue
+        }
         let again = fn() -> Result[Option[String], String] { Ok(sources([hash])?.get(hash)) }
         let m = s3_step("pack", fn() { stager.send_file(carry, path, hash, b, attachment, small >= 2, if chunk { Some(again) } else { None }, on_chunk_miss=on_chunk_miss) })?
         if attachment { stager.meta.set(hash, m) }
