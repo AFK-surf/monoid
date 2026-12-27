@@ -376,13 +376,16 @@ static int32_t accounts_read_buf(const char *dir, int64_t dir_len, uint8_t **out
             if (ncap > PION_ACCOUNTS_MAX_BYTES) {
                 ncap = PION_ACCOUNTS_MAX_BYTES;
             }
-            uint8_t *nbuf = (uint8_t *)realloc(buf, ncap);
+            uint8_t *nbuf = (uint8_t *)malloc(ncap);
             if (nbuf == NULL) {
                 accts_wipe(buf, total);
                 free(buf);
                 CloseHandle(h);
                 return -1;
             }
+            memcpy(nbuf, buf, total);
+            accts_wipe(buf, total);
+            free(buf);
             buf = nbuf;
             cap = ncap;
         }
@@ -434,13 +437,16 @@ static int32_t accounts_read_buf(const char *dir, int64_t dir_len, uint8_t **out
             if (ncap > PION_ACCOUNTS_MAX_BYTES) {
                 ncap = PION_ACCOUNTS_MAX_BYTES;
             }
-            uint8_t *nbuf = (uint8_t *)realloc(buf, ncap);
+            uint8_t *nbuf = (uint8_t *)malloc(ncap);
             if (nbuf == NULL) {
                 accts_wipe(buf, total);
                 free(buf);
                 close(fd);
                 return -1;
             }
+            memcpy(nbuf, buf, total);
+            accts_wipe(buf, total);
+            free(buf);
             buf = nbuf;
             cap = ncap;
         }
@@ -773,6 +779,7 @@ int32_t pion_core_accounts_async_take(int64_t *out_id, int32_t *out_rc) {
         return 1;
     }
 }
+void pion_core_accounts_async_wait_idle(void) { accounts_async_drain_inflight(); }
 
 int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
     accounts_async_drain_inflight();

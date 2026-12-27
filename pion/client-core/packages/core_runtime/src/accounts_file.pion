@@ -18,6 +18,7 @@ extern "C" fn pion_core_accounts_sync_dir(dir : Ptr, dir_len : Int64) -> Int
 extern "C" fn pion_core_accounts_async_write(id : Int64, dir : Ptr, dir_len : Int64, bytes : Ptr, len : Int64, remove_if_empty : Int) -> Int
 extern "C" fn pion_core_accounts_async_read(id : Int64, dir : Ptr, dir_len : Int64, sync_dir_first : Int) -> Int
 extern "C" fn pion_core_accounts_async_take(out_id : Ptr, out_rc : Ptr) -> Int
+extern "C" fn pion_core_accounts_async_wait_idle() -> Unit
 
 enum AccountsIoCall {
   Read(effect::Deferred[sync::HostStorageRead])
@@ -60,14 +61,7 @@ fn read_accounts_file_state(dir : String) -> sync::HostStorageRead {
   decode_accounts_read_status(st)
 }
 
-/// Atomic write of `<dir>/accounts` (strictly `temp + fsync + rename + fsync_dir_strict`, or
-/// zero-block `unlink + fsync_dir_strict` when writing empty `[]` fails under ENOSPC).
-/// Returns strict 3-state C status:
-/// - `0`: confirmed durable (`rename`/`unlink` + `fsync_dir_strict` succeeded)
-/// - `-1`: failed BEFORE replace (existing `<dir>/accounts` untouched)
-/// - `-2`: `rename`/`unlink` succeeded, `fsync_dir_strict` failed (durability uncertain!)
-fn write_accounts_file_raw(dir : String, doc : base_codec::Json) -> Int {
-  let raw_bs = base_codec::json_stringify(doc).to_bytes()
+fn write_accounts_bytes_raw(dir : String, raw_bs : Bytes, is_empty : Bool) -> Int {
   let dbs = dir.to_bytes()
   let rc = unsafe { pion_core_accounts_write_atomic(
     bytes_data_ptr(dbs),
@@ -81,10 +75,6 @@ fn write_accounts_file_raw(dir : String, doc : base_codec::Json) -> Int {
     return rc
   }
   // Zero-block ENOSPC fallback ONLY when clearing the last account (`[]`): atomic `unlink`!
-  let is_empty = match doc {
-    base_codec::Json::Arr(xs) => xs.length() == 0
-    _ => false
-  }
   if is_empty {
     let rrc = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(dbs), dbs.length().to_int64()) }
     let _ = dbs.length()
@@ -92,6 +82,21 @@ fn write_accounts_file_raw(dir : String, doc : base_codec::Json) -> Int {
   }
   let _ = dbs.length()
   -1
+}
+
+/// Atomic write of `<dir>/accounts` (strictly `temp + fsync + rename + fsync_dir_strict`, or
+/// zero-block `unlink + fsync_dir_strict` when writing empty `[]` fails under ENOSPC).
+/// Returns strict 3-state C status:
+/// - `0`: confirmed durable (`rename`/`unlink` + `fsync_dir_strict` succeeded)
+/// - `-1`: failed BEFORE replace (existing `<dir>/accounts` untouched)
+/// - `-2`: `rename`/`unlink` succeeded, `fsync_dir_strict` failed (durability uncertain!)
+fn write_accounts_file_raw(dir : String, doc : base_codec::Json) -> Int {
+  let raw_bs = base_codec::json_stringify(doc).to_bytes()
+  let is_empty = match doc {
+    base_codec::Json::Arr(xs) => xs.length() == 0
+    _ => false
+  }
+  write_accounts_bytes_raw(dir, raw_bs, is_empty)
 }
 
 fn sync_accounts_dir(dir : String) -> Int {
@@ -104,13 +109,15 @@ fn sync_accounts_dir(dir : String) -> Int {
 fn write_accounts_file_k(dir : String, doc : base_codec::Json, wk : (Int) -> Unit) -> Unit {
   let raw_bs = base_codec::json_stringify(doc).to_bytes()
   let dbs = dir.to_bytes()
-  let rm = match doc { base_codec::Json::Arr(xs) if xs.length() == 0 => 1; _ => 0 }
+  let is_empty = match doc { base_codec::Json::Arr(xs) => xs.length() == 0; _ => false }
+  let rm = if is_empty { 1 } else { 0 }
   let root = ensure_worker_root()
   root.accounts_io_next = root.accounts_io_next + 1L
   let id = root.accounts_io_next
   let q = unsafe { pion_core_accounts_async_write(id, bytes_data_ptr(dbs), dbs.length().to_int64(), bytes_data_ptr(raw_bs), raw_bs.length().to_int64(), rm) }
-  let _ = (raw_bs.length(), dbs.length())
+  let _ = dbs.length()
   if q != 0 {
+    let _ = raw_bs.length()
     let done : effect::Deferred[Int] = effect::Deferred::new()
     root.accounts_io_waiting.set(id, AccountsIoCall::Write(done))
     done.wait_k(fn(ex : effect::Exit[Int]) -> Unit {
@@ -121,7 +128,7 @@ fn write_accounts_file_k(dir : String, doc : base_codec::Json, wk : (Int) -> Uni
     })
     return
   }
-  wk(write_accounts_file_raw(dir, doc))
+  wk(write_accounts_bytes_raw(dir, raw_bs, is_empty))
 }
 
 fn read_accounts_file_k(dir : String, sync_dir_first : Bool, rk : (sync::HostStorageRead) -> Unit) -> Unit {
@@ -147,6 +154,10 @@ fn read_accounts_file_k(dir : String, sync_dir_first : Bool, rk : (sync::HostSto
 }
 
 fn accounts_io_drain_one() -> Bool {
+  match worker_root_opt() {
+    Some(root) if root.accounts_io_waiting.length() > 0 => ()
+    _ => return false
+  }
   let id_buf = unsafe { ptr_alloc(8L) }
   let rc_buf = unsafe { ptr_alloc(4L) }
   unsafe { ptr_write_i64(id_buf, 0L, 0L); ptr_write_i32(rc_buf, 0L, 0) }
@@ -167,13 +178,71 @@ fn accounts_io_drain_one() -> Bool {
   true
 }
 
+fn flush_accounts_io_before_stop(sess : RuntimeSession) -> Unit {
+  for _ in 0..<32 {
+    match worker_root_opt() {
+      Some(root) if root.accounts_io_waiting.length() > 0 => ()
+      _ => return
+    }
+    unsafe { pion_core_accounts_async_wait_idle() }
+    let mut drained = false
+    while accounts_io_drain_one() {
+      drained = true
+    }
+    let _ = sess.core.rt.run_ready()
+    if !drained {
+      return
+    }
+  }
+}
+
 fn accounts_io_clear() -> Unit {
-  match worker_root_opt() { Some(root) => root.accounts_io_waiting.clear(); None => () }
+  match worker_root_opt() {
+    Some(root) => {
+      let waiting = root.accounts_io_waiting
+      if waiting.length() == 0 {
+        return
+      }
+      let ks = waiting.keys()
+      let pending : Array[AccountsIoCall] = []
+      for k in ks {
+        match waiting.get(k) {
+          Some(call) => {
+            waiting.remove(k)
+            pending.push(call)
+          }
+          None => ()
+        }
+      }
+      waiting.clear()
+      for call in pending {
+        match call {
+          AccountsIoCall::Write(done) => { let _ = done.succeed(-1) }
+          AccountsIoCall::Read(done) => { let _ = done.succeed(sync::HostStorageRead::ReadError("session stopped")) }
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn accounts_dir_sync_needed(sess : RuntimeSession) -> Bool {
+  sess.slots.accounts_dir_sync_needed
+}
+
+fn accounts_dir_sync_gen(sess : RuntimeSession) -> Int64 {
+  sess.slots.accounts_dir_sync_gen
 }
 
 fn mark_accounts_dir_sync_needed(sess : RuntimeSession) -> Unit {
-  sess.accounts_dir_sync_needed = true
-  sess.accounts_dir_sync_gen = sess.accounts_dir_sync_gen + 1L
+  sess.slots.accounts_dir_sync_needed = true
+  sess.slots.accounts_dir_sync_gen = sess.slots.accounts_dir_sync_gen + 1L
+}
+
+fn clear_accounts_dir_sync_needed(sess : RuntimeSession, expected_gen : Int64) -> Unit {
+  if sess.slots.accounts_dir_sync_gen == expected_gen {
+    sess.slots.accounts_dir_sync_needed = false
+  }
 }
 
 /// Filter out any `(sub, session, refresh)` tuples already confirmed 401-rejected in memory

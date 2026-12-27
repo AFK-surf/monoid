@@ -429,6 +429,11 @@ static char *g_accounts = NULL;
 static size_t g_accounts_len = 0;
 static int g_accounts_there = 0;
 static int32_t g_accounts_writes = 0;
+static int32_t g_accounts_write_rc = 0;
+
+void pion_rt_test_accounts_write_rc(int32_t rc) {
+    g_accounts_write_rc = rc;
+}
 
 void pion_rt_test_accounts_set(const char *p, int64_t len) {
     free(g_accounts);
@@ -459,9 +464,12 @@ int64_t pion_core_accounts_len(void) {
 int32_t pion_core_accounts_write_atomic(const char *dir, int64_t dir_len, const uint8_t *bytes, int64_t len) {
     (void)dir;
     (void)dir_len;
+    if (g_accounts_write_rc == -1) {
+        return -1;
+    }
     pion_rt_test_accounts_set((const char *)bytes, len);
     g_accounts_writes++;
-    return 0;
+    return g_accounts_write_rc;
 }
 
 int32_t pion_core_accounts_remove_atomic(const char *dir, int64_t dir_len) {
@@ -590,6 +598,8 @@ int32_t pion_core_accounts_async_take(int64_t *out_id, int32_t *out_rc) {
     free(op);
     return 1;
 }
+
+void pion_core_accounts_async_wait_idle(void) {}
 
 // ── `secure.*`: one value kept ──
 

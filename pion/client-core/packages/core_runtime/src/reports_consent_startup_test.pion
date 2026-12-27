@@ -585,7 +585,7 @@ test "reports consent: the accounts read again after the start wait for each of 
   let h = rc_run(s, Map::new(), RcRead::Answer, [])
   let sess = rc_sess()
   sess.startup_sync_pending = true
-  sess.accounts_dir_sync_needed = true
+  sess.slots.accounts_dir_sync_needed = true
   let _ = h.send(RC_ON)
   ct_must(sess.core.client_reporting().is_none(), "the accounts are not read")
   let accounts : Array[base_codec::Json] = []

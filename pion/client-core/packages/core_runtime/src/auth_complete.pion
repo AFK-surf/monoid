@@ -50,10 +50,15 @@ fn finish_verified_auth_complete_k(
         // (its slot still opening, from a sign-in of it before this one: that one waited for and signed in again,
         // never a second slot of the same account beside it)
         None => if slot_dev(sess).slots.opening.get(new_stored.sub).is_some() {
+          let waited : effect::Deferred[Option[RuntimeSession]] = effect::Deferred::new()
           slot_wait_opening(slot_dev(sess), new_stored.sub, fn(opened : Option[RuntimeSession]) -> Unit {
-            match opened {
-              Some(s) => finish_verified_auth_complete_k(s, id, s.login_gen, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, mount_refresh=mount_refresh, reply_sess=Some(reply_to))
-              None => add_account_slot_k(slot_dev(sess), id, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, reply_sess=Some(reply_to))
+            let _ = waited.succeed(opened)
+          })
+          waited.wait_k(fn(ex : effect::Exit[Option[RuntimeSession]]) -> Unit {
+            match ex {
+              effect::Exit::Succeeded(Some(s)) => finish_verified_auth_complete_k(s, id, s.login_gen, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, mount_refresh=mount_refresh, reply_sess=Some(reply_to))
+              effect::Exit::Succeeded(None) => add_account_slot_k(slot_dev(sess), id, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, reply_sess=Some(reply_to))
+              _ => done()
             }
           })
         } else {
@@ -118,14 +123,15 @@ fn finish_verified_auth_complete_k(
       },
       fn(doc : base_codec::Json, wk : (Result[Unit, String]) -> Unit) -> Unit {
         let filtered = filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, doc, exempt_sub=new_stored.sub)
+        let sync_gen = accounts_dir_sync_gen(sess)
         let rc = write_accounts_file_raw(sess.dir, filtered)
         if rc == 0 {
-          sess.accounts_dir_sync_needed = false
+          clear_accounts_dir_sync_needed(sess, sync_gen)
           wk(Ok(()))
         } else if rc == -2 {
           // Rename succeeded visibly, only dir fsync failed: retry `sync_dir` once!
           if sync_accounts_dir(sess.dir) == 0 {
-            sess.accounts_dir_sync_needed = false
+            clear_accounts_dir_sync_needed(sess, sync_gen)
             wk(Ok(()))
           } else {
             // Try rolling back `<dir>/accounts` to the filtered pre-login snapshot (never re-writing
@@ -149,7 +155,7 @@ fn finish_verified_auth_complete_k(
               _ => -1
             }
             if rb_rc == 0 {
-              sess.accounts_dir_sync_needed = false
+              clear_accounts_dir_sync_needed(sess, sync_gen)
               wk(Err("dir_fsync_uncertain"))
             } else if rb_rc == -2 {
               mark_accounts_dir_sync_needed(sess)
