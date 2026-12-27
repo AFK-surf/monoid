@@ -284,6 +284,30 @@ test "look again: what was said last, not read as it is to take the place its ch
   })
 }
 
+test "look again: what waits by itself in line is there as the station starts though what was said last is not read, and goes on as there is room" (w : World) {
+  // ("held": a message with it, held for that)
+  for what in ["queued", "queued, held"] {
+    bpr_run(w, "look-line-start-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let first = br_clock_owner(base, clock)
+      rk_tries(w, s, engine, db, first, clock, what)
+      let owner = rk_next(first, clock)
+      owner.active.set("s2", first.active["s2"])
+      let said = bpr_said(db, 1L).length()
+      jno_must_run(db, "DROP INDEX deliveries_pending", [])
+      restore_handed(db, owner, ClaimedHandover::none(owner.data + "/run"), clock.now_wall(), clock.now_mono())
+      jno_must_run(db, "CREATE INDEX deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL", [])
+      debug_assert(owner.failover.cap_queue.is_queued("s1"), what + ": in line")
+      rk_room(w, owner)
+      br_ready(owner)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), what + ": room")
+      for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+      if what == "queued" { rk_begun(w, owner, told, what) } else { lg_given(w, db, owner, told, what) }
+      debug_assert(bpr_said(db, 1L).length() == said, what + ": told nothing more: " + bpr_said(db, 1L).join("|"))
+    })
+  }
+}
+
 test "look again: only what is said since a chat was put in line takes it past that, once the store takes it so" (w : World) {
   // (what was said last not read as it was to be put there: for "room", or for fewer calls ("hour"). As more is said: that it is
   // let past the cap not written ("room, unwritten"), or which cap it is not read ("hour, unread"))
