@@ -701,12 +701,13 @@ fn ll_is_relative(destination : String) -> Bool {
   true
 }
 
-fn ll_in_workspace(destination : String, paths : Array[String], workspace : String) -> Result[Option[String], String] {
+fn ll_in_workspace(destination : String, explicit : Array[String], attached : Array[String], workspace : String) -> Result[Option[String], String] {
   let sep = peer_path_sep()
   let decoded = readops_core::percent_decode_lossy(destination, plus_space=false)
-  let slash = ll_last_index_byte(decoded, 47)
-  let name = if slash >= 0 { decoded.slice(slash + 1, decoded.length()) } else { decoded }
-  for p in paths { if nodepath::basename(sep, p) == name { return Ok(None) } }
+  let bare = nodepath::basename(sep, decoded) == decoded
+  if bare {
+    for p in explicit { if nodepath::basename(sep, p) == decoded { return Ok(None) } }
+  }
   if workspace != "" {
     let path = nodepath::join(sep, [workspace, decoded])
     if ll_is_file(path) {
@@ -714,6 +715,10 @@ fn ll_in_workspace(destination : String, paths : Array[String], workspace : Stri
       let file_real = match station_sys::realpath(path) { Some(r) => r; None => "" }
       if file_real != "" && within_or_at(file_real, ws_real) { return Ok(Some(path)) }
     }
+  }
+  // An earlier link can supply a bare name only if there is no such file in the workspace.
+  if bare {
+    for p in attached { if nodepath::basename(sep, p) == decoded { return Ok(None) } }
   }
   Err("local file link " + destination + " names no file in the workspace (" + workspace + ") nor one of the message's files; give its absolute path or attach it with files, use a full URL (https://…), or write it as code")
 }
@@ -731,7 +736,7 @@ pub fn prepare_local_links(text : String, paths : Array[String], workspace : Str
     let path = match ll_local_path(link.destination)? {
       Some(p) => p
       None => if ll_is_relative(link.destination) {
-        match ll_in_workspace(link.destination, out_paths, workspace)? { Some(p) => p; None => continue }
+        match ll_in_workspace(link.destination, paths, out_paths, workspace)? { Some(p) => p; None => continue }
       } else { continue }
     }
     if !link.inline { return Err("local file link " + link.destination + " must use inline Markdown: [label](path); it will be attached automatically") }

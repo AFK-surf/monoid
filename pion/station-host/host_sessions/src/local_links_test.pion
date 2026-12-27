@@ -71,6 +71,16 @@ test "parity(native-extras): local links are read as pulldown-cmark reads them (
     Ok(_) => panic("expected duplicate basename refusal")
     Err(e) => debug_assert(e.contains("attachments have the same name: report.pdf"), "expected dup name error, got: " + e)
   }
+  for result in [
+    prepare_local_links("[a](report.pdf) [b](sub/report.pdf)", [], dir),
+    prepare_local_links("[b](sub/report.pdf) [a](report.pdf)", [], dir),
+    prepare_local_links("[b](sub/report.pdf)", [file], dir),
+  ] {
+    match result {
+      Ok(_) => panic("a relative path must not select another file with the same name")
+      Err(e) => debug_assert(e.contains("attachments have the same name: report.pdf"), e)
+    }
+  }
 
   // Raw HTML comments and block-level HTML tags containing link-shaped text are NOT rewritten or attached.
   let html_md = "<!-- [comment](" + file + ") -->\n\n<div>[block](" + file + ")</div>\n\n<!-- [bad](" + missing + ") -->\n"
@@ -100,9 +110,14 @@ test "parity(native-extras): local links are read as pulldown-cmark reads them (
   }
   let _ = station_sys::unlink(parent_file)
 
+  let _ = station_sys::unlink(file)
+  // With no report.pdf at the root, the bare name refers to the earlier attachment.
+  match prepare_local_links("[a](sub/report.pdf) [again](report.pdf)", [], dir) {
+    Ok((_, files)) => debug_assert(files == [dup], "expected one copy of sub/report.pdf")
+    Err(e) => panic(e)
+  }
   let _ = station_sys::unlink(dup)
   let _ = station_sys::rmdir(sub)
-  let _ = station_sys::unlink(file)
   let _ = station_sys::rmdir(dir)
 }
 
