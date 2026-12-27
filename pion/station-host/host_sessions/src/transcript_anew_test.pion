@@ -668,18 +668,44 @@ fn AnRig::look(self : AnRig, who : Int, said : AnSaid, raced : Bool) -> Unit {
       self.must(each.anew != said.anew || an_begins(said.texts, each.texts), "held", shown + ", and said " + an_show(each))
     }
     let now = self.file.said()
-    match self.known[who] {
+    let ref_known : Option[AnKnown] = if self.marks.is_some() {
+      match (self.known[who], self.marked) {
+        (Some(k), Some(m)) =>
+        Some(if m.anew > k.anew || (m.anew == k.anew && m.bytes.length() > k.bytes.length()) { m } else { k })
+        (Some(_), None) => None
+        (None, Some(m)) => Some(m)
+        (None, None) => None
+      }
+    } else {
+      self.known[who]
+    }
+    match ref_known {
       Some(k) => {
         let goes_on = now.starts_with(k.bytes)
         self.must(!goes_on || said.anew == k.anew, "no_news", shown + ", after " + k.anew.to_string())
         self.must(goes_on || said.anew > k.anew, "news", shown + ", after " + k.anew.to_string())
       }
-      None => ()
+      None =>
+      match self.known[who] {
+        Some(k) if !now.starts_with(k.bytes) => self.must(said.anew > k.anew, "news", shown + ", after " + k.anew.to_string())
+        _ => ()
+      }
     }
     self.known[who] = Some(AnKnown::{ bytes: now, anew: said.anew })
     self.said[who] = [said]
   } else {
-    match self.known[who] {
+    let ref_known : Option[AnKnown] = if self.marks.is_some() {
+      match (self.known[who], self.marked) {
+        (Some(k), Some(m)) =>
+        Some(if m.anew > k.anew || (m.anew == k.anew && m.bytes.length() > k.bytes.length()) { m } else { k })
+        (Some(_), None) => None
+        (None, Some(m)) => Some(m)
+        (None, None) => None
+      }
+    } else {
+      self.known[who]
+    }
+    match ref_known {
       Some(k) => self.must(said.anew == k.anew, "no_news", shown + " of a file that is gone, after " + k.anew.to_string())
       None => ()
     }
@@ -856,4 +882,31 @@ test "a transcript written anew: entries_of_checked flags concurrent rewrite bet
   let (ents, ok_append) = builders_search::entries_of_checked(r.cache, r.client, "claude", chain3, 0.0, 1.0, false)
   an_expect(ok_append && ents.length() == 1, "normal append stays consistent")
   uc_rm_rf(dir)
+}
+
+test "a transcript written anew: stale length reader never misses rewrite or clobbers page reader's fresher disk mark" (w : World) {
+  host_shim::set_world(w)
+  // Exact dual-reader repro: length reader at line 3, page reader advances & persists line 4,
+  // file preserves lines 1-3 and replaces line 4 (both same-length and +1 line).
+  for own in [1, 2] {
+    let tag = "dual-own-" + own.to_string()
+    let dir = uc_tmp_dir("anew-" + tag)
+    let marks = Some(builders_search::marks_dir("/", dir))
+    let f = AnFile::new(dir + "/a.jsonl")
+    let r_len = AnReader::new()
+    let r_page = AnReader::new()
+    f.add(3)
+    an_expect(an_reads(r_len, f, marks, "len at 3") == 0L, tag + ": len reads 3")
+    f.add(1)
+    an_expect(an_reads(r_page, f, marks, "page at 4") == 0L, tag + ": page reads 4 and persists")
+    // Keep lines 1-3, replace line 4 (own=1: same length 4; own=2: longer 5).
+    f.write_anew(keep=3, own=own)
+    let at_len = an_reads(r_len, f, marks, "stale len reader after line-4 rewrite")
+    an_expect(at_len > 0L, tag + ": stale len reader must detect rewrite via fresher disk mark, got " + at_len.to_string())
+    // Cold restart must also see the persisted anew_at > 0 (never clobbered back to 0).
+    let cold = AnReader::new()
+    let at_cold = an_reads(cold, f, marks, "cold restart after len reader")
+    an_expect(at_cold == at_len && at_cold > 0L, tag + ": cold restart must see anew=" + at_len.to_string() + ", got " + at_cold.to_string())
+    uc_rm_rf(dir)
+  }
 }

@@ -745,3 +745,58 @@ test "transcript looks: shorter post-rewrite updates emit timeline_anew so older
   ds_must(ev2.length() == 1 && field(ev2[0], "type") == "timeline" && num_of_j(ev2[0], "start") == 10L && num_of_j(ev2[0], "anew") == 500L, "past old high-water uses timeline with anew")
   r.close()
 }
+
+test "transcript looks: high-water floor survives full disconnect/reconnect and stays bounded" (w : World) {
+  station_sys::set_world(w)
+  // 1. 9 -> 2 (anew=500) -> all subscribers disconnect -> reconnect must still emit timeline_anew, never legacy timeline start=2.
+  let r = lk_rig("anew-reconnect")
+  r.open(1L)
+  let _ = r.round(1000L)
+  r.answer(9L, 1001L)
+  let _ = r.told_raw()
+  r.answer(2L, 1200L, anew=500L)
+  let _ = r.told_raw()
+  // Last subscriber disconnects; active chats map clears, floor survives.
+  r.ev.gone(1L)
+  let _ = r.round(1300L)
+  ds_must(r.lengths.looks.chats.length() == 0, "closed chat removed from active chats")
+  // Reconnect at length 2 (still below old high-water 9).
+  r.open(2L)
+  let _ = r.round(1400L)
+  r.answer(2L, 1401L, anew=500L)
+  let ev = r.told_raw()
+  ds_must(ev.length() == 1 && field(ev[0], "type") == "timeline_anew" && num_of_j(ev[0], "start") == 2L && num_of_j(ev[0], "anew") == 500L, "reconnect after 9->2 must emit timeline_anew, not legacy timeline")
+  r.close()
+
+  // 2. 9 -> all disconnect -> rewrite 9->2 while closed -> reconnect also emits timeline_anew.
+  let r2 = lk_rig("anew-while-closed")
+  r2.open(1L)
+  let _ = r2.round(1000L)
+  r2.answer(9L, 1001L)
+  let _ = r2.told_raw()
+  r2.ev.gone(1L)
+  let _ = r2.round(1100L)
+  ds_must(r2.lengths.looks.chats.length() == 0, "closed before rewrite")
+  r2.answer(2L, 1200L, anew=600L)
+  ds_must(r2.lengths.looks.chats.length() == 0, "rewrite while closed does not recreate active chat")
+  r2.open(2L)
+  let _ = r2.round(1300L)
+  r2.answer(2L, 1301L, anew=600L)
+  let ev2 = r2.told_raw()
+  ds_must(ev2.length() == 1 && field(ev2[0], "type") == "timeline_anew" && num_of_j(ev2[0], "start") == 2L && num_of_j(ev2[0], "anew") == 600L, "rewrite while closed preserves floor across reconnect")
+  r2.close()
+
+  // 3. Floor map stays strictly bounded at LOOKS_FLOOR_CAP and retains short-anew entries ahead of ordinary chats.
+  let looks = TranscriptLooks::new()
+  let _ = looks.grew_for("short-chat", 9L, 0L)
+  looks.written_anew("short-chat", 500L)
+  let _ = looks.grew_for("short-chat", 2L, 500L)
+  let _ = looks.take(1000L, fn(_) { false }, fn(_) { false })
+  for i in 0..<(LOOKS_FLOOR_CAP + 40) {
+    let k = "ordinary-" + i.to_string()
+    let _ = looks.grew_for(k, 5L, 0L)
+    let _ = looks.take(2000L + i.to_int64(), fn(_) { false }, fn(_) { false })
+  }
+  ds_must(looks.floors.length() == LOOKS_FLOOR_CAP, "floors strictly capped at " + LOOKS_FLOOR_CAP.to_string() + ", got " + looks.floors.length().to_string())
+  ds_must(looks.floors.contains("short-chat"), "short-anew entry prioritized over ordinary closed chats")
+}

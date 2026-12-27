@@ -17,10 +17,13 @@ struct AnewWaiter {
   k : (Result[Int, protocol::CoreError]) -> Unit
 }
 
+let MAX_STALE_ANEW_RETRIES : Int = 4
+
 enum AnewReadPlan {
   Write(Option[Int64], Bool)
   EmptyOk
-  Stale
+  StaleLocal
+  StaleRemote
   Defer
 }
 
@@ -43,6 +46,34 @@ fn ClientCore::note_transcript_anew(self : ClientCore, st : String, key : String
     self.transcripts.anew_known.set(k, at)
     // Any cached high-water head belonged to an earlier writing; drop it so a shorter writing never chases past its end.
     self.transcripts.heads.remove(k)
+    self.transcripts.stale_anew_retries.remove(k)
+  }
+}
+
+fn ClientCore::transcript_stale_anew_clear(self : ClientCore, st : String, key : String) -> Unit {
+  self.transcripts.stale_anew_retries.remove(tk(st, key))
+}
+
+fn ClientCore::transcript_session_summary_goes_to(self : ClientCore, st : String, key : String, summary : Option[base_codec::Json]) -> Unit {
+  match summary {
+    Some(s) => {
+      let s_anew = summary_transcript_anew(s)
+      self.note_transcript_anew(st, key, s_anew)
+      let known_anew = self.transcripts.anew_known.get(tk(st, key)).unwrap_or(0L)
+      if known_anew == 0L || s_anew >= known_anew {
+        match tr_u64(base_codec::json_get(s, "transcriptLength")) {
+          Some(len) =>
+          if len > 0 {
+            self.transcript_goes_to(st, key, len - 1)
+          } else if self.transcript_anew_owed(st, key, summary).is_some() {
+            // (rewritten to empty: drop the previous writing's high-water head so the next summary growth triggers replacement)
+            self.transcripts.heads.remove(tk(st, key))
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
   }
 }
 
@@ -92,14 +123,14 @@ fn ClientCore::transcript_read_anew_plan(
   let owed : Option[Int64] = if said > 0L && held_anew >= 0L && held_anew < said { Some(said) } else { None }
   match anew {
     Some(want) => {
-      if page_anew > 0L && page_anew < want {
-        return AnewReadPlan::Stale
+      if page_anew < want && (page_anew > 0L || item_count > 0) {
+        return AnewReadPlan::StaleRemote
       }
       let eff = if item_count > 0 { Some(if page_anew > want { page_anew } else { want }) } else { None }
       AnewReadPlan::Write(eff, false)
     }
     None => {
-      let stale_old = held_anew > 0L && page_anew > 0L && page_anew < held_anew
+      let stale_old = held_anew > 0L && page_anew < held_anew && (page_anew > 0L || item_count > 0)
       let cross = stale_old || owed.is_some() || (page_anew > 0L && (held_anew < 0L || page_anew > held_anew))
       if !cross {
         return AnewReadPlan::Write(None, false)
@@ -109,15 +140,52 @@ fn ClientCore::transcript_read_anew_plan(
       if can_replace {
         return AnewReadPlan::Write(Some(page_anew), false)
       }
+      if stale_old && owed.is_none() {
+        return AnewReadPlan::StaleRemote
+      }
       if !filter {
         if read is TRead::Latest && item_count == 0 && !stale_old {
           return AnewReadPlan::EmptyOk
         }
-        return AnewReadPlan::Stale
+        if stale_old {
+          return AnewReadPlan::StaleRemote
+        }
+        return AnewReadPlan::StaleLocal
       }
-      AnewReadPlan::Defer
+      if owed.is_some() {
+        AnewReadPlan::Defer
+      } else {
+        AnewReadPlan::StaleRemote
+      }
     }
   }
+}
+
+fn ClientCore::transcript_stale_remote(self : ClientCore, st : String, key : String) -> Unit {
+  let tkey = tk(st, key)
+  if !self.transcript_live_in_use(st, key) || self.transcripts.waiting_again.get(tkey) == Some(true) {
+    return
+  }
+  let n = self.transcripts.stale_anew_retries.get(tkey).unwrap_or(0)
+  if n >= MAX_STALE_ANEW_RETRIES {
+    return
+  }
+  self.transcripts.stale_anew_retries.set(tkey, n + 1)
+  self.transcripts.waiting_again.set(tkey, true)
+  let fence = self.tr_fence(st)
+  let wait = transcript_retry_after(n)
+  let _ = self.rt.fork_quiet_named("transcript-again:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: backoff after a stale-version page so a lagging station is never tight-looped
+    effect::sleep_k(wait, fn(_ex : effect::Exit[Unit]) -> Unit {
+      if self.tr_stands(st, fence) {
+        self.transcripts.waiting_again.remove(tkey)
+        if self.transcript_live_in_use(st, key) {
+          self.transcript_bring(st, key, false)
+        }
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
 }
 
 fn ClientCore::defer_after_anew(
@@ -141,8 +209,6 @@ fn ClientCore::defer_after_anew(
       Some(xs) => xs.push(AnewWaiter::{ read, fence, k })
       None => self.transcripts.anew_waiters.set(tkey, [AnewWaiter::{ read, fence, k }])
     }
-  } else if self.transcript_anew_owed(st, key, store::session_summary(self.db, st, key)).is_none() {
-    self.transcript_read_k(st, key, read, true, k)
   } else {
     k(Err(terr("offline", "")))
   }
@@ -191,6 +257,7 @@ fn fail_anew_waiters(waiters : Array[AnewWaiter], res : Result[Int, protocol::Co
 
 fn TranscriptState::clear_anew(self : TranscriptState) -> Unit {
   self.anew_known.clear()
+  self.stale_anew_retries.clear()
   for k in self.anew_waiters.keys() {
     match self.anew_waiters.get(k) { Some(xs) => fail_anew_waiters(xs, Err(terr("auth_stale", ""))); None => () }
   }
@@ -199,6 +266,7 @@ fn TranscriptState::clear_anew(self : TranscriptState) -> Unit {
 
 fn TranscriptState::drop_anew_stations(self : TranscriptState, of : (String) -> Bool) -> Unit {
   for k in self.anew_known.keys() { if of(k) { self.anew_known.remove(k) } }
+  for k in self.stale_anew_retries.keys() { if of(k) { self.stale_anew_retries.remove(k) } }
   for k in self.anew_waiters.keys() {
     if of(k) {
       match self.anew_waiters.get(k) { Some(xs) => fail_anew_waiters(xs, Err(terr("auth_stale", ""))); None => () }
@@ -210,6 +278,7 @@ fn TranscriptState::drop_anew_stations(self : TranscriptState, of : (String) -> 
 fn ClientCore::clear_anew_for(self : ClientCore, st : String, key : String, res : Result[Int, protocol::CoreError], drop_known~ : Bool = false) -> Unit {
   let k = tk(st, key)
   if drop_known { self.transcripts.anew_known.remove(k) }
+  self.transcripts.stale_anew_retries.remove(k)
   match self.transcripts.anew_waiters.get(k) {
     Some(xs) => { self.transcripts.anew_waiters.remove(k); fail_anew_waiters(xs, res) }
     None => ()
@@ -250,10 +319,28 @@ fn ClientCore::transcript_live_timeline_told(
 ) -> Bool {
   let start = match tr_u64(base_codec::json_get(data, "start")) { Some(s) => s; None => 0 }
   let live_anew = tr_i64(base_codec::json_get(data, "anew"))
+  let summary = store::session_summary(self.db, st, key)
+  let known = self.transcript_anew_said(st, key, summary)
+  let held_anew : Int64 = if known > 0L || live_anew > 0L {
+    match store::transcript_anew_held(self.db, st, key) {
+      sql::SqlResult::Ok(h) => h
+      _ => 0L
+    }
+  } else {
+    0L
+  }
+  let floor = if held_anew > known { held_anew } else { known }
+  if live_anew > 0L && live_anew < floor {
+    return false
+  }
   if live_anew > 0L { self.note_transcript_anew(st, key, live_anew) }
   let entries = if kind == "timeline" { present::hw_arr(data, "entries") } else { [] }
   let told = start + entries.length()
+  let effective_floor = if live_anew > floor { live_anew } else { floor }
   if self.transcript_let_go(st, key) {
+    if effective_floor > 0L && (live_anew == 0L || self.transcript_anew_owed(st, key, summary).is_some()) {
+      return false
+    }
     view.goes_to(told)
     if kind == "timeline" {
       // (written anew from `start` while nothing showed it: what is held past it goes, and is read as it is shown)
@@ -262,10 +349,45 @@ fn ClientCore::transcript_live_timeline_told(
     return true
   }
   let top = match self.transcript_ends_cached(st, key) { Some((_, max)) => max + 1; None => 0 }
-  if self.transcript_anew_owed(st, key, store::session_summary(self.db, st, key)).is_some() {
+  if self.transcript_anew_owed(st, key, summary).is_some() {
     // (of a writing yet to be read: what is held of the one before is shown till it is, never cut or mixed with it)
     if told > 0 { self.transcript_goes_to(st, key, told - 1) } else { self.transcript_bring(st, key, false) }
     return false
+  }
+  if effective_floor > 0L {
+    // Once a writing with `anew` is confirmed, live events never truncate `top`: a smaller `start` is a late
+    // event from earlier in the same (or a prior) writing, and unmarked entries cannot be verified against `floor`.
+    if live_anew == 0L {
+      if entries.length() > 0 {
+        if told > top { self.transcript_goes_to(st, key, told - 1) }
+        return false
+      }
+      if start <= top {
+        return false
+      }
+      view.goes_to(told)
+      self.transcript_goes_to(st, key, start - 1)
+      return true
+    }
+    if kind == "timeline_anew" {
+      if start > top {
+        view.goes_to(told)
+        self.transcript_goes_to(st, key, start - 1)
+      }
+      return start > top
+    }
+    if told > view.told.unwrap_or(0) { view.goes_to(told) }
+    let items : Array[(Int, base_codec::Json)] = []
+    for i in 0..<entries.length() {
+      items.push((start + i, entries[i]))
+    }
+    if items.length() > 0 {
+      self.transcript_told(st, key, items, None)
+    } else if start > top {
+      self.transcript_goes_to(st, key, start - 1)
+    }
+    view.usage = match base_codec::json_get(data, "usage") { Some(u) => u; None => base_codec::Json::Null }
+    return true
   }
   view.goes_to(told)
   if kind == "timeline_anew" {

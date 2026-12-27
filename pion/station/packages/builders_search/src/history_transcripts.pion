@@ -1613,6 +1613,28 @@ fn marked_on_disk(
   }
 }
 
+fn marked_ahead(a : Marked, b : Marked) -> Bool {
+  if a.state.anew_at != b.state.anew_at {
+    return a.state.anew_at > b.state.anew_at
+  }
+  if a.state.offset != b.state.offset {
+    return a.state.offset > b.state.offset
+  }
+  a.state.seen.length() > b.state.seen.length()
+}
+
+fn seen_eq(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
 fn marked_of(
   cache : TranscriptCache,
   client : builders_core::ShellClient,
@@ -1626,37 +1648,57 @@ fn marked_of(
   cache.kept.remove(path)
   cache.remove_kept_order(path)
   let on_disk = fn() -> Option[Marked] { marked_on_disk(cache, client, sep, runtime, path, dir) }
-  let had = match kept {
-    Some(h) => if h.state.runtime.unwrap_or(runtime) == runtime { Some(h) } else { None }
-    None => on_disk()
+  let kept_ok = match kept {
+    Some(h) if h.state.runtime.unwrap_or(runtime) == runtime => Some(h)
+    _ => None
+  }
+  let disk = if dir.is_some() { on_disk() } else { None }
+  let had = match (kept_ok, disk) {
+    (Some(h), Some(d)) => if marked_ahead(d, h) { Some(d) } else { Some(h) }
+    (Some(h), None) => Some(h)
+    (None, Some(d)) => Some(d)
+    (None, None) => None
   }
   let begun = match had {
     None => Tail::new(runtime, path)
     Some(h) => Tail::from(runtime, h.state, h.marks)
   }
-  let tail = read_through(client, begun, on_disk, floor=floor)?
-  let now = Marked::{ state: tail.snapshot(), marks: tail.marks }
-  cache.touch_kept(path, now)
-  let behind = match cache.on_disk.get(path) {
-    Some(o) => now.state.offset != o
-    None => true
-  }
-  let changed = match had {
-    None => true
-    Some(h) => {
-      now.state.anew_at != h.state.anew_at ||
-      now.marks.length() != h.marks.length() ||
-      !host_shim::opt_str_eq(now.state.packed_stamp, h.state.packed_stamp) ||
-      // (so that the next process can look too)
-      (now.state.seen.length() > 0 && h.state.seen.length() == 0) ||
-      behind
-    }
-  }
+  let mut tail = read_through(client, begun, on_disk, floor=floor)?
+  let mut now = Marked::{ state: tail.snapshot(), marks: tail.marks }
   match dir {
     Some(d) => {
+      let disk_after = on_disk()
+      // If another reader advanced the shared on-disk cursor past where we started, re-verify from that
+      // fresher cursor so a stale in-memory reader never misses a prefix-preserving rewrite or clobbers disk.
+      let disk_raced_ahead = match (disk_after, had) {
+        (Some(k), Some(h)) => marked_ahead(k, h) && k.state.anew_at >= now.state.anew_at
+        (Some(k), None) => k.state.anew_at >= now.state.anew_at && (k.state.offset > 0L || k.state.anew_at > 0L)
+        _ => false
+      }
+      if disk_raced_ahead {
+        if let Some(k) = disk_after {
+          let retried = read_through(client, Tail::from(runtime, k.state, k.marks), on_disk, floor=floor)?
+          tail = retried
+          now = Marked::{ state: tail.snapshot(), marks: tail.marks }
+        }
+      }
+      cache.touch_kept(path, now)
+      let latest_disk = if disk_raced_ahead { on_disk() } else { disk_after }
+      let changed = match latest_disk {
+        None => true
+        Some(k) =>
+        now.state.anew_at != k.state.anew_at ||
+        now.state.offset != k.state.offset ||
+        now.marks.length() != k.marks.length() ||
+        !host_shim::opt_str_eq(now.state.packed_stamp, k.state.packed_stamp) ||
+        !seen_eq(now.state.seen, k.state.seen)
+      }
       if changed {
-        let fresher = match on_disk() {
-          Some(k) => k.state.anew_at > now.state.anew_at || (k.state.anew_at == now.state.anew_at && k.state.offset > now.state.offset)
+        let fresher = match latest_disk {
+          Some(k) =>
+          k.state.anew_at > now.state.anew_at ||
+          (k.state.anew_at == now.state.anew_at && k.state.offset > now.state.offset) ||
+          (k.state.anew_at == now.state.anew_at && k.state.offset == now.state.offset && k.state.seen.length() > 0 && !seen_eq(k.state.seen, now.state.seen))
           None => false
         }
         if !fresher {
@@ -1674,7 +1716,7 @@ fn marked_of(
         }
       }
     }
-    None => ()
+    None => cache.touch_kept(path, now)
   }
   Ok(now)
 }
@@ -1708,13 +1750,15 @@ pub fn chain_of(
   if paths.length() > 1 {
     for i in 0..<paths.length() {
       let (path, runtime) = paths[i]
-      let cur = match cache.kept.get(path) {
-        Some(h) if h.state.runtime.unwrap_or(runtime) == runtime => Some(h)
-        _ => marked_on_disk(cache, client, sep, runtime, path, dir)
-      }
-      match cur {
-        Some(h) if h.state.anew_at > chain_floor => chain_floor = h.state.anew_at
+      match cache.kept.get(path) {
+        Some(h) if h.state.runtime.unwrap_or(runtime) == runtime && h.state.anew_at > chain_floor => chain_floor = h.state.anew_at
         _ => ()
+      }
+      if dir.is_some() {
+        match marked_on_disk(cache, client, sep, runtime, path, dir) {
+          Some(d) if d.state.anew_at > chain_floor => chain_floor = d.state.anew_at
+          _ => ()
+        }
       }
     }
   }

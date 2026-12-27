@@ -96,6 +96,7 @@ pub struct TranscriptState {
   skipped : Map[String, Int]
   anew_known : Map[String, Int64]
   anew_waiters : Map[String, Array[AnewWaiter]]
+  stale_anew_retries : Map[String, Int]
   // each `live` topic's first item shown (`#firsts`)
   firsts : Map[String, Int]
   // each `live` topic's page before, read or failed (`#olders`)
@@ -174,6 +175,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     skipped: Map::new(),
     anew_known: Map::new(),
     anew_waiters: Map::new(),
+    stale_anew_retries: Map::new(),
     firsts: Map::new(),
     olders: Map::new(),
     running: Map::new(),
@@ -671,15 +673,21 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
           }
         }
         let whole = match self.transcript_read_anew_plan(st, key, read, filter, anew, body, items.length()) {
-          AnewReadPlan::Stale => { k(Err(terr("stale", ""))); return }
+          AnewReadPlan::StaleLocal => { k(Err(terr("stale", ""))); return }
+          AnewReadPlan::StaleRemote => {
+            if !filter { self.transcript_stale_remote(st, key) }
+            k(Err(terr("stale_anew", "")))
+            return
+          }
           AnewReadPlan::Defer => { self.defer_after_anew(st, key, read, fence, k); return }
           AnewReadPlan::EmptyOk => {
+            self.transcript_stale_anew_clear(st, key)
             self.transcript_known(st, key, tr_u64(base_codec::json_get(body, "end")), chat=false, anew=false)
             self.transcript_touch(st, key, chat=false)
             k(Ok(0))
             return
           }
-          AnewReadPlan::Write(eff, _) => eff
+          AnewReadPlan::Write(eff, _) => { self.transcript_stale_anew_clear(st, key); eff }
         }
         // (a timeline put clearly and saying nothing new in Slack changes nothing a chat page reads of it)
         let plain = self.transcript_put_db_plain(st, key, items, None, anew=whole)
@@ -819,7 +827,7 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
       // (a revision moved while it was read: what was asked is asked again, `#tookResult`'s `stale`)
       if e.code == "stale" {
         self.transcript_bring(st, key, false)
-      } else {
+      } else if e.code != "stale_anew" {
         match asked {
           Some(w) => self.transcript_bring(st, key, w)
           None => ()
@@ -1097,22 +1105,7 @@ pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, ke
     return
   }
   let summary = store::session_summary(self.db, st, key)
-  match summary {
-    Some(s) => {
-      self.note_transcript_anew(st, key, summary_transcript_anew(s))
-      match tr_u64(base_codec::json_get(s, "transcriptLength")) {
-        Some(len) =>
-        if len > 0 {
-          self.transcript_goes_to(st, key, len - 1)
-        } else if self.transcript_anew_owed(st, key, summary).is_some() {
-          // (rewritten to empty: drop the previous writing's high-water head so the next summary growth triggers replacement)
-          self.transcripts.heads.remove(tk(st, key))
-        }
-        None => ()
-      }
-    }
-    None => ()
-  }
+  self.transcript_session_summary_goes_to(st, key, summary)
   let turns = match summary {
     Some(s) => match tr_u64(base_codec::json_get(s, "turns")) { Some(t) => t; None => -1 }
     None => -1
