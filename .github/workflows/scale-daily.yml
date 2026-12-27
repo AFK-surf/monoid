@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [pion, station]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.part == 'pion' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
@@ -37,7 +37,7 @@ jobs:
       - if: matrix.part == 'pion'
         id: pion-ui
         uses: ./.github/actions/pion-ui
-        with: { slot: scale-daily, seed: pion-ui-cas-client-core-contract-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: scale-daily, seed: pion-ui-cas-client-core-contract-linux-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: The packages (each part's lockfile alone; the Pion core's corpus and gate the root's)
         run: |
           case "${{ matrix.part }}" in

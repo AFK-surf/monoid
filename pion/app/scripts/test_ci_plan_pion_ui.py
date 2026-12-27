@@ -941,13 +941,12 @@ class PlanPionUiTest(unittest.TestCase):
             "plan", "pion-ui-cold-cas", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
             "pion-app-sfapp-smoke", "pion-rules-sched", "pion-app-ui-motion", "pion-app-pages-motion",
             "pion-app-realsize", "pion-app-fullstack", "pion-app-replay-flows",
-            "pion-client-core-contract",
         }
         hosted_linux = {
             "pion-ui-check", "pion-app-host-build", "pion-ui-gate",
         }
         # (GitHub's arm64 machine: test_the_client_core_tests_machine_is_the_one_the_planner_counts)
-        hosted_arm64 = {"pion-client-core-cold-cas", "pion-client-core-test"}
+        hosted_arm64 = {"pion-client-core-cold-cas", "pion-client-core-test", "pion-client-core-contract"}
         non_linux = {
             "pion-app-host-windows", "pion-app-host-windows-cold-cas",
             "pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas",
@@ -1812,7 +1811,7 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertEqual(len(saves), 1)
         self.assertIn("if: github.ref == 'refs/heads/main' && steps.pack.outputs.ok == 'true'", saves[0])
         self.assertIn("key: ${{ steps.cas-key.outputs.key }}", saves[0])
-        slot = "pion-ui-cas-client-core-contract-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-"
+        slot = "pion-ui-cas-client-core-contract-linux-arm64-v2-${{ steps.pin.outputs.pion_sha }}-"
         self.assertIn('echo "key=' + slot, block)
         self.assertIn(slot + "\n            " + slot.replace("-contract", ""), block)
 
@@ -6467,43 +6466,43 @@ class PlanLaneGatesTest(unittest.TestCase):
 
     def test_core_turn_watch_is_tested_on_each_machine(self) -> None:
         """core_turn_watch.h reads a stopped thread's registers in each machine's own way. Its C test runs on arm64 with
-        the client core's and on x86_64 beside the contract, compiled the same way, and fails either job."""
+        the client core's and on x86_64 in pion-ui-check's CORE_CALLS block, compiled the same way, and fails either job."""
         blocks = _job_blocks(self.workflow)
-        core, contract = blocks["pion-client-core-test"], blocks["pion-client-core-contract"]
+        core, ui_check, contract = (
+            blocks["pion-client-core-test"],
+            blocks["pion-ui-check"],
+            blocks["pion-client-core-contract"],
+        )
+        self.assertIn("runs-on: ubuntu-24.04\n", ui_check)
+        self.assertNotIn("start-turn-watch", contract)
+        self.assertNotIn("core_turn_watch_test", contract)
         [every] = re.findall(r'^ +cc (.+) "\$\{flags\[@\]\}" "\$src" -lpthread -o "\$rtmp/', core, re.MULTILINE)
         [flags] = re.findall(r"^ +core_turn_watch_test\.c\) flags=\((.+)\) ;;$", core, re.MULTILINE)
-        [(begins, judges)] = re.findall(
-            r"^      - name: Start core_turn_watch's test on x86_64 in background\n"
-            r"        id: start-turn-watch\n"
-            r"        run: \|\n((?:          .*\n)+)"
-            r'[\s\S]*^        id: contract\n[\s\S]*?^( +timeout .*/turn-watch\.pid.*\n.*/turn-watch\.status.*\n)[\s\S]*?^          exit "\$rc"$',
-            contract, re.MULTILINE)
         self.assertIn(
-            'rm -f "$RUNNER_TEMP/turn-watch.pid" "$RUNNER_TEMP/turn-watch.status" "$RUNNER_TEMP/turn-watch.log"',
-            begins,
+            "# (core_turn_watch_test.c runs on x86_64 too: pion-ui.yml, pion-ui-check, core_calls)",
+            core,
         )
-        with tempfile.TemporaryDirectory() as tmp:
-            # (its last argument is the program to make: one that ends as told)
-            with open(os.path.join(tmp, "cc"), "w", encoding="utf-8") as fh:
-                fh.write('#!/bin/sh\necho "$*" > "$RUNNER_TEMP/compiled"\nfor made; do :; done\n'
-                         'printf \'#!/bin/sh\\n%s\\n\' "$PASSES" > "$made"\nchmod +x "$made"\nexec $COMPILES\n')
-            os.chmod(os.path.join(tmp, "cc"), 0o755)
-            for compiles, passes in (("true", "true"), ("true", "false"), ("false", "true")):
-                with self.subTest(compiles=compiles, passes=passes):
-                    home = os.path.join(tmp, f"{compiles}-{passes}")
-                    os.mkdir(home)
-                    ended = subprocess.run(
-                        ["bash", "-euo", "pipefail", "-c", f'{begins}rc=0\n{judges}exit "$rc"'], capture_output=True, text=True,
-                        env={"PATH": f"{tmp}:{os.environ.get('PATH', '/usr/bin:/bin')}", "RUNNER_TEMP": home,
-                             "COMPILES": compiles, "PASSES": passes})
-                    self.assertEqual(ended.returncode, 0 if compiles == passes else 1, ended.stdout + ended.stderr)
-                    with open(os.path.join(home, "compiled"), encoding="utf-8") as fh:
-                        self.assertEqual(fh.read().split(), [
-                            *every.split(), *flags.split(), "pion/client-core/packages/core_runtime/native/core_turn_watch_test.c",
-                            "-lpthread", "-o", f"{home}/core_turn_watch_test"])
+        core_calls_match = re.search(
+            r'if \[ "\$\{CORE_CALLS:-true\}" = "false" \]; then[\s\S]*?else\n([\s\S]*?)\n +PID_CORE_CALLS=\$!',
+            ui_check,
+        )
+        self.assertIsNotNone(core_calls_match, "missing CORE_CALLS lane in pion-ui-check")
+        assert core_calls_match is not None
+        core_calls = core_calls_match.group(1)
+        self.assertIn("core_turn_watch_test.c", core_calls)
+        self.assertIn("PID_TURN_WATCH=$!", core_calls)
+        self.assertIn('wait "$PID_TURN_WATCH" || RC_TURN_WATCH=$?', core_calls)
+        self.assertIn('cat "$RUNNER_TEMP/turn-watch.log" 2>/dev/null || true', core_calls)
+        self.assertIn('test "$RC_TURN_WATCH" -eq 0', core_calls)
+        self.assertIn('test "$RC_CORE_CALLS" -eq 0', ui_check)
+        [compile_flags] = re.findall(
+            r"cc (.+?) pion/client-core/packages/core_runtime/native/core_turn_watch_test\.c",
+            re.sub(r"\\\n\s*", " ", core_calls),
+        )
+        self.assertEqual(compile_flags.split(), [*every.split(), *flags.split()])
 
     def test_core_turn_watch_cleanup_on_early_exit(self) -> None:
-        """Stop early background workers cleans both wal-bg.pid and turn-watch.pid safely and prints turn-watch.log on abort."""
+        """Stop early background workers cleans wal-bg.pid safely and prints wal.log on abort."""
         contract = _job_blocks(self.workflow)["pion-client-core-contract"]
         match = re.search(
             r"^      - name: Stop early background workers\n"
@@ -6517,24 +6516,21 @@ class PlanLaneGatesTest(unittest.TestCase):
         self.assertIsNotNone(match, "missing Stop early background workers step")
         assert match is not None
         cond, run_block = match.group(1), match.group(2)
-        self.assertEqual(
-            cond,
-            "always() && (steps.start-wal.outcome == 'success' || steps.start-turn-watch.outcome == 'success')",
-        )
+        self.assertEqual(cond, "always() && steps.start-wal.outcome == 'success'")
         script = textwrap.dedent(run_block)
         self.assertIn('stop_bg "$RUNNER_TEMP/wal-bg.pid" "$RUNNER_TEMP/wal-bg.status"', script)
-        self.assertIn('stop_bg "$RUNNER_TEMP/turn-watch.pid" "$RUNNER_TEMP/turn-watch.status"', script)
+        self.assertNotIn("turn-watch", script)
         self.assertIn('"$pid" -gt 1', script)
         self.assertIn('"$pgid" = "$pid"', script)
         self.assertIn('kill -TERM -- "-$pid"', script)
         self.assertIn('kill -KILL -- "-$pid"', script)
-        self.assertIn('cat "$RUNNER_TEMP/turn-watch.log" 2>/dev/null || true', script)
+        self.assertIn('cat "$RUNNER_TEMP/wal.log" 2>/dev/null || true', script)
         syntax = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True)
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
         with tempfile.TemporaryDirectory() as tmp:
-            with open(os.path.join(tmp, "turn-watch.log"), "w", encoding="utf-8") as fh:
-                fh.write("turn-watch-diagnostic-line\n")
-            with open(os.path.join(tmp, "turn-watch.pid"), "w", encoding="utf-8") as fh:
+            with open(os.path.join(tmp, "wal.log"), "w", encoding="utf-8") as fh:
+                fh.write("wal-diagnostic-line\n")
+            with open(os.path.join(tmp, "wal-bg.pid"), "w", encoding="utf-8") as fh:
                 fh.write("not-a-pid\n")
             for outcome, expect_log in (("cancelled", True), ("skipped", True), ("success", False), ("failure", False)):
                 with self.subTest(outcome=outcome):
@@ -6545,7 +6541,7 @@ class PlanLaneGatesTest(unittest.TestCase):
                         env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": tmp, "CONTRACT_OUTCOME": outcome},
                     )
                     self.assertEqual(ended.returncode, 0, ended.stdout + ended.stderr)
-                    self.assertEqual("turn-watch-diagnostic-line" in ended.stdout, expect_log, ended.stdout)
+                    self.assertEqual("wal-diagnostic-line" in ended.stdout, expect_log, ended.stdout)
 
     def test_client_core_cold_cas_prewarm_and_probe_classification(self) -> None:
         blocks = _job_blocks(self.workflow)
