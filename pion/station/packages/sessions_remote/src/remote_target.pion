@@ -717,7 +717,13 @@ fn RemoteCtx::task_prepare_k(
             let meta_obj = base_codec::json_obj(fields)
             self.mkdirs_k(dir, fn(mex) {
               bind_k(mex, k, fn(_) {
-                self.write_json_k(record, meta_obj, fn(wex) { bind_k(wex, k, fn(_) { finish_prepare(meta_obj) }) })
+                self.state.invalidate_incoming()
+                self.write_json_k(record, meta_obj, fn(wex) {
+                  bind_k(wex, k, fn(_) {
+                    self.state.invalidate_incoming()
+                    finish_prepare(meta_obj)
+                  })
+                })
               })
             })
           }
@@ -2068,9 +2074,10 @@ pub fn RemoteCtx::index_incoming_k(self : RemoteCtx, k : (effect::Exit[Unit]) ->
   }
   sessions_core::iter_sync_k(
     fn(ik : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
+      let gen = self.state.incoming_gen
       stamp_k(fn(bex : effect::Exit[String]) -> Unit {
         bind_k(bex, ik, fn(before) {
-          let same = opt_str_eq(self.state.incoming_stamp, before)
+          let same = self.state.incoming_stamp_gen == gen && opt_str_eq(self.state.incoming_stamp, before)
           if same && self.state.unreadable.length() == 0 {
             ik(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
             return
@@ -2117,8 +2124,9 @@ pub fn RemoteCtx::index_incoming_k(self : RemoteCtx, k : (effect::Exit[Unit]) ->
                 bind_k(fex, ik, fn(_) {
                   stamp_k(fn(aex : effect::Exit[String]) -> Unit {
                     bind_k(aex, ik, fn(after) {
-                      if before == after {
+                      if before == after && self.state.incoming_gen == gen {
                         self.state.incoming_stamp = Some(after)
+                        self.state.incoming_stamp_gen = gen
                         ik(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
                       } else {
                         self.state.incoming_stamp = None
@@ -3050,7 +3058,10 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
                                               effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
                                               effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
                                               effect::Exit::Succeeded(true) => lk(effect::Exit::Succeeded(()))
-                                              effect::Exit::Succeeded(false) => self.remove_k(dir, true, lk)
+                                              effect::Exit::Succeeded(false) => self.remove_k(dir, true, fn(rem : effect::Exit[Unit]) -> Unit {
+                                                self.state.invalidate_incoming()
+                                                lk(rem)
+                                              })
                                             }
                                           })
                                         }
@@ -3428,6 +3439,7 @@ pub fn RemoteCtx::expire_k(self : RemoteCtx, now : Double, k : (effect::Exit[Int
                           match rem {
                             effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
                             _ => {
+                              self.state.invalidate_incoming()
                               gone = gone + 1
                               ck(effect::Exit::Succeeded(()))
                             }

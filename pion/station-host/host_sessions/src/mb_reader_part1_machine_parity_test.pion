@@ -209,7 +209,15 @@ test "mb-reader-machine: real-disk memory skills/symlinks and Claude/Codex machi
   debug_assert(mem_home.contains("\"name\":\"stillfail-chats\",\"description\":\"built in\",\"project\":false,\"builtin\":true") && mem_home.contains("\"name\":\"stillfail-move\",\"description\":\"built in since the move\",\"project\":false,\"builtin\":true"), "built-in skills flagged builtin:true: " + mem_home)
   debug_assert(!mem_home.contains("\"loose.md\"") && !mem_home.contains("\"notutf8\"") && !mem_home.contains("\"bad.md\""), "loose.md, non-UTF-8 skill and non-UTF-8 ref file excluded")
   debug_assert(mem_home.contains("\"conflicts\":[\"SKILL.conflict-.md\",\"SKILL.conflict-2.md\"]"), "conflict files reported on hosted share: " + mem_home)
-  debug_assert(mem_home.contains("\"name\":\"Émile\"") && mem_home.contains("\"files\":[{\"name\":\"a.md\",\"text\":\"A\"},{\"name\":\"b.md\",\"text\":\"B\"}]"), "accented skill and sorted ref files reported")
+  let disk_skills = station_sys::read_dir(agent + "/skills").unwrap_or([])
+  let mut emile_name = ""
+  for n in disk_skills {
+    if n == "Émile" || n == "E\u{0301}mile" {
+      emile_name = n
+    }
+  }
+  debug_assert(emile_name != "", "accented skill directory present on disk")
+  debug_assert(mem_home.contains("\"name\":\"" + emile_name + "\"") && mem_home.contains("\"files\":[{\"name\":\"a.md\",\"text\":\"A\"},{\"name\":\"b.md\",\"text\":\"B\"}]"), "accented skill and sorted ref files reported")
   let mem_ws1 = match mb_views_ask(db, client, data, "memory", base_codec::json_obj([("workspace", base_codec::json_str("ws_1"))])) {
     Ok(s) => s
     Err((c, m)) => panic("memory ws_1: " + c.to_string() + " " + m)

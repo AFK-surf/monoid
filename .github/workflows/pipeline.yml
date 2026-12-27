@@ -4241,15 +4241,50 @@ jobs:
           hs_out="$RUNNER_TEMP/host-sessions-test.out"
           rm -f "$hs_out"
           test_pid=
+          ram_dev=
+          ram_mounted=0
           cleanup() {
             trap '' INT TERM
             stop_tree "$test_pid" || return 1
-            find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
-            rm -rf "$job_tmp"
+            if [ "$ram_mounted" -eq 1 ]; then
+              diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true
+              ram_mounted=0
+            fi
+            if [ -n "$ram_dev" ]; then
+              hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true
+              ram_dev=
+            fi
+            if mount | grep -qF " on $job_tmp "; then
+              echo "station-host-macos-sessions: $job_tmp is still mounted; skipping rm -rf" >&2
+            else
+              find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+              rm -rf "$job_tmp"
+            fi
           }
           trap cleanup EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
+          # Mount a 2.0 GiB non-journaled HFS+ RAM disk outside /Volumes so SQLite/fsync bursts avoid
+          # APFS metadata lock contention without triggering TCC checks on /Volumes/<disk>.
+          if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1 && command -v diskutil >/dev/null 2>&1; then
+            ram_name="sfci$$"
+            raw_dev=$(hdiutil attach -nomount ram://4194304 | awk '{print $1}') || raw_dev=""
+            if [ -n "$raw_dev" ]; then
+              ram_dev="$raw_dev"
+              if diskutil erasevolume HFS+ "$ram_name" "$ram_dev" >/dev/null && diskutil unmount "/Volumes/$ram_name" >/dev/null && diskutil mount -mountPoint "$job_tmp" "$ram_dev" >/dev/null; then
+                ram_mounted=1
+                touch "$job_tmp/.metadata_never_index" 2>/dev/null || true
+                mdutil -i off "$job_tmp" >/dev/null 2>&1 || true
+                echo "station-host-macos-sessions: HFS+ RAM disk $ram_dev at $job_tmp (cpus=$(sysctl -n hw.ncpu 2>/dev/null || echo ?) mem=$(sysctl -n hw.memsize 2>/dev/null || echo ?))"
+                df -h "$job_tmp" || true
+              else
+                echo "station-host-macos-sessions: HFS+ RAM disk setup failed; falling back to $job_tmp" >&2
+                diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true
+                hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true
+                ram_dev=
+              fi
+            fi
+          fi
           export TMPDIR="$job_tmp"
           ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
           rc=0
