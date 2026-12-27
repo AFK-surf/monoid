@@ -6468,12 +6468,14 @@ class PlanLaneGatesTest(unittest.TestCase):
 
     def test_core_calls_uses_the_host_pionc_fetched(self) -> None:
         check = _job_blocks(self.workflow)["pion-ui-check"]
-        self.assertIn('pion-fetch-retry.sh "$PIONC" --json pion/app > "$RUNNER_TEMP/app-fetch.json"', check)
+        self.assertIn('pion-fetch-retry.sh "$PIONC" --json pion/app > "$RUNNER_TEMP/app-fetch.json" '
+                      '|| { cat "$RUNNER_TEMP/app-fetch.json"; exit 1; }', check)
         lookup = check[check.index('HOST_DIR="$(jq'):check.index("sans() {")]
         with tempfile.TemporaryDirectory() as tmp:
             def resolve(packages):
                 with open(os.path.join(tmp, "app-fetch.json"), "w", encoding="utf-8") as f:
-                    # A retry can leave the failed attempt's JSON before the successful one.
+                    # A timed-out attempt can print a complete result before the retry.
+                    print(json.dumps({"ok": True, "packages": [{"name": "host", "dir": "/stale"}]}), file=f)
                     print(json.dumps({"ok": False, "error": "fetch failed"}), file=f)
                     print(json.dumps({"ok": True, "packages": packages}), file=f)
                 return subprocess.run(

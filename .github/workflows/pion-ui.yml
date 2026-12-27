@@ -1611,7 +1611,7 @@ jobs:
             (
               set -euo pipefail
               t="$(date +%s)"
-              bash scripts/pion-fetch-retry.sh "$PIONC" --json pion/app > "$RUNNER_TEMP/app-fetch.json"
+              bash scripts/pion-fetch-retry.sh "$PIONC" --json pion/app > "$RUNNER_TEMP/app-fetch.json" || { cat "$RUNNER_TEMP/app-fetch.json"; exit 1; }
               bash scripts/pion-fetch-retry.sh "$PIONC" pion/ui >/dev/null
               echo "fetch_deps: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_fetch_deps.txt"
             ) > "$RUNNER_TEMP/fetch_deps.log" 2>&1 &
@@ -1747,7 +1747,7 @@ jobs:
                     printf 'race:accept_main\n' > "$RUNNER_TEMP/tsan.supp"
                     export LSAN_OPTIONS="suppressions=$RUNNER_TEMP/lsan.supp" TSAN_OPTIONS="suppressions=$RUNNER_TEMP/tsan.supp"
                     # Use the host directory pionc resolved, including sparse checkouts. Failed attempts also write JSON.
-                    HOST_DIR="$(jq -er 'select(.ok) | .packages[] | select(.name == "host") | .dir' "$RUNNER_TEMP/app-fetch.json")" || {
+                    HOST_DIR="$(jq -ers 'map(select(.ok)) | last | .packages[] | select(.name == "host") | .dir' "$RUNNER_TEMP/app-fetch.json")" || {
                       echo "::error::pionc fetch returned no host directory for pion/app"
                       exit 1
                     }
