@@ -329,7 +329,19 @@ pub fn marks_start() -> Unit {
   marks_leave()
   marking.on = true
   match viewer.untracked() {
-    Some(v) => v.request_whole()
+    Some(v) => {
+      // Centre the picture under the ink. Move the start of an unfinished
+      // trackpad swipe with it so its distance stays the same after Escape.
+      let wheel = pv_strip.wheel
+      if wheel.state == .Paging {
+        wheel.strip_down = wheel.strip_down - pv_strip.way.value_at(wheel.last_at)
+      }
+      pv_strip.way.put(0.0, loc="src/sfbase/viewer_marks.pion@stillfail")
+      clear_strip_leaving()
+      v.swiping = false
+      v.strip_down = 0.0
+      v.request_whole()
+    }
     Option::None => ()
   }
   marks_changed()
