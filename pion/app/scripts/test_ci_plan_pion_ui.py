@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import tomllib
 import unittest
@@ -6472,9 +6473,15 @@ class PlanLaneGatesTest(unittest.TestCase):
         [every] = re.findall(r'^ +cc (.+) "\$\{flags\[@\]\}" "\$src" -lpthread -o "\$rtmp/', core, re.MULTILINE)
         [flags] = re.findall(r"^ +core_turn_watch_test\.c\) flags=\((.+)\) ;;$", core, re.MULTILINE)
         [(begins, judges)] = re.findall(
-            r"^      - name: Start core_turn_watch's test on x86_64 in background\n        run: \|\n((?:          .*\n)+)"
+            r"^      - name: Start core_turn_watch's test on x86_64 in background\n"
+            r"        id: start-turn-watch\n"
+            r"        run: \|\n((?:          .*\n)+)"
             r'[\s\S]*^        id: contract\n[\s\S]*?^( +timeout .*/turn-watch\.pid.*\n.*/turn-watch\.status.*\n)[\s\S]*?^          exit "\$rc"$',
             contract, re.MULTILINE)
+        self.assertIn(
+            'rm -f "$RUNNER_TEMP/turn-watch.pid" "$RUNNER_TEMP/turn-watch.status" "$RUNNER_TEMP/turn-watch.log"',
+            begins,
+        )
         with tempfile.TemporaryDirectory() as tmp:
             # (its last argument is the program to make: one that ends as told)
             with open(os.path.join(tmp, "cc"), "w", encoding="utf-8") as fh:
@@ -6494,6 +6501,51 @@ class PlanLaneGatesTest(unittest.TestCase):
                         self.assertEqual(fh.read().split(), [
                             *every.split(), *flags.split(), "pion/client-core/packages/core_runtime/native/core_turn_watch_test.c",
                             "-lpthread", "-o", f"{home}/core_turn_watch_test"])
+
+    def test_core_turn_watch_cleanup_on_early_exit(self) -> None:
+        """Stop early background workers cleans both wal-bg.pid and turn-watch.pid safely and prints turn-watch.log on abort."""
+        contract = _job_blocks(self.workflow)["pion-client-core-contract"]
+        match = re.search(
+            r"^      - name: Stop early background workers\n"
+            r"        if: ([^\n]+)\n"
+            r"        env:\n"
+            r"          CONTRACT_OUTCOME: \$\{\{ steps\.contract\.outcome \}\}\n"
+            r"        run: \|\n((?:          .*\n|\n)+)",
+            contract,
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(match, "missing Stop early background workers step")
+        assert match is not None
+        cond, run_block = match.group(1), match.group(2)
+        self.assertEqual(
+            cond,
+            "always() && (steps.start-wal.outcome == 'success' || steps.start-turn-watch.outcome == 'success')",
+        )
+        script = textwrap.dedent(run_block)
+        self.assertIn('stop_bg "$RUNNER_TEMP/wal-bg.pid" "$RUNNER_TEMP/wal-bg.status"', script)
+        self.assertIn('stop_bg "$RUNNER_TEMP/turn-watch.pid" "$RUNNER_TEMP/turn-watch.status"', script)
+        self.assertIn('"$pid" -gt 1', script)
+        self.assertIn('"$pgid" = "$pid"', script)
+        self.assertIn('kill -TERM -- "-$pid"', script)
+        self.assertIn('kill -KILL -- "-$pid"', script)
+        self.assertIn('cat "$RUNNER_TEMP/turn-watch.log" 2>/dev/null || true', script)
+        syntax = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "turn-watch.log"), "w", encoding="utf-8") as fh:
+                fh.write("turn-watch-diagnostic-line\n")
+            with open(os.path.join(tmp, "turn-watch.pid"), "w", encoding="utf-8") as fh:
+                fh.write("not-a-pid\n")
+            for outcome, expect_log in (("cancelled", True), ("skipped", True), ("success", False), ("failure", False)):
+                with self.subTest(outcome=outcome):
+                    ended = subprocess.run(
+                        ["bash", "-euo", "pipefail", "-c", script],
+                        capture_output=True,
+                        text=True,
+                        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": tmp, "CONTRACT_OUTCOME": outcome},
+                    )
+                    self.assertEqual(ended.returncode, 0, ended.stdout + ended.stderr)
+                    self.assertEqual("turn-watch-diagnostic-line" in ended.stdout, expect_log, ended.stdout)
 
     def test_client_core_cold_cas_prewarm_and_probe_classification(self) -> None:
         blocks = _job_blocks(self.workflow)

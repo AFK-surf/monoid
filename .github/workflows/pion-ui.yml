@@ -3132,6 +3132,7 @@ jobs:
               --include-file duo_side_wbtest_test.pion \
               --include-file publish_wbtest_test.pion \
               --include-file toast_said_wbtest_test.pion \
+              --include-file chat_window_folded_wbtest_test.pion \
               --include-file-substr monoid_link \
               --chunk-size 16 --jobs 4
             echo "sfapp_smoke: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfapp_smoke.txt"
@@ -7472,7 +7473,9 @@ jobs:
       # runs its test with the other natives, is on arm64: here is x86_64's, beside the WAL worker while the restores leave
       # CPUs idle. The contract step waits for it, and fails unless it wrote 0.
       - name: Start core_turn_watch's test on x86_64 in background
+        id: start-turn-watch
         run: |
+          rm -f "$RUNNER_TEMP/turn-watch.pid" "$RUNNER_TEMP/turn-watch.status" "$RUNNER_TEMP/turn-watch.log"
           nohup setsid env -u GITHUB_ENV -u GITHUB_OUTPUT bash -c '
             native=pion/client-core/packages/core_runtime/native
             TIMEFORMAT="core_turn_watch_test on $(uname -m): %3R s"
@@ -7808,31 +7811,36 @@ jobs:
             "$RUNNER_TEMP/perf.log" "$RUNNER_TEMP/budgets.log" 2>/dev/null || true
           exit "$rc"
 
-      - name: Stop early WAL worker
-        if: always() && steps.start-wal.outcome == 'success'
+      - name: Stop early background workers
+        if: always() && (steps.start-wal.outcome == 'success' || steps.start-turn-watch.outcome == 'success')
         env:
           CONTRACT_OUTCOME: ${{ steps.contract.outcome }}
         run: |
-          if [ -s "$RUNNER_TEMP/wal-bg.pid" ] && [ ! -f "$RUNNER_TEMP/wal-bg.status" ]; then
-            wal_pid="$(cat "$RUNNER_TEMP/wal-bg.pid" 2>/dev/null || true)"
-            case "$wal_pid" in ''|*[!0-9]*) wal_pid="" ;; esac
-            if [ -n "$wal_pid" ] && [ "$wal_pid" -gt 1 ]; then
-              pgid="$(ps -o pgid= -p "$wal_pid" 2>/dev/null | tr -d '[:space:]' || true)"
-              if [ "$pgid" = "$wal_pid" ]; then
-                kill -TERM -- "-$wal_pid" 2>/dev/null || true
+          stop_bg() {
+            local pid_file="$1" status_file="$2" pid pgid
+            [ -s "$pid_file" ] && [ ! -f "$status_file" ] || return 0
+            pid="$(cat "$pid_file" 2>/dev/null || true)"
+            case "$pid" in ''|*[!0-9]*) pid="" ;; esac
+            if [ -n "$pid" ] && [ "$pid" -gt 1 ]; then
+              pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+              if [ "$pgid" = "$pid" ]; then
+                kill -TERM -- "-$pid" 2>/dev/null || true
                 for _ in 1 2 3 4 5 6 7 8 9 10; do
-                  kill -0 -- "-$wal_pid" 2>/dev/null || break
+                  kill -0 -- "-$pid" 2>/dev/null || break
                   sleep 0.2
                 done
-                if kill -0 -- "-$wal_pid" 2>/dev/null; then
-                  kill -KILL -- "-$wal_pid" 2>/dev/null || true
+                if kill -0 -- "-$pid" 2>/dev/null; then
+                  kill -KILL -- "-$pid" 2>/dev/null || true
                   sleep 0.1
                 fi
               fi
             fi
-          fi
+          }
+          stop_bg "$RUNNER_TEMP/wal-bg.pid" "$RUNNER_TEMP/wal-bg.status"
+          stop_bg "$RUNNER_TEMP/turn-watch.pid" "$RUNNER_TEMP/turn-watch.status"
           if [ "${CONTRACT_OUTCOME:-}" != "success" ] && [ "${CONTRACT_OUTCOME:-}" != "failure" ]; then
             cat "$RUNNER_TEMP/wal.log" 2>/dev/null || true
+            cat "$RUNNER_TEMP/turn-watch.log" 2>/dev/null || true
           fi
 
       - name: Pack the contract CAS on main
