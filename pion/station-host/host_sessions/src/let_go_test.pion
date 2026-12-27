@@ -490,8 +490,9 @@ test "let go: what is said beside a press or a compaction that waits for its log
 }
 
 test "let go: what comes while its chat is handed to another station goes by itself once that one does not go" (w : World) {
-  // ("moved": by a person, with others; "before a turn": no account free for it here; "for a wait": of a wait that was over)
-  for what in ["and this, please", "the late job ended"] { for how in ["moved", "before a turn", "for a wait", "connect"] {
+  // ("moved": by a person, with others; "before a turn": no account free for it here; "for a wait": of a wait that was over;
+  // "here again": it went and came back, and only now, the station started again meanwhile, is it known that it went)
+  for what in ["and this, please", "the late job ended"] { for how in ["moved", "before a turn", "for a wait", "connect", "here again"] {
     bpr_run(w, "let-go-handed-" + how, ["s1"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
@@ -503,7 +504,9 @@ test "let go: what comes while its chat is handed to another station goes by its
       debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && !owner.borrow.slot_asking.contains("s1"), at + ": nothing begins meanwhile")
       owner.inbox_changed = false
       let (reason, turn) = match how { "moved" => ("manual", ""); "for a wait" => ("pre_turn_exhausted", "t-s1"); _ => ("pre_turn_exhausted", "") }
-      if how == "connect" {
+      if how == "here again" {
+        handle_cross_station_handoff_recovered(w, s, engine, db, owner, ImmArray::from_array(["s1"]), ImmArray::from_array([]), 0)
+      } else if how == "connect" {
         handle_cross_station_handoff_done(w, s, engine, db, owner, owner.data, None, CrossStationHandoffOutcome::{
           token: 7L, key: "s1", ws: BPR_WS, reason, ok: false, retain_in_flight: false, to: "", to_name: "", target_session: "", target_link: "",
           handoff_id: "", choice: None, deferred: false, resolved_runtime: "", error: "none has room", threads: ImmArray::from_array([]),

@@ -531,6 +531,32 @@ test "retry now: what waits for the station's own try as the station starts is h
   }
 }
 
+test "retry now: a person's action goes by what waits though the store does not say whether more was said since" (w : World) {
+  // (that is asked of the letters too, which nothing else here reads as a notice waits alone)
+  for how in ["pressed", "cancelled"] { for detail in ["network: " + rn_unreached(), "borrow_not_lent: its station did not answer", "rate_limit: spent"] {
+    bpr_run(w, "now-unread-" + how, ["s1"], fn(s, engine, db, base, told) {
+      let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+      let at = how + ", " + detail
+      rn_waits(db, owner, detail)
+      debug_assert(owner.notices.push(db, "s1", "the late job ended", 10L) is Ok(true), at + ": told before that turn ended")
+      let notice = rn_notice(db)
+      br_ready(owner)
+      jno_must_run(db, "ALTER TABLE letters RENAME TO letters_away", [])
+      let said = if how == "cancelled" { lg_cancel(w, db, owner, at); "" } else { match retry_failed(w, s, engine, db, owner, "s1", notice) { Ok(_) => ""; Err((code, why)) => code.to_string() + " " + why } }
+      jno_must_run(db, "ALTER TABLE letters_away RENAME TO letters", [])
+      debug_assert(said == "", at + ": refused: " + said)
+      if how == "cancelled" {
+        debug_assert(ln_look(w, s, engine, db, owner, told, at) == "" && text_column(ma_row(db, "SELECT outcome FROM turns WHERE id='t-s1'"), "outcome") == "failed", at + ": not given by itself, left failed, as its notice offers 重试 by")
+        br_ready(owner)
+        debug_assert(rn_press(w, s, engine, db, owner, notice) == "", at + ": pressed since")
+      } else { fire_due_waiting(w, s, engine, db, owner, owner.mono_ms()) }
+      let sent = bpr_launched(told)
+      debug_assert(sent.length() == 1 && sent[0].contains("the late job ended") && !rn_own_try(owner), at + ": given what waits, once: " + sent.join("|"))
+      owner.active["s1"].input.release(w)
+    })
+  } }
+}
+
 test "retry now: a message held as its turn was left for a person is given by the press, however that turn ended; one on its way is not the press's to give" (w : World) {
   for declared in ["", "waiting", "final"] {
     bpr_run(w, "now-left-" + declared, ["s1"], fn(s, engine, db, owner, told) {

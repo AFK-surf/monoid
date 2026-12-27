@@ -421,8 +421,9 @@ test "left: a notice alone that 取消 left waits for a person or the next one t
 
 test "left: what was left in a thread put away or left since comes back to nobody, and what is said in one before it goes brings back the rest" (w : World) {
   // ("before": said there as 取消 was pressed, put aside with the rest, a notice's turn since going on by itself as there is
-  // room on its account; "after": said there since, so both wait for a place)
-  for gone in ["UPDATE threads SET hidden_by='manual' WHERE id=3", "UPDATE thread_sessions SET left_at=1 WHERE thread=3"] { for when in ["before", "after"] {
+  // room on its account; "after": said there since, so both wait for a place; "between": said there since, and the own try of
+  // a notice's turn cancelled before a look at the inbox put the rest back, so both are that one's)
+  for gone in ["UPDATE threads SET hidden_by='manual' WHERE id=3", "UPDATE thread_sessions SET left_at=1 WHERE thread=3"] { for when in ["before", "after", "between"] {
     bpr_run(w, "left-gone-" + when, ["s1", "s2"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
@@ -442,6 +443,19 @@ test "left: what was left in a thread put away or left since comes back to nobod
         let sent = ln_look(w, s, engine, db, owner, told, at)
         debug_assert(sent.contains("the first ask") && !sent.contains("over there"), at + ": what is left of them goes: " + sent)
         owner.active["s1"].input.release(w)
+        return
+      }
+      if when == "between" {
+        ln_left(w, s, engine, db, owner, at)
+        ln_told(w, db, owner, clock)
+        let _ = ln_alone(w, s, engine, db, owner, told, at)
+        ln_over(w, s, engine, db, owner, clock, true, "network")
+        elsewhere()
+        lg_cancel(w, db, owner, at)
+        ln_waits(w, s, engine, db, owner, told, at, aside=2L)
+        jno_must_run(db, gone, [])
+        let given = ln_asked(w, s, engine, db, owner, clock, told, "pressed", at, ["the first ask"])
+        debug_assert(!given.contains("over there"), at + ": not what was said there: " + given)
         return
       }
       jno_must_run(db, "UPDATE entries SET text='hi, the first ask' WHERE thread=1 AND n=1", [])

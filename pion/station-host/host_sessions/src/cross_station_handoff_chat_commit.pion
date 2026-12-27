@@ -560,6 +560,8 @@ fn handle_native_chat_activate_done(
     told_rows(owner, [comma_session_row(key)])
     let _ = station_sys::unlink(handoff_out_path(data, key))
     let _ = owner.failover.handoff_in_flight.remove(key)
+    // (one here again was held for that: what came for it meanwhile is looked at)
+    owner.inbox_changed = true
   } else {
     handoff_schedule_recover_backoff(owner, owner.mono_ms())
   }

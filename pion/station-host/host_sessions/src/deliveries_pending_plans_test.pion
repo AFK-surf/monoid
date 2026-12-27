@@ -149,6 +149,7 @@ test "retention, pending counts and handoff seek only pending input before and a
     (HANDOFF_PERSON_MESSAGES, [key]),
     (HANDOFF_THREAD_MESSAGES, [key, thread]),
     (HANDOFF_DELETE_ASIDE, [key]),
+    (station_store::ASIDE_ALONG_SQL, [key, base_codec::json_int(-5)]),
     (station_store::PUT_ASIDE_SQL, [key, base_codec::json_int(-5)]),
     (station_store::ASIDE_SQL, [key]),
     (station_store::PUT_BACK_SQL, [key]),
@@ -205,6 +206,19 @@ test "what is put aside waits for nobody, whatever index the store lacks, till i
     debug_assert(put_back(None), index + ": all of it back")
     waits("2001 waits, 2002 waits", 3L, "both wait")
     debug_assert(!put_back(None) && !put_back(Some(50L)), index + ": nothing aside any more")
+    // (with what a person said since, in a thread neither put away nor left, what was aside before goes along: so it is put
+    // back with the later one)
+    debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(8,'s7','chat',1); INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(8,2010,'message','2010.1','person','p','more',2010)").is_ok(), "another thread of it")
+    for how in ["", "UPDATE entries SET author_kind='agent' WHERE n=2010", "UPDATE entries SET from_bot=1 WHERE n=2010", "UPDATE threads SET hidden_by='manual' WHERE id=8", "UPDATE thread_sessions SET left_at=1 WHERE thread=8 AND session='s7'"] {
+      let _ = put_back(None)
+      put_aside(50L)
+      debug_assert(db.exec("DELETE FROM deliveries WHERE n=2010; UPDATE entries SET author_kind='person',from_bot=0 WHERE n=2010; UPDATE threads SET hidden_by=NULL WHERE id=8; UPDATE thread_sessions SET left_at=NULL WHERE thread=8; INSERT INTO deliveries(thread,n,session) VALUES(8,2010,'s7')").is_ok(), "said since")
+      if how != "" { debug_assert(db.exec(how).is_ok(), how) }
+      put_aside(60L)
+      waits("2001 aside, 2002 aside, 2010 aside", 1L, "all aside")
+      debug_assert(put_back(Some(60L)), index + ": the later one's back")
+      waits(if how == "" { "2001 waits, 2002 waits, 2010 waits" } else { "2001 aside, 2002 aside, 2010 waits" }, if how == "" { 4L } else { 2L }, "said since, " + how)
+    }
     db.close()
     clone_rm_rf(dir)
   }

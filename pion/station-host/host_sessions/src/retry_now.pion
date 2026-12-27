@@ -17,12 +17,12 @@ import "station_store"
 // - What 取消 left is a person's to give. What was said is put aside in the store with it (`stop_wait_in_db`), out of the
 //   inbox: nothing that goes by what waits (a notice's turn, what an agent may post, the chat's state, the station it goes
 //   to) takes it for that. All that is aside waits again with the next thing a person says, and neither is given without the
-//   other (`pending_batches_read`): so a 取消 after that puts all of it aside. Their 重试 on the notice of a turn 取消 ended
-//   brings back what that one 取消 put aside, no other's. It is refused before anything of it is written, or taken for good
-//   (`left_asked`): where no turn begins at once what it brought back goes by itself from then on, by the next process too,
-//   and one more press gives it again (`was_asked`). Where none of it can be given, the press is for that turn alone. What
-//   else waited, a letter or a notice, is held in the inbox while the chat stands by that turn and nothing came since
-//   (`hold_left`), whatever let go of its mark or brought the chat here.
+//   other (`pending_batches_read`): so a 取消 after that puts all of it aside, looked at since or not (`ASIDE_ALONG_SQL`).
+//   Their 重试 on the notice of a turn 取消 ended brings back what that one 取消 put aside, no other's. It is refused before
+//   anything of it is written, or taken for good (`left_asked`): where no turn begins at once what it brought back goes by
+//   itself from then on, by the next process too, and one more press gives it again (`was_asked`). Where none of it can be
+//   given, the press is for that turn alone. What else waited, a letter or a notice, is held in the inbox while the chat
+//   stands by that turn and nothing came since (`hold_left`), whatever let go of its mark or brought the chat here.
 // - A press makes that try itself, or another turn in its stead (`own_try_over`); anything else that ends it lets go of all
 //   the chat waits for (`wait_let_go`), what is held left to who asks. Where no turn begins (a press, a change of its
 //   settings or account, that try itself as it comes due: its login gone, its account full, the store not written) that is
@@ -43,12 +43,8 @@ fn hold_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   let _ = owner.failover.restored_retry_waits.remove(key)
   for b in batches {
     if text_column(b.session, "key") != key { continue }
-    if only_held(owner, key, b) { hold_unanswered(owner, key, b.newest()); continue }
-    match pending_input_arrived_after(db, owner, key, since) {
-      Ok(more) => if !more { fail_input(owner, key, b.newest()) }
-      // (not read now whether more was said since: the next look asks it, `hydrate_restored_retry_wait`)
-      Err(_) => owner.failover.restored_retry_waits.set(key, since)
-    }
+    // (held too where it is not read whether more was said since: a person's action goes by all of it, and that try gives it)
+    if only_held(owner, key, b) { hold_unanswered(owner, key, b.newest()) } else if !(pending_input_arrived_after(db, owner, key, since) is Ok(true)) { fail_input(owner, key, b.newest()) }
   }
 }
 
