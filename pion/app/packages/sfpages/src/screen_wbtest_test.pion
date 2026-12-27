@@ -4699,13 +4699,14 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     d.shown.set(true)
     d.settings_asked = true
     d.settings.set(Some(codec::Json::Object(collections::ordered_map_from_array([("recording", codec::Json::True), ("enrolled", codec::Json::True)]))))
-    d.tidy_bar.set(true)
+    d.tidy_bar.set(Some(true))
     d.pose_asked.set(1)
     d.half_open = true
-    d.said.push(("screen.relaunch", "relaunched", 0))
-    d.acted.set("old action")
+    d.place_asked.set(("set", 3))
+    d.face_asked.set(("match", 5))
+    d.sets.push(SetAsk::{ part: "recording", met: [] })
+    d.sets_doubt = true
     d.failed.set("old failure")
-    d.set_failed.set("old refusal")
     d.buttons_held.set("home", true)
     // Start an in-flight log request BEFORE shutdown
     let mut answered_old = false
@@ -4725,11 +4726,13 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     if !(d.after == 0.0) { panic(case_ + ": log cursor reset to 0 and stale reply ignored") }
     if debug_recording(d) { panic(case_ + ": recording button returns to 录屏") }
     if d.settings.untracked() is Some(codec::Json::Object(_)) { panic(case_ + ": settings of before let go of") }
-    if d.tidy_bar.untracked() { panic(case_ + ": tidy_bar reset") }
+    if d.tidy_bar.untracked() != Some(false) { panic(case_ + ": tidy_bar reset") }
     if debug_enrolled(d) { panic(case_ + ": enrolled reset") }
     if !(d.pose_asked.untracked() == -1 && !d.half_open) { panic(case_ + ": pose reset") }
     if !(d.buttons_held.is_empty()) { panic(case_ + ": buttons_held cleared") }
-    if !d.said.is_empty() || d.acted.untracked() != "" || d.failed.untracked() != "" || d.set_failed.untracked() != "" { panic(case_ + ": transient messages cleared") }
+    if d.failed.untracked() != "" { panic(case_ + ": why the log failed let go of") }
+    if !d.sets.is_empty() || d.sets_doubt { panic(case_ + ": what was asked of how it is set still counted") }
+    if d.place_asked.untracked() != ("", 4) || d.face_asked.untracked() != ("", 6) { panic(case_ + ": a row of 设备's still the one pressed") }
     // User-chosen panel/tab state and existing lines preserved
     if !(d.tab.untracked() == 1 && d.shown.untracked() && d.lines.untracked().length() == 1 && d.lines.untracked()[0] == old_line) { panic(case_ + ": user choices and lines kept") }
     // Next log ask starts from after=0
@@ -4746,10 +4749,12 @@ test "a simulator's settings are read as it is live and as it is live again afte
   let d = r.ui().logs
   let asked = fn() { r.told("screen.settings").length() }
   let says = fn(look : String) { r.answer.v = fn(name, _) { if name == "screen.settings" { Some(Ok(settings::obj([("appearance", settings::str(look))]))) } else { None } } }
-  let read = fn() { (asked(), settings::text(d.settings.untracked(), "appearance"), d.set_failed.untracked()) }
-  let must = fn(at : String, want : (Int, String, String)) {
-    let now = read()
-    if now != want { panic("\{at}: read \{now.0} times, set to \"\{now.1}\", why not \"\{now.2}\"") }
+  let toasts = sfbase::app.toast.untracked().n
+  let must = fn(at : String, times : Int, look : String) {
+    let now = (asked(), settings::text(d.settings.untracked(), "appearance"))
+    if now != (times, look) { panic("\{at}: read \{now.0} times, set to \"\{now.1}\", not \{times}, \"\{look}\"") }
+    // (neither App nor 设备 there to show it: nothing said of the reading)
+    if sfbase::app.toast.untracked().n != toasts { panic("\{at}: said " + sfbase::toast_words()) }
   }
   // one this member may not debug: none read, as it is live or as it is back
   says("dark")
@@ -4757,12 +4762,12 @@ test "a simulator's settings are read as it is live and as it is live again afte
   r.state("away", others=[], message=away_sim_why)
   back_state(r)
   r.live()
-  must("not to be debugged", (0, "", ""))
+  must("not to be debugged", 0, "")
   // one they may: as it is live, and not again as its settings show
   simulator_live(r)
-  must("live", (1, "dark", ""))
+  must("live", 1, "dark")
   debug_settings_once(s, d)
-  must("shown", (1, "dark", ""))
+  must("shown", 1, "dark")
   // an app started again just before it stops, answered once it is back
   let late : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let kept_call = s.src.call
@@ -4772,26 +4777,26 @@ test "a simulator's settings are read as it is live and as it is live again afte
   r.state("away", others=[], message=away_sim_why)
   says("light")
   back_state(r)
-  must("still starting", (1, "", ""))
+  must("still starting", 1, "")
   simulator_live(r)
-  must("live again", (2, "light", ""))
+  must("live again", 2, "light")
   late[0](Ok(codec::Json::Null))
   if !d.said.is_empty() || d.told.untracked() != told { panic("an answer from before it stopped is not said") }
   // its view lost and back: read again
   r.state("reconnecting")
-  must("its view lost", (2, "light", ""))
+  must("its view lost", 2, "light")
   says("dark")
   simulator_live(r)
-  must("its view back", (3, "dark", ""))
-  // refused as it is live again: why, and read again as they show next
+  must("its view back", 3, "dark")
+  // refused as it is live again: read again as they show next
   r.state("away", others=[], message=away_sim_why)
   r.answer.v = fn(name, _) { if name == "screen.settings" { Some(Err(settings::obj([("message", settings::str("still starting"))]))) } else { None } }
   back_state(r)
   simulator_live(r)
-  must("refused", (4, "", "still starting"))
+  must("refused", 4, "")
   says("dark")
   debug_settings_once(s, d)
-  must("shown after that", (5, "dark", ""))
+  must("shown after that", 5, "dark")
   screen_done(r.t)
 }
 

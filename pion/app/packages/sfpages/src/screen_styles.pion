@@ -444,15 +444,10 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 // moved to 00_init_order.pion: debug_body
 
 ///|
-/// What App, 日志 or 设备 holds in 日志's panel made of nodes, as one: as far apart as what debug_body holds.
+/// What App, 日志 or 设备 holds in 日志's panel made of nodes, as one: as far apart as what debug_body holds, the room
+/// under it its own (it scrolls to the end of what the panel holds).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: debug_tab_box
-
-///|
-/// Rows of a panel's group that come and go together (matched or not, the app started again), as far apart as the
-/// group's (panel_group_box's).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: debug_rows_box
 
 ///|
 // kept across runs: a value (no field of it changes)

@@ -6,6 +6,7 @@ import "motion"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "view"
 
@@ -777,6 +778,8 @@ fn ScreenRig::key_in(self : ScreenRig, down : Bool, key : String, code : String,
     tab_pads: Option::None,
     pane_width: Option::None,
     on_window: Option::None,
+    beside: signals::signal(false),
+    by_device: signals::signal(false),
   }
   screen_keys_in(pg, .Key(down, key, code, mods))
   self.t.draw()

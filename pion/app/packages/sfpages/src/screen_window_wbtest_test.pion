@@ -361,7 +361,7 @@ test "a device in the first window and in one of its own at once: what came of �
 }
 
 ///|
-test "a device in two windows: what was pressed in each answered in one go, each says its own; one answered as the second window opens, said in the first; one pressed in a page left since, by the page still there" {
+test "a device in two windows: what was pressed in each answered in one go, each says its own; one answered as the second window opens, said in the first; one pressed in a page left since, by the page still there; one answered as the first opens its page again, still by the one it was pressed in" {
   let r = window_rig()
   simulator_live(r)
   r.holds.v = ["screen.screenshot"]
@@ -397,6 +397,118 @@ test "a device in two windows: what was pressed in each answered in one go, each
   nav_rested(r.t)
   answer(3, "丁")
   says("its page left before the answer", "", "丁")
+  for opened_last in [true, false] {
+    let one = r.held.length()
+    shot(wid)
+    let open = fn() { sfbase::app.nav.push(.Screen({ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })) }
+    signals::batch(fn() {
+      if !opened_last { open() }
+      answer(one, "戊")
+      if opened_last { open() }
+    })
+    says("answered as the first opens its page again, that \{opened_last} after it", "", "戊")
+    sfbase::app.nav.pop() |> ignore
+    nav_rested(r.t)
+  }
+}
+
+///|
+/// Where window `wid` of the rig shows `words`, if it does.
+fn window_at(r : ScreenRig, wid : Int, words : String) -> Option[(Double, Double, Double, Double)] {
+  let at : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
+  r.t.in_window(wid, fn() { at.v = r.t.rect_of(words) })
+  at.v
+}
+
+///|
+test "a device in two windows, one wide and one narrow: what is done with it beside it in the wide one alone, whichever was made last, a file sent to it at the foot of that there and in a card in the narrow one; what came of a press said in its own window, in the first still as the other is closed or taken back" {
+  aw_words()
+  for how in [("the first narrow, the other closed", false, false), ("the first narrow, the other taken back", false, true), ("the first wide, the other closed", true, false)] {
+    let (tag, first_wide, back) = how
+    let r = window_rig()
+    simulator_live(r)
+    if first_wide { r.t.set_window_beside_size(1, 480.0, 760.0) } else { r.t.resize(600.0, 800.0) }
+    window_twice(r)
+    let wid = window_rested(r)
+    let (wide, narrow) = if first_wide { (0, wid) } else { (wid, 0) }
+    rs_pane(r, true)
+    let row = tr("web-pages.screen.debug.openUrlGo")
+    let beside = match window_at(r, wide, row) { Some(p) => p, None => panic("\{tag}: nothing beside the device in the wide one") }
+    if window_at(r, narrow, row) is Some(_) { panic("\{tag}: beside the device in the narrow one") }
+    let s = r.sess()
+    s.drops.push(ScreenDropItem::{
+      serial: 1, folder: "/tmp/up", reveal: false, install: true, bytes: "x".to_bytes(),
+      name: signals::signal("Demo.ipa"), tried: sf::LiveArray::from([]), sent: signals::signal(1),
+      state: signals::signal("going"), error: "", installed: "", id: signals::signal("a"),
+    })
+    s.drops_told.set(s.drops_told.untracked() + 1)
+    r.t.run_for(ui::move_most_ms)
+    let (there, here) = (window_at(r, wide, "Demo.ipa"), window_at(r, narrow, "Demo.ipa"))
+    if !(there is Some(p) && p.0 >= beside.0 - 40.0 && p.1 > beside.1) || here is Option::None { panic("\{tag}: the file sent shown in the wide one \{there is Some(_)}, in the narrow one \{here is Some(_)}") }
+    s.drops.clear()
+    s.drops_told.set(s.drops_told.untracked() + 1)
+    r.holds.v = ["screen.screenshot"]
+    let said = fn(at : Int, words : String, there : Array[Int]) {
+      r.t.in_window(at, fn() { r.tap_label(tr("web-pages.screen.device.shot")) })
+      r.t.run_for(ui::move_most_ms)
+      (r.held[r.held.length() - 1])(Err(settings::obj([("message", settings::str(words))])))
+      r.t.run_for(ui::move_most_ms)
+      for one in there {
+        let now = window_said(r, one)
+        if now != (if one == at { words } else { "" }) { panic("\{tag}: \{words}, pressed in window \{at}: window \{one} says \{now}") }
+      }
+      // (over: what is said next stands alone)
+      r.t.run_for(sf::toast_ms)
+    }
+    said(0, "甲", [0, wid])
+    said(wid, "乙", [0, wid])
+    if back { window_back(r, wid) } else { r.t.close_window_beside(wid) }
+    r.t.run_for(ui::move_most_ms)
+    said(0, "丙", [0])
+  }
+}
+
+///|
+test "a device on two pages by touch, one wide and one narrow, whichever was made last: its keys once on each, by the device or under it; so too as the first becomes narrow, or wide" {
+  aw_words()
+  let shot = tr("web-pages.screen.device.shot")
+  for first_wide in [true, false] {
+    let r = if first_wide { screen_rig(w=1280.0, h=800.0) } else { screen_rig() }
+    windows_of_run(r)
+    if first_wide { r.t.set_window_beside_size(1, 390.0, 844.0) }
+    simulator_live(r)
+    window_twice(r)
+    let wid = window_rested(r)
+    for turned in [false, true] {
+      if turned {
+        if first_wide { r.t.resize(390.0, 844.0) } else { r.t.resize(1280.0, 800.0) }
+        r.t.run_for(ui::move_most_ms)
+      }
+      for at in [0, wid] {
+        let keys = signals::ref_new(0)
+        r.t.in_window(at, fn() { keys.v = r.t.all(.Button, label=shot).length() })
+        if keys.v != 1 { panic("the first wide \{first_wide != turned}, was \{first_wide}, window \{at}: \{shot} there \{keys.v} times") }
+      }
+    }
+  }
+}
+
+///|
+test "how a device in two windows is set could not be read: why said in each window that shows App or 设备, in no other" {
+  aw_words()
+  for wide in [true, false] {
+    let r = window_rig()
+    if !wide { r.t.set_window_beside_size(1, 480.0, 760.0) }
+    r.holds.v = ["screen.settings"]
+    simulator_live(r)
+    window_twice(r)
+    let wid = window_rested(r)
+    rs_pane(r, true)
+    (r.held[r.held.length() - 1])(Err(settings::obj([("message", settings::str("读不到"))])))
+    r.t.run_for(ui::move_most_ms)
+    let now = (window_said(r, 0), window_said(r, wid))
+    if now != ("读不到", if wide { "读不到" } else { "" }) { panic("the other wide \{wide}: the first says \{now.0}, the other \{now.1}") }
+  }
 }
 
 ///|

@@ -330,36 +330,6 @@ pub fn panel_row_last_node(v : view::View) -> ui::Style {
   }
 }
 
-///|
-/// How far the last row (panel_row_node's `last`) of what a panel lending `at` holds reaches down over its foot, its
-/// ground out on a card's line: a drawer's as far as it reaches out while that foot is round, a dialog's in the window's
-/// middle as a card there does (panel_card_last_node's); not at all elsewhere.
-fn panel_last_reach(at : PanelIn) -> Double {
-  let drawer = panel_drawer_out(at)
-  let across = match panel_row_at(at) {
-    Some(p) => p.out
-    Option::None => 0.0
-  }
-  if at.centred && (drawer > 0.0 || across > 0.0) {
-    dialog_pad - panel_card_in
-  } else if drawer > 0.0 {
-    drawer * (at.round_foot)()
-  } else {
-    0.0
-  }
-}
-
-///|
-/// Over what opens under the last row of what a panel holds (in `v`, reveal_part_node's part under rows with `last`):
-/// the room that row reaches down over the panel's foot, so it stays the last there, and nothing jumps by that reach as
-/// the part opens or closes; none elsewhere.
-pub fn panel_under_last_node(v : view::View) -> ui::Style {
-  match v.lent(panel_in_lent) {
-    Some(p) => ui::style(pt=room(panel_last_reach(p)))
-    Option::None => ui::style()
-  }
-}
-
 pub fn panel_note_node(parent : view::View, words : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     // (on the panel's words' line, as its label and its rows' words are)
@@ -472,6 +442,11 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     Some(b) => Some(fn() { b() && icon() == "" })
     None => None
   }
+  // (in the place of what it says there while it has no mark)
+  let note_busy = match end_shown {
+    Some(shown) if end != "" => collections::opt_map(end_busy, fn(b) { fn() { b() && !shown() } })
+    _ => if end == "" { end_busy } else { None }
+  }
   let at = panel_in_of(parent)
   let foot = parent.lent(foot_rows_lent)
   panel_content_row_node(loc=loc, parent, fn() {
@@ -551,7 +526,11 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     // panel's foot is round)
     .margin(.By(fn() {
       // (read only where it moves it: a row elsewhere wakes for nothing as what is last changes)
-      let foot = if foot is None && (drawer_out > 0.0 || at.centred && across > 0.0) && last() { -panel_last_reach(at) } else { 0.0 }
+      let foot = if foot is None && (drawer_out > 0.0 || at.centred && across > 0.0) && last() {
+        if at.centred { -(dialog_pad - panel_card_in) } else { -drawer_out * (at.round_foot)() }
+      } else {
+        0.0
+      }
       (-out(), 0.0, -out(), foot)
     }), loc="src/controls/panel_parts_node.pion@ui")
     |> ignore
@@ -663,7 +642,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
             .ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.pion@ui")
             |> ignore
           }
-        }, overlay_muted_ink, if end == "" { end_busy } else { None }, None)
+        }, overlay_muted_ink, note_busy, None)
       }, loc="src/controls/panel_parts_node.pion@ui")
     }
     if titled && note_cut {
@@ -680,16 +659,15 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     } else {
       row_words(r)
     }
-    let end_icon = fn(e : view::View) { icon_node(e, end, panel_end_icon, .By(fn() { t().p.subtle }), loc="src/controls/panel_parts_node.pion@ui") }
-    let end_mark = if end == "" {
-      None
-    } else if end_shown is Some(shown) {
-      r.show(at_once=true, shown, fn(e) { end_icon(e) |> ignore }, loc="src/controls/panel_parts_node.pion@ui")
-      None
-    } else {
-      Some(EndMark::Drawn(end_icon))
+    let mark = EndMark::Drawn(fn(e) { icon_node(e, end, panel_end_icon, .By(fn() { t().p.subtle }), loc="src/controls/panel_parts_node.pion@ui") })
+    let said = fn() { note() != "" || icon() != "" }
+    match end_shown {
+      Some(shown) if end != "" => {
+        r.show(at_once=true, shown, fn(e) { row_end_node(e, Some(mark), said, end_busy, None) }, loc="src/controls/panel_parts_node.pion@ui")
+        row_end_node(r, None, fn() { shown() || said() }, end_busy, None)
+      }
+      _ => row_end_node(r, if end == "" { None } else { Some(mark) }, said, end_busy, None)
     }
-    row_end_node(r, end_mark, fn() { note() != "" || icon() != "" }, end_busy, None)
     made(r)
   }, highlighted=fn(r) {
     // The filter's roving highlight follows pointer moves or the keyboard selection.

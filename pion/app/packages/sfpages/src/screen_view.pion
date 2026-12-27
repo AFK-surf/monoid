@@ -235,7 +235,9 @@ fn ScreenSess::state_now(self : ScreenSess) -> Option[codec::Json] {
 ///|
 /// What a page of a screen is made with: its view, what the viewer keeps of it, the title it was opened with, how it is
 /// closed, where its tips are, and whether it is a tab beside its chat (`in_tab`; the only tab of a panel of its own:
-/// `own_bar`, that panel's bar's style).
+/// `own_bar`, that panel's bar's style). How it is laid out is each page's own, another of the same device wide or narrow
+/// by itself: `beside`, whether what debugs the device has its place beside it (debug_beside); `by_device`, whether what
+/// the device has itself is by it.
 struct ScreenPage {
   s : ScreenSess
   u : ScreenUi
@@ -249,6 +251,14 @@ struct ScreenPage {
   tab_pads : Option[sf::BarEnds]
   pane_width : Option[() -> Double]
   on_window : Option[() -> Unit]
+  beside : signals::Signal[Bool]
+  by_device : signals::Signal[Bool]
+}
+
+///|
+/// Whether what debugs the device is beside it on this page now, followed.
+fn ScreenPage::debug_beside(self : ScreenPage) -> Bool {
+  self.beside.get() && self.u.logs.shown.get()
 }
 
 ///|
@@ -517,6 +527,8 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
       tab_pads: tab_pads,
       pane_width: pane_width,
       on_window: on_window,
+      beside: signals::signal(false, same=fn(a, b) { a == b }),
+      by_device: signals::signal(false, same=fn(a, b) { a == b }),
     }
     // unseen, where the keyboard's input goes (a press on the stage gives it the focus with a mouse; 键盘 with a finger)
     screen_catcher_node(root, pg)
