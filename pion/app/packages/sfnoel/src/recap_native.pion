@@ -656,6 +656,7 @@ fn RecapNative::start_any(self : RecapNative, fallback : Option[Recap3dPlayer]) 
   }
   match fallback {
     Some(p) => {
+      let seq0 = recap_poll_seq_now()
       let h = (p.create)(self.dark)
       if h <= 0 {
         return false
@@ -664,7 +665,7 @@ fn RecapNative::start_any(self : RecapNative, fallback : Option[Recap3dPlayer]) 
       self.using_direct = false
       self.bound_direct = None
       self.bound_fallback = Some(p)
-      self.bound_fallback_hooks = recap_3d_async_hooks(h)
+      self.bound_fallback_hooks = recap_3d_async_hooks_since(h, seq0)
       self.drawn_target_rev = -1
       self.direct_clean_streak = 0
       self.direct_pending = false
@@ -975,7 +976,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
         nat.pump_active.set(true)
       }
     }
-    if is_paused && is_ready && !leaving() && !nat.paused_dirty && !nat.async_in_flight && nat.paused_sig.matches(cur_sig) {
+    if is_paused && is_ready && !leaving() && !nat.paused_dirty && !nat.async_in_flight && !nat.direct_pending && nat.paused_sig.matches(cur_sig) {
       if sess.backdrop_pending {
         if !nat.pump_active.untracked() {
           nat.pump_active.set(true)
@@ -1017,7 +1018,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           let f = if now_ready {
             if nat.direct_pending {
               // Freeze film/year clocks and silence audio progression while recovering in `.Pending`.
-              if nat.last_ms >= 0.0 {
+              if !is_held && nat.last_ms >= 0.0 {
                 let freeze_dt = ((at - nat.last_ms) / 1000.0).max(0.0)
                 let cur_mode = nat.mode.untracked()
                 if cur_mode == "playing" || cur_mode == "opening" {
@@ -1029,15 +1030,19 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
               nat.last_ms = at
               nat.audio.pump("", 0.0, nat.muted.untracked())
               let cur_mode = nat.mode.untracked()
-              let cover_now = cur_mode == "card" || ((cur_mode == "year" || nat.leaving_year) && nat.year_from_card)
-              let t_now = if cover_now {
-                nat.idle
-              } else if cur_mode == "finished" || cur_mode == "year" || nat.leaving_year {
-                nat.after
+              if cur_mode == "opening" && nat.current() < 0.0 {
+                (nat.idle, true, nr_ss(0.0, nat.opening, -nat.current()))
               } else {
-                nat.film
+                let cover_now = cur_mode == "card" || ((cur_mode == "year" || nat.leaving_year) && nat.year_from_card)
+                let t_now = if cover_now {
+                  nat.idle
+                } else if cur_mode == "finished" || cur_mode == "year" || nat.leaving_year {
+                  nat.after
+                } else {
+                  nat.film
+                }
+                (t_now, cover_now, 1.0)
               }
-              (t_now, cover_now, 1.0)
             } else {
               let dt = if nat.last_ms < 0.0 || is_held { 0.0 } else { (at - nat.last_ms) / 1000.0 }
               nat.last_ms = at

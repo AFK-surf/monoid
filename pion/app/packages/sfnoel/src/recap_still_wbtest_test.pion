@@ -1037,3 +1037,117 @@ test "recap: replacing async player with same handle preserves old session poll 
   t.dispose()
   sfbase::christmas_recap_feature.set(prev_feat)
 }
+
+test "recap: direct_pending keeps pumping while held and does not double-shift film clock on unhold" {
+  let prev_feat = sfbase::christmas_recap_feature.untracked()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  recap_reset()
+  let return_pending = [false]
+  let direct_steps = [0]
+  recap_register_3d_direct_player(Recap3dDirectPlayer::{
+    create: fn(_) { 102 },
+    step: fn(_, _, w, ht, dpr, _, _) {
+      direct_steps[0] = direct_steps[0] + 1
+      if return_pending[0] {
+        return .Pending
+      }
+      .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
+    },
+    target_rev_sum: fn(_, tg) { tg.rev() },
+    dispose: fn(_) { },
+  })
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=640.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/recap_still_wbtest_test.pion:1025@stillfail",
+  )
+  recap_fake_gpu3d_caps(true)
+  t.draw()
+  let nat = recap_at_stage(t, src, "card")
+  nat.play(10.0)
+  t.frames(2)
+  // Enter direct_pending, then hide window (is_held = true) so hold_follow shifts play_at on unhold.
+  return_pending[0] = true
+  t.frames(1)
+  let film_before = nat.film
+  let steps_before_hold = direct_steps[0]
+  t.set_window_state(0, false, false)
+  t.frames(4)
+  if direct_steps[0] <= steps_before_hold {
+    panic("direct_pending must not be starved by paused early-return while held")
+  }
+  // Unhold and exit Pending -> film must NOT jump backwards from double-shifting play_at.
+  t.set_window_state(0, true, true)
+  return_pending[0] = false
+  t.frames(2)
+  if nat.film < film_before {
+    panic("film jumped backwards after unhold during direct_pending: before=\{film_before} after=\{nat.film}")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+  t.dispose()
+  sfbase::christmas_recap_feature.set(prev_feat)
+}
+
+test "recap: new same-handle fallback provider without poll hook never borrows old owner poll hook" {
+  let prev_feat = sfbase::christmas_recap_feature.untracked()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  recap_reset()
+  let old_polls = [0]
+  // Pre-register an active poll slot for owner=11, handle=7.
+  recap_register_3d_poll(
+    7,
+    fn(_) {
+      old_polls[0] = old_polls[0] + 1
+      .Pending
+    },
+    in_flight=fn(_) { true },
+    owner=11,
+  )
+  // Register a new provider that returns the SAME handle=7 without registering a poll hook.
+  recap_register_3d_player(Recap3dPlayer::{
+    create: fn(_) { 7 },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(_) { },
+    step: Some(fn(_, _, _, _, _, _) { .Pending }),
+  })
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=640.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/recap_still_wbtest_test.pion:1080@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  let nat = match recap_session.untracked() {
+    Some(s) =>
+    match s.native {
+      Some(n) => n
+      None => panic("expected native")
+    }
+    None => panic("expected session")
+  }
+  if nat.bound_fallback_hooks is Some(_) {
+    panic("provider without poll registration must not borrow old owner's poll hook")
+  }
+  nat.mode.set("paused")
+  t.frames(3)
+  if old_polls[0] != 0 {
+    panic("old owner's poll hook was called by unrelated session: \{old_polls[0]}")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+  t.dispose()
+  sfbase::christmas_recap_feature.set(prev_feat)
+}
