@@ -57,18 +57,17 @@ fn ClaudeReads::write(self : ClaudeReads, seq : Int, line : String, mark : Strin
   Ok(())
 }
 
-// What the station before this one wrote (`taken_line`), or that this is no more than what the turn began with
-// (`STEER_FIRST`).
+// What the station before this one wrote (`taken_line`), and which of it the turn began with (`MarkTaken::first`).
 fn ClaudeReads::took_up(self : ClaudeReads, raw : String, moves : Bool) -> ClaudeHeard {
-  if steer_mark(raw) == STEER_FIRST {
-    let upto = unpack_steer(raw).0
-    for u in self.unread { if u.seq > 0 && u.seq <= upto { u.first = true } }
-  }
   for t in taken_of(raw).unwrap_or([]) {
     // (read before, as its runner says: the sessions actor knows, and nothing waits for it any more)
     if t.seq == 0 {
       self.said.set(t.id, true)
       let _ = self.heard(fn(u : ClaudeUnread) -> Bool { self.had(u) }, [])
+      continue
+    }
+    if t.first {
+      for u in self.unread { if u.seq == t.seq { u.first = true } }
       continue
     }
     self.unread.push(ClaudeUnread::{ seq: t.seq, names: if t.id == "" { [] } else { t.id.split(",") }, moves, first: false })

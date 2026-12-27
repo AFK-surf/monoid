@@ -244,22 +244,23 @@ fn written_marks_noted(next : () -> Result[Option[String], Unit], over : () -> B
   None
 }
 
-// An empty line named so tells the runner's thread that what it waits on is no more than what the turn began with.
-let STEER_FIRST : String = "first"
-
-// Whether `run` has nothing unread in its process but what `p` names. (A station from before names nothing it writes: with
-// one of its messages there too, a reply may be to the other.)
-fn written_only(run : Running, p : PendingInput) -> Bool {
-  let named = Running::{ ..run, queue: SteerQueue::{ ..steer_queue("claude"), written: [WrittenInput::{ seq: 0, notices_after: 0L, pending: p, text: "", owed: "" }] } }
+// The writes `run` has unread in its process that hold messages, where that is none but those `p` names, else none. (A
+// station from before names nothing it writes: with one of its messages there too, a reply may be to the other.) One of
+// the station's own notices alone is not among them: no reply says that it was read.
+fn written_began(run : Running, p : PendingInput) -> Array[MarkTaken] {
+  let out : Array[MarkTaken] = []
+  let named = Running::{ ..run, queue: SteerQueue::{ ..steer_queue("claude"), written: [WrittenInput::{ seq: 0, notices_after: 0L, pending: p, text: "", name: "" }] } }
   for b in run.queue.written {
-    for r in written_refs(b.pending) {
+    let refs = written_refs(b.pending)
+    for r in refs {
       let row : Map[String, base_codec::Json] = Map::new()
       row.set("thread", r.1)
       row.set("n", r.2)
-      if !in_flight_row(Some(named), row, r.0 == 1, choice=r.0 == 2) { return false }
+      if !in_flight_row(Some(named), row, r.0 == 1, choice=r.0 == 2) { return [] }
     }
+    if refs.length() > 0 { out.push(MarkTaken::{ seq: b.seq, first: true, id: "", text: "" }) }
   }
-  run.queue.written.length() > 0
+  out
 }
 
 // On the sessions actor: those of `marks` its turn has yet to be known to have read are in flight in it. Answers whether
@@ -282,7 +283,8 @@ fn written_marks_told(db : sql_db::Db, owner : TurnOwner, key : String, turn : S
     let kept = match written_steers_keep(db, key, turn, p) { Ok(_) => written_steers_taken_up(db, key, run, run.input, read=settled); Err(e) => Err(e) }
     if let Err(e) = kept { log_err("messages its runner took not noted: " + e.message) }
     // (said apart from the taking up: a station before this one may have kept it, so it was taken up as the turn was)
-    if first && written_only(run, p) { let _ = run.input.send("seq:" + run.queue.seq.to_string() + " " + STEER_FIRST + "\n") }
+    let began = if first { written_began(run, p) } else { [] }
+    if began.length() > 0 { let _ = run.input.send(taken_line(run.queue.seq, began)) }
   } else if run.queue.enabled && !run.compact {
     let tell = fn(line : String) -> Bool { (match noted { Some(n) => n.send(line); None => false }) || run.input.send(line) }
     if let Err(e) = written_marks_taken(db, key, run, marks, tell) { log_err("messages its runner took not taken up: " + e.message) }
@@ -299,11 +301,22 @@ fn mark_waits(db : sql_db::Db, key : String, r : (Int, base_codec::Json, base_co
 fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, marks : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
   let q = run.queue
   let read = marks_read(marks, run.turn)
-  if read.length() == 0 { return Ok(()) }
+  let names : Array[String] = []
+  for t in marks_settled(marks, run.turn) { names.push(t.id) }
+  if read.length() + names.length() == 0 { return Ok(()) }
   let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
   // (one the process held unread, as the station before kept it, is in flight already: taken out of that)
+  // What a leader is owed (owed_written.pion) goes by the name of its write: alone in it, it has no message to tell it by.
   let rest : Array[WrittenInput] = []
+  let mut named = false
   for b in q.written {
+    if b.name != "" && names.contains(b.name) {
+      for r in written_refs(b.pending) { let _ = read.remove(ref_name(r)) }
+      q.echoes.set(b.seq, true)
+      named = true
+      rest.push(b)
+      continue
+    }
     let left = PendingInput::{ ..b.pending, deliveries: [], choices: [] }
     let mut some = false
     for r in written_refs(b.pending) { if read.contains(ref_name(r)) { p.hold(r); some = true } else { left.hold(r) } }
@@ -315,12 +328,15 @@ fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : 
     for h in written_refs(p) { if ref_name(h) == name { held = true } }
     if !held && mark_waits(db, key, r)? { p.hold(r) }
   }
-  if p.deliveries.length() + p.choices.length() == 0 { return Ok(()) }
-  q.seq += 1
-  rest.push(WrittenInput::{ seq: q.seq, notices_after: 0L, pending: p, text: "", owed: "" })
+  let some = p.deliveries.length() + p.choices.length() > 0
+  if !some && !named { return Ok(()) }
+  if some {
+    q.seq += 1
+    rest.push(WrittenInput::{ seq: q.seq, notices_after: 0L, pending: p, text: "", name: "" })
+    q.echoes.set(q.seq, true)
+  }
   q.written = rest
   if p.deliveries.length() > 0 { q.said = true }
-  q.echoes.set(q.seq, true)
   q.untold = true
   let done = steers_read(db, owner, key, run, at)
   if done is Err(_) { note_owed_steer_receipt(owner, key, run.turn, q.seq, BatchReceipt::Echo, at, owner.mono_ms()) }
@@ -359,7 +375,7 @@ fn written_marks_taken(db : sql_db::Db, key : String, run : Running, marks : Str
     let waits = p.deliveries.length() + p.choices.length() > 0
     if waits {
       seq += 1
-      batches.push(WrittenInput::{ seq, notices_after: 0L, pending: p, text: field(mine[i], "text"), owed: "" })
+      batches.push(WrittenInput::{ seq, notices_after: 0L, pending: p, text: field(mine[i], "text"), name: "" })
       if !first && p.deliveries.length() > 0 { steered = true }
     }
     taken.push(MarkTaken::{ seq: if waits { seq } else { 0 }, first, id: field(mine[i], "id"), text: field(mine[i], "text") })

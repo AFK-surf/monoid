@@ -13,7 +13,8 @@ let WRITTEN_IDS_DDL : String = "CREATE TABLE IF NOT EXISTS written_ids (session 
 
 fn written_ids_kept(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] { db.has_schema("table", "written_ids") }
 
-// The name `p` is written to `key`'s Claude Code under in `turn`, "" where it has none: nothing in it, or not kept.
+// The name `p` is written to `key`'s Claude Code under in `turn`, "" where it has none: nothing in it. One that could not be
+// kept is not looked for in the file; it goes under it all the same.
 fn written_id_for(db : sql_db::Db, key : String, turn : String, p : PendingInput, at : Int64) -> String {
   let refs = written_refs(p)
   // (the station's own notices in it, which are no message: under no thread, by the last one's number)
@@ -21,7 +22,7 @@ fn written_id_for(db : sql_db::Db, key : String, turn : String, p : PendingInput
   if refs.length() == 0 { return "" }
   let uuid = fresh_id()
   if uuid == "" { return "" }
-  let kept = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     if !written_ids_kept(t)? { t.exec(WRITTEN_IDS_DDL)? }
     for r in refs {
       let _ = t.run(
@@ -31,13 +32,7 @@ fn written_id_for(db : sql_db::Db, key : String, turn : String, p : PendingInput
     }
     Ok(())
   })
-  if kept.is_ok() { uuid } else { "" }
-}
-
-// The name the notices through `upto` were written to `turn` under, "" where they had none.
-fn written_notices_name(t : sql_db::Db, key : String, turn : String, upto : Int64) -> Result[String, sql_db::SqlError] {
-  if turn == "" || !written_ids_kept(t)? { return Ok("") }
-  Ok(match t.first("SELECT uuid FROM written_ids WHERE session=?1 AND turn=?2 AND kind=0 AND thread=0 AND n=?3 ORDER BY at DESC LIMIT 1", [base_codec::json_str(key), base_codec::json_str(turn), sql_db::int64_to_json(upto)])? { Some(r) => text_column(r, "uuid"); None => "" })
+  uuid
 }
 
 // The name `mark` (written_marks.pion) gives its write, "" for none.

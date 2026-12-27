@@ -127,7 +127,7 @@ fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer :
     if writes.length() == 0 || taken[taken.length() - 1].id != names {
       seq += 1
       taken.push(MarkTaken::{ seq, first: false, id: names, text: "" })
-      writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", owed: "" })
+      writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", name: "" })
     }
     writes[writes.length() - 1].pending.hold((kind, sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")))
     if kind != 2 { said = true }
@@ -136,14 +136,14 @@ fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer :
   let first = taken.length() - writes.length()
   for name in owed_unread_names(db, key, run.turn)? {
     let mut waited = false
-    for b in run.queue.written { if b.owed == name { waited = true } }
+    for b in run.queue.written { if b.name == name { waited = true } }
     if waited { continue }
     let mut with_it = -1
     for i in 0..<writes.length() { if taken[first + i].id.split(",").contains(name) { with_it = i } }
-    if with_it >= 0 { writes[with_it] = WrittenInput::{ ..writes[with_it], owed: name }; continue }
+    if with_it >= 0 { writes[with_it] = WrittenInput::{ ..writes[with_it], name }; continue }
     seq += 1
     taken.push(MarkTaken::{ seq, first: false, id: name, text: "" })
-    writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", owed: name })
+    writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", name })
   }
   if taken.length() == 0 || !steer.send(taken_line(seq, taken)) { return Ok(()) }
   run.queue.seq = seq

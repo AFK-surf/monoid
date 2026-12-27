@@ -26,12 +26,11 @@ fn owed_unread_of(db : sql_db::Db, parent : String) -> Result[Array[(String, Str
   Ok(out)
 }
 
-/// The notices of `key` past `after`, through `upto`, are written into `turn`.
-fn InboxNotices::written_into(self : InboxNotices, db : sql_db::Db, key : String, upto : Int64, after : Int64, turn : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+/// The notices of `key` past `after`, through `upto`, are written into `turn` under `name` ("": not known).
+fn InboxNotices::written_into(self : InboxNotices, db : sql_db::Db, key : String, upto : Int64, after : Int64, turn : String, name : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
   let owes = owes_through(self.snapshot_through(key, upto, after~))
   if owes.length() == 0 { return Ok(()) }
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let name = written_notices_name(t, key, turn, upto)?
     for o in owes { let _ = job_runs::opener_owed_written(owed_rows(t, o.child), o.station_now(t)?, o.child, o.id(), turn, name, at)? }
     Ok(())
   })
@@ -150,8 +149,8 @@ fn owed_not_taken(db : sql_db::Db, notices : InboxNotices, key : String, run : R
   notices.unread_over(db, key, run.turn, UnreadNotTaken(names))?
   let left : Array[WrittenInput] = []
   for b in run.queue.written {
-    if !names.contains(b.owed) { left.push(b); continue }
-    if b.pending.deliveries.length() + b.pending.choices.length() > 0 { left.push(WrittenInput::{ ..b, owed: "" }) }
+    if !names.contains(b.name) { left.push(b); continue }
+    if b.pending.deliveries.length() + b.pending.choices.length() > 0 { left.push(WrittenInput::{ ..b, name: "" }) }
   }
   run.queue.written = left
   for name in names { out.push(MarkTaken::{ seq: 0, first: false, id: name, text: "" }) }
