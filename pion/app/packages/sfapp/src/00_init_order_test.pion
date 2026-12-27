@@ -1316,7 +1316,7 @@ let switches_screens : Array[Screen] = [daily_small, daily_medium, daily_large]
 let switches_left_out : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
 // origin: switches_still_wbtest.mbt:45:1:33:33
-let switch_heard : Array[Int] = []
+let switch_heard : Array[(Int, Option[codec::Json])] = []
 
 // origin: switches_still_wbtest.mbt:51:1:33:33
 let switch_asked : Array[Int] = []

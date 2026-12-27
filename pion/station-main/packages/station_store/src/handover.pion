@@ -517,7 +517,7 @@ pub fn chat_page(
   if table == "deliveries" {
     let (t, n) = cursor_i64_i64(after_cursor, -1.to_int64(), -1.to_int64())
     return db.all(
-      "SELECT * FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL AND (thread > ?2 OR (thread = ?2 AND n > ?3)) ORDER BY thread, n LIMIT ?4",
+      "SELECT * FROM (" + NOT_GIVEN_SQL + ") WHERE +thread > ?2 OR (+thread = ?2 AND n > ?3) ORDER BY thread, n LIMIT ?4",
       [target_id, sql_db::int64_to_json(t), sql_db::int64_to_json(n), base_codec::json_int(limit)],
     )
   }
@@ -607,40 +607,30 @@ pub fn insert_row_tolerant(
   }
 }
 
+/// Every column of `row` this store has, written over the row of `table` with its primary key `keys`.
 fn update_row_tolerant(
   db : sql_db::Db,
   table : String,
-  pk_col : String,
-  pk_val : base_codec::Json,
+  keys : Array[String],
   row : Map[String, base_codec::Json],
 ) -> Result[Int, sql_db::SqlError] {
-  let have = table_columns(db, table)?
-  let sets = StringBuilder::new()
+  let sets : Array[String] = []
   let args : Array[base_codec::Json] = []
-  let mut count = 0
-  for i in 0..<have.length() {
-    let col = have[i]
-    if col == pk_col {
-      continue
-    }
+  for col in table_columns(db, table)? {
     match row.get(col) {
-      Some(v) => {
-        if count > 0 {
-          sets.write_string(", ")
-        }
-        sets.write_string(col)
-        sets.write_string(" = ?")
-        args.push(v)
-        count = count + 1
-      }
-      None => ()
+      Some(v) if !station_common::str_array_contains(keys, col) => { sets.push(col + " = ?"); args.push(v) }
+      _ => ()
     }
   }
-  if count == 0 {
-    return Ok(0)
-  }
-  args.push(pk_val)
-  db.run("UPDATE " + table + " SET " + sets.to_string() + " WHERE " + pk_col + " = ?", args)
+  if sets.length() == 0 { return Ok(0) }
+  db.run("UPDATE " + table + " SET " + sets.join(", ") + " WHERE " + key_is(keys, row, args), args)
+}
+
+/// Where a row with primary key `keys` of `row` is, their values put after `args`.
+fn key_is(keys : Array[String], row : Map[String, base_codec::Json], args : Array[base_codec::Json]) -> String {
+  let at : Array[String] = []
+  for k in keys { at.push(k + " = ?"); args.push(sql_db::row_val(row, k)) }
+  at.join(" AND ")
 }
 
 pub struct HandoverThreadMap {
@@ -714,6 +704,9 @@ pub struct HandoverImportState {
   pub added_rows : Array[(String, Array[(String, base_codec::Json)])]
   pub before_rows : Array[(String, Map[String, base_codec::Json])]
   pub thread_written_class : Array[(Int64, Option[String], Int64, Option[String])]
+  // Whether this hand-over is shown here, only what was said where the chat was meanwhile to come yet (its step says it, so it
+  // is not kept).
+  pub mut shown : Bool
 }
 
 pub fn HandoverImportState::new(
@@ -744,6 +737,7 @@ pub fn HandoverImportState::new(
     added_rows: [],
     before_rows: [],
     thread_written_class: [],
+    shown: false,
   }
 }
 
@@ -808,6 +802,7 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
     added_rows: added_rows,
     before_rows: before_rows,
     thread_written_class: thread_written_class,
+    shown: self.shown,
   }
 }
 
@@ -886,6 +881,33 @@ fn record_before_row_keys(
     if t == table && same(old) { return }
   }
   state.before_rows.push((table, was))
+}
+
+/// A chat back where it was finds the rows it left there. Row `copy` of it (primary key `keys`) says how it went on
+/// meanwhile, so while it is on its way here that stands here too: what waits, or was put aside, does so again though it was
+/// marked given as it left, and a wait given up there is not taken up here. What was here is kept for a hand-over called off.
+/// Once it is shown here what becomes of its rows is this station's to say: one sent again changes nothing of them, though the
+/// chat be on its way here once more by then, by another hand-over.
+pub fn take_row_back(
+  db : sql_db::Db,
+  next : HandoverImportState,
+  table : String,
+  keys : Array[String],
+  copy : Map[String, base_codec::Json],
+) -> Result[Unit, sql_db::SqlError] {
+  if next.shown { return Ok(()) }
+  let args : Array[base_codec::Json] = []
+  let was = match db.first("SELECT * FROM " + table + " WHERE " + key_is(keys, copy, args), args)? { Some(r) => r; None => return Ok(()) }
+  let mut same = true
+  for col in was.keys() {
+    match copy.get(col) { Some(v) => if base_codec::json_stringify(v) != base_codec::json_stringify(was[col]) { same = false }; None => () }
+  }
+  if same { return Ok(()) }
+  let session = sql_db::row_val(copy, if table == "turns" { "session_key" } else { "session" })
+  if db.first("SELECT 1 FROM sessions WHERE key = ?1 AND ws = ?2", [session, base_codec::json_str(next.ws)])? is None { return Ok(()) }
+  record_before_row_keys(next, table, keys, was)
+  let _ = update_row_tolerant(db, table, keys, copy)?
+  Ok(())
 }
 
 fn rewrite_attachments_json(raw : String, from_data : String, to_data : String) -> String {
@@ -1351,7 +1373,7 @@ fn import_session_row(
       push_unique_str(next.added_sessions, key)
     }
     Some(_) => {
-      let _ = update_row_tolerant(db, "sessions", "key", base_codec::json_str(key), copy)?
+      let _ = update_row_tolerant(db, "sessions", ["key"], copy)?
     }
   }
   Ok(1)
@@ -1566,7 +1588,7 @@ fn import_usage_file_row(
       let cols = match table_columns(db, "usage_files") { Ok(c) => c, Err(e) => return Err(e) }
       let copy = copy_known_columns(cols, r)
       copy.set("path", path_j)
-      match update_row_tolerant(db, "usage_files", "path", path_j, copy) {
+      match update_row_tolerant(db, "usage_files", ["path"], copy) {
         Ok(_) => {
           record_before_row(next, "usage_files", "path", base_codec::json_stringify(path_j), old)
           Ok(1)
@@ -1744,6 +1766,10 @@ fn import_other_row(
       next.added_rows.push(("turns", [("id", sql_db::row_val(copy, "id"))]))
       return Ok(1)
     }
+    // (a thread this hand-over does not name stays as it is here)
+    if copy.get("thread") is Some(Null) { let _ = copy.remove("thread") }
+    if copy.get("about_thread") is Some(Null) { for col in ["about_thread", "about_n", "about_ts"] { let _ = copy.remove(col) } }
+    take_row_back(db, next, "turns", ["id"], copy)?
     return Ok(0)
   }
   if table == "closed_cards" || table == "entry_proposals" || table == "proposal_outcomes" || table == "deferred_files" || table == "dismissed" || table == "deliveries" {
@@ -1758,7 +1784,8 @@ fn import_other_row(
       Some(rn) => { let v = sql_db::int64_to_json(map_entry_n(tm, rn)); copy.set("n", v); v }
       None => sql_db::row_val(copy, "n")
     }
-    if table == "deliveries" {
+    // (waiting here too, or aside still)
+    if table == "deliveries" && row_i64(r, "delivered_at", 0L) >= 0L {
       copy.set("delivered_at", base_codec::json_null())
     }
     let chg = match insert_row_tolerant(db, table, copy, or_ignore=true) { Ok(c) => c, Err(e) => return Err(e) }
@@ -1775,6 +1802,8 @@ fn import_other_row(
       return Ok(1)
     } else if table == "proposal_outcomes" {
       let _ = catchup_proposal_outcome_synced(db, next, cols, copy, tid_j, n_j)?
+    } else if table == "deliveries" {
+      take_row_back(db, next, table, ["thread", "n", "session"], copy)?
     }
     return Ok(0)
   }
@@ -2187,7 +2216,7 @@ pub fn drop_import_in_tx(
       let (sess, before_opt) = state.session_befores[i]
       match before_opt {
         Some(old_sess) => {
-          let _ = update_row_tolerant(db, "sessions", "key", base_codec::json_str(sess), old_sess)?
+          let _ = update_row_tolerant(db, "sessions", ["key"], old_sess)?
         }
         None => {
           let _ = delete_session_in_tx(db, sess, rollback=true)?

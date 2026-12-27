@@ -97,7 +97,7 @@ fn owes_through(notes : Array[InboxNotice]) -> Array[OwedToOpener] {
 // tells it from the store. One from before gives the words as they are.
 let OWED_RUN : String = "owed:"
 
-fn InboxNotice::run_said(self : InboxNotice) -> String { match self.owes { Some(o) => OWED_RUN + o.id(); None => self.run } }
+fn InboxNotice::run_said(self : InboxNotice) -> String { match (self.owes, self.kept) { (Some(o), _) => OWED_RUN + o.id(); (_, Some(k)) if self.run == "" => k.named(); _ => self.run } }
 
 fn InboxNotices::owed_unread(self : InboxNotices, run : String) -> Bool {
   if !run.starts_with(OWED_RUN) { return false }
@@ -267,6 +267,7 @@ fn owed_turn_over(db : sql_db::Db, notices : InboxNotices, parent : String, turn
 fn owed_read_by(w : Option[World], db : sql_db::Db, owner : TurnOwner, parent : String, turn : String, how : UnreadTurn) -> Unit {
   let gone = how is UnreadGone(_)
   let over = owner.notices.unread_over(db,parent,turn,how)
+  owner.notices.kept_turn_over(db,parent,turn,gone~)
   match (match over { Ok(_) => owed_turn_over(db,owner.notices,parent,turn,gone~); Err(e) => Err(e) }) {
     Err(e) => match w { Some(w) => io_eprintln(w,"what " + parent + " was told of the chats it leads is not struck off: " + e.message); None => () }
     Ok(_) => ()
@@ -516,6 +517,7 @@ fn Remoting::reads_here(self : Remoting, key : String) -> Bool {
 // Every leader's, looked through once each time it is asked for.
 fn Remoting::tell_owed(self : Remoting) -> Unit {
   if !self.notices.look { return }
+  if self.notices.kept_look(self.db) { self.notified = true }
   self.notices.look = false
   let again = !self.owed_looked
   self.owed_looked = true

@@ -24,6 +24,13 @@ fn rescue_parity_hex64(ch : String) -> String {
   s
 }
 
+fn rescue_parity_read_trust(path : String) -> String {
+  match station_sys::read_file_strict_capped(path, 65536L) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("could not read " + path)
+  }
+}
+
 fn rescue_parity_cleanup(dir : String) -> Unit {
   let _ = station_sys::unlink(dir + "/rescue/node_id")
   let _ = station_sys::unlink(dir + "/rescue/direct_addrs.json")
@@ -139,7 +146,7 @@ test "parity(rescue-trust): rescue_binding symlink rejection, write_rescue_trust
   }
   debug_assert(rescue_parity_mode(rescue_dir) == 448, "rescue dir mode is 0700")
   debug_assert(rescue_parity_mode(trust_path) == 384, "trust.json mode is 0600")
-  let first_raw = match station_sys::read_file_strict_capped(trust_path, 65536L) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let first_raw = rescue_parity_read_trust(trust_path)
   debug_assert(station_cloud::is_valid_rescue_trust_json(first_raw), "first trust.json is valid")
   debug_assert(station_sys::lstat_raw(bak_path) is None, "no .bak on initial write")
 
@@ -149,7 +156,7 @@ test "parity(rescue-trust): rescue_binding symlink rejection, write_rescue_trust
     Err(e) => panic("write_rescue_trust #2 failed: " + e)
   }
   debug_assert(rescue_parity_mode(bak_path) == 384, "trust.json.bak mode is 0600")
-  let bak_raw = match station_sys::read_file_strict_capped(bak_path, 65536L) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let bak_raw = rescue_parity_read_trust(bak_path)
   debug_assert(bak_raw == first_raw, "second write rotates prior valid trust.json to .bak")
 
   // Corrupt trust.json must NOT overwrite valid .bak on next write.
@@ -158,7 +165,7 @@ test "parity(rescue-trust): rescue_binding symlink rejection, write_rescue_trust
     Ok(_) => ()
     Err(e) => panic("write_rescue_trust #3 failed: " + e)
   }
-  let bak_after_corrupt = match station_sys::read_file_strict_capped(bak_path, 65536L) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let bak_after_corrupt = rescue_parity_read_trust(bak_path)
   debug_assert(bak_after_corrupt == first_raw, "corrupt primary must not clobber valid .bak")
 
   // Removed station writes empty workspaces to BOTH trust.json and trust.json.bak.
@@ -171,8 +178,8 @@ test "parity(rescue-trust): rescue_binding symlink rejection, write_rescue_trust
     Ok(_) => ()
     Err(e) => panic("write_rescue_trust removed failed: " + e)
   }
-  let rem_primary = match station_sys::read_file_strict_capped(trust_path, 65536L) { Ok(b) => b.to_string(); Err(e) => panic(e) }
-  let rem_bak = match station_sys::read_file_strict_capped(bak_path, 65536L) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let rem_primary = rescue_parity_read_trust(trust_path)
+  let rem_bak = rescue_parity_read_trust(bak_path)
   debug_assert(rem_primary == rem_bak && rem_primary.contains("\"workspaces\":[]"), "removed station clears both trust.json and .bak")
 
   // 7. rescue_heard rejects spoofed describe, persists verified describe to peers.json (0600), and reloads on fresh Plane.

@@ -495,7 +495,7 @@ test "handover stop: replaying stale stopRequested snapshot for ended T1 does no
   // T2 must still be open and running, with zero new station.notice.stopped entries.
   let t2_before = match db.first("SELECT ended_at, outcome, detail FROM turns WHERE id='t-2'", []) { Ok(Some(r)) => r; _ => panic("t-2 row") }
   debug_assert(sql_db::row_val(t2_before, "ended_at") is Null, "t-2 still open after stale stopRequested replay")
-  let notices_before = match db.all("SELECT notice FROM entries WHERE thread=1 AND notice IS NOT NULL", []) { Ok(rows) => rows; Err(e) => panic(e) }
+  let notices_before = match db.all("SELECT notice FROM entries WHERE thread=1 AND notice IS NOT NULL", []) { Ok(rows) => rows; Err(e) => panic(e.message) }
   debug_assert(notices_before.length() == 0, "0 new station.notice.stopped posted for stale T1")
 
   let resumed : Array[(String, String)] = []
@@ -591,7 +591,7 @@ test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drop
   debug_assert(res.is_ok(), "T2 completes naturally via prompt:t2-new on live ACP runner")
   debug_assert(!host_runtime::cancelled(run_stop), "run_stop never cancelled")
   debug_assert(!proc.warm.aborting && proc.owner == "", "ACP process finished T2 cleanly")
-  let notices = match db.all("SELECT notice FROM entries WHERE thread=1 AND notice IS NOT NULL", []) { Ok(rows) => rows; Err(e) => panic(e) }
+  let notices = match db.all("SELECT notice FROM entries WHERE thread=1 AND notice IS NOT NULL", []) { Ok(rows) => rows; Err(e) => panic(e.message) }
   debug_assert(notices.length() == 0, "0 station.notice.stopped posted for T2")
 
   claimed.settle()

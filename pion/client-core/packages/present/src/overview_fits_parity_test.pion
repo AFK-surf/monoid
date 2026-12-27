@@ -237,3 +237,72 @@ test "overview_fits replaces login display fields without changing offers" {
   ofp_must(cj_false(occupied[0], "offered") && cj_false(occupied[1], "offered"), "occupied and bound")
   ofp_assert_same("non-object login", cj_with(v, "machineLogins", base_codec::json_arr([free, base_codec::Json::Null])), false)
 }
+
+test "overview_fits fast path matches overview_shown on fit-only overlay, profile, window, connect, update, and archiving edges" {
+  let base = ofp_base_overview()
+  let p0 = cj_arr(base, "profiles")[0]
+  let c0 = cj_arr(base, "connects")[0]
+  let u0 = cj_arr(base, "updates")[0]
+  // 1) processesText preserved when processes is missing/non-array, overwritten when processes is an array.
+  let no_procs = cj_without(base, "processes")
+  ofp_assert_same("missing processes + valid processesText", cj_with(no_procs, "processesText", base_codec::json_str("ok")), false)
+  ofp_assert_same("missing processes + bad processesText", cj_with(no_procs, "processesText", base_codec::json_int(123)), false)
+  ofp_assert_same("array processes overwrites bad processesText", cj_with(base, "processesText", base_codec::json_int(123)), true)
+  // 2) copies: any object normalizes cleanly; non-object is omitted.
+  ofp_assert_same("copies obj malformed fields", cj_with(base, "copies", base_codec::json_obj([("line", base_codec::json_int(1)), ("level", base_codec::json_str("bogus"))])), true)
+  ofp_assert_same("copies non-obj omitted", cj_with(base, "copies", base_codec::json_str("bad")), true)
+  // 3) archiving: valid keeps raw numbers; invalid/missing days fails; non-obj fails.
+  ofp_assert_same("archiving valid", cj_with(base, "archiving", ofp_parse("{\"days\":7,\"slackDays\":3,\"canEdit\":true,\"reviewed\":true}")), true)
+  ofp_assert_same("archiving bad days", cj_with(base, "archiving", ofp_parse("{\"days\":\"bad\",\"slackDays\":3,\"canEdit\":true}")), false)
+  ofp_assert_same("archiving non-obj", cj_with(base, "archiving", base_codec::json_int(1)), false)
+  // 4) connects: slack/weixin/feishu/comma/workerBind/non-obj.
+  ofp_assert_same("connect bad statusText overwritten", cj_with(base, "connects", base_codec::json_arr([cj_with(c0, "statusText", base_codec::json_int(9))])), true)
+  ofp_assert_same("connect feishu fallback", cj_with(base, "connects", base_codec::json_arr([cj_with(cj_with(c0, "kind", base_codec::json_str("feishu")), "feishu", ofp_parse("{\"appId\":\"a\",\"appSecret\":\"b\",\"domain\":\"feishu\"}"))])), true)
+  ofp_assert_same("connect comma workerBind fallback", cj_with(base, "connects", base_codec::json_arr([cj_with(cj_with(c0, "kind", base_codec::json_str("comma")), "workerBind", base_codec::json_null())])), true)
+  ofp_assert_same("connect non-obj fails", cj_with(base, "connects", base_codec::json_arr([base_codec::json_int(1)])), false)
+  // 5) updates: station name overwritten; non-station bad name fails; bad shownText overwritten; non-obj fails.
+  ofp_assert_same("update station bad name overwritten", cj_with(base, "updates", base_codec::json_arr([cj_with(u0, "name", base_codec::json_int(7))])), true)
+  ofp_assert_same("update non-station bad name fails", cj_with(base, "updates", base_codec::json_arr([cj_with(cj_with(u0, "id", base_codec::json_str("codex")), "name", base_codec::json_int(7))])), false)
+  ofp_assert_same("update bad shownText overwritten", cj_with(base, "updates", base_codec::json_arr([cj_with(u0, "shownText", base_codec::json_int(7))])), true)
+  ofp_assert_same("update non-obj fails", cj_with(base, "updates", base_codec::json_arr([base_codec::json_str("bad")])), false)
+  // 6) pt_windows_fit: usedPercent=100 overwrites refillShort when resetsAt present; usedPercent=20 preserves bad refillShort.
+  let q_full_bad_short = ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":1791285240000,\"refillShort\":123}]}")
+  let q_part_bad_short = ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":20,\"resetsAt\":1791285240000,\"refillShort\":123}]}")
+  ofp_assert_same("window left=0 overwrites bad refillShort", cj_with(base, "profiles", base_codec::json_arr([cj_with(p0, "quota", q_full_bad_short)])), true)
+  ofp_assert_same("window left>0 preserves bad refillShort", cj_with(base, "profiles", base_codec::json_arr([cj_with(p0, "quota", q_part_bad_short)])), false)
+  let q_non_obj_win = ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[123]}")
+  ofp_assert_same("window non-object normalized", cj_with(base, "profiles", base_codec::json_arr([cj_with(p0, "quota", q_non_obj_win)])), false)
+  // 7) profile edges: bad providerName fallback, duplicate keys fallback, bad checkText overwritten, codex legacy quota, reauthAt on disabled/ok.
+  ofp_assert_same("profile bad providerName", cj_with(base, "profiles", base_codec::json_arr([cj_with(p0, "providerName", base_codec::json_int(5))])), false)
+  ofp_assert_same("profile bad checkText overwritten", cj_with(base, "profiles", base_codec::json_arr([cj_with(p0, "checkText", base_codec::json_int(5))])), true)
+  ofp_assert_same("profile bad reauthAt dropped when disabled", cj_with(base, "profiles", base_codec::json_arr([cj_with(cj_with(p0, "enabled", base_codec::json_bool(false)), "reauthAt", base_codec::json_str("bad"))])), true)
+  let codex_leg = cj_with(cj_with(p0, "runtime", base_codec::json_str("codex")), "quota", ofp_parse("{\"state\":\"unavailable\",\"checkedAt\":1791274980000,\"windows\":[],\"detail\":\"codex {\\\"status\\\":429}\"}"))
+  ofp_assert_same("profile codex legacy quota fallback", cj_with(base, "profiles", base_codec::json_arr([codex_leg])), true)
+  let dup_prof = base_codec::json_obj([
+    ("id", base_codec::json_str("p1")),
+    ("id", base_codec::json_int(123)),
+    ("name", base_codec::json_str("One")),
+    ("runtime", base_codec::json_str("claude")),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+    ("models", base_codec::json_arr([])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+    ("home", base_codec::json_str("/h")),
+    ("homeExists", base_codec::json_bool(true)),
+    ("env", base_codec::json_arr([])),
+    ("usedBy", base_codec::json_arr([])),
+    ("loginCommand", base_codec::json_str("claude")),
+  ])
+  ofp_assert_same("profile duplicate key fallback", cj_with(base, "profiles", base_codec::json_arr([dup_prof])), true)
+  // 8) Verify across both zh and en clocks with non-zero now (triggers reauthText/creditsText/resetText paths).
+  let q_credits = ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":20,\"resetsAt\":1791285240000}],\"credits\":{\"balance\":10,\"currency\":\"USD\"},\"resetCount\":2,\"resetExpiries\":[1791285240000,1791295240000]}")
+  let p_reauth = cj_with(cj_with(p0, "quota", q_credits), "reauthAt", base_codec::json_int64(1791285240000L))
+  let ov_credits = cj_with(base, "profiles", base_codec::json_arr([p_reauth]))
+  for clock in [
+    PresentClock::{ now: 1791280000000L, offset_min: 0, lang: "zh", origin: "" },
+    PresentClock::{ now: 1791280000000L, offset_min: 480, lang: "en", origin: "" },
+  ] {
+    let slow = cj_is_obj(overview_shown(ov_credits, clock, "ws/st"))
+    let fast = overview_fits(ov_credits, clock, "ws/st")
+    ofp_must(fast == slow, "credits/reauth/resets parity failed for lang=" + clock.lang)
+  }
+}

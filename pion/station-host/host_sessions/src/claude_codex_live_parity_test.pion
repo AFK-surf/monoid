@@ -114,7 +114,7 @@ test "parity(claude): live subprocess stream_turn_with handles init, status, rat
     Err(e) => debug_assert(e == "Failed to authenticate", "unrenewable oauth refresh fails auth: " + e)
     Ok(_) => panic("expected Failed to authenticate")
   }
-  let rlog = match station_sys::read_file_strict(refresh_log) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let rlog = read_text_strict(refresh_log)
   debug_assert(rlog.contains("\"request_id\":\"req-1\"") && rlog.contains("\"refresh_failed\""), "control_response sent refresh_failed")
 
   // 3. Stderr rate_limit_error + unexpected EOF -> rate_limit_error failure (wait for prompt line before exiting).

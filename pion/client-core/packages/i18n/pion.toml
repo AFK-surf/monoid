@@ -4,3 +4,12 @@ version = "0.1.0"
 
 [dependencies]
 base_codec = { path = "../../../base/packages/base_codec" }
+
+[targets]
+"src/catalog_built_in.pion" = ["native"]
+"src/catalog_gen.pion" = ["native"]
+"src/catalog_gen_2.pion" = ["native"]
+"src/catalog_gen_3.pion" = ["native"]
+"src/catalog_gen_4.pion" = ["native"]
+"src/catalog_gen_0.pion" = ["wasm32", "wasm"]
+"src/catalog_fetched.pion" = ["wasm32", "wasm"]

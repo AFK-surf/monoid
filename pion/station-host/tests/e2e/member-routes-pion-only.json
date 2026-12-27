@@ -29,6 +29,7 @@
     "GET /ws-records": { "viewer": 200, "member": 200 },
     "POST /browser/sign-ins/:p/:p": { "viewer": 403, "member": 409 },
     "POST /connects/:p/hub/:p": { "viewer": 403, "member": 403 },
+    "POST /copies/s3/sync": { "viewer": 403, "member": 403 },
     "POST /link/rooms": { "viewer": 403, "member": 400 },
     "POST /link/rooms/cancel": { "viewer": 403, "member": 200 },
     "POST /link/rooms/enter": { "viewer": 403, "member": 404 },

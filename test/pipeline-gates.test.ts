@@ -219,6 +219,7 @@ function evalWorkflowJob(workflow: string, name: string, results: Record<string,
   const all: Record<string, string> = Object.fromEntries(needs.map((n) => [n, "success"]));
   Object.assign(all, results);
   const lookup = (path: string) => {
+    if (path === "github.workflow") return workflow.match(/^name: (.+)$/m)?.[1];
     if (path === "github.ref") return opts.ref ?? "refs/heads/main";
     if (path === "github.event_name") return opts.event ?? "schedule";
     if (path === "github.repository_owner") return "AFK-surf";
@@ -3712,7 +3713,7 @@ exit 1
   assert.equal(r2Fail.githubOut, "need_build=pion-reader:linux-x64 launcher:win32-x64");
 });
 
-test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, feeds all 6 ui_suites jobs, and keeps sfreplay_flows 100% covered", () => {
+test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, feeds smoke and all UI suites", () => {
   const planJob = jobBlock(pionUi, "plan");
   assert.match(planJob, /cold_ui_pin:\s*\$\{\{\s*steps\.cold-pin\.outputs\.cold_ui_pin\s*\}\}/);
   assert.match(planJob, /lookup-only:\s*true/);
@@ -3726,6 +3727,7 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.match(coldCas, /name:\s*pion-ui-cold-cas\b/);
 
   const uiSuiteJobs = [
+    "pion-app-sfapp-smoke",
     "pion-app-sfpages",
     "pion-app-pages-test",
     "pion-app-ui-motion",
@@ -3774,12 +3776,106 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.match(gate, /- pion-ui-cold-cas\b/);
   assert.match(gate, /RES_COLD_CAS:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result\s*\}\}/);
   assert.match(gate, /"pion-ui-cold-cas:\$RES_COLD_CAS"/);
+});
 
-  // sfreplay_flows full coverage: 1,2,3,4/4 + 1/2 on replay-flows, 2/2 on realsize, none on pages-test or pages-motion.
-  assert.match(jobBlock(pionUi, "pion-app-replay-flows"), /ci_run_replay_motion\.sh --fused 1,2,3,4\/4 1\/2/);
-  assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-test"), /sfreplay_flows/);
-  assert.match(jobBlock(pionUi, "pion-app-realsize"), /ci_run_replay_motion\.sh 2\/2/);
-  assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-motion"), /sfreplay_flows/);
+test("pion-ui: only a verified git miss replaces the consumer's checkouts, and the CAS always arrives", () => {
+  const jobs = docs[".github/workflows/pion-ui.yml"]!.jobs!;
+  const cold = jobs["pion-ui-cold-cas"]!.steps!;
+  const pack = cold.find(s => s.name === "Pack and archive prewarmed cold Pion CAS")!;
+  const check = jobs["pion-ui-check"]!.steps!;
+  const unpack = check.find(s => s.name === "Unpack prewarmed cold Pion CAS")!;
+  const save = check.find(s => s.name?.startsWith("Save Pion git checkouts"))!;
+  assert.equal(pack.env!.GIT_CACHE_HIT, "${{ steps.git-cache.outputs.cache-hit }}");
+  assert.equal(cold.find(s => s.id === "git-cache")!.with!.key, save.with!.key);
+  assert.match(save.if!, /github.ref == 'refs\/heads\/main'.*steps.git-cache.outputs.cache-hit != 'true' && steps.git-prune.outputs.ok == 'true'/);
+  assert.match(check.find(s => s.id === "git-prune")!.run!, /prune_pion_git_cache.py .*pion\/ui\/pion.lock pion\/app\/pion.lock/);
+
+  for (const [hit, complete, share] of [["true", true, false], ["false", true, true], ["", true, true], ["", false, false]] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "cold-cas-"));
+    const stale = join(dir, "consumer/.cache/pion/git/sparse/stale");
+    try {
+      const write = (path: string, content = "") => {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), content);
+      };
+      const git = ".cache/pion/git";
+      const app = "a".repeat(40), ui = "b".repeat(40);
+      for (const [name, rev] of [["app", app], ["ui", ui]]) {
+        write("pion/" + name + "/pion.lock", '[[package]]\nrev = "' + rev + '"\n');
+        if (complete || name === "app") write("producer/" + git + "/sparse/" + rev + "/pion.toml");
+      }
+      const prune = "pion/app/scripts/prune_pion_git_cache.py";
+      cpSync(prune, join(dir, prune));
+      write("producer/.cache/pion/cas/object");
+      write("producer/" + git + "/repos-v2/mirror");
+      write("consumer/" + git + "/sparse/stale/pion.toml");
+      chmodSync(stale, 0o555);
+      const env = { PATH: process.env.PATH, RUNNER_TEMP: dir, GIT_CACHE_HIT: hit, PIONC: "true", PION_CACHE_MAX_MB: "1", JOB_START_EPOCH: "0" };
+      const run = (home: string, script: string) => execFileSync("bash", ["-ec", script], {
+        cwd: dir, env: { ...env, HOME: join(dir, home) }, encoding: "utf8", stdio: "pipe",
+      });
+      assert.equal(run("producer", pack.run!).includes("::warning::"), !complete);
+      run("consumer", 'mkdir cold-cas && mv pion-ui-cold-cas.tar.zst cold-cas/\n' + unpack.run!);
+      const cache = join(dir, "consumer/.cache/pion");
+      assert.ok(existsSync(join(cache, "cas/object")));
+      assert.equal(existsSync(join(cache, "git/sparse/stale/pion.toml")), !share);
+      for (const rev of [app, ui]) assert.equal(existsSync(join(cache, "git/sparse", rev, "pion.toml")), share);
+      assert.ok(!existsSync(join(cache, "git/repos-v2")));
+      assert.ok(!existsSync(join(cache, "git-fresh")));
+    } finally {
+      if (existsSync(stale)) chmodSync(stale, 0o755);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("pion-ui: smoke runs with the prewarm or without the suites, and stops on a failed prewarm", () => {
+  const opts = { event: "pull_request", outputs: { ui_smoke: "true", cold_ui_pin: "true", ui_suites: "false" } };
+  assert.equal(evalWorkflowJob(pionUi, "pion-ui-cold-cas", {}, opts), false);
+  const smoke = (result: string) => evalWorkflowJob(pionUi, "pion-app-sfapp-smoke", { "pion-ui-cold-cas": result }, opts);
+  assert.equal(smoke("skipped"), true);
+  opts.outputs.ui_suites = "true";
+  assert.equal(evalWorkflowJob(pionUi, "pion-ui-cold-cas", {}, opts), true);
+  assert.equal(smoke("success"), true);
+  assert.equal(smoke("failure"), false);
+  assert.equal(smoke("cancelled"), false);
+});
+
+test("pion-ui: replay and realsize cover the motion shards once and keep the smaller runs intact", () => {
+  for (const name of ["pion-app-pages-test", "pion-app-pages-motion", "pion-app-ui-motion"]) {
+    assert.doesNotMatch(jobBlock(pionUi, name), /sfreplay_flows|ci_run_replay_motion/);
+  }
+  const replay = jobBlock(pionUi, "pion-app-replay-flows");
+  const fused = [...replay.matchAll(/ci_run_replay_motion\.sh --fused 1,2,3,4\/4 (\S+) \$BUILD_ONLY/g)];
+  assert.equal(fused.length, 2);
+  const steps = docs[".github/workflows/pion-ui.yml"]!.jobs!["pion-app-realsize"]!.steps!;
+  const save = steps.findIndex(s => s.uses?.startsWith("actions/cache/save@"));
+  const motion = steps.findIndex(s => s.run?.includes("ci_run_replay_motion.sh "));
+  assert.ok(save >= 0 && motion > save);
+  const step = steps[motion]!;
+  assert.equal(step.if, "github.event_name != 'schedule'");
+  assert.match(step.run!, /ci_run_replay_motion\.sh "\$MOTION_SHARD"$/);
+  const assigned = (event: string, ui_suites: string, ui_realsize = "") => {
+    const outputs = { ui_suites, ui_realsize };
+    const runs = (name: string) => evalWorkflowJob(pionUi, name, { "pion-ui-cold-cas": "skipped" }, { event, outputs });
+    const shards: string[] = [];
+    if (runs("pion-app-replay-flows")) shards.push(fused[event === "schedule" ? 0 : 1]![1]!);
+    if (runs("pion-app-realsize") && event !== "schedule") {
+      const lookup = (path: string) => {
+        if (path === "needs.plan.outputs.ui_suites") return ui_suites;
+        assert.equal(path, "needs.plan.outputs.ui_realsize");
+        return ui_realsize;
+      };
+      shards.push(String(evaluate(step.env!.MOTION_SHARD!, { lookup, cancelled: false, needs: [] }).value));
+    }
+    return shards;
+  };
+  const full = ["1/4", "2,3,4/4"];
+  assert.deepEqual(assigned("pull_request", "true", "true"), full);
+  assert.deepEqual(assigned("pull_request", "false", "true"), ["2/2"]);
+  assert.deepEqual(assigned("pull_request", "false", "false"), []);
+  for (const event of ["merge_group", "push", "workflow_dispatch"]) assert.deepEqual(assigned(event, "true"), full);
+  assert.deepEqual(assigned("schedule", "true"), ["1/2"]);
 });
 
 test("pion-ui-check: with no CAS of its own for the pin it takes pion-app-host-build's, and a run on main then saves its own", () => {

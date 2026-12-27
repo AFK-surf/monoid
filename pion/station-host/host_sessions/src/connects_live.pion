@@ -422,7 +422,10 @@ fn handle_connect_inbound_in_db(
   let home_ws_str = home_ws.unwrap_or("")
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-  if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~) }
+  if ev.kind == "slack-edit" {
+    let _ = edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~)?
+    return Ok(false)
+  }
   if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
   // (what a bot of this station posted is its agent's, kept and given to its thread as it was posted: the platform's
   // copy of it, seen through another connect, is no message of its own, hub.ts `ownBotConnectIds`)

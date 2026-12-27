@@ -14,10 +14,11 @@ import { PageHistory, placeOf } from "./page-history.ts";
 import { signInFrom } from "../login/return-to.ts";
 import { installWebReports } from "./reports.ts";
 import { CoreWorker } from "./core-worker.ts";
+import { warmAfterView } from "./warm-core.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, prepareCoreMessage } from "./drive-held.ts";
-import { appFile, appVersion, appWasmHash, bootChannelDone, bootFailed, bootGoesWithFirstFrame, bootGone, bootGuidePending, bootGuideShown, bootIsTerminal, bootMarkOut, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { appFile, appVersion, appWasmHash, bootChannelDone, bootCore, bootFailed, bootGoesWithFirstFrame, bootGone, bootGuidePending, bootGuideShown, bootIsTerminal, bootMarkOut, bootWaits, fetchOptionalAsset } from "./boot.ts";
 import { hasWebgl2 } from "./gpu.ts";
 import { createHostBackendTracker, type HostBackendLike } from "./host-backend.ts";
 import { retryBoot, retryUrl, waitBounded } from "./boot-fetch.ts";
@@ -55,6 +56,13 @@ function flushCorePosts(): void {
 
 /// The core's worker, one at a time, each handed the accounts signed in on the sign-in page since (core-worker.ts).
 const cores = new CoreWorker<PageWorker>();
+const warm = bootCore() === "core.hot.wasm" ? warmAfterView(() => {
+  const request = () => {
+    if (!bootIsTerminal() && cores.isReady) cores.current?.warmCore();
+  };
+  request();
+  cores.onReady(request); // A fresh worker after page restore needs its own table.
+}) : undefined;
 
 /// The ids of this page's own `client.error` calls (reportClientError): past the app's and HANDOVER's, their answers
 /// not the app's.
@@ -172,6 +180,7 @@ function toApp(data: unknown, from: PageWorker): void {
     const { bytes, ...rest } = message;
     postCore(JSON.stringify(rest), bytes as Uint8Array);
   } else postCore(JSON.stringify(message));
+  warm?.received(id);
 }
 
 /// What a screen's view takes of this browser's devices while the app drives it (its microphone, controllers, the
@@ -214,6 +223,7 @@ function send(json: string, bytes: Uint8Array | null): void {
   } catch {
     return;
   }
+  warm?.sent(message);
   peripherals.fromApp(message);
   // (an account signed out: the sign-in page asks which account next, even after a reload with none left)
   if ((message as { call?: unknown } | null)?.call === "auth.signOut") markSelectAccount();
@@ -389,7 +399,7 @@ bootGoesWithFirstFrame(host() as never, () => {
     handleStillfailNavigate(next);
   }
   scheduleDeferredCarried();
-}, { isReady: () => cores.isReady, onReady: (cb) => cores.onReady(cb) });
+}, { isReady: () => cores.isReady, onReady: (cb) => cores.onReady(cb), onVisible: () => warm?.visible() });
 // where a web service's page is shown (cloud/src/preview.ts, the host's site view)
 (host() as { siteFrame?: string } | undefined)!.siteFrame = `${PREVIEW_ORIGIN}/_stillfail/frame`;
 // what /share was given, for the app to take (share.ts), said before the app runs
@@ -456,7 +466,7 @@ void navigator.serviceWorker?.register("/sw.js").then(async (reg) => {
   if (!version) return;
   const payload = {
     stillfailBuild: version,
-    warmUrls: [appFile("stillfail_web.wasm"), appFile("core.wasm")],
+    warmUrls: [appFile("stillfail_web.wasm"), appFile(bootCore())],
   };
   let target = navigator.serviceWorker.controller ?? reg?.active ?? null;
   if (!target && navigator.serviceWorker.ready) {

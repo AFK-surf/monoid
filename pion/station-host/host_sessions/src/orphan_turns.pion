@@ -26,7 +26,8 @@ fn close_orphan_turns(db : sql_db::Db, owner : TurnOwner, key : String) -> Resul
 }
 
 fn close_orphans_in(t : sql_db::Db, owner : TurnOwner, key : String) -> Result[Int, sql_db::SqlError] {
-  if has_suspended_turn(owner, key) { return Ok(0) }
+  // (nor one that is over, its end yet to be written: owed_ends.pion)
+  if has_suspended_turn(owner, key) || owner.failover.owed.by.contains(key) { return Ok(0) }
   let k = base_codec::json_str(key)
   if let Some(run) = owner.active.get(key) {
     return t.run_outflow_session(

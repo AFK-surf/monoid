@@ -1,0 +1,221 @@
+// Unit tests for dedicated-host `.pnpm-store` pruning and old-major retirement.
+
+import "host_runtime"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+fn ps_mktemp(name : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-ps-" + name + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  real(dir).unwrap_or(dir)
+}
+
+fn ps_cleanup(dir : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn ps_write(path : String, body : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, body.to_bytes(), 384), "write " + path)
+}
+
+test "pnpm store: parses active pnpm argv including node/corepack flags and rejects --version" {
+  debug_assert(is_active_pnpm_argv(["/home/u/.local/bin/pnpm", "install"]), "direct pnpm install")
+  debug_assert(is_active_pnpm_argv(["node", "/opt/pnpm/bin/pnpm.cjs", "store", "prune"]), "node pnpm.cjs")
+  debug_assert(is_active_pnpm_argv(["node", "--enable-source-maps", "/opt/pnpm.cjs", "install"]), "node flag pnpm.cjs")
+  debug_assert(is_active_pnpm_argv(["node", "--require", "/tmp/x.js", "/opt/corepack.cjs", "pnpm", "install"]), "node flag corepack pnpm")
+  debug_assert(is_active_pnpm_argv(["corepack", "pnpm", "build"]), "corepack pnpm")
+  debug_assert(!is_active_pnpm_argv(["/home/u/.local/bin/pnpm", "--version"]), "pnpm --version ignored")
+  debug_assert(!is_active_pnpm_argv(["node", "/opt/pnpm.cjs", "-v"]), "node pnpm.cjs -v ignored")
+  debug_assert(!is_active_pnpm_argv(["bash", "-c", "echo pnpm-store"]), "unrelated bash command ignored")
+  debug_assert(!is_active_pnpm_argv(["/usr/bin/notpnpm", "run"]), "substring binary ignored")
+  debug_assert(!is_safe_pnpm_prune_version((12, 16, 0)), "12.16.0 excluded (custom modulesDir fix in 12.18.0)")
+  debug_assert(!is_safe_pnpm_prune_version((12, 17, 9)), "12.17.9 excluded")
+  debug_assert(is_safe_pnpm_prune_version((12, 18, 0)), "12.18.0 allowed")
+  debug_assert(is_safe_pnpm_prune_version((12, 26, 0)), "12.26.0 allowed")
+  debug_assert(!is_safe_pnpm_prune_version((13, 0, 0)), "unverified 13.0.0 excluded")
+  debug_assert(parse_pnpm_semver("12.18.0-alpha.1\n").is_none(), "prerelease rejected")
+}
+
+test "pnpm store: prunes with parent store-dir (pnpm 12.26.0) and retires only dangling >=14d old major" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  let data = ps_mktemp("retire")
+  let store = data + "/.pnpm-store"
+  let v9_dangling = store + "/v9"
+  let v6_raced = store + "/v6"
+  let v10_live = store + "/v10"
+  let v8_nested_fresh = store + "/v8"
+  let v7_empty_proj = store + "/v7"
+  let v11_cur = store + "/v11"
+  let live_target = data + "/live-project"
+  let proc_dir = data + "/proc"
+  for d in [v9_dangling, v6_raced, v10_live, v8_nested_fresh, v7_empty_proj, v11_cur] {
+    debug_assert(station_sys::mkdir_p(d + "/projects"), "mkdir " + d)
+  }
+  debug_assert(station_sys::mkdir_p(v9_dangling + "/files/aa"), "mkdir v9 files")
+  debug_assert(station_sys::mkdir_p(v8_nested_fresh + "/tmp/sub"), "mkdir v8 tmp/sub")
+  debug_assert(station_sys::mkdir_p(live_target), "mkdir live target")
+  debug_assert(station_sys::mkdir_p(proc_dir), "mkdir proc")
+  ps_write(v9_dangling + "/index.db", "idx")
+  ps_write(v8_nested_fresh + "/tmp/sub/active.tmp", "fresh")
+  let _ = station_sys::symlink(data + "/gone-project", v9_dangling + "/projects/p1")
+  let _ = station_sys::symlink(data + "/gone-project", v6_raced + "/projects/p6")
+  let _ = station_sys::symlink(data + "/gone-project", v8_nested_fresh + "/projects/p8")
+  let _ = station_sys::symlink(live_target, v10_live + "/projects/p2")
+
+  // Simulate v6/projects/p6 refreshed on the 2nd check right before remove_tree.
+  let v6_proj_checks = [0]
+  let sys_lstat = fn(p : String) -> Option[String] {
+    let raw = station_sys::lstat_raw(p)?
+    let parts = raw.split("|")
+    if parts.length() >= 8 && p == v6_raced + "/projects/p6" {
+      v6_proj_checks[0] = v6_proj_checks[0] + 1
+      parts[3] = (if v6_proj_checks[0] >= 2 { now - 1000L } else { now - 14L * station_jobs::DAY_MS }).to_string()
+      return Some(parts.join("|"))
+    }
+    if parts.length() >= 8 && p == v8_nested_fresh + "/tmp/sub/active.tmp" {
+      parts[3] = (now - 10L * station_jobs::DAY_MS).to_string()
+      return Some(parts.join("|"))
+    }
+    if parts.length() >= 8 && p.starts_with(store + "/v") {
+      parts[3] = (now - 14L * station_jobs::DAY_MS).to_string()
+      return Some(parts.join("|"))
+    }
+    Some(raw)
+  }
+  let calls : Array[String] = []
+  let removed : Array[String] = []
+  let ports = PnpmStorePorts::{
+    os_name: fn() -> String { "linux" },
+    self_pid: fn() -> Int { 99999 },
+    current_uid: fn() -> Int { station_sys::getuid() },
+    proc_dir,
+    list_dir: fn(p : String) -> Option[Array[String]] { station_sys::read_dir(p) },
+    read_bytes_capped: fn(p : String, limit : Int64) -> Result[Bytes, station_sys::StrictReadErr] {
+      station_sys::read_file_strict_capped(p, limit)
+    },
+    lstat_raw: sys_lstat,
+    lstat_raw_err: fn(p : String) -> Result[String, Int] { station_sys::lstat_raw_err(p) },
+    stat_raw_err: fn(p : String) -> Result[String, Int] { station_sys::stat_raw_err(p) },
+    realpath: fn(p : String) -> Option[String] { station_sys::realpath(p) },
+    mono_now: fn() -> Int64 { clock_monotonic_us() / 1000L },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      calls.push(args.join(" "))
+      if args.contains("--version") { return Ok("12.26.0\n") }
+      if args.contains("path") { return Ok(v11_cur + "\n") }
+      Ok("Removed 0 files\n")
+    },
+    remove_tree: fn(_root : String, path : String, _ms : Int) -> Result[Unit, String] {
+      removed.push(path)
+      Ok(())
+    },
+  }
+  let errs : Array[String] = []
+  let (ran, retired) = run_pnpm_store_with(host_runtime::CancelToken::new(), data, now, fn() -> Bool { true }, ports, fn(e : String) { errs.push(e) }, use_bg=false)
+  debug_assert(ran && errs.length() == 0, "pnpm store pass succeeded cleanly")
+  debug_assert(calls.length() == 3, "version, path, and prune called once each")
+  debug_assert(calls[1].contains("--store-dir " + store + " store path"), "store path uses parent .pnpm-store")
+  debug_assert(calls[2].contains("--store-dir " + store + " store prune"), "store prune uses parent .pnpm-store")
+  debug_assert(v6_proj_checks[0] >= 2, "v6 rechecked before remove_tree")
+  debug_assert(retired.length() == 1 && retired[0] == "v9", "only dangling >=14d v9 retired; v6 raced, v8 nested fresh, v7 empty projects, v10 live kept")
+  debug_assert(removed.length() == 1 && removed[0] == v9_dangling, "only v9 removed")
+  ps_cleanup(data)
+}
+
+test "pnpm store: personal zero calls, pnpm<12.18 skips prune, symlink active v11, /proc EACCES, and exit 127" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  let data = ps_mktemp("guards")
+  let store = data + "/.pnpm-store"
+  let v10 = store + "/v10"
+  let v11 = store + "/v11"
+  let proc_dir = data + "/proc"
+  debug_assert(station_sys::mkdir_p(v10 + "/projects"), "mkdir v10")
+  debug_assert(station_sys::mkdir_p(v11 + "/projects"), "mkdir v11")
+  debug_assert(station_sys::mkdir_p(proc_dir + "/42"), "mkdir proc 42")
+  let _ = station_sys::symlink(data + "/missing", v10 + "/projects/p1")
+
+  let panic_ports = PnpmStorePorts::{
+    os_name: fn() -> String { panic("personal must not probe os") },
+    self_pid: fn() -> Int { panic("personal must not read pid") },
+    current_uid: fn() -> Int { panic("personal must not read uid") },
+    proc_dir: "/proc",
+    list_dir: fn(_p : String) -> Option[Array[String]] { panic("personal must not list dir") },
+    read_bytes_capped: fn(_p : String, _l : Int64) -> Result[Bytes, station_sys::StrictReadErr] { panic("personal must not read") },
+    lstat_raw: fn(_p : String) -> Option[String] { panic("personal must not lstat") },
+    lstat_raw_err: fn(_p : String) -> Result[String, Int] { panic("personal must not lstat_err") },
+    stat_raw_err: fn(_p : String) -> Result[String, Int] { panic("personal must not stat") },
+    realpath: fn(_p : String) -> Option[String] { panic("personal must not realpath") },
+    mono_now: fn() -> Int64 { panic("personal must not clock") },
+    run_cmd: fn(_args : Array[String], _ms : Int) -> Result[String, String] { panic("personal must not run pnpm") },
+    remove_tree: fn(_root : String, _path : String, _ms : Int) -> Result[Unit, String] { panic("personal must not remove") },
+  }
+  let (ran_pers, _) = run_pnpm_store_with(host_runtime::CancelToken::new(), data, now, fn() -> Bool { false }, panic_ports, fn(_e : String) {}, use_bg=false)
+  debug_assert(!ran_pers, "personal makes zero calls")
+
+  let base = PnpmStorePorts::{
+    os_name: fn() -> String { "linux" },
+    self_pid: fn() -> Int { 99999 },
+    current_uid: fn() -> Int { station_sys::getuid() },
+    proc_dir,
+    list_dir: fn(p : String) -> Option[Array[String]] { station_sys::read_dir(p) },
+    read_bytes_capped: fn(_p : String, _l : Int64) -> Result[Bytes, station_sys::StrictReadErr] { Err(station_sys::StrictReadErr::NotFound) },
+    lstat_raw: fn(p : String) -> Option[String] {
+      let raw = station_sys::lstat_raw(p)?
+      let parts = raw.split("|")
+      if parts.length() >= 8 && p.starts_with(store + "/v") {
+        parts[3] = (now - 20L * station_jobs::DAY_MS).to_string()
+        return Some(parts.join("|"))
+      }
+      Some(raw)
+    },
+    lstat_raw_err: fn(p : String) -> Result[String, Int] { station_sys::lstat_raw_err(p) },
+    stat_raw_err: fn(p : String) -> Result[String, Int] { station_sys::stat_raw_err(p) },
+    realpath: fn(p : String) -> Option[String] { station_sys::realpath(p) },
+    mono_now: fn() -> Int64 { clock_monotonic_us() / 1000L },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args.contains("--version") { return Ok("12.17.9\n") }
+      panic("pnpm 12.17.9 must never call store path or prune")
+    },
+    remove_tree: fn(_root : String, _path : String, _ms : Int) -> Result[Unit, String] { panic("must not remove") },
+  }
+  let (ran_old, ret_old) = run_pnpm_store_with(host_runtime::CancelToken::new(), data, now, fn() -> Bool { true }, base, fn(_e : String) {}, use_bg=false)
+  debug_assert(ran_old && ret_old.length() == 0, "pnpm 12.17.9 skips store prune and retirement")
+
+  let sym_store = data + "/.pnpm-store-sym"
+  debug_assert(station_sys::mkdir_p(sym_store), "mkdir sym store")
+  let _ = station_sys::symlink(v11, sym_store + "/v11")
+  let sym_raw = match station_sys::lstat_raw(sym_store) { Some(r) => r; None => panic("missing sym_store") }
+  let sym_st = match parse_posix_lstat(sym_raw) { Some(s) => s; None => panic("invalid lstat") }
+  debug_assert(parse_pnpm_store_active_major(sym_store + "/v11\n", sym_store, station_sys::getuid().to_int64(), sym_st.dev, base).is_none(), "symlinked active v11 rejected")
+
+  // Non-ENOENT lstat_raw_err on /proc/<pid> must fail closed.
+  let eacces_pid = PnpmStorePorts::{
+    ..base,
+    lstat_raw_err: fn(p : String) -> Result[String, Int] {
+      if p == proc_dir + "/42" { return Err(-13) }
+      station_sys::lstat_raw_err(p)
+    },
+    run_cmd: fn(_args : Array[String], _ms : Int) -> Result[String, String] { panic("must not run on /proc EACCES") },
+  }
+  debug_assert(!run_pnpm_store_with(host_runtime::CancelToken::new(), data, now, fn() -> Bool { true }, eacces_pid, fn(_e : String) {}, use_bg=false).0, "EACCES on /proc/<pid> fails closed")
+
+  let own_eacces = PnpmStorePorts::{
+    ..base,
+    read_bytes_capped: fn(p : String, _l : Int64) -> Result[Bytes, station_sys::StrictReadErr] {
+      if p == proc_dir + "/42/cmdline" { return Err(station_sys::StrictReadErr::PermissionDenied) }
+      Err(station_sys::StrictReadErr::NotFound)
+    },
+    run_cmd: fn(_args : Array[String], _ms : Int) -> Result[String, String] { panic("must not run on own EACCES") },
+  }
+  debug_assert(!run_pnpm_store_with(host_runtime::CancelToken::new(), data, now, fn() -> Bool { true }, own_eacces, fn(_e : String) {}, use_bg=false).0, "own EACCES fails closed")
+
+  let errs : Array[String] = []
+  let exit127 = PnpmStorePorts::{
+    ..base,
+    run_cmd: fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("exit 127") },
+  }
+  debug_assert(run_pnpm_store_with(host_runtime::CancelToken::new(), data, now, fn() -> Bool { true }, exit127, fn(e : String) { errs.push(e) }, use_bg=false).0 && errs.length() == 0, "exit 127 emits no error")
+  ps_cleanup(data)
+}

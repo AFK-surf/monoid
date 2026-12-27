@@ -43,6 +43,8 @@ const CHAT_LEFT = [
   "folder_organize_proposals", "job_asks", "pending_handed", "plugin_asks", "signin_asks",
   // (a plugin bound to a chat runs where the chat is: the binding ends as the chat leaves, host_sessions plugin_chats.pion)
   "plugin_chats",
+  // (what this station has yet to tell its agent goes as the chat leaves, host_sessions notices_kept.pion `forget_kept`)
+  "station_notices",
 ];
 
 /// The station's own (accounts, jobs, mesh, cloud, connects, people's settings) and what its builders make again of

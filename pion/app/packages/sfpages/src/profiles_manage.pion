@@ -832,6 +832,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     }, loc="src/sfpages/profiles_manage.pion@stillfail")
   }
   let build_controls = fn(b : view::View, narrow : Bool) {
+    let reset_filters = fn() { view::transition(within=v, reset) }
     let toggle = fn(filter : PmFilter) {
       let old = filters.untracked()
       let keep = collections::arr_filter(old, fn(f) { f.field != filter.field || f.value != filter.value })
@@ -953,7 +954,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
           },
           fn() {
             let cur = signals::untracked(fn() { f_sig.get() })
-            remove_filter(cur.field, cur.value)
+            view::transition(within=v, fn() { remove_filter(cur.field, cur.value) })
           },
         )
       })
@@ -1004,7 +1005,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
         build_filter_pills(bar)
       }
       bar.show(at_once=true, fn() { if narrow { filters.get().is_empty() && query.text() != "" } else { !filters.get().is_empty() || query.text() != "" } }, fn(clear) {
-        sf::button_node(clear, fn() { sf::t("web-pages.profiles.manage.reset") }, reset, tone=.Ghost) |> ignore
+        sf::button_node(clear, fn() { sf::t("web-pages.profiles.manage.reset") }, reset_filters, tone=.Ghost) |> ignore
       })
       if !narrow {
         // Watch after the pills and Reset so the new line is present when the bar measures its next height.
@@ -1021,7 +1022,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       b.show(fn() { !filters.get().is_empty() }, fn(strip) {
         strip.row(.Is(true)).width_share(.Is(1.0)).lines_up(.Is(Some(.Middle))).gap(.Is(8.0)).padding(.Is((4.0, 0.0, 0.0, 8.0))).wraps(.Is(Some(8.0))) |> ignore
         build_filter_pills(strip)
-        sf::button_node(strip, fn() { sf::t("web-pages.profiles.manage.reset") }, reset, tone=.Ghost) |> ignore
+        sf::button_node(strip, fn() { sf::t("web-pages.profiles.manage.reset") }, reset_filters, tone=.Ghost) |> ignore
       }, loc="src/sfpages/profiles_manage.pion@stillfail")
     }
   }
@@ -1123,7 +1124,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
                         pm_wide_table_row(tr, core, choose, cols.1, cols.2, cols.0, table_items, group_quotas, key, batch, stations_list, open_single_policy, loading_key, tips, st_w, status_w, share_w)
                       }, end_room=dock_end_room, loc="src/sfpages/profiles_manage.pion@stillfail")
                     }, loc="src/sfpages/profiles_manage.pion@stillfail")
-                    |> ignore
+                    // Keep the resize target inside the viewport even while the filter bar unwraps.
+                    .max_height(.By(fn() { room.height() }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
                   })
                 }, loc="src/sfpages/profiles_manage.pion@stillfail")
                 .grow(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")

@@ -74,7 +74,7 @@ test "parity(devin): live subprocess acp_exchange authenticates with devin_key, 
   let _ = cp.close()
   debug_assert(res.is_ok(), "Devin acp_exchange succeeded: " + match res { Ok(_) => "ok"; Err(e) => e })
 
-  let stdin_log = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let stdin_log = read_text_strict(log_path)
   debug_assert(stdin_log.contains("\"method\":\"initialize\""), "sent initialize")
   debug_assert(stdin_log.contains("\"method\":\"authenticate\"") && stdin_log.contains("apk_user_devin_secret_123"), "sent authenticate with devin_key")
   debug_assert(stdin_log.contains("\"method\":\"session/set_config_option\"") && stdin_log.contains("\"bypass\""), "set Bypass Permissions mode")
@@ -124,7 +124,7 @@ test "parity(grok): live subprocess acp_exchange sends _meta.rules, streams turn
   let _ = cp.close()
   debug_assert(res.is_ok(), "Grok acp_exchange succeeded: " + match res { Ok(_) => "ok"; Err(e) => e })
 
-  let stdin_log = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let stdin_log = read_text_strict(log_path)
   debug_assert(stdin_log.contains("Grok meta rules."), "Grok _meta.rules forwarded in session/new")
   debug_assert(stdin_log.contains("\"method\":\"session/prompt\"") && stdin_log.contains("check grok"), "Grok prompt sent")
   let mut saw_rt = false
@@ -197,7 +197,7 @@ test "parity(hermes): live subprocess acp_exchange rejects <0.21.7, injects stat
   let _ = cp2.close()
   debug_assert(r2.is_ok(), "Hermes 0.21.7 acp_exchange succeeded: " + match r2 { Ok(_) => "ok"; Err(e) => e })
 
-  let stdin_log = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let stdin_log = read_text_strict(log_path)
   debug_assert(stdin_log.contains("<stillfail-context>") && stdin_log.contains("Hermes station rules."), "Hermes prompt injects station instructions")
   debug_assert(stdin_log.contains("\"optionId\":\"ok-1\""), "Hermes permission approved with allow_once")
   let mut saw_rt = false
@@ -248,7 +248,7 @@ test "parity(kiro): live subprocess acp_exchange walks model and effort configOp
   let _ = cp.close()
   debug_assert(res.is_ok(), "Kiro acp_exchange succeeded: " + match res { Ok(_) => "ok"; Err(e) => e })
 
-  let stdin_log = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let stdin_log = read_text_strict(log_path)
   debug_assert(stdin_log.contains("\"method\":\"session/set_model\"") && stdin_log.contains("claude-opus-4"), "Kiro set_model sent")
   debug_assert(stdin_log.contains("\"method\":\"session/set_config_option\"") && stdin_log.contains("\"high\""), "Kiro set_config_option effort sent")
   let mut saw_rt = false

@@ -47,9 +47,24 @@ fn ClientCore::notice_backup_stopped(self : ClientCore, station : String) -> Uni
   if self.notices.seen_system.contains(seen) || !self.can_read_workspace(ws) || self.station_confirm_pending(station) { return }
   let role = self.choose_role(ws)
   if (role != "owner" && role != "admin") || !self.choose_ws_held(ws) { return }
+  let trusted = store::row_cache_trusted(self.db)
+  let ov_gen = if trusted { store::station_overview_row_gen_sync(self.db, station) } else { 0L }
+  if trusted && self.notices.backup_stopped_clean.get(station) == Some((self.db.id, ov_gen)) { return }
   let stopped = match store::overview_backup_stopped_at(self.db, station) {
-    sql::SqlResult::Ok(Some(ms)) => ms
-    _ => return
+    sql::SqlResult::Ok(Some(ms)) => {
+      self.notices.backup_stopped_clean.remove(station)
+      ms
+    }
+    sql::SqlResult::Ok(None) => {
+      if trusted {
+        if self.notices.backup_stopped_clean.length() >= 512 {
+          self.notices.backup_stopped_clean.clear()
+        }
+        self.notices.backup_stopped_clean.set(station, (self.db.id, ov_gen))
+      }
+      return
+    }
+    sql::SqlResult::Err(_) => return
   }
   let told = match self.backup_stopped_told(ws) {
     Some(t) => t

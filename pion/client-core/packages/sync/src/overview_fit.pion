@@ -1088,8 +1088,13 @@ fn keep_overview_fit_value_in_burst(b : sql::Burst, station : String, fit : Bool
     params=[sql::SqlParam::Text(station), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int64(if fit { 1L } else { 0L })])
 }
 
-fn keep_overview_fit(b : sql::Burst, station : String, value : base_codec::Json) -> sql::SqlResult[Int] {
-  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+// The shape is independent of the language, but the projection can format text. Use the reader's catalog.
+fn fit_clock(lang : String) -> present::PresentClock {
+  present::PresentClock::{ now: 0L, offset_min: 0, lang, origin: "" }
+}
+
+fn keep_overview_fit(b : sql::Burst, station : String, value : base_codec::Json, lang : String) -> sql::SqlResult[Int] {
+  let clock = fit_clock(lang)
   if keep_overview_fit_value_in_burst(b, station, present::overview_fits(value, clock, station)) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   store::write_station_page_clean_in_burst(b, station, store::station_page_clean_mask(value))
 }
@@ -1236,9 +1241,8 @@ fn edits_touch_any(edits : Map[String, Option[base_codec::Json]], fields : Array
 }
 
 /// Only a companion write can keep the prior row. A station update invalidates it in the trigger.
-fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec::Json, prior : Option[Bool], kept_readable : Option[Bool] = None, page_clean : Option[Int64] = None) -> sql::SqlResult[(Bool, Bool)] {
-  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  let fit = present::overview_fits(value, clock, station)
+fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec::Json, prior : Option[Bool], lang : String, kept_readable : Option[Bool] = None, page_clean : Option[Int64] = None) -> sql::SqlResult[(Bool, Bool)] {
+  let fit = present::overview_fits(value, fit_clock(lang), station)
   if kept_readable == Some(fit) { return sql::SqlResult::Ok((fit, prior != Some(fit))) }
   let fit_gen_before = db.table_generation("station_fit")
   match db.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
@@ -1434,62 +1438,5 @@ fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[
   match self.overview_readable_result(station) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => None
-  }
-}
-
-pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
-  if !self.db.verified_tables.contains("station_fit") { return true }
-  if self.db.is_read_only() { return false }
-  // Read only index keys until a missing fit actually needs the overview.
-  let miss = " AND (NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1) OR NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes="
-  let (stmt, params) = if workspace.length() > 0 {
-    (
-      "SELECT s.address FROM station s WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview'" + miss + "?4))",
-      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0"), sql::SqlParam::Text(store::PAGE_CLEAN_KEY)],
-    )
-  } else {
-    (
-      "SELECT s.address FROM station s WHERE s.kind='overview'" + miss + "?2))",
-      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(store::PAGE_CLEAN_KEY)],
-    )
-  }
-  let missing = match store::rows_typed(self.db, stmt, params, fn(r : sql::SqlRow) -> base_codec::Json { base_codec::json_str(r.col_text(0)) }) {
-    sql::SqlResult::Ok(r) => r
-    sql::SqlResult::Err(_) => return false
-  }
-  if missing.length() == 0 { return true }
-  let split = store::has_overview_profiles(self.db)
-  let has_fields = store::has_overview_fields(self.db)
-  let fill = "SELECT s.address,s.json," + store::overview_fields_json_sql(self.db) +
-  "," + (if split { store::overview_profiles_sql(self.db) } else { "NULL" }) +
-  " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
-  let keys = base_codec::json_stringify(base_codec::json_arr(missing))
-  let rows = match store::rows_typed(self.db, fill, [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> (String, String) {
-    (r.col_text(0), store::merge_overview_fields_and_profiles_json(r.col_text(1), if has_fields { r.col_opt_text(2) } else { None }, if split { r.col_opt_text(3) } else { None }))
-  }) {
-    sql::SqlResult::Ok(r) => r
-    sql::SqlResult::Err(_) => return false
-  }
-  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  let fits : Array[(String, Bool, Int64)] = []
-  for r in rows {
-    match base_codec::json_parse(r.1) {
-      base_codec::JsonParseResult::Ok(v) => fits.push((r.0, present::overview_fits(v, clock, r.0), store::station_page_clean_mask(v)))
-      _ => ()
-    }
-  }
-  if fits.length() == 0 { return true }
-  match self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
-    let mut all_ok = true
-    for triple in fits {
-      let (st, fit, mask) = triple
-      if keep_overview_fit_value_in_burst(b, st, fit) is sql::SqlResult::Err(_) || store::write_station_page_clean_in_burst(b, st, mask) is sql::SqlResult::Err(_) {
-        all_ok = false
-      }
-    }
-    sql::SqlResult::Ok(all_ok)
-  }) {
-    sql::SqlResult::Ok(ok) => ok
-    sql::SqlResult::Err(_) => false
   }
 }

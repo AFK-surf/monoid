@@ -1,0 +1,71 @@
+// One worker owns the instance. A first read can suspend the current turn, including a language change.
+// No second turn enters the instance until the loader returns the verified file.
+let loaders : Array[(String) -> String] = []
+let catalogs : Map[String, Map[String, CatalogEntry]] = Map::new()
+
+pub fn set_catalog_loader(load : (String) -> String) -> Unit {
+  loaders.clear()
+  loaders.push(load)
+}
+
+/// The same records as the native catalog, with only the selected language after each key.
+fn read_catalog(table : String) -> Map[String, CatalogEntry] {
+  let entries : Map[String, CatalogEntry] = Map::new()
+  let mut i = 0
+  while i < table.length() {
+    if table.code_unit_at(i) != 0x1E { panic("Invalid core catalog record") }
+    let start = i + 1
+    i = start
+    while i < table.length() && table.code_unit_at(i) != 0x1F { i += 1 }
+    if i == start || i == table.length() { panic("Invalid core catalog key") }
+    let key = table.slice(start, i)
+    let (entry, next) = packed_field(table, i + 1)
+    entries.set(key, entry)
+    i = next
+  }
+  if entries.length() == 0 { panic("Empty core catalog") }
+  entries
+}
+
+fn catalog_for(lang : String) -> Map[String, CatalogEntry] {
+  if catalogs.get(lang) is Some(held) { return held }
+  if loaders.length() == 0 { panic("Missing core catalog loader") }
+  let entries = read_catalog((loaders[0])(lang))
+  catalogs.set(lang, entries)
+  entries
+}
+
+pub fn use_catalog(lang : String) -> Unit {
+  let _ = catalog_for(normalize_lang(lang))
+}
+
+fn lookup_catalog_template(lang : Lang, key : String, is_one : Bool) -> Option[String] {
+  if catalog_literal(key) is Some(e) { return Some(pick_template(e, lang, is_one)) }
+  match catalog_for(lang_code(lang)).get(key) {
+    Some(e) => Some(entry_template(e, is_one))
+    None => None
+  }
+}
+
+/// The generator checks that every language has the same keys and placeholder names across its forms.
+/// Use a loaded language to validate notice codes without downloading English.
+fn code_entry(key : String) -> Option[CatalogEntry] {
+  if catalog_literal(key) is Some(e) { return Some(e.en) }
+  for lang in catalogs.keys() {
+    return catalog_for(lang).get(key)
+  }
+  catalog_for("zh").get(key)
+}
+
+fn catalog_has(key : String) -> Bool {
+  code_entry(key).is_some()
+}
+
+fn lookup_catalog_texts(key : String) -> Array[String] {
+  match code_entry(key) {
+    Some(CatalogEntry::Plain(s)) => [s]
+    Some(CatalogEntry::Plural(Some(one), other)) => [one, other]
+    Some(CatalogEntry::Plural(None, other)) => [other]
+    None => []
+  }
+}

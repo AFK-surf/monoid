@@ -141,6 +141,7 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
       let typed = words.replace("\n", "")
       // Retire the previous lookup and match now. Only the next lookup waits for typing to stop.
       if typed != finding.query {
+        (list.forget)()
         find_found_forget(finding)
         finding.query = typed
       }

@@ -219,7 +219,7 @@ test "catch up: a chat whose start fails each time, first in its account's queue
       begun.push((if failed { "failed " } else { "" }) + cu_begun(r))
       if begun.length() == 1 { cu_waits(r, 1, 2, "now") }
     }
-    cu_is(begun.join("|"), "failed |failed c2|c3,c4|failed ", "again for its new message, and in the whole pass after the steps")
+    cu_is(begun.join("|"), "failed c2,c3|failed c4|failed ", "again for its new message, and in the whole pass after the steps")
   })
 }
 

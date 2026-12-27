@@ -310,7 +310,7 @@ fn net_try_of(owner : TurnOwner, key : String) -> Option[Int64] {
 fn net_held(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Int64 {
   if owner.failover.breaker.circuits.is_empty() && owner.failover.spent_admin.is_empty() { return 0L }
   let gives = can_give(db, owner, key)
-  if gives && is_persons_word(key, cap_latest_person_msg(db, key) != "") { return 0L }
+  if gives && is_persons_word(key, cap_latest_person_msg(db, key) is Ok(ts) && ts != "") { return 0L }
   match db.first("SELECT profile,runtime,model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(row)) => waiting_wake_held(w_opt, db, owner, row, false, !gives, now_ms)
     _ => 0L

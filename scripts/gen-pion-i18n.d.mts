@@ -43,7 +43,7 @@ export const CLIENT_CORE_SPLITS: string[];
 export const CLIENT_CORE_MAX_LINES: number;
 /// Which client-core catalog file (from 1) holds `key`, by `splits` (`CLIENT_CORE_SPLITS`).
 export function clientCoreFileOf(key: string, splits?: string[]): number;
-/// The path of client-core catalog file `n` (from 1).
+/// Part 0 holds web literals. Parts 1 and up hold the native catalog.
 export function clientCorePartOut(n: number): string;
 export function isClientCoreCatalog(name: string): boolean;
 export const CLIENT_CORE_STATION_CODES_OUT: string;

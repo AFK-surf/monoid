@@ -12,10 +12,11 @@ let HANDOFF_HAS_MESSAGE : String = "SELECT 1 FROM deliveries INDEXED BY deliveri
 let HANDOFF_HAS_LETTER : String = "SELECT 1 FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL LIMIT 1"
 // What the chat still has to be told, as the station handing it over says it: of a chat handed back, the row kept here
 // was marked told as the chat left, and nobody was told it since.
-let HANDOFF_PUT_MESSAGE : String = "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4) ON CONFLICT(thread,n,session) DO UPDATE SET delivered_at=NULL WHERE excluded.delivered_at IS NULL"
+let HANDOFF_PUT_MESSAGE : String = "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4) ON CONFLICT(thread,n,session) DO UPDATE SET delivered_at=excluded.delivered_at WHERE excluded.delivered_at IS NULL OR excluded.delivered_at<0"
 let HANDOFF_PUT_LETTER : String = "INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4) ON CONFLICT(thread,n,session) DO UPDATE SET delivered_at=NULL WHERE excluded.delivered_at IS NULL"
 let HANDOFF_DELETE_MESSAGES : String = "DELETE FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL"
 let HANDOFF_DELETE_LETTERS : String = "DELETE FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL"
+let HANDOFF_DELETE_ASIDE : String = "DELETE FROM deliveries WHERE session=?1 AND delivered_at<0"
 
 fn handoff_json_opt_val(obj : base_codec::Json, key : String) -> base_codec::Json {
   match base_codec::json_get(obj, key) { Some(v) => v; None => base_codec::json_null() }
@@ -688,8 +689,9 @@ fn handoff_chat_activate_db(
             _ => false
           }
           if !answered {
+            // (one put aside waits for its person's word)
             let _ = t.run(
-              "INSERT OR REPLACE INTO deliveries(thread, n, session, delivered_at) VALUES(?1,?2,?3,NULL)",
+              "INSERT OR REPLACE INTO deliveries(thread, n, session, delivered_at) SELECT ?1,?2,?3,NULL WHERE NOT EXISTS(SELECT 1 FROM deliveries WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at<0)",
               [sql_db::int64_to_json(tid), sql_db::int64_to_json(person_n), base_codec::json_str(session_key)],
             )
           }
@@ -902,6 +904,7 @@ fn handoff_chat_cleanup_prepared(
       let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
       let _ = t.run(HANDOFF_DELETE_MESSAGES, [k])
       let _ = t.run(HANDOFF_DELETE_LETTERS, [k])
+      let _ = t.run(HANDOFF_DELETE_ASIDE, [k])
       Ok(())
     }, fn(e : sql_db::SqlError) -> String { e.message })
     if cleanup.is_ok() { host_upkeep::invalidate_archive_watermark(); enqueue_usage_maintenance() }

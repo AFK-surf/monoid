@@ -32,6 +32,20 @@ test "a missing, partial or different preview file releases waiters and permits 
   if file.read() != Some(true) || file.parts[3] != "icons" { panic("retry did not finish") }
 }
 
+test "a stale preview file stays failed across frames and site requests until an explicit retry" {
+  let requests = signals::ref_new(0)
+  let file = PreviewAsset::new(fn() { requests.v += 1 })
+  let got : Array[Bool] = []
+  file.wait(fn(ok) { got.push(ok) })
+  file.take(None, stale=true)
+  file.retry()
+  if file.read() != Some(false) { panic("another frame started waiting for a stale file") }
+  file.wait(fn(ok) { got.push(ok) })
+  if got != [false, false] || requests.v != 1 { panic("a site retried a stale file or lost its reply") }
+  file.retry(manual=true)
+  if file.read() is Some(_) || requests.v != 2 { panic("ignored explicit retry") }
+}
+
 test "native previews still use the generated strings verbatim" {
   if preview_page_script() != page_bridge_js + "\n" + page_js { panic("page script changed") }
   let files = preview_viz_files()

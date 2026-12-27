@@ -3,7 +3,11 @@
 // draw after. A load that fails, or that takes far longer than it should, says so under the mark with a way to load the
 // page again, as an app on the home screen has no reload of its own.
 import { productOf } from "../../../client/i18n/brand.ts";
-import { bootText, langFor, type Lang } from "./gpu.ts";
+import { bootText, hasWasmJspi, langFor, type Lang } from "./gpu.ts";
+import { appFile, appWasmHash, coreWasmName } from "../core/wasm-assets.ts";
+export { appFile, appWasmHash };
+
+export const bootCore = () => coreWasmName(hasWasmJspi());
 
 /** How long a load may stall with no progress before the page offers to load it again (index.html's splash waits as long). */
 const WAIT_MS = 15_000;
@@ -148,7 +152,7 @@ function offerReload(failed: boolean): void {
 
 function computeProgress(): { ratio: number | null; sumLoaded: number; anyActivity: boolean } {
   const appSize = appWasmSize("stillfail_web.wasm");
-  const coreSize = appWasmSize("core.wasm");
+  const coreSize = appWasmSize(bootCore());
   const anyActivity = channels.app !== undefined || channels.core !== undefined;
   let sumLoaded = 0;
   for (const ch of ["app", "core"] as const) {
@@ -329,7 +333,7 @@ export function bootProgress(
       ? total
       : undefined;
   if (effectiveTotal === undefined && source === "stream") {
-    const known = appWasmSize(channel === "core" ? "core.wasm" : "stillfail_web.wasm");
+    const known = appWasmSize(channel === "core" ? bootCore() : "stillfail_web.wasm");
     if (known !== null && known >= loaded) effectiveTotal = known;
   }
   if (prev?.completedDelta && source === "stream") {
@@ -362,7 +366,7 @@ export function bootChannelDone(channel: BootChannel): void {
   const b = boot();
   if (!b || b.hidden) return;
   const prev = channels[channel];
-  const known = appWasmSize(channel === "core" ? "core.wasm" : "stillfail_web.wasm");
+  const known = appWasmSize(channel === "core" ? bootCore() : "stillfail_web.wasm");
   const total = prev?.total ?? known ?? prev?.loaded;
   channels[channel] = {
     loaded: total ?? prev?.loaded ?? 0,
@@ -500,30 +504,16 @@ function groundOff(readyGate?: ReadyGate, onRemoved?: () => void): void {
 }
 
 declare const __APP_VERSION__: string;
-declare const __APP_WASM_HASHES__: Record<string, string> | undefined;
 declare const __APP_WASM_SIZES__: Record<string, number> | undefined;
-
-const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 export function appVersion(): string {
   return typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "";
-}
-
-export function appWasmHash(name: string): string | null {
-  if (typeof __APP_WASM_HASHES__ !== "object" || __APP_WASM_HASHES__ === null) return null;
-  const hash = __APP_WASM_HASHES__[name];
-  return typeof hash === "string" && SHA256_HEX.test(hash) ? hash : null;
 }
 
 export function appWasmSize(name: string): number | null {
   if (typeof __APP_WASM_SIZES__ !== "object" || __APP_WASM_SIZES__ === null) return null;
   const size = __APP_WASM_SIZES__[name];
   return typeof size === "number" && Number.isFinite(size) && size > 0 ? size : null;
-}
-
-export function appFile(name: string): string {
-  const hash = appWasmHash(name);
-  return hash !== null ? `/mbui/${name}?b=${__APP_VERSION__}&h=${hash}` : `/mbui/${name}?b=${__APP_VERSION__}`;
 }
 
 /** Start downloads only after the gate selects the app. The ordinary loads handle any failures. */
@@ -627,6 +617,7 @@ interface Presents {
 export interface ReadyGate {
   isReady(): boolean;
   onReady(callback: () => void): () => void;
+  onVisible?(): void;
 }
 
 /** The host can defer a frame while shaders compile. Wait for it to draw (and an optional live readiness gate such as
@@ -640,6 +631,7 @@ export function bootGoesWithFirstFrame(host: Presents | undefined, onPresented?:
     hideIme(false);
     unsub?.();
     unsub = null;
+    readyGate?.onVisible?.();
   };
   const tryLift = () => {
     if (!drawn || rafScheduled || bootIsTerminal()) return;

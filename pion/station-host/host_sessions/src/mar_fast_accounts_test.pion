@@ -310,7 +310,7 @@ test "mar fast: cap queue separates Fast and Standard groups on restart and in u
                 remember_cap_group(owner, row, key)
               })
             }
-            InputWork(_) => panic("unexpected input work")
+            InputWork(_, _) => panic("unexpected input work")
           }
         }
       })

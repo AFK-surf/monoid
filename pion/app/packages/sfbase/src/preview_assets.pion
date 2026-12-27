@@ -13,13 +13,14 @@ struct VizFiles {
 struct PreviewAsset {
   ask : () -> Unit
   mut pending : Bool
+  mut stale : Bool
   mut parts : Array[String]
   status : signals::Signal[Option[Bool]]
   mut waiting : Array[(Bool) -> Unit]
 }
 
 fn PreviewAsset::new(ask : () -> Unit) -> PreviewAsset {
-  PreviewAsset::{ ask, pending: false, parts: [], status: signals::signal(Option::None), waiting: [] }
+  PreviewAsset::{ ask, pending: false, stale: false, parts: [], status: signals::signal(Option::None), waiting: [] }
 }
 
 fn PreviewAsset::read(self : PreviewAsset) -> Option[Bool] {
@@ -31,8 +32,9 @@ fn PreviewAsset::read(self : PreviewAsset) -> Option[Bool] {
   state
 }
 
-fn PreviewAsset::retry(self : PreviewAsset) -> Unit {
-  if self.status.untracked() is Some(false) {
+fn PreviewAsset::retry(self : PreviewAsset, manual~ : Bool = false) -> Unit {
+  // Only an explicit Retry or a reload should ask again after a version mismatch.
+  if (manual || !self.stale) && self.status.untracked() is Some(false) {
     self.status.set(None)
   }
 }
@@ -48,13 +50,14 @@ fn PreviewAsset::wait(self : PreviewAsset, then : (Bool) -> Unit) -> Unit {
 
 // web-preview.mjs ends the file with its tag. A missing or incomplete response
 // releases all readers and leaves the next open free to try again.
-fn PreviewAsset::take(self : PreviewAsset, bytes : Option[Bytes]) -> Unit {
+fn PreviewAsset::take(self : PreviewAsset, bytes : Option[Bytes], stale~ : Bool = false) -> Unit {
   guard self.pending else { return }
+  self.stale = stale
   let parts = match bytes {
     Some(b) => utf16::decode_utf8_lossy(b).split("\u{1d}")
     None => []
   }
-  let mut ok = parts.length() == 5 && parts[4] == "viz"
+  let mut ok = !stale && parts.length() == 5 && parts[4] == "viz"
   for part in parts {
     if part == "" { ok = false }
   }

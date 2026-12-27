@@ -65,7 +65,7 @@ import "view"
 // moved to 00_init_order_test.pion: switches_left_out
 
 ///|
-/// The ids (a subscription's, a call's) of what the made-up core told the client since this was last emptied, in the
+/// The ids and values of what the made-up core told the client since this was last emptied, in the
 /// order told (switch_heard_of): what a frame drawn after them may show.
 // kept across runs: emptied as each press is measured, read as each frame after it is
 // moved to 00_init_order_test.pion: switch_heard
@@ -102,7 +102,7 @@ fn switch_heard_of(m : String) -> Unit {
   if collections::ordered_map_get_mapkey(switch_topics, n.to_int()) is Some(topic) && !collections::ordered_map_contains_mapkey(switch_told_by, topic) {
     switch_told_by.set(topic, n.to_int())
   }
-  switch_heard.push(n.to_int())
+  switch_heard.push((n.to_int(), o.get("value")))
 }
 
 ///|
@@ -504,6 +504,7 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
   let asked : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   // (what was told since the press, by id: a later telling of one of them is no first answer)
   let told : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let pointed : collections::OrderedMap[Int, String] = collections::ordered_map_new()
   switch_heard.clear()
   switch_asked.clear()
   t.clock_came(from) |> ignore
@@ -550,7 +551,11 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
     // (whether what was told now came of topics the press asked, none of them told before)
     let mut fresh = false
     let mut kept = false
-    for id in switch_heard {
+    for reply in switch_heard {
+      let (id, value) = reply
+      if pointed.get(id) is Some(key) && value is Some(row) && key == "r/" + sfbase::row_name(sfbase::chat_item(row)) {
+        told.set(id, true)
+      }
       if collections::ordered_map_get_mapkey(switch_topics, id) is Some(topic) {
         if collections::ordered_map_contains_mapkey(asked, id) && collections::ordered_map_get_mapkey(switch_told_by, topic) == Some(id) && !collections::ordered_map_contains_mapkey(told, id) {
           fresh = true
@@ -576,11 +581,14 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
         told.set(id, true)
       }
     }
-    // (so what a chat's row asks of itself as it comes under the still hand, the list moving there after the press
-    // (sfbase's WholeHeld, its time and day whole): its answer is what pointing at that row shows, not the switch pressed)
+    // The list can move under a still pointer. Match its row at request time to the returned chat,
+    // since a job can subscribe to another chatRow in the same frame.
     if !pressed {
       for id in switch_asked {
-        if collections::ordered_map_get_mapkey(switch_topics, id) is Some(topic) && topic.contains("\"topic\":\"chatRow\"") { told.set(id, true) }
+        if switch_topics.get(id) is Some(topic) && topic.contains("\"topic\":\"chatRow\"") &&
+        sfpages::pointed_chat_line() is Some(key) {
+          pointed.set(id, key)
+        }
       }
     }
     switch_asked.clear()
@@ -915,7 +923,7 @@ fn switches_part(part : Int, parts : Int) -> Unit {
 /// name `lower` once the content is there. Pressed, the button asks topic `topic` of the made-up core as subscription 2,
 /// shows the placeholder at once (`waits`: `waits` ms on, what was there kept till then) and the content as it is told,
 /// 100 ms after the placeholder. `over`: the content was there already as it was pressed.
-fn switch_read_counted(in_hand : Bool, lower : Bool, over? : Bool, waits? : Double) -> Int {
+fn switch_read_counted(in_hand : Bool, lower : Bool, over? : Bool, waits? : Double, late_row~ : Bool = false) -> Int {
   let state = signals::signal(if over.unwrap_or(false) { 2 } else { 0 })
   let wait = waits.unwrap_or(0.0)
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, finish=false, w=390.0, h=600.0, platform=2)
@@ -946,6 +954,12 @@ fn switch_read_counted(in_hand : Bool, lower : Bool, over? : Bool, waits? : Doub
   t.draw()
   t.run_for(200.0)
   let said = signals::ref_new(false)
+  if late_row {
+    // A job can ask for its owning chat after the press without a pointer over a chat row.
+    ui::later_between_frames(40.0, "job owner", fn() {
+      switch_heard_of("out {\"id\":2,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"ws1/st1\",\"session\":\"s-c1\"}}")
+    })
+  }
   if wait > 0.0 {
     ui::later_between_frames(wait, "made wait", fn() {
       if !said.v { state.set(1) }
@@ -954,16 +968,25 @@ fn switch_read_counted(in_hand : Bool, lower : Bool, over? : Bool, waits? : Doub
   ui::later_between_frames(wait + 100.0, "made core", fn() {
     if !said.v {
       said.v = true
-      switch_heard_of("in {\"id\":2,\"value\":1}")
+      if late_row {
+        switch_heard_of("in {\"id\":2,\"value\":{\"station\":\"ws1/st1\",\"session\":\"s-c1\",\"id\":\"c1\"}}")
+      } else {
+        switch_heard_of("in {\"id\":2,\"value\":1}")
+      }
       state.set(2)
     }
   })
   let (_, changes) = switch_measure(t, fn() {
-    switch_heard_of("out {\"id\":2,\"subscribe\":{\"topic\":\"things\"}}")
+    if !late_row { switch_heard_of("out {\"id\":2,\"subscribe\":{\"topic\":\"things\"}}") }
     if wait <= 0.0 { state.set(1) }
     t.draw()
   }, collections::ordered_map_new(), switch_top(), wait + 100.0)
   collections::arr_filter(changes, fn(c) { !c.running && !c.read }).length()
+}
+
+///|
+test "switches still: the first answer to a late chatRow away from the pointer still counts" {
+  if switch_read_counted(false, true, late_row=true) != 2 { panic("missed a non-hover chatRow answer moving the row below") }
 }
 
 ///|

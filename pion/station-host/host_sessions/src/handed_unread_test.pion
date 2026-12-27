@@ -95,7 +95,7 @@ fn hu_next(w : World, dir : String, db : sql_db::Db, runtime : String, over : Cl
   reconcile_claimed_handover(db, over)
   let (owner, run) = if runtime == "claude" { wm_next(w, dir, db) } else { wo_next(w, dir, db, runtime) }
   let next = hu_heard(owner, told)
-  let first = unread_taken_up(db, WS_KEY, run, wm_log)
+  let first = unread_taken_up(db, InboxNotices::new(), WS_KEY, run, wm_log)
   (next, run, first)
 }
 

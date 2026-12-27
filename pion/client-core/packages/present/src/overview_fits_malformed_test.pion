@@ -1,0 +1,83 @@
+// `overview_fits` against `overview_shown` where one field of an otherwise shown overview is malformed: each field the
+// fit's own overlay makes, drops or leaves to the full one. A verdict is kept in `station_fit` till the overview is
+// written again, so one wrong here stands for good.
+import "base_codec"
+
+fn ofm_n(n : Int) -> base_codec::Json { base_codec::json_int(n) }
+
+fn ofm_s(s : String) -> base_codec::Json { base_codec::json_str(s) }
+
+fn ofm_connect(c : base_codec::Json) -> base_codec::Json { cj_with(ofp_base_overview(), "connects", base_codec::json_arr([c])) }
+
+fn ofm_profile(p : base_codec::Json) -> base_codec::Json { cj_with(ofp_base_overview(), "profiles", base_codec::json_arr([p])) }
+
+fn ofm_archiving(key : String, v : base_codec::Json) -> base_codec::Json {
+  cj_with(ofp_base_overview(), "archiving", cj_with(ofp_parse("{\"days\":7,\"slackDays\":3,\"canEdit\":true,\"reviewed\":true}"), key, v))
+}
+
+fn ofm_login_quota(q : base_codec::Json) -> base_codec::Json {
+  let base = ofp_base_overview()
+  cj_with(base, "machineLogins", base_codec::json_arr([cj_with(cj_arr(base, "machineLogins")[0], "quota", q)]))
+}
+
+/// A quota of one window `used` percent used, `more` its other fields: read now, or (`last`) the one known last.
+fn ofm_quota(last : Bool, used : Int, more : String) -> base_codec::Json {
+  let q = "{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":" + used.to_string() + ",\"resetsAt\":1791285240000," + more + "}]}"
+  ofp_parse(if last { "{\"state\":\"unavailable\",\"checkedAt\":1791274980000,\"windows\":[],\"last\":" + q + "}" } else { q })
+}
+
+test "overview_fits: a feishu object beside another kind of connect is made as the full overlay makes it" {
+  let c0 = cj_arr(ofp_base_overview(), "connects")[0]
+  for kind in ["slack", "weixin", "telegram", "qq", "discord", ""] {
+    for f in ["{}", "{\"appId\":5,\"appSecret\":5,\"domain\":5,\"console\":5}", "{\"appId\":\"a\",\"appSecret\":\"b\",\"domain\":\"feishu\"}"] {
+      ofp_assert_same("connect kind=" + kind + " feishu=" + f, ofm_connect(cj_with(cj_with(c0, "kind", ofm_s(kind)), "feishu", ofp_parse(f))), true)
+    }
+  }
+}
+
+test "overview_fits: a malformed refillShort of the quota known last is seen, as one of the quota read now is" {
+  let p0 = cj_arr(ofp_base_overview(), "profiles")[0]
+  for last in [false, true] {
+    // (none left: said anew over what stands; some left: kept as it stands)
+    for used in [(100, true), (20, false), (0, false)] {
+      let q = ofm_quota(last, used.0, "\"refillShort\":1")
+      let label = " last=" + last.to_string() + " used=" + used.0.to_string()
+      ofp_assert_same("profile" + label, ofm_profile(cj_with(p0, "quota", q)), used.1)
+      ofp_assert_same("login" + label, ofm_login_quota(q), used.1)
+    }
+  }
+}
+
+test "overview_fits: a malformed field the overlay makes anew does not hide an overview" {
+  let base = ofp_base_overview()
+  let p0 = cj_arr(base, "profiles")[0]
+  let c0 = cj_arr(base, "connects")[0]
+  let comma = cj_with(cj_with(c0, "kind", ofm_s("comma")), "comma", ofp_parse("{\"server\":\"https://example.com\",\"token\":\"t\",\"product\":\"cft\"}"))
+  let api = cj_with(p0, "access", ofp_parse("{\"kind\":\"api-provider\",\"key\":\"\",\"provider\":\"anthropic\"}"))
+  let decides = cj_with(p0, "access", ofp_parse("{\"kind\":\"api-provider\",\"key\":\"\",\"provider\":\"jev\"}"))
+  let cases : Array[(String, base_codec::Json)] = [
+    ("archiving.reviewed", ofm_archiving("reviewed", ofm_s("x"))),
+    ("archiving.summaryText", ofm_archiving("summaryText", ofm_n(5))),
+    ("archiving.modes", ofm_archiving("modes", ofm_n(5))),
+    ("connect name of comma", ofm_connect(cj_with(comma, "name", ofm_n(5)))),
+    ("connect feishu of feishu", ofm_connect(cj_with(cj_with(c0, "kind", ofm_s("feishu")), "feishu", base_codec::json_obj([])))),
+    ("connect workerBind", ofm_connect(cj_with(c0, "workerBind", ofp_parse("{\"runtime\":5}")))),
+    ("connect presence", ofm_connect(cj_with(c0, "presence", ofm_n(5)))),
+    ("connect modelName", ofm_connect(cj_with(c0, "modelName", ofm_n(5)))),
+    ("connect modeWords", ofm_connect(cj_with(c0, "modeWords", ofm_n(5)))),
+    ("permissions", cj_with(base, "permissions", ofm_n(5))),
+    ("profile name", ofm_profile(cj_with(p0, "name", ofm_n(5)))),
+    ("profile without id", ofm_profile(cj_without(p0, "id"))),
+    ("profile without name", ofm_profile(cj_without(p0, "name"))),
+    ("profile added", ofm_profile(cj_with(p0, "added", ofm_n(5)))),
+    ("profile trouble", ofm_profile(cj_with(p0, "trouble", ofm_n(5)))),
+    ("profile providerName of an api-provider", ofm_profile(cj_with(api, "providerName", ofm_n(5)))),
+    ("profile providerMark of an api-provider", ofm_profile(cj_with(api, "providerMark", ofm_n(5)))),
+    ("profile decisionModels of one that only decides", ofm_profile(cj_with(decides, "decisionModels", ofm_n(5)))),
+    ("profile decisionText of one that only decides", ofm_profile(cj_with(decides, "decisionText", ofm_n(5)))),
+    ("window level", ofm_profile(cj_with(p0, "quota", ofm_quota(false, 20, "\"level\":5")))),
+    ("window left", ofm_profile(cj_with(p0, "quota", ofm_quota(false, 20, "\"left\":\"x\"")))),
+    ("window refills", ofm_profile(cj_with(p0, "quota", ofm_quota(false, 20, "\"refills\":5")))),
+  ]
+  for c in cases { ofp_assert_same(c.0, c.1, true) }
+}

@@ -114,6 +114,7 @@ test "stopped parked replay: launch dir look drops stopped parked resume" (w : W
     Ok(Some(true)) => ()
     _ => panic("turn waiter for stopped resume must be woken")
   }
+  if !owner.inbox_changed { panic("what was said after the stop is looked at") }
   owner.events.release(w)
   owner.box.release(w)
 }

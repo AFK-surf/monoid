@@ -1,0 +1,231 @@
+import "base_codec"
+import "sql_db"
+
+// What a chat waits for is said by the end of its last turn. Where the store did not take that end it is owed (owed_ends.pion):
+// the chat waits on to the same time and goes on once, and what it holds for that is given no sooner, though it be let go of
+// meanwhile.
+
+// While `go` runs the store takes none of `writes`, each as a trigger has it ("INSERT ON turns"), for `why`.
+fn ow_untaken(s : Scope, db : sql_db::Db, writes : Array[String], go : (Scope) -> Unit, why~ : String = "disk full") -> Unit {
+  for i in 0..<writes.length() { jno_must_run(db, "CREATE TRIGGER ow_untaken_" + i.to_string() + " BEFORE " + writes[i] + " BEGIN SELECT RAISE(ABORT,'" + why + "'); END", []) }
+  go(s)
+  for i in 0..<writes.length() { jno_must_run(db, "DROP TRIGGER ow_untaken_" + i.to_string(), []) }
+}
+
+// No end of a turn.
+fn ow_ends() -> Array[String] { ["UPDATE OF ended_at ON turns WHEN NEW.ended_at IS NOT NULL"] }
+
+// The process at work on the store of `base`, what it owes of turns' ends in the engine as the station has it.
+fn ow_owner(base : TurnOwner, engine : SessionEngine, clock : ActorClock) -> TurnOwner {
+  let owner = br_clock_owner(base, clock)
+  owner.failover.owed = engine.owed
+  owner
+}
+
+// The one after it.
+fn ow_next(before : TurnOwner, engine : SessionEngine, clock : ActorClock) -> TurnOwner {
+  let next = rk_next(before, clock)
+  next.failover.owed = engine.owed
+  next
+}
+
+// s1's last turn ended now, so that what it waits for is counted from now.
+fn ow_now(db : sql_db::Db, clock : ActorClock) -> Unit { jno_must_run(db, "UPDATE turns SET started_at=?1-10,ended_at=?1 WHERE id='t-s1'", [sql_db::int64_to_json(clock.now_wall())]) }
+
+// How long s1 waits yet (-1: for nothing).
+fn ow_left(owner : TurnOwner, clock : ActorClock) -> Int64 { match owner.waiting.get("s1") { Some(t) => t.due_mono_ms - clock.now_mono(); None => -1L } }
+
+// How s1's turn `id` ended, as the store has it.
+fn ow_ended(db : sql_db::Db, id : String) -> String {
+  let row = ma_row(db, "SELECT outcome,declared,detail,COALESCE(ended_at,-1) AS ended_at FROM turns WHERE id='" + id + "'")
+  if int_column(row, "ended_at") < 0L { "open" } else { text_column(row, "outcome") + "/" + text_column(row, "declared") + "/" + text_column(row, "detail") }
+}
+
+// s1 at work on its message, which it read: that turn.
+fn ow_at_work(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, told : Channel[String]) -> String {
+  ow_now(db, clock)
+  lg_says(w, s, engine, db, owner)
+  for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+  clock.advance(1000L)
+  debug_assert(bpr_launched(told).length() == 1 && handle_turn_written(db, owner, "s1", owner.active["s1"].turn, owner.wall_ms(w)).is_ok(), "at work")
+  owner.active["s1"].turn
+}
+
+// The run at work in s1 is over.
+fn ow_over(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, why : Option[String], kind : TurnFailKind) -> Unit {
+  let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", owner.active["s1"].turn, why, owner.data, owner.wall_ms(w), owner.mono_ms(), fail_kind=kind)
+}
+
+// `ms` later the actor's round: the ends owed, then what is due, s1's place and login there as they are asked for.
+fn ow_round(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, ms : Int64) -> Unit {
+  clock.advance(ms)
+  br_ready(owner)
+  settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
+  fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+  for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+}
+
+test "waits owed: a turn whose end the store takes late waits as it said it would, or for its account's allowance" (w : World) {
+  // ("late": taken only once that wait is over)
+  for what in ["waits", "late", "limit"] {
+    bpr_run(w, "owed-end-" + what, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = ow_owner(base, engine, clock)
+      let turn = ow_at_work(w, s, engine, db, owner, clock, told)
+      if what != "limit" { jno_must_run(db, "UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id=?1", [base_codec::json_str(turn)]) }
+      ow_untaken(s, db, ow_ends(), fn(s : Scope) -> Unit {
+        if what == "limit" { ow_over(w, s, engine, db, owner, Some("You've hit your usage limit."), TurnFailKind::RateLimit) } else { ow_over(w, s, engine, db, owner, None, TurnFailKind::Other) }
+        debug_assert(!owner.active.contains("s1") && engine.owed.by.contains("s1"), what + ": over, its end owed")
+        if what == "late" { for _ in 0..<7 { ow_round(w, s, engine, db, owner, clock, 10000L) } }
+        debug_assert(bpr_launched(told).length() == 0 && ow_ended(db, turn) == "open", what + ": gone on with before it ended")
+      })
+      ow_round(w, s, engine, db, owner, clock, if what == "late" { OWED_END_MOST_MS } else { OWED_END_FIRST_MS })
+      let ended = ow_ended(db, turn)
+      if what == "limit" {
+        debug_assert(ended.starts_with("failed//rate_limit:") && ow_left(owner, clock) > 0L && owner.failed_input.contains("s1"), what + ": ended " + ended + ", waits for " + ow_left(owner, clock).to_string())
+      } else { debug_assert(ended == "completed/waiting/", what + ": ended " + ended) }
+      if what == "late" { rk_begun(w, owner, told, what) } else {
+        debug_assert(what == "limit" || ow_left(owner, clock) == 60000L - OWED_END_FIRST_MS, what + ": waits for " + ow_left(owner, clock).to_string())
+        debug_assert(bpr_launched(told).length() == 0, what + ": not before that")
+      }
+    })
+  }
+}
+
+test "waits owed: an end handed on, and not taken as the next process starts either, leaves its chat waiting to the same time" (w : World) {
+  // (`late`: that is over by then)
+  for late in [false, true] {
+    bpr_run(w, "owed-handed-" + late.to_string(), ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let first = ow_owner(base, engine, clock)
+      let owner = ow_next(first, engine, clock)
+      let gone = if late { 40000L } else { 10000L }
+      ow_untaken(s, db, ow_ends(), fn(s : Scope) -> Unit {
+        rn_hold(w, s, engine, db, first, "network")
+        let left = ow_left(first, clock)
+        debug_assert(left == 30000L && engine.owed.by.contains("s1"), "it waits, its turn's end owed")
+        let handed = engine.owed.hand_on()
+        let _ = engine.owed.by.remove("s1")
+        clock.advance(gone)
+        engine.owed.take_up(handed)
+        settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
+        let from = ClaimedHandover::none(owner.data + "/run")
+        from.waiting.set("s1", (left, 30L))
+        restore_handed(db, owner, from, clock.now_wall(), clock.now_mono(), owed=Some(engine.owed))
+        br_ready(owner)
+        let _ = deliver_pending(w, s, engine, db, owner)
+        debug_assert(bpr_launched(told).length() == 0 && !owner.active.contains("s1") && ow_ended(db, "t-s1") == "open", "no turn begins before it")
+      })
+      clock.advance(OWED_END_FIRST_MS)
+      settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
+      let left = if late { 0L } else { 30000L - gone - OWED_END_FIRST_MS }
+      debug_assert(ow_left(owner, clock) == left && owner.failed_input.contains("s1"), "waits for " + ow_left(owner, clock).to_string() + " of " + left.to_string())
+      if !late {
+        ow_round(w, s, engine, db, owner, clock, 0L)
+        debug_assert(bpr_launched(told).length() == 0, "not before that")
+      }
+      ow_round(w, s, engine, db, owner, clock, left)
+      br_received(w, db, owner, told)
+    })
+  }
+}
+
+test "waits owed: a wait let go of before the store took the end of its turn is over with that end, and nobody is told or woken" (w : World) {
+  // ("agent": as its agent said; "network", "limit": for the station's own try, or its account's allowance, with s1's message
+  // held. "thread": stopped in its thread, as a Monoid Hub gives it)
+  for what in ["agent", "network", "limit"] { for how in ["stopped", "thread", "cleared"] {
+    bpr_run(w, "owed-gone-" + what + "-" + how, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = ow_owner(base, engine, clock)
+      let at = what + ", " + how
+      let heard : Array[String] = []
+      owner.opener = Some(fn(turn : String, _ : String, state : String, _ : String) -> Unit { heard.push(turn + ":" + state) })
+      jno_must_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES('','s1','','lead','s1','Led chat','',500,1)", [])
+      let turn = if what == "network" { "t-s1" } else { ow_at_work(w, s, engine, db, owner, clock, told) }
+      if what == "agent" { jno_must_run(db, "UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id=?1", [base_codec::json_str(turn)]) }
+      ow_untaken(s, db, ow_ends(), fn(s : Scope) -> Unit {
+        match what {
+          "agent" => ow_over(w, s, engine, db, owner, None, TurnFailKind::Other)
+          "limit" => ow_over(w, s, engine, db, owner, Some("You've hit your usage limit."), TurnFailKind::RateLimit)
+          _ => rn_hold(w, s, engine, db, owner, "network")
+        }
+        debug_assert(owner.waiting.contains("s1") == (what != "limit") && engine.owed.ends_waiting("s1"), at + ": it waits, its turn's end owed")
+        match how {
+          "stopped" => debug_assert(stop_session_at(db, owner, "s1", waiting_jobs(owner.data), owner.wall_ms(w), fn() { Ok(()) }).is_ok(), at + ": taken")
+          "thread" => {
+            rk_thread_stop(w, db, owner, at)
+            debug_assert(bpr_said(db, 1L).contains("Stopped."), at + ": said: " + bpr_said(db, 1L).join("|"))
+          }
+          _ => rn_clear(w, db, owner)
+        }
+        debug_assert(!owner.waiting.contains("s1") && !owner.failed_input.contains("s1"), at + ": let go of")
+      })
+      clock.advance(OWED_END_FIRST_MS)
+      settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
+      debug_assert(ow_ended(db, turn) == "aborted//other: stopped while waiting" && ow_left(owner, clock) == -1L, at + ": ended " + ow_ended(db, turn))
+      // (a message held for that try goes into the new context)
+      let given = what != "agent" && how == "cleared"
+      ow_round(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": looked at")
+      for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+      if given { lg_given(w, db, owner, told, at) } else {
+        ow_round(w, s, engine, db, owner, clock, 3600000L)
+        debug_assert(bpr_launched(told).length() == 0 && !has_pending_delivery(db, "s1"), at + ": woken")
+      }
+      debug_assert(heard.length() == 0, at + ": its leader is told " + heard.join("|"))
+      debug_assert(text_column(ma_row(db, "SELECT COALESCE(owed,'') AS owed FROM opened_chats"), "owed") == "", at + ": or is to be")
+    })
+  } }
+}
+
+test "waits owed: a turn that is over though the store did not take its end is not one cut off as the station is back in its workspace" (w : World) {
+  // (`more`: and what was said meanwhile is given then, that end written with its turn)
+  for how in ["one", "every"] { for more in [false, true] {
+    bpr_run(w, "owed-back-" + how + "-" + more.to_string(), ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = ow_owner(base, engine, clock)
+      let turn = ow_at_work(w, s, engine, db, owner, clock, told)
+      jno_must_run(db, "UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id=?1", [base_codec::json_str(turn)])
+      ow_untaken(s, db, ow_ends(), fn(s : Scope) -> Unit { ow_over(w, s, engine, db, owner, None, TurnFailKind::Other) })
+      rk_leaves(w, db, owner, how)
+      if more { rk_said_since(db, clock) }
+      br_ready(owner)
+      rk_back(w, s, engine, db, owner, how)
+      if more {
+        for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+        let sent = bpr_launched(told)
+        debug_assert(sent.length() == 1 && sent[0].contains("add this too") && ow_ended(db, turn) == "completed/waiting/", how + ": given " + sent.length().to_string() + " " + sent.join("|") + ", ended " + ow_ended(db, turn))
+        owner.active["s1"].input.release(w)
+      } else {
+        debug_assert(bpr_launched(told).length() == 0 && ow_ended(db, turn) == "open", how + ": taken up again, or ended " + ow_ended(db, turn))
+        ow_round(w, s, engine, db, owner, clock, OWED_END_FIRST_MS)
+        debug_assert(ow_ended(db, turn) == "completed/waiting/" && ow_left(owner, clock) == 60000L - OWED_END_FIRST_MS, how + ": ended " + ow_ended(db, turn) + ", waits for " + ow_left(owner, clock).to_string())
+        debug_assert(bpr_launched(told).length() == 0, how + ": not before that")
+      }
+    })
+  } }
+}
+
+test "waits owed: a turn the station begins by itself that could not start, its end not taken either, is over once the store takes it" (w : World) {
+  for kind in ["resume", "nudge"] {
+    bpr_run(w, "owed-begun-" + kind, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = ow_owner(base, engine, clock)
+      if kind == "nudge" {
+        // (on an account of the station's own: nothing to wait for before it starts)
+        rn_other_account(db, owner)
+        jno_must_run(db, "UPDATE sessions SET profile='alt' WHERE key='s1'", [])
+        let _ = ow_at_work(w, s, engine, db, owner, clock, told)
+      } else { rk_waits(db, owner, "network"); ow_now(db, clock); br_ready(owner); clock.advance(30000L) }
+      ow_untaken(s, db, ["UPDATE OF running ON sessions WHEN NEW.running=1", "UPDATE OF ended_at ON turns WHEN NEW.kind='" + kind + "'"], fn(s : Scope) -> Unit {
+        // (its wait is over; it ended with no state, and is asked for one)
+        if kind == "nudge" { ow_over(w, s, engine, db, owner, None, TurnFailKind::Other) } else { fire_due_waiting(w, s, engine, db, owner, clock.now_mono()) }
+      })
+      let open = fn() -> String { text_column(ma_row(db, "SELECT COALESCE(GROUP_CONCAT(kind),'') AS kinds FROM turns WHERE session_key='s1' AND ended_at IS NULL"), "kinds") }
+      debug_assert(open() == kind && !owner.active.contains("s1") && bpr_launched(told).length() == 0, kind + ": begun, and not under way: " + open())
+      clock.advance(OWED_END_FIRST_MS)
+      settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
+      debug_assert(open() == "" && bpr_said(db, 1L).length() == 1, kind + ": over, and said: " + bpr_said(db, 1L).join("|"))
+    })
+  }
+}

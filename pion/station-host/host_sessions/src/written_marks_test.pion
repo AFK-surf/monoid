@@ -31,7 +31,7 @@ fn wm_next(w : World, dir : String, db : sql_db::Db) -> (TurnOwner, Running) {
   let next = wt_test_owner(dir)
   let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
   run.queue.asking = true
-  debug_assert(written_steers_taken_up(db, WS_KEY, run, run.input).is_ok())
+  debug_assert(written_steers_taken_up(db, InboxNotices::new(), WS_KEY, run, run.input).is_ok())
   next.active.set(WS_KEY, run)
   written_steers_left(db, next, wm_log)
   let _ = wm_taken(run)

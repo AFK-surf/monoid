@@ -9,9 +9,10 @@ import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
-let HANDOFF_DELIVERY_PAGE : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
+let HANDOFF_DELIVERY_PAGE : String = "SELECT * FROM (" + station_store::NOT_GIVEN_SQL + ") WHERE +thread=?2 AND n>?3 ORDER BY n ASC LIMIT ?4"
 let HANDOFF_LETTER_PAGE : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
 
 /// What a chat not this station's to hand over, and a policy not read, are refused in (what follows names which).
@@ -545,7 +546,7 @@ fn handoff_chat_export_pages_ro_full(
       o_ch = text_column(last, "child")
       if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
     }
-    // Paginate undelivered `deliveries` for this session.
+    // Paginate this session's `deliveries` not given: what waits, and what was put aside.
     let mut del_n = -1L
     while true {
       let rows = match db.all(

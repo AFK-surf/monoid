@@ -12,10 +12,10 @@ import "station_store"
 struct OwedEnd {
   key : String
   turn : String
-  status : String
-  detail : base_codec::Json
-  declared : base_codec::Json
-  wait_seconds : base_codec::Json
+  mut status : String
+  mut detail : base_codec::Json
+  mut declared : base_codec::Json
+  mut wait_seconds : base_codec::Json
   // When it ended (wall ms), and why it failed.
   at : Int64
   error : Option[String]
@@ -78,6 +78,29 @@ fn OwedEnds::owe_quiet(
   notice~ : Option[OwedNotice] = None,
 ) -> Unit {
   self.owe(OwedEnd::{ key, turn, status, detail, declared, wait_seconds, at, error: None, notice, quiet: true, opener: None, due_mono_ms: 0L, tries: 0 })
+}
+
+// Whether the end owed of `key`'s turn is one it waits by, as its agent said or (`failed`: that alone) for the station's own
+// try or its allowance.
+fn OwedEnds::ends_waiting(self : OwedEnds, key : String, failed~ : Bool = false) -> Bool {
+  match self.by.get(key) {
+    Some(o) if o.status == "failed" => o.declared is Str("waiting") || (o.detail is Str(d) && d.starts_with("rate_limit:"))
+    Some(o) => !failed && o.declared is Str("waiting")
+    None => false
+  }
+}
+
+// The wait `key`'s turn ended in is let go of before the store took that end: it is to be written as one of a wait that was
+// stopped (`stop_wait_in_db`), and its leader told nothing of it. Whether it ended in one.
+fn OwedEnds::wait_stopped(self : OwedEnds, key : String) -> Bool {
+  if !self.ends_waiting(key) { return false }
+  let o = self.by[key]
+  o.status = "aborted"
+  o.detail = base_codec::json_str("other: stopped while waiting")
+  o.declared = base_codec::json_null()
+  o.wait_seconds = base_codec::json_null()
+  let _ = self.telling.remove(o.turn)
+  true
 }
 
 // Ends `turn` of `key`, its session idle; owed where the store does not take it.
@@ -186,6 +209,8 @@ fn settle_owed_ends(
         let _ = e.owed.by.remove(o.key)
         match (wrote, o.notice, w_opt) { (true, Some(CutOff), Some(w)) => end_cut_off_told(w, e, db, owner, o.key, o.turn); _ => () }
         if wrote { owed_end_told(w_opt, db, owner, o, slack_live, true) }
+        // (what its chat waits for is in the store only now)
+        match w_opt { Some(w) if wrote && !all && !goes_on_here(owner, o.key) => { restore_wait_of(db, owner, o.key, owner.wall_ms(w), now_mono_ms); hold_now(db, owner, o.key) }; _ => () }
       }
       Err(why) => {
         o.put_off(now_mono_ms)
@@ -256,7 +281,9 @@ fn owed_end_told(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : 
   }
   // (the state it ended in, whatever a card closed since made of it)
   row.set("declared", o.declared)
-  finish_told(w_opt, db, o.key, o.turn, row, o.error, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=match o.opener { Some(as_ended) => as_ended; None => owner.opener }, remote_live=owner.remote_live, slack_live=slack_live, owner=Some(owner), latest~)
+  // (of a wait stopped since, `wait_stopped`, its leader is told nothing, as of one that stands)
+  let opener = if o.detail is Str("other: stopped while waiting") { None } else { match o.opener { Some(as_ended) => as_ended; None => owner.opener } }
+  finish_told(w_opt, db, o.key, o.turn, row, o.error, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener~, remote_live=owner.remote_live, slack_live=slack_live, owner=Some(owner), latest~)
   if !latest { return }
   surface_asked(db, owner, o.key)
   cloud_notify_turn_ended(w_opt, db, owner.data, owner, o.key, o.at)

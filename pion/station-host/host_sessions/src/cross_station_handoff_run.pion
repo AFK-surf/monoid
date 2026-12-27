@@ -771,8 +771,9 @@ fn handle_cross_station_handoff_recovered(
   let home_ws = failover_home_ws(Some(w), owner.data).unwrap_or("")
   for sk in completed {
     if owner.failover.handoff_active_jobs.contains(sk) { continue }
+    let mut gone = true
     if handoff_session_is_native_chat(db, sk) {
-      handoff_finalize_recovered_chat_in_actor(db, owner, remoting, home_ws, sk, now_ms)
+      gone = handoff_finalize_recovered_chat_in_actor(db, owner, remoting, home_ws, sk, now_ms)
     } else {
       let ws_raw = match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(sk)]) {
         Ok(Some(r)) => text_column(r, "ws")
@@ -785,9 +786,12 @@ fn handle_cross_station_handoff_recovered(
         let _ = db.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [sql_db::int64_to_json(now_ms), base_codec::json_str(sk)])
       }
     }
-    match remoting { Some(rm) => revoke_moved_session_grants(w, db, owner, rm, passwords, devices, sk); None => () }
+    // (a chat here again keeps what it was lent here)
+    match remoting { Some(rm) if gone => revoke_moved_session_grants(w, db, owner, rm, passwords, devices, sk); _ => () }
     let _ = owner.failover.handoff_in_flight.remove(sk)
     clear_handoff_stage(owner, sk)
+    // (it was held for that: what came for it meanwhile is looked at)
+    owner.inbox_changed = true
   }
   let wake_keys : Array[String] = []
   for sk in aborted {
@@ -1060,6 +1064,9 @@ fn handle_cross_station_handoff_done(
   let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
   if outcome.retain_in_flight {
     handoff_schedule_recover_backoff(owner, owner.mono_ms())
+  } else {
+    // (it did not go: what came while it was held for that is looked at)
+    owner.inbox_changed = true
   }
   match outcome.pending_reply {
     Some(done) => {

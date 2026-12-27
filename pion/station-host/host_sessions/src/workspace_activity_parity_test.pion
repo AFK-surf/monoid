@@ -567,7 +567,7 @@ test "workspace-activity parity: ReadIndexBuilder prepares old recovery waits an
   let dir = wa_test_dir("recover-awake")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  match station_store::init_schema(db) { Ok(_) => (); Err(e) => panic(e) }
+  match station_store::init_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
   match read_indexes(db) { Ok(_) => (); Err(e) => panic(e) }
   match station_store::install_recover_waits(db) { Ok(_) => (); Err(e) => panic(e.message) }
 

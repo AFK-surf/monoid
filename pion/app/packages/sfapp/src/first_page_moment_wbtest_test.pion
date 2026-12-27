@@ -1340,7 +1340,7 @@ test "splash_arc_segs uses sub-pixel tessellation for large zooming mascot arcs"
 }
 
 ///|
-test "splash_hollow_eye_outer_frame matches exact circular mascot SDF and splash_hollow_eye_shapes uses 4-vertex outer contour strictly on GPU kind 18" {
+test "splash_hollow_eye_outer_frame matches the circular mascot SDF and draws each non-empty frame, using GPU kind 18 after the first two" {
   for dims in [(411.0, 914.0), (380.0, 872.0), (856.0, 945.0), (1280.0, 820.0)] {
     let (vw, vh) = dims
     for sc in [1.0, 2.0, 4.0] {
@@ -1400,23 +1400,24 @@ test "splash_hollow_eye_outer_frame matches exact circular mascot SDF and splash
       let has_shapes = splash_hollow_eye_shapes(vw, vh, 1.8, lp, "stillfail_mark", false).length() > 0
       lp_sig.set(lp)
       t.frame()
-      let mut frame_gpu_fill = false
+      // Invar may draw a picture (kind 11) for the first two shapes while it detects
+      // motion. Each non-empty frame still needs a fill, then a GPU fill (kind 18).
+      let mut frame_fill = false
       for row in t.drawn_instances() {
         let k = (row[5] + 0.5).to_int()
         let area_px = row[2] * 2.625 * row[3] * 2.625
-        // Invar's `shape_should_use_gpu` routes fills >= 65536 px^2 straight to GPU `kind == 18` on frame 0
-        // (smaller fills < 65536 px^2 intentionally use single-tile Skia atlas until motion hysteresis triggers).
-        // Before it is known to change from frame to frame (its first two shapes) one is drawn from a picture of its own.
         if k == 11 && area_px >= 65536.0 && step > 1 {
           panic("unexpected large CPU Skia kind 11 fallback at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} lp=\{dmath::format_double_shortest(lp)} area_px=\{dmath::format_double_shortest(area_px)}")
         }
+        if k == 11 && step <= 1 { frame_fill = true }
         if k == 18 {
-          frame_gpu_fill = true
+          frame_fill = true
           saw_gpu_fill = true
         }
       }
-      if has_shapes && !frame_gpu_fill && step > 1 {
-        panic("expected GPU fill kind 18 on non-empty frame at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} lp=\{dmath::format_double_shortest(lp)}")
+      if has_shapes && !frame_fill {
+        let expected = if step <= 1 { "kind 11 or 18" } else { "GPU kind 18" }
+        panic("expected fill \{expected} on non-empty frame at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} lp=\{dmath::format_double_shortest(lp)}")
       }
     }
     if !saw_gpu_fill {

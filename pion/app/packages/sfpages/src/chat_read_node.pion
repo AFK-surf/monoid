@@ -427,6 +427,8 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
 /// (`drawn`).
 fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
   let k = r.station + "\u{1}" + r.session
+  // Another window can come to the front or reuse this window's ID before the page arrives.
+  let display = sfbase::display_prefix("find")
   FindList::{
     showing: fn() {
       guard collections::ordered_map_get_mapkey(chat_reads, k) is Some(a) && a.sight is Some((s, rs)) else { return (-1.0, -1.0) }
@@ -449,8 +451,8 @@ fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
       }
       (first, last)
     },
-    go: fn(seq, _) { sfbase::go_to(r, seq, keep_place=false, find=true) },
-    forget: fn() { sfbase::forget_find(k) },
+    go: fn(seq, _) { sfbase::go_to(r, seq, keep_place=false, find_display=display) },
+    forget: fn() { sfbase::forget_find(k, display) },
     drawn: fn(words, seqs) {
       guard collections::ordered_map_get_mapkey(chat_reads, k) is Some(a) && a.sight is Some((_, rs)) else { return collections::ordered_map_new() }
       chat_find_drawn(rs, words, seqs)

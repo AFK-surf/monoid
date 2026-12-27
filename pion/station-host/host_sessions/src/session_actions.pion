@@ -48,8 +48,11 @@ fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words
   Ok(true)
 }
 
-// What a session has yet to take, taken as told (mb-actor.ts `stop` / store.ts `markDelivered`): capture at most
-// 1000 pending handed tokens and mark only those `(thread, n, apart, session)` rows delivered, returning whether
+// (all of it: what a stop left would begin a turn by itself with the next look at the inbox)
+let DROPPED_MOST : Int = 2147483647
+
+// What a session has yet to take, taken as told (mb-actor.ts `stop` / store.ts `markDelivered`): capture its pending
+// handed tokens and mark only those `(thread, n, apart, session)` rows delivered, returning whether
 // any captured row was actually marked. Not of an archived session, whose messages wait for it to come back.
 // `upto`: only what came no later than it (a thread's `-stop`: what waited as it came; hub.ts `deliver` stops as each
 // message is delivered, so one after it was never there to let go). What it has yet to take after it is told to
@@ -57,7 +60,7 @@ fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words
 fn drop_pending(db : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None, owner~ : Option[TurnOwner] = None) -> Result[Bool,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL",[k])? { Some(_) => (); None => return Ok(false) }
-  let handed = station_store::pending_handed_db(db, key, limit=1000, upto=upto)?
+  let handed = station_store::pending_handed_db(db, key, limit=DROPPED_MOST, upto=upto)?
   let (marked, left) = db.tx(fn(t : sql_db::Db) -> Result[(Int, Option[Int64]), sql_db::SqlError] {
     let done = station_store::mark_handed_delivered_with_pending_db(t, key, handed, at)?
     written_steers_let_go(t, key, upto=upto)?
@@ -288,15 +291,15 @@ fn stop_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, job
   }, upto=upto)
 }
 
-fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool, Option[Int64]), sql_db::SqlError] {
+fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None) -> Result[(Bool, Option[Int64]), sql_db::SqlError] {
   let k = base_codec::json_str(key)
   match t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL", [k])? {
     Some(_) => ()
     None => return Ok((false, None))
   }
-  let handed = station_store::pending_handed_db(t, key, limit=1000)?
+  let handed = station_store::pending_handed_db(t, key, limit=DROPPED_MOST, upto=upto)?
   if handed.is_empty() {
-    written_steers_let_go(t, key)?
+    written_steers_let_go(t, key, upto=upto)?
     return Ok((false, None))
   }
   let now = sql_db::int64_to_json(at)
@@ -310,7 +313,7 @@ fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool,
     let params = [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), k]
     marked += if h.apart { t.run(sql, params)? } else { t.run_thread_entry(sql, params, h.thread)? }
   }
-  written_steers_let_go(t, key)?
+  written_steers_let_go(t, key, upto=upto)?
   let left = station_store::count_pending_in_tx(t, key)?
   Ok((marked > 0, Some(left)))
 }
@@ -469,7 +472,8 @@ fn stop_remote_connect_sessions(
             effects.push((key, stopped_wait, dropped, false, left, Some(turn_id), false, active_intent))
           }
           None => {
-            let stopped_wait = stop_wait_in_db(t, key)? || kept_wait_stands(owner, key) || resume_put_off(owner, key)
+            // (as `stop_waiting_session`: one the store does not say yet too)
+            let stopped_wait = stop_wait_in_db(t, key)? || kept_wait_stands(owner, key) || resume_put_off(owner, key) || owner.failover.owed.ends_waiting(key)
             let stopped_tools_retry = !is_active && owner.failover.tools.retry_due.contains(key)
             let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
             let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
@@ -559,6 +563,8 @@ fn stop_remote_connect_sessions(
           match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
           let _ = owner.afresh_pending.remove(key)
           wait_let_go(owner, key)
+          // (as `wait_stopped` does)
+          if stopped_wait { cancel_in_flight_handoff(owner, key) }
           if !keep_failed_retry { clear_failed_input(owner, key) }
           let _ = owner.nudging.remove(key)
           owner.failover.tools.reset_restarts(key)
@@ -793,13 +799,16 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   }
   if !(is_retrying_wait(last) || is_rate_limit_refill(last)) || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq { return Ok(()) }
   hold_now(db,owner,key)
-  // (written first: one the store does not take is said, that retry still to come. What it held is left for a person's 重试)
-  let held = owner.failed_input.contains(key) || owner.failover.held_said.contains(key)
-  let stopped = match stop_wait_in_db(db,key,held~) { Ok(b) => b; Err(e) => return Err((500,e.message)) }
+  // (written first: one the store does not take is said, that retry still to come. What was said and waits, though a notice
+  // came since, is left for a person's 重试)
+  let held = owner.failed_input.contains(key) || (match station_store::has_pending_db(db,key) { Ok(b) => b; Err(e) => return Err((500,e.message)) })
+  let stopped = match wait_stopped(db,owner,key,held~) { Ok(b) => b; Err(e) => return Err((500,e.message)) }
   wait_let_go(owner,key)
   if stopped { told_session(owner,key) }
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-  match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") { Err(e) => Err((500,e.message)); Ok(_) => Ok(()) }
+  // (canceled by now, whether or not the store takes its words)
+  match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") { Err(err) => io_eprintln(w, "retry canceled, not said in " + key + ": " + err.message); Ok(_) => () }
+  Ok(())
 }
 
 // A failure notice's `{thread, seq}` (hub.ts: both whole numbers above 0).

@@ -319,6 +319,24 @@ fn is_rate_cap_detail(detail : String) -> Bool {
   detail == RATE_CAP_DETAIL || detail == RATE_CAP_UNAVAILABLE_DETAIL
 }
 
+// What the queue says a pause the store has as `detail` waits for (`CapQueue::rate_cap_kind`): "" for room on its account.
+fn rate_cap_kind_of(detail : String) -> String {
+  if detail == RATE_CAP_UNAVAILABLE_DETAIL { "rate_unavailable" } else if detail == RATE_CAP_DETAIL { "rate_cap" } else { "" }
+}
+
+// The pause `key` stands by already, told in its chat as queued on `profile` for that same `detail`. None: for something else,
+// or it was told that its turn was stopped, which says nothing of what waits since.
+fn rate_cap_told(db : sql_db::Db, key : String, profile : String, detail : String) -> Result[Option[CapPausedInfo], String] {
+  match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) {
+    Ok(Some(r)) if text_column(r, "outcome") == "failed" && text_column(r, "detail") == detail && text_column(r, "profile") == profile => {
+      let notice = match base_codec::json_parse(text_column(r, "notice")) { Ok(j) => station_ops::notice_key(j); Err(_) => None }
+      if notice == Some("station.notice.accountRateCapStopped") { Ok(None) } else { Ok(Some(cap_restored_pause(db, key, profile, r)?)) }
+    }
+    Ok(_) => Ok(None)
+    Err(e) => Err(e.message)
+  }
+}
+
 fn rate_cap_notice_payload(words : host_upkeep::Words, kind : String, profile_name : String, active : Int, cap : Int, why : String) -> (String, base_codec::Json) {
   if kind == "unavailable" {
     let text = words.tr("station.notice.accountRateCapUnavailable", [("profile", profile_name), ("why", why)])
@@ -359,28 +377,37 @@ fn rate_cap_pause_and_notice(
 ) -> Unit {
   let queue = owner.failover.cap_queue
   let detail = if kind == "unavailable" { RATE_CAP_UNAVAILABLE_DETAIL } else { RATE_CAP_DETAIL }
-  let queue_kind = if kind == "unavailable" { "rate_unavailable" } else { "rate_cap" }
+  let queue_kind = rate_cap_kind_of(detail)
   if kind != "stopped" && queue.is_queued(key) {
     queue.set_rate_cap_kind(key, queue_kind)
     return
   }
   if thread_id <= 0L { return }
+  // (its place there let go of, or lost with the process before, but not its pause: back to that one, told once)
+  let told = if kind == "stopped" { None } else { match rate_cap_told(db, key, prof_id, detail) { Ok(before) => before; Err(_) => return } }
   let turn_id = "rcap:" + key + ":" + now_ms.to_string()
-  let info = CapPausedInfo::{
-    queued_auto: None,
-    profile_id: prof_id,
-    profile_name: prof_name,
-    active: active,
-    cap: cap,
-    protection: false,
-    newest: cap_latest_person_msg(db, key),
-    turn: turn_id,
-    offered: false,
-    choice: None,
-    switch_wanted: None,
+  match cap_latest_person_msg(db, key) {
+    Ok(newest) => {
+      let info = CapPausedInfo::{
+        queued_auto: None,
+        profile_id: prof_id,
+        profile_name: prof_name,
+        active: active,
+        cap: cap,
+        protection: false,
+        newest,
+        turn: turn_id,
+        offered: false,
+        choice: None,
+        switch_wanted: None,
+      }
+      if !queue.enqueue(key, told.unwrap_or(info)) { return }
+      queue.set_rate_cap_kind(key, queue_kind)
+    }
+    // (that its turn was stopped is told all the same; what waits asks for its place itself, with the next look)
+    Err(_) => if kind == "stopped" { look_failed(owner) } else { return }
   }
-  if !queue.enqueue(key, info) { return }
-  queue.set_rate_cap_kind(key, queue_kind)
+  if told.is_some() { return }
   let (text, code) = rate_cap_notice_payload(cap_words_from_cfg(cfg), kind, prof_name, active, cap, why)
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run_outflow_session(
@@ -442,6 +469,8 @@ fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now
   let raw = match prop(cfg, "profiles") { Arr(xs) => xs; _ => [] }
   let positions = Some(first_profile_positions(raw))
   let snap = ProfileStatusSnapshot::load(db)
+  let held_to = owner.failover.hourly_calls_held
+  owner.failover.hourly_calls_held = hsnap.by_account
   if owner.active.length() > 0 {
     let keys = owner.active.keys()
     for key in keys {
@@ -460,8 +489,10 @@ fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now
         Ok(prof) => snap.resolve_account_key(prof)
         Err(_) => run.profile
       }
-      let used = hsnap.by_account.get(account_of(rt, acc_key)).unwrap_or(0)
-      if used < limit { continue }
+      let account = account_of(rt, acc_key)
+      let used = hsnap.by_account.get(account).unwrap_or(0)
+      // (no call made since: a turn a person let begin past the limit would be stopped before its first)
+      if used < limit || used <= held_to.get(account).unwrap_or(0) { continue }
       match owner.active.get(key) {
         Some(cur) if cur.turn == run.turn && cur.profile == run.profile => {
           let _ = stop_quietly(db, owner, key, fn(t : String) -> Unit {
@@ -507,4 +538,32 @@ fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now
     }
   }
   let _ = now_ms
+}
+
+// timer: a deadline, set only while a chat waits for fewer calls in the hour: how long until they are counted anew and it is
+// looked at. Else they are counted only as a turn here makes one, and an hour is over, a limit is raised and a policy is
+// turned off without any.
+let HOURLY_LOOK_MS : Int64 = 60000L
+
+// How long until then (0: now, -1: none waits so).
+fn hourly_look_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
+  if owner.failover.cap_queue.rate_cap_kind.length() == 0 { owner.failover.hourly_look_at = -1L; return -1L }
+  if owner.failover.hourly_look_at < 0L { owner.failover.hourly_look_at = now_mono_ms + HOURLY_LOOK_MS }
+  let left = owner.failover.hourly_look_at - now_mono_ms
+  if left > 0L { left } else { 0L }
+}
+
+// Whether that is now: they are being counted, and what waits is to be looked at by the policy there is.
+fn hourly_look_due(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Bool {
+  if hourly_look_delay_ms(owner, now_mono_ms) != 0L { return false }
+  owner.failover.hourly_look_at = -1L
+  let queue = owner.failover.cap_queue
+  // (nothing waits where a turn was stopped for them and nobody said more: what is said there is judged as it comes)
+  for key in queue.rate_cap_keys() {
+    if queue.get(key) is Some(info) && info.queued_auto.is_some() { continue }
+    if has_pending_delivery_checked(db, key, notices=Some(owner.notices)) is Ok(false) { queue.set_rate_cap_kind(key, "") }
+  }
+  if queue.rate_cap_kind.length() == 0 { return false }
+  owner.failover.hourly_calls.request_refresh()
+  true
 }
