@@ -267,7 +267,7 @@ test "runtime: newChat asked again after a station took automatic assignment whi
   let (h, sess, stations, shown) = rnc_setup()
   rnc_must(!present::cj_true(shown, "autoStation") && rnc_text(shown, "kept") == "", "none kept, no automatic assignment: " + base_codec::json_stringify(shown))
   // another station up takes automatic assignment while the page is away
-  rpi_push_overview(sess, stations[1], present::cj_with(rnc_overview(1, 0), "autoChats", base_codec::json_obj([("enabled", base_codec::json_bool(true))])))
+  rpi_push_overview(sess, stations[1], present::cj_with(rnc_overview(1, 0), "autoChats", base_codec::json_obj([("enabled", base_codec::json_bool(true)), ("canEdit", base_codec::json_bool(true))])))
   rpi_flush(h, sess)
   let (answered, made) = rnc_ask(h, sess, 3L)
   let now = emitted_view(3L)

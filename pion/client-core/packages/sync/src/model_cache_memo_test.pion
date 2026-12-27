@@ -1177,10 +1177,22 @@ test "modelCache stations: unreadable overview clears active silent timer and wa
         at[0] = 1000L + SILENT_MS - 1000L
       }
       mcm_write_ov(c, a, write_path, bad_ov)
+      if write_path == "sql" {
+        c.maint_station_fit()
+        c.maint_begin()
+        let _ = c.maint_run()
+        let _ = c.maint_take_told()
+      }
       let p_bad = mcm_first_station_problems(c)
       let cleared = !c.station_host.hostless.contains(a) && !c.station_host.silent_wakes.contains(a)
       at[0] = at[0] + SILENT_MS
       mcm_write_ov(c, a, write_path, good_ov)
+      if write_path == "sql" {
+        c.maint_station_fit()
+        c.maint_begin()
+        let _ = c.maint_run()
+        let _ = c.maint_take_told()
+      }
       let p_rec = mcm_first_station_problems(c)
       let rearmed = c.station_host.hostless.contains(a) && c.station_host.silent_wakes.contains(a)
       at[0] = at[0] + SILENT_MS + 1L

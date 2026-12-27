@@ -123,25 +123,49 @@ fn budget_station_fit(g : Budgets,world : World) -> Result[Unit,String] {
     d.restart(account=true)?
     Ok(())
   }
-  let list = fn(id : base_codec::Json) -> Result[base_codec::Json,String] {
+  let map_rows = fn(v : base_codec::Json) -> base_codec::Json {
+    ba_map(v,fn(st : base_codec::Json) -> base_codec::Json { jobj([("station", ba_prop(st,"station")),("counts", ba_optional(ba_prop(st,"overview"),"counts")),("problems", ba_optional_map(ba_prop(st,"problems"),fn(p : base_codec::Json) -> base_codec::Json { ba_prop(p,"key") }))]) })
+  }
+  let raw_list = fn(id : base_codec::Json) -> Result[base_codec::Json,String] {
     let ok = d.sub(ba_int(id),topic)?
-    ba_eq(ji(ba_len(ba_prop(ok,"value"))),ji(3),"ok.value?.length")?
-    return Ok(ba_map(ba_prop(ok,"value"),fn(st : base_codec::Json) -> base_codec::Json { jobj([("station", ba_prop(st,"station")),("counts", ba_optional(ba_prop(st,"overview"),"counts")),("problems", ba_optional_map(ba_prop(st,"problems"),fn(p : base_codec::Json) -> base_codec::Json { ba_prop(p,"key") }))]) }))
+    let v = ba_prop(ok,"value")
+    ba_eq(ji(ba_len(v)),ji(3),"ok.value?.length")?
+    Ok(v)
+  }
+  let list = fn(id : base_codec::Json) -> Result[base_codec::Json,String] {
+    Ok(map_rows(raw_list(id)?))
+  }
+  let drain_sub = fn(id : Int,prev : base_codec::Json) -> Result[base_codec::Json,String] {
+    let frames : Array[base_codec::Json] = []
+    ba_pending(d,frames)?
+    let mut cur = prev
+    let mut saw = false
+    for f in frames {
+      if protocol::json_equal(ba_prop(f,"id"),ji(id)) {
+        cur = ba_updated(f,cur)
+        saw = true
+      }
+    }
+    if saw { Ok(cur) } else { Err("missing drain refresh for subscription " + id.to_string()) }
   }
   let read_verdicts = fn() -> Result[base_codec::Json,String] {
     Ok(jarr(d.gs.all("SELECT address, readable FROM station_fit WHERE shapes GLOB 'pion/*' ORDER BY address",[])?))
   }
-  let _ = list(ji(210))?
+  let raw_210 = ba_prop(d.sub(210,topic)?,"value")
+  ba_eq(ji(ba_len(raw_210)),ji(3),"ok.value?.length")?
   ba_eq(d.overview_reads(secret,false),jarr([]),"the first read does not read a whole overview")?
   ba_eq(read_verdicts()?,jarr([]),"the first read writes no verdicts in the foreground")?
+  for r in ba_array(raw_210) {
+    ba_eq(ba_prop(r,"overview"),ba_absent(),"unvalidated first read withholds overview")?
+    ba_eq(ba_prop(r,"problems"),jarr([]),"unvalidated first read does not report incompatible")?
+  }
   ensure(d.core.maint_has("station.fit"),"the first read queues station.fit")?
   d.core.maint_begin()
   let _ = d.core.maint_run()
   let _ = d.core.maint_take_told()
   let expected = jarr([jarr([ba_at(address,1),ji(1)]),jarr([ba_at(address,0),ji(1)]),jarr([ba_at(address,2),ji(0)])])
   ba_eq(read_verdicts()?,expected,"station.fit keeps a verdict for each station")?
-  ensure(d.core.take_fit_remade(),"station.fit reports unreadable overview")?
-  let first = list(ji(218))?
+  let first = map_rows(drain_sub(210,raw_210)?)
   ba_eq(ba_optional(ba_find(first,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,2)) }),"problems"),jarr([js("incompatible")]),"incompatible station")?
   ba_eq(ba_optional(ba_find(first,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,2)) }),"overview"),ba_absent(),"incompatible overview withheld")?
   ba_eq(ba_optional(ba_optional(ba_find(first,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,1)) }),"counts"),"running"),ji(2),"running count before restart")?
@@ -149,36 +173,50 @@ fn budget_station_fit(g : Budgets,world : World) -> Result[Unit,String] {
   restart()?
   ba_eq(list(ji(211))?,first,"list(211)")?
   ba_eq(d.overview_reads(secret,false),jarr([]),"the list does not return a whole overview on a cold reopen with verdicts")?
-  ensure(!d.core.maint_has("station.fit"),"warm verdicts do not queue station.fit")?
-  d.put("DELETE FROM station_fit WHERE address=?",[ba_at(address,0)])?
-  d.put("INSERT INTO station_fit(address,shapes,readable) VALUES (?,'other/fixture',0)",[ba_at(address,0)])?
-  restart()?
-  let _ = list(ji(212))?
+  ensure(d.core.maint_has("station.fit"),"cold reopen queues bounded station.fit probe")?
+  d.log.clear()
   d.core.maint_begin()
   let _ = d.core.maint_run()
   let _ = d.core.maint_take_told()
-  ba_eq(list(ji(222))?,first,"list(222)")?
+  ba_eq(d.overview_reads(secret,true),jarr([]),"warm station.fit probe reads no whole overview")?
+  let mut fit_writes = 0
+  for q in d.log {
+    if (q.sql.contains("INSERT") || q.sql.contains("UPDATE") || q.sql.contains("DELETE")) && q.sql.contains("station_fit") {
+      fit_writes += 1
+    }
+  }
+  ba_eq(ji(fit_writes),ji(0),"warm station.fit probe writes no station_fit")?
+  ba_eq(ji(d.core.take_fit_remade().length()),ji(0),"warm station.fit probe records no fit_remade")?
+  ensure(!d.core.maint_has("station.fit"),"warm station.fit probe finishes cleanly")?
+  d.put("DELETE FROM station_fit WHERE address=?",[ba_at(address,0)])?
+  d.put("INSERT INTO station_fit(address,shapes,readable) VALUES (?,'other/fixture',0)",[ba_at(address,0)])?
+  restart()?
+  let raw_212 = raw_list(ji(212))?
+  d.core.maint_begin()
+  let _ = d.core.maint_run()
+  let _ = d.core.maint_take_told()
+  ba_eq(map_rows(drain_sub(212,raw_212)?),first,"list(212) refreshed")?
   ba_eq(read_verdicts()?,expected,"readVerdicts()")?
   ba_eq(ba_at(ba_at(jarr(d.gs.all("SELECT readable FROM station_fit WHERE shapes='other/fixture'",[])?),0),0),ji(0),"other verdict preserved")?
   d.exec("DROP TRIGGER station_part_put; DROP TRIGGER station_part_set; DROP TRIGGER station_part_drop; DROP TABLE station_part;")?
   d.exec("DROP TABLE station_fit")?
   restart()?
-  let _ = list(ji(213))?
+  let raw_213 = raw_list(ji(213))?
   d.core.maint_begin()
   let _ = d.core.maint_run()
   let _ = d.core.maint_take_told()
-  ba_eq(list(ji(223))?,first,"list(223)")?
+  ba_eq(map_rows(drain_sub(213,raw_213)?),first,"list(213) refreshed")?
   ba_eq(read_verdicts()?,expected,"readVerdicts()")?
   ba_eq(ba_flat(jarr(d.gs.all("SELECT address FROM station_part ORDER BY address",[])?)),ba_map(expected,fn(r : base_codec::Json) -> base_codec::Json { ba_at(r,0) }),"sql.all(\"SELECT address FROM station_part ORDER BY address\").flat()")?
   ba_eq(ba_at(ba_at(jarr(d.gs.all("PRAGMA user_version",[])?),0),0),ji(1),"sql.all(\"PRAGMA user_version\")[0][0]")?
   d.put("UPDATE station SET json=? WHERE address=? AND kind='overview'",[js(encoded(raw(ji(6),jobj([("via", js("mesh"))])))),ba_at(address,1)])?
   ba_eq(ba_some(read_verdicts()?,fn(r : base_codec::Json) -> Bool { protocol::json_equal(ba_at(r,0),ba_at(address,1)) }),jb(false),"an older writer invalidates the changed verdict")?
   restart()?
-  let _ = list(ji(214))?
+  let raw_214 = raw_list(ji(214))?
   d.core.maint_begin()
   let _ = d.core.maint_run()
   let _ = d.core.maint_take_told()
-  ba_eq(ba_optional(ba_optional(ba_find(list(ji(224))?,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,1)) }),"counts"),"running"),ji(6),"running count after restart")?
+  ba_eq(ba_optional(ba_optional(ba_find(map_rows(drain_sub(214,raw_214)?),fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,1)) }),"counts"),"running"),ji(6),"running count after restart")?
   ba_eq(read_verdicts()?,expected,"readVerdicts()")?
   d.put("UPDATE station SET json=? WHERE address=? AND kind='overview'",[js(encoded(patch(raw(ji(3),jobj([("via", js("mesh"))])),[("processes", js("invalid"))]))),ba_at(address,2)])?
   restart()?
@@ -186,11 +224,14 @@ fn budget_station_fit(g : Budgets,world : World) -> Result[Unit,String] {
     d.value(ba_int(id),subscribe)
   }
   let page = jobj([("topic", js("station")),("scope", js("ws")),("station", ba_at(address,2))])
-  let _ = read_page(ji(215),topic)?
+  let initial_215 = read_page(ji(215),topic)?
+  let row_215 = ba_find(initial_215,fn(s : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(s,"station"),ba_at(address,2)) })
+  ba_eq(ba_prop(row_215,"problems"),jarr([]),"unvalidated 215 does not report incompatible")?
+  ba_eq(ba_prop(row_215,"overview"),ba_absent(),"unvalidated 215 withholds overview")?
   d.core.maint_begin()
   let _ = d.core.maint_run()
   let _ = d.core.maint_take_told()
-  let row = ba_find(read_page(ji(225),topic)?,fn(s : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(s,"station"),ba_at(address,2)) })
+  let row = ba_find(drain_sub(215,initial_215)?,fn(s : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(s,"station"),ba_at(address,2)) })
   let detail = read_page(ji(216),page)?
   ba_eq(ba_column(ba_arr(row,"problems"),"key"),jarr([js("incompatible")]),"incompatible overview")?
   ba_eq(jarr([ba_prop(row,"summary"),ba_prop(row,"line"),ba_prop(row,"problems")]),jarr([ba_prop(detail,"summary"),ba_prop(detail,"summary"),ba_prop(detail,"problems")]),"[row.summary, row.line, row.problems]")?
@@ -198,11 +239,11 @@ fn budget_station_fit(g : Budgets,world : World) -> Result[Unit,String] {
   ba_eq(ba_prop(detail,"line"),ba_absent(),"detail.line")?
   d.put("UPDATE station SET json=? WHERE address=? AND kind='overview'",[js(encoded(raw(ji(3),jobj([("via", js("mesh"))])))),ba_at(address,2)])?
   restart()?
-  let _ = read_page(ji(217),topic)?
+  let raw_217 = read_page(ji(217),topic)?
   d.core.maint_begin()
   let _ = d.core.maint_run()
   let _ = d.core.maint_take_told()
-  let fixed = ba_find(read_page(ji(227),topic)?,fn(s : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(s,"station"),ba_at(address,2)) })
+  let fixed = ba_find(drain_sub(217,raw_217)?,fn(s : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(s,"station"),ba_at(address,2)) })
   ba_eq(ba_prop(fixed,"problems"),jarr([]),"fixed.problems")?
   ba_eq(ba_prop(ba_prop(ba_prop(fixed,"overview"),"counts"),"running"),ji(3),"fixed.overview.counts.running")?
   Ok(())

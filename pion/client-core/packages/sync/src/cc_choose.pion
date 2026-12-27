@@ -773,7 +773,7 @@ fn ClientCore::choose_readable_profiles(self : ClientCore, station : String) -> 
     Some(k) => if k.station_joined(present::choose_station_id(station)).is_none() { return None }
     None => return None
   }
-  if !self.can_read_station_key(station, "chats:" + station) || self.overview_readable_cached(station) == Some(false) {
+  if !self.can_read_station_key(station, "chats:" + station) || !self.overview_fit_allows(station) {
     return None
   }
   let overview = match self.overview_profiled(station) {
@@ -841,7 +841,8 @@ fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) ->
       Some(st) =>
       // (a row whose overview it shows said already whether it takes chats automatically, of the same part)
       if !present::cj_is_obj(present::cj_at(r, "overview")) {
-        let raw_part = if !self.can_read_station_key(st, "chats:" + st) {
+        // Withhold unvalidated/unreadable overviews just as `station_rows_of` does.
+        let raw_part = if !self.can_read_station_key(st, "chats:" + st) || !self.overview_fit_allows(st) {
           None
         } else {
           let row_ver = self.overview_cache.row_versions.get(st).unwrap_or(0L)
@@ -1311,7 +1312,7 @@ fn ClientCore::choose_borrow_overview_for(
   station : String,
 ) -> base_codec::Json {
   if station == here {
-    if self.overview_readable_cached(here) == Some(false) { base_codec::Json::Null } else { here_overview }
+    if !self.overview_fit_allows(here) { base_codec::Json::Null } else { here_overview }
   } else {
     self.choose_borrow_overview(station)
   }

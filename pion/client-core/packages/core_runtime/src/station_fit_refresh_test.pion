@@ -1,0 +1,227 @@
+// Real-SQLite `drain_and_emit` integration tests for background `station.fit`
+// same-subscription-ID refreshes across `stations`, lazy `newChat` (after
+// `view_refresh` settles), `stationPart` (profiles on verdict 1 -> null on
+// verdict 0), and scoped re-evaluation of `connect`, `connectCandidates`,
+// `stationMove`, `station`, and `chat` (via `sync::chat_ident`), plus
+// unrelated workspace isolation and zero notifications for `PAGE_CLEAN_KEY`-only
+// backfill. (Unchanged payloads for non-hub `connect`/`connectCandidates`,
+// cardless `stationMove`, `station`, and `chat` are deduplicated on the wire by
+// `Slice1Router`; all 10 scoped `touched_refresh` predicates are unit-tested
+// directly in `sync/src/cc_touched_refresh_test.pion`.)
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+
+fn sfr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("station_fit_refresh: " + msg)
+  }
+}
+
+fn sfr_overview_json(addr : String, running : Int, incompatible : Bool) -> String {
+  let viewer = if incompatible { "\"invalid\"" } else { "{\"via\":\"mesh\"}" }
+  "{\"station\":\"" + addr + "\",\"viewer\":" + viewer +
+  ",\"online\":true,\"connects\":[{\"id\":\"c1\",\"name\":\"Example\",\"kind\":\"slack\",\"mode\":\"multi-session\",\"enabled\":true,\"requireMention\":true,\"sessions\":1,\"bind\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"connected\"}}],\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"name\":\"Profile 1\",\"email\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"env\":[],\"usedBy\":[\"k1\"],\"loginCommand\":\"claude /login\",\"models\":[\"claude-opus-5-5\"],\"enabled\":true,\"check\":{\"state\":\"ok\",\"detail\":\"Ready\",\"checkedAt\":1},\"quota\":{\"state\":\"ok\",\"checkedAt\":1,\"windows\":[{\"label\":\"Weekly\",\"kind\":\"weekly\",\"minutes\":10080,\"usedPercent\":15,\"resetsAt\":1700003600000}]}}],\"processes\":[]" +
+  ",\"counts\":{\"sessions\":5,\"running\":" + running.to_string() + ",\"warm\":0}" +
+  ",\"slackUsers\":[],\"slackTeams\":[],\"logins\":[]" +
+  ",\"archiving\":{\"days\":7,\"slackDays\":0,\"reviewed\":false,\"canEdit\":true}" +
+  ",\"updates\":[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"newer\":false,\"updatable\":false,\"state\":\"idle\",\"version\":\"1\"}]}"
+}
+
+fn sfr_seed_ws(db : sql::Sql, ws : String, ids : Array[String]) -> Unit {
+  let sts : Array[base_codec::Json] = []
+  for id in ids {
+    sts.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(id)),
+      ("online", base_codec::json_bool(true)),
+    ]))
+  }
+  let doc = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(ws)),
+    ("name", base_codec::json_str(ws)),
+    ("rev", base_codec::json_int(1)),
+    ("members", base_codec::json_arr([
+      base_codec::json_obj([
+        ("sub", base_codec::json_str("u-a")),
+        ("email", base_codec::json_str("alice@example.com")),
+        ("role", base_codec::json_str("owner")),
+      ]),
+    ])),
+    ("stations", base_codec::json_arr(sts)),
+  ]))
+  let _ = store::upsert_workspace(db, ws, doc, confirmed=Some(1000L))
+}
+
+fn sfr_seed_overview(db : sql::Sql, addr : String, running : Int, incompatible : Bool) -> Unit {
+  let raw = sfr_overview_json(addr, running, incompatible)
+  let v = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("station_fit_refresh: bad overview json")
+  }
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = store::upsert_overview_with_parts(b, addr, v, raw, Map::new(), None, None, sync::sql_station_overview_upsert())
+    let _ = b.run_typed("UPDATE station SET confirmed = 1000 WHERE address = ? AND kind = 'overview'", params=[sql::SqlParam::Text(addr)])
+    sql::SqlResult::Ok(())
+  })
+}
+
+fn sfr_seed_fit(db : sql::Sql, addr : String, readable : Int64, clean_mask : Int64) -> Unit {
+  let _ = db.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)", params=[
+    sql::SqlParam::Text(addr),
+    sql::SqlParam::Text(store::OVERVIEW_FIT_KEY),
+    sql::SqlParam::Int64(readable),
+  ])
+  let _ = db.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)", params=[
+    sql::SqlParam::Text(addr),
+    sql::SqlParam::Text(store::PAGE_CLEAN_KEY),
+    sql::SqlParam::Int64(clean_mask),
+  ])
+}
+
+fn sfr_count_id(raw : String, id : Int) -> Int {
+  let needle = "\"id\":" + id.to_string() + ","
+  let mut count = 0
+  let mut pos = 0
+  while pos < raw.length() {
+    let rest = raw.slice(pos, raw.length())
+    match rest.index_of(needle) {
+      -1 => break
+      at => {
+        count += 1
+        pos += at + needle.length()
+      }
+    }
+  }
+  count
+}
+
+fn sfr_run_fit_and_drain(sess : RuntimeSession, clock : Array[Int64]) -> String {
+  sess.core.maint_begin()
+  let _ = sess.core.maint_run()
+  let _ = sess.core.maint_take_told()
+  unsafe { pion_rt_test_emitted_clear() }
+  let _ = drain_and_emit(sess)
+  // Flush lazy_when_idle refreshes (such as `newChat`) queued into `view_refresh`.
+  clock[0] = sess.sh.rt.now() + 50L
+  vrs_rest(sess)
+  emitted_text()
+}
+
+test "runtime: station.fit drain refreshes scoped readers on 0 and 1 verdicts, isolates other workspace, and ignores page/clean/1" {
+  let clock = [1000L]
+  let base = Harness::new(rt=effect::Runtime::live(fn() -> Int64 { clock[0] }))
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt,
+    asks=Some(fn(op, args) { base.sh.ask(op, args) }),
+    calls=Some(fn(id, op, args, b) { base.held.push(HeldCall::{ id, op, args, bytes: b, taken: false }) }))
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  let db = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let sess = signed_in_db(h, db, false)
+  let core = sess.core
+  sess.live_sync_enabled = true
+  let ws1 = IT_WS1
+  let ws2 = "ws-other"
+  let st1 = ws1 + "/st-1"
+  let st2 = ws2 + "/st-9"
+  core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  sfr_seed_ws(db, ws1, ["st-1"])
+  sfr_seed_ws(db, ws2, ["st-9"])
+  core.membership.clear_pending_auth_confirm(ws1)
+  core.membership.clear_pending_auth_confirm(ws2)
+  for pair in [(ws1, st1), (ws2, st2)] {
+    core.attach_station_transport(pair.1, frd_noop_transport(), workspace=pair.0)
+    core.note_station_link(pair.1, sync::ConnectionState::Connected)
+    sess.station_online.set(pair.1, true)
+  }
+  sfr_seed_overview(db, st1, 4, false)
+  sfr_seed_overview(db, st2, 2, false)
+  // Keep ws2/st-9 genuinely warm with both station_fit keys; st1 starts without either key.
+  sfr_seed_fit(db, st2, 1L, 0L)
+  let _ = db.flush_soon()
+
+  // Seed one chat on st1 for the `chat` subscription.
+  let _ = db.run_typed("INSERT INTO chat(station,id,archived,ord,thread,session,title,json) VALUES (?, 'c1', 0, 1, 1, 's1', 'C1', '{\"id\":\"c1\",\"session\":\"s1\",\"thread\":1,\"title\":\"C1\"}')", params=[sql::SqlParam::Text(st1)])
+  let _ = db.run_typed("INSERT INTO thread(station,id,listed,last,json) VALUES (?, 1, 1, 0, '{\"id\":1,\"title\":\"C1\",\"sessions\":[{\"session\":\"s1\"}]}')", params=[sql::SqlParam::Text(st1)])
+  let _ = db.flush_soon()
+
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":101,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + ws1 + "\"}}")
+  send(h, sess, "{\"id\":102,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + ws1 + "\"}}")
+  send(h, sess, "{\"id\":103,\"subscribe\":{\"topic\":\"connect\",\"scope\":\"" + ws1 + "\",\"station\":\"" + st1 + "\",\"id\":\"c1\"}}")
+  send(h, sess, "{\"id\":104,\"subscribe\":{\"topic\":\"connectCandidates\",\"scope\":\"" + ws1 + "\",\"station\":\"" + st1 + "\",\"id\":\"c1\"}}")
+  send(h, sess, "{\"id\":105,\"subscribe\":{\"topic\":\"stationMove\",\"station\":\"" + st1 + "\"}}")
+  send(h, sess, "{\"id\":106,\"subscribe\":{\"topic\":\"station\",\"scope\":\"" + ws1 + "\",\"station\":\"" + st1 + "\"}}")
+  send(h, sess, "{\"id\":107,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + ws1 + "\",\"station\":\"" + st1 + "\",\"part\":\"profiles\"}}")
+  send(h, sess, "{\"id\":108,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st1 + "\",\"thread\":1}}")
+  send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + ws2 + "\"}}")
+  let _ = drain_and_emit(sess)
+  // Register st1 chat-account dependency using the real `sync::chat_ident` key after initial render.
+  let chat_108_ident = sync::chat_ident(protocol::Topic::{
+    name: "chat",
+    params: [("station", base_codec::json_str(st1)), ("thread", base_codec::json_int(1))],
+  })
+  core.transcripts.chat_accounts.shown.set(chat_108_ident, [st1])
+
+  // Initial stations value (101) is neutral (no counts, no incompatible).
+  let init_101_val = emitted_view(101L)
+  let init_101 = base_codec::json_stringify(init_101_val)
+  sfr_must(!init_101.contains("\"counts\"") && !init_101.contains("incompatible"), "initial 101 must be neutral: " + init_101)
+  let init_102 = base_codec::json_stringify(emitted_view(102L))
+  let init_107 = base_codec::json_stringify(emitted_view(107L))
+  sfr_must(init_107.contains("p1"), "initial stationPart 107 shows profiles before verdict=0: " + init_107)
+  sfr_must(core.maint_has("station.fit"), "station.fit queued on missing st1 fit")
+
+  // 1) Verdict = 1 (readable) refreshes stations (101) and lazy newChat (102) on same sub IDs,
+  //    re-evaluates stationPart (107), consumes fit_remade, and leaves warm ws2 (201) silent.
+  let new_chat_runs_0 = core.overview_cache.new_chat_runs
+  let part_runs_0 = core.overview_cache.station_part_runs
+  let out_ok = sfr_run_fit_and_drain(sess, clock)
+  let ok_101_val = emitted_view(101L, previous=init_101_val)
+  let ok_102_val = emitted_view(102L, previous=emitted_view(102L))
+  sfr_must(sfr_count_id(out_ok, 101) >= 1, "stations 101 refreshed on verdict=1: " + out_ok)
+  sfr_must(base_codec::json_stringify(ok_101_val).contains("\"running\":4"), "stations 101 now shows running=4: " + base_codec::json_stringify(ok_101_val))
+  sfr_must(core.overview_cache.new_chat_runs > new_chat_runs_0, "lazy newChat 102 re-evaluated on verdict=1")
+  sfr_must(sfr_count_id(out_ok, 102) >= 1, "newChat 102 refreshed on verdict=1 (init=" + init_102 + "): " + out_ok)
+  sfr_must(core.overview_cache.station_part_runs > part_runs_0, "stationPart 107 re-evaluated on verdict=1")
+  sfr_must(core.jobs_kept.fit_remade.length() == 0, "fit_remade consumed by drain")
+  sfr_must(sfr_count_id(out_ok, 201) == 0, "unrelated workspace 201 must not emit on st1 verdict=1: " + out_ok)
+
+  // 2) PAGE_CLEAN_KEY-only backfill emits 0 notifications and runs 0 topic refreshes (including lazy newChat).
+  let new_chat_runs_clean = core.overview_cache.new_chat_runs
+  let part_runs_clean = core.overview_cache.station_part_runs
+  let _ = db.run_typed("DELETE FROM station_fit WHERE address = ? AND shapes = ?", params=[sql::SqlParam::Text(st1), sql::SqlParam::Text(store::PAGE_CLEAN_KEY)])
+  let _ = db.flush_soon()
+  core.maint_station_fit()
+  let out_clean = sfr_run_fit_and_drain(sess, clock)
+  sfr_must(out_clean == "", "PAGE_CLEAN_KEY-only backfill must emit 0 notifications, got: " + out_clean)
+  sfr_must(core.overview_cache.new_chat_runs == new_chat_runs_clean && core.overview_cache.station_part_runs == part_runs_clean, "PAGE_CLEAN_KEY-only backfill must not re-evaluate topics")
+
+  // 3) Verdict = 0 (unreadable) refreshes stations (101), lazy newChat (102), and stationPart (107 -> null)
+  //    on same sub IDs and leaves ws2 (201) silent.
+  sfr_seed_overview(db, st1, 4, true)
+  let _ = db.run_typed("DELETE FROM station_fit WHERE address = ?", params=[sql::SqlParam::Text(st1)])
+  let _ = db.flush_soon()
+  core.maint_station_fit()
+  let new_chat_runs_bad = core.overview_cache.new_chat_runs
+  let out_bad = sfr_run_fit_and_drain(sess, clock)
+  let bad_101_val = emitted_view(101L, previous=ok_101_val)
+  let bad_107 = base_codec::json_stringify(emitted_view(107L))
+  let _ = ok_102_val
+  sfr_must(sfr_count_id(out_bad, 101) >= 1, "stations 101 refreshed on verdict=0: " + out_bad)
+  sfr_must(base_codec::json_stringify(bad_101_val).contains("incompatible"), "stations 101 now shows incompatible: " + base_codec::json_stringify(bad_101_val))
+  sfr_must(core.overview_cache.new_chat_runs > new_chat_runs_bad, "lazy newChat 102 re-evaluated on verdict=0")
+  sfr_must(sfr_count_id(out_bad, 102) >= 1, "newChat 102 refreshed on verdict=0: " + out_bad)
+  sfr_must(sfr_count_id(out_bad, 107) >= 1 && bad_107 == "null", "stationPart 107 emits null on verdict=0: " + out_bad)
+  sfr_must(sfr_count_id(out_bad, 201) == 0, "unrelated workspace 201 must not emit on st1 verdict=0: " + out_bad)
+  sqlite.dispose()
+}

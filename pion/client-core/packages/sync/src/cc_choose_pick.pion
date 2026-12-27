@@ -550,7 +550,7 @@ fn ClientCore::choose_liked_first(
     }
     if !present::cj_none(others[i].overview) {
       overviews.push(others[i].overview)
-    } else if self.overview_readable_cached(st) != Some(false) {
+    } else if self.overview_fit_allows(st) {
       overviews.push(if slim { self.overview_liked_or_null(st) } else { self.overview_profiled_or_null(st) })
     }
   }

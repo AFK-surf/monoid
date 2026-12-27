@@ -454,6 +454,17 @@ test "newChat.stations carries consoleManaged and profileMode and omits them on 
   core.invalidate_overview_cache(ch_st("st2"))
   core.invalidate_overview_cache(ch_st("st3"))
   pst_settle(core)
+  let nc_pre = match core.evaluate_new_chat_topic(0L, protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(CH_WS))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    other => panic("unexpected pre-fit newChat event: " + (if other is None { "None" } else { "Other" }))
+  }
+  for st in present::cj_arr(nc_pre, "stations") {
+    ch_must(present::cj_get(st, "overview").is_none() && present::cj_get(st, "profileMode").is_none() && present::cj_get(st, "consoleManaged").is_none(), "unvalidated newChat.stations withholds overview fields: " + base_codec::json_stringify(st))
+  }
+  core.maint_station_fit()
+  core.maint_begin()
+  let _ = core.maint_run()
+  let _ = core.maint_take_told()
   let nc_v = match core.evaluate_new_chat_topic(0L, protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(CH_WS))] }) {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     other => panic("unexpected newChat event: " + (if other is None { "None" } else { "Other" }))

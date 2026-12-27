@@ -515,7 +515,7 @@ fn ClientCore::hub_routed_profiled(self : ClientCore, ws : String, id : String, 
   self.preload_profiled_overviews(addrs, fit=true)
   let routed : Array[(present::StationInfo, base_codec::Json)] = []
   for s in picked {
-    if self.overview_readable_cached(s.address) == Some(false) { continue }
+    if !self.overview_fit_allows(s.address) { continue }
     guard self.overview_profiled(s.address) is Some(raw) else { continue }
     routed.push((s, raw))
   }

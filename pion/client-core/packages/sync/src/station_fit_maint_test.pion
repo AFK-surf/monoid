@@ -1,5 +1,6 @@
-// Real-SQLite tests, 20x64 KiB benchmark, preemption rollback, WAL backpressure,
-// and EQP checks for background `station.fit` (`station_fit_maint.pion`).
+// Real-SQLite tests, 20x64 KiB benchmark, mid-write preemption, budgeted commit failure,
+// 100-station bounded cursor steps, pre-cursor invalidation rescan, WAL backpressure,
+// and production-SQL EQP checks for background `station.fit` (`station_fit_maint.pion`).
 
 import "base_codec"
 import "effect"
@@ -13,10 +14,18 @@ fn sfm_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
+fn sfm_idx(i : Int, total : Int) -> String {
+  if total >= 100 {
+    if i < 10 { "00" + i.to_string() } else if i < 100 { "0" + i.to_string() } else { i.to_string() }
+  } else {
+    if i < 10 { "0" + i.to_string() } else { i.to_string() }
+  }
+}
+
 fn sfm_ws_json(ws : String, count : Int) -> String {
   let sts : Array[base_codec::Json] = []
   for i in 0..<count {
-    let idx = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let idx = sfm_idx(i, count)
     sts.push(base_codec::json_obj([
       ("id", base_codec::json_str("st-" + idx)),
       ("name", base_codec::json_str("Station " + idx)),
@@ -40,9 +49,7 @@ fn sfm_ws_json(ws : String, count : Int) -> String {
 
 fn sfm_overview_json(addr : String, running : Int, pad : String, incompatible : Bool) -> String {
   let viewer = if incompatible { "\"invalid\"" } else { "{\"via\":\"mesh\"}" }
-  // Include full required Overview fields (matching `budget_station_fit`) plus a station update entry
-  // so `station_part.software` is non-NULL; otherwise pre-existing `station_part_source("software")`
-  // checks `software IS NOT NULL` instead of `software_rev`.
+  // Include full required Overview fields plus a station update entry so `station_part.software` is non-NULL.
   "{\"station\":\"" + addr + "\",\"viewer\":" + viewer +
   ",\"online\":true,\"connects\":[],\"profiles\":[],\"processes\":[]" +
   ",\"counts\":{\"sessions\":9,\"running\":" + running.to_string() + ",\"warm\":0}" +
@@ -58,7 +65,7 @@ fn sfm_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, ws : String, co
   core.membership.clear_pending_auth_confirm(ws)
   let pad = spd_pad_kb(pad_kb)
   for i in 0..<count {
-    let idx = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let idx = sfm_idx(i, count)
     let addr = ws + "/st-" + idx
     let doc = sfm_overview_json(addr, i + 1, pad, false)
     let v = match base_codec::json_parse(doc) {
@@ -99,6 +106,10 @@ fn sfm_is_fit_write(q : String) -> Bool {
   spd_is_write_sql(q) && q.contains("station_fit")
 }
 
+fn sfm_is_fit_key_write(q : String) -> Bool {
+  spd_is_write_sql(q) && q.contains("station_fit") && q.contains("INSERT")
+}
+
 fn sfm_eqp(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
   let rows = match db.all("EXPLAIN QUERY PLAN " + q, params=params) {
     sql::SqlResult::Ok(r) => r
@@ -111,33 +122,50 @@ fn sfm_eqp(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Strin
   parts.join(" | ")
 }
 
-fn sfm_assert_eqp(label : String, plan : String) -> Unit {
+fn sfm_has_real_scan(plan : String) -> Bool {
+  for step in plan.split(" | ") {
+    if step.contains("SCAN ") && !step.contains("VIRTUAL TABLE INDEX") && !step.contains("json_each") && !step.contains("SCAN (subquery-") {
+      return true
+    }
+  }
+  false
+}
+
+fn sfm_assert_eqp_window(label : String, plan : String) -> Unit {
   cw_say("SFM_EQP," + label + "," + plan)
   let covered = plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed") ||
   plan.contains("SEARCH s USING COVERING INDEX station_kind_address")
   sfm_must(covered, label + " must cover station kind/address index: " + plan)
   sfm_must(plan.contains("SEARCH f USING PRIMARY KEY"), label + " must probe station_fit PK: " + plan)
-  sfm_must(!plan.contains("SCAN"), label + " must not SCAN: " + plan)
+  sfm_must(!sfm_has_real_scan(plan), label + " must not SCAN real table: " + plan)
   sfm_must(!plan.contains("USE TEMP B-TREE"), label + " must not use temp B-tree: " + plan)
 }
 
-test "station_fit_maint: 20x64KB upgraded DB foreground stays zero-read/zero-write and steps backfill" {
+test "station_fit_maint: 20x64KB upgraded DB (0,0) and (20,0) same-entry benchmark" {
   let ws = "ws-sfm"
   for mode in ["both_missing", "page_clean_only"] {
-    // Baseline: legacy synchronous keep_missing_overview_fits on identical 20x64 KiB upgraded DB.
+    let want_init_fit = if mode == "both_missing" { 0 } else { 20 }
+    let want_writes = if mode == "both_missing" { 40 } else { 20 }
+
+    // Baseline: legacy synchronous keep_missing_overview_fits + subscribe:stations on identical 20x64 KiB DB.
     let rt0 = effect::Runtime::new()
     let s0 = sqlite_shell::SqliteShell::new(rt0)
     let core0 = sfm_core(rt0, s0, ws, 20, 64)
     if mode == "both_missing" {
       mt_run(core0.db, "DELETE FROM station_fit")
     } else {
+      sfm_must(core0.keep_missing_overview_fits(ws), "seed baseline fits")
       mt_run(core0.db, "DELETE FROM station_fit WHERE shapes = ?", params=[base_codec::json_str(store::PAGE_CLEAN_KEY)])
     }
     sto_ok(core0.db.flush_soon())
+    sfm_must(sfm_count_fit_rows(core0.db, store::OVERVIEW_FIT_KEY) == want_init_fit, mode + " baseline init OVERVIEW_FIT_KEY")
+    sfm_must(sfm_count_fit_rows(core0.db, store::PAGE_CLEAN_KEY) == 0, mode + " baseline init PAGE_CLEAN_KEY")
     let base_from = s0.ran.length()
     let base_t0 = clock_monotonic_us()
     sfm_must(core0.keep_missing_overview_fits(ws), "baseline keep_missing_overview_fits ok")
+    let base_reply = sfm_wire_stations(core0, 1, ws)
     let base_us = clock_monotonic_us() - base_t0
+    sfm_must(base_reply.contains("\"value\""), mode + " baseline stations reply")
     let base_sql = s0.ran.length() - base_from
     let base_json_reads = sto_count_sql(s0, base_from, sfm_is_s_json_read)
     let base_fit_writes = sto_count_sql(s0, base_from, sfm_is_fit_write)
@@ -155,9 +183,12 @@ test "station_fit_maint: 20x64KB upgraded DB foreground stays zero-read/zero-wri
     if mode == "both_missing" {
       mt_run(core1.db, "DELETE FROM station_fit")
     } else {
+      sfm_must(core1.keep_missing_overview_fits(ws), "seed bg fits")
       mt_run(core1.db, "DELETE FROM station_fit WHERE shapes = ?", params=[base_codec::json_str(store::PAGE_CLEAN_KEY)])
     }
     sto_ok(core1.db.flush_soon())
+    sfm_must(sfm_count_fit_rows(core1.db, store::OVERVIEW_FIT_KEY) == want_init_fit, mode + " bg init OVERVIEW_FIT_KEY")
+    sfm_must(sfm_count_fit_rows(core1.db, store::PAGE_CLEAN_KEY) == 0, mode + " bg init PAGE_CLEAN_KEY")
     core1.overview_cache.station_rows.fits_checked.clear()
     let fg_from = s1.ran.length()
     let fg_t0 = clock_monotonic_us()
@@ -167,11 +198,22 @@ test "station_fit_maint: 20x64KB upgraded DB foreground stays zero-read/zero-wri
     let fg_json_reads = sto_count_sql(s1, fg_from, sfm_is_s_json_read)
     let fg_fit_writes = sto_count_sql(s1, fg_from, sfm_is_fit_write)
     sfm_must(reply.contains("\"value\""), mode + " foreground stations reply")
+    if mode == "both_missing" {
+      sfm_must(!reply.contains("\"counts\""), mode + " unvalidated foreground stations withhold counts")
+    } else {
+      sfm_must(reply.contains("\"counts\""), mode + " warm OVERVIEW_FIT_KEY foreground stations show counts")
+    }
+    sfm_must(!reply.contains("\"incompatible\""), mode + " foreground stations do not report incompatible")
     sfm_must(fg_json_reads == 0, mode + " foreground s.json reads == 0, got " + fg_json_reads.to_string())
     sfm_must(fg_fit_writes == 0, mode + " foreground station_fit writes == 0, got " + fg_fit_writes.to_string())
     sfm_must(core1.maint_has("station.fit"), mode + " station.fit queued")
     sfm_must(core1.overview_cache.station_rows.fits_checked.get(ws).is_none(), mode + " fits_checked unset while queued")
 
+    if mode == "page_clean_only" {
+      mt_run(core1.db, "CREATE TEMP TRIGGER sfm_bench_no_fit_ins BEFORE INSERT ON station_fit WHEN NEW.shapes='" + store::OVERVIEW_FIT_KEY + "' BEGIN SELECT RAISE(ABORT, 'rewrote fit'); END;")
+      mt_run(core1.db, "CREATE TEMP TRIGGER sfm_bench_no_fit_upd BEFORE UPDATE ON station_fit WHEN OLD.shapes='" + store::OVERVIEW_FIT_KEY + "' OR NEW.shapes='" + store::OVERVIEW_FIT_KEY + "' BEGIN SELECT RAISE(ABORT, 'updated fit'); END;")
+    }
+    let bg_from = s1.ran.length()
     core1.maint_begin()
     let mut steps = 0
     let mut max_step_us = 0L
@@ -184,15 +226,23 @@ test "station_fit_maint: 20x64KB upgraded DB foreground stays zero-read/zero-wri
       total_step_us += dt
       steps += 1
     }
+    let bg_fit_writes = sto_count_sql(s1, bg_from, sfm_is_fit_write)
+    sfm_must(bg_fit_writes == want_writes, mode + " bg fit_writes=" + bg_fit_writes.to_string() + " want " + want_writes.to_string())
     sfm_must(steps == 10, mode + " 20 stations at n=2 must finish in 10 steps, got " + steps.to_string())
     sfm_must(!core1.maint_has("station.fit"), mode + " station.fit done")
     sfm_must(sfm_count_fit_rows(core1.db, store::OVERVIEW_FIT_KEY) == 20, mode + " 20 OVERVIEW_FIT_KEY rows")
     sfm_must(sfm_count_fit_rows(core1.db, store::PAGE_CLEAN_KEY) == 20, mode + " 20 PAGE_CLEAN_KEY rows")
-    sfm_must(!core1.take_fit_remade(), mode + " 20 healthy stations must not set fit_remade")
+    let remade = core1.take_fit_remade()
+    if mode == "both_missing" {
+      sfm_must(remade.length() == 20, "both_missing records 20 newly written OVERVIEW_FIT_KEY stations, got " + remade.length().to_string())
+    } else {
+      sfm_must(remade.length() == 0, "page_clean_only records 0 fit_remade, got " + remade.length().to_string())
+    }
     let _ = core1.station_rows_of(ws, srm_host())
     sfm_must(core1.overview_cache.station_rows.fits_checked.get(ws) == Some(true), mode + " fits_checked set once backfilled")
     cw_say("SFM_BENCH," + mode + ",bg_maint,fg_us=" + fg_us.to_string() + ",fg_sql=" + fg_sql.to_string() +
       ",fg_s_json_reads=" + fg_json_reads.to_string() + ",fg_fit_writes=" + fg_fit_writes.to_string() +
+      ",bg_fit_writes=" + bg_fit_writes.to_string() +
       ",steps=" + steps.to_string() + ",step_max_us=" + max_step_us.to_string() + ",step_total_us=" + total_step_us.to_string())
     s1.dispose()
   }
@@ -208,7 +258,6 @@ test "station_fit_maint: missing page/clean/1 never rewrites OVERVIEW_FIT_KEY an
     params=[base_codec::json_str(ws + "/st-00"), base_codec::json_str(store::OVERVIEW_FIT_KEY)])
   mt_run(core.db, "INSERT INTO station_fit(address,shapes,readable) VALUES (?,?,1)",
     params=[base_codec::json_str(ws + "/st-01"), base_codec::json_str(store::OVERVIEW_FIT_KEY)])
-  // Reject any INSERT or UPDATE touching OVERVIEW_FIT_KEY during backfill.
   mt_run(core.db, "CREATE TEMP TRIGGER sfm_no_fit_ins BEFORE INSERT ON station_fit WHEN NEW.shapes='" + store::OVERVIEW_FIT_KEY + "' BEGIN SELECT RAISE(ABORT, 'rewrote fit'); END;")
   mt_run(core.db, "CREATE TEMP TRIGGER sfm_no_fit_upd BEFORE UPDATE ON station_fit WHEN OLD.shapes='" + store::OVERVIEW_FIT_KEY + "' OR NEW.shapes='" + store::OVERVIEW_FIT_KEY + "' BEGIN SELECT RAISE(ABORT, 'updated fit'); END;")
 
@@ -219,11 +268,11 @@ test "station_fit_maint: missing page/clean/1 never rewrites OVERVIEW_FIT_KEY an
   sfm_must(sfm_count_fit_rows(core.db, store::PAGE_CLEAN_KEY) == 2, "2 PAGE_CLEAN_KEY rows written")
   sfm_must(core.overview_readable(ws + "/st-00") == Some(false), "readable=0 preserved")
   sfm_must(core.overview_readable(ws + "/st-01") == Some(true), "readable=1 preserved")
-  sfm_must(!core.take_fit_remade(), "existing readable=0 must not trigger fit_remade when only page/clean/1 was backfilled")
+  sfm_must(core.take_fit_remade().length() == 0, "PAGE_CLEAN_KEY-only backfill emits 0 fit_remade")
   s.dispose()
 }
 
-test "station_fit_maint: corrupt overview JSON writes 0/0, sets fit_remade, and terminates" {
+test "station_fit_maint: corrupt overview JSON writes 0/0, records station in fit_remade, and terminates" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let ws = "ws-sfm-bad"
@@ -239,38 +288,157 @@ test "station_fit_maint: corrupt overview JSON writes 0/0, sets fit_remade, and 
   sfm_must(core.overview_readable(ws + "/st-00") == Some(false), "corrupt JSON writes OVERVIEW_FIT_KEY=0")
   let clean = sql::col_int(mt_rows(core.db, "SELECT readable FROM station_fit WHERE address='" + ws + "/st-00' AND shapes='" + store::PAGE_CLEAN_KEY + "'")[0], 0)
   sfm_must(clean == 0, "corrupt JSON writes PAGE_CLEAN_KEY=0")
-  sfm_must(core.take_fit_remade(), "corrupt JSON sets fit_remade=true")
-  sfm_must(!core.take_fit_remade(), "take_fit_remade clears flag")
+  let remade = core.take_fit_remade()
+  sfm_must(remade.length() == 1 && remade.contains(ws + "/st-00"), "corrupt JSON adds station to fit_remade")
+  sfm_must(core.take_fit_remade().length() == 0, "take_fit_remade clears set")
   let again = core.maint_station_fit_step(None, 2)
   sfm_must(again is store::MaintStepped::More(false), "second step returns More(false)")
   s.dispose()
 }
 
-test "station_fit_maint: preemption rolls back writes, leaves fit_remade false, and retries cleanly" {
+test "station_fit_maint: mid-write preemption rolls back atomically, preserves prior fit_remade, and retries once" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let ws = "ws-sfm-preempt"
-  let core = sfm_core(rt, s, ws, 1, 1)
+  let core = sfm_core(rt, s, ws, 5, 1)
   mt_run(core.db, "UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'",
-    params=[base_codec::json_str(sfm_overview_json(ws + "/st-00", 1, "ok", true)), base_codec::json_str(ws + "/st-00")])
+    params=[base_codec::json_str(sfm_overview_json(ws + "/st-01", 1, "ok", true)), base_codec::json_str(ws + "/st-01")])
   mt_run(core.db, "DELETE FROM station_fit")
+
+  // Step 1 commits st-00 (leaving st-00 in fit_remade, un-drained).
+  let s1_res = core.maint_station_fit_step(Some(sql::budget(give_way=true)), 1)
+  sfm_must(s1_res is store::MaintStepped::More(true), "step 1 has more")
+  sfm_must(core.jobs_kept.fit_cursor == ws + "/st-00", "cursor advanced to st-00")
+  sfm_must(core.jobs_kept.fit_remade.contains(ws + "/st-00"), "st-00 recorded in fit_remade")
+
+  // Step 2 writes 4 stations; an AFTER INSERT trigger ensures the first INSERT crosses STQ_YIELD_EVERY=50 VM steps
+  // so `give_way=true` deterministically preempts mid-write after `observe_writes` sets `waiting`.
+  mt_run(core.db, "CREATE TEMP TRIGGER sfm_preempt_spin AFTER INSERT ON station_fit BEGIN SELECT count(*) FROM station AS a, station AS b, station AS c, station AS d; END;")
+  let attempted : Array[Bool] = [false]
+  core.db.observe_writes(fn(stmt : String) -> Unit {
+    if !attempted[0] && stmt.contains("station_fit") && stmt.contains("INSERT") {
+      attempted[0] = true
+      s.set_waiting(true)
+    }
+  })
+  let s2_pre = core.maint_station_fit_step(Some(sql::budget(give_way=true)), 4)
+  s.set_waiting(false)
+  core.db.observe_writes(fn(_ : String) -> Unit {})
+  mt_run(core.db, "DROP TRIGGER sfm_preempt_spin;")
+  sfm_must(attempted[0], "first station_fit INSERT was attempted before preemption")
+  sfm_must(s2_pre is store::MaintStepped::Out, "step 2 preempted mid-write")
+  sfm_must(sql::col_int(mt_rows(core.db, "SELECT count(*) FROM station_fit WHERE address != '" + ws + "/st-00'")[0], 0) == 0, "preemption rolled back all st-01..st-04 keys")
+  sfm_must(core.jobs_kept.fit_cursor == ws + "/st-00", "preemption leaves cursor at st-00")
+  sfm_must(core.jobs_kept.fit_remade.contains(ws + "/st-00") && !core.jobs_kept.fit_remade.contains(ws + "/st-01"), "prior fit_remade kept, preempted stations excluded")
+
+  // Retry commits st-01..st-04 and reports all five stations once.
+  let s2_ok = core.maint_station_fit_step(Some(sql::budget(give_way=true)), 4)
+  sfm_must(s2_ok is store::MaintStepped::More(false), "retry finishes st-01..st-04")
+  sfm_must(core.overview_readable(ws + "/st-01") == Some(false), "retry wrote OVERVIEW_FIT_KEY=0")
+  sfm_must(sfm_count_fit_rows(core.db, store::PAGE_CLEAN_KEY) == 5, "retry wrote PAGE_CLEAN_KEY")
+  let remade = core.take_fit_remade()
+  sfm_must(remade.length() == 5 && remade.contains(ws + "/st-00") && remade.contains(ws + "/st-01") && remade.contains(ws + "/st-04"), "all five stations notified once")
+  sfm_must(core.take_fit_remade().length() == 0, "no duplicate notification")
+  s.dispose()
+}
+
+test "station_fit_maint: budgeted COMMIT failure rolls back both keys, keeps cursor, and retries cleanly" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let ws = "ws-sfm-commit"
+  let core = sfm_core(rt, s, ws, 1, 1)
+  mt_run(core.db, "DELETE FROM station_fit")
+
+  s.fail_commits = 1
+  let failed = core.maint_station_fit_step(Some(sql::budget(give_way=true)), 2)
+  sfm_must(s.fail_commits == 0, "injected COMMIT failure fired")
+  sfm_must(failed is store::MaintStepped::Failed(_), "budgeted COMMIT failure returns Failed")
+  sfm_must(sfm_count_fit_rows(core.db, store::OVERVIEW_FIT_KEY) == 0, "COMMIT failure rolled back OVERVIEW_FIT_KEY")
+  sfm_must(sfm_count_fit_rows(core.db, store::PAGE_CLEAN_KEY) == 0, "COMMIT failure rolled back PAGE_CLEAN_KEY")
+  sfm_must(core.jobs_kept.fit_cursor == "", "COMMIT failure did not advance cursor")
+  sfm_must(core.jobs_kept.fit_remade.length() == 0, "COMMIT failure added nothing to fit_remade")
+
+  let retried = core.maint_station_fit_step(Some(sql::budget(give_way=true)), 2)
+  sfm_must(retried is store::MaintStepped::More(false), "retry finishes after COMMIT failure")
+  sfm_must(sfm_count_fit_rows(core.db, store::OVERVIEW_FIT_KEY) == 1, "retry committed OVERVIEW_FIT_KEY")
+  sfm_must(sfm_count_fit_rows(core.db, store::PAGE_CLEAN_KEY) == 1, "retry committed PAGE_CLEAN_KEY")
+  let remade = core.take_fit_remade()
+  sfm_must(remade.length() == 1 && remade.contains(ws + "/st-00"), "retry notifies station once")
+  sfm_must(core.take_fit_remade().length() == 0, "no duplicate notification")
+  s.dispose()
+}
+
+test "station_fit_maint: 100 stations with only last missing finishes in 7 bounded-VM steps" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let ws = "ws-sfm-100"
+  let core = sfm_core(rt, s, ws, 100, 1)
+  sfm_must(core.keep_missing_overview_fits(ws), "seed 100 fits")
+  let last = ws + "/st-099"
+  mt_run(core.db, "DELETE FROM station_fit WHERE address = ?", params=[base_codec::json_str(last)])
 
   core.maint_station_fit()
   core.maint_begin()
-  s.set_waiting(true)
-  let _ = core.maint_turn(rt.now(), None, false)
-  s.set_waiting(false)
-  sfm_must(core.maint_last_step_name() == "station.fit", "maint_turn ran station.fit")
-  sfm_must(core.maint_has("station.fit"), "preempted station.fit stays queued")
-  sfm_must(sfm_count_fit_rows(core.db, store::OVERVIEW_FIT_KEY) == 0, "preemption rolled back OVERVIEW_FIT_KEY")
-  sfm_must(sfm_count_fit_rows(core.db, store::PAGE_CLEAN_KEY) == 0, "preemption rolled back PAGE_CLEAN_KEY")
-  sfm_must(!core.take_fit_remade(), "preemption must not set fit_remade")
+  let step_vms : Array[Int64] = []
+  let mut steps = 0
+  while core.maint_has("station.fit") && steps < 20 {
+    let from = s.ran.length()
+    let _ = core.maint_turn(rt.now(), None, false)
+    let vm = sto_total_vm_steps(s, from)
+    let jreads = sto_count_sql(s, from, sfm_is_s_json_read)
+    let fwrites = sto_count_sql(s, from, sfm_is_fit_key_write)
+    step_vms.push(vm)
+    if steps < 6 {
+      sfm_must(jreads == 0, "step " + (steps + 1).to_string() + " warm window reads 0 s.json")
+      sfm_must(fwrites == 0, "step " + (steps + 1).to_string() + " warm window writes 0 station_fit")
+    } else {
+      sfm_must(jreads == 1, "step 7 reads only st-099 s.json, got " + jreads.to_string())
+      sfm_must(fwrites == 2, "step 7 writes 2 keys for st-099, got " + fwrites.to_string())
+    }
+    steps += 1
+  }
+  sfm_must(steps == 7, "100 stations at page_size=16 must take 7 steps, got " + steps.to_string())
+  let mut max_warm_vm = 0L
+  for i in 0..<6 {
+    if step_vms[i] > max_warm_vm { max_warm_vm = step_vms[i] }
+  }
+  let base_warm_vm = step_vms[0]
+  sfm_must(max_warm_vm <= base_warm_vm * 2L + 200L, "warm window VM steps stay bounded: step1=" + base_warm_vm.to_string() + " max=" + max_warm_vm.to_string())
+  cw_say("SFM_100,steps=" + steps.to_string() + ",step1_vm=" + base_warm_vm.to_string() + ",max_warm_vm=" + max_warm_vm.to_string() + ",step7_vm=" + step_vms[6].to_string())
+  sfm_must(sfm_count_fit_rows(core.db, store::OVERVIEW_FIT_KEY) == 100, "all 100 OVERVIEW_FIT_KEY rows present")
+  sfm_must(sfm_count_fit_rows(core.db, store::PAGE_CLEAN_KEY) == 100, "all 100 PAGE_CLEAN_KEY rows present")
+  let remade = core.take_fit_remade()
+  sfm_must(remade.length() == 1 && remade.contains(last), "only last station notified")
+  s.dispose()
+}
 
-  let _ = core.maint_turn(rt.now() + 2000L, None, false)
-  sfm_must(!core.maint_has("station.fit"), "retry completed")
-  sfm_must(core.overview_readable(ws + "/st-00") == Some(false), "retry wrote OVERVIEW_FIT_KEY=0")
-  sfm_must(sfm_count_fit_rows(core.db, store::PAGE_CLEAN_KEY) == 1, "retry wrote PAGE_CLEAN_KEY")
-  sfm_must(core.take_fit_remade(), "committed unreadable retry sets fit_remade")
+test "station_fit_maint: external invalidation behind cursor sets fit_restart and backfills after wrap" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let ws = "ws-sfm-restart"
+  let core = sfm_core(rt, s, ws, 20, 1)
+  sfm_must(core.keep_missing_overview_fits(ws), "seed 20 fits")
+
+  core.maint_station_fit()
+  core.maint_begin()
+  let _ = core.maint_turn(rt.now(), None, false)
+  sfm_must(core.jobs_kept.fit_cursor == ws + "/st-15", "step 1 advances cursor to st-15, got " + core.jobs_kept.fit_cursor)
+
+  mt_run(core.db, "DELETE FROM station_fit WHERE address = ?", params=[base_codec::json_str(ws + "/st-00")])
+  core.maint_station_fit()
+  sfm_must(core.jobs_kept.fit_restart, "external invalidation behind cursor sets fit_restart")
+
+  let mut steps = 0
+  while core.maint_has("station.fit") && steps < 20 {
+    let _ = core.maint_turn(rt.now(), None, false)
+    steps += 1
+  }
+  sfm_must(!core.maint_has("station.fit"), "rescan finished")
+  sfm_must(!core.jobs_kept.fit_restart && core.jobs_kept.fit_cursor == "", "fit_restart and cursor cleared after wrap")
+  sfm_must(sfm_count_fit_rows(core.db, store::OVERVIEW_FIT_KEY) == 20, "st-00 OVERVIEW_FIT_KEY backfilled after wrap")
+  sfm_must(sfm_count_fit_rows(core.db, store::PAGE_CLEAN_KEY) == 20, "st-00 PAGE_CLEAN_KEY backfilled after wrap")
+  let remade = core.take_fit_remade()
+  sfm_must(remade.length() == 1 && remade.contains(ws + "/st-00"), "st-00 notified after wrap")
   s.dispose()
 }
 
@@ -307,7 +475,7 @@ test "station_fit_maint: WAL backpressure defers station.fit 200ms and kicks wor
   for end in ["", "-wal", "-shm"] { let _ = unsafe { w198_unlink((path + end).as_cstr()) } }
 }
 
-test "station_fit_maint: read-only and unauthenticated do zero reads, zero writes, and do not queue" {
+test "station_fit_maint: read-only and unauthenticated do zero writes and do not queue" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let ws = "ws-sfm-ro"
@@ -316,55 +484,50 @@ test "station_fit_maint: read-only and unauthenticated do zero reads, zero write
 
   core.db.set_read_only(true)
   let ro_from = s.ran.length()
-  sfm_must(!core.ensure_overview_fits_queued(ws), "read-only returns false")
+  let _ = core.station_rows_of(ws, srm_host())
+  sfm_must(!core.overview_fit_allows(ws + "/st-00"), "read-only overview_fit_allows false for missing fit")
   core.maint_station_fit()
   core.maint_open()
-  sfm_must(s.ran.length() == ro_from, "read-only executes zero SQL")
+  sfm_must(sto_count_sql(s, ro_from, sfm_is_fit_write) == 0, "read-only performs zero station_fit writes")
   sfm_must(!core.maint_has("station.fit"), "read-only does not queue")
   core.db.set_read_only(false)
 
   core.membership.set_unauthenticated(true)
   let ua_from = s.ran.length()
-  sfm_must(!core.ensure_overview_fits_queued(ws), "unauthenticated returns false")
+  let _ = core.station_rows_of(ws, srm_host())
+  sfm_must(!core.overview_fit_allows(ws + "/st-00"), "unauthenticated overview_fit_allows false for missing fit")
   core.maint_station_fit()
   core.maint_open()
-  sfm_must(s.ran.length() == ua_from, "unauthenticated executes zero SQL")
+  sfm_must(sto_count_sql(s, ua_from, sfm_is_fit_write) == 0, "unauthenticated performs zero station_fit writes")
   sfm_must(!core.maint_has("station.fit"), "unauthenticated does not queue")
   core.membership.set_unauthenticated(false)
   sfm_must(sfm_count_fit_rows(core.db, store::OVERVIEW_FIT_KEY) == 0, "no writes occurred")
   s.dispose()
 }
 
-test "station_fit_maint: EQP uses covering station index and station_fit PK with zero SCAN" {
+test "station_fit_maint: EQP reuses production SQL with zero real-table SCAN and zero temp B-tree" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let ws = "ws-sfm-eqp"
   let core = sfm_core(rt, s, ws, 2, 1)
-  let miss = " AND (NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1) OR NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes="
-  let scoped_q = "SELECT 1 FROM station s WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview'" + miss + "?4)) LIMIT 1"
-  let unscoped_q = "SELECT 1 FROM station s WHERE s.kind='overview'" + miss + "?2)) LIMIT 1"
-  let pick_q = "SELECT s.address, " +
-  "EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1), " +
-  "EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?2) " +
-  "FROM station s WHERE s.kind='overview' " +
-  "AND (NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1) " +
-  "OR NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?2)) " +
-  "ORDER BY s.address LIMIT ?3"
 
-  sfm_assert_eqp("scoped_probe", sfm_eqp(core.db, scoped_q, [
-    base_codec::json_str(store::OVERVIEW_FIT_KEY),
-    base_codec::json_str(ws + "/"),
-    base_codec::json_str(ws + "0"),
-    base_codec::json_str(store::PAGE_CLEAN_KEY),
-  ]))
-  sfm_assert_eqp("unscoped_probe", sfm_eqp(core.db, unscoped_q, [
-    base_codec::json_str(store::OVERVIEW_FIT_KEY),
-    base_codec::json_str(store::PAGE_CLEAN_KEY),
-  ]))
-  sfm_assert_eqp("step_select", sfm_eqp(core.db, pick_q, [
+  let any_plan = sfm_eqp(core.db, STATION_OVERVIEW_ANY_SQL, [])
+  cw_say("SFM_EQP,overview_any," + any_plan)
+  sfm_must(any_plan.contains("COVERING INDEX station_kind_addr_confirmed") || any_plan.contains("COVERING INDEX station_kind_address"), "overview_any uses covering index: " + any_plan)
+  sfm_must(!sfm_has_real_scan(any_plan), "overview_any has no real-table SCAN: " + any_plan)
+  sfm_must(!any_plan.contains("USE TEMP B-TREE"), "overview_any has no temp B-tree: " + any_plan)
+
+  sfm_assert_eqp_window("fit_page", sfm_eqp(core.db, STATION_FIT_PAGE_SQL, [
     base_codec::json_str(store::OVERVIEW_FIT_KEY),
     base_codec::json_str(store::PAGE_CLEAN_KEY),
-    base_codec::json_int(3),
+    base_codec::json_str(""),
+    base_codec::json_int(16),
   ]))
+
+  let (fill_sql, _, _) = station_fit_fill_sql(core.db)
+  let fill_plan = sfm_eqp(core.db, fill_sql, [base_codec::json_str("[\"" + ws + "/st-00\"]")])
+  cw_say("SFM_EQP,fill," + fill_plan)
+  sfm_must(!sfm_has_real_scan(fill_plan), "fill has no real-table SCAN (json_each virtual scan allowed): " + fill_plan)
+  sfm_must(!fill_plan.contains("USE TEMP B-TREE"), "fill has no temp B-tree: " + fill_plan)
   s.dispose()
 }

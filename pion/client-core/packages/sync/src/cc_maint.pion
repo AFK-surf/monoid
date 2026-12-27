@@ -285,8 +285,17 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   if store::maint_entry_person_pending(db) {
     self.maint_add(maint_task("entry.person", MaintJob::EntryPerson))
   }
-  if has_missing_overview_fits(db, "") is sql::SqlResult::Ok(true) {
-    self.maint_add(maint_task("station.fit", MaintJob::StationFit))
+  if db.verified_tables.contains("station_fit") {
+    match store::rows_typed(db, STATION_OVERVIEW_ANY_SQL, [], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+      sql::SqlResult::Ok(rows) => {
+        if rows.length() > 0 {
+          self.maint_station_fit()
+        } else {
+          self.jobs_kept.fit_done_tables = self.rows_tables()
+        }
+      }
+      sql::SqlResult::Err(_) => ()
+    }
   }
   if db.tasks_later.contains("md.copy") {
     self.maint_add(maint_task("md.copy", MaintJob::MdCopy))
@@ -363,7 +372,13 @@ pub fn ClientCore::maint_file_trim(self : ClientCore) -> Unit {
 
 /// Backfill missing `station_fit` rows off foreground reads (`station.fit`).
 pub fn ClientCore::maint_station_fit(self : ClientCore) -> Unit {
-  if !self.db.is_closed() && !self.db.is_read_only() && !self.membership.is_unauthenticated() && !self.maint_has("station.fit") {
+  if self.db.is_closed() || self.db.is_read_only() || self.membership.is_unauthenticated() || !self.db.verified_tables.contains("station_fit") {
+    return
+  }
+  if self.jobs_kept.fit_cursor.length() > 0 && self.rows_tables() != self.jobs_kept.fit_pass_tables {
+    self.jobs_kept.fit_restart = true
+  }
+  if !self.maint_has("station.fit") {
     self.maint_add(maint_task("station.fit", MaintJob::StationFit))
   }
 }
@@ -580,6 +595,11 @@ fn ClientCore::maint_clear_pending(self : ClientCore) -> Unit {
     p.prune.release_watch()
   }
   self.maint.pending = []
+  self.jobs_kept.fit_cursor = ""
+  self.jobs_kept.fit_restart = false
+  self.jobs_kept.fit_pass_tables = ""
+  self.jobs_kept.fit_done_tables = ""
+  self.jobs_kept.fit_remade.clear()
 }
 
 fn ClientCore::maint_drop(self : ClientCore, t : MaintTask) -> Unit {

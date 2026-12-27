@@ -137,6 +137,12 @@ test "sync: choose_rows respects auth transition and optimistic puts over choose
   let _ = core.station_rows_of("ws1", srm_host())
   let row_in = [base_codec::json_obj([("station", base_codec::json_str("ws1/st-1")), ("acceptAutoChats", base_codec::json_bool(false))])]
 
+  // 0) Before station_fit records a verdict, choose_rows withholds overview.
+  let unval = core.choose_rows(row_in)
+  srm_must(!present::cj_is_obj(present::cj_at(unval[0], "overview")), "unvalidated choose_rows withholds overview")
+  mt_run(core.db, "INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,1)",
+    params=[base_codec::json_str("ws1/st-1"), base_codec::json_str(store::OVERVIEW_FIT_KEY)])
+
   // 1) Unauthorized first: must return no overview and must NOT poison choose_row_parts with None.
   let _ = core.membership.install_pending_auth_confirm("ws1", 1L, 1L)
   let unauth = core.choose_rows(row_in)

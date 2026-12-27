@@ -440,3 +440,66 @@ test "station tally: fit-only OverviewChanged refreshes station accounts and fra
   let after_upgrade = core.overview_cache.row_versions.get(st2).unwrap_or(0L)
   tch_must(after_upgrade == before_upgrade + 1L, "same-frame part then row OverviewChanged bumps row_versions once: " + before_upgrade.to_string() + " -> " + after_upgrade.to_string())
 }
+
+test "touched refresh: station.fit scopes all 10 readers by station or workspace and skips unrelated workspaces" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let held = HeldStation::new()
+  let core = ops_core(rt, sim_db, held)
+  let st1 = OPS_WS + "/st1"
+  let st2 = OPS_WS + "/st2"
+  let other_ws = "ws-other"
+  let other_st = other_ws + "/st9"
+
+  // Register a chat that reads st1 accounts (`chat_accounts.shown`) and one that reads other_st.
+  let chat_st1 = protocol::Topic::{
+    name: "chat",
+    params: [("station", base_codec::json_str(st1)), ("session", base_codec::json_str("s-1"))],
+  }
+  let chat_other = protocol::Topic::{
+    name: "chat",
+    params: [("station", base_codec::json_str(other_st)), ("session", base_codec::json_str("s-2"))],
+  }
+  core.transcripts.chat_accounts.shown.set(chat_ident(chat_st1), [st1])
+  core.transcripts.chat_accounts.shown.set(chat_ident(chat_other), [other_st])
+
+  // Empty fit_remade emits nothing.
+  tch_must(core.touched_refresh().length() == 0, "empty fit_remade emits no refresh")
+
+  // Mark st1 newly fitted (covers both 0 and 1 verdicts pushed into jobs_kept.fit_remade).
+  core.jobs_kept.fit_remade.set(st1, true)
+  let told = core.touched_refresh()
+  let by_name : Map[String, (protocol::Topic) -> Bool] = Map::new()
+  for pair in told {
+    by_name.set(pair.0, pair.1)
+  }
+  for name in ["chat", "stations", "newChat", "connect", "connectCandidates", "shareIn", "pick", "stationMove", "station", "stationPart"] {
+    tch_must(by_name.contains(name), "missing topic refresh: " + name)
+  }
+  let match_of = fn(name : String, params : Array[(String, base_codec::Json)]) -> Bool {
+    match by_name.get(name) {
+      Some(pred) => pred(protocol::Topic::{ name, params })
+      None => false
+    }
+  }
+  let s = fn(k : String, v : String) -> (String, base_codec::Json) { (k, base_codec::json_str(v)) }
+  tch_must(match_of("chat", [s("station", st1), s("session", "s-1")]), "chat reading st1 refreshes")
+  tch_must(!match_of("chat", [s("station", other_st), s("session", "s-2")]), "chat reading other workspace skipped")
+  for name in ["stations", "newChat", "connect", "connectCandidates", "shareIn"] {
+    tch_must(match_of(name, [s("scope", OPS_WS)]), name + " same workspace refreshes")
+    tch_must(!match_of(name, [s("scope", other_ws)]), name + " unrelated workspace skipped")
+  }
+  tch_must(match_of("pick", [s("station", st2)]), "pick in same workspace refreshes")
+  tch_must(!match_of("pick", [s("station", other_st)]), "pick in other workspace skipped")
+  tch_must(match_of("pick", [s("scope", OPS_WS)]), "pick by scope refreshes")
+  tch_must(!match_of("pick", [s("scope", other_ws)]), "pick by unrelated scope skipped")
+  tch_must(match_of("stationMove", [s("station", st2)]), "stationMove in same workspace refreshes")
+  tch_must(!match_of("stationMove", [s("station", other_st)]), "stationMove in other workspace skipped")
+  for name in ["station", "stationPart"] {
+    tch_must(match_of(name, [s("station", st1)]), name + " exact station refreshes")
+    tch_must(!match_of(name, [s("station", st2)]), name + " sibling station skipped")
+    tch_must(!match_of(name, [s("station", other_st)]), name + " other workspace station skipped")
+  }
+  // Consumed once.
+  tch_must(core.touched_refresh().length() == 0, "fit_remade cleared after touched_refresh")
+}

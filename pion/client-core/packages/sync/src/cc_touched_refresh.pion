@@ -107,10 +107,12 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
   let (slack, slack_names) = self.take_slack_touched()
   // (what the vaults hold changed: the chats shown answer their vault cards by it, `cc_vault_views.pion`)
   let vault_cards = self.take_vault_touched()
-  // (a stuck chat's: the accounts it may go on with)
+  // (a stuck chat's accounts, plus stations newly given an `OVERVIEW_FIT_KEY` verdict by background `station.fit`)
+  let fit_stations = self.take_fit_remade()
   let accounts : Map[String, Bool] = Map::new()
   for st in self.frame_touched.accounts.keys() { accounts.set(st, true) }
   self.frame_touched.accounts.clear()
+  for st in fit_stations.keys() { accounts.set(st, true) }
   let chat_accounts = self.transcripts.chat_accounts
   if vault_cards || slack.length() > 0 || chat_sessions.length() > 0 || chat_accounts.reads_any(accounts) {
     out.push(("chat", fn(topic : protocol::Topic) -> Bool {
@@ -153,10 +155,38 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
       out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
     }
   }
-  // a station overview found unreadable in background `station.fit` (`station_fit_maint.pion`): refresh readers
-  if self.take_fit_remade() {
-    for name in ["stations", "newChat", "pick", "station", "stationPart"] {
-      out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
+  // station overviews given a new `OVERVIEW_FIT_KEY` verdict in background `station.fit` (`station_fit_maint.pion`): refresh scoped readers
+  if fit_stations.length() > 0 {
+    let fit_ws : Map[String, Bool] = Map::new()
+    for st in fit_stations.keys() {
+      fit_ws.set(choose_scope_of(st), true)
+    }
+    let in_ws = fn(topic : protocol::Topic) -> Bool {
+      let topic_scope = topic_text(topic, "scope")
+      let ws = if topic_scope.length() > 0 { topic_scope } else { self.workspace }
+      ws.length() == 0 || fit_ws.contains(ws)
+    }
+    let in_pick = fn(topic : protocol::Topic) -> Bool {
+      let st = topic_text(topic, "station")
+      if st.length() > 0 {
+        fit_ws.contains(choose_scope_of(st))
+      } else {
+        in_ws(topic)
+      }
+    }
+    let in_move = fn(topic : protocol::Topic) -> Bool {
+      fit_ws.contains(choose_scope_of(topic_text(topic, "station")))
+    }
+    let in_station = fn(topic : protocol::Topic) -> Bool {
+      fit_stations.contains(topic_text(topic, "station"))
+    }
+    for name in ["stations", "newChat", "connect", "connectCandidates", "shareIn"] {
+      out.push((name, in_ws))
+    }
+    out.push(("pick", in_pick))
+    out.push(("stationMove", in_move))
+    for name in ["station", "stationPart"] {
+      out.push((name, in_station))
     }
   }
   // the team's replies on the chats' bug reports read or dismissed (`cc_chat_subchats.pion`)

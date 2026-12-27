@@ -1,136 +1,159 @@
 // Background budgeted backfill for missing `station_fit` rows (`station.fit`),
-// keeping foreground `subscribe:stations` / `station_rows_of` strictly O(1) index-only.
+// keeping foreground `subscribe:stations` / `station_rows_of` strictly O(1) index-only
+// and bounding each background step to a fixed covering-index cursor window.
 
 import "base_codec"
 import "present"
 import "sql"
 import "store"
 
-/// O(1) covering-index probe (`station_kind_addr_confirmed` + `station_fit` PK) checking whether
-/// any overview row lacks either `OVERVIEW_FIT_KEY` or `PAGE_CLEAN_KEY`. Reads no `station.json`.
-pub fn has_missing_overview_fits(db : sql::Sql, workspace : String) -> sql::SqlResult[Bool] {
-  if !db.verified_tables.contains("station_fit") { return sql::SqlResult::Ok(false) }
-  let miss = " AND (NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1) OR NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes="
-  let (stmt, params) = if workspace.length() > 0 {
-    (
-      "SELECT 1 FROM station s WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview'" + miss + "?4)) LIMIT 1",
-      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0"), sql::SqlParam::Text(store::PAGE_CLEAN_KEY)],
-    )
-  } else {
-    (
-      "SELECT 1 FROM station s WHERE s.kind='overview'" + miss + "?2)) LIMIT 1",
-      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(store::PAGE_CLEAN_KEY)],
-    )
-  }
-  match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length() > 0)
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
+/// O(1) index seek checking whether the database holds any overview row.
+pub let STATION_OVERVIEW_ANY_SQL : String = "SELECT 1 FROM station WHERE kind='overview' LIMIT 1"
+
+/// Bounded covering-index window query without `NOT EXISTS` filtering so every step
+/// inspects at most `LIMIT` index entries regardless of how long a warm prefix grows.
+pub let STATION_FIT_PAGE_SQL : String = "SELECT s.address, " +
+"EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1), " +
+"EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?2) " +
+"FROM station s WHERE s.kind='overview' AND s.address > ?3 " +
+"ORDER BY s.address LIMIT ?4"
+
+/// Build the overview payload read query used by `station.fit` (exported for EQP tests).
+pub fn station_fit_fill_sql(db : sql::Sql) -> (String, Bool, Bool) {
+  let has_fields = store::has_overview_fields(db)
+  let split = store::has_overview_profiles(db)
+  let fill = "SELECT s.address,s.json," + store::overview_fields_json_sql(db) +
+  "," + (if split { store::overview_profiles_sql(db) } else { "NULL" }) +
+  " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+  (fill, has_fields, split)
 }
 
-/// Enqueue `station.fit` if any overview row in `workspace` still lacks a fit key.
-/// Returns `true` only when the foreground memo may mark `fits_checked` for `workspace`.
-pub fn ClientCore::ensure_overview_fits_queued(self : ClientCore, workspace : String) -> Bool {
-  if !self.db.verified_tables.contains("station_fit") { return true }
-  if self.db.is_read_only() || self.membership.is_unauthenticated() { return false }
-  match has_missing_overview_fits(self.db, workspace) {
-    sql::SqlResult::Ok(false) => true
-    sql::SqlResult::Ok(true) => {
-      self.maint_station_fit()
+/// Whether `station`'s overview is validated readable for non-row projections.
+/// Unvalidated overviews (`None`) stay withheld and enqueue `station.fit` while writable.
+pub fn ClientCore::overview_fit_allows(self : ClientCore, station : String) -> Bool {
+  if !self.db.verified_tables.contains("station_fit") {
+    return true
+  }
+  match self.overview_readable_cached(station) {
+    Some(true) => true
+    Some(false) => false
+    None => {
+      if !self.db.is_read_only() && !self.membership.is_unauthenticated() && self.jobs_kept.fit_done_tables != self.rows_tables() {
+        self.maint_station_fit()
+      }
       false
     }
-    sql::SqlResult::Err(_) => false
   }
 }
 
-/// Run one budgeted `station.fit` step filling at most `n` stations' missing keys.
-/// Both the missing-key scan/fill reads and writes execute inside `maint_within` so a
-/// preemption rolls back atomically and never sets `jobs_kept.fit_remade`.
+/// Run one budgeted `station.fit` cursor step scanning at most `max(16, n * 8)` overview rows
+/// and filling at most `n` stations' missing keys. Cursor and `fit_remade` advance only on
+/// `Within::Done` so preemption or commit failure rolls back cleanly without losing progress.
 pub fn ClientCore::maint_station_fit_step(self : ClientCore, b : Option[sql::Budget], n : Int) -> store::MaintStepped {
   if !self.db.verified_tables.contains("station_fit") || self.db.is_read_only() || self.membership.is_unauthenticated() {
     return store::MaintStepped::More(false)
   }
   let limit = if n < 1 { 1 } else { n }
-  let w = store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[(Bool, Bool)] {
-    let pick_sql = "SELECT s.address, " +
-    "EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1), " +
-    "EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?2) " +
-    "FROM station s WHERE s.kind='overview' " +
-    "AND (NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1) " +
-    "OR NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?2)) " +
-    "ORDER BY s.address LIMIT ?3"
+  let page_size = if n * 8 > 16 { n * 8 } else { 16 }
+  let cursor = self.jobs_kept.fit_cursor
+  let w = store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[(Bool, String, Array[String])] {
     let pick_params = [
       sql::SqlParam::Text(store::OVERVIEW_FIT_KEY),
       sql::SqlParam::Text(store::PAGE_CLEAN_KEY),
-      sql::SqlParam::Int64((limit + 1).to_int64()),
+      sql::SqlParam::Text(cursor),
+      sql::SqlParam::Int64(page_size.to_int64()),
     ]
-    let picked = match store::rows_typed(d, pick_sql, pick_params, fn(r : sql::SqlRow) -> (String, Bool, Bool) {
+    let picked = match store::rows_typed(d, STATION_FIT_PAGE_SQL, pick_params, fn(r : sql::SqlRow) -> (String, Bool, Bool) {
       (r.col_text(0), r.col_int(1) != 0, r.col_int(2) != 0)
     }) {
       sql::SqlResult::Ok(r) => r
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     if picked.length() == 0 {
-      return sql::SqlResult::Ok((false, false))
+      return sql::SqlResult::Ok((false, "", []))
     }
-    let has_more = picked.length() > limit
-    let take = if has_more { limit } else { picked.length() }
     let keys : Array[base_codec::Json] = []
     let flags : Map[String, (Bool, Bool)] = Map::new()
-    for i in 0..<take {
+    let mut last_filled_addr = ""
+    let mut examined_all = true
+    for i in 0..<picked.length() {
       let item = picked[i]
-      keys.push(base_codec::json_str(item.0))
-      flags.set(item.0, (item.1, item.2))
-    }
-    let split = store::has_overview_profiles(d)
-    let has_fields = store::has_overview_fields(d)
-    let fill = "SELECT s.address,s.json," + store::overview_fields_json_sql(d) +
-    "," + (if split { store::overview_profiles_sql(d) } else { "NULL" }) +
-    " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
-    let keys_json = base_codec::json_stringify(base_codec::json_arr(keys))
-    let rows = match store::rows_typed(d, fill, [sql::SqlParam::Text(keys_json)], fn(r : sql::SqlRow) -> (String, String) {
-      (r.col_text(0), store::merge_overview_fields_and_profiles_json(r.col_text(1), if has_fields { r.col_opt_text(2) } else { None }, if split { r.col_opt_text(3) } else { None }))
-    }) {
-      sql::SqlResult::Ok(r) => r
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    }
-    let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-    let tx = sql::Burst::in_step(d)
-    let mut step_unreadable = false
-    for r in rows {
-      let (has_fit, has_clean) = match flags.get(r.0) {
-        Some(f) => f
-        None => continue
-      }
-      let (fit, mask) = match base_codec::json_parse(r.1) {
-        base_codec::JsonParseResult::Ok(v) => (
-          if !has_fit { present::overview_fits(v, clock, r.0) } else { true },
-          if !has_clean { store::station_page_clean_mask(v) } else { 0L },
-        )
-        base_codec::JsonParseResult::Err(_) => (false, 0L)
-      }
-      if !has_fit {
-        match keep_overview_fit_value_in_burst(tx, r.0, fit) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
+      if !item.1 || !item.2 {
+        if keys.length() >= limit {
+          examined_all = false
+          break
         }
-        if !fit {
-          step_unreadable = true
-        }
-      }
-      if !has_clean {
-        match store::write_station_page_clean_in_burst(tx, r.0, mask) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
+        keys.push(base_codec::json_str(item.0))
+        flags.set(item.0, (item.1, item.2))
+        last_filled_addr = item.0
       }
     }
-    sql::SqlResult::Ok((has_more, step_unreadable))
+    let (has_more, next_cursor) = if !examined_all {
+      (true, last_filled_addr)
+    } else if picked.length() == page_size {
+      (true, picked[picked.length() - 1].0)
+    } else {
+      (false, "")
+    }
+    let remade_addrs : Array[String] = []
+    if keys.length() > 0 {
+      let (fill, has_fields, split) = station_fit_fill_sql(d)
+      let keys_json = base_codec::json_stringify(base_codec::json_arr(keys))
+      let rows = match store::rows_typed(d, fill, [sql::SqlParam::Text(keys_json)], fn(r : sql::SqlRow) -> (String, String) {
+        (r.col_text(0), store::merge_overview_fields_and_profiles_json(r.col_text(1), if has_fields { r.col_opt_text(2) } else { None }, if split { r.col_opt_text(3) } else { None }))
+      }) {
+        sql::SqlResult::Ok(r) => r
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+      let tx = sql::Burst::in_step(d)
+      for r in rows {
+        let (has_fit, has_clean) = match flags.get(r.0) {
+          Some(f) => f
+          None => continue
+        }
+        let (fit, mask) = match base_codec::json_parse(r.1) {
+          base_codec::JsonParseResult::Ok(v) => (
+            if !has_fit { present::overview_fits(v, clock, r.0) } else { true },
+            if !has_clean { store::station_page_clean_mask(v) } else { 0L },
+          )
+          base_codec::JsonParseResult::Err(_) => (false, 0L)
+        }
+        if !has_fit {
+          match keep_overview_fit_value_in_burst(tx, r.0, fit) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+          remade_addrs.push(r.0)
+        }
+        if !has_clean {
+          match store::write_station_page_clean_in_burst(tx, r.0, mask) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
+      }
+    }
+    sql::SqlResult::Ok((has_more, next_cursor, remade_addrs))
   })
-  let step = store::maint_stepped_of(w, fn(res : (Bool, Bool)) -> Bool { res.0 })
   match w {
-    sql::Within::Done((_, true)) => self.jobs_kept.fit_remade = true
-    _ => ()
+    sql::Within::Done((has_more, next_cursor, remade_addrs)) => {
+      for addr in remade_addrs {
+        self.jobs_kept.fit_remade.set(addr, true)
+      }
+      self.jobs_kept.fit_cursor = next_cursor
+      self.jobs_kept.fit_pass_tables = self.rows_tables()
+      if !has_more {
+        if self.jobs_kept.fit_restart {
+          self.jobs_kept.fit_restart = false
+          self.jobs_kept.fit_cursor = ""
+          return store::MaintStepped::More(true)
+        }
+        self.jobs_kept.fit_done_tables = self.rows_tables()
+        return store::MaintStepped::More(false)
+      }
+      store::MaintStepped::More(true)
+    }
+    _ => store::maint_stepped_of(w, fn(res : (Bool, String, Array[String])) -> Bool { res.0 })
   }
-  step
 }

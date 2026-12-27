@@ -36,8 +36,12 @@ pub struct JobsKeptState {
   /// `chat_agent` and `chat_tag` made again after the first views (`chat.remake`, cc_maint.pion), not yet told:
   /// what reads them is read again (`touched_refresh`).
   mut chat_remade : Bool
-  /// Background `station.fit` wrote an unreadable `OVERVIEW_FIT_KEY=0` row, not yet told (`touched_refresh`).
-  mut fit_remade : Bool
+  /// Cursor, restart, table-generation watermarks, and newly validated stations for background `station.fit`.
+  mut fit_cursor : String
+  mut fit_restart : Bool
+  mut fit_pass_tables : String
+  mut fit_done_tables : String
+  fit_remade : Map[String, Bool]
 }
 
 pub fn JobsKeptState::new() -> JobsKeptState {
@@ -51,7 +55,11 @@ pub fn JobsKeptState::new() -> JobsKeptState {
     epoch: 0L,
     station_epochs: Map::new(),
     chat_remade: false,
-    fit_remade: false,
+    fit_cursor: "",
+    fit_restart: false,
+    fit_pass_tables: "",
+    fit_done_tables: "",
+    fit_remade: Map::new(),
   }
 }
 
@@ -63,6 +71,11 @@ pub fn JobsKeptState::clear(self : JobsKeptState) -> Unit {
   self.asked.clear()
   self.errors.clear()
   self.resumed_jobs_read.clear()
+  self.fit_cursor = ""
+  self.fit_restart = false
+  self.fit_pass_tables = ""
+  self.fit_done_tables = ""
+  self.fit_remade.clear()
   self.epoch += 1L
 }
 
@@ -300,11 +313,14 @@ pub fn ClientCore::take_chat_remade(self : ClientCore) -> Bool {
   t
 }
 
-/// Whether `station.fit` marked any station overview unreadable since last asked (`station_fit_maint.pion`).
-pub fn ClientCore::take_fit_remade(self : ClientCore) -> Bool {
-  let t = self.jobs_kept.fit_remade
-  self.jobs_kept.fit_remade = false
-  t
+/// Stations that received a new `OVERVIEW_FIT_KEY` verdict from `station.fit` since last asked.
+pub fn ClientCore::take_fit_remade(self : ClientCore) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for addr in self.jobs_kept.fit_remade.keys() {
+    out.set(addr, true)
+  }
+  self.jobs_kept.fit_remade.clear()
+  out
 }
 
 /// `#pruneClosedJobs`: the jobs over past what the database keeps let go of, a step of the register at a time
