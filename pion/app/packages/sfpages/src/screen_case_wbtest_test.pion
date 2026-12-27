@@ -452,13 +452,93 @@ test "case button held while driving emits down:false on unmount (close, full to
   screen_done(r5.t)
   let r6 = case_rig(0, platform=3); windows_of_run(r6); let lbl6 = tr("web-pages.screen.debug.volumeUp"); let (vx6, vy6) = collections::opt_unwrap(r6.labelled(lbl6))
   let h6 = r6.ui().logs.buttons_held; let b6 = r6.ui().logs.buttons_release; let w1_pt = [(0.0, 0.0)]
+  let f6_all = r6.inputs().length()
   r6.t.press_at(vx6, vy6); let wid6 = open_w(r6)
   r6.t.in_window(wid6, fn() { w1_pt[0] = collections::opt_unwrap(r6.labelled(lbl6)); r6.t.press_at(w1_pt[0].0, w1_pt[0].1) })
+  if !(case_btn_ev(r6, f6_all) == [(233.0, true), (233.0, false), (233.0, true)]) { panic("r6 takeover not balanced") }
+  if case_down_img("volume-up") { panic("r6 W0 visual down stayed lit after preemption") }
+  let f6_late = r6.inputs().length()
+  r6.t.release(vx6, vy6)
+  if !case_btn_ev(r6, f6_late).is_empty() { panic("r6 late W0 release emitted packet") }
   let f6 = r6.inputs().length(); case_close(r6)
   if !case_btn_ev(r6, f6).is_empty() || collections::ordered_map_get_mapkey(h6, "volume-up") != Some(true) { panic("W0 close killed W1 hold") }
   r6.t.in_window(wid6, fn() { r6.t.release(w1_pt[0].0, w1_pt[0].1) })
   if !(case_btn_ev(r6, f6) == [(233.0, false)] && collections::ordered_map_get_mapkey(h6, "volume-up") is Option::None && b6.is_empty()) { panic("W1 release") }
   screen_done(r6.t)
+}
+
+///|
+test "cross-window case button Activate is blocked while held and takeover emits a balanced sequence" {
+  let open_w = fn(r : ScreenRig) -> Int {
+    r.t.set_window_beside_size(1, 1280.0, 900.0)
+    if !sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })) { panic("popout open") }
+    let w = r.t.windows_beside()[0].0; r.t.draw(); r.t.in_window(w, fn() { r.t.draw(); r.t.draw() }); r.t.draw(); w
+  }
+  // (a) W1 holds volume-up -> W0 Action::Activate emits 0 packets, W1 hold survives, W1 release finishes pair
+  let r1 = case_rig(0, platform=3); windows_of_run(r1)
+  let lbl = tr("web-pages.screen.debug.volumeUp")
+  let wid1 = open_w(r1)
+  let f1 = r1.inputs().length()
+  let w1_pt = [(0.0, 0.0)]
+  r1.t.in_window(wid1, fn() {
+    w1_pt[0] = match r1.labelled(lbl) {
+      Some(p) => p
+      Option::None => panic("T5a: missing volume-up in W1")
+    }
+    r1.t.press_at(w1_pt[0].0, w1_pt[0].1)
+  })
+  let f1_act = r1.inputs().length()
+  r1.t.act(view::Role::Button, view::Action::Activate, label=lbl); r1.t.draw()
+  if !case_btn_ev(r1, f1_act).is_empty() || collections::ordered_map_get_mapkey(r1.ui().logs.buttons_held, "volume-up") != Some(true) {
+    panic("T5a: W0 Activate disturbed W1 hold")
+  }
+  r1.t.in_window(wid1, fn() { r1.t.release(w1_pt[0].0, w1_pt[0].1) })
+  if !(case_btn_ev(r1, f1) == [(233.0, true), (233.0, false)]) {
+    panic("T5a: expected balanced W1 hold+release")
+  }
+  r1.t.close_window_beside(wid1); r1.t.draw()
+  screen_done(r1.t)
+
+  // (b) W0 holds -> W1 presses -> balanced + - +, W0 visual cleared, W1 releases, W0 late release silent, W0 close silent
+  let r2 = case_rig(0, platform=3); windows_of_run(r2)
+  let (vx2, vy2) = match r2.labelled(lbl) {
+    Some(p) => p
+    Option::None => panic("T5b: missing volume-up in W0")
+  }
+  let f2 = r2.inputs().length()
+  r2.t.press_at(vx2, vy2)
+  let wid2 = open_w(r2)
+  let w2_pt = [(0.0, 0.0)]
+  r2.t.in_window(wid2, fn() {
+    w2_pt[0] = match r2.labelled(lbl) {
+      Some(p) => p
+      Option::None => panic("T5b: missing volume-up in W1")
+    }
+    r2.t.press_at(w2_pt[0].0, w2_pt[0].1)
+  })
+  if !(case_btn_ev(r2, f2) == [(233.0, true), (233.0, false), (233.0, true)]) {
+    panic("T5b: takeover sequence mismatch")
+  }
+  if case_down_img("volume-up") {
+    panic("T5b: W0 visual down stayed lit after W1 takeover")
+  }
+  let f2_w1_rel = r2.inputs().length()
+  r2.t.in_window(wid2, fn() { r2.t.release(w2_pt[0].0, w2_pt[0].1) })
+  if !(case_btn_ev(r2, f2_w1_rel) == [(233.0, false)]) {
+    panic("T5b: W1 release mismatch")
+  }
+  let f2_w0_late = r2.inputs().length()
+  r2.t.release(vx2, vy2)
+  if !case_btn_ev(r2, f2_w0_late).is_empty() {
+    panic("T5b: late W0 pointer release emitted spurious packet")
+  }
+  let f2_close = r2.inputs().length()
+  case_close(r2)
+  if !case_btn_ev(r2, f2_close).is_empty() {
+    panic("T5b: W0 close emitted spurious packet")
+  }
+  r2.t.close_window_beside(wid2); r2.t.draw()
+  screen_done(r2.t)
 }
 
 ///|

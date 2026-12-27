@@ -2099,3 +2099,44 @@ test "closing page while driving releases active touch direct, simulator hold, a
   left_hold(r4.sess(), u4); r4.t.press_at(px4, py4); r4.t.move_to(px4 + 50.0, py4); close_screen(r4, "browser:tab-1")
   clean(r4, u4, f4, "locked", 0)
 }
+
+///|
+test "touch-to-mouse device switch before non-final unmount still releases active touch hold" {
+  let check_case = fn(r : ScreenRig, u : ScreenUi, from : Int, tag : String, want_shift : Bool) {
+    let mut err = ""
+    ui::set_pointing(Some(.Mouse))
+    u.full.set(true)
+    r.t.draw()
+    r.t.draw()
+    ui::set_pointing(Option::None)
+    let ps = collections::arr_map(collections::arr_filter(r.inputs_since(from), fn(j) {
+      settings::text(Some(j), "t") == "pointer" && kind_of_input(j) != "move"
+    }), fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons").to_int()) })
+    if !(ps == [("down", btn_primary), ("up", btn_primary)]) {
+      err = tag + " presses mismatch: len=\{ps.length()}"
+    } else if want_shift && !(r.key_names_since(from) == [("down", "Shift"), ("up", "Shift")]) {
+      err = tag + " shift mismatch: len=\{r.key_names_since(from).length()}"
+    } else if !u.gesture.fingers.is_empty() || u.gesture.mode != 0 || u.grab.untracked().0 || u.gesture.mods_down {
+      err = tag + " dirty: fingers=\{u.gesture.fingers.length()} mode=\{u.gesture.mode} grab=\{u.grab.untracked().0} mods_down=\{u.gesture.mods_down}"
+    }
+    screen_done(r.t)
+    if err != "" { panic(err) }
+  }
+  // mode 1 direct with Shift
+  let r1 = screen_rig(touch="direct"); desktop_live(r1); let u1 = r1.ui(); u1.held.press(mod_shift)
+  let (px1, py1) = r1.at(0.4, 0.4); let f1 = r1.inputs().length()
+  r1.t.press_at(px1, py1); r1.t.move_to(px1 + 50.0, py1)
+  check_case(r1, u1, f1, "T4-direct", true)
+  // mode 2 trackpad
+  let r2 = screen_rig(); desktop_live(r2); let u2 = r2.ui()
+  let (px2, py2) = r2.at(0.5, 0.5); let f2 = r2.inputs().length()
+  r2.t.press_at(px2, py2); r2.t.run_for(screen_hold_ms)
+  if u2.gesture.mode != 2 { panic("T4-pad expected mode 2") }
+  check_case(r2, u2, f2, "T4-pad", false)
+  // mode 7 simulator hold
+  let r3 = screen_rig(screen="simulator:ios-1"); simulator_touch_live(r3); let u3 = r3.ui()
+  let (px3, py3) = r3.at(0.5, 0.5); let f3 = r3.inputs().length()
+  r3.t.press_at(px3, py3); r3.t.run_for(screen_hold_ms)
+  if u3.gesture.mode != 7 { panic("T4-sim expected mode 7") }
+  check_case(r3, u3, f3, "T4-sim", false)
+}

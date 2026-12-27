@@ -982,7 +982,7 @@ struct DebugLogs {
   enrolled : signals::Signal[Option[Bool]]
   mut button_tok : Int
   buttons_held : collections::OrderedMap[String, Bool]
-  buttons_release : collections::OrderedMap[String, (Int, () -> Unit)]
+  buttons_release : collections::OrderedMap[String, (Int, (Bool) -> Unit)]
 }
 
 ///|

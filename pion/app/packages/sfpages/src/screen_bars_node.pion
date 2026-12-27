@@ -1534,7 +1534,7 @@ fn left_hold_node(v : view::View, s : ScreenSess, u : ScreenUi, st : LeftHold) -
         let ft = v.finger_target(st.last_pt.0, st.last_pt.1)
         if st.active && !st.moved_slop && !st.left_btn && ft && !u.left_locked.untracked() && s.driving() && !s.simulator() {
           st.locked_here = true
-          left_hold(s, u)
+          left_hold(s, u, owner=Some(v.tree_id()))
         }
       }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     }
@@ -1550,12 +1550,17 @@ fn left_hold_node(v : view::View, s : ScreenSess, u : ScreenUi, st : LeftHold) -
 
 ///|
 /// 左键 held down where the pointer is, the modifiers the keys row holds round it till it is let go of.
-fn left_hold(s : ScreenSess, u : ScreenUi) -> Unit {
+fn left_hold(s : ScreenSess, u : ScreenUi, owner? : Option[Int]) -> Unit {
+  let owner = match owner { Some(x) => x, None => Option::None }
+  if u.gesture.drives && !u.gesture.fingers.is_empty() {
+    screen_gesture_active_let_go(s, u)
+  }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   let at = button_at(s, u)
   let mods = u.held.consume_once()
   u.lock_at = at
   u.lock_mods = mods
+  u.lock_owner = owner
   mods_round(send, mods, "down")
   send(pointer_input("down", at, btn_primary))
   u.left_locked.set(true)
@@ -1570,6 +1575,12 @@ fn left_let_go(s : ScreenSess, u : ScreenUi, at : Option[(Double, Double)]) -> U
   guard u.left_locked.untracked() else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   u.left_locked.set(false)
+  u.lock_owner = Option::None
+  let g = u.gesture
+  if !g.fingers.is_empty() && !g.pad && g.drives && (g.mode == 1 || g.mode == 7) && !g.direct_down {
+    u.edge_pan.stop()
+    g.mode = 4
+  }
   send(pointer_input("up", at.unwrap_or(u.lock_at), 0))
   mods_round(send, u.lock_mods, "up")
   u.lock_mods = 0

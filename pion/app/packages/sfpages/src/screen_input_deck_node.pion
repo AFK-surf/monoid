@@ -399,8 +399,11 @@ struct DeckTouch {
   mut hold_off : () -> Unit
   mut menu_off : () -> Unit
   mut linger_off : () -> Unit
+  mut linger_owner : Option[Int]
   mut geom : DeckGeom
   mut keys : Array[DeckKey]
+  mut owner : Option[(Int, view::NodeId)]
+  mut mounts : Int
 }
 
 ///|
@@ -443,8 +446,11 @@ fn deck_touch_new() -> DeckTouch {
     hold_off: fn() { },
     menu_off: fn() { },
     linger_off: fn() { },
+    linger_owner: Option::None,
     geom: deck_geom_none(),
     keys: [],
+    owner: Option::None,
+    mounts: 0,
   }
 }
 
@@ -699,10 +705,12 @@ fn deck_reset(s : ScreenSess, u : ScreenUi, at : Double) -> Unit {
   deck_drag_release(s, u, at)
   (d.linger_off)()
   d.linger_off = fn() { }
+  d.linger_owner = Option::None
   d.fingers.clear()
   d.mode = deck_keys_mode
   d.driver = -1
   d.live = false
+  d.owner = Option::None
   u.deck_down.set(-1)
   u.deck_morph.set((u.deck_pad_lock.untracked(), -1.0e9, if u.deck_pad_lock.untracked() { 1.0 } else { 0.0 }))
 }
@@ -848,70 +856,78 @@ fn deck_two_from(u : ScreenUi, at : Double) -> Unit {
 /// A finger's event `e` on the deck's keys `n`.
 fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> Unit {
   let d = u.deck
+  let me = stage_owner(n)
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   let at = e.at
   guard s.driving() else { return }
   match e.kind {
-    view::DragIs::Down =>
-    if d.fingers.is_empty() {
-      u.fling.stop()
-      (d.linger_off)()
-      d.linger_off = fn() { }
-      deck_timers_stop(u)
-      d.down_at = at
-      d.driver = e.finger
-      d.moved = false
-      d.menu_moved = false
-      d.hold_sx = e.x
-      d.hold_sy = e.y
-      d.lx = e.x
-      d.ly = e.y
-      d.last_at = at
-      d.seen_at = at
-      d.speed = Option::None
-      if deck_pads(u) {
-        d.mode = deck_pad_mode
-        deck_pad_start(s, u)
-        d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: -1, sent: true })
-        d.hold_off = n.at_moment(at + screen_hold_ms, fn() { deck_pad_held(n, s, u) }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
-      } else {
-        d.mode = deck_keys_mode
-        let key = d.geom.hit(e.x, e.y)
-        d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: key, sent: false })
-        ui::haptic(.KeyboardTap)
-        match d.key_at(key) {
-          Some(k) if k.repeats => deck_repeat_from(n, s, u, e.finger, k, at)
-          _ => ()
+    view::DragIs::Down => {
+      if d.owner != Some(me) && (!d.fingers.is_empty() || d.mode == deck_drag_mode || d.mode == deck_menu_wait_mode) {
+        deck_reset(s, u, at)
+      }
+      d.owner = Some(me)
+      if d.fingers.is_empty() {
+        u.fling.stop()
+        (d.linger_off)()
+        d.linger_off = fn() { }
+        d.linger_owner = Option::None
+        deck_timers_stop(u)
+        d.down_at = at
+        d.driver = e.finger
+        d.moved = false
+        d.menu_moved = false
+        d.hold_sx = e.x
+        d.hold_sy = e.y
+        d.lx = e.x
+        d.ly = e.y
+        d.last_at = at
+        d.seen_at = at
+        d.speed = Option::None
+        if deck_pads(u) {
+          d.mode = deck_pad_mode
+          deck_pad_start(s, u)
+          d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: -1, sent: true })
+          d.hold_off = n.at_moment(at + screen_hold_ms, fn() { deck_pad_held(n, s, u) }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
+        } else {
+          d.mode = deck_keys_mode
+          let key = d.geom.hit(e.x, e.y)
+          d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: key, sent: false })
+          ui::haptic(.KeyboardTap)
+          match d.key_at(key) {
+            Some(k) if k.repeats => deck_repeat_from(n, s, u, e.finger, k, at)
+            _ => ()
+          }
         }
+        deck_down_shown(u)
+      } else if d.mode == deck_keys_mode {
+        // (another thumb down before the first is let go of, as one types fast: a key of its own)
+        if d.rep_finger >= 0 && !d.rep_took {
+          (d.rep_off)()
+          d.rep_off = fn() { }
+          d.rep_finger = -1
+        }
+        d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: d.geom.hit(e.x, e.y), sent: false })
+        ui::haptic(.KeyboardTap)
+        deck_down_shown(u)
+      } else if d.mode == deck_drag_mode {
+        d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: -1, sent: true })
+        return
+      } else if d.mode == deck_pad_mode || d.mode == deck_menu_wait_mode || d.mode == deck_menu_open_mode {
+        deck_timers_stop(u)
+        if d.mode == deck_menu_wait_mode {
+          grab_to(u, false, at)
+        }
+        if d.mode == deck_menu_wait_mode || d.mode == deck_menu_open_mode {
+          d.moved = true
+        }
+        d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: -1, sent: true })
+        deck_two_from(u, at)
+      } else {
+        d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: -1, sent: true })
       }
-      deck_down_shown(u)
-    } else if d.mode == deck_keys_mode {
-      // (another thumb down before the first is let go of, as one types fast: a key of its own)
-      if d.rep_finger >= 0 && !d.rep_took {
-        (d.rep_off)()
-        d.rep_off = fn() { }
-        d.rep_finger = -1
-      }
-      d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: d.geom.hit(e.x, e.y), sent: false })
-      ui::haptic(.KeyboardTap)
-      deck_down_shown(u)
-    } else if d.mode == deck_drag_mode {
-      d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: -1, sent: true })
-      return
-    } else if d.mode == deck_pad_mode || d.mode == deck_menu_wait_mode || d.mode == deck_menu_open_mode {
-      deck_timers_stop(u)
-      if d.mode == deck_menu_wait_mode {
-        grab_to(u, false, at)
-      }
-      if d.mode == deck_menu_wait_mode || d.mode == deck_menu_open_mode {
-        d.moved = true
-      }
-      d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: -1, sent: true })
-      deck_two_from(u, at)
-    } else {
-      d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: -1, sent: true })
     }
     view::DragIs::Moved => {
+      if d.owner != Some(me) { return }
       let f = match d.finger(e.finger) {
         Some(f) => f
         Option::None => return
@@ -977,6 +993,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
       }
     }
     view::DragIs::Up | view::DragIs::Off => {
+      if d.owner != Some(me) { return }
       let called_off = e.kind is view::DragIs::Off
       guard d.finger(e.finger) is Some(_) else { return }
       let is_pad = d.mode == deck_pad_mode || d.mode == deck_drag_mode || d.mode == deck_menu_wait_mode || d.mode == deck_menu_open_mode
@@ -1023,7 +1040,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
           ui::haptic(.ContextClick)
         } else if d.two_moved && at - d.two_at <= fling_still_ms {
           match d.two_v {
-            Some((vx, vy)) => u.fling.start(at, vx, vy, u.pad.at()) |> ignore
+            Some((vx, vy)) => u.fling.start(at, vx, vy, u.pad.at(), owner=Some(n.tree_id())) |> ignore
             Option::None => ()
           }
         }
@@ -1060,14 +1077,17 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
         deck_timers_stop(u)
         // (the trackpad by a slide: its keys back once deck_linger_ms has gone by with no finger put down again)
         if d.live && !u.deck_pad_lock.untracked() {
+          d.linger_owner = Some(n.tree_id())
           d.linger_off = n.at_moment(at + deck_linger_ms, fn() {
             d.linger_off = fn() { }
+            d.linger_owner = Option::None
             d.live = false
             deck_morph_to(u, false, n.cause_at())
           }, later=true, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
         }
         d.mode = deck_keys_mode
         d.driver = -1
+        d.owner = Option::None
       }
       deck_down_shown(u)
     }
@@ -1124,12 +1144,37 @@ fn input_deck_node(st : view::View, pg : ScreenPage) -> Unit {
     }, fn(_) {
       o.at_moment(o.cause_at(), fn() { foot_clear(u, o.cause_at()) }, loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
     })
-    deck_reset(s, u, o.logic_at())
-    o.owns(fn() {
-      u.deck_h.set(0.0)
+    u.deck.mounts += 1
+    let deck_owned_elsewhere = match u.deck.owner {
+      Some((tid, _)) => tid != o.tree_id()
+      Option::None => match u.deck.linger_owner {
+        Some(tid) => tid != o.tree_id()
+        Option::None => false
+      }
+    }
+    if !deck_owned_elsewhere {
       deck_reset(s, u, o.logic_at())
-      // (no modifier locked on where nothing shows it)
-      u.held.unlock()
+    }
+    o.owns(fn() {
+      u.deck.mounts = if u.deck.mounts > 0 { u.deck.mounts - 1 } else { 0 }
+      let owns_deck = match u.deck.owner {
+        Some((tid, _)) => tid == o.tree_id()
+        Option::None => u.deck.mounts == 0
+      }
+      if owns_deck {
+        deck_reset(s, u, o.logic_at())
+      } else if u.deck.linger_owner == Some(o.tree_id()) {
+        (u.deck.linger_off)()
+        u.deck.linger_off = fn() { }
+        u.deck.linger_owner = Option::None
+        u.deck.live = false
+        deck_morph_to(u, u.deck_pad_lock.untracked(), o.logic_at())
+      }
+      if u.deck.mounts == 0 {
+        u.deck_h.set(0.0)
+        // (no modifier locked on where nothing shows it)
+        u.held.unlock()
+      }
     })
     |> ignore
     o.takes_back(hide) |> ignore
@@ -1181,6 +1226,7 @@ fn deck_head_node(deck : view::View, pg : ScreenPage, hide : () -> Unit) -> Unit
           u.deck_pad_lock.set(on)
           (d.linger_off)()
           d.linger_off = fn() { }
+          d.linger_owner = Option::None
           deck_drag_release(pg.s, u, at)
           d.live = false
           if !d.fingers.is_empty() {

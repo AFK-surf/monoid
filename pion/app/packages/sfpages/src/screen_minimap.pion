@@ -104,6 +104,7 @@ fn minimap_go(pg : ScreenPage, fx : Double, fy : Double, at : Double) -> Unit {
   (u.gesture.tap_off)()
   u.gesture.tap_off = fn() { }
   u.gesture.tap_open = false
+  u.gesture.tap_owner = Option::None
   // (an inertial scroll stops, and the trackpad's pointer is drawn rather than this device's mouse)
   u.fling.stop()
   u.mouse.over.set(false)

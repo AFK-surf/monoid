@@ -580,6 +580,7 @@ struct ScrollFling {
   mut where_ : (Double, Double)
   mut sent_x : Double
   mut sent_y : Double
+  mut owner : Option[Int]
   told : signals::Signal[Int]
 }
 
@@ -615,6 +616,7 @@ fn scroll_fling_new() -> ScrollFling {
     where_: (0.5, 0.5),
     sent_x: 0.0,
     sent_y: 0.0,
+    owner: Option::None,
     told: signals::signal(0),
   }
 }
@@ -635,7 +637,8 @@ fn ScrollFling::gone_at(self : ScrollFling, t : Double) -> (Double, Double) {
 ///|
 /// Started at `at`, two fingers let go going (vx, vy) stage px per ms, the wheel at `where_`: only where that is fast
 /// enough (fling_start), as fast as fling_most at most. Whether it started.
-fn ScrollFling::start(self : ScrollFling, at : Double, vx : Double, vy : Double, where_ : (Double, Double)) -> Bool {
+fn ScrollFling::start(self : ScrollFling, at : Double, vx : Double, vy : Double, where_ : (Double, Double), owner? : Option[Int]) -> Bool {
+  let owner = match owner { Some(o) => o, None => Option::None }
   let speed = (vx * vx + vy * vy).sqrt()
   if speed < fling_start {
     return false
@@ -649,6 +652,7 @@ fn ScrollFling::start(self : ScrollFling, at : Double, vx : Double, vy : Double,
   self.where_ = where_
   self.sent_x = 0.0
   self.sent_y = 0.0
+  self.owner = owner
   self.told.set(self.told.untracked() + 1)
   true
 }
@@ -656,6 +660,7 @@ fn ScrollFling::start(self : ScrollFling, at : Double, vx : Double, vy : Double,
 ///|
 /// Stopped where it is (nothing more sent), if it goes.
 fn ScrollFling::stop(self : ScrollFling) -> Unit {
+  self.owner = Option::None
   if self.until == -dmath::inf() {
     return
   }

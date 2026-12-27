@@ -38,6 +38,7 @@ fn screen_lock_wanted(s : ScreenSess, u : ScreenUi) -> Bool {
 fn MouseDrive::locked_now(self : MouseDrive) -> Bool {
   if self.locked && !hostapi::pointer_locked() {
     self.locked = false
+    self.lock_owner = Option::None
   }
   self.locked
 }
@@ -45,7 +46,7 @@ fn MouseDrive::locked_now(self : MouseDrive) -> Bool {
 ///|
 /// A button going down on the picture while an app there holds the screen's pointer: the window holds this device's
 /// (a person's press, as a browser's page takes it on one), what it moved before let go of.
-fn screen_lock_take(s : ScreenSess, u : ScreenUi) -> Unit {
+fn screen_lock_take(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let m = u.mouse
   if m.locked_now() || !screen_lock_wanted(s, u) {
     return
@@ -53,6 +54,7 @@ fn screen_lock_take(s : ScreenSess, u : ScreenUi) -> Unit {
   hostapi::set_pointer_lock(true)
   m.locked = hostapi::pointer_locked()
   if m.locked {
+    m.lock_owner = Some(stage_owner(stage))
     hostapi::pointer_delta_take() |> ignore
   }
 }
@@ -61,6 +63,7 @@ fn screen_lock_take(s : ScreenSess, u : ScreenUi) -> Unit {
 /// The pointer held for the screen let go of (the app there holds it no more, the view no longer driven, the stage
 /// gone, or the person's keys: screen_lock_keys), the system's pointer seen again.
 fn screen_lock_give(m : MouseDrive) -> Unit {
+  m.lock_owner = Option::None
   if m.locked {
     m.locked = false
     hostapi::set_pointer_lock(false)
@@ -134,8 +137,11 @@ fn screen_mouse_buttons(stage : view::View, pg : ScreenPage, b : view::Buttons) 
       }
       guard bit != 0 && (m.owner != Some(me) || (m.extra & bit) == 0) else { return }
       guard screen_frame_at(b.x, b.y, shown, false) is Some(at) else { return }
+      if u.gesture.drives && !u.gesture.fingers.is_empty() {
+        screen_gesture_active_let_go(s, u)
+      }
       if m.owner != Some(me) {
-        if m.held() != 0 { screen_buttons_let_go(s, m) }
+        if m.down || m.held() != 0 { screen_buttons_let_go(s, m) }
         m.owner = Some(me)
       }
       u.fling.stop()
@@ -149,7 +155,7 @@ fn screen_mouse_buttons(stage : view::View, pg : ScreenPage, b : view::Buttons) 
         m.mods = screen_remap_mods(s, raw)
         mods_round(send, m.mods, "down")
       }
-      screen_lock_take(s, u)
+      screen_lock_take(stage, s, u)
       if !m.locked_now() {
         m.at = Some(at)
       }

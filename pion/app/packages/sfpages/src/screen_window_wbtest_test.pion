@@ -599,3 +599,684 @@ test "a composer's part kept for a send's flight by the same key and the same no
     }
   }
 }
+
+///|
+fn open_window_beside_rig(r : ScreenRig, screen : String, w? : Double, h? : Double) -> Int {
+  let w = match w { Some(x) => x, None => 1280.0 }
+  let h = match h { Some(x) => x, None => 900.0 }
+  r.t.set_window_beside_size(1, w, h)
+  if !sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: screen, title: "Chrome", until_gone: false })) {
+    panic("open_window failed")
+  }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw()
+  r.t.in_window(wid, fn() { r.t.draw(); r.t.draw() })
+  r.t.draw()
+  wid
+}
+
+///|
+test "unsent letterbox primary press in W0 does not wedge W1 secondary or move0" {
+  let r = screen_rig(w=640.0, h=600.0, platform=0, in_tab=true)
+  r.live(others=[])
+  windows_of_run(r)
+  let u = r.ui()
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  let (sx, sy) = u.stage_xy()
+  let (lx, ly) = (sx + 10.0, sy + 5.0)
+  if screen_frame_at(10.0, 5.0, u.shown_at(r.t.time()), false) is Some(_) {
+    panic("expected letterbox point outside frame")
+  }
+  let wid = open_window_beside_rig(r, "browser:tab-1", w=1280.0, h=800.0)
+  r.t.press_at(lx, ly)
+  if !u.mouse.down || u.mouse.sent_down || u.mouse.held() != 0 {
+    panic("expected unsent primary down in W0: down=\{u.mouse.down} sent=\{u.mouse.sent_down} held=\{u.mouse.held()}")
+  }
+  let w1_pt = signals::ref_new((0.0, 0.0))
+  r.t.in_window(wid, fn() {
+    let (wx, wy) = u.stage_xy()
+    let shown = u.shown_at(r.t.time())
+    w1_pt.v = (wx + shown.x + shown.w * 0.5, wy + shown.y + shown.h * 0.5)
+    r.t.button_down(w1_pt.v.0, w1_pt.v.1, 2)
+    r.t.button_up(w1_pt.v.0, w1_pt.v.1, 2)
+  })
+  if u.mouse.down || u.mouse.owner is Some(_) {
+    panic("expected W1 secondary takeover+up to clear m.down and m.owner: down=\{u.mouse.down}")
+  }
+  let f_move = r.inputs().length()
+  r.t.in_window(wid, fn() { r.t.move_to(w1_pt.v.0 + 40.0, w1_pt.v.1 + 20.0) })
+  let moves = collections::arr_filter(r.inputs_since(f_move), fn(j) {
+    settings::text(Some(j), "t") == "pointer" && kind_of_input(j) == "move" && settings::number(Some(j), "buttons") == 0.0
+  })
+  if moves.is_empty() {
+    panic("expected W1 move0 to flow after secondary takeover")
+  }
+  let f_late = r.inputs().length()
+  r.t.release(lx, ly)
+  if !r.inputs_since(f_late).is_empty() {
+    panic("expected late W0 release to be ignored")
+  }
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r.t)
+  r.t.close_window_beside(wid)
+  r.t.draw()
+}
+
+///|
+test "closing non-owner standalone W1 does not stomp W0 active Shift+primary drag" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, in_tab=true)
+  r.live(others=[])
+  windows_of_run(r)
+  let u = r.ui()
+  let (ax, ay) = r.at(0.4, 0.4)
+  let f_start = r.inputs().length()
+  r.t.hold_mods(ui::mod_shift_key)
+  r.t.press_at(ax, ay)
+  r.t.hold_mods(0)
+  let wid = open_window_beside_rig(r, "browser:tab-1", w=1280.0, h=800.0)
+  let f_close = r.inputs().length()
+  r.t.close_window_beside(wid)
+  r.t.draw()
+  if !u.mouse.sent_down || u.mouse.mods == 0 || !r.inputs_since(f_close).is_empty() {
+    panic("closing non-owner W1 stomped W0 drag: sent_down=\{u.mouse.sent_down} mods=\{u.mouse.mods} pkts=\{r.inputs_since(f_close).length()}")
+  }
+  r.t.release(ax, ay)
+  if !(mouse_ev(r, f_start) == [
+    ("key", "down", 0.0, "ShiftLeft"),
+    ("pointer", "down", 1.0, ""),
+    ("pointer", "up", 0.0, ""),
+    ("key", "up", 0.0, "ShiftLeft"),
+  ]) {
+    panic("expected clean W0 release after W1 close")
+  }
+  if u.mouse.sent_down || u.mouse.mods != 0 {
+    panic("expected clean mouse state after W0 release")
+  }
+  mouse_done(r)
+}
+
+///|
+test "left_locked ownership releases departing W0 and preserves surviving window" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  // (a) W0 locks left_locked with Shift via foot button -> pop out W1 -> W0 closes -> emits up+ShiftLeft/up
+  let r1 = screen_rig(w=390.0, h=844.0, platform=2)
+  let left_lbl = tr("android-misc.screen.key.mouseLeft")
+  r1.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r1.config(); r1.frame(1000.0)
+  windows_of_run(r1)
+  let u1 = r1.ui()
+  u1.held.press(mod_shift)
+  let (lx1, ly1) = match r1.labelled(left_lbl) {
+    Some(p) => p
+    Option::None => panic("T3a: missing mouseLeft in W0")
+  }
+  let f1 = r1.inputs().length()
+  r1.t.press_at(lx1, ly1)
+  r1.t.run_for(screen_hold_ms)
+  r1.t.release(lx1, ly1)
+  if !u1.left_locked.untracked() || u1.lock_mods != mod_shift {
+    panic("T3a: expected W0 left_locked with Shift")
+  }
+  let wid1 = open_window_beside_rig(r1, "browser:tab-1", w=390.0, h=844.0)
+  let f1_close = r1.inputs().length()
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r1.t)
+  let close_ev = collections::arr_map(r1.inputs_since(f1_close), fn(j) {
+    (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons"), settings::text(Some(j), "code"))
+  })
+  if u1.left_locked.untracked() || u1.lock_mods != 0 || !(close_ev == [("pointer", "up", 0.0, ""), ("key", "up", 0.0, "ShiftLeft")]) {
+    panic("T3a: departing W0 leaked left_locked/lock_mods: locked=\{u1.left_locked.untracked()} mods=\{u1.lock_mods} pkts=\{close_ev.length()} total=\{r1.inputs_since(f1).length()}")
+  }
+  // W1 moves send move0 (no stuck button bit)
+  let f1_m = r1.inputs().length()
+  r1.t.in_window(wid1, fn() {
+    let (wx, wy) = u1.stage_xy()
+    let shown = u1.shown_at(r1.t.time())
+    let (ax, ay) = (wx + shown.x + shown.w * 0.5, wy + shown.y + shown.h * 0.5)
+    r1.t.press_at(ax, ay)
+    r1.t.move_to(ax + 40.0, ay)
+    r1.t.move_to(ax + 80.0, ay)
+    r1.t.release(ax + 80.0, ay)
+  })
+  let w1_moves = collections::arr_filter(r1.inputs_since(f1_m), fn(j) {
+    settings::text(Some(j), "t") == "pointer" && kind_of_input(j) == "move"
+  })
+  if w1_moves.is_empty() || collections::arr_iter(w1_moves).any(fn(j) { settings::number(Some(j), "buttons") != 0.0 }) {
+    panic("T3a: expected W1 trackpad moves with buttons==0")
+  }
+  r1.t.close_window_beside(wid1)
+  r1.t.draw()
+  screen_done(r1.t)
+
+  // (b) W0 opens W1 -> W1 locks left_locked -> W0 closes -> W1 left_locked survives
+  let r2 = screen_rig(w=390.0, h=844.0, platform=2)
+  r2.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r2.config(); r2.frame(1000.0)
+  windows_of_run(r2)
+  let u2 = r2.ui()
+  let wid2 = open_window_beside_rig(r2, "browser:tab-1", w=390.0, h=844.0)
+  r2.t.in_window(wid2, fn() {
+    let (lx2, ly2) = match r2.labelled(left_lbl) {
+      Some(p) => p
+      Option::None => panic("T3b: missing mouseLeft in W1")
+    }
+    r2.t.press_at(lx2, ly2)
+    r2.t.run_for(screen_hold_ms)
+    r2.t.release(lx2, ly2)
+  })
+  if !u2.left_locked.untracked() {
+    panic("T3b: expected W1 left_locked")
+  }
+  let f2_close = r2.inputs().length()
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r2.t)
+  if !u2.left_locked.untracked() || !r2.inputs_since(f2_close).is_empty() {
+    panic("T3b: closing W0 clobbered W1 left_locked")
+  }
+  r2.t.close_window_beside(wid2)
+  r2.t.draw()
+  screen_done(r2.t)
+
+  // (c) W0 locks left_locked -> open W1 -> W1 closes -> W0 left_locked survives
+  let r3 = screen_rig(w=390.0, h=844.0, platform=2)
+  r3.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r3.config(); r3.frame(1000.0)
+  windows_of_run(r3)
+  let u3 = r3.ui()
+  let (lx3, ly3) = collections::opt_unwrap(r3.labelled(left_lbl))
+  r3.t.press_at(lx3, ly3)
+  r3.t.run_for(screen_hold_ms)
+  r3.t.release(lx3, ly3)
+  if !u3.left_locked.untracked() {
+    panic("T3c: expected W0 left_locked")
+  }
+  let wid3 = open_window_beside_rig(r3, "browser:tab-1", w=390.0, h=844.0)
+  let f3_close = r3.inputs().length()
+  r3.t.close_window_beside(wid3)
+  r3.t.draw()
+  if !u3.left_locked.untracked() || !r3.inputs_since(f3_close).is_empty() {
+    panic("T3c: closing W1 clobbered W0 left_locked")
+  }
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r3.t)
+  screen_done(r3.t)
+}
+
+///|
+test "tap_open does not leak across W0 close to W1 and W1 own double-tap still works" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  // (a) watch-only: W0 taps -> open W1 at 240 ms -> W0 closes -> wait 1200 ms -> single tap in W1 does not zoom
+  let r1 = screen_rig(w=390.0, h=844.0, platform=2)
+  r1.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r1.config(); r1.frame(1000.0)
+  windows_of_run(r1)
+  let u1 = r1.ui()
+  let (tx1, ty1) = r1.at(0.5, 0.5)
+  r1.t.press_at(tx1, ty1)
+  r1.t.release(tx1, ty1)
+  if !u1.gesture.tap_open {
+    panic("T6a: expected tap_open after W0 tap")
+  }
+  r1.t.run_for(240.0)
+  let wid1 = open_window_beside_rig(r1, "browser:tab-1", w=390.0, h=844.0)
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r1.t)
+  r1.t.run_for(1200.0)
+  if u1.gesture.tap_open {
+    panic("T6a: W0 tap_open leaked into W1 after W0 closed")
+  }
+  r1.t.in_window(wid1, fn() {
+    r1.t.press_at(tx1, ty1)
+    r1.t.release(tx1, ty1)
+  })
+  r1.t.run_for(500.0)
+  if u1.zoom.zoomed_at(r1.t.time()) {
+    panic("T6a: stale W0 tap_open triggered false double-tap zoom in W1")
+  }
+  r1.t.close_window_beside(wid1)
+  r1.t.draw()
+  screen_done(r1.t)
+
+  // (b) trackpad: W0 taps -> open W1 at 240 ms -> W0 closes -> wait 1200 ms -> single drag in W1 sends no down
+  let r2 = screen_rig(w=390.0, h=844.0, platform=2)
+  r2.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r2.config(); r2.frame(1000.0)
+  windows_of_run(r2)
+  let u2 = r2.ui()
+  let (tx2, ty2) = r2.at(0.5, 0.5)
+  r2.t.press_at(tx2, ty2)
+  r2.t.release(tx2, ty2)
+  if !u2.gesture.tap_open {
+    panic("T6b: expected tap_open after W0 trackpad tap")
+  }
+  r2.t.run_for(240.0)
+  let wid2 = open_window_beside_rig(r2, "browser:tab-1", w=390.0, h=844.0)
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r2.t)
+  r2.t.run_for(1200.0)
+  if u2.gesture.tap_open {
+    panic("T6b: W0 trackpad tap_open leaked into W1 after W0 closed")
+  }
+  let f2 = r2.inputs().length()
+  r2.t.in_window(wid2, fn() {
+    r2.t.press_at(tx2, ty2)
+    r2.t.move_to(tx2 + 40.0, ty2)
+    r2.t.move_to(tx2 + 80.0, ty2)
+    r2.t.release(tx2 + 80.0, ty2)
+  })
+  let downs = collections::arr_filter(r2.inputs_since(f2), fn(j) {
+    settings::text(Some(j), "t") == "pointer" && kind_of_input(j) == "down"
+  })
+  let moves2 = collections::arr_filter(r2.inputs_since(f2), fn(j) {
+    settings::text(Some(j), "t") == "pointer" && kind_of_input(j) == "move"
+  })
+  if !downs.is_empty() || moves2.is_empty() {
+    panic("T6b: stale W0 tap_open caused false trackpad drag or missed W1 move in W1")
+  }
+  r2.t.close_window_beside(wid2)
+  r2.t.draw()
+  screen_done(r2.t)
+
+  // (c) W1 own double-tap still works after W0 closes
+  let r3 = screen_rig(w=390.0, h=844.0, platform=2)
+  r3.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r3.config(); r3.frame(1000.0)
+  windows_of_run(r3)
+  let u3 = r3.ui()
+  let wid3 = open_window_beside_rig(r3, "browser:tab-1", w=390.0, h=844.0)
+  let (tx3, ty3) = r3.at(0.5, 0.5)
+  r3.t.in_window(wid3, fn() {
+    r3.t.press_at(tx3, ty3)
+    r3.t.release(tx3, ty3)
+  })
+  if !u3.gesture.tap_open {
+    panic("T6c: expected tap_open after W1 tap")
+  }
+  sfbase::close_page(at_scr) |> ignore
+  r3.t.draw()
+  r3.t.draw()
+  if !u3.gesture.tap_open {
+    panic("T6c: closing W0 cleared W1 own tap_open")
+  }
+  r3.t.run_for(100.0)
+  r3.t.in_window(wid3, fn() {
+    r3.t.press_at(tx3, ty3)
+    r3.t.release(tx3, ty3)
+  })
+  r3.t.run_for(500.0)
+  if !u3.zoom.zoomed_at(r3.t.time()) {
+    panic("T6c: W1 own double-tap should still zoom after W0 closes")
+  }
+  nav_rested(r3.t)
+  r3.t.close_window_beside(wid3)
+  r3.t.draw()
+  screen_done(r3.t)
+}
+
+///|
+test "bidirectional mouse and touch takeover releases previous input owner cleanly" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  // (a) W0 Shift + mouse primary drag -> switch to Finger -> W1 direct touch drag + lift
+  let r1 = screen_rig(w=1280.0, h=800.0, platform=0, touch="direct")
+  r1.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r1.config(); r1.frame(1000.0)
+  windows_of_run(r1)
+  let u1 = r1.ui()
+  let (ax1, ay1) = r1.at(0.4, 0.4)
+  let f1 = r1.inputs().length()
+  r1.t.hold_mods(ui::mod_shift_key)
+  r1.t.press_at(ax1, ay1)
+  r1.t.hold_mods(0)
+  let wid1 = open_window_beside_rig(r1, "browser:tab-1", w=1280.0, h=800.0)
+  let mut err1 = ""
+  ui::set_pointing(Some(.Finger))
+  r1.t.in_window(wid1, fn() {
+    let (wx, wy) = u1.stage_xy()
+    let shown = u1.shown_at(r1.t.time())
+    let (tx, ty) = (wx + shown.x + shown.w * 0.5, wy + shown.y + shown.h * 0.5)
+    r1.t.press_at(tx, ty)
+    r1.t.move_to(tx + 40.0, ty)
+    r1.t.release(tx + 40.0, ty)
+  })
+  ui::set_pointing(Option::None)
+  let ev1 = collections::arr_map(collections::arr_filter(r1.inputs_since(f1), fn(j) {
+    kind_of_input(j) != "move"
+  }), fn(j) {
+    (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons"), settings::text(Some(j), "code"))
+  })
+  if u1.mouse.sent_down || u1.mouse.mods != 0 || !(ev1 == [
+    ("key", "down", 0.0, "ShiftLeft"),
+    ("pointer", "down", 1.0, ""),
+    ("pointer", "up", 0.0, ""),
+    ("key", "up", 0.0, "ShiftLeft"),
+    ("pointer", "down", 1.0, ""),
+    ("pointer", "up", 1.0, ""),
+  ]) {
+    err1 = "mouse->touch takeover mismatch: sent_down=\{u1.mouse.sent_down} mods=\{u1.mouse.mods} ev_len=\{ev1.length()}"
+  }
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r1.t)
+  r1.t.close_window_beside(wid1)
+  r1.t.draw()
+  screen_done(r1.t)
+  if err1 != "" { panic(err1) }
+
+  // (b) Direct touch drag -> switch to Mouse -> secondary click releases touch drag first
+  let r2 = screen_rig(touch="direct")
+  desktop_live(r2)
+  let u2 = r2.ui()
+  let (ax2, ay2) = r2.at(0.4, 0.4)
+  let f2 = r2.inputs().length()
+  r2.t.press_at(ax2, ay2)
+  r2.t.move_to(ax2 + 40.0, ay2)
+  let mut err2 = ""
+  ui::set_pointing(Some(.Mouse))
+  r2.t.button_down(ax2 + 40.0, ay2, 2)
+  r2.t.button_up(ax2 + 40.0, ay2, 2)
+  ui::set_pointing(Option::None)
+  let ev2 = collections::arr_map(collections::arr_filter(r2.inputs_since(f2), fn(j) {
+    kind_of_input(j) != "move"
+  }), fn(j) {
+    (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons"), settings::text(Some(j), "code"))
+  })
+  if u2.gesture.mode != 0 || !u2.gesture.fingers.is_empty() || !(ev2 == [
+    ("pointer", "down", 1.0, ""),
+    ("pointer", "up", 1.0, ""),
+    ("pointer", "down", 2.0, ""),
+    ("pointer", "up", 0.0, ""),
+  ]) {
+    err2 = "touch->secondary takeover mismatch: mode=\{u2.gesture.mode} fingers=\{u2.gesture.fingers.length()} ev_len=\{ev2.length()}"
+  }
+  screen_done(r2.t)
+  if err2 != "" { panic(err2) }
+}
+
+///|
+test "foreign left_locked is released before W1 direct drag starts, and same-window unlock downgrades borrowed drag" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  // (a) W0 locks left_locked with Shift -> open W1 -> W1 direct drag -> W0 closes -> W1 moves and lifts cleanly
+  let r1 = screen_rig(w=390.0, h=844.0, platform=2, touch="direct")
+  desktop_live(r1)
+  windows_of_run(r1)
+  let u1 = r1.ui()
+  let w0_tree = collections::opt_unwrap(u1.stage_node).tree_id()
+  u1.held.press(mod_shift)
+  let f1 = r1.inputs().length()
+  left_hold(r1.sess(), u1, owner=Some(w0_tree))
+  let wid1 = open_window_beside_rig(r1, "browser:tab-1", w=390.0, h=844.0)
+  let w1_pt = signals::ref_new((0.0, 0.0))
+  r1.t.in_window(wid1, fn() {
+    let (wx, wy) = u1.stage_xy()
+    let shown = u1.shown_at(r1.t.time())
+    w1_pt.v = (wx + shown.x + shown.w * 0.5, wy + shown.y + shown.h * 0.5)
+    r1.t.press_at(w1_pt.v.0, w1_pt.v.1)
+    r1.t.move_to(w1_pt.v.0 + 40.0, w1_pt.v.1)
+  })
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r1.t)
+  r1.t.in_window(wid1, fn() {
+    r1.t.move_to(w1_pt.v.0 + 80.0, w1_pt.v.1)
+    r1.t.release(w1_pt.v.0 + 80.0, w1_pt.v.1)
+  })
+  let ev1 = collections::arr_map(collections::arr_filter(r1.inputs_since(f1), fn(j) {
+    kind_of_input(j) != "move"
+  }), fn(j) {
+    (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons"), settings::text(Some(j), "code"))
+  })
+  if !(ev1 == [
+    ("key", "down", 0.0, "ShiftLeft"),
+    ("pointer", "down", 1.0, ""),
+    ("pointer", "up", 0.0, ""),
+    ("key", "up", 0.0, "ShiftLeft"),
+    ("pointer", "down", 1.0, ""),
+    ("pointer", "up", 1.0, ""),
+  ]) {
+    panic("foreign left_locked direct drag mismatch: len=\{ev1.length()}")
+  }
+  r1.t.close_window_beside(wid1)
+  r1.t.draw()
+  screen_done(r1.t)
+
+  // (b) Same-window left_locked + direct drag + left_let_go mid-drag emits zero stray move1 and zero duplicate up1
+  let r2 = screen_rig(touch="direct")
+  desktop_live(r2)
+  let u2 = r2.ui()
+  let (ax2, ay2) = r2.at(0.4, 0.4)
+  left_hold(r2.sess(), u2, owner=Some(collections::opt_unwrap(u2.stage_node).tree_id()))
+  r2.t.press_at(ax2, ay2)
+  r2.t.move_to(ax2 + 40.0, ay2)
+  let f2_mid = r2.inputs().length()
+  left_let_go(r2.sess(), u2, Option::None)
+  r2.t.move_to(ax2 + 80.0, ay2)
+  r2.t.release(ax2 + 80.0, ay2)
+  let ev2 = collections::arr_filter(r2.inputs_since(f2_mid), fn(j) { settings::text(Some(j), "t") == "pointer" })
+  if ev2.length() != 1 || kind_of_input(ev2[0]) != "up" {
+    panic("same-window left_let_go mid-drag emitted stray events: len=\{ev2.length()}")
+  }
+  screen_done(r2.t)
+
+  // (c) Same-window left_locked + direct drag + lift preserves left_locked
+  let r3 = screen_rig(touch="direct")
+  desktop_live(r3)
+  let u3 = r3.ui()
+  let (ax3, ay3) = r3.at(0.4, 0.4)
+  left_hold(r3.sess(), u3, owner=Some(collections::opt_unwrap(u3.stage_node).tree_id()))
+  let f3 = r3.inputs().length()
+  r3.t.press_at(ax3, ay3)
+  r3.t.move_to(ax3 + 40.0, ay3)
+  r3.t.release(ax3 + 40.0, ay3)
+  let ups3 = collections::arr_filter(r3.inputs_since(f3), fn(j) { settings::text(Some(j), "t") == "pointer" && kind_of_input(j) == "up" })
+  if !u3.left_locked.untracked() || !ups3.is_empty() {
+    panic("same-window left_locked direct drag lift broke lock")
+  }
+  screen_done(r3.t)
+}
+
+///|
+test "closing non-owner standalone W1 preserves W0 pointer lock and active direct touch drag" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  // (a) Pointer lock survives closing non-owner W1, released when W0 closes
+  let r1 = screen_rig(w=1280.0, h=800.0, platform=0, in_tab=true)
+  r1.live(others=[])
+  r1.state("live", others=[], more=collections::ordered_map_from_array([("pointerLock", codec::Json::True)]))
+  windows_of_run(r1)
+  let u1 = r1.ui()
+  r1.tap_at(0.5, 0.5)
+  if !u1.mouse.locked || !r1.t.pointer_locked().0 { panic("expected W0 pointer lock") }
+  let wid1 = open_window_beside_rig(r1, "browser:tab-1", w=1280.0, h=800.0)
+  r1.t.close_window_beside(wid1)
+  r1.t.draw()
+  if !u1.mouse.locked || !r1.t.pointer_locked().0 {
+    panic("closing non-owner W1 dropped W0 pointer lock")
+  }
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r1.t)
+  if u1.mouse.locked || r1.t.pointer_locked().0 {
+    panic("closing W0 did not release W0 pointer lock")
+  }
+  screen_done(r1.t)
+
+  // (b) Shift + touch direct drag survives closing non-owner W1, released when W0 closes
+  let r2 = screen_rig(w=390.0, h=844.0, platform=2, touch="direct")
+  desktop_live(r2)
+  windows_of_run(r2)
+  let u2 = r2.ui()
+  u2.held.press(mod_shift)
+  let (ax2, ay2) = r2.at(0.4, 0.4)
+  let f2 = r2.inputs().length()
+  r2.t.press_at(ax2, ay2)
+  r2.t.move_to(ax2 + 40.0, ay2)
+  let wid2 = open_window_beside_rig(r2, "browser:tab-1", w=390.0, h=844.0)
+  let f2_w1 = r2.inputs().length()
+  r2.t.close_window_beside(wid2)
+  r2.t.draw()
+  if u2.gesture.mode != 1 || u2.gesture.fingers.is_empty() || !r2.inputs_since(f2_w1).is_empty() {
+    panic("closing non-owner W1 stomped W0 touch direct drag")
+  }
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r2.t)
+  let ev2 = collections::arr_map(collections::arr_filter(r2.inputs_since(f2), fn(j) {
+    kind_of_input(j) != "move"
+  }), fn(j) {
+    (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons"), settings::text(Some(j), "code"))
+  })
+  if !(ev2 == [
+    ("key", "down", 0.0, "ShiftLeft"),
+    ("pointer", "down", 1.0, ""),
+    ("pointer", "up", 1.0, ""),
+    ("key", "up", 0.0, "ShiftLeft"),
+  ]) {
+    panic("closing W0 did not release W0 touch direct drag cleanly")
+  }
+  screen_done(r2.t)
+}
+
+///|
+test "letterbox tap in another window preserves owning window direct_tap pixel anchor" {
+  let r = screen_rig(w=640.0, h=600.0, platform=2, touch="direct")
+  desktop_live(r)
+  windows_of_run(r)
+  let u = r.ui()
+  let wid = open_window_beside_rig(r, "browser:tab-1", w=640.0, h=600.0)
+  let (ax, ay) = r.at(0.5, 0.5)
+  let f0 = r.inputs().length()
+  r.t.press_at(ax, ay)
+  r.t.release(ax, ay)
+  let ins0 = r.inputs_since(f0)
+  if ins0.is_empty() { panic("expected W0 first direct tap") }
+  let p0 = (settings::number(Some(ins0[0]), "x"), settings::number(Some(ins0[0]), "y"))
+  if u.gesture.direct_tap is Option::None { panic("expected W0 direct_tap") }
+  r.t.in_window(wid, fn() {
+    let (wx, wy) = u.stage_xy()
+    r.t.press_at(wx + 10.0, wy + 5.0)
+    r.t.release(wx + 10.0, wy + 5.0)
+  })
+  if u.gesture.direct_tap is Option::None {
+    panic("W1 letterbox tap wiped W0 direct_tap")
+  }
+  r.t.run_for(50.0)
+  let f1 = r.inputs().length()
+  r.t.press_at(ax + 12.0, ay + 8.0)
+  r.t.release(ax + 12.0, ay + 8.0)
+  let ins1 = r.inputs_since(f1)
+  if ins1.is_empty() { panic("expected W0 second direct tap") }
+  let p1 = (settings::number(Some(ins1[0]), "x"), settings::number(Some(ins1[0]), "y"))
+  if !close_to(p0.0, p1.0) || !close_to(p0.1, p1.1) {
+    panic("W0 second tap did not snap to preserved first tap")
+  }
+  r.t.close_window_beside(wid)
+  r.t.draw()
+  screen_done(r.t)
+}
+
+///|
+test "local-only touch batch stays intact across mouse secondary click after control returns" {
+  // (a) Direct-touch finger down -> control lost -> 2nd finger down -> control regained -> mouse secondary click -> local pinch keeps zooming with 0 extra wire packets
+  let r1 = screen_rig(touch="direct")
+  desktop_live(r1)
+  let u1 = r1.ui()
+  let (ax1, ay1) = r1.at(0.4, 0.5)
+  let (bx1, by1) = r1.at(0.6, 0.5)
+  let z0 = u1.zoom.scale_at(r1.t.time())
+  r1.t.touch_raw(0, 0, ax1, ay1, r1.t.time())
+  r1.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r1.t.draw()
+  r1.t.touch_raw(0, 1, bx1, by1, r1.t.time())
+  r1.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r1.t.draw()
+  let f1 = r1.inputs().length()
+  let mut err1 = ""
+  ui::set_pointing(Some(.Mouse))
+  r1.t.button_down(ax1, ay1, 2)
+  r1.t.button_up(ax1, ay1, 2)
+  ui::set_pointing(Option::None)
+  if u1.gesture.fingers.length() != 2 {
+    err1 = "mouse secondary click killed local pinch: fingers=\{u1.gesture.fingers.length()}"
+  } else {
+    let f1_pinch = r1.inputs().length()
+    r1.t.touch_raw(1, 0, ax1 - 5.0, ay1, r1.t.time())
+    r1.t.touch_raw(1, 1, bx1 + 10.0, by1, r1.t.time())
+    r1.t.touch_raw(1, 0, ax1 - 40.0, ay1, r1.t.time())
+    r1.t.touch_raw(1, 1, bx1 + 40.0, by1, r1.t.time())
+    let z1 = u1.zoom.scale_at(r1.t.time())
+    if !(z1 > z0 * 1.1) {
+      err1 = "local pinch did not zoom after secondary click: z0=\{z0} z1=\{z1}"
+    } else if !r1.inputs_since(f1_pinch).is_empty() {
+      err1 = "local pinch emitted wire packets: len=\{r1.inputs_since(f1_pinch).length()}"
+    }
+  }
+  let _ = f1
+  r1.t.touch_raw(2, 0, ax1 - 40.0, ay1, r1.t.time())
+  r1.t.touch_raw(2, 1, bx1 + 40.0, by1, r1.t.time())
+  screen_done(r1.t)
+  if err1 != "" { panic(err1) }
+
+  // (b) Direct-touch finger down -> control lost -> control regained -> mouse secondary click -> 2nd finger down + move + lift stays local-only
+  let r2 = screen_rig(touch="direct")
+  desktop_live(r2)
+  let u2 = r2.ui()
+  let (ax2, ay2) = r2.at(0.4, 0.5)
+  let (bx2, by2) = r2.at(0.6, 0.5)
+  r2.t.touch_raw(0, 0, ax2, ay2, r2.t.time())
+  r2.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r2.t.draw()
+  r2.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r2.t.draw()
+  let mut err2 = ""
+  ui::set_pointing(Some(.Mouse))
+  r2.t.button_down(ax2, ay2, 2)
+  r2.t.button_up(ax2, ay2, 2)
+  ui::set_pointing(Option::None)
+  let f2 = r2.inputs().length()
+  r2.t.touch_raw(0, 1, bx2, by2, r2.t.time())
+  r2.t.touch_raw(1, 1, bx2 + 30.0, by2, r2.t.time())
+  r2.t.touch_raw(2, 1, bx2 + 30.0, by2, r2.t.time())
+  r2.t.touch_raw(2, 0, ax2, ay2, r2.t.time())
+  if u2.gesture.drives {
+    err2 = "downgraded batch re-armed drives"
+  } else {
+    let ptrs = collections::arr_filter(r2.inputs_since(f2), fn(j) { settings::text(Some(j), "t") == "pointer" })
+    if !ptrs.is_empty() {
+      err2 = "downgraded batch emitted remote pointer packets: len=\{ptrs.length()}"
+    }
+  }
+  screen_done(r2.t)
+  if err2 != "" { panic(err2) }
+}
+
+///|
+test "cross-window left_hold releases active driving direct touch drag before locking" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  let r = screen_rig(w=390.0, h=844.0, platform=2, touch="direct")
+  desktop_live(r)
+  windows_of_run(r)
+  let u = r.ui()
+  let (ax, ay) = r.at(0.4, 0.4)
+  let from = r.inputs().length()
+  r.t.press_at(ax, ay)
+  r.t.move_to(ax + 40.0, ay)
+  let wid = open_window_beside_rig(r, "browser:tab-1", w=390.0, h=844.0)
+  let w1_tree = signals::ref_new(0)
+  r.t.in_window(wid, fn() {
+    w1_tree.v = collections::opt_unwrap(u.stage_node).tree_id()
+    left_hold(r.sess(), u, owner=Some(w1_tree.v))
+  })
+  let ev = collections::arr_map(collections::arr_filter(r.inputs_since(from), fn(j) {
+    kind_of_input(j) != "move"
+  }), fn(j) {
+    (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons"))
+  })
+  if !(ev == [("pointer", "down", 1.0), ("pointer", "up", 1.0), ("pointer", "down", 1.0)]) {
+    panic("left_hold did not release active direct drag before down1: len=\{ev.length()}")
+  }
+  let f_late = r.inputs().length()
+  r.t.release(ax + 40.0, ay)
+  if !u.left_locked.untracked() || !r.inputs_since(f_late).is_empty() {
+    panic("late W0 lift disturbed W1 left_locked")
+  }
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r.t)
+  r.t.close_window_beside(wid)
+  r.t.draw()
+  screen_done(r.t)
+}

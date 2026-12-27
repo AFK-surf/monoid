@@ -306,3 +306,55 @@ test "closing page while driving with desktop primary and secondary held emits e
     screen_done(r.t)
   }
 }
+
+///|
+test "mouse DragIs::Off on remount releases at last known m.at instead of (0, 0)" {
+  let r = mouse_rig()
+  r.live(others=[])
+  let (ax, ay) = r.at(0.4, 0.4)
+  let (bx, by) = r.at(0.7, 0.6)
+  let from = r.inputs().length()
+  r.t.press_at(ax, ay)
+  r.t.move_to(bx, by)
+  r.ui().full.set(true)
+  r.t.draw()
+  r.t.draw()
+  let ups = collections::arr_filter(pointers_since(r, from), fn(j) { kind_of_input(j) == "up" })
+  if ups.length() != 1 {
+    panic("T7: expected 1 up packet, got \{ups.length()}")
+  }
+  let ux = settings::number(Some(ups[0]), "x")
+  let uy = settings::number(Some(ups[0]), "y")
+  if !close_to(ux, 0.7) || !close_to(uy, 0.6) {
+    panic("T7: expected up near (0.7, 0.6), got (\{ux}, \{uy})")
+  }
+  mouse_done(r)
+}
+
+///|
+test "mouse secondary and middle button releases still deliver after switching to finger pointing" {
+  for btn in [2, 3] {
+    let r = mouse_rig()
+    r.live(others=[])
+    let (ax, ay) = r.at(0.4, 0.4)
+    let from = r.inputs().length()
+    let expected_btn = if btn == 2 { 2.0 } else { 4.0 }
+    r.t.hold_mods(ui::mod_shift_key)
+    r.t.button_down(ax, ay, btn)
+    r.t.hold_mods(0)
+    ui::set_pointing(Some(.Finger))
+    r.t.button_up(ax, ay, btn)
+    ui::set_pointing(Option::None)
+    let ev = mouse_ev(r, from)
+    let m = r.ui().mouse
+    mouse_done(r)
+    if !(ev == [
+      ("key", "down", 0.0, "ShiftLeft"),
+      ("pointer", "down", expected_btn, ""),
+      ("pointer", "up", 0.0, ""),
+      ("key", "up", 0.0, "ShiftLeft"),
+    ]) || m.held() != 0 || m.mods != 0 {
+      panic("mouse->finger button=\{btn} release leaked: held=\{m.held()} mods=\{m.mods} ev_len=\{ev.length()}")
+    }
+  }
+}

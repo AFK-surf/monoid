@@ -95,6 +95,7 @@ struct ScreenUi {
   left_locked : signals::Signal[Bool]
   mut lock_at : (Double, Double)
   mut lock_mods : Int
+  mut lock_owner : Option[Int]
   fling : ScrollFling
   edge_pan : EdgePan
   ripple : signals::Signal[Option[(Double, Double, Double)]]
@@ -151,6 +152,7 @@ fn screen_ui(key : String) -> ScreenUi {
         left_locked: signals::signal(false),
         lock_at: (0.5, 0.5),
         lock_mods: 0,
+        lock_owner: Option::None,
         fling: scroll_fling_new(),
         edge_pan: edge_pan_new(),
         ripple: signals::signal(Option::None),
@@ -1120,9 +1122,12 @@ fn screen_panel_on_now(u : ScreenUi, id : String) -> Bool {
 /// was opened for (the page closed or let go, 全屏, 只看/控制 changed, the keyboard toggled, another of the system bar's
 /// actions pressed: the reviewer, 2026-11-12; the system's bars turned to another edge, where the item it
 /// was opened at is no longer: screen_native_acts).
-fn screen_panels_close(u : ScreenUi) -> Unit {
+fn screen_panels_close(u : ScreenUi, keep_deck? : Bool) -> Unit {
+  let keep_deck = match keep_deck { Some(v) => v, None => false }
   u.keys_tray.set(false)
-  u.input_deck.set(false)
+  if !keep_deck {
+    u.input_deck.set(false)
+  }
   center_wait_give_up()
   match u.native_panel {
     Some((_, root, _)) => {
@@ -1624,9 +1629,11 @@ fn screen_left_force(src : sfbase::Source, key : String) -> Unit {
   match (collections::ordered_map_get_mapkey(screens_open, key), collections::ordered_map_get_mapkey(screen_uis, key)) {
     (Some(s), Some(u)) => {
       case_buttons_let_go(u)
+      deck_reset(s, u, 0.0)
       screen_gesture_let_go(s, u)
       left_let_go(s, u, Option::None)
       screen_buttons_let_go(s, u.mouse)
+      screen_lock_give(u.mouse)
     }
     _ => ()
   }
@@ -1685,7 +1692,7 @@ pub fn screen_left_key(src : sfbase::Source, key : String, station : String, scr
   if other_visible || sfbase::window_has_screen_for_owner(owner, station, screen) {
     match collections::ordered_map_get_mapkey(screen_uis, key) {
       Some(u) => {
-        screen_panels_close(u)
+        screen_panels_close(u, keep_deck=u.deck.owner is Some(_))
         if u.fulled && ui::full_screen() {
           hostapi::set_full_screen(false)
         }

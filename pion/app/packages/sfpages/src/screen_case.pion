@@ -457,7 +457,7 @@ fn case_room(r : SRect, screen : SRect, front : Bool) -> SRect {
 /// Releases any case hardware buttons currently held on `u` (used before `screen_left_force` closes the stream).
 fn case_buttons_let_go(u : ScreenUi) -> Unit {
   let cbs = collections::ordered_map_values_iter(u.logs.buttons_release).collect()
-  for item in cbs { (item.1)() }
+  for item in cbs { (item.1)(false) }
   u.logs.buttons_release.clear()
 }
 
@@ -479,11 +479,13 @@ fn case_button_press_node(p : view::View, pg : ScreenPage, b : CaseButton, room 
     }
   }
   let pressed_here = signals::ref_new(false)
+  let preempted = signals::ref_new(false)
   let hold_tok = signals::ref_new(0)
   let released_at : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
-  let release_here = fn() {
+  let release_here = fn(preempt : Bool) {
     guard pressed_here.v else { return }
     pressed_here.v = false
+    if preempt { preempted.v = true }
     shown(false)
     match collections::ordered_map_get_mapkey(u.logs.buttons_release, b.name) {
       Some((tok, _)) if tok == hold_tok.v => {
@@ -495,9 +497,11 @@ fn case_button_press_node(p : view::View, pg : ScreenPage, b : CaseButton, room 
   let k = sf::action_box_node(p, fn() { word }, fn(v) {
     let by = v.tree.press_by_now()
     if by == Some(view::MenuBy::Pointer) {
-      if pressed_here.v { released_at.v = Option::None; release_here(); return }
+      if pressed_here.v { released_at.v = Option::None; release_here(false); return }
+      if preempted.v { preempted.v = false; released_at.v = Option::None; return }
       if released_at.v == Some(v.cause_at()) { released_at.v = Option::None; return }
-    } else if pressed_here.v {
+    }
+    if pressed_here.v || collections::ordered_map_get_mapkey(u.logs.buttons_release, b.name) is Some(_) {
       return
     }
     released_at.v = Option::None; tell(true); tell(false)
@@ -511,18 +515,25 @@ fn case_button_press_node(p : view::View, pg : ScreenPage, b : CaseButton, room 
     .width(.By(fn() { Some(room(n).w) }), loc="src/sfpages/screen_case.pion@stillfail")
     .height(.By(fn() { Some(room(n).h) }), loc="src/sfpages/screen_case.pion@stillfail")
     |> ignore
-    n.owns(fn() { shown(false); release_here() }) |> ignore
+    n.owns(fn() { shown(false); preempted.v = false; release_here(false) }) |> ignore
     // the hand's press on it: down as it goes down, up as it is let go (the press it ends comes next) or called off
     n.reacts(fn() { n.pressed() }, fn(on) {
       shown(on)
       if on {
         if !signals::untracked(fn() { n.window_held() }) { return }
+        match collections::ordered_map_get_mapkey(u.logs.buttons_release, b.name) {
+          Some((_, prev)) => prev(true)
+          Option::None => ()
+        }
+        preempted.v = false; released_at.v = Option::None; pressed_here.v = true
         u.logs.button_tok += 1; hold_tok.v = u.logs.button_tok
-        released_at.v = Option::None; pressed_here.v = true
         held.set(b.name, true); u.logs.buttons_release.set(b.name, (hold_tok.v, release_here))
         tell(true)
       } else if pressed_here.v {
-        release_here()
+        release_here(false)
+        if !signals::untracked(fn() { n.window_held() }) { released_at.v = Some(n.cause_at()) }
+      } else if preempted.v {
+        preempted.v = false
         if !signals::untracked(fn() { n.window_held() }) { released_at.v = Some(n.cause_at()) }
       }
     }, at_start=false)

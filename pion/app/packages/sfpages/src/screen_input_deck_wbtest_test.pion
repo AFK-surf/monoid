@@ -1662,3 +1662,264 @@ test "触控板慢速跨 slop 保留按下锚点等价于单次跳变；长按�
     screen_done(r.t)
   }
 }
+
+///|
+fn deck_start_fling(r : ScreenRig, id0 : Int) -> Unit {
+  let (gx, gy) = deck_key_at(r, "G")
+  let (jx, jy) = deck_key_at(r, "J")
+  finger_down(r, id0, gx, gy)
+  finger_down(r, id0 + 1, jx, jy)
+  for i in 1..<8 {
+    r.t.run_for(16.0)
+    finger_move(r, id0, gx, gy - 12.0 * i.to_double())
+    finger_move(r, id0 + 1, jx, jy - 12.0 * i.to_double())
+  }
+  finger_up(r, id0, gx, gy - 84.0)
+  finger_up(r, id0 + 1, jx, jy - 84.0)
+  r.t.draw()
+}
+
+///|
+fn stage_start_fling(r : ScreenRig, id0 : Int) -> Unit {
+  let (ax, ay) = r.at(0.4, 0.6)
+  let (bx, by) = r.at(0.6, 0.6)
+  r.t.touch_raw(0, id0, ax, ay, r.t.time())
+  r.t.touch_raw(0, id0 + 1, bx, by, r.t.time())
+  for i in 1..<8 {
+    r.t.run_for(16.0)
+    r.t.touch_raw(1, id0, ax, ay - 12.0 * i.to_double(), r.t.time())
+    r.t.touch_raw(1, id0 + 1, bx, by - 12.0 * i.to_double(), r.t.time())
+  }
+  r.t.touch_raw(2, id0, ax, ay - 84.0, r.t.time())
+  r.t.touch_raw(2, id0 + 1, bx, by - 84.0, r.t.time())
+  r.t.draw()
+}
+
+///|
+test "input deck fling stops on stage remount and tracks owning window across close" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  // 1. Deck two-finger fling stops on full.set(true) remount
+  let r1 = deck_rig()
+  deck_up(r1)
+  deck_start_fling(r1, 200)
+  if !r1.ui().fling.goes_at(r1.t.time()) { panic("expected active deck fling before remount") }
+  r1.ui().full.set(true)
+  r1.t.draw()
+  r1.t.draw()
+  let f1 = r1.inputs().length()
+  r1.t.run_for(300.0)
+  if !wheels_of(r1.inputs_since(f1)).is_empty() {
+    panic("deck fling kept emitting wheels after full.set(true) remount")
+  }
+  screen_done(r1.t)
+
+  // 2. W0 deck fling stops when W0 closes after pop-out
+  let r2 = deck_rig()
+  deck_up(r2)
+  windows_of_run(r2)
+  deck_start_fling(r2, 210)
+  if !r2.ui().fling.goes_at(r2.t.time()) { panic("expected active W0 deck fling before pop-out") }
+  let wid2 = open_window_beside_rig(r2, "browser:tab-1", w=390.0, h=844.0)
+  sfbase::close_page(at_scr) |> ignore
+  r2.t.draw()
+  r2.t.draw()
+  let f2 = r2.inputs().length()
+  r2.t.run_for(300.0)
+  if !wheels_of(r2.inputs_since(f2)).is_empty() {
+    panic("W0 deck fling kept emitting wheels after W0 close")
+  }
+  r2.t.close_window_beside(wid2)
+  r2.t.draw()
+  nav_rested(r2.t)
+  screen_done(r2.t)
+
+  // 3. W0 stage fling survives closing non-owner W1
+  let r3 = deck_rig()
+  windows_of_run(r3)
+  stage_start_fling(r3, 220)
+  if !r3.ui().fling.goes_at(r3.t.time()) { panic("expected active W0 stage fling") }
+  let wid3 = open_window_beside_rig(r3, "browser:tab-1", w=390.0, h=844.0)
+  let f3 = r3.inputs().length()
+  r3.t.close_window_beside(wid3)
+  r3.t.draw()
+  r3.t.run_for(120.0)
+  if wheels_of(r3.inputs_since(f3)).is_empty() {
+    panic("closing non-owner W1 killed W0 stage fling")
+  }
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r3.t)
+  screen_done(r3.t)
+
+  // 4. W1 deck fling survives W0 closing
+  let r4 = deck_rig()
+  windows_of_run(r4)
+  stage_start_fling(r4, 230)
+  let wid4 = open_window_beside_rig(r4, "browser:tab-1", w=390.0, h=844.0)
+  r4.t.in_window(wid4, fn() {
+    deck_up(r4)
+    deck_start_fling(r4, 240)
+  })
+  if !r4.ui().fling.goes_at(r4.t.time()) { panic("expected active W1 deck fling") }
+  let f4 = r4.inputs().length()
+  sfbase::close_page(at_scr) |> ignore
+  r4.t.draw()
+  r4.t.draw()
+  r4.t.run_for(120.0)
+  if wheels_of(r4.inputs_since(f4)).is_empty() {
+    panic("closing W0 killed W1 deck fling")
+  }
+  r4.t.close_window_beside(wid4)
+  r4.t.draw()
+  nav_rested(r4.t)
+  screen_done(r4.t)
+}
+
+///|
+test "input deck trackpad drag releases on final close and isolates ownership across windows" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  // 1. Final close during Shift + deck trackpad drag emits balanced down/up + Shift pair
+  let r1 = deck_pad_rig(hold_menu=false)
+  let u1 = r1.ui()
+  let (gx1, gy1) = deck_key_at(r1, "G")
+  u1.held.press(mod_shift)
+  let f1 = r1.inputs().length()
+  finger_down(r1, 250, gx1, gy1)
+  r1.t.run_for(screen_hold_ms)
+  if u1.deck.mode != deck_drag_mode || !u1.deck.hold_mods_down { panic("expected active deck drag") }
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r1.t)
+  if deck_trace_no_move(r1, f1) != ["key down ShiftLeft \{mod_shift}", "ptr down \{btn_primary}", "ptr up \{btn_primary}", "key up ShiftLeft 0"] {
+    panic("final close deck drag mismatch: " + deck_trace_no_move(r1, f1).join(","))
+  }
+  if u1.deck.hold_mods_down || u1.grab.untracked().0 || u1.deck.mode != deck_keys_mode {
+    panic("final close left deck state dirty")
+  }
+  screen_done(r1.t)
+
+  // 2. W0 Shift + deck drag survives W1 opening & closing, then releases once when W0 closes
+  let r2 = deck_pad_rig(hold_menu=false)
+  windows_of_run(r2)
+  let u2 = r2.ui()
+  let (gx2, gy2) = deck_key_at(r2, "G")
+  u2.held.press(mod_shift)
+  let f2_all = r2.inputs().length()
+  finger_down(r2, 251, gx2, gy2)
+  r2.t.run_for(screen_hold_ms)
+  let wid2 = open_window_beside_rig(r2, "browser:tab-1", w=390.0, h=844.0)
+  if u2.deck.mounts != 2 { panic("expected 2 mounted decks, got \{u2.deck.mounts}") }
+  let f2_w1 = r2.inputs().length()
+  r2.t.close_window_beside(wid2)
+  r2.t.draw()
+  if u2.deck.mounts != 1 || u2.deck.mode != deck_drag_mode || !u2.deck.hold_mods_down || !deck_trace_no_move(r2, f2_w1).is_empty() {
+    panic("W1 open/close stomped W0 deck drag: mounts=\{u2.deck.mounts} mode=\{u2.deck.mode} mods_down=\{u2.deck.hold_mods_down}")
+  }
+  let f2_w0 = r2.inputs().length()
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r2.t)
+  if deck_trace_no_move(r2, f2_w0) != ["ptr up \{btn_primary}", "key up ShiftLeft 0"] {
+    panic("W0 close deck drag release mismatch: " + deck_trace_no_move(r2, f2_w0).join(","))
+  }
+  if deck_trace_no_move(r2, f2_all) != ["key down ShiftLeft \{mod_shift}", "ptr down \{btn_primary}", "ptr up \{btn_primary}", "key up ShiftLeft 0"] {
+    panic("W0 full deck drag trace mismatch")
+  }
+  screen_done(r2.t)
+
+  // 3. W1 deck press cleanly releases W0 Shift + deck drag before W1 starts, and late W0 Up is ignored
+  let r3 = deck_pad_rig(hold_menu=false)
+  windows_of_run(r3)
+  let u3 = r3.ui()
+  let (gx3, gy3) = deck_key_at(r3, "G")
+  u3.held.press(mod_shift)
+  let f3 = r3.inputs().length()
+  finger_down(r3, 252, gx3, gy3)
+  r3.t.run_for(screen_hold_ms)
+  let wid3 = open_window_beside_rig(r3, "browser:tab-1", w=390.0, h=844.0)
+  let w3_pt = signals::ref_new((0.0, 0.0))
+  r3.t.in_window(wid3, fn() {
+    w3_pt.v = deck_key_at(r3, "G")
+    finger_down(r3, 253, w3_pt.v.0, w3_pt.v.1)
+  })
+  if deck_trace_no_move(r3, f3) != ["key down ShiftLeft \{mod_shift}", "ptr down \{btn_primary}", "ptr up \{btn_primary}", "key up ShiftLeft 0"] {
+    panic("W1 deck takeover did not cleanly release W0 drag: " + deck_trace_no_move(r3, f3).join(","))
+  }
+  let f3_late = r3.inputs().length()
+  finger_up(r3, 252, gx3, gy3)
+  if !r3.inputs_since(f3_late).is_empty() {
+    panic("late W0 deck Up was not ignored after W1 takeover")
+  }
+  r3.t.in_window(wid3, fn() { finger_up(r3, 253, w3_pt.v.0, w3_pt.v.1) })
+  r3.t.close_window_beside(wid3)
+  r3.t.draw()
+  nav_rested(r3.t)
+  screen_done(r3.t)
+}
+
+///|
+test "non-final close of another window preserves surviving window active input deck drag" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  let r = deck_pad_rig(hold_menu=false)
+  windows_of_run(r)
+  let u = r.ui()
+  let wid = open_window_beside_rig(r, "browser:tab-1", w=390.0, h=844.0)
+  let w1_pt = signals::ref_new((0.0, 0.0))
+  let f_all = r.inputs().length()
+  r.t.in_window(wid, fn() {
+    u.held.press(mod_shift)
+    w1_pt.v = deck_key_at(r, "G")
+    finger_down(r, 260, w1_pt.v.0, w1_pt.v.1)
+    r.t.run_for(screen_hold_ms)
+  })
+  if u.deck.mode != deck_drag_mode || !u.deck.hold_mods_down {
+    panic("expected active W1 deck drag")
+  }
+  let f_close = r.inputs().length()
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r.t)
+  if !u.input_deck.untracked() || u.deck.mounts != 1 || u.deck.mode != deck_drag_mode || !u.deck.hold_mods_down || !deck_trace_no_move(r, f_close).is_empty() {
+    panic("non-final W0 close stomped W1 deck drag: open=\{u.input_deck.untracked()} mounts=\{u.deck.mounts} mode=\{u.deck.mode} mods_down=\{u.deck.hold_mods_down} pkts=\{deck_trace_no_move(r, f_close).length()}")
+  }
+  let f_up = r.inputs().length()
+  r.t.in_window(wid, fn() { finger_up(r, 260, w1_pt.v.0, w1_pt.v.1) })
+  if deck_trace_no_move(r, f_up) != ["ptr up \{btn_primary}", "key up ShiftLeft 0"] {
+    panic("W1 deck drag lift mismatch: " + deck_trace_no_move(r, f_up).join(","))
+  }
+  if deck_trace_no_move(r, f_all) != ["key down ShiftLeft \{mod_shift}", "ptr down \{btn_primary}", "ptr up \{btn_primary}", "key up ShiftLeft 0"] {
+    panic("full W1 deck drag trace mismatch")
+  }
+  r.t.close_window_beside(wid)
+  r.t.draw()
+  nav_rested(r.t)
+  screen_done(r.t)
+}
+
+///|
+test "closing lingering window ends temporary deck trackpad mode on surviving window" {
+  let r = deck_rig()
+  deck_up(r)
+  let (gx0, gy0) = deck_key_at(r, "G")
+  windows_of_run(r)
+  let u = r.ui()
+  let wid = open_window_beside_rig(r, "browser:tab-1", w=390.0, h=844.0)
+  r.t.in_window(wid, fn() {
+    let (gx, gy) = deck_key_at(r, "G")
+    finger_down(r, 261, gx, gy)
+    finger_move(r, 261, gx + 40.0, gy)
+    finger_up(r, 261, gx + 40.0, gy)
+  })
+  if !u.deck.live { panic("expected temporary trackpad linger mode after W1 slide") }
+  r.t.close_window_beside(wid)
+  r.t.draw()
+  r.t.run_for(deck_linger_ms + deck_morph_out_ms + 500.0)
+  if u.deck.live {
+    panic("closing lingering W1 left deck stuck in temporary trackpad mode")
+  }
+  let from = r.inputs().length()
+  finger_down(r, 262, gx0, gy0)
+  r.t.run_for(40.0)
+  finger_up(r, 262, gx0, gy0)
+  r.t.draw()
+  if !(deck_keys_said(r, from) == ["down KeyG 0", "up KeyG 0"] && deck_pointer_since(r, from).is_empty()) {
+    panic("W0 tap on G did not send key G after W1 linger closed")
+  }
+  screen_done(r.t)
+}
