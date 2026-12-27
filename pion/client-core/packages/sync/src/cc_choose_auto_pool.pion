@@ -766,7 +766,6 @@ fn ClientCore::choose_auto_matches(self : ClientCore, pool : Array[base_codec::J
 }
 
 fn ClientCore::choose_auto_page(self : ClientCore, ws : String, pool : Array[base_codec::Json]) -> (Option[base_codec::Json], AutoOptions) {
-  self.prewarm_auto_model_overviews(ws, pool, check_ws=false)
   let choice = self.choose_auto_raw_choice(ws, pool)
   let hits = self.choose_auto_matches(pool, choice)
   if hits.length() > 0 {
